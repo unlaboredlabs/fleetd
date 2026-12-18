@@ -684,7 +684,7 @@ export async function walk(opts: InitOptions, ui: Ui, list: Checklist, client: i
     ], "login");
     if (picked === "later") {
       keepAnswer(opts.home, { claudeLogin: "skipped" });
-      return step.status;
+      return step.status === "done" ? "done" : "later";
     }
     const connected = picked === "key"
       ? await claudeKey(ui, list, client, admin)
@@ -741,7 +741,7 @@ export async function openStep(opts: InitOptions, id: string, interactive: boole
     const status = await walk(opts, ui, list, client, found);
     if (id === "claude") {
       list.outro([], status === "done" ? "Model connected. Waiting messages send automatically." : "Connect a model later: fleetd init --step claude");
-      return status === "done" ? 0 : 1;
+      return status === "done" || status === "later" ? 0 : 1;
     }
     if (status === "done") {
       list.outro([], `Next: fleetd init lists what's left; the app's ${settingsPath()} › Setup guide has the same steps.`);

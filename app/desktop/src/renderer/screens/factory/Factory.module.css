@@ -206,24 +206,6 @@
   gap: var(--space-1);
   padding: var(--space-6);
 }
-.skeleton {
-  display: grid;
-  grid-template-columns: 1.4fr 1.2fr 1fr;
-  gap: var(--space-4);
-  height: 390px;
-  grid-template-rows: 24px 70px 1fr;
-}
-.skeleton > span {
-  width: min(120px, 100%);
-  border-radius: var(--radius-sm);
-  background: var(--hover);
-}
-.skeleton > :first-child { grid-column: 1 / -1; width: min(260px, 100%); }
-.skeleton::after {
-  content: "";
-  grid-column: 1 / -1;
-  background: repeating-linear-gradient(var(--hairline) 0 1px, transparent 1px 48px);
-}
 
 .banners {
   display: flex;

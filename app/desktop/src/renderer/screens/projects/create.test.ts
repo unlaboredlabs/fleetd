@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createStep, initialCreate, type Call, type CreateState, type Draft, type Outcome } from "./create";
+import { repoSearch } from "./discovery";
 
 const live: CreateState = { ...initialCreate, live: true };
 const inspect = { ci: { workflows: [], requiredChecks: [] }, merge: { protected: false, rulesets: [] }, leadNeeds: "a plain folder", notes: [] };
@@ -8,6 +9,14 @@ const made = (path = "/home/w/fleetd/projects/shop"): Outcome => ({ ok: true, ou
 const start = (draft: Draft) => createStep(live, { t: "start", draft });
 
 describe("its repos", () => {
+  it("offers an access check only after discovery finishes with no match or error", () => {
+    const found = { workers: [], found: [], problems: [] };
+    expect(repoSearch("missing", null, []).empty).toBeUndefined();
+    expect(repoSearch("missing", found, []).empty).toBe("No matching repos.");
+    expect(repoSearch("acme/shop", found, []).empty).toBeUndefined();
+    expect(repoSearch("missing", { ...found, problems: [{ message: "Offline" }] }, []).empty).toBeUndefined();
+  });
+
   it("only waits to say hello when a repo is coming", () => {
     const [, empty] = start({ name: "Notes", machineId: "devbox", repos: [] });
     const [, cloning] = start({ name: "Shop", machineId: "devbox", repos: [{ kind: "clone", repo: "acme/shop" }] });

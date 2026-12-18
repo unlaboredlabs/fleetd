@@ -15,6 +15,7 @@ import type { NativeStackHeaderItem } from "@react-navigation/native-stack";
 import { asks, HAS_ORDER, HAS_WORDS, NO_QUERY, othersOf, toggleHas, WHEN_WORDS, type FindFrom, type FindQuery, type FindWhen } from "../../chatFind";
 import { findPinsShown } from "../../messagePins";
 import { DaySheet, FindView, useChatFind } from "./ChatFind";
+import { returnToChat } from "./returnToChat";
 import { listTime } from "../../chatView";
 import { BOT_ADMIN_ONLY, isArchived, mergesOf, type ProjectSummary, type TodoItem } from "../../desktop";
 import { heldForMe, heldValue } from "../../botMemory";
@@ -198,7 +199,7 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
   }, [navigation, searchable, searching, query, p.title, others, filtered]);
   const openHit = (messageId: string) => {
     haptics.tap();
-    navigation.navigate("Chat", { key, messageId, tap: Date.now() });
+    navigation.navigate(...returnToChat(key, { messageId }));
   };
   const daySheet = (
     <DaySheet
@@ -307,7 +308,7 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
           {first === undefined ? null : (
             <ListRow
               title={pending.length === 1 ? "1 approval waiting" : `${pending.length} approvals waiting`}
-              onPress={() => navigation.navigate("Chat", { key, requestId: first.requestId, tap: Date.now() })}
+              onPress={() => navigation.navigate(...returnToChat(key, { requestId: first.requestId }))}
             />
           )}
           {heldCount > 0 ? memory : null}

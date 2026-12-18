@@ -576,7 +576,7 @@ function Hub({ paired, hubs, account, onForget, onRefused, onShow, onSignedIn, o
       void session.signOut().then((r) => {
         if (r.ok) return onForget();
         leaving.current = false;
-        Alert.alert(`The workspace didn't sign this ${DEVICE} out`, `${r.error.message} Forget the workspace here anyway? Then sign the ${DEVICE} out under Settings › You in the desktop app.`, [
+        Alert.alert(`The workspace didn't sign this ${DEVICE} out`, `${r.error.message} Forget the workspace here anyway? Then sign the ${DEVICE} out under Settings › Account › Your devices in the desktop app.`, [
           { text: "Cancel", style: "cancel" },
           { text: "Forget anyway", style: "destructive", onPress: () => onForget() },
         ]);

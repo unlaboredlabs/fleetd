@@ -262,7 +262,7 @@ function Overview({ data, now, githubSaid, project }: { data: PrGetOutput; now: 
           <Fact label="Checks">
             {checks === undefined ? (
               <Text size="sm" tone="quiet">
-                {pr.checks === undefined ? "Not known: GitHub wasn’t reached." : "None ran."}
+                {pr.checks === undefined ? "Not known: GitHub wasn’t reached." : "No checks."}
               </Text>
             ) : (
               <ChecksMark hint={checks} size="sm" />

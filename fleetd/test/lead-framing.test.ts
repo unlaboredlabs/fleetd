@@ -3,11 +3,19 @@
 // line of theirs reads as fleetd's framing of a person.
 import { expect, test } from "bun:test";
 import { forLead } from "../src/hub/chat/lead_text.ts";
+import { reposBlock } from "../src/hub/leads/prompt.ts";
 import { prompts } from "../src/hub/prompts/store.ts";
 import type { ChatMessage } from "../src/shared/contracts.ts";
 import { PROJECT, testHub } from "./hub-helpers.ts";
 
 const WHEN = "Mon 23 Nov 2026, 10:00 UTC";
+
+test("the hello knows a bot's private Git folder isn't an attached repo", () => {
+  const own = { checkout: PROJECT, name: "Notes", repoId: "R1" };
+  expect(reposBlock(PROJECT, [])).toContain("No external repository is attached");
+  expect(reposBlock(PROJECT, [own])).toContain("No external repository is attached");
+  expect(reposBlock(PROJECT, [{ ...own, repoKey: "acme/shop" }])).toBeUndefined();
+});
 const message = (m: Partial<ChatMessage>) => ({ messageId: "m7", createdAt: "2026-11-23T10:00:00Z", ...m }) as ChatMessage;
 
 /** The lines that open like fleetd's framing of a writer: "A person (<name>) writes in your chat…". */

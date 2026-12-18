@@ -62,7 +62,7 @@ export const ordersNamed = (event: HubEvent): readonly string[] => {
 const METRICS_TYPES = new Set(["pr.merged", "pr.merged_outside", "repo.advanced", "change.state", "chat.message", "decision.recorded", "app.presence"]);
 
 const AGENT_PREFIXES = ["task.", "lead.", "change."];
-const AGENT_TYPES = new Set(["pr.merged", "project.added", "project.removed"]);
+const AGENT_TYPES = new Set(["pr.merged", "workstream.done", "project.added", "project.removed"]);
 
 // The Elsewhere group's read (work_list): claims and landings, and the writers and PRs of every project on the repo.
 const WORK_PREFIXES = ["work.", "task.", "change."];

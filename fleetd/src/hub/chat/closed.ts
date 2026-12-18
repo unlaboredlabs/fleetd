@@ -42,11 +42,11 @@ export function runClosed(hub: Hub, r: ProjectRef, thread: string, endMs: number
  * The lead's run of `thread` ended with event `seq`: when it closed an order, its reply (the lead's newest message of
  * the run) carries the stamp, announced. A reply already stamped stays as it is, so a later mirror changes nothing.
  */
-export function stampClosed(hub: Hub, r: ProjectRef, thread: string, seq: number): void {
+export function stampClosed(hub: Hub, r: ProjectRef, thread: string, seq: number): boolean {
   const logged = hub.db.all<{ created_ms: number }>("SELECT created_ms FROM events WHERE seq = ?1", [seq])[0];
-  if (!logged) return;
+  if (!logged) return false;
   const closed = runClosed(hub, r, thread, logged.created_ms);
-  if (closed === undefined) return;
+  if (closed === undefined) return false;
   const reply = hub.db.all<{ n: number }>(
     `SELECT n FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND created_ms > ?3 AND created_ms <= ?4
        AND source LIKE 'lead:' || ?5 || ':%' AND json_extract(data, '$.author') = 'lead'
@@ -54,7 +54,7 @@ export function stampClosed(hub: Hub, r: ProjectRef, thread: string, seq: number
      ORDER BY seq DESC LIMIT 1`,
     [r.machineId, r.projectId, Date.parse(closed.since), Date.parse(closed.until), thread],
   )[0];
-  if (!reply) return;
+  if (!reply) return false;
   const c = chat(hub);
   const out = c.update(`m${reply.n}`, (m) => {
     if (m.closed !== undefined) return false;
@@ -64,6 +64,7 @@ export function stampClosed(hub: Hub, r: ProjectRef, thread: string, seq: number
     return true;
   });
   if (out) c.announce(out);
+  return !!out;
 }
 
 /**

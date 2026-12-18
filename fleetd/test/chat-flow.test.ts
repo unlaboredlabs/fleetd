@@ -56,6 +56,26 @@ function withFlow(o: { sleep?: (ms: number) => Promise<void> } = {}) {
 
 const human = caller("operate", true);
 
+test("the first request overtakes the hello: its answer clears the opening question in Status and waiting history", () => {
+  const { hub, done } = testHub();
+  try {
+    const messages = chat(hub);
+    messages.add(PROJECT, { author: "human", text: "Write a haiku.", held: true });
+    const hello = messages.add(PROJECT, { author: "lead", text: "[reply:ask] What should we work on?" });
+    expect(hello.message.addressed).toEqual([]);
+    expect(chatState(hub, PROJECT).needsYou).toBe(true);
+    const result = messages.add(PROJECT, { author: "lead", text: "The haiku" });
+    messages.update(result.message.messageId, (message) => {
+      message.closed = { workstreamId: "W1", agents: 1, ms: 1000, since: hello.message.createdAt, until: message.createdAt };
+      return true;
+    });
+    expect(chatState(hub, PROJECT).needsYou).toBe(false);
+    expect(messages.waitingPage(PROJECT, undefined, undefined, 10).messages).toEqual([]);
+  } finally {
+    done();
+  }
+});
+
 const askCard = (question: string) => `\`\`\`fleetd-block\n${JSON.stringify({ v: 1, kind: "ask", question, options: ["Lean", "Full"] })}\n\`\`\``;
 
 test("dismissing an ask clears Needs you, persists without a human answer and wakes the lead once", async () => {

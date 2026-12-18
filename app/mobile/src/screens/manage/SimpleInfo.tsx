@@ -11,6 +11,7 @@ import { Icon } from "../../ui/Icon";
 import { artifactsShown } from "../artifacts/model";
 import { useNow } from "../time";
 import { useRead } from "./parts";
+import { returnToChat } from "./returnToChat";
 
 export function SimpleInfo({ project, navigation }: { project: ProjectSummary; navigation: ChatInfoProps<"Info">["navigation"] }) {
   const theme = useTheme();
@@ -43,7 +44,7 @@ export function SimpleInfo({ project, navigation }: { project: ProjectSummary; n
   const requests = requestsForMe(chat, messages, state.me, state.meRole === "owner" || state.meRole === "admin", current);
   const screens = state.screens[key];
   const takeovers = chatScreens(screens);
-  const open = (messageId: string) => navigation.navigate("Chat", { key, messageId, tap: Date.now() });
+  const open = (messageId: string) => navigation.navigate(...returnToChat(key, { messageId }));
   const heading = [type.headline, { color: theme.label }];
   const text = [type.body, { color: theme.label }];
   const quiet = [type.subhead, { color: theme.secondary }];

@@ -10,7 +10,7 @@ import { Dialog as D } from "radix-ui";
 import { CloudDownload, Folder, Plus, X } from "lucide-react";
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { Button, Select, StateGlyph, Switch, Text, Truncate, cx, underModal, type GlyphState } from "../../ui";
-import { discovery as discoveryOf, orList, projectHome, repoSuggestions, target, type Discovery, type Worker } from "./discovery";
+import { discovery as discoveryOf, orList, projectHome, repoSearch, target, type Discovery, type Worker } from "./discovery";
 import { botAtFolder, botHolding, botName, busy, needsUpdate, ownRepo, repoKey, typedRepo, type Bot, type RepoDraft, type RepoJob } from "./create";
 import { CallError, callKey } from "../../src/data/queries";
 import { HubScope, useCloudTeam, useData, useDataLayer, useHub, useHubs, useToolQuery } from "../../src/data/react";
@@ -382,7 +382,8 @@ function AddRepo({
   /** An owner or admin of a cloud team: GitHub's problem is a Connect GitHub here, not a teammate to ask. */
   connectGithub: (() => void) | undefined;
 }) {
-  const list = useMemo(() => repoSuggestions(text, d, undefined, taken, 6), [text, d, taken]);
+  const cloud = useCloudTeam();
+  const { list, empty } = useMemo(() => repoSearch(text, d, taken), [text, d, taken]);
   const [sel, setSel] = useState<{ list: typeof list; n: number }>({ list, n: 0 });
   const selected = sel.list === list ? sel.n : 0;
   const other = otherHost(text);
@@ -469,6 +470,17 @@ function AddRepo({
         <Text as="p" size="sm" tone="quiet" className={cx(s.none)}>
           Looking for repos on your machines and on GitHub…
         </Text>
+      ) : empty !== undefined ? (
+        <div className={cx(s.none, s.connectLine)} role="status">
+          <Text size="sm" tone="quiet">{empty}</Text>
+          {connectGithub !== undefined ? (
+            <Button variant="link" size="sm" onClick={connectGithub}>Check GitHub access</Button>
+          ) : (
+            <Text size="sm" tone="quiet">
+              {cloud ? "Ask a workspace admin to check GitHub access." : "Check GitHub access with gh auth status, or enter a folder path."}
+            </Text>
+          )}
+        </div>
       ) : (
         d.problems.map((p) =>
           p.github === true && connectGithub !== undefined ? (

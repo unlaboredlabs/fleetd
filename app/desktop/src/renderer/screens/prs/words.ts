@@ -94,7 +94,7 @@ const queueSentence = (q: NonNullable<PrRow["queue"]>): string => {
 };
 
 /** Where the PR is on its way to main: GitHub's state, then fleetd's queue for an open PR. */
-export const stateLine = (pr: Pick<PrRow, "state" | "queue"> & Partial<Pick<PrRow, "review" | "author" | "council">>): StateLine => {
+export const stateLine = (pr: Pick<PrRow, "state" | "queue"> & Partial<Pick<PrRow, "review" | "author" | "council" | "checks">>): StateLine => {
   if (isMerged(pr)) return { word: "merged", sentence: "Merged.", tone: "done" };
   if (pr.state === "closed") return { word: "closed", sentence: "Closed without merging.", tone: "idle" };
   if (pr.queue?.state === "merged") return { word: "open", sentence: "Open.", tone: "quiet" };
@@ -105,6 +105,7 @@ export const stateLine = (pr: Pick<PrRow, "state" | "queue"> & Partial<Pick<PrRo
   const q = pr.queue;
   const known = q === undefined ? undefined : QUEUE[q.state];
   if (q === undefined || known === undefined) return { word: "open", sentence: "Open.", tone: "quiet" };
+  if (q.state === "ci" && pr.checks?.state === "none") return { word: "preparing to merge", sentence: "Preparing to merge.", tone: known.tone };
   // Left for a person, it is out of the line, and so says no place in it.
   const waits = waitsOn(q);
   if (waits === "you") return { word: "yours to merge", sentence: "Waiting for you to merge on GitHub.", tone: "needs-you" };
