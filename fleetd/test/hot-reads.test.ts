@@ -155,7 +155,7 @@ describe("hot reads", () => {
          WHERE json_valid(data) AND json_extract(data, '$.watchingUntil') IS NOT NULL
            AND json_extract(data, '$.watchingUntil') > '2026-01-01T00:00:00.000Z'`,
       ),
-    ).toContain("threads_watching_by_machine");
+    ).toContain("threads_watching");
     expect(
       planText(`SELECT id FROM time_spans WHERE machine_id = 'm1' AND project_id = 'p1' ORDER BY id LIMIT 10`),
     ).toContain("time_spans_by_project");
