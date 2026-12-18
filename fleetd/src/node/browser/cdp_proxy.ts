@@ -80,6 +80,10 @@ export class Proxy {
     return createHmac("sha256", this.key).update(thread).digest("hex");
   }
 
+  egressToken(browserId: string, nonce: string): string {
+    return createHmac("sha256", Buffer.from(this.key, "hex")).update(`fleetd browser egress\0${browserId}\0${nonce}`).digest("hex");
+  }
+
   /** The agent session's URL: `<thread>.<its signature>`, the same across node restarts. `port`: the one the agent
    * reaches the proxy at, where that isn't this proxy's own (a box's loopback relayed to it). */
   url(thread: string, port = this.port): string {

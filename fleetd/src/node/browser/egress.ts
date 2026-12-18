@@ -15,18 +15,18 @@
 // profile, the box's disk or environment. The broker answers the challenge itself, from outside the box, over a CDP
 // session of its own on the browser target, hidden from the driver like its other sessions (cdp.ts): Fetch's auth
 // handling, on every request (`PATTERNS`). Chrome only hands a challenge to Fetch for a request it paused, and keeps the
-// credentials it was given per browser context, so a request of any kind may be the first through the gate: a page on
-// the box's own loopback (which never goes through it) fetching from the internet, a new browser context's first
-// request, a worker's, or one with a token from before a new holder made a new one (`adopt`). Each is continued at once.
+// credentials it was given per browser context. WebSocket reconnects from an existing tab can't answer a new challenge,
+// so every holder derives the same token from the workspace's proxy key, browser session id and a fresh session nonce.
 // Only the gate's own challenge is answered: one from a site gets Chrome's own handling. A page that can't go out says
 // why: Chrome shows nothing of a refused CONNECT, and its headless shell draws its own error page blank, so when the
 // gate just refused a page's host, the broker fills the failed load with a plain page of its own and the gate's reason
 // (`refused`). Any other failure (a loopback page with nothing listening, a site that reset) is Chrome's, as it was. The proxy's credentials, when
 // the admin pasted one, stay with the cloud, which opens each connection itself (`EgressRoute` `via`); the token is
 // never logged, recorded or snapshotted.
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { Duplex } from "node:stream";
 import type { Cdp, Event } from "./cdp.ts";
+import type { Proxy } from "./cdp_proxy.ts";
 
 /** The box's loopback port its Chrome's proxy is at: the cloud relays it to the broker's gate for the box's session. */
 export const EGRESS_PORT = 9334;
@@ -43,8 +43,8 @@ export type EgressRoute =
   | { kind: "down"; message: string }
   | { kind: "via"; open: (host: string, port: number) => Promise<Duplex> };
 
-/** What a snapshot keeps of a routed session (broker.ts `BrowserSnapshot`): the broker's session alone, never its token. */
-export type EgressKept = { session: string };
+/** What a snapshot keeps of a routed session (broker.ts `BrowserSnapshot`), never its token. */
+export type EgressKept = { session: string; nonce?: string; check?: string };
 
 /** The user name Chrome answers the gate with; the token is the password. */
 export const GATE_USER = "fleetd";
@@ -57,8 +57,7 @@ export const gateOrigin = (port = EGRESS_PORT) => `http://127.0.0.1:${port}`;
  * its context's first through the gate, with a challenge nobody answers. */
 export const PATTERNS = [{ urlPattern: "*" }];
 
-/** A new session's token: 32 random bytes, hex. */
-export const newToken = () => randomBytes(32).toString("hex");
+const tokenCheck = (token: string) => createHash("sha256").update(token).digest();
 
 /** Chrome's flags for a session through the gate at the box's `port`: the proxy, no DNS of its own, no QUIC, WebRTC
  * proxied only. Loopback stays direct: a page the agent serves in its box. */
@@ -75,8 +74,7 @@ type Challenge = { source?: string; origin?: string };
 
 /**
  * The broker's answer to the gate's challenges in one session's Chrome: its own CDP session on the browser target,
- * with Fetch's auth handling on. `moveTo` carries it to a new connection to the same Chrome (a redial), `adopt` to a
- * new holder's, which makes a new token: Chrome, refused on the one it kept, asks again and gets it.
+ * with Fetch's auth handling on. A redial or a new holder keeps the same token for that Chrome.
  */
 export class EgressAuth {
   private stop: (() => void) | undefined;
@@ -89,16 +87,31 @@ export class EgressAuth {
     private cdp: Cdp,
     /** What the gate takes from this session's Chrome. */
     readonly token: string,
+    private readonly nonce: string,
     /** The broker's session on the browser target. */
     public session: string,
     /** The gate's port in the box. */
     private readonly port: number,
   ) {}
 
-  /** Starts answering on `cdp`, a just-launched Chrome on `flags(port)`, before any page loads. */
-  static async start(cdp: Cdp, token: string, port = EGRESS_PORT): Promise<EgressAuth> {
+  /** Starts answering on a new Chrome or takes over the browser in `kept`. */
+  static async start(cdp: Cdp, proxy: Proxy, browserId: string, port = EGRESS_PORT, kept?: EgressKept): Promise<EgressAuth> {
+    const nonce = kept?.nonce ?? randomBytes(32).toString("hex");
+    const token = proxy.egressToken(browserId, nonce);
+    if (kept) {
+      if (!kept.nonce || !kept.check) throw new Error("the routed browser needs a restart after an update; reopen it with session_start");
+      const check = Buffer.from(kept.check, "hex");
+      if (check.length !== 32 || !timingSafeEqual(check, tokenCheck(token))) {
+        throw new Error("the workspace's browser key changed; reopen the browser with session_start");
+      }
+      await cdp.call(undefined, "Target.detachFromTarget", { sessionId: kept.session }).catch(() => {});
+    }
+    return EgressAuth.attach(cdp, token, nonce, port);
+  }
+
+  private static async attach(cdp: Cdp, token: string, nonce: string, port: number): Promise<EgressAuth> {
     const session = await attachBrowser(cdp);
-    const auth = new EgressAuth(cdp, token, session, port);
+    const auth = new EgressAuth(cdp, token, nonce, session, port);
     auth.listen();
     try {
       await cdp.call(session, "Fetch.enable", { handleAuthRequests: true, patterns: PATTERNS });
@@ -111,7 +124,7 @@ export class EgressAuth {
 
   /** What a snapshot keeps of it. */
   kept(): EgressKept {
-    return { session: this.session };
+    return { session: this.session, nonce: this.nonce, check: tokenCheck(this.token).toString("hex") };
   }
 
   /**
@@ -121,17 +134,11 @@ export class EgressAuth {
   async moveTo(cdp: Cdp): Promise<void> {
     this.end();
     await cdp.call(undefined, "Target.detachFromTarget", { sessionId: this.session }).catch(() => {});
-    const next = await EgressAuth.start(cdp, this.token, this.port);
+    const next = await EgressAuth.attach(cdp, this.token, this.nonce, this.port);
     this.cdp = cdp;
     this.session = next.session;
     next.end();
     this.listen();
-  }
-
-  /** As `moveTo`, for a new holder of the session (broker.ts `adopt`): `kept` is what the holder before kept of it. */
-  static async adopt(cdp: Cdp, kept: EgressKept, port = EGRESS_PORT): Promise<EgressAuth> {
-    await cdp.call(undefined, "Target.detachFromTarget", { sessionId: kept.session }).catch(() => {});
-    return EgressAuth.start(cdp, newToken(), port);
   }
 
   private listen(): void {

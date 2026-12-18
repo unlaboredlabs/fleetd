@@ -50,6 +50,7 @@ export async function serveGate(socket: Duplex, gate: Gate): Promise<void> {
   } catch {
     return refuse(502, "Bad Gateway", "The workspace's own address for browsers couldn't be read.");
   }
+  if (!gate.token) return void socket.destroy();
   if (route.kind === "direct") {
     return refuse(403, "Forbidden", "The workspace's own address for browsers was turned off since this browser started: start a new browser session.");
   }
@@ -61,7 +62,10 @@ export async function serveGate(socket: Duplex, gate: Gate): Promise<void> {
     const why = (e as Error).message;
     return refuse(502, "Bad Gateway", `It couldn't reach ${target.host}:${target.port} through the workspace's own address: ${why}`, why);
   }
-  if (socket.destroyed) return void up.destroy();
+  if (socket.destroyed || !gate.token) {
+    up.destroy();
+    return void socket.destroy();
+  }
   up.on("error", () => {
     up.destroy();
     socket.destroy();
