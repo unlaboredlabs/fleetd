@@ -6,38 +6,62 @@
 // it has items, the person's own items set aside from before the team vault: each moved where it's used, or deleted.
 // The list holds metadata alone: no value is read until an item is opened and revealed (VaultItem.tsx), and the list
 // reads again on vault.changed.
-import { useLayoutEffect, useMemo, useState } from "react";
-import { ActionSheetIOS, ActivityIndicator, Alert, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
-import { useHub } from "../../hubContext";
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ActionSheetIOS, ActivityIndicator, Alert, Platform, Pressable, RefreshControl, SectionList, StyleSheet, Text, View, type SectionListData, type SectionListRenderItemInfo } from "react-native";
+import { shallowEqual, useHubSelect, useSession } from "../../hubContext";
+import { refOf } from "../../store";
 import { shape, space, type, useTheme } from "../../theme";
 import { haptics } from "../../ui/haptics";
 import { HoldMenu } from "../../ui/HoldMenu";
 import type { MenuItem } from "../../ui/Menu";
 import { Icon } from "../../ui/Icon";
-import { ListSection } from "../../ui/List";
+import { groupRowStyle, listStyles } from "../../ui/List";
 import { EmptyState } from "../../ui/States";
 import { SwipeGroup, SwipeRow, useSwipeGroup } from "../../ui/SwipeRow";
 import { confirmDestructive, errorWords, Problem, Symbol, useRead } from "../manage/parts";
-import { deleteItem, listItems, moveItem, vaultErrorWords, vaultHub } from "./api";
+import { deleteItem, listItems, moveItem, vaultErrorWords, vaultHub, type Whose } from "./api";
 import { KIND_WORDS, rowLine, sections, SET_ASIDE_WHY, sharedFrom, TEAM_KINDS, teamVault, titleOf } from "./model";
-import { KindTile, useVaultChanged, useVaultNav, useVaultRoute, whoseOf } from "./parts";
+import { KindTile, useVaultChanged, useVaultNav, useVaultRoute } from "./parts";
 import type { VaultItemSummary, VaultKind } from "./types";
+
+interface VaultSection {
+  readonly key: string;
+  readonly header: string;
+  readonly footer?: string | undefined;
+  readonly afterMain?: boolean | undefined;
+  readonly kind: "shown" | "setAside";
+  readonly data: readonly VaultItemSummary[];
+}
 
 export function Vault() {
   const t = useTheme();
   const navigation = useVaultNav();
   const key = useVaultRoute<"Vault">().params?.key;
-  const { state, session } = useHub();
+  const session = useSession();
+  const slice = useHubSelect(
+    (s) => ({
+      projectTitle: key === undefined ? undefined : s.projects?.[key]?.title,
+      projects: key === undefined ? undefined : s.projects,
+      team: teamVault(s.hub),
+      live: s.hub.phase === "live",
+    }),
+    shallowEqual,
+  );
   const hub = useMemo(() => vaultHub(session), [session]);
-  const { whose, project } = whoseOf(state, key);
-  const team = teamVault(state.hub);
+  const { whose, project } = useMemo<{ whose: Whose; project?: ReturnType<typeof refOf> & { title: string } }>(() => {
+    if (key === undefined) return { whose: { kind: "team" } };
+    const ref = refOf(key);
+    return { whose: { kind: "project", project: ref }, project: { ...ref, title: slice?.projectTitle ?? "This bot" } };
+  }, [key, slice?.projectTitle]);
+  const team = slice?.team ?? false;
   const list = useRead(() => listItems(hub, whose, team), [hub, key, team]);
   useVaultChanged(session, list.reload);
   const [query, setQuery] = useState("");
   const [gone, setGone] = useState<ReadonlySet<string>>(new Set());
   const [problem, setProblem] = useState<string | undefined>(undefined);
   const swipes = useSwipeGroup();
-  const live = state.hub.phase === "live";
+  const live = slice?.live ?? false;
+  const projects = slice?.projects;
 
   const add = (kind: VaultKind) => navigation.navigate("VaultEdit", { kind, ...(key === undefined ? {} : { key }) });
   const importFrom = () => navigation.navigate("VaultImport");
@@ -147,96 +171,202 @@ export function Vault() {
   };
 
   const r = list.value;
-  const items = r?.ok === true ? r.value.items.filter((i) => !gone.has(i.itemId)) : [];
-  const setAside = r?.ok === true ? r.value.setAside.filter((i) => !gone.has(i.itemId) && i.deletedMs === undefined) : [];
-  const shown = sections(items, query);
+  const items = useMemo(() => (r?.ok === true ? r.value.items.filter((i) => !gone.has(i.itemId)) : []), [r, gone]);
+  const itemsById = useMemo(() => new Map(items.map((i) => [i.itemId, i])), [items]);
+  const setAside = useMemo(() => (r?.ok === true ? r.value.setAside.filter((i) => !gone.has(i.itemId) && i.deletedMs === undefined) : []), [r, gone]);
+  const shown = useMemo(() => sections(items, query), [items, query]);
+
+  const actionsRef = useRef({ remove, move, setAsideActions });
+  actionsRef.current = { remove, move, setAsideActions };
+
+  const onOpenItem = useCallback(
+    (item: VaultItemSummary, notUsed: string | undefined) => {
+      haptics.tap();
+      navigation.navigate("VaultItem", { itemId: item.itemId, item, ...(key === undefined ? {} : { key }), ...(notUsed === undefined ? {} : { notUsed }) });
+    },
+    [navigation, key],
+  );
+  const onEditItem = useCallback(
+    (item: VaultItemSummary) => navigation.navigate("VaultEdit", { kind: item.kind, item, ...(key === undefined ? {} : { key }) }),
+    [navigation, key],
+  );
+  const onDeleteItem = useCallback((item: VaultItemSummary) => actionsRef.current.remove(item), []);
+  const onMoveItem = useCallback((item: VaultItemSummary) => actionsRef.current.move(item), []);
+  const onSetAsidePress = useCallback((item: VaultItemSummary) => actionsRef.current.setAsideActions(item), []);
+
+  const listSections = useMemo<readonly VaultSection[]>(() => {
+    const out: VaultSection[] = [];
+    if (r?.ok === true && items.length > 0 && shown.length > 0) {
+      shown.forEach((s, idx) => {
+        out.push({ key: `s:${s.kind}`, header: s.header, kind: "shown", data: s.items, afterMain: idx === shown.length - 1 });
+      });
+    }
+    if (setAside.length > 0) {
+      out.push({ key: "setAside", header: "Set Aside", footer: SET_ASIDE_WHY, kind: "setAside", data: setAside });
+    }
+    return out;
+  }, [r, items.length, shown, setAside]);
+
+  const afterMainNode = (
+    <>
+      <Problem text={problem} />
+      {r?.ok === true && items.length > 0 && query === "" ? (
+        <Text style={[type.footnote, styles.footer, { color: t.secondary }]}>
+          {project === undefined ? "Every bot's agents fill these without seeing them. Every use is logged." : `${project.title}'s agents get these when they start. Every use is logged.`}
+        </Text>
+      ) : null}
+    </>
+  );
+
+  const hasShown = r?.ok === true && items.length > 0 && shown.length > 0;
+  const headerNode =
+    r === undefined ? (
+      <ActivityIndicator style={styles.loading} color={t.secondary} />
+    ) : !r.ok ? (
+      <Problem text={`Couldn't read the vault: ${vaultErrorWords(r.error) ?? errorWords(r.error)}`} />
+    ) : items.length === 0 ? (
+      <EmptyState
+        icon="lock"
+        title={project === undefined ? "Workspace Vault" : "No Variables Yet"}
+        body={project === undefined ? "Logins, cards and addresses every bot's agents use without seeing them." : `Variables ${project.title}'s agents get when they start.`}
+        {...(live ? { action: project === undefined ? { label: "Add Login", onPress: () => add("login") } : { label: "Add Variable", onPress: () => add("env") } } : {})}
+      />
+    ) : shown.length === 0 ? (
+      <EmptyState icon="search" title="No Results" body={`Nothing in the vault matches “${query.trim()}”.`} />
+    ) : null;
+
+  const renderSectionHeader = useCallback(
+    ({ section }: { section: SectionListData<VaultItemSummary, VaultSection> }) => (
+      <Text style={[type.headline, listStyles.sectionHeader, { color: t.label }]} accessibilityRole="header">
+        {section.header}
+      </Text>
+    ),
+    [t.label],
+  );
+
+  const renderSectionFooter = useCallback(
+    ({ section }: { section: SectionListData<VaultItemSummary, VaultSection> }) => (
+      <>
+        {section.footer === undefined ? null : <Text style={[type.footnote, listStyles.sectionFooter, { color: t.secondary }]}>{section.footer}</Text>}
+        {section.afterMain === true ? afterMainNode : null}
+      </>
+    ),
+    [t.secondary, problem, r, items.length, query, project],
+  );
+
+  const renderItem = useCallback(
+    ({ item, index, section }: SectionListRenderItemInfo<VaultItemSummary, VaultSection>) => {
+      const wrap = groupRowStyle(index, section.data.length, t.cell);
+      if (section.kind === "setAside") {
+        return (
+          <View style={wrap}>
+            <SetAsideRow item={item} live={live} onPress={onSetAsidePress} onMove={onMoveItem} onDelete={onDeleteItem} />
+          </View>
+        );
+      }
+      // Another bot's variable shared with this one: changed in that bot's Vault, not here.
+      const from = sharedFrom(key, item);
+      const fromName = from === undefined ? undefined : (projects?.[`${from.machineId}/${from.projectId}`]?.title ?? from.projectId);
+      const notUsed = notUsedLine(item, itemsById, key);
+      const mine = item.canEdit && live && from === undefined;
+      const note = [fromName === undefined ? undefined : `From ${fromName}`, notUsed === undefined ? undefined : "Not used here"].filter(Boolean).join(", ");
+      return (
+        <View style={wrap}>
+          <ItemRow item={item} note={note} notUsed={notUsed} mine={mine} onOpen={onOpenItem} onEdit={onEditItem} onDelete={onDeleteItem} />
+        </View>
+      );
+    },
+    [t.cell, live, key, projects, itemsById, onSetAsidePress, onMoveItem, onDeleteItem, onOpenItem, onEditItem],
+  );
 
   return (
     <SwipeGroup swipes={swipes}>
-      <ScrollView
+      {/* What the whole team signs in to once, every bot's agents use (D592). */}
+      <SectionList<VaultItemSummary, VaultSection>
         style={{ backgroundColor: t.grouped }}
+        sections={listSections}
+        keyExtractor={itemKey}
+        stickySectionHeadersEnabled={false}
+        initialNumToRender={16}
+        maxToRenderPerBatch={10}
+        windowSize={5}
         contentInsetAdjustmentBehavior="automatic"
         keyboardDismissMode="on-drag"
         contentContainerStyle={{ paddingBottom: space.xxl }}
         onScrollBeginDrag={swipes.close}
         onTouchStart={swipes.touched}
         refreshControl={<RefreshControl refreshing={false} onRefresh={list.reload} tintColor={t.secondary} />}
-      >
-        {r === undefined ? (
-          <ActivityIndicator style={styles.loading} color={t.secondary} />
-        ) : !r.ok ? (
-          <Problem text={`Couldn't read the vault: ${vaultErrorWords(r.error) ?? errorWords(r.error)}`} />
-        ) : items.length === 0 ? (
-          <EmptyState
-            icon="lock"
-            title={project === undefined ? "Workspace Vault" : "No Variables Yet"}
-            body={project === undefined ? "Logins, cards and addresses every bot's agents use without seeing them." : `Variables ${project.title}'s agents get when they start.`}
-            {...(live ? { action: project === undefined ? { label: "Add Login", onPress: () => add("login") } : { label: "Add Variable", onPress: () => add("env") } } : {})}
-          />
-        ) : shown.length === 0 ? (
-          <EmptyState icon="search" title="No Results" body={`Nothing in the vault matches “${query.trim()}”.`} />
-        ) : (
-          shown.map((s) => (
-            <ListSection key={s.kind} header={s.header}>
-              {s.items.map((item) => {
-                // Another bot's variable shared with this one: changed in that bot's Vault, not here.
-                const from = sharedFrom(key, item);
-                const fromName = from === undefined ? undefined : (state.projects?.[`${from.machineId}/${from.projectId}`]?.title ?? from.projectId);
-                const notUsed = notUsedLine(item, items, key);
-                const mine = item.canEdit && live && from === undefined;
-                return (
-                  <ItemRow
-                    key={item.itemId}
-                    icon
-                    item={item}
-                    note={[fromName === undefined ? undefined : `From ${fromName}`, notUsed === undefined ? undefined : "Not used here"].filter(Boolean).join(", ")}
-                    {...(mine ? { onDelete: () => remove(item) } : {})}
-                    onPress={() => {
-                      haptics.tap();
-                      navigation.navigate("VaultItem", { itemId: item.itemId, item, ...(key === undefined ? {} : { key }), ...(notUsed === undefined ? {} : { notUsed }) });
-                    }}
-                    onEdit={mine ? () => navigation.navigate("VaultEdit", { kind: item.kind, item, ...(key === undefined ? {} : { key }) }) : undefined}
-                  />
-                );
-              })}
-            </ListSection>
-          ))
-        )}
-        <Problem text={problem} />
-        {r?.ok === true && items.length > 0 && query === "" ? (
-          <Text style={[type.footnote, styles.footer, { color: t.secondary }]}>
-            {project === undefined ? "Every bot's agents fill these without seeing them. Every use is logged." : `${project.title}'s agents get these when they start. Every use is logged.`}
-          </Text>
-        ) : null}
-        {setAside.length === 0 ? null : (
-          <ListSection header="Set Aside" footer={SET_ASIDE_WHY}>
-            {setAside.map((item) => (
-              <ItemRow
-                key={item.itemId}
-                icon
-                item={item}
-                onPress={() => setAsideActions(item)}
-                menu={[
-                  { label: moveWord(item), icon: item.kind === "env" ? "folder" : "import", onPress: () => move(item) },
-                  { label: "Delete", icon: "trash", destructive: true, onPress: () => remove(item) },
-                ]}
-                {...(live ? { onDelete: () => remove(item) } : {})}
-              />
-            ))}
-          </ListSection>
-        )}
-        {/* What the whole team signs in to once, every bot's agents use (D592). */}
-      </ScrollView>
+        ListHeaderComponent={
+          <>
+            {headerNode}
+            {!hasShown ? afterMainNode : null}
+          </>
+        }
+        renderSectionHeader={renderSectionHeader}
+        renderSectionFooter={renderSectionFooter}
+        renderItem={renderItem}
+      />
     </SwipeGroup>
   );
 }
+
+const itemKey = (item: VaultItemSummary): string => item.itemId;
 
 const TRASH = "It stays in the trash for 30 days.";
 
 const SYMBOL: Readonly<Record<VaultKind, "key" | "creditcard" | "house" | "terminal">> = { login: "key", card: "creditcard", address: "house", env: "terminal" };
 
-/** `icon` is ListSection's sign to inset the separator past the tile. */
-function ItemRow({
+const moveWordLabel = (item: VaultItemSummary) => (item.kind === "env" ? "Add to a Bot…" : "Move to Workspace Vault");
+
+const SetAsideRow = memo(function SetAsideRow({
+  item,
+  live,
+  onPress,
+  onMove,
+  onDelete,
+}: {
+  item: VaultItemSummary;
+  live: boolean;
+  onPress: (item: VaultItemSummary) => void;
+  onMove: (item: VaultItemSummary) => void;
+  onDelete: (item: VaultItemSummary) => void;
+}) {
+  const menu = useMemo<readonly MenuItem[]>(
+    () => [
+      { label: moveWordLabel(item), icon: item.kind === "env" ? "folder" : "import", onPress: () => onMove(item) },
+      { label: "Delete", icon: "trash", destructive: true, onPress: () => onDelete(item) },
+    ],
+    [item, onMove, onDelete],
+  );
+  const handlePress = useCallback(() => onPress(item), [onPress, item]);
+  const handleDelete = useCallback(() => onDelete(item), [onDelete, item]);
+  return <ItemRowFace item={item} onPress={handlePress} menu={menu} {...(live ? { onDelete: handleDelete } : {})} />;
+});
+
+const ItemRow = memo(function ItemRow({
+  item,
+  note,
+  notUsed,
+  mine,
+  onOpen,
+  onEdit,
+  onDelete,
+}: {
+  item: VaultItemSummary;
+  note: string;
+  notUsed: string | undefined;
+  mine: boolean;
+  onOpen: (item: VaultItemSummary, notUsed: string | undefined) => void;
+  onEdit: (item: VaultItemSummary) => void;
+  onDelete: (item: VaultItemSummary) => void;
+}) {
+  const handlePress = useCallback(() => onOpen(item, notUsed), [onOpen, item, notUsed]);
+  const handleEdit = useCallback(() => onEdit(item), [onEdit, item]);
+  const handleDelete = useCallback(() => onDelete(item), [onDelete, item]);
+  return <ItemRowFace item={item} note={note} onPress={handlePress} {...(mine ? { onEdit: handleEdit, onDelete: handleDelete } : {})} />;
+});
+
+function ItemRowFace({
   item,
   note,
   onPress,
@@ -245,7 +375,6 @@ function ItemRow({
   menu: given,
 }: {
   item: VaultItemSummary;
-  icon: true;
   /** Where it comes from and whether this bot uses it, after its line. */
   note?: string;
   onPress: () => void;
@@ -294,9 +423,9 @@ const styles = StyleSheet.create({
 });
 
 /** Why the bot `key` doesn't get a variable its Vault lists: the item of the same name that wins there, in words. */
-function notUsedLine(item: VaultItemSummary, listed: readonly VaultItemSummary[], key: string | undefined): string | undefined {
+function notUsedLine(item: VaultItemSummary, listed: ReadonlyMap<string, VaultItemSummary>, key: string | undefined): string | undefined {
   if (item.shadowedBy === undefined) return undefined;
-  const won = listed.find((i) => i.itemId === item.shadowedBy);
+  const won = listed.get(item.shadowedBy);
   return won !== undefined && sharedFrom(key, won) === undefined
     ? "Not used here: this bot's own variable of this name wins."
     : "Not used here: another bot's of this name, shared earlier, wins.";

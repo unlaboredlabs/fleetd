@@ -2,10 +2,11 @@
 // or an order's title as the workspace has it now, from the open orders or read once; a plain word for one that is gone
 // or a kind with no name. Drawn inside a Text, a weight above the words around it, in their own colour. The id stays in
 // what a bubble's Copy takes, the words as written.
-import { Fragment, useContext, useEffect, useMemo, useState } from "react";
+import { Fragment, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { StyleSheet, Text } from "react-native";
 import { refWord, splitRefs, type Ref } from "../../../desktop/src/shared/refs";
-import { SessionContext, useHubSelect } from "../hubContext";
+import type { OrderCard } from "../desktop";
+import { HubStoreContext, SessionContext } from "../hubContext";
 import type { Session } from "../session";
 
 /** Titles read once per workspace session: id → title, or null for one the workspace doesn't have. */
@@ -56,24 +57,45 @@ const sameTitles = (a: readonly (string | undefined)[], b: readonly (string | un
 };
 
 const EMPTY_TITLES: readonly (string | undefined)[] = [];
+const noSubscribe = () => () => undefined;
+
+interface OrderIndex {
+  readonly orders: Map<string, string>;
+  readonly agents: Map<string, string>;
+}
+
+const orderIndexCache = new WeakMap<readonly OrderCard[], OrderIndex>();
+
+const indexOrders = (orders: readonly OrderCard[]): OrderIndex => {
+  const cached = orderIndexCache.get(orders);
+  if (cached !== undefined) return cached;
+  const orderMap = new Map<string, string>();
+  const agentMap = new Map<string, string>();
+  for (const o of orders) {
+    orderMap.set(o.workstreamId, o.title);
+    for (const l of o.lanes) {
+      if (l.taskId !== undefined && !agentMap.has(l.taskId)) agentMap.set(l.taskId, l.title);
+    }
+  }
+  const built: OrderIndex = { orders: orderMap, agents: agentMap };
+  orderIndexCache.set(orders, built);
+  return built;
+};
 
 /** Each id's title, live, in order; undefined while it is read or when it can't be known. */
 const useTitles = (refs: readonly Ref[]): readonly (string | undefined)[] => {
   const session = useContext(SessionContext) ?? undefined;
-  const open =
-    useHubSelect(
-      (s) => {
-        if (refs.length === 0) return EMPTY_TITLES;
-        const orders = s.orders;
-        return refs.map((r) => {
-          if (r.kind === "order") return orders.find((o) => o.workstreamId === r.id)?.title;
-          if (r.kind !== "agent") return undefined;
-          for (const o of orders) for (const l of o.lanes) if (l.taskId === r.id) return l.title;
-          return undefined;
-        });
-      },
-      sameTitles,
-    ) ?? EMPTY_TITLES;
+  const store = useContext(HubStoreContext);
+  const cache = useRef<readonly (string | undefined)[]>(EMPTY_TITLES);
+  const active = refs.length > 0 && store !== null;
+  const open = useSyncExternalStore(active ? store.subscribe : noSubscribe, () => {
+    if (!active) return EMPTY_TITLES;
+    const idx = indexOrders(store.getState().orders);
+    const next = refs.map((r) => (r.kind === "order" ? idx.orders.get(r.id) : r.kind === "agent" ? idx.agents.get(r.id) : undefined));
+    if (sameTitles(cache.current, next)) return cache.current;
+    cache.current = next;
+    return next;
+  });
   const [, setRead] = useState(0);
   // What still needs a read, as its ids: the effect runs again only when that changes, never on a redraw alone.
   const wanted = (session === undefined || refs.length === 0 ? [] : refs.filter((r, i) => open[i] === undefined && (r.kind === "agent" || r.kind === "order") && known(session, r.id) === undefined && !resting(session, r.id)))

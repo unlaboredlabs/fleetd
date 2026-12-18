@@ -1,10 +1,20 @@
 import { Children, createContext, isValidElement, useContext, type ReactNode } from "react";
-import { Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
+import { Pressable, StyleSheet, Text, useWindowDimensions, View, type ViewStyle } from "react-native";
 import { shape, space, TOUCH, type, useTheme } from "../theme";
 import { Icon, type IconName } from "./Icon";
 
 /** Rows in a `plain` section: flush with its label, on the page's ground. */
-const Plain = createContext(false);
+export const Plain = createContext(false);
+
+/** Wraps a virtualized SectionList/FlatList row so it matches ListSection's rounded grouped container pixel-for-pixel. */
+export const groupRowStyle = (index: number, count: number, backgroundColor: string): ViewStyle => ({
+  marginHorizontal: space.lg,
+  backgroundColor,
+  borderCurve: "continuous",
+  overflow: "hidden",
+  ...(index === 0 ? { borderTopLeftRadius: shape.group, borderTopRightRadius: shape.group } : {}),
+  ...(index === count - 1 ? { borderBottomLeftRadius: shape.group, borderBottomRightRadius: shape.group } : {}),
+});
 
 export function ListSection({ header, footer, plain = false, children }: { header?: string; footer?: string; plain?: boolean; children: ReactNode }) {
   const t = useTheme();
@@ -112,12 +122,16 @@ export function ListRow({
   );
 }
 
-const styles = StyleSheet.create({
+export const listStyles = StyleSheet.create({
   section: { marginHorizontal: space.lg, marginTop: space.xl },
+  sectionHeader: { marginHorizontal: space.lg, marginTop: space.xl, paddingBottom: space.sm },
+  sectionSpacer: { height: space.xl },
+  sectionFooter: { marginHorizontal: space.lg, paddingTop: space.sm },
   header: { paddingBottom: space.sm },
   footer: { paddingTop: space.sm },
   group: { borderRadius: shape.group, borderCurve: "continuous", overflow: "hidden" },
   plainRow: { paddingHorizontal: 0, minHeight: TOUCH + 4 },
+  plainWrap: { marginHorizontal: space.lg },
   row: { flexDirection: "row", alignItems: "center", gap: space.md, minHeight: shape.row, paddingHorizontal: space.lg, paddingVertical: 11 },
   tile: { width: 29, height: 29, borderRadius: 7, alignItems: "center", justifyContent: "center" },
   title: { flexShrink: 0, maxWidth: "60%" },
@@ -126,3 +140,4 @@ const styles = StyleSheet.create({
   shortValue: { maxWidth: "40%", flexShrink: 1 },
   dot: { width: 7, height: 7, borderRadius: 3.5, marginLeft: "auto", marginRight: -space.xs },
 });
+const styles = listStyles;
