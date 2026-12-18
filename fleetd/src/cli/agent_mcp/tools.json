@@ -2729,7 +2729,7 @@
    "lead": true,
    "worker": true,
    "browser": false,
-   "description": "CPU/GB, no model. Root setup ($FLEETD_SETUP_SECRET_FILE), then unprivileged Bash ($FLEETD_SECRET_FILE). Give 0600 paths in TMPDIR or a bot variable name, never values. Reuse attemptRef to retry.",
+   "description": "CPU/GB, no model. Root setup ($FLEETD_SETUP_SECRET_FILE), then unprivileged Bash ($FLEETD_SECRET_FILE). Secrets: 0600 TMPDIR paths or bot variable names, never values. Reuse attemptRef to retry.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -2748,6 +2748,7 @@
      },
      "files": {
       "type": "array",
+      "description": "$FLEETD_INPUT_DIR: workdir/TMPDIR path or base64 data, 16 MiB total.",
       "maxItems": 100,
       "items": {
        "type": "object",
@@ -2755,23 +2756,21 @@
         "name": {
          "type": "string"
         },
-        "data": {
-         "type": "string",
-         "description": "Base64. Setup: $FLEETD_INPUT_DIR."
-        },
+        "data": { "type": "string" },
+        "path": { "type": "string" },
         "sha256": {
          "type": "string"
         }
        },
        "required": [
         "name",
-        "data",
         "sha256"
        ]
       }
      },
      "secretName": { "type": "string" },
      "secretFile": { "type": "string" },
+     "setupSecretName": { "type": "string" },
      "setupSecretFile": { "type": "string" },
      "runtime": { "type": "string", "enum": ["podman"] }
     },

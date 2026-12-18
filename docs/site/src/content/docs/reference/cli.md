@@ -644,7 +644,7 @@ Start a command without a model on a fresh fleetd computer or return the origina
 ```text
 fleetd job run --size <cpu/gb> --setup <path> --setup-sha256 <hex> --command <bash>
     [--timeout <seconds>] [--input <path>[:sha256]]... [--secret-file <path> | --secret-name <variable>]
-    [--setup-secret-file <path>] [--runtime podman] [--ref <attempt>]
+    [--setup-secret-file <path> | --setup-secret-name <variable>] [--runtime podman] [--ref <attempt>]
     [--bot <machine>/<bot> --workspace <url> --key-file <key>]
 ```
 

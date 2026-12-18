@@ -3,7 +3,7 @@
 
 /** `[name, description]`, in the table's order. */
 export const DESCRIPTIONS: [name: string, description: string][] = [
-  ["job_run", "Start one model-free job on a fresh fleetd computer. Hash-checked root setup can read sealedSetupSecret. The unprivileged command can use rootless Podman and secretName or sealedSecret. Never give plaintext."],
+  ["job_run", "Start one model-free job on a fresh fleetd computer. Hash-checked root setup can read setupSecretName or sealedSetupSecret. The unprivileged command can use rootless Podman and secretName or sealedSecret. Never give plaintext."],
   ["job_show", "One job of this bot by jobId or attemptRef (give exactly one): state, acknowledgments, exit code, output tail, times, size and cost."],
   ["job_cancel", "Stop a job of this bot and release its computer."],
   ["job_list", "Recent jobs of this bot, newest first."],
