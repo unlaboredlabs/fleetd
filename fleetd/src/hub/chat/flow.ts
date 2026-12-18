@@ -1394,15 +1394,15 @@ export function states(hub: Hub): ProjectChatState[] {
   for (const lead of leads(hub).records.leadsList()) {
     leadThreads.set(`${lead.projectRef.machineId}/${lead.projectRef.projectId}`, threadOf(lead));
   }
-  const threadIds = [...new Set([...leadThreads.values()].map((t) => t.threadId))];
+  const threadPairs = [...new Map([...leadThreads.values()].map((t) => [`${t.machineId}\0${t.threadId}`, [t.machineId, t.threadId] as const])).values()];
   const threadStates = new Map<string, { status?: string; asleep?: boolean }>();
-  if (threadIds.length > 0) {
+  if (threadPairs.length > 0) {
     for (const row of hub.db.conn
       .query<{ m: string; t: string; status: string | null; asleep: number | boolean | null }, [string]>(
         `SELECT machine_id AS m, thread_id AS t, json_extract(data, '$.status') AS status, json_extract(data, '$.asleep') AS asleep
-         FROM threads WHERE thread_id IN (SELECT value FROM json_each(?))`,
+         FROM threads WHERE (machine_id, thread_id) IN (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?))`,
       )
-      .all(JSON.stringify(threadIds))) {
+      .all(JSON.stringify(threadPairs))) {
       threadStates.set(`${row.m}/${row.t}`, {
         ...(row.status !== null ? { status: row.status } : {}),
         ...(row.asleep === 1 || row.asleep === true ? { asleep: true } : {}),

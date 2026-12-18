@@ -66,14 +66,14 @@ export function clearHttpsFrontCache(hub: Hub): void {
 }
 
 /** The hub's https address: its `--url` when https, else its Tailscale Serve front; undefined when it has neither. */
-export async function httpsFront(hub: Hub): Promise<string | undefined> {
+export async function httpsFront(hub: Hub, opts?: { fresh?: boolean }): Promise<string | undefined> {
   const url = hub.config.url?.trim();
   if (url?.startsWith("https://")) return url.replace(/\/+$/, "");
   const fn = serveStatus(hub);
   const key = `${hub.config.listen.host}:${hub.config.listen.port}`;
   const now = hub.clock.now();
   const cached = frontCache.get(hub);
-  if (cached && cached.fn === fn && cached.key === key && now >= cached.at && now - cached.at < CACHE_MS) {
+  if (!opts?.fresh && cached && cached.fn === fn && cached.key === key && now >= cached.at && now - cached.at < CACHE_MS) {
     return cached.value;
   }
   const status = await fn();

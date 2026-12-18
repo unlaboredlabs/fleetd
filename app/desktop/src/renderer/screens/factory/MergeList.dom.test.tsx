@@ -67,3 +67,48 @@ it("virtualizes long merge tables on initial render and after expanding all rows
   expect(expanded).toBeGreaterThan(0);
   expect(expanded).toBeLessThanOrEqual(MERGE_VIRTUAL_OVER);
 });
+
+it("measures scrollMargin when scroller and virtualized rows mount in the same commit", async () => {
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(800);
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+    return this.tagName === "TR" ? 54 : 800;
+  });
+  vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(8000);
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    return new DOMRect(0, this.tagName === "TR" ? 2200 : 0, 1000, this.tagName === "TR" ? 54 : 800);
+  });
+  const scrollRef: { current: HTMLDivElement | null } = { current: null };
+  const merges = makeMerges(100);
+  await act(async () => {
+    dom.root.render(
+      <UiProvider>
+        <div ref={scrollRef} style={{ height: 800, overflow: "auto" }}>
+          <MergeList
+            merges={merges}
+            total={100}
+            coverage={[]}
+            sort={{ key: "date", desc: true }}
+            onSort={() => undefined}
+            onShowAll={() => undefined}
+            orderTitle={() => undefined}
+            orderHref={() => undefined}
+            scrollRef={scrollRef}
+          />
+        </div>
+      </UiProvider>,
+    );
+    await Promise.resolve();
+  });
+  await settle();
+  await act(async () => {
+    if (scrollRef.current !== null) {
+      scrollRef.current.scrollTop = 3900;
+      scrollRef.current.dispatchEvent(new Event("scroll"));
+    }
+    await Promise.resolve();
+  });
+  const firstIdx = Number(dom.host.querySelector<HTMLElement>("tbody tr[data-index]")?.dataset.index);
+  // With scrollMargin 2200 and scrollTop 3900, visible table starts around 1700px (~row 31), minus overscan 6 (~row 25-30).
+  expect(firstIdx).toBeGreaterThanOrEqual(20);
+  expect(firstIdx).toBeLessThanOrEqual(36);
+});

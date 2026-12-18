@@ -90,7 +90,7 @@ export async function returnFor(hub: Hub, base: URL): Promise<Return> {
   const via = origin !== undefined ? { via: origin } : {};
   const own = (at: string) => ({ redirect: `${at}/oauth/callback`, ...via });
   if (base.protocol === "https:") return own(base.toString().replace(/\/+$/, ""));
-  const front = await httpsFront(hub);
+  const front = await httpsFront(hub, { fresh: true });
   if (front !== undefined) return own(front);
   if (origin !== undefined && returnPageOn(hub) && (await returnPageUp(hub))) return { redirect: returnPageUrl(), ...via };
   return own(base.toString().replace(/\/+$/, ""));
@@ -128,7 +128,7 @@ const BY_HAND = (https: number, target: string) =>
  * of PORTS, then the address is read back. Throws a plain line and the fix by hand when it can't.
  */
 export async function addHttps(hub: Hub): Promise<SignIns> {
-  if ((await httpsFront(hub)) !== undefined) return signIns(hub);
+  if ((await httpsFront(hub, { fresh: true })) !== undefined) return signIns(hub);
   const { host, port } = hub.config.listen;
   const bare = host.replace(/^\[|\]$/g, "");
   const target = `http://${isIP(bare) !== 0 && isUnspecified(bare) ? "127.0.0.1" : isIP(bare) === 6 ? `[${bare}]` : bare}:${port}`;

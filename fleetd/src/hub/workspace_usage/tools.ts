@@ -6,6 +6,7 @@ import type { WorkspaceUsageOutput } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Registry } from "../api/registry.ts";
+import { metricsVersion } from "../metrics/store.ts";
 import { dateText, localDate, zone } from "../metrics/zone.ts";
 import { administrator } from "../people/tools.ts";
 import { people } from "../people/store.ts";
@@ -88,7 +89,7 @@ export function register(tools: Registry): void {
       .get()!;
     const peopleSig = peopleList.map((p) => `${p.personId}:${p.name}:${p.role}:${p.removedAt ?? ""}`).join("|");
     const botsSig = [...bots.entries()].map(([k, v]) => `${k}:${v}`).join("|");
-    const sig = `${dateText(localDate(now, tz))}|${stats.f}|${stats.m}|${stats.r}|${stats.s}|${stats.q}|${stats.run}|${stats.w}|${stats.fb}|${stats.pr}|${peopleSig}|${botsSig}`;
+    const sig = `v${metricsVersion(c)}|${dateText(localDate(now, tz))}|${stats.f}|${stats.m}|${stats.r}|${stats.s}|${stats.q}|${stats.run}|${stats.w}|${stats.fb}|${stats.pr}|${peopleSig}|${botsSig}`;
     const cacheKey = `${days}\u0000${tz}`;
     let map = usageCache.get(hub);
     const cached = map?.get(cacheKey);

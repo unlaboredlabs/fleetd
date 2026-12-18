@@ -18,7 +18,7 @@ import type { ProjectRef } from "../src/shared/contracts.ts";
 import { MACHINE, seed, type Seeded } from "./hub_seed.ts";
 
 /** The tables that grow with a workspace's age: a statement that walks one whole is a full scan. */
-const BIG = ["events", "chat_messages", "tasks", "changes", "workstreams", "requests", "agent_messages"];
+const BIG = ["events", "chat_messages", "tasks", "threads", "changes", "workstreams", "requests", "agent_messages"];
 
 /**
  * Each hot read: its input and its warm call's statement budget (about 1.3 times today's on this seed, so a new
@@ -162,5 +162,11 @@ describe("hot reads", () => {
     expect(
       planText(`SELECT COUNT(*) FROM time_spans WHERE role = 'reviewer' AND kind = 1`),
     ).toContain("time_spans_reviewer");
+    const threadPlan = planText(
+      `SELECT machine_id AS m, thread_id AS t FROM threads
+       WHERE (machine_id, thread_id) IN (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each('[["m1","t1"]]'))`,
+    );
+    expect(threadPlan).toContain("SEARCH threads");
+    expect(threadPlan).not.toContain("SCAN threads");
   });
 });

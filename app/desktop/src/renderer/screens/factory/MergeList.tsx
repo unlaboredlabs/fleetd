@@ -170,6 +170,7 @@ function VirtualMergeRows({
 }: { rows: readonly MetricsMerge[]; scrollRef: RefObject<HTMLDivElement | null> } & Pick<MergeListProps, "coverage" | "orderTitle" | "orderHref">) {
   const anchorRef = useRef<HTMLTableRowElement>(null);
   const [scrollMargin, setScrollMargin] = useState(() => lastMergeScrollMargin);
+  const observerRef = useRef<{ scroller: HTMLDivElement; disconnect: () => void } | null>(null);
   useLayoutEffect(() => {
     const scroller = scrollRef.current;
     const anchor = anchorRef.current;
@@ -182,9 +183,40 @@ function VirtualMergeRows({
     measure();
     if (typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(measure);
+    ro.observe(scroller);
     const frame = scroller.firstElementChild;
     if (frame !== null) ro.observe(frame);
-    return () => ro.disconnect();
+    const disconnect = () => ro.disconnect();
+    observerRef.current = { scroller, disconnect };
+    return () => {
+      disconnect();
+      if (observerRef.current?.disconnect === disconnect) observerRef.current = null;
+    };
+  }, [scrollRef, rows.length]);
+  // When the scroller mounts in the same commit as VirtualMergeRows (e.g. cached metrics), React attaches its ref
+  // after this child's layout effect; install the observer once the commit completes.
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    const anchor = anchorRef.current;
+    if (!scroller || !anchor || observerRef.current?.scroller === scroller) return;
+    const measure = () => {
+      const next = anchor.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+      if (next > 0) lastMergeScrollMargin = next;
+      setScrollMargin((prev) => (Math.abs(prev - next) < 1 ? prev : next));
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(scroller);
+    const frame = scroller.firstElementChild;
+    if (frame !== null) ro.observe(frame);
+    const disconnect = () => ro.disconnect();
+    observerRef.current?.disconnect();
+    observerRef.current = { scroller, disconnect };
+    return () => {
+      disconnect();
+      if (observerRef.current?.disconnect === disconnect) observerRef.current = null;
+    };
   }, [scrollRef, rows.length]);
   // TanStack Virtual returns a mutable instance the React Compiler can't memoize; this component opts out of it.
   // eslint-disable-next-line react-hooks/incompatible-library

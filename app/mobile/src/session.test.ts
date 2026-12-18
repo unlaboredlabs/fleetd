@@ -295,4 +295,57 @@ describe("Session", () => {
     expect(session.state.corpus["m1/p0"]?.[0]?.text).toBe("already here");
     session.stop();
   });
+
+  it("fetches chat history instead of reusing a loaded chat that has missing sequences", async () => {
+    const hub = fakeHub();
+    const p = project("inbox", "Ada");
+    const session = new Session({ hub: "http://devbox:4790", key: "key_abc", transport: hub.transport });
+    session.start();
+    hub.ready();
+    hub.link.frame({ t: "snapshot", cursor: 1, attention: [], machines: [], projects: [p], chats: [] });
+    await flush();
+
+    session.openChat(KEY);
+    await flush();
+    hub.answer("chat_history", { messages: [message(1, "hi")], moreBefore: false, moreAfter: false, state: snapshot.chats[0] });
+    await flush();
+    session.leaveChat(KEY);
+    hub.link.frame({ t: "event", seq: 2, type: "chat.message", at: new Date().toISOString(), data: { projectRef: { machineId: "m1", projectId: "inbox" }, messageId: "msg2", seq: 2, author: "lead", state: "final" } });
+    await flush();
+    expect(session.state.chats[KEY]?.missing).toEqual([2]);
+
+    const before = hub.sentOf("call").filter((c) => c.tool === "chat_history").length;
+    const run = session.readCorpus();
+    await flush();
+    expect(hub.sentOf("call").filter((c) => c.tool === "chat_history").length).toBe(before + 1);
+    hub.answer("chat_history", page([message(1, "hi"), message(2, "long reply")]));
+    await run;
+    expect(session.state.corpus[KEY]?.map((m) => m.seq)).toEqual([1, 2]);
+    session.stop();
+  });
+
+  it("retries readCorpus when a resync snapshot arrives mid-flight", async () => {
+    const hub = fakeHub();
+    const p = project("inbox", "Ada");
+    const session = new Session({ hub: "http://devbox:4790", key: "key_abc", transport: hub.transport });
+    session.start();
+    hub.ready();
+    const snap = { t: "snapshot" as const, cursor: 1, attention: [], machines: [], projects: [p], chats: [] };
+    hub.link.frame(snap);
+    await flush();
+
+    const run = session.readCorpus();
+    await flush();
+    const first = hub.sentOf("call").filter((c) => c.tool === "chat_history" && (c.input as { limit?: number }).limit === 50).at(-1)!;
+    hub.link.frame({ ...snap, cursor: 2 });
+    hub.link.frame({ t: "result", id: first.id, output: page([message(1, "old")]) });
+    await flush();
+
+    const retry = hub.sentOf("call").filter((c) => c.tool === "chat_history" && (c.input as { limit?: number }).limit === 50).at(-1)!;
+    expect(retry.id).not.toBe(first.id);
+    hub.link.frame({ t: "result", id: retry.id, output: page([message(1, "new")]) });
+    await run;
+    expect(session.state.corpus[KEY]?.[0]?.text).toBe("new");
+    session.stop();
+  });
 });

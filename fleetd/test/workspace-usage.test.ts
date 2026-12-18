@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { landed } from "../src/hub/metrics/project.ts";
+import { upsertMerge } from "../src/hub/metrics/store.ts";
 import type { WorkspaceUsageOutput } from "../src/shared/contracts.ts";
 import { refusal, testHub } from "./people-kit.ts";
 import { seed } from "./usage-seed.ts";
@@ -113,4 +115,19 @@ test("workspace_usage reports per-lane Review cost across Claude, Google Antigra
     },
   ]);
   expect(out.review!.costUsd).toBe(0.3025);
+});
+
+test("workspace_usage cache invalidates when a merge is reclassified in place", async () => {
+  const { hub, clock, call: rpc, device } = testHub();
+  const admin = device([{ role: "admin", machines: "*" }]);
+  const merged = async (days: 7 | 30) => (await rpc<WorkspaceUsageOutput>(admin, "workspace_usage", { days, tz: "UTC" })).total.merged;
+  const put = (def: string | undefined) => {
+    const row = landed(hub.db, false, { repo: "a/b", prNumber: 1, head: "fleetd/example", base: "feature" }, clock.now() - 5_000, ["m", "p"], def);
+    upsertMerge(hub.db.conn, row);
+  };
+  put(undefined);
+  expect(await merged(7)).toBe(1);
+  put("main");
+  expect(await merged(7)).toBe(0);
+  expect(await merged(30)).toBe(0);
 });

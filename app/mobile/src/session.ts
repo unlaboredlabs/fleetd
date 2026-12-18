@@ -743,49 +743,55 @@ export class Session {
   /** Search opened: each chat's newest page, read once per connection, for search to look through. */
   readCorpus(): Promise<void> {
     if (this.#readingCorpus !== null) return this.#readingCorpus;
-    const gen = this.#snapshotGen;
-    const missing: Key[] = [];
-    const entries: Record<Key, State["corpus"][Key]> = {};
-    let hasEntries = false;
-    for (const key of Object.keys(this.#state.projects ?? {})) {
-      if (this.#state.corpus[key] !== undefined) continue;
-      const chat = this.#state.chats[key];
-      if (chat !== undefined && chat.loaded && !chat.cached && !chat.gap && (chat.messages.length >= CHAT_PAGE || !chat.hasOlder)) {
-        entries[key] = chat.messages.slice(-CHAT_PAGE);
-        hasEntries = true;
-      } else {
-        missing.push(key);
-      }
-    }
-    if (missing.length === 0) {
-      if (hasEntries && !this.#stopped) this.#dispatch({ t: "corpus_batch", entries });
-      return Promise.resolve();
-    }
-    let next = 0;
-    let failed = false;
-    const worker = async (): Promise<void> => {
-      while (!failed && !this.#stopped && gen === this.#snapshotGen) {
-        const key = missing[next++];
-        if (key === undefined) return;
-        const r = await this.#client.call("chat_history", { projectRef: refOf(key), limit: CHAT_PAGE });
-        if (!r.ok) {
-          failed = true;
-          return;
-        }
-        entries[key] = r.output.messages;
-        hasEntries = true;
-      }
-    };
-    const count = Math.min(CORPUS_AT_ONCE, missing.length);
-    const run = Promise.all(Array.from({ length: count }, worker))
-      .then(() => {
-        if (hasEntries && !this.#stopped && gen === this.#snapshotGen) this.#dispatch({ t: "corpus_batch", entries });
-      })
-      .finally(() => {
-        if (this.#readingCorpus === run) this.#readingCorpus = null;
-      });
+    const run = this.#readCorpusLoop().finally(() => {
+      if (this.#readingCorpus === run) this.#readingCorpus = null;
+    });
     this.#readingCorpus = run;
     return run;
+  }
+
+  async #readCorpusLoop(): Promise<void> {
+    while (!this.#stopped) {
+      const gen = this.#snapshotGen;
+      const missing: Key[] = [];
+      const entries: Record<Key, State["corpus"][Key]> = {};
+      let hasEntries = false;
+      for (const key of Object.keys(this.#state.projects ?? {})) {
+        if (this.#state.corpus[key] !== undefined) continue;
+        const chat = this.#state.chats[key];
+        if (chat !== undefined && chat.loaded && !chat.cached && !chat.gap && chat.missing.length === 0 && (chat.messages.length >= CHAT_PAGE || !chat.hasOlder)) {
+          entries[key] = chat.messages.slice(-CHAT_PAGE);
+          hasEntries = true;
+        } else {
+          missing.push(key);
+        }
+      }
+      if (missing.length === 0) {
+        if (hasEntries && !this.#stopped && gen === this.#snapshotGen) this.#dispatch({ t: "corpus_batch", entries });
+        return;
+      }
+      let next = 0;
+      let failed = false;
+      const worker = async (): Promise<void> => {
+        while (!failed && !this.#stopped && gen === this.#snapshotGen) {
+          const key = missing[next++];
+          if (key === undefined) return;
+          const r = await this.#client.call("chat_history", { projectRef: refOf(key), limit: CHAT_PAGE });
+          if (!r.ok) {
+            failed = true;
+            return;
+          }
+          entries[key] = r.output.messages;
+          hasEntries = true;
+        }
+      };
+      const count = Math.min(CORPUS_AT_ONCE, missing.length);
+      await Promise.all(Array.from({ length: count }, worker));
+      if (this.#stopped) return;
+      if (gen !== this.#snapshotGen) continue;
+      if (hasEntries) this.#dispatch({ t: "corpus_batch", entries });
+      return;
+    }
   }
 
   /** A failed or unanswered row, again under its own id: the hub keeps one message per id. */
