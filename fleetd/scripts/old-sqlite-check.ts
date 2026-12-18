@@ -6,11 +6,10 @@
 // has them) into $FLEETD_OLD_SQLITE_DIR (default: a directory under the temp dir), once. Runs each migration in a
 // transaction of its own, as the hub does, then compares the schema with the one this Bun's SQLite makes. Exits 1
 // naming the first migration that needs a newer SQLite, or each schema difference. CI's fleetd job runs it.
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MIGRATIONS } from "../src/gen/migrations.ts";
-import { HubDb } from "../src/hub/store/db.ts";
 import { OLDEST_SQLITE } from "../src/hub/store/migrations.ts";
 
 /** sqlite.org's amalgamation of OLDEST_SQLITE: its file name says the version (3.37.2 is 3370200). */
@@ -49,22 +48,48 @@ if (version !== OLDEST_SQLITE) fail(`${shell} is SQLite ${version}, not ${OLDEST
 const scratch = mkdtempSync(join(tmpdir(), "fleetd-old-sqlite-"));
 const problems: string[] = [];
 try {
-  const db = join(scratch, "hub.sqlite");
-  for (const m of MIGRATIONS) {
-    const r = run([shell, "-bail", db], `BEGIN IMMEDIATE;\n${m.sql}\nCOMMIT;\n`);
-    if (r.ok) continue;
-    problems.push(`migration ${m.name} needs a newer SQLite than ${OLDEST_SQLITE}, the oldest fleetd supports: ${r.err}`);
-    break;
+  // The runner's own migrations_applied aside: the hub makes it, not a migration.
+  const query = "SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND name != 'migrations_applied' ORDER BY type, name";
+  const schemaPath = join(scratch, "schema.json");
+  // Fast path: run every migration in its own transaction inside one in-memory sqlite3 process, overlapped with
+  // loading HubDb and running the same migrations in Bun's SQLite for schema comparison.
+  // Redirect the final schema query to a file so any stray SELECT inside a migration can't taint JSON parsing.
+  const script = [
+    ...MIGRATIONS.map((m) => `BEGIN IMMEDIATE;\n${m.sql}\nCOMMIT;`),
+    `.mode json`,
+    `.output ${schemaPath}`,
+    `${query};`,
+    `.output stdout`,
+    ``,
+  ].join("\n");
+  const proc = Bun.spawn([shell, "-bail", ":memory:"], { cwd: dir, stdin: Buffer.from(script), stdout: "ignore", stderr: "pipe" });
+  const nowRowsPromise = (async () => {
+    const { HubDb } = await import("../src/hub/store/db.ts");
+    const fresh = HubDb.memory();
+    try {
+      return fresh.conn.query(query).all() as { type: string; name: string; sql: string | null }[];
+    } finally {
+      fresh.conn.close();
+    }
+  })();
+  const [exitCode, stderr, nowRows] = await Promise.all([proc.exited, new Response(proc.stderr).text(), nowRowsPromise]);
+  const all = { ok: exitCode === 0, err: stderr.trim() };
+  if (!all.ok || !existsSync(schemaPath)) {
+    // Re-run one migration per process to name the exact first failing migration.
+    const db = join(scratch, "hub.sqlite");
+    for (const m of MIGRATIONS) {
+      const r = run([shell, "-bail", db], `BEGIN IMMEDIATE;\n${m.sql}\nCOMMIT;\n`);
+      if (r.ok) continue;
+      problems.push(`migration ${m.name} needs a newer SQLite than ${OLDEST_SQLITE}, the oldest fleetd supports: ${r.err}`);
+      break;
+    }
+    if (problems.length === 0) fail(all.err || "single-process migration check failed");
   }
   if (problems.length === 0) {
-    // The runner's own migrations_applied aside: the hub makes it, not a migration.
-    const query = "SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND name != 'migrations_applied' ORDER BY type, name";
     const fold = (rows: { type: string; name: string; sql: string | null }[]) =>
       new Map(rows.map((r) => [`${r.type} ${r.name}`, (r.sql ?? "").replace(/\s+/g, " ").trim()]));
-    const old = fold(JSON.parse(run([shell, "-json", db, query]).out || "[]"));
-    const fresh = HubDb.memory();
-    const now = fold(fresh.conn.query(query).all() as { type: string; name: string; sql: string | null }[]);
-    fresh.conn.close();
+    const old = fold(JSON.parse(readFileSync(schemaPath, "utf8") || "[]"));
+    const now = fold(nowRows);
     for (const k of new Set([...old.keys(), ...now.keys()])) {
       if (old.get(k) !== now.get(k)) problems.push(`${k} differs on SQLite ${OLDEST_SQLITE}:\n  ${old.get(k)}\n  ${now.get(k)}`);
     }

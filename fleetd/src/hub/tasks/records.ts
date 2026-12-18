@@ -225,7 +225,7 @@ export const TaskRecords = {
   latestBase(db: Database, r: ProjectRef): WorktreeBase | undefined {
     const row = db
       .query<{ data: string }, [string, string]>(
-        `SELECT data FROM tasks WHERE machine_id = ? AND project_id = ? AND json_extract(data, '$.base') IS NOT NULL
+        `SELECT data FROM tasks WHERE machine_id = ? AND project_id = ? AND json_valid(data) AND json_extract(data, '$.base') IS NOT NULL
              ORDER BY n DESC LIMIT 1`,
       )
       .get(r.machineId, r.projectId);
@@ -237,7 +237,7 @@ export const TaskRecords = {
     return db
       .query<{ data: string }, [string]>(
         `SELECT data FROM tasks WHERE n IN (SELECT MAX(n) FROM tasks
-               WHERE machine_id = ? AND json_extract(data, '$.base') IS NOT NULL GROUP BY project_id)
+               WHERE machine_id = ? AND json_valid(data) AND json_extract(data, '$.base') IS NOT NULL GROUP BY project_id)
              ORDER BY n`,
       )
       .all(machineId)

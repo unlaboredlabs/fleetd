@@ -122,7 +122,7 @@ export class Usage {
       let since = performance.now();
       const replayAccounts = this.deps.allAccounts?.();
       for (;;) {
-        const page = await this.deps.events.wait({ cursor, types: REPLAYED, timeoutSec: 0 });
+        const page = await this.deps.events.wait({ cursor, types: REPLAYED, timeoutSec: 0, limit: 2000 });
         for (const event of page.events) this.apply(event, replayAccounts);
         cursor = page.cursor;
         if (!page.more) break;
@@ -275,14 +275,11 @@ export class Usage {
     return sent.length;
   }
 
-  private async onLive(event: HubEvent, replayAccounts?: Map<string, string>): Promise<void> {
+  private onLive(event: HubEvent, replayAccounts?: Map<string, string>): Promise<void> | void {
     const account = this.accountOfEvent(event, replayAccounts);
     const lifted = this.state.liftedBy(event, account);
     this.apply(event, replayAccounts);
-    if (lifted) {
-      await this.resumeThreads(lifted.machineId, lifted.threads, lifted.breakerCleared, "turn");
-      return;
-    }
+    if (lifted) return this.resumeThreads(lifted.machineId, lifted.threads, lifted.breakerCleared, "turn").then(() => {});
     if (event.type !== "thread.usage_limited" || event.machineId === undefined) return;
     const machineId = event.machineId;
     const login = loginKey(machineId, account);
@@ -298,7 +295,7 @@ export class Usage {
     if (checkAt !== undefined) this.schedule(checkAt);
     const breakerCheck = this.state.machines.get(login)?.breaker?.checkAt;
     if (breakerCheck !== undefined) this.schedule(breakerCheck);
-    await this.moveParked(login);
+    return this.moveParked(login);
   }
 
   private async moveParked(login: string): Promise<void> {
@@ -312,9 +309,12 @@ export class Usage {
   private async pump(): Promise<void> {
     let accounts: Map<string, string> | undefined;
     for (;;) {
-      const page = await this.deps.events.wait({ cursor: this.cursor, types: FOLLOWED, timeoutSec: 0 });
+      const page = await this.deps.events.wait({ cursor: this.cursor, types: FOLLOWED, timeoutSec: 0, limit: 2000 });
       if (accounts === undefined && (page.more || page.events.length > 10)) accounts = this.deps.allAccounts?.();
-      for (const event of page.events) await this.onLive(event, accounts);
+      for (const event of page.events) {
+        const pending = this.onLive(event, accounts);
+        if (pending !== undefined) await pending;
+      }
       this.cursor = page.cursor;
       if (!page.more) return;
     }
