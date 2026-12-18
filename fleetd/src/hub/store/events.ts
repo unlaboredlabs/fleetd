@@ -326,6 +326,7 @@ export class EventLog {
   /** Returns at once if matching events exist after `cursor`, otherwise waits up to `timeoutSec` for one. */
   async wait(input: WaitInput, signal?: AbortSignal): Promise<WaitResult> {
     const deadline = this.clock.now() + input.timeoutSec * 1000;
+    const wantedTypes = input.types && input.types.length > 0 ? new Set(input.types) : undefined;
     // A cursor past head (say, from before a hub reset) waits for new events instead of forever.
     let after = Math.min(input.cursor ?? this.headSeq, this.headSeq);
     for (;;) {
@@ -341,7 +342,11 @@ export class EventLog {
           resolve();
         };
         const timer = setTimeout(done, remaining);
-        const unsubscribe = this.subscribe(done);
+        const unsubscribe = this.subscribe((e) => {
+          if (wantedTypes && !wantedTypes.has(e.type)) return;
+          if (input.machineId !== undefined && e.machineId !== input.machineId) return;
+          done();
+        });
         signal?.addEventListener("abort", done, { once: true });
       });
     }

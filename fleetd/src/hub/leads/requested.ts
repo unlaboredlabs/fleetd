@@ -12,21 +12,38 @@ export type { Requested, RequestedBasis } from "./stored.ts";
 /** The event log keeps 30 days: a run that ended before then left no event, and no message it took in is newer. */
 const LOG_KEPT_MS = 30 * 24 * 60 * 60 * 1000;
 
+export type RunWindow = { floor: number; since: number; interrupted: boolean };
+
 /**
  * Recipient hint only, never for authorization: the earliest human chat message written since
  * the project's lead last ended a run, or the one sent with `now` that interrupted it.
  */
-export function runHuman(db: HubDb, r: ProjectRef, thread: string, nowMs: number): { atMs: number; person?: PersonRef } | undefined {
-  const { floor, since, interrupted } = runWindow(db, r, thread, nowMs);
-  const messages = db.all<{ created_ms: number; delivery: string | null; person: string | null }>(
-    `SELECT created_ms, json_extract(data, '$.delivery') AS delivery, json_extract(data, '$.person') AS person FROM chat_messages
-     WHERE machine_id = ?1 AND project_id = ?2 AND created_ms > ?3 AND created_ms <= ?4 AND held = 0
-       AND json_extract(data, '$.author') = 'human' AND json_extract(data, '$.history') IS NULL
-       AND json_extract(data, '$.delivery') IS NOT NULL
-     ORDER BY seq`,
-    [r.machineId, r.projectId, floor, nowMs],
-  );
-  const found = messages.find((m) => m.created_ms > since || (interrupted && m.delivery === "now"));
+export function runHuman(
+  db: HubDb,
+  r: ProjectRef,
+  thread: string,
+  nowMs: number,
+  window?: RunWindow,
+): { atMs: number; person?: PersonRef } | undefined {
+  const { floor, since, interrupted } = window ?? runWindow(db, r, thread, nowMs);
+  const found = interrupted
+    ? db.all<{ created_ms: number; person: string | null }>(
+        `SELECT created_ms, json_extract(data, '$.person') AS person FROM chat_messages
+         WHERE machine_id = ?1 AND project_id = ?2 AND created_ms > ?3 AND created_ms <= ?4 AND held = 0
+           AND json_extract(data, '$.author') = 'human' AND json_extract(data, '$.history') IS NULL
+           AND json_extract(data, '$.delivery') IS NOT NULL
+           AND (created_ms > ?5 OR json_extract(data, '$.delivery') = 'now')
+         ORDER BY seq LIMIT 1`,
+        [r.machineId, r.projectId, floor, nowMs, since],
+      )[0]
+    : db.all<{ created_ms: number; person: string | null }>(
+        `SELECT created_ms, json_extract(data, '$.person') AS person FROM chat_messages
+         WHERE machine_id = ?1 AND project_id = ?2 AND created_ms > ?3 AND created_ms <= ?4 AND held = 0
+           AND json_extract(data, '$.author') = 'human' AND json_extract(data, '$.history') IS NULL
+           AND json_extract(data, '$.delivery') IS NOT NULL
+         ORDER BY seq LIMIT 1`,
+        [r.machineId, r.projectId, Math.max(floor, since), nowMs],
+      )[0];
   if (!found) return undefined;
   let person: PersonRef | undefined;
   try {
@@ -41,19 +58,28 @@ export function runHuman(db: HubDb, r: ProjectRef, thread: string, nowMs: number
  * The lead's running turn as the event log bounds it: `since`, when its last run ended (the running one began after);
  * `floor`, when the run before that ended; and whether the last one was interrupted (a message sent with `now`).
  */
-export function runWindow(db: HubDb, r: ProjectRef, thread: string, nowMs: number): { floor: number; since: number; interrupted: boolean } {
+export function runWindow(db: HubDb, r: ProjectRef, thread: string, nowMs: number): RunWindow {
   // The lead's earlier threads count too: a fresh lead's first run follows the old one's last.
-  const ends = db.all<{ created_ms: number; type: string }>(
-    `SELECT created_ms, type FROM events
-     WHERE type IN ('thread.completed', 'thread.failed', 'thread.interrupted', 'thread.usage_limited')
-       AND created_ms <= $now
-       AND json_extract(data, '$.threadId') IN (
-         SELECT $thread UNION SELECT json_extract(data, '$.threadId') FROM events
-         WHERE type = 'lead.started' AND machine_id = $machine
-           AND json_extract(data, '$.projectId') = $project)
-     ORDER BY seq DESC LIMIT 2`,
-    { machine: r.machineId, project: r.projectId, thread, now: nowMs },
+  const started = db.all<{ t: string | null }>(
+    `SELECT DISTINCT json_extract(data, '$.threadId') AS t FROM events
+     WHERE type = 'lead.started' AND machine_id = ?1 AND json_extract(data, '$.projectId') = ?2`,
+    [r.machineId, r.projectId],
   );
+  const threads = new Set<string>([thread]);
+  for (const row of started) if (row.t !== null) threads.add(row.t);
+  const ends: { seq: number; created_ms: number; type: string }[] = [];
+  for (const t of threads) {
+    for (const row of db.all<{ seq: number; created_ms: number; type: string }>(
+      `SELECT seq, created_ms, type FROM events
+       WHERE type IN ('thread.completed', 'thread.failed', 'thread.interrupted', 'thread.usage_limited')
+         AND json_extract(data, '$.threadId') = ?1 AND created_ms <= ?2
+       ORDER BY seq DESC LIMIT 2`,
+      [t, nowMs],
+    )) {
+      ends.push(row);
+    }
+  }
+  ends.sort((a, b) => b.seq - a.seq);
   const floor = ends[1]?.created_ms ?? nowMs - LOG_KEPT_MS;
   return { floor, since: ends[0]?.created_ms ?? floor, interrupted: ends[0]?.type === "thread.interrupted" };
 }
