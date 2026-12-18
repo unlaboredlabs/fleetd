@@ -100,8 +100,8 @@ function ended(c: Database): void {
   const now: Fact[] = [];
   const failed = c
     .query<{ m: string; p: string; id: string; order: string; at: string | null }, []>(
-      `SELECT machine_id AS m, project_id AS p, json_extract(data, '$.taskId') AS id, workstream_id AS "order",
-         COALESCE(json_extract(data, '$.endedAt'), ended_at) AS at
+      `SELECT machine_id AS m, project_id AS p, 'T' || n AS id, workstream_id AS "order",
+         CASE WHEN ended_at IS NOT NULL THEN ended_at ELSE json_extract(data, '$.endedAt') END AS at
        FROM tasks WHERE state = 'failed'`,
     )
     .all();
@@ -161,15 +161,27 @@ function answered(c: Database, r: RequestRow, o: ReturnType<typeof owner>): void
  */
 function approvals(c: Database, o: ReturnType<typeof owner>): boolean {
   const seen = cursor(c, "requests");
-  const open = c.query<{ n: number }, []>("SELECT n FROM usage_cursors WHERE source = 'requests_open'").get()?.n ?? seen;
-  const again = c.query<RequestRow, [number, number]>(`SELECT ${REQUEST_COLUMNS} FROM requests WHERE n > ?1 AND n <= ?2`).all(open, seen);
+  const openRow = c.query<{ n: number }, []>("SELECT n FROM usage_cursors WHERE source = 'requests_open'").get();
+  const open = openRow?.n ?? seen;
+  const again =
+    open < seen
+      ? c
+          .query<RequestRow, [number, number]>(
+            `SELECT ${REQUEST_COLUMNS} FROM requests
+             WHERE n > ?1 AND n <= ?2
+               AND state <> 'open' AND json_valid(data) AND json_extract(data, '$.answeredBy') GLOB 'human:*'
+               AND NOT EXISTS (SELECT 1 FROM usage_facts f WHERE f.kind = 'approval' AND f.key = CAST(requests.n AS TEXT))`,
+          )
+          .all(open, seen)
+      : [];
   for (const r of again) answered(c, r, o);
   const rows = c.query<RequestRow, [number, number]>(`SELECT ${REQUEST_COLUMNS} FROM requests WHERE n > ?1 ORDER BY n LIMIT ?2`).all(seen, BATCH);
   for (const r of rows) answered(c, r, o);
   const last = rows.at(-1)?.n ?? seen;
-  setCursor(c, "requests", last);
+  if (last !== seen) setCursor(c, "requests", last);
   const waiting = c.query<{ n: number | null }, [number]>("SELECT MIN(n) AS n FROM requests WHERE state = 'open' AND n <= ?1").get(last)?.n ?? null;
-  setCursor(c, "requests_open", waiting === null ? last : waiting - 1);
+  const nextOpen = waiting === null ? last : waiting - 1;
+  if (openRow === null || nextOpen !== open) setCursor(c, "requests_open", nextOpen);
   return rows.length === BATCH;
 }
 

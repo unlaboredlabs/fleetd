@@ -25,6 +25,8 @@ export type WaitInput = {
   types?: HubEventType[];
   machineId?: MachineId;
   timeoutSec: number;
+  /** Maximum events per page; absent uses the default (100). Internal replay callers pass a larger value. */
+  limit?: number;
 };
 
 export type WaitResult = {
@@ -248,19 +250,20 @@ export class EventLog {
   }
 
   /** One page after `after`, with the cursor to resume from. */
-  page(after: number, types?: HubEventType[], machineId?: MachineId): WaitResult {
+  page(after: number, types?: HubEventType[], machineId?: MachineId, limit = PAGE): WaitResult {
+    const size = Math.max(1, limit);
     const machine = machineId ?? null;
-    // Each type's first PAGE + 1 after the cursor hold the first PAGE + 1 of them all.
+    // Each type's first `size + 1` after the cursor hold the first `size + 1` of them all.
     const rows = types
       ? [...new Set(types)]
-          .flatMap((type) => this.db.all<Row>(TYPE_PAGE_SQL, { type, after, machine, limit: PAGE + 1 }))
+          .flatMap((type) => this.db.all<Row>(TYPE_PAGE_SQL, { type, after, machine, limit: size + 1 }))
           .sort((a, b) => a.seq - b.seq)
-          .slice(0, PAGE + 1)
-      : this.db.all<Row>(PAGE_SQL, { after, machine, limit: PAGE + 1 });
-    const more = rows.length > PAGE;
-    const events = rows.slice(0, PAGE).map((r) => withSeq(JSON.parse(r.data) as NewEvent, r.seq));
+          .slice(0, size + 1)
+      : this.db.all<Row>(PAGE_SQL, { after, machine, limit: size + 1 });
+    const more = rows.length > size;
+    const events = rows.slice(0, size).map((r) => withSeq(JSON.parse(r.data) as NewEvent, r.seq));
     // Without more, every event up to head was looked at, matching or not.
-    const cursor = more ? (events[PAGE - 1]?.seq ?? after) : Math.max(after, this.headSeq);
+    const cursor = more ? (events[size - 1]?.seq ?? after) : Math.max(after, this.headSeq);
     return { events, cursor, more };
   }
 
@@ -329,7 +332,7 @@ export class EventLog {
     // A cursor past head (say, from before a hub reset) waits for new events instead of forever.
     let after = Math.min(input.cursor ?? this.headSeq, this.headSeq);
     for (;;) {
-      const page = this.page(after, input.types, input.machineId);
+      const page = this.page(after, input.types, input.machineId, input.limit);
       const remaining = deadline - this.clock.now();
       if (page.events.length > 0 || remaining <= 0 || signal?.aborted) return page;
       after = page.cursor;

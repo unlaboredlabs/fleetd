@@ -714,7 +714,7 @@ export class HubStore {
   /** Threads whose last known status is "running", on every machine; stale rows never run again. */
   threadsRunning(): ThreadSummary[] {
     return this.decodeAll<ThreadSummary>(
-      "SELECT data FROM threads WHERE json_extract(data, '$.status') = 'running' AND COALESCE(json_extract(data, '$.stale'), 0) = 0",
+      "SELECT data FROM threads WHERE json_valid(data) AND json_extract(data, '$.status') = 'running' AND COALESCE(json_extract(data, '$.stale'), 0) = 0",
     );
   }
 

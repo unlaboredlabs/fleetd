@@ -145,11 +145,12 @@ export function recoveryExpired(hub: Hub, request?: string): void {
 /** Whether anything of the order runs, is queued or waits: a live task, a done one's wait_ci or Monitor, a PR on the train. */
 export function busy(db: HubDb, r: ProjectRef, workstreamId: string, now: string): boolean {
   const tasks = db.all<{ n: number }>(
-    `SELECT 1 AS n FROM tasks t WHERE t.machine_id = ?1 AND t.project_id = ?2 AND t.workstream_id = ?3
+    `SELECT 1 AS n FROM tasks t WHERE +t.machine_id = ?1 AND +t.project_id = ?2 AND t.workstream_id = ?3
        AND (t.state IN ('queued', 'running', 'idle')
             OR (t.state = 'done' AND 'T' || t.n IN (SELECT task_id FROM ci_waits))
             OR (t.state = 'done' AND EXISTS (SELECT 1 FROM threads th
-                  WHERE th.machine_id = json_extract(t.data, '$.threadRef.machineId') AND th.thread_id = t.thread_id
+                  WHERE json_valid(th.data) AND json_extract(th.data, '$.watchingUntil') IS NOT NULL
+                    AND th.thread_id = t.thread_id AND +th.machine_id = json_extract(t.data, '$.threadRef.machineId')
                     AND json_extract(th.data, '$.watchingUntil') > ?4)))
      LIMIT 1`,
     [r.machineId, r.projectId, workstreamId, now],
@@ -158,7 +159,7 @@ export function busy(db: HubDb, r: ProjectRef, workstreamId: string, now: string
   const ended = TERMINAL_STATES.map((s) => `'${s}'`).join(", ");
   return (
     db.all<{ n: number }>(
-      `SELECT 1 AS n FROM changes WHERE machine_id = ?1 AND project_id = ?2 AND (CASE WHEN json_valid(data) THEN json_extract(data, '$.workstreamId') END) = ?3
+      `SELECT 1 AS n FROM changes WHERE +machine_id = ?1 AND +project_id = ?2 AND (CASE WHEN json_valid(data) THEN json_extract(data, '$.workstreamId') END) = ?3
          AND state NOT IN (${ended}) LIMIT 1`,
       [r.machineId, r.projectId, workstreamId],
     ).length > 0
@@ -168,9 +169,9 @@ export function busy(db: HubDb, r: ProjectRef, workstreamId: string, now: string
 /** When the order last moved: it changed, a task of it ended, or a PR of it left the train. */
 export function orderActivity(db: HubDb, r: ProjectRef, w: Workstream) {
   const row = db.all<{ task: string | null; change: string | null }>(
-    `SELECT (SELECT MAX(ended_at) FROM tasks WHERE machine_id = ?1 AND project_id = ?2 AND workstream_id = ?3) AS task,
+    `SELECT (SELECT MAX(ended_at) FROM tasks WHERE +machine_id = ?1 AND +project_id = ?2 AND workstream_id = ?3) AS task,
             (SELECT MAX(json_extract(data, '$.updatedAt')) FROM changes
-               WHERE machine_id = ?1 AND project_id = ?2 AND (CASE WHEN json_valid(data) THEN json_extract(data, '$.workstreamId') END) = ?3) AS change`,
+               WHERE +machine_id = ?1 AND +project_id = ?2 AND (CASE WHEN json_valid(data) THEN json_extract(data, '$.workstreamId') END) = ?3) AS change`,
     [r.machineId, r.projectId, w.workstreamId],
   )[0];
   const lastMovedMs = Math.max(...[w.createdAt, w.updatedAt, row?.task, row?.change].map((at) => parseMs(at ?? "") ?? 0));

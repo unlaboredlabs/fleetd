@@ -93,7 +93,7 @@ function due(hub: Hub, project: ProjectRef, thread: ThreadRef, claiming?: string
       continue;
     }
     const last = hub.db.all<{ n: number; state: string; ended_at: string | null }>(
-      `SELECT n, state, ended_at FROM tasks WHERE workstream_id = ? AND machine_id = ? AND project_id = ?
+      `SELECT n, state, ended_at FROM tasks WHERE workstream_id = ? AND +machine_id = ? AND +project_id = ?
        ORDER BY ended_at DESC, n DESC LIMIT 1`, [id, machineId, projectId],
     )[0];
     if (last?.state === "cancelled") {
