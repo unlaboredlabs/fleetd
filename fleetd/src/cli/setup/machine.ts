@@ -4,7 +4,7 @@
 //
 // The hub's machine_setup (Add machine in the app) calls the same `resolve`, `prepare`, `execute`, `remove`,
 // `candidates`, `leadsOn` and `repair` with its own Runner, Builds and Progress, as the Rust hub does.
-import { readFileSync } from "node:fs";
+import { accessSync, constants, readFileSync, statSync } from "node:fs";
 import { isAbsolute, resolve as resolvePath } from "node:path";
 import type { ProjectRef } from "../../shared/contracts.ts";
 import { NotImplemented } from "../../shared/errors.ts";
@@ -13,8 +13,6 @@ import { VERSION } from "../../shared/version.ts";
 import { build, HttpFeed, REPO, sums, type Sums, verified } from "../../update/index.ts";
 import { edgeStamp } from "../../update/version.ts";
 import type { HubDb } from "../../hub/store/db.ts";
-import { revokeNodeKey } from "../../hub/auth/nodes.ts";
-import { eraseIn } from "../../hub/project_lead/erase.ts";
 import { HubStore } from "../../hub/store/hub_store.ts";
 import { ArgError, parse } from "../args.ts";
 import {
@@ -317,6 +315,8 @@ export type Resolved = {
   target: SshTarget;
   input: MachineAddInput;
   binary: Uint8Array;
+  /** `binary.length`, or `statSync(exe).size` on `--dry-run` (which skips reading/hashing the full binary). */
+  binarySize?: number;
   exe: string;
   /** How to run it again. */
   again: string;
@@ -410,8 +410,19 @@ export function resolve(a: AddArgs, exe: string): Resolved {
   const hubUrl = a.hubUrl ?? state?.url;
   if (hubUrl === undefined) throw new Stop(2, "--workspace-url is required to join a workspace");
   let binary: Uint8Array;
+  let binarySize: number;
+  let binaryDigest: string;
   try {
-    binary = new Uint8Array(readFileSync(exe));
+    if (a.dryRun) {
+      accessSync(exe, constants.R_OK);
+      binarySize = statSync(exe).size;
+      binary = new Uint8Array(0);
+      binaryDigest = "";
+    } else {
+      binary = readFileSync(exe);
+      binarySize = binary.length;
+      binaryDigest = new Bun.CryptoHasher("sha256").update(binary).digest("hex");
+    }
   } catch (error) {
     throw Stop.fail(`machine add copies the running fleetd to the machine, and ${exe} is unreadable: ${(error as Error).message}`);
   }
@@ -423,7 +434,7 @@ export function resolve(a: AddArgs, exe: string): Resolved {
     hubUrl,
     ...(gitIdentity === undefined ? {} : { gitIdentity }),
     ...(derived ? { gitIdentityDerived: true } : {}),
-    binaryDigest: new Bun.CryptoHasher("sha256").update(binary).digest("hex"),
+    binaryDigest,
     binaryTarget: localTarget(),
     // As the Rust binary names it: its crate version.
     version: "0.0.0",
@@ -463,6 +474,7 @@ export function resolve(a: AddArgs, exe: string): Resolved {
     },
     input,
     binary,
+    binarySize,
     exe,
     again,
     ...(againByHand === undefined ? {} : { againByHand }),
@@ -488,7 +500,7 @@ function dryRun(r: Resolved) {
   const note = r.local ? undefined : workerReachNote(r.input.hubUrl);
   if (note !== undefined) say(`note: ${note}`);
   say("[probe] read the machine's state (read-only)");
-  plan.steps.forEach((s, i) => print.begin(planStep(i + 1, plan.steps.length, s, r.exe, r.binary.length)));
+  plan.steps.forEach((s, i) => print.begin(planStep(i + 1, plan.steps.length, s, r.exe, r.binarySize ?? r.binary.length)));
   say(`[workspace] wait until ${r.machineId} is online`);
   for (const n of plan.notes) say(`note: ${n}`);
 }
@@ -841,6 +853,7 @@ export async function remove(
   let revoked: boolean;
   let rows: number;
   try {
+    const { revokeNodeKey } = await import("../../hub/auth/nodes.ts");
     revoked = revokeNodeKey(hub.db, machineId, Date.now());
     rows = store.machineRemove(machineId);
   } catch (error) {
@@ -922,6 +935,7 @@ async function removeCommand(argv: string[]): Promise<number> {
     return fail((error as Error).message);
   }
   try {
+    const { eraseIn } = await import("../../hub/project_lead/erase.ts");
     const side: HubSide = { db, home, by: "the fleetd CLI (machine remove)", erase: eraseIn };
     const removed = await remove(home, machineId, v.flag("purge"), side, ssh, print);
     return removed.remoteOk ? 0 : 1;

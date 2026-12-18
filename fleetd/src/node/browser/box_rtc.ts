@@ -21,9 +21,9 @@ import { timingSafeEqual } from "node:crypto";
 import { connect, createServer, type Socket } from "node:net";
 import type { BrowserControl, BrowserFrame, BrowserInput } from "../../shared/contracts.ts";
 import type { BrowserRtcFrame, BrowserRtcReport, BrowserWatchFrame } from "../../shared/screens_wire.ts";
-import { Peers } from "../rtc/index.ts";
+import type { Peers } from "../rtc/index.ts";
 import { attachBytes } from "../screen/live.ts";
-import { BoxDriver, type DriverOptions } from "./box_driver.ts";
+import type { BoxDriver, DriverOptions } from "./box_driver.ts";
 import { jpegSize } from "./fit.ts";
 import { MkvVideo } from "./recording.ts";
 import { rewriteToExpected } from "./user_agent.ts";
@@ -67,6 +67,7 @@ export type ServeOptions = {
 
 /** Runs `box-browser-rtc` for one holder connection, then closes. */
 export async function serveBrowserRtc(o: ServeOptions): Promise<{ port: number; closed: Promise<void>; stop(): void }> {
+  const [{ Peers }, { BoxDriver }] = await Promise.all([import("../rtc/index.ts"), import("./box_driver.ts")]);
   const expected = Buffer.from(o.cookie, "utf8");
   let served = false;
   let holder: Socket | undefined;
