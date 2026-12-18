@@ -347,12 +347,16 @@ async function run(hub: Hub, args: TimeArgs) {
   }
   const range = { scope, since: args.since };
   const zone = hubZone();
-  const breakdown = await hub.call("time_breakdown", range);
-  const insights = await hub.call("time_insights", range);
+  const wantOrder = !args.json && isOrder(args.target);
+  const [breakdown, insights, orderRes] = await Promise.all([
+    hub.call("time_breakdown", range),
+    hub.call("time_insights", range),
+    wantOrder ? hub.call("order_get", { workstreamId: args.target }) : Promise.resolve(undefined),
+  ]);
   if (args.json) {
     println(jsonText({ breakdown, insights }));
     return;
   }
-  const order = isOrder(args.target) ? ((await hub.call("order_get", { workstreamId: args.target }))?.order ?? null) : undefined;
+  const order = wantOrder ? (orderRes?.order ?? null) : undefined;
   println(render(order, args, breakdown, insights, zone));
 }

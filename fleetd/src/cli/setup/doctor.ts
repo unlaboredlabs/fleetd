@@ -6,9 +6,8 @@ import { readFileSync } from "node:fs";
 import { ArgError, parse } from "../args.ts";
 import { type Failure, readSetup, resolveHome, writePrivate } from "../common.ts";
 import { localWorkspace } from "../login.ts";
-import { McpClient } from "../mcp_client.ts";
-import { databaseTrouble } from "../../hub/backup/index.ts";
-import { createKey, keyWorks, openHub } from "../store.ts";
+import { LiveHubCallRefused, McpClient, McpError } from "../mcp_client.ts";
+import { databaseTrouble } from "../../hub/backup/trouble.ts";
 import * as versions from "../versions.ts";
 import { Checklist, type State } from "./checklist.ts";
 import * as steps from "./steps.ts";
@@ -16,10 +15,12 @@ import { isFailure } from "./steps.ts";
 import { noSetupFix, runningListen, say, SETUP_USAGE } from "./shared.ts";
 
 const KEY_FILE = "cli.key";
+const KEY_SHAPE = /^fld_[a-z2-7]{52}$/;
 
 /** The CLI's own admin key, minted again only when it is gone or revoked. */
-export function cliKey(home: string): string {
+export async function cliKey(home: string): Promise<string> {
   const file = join(home, KEY_FILE);
+  const { createKey, keyWorks, openHub } = await import("../store.ts");
   const db = openHub(home);
   try {
     try {
@@ -45,36 +46,56 @@ const again = (message: string): Failure => {
 export const connect = (home: string) => connectTo(home, undefined, "fleetd-doctor");
 export const connectAs = (home: string, client: string) => connectTo(home, undefined, client);
 
+function resolveListen(home: string, hub: string | undefined): string {
+  if (hub !== undefined) return hub.replace(/\/+$/, "");
+  let state;
+  try {
+    state = readSetup(home);
+  } catch (error) {
+    throw again((error as Error).message);
+  }
+  // A workspace started by hand (fleetd workspace start) has no setup.json: the one with this home's database open is
+  // it, as fleetd pair finds it. Without this, fleetd status said "has no workspace set up" beside a running one.
+  const running = state ? undefined : runningListen(home);
+  if (!state && running === undefined) throw { message: `${home} has no workspace set up`, fix: noSetupFix(home) } satisfies Failure;
+  return `http://${state ? state.listen : running}`;
+}
+
 /** The hub's MCP endpoint with the CLI's own key; `hub` overrides the address `fleetd init` saved. */
 export async function connectTo(home: string, hub: string | undefined, client: string): Promise<McpClient> {
   // The CLI's key is minted in the home's database, which opening makes: where there is no workspace, none is made.
   if (!localWorkspace(home)) throw { message: `${home} has no workspace set up`, fix: noSetupFix(home) } satisfies Failure;
+  const listen = resolveListen(home, hub);
+  let cached: string | undefined;
+  try {
+    const raw = readFileSync(join(home, KEY_FILE), "utf8").trim();
+    if (KEY_SHAPE.test(raw)) cached = raw;
+  } catch {}
+  if (cached !== undefined) {
+    try {
+      return await McpClient.connect(listen, cached, client, 15_000);
+    } catch (error) {
+      if (!(error instanceof McpError) || !error.unauthorized || error instanceof LiveHubCallRefused) {
+        throw unreachable(listen, (error as Error).message);
+      }
+    }
+  }
   let key: string;
   try {
-    key = cliKey(home);
+    key = await cliKey(home);
   } catch (error) {
     throw again(databaseTrouble(error, join(home, "hub.sqlite")) ?? (error as Error).message);
   }
-  return connectWith(home, hub, client, key);
+  try {
+    return await McpClient.connect(listen, key, client, 15_000);
+  } catch (error) {
+    throw unreachable(listen, (error as Error).message);
+  }
 }
 
 /** {@link connectTo} with `key` instead of the CLI's own: what speaks for the person, their human key. */
 export async function connectWith(home: string, hub: string | undefined, client: string, key: string): Promise<McpClient> {
-  let listen: string;
-  if (hub !== undefined) listen = hub.replace(/\/+$/, "");
-  else {
-    let state;
-    try {
-      state = readSetup(home);
-    } catch (error) {
-      throw again((error as Error).message);
-    }
-    // A workspace started by hand (fleetd workspace start) has no setup.json: the one with this home's database open is
-    // it, as fleetd pair finds it. Without this, fleetd status said "has no workspace set up" beside a running one.
-    const running = state ? undefined : runningListen(home);
-    if (!state && running === undefined) throw { message: `${home} has no workspace set up`, fix: noSetupFix(home) } satisfies Failure;
-    listen = `http://${state ? state.listen : running}`;
-  }
+  const listen = resolveListen(home, hub);
   try {
     return await McpClient.connect(listen, key, client, 15_000);
   } catch (error) {

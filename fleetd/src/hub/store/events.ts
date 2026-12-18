@@ -146,6 +146,13 @@ const THREAD_LAST_END = `SELECT created_ms FROM events
     AND type IN (SELECT value FROM json_each($types)) AND +json_extract(data, '$.projectId') = $project
   ORDER BY seq DESC LIMIT 1`;
 
+/** Like `THREAD_LAST_END`, returning one page of the thread's matching run ends newest first via `events_thread_ends`. */
+const THREAD_ENDS_PAGE = `SELECT seq, data FROM events
+  WHERE ${THREAD_END_TYPES_SQL} AND machine_id = $machine AND json_extract(data, '$.threadId') = $thread
+    AND seq < COALESCE($before, 9223372036854775807)
+    AND type IN (SELECT value FROM json_each($types)) AND +json_extract(data, '$.projectId') = $project
+  ORDER BY seq DESC LIMIT $limit`;
+
 const THREAD_END_TYPES: ReadonlySet<string> = new Set(["thread.completed", "thread.failed", "thread.interrupted", "thread.usage_limited"]);
 
 /** `EventLog.latestOf`'s query: the type's events newest first (`events_by_type`), the thread's. */
@@ -318,6 +325,29 @@ export class EventLog {
       types: JSON.stringify(types),
     })[0];
     return row?.created_ms;
+  }
+
+  /** One page of a thread's run ends (`THREAD_END_TYPES`) newest first, read from `events_thread_ends`. */
+  threadEndsPage(
+    project: ProjectRef,
+    threadId: string,
+    types: readonly HubEventType[],
+    before?: number,
+    limit = PAGE,
+  ): { events: HubEvent[]; more: boolean } {
+    if (types.length === 0 || limit <= 0) return { events: [], more: false };
+    const rows = this.db.all<Row>(THREAD_ENDS_PAGE, {
+      machine: project.machineId,
+      project: project.projectId,
+      thread: threadId,
+      before: before ?? null,
+      types: JSON.stringify(types),
+      limit: limit + 1,
+    });
+    return {
+      events: rows.slice(0, limit).map((r) => withSeq(JSON.parse(r.data) as NewEvent, r.seq)),
+      more: rows.length > limit,
+    };
   }
 
   /** The thread's newest event of `type` the log keeps; undefined for none. */

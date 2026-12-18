@@ -4,9 +4,9 @@
 import type { Database } from "bun:sqlite";
 import type { Grant, Role } from "../shared/contracts.ts";
 import { dirname, join } from "node:path";
-import { databaseTrouble } from "../hub/backup/index.ts";
-import { NAMELESS } from "../hub/auth/nodes.ts";
-import { HOSTED_ID, hostedIdRefused } from "../hub/hosted_gone/index.ts";
+import { databaseTrouble } from "../hub/backup/trouble.ts";
+import { NAMELESS } from "../hub/auth/node_rules.ts";
+import { HOSTED_ID, hostedIdRefused } from "../hub/hosted_gone/rules.ts";
 import { AuditLog } from "../hub/audit/store.ts";
 import { HubDb } from "../hub/store/db.ts";
 import { isLiveHubHome, refuseLiveHubWrite } from "./common.ts";

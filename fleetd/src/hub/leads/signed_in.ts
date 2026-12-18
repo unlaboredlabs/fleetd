@@ -7,13 +7,13 @@ import type { Hub } from "../api/hub.ts";
 import type { Link } from "../link/server.ts";
 import { end, SIGNED_IN_LINE } from "./cut_off.ts";
 import { leads } from "./index.ts";
-import { leadEventsRef, newestFirst } from "./start_retry.ts";
+import { leadEndsNewestFirst } from "./start_retry.ts";
 import type { StoredLead } from "./stored.ts";
 import { tasks } from "../tasks/index.ts";
 
 /** Whether the newest end of `lead`'s thread is a turn Claude refused for its sign-in. */
 export function signedOut(hub: Hub, lead: StoredLead): boolean {
-  for (const e of newestFirst(hub, leadEventsRef(hub, lead))) {
+  for (const e of leadEndsNewestFirst(hub, lead)) {
     const found = end(e, [lead]);
     if (found) return found.end.kind === "signed_out";
   }
