@@ -907,7 +907,7 @@ export class Tasks {
     }
     // A fresh restart's handoff reads the node off the lock: it waits queued until that is in.
     let handoff: string | undefined;
-    if (fresh) {
+    if (fresh && !task.screens) {
       handoff = this.handoffReady(task);
       if (handoff === undefined) {
         return { now: task.state === "queued" ? task : this.queue(stored, "recovering", `preparing handoff for ${machine}`) };
@@ -1464,6 +1464,13 @@ export class Tasks {
         await this.finish(stored, "failed", stalled, death.reported, action.why);
         break;
       case "resume": {
+        if (task.screens && death.kind === "NodeLost") {
+          if (this.db.query("SELECT 1 FROM review_verdicts WHERE task_id = ?").get(task.taskId)) {
+            this.stopEnded(task, thread);
+            return this.finish(stored, "done", undefined, death.reported, undefined);
+          }
+          action.recovery.mode = "fresh";
+        }
         const withSteers = this.withUnrunSteers(stored, event, death.kind);
         // Older runners roll back a turn refused before its first tool. Replay that run's user message, not the original
         // brief: this may be a follow-up to completed work. Keep anything that arrived meanwhile after it.
