@@ -27,6 +27,8 @@ const OPEN_REQUESTS = { state: "open", limit: 100 } as const;
 const LATEST_AT_ONCE = 4;
 /** How many warm reads (Session.warm) go at once: two, leaving room for an opened chat's page. */
 const WARM_AT_ONCE = 2;
+/** How many chats' newest pages are read at once when search opens (Session.readCorpus). */
+const CORPUS_AT_ONCE = 6;
 
 export interface SessionOptions {
   readonly hub: string;
@@ -137,6 +139,7 @@ export class Session {
   readonly #screensGen = new Map<Key, number>();
   readonly #screensReq = new Map<Key, number>();
   readonly #readingMissing = new Set<Key>();
+  #readingCorpus: Promise<void> | null = null;
   #cacheDirty = false;
   readonly #eventListeners = new Set<(event: HubEvent) => void>();
   readonly #frameListeners = new Set<(frame: BrowserFrame) => void>();
@@ -738,13 +741,51 @@ export class Session {
   }
 
   /** Search opened: each chat's newest page, read once per connection, for search to look through. */
-  async readCorpus(): Promise<void> {
+  readCorpus(): Promise<void> {
+    if (this.#readingCorpus !== null) return this.#readingCorpus;
+    const gen = this.#snapshotGen;
+    const missing: Key[] = [];
+    const entries: Record<Key, State["corpus"][Key]> = {};
+    let hasEntries = false;
     for (const key of Object.keys(this.#state.projects ?? {})) {
       if (this.#state.corpus[key] !== undefined) continue;
-      const r = await this.#client.call("chat_history", { projectRef: refOf(key), limit: CHAT_PAGE });
-      if (!r.ok) return;
-      this.#dispatch({ t: "corpus", key, messages: r.output.messages });
+      const chat = this.#state.chats[key];
+      if (chat !== undefined && chat.loaded && !chat.cached && !chat.gap && (chat.messages.length >= CHAT_PAGE || !chat.hasOlder)) {
+        entries[key] = chat.messages.slice(-CHAT_PAGE);
+        hasEntries = true;
+      } else {
+        missing.push(key);
+      }
     }
+    if (missing.length === 0) {
+      if (hasEntries && !this.#stopped) this.#dispatch({ t: "corpus_batch", entries });
+      return Promise.resolve();
+    }
+    let next = 0;
+    let failed = false;
+    const worker = async (): Promise<void> => {
+      while (!failed && !this.#stopped && gen === this.#snapshotGen) {
+        const key = missing[next++];
+        if (key === undefined) return;
+        const r = await this.#client.call("chat_history", { projectRef: refOf(key), limit: CHAT_PAGE });
+        if (!r.ok) {
+          failed = true;
+          return;
+        }
+        entries[key] = r.output.messages;
+        hasEntries = true;
+      }
+    };
+    const count = Math.min(CORPUS_AT_ONCE, missing.length);
+    const run = Promise.all(Array.from({ length: count }, worker))
+      .then(() => {
+        if (hasEntries && !this.#stopped && gen === this.#snapshotGen) this.#dispatch({ t: "corpus_batch", entries });
+      })
+      .finally(() => {
+        if (this.#readingCorpus === run) this.#readingCorpus = null;
+      });
+    this.#readingCorpus = run;
+    return run;
   }
 
   /** A failed or unanswered row, again under its own id: the hub keeps one message per id. */

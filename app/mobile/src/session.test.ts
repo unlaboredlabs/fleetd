@@ -241,4 +241,58 @@ describe("Session", () => {
     expect(session.state.chats[KEY]?.messages.map((m) => m.text)).toEqual(["a", "full tail"]);
     session.stop();
   });
+
+  it("reads corpus with bounded concurrency, dedupes concurrent calls, reuses loaded chats, and emits one update", async () => {
+    const hub = fakeHub();
+    const projects = Array.from({ length: 10 }, (_, i) => project(`p${String(i)}`, `Bot ${String(i)}`));
+    const session = new Session({ hub: "http://devbox:4790", key: "key_abc", transport: hub.transport });
+    session.start();
+    hub.ready();
+    hub.link.frame({ t: "snapshot", cursor: 1, attention: [], machines: [], projects, chats: [] });
+    await flush();
+
+    // Mark p0 already loaded (no older pages) so readCorpus reuses it without calling chat_history.
+    session.openChat("m1/p0");
+    await flush();
+    hub.answer("chat_history", { messages: [message(1, "already here", { projectRef: { machineId: "m1", projectId: "p0" } })], moreBefore: false, moreAfter: false, state: snapshot.chats[0] });
+    await flush();
+
+    const beforeIds = new Set(hub.sentOf("call").filter((c) => c.tool === "chat_history").map((c) => c.id));
+    let notifications = 0;
+    const unsub = session.subscribe(() => {
+      notifications += 1;
+    });
+
+    const a = session.readCorpus();
+    const b = session.readCorpus();
+    expect(b).toBe(a);
+    await flush();
+
+    // 9 remaining projects (p1..p9), bounded to 6 in flight at once.
+    const firstWave = hub.sentOf("call").filter((c) => c.tool === "chat_history" && !beforeIds.has(c.id));
+    expect(firstWave).toHaveLength(6);
+    expect(firstWave.some((c) => (c.input as { projectRef: { projectId: string } }).projectRef.projectId === "p0")).toBe(false);
+
+    for (const c of firstWave) {
+      beforeIds.add(c.id);
+      const pid = (c.input as { projectRef: { projectId: string } }).projectRef.projectId;
+      hub.link.frame({ t: "result", id: c.id, output: page([message(1, `msg-${pid}`, { projectRef: { machineId: "m1", projectId: pid } })]) });
+    }
+    await flush();
+
+    const secondWave = hub.sentOf("call").filter((c) => c.tool === "chat_history" && !beforeIds.has(c.id));
+    expect(secondWave).toHaveLength(3);
+    expect(notifications).toBe(0);
+    for (const c of secondWave) {
+      const pid = (c.input as { projectRef: { projectId: string } }).projectRef.projectId;
+      hub.link.frame({ t: "result", id: c.id, output: page([message(1, `msg-${pid}`, { projectRef: { machineId: "m1", projectId: pid } })]) });
+    }
+    await a;
+    unsub();
+
+    expect(notifications).toBe(1);
+    expect(Object.keys(session.state.corpus)).toHaveLength(10);
+    expect(session.state.corpus["m1/p0"]?.[0]?.text).toBe("already here");
+    session.stop();
+  });
 });
