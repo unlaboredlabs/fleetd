@@ -15,6 +15,7 @@ import {
   activityLabel,
   askedAt,
   atWork,
+  leadLaneId,
   needsModel,
   plainStep,
   restartNote,
@@ -155,7 +156,7 @@ function WokenRow({
       turnSince: state.turnSince[chatKey],
       paused: state.usagePaused?.[chatKey],
       admin: state.admin,
-      billingHeld: state.billingHeld?.[chatKey],
+      billingHeld: state.billingHeld?.[leadLaneId(refOf(chatKey))],
     }),
     shallowEqual,
   );

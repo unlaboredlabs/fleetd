@@ -4,7 +4,7 @@
 // your reply. An archived project is in neither, unless an approval of its waits: it is under Archived. Pure, so it is
 // unit-tested.
 import { previewOf } from "./chatView";
-import { chatItems, emptyChat, hasHidden, isArchived, proposal, requestWhat, rowSay, shellWord, tilde, type Chat, type ChatItem, type ChatMessage, type HumanRequest, type ProjectChatState, type ProjectSummary, type RowLine, type Waiting } from "./desktop";
+import { chatItems, emptyChat, hasHidden, isArchived, leadLaneId, proposal, requestWhat, rowSay, shellWord, tilde, type Chat, type ChatItem, type ChatMessage, type HumanRequest, type ProjectChatState, type ProjectSummary, type RowLine, type Waiting } from "./desktop";
 import { unreadCount, type Prefs } from "./prefs";
 import { keyOf, sayable, type Key, type State } from "./store";
 
@@ -186,7 +186,7 @@ export const lists = (s: Pick<State, "projects" | "chatStates" | "requests" | "b
   const rows = Object.entries(s.projects)
     .map(([key, project]): Row => {
       const chat = s.chatStates[key];
-      const blocked = chat?.leadWorking === true && s.billingHeld?.[key] === true;
+      const blocked = chat?.leadWorking === true && s.billingHeld?.[leadLaneId(project)] !== undefined;
       return {
         key,
         project,

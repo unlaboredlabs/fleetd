@@ -199,7 +199,6 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
         skewMs: state.skewMs,
         machineOffline: proj !== undefined && machineOfflineFor(state, chatKey),
         blocked: state.blocked?.[chatKey],
-        billingHeld: state.billingHeld?.[chatKey],
         moved: state.moved?.[chatKey],
         turnEnded: state.turnEnded?.[chatKey],
         waitEnded: state.waitEnded?.[chatKey],
@@ -233,7 +232,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   const pinned = useMemo(() => new Set((pins ?? []).map((p) => p.messageId)), [pins]);
   const canPin = findPinsShown(hub);
   const [pinsOpen, setPinsOpen] = useState(false);
-  const run = slice?.billingHeld && !slice.leadActivity ? "blocked" : leadRun(chatState?.leadWorking === true, slice?.leadActivity);
+  const run = leadRun(chatState?.leadWorking === true, slice?.leadActivity);
   const working = run === "working";
   // Your message waiting on a reply, its lead's reply streaming or not.
   const newest = items.at(-1);

@@ -14,6 +14,8 @@ import {
   heldChat,
   isChatVisible,
   joinWindow,
+  leadLaneId,
+  leadRun,
   mergeMessages,
   mergeChatUpdate,
   mergeOwn,
@@ -163,7 +165,7 @@ export interface State {
   readonly chatActivity?: Readonly<Record<Key, TransientStatus>> | undefined;
   /** Why each blocked bot can't start, as Status last said it ("" with no reason); absent: not blocked. */
   readonly blocked?: Readonly<Record<Key, string>> | undefined;
-  readonly billingHeld?: Readonly<Record<Key, true>> | undefined;
+  readonly billingHeld?: Readonly<Record<string, Activity>> | undefined;
   /** The blocked bots whose block is a usage pause, each with the machine Resume (usage_resume) lifts it on. */
   readonly usagePaused?: Readonly<Record<Key, string>> | undefined;
   /** The bots whose lead runs on fleetd's computers while their machine is away, as Status last said it (leadMoved). */
@@ -384,6 +386,16 @@ const unreached = (e: HubError): boolean => e.code === "offline" || e.code === "
 const without = <T>(map: Readonly<Record<string, T>>, key: string): Readonly<Record<string, T>> =>
   key in map ? Object.fromEntries(Object.entries(map).filter(([k]) => k !== key)) : map;
 
+const withLiveHolds = (held: State["billingHeld"], live: State["leadActivity"]): State["billingHeld"] => {
+  let next = held;
+  for (const [lane, activity] of Object.entries(live)) {
+    if (leadRun(true, activity) === "blocked") {
+      if (next?.[lane] !== activity) next = { ...next, [lane]: activity };
+    } else if (next?.[lane]) next = without(next, lane);
+  }
+  return next;
+};
+
 export const reduce = (s: State, a: Action): State => {
   switch (a.t) {
     case "frame":
@@ -469,7 +481,13 @@ export const reduce = (s: State, a: Action): State => {
       return JSON.stringify(a.orders) === JSON.stringify(s.orders) ? s : { ...s, running: runningOf(a.orders), orders: a.orders };
     case "status": {
       const blocked = Object.fromEntries(a.rows.filter((r) => r.state === "blocked").map((r) => [keyOf(r.projectRef), r.blockedReason ?? ""]));
-      const billingHeld = Object.fromEntries(a.rows.filter((r) => r.state === "blocked" && r.blockedFix === "billing").map((r) => [keyOf(r.projectRef), true as const]));
+      const holds: Record<string, Activity> = {};
+      for (const row of a.rows) {
+        if (row.state !== "blocked" || row.blockedFix !== "billing") continue;
+        const reason = row.blockedReason ?? "";
+        holds[leadLaneId(row.projectRef)] = { kind: "starting", text: reason, failed: { reason } };
+      }
+      const billingHeld = withLiveHolds(holds, s.leadActivity) ?? holds;
       const moved = Object.fromEntries(a.rows.filter((r) => r.leadMoved === true).map((r) => [keyOf(r.projectRef), true as const]));
       const usagePaused = Object.fromEntries(a.rows.flatMap((r) => (r.state === "blocked" && r.usagePausedOn !== undefined ? [[keyOf(r.projectRef), r.usagePausedOn] as const] : [])));
       const same = (x: object, y: object | undefined) => JSON.stringify(x) === JSON.stringify(y ?? {});
@@ -584,7 +602,7 @@ const applyFrame = (s: State, frame: HubFrame, nowMs: number): State => {
           else since[lane.laneId] = ms;
         }
       }
-      return { ...s, leadActivity: next, leadActivitySince: since, skewMs };
+      return { ...s, leadActivity: next, leadActivitySince: since, billingHeld: withLiveHolds(s.billingHeld, next), skewMs };
     }
     case "browser_frame":
     case "screen_thumb":

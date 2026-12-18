@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { chatItems, type ChatMessage, type HumanRequest } from "./desktop";
+import { chatItems, emptyChat, leadLaneId, leadRun, type Activity, type ChatMessage, type HumanRequest } from "./desktop";
+import { botOf } from "./botState";
+import { leadActivityOf } from "./turn";
+import { chatWakeIn } from "./wake";
 import { fakeHub } from "./hub/fake";
 import { chatsState, lists, rowLine } from "./lists";
 import { Session, type SessionOptions } from "./session";
@@ -75,17 +78,35 @@ beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
 describe("Session", () => {
-  it("shows a blocked start on a fresh phone before opening the chat subscribes to its live lane", async () => {
+  it("keeps a fresh phone's list, title, avatar and reply in sync across live holds, retries and leaving chat", async () => {
     const { hub, session } = setup();
     hub.link.frame({ ...snapshot, chats: [{ ...snapshot.chats[0], leadWorking: true }] });
     const status = hub.sentOf("call").find((call) => call.tool === "status_get");
     const blocked = { projectRef: REF, state: "blocked", blockedFix: "billing", blockedReason: "This workspace has no plan or credits" };
     hub.link.frame({ t: "result", id: status?.id, output: { rows: [blocked] } });
     await flush();
-    const row = lists(chatsState(session.state, false))?.chats.find((chat) => chat.key === KEY);
-    if (!row) throw new Error("missing chat");
-    expect(rowLine(row).text).toBe("Blocked");
-    expect(row.working).toBe(false);
+    const live = (activity?: Activity) => hub.link.frame({
+      t: "live", at: AT, full: true,
+      lanes: activity ? [{ laneId: leadLaneId(REF), status: "working", activity: { since: AT, activity } }] : [],
+    });
+    const shown = () => {
+      const state = { ...session.state, chats: { [KEY]: { ...emptyChat, messages: [message(2, "Hello", { author: "human" })] } } };
+      const row = lists(chatsState(state, false))?.chats.find((chat) => chat.key === KEY);
+      if (!row) throw new Error("missing chat");
+      return [rowLine(row).text, row.working, leadRun(state.chatStates[KEY]?.leadWorking === true, leadActivityOf(state, KEY)), botOf(state, KEY), chatWakeIn(state, KEY)?.phase];
+    };
+    const held = ["Blocked", false, "blocked", "idle", "held"];
+    expect(shown()).toEqual(held);
+    live({ kind: "starting", text: "Starting", failed: { reason: "No computer free", retryAt: AT } });
+    expect(shown()).toEqual(["Working…", true, "working", "error", "failed"]);
+    live();
+    expect(shown()).toEqual(["Working…", true, "working", "working", "thinking"]);
+    live({ kind: "starting", text: "Starting", failed: { reason: blocked.blockedReason } });
+    expect(shown()).toEqual(held);
+    live();
+    expect(shown()).toEqual(held);
+    live({ kind: "thinking" });
+    expect(shown()).toEqual(["Working…", true, "working", "thinking", "thinking"]);
   });
 
   it("queues a message written offline and sends it under the same id when the link is back", async () => {
