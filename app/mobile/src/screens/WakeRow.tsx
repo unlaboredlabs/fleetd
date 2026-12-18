@@ -15,11 +15,13 @@ import {
   activityLabel,
   askedAt,
   atWork,
+  leadLaneId,
   needsModel,
   plainStep,
   restartNote,
   resumeNote,
   RUNNER_ID,
+  settingsPath,
   STIR_MS,
   tryAgainLabel,
   tryAgainNow,
@@ -153,6 +155,8 @@ function WokenRow({
       messages: state.chats[chatKey]?.messages,
       turnSince: state.turnSince[chatKey],
       paused: state.usagePaused?.[chatKey],
+      admin: state.admin,
+      billingHeld: state.billingHeld?.[leadLaneId(refOf(chatKey))],
     }),
     shallowEqual,
   );
@@ -174,7 +178,9 @@ function WokenRow({
   // Since its turn began; opened mid-turn, since your message it answers.
   const messages = slice?.messages;
   const since = slice?.turnSince ?? (waitingFor(messages, false) ? askedAt(messages) : undefined);
-  const reason = wakeWords(wake, now);
+  const reason = wake.phase === "held" && (wake.start || slice?.billingHeld)
+    ? { words: `${wake.reason} ${slice?.admin ? `Add a machine on desktop in ${settingsPath(true, "Machines")}.` : "Ask a workspace admin to add a machine."}` }
+    : wakeWords(wake, now);
   // Held by its machine's usage pause: Resume beside the line, as the desktop's blocked line has it.
   const paused = slice?.paused;
   const said = reason ?? workingLine(wake, doing, since, now);
@@ -215,7 +221,7 @@ function WokenRow({
             </Pressable>
           ) : (
             <Swap id={key} reduce={reduce}>
-              <Text style={[type.subhead, { color: t.quiet }]} numberOfLines={1}>
+              <Text style={[type.subhead, { color: wake.phase === "held" ? t.secondary : t.quiet }]} numberOfLines={wake.phase === "held" ? undefined : 1}>
                 {said.words}
                 {said.count === undefined ? null : <Text style={{ color: t.tertiary }}>{`  ${said.count}`}</Text>}
               </Text>

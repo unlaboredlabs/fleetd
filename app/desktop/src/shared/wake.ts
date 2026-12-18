@@ -127,10 +127,11 @@ export const messagePlaceholder = (title: string | undefined, working = false, a
   return away !== undefined ? `${to} · sends when ${away} is back` : working ? `${to}. It reads this at its next step.` : to;
 };
 
-/** A held start's reason as the bot says it: "The bot can’t start now: this team reached its spend cap." */
-const heldStart = (reason: string): string => {
-  return heldWords({ blocked: reason }) ?? "The bot can’t start now.";
-};
+const heldStartReason = (activity: Activity | undefined): string | undefined =>
+  activity?.kind === "starting" && activity.failed?.retryAt === undefined ? activity.failed?.reason : undefined;
+
+export const leadRun = (working: boolean, activity: Activity | undefined): "idle" | "working" | "blocked" =>
+  !working ? "idle" : heldStartReason(activity) === undefined ? "working" : "blocked";
 
 /** The wait now, or undefined: a lead that is neither asleep nor at work, with nothing of yours to answer. */
 export const wakeOf = (i: WakeIn): Wake | undefined => {
@@ -139,7 +140,8 @@ export const wakeOf = (i: WakeIn): Wake | undefined => {
     // A start that waits on something no try fixes (no retry of its own: the team's billing) is held, not failed: it
     // goes on by itself once that is settled, so nothing offers Try again.
     if (a.failed !== undefined) {
-      if (a.failed.retryAt === undefined) return { phase: "held", reason: heldStart(a.failed.reason), start: true };
+      const blocked = heldStartReason(a);
+      if (blocked !== undefined) return { phase: "held", reason: heldWords({ blocked }) ?? "The bot can’t start now.", start: true };
       const freeAt = ms(a.failed.freeAt);
       return { phase: "failed", reason: a.failed.reason, retryAt: ms(a.failed.retryAt), ...(freeAt === undefined ? {} : { freeAt }) };
     }

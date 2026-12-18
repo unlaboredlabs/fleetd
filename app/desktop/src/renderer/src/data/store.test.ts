@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { applyFrame, ingest, initialState, type DataState } from "./store";
-import { selectConnection, selectProjectWork } from "./selectors";
-import { card, event, live, project, snapshot } from "./fixtures.test-util";
+import { leadLaneId, selectConnection, selectLeadAtWork, selectProjectRow, selectProjectWork } from "./selectors";
+import { AT, card, event, live, liveLane, project, snapshot } from "./fixtures.test-util";
 import type { HubFrame } from "../../../shared/hub";
 
 const run = (frames: readonly HubFrame[], from: DataState = initialState()): DataState =>
@@ -13,6 +13,25 @@ const withBoard = (s: DataState, cards = [card("W1")]): DataState =>
   ingest(s, { tool: "orders_board", input: {}, output: { at: "2026-10-19T10:00:00.000Z", orders: cards, trains: [] } });
 
 describe("connection", () => {
+  it("a billing-held start restored on reconnect is not working or stoppable, until it resumes", () => {
+    const key = "devbox/storefront";
+    const loaded = snapshot(1);
+    if (loaded.t !== "snapshot") throw new Error("expected a snapshot");
+    const chats = [{ projectRef: project, needsYou: false, lastSeq: 1, leadWorking: true }];
+    const frame = (failed?: { reason: string; retryAt?: string }): HubFrame => ({
+      t: "live",
+      frame: { at: AT, full: true, lanes: [liveLane(leadLaneId(project), "working", {
+        activity: { since: AT, activity: { kind: "starting", text: "Starting", ...(failed && { failed }) } },
+      })] },
+    });
+    const blocked = withBoard(run([live(), { ...loaded, snapshot: { ...loaded.snapshot, chats } }, frame({ reason: "This workspace has no plan or credits" })]), []);
+    expect(selectLeadAtWork(key)(blocked)).toBeUndefined();
+    expect(selectProjectRow(key)(blocked)).toMatchObject({ leadWorking: false, status: "Blocked" });
+    for (const resumed of [frame(), frame({ reason: "No computer free", retryAt: AT })]) {
+      expect(selectLeadAtWork(key)(run([resumed], blocked))).toBe("live");
+    }
+  });
+
   it("shows skeletons until a snapshot lands after every (re)connect, and drops the old connection's call data", () => {
     let s = run([live()]);
     expect(selectConnection(s).view).toBe("skeleton");
