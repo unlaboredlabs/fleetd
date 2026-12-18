@@ -3,10 +3,12 @@
 // connection opened for it and the copy on the worker's own, so the seconds they take on a big database never stall
 // the event loop, and writes go on meanwhile (WAL). A damaged database is never copied over a good copy; a disk
 // without room for one more copy keeps the ones it has. The doctor reads the last outcome (`backups(hub).state`).
-import { chmodSync, mkdirSync, readdirSync, renameSync, rmSync, statfsSync, statSync } from "node:fs";
+import { chmodSync, mkdirSync, renameSync, rmSync, statfsSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Hub } from "../api/hub.ts";
 import { every } from "../sweep/index.ts";
+import { backupDir, copies, type Copy, databaseTrouble, day } from "./trouble.ts";
+export { backupDir, copies, type Copy, databaseTrouble };
 
 /** Copies kept, newest first: a few days to go back to, at a copy's size each. */
 export const KEEP = 3;
@@ -17,10 +19,6 @@ export const FIRST_LOOK_MS = 3 * 60_000;
 /** What a copy leaves free at least, on top of its own size: a copy never fills the disk the workspace writes to. */
 export const SPARE_BYTES = 512 * 1024 * 1024;
 
-const NAME = /^hub-(\d{4}-\d{2}-\d{2})\.sqlite$/;
-
-export type Copy = { file: string; at: number; bytes: number };
-
 /** The last look's outcome; undefined before the first. */
 export type BackupState = {
   /** When the database was last checked, and what `quick_check` said ("ok", or its first problems). */
@@ -30,31 +28,6 @@ export type BackupState = {
   /** Why the last copy that was due wasn't made. */
   problem?: { at: number; why: string };
 };
-
-/** `<home>/backups`, beside hub.sqlite. */
-export const backupDir = (dbPath: string) => join(dirname(dbPath), "backups");
-
-/** The copies in `dir`, newest first; `at` is each file's time. */
-export function copies(dir: string): Copy[] {
-  let names: string[];
-  try {
-    names = readdirSync(dir);
-  } catch {
-    return [];
-  }
-  const out: Copy[] = [];
-  for (const name of names) {
-    if (!NAME.test(name)) continue;
-    try {
-      const st = statSync(join(dir, name));
-      out.push({ file: join(dir, name), at: st.mtimeMs, bytes: st.size });
-    } catch {}
-  }
-  // By name, the day each was made: a clock moved back or a copied file's time doesn't reorder them.
-  return out.sort((a, b) => (a.file < b.file ? 1 : a.file > b.file ? -1 : 0));
-}
-
-const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 
 /** The bytes free for this user where `path` lives; undefined when it can't be read. */
 export function freeBytes(path: string): number | undefined {
@@ -154,24 +127,6 @@ export class Backups {
     if (kept[0]) this.state.newest = kept[0].file === file ? { ...kept[0], at: now } : kept[0];
     delete this.state.problem;
   }
-}
-
-/** What to say when SQLite refuses the database at `dbPath` (`error`) for a reason no retry gets past: its disk is
- * full, with where to free space; or it can't read it as a database, with the commands that put the newest copy in
- * its place. Undefined for any other error. */
-export function databaseTrouble(error: unknown, dbPath: string): string | undefined {
-  const code = String((error as { code?: unknown } | undefined)?.code ?? "");
-  if (code.startsWith("SQLITE_FULL")) {
-    return `the disk where the workspace keeps its data (${dirname(dbPath)}) is full, so it can't save anything. Fix: free space there (df -h ${dirname(dbPath)} shows it); the workspace carries on by itself once there is room`;
-  }
-  if (!code.startsWith("SQLITE_CORRUPT") && !code.startsWith("SQLITE_NOTADB")) return undefined;
-  const newest = copies(backupDir(dbPath))[0];
-  const home = dirname(dbPath);
-  const restore =
-    newest === undefined
-      ? "it has no daily copy yet: export what can still be read with fleetd export, and import that into a fresh workspace"
-      : `put its newest copy (${day(newest.at)}) in place: cd ${home} && mv hub.sqlite hub.sqlite.damaged && rm -f hub.sqlite-wal hub.sqlite-shm && cp ${newest.file} hub.sqlite`;
-  return `the workspace's database ${dbPath} is damaged (${(error as Error).message}). Fix: stop the workspace; ${restore}; then start it again (docs: Moving a workspace › Restore from a daily copy)`;
 }
 
 const all = new WeakMap<Hub, Backups>();

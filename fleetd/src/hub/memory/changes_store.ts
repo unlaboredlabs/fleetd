@@ -118,7 +118,7 @@ export function listProjectMemoryChanges(db: HubDb, r: ProjectRef, viewerPerson:
   const legacy = parseRows<ChatMessage>(
     db.all<{ data: string }>(
       `SELECT data FROM chat_messages
-       WHERE machine_id = ?1 AND project_id = ?2
+       WHERE +machine_id = ?1 AND +project_id = ?2
          AND (json_type(data, '$.remembered') IS NOT NULL OR json_type(data, '$.memoryRefreshed') IS NOT NULL)
        ORDER BY n DESC LIMIT ?3`,
       [r.machineId, r.projectId, limit * 2],

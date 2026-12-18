@@ -126,8 +126,9 @@ const said = (hint: ReactNode): boolean => hint !== undefined && hint !== null &
  * Screen readers get the same words from the page itself (`HintWords`), not from the tooltip.
  */
 function Hinted(props: { hint: ReactNode; children: ReactElement }) {
+  if (!said(props.hint)) return props.children;
   return (
-    <Tooltip content={said(props.hint) ? props.hint : null} side="bottom" align="start" offset={HINT_INSET} gap={-6} prose>
+    <Tooltip content={props.hint} side="bottom" align="start" offset={HINT_INSET} gap={-6} prose>
       {props.children}
     </Tooltip>
   );
@@ -355,7 +356,10 @@ export function SwitchRow(props: {
  * do; never both. With `open`, the whole row opens what it names, and a chevron trails it; a row that unfolds rows
  * under it instead says so with `expanded`, and its chevron turns down while they show.
  */
-export function SettingsListRow(props: {
+export function SettingsListRow({
+  ref,
+  ...props
+}: {
   name: ReactNode;
   /** The row's name for assistive tech and tests. */
   label: string;
@@ -379,6 +383,7 @@ export function SettingsListRow(props: {
   expanded?: boolean | undefined;
   /** Marks for tests and the QA screens (`data-…`). */
   data?: Readonly<Record<`data-${string}`, string | undefined>> | undefined;
+  ref?: Ref<HTMLDivElement> | undefined;
 }) {
   const name = <Text>{props.name}</Text>;
   const hintId = useId();
@@ -387,6 +392,7 @@ export function SettingsListRow(props: {
   return (
     <Hinted hint={props.hint}>
       <div
+        ref={ref}
         className={cx(g.listRow, props.icon !== undefined && g.withIcon, props.mark !== undefined && g.withMark, props.open !== undefined && g.opens)}
         role="listitem"
         aria-label={props.label}
