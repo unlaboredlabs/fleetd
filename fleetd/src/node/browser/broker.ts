@@ -780,7 +780,7 @@ export class BrowserBroker {
         : recording,
       steps: this.steps_,
     };
-    if (localVideo) entry.browser.rtcLink?.recordPort(recording.boxVideoPort!, session.offsetMs() > 0, session.offsetMs());
+    if (localVideo) entry.browser.rtcLink?.recordPort(recording.boxVideoPort!, entry.gen > 0, session.offsetMs());
     else entry.browser.rtcLink?.record(Boolean(recording.video));
     if (session.credentialsFilled > 0) entry.browser.rtcLink?.sealed(true);
     entry.browser.rtcLink?.controlTo(session.control());

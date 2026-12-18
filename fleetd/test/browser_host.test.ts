@@ -3,13 +3,15 @@
 // a stand-in Chrome on a port of this machine, which the stand-in box's dial reaches, and which outlives a dropped
 // connection as a box's does (src/node/place/box_chrome.ts). The driver reaches it only through the broker's proxy, as
 // an agent's agent-browser does.
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { connect, createServer, type Server, type Socket } from "node:net";
 import type { Duplex } from "node:stream";
 import { createHmac } from "node:crypto";
 import { type BrokerHost, BrowserBroker, type BrowserSnapshot } from "../src/node/browser/broker.ts";
+import type { BrowserRtcLink } from "../src/node/browser/box_rtc_link.ts";
 import { Proxy } from "../src/node/browser/cdp_proxy.ts";
 import type { Meta, Recording, RecordingStore } from "../src/node/browser/recording.ts";
+import { Session } from "../src/node/browser/session.ts";
 import type { Scrub } from "../src/node/mask.ts";
 import { reattachChrome, type ScreenBox, timing } from "../src/node/place/box_chrome.ts";
 
@@ -234,6 +236,29 @@ test("a connection that dropped mid-frame doesn't swallow the next one's first c
   cleanups.push(() => again.cdp.shut());
   expect(chrome.unread).toEqual(['{"id":7,"method":"Input.dispatchMou']);
   expect(chrome.seen.map((s) => s.method)).toEqual(["Browser.getVersion"]);
+});
+
+test("a hosted browser starts a new video even after setup takes time, and only the next holder continues it", async () => {
+  const clock = spyOn(Session.prototype, "offsetMs").mockReturnValue(103);
+  cleanups.push(() => void clock.mockRestore());
+  const chrome = await standInChrome();
+  const box = standInBox();
+  const { store } = memoryStore();
+  const recordings: RecordingStore = { open: async (meta) => ({ ...(await store.open(meta)), boxVideoPort: 23000 }) };
+  const recordPort = mock(() => {});
+  const rtcLink = { recordPort, controlTo: () => {} } as unknown as BrowserRtcLink;
+  const first = cloudBroker(box, chrome.port, recordings).broker;
+  const launch = first.inBox;
+  first.inBox = async (...args) => ({ ...(await launch(...args)), rtcLink });
+  await first.call(THREAD, { id: "1", cwd: "/", call: { op: "session_start" } as never });
+  expect(recordPort).toHaveBeenCalledWith(23000, false, 103);
+  const snapshot = first.snapshot(THREAD)!;
+  first.letGo();
+
+  const second = cloudBroker(box, chrome.port, recordings).broker;
+  second.reattach = async (...args) => ({ ...(await reattachChrome(...args)), rtcLink });
+  expect(await second.adopt(THREAD, snapshot)).toMatchObject({ adopted: true });
+  expect(recordPort).toHaveBeenCalledWith(23000, true, 103);
 });
 
 test("a secure input a person was asked for survives a takeover: the new holder types it in once, and nobody sees it", async () => {
