@@ -5,7 +5,7 @@ import type { Hub } from "../api/hub.ts";
 import type { Caller } from "../api/registry.ts";
 import { allows } from "../auth/index.ts";
 import { leadLane, lookups, prRef, projectChanges, stillWaitingNow, taskLane } from "../orders/index.ts";
-import { leadGet, leadsList } from "../orders/sources.ts";
+import { leadsList } from "../orders/sources.ts";
 import { store } from "../store/hub_store.ts";
 import { TaskRecords } from "../tasks/records.ts";
 import { ENDED_SCAN, row, sortRows, TASK_SCAN } from "./sort.ts";
@@ -73,11 +73,11 @@ export function rows(hub: Hub, caller: Caller, project: ProjectRef | undefined, 
     }
     out.push(row(taskLane(task, prs, look), task.projectRef, projects.get(k)?.title ?? "", task));
   }
-  for (const r of leadProjects(hub, projects)) {
-    const lead = leadGet(hub, r);
-    if (!lead) continue;
-    const title = projects.get(keyOf(r))?.title ?? "";
-    out.push(row(leadLane(lead, title, look), r, title, undefined));
+  for (const lead of leadsList(hub)) {
+    const r = lead.projectRef;
+    const project = projects.get(keyOf(r));
+    if (!project) continue;
+    out.push(row(leadLane(lead, project.title, look), r, project.title, undefined));
   }
   sortRows(out);
   return [out.slice(0, max), out.length > max];

@@ -5,14 +5,23 @@
 export type LocalDate = { y: number; m: number; d: number };
 
 const formatters = new Map<string, Intl.DateTimeFormat>();
+const zoneNames = new Map<string, string>();
+const dayStarts = new Map<string, Map<string, number>>();
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 /** The zone `name` names, case-insensitively, as chrono_tz's from_str_insensitive; UTC for anything else. */
 export function zone(name: string): string {
+  const hit = zoneNames.get(name);
+  if (hit !== undefined) return hit;
+  let resolved = "UTC";
   try {
-    return new Intl.DateTimeFormat("en-US", { timeZone: name }).resolvedOptions().timeZone;
+    resolved = new Intl.DateTimeFormat("en-US", { timeZone: name }).resolvedOptions().timeZone;
   } catch {
-    return "UTC";
+    resolved = "UTC";
   }
+  if (zoneNames.size >= 256) zoneNames.clear();
+  zoneNames.set(name, resolved);
+  return resolved;
 }
 
 function formatter(tz: string): Intl.DateTimeFormat {
@@ -38,6 +47,18 @@ type Wall = LocalDate & { h: number; min: number; s: number; weekday: string };
 
 /** The wall clock in `tz` at `ms`. */
 export function wall(ms: number, tz: string): Wall {
+  if (tz === "UTC") {
+    const t = new Date(ms);
+    return {
+      y: t.getUTCFullYear(),
+      m: t.getUTCMonth() + 1,
+      d: t.getUTCDate(),
+      h: t.getUTCHours(),
+      min: t.getUTCMinutes(),
+      s: t.getUTCSeconds(),
+      weekday: WEEKDAYS[t.getUTCDay()] ?? "",
+    };
+  }
   const out: Record<string, string> = {};
   for (const p of formatter(tz).formatToParts(ms)) out[p.type] = p.value;
   return {
@@ -91,11 +112,27 @@ function earliest(date: LocalDate, h: number, tz: string): number | undefined {
 
 /** When `date` starts in `tz`: its midnight, or the first hour that exists where a DST gap swallows midnight. */
 export function dayStart(date: LocalDate, tz: string): number {
+  if (tz === "UTC") return Date.UTC(date.y, date.m - 1, date.d);
+  let byDate = dayStarts.get(tz);
+  const k = `${date.y}-${date.m}-${date.d}`;
+  const hit = byDate?.get(k);
+  if (hit !== undefined) return hit;
+  let out = Date.UTC(date.y, date.m - 1, date.d);
   for (let h = 0; h < 24; h++) {
     const t = earliest(date, h, tz);
-    if (t !== undefined) return t;
+    if (t !== undefined) {
+      out = t;
+      break;
+    }
   }
-  return Date.UTC(date.y, date.m - 1, date.d);
+  if (!byDate) {
+    if (dayStarts.size >= 64) dayStarts.clear();
+    byDate = new Map();
+    dayStarts.set(tz, byDate);
+  }
+  if (byDate.size >= 1024) byDate.clear();
+  byDate.set(k, out);
+  return out;
 }
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
