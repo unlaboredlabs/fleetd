@@ -257,6 +257,7 @@ import m253 from "../hub/store/migrations/202612161632_ci_waits_progress.sql" wi
 import m254 from "../hub/store/migrations/202612161835_job_attempts.sql" with { type: "text" };
 import m255 from "../hub/store/migrations/202612170013_rules_in_memory.sql" with { type: "text" };
 import m256 from "../hub/store/migrations/202612181226_engine_loop_indexes.sql" with { type: "text" };
+import m257 from "../hub/store/migrations/202612181305_hub_request_indexes.sql" with { type: "text" };
 
 export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "0001_initial", sql: m0 },
@@ -516,4 +517,5 @@ export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "202612161835_job_attempts", sql: m254 },
   { name: "202612170013_rules_in_memory", sql: m255 },
   { name: "202612181226_engine_loop_indexes", sql: m256 },
+  { name: "202612181305_hub_request_indexes", sql: m257 },
 ];

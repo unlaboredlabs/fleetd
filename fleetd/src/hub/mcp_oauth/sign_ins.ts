@@ -9,7 +9,7 @@ import { ToolError } from "../../shared/errors.ts";
 import { RETURN_PAGE, returnable } from "../../shared/oauth_return.ts";
 import type { Hub } from "../api/hub.ts";
 import { isUnspecified } from "../pair/urls.ts";
-import { httpsFront, serveStatus } from "./https_front.ts";
+import { clearHttpsFrontCache, httpsFront, serveStatus } from "./https_front.ts";
 
 /** `FLEETD_SIGN_IN_RETURN_PAGE`: a return page of one's own, which runs `returnResponse` (a test's, or a self-hoster's). */
 export const returnPageUrl = (): string => process.env.FLEETD_SIGN_IN_RETURN_PAGE?.trim() || RETURN_PAGE;
@@ -152,6 +152,7 @@ export async function addHttps(hub: Hub): Promise<SignIns> {
     }
     throw new ToolError("failed", "Tailscale couldn't give the workspace an https address.", BY_HAND(free, target));
   }
+  clearHttpsFrontCache(hub);
   const after = await signIns(hub);
   if (after.https === undefined) throw new ToolError("failed", "Tailscale took the request, but the workspace can't find its https address yet.", "Try again in a minute.");
   return after;

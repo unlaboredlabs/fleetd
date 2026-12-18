@@ -177,7 +177,7 @@ export async function read(q: Read, i: Inputs): Promise<WorkspaceUsageOutput> {
     q<Rows["facts"][number]>(
       `SELECT f.kind, f.machine_id AS m, f.project_id AS p, COALESCE(f.person_id, o.person_id) AS who, f.at_ms >= ?1 AS cur, COUNT(*) AS n
        FROM usage_facts f
-       LEFT JOIN usage_facts o ON f.kind IN ('agent', 'failed', 'stopped') AND o.kind = 'order' AND o.key = f.workstream_id
+       LEFT JOIN usage_facts o ON f.at_ms >= ?1 AND f.person_id IS NULL AND f.kind IN ('agent', 'failed', 'stopped') AND o.kind = 'order' AND o.key = f.workstream_id
        WHERE f.at_ms >= ?2 AND f.at_ms < ?3
        GROUP BY f.kind, m, p, who, cur`,
       [since, prevSince, until],
