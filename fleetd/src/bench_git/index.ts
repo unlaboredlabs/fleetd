@@ -151,11 +151,11 @@ export async function provisionPrivateGit(input: PrivateGitOptions): Promise<Pri
 
   return {
     publisher: Object.freeze({ ...reader(publisher), write }), observer: Object.freeze(reader(observer)),
-    fence: target.fence, stop, destroy: async () => {
+    fence: target.fence, stop, destroy: async capture => {
       check(!stopped);
       await stop();
       check(!held);
-      await target.destroy();
+      await target.destroy(capture);
     },
   };
 }

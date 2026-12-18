@@ -25,6 +25,36 @@ export const PRIVATE_GIT = "offline-native-private-git-v1";
 export type BenchConfig = { projects: Map<string, Project>; exchange: (event: Event) => Promise<Receipt>;
   offlineSocket?: string; profile?: typeof OFFLINE | typeof PRIVATE_GIT };
 
+export async function advanceCheckout(root: string, previous: SessionRow, launch: SessionLaunch) {
+  const { workspace, benchAdvance, task } = launch;
+  const { cwd, bench, branch } = previous.local;
+  if (!benchAdvance || !task || workspace.type !== "worktree" || workspace.fromSession || workspace.branch !== branch ||
+      branch !== `fleetd/${task.taskId}-bench` || !bench?.task || bench.task.taskId !== task.taskId ||
+      task.attempt !== bench.task.attempt + 1 || previous.summary.projectId !== launch.projectId || previous.local.workspaceRoot !== root ||
+      previous.summary.sessionId !== benchAdvance.sessionId || !/^[a-f0-9]{40}$/.test(benchAdvance.head)) {
+    throw new Error("Different private Bench writer");
+  }
+  const { head, published, commit } = benchAdvance;
+  const old = await refSha(cwd, "HEAD");
+  if (!old || old !== await refSha(root, `refs/heads/${branch}`) || (await git(cwd, ["symbolic-ref", "HEAD"])).trim() !== `refs/heads/${branch}` ||
+      (await git(cwd, ["status", "--porcelain", "--untracked-files=all"]))) throw new Error("Unverified prior Bench checkout");
+  if (!/^[a-f0-9]{40}$/.test(published) || await refSha(root, `${published}^`) !== old) throw new Error("Different private Bench revision");
+  const base = await refSha(root, "refs/heads/main");
+  if (commit !== undefined) {
+    const tree = (await git(root, ["rev-parse", `${published}^{tree}`])).trim();
+    if (!base || typeof commit !== "string" || commit.length > 4096 || !commit.startsWith(`tree ${tree}\nparent ${base}\nauthor `)) {
+      throw new Error("Unverified private Bench main");
+    }
+    const child = Bun.spawn(["/usr/bin/git", "hash-object", "-t", "commit", "-w", "--stdin"], {
+      cwd: root, stdin: Buffer.from(commit), stdout: "pipe", stderr: "ignore",
+    });
+    if ((await new Response(child.stdout).text()).trim() !== head || await child.exited !== 0) throw new Error("Different private Bench main");
+    await git(root, ["update-ref", "refs/heads/main", head, base]);
+  } else if (head !== published) throw new Error("Different private Bench revision");
+  await git(cwd, ["checkout", "--detach", old]);
+  await git(root, ["update-ref", `refs/heads/${branch}`, head, old]);
+}
+
 type Checkout = { identity: Identity; root: string; baseRef: string; branch?: string | undefined };
 
 export class PendingCheckouts {

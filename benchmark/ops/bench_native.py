@@ -87,12 +87,35 @@ class Trial:
         if self.bridge:
             self.bridge.check()
 
-    def emit(self, record, durable=False):
+    def evidence(self, op, **request):
+        if self.manifest.get('profile') != PRIVATE_PROFILE or not self.bridge:
+            return
+        self.budget()
+        data = encoded(dict(op=op, request=request))
+        require(len(data) <= (17 << 20 if op == 'accepted' else 65536), 'oversized protected observation')
+        with socket.socket(socket.AF_UNIX) as peer:
+            peer.settimeout(min(20, self.deadline - time.monotonic()))
+            peer.connect('/run/fleetd-bench-control/evidence.sock')
+            peer.sendall(data)
+            with peer.makefile('rb') as stream:
+                line = stream.readline(4097)
+            require(len(line) <= 4096 and line.endswith(b'\n'), 'missing protected observation')
+            receipt = json.loads(line)
+            require(receipt == dict(ok=True, result=dict(recorded=True)) and receipt['ok'] is True and
+                    receipt['result']['recorded'] is True, 'refused protected observation')
+        self.budget()
+
+    def emit(self, record, durable=False, accepted=None):
         with self.records:
             self.budget()
             self.journal.emit(record)
+            if accepted is not None:
+                require(record['event'] == 'turnAccepted' and sha(accepted) == record['inputSha256'], 'different accepted input')
+                self.evidence('accepted', seq=self.journal.seq, digest=self.journal.digest,
+                              dispatchId=record['dispatchId'], input=accepted)
             if durable:
                 self.journal.wait(self.deadline, self.budget)
+                self.evidence('ack', seq=self.journal.seq, digest=self.journal.digest)
             return self.journal.seq
 
     def service(self, leaf, account, executable, *args, pipe=False):
@@ -262,6 +285,7 @@ class Trial:
         require(self.ready and self.ready == self.completed == expected and not self.generations and
                 not self.active, 'missing dispatch, completion or disposition')
         self.parent.prove_empty()
+        self.evidence('empty', scope=self.parent.scope, populated=0, phase='beforeDrain')
         self.phase = 'empty'
         seq = self.emit(dict(self.lock, event='empty', populated=0), durable=True)
         fields = self.bridge.drain(seq) if self.bridge else {}
@@ -269,6 +293,7 @@ class Trial:
             require(all(fields[key] == self.lock[key] for key in ('relayId', 'bridgeId', 'intervalId')), 'interval changed')
         self.emit(dict(self.lock, **fields, event='networkDrained'))
         self.parent.prove_empty()
+        self.evidence('empty', scope=self.parent.scope, populated=0, phase='afterDrain')
         self.journal.seal('exit', 'complete', self.deadline, self.budget)
         return self.journal.checkpoint()
 
@@ -277,6 +302,7 @@ class Trial:
         pending = set()
         processes = []
         try:
+            self.evidence('scope', scope=self.parent.scope)
             stage = self.service('stage', 'qa', 'stage')
             processes.append(stage)
             while stage.poll() is None:

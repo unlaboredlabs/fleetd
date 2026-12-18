@@ -341,6 +341,7 @@ export class HubHost implements TrainHost {
   }
 
   offeredModels(_r?: ProjectRef, workstreamId?: string): AiModel[] {
+    if (offlineBench(this.hub)?.privateGit) return [{ id: "gpt-6.3-astra", name: "Astra", company: "openai", efforts: ["medium"], defaultEffort: "medium" }];
     const all = offered(this.hub);
     if (workstreamId === undefined) return all;
     return all.filter((m) => orderRefusal(this.hub.db, m.id, workstreamId) === undefined);

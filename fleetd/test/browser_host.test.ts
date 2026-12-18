@@ -3,13 +3,20 @@
 // a stand-in Chrome on a port of this machine, which the stand-in box's dial reaches, and which outlives a dropped
 // connection as a box's does (src/node/place/box_chrome.ts). The driver reaches it only through the broker's proxy, as
 // an agent's agent-browser does.
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { connect, createServer, type Server, type Socket } from "node:net";
 import type { Duplex } from "node:stream";
 import { createHmac } from "node:crypto";
 import { type BrokerHost, BrowserBroker, type BrowserSnapshot } from "../src/node/browser/broker.ts";
+import type { BrowserRtcLink } from "../src/node/browser/box_rtc_link.ts";
 import { Proxy } from "../src/node/browser/cdp_proxy.ts";
+import { by } from "../src/node/browser/cdp.ts";
+import { launch } from "../src/node/browser/chrome.ts";
+import { GATE_USER } from "../src/node/browser/egress.ts";
+import { chrome as realChrome, testTls } from "./browser_rig.ts";
+import { tempHome } from "./helpers.ts";
 import type { Meta, Recording, RecordingStore } from "../src/node/browser/recording.ts";
+import { Session } from "../src/node/browser/session.ts";
 import type { Scrub } from "../src/node/mask.ts";
 import { reattachChrome, type ScreenBox, timing } from "../src/node/place/box_chrome.ts";
 
@@ -41,7 +48,7 @@ async function standInChrome() {
       for (let at = buffered.indexOf(0); at >= 0; at = buffered.indexOf(0)) {
         const text = buffered.subarray(0, at).toString();
         buffered = buffered.subarray(at + 1);
-        let m: { id: number; method: string; sessionId?: string; params?: { text?: string } };
+        let m: { id: number; method: string; sessionId?: string; params?: { text?: string; targetId?: string } };
         try {
           m = JSON.parse(text) as typeof m;
         } catch {
@@ -53,7 +60,7 @@ async function standInChrome() {
         const page = "https://shop.test/login";
         // A login page with one text field, `#pw`, for a secure input to type into.
         const field: Record<string, unknown> = {
-          "Target.getTargetInfo": { targetInfo: { targetId: "P1", type: "page", url: page } },
+          "Target.getTargetInfo": { targetInfo: m.sessionId || m.params?.targetId ? { targetId: "P1", type: "page", url: page } : { targetId: "B1", type: "browser" } },
           "Page.getFrameTree": { frameTree: { frame: { id: "F1", url: page } } },
           "Page.createIsolatedWorld": { executionContextId: 3 },
           "Runtime.evaluate": { result: { type: "object", objectId: "O1" } },
@@ -173,8 +180,132 @@ function cloudBroker(
     return { ...launched, close: async () => launched.cdp.shut() };
   };
   cleanups.push(() => broker.shutdown());
-  return { broker, calls, policies, changed };
+  return { broker, host, calls, policies, changed };
 }
+
+async function routedGate(holder: () => BrowserBroker) {
+  const sockets = new Set<Socket>();
+  const server = createServer((socket) => {
+    sockets.add(socket);
+    socket.once("close", () => sockets.delete(socket));
+    void holder().serveEgress(THREAD, socket);
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const drop = () => sockets.forEach((socket) => socket.destroy());
+  cleanups.push(() => {
+    drop();
+    server.close();
+  });
+  return { port: (server.address() as { port: number }).port, drop };
+}
+
+test.skipIf(!realChrome)("a routed tab reconnects its WebSocket and fetches without reloading after its broker changes", async () => {
+  const site = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    tls: testTls(),
+    fetch(request, server) {
+      if (server.upgrade(request)) return;
+      return new Response("online", { headers: { "content-type": "text/html" } });
+    },
+    websocket: {
+      message() {},
+      open(socket) {
+        socket.send("ready");
+      },
+    },
+  });
+  const home = tempHome();
+  cleanups.push(home.done, () => site.stop(true));
+  const box = standInBox();
+  const { store, recordings } = memoryStore();
+  const first = cloudBroker(box, 0, store);
+  const next = cloudBroker(box, 0, store);
+  let holder = first.broker;
+  const gate = await routedGate(() => holder);
+  first.broker.egressPort = next.broker.egressPort = gate.port;
+  first.host.egress = next.host.egress = async () => ({ kind: "via", open: async () => connect(site.port!, "127.0.0.1") });
+  first.broker.inBox = async (_box, _profile, extra) => {
+    const browser = await launch(realChrome!, home.dir, false, undefined, [...extra!, "--ignore-certificate-errors"]);
+    cleanups.push(() => browser.close());
+    return { cdp: browser.cdp, handle: { dir: home.dir, port: 1 } };
+  };
+  await holder.call(THREAD, { id: "1", cwd: "/", call: { op: "session_start" } as never });
+  const { session, egress } = holder.sessions.get(THREAD)!;
+  const cdp = session.cdp;
+  const page = await cdp.attach((await cdp.call(undefined, "Target.createTarget", { url: "about:blank" })).targetId as string);
+  await cdp.call(page, "Page.enable");
+  const loaded = Promise.withResolvers<void>();
+  const off = cdp.events((event) => {
+    if (event.sessionId === page && event.method === "Page.loadEventFired") loaded.resolve();
+  });
+  await cdp.call(page, "Page.navigate", { url: "https://site.test/" });
+  await by(loaded.promise, Date.now() + 5000, "page load");
+  off();
+  const check = async () => {
+    const evaluate = async (expression: string) => {
+      const reply = await by(cdp.call(page, "Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }), Date.now() + 5000, "reconnect");
+      return (reply.result as { value: string }).value;
+    };
+    expect(await evaluate(`new Promise(resolve => {
+      window.socket = new WebSocket('wss://site.test/socket');
+      socket.onmessage = event => resolve(event.data);
+      socket.onerror = () => resolve('socket failed');
+    })`)).toBe("ready");
+    expect(await evaluate(`fetch('/version').then(response => response.text())`)).toBe("online");
+  };
+  await check();
+  const snapshot = holder.snapshot(THREAD)!;
+  expect(JSON.stringify(snapshot).includes(egress!.token)).toBe(false);
+  const keepPipe = spyOn(cdp, "shut").mockImplementation(() => {});
+  holder.letGo();
+  keepPipe.mockRestore();
+  gate.drop();
+  holder = next.broker;
+  holder.reattach = async () => ({ cdp });
+  expect(await holder.adopt(THREAD, snapshot)).toMatchObject({ adopted: true });
+  await check();
+  await holder.end(THREAD);
+  expect(JSON.stringify(recordings).includes(egress!.token)).toBe(false);
+}, 20_000);
+
+test.each(["old snapshot", "changed key"])("a routed browser that cannot keep its gate credentials ends visibly: %s", async (reason) => {
+  const chrome = await standInChrome();
+  const box = standInBox();
+  const { store, recordings } = memoryStore();
+  const first = cloudBroker(box, chrome.port, store);
+  const next = cloudBroker(box, chrome.port, store, reason === "changed key" ? "ce".repeat(32) : KEY);
+  first.host.egress = next.host.egress = async () => ({ kind: "via", open: async () => { throw new Error("not reached"); } });
+  await first.broker.call(THREAD, { id: "1", cwd: "/", call: { op: "session_start" } as never });
+  const snapshot = first.broker.snapshot(THREAD)!;
+  if (reason === "old snapshot") snapshot.egress = { session: snapshot.egress!.session };
+  first.broker.letGo();
+  expect(await next.broker.adopt(THREAD, snapshot)).toMatchObject({ adopted: false, note: expect.stringContaining("reopen") });
+  expect(recordings.at(-1)?.ended?.note).toContain("reopen");
+  expect(next.broker.noSession(THREAD).message).toContain("reopen");
+  expect(next.broker.live(THREAD)).toBeUndefined();
+});
+
+test("the gate rejects an ended browser's credentials, including when a new browser uses the same thread", async () => {
+  const chrome = await standInChrome();
+  const { host, broker } = cloudBroker(standInBox(), chrome.port, memoryStore().store);
+  host.egress = async () => ({ kind: "via", open: async () => { throw new Error("not reached"); } });
+  const gate = await routedGate(() => broker);
+  const start = () => broker.call(THREAD, { id: "1", cwd: "/", call: { op: "session_start" } as never });
+  await start();
+  const token = broker.sessions.get(THREAD)!.egress!.token;
+  const ask = async (socket: Socket) => {
+    const reply = new Promise<string>((resolve) => socket.once("data", (bytes) => resolve(bytes.toString())));
+    socket.write(`CONNECT site.test:443 HTTP/1.1\r\nProxy-Authorization: Basic ${Buffer.from(`${GATE_USER}:${token}`).toString("base64")}\r\n\r\n`);
+    return await reply;
+  };
+  const waiting = connect(gate.port, "127.0.0.1");
+  await new Promise<void>((resolve) => waiting.once("connect", resolve));
+  await broker.end(THREAD);
+  expect(await ask(waiting)).toStartWith("HTTP/1.1 403");
+  await start();
+  expect(await ask(connect(gate.port, "127.0.0.1"))).toStartWith("HTTP/1.1 407");
+});
 
 /** The agent's agent-browser: a CDP websocket to the broker's proxy, each command's answer by its id. */
 async function driver(url: string) {
@@ -234,6 +365,29 @@ test("a connection that dropped mid-frame doesn't swallow the next one's first c
   cleanups.push(() => again.cdp.shut());
   expect(chrome.unread).toEqual(['{"id":7,"method":"Input.dispatchMou']);
   expect(chrome.seen.map((s) => s.method)).toEqual(["Browser.getVersion"]);
+});
+
+test("a hosted browser starts a new video even after setup takes time, and only the next holder continues it", async () => {
+  const clock = spyOn(Session.prototype, "offsetMs").mockReturnValue(103);
+  cleanups.push(() => void clock.mockRestore());
+  const chrome = await standInChrome();
+  const box = standInBox();
+  const { store } = memoryStore();
+  const recordings: RecordingStore = { open: async (meta) => ({ ...(await store.open(meta)), boxVideoPort: 23000 }) };
+  const recordPort = mock(() => {});
+  const rtcLink = { recordPort, controlTo: () => {} } as unknown as BrowserRtcLink;
+  const first = cloudBroker(box, chrome.port, recordings).broker;
+  const launch = first.inBox;
+  first.inBox = async (...args) => ({ ...(await launch(...args)), rtcLink });
+  await first.call(THREAD, { id: "1", cwd: "/", call: { op: "session_start" } as never });
+  expect(recordPort).toHaveBeenCalledWith(23000, false, 103);
+  const snapshot = first.snapshot(THREAD)!;
+  first.letGo();
+
+  const second = cloudBroker(box, chrome.port, recordings).broker;
+  second.reattach = async (...args) => ({ ...(await reattachChrome(...args)), rtcLink });
+  expect(await second.adopt(THREAD, snapshot)).toMatchObject({ adopted: true });
+  expect(recordPort).toHaveBeenCalledWith(23000, true, 103);
 });
 
 test("a secure input a person was asked for survives a takeover: the new holder types it in once, and nobody sees it", async () => {

@@ -98,7 +98,8 @@ class Witness:
                     params['effort'] == EFFORT and params['input'], 'unbound turn')
             self.thread = params['threadId']
             self.request = message['id']
-            self.input_digest = sha(params['input'])
+            self.input = params['input']
+            self.input_digest = sha(self.input)
 
     def received(self, message):
         if 'method' not in message and self.request is not None and message.get('id') == self.request:
@@ -205,11 +206,21 @@ def exchange(trial, connection, process, server, assignment, leaf, plan, identit
                                 if event['event'] == 'turnCompleted':
                                     require(not pending, 'unsettled broker call')
                                     return packet, event
-                                trial.emit({**identity, **event})
+                                trial.emit({**identity, **event}, accepted=witness.input)
+                                witness.input = None
                             send(rpc=packet, **({'turnId': witness.turn} if event else {}))
         finally:
             if pending:
                 pending[0].close()
+
+
+def complete(trial, assignment, identity, event, work):
+    with trial.transport:
+        trial.check()
+        trial.emit({**identity, **event}, durable=assignment['writer'] or assignment['review'])
+        if assignment['writer'] and event['status'] == 'completed':
+            trial.revision('publish', identity, work)
+    trial.completed.add(identity['dispatchId'])
 
 
 def host(trial, connection, assignment, identity, work, user):
@@ -277,10 +288,5 @@ def host(trial, connection, assignment, identity, work, user):
                 with trial.transport:
                     if not trial.parent.fenced:
                         trial.bridge.revoke(session, dispatch)
-        with trial.transport:
-            trial.check()
-            trial.emit({**identity, **event}, durable=assignment['writer'])
-            if assignment['writer'] and event['status'] == 'completed':
-                trial.revision('publish', identity, work)
-        trial.completed.add(dispatch)
+        complete(trial, assignment, identity, event, work)
         return dict(dispatchId=dispatch, rpc=packet)
