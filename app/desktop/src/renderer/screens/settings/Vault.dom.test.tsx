@@ -15,6 +15,7 @@ import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
 import { preloadSettingsTab } from "./SettingsScreen";
 import { SettingsSheet } from "./SettingsSheet";
+import { VAULT_VIRTUAL_OVER } from "./Vault";
 import { click, domRoot, settle } from "../dom.test-util";
 
 beforeAll(() => Promise.all([preloadSettingsTab("vault"), preloadSettingsTab("project-vault")]));
@@ -258,4 +259,26 @@ it("starts every pasted variable as a secret, keeps Plain for the value it was c
     { kind: "env", scope: "project", machineId: "devbox", projectId: "shop", envName: "DATABASE_URL", label: "DATABASE_URL", secret: true, fields: { value: "demo" } },
     { kind: "env", scope: "project", machineId: "devbox", projectId: "shop", envName: "COLOR", label: "COLOR", secret: false, fields: { value: "blue" } },
   ]);
+});
+
+it("virtualizes long vault lists instead of mounting every row into the DOM", async () => {
+  const heightSpy = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
+  const offsetSpy = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(600);
+  const rectSpy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 800, 52));
+  try {
+    const total = VAULT_VIRTUAL_OVER * 5;
+    team = Array.from({ length: total }, (_, i) => ({
+      ...amazon,
+      itemId: `V${String(i).padStart(32, "0")}`,
+      label: `Login ${i}`,
+    }));
+    await render("#/settings/vault");
+    const mounted = dom.host.querySelectorAll("[data-vault-row]").length;
+    expect(mounted).toBeGreaterThan(0);
+    expect(mounted).toBeLessThanOrEqual(VAULT_VIRTUAL_OVER);
+  } finally {
+    heightSpy.mockRestore();
+    offsetSpy.mockRestore();
+    rectSpy.mockRestore();
+  }
 });

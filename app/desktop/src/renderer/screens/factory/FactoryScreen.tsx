@@ -1,5 +1,5 @@
 // Output uses one scoped metrics_get answer. Only a selected interval missing from the capped list needs another read.
-import { memo, useCallback, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { MetricsGetInput, MetricsGetOutput, MetricsMerge, ProjectRef } from "../../../shared/contracts";
 import { useData, useToolQuery } from "../../src/data/react";
 import { selectConnection } from "../../src/data/selectors";
@@ -40,12 +40,14 @@ const navigate = (hash: string) => {
 
 const chatHref = (ref: ProjectRef): string => toHash({ id: "project", project: ref, message: null });
 const factoryHref = (ref: ProjectRef | null): string => toHash({ id: "factory", project: ref });
+const mergeOrderHref = (m: MetricsMerge): string | undefined => (m.workstreamId === undefined || m.projectRef === undefined ? undefined : chatHref(m.projectRef));
 
 export function FactoryScreen(props: FactoryScreenProps) {
   const [filters, setFilters] = useState<Filters>(loadFilters);
   const [nowMs, setNow] = useState(Date.now);
   const [sort, setSort] = useState<Sort>(DEFAULT_SORT);
   const [seen, setSeen] = useState(false);
+  const scrollRef = useRef<HTMLDivElement>(null);
   const project = props.project;
 
   const input = useMemo(() => queryOf(filters, project, nowMs), [filters, project, nowMs]);
@@ -147,6 +149,7 @@ export function FactoryScreen(props: FactoryScreenProps) {
         onSeen={handleSeen}
         orderTitle={orderTitle}
         projectTitle={projectTitle}
+        scrollRef={scrollRef}
       />
     );
   }
@@ -164,7 +167,7 @@ export function FactoryScreen(props: FactoryScreenProps) {
         ) : null}
       </FrameTitle>
       <FilterRow filters={filters} project={project} projects={projects} nowMs={nowMs} onFilters={changeFilters} onProject={changeProject} />
-      <div key={JSON.stringify(input)} className={cx(s.scroll)}>{body}</div>
+      <div key={JSON.stringify(input)} ref={scrollRef} className={cx(s.scroll)}>{body}</div>
       {seen ? <SeenSheet open={seen} onOpenChange={setSeen} data={data} /> : null}
     </div>
   );
@@ -179,6 +182,7 @@ interface FiguresProps {
   readonly onSeen: () => void;
   readonly orderTitle: (id: string) => string | undefined;
   readonly projectTitle: (ref: ProjectRef) => string;
+  readonly scrollRef: RefObject<HTMLDivElement | null>;
 }
 
 function Figures(p: FiguresProps) {
@@ -216,7 +220,7 @@ const Output = memo(function Output(p: FiguresProps & { onHover: (h: Hover | und
   const coverage = data.coverage.repos;
   // Reviews come only from a git host fleetd reads (GitHub first): with none in scope, the minutes chart says why it has none.
   const noReviews = coverage.length > 0 && coverage.every((c) => c.host === "git");
-  const orderHref = (m: MetricsMerge) => (m.workstreamId === undefined || m.projectRef === undefined ? undefined : chatHref(m.projectRef));
+  const onShowAll = useCallback(() => select(undefined), []);
   const empty = data.tiles.merged.n === 0;
 
   const list = !empty && rows ? (
@@ -228,9 +232,10 @@ const Output = memo(function Output(p: FiguresProps & { onHover: (h: Hover | und
       sort={p.sort}
       onSort={p.onSort}
       narrowed={picked?.label}
-      onShowAll={() => select(undefined)}
+      onShowAll={onShowAll}
       orderTitle={p.orderTitle}
-      orderHref={orderHref}
+      orderHref={mergeOrderHref}
+      scrollRef={p.scrollRef}
     />
   ) : null;
 
