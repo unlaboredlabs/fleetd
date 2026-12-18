@@ -10,7 +10,7 @@ import { projectSet } from "../vault/deliver.ts";
 import { vault } from "../vault/index.ts";
 import { openRawToHub } from "../vault/items.ts";
 
-type Launch = Omit<JobInput, "secretName" | "sealedSecret" | "sealedSetupSecret"> & { timeoutSec: number };
+type Launch = Omit<JobInput, "secretName" | "sealedSecret" | "setupSecretName" | "sealedSetupSecret"> & { timeoutSec: number };
 
 export interface JobPort {
   launch(project: ProjectRef, jobId: string, input: Launch, secret?: Uint8Array, setupSecret?: Uint8Array): Promise<void>;
@@ -77,13 +77,13 @@ export class Jobs {
 
   async run(project: ProjectRef, request: unknown): Promise<JobRecord> {
     if (!this.port) throw new ToolError("invalid", "Jobs need fleetd's computers. This workspace has none connected.");
-    const { attemptRef = crypto.randomUUID(), secretName, sealedSecret, sealedSetupSecret, ...input } = validateJob(request);
+    const { attemptRef = crypto.randomUUID(), secretName, sealedSecret, setupSecretName, sealedSetupSecret, ...input } = validateJob(request);
     const bot = store(this.hub).projectGet(project);
     if (!bot || bot.archivedAt !== undefined) throw unknownProject(project);
     const existing = this.find(project, "attempt_ref", attemptRef);
     if (existing) return record(existing);
     const jobId = crypto.randomUUID();
-    const setupSecret = sealedSetupSecret ? openRawToHub(this.hub, sealedSetupSecret) : undefined;
+    const setupSecret = sealedSetupSecret ? openRawToHub(this.hub, sealedSetupSecret) : setupSecretName ? variable(this.hub, project, setupSecretName, jobId) : undefined;
     let secret: Uint8Array | undefined;
     try {
       secret = sealedSecret ? openRawToHub(this.hub, sealedSecret) : secretName ? variable(this.hub, project, secretName, jobId) : undefined;

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { join } from "node:path";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { handle } from "../../src/cli/agent_mcp/index.ts";
 import { jobRequest } from "../../src/cli/job.ts";
 import { decodeLeadCall, decodeOutput } from "../../src/hub/api/decode.ts";
@@ -11,7 +11,7 @@ import { leadCalls, type LeadCall } from "../../src/hub/lead_calls/index.ts";
 import { check } from "../../src/hub/lead_calls/policy.ts";
 import { decodeInput } from "../../src/pkg/tools.ts";
 import type { BenchCheckpoint, BenchManifest, BenchReceipt, JobOutput, JobRunInput } from "../../src/shared/contracts.ts";
-import { decodeJobAck, sha256, validateJob } from "../../src/shared/jobs.ts";
+import { decodeJobAck, MAX_INPUT_BYTES, sha256, validateJob } from "../../src/shared/jobs.ts";
 import { OTHER, PROJECT, type VaultHub, vaultHub } from "../vault-kit.ts";
 
 const setup = "echo preparing\n";
@@ -36,6 +36,7 @@ beforeEach(() => {
     async launch(_project, id, launch, secret, setupSecret) {
       expect(launch).not.toHaveProperty("sealedSecret");
       expect(launch).not.toHaveProperty("sealedSetupSecret");
+      expect(launch).not.toHaveProperty("setupSecretName");
       runtimes.push(launch.runtime);
       received.push(secret && sha256(secret));
       setupReceived.push(setupSecret && sha256(setupSecret));
@@ -152,6 +153,8 @@ test("no computer provider, wrong grants, script or input hashes, or invalid lim
   await expect(call(memberDevice, "job_run", { ...input, files: [file] })).rejects.toThrow("SHA-256");
   expect(() => validateJob({ ...input, files: [{ ...file, name: "../data" }] })).toThrow("filename");
   expect(() => validateJob({ ...input, secretName: "ONE", sealedSecret: "another" })).toThrow("not both");
+  expect(() => validateJob({ ...input, setupSecretName: "ONE", sealedSetupSecret: "another" })).toThrow("not both");
+  expect(() => validateJob({ ...input, setupSecretName: "bad name" })).toThrow("variable name");
   expect(() => validateJob({ ...input, runtime: "other" })).toThrow("podman");
   expect(() => validateJob({ ...input, sealedSetupSecret: "" })).toThrow("nonempty");
   expect(() => validateJob({ ...input, sealedSetupSecret: Buffer.alloc(2 << 20).toString("base64") })).toThrow("oversized");
@@ -295,6 +298,69 @@ test("a bot variable reaches only the requesting job; not another bot or a later
   expect(JSON.stringify(kit.hub.db.all("SELECT * FROM model_free_jobs"))).not.toContain(value);
 });
 
+test("a shared setup variable reaches only the setup buffer, which is cleared after launch", async () => {
+  await kit.v.load();
+  const service = jobs(kit.hub);
+  let buffer: Uint8Array | undefined;
+  service.install({ ...port, async launch(...args) {
+    buffer = args[4];
+    await port.launch(...args);
+  } });
+  const value = "shared-setup-canary";
+  const setupSecretName = "BOOTSTRAP";
+  await kit.call(kit.ownerDevice, "vault_save", { kind: "env", scope: "project", ...OTHER, envName: setupSecretName,
+    usedBy: [PROJECT], sealed: kit.sealToHub({ value }) });
+  await expect(service.run(PROJECT, { ...spec, setupSecretName: "MISSING" })).rejects.toThrow("no such vault");
+  const answer = await kit.call(kit.memberDevice, "job_run", { ...input, setupSecretName });
+  expect(received).toEqual([undefined]);
+  expect(setupReceived).toEqual([sha256(value)]);
+  expect(buffer?.every((byte) => byte === 0)).toBeTrue();
+  const visible = JSON.stringify([answer, kit.hub.db.all("SELECT * FROM model_free_jobs"), kit.hub.db.all("SELECT * FROM vault_audit")]);
+  expect(visible).not.toContain(value);
+  expect(visible).not.toContain(Buffer.from(value).toString("base64"));
+});
+
+test("job_run checks local files before sending only verified inputs and the setup variable name", async () => {
+  const cwd = join(kit.home, "work");
+  const tmp = join(kit.home, "scratch");
+  mkdirSync(cwd);
+  mkdirSync(tmp);
+  const bytes = Buffer.alloc(1 << 20, 0xff);
+  const file = { name: "bundle", path: "archive", sha256: sha256(bytes) };
+  const scratch = { name: "plan", path: join(tmp, "plan"), sha256: sha256("plan") };
+  const inline = { name: "inline", data: "eA==", sha256: sha256("x") };
+  writeFileSync(join(cwd, file.path), bytes);
+  writeFileSync(scratch.path, "plan");
+  writeFileSync(join(kit.home, "outside"), bytes);
+  symlinkSync("../outside", join(cwd, "link"));
+  const frames: unknown[] = [];
+  const run = (files: object[], extra = {}) => handle("worker", { id: 1, method: "tools/call", params: { name: "job_run",
+    arguments: { ...spec, files, setupSecretName: "BOOTSTRAP", ...extra } } }, {
+    pwd: cwd, cwd, tmp, thread: "job", sock: undefined, send: async (_socket, frame) => {
+      frames.push(decodeLeadCall(frame.call));
+      return { result: { ok: true } };
+    },
+  });
+  for (const path of ["../outside", "link", join(kit.home, "outside")]) {
+    expect(JSON.stringify(await run([{ ...file, path }]))).toContain("outside your working directory");
+  }
+  expect(JSON.stringify(await run([{ ...file, sha256: sha256("wrong") }]))).toContain("SHA-256 mismatch");
+  expect(JSON.stringify(await run([{ ...file, data: inline.data }]))).toContain("exactly one");
+  expect(JSON.stringify(await run([{ name: "missing", sha256: inline.sha256 }]))).toContain("exactly one");
+  expect(JSON.stringify(await run([], { setupSecretFile: scratch.path }))).toContain("either setupSecretName or setupSecretFile");
+  expect(frames).toBeEmpty();
+  const result = await run([file, scratch, inline]);
+  expect(result).toMatchObject({ result: { isError: false } });
+  expect(JSON.stringify(result)).not.toContain(bytes.toString("base64").slice(0, 100));
+  expect(frames).toEqual([{ op: "job_run", ...spec, timeoutSec: 7200, setupSecretName: "BOOTSTRAP", files: [
+    { name: file.name, data: bytes.toString("base64"), sha256: file.sha256 },
+    { name: scratch.name, data: "cGxhbg==", sha256: scratch.sha256 }, inline,
+  ] }]);
+  truncateSync(scratch.path, MAX_INPUT_BYTES);
+  expect(JSON.stringify(await run([inline, scratch]))).toContain("16 MiB");
+  expect(frames).toHaveLength(1);
+});
+
 test("CLI verifies setup inputs and seals binary producer bytes before any hub call carrying them", async () => {
   const { home, hub, tools } = kit;
   jobs(hub).install(port);
@@ -316,6 +382,7 @@ test("CLI verifies setup inputs and seals binary producer bytes before any hub c
   try {
     const cli = (...argv: string[]) => jobRequest([...argv, "--bot", "devbox/p1", "--workspace", `http://127.0.0.1:${server.port}`, "--key-file", keyFile]);
     await expect(cli(...args, "--input", `${file}:${sha256("other")}`)).rejects.toThrow("mismatch");
+    await expect(cli(...args, "--setup-secret-name", "BOOTSTRAP")).rejects.toThrow("not both");
     expect(frames).toBeEmpty();
     const { job } = await cli(...args, "--input", `${file}:${sha256("archive")}`) as JobOutput;
     expect(frames[1]).toMatchObject({ runtime: "podman", timeoutSec: 7200, files: [{ name: "payload", sha256: sha256("archive"), data: "YXJjaGl2ZQ==" }] });

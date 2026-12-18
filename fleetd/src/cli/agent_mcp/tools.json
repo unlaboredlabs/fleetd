@@ -2748,6 +2748,7 @@
      },
      "files": {
       "type": "array",
+      "description": "Setup reads $FLEETD_INPUT_DIR. Give path or base64 data per input, 16 MiB total.",
       "maxItems": 100,
       "items": {
        "type": "object",
@@ -2755,23 +2756,21 @@
         "name": {
          "type": "string"
         },
-        "data": {
-         "type": "string",
-         "description": "Base64. Setup: $FLEETD_INPUT_DIR."
-        },
+        "data": { "type": "string", "description": "Base64 instead of path." },
+        "path": { "type": "string", "description": "Local file in your workdir or $TMPDIR instead of data." },
         "sha256": {
          "type": "string"
         }
        },
        "required": [
         "name",
-        "data",
         "sha256"
        ]
       }
      },
      "secretName": { "type": "string" },
      "secretFile": { "type": "string" },
+     "setupSecretName": { "type": "string", "description": "Bot variable for root setup only, instead of setupSecretFile." },
      "setupSecretFile": { "type": "string" },
      "runtime": { "type": "string", "enum": ["podman"] }
     },

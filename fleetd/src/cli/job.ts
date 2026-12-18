@@ -45,7 +45,7 @@ export async function jobRequest(argv: string[]): Promise<unknown> {
     positionals: true,
     options: verb === "run" ? {
       ...options, ref: "str", size: "str", setup: "str", "setup-sha256": "str", command: "str", timeout: "str",
-      input: "multi", "secret-file": "str", "secret-name": "str", "setup-secret-file": "str", runtime: "str",
+      input: "multi", "secret-file": "str", "secret-name": "str", "setup-secret-file": "str", "setup-secret-name": "str", runtime: "str",
     } : verb === "show" ? { ...options, ref: "str" } : options,
   });
   if (args instanceof ArgError) throw args;
@@ -63,6 +63,7 @@ export async function jobRequest(argv: string[]): Promise<unknown> {
   const secret = args.str("secret-file");
   const setupSecret = args.str("setup-secret-file");
   if (secret !== undefined && args.has("secret-name")) throw new ArgError("Choose --secret-file or --secret-name, not both.");
+  if (setupSecret !== undefined && args.has("setup-secret-name")) throw new ArgError("Choose --setup-secret-file or --setup-secret-name, not both.");
   let remaining = MAX_INPUT_BYTES;
   const files = args.multi("input").map((given) => {
     const [path, digest] = given.split(/:(?=[^/]*$)/);
@@ -74,7 +75,7 @@ export async function jobRequest(argv: string[]): Promise<unknown> {
   const input = validateJob({
     size: args.str("size"), setup: read(setup, 1 << 20).toString("utf8"), setupSha256: args.str("setup-sha256"),
     command: args.str("command"), timeoutSec: args.has("timeout") ? Number(args.str("timeout")) : undefined,
-    files, secretName: args.str("secret-name"), runtime: args.str("runtime"), attemptRef: args.str("ref"),
+    files, secretName: args.str("secret-name"), setupSecretName: args.str("setup-secret-name"), runtime: args.str("runtime"), attemptRef: args.str("ref"),
   });
   const send = await connect(args);
   if (secret !== undefined || setupSecret !== undefined) {
