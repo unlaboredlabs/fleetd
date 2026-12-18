@@ -372,8 +372,8 @@ test("CLI verifies setup inputs and seals binary producer bytes before any hub c
   writeFileSync(file, "archive");
   writeFileSync(secret, privateBytes, { mode: 0o600 });
   writeFileSync(setupSecret, setupBytes, { mode: 0o600 });
-  const args = ["run", "--size", spec.size, "--setup", script, "--setup-sha256", spec.setupSha256, "--command", spec.command,
-    "--secret-file", secret, "--setup-secret-file", setupSecret, "--runtime", "podman", "--ref", "cli-1"];
+  const base = ["run", "--size", spec.size, "--setup", script, "--setup-sha256", spec.setupSha256, "--command", spec.command];
+  const args = [...base, "--secret-file", secret, "--setup-secret-file", setupSecret, "--runtime", "podman", "--ref", "cli-1"];
   const frames: unknown[] = [];
   tools.observe((_hub, _caller, _tool, fields) => { frames.push(fields); return undefined; });
   const keyFile = join(home, "client");
@@ -400,6 +400,15 @@ test("CLI verifies setup inputs and seals binary producer bytes before any hub c
     await expect(cli("show", job.jobId, "--ref", "cli-1")).rejects.toThrow("not both");
     expect(await cli("list")).toEqual({ jobs: [job] });
     expect(await cli("cancel", job.jobId)).toMatchObject({ job: { state: "cancelled" } });
+    await kit.v.load();
+    await kit.call(kit.ownerDevice, "vault_save", { kind: "env", scope: "project", ...PROJECT, envName: "BOOTSTRAP",
+      sealed: kit.sealToHub({ value: setupBytes.toString() }) });
+    const named = await cli(...base, "--setup-secret-name", "BOOTSTRAP");
+    expect(named).toMatchObject({ job: { state: "running" } });
+    expect(frames.at(-1)).toMatchObject({ setupSecretName: "BOOTSTRAP" });
+    expect(JSON.stringify([frames, named])).not.toContain("setup-only-canary");
+    expect(received.at(-1)).toBeUndefined();
+    expect(setupReceived.at(-1)).toBe(sha256(setupBytes));
   } finally {
     await stop(server);
   }
