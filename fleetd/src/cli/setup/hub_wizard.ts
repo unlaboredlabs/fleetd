@@ -9,6 +9,7 @@ import type { HubDb } from "../../hub/store/db.ts";
 import { HubStore } from "../../hub/store/hub_store.ts";
 import { type GitIdentity, homeDir, type MachineRecord, parseGitIdentity, readSetup } from "../common.ts";
 import { mint } from "../pair.ts";
+import { resolveUserPath } from "../project.ts";
 import { keyWorks, listKeys, openHub } from "../store.ts";
 import { hubKey } from "../hub_key.ts";
 import { runChat } from "../chat.ts";
@@ -626,31 +627,10 @@ async function firstProject(opts: InitOptions, ui: Ui, list: Checklist, local: s
     list.skipped(title, "none picked (--yes); run fleetd init in a terminal to pick one");
     return undefined;
   }
-  const repos = findRepos(REPO_ROOTS.map((r) => join(homeDir(), r)));
-  type Pick = number | "clone" | "later";
-  const items: [Pick, string, string][] = repos.slice(0, 30).map((r, i): [Pick, string, string] => [i, tildeOf(r.path), r.remote ? shortRemote(r.remote) : ""]);
-  const fallback: Pick = items.length === 0 ? "clone" : 0;
-  items.push(["clone", "Clone one from GitHub", "paste its URL"], ["later", "Not now", ""]);
-  let path: string;
-  for (;;) {
-    const picked = await ui.select(list, "Which repo should your first bot work on?", items, fallback);
-    if (picked === "later" || !ui.interactive) {
-      list.skipped(title, "none yet");
-      return undefined;
-    }
-    if (picked !== "clone") {
-      path = repos[picked]!.path;
-      break;
-    }
-    const text = await ui.input(list, "GitHub repo", "", "https://github.com/owner/repo", (s) =>
-      parseGithubRepo(s) ? undefined : "a GitHub URL or owner/repo",
-    );
-    const repo = parseGithubRepo(text);
-    if (!repo) return undefined;
-    const parent = ["src", "code", "projects"].map((d) => join(homeDir(), d)).find(isDir) ?? join(homeDir(), "src");
-    path = join(parent, repo[1]);
-    mkdirSync(parent, { recursive: true });
-    if (isDir(join(path, ".git")) || (await cloneRepo(ui, list, repo.join("/"), path))) break;
+  const path = await pickFirstRepo(ui, list);
+  if (!path) {
+    list.skipped(title, "none yet");
+    return undefined;
   }
   const question = await ui.line(list, "What would you like to do?", connected ? "Enter to skip" : "sends when you connect a model · Enter to skip");
   list.start("Adding the bot");
@@ -662,6 +642,38 @@ async function firstProject(opts: InitOptions, ui: Ui, list: Checklist, local: s
     if (!isFailure(f)) throw f;
     list.failed(title, f.message, f.fix);
     return undefined;
+  }
+}
+
+export async function pickFirstRepo(ui: Ui, list: Checklist): Promise<string | undefined> {
+  const repos = findRepos(REPO_ROOTS.map((r) => join(homeDir(), r)));
+  type Pick = number | "clone" | "path" | "later";
+  const items: [Pick, string, string][] = repos.slice(0, 30).map((r, i): [Pick, string, string] => [i, tildeOf(r.path), r.remote ? shortRemote(r.remote) : ""]);
+  const fallback: Pick = items.length === 0 ? "clone" : 0;
+  items.push(["clone", "Clone one from GitHub", "paste its URL"], ["path", "Enter a local path", ""], ["later", "Not now", ""]);
+  for (;;) {
+    const picked = await ui.select(list, "Which repo should your first bot work on?", items, fallback);
+    if (picked === "later" || !ui.interactive) return undefined;
+    if (picked === "path") {
+      const text = await ui.line(list, "Repo folder", ". for this folder · Enter to go back");
+      if (text === undefined) return undefined;
+      if (!text) continue;
+      const path = resolveUserPath(text, process.cwd(), homeDir());
+      const repo = hubEnvRun("git", ["-C", path, "rev-parse", "--is-inside-work-tree", "--show-prefix"]);
+      if (repo?.code === 0 && repo.stdout === "true\n\n") return path;
+      list.warn("repo", repo ? `${text} is not a Git checkout. Choose the repo's top-level folder.` : `Install git first: ${install("git")}`);
+      continue;
+    }
+    if (picked !== "clone") return repos[picked]!.path;
+    const text = await ui.input(list, "GitHub repo", "", "https://github.com/owner/repo", (s) =>
+      parseGithubRepo(s) ? undefined : "a GitHub URL or owner/repo",
+    );
+    const repo = parseGithubRepo(text);
+    if (!repo) return undefined;
+    const parent = ["src", "code", "projects"].map((d) => join(homeDir(), d)).find(isDir) ?? join(homeDir(), "src");
+    const path = join(parent, repo[1]);
+    mkdirSync(parent, { recursive: true });
+    if (isDir(join(path, ".git")) || (await cloneRepo(ui, list, repo.join("/"), path))) return path;
   }
 }
 
