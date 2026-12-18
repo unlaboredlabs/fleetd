@@ -2,12 +2,14 @@
 import { lazy, memo, Suspense, useState, type ReactNode } from "react";
 import { cx, preloadable, preloadWhenIdle } from "../../ui";
 import { Boundary } from "../../src/Boundary";
+import { onWeb } from "../../src/web";
 import { toHash, type Screen } from "./routes";
 import { ChatScreen } from "../chat";
 import type { ProjectRef } from "../chat/slots";
 import s from "./shell.module.css";
 // Small, and in the title row of both its tabs: not a chunk of its own.
 import { FactoryTabs } from "../factory/FactoryTabs";
+import { FactoryLoading } from "../factory/FactoryLoading";
 
 // Each screen is its own chunk, loaded when its route first opens: the app starts by parsing the shell and the one
 // screen it shows, not all of them (startup time and idle memory, perf/budgets.ts).
@@ -18,19 +20,18 @@ const SettingsScreen = preloadable(() => settings().then((m) => m.SettingsScreen
 /** Settings opens as a sheet over the app (Shell); the sheet ships in Settings' chunk. */
 export const SettingsSheet = preloadable(() => import("../settings/SettingsSheet").then((m) => m.SettingsSheet));
 const ScreensPage = lazy(() => import("../screensPage/ScreensPage").then((m) => ({ default: m.ScreensPage })));
-const FactoryScreen = lazy(() => import("../factory/FactoryScreen").then((m) => ({ default: m.FactoryScreen })));
+const FactoryScreen = preloadable(() => import("../factory/FactoryScreen").then((m) => m.FactoryScreen));
 const TimeScreen = lazy(() => import("../time/TimeScreen").then((m) => ({ default: m.TimeScreen })));
 const StartScreen = lazy(() => import("../start/StartScreen").then((m) => ({ default: m.StartScreen })));
 const SetupScreen = lazy(() => import("../setup/SetupScreen").then((m) => ({ default: m.SetupScreen })));
 
-/** A bot's page in Settings, the part of it opened most. */
-const BotPage = { preload: () => settings().then((m) => m.preloadBotPage()) };
+const commonSettings = { preload: () => settings().then((m) => m.preloadCommonSettings()) };
 
 /** Loads, once the app has painted, the screens opened often enough that a wait on their first open would show. */
-export const preloadScreens = (): void => preloadWhenIdle(SettingsScreen, SettingsSheet, BotPage);
-
-/** Holds a screen's place, busy (which the QA gate waits out), while its chunk loads. */
-const Loading = ({ children }: { children: ReactNode }) => <Suspense fallback={<div aria-busy="true" />}>{children}</Suspense>;
+export const preloadScreens = (): void => {
+  preloadWhenIdle(SettingsScreen, SettingsSheet, commonSettings);
+  if (!onWeb()) preloadWhenIdle(FactoryScreen);
+};
 
 /** A screen in words, for its error card and the log, and its identity: a new key opens it afresh. */
 export const screenPart = (screen: Screen): { key: string; words: string } => {
@@ -154,7 +155,8 @@ export const ChatPool = memo(
  */
 export const ScreenHost = memo(
   function ScreenHost({ screen }: { screen: Screen }) {
-    return <Loading>{screenFor(screen)}</Loading>;
+    const loading = screen.id === "factory" ? <FactoryLoading /> : <div aria-busy="true" />;
+    return <Suspense fallback={loading}>{screenFor(screen)}</Suspense>;
   },
   (a, b) => a.screen === b.screen || toHash(withoutPanel(a.screen)) === toHash(withoutPanel(b.screen)),
 );

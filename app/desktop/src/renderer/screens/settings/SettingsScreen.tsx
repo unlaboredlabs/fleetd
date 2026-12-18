@@ -1,11 +1,13 @@
 import { Suspense, useEffect, useState } from "react";
 import { YOU_PAGES } from "../../../shared/settingsPages";
+import { onWeb } from "../../src/web";
 import { preloadable } from "../../ui";
 import type { DirectoryState } from "./ProjectList";
 import { General } from "./General";
 import { DetailHost } from "./ListDetail";
 import { Part } from "./Frames";
-import { PageFrame, PageHead, SettingsSection, useProjects } from "./parts";
+import { PageFrame, PageHead, PageLoading, SettingsSection, useProjects } from "./parts";
+import { PAGE_LABEL } from "./search";
 import { revealNext } from "./reveal";
 import { navigate } from "../shell/navigation";
 import { isEveryBot, isHubTab, isProjectTab, pageOf, projectFor, useSettingsRoute } from "./route";
@@ -32,11 +34,12 @@ const Automations = preloadable(() => import("../automations").then((m) => m.Aut
 const Prompts = preloadable(() => import("./Prompts").then((m) => m.Prompts));
 
 /**
- * Loads a bot's page (Settings › Bots › <bot>), with Settings once the app has painted (preloadScreens): its first open
- * never waits on its code. A page whose code is still loading shows its placeholder, and React then holds the page
+ * Loads bot details and, on desktop, the Bots and Machines lists with Settings once the app has painted (preloadScreens).
+ * A page whose code is still loading shows its placeholder, and React then holds the page
  * back until 300 ms after the placeholder showed, however soon the code is there.
  */
-export const preloadBotPage = (): Promise<unknown> => ProjectSettings.preload();
+export const preloadCommonSettings = (): Promise<unknown> =>
+  onWeb() ? ProjectSettings.preload() : Promise.all([ProjectSettings.preload(), ProjectList.preload(), preloadSettingsTab("hub.machines")]);
 
 /** Preloads the chunk(s) for a Settings sidebar entry on hover or focus so clicking it never suspends. */
 export const preloadSettingsTab = (key: string): Promise<void> => {
@@ -106,8 +109,6 @@ export const preloadAllSettings = (): Promise<void> =>
       .catch(() => undefined),
   ]).then(() => undefined);
 
-const PageFallback = <div className={s.scroll} aria-busy="true" />;
-
 export function SettingsScreen() {
   const route = useSettingsRoute();
   const [directory, remember] = useState<DirectoryState>({ query: "", top: 0 });
@@ -153,7 +154,7 @@ export function SettingsScreen() {
   const hosted = <DetailHost key={`${tab}/${project ?? ""}`}>{page}</DetailHost>;
   return (
     <div className={s.frame}>
-      <Suspense fallback={PageFallback}>
+      <Suspense fallback={<PageLoading title={PAGE_LABEL[tab]} />}>
         {list ? (
           <DetailHost key={defaults ? "defaults" : "bots"}>
             <ProjectList state={directory} remember={remember} defaults={defaults} />
