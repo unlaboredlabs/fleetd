@@ -15,6 +15,7 @@ import { MinutesChart } from "./charts/Minutes";
 import { HoverCard, type Hover } from "./charts/parts";
 import { StagesChart } from "./charts/Stages";
 import { FilterRow } from "./FilterRow";
+import { FiguresLoading } from "./FactoryLoading";
 import { loadFilters, queryOf, saveFilters, type Filters } from "./filters";
 import { Investigation } from "./Investigation";
 import { bounds } from "./trend";
@@ -128,14 +129,7 @@ export function FactoryScreen(props: FactoryScreenProps) {
       );
     } else {
       state = "factory.loading";
-      body = (
-        <div className={cx(s.skeleton)} aria-busy="true" aria-label="Loading the figures">
-          <span />
-          <span />
-          <span />
-          <span />
-        </div>
-      );
+      body = <FiguresLoading />;
     }
   } else {
     state = data.tiles.merged.n === 0 ? "factory.empty" : "factory";

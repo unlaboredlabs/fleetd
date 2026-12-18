@@ -52,6 +52,17 @@ export interface Back {
 /** The sheet's header zone (SettingsSheet.tsx), where a page's head goes, so the page scrolls under it. */
 export const HeadSlot = createContext<HTMLElement | null>(null);
 
+export function PageLoading({ title }: { title: string }) {
+  return (
+    <div className={s.scroll} aria-busy="true">
+      <div className={s.column}>
+        <PageHead title={title} />
+        <SettingsSection><GroupNote>Loading…</GroupNote></SettingsSection>
+      </div>
+    </div>
+  );
+}
+
 /**
  * Every Settings page's title, in the window's top row like every page's. A page has no line of description: its
  * title names it, and what there is to explain is the hint of the section or row it is about. What opens the page

@@ -56,6 +56,7 @@
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="alternate" type="text/plain" href="/fleetd.txt" title="fleetd.sh as plain text">
 <link rel="preload" href="/fonts/geist-sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/hero/fold-phone-closed.webp" as="image" media="(max-width:680px) and (prefers-reduced-motion:no-preference)" fetchpriority="high">
 <style>
 @font-face{font-family:"Geist";src:url(/fonts/geist-sans.woff2) format("woff2");font-weight:100 900;font-display:swap}
 @font-face{font-family:"Geist Mono";src:url(/fonts/geist-mono.woff2) format("woff2");font-weight:100 900;font-display:swap}
@@ -229,6 +230,7 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
 .loop{--card:#17181b;--card-ring:rgba(255,255,255,.075);--wire:#4a4b50;--row:64px;--rows:12px;position:relative;display:grid;grid-template-columns:236px minmax(32px,1fr) 396px minmax(32px,1fr) 404px 32px;grid-template-rows:auto auto auto;row-gap:12px;margin:clamp(40px,4.4vw,64px) 0 0}
 [data-theme="light"] .loop{--card:#fff;--card-ring:rgba(0,0,0,.085);--wire:#bebeb8}
 .loop img{display:block;width:100%;height:auto}
+.loading-phone .loop .card img{display:none}
 .loop .ask{grid-column:1;grid-row:2;align-self:center}
 .loop .agents{grid-column:3;grid-row:2}
 .loop .prs{grid-column:5;grid-row:2}
@@ -397,6 +399,13 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
             image.className = "exposure";
             image.src = `/hero/fold-${phone ? "phone" : "wide"}-${calm ? "open" : "closed"}.webp`;
             document.currentScript.before(image);
+            if (phone && !image.complete) {
+              const root = document.documentElement;
+              const showCards = () => root.classList.remove("loading-phone");
+              root.classList.add("loading-phone");
+              image.decode().then(showCards, showCards);
+              addEventListener("scroll", showCards, { once:true });
+            }
           })();
         </script>
         <video class="unfold" muted playsinline preload="none" disablepictureinpicture tabindex="-1" aria-hidden="true"></video>
@@ -434,11 +443,11 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
     <script>if(!matchMedia("(prefers-reduced-motion: reduce)").matches)document.getElementById("less").dataset.at="open"</script>
     <picture class="open">
       <source data-light srcset="/showcase-simple-open-light.jpg" media="not all">
-      <img src="/showcase-simple-open-dark.jpg" width="2048" height="1280" decoding="async" alt="">
+      <img src="/showcase-simple-open-dark.jpg" width="2048" height="1280" loading="lazy" decoding="async" alt="">
     </picture>
     <picture class="folded">
       <source data-light srcset="/showcase-simple-folded-light.jpg" media="not all">
-      <img src="/showcase-simple-folded-dark.jpg" width="2048" height="1280" decoding="async" alt="The fleetd app in a small window, on storefront’s chat with the sidebar and the panel closed: you asked to let shoppers filter search by price, and the lead answered that #229 adds the filter, now in review; gift cards should apply before tax, and two writers are on it with a reviewer on the tax; will German orders still go through, and a verifier is placing a test order now. Under it, a capsule says eleven agents are at work, over the box to message the lead.">
+      <img src="/showcase-simple-folded-dark.jpg" width="2048" height="1280" loading="lazy" decoding="async" alt="The fleetd app in a small window, on storefront’s chat with the sidebar and the panel closed: you asked to let shoppers filter search by price, and the lead answered that #229 adds the filter, now in review; gift cards should apply before tax, and two writers are on it with a reviewer on the tax; will German orders still go through, and a verifier is placing a test order now. Under it, a capsule says eleven agents are at work, over the box to message the lead.">
     </picture>
     <video muted playsinline preload="none" disablepictureinpicture tabindex="-1" aria-hidden="true" data-dark-webm="/showcase-simple-dark.webm" data-dark-mp4="/showcase-simple-dark.mp4" data-light-webm="/showcase-simple-light.webm" data-light-mp4="/showcase-simple-light.mp4"></video>
   </figure>

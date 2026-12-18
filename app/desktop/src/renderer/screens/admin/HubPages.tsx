@@ -19,8 +19,8 @@ import { HubScope, useHub, useHubs, useSeveralHubs } from "../../src/data/react"
 import { HUB_COLOR } from "../shell/hubColor";
 import type { View } from "../addMachine";
 import { Part } from "../settings/Frames";
-import { PageHead, SettingsSection } from "../settings/parts";
-import { revealNext, useReveal } from "../settings/search";
+import { PageHead, PageLoading, SettingsSection } from "../settings/parts";
+import { PAGE_LABEL, revealNext, useReveal } from "../settings/search";
 import { hostedReveal, RUNNER_ID } from "../../../shared/providers";
 import { HUB_PAGES } from "../../../shared/settingsPages";
 import { replaceHash, type SettingsRoute } from "../settings/route";
@@ -103,8 +103,6 @@ export const preloadAllHubTabs = (): Promise<void> =>
     MachinePage.preload().catch(() => undefined),
   ]).then(() => undefined);
 
-const HubFallback = <div className={s.scroll} aria-busy="true" />;
-
 /** A hub's colour as a small mark before its name; none without a colour. */
 export const HubMark = ({ hub }: { hub: HubView }) =>
   hub.color === undefined ? null : <span className={a.hubMark} style={{ background: HUB_COLOR[hub.color] }} aria-hidden />;
@@ -138,7 +136,7 @@ export function HubPage({ tab, route }: { tab: HubTab; route: SettingsRoute }) {
   return (
     <>
       <Managing tab={tab} />
-      <Suspense fallback={HubFallback}>{page(tab, route, view)}</Suspense>
+      <Suspense fallback={<PageLoading title={PAGE_LABEL[tab]} />}>{page(tab, route, view)}</Suspense>
     </>
   );
 }
