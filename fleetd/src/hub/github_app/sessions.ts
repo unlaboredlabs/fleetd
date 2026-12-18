@@ -514,7 +514,10 @@ async function put(hub: Hub, r: ProjectRef, order: WorkstreamId, token: string):
       projectId: r.projectId,
     })) as unknown as Record<string, unknown>;
   } catch (error) {
-    if (error instanceof NodeCommandError && error.reason === "offline") throw error;
+    if (error instanceof NodeCommandError) {
+      if (error.reason === "offline") throw error;
+      if (error.reason === "lost" && !seams.link(hub).commands.linked(m)) throw new NodeCommandError(m, "offline", error.message);
+    }
     throw new Error(`fleetd on ${m} didn't take the GitHub token: ${(error as Error).message}`);
   }
   const fingerprint = result.fingerprint;

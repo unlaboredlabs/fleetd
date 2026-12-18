@@ -71,7 +71,7 @@ test("a node lost during launch leaves one queued agent, even when the lead retr
   expect(ports.launches).toHaveLength(1);
 });
 
-test("a writer waits for a node lost at GitHub token delivery, but fails on a refused token", async () => {
+test.each(["before", "during"])("a writer waits for a node lost %s GitHub token delivery, but fails on a refused token", async (when) => {
   const { hub, tasks, ports, spawn, call } = setup();
   const machine = { machineId: bot.machineId, boxPubKey: Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64") };
   hub.db.conn.query("INSERT INTO machines (machine_id, data) VALUES (?, ?)").run(bot.machineId, JSON.stringify(machine));
@@ -81,7 +81,7 @@ test("a writer waits for a node lost at GitHub token delivery, but fails on a re
   apps.reaches = () => true;
   let first = true;
   apps.installationToken = async () => {
-    if (first) ports.connected.delete(bot.machineId);
+    if (first && when === "before") ports.connected.delete(bot.machineId);
     first = false;
     return { token: "test", expiresMs: hub.clock.now() + 3_600_000 };
   };
@@ -89,7 +89,13 @@ test("a writer waits for a node lost at GitHub token delivery, but fails on a re
   const node = link(hub);
   const can = node.can;
   node.can = (machine, cap) => cap === CAP_ORDER_ENV ? ports.isConnected(machine) : can(machine, cap);
-  node.commands.deliverSecret = async () => ({ t: "secret_result", id: "1", fingerprint: "kept" });
+  if (when === "during") {
+    const detach = node.commands.attach(bot.machineId, 1, () => {
+      ports.connected.delete(bot.machineId);
+      detach();
+      return true;
+    });
+  }
   ports.launch = hubTaskPorts(hub).launch;
   const write = { ...spawn, kind: "write" } as const;
   expect(await call(write)).toMatchObject({ result: { task: { state: "queued", queuedReason: expect.stringContaining("offline") } } });
@@ -101,6 +107,7 @@ test("a writer waits for a node lost at GitHub token delivery, but fails on a re
       resolve();
     });
   });
+  node.commands.deliverSecret = async () => ({ t: "secret_result", id: "1", fingerprint: "kept" });
   ports.link(bot.machineId);
   await started;
   expect(tasks.get("T1")?.state).toBe("running");
