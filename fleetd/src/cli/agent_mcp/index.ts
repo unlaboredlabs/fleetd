@@ -9,6 +9,8 @@ import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, readSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { newCallId } from "../../shared/lead_once.ts";
+import { MAX_INPUT_BYTES, validateJob } from "../../shared/jobs.ts";
+import { withSessionFile } from "../../node/actions/image.ts";
 import { VERSION } from "../../shared/version.ts";
 import { CODE_CHECKOUT } from "../../shared/lean_writer.ts";
 import { codeQuestion, codeTool } from "./code_question.ts";
@@ -253,6 +255,35 @@ export async function saveAttachment(call: Call, deps: LeadDeps): Promise<ToolRe
   return { content: [{ type: "text", text: `Saved ${id} (${name}, ${size} bytes) at ${file}: ${open}.` }], isError: false };
 }
 
+async function prepareJobFiles(call: Call, deps: LeadDeps) {
+  if (!Array.isArray(call.files)) return;
+  let remaining = MAX_INPUT_BYTES;
+  const files = [];
+  for (const { name, path, data, sha256 } of call.files) {
+    if ((path === undefined) === (data === undefined)) throw "Give exactly one of path or data for each job input.";
+    if (path === undefined) {
+      files.push({ name, data, sha256 });
+      if (typeof data === "string") remaining -= Buffer.byteLength(data, "base64");
+      continue;
+    }
+    if (typeof path !== "string" || !path) throw "Give a job input path.";
+    const encoded = await withSessionFile(deps.cwd, path, deps.tmp, "job", async (handle, size) => {
+      if (size > remaining) throw "Job inputs must total at most 16 MiB.";
+      const bytes = Buffer.alloc(size);
+      let offset = 0;
+      while (offset < size) {
+        const { bytesRead } = await handle.read(bytes, offset, size - offset, offset);
+        if (!bytesRead) throw "Job input changed while reading it.";
+        offset += bytesRead;
+      }
+      remaining -= size;
+      return bytes.toString("base64");
+    });
+    files.push({ name, data: encoded, sha256 });
+  }
+  call.files = validateJob({ ...call, files }).files;
+}
+
 async function toolCall(role: Role, params: unknown, deps: LeadDeps) {
   const name = at(params, "name");
   if (role === "worker" && deps.checkout && name === codeTool.name) return codeQuestion(deps.checkout, at(at(params, "arguments"), "symbol"));
@@ -260,6 +291,7 @@ async function toolCall(role: Role, params: unknown, deps: LeadDeps) {
   try {
     call = callOf(role, typeof name === "string" ? name : "", at(params, "arguments"));
     readArtifactPath(call, callerCwd(deps.pwd, deps.cwd));
+    if (call.op === "job_run") await prepareJobFiles(call, deps);
   } catch (why) {
     return errorResult(String(why));
   }
@@ -267,6 +299,7 @@ async function toolCall(role: Role, params: unknown, deps: LeadDeps) {
   if (call.op === "vault_store") return storeSecret(call, deps, role);
   if (call.op === "job_run" && (typeof call.secretFile === "string" || typeof call.setupSecretFile === "string")) {
     if (call.secretName !== undefined && call.secretFile !== undefined) return errorResult("Choose either secretName or secretFile.");
+    if (call.setupSecretName !== undefined && call.setupSecretFile !== undefined) return errorResult("Choose either setupSecretName or setupSecretFile.");
     try {
       const answer = await sendCall({ op: "job_key" }, deps);
       if (!("result" in answer)) return toolResult(answer);

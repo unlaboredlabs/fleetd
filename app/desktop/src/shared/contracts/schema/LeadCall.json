@@ -2643,6 +2643,10 @@
               "type": "string",
               "description": "Instead of secretName: crypto_box_seal of up to 1 MiB raw bytes to hub_info.boxPubKey, standard base64."
             },
+            "setupSecretName": {
+              "type": "string",
+              "description": "Setup only: one bot variable name instead of sealedSetupSecret. Never its value."
+            },
             "sealedSetupSecret": {
               "type": "string",
               "description": "Setup only: crypto_box_seal of up to 1 MiB raw bytes to hub_info.boxPubKey, standard base64."

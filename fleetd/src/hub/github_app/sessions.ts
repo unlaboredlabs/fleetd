@@ -21,6 +21,7 @@ import { seal } from "../../shared/sealed_box.ts";
 import type { Hub } from "../api/hub.ts";
 import { offlineBench } from "../train/bench.ts";
 import { executors } from "../executor/index.ts";
+import { NodeCommandError } from "../link/commands.ts";
 import * as seams from "../train/seams.ts";
 import { leadCalls } from "../lead_calls/index.ts";
 import { TaskRecords } from "../tasks/records.ts";
@@ -501,7 +502,7 @@ async function put(hub: Hub, r: ProjectRef, order: WorkstreamId, token: string):
   }
   if (seams.nodeLacks(hub, m, CAP_ORDER_ENV)) throw new Error(`fleetd on ${m} is too old to hand agents a GitHub token: update fleetd there`);
   if (!seams.nodeCan(hub, m, CAP_ORDER_ENV)) {
-    throw new Error(`${m} is offline: it gets the token soon after it reconnects`);
+    throw new NodeCommandError(m, "offline", `${m} is offline: it gets the token soon after it reconnects`);
   }
   let result: Record<string, unknown>;
   try {
@@ -513,6 +514,10 @@ async function put(hub: Hub, r: ProjectRef, order: WorkstreamId, token: string):
       projectId: r.projectId,
     })) as unknown as Record<string, unknown>;
   } catch (error) {
+    if (error instanceof NodeCommandError) {
+      if (error.reason === "offline") throw error;
+      if (error.reason === "lost" && !seams.link(hub).commands.linked(m)) throw new NodeCommandError(m, "offline", error.message);
+    }
     throw new Error(`fleetd on ${m} didn't take the GitHub token: ${(error as Error).message}`);
   }
   const fingerprint = result.fingerprint;

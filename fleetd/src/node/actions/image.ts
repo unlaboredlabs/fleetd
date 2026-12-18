@@ -14,9 +14,8 @@ export { ofFile, ofImage, ofName } from "./chat_file.ts";
 
 export type Image = { name: string; mime: AttachmentMime; bytes: number; piece: Buffer };
 
-/** The image (or, with `file`, any file the chat takes) at `path` in `root`, or in `scratch` (the session's $TMPDIR),
- * and its piece from `offset`. Throws a person's words for what is wrong. */
-export async function readImage(root: string, path: string, offset: number, file: boolean, scratch?: string): Promise<Image> {
+export async function withSessionFile<T>(root: string, path: string, scratch: string | undefined, kind: "job" | "file" | "image",
+  read: (handle: FileHandle, bytes: number, name: string) => Promise<T>): Promise<T> {
   let realRoot: string;
   try {
     realRoot = await realpath(root);
@@ -38,10 +37,14 @@ export async function readImage(root: string, path: string, offset: number, file
   } catch {
     realScratch = undefined;
   }
-  if (!within(realRoot, real) && !(realScratch !== undefined && within(realScratch, real))) throw new Error(refused.outside(path, realRoot, file));
+  if (!within(realRoot, real) && !(realScratch !== undefined && within(realScratch, real))) {
+    throw new Error(kind === "job" ? "Job input is outside your working directory and $TMPDIR." : refused.outside(path, realRoot, kind === "file"));
+  }
   const name = basename(real);
-  const byName = ofName(name);
-  if (!file && !(byName && IMAGES.includes(byName))) throw new Error(refused.notImageName(path));
+  if (kind === "image") {
+    const byName = ofName(name);
+    if (!(byName && IMAGES.includes(byName))) throw new Error(refused.notImageName(path));
+  }
   let handle: FileHandle;
   try {
     handle = await open(real, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -51,8 +54,17 @@ export async function readImage(root: string, path: string, offset: number, file
   try {
     const opened = await handle.stat();
     const named = await lstat(real);
-    if (!opened.isFile() || opened.dev !== named.dev || opened.ino !== named.ino) throw new Error(refused.notPlain(path));
-    const bytes = opened.size;
+    if (!opened.isFile() || opened.dev !== named.dev || opened.ino !== named.ino || await realpath(real) !== real) throw new Error(refused.notPlain(path));
+    return await read(handle, opened.size, name);
+  } finally {
+    await handle.close();
+  }
+}
+
+/** The image (or, with `file`, any file the chat takes) at `path` in `root`, or in `scratch` (the session's $TMPDIR),
+ * and its piece from `offset`. Throws a person's words for what is wrong. */
+export async function readImage(root: string, path: string, offset: number, file: boolean, scratch?: string): Promise<Image> {
+  return withSessionFile(root, path, scratch, file ? "file" : "image", async (handle, bytes, name) => {
     if (bytes > ATTACHMENT_MAX_BYTES) throw new Error(refused.tooLarge(path, bytes, file));
     const head = Buffer.alloc(Math.min(HEAD_BYTES, bytes));
     const { bytesRead } = await handle.read(head, 0, head.length, 0);
@@ -61,7 +73,5 @@ export async function readImage(root: string, path: string, offset: number, file
     const piece = Buffer.alloc(Math.max(0, Math.min(IMAGE_PIECE_BYTES, bytes - offset)));
     const read = piece.length ? (await handle.read(piece, 0, piece.length, offset)).bytesRead : 0;
     return { name, mime, bytes, piece: piece.subarray(0, read) };
-  } finally {
-    await handle.close();
-  }
+  });
 }

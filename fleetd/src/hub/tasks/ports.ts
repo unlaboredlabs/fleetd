@@ -46,7 +46,7 @@ import { offlineBench } from "../train/bench.ts";
 import { doneWhenText } from "../leads/digest.ts";
 import { noteResult } from "../leads/owed.ts";
 import { decisions } from "../ledger/decisions.ts";
-import { link } from "../link/index.ts";
+import { link, NodeCommandError } from "../link/index.ts";
 import { orderRefusal as modelOrderRefusal, providerOf, taskKey as modelTaskKey } from "../model_accounts/index.ts";
 import { forTask as onepasswordForTask } from "../onepassword/index.ts";
 import { workstreamGet } from "../orders/workstreams.ts";
@@ -345,7 +345,10 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
             if (pending !== undefined) prompt = `${prompt}\n\n${pending}`;
           } catch (e) {
             const why = e instanceof Error ? e.message : String(e);
-            if (request.kind === "write") throw new PortError(false, `The order's GitHub token couldn't be handed over: ${why}.`);
+            if (request.kind === "write") {
+              const offline = e instanceof NodeCommandError && e.reason === "offline";
+              throw new PortError(offline, `The order's GitHub token couldn't be handed over: ${why}.`);
+            }
             console.warn(`github: no token for the order's agents (${request.orderId}): ${why}`);
           }
         }
