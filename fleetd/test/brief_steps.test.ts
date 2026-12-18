@@ -9,6 +9,8 @@ import { leadCalls as answerer } from "../src/hub/lead_calls/index.ts";
 import { workstreamsList } from "../src/hub/orders/workstreams.ts";
 import { setProofByUse } from "../src/hub/project_lead/store.ts";
 import { reviewPrompt } from "../src/hub/reviews/rules.ts";
+import { CHECKER_PROMPT } from "../src/hub/reviews/screens_rules.ts";
+import { record } from "../src/hub/reviews/verdicts.ts";
 import { HubHost } from "../src/hub/train/hub_host.ts";
 import { prompts } from "../src/hub/prompts/store.ts";
 import { leadCall } from "../src/hub/tasks/calls.ts";
@@ -66,6 +68,39 @@ test("a hidden step never reaches a writer's prompt, its brief_read or a reviewe
     expect(text).not.toContain("400 characters");
   }
   k.hub.shutdown.abort();
+});
+
+test.each(["node_restarted", "node_stopping"])("a screen check starts over with its app and steps after %s", async (endCause) => {
+  const k = tasksKit();
+  setProofByUse(k.hub.db.conn, P, true);
+  workstreams(k.hub).briefCreate(P, k.w.workstreamId, brief);
+  void k.t.run();
+  try {
+    const screens = { build: "scripts/screen-check.sh build", start: "scripts/screen-check.sh start" };
+    const pr = "https://github.com/acme/shop/pull/7";
+    const task = await k.spawn("Check PR #7 on screens", "review", { qa: true, screens, pr, prompt: CHECKER_PROMPT });
+    const first = k.ports.launches[0]!.request;
+    expect(first.prompt).toContain(SECRET);
+    k.ports.runs.set("s1", "r1");
+    k.thread("thread.interrupted", "s1", { runId: "r1", endCause });
+    await until(() => k.t.get(task.taskId)?.state === "queued");
+    k.clock.ms = Date.parse(k.t.get(task.taskId)!.recovery!.nextAt!) + 1000;
+    k.t.retrySoon();
+    await until(() => k.t.get(task.taskId)?.state === "running");
+    expect(k.ports.sends).toHaveLength(0);
+    expect(k.t.get(task.taskId)?.threadRef?.threadId).toBe("s2");
+    expect(k.ports.launches[1]?.request).toMatchObject({ screens, worktree: { pr }, prompt: first.prompt });
+
+    await record(k.hub, { ...k.lead, task: task.taskId, threadId: "s2" }, {
+      blocking: 0, nonBlocking: 0, findings: [], summary: "4 of 4 steps passed on the app as the PR builds it",
+    });
+    k.ports.runs.set("s2", "r2");
+    k.thread("thread.interrupted", "s2", { runId: "r2", endCause });
+    await until(() => k.t.get(task.taskId)?.state !== "running");
+    expect(k.t.get(task.taskId)?.state).toBe("done");
+  } finally {
+    k.hub.shutdown.abort();
+  }
 });
 
 test("steps the hub refuses open no order: a lead's retry leaves no orphan draft", async () => {
