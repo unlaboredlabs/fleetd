@@ -1,7 +1,8 @@
 import { QueryObserver } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDataLayer, type HubApi } from "./queries";
-import { card, event, lane, live, snapshot } from "./fixtures.test-util";
+import { AT, card, event, lane, live, snapshot } from "./fixtures.test-util";
+import { effectsOf } from "./effects";
 import type { HubFrame } from "../../../shared/hub";
 
 const fakeHub = () => {
@@ -33,6 +34,11 @@ const board = { at: "2026-10-19T10:00:00.000Z", orders: [card("W1")], trains: []
 afterEach(() => vi.useRealTimers());
 
 describe("data layer", () => {
+  it("refreshes both sources of waiting agents when closing an order drops its merge watches", () => {
+    const { invalidate } = effectsOf({ seq: 3, at: AT, type: "workstream.done", summary: "Done", data: { workstreamId: "W1" } });
+    expect(invalidate).toEqual(expect.arrayContaining([{ tool: "orders_board" }, { tool: "agents_list" }]));
+  });
+
   it.each(["time_breakdown", "time_insights"] as const)("shows the first %s timeout and retries only on request", async (tool) => {
     vi.useFakeTimers();
     const fake = fakeHub();

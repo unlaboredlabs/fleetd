@@ -1,6 +1,6 @@
 // A chat message as the hub keeps and reads it, without the database (index.ts stores them): the limits, a new
 // message's shape, its row's JSON, and when a chat needs the person.
-import { questionParts } from "../../../../app/desktop/src/shared/chatQuestions.ts";
+import { overtakenIntro, questionParts } from "../../../../app/desktop/src/shared/chatQuestions.ts";
 import type {
   ArtifactPublished,
   AttachmentRef,
@@ -239,7 +239,9 @@ export function waitingQuestions(messages: ChatMessage[]): ChatMessage[] {
 
 function unanswered(messages: ChatMessage[], maskAnswered: boolean): ChatMessage[] {
   const waiting: ChatMessage[] = [];
+  const intro = overtakenIntro(messages);
   messages.forEach((m, i) => {
+    if (m.messageId === intro) return;
     if (m.author !== "lead" || m.history !== undefined || m.state !== "final" || m.item !== undefined) return;
     const bubbles = questionBubbles(m.text, m.parts);
     const questions = questionParts(m.text, bubbles);

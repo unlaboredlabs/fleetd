@@ -25,6 +25,23 @@ const LOADED = { older: false };
 const QUESTIONS = "Two calls before I ship it:\n\n1. **Copy link**: public or image only? Rec: public.\n2. **Headline**: literal or prorated? Rec: literal.";
 
 describe("what the lead waits on", () => {
+  it("retires an opening question overtaken by the first request, not questions about the result", () => {
+    const stored = (seq: number, author: "lead" | "human", text: string, extra: Partial<ChatMessage> = {}) => {
+      const messageId = `m${seq}`;
+      const projectRef = { machineId: "devbox", projectId: "notes" };
+      return item(messageId, author, text, undefined, { message: { messageId, projectRef, author, seq, state: "final", text, createdAt: at(19, 9), ...extra } });
+    };
+    const first = stored(1, "human", "Write a haiku.");
+    const hello = stored(2, "lead", "What shall we work on?", { addressed: [] });
+    const closed = { workstreamId: "W1", agents: 1, ms: 1000, since: at(19, 9), until: at(19, 9, 1) };
+    const done = stored(3, "lead", "The haiku", { addressed: [], closed });
+    expect(waitingOn([first, hello], LOADED, NOW)?.question).toBe("m2");
+    expect(waitingOn([first, hello, done], LOADED, NOW)).toBeUndefined();
+    expect(waitingOn([first, hello, stored(3, "lead", "The haiku")], LOADED, NOW)).toBeUndefined();
+    expect(waitingOn([first, stored(2, "lead", "Which title?"), done], LOADED, NOW)?.question).toBe("m2");
+    expect(waitingOn([first, hello, done, item("m4", "lead", "Publish it?")], LOADED, NOW)?.question).toBe("m4");
+  });
+
   it("keeps unanswered parts of a question after a targeted reply", () => {
     const parts = [{ start: 0, end: 4 }, { start: 5, end: 10 }];
     const question = item("q", "lead", "Red? Blue?", undefined, { message: { parts } as ChatMessage });
