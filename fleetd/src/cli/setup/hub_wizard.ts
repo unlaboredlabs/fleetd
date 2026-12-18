@@ -588,8 +588,10 @@ export async function cloneRepo(ui: Ui, list: Checklist, full: string, path: str
     list.start(`Cloning ${full}`, true);
     const command = signedIn ? `${q(bin)} repo clone ${q(full)} ${q(path)}` : `GIT_TERMINAL_PROMPT=0 git clone ${q(`https://github.com/${full}`)} ${q(path)}`;
     if ((await run(command)).ok) return true;
-    const login = !signedIn && bin !== undefined;
-    const hint = signedIn ? "Check the URL and your repository access."
+    const missingGit = which("git") === undefined;
+    const login = !missingGit && !signedIn && bin !== undefined;
+    const hint = missingGit ? `Git isn't installed. Before retrying: ${install("git")}`
+      : signedIn ? "Check the URL and your repository access."
       : login ? "A private repo needs access on this machine. Retry opens GitHub sign-in with gh."
       : "For a private repo, install gh and run gh auth login in another terminal first.";
     list.warn("clone", `Couldn't clone ${full}. ${hint}`);

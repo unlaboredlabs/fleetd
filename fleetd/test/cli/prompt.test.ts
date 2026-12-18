@@ -6,12 +6,50 @@
 import { expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { sentLine } from "../../src/cli/chat.ts";
+import { CONNECT_MODEL } from "../../src/hub/leads/placement.ts";
 
 const ttyTs = join(import.meta.dir, "../../src/cli/tty.ts");
 const scratch = () => mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "fleetd-prompt-"));
+const setup = join(import.meta.dir, "../../src/cli/setup");
+
+test("clone without Git offers installation instead of GitHub sign-in", async () => {
+  const ran = await child(
+    `import { cloneRepo } from ${JSON.stringify(join(setup, "hub_wizard.ts"))};
+import { Ui } from ${JSON.stringify(join(setup, "wizard.ts"))};
+import { Checklist } from ${JSON.stringify(join(setup, "checklist.ts"))};
+await cloneRepo(new Ui(true), new Checklist(), "octocat/Hello-World", "hello");`,
+    new Blob(["2\n"]),
+    { PATH: scratch() },
+  );
+  expect(ran.exit).toBe(0);
+  expect(ran.stderr).toContain("Git isn't installed");
+  expect(ran.stderr).toMatch(/Before retrying: .*\b(git|xcode-select)\b/);
+  expect(ran.stderr).not.toContain("private repo");
+});
+
+test("Later exits successfully without claiming a model is connected", async () => {
+  const ran = await child(
+    `import { mock } from "bun:test";
+import { openStep } from ${JSON.stringify(join(setup, "wizard.ts"))};
+mock.module(${JSON.stringify(join(setup, "doctor.ts"))}, () => ({
+  connect: async () => ({ callTool: async () => ({ body: { steps: [{ id: "claude", status: "todo" }] } }) }),
+}));
+process.exitCode = await openStep({ home: process.cwd() }, "claude", true);`,
+    new Blob(["3\n"]),
+  );
+  expect(ran.stderr).toContain("Connect a model later: fleetd init --step claude");
+  expect(ran.exit).toBe(0);
+});
+
+test("held chat explains what unlocks a reply and where to connect", () => {
+  const line = sentLine({ leadWaiting: CONNECT_MODEL });
+  expect(line).toContain("connected model to reply");
+  expect(line).toContain("Settings › AI & models");
+  expect(line).toContain("fleetd init --step claude");
+});
 
 test("init accepts an unlisted local checkout after rejecting a non-repo", async () => {
-  const setup = join(import.meta.dir, "../../src/cli/setup");
   const ran = await child(
     `import { pickFirstRepo } from ${JSON.stringify(join(setup, "hub_wizard.ts"))};
 import { Ui } from ${JSON.stringify(join(setup, "wizard.ts"))};
@@ -27,11 +65,11 @@ console.log(await pickFirstRepo(new Ui(true), new Checklist()));`,
 });
 
 /** Runs `code` in a fresh bun with `stdin`; what it printed and how it ended. */
-async function child(code: string, stdin: Blob | number) {
+async function child(code: string, stdin: Blob | number, overrides: Record<string, string> = {}) {
   const dir = scratch();
   writeFileSync(join(dir, "child.ts"), code);
-  const env = { ...process.env, HOME: dir, FLEETD_HOME: join(dir, ".fleetd"), NO_COLOR: "1" };
-  const proc = Bun.spawn(["bun", join(dir, "child.ts")], { cwd: dir, stdin, stdout: "pipe", stderr: "pipe", env });
+  const env = { ...process.env, HOME: dir, FLEETD_HOME: join(dir, ".fleetd"), NO_COLOR: "1", ...overrides };
+  const proc = Bun.spawn([process.execPath, join(dir, "child.ts")], { cwd: dir, stdin, stdout: "pipe", stderr: "pipe", env });
   const [stdout, stderr, exit] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
   return { stdout, stderr, exit };
 }

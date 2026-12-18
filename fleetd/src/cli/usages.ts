@@ -311,7 +311,8 @@ export const CHAT_USAGE = `  chat <machine>/<bot> "<text>" [--now] [--wait | --f
              write to a bot's lead, as the app does: it starts the lead's next turn, or the lead
              reads it after its current step while it works; --now (a human key) stops that step
              and delivers it at once. --wait or --follow prints the lead's reply when its turn
-             ends. Exit 0 it replied, 1 its turn ended without a reply. A human key writes as you;
+             ends. Replies require a connected model (fleetd init --step claude).
+             Exit 0 it replied, 1 its turn ended without a reply. A human key writes as you;
              an agent key as that agent, by its name; without --key-file, this computer's fleetd
              login writes as you
   chat history <bot> [--page <n>] [--key-file <key>] [--workspace <url>]

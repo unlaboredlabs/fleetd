@@ -124,7 +124,7 @@ export function sentLine(sent: any): string {
   const who = authorLabel(sent?.message);
   const why = st(sent, "leadWaiting");
   if (why?.startsWith(CONNECT_MODEL)) {
-    return `held, as ${who}: ${CONNECT_MODEL}. Run fleetd init --step claude on the workspace machine or connect in Settings › AI. Your message will send automatically.`;
+    return `held, as ${who}: The bot needs a connected model to reply. Run fleetd init --step claude on the workspace machine or connect in Settings › AI & models. Your message will send automatically.`;
   }
   if (why !== undefined) return `held, as ${who}: ${why}`;
   const how =
