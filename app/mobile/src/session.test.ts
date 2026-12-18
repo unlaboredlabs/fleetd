@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { chatItems, type ChatMessage, type HumanRequest } from "./desktop";
 import { fakeHub } from "./hub/fake";
-import { lists } from "./lists";
+import { chatsState, lists, rowLine } from "./lists";
 import { Session, type SessionOptions } from "./session";
 
 const REF = { machineId: "m1", projectId: "inbox" };
@@ -75,6 +75,19 @@ beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
 describe("Session", () => {
+  it("shows a blocked start on a fresh phone before opening the chat subscribes to its live lane", async () => {
+    const { hub, session } = setup();
+    hub.link.frame({ ...snapshot, chats: [{ ...snapshot.chats[0], leadWorking: true }] });
+    const status = hub.sentOf("call").find((call) => call.tool === "status_get");
+    const blocked = { projectRef: REF, state: "blocked", blockedFix: "billing", blockedReason: "This workspace has no plan or credits" };
+    hub.link.frame({ t: "result", id: status?.id, output: { rows: [blocked] } });
+    await flush();
+    const row = lists(chatsState(session.state, false))?.chats.find((chat) => chat.key === KEY);
+    if (!row) throw new Error("missing chat");
+    expect(rowLine(row).text).toBe("Blocked");
+    expect(row.working).toBe(false);
+  });
+
   it("queues a message written offline and sends it under the same id when the link is back", async () => {
     const { hub, session } = setup();
     hub.link.close(1006);

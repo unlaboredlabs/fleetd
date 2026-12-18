@@ -17,6 +17,7 @@ export const chatsState = (state: State, searching: boolean) => ({
   restart: state.restart,
   projects: state.projects,
   chatStates: state.chatStates,
+  billingHeld: state.billingHeld,
   machines: state.machines,
   requests: state.requests,
   chats: state.chats,
@@ -180,19 +181,20 @@ const previewFor = (s: Partial<Pick<State, "chats" | "sends" | "latest">>, key: 
 const byRecent = (a: Row, b: Row): number => b.at.localeCompare(a.at) || a.project.title.localeCompare(b.project.title) || a.key.localeCompare(b.key);
 
 /** Undefined until the projects loaded: not "no projects". The chats read so far give the rows' previews. */
-export const lists = (s: Pick<State, "projects" | "chatStates" | "requests"> & Partial<Pick<State, "chats" | "sends" | "latest" | "me" | "running">>): Lists | undefined => {
+export const lists = (s: Pick<State, "projects" | "chatStates" | "requests" | "billingHeld"> & Partial<Pick<State, "chats" | "sends" | "latest" | "me" | "running">>): Lists | undefined => {
   if (s.projects === undefined) return undefined;
   const rows = Object.entries(s.projects)
     .map(([key, project]): Row => {
       const chat = s.chatStates[key];
+      const blocked = chat?.leadWorking === true && s.billingHeld?.[key] === true;
       return {
         key,
         project,
         archived: isArchived(project),
         want: wantOf(key, waitsOnMe(chat, s.me), s.requests, s.me),
         waiting: waitingOf(key, waitsOnMe(chat, s.me), s.requests, s.me),
-        status: chat?.status?.line,
-        working: chat?.leadWorking === true,
+        status: blocked ? "Blocked" : chat?.status?.line,
+        working: !blocked && chat?.leadWorking === true,
         approvals: openFor(key, s.requests, "approval", s.me),
         preview: previewFor(s, key),
         running: s.running?.[key] ?? 0,

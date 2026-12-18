@@ -163,6 +163,7 @@ export interface State {
   readonly chatActivity?: Readonly<Record<Key, TransientStatus>> | undefined;
   /** Why each blocked bot can't start, as Status last said it ("" with no reason); absent: not blocked. */
   readonly blocked?: Readonly<Record<Key, string>> | undefined;
+  readonly billingHeld?: Readonly<Record<Key, true>> | undefined;
   /** The blocked bots whose block is a usage pause, each with the machine Resume (usage_resume) lifts it on. */
   readonly usagePaused?: Readonly<Record<Key, string>> | undefined;
   /** The bots whose lead runs on fleetd's computers while their machine is away, as Status last said it (leadMoved). */
@@ -468,10 +469,11 @@ export const reduce = (s: State, a: Action): State => {
       return JSON.stringify(a.orders) === JSON.stringify(s.orders) ? s : { ...s, running: runningOf(a.orders), orders: a.orders };
     case "status": {
       const blocked = Object.fromEntries(a.rows.filter((r) => r.state === "blocked").map((r) => [keyOf(r.projectRef), r.blockedReason ?? ""]));
+      const billingHeld = Object.fromEntries(a.rows.filter((r) => r.state === "blocked" && r.blockedFix === "billing").map((r) => [keyOf(r.projectRef), true as const]));
       const moved = Object.fromEntries(a.rows.filter((r) => r.leadMoved === true).map((r) => [keyOf(r.projectRef), true as const]));
       const usagePaused = Object.fromEntries(a.rows.flatMap((r) => (r.state === "blocked" && r.usagePausedOn !== undefined ? [[keyOf(r.projectRef), r.usagePausedOn] as const] : [])));
       const same = (x: object, y: object | undefined) => JSON.stringify(x) === JSON.stringify(y ?? {});
-      return same(blocked, s.blocked) && same(moved, s.moved) && same(usagePaused, s.usagePaused) ? s : { ...s, blocked, moved, usagePaused };
+      return same(blocked, s.blocked) && same(billingHeld, s.billingHeld) && same(moved, s.moved) && same(usagePaused, s.usagePaused) ? s : { ...s, blocked, billingHeld, moved, usagePaused };
     }
     case "requests": {
       const answering = Object.keys(s.cut).length === 0 ? s.answering : Object.fromEntries(Object.entries(s.answering).filter(([id]) => s.cut[id] === undefined));

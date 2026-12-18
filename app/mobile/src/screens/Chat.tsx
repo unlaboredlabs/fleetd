@@ -31,7 +31,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { capsuleOf, findPinsShown } from "../messagePins";
 import { arrivalsOf, ENTER_MS, rowKeyOf, type Arrival, type Arrivals } from "../arrivals";
 import { agentName, answersOf, directReplyOf, farFailure, farOpening, farStep, isBotRelay, shownWindow, windowChat, aimOf, barHeld, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, foldPictures, sentStrip, type Picture, cardOf, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, openAskParts, outgoing, partBubbles, quoteOf, replyOf, sameRow, seenSeq, sendNote, sendStays, sentSays, sendWait, streamingAt, timeLine, unmarked, viaNote, threadRows, withScreens, type Answers, type Bubble as BubbleData, type ThreadRow } from "../chatView";
-import { messagePlaceholder, chatItems, emptyChat, holds, PERSONAL_STARTERS, pickTransientStatus, replied, showBlock, transientStatusExpiryMs, useOwnTurn, useWakeHold, type AttachmentRef, type ChatMention, type ChatMentionOrigin, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem } from "../desktop";
+import { messagePlaceholder, chatItems, emptyChat, holds, leadRun, PERSONAL_STARTERS, pickTransientStatus, replied, showBlock, transientStatusExpiryMs, useOwnTurn, useWakeHold, type AttachmentRef, type ChatMention, type ChatMentionOrigin, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem } from "../desktop";
 import { shallowEqual, useHubMeta, useHubSelect, useSession, type RootParams } from "../hubContext";
 import { keptRunning } from "../machines";
 import { openPreview, type Stopped } from "../preview";
@@ -199,6 +199,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
         skewMs: state.skewMs,
         machineOffline: proj !== undefined && machineOfflineFor(state, chatKey),
         blocked: state.blocked?.[chatKey],
+        billingHeld: state.billingHeld?.[chatKey],
         moved: state.moved?.[chatKey],
         turnEnded: state.turnEnded?.[chatKey],
         waitEnded: state.waitEnded?.[chatKey],
@@ -232,7 +233,8 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   const pinned = useMemo(() => new Set((pins ?? []).map((p) => p.messageId)), [pins]);
   const canPin = findPinsShown(hub);
   const [pinsOpen, setPinsOpen] = useState(false);
-  const working = chatState?.leadWorking === true;
+  const run = slice?.billingHeld && !slice.leadActivity ? "blocked" : leadRun(chatState?.leadWorking === true, slice?.leadActivity);
+  const working = run === "working";
   // Your message waiting on a reply, its lead's reply streaming or not.
   const newest = items.at(-1);
   const writing = newest?.state === "streaming";
@@ -369,7 +371,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   // "Connecting…", "Updating…" while the hub restarts for an update, or nothing for a restart's first seconds (hubWord.ts).
   const linkWord = useHubWord().word;
   // Bots aren't tied to a machine, so no "on <machine>" subtitle at rest.
-  const quiet = undefined;
+  const quiet = run === "blocked" ? "Blocked" : undefined;
   // Not while its lead moved to fleetd's computers: it answers from there.
   const machineOffline = slice?.machineOffline === true;
   const { text: status, busy } = chatStatus({ link, linkWord: linkWord?.text, working, machineOffline, waitsOnMe: waitsOnMe(chatState, me), quiet });

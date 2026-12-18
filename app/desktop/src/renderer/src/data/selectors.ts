@@ -14,6 +14,7 @@ import type { HubError } from "../../../shared/hub";
 import { chatItems, emptyChat, retrying, type ChatItem, type ChatSend } from "./chat";
 import { projectKey, settled, type DataState, type ProjectKey } from "./store";
 import { leadLaneId } from "../../../shared/turnWords";
+import { leadRun } from "../../../shared/wake";
 
 export { leadLaneId };
 
@@ -240,10 +241,11 @@ export interface ProjectRow {
   readonly lastSeq?: number | undefined;
 }
 
-const leadActive = (lanes: DataState["live"]["lanes"], key: ProjectKey): boolean => {
+const leadState = (lanes: DataState["live"]["lanes"], key: ProjectKey, chat: ProjectChatState | undefined) => {
+  if (chat?.leadWorking === false) return "idle";
   const at = key.indexOf("/");
   const lead = lanes[leadLaneId({ machineId: key.slice(0, at), projectId: key.slice(at + 1) })];
-  return lead !== undefined && active(lead.status);
+  return leadRun(chat?.leadWorking ?? (lead !== undefined && active(lead.status)), lead?.activity?.activity);
 };
 
 /** The sidebar's and status's projects, by title; undefined until loaded. */
@@ -272,10 +274,12 @@ export const selectProjectList = memo(
       .map(([key, project]): ProjectRow => {
         const running = (work[key] ?? noWork).lanes.filter((l) => l.role !== "lead" && active(l.status)).length;
         const chat = chats[key];
-        const leadWorking = chat?.leadWorking ?? leadActive(liveLanes, key);
+        const run = leadState(liveLanes, key, chat);
+        const leadWorking = run === "working";
         const needsYou = waitsOnMe(chat, me);
         const working = running > 0 || leadWorking;
-        const row = { key, project, needsYou, running, working, leadWorking, status: chat?.status?.line, state: projectStateWord(needsYou, working), lastSeq: chat?.lastSeq };
+        const status = run === "blocked" ? "Blocked" : chat?.status?.line;
+        const row = { key, project, needsYou, running, working, leadWorking, status, state: projectStateWord(needsYou, working, run === "blocked" ? run : undefined), lastSeq: chat?.lastSeq };
         const prior = before.get(key);
         return prior !== undefined && sameRow(prior, row) ? prior : row;
       })
@@ -349,7 +353,7 @@ export const selectNeedsYou = perKey((key) => (s: DataState): boolean | undefine
 
 /** Whether the project's lead is at work now: typing then steers it rather than starting a turn. */
 export const selectLeadWorking = perKey((key) => (s: DataState): boolean | undefined =>
-  s.fresh ? (s.chatStates[key]?.leadWorking ?? leadActive(s.live.lanes, key)) : undefined,
+  s.fresh ? leadState(s.live.lanes, key, s.chatStates[key]) === "working" : undefined,
 );
 
 /**
@@ -357,9 +361,11 @@ export const selectLeadWorking = perKey((key) => (s: DataState): boolean | undef
  * why). The composer's Stop and the island's glyph both read this one, so Stop never shows without the island saying
  * the lead works.
  */
-export const selectLeadAtWork = perKey((key) => (s: DataState): "live" | "held" | undefined =>
-  selectLeadWorking(key)(s) === true ? "live" : !s.fresh && s.chatStates[key]?.leadWorking === true ? "held" : undefined,
-);
+export const selectLeadAtWork = perKey((key) => (s: DataState): "live" | "held" | undefined => {
+  if (!s.fresh && s.chatStates[key]?.leadWorking !== true) return undefined;
+  if (leadState(s.live.lanes, key, s.chatStates[key]) !== "working") return undefined;
+  return s.fresh ? "live" : "held";
+});
 
 /**
  * The lead's turn waits on something outside it, not at a step: its start held or failed (a cloud team's billing, no
