@@ -15,10 +15,14 @@ export type TrialHost = Omit<BenchSupervisor, "verify" | "witness"> & {
   verify(identity: PrivateAssignment, seal?: BenchSeal): Promise<boolean>;
   witness(identity: PrivateAssignment, key: Parameters<BenchSupervisor["witness"]>[1]): ReturnType<BenchSupervisor["witness"]>;
 };
+export type CheckoutCheck = { reason: "fresh" | "handoff"; head: string; treeDigest: string };
 export type TrialOptions = Pick<PrivateGitOptions, "directory" | "identity" | "cert" | "key" | "rootPack"> & {
   host: TrialHost; custody: Custody; sink: EvidenceSink; originalPrompt: string;
   grade(request: GradeRequest, snapshot: Uint8Array, signal: AbortSignal): Promise<Grade>;
   delivered(dispatchId: string): Promise<string>;
+  captureLedger(raw: Uint8Array): Promise<string>;
+  readback(): Promise<number>;
+  reconcile(dispatchId: string, checks: CheckoutCheck[]): Promise<true>;
 };
 type Status = "active" | "fenced" | "closed" | "held";
 
@@ -33,6 +37,7 @@ export async function startPrivateTrial(options: TrialOptions) {
   const reports = new Set<number>();
   const changes = new Set<string>();
   const submissions: Submission[] = [];
+  const pending = new Map<string, Payload>();
   const stop = new AbortController();
   let state: Status = "active";
   let service: PrivateGit;
@@ -43,6 +48,7 @@ export async function startPrivateTrial(options: TrialOptions) {
   let busy = false;
   let retiring = false;
   let controllerRows = 0;
+  let accesses = 0;
   let attempts = 0;
   let held: Promise<void> | undefined;
   const status = (): Status => state;
@@ -202,6 +208,10 @@ export async function startPrivateTrial(options: TrialOptions) {
         repair.dispatchId = undefined;
       }
       current.accept(event, data);
+      if (event === "sendIntent") {
+        const dispatch = data.dispatch as Payload;
+        pending.set(String(dispatch.dispatchId), dispatch);
+      }
       if (repair && event === "revisionIntent") {
         const { dispatchId, inputSha256 } = data.turn as Payload;
         requireBench(typeof dispatchId === "string" && repair.measured.has(dispatchId) && inputSha256 === repair.inputSha256);
@@ -221,7 +231,7 @@ export async function startPrivateTrial(options: TrialOptions) {
   }
 
   async function submit(change: Change) {
-    requireBench(state === "fenced");
+    requireBench(state === "fenced" && pending.size === 0);
     const { merged, seals } = current.landed(change);
     submissions.push({ merged, seals });
     const number = current.number;
@@ -232,9 +242,13 @@ export async function startPrivateTrial(options: TrialOptions) {
       pack = await service.observer.fetch(refs);
       const proof = await inspectLanding(scratch, pack, identity, submissions, stop.signal);
       const snapshot = await observe();
-      const readbackAtMs = Date.now();
+      await journal.retain(`change-${number}`, { ...change });
       await journal.retain(`readback-${number}`, snapshot);
       const snapshotSha256 = await journal.retain(`snapshot-${number}`, pack);
+      await journal.inventory();
+      const before = Date.now();
+      const readbackAtMs = await options.readback();
+      requireBench(Number.isSafeInteger(readbackAtMs) && before <= readbackAtMs && readbackAtMs <= Date.now());
       return { proof, readbackAtMs, snapshotSha256 };
     });
     requireBench(ledger.times && ledger.times.resultAckAtMs <= readbackAtMs);
@@ -263,6 +277,14 @@ export async function startPrivateTrial(options: TrialOptions) {
 
   const supervisor = {
     scratch, signal: stop.signal,
+    acknowledge(row: Payload) {
+      return guard(async () => {
+        requireBench(!retiring && row.identitySha256 === journal.identitySha256 && Number.isSafeInteger(row.atMs) &&
+          typeof row.event === "string" && row.data && typeof row.data === "object");
+        requireBench(same(controls, await custody.measure()));
+        return journal.retain(`access-${++accesses}`, structuredClone(row));
+      });
+    },
     verify(assignment: BenchAssignment | PrivateAssignment, seal?: BenchSeal) {
       return exclusive(async () => {
         requireBench(state === "active" && same(assignment, identity));
@@ -274,6 +296,18 @@ export async function startPrivateTrial(options: TrialOptions) {
       });
     },
     record: controller,
+    reconcile(dispatchId: string, checks: CheckoutCheck[]) {
+      return exclusive(async () => {
+        const dispatch = pending.get(dispatchId);
+        requireBench(dispatch && same(checks, ["fresh", "handoff"].map(reason => ({
+          reason, head: dispatch.head, treeDigest: dispatch.treeDigest,
+        }))));
+        requireBench(await options.reconcile(dispatchId, structuredClone(checks)) === true);
+        await journal.retain(`reconciled-${dispatchId}`, { dispatchId, checks });
+        pending.delete(dispatchId);
+        return true as const;
+      });
+    },
     witness(assignment: BenchAssignment | PrivateAssignment, key: Parameters<TrialHost["witness"]>[1]) {
       return guard(async () => {
         requireBench(state === "active" && same(assignment, identity));
@@ -306,7 +340,7 @@ export async function startPrivateTrial(options: TrialOptions) {
       requireBench(attempts === ledger.events.filter(row => row.event === "intent" && row.data.actor === "publisher").length);
       retiring = true;
       clearTimeout(timer);
-      await retireTrial(custody, controls, service, ledger, journal, current.number, snapshotSha256, directory, scratch, check);
+      await retireTrial(custody, controls, service, ledger, journal, current.number, snapshotSha256, directory, scratch, check, options.captureLedger);
       live();
       state = "closed";
       stop.abort();
@@ -320,5 +354,19 @@ export async function startPrivateTrial(options: TrialOptions) {
   }
 
   const canRepair = (change: Change) => exclusive(async () => (await disposition(change)).result.decision === "repairable");
-  return { publisher, supervisor, canRepair, cancel: hold, retire, status };
+  const scoped = {
+    publisher,
+    supervisor: {
+      signal: supervisor.signal, verify: supervisor.verify, witness: supervisor.witness, record: supervisor.record,
+      reviewFile: supervisor.reviewFile, nextSubmission: supervisor.nextSubmission, acknowledge: supervisor.acknowledge,
+      reconcile: supervisor.reconcile, canRepair, cancel: hold,
+      async requestRetirement(change: Change) {
+        requireBench(state === "fenced" && graded && graded.result.decision !== "repairable" && !retiring);
+        current.landed(change);
+        void retire(structuredClone(change));
+        return true as const;
+      },
+    },
+  };
+  return { publisher, supervisor, canRepair, cancel: hold, retire, status, scoped };
 }

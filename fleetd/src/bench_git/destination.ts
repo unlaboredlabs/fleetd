@@ -117,12 +117,12 @@ export class Destination {
     return this.snapshot();
   }
 
-  async destroy() {
+  async destroy(capture: (ledger: Uint8Array) => Promise<string>) {
     const { events, refs, refusals } = await this.snapshot();
     check(!refusals.length);
     await this.ledger.intent(events.at(-1)!.submission, { actor: "retirement", op: "destroy", args: {} }, () => check(this.fenced));
     check(privateHash(await this.repo.refs()) === privateHash(refs));
-    this.ledger.read();
+    await this.ledger.capture(capture);
     rmSync(this.options.directory, { recursive: true });
     syncDirectory(dirname(this.options.directory));
     await this.ledger.result({}, null);

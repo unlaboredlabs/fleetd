@@ -60,7 +60,7 @@ export type PrivateGitOptions = {
 };
 export type PrivateGit = {
   publisher: PrivatePublisher; observer: PrivateObserver;
-  fence(): void; stop(): Promise<void>; destroy(): Promise<void>;
+  fence(): void; stop(): Promise<void>; destroy(capture: (ledger: Uint8Array) => Promise<string>): Promise<void>;
 };
 
 export function check(ok: unknown): asserts ok {

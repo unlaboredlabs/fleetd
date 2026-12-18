@@ -64,13 +64,15 @@ async function setup(configure?: (options: TrialOptions) => void, rounds = 1) {
     const writerGeneration = crypto.randomUUID();
     async function pin(dispatchId: string, writer: boolean, head: string) {
       const generation = writer ? writerGeneration : crypto.randomUUID();
-      const dispatch = { trialId: identity.trialId, projectId: project.projectId, dispatchId, generation, head, writer, review: !writer };
+      const treeDigest = privateHash(head);
+      const dispatch = { trialId: identity.trialId, projectId: project.projectId, dispatchId, generation, head, treeDigest, writer, review: !writer };
       const inputSha256 = number > 1 && writer ? privateHash([{ type: "text",
         text: fault === "input" || fault === "retry-input" && dispatchId !== "first-send" ? prompt + " diagnostics" : prompt,
         text_elements: [] }]) : privateHash(dispatch);
       await record(number, "launchIntent", { dispatch, argsSha256: privateHash("args"), configSha256: privateHash("config"),
         nodeConfigSha256: privateHash("node"), listenerPort: 0 });
       await record(number, "sendIntent", { dispatch, inputSha256 });
+      await supervisor.reconcile(dispatchId, [{ reason: "fresh", head, treeDigest }, { reason: "handoff", head, treeDigest }]);
       return { dispatchId, generation, inputSha256 };
     }
     if (fault === "retry" || fault === "retry-input") await pin("first-send", true, main);
@@ -129,9 +131,41 @@ test("four independent landings use one clock, retain each grade, and retire onc
     expect(row.data.ackSha256).toBe(privateHash(rows[index - 1]));
   }
   expect(rows.slice(-2).map(row => row.event)).toEqual(["retirement", "closeout"]);
+  const raw = await options.sink.readRetained("raw-ledger");
+  const ledger = Buffer.from(raw).toString().trimEnd().split("\n").map(line => JSON.parse(line));
+  expect(ledger[0].identity).toEqual(options.identity);
+  expect(ledger.filter(row => row.prepared)).toHaveLength(13);
+  expect(ledger.filter(row => row.casAtMs)).toHaveLength(4);
+  expect(ledger.at(-1).data.op).toBe("destroy");
+  expect(JSON.parse(Buffer.from(await options.sink.readRetained("destruction")).toString())).toMatchObject({
+    result: { event: "result", data: { intentSha256: privateHash(ledger.at(-1)), ok: true } },
+  });
   expect(existsSync(options.host.scratch) || existsSync(options.directory)).toBeFalse();
   expect(existsSync(join(root, "evidence", "snapshot-4"))).toBeTrue();
 }, 20_000);
+
+test.each(["reconcile", "readback", "captureLedger"])("missing independent %s receipt holds the trial", async fault => {
+  let graded = false;
+  let archived = false;
+  const { trial, options, submit } = await setup(config => {
+    const grade = config.grade;
+    config.grade = (...args) => { graded = true; return grade(...args); };
+    if (fault === "reconcile") config.reconcile = async () => { throw new Error("Missing durable turn"); };
+    if (fault === "readback") config.readback = async () => {
+      for (const name of ["change-1", "snapshot-1", "readback-1"]) await config.sink.readRetained(name);
+      archived = true;
+      return 0;
+    };
+    if (fault === "captureLedger") config.captureLedger = async () => privateHash("wrong ledger");
+  });
+  if (fault === "reconcile") await expect(submit()).rejects.toThrow();
+  else expect(await trial.retire(await submit())).toBe("held");
+  expect(trial.status()).toBe("held");
+  expect(archived).toBe(fault === "readback");
+  expect(graded).toBe(fault === "captureLedger");
+  expect(existsSync(options.directory)).toBeTrue();
+  expect((await options.sink.read()).some(row => row.event === "closeout")).toBeFalse();
+});
 
 test.each(["generation-writer", "ABCDEF12-3456-4789-ABCD-EF1234567890"])("witness refuses non-canonical generation %s", async generation => {
   const { trial, options, record } = await setup();

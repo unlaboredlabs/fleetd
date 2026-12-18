@@ -122,7 +122,11 @@ test("the retained observer reconciles a fenced destination through witnessed re
   expect(snapshot.policy).toEqual(privatePolicy(options.controlsSha256));
   expect((await observer.fetch(snapshot.refs)).byteLength).toBeGreaterThan(0);
   expect(readFileSync(join(directory, "ledger.jsonl"), "utf8")).toContain(options.identity.trialId);
-  await service.destroy();
+  await service.destroy(async bytes => {
+    expect(Buffer.from(bytes)).toEqual(readFileSync(join(directory, "ledger.jsonl")));
+    expect(JSON.parse(Buffer.from(bytes).toString().trimEnd().split("\n").at(-1)!)).toMatchObject({ event: "intent", data: { op: "destroy" } });
+    return hash(bytes);
+  });
   services.delete(service);
   expect(existsSync(options.directory)).toBe(false);
   await expect(observer.snapshot()).rejects.toThrow();
@@ -130,6 +134,14 @@ test("the retained observer reconciles a fenced destination through witnessed re
     expect(event.seq).toBe(index + 1);
     expect(event.previous).toBe(index ? privateHash(events[index - 1]) : null);
   }
+});
+
+test("a lost destroy-intent receipt leaves the ledger in place without a destruction result", async () => {
+  const { start, directory, events } = fixture();
+  const service = await start();
+  await expect(service.destroy(async () => "")).rejects.toThrow();
+  expect(events.at(-1)).toMatchObject({ event: "intent", data: { op: "destroy" } });
+  expect(existsSync(join(directory, "ledger.jsonl"))).toBeTrue();
 });
 
 test.each(["identity", "policy", "SPKI", "private key", "expired", "bootstrap ack", "branch", "snapshot tag"])(
@@ -208,7 +220,7 @@ test.each(["push intent", "merge result"])("retirement during a pending %s retai
   const writing = service.publisher.write(phase === "push intent" ? change : merge(change.revision)).then(() => true, () => false);
   await pending.promise;
   if (phase === "push intent") service.fence();
-  const closing = service.destroy().then(() => true, () => false);
+  const closing = service.destroy(async bytes => hash(bytes)).then(() => true, () => false);
   ack.resolve(phase === "push intent");
   expect(await writing).toBe(false);
   expect(await closing).toBe(false);
@@ -299,7 +311,7 @@ test.each(["foreign branch", "extra field", "unknown op", "stale lease", "unackn
     expect(observed.refs).toEqual(original.refs);
     expect(observed.refusals.length).toBe(1);
     await expect(publisher.write(push())).rejects.toThrow();
-    await expect(service.destroy()).rejects.toThrow();
+    await expect(service.destroy(async bytes => hash(bytes))).rejects.toThrow();
   });
 
 test.each(["extra ref", "lost ledger", "truncated ledger", "Git config", "hooks", "alternate"])("holds on %s", async fault => {

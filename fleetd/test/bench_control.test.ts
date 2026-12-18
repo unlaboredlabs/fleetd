@@ -1,0 +1,315 @@
+import { afterEach, expect, test } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { Controller } from "../src/bench_control/index.ts";
+import { type Approval, type Enrollment, type Observer, type Scope, token } from "../src/bench_control/authority.ts";
+import { unpack } from "../src/bench_control/gate.ts";
+import { privateHash, privatePolicy, sha256, type PrivateAssignment } from "../src/bench_git/contract.ts";
+import { startPrivateTrial } from "../src/bench_witness/index.ts";
+import { Hub } from "../src/hub/api/hub.ts";
+import type { SocketData } from "../src/hub/http/route.ts";
+import { link } from "../src/hub/link/index.ts";
+import type { BenchWitness } from "../src/hub/train/bench_evidence.ts";
+import { advanceCheckout } from "../src/node/sessions/bench.ts";
+import type { SessionRow } from "../src/node/sessions/store.ts";
+import { ensure } from "../src/node/worktree/index.ts";
+import { CAP_EXACT_REVIEW } from "../src/shared/node_link.ts";
+import type { SessionLaunch } from "../src/shared/sessions.ts";
+import { privateCertificate } from "./bench_git/fixture.ts";
+import { fixtureControlsSha256, witnessOptions } from "./bench_witness/fixture.ts";
+import { FakeNode } from "./fake-node.ts";
+import { memoryHubDb, tempHome } from "./helpers.ts";
+import { GIT_ENV, PROJECT } from "./train_kit.ts";
+
+const cleanup: (() => void | Promise<void>)[] = [];
+afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
+const certificate = privateCertificate();
+const bootstrap = token();
+const deadlineMs = Date.now() + 300000;
+const binding = { workspaceId: "ws", botId: JSON.stringify([PROJECT.machineId, PROJECT.projectId]), attemptRef: "practice",
+  jobId: "job", allocationId: "allocation", manifestSha256: sha256("manifest") };
+const expectation = { profile: "offline-native-private-git-v1", workspaceId: binding.workspaceId, botId: binding.botId,
+  attemptRef: binding.attemptRef, manifestSha256: binding.manifestSha256, expiresMs: deadlineMs, timeoutSec: 360 };
+const approval: Approval = { originalPrompt: "Update the greeting.", sessionUids: [7001, 7002, 7003, 7004, 7005, 7006], repoId: "repo", expectation,
+  assignment: { profile: "offline-native-private-git-v1", trialId: "practice", project: PROJECT, order: "W1", slug: "private/practice",
+    endpoint: "https://git.bench.invalid", serviceSha256: certificate.serviceSha256, repositoryId: 7,
+    policySha256: privateHash(privatePolicy(fixtureControlsSha256)), base: "a".repeat(40), baseTree: "b".repeat(40),
+    snapshotTags: ["refs/tags/input"], branch: "fleetd/T1-bench" } };
+const enrollment: Enrollment = { target: { expectation, binding, deadlineMs }, trialId: "practice", project: PROJECT, repoId: "repo" };
+const observe: Observer = async query => ({ ...query, state: "starting", seq: 0, digest: null, observedAtMs: Date.now(), expiresMs: Date.now() + 30000 });
+type Grant = { ticket: string; controlToken: string; expiresMs: number };
+const reply = async (response: Response) => (await response.json() as { result: Record<string, unknown> }).result;
+
+function fixture(open?: (identity: PrivateAssignment) => Promise<Scope>, observer = observe, pinned = approval) {
+  const home = tempHome();
+  const hub = new Hub({ home: home.dir, listen: { host: "127.0.0.1", port: 0 } }, memoryHubDb(), { now: Date.now });
+  const revoked = new AbortController();
+  const unexpected = async (): Promise<never> => { throw new Error("Unscheduled operation"); };
+  const scope = async (identity: PrivateAssignment): Promise<Scope> => ({
+    publisher: { identity, snapshot: unexpected, fetch: unexpected, write: unexpected },
+    supervisor: {
+      signal: revoked.signal, verify: async () => true, acknowledge: async row => privateHash(row), cancel: () => revoked.abort(),
+      witness: unexpected, record: unexpected, reviewFile: unexpected, nextSubmission: unexpected,
+      reconcile: unexpected, canRepair: unexpected, requestRetirement: unexpected,
+    },
+  });
+  const controller = new Controller(hub, pinned, bootstrap, open ?? scope, observer);
+  cleanup.push(async () => { controller.cancel(); await link(hub).stop(0); hub.db.close(); home.done(); });
+  const post = (name: string, value: object, bearer: string) => {
+    const body = JSON.stringify(value);
+    const path = `/bench/v1/${name}`;
+    const headers = { "content-type": "application/json", "content-length": `${Buffer.byteLength(body)}`, authorization: `Bearer ${bearer}` };
+    return controller.request(new Request(`https://hub.bench.invalid${path}`, { method: "POST", body, headers }), path);
+  };
+  const enroll = (target = enrollment, bearer = bootstrap) => post("enroll", target, bearer);
+  return { hub, controller, post, enroll, revoked, scope };
+}
+
+test.each(["wrong trial", "expired", "no scope", "wrong job", "stale", "nonce", "already running", "sealed"])("enrollment refuses %s", async fault => {
+  const { hub, enroll } = fixture(undefined, async query => {
+    const receipt = await observe(query, hub.shutdown.signal);
+    if (fault === "nonce") receipt.nonce = crypto.randomUUID();
+    if (fault === "stale") receipt.expiresMs = Date.now();
+    if (fault === "already running") receipt.state = "running";
+    if (fault === "sealed") Object.assign(receipt, { state: "sealed" });
+    if (fault === "wrong job") receipt.target.binding.jobId = "other";
+    return receipt;
+  });
+  const target = structuredClone(enrollment);
+  if (fault === "wrong trial") target.trialId = "other";
+  if (fault === "expired") target.target.deadlineMs = Date.now() - 1;
+  const result = await enroll(target, fault === "no scope" ? token() : bootstrap);
+  expect(result.status).toBe(403);
+  expect(await result.text()).toBe("");
+  expect(hub.auth.nodes.openEnrollTokens()).toHaveLength(0);
+});
+
+test("enrollment cannot issue a ticket without the full independent supervisor scope", async () => {
+  const { scope } = fixture();
+  const { enroll, hub } = fixture(async identity => {
+    const granted = await scope(identity);
+    Reflect.deleteProperty(granted.supervisor, "reconcile");
+    return granted;
+  });
+  expect((await enroll()).status).toBe(403);
+  expect(hub.auth.nodes.openEnrollTokens()).toHaveLength(0);
+});
+
+test("bootstrap is consumed once and revocation immediately closes the callback and join scopes", async () => {
+  const { enroll, post, hub, revoked, controller } = fixture();
+  const result = await enroll();
+  expect(result.status).toBe(200);
+  const { expiresMs, controlToken } = await result.json() as Grant;
+  expect(expiresMs).toBeLessThanOrEqual(Date.now() + 60000);
+  expect((await enroll()).status).toBe(403);
+  expect(controller.canLink()).toBeTrue();
+  expect((await post("control", {}, bootstrap)).status).toBe(403);
+  revoked.abort("sealed");
+  expect((await post("control", {}, controlToken)).status).toBe(403);
+  expect(controller.canLink()).toBeFalse();
+  expect(hub.auth.nodes.openEnrollTokens()).toHaveLength(0);
+});
+
+test("noncanonical packs, wrong sizes and wrong hashes are refused", () => {
+  const pack = { size: 1, data: "YQ==", sha256: sha256("a") };
+  expect(unpack(pack).toString()).toBe("a");
+  for (const wrong of [{ data: "YQ" }, { size: 2 }, { sha256: sha256("b") }]) expect(() => unpack({ ...pack, ...wrong })).toThrow();
+});
+
+async function connected() {
+  const home = tempHome();
+  const writer = join(home.dir, "writer");
+  const scratch = join(home.dir, "scratch");
+  mkdirSync(writer);
+  mkdirSync(scratch);
+  const git = (args: string[], stdin?: Buffer) => {
+    const result = Bun.spawnSync(["git", ...args], { cwd: writer, env: GIT_ENV, ...(stdin ? { stdin } : {}) });
+    if (result.exitCode) throw new Error("fixture Git failed");
+    return result.stdout;
+  };
+  const ref = (name: string) => git(["rev-parse", name]).toString().trim();
+  const pack = () => git(["pack-objects", "--stdout", "--revs"], Buffer.from("HEAD\n"));
+  const commit = (text: string) => {
+    writeFileSync(join(writer, "greeting"), text);
+    git(["add", "greeting"]);
+    git(["commit", "-m", "Change greeting"]);
+  };
+  git(["init", "-b", "main"]);
+  commit("Hello");
+  const pinned = structuredClone(approval);
+  pinned.assignment.base = ref("HEAD");
+  pinned.assignment.baseTree = ref("HEAD^{tree}");
+  const witnesses: BenchWitness[] = [];
+  const reviewerDone = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>();
+  const accepted = new Map<string, string>();
+  let running = false;
+  let trial: Awaited<ReturnType<typeof startPrivateTrial>>;
+  cleanup.push(async () => { if (trial && trial.status() !== "closed") { trial.cancel(); await trial.retire(); } home.done(); });
+  const { hub, controller, post, enroll } = fixture(async identity => {
+    const options = await witnessOptions(home.dir, { ...certificate, identity, rootPack: pack() }, {
+      scratch, signal: new AbortController().signal, verify: async assigned => sameIdentity(assigned, identity),
+      witness: async (_, key) => witnesses.filter(turn => "dispatchId" in key ? turn.dispatchId === key.dispatchId :
+        turn.event === "reviewSubmitted" && turn.callId === key.callId),
+      record: async () => true, reviewFile: async () => undefined,
+    }, {
+      originalPrompt: pinned.originalPrompt, delivered: id => accepted.get(id)!,
+      grade: number => ({ passed: number === 2, failedGates: number === 1 ? ["hidden"] : [], blockers: [] }),
+    });
+    options.reconcile = async (id, checks) => {
+      if (!witnesses.some(turn => turn.dispatchId === id && turn.writer)) await reviewerDone.get(id)!.promise;
+      expect(checks.map(check => check.reason)).toEqual(["fresh", "handoff"]);
+      return true;
+    };
+    trial = await startPrivateTrial(options);
+    return trial.scoped;
+  }, async (query, signal) => ({ ...await observe(query, signal), state: running ? "running" : "starting" }), pinned);
+  const socket = link(hub).socket;
+  const server = Bun.serve<SocketData>({ hostname: "127.0.0.1", port: 0,
+    fetch(request, server) {
+      if (controller.canLink() && server.upgrade(request, { data: { handler: socket, state: undefined } })) return;
+      return new Response(null, { status: 403 });
+    },
+    websocket: { open: ws => socket.open?.(ws), message: (ws, data) => socket.message(ws, data), close: (ws, code, reason) => socket.close?.(ws, code, reason) },
+  });
+  cleanup.push(async () => { await server.stop(true); });
+  const receipt = await enroll();
+  expect(receipt.status).toBe(200);
+  const { ticket, controlToken } = await receipt.json() as Grant;
+  const url = `ws://127.0.0.1:${server.port}/node/link`;
+  const joining = new FakeNode(url, { enrollToken: ticket });
+  await joining.tag("welcome");
+  joining.close();
+  await joining.closed;
+  expect(hub.auth.nodes.nodePubKey(PROJECT.machineId)).toBe(joining.key.pubKey);
+  expect(hub.auth.nodes.openEnrollTokens()).toHaveLength(0);
+  const control = (op: string, request = {}, extra = {}) => post("control", { op, request, requestId: crypto.randomUUID(),
+    binding, deadlineMs, trialId: enrollment.trialId, ...extra }, controlToken);
+  const stageId = crypto.randomUUID();
+  const staged = await control("stage", {}, { requestId: stageId });
+  expect(staged.status).toBe(200);
+  expect(await reply(staged)).toMatchObject({ enrolled: true, base: pinned.assignment.base, lease: null });
+  running = true;
+  return { control, stageId, controller, witnesses, accepted, reviewerDone, commit, git, ref, pack, pinned, url, key: joining.key, writer };
+}
+
+function sameIdentity(actual: PrivateAssignment, expected: PrivateAssignment) {
+  return privateHash(actual) === privateHash(expected);
+}
+
+test("a consumed callback UUID cannot dispatch after a real signed join and stage", async () => {
+  const { control, stageId } = await connected();
+  expect((await control("dispatch", {}, { requestId: stageId })).status).toBe(403);
+});
+
+test("dispatch and wait span an actual blocker, same-PR fix, grade repair and second landing", async () => {
+  const { url, key, control, commit, git, ref, pack, witnesses, accepted, reviewerDone, pinned, controller, writer: root } = await connected();
+  const node = new FakeNode(url, { key, capabilities: [CAP_EXACT_REVIEW] });
+  await node.tag("welcome");
+  const dispatching = control("dispatch");
+  const upsert = await node.next(frame => frame.t === "session_call" && (frame.call as { op: string }).op === "project_upsert");
+  node.send({ t: "session_reply", id: upsert.id, result: { ok: { kind: "done" } } });
+  expect((await dispatching).status).toBe(200);
+  const waiting = control("wait");
+  const sessions = new Set<string>();
+  let base = pinned.assignment.base;
+  let lease: string | null = null;
+  let prior: SessionRow | undefined;
+  git(["checkout", "--detach", base]);
+  for (const [index, writer] of [true, false, true, false, true, false].entries()) {
+    const frame = await node.next(frame => frame.t === "session_call" && (frame.call as { op: string }).op === "launch" &&
+      !sessions.has((frame.call as SessionLaunch).sessionId));
+    const launch = frame.call as SessionLaunch;
+    const { task, projectId, sessionId, runId, model, effort, prompt, title } = launch;
+    sessions.add(sessionId);
+    expect(!!launch.exactReview).toBe(!writer);
+    if (index === 2) {
+      expect(prompt).toContain("Missing punctuation");
+      expect(launch.benchAdvance?.head).toBe(lease!);
+    }
+    if (index === 4) {
+      expect(prompt).toBe(`${pinned.originalPrompt}\nRepair this submission. Failed gates: hidden\n`);
+      const advance = launch.benchAdvance!;
+      expect(advance.published).toBe(lease!);
+      base = advance.head;
+    }
+    if (writer && prior) {
+      await advanceCheckout(root, prior, launch);
+      expect(ref("refs/heads/main")).toBe(base);
+      expect(ref(`refs/heads/${pinned.assignment.branch}`)).toBe(launch.benchAdvance!.head);
+    }
+    if (index === 4) {
+      git(["checkout", "--detach", base]);
+    }
+    const { taskId, attempt } = task!;
+    const head = ref("HEAD");
+    const treeDigest = sha256(git(["ls-tree", "-rz", head]));
+    const generation = crypto.randomUUID();
+    const dispatchId = crypto.randomUUID();
+    const common = { trialId: enrollment.trialId, repoId: pinned.repoId, projectId, sessionId, taskId, attempt, runId, generation, head };
+    const path = `/home/fleetd-bench/.bench-vm-node/worktrees/${projectId}/${sessionId}`;
+    const checkout = { path, parentTaskId: null };
+    const turn = { ...common, dispatchId, alias: null, role: "worker", writer, review: !writer, treeDigest };
+    const uid = pinned.sessionUids[index];
+    if (!writer) reviewerDone.set(dispatchId, Promise.withResolvers<void>());
+    const work = { ...turn, ...checkout, gitlinksUnchanged: true, uid, workPath: `/usr/lib/fleetd-bench/sessions/${uid}/work` };
+    for (const reason of ["fresh", "handoff"]) {
+      const verified = await control("verify", { ...common, ...checkout, reason });
+      expect(verified.status).toBe(200);
+      expect(await reply(verified)).toMatchObject({ head, treeDigest });
+    }
+    const stage = await control("revision", { ...work, op: "stage" });
+    expect(stage.status).toBe(200);
+    const result = await reply(stage);
+    expect(result.branch).toBe(writer ? pinned.assignment.branch : null);
+    const pin = { argsSha256: sha256("args"), configSha256: sha256("config"), nodeConfigSha256: sha256("node"), listenerPort: 1024 };
+    const inputSha256 = privateHash([{ type: "text", text: prompt, text_elements: [] }]);
+    for (const intent of [{ op: "launchIntent", ...pin }, { op: "sendIntent", inputSha256 }]) {
+      const ack = await control("revision", { ...turn, ...checkout, ...intent });
+      expect(ack.status).toBe(200);
+      expect(await reply(ack)).toEqual({ ok: true, dispatchId, ...intent });
+    }
+    const at = new Date().toISOString();
+    accepted.set(dispatchId, prompt);
+    const summary = { sessionId, projectId, title, model, effort, worktreePath: path, status: "running", activeRunId: runId,
+      latestRun: { id: runId, status: "running" }, createdAt: at, updatedAt: at };
+    node.send({ t: "session_reply", id: frame.id, result: { ok: { kind: "launched", summary } } });
+    const witness = { ...turn, ...pin, profile: pinned.assignment.profile, binding, inputSha256, requestId: 3,
+      threadId: crypto.randomUUID(), turnId: crypto.randomUUID() };
+    if (writer) {
+      const branch = pinned.assignment.branch;
+      const cwd = join(root, "..", sessionId);
+      await ensure(root, cwd, branch, head);
+      prior = { summary: { sessionId, projectId, title: title!, status: "idle", model: model!, effort: effort!,
+        runtimeMode: launch.runtimeMode, createdAt: at, updatedAt: at }, local: { branch, cwd, workspaceRoot: root,
+        addDirs: [], configDir: root, started: true, bench: { generation, task } } };
+      witnesses.push({ ...witness, writer: true, review: false, event: "turnCompleted", status: "completed" });
+      commit(index === 0 ? "Hello reader" : index === 2 ? "Hello reader." : "Hello, reader!");
+      const raw = git(["cat-file", "commit", "HEAD"]);
+      const seal = { taskId, attempt, sessionId, runId, alias: null, generation, dispatch: dispatchId,
+        revision: index === 2 ? 2 : 1, previous: index === 2 ? head : null,
+        checks: "not-configured", head: ref("HEAD"), tree: ref("HEAD^{tree}"), treeDigest: sha256(git(["ls-tree", "-rz", "HEAD"])),
+        metadataSha256: sha256(raw.subarray(raw.indexOf("author "))) };
+      const bytes = pack();
+      const published = await control("revision", { ...work, op: "publish", configSha256: pin.configSha256, listenerPort: pin.listenerPort,
+        pid: 123, start: "1", leaf: dispatchId, mountNsIno: "2", pidNsIno: "3", netnsIno: "4", checkoutIno: "5", entrypointSha256: sha256("exec") },
+      { proof: { base, branch: pinned.assignment.branch, parent: head, lease, seal },
+        pack: { size: bytes.length, data: bytes.toString("base64"), sha256: sha256(bytes) } });
+      expect(published.status).toBe(200);
+      lease = seal.head;
+    } else {
+      const callId = `cli-42-${crypto.randomUUID()}`;
+      witnesses.push({ ...witness, writer: false, review: true, event: "reviewSubmitted", callId });
+      const findings = index === 1 ? [{ severity: "blocking", path: "greeting", line: 1,
+        claim: "Missing punctuation", evidence: "Greeting lacks a period" }] : [];
+      const resolved = index === 3 ? [{ id: "M1", status: "fixed", why: "Added the period." }] : [];
+      node.send({ t: "lead_call", id: callId, callId, threadId: sessionId, cwd: path,
+        call: { op: "review_verdict", summary: "Checked the new greeting in the assigned local checkout.", findings, resolved } });
+      expect(await node.next(frame => frame.t === "lead_result" && frame.id === callId)).toHaveProperty("result");
+      reviewerDone.get(dispatchId)!.resolve();
+    }
+  }
+  const final = await Promise.race([waiting, node.closed.then(() => undefined)]);
+  expect(final?.status).toBe(200);
+  expect(controller.successful).toBeTrue();
+  expect((await control("dispatch")).status).toBe(403);
+}, 20000);

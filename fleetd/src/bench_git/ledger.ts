@@ -43,6 +43,13 @@ export class Ledger {
     return { events, prepared, refusals: rows.filter(row => row.refusedAtMs) };
   }
 
+  async capture(capture: (ledger: Uint8Array) => Promise<string>) {
+    check(this.last?.event === "intent" && this.last.data.op === "destroy");
+    const tip = this.watermark;
+    check(await capture(Uint8Array.from(this.contents())) === tip && this.watermark === tip);
+    this.contents();
+  }
+
   prepare(refs: PrivateRefs) {
     check(this.last?.event === "intent");
     this.append({ intentSha256: privateHash(this.last), prepared: refs });
