@@ -7,8 +7,9 @@
 // code, Rotate) is the foot of Settings › Vault, for the workspace's owners and admins (#/settings/hub/vault lands
 // there). The lists hold metadata alone (vault_list): a value reaches this page only when the person reveals it, and
 // leaves it on a timer or as soon as the window loses focus.
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowLeft, Plus, Trash2 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type Ref, type RefObject } from "react";
 import type { VaultItemSummary, VaultStatusOutput } from "../../../shared/contracts";
 import { Button, Dialog, Field, InlineCode, Input, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger, Segmented, Select, Text, toast } from "../../ui";
 import { useData, useDataLayer, useToolQuery } from "../../src/data/react";
@@ -49,6 +50,9 @@ type Adding = { readonly kind: "item"; readonly item: ItemKind } | { readonly ki
 
 const SCREEN: Readonly<Record<Whose["kind"], string>> = { team: "settings.vault", project: "settings.project-vault" };
 const EMPTY_ITEMS: readonly VaultItemSummary[] = [];
+/** Lists above this length virtualize rows inside the page scroller so hundreds of vault entries stay cheap. */
+export const VAULT_VIRTUAL_OVER = 40;
+const VAULT_ROW_ESTIMATE = 52;
 
 /** The page an older hub shows in place of the vault. */
 function NoVault({ screen }: { screen: string }) {
@@ -92,15 +96,23 @@ function VaultList({ whose }: { whose: Whose }) {
   const setAside = useMemo(() => (whose.kind === "team" && !trash ? listed.filter((i) => isSetAside(i, team)) : []), [whose, trash, listed, team]);
   const opened = items.find((i) => i.itemId === open) ?? null;
   const ref = useReveal<HTMLDivElement>("vault.import");
+  const scrollRef = useRef<HTMLDivElement>(null);
   const projectName = useProjectName();
   // A variable another bot shares with this bot's page: that bot's name.
-  const fromName = (item: VaultItemSummary) => {
-    const r = sharedFrom(whose, item);
-    return r === undefined ? undefined : (projectName(r.machineId, r.projectId) ?? r.projectId);
-  };
+  const fromName = useCallback(
+    (item: VaultItemSummary) => {
+      const r = sharedFrom(whose, item);
+      return r === undefined ? undefined : (projectName(r.machineId, r.projectId) ?? r.projectId);
+    },
+    [whose, projectName],
+  );
+  const toggleTrash = useCallback(() => {
+    setTrash((t) => !t);
+    setOpen(null);
+  }, []);
 
   return (
-    <div className={s.scroll} data-screen={SCREEN[whose.kind]}>
+    <div ref={scrollRef} className={s.scroll} data-screen={SCREEN[whose.kind]}>
       <div className={s.column}>
         <PageHead title="Vault" />
         {status.data === undefined ? null : <StatusNote status={status.data} whose={whose} />}
@@ -139,22 +151,33 @@ function VaultList({ whose }: { whose: Whose }) {
                   {emptyLine(trash, query, filter, whose)}
                 </GroupNote>
               ) : null}
-              {items.map((item) => (
-                <Row
-                  key={item.itemId}
-                  item={item}
-                  tag={orderTag(item) ?? (fromName(item) === undefined ? undefined : `From ${fromName(item) ?? ""}`)}
-                  unused={item.shadowedBy !== undefined}
-                  current={item.itemId === open}
-                  onOpen={() => setOpen(item.itemId)}
+              {items.length > VAULT_VIRTUAL_OVER ? (
+                <VirtualVaultRows
+                  items={items}
+                  scrollRef={scrollRef}
+                  open={open}
+                  fromName={fromName}
+                  onOpen={setOpen}
+                  layoutKey={`${opened === null ? 0 : 1}:${status.data === undefined ? 0 : 1}:${status.data?.locked ? 1 : 0}:${status.data?.keyMissing ? 1 : 0}:${trash ? 1 : 0}`}
                 />
-              ))}
+              ) : (
+                items.map((item) => (
+                  <Row
+                    key={item.itemId}
+                    item={item}
+                    tag={orderTag(item) ?? (fromName(item) === undefined ? undefined : `From ${fromName(item) ?? ""}`)}
+                    unused={item.shadowedBy !== undefined}
+                    current={item.itemId === open}
+                    onOpen={setOpen}
+                  />
+                ))
+              )}
               <SettingsListRow
                 name={trash ? "Back to the vault" : "Trash"}
                 label={trash ? "Back to the vault" : "Trash"}
                 icon={trash ? <ArrowLeft /> : <Trash2 />}
                 hint={trash ? undefined : "Deleted items, kept for 30 days."}
-                open={{ onClick: () => (setTrash((t) => !t), setOpen(null)) }}
+                open={{ onClick: toggleTrash }}
               />
             </SettingsList>
           )}
@@ -196,23 +219,104 @@ function EmptyAdd({ whose, filter, onPick }: { whose: Whose; filter: Filter; onP
   return <AddMenu whose={whose} live onPick={onPick} label={whose.kind === "project" ? "Add variable" : "Add to the vault"} />;
 }
 
-function Row({ item, tag, unused, current, onOpen }: { item: VaultItemSummary; tag: string | undefined; unused: boolean; current: boolean; onOpen: () => void }) {
+function VirtualVaultRows({
+  items,
+  scrollRef,
+  open,
+  fromName,
+  onOpen,
+  layoutKey,
+}: {
+  items: readonly VaultItemSummary[];
+  scrollRef: RefObject<HTMLDivElement | null>;
+  open: string | null;
+  fromName: (item: VaultItemSummary) => string | undefined;
+  onOpen: (id: string) => void;
+  layoutKey: string;
+}) {
+  const anchorRef = useRef<HTMLDivElement>(null);
+  const [scrollMargin, setScrollMargin] = useState(0);
+  useLayoutEffect(() => {
+    const scroller = scrollRef.current;
+    const anchor = anchorRef.current;
+    if (!scroller || !anchor) return;
+    const next = anchor.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+    setScrollMargin((prev) => (Math.abs(prev - next) < 1 ? prev : next));
+  }, [scrollRef, layoutKey]);
+  // TanStack Virtual returns a mutable instance the React Compiler can't memoize; this component opts out of it.
+  // eslint-disable-next-line react-hooks/incompatible-library
+  const virtualizer = useVirtualizer({
+    count: items.length,
+    getScrollElement: () => scrollRef.current,
+    getItemKey: (index) => items[index]?.itemId ?? index,
+    estimateSize: () => VAULT_ROW_ESTIMATE,
+    overscan: 6,
+    scrollMargin,
+    initialRect: { width: 800, height: 600 },
+  });
+  const virtualItems = virtualizer.getVirtualItems();
+  const first = virtualItems[0];
+  const last = virtualItems[virtualItems.length - 1];
+  const padTop = first ? Math.max(0, first.start - scrollMargin) : virtualizer.getTotalSize();
+  const padBottom = last ? Math.max(0, virtualizer.getTotalSize() - (last.end - scrollMargin)) : 0;
+  return (
+    <>
+      <div ref={anchorRef} aria-hidden style={padTop > 0 ? { height: padTop, flex: "none" } : undefined} />
+      {virtualItems.map((vi) => {
+        const item = items[vi.index];
+        if (item === undefined) return null;
+        return (
+          <Row
+            key={item.itemId}
+            item={item}
+            tag={orderTag(item) ?? (fromName(item) === undefined ? undefined : `From ${fromName(item) ?? ""}`)}
+            unused={item.shadowedBy !== undefined}
+            current={item.itemId === open}
+            onOpen={onOpen}
+            rowRef={virtualizer.measureElement}
+            index={vi.index}
+          />
+        );
+      })}
+      {padBottom > 0 ? <div aria-hidden style={{ height: padBottom, flex: "none" }} /> : null}
+    </>
+  );
+}
+
+const Row = memo(function Row({
+  item,
+  tag,
+  unused,
+  current,
+  onOpen,
+  rowRef,
+  index,
+}: {
+  item: VaultItemSummary;
+  tag: string | undefined;
+  unused: boolean;
+  current: boolean;
+  onOpen: (id: string) => void;
+  rowRef?: Ref<HTMLDivElement>;
+  index?: number;
+}) {
   return (
     <SettingsListRow
+      ref={rowRef}
       name={item.kind === "env" ? <span className={v.mono}>{titleOf(item)}</span> : titleOf(item)}
       label={titleOf(item)}
       icon={KIND_ICON[kindOf(item)]}
       meta={tag}
       {...(current ? { state: { word: "open", tone: "quiet" as const } } : {})}
-      open={{ onClick: onOpen }}
-      data={{ "data-vault-row": item.itemId }}
+      open={{ onClick: () => onOpen(item.itemId) }}
+      data={index === undefined ? { "data-vault-row": item.itemId } : { "data-vault-row": item.itemId, "data-index": String(index) }}
     >
       <Text size="sm" tone="quiet">
         {[rowLine(item) || "Empty", unused ? "Not used here" : undefined].filter(Boolean).join(" · ")}
       </Text>
     </SettingsListRow>
   );
-}
+});
 
 /**
  * The plus menu: each kind the page takes; a pasted .env on a project's, an import from 1Password on the team's. With

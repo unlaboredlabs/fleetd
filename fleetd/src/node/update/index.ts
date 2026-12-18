@@ -9,7 +9,7 @@
 //
 // The update may name a flavour (the Rust build's `rust` was the other, until Rust's removal): one other than this
 // build's is refused at the install stage, which the hub takes as final.
-import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { UpdateStage } from "../../shared/contracts.ts";
 import { VERSION } from "../../shared/version.ts";
@@ -18,16 +18,18 @@ import {
   baseUrl,
   checkedTo,
   cliAsset,
+  errText,
   Failure,
+  fileSha256Hex,
   FLAVOUR,
   HttpFeed,
   build,
   installedExe,
   isBuild,
   replaceFile,
+  replaceFileFrom,
   restore,
   runningBinary,
-  swap,
   retireHelper,
   type Feed,
   type Flavour,
@@ -164,10 +166,25 @@ export function stage(update: NodeUpdate, p: Place, feed: Feed, previous: () => 
     return Promise.reject(new Failure("install", "this node runs a local build of fleetd: install a release with curl -fsSL https://fleetd.sh | sh"));
   // A fetch still downloading this build finishes first.
   return exclusive(async () => {
+    const nextPath = fetched(p);
+    // Avoid hashing the same multi-tens-of-MB binary twice while validating kept sums and install state.
+    const hashes = new Map<string, string | null>();
+    const matches = (path: string, sums: Map<string, string>): boolean => {
+      const want = sums.get(asset);
+      if (want === undefined) return false;
+      if (!hashes.has(path)) {
+        try {
+          hashes.set(path, fileSha256Hex(path));
+        } catch {
+          hashes.set(path, null);
+        }
+      }
+      return hashes.get(path) === want;
+    };
     const kept = keptSums(p, to);
-    const s = kept && (isBuild(p.exe, kept, asset) || isBuild(fetched(p), kept, asset)) ? kept : await sumsOf(update, feed);
+    const s = kept && (matches(p.exe, kept) || matches(nextPath, kept)) ? kept : await sumsOf(update, feed);
     // On the hub's machine the hub's update already put this build at the shared path.
-    const inPlace = isBuild(p.exe, s, asset);
+    const inPlace = matches(p.exe, s);
     const prev = join(dir(p), "fleetd.prev");
     let running: Uint8Array;
     try {
@@ -183,12 +200,50 @@ export function stage(update: NodeUpdate, p: Place, feed: Feed, previous: () => 
         throw new Failure("install", `couldn't keep the running binary for a rollback: ${(error as Error).message}; nothing was changed`);
       }
     } else {
-      if (!isBuild(fetched(p), s, asset)) await checkedTo(feed, s, asset, fetched(p));
+      if (!matches(nextPath, s)) {
+        await checkedTo(feed, s, asset, nextPath);
+        hashes.delete(nextPath);
+      }
       // A Rust session host an older build kept beside it is kept for a rollback only.
       retireHelper(p.exe, prev);
-      swap(p.exe, fetched(p), running, prev);
+      try {
+        mkdirSync(dir(p), { recursive: true });
+        // If `p.exe` still holds the exact running binary (already hashed above), hard-link it into `prev`
+        // instead of writing and fsyncing a second copy of the binary; `renameSync` below replaces `p.exe` atomically.
+        const exeHash = hashes.get(p.exe);
+        const canLink = exeHash !== undefined && exeHash !== null && new Bun.CryptoHasher("sha256").update(running).digest("hex") === exeHash;
+        let linked = false;
+        if (canLink) {
+          const prevTmp = `${prev}.tmp-${process.pid}-${Date.now()}`;
+          try {
+            linkSync(p.exe, prevTmp);
+            renameSync(prevTmp, prev);
+            linked = true;
+          } catch {
+            rmSync(prevTmp, { force: true });
+          }
+        }
+        if (!linked) replaceFile(prev, running);
+      } catch (error) {
+        throw new Failure("install", `couldn't keep the previous binary: ${errText(error)}; nothing was changed`);
+      }
+      try {
+        // `nextPath` is already fsynced when fetched and deleted right after; rename directly on the same filesystem.
+        chmodSync(nextPath, 0o755);
+        renameSync(nextPath, p.exe);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "EXDEV") {
+          try {
+            replaceFileFrom(p.exe, nextPath);
+          } catch (copyError) {
+            throw new Failure("install", `couldn't replace ${p.exe}: ${errText(copyError)}; nothing was changed`);
+          }
+        } else {
+          throw new Failure("install", `couldn't replace ${p.exe}: ${errText(error)}; nothing was changed`);
+        }
+      }
     }
-    rmSync(fetched(p), { force: true });
+    rmSync(nextPath, { force: true });
     rmSync(keptSumsPath(p), { force: true });
     return {
       kind: "restarting",

@@ -15,7 +15,7 @@ import { store } from "../src/hub/store/hub_store.ts";
 import { HubDb } from "../src/hub/store/db.ts";
 import { openSealed, publicKeyOf, seal } from "../src/shared/sealed_box.ts";
 import type { McpServer } from "../src/shared/contracts.ts";
-import type { ReturnProbe } from "../src/hub/mcp_oauth/sign_ins.ts";
+import { returnFor, signIns, type ReturnProbe } from "../src/hub/mcp_oauth/sign_ins.ts";
 import { tinyMcp } from "./tiny_mcp.ts";
 import { tempHome } from "./helpers.ts";
 
@@ -350,4 +350,21 @@ test("a bot's server signs the team in: Connect from an older app, on a bot, end
   expect(mcpServers(l.hub).get(team, "paper")!.oauth?.status).toBe("connected");
   // The app still asking for it as the bot's reaches the team's.
   expect(((await l.call("mcp_server_test", { scope, name: "paper" })).result as { tools: unknown[] }).tools.length).toBeGreaterThan(0);
+});
+
+test("returnFor refreshes Tailscale Serve instead of using the cached signIns display address", async () => {
+  let data = JSON.stringify({ Web: { "devbox.example:443": { Handlers: { "/": { Proxy: "http://127.0.0.1:4795" } } } } });
+  let calls = 0;
+  const l = lab(async () => {
+    calls += 1;
+    return data;
+  });
+  expect((await signIns(l.hub)).https).toBe("https://devbox.example");
+  expect((await signIns(l.hub)).https).toBe("https://devbox.example");
+  expect(calls).toBe(1);
+
+  data = "{}";
+  expect((await returnFor(l.hub, new URL("http://localhost:4795"))).redirect).toBe("http://localhost:4795/oauth/callback");
+  expect(calls).toBe(2);
+  expect((await signIns(l.hub)).https).toBeUndefined();
 });

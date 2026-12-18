@@ -25,6 +25,8 @@ export type WaitInput = {
   types?: HubEventType[];
   machineId?: MachineId;
   timeoutSec: number;
+  /** Maximum events per page; absent uses the default (100). Internal replay callers pass a larger value. */
+  limit?: number;
 };
 
 export type WaitResult = {
@@ -144,6 +146,13 @@ const THREAD_LAST_END = `SELECT created_ms FROM events
     AND type IN (SELECT value FROM json_each($types)) AND +json_extract(data, '$.projectId') = $project
   ORDER BY seq DESC LIMIT 1`;
 
+/** Like `THREAD_LAST_END`, returning one page of the thread's matching run ends newest first via `events_thread_ends`. */
+const THREAD_ENDS_PAGE = `SELECT seq, data FROM events
+  WHERE ${THREAD_END_TYPES_SQL} AND machine_id = $machine AND json_extract(data, '$.threadId') = $thread
+    AND seq < COALESCE($before, 9223372036854775807)
+    AND type IN (SELECT value FROM json_each($types)) AND +json_extract(data, '$.projectId') = $project
+  ORDER BY seq DESC LIMIT $limit`;
+
 const THREAD_END_TYPES: ReadonlySet<string> = new Set(["thread.completed", "thread.failed", "thread.interrupted", "thread.usage_limited"]);
 
 /** `EventLog.latestOf`'s query: the type's events newest first (`events_by_type`), the thread's. */
@@ -248,19 +257,20 @@ export class EventLog {
   }
 
   /** One page after `after`, with the cursor to resume from. */
-  page(after: number, types?: HubEventType[], machineId?: MachineId): WaitResult {
+  page(after: number, types?: HubEventType[], machineId?: MachineId, limit = PAGE): WaitResult {
+    const size = Math.max(1, limit);
     const machine = machineId ?? null;
-    // Each type's first PAGE + 1 after the cursor hold the first PAGE + 1 of them all.
+    // Each type's first `size + 1` after the cursor hold the first `size + 1` of them all.
     const rows = types
       ? [...new Set(types)]
-          .flatMap((type) => this.db.all<Row>(TYPE_PAGE_SQL, { type, after, machine, limit: PAGE + 1 }))
+          .flatMap((type) => this.db.all<Row>(TYPE_PAGE_SQL, { type, after, machine, limit: size + 1 }))
           .sort((a, b) => a.seq - b.seq)
-          .slice(0, PAGE + 1)
-      : this.db.all<Row>(PAGE_SQL, { after, machine, limit: PAGE + 1 });
-    const more = rows.length > PAGE;
-    const events = rows.slice(0, PAGE).map((r) => withSeq(JSON.parse(r.data) as NewEvent, r.seq));
+          .slice(0, size + 1)
+      : this.db.all<Row>(PAGE_SQL, { after, machine, limit: size + 1 });
+    const more = rows.length > size;
+    const events = rows.slice(0, size).map((r) => withSeq(JSON.parse(r.data) as NewEvent, r.seq));
     // Without more, every event up to head was looked at, matching or not.
-    const cursor = more ? (events[PAGE - 1]?.seq ?? after) : Math.max(after, this.headSeq);
+    const cursor = more ? (events[size - 1]?.seq ?? after) : Math.max(after, this.headSeq);
     return { events, cursor, more };
   }
 
@@ -317,6 +327,29 @@ export class EventLog {
     return row?.created_ms;
   }
 
+  /** One page of a thread's run ends (`THREAD_END_TYPES`) newest first, read from `events_thread_ends`. */
+  threadEndsPage(
+    project: ProjectRef,
+    threadId: string,
+    types: readonly HubEventType[],
+    before?: number,
+    limit = PAGE,
+  ): { events: HubEvent[]; more: boolean } {
+    if (types.length === 0 || limit <= 0) return { events: [], more: false };
+    const rows = this.db.all<Row>(THREAD_ENDS_PAGE, {
+      machine: project.machineId,
+      project: project.projectId,
+      thread: threadId,
+      before: before ?? null,
+      types: JSON.stringify(types),
+      limit: limit + 1,
+    });
+    return {
+      events: rows.slice(0, limit).map((r) => withSeq(JSON.parse(r.data) as NewEvent, r.seq)),
+      more: rows.length > limit,
+    };
+  }
+
   /** The thread's newest event of `type` the log keeps; undefined for none. */
   latestOf(type: HubEventType, thread: ThreadRef): HubEvent | undefined {
     const row = this.db.all<Row>(THREAD_LATEST, { type, machine: thread.machineId, thread: thread.threadId })[0];
@@ -326,10 +359,11 @@ export class EventLog {
   /** Returns at once if matching events exist after `cursor`, otherwise waits up to `timeoutSec` for one. */
   async wait(input: WaitInput, signal?: AbortSignal): Promise<WaitResult> {
     const deadline = this.clock.now() + input.timeoutSec * 1000;
+    const wantedTypes = input.types && input.types.length > 0 ? new Set(input.types) : undefined;
     // A cursor past head (say, from before a hub reset) waits for new events instead of forever.
     let after = Math.min(input.cursor ?? this.headSeq, this.headSeq);
     for (;;) {
-      const page = this.page(after, input.types, input.machineId);
+      const page = this.page(after, input.types, input.machineId, input.limit);
       const remaining = deadline - this.clock.now();
       if (page.events.length > 0 || remaining <= 0 || signal?.aborted) return page;
       after = page.cursor;
@@ -341,7 +375,11 @@ export class EventLog {
           resolve();
         };
         const timer = setTimeout(done, remaining);
-        const unsubscribe = this.subscribe(done);
+        const unsubscribe = this.subscribe((e) => {
+          if (wantedTypes && !wantedTypes.has(e.type)) return;
+          if (input.machineId !== undefined && e.machineId !== input.machineId) return;
+          done();
+        });
         signal?.addEventListener("abort", done, { once: true });
       });
     }

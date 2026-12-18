@@ -21,7 +21,7 @@ export const useWidth = (ref: RefObject<HTMLElement | null>): number => {
       if (next > 0) lastPlotWidth = next;
       setWidth(next);
     };
-    read();
+    if (typeof ResizeObserver === "undefined" || lastPlotWidth === 0) read();
     if (typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(read);
     ro.observe(el);

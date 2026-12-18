@@ -164,15 +164,40 @@ in_fleetd() { (cd fleetd && "$@"); }
 
 if [ -n "$run_fleetd" ]; then
   step fleetd bun_install
+  # Run independent static checks in parallel; cache tsc's incremental build info inside this worktree's git dir.
+  head=$(merged) || { echo "check.sh: couldn't merge the worktree onto origin/main; checking HEAD's migrations" >&2; head=HEAD; }
+  tsbuildinfo=$(git rev-parse --path-format=absolute --git-path fleetd-tsc.tsbuildinfo)
+  par_labels=()
+  par_pids=()
+  par_logs=()
+  par_start() {
+    local label=$1 idx=${#par_pids[@]}
+    shift
+    local out="$tmp/par-$idx.log"
+    par_labels+=("$label")
+    par_logs+=("$out")
+    "$@" >"$out" 2>&1 &
+    par_pids+=($!)
+  }
   # Fix: cd fleetd && bun run gen, and commit what it wrote.
-  step fleetd in_fleetd bun run gen:check
+  par_start "in_fleetd bun run gen:check" in_fleetd bun run gen:check
   # Fix: rename a new migration to the current UTC time (date -u +%Y%m%d%H%M), after main's newest; drop one that
   # repeats another (a copy of a migration main has, or a table or column one already adds).
-  head=$(merged) || { echo "check.sh: couldn't merge the worktree onto origin/main; checking HEAD's migrations" >&2; head=HEAD; }
-  step fleetd node .github/migrations-check.mjs origin/main "$head"
+  par_start "node .github/migrations-check.mjs origin/main $head" node .github/migrations-check.mjs origin/main "$head"
   # Fix: write the migration it names in SQL the oldest supported SQLite runs (OLDEST_SQLITE, hub/store/migrations.ts).
-  step fleetd in_fleetd bun scripts/old-sqlite-check.ts
-  step fleetd in_fleetd bun run typecheck
+  par_start "in_fleetd bun scripts/old-sqlite-check.ts" in_fleetd bun scripts/old-sqlite-check.ts
+  par_start "in_fleetd bunx tsc-rs -p tsconfig.json" in_fleetd ./node_modules/.bin/tsc-rs -p tsconfig.json
+  par_start "in_fleetd tsc -p tsconfig.json --incremental" in_fleetd ./node_modules/.bin/tsc -p tsconfig.json --incremental --tsBuildInfoFile "$tsbuildinfo"
+  for i in "${!par_pids[@]}"; do
+    echo "==> fleetd: ${par_labels[$i]}"
+    if wait "${par_pids[$i]}"; then
+      cat "${par_logs[$i]}"
+    else
+      cat "${par_logs[$i]}"
+      failed+=("fleetd: ${par_labels[$i]}")
+      echo "==> FAILED fleetd: ${par_labels[$i]}"
+    fi
+  done
   # SQLite's temp files (a big sort's spill) in /var/tmp, on the machine's disk: never /tmp, which may be held in memory.
   if [ "${fleetd_tests[*]}" = all ]; then
     SQLITE_TMPDIR=${SQLITE_TMPDIR:-/var/tmp} step fleetd in_fleetd bun test --parallel=4

@@ -99,9 +99,9 @@ async function fleetdStatus(hub: Hub, caller: Caller): Promise<Record<string, un
     next: `Call events_wait with cursor ${cursor} to wait for changes, or project_get for one bot's outcome.`,
     // Rust's two status hooks (serve/wire.rs `extend_tools`, chat/tools.rs `extend_status`): always present.
     slots: slotBoard(hub, caller),
-    chats: chatStates(hub, caller, shown.items),
   };
   for (const hook of executorHooks(hub).status) Object.assign(out, await hook(hub, caller));
+  if (!("chats" in out)) out.chats = chatStates(hub, caller, shown.items);
   if (shown.truncated) out.truncated = true;
   return out;
 }

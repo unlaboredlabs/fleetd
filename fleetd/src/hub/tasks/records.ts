@@ -225,7 +225,7 @@ export const TaskRecords = {
   latestBase(db: Database, r: ProjectRef): WorktreeBase | undefined {
     const row = db
       .query<{ data: string }, [string, string]>(
-        `SELECT data FROM tasks WHERE machine_id = ? AND project_id = ? AND json_extract(data, '$.base') IS NOT NULL
+        `SELECT data FROM tasks WHERE machine_id = ? AND project_id = ? AND json_valid(data) AND json_extract(data, '$.base') IS NOT NULL
              ORDER BY n DESC LIMIT 1`,
       )
       .get(r.machineId, r.projectId);
@@ -237,7 +237,7 @@ export const TaskRecords = {
     return db
       .query<{ data: string }, [string]>(
         `SELECT data FROM tasks WHERE n IN (SELECT MAX(n) FROM tasks
-               WHERE machine_id = ? AND json_extract(data, '$.base') IS NOT NULL GROUP BY project_id)
+               WHERE machine_id = ? AND json_valid(data) AND json_extract(data, '$.base') IS NOT NULL GROUP BY project_id)
              ORDER BY n`,
       )
       .all(machineId)
@@ -381,31 +381,61 @@ export const TaskRecords = {
 
   /** Every done task that still waits: on a wait_ci, or on a Monitor of its own (its thread's `watchingUntil` is ahead of `now`). */
   waitingDone(db: Database, now: string): Task[] {
-    return decodeMany(
-      db,
-      db
-        .query<{ data: string }, [string]>(
-          `SELECT data FROM tasks t WHERE t.state = 'done'
-           AND ('T' || t.n IN (SELECT task_id FROM ci_waits)
-                OR EXISTS (SELECT 1 FROM threads th
-                  WHERE th.machine_id = json_extract(t.data, '$.threadRef.machineId') AND th.thread_id = t.thread_id
-                    AND json_extract(th.data, '$.watchingUntil') > ?1))`,
+    const ciNums: number[] = [];
+    for (const row of db.query<{ task_id: string }, []>("SELECT task_id FROM ci_waits").all()) {
+      if (/^T\d+$/.test(row.task_id)) ciNums.push(Number(row.task_id.slice(1)));
+    }
+    const watching = db
+      .query<{ machine_id: string; thread_id: string }, [string]>(
+        `SELECT machine_id, thread_id FROM threads
+         WHERE json_valid(data) AND json_extract(data, '$.watchingUntil') IS NOT NULL
+           AND json_extract(data, '$.watchingUntil') > ?1`,
+      )
+      .all(now);
+    if (ciNums.length === 0 && watching.length === 0) return [];
+    const seen = new Map<number, { data: string }>();
+    if (ciNums.length > 0) {
+      for (const row of db
+        .query<{ n: number; data: string }, [string]>(
+          "SELECT n, data FROM tasks WHERE n IN (SELECT value FROM json_each(?)) AND state = 'done'",
         )
-        .all(now),
-    );
+        .all(JSON.stringify(ciNums))) {
+        seen.set(row.n, { data: row.data });
+      }
+    }
+    if (watching.length > 0) {
+      const watchKeys = new Set(watching.map((w) => `${w.machine_id}\u0000${w.thread_id}`));
+      const threadIds = [...new Set(watching.map((w) => w.thread_id))];
+      for (const row of db
+        .query<{ n: number; m: string | null; thread_id: string | null; data: string }, [string]>(
+          `SELECT n, json_extract(data, '$.threadRef.machineId') AS m, thread_id, data FROM tasks
+           WHERE thread_id IN (SELECT value FROM json_each(?)) AND state = 'done'`,
+        )
+        .all(JSON.stringify(threadIds))) {
+        if (row.m !== null && row.thread_id !== null && watchKeys.has(`${row.m}\u0000${row.thread_id}`)) {
+          seen.set(row.n, { data: row.data });
+        }
+      }
+    }
+    return decodeMany(db, [...seen.values()]);
   },
 
   /** Every done task of an open order whose `ask_lead` question no message has answered yet: the answer continues it.
    * One of a closed order never runs again, whatever it asked. */
   askingDone(db: Database): Task[] {
+    const nums: number[] = [];
+    for (const row of db.query<{ task_id: string }, []>("SELECT task_id FROM task_questions").all()) {
+      if (/^T\d+$/.test(row.task_id)) nums.push(Number(row.task_id.slice(1)));
+    }
+    if (nums.length === 0) return [];
     return decodeMany(
       db,
       db
-        .query<{ data: string }, []>(
+        .query<{ data: string }, [string]>(
           `SELECT t.data FROM tasks t JOIN workstreams w ON w.n = CAST(substr(t.workstream_id, 2) AS INTEGER)
-           WHERE t.state = 'done' AND w.state = 'open' AND 'T' || t.n IN (SELECT task_id FROM task_questions)`,
+           WHERE t.n IN (SELECT value FROM json_each(?)) AND t.state = 'done' AND w.state = 'open'`,
         )
-        .all(),
+        .all(JSON.stringify(nums)),
     );
   },
 

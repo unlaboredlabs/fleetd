@@ -221,6 +221,7 @@ export type Action =
   | { readonly t: "latest"; readonly key: Key; readonly messages: readonly ChatMessage[] }
   | { readonly t: "missing_read"; readonly key: Key; readonly message: ChatMessage }
   | { readonly t: "corpus"; readonly key: Key; readonly messages: readonly ChatMessage[] }
+  | { readonly t: "corpus_batch"; readonly entries: Readonly<Record<Key, readonly ChatMessage[]>> }
   /** A window asked for around a message far back, a page of it come or failed, or it closed (chatView.ts FarWindow). */
   | { readonly t: "window_open"; readonly key: Key; readonly anchor: string }
   | { readonly t: "window_page"; readonly key: Key; readonly anchor: string; readonly page: ChatHistoryOutput; readonly end: "around" | "older" | "newer" }
@@ -415,6 +416,8 @@ export const reduce = (s: State, a: Action): State => {
       return withChatMessage(s, a.key, a.message);
     case "corpus":
       return { ...s, corpus: { ...s.corpus, [a.key]: a.messages } };
+    case "corpus_batch":
+      return { ...s, corpus: { ...s.corpus, ...a.entries } };
     case "window_open":
       return withWindow(s, a.key, openingFar(a.anchor));
     case "window_loading": {

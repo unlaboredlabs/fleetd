@@ -1,8 +1,9 @@
 // The merge list: one row per landed change, the table every chart's numbers can be read from without a hover.
 // Sorts by any column; "Copy as table" puts the rows on the clipboard as CSV. A click on a chart's column narrows it
 // to those days, until "Show all". The first hundred rows show until you ask for the rest.
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowDown, ArrowUp } from "lucide-react";
-import { memo, useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type Ref, type RefObject } from "react";
 import type { MetricsMerge, RepoCoverage } from "../../../shared/contracts";
 import { Button, Text, Truncate, copyText, cx, toast } from "../../ui";
 import { stampMs } from "../time/format";
@@ -37,16 +38,25 @@ export interface MergeListProps {
   readonly onShowAll: () => void;
   readonly orderTitle: (workstreamId: string) => string | undefined;
   readonly orderHref: (m: MetricsMerge) => string | undefined;
+  readonly scrollRef?: RefObject<HTMLDivElement | null> | undefined;
 }
 
-/** Rows painted on the first frame before filling the rest of `FIRST_ROWS` across subsequent frames. */
+/** Rows above this count virtualize inside Factory's scroll container so long merge tables stay off the DOM until scrolled into view. */
+export const MERGE_VIRTUAL_OVER = 30;
+const MERGE_ROW_ESTIMATE = 46;
+
+/** Rows painted on the first frame when no scroll container is supplied (tests / standalone). */
 const INITIAL_CHUNK = 25;
 const CHUNK_STEP = 45;
 
-export const MergeList = memo(function MergeList({ merges, total, coverage, sort, onSort, narrowed, onShowAll, orderTitle, orderHref }: MergeListProps) {
+const SPACER_CELL = { padding: 0, border: 0 } as const;
+let lastMergeScrollMargin = 0;
+
+export const MergeList = memo(function MergeList({ merges, total, coverage, sort, onSort, narrowed, onShowAll, orderTitle, orderHref, scrollRef }: MergeListProps) {
   const [every, setEvery] = useState(false);
   const rows = useMemo(() => (every ? merges : merges.slice(0, FIRST_ROWS)), [every, merges]);
-  const hasRaf = typeof requestAnimationFrame === "function";
+  const virtual = scrollRef !== undefined && rows.length > MERGE_VIRTUAL_OVER;
+  const hasRaf = !virtual && typeof requestAnimationFrame === "function";
   const [shown, setShown] = useState(() => (hasRaf && rows.length > INITIAL_CHUNK ? INITIAL_CHUNK : rows.length));
   const [prevRows, setPrevRows] = useState(rows);
   if (rows !== prevRows) {
@@ -115,9 +125,13 @@ export const MergeList = memo(function MergeList({ merges, total, coverage, sort
             </tr>
           </thead>
           <tbody>
-            {visibleRows.map((m) => (
-              <Row key={`${m.repo}#${m.prNumber ?? m.sha ?? m.mergedAt}`} m={m} coverage={coverage} orderTitle={orderTitle} orderHref={orderHref} />
-            ))}
+            {virtual ? (
+              <VirtualMergeRows rows={rows} scrollRef={scrollRef} coverage={coverage} orderTitle={orderTitle} orderHref={orderHref} />
+            ) : (
+              visibleRows.map((m) => (
+                <Row key={`${m.repo}#${m.prNumber ?? m.sha ?? m.mergedAt}`} m={m} coverage={coverage} orderTitle={orderTitle} orderHref={orderHref} />
+              ))
+            )}
           </tbody>
         </table>
       </div>
@@ -147,7 +161,119 @@ const ciHint = (m: MetricsMerge): string | undefined => {
     .join(" · ");
 };
 
-const Row = memo(function Row({ m, coverage, orderTitle, orderHref }: { m: MetricsMerge } & Pick<MergeListProps, "coverage" | "orderTitle" | "orderHref">) {
+function VirtualMergeRows({
+  rows,
+  scrollRef,
+  coverage,
+  orderTitle,
+  orderHref,
+}: { rows: readonly MetricsMerge[]; scrollRef: RefObject<HTMLDivElement | null> } & Pick<MergeListProps, "coverage" | "orderTitle" | "orderHref">) {
+  const anchorRef = useRef<HTMLTableRowElement>(null);
+  const [scrollMargin, setScrollMargin] = useState(() => lastMergeScrollMargin);
+  const observerRef = useRef<{ scroller: HTMLDivElement; disconnect: () => void } | null>(null);
+  useLayoutEffect(() => {
+    const scroller = scrollRef.current;
+    const anchor = anchorRef.current;
+    if (!scroller || !anchor) return;
+    const measure = () => {
+      const next = anchor.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+      if (next > 0) lastMergeScrollMargin = next;
+      setScrollMargin((prev) => (Math.abs(prev - next) < 1 ? prev : next));
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(scroller);
+    const frame = scroller.firstElementChild;
+    if (frame !== null) ro.observe(frame);
+    const disconnect = () => ro.disconnect();
+    observerRef.current = { scroller, disconnect };
+    return () => {
+      disconnect();
+      if (observerRef.current?.disconnect === disconnect) observerRef.current = null;
+    };
+  }, [scrollRef, rows.length]);
+  // When the scroller mounts in the same commit as VirtualMergeRows (e.g. cached metrics), React attaches its ref
+  // after this child's layout effect; install the observer once the commit completes.
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    const anchor = anchorRef.current;
+    if (!scroller || !anchor || observerRef.current?.scroller === scroller) return;
+    const measure = () => {
+      const next = anchor.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+      if (next > 0) lastMergeScrollMargin = next;
+      setScrollMargin((prev) => (Math.abs(prev - next) < 1 ? prev : next));
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(scroller);
+    const frame = scroller.firstElementChild;
+    if (frame !== null) ro.observe(frame);
+    const disconnect = () => ro.disconnect();
+    observerRef.current?.disconnect();
+    observerRef.current = { scroller, disconnect };
+    return () => {
+      disconnect();
+      if (observerRef.current?.disconnect === disconnect) observerRef.current = null;
+    };
+  }, [scrollRef, rows.length]);
+  // TanStack Virtual returns a mutable instance the React Compiler can't memoize; this component opts out of it.
+  // eslint-disable-next-line react-hooks/incompatible-library
+  const virtualizer = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => scrollRef.current,
+    getItemKey: (index) => {
+      const m = rows[index];
+      return m === undefined ? index : `${m.repo}#${m.prNumber ?? m.sha ?? m.mergedAt}`;
+    },
+    estimateSize: () => MERGE_ROW_ESTIMATE,
+    overscan: 6,
+    scrollMargin,
+    initialRect: { width: 1000, height: 800 },
+  });
+  const virtualItems = virtualizer.getVirtualItems();
+  const first = virtualItems[0];
+  const last = virtualItems[virtualItems.length - 1];
+  const padTop = first ? Math.max(0, first.start - scrollMargin) : virtualizer.getTotalSize();
+  const padBottom = last ? Math.max(0, virtualizer.getTotalSize() - (last.end - scrollMargin)) : 0;
+  return (
+    <>
+      <tr ref={anchorRef} aria-hidden style={padTop > 0 ? { height: padTop } : undefined}>
+        <td colSpan={COLUMNS.length} style={SPACER_CELL} />
+      </tr>
+      {virtualItems.map((vi) => {
+        const m = rows[vi.index];
+        if (m === undefined) return null;
+        return (
+          <Row
+            key={`${m.repo}#${m.prNumber ?? m.sha ?? m.mergedAt}`}
+            m={m}
+            coverage={coverage}
+            orderTitle={orderTitle}
+            orderHref={orderHref}
+            rowRef={virtualizer.measureElement}
+            index={vi.index}
+          />
+        );
+      })}
+      {padBottom > 0 ? (
+        <tr aria-hidden style={{ height: padBottom }}>
+          <td colSpan={COLUMNS.length} style={SPACER_CELL} />
+        </tr>
+      ) : null}
+    </>
+  );
+}
+
+const Row = memo(function Row({
+  m,
+  coverage,
+  orderTitle,
+  orderHref,
+  rowRef,
+  index,
+}: { m: MetricsMerge; rowRef?: Ref<HTMLTableRowElement>; index?: number } & Pick<MergeListProps, "coverage" | "orderTitle" | "orderHref">) {
   const [expanded, setExpanded] = useState(false);
   const route = knownRoute(m.route);
   const href = orderHref(m);
@@ -155,7 +281,7 @@ const Row = memo(function Row({ m, coverage, orderTitle, orderHref }: { m: Metri
   const order = m.workstreamId === undefined ? undefined : (orderTitle(m.workstreamId) ?? "An order");
   const lines = m.additions === undefined && m.deletions === undefined ? "—" : `+${m.additions ?? 0} −${m.deletions ?? 0}`;
   return (
-    <tr>
+    <tr ref={rowRef} data-index={index}>
       <td>
         <Text size="xs" tone="quiet" tabular>
           {stampMs(Date.parse(m.mergedAt))}

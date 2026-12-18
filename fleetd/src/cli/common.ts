@@ -345,3 +345,8 @@ export function tilde(path: string): string {
 
 /** Sleeps `ms`. */
 export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/** Quoted for the shell only when it needs it (setup/units.rs `q`). */
+export function q(value: string): string {
+  return value !== "" && /^[A-Za-z0-9_/.,:@%+=-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
+}

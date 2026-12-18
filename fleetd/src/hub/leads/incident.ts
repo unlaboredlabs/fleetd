@@ -27,13 +27,15 @@ export function incidentMotion(db: HubDb, w: Workstream, requests: readonly Huma
   const tasks = db.all<{ state: string; ended_at: string | null; created: string | null; watching: number }>(
     `SELECT t.state, t.ended_at, json_extract(t.data, '$.createdAt') AS created,
             (('T' || t.n) IN (SELECT task_id FROM ci_waits)
-             OR EXISTS (SELECT 1 FROM threads th WHERE th.machine_id = json_extract(t.data, '$.threadRef.machineId')
-                          AND th.thread_id = t.thread_id AND json_extract(th.data, '$.watchingUntil') > ?4)) AS watching
-       FROM tasks t WHERE t.machine_id = ?1 AND t.project_id = ?2 AND t.workstream_id = ?3 ORDER BY t.n`,
+             OR EXISTS (SELECT 1 FROM threads th
+                          WHERE json_valid(th.data) AND json_extract(th.data, '$.watchingUntil') IS NOT NULL
+                            AND th.thread_id = t.thread_id AND +th.machine_id = json_extract(t.data, '$.threadRef.machineId')
+                            AND json_extract(th.data, '$.watchingUntil') > ?4)) AS watching
+       FROM tasks t WHERE +t.machine_id = ?1 AND +t.project_id = ?2 AND t.workstream_id = ?3 ORDER BY t.n`,
     [r.machineId, r.projectId, w.workstreamId, now],
   );
   const changes = db
-    .all<{ data: string }>(`SELECT data FROM changes WHERE machine_id = ?1 AND project_id = ?2 AND json_extract(data, '$.workstreamId') = ?3 ORDER BY n`, [
+    .all<{ data: string }>(`SELECT data FROM changes WHERE +machine_id = ?1 AND +project_id = ?2 AND (CASE WHEN json_valid(data) THEN json_extract(data, '$.workstreamId') END) = ?3 ORDER BY n`, [
       r.machineId,
       r.projectId,
       w.workstreamId,
