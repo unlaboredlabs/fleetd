@@ -23,6 +23,7 @@ export async function witnessOptions(root: string, service: Service, host: Trial
   const originalPrompt = serial?.originalPrompt ?? "Fixture";
   return {
     ...service, host, directory: join(root, "destination"), sink: fileSink(evidence), originalPrompt,
+    captureLedger: async raw => sha256(raw), readback: async () => Date.now(), reconcile: async () => true,
     delivered: async dispatchId => serial!.delivered(dispatchId),
     async grade({ readbackAtMs, ...request }) {
       const { passed, ...feedback } = serial?.grade(request.submission) ?? { passed: true, failedGates: [], blockers: [] };

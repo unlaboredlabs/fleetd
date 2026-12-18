@@ -44,7 +44,8 @@ async function absent(path: string) {
 }
 
 export async function retireTrial(custody: Custody, controls: Controls, service: PrivateGit, ledger: Ledger, journal: Journal,
-  submission: number, snapshotSha256: string, directory: string, scratch: string, check: () => Promise<void>) {
+  submission: number, snapshotSha256: string, directory: string, scratch: string, check: () => Promise<void>,
+  captureLedger: (raw: Uint8Array) => Promise<string>) {
   const { identitySha256 } = journal;
   const history = async () => ({ identitySha256, journalSha256: await journal.verify(), serviceSha256: privateHash(ledger.events),
     controlsSha256: privateHash(controls), controlTip: journal.controlTip, artifacts: await journal.inventory() });
@@ -60,9 +61,17 @@ export async function retireTrial(custody: Custody, controls: Controls, service:
     await journal.inventory();
     await check();
     ledger.authorize({ actor: "retirement", op: "destroy", args: {} });
-    await service.destroy();
+    await service.destroy(async bytes => {
+      const digest = await journal.retain("raw-ledger", bytes);
+      requireBench(await captureLedger(bytes) === digest);
+      requireBench((await journal.inventory())["raw-ledger"] === digest);
+      await check();
+      return digest;
+    });
     ledger.complete();
     requireBench(await absent(directory));
+    await journal.retain("destruction", { identitySha256, ledgerSha256: (await journal.inventory())["raw-ledger"],
+      result: ledger.events.at(-1), removedAtMs: Date.now() });
     await rmdir(scratch);
     requireBench(await absent(scratch));
     return custody.revokeAndRemove(identitySha256);

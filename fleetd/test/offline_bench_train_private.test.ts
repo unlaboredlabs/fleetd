@@ -149,6 +149,7 @@ async function fixture() {
         threadId: crypto.randomUUID(), requestId: 3, turnId: crypto.randomUUID() };
       witnesses.push(callId ? { ...accepted, writer: false, review: true, event: "reviewSubmitted", callId } :
         { ...accepted, writer: true, review: false, event: "turnCompleted", status: "completed" });
+      await trial.supervisor.reconcile(dispatchId, [{ reason: "fresh", head, treeDigest }, { reason: "handoff", head, treeDigest }]);
       return turn;
     }
     async function publish(edit: Parameters<typeof commit>[0]) {

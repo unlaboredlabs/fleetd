@@ -165,6 +165,7 @@ export type SessionRole = "plain" | "lead" | "worker" | "assistant";
 /** Hub -> node: start a session and its first run. Idempotent on `sessionId`. */
 export type SessionLaunch = {
   task?: { taskId: string; attempt: number; parentTaskId?: string };
+  benchAdvance?: { sessionId: string; published: string; head: string; commit?: string };
   leadGroup?: string;
   sessionId: ThreadId;
   projectId: ProjectId;
