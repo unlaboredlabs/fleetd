@@ -1,9 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { createConnection } from "node:net";
 import { join } from "node:path";
 import { Controller } from "../src/bench_control/index.ts";
 import { type Approval, type Enrollment, type Observer, type Scope, token } from "../src/bench_control/authority.ts";
 import { unpack } from "../src/bench_control/gate.ts";
+import { openBenchScope, serveBenchScope, type Open } from "../src/bench_control/scope.ts";
 import { privateHash, privatePolicy, sha256, type PrivateAssignment } from "../src/bench_git/contract.ts";
 import { startPrivateTrial } from "../src/bench_witness/index.ts";
 import { Hub } from "../src/hub/api/hub.ts";
@@ -40,7 +42,7 @@ const observe: Observer = async query => ({ ...query, state: "starting", seq: 0,
 type Grant = { ticket: string; controlToken: string; expiresMs: number };
 const reply = async (response: Response) => (await response.json() as { result: Record<string, unknown> }).result;
 
-function fixture(open?: (identity: PrivateAssignment) => Promise<Scope>, observer = observe, pinned = approval) {
+function fixture(open?: Open, observer = observe, pinned = approval) {
   const home = tempHome();
   const hub = new Hub({ home: home.dir, listen: { host: "127.0.0.1", port: 0 } }, memoryHubDb(), { now: Date.now });
   const revoked = new AbortController();
@@ -116,6 +118,110 @@ test("noncanonical packs, wrong sizes and wrong hashes are refused", () => {
   for (const wrong of [{ data: "YQ" }, { size: 2 }, { sha256: sha256("b") }]) expect(() => unpack({ ...pack, ...wrong })).toThrow();
 });
 
+const assignment = { ...approval.assignment, binding, deadlineMs };
+async function owner() {
+  const home = tempHome();
+  cleanup.push(home.done);
+  const path = join(home.dir, "owner.sock");
+  const { scope, revoked } = fixture();
+  const granted = await scope(assignment);
+  const server = await serveBenchScope(path, async () => granted);
+  cleanup.push(server.close);
+  const connect = (identity = assignment) => openBenchScope(path, identity, new AbortController().signal);
+  return { path, granted, revoked, connect, server };
+}
+
+test("scope requires a private owner socket and an exact assignment, even on first use", async () => {
+  const { path, connect, revoked } = await owner();
+  chmodSync(path, 0o660);
+  await expect(connect()).rejects.toThrow();
+  chmodSync(path, 0o600);
+  await expect(connect({ ...assignment, trialId: "different" })).rejects.toThrow();
+  expect(revoked.signal.aborted).toBeTrue();
+  await expect(connect()).rejects.toThrow();
+});
+
+test("aborting during open cancels owner setup and any late scope", async () => {
+  const home = tempHome();
+  cleanup.push(home.done);
+  const path = join(home.dir, "owner.sock");
+  const { scope, revoked } = fixture();
+  const opening = Promise.withResolvers<AbortSignal>();
+  const shutdown = new AbortController();
+  const server = await serveBenchScope(path, async (identity, signal) => {
+    opening.resolve(signal);
+    await new Promise(resolve => signal.addEventListener("abort", resolve));
+    return scope(identity);
+  });
+  cleanup.push(server.close);
+  const pending = openBenchScope(path, assignment, shutdown.signal);
+  const ownerSignal = await opening.promise;
+  const cancelled = new Promise(resolve => revoked.signal.addEventListener("abort", resolve));
+  shutdown.abort();
+  await expect(pending).rejects.toThrow();
+  await cancelled;
+  expect(ownerSignal.aborted).toBeTrue();
+});
+
+test("scope refuses a second peer, matches concurrent replies and preserves absent vs null review files", async () => {
+  const { granted, connect, revoked } = await owner();
+  const blocked = Promise.withResolvers<string | undefined>();
+  granted.supervisor.reviewFile = async (_, file) => file === "missing" ? blocked.promise : null;
+  const { supervisor } = await connect();
+  await expect(connect()).rejects.toThrow();
+  const missing = supervisor.reviewFile(assignment.base, "missing");
+  expect(await supervisor.reviewFile(assignment.base, "empty")).toBeNull();
+  blocked.resolve(undefined);
+  expect(await missing).toBeUndefined();
+  const cancelled = new Promise(resolve => revoked.signal.addEventListener("abort", resolve));
+  supervisor.cancel();
+  await cancelled;
+  expect(supervisor.signal.aborted).toBeTrue();
+});
+
+test.each(["retire", "constructor", "grade", "open"])("scope never dispatches %s as a scoped operation", async op => {
+  const { path, granted, revoked } = await owner();
+  let invoked = false;
+  Object.assign(granted.supervisor, { [op]: () => { invoked = true; } });
+  const socket = createConnection(path);
+  socket.write(JSON.stringify([1, "open", assignment]) + "\n");
+  await new Promise(resolve => socket.once("data", resolve));
+  socket.write(JSON.stringify([2, op, {}]) + "\n");
+  await new Promise(resolve => socket.once("close", resolve));
+  expect(invoked).toBeFalse();
+  expect(revoked.signal.aborted).toBeTrue();
+});
+
+test("owner loss aborts the controller and rejects pending and future calls", async () => {
+  const { connect, granted, server } = await owner();
+  const started = Promise.withResolvers<void>();
+  granted.supervisor.verify = () => { started.resolve(); return new Promise(() => {}); };
+  const { supervisor } = await connect();
+  const pending = supervisor.verify(assignment);
+  await started.promise;
+  server.close();
+  await expect(pending).rejects.toThrow("Bench scope unavailable");
+  expect(supervisor.signal.aborted).toBeTrue();
+  await expect(supervisor.verify(assignment)).rejects.toThrow();
+});
+
+test("a separate controller can exit after retirement acceptance without cancelling the owner", async () => {
+  const { granted, revoked, path, server } = await owner();
+  let requested = false;
+  granted.supervisor.requestRetirement = async () => { requested = true; return true; };
+  const child = Bun.spawn([process.execPath, "-e", `
+    import { openBenchScope } from ${JSON.stringify(import.meta.resolve("../src/bench_control/scope.ts"))};
+    const shutdown = new AbortController();
+    const { supervisor } = await openBenchScope(${JSON.stringify(path)}, ${JSON.stringify(assignment)}, shutdown.signal);
+    shutdown.abort();
+    process.exit(await supervisor.requestRetirement({}) === true ? 0 : 1);
+  `], { stderr: "ignore" });
+  expect(await child.exited).toBe(0);
+  server.close();
+  expect(requested).toBeTrue();
+  expect(revoked.signal.aborted).toBeFalse();
+});
+
 async function connected() {
   const home = tempHome();
   const writer = join(home.dir, "writer");
@@ -145,7 +251,8 @@ async function connected() {
   let running = false;
   let trial: Awaited<ReturnType<typeof startPrivateTrial>>;
   cleanup.push(async () => { if (trial && trial.status() !== "closed") { trial.cancel(); await trial.retire(); } home.done(); });
-  const { hub, controller, post, enroll } = fixture(async identity => {
+  const path = join(home.dir, "scope.sock");
+  const owner = await serveBenchScope(path, async identity => {
     const options = await witnessOptions(home.dir, { ...certificate, identity, rootPack: pack() }, {
       scratch, signal: new AbortController().signal, verify: async assigned => sameIdentity(assigned, identity),
       witness: async (_, key) => witnesses.filter(turn => "dispatchId" in key ? turn.dispatchId === key.dispatchId :
@@ -162,7 +269,10 @@ async function connected() {
     };
     trial = await startPrivateTrial(options);
     return trial.scoped;
-  }, async (query, signal) => ({ ...await observe(query, signal), state: running ? "running" : "starting" }), pinned);
+  });
+  cleanup.push(owner.close);
+  const { hub, controller, post, enroll } = fixture((identity, signal) => openBenchScope(path, identity, signal),
+    async (query, signal) => ({ ...await observe(query, signal), state: running ? "running" : "starting" }), pinned);
   const socket = link(hub).socket;
   const server = Bun.serve<SocketData>({ hostname: "127.0.0.1", port: 0,
     fetch(request, server) {
@@ -189,7 +299,7 @@ async function connected() {
   expect(staged.status).toBe(200);
   expect(await reply(staged)).toMatchObject({ enrolled: true, base: pinned.assignment.base, lease: null });
   running = true;
-  return { control, stageId, controller, witnesses, accepted, reviewerDone, commit, git, ref, pack, pinned, url, key: joining.key, writer };
+  return { control, stageId, controller, trial: trial!, witnesses, accepted, reviewerDone, commit, git, ref, pack, pinned, url, key: joining.key, writer };
 }
 
 function sameIdentity(actual: PrivateAssignment, expected: PrivateAssignment) {
@@ -202,7 +312,7 @@ test("a consumed callback UUID cannot dispatch after a real signed join and stag
 });
 
 test("dispatch and wait span an actual blocker, same-PR fix, grade repair and second landing", async () => {
-  const { url, key, control, commit, git, ref, pack, witnesses, accepted, reviewerDone, pinned, controller, writer: root } = await connected();
+  const { url, key, control, commit, git, ref, pack, witnesses, accepted, reviewerDone, pinned, controller, trial, writer: root } = await connected();
   const node = new FakeNode(url, { key, capabilities: [CAP_EXACT_REVIEW] });
   await node.tag("welcome");
   const dispatching = control("dispatch");
@@ -312,4 +422,8 @@ test("dispatch and wait span an actual blocker, same-PR fix, grade repair and se
   expect(final?.status).toBe(200);
   expect(controller.successful).toBeTrue();
   expect((await control("dispatch")).status).toBe(403);
+  const retired = new Promise(resolve => trial.scoped.supervisor.signal.addEventListener("abort", resolve));
+  await controller.retired();
+  await retired;
+  expect(trial.status()).toBe("closed");
 }, 20000);

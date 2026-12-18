@@ -10,11 +10,11 @@ import { installPrivateBenchTrain } from "../hub/train/bench_private.ts";
 import { systemClock } from "../shared/clock.ts";
 import type { Change } from "../shared/contracts.ts";
 import { assignment, authentic, Authority, privateObserver, type Approval, type Enrollment, type ObservationTLS,
-  type Observer, type Scope } from "./authority.ts";
+  type Observer } from "./authority.ts";
 import { snapshot, uuid, type Callback } from "./gate.ts";
 import { Scheduler } from "./scheduler.ts";
+import { assertScope, type Open } from "./scope.ts";
 
-type Open = (identity: PrivateAssignment, signal: AbortSignal) => Promise<Scope>;
 type Config = {
   home: string; origin: string; listen: Listen; tls: { cert: string; key: string };
   approval: Approval; bootstrap: string; observation: ObservationTLS; open: Open;
@@ -133,10 +133,7 @@ export class Controller {
     const scope = await this.open(structuredClone(identity), this.hub.shutdown.signal);
     if (this.hub.shutdown.signal.aborted) { scope.supervisor.cancel(); throw new Error("Expired trial"); }
     this.authority = new Authority(this.hub, enrollment, scope, this.observe, this.cancel);
-    check(same(scope.publisher.identity, identity) && [scope.publisher.snapshot, scope.publisher.fetch, scope.publisher.write,
-      scope.supervisor.acknowledge, scope.supervisor.verify, scope.supervisor.witness, scope.supervisor.record, scope.supervisor.reviewFile,
-      scope.supervisor.reconcile, scope.supervisor.canRepair, scope.supervisor.nextSubmission, scope.supervisor.requestRetirement,
-      scope.supervisor.cancel].every(method => typeof method === "function"));
+    assertScope(scope, identity);
     const grant = await this.authority.issue();
     this.control = sha256(grant.controlToken);
     this.phase = "ticket";

@@ -15,6 +15,11 @@ export type Callback = { request: Record<string, unknown>; pack?: Pack; proof?: 
 } };
 const limit = 32 << 20;
 
+export function encodePack(bytes: Uint8Array): Pack {
+  check(bytes.length > 0 && bytes.length <= limit);
+  return { size: bytes.length, sha256: sha256(bytes), data: Buffer.from(bytes).toString("base64") };
+}
+
 export function unpack(pack: Pack) {
   exact(pack, "size sha256 data");
   check(Number.isSafeInteger(pack.size) && pack.size > 0 && pack.size <= limit && typeof pack.data === "string");
@@ -31,8 +36,7 @@ export async function snapshot(authority: Authority, scratch: string, signal: Ab
   const lease = refs[`refs/heads/${branch}`] ?? null;
   check(base && (head === base || head === lease));
   const bytes = await publisher.fetch(refs);
-  check(bytes.length > 0 && bytes.length <= limit);
-  const pack = { size: bytes.length, sha256: sha256(bytes), data: Buffer.from(bytes).toString("base64") };
+  const pack = encodePack(bytes);
   const { treeDigest, commit } = await withBenchPack(scratch, signal, bytes, async read => ({
     treeDigest: sha256(await read("ls-tree", "-rz", head)), commit: (await read("cat-file", "commit", base)).toString(),
   }));
