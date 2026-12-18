@@ -18,6 +18,22 @@ expose the trial object, observer, credentials, sink, filesystem, grade, cleanup
 or host control to the hub. An operator must enforce this separation outside
 the hub process and administrative boundary.
 
+Use `serveBenchScope` and `openBenchScope` from `fleetd/src/bench_control/scope.ts`
+in the two Bun processes. The owner awaits `serveBenchScope(path, open)` in a
+fresh private `0700` directory. Use an absent absolute socket path (at most 103
+bytes). Its `open(identity, signal)` must independently check the reservation,
+including the cloud binding and deadline, **before** starting the trial. Return
+only `trial.scoped`, with any required turn-completion barrier before `reconcile`.
+Keep the owner running through independent closeout. `close()` stops the listener
+or cancels an active link, not an accepted retirement.
+
+Bind-mount only the resulting `0600` socket read-only into the isolated controller
+under the same effective UID. This private mount is the capability: no other
+process may have access. Set the controller's `open` to `(identity, signal) =>
+openBenchScope(mountedPath, identity, signal)`. The first connection consumes the
+listener. A lost connection aborts both sides until retirement is accepted; never
+retry or reconnect. The controller shutdown signal cancels opening only.
+
 In a disposable Bun process import `serveBenchControl` from
 `fleetd/src/bench_control/index.ts`. The operator passes:
 
