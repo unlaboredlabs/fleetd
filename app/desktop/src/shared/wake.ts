@@ -456,6 +456,8 @@ export const carriesOnWords = (why: string | undefined): string => {
 export const leadWaitingFor = (newest: { readonly waitingOn?: string | undefined }, said: string | undefined): string | undefined =>
   newest.waitingOn !== undefined ? `Waiting for ${newest.waitingOn} to come back online.` : said;
 
+export const checkModelHold = (blockedFix: string | undefined) => blockedFix === undefined || blockedFix === "billing";
+
 export const heldWords = (why: {
   readonly leadWaiting?: string | undefined;
   readonly blocked?: string | undefined;

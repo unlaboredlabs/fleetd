@@ -7,7 +7,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { activeTransientStatus, latestLeadAt, pickTransientStatus, transientStatusExpiryMs, type TransientStatus } from "../../../shared/chatActivity";
 import { leadLaneId } from "../../../shared/turnWords";
-import { askedAt, chatWake, ColdTurns, endedAt, followUpUntil, heldWords, idleWait, leadWaitingFor, replied, START_STALE_MS, waitEndedAtOf, waitingFor, wakeOf, type Wake, type WakeIn } from "../../../shared/wake";
+import { askedAt, chatWake, checkModelHold, ColdTurns, endedAt, followUpUntil, heldWords, idleWait, leadWaitingFor, replied, START_STALE_MS, waitEndedAtOf, waitingFor, wakeOf, type Wake, type WakeIn } from "../../../shared/wake";
 import { useOwnTurn } from "../../../shared/wakeHold";
 import { resendsOf, retrying } from "../../src/data/chat";
 import { useCloudTeam, useData, useToolQuery } from "../../src/data/react";
@@ -96,7 +96,7 @@ function useWakeIn(key: ProjectKey, writing: boolean): WakeIn {
   const held = heldWords({ leadWaiting });
   const blockedWhy = row?.state === "blocked" ? (row.blockedReason ?? "") : undefined;
   const cloud = useCloudTeam();
-  const checkModels = cloud && waiting && !working && blockedWhy !== undefined && leadWaiting === undefined && payerWait === undefined && row?.blockedFix === undefined;
+  const checkModels = cloud && waiting && !working && blockedWhy !== undefined && leadWaiting === undefined && payerWait === undefined && checkModelHold(row?.blockedFix);
   const models = useToolQuery("ai_models_get", ALL, { enabled: checkModels });
   const blocked = heldWords({ blocked: blockedWhy, companies: checkModels ? models.data?.companies : undefined });
   // A wait for a start is over once it is stale (START_STALE_MS on the hub's clock): the message it went stale for.

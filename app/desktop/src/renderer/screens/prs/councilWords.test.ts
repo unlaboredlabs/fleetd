@@ -41,10 +41,10 @@ const STOPPED = council({
 });
 
 describe("a PR's review as one verdict", () => {
-  it("distinguishes a merge with no checks from running checks or a missing GitHub answer", () => {
+  it("does not infer repository CI from an empty rollup on a new head", () => {
     const pr = row(council(), { changeId: "X1", state: "ci", length: 1 });
     const none = { state: "none", failed: 0, pending: 0, passed: 0 } as const;
-    expect(stateLine({ ...pr, checks: none })).toMatchObject({ word: "preparing to merge", sentence: "This repo has no checks. Preparing to merge." });
+    expect(stateLine({ ...pr, checks: none })).toMatchObject({ word: "preparing to merge", sentence: "Preparing to merge." });
     expect(stateLine({ ...pr, checks: { ...none, pending: 1, state: "pending" } }).word).toBe("final checks");
     expect(stateLine(pr).word).toBe("final checks");
   });
