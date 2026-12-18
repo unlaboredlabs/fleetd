@@ -53,11 +53,12 @@ export function renderLeadStart(
 const sameRef = (a: ProjectRef, b: ProjectRef) => a.machineId === b.machineId && a.projectId === b.projectId;
 
 /**
- * The project's repos for the lead's first message, by name, each with its checkout and where its work lands; none for
- * a project that is only its own repo, or a plain folder with none.
+ * The project's repos for the lead's first message, by name, each with its checkout and where its work lands.
  */
 export function reposBlock(r: ProjectRef, repos: ProjectRepo[]): string | undefined {
-  if (repos.every((repo) => sameRef(repo.checkout, r))) return undefined;
+  if (repos.every((repo) => sameRef(repo.checkout, r))) {
+    return repos.some((repo) => repo.repoKey !== undefined) ? undefined : "## Repos\nNo external repository is attached to this bot. Its own directory may itself use Git.";
+  }
   const lines = repos.map((repo) => {
     const path = repo.path ?? repo.checkout.projectId;
     const lands = repo.repoKey !== undefined ? (repo.base !== undefined ? `, ${repo.repoKey} on ${repo.base}` : `, ${repo.repoKey}`) : ", no remote";

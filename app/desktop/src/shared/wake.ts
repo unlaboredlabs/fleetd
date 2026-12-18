@@ -456,7 +456,11 @@ export const carriesOnWords = (why: string | undefined): string => {
 export const leadWaitingFor = (newest: { readonly waitingOn?: string | undefined }, said: string | undefined): string | undefined =>
   newest.waitingOn !== undefined ? `Waiting for ${newest.waitingOn} to come back online.` : said;
 
-export const heldWords = (why: { readonly leadWaiting?: string | undefined; readonly blocked?: string | undefined }): string | undefined => {
+export const heldWords = (why: {
+  readonly leadWaiting?: string | undefined;
+  readonly blocked?: string | undefined;
+  readonly companies?: readonly { connected: boolean }[] | undefined;
+}): string | undefined => {
   if (needsModel(why.leadWaiting ?? why.blocked)) return `${CONNECT_MODEL_LINE}.`;
   if (why.leadWaiting !== undefined) {
     const said = why.leadWaiting.trim();
@@ -464,6 +468,7 @@ export const heldWords = (why: { readonly leadWaiting?: string | undefined; read
   }
   const reason = why.blocked?.trim().replace(/[.\s]+$/u, "");
   if (reason === undefined) return undefined;
+  if (why.companies?.length && !why.companies.some((company) => company.connected)) return `${CONNECT_MODEL_LINE}.`;
   if (reason === "") return "The bot can’t start now.";
   // Lowered only where it is a sentence's first word ("No machine…", "This team…"), never a name or an acronym ("GitHub", "API").
   const lowered = /^[A-Z][a-z]*(?=[\s,.:;]|$)/u.test(reason) ? `${reason.charAt(0).toLowerCase()}${reason.slice(1)}` : reason;

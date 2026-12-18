@@ -1,6 +1,20 @@
-import type { ChatPart } from "./contracts/contracts";
+import type { ChatMessage, ChatPart } from "./contracts/contracts";
 
 type Question = { part: number; count: number };
+
+export function overtakenIntro(messages: readonly ChatMessage[]): string | undefined {
+  const [request, hello] = messages;
+  if (request?.seq !== 1 || request.author !== "human" || request.replyTo || hello?.seq !== 2 || hello.author !== "lead") return undefined;
+  if (hello.addressed?.length !== 0 || hello.parts?.some((part) => part.block?.kind === "ask")) return undefined;
+  const person = request.person?.personId;
+  if (hello.for && hello.for.personId !== person) return undefined;
+  for (const reply of messages.slice(2)) {
+    if (reply.author === "human") break;
+    if (reply.author !== "lead" || reply.state !== "final" || reply.item || reply.history || (reply.for && reply.for.personId !== person)) continue;
+    if (reply.closed || reply.addressed === undefined || reply.addressed.includes(request.messageId)) return hello.messageId;
+  }
+  return undefined;
+}
 
 const endsInQuestion = (line: string) => line.replace(/[\s*_`)"]+$/u, "").endsWith("?");
 const listItem = /^(?:\d{1,2}[.)]|[-*+]\s+)/;

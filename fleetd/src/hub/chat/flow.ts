@@ -1553,7 +1553,7 @@ async function ended(hub: Hub, r: ProjectRef, thread: ThreadRef, event: HubEvent
   if (RUN_ENDS.includes(event.type)) {
     // The reply that closed an order keeps its "Done in…" stamp, whoever reads the chat later.
     try {
-      stampClosed(hub, r, thread.threadId, event.seq);
+      if (stampClosed(hub, r, thread.threadId, event.seq)) state(hub, r);
     } catch (error) {
       console.warn("chat: the closing reply not stamped:", error);
     }

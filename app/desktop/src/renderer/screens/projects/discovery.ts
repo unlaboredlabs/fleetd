@@ -167,6 +167,12 @@ export const repoSuggestions = (text: string, d: Discovery | null, machineId: st
   return out.filter((r) => !taken.includes(pickKey(r))).slice(0, max);
 };
 
+export const repoSearch = (text: string, discovery: Discovery | null, taken: readonly string[]) => {
+  const list = repoSuggestions(text, discovery, undefined, taken, 6);
+  const empty = list.length || discovery === null || discovery.problems.length ? undefined : text.trim() ? "No matching repos." : "No repos available.";
+  return { list, empty };
+};
+
 export type Step = "clone" | "inspect" | "register";
 
 export interface Progress {
