@@ -70,7 +70,7 @@ export function lookups(hub: Hub, stillKnown?: ReturnType<typeof stillWaiting>):
   let defaultProfKnown = false;
   let defaultProf: string | undefined;
   const threads = new Map<string, ReturnType<Lookups["thread"]>>();
-  const hostedCache = new Map<string, ReturnType<Lookups["hosted"]>>();
+  const hostedCache = new Map<string, ReturnType<NonNullable<Lookups["hosted"]>>>();
   const leadProfiles = new Map<string, string | undefined>();
   const leadThreads = new Map<string, ThreadRef | undefined>();
   const defaultProfile = () => {
@@ -104,7 +104,7 @@ export function lookups(hub: Hub, stillKnown?: ReturnType<typeof stillWaiting>):
     live: (r) => peek<ActivityLive>(hub, "activity")?.live(r),
     hosted: (taskId) => {
       if (hostedCache.has(taskId)) return hostedCache.get(taskId);
-      let out: ReturnType<Lookups["hosted"]>;
+      let out: ReturnType<NonNullable<Lookups["hosted"]>>;
       try {
         out = slots(hub).placeOf(taskId);
       } catch {
