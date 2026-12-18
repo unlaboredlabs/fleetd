@@ -4,7 +4,7 @@ import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { relocated } from "../../shared/home.ts";
 import { isHubService, ownUnit, services, unitDir, userManagerEnv } from "../../update/service.ts";
-import { q } from "../pair.ts";
+import { q } from "../common.ts";
 import type { Platform } from "./shared.ts";
 
 export type Role = "hub" | "node";

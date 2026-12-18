@@ -31,9 +31,11 @@ def stage(work, pack, base, head, tags, branch=None):
     git(work, 'index-pack', '--stdin', '--strict', data=pack)
     git(work, 'merge-base', '--is-ancestor', base, head)
     git(work, 'update-ref', 'refs/heads/main', base)
+    root = git(work, 'rev-list', '--max-parents=0', base).decode().strip()
+    require(re.fullmatch('[a-f0-9]{40}', root))
     for tag in tags:
         require(re.fullmatch(r'refs/tags/[\w.-]+', tag))
-        git(work, 'update-ref', tag, base)
+        git(work, 'update-ref', tag, root)
     git(work, 'checkout', *(['-b', branch] if branch else ['--detach']), head)
     return receipt(head, git(work, 'ls-tree', '-rz', head), git(work, 'ls-tree', '-rz', base))
 

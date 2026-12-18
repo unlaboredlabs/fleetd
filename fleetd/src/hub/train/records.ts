@@ -134,8 +134,8 @@ export class ChangeRecords {
     return (
       this.db.conn
         .query(
-          `SELECT 1 FROM changes WHERE machine_id = ?1 AND project_id = ?2
-             AND json_extract(data, '$.workstreamId') = ?3 AND state = ?4 LIMIT 1`,
+          `SELECT 1 FROM changes WHERE +machine_id = ?1 AND +project_id = ?2
+             AND (CASE WHEN json_valid(data) THEN json_extract(data, '$.workstreamId') END) = ?3 AND state = ?4 LIMIT 1`,
         )
         .get(r.machineId, r.projectId, workstreamId, "merged") !== null
     );
@@ -145,8 +145,8 @@ export class ChangeRecords {
   ofWorkstream(r: ProjectRef, workstreamId: string): Change[] {
     return this.db.conn
       .query<{ data: string }, [string, string, string]>(
-        `SELECT data FROM changes WHERE machine_id = ?1 AND project_id = ?2
-           AND json_extract(data, '$.workstreamId') = ?3 ORDER BY n`,
+        `SELECT data FROM changes WHERE +machine_id = ?1 AND +project_id = ?2
+           AND (CASE WHEN json_valid(data) THEN json_extract(data, '$.workstreamId') END) = ?3 ORDER BY n`,
       )
       .all(r.machineId, r.projectId, workstreamId)
       .map((row) => decode(row.data));
@@ -156,8 +156,8 @@ export class ChangeRecords {
   unlanded(r: ProjectRef, workstreamId: string): Change[] {
     return this.db.conn
       .query<{ data: string; state: string }, [string, string, string]>(
-        `SELECT data, state FROM changes WHERE machine_id = ?1 AND project_id = ?2
-           AND json_extract(data, '$.workstreamId') = ?3 ORDER BY n`,
+        `SELECT data, state FROM changes WHERE +machine_id = ?1 AND +project_id = ?2
+           AND (CASE WHEN json_valid(data) THEN json_extract(data, '$.workstreamId') END) = ?3 ORDER BY n`,
       )
       .all(r.machineId, r.projectId, workstreamId)
       .filter((row) => {
@@ -177,9 +177,10 @@ export class ChangeRecords {
 
   /** The repos of the Changes not merged, refused or abandoned that wait on `prUrl` (their `after`). */
   afterRepos(prUrl: string): string[] {
+    // Walk only unlanded Changes: without ANALYZE SQLite picks changes_by_repo for ORDER BY repo and scans merged rows.
     return this.db.conn
       .query<{ repo: string }, [string]>(
-        `SELECT DISTINCT repo FROM changes, json_each(changes.data, '$.after') AS a
+        `SELECT DISTINCT repo FROM changes INDEXED BY changes_unlanded, json_each(changes.data, '$.after') AS a
            WHERE a.value = ?1 AND state NOT IN ('merged', 'refused', 'abandoned') ORDER BY repo`,
       )
       .all(prUrl)
@@ -217,6 +218,7 @@ export class ChangeRecords {
     }
     if (filter.state !== undefined) {
       where.push("state = $state");
+      if (!TERMINAL_STATES.includes(filter.state)) where.push("state NOT IN ('merged', 'refused', 'abandoned')");
       params.state = filter.state;
     }
     return this.db.conn

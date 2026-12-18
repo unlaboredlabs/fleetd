@@ -9,7 +9,7 @@ import { ToolError } from "../../shared/errors.ts";
 import { RETURN_PAGE, returnable } from "../../shared/oauth_return.ts";
 import type { Hub } from "../api/hub.ts";
 import { isUnspecified } from "../pair/urls.ts";
-import { httpsFront, serveStatus } from "./https_front.ts";
+import { clearHttpsFrontCache, httpsFront, serveStatus } from "./https_front.ts";
 
 /** `FLEETD_SIGN_IN_RETURN_PAGE`: a return page of one's own, which runs `returnResponse` (a test's, or a self-hoster's). */
 export const returnPageUrl = (): string => process.env.FLEETD_SIGN_IN_RETURN_PAGE?.trim() || RETURN_PAGE;
@@ -90,7 +90,7 @@ export async function returnFor(hub: Hub, base: URL): Promise<Return> {
   const via = origin !== undefined ? { via: origin } : {};
   const own = (at: string) => ({ redirect: `${at}/oauth/callback`, ...via });
   if (base.protocol === "https:") return own(base.toString().replace(/\/+$/, ""));
-  const front = await httpsFront(hub);
+  const front = await httpsFront(hub, { fresh: true });
   if (front !== undefined) return own(front);
   if (origin !== undefined && returnPageOn(hub) && (await returnPageUp(hub))) return { redirect: returnPageUrl(), ...via };
   return own(base.toString().replace(/\/+$/, ""));
@@ -128,7 +128,7 @@ const BY_HAND = (https: number, target: string) =>
  * of PORTS, then the address is read back. Throws a plain line and the fix by hand when it can't.
  */
 export async function addHttps(hub: Hub): Promise<SignIns> {
-  if ((await httpsFront(hub)) !== undefined) return signIns(hub);
+  if ((await httpsFront(hub, { fresh: true })) !== undefined) return signIns(hub);
   const { host, port } = hub.config.listen;
   const bare = host.replace(/^\[|\]$/g, "");
   const target = `http://${isIP(bare) !== 0 && isUnspecified(bare) ? "127.0.0.1" : isIP(bare) === 6 ? `[${bare}]` : bare}:${port}`;
@@ -152,6 +152,7 @@ export async function addHttps(hub: Hub): Promise<SignIns> {
     }
     throw new ToolError("failed", "Tailscale couldn't give the workspace an https address.", BY_HAND(free, target));
   }
+  clearHttpsFrontCache(hub);
   const after = await signIns(hub);
   if (after.https === undefined) throw new ToolError("failed", "Tailscale took the request, but the workspace can't find its https address yet.", "Try again in a minute.");
   return after;

@@ -7,7 +7,8 @@ import { delimiter, dirname, join } from "node:path";
 import type { Role } from "../shared/contracts.ts";
 import { VERSION } from "../shared/version.ts";
 import { ArgError, parse } from "./args.ts";
-import { homeDir, isMachineId, mkdirPrivate, readSetup, resolveHome, writePrivate } from "./common.ts";
+import { homeDir, isMachineId, mkdirPrivate, q, readSetup, resolveHome, writePrivate } from "./common.ts";
+export { q };
 import { type CliResult, err, ok } from "./result.ts";
 import { localWorkspace } from "./login.ts";
 import { DEFAULT_LISTEN, parseListen, runningListen } from "./setup/shared.ts";
@@ -322,11 +323,6 @@ export function workerJoin(home: string, machine: string | undefined, rejoin: bo
     expiresAt: token.expiresAt,
     ...(gitIdentity === undefined ? {} : { gitIdentity }),
   };
-}
-
-/** Quoted for the shell only when it needs it (setup/units.rs `q`). */
-export function q(value: string): string {
-  return value !== "" && /^[A-Za-z0-9_/.,:@%+=-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
 }
 
 export const macFlags = (version: string) => (version === "0.0.0" ? " --mac" : ` --mac --version ${q(version)}`);

@@ -1164,17 +1164,64 @@ export class Chat {
     return { messages: rows.map((row) => readStored(this.db.conn, row.data)), moreBefore, moreAfter };
   }
 
+  /** Preloads the per-hub tables `state()` reads across every project so `states()` runs O(1) queries. */
+  stateBatch(): { orderWaits: Map<string, string>; versions?: Map<string, number>; onHub: Set<string>; nudges: Map<string, ChatMessage[]> } {
+    const orderWaits = new Map<string, string>();
+    for (const row of this.hub.db.all<{ m: string; p: string; reason: string }>(
+      "SELECT machine_id AS m, project_id AS p, payer_turn AS reason FROM workstreams WHERE state = 'open' AND payer_turn LIKE 'Waiting for %' ORDER BY n",
+      [],
+    )) {
+      const k = `${row.m}/${row.p}`;
+      if (!orderWaits.has(k)) orderWaits.set(k, row.reason);
+    }
+    let versions: Map<string, number> | undefined;
+    if (!this.db.readonly) {
+      versions = new Map<string, number>();
+      for (const row of this.db.conn.query<{ m: string; p: string; v: number }, []>("SELECT machine_id AS m, project_id AS p, v FROM temp.chat_versions").all()) {
+        versions.set(`${row.m}/${row.p}`, row.v);
+      }
+    }
+    const onHub = new Set<string>();
+    for (const row of this.db.conn.query<{ id: string }, []>("SELECT person_id AS id FROM people WHERE removed_ms IS NULL").all()) {
+      onHub.add(row.id);
+    }
+    const nudges = new Map<string, ChatMessage[]>();
+    for (const row of this.db.conn
+      .query<{ m: string; p: string; data: string }, []>(
+        `SELECT machine_id AS m, project_id AS p, data FROM chat_messages
+         WHERE json_extract(data, '$.nudge') IS NOT NULL
+           AND json_extract(data, '$.nudge.cleared') IS NULL ORDER BY seq`,
+      )
+      .all()) {
+      const k = `${row.m}/${row.p}`;
+      const list = nudges.get(k);
+      const m = readStored(this.db.conn, row.data);
+      if (list) list.push(m);
+      else nudges.set(k, [m]);
+    }
+    return { orderWaits, ...(versions !== undefined ? { versions } : {}), onHub, nudges };
+  }
+
   /**
    * The project's chat state; `leadWorking`, `leadAsleep` and `leadIdleAt` are the lead's own (the flow reads them off its thread). What it takes from
    * the messages is read once per change to them: every bot's state is asked for on each status and connect.
    */
-  state(r: ProjectRef, leadWorking: boolean, leadAsleep = false, leadIdleAt?: string): ProjectChatState {
-    const orderWait = this.hub.db.all<{ reason: string }>(
-      "SELECT payer_turn AS reason FROM workstreams WHERE machine_id = ?1 AND project_id = ?2 AND state = 'open' AND payer_turn LIKE 'Waiting for %' ORDER BY n LIMIT 1",
-      [r.machineId, r.projectId],
-    )[0]?.reason;
+  state(
+    r: ProjectRef,
+    leadWorking: boolean,
+    leadAsleep = false,
+    leadIdleAt?: string,
+    batch?: { orderWaits: Map<string, string>; versions?: Map<string, number>; onHub: Set<string>; nudges: Map<string, ChatMessage[]> },
+  ): ProjectChatState {
     const k = key(r);
-    const version = this.versionOf(r);
+    const orderWait = batch
+      ? batch.orderWaits.get(k)
+      : this.hub.db.all<{ reason: string }>(
+          "SELECT payer_turn AS reason FROM workstreams WHERE machine_id = ?1 AND project_id = ?2 AND state = 'open' AND payer_turn LIKE 'Waiting for %' ORDER BY n LIMIT 1",
+          [r.machineId, r.projectId],
+        )[0]?.reason;
+    const version = batch ? (batch.versions ? (batch.versions.get(k) ?? null) : undefined) : this.versionOf(r);
+    const isOnHub = batch ? (p: string) => batch.onHub.has(p) : (p: string) => this.onHub(p);
     let parts = this.states.get(k);
     if (!parts || parts.version !== version) {
       const { messages: recent } = this.page(r, undefined, undefined, 1);
@@ -1184,7 +1231,7 @@ export class Chat {
           if (!m.item || !itemOpen(m.item)) return [];
           const kind = (m.item as { kind?: string }).kind === "command_approval" ? "command_approval" : "secret_request";
           // A card for someone since removed is the owner's, as `handOn` makes it from their removal on.
-          const person = m.for === undefined ? undefined : this.onHub(m.for.personId) ? m.for.personId : ownerOn(this.db.conn)?.personId;
+          const person = m.for === undefined ? undefined : isOnHub(m.for.personId) ? m.for.personId : ownerOn(this.db.conn)?.personId;
           return [{ messageId: m.messageId, kind, ...(person ? { for: person } : {}) } as ChatOpenItem];
         })
         .slice(0, CHAT_OPEN_ITEMS_MAX);
@@ -1206,8 +1253,8 @@ export class Chat {
       if (version !== undefined) this.states.set(k, parts);
     }
     const { last, openItems } = parts;
-    const waits = waitsFor(parts.waiting, (p) => this.onHub(p));
-    const nudges = this.nudgesListed(r);
+    const waits = waitsFor(parts.waiting, isOnHub);
+    const nudges = this.nudgesListed(r, batch ? (batch.nudges.get(k) ?? []) : undefined);
     const status = statusShown(this.statusOf(r), parts.humanMs);
     this.loadWaitEnded(r);
     const waitEnded = this.waitEnded.get(k) ?? undefined;
@@ -1488,9 +1535,9 @@ export class Chat {
   // Nudges (nudges.rs).
 
   /** The project's nudges still waiting, oldest first; those a day old are marked expired as they are found. */
-  openNudges(r: ProjectRef): ChatMessage[] {
+  openNudges(r: ProjectRef, preloaded?: ChatMessage[]): ChatMessage[] {
     const now = this.now();
-    const all = this.many(WAITING, r.machineId, r.projectId);
+    const all = preloaded ?? this.many(WAITING, r.machineId, r.projectId);
     const open = all.filter((m) => m.nudge && nudgeWaiting(m.nudge, now));
     for (const m of all.filter((m) => !(m.nudge && nudgeWaiting(m.nudge, now)))) {
       this.update(m.messageId, (s) => {
@@ -1504,8 +1551,9 @@ export class Chat {
   }
 
   /** The waiting nudges as a chat state lists them. */
-  nudgesListed(r: ProjectRef): ChatOpenNudge[] {
-    return this.openNudges(r)
+  nudgesListed(r: ProjectRef, preloaded?: ChatMessage[]): ChatOpenNudge[] {
+    if (preloaded !== undefined && preloaded.length === 0) return [];
+    return this.openNudges(r, preloaded)
       .flatMap((m) => (m.nudge ? [{ messageId: m.messageId, reason: m.nudge.reason, at: m.nudge.at }] : []))
       .slice(0, CHAT_OPEN_NUDGES_MAX);
   }

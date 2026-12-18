@@ -6,16 +6,10 @@
 // The id stays reserved, so no computer joins under it and takes those bots over.
 import { join } from "node:path";
 import type { ProjectRef } from "../../shared/contracts.ts";
-import { RUNNER_ID } from "../../shared/sandbox.ts";
 import type { Hub } from "../api/hub.ts";
 import { chat } from "../chat/index.ts";
 import { store } from "../store/hub_store.ts";
-
-/** The machine id of the hub's hosted sandboxes, kept from any computer. */
-export const HOSTED_ID = RUNNER_ID;
-
-/** Why nothing joins as HOSTED_ID, or acts on it as a computer: `what` ends the sentence. */
-export const hostedIdRefused = (what: string) => `"${HOSTED_ID}" was the workspace's hosted sandboxes, which fleetd no longer runs: ${what}`;
+export { HOSTED_ID, hostedIdRefused } from "./rules.ts";
 
 /** Where the hub's hosted sandboxes kept their bots' checkouts, under the hub's home. */
 export const hostedFiles = (hubHome: string) => join(hubHome, "runner");

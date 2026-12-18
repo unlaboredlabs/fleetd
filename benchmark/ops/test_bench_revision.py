@@ -32,6 +32,10 @@ class Revision(unittest.TestCase):
         self.assertEqual(stage(reader, output, base, proof['head'], tags)['treeDigest'], proof['treeDigest'])
         self.assertEqual((reader / 'file').read_text(), 'revision')
         self.assertEqual(git(reader, 'rev-parse', tags[0]).decode().strip(), base)
+        repair = root / 'repair'
+        stage(repair, output, proof['head'], proof['head'], tags, branch)
+        self.assertEqual(git(repair, 'rev-parse', 'main').decode().strip(), proof['head'])
+        self.assertEqual(git(repair, 'rev-parse', tags[0]).decode().strip(), base)
         (work / 'file').write_text('dirty')
         with self.assertRaises(subprocess.CalledProcessError):
             seal(work, root, branch, base, base)

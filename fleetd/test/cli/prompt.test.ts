@@ -10,11 +10,28 @@ import { join } from "node:path";
 const ttyTs = join(import.meta.dir, "../../src/cli/tty.ts");
 const scratch = () => mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "fleetd-prompt-"));
 
+test("init accepts an unlisted local checkout after rejecting a non-repo", async () => {
+  const setup = join(import.meta.dir, "../../src/cli/setup");
+  const ran = await child(
+    `import { pickFirstRepo } from ${JSON.stringify(join(setup, "hub_wizard.ts"))};
+import { Ui } from ${JSON.stringify(join(setup, "wizard.ts"))};
+import { Checklist } from ${JSON.stringify(join(setup, "checklist.ts"))};
+if (Bun.spawnSync(["git", "init", "-q", "my repo"]).exitCode !== 0) throw new Error("git init failed");
+console.log(await pickFirstRepo(new Ui(true), new Checklist()));`,
+    new Blob(["2\n.\n2\n~/my repo/\n"]),
+  );
+  expect(ran.exit).toBe(0);
+  expect(ran.stderr).toContain("Enter a local path");
+  expect(ran.stderr).toContain("not a Git checkout");
+  expect(ran.stdout.trim()).toEndWith("/my repo");
+});
+
 /** Runs `code` in a fresh bun with `stdin`; what it printed and how it ended. */
 async function child(code: string, stdin: Blob | number) {
   const dir = scratch();
   writeFileSync(join(dir, "child.ts"), code);
-  const proc = Bun.spawn(["bun", join(dir, "child.ts")], { cwd: dir, stdin, stdout: "pipe", stderr: "pipe", env: { ...process.env, NO_COLOR: "1" } });
+  const env = { ...process.env, HOME: dir, FLEETD_HOME: join(dir, ".fleetd"), NO_COLOR: "1" };
+  const proc = Bun.spawn(["bun", join(dir, "child.ts")], { cwd: dir, stdin, stdout: "pipe", stderr: "pipe", env });
   const [stdout, stderr, exit] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
   return { stdout, stderr, exit };
 }

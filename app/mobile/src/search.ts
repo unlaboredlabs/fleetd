@@ -21,7 +21,7 @@ export interface MessageHit {
 const LEAD = 24;
 const MAX_HITS = 60;
 
-const fold = (s: string): string => s.toLocaleLowerCase();
+const fold = (s: string): string => s.toLowerCase();
 
 /** The query's words as typed, trimmed; empty when there is nothing to look for. */
 export const queryOf = (typed: string): string => typed.trim().replace(/\s+/gu, " ");
@@ -29,33 +29,89 @@ export const queryOf = (typed: string): string => typed.trim().replace(/\s+/gu, 
 export const matchesName = (name: string, query: string): boolean => query !== "" && fold(name).includes(fold(query));
 
 /**
- * A message's words around `query`, or undefined when it doesn't say it. `blocks`: a lead's or agent's words, whose
- * fleetd-block fences never show as their JSON; a person's are the code they wrote.
+ * Exact subsequence check used before running previewText/parseMarkdown on a message without a fleetd-block fence:
+ * previewText only strips markdown syntax and collapses/inserts spaces and commas, so every other character of `needle`
+ * must appear in `raw` in order. Using indexOf per character avoids regexes, allocations, and thrashing markdown's LRU.
  */
-export const snippetOf = (text: string, query: string, blocks: boolean): { snippet: string; match: readonly [number, number] } | undefined => {
-  if (query === "") return undefined;
-  const plain = previewText(text, { blocks });
-  const at = fold(plain).indexOf(fold(query));
+const couldMatch = (raw: string, needle: string): boolean => {
+  if (raw.includes(needle)) return true;
+  let pos = 0;
+  for (let i = 0; i < needle.length; i++) {
+    const ch = needle.charCodeAt(i);
+    if (ch === 32 || ch === 44) continue; // space or comma may be inserted by previewText
+    pos = raw.indexOf(needle[i]!, pos);
+    if (pos < 0) return false;
+    pos += 1;
+  }
+  return true;
+};
+
+interface CachedPlain {
+  readonly plain: string;
+  readonly folded: string;
+}
+
+const plainCache = new WeakMap<ChatMessage, CachedPlain>();
+
+const plainOf = (m: ChatMessage, blocks: boolean): CachedPlain => {
+  const cached = plainCache.get(m);
+  if (cached !== undefined) return cached;
+  const plain = previewText(m.text, { blocks });
+  const entry: CachedPlain = { plain, folded: fold(plain) };
+  plainCache.set(m, entry);
+  return entry;
+};
+
+const cutSnippet = (plain: string, folded: string, needle: string, queryLen: number): { snippet: string; match: readonly [number, number] } | undefined => {
+  const at = folded.indexOf(needle);
   if (at < 0) return undefined;
   const cut = at > LEAD ? plain.lastIndexOf(" ", at - LEAD) + 1 || at - LEAD : 0;
   const lead = cut > 0 ? "…" : "";
   const snippet = lead + plain.slice(cut);
   const start = at - cut + lead.length;
-  return { snippet, match: [start, start + query.length] };
+  return { snippet, match: [start, start + queryLen] };
+};
+
+/**
+ * A message's words around `query`, or undefined when it doesn't say it. `blocks`: a lead's or agent's words, whose
+ * fleetd-block fences never show as their JSON; a person's are the code they wrote.
+ */
+export const snippetOf = (text: string, query: string, blocks: boolean): { snippet: string; match: readonly [number, number] } | undefined => {
+  if (query === "") return undefined;
+  const needle = fold(query);
+  if (!blocks || !text.includes("fleetd-block")) {
+    if (!couldMatch(fold(text), needle)) return undefined;
+  }
+  const plain = previewText(text, { blocks });
+  return cutSnippet(plain, fold(plain), needle, query.length);
 };
 
 /** Every held message that says `query`, newest first, each once. */
 export const searchMessages = (sources: Readonly<Record<Key, readonly ChatMessage[]>>, query: string): readonly MessageHit[] => {
   if (query === "") return [];
+  const needle = fold(query);
+  const queryLen = query.length;
   const seen = new Set<string>();
   const hits: MessageHit[] = [];
-  for (const [key, messages] of Object.entries(sources)) {
-    for (const m of messages) {
-      if (seen.has(m.messageId) || m.state === "streaming") continue;
+  for (const key in sources) {
+    const messages = sources[key];
+    if (messages === undefined) continue;
+    for (let i = 0; i < messages.length; i++) {
+      const m = messages[i]!;
+      if (m.state === "streaming" || seen.has(m.messageId)) continue;
       seen.add(m.messageId);
-      const found = snippetOf(m.text, query, m.author !== "human");
+      const blocks = m.author !== "human";
+      const cached = plainCache.get(m);
+      let entry: CachedPlain;
+      if (cached !== undefined) {
+        entry = cached;
+      } else {
+        if ((!blocks || !m.text.includes("fleetd-block")) && !couldMatch(fold(m.text), needle)) continue;
+        entry = plainOf(m, blocks);
+      }
+      const found = cutSnippet(entry.plain, entry.folded, needle, queryLen);
       if (found !== undefined) hits.push({ key, messageId: m.messageId, seq: m.seq, at: m.createdAt, author: m.author, ...found });
     }
   }
-  return hits.sort((a, b) => b.at.localeCompare(a.at)).slice(0, MAX_HITS);
+  return hits.sort((a, b) => (b.at > a.at ? 1 : b.at < a.at ? -1 : 0)).slice(0, MAX_HITS);
 };

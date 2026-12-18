@@ -186,11 +186,28 @@ export const leadIdleAt = (hub: Hub, r: ProjectRef): string | undefined => {
   return ms === undefined ? IDLE_SINCE_EVER : isoMs(ms);
 };
 
+type ChatStateBatch = ReturnType<ReturnType<typeof chat>["stateBatch"]>;
+
 /** The project's chat state, as the lead's thread says it now. */
-export const chatState = (hub: Hub, r: ProjectRef): ProjectChatState => {
-  const thread = leadThread(hub, r);
-  const working = thread !== undefined && midTurn(hub, thread);
-  const asleep = thread !== undefined && !working && store(hub).threadGet(thread)?.thread.asleep === true;
+export const chatState = (
+  hub: Hub,
+  r: ProjectRef,
+  pre?: {
+    thread?: ThreadRef | null;
+    threadState?: { status?: string; asleep?: boolean } | null;
+    batch?: ChatStateBatch;
+  },
+): ProjectChatState => {
+  const thread = pre && "thread" in pre ? (pre.thread ?? undefined) : leadThread(hub, r);
+  const working =
+    thread !== undefined &&
+    (pre && "threadState" in pre
+      ? (pre.threadState?.status === "running" || pre.threadState?.status === "waiting") && midTurn(hub, thread)
+      : midTurn(hub, thread));
+  const asleep =
+    thread !== undefined &&
+    !working &&
+    (pre && "threadState" in pre ? pre.threadState?.asleep === true : store(hub).threadGet(thread)?.thread.asleep === true);
   const idleAt =
     thread === undefined
       ? IDLE_SINCE_EVER
@@ -200,7 +217,7 @@ export const chatState = (hub: Hub, r: ProjectRef): ProjectChatState => {
             const ms = leadEnds(hub).of(r, thread);
             return ms === undefined ? IDLE_SINCE_EVER : isoMs(ms);
           })();
-  return chat(hub).state(r, working, asleep, idleAt);
+  return chat(hub).state(r, working, asleep, idleAt, pre?.batch);
 };
 
 /** The project's chat state, announced as `chat.waiting` when it changed. */
@@ -1373,10 +1390,32 @@ export function states(hub: Hub): ProjectChatState[] {
   } catch {
     return [];
   }
+  const leadThreads = new Map<string, ThreadRef>();
+  for (const lead of leads(hub).records.leadsList()) {
+    leadThreads.set(`${lead.projectRef.machineId}/${lead.projectRef.projectId}`, threadOf(lead));
+  }
+  const threadPairs = [...new Map([...leadThreads.values()].map((t) => [`${t.machineId}\0${t.threadId}`, [t.machineId, t.threadId] as const])).values()];
+  const threadStates = new Map<string, { status?: string; asleep?: boolean }>();
+  if (threadPairs.length > 0) {
+    for (const row of hub.db.conn
+      .query<{ m: string; t: string; status: string | null; asleep: number | boolean | null }, [string]>(
+        `SELECT machine_id AS m, thread_id AS t, json_extract(data, '$.status') AS status, json_extract(data, '$.asleep') AS asleep
+         FROM threads WHERE (machine_id, thread_id) IN (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?))`,
+      )
+      .all(JSON.stringify(threadPairs))) {
+      threadStates.set(`${row.m}/${row.t}`, {
+        ...(row.status !== null ? { status: row.status } : {}),
+        ...(row.asleep === 1 || row.asleep === true ? { asleep: true } : {}),
+      });
+    }
+  }
+  const batch = chat(hub).stateBatch();
   return projects.flatMap((p) => {
     const r = { machineId: p.machineId, projectId: p.projectId };
+    const thread = leadThreads.get(`${r.machineId}/${r.projectId}`) ?? null;
+    const threadState = thread ? (threadStates.get(`${thread.machineId}/${thread.threadId}`) ?? null) : null;
     try {
-      return [chatState(hub, r)];
+      return [chatState(hub, r, { thread, threadState, batch })];
     } catch {
       return [];
     }

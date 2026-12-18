@@ -30,7 +30,7 @@ import { scrubSqliteDb, scrubTranscript } from "./scrub.ts";
 import { COPIED_ROLES, copyOf, dropStaged, placeRestored, readTranscript, stagePiece, staged } from "./copy.ts";
 import { folderCopyOf, restoreFolderPiece } from "./folder_copy.ts";
 import { savedRequestMissing, takeSavedRequest } from "./saved_request.ts";
-import { benchConfig, BenchTurn, PendingCheckouts, sessionTurn, type BenchConfig } from "./bench.ts";
+import { advanceCheckout, benchConfig, BenchTurn, PendingCheckouts, PRIVATE_GIT, sessionTurn, type BenchConfig } from "./bench.ts";
 import * as claude from "../runner/claude.ts";
 import * as antigravity from "../runner/antigravity.ts";
 import { claudeAt, ensureClaude, installsItself } from "../runner/claude_first.ts";
@@ -1910,6 +1910,12 @@ export class SessionService {
       }
       [cwd, addDirs, baseRef, branch] = [taken.local.cwd, taken.local.addDirs, taken.local.baseRef, taken.local.branch];
     } else if (ws.type === "worktree" && base) {
+      if (offline && launch.benchAdvance) {
+        const previous = this.store.session(launch.benchAdvance.sessionId);
+        if (this.#bench?.profile !== PRIVATE_GIT || !previous) throw invalid("Unknown private Bench checkout");
+        await advanceCheckout(root, previous, launch);
+        base.sha = (await worktree.refSha(root, ws.baseRef))!;
+      }
       if (offline) await worktree.ensure(root, path, ws.branch, base.sha);
       else await worktree.ensureFromRemoteOrBase(root, path, ws.branch, base.sha, githubToken);
       [cwd, addDirs, baseRef, branch] = [path, [root], base.baseRef, ws.branch];

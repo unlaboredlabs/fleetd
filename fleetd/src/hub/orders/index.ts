@@ -67,32 +67,66 @@ type ActivityLive = { live(r: ThreadRef): ReturnType<Lookups["live"]> };
 export function lookups(hub: Hub, stillKnown?: ReturnType<typeof stillWaiting>): Lookups {
   let runs: Map<string, { model: string; effort?: Effort | undefined; fast: boolean; ultrafast?: boolean | undefined }> | undefined;
   let still = stillKnown;
+  let defaultProfKnown = false;
+  let defaultProf: string | undefined;
+  const threads = new Map<string, ReturnType<Lookups["thread"]>>();
+  const hostedCache = new Map<string, ReturnType<NonNullable<Lookups["hosted"]>>>();
+  const leadProfiles = new Map<string, string | undefined>();
+  const leadThreads = new Map<string, ThreadRef | undefined>();
   const defaultProfile = () => {
-    try {
-      return profiles(hub).defaultProfile().name;
-    } catch {
-      return undefined;
+    if (!defaultProfKnown) {
+      defaultProfKnown = true;
+      try {
+        defaultProf = profiles(hub).defaultProfile().name;
+      } catch {
+        defaultProf = undefined;
+      }
     }
+    return defaultProf;
   };
   return {
     thread: (r) => {
+      const k = `${r.machineId}\u0000${r.threadId}`;
+      if (threads.has(k)) return threads.get(k);
       const s = executors(hub).tracked(r)?.summary;
-      if (s) return { status: s.status, ...(s.model !== undefined ? { model: s.model } : {}), ...(s.effort !== undefined ? { effort: s.effort } : {}) };
+      if (s) {
+        const hit = { status: s.status, ...(s.model !== undefined ? { model: s.model } : {}), ...(s.effort !== undefined ? { effort: s.effort } : {}) };
+        threads.set(k, hit);
+        return hit;
+      }
       // Not live (a restart before its node reconnects, a session gone from its snapshot): what the execution stored,
       // as task_get reads it. Its stored status may be stale, so the task's own state says how it stands.
       const t = store(hub).threadGet(r)?.thread;
-      return t ? { ...(t.model ? { model: t.model } : {}), ...(t.effort ? { effort: t.effort } : {}) } : undefined;
+      const out = t ? { ...(t.model ? { model: t.model } : {}), ...(t.effort ? { effort: t.effort } : {}) } : undefined;
+      threads.set(k, out);
+      return out;
     },
     live: (r) => peek<ActivityLive>(hub, "activity")?.live(r),
     hosted: (taskId) => {
+      if (hostedCache.has(taskId)) return hostedCache.get(taskId);
+      let out: ReturnType<NonNullable<Lookups["hosted"]>>;
       try {
-        return slots(hub).placeOf(taskId);
+        out = slots(hub).placeOf(taskId);
       } catch {
-        return undefined;
+        out = undefined;
       }
+      hostedCache.set(taskId, out);
+      return out;
     },
-    leadProfile: (r) => leadProfile(hub, r) ?? defaultProfile(),
-    leadThread: (r) => leadThread(hub, r),
+    leadProfile: (r) => {
+      const k = `${r.machineId}\u0000${r.projectId}`;
+      if (leadProfiles.has(k)) return leadProfiles.get(k);
+      const out = leadProfile(hub, r) ?? defaultProfile();
+      leadProfiles.set(k, out);
+      return out;
+    },
+    leadThread: (r) => {
+      const k = `${r.machineId}\u0000${r.projectId}`;
+      if (leadThreads.has(k)) return leadThreads.get(k);
+      const out = leadThread(hub, r);
+      leadThreads.set(k, out);
+      return out;
+    },
     defaultProfile,
     // Every profile once per read, not one statement per agent.
     profileRuns: (name) => {

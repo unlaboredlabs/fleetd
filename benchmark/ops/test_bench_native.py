@@ -16,7 +16,7 @@ if sys.platform != 'linux' or sys.version_info < (3, 12):
     raise unittest.SkipTest('Linux with Python 3.12 required')
 
 from bench_native import IDENTITY, PRIVATE_PROFILE, PROFILE, Trial, measured_network, native_profile
-from bench_native_host import Witness, broker_call, encoded, exchange, host, review, sha
+from bench_native_host import Witness, broker_call, complete, encoded, exchange, host, review, sha
 from bench_native_image import build
 from bench_native_linux import Parent, group, harness_env, private_runtime
 
@@ -171,7 +171,7 @@ sys.stdin.readline()
                 self.assertEqual(trial.emit.call_args_list[0].args[0]['event'], 'threadConfig')
                 trial.emit.assert_called_with(dict(request, event='turnAccepted', requestId=3,
                                                    inputSha256=sha(start()['params']['input']),
-                                                   threadId='thread', turnId='real-turn'))
+                                                   threadId='thread', turnId='real-turn'), accepted=start()['params']['input'])
                 with node.makefile('rb') as lines:
                     self.assertEqual(json.loads(lines.readline())['pid'], process.pid)
                     accepted = json.loads(lines.readline())
@@ -333,6 +333,37 @@ class Closure(unittest.TestCase):
         for manifest, policy in (({}, private), (public, private), (private, public), (public, public)):
             with self.assertRaisesRegex(ValueError, 'wrong native profile'):
                 native_profile(manifest, policy)
+
+    def test_reviewer_is_not_complete_before_durable_turn_ack(self):
+        trial = self.trial()
+        trial.check = Mock()
+        trial.completed.clear()
+        self.journal.wait.side_effect = ValueError('lost ACK')
+        with self.assertRaisesRegex(ValueError, 'lost ACK'):
+            complete(trial, dict(writer=False, review=True), dict(dispatchId='dispatch'),
+                     dict(event='turnCompleted', status='completed'), None)
+        self.assertEqual(self.records[-1]['event'], 'turnCompleted')
+        self.assertFalse(trial.completed)
+
+    def test_private_evidence_is_separate_and_requires_a_receipt(self):
+        trial = self.trial(Mock())
+        trial.manifest.update(profile=PRIVATE_PROFILE)
+        self.journal.digest = 'b' * 64
+        items = [dict(type='text', text='history'), dict(type='text', text='repair')]
+        record = dict(event='turnAccepted', dispatchId='dispatch', inputSha256=sha(items))
+        with patch('bench_native.socket.socket') as socket_type:
+            peer = socket_type.return_value.__enter__.return_value
+            reply = peer.makefile.return_value.__enter__.return_value.readline
+            reply.return_value = encoded(dict(ok=True, result=dict(recorded=True)))
+            trial.emit(record, accepted=items)
+            self.assertEqual(self.records, [record])
+            peer.sendall.assert_called_with(encoded(dict(op='accepted', request=dict(
+                dispatchId='dispatch', seq=1, digest=self.journal.digest, input=items))))
+            reply.return_value = b'{"ok":false}\n'
+            with self.assertRaisesRegex(ValueError, 'refused protected observation'):
+                trial.emit(dict(event='ready'), durable=True)
+            self.journal.wait.assert_called_once()
+            peer.sendall.assert_called_with(encoded(dict(op='ack', request=dict(seq=2, digest=self.journal.digest))))
 
     def test_gate_requires_exact_identity_handoff_and_ack_before_release(self):
         trial = self.trial()

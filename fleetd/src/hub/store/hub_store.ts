@@ -15,8 +15,8 @@ import type { Hub } from "../api/hub.ts";
 import { sendRunId } from "../executor/ids.ts";
 import type { Executors } from "../executor/index.ts";
 import * as projectSettings from "../project_lead/store.ts";
-import * as avatar from "../projects/avatar.ts";
-import * as icon from "../projects/icon.ts";
+import * as avatar from "../projects/avatar_read.ts";
+import * as icon from "../projects/icon_read.ts";
 import { prompts } from "../prompts/store.ts";
 import * as repos from "../repos/store.ts";
 import type { HubDb } from "./db.ts";
@@ -714,7 +714,7 @@ export class HubStore {
   /** Threads whose last known status is "running", on every machine; stale rows never run again. */
   threadsRunning(): ThreadSummary[] {
     return this.decodeAll<ThreadSummary>(
-      "SELECT data FROM threads WHERE json_extract(data, '$.status') = 'running' AND COALESCE(json_extract(data, '$.stale'), 0) = 0",
+      "SELECT data FROM threads WHERE json_valid(data) AND json_extract(data, '$.status') = 'running' AND COALESCE(json_extract(data, '$.stale'), 0) = 0",
     );
   }
 

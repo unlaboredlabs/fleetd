@@ -5,10 +5,9 @@
 // order's starter, else the person whose message the turn answered. A request (a card) is about its order.
 import type { HumanRequest, PersonRef, ProjectRef, WorkstreamId } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
-import { localOrder } from "../leads/inputs.ts";
 import { readWorkstream } from "../leads/records.ts";
 import { getOn } from "../people/store.ts";
-import { runHuman, runWindow } from "../leads/requested.ts";
+import { type RunWindow, runHuman, runWindow } from "../leads/requested.ts";
 import { nowMs } from "../store/time.ts";
 
 /** The lead calls that act on one order: what the turn did for it. Reading (brief_read, task_list) touches nothing. */
@@ -86,8 +85,14 @@ function leadThread(hub: Hub, r: ProjectRef): { machineId: string; threadId: str
 }
 
 /** The lead's run that holds `atMs`: from when the run before it ended to when it ended (still running: now). */
-function runAt(hub: Hub, r: ProjectRef, thread: { machineId: string; threadId: string }, atMs: number): { fromMs: number; toMs: number } {
-  const { since } = runWindow(hub.db, r, thread.threadId, atMs);
+function runAt(
+  hub: Hub,
+  r: ProjectRef,
+  thread: { machineId: string; threadId: string },
+  atMs: number,
+  window?: RunWindow,
+): { fromMs: number; toMs: number } {
+  const { since } = window ?? runWindow(hub.db, r, thread.threadId, atMs);
   const end = hub.db.all<{ created_ms: number }>(
     `SELECT created_ms FROM events
      WHERE type IN ('thread.completed', 'thread.failed', 'thread.interrupted', 'thread.usage_limited')
@@ -99,33 +104,58 @@ function runAt(hub: Hub, r: ProjectRef, thread: { machineId: string; threadId: s
 }
 
 /** The orders the lead's run holding `atMs` touched: its calls' orders, and each wake of it all about one order. */
-export function turnOrders(hub: Hub, r: ProjectRef, atMs: number): WorkstreamId[] {
-  const thread = leadThread(hub, r);
+export function turnOrders(
+  hub: Hub,
+  r: ProjectRef,
+  atMs: number,
+  knownThread?: { machineId: string; threadId: string } | null,
+  window?: RunWindow,
+): WorkstreamId[] {
+  const thread = knownThread === undefined ? leadThread(hub, r) : (knownThread ?? undefined);
   if (thread === undefined) return [];
-  const { fromMs, toMs } = runAt(hub, r, thread, atMs);
+  const { fromMs, toMs } = runAt(hub, r, thread, atMs, window);
   const out = new Set<WorkstreamId>();
   for (const t of touches(hub).get(keyOf(r)) ?? []) if (t.atMs > fromMs && t.atMs <= toMs) out.add(t.workstreamId);
-  const wakes = hub.db.all<{ ids: string | null }>(
+  const wakes = hub.db.all<{ ids: string }>(
     `SELECT json_extract(data, '$.data.workstreamIds') AS ids FROM events
      WHERE type = 'lead.woken' AND machine_id = ?1 AND json_extract(data, '$.projectId') = ?2
-       AND created_ms > ?3 AND created_ms <= ?4`,
+       AND created_ms > ?3 AND created_ms <= ?4 AND json_extract(data, '$.data.workstreamIds') IS NOT NULL`,
     [r.machineId, r.projectId, fromMs, toMs],
   );
   for (const w of wakes) {
     let ids: unknown;
     try {
-      ids = w.ids ? JSON.parse(w.ids) : [];
+      ids = JSON.parse(w.ids);
     } catch {
       ids = [];
     }
     if (Array.isArray(ids) && ids.length === 1 && typeof ids[0] === "string") out.add(ids[0]);
   }
-  return [...out].filter((id) => localOrder(hub, r, id));
+  if (out.size === 0) return [];
+  const nums: number[] = [];
+  for (const id of out) if (/^W\d+$/.test(id)) nums.push(Number(id.slice(1)));
+  if (nums.length === 0) return [];
+  const local = new Set(
+    hub.db
+      .all<{ id: string }>(
+        `SELECT json_extract(data, '$.workstreamId') AS id FROM workstreams
+         WHERE n IN (SELECT value FROM json_each(?1)) AND machine_id = ?2 AND project_id = ?3`,
+        [JSON.stringify(nums), r.machineId, r.projectId],
+      )
+      .map((row) => row.id),
+  );
+  return [...out].filter((id) => local.has(id));
 }
 
 /** The one order the lead's run holding `atMs` touched; none or several: undefined. */
-export function turnOrder(hub: Hub, r: ProjectRef, atMs: number): WorkstreamId | undefined {
-  const orders = turnOrders(hub, r, atMs);
+export function turnOrder(
+  hub: Hub,
+  r: ProjectRef,
+  atMs: number,
+  knownThread?: { machineId: string; threadId: string } | null,
+  window?: RunWindow,
+): WorkstreamId | undefined {
+  const orders = turnOrders(hub, r, atMs, knownThread, window);
   return orders.length === 1 ? orders[0] : undefined;
 }
 
@@ -134,9 +164,11 @@ export function turnOrder(hub: Hub, r: ProjectRef, atMs: number): WorkstreamId |
  * starter, else the person whose message the turn answered.
  */
 export function aboutFor(hub: Hub, r: ProjectRef, atMs: number): { workstreamId?: WorkstreamId; for?: PersonRef } {
-  const workstreamId = turnOrder(hub, r, atMs);
-  const starter = workstreamId === undefined ? undefined : orderFor(hub, workstreamId);
   const thread = leadThread(hub, r);
-  const person = starter ?? (thread === undefined ? undefined : runHuman(hub.db, r, thread.threadId, atMs)?.person);
+  if (thread === undefined) return {};
+  const window = runWindow(hub.db, r, thread.threadId, atMs);
+  const workstreamId = turnOrder(hub, r, atMs, thread, window);
+  const starter = workstreamId === undefined ? undefined : orderFor(hub, workstreamId);
+  const person = starter ?? runHuman(hub.db, r, thread.threadId, atMs, window)?.person;
   return { ...(workstreamId !== undefined ? { workstreamId } : {}), ...(person !== undefined ? { for: person } : {}) };
 }
