@@ -126,8 +126,8 @@ export const effectsOf = (event: HubEvent, machines: Readonly<Record<string, unk
   if (METRICS_TYPES.has(type)) out.push({ tool: "metrics_get" });
   if (type.startsWith("thread.") && event.threadId !== undefined) out.push({ tool: "agent_work", where: { threadId: event.threadId } });
   // The agents view's list: who runs, and what for. Their live status and activity come with the live feed instead.
-  const taskReceipt = (type === "steer.delivered" || type === "steer.acknowledged" || type === "steer.unacknowledged") && dataField(event, "taskId") !== undefined;
-  if (taskReceipt || startsWithAny(type, AGENT_PREFIXES) || AGENT_TYPES.has(type)) out.push({ tool: "agents_list" });
+  const taskSteer = type.startsWith("steer.") && dataField(event, "taskId") !== undefined;
+  if (taskSteer || startsWithAny(type, AGENT_PREFIXES) || AGENT_TYPES.has(type)) out.push({ tool: "agents_list" });
   if (startsWithAny(type, WORK_PREFIXES) || AGENT_TYPES.has(type)) out.push({ tool: "work_list" });
   // A chat's agent card that isn't in the live list reads its task by id: read again on that task's own events.
   const taskId = type.startsWith("task.") ? dataField(event, "taskId") : undefined;

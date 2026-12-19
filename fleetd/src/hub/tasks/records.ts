@@ -424,7 +424,15 @@ export const TaskRecords = {
    * One of a closed order never runs again, whatever it asked. */
   askingDone(db: Database): Task[] {
     const nums: number[] = [];
-    for (const row of db.query<{ task_id: string }, []>("SELECT task_id FROM task_questions").all()) {
+    const unanswered = db.query<{ task_id: string }, []>(
+      `SELECT DISTINCT q.task_id FROM task_questions q WHERE NOT EXISTS (
+         SELECT 1 FROM steers s LEFT JOIN task_questions named ON named.task_id = s.task_id AND named.question_id = s.answer_to
+         WHERE s.task_id = q.task_id AND s.stage IN ('queued', 'delivered') AND (s.by = 'lead' OR s.by GLOB 'key:*')
+           AND (s.answer_to = q.question_id OR named.asked_ms > q.asked_ms OR
+                (s.answer_to IS NULL AND json_extract(s.data, '$.queuedAt') > strftime('%Y-%m-%dT%H:%M:%fZ', q.asked_ms / 1000.0, 'unixepoch')))
+       )`,
+    );
+    for (const row of unanswered.all()) {
       if (/^T\d+$/.test(row.task_id)) nums.push(Number(row.task_id.slice(1)));
     }
     if (nums.length === 0) return [];

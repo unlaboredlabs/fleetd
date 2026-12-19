@@ -2601,8 +2601,11 @@ export class Tasks {
   }
 
   answered(taskId: TaskId, answerTo?: string, queuedMs?: number): void {
+    const cutoff = answerTo === undefined ? queuedMs : this.db.query<{ asked_ms: number }, [string, string]>(
+      "SELECT asked_ms FROM task_questions WHERE task_id = ? AND question_id = ?",
+    ).get(taskId, answerTo)?.asked_ms;
     this.db.query("DELETE FROM task_questions WHERE task_id = ? AND (question_id = ? OR asked_ms < ?)")
-      .run(taskId, answerTo ?? null, queuedMs ?? null);
+      .run(taskId, answerTo ?? null, cutoff ?? null);
     if (this.askedAt(taskId) === undefined) this.asking.delete(taskId);
     this.reportsBack.add(taskId);
   }

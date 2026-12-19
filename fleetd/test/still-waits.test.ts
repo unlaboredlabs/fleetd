@@ -20,7 +20,7 @@ test("upgrade clears stale asks only for observed replies, using the original qu
       db.run(`INSERT INTO steers (task_id, workstream_id, machine_id, thread_id, run_id, by, mode, stage, queued_ms, data)
               VALUES (?, 'W1', 'devbox', 'thread', 'run', ?, 'queue', ?, ?, ?)`, [task, by, stage, sent + 500, JSON.stringify(data)]);
     };
-    for (const task of ["T1", "T2", "T3", "T4", "T5"]) {
+    for (const task of ["T1", "T2", "T3", "T4", "T5", "T6"]) {
       db.run("INSERT INTO task_questions VALUES (?, 'old', ?, 'Which build?')", [task, sent - 1]);
     }
     db.run("INSERT INTO task_questions VALUES ('T1', 'new', ?, 'Which host?')", [sent]);
@@ -29,9 +29,11 @@ test("upgrade clears stale asks only for observed replies, using the original qu
     reply("T3", "agent:T1", "acknowledged");
     reply("T4", "lead", "delivered");
     reply("T5", "lead", "failed");
+    reply("T6", "lead", "acknowledged");
+    db.run("UPDATE steers SET answer_to = 'already-answered' WHERE task_id = 'T6'");
     migrate(db, MIGRATIONS);
     expect(db.query("SELECT task_id, question_id FROM task_questions ORDER BY task_id").values()).toEqual([
-      ["T1", "new"], ["T3", "old"], ["T4", "old"], ["T5", "old"],
+      ["T1", "new"], ["T3", "old"], ["T4", "old"], ["T5", "old"], ["T6", "old"],
     ]);
   } finally {
     db.close();

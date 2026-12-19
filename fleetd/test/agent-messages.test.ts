@@ -278,7 +278,7 @@ test("an ask survives restart, failure, stale receipts and a same-tick newer ask
   k.hub.shutdown.abort();
 });
 
-test("an answer after the turn ended clears earlier asks too, so the finished agent no longer waits", async () => {
+test("ending a turn without a reply keeps the wait until an answer clears that ask and older ones", async () => {
   const kit = await setup();
   try {
     const waiting = () => stillWaiting(kit.hub.db.conn, new Date(kit.clock.ms).toISOString()).has("T1");
@@ -300,16 +300,19 @@ test("an answer after the turn ended clears earlier asks too, so the finished ag
   }
 });
 
-test("a plain lead message settles earlier asks only once observed, even if its receipt arrives after turn end", async () => {
+test("a plain lead message hides earlier waits in transit and settles them on observation after turn end", async () => {
   const kit = await setup();
   try {
+    kit.t.askLead("T1", "Which build?");
+    kit.clock.ms += 1000;
     kit.t.askLead("T1", "Which colour?");
     kit.clock.ms += 1000;
     const answer = await kit.answer("plain");
     kit.receipt(answer, "delivered");
     await kit.ended();
     const now = new Date(kit.clock.ms).toISOString();
-    expect(stillWaiting(kit.hub.db.conn, now).has("T1")).toBe(true);
+    expect(stillWaiting(kit.hub.db.conn, now).has("T1")).toBe(false);
+    expect(kit.t.questions("T1")).toHaveLength(2);
     kit.receipt(answer, "unacknowledged", { seenAt: now });
     expect(stillWaiting(kit.hub.db.conn, now).has("T1")).toBe(false);
     expect(kit.t.askedAt("T1")).toBeUndefined();
@@ -318,7 +321,26 @@ test("a plain lead message settles earlier asks only once observed, even if its 
   }
 });
 
-test("a same-tick question needs its own answerTo from a lead or person", async () => {
+test("a person's queued steer hides the wait immediately, but a failed send restores it", async () => {
+  const kit = await setup();
+  try {
+    kit.t.askLead("T1", "Which colour?");
+    kit.clock.ms += 1000;
+    const person = await tools.call(kit.hub, caller("operate", true), "steer_send", {
+      target: { taskId: "T1" }, text: "Blue", clientRequestId: "human",
+    }) as { output: Steer };
+    expect(person.output.stage).toBe("queued");
+    await kit.ended();
+    const now = new Date(kit.clock.ms).toISOString();
+    expect(stillWaiting(kit.hub.db.conn, now).has("T1")).toBe(false);
+    kit.receipt(person.output, "failed");
+    expect(stillWaiting(kit.hub.db.conn, now).has("T1")).toBe(true);
+  } finally {
+    kit.hub.shutdown.abort();
+  }
+});
+
+test("a named reply to an earlier ask leaves the newer question open for a separate answer", async () => {
   const k = await setup();
   startSteering(k.hub);
   const lead = { ...k.lead, agent: { kind: "lead" as const } };
@@ -337,6 +359,8 @@ test("a same-tick question needs its own answerTo from a lead or person", async 
   k.clock.ms += 1000;
   const zone = await ask("Which timezone?");
   const other = k.t.askLead("T2", "Which version?");
+  const asked = k.clock.ms;
+  k.clock.ms += 1000;
   expect(zone).not.toBe(colour);
   await expect(k.answer("other", other.questionId)).rejects.toMatchObject({ code: "invalid" });
   await expect(k.answer("notice", colour)).rejects.toMatchObject({ code: "invalid" });
@@ -348,7 +372,7 @@ test("a same-tick question needs its own answerTo from a lead or person", async 
   await expect(k.answer("duplicate", colour)).rejects.toMatchObject({ code: "invalid" });
   k.receipt(s, "acknowledged");
   await expect(k.answer("late", colour)).rejects.toMatchObject({ code: "invalid" });
-  expect(k.t.askedAt("T1")).toBe(k.clock.ms);
+  expect(k.t.askedAt("T1")).toBe(asked);
   const restored = new Tasks(k.hub, k.ports);
   const listed = await leadCall(k.hub, restored, lead, { op: "task_list", taskId: "T1" });
   expect(listed.pendingQuestions).toEqual([{ questionId: zone, question: "Which timezone?" }]);
@@ -356,10 +380,10 @@ test("a same-tick question needs its own answerTo from a lead or person", async 
   const person = await tools.call(k.hub, caller("operate", true), "steer_send", {
     target: { taskId: "T1" }, text: "UTC", clientRequestId: "human", answerTo: zone,
   }) as { output: Steer };
-  expect(restored.askedAt("T1")).toBe(k.clock.ms);
+  expect(restored.askedAt("T1")).toBe(asked);
   k.receipt(person.output, "unacknowledged", { seenAt: new Date(k.clock.ms).toISOString() });
   expect(restored.askedAt("T1")).toBeUndefined();
-  expect(restored.askedAt("T2")).toBe(k.clock.ms);
+  expect(restored.askedAt("T2")).toBe(asked);
   expect(k.boundary).toHaveLength(3);
   k.hub.shutdown.abort();
 });
