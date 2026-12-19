@@ -89,6 +89,28 @@ async function nodeKit() {
   return k;
 }
 
+test("startup claims a pre-upgrade Bun cache even after the last worktree is gone", async () => {
+  const kit = await nodeKit();
+  const volume = join(kit.node, "worktrees", ".cow");
+  const mounted = spyOn(clone, "mounted").mockReturnValue(true);
+  const cache = join(volume, "p1", ".bun-cache");
+  const unknown = join(volume, "other", ".bun-cache");
+  try {
+    mkdirSync(cache, { recursive: true });
+    mkdirSync(unknown, { recursive: true });
+    writeFileSync(join(cache, "package"), Buffer.alloc(8192));
+    await kit.reopen();
+    expect(kit.service.storage.entry(cache)?.kind).toBe("bun-cache");
+    expect(kit.service.storage.entry(unknown)).toBeNull();
+    await kit.service.storage.pruneBunCaches(() => false, 1);
+    expect(existsSync(cache)).toBe(false);
+  } finally {
+    mounted.mockRestore();
+    await kit.service.shutdown();
+    kit.home.done();
+  }
+});
+
 test("a full worktree volume pauses starts despite a roomy host and reports ended owners past the old backlog", async () => {
   const kit = await nodeKit();
   const volume = join(kit.node, "worktrees", ".cow");

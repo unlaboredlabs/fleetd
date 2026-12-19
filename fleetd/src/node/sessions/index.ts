@@ -617,8 +617,12 @@ export class SessionService {
   }
 
   #releaseRetired(): Promise<void> {
-    return this.storage.releaseRetired(id => (this.#takeovers.get(id) ?? [id]).some(session =>
-      this.#usingScratch(session) || keepsOpen(hostDir(this.home, session), this.#now())));
+    return this.storage.releaseRetired(id => this.#storageBusy(id));
+  }
+
+  #storageBusy(id: string): boolean {
+    return (this.#takeovers.get(id) ?? [id]).some(session =>
+      this.#usingScratch(session) || keepsOpen(hostDir(this.home, session), this.#now()));
   }
 
   #usingScratch(id: string): boolean {
@@ -730,7 +734,9 @@ export class SessionService {
     if (temp?.startsWith(join(config.home, "own-tmp") + "/") && /^[a-f0-9-]{36}$/.test(temp.split("/").at(-1)!))
       storage.claim(temp, "node-temp", `node:${process.pid}`);
     service.store.tx(() => {
+      const cacheProjects = new Set(service.store.projects().map(project => project.projectId));
       for (const row of service.store.sessions()) {
+        if (clone.onVolume(config.home, row.local.cwd)) cacheProjects.add(row.summary.projectId);
         const owner = storageOwner(row);
         const name = scratchName(scratchOwner(row));
         const paths = [[join(config.home, "tmp", name), "scratch"], [agentHomeDir(config.home, name), "home"]] as const;
@@ -743,10 +749,27 @@ export class SessionService {
           try { storage.claim(row.local.cwd, "worktree", owner); } catch (error) { console.warn(`Storage kept ${row.local.cwd}: ${error}`); }
         }
       }
+      if (clone.mounted(config.home)) for (const project of cacheProjects) {
+        if (!pathSafe(project)) continue;
+        const dir = join(config.home, "worktrees", ".cow", project);
+        const cache = join(dir, ".bun-cache");
+        if (!existsSync(cache) || storage.entry(cache)) continue;
+        try { storage.claim(cache, "bun-cache", `bun-cache:${dir}`); } catch (error) { console.warn(`Storage kept ${cache}: ${error}`); }
+      }
     });
     await service.#releaseRetired().catch(console.warn);
+    let nextCachePrune = service.#now() + 10 * 60_000;
     service.#storageTimer = setInterval(() => {
-      service.#storageScan ??= storage.reconcile().then(() => service.#releaseRetired()).catch(console.warn).finally(() => {
+      service.#storageScan ??= storage.reconcile().then(async () => {
+        await service.#releaseRetired();
+        if (service.#now() < nextCachePrune) return;
+        nextCachePrune = service.#now() + 6 * 3600_000;
+        await storage.pruneBunCaches(id => {
+          if (service.#stopping || service.#storageBusy(id)) return true;
+          const row = service.store.session(id);
+          return !row || service.#checking(row);
+        });
+      }).catch(console.warn).finally(() => {
         service.#storageScan = undefined;
       });
     }, 60_000);
