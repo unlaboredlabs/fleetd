@@ -42,7 +42,8 @@ import { archivedNote } from "../leads/lead_wakes.ts";
 import { CONNECT_MODEL } from "../leads/placement.ts";
 import { leadWiring } from "../leads/ports.ts";
 import { itemLine } from "../leads/recap.ts";
-import { threadMachineOf, threadOf } from "../leads/stored.ts";
+import { leadEventsRef } from "../leads/start_retry.ts";
+import { type StoredLead, threadMachineOf, threadOf } from "../leads/stored.ts";
 import { requireHuman } from "../leads/seams.ts";
 import { ofPerson, setZone, stamp } from "../leads/zone.ts";
 import { automations } from "../automations/index.ts";
@@ -59,6 +60,7 @@ import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs, nowMs, parseMs } from "../store/time.ts";
 import { TaskRecords } from "../tasks/records.ts";
+import { usageContinueId } from "../usage/service.ts";
 import { usage } from "../usage/wire.ts";
 import { providerOf } from "../model_accounts/index.ts";
 import { stampClosed, stampLatest } from "./closed.ts";
@@ -1071,7 +1073,27 @@ export async function startNow(hub: Hub, r: ProjectRef): Promise<boolean> {
   }
 }
 
-function stopping(hub: Hub, r: ProjectRef, thread: ThreadRef): ChatMessage[] {
+function includeRetriedRuns(hub: Hub, lead: StoredLead, runs: Set<string>): void {
+  const thread = threadOf(lead);
+  const project = leadEventsRef(hub, lead);
+  let before: number | undefined;
+  for (;;) {
+    const page = events(hub).threadEndsPage(project, thread.threadId, [...RUN_ENDS, "thread.usage_limited"], before, 16);
+    for (const event of page.events) {
+      if (event.type !== "thread.usage_limited") return;
+      const run = (event.data as { runId?: unknown } | undefined)?.runId;
+      if (typeof run !== "string") return;
+      if (!runs.has(run) && !runs.has(sendRunId(thread, usageContinueId(thread, event.at)))) return;
+      runs.add(run);
+      before = event.seq;
+    }
+    if (!page.more) return;
+  }
+}
+
+function stopping(hub: Hub, lead: StoredLead): ChatMessage[] {
+  const r = lead.projectRef;
+  const thread = threadOf(lead);
   const c = chat(hub);
   const node = executors(hub);
   const current = node.synchronizedThread(thread) ?? node.tracked(thread);
@@ -1085,6 +1107,7 @@ function stopping(hub: Hub, r: ProjectRef, thread: ThreadRef): ChatMessage[] {
     return openFor(hub, r).filter((m) => m.messageId === last.messageId);
   }
   const runs = new Set([run, ...(current?.turnRunIds ?? stored?.turnRunIds ?? [])]);
+  includeRetriedRuns(hub, lead, runs);
   const open = openFor(hub, r, new Set(recoveryQuestions(hub, r, thread, runs)));
   open.push(...c.held(r).filter((m) => m.author === "human"));
   const bound = c.runsBound(r, open.map((m) => m.messageId));
@@ -1093,9 +1116,10 @@ function stopping(hub: Hub, r: ProjectRef, thread: ThreadRef): ChatMessage[] {
 
 /** Stops the lead's turn, including one held on a permission prompt or parked at a usage limit. */
 export async function stopLead(hub: Hub, r: ProjectRef): Promise<boolean> {
-  const thread = leadThread(hub, r);
-  if (!thread) return false;
-  const attempts = new Map(stopping(hub, r, thread).map((m) => [m.messageId, resends(hub).get(m.messageId) ?? 0]));
+  const lead = leads(hub).records.leadGet(r);
+  if (!lead) return false;
+  const thread = threadOf(lead);
+  const attempts = new Map(stopping(hub, lead).map((m) => [m.messageId, resends(hub).get(m.messageId) ?? 0]));
   if (midTurn(hub, thread)) await interruptNow(hub, thread);
   else if (!(await usage(hub).stopParked(thread, r.projectId))) return false;
   const c = chat(hub);
