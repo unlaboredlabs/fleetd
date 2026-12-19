@@ -2600,12 +2600,10 @@ export class Tasks {
     ).all(taskId);
   }
 
-  /** A lead or human steer reached the agent. Only an explicit answer settles a question. */
-  answered(taskId: TaskId, answerTo?: string): void {
-    if (answerTo !== undefined) {
-      this.db.query("DELETE FROM task_questions WHERE task_id = ? AND question_id = ?").run(taskId, answerTo);
-      if (this.askedAt(taskId) === undefined) this.asking.delete(taskId);
-    }
+  answered(taskId: TaskId, answerTo?: string, queuedMs?: number): void {
+    this.db.query("DELETE FROM task_questions WHERE task_id = ? AND (question_id = ? OR asked_ms < ?)")
+      .run(taskId, answerTo ?? null, queuedMs ?? null);
+    if (this.askedAt(taskId) === undefined) this.asking.delete(taskId);
     this.reportsBack.add(taskId);
   }
 

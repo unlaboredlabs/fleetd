@@ -72,7 +72,7 @@ export function start(hub: Hub): void {
     takeBack: (taskId: string, message: string) => t.takeBack(taskId, message),
     holdMessage: (taskId: string, text: string, hold?: () => void) => t.holdMessage(taskId, text, hold),
     askedAt: (taskId: string) => t.askedAt(taskId),
-    answered: (taskId: string, answerTo?: string) => t.answered(taskId, answerTo),
+    answered: t.answered.bind(t),
     wakeForMessage: (taskId: string) => t.wakeForMessage(taskId),
     wakeDue: (taskId: string) => t.wakeDue(taskId),
     waitingOn: (taskId: string) => t.waitingOn(taskId),

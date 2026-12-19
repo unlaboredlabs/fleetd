@@ -26,7 +26,7 @@ import { writeQueue } from "../queue/index.ts";
 import * as repos from "../repos/store.ts";
 import { events, THREAD_END_TYPES_SQL } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
-import { isoMs, nowMs } from "../store/time.ts";
+import { isoMs, nowMs, parseMs } from "../store/time.ts";
 import { TaskRecords } from "../tasks/records.ts";
 import { askAnswered, onSteer } from "./dm.ts";
 import * as steers from "./store.ts";
@@ -64,8 +64,7 @@ export type SteerTasks = {
   holdMessage(taskId: string, text: string, hold?: () => void): Promise<void>;
   /** When the task asked the `ask_lead` question no message has answered yet. */
   askedAt(taskId: string): number | undefined;
-  /** Only the explicitly named question can be settled by a receipt. */
-  answered(taskId: string, answerTo?: string): void;
+  answered(taskId: string, answerTo?: string, queuedMs?: number): void;
   /** A done task of an open order is woken by other agents' messages, batched: a wake is due for it (if one isn't
    * yet), and this says what it still waits on, if anything (its wait_ci, a Monitor), and in how many ms the wake goes.
    * Undefined: it isn't woken: it failed, or is a review that waits on nothing (tasks `wakeForMessage`). */
@@ -524,7 +523,7 @@ export function onReceipt(hub: Hub, machineId: string, r: SteerReceipt): void {
       // A run can start and be interrupted before its first model request. The answer needs evidence
       // from that request or a reply, not the queue, dispatch, or a peer's message on the same run.
       if (observed && !got.steer.seenAt && steer.by.kind !== "agent" && "taskId" in steer.target) {
-        steerTasks(hub).answered(steer.target.taskId, got.answerTo);
+        steerTasks(hub).answered(steer.target.taskId, got.answerTo, parseMs(steer.queuedAt));
       }
     });
   } catch (error) {
