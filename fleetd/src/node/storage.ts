@@ -303,6 +303,13 @@ export class Storage {
     this.db.exec("PRAGMA incremental_vacuum(128)");
     for (const entry of this.entries()) {
       try {
+        if (entry.kind === "bun-cache" && entry.trash && entry.path !== entry.trash && identity(entry.path) === entry.identity) {
+          this.db.transaction(() => {
+            this.db.run("DELETE FROM storage_pending WHERE trash = ?", [entry.trash]);
+            this.db.run("UPDATE storage_paths SET trash = NULL WHERE path = ?", [entry.path]);
+          })();
+          continue;
+        }
         if (entry.trash || (start && ["profile", "transfer", "node-temp"].includes(entry.kind) && entry.path !== process.env.TMPDIR)) {
           await this.erase(entry.path);
         } else {

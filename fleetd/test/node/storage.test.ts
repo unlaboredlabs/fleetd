@@ -55,6 +55,36 @@ test("the shared Bun cache is bounded only when the project's last worker is idl
   }
 });
 
+test("an interrupted Bun cache rename must pass the project guards again", async () => {
+  const home = tempHome();
+  const db = new Database(":memory:");
+  const storage = new Storage(home.dir, db);
+  const project = join(home.dir, "worktrees", ".cow", "project");
+  const cache = join(project, ".bun-cache");
+  const trash = join(project, ".fleetd-trash-old");
+  const cwd = join(project, "worker");
+  try {
+    mkdirSync(cwd, { recursive: true });
+    storage.claim(cwd, "worktree", "session:worker");
+    addToPath(home.dir, {}, cwd);
+    db.run("UPDATE storage_paths SET trash = ? WHERE path = ?", [trash, cache]);
+    db.run("INSERT INTO storage_pending VALUES (?, ?)", [trash, JSON.stringify([cache])]);
+    storage.lease("session:worker", "build");
+    writeFileSync(join(cache, "installing"), Buffer.alloc(8192));
+    await storage.reconcile(true);
+    await storage.pruneBunCaches(() => false, 1);
+    expect(existsSync(join(cache, "installing"))).toBe(true);
+    storage.release("build");
+    await storage.pruneBunCaches(() => false, 1);
+    expect(existsSync(cache)).toBe(false);
+    expect(db.query("SELECT * FROM storage_pending").all()).toEqual([]);
+  } finally {
+    await storage.close();
+    db.close();
+    home.done();
+  }
+});
+
 test("cleanup samples large removals and bounds the receipt log without losing pending work", async () => {
   const home = tempHome();
   const db = new Database(":memory:");

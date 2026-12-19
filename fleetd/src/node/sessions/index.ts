@@ -734,7 +734,9 @@ export class SessionService {
     if (temp?.startsWith(join(config.home, "own-tmp") + "/") && /^[a-f0-9-]{36}$/.test(temp.split("/").at(-1)!))
       storage.claim(temp, "node-temp", `node:${process.pid}`);
     service.store.tx(() => {
+      const cacheProjects = new Set(service.store.projects().map(project => project.projectId));
       for (const row of service.store.sessions()) {
+        if (clone.onVolume(config.home, row.local.cwd)) cacheProjects.add(row.summary.projectId);
         const owner = storageOwner(row);
         const name = scratchName(scratchOwner(row));
         const paths = [[join(config.home, "tmp", name), "scratch"], [agentHomeDir(config.home, name), "home"]] as const;
@@ -746,6 +748,13 @@ export class SessionService {
         if (row.local.baseRef && existsSync(row.local.cwd) && !storage.entry(row.local.cwd)) {
           try { storage.claim(row.local.cwd, "worktree", owner); } catch (error) { console.warn(`Storage kept ${row.local.cwd}: ${error}`); }
         }
+      }
+      if (clone.mounted(config.home)) for (const project of cacheProjects) {
+        if (!pathSafe(project)) continue;
+        const dir = join(config.home, "worktrees", ".cow", project);
+        const cache = join(dir, ".bun-cache");
+        if (!existsSync(cache) || storage.entry(cache)) continue;
+        try { storage.claim(cache, "bun-cache", `bun-cache:${dir}`); } catch (error) { console.warn(`Storage kept ${cache}: ${error}`); }
       }
     });
     await service.#releaseRetired().catch(console.warn);
