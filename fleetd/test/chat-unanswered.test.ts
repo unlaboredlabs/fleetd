@@ -581,6 +581,7 @@ test.each(["chat_stop", "project_stop"])("%s retires the whole steered turn afte
   try {
     unanswered(hub(), PROJECT, thread, end());
     const person = (text: string, delivery: string) => chat(hub()).add(PROJECT, { author: "human", text, delivery }).message.messageId;
+    const carried = person("Export the previous month too", "queued");
     const original = person("Export", "turn");
     const steer = person("Include the summary", "steer");
     const other = person("Which queue?", "turn");
@@ -588,7 +589,8 @@ test.each(["chat_stop", "project_stop"])("%s retires the whole steered turn afte
     const chatRun = (id: string) => sendRunId(thread, `chat:${id}`);
     const runs: RunInfo[] = [
       { id: chatRun(other), ordinal: 1, status: "interrupted", supersededBy: chatRun(original), supersededByStop: true },
-      { id: chatRun(original), ordinal: 2, status: "interrupted", supersededBy: chatRun(steer) },
+      { id: chatRun(carried), ordinal: 2, status: "interrupted", end: "node_restarted" },
+      { id: chatRun(original), ordinal: 3, status: "interrupted", supersededBy: chatRun(steer), carriedRunIds: [chatRun(carried)] },
     ];
     if (tool === "project_stop") {
       for (let index = 0; index < 60; index++) {
@@ -623,7 +625,7 @@ test.each(["chat_stop", "project_stop"])("%s retires the whole steered turn afte
     unanswered(hub(), PROJECT, thread, end());
     expect(wakes).toHaveLength(1);
     expect(dueAskOf(hub(), PROJECT, false)?.ids).toEqual([other, queued]);
-    expect([original, steer].map(id => chat(hub()).byId(id)?.turnStopped)).toEqual([true, true]);
+    expect([carried, original, steer].map(id => chat(hub()).byId(id)?.turnStopped)).toEqual([true, true, true]);
     expect(chat(hub()).byId(queued)?.turnStopped).toBeUndefined();
   } finally {
     done();

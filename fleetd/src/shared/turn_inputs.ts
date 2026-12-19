@@ -18,6 +18,8 @@ export function endedTurnInputs(runs: RunInfo[], runId: string): Set<string> {
     if (run.supersededBy && !run.supersededByStop) include(run.supersededBy, run.id);
   }
   for (const id of turn) for (const earlier of prior.get(id) ?? []) turn.add(earlier);
+  const contributors = runs.filter(run => turn.has(run.id));
+  for (const run of contributors) for (const id of run.carriedRunIds ?? []) turn.add(id);
   return turn;
 }
 
