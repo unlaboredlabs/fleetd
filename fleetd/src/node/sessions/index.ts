@@ -617,8 +617,12 @@ export class SessionService {
   }
 
   #releaseRetired(): Promise<void> {
-    return this.storage.releaseRetired(id => (this.#takeovers.get(id) ?? [id]).some(session =>
-      this.#usingScratch(session) || keepsOpen(hostDir(this.home, session), this.#now())));
+    return this.storage.releaseRetired(id => this.#storageBusy(id));
+  }
+
+  #storageBusy(id: string): boolean {
+    return (this.#takeovers.get(id) ?? [id]).some(session =>
+      this.#usingScratch(session) || keepsOpen(hostDir(this.home, session), this.#now()));
   }
 
   #usingScratch(id: string): boolean {
@@ -745,8 +749,18 @@ export class SessionService {
       }
     });
     await service.#releaseRetired().catch(console.warn);
+    let nextCachePrune = service.#now() + 10 * 60_000;
     service.#storageTimer = setInterval(() => {
-      service.#storageScan ??= storage.reconcile().then(() => service.#releaseRetired()).catch(console.warn).finally(() => {
+      service.#storageScan ??= storage.reconcile().then(async () => {
+        await service.#releaseRetired();
+        if (service.#now() < nextCachePrune) return;
+        nextCachePrune = service.#now() + 6 * 3600_000;
+        await storage.pruneBunCaches(id => {
+          if (service.#stopping || service.#storageBusy(id)) return true;
+          const row = service.store.session(id);
+          return !row || service.#checking(row);
+        });
+      }).catch(console.warn).finally(() => {
         service.#storageScan = undefined;
       });
     }, 60_000);

@@ -3,10 +3,57 @@ import { expect, test } from "bun:test";
 import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Storage } from "../../src/node/storage.ts";
+import { addToPath } from "../../src/node/bun_copies.ts";
 import { mountedUnder, protectStorage } from "../../src/node/storage_guard.ts";
 import { checkOutputs, recordOutputs } from "../../src/node/worktree/outputs.ts";
 import { upload, waitingIn, writeMeta } from "../../src/node/browser/record.ts";
 import { tempHome } from "../helpers.ts";
+
+test("the shared Bun cache is bounded only when the project's last worker is idle", async () => {
+  const home = tempHome();
+  const db = new Database(":memory:");
+  const storage = new Storage(home.dir, db);
+  const project = join(home.dir, "worktrees", ".cow", "project");
+  const cache = join(project, ".bun-cache");
+  try {
+    for (const id of ["writer", "reader"]) {
+      const cwd = join(project, id);
+      mkdirSync(cwd, { recursive: true });
+      storage.claim(cwd, "worktree", `session:${id}`);
+      const env: Record<string, string> = {};
+      addToPath(home.dir, env, cwd);
+      expect(env.BUN_INSTALL_CACHE_DIR).toBe(cache);
+    }
+    mkdirSync(cache, { recursive: true });
+    writeFileSync(join(cache, "package"), Buffer.alloc(8192));
+    await storage.pruneBunCaches(() => false);
+    await storage.pruneBunCaches(id => id === "reader", 1);
+    storage.lease("session:writer", "build");
+    await storage.pruneBunCaches(() => false, 1);
+    storage.release("build");
+    expect(existsSync(join(cache, "package"))).toBe(true);
+    await storage.pruneBunCaches(() => false, 1);
+    expect(existsSync(cache)).toBe(false);
+    expect(existsSync(join(project, "reader"))).toBe(true);
+    expect(storage.entry(cache)).toBeNull();
+    const cwd = join(project, "writer");
+    const custom = join(project, "custom");
+    mkdirSync(custom);
+    addToPath(home.dir, { BUN_INSTALL_CACHE_DIR: custom }, cwd);
+    expect(storage.entry(custom)).toBeNull();
+    expect(storage.entry(cache)).toBeNull();
+    addToPath(home.dir, {}, cwd);
+    renameSync(cache, join(project, "old"));
+    symlinkSync(custom, cache);
+    writeFileSync(join(custom, "keep"), Buffer.alloc(8192));
+    await storage.pruneBunCaches(() => false, 1);
+    expect(existsSync(join(custom, "keep"))).toBe(true);
+  } finally {
+    await storage.close();
+    db.close();
+    home.done();
+  }
+});
 
 test("cleanup samples large removals and bounds the receipt log without losing pending work", async () => {
   const home = tempHome();

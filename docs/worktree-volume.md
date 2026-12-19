@@ -25,6 +25,12 @@ volume or the node home that holds scratch data. The workspace checks reported s
 against ended tasks and pending wakes before requesting the node's normal safe removal. Do not
 delete folders by age or by a local session's idle status.
 
+On this volume the node shares a Bun download cache across a project's worktrees. It checks
+the cache ten minutes after startup and every six hours after that. Above 4 GiB, the node
+clears the cache once the project's worktrees are idle and unleased. The next install downloads
+what it needs again. This is a soft limit, not a reservation. The node does not manage a custom
+`BUN_INSTALL_CACHE_DIR`. Clearing a cache frees space inside the volume, not in the host image.
+
 ## Recovering a retained commit
 
 If a linked worktree is kept for a local-only commit, the node waits seven days from the

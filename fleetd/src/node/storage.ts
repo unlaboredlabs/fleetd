@@ -3,8 +3,9 @@ import { constants, lstatSync, realpathSync, renameSync, rmSync } from "node:fs"
 import { lstat, open, readdir, rm } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
 import { protectStorage, scratchBusy } from "./storage_guard.ts";
+import { exec } from "./util.ts";
 
-type Kind = "worktree" | "scratch" | "home" | "transfer" | "node-temp" | "profile" | "held-profile" | "recording" | "downloads";
+type Kind = "worktree" | "scratch" | "home" | "transfer" | "node-temp" | "profile" | "held-profile" | "recording" | "downloads" | "bun-cache";
 type Entry = { path: string; owner: string; kind: Kind; identity: string; trash: string | null };
 
 const nodes = new Map<string, Storage>();
@@ -276,6 +277,25 @@ export class Storage {
       this.db.run("DELETE FROM storage_pending WHERE trash = ?", [trash]);
       this.db.run("DELETE FROM storage_paths WHERE trash = ?", [trash]);
     })();
+  }
+
+  async pruneBunCaches(live: (id: string) => boolean, limitKiB = 4 * 1024 ** 2): Promise<void> {
+    for (const entry of this.entries()) {
+      if (entry.kind !== "bun-cache" || entry.trash) continue;
+      const { path } = entry;
+      try {
+        if (identity(path) !== entry.identity) continue;
+        const usage = await exec(["/usr/bin/du", "-skx", path], 60_000);
+        if (usage.error || !(parseInt(usage.stdout, 10) > limitKiB)) continue;
+        const nested = await protectStorage(path);
+        const busy = this.entries().some(other => other.kind === "worktree" && dirname(other.path) === dirname(path) &&
+          (this.held(other.owner) || !other.owner.startsWith("session:") || live(other.owner.slice("session:".length))));
+        if (busy || this.entry(path)?.identity !== entry.identity) continue;
+        await this.erase(path, nested);
+      } catch (error) {
+        console.warn(`Storage kept ${path}: ${error}`);
+      }
+    }
   }
 
   async reconcile(start = false): Promise<void> {

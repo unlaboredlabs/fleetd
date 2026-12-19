@@ -4,8 +4,10 @@
 // worktree's with it: on the devbox one such edit broke every other agent's tests at import until it was put back by
 // hand. Bun takes its backend only as a flag (no variable, no bunfig key), so a `bun` wrapper first on the agent's PATH
 // (and its setup commands') selects private copies. On a clone volume bun can share blocks with its install cache.
+import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { writeWrapper } from "./build_slots.ts";
+import { storageAt } from "./storage.ts";
 import { onVolume, supportsClones } from "./worktree/clone.ts";
 import type { Env } from "./util.ts";
 
@@ -57,7 +59,19 @@ exec "$real" "$@"
 /** Writes the wrapper (unless it already says the same) and puts its folder first on `env`'s PATH. Left as it is when
  * the wrapper can't be written: installs then hard-link, as bun does by default. */
 export function addToPath(home: string, env: Env, cwd?: string): void {
-  if (cwd && onVolume(home, cwd)) env.BUN_INSTALL_CACHE_DIR ??= join(dirname(cwd), ".bun-cache");
+  if (cwd && onVolume(home, cwd) && env.BUN_INSTALL_CACHE_DIR === undefined) {
+    const cache = join(dirname(cwd), ".bun-cache");
+    env.BUN_INSTALL_CACHE_DIR = cache;
+    const storage = storageAt(cwd);
+    if (storage?.entry(cwd)?.kind === "worktree" && !storage.entry(cache)) {
+      try {
+        mkdirSync(cache, { recursive: true, mode: 0o700 });
+        storage.claim(cache, "bun-cache", `bun-cache:${dirname(cwd)}`);
+      } catch (error) {
+        console.warn(`Storage kept ${cache}: ${error}`);
+      }
+    }
+  }
   try {
     writeWrapper(home, "bun", script(home), binDir(home));
   } catch (error) {
