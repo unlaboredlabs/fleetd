@@ -9,7 +9,7 @@ import { stillWaiting } from "../src/hub/tasks/still_waits.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
 import { testHub } from "./screens_helpers.ts";
 
-test("upgrade clears stale asks only for observed replies, using the original queue time", () => {
+test("upgrade clears stale asks for plain and previously named replies, using the original queue time", () => {
   const db = new Database(":memory:", { strict: true });
   try {
     const at = MIGRATIONS.findIndex((migration) => migration.name.endsWith("_answered_task_questions"));
@@ -33,7 +33,7 @@ test("upgrade clears stale asks only for observed replies, using the original qu
     db.run("UPDATE steers SET answer_to = 'already-answered' WHERE task_id = 'T6'");
     migrate(db, MIGRATIONS);
     expect(db.query("SELECT task_id, question_id FROM task_questions ORDER BY task_id").values()).toEqual([
-      ["T1", "new"], ["T3", "old"], ["T4", "old"], ["T5", "old"], ["T6", "old"],
+      ["T1", "new"], ["T3", "old"], ["T4", "old"], ["T5", "old"],
     ]);
   } finally {
     db.close();

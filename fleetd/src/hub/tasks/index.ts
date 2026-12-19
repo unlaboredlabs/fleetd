@@ -2596,7 +2596,7 @@ export class Tasks {
   /** A lead can recover the question and its id even if the wake was interrupted. */
   questions(taskId: TaskId) {
     return this.db.query<{ questionId: string; question: string }, [string]>(
-      "SELECT question_id AS questionId, question FROM task_questions WHERE task_id = ? ORDER BY asked_ms, rowid",
+      "SELECT question_id AS questionId, question FROM pending_task_questions WHERE task_id = ? ORDER BY asked_ms, ask_order",
     ).all(taskId);
   }
 

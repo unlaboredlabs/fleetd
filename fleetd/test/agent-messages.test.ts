@@ -312,10 +312,28 @@ test("a plain lead message hides earlier waits in transit and settles them on ob
     await kit.ended();
     const now = new Date(kit.clock.ms).toISOString();
     expect(stillWaiting(kit.hub.db.conn, now).has("T1")).toBe(false);
-    expect(kit.t.questions("T1")).toHaveLength(2);
+    expect(kit.t.questions("T1")).toEqual([]);
     kit.receipt(answer, "unacknowledged", { seenAt: now });
     expect(stillWaiting(kit.hub.db.conn, now).has("T1")).toBe(false);
     expect(kit.t.askedAt("T1")).toBeUndefined();
+  } finally {
+    kit.hub.shutdown.abort();
+  }
+});
+
+test("a delivered answer with no text reply stays off both the agent list and the lead's pending questions", async () => {
+  const kit = await setup();
+  try {
+    kit.t.askLead("T1", "Which build?");
+    kit.clock.ms += 1000;
+    const answer = await kit.answer("tool-only");
+    kit.receipt(answer, "delivered");
+    await kit.ended();
+    kit.receipt(answer, "unacknowledged");
+    const lead = { ...kit.lead, agent: { kind: "lead" as const } };
+    const listed = await leadCall(kit.hub, kit.t, lead, { op: "task_list", taskId: "T1" });
+    expect(stillWaiting(kit.hub.db.conn, new Date(kit.clock.ms).toISOString()).has("T1")).toBe(false);
+    expect(listed.pendingQuestions).toBeUndefined();
   } finally {
     kit.hub.shutdown.abort();
   }
@@ -333,8 +351,10 @@ test("a person's queued steer hides the wait immediately, but a failed send rest
     await kit.ended();
     const now = new Date(kit.clock.ms).toISOString();
     expect(stillWaiting(kit.hub.db.conn, now).has("T1")).toBe(false);
+    expect(kit.t.questions("T1")).toEqual([]);
     kit.receipt(person.output, "failed");
     expect(stillWaiting(kit.hub.db.conn, now).has("T1")).toBe(true);
+    expect(kit.t.questions("T1")).toHaveLength(1);
   } finally {
     kit.hub.shutdown.abort();
   }
