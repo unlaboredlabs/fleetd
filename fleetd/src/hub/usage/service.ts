@@ -374,6 +374,22 @@ export class Usage {
     this.state.take(thread);
   }
 
+  stopParked(thread: ThreadKey, projectId: string): Promise<boolean> {
+    return this.op(async () => {
+      await this.pump();
+      if (!this.state.parked(thread)) return false;
+      this.emit({
+        type: "thread.interrupted",
+        ...thread,
+        projectId,
+        at: isoMs(this.nowMs()),
+        summary: "Stopped the paused lead turn.",
+        data: { reason: "usage_stopped" },
+      });
+      return true;
+    });
+  }
+
   /** `gate` of the thread's own login, or why this thread is parked. Lead wakes wait while it is set. */
   hold(thread: ThreadKey): string | undefined {
     const hold = this.state.hold(thread, this.deps.accountOf(thread), this.nowMs());

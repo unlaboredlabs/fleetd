@@ -13,10 +13,12 @@ import { leads } from "../src/hub/leads/index.ts";
 import { leadOrigin } from "../src/hub/leads/inputs.ts";
 import { Debouncer, LeadWakes, WAKE_COALESCE_MS, WAKE_DEBOUNCE_MS, WAKE_MAX_WAIT_MS } from "../src/hub/leads/lead_wakes.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
+import { queuePorts } from "../src/hub/leads/seams.ts";
 import { workstreams } from "../src/hub/leads/workstreams.ts";
 import { WriteError, writeQueue } from "../src/hub/queue/index.ts";
 import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
+import { usage } from "../src/hub/usage/wire.ts";
 import type { ThreadRef } from "../src/shared/contracts.ts";
 import { sendRunId } from "../src/hub/executor/sessions.ts";
 import type { RunInfo, ThreadMessage } from "../src/shared/sessions.ts";
@@ -485,6 +487,49 @@ test("Stop retires a handed chat write before an offline move can replay it", as
     };
     expect(await leads(hub()).moveLead(PROJECT, "devbox", "offline")).toBe(true);
     expect(prompt).not.toContain(message.text);
+  } finally {
+    done();
+  }
+});
+
+test.each(["chat_stop", "project_stop"])("%s cancels a usage-paused lead even after replay and capacity returns", async (tool) => {
+  const { hub, thread, at, restart, done } = await restartRig();
+  try {
+    const human = caller("operate", true);
+    const { message } = chat(hub()).add(PROJECT, { author: "human", text: "Start the export", delivery: "turn" });
+    const runId = sendRunId(thread, `chat:${message.messageId}`);
+    const model = "gemini-4-neon";
+    store(hub()).threadUpsert({
+      thread: { ...PROJECT, ...thread, status: "failed", model, lastProgressAt: at() } as never,
+      lastRunId: runId,
+    });
+    const pause = (runId: string) => events(hub()).append({
+      ...PROJECT, ...thread, type: "thread.usage_limited", at: at(), summary: "No account available",
+      data: { runId, model, usageClass: "pool_exhausted", proxy: true },
+    });
+    pause(runId);
+    await usage(hub()).drain();
+    expect(usage(hub()).parkedOf(thread)?.checkAt).toBeDefined();
+    const result = tool === "chat_stop"
+      ? await chatStop(hub(), human, { projectRef: PROJECT, clientRequestId: "stop" })
+      : await projectStop(hub(), human, { projectRef: PROJECT });
+    const parked = usage(hub()).parkedOf(thread);
+    if (tool === "chat_stop") {
+      restart();
+      await usage(hub()).serve(AbortSignal.abort());
+    }
+    const sends: string[] = [];
+    queuePorts(hub()).send = async (_thread, _message, id) => {
+      sends.push(id);
+      return { queued: false };
+    };
+    expect(await usage(hub()).resume(thread.machineId, "human")).toBe(0);
+    expect(sends).toEqual([]);
+    expect(parked).toBeUndefined();
+    expect(result.summary).toBe("Stopped the lead.");
+    expect(chat(hub()).byId(message.messageId)?.turnStopped).toBe(true);
+    pause("another-turn");
+    expect(await usage(hub()).resume(thread.machineId, "human")).toBe(1);
   } finally {
     done();
   }

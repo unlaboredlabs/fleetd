@@ -412,10 +412,12 @@ export class UsageState {
         this.machine(login).started.set(event.threadId, atMs);
         return;
       }
-      // A turn that failed or was stopped proves nothing; it only leaves `started`.
+      // A turn that failed or was stopped proves nothing about the login.
       case "thread.failed":
       case "thread.interrupted": {
-        if (event.threadId !== undefined) this.machines.get(login)?.started.delete(event.threadId);
+        if (event.threadId === undefined) return;
+        if (event.type === "thread.interrupted" && data.reason === "usage_stopped") this.take({ machineId, threadId: event.threadId });
+        this.machines.get(login)?.started.delete(event.threadId);
         return;
       }
       case "thread.completed": {

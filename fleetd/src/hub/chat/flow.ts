@@ -59,6 +59,7 @@ import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs, nowMs, parseMs } from "../store/time.ts";
 import { TaskRecords } from "../tasks/records.ts";
+import { usage } from "../usage/wire.ts";
 import { providerOf } from "../model_accounts/index.ts";
 import { stampClosed, stampLatest } from "./closed.ts";
 import { completedRuns, isReplyOf, leadMessages, leadSource, leadText, replyHash, replyIds, replyTurn, madeUpAt, madeUpLine, order, question, said, steer, type ThreadMessage, turnTexts } from "./history.ts";
@@ -1090,12 +1091,13 @@ function stopping(hub: Hub, r: ProjectRef, thread: ThreadRef): ChatMessage[] {
   return open.filter((m) => runs.has(sendRunId(thread, `chat:${m.messageId}`)) || bound.get(m.messageId)?.some((id) => runs.has(id)));
 }
 
-/** Interrupts the lead's turn now, also one held on a permission prompt. True when it had one. */
+/** Stops the lead's turn, including one held on a permission prompt or parked at a usage limit. */
 export async function stopLead(hub: Hub, r: ProjectRef): Promise<boolean> {
   const thread = leadThread(hub, r);
-  if (!thread || !midTurn(hub, thread)) return false;
+  if (!thread) return false;
   const attempts = new Map(stopping(hub, r, thread).map((m) => [m.messageId, resends(hub).get(m.messageId) ?? 0]));
-  await interruptNow(hub, thread);
+  if (midTurn(hub, thread)) await interruptNow(hub, thread);
+  else if (!(await usage(hub).stopParked(thread, r.projectId))) return false;
   const c = chat(hub);
   hub.db.transaction(() => {
     for (const m of [...c.open(r, RECENT_CHAT_ROWS), ...c.held(r)]) {
