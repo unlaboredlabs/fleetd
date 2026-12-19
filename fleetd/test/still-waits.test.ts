@@ -40,6 +40,30 @@ test("upgrade clears stale asks for plain and previously named replies, using th
   }
 });
 
+test("upgrade keeps a newer independent ask when a named reply's original ask still exists", () => {
+  const db = new Database(":memory:", { strict: true });
+  try {
+    const at = MIGRATIONS.findIndex((migration) => migration.name.endsWith("_answered_task_questions"));
+    migrate(db, MIGRATIONS.slice(0, at));
+    for (const stage of ["queued", "delivered", "unacknowledged"]) {
+      db.run("INSERT INTO task_questions VALUES (?, 'first', 1000, 'Which build?'), (?, 'second', 2000, 'Which host?')", [stage, stage]);
+      db.run(`INSERT INTO steers (task_id, workstream_id, machine_id, thread_id, run_id, by, mode, stage, queued_ms, delivered_ms, data, answer_to)
+              VALUES (?, 'W1', 'devbox', 'thread', 'run', 'lead', 'queue', ?, 3000, ?, ?, 'first')`,
+        [stage, stage, stage === "queued" ? null : 4000, JSON.stringify({ queuedAt: isoMs(3000) })]);
+    }
+    migrate(db, MIGRATIONS);
+    const pending = () => db.query("SELECT task_id, question_id FROM pending_task_questions ORDER BY task_id, question_id").values();
+    expect(pending()).toEqual([["delivered", "second"], ["queued", "second"], ["unacknowledged", "second"]]);
+    db.run("UPDATE steers SET stage = 'failed' WHERE stage = 'delivered'");
+    db.run("UPDATE steers SET stage = 'withdrawn' WHERE stage = 'queued'");
+    expect(pending()).toEqual([
+      ["delivered", "first"], ["delivered", "second"], ["queued", "first"], ["queued", "second"], ["unacknowledged", "second"],
+    ]);
+  } finally {
+    db.close();
+  }
+});
+
 test("a done task with an unanswered ask_lead question still waits, on its lead's answer, while its order is open", () => {
   const { hub, clock, done } = testHub();
   try {
