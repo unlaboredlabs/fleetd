@@ -375,6 +375,19 @@ describe("build slots", () => {
 
 // Counterexamples the properties found, kept as plain tests.
 describe("caps and queues, counterexamples", () => {
+  test("a heartbeat finding a queued thread alive locally lets it resume after placement switched to hosted only", () => {
+    const d = new Driven();
+    d.locked({ k: "machineMax", m: 0, max: 1 });
+    d.locked({ k: "arrive", project: 0, review: false, hostable: false });
+    d.locked({ k: "bind", pick: 0 });
+    d.locked({ k: "observe", pick: 0, running: false });
+    d.locked({ k: "hosted", max: undefined, linux: "boat" });
+    d.locked({ k: "again", pick: 0 });
+    expect(d.board.claims()[0]!.state).toBe("queued");
+    d.locked({ k: "heartbeat", m: 0, cap: 0, disk: undefined, boat: false, at: [1] });
+    expect(d.board.placeOf("h0")).toBe("local");
+  });
+
   test("a machine's heartbeat that lets it make a provider's boxes starts what waits for one, though its own slots went down", () => {
     // Its cap was its own slots (unmeasured) plus nothing hosted; now none of its own and one hosted: no more in all, so
     // the heartbeat said nothing freed and the agent waited for some other change.

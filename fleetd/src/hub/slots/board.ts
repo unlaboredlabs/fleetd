@@ -534,10 +534,11 @@ export class Board {
     if (diskRoom !== undefined && !Number.isSafeInteger(diskRoom)) diskRoom = undefined;
     if (timely && diskRoom !== undefined) this.settle(machineId, places, nodeAt);
     else if (m?.reportedAt !== undefined && nodeAt !== undefined && diskRoom !== undefined && m.diskRoom !== undefined) diskRoom = Math.min(diskRoom, m.diskRoom);
-    const reusable = timely && this.claims_.some((claim) => {
+    const reusable = this.claims_.some((claim) => {
       if (claim.state !== "queued" || claimMachine(claim) !== machineId) return false;
+      if (claim.threadId !== undefined) return places[claim.threadId] !== undefined && this.liveAt(claim) === undefined;
       const thread = this.continuing.get(claim);
-      return thread !== undefined && places[thread] !== undefined && this.candidate(claim).threadId === undefined;
+      return timely && thread !== undefined && places[thread] !== undefined && this.candidate(claim).threadId === undefined;
     });
     let freed = false;
     if (!m) {
