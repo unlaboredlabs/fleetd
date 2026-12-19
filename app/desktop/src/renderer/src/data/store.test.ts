@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { applyFrame, ingest, initialState, type DataState } from "./store";
-import { leadLaneId, selectConnection, selectLeadAtWork, selectProjectRow, selectProjectWork } from "./selectors";
-import { AT, card, event, live, liveLane, project, snapshot } from "./fixtures.test-util";
+import { leadLaneId, selectConnection, selectLeadAtWork, selectLiveAgent, selectLiveAgents, selectProjectRow, selectProjectWork } from "./selectors";
+import { AT, card, event, lane, live, liveLane, project, snapshot } from "./fixtures.test-util";
 import type { HubFrame } from "../../../shared/hub";
 
 const run = (frames: readonly HubFrame[], from: DataState = initialState()): DataState =>
@@ -55,6 +55,18 @@ describe("connection", () => {
 });
 
 describe("events patch what they change", () => {
+  it("drops the idle wait in both the list and the detail panel when a reply queues the agent before the next list read", () => {
+    const row = { ...lane("T1", "idle"), projectRef: project, projectTitle: "Storefront", statusReason: "waiting on its lead's answer", waitingSince: AT };
+    const waiting = ingest(run([live(), snapshot(1)]), { tool: "agents_list", input: {}, output: { at: AT, agents: [row] } });
+    const detail = selectLiveAgent("devbox/storefront/T1");
+    expect(detail(waiting)?.row.statusReason).toBe(row.statusReason);
+    const queued = run([event(2, "steer.queued", { taskId: "T1" }), { t: "live", frame: { at: AT, full: true, lanes: [liveLane("T1", "queued")] } }], waiting);
+    const agent = detail(queued);
+    expect(agent).toBe(selectLiveAgents(queued)?.[0]);
+    expect(agent?.row.status).toBe("queued");
+    expect(agent?.row.statusReason).toBeUndefined();
+    expect(agent?.row.waitingSince).toBeUndefined();
+  });
 
   it("scoped boards replace only their bot's orders", () => {
     let s = withBoard(run([live(), snapshot(1)]), [card("W1"), card("W9", { projectRef: { machineId: "buildbox", projectId: "acme" } })]);
