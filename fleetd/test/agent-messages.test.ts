@@ -16,6 +16,7 @@ import { leadCall } from "../src/hub/tasks/calls.ts";
 import { launchIds } from "../src/hub/executor/launch_call.ts";
 import { PortError } from "../src/hub/tasks/ports.ts";
 import { Tasks } from "../src/hub/tasks/index.ts";
+import { stillWaiting } from "../src/hub/tasks/still_waits.ts";
 import { checkPendingAcks, expired, holdUnrun, onReceipt, RECEIPT_GRACE_MS, rehold, send, sendRunId, steerTasks, sweep, takeHeld } from "../src/hub/steer/index.ts";
 import * as steers from "../src/hub/steer/store.ts";
 import { events } from "../src/hub/store/events.ts";
@@ -38,7 +39,7 @@ async function setup() {
     takeBack: (taskId: string, message: string) => k.t.takeBack(taskId, message),
     holdMessage: (taskId: string, text: string, hold?: () => void) => k.t.holdMessage(taskId, text, hold),
     askedAt: (taskId: string) => k.t.askedAt(taskId),
-    answered: (taskId: string, answerTo?: string) => k.t.answered(taskId, answerTo),
+    answered: k.t.answered.bind(k.t),
     wakeForMessage: (taskId: string) => k.t.wakeForMessage(taskId),
     wakeDue: (taskId: string) => k.t.wakeDue(taskId),
     waitingOn: (taskId: string) => k.t.waitingOn(taskId),
@@ -257,16 +258,19 @@ test("an ask survives restart, failure, stale receipts and a same-tick newer ask
   const next = new Tasks(k.hub, k.ports);
   expect(next.askedAt("T1")).toBe(k.clock.ms);
   const shade = next.askLead("T1", "Which shade?");
+  const asked = k.clock.ms;
+  k.clock.ms += 1000;
   k.receipt(old, "acknowledged");
+  expect(next.questions("T1")).toEqual([{ questionId: shade.questionId, question: "Which shade?" }]);
   const failed = await k.answer("refused", shade.questionId);
   k.receipt(failed, "failed");
   k.receipt(failed, "acknowledged");
-  expect(next.askedAt("T1")).toBe(k.clock.ms);
+  expect(next.askedAt("T1")).toBe(asked);
   const s = await k.answer("answer", shade.questionId);
   expect((await k.answer("answer", shade.questionId)).id).toBe(s.id);
   k.receipt(s, "acknowledged", { runId: old.runId });
   k.receipt(s, "acknowledged", { sessionId: "other" });
-  expect(next.askedAt("T1")).toBe(k.clock.ms);
+  expect(next.askedAt("T1")).toBe(asked);
   k.receipt(s, "acknowledged");
   k.receipt(s, "acknowledged");
   expect(new Tasks(k.hub, k.ports).askedAt("T1")).toBeUndefined();
@@ -274,7 +278,89 @@ test("an ask survives restart, failure, stale receipts and a same-tick newer ask
   k.hub.shutdown.abort();
 });
 
-test("only an explicit answerTo from a lead or person resolves its own task's matching question", async () => {
+test("ending a turn without a reply keeps the wait until an answer clears that ask and older ones", async () => {
+  const kit = await setup();
+  try {
+    const waiting = () => stillWaiting(kit.hub.db.conn, new Date(kit.clock.ms).toISOString()).has("T1");
+    kit.t.askLead("T1", "Which build?");
+    kit.clock.ms += 1000;
+    const last = kit.t.askLead("T1", "Can I ship it?");
+    await kit.ended();
+    expect(waiting()).toBe(true);
+    const answer = await kit.answer("ship", last.questionId);
+    const sent = kit.ports.sends[0]!;
+    const runId = sendRunId(sent.thread, sent.id);
+    kit.receipt(answer, "acknowledged", { runId });
+    kit.thread("thread.completed", "s1", { runId, endCause: "completed" });
+    await until(() => kit.t.get("T1")?.state === "done");
+    expect(waiting()).toBe(false);
+    expect(kit.t.questions("T1")).toEqual([]);
+  } finally {
+    kit.hub.shutdown.abort();
+  }
+});
+
+test("a plain lead message hides earlier waits in transit and settles them on observation after turn end", async () => {
+  const kit = await setup();
+  try {
+    kit.t.askLead("T1", "Which build?");
+    kit.clock.ms += 1000;
+    kit.t.askLead("T1", "Which colour?");
+    kit.clock.ms += 1000;
+    const answer = await kit.answer("plain");
+    kit.receipt(answer, "delivered");
+    await kit.ended();
+    const now = new Date(kit.clock.ms).toISOString();
+    expect(stillWaiting(kit.hub.db.conn, now).has("T1")).toBe(false);
+    expect(kit.t.questions("T1")).toEqual([]);
+    kit.receipt(answer, "unacknowledged", { seenAt: now });
+    expect(stillWaiting(kit.hub.db.conn, now).has("T1")).toBe(false);
+    expect(kit.t.askedAt("T1")).toBeUndefined();
+  } finally {
+    kit.hub.shutdown.abort();
+  }
+});
+
+test("a delivered answer with no text reply stays off both the agent list and the lead's pending questions", async () => {
+  const kit = await setup();
+  try {
+    kit.t.askLead("T1", "Which build?");
+    kit.clock.ms += 1000;
+    const answer = await kit.answer("tool-only");
+    kit.receipt(answer, "delivered");
+    await kit.ended();
+    kit.receipt(answer, "unacknowledged");
+    const lead = { ...kit.lead, agent: { kind: "lead" as const } };
+    const listed = await leadCall(kit.hub, kit.t, lead, { op: "task_list", taskId: "T1" });
+    expect(stillWaiting(kit.hub.db.conn, new Date(kit.clock.ms).toISOString()).has("T1")).toBe(false);
+    expect(listed.pendingQuestions).toBeUndefined();
+  } finally {
+    kit.hub.shutdown.abort();
+  }
+});
+
+test("a person's queued steer hides the wait immediately, but a failed send restores it", async () => {
+  const kit = await setup();
+  try {
+    kit.t.askLead("T1", "Which colour?");
+    kit.clock.ms += 1000;
+    const person = await tools.call(kit.hub, caller("operate", true), "steer_send", {
+      target: { taskId: "T1" }, text: "Blue", clientRequestId: "human",
+    }) as { output: Steer };
+    expect(person.output.stage).toBe("queued");
+    await kit.ended();
+    const now = new Date(kit.clock.ms).toISOString();
+    expect(stillWaiting(kit.hub.db.conn, now).has("T1")).toBe(false);
+    expect(kit.t.questions("T1")).toEqual([]);
+    kit.receipt(person.output, "failed");
+    expect(stillWaiting(kit.hub.db.conn, now).has("T1")).toBe(true);
+    expect(kit.t.questions("T1")).toHaveLength(1);
+  } finally {
+    kit.hub.shutdown.abort();
+  }
+});
+
+test("a named reply to an earlier ask leaves the newer question open for a separate answer", async () => {
   const k = await setup();
   startSteering(k.hub);
   const lead = { ...k.lead, agent: { kind: "lead" as const } };
@@ -293,6 +379,8 @@ test("only an explicit answerTo from a lead or person resolves its own task's ma
   k.clock.ms += 1000;
   const zone = await ask("Which timezone?");
   const other = k.t.askLead("T2", "Which version?");
+  const asked = k.clock.ms;
+  k.clock.ms += 1000;
   expect(zone).not.toBe(colour);
   await expect(k.answer("other", other.questionId)).rejects.toMatchObject({ code: "invalid" });
   await expect(k.answer("notice", colour)).rejects.toMatchObject({ code: "invalid" });
@@ -304,7 +392,7 @@ test("only an explicit answerTo from a lead or person resolves its own task's ma
   await expect(k.answer("duplicate", colour)).rejects.toMatchObject({ code: "invalid" });
   k.receipt(s, "acknowledged");
   await expect(k.answer("late", colour)).rejects.toMatchObject({ code: "invalid" });
-  expect(k.t.askedAt("T1")).toBe(k.clock.ms);
+  expect(k.t.askedAt("T1")).toBe(asked);
   const restored = new Tasks(k.hub, k.ports);
   const listed = await leadCall(k.hub, restored, lead, { op: "task_list", taskId: "T1" });
   expect(listed.pendingQuestions).toEqual([{ questionId: zone, question: "Which timezone?" }]);
@@ -312,10 +400,10 @@ test("only an explicit answerTo from a lead or person resolves its own task's ma
   const person = await tools.call(k.hub, caller("operate", true), "steer_send", {
     target: { taskId: "T1" }, text: "UTC", clientRequestId: "human", answerTo: zone,
   }) as { output: Steer };
-  expect(restored.askedAt("T1")).toBe(k.clock.ms);
+  expect(restored.askedAt("T1")).toBe(asked);
   k.receipt(person.output, "unacknowledged", { seenAt: new Date(k.clock.ms).toISOString() });
   expect(restored.askedAt("T1")).toBeUndefined();
-  expect(restored.askedAt("T2")).toBe(k.clock.ms);
+  expect(restored.askedAt("T2")).toBe(asked);
   expect(k.boundary).toHaveLength(3);
   k.hub.shutdown.abort();
 });
@@ -548,11 +636,12 @@ const waitOn = (k: { hub: { db: { conn: any } }; clock: { ms: number } }) =>
   k.hub.db.conn.query("INSERT INTO ci_waits (task_id, url, created_ms) VALUES ('T1', ?, ?)").run(CI, k.clock.ms);
 const waits = (k: { hub: { db: { conn: any } } }) => k.hub.db.conn.query("SELECT url FROM ci_waits WHERE task_id = 'T1'").all() as { url: string }[];
 
-for (const wait of ["Monitor", "wait_ci", "no wait"]) {
+for (const wait of ["Monitor", "wait_ci", "ask_lead", "no wait"]) {
   test(`stop_agent permanently stops a finished agent with ${wait}`, async () => {
     const kit = await setup();
     const prUrl = "https://github.com/acme/shop/pull/42";
     kit.ports.branchPr = async () => prUrl;
+    if (wait === "ask_lead") kit.t.askLead("T1", "Which build?");
     await kit.ended();
     await until(() => kit.t.get("T1")?.result?.prUrl === prUrl);
     if (wait === "Monitor") kit.threadRow("s1", "completed", "done", { watchingUntil: new Date(kit.clock.ms + 60_000).toISOString() });
@@ -570,6 +659,7 @@ for (const wait of ["Monitor", "wait_ci", "no wait"]) {
     expect(kit.t.get("T1")).toMatchObject({ state: "cancelled", attempt: 1, branch: finished.branch, result: { status: "cancelled", prUrl } });
     expect(kit.ports.stops).toEqual(wait === "Monitor" ? [finished.threadRef!] : []);
     expect(waits(kit)).toEqual([]);
+    expect(kit.t.questions("T1")).toEqual([]);
     await expect(kit.answer("after-stop")).rejects.toThrow("was cancelled");
     expect(kit.ports.sends).toEqual([]);
     kit.hub.shutdown.abort();

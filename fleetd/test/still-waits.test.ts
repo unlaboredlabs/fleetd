@@ -1,10 +1,68 @@
 // A done task still waits while its ask_lead question is open, in an open order: its lane is idle, saying so.
+import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
+import { MIGRATIONS } from "../src/gen/migrations.ts";
 import { stillWaitingReason } from "../src/hub/orders/cards.ts";
+import { migrate } from "../src/hub/store/migrations.ts";
 import { isoMs } from "../src/hub/store/time.ts";
 import { stillWaiting } from "../src/hub/tasks/still_waits.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
 import { testHub } from "./screens_helpers.ts";
+
+test("upgrade clears stale asks for plain and previously named replies, using the original queue time", () => {
+  const db = new Database(":memory:", { strict: true });
+  try {
+    const at = MIGRATIONS.findIndex((migration) => migration.name.endsWith("_answered_task_questions"));
+    migrate(db, MIGRATIONS.slice(0, at));
+    const sent = Date.parse("2026-12-18T22:00:21.123Z");
+    const reply = (task: string, by: string, stage: string, seen = false) => {
+      const data = { queuedAt: isoMs(sent), ...(seen ? { seenAt: isoMs(sent + 500) } : {}) };
+      db.run(`INSERT INTO steers (task_id, workstream_id, machine_id, thread_id, run_id, by, mode, stage, queued_ms, data)
+              VALUES (?, 'W1', 'devbox', 'thread', 'run', ?, 'queue', ?, ?, ?)`, [task, by, stage, sent + 500, JSON.stringify(data)]);
+    };
+    for (const task of ["T1", "T2", "T3", "T4", "T5", "T6"]) {
+      db.run("INSERT INTO task_questions VALUES (?, 'old', ?, 'Which build?')", [task, sent - 1]);
+    }
+    db.run("INSERT INTO task_questions VALUES ('T1', 'new', ?, 'Which host?')", [sent]);
+    reply("T1", "lead", "acknowledged");
+    reply("T2", "key:human", "unacknowledged", true);
+    reply("T3", "agent:T1", "acknowledged");
+    reply("T4", "lead", "delivered");
+    reply("T5", "lead", "failed");
+    reply("T6", "lead", "acknowledged");
+    db.run("UPDATE steers SET answer_to = 'already-answered' WHERE task_id = 'T6'");
+    migrate(db, MIGRATIONS);
+    expect(db.query("SELECT task_id, question_id FROM task_questions ORDER BY task_id").values()).toEqual([
+      ["T1", "new"], ["T3", "old"], ["T4", "old"], ["T5", "old"],
+    ]);
+  } finally {
+    db.close();
+  }
+});
+
+test("upgrade keeps a newer independent ask when a named reply's original ask still exists", () => {
+  const db = new Database(":memory:", { strict: true });
+  try {
+    const at = MIGRATIONS.findIndex((migration) => migration.name.endsWith("_answered_task_questions"));
+    migrate(db, MIGRATIONS.slice(0, at));
+    for (const stage of ["queued", "delivered", "unacknowledged"]) {
+      db.run("INSERT INTO task_questions VALUES (?, 'first', 1000, 'Which build?'), (?, 'second', 2000, 'Which host?')", [stage, stage]);
+      db.run(`INSERT INTO steers (task_id, workstream_id, machine_id, thread_id, run_id, by, mode, stage, queued_ms, delivered_ms, data, answer_to)
+              VALUES (?, 'W1', 'devbox', 'thread', 'run', 'lead', 'queue', ?, 3000, ?, ?, 'first')`,
+        [stage, stage, stage === "queued" ? null : 4000, JSON.stringify({ queuedAt: isoMs(3000) })]);
+    }
+    migrate(db, MIGRATIONS);
+    const pending = () => db.query("SELECT task_id, question_id FROM pending_task_questions ORDER BY task_id, question_id").values();
+    expect(pending()).toEqual([["delivered", "second"], ["queued", "second"], ["unacknowledged", "second"]]);
+    db.run("UPDATE steers SET stage = 'failed' WHERE stage = 'delivered'");
+    db.run("UPDATE steers SET stage = 'withdrawn' WHERE stage = 'queued'");
+    expect(pending()).toEqual([
+      ["delivered", "first"], ["delivered", "second"], ["queued", "first"], ["queued", "second"], ["unacknowledged", "second"],
+    ]);
+  } finally {
+    db.close();
+  }
+});
 
 test("a done task with an unanswered ask_lead question still waits, on its lead's answer, while its order is open", () => {
   const { hub, clock, done } = testHub();

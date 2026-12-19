@@ -424,7 +424,7 @@ export const TaskRecords = {
    * One of a closed order never runs again, whatever it asked. */
   askingDone(db: Database): Task[] {
     const nums: number[] = [];
-    for (const row of db.query<{ task_id: string }, []>("SELECT task_id FROM task_questions").all()) {
+    for (const row of db.query<{ task_id: string }, []>("SELECT DISTINCT task_id FROM pending_task_questions").all()) {
       if (/^T\d+$/.test(row.task_id)) nums.push(Number(row.task_id.slice(1)));
     }
     if (nums.length === 0) return [];

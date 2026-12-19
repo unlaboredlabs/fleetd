@@ -97,7 +97,12 @@ export const mergeLane = <L extends AgentLane>(lane: L, live: LiveLane | undefin
   if (live === undefined || settled(lane.status)) return lane;
   const spark = live.spark ?? lane.live?.spark;
   const ended = settled(live.status) && lane.endedAt === undefined && endedAt !== undefined ? { endedAt } : {};
-  return { ...lane, status: live.status, ...ended, live: spark === undefined ? live : { ...live, spark } };
+  const merged = { ...lane, status: live.status, ...ended, live: spark === undefined ? live : { ...live, spark } };
+  if (lane.status !== live.status) {
+    delete merged.statusReason;
+    delete merged.waitingSince;
+  }
+  return merged;
 };
 
 /** One project's work from the board: what the sidebar counts and the chat's live strip draws. */

@@ -34,6 +34,11 @@ const board = { at: "2026-10-19T10:00:00.000Z", orders: [card("W1")], trains: []
 afterEach(() => vi.useRealTimers());
 
 describe("data layer", () => {
+  it.each(["steer.queued", "steer.delivered", "steer.acknowledged", "steer.unacknowledged", "steer.failed", "steer.withdrawn"] as const)("refreshes a finished agent's wait on %s", (type) => {
+    const { invalidate } = effectsOf({ seq: 3, at: AT, type, summary: "Reply", data: { taskId: "T1", workstreamId: "W1" } });
+    expect(invalidate).toEqual(expect.arrayContaining([{ tool: "orders_board" }, { tool: "agents_list" }]));
+  });
+
   it("refreshes both sources of waiting agents when closing an order drops its merge watches", () => {
     const { invalidate } = effectsOf({ seq: 3, at: AT, type: "workstream.done", summary: "Done", data: { workstreamId: "W1" } });
     expect(invalidate).toEqual(expect.arrayContaining([{ tool: "orders_board" }, { tool: "agents_list" }]));
