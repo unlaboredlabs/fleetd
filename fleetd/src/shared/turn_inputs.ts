@@ -2,6 +2,25 @@
 import { companyOf } from "./ai_models.ts";
 import type { RunInfo } from "./sessions.ts";
 
+export function endedTurnInputs(runs: RunInfo[], runId: string): Set<string> {
+  const turn = new Set([runId]);
+  const prior = new Map<string, string[]>();
+  const include = (id: string, input: string) => {
+    const ids = prior.get(id) ?? [];
+    ids.push(input);
+    prior.set(id, ids);
+  };
+  for (const run of runs) {
+    if (run.joinedTo) {
+      include(run.joinedTo, run.id);
+      include(run.id, run.joinedTo);
+    }
+    if (run.supersededBy && !run.supersededByStop) include(run.supersededBy, run.id);
+  }
+  for (const id of turn) for (const earlier of prior.get(id) ?? []) turn.add(earlier);
+  return turn;
+}
+
 /** Codex and Antigravity close one accounting run for each steer accepted into the same turn.
  * Only a confirmed stop breaks that chain. Preserved messages count only once actually carried. */
 export function turnInputs(model: string, runs: RunInfo[]): string[] {

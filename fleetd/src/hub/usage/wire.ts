@@ -2,6 +2,7 @@
 // it runs on, the write queue's "continue", and the machine's login from its runner. `usage(hub)` is the seam.
 import type { LoginKind, TaskId } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
+import { bindUnlistedUsageInputs } from "../chat/flow.ts";
 import { ClaudeAccountStore, whoseForTask } from "../claude_accounts/index.ts";
 import { accountFromKey, modelAccountKey } from "../../shared/account_key.ts";
 import { CAP_ACCOUNT_SLOTS } from "../../shared/node_link.ts";
@@ -177,6 +178,7 @@ export const usage = (hub: Hub): Usage =>
         },
         sendContinue: async (thread, id) => {
           const message = prompts(h.db).forThread(thread.machineId, thread.threadId).render("usage.continue", {});
+          bindUnlistedUsageInputs(h, thread, id);
           await queuePorts(h).send(thread, message, id);
         },
       });

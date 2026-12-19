@@ -9,6 +9,7 @@ import { chat } from "../src/hub/chat/index.ts";
 import { dueAskOf, NO_REPLY_LINE, unanswered, unansweredLater } from "../src/hub/chat/unanswered.ts";
 import { executors } from "../src/hub/executor/index.ts";
 import { launchRunId } from "../src/hub/executor/launch_call.ts";
+import { transitionEvent } from "../src/hub/executor/shell_mapper.ts";
 import { leads } from "../src/hub/leads/index.ts";
 import { leadOrigin } from "../src/hub/leads/inputs.ts";
 import { Debouncer, LeadWakes, WAKE_COALESCE_MS, WAKE_DEBOUNCE_MS, WAKE_MAX_WAIT_MS } from "../src/hub/leads/lead_wakes.ts";
@@ -26,7 +27,7 @@ import { sendRunId } from "../src/hub/executor/sessions.ts";
 import type { RunInfo, ThreadMessage } from "../src/shared/sessions.ts";
 import { Hub } from "../src/hub/api/hub.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
-import { nodeTurn } from "./lead-input.ts";
+import { nodeRuns, nodeTurn } from "./lead-input.ts";
 
 const THREAD = "lead-1";
 
@@ -570,6 +571,60 @@ test.each(["chat_stop", "project_stop"])("%s after repeated usage retries retire
     expect(wakes).toHaveLength(1);
     expect(dueAskOf(hub(), PROJECT, false)?.ids).toEqual([other]);
     expect(chat(hub()).byId(original)?.turnStopped).toBe(true);
+  } finally {
+    done();
+  }
+});
+
+test.each(["chat_stop", "project_stop"])("%s retires the whole steered turn after a usage retry and restart", async (tool) => {
+  const { hub, thread, at, restart, end, wakes, done } = await restartRig();
+  try {
+    unanswered(hub(), PROJECT, thread, end());
+    const person = (text: string, delivery: string) => chat(hub()).add(PROJECT, { author: "human", text, delivery }).message.messageId;
+    const original = person("Export", "turn");
+    const steer = person("Include the summary", "steer");
+    const other = person("Which queue?", "turn");
+    const queued = person("Keep this for later", "queued");
+    const chatRun = (id: string) => sendRunId(thread, `chat:${id}`);
+    const runs: RunInfo[] = [
+      { id: chatRun(other), ordinal: 1, status: "interrupted", supersededBy: chatRun(original), supersededByStop: true },
+      { id: chatRun(original), ordinal: 2, status: "interrupted", supersededBy: chatRun(steer) },
+    ];
+    if (tool === "project_stop") {
+      for (let index = 0; index < 60; index++) {
+        runs.push({ id: crypto.randomUUID(), ordinal: runs.length + 1, status: "interrupted", supersededBy: chatRun(steer) });
+      }
+    }
+    const park = async (id: string) => {
+      at();
+      runs.push({ id, ordinal: runs.length + 1, status: "failed", failure: { class: "rate_limit", message: "Rate limited" } });
+      nodeRuns(hub(), thread, tool === "chat_stop" ? "gpt-6.3-astra" : "gemini-4-neon", runs);
+      const tracked = executors(hub()).tracked(thread)!;
+      tracked.summary.projectId = PROJECT.projectId;
+      store(hub()).threadUpsert({ thread: tracked.summary as never, lastRunId: id });
+      events(hub()).append(transitionEvent({ kind: "usage_limited", threadId: thread.threadId, late: false }, tracked, thread.machineId));
+      await usage(hub()).drain();
+    };
+    await park(chatRun(steer));
+    restart();
+    await usage(hub()).serve(AbortSignal.abort());
+    let retry = "";
+    queuePorts(hub()).send = async (target, _message, id) => {
+      retry = sendRunId(target, id);
+      return { queued: false };
+    };
+    expect(await usage(hub()).resume(thread.machineId, "human")).toBe(1);
+    await park(retry);
+    restart();
+    await usage(hub()).serve(AbortSignal.abort());
+    const human = caller("operate", true);
+    if (tool === "chat_stop") await chatStop(hub(), human, { projectRef: PROJECT, clientRequestId: "stop" });
+    else await projectStop(hub(), human, { projectRef: PROJECT });
+    unanswered(hub(), PROJECT, thread, end());
+    expect(wakes).toHaveLength(1);
+    expect(dueAskOf(hub(), PROJECT, false)?.ids).toEqual([other, queued]);
+    expect([original, steer].map(id => chat(hub()).byId(id)?.turnStopped)).toEqual([true, true]);
+    expect(chat(hub()).byId(queued)?.turnStopped).toBeUndefined();
   } finally {
     done();
   }

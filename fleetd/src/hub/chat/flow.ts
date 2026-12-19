@@ -23,6 +23,7 @@ import type {
 } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { type RunInfo, runActive } from "../../shared/sessions.ts";
+import { endedTurnInputs } from "../../shared/turn_inputs.ts";
 import { zone } from "../attention/index.ts";
 import { chipCatalog, chipError } from "../../shared/model_chips.ts";
 import { isHuman, requireRole } from "../api/grants.ts";
@@ -358,24 +359,10 @@ export async function withHeldByRun(hub: Hub, r: ProjectRef, thread: ThreadRef, 
   // Those open as it failed, each at its attempt then: one sent again while the runs are read is a new attempt, which
   // this failure never marks.
   const attempts = new Map(chat(hub).open(r).map((m) => [m.messageId, resends(hub).get(m.messageId) ?? 0]));
-  const turn = new Set([runId]);
-  if (!attempts.size) return take([], turn);
+  if (!attempts.size) return take([], new Set([runId]));
   const runs = await executors(hub).views.runs(thread).catch(() => undefined);
   if (hub.shutdown.signal.aborted) return;
-  const prior = new Map<string, string[]>();
-  const include = (id: string, input: string) => {
-    const ids = prior.get(id) ?? [];
-    ids.push(input);
-    prior.set(id, ids);
-  };
-  for (const run of runs ?? []) {
-    if (run.joinedTo) {
-      include(run.joinedTo, run.id);
-      include(run.id, run.joinedTo);
-    }
-    if (run.supersededBy && !run.supersededByStop) include(run.supersededBy, run.id);
-  }
-  for (const id of turn) for (const earlier of prior.get(id) ?? []) turn.add(earlier);
+  const turn = endedTurnInputs(runs ?? [], runId);
   const c = chat(hub);
   const bound = c.runsBound(r, [...attempts.keys()]);
   const held = [...attempts.keys()].filter((id) => {
@@ -1081,10 +1068,12 @@ function includeRetriedRuns(hub: Hub, lead: StoredLead, runs: Set<string>): void
     const page = events(hub).threadEndsPage(project, thread.threadId, [...RUN_ENDS, "thread.usage_limited"], before, 16);
     for (const event of page.events) {
       if (event.type !== "thread.usage_limited") return;
-      const run = (event.data as { runId?: unknown } | undefined)?.runId;
+      const data = event.data as { runId?: unknown; turnRunIds?: unknown } | undefined;
+      const run = data?.runId;
       if (typeof run !== "string") return;
       if (!runs.has(run) && !runs.has(sendRunId(thread, usageContinueId(thread, event.at)))) return;
       runs.add(run);
+      if (Array.isArray(data?.turnRunIds)) for (const id of data.turnRunIds) if (typeof id === "string") runs.add(id);
       before = event.seq;
     }
     if (!page.more) return;
@@ -1112,6 +1101,17 @@ function stopping(hub: Hub, lead: StoredLead): ChatMessage[] {
   open.push(...c.held(r).filter((m) => m.author === "human"));
   const bound = c.runsBound(r, open.map((m) => m.messageId));
   return open.filter((m) => runs.has(sendRunId(thread, `chat:${m.messageId}`)) || bound.get(m.messageId)?.some((id) => runs.has(id)));
+}
+
+export function bindUnlistedUsageInputs(hub: Hub, thread: ThreadRef, request: string): void {
+  const stored = store(hub).threadGet(thread);
+  if (stored?.thread.status !== "failed" || !stored.turnRunIds?.length) return;
+  const limit = events(hub).latestOf("thread.usage_limited", thread);
+  if (!limit || usageContinueId(thread, limit.at) !== request || (limit.data as { turnRunIds?: unknown })?.turnRunIds) return;
+  const lead = leads(hub).records.leadsList().find(record => record.threadId === thread.threadId && threadMachineOf(record) === thread.machineId);
+  if (!lead) return;
+  const unanswered = stopping(hub, lead).map(message => message.messageId);
+  if (unanswered.length) bindInput(hub, lead.projectRef, thread, sendRunId(thread, request), { kind: "unknown", unanswered });
 }
 
 /** Stops the lead's turn, including one held on a permission prompt or parked at a usage limit. */
