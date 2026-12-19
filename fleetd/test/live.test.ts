@@ -1,4 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
+import { Pump } from "../src/hub/app_ws/live/pump.ts";
 import { build } from "../src/hub/serve/index.ts";
 import { hubHome } from "./helpers.ts";
 
@@ -8,6 +9,15 @@ afterAll(() => {
   hub.shutdown.abort();
   hub.db.close();
   home.done();
+});
+
+test("the live board clears a stopped parked lead even when it leaves the board", () => {
+  const pump = new Pump();
+  const laneId = "lead:devbox/exports";
+  pump.frame({ nowMs: 1, boardComplete: true, lanes: [{ lane: { laneId, status: "parked" } }] });
+  expect(pump.frame({ nowMs: 2, boardComplete: false, lanes: [] })).toBeUndefined();
+  expect(pump.frame({ nowMs: 3, boardComplete: true, lanes: [] })?.lanes).toEqual([{ laneId, status: "idle" }]);
+  expect(pump.frame({ nowMs: 4, boardComplete: true, lanes: [] })).toBeUndefined();
 });
 
 test("live frames carry the slot board, cut to what the key may see", async () => {
