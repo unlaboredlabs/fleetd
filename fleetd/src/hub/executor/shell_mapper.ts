@@ -402,6 +402,8 @@ class Applier {
         : known?.activeRunId === activeRunId
           ? known.activeRunStarting
           : false);
+    const runStatus = phase(summary);
+    const limitedInputs = runStatus === "usage_limited" ? session.turnRunIds ?? known?.turnRunIds : undefined;
     const next: TrackedThread = {
       summary,
       runId: currentRun ?? null,
@@ -415,7 +417,9 @@ class Applier {
           : latestRun === activeRunId && session.latestRun?.ordinal === 1
             ? { turnRunIds: session.turnRunIds ?? [activeRunId] }
             : latestRun ? { legacyLatestRunId: latestRun } : {}
-        : {}),
+        : latestRun && limitedInputs?.includes(latestRun)
+          ? { turnRunIds: limitedInputs }
+          : {}),
       ...(session.leadModel ? { leadModel: session.leadModel } : {}),
       ...(session.pendingPermission ? { pending: session.pendingPermission } : {}),
       ...(session.recreatedFrom !== undefined ? { recreatedFrom: [session.recreatedFrom, session.recreatedAt] as [WorktreeSource, string | undefined] } : {}),
@@ -428,7 +432,6 @@ class Applier {
     this.state.threads.set(id, next);
     if (known && known.summary.projectId !== summary.projectId) this.touch(known.summary.projectId);
     this.touch(summary.projectId);
-    const runStatus = phase(summary);
     const runChanged = stored !== undefined && (stored.lastRunId !== currentRun || stored.lastRunStatus !== runStatus);
     // An unknown run always differs, even from a known absent one.
     const prevRunDiffers = !prev || prev[1] === undefined || (prev[1] ?? undefined) !== currentRun;
@@ -595,6 +598,10 @@ export function transitionEvent(t: Transition, thread: TrackedThread, machineId:
   }
   if (limit) Object.assign(data, limitData(limit));
   if (thread.usageAccount !== undefined) data.usageAccount = thread.usageAccount;
+  if (limit && thread.turnRunIds && thread.turnRunIds.length > 1) {
+    data.turnRunIds = thread.turnRunIds;
+    if (Buffer.byteLength(JSON.stringify(data)) > MAX_DATA_BYTES) delete data.turnRunIds;
+  }
   return {
     at: s.lastProgressAt,
     type: EVENT_TYPE[t.kind],

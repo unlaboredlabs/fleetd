@@ -13,6 +13,19 @@ const withBoard = (s: DataState, cards = [card("W1")]): DataState =>
   ingest(s, { tool: "orders_board", input: {}, output: { at: "2026-10-19T10:00:00.000Z", orders: cards, trains: [] } });
 
 describe("connection", () => {
+  it("a parked lead stays stoppable without a running session until its live lane clears", () => {
+    const key = "devbox/storefront";
+    const loaded = snapshot(1);
+    if (loaded.t !== "snapshot") throw new Error("expected a snapshot");
+    const chats = [{ projectRef: project, needsYou: false, lastSeq: 1, leadWorking: false }];
+    const paused = run([live(), { ...loaded, snapshot: { ...loaded.snapshot, chats } }, {
+      t: "live", frame: { at: AT, full: true, lanes: [liveLane(leadLaneId(project), "parked")] },
+    }]);
+    expect(selectLeadAtWork(key)(paused)).toBe("live");
+    const stopped = run([{ t: "live", frame: { at: AT, full: true, lanes: [] } }], paused);
+    expect(selectLeadAtWork(key)(stopped)).toBeUndefined();
+  });
+
   it("a billing-held start restored on reconnect is not working or stoppable, until it resumes", () => {
     const key = "devbox/storefront";
     const loaded = snapshot(1);

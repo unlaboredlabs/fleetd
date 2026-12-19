@@ -25,7 +25,7 @@ import marks from "./mentionPicker.module.css";
 import type { ChatItem } from "../../src/data/chat";
 import { useData, useDataLayer } from "../../src/data/react";
 import { projectKey as keyOf } from "../../src/data/store";
-import { selectCanStop, selectLeadAtWork, selectLeadHeld, selectLeadWorking } from "../../src/data/selectors";
+import { selectCanStop, selectLeadAtWork, selectLeadHeld, selectLeadParked, selectLeadWorking } from "../../src/data/selectors";
 import { Button, cx, IdChip, preloadable, preloadWhenIdle, Text, Tooltip, Truncate } from "../../ui";
 import { useCommands } from "../palette";
 import { nowKeys } from "../live/Steer";
@@ -283,26 +283,27 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
   // Asked for until the lead's turn ends (or the call says it can't): Stop stays pressed meanwhile.
   const [stopping, setStopping] = useState(false);
   const [stopError, setStopError] = useState<string>();
-  // Stop only on your turn (one your message waited on, until it ends): the lead's own turns (an agent's news, an
+  // Stop on a usage pause or your turn (one your message waited on, until it ends): the lead's own turns (an agent's news, an
   // automation), most of which end quietly, change nothing here. They stop from the chat's title or the palette.
   // Offline, a lead last known to be working on yours keeps its Stop, disabled, with why under the box.
   const atWork = useData(selectLeadAtWork(projectKey));
+  const parked = useData(selectLeadParked(projectKey));
   const own = useOwnTurnIn(projectKey);
   const stopOffline = own && atWork === "held";
-  const showStop = own && ((atWork === "live" && canStop) || stopOffline);
+  const showStop = ((own || parked) && atWork === "live" && canStop) || stopOffline;
 
   // The turn ended: a new one starts with Stop unpressed.
-  const [wasWorking, setWasWorking] = useState(working);
-  if (working !== wasWorking) {
-    setWasWorking(working);
-    if (working !== true) {
+  const [wasWorking, setWasWorking] = useState(atWork);
+  if (atWork !== wasWorking) {
+    setWasWorking(atWork);
+    if (atWork !== "live") {
       setStopping(false);
       setStopError(undefined);
     }
   }
   useEffect(() => {
-    if (working === true) chat.probeStop();
-  }, [working, chat]);
+    if (atWork === "live") chat.probeStop();
+  }, [atWork, chat]);
 
   const stop = () => {
     if (stopping) return;

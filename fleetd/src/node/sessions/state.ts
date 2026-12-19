@@ -3,7 +3,7 @@
 // the link. Box side (docs/CONTRIBUTING.md "The package"): a service with no node settles a box's session as the node
 // does.
 import { join } from "node:path";
-import { turnInputs } from "../../shared/turn_inputs.ts";
+import { endedTurnInputs, turnInputs } from "../../shared/turn_inputs.ts";
 import { COOLDOWN, gatewayModel } from "../../shared/limit_text.ts";
 import { headUtf16, tailUtf16 } from "../text.ts";
 import { ALWAYS_DISALLOWED } from "../runner/claude_spec.ts";
@@ -46,7 +46,9 @@ export function settle(summary: SessionSummary, runs: RunInfo[], at: string): vo
     if (summary.latestRun?.id !== active.id) summary.activeRunStatus = active.status;
     else delete summary.activeRunStatus;
   } else {
-    delete summary.turnRunIds;
+    if (latest?.status === "failed" && latest.failure && failureEnd(latest.failure) === "limited") {
+      summary.turnRunIds = [...endedTurnInputs(runs, latest.id)];
+    } else delete summary.turnRunIds;
     delete summary.turnInputsComplete;
     delete summary.activeRunId;
     delete summary.activeRunStatus;

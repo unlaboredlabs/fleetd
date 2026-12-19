@@ -185,9 +185,12 @@ const turn = async (msg: Msg) => {
   // before it replies with the file's words (a model's bare "ModelError"), whatever the message says, so a resend
   // fails the same way. The message stays filed in the session, as claude keeps it.
   const failFile = process.env.FLEETD_LAB_DIR === undefined ? undefined : path.join(process.env.FLEETD_LAB_DIR, "fail");
-  if (failFile !== undefined && fs.existsSync(failFile)) {
-    const said = fs.readFileSync(failFile, "utf8").trim() || "ModelError";
-    out({ ...resultOf(userUuid, startedMs, said, true), terminal_reason: "model_error", stop_reason: null });
+  const canned = cannedReply(text);
+  const failure = failFile !== undefined && fs.existsSync(failFile)
+    ? fs.readFileSync(failFile, "utf8").trim() || "ModelError"
+    : /^lab-fail: (.+)$/u.exec(canned ?? "")?.[1];
+  if (failure !== undefined) {
+    out({ ...resultOf(userUuid, startedMs, failure, true), terminal_reason: "model_error", stop_reason: null });
     lifecycle(userUuid, "cancelled");
     current = undefined;
     process.exit(1);
@@ -254,7 +257,7 @@ const turn = async (msg: Msg) => {
   if (plan === "lab-offline-0" || plan === "lab-offline-1") {
     out({ type: "rate_limit_event", rate_limit_info: { status: "allowed", rateLimitType: "five_hour", utilization: plan === "lab-offline-0" ? 0.63 : 0.38 }, session_id: sessionId, uuid: randomUUID() });
   }
-  const reply = cannedReply(text) ?? (streamMs > 0 ? STREAMED : "lab-ok");
+  const reply = canned ?? (streamMs > 0 ? STREAMED : "lab-ok");
   const messageId = streamMs > 0 ? await stream(reply, streamMs, userUuid) : undefined;
   if (interrupted) {
     result(userUuid, startedMs, null, true);

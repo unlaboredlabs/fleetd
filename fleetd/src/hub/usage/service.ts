@@ -93,6 +93,9 @@ function breakerView(m: MachineUsage | undefined): UsageBreaker {
 /** The machine's login, as its runner reports it: a failure (offline) reads as unknown. */
 export type Reading = { login: LoginKind } | { error: string };
 
+export const usageContinueId = (thread: ThreadKey, since: string) =>
+  `fleetd-usage:${thread.machineId}/${thread.threadId}:${parseMs(since) ?? 0}`;
+
 export class Usage {
   private readonly state = new UsageState();
   /** The follower's cursor; the op lock serialises the follower, `drain`, resets and `resume`. */
@@ -252,7 +255,7 @@ export class Usage {
   private async sendContinue(p: ParkedThread): Promise<Resumed | undefined> {
     if (!this.deps.stillParked(p)) return undefined;
     // The id names this park, so a resend after a restart is delivered once.
-    const id = `fleetd-usage:${p.thread.machineId}/${p.thread.threadId}:${parseMs(p.parked.since) ?? 0}`;
+    const id = usageContinueId(p.thread, p.parked.since);
     try {
       await this.deps.sendContinue(p.thread, id);
     } catch (error) {
@@ -372,6 +375,22 @@ export class Usage {
 
   retire(thread: ThreadKey): void {
     this.state.take(thread);
+  }
+
+  stopParked(thread: ThreadKey, projectId: string): Promise<boolean> {
+    return this.op(async () => {
+      await this.pump();
+      if (!this.state.parked(thread)) return false;
+      this.emit({
+        type: "thread.interrupted",
+        ...thread,
+        projectId,
+        at: isoMs(this.nowMs()),
+        summary: "Stopped the paused lead turn.",
+        data: { reason: "usage_stopped" },
+      });
+      return true;
+    });
   }
 
   /** `gate` of the thread's own login, or why this thread is parked. Lead wakes wait while it is set. */

@@ -101,6 +101,7 @@ const PROJECTS: ReadonlyArray<{ readonly title: string; readonly picture?: reado
     chat: [["Rotate the Stripe webhook secret before Friday.", "Noted. I'll ask you for the new secret when it's time; nothing to do yet."]],
   },
   ...(process.argv.includes("--screen-check") ? [
+    { title: "exports", chat: [] },
     {
       title: "dashboard",
       status: "Factory dashboard design",
@@ -425,6 +426,16 @@ await withFactory(
         fs.writeFileSync(replies, JSON.stringify(canned));
         const { messages } = await must("chat_history", { projectRef: storefront });
         check(messages.some((m: { author: string; mentionFrom?: Ref }) => m.author === "agent" && m.mentionFrom?.projectId === payments.projectId), "storefront has a direct reply from payments");
+        const projectRef = seeded[PROJECTS.findIndex((project) => project.title === "exports")]!;
+        const text = "Export last month's orders to CSV.";
+        fs.writeFileSync(replies, JSON.stringify([[text, "lab-fail: Rate limit reached (retry after 2m)"], ...canned]));
+        cursor = await f.cursor();
+        await must("chat_send", { projectRef, text, clientRequestId: randomUUID() });
+        const { event } = await f.waitEvent("exports reaches its rate limit", 60_000, {
+          cursor, types: ["thread.usage_limited", "thread.failed", "thread.completed"], match: (event) => event.threadId === threads.get("exports"),
+        });
+        fs.writeFileSync(replies, JSON.stringify(canned));
+        check(event.type === "thread.usage_limited" && event.data.resumeAt, "exports is parked until its retry");
       }
       // An order of inventory's waiting on the person: the lead's gated command, Approve or Deny in its chat.
       const workstreamId = await f.workstream("Ship the low-stock alert fix.");

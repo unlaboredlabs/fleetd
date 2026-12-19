@@ -23,6 +23,7 @@ import type {
 } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { type RunInfo, runActive } from "../../shared/sessions.ts";
+import { endedTurnInputs } from "../../shared/turn_inputs.ts";
 import { zone } from "../attention/index.ts";
 import { chipCatalog, chipError } from "../../shared/model_chips.ts";
 import { isHuman, requireRole } from "../api/grants.ts";
@@ -42,7 +43,8 @@ import { archivedNote } from "../leads/lead_wakes.ts";
 import { CONNECT_MODEL } from "../leads/placement.ts";
 import { leadWiring } from "../leads/ports.ts";
 import { itemLine } from "../leads/recap.ts";
-import { threadMachineOf, threadOf } from "../leads/stored.ts";
+import { leadEventsRef } from "../leads/start_retry.ts";
+import { type StoredLead, threadMachineOf, threadOf } from "../leads/stored.ts";
 import { requireHuman } from "../leads/seams.ts";
 import { ofPerson, setZone, stamp } from "../leads/zone.ts";
 import { automations } from "../automations/index.ts";
@@ -59,6 +61,8 @@ import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs, nowMs, parseMs } from "../store/time.ts";
 import { TaskRecords } from "../tasks/records.ts";
+import { usageContinueId } from "../usage/service.ts";
+import { usage } from "../usage/wire.ts";
 import { providerOf } from "../model_accounts/index.ts";
 import { stampClosed, stampLatest } from "./closed.ts";
 import { completedRuns, isReplyOf, leadMessages, leadSource, leadText, replyHash, replyIds, replyTurn, madeUpAt, madeUpLine, order, question, said, steer, type ThreadMessage, turnTexts } from "./history.ts";
@@ -355,24 +359,10 @@ export async function withHeldByRun(hub: Hub, r: ProjectRef, thread: ThreadRef, 
   // Those open as it failed, each at its attempt then: one sent again while the runs are read is a new attempt, which
   // this failure never marks.
   const attempts = new Map(chat(hub).open(r).map((m) => [m.messageId, resends(hub).get(m.messageId) ?? 0]));
-  const turn = new Set([runId]);
-  if (!attempts.size) return take([], turn);
+  if (!attempts.size) return take([], new Set([runId]));
   const runs = await executors(hub).views.runs(thread).catch(() => undefined);
   if (hub.shutdown.signal.aborted) return;
-  const prior = new Map<string, string[]>();
-  const include = (id: string, input: string) => {
-    const ids = prior.get(id) ?? [];
-    ids.push(input);
-    prior.set(id, ids);
-  };
-  for (const run of runs ?? []) {
-    if (run.joinedTo) {
-      include(run.joinedTo, run.id);
-      include(run.id, run.joinedTo);
-    }
-    if (run.supersededBy && !run.supersededByStop) include(run.supersededBy, run.id);
-  }
-  for (const id of turn) for (const earlier of prior.get(id) ?? []) turn.add(earlier);
+  const turn = endedTurnInputs(runs ?? [], runId);
   const c = chat(hub);
   const bound = c.runsBound(r, [...attempts.keys()]);
   const held = [...attempts.keys()].filter((id) => {
@@ -1070,7 +1060,29 @@ export async function startNow(hub: Hub, r: ProjectRef): Promise<boolean> {
   }
 }
 
-function stopping(hub: Hub, r: ProjectRef, thread: ThreadRef): ChatMessage[] {
+function includeRetriedRuns(hub: Hub, lead: StoredLead, runs: Set<string>): void {
+  const thread = threadOf(lead);
+  const project = leadEventsRef(hub, lead);
+  let before: number | undefined;
+  for (;;) {
+    const page = events(hub).threadEndsPage(project, thread.threadId, [...RUN_ENDS, "thread.usage_limited"], before, 16);
+    for (const event of page.events) {
+      if (event.type !== "thread.usage_limited") return;
+      const data = event.data as { runId?: unknown; turnRunIds?: unknown } | undefined;
+      const run = data?.runId;
+      if (typeof run !== "string") return;
+      if (!runs.has(run) && !runs.has(sendRunId(thread, usageContinueId(thread, event.at)))) return;
+      runs.add(run);
+      if (Array.isArray(data?.turnRunIds)) for (const id of data.turnRunIds) if (typeof id === "string") runs.add(id);
+      before = event.seq;
+    }
+    if (!page.more) return;
+  }
+}
+
+function stopping(hub: Hub, lead: StoredLead): ChatMessage[] {
+  const r = lead.projectRef;
+  const thread = threadOf(lead);
   const c = chat(hub);
   const node = executors(hub);
   const current = node.synchronizedThread(thread) ?? node.tracked(thread);
@@ -1084,18 +1096,32 @@ function stopping(hub: Hub, r: ProjectRef, thread: ThreadRef): ChatMessage[] {
     return openFor(hub, r).filter((m) => m.messageId === last.messageId);
   }
   const runs = new Set([run, ...(current?.turnRunIds ?? stored?.turnRunIds ?? [])]);
+  includeRetriedRuns(hub, lead, runs);
   const open = openFor(hub, r, new Set(recoveryQuestions(hub, r, thread, runs)));
   open.push(...c.held(r).filter((m) => m.author === "human"));
   const bound = c.runsBound(r, open.map((m) => m.messageId));
   return open.filter((m) => runs.has(sendRunId(thread, `chat:${m.messageId}`)) || bound.get(m.messageId)?.some((id) => runs.has(id)));
 }
 
-/** Interrupts the lead's turn now, also one held on a permission prompt. True when it had one. */
+export function bindUnlistedUsageInputs(hub: Hub, thread: ThreadRef, request: string): void {
+  const stored = store(hub).threadGet(thread);
+  if (stored?.thread.status !== "failed" || !stored.turnRunIds?.length) return;
+  const limit = events(hub).latestOf("thread.usage_limited", thread);
+  if (!limit || usageContinueId(thread, limit.at) !== request || (limit.data as { turnRunIds?: unknown })?.turnRunIds) return;
+  const lead = leads(hub).records.leadsList().find(record => record.threadId === thread.threadId && threadMachineOf(record) === thread.machineId);
+  if (!lead) return;
+  const unanswered = stopping(hub, lead).map(message => message.messageId);
+  if (unanswered.length) bindInput(hub, lead.projectRef, thread, sendRunId(thread, request), { kind: "unknown", unanswered });
+}
+
+/** Stops the lead's turn, including one held on a permission prompt or parked at a usage limit. */
 export async function stopLead(hub: Hub, r: ProjectRef): Promise<boolean> {
-  const thread = leadThread(hub, r);
-  if (!thread || !midTurn(hub, thread)) return false;
-  const attempts = new Map(stopping(hub, r, thread).map((m) => [m.messageId, resends(hub).get(m.messageId) ?? 0]));
-  await interruptNow(hub, thread);
+  const lead = leads(hub).records.leadGet(r);
+  if (!lead) return false;
+  const thread = threadOf(lead);
+  const attempts = new Map(stopping(hub, lead).map((m) => [m.messageId, resends(hub).get(m.messageId) ?? 0]));
+  if (midTurn(hub, thread)) await interruptNow(hub, thread);
+  else if (!(await usage(hub).stopParked(thread, r.projectId))) return false;
   const c = chat(hub);
   hub.db.transaction(() => {
     for (const m of [...c.open(r, RECENT_CHAT_ROWS), ...c.held(r)]) {

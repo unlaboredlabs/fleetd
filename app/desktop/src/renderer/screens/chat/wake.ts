@@ -11,7 +11,7 @@ import { askedAt, chatWake, checkModelHold, ColdTurns, endedAt, followUpUntil, h
 import { useOwnTurn } from "../../../shared/wakeHold";
 import { resendsOf, retrying } from "../../src/data/chat";
 import { useCloudTeam, useData, useToolQuery } from "../../src/data/react";
-import { selectLeadAtWork } from "../../src/data/selectors";
+import { selectLeadAtWork, selectLeadParked } from "../../src/data/selectors";
 import type { DataState, ProjectKey } from "../../src/data/store";
 
 const cold = new ColdTurns();
@@ -67,7 +67,7 @@ export function useOwnTurnIn(key: ProjectKey): boolean {
 /** What the wait in `key`'s chat is read from. */
 function useWakeIn(key: ProjectKey, writing: boolean): WakeIn {
   const asleep = useData((s) => s.chatStates[key]?.leadAsleep === true);
-  const working = useData((s) => s.fresh && s.chatStates[key]?.leadWorking === true);
+  const working = useData((s) => s.fresh && (s.chatStates[key]?.leadWorking === true || selectLeadParked(key)(s)));
   const activity = useData((s) => activityOf(s, key));
   const activitySince = useData((s) => activitySinceOf(s, key));
   // Its reply landed (none of yours still on its way): the wake is over, though the lead may work on.

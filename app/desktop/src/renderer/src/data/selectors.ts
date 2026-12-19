@@ -246,10 +246,14 @@ export interface ProjectRow {
   readonly lastSeq?: number | undefined;
 }
 
+const leadLane = (lanes: DataState["live"]["lanes"], key: ProjectKey) => {
+  const at = key.indexOf("/");
+  return lanes[leadLaneId({ machineId: key.slice(0, at), projectId: key.slice(at + 1) })];
+};
+
 const leadState = (lanes: DataState["live"]["lanes"], key: ProjectKey, chat: ProjectChatState | undefined) => {
   if (chat?.leadWorking === false) return "idle";
-  const at = key.indexOf("/");
-  const lead = lanes[leadLaneId({ machineId: key.slice(0, at), projectId: key.slice(at + 1) })];
+  const lead = leadLane(lanes, key);
   return leadRun(chat?.leadWorking ?? (lead !== undefined && active(lead.status)), lead?.activity?.activity);
 };
 
@@ -361,12 +365,17 @@ export const selectLeadWorking = perKey((key) => (s: DataState): boolean | undef
   s.fresh ? leadState(s.live.lanes, key, s.chatStates[key]) === "working" : undefined,
 );
 
+export const selectLeadParked = perKey((key) => (s: DataState): boolean =>
+  s.fresh && !s.live.stale && leadLane(s.live.lanes, key)?.status === "parked",
+);
+
 /**
  * The lead at work as its chat shows it: live, or last known so while offline ("held": Stop shows, disabled, with
  * why). The composer's Stop and the island's glyph both read this one, so Stop never shows without the island saying
  * the lead works.
  */
 export const selectLeadAtWork = perKey((key) => (s: DataState): "live" | "held" | undefined => {
+  if (selectLeadParked(key)(s)) return "live";
   if (!s.fresh && s.chatStates[key]?.leadWorking !== true) return undefined;
   if (leadState(s.live.lanes, key, s.chatStates[key]) !== "working") return undefined;
   return s.fresh ? "live" : "held";
@@ -377,8 +386,7 @@ export const selectLeadAtWork = perKey((key) => (s: DataState): "live" | "held" 
  * computer free) or the turn parked at Claude's usage limit. A message then waits for that, not for its next step.
  */
 export const selectLeadHeld = perKey((key) => (s: DataState): boolean => {
-  const at = key.indexOf("/");
-  const lead = s.live.lanes[leadLaneId({ machineId: key.slice(0, at), projectId: key.slice(at + 1) })];
+  const lead = leadLane(s.live.lanes, key);
   const a = lead?.activity?.activity;
   return lead?.status === "parked" || (a?.kind === "starting" && a.failed !== undefined);
 });

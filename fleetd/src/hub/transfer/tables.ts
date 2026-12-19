@@ -306,7 +306,8 @@ export const MOVE_HISTORY: Record<string, { recent: string }> = {
   task_steps: { recent: "task_steps.ended_ms >= ?" },
   session_prompts: { recent: `session_prompts.started_at >= ${ISO_CUT}` },
   events: {
-    recent: "events.created_ms >= ? OR events.type GLOB 'machine.*' OR events.type GLOB 'project.*' OR events.type GLOB 'usage.*' OR events.type = 'thread.usage_limited'",
+    recent: `events.created_ms >= ? OR events.type GLOB 'machine.*' OR events.type GLOB 'project.*' OR events.type GLOB 'usage.*'
+      OR events.type = 'thread.usage_limited' OR (events.type = 'thread.interrupted' AND json_extract(events.data, '$.data.reason') = 'usage_stopped')`,
   },
   metric_merges: { recent: "metric_merges.merged_ms IS NULL OR metric_merges.merged_ms >= ?" },
   metric_pipeline: { recent: `metric_pipeline.merged_ms IS NULL OR metric_pipeline.merged_ms >= ? OR metric_pipeline.change_id IN (${OPEN_CHANGES})` },

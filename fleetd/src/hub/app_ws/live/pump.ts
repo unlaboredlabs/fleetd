@@ -59,11 +59,15 @@ export class Pump {
     const full = !this.started;
     this.started = true;
     const inScope = new Set(input.lanes.map((l) => l.lane.laneId));
+    const changed: LiveLane[] = [];
     if (full || input.boardComplete) {
-      for (const id of this.lanes.keys()) if (!inScope.has(id)) this.lanes.delete(id);
+      for (const [laneId, lane] of this.lanes) {
+        if (inScope.has(laneId)) continue;
+        if (lane.status === "parked" && laneId.startsWith("lead:")) changed.push({ laneId, status: "idle" });
+        else this.lanes.delete(laneId);
+      }
       for (const id of this.text.keys()) if (!inScope.has(id)) this.text.delete(id);
     }
-    const changed: LiveLane[] = [];
     for (const now of input.lanes) {
       const lane: LiveLane = { ...now.lane };
       if (full) {

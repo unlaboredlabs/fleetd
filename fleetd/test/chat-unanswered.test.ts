@@ -9,20 +9,25 @@ import { chat } from "../src/hub/chat/index.ts";
 import { dueAskOf, NO_REPLY_LINE, unanswered, unansweredLater } from "../src/hub/chat/unanswered.ts";
 import { executors } from "../src/hub/executor/index.ts";
 import { launchRunId } from "../src/hub/executor/launch_call.ts";
+import { transitionEvent } from "../src/hub/executor/shell_mapper.ts";
 import { leads } from "../src/hub/leads/index.ts";
 import { leadOrigin } from "../src/hub/leads/inputs.ts";
 import { Debouncer, LeadWakes, WAKE_COALESCE_MS, WAKE_DEBOUNCE_MS, WAKE_MAX_WAIT_MS } from "../src/hub/leads/lead_wakes.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
+import { queuePorts } from "../src/hub/leads/seams.ts";
 import { workstreams } from "../src/hub/leads/workstreams.ts";
 import { WriteError, writeQueue } from "../src/hub/queue/index.ts";
 import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
+import { MOVE_HISTORY } from "../src/hub/transfer/tables.ts";
+import { UsageState } from "../src/hub/usage/state.ts";
+import { usage } from "../src/hub/usage/wire.ts";
 import type { ThreadRef } from "../src/shared/contracts.ts";
 import { sendRunId } from "../src/hub/executor/sessions.ts";
 import type { RunInfo, ThreadMessage } from "../src/shared/sessions.ts";
 import { Hub } from "../src/hub/api/hub.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
-import { nodeTurn } from "./lead-input.ts";
+import { nodeRuns, nodeTurn } from "./lead-input.ts";
 
 const THREAD = "lead-1";
 
@@ -485,6 +490,143 @@ test("Stop retires a handed chat write before an offline move can replay it", as
     };
     expect(await leads(hub()).moveLead(PROJECT, "devbox", "offline")).toBe(true);
     expect(prompt).not.toContain(message.text);
+  } finally {
+    done();
+  }
+});
+
+async function parkUsage(hub: Hub, thread: ThreadRef, runId: string, at: string) {
+  const model = "gemini-4-neon";
+  store(hub).threadUpsert({
+    thread: { ...PROJECT, ...thread, status: "failed", model, lastProgressAt: at } as never,
+    lastRunId: runId,
+  });
+  events(hub).append({
+    ...PROJECT, ...thread, type: "thread.usage_limited", at, summary: "No account available",
+    data: { runId, model, usageClass: "pool_exhausted", proxy: true },
+  });
+  await usage(hub).drain();
+}
+
+test.each(["chat_stop", "project_stop"])("%s cancels a usage-paused lead across restart, core transfer and capacity reset", async (tool) => {
+  const { hub, thread, at, restart, done } = await restartRig();
+  try {
+    const human = caller("operate", true);
+    const { message } = chat(hub()).add(PROJECT, { author: "human", text: "Start the export", delivery: "turn" });
+    const runId = sendRunId(thread, `chat:${message.messageId}`);
+    await parkUsage(hub(), thread, runId, at());
+    expect(usage(hub()).parkedOf(thread)?.checkAt).toBeDefined();
+    const result = tool === "chat_stop"
+      ? await chatStop(hub(), human, { projectRef: PROJECT, clientRequestId: "stop" })
+      : await projectStop(hub(), human, { projectRef: PROJECT });
+    const parked = usage(hub()).parkedOf(thread);
+    if (tool === "chat_stop") {
+      restart();
+      await usage(hub()).serve(AbortSignal.abort());
+    }
+    const sends: string[] = [];
+    queuePorts(hub()).send = async (_thread, _message, id) => {
+      sends.push(id);
+      return { queued: false };
+    };
+    expect(await usage(hub()).resume(thread.machineId, "human")).toBe(0);
+    expect(sends).toEqual([]);
+    expect(parked).toBeUndefined();
+    expect(result.summary).toBe("Stopped the lead.");
+    expect(chat(hub()).byId(message.messageId)?.turnStopped).toBe(true);
+    const core = new UsageState();
+    const rows = hub().db.all<{ data: string }>(`SELECT data FROM events WHERE ${MOVE_HISTORY.events!.recent} ORDER BY seq`, [hub().clock.now() + 3_600_000]);
+    for (const row of rows) core.apply(JSON.parse(row.data), { kind: "lead" }, "google:local");
+    expect(core.parked(thread)).toBeUndefined();
+    await parkUsage(hub(), thread, "another-turn", at());
+    expect(await usage(hub()).resume(thread.machineId, "human")).toBe(1);
+  } finally {
+    done();
+  }
+});
+
+test.each(["chat_stop", "project_stop"])("%s after repeated usage retries retires only the original request", async (tool) => {
+  const { hub, thread, at, restart, end, wakes, done } = await restartRig();
+  try {
+    unanswered(hub(), PROJECT, thread, end());
+    const person = (text: string) => chat(hub()).add(PROJECT, { author: "human", text, delivery: "turn" }).message.messageId;
+    const original = person("Start the export");
+    let runId = sendRunId(thread, `chat:${original}`);
+    queuePorts(hub()).send = async (target, _message, id) => {
+      runId = sendRunId(target, id);
+      return { queued: false };
+    };
+    await parkUsage(hub(), thread, runId, at());
+    for (let retry = 0; retry < 2; retry++) {
+      expect(await usage(hub()).resume(thread.machineId, "human")).toBe(1);
+      await parkUsage(hub(), thread, runId, at());
+    }
+    restart();
+    await usage(hub()).serve(AbortSignal.abort());
+    const other = person("Which queue?");
+    const human = caller("operate", true);
+    if (tool === "chat_stop") await chatStop(hub(), human, { projectRef: PROJECT, clientRequestId: "stop" });
+    else await projectStop(hub(), human, { projectRef: PROJECT });
+    unanswered(hub(), PROJECT, thread, end());
+    expect(wakes).toHaveLength(1);
+    expect(dueAskOf(hub(), PROJECT, false)?.ids).toEqual([other]);
+    expect(chat(hub()).byId(original)?.turnStopped).toBe(true);
+  } finally {
+    done();
+  }
+});
+
+test.each(["chat_stop", "project_stop"])("%s retires the whole steered turn after a usage retry and restart", async (tool) => {
+  const { hub, thread, at, restart, end, wakes, done } = await restartRig();
+  try {
+    unanswered(hub(), PROJECT, thread, end());
+    const person = (text: string, delivery: string) => chat(hub()).add(PROJECT, { author: "human", text, delivery }).message.messageId;
+    const carried = person("Export the previous month too", "queued");
+    const original = person("Export", "turn");
+    const steer = person("Include the summary", "steer");
+    const other = person("Which queue?", "turn");
+    const queued = person("Keep this for later", "queued");
+    const chatRun = (id: string) => sendRunId(thread, `chat:${id}`);
+    const runs: RunInfo[] = [
+      { id: chatRun(other), ordinal: 1, status: "interrupted", supersededBy: chatRun(original), supersededByStop: true },
+      { id: chatRun(carried), ordinal: 2, status: "interrupted", end: "node_restarted" },
+      { id: chatRun(original), ordinal: 3, status: "interrupted", supersededBy: chatRun(steer), carriedRunIds: [chatRun(carried)] },
+    ];
+    if (tool === "project_stop") {
+      for (let index = 0; index < 60; index++) {
+        runs.push({ id: crypto.randomUUID(), ordinal: runs.length + 1, status: "interrupted", supersededBy: chatRun(steer) });
+      }
+    }
+    const park = async (id: string) => {
+      at();
+      runs.push({ id, ordinal: runs.length + 1, status: "failed", failure: { class: "rate_limit", message: "Rate limited" } });
+      nodeRuns(hub(), thread, tool === "chat_stop" ? "gpt-6.3-astra" : "gemini-4-neon", runs);
+      const tracked = executors(hub()).tracked(thread)!;
+      tracked.summary.projectId = PROJECT.projectId;
+      store(hub()).threadUpsert({ thread: tracked.summary as never, lastRunId: id });
+      events(hub()).append(transitionEvent({ kind: "usage_limited", threadId: thread.threadId, late: false }, tracked, thread.machineId));
+      await usage(hub()).drain();
+    };
+    await park(chatRun(steer));
+    restart();
+    await usage(hub()).serve(AbortSignal.abort());
+    let retry = "";
+    queuePorts(hub()).send = async (target, _message, id) => {
+      retry = sendRunId(target, id);
+      return { queued: false };
+    };
+    expect(await usage(hub()).resume(thread.machineId, "human")).toBe(1);
+    await park(retry);
+    restart();
+    await usage(hub()).serve(AbortSignal.abort());
+    const human = caller("operate", true);
+    if (tool === "chat_stop") await chatStop(hub(), human, { projectRef: PROJECT, clientRequestId: "stop" });
+    else await projectStop(hub(), human, { projectRef: PROJECT });
+    unanswered(hub(), PROJECT, thread, end());
+    expect(wakes).toHaveLength(1);
+    expect(dueAskOf(hub(), PROJECT, false)?.ids).toEqual([other, queued]);
+    expect([carried, original, steer].map(id => chat(hub()).byId(id)?.turnStopped)).toEqual([true, true, true]);
+    expect(chat(hub()).byId(queued)?.turnStopped).toBeUndefined();
   } finally {
     done();
   }
