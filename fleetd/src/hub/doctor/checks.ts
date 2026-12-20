@@ -556,7 +556,7 @@ export type ClaudeSetupView = {
 /** A company beside Claude as the Model step reads it: the workspace's key for it, and the owner's own sign-in. */
 export type ModelSetupView = {
   /** The checks' name: `hub/<id>_key`, `hub/<id>_owner`. */
-  id: "openai" | "google";
+  id: "openai" | "google" | "xai";
   /** As a person reads it: "OpenAI", "Google". */
   title: string;
   /** Where its keys are made, for the fix: "OpenAI's platform". */
@@ -663,7 +663,7 @@ export function modelOwner(setup: ClaudeSetupView, m: ModelSetupView): DoctorChe
 export const modelChecks = (setup: ClaudeSetupView): DoctorCheck[] => [
   claudeKey(setup),
   claudeOwner(setup),
-  ...(setup.models ?? []).flatMap((m) => [modelKey(setup, m), modelOwner(setup, m)]),
+  ...(setup.models ?? []).flatMap((m) => m.id === "xai" ? [modelKey(setup, m)] : [modelKey(setup, m), modelOwner(setup, m)]),
 ];
 
 /** The usage breaker's view (hub/usage/service.rs `UsageBreaker`). */

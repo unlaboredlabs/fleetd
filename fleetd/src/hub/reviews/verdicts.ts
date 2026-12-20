@@ -140,8 +140,8 @@ function taskMeta(hub: Hub, task: Task): { company?: AiCompany; model?: string }
         "SELECT company, model, lane FROM review_tasks WHERE task_id = ?1",
       )
       .get(task.taskId);
-    if (row?.company === "claude" || row?.company === "google" || row?.company === "openai") company = row.company;
-    else if (row?.lane === "claude" || row?.lane === "google" || row?.lane === "openai") company = row.lane;
+    if (row?.company === "claude" || row?.company === "google" || row?.company === "openai" || row?.company === "xai") company = row.company;
+    else if (row?.lane === "claude" || row?.lane === "google" || row?.lane === "openai" || row?.lane === "xai") company = row.lane;
     if (row?.model) model = row.model;
   } catch {}
   if (model === undefined && task.profile !== undefined) {

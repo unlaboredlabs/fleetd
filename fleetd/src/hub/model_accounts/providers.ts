@@ -4,10 +4,11 @@
 // its row in the app's Settings.
 import type { ClaudeHubApi, ModelProvider } from "../../shared/contracts.ts";
 import { agyModel } from "../../node/runner/antigravity_spec.ts";
+import { grokModel } from "../../node/runner/grok_spec.ts";
 import { codexModel } from "../../node/runner/codex_auth.ts";
 import type { ClaudeAccountStore } from "../claude_accounts/index.ts";
-import { GOOGLE_WORDS, OPENAI_WORDS, type SetupWords } from "../claude_accounts/setup.ts";
-import { CAP_MODEL_ACCOUNTS, CAP_CODEX } from "../../shared/node_link.ts";
+import { GOOGLE_WORDS, OPENAI_WORDS, XAI_WORDS, type SetupWords } from "../claude_accounts/setup.ts";
+import { CAP_MODEL_ACCOUNTS, CAP_CODEX, CAP_XAI_KEY } from "../../shared/node_link.ts";
 
 export type Provider = {
   name: ModelProvider;
@@ -51,6 +52,17 @@ export const PROVIDERS: readonly Provider[] = [
     code: "the whole address your browser ends on (it starts http://127.0.0.1:1455 or http://localhost:1455 and doesn't load)",
     spreadsWith: CAP_CODEX,
     renews: true,
+  },
+  {
+    name: "xai",
+    title: "Grok Build",
+    words: XAI_WORDS,
+    hubKey: (claude) => claude.xaiKey(),
+    runs: (model) => grokModel(model) !== undefined,
+    signIn: "Connect with an xAI key",
+    code: "the xAI API key",
+    spreadsWith: CAP_XAI_KEY,
+    renews: false,
   },
 ];
 

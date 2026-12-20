@@ -27,18 +27,21 @@ const ACCOUNT: Record<AiCompany, string> = {
   claude: "hub",
   google: "gemini",
   openai: "openai",
+  xai: "xai",
 };
 
 const DEFAULT_HOST: Record<AiCompany, string> = {
   claude: "api.anthropic.com",
   google: "generativelanguage.googleapis.com",
   openai: "api.openai.com",
+  xai: "api.x.ai",
 };
 
 const CAPABILITY: Record<AiCompany, string> = {
   claude: CAP_CLAUDE_MODELS,
   google: CAP_PROVIDER_MODELS,
   openai: CAP_PROVIDER_MODELS,
+  xai: CAP_PROVIDER_MODELS,
 };
 
 // `chat`: the IDs the list itself says answer a chat turn (`ApiModel.chat`), which Add a model ID adds with no test call.

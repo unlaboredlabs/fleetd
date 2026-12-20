@@ -143,6 +143,8 @@ export const CAP_MODEL_SIGNIN_RENEW = "model_signin_renew";
 export const CAP_OPENAI_KEY = "openai_key";
 /** `openai_key_test`: the node asks the key's endpoint whether the workspace's OpenAI key it holds works (one model list). */
 export const CAP_OPENAI_KEY_TEST = "openai_key_test";
+export const CAP_XAI_KEY = "xai_key";
+export const CAP_XAI_KEY_TEST = "xai_key_test";
 /** OpenAI sessions run on the pinned Codex app-server. */
 export const CAP_CODEX = "codex";
 export const CAP_USAGE_TAGS = "usage_tags";
@@ -232,7 +234,7 @@ export type HubChallenge = { nonce: string };
 /** `machineId`: the id the hub links the node as, which a code minted for no machine settles (a hub before it sends
  * none). */
 /** A model company whose agent program a machine runs: Claude Code, Google's Antigravity, OpenAI's Codex. */
-export type ModelCompany = "claude" | "google" | "openai" | (string & {});
+export type ModelCompany = "claude" | "google" | "openai" | "xai" | (string & {});
 /** What a machine joining the workspace sets up (hub/link/join_uses.ts): the agent program of each company the
  * workspace connected, and gh when a bot's repo is on GitHub. A hub from before it sends none: the join sets up Claude
  * Code and gh, as it always did. */

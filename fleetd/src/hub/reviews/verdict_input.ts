@@ -207,8 +207,8 @@ export function readVerdict(raw: Record<string, unknown>): ReviewVerdict {
     out.prHeadSha = raw.prHeadSha;
   }
   if (raw.company != null) {
-    if (raw.company !== "claude" && raw.company !== "google" && raw.company !== "openai") {
-      throw new ToolError("invalid", "company: expected claude, google or openai");
+    if (raw.company !== "claude" && raw.company !== "google" && raw.company !== "openai" && raw.company !== "xai") {
+      throw new ToolError("invalid", "company: expected claude, google, openai or xai");
     }
     out.company = raw.company;
   }

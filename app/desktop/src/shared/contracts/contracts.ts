@@ -656,7 +656,7 @@ export type AiBotPicks = {
 };
 
 /** A company Settings › AI connects: Claude, Google Antigravity or OpenAI. */
-export type KnownAiCompany = "claude" | "google" | "openai";
+export type KnownAiCompany = "claude" | "google" | "openai" | "xai";
 /** KnownAiCompany, or a value from a newer hub. */
 export type AiCompany = KnownAiCompany | (string & {});
 
@@ -4316,6 +4316,59 @@ export type OpenaiStatusOutput = {
   truncated?: boolean;
 };
 
+export type XaiKey = {
+  /** An xAI-compatible endpoint of its own (GROK_XAI_API_BASE_URL): https, or http on localhost; absent: xAI's own. */
+  endpoint?: ClaudeEndpoint;
+  /** Its last xai_key_test: whether xAI took it. */
+  lastTest?: ClaudeTest;
+  /** Each machine whose node holds the key. */
+  sealedOn: ClaudeSealedOn[];
+  updatedAt: Timestamp;
+  updatedBy?: PersonRef;
+};
+
+export type XaiKeyRemoveInput = { [key: string]: unknown };
+
+export type XaiKeyRemoveOutput = {
+  next?: string;
+  ok: true;
+  truncated?: boolean;
+};
+
+export type XaiKeyTestInput = { [key: string]: unknown };
+
+export type XaiKeyTestOutput = {
+  next?: string;
+  test: ClaudeTest;
+  truncated?: boolean;
+};
+
+export type XaiKeySetInput = {
+  /** An xAI-compatible endpoint of its own (GROK_XAI_API_BASE_URL): https, or http on localhost; absent: xAI's own. */
+  endpoint?: ClaudeEndpoint;
+  /** The key sealed to each machine agents run on; empty keeps the saved key, for an endpoint change alone. */
+  sealed?: ClaudeSeal[];
+};
+
+export type XaiKeySetOutput = {
+  /** Machines whose node doesn't hold the key (offline when it was saved): save it again while they are online. */
+  missingOn?: MachineId[];
+  next?: string;
+  xaiKey: XaiKey;
+  truncated?: boolean;
+};
+
+export type XaiStatusInput = { [key: string]: unknown };
+
+export type XaiStatusOutput = {
+  /** Kept empty for compatibility: a bot's XAI_API_KEY reaches its shell commands only, never Grok Build's login. */
+  keyIn: ProjectRef[];
+  next?: string;
+  /** The workspace's xAI key, once an admin saved one (xai_key_set). */
+  teamKey?: XaiKey;
+  truncated?: boolean;
+};
+
 export type GitHost = KnownGitHost | (string & {});
 
 /** A repository `gh repo list` returned, for the user or one of their orgs. */
@@ -7001,8 +7054,8 @@ export type ModelChoiceSetOutput = {
 
 export type ModelName = string;
 
-/** A model provider a person signs in to with their own subscription, beside Claude: `google` (Antigravity), `openai` (Codex). */
-export type KnownModelProvider = "google" | "openai";
+/** A model provider beside Claude: `google` (Antigravity), `openai` (Codex), `xai` (Grok Build). */
+export type KnownModelProvider = "google" | "openai" | "xai";
 /** KnownModelProvider, or a value from a newer hub. */
 export type ModelProvider = KnownModelProvider | (string & {});
 
@@ -12117,7 +12170,7 @@ export type UsageClass = "usage_limit" | "rate_limit" | "pool_exhausted";
  * shows. */
 export type KeyFallbackData = {
   personId: PersonId;
-  /** `claude`, `google` or `openai`. */
+  /** `claude`, `google`, `openai` or `xai`. */
   provider: string;
   /** "Ran on the workspace key: Bob's Claude plan hit its limit." */
   text: string;
@@ -13129,7 +13182,7 @@ export type WorkspaceUsageKeyFallback = {
   at: Timestamp;
   person: PersonRef;
   projectRef?: ProjectRef;
-  /** `claude`, `google` or `openai`. */
+  /** `claude`, `google`, `openai` or `xai`. */
   provider: string;
   /** "Ran on the workspace key: Bob's Claude plan hit its limit." */
   text: string;
@@ -13141,7 +13194,7 @@ export type WorkspaceUsageKeyFallback = {
 export type WorkspaceUsageReviewLane = {
   /** Agents' working time (thinking, tools, starting up) in milliseconds. */
   agentMs: number;
-  /** The model's company (`claude`, `google`, `openai`). */
+  /** The model's company (`claude`, `google`, `openai`, `xai`). */
   company: AiCompany;
   /** Plain company name (`Claude`, `Google Antigravity`, `OpenAI`). */
   companyName: string;
@@ -13622,6 +13675,10 @@ export interface ToolMap {
   openai_key_set: { input: OpenaiKeySetInput; output: OpenaiKeySetOutput };
   openai_key_test: { input: OpenaiKeyTestInput; output: OpenaiKeyTestOutput };
   openai_status: { input: OpenaiStatusInput; output: OpenaiStatusOutput };
+  xai_key_remove: { input: XaiKeyRemoveInput; output: XaiKeyRemoveOutput };
+  xai_key_set: { input: XaiKeySetInput; output: XaiKeySetOutput };
+  xai_key_test: { input: XaiKeyTestInput; output: XaiKeyTestOutput };
+  xai_status: { input: XaiStatusInput; output: XaiStatusOutput };
   order_get: { input: OrderGetInput; output: OrderGetOutput };
   orders_board: { input: OrdersBoardInput; output: OrdersBoardOutput };
   pair_code_create: { input: PairCodeCreateInput; output: PairCodeCreateOutput };

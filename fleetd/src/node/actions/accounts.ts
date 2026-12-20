@@ -17,6 +17,7 @@ import type { NodeBoxKey } from "../identity.ts";
 import { Masker } from "../mask.ts";
 import { endpointProblem, tlsMismatch } from "../../shared/model_endpoint.ts";
 import { ENDPOINT_ENV as GEMINI_ENDPOINT_ENV, KEY_ENV as GEMINI_KEY_ENV } from "../runner/antigravity_spec.ts";
+import { DEFAULT_ENDPOINT as XAI_API, KEY_ENV as XAI_KEY_ENV } from "../runner/grok_spec.ts";
 import { DEFAULT_ENDPOINT as OPENAI_API, ENDPOINT_ENV as OPENAI_ENDPOINT_ENV, KEY_ENV as OPENAI_KEY_ENV } from "../runner/codex_auth.ts";
 import { AUTO_MEMORY_OFF_ENV, AUTO_MEMORY_OFF_SETTINGS, FLEETD_ENV_SOURCE } from "../runner/claude.ts";
 import type { Fetcher } from "../sandbox/tailnet_fetch.ts";
@@ -290,10 +291,15 @@ export async function geminiModels(home: string, fetcher: Fetcher = fetch): Prom
 
 /** The models the workspace's OpenAI key offers: `GET /models` at its endpoint, else OpenAI's API. */
 export async function openaiModels(home: string, fetcher: Fetcher = fetch): Promise<ApiModel[]> {
-  const file = openaiFile(home);
-  if (!file) throw new Error("this machine holds no OpenAI key");
-  const base = (file.endpoint ?? OPENAI_API).replace(/\/+$/, "");
-  const masker = new Masker([[OPENAI_KEY_ENV, file.value]]);
+  return listModels(home, "openai", fetcher);
+}
+
+async function listModels(home: string, company: "xai" | "openai", fetcher: Fetcher): Promise<ApiModel[]> {
+  const file = keyFileOf(home, company);
+  const name = company === "xai" ? "xAI" : "OpenAI";
+  if (!file) throw new Error(`this machine holds no ${name} key`);
+  const base = file.endpoint;
+  const masker = new Masker([[company === "xai" ? XAI_KEY_ENV : OPENAI_KEY_ENV, file.value]]);
   let response: Response;
   try {
     response = await fetcher(`${base}/models`, {
@@ -302,18 +308,18 @@ export async function openaiModels(home: string, fetcher: Fetcher = fetch): Prom
       signal: AbortSignal.timeout(10_000),
     });
   } catch (error) {
-    throw new Error(masker.text(unanswered(`the OpenAI Models API at ${base}`, base, error)));
+    throw new Error(masker.text(unanswered(`the ${name} Models API at ${base}`, base, error)));
   }
-  if (!response.ok) throw new Error(masker.text(`the OpenAI Models API at ${base} answered ${response.status} ${response.statusText}`.trimEnd()));
+  if (!response.ok) throw new Error(masker.text(`the ${name} Models API at ${base} answered ${response.status} ${response.statusText}`.trimEnd()));
   let page: { data?: { id?: unknown }[] };
   try {
     page = (await response.json()) as typeof page;
     if (!Array.isArray(page.data)) throw new Error("no data");
   } catch (error) {
-    throw new Error(masker.text(`the OpenAI Models API at ${base} sent no model list: ${(error as Error).message}`));
+    throw new Error(masker.text(`the ${name} Models API at ${base} sent no model list: ${(error as Error).message}`));
   }
   const models = page.data.flatMap((m) => (typeof m?.id === "string" && m.id ? [{ id: m.id }] : []));
-  if (!models.length) throw new Error(`the OpenAI Models API at ${base} listed no models`);
+  if (!models.length) throw new Error(`the ${name} Models API at ${base} listed no models`);
   return models;
 }
 
@@ -322,6 +328,11 @@ export function keyFileOf(home: string, provider: AiCompany): { value: string; e
   if (provider === "google") {
     const file = readSecret(join(home, GEMINI_FILE), GEMINI_SHOWN);
     return file && { value: file.value, endpoint: (file.endpoint ?? GEMINI_API).replace(/\/+$/, "") };
+  }
+  if (provider === "xai") {
+    const file = readSecret(join(home, XAI_FILE), XAI_SHOWN);
+    checkEndpoint(file?.endpoint, "xAI");
+    return file && { value: file.value, endpoint: (file.endpoint ?? XAI_API).replace(/\/+$/, "") };
   }
   if (provider === "openai") {
     const file = openaiFile(home);
@@ -359,6 +370,7 @@ export async function tryModelCli(binary: string, env: Env, model: string): Prom
 /** The models the workspace's key for `provider` lists at its endpoint. */
 export function providerModels(home: string, provider: AiCompany = "claude", fetcher: Fetcher = fetch): Promise<ApiModel[]> {
   if (provider === "google") return geminiModels(home, fetcher);
+  if (provider === "xai") return listModels(home, "xai", fetcher);
   if (provider === "openai") return openaiModels(home, fetcher);
   return hubModels(home, fetcher);
 }
@@ -566,19 +578,27 @@ export async function tryGeminiKey(home: string, fetcher: Fetcher = fetch): Prom
 const OPENAI_FILE = "openai-key.json";
 const OPENAI_SHOWN = "the workspace's OpenAI API key";
 
-function checkOpenaiEndpoint(endpoint?: string) {
+const XAI_FILE = "xai-key.json";
+const XAI_SHOWN = "the workspace's xAI API key";
+
+export function applyXaiKey(home: string, set: ClaudeSecretSet | undefined, boxKey: NodeBoxKey | undefined): string | undefined {
+  checkEndpoint(set?.endpoint, "xAI");
+  return applySecret(join(home, XAI_FILE), XAI_SHOWN, set, boxKey);
+}
+
+function checkEndpoint(endpoint?: string, name = "OpenAI") {
   const problem = endpoint === undefined ? undefined : endpointProblem(endpoint);
-  if (problem) throw new Error(`The OpenAI endpoint ${problem}.`);
+  if (problem) throw new Error(`The ${name} endpoint ${problem}.`);
 }
 
 function openaiFile(home: string) {
   const file = readSecret(join(home, OPENAI_FILE), OPENAI_SHOWN);
-  checkOpenaiEndpoint(file?.endpoint);
+  checkEndpoint(file?.endpoint);
   return file;
 }
 
 export function applyOpenaiKey(home: string, set: ClaudeSecretSet | undefined, boxKey: NodeBoxKey | undefined): string | undefined {
-  checkOpenaiEndpoint(set?.endpoint);
+  checkEndpoint(set?.endpoint);
   return applySecret(join(home, OPENAI_FILE), OPENAI_SHOWN, set, boxKey);
 }
 

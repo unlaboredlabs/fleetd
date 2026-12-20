@@ -40,7 +40,7 @@ function withCode(text: string, status?: number): string {
 
 // A provider can echo a rejected credential in either an HTTP error or a response.failed SSE frame.
 // Buffer only the unfinished line: a token split between network packets must still be removed.
-function sanitized(body: ReadableStream<Uint8Array> | null, redact: (text: string) => string) {
+export function sanitized(body: ReadableStream<Uint8Array> | null, redact: (text: string) => string) {
   if (!body) return null;
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();

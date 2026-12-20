@@ -181,7 +181,7 @@ function requireAdmin(hub: Hub, caller: Caller): void {
   throw new ToolError("forbidden", "Only the workspace's owners and admins change which models are on.", `Ask an owner or admin; they change it on ${AI_PAGE}.`);
 }
 
-const COMPANY_NAME: Record<string, string> = { claude: "Claude", google: "Google", openai: "OpenAI" };
+const COMPANY_NAME: Record<string, string> = { claude: "Claude", google: "Google", openai: "OpenAI", xai: "Grok Build" };
 
 /** A machine that can make Add a model ID's call, and the ChatGPT sign-in it makes it on (`personId`, OpenAI's). */
 type Tester = { machine: string; personId?: string };
@@ -314,7 +314,7 @@ export function register(tools: Registry): void {
     requireRole(caller, "operate");
     requireAdmin(hub, caller);
     const company = input.company;
-    if (!COMPANIES.includes(company)) throw new ToolError("invalid", `${String(company)} is not a company fleetd runs.`, "Use claude, google or openai.");
+    if (!COMPANIES.includes(company)) throw new ToolError("invalid", `${String(company)} is not a company fleetd runs.`, "Use claude, google, openai or xai.");
     const model = input.model;
     const why = validModelId(company, model);
     if (why !== undefined) throw new ToolError("invalid", `Not added: ${why}`, "Type the provider's own model ID.");

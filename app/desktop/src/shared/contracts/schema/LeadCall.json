@@ -3924,7 +3924,8 @@
           "enum": [
             "claude",
             "google",
-            "openai"
+            "openai",
+            "xai"
           ],
           "type": "string"
         },

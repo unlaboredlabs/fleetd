@@ -44,6 +44,8 @@ export const AUDITED_TOOLS = [
   "gemini_key_remove",
   "openai_key_set",
   "openai_key_remove",
+  "xai_key_set",
+  "xai_key_remove",
   "onepassword_set",
   "onepassword_remove",
   "tailnet_connect",

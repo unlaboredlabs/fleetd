@@ -3,7 +3,7 @@
 import type { ClaudeAccount, DecidedBy, MachineId, ProjectRef, ThreadRef } from "../../shared/contracts.ts";
 import { slots } from "../slots/index.ts";
 import { speedOf } from "../../shared/ai_models.ts";
-import { CAP_ACCOUNT_SLOTS, CAP_TURN_ACCOUNT, CAP_MODEL_TURN_ACCOUNT, CAP_CLAUDE_ACCOUNTS, CAP_CODEX, CAP_EXACT_MODEL, CAP_EXACT_REVIEW, CAP_KEY_FALLBACK, CAP_LEAD_GROUP, CAP_MODEL_ACCOUNTS, CAP_PROFILE_NAMES, CAP_SYSTEM_PROMPT, CAP_USAGE_TAGS } from "../../shared/node_link.ts";
+import { CAP_ACCOUNT_SLOTS, CAP_TURN_ACCOUNT, CAP_MODEL_TURN_ACCOUNT, CAP_CLAUDE_ACCOUNTS, CAP_CODEX, CAP_XAI_KEY, CAP_EXACT_MODEL, CAP_EXACT_REVIEW, CAP_KEY_FALLBACK, CAP_LEAD_GROUP, CAP_MODEL_ACCOUNTS, CAP_PROFILE_NAMES, CAP_SYSTEM_PROMPT, CAP_USAGE_TAGS } from "../../shared/node_link.ts";
 import { type LeadInput, leadGroup, runInput } from "../leads/inputs.ts";
 import { current, turnPayer } from "../leads/payer.ts";
 import { accountKey, forLead, forTask, isRefusal, type NodeAccounts, type Whose } from "../claude_accounts/index.ts";
@@ -18,6 +18,7 @@ import type {
   WorktreeBase,
 } from "../../shared/sessions.ts";
 import { jsPrefix } from "../../shared/text.ts";
+import { grokModel } from "../../node/runner/grok_spec.ts";
 import { agyModel } from "../../node/runner/antigravity_spec.ts";
 import { codexModel } from "../../node/runner/codex_spec.ts";
 import type { Hub } from "../api/hub.ts";
@@ -76,7 +77,7 @@ export function runnerProblem(info: RunnerInfo): string | undefined {
 
 /** Whether a session's model runs on Antigravity (`agy`) or OpenAI (`Codex`), whose own sign-in or key it needs, not the
  * machine's Claude login. */
-export const offClaude = (model: string | undefined) => model !== undefined && (agyModel(model) !== undefined || codexModel(model) !== undefined);
+export const offClaude = (model: string | undefined) => model !== undefined && (agyModel(model) !== undefined || codexModel(model) !== undefined || grokModel(model) !== undefined);
 
 /** Whether a thread runs off Claude (on Antigravity or OpenAI), by its model as the machine stream or the stored thread last had it. */
 export function threadOffClaude(hub: Hub, r: ThreadRef): boolean {
@@ -99,12 +100,15 @@ export function threadModel(hub: Hub, r: ThreadRef): string | undefined {
 /** The runtime `model` needs that the node linked on `m` runs a release without ("Codex"), or undefined: it has it, the
  * model needs none, or no node is linked to say. The same check refuses the launch or send below. */
 export function missingRuntime(hub: Hub, m: MachineId, model: string | undefined): string | undefined {
+  if (model && grokModel(model) && !nodeCan(hub, m, CAP_XAI_KEY)) return "Grok Build";
   return model && codexModel(model) && !nodeCan(hub, m, CAP_CODEX) ? "Codex" : undefined;
 }
 
 /** A linked node that predates the migration may finish its runs but must not start another legacy runner. */
-function requireCodex(hub: Hub, m: MachineId, op: "launch" | "send", model: string | undefined): void {
-  if (missingRuntime(hub, m, model) !== undefined)
+function requireRuntime(hub: Hub, m: MachineId, op: "launch" | "send", model: string | undefined): void {
+  const missing = missingRuntime(hub, m, model);
+  if (missing === "Grok Build") throw ExecutorError.failed(m, op, "This machine needs a fleetd update to run Grok Build.", "Update fleetd on the machine, then try again.");
+  if (missing !== undefined)
     throw ExecutorError.failed(m, op, "This machine needs a fleetd update to run OpenAI models on Codex.", "Update fleetd on the machine, then try again.");
 }
 
@@ -186,7 +190,7 @@ export async function launch(hub: Hub, m: MachineId, input: LaunchInput, options
   // they on a Claude account: on the provider's account the work's person chose (model_accounts), recorded as its
   // thread's account below.
   const model = options.model?.[0] ?? chosen?.model;
-  requireCodex(hub, m, "launch", model);
+  requireRuntime(hub, m, "launch", model);
   if (providerOf(model) !== undefined) {
     const { claudeAccount: _, ...rest } = options;
     options = rest;
@@ -260,7 +264,7 @@ export async function launch(hub: Hub, m: MachineId, input: LaunchInput, options
     throw ExecutorError.failed(m, "launch", "This machine cannot guarantee the assigned review model and effort. Update its node and retry.");
   }
   // Again on the link the call goes out on: the node may have relinked older while the launch was prepared.
-  requireCodex(hub, m, "launch", model);
+  requireRuntime(hub, m, "launch", model);
   const onHanded = input.beforeDispatch?.();
   const out = await ex.callPatient(m, "launch", { op: "launch", ...call }, LAUNCH_TIMEOUT_MS, onHanded);
   if ((call.exactModel || call.exactReview) && (out.kind !== "launched" || out.summary.model !== call.model || out.summary.effort !== call.effort)) {
@@ -516,7 +520,7 @@ async function sendWithin(
     const active = ex.synchronizedThread(r);
     if (active?.activeRunId && (!active.turnRunIds?.length || active.turnRunIds.some(id => leadGroup(hub, project, runInput(hub, project, r, id)) !== group))) mode = "plain";
   }
-  if (!nodeCan(hub, r.machineId, CAP_CODEX)) requireCodex(hub, r.machineId, "send", threadModel(hub, r));
+  if (!nodeCan(hub, r.machineId, CAP_CODEX) || !nodeCan(hub, r.machineId, CAP_XAI_KEY)) requireRuntime(hub, r.machineId, "send", threadModel(hub, r));
   const claudeAccount = turnAccount(hub, r, project, input, retry);
   const modelAccount = modelTurnAccount(hub, r, project, input, retry);
   // The turn's own leave to go on on the workspace's key at its plan's limit: a session moving to it takes this one.

@@ -136,6 +136,7 @@ export function personModel(setup: Setup, p: Person): PersonModel {
 function store_(hub: Hub, name: unknown): ModelAccountStore {
   const provider = providerFor(name);
   if (provider === undefined) throw new ToolError("invalid", `This workspace knows no provider ${String(name)}.`, "Update the workspace's fleetd.");
+  if (provider.name === "xai") throw new ToolError("invalid", "Grok Build uses the workspace's xAI key.", "Open Settings › Providers › Grok Build.");
   return new ModelAccountStore(hub.db, provider);
 }
 

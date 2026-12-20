@@ -6,7 +6,7 @@
 // and the hub relays that box to it as a save would, with the key's endpoint. The hub passes the box through once and
 // keeps only the fingerprint, never the value. The agents' Mac runs no agents and never gets one.
 import type { ClaudeAccount, ClaudeSealedOn } from "../../shared/contracts.ts";
-import { CAP_ACCOUNT_SLOTS, CAP_CLAUDE_RESEAL, CAP_GEMINI_KEY, CAP_OPENAI_KEY, CAP_SECRET_RESEAL } from "../../shared/node_link.ts";
+import { CAP_ACCOUNT_SLOTS, CAP_CLAUDE_RESEAL, CAP_GEMINI_KEY, CAP_OPENAI_KEY, CAP_XAI_KEY, CAP_SECRET_RESEAL } from "../../shared/node_link.ts";
 import type { Hub } from "../api/hub.ts";
 import { executors } from "../executor/index.ts";
 import { link } from "../link/index.ts";
@@ -132,6 +132,23 @@ function held(hub: Hub, s: ClaudeAccountStore): Held[] {
         const now = s.openaiKey();
         const on = now && holding(now.sealedOn, m, fp);
         if (now && on) s.putOpenaiKey({ ...now, sealedOn: on });
+      },
+    });
+  }
+  const xai = s.xaiKey();
+  if (xai) {
+    const { endpoint } = xai;
+    out.push({
+      what: "the workspace's xAI key",
+      on: xai.sealedOn,
+      takes: CAP_XAI_KEY,
+      seals: CAP_XAI_KEY,
+      reseal: (to) => ({ op: "xai_key_reseal", to }),
+      put: (sealed) => ({ op: "xai_key", set: { sealed, ...(endpoint !== undefined ? { endpoint } : {}) } }),
+      record: (m, fp) => {
+        const now = s.xaiKey();
+        const on = now && holding(now.sealedOn, m, fp);
+        if (now && on) s.putXaiKey({ ...now, sealedOn: on });
       },
     });
   }

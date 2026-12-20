@@ -16,7 +16,7 @@ import type { ClaudeAccount, VaultImportCandidate, VaultImportError } from "../.
 import type { VaultImportRead } from "../../shared/sessions.ts";
 import { homeDir, type Env } from "../util.ts";
 import type { NodeFrame } from "../wire.ts";
-import { API_KEY_ENV, applyAccount, applyGeminiKey, applyOpenaiKey, BASE_URL_ENV, EndpointRefused, endpointSilent, envFor, geminiKey, openaiKey, OAUTH_TOKEN_ENV, opened, providerModels, putOn, resealAccount, resealTo, tryAccount, tryAccountApi, tryGeminiKey, tryOpenaiKey } from "./accounts.ts";
+import { API_KEY_ENV, applyAccount, applyGeminiKey, applyOpenaiKey, applyXaiKey, keyFileOf, BASE_URL_ENV, EndpointRefused, endpointSilent, envFor, geminiKey, openaiKey, OAUTH_TOKEN_ENV, opened, providerModels, putOn, resealAccount, resealTo, tryAccount, tryAccountApi, tryGeminiKey, tryOpenaiKey } from "./accounts.ts";
 import { testModel } from "./model_test.ts";
 import { ghRepoList, repoClone } from "./clone.ts";
 import { landedLog } from "./landed.ts";
@@ -71,6 +71,9 @@ export const OPS = [
   "openai_key",
   "openai_key_reseal",
   "openai_key_test",
+  "xai_key",
+  "xai_key_reseal",
+  "xai_key_test",
   "onepassword_token_reseal",
   "model_signin",
   "claude_signin",
@@ -241,9 +244,19 @@ export async function nodeCall(ctx: CallContext, call: Extract<SessionCall, { op
       const sealed = asInvalid(() => resealTo(openaiKey(home), call.to, "the workspace's OpenAI key"));
       return { kind: "secret_resealed", ...(sealed ? { sealed } : {}) };
     }
+    case "xai_key": {
+      const fingerprint = asInvalid(() => applyXaiKey(home, call.set, ctx.boxKey));
+      return { kind: "xai_key_saved", ...(fingerprint ? { fingerprint } : {}) };
+    }
+    case "xai_key_reseal": {
+      const sealed = asInvalid(() => resealTo(keyFileOf(home, "xai")?.value, call.to, "the workspace's xAI key"));
+      return { kind: "secret_resealed", ...(sealed ? { sealed } : {}) };
+    }
+    case "xai_key_test":
     case "openai_key_test": {
       try {
-        await tryOpenaiKey(home);
+        if (call.op === "xai_key_test") await providerModels(home, "xai");
+        else await tryOpenaiKey(home);
         return { kind: "claude_account_tested", ok: true };
       } catch (error) {
         const refused = error instanceof EndpointRefused && [400, 401, 403].includes(error.status);
