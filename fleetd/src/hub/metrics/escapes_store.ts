@@ -176,7 +176,7 @@ function tasksOf(c: Database, changeId: string): TaskFold[] {
       else if (typeof e.inputTokens === "number" || typeof e.cacheReadTokens === "number") {
         // OpenAI reports the cached prefix inside inputTokens, not alongside it.
         const cached = n("cacheReadTokens") + n("cacheWriteTokens");
-        const inclusive = typeof e.model === "string" && companyOf(e.model) === "openai";
+        const inclusive = typeof e.model === "string" && ["openai", "xai"].includes(companyOf(e.model));
         tokens = (tokens ?? 0) + n("inputTokens") + (inclusive ? 0 : cached) + n("runOutputTokens");
       }
     }

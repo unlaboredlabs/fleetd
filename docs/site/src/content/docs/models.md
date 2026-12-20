@@ -41,7 +41,7 @@ Two picks decide which, both in **Settings › AI**:
 Both start on **Auto**:
 
 - **Leads** on Auto run on the strongest model switched on, of a company you've connected: Claude first, then Google
-  Antigravity, then OpenAI.
+  Antigravity, then OpenAI, then Grok Build.
 - **Agents** on Auto: the lead picks a model for each piece of work. fleetd tells it which models are switched on and
   what each is for: the strongest for design and anything subtle, a faster one for a small, clear change. Reviews run
   on the strongest.
@@ -141,6 +141,20 @@ Workspaces from before Settings › AI had profiles. Nothing you set is lost:
 - **Allowed profiles** are gone. A bot that allowed exactly one profile besides the default has that one as its own
   **Agents** pick.
 - Each person's **Runs on** choice is gone: fleetd runs your work on your plan, then on the workspace's key.
+
+## Grok Build {#grok-build}
+
+1. As an owner or admin, make an API key in the [xAI Console](https://console.x.ai/team/default/api-keys).
+2. In **Settings › AI & models**, find **Grok Build** under **Providers**. Choose **Add an API key**, paste it and press
+   **Save**. The app seals the key to your machines and tests it.
+3. Pick **Grok 4.7** for a lead, writer or reviewer. To use **Grok 4.6**, turn it on under **Available models** first.
+
+fleetd installs the official Grok Build CLI on the machine that runs the agent. Use a workspace API key, not a
+personal Grok subscription or a bot variable. xAI bills the key's account. In the row's **⋯** menu you can test,
+replace or remove the key and choose whether members can use workspace keys.
+
+An xAI key doesn't sign you in to X. X Search can find public posts; it can't post as your account or give agents
+unlimited X API access.
 
 ## Gemini models {#gemini}
 

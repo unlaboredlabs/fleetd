@@ -70,6 +70,14 @@ export const GOOGLE_WORDS: SetupWords = {
   place: "Settings › AI",
 };
 
+export const XAI_WORDS: SetupWords = {
+  account: () => "The workspace's xAI key",
+  connect: () => "Save the workspace's xAI key in Settings › Providers › Grok Build",
+  refusal: () => "Waiting for access to the workspace's xAI key.",
+  subscribe: "ask an admin for access to the workspace's xAI key",
+  place: "Settings › Providers › Grok Build",
+};
+
 export const OPENAI_WORDS: SetupWords = {
   account: (a) => (a.kind === "hub" ? "The workspace's OpenAI key" : "The ChatGPT sign-in this runs on"),
   connect: (a) =>
@@ -159,6 +167,7 @@ export class Setup {
     if ("removed" in whose) return { kind: "refused", ...(whose.why ?? { message: "This order's starter is no longer on this workspace.", fix: "Tell an admin the order is waiting." }) };
     // Nothing set up: the machines' own login is the owner's, so it runs only the owner's and the hub's work; a member's
     // waits for their own sign-in.
+    if (this.provider === "xai" && !this.hubApi) return { kind: "refused", message: this.words.refusal(""), fix: this.words.connect({ kind: "hub" }) + "." };
     if (!this.configured() && ("hub" in whose || whose.person === this.owner)) return { kind: "machine_login" };
     const hub: Way = { account: { kind: "hub" }, held: this.hubHeld() };
     let ways: Way[];

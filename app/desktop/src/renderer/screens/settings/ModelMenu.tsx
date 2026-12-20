@@ -165,7 +165,7 @@ export function ModelMenu(props: {
   };
 
   const trigger = reviewer
-    ? pinned === undefined ? props.label : quiet(nameOf(models, pinned), EFFORT_WORD[pinned.reasoning])
+    ? pinned === undefined ? props.label : quiet(nameOf(models, pinned), modelOf(models, pinned)?.efforts.length === 0 ? "" : EFFORT_WORD[pinned.reasoning])
     : value === undefined
       ? "Workspace's"
       : pinned === undefined
@@ -276,7 +276,7 @@ export function ModelMenu(props: {
                       ))}
                     </span>
                   )}
-                  {e.kind !== "model" || level === undefined ? null : reviewer || (i === lit && levels.length > 1) ? (
+                  {e.kind !== "model" || level === undefined ? null : (reviewer && levels.length > 0) || (i === lit && levels.length > 1) ? (
                     <span className={m.levels} role="group" aria-label={`${e.name}'s reasoning`}>
                       {levels.map((l) => (
                         <button

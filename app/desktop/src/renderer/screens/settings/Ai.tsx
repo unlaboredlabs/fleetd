@@ -1,5 +1,5 @@
 // Settings › AI (#/settings/ai; Workspace › Providers' links land here too): what agents think with, for everyone in
-// the workspace. On top the three companies as equals, Claude, Google Antigravity and OpenAI, each one row: its name,
+// the workspace. On top the providers as equals, Claude, Google Antigravity, OpenAI and Grok Build, each one row: its name,
 // how it is connected beside it (signed in, the API key), who runs on what in its hover, and its controls: Sign in with
 // your own plan, Use an API key beside it as a quiet link (the workspace's key, an admin's), and once connected a menu
 // for the rest. Whether members' work may run on the key is a check in that menu. A form opens in place under its row.
@@ -37,9 +37,10 @@ const useOpenai = (): OpenaiStatusOutput | undefined => useToolQuery("openai_sta
 export type Company = "claude" | "google" | "openai";
 
 /** Each company as the page names it: its row, its sign-in, where its keys are made. */
-const COMPANY: Record<Company, { name: string; signIn: string; keysAt: string; keysUrl: string; keyHint: string }> = {
+const COMPANY: Record<Company | "xai", { name: string; signIn: string; keysAt: string; keysUrl: string; keyHint: string }> = {
   claude: { name: "Claude", signIn: "Sign in with Claude", keysAt: "the Claude Console", keysUrl: CONSOLE_KEYS, keyHint: KEY_PLACEHOLDER },
   google: { name: "Google Antigravity", signIn: "Sign in with Google", keysAt: "Google AI Studio", keysUrl: "https://aistudio.google.com/apikey", keyHint: "AIza…" },
+  xai: { name: "Grok Build", signIn: "", keysAt: "the xAI Console", keysUrl: "https://console.x.ai/team/default/api-keys", keyHint: "xai-…" },
   openai: { name: "OpenAI", signIn: "Sign in with ChatGPT", keysAt: "OpenAI's platform", keysUrl: "https://platform.openai.com/api-keys", keyHint: "sk-…" },
 };
 
@@ -124,7 +125,7 @@ export function AiPage() {
 }
 
 /**
- * The three companies, as equals: Settings › AI's rows, and Get started's and the setup guide's. `planLater`: a cloud
+ * The providers, as equals: Settings › AI's rows, and Get started's and the setup guide's. `planLater`: a cloud
  * workspace whose computers aren't bought yet, where a plan's sign-in has nowhere to run: each row's Sign in, its hover
  * saying it comes after you subscribe, calls this instead (Get started goes on to Start's checkout).
  */
@@ -136,6 +137,7 @@ export function CompanyList({ planLater }: { planLater?: ((company: Company) => 
       <ClaudeRow planLater={planLater} />
       <GoogleRow planLater={planLater} />
       <OpenaiRow planLater={planLater} />
+      <GrokRow />
     </SettingsList>
   );
 }
@@ -184,7 +186,7 @@ const membersLine = (members: boolean | undefined): string | null =>
  * say, and Cancel puts a sign-in away.
  */
 function CompanyRow(props: {
-  company: Company;
+  company: Company | "xai";
   /** Its reads answered: until then, no control. */
   ready: boolean;
   words: string | undefined;
@@ -299,7 +301,7 @@ function CompanyRow(props: {
  * already when one is saved). Replacing a key, an empty field keeps the saved one.
  */
 function KeyForm(props: {
-  company: Company;
+  company: Company | "xai";
   members: boolean | undefined;
   saved: Key | undefined;
   /** Claude's endpoint field starts on Anthropic's own and says when a tailnet address needs Tailscale. */
@@ -381,7 +383,7 @@ function KeyForm(props: {
 }
 
 /** Gemini's and OpenAI's keys go to main to be sealed to each machine, as Claude's do (useSave). */
-function useSealKey(account: "gemini" | "openai", read: "antigravity_status" | "openai_status") {
+function useSealKey(account: "gemini" | "openai" | "xai", read: "antigravity_status" | "openai_status" | "xai_status") {
   const { hub } = useDataLayer();
   const cloud = useHub().cloud === true;
   const machines = useMachines();
@@ -399,7 +401,7 @@ function useSealKey(account: "gemini" | "openai", read: "antigravity_status" | "
 }
 
 /** A key's Test, run by its menu and right after the key is saved: the verdict, kept as the key's last test. */
-function useKeyTest(tool: "gemini_key_test" | "openai_key_test", read: "antigravity_status" | "openai_status") {
+function useKeyTest(tool: "gemini_key_test" | "openai_key_test" | "xai_key_test", read: "antigravity_status" | "openai_status" | "xai_status") {
   const hubCall = useHubCall();
   const refetch = useRefetch();
   return (): Promise<Tried> =>
@@ -821,18 +823,33 @@ function GoogleRow({ planLater }: { planLater: ((company: Company) => void) | un
 }
 
 function OpenaiRow({ planLater }: { planLater: ((company: Company) => void) | undefined }) {
+  return <ProviderRow provider="openai" status={useOpenai()} plan={usePlan("openai")} planLater={planLater} />;
+}
+
+function GrokRow() {
+  const live = useLive();
+  const status = useToolQuery("xai_status", noInput, { enabled: live }).data;
+  const models = useToolQuery("ai_models_get", noInput, { enabled: live }).data?.companies.find((item) => item.company === "xai")?.models;
+  return <ProviderRow provider="xai" status={status} models={models?.map((model) => model.name).join(", ")} />;
+}
+
+function ProviderRow({ provider, status, plan, planLater, models }: {
+  provider: "openai" | "xai";
+  status: OpenaiStatusOutput | undefined;
+  plan?: ReturnType<typeof usePlan>;
+  planLater?: ((company: Company) => void) | undefined;
+  models?: string | undefined;
+}) {
   const { members, setMembers, problem, botNames } = useShared();
   const admin = useAdministers();
-  const status = useOpenai();
-  const plan = usePlan("openai");
   const noMachine = useNoMachine();
   const nowMs = useNow(true, 60_000);
   const hubCall = useHubCall();
   const refetch = useRefetch();
   const row = useRowState();
-  const seal = useSealKey("openai", "openai_status");
-  const keyTest = useKeyTest("openai_key_test", "openai_status");
-  const sub = plan.me?.subscription;
+  const seal = useSealKey(provider, `${provider}_status`);
+  const keyTest = useKeyTest(`${provider}_key_test`, `${provider}_status`);
+  const sub = plan?.me?.subscription;
   const key = status?.teamKey;
   const keyIn = status?.keyIn ?? [];
   const connected = sub !== undefined || key !== undefined || keyIn.length > 0;
@@ -840,7 +857,7 @@ function OpenaiRow({ planLater }: { planLater: ((company: Company) => void) | un
     sub === undefined ? null : sub.plan === undefined ? "Signed in" : `Signed in · ${sub.plan}`,
     key !== undefined ? "API key" : keyIn.length === 0 ? null : `Key in ${keyIn.length === 1 ? "1 bot" : `${keyIn.length} bots`}`,
   ]);
-  const [mine, leads] = runsOnSaid(plan.me?.runsOn, plan.leadsRunOn, [], plan.me?.person.personId, noMachine);
+  const [mine, leads] = runsOnSaid(plan?.me?.runsOn, plan?.leadsRunOn, [], plan?.me?.person.personId, noMachine);
   const hint = [
     mine,
     sub === undefined || sub.sealedOn.length === 0 ? null : sealedLine(sub.sealedOn),
@@ -850,7 +867,7 @@ function OpenaiRow({ planLater }: { planLater: ((company: Company) => void) | un
   ]
     .filter((l) => l !== null)
     .join(" ");
-  const signIn = plan.me !== undefined && sub === undefined ? signInPress("openai", planLater, () => row.setPanel({ kind: "plan" })) : undefined;
+  const signIn = plan?.me !== undefined && sub === undefined ? signInPress("openai", planLater, () => row.setPanel({ kind: "plan" })) : undefined;
   const addKey = admin && key === undefined ? () => row.setPanel({ kind: "key" }) : undefined;
   const more: Item[] = [
     ...(admin && key !== undefined
@@ -865,10 +882,10 @@ function OpenaiRow({ planLater }: { planLater: ((company: Company) => void) | un
             danger: true as const,
             onSelect: () =>
               row.setRemoving({
-                title: "Remove the workspace's OpenAI API key?",
-                description: "Each machine forgets it. Agents on OpenAI run on their person's ChatGPT sign-in from their next start.",
+                title: `Remove the workspace's ${provider === "xai" ? "xAI" : "OpenAI"} API key?`,
+                description: provider === "xai" ? "Each machine forgets it. Grok Build agents need a new key to run." : "Each machine forgets it. Agents on OpenAI run on their person's ChatGPT sign-in from their next start.",
                 action: "Remove",
-                onRemove: () => hubCall("openai_key_remove", {}).then(() => (row.setTried(undefined), refetch(["openai_status", "model_accounts_get", "setup_list", "ai_models_get", "ai_picks_get"]))),
+                onRemove: () => hubCall(`${provider}_key_remove`, {}).then(() => (row.setTried(undefined), refetch([`${provider}_status`, "model_accounts_get", "setup_list", "ai_models_get", "ai_picks_get"]))),
               }),
           },
         ]
@@ -877,11 +894,11 @@ function OpenaiRow({ planLater }: { planLater: ((company: Company) => void) | un
   const close = () => row.setPanel(undefined);
   return (
     <CompanyRow
-      company="openai"
-      ready={status !== undefined || plan.answered}
-      words={row.testing ? joinWords([words ?? null, "Checking the key…"]) : words}
+      company={provider}
+      ready={status !== undefined || plan?.answered === true}
+      words={row.testing ? joinWords([words ?? null, "Checking the key…"]) : words ?? models}
       works={row.testing ? undefined : passed(row.tried, key?.lastTest, nowMs)}
-      hint={hint}
+      hint={hint || (provider === "xai" ? "An owner or admin can add an API key from the xAI Console." : "")}
       connected={connected}
       signIn={signIn}
       later={planLater !== undefined}
@@ -892,7 +909,7 @@ function OpenaiRow({ planLater }: { planLater: ((company: Company) => void) | un
       onCancel={row.panel?.kind === "key" ? undefined : close}
       notices={
         <>
-          {plan.me?.runsOn.kind === "refused" ? (
+          {plan?.me?.runsOn.kind === "refused" ? (
             <Notice tone="warning">
               <HubText>{`${plan.me.runsOn.message} ${plan.me.runsOn.fix}`}</HubText>
             </Notice>
@@ -902,10 +919,10 @@ function OpenaiRow({ planLater }: { planLater: ((company: Company) => void) | un
         </>
       }
     >
-      <AccountList company="openai" me={plan.me} row={row} nowMs={nowMs} />
+      {plan === undefined ? null : <AccountList company="openai" me={plan.me} row={row} nowMs={nowMs} />}
       {row.panel?.kind === "plan" ? <PlanSignIn provider="openai" onDone={close} /> : null}
       {row.panel?.kind === "key" ? (
-        <KeyForm company="openai" members={members} saved={key} onSave={(k, e) => seal(k, e).then((failed) => (failed === null ? (close(), row.test(keyTest), null) : failed))} onCancel={close} />
+        <KeyForm company={provider} members={members} saved={key} onSave={(k, e) => seal(k, e).then((failed) => (failed === null ? (close(), row.test(keyTest), null) : failed))} onCancel={close} />
       ) : null}
       {row.removing === undefined ? null : <ConfirmRemove {...row.removing} onClose={() => row.setRemoving(undefined)} />}
     </CompanyRow>

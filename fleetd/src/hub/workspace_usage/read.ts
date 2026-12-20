@@ -351,6 +351,7 @@ function ratesFor(model: string): TokenRates {
   if (m.includes("neon") || m.includes("pro")) return [2.5, 2.5, 0.25, 15];
   if (m.includes("gemini") || m.startsWith("antigravity/")) return [1.25, 1.25, 0.125, 10];
   if (m.includes("luna") || m.includes("mini") || m.includes("nano")) return [0.4, 0.4, 0.04, 1.6];
+  if (m.startsWith("grok-") || m.startsWith("xai/")) return [2, 2, 0.5, 6];
   if (m.startsWith("gpt-") || m.startsWith("openai/")) return [2.5, 2.5, 0.25, 15];
   return [4, 5, 0.4, 20];
 }
@@ -370,8 +371,8 @@ export function estimateReviewCostUsd(
   const [inRate, writeRate, readRate, outRate] = ratesFor(model);
   const company = familyOf(model);
   const cached = tokens.cacheReadTokens + tokens.cacheWriteTokens;
-  const uncached = company === "openai" ? Math.max(0, tokens.inputTokens - cached) : tokens.inputTokens;
-  const totalInputTokens = company === "openai" ? Math.max(tokens.inputTokens, cached) : tokens.inputTokens + cached;
+  const uncached = company === "openai" || company === "xai" ? Math.max(0, tokens.inputTokens - cached) : tokens.inputTokens;
+  const totalInputTokens = company === "openai" || company === "xai" ? Math.max(tokens.inputTokens, cached) : tokens.inputTokens + cached;
   const cost =
     (uncached * inRate + tokens.cacheWriteTokens * writeRate + tokens.cacheReadTokens * readRate + tokens.outputTokens * outRate) /
     1_000_000;
@@ -404,7 +405,7 @@ export function reviewUsage(rows: readonly ReviewSpanRow[]): WorkspaceUsageRevie
     const model =
       (typeof extra.model === "string" && extra.model.trim() ? extra.model.trim() : undefined) ??
       (r.model && r.model.trim() ? r.model.trim() : undefined) ??
-      (r.profile && /^(claude-|gemini-|gpt-|antigravity\/|openai\/)/i.test(r.profile) ? r.profile : undefined) ??
+      (r.profile && /^(claude-|gemini-|gpt-|grok-|xai\/|antigravity\/|openai\/)/i.test(r.profile) ? r.profile : undefined) ??
       "claude-opus-5-5";
     const company = familyOf(model);
     const key = `${company}\u0000${model}`;

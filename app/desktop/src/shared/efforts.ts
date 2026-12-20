@@ -27,6 +27,13 @@ const NO_XHIGH: Effort[] = ["low", "medium", "high", "max"];
 /** The levels `model` (a profile's model: `claude-…`, `gemini-…`, `antigravity/…`, `gpt-…`, `openai/…`, any of them
  * behind a routing prefix) takes, lowest first; none for a model without effort. */
 export function effortsOf(model: string): Effort[] {
+  if (model.startsWith("grok-") || model.startsWith("xai/")) {
+    const id = model.replace(/^xai\//u, "");
+    if (id === "grok-4.7" || id === "grok-4.6") return UP_TO_XHIGH;
+    if (id === "grok-4.5") return UP_TO_HIGH;
+    if (id === "grok-4.3") return ["low", "medium"];
+    return [];
+  }
   // Behind a proxy's routing prefix (`cyber/claude-…`), the model after it.
   const routed = model.lastIndexOf("/");
   if (routed > 0 && !/^(antigravity|openai)\//u.test(model)) return effortsOf(model.slice(routed + 1));

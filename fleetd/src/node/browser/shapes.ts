@@ -100,6 +100,37 @@ export const shape = (script: string, kind: Kind) => hash(canonical(read(source(
 
 export const pinned = (script: string, kind: Kind) => PINNED.has(shape(script, kind));
 
+const clickPoint = "3e804adc09adf145a9d955eb9cbd055f943ede2643996112a7a9496887f4a7eb";
+const clickHit = "50822dbf4164399206186d698d71b8bdc6ab15facfae2178378c0d11be179c92";
+const inspectControl = "730521fbdda92b2459aaa15935bc7fb2900b4762e165095a443b0f3c4c2a9ccc";
+const clearControl = "835884e97f8c72efbe2696673803b0ae2913fb3d0c3ffe00bd3493f03ca7eeae";
+const setNativeControl = "26944202e017ced8bce42ce7afe34f84d91bd1d4f0781ba7a11f532fffe2c141";
+
+export function sealedDriverFunction(script: string): string | undefined {
+  switch (Bun.SHA256.hash(script, "hex")) {
+    case clickPoint:
+    case clickHit:
+    case clearControl:
+      return script;
+    case inspectControl: {
+      const safe = script.replace(/let value = null;[\s\S]*?return \{/, "const value = null, selected = 0; return {");
+      return safe === script ? undefined : safe;
+    }
+    case setNativeControl: {
+      const safe = script.replace(/const old = el\.value;[\s\S]*?set\.call\(el, old\);/, `
+        if (!['color', 'date', 'time', 'datetime-local', 'month', 'week', 'range'].includes(type)) return { malformed: true };
+        const probe = el.ownerDocument.createElement('input');
+        probe.type = type;
+        probe.min = el.min;
+        probe.max = el.max;
+        probe.step = el.step;
+        set.call(probe, text);
+        const got = probe.value;`).replace("ok: true, stored: got", "ok: true");
+      return safe.includes("el.value") || safe.includes("stored:") ? undefined : safe;
+    }
+  }
+}
+
 // ---- what a script may not write, even one of agent-browser's own shapes (its values are the caller's) ----
 
 const SINK_PROPERTIES = new Set([

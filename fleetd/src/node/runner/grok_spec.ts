@@ -1,0 +1,55 @@
+import type { Effort } from "../../shared/contracts.ts";
+import { effortsOf, nearestBelow } from "../../shared/efforts.ts";
+import { type AcpSpec, spec as acpSpec } from "./antigravity_spec.ts";
+
+export { ACP_ENV } from "./antigravity_spec.ts";
+export const RUNNER = "grok";
+export const TESTED = "2.0.25";
+export const RELEASE = {
+  version: TESTED,
+  url: (target: string) => `https://storage.googleapis.com/grok-build-public-artifacts/cli/unified/agent-host-${TESTED}-${target}`,
+  sha256: {
+    "linux-x86_64": "beab55874d800d0c12946f349f2508e83c64cf4773c03f377611dafcf30e6f6f",
+    "linux-aarch64": "c44083e5302bb9eae96ab6d2a8b6509d26e871dec356832dd3e60c4cbf7f4f0e",
+    "macos-x86_64": "f446db804e8bf2384a7cdb6d72dbd1c0974f1cdb677ecaf03e68e9eba9c20bc9",
+    "macos-aarch64": "56a61d1d2a0636ef581fa187f9e1eaf13d707576035c8bfb06453c6737428ad6",
+  } as Readonly<Record<string, string>>,
+};
+export const TRANSCRIPT_PATHS = ["agent-host/sessions", "agent-host/data.sqlite"];
+export const KEY_ENV = "XAI_API_KEY";
+export const ENDPOINT_ENV = "GROK_XAI_API_BASE_URL";
+export const DEFAULT_ENDPOINT = "https://api.x.ai/v1";
+export const PREFIX = "xai/";
+export const grokModel = (model: string): string | undefined =>
+  model.startsWith(PREFIX) ? model.slice(PREFIX.length) || undefined : model.startsWith("grok-") ? model : undefined;
+
+export type Auth = { kind: "key"; key: string; endpoint?: string };
+export function args(model: string, effort: Effort): string[] {
+  const id = grokModel(model) ?? model;
+  const levels = effortsOf(`${PREFIX}${id}`);
+  const reasoning = levels.length ? ["--reasoning-effort", nearestBelow(levels, effort)] : [];
+  return ["--no-auto-update", "--no-subagents", "--no-memory", "--model", id, ...reasoning, "agent", "stdio"];
+}
+
+export function spawnEnv(env: Record<string, string>, auth: Auth, home: string): Record<string, string> {
+  if (!auth.key) throw new Error("Grok Build needs the workspace's xAI key.");
+  const clean = Object.fromEntries(Object.entries(env).filter(([name]) => !/^(?:GROK_|XAI_|CURSOR_|ANTHROPIC_|OPENAI_|GEMINI_|CLAUDE_CODE_OAUTH_TOKEN)/u.test(name)));
+  return {
+    ...clean,
+    GROK_HOME: home,
+    GROK_DISABLE_AUTOUPDATER: "1",
+    GROK_SUBAGENTS: "0",
+    GROK_MEMORY: "0",
+    GROK_GOAL: "0",
+    [KEY_ENV]: auth.key,
+    [ENDPOINT_ENV]: auth.endpoint ?? DEFAULT_ENDPOINT,
+  };
+}
+
+export function spec(options: Omit<Parameters<typeof acpSpec>[0], "auth"> & { auth: Auth }): AcpSpec {
+  const model = grokModel(options.model);
+  if (!model) throw new Error(`Not a Grok Build model: ${options.model}`);
+  const { compactAt: _, ...common } = acpSpec(options);
+  const effort = effortsOf(options.model).length ? common.effort : "";
+  return { ...common, agent: RUNNER, model, effort, exactModel: true, authMethod: "xai.api_key" };
+}

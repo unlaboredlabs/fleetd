@@ -29,6 +29,8 @@ const MODELS: JsonObject[] = [
   ["gpt-6.2-sol", "GPT-6.2 Sol (OpenAI)", false],
   ["gpt-6.3-astra", "GPT-6.3 Astra (OpenAI)", false],
   ["gpt-6-luna", "GPT-6 Luna (OpenAI)", false],
+  ["grok-4.7", "Grok 4.7 (Grok Build)", false],
+  ["grok-4.6", "Grok 4.6 (Grok Build)", false],
 ].map(([id, displayName, fast]) => ({ id, displayName, fast }) as JsonObject);
 
 /** The workspace's Which profile for what, as a hub folds the old notes into it. */
@@ -82,6 +84,8 @@ const CATALOG: JsonObject[] = [
   row("openai", "gpt-6.3-astra", "GPT-6.3 Astra", ALL, "strong and quicker", false, { speeds: ["fast"] }),
   row("openai", "gpt-6.1-terra", "GPT-6.1 Terra", ALL, "fast", false, { speeds: ["fast"] }),
   row("openai", "gpt-6-luna", "GPT-6 Luna", ALL, "fastest, cheapest", false, { speeds: ["fast"] }),
+  row("xai", "grok-4.7", "Grok 4.7", TO_XHIGH, "", true),
+  row("xai", "grok-4.6", "Grok 4.6", TO_XHIGH, "", false),
 ];
 
 /** The models switched on, as ai_picks_get answers them. */
@@ -91,7 +95,7 @@ export const AI_MODELS: JsonObject[] = CATALOG.filter((m) => m["enabled"] === tr
 export function answerAiModels(f: Fixture, canEdit = true): void {
   f.answer("ai_models_get", {}, {
     canEdit,
-    companies: ["claude", "google", "openai"].map((company) => ({
+    companies: ["claude", "google", "openai", "xai"].map((company) => ({
       company,
       connected: true,
       source: company === "claude" ? "live" : "fallback",

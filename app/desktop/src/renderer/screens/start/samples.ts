@@ -22,10 +22,10 @@ const picked = { at: "picked", repo: "sam-dev/notes-api" } as const;
 const open = { at: "open" } as const;
 const claudeDone = { at: "done", what: "Your plan" } as const;
 /** The model step, nothing connected yet on the cloud before paying: a plan's sign-in comes after the checkout. */
-const model = { picked: "claude", claude: open, google: open, openai: open, laterOk: true } as const;
-const modelDone = { picked: "claude", claude: claudeDone, google: open, openai: open } as const;
+const model = { picked: "claude", claude: open, google: open, openai: open, xai: open, laterOk: true } as const;
+const modelDone = { picked: "claude", claude: claudeDone, google: open, openai: open, xai: open } as const;
 /** Self-hosted: Claude logged in on the workspace's machine. */
-const selfModel = { picked: "claude", claude: { at: "done", what: "Logged in on devbox" }, google: open, openai: open } as const;
+const selfModel = { picked: "claude", claude: { at: "done", what: "Logged in on devbox" }, google: open, openai: open, xai: open } as const;
 const PLANS = [
   { key: "solo", name: "Solo", priceCents: 2000, creditsCents: 3000, agentsAtOnce: 25 },
   { key: "team", name: "Team", priceCents: 5000, creditsCents: 7500, agentsAtOnce: 100 },
@@ -55,9 +55,9 @@ export const SAMPLES = {
   // sign-in comes after the checkout; a key being tested; bought, signed in on fleetd's computers.
   model: { ...owner, repo: picked, model, run: buy },
   "model-testing": { ...owner, repo: picked, model: { ...model, claude: { at: "open", testing: true } }, run: buy },
-  "model-paid": { ...owner, repo: picked, model: { picked: "claude", claude: open, google: open, openai: open }, run: { at: "fleetd", what: "Solo plan" } },
+  "model-paid": { ...owner, repo: picked, model: { picked: "claude", claude: open, google: open, openai: open, xai: open }, run: { at: "fleetd", what: "Solo plan" } },
   // Self-hosted, nothing connected yet; and opened again with Change: Continue goes on with the one connected.
-  "self-model": { ...self, repo: picked, model: { picked: "claude", claude: open, google: open, openai: open }, run: machine },
+  "self-model": { ...self, repo: picked, model: { picked: "claude", claude: open, google: open, openai: open, xai: open }, run: machine },
   "self-model-connected": { ...self, repo: picked, model: { ...selfModel, open: true }, run: machine },
   // 3. Start: what happens, who merges, fleetd's computers' plans (Solo picked), and Subscribe and start.
   start: { ...ready, run: buy },
@@ -86,7 +86,7 @@ export const SAMPLES = {
   "start-own-ready": { ...ready, run: { at: "own", computer: { at: "ready", machine: "devbox" }, fleetd: true } },
   "start-own-offline": { ...ready, run: { at: "own", computer: { at: "offline", machine: "devbox" }, fleetd: true } },
   // Self-hosted: the workspace's own machine, the lead on Antigravity.
-  "self-start": { ...self, repo: picked, model: { picked: "google", claude: open, google: { at: "done", what: "Signed in on devbox" }, openai: open }, run: machine },
+  "self-start": { ...self, repo: picked, model: { picked: "google", claude: open, google: { at: "done", what: "Signed in on devbox" }, openai: open, xai: open }, run: machine },
   // A teammate who joined inkwell: the team's bots, then their own GitHub.
   teammate: {
     who: "teammate",

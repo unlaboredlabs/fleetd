@@ -14,8 +14,9 @@ The web app is for fleetd cloud only. A workspace you run yourself uses the [des
 Sign in with Google, GitHub or a code sent by email. A new workspace opens on **Get started**, three steps:
 
 1. **Pick a repo**: connect GitHub and pick a repo fleetd may work on, or start without one.
-2. **Connect a model**: the same three rows as Settings › AI: **Claude**, **Google Antigravity** and **OpenAI**. Each
-   row's **Sign in** uses your own plan, and, for an owner, a quiet **Use an API key** adds the workspace's key. Before
+2. **Connect a model**: the same providers as Settings › AI: **Claude**, **Google Antigravity**, **OpenAI** and
+   [**Grok Build**](/docs/models#grok-build). Owners and admins can add a workspace API key for any of them.
+   For the first three, **Sign in** uses your own plan. Before
    you subscribe, **Sign in** takes you to the checkout first: the sign-in runs on fleetd's computers, so you sign in
    once it's done. A key is tested before the step ticks. A new workspace's **Leads** and **Agents** picks are
    on **Auto**, so the lead, its agents and reviews run on what you connect (Claude first, if you connect more than

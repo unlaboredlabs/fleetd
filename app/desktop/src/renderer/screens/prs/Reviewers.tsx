@@ -24,15 +24,18 @@ export function Reviewers({ repo, number, assignment }: { repo: string; number: 
   const [after, setAfter] = useState<ReviewSlot[]>([]);
   const [pending, setPending] = useState(false);
   const models = useMemo(() => {
-    const offered = assignment.models.filter((model) => !model.off && !model.fast && model.refused === undefined && model.efforts.length > 0);
+    const offered = assignment.models.filter((model) => !model.off && !model.fast && model.refused === undefined);
     return offered.map((model) => ({
       ...model,
       name: offered.some((other) => other.id !== model.id && other.name === model.name) ? model.id : model.name,
       speeds: [],
     }));
   }, [assignment.models]);
-  const names = ({ reviewers }: ReviewAssignment) => reviewers.map((slot) => `${nameOf(models, slot)} · ${slot.effort}`).join(", ");
-  const enabled = (slot: ReviewSlot) => models.some((model) => model.id === slot.model && model.efforts.includes(slot.effort));
+  const label = (slot: ReviewSlot) => models.find(model => model.id === slot.model)?.efforts.length === 0
+    ? nameOf(models, slot) : `${nameOf(models, slot)} · ${slot.effort}`;
+  const names = ({ reviewers }: ReviewAssignment) => reviewers.map(label).join(", ");
+  const enabled = (slot: ReviewSlot) => models.some((model) => model.id === slot.model &&
+    (model.efforts.length ? model.efforts.includes(slot.effort) : model.defaultEffort === slot.effort));
   const offline = !live || !fresh;
   const stale = before !== undefined && (before.revision !== assignment.revision || before.headSha !== assignment.headSha || roster(before.reviewers) !== roster(assignment.reviewers));
   function problem() {
@@ -77,7 +80,7 @@ export function Reviewers({ repo, number, assignment }: { repo: string; number: 
     return (
       <ModelMenu
         reviewer
-        label={slot === undefined ? "Add reviewer" : `Reviewer ${index + 1}: ${nameOf(models, slot)} · ${slot.effort}`}
+        label={slot === undefined ? "Add reviewer" : `Reviewer ${index + 1}: ${label(slot)}`}
         models={models}
         auto=""
         disabled={locked}
@@ -115,7 +118,7 @@ export function Reviewers({ repo, number, assignment }: { repo: string; number: 
               <Text>{names(before)}</Text>
               <Text strong className={s.after}>After</Text>
               {after.map((slot, index) => {
-                const remove = `Remove ${nameOf(models, slot)} · ${slot.effort}`;
+                const remove = `Remove ${label(slot)}`;
                 return (
                   <div className={s.reviewerRow} key={index}>
                     {picker(index, slot)}

@@ -15,6 +15,7 @@ import { claudeLogin } from "./claude_login.ts";
 import { ensureGh } from "./gh_join.ts";
 import * as antigravity from "../../node/runner/antigravity.ts";
 import { ensureCodex } from "../../node/runner/codex_install.ts";
+import { ensure as ensureGrok } from "../../node/runner/grok_install.ts";
 import { JOIN_USES_ALL, JOIN_USES_FILE, type JoinUses, joinUsesOf } from "../../shared/node_link.ts";
 import { type AsAdmin, asOwner, claudeKey, signIn } from "./connect_steps.ts";
 import { type Added, candidates, Stop, join as joinHubAs, localArgs, newJoinLine } from "./machine.ts";
@@ -420,6 +421,7 @@ export type SetUpDeps = {
   readonly claude: (list: Checklist) => Promise<boolean>;
   readonly findClaude: () => string | undefined;
   readonly codex: () => Promise<string>;
+  readonly grok?: () => Promise<string>;
   readonly agy: () => Promise<string>;
   readonly gh: (list: Checklist, offer: (prompt: string) => Promise<boolean>) => Promise<void>;
   readonly workerClaude: typeof workerClaude;
@@ -453,6 +455,7 @@ export async function setUpUses(ui: Ui, list: Checklist, added: Added, uses: Joi
   }
   for (const [company, title, ensure] of [
     ["openai", "Codex for OpenAI's models", deps.codex],
+    ["xai", "Grok Build", deps.grok ?? ensureGrok],
     ["google", "Antigravity for Google's models", deps.agy],
   ] as const) {
     if (!uses.models.includes(company)) continue;

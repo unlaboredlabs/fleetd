@@ -314,10 +314,12 @@ const builtinModels = (): Listed => [BUILTIN_MODELS.map(([id, name]) => ({ id, d
 
 /** The models a profile may pick: Claude's (`claudeModels`), then Antigravity's, then OpenAI's (filtered by what their endpoints serve). */
 export async function models(hub: Hub): Promise<Listed> {
-  const [[claude, from], served] = await Promise.all([claudeModels(hub), refreshServed(hub, { providers: ["google", "openai"] })]);
+  const [[claude, from], served] = await Promise.all([claudeModels(hub), refreshServed(hub, { providers: ["google", "openai", "xai"] })]);
   const google = antigravityModels().filter((m) => served.google === undefined || isModelServed("google", m.id, served.google));
   const openai = openaiModels().filter((m) => served.openai === undefined || isModelServed("openai", m.id, served.openai));
-  return [[...claude, ...google, ...openai], from];
+  const grok = ["grok-4.7", "grok-4.6"].filter((id) => !served.xai || isModelServed("xai", id, served.xai))
+    .map((id) => ({ id, displayName: `Grok ${id.slice(5)} (Grok Build)`, fast: false }));
+  return [[...claude, ...google, ...openai, ...grok], from];
 }
 
 /**
@@ -441,7 +443,7 @@ const unknown = (id: number) => new ToolError("not_found", `No profile has id ${
 async function checkModel(hub: Hub, model: string | undefined, kept: string | undefined, fast: boolean): Promise<void> {
   if (model !== undefined && model !== kept) {
     const [offered] = await models(hub);
-    if (!offered.some((m) => m.id === model) && !/^(antigravity|openai)\/\S+$/.test(model)) {
+    if (!offered.some((m) => m.id === model) && !/^(antigravity|openai|xai)\/\S+$/.test(model)) {
       throw new ToolError("invalid", `${model} is not among the models this workspace offers.`, `Pick one of: ${offered.map((m) => m.id).join(", ")}.`);
     }
   }

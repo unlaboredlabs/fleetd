@@ -288,7 +288,7 @@ export const ClaudeAccountRequest = z.discriminatedUnion("account", [
     boxes: Boxes,
   }),
   z.strictObject({
-    account: z.literal("openai"),
+    account: z.enum(["openai", "xai"]),
     key: z.string().min(1).max(SECRET_MAX_BYTES).optional(),
     endpoint: z.string().trim().min(1).max(500).optional(),
     boxes: Boxes,

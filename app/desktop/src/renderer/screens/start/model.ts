@@ -4,8 +4,8 @@
 //
 //   1. Repo: what fleetd should work on. On the cloud one trip to GitHub (fleetd's App, its repositories chosen there),
 //      then a pick; "Start without a repo" is the quiet way past it.
-//   2. Model: what the agents think with, as Settings › AI shows it (its CompanyList): Claude, Google Antigravity and
-//      OpenAI, one row each, Connect on each: sign in with your plan, or (an owner or admin) add the workspace's key.
+//   2. Model: what the agents think with, as Settings › AI shows it (its CompanyList): Claude, Google Antigravity,
+//      OpenAI and Grok Build: add a workspace key, or sign in with a plan where supported.
 //      The step ticks once one really reaches the agents (a key only once its Test worked), and by itself where one
 //      already does; Change opens it again, Continue goes on. On the cloud before paying, a plan's sign-in comes after
 //      Start's checkout. Claude runs only inside Claude Code, Antigravity only in its own CLI, OpenAI only in Codex.
@@ -81,10 +81,10 @@ export type ComputerStep =
  */
 export type CompanyStep = { readonly at: "open"; readonly testing?: true } | { readonly at: "done"; readonly what: string };
 
-export type ModelProvider = "claude" | "google" | "openai";
+export type ModelProvider = "claude" | "google" | "openai" | "xai";
 
 /** What each company is called on Get started, as on Settings › AI. */
-export const PROVIDER_NAMES: Record<ModelProvider, string> = { claude: "Claude", google: "Google Antigravity", openai: "OpenAI" };
+export const PROVIDER_NAMES: Record<ModelProvider, string> = { claude: "Claude", google: "Google Antigravity", openai: "OpenAI", xai: "Grok Build" };
 
 /** Step 2: what the agents think with, Settings › AI's company rows; each company's state from the workspace's own. */
 export interface ModelStep {
@@ -93,6 +93,7 @@ export interface ModelStep {
   readonly claude: CompanyStep;
   readonly google: CompanyStep;
   readonly openai: CompanyStep;
+  readonly xai: CompanyStep;
   /** Opened again with Change after it ticked: it ticks again with Continue. */
   readonly open?: true;
   /** On the cloud before paying: a plan's sign-in has nowhere to run yet, so it comes after Start's checkout. */
@@ -106,7 +107,7 @@ export const pickedStep = (m: ModelStep): CompanyStep => m[m.picked];
 
 /** The company Continue goes on with: the picked one once it reaches the agents, else the first that does. */
 export const connectedProvider = (m: ModelStep): ModelProvider | undefined =>
-  m[m.picked].at === "done" ? m.picked : (["claude", "google", "openai"] as const).find((p) => m[p].at === "done");
+  m[m.picked].at === "done" ? m.picked : (["claude", "google", "openai", "xai"] as const).find((p) => m[p].at === "done");
 
 /** Whether the step ticked: the picked company reaches the agents (and the step wasn't opened again). */
 export const modelDone = (m: ModelStep): boolean => m.open !== true && pickedStep(m).at === "done";
@@ -129,7 +130,7 @@ export const defaultProvider = (done: Readonly<Record<ModelProvider, boolean>>, 
 /** The provider a model runs on: Antigravity for Google's, OpenAI for OpenAI's, Claude for the rest. */
 export const providerOfModel = (model: string): ModelProvider => {
   const id = providerOf(model).id;
-  return id === "google" ? "google" : id === "openai" ? "openai" : "claude";
+  return id === "anthropic" ? "claude" : id;
 };
 
 /** The workspace's default profile's provider; undefined while there is none. */

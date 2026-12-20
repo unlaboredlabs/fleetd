@@ -21,7 +21,7 @@ import { fakeNodePort } from "../src/hub/link/node_port.ts";
 import { ClaudeAccountStore } from "../src/hub/claude_accounts/index.ts";
 import { cachedServed, refreshServed, SERVED_FRESH_MS, SERVED_GONE_MS, SERVED_RETRY_MS } from "../src/hub/projects/served.ts";
 import { switches } from "../src/hub/projects/models.ts";
-import type { AiModelsGetOutput, AiPicksGetOutput, AiPicksSetOutput } from "../src/shared/contracts.ts";
+import type { AiChipCatalogOutput, AiModelsGetOutput, AiPicksGetOutput, AiPicksSetOutput } from "../src/shared/contracts.ts";
 import { effortsOf } from "../src/shared/efforts.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
 
@@ -48,6 +48,20 @@ function hub(on: readonly string[] = ["claude-sonnet-5-5", "claude-haiku-5-5"]) 
   };
   return { ...t, call };
 }
+
+test("a connected Grok Build key adds Grok to bot picks and the phone's chip catalogue", async () => {
+  const t = hub([]);
+  new ClaudeAccountStore(t.hub.db).putXaiKey({
+    sealedOn: [{ machineId: PROJECT.machineId, fingerprint: "ab12cd34" }],
+    lastTest: { at: "2026-11-08T10:01:00.000Z", machineId: PROJECT.machineId, ok: false, error: "HTTP 401" },
+    updatedAt: "2026-11-08T10:00:00.000Z",
+    updatedBy: { personId: "p-own", name: "Own" },
+  });
+  const picks = await t.call<AiPicksGetOutput>("ai_picks_get", PROJECT);
+  expect(picks.models).toContainEqual(expect.objectContaining({ company: "xai", id: "grok-4.7", name: "Grok 4.7" }));
+  const catalog = await t.call<AiChipCatalogOutput>("ai_chip_catalog", {});
+  expect(catalog.models).toContainEqual({ model: "grok-4.7", name: "Grok 4.7", efforts: ["low", "medium", "high", "xhigh"], speeds: [] });
+});
 
 test("the chip catalogue follows enabled models and speeds; presets belong to one person", async () => {
   const t = hub([]);

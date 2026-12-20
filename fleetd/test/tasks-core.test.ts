@@ -62,7 +62,7 @@ test("the agent row shows only its own task's recorded hosted size", async () =>
   expect(row(lane, P, "Shop", recorded).size).toBe("8/16");
 });
 
-test("a spawn is refused for a closed order, an unknown profile, and past the fan-out", async () => {
+test("a spawn is refused for a closed order and an unknown profile", async () => {
   const k = tasksKit();
   const refusal = async (p: Promise<unknown>) => {
     try {
@@ -91,6 +91,17 @@ test("a spawn is refused for a closed order, an unknown profile, and past the fa
   expect(guideErr).toBeInstanceOf(ToolError);
   expect((guideErr as ToolError).message).toBe("Not spawned: name `model` — guide says Neon.");
   expect((guideErr as ToolError).fix).toBe("Pick from the guide.");
+});
+
+test("a lead past 32 open tasks is not refused: spawns past the bot's max agents queue", async () => {
+  const k = tasksKit();
+  const most = slots(k.hub).agents(P).maxAgents;
+  expect(most).toBeLessThan(32);
+  for (let i = 1; i <= 40; i++) await k.spawn(`Part ${i}`, "read");
+  await k.t.startsRecorded();
+  const all = Array.from({ length: 40 }, (_, i) => k.t.get(`T${i + 1}`)!.state);
+  expect(all.filter((s) => s === "running")).toHaveLength(most);
+  expect(all.filter((s) => s === "queued")).toHaveLength(40 - most);
 });
 
 test("a node stop resumes the task in its thread with the recover note; a second exit escalates", async () => {

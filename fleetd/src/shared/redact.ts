@@ -11,6 +11,7 @@ const SHAPES: [kind: string, pattern: string][] = [
   ["github_token", String.raw`\bgh[pousr]_[A-Za-z0-9]{20,}`],
   ["github_pat", String.raw`\bgithub_pat_[A-Za-z0-9_]{20,}`],
   ["anthropic_key", String.raw`\bsk-ant-[A-Za-z0-9_-]{16,}`],
+  ["xai_key", String.raw`\bxai-[A-Za-z0-9_-]{20,}`],
   ["openai_key", String.raw`\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}`],
   ["slack_token", String.raw`\bxox[abposr]-[A-Za-z0-9-]{10,}`],
   ["aws_key", String.raw`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`],

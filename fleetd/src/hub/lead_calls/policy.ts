@@ -1,17 +1,13 @@
 // Who may start and steer agents: enforced on every lead call by the hub,
 // whatever a prompt says or a tool list offers. A lead is depth 0 and its tasks depth 1; nothing goes deeper, so a
 // task's agent never starts another agent, but for a writer's helper (`helper_start`): a read task in the writer's
-// order that starts nothing. A lead has at most `maxOpenTasks` tasks open at once.
+// order that starts nothing. A lead may have any number of tasks open: those past its bot's max agents queue and start
+// by themselves as slots free.
 import { ToolError } from "../../shared/errors.ts";
 import type { CallerAgent, LeadCall } from "./types.ts";
 
 /** A lead's tasks are depth 1; a call that would start an agent below that is refused. */
 export const MAX_DEPTH = 1;
-/** Open (queued, running or idle) tasks per project, the fan-out of its one lead, at least. */
-export const MAX_OPEN_TASKS = 32;
-
-/** The open tasks a project's lead may have: MAX_OPEN_TASKS, or twice its max agents on a machine that runs more. */
-export const maxOpenTasks = (maxAgents: number) => Math.max(MAX_OPEN_TASKS, 2 * Math.max(maxAgents, 0));
 
 /** The calls a task's agent makes. Only a lead closes work. */
 export const WORKER_OPS: readonly string[] = [
@@ -175,15 +171,4 @@ export function checkCall(agent: CallerAgent, call: LeadCall): void {
       "Add the lesson as a new user memory entry, or leave user memory as it is.",
     );
   }
-}
-
-/** A spawn with `open` tasks already open in the project, whose max agents is `maxAgents`. */
-export function checkFanOut(open: number, maxAgents: number): void {
-  const most = maxOpenTasks(maxAgents);
-  if (open < most) return;
-  throw new ToolError(
-    "forbidden",
-    `This bot already has ${open} open tasks, the most one lead may have at once (${most}).`,
-    "End your turn: results arrive in wakes and free room. Or stop a task you no longer need with stop_agent.",
-  );
 }

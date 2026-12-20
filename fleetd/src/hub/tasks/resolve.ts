@@ -46,10 +46,10 @@ export function resolveRunsOn(
   }
   const name = ask.model;
   const model = offered.find((m) => m.id === name && m.fast !== true);
-  const ownCompany = name.startsWith("openai/") ? "openai" : name.startsWith("antigravity/") ? "google" : undefined;
+  const ownCompany = name.startsWith("xai/") ? "xai" : name.startsWith("openai/") ? "openai" : name.startsWith("antigravity/") ? "google" : undefined;
   const ownName =
     ownCompany !== undefined &&
-    /^(antigravity|openai)\/\S+$/u.test(name) &&
+    /^(antigravity|openai|xai)\/\S+$/u.test(name) &&
     (offered.some((m) => m.company === ownCompany) || served?.[ownCompany] !== undefined);
   const whyUnserved = known(name) || ownName ? unservedReason(name, served) : undefined;
   if (whyUnserved !== undefined) throw new Error(`${whyUnserved}${offersSuffix}`);

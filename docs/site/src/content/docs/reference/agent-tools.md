@@ -131,7 +131,6 @@ Each tool below says when only one of them gets it.
 The workspace enforces these on every call, whatever an agent was told.
 
 - Only a lead starts agents (`spawn_agent`), and agents can't start their own.
-- A lead has at most 32 agents open at once, or twice the bot's max agents when that is more.
 - How many agents run at once is capped per bot (Max agents in the chat) and per machine (Settings › Workspace › Machines; unset, what the machine fits, at most 64). More wait and start by themselves. The lead doesn't count.
 - A command of class `irreversible`, `money` or `credential` goes through `gated_run` or `gated_task_run`: it runs only after you approve it, for at most 4 hours.
 - For a linked writer, the lead gives `gated_task_run` its `taskId`, `workstreamId`, `argv`, `class`, `reason` and optionally `timeoutSec`. The workspace verifies the bot and open order. There is no computer or folder override and no `secretEnv`. Update the workspace, node and app first. If the writer moves or the target is unavailable, the command never falls back to another computer.

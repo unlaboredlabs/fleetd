@@ -108,6 +108,8 @@ const CURRENT: readonly Entry[] = [
   newVersion("gpt-6.3-astra", "GPT-6.3 Astra", "openai", "gpt-6.2-astra", OPENAI_FAST),
   entry("gpt-6.1-terra", "GPT-6.1 Terra", "openai", OPENAI_FAST),
   entry("gpt-6-luna", "GPT-6 Luna", "openai", OPENAI_FAST),
+  entry("grok-4.7", "Grok 4.7", "xai"),
+  entry("grok-4.6", "Grok 4.6", "xai"),
 ];
 
 /**
@@ -138,7 +140,7 @@ export const FALLBACK: readonly Entry[] = [...CURRENT, ...UNLISTED];
 export const CATALOG = FALLBACK;
 
 /** The companies, in the order Settings › AI lists them and Auto prefers them. */
-export const COMPANIES: readonly AiCompany[] = ["claude", "google", "openai"];
+export const COMPANIES: readonly AiCompany[] = ["claude", "google", "openai", "xai"];
 
 /** The level a pinned model starts at: high, or the nearest below it the model takes. */
 export const defaultEffortOf = (model: string): Effort => nearestBelow(effortsOf(model), "high");
@@ -160,7 +162,7 @@ export const speedsOf = (model: string): readonly Speed[] => FALLBACK.find((e) =
 const asSpeed = (speed: Speed | boolean | undefined): Speed | undefined => (speed === true ? "fast" : speed === false ? undefined : speed);
 
 /** A runner's own prefix: Antigravity's or Codex's. */
-const RUNNER = /^(antigravity|openai)\//u;
+const RUNNER = /^(antigravity|openai|xai)\//u;
 
 /**
  * The routing prefix a workspace's proxy reads in front of a model ID (`cyber` of `cyber/claude-mythos-5-2`): what
@@ -182,9 +184,11 @@ const bareId = (model: string): string => (RUNNER.test(model) ? model.replace(RU
  */
 export function companyOf(model: string): AiCompany {
   if (model.startsWith("antigravity/")) return "google";
+  if (model.startsWith("xai/")) return "xai";
   if (model.startsWith("openai/")) return "openai";
   const id = bareId(model);
   if (id.startsWith("gemini-")) return "google";
+  if (id.startsWith("grok-")) return "xai";
   if (id.startsWith("gpt-")) return "openai";
   return "claude";
 }
@@ -213,6 +217,7 @@ function bareName(model: string): string {
   if (older) return `Claude ${older[1]}${older[2] === undefined ? "" : `.${older[2]}`} ${cap(older[3]!)}`;
   const gemini = /^gemini-(.+)$/u.exec(id);
   if (gemini) return `Gemini ${gemini[1]!.split("-").map(cap).join(" ")}`;
+  if (id.startsWith("grok-")) return `Grok ${id.slice(5)}`;
   const gpt = /^gpt-([^-]+)(?:-(.+))?$/u.exec(id);
   if (gpt) return `GPT-${gpt[1]}${gpt[2] === undefined ? "" : ` ${gpt[2].split("-").map(cap).join(" ")}`}`;
   return bareId(model);
@@ -238,6 +243,7 @@ const ENDPOINT_NAME: Record<AiCompany, string> = {
   claude: "Claude",
   google: "Gemini",
   openai: "OpenAI",
+  xai: "Grok Build",
 };
 
 /** Who serves `model`, as a card names them when it can't be reached: "Claude", "Gemini" or "OpenAI". */
@@ -438,9 +444,9 @@ export function catalogs(companies: readonly AiCompany[], served?: ServedModels,
 
 /** How a person types a custom model ID, and what each company's start with. */
 const ID_SHAPE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}$/u;
-const ID_START: Record<string, string> = { google: "gemini- or antigravity/", openai: "gpt- or openai/" };
+const ID_START: Record<string, string> = { google: "gemini- or antigravity/", openai: "gpt- or openai/", xai: "grok- or xai/" };
 /** The runner's own prefix a Google or OpenAI model ID behind a routing prefix needs, so it runs on Antigravity or Codex. */
-const RUNNER_OF: Record<string, string> = { google: "antigravity/", openai: "openai/" };
+const RUNNER_OF: Record<string, string> = { google: "antigravity/", openai: "openai/", xai: "xai/" };
 
 /**
  * Why `id` can't be one of `company`'s custom model IDs, in plain words, before any call: empty, a character a model
@@ -459,7 +465,7 @@ export function validModelId(company: AiCompany, id: string): string | undefined
   return undefined;
 }
 
-const COMPANY_NAME: Record<AiCompany, string> = { claude: "Claude", google: "Google", openai: "OpenAI" };
+const COMPANY_NAME: Record<AiCompany, string> = { claude: "Claude", google: "Google", openai: "OpenAI", xai: "Grok Build" };
 
 /** How far apart two IDs are: the edits (a letter added, dropped, changed, or two swapped) that turn `a` into `b`. */
 function distance(a: string, b: string): number {
@@ -581,7 +587,7 @@ export function aiModel(m: AiCatalogModel, refused: ReadonlyMap<string, string> 
 export function known(model: string, speed?: Speed | boolean, also?: ReadonlySet<string>): boolean {
   const s = asSpeed(speed);
   if (s !== undefined) return speedsOf(model).includes(s);
-  if (/^(antigravity|openai)\/\S+$/u.test(model)) return true;
+  if (/^(antigravity|openai|xai)\/\S+$/u.test(model)) return true;
   return FALLBACK.some((e) => e.id === model) || also?.has(modelKey(model)) === true;
 }
 
@@ -592,9 +598,11 @@ export function known(model: string, speed?: Speed | boolean, also?: ReadonlySet
 export type RunsOn = { model: string; fast: boolean; ultrafast?: boolean; effort: Effort };
 
 export function capacityAlternatives(current: Pick<RunsOn, "model" | "effort">, other: RunsOn, models: readonly AiModel[]): RunsOn[] {
-  const available = models.filter(model => model.id !== current.model && !model.fast && !model.off && model.refused === undefined && model.efforts.includes(current.effort));
+  const company = companyOf(current.model);
+  if (company === "xai") return [];
+  const available = models.filter(model => model.company !== "xai" && model.id !== current.model && !model.fast && !model.off && model.refused === undefined && model.efforts.includes(current.effort));
   const alternatives = available
-    .filter(model => model.id !== other.model && model.company !== companyOf(current.model))
+    .filter(model => model.id !== other.model && model.company !== company)
     .sort((left, right) => TIER_RANK[tierOf(left.id)] - TIER_RANK[tierOf(right.id)])
     .map((model): RunsOn => ({ model: model.id, effort: current.effort, fast: false }));
   if (available.some(model => model.id === other.model)) alternatives.unshift({ ...other, effort: current.effort });

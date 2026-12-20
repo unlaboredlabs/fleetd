@@ -37,6 +37,9 @@ const answer = (tool: string, input: unknown) => {
       return ok({ provider: (input as { provider: string }).provider, leadsRunOn: { kind: "machine_login" }, settings: { membersUseHubApi: true }, me: NOBODY });
     case "antigravity_status":
       return ok({ machines: [], keyIn: [] });
+    case "ai_models_get":
+      return ok({ companies: [] });
+    case "xai_status":
     case "openai_status":
       return ok({ keyIn: [] });
     case "usage_status":
@@ -85,6 +88,7 @@ it("before the checkout, a plan's sign-in comes after it: Sign in goes on to Sta
   const calls: Call[] = [];
   const later = vi.fn();
   await render("model", calls, { onModelLater: later });
+  expect(controls("xai")).toEqual(["Add an API key"]);
   expect(controls("claude")).toEqual(["Use an API key", "Sign in"]);
   await click(press("claude", "Sign in"));
   for (let i = 0; i < 3; i++) await settle();
