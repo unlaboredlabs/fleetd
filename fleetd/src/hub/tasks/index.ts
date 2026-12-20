@@ -415,13 +415,13 @@ export class Tasks {
     } as NewEvent);
   }
 
-  private releaseAll(task: Task): void {
+  private releaseAll(task: Task, completed?: ThreadRef): void {
     this.asking.delete(task.taskId);
     this.handoffs.delete(task.taskId);
     this.continuing.delete(task.taskId);
     this.resumed.delete(task.taskId);
     this.recoveringRun.delete(task.taskId);
-    slots(this.hub).release(task.taskId);
+    slots(this.hub).release(task.taskId, completed);
     this.breakers.release(task.taskId);
   }
 
@@ -500,7 +500,7 @@ export class Tasks {
     const same = task.state === "queued" && task.queuedReason === queuedReasonText(reason);
     if (same && !changed) return { ...task };
     const next: Task = { ...task, state: "queued", queuedReason: queuedReasonText(reason) };
-    this.put({ task: next, ...(stored.pendingMessage !== undefined ? { pendingMessage: stored.pendingMessage } : {}) });
+    this.put({ ...stored, task: next });
     if (!same) this.emit(next, "task.queued", `${task.taskId} queued: ${reason}`, { queuedReason: reason, queuedKind: kind });
     return next;
   }
@@ -838,7 +838,9 @@ export class Tasks {
 
   private usageFor(task: Task, machine: MachineId) {
     const account = this.ports.claudeAccountKey(task.projectRef, task.workstreamId, machine, task.profile);
-    return { account, usagePaused: this.ports.usageGate(machine, account) };
+    const probe = task.parked && task.threadRef?.machineId === machine && usage(this.hub).isProbe(task.threadRef, account);
+    const usagePaused = probe ? this.hub.peek<{ hold(): string | undefined }>("hub_move")?.hold() : this.ports.usageGate(machine, account);
+    return { account, usagePaused, probe };
   }
 
   queuedForUsage(task: Task): boolean {
@@ -852,7 +854,8 @@ export class Tasks {
     const preferred = task.preferredProfile && profiles(this.hub).byName(task.preferredProfile);
     const current = profiles(this.hub).byName(task.profile);
     if (!current) return stored;
-    const { account, usagePaused } = this.usageFor(task, machine);
+    const { account, usagePaused, probe } = this.usageFor(task, machine);
+    if (probe) return stored;
     const restore = preferred && !preferred.refused && usable(this.hub, task.projectRef, machine, preferred.model, task);
     if (!restore && !usage(this.hub).outOfCapacity(machine, account, current.model, !usagePaused)) return stored;
     const next = restore ? preferred : alternative(this.hub, task.projectRef, machine, current, task);
@@ -1049,7 +1052,8 @@ export class Tasks {
       if (start.fresh && task.threadRef && this.ports.isConnected(task.threadRef.machineId)) {
         await this.stopSupersededThread(task.threadRef);
       }
-      const id = task.parked && task.threadRef && start.continuing ? usageContinueId(task.threadRef, task.parked.since) : requestId(task, [String(task.attempt)]);
+      const id = start.continuing && stored.monitorRunId ? `fleetd-monitor:${stored.monitorRunId}`
+        : task.parked && task.threadRef && start.continuing ? usageContinueId(task.threadRef, task.parked.since) : requestId(task, [String(task.attempt)]);
       if (start.handoff !== undefined) {
         if (stored.pendingMessage !== undefined) {
           const { machineId } = this.checkoutOf(task);
@@ -1346,7 +1350,7 @@ export class Tasks {
     if (write) next = { ...next, result: { ...result, ...(await this.readWork(next, threadRef, changes?.paths)) } };
     // The PR lookup is marked pending in the same write, so no crash between them loses it.
     TaskRecords.putEnded(this.db, { task: next }, write, fullResult);
-    this.releaseAll(task);
+    this.releaseAll(task, status === "done" ? threadRef : undefined);
     const filling = whole?.text === undefined && this.ports.latestText ? this.fill(next, text, whole?.read ?? this.ports.latestText(threadRef), [error, escalation]) : undefined;
     this.wakeResult(next, result, escalated !== undefined, task.result?.prUrl ?? task.pr, filling);
     if (filling !== undefined) spawnInBackground(`${task.taskId}'s whole result`, filling);
@@ -1741,8 +1745,8 @@ export class Tasks {
     this.queueWake({ ...task, attempt: task.attempt + 1 }, withPending(pendingMessage, stored.pendingMessage));
   }
 
-  private queueWake(task: Task, pendingMessage: string): Task {
-    const wake: StoredTask = { task: { ...task, state: "queued" }, pendingMessage };
+  private queueWake(task: Task, pendingMessage: string, monitorRunId?: string): Task {
+    const wake: StoredTask = { task: { ...task, state: "queued" }, pendingMessage, monitorRunId };
     this.put(wake);
     return this.tryStart(wake);
   }
@@ -2582,7 +2586,7 @@ export class Tasks {
           const held = this.held_(task);
           this.breakers.release(taskId);
           try {
-            this.put({ task: next, pendingMessage: pending });
+            this.put({ task: next, pendingMessage: pending, monitorRunId: stored.monitorRunId ?? monitor?.runId });
           } catch (error) {
             throw storeError(error);
           }
@@ -2600,7 +2604,7 @@ export class Tasks {
           this.asking.delete(taskId);
           const thread = task.threadRef as ThreadRef;
           if ((monitor || caller.by === CI_WAIT) && store(this.hub).threadGet(thread)?.thread.status === "running") {
-            return this.queue({ task: { ...task, attempt: task.attempt + 1 }, pendingMessage: text }, "stopping", TURN_END);
+            return this.queue({ task: { ...task, attempt: task.attempt + 1 }, pendingMessage: text, monitorRunId: monitor?.runId }, "stopping", TURN_END);
           }
           // It started while the steer waited on the lock. Bind its receipt to this send, not the previous start.
           const id = requestId(task, ["msg", crypto.randomUUID()]);
@@ -2629,7 +2633,7 @@ export class Tasks {
           }
           // What other agents sent while it was ended goes first, in the order it came.
           const pending = stored.pendingMessage === undefined ? text : `${stored.pendingMessage}\n\n${text}`;
-          if (monitor) return this.queueWake(next, pending);
+          if (monitor) return this.queueWake(next, pending, monitor.runId);
           handedOver = true;
           return await this.startNow(release, { task: next, pendingMessage: pending });
         }
@@ -2676,7 +2680,7 @@ export class Tasks {
         await this.deliver(stored.task, stored.task.threadRef, text);
         return;
       }
-      this.put({ task: stored.task, pendingMessage: stored.pendingMessage === undefined ? text : `${stored.pendingMessage}\n\n${text}` });
+      this.put({ ...stored, pendingMessage: stored.pendingMessage === undefined ? text : `${stored.pendingMessage}\n\n${text}` });
     } finally {
       if (!released) release();
     }
@@ -2799,7 +2803,7 @@ export class Tasks {
       }
       if (at < 0) return false;
       const rest = [...parts.slice(0, at), ...parts.slice(at + ours.length)];
-      this.put({ task: stored.task, ...(rest.length > 0 ? { pendingMessage: rest.join("\n\n") } : {}) });
+      this.put(rest.length > 0 ? { ...stored, pendingMessage: rest.join("\n\n") } : { task: stored.task });
       return true;
     } catch (error) {
       throw storeError(error);
@@ -2821,11 +2825,11 @@ export class Tasks {
       task = this.owned(caller, taskId).task;
       if (task.state === "cancelled") return { task };
       if (task.state === "failed") throw leadError("invalid", `${taskId} already ended (${task.state}); there is nothing to cancel.`);
-      const monitor = task.state === "done" && task.threadRef && TaskRecords.monitorWait(this.db, numberOf(taskId), "");
+      const monitor = task.state === "done" && task.threadRef && (this.hasSlot(taskId) || TaskRecords.monitorWait(this.db, numberOf(taskId), ""));
       const dropped = task.state === "done" && this.tryDb(() => this.db.query("DELETE FROM ci_waits WHERE task_id = ?").run(taskId).changes);
       // The slot goes only once the agent's claude has exited: a cancel the node could not carry out leaves the task
       // as it was, still holding it, and says so.
-      if ((task.state === "running" || task.state === "idle" || monitor) && task.threadRef) {
+      if ((task.state === "running" || task.state === "idle" || task.queuedReason === TURN_END || monitor) && task.threadRef) {
         try {
           await this.ports.stop(task.threadRef);
         } catch (error) {

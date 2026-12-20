@@ -141,12 +141,59 @@ test.each(["bot", "machine", "workspace"])("ten Monitor wakes share three %s slo
     expect(board.agents(P).running).toBe(Math.min(3, 10 - index));
     const sent = kit.ports.sends[index]!;
     expect(sent.thread).toEqual(agent.threadRef!);
+    expect(sendRunId(sent.thread, sent.id)).toBe(`${sent.thread.threadId}-monitor-12345678-${index + 1}`);
     expect(sent.message).toBe(index === 3 ? `${agent.title}\n\nnext line` : agent.title);
     kit.thread("thread.completed", sent.thread.threadId, { runId: sendRunId(sent.thread, sent.id) });
     await kit.t.sweep();
     await kit.t.startsRecorded();
   }
   expect(board.agents(P)).toMatchObject({ running: 0, queued: 0 });
+  kit.hub.shutdown.abort();
+});
+
+test("cancelling a mid-turn CI wake stops the live turn before freeing its slot", async () => {
+  const kit = tasksKit();
+  slots(kit.hub).setCap({ cap: 1 });
+  const first = await kit.spawn("First", "read");
+  kit.threadRow("s1", "running");
+  const other = await kit.spawn("Other", "read");
+  await kit.t.message({ ...kit.lead, by: "ci" }, first.taskId, "CI done");
+  const stop = kit.ports.stop;
+  kit.ports.stop = async () => { throw new PortError(false, "still running"); };
+  await expect(kit.t.stop(kit.lead, first.taskId)).rejects.toThrow("still running");
+  expect(kit.t.get(other.taskId)?.state).toBe("queued");
+  kit.ports.stop = stop;
+  await kit.t.stop(kit.lead, first.taskId);
+  await kit.t.startsRecorded();
+  expect(kit.ports.stops).toEqual([first.threadRef!]);
+  expect(kit.t.get(other.taskId)?.state).toBe("running");
+  kit.hub.shutdown.abort();
+});
+
+test.each(["exit", "deadline"])("a native background command holds admission until %s", async (end) => {
+  const kit = tasksKit();
+  const board = slots(kit.hub);
+  board.setCap({ cap: 1 });
+  await kit.spawn("Bench", "read");
+  kit.threadRow("s1", "completed", "Started benchmark.", { backgroundUntil: new Date(kit.clock.ms + 600_000).toISOString() });
+  kit.thread("thread.completed", "s1", { toolCalls: 1 });
+  if (end === "exit") board.catchUp();
+  await kit.t.sweep();
+  board.catchUp();
+  const other = await kit.spawn("Other", "read");
+  expect(other.state).toBe("queued");
+  if (end === "exit") {
+    kit.threadRow("s1", "running");
+    kit.thread("thread.started", "s1", { runId: "woke-1234567-1" });
+    board.catchUp();
+    await kit.t.sweep();
+    expect(kit.t.get(other.taskId)?.state).toBe("queued");
+    kit.threadRow("s1", "completed");
+    kit.thread("thread.completed", "s1", { runId: "woke-1234567-1" });
+  } else kit.clock.ms += 600_001;
+  await kit.t.sweep();
+  await kit.t.startsRecorded();
+  expect(kit.t.get(other.taskId)?.state).toBe("running");
   kit.hub.shutdown.abort();
 });
 

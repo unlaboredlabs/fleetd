@@ -16,6 +16,38 @@ import { usage } from "../src/hub/usage/wire.ts";
 import { CAP_ACCOUNT_SLOTS, CAP_CLAUDE_ACCOUNTS } from "../src/shared/node_link.ts";
 import { tasksKit } from "./tasks-kit.ts";
 
+test("a breaker probe bypasses its own pause but waits for an agent slot", async () => {
+  const kit = tasksKit();
+  const project = kit.lead.projectRef;
+  const meter = usage(kit.hub);
+  const direct: string[] = [];
+  queuePorts(kit.hub).send = async (target) => {
+    direct.push(target.threadId);
+    return { queued: false };
+  };
+  kit.ports.parkedOf = parkedOf;
+  kit.ports.usageGate = () => meter.gate(project.machineId);
+  const probe = await kit.spawn("Probe", "read");
+  await kit.spawn("Busy", "read");
+  const since = kit.t.nowIso();
+  kit.thread("thread.usage_limited", "s1", { usageClass: "pool_exhausted", model: "claude-opus-5-5" });
+  await meter.drain();
+  await kit.t.sweep();
+  slots(kit.hub).setCap({ cap: 1 });
+  kit.clock.ms += 61_000;
+  await meter["tick"]();
+  await kit.t.sweep();
+  expect(direct).toEqual([]);
+  expect(kit.ports.sends).toHaveLength(0);
+  expect(kit.t.get(probe.taskId)?.state).toBe("queued");
+  kit.thread("thread.completed", "s2");
+  await kit.t.sweep();
+  await kit.t.startsRecorded();
+  expect(meter.gate(project.machineId)).toBeDefined();
+  expect(kit.ports.sends).toMatchObject([{ thread: probe.threadRef!, id: usageContinueId(probe.threadRef!, since) }]);
+  kit.hub.shutdown.abort();
+});
+
 test("a usage reset admits parked agents in order as slots free", async () => {
   const kit = tasksKit();
   const project = kit.lead.projectRef;

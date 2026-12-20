@@ -10,6 +10,7 @@ import type { Clock } from "../../shared/clock.ts";
 import type { HubEventType, MachineId, ProjectRef, SlotState, TaskKind, ThreadRef } from "../../shared/contracts.ts";
 import type { NodeLoad, SandboxTrouble } from "../../shared/node_link.ts";
 import type { Hub } from "../api/hub.ts";
+import { fromThread } from "../executor/shell_mapper.ts";
 import type { HubDb } from "../store/db.ts";
 import { type EventLog, events } from "../store/events.ts";
 import { type HubStore, store } from "../store/hub_store.ts";
@@ -239,6 +240,7 @@ function load(db: HubDb): Board {
 
 export class Slots {
   private readonly listeners: ReleaseListener[] = [];
+  private readonly background = new Map<string, { thread: ThreadRef; until: number }>();
   /** The event log's head when the board was loaded; `run` follows from here. */
   private cursor: number;
 
@@ -249,7 +251,7 @@ export class Slots {
   constructor(
     private readonly db: HubDb,
     private readonly clock: Clock,
-    hubStore: HubStore,
+    private readonly hubStore: HubStore,
     private readonly log: EventLog,
     private readonly board: Board = load(db),
   ) {
@@ -258,10 +260,10 @@ export class Slots {
     const bound = board
       .claims()
       .filter((c) => c.state !== "queued" && c.threadId !== undefined)
-      .map((c) => ({ holder: c.holder, thread: { machineId: claimMachine(c), threadId: c.threadId } }));
+      .map((c) => ({ holder: c.holder, thread: { machineId: claimMachine(c), threadId: c.threadId! } }));
     for (const { holder, thread } of bound) {
-      const running = hubStore.threadGet(thread as ThreadRef)?.thread.status === "running";
-      board.restore(holder, running);
+      const running = hubStore.threadGet(thread)?.thread.status === "running";
+      board.restore(holder, running || this.keepBackground(holder, thread));
     }
     persist(db, board.takeOps());
   }
@@ -286,10 +288,23 @@ export class Slots {
     while (this.cursor < this.log.head()) this.apply(this.log.page(this.cursor, THREAD_EVENTS));
   }
 
+  private keepBackground(holder: string, thread: ThreadRef): boolean {
+    const row = this.hubStore.threadGet(thread);
+    const until = row && Date.parse(fromThread(row.thread).backgroundUntil ?? "");
+    if (!until || until <= this.clock.now()) return false;
+    this.background.set(holder, { thread, until });
+    return true;
+  }
+
   private apply(page: ReturnType<EventLog["page"]>): void {
     for (const event of page.events) {
       if (event.seq <= this.cursor || event.machineId === undefined || event.threadId === undefined) continue;
       try {
+        const claim = this.board.claims().find((item) => item.threadId === event.threadId && claimMachine(item) === event.machineId);
+        if (claim) {
+          this.background.delete(claim.holder);
+          if (event.type === "thread.completed" && this.keepBackground(claim.holder, { machineId: event.machineId, threadId: event.threadId })) continue;
+        }
         this.observe(event.machineId, event.threadId, RUNNING.includes(event.type));
       } catch (error) {
         console.warn("slots: thread event not applied:", error);
@@ -304,8 +319,14 @@ export class Slots {
    */
   private locked<R>(body: (b: Board) => [R, boolean]): R {
     const board = this.board;
-    const settled = board.tick(this.clock.now());
+    const now = this.clock.now();
+    let settled = board.tick(now);
     const held = board.heldCounts();
+    for (const [holder, { thread, until }] of this.background) {
+      if (until > now) continue;
+      this.background.delete(holder);
+      if (this.hubStore.threadGet(thread)?.thread.status !== "running" && !this.keepBackground(holder, thread)) settled = board.release(holder) || settled;
+    }
     const [result, freedByBody] = body(board);
     const freed = freedByBody || settled;
     if (freed) board.evaluate();
@@ -373,6 +394,7 @@ export class Slots {
 
   /** The holder's slot follows `thread` from now on, taken again whenever it runs, even past the cap. */
   bind(holder: string, thread: ThreadRef): void {
+    this.background.delete(holder);
     this.locked((b) => {
       b.bind(holder, thread.machineId, thread.threadId);
       return [undefined, false];
@@ -384,7 +406,9 @@ export class Slots {
   }
 
   /** The holder is done: drops its slot or its queued request, then re-evaluates the queue. */
-  release(holder: string): void {
+  release(holder: string, completed?: ThreadRef): void {
+    if (completed && this.keepBackground(holder, completed)) return;
+    this.background.delete(holder);
     this.locked((b) => [undefined, b.release(holder)]);
   }
 

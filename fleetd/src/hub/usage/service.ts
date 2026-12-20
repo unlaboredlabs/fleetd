@@ -239,7 +239,7 @@ export class Usage {
   private async check(login: string, parked: ParkedThread[]): Promise<void> {
     for (const p of UsageState.inOrder(parked)) {
       this.state.take(p.thread);
-      const sent = await this.sendContinue(p, true);
+      const sent = await this.sendContinue(p);
       if (!sent) continue;
       const event = resumedEvent(login, isoMs(this.nowMs()), [sent], false, "check");
       if (event) this.emit(event);
@@ -252,12 +252,12 @@ export class Usage {
   }
 
   /** Sends one parked thread "continue", unless its task ended or its lead moved on. */
-  private async sendContinue(p: ParkedThread, probe = false): Promise<Resumed | undefined> {
+  private async sendContinue(p: ParkedThread): Promise<Resumed | undefined> {
     if (!this.deps.stillParked(p)) return undefined;
     // The id names this park, so a resend after a restart is delivered once.
     const id = usageContinueId(p.thread, p.parked.since);
     try {
-      const queued = await this.deps.sendContinue(p.thread, id, !probe && p.taskId !== undefined);
+      const queued = await this.deps.sendContinue(p.thread, id, p.taskId !== undefined);
       return { threadId: p.thread.threadId, kind: p.kind, limitSeq: p.limitSeq, ...(p.taskId !== undefined ? { taskId: p.taskId } : {}), ...(queued ? { queued: true } : {}) };
     } catch (error) {
       console.warn(`usage: continue not delivered to ${p.thread.machineId}/${p.thread.threadId}:`, error);
@@ -349,6 +349,11 @@ export class Usage {
   /** `gate` for one Claude account on the machine (by key), or its own login with none. */
   gateFor(machineId: string, account: string | undefined): string | undefined {
     return this.state.gate(loginKey(machineId, account), this.nowMs());
+  }
+
+  isProbe(thread: ThreadKey, account: string | undefined): boolean {
+    const probe = this.state.machines.get(loginKey(thread.machineId, account))?.breaker?.probe;
+    return probe?.threadId === thread.threadId && !probe.completed && !probe.limited;
   }
 
   limited(account: string): { until?: string } | undefined {

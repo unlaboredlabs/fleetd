@@ -323,11 +323,12 @@ describe("the service", () => {
     await settle();
     await fake.advance(0);
     // One thread is tried, not the whole queue; it runs a whole turn, and the rest go on.
-    expect(fake.sent).toEqual(["r1"]);
+    expect(fake.sent).toEqual([]);
+    expect(fake.last("usage.resumed")?.data).toMatchObject({ check: true, threads: [{ threadId: "r1", queued: true }] });
     fake.turn(fake.ms + 1000, "thread.started", "r1");
     fake.turn(fake.ms + 2000, "thread.completed", "r1");
     await again.drain();
-    expect(fake.sent).toEqual(["r1"]);
+    expect(fake.sent).toEqual([]);
     expect(fake.last("usage.resumed")?.data).toMatchObject({ threads: [{ threadId: "w1", taskId: "T1", queued: true }] });
     expect(again.gate("devbox")).toBeUndefined();
     stop.abort();

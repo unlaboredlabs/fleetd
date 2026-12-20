@@ -9,6 +9,7 @@ export type StoredTask = {
   task: Task;
   /** A `task message` that waits for a slot before it goes out. */
   pendingMessage?: string;
+  monitorRunId?: string;
 };
 
 export type TaskFilter = { projectRef?: ProjectRef; state?: TaskState; workstreamId?: WorkstreamId; endedSince?: string; limit: number };
@@ -84,13 +85,22 @@ function decodeMany(db: Database, rows: readonly { data: string }[], singleProje
 
 type Row = { data: string; pending_message: string | null };
 
-const storedOf = (db: Database, row: Row): StoredTask => ({
-  task: decode(db, row.data),
-  ...(row.pending_message !== null ? { pendingMessage: row.pending_message } : {}),
-});
+function storedOf(db: Database, row: Row, task = decode(db, row.data)): StoredTask {
+  const pending = row.pending_message;
+  if (pending === null) return { task };
+  if (pending.startsWith("\x1e")) {
+    try {
+      const { pendingMessage, monitorRunId } = JSON.parse(pending.slice(1));
+      if (typeof pendingMessage === "string") return { task, pendingMessage, monitorRunId };
+    } catch {}
+  }
+  return { task, pendingMessage: pending };
+}
 
 function write(db: Database, stored: StoredTask): void {
   const t = stored.task;
+  const { pendingMessage, monitorRunId } = stored;
+  const pending = monitorRunId || pendingMessage?.startsWith("\x1e") ? `\x1e${JSON.stringify({ pendingMessage, monitorRunId })}` : pendingMessage;
   if (t.state === "cancelled") db.query("DELETE FROM task_questions WHERE task_id = ?").run(t.taskId);
   for (const r of [...(t.previousThreads ?? []), ...(t.threadRef ? [t.threadRef] : [])]) {
     db.query("INSERT OR IGNORE INTO task_threads (machine_id, thread_id, n) VALUES (?, ?, ?)").run(r.machineId, r.threadId, numberOf(t.taskId));
@@ -101,7 +111,7 @@ function write(db: Database, stored: StoredTask): void {
                worktree = CASE WHEN ?1 IN ('done', 'failed', 'cancelled') OR (?1 = 'queued' AND worktree = 'removed') THEN worktree END,
                worktree_tries = CASE WHEN ?1 IN ('done', 'failed', 'cancelled') THEN worktree_tries ELSE 0 END
              WHERE n = ?6`,
-  ).run(t.state, t.threadRef?.threadId ?? null, t.endedAt ?? null, stored.pendingMessage ?? null, JSON.stringify(t), numberOf(t.taskId));
+  ).run(t.state, t.threadRef?.threadId ?? null, t.endedAt ?? null, pending ?? null, JSON.stringify(t), numberOf(t.taskId));
 }
 
 /** A thread's `watching`, as JSON: the strings in it; none for anything else. */
@@ -251,7 +261,7 @@ export const TaskRecords = {
   queued(db: Database): StoredTask[] {
     const rows = db.query<Row, []>("SELECT data, pending_message FROM tasks WHERE state = 'queued' ORDER BY n").all();
     const tasks = decodeMany(db, rows);
-    return rows.map((r, i) => ({ task: tasks[i]!, ...(r.pending_message !== null ? { pendingMessage: r.pending_message } : {}) }));
+    return rows.map((row, index) => storedOf(db, row, tasks[index]));
   },
 
   /**
