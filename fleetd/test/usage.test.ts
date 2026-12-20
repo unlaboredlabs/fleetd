@@ -1,5 +1,6 @@
 // The usage layer (crates/fleetd/src/hub/usage/{state,service_tests,calls}.rs tests).
 import { describe, expect, test } from "bun:test";
+import { aiModel, capacityAlternatives, catalogOf, type RunsOn } from "../src/shared/ai_models.ts";
 import type { HubEvent } from "../src/shared/contracts.ts";
 import type { LoginLimit } from "../src/shared/node_link.ts";
 import { leadCalls } from "../src/hub/lead_calls/index.ts";
@@ -37,6 +38,20 @@ function limited(seq: number, atMs: number, thread: string, [cls, message]: read
     data: { error: { class: cls, message }, ...(limit ? limitData(limit) : {}) },
   } as HubEvent;
 }
+
+test("capacity recovery never switches leads or writers into or out of Grok Build", () => {
+  const pick = (model: string): RunsOn => ({ model, effort: "high", fast: false });
+  const grok = pick("grok-4.7");
+  const claude = pick("claude-opus-5-5");
+  const codex = pick("gpt-6.3-astra");
+  const models = ["claude", "openai", "xai"].flatMap(company => catalogOf(company))
+    .filter(model => [grok.model, claude.model, codex.model].includes(model.id)).map(model => aiModel(model));
+  expect(models).toHaveLength(3);
+  expect(capacityAlternatives(grok, claude, models)).toEqual([]);
+  expect(capacityAlternatives(pick("xai/custom"), codex, models)).toEqual([]);
+  expect(capacityAlternatives(claude, grok, models)).toEqual([codex]);
+  expect(capacityAlternatives(claude, codex, models)).toEqual([codex]);
+});
 
 test("capacity follows the model and login, not short rate limits or other accounts", () => {
   const state = new UsageState();

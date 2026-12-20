@@ -598,9 +598,11 @@ export function known(model: string, speed?: Speed | boolean, also?: ReadonlySet
 export type RunsOn = { model: string; fast: boolean; ultrafast?: boolean; effort: Effort };
 
 export function capacityAlternatives(current: Pick<RunsOn, "model" | "effort">, other: RunsOn, models: readonly AiModel[]): RunsOn[] {
-  const available = models.filter(model => model.id !== current.model && !model.fast && !model.off && model.refused === undefined && model.efforts.includes(current.effort));
+  const company = companyOf(current.model);
+  if (company === "xai") return [];
+  const available = models.filter(model => model.company !== "xai" && model.id !== current.model && !model.fast && !model.off && model.refused === undefined && model.efforts.includes(current.effort));
   const alternatives = available
-    .filter(model => model.id !== other.model && model.company !== companyOf(current.model))
+    .filter(model => model.id !== other.model && model.company !== company)
     .sort((left, right) => TIER_RANK[tierOf(left.id)] - TIER_RANK[tierOf(right.id)])
     .map((model): RunsOn => ({ model: model.id, effort: current.effort, fast: false }));
   if (available.some(model => model.id === other.model)) alternatives.unshift({ ...other, effort: current.effort });
