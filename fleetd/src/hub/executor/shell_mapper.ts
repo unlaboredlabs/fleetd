@@ -44,6 +44,7 @@ export type Summary = {
   effort?: string;
   /** Until when a Monitor its agent armed may still wake it (the node's `watchingUntil`). */
   watchingUntil?: string;
+  managedMonitors?: true;
   /** What they watch (the node's `watching`). */
   watching?: string[];
   /** Until when a command its agent runs in the background may still wake it (the node's `backgroundUntil`). */
@@ -74,6 +75,7 @@ function ordered(s: Summary): Summary {
   if (s.model !== undefined) out.model = s.model;
   if (s.effort !== undefined) out.effort = s.effort;
   if (s.watchingUntil !== undefined) out.watchingUntil = s.watchingUntil;
+  if (s.managedMonitors) out.managedMonitors = true;
   if (s.watching !== undefined) out.watching = s.watching;
   if (s.backgroundUntil !== undefined) out.backgroundUntil = s.backgroundUntil;
   if (s.asleep === true) out.asleep = true;
@@ -275,6 +277,7 @@ export function toThreadSummary(machineId: string, s: SessionSummary, prev: Summ
     model: s.model,
     effort: s.effort,
     ...(s.watchingUntil !== undefined ? { watchingUntil: normalizeIso(s.watchingUntil) } : {}),
+    ...(s.managedMonitors ? { managedMonitors: true } : {}),
     ...(s.watchingUntil !== undefined && s.watching !== undefined ? { watching: s.watching } : {}),
     ...(s.backgroundUntil !== undefined ? { backgroundUntil: normalizeIso(s.backgroundUntil) } : {}),
     ...(s.asleep === true ? { asleep: true } : {}),

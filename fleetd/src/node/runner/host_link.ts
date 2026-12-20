@@ -18,6 +18,7 @@ export type Registration = {
   protocol: number;
   leadGroup?: true;
   liveOrderMask?: true;
+  taskMonitors?: true;
   hostPid: number;
   hostStart?: number | null;
   scope?: string;

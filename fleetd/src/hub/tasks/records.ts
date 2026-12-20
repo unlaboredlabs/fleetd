@@ -9,7 +9,7 @@ export type StoredTask = {
   task: Task;
   /** A `task message` that waits for a slot before it goes out. */
   pendingMessage?: string;
-  monitorRunId?: string;
+  monitorWakes?: { runId: string; text: string }[];
 };
 
 export type TaskFilter = { projectRef?: ProjectRef; state?: TaskState; workstreamId?: WorkstreamId; endedSince?: string; limit: number };
@@ -90,8 +90,8 @@ function storedOf(db: Database, row: Row, task = decode(db, row.data)): StoredTa
   if (pending === null) return { task };
   if (pending.startsWith("\x1e")) {
     try {
-      const { pendingMessage, monitorRunId } = JSON.parse(pending.slice(1));
-      if (typeof pendingMessage === "string") return { task, pendingMessage, monitorRunId };
+      const { pendingMessage, monitorWakes } = JSON.parse(pending.slice(1));
+      if (typeof pendingMessage === "string") return { task, pendingMessage, monitorWakes };
     } catch {}
   }
   return { task, pendingMessage: pending };
@@ -99,8 +99,8 @@ function storedOf(db: Database, row: Row, task = decode(db, row.data)): StoredTa
 
 function write(db: Database, stored: StoredTask): void {
   const t = stored.task;
-  const { pendingMessage, monitorRunId } = stored;
-  const pending = monitorRunId || pendingMessage?.startsWith("\x1e") ? `\x1e${JSON.stringify({ pendingMessage, monitorRunId })}` : pendingMessage;
+  const { pendingMessage, monitorWakes } = stored;
+  const pending = monitorWakes?.length || pendingMessage?.startsWith("\x1e") ? `\x1e${JSON.stringify({ pendingMessage, monitorWakes })}` : pendingMessage;
   if (t.state === "cancelled") db.query("DELETE FROM task_questions WHERE task_id = ?").run(t.taskId);
   for (const r of [...(t.previousThreads ?? []), ...(t.threadRef ? [t.threadRef] : [])]) {
     db.query("INSERT OR IGNORE INTO task_threads (machine_id, thread_id, n) VALUES (?, ?, ?)").run(r.machineId, r.threadId, numberOf(t.taskId));

@@ -19,6 +19,7 @@ import {
   type Claim,
   claimMachine,
   type Grant,
+  LOCAL,
   type Machine,
   type MaxSource,
   type Op,
@@ -232,6 +233,18 @@ function load(db: HubDb): Board {
       return c;
     });
   const sessionsOnly = db.all<{ machine_id: string }>("SELECT machine_id FROM machine_roles WHERE agents = 0");
+  const unclaimed = db.all<{ holder: string; machine: string; project: string; run: string; thread: string; kind: TaskKind }>(
+    `SELECT 'T' || t.n AS holder, t.machine_id AS machine, t.project_id AS project, th.machine_id AS run, t.thread_id AS thread, json_extract(t.data, '$.kind') AS kind
+       FROM threads th JOIN tasks t ON t.thread_id = th.thread_id AND json_extract(t.data, '$.threadRef.machineId') = th.machine_id
+      WHERE t.state = 'done' AND json_valid(th.data) AND NOT coalesce(json_extract(th.data, '$.stale'), 0)
+        AND (json_extract(th.data, '$.backgroundUntil') IS NOT NULL OR
+             (json_extract(th.data, '$.watchingUntil') IS NOT NULL AND json_extract(th.data, '$.managedMonitors') IS NULL))
+        AND NOT EXISTS (SELECT 1 FROM slot_claims WHERE holder = 'T' || t.n)`,
+  );
+  for (const row of unclaimed) claims.push({
+    holder: row.holder, projectRef: { machineId: row.machine, projectId: row.project }, runMachine: row.run,
+    threadId: row.thread, priority: priorityOf(row.kind), place: LOCAL, state: "held", order: 0,
+  });
   const board = new Board(cap, shares, machines, claims);
   for (const { machine_id } of sessionsOnly) board.setRunsAgents(machine_id, false);
   return board;
@@ -240,7 +253,7 @@ function load(db: HubDb): Board {
 
 export class Slots {
   private readonly listeners: ReleaseListener[] = [];
-  private readonly background = new Map<string, { thread: ThreadRef; until: number }>();
+  private readonly background = new Map<string, ThreadRef>();
   /** The event log's head when the board was loaded; `run` follows from here. */
   private cursor: number;
 
@@ -290,9 +303,11 @@ export class Slots {
 
   private keepBackground(holder: string, thread: ThreadRef): boolean {
     const row = this.hubStore.threadGet(thread);
-    const until = row && Date.parse(fromThread(row.thread).backgroundUntil ?? "");
-    if (!until || until <= this.clock.now()) return false;
-    this.background.set(holder, { thread, until });
+    if (!row || row.thread.stale) return false;
+    if (row.thread.status === "running" && (row.lastRunId?.startsWith("woke-") || row.lastRunId?.startsWith(`${thread.threadId}-monitor-`))) return true;
+    const summary = fromThread(row.thread);
+    if (!summary.backgroundUntil && (!summary.watchingUntil || summary.managedMonitors)) return false;
+    this.background.set(holder, thread);
     return true;
   }
 
@@ -322,10 +337,10 @@ export class Slots {
     const now = this.clock.now();
     let settled = board.tick(now);
     const held = board.heldCounts();
-    for (const [holder, { thread, until }] of this.background) {
-      if (until > now) continue;
+    for (const [holder, thread] of this.background) {
+      if (this.keepBackground(holder, thread)) continue;
       this.background.delete(holder);
-      if (this.hubStore.threadGet(thread)?.thread.status !== "running" && !this.keepBackground(holder, thread)) settled = board.release(holder) || settled;
+      if (this.hubStore.threadGet(thread)?.thread.status !== "running") settled = board.release(holder) || settled;
     }
     const [result, freedByBody] = body(board);
     const freed = freedByBody || settled;

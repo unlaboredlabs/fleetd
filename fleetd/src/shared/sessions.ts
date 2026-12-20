@@ -793,6 +793,7 @@ export type SessionSummary = {
   mcpSkippedAt?: Timestamp;
   /** Until when a Monitor the agent armed may still wake the session: the latest of their deadlines; absent with none. */
   watchingUntil?: Timestamp;
+  managedMonitors?: true;
   /** What those Monitors watch: each one's description (`a Monitor` for one with none); absent with none. */
   watching?: string[];
   /** Until when a command the agent runs in the background may still wake it with its exit: the latest of the
