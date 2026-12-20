@@ -835,15 +835,25 @@ export class Board {
     this.save(i);
   }
 
-  /**
-   * Asking again for a holder that already has a slot returns granted; for one already queued, its current reason.
-   * An idle holder joins the back of the queue.
-   */
+  overCap(holder: string): boolean {
+    const claim = this.claims_[this.idx(holder)];
+    if (claim?.state !== "held") return false;
+    const machine = claimMachine(claim);
+    const [used, , running] = this.held(claim.projectRef, machine);
+    if (this.cap_ !== undefined && used > this.cap_) return true;
+    if (running > this.maxOn(claim.projectRef, machine)) return true;
+    return (this.liveAt(claim) ?? claim.place ?? LOCAL) === LOCAL && this.localHeld(machine) > this.ownCap(machine);
+  }
+
   acquire(holder: string, projectRef: ProjectRef, priority: SlotPriority, hostable = false, runMachine?: MachineId, continuingThread?: string, computer?: Pick<Claim, "size" | "provider">): Grant {
     let i = this.idx(holder);
     const run = runMachine !== undefined && runMachine !== projectRef.machineId ? runMachine : undefined;
     if (i >= 0) {
       const c = this.claims_[i] as Claim;
+      if (this.overCap(holder)) {
+        this.starts = this.starts.filter(([id]) => id !== holder);
+        c.state = "idle";
+      }
       if (c.state === "held") {
         if (this.launched.has(c) || !this.ownMachinesOnly(projectRef)) return GRANTED;
         continuingThread ??= c.threadId;
@@ -932,20 +942,11 @@ export class Board {
   observe(machineId: string, threadId: string, running: boolean): boolean {
     const i = this.claims_.findIndex((c) => c.threadId === threadId && claimMachine(c) === machineId);
     const c = this.claims_[i];
-    if (!c) return false;
+    if (!c || c.state !== "held") return false;
     if (running) {
-      // A thread that ran with no grant (a Monitor of its own woke it) runs where its claude lives, as its node says;
-      // else where the board would place it now.
-      if (c.state !== "held") {
-        c.place = this.liveAt(c) ?? this.freePlace(c, machineId) ?? c.place ?? LOCAL;
-        if (c.place === LOCAL) delete c.size;
-      }
-      c.state = "held";
       this.launched.add(c);
-      this.save(i);
       return false;
     }
-    if (c.state !== "held") return false;
     c.state = "idle";
     this.save(i);
     return true;

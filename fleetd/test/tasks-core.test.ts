@@ -108,7 +108,7 @@ test("a lead past 32 open tasks is not refused: spawns past the bot's max agents
   expect(all.filter((s) => s === "queued")).toHaveLength(40 - most);
 });
 
-test.each(["bot", "machine", "workspace"])("ten Monitor wakes share three %s slots, oldest wake first", async (limit) => {
+test.each(["bot", "machine", "workspace", "adopted host"])("ten Monitor wakes share three %s slots, oldest wake first", async (limit) => {
   const kit = tasksKit();
   registerLeadCalls(kit.hub);
   const direct: string[] = [];
@@ -120,10 +120,14 @@ test.each(["bot", "machine", "workspace"])("ten Monitor wakes share three %s slo
   const agents: Task[] = [];
   for (let index = 0; index < 10; index++) agents.unshift(await kit.spawn(`Part ${index}`, "read"));
   for (const agent of agents) {
-    kit.threadRow(agent.threadRef!.threadId, "completed", "", { watchingUntil: new Date(kit.clock.ms + 60_000).toISOString(), managedMonitors: true });
+    kit.threadRow(agent.threadRef!.threadId, "completed", "", { watchingUntil: new Date(kit.clock.ms + 60_000).toISOString(), managedMonitors: limit === "adopted host" ? undefined : true });
     kit.thread("thread.completed", agent.threadRef!.threadId);
   }
   const board = slots(kit.hub);
+  if (limit === "adopted host") {
+    await kit.t.sweep();
+    board.catchUp();
+  }
   board.setCap(limit === "bot" ? { maxAgents: { projectRef: P, maxAgents: 3 } } : limit === "machine" ? { machine: { machineId: P.machineId, maxAgents: 3 } } : { cap: 3 });
   let sequence = 0;
   const notify = async (agent: Task, text: string) => {
@@ -147,6 +151,7 @@ test.each(["bot", "machine", "workspace"])("ten Monitor wakes share three %s slo
     expect(sent.thread).toEqual(agent.threadRef!);
     expect(sendRunId(sent.thread, sent.id)).toBe(`${sent.thread.threadId}-monitor-12345678-${index + 1}`);
     expect(sent.message).toBe(index === 3 ? `${agent.title}\n\nnext line` : agent.title);
+    if (limit === "adopted host") kit.threadRow(sent.thread.threadId, "completed");
     kit.thread("thread.completed", sent.thread.threadId, { runId: sendRunId(sent.thread, sent.id) });
     await kit.t.sweep();
     await kit.t.startsRecorded();
@@ -240,6 +245,91 @@ test("an upgraded hub restores the old host's reservation even when the previous
   slots(kit.hub).release(agent.taskId);
   const restored = new Slots(kit.hub.db, kit.hub.clock, store(kit.hub), events(kit.hub));
   expect(restored.agents(P).running).toBe(1);
+  kit.hub.shutdown.abort();
+});
+
+test("a fast Monitor fallback cannot reclaim a bound thread's released slot", async () => {
+  const kit = tasksKit();
+  registerLeadCalls(kit.hub);
+  const board = slots(kit.hub);
+  board.setCap({ cap: 1 });
+  const first = await kit.spawn("Bench", "read");
+  kit.threadRow("s1", "running", "", { watchingUntil: new Date(kit.clock.ms + 60_000).toISOString() });
+  const other = await kit.spawn("Other", "read");
+  await leadCalls(kit.hub).answer(P.machineId, {
+    id: "wake", cwd: "/home/me/shop", threadId: "s1", call: { op: "monitor_wake", wake: "12345678-1", text: "fast exit" },
+  });
+  kit.threadRow("s1", "completed");
+  kit.thread("thread.completed", "s1");
+  board.catchUp();
+  await kit.t.sweep();
+  await kit.t.startsRecorded();
+  kit.threadRow("s2", "running");
+  expect(kit.t.get(other.taskId)?.state).toBe("running");
+  const runId = "s1-monitor-12345678-1";
+  kit.threadRow("s1", "running");
+  kit.thread("thread.started", "s1", { runId });
+  board.catchUp();
+  await kit.t.sweep();
+  expect(board.agents(P)).toMatchObject({ running: 1, queued: 1 });
+  expect(kit.t.get(first.taskId)?.state).toBe("queued");
+  expect(kit.ports.stops).toEqual([first.threadRef!]);
+  kit.threadRow("s1", "completed");
+  kit.thread("thread.interrupted", "s1", { runId });
+  kit.threadRow("s2", "completed");
+  kit.thread("thread.completed", "s2");
+  await kit.t.sweep();
+  await kit.t.startsRecorded();
+  expect(kit.ports.sends).toHaveLength(1);
+  const sent = kit.ports.sends[0]!;
+  expect(sent.message).toBe("fast exit");
+  expect(sendRunId(sent.thread, sent.id)).not.toBe(runId);
+  kit.hub.shutdown.abort();
+});
+
+test.each(["hub", "local"])("lowering Max agents rechecks adopted Monitor reservations in wake order (%s)", async (source) => {
+  const kit = tasksKit();
+  registerLeadCalls(kit.hub);
+  const board = slots(kit.hub);
+  const agents = [await kit.spawn("Bench 1", "read"), await kit.spawn("Bench 2", "read")];
+  for (const agent of agents) {
+    const { threadId } = agent.threadRef!;
+    kit.threadRow(threadId, "completed", "Waiting.", { watchingUntil: new Date(kit.clock.ms + 600_000).toISOString() });
+    kit.thread("thread.completed", threadId, { toolCalls: 1 });
+  }
+  await kit.t.sweep();
+  board.catchUp();
+  board.setCap({ maxAgents: { projectRef: P, maxAgents: 1 } });
+  await kit.t.pauseExtras(P, 1);
+  const runId = "s2-monitor-12345678-1";
+  for (const agent of agents) {
+    const { threadId } = agent.threadRef!;
+    if (source === "local" && threadId === "s2") {
+      kit.ports.runInput = async () => "done locally";
+      kit.threadRow(threadId, "running");
+      kit.thread("thread.started", threadId, { runId });
+      board.catchUp();
+      await kit.t.sweep();
+      expect(kit.ports.stops).toEqual([agent.threadRef!]);
+      kit.threadRow(threadId, "completed");
+      kit.thread("thread.interrupted", threadId, { runId });
+      continue;
+    }
+    await leadCalls(kit.hub).answer(P.machineId, {
+      id: `wake${threadId}`, cwd: "/home/me/shop", threadId, call: { op: "monitor_wake", wake: "12345678-1", text: "done" },
+    });
+  }
+  await kit.t.startsRecorded();
+  expect(agents.map((agent) => kit.t.get(agent.taskId)?.state)).toEqual(["running", "queued"]);
+  expect(kit.ports.sends.map((sent) => sent.thread.threadId)).toEqual(["s1"]);
+  kit.threadRow("s1", "completed");
+  kit.thread("thread.completed", "s1");
+  await kit.t.sweep();
+  await kit.t.startsRecorded();
+  expect(kit.ports.sends.map((sent) => sent.thread.threadId)).toEqual(["s1", "s2"]);
+  const sent = kit.ports.sends[1]!;
+  expect(sent.message).toBe(source === "local" ? "done locally" : "done");
+  if (source === "local") expect(sendRunId(sent.thread, sent.id)).not.toBe(runId);
   kit.hub.shutdown.abort();
 });
 

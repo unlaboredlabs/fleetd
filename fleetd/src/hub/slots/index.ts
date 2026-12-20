@@ -385,7 +385,18 @@ export class Slots {
 
   /** Takes a slot now, or queues the request (reviews first, then the oldest) and says why. */
   acquire(request: SlotRequest): Grant {
-    return this.locked((b) => [b.acquire(request.holder, request.projectRef, request.priority, request.hostable === true, request.machineId, request.continuingThread), false]);
+    return this.locked((board) => {
+      if (this.background.delete(request.holder) && board.overCap(request.holder)) {
+        const excess = [...this.background].filter(([holder]) => board.overCap(holder));
+        for (const [holder, thread] of excess) {
+          const row = this.hubStore.threadGet(thread);
+          if (!row || row.thread.status === "running" || fromThread(row.thread).backgroundUntil) continue;
+          this.background.delete(holder);
+          board.restore(holder, false);
+        }
+      }
+      return [board.acquire(request.holder, request.projectRef, request.priority, request.hostable === true, request.machineId, request.continuingThread), false];
+    });
   }
 
   /** Where the holder's slot runs: LOCAL or a hosted provider; undefined while it holds none. */
@@ -407,7 +418,6 @@ export class Slots {
     return this.board.sizeOfThread(r.machineId, r.threadId);
   }
 
-  /** The holder's slot follows `thread` from now on, taken again whenever it runs, even past the cap. */
   bind(holder: string, thread: ThreadRef): void {
     this.background.delete(holder);
     this.locked((b) => {

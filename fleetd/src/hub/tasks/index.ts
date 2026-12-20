@@ -2016,7 +2016,17 @@ export class Tasks {
         const board = slots(this.hub);
         const account = this.ports.claudeAccountKey(task.projectRef, task.workstreamId, machineId, task.profile);
         const hostable = account !== undefined && !account.includes(":");
-        board.acquire({ holder: task.taskId, projectRef: task.projectRef, priority: priorityOf(task.kind), hostable });
+        const grant = board.acquire({ holder: task.taskId, projectRef: task.projectRef, machineId, priority: priorityOf(task.kind), hostable });
+        if (!grant.granted && startedId?.startsWith(`${threadRef.threadId}-monitor-`)) {
+          const row = store(this.hub).threadGet(threadRef);
+          if (row?.thread.status === "running" && (!row.lastRunId || row.lastRunId === startedId)) {
+            await this.ports.stop(threadRef);
+            const input = this.ports.runInput && await this.bounded(this.ports.runInput(threadRef, startedId));
+            const pendingMessage = withPending(input ?? "Your Monitor woke you. Check its output and continue.", stored.pendingMessage);
+            this.queue({ task: { ...task, attempt: task.attempt + 1 }, pendingMessage }, "slot", grant.reason, true);
+            return;
+          }
+        }
         board.bind(task.taskId, threadRef);
         const { endedAt: _e, parked: _p, ...rest } = task;
         const next: Task = { ...rest, state: "running" };
