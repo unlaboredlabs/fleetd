@@ -24,6 +24,7 @@ import {
   type Owner,
   type ParkedThread,
   type Resumed,
+  checkAfterMs,
   resumedEvent,
   resumedEvents,
   splitLogin,
@@ -65,6 +66,7 @@ export type UsageDeps = {
   ownerOf(thread: ThreadKey): Owner | undefined;
   /** The task has not ended or been cancelled; for a lead, the thread is still its current one. */
   stillParked(parked: ParkedThread): boolean;
+  probeQueued?(thread: ThreadKey): boolean;
   /** The Claude account the thread was launched on, by key (`hub`, a person's id); none for the machine's own login. */
   accountOf(thread: ThreadKey): string | undefined;
   /** Optional bulk loader used during initial event-log replay to avoid per-event SQL lookups. */
@@ -217,6 +219,11 @@ export class Usage {
         continue;
       }
       if (d.check && !d.breakerCleared) {
+        const probe = this.state.machines.get(d.machineId)?.breaker?.probe;
+        if (probe && !probe.limited && this.deps.probeQueued?.({ machineId: splitLogin(d.machineId)[0], threadId: probe.threadId })) {
+          this.schedule(isoMs(this.nowMs() + checkAfterMs(0)));
+          continue;
+        }
         await this.check(d.machineId, d.threads);
         continue;
       }

@@ -137,6 +137,10 @@ export const usage = (hub: Hub): Usage =>
         clock: h.clock,
         sleep: (ms) => hubSleep(h, ms),
         ownerOf: (thread) => ownerOf(h, thread),
+        probeQueued: (thread) => {
+          const task = TaskRecords.byThread(h.db.conn, thread)?.task;
+          return task?.state === "queued" && !!task.parked && task.threadRef?.threadId === thread.threadId && task.threadRef.machineId === thread.machineId;
+        },
         accountOf: (thread) => accountOf(h, thread),
         allAccounts: () => {
           try {
