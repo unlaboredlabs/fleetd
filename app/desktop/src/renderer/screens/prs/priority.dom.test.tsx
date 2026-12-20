@@ -183,6 +183,23 @@ it("discards edits on cancel and confirms only the exact reviewers for this PR a
   expect(host.textContent).toContain("Checks");
 });
 
+it("keeps and adds reviewers without reasoning controls at their default effort", async () => {
+  const custom = { model: "grok-custom", effort: "high" } as const;
+  await render(() => reviewed({ ...assignment, reviewers: [custom], models: [...assignment.models,
+    { id: custom.model, name: "Grok custom", company: "xai", defaultEffort: custom.effort, efforts: [] },
+  ] }));
+  await click("Change reviewers");
+  expect(button("Reviewer 1: Grok custom").textContent).toBe("Grok custom");
+  await click("Add reviewer");
+  const row = document.querySelector<HTMLElement>('[data-model="grok-custom"]');
+  expect(row?.querySelector('[role="group"]')).toBeNull();
+  act(() => row!.click());
+  await settle();
+  expect(button("Confirm change").disabled).toBe(false);
+  await click("Confirm change");
+  expect(calls.find(call => call.tool === "review_amend")?.input).toMatchObject({ reviewers: [custom, custom] });
+});
+
 it("won’t submit a draft if opening it refreshes the assignment", async () => {
   let current = assignment;
   await render(() => reviewed(current));

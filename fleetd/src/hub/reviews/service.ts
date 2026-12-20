@@ -712,7 +712,7 @@ export class Reviews implements ReviewGate {
         change.lastError?.startsWith(ROUND_LIMIT_PREFIX) || !this.host.workstream(change.workstreamId)?.open) return;
     const council = getCouncil(this.db, change.changeId);
     if (!council || council.needsYou || this.override(change)) return;
-    const models = this.offered(change).filter(model => !model.fast && !model.off && model.refused === undefined && model.efforts.length);
+    const models = this.offered(change).filter(model => !model.fast && !model.off && model.refused === undefined);
     if (!models.length) return;
     const revision = new Bun.CryptoHasher("sha256").update(JSON.stringify([
       change.changeId, change.projectRef, change.workstreamId, change.state, run,
