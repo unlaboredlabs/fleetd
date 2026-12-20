@@ -69,6 +69,7 @@ export { FLOOR, LOW_FREE };
 export const FOLDER_DAYS = 3;
 /** ...until it has this much free again, so one freed cache doesn't leave it at the edge for the next build. */
 export const ROOM_FREE = 50e9;
+const BUSY_ROOM_FREE = 35e9;
 /** A cache touched within this long may be a build's that runs now: it is never freed for room. */
 export const CACHE_IDLE = 3600_000;
 /** An ended task's folder a step used within this long stays until the hub's next word: the task may have gone on. */
@@ -634,9 +635,9 @@ async function git(dir: string, args: string[]): Promise<string> {
 }
 
 /** A job: its relay's pid (its group's id, job.ts), its log and its end file; `exit` once it ended. */
-type Job = { cwd?: string; command: string; cleanup?: boolean; background: boolean; startedMs: number; pid: number; log: string; end: string; exit: number | undefined; followed: number; signaled?: number };
+type Job = { cwd?: string; command: string; taskRefs?: string[]; cleanup?: boolean; background: boolean; startedMs: number; pid: number; log: string; end: string; exit: number | undefined; followed: number; signaled?: number };
 /** What a job's `<n>.json` beside its log keeps for the next node (`adoptJobs`). */
-type JobRecord = { cwd?: string; command: string; cleanup?: boolean; background: boolean; startedMs: number; pid: number; project: string };
+type JobRecord = { cwd?: string; command: string; taskRefs?: string[]; cleanup?: boolean; background: boolean; startedMs: number; pid: number; project: string };
 
 /**
  * A job's shell: zsh as a login shell where there is one, so the agent's tools are on the PATH. A login shell's
@@ -978,7 +979,10 @@ export class Host {
     const spec: JobSpec = { argv: shellLine(args), cwd, named, logMax: this.logMax };
     let child: Subprocess<"pipe", "ignore", "ignore">;
     const storage = storageAt(cwd);
-    const command = masker(named)(args.join(" "));
+    const line = args.join(" ");
+    const inputs = [line, ...named.map(({ value }) => value)];
+    const taskRefs = [...new Set(inputs.flatMap((input) => input.toUpperCase().match(/(?<![A-Z0-9])T[1-9][0-9]*(?![A-Z0-9])/g) ?? []))];
+    const command = masker(named)(line);
     const startedMs = this.clock();
     storage?.leaseCheckout(cwd, `mac:${log}`);
     try {
@@ -995,7 +999,7 @@ export class Host {
         detached: true,
       });
       try {
-        const record: JobRecord = { cwd, command, cleanup, background, startedMs, pid: child.pid, project: agent.project };
+        const record: JobRecord = { cwd, command, taskRefs, cleanup, background, startedMs, pid: child.pid, project: agent.project };
         writeFileSync(join(agent.dir, "jobs", `${job}.json`), JSON.stringify(record));
         child.stdin.write(JSON.stringify(spec));
       } finally {
@@ -1006,7 +1010,7 @@ export class Host {
       storage?.release(`mac:${log}`);
       throw failed("the command didn't start on the Mac", e);
     }
-    const entry: Job = { cwd, command, cleanup, background, startedMs, pid: child.pid, log, end, exit: undefined, followed: Date.now() };
+    const entry: Job = { cwd, command, taskRefs, cleanup, background, startedMs, pid: child.pid, log, end, exit: undefined, followed: Date.now() };
     mine.jobs.set(job, entry);
     void child.exited.then(() => this.finish(agent.name, entry));
     if (!background) void this.endUnfollowed(agent.name, job);
@@ -1241,10 +1245,10 @@ export class Host {
   }
 
   private async unusedDuringJobs(name: string, dir: string): Promise<boolean> {
-    if (!this.cacheHome || this.free() >= LOW_FREE || this.desktops.size || this.sims?.held.has(name) || this.phone?.holder?.agent === name) return false;
+    if (!this.cacheHome || this.free() >= BUSY_ROOM_FREE || this.desktops.size || this.sims?.held.has(name) || this.phone?.holder?.agent === name) return false;
     for (const { jobs } of this.jobs.values()) {
       for (const job of jobs.values()) {
-        if (job.exit === undefined && (job.cleanup || matchesTaskToken(job.command.toUpperCase(), name))) return false;
+        if (job.exit === undefined && (job.cleanup || !job.taskRefs || job.taskRefs.includes(name))) return false;
       }
     }
     const info = await lstat(dir);
@@ -1458,7 +1462,7 @@ export class Host {
         mine.next = Math.max(mine.next, Number(n));
         const cleanup = record.cleanup ?? (typeof record.command !== "string" || record.command.includes("***") ||
           (!inspection(splitSimpleCommand(record.command)) && isCleanupCommand([record.command], this.cacheHome)));
-        const entry: Job = { cwd: record.cwd, command: record.command, cleanup, background: record.background, startedMs: record.startedMs, pid: record.pid, log, end, exit: undefined, followed: Date.now() };
+        const entry: Job = { cwd: record.cwd, command: record.command, taskRefs: record.taskRefs, cleanup, background: record.background, startedMs: record.startedMs, pid: record.pid, log, end, exit: undefined, followed: Date.now() };
         mine.jobs.set(Number(n), entry);
         for (const f of [file, `${n}.log`, `${n}.end`]) kept.add(f);
         // Its relay, by its pid and the log it holds: a pid another process took since is never its.

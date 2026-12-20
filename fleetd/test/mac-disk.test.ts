@@ -360,6 +360,43 @@ test("under pressure an unrelated Mac job no longer strands a confirmed ended bu
   expect(existsSync(join(live, "DerivedData/Build/app.o"))).toBe(true);
 });
 
+test("busy cleanup keeps going past 30 GB to admit another reserved build", async () => {
+  const { host, root, home } = mac();
+  host.cacheHome = home;
+  const first = folder(root, "T1", 2 * ENDED_QUIET);
+  const second = folder(root, "T2", 2 * ENDED_QUIET);
+  folder(root, "T3", 2 * ENDED_QUIET);
+  host.freeBytes = () => 22e9 + (existsSync(first) ? 0 : 9e9) + (existsSync(second) ? 0 : 6e9);
+  host.listOpenFiles = async () => "p10\0n/usr/bin/tool\0";
+  cleanups.push(reserveMacDisk(home, "build", () => 36e9));
+  await host.step(host.agent(caller("T4")), { step: "run", args: ["sleep 30"], env: [], background: true });
+  expect(await confirmEnded(host, ["T1", "T2", "T3"])).toEqual(["T1", "T2"]);
+  reserveMacDisk(home, "build", () => host.free())();
+});
+
+test("a job protects a product passed by name even after adoption without recording its value", async () => {
+  const { host, root, home } = mac();
+  const owner = folder(root, "T101", 2 * ENDED_QUIET);
+  const product = join(owner, "DerivedData/Build/app.o");
+  const live = host.agent(caller("T102"));
+  await host.step(live, { step: "run", args: ['sleep 30 && cat "$PRODUCT"'], env: [{ name: "PRODUCT", value: product }], background: true });
+  expect(readFileSync(join(live.dir, "jobs/1.json"), "utf8")).not.toContain(product);
+  const check = async (current: Host) => {
+    current.cacheHome = home;
+    current.freeBytes = () => 22e9;
+    current.listOpenFiles = async () => `p10\0n${live.dir}\0`;
+    folder(root, "T103", 2 * ENDED_QUIET);
+    expect(await confirmEnded(current, ["T101", "T103"])).toEqual(["T103"]);
+    expect(existsSync(product)).toBe(true);
+  };
+  await check(host);
+  host.stop();
+  const next = new Host(root, new NodeBoxKey(crypto.getRandomValues(new Uint8Array(32))));
+  cleanups.push(() => next.stop());
+  next.adoptJobs();
+  await check(next);
+});
+
 test("isCleanupCommand allows safe inspection and cache cleanup and rejects chaining, builds, and unsafe paths", () => {
   const home = "/Users/devbox";
   // Allowed commands
