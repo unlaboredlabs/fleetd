@@ -310,6 +310,9 @@ async function listModels(home: string, company: "xai" | "openai", fetcher: Fetc
   } catch (error) {
     throw new Error(masker.text(unanswered(`the ${name} Models API at ${base}`, base, error)));
   }
+  if (company === "xai" && [400, 401, 403].includes(response.status)) {
+    throw new EndpointRefused("xAI rejected this key. Check it and try again.", response.status);
+  }
   if (!response.ok) throw new Error(masker.text(`the ${name} Models API at ${base} answered ${response.status} ${response.statusText}`.trimEnd()));
   let page: { data?: { id?: unknown }[] };
   try {

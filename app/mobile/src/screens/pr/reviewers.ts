@@ -4,7 +4,7 @@ export const MAX_REVIEWERS = 32;
 
 export const assignmentOf = ({ pr, headSha, reviewAssignment }: PrGetOutput): ReviewAssignment | undefined => {
   if (pr.state !== "open" || !reviewAssignment?.reviewers.length || (headSha !== undefined && headSha !== reviewAssignment.headSha)) return undefined;
-  const models = reviewAssignment.models.filter((model) => !model.off && model.refused === undefined && model.efforts.length > 0);
+  const models = reviewAssignment.models.filter((model) => !model.off && !model.fast && model.refused === undefined);
   return models.length > 0 ? { ...reviewAssignment, models } : undefined;
 };
 
@@ -16,8 +16,12 @@ export const reviewerName = ({ models }: ReviewAssignment, slot: Pick<ReviewSlot
   return !name || models.some((model) => model.id !== slot.model && model.name === name) ? slot.model : name;
 };
 
+export const reviewerEffort = (assignment: ReviewAssignment, slot: ReviewSlot) =>
+  assignment.models.find(model => model.id === slot.model)?.efforts.length === 0 ? undefined : slot.effort;
+
 export const available = (assignment: ReviewAssignment, slot: ReviewSlot): boolean =>
-  assignment.models.some((model) => model.id === slot.model && model.efforts.includes(slot.effort));
+  assignment.models.some((model) => model.id === slot.model &&
+    (model.efforts.length ? model.efforts.includes(slot.effort) : model.defaultEffort === slot.effort));
 
 const roster = (slots: ReviewSlot[]) => JSON.stringify(slots.map(({ model, effort }) => [model, effort]).sort());
 

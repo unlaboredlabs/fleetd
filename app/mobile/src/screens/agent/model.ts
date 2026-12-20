@@ -84,6 +84,13 @@ export const agentStatus = (row: Pick<AgentRow, "status" | "statusReason" | "liv
   return STATUS[row.status];
 };
 
+/** Why a failed agent failed, in plain words for its row (the hub's reason, the last line of its report), when it says. */
+export const failedReason = (row: Pick<AgentRow, "status" | "statusReason">): string | undefined => {
+  if (row.status !== "failed") return undefined;
+  const words = plainStep(row.statusReason ?? "").replace(/https?:\/\/\S+/giu, "").replace(/\s*·\s*/gu, ", ").replace(/[\s:,]+$/u, "").trim();
+  return words === "" ? undefined : sentenceCase(words);
+};
+
 export const agentHeadline = (row: AgentRow | undefined, ended: Task | undefined): string | undefined => {
   if (row?.status === "idle") return agentStatus(row);
   if (ended !== undefined) return endedLine(ended);

@@ -16,6 +16,16 @@ const opened: ReviewAssignment = {
 const change = { pr: { repo: "devbox/storefront", number: 232, state: "open" }, headSha: opened.headSha, reviewAssignment: opened } as PrGetOutput;
 
 describe("changing reviewers on the phone", () => {
+  it("keeps a model without effort controls at its default when adding a reviewer", () => {
+    const custom = { model: "grok-custom", effort: "high" } as const;
+    const reviewAssignment: ReviewAssignment = { ...opened, reviewers: [custom], models: [...opened.models,
+      { id: custom.model, name: "Grok custom", company: "xai", defaultEffort: custom.effort, efforts: [] },
+    ] };
+    const got = { ...change, reviewAssignment };
+    expect(amendment(got, reviewAssignment, [custom, second])?.reviewers).toEqual([custom, { model: second.model, effort: second.effort }]);
+    expect(amendment(got, reviewAssignment, [{ ...custom, effort: "medium" }, second])).toBeUndefined();
+  });
+
   it("needs the workspace's owner-only offer on an open change at this head", () => {
     const { reviewAssignment, ...withoutOffer } = change;
     expect(assignmentOf(withoutOffer)).toBeUndefined();
