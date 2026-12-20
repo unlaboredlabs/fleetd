@@ -1,5 +1,5 @@
 import type { Effort } from "../../shared/contracts.ts";
-import { effortOn } from "../../shared/efforts.ts";
+import { effortsOf, nearestBelow } from "../../shared/efforts.ts";
 import { type AcpSpec, spec as acpSpec } from "./antigravity_spec.ts";
 
 export { ACP_ENV } from "./antigravity_spec.ts";
@@ -25,7 +25,10 @@ export const grokModel = (model: string): string | undefined =>
 
 export type Auth = { kind: "key"; key: string; endpoint?: string };
 export function args(model: string, effort: Effort): string[] {
-  return ["--no-auto-update", "--no-subagents", "--no-memory", "--model", grokModel(model) ?? model, "--reasoning-effort", effortOn(model, effort), "agent", "stdio"];
+  const id = grokModel(model) ?? model;
+  const levels = effortsOf(`${PREFIX}${id}`);
+  const reasoning = levels.length ? ["--reasoning-effort", nearestBelow(levels, effort)] : [];
+  return ["--no-auto-update", "--no-subagents", "--no-memory", "--model", id, ...reasoning, "agent", "stdio"];
 }
 
 export function spawnEnv(env: Record<string, string>, auth: Auth, home: string): Record<string, string> {
@@ -47,5 +50,6 @@ export function spec(options: Omit<Parameters<typeof acpSpec>[0], "auth"> & { au
   const model = grokModel(options.model);
   if (!model) throw new Error(`Not a Grok Build model: ${options.model}`);
   const { compactAt: _, ...common } = acpSpec(options);
-  return { ...common, agent: RUNNER, model, exactModel: true, authMethod: "xai.api_key" };
+  const effort = effortsOf(options.model).length ? common.effort : "";
+  return { ...common, agent: RUNNER, model, effort, exactModel: true, authMethod: "xai.api_key" };
 }
