@@ -327,6 +327,83 @@ test("a build recorded by another task keeps its ended owner's folder through co
   expect(await confirmEnded(host, ["T1"])).toEqual(["T1"]);
 });
 
+test("under pressure an unrelated Mac job no longer strands a confirmed ended build", async () => {
+  const { host, root, home } = mac();
+  host.cacheHome = home;
+  const owner = folder(root, "T1", 2 * ENDED_QUIET);
+  const pending = folder(root, "T2", 2 * ENDED_QUIET);
+  const consumer = host.agent(caller("T10"));
+  const live = folder(root, consumer.name);
+  await host.step(consumer, { step: "run", args: ["sleep 30 && ls ../T2/DerivedData"], env: [], background: true });
+  host.listOpenFiles = async () => `p10\0n${live}/repo\0`;
+  host.freeBytes = () => 40e9;
+  expect(await confirmEnded(host, ["T1"])).toEqual([]);
+  host.freeBytes = () => 22e9;
+  for (const files of [undefined, "", `p10\0n${owner}\0`, `p10\0n${owner}/DerivedData/Build/app.o\0`]) {
+    host.listOpenFiles = async () => files;
+    expect(await confirmEnded(host, ["T1"])).toEqual([]);
+  }
+  host.listOpenFiles = async () => {
+    writeFileSync(join(live, ".derived-data"), `${owner}/DerivedData\n`);
+    return `p10\0n${live}/repo\0`;
+  };
+  expect(await confirmEnded(host, ["T1"])).toEqual([]);
+  host.listOpenFiles = async () => `p10\0n${live}/repo\0`;
+  const alias = join(live, "shared-build");
+  symlinkSync(join(owner, "DerivedData"), alias);
+  writeFileSync(join(live, ".derived-data"), `${alias}\n`);
+  expect(await confirmEnded(host, ["T1"])).toEqual([]);
+  writeFileSync(join(live, ".derived-data"), "");
+  expect(await confirmEnded(host, ["T1", "T2", "T10"])).toEqual(["T1"]);
+  expect(existsSync(owner)).toBe(false);
+  expect(existsSync(pending)).toBe(true);
+  expect(existsSync(join(live, "DerivedData/Build/app.o"))).toBe(true);
+});
+
+test("busy cleanup keeps going past 30 GB to admit another reserved build", async () => {
+  const { host, root, home } = mac();
+  host.cacheHome = home;
+  const first = folder(root, "T1", 2 * ENDED_QUIET);
+  const second = folder(root, "T2", 2 * ENDED_QUIET);
+  folder(root, "T3", 2 * ENDED_QUIET);
+  host.freeBytes = () => 22e9 + (existsSync(first) ? 0 : 9e9) + (existsSync(second) ? 0 : 6e9);
+  host.listOpenFiles = async () => "p10\0n/usr/bin/tool\0";
+  cleanups.push(reserveMacDisk(home, "build", () => 36e9));
+  await host.step(host.agent(caller("T4")), { step: "run", args: ["sleep 30"], env: [], background: true });
+  expect(await confirmEnded(host, ["T1", "T2", "T3"])).toEqual(["T1", "T2"]);
+  reserveMacDisk(home, "build", () => host.free())();
+});
+
+test.each(["direct", "absolute link", "relative link"])("a job protects a named product across adoption without recording its value: %s", async (kind) => {
+  const { host, root, home } = mac();
+  const owner = folder(root, "T101", 2 * ENDED_QUIET);
+  const product = join(owner, "DerivedData/Build/app.o");
+  const live = host.agent(caller("T102"));
+  const cwd = join(live.dir, "repo");
+  mkdirSync(cwd);
+  symlinkSync(join(owner, "DerivedData/Build"), join(cwd, "shared-build"));
+  const alias = "shared-build/app.o";
+  const value = kind === "direct" ? product : kind === "absolute link" ? join(cwd, alias) : alias;
+  await host.step(live, { step: "run", args: ['sleep 30 && cat "$PRODUCT"'], env: [{ name: "PRODUCT", value }], background: true });
+  const record = readFileSync(join(live.dir, "jobs/1.json"), "utf8");
+  expect(record).not.toContain(value);
+  expect(record).not.toContain(product);
+  const check = async (current: Host) => {
+    current.cacheHome = home;
+    current.freeBytes = () => 22e9;
+    current.listOpenFiles = async () => `p10\0n${live.dir}\0`;
+    folder(root, "T103", 2 * ENDED_QUIET);
+    expect(await confirmEnded(current, ["T101", "T103"])).toEqual(["T103"]);
+    expect(existsSync(product)).toBe(true);
+  };
+  await check(host);
+  host.stop();
+  const next = new Host(root, new NodeBoxKey(crypto.getRandomValues(new Uint8Array(32))));
+  cleanups.push(() => next.stop());
+  next.adoptJobs();
+  await check(next);
+});
+
 test("isCleanupCommand allows safe inspection and cache cleanup and rejects chaining, builds, and unsafe paths", () => {
   const home = "/Users/devbox";
   // Allowed commands
