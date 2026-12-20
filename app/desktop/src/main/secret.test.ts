@@ -348,6 +348,17 @@ describe("a Claude account's key or token", () => {
     expect(keep.sent).toEqual([{ tool: "claude_hub_api_set", input: { sealed: [], endpoint: "https://gateway.devbox.example/v2" } }]);
   });
 
+  it("seals a Grok Build workspace key to the machine before xai_key_set", async () => {
+    await sodium.ready;
+    const boxes = [{ machineId: "devbox", boxPubKey: rust.publicKey }];
+    const value = "xai-devbox-test";
+    const set = await run({ account: "xai", key: value, boxes });
+    expect(set.sent.map((entry) => entry.tool)).toEqual(["xai_key_set"]);
+    expect(JSON.stringify(set.sent)).not.toContain(value);
+    const input = set.sent[0]?.input as { sealed: Array<{ sealed: string }> };
+    expect(sodium.to_string(sodium.crypto_box_seal_open(bytes(input.sealed[0]?.sealed ?? ""), bytes(rust.publicKey), bytes(rust.secretKey)))).toBe(value);
+  });
+
   it("seals the team's Gemini key to every machine for gemini_key_set, with its endpoint, never in the clear", async () => {
     await sodium.ready;
     const [pk, sk] = [bytes(rust.publicKey), bytes(rust.secretKey)];

@@ -29,7 +29,7 @@ import s from "./settings.module.css";
 export const PLAN_READS = ["model_accounts_get", "antigravity_status", "openai_status", "claude_accounts_get", "setup_list", "ai_models_get", "ai_picks_get"] as const;
 
 /** A plan signed in on its company's page: Claude's, Google's or ChatGPT's. */
-export type PlanProvider = KnownModelProvider | "claude";
+export type PlanProvider = Exclude<KnownModelProvider, "xai"> | "claude";
 
 /** Whose sign-in page it is, and what the person pastes back from it. */
 const PAGES: Record<PlanProvider, { company: string; page: string; say: string; code: { label: string; placeholder: string } }> = {

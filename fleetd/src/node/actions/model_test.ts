@@ -12,8 +12,8 @@ import { signinOf } from "./model_signin.ts";
 
 const TEST_MS = 30_000;
 
-const NAME: Record<string, string> = { claude: "Claude", google: "Google", openai: "OpenAI" };
-const AN: Record<string, string> = { claude: "a Claude", google: "a Google", openai: "an OpenAI" };
+const NAME: Record<string, string> = { claude: "Claude", google: "Google", openai: "OpenAI", xai: "Grok Build" };
+const AN: Record<string, string> = { claude: "a Claude", google: "a Google", openai: "an OpenAI", xai: "an xAI" };
 
 /** What a provider said in an error's body: its `error.message` (all three say it so), else the body's start. */
 export function providerWords(body: string): string {
@@ -35,8 +35,8 @@ function request(company: AiCompany, base: string, key: string, model: string): 
       { method: "POST", headers: { ...json, "x-goog-api-key": key }, body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "OK" }] }], generationConfig: { maxOutputTokens: 1 } }) },
     ];
   }
-  if (company === "openai") {
-    const id = model.replace(/^openai\//u, "");
+  if (company === "openai" || company === "xai") {
+    const id = model.replace(/^(openai|xai)\//u, "");
     return [
       `${base}/responses`,
       { method: "POST", headers: { ...json, authorization: `Bearer ${key}` }, body: JSON.stringify({ model: id, max_output_tokens: 16, input: "OK", store: false }) },
@@ -77,7 +77,7 @@ export async function testModel(
   const [url, init] = request(company, key.endpoint, key.value, model);
   let response: Response;
   try {
-    response = await fetcher(url, { ...init, ...(company === "openai" ? { redirect: "error" as const } : {}), signal: AbortSignal.timeout(TEST_MS) });
+    response = await fetcher(url, { ...init, ...(company === "openai" || company === "xai" ? { redirect: "error" as const } : {}), signal: AbortSignal.timeout(TEST_MS) });
   } catch (error) {
     throw new Error(mask(`${key.endpoint} didn't answer: ${(error as Error).message}`));
   }

@@ -307,11 +307,27 @@ export function useStart(
     teamKey: keyTest(openaiKey, openaiThrew, "OpenAI refused this key."),
   });
 
+  const xaiKeys = useToolQuery("xai_status", noInput, { enabled: admin && live });
+  const [xaiThrew, setXaiThrew] = useState<{ readonly of: string; readonly error: string } | null>(null);
+  const xaiKey = xaiKeys.data?.teamKey;
+  const xaiUntested = page && admin && xaiKey !== undefined && xaiKey.lastTest === undefined ? xaiKey.updatedAt : null;
+  useEffect(() => {
+    if (xaiUntested === null) return;
+    call("xai_key_test", {}, { timeoutMs: 120_000 }).then(
+      () => mounted.current && refetch(["xai_status"]),
+      (e: unknown) => mounted.current && setXaiThrew({ of: xaiUntested, error: errorText(e) }),
+    );
+  }, [xaiUntested, call, refetch]);
+  const xaiStep = companyStepOf({
+    signedIn: null,
+    teamKey: keyTest(xaiKey, xaiThrew, "xAI refused this key."),
+  });
+
   // Which one: picked here, else the one already connected, else the one the workspace's default runs on.
   const profilesNow = useToolQuery("profiles_list", noInput, { enabled: admin && live });
   const provider =
-    kept.model ?? defaultProvider({ claude: claude.at === "done", google: googleStep.at === "done", openai: openaiStep.at === "done" }, runsOnOf(profilesNow.data?.profiles));
-  const steps = { claude, google: googleStep, openai: openaiStep };
+    kept.model ?? defaultProvider({ claude: claude.at === "done", google: googleStep.at === "done", openai: openaiStep.at === "done", xai: xaiStep.at === "done" }, runsOnOf(profilesNow.data?.profiles));
+  const steps = { claude, google: googleStep, openai: openaiStep, xai: xaiStep };
   const model: ModelStep = {
     picked: provider,
     ...steps,
@@ -465,8 +481,8 @@ export function useStart(
   // A teammate, or an owner whose workspace has a bot already and runs it: the workspace's bots.
   const teammate = !admin || (bots.length > 0 && runReady(run) && pickedStep(model).at === "done");
   const known = self
-    ? live && !role.pending && (!admin || (told(accounts) && told(google) && told(openaiKeys)))
-    : cloudTeam && live && !role.pending && told(github) && (!admin || (settled && told(accounts) && told(google) && told(openaiKeys)));
+    ? live && !role.pending && (!admin || (told(accounts) && told(google) && told(openaiKeys) && told(xaiKeys)))
+    : cloudTeam && live && !role.pending && told(github) && (!admin || (settled && told(accounts) && told(google) && told(openaiKeys) && told(xaiKeys)));
   const view: StartView | null = !known
     ? null
     : teammate

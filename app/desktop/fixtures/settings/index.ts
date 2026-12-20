@@ -50,7 +50,7 @@ function projectSettings(f: Fixture, defaultOnly: ReadonlySet<string> = new Set(
       picked: false,
       line: "Picked automatically: GPT-6.2 Sol, the strongest on OpenAI, as the reviewer runs on Claude.",
     };
-    const secondOpinionModels = [...AI_MODELS.filter((m) => m["company"] === "openai"), ...AI_MODELS.filter((m) => m["company"] === "google"), ...AI_MODELS.filter((m) => m["company"] === "claude" && m["fast"] !== true)];
+    const secondOpinionModels = [...AI_MODELS.filter((m) => m["company"] === "openai"), ...AI_MODELS.filter((m) => m["company"] === "google" || m["company"] === "xai"), ...AI_MODELS.filter((m) => m["company"] === "claude" && m["fast"] !== true)];
     const settings = { ...ref, title: asText(p["title"]), workspaceRoot: asText(p["workspaceRoot"]), setup: { commands: [], inputs: [] }, env: [], secondOpinion, secondOpinionModels };
     f.answer("project_settings_get", ref, { settings });
     for (const picked of [[], ["medium"], ["quick"], ["medium", "quick"]]) {

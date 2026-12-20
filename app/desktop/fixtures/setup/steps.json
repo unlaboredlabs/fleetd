@@ -114,6 +114,10 @@
               "url": "https://aistudio.google.com/apikey"
             },
             {
+              "label": "Grok Build › API keys",
+              "url": "https://console.x.ai/team/default/api-keys"
+            },
+            {
               "label": "OpenAI › API keys",
               "url": "https://platform.openai.com/api-keys"
             }
@@ -177,6 +181,12 @@
         },
         {
           "checks": [
+            "hub/xai_key"
+          ],
+          "label": "the workspace's xAI key"
+        },
+        {
+          "checks": [
             "hub/google_key"
           ],
           "label": "the workspace's Gemini key"
@@ -188,7 +198,7 @@
           "label": "the owner's Google sign-in"
         }
       ],
-      "why": "Agents think with the model you connect: Claude, Google or OpenAI. One is enough."
+      "why": "Agents think with the model you connect: Claude, Google, OpenAI or Grok Build. One is enough."
     },
     {
       "fields": [],

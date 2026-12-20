@@ -3,13 +3,14 @@ import type { AiCompany } from "../../shared/contracts.ts";
 import { shortName } from "../../shared/ai_models.ts";
 import type { MustFixAnswer, ReviewFinding } from "./verdict_input.ts";
 
-export type Lane = "reviewer" | "claude" | "google" | "openai" | "breaker" | "second" | "check";
+export type Lane = "reviewer" | "claude" | "google" | "openai" | "xai" | "breaker" | "second" | "check";
 
 /** Plain company display names (never internal harness names). */
 export const COMPANY_NAMES: Record<AiCompany, string> = {
   claude: "Claude",
   google: "Google Antigravity",
   openai: "OpenAI",
+  xai: "Grok Build",
 };
 
 export const companyDisplay = (company: AiCompany): string => COMPANY_NAMES[company] ?? company;

@@ -146,6 +146,7 @@ function place(login: string): string {
   // Google's and OpenAI's (model_accounts' `google:hub`, `openai:p_…`): a limit there holds only that provider's work.
   if (account === "google:hub") return `the workspace's Gemini key on ${machine}`;
   if (account.startsWith("google:")) return `${account.slice(7)}'s Google sign-in on ${machine}`;
+  if (account === "xai:hub") return `the workspace's xAI key on ${machine}`;
   if (account === "openai:hub") return `the workspace's OpenAI key on ${machine}`;
   if (account.startsWith("openai:")) return `${account.slice(7)}'s ChatGPT sign-in on ${machine}`;
   return `${account}'s subscription on ${machine}`;
@@ -171,7 +172,7 @@ function legacyNoticeAccount(summary: string, machine: string): string | undefin
   const notice = /^(?:The (?:usage|rate) limit was reached on|Your proxy is limiting how fast|your proxy has no account available for .*; fleetd paused work on|Usage pause on|A turn succeeded on|Trying|Usage limit reset on) (.+)$/u.exec(summary)?.[1];
   if (!notice) return undefined;
   const person = /^(p_[a-z2-7]{8})'s /u.exec(notice)?.[1];
-  for (const provider of ["google", "openai"]) {
+  for (const provider of ["google", "openai", "xai"]) {
     const key = `${provider}:${person ?? "hub"}`;
     const where = place(loginKey(machine, key));
     if (notice.startsWith(where) && /^(?:;| may call Claude;| lifted \(| again;)/u.test(notice.slice(where.length))) return key;

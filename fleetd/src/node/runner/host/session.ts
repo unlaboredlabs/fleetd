@@ -39,6 +39,7 @@ import { reap, SESSION_MARKER, sweep, sweepMarked, track, untrack } from "./reap
 import { ACP_ENV, FLEETD } from "../antigravity_spec.ts";
 import { COLD_COMPACT_ENV } from "../claude/compact.ts";
 import { geminiRelay } from "./gemini_relay.ts";
+import { grokRelay } from "./grok_relay.ts";
 import { writeAtomic } from "../../secrets/files.ts";
 import { keyFileOf } from "../../actions/accounts.ts";
 import { type CodexSpec, DEFAULT_ENDPOINT, SPEC_ENV } from "../codex_spec.ts";
@@ -281,6 +282,7 @@ export async function startSession(program: string, given: string[], sessionId: 
     return undefined;
   } : undefined;
   const relay = codex ? openaiRelay(codex, env, liveMask ?? masker, currentKey, tags, record)
+    : spec?.agent === "grok" ? grokRelay(spec, env, masker, tags, maskHome ? () => keyFileOf(maskHome, "xai") : undefined)
     : spec ? await geminiRelay(spec, env, undefined, masker, tags)
       : claudeRelay(env, liveMask ?? masker, args, tags, record);
   let live: Live | undefined;

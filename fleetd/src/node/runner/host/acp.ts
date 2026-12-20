@@ -110,6 +110,12 @@ function mcpTool(call: Record<string, any>, servers: string[] = []): { server: s
   let server = str(input.ServerName);
   let tool = str(input.ToolName);
   let args: unknown = input.Arguments;
+  if ((input.variant === "MCPTool" || call._meta?.["x.ai/tool"]?.name === "use_tool") && typeof input.tool_name === "string" && input.tool_name.includes("__")) {
+    const split = input.tool_name.indexOf("__");
+    server = input.tool_name.slice(0, split);
+    tool = input.tool_name.slice(split + 2);
+    args = input.tool_input;
+  }
   if (!server || !tool) {
     const name = str(call.name) ?? "";
     const own = [FLEETD, GATEWAY, ...servers].sort((a, b) => b.length - a.length).find((s) => name.startsWith(`mcp_${s}_`));
@@ -294,7 +300,7 @@ export const ACP_TURN_PROMPT = "Do the work in the same turn; end a turn only wh
  */
 export function identityText(spec: { model: string; agent?: string }, asked?: string): string {
   const id = agyModel(spec.model) ?? spec.model;
-  const harness = "Google Antigravity's agent (agy)";
+  const harness = spec.agent === "grok" ? "Grok Build (grok)" : "Google Antigravity's agent (agy)";
   const instead = asked && asked !== spec.model ? `${asked} was asked for, but this account isn't offered it. ` : "";
   const model = id ? `You are powered by the model named ${shortName(id)}. The exact model ID is ${id}. ` : "";
   // agy runs Claude's models too (`antigravity/claude-opus-5-5`): the harness is never Claude Code, the model may be Claude.
@@ -452,7 +458,7 @@ export class AcpDriver {
     if (this.#active !== undefined) {
       out.events.push({ Queued: { run_id: runId } });
       // A turn the agent woke into by itself has no prompt of fleetd's to steer: the send waits for it, as a plain one.
-      if (mode === "boundary" && !this.#cancelled && this.#steering === undefined && this.#compacting === undefined && this.#sessionId !== undefined && this.#active !== this.#woken) {
+      if (mode === "boundary" && this.spec.agent !== "grok" && !this.#cancelled && this.#steering === undefined && this.#compacting === undefined && this.#sessionId !== undefined && this.#active !== this.#woken) {
         this.#waiting.pop();
         this.#steering = runId;
         out.replies.push(this.#prompt(runId, text));
@@ -606,12 +612,13 @@ export class AcpDriver {
     const failed = error ? `${str(error.message) ?? "error"}${error.data ? `: ${typeof error.data === "string" ? error.data : JSON.stringify(error.data)}` : ""}` : undefined;
     switch (p.what) {
       case "initialize":
-        this.#version = str(result?.agentInfo?.version) ?? "";
+        this.#version = str(result?.agentInfo?.version) ?? str(result?._meta?.agentVersion) ?? "";
         if (failed) return this.#startFailed(`the agent refused fleetd's initialize: ${failed}`, now, out);
-        if (this.spec.authMethod) out.replies.push(this.#request("authenticate", { what: "authenticate" }, { methodId: this.spec.authMethod }));
+        if (this.spec.authMethod) out.replies.push(this.#request("authenticate", { what: "authenticate" }, { methodId: this.spec.authMethod, ...(this.spec.agent === "grok" ? { _meta: { headless: true } } : {}) }));
         else this.#openSession(out);
         return;
       case "authenticate":
+        if (failed && this.spec.agent === "grok") return this.#startFailed(`Grok Build refused the workspace's xAI key: ${failed}`, now, out);
         if (failed) return this.#startFailed(`Antigravity refused the project's Gemini API key: ${failed}`, now, out);
         this.#openSession(out);
         return;
@@ -632,13 +639,16 @@ export class AcpDriver {
         // only once that turn completes (#ready, once it knows the model the session runs on).
         return this.#ready(result, now, out);
       case "new":
+        if (failed && this.spec.agent === "grok") return this.#startFailed(`Grok Build didn't start a session: ${failed}`, now, out);
         if (failed && error?.code === -32000) return this.#startFailed(`Antigravity is not signed in on this machine (${failed}). Sign in with: agy acp --login`, now, out);
         if (failed) return this.#startFailed(`Antigravity didn't start a session: ${failed}`, now, out);
         this.#sessionId = str(result?.sessionId);
         if (!this.#sessionId) return this.#startFailed("Antigravity started a session with no id", now, out);
         this.keep(this.#sessionId);
-        this.#sentSha = this.#promptSha;
-        this.keepPromptSha(this.#promptSha);
+        if (this.spec.agent !== "grok") {
+          this.#sentSha = this.#promptSha;
+          this.keepPromptSha(this.#promptSha);
+        }
         return this.#ready(result, now, out);
       case "config":
         if (this.spec.exactReview || this.spec.exactModel) {
@@ -665,6 +675,7 @@ export class AcpDriver {
   }
 
   #newSession(): unknown {
+    if (this.spec.agent === "grok") return this.#request("session/new", { what: "new" }, this.#setup());
     return this.#request("session/new", { what: "new" }, { ...this.#setup(), _meta: { antigravity: { systemPrompt: { append: this.#renderedPrompt } } } });
   }
 
@@ -677,12 +688,13 @@ export class AcpDriver {
     const model = option("model");
     if (this.spec.exactReview || this.spec.exactModel) {
       for (const [id, wanted] of [["model", this.spec.model], ["thought_level", this.spec.effort]] as const) {
+        if (this.spec.agent === "grok" && id === "thought_level") continue;
         const field = option(id);
         if (field && wanted && field.currentValue === wanted) continue;
         // Unlike a review, a lead may run at the nearest supported reasoning level. A model change can alter that list.
         if (!this.spec.exactReview && id === "thought_level" && !values(field).includes(wanted)) continue;
         if (!field || !wanted || !values(field).includes(wanted) || this.#exactSetting === id || this.#exactSetting === "thought_level") {
-          if (!this.spec.exactReview) return this.#startFailed(`Antigravity cannot confirm ${this.spec.model}. Check the account or choose another model.`, now, out);
+          if (!this.spec.exactReview) return this.#startFailed(`${this.spec.agent === "grok" ? "Grok Build" : "Antigravity"} cannot confirm ${this.spec.model}. Check the account or choose another model.`, now, out);
           return this.#startFailed(`The runner cannot confirm the assigned review ${id}: ${wanted}.`, now, out);
         }
         this.#exactSetting = id;
@@ -808,7 +820,7 @@ export class AcpDriver {
 
   /** A prompt's answer's usage: agy's token counts and this prompt's USD cost. */
   #usageOf(result: Record<string, any> | undefined): RunUsage | undefined {
-    const u = rec(result?.usage);
+    const u = rec(result?.usage) ?? rec(result?._meta?.usage);
     const reportedCost = this.#runCostUsd(u, result);
     return (
       u && {
@@ -816,7 +828,7 @@ export class AcpDriver {
         inputTokens: Number(u.inputTokens) || 0,
         outputTokens: Number(u.outputTokens) || 0,
         cacheReadInputTokens: Number(u.cachedReadTokens) || 0,
-        cacheCreationInputTokens: Number(u.cachedWriteTokens) || 0,
+        cacheCreationInputTokens: Number(u.cachedWriteTokens ?? u.cacheCreationTokens) || 0,
         ...(reportedCost !== undefined ? { costUsd: reportedCost } : {}),
       }
     );
@@ -990,7 +1002,7 @@ export class AcpDriver {
 
   /** A turn that ended with its reply: Completed, unless agy's reply says it gave up on the model (`gaveUp`). */
   #replied(now: Now): RunOutcome {
-    const notice = gaveUp(this.#reply, this.#lastChunk);
+    const notice = this.spec.agent === "grok" ? undefined : gaveUp(this.#reply, this.#lastChunk);
     if (notice === undefined) return { Completed: { text: this.#reply } };
     const failure = this.#failure(evidence({ isError: true, text: notice.text, apiErrorStatus: notice.status, stderr: tailUtf16(this.#runStderr, STDERR_TAIL), nowMs: now.ms }));
     // A notice in words nothing classes is still agy giving up on the model: tried again, as a dropped call is.
@@ -998,7 +1010,9 @@ export class AcpDriver {
   }
 
   #failure(e: FailureEvidence): RunFailure {
-    const known = this.classify({ ...e, runner: e.runner ?? "Antigravity" });
+    const grok = this.spec.agent === "grok";
+    const status = grok && /API error \(status (\d{3})\b/u.exec(e.text)?.[1];
+    const known = this.classify({ ...e, ...(status ? { apiErrorStatus: Number(status) } : {}), runner: e.runner ?? (grok ? "Grok Build" : "Antigravity") });
     return (
       known ?? {
         class: e.exit ? "process_exited" : "other",
@@ -1061,6 +1075,7 @@ export class AcpDriver {
   }
 
   #update(u: Record<string, any>, now: Now, out: AcpOut): void {
+    if (this.spec.agent === "grok" && !u.kind && u._meta?.["x.ai/tool"]) u = { ...u, kind: u._meta["x.ai/tool"].kind, name: u._meta["x.ai/tool"].name };
     const kind = str(u.sessionUpdate);
     if (this.#active === undefined && !this.#stopping && this.#sessionId !== undefined) {
       if (kind === "agent_message_chunk" || kind === "agent_thought_chunk") {
@@ -1206,7 +1221,7 @@ export class AcpDriver {
     const call = rec(params.toolCall) ?? {};
     const options: Record<string, any>[] = Array.isArray(params.options) ? params.options : [];
     const pick = (kinds: string[]) => str(options.find((o) => kinds.includes(o?.kind))?.optionId);
-    const allow = pick(["allow_once", "allow_always"]) ?? "allow";
+    const allow = pick(["allow_once"]) ?? pick(["allow_always"]) ?? "allow";
     const deny = pick(["reject_once", "reject_always"]) ?? "deny";
     if (harnessSubagent(call, this.#servers)) {
       const id = str(call.toolCallId);

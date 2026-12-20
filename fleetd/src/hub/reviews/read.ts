@@ -233,7 +233,7 @@ function patchOfReviewTask(db: HubDb, taskId: string): string | undefined {
 function laneOf(db: HubDb, taskId: string): Lane {
   try {
     const v = db.conn.query<{ lane: string | null }, [string]>("SELECT lane FROM review_tasks WHERE task_id = ?1").get(taskId)?.lane;
-    return v === "breaker" || v === "second" || v === "check" || v === "claude" || v === "google" || v === "openai" ? v : "reviewer";
+    return v === "breaker" || v === "second" || v === "check" || v === "claude" || v === "google" || v === "openai" || v === "xai" ? v : "reviewer";
   } catch {
     return "reviewer";
   }

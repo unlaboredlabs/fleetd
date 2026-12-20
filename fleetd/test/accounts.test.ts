@@ -380,6 +380,25 @@ test("an OpenAI, Claude or Gemini endpoint is plain http only on the person's ow
   }
 });
 
+test("Grok Build requires a sealed workspace key, never another provider or machine login", async () => {
+  const { hub, link, call, ann, bob } = setup();
+  link.caps.add("model_accounts").add("xai_key").add("xai_key_test");
+  const answer = link.answer;
+  link.answer = (machine, input) => input.op === "xai_key" ? { kind: "xai_key_saved", fingerprint: "abc123" }
+    : input.op === "xai_key_test" ? { kind: "claude_account_tested", ok: true } : answer(machine, input);
+  const launch = () => forLaunch(hub.db, "grok-4.7", undefined, "lab", () => "runs");
+  expect(launch()).toMatchObject({ fix: expect.stringContaining("Grok Build") });
+  const sealed = [{ machineId: "lab", sealed: SEALED }];
+  await expect(call(bob, "xai_key_set", { sealed })).rejects.toMatchObject({ code: "forbidden" });
+  await call(ann, "xai_key_set", { sealed });
+  expect(launch()).toEqual({ provider: "xai", account: { kind: "hub" } });
+  expect(forLaunch(hub.db, "gpt-6-luna", undefined, "lab", () => "runs")).toBeUndefined();
+  await call(ann, "xai_key_test", {});
+  expect(await call(ann, "xai_status", {})).toMatchObject({ teamKey: { lastTest: { ok: true }, sealedOn: [{ machineId: "lab", fingerprint: "abc123" }] } });
+  await call(ann, "xai_key_remove", {});
+  expect(launch()).toMatchObject({ fix: expect.stringContaining("Grok Build") });
+});
+
 test("OpenAI: its own key and sign-ins route OpenAI profiles alone, apart from Google's and Claude's", async () => {
   const { hub, link, call, ann, bob } = setup();
   link.caps.add("model_accounts").add("gemini_key").add("openai_key").add("codex");

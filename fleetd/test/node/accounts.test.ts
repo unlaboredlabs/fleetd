@@ -67,6 +67,24 @@ test("a person's subscription is saved sealed, in the Rust node's file, and forg
   expect((await call("claude_account_secret", { account: alice, set: { endpoint: "https://gw.devbox.example" } })).result).toMatchObject({ err: { code: "invalid" } });
 });
 
+test("Grok Build opens a key sealed to this node, tests it at its own endpoint, and forgets it", async () => {
+  const api = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+    if (new URL(request.url).pathname !== "/v1/models" || request.headers.get("authorization") !== "Bearer test-key") return new Response(null, { status: 401 });
+    return Response.json({ data: [{ id: "grok-4.7" }] });
+  } });
+  try {
+    const saved = await ok("xai_key", { set: { sealed: sealed("test-key"), endpoint: `http://127.0.0.1:${api.port}/v1` } });
+    expect(saved).toEqual({ kind: "xai_key_saved", fingerprint: fingerprintOf("test-key") });
+    expect(statSync(join(nodeHome, "xai-key.json")).mode & 0o777).toBe(0o600);
+    expect(await ok("xai_key_test")).toMatchObject({ ok: true });
+    expect(await ok("claude_models", { provider: "xai" })).toMatchObject({ models: [{ id: "grok-4.7" }] });
+    await ok("xai_key");
+    expect(await ok("xai_key_test")).toMatchObject({ ok: false });
+  } finally {
+    api.stop(true);
+  }
+});
+
 test("the team's Gemini key is kept sealed with its endpoint, in a file of its own, and forgotten", async () => {
   const saved = await ok("gemini_key", { set: { sealed: sealed("gem-team\n"), endpoint: "https://gw.devbox.example" } });
   expect(saved).toEqual({ kind: "gemini_key_saved", fingerprint: fingerprintOf("gem-team") });

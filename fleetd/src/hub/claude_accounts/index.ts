@@ -8,6 +8,7 @@
 import type {
   GeminiKey,
   OpenaiKey,
+  XaiKey,
   ClaudeAccount,
   ClaudeHubApi,
   ClaudeSealedOn,
@@ -40,6 +41,7 @@ const HUB = "hub";
 /** The team's Gemini key's row, and the workspace's OpenAI key's: no person id looks like them. */
 const GEMINI = "gemini";
 const OPENAI = "openai";
+const XAI = "xai";
 /** What each account keeps of the machines: where it is held, and its last Test. */
 type Held = { sealedOn: ClaudeSealedOn[]; lastTest?: ClaudeTest | null };
 const MEMBERS_USE_HUB_API = "members_use_hub_api";
@@ -90,6 +92,9 @@ export class ClaudeAccountStore {
   openaiKey = () => this.get<OpenaiKey>(OPENAI);
   putOpenaiKey = (key: OpenaiKey) => this.put(OPENAI, key);
   removeOpenaiKey = () => this.remove(OPENAI);
+  xaiKey = () => this.get<XaiKey>(XAI);
+  putXaiKey = (key: XaiKey) => this.put(XAI, key);
+  removeXaiKey = () => this.remove(XAI);
   removeHubApi = () => this.remove(HUB);
   subscription = (person: string) => this.get<ClaudeSubscription>(person);
   putSubscription = (person: string, s: ClaudeSubscription) => this.put(person, s);
@@ -98,8 +103,8 @@ export class ClaudeAccountStore {
   /** Every connected subscription, by person. */
   subscriptions(): Map<string, ClaudeSubscription> {
     const rows = this.db.conn
-      .query<{ account: string; data: string }, [string, string, string]>("SELECT account, data FROM claude_accounts WHERE account NOT IN (?, ?, ?) ORDER BY rowid")
-      .all(HUB, GEMINI, OPENAI);
+      .query<{ account: string; data: string }, [string, string, string, string]>("SELECT account, data FROM claude_accounts WHERE account NOT IN (?, ?, ?, ?) ORDER BY rowid")
+      .all(HUB, GEMINI, OPENAI, XAI);
     const out = new Map<string, ClaudeSubscription>();
     for (const r of rows) {
       const s = parse<ClaudeSubscription>(r.data);

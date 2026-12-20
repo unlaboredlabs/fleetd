@@ -169,7 +169,7 @@ export function guides(hub: string, version = VERSION): HubSetupStep[] {
     }),
     // Any one model is enough (D200): Claude by the hub's API key, the owner's subscription or every machine's own
     // login; or Google's or OpenAI's, by the workspace's key or the owner's sign-in.
-    step("claude", "accounts", "Connect a model", "Agents think with the model you connect: Claude, Google or OpenAI. One is enough.", { kind: "required" }, {
+    step("claude", "accounts", "Connect a model", "Agents think with the model you connect: Claude, Google, OpenAI or Grok Build. One is enough.", { kind: "required" }, {
       parts: [
         part(
           "Sign in with your subscription",
@@ -185,6 +185,7 @@ export function guides(hub: string, version = VERSION): HubSetupStep[] {
           [
             link("Claude Console › API keys", "https://console.anthropic.com/settings/keys"),
             link("Google AI Studio › API keys", "https://aistudio.google.com/apikey"),
+            link("Grok Build › API keys", "https://console.x.ai/team/default/api-keys"),
             link("OpenAI › API keys", "https://platform.openai.com/api-keys"),
           ],
           [value("Key name", name)],
@@ -204,6 +205,7 @@ export function guides(hub: string, version = VERSION): HubSetupStep[] {
         way("each machine's own login", ["*/claude_login"]),
         way("the workspace's OpenAI key", ["hub/openai_key"]),
         way("the owner's ChatGPT sign-in", ["hub/openai_owner"]),
+        way("the workspace's xAI key", ["hub/xai_key"]),
         way("the workspace's Gemini key", ["hub/google_key"]),
         way("the owner's Google sign-in", ["hub/google_owner"]),
       ],

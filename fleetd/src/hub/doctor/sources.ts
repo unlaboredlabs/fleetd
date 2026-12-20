@@ -148,7 +148,7 @@ export function hubSources(hub: Hub): DoctorSources {
         if (owner) view.owner = [owner.name, setup.subscriptions.get(owner.personId)];
         // The companies beside Claude: any one connected is a model to run on.
         view.models = PROVIDERS.flatMap((p) => {
-          const id = p.name === "google" ? "google" : p.name === "openai" ? "openai" : undefined;
+          const id = p.name === "google" ? "google" : p.name === "openai" ? "openai" : p.name === "xai" ? "xai" : undefined;
           if (id === undefined) return [];
           const m = new ModelAccountStore(hub.db, p);
           const key = p.hubKey(accounts(hub));
@@ -156,7 +156,7 @@ export function hubSources(hub: Hub): DoctorSources {
           const model: ModelSetupView = {
             id,
             title: id === "google" ? "Google" : p.title,
-            keysAt: id === "google" ? "Google AI Studio" : "OpenAI's platform",
+            keysAt: id === "google" ? "Google AI Studio" : id === "xai" ? "the xAI console" : "OpenAI's platform",
             ...(key ? { key } : {}),
             ...(owner ? { owner: [owner.name, sub] as [string, typeof sub] } : {}),
           };

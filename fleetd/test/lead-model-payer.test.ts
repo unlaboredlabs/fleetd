@@ -95,7 +95,25 @@ function hubOf(o: { boSignedIn?: boolean; oldNode?: boolean; machineLogin?: bool
 
 const person = (p: typeof ada) => ({ provider: "openai", account: { kind: "person", personId: p.personId } });
 
-for (const provider of PROVIDERS) {
+test("Grok Build pauses the workspace's key until reset, not the payer's other accounts", async () => {
+  const model = "grok-4.7";
+  const { hub } = hubOf({ model });
+  const accounts = new ClaudeAccountStore(hub.db);
+  expect(leadLogin(hub, bot, machine, model, { person: ola.personId }).account).toBeUndefined();
+  accounts.putXaiKey({ updatedAt: AT, updatedBy: ola, sealedOn: signin.sealedOn });
+  const account = leadLogin(hub, bot, machine, model, { person: ola.personId }).account;
+  expect(account).toBe("xai:hub");
+  const meter = usage(hub);
+  const resumeAt = "2026-11-08T11:00:00.000Z";
+  events(hub).append({ type: "thread.usage_limited", machineId: machine, threadId: "elsewhere", at: AT, summary: "hit limit", data: { model, usageClass: "usage_limit", usageAccount: account, resumeAt } });
+  await meter.drain();
+  expect(meter.outOfCapacity(machine, account, model)).toBe(true);
+  expect(meter.outOfCapacity(machine, "openai:hub", model)).toBe(false);
+  (hub.clock as unknown as { ms: number }).ms = Date.parse(resumeAt) + 1;
+  expect(meter.outOfCapacity(machine, account, model)).toBe(false);
+});
+
+for (const provider of PROVIDERS.filter((entry) => entry.name !== "xai")) {
   for (const hits of [1, 2]) test(`${provider.name}: a first message keeps its payer's plain wait after ${hits} limit reports`, async () => {
     const model = provider.name === "google" ? "gemini-4-argon" : MODEL;
     const { hub } = hubOf({ model });

@@ -265,10 +265,13 @@ export type SessionCall =
   | { op: "gemini_key_test" }
   /** The workspace's OpenAI API key (and endpoint) for agents on OpenAI: kept with `set`, forgotten without. */
   | { op: "openai_key"; set?: ClaudeSecretSet }
+  | { op: "xai_key"; set?: ClaudeSecretSet }
   /** That key sealed to `to`, another machine's box key (hub/claude_accounts/spread.ts). */
   | { op: "openai_key_reseal"; to: BoxPublicKey }
+  | { op: "xai_key_reseal"; to: BoxPublicKey }
   /** That key, tried once against its endpoint's model list: answers `claude_account_tested`. */
   | { op: "openai_key_test" }
+  | { op: "xai_key_test" }
   | { op: "onepassword_token_reseal"; personId: PersonId; to: BoxPublicKey }
   /** A person's own sign-in to a provider (node/actions/model_signin.ts): starts it anew (answers `loginUrl`; an older node
    * answered `signedIn` when one was held already), or with `code` finishes it. Answers `model_signin`. */
@@ -581,6 +584,7 @@ export type SessionOutput =
   | { kind: "model_signin_saved"; fingerprint?: SecretFingerprint; signedIn?: string }
   | { kind: "model_signin_renewed"; fingerprint?: SecretFingerprint; expiresAtMs?: number; renewed?: true }
   | { kind: "openai_key_saved"; fingerprint?: SecretFingerprint }
+  | { kind: "xai_key_saved"; fingerprint?: SecretFingerprint }
   | { kind: "claude_account_resealed"; sealed?: SealedSecret }
   | { kind: "secret_resealed"; sealed?: SealedSecret }
   | ({ kind: "bot_secrets_resealed" } & BotSecretsResealed)

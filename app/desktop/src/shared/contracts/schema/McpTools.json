@@ -1074,7 +1074,8 @@
       "enum": [
         "claude",
         "google",
-        "openai"
+        "openai",
+        "xai"
       ],
       "type": "string",
       "x-open": true
@@ -7580,6 +7581,149 @@
       ],
       "type": "object"
     },
+    "XaiKey": {
+      "description": "The workspace's xAI API key as the hub keeps it (xai_key_set): never the key, only where it is.",
+      "properties": {
+        "endpoint": {
+          "$ref": "#/$defs/ClaudeEndpoint",
+          "description": "An xAI-compatible endpoint of its own (GROK_XAI_API_BASE_URL): https, or http on localhost; absent: xAI's own."
+        },
+        "lastTest": {
+          "$ref": "#/$defs/ClaudeTest",
+          "description": "Its last xai_key_test: whether xAI took it."
+        },
+        "sealedOn": {
+          "description": "Each machine whose node holds the key.",
+          "items": {
+            "$ref": "#/$defs/ClaudeSealedOn"
+          },
+          "type": "array"
+        },
+        "updatedAt": {
+          "$ref": "defs.json#/$defs/Timestamp"
+        },
+        "updatedBy": {
+          "$ref": "defs.json#/$defs/PersonRef"
+        }
+      },
+      "required": [
+        "sealedOn",
+        "updatedAt"
+      ],
+      "type": "object"
+    },
+    "XaiKeyRemoveInput": {
+      "type": "object"
+    },
+    "XaiKeyRemoveOutput": {
+      "properties": {
+        "next": {
+          "type": "string"
+        },
+        "ok": {
+          "enum": [
+            true
+          ]
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "type": "object"
+    },
+    "XaiKeyTestInput": {
+      "type": "object"
+    },
+    "XaiKeyTestOutput": {
+      "properties": {
+        "next": {
+          "type": "string"
+        },
+        "test": {
+          "$ref": "#/$defs/ClaudeTest"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "test"
+      ],
+      "type": "object"
+    },
+    "XaiKeySetInput": {
+      "properties": {
+        "endpoint": {
+          "$ref": "#/$defs/ClaudeEndpoint",
+          "description": "An xAI-compatible endpoint of its own (GROK_XAI_API_BASE_URL): https, or http on localhost; absent: xAI's own."
+        },
+        "sealed": {
+          "default": [],
+          "description": "The key sealed to each machine agents run on; empty keeps the saved key, for an endpoint change alone.",
+          "items": {
+            "$ref": "#/$defs/ClaudeSeal"
+          },
+          "maxItems": 500,
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "XaiKeySetOutput": {
+      "properties": {
+        "missingOn": {
+          "description": "Machines whose node doesn't hold the key (offline when it was saved): save it again while they are online.",
+          "items": {
+            "$ref": "defs.json#/$defs/MachineId"
+          },
+          "type": "array"
+        },
+        "next": {
+          "type": "string"
+        },
+        "xaiKey": {
+          "$ref": "#/$defs/XaiKey"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "xaiKey"
+      ],
+      "type": "object"
+    },
+    "XaiStatusInput": {
+      "type": "object"
+    },
+    "XaiStatusOutput": {
+      "properties": {
+        "keyIn": {
+          "description": "Kept empty for compatibility: a bot's XAI_API_KEY reaches its shell commands only, never Grok Build's login.",
+          "items": {
+            "$ref": "defs.json#/$defs/ProjectRef"
+          },
+          "type": "array"
+        },
+        "next": {
+          "type": "string"
+        },
+        "teamKey": {
+          "$ref": "#/$defs/XaiKey",
+          "description": "The workspace's xAI key, once an admin saved one (xai_key_set)."
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "keyIn"
+      ],
+      "type": "object"
+    },
     "GitHost": {
       "description": "Where a repo's merges are read from.",
       "oneOf": [
@@ -11614,6 +11758,30 @@
         "openai_status.output": {
           "$ref": "#/$defs/OpenaiStatusOutput"
         },
+        "xai_key_remove.input": {
+          "$ref": "#/$defs/XaiKeyRemoveInput"
+        },
+        "xai_key_remove.output": {
+          "$ref": "#/$defs/XaiKeyRemoveOutput"
+        },
+        "xai_key_set.input": {
+          "$ref": "#/$defs/XaiKeySetInput"
+        },
+        "xai_key_set.output": {
+          "$ref": "#/$defs/XaiKeySetOutput"
+        },
+        "xai_key_test.input": {
+          "$ref": "#/$defs/XaiKeyTestInput"
+        },
+        "xai_key_test.output": {
+          "$ref": "#/$defs/XaiKeyTestOutput"
+        },
+        "xai_status.input": {
+          "$ref": "#/$defs/XaiStatusInput"
+        },
+        "xai_status.output": {
+          "$ref": "#/$defs/XaiStatusOutput"
+        },
         "order_get.input": {
           "$ref": "#/$defs/OrderGetInput"
         },
@@ -12696,6 +12864,14 @@
         "openai_key_test.output",
         "openai_status.input",
         "openai_status.output",
+        "xai_key_remove.input",
+        "xai_key_remove.output",
+        "xai_key_set.input",
+        "xai_key_set.output",
+        "xai_key_test.input",
+        "xai_key_test.output",
+        "xai_status.input",
+        "xai_status.output",
         "order_get.input",
         "order_get.output",
         "orders_board.input",
@@ -14641,10 +14817,11 @@
       ]
     },
     "ModelProvider": {
-      "description": "A model provider a person signs in to with their own subscription, beside Claude: `google` (Antigravity), `openai` (Codex).",
+      "description": "A model provider beside Claude: `google` (Antigravity), `openai` (Codex), `xai` (Grok Build).",
       "enum": [
         "google",
-        "openai"
+        "openai",
+        "xai"
       ],
       "type": "string",
       "x-open": true
@@ -27241,7 +27418,7 @@
           "$ref": "defs.json#/$defs/ProjectRef"
         },
         "provider": {
-          "description": "`claude`, `google` or `openai`.",
+          "description": "`claude`, `google`, `openai` or `xai`.",
           "maxLength": 32,
           "minLength": 1,
           "type": "string"
@@ -27457,7 +27634,7 @@
         },
         "company": {
           "$ref": "#/$defs/AiCompany",
-          "description": "The model's company (`claude`, `google`, `openai`)."
+          "description": "The model's company (`claude`, `google`, `openai`, `xai`)."
         },
         "companyName": {
           "description": "Plain company name (`Claude`, `Google Antigravity`, `OpenAI`).",

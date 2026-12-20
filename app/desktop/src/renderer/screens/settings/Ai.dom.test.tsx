@@ -23,6 +23,7 @@ const SAM = { personId: "p_aaaaaaaa", name: "Sam" };
 let role: "owner" | "member";
 let claude: ClaudeAccountsGetOutput;
 let google: AntigravityStatusOutput;
+let xai: OpenaiStatusOutput;
 let openai: OpenaiStatusOutput;
 let openaiPlan: string | undefined;
 let noCredits: boolean;
@@ -39,6 +40,7 @@ const dom = domRoot({
     claude = { leadsRunOn: { kind: "machine_login" }, settings: { membersUseHubApi: true }, me: { person: SAM, mayUseHubApi: false, runsOn: { kind: "machine_login" } }, people: [] };
     google = { machines: [{ machineId: "devbox", checked: true }], keyIn: [] };
     openai = { keyIn: [] };
+    xai = { keyIn: [] };
     openaiPlan = undefined;
     noCredits = false;
     geminiWorks = false;
@@ -54,6 +56,7 @@ const dom = domRoot({
           if (request["account"] === "mine" && refuseToken !== null) return Promise.resolve({ ok: false, error: refuseToken });
           const key = { sealedOn: [{ machineId: "devbox", fingerprint: "ab12cd34" }], updatedAt: AT };
           if (request["account"] === "gemini") google = { ...google, teamKey: key };
+          if (request["account"] === "xai") xai = { ...xai, teamKey: key };
           if (request["account"] === "openai") openai = { ...openai, teamKey: key };
           if (request["account"] === "hub_api") claude = { ...claude, hubApi: key };
           if (request["account"] === "mine" && claude.me !== undefined) {
@@ -85,6 +88,15 @@ const answer = (tool: string, input: unknown) => {
       return ok(claude);
     case "antigravity_status":
       return ok(google);
+    case "xai_status":
+      return ok(xai);
+    case "ai_models_get":
+      return ok({ companies: [{ company: "xai", connected: false, models: [{ name: "Grok 4.7" }, { name: "Grok 4.6" }] }] });
+    case "xai_key_test":
+      return ok({ test: { at: AT, machineId: "devbox", ok: false, error: "The xAI Models API answered 401 Unauthorized" } });
+    case "xai_key_remove":
+      xai = { keyIn: [] };
+      return ok({ ok: true });
     case "openai_status":
       return ok(openai);
     case "model_accounts_get":
@@ -197,6 +209,27 @@ const type = (el: HTMLInputElement, value: string) =>
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(el, value);
     el.dispatchEvent(new Event("input", { bubbles: true }));
   });
+
+it("shows Grok Build models and connects, tests and removes only a workspace key", async () => {
+  const calls: Call[] = [];
+  await render(calls);
+  expect(shown("xai")).toContain("Grok 4.7, Grok 4.6");
+  expect(shown("xai")).not.toContain("Sign in");
+  await click(buttonIn(row("xai"), "Add an API key"));
+  const field = row("xai").querySelector<HTMLInputElement>("input[aria-label='Grok Build API key']");
+  if (field === null) throw new Error("no key field");
+  type(field, "xai-team");
+  await click(buttonIn(row("xai"), "Save"));
+  for (let i = 0; i < 3; i++) await settle();
+  expect(sealed).toEqual([{ account: "xai", key: "xai-team", boxes: [] }]);
+  expect(calls.some((call) => call.tool === "xai_key_test")).toBe(true);
+  expect(shown("xai")).toContain("The xAI Models API answered 401 Unauthorized");
+  await pick(buttonIn(row("xai"), "Grok Build's menu"), "Remove the API key");
+  await click(buttonIn(document.body, "Remove"));
+  for (let i = 0; i < 3; i++) await settle();
+  expect(calls.some((call) => call.tool === "xai_key_remove")).toBe(true);
+  expect(shown("xai")).toContain("Add an API key");
+});
 
 it("adds Google's API key in place, sealed by main, then reads it as connected and removes it from the menu", async () => {
   const calls: Call[] = [];

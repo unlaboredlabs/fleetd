@@ -8,7 +8,7 @@ import { effortsOf, nearestBelow } from "../../../shared/efforts";
 /** A reasoning level as the app writes it, everywhere: low, medium, high, xhigh, max. */
 export const EFFORT_WORD: Record<Effort, string> = { low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max" };
 
-const COMPANY_NAME: Record<string, string> = { claude: "Claude", google: "Google Antigravity", openai: "OpenAI" };
+const COMPANY_NAME: Record<string, string> = { claude: "Claude", google: "Google Antigravity", openai: "OpenAI", xai: "Grok Build" };
 export const companyName = (c: AiCompany): string => COMPANY_NAME[c] ?? c;
 
 /** The picker's value for Auto, and for a bot's "follow the workspace's". */
@@ -106,9 +106,11 @@ export function pickOf(key: string, models: readonly AiModel[], was: AiPick | un
  */
 export function guessCompany(id: string): AiCompany {
   if (id.startsWith("antigravity/")) return "google";
+  if (id.startsWith("xai/")) return "xai";
   if (id.startsWith("openai/")) return "openai";
   const bare = id.slice(id.lastIndexOf("/") + 1);
   if (bare.startsWith("gemini-")) return "google";
+  if (bare.startsWith("grok-")) return "xai";
   if (bare.startsWith("gpt-")) return "openai";
   return "claude";
 }
