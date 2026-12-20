@@ -5,6 +5,7 @@ import { executors } from "../src/hub/executor/index.ts";
 import { send } from "../src/hub/executor/sessions.ts";
 import { registerLeadCalls } from "../src/hub/leads/calls.ts";
 import { slots } from "../src/hub/slots/index.ts";
+import { TaskRecords } from "../src/hub/tasks/records.ts";
 import { LeadRelay } from "../src/node/lead/channel.ts";
 import { build } from "../src/hub/serve/index.ts";
 import { NotImplemented, ToolError } from "../src/shared/errors.ts";
@@ -195,18 +196,20 @@ test("a Monitor can dispatch only to its own session", async () => {
     return { kind: "sent", runId: call.runId, queued: false };
   };
   expect(await answer("/work/app", { ...wake, threadId: "th-other" }, "th-task")).toMatchObject({ result: { runId: "th-task-monitor-12345678-1" } });
-  expect(sent).toEqual(["th-task"]);
+  expect(sent).toEqual([]);
+  expect(TaskRecords.get(db, "T4")?.pendingMessage).toBe("count ready");
+  expect(TaskRecords.get(db, "T5")?.pendingMessage).toBeUndefined();
   const retry = () => calls.answer("devbox", {
-    id: "lc-14", callId: "cli-42-5e48b71b-f2ee-4900-94c5-0693e9b4119a", cwd: "/work/app", threadId: "th-task",
+    id: "lc-14", callId: "cli-42-5e48b71b-f2ee-4900-94c5-0693e9b4119a", cwd: "/work/app", threadId: "th-lead",
     call: { op: "monitor_wake", wake: "12345678-2", text: "count ready" },
   });
   const dispatch = ex.call;
   ex.call = async () => { throw new ToolError("machine_offline", "link dropped"); };
   expect(error(await retry())).toBeDefined();
   ex.call = dispatch;
-  expect(await retry()).toMatchObject({ result: { runId: "th-task-monitor-12345678-2" } });
-  expect(await retry()).toMatchObject({ result: { runId: "th-task-monitor-12345678-2" } });
-  expect(sent).toEqual(["th-task", "th-task"]);
+  expect(await retry()).toMatchObject({ result: { runId: "th-lead-monitor-12345678-2" } });
+  expect(await retry()).toMatchObject({ result: { runId: "th-lead-monitor-12345678-2" } });
+  expect(sent).toEqual(["th-lead"]);
 });
 
 // The Monitor's outer reply can arrive after chat, or not at all. Only the inner session send

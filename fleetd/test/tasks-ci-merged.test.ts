@@ -87,7 +87,12 @@ async function ended() {
     k.ports.sends = [];
     return out;
   };
-  return { ...k, waitMerged, poll, sent };
+  const finishTurn = async () => {
+    k.thread("thread.completed", "s1");
+    await k.t.sweep();
+    await k.t.startsRecorded();
+  };
+  return { ...k, waitMerged, poll, sent, finishTurn };
 }
 
 test("an ended task waiting on two PRs to merge is woken as they merge", async () => {
@@ -106,6 +111,8 @@ test("an ended task waiting on two PRs to merge is woken as they merge", async (
   expect(await k.poll(reads)).toBe(1);
   reads.merges.set(PR2, { kind: "merged" });
   expect(await k.poll(reads)).toBe(1);
+  expect(k.ports.sends).toHaveLength(1);
+  await k.finishTurn();
   expect(k.sent()).toEqual([
     `A PR you waited on to merge (wait_ci merged) has merged: ${PR}.`,
     `A PR you waited on to merge (wait_ci merged) has merged: ${PR2}.`,
@@ -127,6 +134,7 @@ test("a merge wait wakes early when its PR closes unmerged or fails on the train
   expect(await k.poll(reads)).toBe(0);
   reads.merges.set(PR, { kind: "failed", why: "its CI failed" });
   expect(await k.poll(reads)).toBe(1);
+  await k.finishTurn();
   const woke = k.sent();
   expect(woke.length).toBe(1);
   expect(woke[0]?.startsWith(`A PR you waited on to merge (wait_ci merged) failed on the merge train: ${PR}: its CI failed.`)).toBe(true);
@@ -136,10 +144,12 @@ test("a merge wait wakes early when its PR closes unmerged or fails on the train
   expect(await k.poll(reads)).toBe(0);
   reads.merges.set(PR, { kind: "pending" });
   expect(await k.poll(reads)).toBe(0);
+  await k.finishTurn();
   reads.merges.set(PR, { kind: "failed", why: "its CI failed" });
   expect(await k.poll(reads)).toBe(1);
   reads.merges.set(PR, { kind: "merged" });
   expect(await k.poll(reads)).toBe(1);
+  await k.finishTurn();
   expect(k.sent().length).toBe(2);
   expect(await k.poll(reads)).toBe(0);
   k.hub.shutdown.abort();

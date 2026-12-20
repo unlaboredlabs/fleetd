@@ -707,10 +707,15 @@ test("a message to a finished agent that waits on wait_ci wakes it once, and its
   expect(list(k.hub.db, P, undefined, undefined, 50).messages[0]?.to[0]?.outcome).toBe("woke");
   // Its wait is still armed, and wakes it when the run finishes.
   expect(waits(k)).toEqual([{ url: CI }]);
-  await Bun.sleep(80);
+  k.threadRow("s1", "running");
   expect(k.ports.sends.length).toBe(1);
   const reads = { read: async () => ({ kind: "finished" as const, conclusion: "success", label: "ci", failing: [], total: 3 }), merge: async () => ({ kind: "pending" as const }) };
   expect(await pollCiWaits(k.t, k.hub.db.conn, k.clock.ms, reads)).toBe(1);
+  expect(k.ports.sends).toHaveLength(1);
+  k.threadRow("s1", "completed");
+  k.thread("thread.completed", "s1");
+  await k.t.sweep();
+  await k.t.startsRecorded();
   expect(k.ports.sends.at(-1)?.message).toStartWith(`CI you waited on (wait_ci) finished: ${CI}`);
   expect(waits(k)).toEqual([]);
   k.hub.shutdown.abort();

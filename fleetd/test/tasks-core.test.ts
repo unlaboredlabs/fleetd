@@ -10,6 +10,7 @@ import { sendRunId } from "../src/hub/executor/sessions.ts";
 import { leadCalls } from "../src/hub/lead_calls/index.ts";
 import { decodeFrame } from "../src/hub/lead_calls/decode.ts";
 import { registerLeadCalls } from "../src/hub/leads/calls.ts";
+import { capHooks, setCaps } from "../src/hub/slots/cap.ts";
 import { Slots, slots } from "../src/hub/slots/index.ts";
 import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
@@ -108,7 +109,7 @@ test("a lead past 32 open tasks is not refused: spawns past the bot's max agents
   expect(all.filter((s) => s === "queued")).toHaveLength(40 - most);
 });
 
-test.each(["bot", "machine", "workspace", "adopted host"])("ten Monitor wakes share three %s slots, oldest wake first", async (limit) => {
+test.each(["bot", "machine", "workspace"])("ten Monitor wakes share three %s slots, oldest wake first", async (limit) => {
   const kit = tasksKit();
   registerLeadCalls(kit.hub);
   const direct: string[] = [];
@@ -120,14 +121,10 @@ test.each(["bot", "machine", "workspace", "adopted host"])("ten Monitor wakes sh
   const agents: Task[] = [];
   for (let index = 0; index < 10; index++) agents.unshift(await kit.spawn(`Part ${index}`, "read"));
   for (const agent of agents) {
-    kit.threadRow(agent.threadRef!.threadId, "completed", "", { watchingUntil: new Date(kit.clock.ms + 60_000).toISOString(), managedMonitors: limit === "adopted host" ? undefined : true });
+    kit.threadRow(agent.threadRef!.threadId, "completed", "", { watchingUntil: new Date(kit.clock.ms + 60_000).toISOString() });
     kit.thread("thread.completed", agent.threadRef!.threadId);
   }
   const board = slots(kit.hub);
-  if (limit === "adopted host") {
-    await kit.t.sweep();
-    board.catchUp();
-  }
   board.setCap(limit === "bot" ? { maxAgents: { projectRef: P, maxAgents: 3 } } : limit === "machine" ? { machine: { machineId: P.machineId, maxAgents: 3 } } : { cap: 3 });
   let sequence = 0;
   const notify = async (agent: Task, text: string) => {
@@ -149,9 +146,8 @@ test.each(["bot", "machine", "workspace", "adopted host"])("ten Monitor wakes sh
     expect(board.agents(P).running).toBe(Math.min(3, 10 - index));
     const sent = kit.ports.sends[index]!;
     expect(sent.thread).toEqual(agent.threadRef!);
-    expect(sendRunId(sent.thread, sent.id)).toBe(`${sent.thread.threadId}-monitor-12345678-${index + 1}`);
+    expect(sendRunId(sent.thread, sent.id)).not.toBe(`${sent.thread.threadId}-monitor-12345678-${index + 1}`);
     expect(sent.message).toBe(index === 3 ? `${agent.title}\n\nnext line` : agent.title);
-    if (limit === "adopted host") kit.threadRow(sent.thread.threadId, "completed");
     kit.thread("thread.completed", sent.thread.threadId, { runId: sendRunId(sent.thread, sent.id) });
     await kit.t.sweep();
     await kit.t.startsRecorded();
@@ -179,157 +175,94 @@ test("cancelling a mid-turn CI wake stops the live turn before freeing its slot"
   kit.hub.shutdown.abort();
 });
 
-test.each(["exit", "late exit", "reaped"])("a native background command holds admission until %s", async (end) => {
+test.each([false, true])("lowering the cap stops nobody and waits for turns to end (ask extras to finish: %s)", async (pauseExtras) => {
   const kit = tasksKit();
   const board = slots(kit.hub);
-  board.setCap({ cap: 1 });
-  await kit.spawn("Bench", "read");
-  kit.threadRow("s1", "completed", "Started benchmark.", { backgroundUntil: new Date(kit.clock.ms + 600_000).toISOString() });
-  kit.thread("thread.completed", "s1", { toolCalls: 1 });
-  if (end === "exit") board.catchUp();
+  board.setCap({ maxAgents: { projectRef: P, maxAgents: 2 } });
+  capHooks(kit.hub).pauseExtras = (project, max) => kit.t.pauseExtras(project, max);
+  await kit.spawn("First", "read");
+  await kit.spawn("Second", "read");
+  const waiting = await kit.spawn("Waiting", "read");
+  kit.threadRow("s1", "running");
+  kit.threadRow("s2", "running");
+  await setCaps(kit.hub, { project: { projectRef: P, maxAgents: 1, pauseExtras } });
   await kit.t.sweep();
-  board.catchUp();
-  const other = await kit.spawn("Other", "read");
-  expect(other.state).toBe("queued");
-  if (end !== "exit") {
-    kit.clock.ms += 600_001;
-    await kit.t.sweep();
-    await kit.t.startsRecorded();
-    expect(kit.t.get(other.taskId)?.state).toBe("queued");
-  }
-  if (end !== "reaped") {
-    kit.threadRow("s1", "running");
-    kit.thread("thread.started", "s1", { runId: "woke-1234567-1" });
+  expect(kit.ports.stops).toEqual([]);
+  expect(kit.ports.sends).toHaveLength(pauseExtras ? 1 : 0);
+  expect(board.agents(P)).toMatchObject({ running: 2, maxAgents: 1 });
+  for (const threadId of ["s1", "s2"]) {
+    kit.threadRow(threadId, "completed");
+    kit.thread("thread.completed", threadId);
     board.catchUp();
     await kit.t.sweep();
-    expect(kit.t.get(other.taskId)?.state).toBe("queued");
-    kit.threadRow("s1", "completed");
-    kit.thread("thread.completed", "s1", { runId: "woke-1234567-1" });
-  } else kit.threadRow("s1", "completed");
-  await kit.t.sweep();
-  await kit.t.startsRecorded();
-  expect(kit.t.get(other.taskId)?.state).toBe("running");
+    await kit.t.startsRecorded();
+    expect(kit.t.get(waiting.taskId)?.state).toBe(threadId === "s1" ? "queued" : "running");
+  }
   kit.hub.shutdown.abort();
 });
 
-test("an adopted host that can fall back locally retains admission until its Monitor runs", async () => {
+test.each(["woke-1234567-1", "s1-woke-1234567-1", "s1-monitor-12345678-1"])("an autonomous wake counts without a grant or preemption: %s", async (runId) => {
   const kit = tasksKit();
   const board = slots(kit.hub);
-  board.setCap({ cap: 1 });
-  await kit.spawn("Bench", "read");
-  kit.threadRow("s1", "completed", "", { watchingUntil: new Date(kit.clock.ms + 60_000).toISOString() });
-  kit.thread("thread.completed", "s1");
-  await kit.t.sweep();
-  board.catchUp();
-  kit.clock.ms += 60_001;
-  const other = await kit.spawn("Other", "read");
-  expect(other.state).toBe("queued");
-  kit.threadRow("s1", "running");
-  kit.thread("thread.started", "s1", { runId: "s1-monitor-12345678-1" });
-  await kit.t.sweep();
-  expect(kit.t.get(other.taskId)?.state).toBe("queued");
-  kit.threadRow("s1", "completed");
-  kit.thread("thread.completed", "s1", { runId: "s1-monitor-12345678-1" });
-  await kit.t.sweep();
-  await kit.t.startsRecorded();
-  expect(kit.t.get(other.taskId)?.state).toBe("running");
-  kit.hub.shutdown.abort();
-});
-
-test("an upgraded hub restores the old host's reservation even when the previous hub dropped the claim", async () => {
-  const kit = tasksKit();
-  const agent = await kit.spawn("Bench", "read");
-  kit.threadRow("s1", "completed", "", { watchingUntil: new Date(kit.clock.ms + 60_000).toISOString() });
-  kit.thread("thread.completed", "s1");
-  await kit.t.sweep();
-  slots(kit.hub).release(agent.taskId);
-  const restored = new Slots(kit.hub.db, kit.hub.clock, store(kit.hub), events(kit.hub));
-  expect(restored.agents(P).running).toBe(1);
-  kit.hub.shutdown.abort();
-});
-
-test("a fast Monitor fallback cannot reclaim a bound thread's released slot", async () => {
-  const kit = tasksKit();
-  registerLeadCalls(kit.hub);
-  const board = slots(kit.hub);
-  board.setCap({ cap: 1 });
-  const first = await kit.spawn("Bench", "read");
-  kit.threadRow("s1", "running", "", { watchingUntil: new Date(kit.clock.ms + 60_000).toISOString() });
-  const other = await kit.spawn("Other", "read");
-  await leadCalls(kit.hub).answer(P.machineId, {
-    id: "wake", cwd: "/home/me/shop", threadId: "s1", call: { op: "monitor_wake", wake: "12345678-1", text: "fast exit" },
-  });
-  kit.threadRow("s1", "completed");
-  kit.thread("thread.completed", "s1");
-  board.catchUp();
-  await kit.t.sweep();
-  await kit.t.startsRecorded();
-  kit.threadRow("s2", "running");
-  expect(kit.t.get(other.taskId)?.state).toBe("running");
-  const runId = "s1-monitor-12345678-1";
-  kit.threadRow("s1", "running");
-  kit.thread("thread.started", "s1", { runId });
-  board.catchUp();
-  await kit.t.sweep();
-  expect(board.agents(P)).toMatchObject({ running: 1, queued: 1 });
-  expect(kit.t.get(first.taskId)?.state).toBe("queued");
-  expect(kit.ports.stops).toEqual([first.threadRef!]);
-  kit.threadRow("s1", "completed");
-  kit.thread("thread.interrupted", "s1", { runId });
-  kit.threadRow("s2", "completed");
-  kit.thread("thread.completed", "s2");
-  await kit.t.sweep();
-  await kit.t.startsRecorded();
-  expect(kit.ports.sends).toHaveLength(1);
-  const sent = kit.ports.sends[0]!;
-  expect(sent.message).toBe("fast exit");
-  expect(sendRunId(sent.thread, sent.id)).not.toBe(runId);
-  kit.hub.shutdown.abort();
-});
-
-test.each(["hub", "local"])("lowering Max agents rechecks adopted Monitor reservations in wake order (%s)", async (source) => {
-  const kit = tasksKit();
-  registerLeadCalls(kit.hub);
-  const board = slots(kit.hub);
-  const agents = [await kit.spawn("Bench 1", "read"), await kit.spawn("Bench 2", "read")];
-  for (const agent of agents) {
-    const { threadId } = agent.threadRef!;
-    kit.threadRow(threadId, "completed", "Waiting.", { watchingUntil: new Date(kit.clock.ms + 600_000).toISOString() });
+  for (const threadId of ["s1", "s2"]) {
+    await kit.spawn(threadId, "read");
+    const until = new Date(kit.clock.ms + 600_000).toISOString();
+    kit.threadRow(threadId, "completed", "Waiting.", runId.includes("monitor") ? { watchingUntil: until } : { backgroundUntil: until });
     kit.thread("thread.completed", threadId, { toolCalls: 1 });
   }
   await kit.t.sweep();
   board.catchUp();
   board.setCap({ maxAgents: { projectRef: P, maxAgents: 1 } });
-  await kit.t.pauseExtras(P, 1);
-  const runId = "s2-monitor-12345678-1";
-  for (const agent of agents) {
-    const { threadId } = agent.threadRef!;
-    if (source === "local" && threadId === "s2") {
-      kit.ports.runInput = async () => "done locally";
-      kit.threadRow(threadId, "running");
-      kit.thread("thread.started", threadId, { runId });
-      board.catchUp();
-      await kit.t.sweep();
-      expect(kit.ports.stops).toEqual([agent.threadRef!]);
-      kit.threadRow(threadId, "completed");
-      kit.thread("thread.interrupted", threadId, { runId });
-      continue;
-    }
-    await leadCalls(kit.hub).answer(P.machineId, {
-      id: `wake${threadId}`, cwd: "/home/me/shop", threadId, call: { op: "monitor_wake", wake: "12345678-1", text: "done" },
-    });
+  expect(board.agents(P).running).toBe(0);
+  kit.threadRow("s1", "running");
+  kit.thread("thread.started", "s1", { runId });
+  const waiting = await kit.spawn("Waiting", "read");
+  expect(waiting.state).toBe("queued");
+  kit.threadRow("s2", "running");
+  kit.thread("thread.started", "s2", { runId: "s2-woke-1234567-2" });
+  await kit.t.sweep();
+  expect(board.agents(P).running).toBe(2);
+  expect(kit.ports.stops).toEqual([]);
+  expect(kit.ports.sends).toEqual([]);
+  kit.hub.db.conn.query("DELETE FROM slot_claims WHERE holder = 'T1'").run();
+  const restored = new Slots(kit.hub.db, kit.hub.clock, store(kit.hub), events(kit.hub));
+  expect(restored.agents(P).running).toBe(2);
+  for (const threadId of ["s2", "s1"]) {
+    kit.threadRow(threadId, "completed");
+    kit.thread("thread.completed", threadId);
+    await kit.t.sweep();
+    await kit.t.startsRecorded();
+    expect(kit.t.get(waiting.taskId)?.state).toBe(threadId === "s2" ? "queued" : "running");
   }
+  kit.hub.shutdown.abort();
+});
+
+test.each([true, false])("a native wake before dispatch keeps the next agent queued (same thread: %s)", async (sameThread) => {
+  const kit = tasksKit();
+  const board = slots(kit.hub);
+  board.setCap({ cap: 1 });
+  await kit.spawn("Bench", "read");
+  if (!sameThread) {
+    kit.threadRow("s1", "completed");
+    kit.thread("thread.completed", "s1");
+    await kit.t.sweep();
+    await kit.spawn("Live", "read");
+  }
+  const waiting = await kit.spawn("Waiting", "read");
+  kit.thread("thread.completed", sameThread ? "s1" : "s2");
+  if (!sameThread) board.catchUp();
+  kit.threadRow("s1", "running");
+  kit.thread("thread.started", "s1", { runId: "woke-1234567-1" });
+  board.catchUp();
+  await kit.t.sweep();
   await kit.t.startsRecorded();
-  expect(agents.map((agent) => kit.t.get(agent.taskId)?.state)).toEqual(["running", "queued"]);
-  expect(kit.ports.sends.map((sent) => sent.thread.threadId)).toEqual(["s1"]);
+  expect(board.agents(P)).toMatchObject({ running: 1, queued: 1 });
+  expect(kit.t.get(waiting.taskId)?.state).toBe("queued");
   kit.threadRow("s1", "completed");
   kit.thread("thread.completed", "s1");
   await kit.t.sweep();
   await kit.t.startsRecorded();
-  expect(kit.ports.sends.map((sent) => sent.thread.threadId)).toEqual(["s1", "s2"]);
-  const sent = kit.ports.sends[1]!;
-  expect(sent.message).toBe(source === "local" ? "done locally" : "done");
-  if (source === "local") expect(sendRunId(sent.thread, sent.id)).not.toBe(runId);
+  expect(kit.t.get(waiting.taskId)?.state).toBe("running");
   kit.hub.shutdown.abort();
 });
 
@@ -351,11 +284,12 @@ test.each(["running", "completed"])("a %s local fallback for a queued Monitor ca
   kit.thread("thread.started", "s1", { runId: "s1-monitor-12345678-1" });
   if (status === "completed") kit.thread("thread.completed", "s1", { runId: "s1-monitor-12345678-1" });
   await kit.t.sweep();
-  expect(kit.ports.stops).toEqual(status === "running" ? [{ machineId: P.machineId, threadId: "s1" }] : []);
+  expect(kit.ports.stops).toEqual([]);
+  expect(slots(kit.hub).agents(P).running).toBe(status === "running" ? 2 : 1);
   await wake(2);
   if (status === "running") {
     kit.threadRow("s1", "completed");
-    kit.thread("thread.interrupted", "s1", { runId: "s1-monitor-12345678-1" });
+    kit.thread("thread.completed", "s1", { runId: "s1-monitor-12345678-1" });
   }
   await kit.t.sweep();
   expect(kit.ports.sends).toHaveLength(0);
@@ -365,8 +299,8 @@ test.each(["running", "completed"])("a %s local fallback for a queued Monitor ca
   await kit.t.startsRecorded();
   expect(kit.ports.sends).toHaveLength(1);
   const sent = kit.ports.sends[0]!;
-  expect(sent.message).toBe(status === "running" ? "line1\n\nline2" : "line2");
-  expect(sendRunId(sent.thread, sent.id)).toBe("s1-monitor-12345678-2");
+  expect(sent.message).toBe("line2");
+  expect(sendRunId(sent.thread, sent.id)).not.toBe("s1-monitor-12345678-1");
   kit.hub.shutdown.abort();
 });
 

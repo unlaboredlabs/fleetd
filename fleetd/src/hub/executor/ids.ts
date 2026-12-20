@@ -15,10 +15,4 @@ export const newUuid = () => uuidOf(crypto.getRandomValues(new Uint8Array(16)));
 /** A v4-shaped UUID derived from `seed`: the same request always names the same session or run. */
 export const uuidFrom = (seed: string) => uuidOf(new Bun.CryptoHasher("sha256").update(seed).digest().subarray(0, 16));
 
-export function sendRunId(r: ThreadRef, clientRequestId: string): string {
-  const prefix = `fleetd-monitor:${r.threadId}-monitor-`;
-  if (clientRequestId.startsWith(prefix) && /^[a-f0-9]{8}-[1-9][0-9]{0,15}$/u.test(clientRequestId.slice(prefix.length))) {
-    return clientRequestId.slice("fleetd-monitor:".length);
-  }
-  return uuidFrom(`send\n${r.machineId}\n${r.threadId}\n${clientRequestId}`);
-}
+export const sendRunId = (r: ThreadRef, clientRequestId: string) => uuidFrom(`send\n${r.machineId}\n${r.threadId}\n${clientRequestId}`);

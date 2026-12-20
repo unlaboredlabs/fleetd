@@ -44,7 +44,7 @@ import { usageContinueId } from "../usage/service.ts";
 import type { Resumed } from "../usage/state.ts";
 import { usage } from "../usage/wire.ts";
 import { launchIds } from "../executor/launch_call.ts";
-import { sendMonitor, sendRunId } from "../executor/sessions.ts";
+import { sendRunId } from "../executor/sessions.ts";
 import { Memory, youForTask } from "../memory/index.ts";
 import { archived, cheapHelpersOn } from "../project_lead/store.ts";
 import { prompts } from "../prompts/store.ts";
@@ -415,13 +415,13 @@ export class Tasks {
     } as NewEvent);
   }
 
-  private releaseAll(task: Task, completed?: ThreadRef): void {
+  private releaseAll(task: Task, stillRunning = false): void {
     this.asking.delete(task.taskId);
     this.handoffs.delete(task.taskId);
     this.continuing.delete(task.taskId);
     this.resumed.delete(task.taskId);
     this.recoveringRun.delete(task.taskId);
-    slots(this.hub).release(task.taskId, completed);
+    if (!stillRunning) slots(this.hub).release(task.taskId);
     this.breakers.release(task.taskId);
   }
 
@@ -878,9 +878,7 @@ export class Tasks {
   private reserve(stored: StoredTask): Reserved {
     // Its start in flight goes on; another adds nothing to it.
     if (this.starting.has(stored.task.taskId)) return { now: stored.task };
-    if (stored.task.queuedReason === TURN_END && stored.task.threadRef && store(this.hub).threadGet(stored.task.threadRef)?.thread.status === "running") {
-      return { now: stored.task };
-    }
+    if (stored.task.queuedReason === TURN_END && this.hasSlot(stored.task.taskId)) return { now: stored.task };
     if (this.removing.has(stored.task.taskId)) return { now: this.queue(stored, "stopping", "its worktree removal is still in progress") };
     const starter = this.workstream(stored.task.workstreamId)?.startedBy;
     if (starter && !starterPresent(this.hub, starter.personId)) {
@@ -945,7 +943,6 @@ export class Tasks {
     // A machine at its agent limit queues the task until a slot frees.
     let next: StoredTask = { ...stored, task: { ...task } };
     const board = slots(this.hub);
-    if (continuing) board.catchUp();
     const grant: Grant = board.acquire(request);
     if (!grant.granted) return { now: this.queue(next, "slot", grant.reason) };
     // A claim taken again for a thread that goes on follows it now, so the send carries where the board placed it.
@@ -1052,9 +1049,7 @@ export class Tasks {
       if (start.fresh && task.threadRef && this.ports.isConnected(task.threadRef.machineId)) {
         await this.stopSupersededThread(task.threadRef);
       }
-      const monitorRunId = stored.monitorWakes?.[0]?.runId;
-      const id = start.continuing && monitorRunId ? `fleetd-monitor:${monitorRunId}`
-        : task.parked && task.threadRef && start.continuing ? usageContinueId(task.threadRef, task.parked.since) : requestId(task, [String(task.attempt)]);
+      const id = task.parked && task.threadRef && start.continuing ? usageContinueId(task.threadRef, task.parked.since) : requestId(task, [String(task.attempt)]);
       if (start.handoff !== undefined) {
         if (stored.pendingMessage !== undefined) {
           const { machineId } = this.checkoutOf(task);
@@ -1351,7 +1346,8 @@ export class Tasks {
     if (write) next = { ...next, result: { ...result, ...(await this.readWork(next, threadRef, changes?.paths)) } };
     // The PR lookup is marked pending in the same write, so no crash between them loses it.
     TaskRecords.putEnded(this.db, { task: next }, write, fullResult);
-    this.releaseAll(task, status === "done" ? threadRef : undefined);
+    const current = store(this.hub).threadGet(threadRef)?.thread;
+    this.releaseAll(task, current?.status === "running" && !current.stale && this.hasSlot(task.taskId));
     const filling = whole?.text === undefined && this.ports.latestText ? this.fill(next, text, whole?.read ?? this.ports.latestText(threadRef), [error, escalation]) : undefined;
     this.wakeResult(next, result, escalated !== undefined, task.result?.prUrl ?? task.pr, filling);
     if (filling !== undefined) spawnInBackground(`${task.taskId}'s whole result`, filling);
@@ -1968,6 +1964,7 @@ export class Tasks {
     }
     switch (event.type) {
       case "thread.started": {
+        slots(this.hub).catchUp();
         // Continued outside `task message`: the usage layer's continue, or a human writing to the thread.
         const recovering = task.state === "queued" && task.recovery?.nextAt !== undefined;
         const startedId = typeof (event.data as Record<string, unknown> | undefined)?.runId === "string"
@@ -1976,12 +1973,6 @@ export class Tasks {
         const fallback = stored.monitorWakes?.find((wake) => wake.runId === startedId);
         if (task.state === "queued" && fallback && stored.pendingMessage !== undefined) {
           stored.monitorWakes = stored.monitorWakes?.filter((wake) => wake !== fallback);
-          const row = store(this.hub).threadGet(threadRef);
-          if (!this.hasSlot(task.taskId) && row?.thread.status === "running" && (!row.lastRunId || row.lastRunId === startedId)) {
-            this.put(stored);
-            await this.ports.stop(threadRef);
-            return;
-          }
           const remaining = stored.pendingMessage.replace(fallback.text, "").trim();
           if (remaining) this.put({ ...stored, pendingMessage: remaining });
           else {
@@ -2013,21 +2004,6 @@ export class Tasks {
           );
           return;
         }
-        const board = slots(this.hub);
-        const account = this.ports.claudeAccountKey(task.projectRef, task.workstreamId, machineId, task.profile);
-        const hostable = account !== undefined && !account.includes(":");
-        const grant = board.acquire({ holder: task.taskId, projectRef: task.projectRef, machineId, priority: priorityOf(task.kind), hostable });
-        if (!grant.granted && startedId?.startsWith(`${threadRef.threadId}-monitor-`)) {
-          const row = store(this.hub).threadGet(threadRef);
-          if (row?.thread.status === "running" && (!row.lastRunId || row.lastRunId === startedId)) {
-            await this.ports.stop(threadRef);
-            const input = this.ports.runInput && await this.bounded(this.ports.runInput(threadRef, startedId));
-            const pendingMessage = withPending(input ?? "Your Monitor woke you. Check its output and continue.", stored.pendingMessage);
-            this.queue({ task: { ...task, attempt: task.attempt + 1 }, pendingMessage }, "slot", grant.reason, true);
-            return;
-          }
-        }
-        board.bind(task.taskId, threadRef);
         const { endedAt: _e, parked: _p, ...rest } = task;
         const next: Task = { ...rest, state: "running" };
         if (recovering) {
@@ -2632,7 +2608,7 @@ export class Tasks {
         case "running": {
           this.asking.delete(taskId);
           const thread = task.threadRef as ThreadRef;
-          if ((monitor || caller.by === CI_WAIT) && store(this.hub).threadGet(thread)?.thread.status === "running") {
+          if (monitor || caller.by === CI_WAIT) {
             return this.queue({ task: { ...task, attempt: task.attempt + 1 }, pendingMessage: text, monitorWakes }, "stopping", TURN_END);
           }
           // It started while the steer waited on the lock. Bind its receipt to this send, not the previous start.
@@ -2642,8 +2618,7 @@ export class Tasks {
           handedOver = true;
           release();
           try {
-            if (monitor) await sendMonitor(this.hub, thread, text, monitor.runId);
-            else if (steer) await this.ports.sendSteer(thread, text, id, steer);
+            if (steer) await this.ports.sendSteer(thread, text, id, steer);
             else await this.ports.send(thread, text, id);
           } catch (error) {
             throw portError(error).toToolError(thread.machineId);

@@ -1146,8 +1146,6 @@ export class SessionService {
       // Not a command in the background: one may never end (a dev server it shares), so its task's end is told and
       // its messages delivered as before, while the node still keeps its claude up for the command's notice.
       const monitors = (c.row.local.monitors ?? []).filter((m) => !m.command);
-      if (monitors.length && this.#live.get(id)?.link.registration.taskMonitors && monitors.every((monitor) => monitor.host)) c.row.summary.managedMonitors = true;
-      else delete c.row.summary.managedMonitors;
       const until = Math.max(...monitors.map((m) => m.untilMs));
       if (Number.isFinite(until)) {
         c.row.summary.watchingUntil = new Date(until).toISOString();
@@ -3734,8 +3732,7 @@ exec /bin/sh "$@"
    * completing turn's last request: their notice comes in the next turn, and they stay till it starts. */
   #dropRunOut(c: Change, live: Live, untold: string[] = []): void {
     const now = this.#now();
-    const kept = (c.row.local.monitors ?? []).filter((m) => (!m.ended || untold.includes(m.id)) &&
-      ((c.row.local.role === "worker" && (m.command || !live.link.registration.taskMonitors)) || m.untilMs - MONITOR_GRACE_MS > now));
+    const kept = (c.row.local.monitors ?? []).filter((m) => (!m.ended || untold.includes(m.id)) && m.untilMs - MONITOR_GRACE_MS > now);
     for (const m of c.row.local.monitors ?? []) if (!kept.includes(m)) live.watching.delete(m.id);
     if (kept.length) c.row.local.monitors = kept;
     else delete c.row.local.monitors;
