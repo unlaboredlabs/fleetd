@@ -247,6 +247,7 @@ export function answerHub(f: Fixture, me: JsonObject = sam, admin = true, member
   f.answer("model_accounts_get", { provider: "openai" }, openaiAccounts(me, membersUseHubApi));
   f.answer("model_accounts_get", undefined, googleAccounts(me, membersUseHubApi));
   // The workspace's OpenAI key, sealed on devbox and buildbox, tested this morning.
+  f.answer("xai_status", undefined, { keyIn: [] });
   f.answer("openai_status", undefined, { keyIn: [], ...(admin ? { teamKey: { sealedOn, updatedAt: "2026-10-19T09:00:00.000Z", lastTest: { at: "2026-10-19T09:01:00.000Z", machineId: "devbox", ok: true } } } : {}) });
   setup(f);
   // Sam saved a 1Password service account that reads two vaults; anyone else has none yet.

@@ -49,6 +49,19 @@ function hub(on: readonly string[] = ["claude-sonnet-5-5", "claude-haiku-5-5"]) 
   return { ...t, call };
 }
 
+test("a connected Grok Build key adds Grok to bot picks and the phone's chip catalogue", async () => {
+  const t = hub([]);
+  new ClaudeAccountStore(t.hub.db).putXaiKey({
+    sealedOn: [{ machineId: PROJECT.machineId, fingerprint: "ab12cd34" }],
+    updatedAt: "2026-11-08T10:00:00.000Z",
+    updatedBy: { personId: "p-own", name: "Own" },
+  });
+  const picks = await t.call<AiPicksGetOutput>("ai_picks_get", PROJECT);
+  expect(picks.models).toContainEqual(expect.objectContaining({ company: "xai", id: "grok-4.7", name: "Grok 4.7" }));
+  const catalog = await t.call<{ models: { model: string }[] }>("ai_chip_catalog", {});
+  expect(catalog.models).toContainEqual({ model: "grok-4.7", name: "Grok 4.7", efforts: ["low", "medium", "high", "xhigh"], speeds: [] });
+});
+
 test("the chip catalogue follows enabled models and speeds; presets belong to one person", async () => {
   const t = hub([]);
   const pick = { model: "claude-opus-5-5", effort: "high", speed: "fast" };

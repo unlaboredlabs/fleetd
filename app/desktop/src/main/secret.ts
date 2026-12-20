@@ -228,7 +228,7 @@ const sealEach = async (
  */
 export const submitClaudeAccount = async (
   request: ClaudeAccountRequest,
-  call: <T extends "claude_hub_api_set" | "claude_subscription_set" | "gemini_key_set" | "openai_key_set">(tool: T, input: ToolInput<T>) => Promise<CallOutcome>,
+  call: <T extends "claude_hub_api_set" | "claude_subscription_set" | "gemini_key_set" | "openai_key_set" | "xai_key_set">(tool: T, input: ToolInput<T>) => Promise<CallOutcome>,
 ): Promise<CallOutcome> => {
   if (request.account === "mine") {
     const bad = claudeTokenProblem(request.token);
@@ -244,16 +244,16 @@ export const submitClaudeAccount = async (
       ? refused("That isn't an API key: it has spaces or line breaks in it.", "Copy the key again from the Claude Console and paste only the key.")
       : request.account === "gemini"
         ? refused("That isn't an API key: it has spaces or line breaks in it.", "Copy the key again from Google AI Studio and paste only the key.")
-        : refused("That isn't an API key: it has spaces or line breaks in it.", "Copy the key again from platform.openai.com and paste only the key.");
+        : refused("That isn't an API key: it has spaces or line breaks in it.", `Copy the key again from ${request.account === "xai" ? "console.x.ai" : "platform.openai.com"} and paste only the key.`);
   }
   const endpoint = request.endpoint === undefined ? {} : { endpoint: request.endpoint.replace(/\/+$/u, "") };
   if (endpoint.endpoint !== undefined && !/^https?:\/\/\S{1,500}$/u.test(endpoint.endpoint)) {
     return refused(
       "The endpoint isn't an http:// or https:// URL.",
-      `Paste the gateway's base URL, such as https://gateway.example.com, or leave it empty for ${request.account === "gemini" ? "Google" : request.account === "openai" ? "OpenAI" : "Anthropic"}'s own.`,
+      `Paste the gateway's base URL, such as https://gateway.example.com, or leave it empty for ${request.account === "gemini" ? "Google" : request.account === "openai" ? "OpenAI" : request.account === "xai" ? "xAI" : "Anthropic"}'s own.`,
     );
   }
-  const tool = request.account === "gemini" ? "gemini_key_set" : request.account === "openai" ? "openai_key_set" : "claude_hub_api_set";
+  const tool = request.account === "hub_api" ? "claude_hub_api_set" : `${request.account}_key_set` as const;
   if (value === undefined) return call(tool, { sealed: [], ...endpoint });
   const sealed = await sealEach(request.boxes, value);
   if (!sealed.ok) return sealed;

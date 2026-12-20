@@ -220,6 +220,10 @@
 [data-company="openai"] {
   --provider-mark: url("./openai.svg");
 }
+[data-company="xai"] {
+  --provider-mark: url("./grok.svg");
+}
+[data-theme="dark"] [data-company="xai"]::before,
 [data-theme="dark"] [data-company="openai"]::before {
   filter: invert(1);
 }

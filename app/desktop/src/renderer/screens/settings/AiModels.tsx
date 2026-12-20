@@ -39,7 +39,7 @@ function sourceWords(c: AiModelsCompany): string {
 }
 
 /** The ID a company's models start with, as a field's example. */
-const EXAMPLE: Record<string, string> = { claude: "claude-…", google: "gemini-…", openai: "gpt-…" };
+const EXAMPLE: Record<string, string> = { claude: "claude-…", google: "gemini-…", openai: "gpt-…", xai: "grok-…" };
 
 export function AiModels() {
   const live = useLive();
