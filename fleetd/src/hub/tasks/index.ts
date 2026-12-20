@@ -75,7 +75,7 @@ import {
   type TaskPorts,
 } from "./ports.ts";
 import { commitsArgv, commitsOf, filesArgv, filesOf, pathBatches } from "./kept_rules.ts";
-import { numberOf, type StoredTask, type TaskFilter, TaskRecords } from "./records.ts";
+import { appendTurn, numberOf, pendingTurns, type StoredTask, type TaskFilter, TaskRecords, withTurns } from "./records.ts";
 import { withParts } from "./report.ts";
 import { starterPresent } from "../leads/order_account.ts";
 import { agentBrief, proofSteps } from "../leads/steps.ts";
@@ -1049,7 +1049,8 @@ export class Tasks {
       if (start.fresh && task.threadRef && this.ports.isConnected(task.threadRef.machineId)) {
         await this.stopSupersededThread(task.threadRef);
       }
-      const id = task.parked && task.threadRef && start.continuing ? usageContinueId(task.threadRef, task.parked.since) : requestId(task, [String(task.attempt)]);
+      const id = start.continuing && !start.compact && stored.monitorRunId ? `fleetd-monitor:${stored.monitorRunId}`
+        : task.parked && task.threadRef && start.continuing ? usageContinueId(task.threadRef, task.parked.since) : requestId(task, [String(task.attempt)]);
       if (start.handoff !== undefined) {
         if (stored.pendingMessage !== undefined) {
           const { machineId } = this.checkoutOf(task);
@@ -1065,7 +1066,7 @@ export class Tasks {
         const message = start.compact
           ? COMPACT
           : pending(start.recovering && task.recovery ? this.recoverNote(thread, task.recovery, doing) : undefined);
-        if (!start.compact) steer = this.ports.takeHeld(task.taskId, thread, id);
+        if (!start.compact && !stored.monitorRunId) steer = this.ports.takeHeld(task.taskId, thread, id);
         if (steer) await this.ports.sendSteer(thread, message, id, steer, task.attempt);
         else await this.ports.send(thread, message, id, task.attempt);
         // The node runs a send under the run id its request id gives.
@@ -1139,7 +1140,8 @@ export class Tasks {
     // From here the board holds the slot while the thread runs and frees it whenever it stops.
     slots(this.hub).bind(task.taskId, threadRef);
     const keepInput = compact || (fresh && task.kind === "write" && task.recovery?.signature === "Capacity");
-    this.put({ task: next, ...(keepInput && stored.pendingMessage !== undefined ? { pendingMessage: stored.pendingMessage } : {}) });
+    const following = !compact && stored.following?.length ? withTurns({ ...next, attempt: next.attempt + 1 }, stored.following) : undefined;
+    if (!following) this.put(keepInput ? { ...stored, task: next } : { task: next });
     const now = this.nowIso();
     let summary: string;
     if (recovering && next.recovery) {
@@ -1167,7 +1169,7 @@ export class Tasks {
     // A compaction's lead line goes with the note that follows it.
     this.recoveringRun.delete(task.taskId);
     if (recovering && !compact) this.resumed.set(task.taskId, [sent.doing, sent.rebuiltBefore]);
-    return next;
+    return following ? this.queue(following, "stopping", TURN_END) : next;
   }
 
   /** `project.fetch_failed`: the attention item for a start whose base git couldn't fetch, with the fix. */
@@ -1545,7 +1547,7 @@ export class Tasks {
     const next: Task = { ...task, attempt: task.attempt + 1, recovery: rec };
     slots(this.hub).release(task.taskId);
     // Its attempt and streak are kept even when a start refused within the same second leaves the same reason.
-    return this.queue({ task: next, ...(stored.pendingMessage !== undefined ? { pendingMessage: stored.pendingMessage } : {}) }, "recover", reason, true);
+    return this.queue({ ...stored, task: next }, "recover", reason, true);
   }
 
   /** The node would not resume the task's thread (`message`, its words): a fresh thread takes over, once. */
@@ -1739,11 +1741,11 @@ export class Tasks {
     if (!thread || !task.parked || task.state !== "idle" || this.closedOrder(task)) return;
     if (events(this.hub).latestOf("thread.usage_limited", thread)?.seq !== limitSeq) return;
     const pendingMessage = prompts(this.hub.db).forThread(thread.machineId, thread.threadId).render("usage.continue", {});
-    this.queueWake({ ...task, attempt: task.attempt + 1 }, withPending(pendingMessage, stored.pendingMessage));
+    this.queueWake({ task: { ...task, attempt: task.attempt + 1 }, pendingMessage: withPending(pendingMessage, stored.pendingMessage) });
   }
 
-  private queueWake(task: Task, pendingMessage: string, monitorWakes?: StoredTask["monitorWakes"]): Task {
-    const wake: StoredTask = { task: { ...task, state: "queued" }, pendingMessage, monitorWakes };
+  private queueWake(stored: StoredTask): Task {
+    const wake: StoredTask = { ...stored, task: { ...stored.task, state: "queued" } };
     this.put(wake);
     return this.tryStart(wake);
   }
@@ -1970,11 +1972,10 @@ export class Tasks {
         const startedId = typeof (event.data as Record<string, unknown> | undefined)?.runId === "string"
           ? ((event.data as Record<string, unknown>).runId as string)
           : undefined;
-        const fallback = stored.monitorWakes?.find((wake) => wake.runId === startedId);
-        if (task.state === "queued" && fallback && stored.pendingMessage !== undefined) {
-          stored.monitorWakes = stored.monitorWakes?.filter((wake) => wake !== fallback);
-          const remaining = stored.pendingMessage.replace(fallback.text, "").trim();
-          if (remaining) this.put({ ...stored, pendingMessage: remaining });
+        const turns = pendingTurns(stored);
+        if (task.state === "queued" && startedId && turns.some(turn => turn.monitorRunId === startedId)) {
+          const remaining = turns.filter(turn => turn.monitorRunId !== startedId);
+          if (remaining.length) this.put(withTurns(task, remaining));
           else {
             const { queuedReason, endedAt, ...rest } = task;
             this.put({ task: { ...rest, state: "running" } });
@@ -2053,7 +2054,7 @@ export class Tasks {
             recovery: { ...task.recovery, mode: "resume", lastCauseText: "its context was full; fleetd compacted it", nextAt: this.nowIso() },
           };
           console.info(`compacted task resumes (${task.taskId})`);
-          this.tryStart({ task: next, ...(stored.pendingMessage !== undefined ? { pendingMessage: stored.pendingMessage } : {}) });
+          this.tryStart({ ...stored, task: next });
           return;
         }
         // An agent there got its work done: the machine is fine again.
@@ -2568,7 +2569,6 @@ export class Tasks {
       const stored = this.owned(caller, taskId);
       const task = stored.task;
       if (monitor && (!sameThread(task.threadRef, monitor.thread) || task.state === "cancelled" || this.closedOrder(task))) return task;
-      const monitorWakes = monitor ? [...(stored.monitorWakes ?? []), { runId: monitor.runId, text }] : stored.monitorWakes;
       hold?.();
       const needsSlot = task.state === "running" && !this.hasSlot(taskId);
       switch (needsSlot ? "idle" : task.state) {
@@ -2582,7 +2582,6 @@ export class Tasks {
               "Wait for it to start, or stop it with `stop_agent` and spawn it again with the new prompt.",
             );
           }
-          const pending = stored.pendingMessage === undefined ? text : `${stored.pendingMessage}\n\n${text}`;
           // A recovering task resumes now (once a node just back has settled), with the note and this.
           const next: Task = { ...task };
           const recovering = recovery.waiting(next.recovery, this.now());
@@ -2591,7 +2590,7 @@ export class Tasks {
           const held = this.held_(task);
           this.breakers.release(taskId);
           try {
-            this.put({ task: next, pendingMessage: pending, monitorWakes });
+            this.put(appendTurn({ ...stored, task: next }, text, monitor?.runId));
           } catch (error) {
             throw storeError(error);
           }
@@ -2609,7 +2608,7 @@ export class Tasks {
           this.asking.delete(taskId);
           const thread = task.threadRef as ThreadRef;
           if (monitor || caller.by === CI_WAIT) {
-            return this.queue({ task: { ...task, attempt: task.attempt + 1 }, pendingMessage: text, monitorWakes }, "stopping", TURN_END);
+            return this.queue({ task: { ...task, attempt: task.attempt + 1 }, pendingMessage: text, monitorRunId: monitor?.runId }, "stopping", TURN_END);
           }
           // It started while the steer waited on the lock. Bind its receipt to this send, not the previous start.
           const id = requestId(task, ["msg", crypto.randomUUID()]);
@@ -2636,10 +2635,10 @@ export class Tasks {
             next.recovery = kept as TaskRecovery;
           }
           // What other agents sent while it was ended goes first, in the order it came.
-          const pending = stored.pendingMessage === undefined ? text : `${stored.pendingMessage}\n\n${text}`;
-          if (monitor) return this.queueWake(next, pending, monitorWakes);
+          const pending = appendTurn({ ...stored, task: next }, text, monitor?.runId);
+          if (monitor) return this.queueWake(pending);
           handedOver = true;
-          return await this.startNow(release, { task: next, pendingMessage: pending });
+          return await this.startNow(release, pending);
         }
       }
     } finally {
@@ -2684,7 +2683,7 @@ export class Tasks {
         await this.deliver(stored.task, stored.task.threadRef, text);
         return;
       }
-      this.put({ ...stored, pendingMessage: stored.pendingMessage === undefined ? text : `${stored.pendingMessage}\n\n${text}` });
+      this.put(appendTurn(stored, text));
     } finally {
       if (!released) release();
     }
@@ -2796,19 +2795,20 @@ export class Tasks {
     try {
       const stored = TaskRecords.get(this.db, taskId);
       if (stored?.pendingMessage === undefined) return false;
-      const parts = stored.pendingMessage.split("\n\n");
+      const turns = pendingTurns(stored);
       const ours = text.split("\n\n");
-      let at = -1;
-      for (let i = 0; i + ours.length <= parts.length; i++) {
-        if (ours.every((p, j) => parts[i + j] === p)) {
-          at = i;
-          break;
-        }
+      for (const [index, turn] of turns.entries()) {
+        if (turn.monitorRunId) continue;
+        const parts = turn.text.split("\n\n");
+        const at = parts.findIndex((_, offset) => ours.every((part, pos) => parts[offset + pos] === part));
+        if (at < 0) continue;
+        parts.splice(at, ours.length);
+        if (parts.length) turn.text = parts.join("\n\n");
+        else turns.splice(index, 1);
+        this.put(withTurns(stored.task, turns));
+        return true;
       }
-      if (at < 0) return false;
-      const rest = [...parts.slice(0, at), ...parts.slice(at + ours.length)];
-      this.put(rest.length > 0 ? { ...stored, pendingMessage: rest.join("\n\n") } : { task: stored.task });
-      return true;
+      return false;
     } catch (error) {
       throw storeError(error);
     } finally {

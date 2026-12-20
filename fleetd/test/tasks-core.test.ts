@@ -140,19 +140,50 @@ test.each(["bot", "machine", "workspace"])("ten Monitor wakes share three %s slo
   board.catchUp();
   expect(direct).toHaveLength(0);
   expect(board.agents(P)).toMatchObject({ running: 3, queued: 7 });
-  await notify(agents[3]!, "next line");
   for (const [index, agent] of agents.entries()) {
     expect(kit.ports.sends).toHaveLength(Math.min(3 + index, 10));
     expect(board.agents(P).running).toBe(Math.min(3, 10 - index));
     const sent = kit.ports.sends[index]!;
     expect(sent.thread).toEqual(agent.threadRef!);
-    expect(sendRunId(sent.thread, sent.id)).not.toBe(`${sent.thread.threadId}-monitor-12345678-${index + 1}`);
-    expect(sent.message).toBe(index === 3 ? `${agent.title}\n\nnext line` : agent.title);
+    expect(sendRunId(sent.thread, sent.id)).toBe(`${sent.thread.threadId}-monitor-12345678-${index + 1}`);
+    expect(sent.message).toBe(agent.title);
     kit.thread("thread.completed", sent.thread.threadId, { runId: sendRunId(sent.thread, sent.id) });
     await kit.t.sweep();
     await kit.t.startsRecorded();
   }
   expect(board.agents(P)).toMatchObject({ running: 0, queued: 0 });
+  kit.hub.shutdown.abort();
+});
+
+test("each queued Monitor gets its own turn and a CI message keeps its own ID", async () => {
+  const kit = tasksKit();
+  registerLeadCalls(kit.hub);
+  slots(kit.hub).setCap({ cap: 1 });
+  const agent = await kit.spawn("Bench", "read");
+  kit.threadRow("s1", "running");
+  const wake = (seq: number) => leadCalls(kit.hub).answer(P.machineId, {
+    id: `wake${seq}`, cwd: "/home/me/shop", threadId: "s1", call: { op: "monitor_wake", wake: `12345678-${seq}`, text: "same line" },
+  });
+  await wake(1);
+  await kit.t.holdMessage(agent.taskId, "same line");
+  expect(await kit.t.takeBack(agent.taskId, "same line")).toBe(true);
+  await kit.t.message({ ...kit.lead, by: "ci" }, agent.taskId, "CI done");
+  await wake(2);
+  expect(kit.ports.sends).toHaveLength(0);
+  for (const [index, text] of ["same line", "CI done", "same line"].entries()) {
+    kit.threadRow("s1", "completed");
+    kit.thread("thread.completed", "s1");
+    await kit.t.sweep();
+    await kit.t.startsRecorded();
+    expect(kit.ports.sends).toHaveLength(index + 1);
+    const sent = kit.ports.sends[index]!;
+    expect(sent.message).toBe(text);
+    const runId = sendRunId(sent.thread, sent.id);
+    if (index === 1) expect(runId).not.toContain("-monitor-");
+    else expect(runId).toBe(`s1-monitor-12345678-${index === 0 ? 1 : 2}`);
+    kit.threadRow("s1", "running");
+    kit.thread("thread.started", "s1", { runId });
+  }
   kit.hub.shutdown.abort();
 });
 
@@ -300,7 +331,7 @@ test.each(["running", "completed"])("a %s local fallback for a queued Monitor ca
   expect(kit.ports.sends).toHaveLength(1);
   const sent = kit.ports.sends[0]!;
   expect(sent.message).toBe("line2");
-  expect(sendRunId(sent.thread, sent.id)).not.toBe("s1-monitor-12345678-1");
+  expect(sendRunId(sent.thread, sent.id)).toBe("s1-monitor-12345678-2");
   kit.hub.shutdown.abort();
 });
 
