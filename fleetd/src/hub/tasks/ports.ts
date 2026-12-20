@@ -127,7 +127,7 @@ export type TaskHooks = {
   reviews?: { isReviewer(taskId: TaskId): boolean; openBlocking(prUrl: string): string };
   /** hub/steer: a steer held for the task's next run, putting one back, and the steers a cut run never ran. */
   steer?: {
-    takeHeld(taskId: TaskId, thread: ThreadRef, clientRequestId: string | { runId: string }): HeldSteer | undefined;
+    takeHeld(taskId: TaskId, thread: ThreadRef, clientRequestId: string | { runId: string }, message: string): HeldSteer | undefined;
     rehold(id: string, failure?: string): void;
     holdUnrun(taskId: TaskId, runId: string): string[];
     /** A message from one task to another, as `agent_message` sends it. */
@@ -242,7 +242,7 @@ export interface TaskPorts {
   usageGate(machineId: MachineId, account: string | undefined): string | undefined;
   /** The parking a `thread.usage_limited` event describes, as usage keeps it. */
   parkedOf(event: HubEvent): UsageParked | undefined;
-  takeHeld(taskId: TaskId, thread: ThreadRef, clientRequestId: string | { runId: string }): HeldSteer | undefined;
+  takeHeld(taskId: TaskId, thread: ThreadRef, clientRequestId: string | { runId: string }, message: string): HeldSteer | undefined;
   rehold(id: string, failure?: string): void;
   holdUnrun(taskId: TaskId, runId: string): string[];
   /** The work area. */
@@ -608,7 +608,7 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
       const own = usage(hub).parkedOf({ machineId: event.machineId, threadId: event.threadId }) as UsageParked | undefined;
       return own && own.since === parked.since && own.checkAt !== undefined ? { ...parked, checkAt: own.checkAt } : parked;
     },
-    takeHeld: (taskId, thread, id) => hooks().steer?.takeHeld(taskId, thread, id),
+    takeHeld: (...args) => hooks().steer?.takeHeld(...args),
     rehold: (id, failure) => hooks().steer?.rehold(id, failure),
     holdUnrun: (taskId, run) => hooks().steer?.holdUnrun(taskId, run) ?? [],
     work: () => work(hub),

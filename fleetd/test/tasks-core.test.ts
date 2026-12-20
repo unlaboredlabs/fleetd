@@ -1,21 +1,27 @@
 // The tasks core (recovery, breaker, ci_wait and their tests): spawn, start,
 // queue, end, recovery, PR lookups, message, cancel, caps and CI waits, against fake ports.
 import { expect, test } from "bun:test";
-import { sendRunId } from "../src/hub/executor/sessions.ts";
-import { chat } from "../src/hub/chat/index.ts";
+import { rows } from "../src/hub/agents/index.ts";
 import { row } from "../src/hub/agents/sort.ts";
+import { chat } from "../src/hub/chat/index.ts";
 import { apply as checklistApply, read as checklistRead } from "../src/hub/checklist/index.ts";
+import { executors } from "../src/hub/executor/index.ts";
+import { sendRunId } from "../src/hub/executor/sessions.ts";
 import { leadCalls } from "../src/hub/lead_calls/index.ts";
 import { decodeFrame } from "../src/hub/lead_calls/decode.ts";
-import { slots } from "../src/hub/slots/index.ts";
+import { registerLeadCalls } from "../src/hub/leads/calls.ts";
+import { capHooks, setCaps } from "../src/hub/slots/cap.ts";
+import { Slots, slots } from "../src/hub/slots/index.ts";
 import { events } from "../src/hub/store/events.ts";
+import { store } from "../src/hub/store/hub_store.ts";
 import { pollCiWaits, summary, targetOf } from "../src/hub/tasks/ci_wait.ts";
 import { leadCall } from "../src/hub/tasks/calls.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
-import { PortError } from "../src/hub/tasks/ports.ts";
+import { PortError, type TaskPorts } from "../src/hub/tasks/ports.ts";
 import { ToolError } from "../src/shared/errors.ts";
 import type { HubEventType, Steer, Task } from "../src/shared/contracts.ts";
 import * as steerStore from "../src/hub/steer/store.ts";
+import { onReceipt, send, steerTasks, takeHeld } from "../src/hub/steer/index.ts";
 import { P, tasksKit, until } from "./tasks-kit.ts";
 import { key } from "./work-kit.ts";
 import { KEY_GONE_MARK } from "../src/shared/sessions.ts";
@@ -102,6 +108,237 @@ test("a lead past 32 open tasks is not refused: spawns past the bot's max agents
   const all = Array.from({ length: 40 }, (_, i) => k.t.get(`T${i + 1}`)!.state);
   expect(all.filter((s) => s === "running")).toHaveLength(most);
   expect(all.filter((s) => s === "queued")).toHaveLength(40 - most);
+});
+
+test.each(["bot", "machine", "workspace"])("ten Monitor wakes share three %s slots, oldest wake first", async (limit) => {
+  const kit = tasksKit();
+  registerLeadCalls(kit.hub);
+  const direct: string[] = [];
+  executors(kit.hub).call = async (_machine, _op, call) => {
+    if (call.op !== "send") throw new Error("expected send");
+    direct.push(call.text);
+    return { kind: "sent", runId: call.runId, queued: false };
+  };
+  const agents: Task[] = [];
+  for (let index = 0; index < 10; index++) agents.unshift(await kit.spawn(`Part ${index}`, "read"));
+  for (const agent of agents) {
+    kit.threadRow(agent.threadRef!.threadId, "completed", "", { watchingUntil: new Date(kit.clock.ms + 60_000).toISOString() });
+    kit.thread("thread.completed", agent.threadRef!.threadId);
+  }
+  const board = slots(kit.hub);
+  board.setCap(limit === "bot" ? { maxAgents: { projectRef: P, maxAgents: 3 } } : limit === "machine" ? { machine: { machineId: P.machineId, maxAgents: 3 } } : { cap: 3 });
+  let sequence = 0;
+  const notify = async (agent: Task, text: string) => {
+    const threadId = agent.threadRef!.threadId;
+    const wake = `12345678-${++sequence}`;
+    const reply = await leadCalls(kit.hub).answer(P.machineId, {
+      id: wake, cwd: "/home/me/shop", threadId, call: { op: "monitor_wake", queued: true, wake, text },
+    });
+    expect(reply).toMatchObject({ result: { runId: `${threadId}-monitor-${wake}` } });
+  };
+  await Promise.all(agents.map((agent) => notify(agent, agent.title)));
+  await kit.t.startsRecorded();
+  board.catchUp();
+  expect(direct).toHaveLength(0);
+  expect(board.agents(P)).toMatchObject({ running: 3, queued: 7 });
+  for (const [index, agent] of agents.entries()) {
+    expect(kit.ports.sends).toHaveLength(Math.min(3 + index, 10));
+    expect(board.agents(P).running).toBe(Math.min(3, 10 - index));
+    const sent = kit.ports.sends[index]!;
+    expect(sent.thread).toEqual(agent.threadRef!);
+    expect(sendRunId(sent.thread, sent.id)).toBe(`${sent.thread.threadId}-monitor-12345678-${index + 1}`);
+    expect(sent.message).toBe(agent.title);
+    kit.thread("thread.completed", sent.thread.threadId, { runId: sendRunId(sent.thread, sent.id) });
+    await kit.t.sweep();
+    await kit.t.startsRecorded();
+  }
+  expect(board.agents(P)).toMatchObject({ running: 0, queued: 0 });
+  kit.hub.shutdown.abort();
+});
+
+test("each queued Monitor gets its own turn and a CI message keeps its own ID", async () => {
+  const kit = tasksKit();
+  registerLeadCalls(kit.hub);
+  slots(kit.hub).setCap({ cap: 1 });
+  const agent = await kit.spawn("Bench", "read");
+  kit.threadRow("s1", "running");
+  const wake = (seq: number) => leadCalls(kit.hub).answer(P.machineId, {
+    id: `wake${seq}`, cwd: "/home/me/shop", threadId: "s1", call: { op: "monitor_wake", queued: true, wake: `12345678-${seq}`, text: "same line" },
+  });
+  await wake(1);
+  await kit.t.holdMessage(agent.taskId, "same line");
+  expect(await kit.t.takeBack(agent.taskId, "same line")).toBe(true);
+  await kit.t.message({ ...kit.lead, by: "ci" }, agent.taskId, "CI done");
+  await wake(2);
+  expect(kit.ports.sends).toHaveLength(0);
+  for (const [index, text] of ["same line", "CI done", "same line"].entries()) {
+    kit.threadRow("s1", "completed");
+    kit.thread("thread.completed", "s1");
+    await kit.t.sweep();
+    await kit.t.startsRecorded();
+    expect(kit.ports.sends).toHaveLength(index + 1);
+    const sent = kit.ports.sends[index]!;
+    expect(sent.message).toBe(text);
+    const runId = sendRunId(sent.thread, sent.id);
+    if (index === 1) expect(runId).not.toContain("-monitor-");
+    else expect(runId).toBe(`s1-monitor-12345678-${index === 0 ? 1 : 2}`);
+    kit.threadRow("s1", "running");
+    kit.thread("thread.started", "s1", { runId });
+  }
+  kit.hub.shutdown.abort();
+});
+
+test("a steer queued behind CI and a Monitor stays held until its own turn", async () => {
+  const kit = tasksKit();
+  registerLeadCalls(kit.hub);
+  const task = await kit.spawn("Bench", "read");
+  kit.threadRow("s1", "running");
+  Object.assign(steerTasks(kit.hub), { message: kit.t.message.bind(kit.t), hasSlot: kit.t.hasSlot.bind(kit.t), answered: kit.t.answered.bind(kit.t) });
+  const ports: TaskPorts = kit.ports;
+  ports.takeHeld = (...args) => takeHeld(kit.hub, ...args);
+  ports.sendSteer = async (thread, message, id, tag) => {
+    await kit.ports.send(thread, message, id);
+    onReceipt(kit.hub, P.machineId, { sessionId: "s1", runId: sendRunId(thread, id), steerId: tag.id, stage: "delivered", at: new Date(kit.clock.ms).toISOString() });
+  };
+  await kit.t.message({ ...kit.lead, by: "ci" }, task.taskId, "CI done");
+  await leadCalls(kit.hub).answer(P.machineId, {
+    id: "wake", cwd: "/home/me/shop", threadId: "s1", call: { op: "monitor_wake", queued: true, wake: "12345678-1", text: "build" },
+  });
+  const steer = await send(kit.hub, { kind: "lead", project: P, agent: { kind: "lead" } }, {
+    target: { taskId: task.taskId }, text: "Use blue", mode: "queue", refs: [], attached: [], clientRequestId: "color",
+  });
+  for (const [index, text] of ["CI done", "build", "Use blue"].entries()) {
+    kit.threadRow("s1", "completed");
+    kit.thread("thread.completed", "s1");
+    await kit.t.sweep();
+    await kit.t.startsRecorded();
+    expect(kit.ports.sends[index]?.message).toContain(text);
+    expect(steerStore.get(kit.hub.db, steer.id)?.steer.stage).toBe(index < 2 ? "queued" : "delivered");
+    expect(steerStore.isHeld(kit.hub.db, steer.id)).toBe(index < 2);
+  }
+  kit.hub.shutdown.abort();
+});
+
+test("cancelling a mid-turn CI wake stops the live turn before freeing its slot", async () => {
+  const kit = tasksKit();
+  slots(kit.hub).setCap({ cap: 1 });
+  const first = await kit.spawn("First", "read");
+  kit.threadRow("s1", "running");
+  const other = await kit.spawn("Other", "read");
+  await kit.t.message({ ...kit.lead, by: "ci" }, first.taskId, "CI done");
+  const stop = kit.ports.stop;
+  kit.ports.stop = async () => { throw new PortError(false, "still running"); };
+  await expect(kit.t.stop(kit.lead, first.taskId)).rejects.toThrow("still running");
+  expect(kit.t.get(other.taskId)?.state).toBe("queued");
+  kit.ports.stop = stop;
+  await kit.t.stop(kit.lead, first.taskId);
+  await kit.t.startsRecorded();
+  expect(kit.ports.stops).toEqual([first.threadRef!]);
+  expect(kit.t.get(other.taskId)?.state).toBe("running");
+  kit.hub.shutdown.abort();
+});
+
+test.each([false, true])("lowering the cap stops nobody and waits for turns to end (ask extras to finish: %s)", async (pauseExtras) => {
+  const kit = tasksKit();
+  const board = slots(kit.hub);
+  board.setCap({ maxAgents: { projectRef: P, maxAgents: 2 } });
+  capHooks(kit.hub).pauseExtras = (project, max) => kit.t.pauseExtras(project, max);
+  await kit.spawn("First", "read");
+  await kit.spawn("Second", "read");
+  const waiting = await kit.spawn("Waiting", "read");
+  kit.threadRow("s1", "running");
+  kit.threadRow("s2", "running");
+  await setCaps(kit.hub, { project: { projectRef: P, maxAgents: 1, pauseExtras } });
+  await kit.t.sweep();
+  expect(kit.ports.stops).toEqual([]);
+  expect(kit.ports.sends).toHaveLength(pauseExtras ? 1 : 0);
+  expect(board.agents(P)).toMatchObject({ running: 2, maxAgents: 1 });
+  for (const threadId of ["s1", "s2"]) {
+    kit.threadRow(threadId, "completed");
+    kit.thread("thread.completed", threadId);
+    board.catchUp();
+    await kit.t.sweep();
+    await kit.t.startsRecorded();
+    expect(kit.t.get(waiting.taskId)?.state).toBe(threadId === "s1" ? "queued" : "running");
+  }
+  kit.hub.shutdown.abort();
+});
+
+test.each(["woke-1234567-1", "s1-woke-1234567-1", "s1-monitor-12345678-1"])("an autonomous wake counts without a grant or preemption: %s", async (runId) => {
+  const kit = tasksKit();
+  const board = slots(kit.hub);
+  for (const threadId of ["s1", "s2"]) {
+    await kit.spawn(threadId, "read");
+    const until = new Date(kit.clock.ms + 600_000).toISOString();
+    kit.threadRow(threadId, "completed", "Waiting.", runId.includes("monitor") ? { watchingUntil: until } : { backgroundUntil: until });
+    kit.thread("thread.completed", threadId, { toolCalls: 1 });
+  }
+  await kit.t.sweep();
+  board.catchUp();
+  board.setCap({ maxAgents: { projectRef: P, maxAgents: 1 } });
+  expect(board.agents(P).running).toBe(0);
+  kit.threadRow("s1", "running");
+  kit.thread("thread.started", "s1", { runId });
+  const waiting = await kit.spawn("Waiting", "read");
+  expect(waiting.state).toBe("queued");
+  kit.threadRow("s2", "running");
+  kit.thread("thread.started", "s2", { runId: "s2-woke-1234567-2" });
+  await kit.t.sweep();
+  expect(board.agents(P).running).toBe(2);
+  expect(kit.ports.stops).toEqual([]);
+  expect(kit.ports.sends).toEqual([]);
+  kit.hub.db.conn.query("DELETE FROM slot_claims WHERE holder = 'T1'").run();
+  const restored = new Slots(kit.hub.db, kit.hub.clock, store(kit.hub), events(kit.hub));
+  expect(restored.agents(P).running).toBe(2);
+  for (const threadId of ["s2", "s1"]) {
+    kit.threadRow(threadId, "completed");
+    kit.thread("thread.completed", threadId);
+    await kit.t.sweep();
+    await kit.t.startsRecorded();
+    expect(kit.t.get(waiting.taskId)?.state).toBe(threadId === "s2" ? "queued" : "running");
+  }
+  kit.hub.shutdown.abort();
+});
+
+test.each([true, false])("a native wake before dispatch keeps the next agent queued (same thread: %s)", async (sameThread) => {
+  const kit = tasksKit();
+  const board = slots(kit.hub);
+  board.setCap({ cap: 1 });
+  await kit.spawn("Bench", "read");
+  if (!sameThread) {
+    kit.threadRow("s1", "completed");
+    kit.thread("thread.completed", "s1");
+    await kit.t.sweep();
+    await kit.spawn("Live", "read");
+  }
+  const waiting = await kit.spawn("Waiting", "read");
+  kit.thread("thread.completed", sameThread ? "s1" : "s2");
+  if (!sameThread) board.catchUp();
+  kit.threadRow("s1", "running");
+  kit.thread("thread.started", "s1", { runId: "woke-1234567-1" });
+  board.catchUp();
+  await kit.t.sweep();
+  await kit.t.startsRecorded();
+  expect(board.agents(P)).toMatchObject({ running: 1, queued: 1 });
+  expect(kit.t.get(waiting.taskId)?.state).toBe("queued");
+  kit.threadRow("s1", "completed");
+  kit.thread("thread.completed", "s1");
+  await kit.t.sweep();
+  await kit.t.startsRecorded();
+  expect(kit.t.get(waiting.taskId)?.state).toBe("running");
+  kit.hub.shutdown.abort();
+});
+
+test("a failed start gives the agent row and the lead the same reason", async () => {
+  const kit = tasksKit();
+  kit.ports.launchErrors.push(new PortError(false, "Checkout failed:\n  the disk is full."));
+  const task = await kit.spawn("Tests", "read");
+  const [agents] = rows(kit.hub, key("read"), P, task.createdAt, 10);
+  const reason = "Could not start: Checkout failed: the disk is full.";
+  expect(agents[0]).toMatchObject({ status: "failed", statusReason: reason });
+  expect(kit.ports.wakes).toHaveLength(1);
+  expect(kit.ports.wakes[0]?.text).toContain(reason);
+  kit.hub.shutdown.abort();
 });
 
 test("a node stop resumes the task in its thread with the recover note; a second exit escalates", async () => {
@@ -373,8 +610,11 @@ test("ask_lead, brief_read and wait_ci answer a task's own agent; the lead calls
 
 test("wait_ci takes only a run or PR of the task's bot, and a finished one wakes the task", async () => {
   const k = tasksKit();
-  void k.t.run();
   await k.spawn("CI", "read");
+  k.threadRow("s1", "running");
+  await k.spawn("Next", "read");
+  const board = slots(k.hub);
+  board.setCap({ cap: 1 });
   k.hub.db.conn
     .query("INSERT INTO repos (machine_id, project_id, checkout_machine_id, checkout_project_id, name, repo_key) VALUES ('lab-a', 'p1', 'lab-a', 'p1', 'shop', 'github.com/acme/shop')")
     .run();
@@ -390,6 +630,15 @@ test("wait_ci takes only a run or PR of the task's bot, and a finished one wakes
   expect(await pollCiWaits(k.t, k.hub.db.conn, k.clock.ms, reads)).toBe(0);
   read = { kind: "finished", conclusion: "failure", label: "ci", failing: ["rust", "bun"], total: 5 };
   expect(await pollCiWaits(k.t, k.hub.db.conn, k.clock.ms, reads)).toBe(1);
+  expect(k.ports.sends).toEqual([]);
+  k.threadRow("s1", "completed");
+  k.thread("thread.completed", "s1");
+  await k.t.sweep();
+  expect(k.ports.sends).toEqual([]);
+  k.thread("thread.completed", "s2");
+  await k.t.sweep();
+  await k.t.startsRecorded();
+  expect(k.ports.sends).toHaveLength(1);
   expect(k.ports.sends.at(-1)?.message).toBe(
     "CI you waited on (wait_ci) finished: https://github.com/acme/shop/actions/runs/42 (ci) ended failure: 2 of 5 jobs failed: rust, bun.",
   );

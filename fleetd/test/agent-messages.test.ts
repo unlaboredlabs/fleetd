@@ -6,6 +6,7 @@ import { expect, test } from "bun:test";
 import { callOf } from "../src/cli/agent_mcp/index.ts";
 import { decodeFrame } from "../src/hub/lead_calls/decode.ts";
 import { leadCalls, type LeadCall } from "../src/hub/lead_calls/index.ts";
+import { slots } from "../src/hub/slots/index.ts";
 import { start as startSteering } from "../src/hub/steer/loops.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
 import { Registry } from "../src/hub/api/registry.ts";
@@ -35,6 +36,7 @@ async function setup() {
   const k = tasksKit();
   // The seams the steer and tasks areas set when they start (steer/loops.ts, tasks/loops.ts).
   Object.assign(steerTasks(k.hub), {
+    hasSlot: (taskId: string) => k.t.hasSlot(taskId),
     message: async (c: { projectRef: typeof P; by: string }, taskId: string, text: string, hold?: () => void) => void (await k.t.message(c, taskId, text, hold)),
     takeBack: (taskId: string, message: string) => k.t.takeBack(taskId, message),
     holdMessage: (taskId: string, text: string, hold?: () => void) => k.t.holdMessage(taskId, text, hold),
@@ -48,7 +50,7 @@ async function setup() {
       return task ? k.t.closedOrder(task) : undefined;
     },
   });
-  k.ports.takeHeld = ((taskId: string, thread: never, id: string) => takeHeld(k.hub, taskId, thread, id)) as never;
+  k.ports.takeHeld = (...args) => takeHeld(k.hub, ...args);
   k.ports.rehold = ((id: string, failure?: string) => rehold(k.hub, id, failure)) as never;
   // A running agent's message goes through the write queue to its node.
   const boundary: string[] = [];
@@ -666,6 +668,24 @@ for (const wait of ["Monitor", "wait_ci", "ask_lead", "no wait"]) {
   });
 }
 
+test("a peer message racing the recipient's completion waits for a slot", async () => {
+  const kit = await setup();
+  const board = slots(kit.hub);
+  board.setCap({ cap: 1 });
+  kit.threadRow("s1", "completed");
+  kit.thread("thread.completed", "s1");
+  await kit.dm(["T1"], "Use the new pin");
+  expect(kit.boundary).toEqual([]);
+  expect(kit.ports.sends).toEqual([]);
+  expect(kit.t.get("T1")?.state).toBe("queued");
+  kit.thread("thread.completed", "s2");
+  await kit.t.sweep();
+  await kit.t.startsRecorded();
+  expect(kit.ports.sends).toHaveLength(1);
+  expect(kit.ports.sends[0]?.message).toContain("Use the new pin");
+  kit.hub.shutdown.abort();
+});
+
 test("a message to a finished agent that waits on wait_ci wakes it once, and its wait still fires later", async () => {
   const k = await setup();
   await k.ended();
@@ -687,10 +707,15 @@ test("a message to a finished agent that waits on wait_ci wakes it once, and its
   expect(list(k.hub.db, P, undefined, undefined, 50).messages[0]?.to[0]?.outcome).toBe("woke");
   // Its wait is still armed, and wakes it when the run finishes.
   expect(waits(k)).toEqual([{ url: CI }]);
-  await Bun.sleep(80);
+  k.threadRow("s1", "running");
   expect(k.ports.sends.length).toBe(1);
   const reads = { read: async () => ({ kind: "finished" as const, conclusion: "success", label: "ci", failing: [], total: 3 }), merge: async () => ({ kind: "pending" as const }) };
   expect(await pollCiWaits(k.t, k.hub.db.conn, k.clock.ms, reads)).toBe(1);
+  expect(k.ports.sends).toHaveLength(1);
+  k.threadRow("s1", "completed");
+  k.thread("thread.completed", "s1");
+  await k.t.sweep();
+  await k.t.startsRecorded();
   expect(k.ports.sends.at(-1)?.message).toStartWith(`CI you waited on (wait_ci) finished: ${CI}`);
   expect(waits(k)).toEqual([]);
   k.hub.shutdown.abort();

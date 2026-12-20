@@ -26,6 +26,7 @@ test("every role's claude starts with Task, Agent and the rest of its agent tool
   for (const role of ["plain", "worker", "assistant", "lead"] as const) {
     const a = args(spec(role));
     const refused = a.slice(a.indexOf("--disallowedTools") + 1);
+    expect(refused.includes("Monitor")).toBe(role === "worker");
     for (const tool of ["Task", "Agent", "Workflow", "TeamCreate", "SendMessage"]) expect(refused).toContain(tool);
     const env = spawnEnv(spec(role), "m");
     expect(env.CLAUDE_CODE_DISABLE_EXPLORE_PLAN_AGENTS).toBe("1");

@@ -4,6 +4,8 @@ import { LeadCalls, leadCalls, type LeadCaller, type LeadResultFrame } from "../
 import { executors } from "../src/hub/executor/index.ts";
 import { send } from "../src/hub/executor/sessions.ts";
 import { registerLeadCalls } from "../src/hub/leads/calls.ts";
+import { slots } from "../src/hub/slots/index.ts";
+import { TaskRecords } from "../src/hub/tasks/records.ts";
 import { LeadRelay } from "../src/node/lead/channel.ts";
 import { build } from "../src/hub/serve/index.ts";
 import { NotImplemented, ToolError } from "../src/shared/errors.ts";
@@ -33,7 +35,9 @@ db.query("INSERT INTO leads (machine_id, project_id, thread_id, started_at, sess
 const task = (n: number, threadId: string, projectId: string) =>
   db
     .query("INSERT INTO tasks (n, machine_id, project_id, workstream_id, state, thread_id, data) VALUES (?, 'devbox', ?, 'W1', 'running', ?, ?)")
-    .run(n, projectId, threadId, JSON.stringify({ taskId: `T${n}`, projectRef: { machineId: "devbox", projectId } }));
+    .run(n, projectId, threadId, JSON.stringify({
+      taskId: `T${n}`, workstreamId: "W1", state: "running", threadRef: { machineId: "devbox", threadId }, projectRef: { machineId: "devbox", projectId },
+    }));
 task(4, "th-task", "p1");
 task(5, "th-other", "p3");
 // A task restarted fresh: its old thread is still its own.
@@ -176,17 +180,36 @@ test("a repeated callId from the same session is answered once and acts once", a
 
 test("a Monitor can dispatch only to its own session", async () => {
   registerLeadCalls(hub);
-  const wake = { op: "monitor_wake", wake: "12345678-1", text: "count ready" };
+  const wake = { op: "monitor_wake", queued: true, wake: "12345678-1", text: "count ready" };
   expect(error(await answer("/work/app", wake))?.code).toBe("forbidden");
   expect(error(await answer("/work/app", wake, "th-other"))?.code).toBe("forbidden");
+  const board = slots(hub);
+  board.observeMachine("devbox", "devbox", { cpus: 8, load1: 0, memTotalBytes: 16 * 1024 ** 3 });
+  board.acquire({ holder: "T4", projectRef: { machineId: "devbox", projectId: "p1" }, priority: "work" });
+  board.bind("T4", { machineId: "devbox", threadId: "th-task" });
+  const sent: string[] = [];
   const ex = executors(hub);
   ex.settled = async () => {};
   ex.call = async (_m, _op, call) => {
     if (call.op !== "send") throw new Error("expected send");
-    expect(call.sessionId).toBe("th-task");
+    sent.push(call.sessionId);
     return { kind: "sent", runId: call.runId, queued: false };
   };
   expect(await answer("/work/app", { ...wake, threadId: "th-other" }, "th-task")).toMatchObject({ result: { runId: "th-task-monitor-12345678-1" } });
+  expect(sent).toEqual([]);
+  expect(TaskRecords.get(db, "T4")?.pendingMessage).toBe("count ready");
+  expect(TaskRecords.get(db, "T5")?.pendingMessage).toBeUndefined();
+  const retry = () => calls.answer("devbox", {
+    id: "lc-14", callId: "cli-42-5e48b71b-f2ee-4900-94c5-0693e9b4119a", cwd: "/work/app", threadId: "th-lead",
+    call: { op: "monitor_wake", wake: "12345678-2", text: "count ready" },
+  });
+  const dispatch = ex.call;
+  ex.call = async () => { throw new ToolError("machine_offline", "link dropped"); };
+  expect(error(await retry())).toBeDefined();
+  ex.call = dispatch;
+  expect(await retry()).toMatchObject({ result: { runId: "th-lead-monitor-12345678-2" } });
+  expect(await retry()).toMatchObject({ result: { runId: "th-lead-monitor-12345678-2" } });
+  expect(sent).toEqual(["th-lead"]);
 });
 
 // The Monitor's outer reply can arrive after chat, or not at all. Only the inner session send

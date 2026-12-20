@@ -29,7 +29,7 @@ export function start(hub: Hub): void {
   // A task's next run takes the steers held for it; one that never went out, or a cut run's unrun ones, are held again.
   // Set here, whichever area starts first: tasks read the hook at each call.
   taskHooks(hub).steer = {
-    takeHeld: (taskId, thread, clientRequestId) => takeHeld(hub, taskId, thread, clientRequestId),
+    takeHeld: (...args) => takeHeld(hub, ...args),
     rehold: (id, failure) => rehold(hub, id, failure),
     holdUnrun: (taskId, runId) => holdUnrun(hub, taskId, runId),
     tell: async (from, to, text) => void (await sendMessage(hub, deliver, (id) => steerTasks(hub).askedAt(id), from, [to], text)),

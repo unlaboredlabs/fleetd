@@ -137,6 +137,10 @@ export const usage = (hub: Hub): Usage =>
         clock: h.clock,
         sleep: (ms) => hubSleep(h, ms),
         ownerOf: (thread) => ownerOf(h, thread),
+        probeQueued: (thread) => {
+          const task = TaskRecords.byThread(h.db.conn, thread)?.task;
+          return task?.state === "queued" && !!task.parked && task.threadRef?.threadId === thread.threadId && task.threadRef.machineId === thread.machineId;
+        },
         accountOf: (thread) => accountOf(h, thread),
         allAccounts: () => {
           try {
@@ -176,7 +180,8 @@ export const usage = (hub: Hub): Usage =>
           const area = leads(h);
           for (const lead of area.records.leadsList()) area.wakes.wakeOwed(lead.projectRef);
         },
-        sendContinue: async (thread, id) => {
+        sendContinue: async (thread, id, queueTask) => {
+          if (queueTask) return "queued";
           const message = prompts(h.db).forThread(thread.machineId, thread.threadId).render("usage.continue", {});
           bindUnlistedUsageInputs(h, thread, id);
           await queuePorts(h).send(thread, message, id);

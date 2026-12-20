@@ -13,6 +13,7 @@ import type { Hub } from "../api/hub.ts";
 import type { HubDb } from "../store/db.ts";
 import { type EventLog, events } from "../store/events.ts";
 import { type HubStore, store } from "../store/hub_store.ts";
+import { TaskRecords } from "../tasks/records.ts";
 import {
   Board,
   type Claim,
@@ -40,6 +41,7 @@ const STOPPED: HubEventType[] = [
   "thread.waiting",
   "thread.usage_limited",
 ];
+const THREAD_EVENTS = [...RUNNING, ...STOPPED];
 
 export const priorityOf = (kind: TaskKind): SlotPriority => (kind === "review" ? "review" : "work");
 
@@ -239,7 +241,7 @@ function load(db: HubDb): Board {
 export class Slots {
   private readonly listeners: ReleaseListener[] = [];
   /** The event log's head when the board was loaded; `run` follows from here. */
-  private readonly cursor: number;
+  private cursor: number;
 
   /**
    * Loads the board and rebuilds held claims from each bound thread's stored status; `run` then follows thread events
@@ -249,7 +251,7 @@ export class Slots {
     private readonly db: HubDb,
     private readonly clock: Clock,
     hubStore: HubStore,
-    log: EventLog,
+    private readonly log: EventLog,
     private readonly board: Board = load(db),
   ) {
     board.tick(clock.now());
@@ -259,36 +261,47 @@ export class Slots {
       .filter((c) => c.state !== "queued" && c.threadId !== undefined)
       .map((c) => ({ holder: c.holder, thread: { machineId: claimMachine(c), threadId: c.threadId } }));
     for (const { holder, thread } of bound) {
-      const running = hubStore.threadGet(thread as ThreadRef)?.thread.status === "running";
-      board.restore(holder, running);
+      const row = hubStore.threadGet(thread as ThreadRef)?.thread;
+      board.restore(holder, row?.status === "running" && !row.stale);
     }
+    for (const thread of hubStore.threadsRunning()) this.observeTurn(thread.machineId, thread.threadId, true);
     persist(db, board.takeOps());
   }
 
   /** Follows thread events until `signal` aborts: a task's thread running holds its slot, stopping frees it. */
   async run(log: EventLog, signal: AbortSignal): Promise<void> {
-    const types = [...RUNNING, ...STOPPED];
-    let cursor = this.cursor;
     while (!signal.aborted) {
       let page: Awaited<ReturnType<EventLog["wait"]>>;
       try {
-        page = await log.wait({ cursor, types, timeoutSec: 3600 }, signal);
+        page = await log.wait({ cursor: this.cursor, types: THREAD_EVENTS, timeoutSec: 3600 }, signal);
       } catch (error) {
         console.warn("slots: event wait failed:", error);
         await Bun.sleep(1000);
         continue;
       }
       if (signal.aborted) return;
-      cursor = page.cursor;
+      this.apply(page);
+    }
+  }
+
+  catchUp(): void {
+    while (this.cursor < this.log.head()) this.apply(this.log.page(this.cursor, THREAD_EVENTS));
+  }
+
+  private apply(page: ReturnType<EventLog["page"]>): void {
+    this.locked(() => {
+      let freed = false;
       for (const event of page.events) {
-        if (event.machineId === undefined || event.threadId === undefined) continue;
+        if (event.seq <= this.cursor || event.machineId === undefined || event.threadId === undefined) continue;
         try {
-          this.observe(event.machineId, event.threadId, RUNNING.includes(event.type));
+          freed = this.observeTurn(event.machineId, event.threadId, RUNNING.includes(event.type)) || freed;
         } catch (error) {
           console.warn("slots: thread event not applied:", error);
         }
       }
-    }
+      this.cursor = Math.max(this.cursor, page.cursor);
+      return [undefined, freed];
+    });
   }
 
   /**
@@ -318,9 +331,16 @@ export class Slots {
     }
   }
 
-  /** Applies a thread's running/stopped status. */
+  private observeTurn(machineId: MachineId, threadId: string, running: boolean): boolean {
+    const task = running && !this.board.placeOfThread(machineId, threadId)
+      ? TaskRecords.byThread(this.db.conn, { machineId, threadId })?.task : undefined;
+    const owner = task?.threadRef?.machineId === machineId && task.threadRef.threadId === threadId
+      ? { holder: task.taskId, projectRef: task.projectRef, priority: priorityOf(task.kind) } : undefined;
+    return this.board.observe(machineId, threadId, running, owner);
+  }
+
   observe(machineId: MachineId, threadId: string, running: boolean): void {
-    this.locked((b) => [undefined, b.observe(machineId, threadId, running)]);
+    this.locked(() => [undefined, this.observeTurn(machineId, threadId, running)]);
   }
 
   /**
@@ -342,7 +362,11 @@ export class Slots {
 
   /** Takes a slot now, or queues the request (reviews first, then the oldest) and says why. */
   acquire(request: SlotRequest): Grant {
-    return this.locked((b) => [b.acquire(request.holder, request.projectRef, request.priority, request.hostable === true, request.machineId, request.continuingThread), false]);
+    this.catchUp();
+    return this.locked((board) => {
+      board.recheckOffer(request.holder);
+      return [board.acquire(request.holder, request.projectRef, request.priority, request.hostable === true, request.machineId, request.continuingThread), false];
+    });
   }
 
   /** Where the holder's slot runs: LOCAL or a hosted provider; undefined while it holds none. */

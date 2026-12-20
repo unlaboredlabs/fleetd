@@ -141,8 +141,10 @@ export function ride(db: HubDb, rider: Steer, leader: string): void {
 }
 
 /** The held steers of a task, oldest first: the order they were added to its pending message. */
-export const heldForTask = (db: HubDb, taskId: string): Steer[] =>
-  db.all<{ data: string }>("SELECT data FROM steers WHERE task_id = ? AND held = 1 AND stage = 'queued' ORDER BY n", [taskId]).map((r) => decode(r.data));
+export const heldForTask = (db: HubDb, taskId: string, turn?: string): Steer[] =>
+  db.all<{ data: string; message: string | null }>("SELECT data, message FROM steers WHERE task_id = ? AND held = 1 AND stage = 'queued' ORDER BY n", [taskId])
+    .filter(row => turn === undefined || (row.message !== null && `\n\n${turn}\n\n`.includes(`\n\n${row.message}\n\n`)))
+    .map(row => decode(row.data));
 
 /** A held steer went out with its task's next run: it is that run's now, and no longer held. */
 export function bind(db: HubDb, steer: Steer): void {

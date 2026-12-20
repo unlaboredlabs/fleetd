@@ -656,7 +656,7 @@ export class UsageState {
 }
 
 /** A thread sent "continue", as usage.resumed lists it. */
-export type Resumed = { threadId: string; kind: ParkedKind; taskId?: string; limitSeq?: number };
+export type Resumed = { threadId: string; kind: ParkedKind; taskId?: string; limitSeq?: number; queued?: true };
 
 /** Why a usage.resumed went out, as its `by` says: "reset", "check", "unchecked", "turn", or who ran usage_resume. */
 function resumedWhy(by: string): string {
@@ -703,7 +703,7 @@ export function resumedEvent(
   by: string,
 ): NewEvent | undefined {
   if (!breakerCleared && sent.length === 0) return undefined;
-  const what = `sent "continue" to ${plural(sent.length, "parked thread")}`;
+  const what = `${sent.some((item) => item.queued) ? "queued" : "sent"} "continue" to ${plural(sent.length, "parked thread")}`;
   const [where, loginName] = [place(login), loginText(login)];
   let summary: string;
   if (breakerCleared && sent.length === 0) summary = `Usage pause on ${where} lifted (${resumedWhy(by)})`;
@@ -717,6 +717,7 @@ export function resumedEvent(
     kind: r.kind,
     ...(r.limitSeq !== undefined ? { limitSeq: r.limitSeq } : {}),
     ...(r.taskId !== undefined ? { taskId: r.taskId } : {}),
+    ...(r.queued ? { queued: true } : {}),
   }));
   const data = withAccount({ breakerCleared, by, threads }, login);
   if (by === "check" && !breakerCleared) data.check = true;

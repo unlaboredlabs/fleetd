@@ -835,10 +835,13 @@ export class Board {
     this.save(i);
   }
 
-  /**
-   * Asking again for a holder that already has a slot returns granted; for one already queued, its current reason.
-   * An idle holder joins the back of the queue.
-   */
+  recheckOffer(holder: string): void {
+    const claim = this.claims_[this.idx(holder)];
+    if (claim?.state !== "held" || this.launched.has(claim)) return;
+    this.starts = this.starts.filter(([id]) => id !== holder);
+    claim.state = "queued";
+  }
+
   acquire(holder: string, projectRef: ProjectRef, priority: SlotPriority, hostable = false, runMachine?: MachineId, continuingThread?: string, computer?: Pick<Claim, "size" | "provider">): Grant {
     let i = this.idx(holder);
     const run = runMachine !== undefined && runMachine !== projectRef.machineId ? runMachine : undefined;
@@ -928,9 +931,19 @@ export class Board {
     return freed;
   }
 
-  /** Applies a bound thread's running/stopped status; a thread no claim follows is not counted. True when freed. */
-  observe(machineId: string, threadId: string, running: boolean): boolean {
-    const i = this.claims_.findIndex((c) => c.threadId === threadId && claimMachine(c) === machineId);
+  observe(machineId: string, threadId: string, running: boolean, task?: Pick<Claim, "holder" | "projectRef" | "priority">): boolean {
+    let i = this.claims_.findIndex((c) => c.threadId === threadId && claimMachine(c) === machineId);
+    if (i < 0 && running && task) {
+      i = this.idx(task.holder);
+      const current = this.claims_[i];
+      if (current) {
+        current.threadId = threadId;
+        current.runMachine = machineId;
+        this.continuing.delete(current);
+      } else {
+        i = this.claims_.push({ ...task, runMachine: machineId, threadId, state: "idle", order: this.nextOrder++ }) - 1;
+      }
+    }
     const c = this.claims_[i];
     if (!c) return false;
     if (running) {

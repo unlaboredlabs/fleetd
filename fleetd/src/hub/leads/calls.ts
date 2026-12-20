@@ -5,6 +5,7 @@ import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import { sendMonitor } from "../executor/sessions.ts";
 import { leadCalls } from "../lead_calls/index.ts";
+import { tasks } from "../tasks/index.ts";
 import { requireOrderAccount } from "./order_account.ts";
 import { briefSteps, proofOn } from "./steps.ts";
 import { workstreams } from "./workstreams.ts";
@@ -15,10 +16,13 @@ import { askedBy } from "./requested_by.ts";
 const requestId = () => Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString("hex");
 
 export function registerLeadCalls(hub: Hub): void {
-  leadCalls(hub).register("monitor_wake", async ({ threadId, via }, call) => {
+  leadCalls(hub).register("monitor_wake", async (caller, call) => {
+    const { threadId, via, agent } = caller;
     if (!threadId || !via) throw new ToolError("forbidden", "Only a session can wake itself.");
     const runId = `${threadId}-monitor-${call.wake}`;
-    await sendMonitor(hub, { machineId: via, threadId }, String(call.text), runId);
+    const thread = { machineId: via, threadId };
+    if (agent.kind === "task" && call.queued === true) await tasks(hub).message(caller, agent.taskId, String(call.text), undefined, { thread, runId });
+    else await sendMonitor(hub, thread, String(call.text), runId);
     return { runId };
   });
   leadCalls(hub).register("brief_create", (caller, call) => {

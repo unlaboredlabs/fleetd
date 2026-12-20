@@ -171,6 +171,7 @@ Your own threads keep these.
 
 - `ReportFindings` (leads and agents): Agents report a review with fleetd's own `report`.
 - `DesignSync`, `NotebookEdit` (leads and agents): fleetd's agents don't use it, and every tool adds to each request.
+- `Monitor` (agents): Use fleetd's monitor tool so a wake waits for an agent slot.
 - `Bash(git push *--no-verify*)`, `Bash(git *core.hooksPath*)`, `Bash(git *core.hookspath*)` (agents): A writer may push only after the repo's pre-push check passed (`.fleetd/pre-push.json`). A person's push can still skip it.
 - `Edit`, `Write` (leads with repos): A lead with repos never changes files: its agents do. A lead with no repo keeps them.
 - `WebFetch`, `WebSearch` (leads with repos): A lead with repos has its agents read the web; a lead with no repo keeps it.

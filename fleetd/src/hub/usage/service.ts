@@ -24,6 +24,7 @@ import {
   type Owner,
   type ParkedThread,
   type Resumed,
+  checkAfterMs,
   resumedEvent,
   resumedEvents,
   splitLogin,
@@ -60,11 +61,12 @@ export type UsageLog = {
 export type UsageDeps = {
   events: UsageLog;
   /** The write queue's send of the `usage.continue` prompt, delivered once per `clientMessageId`. Throws when not. */
-  sendContinue(thread: ThreadKey, clientMessageId: string): Promise<void>;
+  sendContinue(thread: ThreadKey, clientMessageId: string, queueTask: boolean): Promise<void | "queued">;
   /** A task's thread (with its kind and id) or a lead's current thread; undefined for any other thread. */
   ownerOf(thread: ThreadKey): Owner | undefined;
   /** The task has not ended or been cancelled; for a lead, the thread is still its current one. */
   stillParked(parked: ParkedThread): boolean;
+  probeQueued?(thread: ThreadKey): boolean;
   /** The Claude account the thread was launched on, by key (`hub`, a person's id); none for the machine's own login. */
   accountOf(thread: ThreadKey): string | undefined;
   /** Optional bulk loader used during initial event-log replay to avoid per-event SQL lookups. */
@@ -217,6 +219,11 @@ export class Usage {
         continue;
       }
       if (d.check && !d.breakerCleared) {
+        const probe = this.state.machines.get(d.machineId)?.breaker?.probe;
+        if (probe && !probe.limited && this.deps.probeQueued?.({ machineId: splitLogin(d.machineId)[0], threadId: probe.threadId })) {
+          this.schedule(isoMs(this.nowMs() + checkAfterMs(0)));
+          continue;
+        }
         await this.check(d.machineId, d.threads);
         continue;
       }
@@ -257,12 +264,12 @@ export class Usage {
     // The id names this park, so a resend after a restart is delivered once.
     const id = usageContinueId(p.thread, p.parked.since);
     try {
-      await this.deps.sendContinue(p.thread, id);
+      const queued = await this.deps.sendContinue(p.thread, id, p.taskId !== undefined);
+      return { threadId: p.thread.threadId, kind: p.kind, limitSeq: p.limitSeq, ...(p.taskId !== undefined ? { taskId: p.taskId } : {}), ...(queued ? { queued: true } : {}) };
     } catch (error) {
       console.warn(`usage: continue not delivered to ${p.thread.machineId}/${p.thread.threadId}:`, error);
       return undefined;
     }
-    return { threadId: p.thread.threadId, kind: p.kind, limitSeq: p.limitSeq, ...(p.taskId !== undefined ? { taskId: p.taskId } : {}) };
   }
 
   /** Sends "continue" in priority order and reports each delivery in usage.resumed. Returns how many went out. */
@@ -349,6 +356,11 @@ export class Usage {
   /** `gate` for one Claude account on the machine (by key), or its own login with none. */
   gateFor(machineId: string, account: string | undefined): string | undefined {
     return this.state.gate(loginKey(machineId, account), this.nowMs());
+  }
+
+  isProbe(thread: ThreadKey, account: string | undefined): boolean {
+    const probe = this.state.machines.get(loginKey(thread.machineId, account))?.breaker?.probe;
+    return probe?.threadId === thread.threadId && !probe.completed && !probe.limited;
   }
 
   limited(account: string): { until?: string } | undefined {

@@ -206,6 +206,7 @@ export class LeadCalls {
     const entry = { at: now, answer };
     this.kept.set(key, entry);
     const result = await answer;
+    if (sent.call?.op === "monitor_wake" && "error" in result) this.kept.delete(key);
     if (JSON.stringify(result).length > KEEP_CHARS) entry.answer = Promise.resolve(ranAlready(sent.id));
     return result;
   }
