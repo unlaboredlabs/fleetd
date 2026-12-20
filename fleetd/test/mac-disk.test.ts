@@ -374,13 +374,20 @@ test("busy cleanup keeps going past 30 GB to admit another reserved build", asyn
   reserveMacDisk(home, "build", () => host.free())();
 });
 
-test("a job protects a product passed by name even after adoption without recording its value", async () => {
+test.each(["direct", "absolute link", "relative link"])("a job protects a named product across adoption without recording its value: %s", async (kind) => {
   const { host, root, home } = mac();
   const owner = folder(root, "T101", 2 * ENDED_QUIET);
   const product = join(owner, "DerivedData/Build/app.o");
   const live = host.agent(caller("T102"));
-  await host.step(live, { step: "run", args: ['sleep 30 && cat "$PRODUCT"'], env: [{ name: "PRODUCT", value: product }], background: true });
-  expect(readFileSync(join(live.dir, "jobs/1.json"), "utf8")).not.toContain(product);
+  const cwd = join(live.dir, "repo");
+  mkdirSync(cwd);
+  symlinkSync(join(owner, "DerivedData/Build"), join(cwd, "shared-build"));
+  const alias = "shared-build/app.o";
+  const value = kind === "direct" ? product : kind === "absolute link" ? join(cwd, alias) : alias;
+  await host.step(live, { step: "run", args: ['sleep 30 && cat "$PRODUCT"'], env: [{ name: "PRODUCT", value }], background: true });
+  const record = readFileSync(join(live.dir, "jobs/1.json"), "utf8");
+  expect(record).not.toContain(value);
+  expect(record).not.toContain(product);
   const check = async (current: Host) => {
     current.cacheHome = home;
     current.freeBytes = () => 22e9;

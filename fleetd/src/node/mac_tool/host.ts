@@ -980,7 +980,13 @@ export class Host {
     let child: Subprocess<"pipe", "ignore", "ignore">;
     const storage = storageAt(cwd);
     const line = args.join(" ");
-    const inputs = [line, ...named.map(({ value }) => value)];
+    const inputs = [line];
+    for (const { value } of named) {
+      inputs.push(value);
+      try {
+        inputs.push(realpathSync(isAbsolute(value) ? value : `${cwd}/${value}`));
+      } catch {}
+    }
     const taskRefs = [...new Set(inputs.flatMap((input) => input.toUpperCase().match(/(?<![A-Z0-9])T[1-9][0-9]*(?![A-Z0-9])/g) ?? []))];
     const command = masker(named)(line);
     const startedMs = this.clock();
