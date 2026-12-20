@@ -43,7 +43,6 @@ import { capacityLost } from "../usage/classify.ts";
 import { usage } from "../usage/wire.ts";
 import { launchIds } from "../executor/launch_call.ts";
 import { sendRunId } from "../executor/sessions.ts";
-import { checkFanOut, maxOpenTasks } from "../lead_calls/policy.ts";
 import { Memory, youForTask } from "../memory/index.ts";
 import { archived, cheapHelpersOn } from "../project_lead/store.ts";
 import { prompts } from "../prompts/store.ts";
@@ -2251,16 +2250,9 @@ export class Tasks {
       // any agent waits.
       const claude = this.ports.claudeRefusal(r, input.workstreamId, profile);
       if (claude) throw leadError("invalid", claude[0], claude[1]);
-      let counts: ReturnType<typeof TaskRecords.counts>;
-      try {
-        counts = TaskRecords.counts(this.db, r);
-      } catch (error) {
-        throw storeError(error);
-      }
-      const open = counts.queued + counts.running + counts.idle;
+      // No cap on open tasks: past the bot's max agents a spawn queues and starts by itself once a slot frees.
       const cap = slots(this.hub).agents(r).maxAgents;
-      checkFanOut(open, cap);
-      const plan = planSplit(input, input.split !== undefined && splitWork(this.db, r) && open + 2 <= maxOpenTasks(cap) && cap >= 2);
+      const plan = planSplit(input, input.split !== undefined && splitWork(this.db, r) && cap >= 2);
       let overridden: string[] = [];
       if (checked) {
         [note, overridden] = this.checkDuplicates(r, checked[0], checked[1], { ...input, prompt: plan.prompt, ...(plan.paths && { paths: plan.paths }) });

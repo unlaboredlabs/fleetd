@@ -9,7 +9,7 @@ import { dirname, join } from "node:path";
 import { usageText } from "../src/cli/index.ts";
 import { SERVER_NAME, toolsFor, type Role, type ToolSpec } from "../src/cli/agent_mcp/tools.ts";
 import { role as phaseRole } from "../src/hub/orders/phase.ts";
-import { check as policyCheck, MAX_DEPTH, MAX_OPEN_TASKS, SPAWN_OPS, WORKER_OPS } from "../src/hub/lead_calls/policy.ts";
+import { check as policyCheck, MAX_DEPTH, SPAWN_OPS, WORKER_OPS } from "../src/hub/lead_calls/policy.ts";
 import type { CallerAgent } from "../src/hub/lead_calls/types.ts";
 import { HARD_TOP } from "../src/hub/slots/sizing.ts";
 import { ENTRIES } from "../src/hub/prompts/registry.ts";
@@ -575,7 +575,6 @@ function limits(lead: ToolSpec[], task: ToolSpec[]): string {
   const gatedClasses: string[] = defs.GatedClass.enum;
   let md = "\n## Limits\n\nThe workspace enforces these on every call, whatever an agent was told.\n\n";
   md += `- Only a lead starts agents (${codeList(new Set(spawners as string[]))}), and agents can't start their own.\n`;
-  md += `- A lead has at most ${MAX_OPEN_TASKS} agents open at once, or twice the bot's max agents when that is more.\n`;
   md +=
     "- How many agents run at once is capped per bot (Max agents in the chat) and per machine (Settings › Workspace › " +
     `Machines; unset, what the machine fits, at most ${HARD_TOP}). More wait and start by themselves. The lead doesn't count.\n`;
