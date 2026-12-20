@@ -327,6 +327,39 @@ test("a build recorded by another task keeps its ended owner's folder through co
   expect(await confirmEnded(host, ["T1"])).toEqual(["T1"]);
 });
 
+test("under pressure an unrelated Mac job no longer strands a confirmed ended build", async () => {
+  const { host, root, home } = mac();
+  host.cacheHome = home;
+  const owner = folder(root, "T1", 2 * ENDED_QUIET);
+  const pending = folder(root, "T2", 2 * ENDED_QUIET);
+  const consumer = host.agent(caller("T10"));
+  const live = folder(root, consumer.name);
+  await host.step(consumer, { step: "run", args: ["sleep 30 && ls ../T2/DerivedData"], env: [], background: true });
+  host.listOpenFiles = async () => `p10\0n${live}/repo\0`;
+  host.freeBytes = () => 40e9;
+  expect(await confirmEnded(host, ["T1"])).toEqual([]);
+  host.freeBytes = () => 22e9;
+  for (const files of [undefined, "", `p10\0n${owner}\0`, `p10\0n${owner}/DerivedData/Build/app.o\0`]) {
+    host.listOpenFiles = async () => files;
+    expect(await confirmEnded(host, ["T1"])).toEqual([]);
+  }
+  host.listOpenFiles = async () => {
+    writeFileSync(join(live, ".derived-data"), `${owner}/DerivedData\n`);
+    return `p10\0n${live}/repo\0`;
+  };
+  expect(await confirmEnded(host, ["T1"])).toEqual([]);
+  host.listOpenFiles = async () => `p10\0n${live}/repo\0`;
+  const alias = join(live, "shared-build");
+  symlinkSync(join(owner, "DerivedData"), alias);
+  writeFileSync(join(live, ".derived-data"), `${alias}\n`);
+  expect(await confirmEnded(host, ["T1"])).toEqual([]);
+  writeFileSync(join(live, ".derived-data"), "");
+  expect(await confirmEnded(host, ["T1", "T2", "T10"])).toEqual(["T1"]);
+  expect(existsSync(owner)).toBe(false);
+  expect(existsSync(pending)).toBe(true);
+  expect(existsSync(join(live, "DerivedData/Build/app.o"))).toBe(true);
+});
+
 test("isCleanupCommand allows safe inspection and cache cleanup and rejects chaining, builds, and unsafe paths", () => {
   const home = "/Users/devbox";
   // Allowed commands

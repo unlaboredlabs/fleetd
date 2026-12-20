@@ -1240,6 +1240,21 @@ export class Host {
     return names;
   }
 
+  private async unusedDuringJobs(name: string, dir: string): Promise<boolean> {
+    if (!this.cacheHome || this.free() >= LOW_FREE || this.desktops.size || this.sims?.held.has(name) || this.phone?.holder?.agent === name) return false;
+    for (const { jobs } of this.jobs.values()) {
+      for (const job of jobs.values()) {
+        if (job.exit === undefined && (job.cleanup || matchesTaskToken(job.command.toUpperCase(), name))) return false;
+      }
+    }
+    const info = await lstat(dir);
+    if (!info.isDirectory() || info.uid !== process.getuid?.()) return false;
+    const files = (await this.listOpenFiles())?.toLowerCase();
+    if (!files?.includes("\0n/")) return false;
+    const path = realpathSync(dir).toLowerCase();
+    return !files.includes(`${path}/`) && !files.includes(`${path}\0`);
+  }
+
   /** The hub confirmed this task is still ended. Check for local activity again immediately before removal. */
   async ended(name: string, now = Date.now(), buildOnly = false): Promise<string[]> {
     if (!TASK_ID.test(name) || !this.ready.delete(buildOnly ? `build:${name}` : name) || this.inUse(name)) return [];
@@ -1248,8 +1263,13 @@ export class Host {
     try {
       const removed = await inTurn(this.cacheTurns, "shared", async () => {
         const dir = join(this.root, name);
-        if (this.busyJobs().size || (usedAt(dir) ?? now) > now - ENDED_QUIET) return false;
-        for (const path of this.protectedDerivedData(new Set([name]))) if (path.startsWith(`${dir}/`)) return false;
+        const busy = this.busyJobs();
+        if (busy.size && (buildOnly || busy.has(name) || !(await this.unusedDuringJobs(name, dir)))) return false;
+        if ((usedAt(dir) ?? now) > now - ENDED_QUIET) return false;
+        for (const path of this.protectedDerivedData(new Set([name]))) {
+          if (matchesTaskToken(path.toUpperCase(), name)) return false;
+          if (busy.size && existsSync(path) && matchesTaskToken(realpathSync(path).toUpperCase(), name)) return false;
+        }
         if (buildOnly) {
           if (this.free() >= LOW_FREE || this.desktops.size || this.sims?.held.has(name) || this.phone?.holder?.agent === name) return false;
           const build = join(dir, "DerivedData");
@@ -1264,7 +1284,7 @@ export class Host {
         }
         this.jobs.delete(name);
         this.sims?.end(name);
-        if (this.managedNode) await reapEndedNode(dir, this.managedNode);
+        if (!busy.size && this.managedNode) await reapEndedNode(dir, this.managedNode);
         await removeEndedFolder(dir);
         return true;
       });
