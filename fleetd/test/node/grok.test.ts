@@ -1,16 +1,18 @@
 import { expect, test } from "bun:test";
-import { catalogOf, companyOf, defaultEnabled, modelKey } from "../../src/shared/ai_models.ts";
+import { catalogOf, companyOf, defaultEnabled, listModels, modelKey } from "../../src/shared/ai_models.ts";
+import { effortsOf } from "../../src/shared/efforts.ts";
 import { args, grokModel, spec, spawnEnv } from "../../src/node/runner/grok_spec.ts";
 import { AcpDriver, ruleName } from "../../src/node/runner/host/acp.ts";
 import { classify } from "../../src/node/runner/host/failure.ts";
 import { grokRelay } from "../../src/node/runner/host/grok_relay.ts";
 
 const auth = { kind: "key" as const, key: "workspace-key" };
-const launch = spec({
+const options = {
   cwd: "/work", addDirs: [], mcpConfig: JSON.stringify({ mcpServers: { fleetd: { command: "fleetd", args: ["agent-mcp"] } } }),
   model: "grok-4.7", effort: "high", auth, systemPrompt: "Only use fleetd agents.", exactReview: true,
   approval: false, deny: [], allow: [], ask: [], stateFile: "grok-session",
-});
+} satisfies Parameters<typeof spec>[0];
+const launch = spec(options);
 
 test("Grok Build launches its official ACP command with isolated auth, no subagents and no default-model substitution", () => {
   expect(companyOf("grok-4.7")).toBe("xai");
@@ -25,9 +27,12 @@ test("Grok Build launches its official ACP command with isolated auth, no subage
   driver.start();
   expect(line({ id: 1, result: {} }).replies[0]).toMatchObject({ method: "authenticate", params: { methodId: "xai.api_key", _meta: { headless: true } } });
   expect(line({ id: 2, result: {} }).replies[0]).toMatchObject({ method: "session/new", params: { mcpServers: [{ name: "fleetd", command: "fleetd" }] } });
-  const options = (currentValue: string) => [{ id: "model", currentValue, options: [{ value: "grok-4.7" }] }];
-  expect(line({ id: 3, result: { sessionId: "session", configOptions: options("grok-4.6") } }).replies[0]).toMatchObject({ method: "session/set_config_option", params: { value: "grok-4.7" } });
-  line({ id: 4, result: { configOptions: options("grok-4.7") } });
+  const config = (currentValue: string) => [
+    { id: "model", currentValue, options: [{ value: "grok-4.7" }] },
+    { id: "reasoning_effort", category: "thought_level", currentValue: "high", options: [{ value: "high" }] },
+  ];
+  expect(line({ id: 3, result: { sessionId: "session", configOptions: config("grok-4.6") } }).replies[0]).toMatchObject({ method: "session/set_config_option", params: { value: "grok-4.7" } });
+  line({ id: 4, result: { configOptions: config("grok-4.7") } });
   expect(JSON.stringify(driver.send("first", "test", "plain", now).replies)).toContain("Only use fleetd agents.");
   const usage = { inputTokens: 123, outputTokens: 12, cachedReadTokens: 22 };
   expect(line({ id: 5, result: { stopReason: "end_turn", _meta: { usage } } }).events.at(-1)).toMatchObject({ RunEnded: { usage: { inputTokens: 123, cacheReadInputTokens: 22, outputTokens: 12 } } });
@@ -37,20 +42,58 @@ test("Grok Build launches its official ACP command with isolated auth, no subage
   expect(ruleName({ rawInput: { variant: "MCPTool", tool_name: "fleetd__report", tool_input: {} } })[0]).toBe("mcp__fleetd__report");
 });
 
-test("only the session relay gets the workspace key, and a replacement can't go to the previous endpoint", async () => {
+test("Grok pickers and launches offer only documented reasoning levels", () => {
+  expect(effortsOf("grok-4.7")).toEqual(["low", "medium", "high", "xhigh"]);
+  expect(effortsOf("xai/grok-4.6")).toEqual(effortsOf("grok-4.7"));
+  expect(effortsOf("grok-4.5")).toEqual(["low", "medium", "high"]);
+  expect(effortsOf("grok-4.3")).toEqual(["low", "medium"]);
+  expect(args("grok-4.5", "xhigh").slice(-4)).toEqual(["--reasoning-effort", "high", "agent", "stdio"]);
+  const custom = ["grok-custom", "xai/custom"];
+  const picker = listModels(["xai"], new Map(), undefined, undefined, custom);
+  for (const model of custom) {
+    expect(picker.find(row => row.id === model)?.efforts).toEqual([]);
+    expect(args(model, "high")).not.toContain("--reasoning-effort");
+  }
+});
+
+test("an assigned Grok review requires ACP to confirm effort only on models with effort levels", () => {
+  const start = (model: string) => {
+    const driver = new AcpDriver(spec({ ...options, model }), undefined, classify);
+    const now = { at: new Date(0).toISOString(), ms: 0 };
+    const reply = (id: number, result: object) => driver.line(JSON.stringify({ jsonrpc: "2.0", id, result }), now)!;
+    driver.start();
+    reply(1, {});
+    reply(2, {});
+    driver.send("test", "review the diff", "plain", now);
+    return reply(3, { sessionId: "session", configOptions: [{ id: "model", currentValue: model }] });
+  };
+  expect(start("grok-4.7").close).toBe(true);
+  expect(start("grok-custom").replies[0]).toMatchObject({ method: "session/prompt" });
+});
+
+test("the session relay supplies missing model capabilities but never rewrites the CLI's reasoning", async () => {
+  const models = [{ id: "grok-4.7" }, { id: "grok-4.6", supports_reasoning_effort: false }, { id: "grok-4.5", reasoning_efforts: ["low"] }, { id: "grok-custom" }];
   const api = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     if (request.headers.get("authorization") !== `Bearer ${auth.key}`) return new Response(null, { status: 401 });
+    if (new URL(request.url).pathname === "/v1/models") return Response.json({ data: models });
     return Response.json(await request.json());
   } });
   const endpoint = `http://127.0.0.1:${api.port}/v1`;
   const env = spawnEnv({ XAI_API_KEY: "other", GROK_MODELS_LIST_URL: "https://wrong.example" }, { ...auth, endpoint }, "/session/grok");
   let saved = { endpoint, value: auth.key };
   const relay = grokRelay(launch, env, undefined, undefined, () => saved);
-  const send = (model: string) => fetch(`${relay.url}/responses`, { method: "POST", headers: { authorization: `Bearer ${env.XAI_API_KEY}` }, body: JSON.stringify({ model }) });
+  const headers = { authorization: `Bearer ${env.XAI_API_KEY}` };
+  const send = (model: string, reasoning?: object) => fetch(`${relay.url}/responses`, { method: "POST", headers, body: JSON.stringify({ model, reasoning }) });
   try {
     expect(JSON.stringify(env)).not.toContain(auth.key);
     expect(env.GROK_MODELS_LIST_URL).toBeUndefined();
-    expect(await (await send("grok-4.7")).json()).toMatchObject({ reasoning: { effort: "high" } });
+    expect(await (await send("grok-4.7")).json()).toEqual({ model: "grok-4.7" });
+    for (const reasoning of [{ summary: "concise" }, { summary: "concise", effort: "low" }]) {
+      expect(await (await send("grok-4.7", reasoning)).json()).toEqual({ model: "grok-4.7", reasoning });
+    }
+    expect(await (await fetch(`${relay.url}/models`, { headers })).json()).toEqual({
+      data: [{ id: "grok-4.7", reasoning_efforts: ["low", "medium", "high", "xhigh"] }, ...models.slice(1)],
+    });
     expect((await send("another")).status).toBe(400);
     saved = { endpoint: "https://elsewhere.example", value: "replacement" };
     expect((await send("grok-4.7")).status).toBe(401);

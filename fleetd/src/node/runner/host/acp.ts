@@ -688,7 +688,7 @@ export class AcpDriver {
     const model = option("model");
     if (this.spec.exactReview || this.spec.exactModel) {
       for (const [id, wanted] of [["model", this.spec.model], ["thought_level", this.spec.effort]] as const) {
-        if (this.spec.agent === "grok" && id === "thought_level") continue;
+        if (this.spec.agent === "grok" && id === "thought_level" && !wanted) continue;
         const field = option(id);
         if (field && wanted && field.currentValue === wanted) continue;
         // Unlike a review, a lead may run at the nearest supported reasoning level. A model change can alter that list.

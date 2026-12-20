@@ -10,7 +10,7 @@ import { Icon } from "../../ui/Icon";
 import { ListRow, ListSection } from "../../ui/List";
 import { SheetRoom } from "../../ui/StripRoom";
 import { errorWords, Symbol } from "../manage/parts";
-import { amendment, assignmentOf, available, changeProblem, MAX_REVIEWERS, reviewerName, sameOffer } from "./reviewers";
+import { amendment, assignmentOf, available, changeProblem, MAX_REVIEWERS, reviewerEffort, reviewerName, sameOffer } from "./reviewers";
 
 export function ReviewerChange({ got, live, refreshing, reload }: { got: PrGetOutput; live: boolean; refreshing: boolean; reload: () => void }) {
   const theme = useTheme();
@@ -44,7 +44,7 @@ export function ReviewerChange({ got, live, refreshing, reload }: { got: PrGetOu
         <ListSection plain>
           <ListRow
             title="Change reviewers"
-            detail={current.reviewers.map((slot) => `${reviewerName(current, slot)} ${slot.effort}`).join(", ")}
+            detail={current.reviewers.map((slot) => [reviewerName(current, slot), reviewerEffort(current, slot)].filter(Boolean).join(" ")).join(", ")}
             onPress={() => {
               setResult(undefined);
               setOpened(current);
@@ -86,6 +86,14 @@ function Editor({ assignment, change, stale, saving, cancel, confirm }: {
     else setEditing(undefined);
   };
   const picking = editing !== undefined && !stale;
+  const pick = (slot: ReviewSlot) => {
+    if (editing === undefined) return;
+    haptics.select();
+    const next = slots.slice();
+    next[editing] = slot;
+    setSlots(next);
+    setEditing(undefined);
+  };
   const choices = picking ? assignment.models.map((model) => ({ ...model, name: reviewerName(assignment, { model: model.id }) })) : [];
   const title = !picking ? "Change reviewers" : editing === slots.length ? "Add reviewer" : "Edit reviewer";
 
@@ -104,7 +112,10 @@ function Editor({ assignment, change, stale, saving, cancel, confirm }: {
             <Text style={[type.body, styles.notice, { color: theme.label }]} accessibilityRole="alert">This review may have changed. Close this sheet and check the latest reviewers.</Text>
           ) : picking ? (
             <ListSection header="Choose a model and effort">
-              {choices.map((model) => (
+              {choices.map((model) => model.efforts.length === 0 ? (
+                <ListRow key={model.id} title={model.name} checked={slots[editing]?.model === model.id} chevron={false}
+                  onPress={() => pick({ model: model.id, effort: model.defaultEffort })} />
+              ) : (
                 <View key={model.id} style={styles.model}>
                   <Text style={[type.headline, { color: theme.label }]}>{model.name}</Text>
                   <View style={styles.efforts}>
@@ -113,13 +124,7 @@ function Editor({ assignment, change, stale, saving, cancel, confirm }: {
                       return (
                         <Pressable key={effort} accessibilityRole="button" accessibilityLabel={`${model.name}, ${effort}`} accessibilityState={{ selected }}
                           style={styles.target}
-                          onPress={() => {
-                            haptics.select();
-                            const next = slots.slice();
-                            next[editing] = { model: model.id, effort };
-                            setSlots(next);
-                            setEditing(undefined);
-                          }}>
+                          onPress={() => pick({ model: model.id, effort })}>
                           <Text style={[type.subhead, styles.pill, { backgroundColor: selected ? theme.accentFill : theme.fillQuiet, color: selected ? theme.onAccent : theme.label }]}>{effort}</Text>
                         </Pressable>
                       );
@@ -134,7 +139,7 @@ function Editor({ assignment, change, stale, saving, cancel, confirm }: {
                 {assignment.reviewers.map((slot, index) => (
                   <View key={index} style={[styles.edit, styles.before]}>
                     <Text style={[type.body, styles.grow, { color: theme.label }]}>{reviewerName(assignment, slot)}</Text>
-                    <Text style={[type.body, { color: theme.secondary }]}>{slot.effort}</Text>
+                    <Text style={[type.body, { color: theme.secondary }]}>{reviewerEffort(assignment, slot)}</Text>
                   </View>
                 ))}
               </ListSection>
@@ -142,7 +147,8 @@ function Editor({ assignment, change, stale, saving, cancel, confirm }: {
                 {slots.map((slot, index) => {
                   const name = reviewerName(assignment, slot);
                   const unavailable = !available(assignment, slot);
-                  const label = `${name}, ${slot.effort}, reviewer ${index + 1}${unavailable ? ", unavailable" : ""}`;
+                  const effort = reviewerEffort(assignment, slot);
+                  const label = `${name}, ${effort ? `${effort}, ` : ""}reviewer ${index + 1}${unavailable ? ", unavailable" : ""}`;
                   return (
                     <View key={index} style={styles.slot}>
                       <Pressable accessibilityRole="button" accessibilityLabel={`Remove ${label}`} disabled={saving} style={styles.target} onPress={() => setSlots(slots.filter((_, position) => position !== index))}>
@@ -153,7 +159,7 @@ function Editor({ assignment, change, stale, saving, cancel, confirm }: {
                           <Text style={[type.body, { color: theme.label }]}>{name}</Text>
                           {unavailable ? <Text style={[type.footnote, { color: theme.warning }]}>Unavailable</Text> : null}
                         </View>
-                        <Text style={[type.body, { color: theme.secondary }]}>{slot.effort}</Text>
+                        <Text style={[type.body, { color: theme.secondary }]}>{effort}</Text>
                         <Icon name="chevron" size={14} color={theme.tertiary} />
                       </Pressable>
                     </View>

@@ -93,7 +93,7 @@ const answer = (tool: string, input: unknown) => {
     case "ai_models_get":
       return ok({ companies: [{ company: "xai", connected: false, models: [{ name: "Grok 4.7" }, { name: "Grok 4.6" }] }] });
     case "xai_key_test":
-      return ok({ test: { at: AT, machineId: "devbox", ok: false, error: "The xAI Models API answered 401 Unauthorized" } });
+      return ok({ test: { at: AT, machineId: "devbox", ok: false, error: "xAI rejected this key. Check it and try again." } });
     case "xai_key_remove":
       xai = { keyIn: [] };
       return ok({ ok: true });
@@ -223,7 +223,7 @@ it("shows Grok Build models and connects, tests and removes only a workspace key
   for (let i = 0; i < 3; i++) await settle();
   expect(sealed).toEqual([{ account: "xai", key: "xai-team", boxes: [] }]);
   expect(calls.some((call) => call.tool === "xai_key_test")).toBe(true);
-  expect(shown("xai")).toContain("The xAI Models API answered 401 Unauthorized");
+  expect(shown("xai")).toContain("xAI rejected this key. Check it and try again.");
   await pick(buttonIn(row("xai"), "Grok Build's menu"), "Remove the API key");
   await click(buttonIn(document.body, "Remove"));
   for (let i = 0; i < 3; i++) await settle();

@@ -64,6 +64,17 @@ async function lab(initial = [first, second]) {
   return { kit, hub, owner, tools, order, reviews, change, read, run, input, amend, write };
 }
 
+test("an amendment can keep a reviewer without effort levels at its default only", async () => {
+  const { kit, read, input, amend } = await lab([first]);
+  const models = kit.host.offeredModels();
+  const custom = { model: "grok-custom", effort: "high" } as const;
+  kit.host.offeredModels = () => [...models, { id: custom.model, name: "Grok custom", company: "xai", efforts: [], defaultEffort: custom.effort }];
+  expect((await read()).reviewAssignment?.models.map(model => model.id)).toContain(custom.model);
+  const body = await input();
+  expect(await amend({ ...body, reviewers: [first, { ...custom, effort: "medium" }] })).toHaveProperty("error");
+  expect(await amend({ ...body, reviewers: [first, custom] })).toHaveProperty("output");
+});
+
 test("only an active owner device with authority over this order can see or confirm; MCP cannot call it", async () => {
   const { hub, owner, tools, order, read, input, amend, run } = await lab();
   const before = run();
