@@ -56,6 +56,7 @@ export type SteerRequest = {
 
 /** What the tasks area does for a steer to a task that isn't running (hub/tasks `message`, `take_back`). */
 export type SteerTasks = {
+  hasSlot?(taskId: string): boolean;
   /** Adds `text` to the task's next run (a queued task's start, an ended one's continuation). */
   message(caller: { projectRef: ProjectRef; by: string }, taskId: string, text: string, hold?: () => void): Promise<void>;
   /** Takes `message` back out of the task's pending message; false once it went out. */
@@ -217,6 +218,8 @@ export async function send(hub: Hub, by: By, req: SteerRequest): Promise<Steer> 
   const now = nowMs(hub.clock);
   const text = jsTake(req.text, STEER_TEXT_MAX);
   if (!text) throw invalid("The steer has no text.");
+  const seam = steerTasks(hub);
+  const needsSlot = to.task && (to.task.state !== "running" || seam.hasSlot?.(to.task.taskId) === false);
   const draft: Steer = {
     id: "S1",
     target: req.target,
@@ -228,7 +231,7 @@ export async function send(hub: Hub, by: By, req: SteerRequest): Promise<Steer> 
     text,
     stage: "queued",
     queuedAt: isoMs(now),
-    ...(to.task && to.task.state !== "running" ? { held: true } : {}),
+    ...(needsSlot ? { held: true } : {}),
   };
   const ins = steers.insert(hub.db, {
     steer: draft, by: stored(by), queuedMs: now, request: crid,
@@ -251,7 +254,6 @@ export async function send(hub: Hub, by: By, req: SteerRequest): Promise<Steer> 
   // is woken with it, together with whatever else agents send it within the wake's batch, at most one wake per gap, and
   // so is a reply to one that still waits (a wait_ci or Monitor of its own): that wake keeps its wait armed, and wakes
   // it once, not twice. A failed one, or a review that waits on nothing, keeps it for a run its lead starts.
-  const seam = steerTasks(hub);
   const answers = (id: string) => by.kind === "agent" && askAnswered(hub.db, id, by.from.taskId, by.message) !== undefined && seam.waitingOn(id) === undefined;
   if (by.kind === "agent" && to.task && ["done", "failed", "idle"].includes(to.task.state) && seam.askedAt(to.task.taskId) === undefined && !answers(to.task.taskId)) {
     const id = to.task.taskId;
@@ -273,7 +275,7 @@ export async function send(hub: Hub, by: By, req: SteerRequest): Promise<Steer> 
     return steers.get(hub.db, steer.id)?.steer ?? steer;
   }
   // A task that is not running gets it with its next run: held until then, and sent tagged with that run.
-  if (to.task && to.task.state !== "running") {
+  if (to.task && needsSlot) {
     steer = { ...steer, detail: `queued until ${to.task.taskId} starts; it gets this with its next run` };
     steers.put(hub.db, steer);
     try {

@@ -40,9 +40,11 @@ import { profiles } from "../projects/profiles.ts";
 import { projectSettings } from "../projects/settings.ts";
 import { alternative, switchLine, usable } from "../usage/alternative.ts";
 import { capacityLost } from "../usage/classify.ts";
+import { usageContinueId } from "../usage/service.ts";
+import type { Resumed } from "../usage/state.ts";
 import { usage } from "../usage/wire.ts";
 import { launchIds } from "../executor/launch_call.ts";
-import { sendRunId } from "../executor/sessions.ts";
+import { sendMonitor, sendRunId } from "../executor/sessions.ts";
 import { Memory, youForTask } from "../memory/index.ts";
 import { archived, cheapHelpersOn } from "../project_lead/store.ts";
 import { prompts } from "../prompts/store.ts";
@@ -108,7 +110,8 @@ import { type Reviewer, reviewerError, roster } from "../reviews/plan.ts";
 import { offered } from "../projects/picks.ts";
 import { orderRefusal } from "../model_accounts/index.ts";
 import { clockTime, list, ORPHAN_MS, pausedLines, RUN_EVENTS, renderSummary, storedEvent, syntheticEnd, type Unowned } from "./sweep.ts";
-import { requestId, StartError, withPending } from "./launch.ts";
+import { requestId, StartError, startFailure, withPending } from "./launch.ts";
+import { BY as CI_WAIT } from "./ci_rules.ts";
 import { helperAnswer } from "./cheap_rules.ts";
 
 /** Who asks: the project's lead, as the lead-call handler attributes it. */
@@ -154,6 +157,7 @@ export type SpawnInput = {
 export type Spawned = { task: Task; note?: string; observed: Observed } | { task: Task; reused: true };
 
 const SPAWN_RETRY_MS = 5 * 60_000;
+const TURN_END = "waiting for the current turn to finish";
 
 const THREAD_EVENTS: HubEventType[] = [
   ...RUN_EVENTS,
@@ -219,7 +223,6 @@ type Launched = { thread: ThreadRef; branch?: string; base?: WorktreeBase };
 /** A start `reserve` took the slot for, which `go` sends to the node off the lock. */
 type Start = {
   stored: StoredTask;
-  fromQueue: boolean;
   /** A fresh restart's handoff. */
   handoff?: string;
   recovering: boolean;
@@ -366,6 +369,14 @@ export class Tasks {
     for (const task of this.tryDb(() => TaskRecords.waitingDone(this.db, this.nowIso())) ?? []) {
       if (task.endedAt !== undefined) this.quietEnds.set(task.taskId, { endedAt: task.endedAt, pr: task.result?.prUrl, idle: false });
     }
+    await this.lock.with(async () => {
+      const parked = "SELECT 'T' || n AS id FROM tasks WHERE state = 'idle' AND json_extract(data, '$.parked') IS NOT NULL";
+      for (const { id } of this.tryDb(() => this.db.query<{ id: string }, []>(parked).all()) ?? []) {
+        const task = this.get(id);
+        const limit = task?.threadRef && events(this.hub).latestOf("thread.usage_limited", task.threadRef);
+        if (limit && limit.at === task?.parked?.since && this.resumedLimit(limit.seq) === "queued") this.resumeUsage(id, limit.seq);
+      }
+    });
     const retry = async () => {
       while (!signal.aborted) {
         this.resumePrLookups(undefined);
@@ -605,23 +616,26 @@ export class Tasks {
     return { thread: { machineId: checkout.machineId, threadId }, ...(branch !== undefined ? { branch } : {}), ...(base ? { base } : {}) };
   }
 
-  private failToStart(stored: StoredTask, message: string, fromQueue: boolean): Task {
+  private failToStart(stored: StoredTask, message: string): Task {
     const task = stored.task;
     const at = this.nowIso();
+    const reason = startFailure(message);
     const result: TaskResult = {
       status: "failed",
-      tail: tailOf(`fleetd could not start the task: ${message}`, TAIL_MAX),
+      tail: jsPrefix(reason, TAIL_MAX),
       ...(task.branch !== undefined ? { branch: task.branch } : {}),
       endCause: "failed",
       at,
     };
-    const { queuedReason: _q, ...rest } = task;
+    const { queuedReason: _q, parked: _p, ...rest } = task;
     const next: Task = { ...rest, state: "failed", result, endedAt: at };
-    this.put({ task: next });
+    TaskRecords.putResult(this.db, { task: next }, fullResultText(reason));
     this.releaseAll(task);
-    // A direct call gets this in its reply; a task started from the queue has nobody waiting on it.
-    if (fromQueue) this.wakeResult(next, result, false);
-    this.emit(next, "task.failed", `${task.taskId} failed to start: ${message}`);
+    this.reportsBack.delete(task.taskId);
+    this.quietEnds.delete(task.taskId);
+    if (task.helperOf) this.answerWriter(next, result);
+    this.ports.wake(task.projectRef, "task_result", taskResultLines(task.taskId, task.title, result, false), `task:${task.taskId}`, task.workstreamId);
+    this.emit(next, "task.failed", `${task.taskId}: ${reason}`);
     return next;
   }
 
@@ -726,8 +740,8 @@ export class Tasks {
   }
 
   /** The lock, once `taskId`'s start in flight, if any, is recorded. */
-  private lockTask(taskId: TaskId): Promise<() => void> {
-    return this.lockWhen((starting) => !starting.has(taskId));
+  private lockTask(taskId: TaskId, catchUp = false): Promise<() => void> {
+    return this.lockWhen((starting) => !starting.has(taskId), catchUp);
   }
 
   /** The lock, with no start in flight. */
@@ -735,9 +749,10 @@ export class Tasks {
     return this.lockWhen((starting) => starting.size === 0);
   }
 
-  private async lockWhen(ready: (starting: Set<TaskId>) => boolean): Promise<() => void> {
+  private async lockWhen(ready: (starting: Set<TaskId>) => boolean, catchUp = false): Promise<() => void> {
     for (;;) {
       const release = await this.lock.acquire();
+      if (catchUp) await this.catchUp();
       // Taken under the lock, so the next record, which tells under it, isn't missed.
       const started = this.started.notified();
       if (ready(this.starting)) return release;
@@ -747,9 +762,9 @@ export class Tasks {
   }
 
   /** A slot, then the launch or the pending message; queues with the first reason it cannot go. Call with the lock. */
-  private tryStart(stored: StoredTask, fromQueue: boolean): Task {
+  private tryStart(stored: StoredTask): Task {
     try {
-      const reserved = this.reserve(stored, fromQueue);
+      const reserved = this.reserve(stored);
       if ("now" in reserved) return reserved.now;
       spawnInBackground(`${stored.task.taskId}'s start`, this.go(reserved.go));
       return stored.task;
@@ -760,11 +775,11 @@ export class Tasks {
   }
 
   /** `tryStart` for a lead's call, which waits for the start: `release` lets the lock go while the node works. */
-  private async startNow(release: () => void, stored: StoredTask, fromQueue: boolean, partner?: Task): Promise<Task> {
+  private async startNow(release: () => void, stored: StoredTask, partner?: Task): Promise<Task> {
     let reserved: Reserved;
     try {
-      reserved = this.reserve(stored, fromQueue);
-      if (partner) this.tryStart({ task: partner }, true);
+      reserved = this.reserve(stored);
+      if (partner) this.tryStart({ task: partner });
     } catch (error) {
       release();
       console.warn(`task start failed (${stored.task.taskId}):`, error);
@@ -857,9 +872,12 @@ export class Tasks {
   }
 
   /** A start's first part, under the lock: every check, then the slot. */
-  private reserve(stored: StoredTask, fromQueue: boolean): Reserved {
+  private reserve(stored: StoredTask): Reserved {
     // Its start in flight goes on; another adds nothing to it.
     if (this.starting.has(stored.task.taskId)) return { now: stored.task };
+    if (stored.task.queuedReason === TURN_END && stored.task.threadRef && store(this.hub).threadGet(stored.task.threadRef)?.thread.status === "running") {
+      return { now: stored.task };
+    }
     if (this.removing.has(stored.task.taskId)) return { now: this.queue(stored, "stopping", "its worktree removal is still in progress") };
     const starter = this.workstream(stored.task.workstreamId)?.startedBy;
     if (starter && !starterPresent(this.hub, starter.personId)) {
@@ -923,10 +941,12 @@ export class Tasks {
     };
     // A machine at its agent limit queues the task until a slot frees.
     let next: StoredTask = { ...stored, task: { ...task } };
-    const grant: Grant = slots(this.hub).acquire(request);
+    const board = slots(this.hub);
+    if (continuing) board.catchUp();
+    const grant: Grant = board.acquire(request);
     if (!grant.granted) return { now: this.queue(next, "slot", grant.reason) };
     // A claim taken again for a thread that goes on follows it now, so the send carries where the board placed it.
-    if (continuing && task.threadRef) slots(this.hub).bind(task.taskId, task.threadRef);
+    if (continuing && task.threadRef) board.bind(task.taskId, task.threadRef);
     // A paused agent's thread is still pushing its work: it continues once that turn ended.
     if ((continuing || fresh) && this.asking.has(task.taskId)) return { now: next.task };
     if ((continuing || fresh) && !movedMachine && task.threadRef && store(this.hub).threadGet(task.threadRef)?.thread.status === "running") {
@@ -934,7 +954,7 @@ export class Tasks {
     }
     this.starting.add(task.taskId);
     next = { ...next };
-    return { go: { stored: next, fromQueue, ...(handoff !== undefined ? { handoff } : {}), recovering, fresh, compact, continuing } };
+    return { go: { stored: next, ...(handoff !== undefined ? { handoff } : {}), recovering, fresh, compact, continuing } };
   }
 
   /** Where the slot board placed the task's slot: its machine's own, or a hosted provider's box. */
@@ -1029,7 +1049,7 @@ export class Tasks {
       if (start.fresh && task.threadRef && this.ports.isConnected(task.threadRef.machineId)) {
         await this.stopSupersededThread(task.threadRef);
       }
-      const id = requestId(task, [String(task.attempt)]);
+      const id = task.parked && task.threadRef && start.continuing ? usageContinueId(task.threadRef, task.parked.since) : requestId(task, [String(task.attempt)]);
       if (start.handoff !== undefined) {
         if (stored.pendingMessage !== undefined) {
           const { machineId } = this.checkoutOf(task);
@@ -1068,7 +1088,7 @@ export class Tasks {
 
   /** A start's last part, under the lock: the task as the node's answer leaves it. */
   private async recordStart(start: Start, sent: Sent): Promise<Task> {
-    const { stored, fromQueue, recovering, fresh, compact, continuing } = start;
+    const { stored, recovering, fresh, compact, continuing } = start;
     const task = stored.task;
     const r = task.projectRef;
     const machine = this.runsOn(task);
@@ -1083,11 +1103,11 @@ export class Tasks {
       const waiting = this.waitForNodeUpdate(stored, machine);
       if (waiting) return waiting;
       // Its thread can't go on (claude's conversation is gone, or its config dir changed): a new one takes over.
-      if (continuing && started.message.includes(RESUME_REFUSED)) return this.refused(stored, started.message, fromQueue);
+      if (continuing && started.message.includes(RESUME_REFUSED)) return this.refused(stored, started.message);
       // Its person's sign-in was removed and the workspace's key isn't its to go on on, or the workspace's key isn't on
       // its machine: it waits for one, never fails.
-      if (signedOutRefusal(started.message)) return this.signedOut(stored, started.message, fromQueue);
-      return this.failToStart(stored, started.message, fromQueue);
+      if (signedOutRefusal(started.message)) return this.signedOut(stored, started.message);
+      return this.failToStart(stored, started.message);
     }
     const { thread: threadRef, branch, base } = started;
     const at = this.nowIso();
@@ -1236,7 +1256,7 @@ export class Tasks {
         }
         continue;
       }
-      this.tryStart(stored, true);
+      this.tryStart(stored);
     }
   }
 
@@ -1528,7 +1548,7 @@ export class Tasks {
   }
 
   /** The node would not resume the task's thread (`message`, its words): a fresh thread takes over, once. */
-  private refused(stored: StoredTask, message: string, fromQueue: boolean): Task {
+  private refused(stored: StoredTask, message: string): Task {
     const task = stored.task;
     const action = recovery.decide(
       recovery.refused(message),
@@ -1543,18 +1563,17 @@ export class Tasks {
       return this.failToStart(
         stored,
         `${message}. Not restarted automatically: ${action.why}. Decide: continue it with instructions (message_agent), split the work, or cancel it.`,
-        fromQueue,
       );
     }
-    return this.failToStart(stored, message, fromQueue);
+    return this.failToStart(stored, message);
   }
 
   /** A start the node refused as signed out: queued to wait for a sign-in or the key (`reserve`). */
-  private signedOut(stored: StoredTask, message: string, fromQueue: boolean): Task {
+  private signedOut(stored: StoredTask, message: string): Task {
     const task = stored.task;
     const action = recovery.decide(recovery.signedOut(message), task.recovery, this.stopped(task, this.cutOffAt(task)), this.now(), Math.random(), recovery.RECOVERY_MAX);
     if (action.kind === "resume") return this.recover(stored, action.recovery);
-    return this.failToStart(stored, action.kind === "escalate" ? `${message} Not restarted automatically: ${action.why}.` : message, fromQueue);
+    return this.failToStart(stored, action.kind === "escalate" ? `${message} Not restarted automatically: ${action.why}.` : message);
   }
 
   /** The handoff gathered for the task's fresh restart at this attempt; else starts gathering it, off the lock. */
@@ -1705,9 +1724,27 @@ export class Tasks {
     return row?.seq ?? 0;
   }
 
-  private resumedLimit(seq: number): boolean {
-    return this.db.query(`SELECT 1 FROM events, json_each(events.data, '$.data.threads') AS sent
-      WHERE events.type = 'usage.resumed' AND events.seq > ?1 AND json_extract(sent.value, '$.limitSeq') = ?1 LIMIT 1`).get(seq) !== null;
+  private resumedLimit(seq: number): "queued" | "sent" | undefined {
+    const row = this.db.query<{ queued: number | null }, [number]>(`SELECT json_extract(sent.value, '$.queued') AS queued FROM events, json_each(events.data, '$.data.threads') AS sent
+      WHERE events.type = 'usage.resumed' AND events.seq > ?1 AND json_extract(sent.value, '$.limitSeq') = ?1 LIMIT 1`).get(seq);
+    return row ? row.queued ? "queued" : "sent" : undefined;
+  }
+
+  private resumeUsage(taskId: string, limitSeq: number): void {
+    const stored = TaskRecords.get(this.db, taskId);
+    if (!stored) return;
+    const { task } = stored;
+    const thread = task.threadRef;
+    if (!thread || !task.parked || task.state !== "idle" || this.closedOrder(task)) return;
+    if (events(this.hub).latestOf("thread.usage_limited", thread)?.seq !== limitSeq) return;
+    const pendingMessage = prompts(this.hub.db).forThread(thread.machineId, thread.threadId).render("usage.continue", {});
+    this.queueWake({ ...task, attempt: task.attempt + 1 }, withPending(pendingMessage, stored.pendingMessage));
+  }
+
+  private queueWake(task: Task, pendingMessage: string): Task {
+    const wake: StoredTask = { task: { ...task, state: "queued" }, pendingMessage };
+    this.put(wake);
+    return this.tryStart(wake);
   }
 
   /** The death that cut the task's thread off last; 0 when none did. */
@@ -1852,6 +1889,11 @@ export class Tasks {
   private async onThreadEvent(event: HubEvent): Promise<void> {
     switch (event.type) {
       case "usage.resumed":
+        for (const item of (event.data as { threads?: Resumed[] } | undefined)?.threads ?? []) {
+          if (item.queued && item.taskId && item.limitSeq) this.resumeUsage(item.taskId, item.limitSeq);
+        }
+        await this.retryQueue();
+        return;
       case "machine.guard":
         await this.retryQueue();
         return;
@@ -1887,10 +1929,12 @@ export class Tasks {
     const machineId = event.machineId;
     const launchInput = live && task.state === "running" && task.recovery?.signature === "Capacity" ? stored.pendingMessage : undefined;
     if (launchInput !== undefined) delete stored.pendingMessage;
+    let resumed: "sent" | "queued" | undefined;
     if (live && task.kind === "write" && task.profile && capacityLost(event) && !this.stopped(task, this.runStartedAt(threadRef, event))) {
       await usage(this.hub).drain();
-      if (event.type === "thread.usage_limited" && event.seq > 0 && this.resumedLimit(event.seq)) return;
-      const current = profiles(this.hub).byName(task.profile);
+      if (event.type === "thread.usage_limited" && event.seq > 0) resumed = this.resumedLimit(event.seq);
+      if (resumed === "sent") return;
+      const current = !resumed && profiles(this.hub).byName(task.profile);
       const next = current && !TaskRecords.modelChip(this.db, task.taskId) && alternative(this.hub, task.projectRef, machineId, current, task);
       if (current && next) {
         const run = (event.data as { runId?: string } | undefined)?.runId;
@@ -2001,7 +2045,7 @@ export class Tasks {
             recovery: { ...task.recovery, mode: "resume", lastCauseText: "its context was full; fleetd compacted it", nextAt: this.nowIso() },
           };
           console.info(`compacted task resumes (${task.taskId})`);
-          this.tryStart({ task: next, ...(stored.pendingMessage !== undefined ? { pendingMessage: stored.pendingMessage } : {}) }, true);
+          this.tryStart({ task: next, ...(stored.pendingMessage !== undefined ? { pendingMessage: stored.pendingMessage } : {}) });
           return;
         }
         // An agent there got its work done: the machine is fine again.
@@ -2011,7 +2055,7 @@ export class Tasks {
           if (decision.action === "continue") {
             this.announceContinues.set(task.taskId, decision.count);
             console.info(`announce-only turn continued (${task.taskId}, ${decision.count}/${MAX_ANNOUNCE_CONTINUES})`);
-            this.tryStart({ task: { ...task, attempt: task.attempt + 1 }, pendingMessage: decision.message }, true);
+            this.tryStart({ task: { ...task, attempt: task.attempt + 1 }, pendingMessage: decision.message });
             return;
           }
           this.announceContinues.delete(task.taskId);
@@ -2026,7 +2070,7 @@ export class Tasks {
           if (decision.action === "continue") {
             this.waitContinues.set(task.taskId, decision.count);
             console.info(`unarmed wait continued (${task.taskId}, ${decision.count}/${MAX_UNARMED_WAIT_CONTINUES})`);
-            this.tryStart({ task: { ...task, attempt: task.attempt + 1 }, pendingMessage: decision.message }, true);
+            this.tryStart({ task: { ...task, attempt: task.attempt + 1 }, pendingMessage: decision.message });
             return;
           }
           this.waitContinues.delete(task.taskId);
@@ -2040,10 +2084,12 @@ export class Tasks {
         // M4 usage: parked, not failed. The usage layer sends "continue" at the reset.
         const parked = live ? this.ports.parkedOf(event) : undefined;
         if (parked) {
+          slots(this.hub).release(task.taskId);
           this.put({
             task: { ...task, state: "idle", parked },
             ...(stored.pendingMessage !== undefined ? { pendingMessage: stored.pendingMessage } : {}),
           });
+          if (resumed === "queued" || (event.seq <= this.applied && this.resumedLimit(event.seq) === "queued")) this.resumeUsage(task.taskId, event.seq);
         }
         return;
       }
@@ -2321,7 +2367,7 @@ export class Tasks {
       throw error;
     }
     // The launch goes on off the lock: other calls and starts don't wait for this one's node.
-    const task = await this.startNow(release, stored, false, partner);
+    const task = await this.startNow(release, stored, partner);
     return { task, ...(note !== undefined ? { note } : {}), observed: checked?.[1] ?? { paths: new Map(), unknown: new Set() } };
   }
 
@@ -2500,15 +2546,23 @@ export class Tasks {
     return [passed.elsewhere.length > 0 ? `elsewhere: ${passed.elsewhere.join("; ")}` : undefined, passed.overridden];
   }
 
+  hasSlot(taskId: TaskId): boolean {
+    const board = slots(this.hub);
+    board.catchUp();
+    return board.placeOf(taskId) !== undefined;
+  }
+
   /** Steers a running task; continues an ended one in the same thread, which re-takes its slot. */
-  async message(caller: TaskCaller, taskId: TaskId, text: string, hold?: () => void): Promise<Task> {
-    const release = await this.lockTask(taskId);
+  async message(caller: TaskCaller, taskId: TaskId, text: string, hold?: () => void, monitor?: { thread: ThreadRef; runId: string }): Promise<Task> {
+    const release = await this.lockTask(taskId, true);
     let handedOver = false;
     try {
       const stored = this.owned(caller, taskId);
       const task = stored.task;
+      if (monitor && (!sameThread(task.threadRef, monitor.thread) || task.state === "cancelled" || this.closedOrder(task))) return task;
       hold?.();
-      switch (task.state) {
+      const needsSlot = task.state === "running" && !this.hasSlot(taskId);
+      switch (needsSlot ? "idle" : task.state) {
         case "cancelled":
           throw leadError("invalid", `${taskId} was cancelled.`, "Spawn a new task for the remaining work.");
         case "queued": {
@@ -2545,6 +2599,9 @@ export class Tasks {
         case "running": {
           this.asking.delete(taskId);
           const thread = task.threadRef as ThreadRef;
+          if ((monitor || caller.by === CI_WAIT) && store(this.hub).threadGet(thread)?.thread.status === "running") {
+            return this.queue({ task: { ...task, attempt: task.attempt + 1 }, pendingMessage: text }, "stopping", TURN_END);
+          }
           // It started while the steer waited on the lock. Bind its receipt to this send, not the previous start.
           const id = requestId(task, ["msg", crypto.randomUUID()]);
           const steer = hold ? this.ports.takeHeld(taskId, thread, id) : undefined;
@@ -2552,7 +2609,8 @@ export class Tasks {
           handedOver = true;
           release();
           try {
-            if (steer) await this.ports.sendSteer(thread, text, id, steer);
+            if (monitor) await sendMonitor(this.hub, thread, text, monitor.runId);
+            else if (steer) await this.ports.sendSteer(thread, text, id, steer);
             else await this.ports.send(thread, text, id);
           } catch (error) {
             throw portError(error).toToolError(thread.machineId);
@@ -2569,10 +2627,11 @@ export class Tasks {
             const { signature: _s, resumedAt: _r, ...kept } = next.recovery;
             next.recovery = kept as TaskRecovery;
           }
-          handedOver = true;
           // What other agents sent while it was ended goes first, in the order it came.
           const pending = stored.pendingMessage === undefined ? text : `${stored.pendingMessage}\n\n${text}`;
-          return await this.startNow(release, { task: next, pendingMessage: pending }, false);
+          if (monitor) return this.queueWake(next, pending);
+          handedOver = true;
+          return await this.startNow(release, { task: next, pendingMessage: pending });
         }
       }
     } finally {
@@ -2605,7 +2664,7 @@ export class Tasks {
   /** Keeps another agent's message for a task that isn't running, without starting it: its next run carries it,
    * whatever starts that run (a Monitor of its own, its wait_ci, its lead). One running again by now takes it at once. */
   async holdMessage(taskId: TaskId, text: string, hold?: () => void): Promise<void> {
-    const release = await this.lockTask(taskId);
+    const release = await this.lockTask(taskId, true);
     let released = false;
     try {
       const stored = TaskRecords.get(this.db, taskId);
@@ -2692,7 +2751,7 @@ export class Tasks {
       if (held === 0) return;
       this.lastWake.set(taskId, this.now());
       handedOver = true;
-      await this.startNow(release, { task: { ...stored.task, attempt: stored.task.attempt + 1 }, pendingMessage: stored.pendingMessage }, false);
+      await this.startNow(release, { task: { ...stored.task, attempt: stored.task.attempt + 1 }, pendingMessage: stored.pendingMessage });
     } catch (error) {
       console.warn(`message wake failed (${taskId}):`, error);
     } finally {

@@ -510,6 +510,7 @@ export async function startNode(
     console.warn(`${new Date().toISOString()} WARN couldn't turn Claude Code's own update off: ${(error as Error).message}`);
   }
   const relay = new LeadRelay();
+  sessions.monitorRelay = relay;
   relay.hold = () => sessions.hold();
   const node = new Node(home, config, relay);
   sessions.onItemEnded = (session, item) => node.area("items").ended(session, item);

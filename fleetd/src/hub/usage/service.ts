@@ -60,7 +60,7 @@ export type UsageLog = {
 export type UsageDeps = {
   events: UsageLog;
   /** The write queue's send of the `usage.continue` prompt, delivered once per `clientMessageId`. Throws when not. */
-  sendContinue(thread: ThreadKey, clientMessageId: string): Promise<void>;
+  sendContinue(thread: ThreadKey, clientMessageId: string, queueTask: boolean): Promise<void | "queued">;
   /** A task's thread (with its kind and id) or a lead's current thread; undefined for any other thread. */
   ownerOf(thread: ThreadKey): Owner | undefined;
   /** The task has not ended or been cancelled; for a lead, the thread is still its current one. */
@@ -239,7 +239,7 @@ export class Usage {
   private async check(login: string, parked: ParkedThread[]): Promise<void> {
     for (const p of UsageState.inOrder(parked)) {
       this.state.take(p.thread);
-      const sent = await this.sendContinue(p);
+      const sent = await this.sendContinue(p, true);
       if (!sent) continue;
       const event = resumedEvent(login, isoMs(this.nowMs()), [sent], false, "check");
       if (event) this.emit(event);
@@ -252,17 +252,17 @@ export class Usage {
   }
 
   /** Sends one parked thread "continue", unless its task ended or its lead moved on. */
-  private async sendContinue(p: ParkedThread): Promise<Resumed | undefined> {
+  private async sendContinue(p: ParkedThread, probe = false): Promise<Resumed | undefined> {
     if (!this.deps.stillParked(p)) return undefined;
     // The id names this park, so a resend after a restart is delivered once.
     const id = usageContinueId(p.thread, p.parked.since);
     try {
-      await this.deps.sendContinue(p.thread, id);
+      const queued = await this.deps.sendContinue(p.thread, id, !probe && p.taskId !== undefined);
+      return { threadId: p.thread.threadId, kind: p.kind, limitSeq: p.limitSeq, ...(p.taskId !== undefined ? { taskId: p.taskId } : {}), ...(queued ? { queued: true } : {}) };
     } catch (error) {
       console.warn(`usage: continue not delivered to ${p.thread.machineId}/${p.thread.threadId}:`, error);
       return undefined;
     }
-    return { threadId: p.thread.threadId, kind: p.kind, limitSeq: p.limitSeq, ...(p.taskId !== undefined ? { taskId: p.taskId } : {}) };
   }
 
   /** Sends "continue" in priority order and reports each delivery in usage.resumed. Returns how many went out. */

@@ -23,7 +23,8 @@ import { CODE_CHECKOUT, writerBase } from "../../shared/lean_writer.ts";
 import type { LoginLimit } from "../../shared/node_link.ts";
 import type { MachineEvent, McpSessionConfig, ModelAccount, SkillBundle } from "../../shared/sessions.ts";
 import type { NodeBoxKey } from "../identity.ts";
-import { leadSocketPath } from "../lead/index.ts";
+import { type LeadRelay, leadSocketPath } from "../lead/index.ts";
+import { dispatchMonitor } from "../monitor_wake.ts";
 import { parentOf, peerSession, type PeerSession } from "../lead/peer.ts";
 import { Masker } from "../mask.ts";
 import { scrubSqliteDb, scrubTranscript } from "./scrub.ts";
@@ -588,6 +589,7 @@ export class SessionService {
   #pushing = new Set<string>();
   /** Called for each step stored as completed or failed (node.area("items")). */
   onItemEnded: ((sessionId: string, item: ThreadItem) => void) | undefined;
+  monitorRelay?: Pick<LeadRelay, "call">;
   /** What the node's areas add to a lead's or a worker's launch (node.area("launch")). */
   launch: Pick<LaunchArea, "env" | "pluginDirs" | "ended"> | undefined;
   /** What the node's screens are told of its sessions, and asked (node/browser's; Rust's browser `SessionHooks`). */
@@ -3058,6 +3060,7 @@ exec /bin/sh "$@"
     writeAtomic(settings, settingsOverlay({ ...accountSettings, ...roleVars }, skills.overrides(prepared), helperModel, ask, !!row.local.fast, claude.heavyLspOn({ ...botEnv, ...env }), holdHook(this.config.fleetd, this.home), noteFile(hostDir(this.home, id)), compact, paceHook(this.config.fleetd)));
     env.FLEETD_NODE_SOCK = sock;
     env.FLEETD_THREAD_ID = id;
+    if (role === "worker" && this.monitorRelay) env.FLEETD_TASK_MONITORS = "1";
     env.FLEETD_PROJECT_ID = row.summary.projectId;
     if (row.local.usageBotId) env.FLEETD_USAGE_BOT = row.local.usageBotId;
     else delete env.FLEETD_USAGE_BOT;
@@ -3738,6 +3741,15 @@ exec /bin/sh "$@"
   /** Wakes a session whose Monitors were lost with its claude, once, with a message as a lead's goes. */
   #wakeLost(id: string, lost: { description?: string }[], when: string): void {
     console.log(`${nowIso()} INFO a Monitor was lost when ${when}: waking the session {"sessionId":"${id}"}`);
+    const row = this.store.session(id);
+    const relay = this.monitorRelay;
+    if (row?.local.role === "worker" && relay) {
+      const wake = `${crypto.randomUUID().slice(0, 8)}-1`;
+      void dispatchMonitor(id, row.local.cwd, wake, monitorsLost(lost, when),
+        (frame) => relay.call({ ...frame, call: this.maskFor(id).value(frame.call) }),
+        () => !this.#stopping && !!this.store.session(id)?.local.monitors?.length);
+      return;
+    }
     const runId = `${id}-monitor-lost-${Date.now()}`;
     void this.#beginRun(id, runId, monitorsLost(lost, when), "plain").catch((error) =>
       console.warn(`${nowIso()} WARN cannot wake a session whose Monitor was lost {"sessionId":"${id}","error":${JSON.stringify(String(error))}}`),

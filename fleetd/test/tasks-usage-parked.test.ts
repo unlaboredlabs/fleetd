@@ -2,17 +2,55 @@ import { expect, test } from "bun:test";
 import { ClaudeAccountStore } from "../src/hub/claude_accounts/index.ts";
 import { executors } from "../src/hub/executor/index.ts";
 import { launchIds } from "../src/hub/executor/launch_call.ts";
-import { sendWith } from "../src/hub/executor/sessions.ts";
+import { sendRunId, sendWith } from "../src/hub/executor/sessions.ts";
 import { queuePorts } from "../src/hub/leads/seams.ts";
 import { link } from "../src/hub/link/server.ts";
 import { picks, pickProfile } from "../src/hub/projects/picks.ts";
 import { profiles } from "../src/hub/projects/profiles.ts";
+import { slots } from "../src/hub/slots/index.ts";
 import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { parkedOf } from "../src/hub/usage/classify.ts";
+import { usageContinueId } from "../src/hub/usage/service.ts";
 import { usage } from "../src/hub/usage/wire.ts";
 import { CAP_ACCOUNT_SLOTS, CAP_CLAUDE_ACCOUNTS } from "../src/shared/node_link.ts";
 import { tasksKit } from "./tasks-kit.ts";
+
+test("a usage reset admits parked agents in order as slots free", async () => {
+  const kit = tasksKit();
+  const project = kit.lead.projectRef;
+  const board = slots(kit.hub);
+  kit.ports.parkedOf = parkedOf;
+  const direct: string[] = [];
+  queuePorts(kit.hub).send = async (target) => {
+    direct.push(target.threadId);
+    return { queued: false };
+  };
+  const parked = [];
+  for (let index = 0; index < 10; index++) {
+    const task = await kit.spawn(`Part ${index}`, "read");
+    const thread = task.threadRef!;
+    const since = kit.t.nowIso();
+    kit.thread("thread.usage_limited", thread.threadId, { usageClass: "usage_limit", resumeAt: new Date(kit.clock.ms + 3_600_000).toISOString() });
+    parked.push({ thread, id: usageContinueId(thread, since) });
+  }
+  await kit.t.sweep();
+  board.setCap({ maxAgents: { projectRef: project, maxAgents: 3 } });
+  expect(await usage(kit.hub).resume(project.machineId, "person")).toBe(10);
+  await kit.t.sweep();
+  await kit.t.startsRecorded();
+  expect(direct).toEqual([]);
+  expect(board.agents(project)).toMatchObject({ running: 3, queued: 7 });
+  for (const [index, { thread, id }] of parked.entries()) {
+    expect(kit.ports.sends).toHaveLength(Math.min(index + 3, 10));
+    expect(kit.ports.sends[index]).toMatchObject({ thread, id });
+    kit.thread("thread.completed", thread.threadId, { runId: sendRunId(thread, id) });
+    await kit.t.sweep();
+    await kit.t.startsRecorded();
+  }
+  expect(board.agents(project)).toMatchObject({ running: 0, queued: 0 });
+  kit.hub.shutdown.abort();
+});
 
 async function limitedWriter() {
   const { hub, clock, t: tasks, threadRow, thread, ports, spawn, lead } = tasksKit();
@@ -51,9 +89,10 @@ test("a writer continued on a second subscription does not also restart on anoth
     continued.push(call.sessionId);
     return { kind: "sent", runId: call.runId, queued: false };
   };
-  queuePorts(hub).send = (target, message, id) => sendWith(hub, target, message, id);
+  ports.send = async (target, message, id) => void await sendWith(hub, target, message, id);
   await hit();
   await tasks.sweep();
+  await tasks.startsRecorded();
   expect(continued).toEqual(["s1"]);
   expect(accounts.threadAccountKey(machineId, "s1")).toBe(second);
   expect(tasks.get(task.taskId)).toMatchObject({ state: "running", profile, threadRef: { threadId: "s1" } });

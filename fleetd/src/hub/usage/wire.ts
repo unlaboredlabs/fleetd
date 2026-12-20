@@ -176,7 +176,8 @@ export const usage = (hub: Hub): Usage =>
           const area = leads(h);
           for (const lead of area.records.leadsList()) area.wakes.wakeOwed(lead.projectRef);
         },
-        sendContinue: async (thread, id) => {
+        sendContinue: async (thread, id, queueTask) => {
+          if (queueTask) return "queued";
           const message = prompts(h.db).forThread(thread.machineId, thread.threadId).render("usage.continue", {});
           bindUnlistedUsageInputs(h, thread, id);
           await queuePorts(h).send(thread, message, id);

@@ -68,6 +68,7 @@ export function start(hub: Hub): void {
   });
   // A steer to a task that isn't running waits in its next run's message.
   Object.assign(steerTasks(hub), {
+    hasSlot: (taskId: string) => t.hasSlot(taskId),
     message: async (caller: { projectRef: ProjectRef; by: string }, taskId: string, text: string, hold?: () => void) => void (await t.message(caller, taskId, text, hold)),
     takeBack: (taskId: string, message: string) => t.takeBack(taskId, message),
     holdMessage: (taskId: string, text: string, hold?: () => void) => t.holdMessage(taskId, text, hold),

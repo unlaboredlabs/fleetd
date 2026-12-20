@@ -20,7 +20,7 @@ import { constants } from "node:os";
 import { join } from "node:path";
 import { sendToNode } from "../../../cli/agent_mcp/socket.ts";
 import { followJob } from "../../../cli/mac_tool.ts";
-import { newCallId } from "../../../shared/lead_once.ts";
+import { dispatchMonitor } from "../../monitor_wake.ts";
 import { CODE_CHECKOUT, writerBase } from "../../../shared/lean_writer.ts";
 import { nowIso } from "../../util.ts";
 import { dedupe, signal, statOf, type Proc } from "../procs.ts";
@@ -347,6 +347,7 @@ class Live {
   #lastMonitor = 0;
   #pendingWakes = 0;
   readonly #nodeSocket: string | undefined;
+  readonly #taskMonitors: boolean;
   readonly #bench: boolean;
   readonly #writer: boolean;
   readonly #sessionStartHead: string | undefined;
@@ -370,6 +371,7 @@ class Live {
     this.pid = child.pid!;
     this.#allowed = sessionCgroups(new Set([sessionId]));
     this.#nodeSocket = env.FLEETD_THREAD_ID === sessionId ? env.FLEETD_NODE_SOCK : undefined;
+    this.#taskMonitors = env.FLEETD_TASK_MONITORS === "1";
     this.#bench = env.FLEETD_BENCH_GATE === "1";
     this.#writer = !this.#bench && isWriterSession(cwd, env);
     this.#sessionStartHead = this.#writer ? gitHead(cwd) : undefined;
@@ -461,30 +463,18 @@ class Live {
     this.#deliver();
   }
 
-  /** Use the node's masked session channel to dispatch a Monitor like any other turn. If the hub
-   * isn't reachable or predates this call, keep the old local wake; it consumes no instruction edit. */
-  async #dispatchMonitor(wake: string, text: string): Promise<boolean> {
-    if (!this.#nodeSocket) return false;
-    try {
-      const answer = await sendToNode(this.#nodeSocket, {
-        t: "lead_call", id: newCallId(process.pid, randomUUID()), cwd: this.cwd, threadId: this.sessionId,
-        call: { op: "monitor_wake", wake, text },
-      }, 35_000, 2_000);
-      return (answer.result as { runId?: string } | undefined)?.runId === `${this.sessionId}-monitor-${wake}`;
-    } catch {
-      return false;
-    }
-  }
-
   wakeFromMonitor(text: string): void {
     if (this.#phase !== "running") return;
     const wake = `${this.#spawnId}-${++this.#monitorSeq}`;
     const epoch = this.#monitorEpoch;
     this.#pendingWakes++;
     this.#monitorWakes = this.#monitorWakes.then(async () => {
-      if (this.#phase !== "running" || epoch !== this.#monitorEpoch) return;
-      if (await this.#dispatchMonitor(wake, text) || this.#bench) return;
-      if (this.#phase !== "running" || epoch !== this.#monitorEpoch) return;
+      const current = () => this.#phase === "running" && epoch === this.#monitorEpoch;
+      if (!current()) return;
+      const socket = this.#nodeSocket;
+      if (socket && await dispatchMonitor(this.sessionId, this.cwd, wake, text,
+        (frame) => sendToNode(socket, { t: "lead_call", ...frame }, 35_000, 2_000), this.#taskMonitors ? current : undefined)) return;
+      if (this.#taskMonitors || this.#bench || !current()) return;
       this.#command({ Send: { run_id: `${this.sessionId}-monitor-${wake}`, text, mode: "plain" } });
     }).finally(() => this.#pendingWakes--);
   }
@@ -710,6 +700,7 @@ class Live {
     );
     this.#queue.push(event);
     this.#queue.push({ WatchEnded: { tool_use_id: watchId } });
+    if (this.#taskMonitors) return this.wakeFromMonitor(wakeText);
     const runId = `${this.sessionId}-unpushed-${this.#spawnId}-${seq}`;
     this.#take(this.mapper.send(runId, wakeText, "plain"));
   }

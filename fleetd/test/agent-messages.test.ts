@@ -6,6 +6,7 @@ import { expect, test } from "bun:test";
 import { callOf } from "../src/cli/agent_mcp/index.ts";
 import { decodeFrame } from "../src/hub/lead_calls/decode.ts";
 import { leadCalls, type LeadCall } from "../src/hub/lead_calls/index.ts";
+import { slots } from "../src/hub/slots/index.ts";
 import { start as startSteering } from "../src/hub/steer/loops.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
 import { Registry } from "../src/hub/api/registry.ts";
@@ -35,6 +36,7 @@ async function setup() {
   const k = tasksKit();
   // The seams the steer and tasks areas set when they start (steer/loops.ts, tasks/loops.ts).
   Object.assign(steerTasks(k.hub), {
+    hasSlot: (taskId: string) => k.t.hasSlot(taskId),
     message: async (c: { projectRef: typeof P; by: string }, taskId: string, text: string, hold?: () => void) => void (await k.t.message(c, taskId, text, hold)),
     takeBack: (taskId: string, message: string) => k.t.takeBack(taskId, message),
     holdMessage: (taskId: string, text: string, hold?: () => void) => k.t.holdMessage(taskId, text, hold),
@@ -665,6 +667,24 @@ for (const wait of ["Monitor", "wait_ci", "ask_lead", "no wait"]) {
     kit.hub.shutdown.abort();
   });
 }
+
+test("a peer message racing the recipient's completion waits for a slot", async () => {
+  const kit = await setup();
+  const board = slots(kit.hub);
+  board.setCap({ cap: 1 });
+  kit.threadRow("s1", "completed");
+  kit.thread("thread.completed", "s1");
+  await kit.dm(["T1"], "Use the new pin");
+  expect(kit.boundary).toEqual([]);
+  expect(kit.ports.sends).toEqual([]);
+  expect(kit.t.get("T1")?.state).toBe("queued");
+  kit.thread("thread.completed", "s2");
+  await kit.t.sweep();
+  await kit.t.startsRecorded();
+  expect(kit.ports.sends).toHaveLength(1);
+  expect(kit.ports.sends[0]?.message).toContain("Use the new pin");
+  kit.hub.shutdown.abort();
+});
 
 test("a message to a finished agent that waits on wait_ci wakes it once, and its wait still fires later", async () => {
   const k = await setup();

@@ -313,7 +313,10 @@ describe("the service", () => {
       ownerOf: (t) => OWNERS[t.threadId],
       stillParked: () => true,
       accountOf: () => undefined,
-      sendContinue: async (t) => void fake.sent.push(t.threadId),
+      sendContinue: async (thread, _id, queueTask) => {
+        if (queueTask) return "queued";
+        fake.sent.push(thread.threadId);
+      },
     });
     const stop = new AbortController();
     void again.serve(stop.signal);
@@ -324,7 +327,8 @@ describe("the service", () => {
     fake.turn(fake.ms + 1000, "thread.started", "r1");
     fake.turn(fake.ms + 2000, "thread.completed", "r1");
     await again.drain();
-    expect(fake.sent).toEqual(["r1", "w1"]);
+    expect(fake.sent).toEqual(["r1"]);
+    expect(fake.last("usage.resumed")?.data).toMatchObject({ threads: [{ threadId: "w1", taskId: "T1", queued: true }] });
     expect(again.gate("devbox")).toBeUndefined();
     stop.abort();
   });

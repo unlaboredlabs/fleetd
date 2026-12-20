@@ -80,6 +80,7 @@ const WHY_PRE_PUSH =
 
 /** Denied to a task's agent: the ways past fleetd's pre-push gate an agent reaches for first. */
 export const TASK_DISALLOWED_WHY: Why<string> = [
+  ["Monitor", "Use fleetd's monitor tool so a wake waits for an agent slot."],
   ["Bash(git push *--no-verify*)", WHY_PRE_PUSH],
   ["Bash(git *core.hooksPath*)", WHY_PRE_PUSH],
   ["Bash(git *core.hookspath*)", WHY_PRE_PUSH],

@@ -117,6 +117,8 @@ export class StartError extends Error {
   }
 }
 
+export const startFailure = (message: string) => `Could not start: ${message.trim().replace(/\s+/gu, " ") || "The machine gave no reason."}`;
+
 /** A request id for one of the task's writes; it carries the task's creation time (a fresh database numbers from T1). */
 export function requestId(task: Task, parts: string[]): string {
   const created = parseMs(task.createdAt);

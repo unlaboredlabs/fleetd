@@ -40,6 +40,7 @@ const STOPPED: HubEventType[] = [
   "thread.waiting",
   "thread.usage_limited",
 ];
+const THREAD_EVENTS = [...RUNNING, ...STOPPED];
 
 export const priorityOf = (kind: TaskKind): SlotPriority => (kind === "review" ? "review" : "work");
 
@@ -239,7 +240,7 @@ function load(db: HubDb): Board {
 export class Slots {
   private readonly listeners: ReleaseListener[] = [];
   /** The event log's head when the board was loaded; `run` follows from here. */
-  private readonly cursor: number;
+  private cursor: number;
 
   /**
    * Loads the board and rebuilds held claims from each bound thread's stored status; `run` then follows thread events
@@ -249,7 +250,7 @@ export class Slots {
     private readonly db: HubDb,
     private readonly clock: Clock,
     hubStore: HubStore,
-    log: EventLog,
+    private readonly log: EventLog,
     private readonly board: Board = load(db),
   ) {
     board.tick(clock.now());
@@ -267,28 +268,34 @@ export class Slots {
 
   /** Follows thread events until `signal` aborts: a task's thread running holds its slot, stopping frees it. */
   async run(log: EventLog, signal: AbortSignal): Promise<void> {
-    const types = [...RUNNING, ...STOPPED];
-    let cursor = this.cursor;
     while (!signal.aborted) {
       let page: Awaited<ReturnType<EventLog["wait"]>>;
       try {
-        page = await log.wait({ cursor, types, timeoutSec: 3600 }, signal);
+        page = await log.wait({ cursor: this.cursor, types: THREAD_EVENTS, timeoutSec: 3600 }, signal);
       } catch (error) {
         console.warn("slots: event wait failed:", error);
         await Bun.sleep(1000);
         continue;
       }
       if (signal.aborted) return;
-      cursor = page.cursor;
-      for (const event of page.events) {
-        if (event.machineId === undefined || event.threadId === undefined) continue;
-        try {
-          this.observe(event.machineId, event.threadId, RUNNING.includes(event.type));
-        } catch (error) {
-          console.warn("slots: thread event not applied:", error);
-        }
+      this.apply(page);
+    }
+  }
+
+  catchUp(): void {
+    while (this.cursor < this.log.head()) this.apply(this.log.page(this.cursor, THREAD_EVENTS));
+  }
+
+  private apply(page: ReturnType<EventLog["page"]>): void {
+    for (const event of page.events) {
+      if (event.seq <= this.cursor || event.machineId === undefined || event.threadId === undefined) continue;
+      try {
+        this.observe(event.machineId, event.threadId, RUNNING.includes(event.type));
+      } catch (error) {
+        console.warn("slots: thread event not applied:", error);
       }
     }
+    this.cursor = Math.max(this.cursor, page.cursor);
   }
 
   /**

@@ -1,12 +1,15 @@
 // The tasks core (recovery, breaker, ci_wait and their tests): spawn, start,
 // queue, end, recovery, PR lookups, message, cancel, caps and CI waits, against fake ports.
 import { expect, test } from "bun:test";
-import { sendRunId } from "../src/hub/executor/sessions.ts";
-import { chat } from "../src/hub/chat/index.ts";
+import { rows } from "../src/hub/agents/index.ts";
 import { row } from "../src/hub/agents/sort.ts";
+import { chat } from "../src/hub/chat/index.ts";
 import { apply as checklistApply, read as checklistRead } from "../src/hub/checklist/index.ts";
+import { executors } from "../src/hub/executor/index.ts";
+import { sendRunId } from "../src/hub/executor/sessions.ts";
 import { leadCalls } from "../src/hub/lead_calls/index.ts";
 import { decodeFrame } from "../src/hub/lead_calls/decode.ts";
+import { registerLeadCalls } from "../src/hub/leads/calls.ts";
 import { slots } from "../src/hub/slots/index.ts";
 import { events } from "../src/hub/store/events.ts";
 import { pollCiWaits, summary, targetOf } from "../src/hub/tasks/ci_wait.ts";
@@ -102,6 +105,61 @@ test("a lead past 32 open tasks is not refused: spawns past the bot's max agents
   const all = Array.from({ length: 40 }, (_, i) => k.t.get(`T${i + 1}`)!.state);
   expect(all.filter((s) => s === "running")).toHaveLength(most);
   expect(all.filter((s) => s === "queued")).toHaveLength(40 - most);
+});
+
+test.each(["bot", "machine", "workspace"])("ten Monitor wakes share three %s slots, oldest wake first", async (limit) => {
+  const kit = tasksKit();
+  registerLeadCalls(kit.hub);
+  const direct: string[] = [];
+  executors(kit.hub).call = async (_machine, _op, call) => {
+    if (call.op !== "send") throw new Error("expected send");
+    direct.push(call.text);
+    return { kind: "sent", runId: call.runId, queued: false };
+  };
+  const agents: Task[] = [];
+  for (let index = 0; index < 10; index++) agents.unshift(await kit.spawn(`Part ${index}`, "read"));
+  for (const agent of agents) kit.thread("thread.completed", agent.threadRef!.threadId);
+  const board = slots(kit.hub);
+  board.setCap(limit === "bot" ? { maxAgents: { projectRef: P, maxAgents: 3 } } : limit === "machine" ? { machine: { machineId: P.machineId, maxAgents: 3 } } : { cap: 3 });
+  let sequence = 0;
+  const notify = async (agent: Task, text: string) => {
+    const threadId = agent.threadRef!.threadId;
+    const wake = `12345678-${++sequence}`;
+    const reply = await leadCalls(kit.hub).answer(P.machineId, {
+      id: wake, cwd: "/home/me/shop", threadId, call: { op: "monitor_wake", wake, text },
+    });
+    expect(reply).toMatchObject({ result: { runId: `${threadId}-monitor-${wake}` } });
+  };
+  await Promise.all(agents.map((agent) => notify(agent, agent.title)));
+  await kit.t.startsRecorded();
+  board.catchUp();
+  expect(direct).toHaveLength(0);
+  expect(board.agents(P)).toMatchObject({ running: 3, queued: 7 });
+  await notify(agents[3]!, "next line");
+  for (const [index, agent] of agents.entries()) {
+    expect(kit.ports.sends).toHaveLength(Math.min(3 + index, 10));
+    expect(board.agents(P).running).toBe(Math.min(3, 10 - index));
+    const sent = kit.ports.sends[index]!;
+    expect(sent.thread).toEqual(agent.threadRef!);
+    expect(sent.message).toBe(index === 3 ? `${agent.title}\n\nnext line` : agent.title);
+    kit.thread("thread.completed", sent.thread.threadId, { runId: sendRunId(sent.thread, sent.id) });
+    await kit.t.sweep();
+    await kit.t.startsRecorded();
+  }
+  expect(board.agents(P)).toMatchObject({ running: 0, queued: 0 });
+  kit.hub.shutdown.abort();
+});
+
+test("a failed start gives the agent row and the lead the same reason", async () => {
+  const kit = tasksKit();
+  kit.ports.launchErrors.push(new PortError(false, "Checkout failed:\n  the disk is full."));
+  const task = await kit.spawn("Tests", "read");
+  const [agents] = rows(kit.hub, key("read"), P, task.createdAt, 10);
+  const reason = "Could not start: Checkout failed: the disk is full.";
+  expect(agents[0]).toMatchObject({ status: "failed", statusReason: reason });
+  expect(kit.ports.wakes).toHaveLength(1);
+  expect(kit.ports.wakes[0]?.text).toContain(reason);
+  kit.hub.shutdown.abort();
 });
 
 test("a node stop resumes the task in its thread with the recover note; a second exit escalates", async () => {
@@ -373,8 +431,11 @@ test("ask_lead, brief_read and wait_ci answer a task's own agent; the lead calls
 
 test("wait_ci takes only a run or PR of the task's bot, and a finished one wakes the task", async () => {
   const k = tasksKit();
-  void k.t.run();
   await k.spawn("CI", "read");
+  k.threadRow("s1", "running");
+  await k.spawn("Next", "read");
+  const board = slots(k.hub);
+  board.setCap({ cap: 1 });
   k.hub.db.conn
     .query("INSERT INTO repos (machine_id, project_id, checkout_machine_id, checkout_project_id, name, repo_key) VALUES ('lab-a', 'p1', 'lab-a', 'p1', 'shop', 'github.com/acme/shop')")
     .run();
@@ -390,6 +451,15 @@ test("wait_ci takes only a run or PR of the task's bot, and a finished one wakes
   expect(await pollCiWaits(k.t, k.hub.db.conn, k.clock.ms, reads)).toBe(0);
   read = { kind: "finished", conclusion: "failure", label: "ci", failing: ["rust", "bun"], total: 5 };
   expect(await pollCiWaits(k.t, k.hub.db.conn, k.clock.ms, reads)).toBe(1);
+  expect(k.ports.sends).toEqual([]);
+  k.threadRow("s1", "completed");
+  k.thread("thread.completed", "s1");
+  await k.t.sweep();
+  expect(k.ports.sends).toEqual([]);
+  k.thread("thread.completed", "s2");
+  await k.t.sweep();
+  await k.t.startsRecorded();
+  expect(k.ports.sends).toHaveLength(1);
   expect(k.ports.sends.at(-1)?.message).toBe(
     "CI you waited on (wait_ci) finished: https://github.com/acme/shop/actions/runs/42 (ci) ended failure: 2 of 5 jobs failed: rust, bun.",
   );
