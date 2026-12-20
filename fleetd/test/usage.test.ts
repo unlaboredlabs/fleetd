@@ -46,6 +46,7 @@ test("capacity recovery never switches leads or writers into or out of Grok Buil
   const codex = pick("gpt-6.3-astra");
   const models = ["claude", "openai", "xai"].flatMap(company => catalogOf(company))
     .filter(model => [grok.model, claude.model, codex.model].includes(model.id)).map(model => aiModel(model));
+  expect(models).toHaveLength(3);
   expect(capacityAlternatives(grok, claude, models)).toEqual([]);
   expect(capacityAlternatives(pick("xai/custom"), codex, models)).toEqual([]);
   expect(capacityAlternatives(claude, grok, models)).toEqual([codex]);
