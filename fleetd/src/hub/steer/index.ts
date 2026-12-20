@@ -344,12 +344,8 @@ export function guardHandoff(hub: Hub, runId: string): () => void {
   };
 }
 
-/**
- * The tasks area is about to send a task's next run, whose message carries every held steer in the order they came.
- * All become that run's: the newest is the tag and the older ones its riders.
- */
-export function takeHeld(hub: Hub, taskId: string, thread: ThreadRef, clientRequestId: string | { runId: string }): { id: string; riders: string[] } | undefined {
-  const held = steers.heldForTask(hub.db, taskId);
+export function takeHeld(hub: Hub, taskId: string, thread: ThreadRef, clientRequestId: string | { runId: string }, message?: string): { id: string; riders: string[] } | undefined {
+  const held = steers.heldForTask(hub.db, taskId, message);
   const last = held.pop();
   if (!last) return undefined;
   const runId = typeof clientRequestId === "string" ? sendRunId(thread, clientRequestId) : clientRequestId.runId;

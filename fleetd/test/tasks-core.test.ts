@@ -17,10 +17,11 @@ import { store } from "../src/hub/store/hub_store.ts";
 import { pollCiWaits, summary, targetOf } from "../src/hub/tasks/ci_wait.ts";
 import { leadCall } from "../src/hub/tasks/calls.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
-import { PortError } from "../src/hub/tasks/ports.ts";
+import { PortError, type TaskPorts } from "../src/hub/tasks/ports.ts";
 import { ToolError } from "../src/shared/errors.ts";
 import type { HubEventType, Steer, Task } from "../src/shared/contracts.ts";
 import * as steerStore from "../src/hub/steer/store.ts";
+import { onReceipt, send, steerTasks, takeHeld } from "../src/hub/steer/index.ts";
 import { P, tasksKit, until } from "./tasks-kit.ts";
 import { key } from "./work-kit.ts";
 import { KEY_GONE_MARK } from "../src/shared/sessions.ts";
@@ -183,6 +184,37 @@ test("each queued Monitor gets its own turn and a CI message keeps its own ID", 
     else expect(runId).toBe(`s1-monitor-12345678-${index === 0 ? 1 : 2}`);
     kit.threadRow("s1", "running");
     kit.thread("thread.started", "s1", { runId });
+  }
+  kit.hub.shutdown.abort();
+});
+
+test("a steer queued behind CI and a Monitor stays held until its own turn", async () => {
+  const kit = tasksKit();
+  registerLeadCalls(kit.hub);
+  const task = await kit.spawn("Bench", "read");
+  kit.threadRow("s1", "running");
+  Object.assign(steerTasks(kit.hub), { message: kit.t.message.bind(kit.t), hasSlot: kit.t.hasSlot.bind(kit.t), answered: kit.t.answered.bind(kit.t) });
+  const ports: TaskPorts = kit.ports;
+  ports.takeHeld = (...args) => takeHeld(kit.hub, ...args);
+  ports.sendSteer = async (thread, message, id, tag) => {
+    await kit.ports.send(thread, message, id);
+    onReceipt(kit.hub, P.machineId, { sessionId: "s1", runId: sendRunId(thread, id), steerId: tag.id, stage: "delivered", at: new Date(kit.clock.ms).toISOString() });
+  };
+  await kit.t.message({ ...kit.lead, by: "ci" }, task.taskId, "CI done");
+  await leadCalls(kit.hub).answer(P.machineId, {
+    id: "wake", cwd: "/home/me/shop", threadId: "s1", call: { op: "monitor_wake", wake: "12345678-1", text: "build" },
+  });
+  const steer = await send(kit.hub, { kind: "lead", project: P, agent: { kind: "lead" } }, {
+    target: { taskId: task.taskId }, text: "Use blue", mode: "queue", refs: [], attached: [], clientRequestId: "color",
+  });
+  for (const [index, text] of ["CI done", "build", "Use blue"].entries()) {
+    kit.threadRow("s1", "completed");
+    kit.thread("thread.completed", "s1");
+    await kit.t.sweep();
+    await kit.t.startsRecorded();
+    expect(kit.ports.sends[index]?.message).toContain(text);
+    expect(steerStore.get(kit.hub.db, steer.id)?.steer.stage).toBe(index < 2 ? "queued" : "delivered");
+    expect(steerStore.isHeld(kit.hub.db, steer.id)).toBe(index < 2);
   }
   kit.hub.shutdown.abort();
 });

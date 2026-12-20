@@ -1049,13 +1049,14 @@ export class Tasks {
       if (start.fresh && task.threadRef && this.ports.isConnected(task.threadRef.machineId)) {
         await this.stopSupersededThread(task.threadRef);
       }
-      const id = start.continuing && !start.compact && stored.monitorRunId ? `fleetd-monitor:${stored.monitorRunId}`
+      const id = start.continuing && !start.compact && stored.monitorRunId && task.threadRef && !this.monitorOvertaken(task.threadRef, stored.monitorRunId)
+        ? `fleetd-monitor:${stored.monitorRunId}`
         : task.parked && task.threadRef && start.continuing ? usageContinueId(task.threadRef, task.parked.since) : requestId(task, [String(task.attempt)]);
       if (start.handoff !== undefined) {
-        if (stored.pendingMessage !== undefined) {
+        if (stored.pendingMessage !== undefined && !stored.monitorRunId) {
           const { machineId } = this.checkoutOf(task);
           const { sessionId, runId } = launchIds(machineId, id);
-          steer = this.ports.takeHeld(task.taskId, { machineId, threadId: sessionId }, { runId });
+          steer = this.ports.takeHeld(task.taskId, { machineId, threadId: sessionId }, { runId }, stored.pendingMessage);
           if (steer) endHandoff = guardHandoff(this.hub, runId);
         }
         started = await this.launch(task, pending(start.handoff), steer);
@@ -1066,7 +1067,7 @@ export class Tasks {
         const message = start.compact
           ? COMPACT
           : pending(start.recovering && task.recovery ? this.recoverNote(thread, task.recovery, doing) : undefined);
-        if (!start.compact && !stored.monitorRunId) steer = this.ports.takeHeld(task.taskId, thread, id);
+        if (!start.compact && !stored.monitorRunId) steer = this.ports.takeHeld(task.taskId, thread, id, message);
         if (steer) await this.ports.sendSteer(thread, message, id, steer, task.attempt);
         else await this.ports.send(thread, message, id, task.attempt);
         // The node runs a send under the run id its request id gives.
@@ -1688,7 +1689,7 @@ export class Tasks {
   /** Sends a message held for the task into the run a person started in its thread; its lead is told when it can't. */
   private async deliver(task: Task, thread: ThreadRef, text: string): Promise<void> {
     const id = requestId(task, ["msg", crypto.randomUUID()]);
-    const steer: HeldSteer | undefined = this.ports.takeHeld(task.taskId, thread, id);
+    const steer: HeldSteer | undefined = this.ports.takeHeld(task.taskId, thread, id, text);
     try {
       if (steer) await this.ports.sendSteer(thread, text, id, steer);
       else await this.ports.send(thread, text, id);
@@ -1725,6 +1726,16 @@ export class Tasks {
       )
       .get(thread.machineId, thread.threadId, run);
     return row?.seq ?? 0;
+  }
+
+  private monitorOvertaken(thread: ThreadRef, runId: string): boolean {
+    const split = runId.lastIndexOf("-") + 1;
+    return !!this.db.query<{ seq: number }, [string, string, string, string]>(
+      `SELECT seq FROM events WHERE machine_id = ?1 AND json_extract(data, '$.threadId') = ?2
+         AND type IN ('thread.started', 'thread.completed', 'thread.failed', 'thread.interrupted', 'thread.usage_limited')
+         AND type = 'thread.started' AND instr(json_extract(data, '$.data.runId'), ?3) = 1
+         AND CAST(substr(json_extract(data, '$.data.runId'), length(?3) + 1) AS INTEGER) > CAST(?4 AS INTEGER) LIMIT 1`,
+    ).get(thread.machineId, thread.threadId, runId.slice(0, split), runId.slice(split));
   }
 
   private resumedLimit(seq: number): "queued" | "sent" | undefined {
@@ -2612,7 +2623,7 @@ export class Tasks {
           }
           // It started while the steer waited on the lock. Bind its receipt to this send, not the previous start.
           const id = requestId(task, ["msg", crypto.randomUUID()]);
-          const steer = hold ? this.ports.takeHeld(taskId, thread, id) : undefined;
+          const steer = hold ? this.ports.takeHeld(taskId, thread, id, text) : undefined;
           // A busy node may take a while to take it (the executor's `callPatient`): other tasks' calls go on.
           handedOver = true;
           release();

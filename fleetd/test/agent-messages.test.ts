@@ -50,7 +50,7 @@ async function setup() {
       return task ? k.t.closedOrder(task) : undefined;
     },
   });
-  k.ports.takeHeld = ((taskId: string, thread: never, id: string) => takeHeld(k.hub, taskId, thread, id)) as never;
+  k.ports.takeHeld = (...args) => takeHeld(k.hub, ...args);
   k.ports.rehold = ((id: string, failure?: string) => rehold(k.hub, id, failure)) as never;
   // A running agent's message goes through the write queue to its node.
   const boundary: string[] = [];

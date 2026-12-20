@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { sendRunId } from "../../src/hub/executor/sessions.ts";
 import { leadCalls } from "../../src/hub/lead_calls/index.ts";
 import { registerLeadCalls } from "../../src/hub/leads/calls.ts";
+import { slots } from "../../src/hub/slots/index.ts";
 import { PortError } from "../../src/hub/tasks/ports.ts";
 import { TaskRecords } from "../../src/hub/tasks/records.ts";
 import { LeadRelay, type LeadCallFrame } from "../../src/node/lead/channel.ts";
@@ -17,13 +18,19 @@ import { NodeStore } from "../../src/node/sessions/store.ts";
 import { P, tasksKit } from "../tasks-kit.ts";
 import { gitRepo, hubCalls, sessionConfig } from "./session-kit.ts";
 
-test("an adopted host receives one driver input if the Monitor reply drops after dispatch", async () => {
+test.each(["after dispatch", "after an earlier wake queued"])("an adopted host receives each input once if the Monitor reply drops %s", async scenario => {
   const kit = tasksKit();
+  const queued = scenario === "after an earlier wake queued";
   registerLeadCalls(kit.hub);
+  slots(kit.hub).setCap({ cap: 1 });
   await kit.spawn("Bench", "read");
   kit.threadRow("s1", "completed");
   kit.thread("thread.completed", "s1");
   await kit.t.sweep();
+  if (queued) {
+    await kit.spawn("Other", "read");
+    kit.threadRow("s2", "running");
+  }
   const relay = new LeadRelay();
   const drop = relay.attach(async frame => {
     await leadCalls(kit.hub).answer(P.machineId, { ...frame, cwd: "/home/me/shop" } as never);
@@ -31,26 +38,36 @@ test("an adopted host receives one driver input if the Monitor reply drops after
     drop();
   }, []);
   const barrier = Promise.withResolvers<void>();
+  const notices: string[] = [];
   const server = createServer(socket => socket.once("data", async data => {
     const frame: LeadCallFrame = JSON.parse(data.toString());
     if (String(frame.call.text).includes('"barrier"')) {
       socket.end(JSON.stringify({ t: "lead_result", id: frame.id, result: { runId: `s1-monitor-${frame.call.wake}` } }) + "\n");
       barrier.resolve();
-    } else socket.end(JSON.stringify({ t: "lead_result", ...await relay.call(frame) }) + "\n");
+      return;
+    }
+    notices.push(String(frame.call.text));
+    const result = queued && notices.length === 1
+      ? await leadCalls(kit.hub).answer(P.machineId, { ...frame, cwd: "/home/me/shop" } as never)
+      : await relay.call(frame);
+    socket.end(JSON.stringify({ t: "lead_result", ...result }) + "\n");
   }));
   const path = join(tmpdir(), `drop-${crypto.randomUUID().slice(0, 8)}.sock`);
   await new Promise<void>(resolve => server.listen(path, resolve));
   const mapper = new StreamMapper("s1", classify);
   const send = mapper.send.bind(mapper);
   const inputs: string[] = [];
+  const messages: string[] = [];
   mapper.send = (id, text, ...args) => {
     inputs.push(id);
+    messages.push(text);
     return send(id, text, ...args);
   };
   const child = `
     import { sendMonitorRequest } from ${JSON.stringify(import.meta.resolve("../../src/node/runner/host/monitor.ts"))};
     const arm = description => sendMonitorRequest(process.env.FLEETD_MONITOR_SOCK, { command: "true", description });
     await arm("build");
+    if (${queued}) await arm("check");
     let first = true;
     for await (const chunk of Bun.stdin.stream()) {
       if (first) await arm("barrier");
@@ -64,7 +81,21 @@ test("an adopted host receives one driver input if the Monitor reply drops after
     kit.ports.send = async (thread, text, id) => host!.command({ Send: { run_id: sendRunId(thread, id), text, mode: "plain" } });
     host = await startSession(process.execPath, ["-e", child], "s1", crypto.randomUUID(), () => {}, mapper);
     await barrier.promise;
-    expect(inputs).toEqual([expect.stringMatching(/^s1-monitor-[a-f0-9]{8}-1$/)]);
+    if (queued) {
+      expect(inputs).toEqual([expect.stringMatching(/^s1-monitor-[a-f0-9]{8}-2$/)]);
+      const runId = inputs[0]!;
+      kit.threadRow("s1", "running");
+      kit.thread("thread.started", "s1", { runId });
+      await kit.t.sweep();
+      kit.threadRow("s1", "completed");
+      kit.thread("thread.completed", "s1", { runId });
+      await kit.t.sweep();
+      kit.threadRow("s2", "completed");
+      kit.thread("thread.completed", "s2");
+      await kit.t.sweep();
+      await kit.t.startsRecorded();
+      expect(messages).toEqual([notices[1]!, notices[0]!]);
+    } else expect(inputs).toEqual([expect.stringMatching(/^s1-monitor-[a-f0-9]{8}-1$/)]);
   } finally {
     for (const [key, value] of prior) {
       if (value === undefined) delete process.env[key];
