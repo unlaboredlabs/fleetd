@@ -9,6 +9,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { policyPath, VERSION } from "../src/node/browser/agent_browser.ts";
+import { sealedRefusal } from "../src/node/browser/guard.ts";
 import { type Kind, pinned, refusal, shape, writes } from "../src/node/browser/shapes.ts";
 import { chrome, fakeVault, rig, testTls, THREAD } from "./browser_rig.ts";
 
@@ -239,16 +240,18 @@ test("CI has what the shapes test needs", () => {
   expect(chrome, "a Chrome (FLEETD_TEST_CHROME)").toBeTruthy();
 });
 
-test.skipIf(!BINARY || !chrome)("agent-browser sees and selects a presentational cross-origin frame that renamed its window", async () => {
+test.skipIf(!BINARY || !chrome)("agent-browser selects a renamed cross-origin frame and can click, fill and scroll refs after a vault fill", async () => {
   const html = (body: string) => new Response(body, { headers: { "content-type": "text/html" } });
   const widget = Bun.serve({
     hostname: "127.0.0.1", port: 0, tls: testTls(),
-    fetch: () => html(`<script>window.name='Widget'</script><label>Email or Phone Number<input id=email></label>`),
+    fetch: () => html(`<script>window.name='Widget'</script><label>Email or Phone Number<input id=email></label>
+      <button onclick="this.textContent='Selected'">Continue</button>
+      <label>Notes<textarea oninput="this.setAttribute('aria-label', this.value === 'hello' ? 'Saved' : 'Notes')"></textarea></label>`),
   });
   const login = `https://localhost:${widget.port}/`;
   const shell = Bun.serve({
     hostname: "127.0.0.1", port: 0, tls: testTls(),
-    fetch: () => html(`<iframe role=none name=auth id=auth-widget src="${login}"></iframe>`),
+    fetch: () => html(`<iframe role=none name=auth id=auth-widget src="${login}"></iframe><button id=done>Done</button>`),
   });
   const site = `https://127.0.0.1:${shell.port}/`;
   const ref = "op://Team/Widget/username";
@@ -257,8 +260,9 @@ test.skipIf(!BINARY || !chrome)("agent-browser sees and selects a presentational
   browser.broker.credentials.vaultFor = fakeVault({ [ref]: user }, [site, login]).vaultFor;
   const dir = mkdtempSync(join(tmpdir(), "fleetd-widget-"));
   const started = await browser.call("session_start", { purpose: "Embedded sign-in" });
+  const trace = relay(String(started.result!.cdp));
   const env = {
-    PATH: "/usr/bin:/bin", HOME: dir, AGENT_BROWSER_CDP: String(started.result!.cdp), AGENT_BROWSER_SOCKET_DIR: join(dir, "sockets"),
+    PATH: "/usr/bin:/bin", HOME: dir, AGENT_BROWSER_CDP: trace.url, AGENT_BROWSER_SOCKET_DIR: join(dir, "sockets"),
     AGENT_BROWSER_SESSION: "widget", AGENT_BROWSER_ACTION_POLICY: policyPath(browser.home, THREAD),
   };
   const run = async (...args: string[]) => {
@@ -278,8 +282,32 @@ test.skipIf(!BINARY || !chrome)("agent-browser sees and selects a presentational
     expect(sealed.text).toContain('textbox "Email or Phone Number"');
     expect(sealed.text).not.toContain(user);
     expect((await run("get", "value", "#email")).code).not.toBe(0);
+    expect((await run("eval", "document.title")).code).not.toBe(0);
+    const button = sealed.text.match(/button "Continue" \[ref=(e\d+)\]/)?.[1];
+    const notes = sealed.text.match(/textbox "Notes" \[ref=(e\d+)\]/)?.[1];
+    expect(button, sealed.text).toBeDefined();
+    expect(notes, sealed.text).toBeDefined();
+    for (const command of [["click", `@${button}`], ["fill", `@${notes}`, "hello"], ["scroll", "down", "100", "-s", `@${notes}`]]) {
+      const result = await run(...command);
+      expect(result.code, `${command[0]}: ${result.text}`).toBe(0);
+    }
+    const after = await run("snapshot", "-i");
+    expect(after.text).toContain('button "Selected"');
+    expect(after.text).toContain('textbox "Saved"');
+    expect(after.text).not.toContain(user);
+    expect((await run("frame", "main")).code).toBe(0);
+    const clicked = await run("click", "#done");
+    expect(clicked.code, clicked.text).toBe(0);
+    const inspect = trace.seen.find(([kind, script]) => kind === "function" && script.includes("el.value"))![1];
+    const params = { functionDeclaration: inspect };
+    expect(sealedRefusal("Runtime.callFunctionOn", params)).toBeUndefined();
+    expect(params.functionDeclaration).not.toMatch(/el\.(value|innerText|selectionStart|selectionEnd)/);
+    for (const altered of [inspect.replace("'password'", "'text'"), inspect.replace("el.value", "this.value")]) {
+      expect(sealedRefusal("Runtime.callFunctionOn", { functionDeclaration: altered })).toContain("refused");
+    }
   } finally {
     await run("close");
+    trace.stop();
     await browser.done();
     shell.stop(true);
     widget.stop(true);

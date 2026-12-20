@@ -5,7 +5,7 @@
 //
 // New driver commands need separate review before admission. 0.45.1 adds only element geometry for clicks here.
 
-import { refusal as scriptRefusal } from "./shapes.ts";
+import { refusal as scriptRefusal, sealedDriverFunction } from "./shapes.ts";
 
 /** The CDP commands the driver may send. */
 export const AGENT_BROWSER_METHODS: ReadonlySet<string> = new Set([
@@ -297,6 +297,13 @@ export function sealedRefusal(method: string, params: Record<string, unknown>): 
   if (method === "Runtime.evaluate" || method === "Runtime.callFunctionOn") {
     const [script, kind] =
       method === "Runtime.evaluate" ? [params.expression, "script" as const] : [params.functionDeclaration, "function" as const];
+    if (kind === "function" && typeof script === "string") {
+      const safe = sealedDriverFunction(script);
+      if (safe !== undefined) {
+        params.functionDeclaration = safe;
+        return undefined;
+      }
+    }
     const why = scriptRefusal(typeof script === "string" ? script : "", kind);
     return why
       ? `This script is refused: this browser session filled a login from 1Password, so it runs only agent-browser's own scripts, and ${why}. Use agent-browser's snapshot, get, click, fill and scroll; start a new session for anything else.`
