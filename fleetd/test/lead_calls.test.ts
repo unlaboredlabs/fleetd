@@ -180,7 +180,7 @@ test("a repeated callId from the same session is answered once and acts once", a
 
 test("a Monitor can dispatch only to its own session", async () => {
   registerLeadCalls(hub);
-  const wake = { op: "monitor_wake", wake: "12345678-1", text: "count ready" };
+  const wake = { op: "monitor_wake", queued: true, wake: "12345678-1", text: "count ready" };
   expect(error(await answer("/work/app", wake))?.code).toBe("forbidden");
   expect(error(await answer("/work/app", wake, "th-other"))?.code).toBe("forbidden");
   const board = slots(hub);

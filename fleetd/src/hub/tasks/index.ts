@@ -1049,8 +1049,7 @@ export class Tasks {
       if (start.fresh && task.threadRef && this.ports.isConnected(task.threadRef.machineId)) {
         await this.stopSupersededThread(task.threadRef);
       }
-      const id = start.continuing && !start.compact && stored.monitorRunId && task.threadRef && !this.monitorOvertaken(task.threadRef, stored.monitorRunId)
-        ? `fleetd-monitor:${stored.monitorRunId}`
+      const id = start.continuing && !start.compact && stored.monitorRunId ? `fleetd-monitor:${stored.monitorRunId}`
         : task.parked && task.threadRef && start.continuing ? usageContinueId(task.threadRef, task.parked.since) : requestId(task, [String(task.attempt)]);
       if (start.handoff !== undefined) {
         if (stored.pendingMessage !== undefined && !stored.monitorRunId) {
@@ -1728,16 +1727,6 @@ export class Tasks {
     return row?.seq ?? 0;
   }
 
-  private monitorOvertaken(thread: ThreadRef, runId: string): boolean {
-    const split = runId.lastIndexOf("-") + 1;
-    return !!this.db.query<{ seq: number }, [string, string, string, string]>(
-      `SELECT seq FROM events WHERE machine_id = ?1 AND json_extract(data, '$.threadId') = ?2
-         AND type IN ('thread.started', 'thread.completed', 'thread.failed', 'thread.interrupted', 'thread.usage_limited')
-         AND type = 'thread.started' AND instr(json_extract(data, '$.data.runId'), ?3) = 1
-         AND CAST(substr(json_extract(data, '$.data.runId'), length(?3) + 1) AS INTEGER) > CAST(?4 AS INTEGER) LIMIT 1`,
-    ).get(thread.machineId, thread.threadId, runId.slice(0, split), runId.slice(split));
-  }
-
   private resumedLimit(seq: number): "queued" | "sent" | undefined {
     const row = this.db.query<{ queued: number | null }, [number]>(`SELECT json_extract(sent.value, '$.queued') AS queued FROM events, json_each(events.data, '$.data.threads') AS sent
       WHERE events.type = 'usage.resumed' AND events.seq > ?1 AND json_extract(sent.value, '$.limitSeq') = ?1 LIMIT 1`).get(seq);
@@ -1983,16 +1972,6 @@ export class Tasks {
         const startedId = typeof (event.data as Record<string, unknown> | undefined)?.runId === "string"
           ? ((event.data as Record<string, unknown>).runId as string)
           : undefined;
-        const turns = pendingTurns(stored);
-        if (task.state === "queued" && startedId && turns.some(turn => turn.monitorRunId === startedId)) {
-          const remaining = turns.filter(turn => turn.monitorRunId !== startedId);
-          if (remaining.length) this.put(withTurns(task, remaining));
-          else {
-            const { queuedReason, endedAt, ...rest } = task;
-            this.put({ task: { ...rest, state: "running" } });
-          }
-          return;
-        }
         if (recovering && startedId !== undefined && this.recoveringRun.get(task.taskId) === startedId) {
           console.info(`stale thread.started for dead run ignored while recovering (${task.taskId}, run ${startedId})`);
           return;

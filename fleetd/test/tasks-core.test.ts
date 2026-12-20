@@ -132,7 +132,7 @@ test.each(["bot", "machine", "workspace"])("ten Monitor wakes share three %s slo
     const threadId = agent.threadRef!.threadId;
     const wake = `12345678-${++sequence}`;
     const reply = await leadCalls(kit.hub).answer(P.machineId, {
-      id: wake, cwd: "/home/me/shop", threadId, call: { op: "monitor_wake", wake, text },
+      id: wake, cwd: "/home/me/shop", threadId, call: { op: "monitor_wake", queued: true, wake, text },
     });
     expect(reply).toMatchObject({ result: { runId: `${threadId}-monitor-${wake}` } });
   };
@@ -163,7 +163,7 @@ test("each queued Monitor gets its own turn and a CI message keeps its own ID", 
   const agent = await kit.spawn("Bench", "read");
   kit.threadRow("s1", "running");
   const wake = (seq: number) => leadCalls(kit.hub).answer(P.machineId, {
-    id: `wake${seq}`, cwd: "/home/me/shop", threadId: "s1", call: { op: "monitor_wake", wake: `12345678-${seq}`, text: "same line" },
+    id: `wake${seq}`, cwd: "/home/me/shop", threadId: "s1", call: { op: "monitor_wake", queued: true, wake: `12345678-${seq}`, text: "same line" },
   });
   await wake(1);
   await kit.t.holdMessage(agent.taskId, "same line");
@@ -202,7 +202,7 @@ test("a steer queued behind CI and a Monitor stays held until its own turn", asy
   };
   await kit.t.message({ ...kit.lead, by: "ci" }, task.taskId, "CI done");
   await leadCalls(kit.hub).answer(P.machineId, {
-    id: "wake", cwd: "/home/me/shop", threadId: "s1", call: { op: "monitor_wake", wake: "12345678-1", text: "build" },
+    id: "wake", cwd: "/home/me/shop", threadId: "s1", call: { op: "monitor_wake", queued: true, wake: "12345678-1", text: "build" },
   });
   const steer = await send(kit.hub, { kind: "lead", project: P, agent: { kind: "lead" } }, {
     target: { taskId: task.taskId }, text: "Use blue", mode: "queue", refs: [], attached: [], clientRequestId: "color",
@@ -326,44 +326,6 @@ test.each([true, false])("a native wake before dispatch keeps the next agent que
   await kit.t.sweep();
   await kit.t.startsRecorded();
   expect(kit.t.get(waiting.taskId)?.state).toBe("running");
-  kit.hub.shutdown.abort();
-});
-
-test.each(["running", "completed"])("a %s local fallback for a queued Monitor cannot consume the next notification", async (status) => {
-  const kit = tasksKit();
-  registerLeadCalls(kit.hub);
-  slots(kit.hub).setCap({ cap: 1 });
-  await kit.spawn("Bench", "read");
-  kit.threadRow("s1", "completed");
-  kit.thread("thread.completed", "s1");
-  await kit.t.sweep();
-  await kit.spawn("Other", "read");
-  kit.threadRow("s2", "running");
-  const wake = (seq: number) => leadCalls(kit.hub).answer(P.machineId, {
-    id: `wake${seq}`, cwd: "/home/me/shop", threadId: "s1", call: { op: "monitor_wake", wake: `12345678-${seq}`, text: `line${seq}` },
-  });
-  await wake(1);
-  kit.threadRow("s1", status);
-  kit.thread("thread.started", "s1", { runId: "s1-monitor-12345678-1" });
-  if (status === "completed") kit.thread("thread.completed", "s1", { runId: "s1-monitor-12345678-1" });
-  await kit.t.sweep();
-  expect(kit.ports.stops).toEqual([]);
-  expect(slots(kit.hub).agents(P).running).toBe(status === "running" ? 2 : 1);
-  await wake(2);
-  if (status === "running") {
-    kit.threadRow("s1", "completed");
-    kit.thread("thread.completed", "s1", { runId: "s1-monitor-12345678-1" });
-  }
-  await kit.t.sweep();
-  expect(kit.ports.sends).toHaveLength(0);
-  kit.threadRow("s2", "completed");
-  kit.thread("thread.completed", "s2");
-  await kit.t.sweep();
-  await kit.t.startsRecorded();
-  expect(kit.ports.sends).toHaveLength(1);
-  const sent = kit.ports.sends[0]!;
-  expect(sent.message).toBe("line2");
-  expect(sendRunId(sent.thread, sent.id)).toBe("s1-monitor-12345678-2");
   kit.hub.shutdown.abort();
 });
 

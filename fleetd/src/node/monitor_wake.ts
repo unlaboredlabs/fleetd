@@ -6,7 +6,7 @@ export async function dispatchMonitor(
   send: (frame: LeadCallFrame) => Promise<{ result?: unknown; error?: unknown }>,
   retry?: () => boolean,
 ): Promise<boolean> {
-  const frame = { id: newCallId(process.pid, crypto.randomUUID()), cwd, threadId, call: { op: "monitor_wake", wake, text } };
+  const frame = { id: newCallId(process.pid, crypto.randomUUID()), cwd, threadId, call: { op: "monitor_wake", wake, text, ...(retry ? { queued: true } : {}) } };
   for (;;) {
     try {
       const answer = await send(frame);

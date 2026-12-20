@@ -21,7 +21,7 @@ export function registerLeadCalls(hub: Hub): void {
     if (!threadId || !via) throw new ToolError("forbidden", "Only a session can wake itself.");
     const runId = `${threadId}-monitor-${call.wake}`;
     const thread = { machineId: via, threadId };
-    if (agent.kind === "task") await tasks(hub).message(caller, agent.taskId, String(call.text), undefined, { thread, runId });
+    if (agent.kind === "task" && call.queued === true) await tasks(hub).message(caller, agent.taskId, String(call.text), undefined, { thread, runId });
     else await sendMonitor(hub, thread, String(call.text), runId);
     return { runId };
   });
