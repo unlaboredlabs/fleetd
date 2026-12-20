@@ -251,7 +251,9 @@ test.skipIf(!BINARY || !chrome)("agent-browser selects a renamed cross-origin fr
   const login = `https://localhost:${widget.port}/`;
   const shell = Bun.serve({
     hostname: "127.0.0.1", port: 0, tls: testTls(),
-    fetch: () => html(`<iframe role=none name=auth id=auth-widget src="${login}"></iframe><button id=done>Done</button>`),
+    fetch: () => html(`<iframe role=none name=auth id=auth-widget src="${login}"></iframe><button id=done>Done</button>
+      <label>Amount<input type=range value=1></label><label>Day<input type=date role=textbox></label><label>Shade<input type=color></label>
+      <script>document.oninput = event => document.getElementById('done').textContent = event.target.type + ':' + event.target.value</script>`),
   });
   const site = `https://127.0.0.1:${shell.port}/`;
   const ref = "op://Team/Widget/username";
@@ -298,6 +300,14 @@ test.skipIf(!BINARY || !chrome)("agent-browser selects a renamed cross-origin fr
     expect((await run("frame", "main")).code).toBe(0);
     const clicked = await run("click", "#done");
     expect(clicked.code, clicked.text).toBe(0);
+    for (const [type, name, value] of [["range", "Amount", "17"], ["date", "Day", "2026-12-20"], ["color", "Shade", "#abcdef"]] as const) {
+      const before = await run("snapshot");
+      const control = before.text.match(new RegExp(`"${name}" \\[ref=(e\\d+)`))?.[1];
+      expect(control, before.text).toBeDefined();
+      const result = await run("fill", `@${control}`, value);
+      expect(result.code, result.text).toBe(0);
+      expect((await run("snapshot", "-i")).text).toContain(`button "${type}:${value}"`);
+    }
     const inspect = trace.seen.find(([kind, script]) => kind === "function" && script.includes("el.value"))![1];
     const params = { functionDeclaration: inspect };
     expect(sealedRefusal("Runtime.callFunctionOn", params)).toBeUndefined();
@@ -305,6 +315,11 @@ test.skipIf(!BINARY || !chrome)("agent-browser selects a renamed cross-origin fr
     for (const altered of [inspect.replace("'password'", "'text'"), inspect.replace("el.value", "this.value")]) {
       expect(sealedRefusal("Runtime.callFunctionOn", { functionDeclaration: altered })).toContain("refused");
     }
+    const setter = trace.seen.find(([kind, script]) => kind === "function" && script.startsWith("function(value)"))![1];
+    const native = { functionDeclaration: setter };
+    expect(sealedRefusal("Runtime.callFunctionOn", native)).toBeUndefined();
+    expect(native.functionDeclaration).not.toMatch(/el\.value|stored:/);
+    expect(sealedRefusal("Runtime.callFunctionOn", { functionDeclaration: setter.replace("'input'", "'text'") })).toContain("refused");
   } finally {
     await run("close");
     trace.stop();
