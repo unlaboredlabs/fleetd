@@ -93,7 +93,7 @@ const answer = (tool: string, input: unknown) => {
     case "ai_models_get":
       return ok({ companies: [{ company: "xai", connected: false, models: [{ name: "Grok 4.7" }, { name: "Grok 4.6" }] }] });
     case "xai_key_test":
-      return ok({ test: { at: AT, machineId: "devbox", ok: true } });
+      return ok({ test: { at: AT, machineId: "devbox", ok: false, error: "The xAI Models API answered 401 Unauthorized" } });
     case "xai_key_remove":
       xai = { keyIn: [] };
       return ok({ ok: true });
@@ -213,7 +213,7 @@ const type = (el: HTMLInputElement, value: string) =>
 it("shows Grok Build models and connects, tests and removes only a workspace key", async () => {
   const calls: Call[] = [];
   await render(calls);
-  expect(shown("xai")).toContain("Grok 4.7 · Grok 4.6");
+  expect(shown("xai")).toContain("Grok 4.7, Grok 4.6");
   expect(shown("xai")).not.toContain("Sign in");
   await click(buttonIn(row("xai"), "Add an API key"));
   const field = row("xai").querySelector<HTMLInputElement>("input[aria-label='Grok Build API key']");
@@ -223,6 +223,7 @@ it("shows Grok Build models and connects, tests and removes only a workspace key
   for (let i = 0; i < 3; i++) await settle();
   expect(sealed).toEqual([{ account: "xai", key: "xai-team", boxes: [] }]);
   expect(calls.some((call) => call.tool === "xai_key_test")).toBe(true);
+  expect(shown("xai")).toContain("The xAI Models API answered 401 Unauthorized");
   await pick(buttonIn(row("xai"), "Grok Build's menu"), "Remove the API key");
   await click(buttonIn(document.body, "Remove"));
   for (let i = 0; i < 3; i++) await settle();

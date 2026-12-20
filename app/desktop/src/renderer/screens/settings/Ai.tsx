@@ -830,7 +830,7 @@ function GrokRow() {
   const live = useLive();
   const status = useToolQuery("xai_status", noInput, { enabled: live }).data;
   const models = useToolQuery("ai_models_get", noInput, { enabled: live }).data?.companies.find((item) => item.company === "xai")?.models;
-  return <ProviderRow provider="xai" status={status} models={models?.map((model) => model.name).join(" · ")} />;
+  return <ProviderRow provider="xai" status={status} models={models?.map((model) => model.name).join(", ")} />;
 }
 
 function ProviderRow({ provider, status, plan, planLater, models }: {
