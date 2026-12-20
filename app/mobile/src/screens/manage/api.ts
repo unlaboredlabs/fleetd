@@ -141,7 +141,9 @@ export const readInfo = async (hub: Hub, p: ProjectRef, nowMs: number, has: { re
       const { prs, nextCursor } = page.output;
       for (const pr of prs) rows.set(`${pr.repo}:${pr.number}`, pr);
       publish({ prs: [...rows.values()] });
-      if (!nextCursor || seen.has(nextCursor) || prs.some((pr) => pr.state === "merged" || pr.state === "closed")) return;
+      // Every page: the week's merges and the two weeks' chart count them all. The hub leaves out what closed before
+      // closedSince, so the pages end by themselves.
+      if (!nextCursor || seen.has(nextCursor)) return;
       seen.add(nextCursor);
       cursor = nextCursor;
     } while (cursor);
