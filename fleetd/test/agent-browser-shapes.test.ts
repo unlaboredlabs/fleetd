@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { policyPath, VERSION } from "../src/node/browser/agent_browser.ts";
 import { sealedRefusal } from "../src/node/browser/guard.ts";
 import { type Kind, pinned, refusal, shape, writes } from "../src/node/browser/shapes.ts";
-import { chrome, fakeVault, rig, testTls, THREAD } from "./browser_rig.ts";
+import { chrome, driver, fakeVault, rig, signinsWorkspace, testTls, THREAD, wireSignins } from "./browser_rig.ts";
 
 setDefaultTimeout(300_000);
 
@@ -240,7 +240,7 @@ test("CI has what the shapes test needs", () => {
   expect(chrome, "a Chrome (FLEETD_TEST_CHROME)").toBeTruthy();
 });
 
-test.skipIf(!BINARY || !chrome)("agent-browser selects a renamed cross-origin frame and can click, fill and scroll refs after a vault fill", async () => {
+test.skipIf(!BINARY || !chrome)("agent-browser can click, fill and scroll refs after a vault fill and the next browser opens signed in", async () => {
   const html = (body: string) => new Response(body, { headers: { "content-type": "text/html" } });
   const widget = Bun.serve({
     hostname: "127.0.0.1", port: 0, tls: testTls(),
@@ -251,14 +251,26 @@ test.skipIf(!BINARY || !chrome)("agent-browser selects a renamed cross-origin fr
   const login = `https://localhost:${widget.port}/`;
   const shell = Bun.serve({
     hostname: "127.0.0.1", port: 0, tls: testTls(),
-    fetch: () => html(`<iframe role=none name=auth id=auth-widget src="${login}"></iframe><button id=done>Done</button>
-      <label>Amount<input type=range value=1></label><label>Day<input type=date role=textbox></label><label>Shade<input type=color></label>
-      <script>document.oninput = event => document.getElementById('done').textContent = event.target.type + ':' + event.target.value</script>`),
+    fetch(req) {
+      if (req.method === "POST") {
+        const signedIn = html("<h1 id=signed>Signed in</h1>");
+        signedIn.headers.append("Set-Cookie", "__Host-session=ada; Secure; HttpOnly; Path=/");
+        signedIn.headers.append("Set-Cookie", "__Secure-auth=active; Domain=.example.localhost; Secure; HttpOnly; Path=/; SameSite=None");
+        return signedIn;
+      }
+      const cookies = req.headers.get("cookie")?.split("; ") ?? [];
+      if (cookies.includes("__Host-session=ada") && cookies.includes("__Secure-auth=active")) return html("<title>Welcome back</title>");
+      return html(`<iframe role=none name=auth id=auth-widget src="${login}"></iframe><form method=post><button id=done>Done</button></form>
+        <label>Amount<input type=range value=1></label><label>Day<input type=date role=textbox></label><label>Shade<input type=color></label>
+        <script>document.oninput = event => document.getElementById('done').textContent = event.target.type + ':' + event.target.value</script>`);
+    },
   });
-  const site = `https://127.0.0.1:${shell.port}/`;
+  const site = `https://accounts.example.localhost:${shell.port}/`;
   const ref = "op://Team/Widget/username";
   const user = "ada@login.devbox.test";
   const browser = await rig();
+  const workspace = signinsWorkspace();
+  wireSignins(browser, workspace);
   browser.broker.credentials.vaultFor = fakeVault({ [ref]: user }, [site, login]).vaultFor;
   const dir = mkdtempSync(join(tmpdir(), "fleetd-widget-"));
   const started = await browser.call("session_start", { purpose: "Embedded sign-in" });
@@ -298,8 +310,6 @@ test.skipIf(!BINARY || !chrome)("agent-browser selects a renamed cross-origin fr
     expect(after.text).toContain('textbox "Saved"');
     expect(after.text).not.toContain(user);
     expect((await run("frame", "main")).code).toBe(0);
-    const clicked = await run("click", "#done");
-    expect(clicked.code, clicked.text).toBe(0);
     for (const [type, name, value] of [["range", "Amount", "17"], ["date", "Day", "2026-12-20"], ["color", "Shade", "#abcdef"]] as const) {
       const before = await run("snapshot");
       const control = before.text.match(new RegExp(`"${name}" \\[ref=(e\\d+)`))?.[1];
@@ -320,6 +330,21 @@ test.skipIf(!BINARY || !chrome)("agent-browser selects a renamed cross-origin fr
     expect(sealedRefusal("Runtime.callFunctionOn", native)).toBeUndefined();
     expect(native.functionDeclaration).not.toMatch(/el\.value|stored:/);
     expect(sealedRefusal("Runtime.callFunctionOn", { functionDeclaration: setter.replace("'input'", "'text'") })).toContain("refused");
+    const clicked = await run("click", "#done");
+    expect(clicked.code, clicked.text).toBe(0);
+    expect((await run("wait", "#signed")).code).toBe(0);
+    expect((await browser.call("session_end")).error).toBeUndefined();
+    expect(workspace.state.set?.cookies.map((cookie) => cookie.expires)).toEqual([-1, -1]);
+    const reopened = await browser.call("session_start", { purpose: "Return signed in" }, "t-return");
+    const client = await driver(String(reopened.result!.cdp));
+    try {
+      const page = await client.page();
+      await client.ok("Page.navigate", { url: site }, page);
+      await client.until(page, "document.title", "Welcome back");
+    } finally {
+      client.close();
+      await browser.call("session_end", {}, "t-return");
+    }
   } finally {
     await run("close");
     trace.stop();
