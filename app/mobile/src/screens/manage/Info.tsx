@@ -23,14 +23,15 @@ import { approvals, mine } from "../../lists";
 import { keyOf } from "../../projectKey";
 import { useHub, type ChatInfoProps } from "../../hubContext";
 import { space, type, useTheme } from "../../theme";
-import { Avatar } from "../../ui/Avatar";
 import { haptics } from "../../ui/haptics";
 import { Icon } from "../../ui/Icon";
 import { ListRow, ListSection } from "../../ui/List";
 import { EmptyState } from "../../ui/States";
 import { useNow } from "../time";
 import { deleteProject, readForDelete, readInfo, setArchived, withPart, type Info as InfoRead } from "./api";
-import { agentGroups, checklist, endedDetail, deleteBlocked, deleteWords, machineName, openChanges, subtitle, type AgentLine, type DeleteWords } from "./model";
+import { agentGroups, checklist, endedDetail, deleteBlocked, deleteWords, glanceOf, machineName, merges, mergesByDay, openChanges, runningFor, type AgentLine, type DeleteWords } from "./model";
+import { AgentLive, Hero, Landed } from "./InfoHero";
+import { useBot } from "../../ui/botState";
 import { errorWords, Problem, useBotLocked } from "./parts";
 import { artifactsShown } from "../artifacts/model";
 import { countValue, dmsShown } from "../dms/model";
@@ -92,7 +93,7 @@ export function AgentGroup({ navigation, route }: ChatInfoProps<"AgentGroup">) {
       renderItem={({ item }) => (
         <ListRow
           title={item.title}
-          detail={group === "Idle" ? item.status : endedDetail(item.model, item.endedAt === undefined ? undefined : listTime(item.endedAt, now))}
+          detail={group === "Idle" ? item.status : item.reason ?? endedDetail(item.model, item.endedAt === undefined ? undefined : listTime(item.endedAt, now))}
           status
           value={group === "Finished" && item.state !== "done" ? item.status : undefined}
           issue={item.state === "failed" ? "danger" : undefined}
@@ -124,6 +125,7 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
   const t = useTheme();
   const now = useNow();
   const { state, session, paired } = useHub();
+  const botState = useBot(`${p.machineId}/${p.projectId}`);
   const machine = machineName(state.machines, p.machineId, paired.cloud === true);
   const archived = isArchived(p);
   const dms = dmsShown(state.hub);
@@ -195,8 +197,17 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
   const filtered = query.from !== undefined || query.when !== undefined || query.has.length > 0;
   useLayoutEffect(() => {
     if (Platform.OS !== "ios") return;
-    navigation.setOptions({ unstable_headerRightItems: () => (searchable && (searching || asks(query)) ? [filterMenu(query, setQuery, p.title, others, () => setPicking(true), filtered)] : []) });
-  }, [navigation, searchable, searching, query, p.title, others, filtered]);
+    const finding = searchable && (searching || asks(query));
+    // Edit at the bar's end, as a contact's in iOS; the filters there instead while searching.
+    navigation.setOptions({
+      unstable_headerRightItems: () =>
+        finding
+          ? [filterMenu(query, setQuery, p.title, others, () => setPicking(true), filtered)]
+          : p.simpleMode
+            ? []
+            : [{ type: "button", label: "Edit", disabled: !live || busy !== null, onPress: () => setTimeout(() => navigation.navigate("Icon", { key }), 0) }],
+    });
+  }, [navigation, searchable, searching, query, p.title, p.simpleMode, others, filtered, live, busy, key]);
   const openHit = (messageId: string) => {
     haptics.tap();
     navigation.navigate(...returnToChat(key, { messageId }));
@@ -222,16 +233,11 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
   }
   if (p.simpleMode) return <SimpleInfo key={key} project={p} navigation={navigation} />;
   const { attention, active, idle, finished } = agentGroups(v?.agents ?? [], now.nowMs);
-  const allWorking = active.length > 0 && active.every((agent) => agent.state === "working");
-  const agentRow = (agent: AgentLine) => (
-    <ListRow
-      key={agent.id}
-      title={agent.title}
-      detail={allWorking && agent.status === "Working" ? undefined : agent.status}
-      status
-      onPress={() => navigation.push("Agent", { key, laneId: agent.id, taskId: agent.taskId, title: agent.title })}
-    />
-  );
+  const openAgent = (agent: AgentLine) => navigation.push("Agent", { key, laneId: agent.id, taskId: agent.taskId, title: agent.title });
+  const agentRow = (agent: AgentLine) => <AgentLive key={agent.id} agent={agent} ran={runningFor(agent.startedAt, now.nowMs)} onPress={() => openAgent(agent)} />;
+  const glance = glanceOf([...attention, ...active], v?.prs ?? [], v?.orders ?? [], now.nowMs);
+  const days = mergesByDay(v?.prs ?? [], now.nowMs);
+  const landed = merges(v?.prs ?? []);
   const list = checklist(v?.checklist ?? [], v?.checklistTruncated);
   const changes = openChanges(v?.prs ?? []);
 
@@ -282,26 +288,7 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
       contentContainerStyle={{ paddingBottom: space.xxl }}
       refreshControl={<RefreshControl refreshing={false} onRefresh={reload} tintColor={t.secondary} />}
     >
-      <View style={styles.hero}>
-        <Pressable
-          disabled={!editable}
-          onPress={editIcon}
-          accessibilityRole={editable ? "button" : "image"}
-          accessibilityLabel={editable ? "Edit icon" : p.title}
-          style={({ pressed }) => pressed && styles.pressed}
-        >
-          <Avatar name={p.title} size={60} picture={p} />
-        </Pressable>
-        <View style={styles.fill}>
-          <Text style={[type.title2, { color: t.label }]} selectable>{p.title}</Text>
-          <Text style={[type.subhead, { color: t.quiet }]}>{subtitle(p, machine)}</Text>
-        </View>
-        {editable ? (
-          <Pressable onPress={editIcon} hitSlop={8} accessible={false} importantForAccessibility="no" style={({ pressed }) => pressed && styles.pressed}>
-            <Text style={[type.subhead, { color: t.accent }]}>Edit</Text>
-          </Pressable>
-        ) : null}
-      </View>
+      <Hero project={p} state={botState} glance={glance} days={days} onBot={editable ? editIcon : undefined} />
 
       {first !== undefined || heldCount > 0 || attention.length > 0 ? (
         <ListSection header="Needs attention" plain>
@@ -315,7 +302,30 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
           {attention.map(agentRow)}
         </ListSection>
       ) : null}
-      {active.length > 0 ? <ListSection header={allWorking ? "Working" : "Active agents"} plain>{active.map(agentRow)}</ListSection> : null}
+      {active.length > 0 ? (
+        <ListSection header="Now" plain>
+          {active.map(agentRow)}
+        </ListSection>
+      ) : null}
+      {changes.length > 0 ? (
+        <ListSection header="Shipping" plain>
+          {changes.map((change) => (
+            <ListRow
+              key={`${change.repo}:${change.number}`}
+              title={change.title}
+              detail={`${change.repo} #${change.number}`}
+              onPress={() => navigation.navigate("Pr", { key, ...change })}
+            />
+          ))}
+        </ListSection>
+      ) : null}
+      {landed.length > 0 ? (
+        <ListSection header="Landed" plain>
+          {landed.map((pr) => (
+            <Landed key={`${pr.repo}:${String(pr.number)}`} pr={pr} when={listTime(pr.mergedAt ?? pr.updatedAt, now)} onPress={() => navigation.navigate("Pr", { key, repo: pr.repo, number: pr.number, title: pr.title })} />
+          ))}
+        </ListSection>
+      ) : null}
       {idle.length > 0 || finished.length > 0 || dms || v?.agents?.length === 0 || (v?.agents === undefined && info.reading) ? (
         <ListSection header="Agents" plain>
           {v?.agents === undefined && info.reading ? spinner : null}
@@ -334,18 +344,6 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
         </ListSection>
       )}
 
-      {changes.length > 0 ? (
-        <ListSection header="Shipping" plain>
-          {changes.map((change) => (
-            <ListRow
-              key={`${change.repo}:${change.number}`}
-              title={change.title}
-              detail={`${change.repo} #${change.number}`}
-              onPress={() => navigation.navigate("Pr", { key, ...change })}
-            />
-          ))}
-        </ListSection>
-      ) : null}
 
       <Problem text={v?.error === undefined ? undefined : `Not everything was read: ${errorWords(v.error)}`} />
 
@@ -438,7 +436,6 @@ function ChecklistRow({ item }: { item: TodoItem }) {
 const styles = StyleSheet.create({
   fill: { flex: 1 },
   loading: { marginTop: 64 },
-  hero: { flexDirection: "row", alignItems: "center", gap: space.md, paddingTop: space.lg, paddingHorizontal: space.lg },
   history: { paddingTop: space.md, paddingHorizontal: space.lg, paddingBottom: space.xxl },
   pressed: { opacity: 0.6 },
   // In the To-do's plain section: flush with its label, as its rows are.

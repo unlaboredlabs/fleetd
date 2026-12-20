@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { ProjectSettings, ProjectSummary } from "../../desktop";
-import { deleteConfirmed, deleteWords } from "./model";
+import type { OrderCard, ProjectSettings, ProjectSummary, PrRow } from "../../desktop";
+import { failedReason } from "../agent/model";
+import { deleteConfirmed, deleteWords, glanceOf, mergesByDay, runningFor, type AgentLine } from "./model";
 
 const AT = "2026-10-28T10:00:00Z";
 
@@ -44,5 +45,63 @@ describe("Delete", () => {
     expect(deleteConfirmed("Storefront", "storefront")).toBe(false);
     expect(deleteConfirmed("  storefront ", "storefront")).toBe(true);
     expect(deleteConfirmed("", " ")).toBe(false);
+  });
+});
+
+describe("failedReason", () => {
+  it("says why a failed agent failed, in plain words", () => {
+    expect(failedReason({ status: "failed", statusReason: "`git push` was refused: see https://github.com/acme/shop/pull/4 ·" })).toBe("Git push was refused: see");
+    expect(failedReason({ status: "failed", statusReason: "machine devbox went offline" })).toBe("Machine devbox went offline");
+  });
+  it("says nothing when it didn't fail or the hub gives no reason", () => {
+    expect(failedReason({ status: "failed" })).toBeUndefined();
+    expect(failedReason({ status: "failed", statusReason: "  " })).toBeUndefined();
+    expect(failedReason({ status: "done", statusReason: "machine devbox went offline" })).toBeUndefined();
+  });
+});
+
+describe("runningFor", () => {
+  const now = Date.parse("2026-12-20T12:00:00Z");
+  it("says how long an agent has run, short", () => {
+    expect(runningFor("2026-12-20T11:59:40Z", now)).toBe("now");
+    expect(runningFor("2026-12-20T11:56:00Z", now)).toBe("4m");
+    expect(runningFor("2026-12-20T10:00:00Z", now)).toBe("2h");
+    expect(runningFor("2026-12-20T09:55:00Z", now)).toBe("2h 5m");
+    expect(runningFor("2026-12-17T08:00:00Z", now)).toBe("3d");
+  });
+  it("says nothing without a start it can read", () => {
+    expect(runningFor(undefined, now)).toBeUndefined();
+    expect(runningFor("soon", now)).toBeUndefined();
+  });
+});
+
+const merged = (at: Date, state: PrRow["state"] = "merged") => ({ state, mergedAt: at.toISOString(), updatedAt: at.toISOString() }) as PrRow;
+// Local times, so the days are the phone's own whatever zone the tests run in.
+const local = (day: number, hour: number) => new Date(2026, 11, day, hour, 0, 0);
+
+describe("mergesByDay", () => {
+  const now = local(20, 9).getTime();
+  it("counts merges a day by the phone's days, today last", () => {
+    const prs = [merged(local(20, 1)), merged(local(20, 8)), merged(local(19, 23)), merged(local(7, 12)), merged(local(6, 23)), merged(local(20, 2), "open")];
+    const days = mergesByDay(prs, now);
+    expect(days).toHaveLength(14);
+    expect(days[13]).toBe(2);
+    expect(days[12]).toBe(1);
+    expect(days[0]).toBe(1);
+    expect(days.reduce((a, b) => a + b, 0)).toBe(4);
+  });
+  it("is all zeros with nothing merged", () => {
+    expect(mergesByDay([], now, 7)).toEqual([0, 0, 0, 0, 0, 0, 0]);
+  });
+});
+
+describe("glanceOf", () => {
+  const now = local(20, 9).getTime();
+  const agent = (state: AgentLine["state"], lead = false) => ({ id: state, title: state, model: "", status: state, state, lead }) as AgentLine;
+  it("counts agents at work but the lead, a week of merges and open orders", () => {
+    const agents = [agent("working", true), agent("working"), agent("starting"), agent("waiting"), agent("idle")];
+    const prs = [merged(local(20, 1)), merged(local(14, 12)), merged(local(13, 12))];
+    const orders = [{ state: "open" }, { state: "open" }, { state: "closed" }] as OrderCard[];
+    expect(glanceOf(agents, prs, orders, now)).toEqual({ working: 2, merged: 2, orders: 2 });
   });
 });

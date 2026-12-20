@@ -17,14 +17,25 @@ export function seedReviewExamples(db: DatabaseSync, f: Factory, workstreamId: s
     { number: 23, title: "Set a low-stock threshold", state: "OPEN", headRefOid: headSha, headRefName: "stock-threshold" },
     // GitHub closes a batch member without a merge commit of its own.
     { number: 24, title: "Send each alert once", state: "CLOSED", headRefOid: "4".repeat(40), headRefName: "alert-deduplication" },
-  ].map((pull) => ({ ...pull, createdAt: at, updatedAt: at, baseRefName: "main", body: "Low-stock alerts." }));
+    // PHONE_LAB_MERGES: two weeks of merges, for the bot's Info page.
+    ...(process.env.PHONE_LAB_MERGES === undefined ? [] : [
+      "Barcode scans work offline", "Supplier import keeps SKU order", "Counts sync across warehouses", "Reorder points per location",
+      "Faster stock search", "Bulk edit for prices", "Show the last count's date", "Low-stock digest every morning", "Fix rounding in unit costs",
+      "Archive old suppliers", "CSV export keeps column order", "Undo for a stock adjustment", "Warehouse filter on reports", "Label printing on iPad",
+      "Track who changed a count", "Expiry dates on batches", "Transfers between locations", "Quicker first load",
+    ].map((title, i) => {
+      const days = [0, 0, 0, 1, 1, 2, 2, 2, 2, 3, 4, 5, 6, 6, 8, 9, 11, 13][i] ?? 0;
+      const when = new Date(now - days * 86_400_000 - (i + 1) * 47 * 60_000).toISOString();
+      return { number: 30 + i, title, state: "MERGED", headRefOid: String(i % 10).repeat(40), headRefName: `merge-${String(i)}`, mergedAt: when, closedAt: when };
+    })),
+  ].map((pull) => ({ createdAt: at, updatedAt: at, ...pull, ...("mergedAt" in pull ? { updatedAt: pull.mergedAt } : {}), baseRefName: "main", body: "Low-stock alerts." }));
 
   // Only the PR views' two read commands, in the lab's own bin directory. Never fall through to a real gh.
   fs.writeFileSync(path.join(f.dir, "bin", "gh"), `#!/usr/bin/env node
 const args = process.argv.slice(2);
 const pulls = ${JSON.stringify(pulls)};
 if (args[0] === "api" && args[1] === "graphql" && args[3]?.includes("pullRequests(states:")) {
-  const nodes = pulls.filter(p => p.state === (args[3].includes("[OPEN]") ? "OPEN" : "CLOSED"));
+  const nodes = pulls.filter(p => args[3].includes("[OPEN]") ? p.state === "OPEN" : p.state !== "OPEN");
   console.log(JSON.stringify({data: {repository: {pullRequests: {nodes, pageInfo: {hasNextPage: false}}}}}));
 } else if (args[0] === "pr" && args[1] === "view" && args[4] === "${repo}") {
   const pull = pulls.find(p => p.number === Number(args[2]));
@@ -64,6 +75,22 @@ if (args[0] === "api" && args[1] === "graphql" && args[3]?.includes("pullRequest
     .run(machineId, threadRef.threadId, taskId, now, JSON.stringify([
       { kind: "message", id: "stock-check", role: "assistant", text: "I’ll check the zero-stock case.", at: startedAt },
     ]));
+
+  // PHONE_LAB_MERGES: a writer that failed, for the reason its row on the bot's Info page gives.
+  if (process.env.PHONE_LAB_MERGES !== undefined) {
+    const failed = { machineId, threadId: "stock-failed" };
+    const why = "Push refused: main is protected";
+    const row = db.prepare("INSERT INTO tasks(machine_id, project_id, workstream_id, state, thread_id, ended_at, data) VALUES (?, ?, ?, 'failed', ?, ?, '')")
+      .run(machineId, projectId, workstreamId, failed.threadId, at);
+    db.prepare("UPDATE tasks SET data = ? WHERE n = ?").run(JSON.stringify({
+      taskId: `T${row.lastInsertRowid}`, projectRef: f.ref, workstreamId, title: "Ship the stock export", kind: "write", prompt: "Ship the stock export",
+      profile: "medium", state: "failed", attempt: 1, threadRef: failed, createdAt: startedAt, startedAt, endedAt: at, result: { status: "failed", tail: why, at },
+    }), row.lastInsertRowid);
+    db.prepare("INSERT INTO threads(machine_id, thread_id, project_id, last_progress_at, data) VALUES (?, ?, ?, ?, ?)")
+      .run(machineId, failed.threadId, projectId, at, JSON.stringify({
+        ...failed, ...slot, projectId, title: "Ship the stock export", status: "failed", stale: true, asOf: at, lastProgressAt: at, headline: why, latestMessageTail: why,
+      }));
+  }
 
   const report = { taskId, prHeadSha: headSha, model: slot.model, blocking: 0, nonBlocking: 0 };
   const verdict = db.prepare("INSERT INTO review_verdicts(task_id, pr_key, sha, blocking, at_ms, data) VALUES (?, ?, ?, 0, ?, ?)")
