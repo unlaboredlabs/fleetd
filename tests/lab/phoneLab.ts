@@ -202,6 +202,15 @@ const seedWaits = async (f: Parameters<Parameters<typeof withFactory>[1]>[0], mu
     await f.waitTask(id(await f.spawnWriter(w, title, `lab-monitor: ${watch}\n`)), ["done"], 60_000);
   }
   if (BUSY_MS > 0) return;
+  if (process.env.PHONE_LAB_MERGES !== undefined) {
+    // A bot hard at work, for its Info page: four writers at work, long.
+    await must("cap_set", { machine: { machineId: MACHINE, maxAgents: 6 } });
+    for (const title of ["Low-stock alerts reach Slack", "Barcode scans work offline", "Supplier import keeps SKU order", "Counts sync across warehouses"]) {
+      await f.waitTask(id(await f.spawnWriter(w, title, "lab-run: printf 'sleep 86400\\n' > work.sh\nlab-run: sh work.sh\n")), ["running"]);
+    }
+    ok("inventory: four writers at work");
+    return;
+  }
   await must("cap_set", { machine: { machineId: MACHINE, maxAgents: 1 } });
   // A script of its own, so its row reads as work ("running export.sh"), where a bare sleep reads "waiting".
   await f.waitTask(id(await f.spawnWriter(w, "Export resumes where it stopped", "lab-run: printf 'sleep 86400\\n' > export.sh\nlab-run: sh export.sh\n")), ["running"]);

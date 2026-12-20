@@ -2,7 +2,7 @@
 // call; these say in the desktop's words what a delete does.
 import { deleteWords as eraseWords, isMerged, reviewModel, RUNNER_ID, runModel, settingsPath, tilde, type AgentRow, type OffReason, type OrderCard, type PrRow, type ProjectSettings, type ProjectSummary, type TodoItem } from "../../desktop";
 import type { Machine } from "../../store";
-import { agentStatus, hasEnded, recentlyEnded } from "../agent/model";
+import { agentStatus, failedReason, hasEnded, recentlyEnded } from "../agent/model";
 
 /** A machine by its name; on a fleetd cloud team, its hosted runner is fleetd's computers, not a machine of the team's. */
 export const machineName = (machines: readonly Machine[], machineId: string, cloud = false): string =>
@@ -14,12 +14,6 @@ export const offFooter = (off: OffReason, admin: boolean, ask: string | null, cl
   if (!admin) return ask === null ? {} : { footer: ask };
   if (off.fix === "none") return {};
   return { footer: `Fix it in the desktop app, under ${settingsPath(cloud, "Machines", ...(off.fix === "update" ? ["Updates"] : []))}.` };
-};
-
-/** The line under its name on its screen. */
-export const subtitle = (p: ProjectSummary, _machine?: string): string => {
-  const repos = p.repos?.length ?? 0;
-  return repos > 1 ? `${String(repos)} repos` : repos === 1 ? "1 repo" : "Bot";
 };
 
 /** What an agent or task ran on, as the hub says it: its model's short name (`modelName`, from hubs with Leads and
@@ -78,6 +72,11 @@ export interface AgentLine {
   readonly status: string;
   readonly state: AgentRow["status"];
   readonly endedAt?: string | undefined;
+  /** The bot's own lead, which the page's count of agents at work leaves out. */
+  readonly lead: boolean;
+  readonly startedAt?: string | undefined;
+  /** Why it failed, in plain words, when it did and the hub says. */
+  readonly reason?: string | undefined;
 }
 
 const agentLine = (row: AgentRow): AgentLine => ({
@@ -88,6 +87,9 @@ const agentLine = (row: AgentRow): AgentLine => ({
   state: row.status,
   status: agentStatus(row),
   endedAt: row.endedAt,
+  lead: row.role === "lead",
+  startedAt: row.startedAt,
+  reason: failedReason(row),
 });
 
 /** What runs now, the lead first, then the rest as the hub lists them; ended ones are left out (recentlyEnded lists them). */
@@ -262,3 +264,49 @@ export const onlineNow = <W extends { readonly machineId: string; readonly onlin
     })
     .filter((w) => w.online);
 
+
+/** How long an agent has run, as a clock's short words: "4m", "2h 5m", "3d"; under a minute "now". */
+export const runningFor = (startedAt: string | undefined, nowMs: number): string | undefined => {
+  if (startedAt === undefined) return undefined;
+  const ms = nowMs - Date.parse(startedAt);
+  if (!Number.isFinite(ms)) return undefined;
+  const m = Math.floor(Math.max(0, ms) / 60_000);
+  if (m < 1) return "now";
+  if (m < 60) return `${String(m)}m`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return m % 60 === 0 ? `${String(h)}h` : `${String(h)}h ${String(m % 60)}m`;
+  return `${String(Math.floor(h / 24))}d`;
+};
+
+const DAY_MS = 86_400_000;
+
+/** Merges a day over the last `days` days, the oldest first and today last, by the phone's own days. */
+export const mergesByDay = (prs: readonly PrRow[], nowMs: number, days = MERGES_DAYS): number[] => {
+  // Days count midnight to midnight on the phone's clock, so a day of 23 or 25 hours (a clock change) is still one day.
+  const midnight = (ms: number) => new Date(ms).setHours(0, 0, 0, 0);
+  const today = midnight(nowMs);
+  const out: number[] = [];
+  for (let i = 0; i < days; i++) out.push(0);
+  for (const pr of prs) {
+    if (!isMerged(pr)) continue;
+    const at = Date.parse(pr.mergedAt ?? pr.updatedAt);
+    if (!Number.isFinite(at)) continue;
+    const ago = Math.round((today - midnight(at)) / DAY_MS);
+    if (ago < 0 || ago >= days) continue;
+    out[days - 1 - ago] = (out[days - 1 - ago] ?? 0) + 1;
+  }
+  return out;
+};
+
+/** How busy the bot is: agents at work (not the lead), merges in the last 7 days (today and the 6 before), orders open. */
+export interface Glance {
+  readonly working: number;
+  readonly merged: number;
+  readonly orders: number;
+}
+
+export const glanceOf = (agents: readonly AgentLine[], prs: readonly PrRow[], orders: readonly OrderCard[], nowMs: number): Glance => ({
+  working: agents.filter((a) => !a.lead && (a.state === "working" || a.state === "starting")).length,
+  merged: mergesByDay(prs, nowMs, 7).reduce((a, b) => a + b, 0),
+  orders: orders.filter((o) => o.state === "open").length,
+});
