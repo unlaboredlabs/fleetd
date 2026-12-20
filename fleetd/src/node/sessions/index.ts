@@ -4088,7 +4088,7 @@ exec /bin/sh "$@"
   #fallBack(id: string, live: Live, runId: string, failure: NonNullable<RunInfo["failure"]>, unread: boolean): boolean {
     const row = this.store.session(id);
     if (!row || row.local.role === "lead" || row.local.role === "assistant") return false;
-    if (codex.codexModel(row.summary.model) !== undefined) return false;
+    if (codex.codexModel(row.summary.model) !== undefined || grok.grokModel(row.summary.model) !== undefined) return false;
     const refused = state.isModelRefused(failure, row.summary.model);
     const cooling = !refused && state.isModelCooling(failure, row.summary.model);
     if ((!refused && !cooling) || !row.local.profile || row.local.exactReview || row.local.exactModel) return false;
