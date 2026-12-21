@@ -4,7 +4,7 @@
 // which ones failed here and what the feed withdrew. No electron: unit-tested on a temporary directory.
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readFile, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { compareVersions } from "../shared/pairing";
 import { sequenced, sha256, unpack, verifyManifest, verifyWithdrawn, type Payload } from "./renderer-bundle";
@@ -100,8 +100,10 @@ export const refusal = (
   return null;
 };
 
+const versionPrefix = (version: string): string => `${version.replace(/[^\w.-]/gu, "_")}-`;
+
 /** A bundle's key, and its directory's name: its version and archive, so two archives under one number never mix. */
-export const keyOf = (payload: Payload): string => `${payload.version.replace(/[^\w.-]/gu, "_")}-${payload.sha256.slice(0, 16)}`;
+export const keyOf = (payload: Payload): string => `${versionPrefix(payload.version)}${payload.sha256.slice(0, 16)}`;
 
 const bundleAt = (dir: string, payload: Payload): Bundle => ({
   payload,
@@ -187,7 +189,9 @@ export class RendererStore {
     } catch {
       return null;
     }
+    const legacy = versionPrefix(key);
     for (const name of names) {
+      if (name !== key && !name.startsWith(legacy)) continue;
       const dir = join(this.#root, name);
       let body: unknown;
       try {
@@ -242,7 +246,9 @@ export class RendererStore {
     // The good bundles stay on disk while they are there: the way back from a page that fails, offline too.
     const good = this.#state.good.map((key) => this.#open(key)).filter((b): b is Bundle => b !== null);
     if (good.length !== this.#state.good.length) this.#write({ ...this.#state, good: good.map((b) => b.key) });
-    this.#prune([bundle?.dir, ...good.map((b) => b.dir)].filter((d): d is string => d !== undefined));
+    void this.#prune([bundle?.dir, ...good.map((b) => b.dir)].filter((d): d is string => d !== undefined)).catch((error: unknown) =>
+      console.warn("couldn't remove old renderer bundles:", error),
+    );
     return bundle;
   }
 
@@ -348,17 +354,21 @@ export class RendererStore {
   }
 
   /** Removes every bundle directory but `keep`'s. */
-  #prune(keep: ReadonlyArray<string>): void {
+  async #prune(keep: ReadonlyArray<string>): Promise<void> {
     let names: Array<string>;
     try {
       names = readdirSync(this.#root);
     } catch {
       return;
     }
+    const retired: Array<string> = [];
     for (const name of names) {
       const dir = join(this.#root, name);
       if (name === "state.json" || keep.includes(dir)) continue;
-      rmSync(dir, { recursive: true, force: true });
+      const trash = join(this.#root, `.tmp-${randomBytes(6).toString("hex")}`);
+      renameSync(dir, trash);
+      retired.push(trash);
     }
+    for (const dir of retired) await rm(dir, { recursive: true, force: true });
   }
 }
