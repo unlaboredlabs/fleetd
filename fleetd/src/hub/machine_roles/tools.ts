@@ -12,7 +12,7 @@ import { bestWorker } from "../projects/discover.ts";
 import { store } from "../store/hub_store.ts";
 import { retentionOn } from "../browser/store.ts";
 import { isAgentsMac, tool } from "./mac.ts";
-import { entry, rolesOn, runners, setRoles, setToolOn } from "./places.ts";
+import { entry, rolesOn, runnerOn, runners, setRoles, setToolOn } from "./places.ts";
 import { register as registerScreens } from "./screens.ts";
 import { phoneOf, register as registerPhone } from "./iphone.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
@@ -85,7 +85,7 @@ function machineRolesSet(
   if (input.maxSims !== undefined && (!Number.isInteger(input.maxSims) || input.maxSims < 1 || input.maxSims > SIMS_MAX)) {
     throw new ToolError("invalid", `maxSims: 1 to ${SIMS_MAX}.`);
   }
-  if (input.phone !== undefined && runners(hub).find((r) => r.runner.machineId === m)?.runner.lendsSims !== true) {
+  if (input.phone !== undefined && runnerOn(hub, m)?.runner.lendsSims !== true) {
     throw new ToolError("invalid", `${m} isn't a Mac that lends to agents, so it has no iPhone to lend.`, "plug the iPhone into the agents' Mac, or a Mac that runs agents");
   }
   const [before, after] = hub.db.transaction((c) => {
@@ -108,7 +108,7 @@ function machineRolesSet(
   // The Mac hears a new number of simulators at once now, not at its next `mac` call.
   if (input.maxSims !== undefined || input.autoSims === true || input.phone !== undefined) tellSims(hub, m);
   // TODO(bun): hub/slots `set_runs_agents` once the slots area has it; it reads machine_roles itself meanwhile.
-  const row = runners(hub).find((r) => r.runner.machineId === m);
+  const row = runnerOn(hub, m);
   if (!row) throw new ToolError("not_found", `No machine ${m}.`);
   let next: string | undefined;
   if (before.agents && !after.agents) {

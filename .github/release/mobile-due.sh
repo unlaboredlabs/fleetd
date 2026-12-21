@@ -69,21 +69,45 @@ released() {
 # The commit of the newest run that released anything ($1 any), or that sent a build to TestFlight phones can have
 # ($1 testflight), then that build's fingerprint; empty for none.
 newest() {
-  local list id sha number got what fp
+  local mode="$1" list id sha number got what fp
   list="$(runs)"
+  local -a ids=() shas=() numbers=()
   while read -r id sha number; do
     [ -n "$id" ] || continue
-    got="$(released "$id")"
-    read -r what fp <<< "$got"
-    if [ "$1" = testflight ] && [ "$what" = testflight ] && ! usable "$number"; then
-      say "Passing over TestFlight build $number, of ${sha:0:9}: App Store Connect doesn't offer it to testers."
+    # For testflight, only a build number App Store Connect lists as usable can win; skip the rest before fetching jobs.
+    if [ "$mode" = testflight ] && ! usable "$number"; then
       continue
     fi
-    if [ "$what" = testflight ] || { [ "$1" = any ] && [ "$what" = update ]; }; then
-      echo "$sha ${fp:-}"
-      return
-    fi
+    ids+=("$id")
+    shas+=("$sha")
+    numbers+=("$number")
   done <<< "$list"
+  local total=${#ids[@]}
+  [ "$total" -gt 0 ] || return 0
+
+  # Fetch job details in parallel batches, inspecting results in strict newest-first order so we stop on the first hit.
+  local tmp batch=10 start=0 end i
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' RETURN
+  while [ "$start" -lt "$total" ]; do
+    end=$((start + batch))
+    [ "$end" -le "$total" ] || end="$total"
+    local -a pids=()
+    for ((i = start; i < end; i++)); do
+      released "${ids[i]}" > "$tmp/$i" &
+      pids+=("$!")
+    done
+    for pid in "${pids[@]}"; do wait "$pid"; done
+    for ((i = start; i < end; i++)); do
+      got="$(cat "$tmp/$i")"
+      read -r what fp <<< "$got"
+      if [ "$what" = testflight ] || { [ "$mode" = any ] && [ "$what" = update ]; }; then
+        echo "${shas[i]} ${fp:-}"
+        return 0
+      fi
+    done
+    start="$end"
+  done
 }
 
 # Whether commit $1 is $2 or one before it.

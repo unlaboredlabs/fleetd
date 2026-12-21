@@ -158,6 +158,8 @@ interface ThreadActions {
   readonly pin: ((messageId: string, on: boolean) => void) | undefined;
   /** Opens another bot's chat (optionally at a specific message), e.g. from a `@bot` chip or cross-bot link. */
   readonly openBot: (key: Key, messageId?: string) => void;
+  /** Stable mention tap handler passed into React.memo(Markdown) so bubbles never lose memoization. */
+  readonly openMention: (mention: BubbleMention) => void;
 }
 
 export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "Chat">) {
@@ -820,9 +822,19 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
         if (split !== null) split.open(targetKey, targetMessageId);
         else navigation.navigate("Chat", { key: targetKey, ...(targetMessageId === undefined ? {} : { messageId: targetMessageId, tap: Date.now() }) });
       },
+      openMention: (mention) => {
+        if (mention.kind === "bot" && mention.chatKey !== undefined) {
+          if (mention.chatKey === now.current.chatKey) return;
+          haptics.tap();
+          const split = now.current.beside;
+          if (split !== null) split.open(mention.chatKey);
+          else navigation.navigate("Chat", { key: mention.chatKey });
+        }
+      },
     }),
     [navigation, session, canPin],
   );
+  const simpleMode = project?.simpleMode === true;
   // The reply streaming in is measured, to know when its first line reaches the bar.
   const measureStream = useCallback((e: LayoutChangeEvent) => {
     if (room > 0 && e.nativeEvent.layout.height >= room) setTall(true);
@@ -836,6 +848,8 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
         row={row}
         chatKey={chatKey}
         title={title}
+        project={project}
+        simple={simpleMode}
         me={me}
         canAnswer={row.t === "item" ? openAsks.get(row.item.id) : undefined}
         actions={actions}
@@ -847,16 +861,22 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
         onLayout={at === streamAt ? measureStream : row.t === "item" && hitId !== undefined && row.item.message?.messageId === hitId ? measureHit : undefined}
       />
     ),
-    [chatKey, title, me, openAsks, actions, lit, pinned, entering, reduce, streamAt, measureStream, hitId, measureHit, markUnread],
+    [chatKey, title, project, simpleMode, me, openAsks, actions, lit, pinned, entering, reduce, streamAt, measureStream, hitId, measureHit, markUnread],
   );
 
   // Bots and teammates who can be `@mentioned` in this chat, read when the hub serves `chat_mentions` and refreshed
-  // if the workspace's project list changes or the link comes back.
+  // only when the workspace's bot roster (keys/titles) actually changes, never on other bots' lastActivityAt ticks.
   const canMention = mentionsSupported(hub);
-  const projectsRef = useHubSelect((s) => s.projects);
+  const projectRosterKey = useHubSelect((s) => {
+    const ps = s.projects;
+    if (ps === undefined) return "";
+    let out = "";
+    for (const k in ps) out += `${k}:${ps[k]!.title}\0`;
+    return out;
+  });
   const mentionablesRead = useRead(
     () => (canMention ? session.mentions(chatKey) : Promise.resolve(undefined)),
-    [session, canMention, chatKey, projectsRef],
+    [session, canMention, chatKey, projectRosterKey],
   );
   const mentionables = useMemo(
     () => (mentionablesRead.value?.ok === true ? mentionOptionsOf(mentionablesRead.value.output) : NO_MENTIONABLES),
@@ -1268,6 +1288,8 @@ interface RowProps {
   readonly row: ThreadRow;
   readonly chatKey: Key;
   readonly title: string;
+  readonly project: Pictured | undefined;
+  readonly simple: boolean;
   readonly me: string | undefined;
   readonly canAnswer: ReadonlySet<number> | undefined;
   readonly actions: ThreadActions;
@@ -1284,7 +1306,7 @@ interface RowProps {
 
 /** Draws again only when its own row changed: the thread's rows are made anew with each streamed word. */
 const sameProps = (a: RowProps, b: RowProps): boolean =>
-  a.chatKey === b.chatKey && a.title === b.title && a.me === b.me && a.canAnswer === b.canAnswer && a.actions === b.actions && a.lit === b.lit && a.pinned === b.pinned && a.enter === b.enter && a.reduce === b.reduce && a.onLayout === b.onLayout && a.mark === b.mark && sameRow(a.row, b.row);
+  a.chatKey === b.chatKey && a.title === b.title && a.project === b.project && a.simple === b.simple && a.me === b.me && a.canAnswer === b.canAnswer && a.actions === b.actions && a.lit === b.lit && a.pinned === b.pinned && a.enter === b.enter && a.reduce === b.reduce && a.onLayout === b.onLayout && a.mark === b.mark && sameRow(a.row, b.row);
 
 /** Time header row: the only row that subscribes to the minute clock ("Today" -> "Yesterday"). */
 function TimeRow({ at }: { at: string }) {
@@ -1300,7 +1322,7 @@ function TimeRow({ at }: { at: string }) {
   );
 }
 
-const RowView = memo(function RowView({ row, chatKey, title, me, canAnswer, actions, lit, pinned, enter, reduce, onLayout, mark }: RowProps) {
+const RowView = memo(function RowView({ row, chatKey, title, project, simple, me, canAnswer, actions, lit, pinned, enter, reduce, onLayout, mark }: RowProps) {
   const t = useTheme();
   // Entering only as it mounts soon after it came: a row scrolled back to later shows still.
   const [motion] = useState(() => (enter !== undefined && Date.now() - enter.at < ENTER_MS ? enter : undefined));
@@ -1348,7 +1370,7 @@ const RowView = memo(function RowView({ row, chatKey, title, me, canAnswer, acti
     );
   }
   const headed = row.head === true;
-  const item = <ItemView item={row.item} side={row.side} first={row.first} headed={headed} chatKey={chatKey} title={title} me={me} canAnswer={canAnswer} actions={actions} pinned={pinned} />;
+  const item = <ItemView item={row.item} side={row.side} first={row.first} headed={headed} chatKey={chatKey} title={title} simple={simple} me={me} canAnswer={canAnswer} actions={actions} pinned={pinned} />;
   const body =
     row.side === "center" ? (
       item
@@ -1361,7 +1383,7 @@ const RowView = memo(function RowView({ row, chatKey, title, me, canAnswer, acti
   // lead, a teammate, an agent or a visiting bot's direct reply, each bubble flush at the thread's one left edge.
   const content = (
     <>
-      {headed ? <SenderHeader item={row.item} chatKey={chatKey} title={title} onOpen={actions.openBot} /> : null}
+      {headed ? <SenderHeader item={row.item} chatKey={chatKey} title={title} project={project} onOpen={actions.openBot} /> : null}
       {body}
     </>
   );
@@ -1476,6 +1498,7 @@ function ItemView({
   headed,
   chatKey,
   title,
+  simple,
   me,
   canAnswer,
   actions,
@@ -1488,6 +1511,7 @@ function ItemView({
   headed: boolean;
   chatKey: Key;
   title: string;
+  simple: boolean;
   me: string | undefined;
   canAnswer: ReadonlySet<number> | undefined;
   actions: ThreadActions;
@@ -1495,7 +1519,6 @@ function ItemView({
 }) {
   const t = useTheme();
   const session = useSession();
-  const simple = useHubSelect((store) => store.projects?.[chatKey]?.simpleMode);
   const continuation = headed ? undefined : directReplyOf(item);
   const gap = first && !headed && continuation === undefined ? styles.groupGap : styles.tightGap;
   const inline = item.message?.item;
@@ -1535,9 +1558,7 @@ function ItemView({
   const mentioned = side === "them" && mentionsMe(msgMentions, me);
   const sentToBots = item.author === "human" ? mentionedBotsOf(msgMentions) : NO_BOT_MENTIONS;
   const mentionOrigin = item.author === "human" ? item.message?.mentionFrom : undefined;
-  const onMentionPress = (m: BubbleMention) => {
-    if (m.kind === "bot" && m.chatKey !== undefined) actions.openBot(m.chatKey);
-  };
+  const onMentionPress = actions.openMention;
 
   if (side === "me") {
     const when = fullTime(item.at);
@@ -1702,12 +1723,14 @@ function ItemView({
  * at the bubbles' edge. The lead by its bot, a teammate by their picture, an agent by the key that wrote it; a visiting
  * bot's direct reply adds a quiet envelope, and its name opens the reply where it came from.
  */
-function SenderHeader({ item, chatKey, title, onOpen }: { item: ChatItem; chatKey: Key; title: string; onOpen: ThreadActions["openBot"] }) {
+function SenderHeader({ item, chatKey, title, project, onOpen }: { item: ChatItem; chatKey: Key; title: string; project: Pictured | undefined; onOpen: ThreadActions["openBot"] }) {
   const t = useTheme();
   const direct = directReplyOf(item);
   const person = item.author === "human" ? item.message?.person : undefined;
-  const key = direct === undefined ? (item.author === "lead" ? chatKey : undefined) : keyOf(direct);
-  const bot = useHubSelect((s) => (key === undefined ? undefined : s.projects?.[key]));
+  // Only subscribe to the store for visiting bots (direct replies); the chat's own lead uses `project` passed from Chat.
+  const directKey = direct === undefined ? undefined : keyOf(direct);
+  const directBot = useHubSelect((s) => (directKey === undefined ? undefined : s.projects?.[directKey]));
+  const bot = direct === undefined ? (item.author === "lead" ? project : undefined) : directBot;
   const name = direct?.title ?? (item.author === "lead" ? title : (person?.name ?? agentName(item.message)));
   const avatar =
     person !== undefined ? (
@@ -1919,28 +1942,36 @@ function HeldBubble({
   actions: ThreadActions;
   onPress?: (() => void) | undefined;
 }) {
-  const menu: MenuItem[] = [
-    ...(target === undefined ? [] : [{ label: "Reply", icon: "reply" as const, instant: true, onPress: () => actions.reply({ ...target, quote: quoteOf(text) }) }]),
-    {
-      label: "Copy",
-      icon: "copy",
-      onPress: () => {
-        void Clipboard.setStringAsync(text);
-        haptics.success();
+  const menu = useMemo<MenuItem[]>(
+    () => [
+      ...(target === undefined ? [] : [{ label: "Reply", icon: "reply" as const, instant: true, onPress: () => actions.reply({ ...target, quote: quoteOf(text) }) }]),
+      {
+        label: "Copy",
+        icon: "copy",
+        onPress: () => {
+          void Clipboard.setStringAsync(text);
+          haptics.success();
+        },
       },
-    },
-    { label: "Select Text", icon: "select", presents: true, onPress: () => actions.selectText(text) },
-    ...(more ?? []),
-  ];
-  const voice = bubbleActions(text).map((a) => ({
-    label: a.label,
-    onPress: a.t === "open" ? () => void Linking.openURL(a.url) : () => void Clipboard.setStringAsync(a.text).then(() => announce("Copied")),
-  }));
+      { label: "Select Text", icon: "select", presents: true, onPress: () => actions.selectText(text) },
+      ...(more ?? []),
+    ],
+    [actions, more, target, text],
+  );
+  const voice = useMemo(
+    () =>
+      bubbleActions(text).map((a) => ({
+        label: a.label,
+        onPress: a.t === "open" ? () => void Linking.openURL(a.url) : () => void Clipboard.setStringAsync(a.text).then(() => announce("Copied")),
+      })),
+    [text],
+  );
+  const label = useMemo(() => bubbleLabel(said.who, spokenText(text), said.at), [said.who, said.at, text]);
   return (
     <HoldMenu
       items={menu}
       title={when}
-      accessibilityLabel={bubbleLabel(said.who, spokenText(text), said.at)}
+      accessibilityLabel={label}
       voiceActions={voice}
       radius={BUBBLE_RADIUS}
       align={mine ? "right" : "left"}

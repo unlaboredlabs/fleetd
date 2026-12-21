@@ -112,6 +112,52 @@ export function getDecisionIn(db: Database, id: string, projectRef: ProjectRef):
   return row ? decode(row.data) : undefined;
 }
 
+/** Batch lookup of decisions by numeric id when global or recorded in `projectRef`, in any state. */
+export function getDecisionsInByIds(db: Database, ids: number[], projectRef: ProjectRef): Decision[] {
+  if (ids.length === 0) return [];
+  const pk = projectKey(projectRef);
+  const out: Decision[] = [];
+  for (let i = 0; i < ids.length; i += 500) {
+    const chunk = ids.slice(i, i + 500);
+    const placeholders = chunk.map(() => "?").join(",");
+    const rows = db
+      .query<{ data: string }, (number | string)[]>(
+        `SELECT data FROM decisions WHERE n IN (${placeholders}) AND (scope_kind = 'global' OR project_key = ?)`,
+      )
+      .all(...chunk, pk);
+    for (const r of rows) out.push(decode(r.data));
+  }
+  return out;
+}
+
+/** Active decisions in `projectRef`'s chain whose `key` is in `keys`, using `decisions_active_by_key`. */
+export function activeByKeysInChain(db: Database, keys: string[], projectRef: ProjectRef): Decision[] {
+  if (keys.length === 0) return [];
+  const pk = projectKey(projectRef);
+  const out: Decision[] = [];
+  for (let i = 0; i < keys.length; i += 500) {
+    const chunk = keys.slice(i, i + 500);
+    const placeholders = chunk.map(() => "?").join(",");
+    const rows = db
+      .query<{ data: string }, string[]>(
+        `SELECT data FROM decisions WHERE state = 'active' AND key IN (${placeholders}) AND (scope_kind = 'global' OR project_key = ?)`,
+      )
+      .all(...chunk, pk);
+    for (const r of rows) out.push(decode(r.data));
+  }
+  return out;
+}
+
+/** The trimmed value of the active global decision on `key`, using `decisions_active_by_key`. */
+export function getGlobalValue(db: Database, key: string): string | undefined {
+  const row = db
+    .query<{ data: string }, [string]>(
+      "SELECT data FROM decisions WHERE key = ? AND scope_kind = 'global' AND scope_id = '' AND state = 'active' ORDER BY n DESC LIMIT 1",
+    )
+    .get(key);
+  return row ? decode(row.data).value.trim() : undefined;
+}
+
 /** Every decision recorded in the project at project or workstream scope, in any state, newest first. */
 export function historyInProject(db: Database, projectRef: ProjectRef, limit: number): Decision[] {
   return db
@@ -122,18 +168,11 @@ export function historyInProject(db: Database, projectRef: ProjectRef, limit: nu
     .map((r) => decode(r.data));
 }
 
-function filterParams(filter: DecisionFilter) {
-  const scope = filter.scope ? scopeColumns(filter.scope) : undefined;
-  return {
-    project: filter.chain ? projectKey(filter.chain.projectRef) : null,
-    kind: scope?.[0] ?? null,
-    id: scope?.[1] ?? null,
-  };
-}
-
 export function searchDecisions(db: Database, query: string, filter: DecisionFilter): Decision[] {
   const q = ftsQuery(query);
   if (q === undefined) return [];
+  const [kind, id] = filter.scope ? scopeColumns(filter.scope) : [null, null];
+  const project = filter.chain ? projectKey(filter.chain.projectRef) : null;
   return db
     .query<{ data: string }, Record<string, string | number | null>>(
       `SELECT d.data FROM decisions_fts f JOIN decisions d ON d.n = f.rowid
@@ -142,25 +181,80 @@ export function searchDecisions(db: Database, query: string, filter: DecisionFil
            AND (:kind IS NULL OR (d.scope_kind = :kind AND d.scope_id = :id))
          ORDER BY bm25(decisions_fts), d.n DESC LIMIT :limit`,
     )
-    .all({ q, ...filterParams(filter), limit: filter.limit ?? 10 })
+    .all({ q, project, kind, id, limit: filter.limit ?? 10 })
     .map((r) => decode(r.data));
 }
 
 export function listDecisions(db: Database, filter: DecisionFilter): Decision[] {
+  const since = filter.sinceMs ?? 0;
+  const limit = filter.limit ?? 50;
+  const sourceClause = filter.source !== undefined ? " AND source = :source" : "";
+  const baseParams: Record<string, string | number> = {
+    since,
+    limit,
+    ...(filter.source !== undefined ? { source: filter.source } : {}),
+  };
+
+  if (filter.scope) {
+    const [kind, id] = scopeColumns(filter.scope);
+    if (kind === "global") {
+      return db
+        .query<{ data: string }, Record<string, string | number>>(
+          `SELECT data FROM decisions
+             WHERE state = 'active' AND project_key IS NULL AND scope_kind = 'global' AND scope_id = ''${sourceClause} AND at_ms >= :since
+             ORDER BY n DESC LIMIT :limit`,
+        )
+        .all(baseParams)
+        .map((r) => decode(r.data));
+    }
+    if (kind === "project") {
+      if (filter.chain && projectKey(filter.chain.projectRef) !== id) return [];
+      return db
+        .query<{ data: string }, Record<string, string | number>>(
+          `SELECT data FROM decisions
+             WHERE state = 'active' AND project_key = :id AND scope_kind = 'project' AND scope_id = :id${sourceClause} AND at_ms >= :since
+             ORDER BY n DESC LIMIT :limit`,
+        )
+        .all({ ...baseParams, id })
+        .map((r) => decode(r.data));
+    }
+    if (filter.chain) {
+      return db
+        .query<{ data: string }, Record<string, string | number>>(
+          `SELECT data FROM decisions
+             WHERE state = 'active' AND project_key = :project AND scope_kind = 'workstream' AND scope_id = :id${sourceClause} AND at_ms >= :since
+             ORDER BY n DESC LIMIT :limit`,
+        )
+        .all({ ...baseParams, project: projectKey(filter.chain.projectRef), id })
+        .map((r) => decode(r.data));
+    }
+    return db
+      .query<{ data: string }, Record<string, string | number>>(
+        `SELECT data FROM decisions
+           WHERE state = 'active' AND scope_kind = 'workstream' AND scope_id = :id${sourceClause} AND at_ms >= :since
+           ORDER BY n DESC LIMIT :limit`,
+      )
+      .all({ ...baseParams, id })
+      .map((r) => decode(r.data));
+  }
+
+  if (filter.chain) {
+    return db
+      .query<{ data: string }, Record<string, string | number>>(
+        `SELECT data FROM decisions
+           WHERE state = 'active' AND (scope_kind = 'global' OR project_key = :project)${sourceClause} AND at_ms >= :since
+           ORDER BY n DESC LIMIT :limit`,
+      )
+      .all({ ...baseParams, project: projectKey(filter.chain.projectRef) })
+      .map((r) => decode(r.data));
+  }
+
   return db
-    .query<{ data: string }, Record<string, string | number | null>>(
+    .query<{ data: string }, Record<string, string | number>>(
       `SELECT data FROM decisions
-         WHERE state = 'active'
-           AND (:project IS NULL OR scope_kind = 'global' OR project_key = :project)
-           AND (:kind IS NULL OR (scope_kind = :kind AND scope_id = :id))
-           AND (:source IS NULL OR source = :source) AND at_ms >= :since
+         WHERE state = 'active'${sourceClause} AND at_ms >= :since
          ORDER BY n DESC LIMIT :limit`,
     )
-    .all({
-      ...filterParams(filter),
-      source: filter.source ?? null,
-      since: filter.sinceMs ?? 0,
-      limit: filter.limit ?? 50,
-    })
+    .all(baseParams)
     .map((r) => decode(r.data));
 }

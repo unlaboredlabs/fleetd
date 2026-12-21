@@ -34,8 +34,20 @@ if [ -n "${GOOGLE_SERVICES_JSON:-}" ]; then
 elif [[ " $* " == *" android "* ]]; then
   echo "::warning::No GOOGLE_SERVICES_JSON variable: the Android app gets no notifications."
 fi
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+pids=()
 for platform in "$@"; do
-  runtime="$(npx expo-updates runtimeversion:resolve --platform "$platform" | jq -r .runtimeVersion)"
+  (
+    npx expo-updates runtimeversion:resolve --platform "$platform" | jq -r .runtimeVersion > "$tmp/$platform"
+  ) &
+  pids+=("$!")
+done
+rc=0
+for pid in "${pids[@]}"; do wait "$pid" || rc=1; done
+[ "$rc" = 0 ] || exit "$rc"
+for platform in "$@"; do
+  runtime="$(cat "$tmp/$platform")"
   # macOS runners' bash 3.2 has no ${platform^^}.
   echo "RUNTIME_$(printf %s "$platform" | tr '[:lower:]' '[:upper:]')=$runtime" >> "$GITHUB_ENV"
   echo "$platform runtime version: \`$runtime\`" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"

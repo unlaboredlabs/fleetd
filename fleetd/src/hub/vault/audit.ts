@@ -106,7 +106,7 @@ export class VaultAudit {
     return (
       this.db
         .query<{ n: number }, [string, string, string, number]>(
-          `SELECT count(*) AS n FROM vault_audit WHERE item_id = ? AND machine_id = ? AND project_id = ?
+          `SELECT count(*) AS n FROM vault_audit INDEXED BY vault_audit_at WHERE item_id = ? AND machine_id = ? AND project_id = ?
              AND action IN ('fill', 'purchase') AND outcome <> 'refused' AND at_ms > ?`,
         )
         .get(itemId, machineId, projectId, now - HOUR)?.n ?? 0

@@ -5,15 +5,15 @@
 // machine; the project's card tool keeps only its op:// reference). The card is filled into a checkout without asking
 // (D312), and the project never sees it. Its calls are its own, here, so Payments stays one piece.
 import { useFocusEffect, useNavigation, type NavigationProp } from "@react-navigation/native";
-import { useCallback, useRef, useState } from "react";
-import { ActivityIndicator, RefreshControl, ScrollView } from "react-native";
-import { listTime } from "../../chatView";
+import { memo, useCallback, useMemo, useRef, useState } from "react";
+import { ActivityIndicator, FlatList, RefreshControl, Text, View } from "react-native";
+import { listTime, type Clock } from "../../chatView";
 import { BOT_ADMIN_ONLY, cardLabel, cardOptions, NO_CARD, PAYMENTS_HELP, PROJECT_TOOLS, purchaseLine, purchaseState, type HubError, type OnePasswordCardsOutput, type ProjectRef, type PurchasesOutput } from "../../desktop";
-import { useHub, type ChatInfoProps, type VaultParams } from "../../hubContext";
+import { shallowEqual, useHubSelect, useSession, type ChatInfoProps, type VaultParams } from "../../hubContext";
 import { refOf } from "../../store";
-import { space, useTheme } from "../../theme";
+import { space, type, useTheme } from "../../theme";
 import { haptics } from "../../ui/haptics";
-import { ListRow, ListSection } from "../../ui/List";
+import { groupRowStyle, ListRow, ListSection, listStyles, Plain } from "../../ui/List";
 import { useNow } from "../time";
 import type { Hub, Result } from "./api";
 import { CheckRow, errorWords, Note, Problem, useBotLocked, useRead } from "./parts";
@@ -47,22 +47,33 @@ const setCard = async (hub: Hub, p: ProjectRef, card: string | undefined): Promi
 const VAULT_HELP =
   "The card it pays with at a checkout, from the vault. fleetd fills it in at the checkout, and the bot never sees it. Use a virtual or low-limit card, never your main one. Each purchase is listed below, with the shop and the total.";
 
+type PurchaseEntry = PurchasesOutput["purchases"][number];
+
+const PurchaseRow = memo(function PurchaseRow({ entry, now }: { entry: PurchaseEntry; now: Clock }) {
+  const line = purchaseLine(entry);
+  return <ListRow title={line.shop} detail={`${listTime(entry.askedAt, now)}, ${purchaseState(entry)}`} value={line.amount} />;
+});
+
 export function Payments({ route }: ChatInfoProps<"Payments">) {
   const t = useTheme();
   const now = useNow();
-  const { state, session } = useHub();
+  const session = useSession();
+  const slice = useHubSelect(
+    (s) => ({ live: s.hub.phase === "live", vault: vaultShown(s.hub) }),
+    shallowEqual,
+  );
+  const live = slice?.live ?? false;
+  const vault = slice?.vault ?? false;
   const key = route.params.key;
-  const p = refOf(key);
+  const p = useMemo(() => refOf(key), [key]);
   const read = useRead(() => readPurchases(session, p), [session, key]);
   // The cards are read when the person asks to change the card, and only then: listing them may take minutes.
   const [cards, setCards] = useState<Result<OnePasswordCardsOutput> | "reading" | null>(null);
   const [saving, setSaving] = useState<string | null>(null);
   const [error, setError] = useState<HubError | null>(null);
-  const live = state.hub.phase === "live";
   const locked = useBotLocked();
   const view = read.value?.ok === true ? read.value.value : undefined;
   const card = view?.card?.ref;
-  const vault = vaultShown(state.hub);
   const navigation = useNavigation<NavigationProp<VaultParams>>();
   // The vault's cards, read when the person asks to change the card: a quick read, no 1Password.
   const [vaultCards, setVaultCards] = useState<Result<readonly VaultItemSummary[]> | "reading" | null>(null);
@@ -73,7 +84,7 @@ export function Payments({ route }: ChatInfoProps<"Payments">) {
   useFocusEffect(
     useCallback(() => {
       if (listed.current) void usableCards(vaultHub(session), p).then(setVaultCards);
-    }, [session, key]),
+    }, [session, p]),
   );
 
   const change = () => {
@@ -111,71 +122,102 @@ export function Payments({ route }: ChatInfoProps<"Payments">) {
 
   const spinner = <ActivityIndicator color={t.secondary} />;
   const options = cards !== null && cards !== "reading" && cards.ok ? cardOptions(cards.value.cards, card) : undefined;
+  const purchases = view?.purchases ?? [];
+  const groupedPurchases = purchases.length > 1;
+  const renderPurchase = useCallback(
+    ({ item, index }: { item: PurchaseEntry; index: number }) =>
+      groupedPurchases ? (
+        <Plain.Provider value={false}>
+          <View style={groupRowStyle(index, purchases.length, t.cell)}>
+            <PurchaseRow entry={item} now={now} />
+          </View>
+        </Plain.Provider>
+      ) : (
+        <Plain.Provider value={true}>
+          <View style={listStyles.plainWrap}>
+            <PurchaseRow entry={item} now={now} />
+          </View>
+        </Plain.Provider>
+      ),
+    [groupedPurchases, purchases.length, t.cell, now],
+  );
+
   return (
-    <ScrollView
+    <FlatList
+      data={purchases}
+      keyExtractor={(e) => e.requestId}
+      renderItem={renderPurchase}
       contentInsetAdjustmentBehavior="automatic"
       contentContainerStyle={{ paddingBottom: space.xxl }}
       style={{ backgroundColor: t.grouped }}
+      initialNumToRender={16}
+      maxToRenderPerBatch={16}
+      windowSize={9}
       refreshControl={<RefreshControl refreshing={false} onRefresh={refresh} tintColor={t.secondary} />}
-    >
-      <ListSection footer={vault ? VAULT_HELP : PAYMENTS_HELP}>
-        {view === undefined ? (
-          <ListRow title={read.value?.ok === false ? "Couldn't read its payments" : "Reading…"} {...(read.value === undefined ? { accessory: spinner } : {})} />
-        ) : (
-          <ListRow
-            title="Card"
-            value={card === undefined ? "None" : (view?.card as { label?: string } | undefined)?.label ?? cardLabel({ ref: card })}
-            {...(live && !locked && (vault ? vaultCards === null || (vaultCards !== "reading" && !vaultCards.ok) : cards === null || cardsFailed) ? { onPress: change } : {})}
-          />
-        )}
-      </ListSection>
-      <Problem text={read.value?.ok === false ? errorWords(read.value.error) : undefined} />
-      {locked ? <Note>{BOT_ADMIN_ONLY}</Note> : null}
+      ListHeaderComponent={
+        <>
+          <ListSection footer={vault ? VAULT_HELP : PAYMENTS_HELP}>
+            {view === undefined ? (
+              <ListRow title={read.value?.ok === false ? "Couldn't read its payments" : "Reading…"} {...(read.value === undefined ? { accessory: spinner } : {})} />
+            ) : (
+              <ListRow
+                title="Card"
+                value={card === undefined ? "None" : (view?.card as { label?: string } | undefined)?.label ?? cardLabel({ ref: card })}
+                {...(live && !locked && (vault ? vaultCards === null || (vaultCards !== "reading" && !vaultCards.ok) : cards === null || cardsFailed) ? { onPress: change } : {})}
+              />
+            )}
+          </ListSection>
+          <Problem text={read.value?.ok === false ? errorWords(read.value.error) : undefined} />
+          {locked ? <Note>{BOT_ADMIN_ONLY}</Note> : null}
 
-      {vaultCards === "reading" ? (
-        <ListSection header="Cards">
-          <ListRow title="Reading…" accessory={spinner} />
-        </ListSection>
-      ) : vaultCards !== null && !vaultCards.ok ? (
-        <Problem text={`Couldn't list the cards: ${errorWords(vaultCards.error)}`} />
-      ) : vaultCards !== null ? (
-        <ListSection header="Cards" footer="The workspace's cards in the vault.">
-          {[...vaultCards.value.map((c) => ({ value: `vault:${c.itemId}`, title: c.label, detail: rowLine(c) })), { value: NO_CARD, title: "No card", detail: undefined }].map((o) => (
-            <CheckRow key={o.value} title={o.title} detail={o.detail} checked={o.value === (card ?? NO_CARD)} disabled={!live || saving !== null} onPress={() => void pick(o.value)} />
-          ))}
-          <ListRow title="Add Card…" onPress={() => navigation.navigate("VaultEdit", { kind: "card", key })} chevron={false} />
-          <ListRow title="Import from 1Password…" onPress={() => navigation.navigate("VaultImport")} chevron={false} />
-        </ListSection>
-      ) : null}
-      {cards === "reading" ? (
-        <ListSection header="Your cards" footer="Reading your 1Password. The first time on a machine, this can take a few minutes.">
-          <ListRow title="Reading…" accessory={spinner} />
-        </ListSection>
-      ) : cards !== null && !cards.ok ? (
-        <Problem text={`Couldn't list your cards: ${errorWords(cards.error)}`} />
-      ) : cards !== null && cards.value.error !== undefined ? (
-        <Problem text={cards.value.error} />
-      ) : options === undefined ? null : (
-        <ListSection header="Your cards">
-          {options.map((o) => (
-            <CheckRow key={o.value} title={o.label} checked={o.value === (card ?? NO_CARD)} disabled={!live || saving !== null} onPress={() => void pick(o.value)} />
-          ))}
-        </ListSection>
-      )}
-      <Problem text={error === null ? undefined : `Not changed: ${errorWords(error)}`} />
-
-      {view === undefined ? null : (
-        <ListSection header="Purchases">
-          {view.purchases.length === 0 ? (
-            <ListRow title="Nothing bought yet" />
-          ) : (
-            view.purchases.map((e) => {
-              const line = purchaseLine(e);
-              return <ListRow key={e.requestId} title={line.shop} detail={`${listTime(e.askedAt, now)}, ${purchaseState(e)}`} value={line.amount} />;
-            })
+          {vaultCards === "reading" ? (
+            <ListSection header="Cards">
+              <ListRow title="Reading…" accessory={spinner} />
+            </ListSection>
+          ) : vaultCards !== null && !vaultCards.ok ? (
+            <Problem text={`Couldn't list the cards: ${errorWords(vaultCards.error)}`} />
+          ) : vaultCards !== null ? (
+            <ListSection header="Cards" footer="The workspace's cards in the vault.">
+              {[...vaultCards.value.map((c) => ({ value: `vault:${c.itemId}`, title: c.label, detail: rowLine(c) })), { value: NO_CARD, title: "No card", detail: undefined }].map((o) => (
+                <CheckRow key={o.value} title={o.title} detail={o.detail} checked={o.value === (card ?? NO_CARD)} disabled={!live || saving !== null} onPress={() => void pick(o.value)} />
+              ))}
+              <ListRow title="Add Card…" onPress={() => navigation.navigate("VaultEdit", { kind: "card", key })} chevron={false} />
+              <ListRow title="Import from 1Password…" onPress={() => navigation.navigate("VaultImport")} chevron={false} />
+            </ListSection>
+          ) : null}
+          {cards === "reading" ? (
+            <ListSection header="Your cards" footer="Reading your 1Password. The first time on a machine, this can take a few minutes.">
+              <ListRow title="Reading…" accessory={spinner} />
+            </ListSection>
+          ) : cards !== null && !cards.ok ? (
+            <Problem text={`Couldn't list your cards: ${errorWords(cards.error)}`} />
+          ) : cards !== null && cards.value.error !== undefined ? (
+            <Problem text={cards.value.error} />
+          ) : options === undefined ? null : (
+            <ListSection header="Your cards">
+              {options.map((o) => (
+                <CheckRow key={o.value} title={o.label} checked={o.value === (card ?? NO_CARD)} disabled={!live || saving !== null} onPress={() => void pick(o.value)} />
+              ))}
+            </ListSection>
           )}
-        </ListSection>
-      )}
-    </ScrollView>
+          <Problem text={error === null ? undefined : `Not changed: ${errorWords(error)}`} />
+
+          {view === undefined ? null : (
+            <Text style={[type.headline, listStyles.sectionHeader, { color: t.label }]} accessibilityRole="header">
+              Purchases
+            </Text>
+          )}
+        </>
+      }
+      ListEmptyComponent={
+        view === undefined ? undefined : (
+          <Plain.Provider value={true}>
+            <View style={listStyles.plainWrap}>
+              <ListRow title="Nothing bought yet" />
+            </View>
+          </Plain.Provider>
+        )
+      }
+    />
   );
 }

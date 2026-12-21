@@ -78,19 +78,27 @@ export class Decisions {
    * project's chain by dotted key (`api.health.path`).
    */
   cited(r: ProjectRef, text: string): Decision[] {
-    const words = text
-      .split(/[^A-Za-z0-9._-]+/)
-      .map((w) => w.replace(/\.+$/, ""))
-      .filter((w) => w !== "");
-    const cited: Decision[] = [];
-    for (const id of words.filter((w) => repo.decisionN(w) !== undefined)) {
-      const decision = this.getIn(id, r);
-      if (decision) cited.push(decision);
+    const idSet = new Set<number>();
+    const dottedSet = new Set<string>();
+    for (const raw of text.split(/[^A-Za-z0-9._-]+/)) {
+      const w = raw.replace(/\.+$/, "");
+      if (w === "") continue;
+      const n = repo.decisionN(w);
+      if (n !== undefined) idSet.add(n);
+      if (w.includes(".")) dottedSet.add(w);
     }
-    const active = this.list({ chain: { projectRef: r }, limit: 500 });
-    cited.push(...active.filter((d) => d.key.includes(".") && words.includes(d.key)));
+    if (idSet.size === 0 && dottedSet.size === 0) return [];
+    const cited: Decision[] = [];
+    if (idSet.size > 0) cited.push(...repo.getDecisionsInByIds(this.hub.db.conn, [...idSet], r));
+    if (dottedSet.size > 0) cited.push(...repo.activeByKeysInChain(this.hub.db.conn, [...dottedSet], r));
+    if (cited.length <= 1) return cited;
     cited.sort((a, b) => (repo.decisionN(a.decisionId) ?? 0) - (repo.decisionN(b.decisionId) ?? 0));
-    return cited.filter((d, i) => i === 0 || cited[i - 1]?.decisionId !== d.decisionId);
+    const out: Decision[] = [];
+    for (let i = 0; i < cited.length; i++) {
+      const d = cited[i] as Decision;
+      if (i === 0 || cited[i - 1]?.decisionId !== d.decisionId) out.push(d);
+    }
+    return out;
   }
 
   /** FTS5 over key, value and why; best match first, active only. */
@@ -105,8 +113,6 @@ export class Decisions {
 
   /** The trimmed value of the active global decision on `key` (`policy.tz`, `policy.quiet_hours`, ...). */
   globalValue(key: string): string | undefined {
-    return this.list({ scope: { kind: "global" }, limit: 500 })
-      .find((d) => d.key === key)
-      ?.value.trim();
+    return repo.getGlobalValue(this.hub.db.conn, key);
   }
 }

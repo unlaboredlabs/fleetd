@@ -5,7 +5,7 @@ import type { Database } from "bun:sqlite";
 import type { ProjectRef, SkillAuthor, SkillScope, SkillVersion } from "../../shared/contracts.ts";
 import type { HubDb } from "../store/db.ts";
 import { isoMs } from "../store/time.ts";
-import { isSkillName, SKILL_VERSIONS_KEPT, WHY_CAP } from "./frontmatter.ts";
+import { clipCodePoints, isSkillName, SKILL_VERSIONS_KEPT, WHY_CAP } from "./frontmatter.ts";
 
 /** Who writes a version, and why. */
 export type Who = { author: SkillAuthor; by: string; why?: string; atMs: number };
@@ -16,7 +16,7 @@ export const agent = (by: string, why: string, atMs: number): Who => ({ author: 
 /** A scope's key in both tables: a project's machine and id, or two empty strings for the global scope. */
 const key = (scope: SkillScope, r?: ProjectRef): [string, string] => (scope === "project" && r ? [r.machineId, r.projectId] : ["", ""]);
 
-const clip = (s: string, cap: number) => [...s.split(/\s+/u).filter(Boolean).join(" ")].slice(0, cap).join("");
+const clip = (s: string, cap: number) => clipCodePoints(s.trim().replace(/\s+/gu, " "), cap);
 
 const COLUMNS = "version, author, by_name, why, at_ms";
 type VersionRow = { version: number; author: string; by_name: string; why: string | null; at_ms: number };
@@ -68,17 +68,38 @@ export function list(db: HubDb, scope: SkillScope, r: ProjectRef | undefined, na
 
 export function newest(db: HubDb, scope: SkillScope, r: ProjectRef | undefined, name: string): SkillVersion | undefined {
   const [m, p] = key(scope, r);
-  const row = db.all<VersionRow>(`SELECT ${COLUMNS} FROM skill_versions WHERE machine_id = ? AND project_id = ? AND name = ? ORDER BY version DESC LIMIT 1`, [m, p, name])[0];
+  const row = db.conn
+    .query<VersionRow, [string, string, string]>(
+      `SELECT ${COLUMNS} FROM skill_versions WHERE machine_id = ? AND project_id = ? AND name = ? ORDER BY version DESC LIMIT 1`,
+    )
+    .get(m, p, name);
   return row ? versionOf(row) : undefined;
+}
+
+/** The newest version of each skill in `names`, using one prepared PK seek per skill instead of scanning all versions. */
+export function newestInScope(db: HubDb, scope: SkillScope, r: ProjectRef | undefined, names: readonly string[]): Map<string, SkillVersion> {
+  const out = new Map<string, SkillVersion>();
+  if (names.length === 0) return out;
+  const [m, p] = key(scope, r);
+  const stmt = db.conn.query<VersionRow, [string, string, string]>(
+    `SELECT ${COLUMNS} FROM skill_versions WHERE machine_id = ? AND project_id = ? AND name = ? ORDER BY version DESC LIMIT 1`,
+  );
+  for (let i = 0; i < names.length; i++) {
+    const name = names[i] as string;
+    const row = stmt.get(m, p, name);
+    if (row) out.set(name, versionOf(row));
+  }
+  return out;
 }
 
 /** One version with its text. */
 export function get(db: HubDb, scope: SkillScope, r: ProjectRef | undefined, name: string, version: number): { version: SkillVersion; text: string } | undefined {
   const [m, p] = key(scope, r);
-  const row = db.all<VersionRow & { text: string }>(
-    `SELECT ${COLUMNS}, text FROM skill_versions WHERE machine_id = ? AND project_id = ? AND name = ? AND version = ?`,
-    [m, p, name, version],
-  )[0];
+  const row = db.conn
+    .query<VersionRow & { text: string }, [string, string, string, number]>(
+      `SELECT ${COLUMNS}, text FROM skill_versions WHERE machine_id = ? AND project_id = ? AND name = ? AND version = ?`,
+    )
+    .get(m, p, name, version);
   return row ? { version: versionOf(row), text: row.text } : undefined;
 }
 
@@ -86,20 +107,42 @@ export function get(db: HubDb, scope: SkillScope, r: ProjectRef | undefined, nam
 export type Use = { off: boolean; lastUsedMs?: number };
 
 export function uses(db: HubDb, r: ProjectRef): Map<string, Use> {
-  return new Map(
-    db
-      .all<{ name: string; off: number; last_used_ms: number | null }>("SELECT name, off, last_used_ms FROM skill_uses WHERE machine_id = ? AND project_id = ?", [
-        r.machineId,
-        r.projectId,
-      ])
-      .map((row) => [row.name, { off: row.off !== 0, ...(row.last_used_ms === null ? {} : { lastUsedMs: row.last_used_ms }) }]),
-  );
+  const rows = db.conn
+    .query<{ name: string; off: number; last_used_ms: number | null }, [string, string]>(
+      "SELECT name, off, last_used_ms FROM skill_uses WHERE machine_id = ? AND project_id = ?",
+    )
+    .all(r.machineId, r.projectId);
+  const out = new Map<string, Use>();
+  for (const row of rows) {
+    out.set(row.name, { off: row.off !== 0, ...(row.last_used_ms === null ? {} : { lastUsedMs: row.last_used_ms }) });
+  }
+  return out;
 }
 
 /** The skills turned off in any of `projects`. */
 export function offIn(db: HubDb, projects: ProjectRef[]): Set<string> {
   const out = new Set<string>();
-  for (const r of projects) for (const [n, u] of uses(db, r)) if (u.off) out.add(n);
+  if (projects.length === 0) return out;
+  if (projects.length === 1) {
+    const r = projects[0] as ProjectRef;
+    for (const row of db.conn
+      .query<{ name: string }, [string, string]>("SELECT name FROM skill_uses WHERE machine_id = ? AND project_id = ? AND off != 0")
+      .all(r.machineId, r.projectId)) {
+      out.add(row.name);
+    }
+    return out;
+  }
+  const clauses: string[] = [];
+  const params: string[] = [];
+  for (const r of projects) {
+    clauses.push("(machine_id = ? AND project_id = ?)");
+    params.push(r.machineId, r.projectId);
+  }
+  for (const row of db.conn
+    .query<{ name: string }, string[]>(`SELECT DISTINCT name FROM skill_uses WHERE off != 0 AND (${clauses.join(" OR ")})`)
+    .all(...params)) {
+    out.add(row.name);
+  }
   return out;
 }
 

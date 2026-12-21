@@ -43,3 +43,37 @@ test("a launch's tool rules come from the file, none without one, and a broken f
   now += 60_001;
   await expect(toolRules(p, a)).rejects.toBeInstanceOf(ToolError);
 });
+
+test("concurrent cold policy reads coalesce and invalidate prevents stale cache fill", async () => {
+  let calls = 0;
+  let resolveFirst!: (v: string | undefined) => void;
+  const first = new Promise<string | undefined>((r) => {
+    resolveFirst = r;
+  });
+  const ref = { machineId: "devbox", projectId: "p-coalesce" };
+  let secondText = 'tools:\n  deny: ["WebFetch"]\n';
+  const p = new Policies(
+    () => {
+      calls++;
+      return calls === 1 ? first : Promise.resolve(secondText);
+    },
+    { now: () => 1_792_231_200_000 },
+  );
+
+  // 8 concurrent callers share one in-flight read.
+  const pending = Array.from({ length: 8 }, () => toolRules(p, ref));
+  expect(calls).toBe(1);
+  // Invalidate while the first read is still in flight.
+  p.invalidate(ref);
+  resolveFirst('tools:\n  deny: ["Bash(rm:*)"]\n');
+  const firstResults = await Promise.all(pending);
+  expect(firstResults.every((r) => r.deny[0] === "Bash(rm:*)")).toBe(true);
+
+  // Because invalidate() ran while in flight, the cache was NOT poisoned with the stale result.
+  expect(await toolRules(p, ref)).toEqual({ allow: [], deny: ["WebFetch"] });
+  expect(calls).toBe(2);
+  // Subsequent read hits warm cache.
+  secondText = 'tools:\n  deny: ["Other"]\n';
+  expect(await toolRules(p, ref)).toEqual({ allow: [], deny: ["WebFetch"] });
+  expect(calls).toBe(2);
+});

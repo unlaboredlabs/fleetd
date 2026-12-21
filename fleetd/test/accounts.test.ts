@@ -4,7 +4,7 @@ import { registerAll } from "../src/hub/serve/areas.ts";
 import { Hub } from "../src/hub/api/hub.ts";
 import { decodeInput } from "../src/hub/api/decode.ts";
 import { type Caller, Registry } from "../src/hub/api/registry.ts";
-import { CONNECT_REFUSAL, Setup, type Whose, whoseForLead } from "../src/hub/claude_accounts/index.ts";
+import { ClaudeAccountStore, CONNECT_REFUSAL, Setup, type Whose, whoseForLead } from "../src/hub/claude_accounts/index.ts";
 import { spread } from "../src/hub/claude_accounts/spread.ts";
 import { setRoomReader } from "../src/hub/claude_accounts/room.ts";
 import { forLaunch, ModelAccountStore, threadKey } from "../src/hub/model_accounts/index.ts";
@@ -706,4 +706,62 @@ test("claude_subscription_set tries a pasted token before saving and refuses a r
   await call(bob, "claude_subscription_set", { sealed: [{ machineId: "lab", sealed: SEALED }] });
   const tested = await call(bob, "claude_account_test", { account: "mine" });
   expect(tested.test).toMatchObject({ ok: false, error: "Claude refused this token. Sign in with Claude again, or paste a new token." });
+});
+
+test("spread coalesces concurrent calls and catches a secret added mid-flight", async () => {
+  const { hub, link, call, ann, bob } = setup();
+  const at = "2026-11-08T10:00:00.000Z";
+  const boxPubKey = Buffer.alloc(32, 7).toString("base64");
+  for (const m of ["lab", "mac"]) {
+    store(hub).machineUpsert({ machineId: m, name: m, nodeVersion: "1", status: "online", lastSeenAt: at, boxPubKey } as never);
+  }
+  // Ann connects on lab only; mac needs it via spread once reseal is available.
+  await call(ann, "claude_subscription_set", { sealed: [{ machineId: "lab", sealed: SEALED }] });
+  let releaseFirst!: () => void;
+  let firstStarted!: () => void;
+  const started = new Promise<void>((r) => (firstStarted = r));
+  const gate = new Promise<void>((r) => (releaseFirst = r));
+  let reseals = 0;
+  const baseRequest = link.request.bind(link);
+  link.request = async (m, frame) => {
+    const c = frame.call as Record<string, unknown>;
+    if (c.op === "claude_account_reseal") {
+      reseals++;
+      if (reseals === 1) {
+        firstStarted();
+        await gate;
+      }
+      return { id: "1", result: { ok: { kind: "resealed", sealed: SEALED } } };
+    }
+    return baseRequest(m, frame);
+  };
+  link.caps.add("claude_reseal");
+  // Launch three concurrent spreads while the first reseal is in flight; Bob saves a secret mid-flight.
+  const p1 = spread(hub);
+  await started;
+  await call(bob, "claude_subscription_set", { sealed: [{ machineId: "lab", sealed: SEALED }] });
+  const p2 = spread(hub);
+  const p3 = spread(hub);
+  releaseFirst();
+  await Promise.all([p1, p2, p3]);
+  // Both Ann's and Bob's subscriptions reached mac, each resealed exactly once.
+  expect(reseals).toBe(2);
+  const subs = new ClaudeAccountStore(hub.db).subscriptions();
+  for (const who of ["p_aaaaaaaa", "p_bbbbbbbb"]) {
+    expect(subs.get(who)?.sealedOn.map((x) => x.machineId).sort()).toEqual(["lab", "mac"]);
+  }
+});
+
+test("onepassword.forTask resolves active starter token directly and ignores removed people or absent orders", async () => {
+  const { hub, call, bob } = setup();
+  await call(bob, "onepassword_set", { sealed: [{ machineId: "lab", sealed: SEALED }] });
+  hub.db.conn
+    .query("INSERT INTO workstreams (n, machine_id, project_id, state, data) VALUES (?, ?, ?, ?, ?)")
+    .run(1, "lab", "p1", "open", JSON.stringify({ workstreamId: "W1", startedBy: { personId: "p_bbbbbbbb" } }));
+  expect(opForTask(hub.db, undefined, "lab")).toBeUndefined();
+  expect(opForTask(hub.db, "W1", "lab")).toBe("p_bbbbbbbb");
+  expect(opForTask(hub.db, "W1", "mac")).toBeUndefined();
+  // Once Bob is removed, his token is no longer handed out for his order.
+  hub.db.conn.query("UPDATE people SET removed_ms = 1000 WHERE person_id = ?").run("p_bbbbbbbb");
+  expect(opForTask(hub.db, "W1", "lab")).toBeUndefined();
 });

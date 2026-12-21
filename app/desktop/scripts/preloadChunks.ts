@@ -83,14 +83,16 @@ export const preloadChunks = ({ entries, later = [], fonts, bySession }: Preload
           attrs,
           injectTo: "head",
         });
-        const tags = (set: { files: string[]; css: string[] }, low: boolean) => {
+        const tags = (set: { files: string[]; css: string[] }, low: boolean, stylesheet = false) => {
           const priority = low ? { fetchpriority: "low" } : {};
           return [
             ...set.files.map((f) =>
               link({ rel: "modulepreload", ...priority, crossorigin: true, href: `${base}${f}` }),
             ),
             ...set.css.map((f) =>
-              link({ rel: "preload", as: "style", ...priority, crossorigin: true, href: `${base}${f}` }),
+              stylesheet
+                ? link({ rel: "stylesheet", crossorigin: true, href: `${base}${f}` })
+                : link({ rel: "preload", as: "style", ...priority, crossorigin: true, href: `${base}${f}` }),
             ),
           ];
         };
@@ -106,20 +108,41 @@ export const preloadChunks = ({ entries, later = [], fonts, bySession }: Preload
         // (the hub's socket) is what the rest waits on.
         const always = [...tags(first, false), ...fontTags(fonts), ...tags(after, true)];
         if (bySession === undefined) return always;
-        // Each case from what every page loads, not from the other case: a file both draw is in both.
-        const template = (id: string, set: SessionSet): HtmlTagDescriptor => ({
+        const inSet = closure(bySession.signedIn.entries, new Set(seen));
+        const outSet = closure(bySession.signedOut.entries, new Set(seen));
+        // Files both signed-in and signed-out always need (React, runtime, shared UI CSS) load immediately alongside
+        // HTML and /web/session rather than waiting a round trip on the session check.
+        const outFiles = new Set(outSet.files);
+        const outCss = new Set(outSet.css);
+        const shared = {
+          files: inSet.files.filter((f) => outFiles.has(f)),
+          css: inSet.css.filter((f) => outCss.has(f)),
+        };
+        const sharedFiles = new Set(shared.files);
+        const sharedCss = new Set(shared.css);
+        const only = (set: { files: string[]; css: string[] }) => ({
+          files: set.files.filter((f) => !sharedFiles.has(f)),
+          css: set.css.filter((f) => !sharedCss.has(f)),
+        });
+        // Session-specific CSS uses <link rel="stylesheet"> inside the inert <template>: untouched until first.ts
+        // activates the matching template, then fetched and applied immediately without a sequential __vitePreload hop.
+        const template = (id: string, set: { files: string[]; css: string[] }, setFonts: RegExp | undefined): HtmlTagDescriptor => ({
           tag: "template",
           attrs: { id },
-          children: [...tags(closure(set.entries, new Set(seen)), false), ...fontTags(set.fonts)],
+          children: [...tags(only(set), false, true), ...fontTags(setFonts)],
           injectTo: "head",
         });
         const boot = find(bySession.boot);
         if (boot.imports.length > 0 || boot.dynamicImports.length > 0)
           throw new Error(`fleetd-preload-chunks: ${bySession.boot} imports ${[...boot.imports, ...boot.dynamicImports].join(", ")}: it runs alone, first`);
         return [
+          // Preload the tiny boot script at high priority at the top of <head> so it arrives ahead of larger chunks and
+          // immediately injects the session's <template> and opens the early WebSocket.
+          { tag: "link", attrs: { rel: "modulepreload", fetchpriority: "high", crossorigin: true, href: `${base}${boot.fileName}` }, injectTo: "head-prepend" },
+          ...tags(shared, false, true),
           ...always,
-          template(SESSION_TEMPLATES.signedIn, bySession.signedIn),
-          template(SESSION_TEMPLATES.signedOut, bySession.signedOut),
+          template(SESSION_TEMPLATES.signedIn, inSet, bySession.signedIn.fonts),
+          template(SESSION_TEMPLATES.signedOut, outSet, bySession.signedOut.fonts),
           // After the templates it adds; async, it runs as soon as it comes, not after the entry's imports.
           { tag: "script", attrs: { type: "module", async: true, crossorigin: true, src: `${base}${boot.fileName}` }, injectTo: "head" },
         ];

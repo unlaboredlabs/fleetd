@@ -189,11 +189,23 @@ export class AuditLog {
     const one = (conds: string[]) =>
       `SELECT n, at_ms, kind, actor_kind, person_id, actor_name, machine_id, project_id, bot_name, target, outcome, summary
          FROM audit_log ${conds.length > 0 ? `WHERE ${conds.join(" AND ")}` : ""} ORDER BY n DESC LIMIT ?`;
-    const sql =
-      kinds === undefined
-        ? one(where)
-        : `${kinds.map(() => `SELECT * FROM (${one(["kind = ?", ...where])})`).join(" UNION ALL ")} ORDER BY n DESC LIMIT ?`;
-    const params = kinds === undefined ? [...args, limit + 1] : [...kinds.flatMap((k) => [k, ...args, limit + 1]), limit + 1];
+    let sql: string;
+    let params: (string | number)[];
+    if (kinds === undefined) {
+      sql = one(where);
+      params = [...args, limit + 1];
+    } else if (kinds.length === 1) {
+      sql = one(["kind = ?", ...where]);
+      params = [kinds[0]!, ...args, limit + 1];
+    } else if (input.personId !== undefined || input.projectId !== undefined) {
+      // With a person or project filter, `+kind` keeps SQLite on the dedicated person/project index (newest-first)
+      // in one pass instead of N kind-index scans.
+      sql = one([`+kind IN (${kinds.map(() => "?").join(", ")})`, ...where]);
+      params = [...kinds, ...args, limit + 1];
+    } else {
+      sql = `${kinds.map(() => `SELECT * FROM (${one(["kind = ?", ...where])})`).join(" UNION ALL ")} ORDER BY n DESC LIMIT ?`;
+      params = [...kinds.flatMap((k) => [k, ...args, limit + 1]), limit + 1];
+    }
     const rows = this.db.conn.query<Raw, (string | number)[]>(sql).all(...params);
     return { events: rows.slice(0, limit).map(eventOf), more: rows.length > limit };
   }

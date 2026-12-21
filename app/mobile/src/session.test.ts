@@ -6,6 +6,7 @@ import { chatWakeIn } from "./wake";
 import { fakeHub } from "./hub/fake";
 import { chatsState, lists, rowLine } from "./lists";
 import { Session, type SessionOptions } from "./session";
+import { initial, reduce } from "./store";
 
 const REF = { machineId: "m1", projectId: "inbox" };
 const KEY = "m1/inbox";
@@ -395,5 +396,46 @@ describe("Session", () => {
     await run;
     expect(session.state.corpus[KEY]?.[0]?.text).toBe("new");
     session.stop();
+  });
+
+  it("prioritizes chat_history for the open chat before deferred background reads on cold snapshot", async () => {
+    const hub = fakeHub();
+    const p1 = project("inbox", "Ada");
+    const p2 = project("shop", "Shop");
+    const session = new Session({ hub: "http://devbox:4790", key: "key_abc", transport: hub.transport });
+    session.openChat(KEY);
+    session.start();
+    hub.ready();
+    const beforeSnapshot = hub.sentOf("call").length;
+    hub.link.frame({ t: "snapshot", cursor: 1, attention: [], machines: [], projects: [p1, p2], chats: [] });
+    await flush();
+
+    // Before chat_history answers, only chat_history for the active chat and requests_list are sent;
+    // heavy background reads (status_get, orders_board, chat_message_pins, screens) wait for chat_history.
+    const earlyTools = hub.sentOf("call").slice(beforeSnapshot).map((c) => c.tool);
+    expect(earlyTools[0]).toBe("chat_history");
+    expect(earlyTools).not.toContain("orders_board");
+    expect(earlyTools).not.toContain("status_get");
+
+    hub.answer("chat_history", page([message(1, "opened fast")]));
+    await flush();
+    const afterTools = hub.sentOf("call").map((c) => c.tool);
+    expect(afterTools).toContain("status_get");
+    expect(afterTools).toContain("orders_board");
+    session.stop();
+  });
+
+  it("batches latest/screens updates and preserves state identity on identical status payloads", () => {
+    const m1 = message(1, "one");
+    const s0 = initial({ phase: "live", hub: "http://devbox:4790", protocol: 1 });
+    const s1 = reduce(s0, { t: "latest_batch", entries: { [KEY]: [m1] } });
+    expect(s1.latest[KEY]).toEqual([m1]);
+
+    const rows = [
+      { projectRef: REF, blocked: { reason: "limit", detail: "usage", at: AT } },
+    ] as unknown as Extract<Parameters<typeof reduce>[1], { t: "status" }>["rows"];
+    const s2 = reduce(s1, { t: "status", rows });
+    const s3 = reduce(s2, { t: "status", rows: structuredClone(rows) });
+    expect(s3).toBe(s2);
   });
 });

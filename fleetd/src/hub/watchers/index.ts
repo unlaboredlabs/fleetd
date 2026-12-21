@@ -175,8 +175,13 @@ export class Watchers {
         };
         const sha = str(commit.sha);
         if (sha === undefined) return { error: `GitHub gave no head for ${gh.repo} ${branch}.` };
-        const runs = (await get(`repos/${gh.repo}/commits/${sha}/check-runs?per_page=100`)) as { check_runs?: CheckRun[] };
-        const status = (await get(`repos/${gh.repo}/commits/${sha}/status`)) as { statuses?: { context: string; state: string; target_url?: string | null }[] };
+        const [runs, status] = (await Promise.all([
+          get(`repos/${gh.repo}/commits/${sha}/check-runs?per_page=100`),
+          get(`repos/${gh.repo}/commits/${sha}/status`),
+        ])) as [
+          { check_runs?: CheckRun[] },
+          { statuses?: { context: string; state: string; target_url?: string | null }[] },
+        ];
         const checks = latest(Array.isArray(runs.check_runs) ? runs.check_runs : []).map((c) => ({
           name: c.name,
           status: c.status,
@@ -196,22 +201,24 @@ export class Watchers {
         if (newest.has(d.environment) || newest.size >= 8) continue;
         newest.set(d.environment, { id: d.id, environment: d.environment, ...(d.ref ? { ref: d.ref } : {}), ...(d.sha ? { sha: d.sha } : {}), ...(d.created_at ? { createdAt: d.created_at } : {}) });
       }
-      for (const d of newest.values()) {
-        const statuses = (await get(`repos/${gh.repo}/deployments/${d.id}/statuses?per_page=1`)) as {
-          state?: string;
-          created_at?: string;
-          description?: string;
-          log_url?: string;
-          environment_url?: string;
-        }[];
-        const s = Array.isArray(statuses) ? statuses[0] : undefined;
-        if (!s) continue;
-        if (s.state) d.state = s.state;
-        if (s.created_at) d.stateAt = s.created_at;
-        if (s.description) d.description = s.description;
-        const url = s.log_url || s.environment_url;
-        if (url) d.url = url;
-      }
+      await Promise.all(
+        [...newest.values()].map(async (d) => {
+          const statuses = (await get(`repos/${gh.repo}/deployments/${d.id}/statuses?per_page=1`)) as {
+            state?: string;
+            created_at?: string;
+            description?: string;
+            log_url?: string;
+            environment_url?: string;
+          }[];
+          const s = Array.isArray(statuses) ? statuses[0] : undefined;
+          if (!s) return;
+          if (s.state) d.state = s.state;
+          if (s.created_at) d.stateAt = s.created_at;
+          if (s.description) d.description = s.description;
+          const url = s.log_url || s.environment_url;
+          if (url) d.url = url;
+        }),
+      );
       return deploys(gh.repo, [...newest.values()], now);
     } catch (error) {
       return { error: `GitHub couldn't be read: ${(error as Error).message}` };
@@ -506,12 +513,14 @@ export class Watchers {
     const stopSignal = this.hub.shutdown.signal;
     const unsubscribe = events(this.hub).subscribe((event) => this.threadEvent(event));
     stopSignal.addEventListener("abort", unsubscribe, { once: true });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    stopSignal.addEventListener("abort", () => clearTimeout(timer), { once: true });
     const pass = () => {
       if (stopSignal.aborted) return;
       void this.then("the sweep", () => this.sweep()).then(() => {
         if (stopSignal.aborted) return;
-        const timer = setTimeout(pass, SWEEP_MS);
-        stopSignal.addEventListener("abort", () => clearTimeout(timer), { once: true });
+        timer = setTimeout(pass, SWEEP_MS);
+        timer.unref?.();
       });
     };
     pass();

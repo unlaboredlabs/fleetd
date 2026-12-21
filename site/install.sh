@@ -40,10 +40,14 @@ ui_init() {
   if [ -t 1 ] && [ -t 2 ] && [ -z "${NO_COLOR:-}" ] && [ -z "${CI:-}" ]; then
     case "${TERM:-dumb}" in dumb) ;; *) rich=1 ;; esac
   fi
-  # live: a step's line is on the screen without its newline. job: the background command it shows. why: what it said
-  # on stderr when it failed.
+  # live: a step's line is on the screen without its newline. job: the background command it shows. dc_pids and
+  # app_bg_pid: active unwaited download/prefetch PIDs cleaned up on exit (cleared as soon as waited). why: stderr.
   live=0
   job=""
+  dc_pids=""
+  app_bg_pid=""
+  app_bg_asset=""
+  app_bg_dest=""
   why=""
   tick=0.1
   barw=24
@@ -193,17 +197,173 @@ spin() {
 }
 spin_draw() { draw "$1" "$spin_title" "$spin_detail"; }
 
+# kill_pids <pid list>: stop every running background PID in the space-separated list.
+kill_pids() {
+  for kp in $1; do
+    kill "$kp" 2>/dev/null || true
+  done
+}
+
 # get <curl arguments>: curl, which gives up on a connection not open within 20 s or a transfer under 1 KB/s for 30 s,
 # and then tries 3 times more (curl retries a timeout), rather than wait forever on a network that dropped.
 get() { curl -fsSL --connect-timeout 20 --speed-limit 1024 --speed-time 30 --retry 3 "$@"; }
 
-# download <url> <dest> <what>: curl <url> to <dest>; on a terminal with a progress bar of the bytes on disk against
-# the last Content-Length curl got (a redirect's comes first), or only the bytes when there is none.
+# probe_range <url>: resolves redirects once and checks whether <url> is HTTP(S), supports byte ranges, and is large
+# enough (>= 16 MiB) for parallel chunked download. Sets probe_eff and probe_len on success.
+probe_range() {
+  probe_eff=""
+  probe_len=0
+  case "$1" in http://* | https://*) ;; *) return 1 ;; esac
+  probe_out="$(get -I -w '\nFLEETD_URL:%{url_effective}\n' "$1" 2>/dev/null)" || return 1
+  probe_eff="$(printf '%s\n' "$probe_out" | sed -n 's/^FLEETD_URL://p' | tail -n 1)"
+  probe_ar="$(printf '%s\n' "$probe_out" | awk 'tolower($1) == "accept-ranges:" { v = tolower($2) } END { gsub(/\r/, "", v); print v }')"
+  probe_len="$(printf '%s\n' "$probe_out" | awk 'tolower($1) == "content-length:" { n = $2 + 0 } END { print n + 0 }')"
+  case "$probe_eff" in http://* | https://*) ;; *) return 1 ;; esac
+  [ "$probe_ar" = bytes ] && [ "$probe_len" -ge 16777216 ]
+}
+
+# sum_bytes <dir> <parts>: total bytes written across <dir>/p0 .. p<parts-1>.
+sum_bytes() {
+  sb_total=0
+  sb_i=0
+  while [ "$sb_i" -lt "$2" ]; do
+    if [ -f "$1/p${sb_i}" ]; then
+      sb_n=$(($(wc -c <"$1/p${sb_i}")))
+      sb_total=$((sb_total + sb_n))
+    fi
+    sb_i=$((sb_i + 1))
+  done
+  printf '%s' "$sb_total"
+}
+
+# download_chunks <url> <dest> <what> <parts> <quiet>: downloads <url> in <parts> parallel byte-range streams when the
+# server supports Range and the file is >= 16 MiB, assembling into <dest> while computing SHA-256 in a single streaming
+# pass (result in dl_sha256, bytes in dl_got). Returns 100 when Range is unavailable so the caller uses single-stream.
+download_chunks() {
+  dc_url="$1"
+  dc_dest="$2"
+  dc_what="$3"
+  dc_parts="$4"
+  dc_quiet="$5"
+  dl_sha256=""
+  dl_got=0
+  probe_range "$dc_url" || return 100
+  dc_dir="$tmp/dl.$$.$(printf '%s' "$dc_what" | tr -c 'A-Za-z0-9' '_')"
+  rm -rf "$dc_dir"
+  mkdir -p "$dc_dir"
+  dc_chunk=$((probe_len / dc_parts))
+  dc_pids=""
+  dc_i=0
+  while [ "$dc_i" -lt "$dc_parts" ]; do
+    dc_s=$((dc_i * dc_chunk))
+    if [ "$dc_i" -eq $((dc_parts - 1)) ]; then
+      dc_e=$((probe_len - 1))
+    else
+      dc_e=$(((dc_i + 1) * dc_chunk - 1))
+    fi
+    dc_len=$((dc_e - dc_s + 1))
+    # --max-filesize aborts immediately at headers (exit 63) if a server ignores Range and sends a 200 full body.
+    get -r "${dc_s}-${dc_e}" --max-filesize "$dc_len" -o "$dc_dir/p${dc_i}" -w '%{http_code}' "$probe_eff" \
+      >"$dc_dir/s${dc_i}" 2>"$dc_dir/e${dc_i}" &
+    dc_pids="${dc_pids}${dc_pids:+ }$!"
+    dc_i=$((dc_i + 1))
+  done
+  if [ "$rich" = 1 ] && [ "$dc_quiet" = 0 ]; then
+    dl_what="$dc_what"
+    dl_total="$probe_len"
+    printf '\033[?25l'
+    dc_n=0
+    while :; do
+      dc_alive=0
+      for dc_p in $dc_pids; do
+        if kill -0 "$dc_p" 2>/dev/null; then dc_alive=1; break; fi
+      done
+      [ "$dc_alive" = 1 ] || break
+      dl_got="$(sum_bytes "$dc_dir" "$dc_parts")"
+      case $((dc_n % 4)) in 0) dc_f=◒ ;; 1) dc_f=◐ ;; 2) dc_f=◓ ;; *) dc_f=◑ ;; esac
+      dc_n=$((dc_n + 1))
+      download_draw_bar "$(paint 32 "$dc_f")"
+      sleep "$tick"
+    done
+    unlive
+    printf '\033[?25h'
+  fi
+  dc_rc=0
+  dc_idx=0
+  dc_wait="$dc_pids"
+  for dc_p in $dc_wait; do
+    dc_one=0
+    wait "$dc_p" || dc_one=$?
+    dc_pids="${dc_pids#"$dc_p"}"
+    dc_pids="${dc_pids# }"
+    if [ "$dc_one" != 0 ] && [ "$dc_rc" = 0 ]; then
+      dc_rc="$dc_one"
+      [ ! -f "$dc_dir/e${dc_idx}" ] || why="$(cat "$dc_dir/e${dc_idx}")"
+    fi
+    dc_idx=$((dc_idx + 1))
+  done
+  dc_pids=""
+  if [ "$dc_rc" != 0 ]; then
+    rm -rf "$dc_dir"
+    if [ "$dc_rc" = 23 ] || offline "$dc_rc"; then return "$dc_rc"; fi
+    return 100
+  fi
+  dc_i=0
+  while [ "$dc_i" -lt "$dc_parts" ]; do
+    dc_s=$((dc_i * dc_chunk))
+    if [ "$dc_i" -eq $((dc_parts - 1)) ]; then
+      dc_e=$((probe_len - 1))
+    else
+      dc_e=$(((dc_i + 1) * dc_chunk - 1))
+    fi
+    dc_len=$((dc_e - dc_s + 1))
+    dc_code=""
+    [ ! -f "$dc_dir/s${dc_i}" ] || dc_code="$(cat "$dc_dir/s${dc_i}")"
+    dc_part_got=0
+    [ ! -f "$dc_dir/p${dc_i}" ] || dc_part_got=$(($(wc -c <"$dc_dir/p${dc_i}")))
+    if [ "$dc_code" != 206 ] || [ "$dc_part_got" -ne "$dc_len" ]; then
+      rm -rf "$dc_dir"
+      return 100
+    fi
+    dc_i=$((dc_i + 1))
+  done
+  rm -f "$dc_dir/cat.err" "$dc_dir/tee.err" "$dc_dest"
+  dl_sha256="$({
+    dc_i=0
+    while [ "$dc_i" -lt "$dc_parts" ]; do
+      cat "$dc_dir/p${dc_i}" || { : >"$dc_dir/cat.err"; exit 1; }
+      dc_i=$((dc_i + 1))
+    done
+  } | { tee "$dc_dest" || : >"$dc_dir/tee.err"; } | sha256_stdin)"
+  dc_cat_err=0
+  dc_tee_err=0
+  [ ! -f "$dc_dir/cat.err" ] || dc_cat_err=1
+  [ ! -f "$dc_dir/tee.err" ] || dc_tee_err=1
+  rm -rf "$dc_dir"
+  [ ! -f "$dc_dest" ] || dl_got=$(($(wc -c <"$dc_dest")))
+  if [ "$dc_cat_err" = 1 ] || [ "$dc_tee_err" = 1 ] || [ "$dl_got" -ne "$probe_len" ]; then
+    rm -f "$dc_dest"
+    return 23
+  fi
+  [ "$dc_quiet" = 1 ] || done_step Download "$dc_what · $(size "$dl_got")"
+  return 0
+}
+
+# download <url> <dest> <what>: curl <url> to <dest>; uses parallel byte-range chunks for large HTTP(S) downloads when
+# supported (computing SHA-256 in the same pass, set in dl_sha256), else single-stream curl with progress bar on a TTY.
 download() {
   dl_dest="$2"
   dl_what="$3"
   dl_total=0
   dl_got=0
+  dl_sha256=""
+  dl_rc=0
+  download_chunks "$1" "$2" "$3" 4 0 || dl_rc=$?
+  if [ "$dl_rc" = 0 ]; then
+    return 0
+  elif [ "$dl_rc" != 100 ]; then
+    return "$dl_rc"
+  fi
   if [ "$rich" = 0 ]; then
     get -o "$2" "$1" || return
   else
@@ -219,6 +379,9 @@ download_draw() {
   if [ "$dl_got" = 0 ] || [ "$dl_total" = 0 ]; then
     dl_total="$(awk 'tolower($1) == "content-length:" { n = $2 + 0 } END { print n + 0 }' "$tmp/headers" 2>/dev/null || echo 0)"
   fi
+  download_draw_bar "$1"
+}
+download_draw_bar() {
   if [ "$dl_total" -gt 0 ] && [ "$dl_got" -le "$dl_total" ]; then
     pct=$((dl_got * 100 / dl_total))
     bar=""
@@ -279,6 +442,17 @@ Install coreutils with this machine's package manager, then run the installer ag
   fi
 }
 
+sha256_stdin() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum | cut -d' ' -f1
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 | cut -d' ' -f1
+  else
+    die "need sha256sum or shasum to verify downloads
+Install coreutils with this machine's package manager, then run the installer again."
+  fi
+}
+
 # pinned <asset> <sha256>: the name the release keeps <asset>'s build under for good (publish.sh): the first 16 hex
 # digits of its SHA-256 before its extension (.zip, .AppImage), else at its end.
 pinned() {
@@ -326,19 +500,103 @@ Check this machine's connection and run the installer again." ;;
   esac
 }
 
+# start_prefetch_app <asset> <dest>: downloads and hashes a pinned app asset in the background while the CLI downloads
+# and installs, overlapping the two transfers. Cleans up its own child curls if cancelled.
+start_prefetch_app() {
+  pf_asset="$1"
+  pf_dest="$2"
+  pf_expected="$(pin "$pf_asset")"
+  [ -n "$pf_expected" ] || return 0
+  case "$base" in http://* | https://*) ;; *) return 0 ;; esac
+  pf_file="$(pinned "$pf_asset" "$pf_expected")"
+  pf_url="$base/$pf_file"
+  app_bg_asset="$pf_asset"
+  app_bg_dest="$pf_dest"
+  (
+    dc_pids=""
+    app_bg_pid=""
+    trap 'kill_pids "$dc_pids"' EXIT INT TERM
+    pf_rc=0
+    download_chunks "$pf_url" "$pf_dest" "the app" 4 1 || pf_rc=$?
+    if [ "$pf_rc" = 100 ]; then
+      pf_rc=0
+      get -o "$pf_dest" "$pf_url" 2>"$tmp/app.err" || pf_rc=$?
+      if [ "$pf_rc" = 0 ]; then
+        dl_got=$(($(wc -c <"$pf_dest")))
+        dl_sha256="$(sha256 "$pf_dest")"
+      fi
+    elif [ "$pf_rc" != 0 ] && [ -n "${why:-}" ]; then
+      printf '%s' "$why" >"$tmp/app.err"
+    fi
+    if [ "$pf_rc" != 0 ]; then
+      printf 'fail %s %s\n' "$pf_rc" "$pf_url" >"$tmp/app.status"
+    elif [ "$dl_sha256" != "$pf_expected" ]; then
+      rm -f "$pf_dest"
+      printf 'mismatch %s %s\n' "$pf_expected" "$dl_sha256" >"$tmp/app.status"
+    else
+      printf 'ok %s %s\n' "$dl_sha256" "$dl_got" >"$tmp/app.status"
+    fi
+  ) &
+  app_bg_pid=$!
+}
+
+# consume_prefetch <asset> <dest> <what>: waits for start_prefetch_app if it matches <asset> and <dest>, reporting the
+# same Download and Checksum steps (or failing identically on error/mismatch).
+consume_prefetch() {
+  [ -n "$app_bg_pid" ] && [ "$app_bg_asset" = "$1" ] && [ "$app_bg_dest" = "$2" ] || return 1
+  if [ "$rich" = 1 ] && kill -0 "$app_bg_pid" 2>/dev/null; then
+    printf '\033[?25l'
+    pf_n=0
+    while kill -0 "$app_bg_pid" 2>/dev/null; do
+      case $((pf_n % 4)) in 0) pf_f=◒ ;; 1) pf_f=◐ ;; 2) pf_f=◓ ;; *) pf_f=◑ ;; esac
+      pf_n=$((pf_n + 1))
+      draw "$(paint 32 "$pf_f")" Download "$3"
+      sleep "$tick"
+    done
+    unlive
+    printf '\033[?25h'
+  fi
+  wait "$app_bg_pid" || true
+  app_bg_pid=""
+  app_bg_asset=""
+  app_bg_dest=""
+  [ -f "$tmp/app.status" ] || return 1
+  IFS=' ' read -r pf_state pf_a pf_b <"$tmp/app.status"
+  case "$pf_state" in
+    ok)
+      done_step Download "$3 · $(size "$pf_b")"
+      checked "$pf_a"
+      return 0
+      ;;
+    mismatch)
+      die "checksum mismatch for $1 (expected $pf_a, got $pf_b); not installing
+Run the installer again; if it keeps failing, report it at https://github.com/$REPO/issues."
+      ;;
+    fail)
+      why=""
+      [ ! -f "$tmp/app.err" ] || why="$(cat "$tmp/app.err")"
+      fetch_failed "$pf_a" "$pf_b" "$2"
+      ;;
+    *) return 1 ;;
+  esac
+}
+
 # fetch <asset> <dest> <what>: download one release asset and check it. Edge republishes its names in place, and a
 # reader can get one build's checksums and another's bytes under them, so a release.json that pins <asset> names its
 # build's own copy, which never changes: its checksum and bytes are always one build's. A release without pins is
 # checked against SHA256SUMS: one going up replaces its assets first and SHA256SUMS last, so a mismatch reads both
 # again, twice, 10 s apart, before it refuses.
 fetch() {
+  if consume_prefetch "$1" "$2" "$3"; then
+    return 0
+  fi
   expected="$(pin "$1")"
   if [ -n "$expected" ]; then
     file="$(pinned "$1" "$expected")"
     rc=0
     download "$base/$file" "$2" "$3" || rc=$?
     [ "${rc}" = 0 ] || fetch_failed "${rc}" "$base/$file" "$2"
-    actual="$(sha256 "$2")"
+    actual="${dl_sha256:-$(sha256 "$2")}"
     [ "$actual" = "$expected" ] || die "checksum mismatch for $1 (expected $expected, got $actual); not installing
 Run the installer again; if it keeps failing, report it at https://github.com/$REPO/issues."
     checked "$actual"
@@ -353,7 +611,7 @@ Check this machine's connection and run the installer again."
     rc=0
     download "$base/$1" "$2" "$3" || rc=$?
     [ "${rc}" = 0 ] || fetch_failed "${rc}" "$base/$1" "$2"
-    actual="$(sha256 "$2")"
+    actual="${dl_sha256:-$(sha256 "$2")}"
     if [ "$actual" = "$expected" ]; then
       checked "$actual"
       return 0
@@ -540,22 +798,22 @@ install_app_linux() {
   # The app updates this file in place, under the same name.
   mv "$tmp/fleetd-desktop.AppImage" "$app_dir.new/fleetd-desktop.AppImage"
   chmod 755 "$app_dir.new/fleetd-desktop.AppImage"
-  # Best effort: without it the menu entry gets a generic icon. Extracting needs no FUSE.
-  if (cd "$tmp" && "$app_dir.new/fleetd-desktop.AppImage" --appimage-extract fleetd-desktop.png >/dev/null 2>&1); then
-    mv "$tmp/squashfs-root/fleetd-desktop.png" "$app_dir.new/fleetd.png" 2>/dev/null || true
-  fi
   launch="$app_dir/fleetd-desktop.AppImage"
   if ! fuse2; then
     unpacked_launcher "$app_dir" >"$app_dir.new/start"
     chmod 755 "$app_dir.new/start"
     launch="$app_dir/start"
-    # Unpacked now, so the first start is as quick as the next. Best effort: else the first start unpacks it.
+    # Unpack once when FUSE 2 is absent: reuse the extracted icon instead of scanning the AppImage twice.
     if (cd "$app_dir.new" && ./fleetd-desktop.AppImage --appimage-extract >/dev/null 2>&1); then
       mv "$app_dir.new/squashfs-root" "$app_dir.new/unpacked"
       stat -c '%s.%Y' "$app_dir.new/fleetd-desktop.AppImage" >"$app_dir.new/unpacked/.stamp" 2>/dev/null || true
+      cp -L "$app_dir.new/unpacked/fleetd-desktop.png" "$app_dir.new/fleetd.png" 2>/dev/null || true
     else
       rm -rf "$app_dir.new/squashfs-root"
     fi
+  elif (cd "$tmp" && "$app_dir.new/fleetd-desktop.AppImage" --appimage-extract fleetd-desktop.png >/dev/null 2>&1); then
+    cp -L "$tmp/squashfs-root/fleetd-desktop.png" "$app_dir.new/fleetd.png" 2>/dev/null ||
+      mv "$tmp/squashfs-root/fleetd-desktop.png" "$app_dir.new/fleetd.png" 2>/dev/null || true
   fi
   swap "$app_dir.new" "$app_dir"
   # Named after the app's Wayland app_id / WM_CLASS (desktopName in app/desktop/package.json), so its windows get
@@ -1064,7 +1322,7 @@ Install it with this machine's package manager (sudo apt install curl, say), the
   tmp="$(mktemp -d 2>/dev/null || mktemp -d -t fleetd)"
   # A download still running in the background goes with the script, and so does the hidden cursor, and what it left
   # half written (a dropped network, Ctrl-C): a finished step has renamed its .new into place already.
-  trap '[ -z "$job" ] || kill "$job" 2>/dev/null; rm -rf "$tmp" "${bin_dir}/.fleetd.new" "${apps:-${HOME}/Applications}/.fleetd.app.new" "${app_dir}.new"; unlive; [ "$rich" = 0 ] || printf "\033[?25h"' EXIT
+  trap '[ -z "$job" ] || kill "$job" 2>/dev/null; kill_pids "$dc_pids $app_bg_pid"; rm -rf "$tmp" "${bin_dir}/.fleetd.new" "${apps:-${HOME}/Applications}/.fleetd.app.new" "${app_dir}.new"; unlive; [ "$rich" = 0 ] || printf "\033[?25h"' EXIT
   trap 'exit 1' INT TERM
   as_root
   # release.json first: it names the channel's build and pins its assets (fetch). A release without one has SHA256SUMS.
@@ -1106,11 +1364,21 @@ Check this machine's connection, and that the $channel channel has a release, th
   fi
 
   # The install_* functions set installed=1. They are never called as an `if` condition, where `set -e` is off.
-  installed=0
-  install_cli
   if [ "$want_app" = auto ]; then
     if [ "$os" = darwin ] || [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; then want_app=yes; else want_app=no; fi
   fi
+  if [ "$want_app" = yes ]; then
+    if [ "$os" = darwin ]; then
+      apps="$(mac_apps)"
+      if ! { [ -d "${apps}/fleetd.app" ] && [ ! -w "${apps}" ]; }; then
+        start_prefetch_app fleetd-desktop-macos-universal.zip "$tmp/app.zip"
+      fi
+    elif [ "$os" = linux ] && [ "$arch" = x64 ]; then
+      start_prefetch_app fleetd-desktop-linux-x86_64.AppImage "$tmp/fleetd-desktop.AppImage"
+    fi
+  fi
+  installed=0
+  install_cli
   if [ "$want_app" = yes ]; then
     if [ "$os" = linux ] && [ "$arch" != x64 ]; then
       warn "no desktop app for linux-$arch yet; skipping it"

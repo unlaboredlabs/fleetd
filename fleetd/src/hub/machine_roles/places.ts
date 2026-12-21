@@ -2,7 +2,7 @@
 // (agents, sessions or both, and a session cap; no row means both, auto) and `session_places`, one row per session
 // the hub placed. A session the agent's machine can't take goes to the online machine with the most free slots.
 import type { Database } from "bun:sqlite";
-import type { HostCheck } from "../../shared/contracts.ts";
+import type { HostCheck, Machine } from "../../shared/contracts.ts";
 import { CAP_OWN_MAC, CAP_SESSION_HOST, CAP_SESSION_SEAL } from "../../shared/screens_wire.ts";
 import { CAP_ANTIGRAVITY_LOGIN } from "../../shared/node_link.ts";
 import type { Hub } from "../api/hub.ts";
@@ -157,46 +157,53 @@ function agentCap(c: Database, m: string, roles: Roles): number {
 export function runners(hub: Hub): RunnerRow[] {
   const machines = store(hub).machinesList();
   const now = hub.clock.now();
+  return machines.map((machine) => runnerRow(hub, machine, now));
+}
+
+export function runnerOn(hub: Hub, machineId: string): RunnerRow | undefined {
+  const machine = store(hub).machineGet(machineId);
+  return machine && runnerRow(hub, machine, hub.clock.now());
+}
+
+function runnerRow(hub: Hub, m: Machine, now: number): RunnerRow {
   const nodes = link(hub);
   const c = hub.db.conn;
-  return machines.map((m) => {
-    const roles = rolesOn(c, m.machineId);
-    const leads = store(hub).projectsShown(m.machineId).length;
-    const agents = roles.agents ? agentCap(c, m.machineId, roles) + leads : 0;
-    const load = nodes.load(m.machineId);
-    const [auto, autoWhy] = autoSessions(load, agents);
-    let othersNote: string | undefined;
-    if (m.boxPubKey === undefined) {
-      othersNote =
-        "It hasn't given the workspace a key to encrypt screens' secrets with, so it opens screens only for its own agents until it reconnects.";
-    } else if (!(nodes.can(m.machineId, CAP_SESSION_HOST) && nodes.can(m.machineId, CAP_SESSION_SEAL))) {
-      othersNote =
-        m.status === "offline"
-          ? "It's offline; once it's back, it opens screens for other machines' agents too."
-          : "It runs an older fleetd, so it opens screens only for its own agents until it is updated.";
-    }
-    const [max, why] = roles.maxSessions !== undefined ? [roles.maxSessions, "set"] : [auto, autoWhy];
-    // The node link keeps its own wire shape of a heartbeat's checks: the contracts' HostCheck, field for field, but
-    // for an older node's switch per kind (`on`), which nothing reads any more.
-    const hosts = (load?.hosts as (HostCheck & { on?: boolean })[] | undefined)?.map(({ on: _, ...h }) => h);
-    const runner: Runner = {
-      machineId: m.machineId,
-      name: m.name,
-      online: m.status !== "offline",
-      sessions: roles.sessions,
-      // The agents' Mac offers its own screen, and a person's iPhone (its simulators, D652), whatever an older node of it
-      // still lists.
-      hosts: hosts && m.agentsMac === true ? hosts.filter((h) => h.host === "mac" || h.host === "ios") : hosts,
-      hostsOthers: othersNote === undefined,
-      othersNote,
-      live: liveOn(c, m.machineId, now),
-      max,
-      held: heldOn(c, m.machineId, now),
-      ...(nodes.can(m.machineId, CAP_ANTIGRAVITY_LOGIN) ? { antigravityLogin: true } : {}),
-      ...(m.agentsMac === true || (m.status !== "offline" && nodes.can(m.machineId, CAP_OWN_MAC)) ? { lendsSims: true } : {}),
-    };
-    return { runner, roles, why };
-  });
+  const roles = rolesOn(c, m.machineId);
+  const leads = store(hub).projectsShown(m.machineId).length;
+  const agents = roles.agents ? agentCap(c, m.machineId, roles) + leads : 0;
+  const load = nodes.load(m.machineId);
+  const [auto, autoWhy] = autoSessions(load, agents);
+  let othersNote: string | undefined;
+  if (m.boxPubKey === undefined) {
+    othersNote =
+      "It hasn't given the workspace a key to encrypt screens' secrets with, so it opens screens only for its own agents until it reconnects.";
+  } else if (!(nodes.can(m.machineId, CAP_SESSION_HOST) && nodes.can(m.machineId, CAP_SESSION_SEAL))) {
+    othersNote =
+      m.status === "offline"
+        ? "It's offline; once it's back, it opens screens for other machines' agents too."
+        : "It runs an older fleetd, so it opens screens only for its own agents until it is updated.";
+  }
+  const [max, why] = roles.maxSessions !== undefined ? [roles.maxSessions, "set"] : [auto, autoWhy];
+  // The node link keeps its own wire shape of a heartbeat's checks: the contracts' HostCheck, field for field, but
+  // for an older node's switch per kind (`on`), which nothing reads any more.
+  const hosts = (load?.hosts as (HostCheck & { on?: boolean })[] | undefined)?.map(({ on: _, ...h }) => h);
+  const runner: Runner = {
+    machineId: m.machineId,
+    name: m.name,
+    online: m.status !== "offline",
+    sessions: roles.sessions,
+    // The agents' Mac offers its own screen, and a person's iPhone (its simulators, D652), whatever an older node of it
+    // still lists.
+    hosts: hosts && m.agentsMac === true ? hosts.filter((h) => h.host === "mac" || h.host === "ios") : hosts,
+    hostsOthers: othersNote === undefined,
+    othersNote,
+    live: liveOn(c, m.machineId, now),
+    max,
+    held: heldOn(c, m.machineId, now),
+    ...(nodes.can(m.machineId, CAP_ANTIGRAVITY_LOGIN) ? { antigravityLogin: true } : {}),
+    ...(m.agentsMac === true || (m.status !== "offline" && nodes.can(m.machineId, CAP_OWN_MAC)) ? { lendsSims: true } : {}),
+  };
+  return { runner, roles, why };
 }
 
 export function insertPlace(c: Database, p: Place, now: number): void {

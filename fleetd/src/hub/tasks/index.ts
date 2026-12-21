@@ -422,6 +422,9 @@ export class Tasks {
     this.continuing.delete(task.taskId);
     this.resumed.delete(task.taskId);
     this.recoveringRun.delete(task.taskId);
+    this.announceContinues.delete(task.taskId);
+    this.waitContinues.delete(task.taskId);
+    this.unreachableTold.delete(task.taskId);
     if (!stillRunning) slots(this.hub).release(task.taskId);
     this.breakers.release(task.taskId);
   }
@@ -2755,17 +2758,29 @@ export class Tasks {
     return { ...(on !== undefined ? { on } : {}), inMs: this.wakeInMs(taskId) };
   }
 
+  private wakesAbortWired = false;
+
   /** Other agents' messages wait for a done task: one wake carries every one sent within `wakeBatchMs`, at most one per
    * `wakeGapMs`, so two agents can't wake each other faster than that. It continues the task in its own thread, as its
    * lead does, and touches no wait of its: its wait_ci stays open and its claude, with its Monitor, takes the turn. */
   wakeHeld(taskId: TaskId): void {
     if (this.wakesDue.has(taskId) || this.hub.shutdown.signal.aborted) return;
+    if (!this.wakesAbortWired) {
+      this.wakesAbortWired = true;
+      this.hub.shutdown.signal.addEventListener(
+        "abort",
+        () => {
+          for (const t of this.wakesDue.values()) clearTimeout(t);
+          this.wakesDue.clear();
+        },
+        { once: true },
+      );
+    }
     const timer = setTimeout(() => {
       this.wakesDue.delete(taskId);
       spawnInBackground("a message wake", this.wakeNow(taskId));
     }, this.wakeInMs(taskId));
     this.wakesDue.set(taskId, timer);
-    this.hub.shutdown.signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
   }
 
   private async wakeNow(taskId: TaskId): Promise<void> {
@@ -2777,7 +2792,12 @@ export class Tasks {
       if (stored?.task.state !== "done" || stored.pendingMessage === undefined || this.closedOrder(stored.task)) return;
       const held = this.db.query<{ n: number }, [string]>("SELECT COUNT(*) AS n FROM steers WHERE task_id = ? AND held = 1 AND stage = 'queued'").get(taskId)?.n ?? 0;
       if (held === 0) return;
-      this.lastWake.set(taskId, this.now());
+      const now = this.now();
+      this.lastWake.set(taskId, now);
+      if (this.lastWake.size > 256) {
+        const cutoff = now - this.wakeGapMs;
+        for (const [id, at] of this.lastWake) if (at < cutoff) this.lastWake.delete(id);
+      }
       handedOver = true;
       await this.startNow(release, { task: { ...stored.task, attempt: stored.task.attempt + 1 }, pendingMessage: stored.pendingMessage });
     } catch (error) {
@@ -2885,6 +2905,8 @@ export class Tasks {
       try {
         this.put({ task: next });
         this.releaseAll(task);
+        this.reportsBack.delete(task.taskId);
+        this.quietEnds.delete(task.taskId);
         this.emit(next, "task.cancelled", `${taskId} cancelled: ${task.title}`);
       } catch (error) {
         throw storeError(error);
@@ -3266,8 +3288,8 @@ export class Tasks {
    * so a reconnecting machine never lets an orphan thread act or push alongside the task's current thread.
    */
   async stopStaleThreadsOn(machineId: MachineId): Promise<void> {
-    const all = this.tryDb(() => this.list({ limit: SCAN_LIMIT })) ?? [];
-    await Promise.all(recovery.staleThreadsOn(all, machineId).map((thread) => this.stopSupersededThread(thread)));
+    const moved = this.tryDb(() => TaskRecords.staleThreadTasksOn(this.db, machineId)) ?? [];
+    await Promise.all(recovery.staleThreadsOn(moved, machineId).map((thread) => this.stopSupersededThread(thread)));
   }
 
   /**

@@ -38,16 +38,60 @@ export function authors(db: HubDb, r: ProjectRef, topic: string | undefined, tex
   );
   if (rows.length === 0) return [];
   const byText = new Map(rows.map((row) => [row.text, row]));
+  const people = new Map<string, PersonRef | undefined>();
+  const ref = (id: string) => {
+    if (!people.has(id)) people.set(id, personRef(db, id));
+    return people.get(id);
+  };
   const out: MemoryAuthor[] = [];
   for (const line of linesOf(text)) {
     const entry = line.trimEnd().replace(/^(- )+/, "");
     const row = byText.get(entry);
     if (!row) continue;
     byText.delete(entry);
-    const by = row.person_id === null ? undefined : personRef(db, row.person_id);
+    const by = row.person_id === null ? undefined : ref(row.person_id);
     out.push({ text: entry, at: isoMs(row.at_ms), ...(by ? { by } : {}) });
   }
   return out;
+}
+
+/** Loads all `memory_lines` of project `r` once and resolves line authors for any topic in memory. */
+export function authorsByTopic(db: HubDb, r: ProjectRef): (topic: string | undefined, text: string) => MemoryAuthor[] {
+  const rows = db.all<{ topic: string; text: string; person_id: string | null; at_ms: number }>(
+    "SELECT topic, text, person_id, at_ms FROM memory_lines WHERE machine_id = ?1 AND project_id = ?2",
+    [r.machineId, r.projectId],
+  );
+  if (rows.length === 0) return () => [];
+  const byTopic = new Map<string, Map<string, { person_id: string | null; at_ms: number }>>();
+  for (const row of rows) {
+    let map = byTopic.get(row.topic);
+    if (!map) {
+      map = new Map();
+      byTopic.set(row.topic, map);
+    }
+    map.set(row.text, row);
+  }
+  const people = new Map<string, PersonRef | undefined>();
+  const ref = (id: string) => {
+    if (!people.has(id)) people.set(id, personRef(db, id));
+    return people.get(id);
+  };
+  return (topic, text) => {
+    const map = byTopic.get(topicKey(topic));
+    if (!map || map.size === 0) return [];
+    const seen = new Set<string>();
+    const out: MemoryAuthor[] = [];
+    for (const line of linesOf(text)) {
+      const entry = line.trimEnd().replace(/^(- )+/, "");
+      if (seen.has(entry)) continue;
+      const row = map.get(entry);
+      if (!row) continue;
+      seen.add(entry);
+      const by = row.person_id === null ? undefined : ref(row.person_id);
+      out.push({ text: entry, at: isoMs(row.at_ms), ...(by ? { by } : {}) });
+    }
+    return out;
+  };
 }
 
 /** Whether the workspace has an owner or admin to keep a held line. */

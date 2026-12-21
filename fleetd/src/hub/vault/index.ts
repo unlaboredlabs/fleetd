@@ -206,8 +206,18 @@ export class Vault {
   }
 
   /** The items (no variables) any session on the hub may fill: the team vault's. */
-  usable(): ItemRow[] {
+  usable(itemId?: string): ItemRow[] {
+    if (itemId !== undefined) return this.store.select("kind <> 'env' AND scope = 'hub' AND item_id = ?", [itemId]);
     return this.store.select("kind <> 'env' AND scope = 'hub'", []);
+  }
+
+  fillCandidates(item: unknown, ref: unknown): ItemRow[] {
+    if (typeof ref === "string" || typeof item !== "string") return this.usable();
+    return this.store.select(
+      `kind <> 'env' AND scope = 'hub' AND
+       (item_id = ? OR label = ? COLLATE NOCASE OR length(label) <> length(CAST(label AS BLOB)))`,
+      [item, item.toLowerCase()],
+    );
   }
 
   // --- audit and events ---

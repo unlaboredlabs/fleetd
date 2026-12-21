@@ -2,23 +2,28 @@
 // desktop's card: where it is, its checks, its review's short verdict ("Approved by 3 · 1 follow-up"), "Needs you ·
 // same finding twice" in amber, with the first choice under it. Tapping it opens the PR (Pr.tsx); a failed read
 // leaves the card as it was, never the chat.
-import { useState } from "react";
+import { memo, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { choiceWords, type PrGetOutput } from "../../desktop";
-import { useHub } from "../../hubContext";
+import { useHubSelect, useSession } from "../../hubContext";
 import { space, type, useTheme } from "../../theme";
 import { Button } from "../../ui/Button";
 import { Card } from "../../ui/Card";
 import { haptics } from "../../ui/haptics";
 import { Icon } from "../../ui/Icon";
 import { useRead } from "../manage/parts";
-import { choose, readPr } from "./api";
+import { choose, peekPr, readPr } from "./api";
 import { cardFacts, titleOf } from "./model";
 
-export function PrCard({ repo, number, title, onOpen }: { repo: string; number: number; title: string | undefined; onOpen: () => void }) {
+export const PrCard = memo(function PrCard({ repo, number, title, onOpen }: { repo: string; number: number; title: string | undefined; onOpen: () => void }) {
   const t = useTheme();
-  const { session, state } = useHub();
-  const read = useRead(() => readPr(session, repo, number), [session, repo, number]);
+  const session = useSession();
+  const live = useHubSelect((s) => s.hub.phase === "live");
+  const read = useRead(
+    () => readPr(session, repo, number),
+    [session, repo, number],
+    () => peekPr(session, repo, number),
+  );
   const got: PrGetOutput | undefined = read.value?.ok === true ? read.value.value : undefined;
   const facts = got === undefined ? undefined : cardFacts(got.pr);
   const [choosing, setChoosing] = useState(false);
@@ -46,7 +51,7 @@ export function PrCard({ repo, number, title, onOpen }: { repo: string; number: 
               {facts.parts.map((fact) => fact.text).join(", ").replace(/ · /gu, ", ")}
             </Text>
           )}
-          {first === undefined || state.hub.phase !== "live" ? null : (
+          {first === undefined || !live ? null : (
             <View style={styles.choice}>
               <Button
                 label={choiceWords(first)}
@@ -69,7 +74,7 @@ export function PrCard({ repo, number, title, onOpen }: { repo: string; number: 
       )}
     </Pressable>
   );
-}
+});
 
 const styles = StyleSheet.create({
   blockCard: { alignSelf: "stretch", marginVertical: 2 },

@@ -90,6 +90,9 @@ jobs:
       # The workflow's own commit, not the one to build: its scripts decide, and an older commit's may lack what this
       # workflow calls (build 36 of fb11f5e had no `mobile-due.sh commit`). The build's jobs check out `sha`.
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/release
       - name: The commit is on the branch
         if: inputs.sha != ''
         env:
@@ -132,20 +135,6 @@ jobs:
           upload=false
           if [ "$ASKED" = true ] && [ "$IOS" = true ] && [ "$TESTFLIGHT" = true ]; then upload=true; fi
           echo "upload=$upload" | tee -a "$GITHUB_OUTPUT"
-      - if: steps.secrets.outputs.testflight == 'true'
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: 1.4.3
-      - id: testflight
-        # Which TestFlight builds phones can have: an upload Apple turned down, or not yet listed, isn't one, so the
-        # decide job doesn't publish an update for its fingerprint (testflight.ts).
-        name: TestFlight's builds
-        if: steps.secrets.outputs.testflight == 'true'
-        env:
-          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
-          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
-          ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
-        run: bun .github/release/testflight.ts status | tee -a "$GITHUB_OUTPUT"
       - id: due
         if: inputs.only_if_changed
         env:
@@ -153,6 +142,20 @@ jobs:
           UPLOAD: ${{ steps.upload.outputs.upload }}
           BUILD_SHA: ${{ inputs.sha || github.sha }}
         run: .github/release/mobile-due.sh due | tee -a "$GITHUB_OUTPUT"
+      - if: steps.secrets.outputs.testflight == 'true' && steps.due.outputs.due != 'false'
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.3
+      - id: testflight
+        # Which TestFlight builds phones can have: an upload Apple turned down, or not yet listed, isn't one, so the
+        # decide job doesn't publish an update for its fingerprint (testflight.ts).
+        name: TestFlight's builds
+        if: steps.secrets.outputs.testflight == 'true' && steps.due.outputs.due != 'false'
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
+        run: bun .github/release/testflight.ts status | tee -a "$GITHUB_OUTPUT"
 
   runtime:
     # Each platform's runtime version, the native fingerprint, resolved on Linux with no secrets, which each build
@@ -180,6 +183,13 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: app/mobile/package-lock.json
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cache/metro
+            app/mobile/.expo
+          key: ${{ runner.os }}-metro-${{ hashFiles('app/mobile/package-lock.json') }}
+          restore-keys: ${{ runner.os }}-metro-
       - run: npm ci --no-audit --no-fund
       - name: Build settings
         env:
@@ -202,6 +212,7 @@ jobs:
           path: ${{ runner.temp }}/export/
           if-no-files-found: error
           retention-days: 1
+          compression-level: 0
 
   decide:
     # A build or an over-the-air update (mobile-due.sh release, from this workflow's commit): an update when the
@@ -217,6 +228,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          sparse-checkout: .github/release
       - id: release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -259,7 +271,7 @@ jobs:
           java-version: 17
       - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
         with:
-          cache-read-only: true
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
       - run: npm ci --no-audit --no-fund
       - name: Build settings
         env:
@@ -281,7 +293,7 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           # The app bundle is for a store, which takes it signed only.
-          if [ "$SIGN" = true ]; then ./gradlew assembleRelease bundleRelease --no-daemon; else ./gradlew assembleRelease --no-daemon; fi
+          if [ "$SIGN" = true ]; then ./gradlew assembleRelease bundleRelease --no-daemon --build-cache; else ./gradlew assembleRelease --no-daemon --build-cache; fi
       - name: Runtime version
         # Only a build that takes updates must match what they're published for.
         if: env.FLEETD_UPDATES_CERT != ''
@@ -306,6 +318,7 @@ jobs:
             app/mobile/android/app/build/outputs/bundle/release/app-release.aab
           if-no-files-found: error
           retention-days: 30
+          compression-level: 0
 
   ios:
     # An App Store build signed with the distribution certificate and profile, sent to TestFlight when asked and the
@@ -336,6 +349,16 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: app/mobile/package-lock.json
+      - uses: actions/cache@v5
+        with:
+          path: ~/Library/Caches/CocoaPods
+          key: ios-cocoapods-${{ hashFiles('app/mobile/package-lock.json') }}
+          restore-keys: ios-cocoapods-
+      - uses: actions/cache@v5
+        with:
+          path: ~/.cache/fleetd-dsyms
+          key: ios-dsyms-${{ hashFiles('app/mobile/package-lock.json') }}
+          restore-keys: ios-dsyms-
       - run: npm ci --no-audit --no-fund
       - name: Build settings
         run: ../../.github/release/mobile-env.sh ios
@@ -374,7 +397,7 @@ jobs:
       - name: Framework dSYMs
         # Xcode writes dSYMs only for what it compiles: the prebuilt frameworks' (React Native's, Expo's precompiled
         # modules') come from where they're published, so TestFlight crashes in them are symbolicated too.
-        run: ../../.github/release/ios-dsyms.sh "$RUNNER_TEMP/fleetd.xcarchive"
+        run: DSYM_CACHE_DIR="$HOME/.cache/fleetd-dsyms" ../../.github/release/ios-dsyms.sh "$RUNNER_TEMP/fleetd.xcarchive"
       # mobile-due.sh finds the builds that went to TestFlight by this step's name.
       - name: ${{ needs.signing.outputs.upload == 'true' && 'Upload to TestFlight' || 'Export' }}
         env:
@@ -411,6 +434,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          sparse-checkout: .github/release
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.3

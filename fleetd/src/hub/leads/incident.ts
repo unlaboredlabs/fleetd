@@ -21,28 +21,18 @@ export const INCIDENT_CHECK_MS = 60_000;
 
 const ms = (at: string | null | undefined) => parseMs(at ?? "") ?? undefined;
 
-/** The order's facts as the rule reads them. */
-export function incidentMotion(db: HubDb, w: Workstream, requests: readonly HumanRequest[], now: string): IncidentMotion {
-  const r = w.projectRef;
-  const tasks = db.all<{ state: string; ended_at: string | null; created: string | null; watching: number }>(
-    `SELECT t.state, t.ended_at, json_extract(t.data, '$.createdAt') AS created,
-            (('T' || t.n) IN (SELECT task_id FROM ci_waits)
-             OR EXISTS (SELECT 1 FROM threads th
-                          WHERE json_valid(th.data) AND json_extract(th.data, '$.watchingUntil') IS NOT NULL
-                            AND th.thread_id = t.thread_id AND +th.machine_id = json_extract(t.data, '$.threadRef.machineId')
-                            AND json_extract(th.data, '$.watchingUntil') > ?4)) AS watching
-       FROM tasks t WHERE +t.machine_id = ?1 AND +t.project_id = ?2 AND t.workstream_id = ?3 ORDER BY t.n`,
-    [r.machineId, r.projectId, w.workstreamId, now],
-  );
-  const changes = db
-    .all<{ data: string }>(`SELECT data FROM changes WHERE +machine_id = ?1 AND +project_id = ?2 AND (CASE WHEN json_valid(data) THEN json_extract(data, '$.workstreamId') END) = ?3 ORDER BY n`, [
-      r.machineId,
-      r.projectId,
-      w.workstreamId,
-    ])
-    .map((row) => JSON.parse(row.data) as Change);
-  const ended = new Set<string>(TERMINAL_STATES);
-  const live = changes.filter((c) => !ended.has(c.state));
+const ENDED_STATES = new Set<string>(TERMINAL_STATES);
+const INCIDENT_BATCH = 400;
+
+type TaskFact = { state: string; ended_at: string | null; created: string | null; watching: number };
+
+function buildIncidentMotion(
+  w: Workstream,
+  tasks: readonly TaskFact[],
+  changes: readonly Change[],
+  requests: readonly HumanRequest[],
+): IncidentMotion {
+  const live = changes.filter((c) => !ENDED_STATES.has(c.state));
   const back = live.filter(isBack);
   const queued = tasks.filter((t) => t.state === "queued").map((t) => ms(t.created) ?? 0);
   const running =
@@ -70,15 +60,93 @@ export function incidentMotion(db: HubDb, w: Workstream, requests: readonly Huma
   };
 }
 
+/** The order's facts as the rule reads them. */
+export function incidentMotion(db: HubDb, w: Workstream, requests: readonly HumanRequest[], now: string): IncidentMotion {
+  const r = w.projectRef;
+  const tasks = db.all<TaskFact>(
+    `SELECT t.state, t.ended_at, json_extract(t.data, '$.createdAt') AS created,
+            (('T' || t.n) IN (SELECT task_id FROM ci_waits)
+             OR EXISTS (SELECT 1 FROM threads th
+                          WHERE json_valid(th.data) AND json_extract(th.data, '$.watchingUntil') IS NOT NULL
+                            AND th.thread_id = t.thread_id AND +th.machine_id = json_extract(t.data, '$.threadRef.machineId')
+                            AND json_extract(th.data, '$.watchingUntil') > ?4)) AS watching
+       FROM tasks t WHERE +t.machine_id = ?1 AND +t.project_id = ?2 AND t.workstream_id = ?3 ORDER BY t.n`,
+    [r.machineId, r.projectId, w.workstreamId, now],
+  );
+  const changes = db
+    .all<{ data: string }>(`SELECT data FROM changes WHERE +machine_id = ?1 AND +project_id = ?2 AND (CASE WHEN json_valid(data) THEN json_extract(data, '$.workstreamId') END) = ?3 ORDER BY n`, [
+      r.machineId,
+      r.projectId,
+      w.workstreamId,
+    ])
+    .map((row) => JSON.parse(row.data) as Change);
+  return buildIncidentMotion(w, tasks, changes, requests);
+}
+
 const isIncident = (w: Workstream) => w.state === "open" && w.brief?.incident !== undefined;
 
 /** The project's stalled incidents now, the longest waiting first: its digest's lines. */
 export function incidentStalls(db: HubDb, open: readonly Workstream[], requests: readonly HumanRequest[], atMs: number): IncidentStall[] {
+  const incidents = open.filter(isIncident);
+  if (incidents.length === 0) return [];
   const now = isoMs(atMs);
-  return open
-    .filter(isIncident)
-    .flatMap((w) => incidentStall(incidentMotion(db, w, requests, now), atMs) ?? [])
-    .sort((a, b) => a.sinceMs - b.sinceMs);
+  if (incidents.length === 1) {
+    const s = incidentStall(incidentMotion(db, incidents[0]!, requests, now), atMs);
+    return s ? [s] : [];
+  }
+  const byProject = new Map<string, { r: ProjectRef; list: Workstream[] }>();
+  for (const w of incidents) {
+    const k = `${w.projectRef.machineId}/${w.projectRef.projectId}`;
+    const entry = byProject.get(k) ?? { r: w.projectRef, list: [] };
+    entry.list.push(w);
+    byProject.set(k, entry);
+  }
+  const out: IncidentStall[] = [];
+  for (const { r, list } of byProject.values()) {
+    const tasksByWs = new Map<string, TaskFact[]>();
+    const changesByWs = new Map<string, Change[]>();
+    for (let i = 0; i < list.length; i += INCIDENT_BATCH) {
+      const chunk = list.slice(i, i + INCIDENT_BATCH).map((w) => w.workstreamId);
+      const taskPlaceholders = chunk.map((_, idx) => `?${idx + 4}`).join(", ");
+      const taskRows = db.all<TaskFact & { workstream_id: string }>(
+        `SELECT t.workstream_id, t.state, t.ended_at, json_extract(t.data, '$.createdAt') AS created,
+                (('T' || t.n) IN (SELECT task_id FROM ci_waits)
+                 OR EXISTS (SELECT 1 FROM threads th
+                              WHERE json_valid(th.data) AND json_extract(th.data, '$.watchingUntil') IS NOT NULL
+                                AND th.thread_id = t.thread_id AND +th.machine_id = json_extract(t.data, '$.threadRef.machineId')
+                                AND json_extract(th.data, '$.watchingUntil') > ?3)) AS watching
+           FROM tasks t WHERE +t.machine_id = ?1 AND +t.project_id = ?2 AND t.workstream_id IN (${taskPlaceholders}) ORDER BY t.n`,
+        [r.machineId, r.projectId, now, ...chunk],
+      );
+      for (const row of taskRows) {
+        const arr = tasksByWs.get(row.workstream_id) ?? [];
+        arr.push(row);
+        tasksByWs.set(row.workstream_id, arr);
+      }
+      const changePlaceholders = chunk.map((_, idx) => `?${idx + 3}`).join(", ");
+      const changeRows = db.all<{ workstream_id: string; data: string }>(
+        `SELECT (CASE WHEN json_valid(data) THEN json_extract(data, '$.workstreamId') END) AS workstream_id, data
+           FROM changes
+          WHERE +machine_id = ?1 AND +project_id = ?2
+            AND (CASE WHEN json_valid(data) THEN json_extract(data, '$.workstreamId') END) IN (${changePlaceholders})
+          ORDER BY n`,
+        [r.machineId, r.projectId, ...chunk],
+      );
+      for (const row of changeRows) {
+        const arr = changesByWs.get(row.workstream_id) ?? [];
+        arr.push(JSON.parse(row.data) as Change);
+        changesByWs.set(row.workstream_id, arr);
+      }
+    }
+    for (const w of list) {
+      const s = incidentStall(
+        buildIncidentMotion(w, tasksByWs.get(w.workstreamId) ?? [], changesByWs.get(w.workstreamId) ?? [], requests),
+        atMs,
+      );
+      if (s) out.push(s);
+    }
+  }
+  return out.sort((a, b) => a.sinceMs - b.sinceMs);
 }
 
 /** The stall key the order's lead was last woken for. */

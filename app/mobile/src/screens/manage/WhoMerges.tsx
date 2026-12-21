@@ -24,27 +24,37 @@ import {
   type MergeMode,
   type Merger,
 } from "../../desktop";
-import { useHub, type ChatInfoProps } from "../../hubContext";
+import { shallowEqual, useHubSelect, useSession, type ChatInfoProps } from "../../hubContext";
 import { refOf } from "../../store";
 import { space, useTheme } from "../../theme";
 import { haptics } from "../../ui/haptics";
 import { ListRow, ListSection } from "../../ui/List";
-import { readMergeFacts, readRules, setMergeMode, setRules, setWhoMerges, turnOffUpToDate } from "./api";
+import { readMergeSettings, setMergeMode, setRules, setWhoMerges, turnOffUpToDate } from "./api";
 import { CheckRow, errorWords, FieldRow, Note, Problem, sheetOptions, useBotLocked, useRead } from "./parts";
 
 export function WhoMerges({ navigation, route }: ChatInfoProps<"WhoMerges">) {
   const t = useTheme();
-  const { state, session } = useHub();
+  const session = useSession();
   const key = route.params.key;
+  const slice = useHubSelect(
+    (s) => ({
+      project: s.projects?.[key],
+      live: s.hub.phase === "live",
+      admin: s.admin === true,
+    }),
+    shallowEqual,
+  );
+  const project = slice?.project;
+  const live = slice?.live ?? false;
+  const admin = slice?.admin ?? false;
   const ref = refOf(key);
-  const saved = mergesOf(state.projects?.[key]);
-  const summaryMode = mergeModeOf(state.projects?.[key]);
-  const read = useRead(() => readRules(session, ref), [session, key]);
-  const facts = useRead(() => readMergeFacts(session, ref), [session, key, summaryMode]);
-  const shared = facts.value?.ok === true ? facts.value.value.shared : undefined;
+  const saved = mergesOf(project);
+  const summaryMode = mergeModeOf(project);
+  const read = useRead(() => readMergeSettings(session, ref), [session, key, summaryMode]);
+  const shared = read.value?.ok === true ? read.value.value.shared : undefined;
   // Shared: the repo's train's mode, the one its PRs go by.
   const savedMode = shared?.mode ?? summaryMode;
-  const rules = read.value?.ok === true ? read.value.value : undefined;
+  const rules = read.value?.ok === true ? read.value.value.rules : undefined;
   // A pick shows at once, until the hub's own word on it comes back (as the desktop's).
   const [picked, setPicked] = useState<{ to: Merger; over: Merger } | null>(null);
   const [pickedMode, setPickedMode] = useState<{ to: MergeMode; over: MergeMode } | null>(null);
@@ -52,12 +62,10 @@ export function WhoMerges({ navigation, route }: ChatInfoProps<"WhoMerges">) {
   const [person, setPerson] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<HubError | null>(null);
-  const live = state.hub.phase === "live";
   const locked = useBotLocked();
   const shown = picked !== null && picked.over === saved ? picked.to : saved;
   const mode = pickedMode !== null && pickedMode.over === savedMode ? pickedMode.to : savedMode;
-  const rule = mode === "verify_after" && facts.value?.ok === true ? facts.value.value.upToDate[0] : undefined;
-  const admin = state.admin === true;
+  const rule = mode === "verify_after" && read.value?.ok === true ? read.value.value.upToDate[0] : undefined;
   const itselfText = itself ?? (rules === undefined ? "" : rulesText(rules.itself));
   const personText = person ?? (rules === undefined ? "" : rulesText(rules.person));
   const dirty = rules !== undefined && (itselfText !== rulesText(rules.itself) || personText !== rulesText(rules.person));
@@ -101,7 +109,7 @@ export function WhoMerges({ navigation, route }: ChatInfoProps<"WhoMerges">) {
       return setError(r.error);
     }
     haptics.success();
-    facts.reload();
+    read.reload();
   };
 
   const save = async () => {

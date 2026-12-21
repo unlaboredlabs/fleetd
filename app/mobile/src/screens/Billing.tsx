@@ -45,22 +45,29 @@ import {
   type BillingState,
   type Got,
 } from "../billing";
-import { useHub } from "../hubContext";
+import { useHubMeta } from "../hubContext";
 import { space, type, useTheme } from "../theme";
 import { haptics } from "../ui/haptics";
 import { ListRow, ListSection } from "../ui/List";
 import { pick, Problem } from "./manage/parts";
 
+const billingCache = new Map<string, BillingState>();
+
 export function Billing() {
   const t = useTheme();
-  const { paired } = useHub();
+  const { paired } = useHubMeta();
   const navigation = useNavigation();
-  const [read, setRead] = useState<Got<BillingState> | undefined>(undefined);
+  const [read, setRead] = useState<Got<BillingState> | undefined>(() => {
+    const cached = billingCache.get(paired.hub);
+    return cached === undefined ? undefined : { ok: true, value: cached };
+  });
   const [refreshing, setRefreshing] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | undefined>(undefined);
   const load = useCallback(async () => {
-    setRead(await readTeamBilling(paired));
+    const got = await readTeamBilling(paired);
+    if (got.ok) billingCache.set(paired.hub, got.value);
+    setRead(got);
   }, [paired]);
   // Read on each visit: a checkout finished in the browser shows when the person comes back.
   useFocusEffect(

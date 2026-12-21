@@ -158,8 +158,6 @@ const formatter = (kind: "day" | "label" | "labelYear", timeZone: string | undef
   return f;
 };
 
-const dayKey = (iso: string, nowMs: number, timeZone?: string): string => formatter("day", timeZone).format(msOf(iso, nowMs));
-
 /** A message's time in ms, its day and its clock. */
 interface Stamp {
   readonly ms: number;
@@ -187,16 +185,47 @@ const stampOf = (iso: string, nowMs: number, timeZone?: string): Stamp => {
   return stamp;
 };
 
+/** Cached today/yesterday keys by minute bucket and time zone so dayLabel avoids repeated Date/Intl allocations. */
+interface DayRef {
+  readonly minute: number;
+  readonly tz: string;
+  readonly today: string;
+  readonly yesterday: string;
+  readonly year: string;
+}
+let lastDayRef: DayRef | undefined;
+const dayRefOf = (nowMs: number, timeZone?: string): DayRef => {
+  const minute = Math.floor(nowMs / 60_000);
+  const tz = timeZone ?? "";
+  if (lastDayRef !== undefined && lastDayRef.minute === minute && lastDayRef.tz === tz) return lastDayRef;
+  const fmt = formatter("day", timeZone);
+  const today = fmt.format(nowMs);
+  const yesterday = fmt.format(nowMs - 86_400_000);
+  const ref: DayRef = { minute, tz, today, yesterday, year: today.slice(0, 4) };
+  lastDayRef = ref;
+  return ref;
+};
+
+/** Bounded cache of formatted day labels ("Mon 19 Oct" / "Mon 19 Oct 2025") keyed by timeZone + dayKey + sameYear. */
+const dayLabels = new Map<string, string>();
+const DAY_LABELS_KEPT = 2_000;
+
 /** "Today", "Yesterday", or "Mon 19 Oct" (with the year when it isn't this year's). */
 export function dayLabel(iso: string, nowMs: number, timeZone?: string): string {
-  const day = dayKey(iso, nowMs, timeZone);
-  const today = dayKey(new Date(nowMs).toISOString(), nowMs, timeZone);
-  if (day === today) return "Today";
-  if (day === dayKey(new Date(nowMs - 86_400_000).toISOString(), nowMs, timeZone)) return "Yesterday";
-  const sameYear = day.slice(0, 4) === today.slice(0, 4);
-  return formatter(sameYear ? "label" : "labelYear", timeZone)
-    .format(msOf(iso, nowMs))
+  const stamp = stampOf(iso, nowMs, timeZone);
+  const ref = dayRefOf(nowMs, timeZone);
+  if (stamp.day === ref.today) return "Today";
+  if (stamp.day === ref.yesterday) return "Yesterday";
+  const sameYear = stamp.day.slice(0, 4) === ref.year;
+  const cacheKey = `${ref.tz}|${stamp.day}|${sameYear ? "1" : "0"}`;
+  const cached = dayLabels.get(cacheKey);
+  if (cached !== undefined) return cached;
+  const label = formatter(sameYear ? "label" : "labelYear", timeZone)
+    .format(stamp.ms)
     .replace(",", "");
+  if (dayLabels.size >= DAY_LABELS_KEPT) dayLabels.clear();
+  dayLabels.set(cacheKey, label);
+  return label;
 }
 
 export interface RowsInput {

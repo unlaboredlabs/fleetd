@@ -178,6 +178,8 @@ export function orderActivity(db: HubDb, r: ProjectRef, w: Workstream) {
   return { lastMovedMs, task: row?.task, change: row?.change };
 }
 
+const WORKSTREAM_BATCH = 400;
+
 /**
  * A line per open research order whose answer is still owed after its one ask, none of its agents at work again (owed.ts;
  * a closed one can't be answered by closing it), oldest first, then one per open order with nothing running, queued or waiting for over STALLED_MS,
@@ -191,8 +193,59 @@ export function stalledLines(db: HubDb, r: ProjectRef, open: Workstream[], reque
        ORDER BY o.through_ms, o.workstream_id`,
     [r.machineId, r.projectId],
   );
-  const orders = open.map((w) => ({ workstreamId: w.workstreamId, lastMovedMs: orderActivity(db, r, w).lastMovedMs, busy: busy(db, r, w.workstreamId, now) }));
+  const ids = [...new Set([...open.map((w) => w.workstreamId), ...owed.map((o) => o.workstream_id)])];
+  const taskMax = new Map<string, string>();
+  const changeMax = new Map<string, string>();
+  const busyIds = new Set<string>();
+  const ended = TERMINAL_STATES.map((s) => `'${s}'`).join(", ");
+  for (let i = 0; i < ids.length; i += WORKSTREAM_BATCH) {
+    const chunk = ids.slice(i, i + WORKSTREAM_BATCH);
+    const placeholders = chunk.map((_, idx) => `?${idx + 4}`).join(", ");
+    const taskRows = db.all<{ workstream_id: string; max_ended: string | null; is_busy: number }>(
+      `SELECT t.workstream_id,
+              MAX(t.ended_at) AS max_ended,
+              MAX(CASE WHEN t.state IN ('queued', 'running', 'idle')
+                            OR (t.state = 'done' AND 'T' || t.n IN (SELECT task_id FROM ci_waits))
+                            OR (t.state = 'done' AND EXISTS (SELECT 1 FROM threads th
+                                  WHERE json_valid(th.data) AND json_extract(th.data, '$.watchingUntil') IS NOT NULL
+                                    AND th.thread_id = t.thread_id AND +th.machine_id = json_extract(t.data, '$.threadRef.machineId')
+                                    AND json_extract(th.data, '$.watchingUntil') > ?3))
+                       THEN 1 ELSE 0 END) AS is_busy
+         FROM tasks t
+        WHERE +t.machine_id = ?1 AND +t.project_id = ?2 AND t.workstream_id IN (${placeholders})
+        GROUP BY t.workstream_id`,
+      [r.machineId, r.projectId, now, ...chunk],
+    );
+    for (const row of taskRows) {
+      if (row.max_ended !== null) taskMax.set(row.workstream_id, row.max_ended);
+      if (row.is_busy !== 0) busyIds.add(row.workstream_id);
+    }
+    const changePlaceholders = chunk.map((_, idx) => `?${idx + 3}`).join(", ");
+    const changeRows = db.all<{ workstream_id: string; max_updated: string | null; is_busy: number }>(
+      `SELECT (CASE WHEN json_valid(data) THEN json_extract(data, '$.workstreamId') END) AS workstream_id,
+              MAX(json_extract(data, '$.updatedAt')) AS max_updated,
+              MAX(CASE WHEN state NOT IN (${ended}) THEN 1 ELSE 0 END) AS is_busy
+         FROM changes
+        WHERE +machine_id = ?1 AND +project_id = ?2
+          AND (CASE WHEN json_valid(data) THEN json_extract(data, '$.workstreamId') END) IN (${changePlaceholders})
+        GROUP BY 1`,
+      [r.machineId, r.projectId, ...chunk],
+    );
+    for (const row of changeRows) {
+      if (row.max_updated !== null) changeMax.set(row.workstream_id, row.max_updated);
+      if (row.is_busy !== 0) busyIds.add(row.workstream_id);
+    }
+  }
+  const orders = open.map((w) => {
+    const lastMovedMs = Math.max(
+      parseMs(w.createdAt) ?? 0,
+      parseMs(w.updatedAt) ?? 0,
+      parseMs(taskMax.get(w.workstreamId) ?? "") ?? 0,
+      parseMs(changeMax.get(w.workstreamId) ?? "") ?? 0,
+    );
+    return { workstreamId: w.workstreamId, lastMovedMs, busy: busyIds.has(w.workstreamId) };
+  });
   // Not while the order's agents are at work again: its answer waits for them.
-  const owing = owed.filter((o) => !busy(db, r, o.workstream_id, now));
+  const owing = owed.filter((o) => !busyIds.has(o.workstream_id));
   return [...owing.map((o) => owedStateLine(o.workstream_id, o.through_ms)), ...rules(orders, requests, nowMs)];
 }

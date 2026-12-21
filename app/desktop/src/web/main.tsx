@@ -1,25 +1,29 @@
-// The web app's entry (index.html): who is signed in first, then either the gate (Gate.tsx) or the desktop's own
-// renderer, with window.fleetd made here (shell.ts) before the renderer's first module reads it.
-import { StrictMode } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { addLaterFonts, applyTheme, followTabTitle, toast, UiProvider } from "../renderer/ui";
+// The web app's thin entry (index.html): decides whether to show the gate (Gate.tsx) or boot the signed-in app
+// (start.ts + desktop renderer), without pulling React, UI overlays, icons, or the web shell into the common chunk.
+import "../renderer/ui/tokens.css";
+import "../renderer/ui/base.css";
 import "../renderer/src/styles.css";
-import { browserDeps } from "./browser";
-import { clearEnded, endedEmail } from "./ended";
-import { clearWebCache, keepSession, keptSession } from "./cache";
-import type { GateView } from "./Gate";
-import { createWebShell, DELETED_PARAM, followBrowser, followFreshBuild } from "./shell";
 import { followNewBuild } from "./build";
-import { heldOnReload } from "../renderer/src/held";
-import { afterKeptStart, carriedRemovals, doorOf, freshMark, NOT_LISTED_YET, withCarried, readSession, removedNotice, signInPath, teamFromAddress, teamHubIds, untilListed, webCall, type WebFailure, type WebSession } from "./session";
-import { startScreen, takeGithubReturn } from "../renderer/screens/start/kept";
-import { toHash } from "../renderer/screens/shell/routes";
+import { clearWebCache, keepSession, keptSession } from "./cache";
+import { clearEnded, endedEmail } from "./ended";
+import { DELETED_PARAM, followFreshBuild } from "./fresh";
+import type { GateView } from "./Gate";
+import { afterKeptStart, carriedRemovals, doorOf, freshMark, NOT_LISTED_YET, readSession, removedNotice, signInPath, untilListed, webCall, withCarried, type WebFailure, type WebSession } from "./session";
 
-/** The build's version (VITE_FLEETD_VERSION, the commit), for an error card's Copy details. */
-const VERSION = (import.meta.env["VITE_FLEETD_VERSION"] as string | undefined) ?? "web";
+// Apply saved/system theme immediately so the first paint is already themed without importing React's ThemeProvider.
+const applyInitialTheme = (): void => {
+  let mode: string | null = null;
+  try {
+    mode = window.localStorage.getItem("fleetd.theme");
+  } catch {
+    // Ignore restricted storage.
+  }
+  const dark = mode === "dark" || (mode !== "light" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+  document.documentElement.dataset["theme"] = dark ? "dark" : "light";
+};
 
 document.documentElement.dataset["shell"] = "web";
-applyTheme();
+applyInitialTheme();
 
 followFreshBuild(window);
 followNewBuild(window, {
@@ -27,12 +31,12 @@ followNewBuild(window, {
   ownBuild: document.querySelector('meta[name="fleetd-build"]')?.getAttribute("content") ?? null,
   fetch: (url, init) => window.fetch(url, init),
   go: (url) => window.location.replace(url),
-  holding: heldOnReload,
+  holding: () => (globalThis as { fleetdHeldOnReload?: () => boolean }).fleetdHeldOnReload?.() ?? false,
 });
 
 const element = document.getElementById("root");
 if (element === null) throw new Error("index.html has no #root");
-let gate: Root | null = null;
+let unmountGate: (() => void) | null = null;
 
 const here = () => `${window.location.pathname}${window.location.search}${window.location.hash}`;
 /** The invitations were answered (Join or Not now) in this tab: they're asked again at the next sign-in, not now. */
@@ -57,116 +61,70 @@ const teamOf = (body: unknown): string | null => {
 
 // The gate (sign-in, invitations, no team) loads only when it is shown: a signed-in person's first chat never draws it.
 const show = async (view: GateView) => {
-  // Its title and the box's line are medium weight: with no chat to make room for, those faces load now, rather than
-  // the browser bolding Regular (smeared stems) on the first page a new person sees. The app's later call does nothing.
-  addLaterFonts("block");
-  const { Gate } = await import("./Gate");
-  gate ??= createRoot(element);
-  gate.render(
-    <StrictMode>
-      <UiProvider>
-        <Gate
-          view={view}
-          actions={{
-            ended: endedEmail(window.localStorage),
-            signIn: () => window.location.assign(signInPath(here(), false, endedEmail(window.localStorage))),
-            signUp: () => window.location.assign(signInPath(here(), true)),
-            retry: () => void boot(),
-            join: async (invitation): Promise<WebFailure | null> => {
-              const out = await webCall(window.fetch.bind(window), "POST", "/web/accept", { json: { accept: invitation.accept } });
-              if (out.ok) {
-                joinedTeam = teamOf(out.body) ?? joinedTeam;
-                return null;
-              }
-              if (out.signedOut === true) {
-                // An older cloud refuses an invitation that was revoked, used or ran out with a 401 too: still signed
-                // in, that's what it was, said in the box rather than a sign-in page with no word why (teams S1).
-                const still = await readSession(window.fetch.bind(window));
-                if (still.ok) return INVITE_REFUSED;
-                window.location.assign(signInPath(here()));
-                return null;
-              }
-              return out.failure;
-            },
-            later: () => {
-              answered = true;
-              void boot();
-            },
-            makeTeam: async (): Promise<WebFailure | null> => {
-              const out = await webCall(window.fetch.bind(window), "POST", "/web/team", { json: {} });
-              if (out.ok) joinedTeam = teamOf(out.body) ?? joinedTeam;
-              if (!out.ok && out.signedOut === true) {
-                window.location.assign(signInPath(here()));
-                return null;
-              }
-              // Made now, or by an earlier press whose team wasn't listed yet: open it once the session lists it.
-              if (!out.ok && out.failure.code !== "already_own") return out.failure;
-              const listed = await untilListed(() => readSession(window.fetch.bind(window)), (ms) => new Promise((r) => setTimeout(r, ms)));
-              if (listed === "signed_out") {
-                window.location.assign(signInPath(here()));
-                return null;
-              }
-              if (listed === "not_yet") return NOT_LISTED_YET;
-              void boot();
-              return null;
-            },
-            signOut: () => {
-              clearWebCache(window.localStorage);
-              // Signed out on purpose: the welcome page says Sign in, not that a session ended, and names nobody.
-              clearEnded(window.localStorage);
-              void webCall(window.fetch.bind(window), "POST", "/web/sign-out").then(() => window.location.assign("/"));
-            },
-            accountPreview: async () => (await import("./account")).readAccount(window.fetch.bind(window)),
-            deleteAccount: async (email) => (await import("./account")).deleteWebAccount(window.fetch.bind(window), email),
-            deleted: () => {
-              clearWebCache(window.localStorage);
-              window.location.assign("/");
-            },
-          }}
-        />
-      </UiProvider>
-    </StrictMode>,
-  );
+  const { renderGate } = await import("./Gate");
+  unmountGate = renderGate(element, view, {
+    ended: endedEmail(window.localStorage),
+    signIn: () => window.location.assign(signInPath(here(), false, endedEmail(window.localStorage))),
+    signUp: () => window.location.assign(signInPath(here(), true)),
+    retry: () => void boot(),
+    join: async (invitation): Promise<WebFailure | null> => {
+      const out = await webCall(window.fetch.bind(window), "POST", "/web/accept", { json: { accept: invitation.accept } });
+      if (out.ok) {
+        joinedTeam = teamOf(out.body) ?? joinedTeam;
+        return null;
+      }
+      if (out.signedOut === true) {
+        // An older cloud refuses an invitation that was revoked, used or ran out with a 401 too: still signed
+        // in, that's what it was, said in the box rather than a sign-in page with no word why (teams S1).
+        const still = await readSession(window.fetch.bind(window));
+        if (still.ok) return INVITE_REFUSED;
+        window.location.assign(signInPath(here()));
+        return null;
+      }
+      return out.failure;
+    },
+    later: () => {
+      answered = true;
+      void boot();
+    },
+    makeTeam: async (): Promise<WebFailure | null> => {
+      const out = await webCall(window.fetch.bind(window), "POST", "/web/team", { json: {} });
+      if (out.ok) joinedTeam = teamOf(out.body) ?? joinedTeam;
+      if (!out.ok && out.signedOut === true) {
+        window.location.assign(signInPath(here()));
+        return null;
+      }
+      // Made now, or by an earlier press whose team wasn't listed yet: open it once the session lists it.
+      if (!out.ok && out.failure.code !== "already_own") return out.failure;
+      const listed = await untilListed(() => readSession(window.fetch.bind(window)), (ms) => new Promise((r) => setTimeout(r, ms)));
+      if (listed === "signed_out") {
+        window.location.assign(signInPath(here()));
+        return null;
+      }
+      if (listed === "not_yet") return NOT_LISTED_YET;
+      void boot();
+      return null;
+    },
+    signOut: () => {
+      clearWebCache(window.localStorage);
+      // Signed out on purpose: the welcome page says Sign in, not that a session ended, and names nobody.
+      clearEnded(window.localStorage);
+      void webCall(window.fetch.bind(window), "POST", "/web/sign-out").then(() => window.location.assign("/"));
+    },
+    accountPreview: async () => (await import("./account")).readAccount(window.fetch.bind(window)),
+    deleteAccount: async (email) => (await import("./account")).deleteWebAccount(window.fetch.bind(window), email),
+    deleted: () => {
+      clearWebCache(window.localStorage);
+      window.location.assign("/");
+    },
+  });
 };
 
 const start = async (session: WebSession) => {
-  gate?.unmount();
-  gate = null;
-  // Signed in already when the site's Sign up or Sign in opened this: the app, and the door leaves the address.
-  const { door, rest } = doorOf(here());
-  if (door !== null) window.history.replaceState(window.history.state, "", rest);
-  // The tab names where you are (ui/lib/tabTitle), as the desktop's window doesn't.
-  followTabTitle();
-  const { api, hubs } = createWebShell(session, browserDeps(VERSION));
-  Object.defineProperty(window, "fleetd", { value: api, configurable: false, writable: false });
-  // The account the next page opens from at once (cache.ts), now the cache is this account's (createWebShell).
-  keepSession(window.localStorage, session);
-  followBrowser(hubs, window);
-  // GitHub's trip back (`?github=…`): read before the app starts, the address cleaned whichever screen it came back to.
-  takeGithubReturn();
-  const hubIds = teamHubIds(session.teams.map((t) => t.id));
-  // A team the address names (the one picked at sign-in, Stripe's way back): its hub opens, on the screen asked for.
-  const named = teamFromAddress(window.location, hubIds);
-  if (named !== null) window.history.replaceState(window.history.state, "", `${window.location.pathname}${named.search}${named.hash}`);
-  const joined = joinedTeam === null ? undefined : hubIds.get(joinedTeam);
-  if (joined !== undefined) window.location.hash = toHash(startScreen(joined));
-  // The desktop's renderer, as it starts in the app: it reads window.fleetd as its modules load.
-  await import("../renderer/src/main");
-  // Removed from a team since the last sign-in, and no gate said so: one plain line, once.
-  const line = removed.app();
-  if (line !== undefined) toast({ title: line, key: "removed" });
-  keepShell();
-};
-
-/**
- * The service worker (public/sw.js) that serves this page's own files from the browser on the next load: asked for
- * once the page has loaded, so it never shares the first one. Built pages only (the dev server's files change).
- */
-const keepShell = () => {
-  if (!import.meta.env.PROD || !("serviceWorker" in navigator)) return;
-  const register = () => void navigator.serviceWorker.register("/sw.js", { updateViaCache: "none" }).catch(() => undefined);
-  if (document.readyState === "complete") register();
-  else window.addEventListener("load", register, { once: true });
+  unmountGate?.();
+  unmountGate = null;
+  const { startSignedIn } = await import("./start");
+  await startSignedIn(session, { joinedTeam, removedToast: () => removed.app() });
 };
 
 /** Set before a reload that must read the session before it starts (afterKeptStart said `fresh`): the removals it read. */
@@ -200,7 +158,7 @@ const bootKept = (): boolean => {
   return true;
 };
 
-/** Delete account came here (shell.ts DELETED_PARAM): said once, and the word leaves the address. */
+/** Delete account came here (fresh.ts DELETED_PARAM): said once, and the word leaves the address. */
 const justDeleted = (): boolean => {
   const query = new URLSearchParams(window.location.search);
   if (query.get(DELETED_PARAM) !== "1") return false;

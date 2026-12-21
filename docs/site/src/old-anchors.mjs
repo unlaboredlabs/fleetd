@@ -78,13 +78,12 @@ export const OLD_ANCHORS = {
   "/docs/skills": { "hub-wide": "/docs/skills#workspace-wide" },
 };
 
-/** The inline script every page carries: once the page is read, and whenever only its #section changes (a link to
- * /docs/reference/cli#hub-start followed from that page), it looks up its own path in the map above. */
-export const oldAnchorScript = `(() => {
+/** Inline script for a single page with moved anchors (injected per page by route-data.ts, zero bytes elsewhere). */
+export const oldAnchorScriptFor = (moved) => `(() => {
+  const m = ${JSON.stringify(moved)};
   const go = () => {
-    const moved = ${JSON.stringify(OLD_ANCHORS)}[location.pathname.replace(/(\\.html|\\/)$/, "")];
     const id = decodeURIComponent(location.hash.slice(1));
-    if (moved && id && moved[id] && !document.getElementById(id)) location.replace(moved[id]);
+    if (id && m[id] && !document.getElementById(id)) location.replace(m[id]);
   };
   document.addEventListener("DOMContentLoaded", go);
   addEventListener("hashchange", go);

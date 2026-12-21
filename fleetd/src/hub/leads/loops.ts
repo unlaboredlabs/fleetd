@@ -80,7 +80,7 @@ function follow(hub: Hub, types: HubEventType[], fn: (e: import("../../shared/co
  * now "answer again"; a server that stays down says nothing. Each line once per start (its source is the start's).
  */
 export function mcpSkipped(hub: Hub, thread: { machineId: string; threadId: string }, change: McpStartChange, at: string | undefined): void {
-  const lead = leads(hub).records.leadsList().find((l) => threadMachineOf(l) === thread.machineId && l.threadId === thread.threadId);
+  const lead = leads(hub).records.leadByThread(thread.machineId, thread.threadId);
   if (!lead) return;
   void at;
   if (change.down.length > 0) {
@@ -318,19 +318,26 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
   }
   follow(hub, ["thread.failed", "thread.interrupted", "thread.completed", "thread.usage_limited"], async (e) => {
     // Sync masked conversation copy and (for no-repo bots) folder files at the end of every lead turn.
+    const matched =
+      e.machineId !== undefined && e.threadId !== undefined
+        ? area.records.leadByThread(e.machineId, e.threadId)
+        : undefined;
     if (e.machineId !== undefined && e.threadId !== undefined) {
-      const matched = area.records.leadsList().find((l) => threadMachineOf(l) === e.machineId && l.threadId === e.threadId);
       if (matched && (matched.removed || area.records.handingOff(matched.projectRef))) return;
       if (matched && capacityLost(e) && await area.switchOnLimit(matched, e)) return;
       if (e.type === "thread.usage_limited") return;
       if (matched && e.type === "thread.failed") area.modelFailure(matched.projectRef);
       if (matched) void syncAfterTurn(hub, matched.projectRef, { machineId: e.machineId, threadId: e.threadId });
     }
-    const found = end(e, area.records.leadsList());
+    const candidates =
+      e.machineId !== undefined && e.threadId !== undefined
+        ? (matched ? [matched] : [])
+        : area.records.leadsList();
+    const found = end(e, candidates);
     if (!found) {
       // A turn that failed before it replied for a reason nothing else says (a key out of credit): the person reads
       // why and what to do, once per run, and their message stops waiting on it. No wake, which would fail the same way.
-      const failed = failedTurn(e, area.records.leadsList());
+      const failed = failedTurn(e, candidates);
       if (!failed) return;
       const storedLead = area.records.leadGet(failed.project);
       const runM = storedLead ? threadMachineOf(storedLead) : failed.project.machineId;

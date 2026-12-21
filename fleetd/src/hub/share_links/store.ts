@@ -1,6 +1,7 @@
 // The workspace's share links (`share_links`, migration 202611261901) and its switch and preview address
 // (`share_link_settings`). A link is open while it is neither revoked nor past `expires_ms`; ended rows go a week after.
 import type { AuditActor, MachineId, ProjectRef, ShareLink, ThreadRef } from "../../shared/contracts.ts";
+import type { KeptLink } from "../../shared/share_kept.ts";
 import type { Hub } from "../api/hub.ts";
 import type { HubDb } from "../store/db.ts";
 import { isoMs } from "../store/time.ts";
@@ -108,6 +109,16 @@ export class ShareLinks {
       .query<Row, [number]>("SELECT * FROM share_links WHERE revoked_ms IS NULL AND expires_ms > ? ORDER BY created_ms DESC, name")
       .all(this.now())
       .map(held);
+  }
+
+  keptOn(machineId: MachineId): KeptLink[] {
+    return this.db.conn
+      .query<KeptLink, [string, number]>(
+        `SELECT thread_id AS thread, port, expires_ms AS untilMs FROM share_links
+         WHERE machine_id = ? AND revoked_ms IS NULL AND expires_ms > ? AND thread_id IS NOT NULL AND actor_kind = 'agent'
+         ORDER BY created_ms DESC, name`,
+      )
+      .all(machineId, this.now());
   }
 
   /** The open link of `port` on `machineId`, if one is. */

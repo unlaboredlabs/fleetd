@@ -92,9 +92,11 @@ export function keep(hub: Hub, k: Kept): void {
 }
 
 function forget(hub: Hub, checkout: ProjectRef, order: WorkstreamId): void {
-  const prefix = `${seams.refKey(checkout)}\u0000${order}\u0000`;
+  const baseKey = `${seams.refKey(checkout)}\u0000${order}`;
+  const prefix = `${baseKey}\u0000`;
   const warned = githubApps(hub).warned;
   for (const key of [...warned.keys()]) if (key.startsWith(prefix)) warned.delete(key);
+  asked.get(hub)?.delete(baseKey);
   try {
     hub.db.conn
       .query("DELETE FROM github_order_tokens WHERE workstream_id = ? AND checkout_machine_id = ? AND checkout_project_id = ?")
@@ -117,28 +119,39 @@ type KeptRow = {
   blocked: number;
 };
 
-/** Every order's delivered token. */
-export function kept(hub: Hub): Kept[] {
-  return hub.db.conn
-    .query<KeptRow, []>(
-      `SELECT machine_id, project_id, workstream_id, checkout_machine_id, checkout_project_id, repo_id, person_id,
-         expires_ms, margin_ms, blocked
-       FROM github_order_tokens ORDER BY workstream_id, checkout_machine_id, checkout_project_id`,
-    )
-    .all()
-    .map((row) => {
-      const k: Kept = {
-        r: { machineId: row.machine_id, projectId: row.project_id },
-        order: row.workstream_id,
-        checkout: { machineId: row.checkout_machine_id, projectId: row.checkout_project_id },
-        expiresMs: row.expires_ms,
-        marginMs: row.margin_ms,
-        blocked: row.blocked !== 0,
-      };
-      if (row.repo_id !== null) k.repoId = row.repo_id;
-      if (row.person_id !== null) k.person = row.person_id;
-      return k;
-    });
+function rowToKept(row: KeptRow): Kept {
+  const k: Kept = {
+    r: { machineId: row.machine_id, projectId: row.project_id },
+    order: row.workstream_id,
+    checkout: { machineId: row.checkout_machine_id, projectId: row.checkout_project_id },
+    expiresMs: row.expires_ms,
+    marginMs: row.margin_ms,
+    blocked: row.blocked !== 0,
+  };
+  if (row.repo_id !== null) k.repoId = row.repo_id;
+  if (row.person_id !== null) k.person = row.person_id;
+  return k;
+}
+
+/** Every order's delivered token (or only those on `machine` when specified). */
+export function kept(hub: Hub, machine?: MachineId): Kept[] {
+  const rows =
+    machine === undefined
+      ? hub.db.conn
+          .query<KeptRow, []>(
+            `SELECT machine_id, project_id, workstream_id, checkout_machine_id, checkout_project_id, repo_id, person_id,
+               expires_ms, margin_ms, blocked
+             FROM github_order_tokens ORDER BY workstream_id, checkout_machine_id, checkout_project_id`,
+          )
+          .all()
+      : hub.db.conn
+          .query<KeptRow, [string]>(
+            `SELECT machine_id, project_id, workstream_id, checkout_machine_id, checkout_project_id, repo_id, person_id,
+               expires_ms, margin_ms, blocked
+             FROM github_order_tokens WHERE checkout_machine_id = ? ORDER BY workstream_id, checkout_project_id`,
+          )
+          .all(machine);
+  return rows.map(rowToKept);
 }
 
 /** The task's repository on GitHub (`owner/name`), and the checkout its sessions run in. */
@@ -405,8 +418,17 @@ function isOpen(hub: Hub, order: WorkstreamId): boolean {
   }
 }
 
-const keptAt = (hub: Hub, checkout: ProjectRef, order: WorkstreamId) =>
-  kept(hub).find((k) => seams.sameRef(k.checkout, checkout) && k.order === order);
+function keptAt(hub: Hub, checkout: ProjectRef, order: WorkstreamId): Kept | undefined {
+  const row = hub.db.conn
+    .query<KeptRow, [string, string, string]>(
+      `SELECT machine_id, project_id, workstream_id, checkout_machine_id, checkout_project_id, repo_id, person_id,
+         expires_ms, margin_ms, blocked
+       FROM github_order_tokens
+       WHERE workstream_id = ? AND checkout_machine_id = ? AND checkout_project_id = ?`,
+    )
+    .get(order, checkout.machineId, checkout.projectId);
+  return row ? rowToKept(row) : undefined;
+}
 
 /**
  * Has the checkout's node forget the order's `GH_TOKEN`, if it holds one, and forgets it here once it has. A node
@@ -545,7 +567,7 @@ export async function renew(hub: Hub, machine?: MachineId): Promise<void> {
   if (offlineBench(hub)) return;
   const now = hub.clock.now();
   const apps = githubApps(hub);
-  for (const listed of kept(hub).filter((k) => machine === undefined || k.checkout.machineId === machine)) {
+  for (const listed of kept(hub, machine)) {
     // Read again: a refresh for an order before it in this sweep may have handed it its token already.
     const k = keptAt(hub, listed.checkout, listed.order);
     if (!k) continue;
@@ -626,7 +648,14 @@ export type RenewedNow = { renewed: "yes" | "no"; problem?: string };
  */
 export async function renewNow(hub: Hub, order: WorkstreamId, machine: MachineId): Promise<RenewedNow> {
   if (offlineBench(hub)) return { renewed: "no", problem: "Offline Bench agents have no GitHub token" };
-  const here = kept(hub).filter((k) => k.order === order && k.checkout.machineId === machine);
+  const here = hub.db.conn
+    .query<KeptRow, [string, string]>(
+      `SELECT machine_id, project_id, workstream_id, checkout_machine_id, checkout_project_id, repo_id, person_id,
+         expires_ms, margin_ms, blocked
+       FROM github_order_tokens WHERE workstream_id = ? AND checkout_machine_id = ? ORDER BY checkout_project_id`,
+    )
+    .all(order, machine)
+    .map(rowToKept);
   if (here.length === 0) return { renewed: "no", problem: "the workspace hands this order no GitHub token on this machine" };
   let asks = asked.get(hub);
   if (!asks) asked.set(hub, (asks = new Map()));
@@ -666,7 +695,7 @@ export async function renewNow(hub: Hub, order: WorkstreamId, machine: MachineId
 
 /** Whether the order's agents at `k`'s checkout hold a token GitHub takes, as its record says now. */
 function working(hub: Hub, k: Kept): boolean {
-  const held = kept(hub).find((x) => x.order === k.order && seams.refKey(x.checkout) === seams.refKey(k.checkout));
+  const held = keptAt(hub, k.checkout, k.order);
   return held !== undefined && !held.blocked && held.expiresMs > hub.clock.now();
 }
 
