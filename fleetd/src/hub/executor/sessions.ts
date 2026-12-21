@@ -56,7 +56,24 @@ export const found: {
 
 /** Per thread (`machine/thread`): its project and a digest of what it last got, so a send carries only changes. */
 type Sent = { mcp: Map<string, [string, string]>; mcpFixed: Set<string>; skills: Map<string, [string, string]> };
+const SENT_MAX = 512;
 const sent = (hub: Hub): Sent => hub.area("executor_sent", () => ({ mcp: new Map(), mcpFixed: new Set(), skills: new Map() }));
+function setBounded<V>(map: Map<string, V>, key: string, value: V): void {
+  if (map.has(key)) map.delete(key);
+  else if (map.size >= SENT_MAX) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, value);
+}
+function addBounded(set: Set<string>, key: string): void {
+  if (set.has(key)) set.delete(key);
+  else if (set.size >= SENT_MAX) {
+    const oldest = set.values().next().value;
+    if (oldest !== undefined) set.delete(oldest);
+  }
+  set.add(key);
+}
 const digest = (v: unknown) => new Bun.CryptoHasher("sha256").update(JSON.stringify(v) ?? "").digest("hex");
 const threadKey = (r: ThreadRef) => `${r.machineId}/${r.threadId}`;
 
@@ -277,9 +294,9 @@ export async function launch(hub: Hub, m: MachineId, input: LaunchInput, options
   }
   const key = `${m}/${sessionId}`;
   const s = sent(hub);
-  if (mcp !== undefined) s.mcp.set(key, [input.projectId, digest(mcp)]);
-  if (options.mcp !== undefined) s.mcpFixed.add(key);
-  s.skills.set(key, [input.projectId, digest(skills)]);
+  if (mcp !== undefined) setBounded(s.mcp, key, [input.projectId, digest(mcp)]);
+  if (options.mcp !== undefined) addBounded(s.mcpFixed, key);
+  setBounded(s.skills, key, [input.projectId, digest(skills)]);
   try {
     found.injected?.(r, options.orderId, sessionId, nodeRef);
   } catch (error) {
@@ -550,8 +567,8 @@ async function sendWithin(
     },
     READ_TIMEOUT_MS,
   );
-  if (mcpSent) s.mcp.set(threadKey(r), mcpSent);
-  if (skillsNow) s.skills.set(threadKey(r), skillsNow);
+  if (mcpSent) setBounded(s.mcp, threadKey(r), mcpSent);
+  if (skillsNow) setBounded(s.skills, threadKey(r), skillsNow);
   return out.kind === "sent" ? { runId: out.runId, queued: out.queued, ...(out.differentText ? { differentText: true } : {}) } : { runId, queued: false };
 }
 

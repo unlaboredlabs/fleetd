@@ -187,10 +187,37 @@ function setErrors(db: Database, wait: WaitRow, errors: number): void {
   }
 }
 
-function waiter(db: Database, wait: WaitRow, target: Target, reads: CiReads) {
+/** Bounded concurrency helper for deduplicated GitHub reads inside a single CI-wait pass. */
+const CI_READ_CONCURRENCY = 6;
+
+async function runPool<T>(items: readonly T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> {
+  if (items.length === 0) return;
+  let next = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const i = next++;
+      await fn(items[i]!);
+    }
+  });
+  await Promise.all(workers);
+}
+
+type Settled<T> = { ok: true; value: T } | { ok: false; error: unknown };
+
+function waiter(
+  db: Database,
+  wait: WaitRow,
+  target: Target,
+  reads: CiReads,
+  writerDone?: Set<string>,
+) {
   if (target.kind !== "pr" || !reads.writer) return wait.task_id;
   try {
-    reads.writer(target);
+    const key = targetUrl(target).toLowerCase();
+    if (!writerDone || !writerDone.has(key)) {
+      reads.writer(target);
+      writerDone?.add(key);
+    }
     return db.query<{ task_id: string }, [number, string, number, string | null]>(
       "SELECT task_id FROM ci_waits WHERE rowid = ? AND url = ? AND created_ms = ? AND merged IS ?")
       .get(wait.rowid, wait.url, wait.created_ms, wait.merged)?.task_id;
@@ -212,15 +239,22 @@ export async function pollCiWaits(
   reads: CiReads,
   openBlocking: (prUrl: string) => string = () => "",
 ): Promise<number> {
-  let woken = 0;
+  type ActiveWait = {
+    wait: WaitRow;
+    target: Target;
+    key: string;
+    taskId: string;
+    task: NonNullable<ReturnType<Tasks["get"]>>;
+  };
+  const writerDone = new Set<string>();
+  const active: ActiveWait[] = [];
   for (const wait of ciWaits(db)) {
-    const { url, created_ms: created, errors, merged } = wait;
-    const target = targetOf(url);
+    const target = targetOf(wait.url);
     if (!target) {
       done(db, wait);
       continue;
     }
-    const taskId = waiter(db, wait, target, reads);
+    const taskId = waiter(db, wait, target, reads, writerDone);
     if (!taskId) continue;
     let task: ReturnType<Tasks["get"]>;
     try {
@@ -233,12 +267,72 @@ export async function pollCiWaits(
       done(db, wait);
       continue;
     }
+    active.push({ wait, target, key: targetUrl(target).toLowerCase(), taskId, task });
+  }
+  if (active.length === 0) return 0;
+
+  // Deduplicate GitHub reads and train-merge reads across all waits in this pass, and fetch distinct targets
+  // with bounded concurrency so many waits sharing a PR/run only hit GitHub once per pass.
+  const readTargets = new Map<string, Target>();
+  const mergeTargets = new Map<string, { projectRef: ProjectRef; target: Target }>();
+  for (const item of active) {
+    if (item.wait.merged === null) {
+      if (!readTargets.has(item.key)) readTargets.set(item.key, item.target);
+    } else {
+      const mKey = `${item.task.projectRef.machineId}\u0000${item.task.projectRef.projectId}\u0000${item.key}`;
+      if (!mergeTargets.has(mKey)) mergeTargets.set(mKey, { projectRef: item.task.projectRef, target: item.target });
+    }
+  }
+  const readCache = new Map<string, Settled<Read>>();
+  const mergeCache = new Map<string, Settled<Merge>>();
+  const fetchWork: (() => Promise<void>)[] = [];
+  for (const [key, target] of readTargets) {
+    fetchWork.push(async () => {
+      try {
+        readCache.set(key, { ok: true, value: await reads.read(target) });
+      } catch (error) {
+        readCache.set(key, { ok: false, error });
+      }
+    });
+  }
+  for (const [mKey, { projectRef, target }] of mergeTargets) {
+    fetchWork.push(async () => {
+      try {
+        mergeCache.set(mKey, { ok: true, value: await reads.merge(projectRef, target) });
+      } catch (error) {
+        mergeCache.set(mKey, { ok: false, error });
+      }
+    });
+  }
+  await runPool(fetchWork, CI_READ_CONCURRENCY, (fn) => fn());
+
+  const cachedRead = async (target: Target): Promise<Read> => {
+    const key = targetUrl(target).toLowerCase();
+    const hit = readCache.get(key);
+    if (hit) {
+      if (hit.ok) return hit.value;
+      throw hit.error;
+    }
+    try {
+      const value = await reads.read(target);
+      readCache.set(key, { ok: true, value });
+      return value;
+    } catch (error) {
+      readCache.set(key, { ok: false, error });
+      throw error;
+    }
+  };
+  const cachedReads: CiReads = { ...reads, read: cachedRead };
+
+  let woken = 0;
+  for (const { wait, target, key, taskId, task } of active) {
+    const { url, created_ms: created, errors, merged } = wait;
     // The line, and for a merge wait that goes on after it, the failure it tells.
     let line: string | undefined;
     let goesOn: string | undefined;
     if (merged === null) {
       try {
-        const read = await reads.read(target);
+        const read = await cachedRead(target);
         if (errors > 0) setErrors(db, wait, 0);
         setProgress(db, wait, read);
         // Its own PR passed review and is on the train, green or merged: no news, so its writer stays ended.
@@ -262,15 +356,22 @@ export async function pollCiWaits(
       }
     } else {
       // A merge read that fails (the train's records busy) leaves the wait as it is, for the next pass.
+      const mKey = `${task.projectRef.machineId}\u0000${task.projectRef.projectId}\u0000${key}`;
+      const got = mergeCache.get(mKey);
       let m: Merge;
       try {
-        m = await reads.merge(task.projectRef, target);
+        if (got) {
+          if (!got.ok) throw got.error;
+          m = got.value;
+        } else {
+          m = await reads.merge(task.projectRef, target);
+        }
       } catch (error) {
         console.warn(`merge wait: the train not read (${url}):`, error);
         continue;
       }
       if (m.kind === "pending") {
-        const red = ownPrWait(task, target, reads) ? await headRed(reads, target, url) : undefined;
+        const red = ownPrWait(task, target, reads) ? await headRed(cachedReads, target, url) : undefined;
         if (red !== undefined && merged !== red[0]) [line, goesOn] = [red[1], red[0]];
         // Back on its way, its next failure wakes the task again.
         else if (red === undefined && merged !== "") told(db, wait, "");
@@ -284,7 +385,7 @@ export async function pollCiWaits(
       line = givenUpLine(url, merged !== null);
       goesOn = undefined;
     }
-    if (line === undefined || waiter(db, wait, target, reads) !== taskId) continue;
+    if (line === undefined || waiter(db, wait, target, reads, writerDone) !== taskId) continue;
     // A PR's CI wake carries its still-open blocking findings, so a writer back from a rebase still fixes them.
     const open = target.kind === "pr" && task.kind !== "review" && merged === null ? openBlocking(targetUrl(target)) : "";
     if (open !== "") line = `${line}\n\n${open}`;

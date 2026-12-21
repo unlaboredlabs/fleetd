@@ -209,8 +209,7 @@ export class Leads {
    * (Codex on a node from before it) takes no lead there, for a new lead, a failover or a move alike. `old`: those.
    * A lead already running on one stays (sticky); its switch waits instead.
    */
-  placementFor(r: ProjectRef): { list: LeadMachine[]; old: LeadMachine[] } {
-    const all = this.machines();
+  placementFor(r: ProjectRef, all = this.machines()): { list: LeadMachine[]; old: LeadMachine[] } {
     const model = leadProfileOf(this.hub, r).model;
     const old = all.filter((m) => m.online && m.agents && m.ready !== false && missingRuntime(this.hub, m.machineId, model) !== undefined);
     return { list: all.map((m) => (old.includes(m) ? { ...m, ready: false } : m)), old };
@@ -384,12 +383,20 @@ export class Leads {
    * removed, stopped taking agents, or has been unreachable for at least `moveAfterMs`. Never moves a lead back.
    */
   async checkFailover(): Promise<number> {
+    const allMachines = this.machines();
+    const byMachine = new Map(allMachines.map((m) => [m.machineId, m]));
     let moved = 0;
     for (const lead of this.records.leadsList()) {
+      // Sticky placement always returns "stay" while the lead's current machine is online and takes agents,
+      // so skip project/profile/runtime reads for healthy leads.
+      if (!lead.removed) {
+        const cur = byMachine.get(threadMachineOf(lead));
+        if (cur && cur.agents && cur.online) continue;
+      }
       const project = store(this.hub).projectGet(lead.projectRef);
       if (!project || project.archivedAt !== undefined) continue;
       if (lead.removed) this.hub.db.transaction(() => writeQueue(this.hub).retireHanded(lead.projectRef, threadOf(lead)));
-      const decision = this.placement(this.placementFor(lead.projectRef).list, lead);
+      const decision = this.placement(this.placementFor(lead.projectRef, allMachines).list, lead);
       if (decision.kind !== "move") continue;
       try {
         if (await this.moveLead(lead.projectRef, decision.to, decision.reason)) moved += 1;
@@ -626,24 +633,48 @@ export class Leads {
     return JSON.stringify({ ownWork, repos: reposBlock(r, project.repos ?? []) ?? null });
   }
 
+  /** Lead threads already known to have run a turn or to have started without an ahead `shape` (monotonic; bounded). */
+  private readonly settledAhead = new Set<string>();
+  private static readonly SETTLED_AHEAD_MAX = 2048;
+
+  private markSettledAhead(key: string): void {
+    if (this.settledAhead.size >= Leads.SETTLED_AHEAD_MAX) {
+      const oldest = this.settledAhead.values().next().value;
+      if (oldest !== undefined) this.settledAhead.delete(oldest);
+    }
+    this.settledAhead.add(key);
+  }
+
   /** The project's lead while its session was started ahead (`startAhead`) and hasn't run a turn, and what it was
    * started on (`shapeOf`). */
   private aheadUnrun(r: ProjectRef): { lead: StoredLead; shape: string } | undefined {
     const lead = this.records.leadGet(r);
     if (!lead) return undefined;
     const runMachine = threadMachineOf(lead);
+    const cacheKey = `${runMachine}/${lead.threadId}`;
+    if (this.settledAhead.has(cacheKey)) return undefined;
     const started = this.hub.db.all<{ shape: string | null }>(
       `SELECT json_extract(data, '$.data.shape') AS shape FROM events
-       WHERE type = 'lead.started' AND machine_id = ?1 AND json_extract(data, '$.threadId') = ?2 ORDER BY seq DESC LIMIT 1`,
-      [r.machineId, lead.threadId],
+       WHERE type = 'lead.started' AND machine_id = ?1 AND json_extract(data, '$.projectId') = ?2 AND json_extract(data, '$.threadId') = ?3
+       ORDER BY seq DESC LIMIT 1`,
+      [r.machineId, r.projectId, lead.threadId],
     )[0];
-    if (started?.shape == null) return undefined;
+    if (started === undefined) return undefined;
+    if (started.shape == null) {
+      this.markSettledAhead(cacheKey);
+      return undefined;
+    }
     const ran = this.hub.db.all<{ n: number }>(
-      `SELECT 1 AS n FROM events WHERE type IN ('thread.started', 'thread.completed', 'thread.failed', 'thread.interrupted')
-       AND machine_id = ?1 AND json_extract(data, '$.threadId') = ?2 LIMIT 1`,
+      `SELECT 1 AS n FROM events
+       WHERE type IN ('thread.started', 'thread.completed', 'thread.failed', 'thread.interrupted', 'thread.usage_limited')
+         AND machine_id = ?1 AND json_extract(data, '$.threadId') = ?2 LIMIT 1`,
       [runMachine, lead.threadId],
     );
-    return ran.length > 0 ? undefined : { lead, shape: started.shape };
+    if (ran.length > 0) {
+      this.markSettledAhead(cacheKey);
+      return undefined;
+    }
+    return { lead, shape: started.shape };
   }
 
   /**
