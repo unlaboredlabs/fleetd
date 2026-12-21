@@ -21,7 +21,8 @@ import { fakeNodePort } from "../src/hub/link/node_port.ts";
 import { ClaudeAccountStore } from "../src/hub/claude_accounts/index.ts";
 import { cachedServed, refreshServed, SERVED_FRESH_MS, SERVED_GONE_MS, SERVED_RETRY_MS } from "../src/hub/projects/served.ts";
 import { switches } from "../src/hub/projects/models.ts";
-import type { AiChipCatalogOutput, AiModelsGetOutput, AiPicksGetOutput, AiPicksSetOutput } from "../src/shared/contracts.ts";
+import { store } from "../src/hub/store/hub_store.ts";
+import type { AiChipCatalogOutput, AiModelsGetOutput, AiPicksGetOutput, AiPicksSetOutput, ProjectSummary } from "../src/shared/contracts.ts";
 import { effortsOf } from "../src/shared/efforts.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
 
@@ -427,4 +428,22 @@ test("Add a model ID: a chat model on the key's own models list is added without
     );
   }
   expect(tried).toEqual(["gemini-4-ruby", "gemini-embedding-001", "gpt-6.3-nova", "gpt-image-1", "gpt-7"]);
+});
+
+test("ai_models_get names whose picks still use each model: the workspace's first, then each bot's lead and agents by name", async () => {
+  const t = hub();
+  store(t.hub).projectsUpsertMany(PROJECT.machineId, [
+    { machineId: PROJECT.machineId, projectId: "p2", title: "Alpha", workspaceRoot: "/srv/alpha", lastActivityAt: "2026-11-08T10:00:00.000Z", threads: { failed: 0, idle: 0, running: 0, waiting: 0 } } as unknown as ProjectSummary,
+  ]);
+  const alpha = { machineId: PROJECT.machineId, projectId: "p2" };
+  await t.call("ai_picks_set", { part: "agents", pick: { model: "claude-sonnet-5-5", reasoning: "high" } });
+  await t.call("ai_picks_set", { ...PROJECT, part: "leads", pick: { model: "claude-haiku-5-5", reasoning: "high" } });
+  await t.call("ai_picks_set", { ...PROJECT, part: "agents", pick: { model: "claude-haiku-5-5", reasoning: "low" } });
+  await t.call("ai_picks_set", { ...alpha, part: "agents", pick: { model: "claude-haiku-5-5", reasoning: "high" } });
+  await t.call("ai_model_set", { model: "claude-haiku-5-5", enabled: false });
+  const rows = (await t.call<AiModelsGetOutput>("ai_models_get", {})).companies.flatMap((c) => c.models);
+  const row = (id: string) => rows.find((m) => m.id === id)!;
+  expect(row("claude-haiku-5-5")).toMatchObject({ enabled: false, pinned: true, usedBy: ["Alpha's agents", "Shop's lead and agents"] });
+  expect(row("claude-sonnet-5-5")).toMatchObject({ pinned: true, usedBy: ["the workspace's agents"] });
+  expect(row("claude-fable-5-2").usedBy).toBeUndefined();
 });

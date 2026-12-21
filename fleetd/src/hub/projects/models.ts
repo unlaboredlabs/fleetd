@@ -7,7 +7,7 @@
 // else only after one tiny call on it worked (`model_test` on a machine that can call it: on the workspace's key, else
 // for OpenAI on a person's ChatGPT sign-in).
 import type { Database } from "bun:sqlite";
-import type { AiCompany, AiModelsEntry, AiModelsGetOutput } from "../../shared/contracts.ts";
+import type { AiCompany, AiModelsEntry, AiModelsGetOutput, AiPickPart } from "../../shared/contracts.ts";
 import {
   aiModel,
   type AiCatalogModel,
@@ -16,11 +16,13 @@ import {
   companyOf,
   enabledOf,
   modelKey,
+  type PickUse,
   type ServedModels,
   shortName,
   testRefusal,
   testRefusalOf,
   unlisted,
+  usedBy,
   validModelId,
 } from "../../shared/ai_models.ts";
 import { accountKey } from "../../shared/account_key.ts";
@@ -130,6 +132,18 @@ export function pinnedKeys(db: Database): Set<string> {
   );
 }
 
+/** Every saved pick on a model, with its bot's name (`usedBy`). */
+function pickUses(db: Database): PickUse[] {
+  return db
+    .query<{ model: string; part: AiPickPart; m: string; p: string; title: string | null }, []>(
+      `SELECT a.model, a.part, a.machine_id AS m, a.project_id AS p, json_extract(j.data, '$.title') AS title
+       FROM ai_picks a LEFT JOIN projects j ON j.machine_id = a.machine_id AND j.project_id = a.project_id
+       WHERE a.model IS NOT NULL`,
+    )
+    .all()
+    .map((r) => ({ model: r.model, part: r.part, ...(r.p === "" ? {} : { bot: { key: `${r.m}/${r.p}`, name: r.title ?? r.p } }) }));
+}
+
 /** The models a workspace's or a bot's pick names at Ultrafast (`ai_picks.fast` 2). */
 function ultrafastPinned(db: Database): Set<string> {
   return new Set(
@@ -140,13 +154,13 @@ function ultrafastPinned(db: Database): Set<string> {
   );
 }
 
-/** What `ai_models_get` answers: each company's list, which are on, which a pick names, and whether `caller` may edit. */
+/** What `ai_models_get` answers: each company's list, which are on, whose picks name them, and whether `caller` may edit. */
 export function modelsView(hub: Hub, caller: Caller, served: ServedModels = cachedServed(hub)): AiModelsGetOutput {
   const s = switches(hub);
   const custom = new Set(s.custom());
   const all = allModels(hub, served);
   const enabled = enabledOf(all, s.overrides());
-  const pins = pinnedKeys(hub.db.conn);
+  const users = usedBy(pickUses(hub.db.conn));
   const refused = refusedModels(hub.db.conn);
   const connected = connectedCompanies(hub);
   const ultrafast = ultrafastRuns(hub);
@@ -163,12 +177,14 @@ export function modelsView(hub: Hub, caller: Caller, served: ServedModels = cach
         .map((m): AiModelsEntry => {
           const { company: _c, ...model } = aiModel(m, refused, ultrafast);
           const key = modelKey(m.id);
+          const used = users.get(key);
           return {
             ...model,
             enabled: enabled.has(key),
             ...(custom.has(m.id) ? { custom: true as const } : {}),
-            ...(pins.has(key) ? { pinned: true as const } : {}),
+            ...(used !== undefined ? { pinned: true as const } : {}),
             ...(asFast.has(m.id) && m.speeds?.includes("ultrafast") === true ? { ultrafastAsFast: true as const } : {}),
+            ...(used !== undefined ? { usedBy: used } : {}),
           };
         }),
     })),
