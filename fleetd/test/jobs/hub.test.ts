@@ -543,3 +543,69 @@ test("in-flight release retries never spin the scheduler on launch or sibling re
     globalThis.clearTimeout = realClearTimeout;
   }
 });
+
+test("a slow release retry at 1s keeps a running sibling's 2s deadline armed", async () => {
+  const { hub, clock } = kit;
+  const service = jobs(hub);
+  let wake: { fn: () => void; ms: number } | undefined;
+  let releaseCalls = 0;
+  let finishSlowRetry!: () => void;
+  const slowRetry = new Promise<void>((r) => {
+    finishSlowRetry = r;
+  });
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  globalThis.setTimeout = ((fn: () => void, ms?: number) => {
+    wake = { fn, ms: ms ?? 0 };
+    return wake as unknown as ReturnType<typeof setTimeout>;
+  }) as typeof setTimeout;
+  globalThis.clearTimeout = (() => {
+    wake = undefined;
+  }) as typeof clearTimeout;
+  const fire = () => {
+    const next = wake;
+    wake = undefined;
+    next!.fn();
+  };
+  try {
+    service.install({
+      async launch() {},
+      async release(_project, jobId) {
+        releaseCalls++;
+        if (releaseCalls === 1) throw new Error("offline");
+        if (releaseCalls === 2) await slowRetry;
+        released.push(jobId);
+        return 0;
+      },
+    });
+    const stopped = await service.run(PROJECT, { ...spec, timeoutSec: 30 });
+    await service.cancel(PROJECT, stopped.jobId);
+    const sibling = await service.run(PROJECT, { ...spec, timeoutSec: 2 });
+    expect(wake?.ms).toBe(1000);
+
+    // At 1s, stopped's retry fires and stalls in flight; sibling's 2s deadline must stay armed for the remaining 1s.
+    clock.advance(1000);
+    fire();
+    expect(releaseCalls).toBe(2);
+    expect(service.hasTimer()).toBe(true);
+    expect(wake?.ms).toBe(1000);
+
+    // At 2s, while stopped's retry is still in flight, sibling's deadline fires and times it out.
+    clock.advance(1000);
+    fire();
+    await new Promise((r) => setImmediate(r));
+    expect(service.show(PROJECT, sibling.jobId).state).toBe("timed_out");
+
+    // At 2.1s, a late success for sibling is rejected.
+    clock.advance(100);
+    await service.finish(sibling.jobId, { state: "succeeded", exitCode: 0, outputTail: "late" });
+    expect(service.show(PROJECT, sibling.jobId).state).toBe("timed_out");
+
+    finishSlowRetry();
+    await new Promise((r) => setImmediate(r));
+    expect(service.show(PROJECT, stopped.jobId).state).toBe("cancelled");
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+    globalThis.clearTimeout = realClearTimeout;
+  }
+});
