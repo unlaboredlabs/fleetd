@@ -8,7 +8,7 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } fr
 import { AppState, Image, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { bubbleTime, listTime } from "../chatView";
 import type { HubError, MachinePhone, MachineRolesEntry, PhoneAct, PhoneHolder } from "../desktop";
-import { useHub, useSession, type RootParams } from "../hubContext";
+import { useHubSelect, useSession, type RootParams } from "../hubContext";
 import { connectionWords, isPhone, phoneMacs, phoneStatus } from "../phone";
 import { endedSessions } from "../screen";
 import { space, type, useTheme } from "../theme";
@@ -28,11 +28,11 @@ const RECENT_SHOWN = 8;
 export function Phone({ navigation, route }: NativeStackScreenProps<RootParams, "Phone">) {
   const t = useTheme();
   const now = useNow();
-  const { state, session } = useHub();
+  const session = useSession();
   const key = route.params.key;
   const roles = useRead(() => session.call("machine_roles", {}), [session]);
   const macs = roles.value?.ok === true ? phoneMacs(roles.value.output.machines) : undefined;
-  const sessions = state.screens[key];
+  const sessions = useHubSelect((s) => s.screens[key]);
   const recent = endedSessions(sessions?.filter(isPhone)).slice(0, RECENT_SHOWN);
 
   useLayoutEffect(() => navigation.setOptions(sheetOptions(t, () => navigation.goBack(), undefined)), [navigation, t]);

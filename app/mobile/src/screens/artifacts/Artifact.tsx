@@ -6,7 +6,7 @@
 import { useCallback, useLayoutEffect } from "react";
 import { ActivityIndicator, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 import { listTime } from "../../chatView";
-import { useHub, type ChatInfoProps } from "../../hubContext";
+import { useHubSelect, useSession, type ChatInfoProps } from "../../hubContext";
 import { space, type, useTheme } from "../../theme";
 import { Button } from "../../ui/Button";
 import { haptics } from "../../ui/haptics";
@@ -15,7 +15,7 @@ import { ReportBlock } from "../../ui/report/ReportBlock";
 import { EmptyState } from "../../ui/States";
 import { errorWords, Problem, Symbol, useRead } from "../manage/parts";
 import { useNow } from "../time";
-import { readArtifact } from "./api";
+import { invalidateArtifacts, peekArtifact, readArtifact } from "./api";
 import { ArtifactFrame } from "./ArtifactFrame";
 import { useArtifactsChanged } from "./Artifacts";
 import { linkTarget, rowLine, type ArtifactVersion } from "./model";
@@ -23,11 +23,20 @@ import { linkTarget, rowLine, type ArtifactVersion } from "./model";
 export function Artifact({ navigation, route }: ChatInfoProps<"Artifact">) {
   const t = useTheme();
   const now = useNow();
-  const { state, session } = useHub();
+  const session = useSession();
   const { key, name, version } = route.params;
-  const p = state.projects?.[key];
-  const read = useRead(() => (p === undefined ? Promise.resolve(undefined) : readArtifact(session, p, name, version)), [session, p?.machineId, p?.projectId, name, version]);
+  const projects = useHubSelect((s) => s.projects);
+  const p = projects?.[key];
+  const read = useRead(
+    () => (p === undefined ? Promise.resolve(undefined) : readArtifact(session, p, name, version)),
+    [session, p?.machineId, p?.projectId, name, version],
+    () => (p === undefined ? undefined : peekArtifact(session, p, name, version)),
+  );
   useArtifactsChanged(session, p, read.reload);
+  const refresh = useCallback(() => {
+    if (p !== undefined) invalidateArtifacts(session, p);
+    read.reload();
+  }, [session, p, read.reload]);
   const r = read.value;
   const v = r?.ok === true ? r.value : undefined;
   const versions = v?.versions ?? [];
@@ -82,14 +91,14 @@ export function Artifact({ navigation, route }: ChatInfoProps<"Artifact">) {
   // A link in a report to another of the chat's artifacts, or another bot's, opens it over this one.
   const openLink = useCallback(
     (url: string) => {
-      const to = linkTarget(url, key, state.projects);
+      const to = linkTarget(url, key, projects);
       if (to !== undefined) {
         haptics.tap();
         navigation.push("Artifact", { key: to.key, name: to.name, version: to.version });
       }
       return to !== undefined;
     },
-    [navigation, key, state.projects],
+    [navigation, key, projects],
   );
 
   if (p === undefined) return <EmptyState icon="folder" title="Not Here" body="The workspace doesn't list it any more." />;
@@ -134,7 +143,7 @@ export function Artifact({ navigation, route }: ChatInfoProps<"Artifact">) {
       style={{ backgroundColor: t.bg }}
       contentInsetAdjustmentBehavior="automatic"
       contentContainerStyle={styles.doc}
-      refreshControl={<RefreshControl refreshing={false} onRefresh={read.reload} tintColor={t.secondary} />}
+      refreshControl={<RefreshControl refreshing={false} onRefresh={refresh} tintColor={t.secondary} />}
     >
       {older}
       <Text style={[type.footnote, { color: t.secondary }]}>{rowLine(a, listTime(a.at, now))}</Text>

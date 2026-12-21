@@ -275,14 +275,22 @@ enum Messages {
       .joined(separator: "\n\n")
   }
 
+  private static let fractionalFormatter: ISO8601DateFormatter = {
+    let f = ISO8601DateFormatter()
+    f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    return f
+  }()
+
+  private static let internetFormatter: ISO8601DateFormatter = {
+    let f = ISO8601DateFormatter()
+    f.formatOptions = [.withInternetDateTime]
+    return f
+  }()
+
   /// ISO 8601, with or without fractions of a second, as the hub writes it.
   static func date(_ text: String?) -> Date? {
     guard let text else { return nil }
-    let f = ISO8601DateFormatter()
-    f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    if let d = f.date(from: text) { return d }
-    f.formatOptions = [.withInternetDateTime]
-    return f.date(from: text)
+    return fractionalFormatter.date(from: text) ?? internetFormatter.date(from: text)
   }
 }
 

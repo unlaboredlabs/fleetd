@@ -4,8 +4,8 @@ import nacl from "tweetnacl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fakeHub } from "./hub/fake";
 import fixture from "./push.fixture.json";
-import { READY_TIMEOUT_MS } from "./hub/client";
-import { act, androidShown, CATEGORIES, categoryOf, openPayload, type PushDeps, type PushPayload } from "./push";
+import { HubClient, READY_TIMEOUT_MS } from "./hub/client";
+import { act, androidShown, CATEGORIES, categoryOf, closePooledHubs, openPayload, withHub, type PushDeps, type PushPayload } from "./push";
 import { fromBase64, keyPairOf, seal, toBase64, type KeyPair } from "./seal";
 import { Session } from "./session";
 
@@ -146,5 +146,49 @@ describe("a notification's buttons", () => {
     const out = await act({ t: "approve", requestId: "Q4", route: r }, { ...deploy, category: "approve" }, { hub: "http://devbox:4790", key: "fld_phone", transport: hub.transport }, () => "c1");
     expect(hub.links).toEqual([]);
     expect(out).toEqual({ followUp: { title: "app", body: "Open fleetd to review it on its full card: Ship it: ./deploy.sh prod", route: r } });
+  });
+
+  it("reuses a live app HubClient without opening a second socket", async () => {
+    const hub = fakeHub();
+    const client = new HubClient({ hub: "http://devbox:4790", key: "fld_phone", transport: hub.transport, emit: () => undefined });
+    client.start();
+    hub.ready();
+    expect(hub.links).toHaveLength(1);
+
+    const out = act(
+      { t: "approve", requestId: "Q3", route },
+      push,
+      { hub: "http://devbox:4790", key: "fld_phone", transport: hub.transport, liveClient: () => client },
+      () => "c1",
+    );
+    await flush();
+    expect(hub.links).toHaveLength(1);
+    hub.answer("approval_answer", { request: { requestId: "Q3", state: "approved" } });
+    await flush();
+    hub.answer("push_badge", { badge: 1 });
+    expect(await out).toEqual({ followUp: { title: "app", body: "Approved: Push the fix: git push", route }, badge: 1 });
+    client.stop();
+  });
+
+  it("reuses one pooled background socket across consecutive push actions and closes cleanly", async () => {
+    const hub = fakeHub();
+    const link = { hub: "http://devbox:4790", key: "fld_phone", transport: hub.transport, pool: true };
+    try {
+      const first = withHub(link, (c) => c.call("push_badge", {}));
+      await flush();
+      hub.ready();
+      await flush();
+      hub.answer("push_badge", { badge: 3 });
+      expect(await first).toEqual({ ok: true, value: { ok: true, output: { badge: 3 } } });
+      expect(hub.links).toHaveLength(1);
+
+      const second = withHub(link, (c) => c.call("push_badge", {}));
+      await flush();
+      expect(hub.links).toHaveLength(1);
+      hub.answer("push_badge", { badge: 2 });
+      expect(await second).toEqual({ ok: true, value: { ok: true, output: { badge: 2 } } });
+    } finally {
+      closePooledHubs();
+    }
   });
 });

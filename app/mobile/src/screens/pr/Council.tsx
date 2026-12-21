@@ -2,7 +2,8 @@
 // line a person reads, a row per reviewer, when the review stopped for a person why in one line and the
 // choices, then what must be fixed (fixed ones marked so), what became a follow-up task, and the notes, folded.
 import { useNavigation } from "@react-navigation/native";
-import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { memo, useMemo } from "react";
+import { FlatList, Linking, Pressable, StyleSheet, Text, View } from "react-native";
 import type { ChatInfoProps } from "../../hubContext";
 import { choiceWords, councilGroups, laneName, laneWords, placeOf, type CouncilGroup, type PrCouncil, type PrCouncilChoice, type PrCouncilFinding } from "../../desktop";
 import { space, type, useTheme } from "../../theme";
@@ -27,7 +28,7 @@ export function Council({
   onChoose: ((choice: PrCouncilChoice) => void) | undefined;
 }) {
   const t = useTheme();
-  const groups = councilGroups(council.findings);
+  const groups = useMemo(() => councilGroups(council.findings), [council.findings]);
   return (
     <View style={styles.council}>
       <View style={styles.head}>
@@ -103,10 +104,19 @@ function Group({ group }: { group: CouncilGroup }) {
 }
 
 export function ReviewNotes({ route }: ChatInfoProps<"ReviewNotes">) {
+  const { group } = route.params;
   return (
-    <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerStyle={styles.notes}>
-      <Group group={route.params.group} />
-    </ScrollView>
+    <FlatList
+      data={group.findings}
+      keyExtractor={(f, i) => `${f.path ?? ""}:${String(f.line ?? "")}\u0000${String(i)}`}
+      renderItem={({ item }) => <Finding f={item} />}
+      ListHeaderComponent={<GroupHead title={group.title} count={group.findings.length} />}
+      contentInsetAdjustmentBehavior="automatic"
+      contentContainerStyle={[styles.notes, styles.group]}
+      initialNumToRender={16}
+      maxToRenderPerBatch={16}
+      windowSize={9}
+    />
   );
 }
 
@@ -131,7 +141,7 @@ function Notes({ group }: { group: CouncilGroup }) {
   );
 }
 
-function Finding({ f }: { f: PrCouncilFinding }) {
+const Finding = memo(function Finding({ f }: { f: PrCouncilFinding }) {
   const t = useTheme();
   const fixed = f.state === "fixed";
   const meta = findingMeta(f);
@@ -174,7 +184,7 @@ function Finding({ f }: { f: PrCouncilFinding }) {
       {body}
     </Pressable>
   );
-}
+});
 
 const styles = StyleSheet.create({
   council: { gap: space.md },

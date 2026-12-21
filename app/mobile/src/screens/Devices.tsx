@@ -4,7 +4,7 @@
 import { ActivityIndicator, Alert, RefreshControl, ScrollView, StyleSheet } from "react-native";
 import { listTime } from "../chatView";
 import { myDevices, signOutWords } from "../devices";
-import { useHub } from "../hubContext";
+import { useHubMeta, useSession } from "../hubContext";
 import { space, useTheme } from "../theme";
 import { haptics } from "../ui/haptics";
 import { ListRow, ListSection } from "../ui/List";
@@ -15,7 +15,8 @@ import { DEVICE } from "../device";
 export function Devices() {
   const t = useTheme();
   const now = useNow();
-  const { paired, session } = useHub();
+  const { paired } = useHubMeta();
+  const session = useSession();
   const read = useRead(() => session.call("people_list", {}), [session]);
   const r = read.value;
   if (r === undefined) return <ActivityIndicator style={styles.loading} color={t.secondary} />;

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ActivityIndicator, Alert, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 import type { ComputerImage, ProjectSummary } from "../../desktop";
-import { useHub, type ChatInfoProps } from "../../hubContext";
+import { shallowEqual, useHubSelect, useSession, type ChatInfoProps } from "../../hubContext";
 import { refOf } from "../../store";
 import { mono, shape, space, type, useTheme } from "../../theme";
 import { haptics } from "../../ui/haptics";
@@ -15,9 +15,11 @@ import { errorWords, Problem, useRead } from "./parts";
 
 export function Computer({ navigation, route }: ChatInfoProps<"Computer">) {
   const t = useTheme();
-  const { state, session } = useHub();
+  const session = useSession();
   const key = route.params.key;
-  const p = state.projects?.[key];
+  const slice = useHubSelect((s) => ({ p: s.projects?.[key], loaded: s.projects !== undefined }), shallowEqual);
+  const p = slice?.p;
+  const loaded = slice?.loaded ?? false;
   // Pulled down, or a project.settings for this bot: every section reads again.
   const [gen, setGen] = useState(0);
   const again = useCallback(() => setGen((g) => g + 1), []);
@@ -30,7 +32,7 @@ export function Computer({ navigation, route }: ChatInfoProps<"Computer">) {
   if (p === undefined) {
     return (
       <View style={[styles.fill, { backgroundColor: t.grouped }]}>
-        {state.projects === undefined ? <ActivityIndicator style={styles.loading} color={t.secondary} /> : <EmptyState icon="folder" title="Not Here" body="The workspace doesn't list it any more." />}
+        {!loaded ? <ActivityIndicator style={styles.loading} color={t.secondary} /> : <EmptyState icon="folder" title="Not Here" body="The workspace doesn't list it any more." />}
       </View>
     );
   }
@@ -52,7 +54,8 @@ export function Computer({ navigation, route }: ChatInfoProps<"Computer">) {
 function Setup({ project: p, target, gen, onLog }: { project: ProjectSummary; target: SetupTarget; gen: number; onLog: (log: string) => void }) {
   const t = useTheme();
   const now = useNow();
-  const { state, session } = useHub();
+  const session = useSession();
+  const live = useHubSelect((s) => s.hub.phase === "live") ?? false;
   const key = `${p.machineId}/${p.projectId}`;
   const read = useRead(() => readComputer(session, refOf(key), target.repo), [session, key, target.repo, gen]);
   // Rebuild's answer, shown at once until the next read brings the hub's.
@@ -64,7 +67,6 @@ function Setup({ project: p, target, gen, onLog }: { project: ProjectSummary; ta
   const commands = commandsOf(settings?.setup);
   const image = answered ?? settings?.image;
   const rows = imageRows(image, commands.length > 0, now);
-  const live = state.hub.phase === "live";
 
   const rebuild = () => {
     haptics.tap();

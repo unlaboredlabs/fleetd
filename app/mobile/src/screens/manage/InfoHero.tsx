@@ -84,7 +84,7 @@ const Tap = ({ onPress, children, label }: { onPress: (() => void) | undefined; 
 );
 
 /** Its name large on the left with the bot beside it, then two numbers, then its merges a day over two weeks, as bars. */
-export function Hero({ project: p, state, glance, days, onBot }: {
+export const Hero = memo(function Hero({ project: p, state, glance, days, onBot }: {
   project: ProjectSummary;
   state: BotState | undefined;
   glance: Glance;
@@ -117,7 +117,7 @@ export function Hero({ project: p, state, glance, days, onBot }: {
       </View>
     </View>
   );
-}
+});
 
 /** A number over its words, in a column of its own: a number that gains a digit moves nothing beside or under it. */
 function Figure({ value, label }: { value: number; label: string }) {
@@ -135,7 +135,7 @@ function Figure({ value, label }: { value: number; label: string }) {
 const BARS_HEIGHT = 56;
 
 /** One bar a day, its height its merges against the busiest day; a day with none a short stub, so the days still read. */
-function Bars({ days, color, empty }: { days: readonly number[]; color: string; empty: string }) {
+const Bars = memo(function Bars({ days, color, empty }: { days: readonly number[]; color: string; empty: string }) {
   const most = Math.max(1, ...days);
   return (
     <View style={styles.bars} accessible accessibilityLabel={`${String(days.reduce((a, b) => a + b, 0))} merged in two weeks`}>
@@ -144,10 +144,10 @@ function Bars({ days, color, empty }: { days: readonly number[]; color: string; 
       ))}
     </View>
   );
-}
+});
 
 /** A bar grows or shrinks to its new height on the page's curve; it never jumps. */
-function Bar({ share, color }: { share: number; color: string }) {
+const Bar = memo(function Bar({ share, color }: { share: number; color: string }) {
   const reduce = useReduceMotion();
   const h = Math.max(3, Math.round(share * BARS_HEIGHT));
   const height = useSharedValue(h);
@@ -156,10 +156,10 @@ function Bar({ share, color }: { share: number; color: string }) {
   }, [h, reduce, height]);
   const grown = useAnimatedStyle(() => ({ height: height.value }));
   return <Animated.View style={[styles.bar, { backgroundColor: color }, grown]} />;
-}
+});
 
 /** A live agent's row: its state's glyph, its title, and how long it has run or its state's words. */
-export function AgentLive({ agent, ran, onPress }: { agent: AgentLine; ran: string | undefined; onPress: () => void }) {
+export const AgentLive = memo(function AgentLive({ agent, ran, onPress }: { agent: AgentLine; ran: string | undefined; onPress: () => void }) {
   const t = useTheme();
   const working = agent.state === "working" || agent.state === "starting";
   const value = working ? ran : agent.status;
@@ -183,10 +183,10 @@ export function AgentLive({ agent, ran, onPress }: { agent: AgentLine; ran: stri
       )}
     </Pressable>
   );
-}
+});
 
 /** A merge: its title and when it landed. */
-export function Landed({ pr, when, onPress }: { pr: PrRow; when: string; onPress: () => void }) {
+export const Landed = memo(function Landed({ pr, when, onPress }: { pr: PrRow; when: string; onPress: () => void }) {
   const t = useTheme();
   return (
     <Pressable accessibilityRole="button" onPress={onPress}>
@@ -204,7 +204,7 @@ export function Landed({ pr, when, onPress }: { pr: PrRow; when: string; onPress
       )}
     </Pressable>
   );
-}
+});
 
 const styles = StyleSheet.create({
   grow: { flex: 1 },

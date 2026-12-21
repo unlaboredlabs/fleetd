@@ -14,7 +14,7 @@ import type { AntigravityStatusOutput, ClaudeAccountsGetOutput, MachineJoinOutpu
 import { readTeamBilling, sells } from "../billing";
 import { tailnetWaits } from "../desktop";
 import { computersChoice, firstRunSteps, nextStep, providersConnected, type ComputersChoice, type ProviderId } from "../firstRun";
-import { useHub, type SettingsProps } from "../hubContext";
+import { useHubMeta, useHubSelect, useSession, type SettingsProps } from "../hubContext";
 import { mono, space, type, useTheme } from "../theme";
 import { haptics } from "../ui/haptics";
 import { Icon } from "../ui/Icon";
@@ -33,9 +33,13 @@ const PROVIDERS: ReadonlyArray<{ readonly id: ProviderId; readonly name: string;
   { id: "google", name: "Google", page: "Google" },
 ];
 
+const EMPTY_MACHINES: readonly [] = [];
+
 export function FirstRun({ open }: { open: (to: FirstRunOpen) => void }) {
   const t = useTheme();
-  const { session, paired, state } = useHub();
+  const session = useSession();
+  const { paired } = useHubMeta();
+  const machines = useHubSelect((s) => s.machines) ?? EMPTY_MACHINES;
   const billing = useRead(() => readTeamBilling(paired), [paired]);
   const claude = useRead(() => session.call("claude_accounts_get", {}), [session]);
   const openai = useRead(() => session.call("openai_status", {}), [session]);
@@ -75,7 +79,7 @@ export function FirstRun({ open }: { open: (to: FirstRunOpen) => void }) {
     openaiMine: openaiMine.value.ok ? (openaiMine.value.output as ModelAccountsGetOutput) : undefined,
     google: google.value.ok ? (google.value.output as AntigravityStatusOutput) : undefined,
   });
-  const steps = firstRunSteps(team, connected, sells(Platform.OS), state.machines);
+  const steps = firstRunSteps(team, connected, sells(Platform.OS), machines);
   const next = nextStep(steps);
 
   return (
@@ -140,7 +144,8 @@ export function ConnectModel({ navigation }: SettingsProps<"ConnectModel">) {
  */
 function Where({ computers, onBilling }: { computers: ComputersChoice | null; onBilling: () => void }) {
   const t = useTheme();
-  const { session, state } = useHub();
+  const session = useSession();
+  const admin = useHubSelect((s) => s.admin === true) ?? false;
   const [join, setJoin] = useState<{ readonly line: string | null; readonly error?: string }>({ line: null });
   useEffect(() => {
     let stopped = false;
@@ -161,20 +166,58 @@ function Where({ computers, onBilling }: { computers: ComputersChoice | null; on
     };
   }, [session]);
   // A machine that joins reaches the phone with a fresh snapshot (an event names only machines it knows): read one
-  // every few seconds while the step waits, so it ticks as the computer connects. A new workspace's is small.
+  // every few seconds while the app is active and the step waits, so it ticks as the computer connects.
   useEffect(() => {
-    const timer = setInterval(() => session.refresh(), 5_000);
-    return () => clearInterval(timer);
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const start = () => {
+      timer ??= setInterval(() => session.refresh(), 5_000);
+    };
+    const stop = () => {
+      clearInterval(timer);
+      timer = undefined;
+    };
+    if (AppState.currentState === "active") start();
+    const sub = AppState.addEventListener("change", (s) => {
+      if (s === "active") {
+        session.refresh();
+        start();
+      } else {
+        stop();
+      }
+    });
+    return () => {
+      sub.remove();
+      stop();
+    };
   }, [session]);
   const tailnet = useRead(() => session.call("tailnet_get", {}), [session]);
   const ts = tailnet.value?.ok === true ? (tailnet.value.output as TailnetState) : undefined;
-  // The person signs in on Tailscale's page: its state is read again until it isn't waiting on them.
+  // The person signs in on Tailscale's page: its state is read again while active until it isn't waiting on them.
   const waitingOn = tailnetWaits(ts);
   const reread = tailnet.reload;
   useEffect(() => {
     if (!waitingOn) return;
-    const timer = setInterval(reread, 2_000);
-    return () => clearInterval(timer);
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const start = () => {
+      timer ??= setInterval(reread, 2_000);
+    };
+    const stop = () => {
+      clearInterval(timer);
+      timer = undefined;
+    };
+    if (AppState.currentState === "active") start();
+    const sub = AppState.addEventListener("change", (s) => {
+      if (s === "active") {
+        reread();
+        start();
+      } else {
+        stop();
+      }
+    });
+    return () => {
+      sub.remove();
+      stop();
+    };
   }, [waitingOn, reread]);
   const { line } = join;
   const tailscale = ts !== undefined && !(ts.status === "off" && ts.problem !== undefined);
@@ -212,7 +255,7 @@ function Where({ computers, onBilling }: { computers: ComputersChoice | null; on
       {computers === null ? null : (
         <ListSection header="fleetd's Computers" {...(tailscale && (ts.status === "off" || ts.status === "failed") ? { footer: "Have private services on your Tailscale network? Connect Tailscale so agents on fleetd's computers can reach them." } : {})}>
           <ListRow title={computers.title} detail={computers.message ?? "fleetd starts a computer for each bot while its agents work."} {...(computers.message === undefined ? {} : { issue: "warning" })} onPress={onBilling} />
-          {tailscale ? <TailscaleRow state={ts} admin={state.admin === true} reload={tailnet.reload} /> : null}
+          {tailscale ? <TailscaleRow state={ts} admin={admin} reload={tailnet.reload} /> : null}
         </ListSection>
       )}
     </>

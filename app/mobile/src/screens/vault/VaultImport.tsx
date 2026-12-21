@@ -2,27 +2,33 @@
 // token: titles, kinds and sites, never values), searched, ticked, and brought in with Import, the sheet's ✓. The
 // machine reads the ticked ones and seals them to the hub, so no value passes through the phone. They go to the team
 // vault, from Settings or a project's Payments alike. After that 1Password is never asked again for them.
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
-import { useHub } from "../../hubContext";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ActivityIndicator, SectionList, StyleSheet, Text, TextInput, View, type SectionListData, type SectionListRenderItemInfo } from "react-native";
+import { useSession } from "../../hubContext";
 import { shape, space, type, useTheme } from "../../theme";
 import { haptics } from "../../ui/haptics";
 import { Icon } from "../../ui/Icon";
-import { ListSection } from "../../ui/List";
+import { groupRowStyle, listStyles } from "../../ui/List";
 import { EmptyState } from "../../ui/States";
 import { CheckRow, errorWords, Problem, sheetOptions } from "../manage/parts";
 import { importItems, searchOnePassword, vaultErrorWords, vaultHub } from "./api";
 import { KIND_WORDS, TEAM_KINDS } from "./model";
 import { useVaultNav } from "./parts";
-import type { VaultImportCandidate } from "./types";
+import type { VaultImportCandidate, VaultKind } from "./types";
 
 /** How long typing rests before the search goes. */
 const TYPED_MS = 400;
 
+interface ImportSection {
+  readonly kind: VaultKind;
+  readonly header: string;
+  readonly data: readonly VaultImportCandidate[];
+}
+
 export function VaultImport() {
   const t = useTheme();
   const navigation = useVaultNav();
-  const { session } = useHub();
+  const session = useSession();
   const hub = useMemo(() => vaultHub(session), [session]);
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<readonly VaultImportCandidate[] | null>(null);
@@ -78,7 +84,7 @@ export function VaultImport() {
     // `run` reads `ticked`.
   }, [navigation, t, ticked, busy]);
 
-  const toggle = (ref: string) => {
+  const toggle = useCallback((ref: string) => {
     haptics.select();
     setTicked((s) => {
       const next = new Set(s);
@@ -86,58 +92,115 @@ export function VaultImport() {
       else next.add(ref);
       return next;
     });
-  };
+  }, []);
 
-  const groups = TEAM_KINDS.map((kind) => ({ kind, hits: (hits ?? []).filter((h) => h.kind === kind) })).filter((g) => g.hits.length > 0);
-  return (
-    <ScrollView contentInsetAdjustmentBehavior="automatic" keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={{ paddingBottom: space.xxl }} style={{ backgroundColor: t.grouped }}>
-      <View style={[styles.search, { backgroundColor: t.fill }]}>
-        <Icon name="search" size={17} color={t.secondary} />
-        <TextInput
-          value={query}
-          onChangeText={setQuery}
-          placeholder="Search 1Password"
-          placeholderTextColor={t.secondary}
-          autoCorrect={false}
-          autoCapitalize="none"
-          clearButtonMode="while-editing"
-          returnKeyType="search"
-          selectionColor={t.accent}
-          style={[type.body, styles.input, { color: t.label }]}
-          accessibilityLabel="Search 1Password"
-        />
-        {searching ? <ActivityIndicator color={t.secondary} /> : null}
+  const sections = useMemo<readonly ImportSection[]>(() => {
+    if (hits === null || hits.length === 0) return [];
+    const buckets: Record<VaultKind, VaultImportCandidate[]> = { login: [], card: [], address: [], env: [] };
+    for (const h of hits) buckets[h.kind]?.push(h);
+    const out: ImportSection[] = [];
+    for (const kind of TEAM_KINDS) {
+      const data = buckets[kind];
+      if (data.length > 0) out.push({ kind, header: KIND_WORDS[kind].plural, data });
+    }
+    return out;
+  }, [hits]);
+
+  const renderSectionHeader = useCallback(
+    ({ section }: { section: SectionListData<VaultImportCandidate, ImportSection> }) => (
+      <Text style={[type.headline, listStyles.sectionHeader, { color: t.label }]} accessibilityRole="header">
+        {section.header}
+      </Text>
+    ),
+    [t.label],
+  );
+
+  const renderItem = useCallback(
+    ({ item, index, section }: SectionListRenderItemInfo<VaultImportCandidate, ImportSection>) => (
+      <View style={groupRowStyle(index, section.data.length, t.cell)}>
+        <CandidateRow candidate={item} checked={ticked.has(item.ref)} disabled={busy || item.imported !== undefined} onToggle={toggle} />
       </View>
-      {hits === null && searching ? (
-        <Text style={[type.footnote, styles.note, { color: t.secondary }]}>Reading your 1Password. The first time on a machine, this can take a few minutes.</Text>
-      ) : null}
-      <Problem text={problem} />
-      {hits !== null && hits.length === 0 && !searching ? (
-        <EmptyState icon="search" title="Nothing Found" body={query.trim() === "" ? "Your 1Password has no logins, cards or addresses fleetd can import." : `Nothing in your 1Password matches “${query.trim()}”.`} />
-      ) : (
-        groups.map((g) => (
-          <ListSection key={g.kind} header={KIND_WORDS[g.kind].plural}>
-            {g.hits.map((h) => (
-              <CheckRow
-                key={h.ref}
-                title={h.title}
-                detail={h.imported !== undefined ? "Already in the vault" : [h.sites?.[0], h.vault].filter((x) => x !== undefined && x !== "").join(", ")}
-                checked={ticked.has(h.ref)}
-                disabled={busy || h.imported !== undefined}
-                onPress={() => toggle(h.ref)}
-              />
-            ))}
-          </ListSection>
-        ))
-      )}
-      {groups.length === 0 ? null : (
-        <Text style={[type.footnote, styles.note, { color: t.secondary }]}>
-          They go to the workspace vault. Your machine reads them and seals them for the workspace: no value passes through this phone.
-        </Text>
-      )}
-    </ScrollView>
+    ),
+    [t.cell, ticked, busy, toggle],
+  );
+
+  return (
+    <SectionList<VaultImportCandidate, ImportSection>
+      style={{ backgroundColor: t.grouped }}
+      sections={sections}
+      keyExtractor={candidateKey}
+      stickySectionHeadersEnabled={false}
+      initialNumToRender={16}
+      maxToRenderPerBatch={12}
+      windowSize={5}
+      contentInsetAdjustmentBehavior="automatic"
+      keyboardShouldPersistTaps="handled"
+      keyboardDismissMode="on-drag"
+      contentContainerStyle={{ paddingBottom: space.xxl }}
+      ListHeaderComponent={
+        <>
+          <View style={[styles.search, { backgroundColor: t.fill }]}>
+            <Icon name="search" size={17} color={t.secondary} />
+            <TextInput
+              value={query}
+              onChangeText={setQuery}
+              placeholder="Search 1Password"
+              placeholderTextColor={t.secondary}
+              autoCorrect={false}
+              autoCapitalize="none"
+              clearButtonMode="while-editing"
+              returnKeyType="search"
+              selectionColor={t.accent}
+              style={[type.body, styles.input, { color: t.label }]}
+              accessibilityLabel="Search 1Password"
+            />
+            {searching ? <ActivityIndicator color={t.secondary} /> : null}
+          </View>
+          {hits === null && searching ? (
+            <Text style={[type.footnote, styles.note, { color: t.secondary }]}>Reading your 1Password. The first time on a machine, this can take a few minutes.</Text>
+          ) : null}
+          <Problem text={problem} />
+          {hits !== null && hits.length === 0 && !searching ? (
+            <EmptyState icon="search" title="Nothing Found" body={query.trim() === "" ? "Your 1Password has no logins, cards or addresses fleetd can import." : `Nothing in your 1Password matches “${query.trim()}”.`} />
+          ) : null}
+        </>
+      }
+      ListFooterComponent={
+        sections.length === 0 ? undefined : (
+          <Text style={[type.footnote, styles.note, { color: t.secondary }]}>
+            They go to the workspace vault. Your machine reads them and seals them for the workspace: no value passes through this phone.
+          </Text>
+        )
+      }
+      renderSectionHeader={renderSectionHeader}
+      renderItem={renderItem}
+    />
   );
 }
+
+const candidateKey = (c: VaultImportCandidate): string => c.ref;
+
+const CandidateRow = memo(function CandidateRow({
+  candidate: h,
+  checked,
+  disabled,
+  onToggle,
+}: {
+  candidate: VaultImportCandidate;
+  checked: boolean;
+  disabled: boolean;
+  onToggle: (ref: string) => void;
+}) {
+  return (
+    <CheckRow
+      title={h.title}
+      detail={h.imported !== undefined ? "Already in the vault" : [h.sites?.[0], h.vault].filter((x) => x !== undefined && x !== "").join(", ")}
+      checked={checked}
+      disabled={disabled}
+      onPress={() => onToggle(h.ref)}
+    />
+  );
+});
 
 const styles = StyleSheet.create({
   search: { flexDirection: "row", alignItems: "center", gap: space.sm, marginHorizontal: space.lg, marginTop: space.md, paddingHorizontal: 10, minHeight: 40, borderRadius: shape.capsule ? 20 : 10, borderCurve: "continuous" },
