@@ -205,6 +205,9 @@ const endingsVersion = tableVersion("usage_endings", ["tasks", "workstreams", "u
     if (op === "DELETE") return `WHEN ${old}`;
     return `WHEN ${old} OR ${next}`;
   }
+  if (table === "tasks" && op === "INSERT") {
+    return `WHEN NEW.state = 'failed' OR EXISTS (SELECT 1 FROM usage_facts WHERE kind = 'failed' AND key = 'T' || NEW.n)`;
+  }
   if (op !== "UPDATE") return "";
   const state = table === "tasks" ? "failed" : "stopped";
   return `WHEN OLD.n <> NEW.n OR OLD.state = '${state}' OR NEW.state = '${state}'`;
@@ -216,7 +219,10 @@ export function catchUp(hub: Hub, source: "loop" | "read"): boolean {
   if (source === "loop" && !last) return hub.db.transaction(fold);
   const endings = endingsVersion(hub.db.conn);
   const sources = sourcesVersion(hub.db.conn);
-  if (last?.endings === endings && last.sources === sources) return false;
+  if (last?.endings === endings && last.sources === sources) {
+    const newTask = hub.db.conn.query("SELECT 1 FROM tasks WHERE n > COALESCE((SELECT n FROM usage_cursors WHERE source = 'tasks'), 0) LIMIT 1");
+    if (!newTask.get()) return false;
+  }
   const version = hub.db.transaction((conn) => {
     if (fold(conn, last?.endings !== endingsVersion(conn))) return undefined;
     return { sources: sourcesVersion(conn), endings: endingsVersion(conn) };

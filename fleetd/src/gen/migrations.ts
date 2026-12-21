@@ -270,6 +270,7 @@ import m266 from "../hub/store/migrations/202612211456_project_activity.sql" wit
 import m267 from "../hub/store/migrations/202612211501_thread_claims.sql" with { type: "text" };
 import m268 from "../hub/store/migrations/202612211520_usage_reads.sql" with { type: "text" };
 import m269 from "../hub/store/migrations/202612211533_factory_touch_reads.sql" with { type: "text" };
+import m270 from "../hub/store/migrations/202612211932_time_spans_end.sql" with { type: "text" };
 
 export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "0001_initial", sql: m0 },
@@ -542,4 +543,5 @@ export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "202612211501_thread_claims", sql: m267 },
   { name: "202612211520_usage_reads", sql: m268 },
   { name: "202612211533_factory_touch_reads", sql: m269 },
+  { name: "202612211932_time_spans_end", sql: m270 },
 ];

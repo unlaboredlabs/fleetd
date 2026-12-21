@@ -190,7 +190,13 @@ function counts(q: Read, prevSince: number, since: number, until: number) {
   );
 }
 
-export async function readWithFacts(q: Read, i: Inputs, cached?: { cutoff: number; history?: Rows["facts"]; recent?: Rows["facts"]; review?: WorkspaceUsageReview }) {
+export type Rollups = Pick<Rows, "fleetMs" | "botMs" | "personMs">;
+
+export async function readWithFacts(
+  q: Read,
+  i: Inputs,
+  cached?: { cutoff: number; history?: Rows["facts"]; recent?: Rows["facts"]; review?: WorkspaceUsageReview; rollups?: Rollups },
+) {
   const frame = period(i);
   const { since, prevSince, until } = frame;
   const cutoff = cached?.cutoff ?? until;
@@ -212,17 +218,17 @@ export async function readWithFacts(q: Read, i: Inputs, cached?: { cutoff: numbe
        WHERE mm.merged_ms >= ?1 AND mm.merged_ms < ?2 AND ${THROUGH_FLEETD}`,
       [prevSince, until],
     ),
-    q<Rows["fleetMs"][number]>(
+    cached?.rollups?.fleetMs ?? q<Rows["fleetMs"][number]>(
       `SELECT r.day, SUM(r.ms) AS ms FROM time_rollups r
        WHERE r.scope = 'fleet' AND r.day >= ?1 AND r.day <= ?2 AND ${WORKING} GROUP BY r.day`,
       [allMin, allMax],
     ),
-    q<Rows["botMs"][number]>(
+    cached?.rollups?.botMs ?? q<Rows["botMs"][number]>(
       `SELECT r.scope_id AS key, SUM(r.ms) AS ms FROM time_rollups r
        WHERE r.scope = 'project' AND r.day >= ?1 AND r.day <= ?2 AND ${WORKING} GROUP BY r.scope_id`,
       [perMin, perMax],
     ),
-    q<Rows["personMs"][number]>(
+    cached?.rollups?.personMs ?? q<Rows["personMs"][number]>(
       `SELECT o.person_id AS who, SUM(r.ms) AS ms FROM time_rollups r
        JOIN usage_facts o ON o.kind = 'order' AND o.key = r.scope_id
        WHERE r.scope = 'order' AND r.day >= ?1 AND r.day <= ?2 AND ${WORKING} AND o.person_id IS NOT NULL GROUP BY o.person_id`,
@@ -254,7 +260,8 @@ export async function readWithFacts(q: Read, i: Inputs, cached?: { cutoff: numbe
     }
     return 0;
   });
-  return { history, recent, out: assemble({ facts, perDay, merges, fleetMs, botMs, personMs, now, keyFallbacks, reviewSpans }, i, frame, cached?.review) };
+  const rollups = { fleetMs, botMs, personMs };
+  return { history, recent, rollups, out: assemble({ facts, perDay, merges, ...rollups, now, keyFallbacks, reviewSpans }, i, frame, cached?.review) };
 }
 
 /** The page's answer from the rows: the same figures wherever the rows came from. */

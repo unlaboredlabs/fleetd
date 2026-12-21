@@ -12,7 +12,7 @@ import { people } from "../people/store.ts";
 import { tableVersion } from "../store/table_version.ts";
 import { isoMs } from "../store/time.ts";
 import { catchUp } from "./fold.ts";
-import { KEY_FALLBACK_DAYS, readWithFacts, type Rows } from "./read.ts";
+import { KEY_FALLBACK_DAYS, readWithFacts, type Rollups, type Rows } from "./read.ts";
 
 const DAY_MS = 86_400_000;
 type CachedUsage = {
@@ -21,6 +21,7 @@ type CachedUsage = {
   factSig: string;
   historySig: string;
   counts?: { history: Rows["facts"]; recent: Rows["facts"] };
+  rollups?: Rollups;
   now: number;
   maxFactAt: number;
   maxMergeAt: number;
@@ -132,10 +133,16 @@ export function register(tools: Registry): void {
       return { ...cached.out, until: isoMs(now), now: { queued: stats.q, running: stats.run, waiting: stats.w } };
     }
     const reusable = cached?.historySig === historySig ? cached.counts : undefined;
-    const { out, history, recent } = await readWithFacts(
+    const { out, history, recent, rollups } = await readWithFacts(
       <T>(sql: string, params: (string | number)[]) => hub.db.read<T>(sql, params),
       { now, tz, days, people: peopleList, bots },
-      { cutoff, history: reusable?.history, recent: sameFacts ? reusable?.recent : undefined, review: sameReview ? cached.out.review : undefined },
+      {
+        cutoff,
+        history: reusable?.history,
+        recent: sameFacts ? reusable?.recent : undefined,
+        review: sameReview ? cached.out.review : undefined,
+        rollups: sameReview && cached.historySig === historySig ? cached.rollups : undefined,
+      },
     );
     if (!map) {
       map = new Map();
@@ -149,6 +156,7 @@ export function register(tools: Registry): void {
     map.set(cacheKey, {
       sig, reviewSig, factSig, historySig,
       counts: history.length + recent.length <= 1_024 ? { history, recent } : undefined,
+      rollups: rollups.fleetMs.length + rollups.botMs.length + rollups.personMs.length <= 1_024 ? rollups : undefined,
       now, maxFactAt: stats.mf, maxMergeAt: stats.mm, maxSpanAt: stats.ms, oldestFallbackAt, out,
     });
     return out;

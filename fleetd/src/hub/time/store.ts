@@ -262,7 +262,7 @@ export const read = (c: Database, f: Filter, limit: number): Row[] => readMeta(c
 const opt = <T>(v: T | null): T | undefined => (v === null ? undefined : v);
 
 /** Spans overlapping `[since, until)` that match, by id after `afterId`, at most `limit`. Open spans are cut at `until`. */
-export function readMeta(c: Database, f: Filter, limit: number): [Row, Meta][] {
+export function readMeta(c: Database, f: Filter, limit: number, recent = false): [Row, Meta][] {
   const args: SQLQueryBindings[] = [f.untilMs, f.sinceMs];
   let from = "time_spans";
   if (f.workstreamId !== undefined) {
@@ -274,6 +274,7 @@ export function readMeta(c: Database, f: Filter, limit: number): [Row, Meta][] {
        s.extra, s.src_key, s.role, s.run_id, s.profile
      FROM ${from} s LEFT JOIN time_labels l ON l.id = s.label_id
      WHERE s.start_ms < ?1 AND COALESCE(s.end_ms, ?1) >= ?2`;
+  if (recent) sql += ` AND s.id IN (SELECT id FROM time_spans WHERE end_ms >= ?2 UNION ALL SELECT id FROM time_spans WHERE end_ms IS NULL)`;
   // Each `?` in a clause numbered after the parameters bound so far.
   const add = (clause: string, values: SQLQueryBindings[]) => {
     const parts = clause.split("?");
@@ -286,7 +287,7 @@ export function readMeta(c: Database, f: Filter, limit: number): [Row, Meta][] {
   };
   if (f.machineId !== undefined) {
     const seekGapsOrLabels = f.untilMs - f.sinceMs <= DAY && (f.kind === "gap" || f.labelIds !== undefined);
-    add(seekGapsOrLabels ? "+s.machine_id = ?" : "s.machine_id = ?", [f.machineId]);
+    add(recent || seekGapsOrLabels ? "+s.machine_id = ?" : "s.machine_id = ?", [f.machineId]);
   }
   if (f.project) add("s.machine_id = ? AND s.project_id = ?", f.project);
   if (f.lead) add("s.machine_id = ? AND s.project_id = ? AND s.role = 'lead'", f.lead);
