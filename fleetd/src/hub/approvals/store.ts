@@ -84,7 +84,9 @@ export class Requests {
       where.push("project_key = $project");
       params.project = projectKey(filter.projectRef);
     }
-    if (filter.states) {
+    if (filter.states?.length === 1 && filter.states[0] === "open") {
+      where.push("state = 'open'");
+    } else if (filter.states) {
       where.push("state IN (SELECT value FROM json_each($states))");
       params.states = JSON.stringify(filter.states);
     }
@@ -92,6 +94,7 @@ export class Requests {
       where.push("kind = $kind");
       params.kind = kindText(filter.kind);
     }
+    if (filter.purchasesOnly) where.push("json_valid(data) AND json_extract(data, '$.purchase') IS NOT NULL");
     const rows = this.db.conn
       .query<{ data: string }, Record<string, string | number>>(
         `SELECT data FROM requests${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY n DESC LIMIT $limit`,

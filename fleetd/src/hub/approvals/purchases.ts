@@ -157,7 +157,7 @@ export function expireUnfilled(a: Approvals): void {
 /** Every purchase of the project, newest first. */
 export const purchases = (a: Approvals, project: ProjectRef, limit: number) =>
   a
-    .listQuiet({ projectRef: project, kind: "approval" })
+    .listQuiet({ projectRef: project, kind: "approval", purchasesOnly: true })
     .filter((r) => r.purchase)
     .slice(0, Math.max(0, limit));
 
