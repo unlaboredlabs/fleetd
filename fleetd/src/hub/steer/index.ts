@@ -12,6 +12,7 @@ import { requireRole } from "../api/grants.ts";
 import type { Caller } from "../api/registry.ts";
 import { jsTake } from "../chat/index.ts";
 import { uuidFrom } from "../executor/index.ts";
+import { launchIds } from "../executor/launch_call.ts";
 import { withdraw as withdrawRun } from "../executor/sessions.ts";
 import { renderEvent } from "../leads/events.ts";
 import type { CallerAgent } from "../lead_calls/types.ts";
@@ -27,11 +28,13 @@ import * as repos from "../repos/store.ts";
 import { events, THREAD_END_TYPES_SQL } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs, nowMs, parseMs } from "../store/time.ts";
+import { requestId } from "../tasks/launch.ts";
 import { TaskRecords } from "../tasks/records.ts";
 import { askAnswered, onSteer } from "./dm.ts";
 import * as steers from "./store.ts";
 
 export const STEER_TEXT_MAX = 20_000;
+export const QUEUED_AT_START = "Message queued for delivery when the agent starts.";
 /** How long a steer may wait for its next receipt on a thread that is no longer running. */
 export const RECEIPT_GRACE_MS = 120_000;
 
@@ -148,8 +151,13 @@ export function resolveSteer(hub: Hub, by: By, target: SteerTarget): Resolved {
     if (closed) throw invalid(...closed);
     throw invalid(`${task.workstreamId} has ended.`, "Open a new order for the remaining work.");
   }
-  if (!task.threadRef) throw invalid(`${target.taskId} has not started yet.`, "Wait for it to start, or cancel it and spawn it with the new prompt.");
-  return { projectRef: r, workstreamId: task.workstreamId, title: order.title, task, thread: task.threadRef };
+  let thread = task.threadRef;
+  if (!thread) {
+    if (task.state !== "queued" || by.kind === "human") throw invalid(`${target.taskId} has not started yet.`, "Wait for it to start.");
+    const { sessionId } = launchIds(r.machineId, requestId(task, [String(task.attempt)]));
+    thread = { machineId: r.machineId, threadId: sessionId };
+  }
+  return { projectRef: r, workstreamId: task.workstreamId, title: order.title, task, thread };
 }
 
 function oneLine(text: string, max: number): string {
@@ -167,20 +175,17 @@ function references(refs: string[], attached: string[]): string {
 /** What the agent receives (`steer.message`, editable like every prompt). */
 function message(hub: Hub, steer: Steer, to: Resolved, by: By, req: SteerRequest): string {
   const scope = to.task ? `${to.task.taskId} (${to.task.kind}) for ${to.workstreamId}` : `${to.workstreamId} '${oneLine(to.title, 80)}'`;
+  const set = to.task && !to.task.threadRef ? prompts(hub.db).current(to.projectRef) : prompts(hub.db).forThread(to.thread.machineId, to.thread.threadId);
   if (by.kind === "agent") {
-    return prompts(hub.db)
-      .forThread(to.thread.machineId, to.thread.threadId)
-      .render("agent.message", { id: by.message, from: by.from.taskId, fromTitle: oneLine(by.from.title, 80), scope, text: oneLine(req.text, STEER_TEXT_MAX) });
+    return set.render("agent.message", { id: by.message, from: by.from.taskId, fromTitle: oneLine(by.from.title, 80), scope, text: oneLine(req.text, STEER_TEXT_MAX) });
   }
-  return prompts(hub.db)
-    .forThread(to.thread.machineId, to.thread.threadId)
-    .render("steer.message", {
-      id: steer.id,
-      who: by.kind === "human" ? "the human" : "your lead",
-      scope: req.answerTo ? `${scope}, answer to ${req.answerTo}` : scope,
-      text: oneLine(req.text, STEER_TEXT_MAX),
-      references: references(req.refs, req.attached),
-    });
+  return set.render("steer.message", {
+    id: steer.id,
+    who: by.kind === "human" ? "the human" : "your lead",
+    scope: req.answerTo ? `${scope}, answer to ${req.answerTo}` : scope,
+    text: oneLine(req.text, STEER_TEXT_MAX),
+    references: references(req.refs, req.attached),
+  });
 }
 
 const hhmm = (iso: string) => iso.slice(11, 16) || iso;
@@ -432,8 +437,13 @@ export function waitingOn(hub: Hub, id: string, machineId: string): void {
   }
 }
 
+export function cancelHeld(hub: Hub, taskId: string): void {
+  for (const steer of steers.heldForTask(hub.db, taskId)) fail(hub, steer, `${taskId} was cancelled.`);
+}
+
 function fail(hub: Hub, steer: Steer, why: string): void {
-  const { detail: _, ...rest } = steer;
+  const { detail: _, held, ...rest } = steer;
+  if (held) steers.unhold(hub.db, steer.id);
   const failed: Steer = { ...rest, stage: "failed", ...(why ? { detail: jsTake(why, 400) } : {}) };
   steers.put(hub.db, failed);
   emit(hub, failed, "steer.failed");

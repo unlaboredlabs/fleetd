@@ -51,7 +51,7 @@ import { prompts } from "../prompts/store.ts";
 import * as repos from "../repos/store.ts";
 import { type Grant, priorityOf, type SlotRequest, slots } from "../slots/index.ts";
 import { recentFor, unreadLines } from "../steer/dm.ts";
-import { guardHandoff } from "../steer/index.ts";
+import { cancelHeld, guardHandoff } from "../steer/index.ts";
 import { events, type NewEvent, THREAD_END_TYPES_SQL } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs, parseMs } from "../store/time.ts";
@@ -1055,7 +1055,7 @@ export class Tasks {
       }
       const id = start.continuing && !start.compact && stored.monitorRunId ? `fleetd-monitor:${stored.monitorRunId}`
         : task.parked && task.threadRef && start.continuing ? usageContinueId(task.threadRef, task.parked.since) : requestId(task, [String(task.attempt)]);
-      if (start.handoff !== undefined) {
+      if (start.handoff !== undefined || (!task.threadRef && stored.pendingMessage !== undefined)) {
         if (stored.pendingMessage !== undefined && !stored.monitorRunId) {
           const { machineId } = this.checkoutOf(task);
           const { sessionId, runId } = launchIds(machineId, id);
@@ -2599,13 +2599,6 @@ export class Tasks {
         case "cancelled":
           throw leadError("invalid", `${taskId} was cancelled.`, "Spawn a new task for the remaining work.");
         case "queued": {
-          if (!task.threadRef) {
-            throw leadError(
-              "invalid",
-              `${taskId} has not started yet (${task.queuedReason ?? "queued"}).`,
-              "Wait for it to start, or stop it with `stop_agent` and spawn it again with the new prompt.",
-            );
-          }
           // A recovering task resumes now (once a node just back has settled), with the note and this.
           const next: Task = { ...task };
           const recovering = recovery.waiting(next.recovery, this.now());
@@ -2904,6 +2897,7 @@ export class Tasks {
       }
       try {
         this.put({ task: next });
+        if (task.state === "queued") cancelHeld(this.hub, taskId);
         this.releaseAll(task);
         this.reportsBack.delete(task.taskId);
         this.quietEnds.delete(task.taskId);

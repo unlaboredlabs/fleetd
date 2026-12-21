@@ -17,6 +17,7 @@ import { leadCall } from "../src/hub/tasks/calls.ts";
 import { launchIds } from "../src/hub/executor/launch_call.ts";
 import { PortError } from "../src/hub/tasks/ports.ts";
 import { Tasks } from "../src/hub/tasks/index.ts";
+import { TaskRecords } from "../src/hub/tasks/records.ts";
 import { stillWaiting } from "../src/hub/tasks/still_waits.ts";
 import { checkPendingAcks, expired, holdUnrun, onReceipt, RECEIPT_GRACE_MS, rehold, send, sendRunId, steerTasks, sweep, takeHeld } from "../src/hub/steer/index.ts";
 import * as steers from "../src/hub/steer/store.ts";
@@ -480,6 +481,53 @@ test("an unsent answer expiring in the offline queue after restart leaves its qu
     restored.stop();
     k.hub.shutdown.abort();
   }
+});
+
+test("message_agent and a peer note reach a queued agent once, in order, in its first prompt", async () => {
+  const k = await setup();
+  startSteering(k.hub);
+  k.ports.usagePaused = "paused";
+  const { taskId } = await k.spawn("Layout");
+  expect(k.t.get(taskId)?.state).toBe("queued");
+  const lead = { ...k.lead, agent: { kind: "lead" as const } };
+  const call = callOf("lead", "message_agent", { taskId, message: "Use blue" }) as LeadCall;
+  const reply = await leadCalls(k.hub).handler("task_message")!(lead, call);
+  const steerId = String(reply.steerId);
+  expect(reply.next).toContain("queued for delivery when the agent starts");
+  const peer = await k.dm([taskId], "Check spacing");
+  expect(peer.to[0]?.outcome).toBe("held");
+  expect(k.ports.launches).toHaveLength(2);
+  const restored = new Tasks(k.hub, k.ports);
+  k.ports.usagePaused = undefined;
+  restored.retrySoon();
+  await until(() => restored.get(taskId)?.state === "running");
+  expect(k.ports.launches).toHaveLength(3);
+  const { machineId, request } = k.ports.launches[2]!;
+  expect(request.prompt.match(/Layout, please|Use blue|Check spacing/g)).toEqual(["Layout, please", "Use blue", "Check spacing"]);
+  const note = steerOf(k as never, peer.messageId);
+  expect(request.steer).toEqual({ id: note.id, riders: [steerId] });
+  const { runId, sessionId } = launchIds(machineId, request.clientRequestId);
+  expect(steers.get(k.hub.db, steerId)?.steer).toMatchObject({ runId, thread: { machineId, threadId: sessionId } });
+  k.receipt(note, "delivered");
+  expect(list(k.hub.db, P, taskId, undefined, 1).messages[0]?.to[0]?.outcome).toBe("delivered");
+  expect(steers.heldForTask(k.hub.db, taskId)).toEqual([]);
+  expect(TaskRecords.get(k.hub.db.conn, taskId)?.pendingMessage).toBeUndefined();
+  expect(k.boundary).toEqual([]);
+  expect(k.ports.sends).toEqual([]);
+  k.hub.shutdown.abort();
+});
+
+test("cancelling a queued agent drops its held messages", async () => {
+  const k = await setup();
+  k.ports.usagePaused = "paused";
+  const { taskId } = await k.spawn("Layout");
+  const peer = await k.dm([taskId], "Check spacing");
+  expect(peer.to[0]?.outcome).toBe("held");
+  await k.t.cancel(k.lead, taskId);
+  expect(steers.heldForTask(k.hub.db, taskId)).toEqual([]);
+  expect(steerOf(k as never, peer.messageId)).toMatchObject({ stage: "failed", detail: expect.stringContaining("cancelled") });
+  expect(TaskRecords.get(k.hub.db.conn, taskId)?.pendingMessage).toBeUndefined();
+  k.hub.shutdown.abort();
 });
 
 test("a held answer and a peer note survive a tasks restart and ride the resumed run once", async () => {
