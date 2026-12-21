@@ -2,6 +2,7 @@
 // each Change passed review, each repo's read state, the person's touches and identities, retention. Writes run
 // inside the caller's transaction; the same SQL as Rust.
 import type { Database } from "bun:sqlite";
+import type { ProjectRef } from "../../shared/contracts.ts";
 import { ROLLUP_DAYS } from "../time/store.ts";
 import { prune as pruneReviews } from "./escapes_store.ts";
 import { DAY_MS, type MergeRow, type TouchRow } from "./rows.ts";
@@ -347,11 +348,12 @@ type TouchSql = {
   outside: number;
 };
 
-/** Every touch recorded in `[since, until)`, oldest first: the SQL and its parameters. */
-export function touchesSql(sinceMs: number, untilMs: number): [string, number[]] {
+/** Touches recorded in `[since, until)`, optionally on a project or any of its repos, oldest first. */
+export function touchesSql(sinceMs: number, untilMs: number, scope?: { project: ProjectRef; repos: string[] }): [string, (number | string)[]] {
+  const filter = scope ? " AND ((machine_id = ?3 AND project_id = ?4) OR repo IN (SELECT value FROM json_each(?5)))" : "";
   return [
-    `SELECT ${TOUCH_COLUMN_LIST} FROM metric_touches WHERE at_ms >= ?1 AND at_ms < ?2 ORDER BY at_ms, id`,
-    [sinceMs, untilMs],
+    `SELECT ${TOUCH_COLUMN_LIST} FROM metric_touches WHERE at_ms >= ?1 AND at_ms < ?2${filter} ORDER BY at_ms, id`,
+    scope ? [sinceMs, untilMs, scope.project.machineId, scope.project.projectId, JSON.stringify(scope.repos)] : [sinceMs, untilMs],
   ];
 }
 
@@ -377,7 +379,7 @@ export function touchOf(r: TouchSql): TouchRow {
 
 export function touches(c: Database, sinceMs: number, untilMs: number): TouchRow[] {
   const [sql, params] = touchesSql(sinceMs, untilMs);
-  return c.query<TouchSql, number[]>(sql).all(...params).map(touchOf);
+  return c.query<TouchSql, (number | string)[]>(sql).all(...params).map(touchOf);
 }
 
 /** The person's own git host logins and emails, lowercased. */

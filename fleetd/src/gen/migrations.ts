@@ -265,6 +265,9 @@ import m261 from "../hub/store/migrations/202612210937_checkout_reads.sql" with 
 import m262 from "../hub/store/migrations/202612211205_hub_tool_indexes.sql" with { type: "text" };
 import m263 from "../hub/store/migrations/202612211210_hub_tool_writes.sql" with { type: "text" };
 import m264 from "../hub/store/migrations/202612211425_events_project_ref.sql" with { type: "text" };
+import m265 from "../hub/store/migrations/202612211455_metric_touches_scope.sql" with { type: "text" };
+import m266 from "../hub/store/migrations/202612211456_project_activity.sql" with { type: "text" };
+import m267 from "../hub/store/migrations/202612211501_thread_claims.sql" with { type: "text" };
 
 export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "0001_initial", sql: m0 },
@@ -532,4 +535,7 @@ export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "202612211205_hub_tool_indexes", sql: m262 },
   { name: "202612211210_hub_tool_writes", sql: m263 },
   { name: "202612211425_events_project_ref", sql: m264 },
+  { name: "202612211455_metric_touches_scope", sql: m265 },
+  { name: "202612211456_project_activity", sql: m266 },
+  { name: "202612211501_thread_claims", sql: m267 },
 ];

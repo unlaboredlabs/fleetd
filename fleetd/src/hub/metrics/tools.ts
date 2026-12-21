@@ -193,7 +193,7 @@ export async function metricsGet(hub: Hub, caller: Caller, input: import("../../
   // The big reads, off the event loop: landed changes of both periods, and touches up to a review's credit past
   // `until` (one recorded then may have started before it).
   const [mergeSql, mergeParams] = store.mergesSql(prevSince, until, repos);
-  const [touchSql, touchParams] = store.touchesSql(prevSince, until + REVIEW_MAX_MS);
+  const [touchSql, touchParams] = store.touchesSql(prevSince, until + REVIEW_MAX_MS, p ? { project: p, repos } : undefined);
   const [pipeSql, pipeParams] = pipelineSql(prevSince, until);
   const [mergeAnswer, touchAnswer, pipeAnswer] = await Promise.all([
     hub.db.read<{ j: string }>(store.asJson(mergeSql, store.MERGE_COLUMN_LIST), mergeParams),

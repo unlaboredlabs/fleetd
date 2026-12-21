@@ -49,19 +49,28 @@ export const THREAD_END_TYPES_SQL = "type IN ('thread.completed', 'thread.failed
 
 const withSeq = (event: NewEvent, seq: number): HubEvent => ({ ...event, seq });
 
+const SPARSE_TYPES = [
+  "review.verdict", "change.queued", "change.needs_rebase", "change.ci_failed", "change.refused", "pr.merged", "pr.merged_outside",
+  "request.opened", "request.updated", "workstream.created", "workstream.done", "project.fetch_failed", "decision.recorded", "agents.cap", "key.paired",
+] satisfies HubEventType[];
+const SPARSE_ACTIVITY = new Set<HubEventType>(["chat.activity", ...SPARSE_TYPES]);
+const ACTIVITY_FILTER = `AND (events.type = 'chat.activity' OR events.type IN ('${SPARSE_TYPES.join("', '")}')
+  OR (events.type = 'chat.message' AND json_extract(events.data, '$.data.author') = 'system'))`;
+
 /**
- * `EventLog.projectPage`'s query: each half walks `events_by_project` newest first and stops at the limit.
+ * `EventLog.projectPage` walks `events_by_project` newest first. For sparse filters the project half uses
+ * `events_project_activity` instead: ACTIVITY_FILTER matches its predicate, including legacy system messages.
  * When `$legacy_sys` is set (`chat.activity` requested without `chat.message`), pre-migration `author: "system"`
  * `chat.message` events are included; ones whose `data.message` was omitted (> 1800 B) hydrate from `chat_messages`
  * by primary key `n` so Activity shows full text and Undo, and > 1800 B waiting held rules stay filtered out.
  */
-const PROJECT_PAGE = `SELECT seq, data, msg_data FROM (
+const projectPageSql = (activity: boolean) => `SELECT seq, data, msg_data FROM (
          SELECT events.seq AS seq, events.data AS data,
                 CASE WHEN $legacy_sys AND events.type = 'chat.message'
                           AND json_extract(events.data, '$.data.author') = 'system'
                           AND json_extract(events.data, '$.data.message') IS NULL
                      THEN cm.data ELSE NULL END AS msg_data
-           FROM events
+           FROM events ${activity ? "INDEXED BY events_project_activity" : ""}
            LEFT JOIN chat_messages cm
              ON $legacy_sys
             AND events.type = 'chat.message'
@@ -72,6 +81,7 @@ const PROJECT_PAGE = `SELECT seq, data, msg_data FROM (
             AND cm.machine_id = events.machine_id
             AND cm.project_id = json_extract(events.data, '$.projectId')
           WHERE events.machine_id = $machine AND json_extract(events.data, '$.projectId') = $project
+            ${activity ? ACTIVITY_FILTER : ""}
             AND events.seq < COALESCE($before, 9223372036854775807)
             AND ($types IS NULL
               OR events.type IN (SELECT value FROM json_each($types))
@@ -83,7 +93,7 @@ const PROJECT_PAGE = `SELECT seq, data, msg_data FROM (
                         ''
                       ) != 'waiting'
                   AND NOT EXISTS (
-                    SELECT 1 FROM events e2
+                    SELECT 1 FROM events e2 INDEXED BY events_project_activity
                      WHERE e2.type = 'chat.activity'
                        AND e2.machine_id = events.machine_id
                        AND json_extract(e2.data, '$.projectId') = json_extract(events.data, '$.projectId')
@@ -114,6 +124,8 @@ const PROJECT_PAGE = `SELECT seq, data, msg_data FROM (
             AND ($types IS NULL OR type IN (SELECT value FROM json_each($types)))
           ORDER BY seq DESC LIMIT $limit)
        ORDER BY seq DESC LIMIT $limit`;
+const PROJECT_PAGE = projectPageSql(false);
+const ACTIVITY_PAGE = projectPageSql(true);
 
 const PAGE_SQL = `SELECT seq, data FROM events
        WHERE seq > $after AND ($machine IS NULL OR machine_id = $machine)
@@ -286,7 +298,8 @@ export class EventLog {
     limit: number,
   ): { events: HubEvent[]; more: boolean } {
     const legacySys = types !== undefined && types.includes("chat.activity") && !types.includes("chat.message");
-    const rows = this.db.all<ProjectRow>(PROJECT_PAGE, {
+    const sql = types?.every((type) => SPARSE_ACTIVITY.has(type)) ? ACTIVITY_PAGE : PROJECT_PAGE;
+    const rows = this.db.all<ProjectRow>(sql, {
       before: before ?? null,
       types: types ? JSON.stringify(types) : null,
       legacy_sys: legacySys ? 1 : 0,
