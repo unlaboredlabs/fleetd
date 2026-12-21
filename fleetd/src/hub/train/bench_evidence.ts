@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { Change, Task } from "../../shared/contracts.ts";
 import { isCallId } from "../../shared/lead_once.ts";
+import type { BenchReport } from "../lead_calls/types.ts";
 import { runOf } from "../reviews/run.ts";
 import type { BenchAssignment, BenchSeal, BenchSupervisor } from "./bench.ts";
 import type { Published } from "./bench_mirror.ts";
@@ -25,7 +26,7 @@ export type BenchWitness = Turn & BenchDispatch & Launch & Pick<BenchAssignment,
   ({ event: "turnCompleted"; writer: true; review: false; status: "completed" } |
   { event: "reviewSubmitted"; writer: false; review: true; callId: string });
 
-type Submission = Identity & { callId: string; head: string; verdictSha256: string };
+type Submission = Identity & { callId: string; head: string; argsSha256: string; verdictSha256: string };
 type Link = { revision: number; head: string; dispatch: string; reportIds: number[] };
 const digest = (data: string) => createHash("sha256").update(data).digest("hex");
 const text = (value: unknown) => typeof value === "string" && !!value.trim();
@@ -101,14 +102,15 @@ export class BenchEvidence {
     return turn;
   }
 
-  submitted(reportId: number, callId: string | undefined, sessionId: string | undefined, reviewer: Task, head: string, data: string) {
-    requireBench(isCallId(callId) && sessionId && sessionId === reviewer.threadRef?.threadId && !this.submissions.has(reportId));
-    this.submissions.set(reportId, { callId, sessionId, taskId: reviewer.taskId, attempt: reviewer.attempt, head, verdictSha256: digest(data) });
+  submitted(reportId: number, report: BenchReport | undefined, sessionId: string | undefined, reviewer: Task, head: string, data: string) {
+    requireBench(report && isCallId(report.callId) && sessionId && sessionId === reviewer.threadRef?.threadId && !this.submissions.has(reportId));
+    this.submissions.set(reportId, { callId: report.callId, sessionId, taskId: reviewer.taskId, attempt: reviewer.attempt, head,
+      argsSha256: digest(report.argsJcs), verdictSha256: digest(data) });
   }
 
   private retained(train: Train, reportId: number, head: string) {
     const submitted = this.submissions.get(reportId);
-    requireBench(submitted?.head === head);
+    requireBench(submitted?.head === head && sha(submitted.argsSha256));
     const rows = train.records.db.conn.query<{ n: number; sha: string; data: string }, [string]>(
       "SELECT n, sha, data FROM review_verdicts WHERE task_id = ?").all(submitted.taskId);
     requireBench(rows.length === 1 && rows[0]!.n === reportId && rows[0]!.sha === head && digest(rows[0]!.data) === submitted.verdictSha256);
@@ -123,7 +125,7 @@ export class BenchEvidence {
     requireBench(link?.head === head && submitted.taskId === taskId && change.headSha === head && change.prNumber === number &&
       change.repo === this.assignment.slug && patchId);
     if (link.reportIds.includes(reportId)) return;
-    const { callId, verdictSha256 } = submitted;
+    const { callId, argsSha256, verdictSha256 } = submitted;
     const { observed, turn } = await this.witness({ callId }, submitted);
     requireBench(observed.event === "reviewSubmitted" && observed.callId === callId && observed.writer === false && observed.review === true &&
       observed.head === head && observed.treeDigest === treeDigest);
@@ -138,7 +140,7 @@ export class BenchEvidence {
     const { round } = db.query<{ round: number }, [string]>(
       "SELECT COALESCE(MAX(round), 0) + 1 AS round FROM review_rounds WHERE change_id = ?").get(changeId)!;
     link.reportIds.push(reportId);
-    return { revision: link.revision, number, changeId, patchId, head, round, reportId, callId, turn, verdictSha256,
+    return { revision: link.revision, number, changeId, patchId, head, round, reportId, callId, turn, argsSha256, verdictSha256,
       disposition: blocked ? "blocked" : "approved" };
   }
 

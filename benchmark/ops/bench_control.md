@@ -125,6 +125,12 @@ it must not wait for driver exit or seal. After fencing and retaining `change-N`
 independent verification. Only then can `grade(request,pack,signal)` authorize
 another submission. See the [landing and replay requirements](private_git/README.md).
 
+Each `reviewAccepted` carries two lowercase SHA-256 hex digests, both over UTF-8
+without a trailing newline. `argsSha256` hashes the RFC 8785 (JCS) serialization
+of the parsed `report` arguments as received, excluding only the CLI's routing
+field `op`. `verdictSha256` hashes the exact stored `review_verdicts.data` bytes
+after the hub validates, normalizes and stamps the verdict.
+
 On final disposition `wait` releases the driver. The controller revokes the node
 and callbacks, closes the server and database, and requests owner retirement.
 `cancel()` fences an interrupted run. `stopped` means controller shutdown only.

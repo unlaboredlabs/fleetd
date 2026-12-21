@@ -94,7 +94,8 @@ async function setup(configure?: (options: TrialOptions) => void, rounds = 1) {
     const changeId = `change-${number}`;
     const patchId = `patch-${number}`;
     await record(number, "reviewAccepted", { number, revision: 1, head, changeId, reportId: number, disposition: "approved",
-      turn: await pin(`review-${number}`, false, head), patchId, callId: `call-${number}`, round: 1, verdictSha256: privateHash("verdict") });
+      turn: await pin(`review-${number}`, false, head), patchId, callId: `call-${number}`, round: 1,
+      argsSha256: privateHash("report"), verdictSha256: privateHash("verdict") });
     const merge = { ...published, method: "squash", chain: [{ revision: 1, head, dispatch, reportIds: [number] }] };
     await record(number, "mergeIntent", merge);
     const result = await publisher.write({ op: "merge", number, submission: number, head, tree, base: main, method: "squash" });

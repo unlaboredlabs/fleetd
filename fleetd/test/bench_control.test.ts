@@ -13,6 +13,7 @@ import { startPrivateTrial } from "../src/bench_witness/index.ts";
 import { Hub } from "../src/hub/api/hub.ts";
 import { link } from "../src/hub/link/index.ts";
 import type { BenchWitness } from "../src/hub/train/bench_evidence.ts";
+import { jcs } from "../src/hub/train/bench_jcs.ts";
 import { advanceCheckout } from "../src/node/sessions/bench.ts";
 import type { SessionRow } from "../src/node/sessions/store.ts";
 import { ensure } from "../src/node/worktree/index.ts";
@@ -365,6 +366,7 @@ async function connected() {
   pinned.assignment.base = ref("HEAD");
   pinned.assignment.baseTree = ref("HEAD^{tree}");
   const witnesses: BenchWitness[] = [];
+  const reviewHashes: unknown[] = [];
   const reviewerDone = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>();
   const accepted = new Map<string, string>();
   let running = false;
@@ -388,7 +390,10 @@ async function connected() {
       scratch, signal: new AbortController().signal, verify: async assigned => sameIdentity(assigned, identity),
       witness: async (_, key) => witnesses.filter(turn => "dispatchId" in key ? turn.dispatchId === key.dispatchId :
         turn.event === "reviewSubmitted" && turn.callId === key.callId),
-      record: async () => true, reviewFile: async () => undefined,
+      record: async row => {
+        if (row.event === "reviewAccepted") reviewHashes.push(row.argsSha256);
+        return true;
+      }, reviewFile: async () => undefined,
     }, {
       originalPrompt: pinned.originalPrompt, delivered: id => accepted.get(id)!,
       grade: number => ({ passed: number === 2, failedGates: number === 1 ? ["hidden"] : [], blockers: [] }),
@@ -425,7 +430,8 @@ async function connected() {
   expect(staged.status).toBe(200);
   expect(await reply(staged)).toMatchObject({ enrolled: true, base: pinned.assignment.base, lease: null });
   running = true;
-  return { control, stageId, controller, owner, trial: trial!, witnesses, accepted, reviewerDone, commit, git, ref, pack, pinned, socket, key: joining.key, writer };
+  return { control, stageId, controller, owner, trial: trial!, witnesses, accepted, reviewerDone, reviewHashes,
+    commit, git, ref, pack, pinned, socket, key: joining.key, writer };
 }
 
 function sameIdentity(actual: PrivateAssignment, expected: PrivateAssignment) {
@@ -485,7 +491,8 @@ test("driver wait survives the default HTTP idle timeout; client cancellation fe
 }, 25000);
 
 test("dispatch and wait span an actual blocker, same-PR fix, grade repair and second landing", async () => {
-  const { node, control, commit, git, ref, pack, witnesses, accepted, reviewerDone, pinned, controller, trial, writer: root } = await dispatched();
+  const { node, control, commit, git, ref, pack, witnesses, accepted, reviewerDone, reviewHashes, pinned, controller, trial, writer: root } = await dispatched();
+  const expectedHashes: string[] = [];
   const waiting = control("wait");
   const sessions = new Set<string>();
   let base = pinned.assignment.base;
@@ -576,16 +583,19 @@ test("dispatch and wait span an actual blocker, same-PR fix, grade repair and se
     } else {
       const callId = `cli-42-${crypto.randomUUID()}`;
       witnesses.push({ ...witness, writer: false, review: true, event: "reviewSubmitted", callId });
-      const findings = index === 1 ? [{ severity: "blocking", path: "greeting", line: 1,
+      const findings = index === 1 ? [{ severity: "blocking", path: "greeting", line: 1, endLine: null, outOfScope: false,
         claim: "Missing punctuation", evidence: "Greeting lacks a period" }] : [];
       const resolved = index === 3 ? [{ id: "M1", status: "fixed", why: "Added the period." }] : [];
+      const args = { summary: "Checked the new greeting in the assigned local checkout.", findings, resolved };
+      expectedHashes.push(sha256(jcs(args)));
       node.send({ t: "lead_call", id: callId, callId, threadId: sessionId, cwd: path,
-        call: { op: "review_verdict", summary: "Checked the new greeting in the assigned local checkout.", findings, resolved } });
+        call: { op: "review_verdict", ...args } });
       expect(await node.next(frame => frame.t === "lead_result" && frame.id === callId)).toHaveProperty("result");
       reviewerDone.get(dispatchId)!.resolve();
     }
   }
   expect(await reply(await waiting)).toEqual({ finished: true });
+  expect(reviewHashes).toEqual(expectedHashes);
   expect(await controller.stopped).toBeTrue();
   await expect(control("dispatch")).rejects.toThrow();
   const { signal } = trial.scoped.supervisor;
