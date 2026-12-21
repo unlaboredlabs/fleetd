@@ -32,6 +32,19 @@ const delta = (messageId: string, offset: number, append: string) => ({ projectR
 const NOW = Date.parse("2026-10-19T10:02:00.000Z");
 
 describe("chat messages", () => {
+  it("keeps hidden messages hidden and updates waiting and pending rows while streaming", () => {
+    const messages = [msg(1, { author: "system" }), msg(2, { author: "human" })] as const;
+    const stream = { at: messages[0].createdAt, text: "hello" };
+    const chat = { ...emptyChat, messages, streams: { m1: stream, m3: stream } };
+    const first = chatItems(chat, []);
+    const next = chatItems({ ...chat, leadWaiting: { m2: "offline" }, streams: { ...chat.streams, m3: { ...stream, text: "hello!" } } }, [row("c4")]);
+    expect(first.map((item) => item.text)).toEqual(["message 2", "hello"]);
+    expect(next.map((item) => [item.id, item.text, item.leadWaiting])).toEqual([
+      ["m2", "message 2", "offline"],
+      ["m3", "hello!", undefined],
+      ["c4", "ship it", undefined],
+    ]);
+  });
 
   it("streams by offset: a repeat or overlap adds only what's new, a jump past the end is a gap, the final ends it", () => {
     let chat = applyHistory(emptyChat, page([msg(1, { state: "streaming", text: "" })]), "latest");

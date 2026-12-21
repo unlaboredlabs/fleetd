@@ -1,6 +1,6 @@
 // The usage layer over the real hub: who owns a thread, which Claude account
 // it runs on, the write queue's "continue", and the machine's login from its runner. `usage(hub)` is the seam.
-import type { LoginKind, TaskId } from "../../shared/contracts.ts";
+import type { HubEvent, LoginKind, TaskId } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { bindUnlistedUsageInputs } from "../chat/flow.ts";
 import { ClaudeAccountStore, whoseForTask } from "../claude_accounts/index.ts";
@@ -18,9 +18,9 @@ import { runningLogin } from "../leads/usage.ts";
 import { localUsageKey, ModelAccountStore, providerFor } from "../model_accounts/index.ts";
 import { prompts } from "../prompts/store.ts";
 import { reviewCanResume } from "../reviews/run.ts";
-import { events } from "../store/events.ts";
+import { events, type WaitResult } from "../store/events.ts";
 import { ENDED_STATES, TaskRecords } from "../tasks/records.ts";
-import { type Reading, Usage } from "./service.ts";
+import { type Reading, REPLAYED, Usage } from "./service.ts";
 import type { Owner, ThreadKey } from "./state.ts";
 
 /** `RunnerInfo.loginKind`: "subscription", "api_key", "token" (a gateway with its own base URL) or "none". */
@@ -127,6 +127,35 @@ function movesOn(hub: Hub, thread: ThreadKey): boolean {
   }
 }
 
+const REPLAY_SQL = `SELECT seq, type, machine_id AS machineId, json_extract(data, '$.threadId') AS threadId, json_extract(data, '$.at') AS at,
+    CASE WHEN json_type(data, '$.data.usageAccount') = 'text' THEN json_extract(data, '$.data.usageAccount') END AS usageAccount,
+    CASE WHEN json_type(data, '$.data.model') = 'text' THEN json_extract(data, '$.data.model') END AS model,
+    CASE WHEN type NOT IN ('thread.started', 'thread.completed') THEN data END AS full
+  FROM events INDEXED BY events_usage_replay
+  WHERE type IN ('${REPLAYED.join("', '")}') AND seq > ?1 ORDER BY seq LIMIT ?2`;
+
+function replayPage(hub: Hub, after: number, limit: number): WaitResult {
+  const rows = hub.db.all<{
+    seq: number;
+    type: HubEvent["type"];
+    machineId: string | null;
+    threadId: string | null;
+    at: string;
+    usageAccount: string | null;
+    model: string | null;
+    full: string | null;
+  }>(REPLAY_SQL, [after, limit + 1]);
+  const more = rows.length > limit;
+  if (more) rows.pop();
+  const page = rows.map(({ seq, type, machineId, threadId, at, usageAccount, model, full }): HubEvent =>
+    full === null
+      ? { seq, type, at, machineId: machineId ?? undefined, threadId: threadId ?? undefined, summary: "", data: { usageAccount, model } }
+      : { ...JSON.parse(full), seq },
+  );
+  const last = page.at(-1)?.seq ?? after;
+  return { events: page, more, cursor: more ? last : Math.max(last, events(hub).head()) };
+}
+
 /** The hub's usage layer: `usage(hub).gate(machineId)`. Its loops (loops.ts) replay and follow the log. */
 export const usage = (hub: Hub): Usage =>
   hub.area(
@@ -134,6 +163,7 @@ export const usage = (hub: Hub): Usage =>
     (h) => {
       const meter = new Usage({
         events: events(h),
+        replayPage: (after, limit) => replayPage(h, after, limit),
         clock: h.clock,
         sleep: (ms) => hubSleep(h, ms),
         ownerOf: (thread) => ownerOf(h, thread),

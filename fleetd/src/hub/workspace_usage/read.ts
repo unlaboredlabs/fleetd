@@ -175,12 +175,19 @@ export async function read(q: Read, i: Inputs): Promise<WorkspaceUsageOutput> {
   const [perMin, perMax] = dayRange(frame.periodDays);
   const [facts, perDay, merges, fleetMs, botMs, personMs, now, keyFallbacks, reviewSpans] = await Promise.all([
     q<Rows["facts"][number]>(
-      `SELECT f.kind, f.machine_id AS m, f.project_id AS p, COALESCE(f.person_id, o.person_id) AS who, f.at_ms >= ?1 AS cur, COUNT(*) AS n
-       FROM usage_facts f
-       LEFT JOIN usage_facts o ON f.at_ms >= ?1 AND f.person_id IS NULL AND f.kind IN ('agent', 'failed', 'stopped') AND o.kind = 'order' AND o.key = f.workstream_id
-       WHERE f.at_ms >= ?2 AND f.at_ms < ?3
-       GROUP BY f.kind, m, p, who, cur`,
-      [since, prevSince, until],
+      `WITH grouped AS (
+         SELECT kind, machine_id, project_id, person_id, workstream_id, COUNT(*) AS n
+         FROM usage_facts INDEXED BY usage_fact_groups
+         WHERE at_ms / 604800000 BETWEEN ?4 AND ?5 AND at_ms >= ?1 AND at_ms < ?3
+         GROUP BY at_ms / 604800000, kind, machine_id, project_id, person_id, workstream_id
+       )
+       SELECT f.kind, f.machine_id AS m, f.project_id AS p, COALESCE(f.person_id, o.person_id) AS who, 1 AS cur, SUM(f.n) AS n
+       FROM grouped f
+       LEFT JOIN usage_facts o ON f.person_id IS NULL AND f.kind IN ('agent', 'failed', 'stopped') AND o.kind = 'order' AND o.key = f.workstream_id
+       GROUP BY f.kind, m, p, who
+       UNION ALL
+       SELECT kind, '', '', NULL, 0, COUNT(*) FROM usage_facts WHERE at_ms >= ?2 AND at_ms < ?1 GROUP BY kind`,
+      [since, prevSince, until, Math.trunc(since / (7 * DAY_MS)), Math.trunc(until / (7 * DAY_MS))],
     ),
     q<Rows["perDay"][number]>(
       // `+kind`: the time index, never the key on kind, which would read every order there ever was.

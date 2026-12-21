@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { landed } from "../src/hub/metrics/project.ts";
 import { upsertMerge } from "../src/hub/metrics/store.ts";
+import { period } from "../src/hub/workspace_usage/read.ts";
 import type { WorkspaceUsageOutput } from "../src/shared/contracts.ts";
 import { refusal, testHub } from "./people-kit.ts";
 import { seed } from "./usage-seed.ts";
@@ -14,6 +15,26 @@ function seeded(days: number) {
 }
 
 const call = (kit: ReturnType<typeof seeded>, days: 7 | 30 | 90, tz = "UTC") => kit.call<WorkspaceUsageOutput>(kit.owner, "workspace_usage", { days, tz });
+
+test("usage counts partial weeks exactly and credits agents to orders from the previous period", async () => {
+  const kit = seeded(0);
+  const tz = "Asia/Kathmandu";
+  const { since, prevSince, until } = period({ now: kit.now, days: 30, tz });
+  const insert = kit.hub.db.conn.query(
+    `INSERT INTO usage_facts(kind, key, machine_id, project_id, at_ms, person_id, workstream_id) VALUES (?, ?, 'devbox', 'app', ?, ?, ?)`,
+  );
+  insert.run("order", "W1", prevSince, "p_maya", "W1");
+  insert.run("order", "W2", since - 1, "p_tom", "W2");
+  insert.run("agent", "T1", since, null, "W1");
+  insert.run("agent", "T2", since + 1, null, "W1");
+  insert.run("agent", "T3", since + 2, null, "W2");
+  for (const at of [prevSince - 1, since - 1, since, since + 1, until - 1, until]) insert.run("message", String(at), at, "p_maya", null);
+  const result = await call(kit, 30, tz);
+  expect(result.previous).toMatchObject({ orders: 2, messages: 1, agents: 0 });
+  expect(result.total).toMatchObject({ orders: 0, messages: 3, agents: 3 });
+  expect(result.members.find((member) => member.person.personId === "p_maya")?.counts).toMatchObject({ agents: 2, messages: 3 });
+  expect(result.members.find((member) => member.person.personId === "p_tom")?.counts.agents).toBe(1);
+});
 
 test("only the workspace's owners and admins may read it", async () => {
   const kit = seeded(5);

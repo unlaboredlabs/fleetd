@@ -16,7 +16,8 @@ import type { Caller } from "../src/hub/api/registry.ts";
 import { Registry } from "../src/hub/api/registry.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { fillStep } from "../src/hub/chat/find.ts";
-import { touchesSql, upsertTouch } from "../src/hub/metrics/store.ts";
+import { sessions, within, withinSessions } from "../src/hub/metrics/human.ts";
+import { chartTouch, fromJson, touchesSql, upsertTouch } from "../src/hub/metrics/store.ts";
 import { erase } from "../src/hub/project_lead/erase.ts";
 import { resumeIntros } from "../src/hub/projects/intro.ts";
 import { badge } from "../src/hub/push/index.ts";
@@ -166,6 +167,22 @@ describe("hot reads", () => {
     expect(rows.map((row) => row.src_key)).toEqual(["bot", "both", "repo"]);
     expect(planText(sql)).toContain("metric_touches_by_project");
     expect(planText(sql)).toContain("metric_touches_by_repo");
+  });
+
+  test("Factory chart preserves ties and attribution, including sessions crossing day boundaries", () => {
+    const conn = seeded.hub.db.conn;
+    const base = { src: "host", kind: "host.review", creditMs: 100, estimated: false, outside: true, atMs: 77, repo: "github.com/acme/shared" };
+    for (const keyId of ['first,"', "second"]) upsertTouch(conn, { ...base, keyId, srcKey: keyId, prNumber: 8 });
+    for (const scope of [undefined, { project: fill.bot, repos: [base.repo] }]) {
+      const [sql, params] = touchesSql(77, 78, scope, "chart");
+      const touches = fromJson(conn.query<{ j: string }, (number | string)[]>(sql).all(...params)).map(chartTouch);
+      expect(touches.map((touch) => [touch.keyId, touch.repo, touch.prNumber, touch.outside])).toEqual([
+        ['first,"', base.repo, 8, true],
+        ["second", base.repo, 8, true],
+      ]);
+    }
+    const pieces = sessions([{ start: 5, end: 15, source: "chat" }, { start: 18, end: 27, source: "app" }], 5);
+    for (const start of [0, 5, 10, 15, 20, 27, 30]) expect(withinSessions(pieces, start, start + 10)).toBe(within(pieces, start, start + 10));
   });
 
   test("erasing a bot finds both forms of its events without walking the log", async () => {

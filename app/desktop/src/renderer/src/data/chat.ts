@@ -384,7 +384,7 @@ const messageItem = (m: ChatMessage, chat: Chat, answered = false): ChatItem => 
   id: m.messageId,
   author: authorOf(m.author),
   kind: kindOf(m),
-  text: chat.streams[m.messageId]?.text ?? m.text,
+  text: m.text,
   at: m.createdAt,
   attachments: m.attachments ?? noAttachments,
   state: streaming(m) ? "streaming" : "sent",
@@ -440,24 +440,49 @@ const noIds: ReadonlySet<string> = new Set();
 export const retrying = (state: { readonly leadWorking: boolean; readonly waitEndedNotice?: { readonly tone: string } | undefined } | undefined): boolean =>
   state?.waitEndedNotice?.tone === "danger" || state?.leadWorking === true;
 
-/**
- * The rows, oldest first: the hub's messages, a stream with no message yet as the lead's (deltas are pushed at once,
- * while its `chat.message` event can wait behind a burst of events or a reconnect's backlog), then the person's sends,
- * but for a resend after a failed turn (resendsOf).
- */
-export const chatItems = (chat: Chat, sends: readonly ChatSend[], retrying = false): readonly ChatItem[] => {
+const storedItems = (chat: Chat): ChatItem[] => {
   // Chat keeps only messages and open waits on the person (shared/chatActivity.ts): old stored system lines and
   // settled inline items stay in the hub's data and Activity, never cluttering the chat view.
   const visible = chat.messages.filter(isChatVisible);
   // chat_send's word on why the lead didn't have a message holds until the lead writes after it: one held for an
   // offline machine goes in once it is back, and the hub's copy never says so.
   const lastLead = visible.findLastIndex((m) => authorOf(m.author) === "lead");
-  const items = visible.map((m, i) => messageItem(m, chat, i < lastLead));
-  const known = new Set(chat.messages.map((m) => m.messageId));
-  for (const [id, s] of Object.entries(chat.streams)) {
-    if (known.has(id)) continue;
-    items.push({ id, author: "lead", kind: "message", text: s.text, at: s.at, attachments: noAttachments, state: "streaming" });
+  return visible.map((m, i) => messageItem(m, chat, i < lastLead));
+};
+
+const streamBases = new WeakMap<Chat["messages"], { waiting: Chat["leadWaiting"]; items: ChatItem[]; positions: Map<string, number> }>();
+
+const liveItems = (chat: Chat): ChatItem[] => {
+  const streams = Object.entries(chat.streams);
+  if (streams.length === 0) return storedItems(chat);
+  let base = streamBases.get(chat.messages);
+  if (base === undefined || base.waiting !== chat.leadWaiting) {
+    const items = storedItems(chat);
+    const positions = new Map(chat.messages.map((message) => [message.messageId, -1]));
+    items.forEach((item, index) => positions.set(item.id, index));
+    base = { waiting: chat.leadWaiting, items, positions };
+    streamBases.set(chat.messages, base);
   }
+  const items = base.items.slice();
+  for (const [id, stream] of streams) {
+    const position = base.positions.get(id);
+    if (position === undefined) items.push({ id, author: "lead", kind: "message", text: stream.text, at: stream.at, attachments: noAttachments, state: "streaming" });
+    else if (position >= 0) {
+      const item = items[position];
+      if (item !== undefined) items[position] = { ...item, text: stream.text };
+    }
+  }
+  return items;
+};
+
+/**
+ * The rows, oldest first: the hub's messages, a stream with no message yet as the lead's (deltas are pushed at once,
+ * while its `chat.message` event can wait behind a burst of events or a reconnect's backlog), then the person's sends,
+ * but for a resend after a failed turn (resendsOf).
+ */
+export const chatItems = (chat: Chat, sends: readonly ChatSend[], retrying = false): readonly ChatItem[] => {
+  const items = liveItems(chat);
+  if (sends.length === 0) return items;
   // A send the hub has (a failed row stays) is its message: one row, as the list keys rows by it.
   const sent = new Set(items.flatMap((i) => i.clientRequestId ?? []));
   const again = resendsOf(sends, chat.messages, retrying);
