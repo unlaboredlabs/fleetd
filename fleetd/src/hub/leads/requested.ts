@@ -10,7 +10,7 @@ import type { Requested, RequestedBasis } from "./stored.ts";
 export type { Requested, RequestedBasis } from "./stored.ts";
 
 /** The event log keeps 30 days: a run that ended before then left no event, and no message it took in is newer. */
-const LOG_KEPT_MS = 30 * 24 * 60 * 60 * 1000;
+export const LOG_KEPT_MS = 30 * 24 * 60 * 60 * 1000;
 
 export type RunWindow = { floor: number; since: number; interrupted: boolean };
 
@@ -58,19 +58,27 @@ export function runHuman(
  * The lead's running turn as the event log bounds it: `since`, when its last run ended (the running one began after);
  * `floor`, when the run before that ended; and whether the last one was interrupted (a message sent with `now`).
  */
-export function runWindow(db: HubDb, r: ProjectRef, thread: string, nowMs: number): RunWindow {
-  if (!db.conn.query("SELECT 1 FROM events WHERE created_ms <= ?1 LIMIT 1").get(nowMs)) {
+export function runWindow(db: HubDb, r: ProjectRef, thread: string, nowMs: number, preloaded?: { minEventMs?: number | null; startedThreads?: readonly string[] }): RunWindow {
+  const hasBefore =
+    preloaded && "minEventMs" in preloaded
+      ? preloaded.minEventMs !== null && preloaded.minEventMs !== undefined && preloaded.minEventMs <= nowMs
+      : db.conn.query("SELECT 1 FROM events WHERE created_ms <= ?1 LIMIT 1").get(nowMs) !== null;
+  if (!hasBefore) {
     const floor = nowMs - LOG_KEPT_MS;
     return { floor, since: floor, interrupted: false };
   }
   // The lead's earlier threads count too: a fresh lead's first run follows the old one's last.
-  const started = db.all<{ t: string | null }>(
-    `SELECT DISTINCT json_extract(data, '$.threadId') AS t FROM events
-     WHERE type = 'lead.started' AND machine_id = ?1 AND json_extract(data, '$.projectId') = ?2`,
-    [r.machineId, r.projectId],
-  );
   const threads = new Set<string>([thread]);
-  for (const row of started) if (row.t !== null) threads.add(row.t);
+  if (preloaded?.startedThreads !== undefined) {
+    for (const t of preloaded.startedThreads) threads.add(t);
+  } else {
+    const started = db.all<{ t: string | null }>(
+      `SELECT DISTINCT json_extract(data, '$.threadId') AS t FROM events
+       WHERE type = 'lead.started' AND machine_id = ?1 AND json_extract(data, '$.projectId') = ?2`,
+      [r.machineId, r.projectId],
+    );
+    for (const row of started) if (row.t !== null) threads.add(row.t);
+  }
   const ends: { seq: number; created_ms: number; type: string }[] = [];
   for (const t of threads) {
     for (const row of db.all<{ seq: number; created_ms: number; type: string }>(

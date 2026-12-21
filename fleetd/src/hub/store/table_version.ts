@@ -2,6 +2,11 @@ import type { Database } from "bun:sqlite";
 
 export const tasksVersion = tableVersion("tasks", ["tasks"]);
 
+/** Zero-trigger DB stamp covering every write on this connection (`total_changes()`) and external connections (`data_version`). */
+export function dbStamp(conn: Database): string {
+  return conn.query<{ v: string }, []>("SELECT total_changes() || ':' || data_version AS v FROM pragma_data_version").get()!.v;
+}
+
 export function tableVersion(name: string, tables: string[], when?: (table: string, op: "INSERT" | "UPDATE" | "DELETE") => string) {
   const installed = new WeakSet<Database>();
   const version = `${name}_version`;

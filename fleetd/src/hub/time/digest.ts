@@ -117,22 +117,36 @@ export function digestOf(rows: Row[]): Digest {
 }
 
 /** Adds `d`'s sums and rows to `into` (its kinds unless `kinds` is false); threads' order is the caller's to fold. */
-export function addDigest(into: Digest, d: Digest, kinds = true): void {
+export function addDigest(
+  into: Digest,
+  d: Digest,
+  kinds = true,
+  opts: { profiles?: boolean; editsOnly?: boolean } = {},
+): void {
   if (kinds) for (const [k, v] of d.kinds) bump(into.kinds as Map<number, number[]>, k, v);
-  for (const [k, v] of d.profiles) bump(into.profiles as Map<string, number[]>, k, v);
+  if (opts.profiles !== false) for (const [k, v] of d.profiles) bump(into.profiles as Map<string, number[]>, k, v);
   for (const [k, v] of d.labels) bump(into.labels as Map<number, number[]>, k, v);
-  for (const r of d.rows) into.rows.push(r);
+  if (opts.editsOnly) {
+    for (let i = 0; i < d.rows.length; i++) {
+      const r = d.rows[i] as Row;
+      if (r.kind === "tool.edit") into.rows.push(r);
+    }
+  } else {
+    for (let i = 0; i < d.rows.length; i++) into.rows.push(d.rows[i] as Row);
+  }
 }
 
 type WireRun = [label: number, n: number, ms: number, task: string | null, start: number, id: number];
 type WireRow = [id: number, kind: number, start: number, end: number, workstream: string | null, thread: string | null, extra: Row["extra"] | null];
-type Wire = {
+export type Wire = {
   k: [number, number, number][];
   p: [string, number, number, number][];
   l: [number[], number[], number[]];
   s: [string, WireRun | null, WireRun | null, 0 | 1, WireRun[]][];
   r: WireRow[];
 };
+
+const EDIT_CODE = kindCode("tool.edit");
 
 const runOut = (r: Run | null): WireRun | null => (r ? [r.label, r.n, r.ms, r.task ?? null, r.start, r.id] : null);
 const runIn = (w: WireRun | null): Run | null =>
@@ -165,14 +179,38 @@ export function encode(d: Digest): string {
   return JSON.stringify(wire);
 }
 
-/**
- * Adds an encoded digest's sums and rows to `into` (its kinds unless `kinds` is false), as `addDigest(into,
- * decode(text))` would without building its maps first: a month holds 100k labels. Returns its threads.
- */
-export function addEncoded(into: Digest, text: string, kinds = true): Map<string, Seq> {
-  const w = JSON.parse(text) as Wire;
-  if (kinds) for (const [k, ms, n] of w.k) bump(into.kinds as Map<number, number[]>, k, [ms, n]);
-  for (const [p, a, m, t] of w.p) bump(into.profiles as Map<string, number[]>, p, [a, m, t]);
+export function decodeWire(text: string): Wire {
+  return JSON.parse(text) as Wire;
+}
+
+/** Adds an already-parsed wire digest into `into`, optionally skipping profiles/seqs/non-edit rows. */
+export function addWire(
+  into: Digest,
+  w: Wire,
+  kinds = true,
+  opts: { profiles?: boolean; editsOnly?: boolean; onSeq?: (thread: string, seq: Seq) => void } = {},
+): void {
+  if (kinds) {
+    for (let i = 0; i < w.k.length; i++) {
+      const [k, ms, n] = w.k[i] as [number, number, number];
+      const v = into.kinds.get(k);
+      if (v) {
+        v[0] += ms;
+        v[1] += n;
+      } else into.kinds.set(k, [ms, n]);
+    }
+  }
+  if (opts.profiles !== false) {
+    for (let i = 0; i < w.p.length; i++) {
+      const [p, a, m, t] = w.p[i] as [string, number, number, number];
+      const v = into.profiles.get(p);
+      if (v) {
+        v[0] += a;
+        v[1] += m;
+        v[2] += t;
+      } else into.profiles.set(p, [a, m, t]);
+    }
+  }
   const [ids, ns, mss] = w.l;
   for (let i = 0; i < ids.length; i++) {
     const id = ids[i] as number;
@@ -182,11 +220,29 @@ export function addEncoded(into: Digest, text: string, kinds = true): Map<string
       v[1] += mss[i] as number;
     } else into.labels.set(id, [ns[i] as number, mss[i] as number]);
   }
-  for (const [id, kind, start, end, ws, thread, extra] of w.r) {
+  const editsOnly = opts.editsOnly === true;
+  for (let i = 0; i < w.r.length; i++) {
+    const [id, kind, start, end, ws, thread, extra] = w.r[i] as WireRow;
+    if (editsOnly && kind !== EDIT_CODE) continue;
     const row: Row = { id, kind: kindOf(kind) ?? "runner.other", startMs: start, endMs: end, exclMs: 0, lane: "", status: "ok", extra: extra ?? {} };
     if (ws !== null) row.workstreamId = ws;
     if (thread !== null) row.threadId = thread;
     into.rows.push(row);
   }
-  return new Map(w.s.map(([t, f, l, one, done]) => [t, { first: runIn(f), last: runIn(l), one: one === 1, done: done.map((r) => runIn(r) as Run) }]));
+  if (opts.onSeq) {
+    for (let i = 0; i < w.s.length; i++) {
+      const [t, f, l, one, done] = w.s[i] as [string, WireRun | null, WireRun | null, 0 | 1, WireRun[]];
+      opts.onSeq(t, { first: runIn(f), last: runIn(l), one: one === 1, done: done.length === 0 ? [] : done.map((r) => runIn(r) as Run) });
+    }
+  }
+}
+
+/**
+ * Adds an encoded digest's sums and rows to `into` (its kinds unless `kinds` is false), as `addDigest(into,
+ * decode(text))` would without building its maps first: a month holds 100k labels. Returns its threads.
+ */
+export function addEncoded(into: Digest, text: string, kinds = true): Map<string, Seq> {
+  const out = new Map<string, Seq>();
+  addWire(into, decodeWire(text), kinds, { onSeq: (t, s) => out.set(t, s) });
+  return out;
 }

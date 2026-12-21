@@ -98,7 +98,8 @@ export type Add = (cat: Category, kind: SpanKind, ms: number, n: number) => void
 
 export function p50(v: number[]): number {
   if (v.length === 0) return 0;
-  const s = [...v].sort((a, b) => a - b);
+  const s = Float64Array.from(v);
+  s.sort();
   return s[Math.floor((s.length - 1) / 2)] as number;
 }
 
@@ -132,26 +133,33 @@ export function profilesOut(sums: Map<string, [number, number, number]>): Profil
 }
 
 export function topCommands(rows: Row[]): CommandStat[] {
-  const by = new Map<string, { family: string; durs: number[]; failed: number }>();
-  for (const r of rows) {
+  const by = new Map<string, { family: string; durs: number[]; totalMs: number; maxMs: number; failed: number }>();
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i] as Row;
     if ((r.kind !== "tool.bash" && r.kind !== "git") || r.label === undefined) continue;
-    const e = by.get(r.label) ?? { family: r.family ?? "", durs: [], failed: 0 };
-    by.set(r.label, e);
-    e.durs.push(dur(r));
+    let e = by.get(r.label);
+    if (!e) {
+      e = { family: r.family ?? "", durs: [], totalMs: 0, maxMs: 0, failed: 0 };
+      by.set(r.label, e);
+    }
+    const d = dur(r);
+    e.durs.push(d);
+    e.totalMs += d;
+    if (d > e.maxMs) e.maxMs = d;
     if ((r.exitCode !== undefined && r.exitCode !== 0) || r.status === "failed") e.failed += 1;
   }
   return [...by.entries()]
+    .sort(([la, a], [lb, b]) => b.totalMs - a.totalMs || (la < lb ? -1 : la > lb ? 1 : 0))
+    .slice(0, 20)
     .map(([label, e]) => ({
       label,
       family: headUtf16(e.family, 120),
       n: e.durs.length,
-      totalMs: e.durs.reduce((a, b) => a + b, 0),
+      totalMs: e.totalMs,
       p50Ms: p50(e.durs),
-      maxMs: Math.max(0, ...e.durs),
+      maxMs: e.maxMs,
       failed: e.failed,
-    }))
-    .sort((a, b) => b.totalMs - a.totalMs || (a.label < b.label ? -1 : a.label > b.label ? 1 : 0))
-    .slice(0, 20);
+    }));
 }
 
 export function repeated(rows: Row[]): RepeatStat[] {

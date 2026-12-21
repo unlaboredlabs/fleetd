@@ -9,12 +9,36 @@ import { register as registerIntake } from "../intake/tools.ts";
 import { decisions } from "../ledger/decisions.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
-import { board, DONE_LANES, join, leadLane, lookups, ordersInScope, projectChanges } from "./index.ts";
+import {
+  board,
+  callerReadKey,
+  DONE_LANES,
+  join,
+  leadLane,
+  liveReadStamp,
+  lookups,
+  minWatchingUntil,
+  ordersInScope,
+  orderTasks,
+  prefetchThreads,
+  projectChanges,
+} from "./index.ts";
 import { leadGet, openRequests } from "./sources.ts";
 import { workstreamGet } from "./workstreams.ts";
 import { ORDER_ASKS, ORDER_DECISIONS, ORDER_STEERS, trimmed, unknownOrder } from "./board.ts";
 
 export { BOARD_MAX_BYTES, ORDER_ASKS, ORDER_DECISIONS, ORDER_STEERS, trimmed, unknownOrder } from "./board.ts";
+
+type BoardCacheEntry = {
+  builtAt: string;
+  today: string;
+  expiresAt: string | undefined;
+  cards: ReturnType<typeof trimmed>["cards"];
+  trains: ReturnType<typeof board>["trains"];
+  truncated: boolean;
+};
+const boardCache = new WeakMap<Hub, { stamp: string; entries: Map<string, BoardCacheEntry> }>();
+const BOARD_CACHE_MAX = 16;
 
 /** An order's steers, newest first (hub/steer/store.rs `list`): read only, the steer area writes them. */
 function steersOf(hub: Hub, workstreamId: string, limit: number): Steer[] {
@@ -28,13 +52,51 @@ export function register(tools: Registry): void {
   registerIntake(tools);
   tools.add("orders_board", (hub, caller, input) => {
     if (input.projectRef) requireRole(caller, "read", input.projectRef.machineId);
+    const nowIso = isoMs(hub.clock.now());
+    const today = nowIso.slice(0, 10);
+    const stamp = liveReadStamp(hub);
+    const key =
+      stamp !== undefined
+        ? `${callerReadKey(caller)}\u0001${input.projectRef ? `${input.projectRef.machineId}\u0000${input.projectRef.projectId}` : ""}\u0001${input.includeDoneSince ?? ""}`
+        : undefined;
+    if (stamp !== undefined && key !== undefined) {
+      const cached = boardCache.get(hub);
+      if (cached?.stamp === stamp) {
+        const hit = cached.entries.get(key);
+        if (hit && hit.today === today && nowIso >= hit.builtAt && (hit.expiresAt === undefined || nowIso < hit.expiresAt)) {
+          return {
+            orders: hit.cards,
+            trains: hit.trains,
+            at: nowIso,
+            next: "Open one with order_get; subscribe to live lanes with the app's live frame.",
+            ...(hit.truncated ? { truncated: true } : {}),
+          };
+        }
+      }
+    }
     const orders = ordersInScope(hub, caller, input.projectRef, input.includeDoneSince);
     const built = board(hub, orders);
     const { cards, truncated } = trimmed(built.cards, built.truncated);
+    if (stamp !== undefined && key !== undefined) {
+      let cached = boardCache.get(hub);
+      if (cached?.stamp !== stamp) {
+        cached = { stamp, entries: new Map() };
+        boardCache.set(hub, cached);
+      }
+      if (cached.entries.size >= BOARD_CACHE_MAX) cached.entries.clear();
+      cached.entries.set(key, {
+        builtAt: nowIso,
+        today,
+        expiresAt: minWatchingUntil(hub, nowIso),
+        cards,
+        trains: built.trains,
+        truncated,
+      });
+    }
     return {
       orders: cards,
       trains: built.trains,
-      at: isoMs(hub.clock.now()),
+      at: nowIso,
       next: "Open one with order_get; subscribe to live lanes with the app's live frame.",
       ...(truncated ? { truncated: true } : {}),
     };
@@ -46,11 +108,14 @@ export function register(tools: Registry): void {
     if (!w || !allows(caller, "read", w.projectRef.machineId)) throw unknownOrder(id);
     const project = w.projectRef;
     let requests = openRequests(hub, 200, project).filter((r) => r.workstreamId === id);
-    const joined = join(hub, w, projectChanges(hub, project), requests.length);
+    const tasks = orderTasks(hub, id);
+    const lead = leadGet(hub, project);
+    const refs = tasks.flatMap((t) => (t.threadRef ? [t.threadRef] : []));
+    const look = lookups(hub, undefined, { threads: prefetchThreads(hub, refs) });
+    const joined = join(hub, w, projectChanges(hub, project), requests.length, look, tasks, lead?.state === "working");
     let truncated = joined.truncated || requests.length > ORDER_ASKS;
     requests = requests.slice(0, ORDER_ASKS);
-    const title = store(hub).projectGet(project)?.title ?? project.projectId;
-    const lead = leadGet(hub, project);
+    const title = store(hub).projectTitles(project).get(`${project.machineId}\u0000${project.projectId}`)?.title ?? project.projectId;
     if (joined.done.length >= DONE_LANES) truncated = true;
     let decided = decisions(hub).list({ scope: { kind: "workstream", workstreamId: id }, limit: ORDER_DECISIONS + 1 });
     truncated ||= decided.length > ORDER_DECISIONS;
@@ -59,7 +124,7 @@ export function register(tools: Registry): void {
     return {
       order: joined.card,
       workstream: w,
-      ...(lead ? { lead: leadLane(lead, title, lookups(hub)) } : {}),
+      ...(lead ? { lead: leadLane(lead, title, look) } : {}),
       doneLanes: joined.done,
       requests,
       decisions: decided,

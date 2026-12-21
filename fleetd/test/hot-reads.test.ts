@@ -20,6 +20,7 @@ import { fillStep } from "../src/hub/chat/find.ts";
 import { sessions, within, withinSessions } from "../src/hub/metrics/human.ts";
 import { chartTouch, fromJson, touchesSql, upsertMerge, upsertTouch } from "../src/hub/metrics/store.ts";
 import { metricsGet } from "../src/hub/metrics/tools.ts";
+import { addDays, dateText, dayStart, localDate, type LocalDate } from "../src/hub/metrics/zone.ts";
 import { erase } from "../src/hub/project_lead/erase.ts";
 import { resumeIntros } from "../src/hub/projects/intro.ts";
 import { badge } from "../src/hub/push/index.ts";
@@ -435,6 +436,168 @@ describe("hot reads", () => {
     );
     expect(threadPlan).toContain("SEARCH threads");
     expect(threadPlan).not.toContain("SCAN threads");
+    expect(
+      planText(
+        `SELECT seq FROM events INDEXED BY events_usage_markers
+         WHERE (type IN ('thread.usage_limited', 'usage.breaker', 'usage.resumed')
+            OR (type = 'thread.interrupted' AND json_extract(data, '$.data.reason') = 'usage_stopped')
+            OR (type = 'thread.failed' AND json_extract(data, '$.data.error.class') IN ('invalid_request', 'other') AND json_type(data, '$.data.error.message') = 'text'))
+           AND seq > 0
+         ORDER BY seq LIMIT 200`,
+      ),
+    ).toContain("events_usage_markers");
+    expect(
+      planText(
+        `SELECT 1 FROM events INDEXED BY events_usage_replay
+         WHERE type IN ('thread.usage_limited', 'thread.started', 'thread.completed', 'thread.failed', 'thread.interrupted', 'usage.breaker', 'usage.resumed')
+           AND machine_id = 'm1'
+           AND CASE WHEN json_type(data, '$.data.usageAccount') = 'text' THEN json_extract(data, '$.data.usageAccount') END IS NULL
+           AND CASE WHEN json_type(data, '$.data.model') = 'text' THEN json_extract(data, '$.data.model') END = 'claude-opus-5-5'
+         LIMIT 1`,
+      ),
+    ).toContain("events_usage_replay");
+    expect(
+      planText(
+        `SELECT thread_id, json_extract(data, '$.model') FROM threads
+         WHERE machine_id = 'm1' AND json_valid(data) AND json_type(data, '$.model') = 'text'`,
+      ),
+    ).toContain("threads_usage_model");
+  });
+
+  test("metrics zone helpers match Intl.DateTimeFormat across DST transitions and non-hour offsets", () => {
+    const zones = ["UTC", "America/New_York", "Europe/London", "Australia/Lord_Howe", "Asia/Kathmandu", "Pacific/Apia"];
+    const dates: LocalDate[] = [
+      { y: 2026, m: 3, d: 8 },
+      { y: 2026, m: 3, d: 29 },
+      { y: 2026, m: 4, d: 5 },
+      { y: 2026, m: 10, d: 4 },
+      { y: 2026, m: 10, d: 25 },
+      { y: 2026, m: 11, d: 1 },
+    ];
+    for (const tz of zones) {
+      const fmt = new Intl.DateTimeFormat("en-CA", {
+        timeZone: tz,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hourCycle: "h23",
+      });
+      for (const d of dates) {
+        const start = dayStart(d, tz);
+        const next = dayStart(addDays(d, 1), tz);
+        expect(localDate(start, tz)).toEqual(d);
+        expect(localDate(start - 1, tz)).toEqual(addDays(d, -1));
+        expect(localDate(next, tz)).toEqual(addDays(d, 1));
+        const parts = Object.fromEntries(fmt.formatToParts(new Date(start)).map((p) => [p.type, p.value]));
+        expect(`${parts.year}-${parts.month}-${parts.day}`).toBe(dateText(d));
+      }
+    }
+  });
+
+  test("hot read caches isolate caller grants and invalidate on DB writes", async () => {
+    const restricted = {
+      keyId: "key_other",
+      name: "other",
+      prefix: "fld_oth000",
+      grants: [{ role: "read", machines: ["other-machine"] }],
+      createdAt: "2026-12-01T12:00:00.000Z",
+      kind: "human",
+      person: { personId: "other-person", name: "Other" },
+    } as Caller;
+    const callTool = async (c: Caller, tool: string, input: Record<string, unknown>) => {
+      const r = await tools.call(seeded.hub, c, tool, input);
+      if ("error" in r) throw new Error(`${tool} failed: ${JSON.stringify(r.error)}`);
+      return r.output as Record<string, unknown>;
+    };
+
+    // orders_board & agents_list: admin vs restricted caller never leak cached rows across grants.
+    const adminOrders = await callTool(owner, "orders_board", {});
+    const restrictedOrders = await callTool(restricted, "orders_board", {});
+    expect((adminOrders.orders as unknown[]).length).toBeGreaterThan(0);
+    expect((restrictedOrders.orders as unknown[]).length).toBe(0);
+
+    const adminAgents = await callTool(owner, "agents_list", {});
+    const restrictedAgents = await callTool(restricted, "agents_list", {});
+    expect((adminAgents.agents as unknown[]).length).toBeGreaterThan(0);
+    expect((restrictedAgents.agents as unknown[]).length).toBe(0);
+
+    // requests_list: warm hit, then DB write invalidates immediately.
+    const reqBefore = (await callTool(owner, "requests_list", { state: "open", limit: 100 })).requests as unknown[];
+    const reqWarm = (await callTool(owner, "requests_list", { state: "open", limit: 100 })).requests as unknown[];
+    expect(reqWarm).toEqual(reqBefore);
+    const bot = fill.bot;
+    const newReq = {
+      requestId: "R99999",
+      projectRef: bot,
+      kind: "approval",
+      state: "open",
+      text: "Check cache invalidation",
+      createdAt: new Date(seeded.hub.clock.now()).toISOString(),
+    };
+    seeded.hub.db.conn
+      .query("INSERT INTO requests (n, project_key, kind, state, created_ms, data) VALUES (99999, ?1, 'approval', 'open', ?2, ?3)")
+      .run(`${bot.machineId}/${bot.projectId}`, seeded.hub.clock.now(), JSON.stringify(newReq));
+    try {
+      const reqAfter = (await callTool(owner, "requests_list", { state: "open", limit: 100 })).requests as { requestId: string }[];
+      expect(reqAfter.some((r) => r.requestId === "R99999")).toBe(true);
+    } finally {
+      seeded.hub.db.conn.query("DELETE FROM requests WHERE n = 99999").run();
+    }
+
+    // hub_info: warm hit + invalidates when a running task is inserted/removed.
+    const infoBefore = await callTool(owner, "hub_info", {});
+    expect(await callTool(owner, "hub_info", {})).toEqual(infoBefore);
+    const busyCountBefore = (infoBefore.busy as unknown[]).length;
+    const runningTask = {
+      taskId: "T99999",
+      projectRef: bot,
+      title: "Busy check",
+      kind: "write",
+      state: "running",
+      createdAt: new Date(seeded.hub.clock.now()).toISOString(),
+      startedAt: new Date(seeded.hub.clock.now()).toISOString(),
+    };
+    seeded.hub.db.conn
+      .query("INSERT INTO tasks (n, machine_id, project_id, workstream_id, state, data) VALUES (99999, ?1, ?2, ?3, 'running', ?4)")
+      .run(bot.machineId, bot.projectId, fill.order, JSON.stringify(runningTask));
+    try {
+      const infoDuring = await callTool(owner, "hub_info", {});
+      expect((infoDuring.busy as unknown[]).length).toBe(busyCountBefore + 1);
+    } finally {
+      seeded.hub.db.conn.query("DELETE FROM tasks WHERE n = 99999").run();
+    }
+    expect(((await callTool(owner, "hub_info", {})).busy as unknown[]).length).toBe(busyCountBefore);
+
+    // work_list: warm hit + invalidation on DB write.
+    const workBefore = await callTool(owner, "work_list", { projectRef: bot });
+    expect(await callTool(owner, "work_list", { projectRef: bot })).toEqual(workBefore);
+    const workItemsBefore = (workBefore.items as unknown[]).length;
+    const changeRow = {
+      changeId: "C99999",
+      projectRef: bot,
+      workstreamId: fill.order,
+      repo: "example/repo",
+      prNumber: 99999,
+      prUrl: "https://github.com/example/repo/pull/99999",
+      branch: "feat/cache-check",
+      state: "queued",
+      trainOrder: 99999,
+      createdAt: new Date(seeded.hub.clock.now()).toISOString(),
+      updatedAt: new Date(seeded.hub.clock.now()).toISOString(),
+    };
+    seeded.hub.db.conn
+      .query("INSERT INTO changes (n, repo, pr_number, state, machine_id, project_id, train_order, data) VALUES (99999, 'example/repo', 99999, 'queued', ?1, ?2, 99999, ?3)")
+      .run(bot.machineId, bot.projectId, JSON.stringify(changeRow));
+    try {
+      const workAfter = await callTool(owner, "work_list", { projectRef: bot });
+      expect((workAfter.items as unknown[]).length).toBeGreaterThanOrEqual(workItemsBefore);
+      expect(await callTool(owner, "work_list", { projectRef: bot })).toEqual(workAfter);
+    } finally {
+      seeded.hub.db.conn.query("DELETE FROM changes WHERE n = 99999").run();
+    }
   });
 
   test("resuming intros and handing off questions probe only project additions and the departing member's messages", async () => {

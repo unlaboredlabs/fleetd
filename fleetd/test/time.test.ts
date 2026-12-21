@@ -2,10 +2,11 @@ import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { buildHour, saveHour } from "../src/hub/time/hours.ts";
 import { answer } from "../src/hub/time/reads.ts";
-import { write } from "../src/hub/time/store.ts";
+import { resetHours, write } from "../src/hub/time/store.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
 import { Registry } from "../src/hub/api/registry.ts";
 import { caller, testHub } from "./hub-helpers.ts";
+import { countSql, installSqlCounter } from "./sql_counter.ts";
 
 test("recent machine spans page by id across open and closed intervals", () => {
   const { hub, done } = testHub();
@@ -128,4 +129,115 @@ test("thread_window needs read on the machine, and says why it can't reach an of
   expect(offline.error?.kind).toBe("tool");
   expect(offline.error?.error?.code).not.toBe("failed");
   done();
+});
+
+test("time caches invalidate on span insert, open-span close, resetHours, and shifting until", () => {
+  const { hub, done } = testHub();
+  const HOUR = 3_600_000;
+  const baseHour = Math.floor(hub.clock.now() / HOUR) - 4;
+  const h0 = baseHour * HOUR;
+  try {
+    // Seed 3 built interior hours (baseHour .. baseHour+2) + 1 unbuilt live hour (baseHour+3).
+    hub.db.transaction((conn) => {
+      for (let i = 0; i < 3; i++) {
+        const start = (baseHour + i) * HOUR + 1_000;
+        write(conn, {
+          src: "n:devbox",
+          srcKey: `cmd-${i}`,
+          lane: "t1",
+          ids: { machineId: "devbox", projectId: "p1", threadId: "t1" },
+          kind: "tool.bash",
+          label: "bun test",
+          status: "ok",
+          startMs: start,
+          endMs: start + 500,
+        });
+        saveHour(conn, buildHour(conn, baseHour + i), h0 + 4 * HOUR);
+      }
+      // Open span in the live hour.
+      write(conn, {
+        src: "n:devbox",
+        srcKey: "live-open",
+        lane: "t1",
+        ids: { machineId: "devbox", projectId: "p1", threadId: "t1" },
+        kind: "tool.bash",
+        label: "bun test",
+        status: "ok",
+        startMs: (baseHour + 3) * HOUR + 1_000,
+      });
+    });
+
+    const readBreak = (untilMs: number) =>
+      answer(hub.db.conn, {
+        tool: "time_breakdown",
+        caller: caller("read"),
+        now: untilMs,
+        input: { scope: { kind: "fleet" }, since: new Date(h0).toISOString(), until: new Date(untilMs).toISOString() },
+      }) as { topCommands: { label: string; n: number; totalMs: number }[] };
+
+    const t1 = (baseHour + 3) * HOUR + 2_000;
+    const t2 = (baseHour + 3) * HOUR + 3_500;
+    expect(readBreak(t1).topCommands[0]).toMatchObject({ label: "bun test", n: 4, totalMs: 2_500 });
+    // Shifting `until` updates the open span duration without serving stale cached duration.
+    expect(readBreak(t2).topCommands[0]).toMatchObject({ label: "bun test", n: 4, totalMs: 4_000 });
+
+    // Closing the open span invalidates the live-hour and command-label caches.
+    hub.db.conn.query("UPDATE time_spans SET end_ms = ?1 WHERE src_key = 'live-open'").run((baseHour + 3) * HOUR + 1_200);
+    expect(readBreak(t2).topCommands[0]).toMatchObject({ label: "bun test", n: 4, totalMs: 1_700 });
+
+    // Inserting a new span in an interior hour + resetHours invalidates the interior digest cache.
+    hub.db.transaction((conn) => {
+      const start = (baseHour + 1) * HOUR + 5_000;
+      write(conn, {
+        src: "n:devbox",
+        srcKey: "cmd-new",
+        lane: "t1",
+        ids: { machineId: "devbox", projectId: "p1", threadId: "t1" },
+        kind: "tool.bash",
+        label: "bun test",
+        status: "ok",
+        startMs: start,
+        endMs: start + 300,
+      });
+      resetHours(conn, [baseHour + 1]);
+    });
+    expect(readBreak(t2).topCommands[0]).toMatchObject({ label: "bun test", n: 5, totalMs: 2_000 });
+  } finally {
+    done();
+  }
+});
+
+test("long unbuilt gap in 90-day Time read queries once rather than once per hour", async () => {
+  installSqlCounter();
+  const { hub, done } = testHub();
+  const HOUR = 3_600_000;
+  const now = hub.clock.now();
+  const recentHour = Math.floor(now / HOUR) - 1;
+  try {
+    hub.db.transaction((conn) => {
+      write(conn, {
+        src: "n:devbox",
+        srcKey: "recent",
+        lane: "t1",
+        ids: { machineId: "devbox", projectId: "p1", threadId: "t1" },
+        kind: "tool.bash",
+        label: "bun test",
+        status: "ok",
+        startMs: recentHour * HOUR + 1_000,
+        endMs: recentHour * HOUR + 1_500,
+      });
+      saveHour(conn, buildHour(conn, recentHour), now);
+    });
+    const res = await countSql(() =>
+      answer(hub.db.conn, {
+        tool: "time_breakdown",
+        caller: caller("read"),
+        now,
+        input: { scope: { kind: "project", projectRef: { machineId: "devbox", projectId: "p1" } }, since: new Date(now - 90 * 86_400_000).toISOString() },
+      }),
+    );
+    expect(res.queries).toBeLessThan(30);
+  } finally {
+    done();
+  }
 });

@@ -624,6 +624,41 @@ export class HubStore {
     return row ? withRepos(this.conn, JSON.parse(row.data) as ProjectSummary) : undefined;
   }
 
+  /** Whether a row exists in `projects` for `r`, without hydrating repos, settings, avatars or icons. */
+  projectExists(r: ProjectRef): boolean {
+    return this.conn.query("SELECT 1 FROM projects WHERE machine_id = ? AND project_id = ?").get(r.machineId, r.projectId) !== null;
+  }
+
+  /** Keys (`machineId\0projectId`) of every row in `projects`. */
+  existingProjects(): Set<string> {
+    const out = new Set<string>();
+    for (const row of this.conn.query<{ machine_id: string; project_id: string }, []>("SELECT machine_id, project_id FROM projects").all()) {
+      out.add(`${row.machine_id}\u0000${row.project_id}`);
+    }
+    return out;
+  }
+
+  /** Project refs and titles from `projects`, without hydrating repos, settings, avatars or icons. */
+  projectTitles(only?: ProjectRef): Map<string, { r: ProjectRef; title: string }> {
+    const out = new Map<string, { r: ProjectRef; title: string }>();
+    const rows = only
+      ? this.conn
+          .query<{ machine_id: string; project_id: string; title: string | null }, [string, string]>(
+            "SELECT machine_id, project_id, json_extract(data, '$.title') AS title FROM projects WHERE machine_id = ? AND project_id = ?",
+          )
+          .all(only.machineId, only.projectId)
+      : this.conn
+          .query<{ machine_id: string; project_id: string; title: string | null }, []>(
+            "SELECT machine_id, project_id, json_extract(data, '$.title') AS title FROM projects",
+          )
+          .all();
+    for (const row of rows) {
+      const r = { machineId: row.machine_id, projectId: row.project_id };
+      out.set(`${row.machine_id}\u0000${row.project_id}`, { r, title: row.title ?? row.project_id });
+    }
+    return out;
+  }
+
   /** Whether the hub has the project (or a checkout on `r.machineId`); a hub-wide (empty) id counts as had. */
   projectKnown(r: ProjectRef): boolean {
     if (r.machineId === "" || r.projectId === "") return true;
@@ -708,6 +743,32 @@ export class HubStore {
     if (row.last_run_id !== null) out.lastRunId = row.last_run_id;
     if (row.turn_run_ids !== null) out.turnRunIds = JSON.parse(row.turn_run_ids) as string[];
     if (row.last_run_status !== null) out.lastRunStatus = row.last_run_status;
+    return out;
+  }
+
+  /** Batch `threadGet` for many thread refs in one query; keyed by `${machineId}\0${threadId}`. */
+  threadsGetMany(refs: readonly ThreadRef[]): Map<string, StoredThread> {
+    const out = new Map<string, StoredThread>();
+    if (refs.length === 0) return out;
+    const unique = new Map<string, [string, string]>();
+    for (const r of refs) {
+      const k = `${r.machineId}\u0000${r.threadId}`;
+      if (!unique.has(k)) unique.set(k, [r.machineId, r.threadId]);
+    }
+    const rows = this.conn
+      .query<ThreadRow & { machine_id: string; thread_id: string }, [string]>(
+        `SELECT machine_id, thread_id, data, last_sequence, last_run_id, last_run_status, turn_run_ids FROM threads
+         WHERE (machine_id, thread_id) IN (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?1))`,
+      )
+      .all(JSON.stringify([...unique.values()]));
+    for (const row of rows) {
+      const stored: StoredThread = { thread: JSON.parse(row.data) as ThreadSummary };
+      if (row.last_sequence !== null) stored.lastSequence = row.last_sequence;
+      if (row.last_run_id !== null) stored.lastRunId = row.last_run_id;
+      if (row.turn_run_ids !== null) stored.turnRunIds = JSON.parse(row.turn_run_ids) as string[];
+      if (row.last_run_status !== null) stored.lastRunStatus = row.last_run_status;
+      out.set(`${row.machine_id}\u0000${row.thread_id}`, stored);
+    }
     return out;
   }
 
