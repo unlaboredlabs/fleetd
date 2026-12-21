@@ -1079,6 +1079,8 @@ export class Tasks {
       } else started = await this.launch(task, undefined);
       if (stored.launched && stored.following?.length) {
         const [late, ...rest] = stored.following;
+        steer = undefined;
+        late!.launched = true;
         await this.deliver(task, started.thread, late!.text, `${id}:after-launch`);
         stored.following = rest;
       }
@@ -1724,13 +1726,18 @@ export class Tasks {
   }
 
   /** Sends a message held for the task into the run a person started in its thread; its lead is told when it can't. */
-  private async deliver(task: Task, thread: ThreadRef, text: string, id = requestId(task, ["msg", crypto.randomUUID()])): Promise<void> {
+  private async deliver(task: Task, thread: ThreadRef, text: string, retryId?: string): Promise<void> {
+    const id = retryId ?? requestId(task, ["msg", crypto.randomUUID()]);
     const steer: HeldSteer | undefined = this.ports.takeHeld(task.taskId, thread, id, text);
     try {
       if (steer) await this.ports.sendSteer(thread, text, id, steer);
       else await this.ports.send(thread, text, id);
     } catch (error) {
       const e = portError(error);
+      if (retryId && e.offline) {
+        if (steer) this.ports.rehold(steer.id);
+        throw e;
+      }
       if (steer) this.ports.rehold(steer.id, e.message);
       const why = e.offline ? `${thread.machineId} is offline` : e.message;
       console.warn(`held message not delivered (${task.taskId}): ${why}`);

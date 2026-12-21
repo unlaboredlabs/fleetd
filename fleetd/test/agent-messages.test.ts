@@ -518,11 +518,12 @@ test("message_agent and a peer note reach a queued agent once, in order, in its 
   k.hub.shutdown.abort();
 });
 
-test.each(["with", "without"])("a lost launch reply sends only later steers to the existing session, %s an earlier steer", async (earlier) => {
+test.each(["with an earlier steer", "without an earlier steer", "after a second disconnect"])("a lost launch reply sends only later steers to the existing session, %s", async (scenario) => {
   const k = await setup();
   k.ports.usagePaused = "paused";
   const { taskId } = await k.spawn("Layout");
-  if (earlier === "with") await k.dm([taskId], "Use blue");
+  const earlier = scenario !== "without an earlier steer";
+  if (earlier) await k.dm([taskId], "Use blue");
   const sessions = new Map<string, string>();
   k.ports.launch = async (machine, request) => {
     const { sessionId } = launchIds(machine, request.clientRequestId);
@@ -538,14 +539,30 @@ test.each(["with", "without"])("a lost launch reply sends only later steers to t
   await until(() => k.t.get(taskId)?.queuedReason?.includes("offline") === true);
   const peer = await k.dm([taskId], "Check spacing");
   expect(peer.to[0]?.outcome).toBe("held");
+  let retryId: string | undefined;
+  if (scenario === "after a second disconnect") {
+    const send = k.ports.sendSteer;
+    k.ports.sendSteer = async (thread, _text, id) => {
+      retryId = id;
+      k.ports.sendSteer = send;
+      k.ports.connected.delete(thread.machineId);
+      throw portError(ExecutorError.notConnected(thread.machineId));
+    };
+    k.ports.link(P.machineId);
+    await until(() => retryId !== undefined);
+    await k.t.startsRecorded();
+    expect(k.t.get(taskId)?.state).toBe("queued");
+    expect(steerOf(k as never, peer.messageId)).toMatchObject({ stage: "queued", held: true });
+  }
   k.ports.link(P.machineId);
   await until(() => k.t.get(taskId)?.state === "running");
   expect(sessions.size).toBe(1);
   expect(k.ports.sends).toHaveLength(1);
   const [sent] = k.ports.sends;
+  if (retryId) expect(sent!.id).toBe(retryId);
   expect(sent!.message).toContain("Check spacing");
   expect(sent!.message).not.toContain("Use blue");
-  expect([...sessions.values()][0]!.includes("Use blue")).toBe(earlier === "with");
+  expect([...sessions.values()][0]!.includes("Use blue")).toBe(earlier);
   expect(steerOf(k as never, peer.messageId).runId).toBe(sendRunId(sent!.thread, sent!.id));
   expect(steers.heldForTask(k.hub.db, taskId)).toEqual([]);
   k.hub.shutdown.abort();
