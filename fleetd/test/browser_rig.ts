@@ -52,7 +52,7 @@ export const TOKEN = "ops_fake-service-account-token-0123456789";
 export type Rig = Awaited<ReturnType<typeof rig>>;
 
 /** The node and its broker on a real Chrome, the session's secrets `secrets` (its 1Password token by default). */
-export async function rig(secrets: [string, string][] = [[TOKEN_ENV, TOKEN]], config: Record<string, unknown> = {}) {
+export async function rig(secrets: [string, string][] = [[TOKEN_ENV, TOKEN]], config: Record<string, unknown> = {}, binary = chrome) {
   const home = tempHome();
   const t = testNode("devbox", config);
   t.node.area("sessions", () => ({
@@ -68,7 +68,7 @@ export async function rig(secrets: [string, string][] = [[TOKEN_ENV, TOKEN]], co
     const answer = answers.get(op);
     return answer ? answer(args) : {};
   };
-  const broker = start(t.node, new Broker(t.node, (kept) => launch(chrome!, join(home.dir, "profiles"), true, kept, [
+  const broker = start(t.node, new Broker(t.node, (kept) => launch(binary!, join(home.dir, "profiles"), true, kept, [
     // The test sites are https on a self-signed certificate (testTls).
     "--ignore-certificate-errors",
   ])));

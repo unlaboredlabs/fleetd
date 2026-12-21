@@ -242,6 +242,18 @@ export function rewriteToExpected(headers: Record<string, string>, expected: Rec
   }));
 }
 
+const rejectPasskeys = `(() => {
+  if (!globalThis.CredentialsContainer) return;
+  const credentials = CredentialsContainer.prototype;
+  for (const method of ["get", "create"]) {
+    const original = credentials[method];
+    credentials[method] = function (options) {
+      if (options?.publicKey) return Promise.reject(new DOMException("Passkeys are unavailable in this browser session", "NotAllowedError"));
+      return original.apply(this, arguments);
+    };
+  }
+})()`;
+
 /**
  * Applies normal Chrome UA and User-Agent Client Hints to every existing and future target on `cdp` (pages, popups,
  * iframes and workers) over a broker-owned session on the browser target, hidden from the driver.
@@ -301,10 +313,12 @@ export async function applyUserAgentOverride(
           userAgentMetadata: override.userAgentMetadata,
         })
         .catch(() => {});
-      const childAttach =
+      const documentSetup =
         targetType === "page" || targetType === "iframe"
-          ? cdp
-              .call(sid, "Target.setAutoAttach", {
+          ? Promise.all([
+              cdp.call(sid, "Page.enable"),
+              cdp.call(sid, "Page.addScriptToEvaluateOnNewDocument", { source: rejectPasskeys, runImmediately: true }),
+              cdp.call(sid, "Target.setAutoAttach", {
                 autoAttach: true,
                 waitForDebuggerOnStart: true,
                 flatten: true,
@@ -313,11 +327,11 @@ export async function applyUserAgentOverride(
                   { type: "worker", exclude: false },
                   { exclude: true },
                 ],
-              })
-              .catch(() => {})
+              }),
+            ]).catch(() => {})
           : Promise.resolve();
       const resume = waiting ? cdp.call(sid, "Runtime.runIfWaitingForDebugger").catch(() => {}) : Promise.resolve();
-      track(Promise.all([set, childAttach, resume]).then(() => {}));
+      track(Promise.all([set, documentSetup, resume]).then(() => {}));
     } else if (e.method === "Target.detachedFromTarget") {
       const sid = typeof e.params.sessionId === "string" ? e.params.sessionId : undefined;
       if (sid) {
