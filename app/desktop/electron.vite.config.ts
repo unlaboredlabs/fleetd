@@ -25,14 +25,16 @@ const shellInputs = process.env["MAIN_VITE_FLEETD_SHELL_INPUTS"] ?? "";
 
 export default defineConfig({
   // zod and ws are bundled: loading zod's ESM build file by file took ~25 ms of startup, and ws's CommonJS files ~6 ms more.
+  // Minified: less JS for Node/V8 to parse in main before creating the window.
   main: {
-    build: { license, externalizeDeps: { exclude: ["zod", "ws"] } },
+    build: { license, minify: true, externalizeDeps: { exclude: ["zod", "ws"] } },
     define: { "import.meta.env.MAIN_VITE_FLEETD_SHELL_INPUTS": JSON.stringify(/^[0-9a-f]{64}$/u.test(shellInputs) ? shellInputs : "unknown") },
   },
   // A sandboxed preload can't require anything but `electron`, so it is one self-contained CommonJS file.
   preload: {
     build: {
       license,
+      minify: true,
       externalizeDeps: false,
       rollupOptions: { output: { format: "cjs", entryFileNames: "[name].cjs" } },
     },
@@ -42,9 +44,44 @@ export default defineConfig({
     // first data render asks for it (the rows would mount blank and fill in only after React's suspense reveal). And the
     // two faces the first paint sets its text in (font-display: block holds it for them), which the page would otherwise
     // find only as it lays out; a face split by script loads its Latin half up front, never its "-more" one.
-    plugins: [react(), devCsp(), pdfjsDecoders(), preloadChunks({ entries: ["src/renderer/ui/markdown/MarkdownBody.tsx"], fonts: /Geist-(Regular|SemiBold)-basic-/u })],
+    plugins: [react(), devCsp(), pdfjsDecoders(), preloadChunks({ entries: ["src/renderer/ui/markdown/MarkdownBody.tsx"], fonts: /Geist-(Regular|Medium|SemiBold)-basic-/u })],
     // The FLEETD_RECORD encoder is a page of its own (src/main/instrument/record.ts); nothing else loads it.
     // Minified: a third of the code for the renderer to parse at launch.
-    build: { license, minify: true, rollupOptions: { input: { index: resolve(import.meta.dirname, "src/renderer/index.html"), recorder: resolve(import.meta.dirname, "src/renderer/demo/recorder.html") } } },
+    build: {
+      license,
+      minify: true,
+      rollupOptions: {
+        input: { index: resolve(import.meta.dirname, "src/renderer/index.html"), recorder: resolve(import.meta.dirname, "src/renderer/demo/recorder.html") },
+        output: {
+          // Group core entry vendor libraries and UI/data/shared primitives into two cohesive chunks instead of 70+
+          // tiny files so desktop launch makes ~10 app:// IPC reads instead of ~85, WITHOUT pulling any lazy screen
+          // code or lazy screen CSS into startup.
+          codeSplitting: {
+            groups: [
+              {
+                name: "vendor",
+                priority: 20,
+                test: /node_modules\/(react|react-dom|scheduler|@tanstack|@radix-ui|lucide-react|zustand)\//u,
+              },
+              {
+                name: "ui-core",
+                priority: 10,
+                test: (id: string) =>
+                  (id.includes("/src/renderer/ui/") ||
+                    id.includes("/src/renderer/src/data/") ||
+                    id.includes("/src/renderer/src/web") ||
+                    id.includes("/src/renderer/src/Boundary") ||
+                    id.includes("/src/shared/")) &&
+                  !id.includes("MarkdownBody") &&
+                  !id.includes("/ui/markdown/") &&
+                  !id.includes("/shared/usage") &&
+                  !id.includes("/shared/reportBlocks") &&
+                  !id.includes("/shared/steps"),
+              },
+            ],
+          },
+        },
+      },
+    },
   },
 });

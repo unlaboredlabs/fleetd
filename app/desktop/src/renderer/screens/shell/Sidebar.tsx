@@ -71,14 +71,12 @@ import { useHubsMark, You } from "./You";
 import { clockFormat } from "../../../shared/clock";
 import s from "./sidebar.module.css";
 
-/** The dialogs a menu opens (New workspace, Rename, Delete, a section's name), loaded on use, never in the first chat's load:
- * on the web once the app is idle, on the desktop at once. */
+/** The dialogs a menu opens (New workspace, Rename, Delete, a section's name), loaded on use once the app is idle, never in the first chat's load. */
 const NewWorkspaceDialog = preloadable(() => import("./NewWorkspace").then((m) => m.NewWorkspaceDialog));
 const RenameProjectDialog = preloadable(() => import("../projects/actions").then((m) => m.RenameProjectDialog));
 const RemoveProjectDialog = preloadable(() => import("../projects/RemoveProjectDialog").then((m) => m.RemoveProjectDialog));
 const SectionNameDialog = preloadable(() => import("./SectionName").then((m) => m.SectionNameDialog));
-if (onWeb()) preloadWhenIdle(NewWorkspaceDialog, RenameProjectDialog, RemoveProjectDialog, SectionNameDialog);
-else for (const d of [NewWorkspaceDialog, RenameProjectDialog, RemoveProjectDialog, SectionNameDialog]) d.preload().catch(() => undefined);
+preloadWhenIdle(NewWorkspaceDialog, RenameProjectDialog, RemoveProjectDialog, SectionNameDialog);
 
 /** A chat's picture in its row: big enough to read its face, the row a 50 px rounded box around it. */
 const AVATAR = 34;

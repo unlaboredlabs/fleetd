@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ChatItem } from "../../src/data/chat";
 import type { ChatMessage } from "../../src/data/chat-contract";
-import { chatRows } from "./model";
+import { chatRows, dayLabel } from "./model";
 
 const at = (d: number, h: number, m = 0) => new Date(Date.UTC(2026, 9, d, h, m)).toISOString();
 const NOW = Date.parse(at(19, 18));
@@ -36,5 +36,19 @@ describe("the chat's rows", () => {
       const answered = result.flatMap((row) => row.kind === "message" && row.answered ? [[row.item.id, row.answered]] : []);
       expect(answered).toEqual([["b", { [replyTo.part]: "You answered: Red" }]]);
     }
+  });
+
+  it("caches dayLabel accurately across midnight rollovers, year boundaries and time zones", () => {
+    const beforeMidnight = Date.parse("2026-10-19T23:59:30.000Z");
+    const afterMidnight = Date.parse("2026-10-20T00:00:30.000Z");
+    const eventIso = "2026-10-19T12:00:00.000Z";
+    expect(dayLabel(eventIso, beforeMidnight, "UTC")).toBe("Today");
+    // Crossing UTC midnight rolls the same event from Today to Yesterday without stale cache.
+    expect(dayLabel(eventIso, afterMidnight, "UTC")).toBe("Yesterday");
+    // In America/Los_Angeles (UTC-7), 2026-10-20T00:00:30Z is still 2026-10-19 17:00 local -> Today.
+    expect(dayLabel(eventIso, afterMidnight, "America/Los_Angeles")).toBe("Today");
+    // Same year omits year; previous year includes year.
+    expect(dayLabel("2026-09-01T12:00:00.000Z", afterMidnight, "UTC")).not.toContain("2026");
+    expect(dayLabel("2025-09-01T12:00:00.000Z", afterMidnight, "UTC")).toContain("2025");
   });
 });
