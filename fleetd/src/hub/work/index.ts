@@ -26,11 +26,11 @@ import type {
 } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { executors, READ_TIMEOUT_MS } from "../executor/index.ts";
+import { projectChanges } from "../orders/index.ts";
 import { ensureOwn } from "../repos/store.ts";
 import { events } from "../store/events.ts";
 import { isoMs, parseMs } from "../store/time.ts";
 import { TaskRecords } from "../tasks/records.ts";
-import { changeRecords } from "../train/index.ts";
 import { addDeclared, matcherKeys, matcherScope, matchesIn } from "./check.ts";
 import { bindFromRoot } from "./bind.ts";
 import { intent } from "./intent.ts";
@@ -472,9 +472,8 @@ export class Work {
       }
     }
     const claims = store.inScope(c, scope, since);
-    const records = changeRecords(this.hub);
     const changes: Change[] = projects
-      .flatMap((projectRef) => records.list({ projectRef, limit: PROJECT_ROWS }))
+      .flatMap((project) => projectChanges(this.hub, project))
       .filter((ch) => onRepo(scope.repoKey, ch.repo) && !view.ENDED_CHANGE_STATES.includes(ch.state));
     const known = new Set(tasks.map((t) => t.taskId));
     const changeTasks = changes

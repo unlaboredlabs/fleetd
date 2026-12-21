@@ -2,8 +2,9 @@
 // project's, at the bot and at each checkout of its repos; a variable set aside nowhere; caught up when an offline machine is back; taken back when deleted; the Rust mirror rows
 // kept; one inject row per launch with names only.
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { deliveries } from "../src/hub/vault/deliver.ts";
+import { deliveries, orderSet, projectSet } from "../src/hub/vault/deliver.ts";
 import { M, PROJECT, type VaultHub, vaultHub } from "./vault-kit.ts";
+import { AT, project } from "./work-kit.ts";
 
 let k: VaultHub;
 beforeEach(async () => {
@@ -41,6 +42,28 @@ test("a bot's variables reach its node file sealed per delivery, and the Rust mi
   const calls = k.node.calls.length;
   await sync();
   expect(k.node.calls.length).toBe(calls);
+});
+
+test("only same-machine holders of a checkout supply variables, newest first then insertion order", () => {
+  const checkout = k.hub.db.conn.query(
+    "INSERT INTO repos(machine_id, project_id, name, checkout_machine_id, checkout_project_id) VALUES (?, ?, 'extra', ?, ?)",
+  );
+  for (const projectId of ["older", "zeta", "alpha", "elsewhere", "orphan"]) {
+    const ref = { machineId: M, projectId };
+    if (projectId !== "orphan") project(k.hub, ref, { lastActivityAt: projectId === "older" ? "2026-01-01T00:00:00.000Z" : AT });
+    checkout.run(M, projectId, projectId === "elsewhere" ? "other" : M, PROJECT.projectId);
+    for (const scope of ["project", "order"] as const) {
+      const envName = projectId === "elsewhere" || projectId === "orphan" ? "EXCLUDED" : "REGION";
+      k.v.store.insert(
+        { kind: "env", scope, ...ref, ...(scope === "order" ? { workstreamId: "W1" } : {}), envName, label: envName, meta: { secret: true, source: { kind: "typed" } } },
+        { value: projectId }, k.member.personId, k.clock.now(),
+      );
+    }
+  }
+  for (const variables of [projectSet(k.hub, PROJECT), orderSet(k.hub, PROJECT, "W1")]) {
+    expect([...variables.keys()]).toEqual(["REGION"]);
+    expect(variables.get("REGION")?.projectId).toBe("zeta");
+  }
 });
 
 test("an offline machine catches up once it's back; a deleted variable is taken back", async () => {
