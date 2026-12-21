@@ -1,18 +1,21 @@
 import { createPrivateKey, X509Certificate } from "node:crypto";
-import { BlockList, isIPv4 } from "node:net";
+import { isIPv4, isIPv6 } from "node:net";
 import { check, sha256 } from "../bench_git/contract.ts";
 
 export type Leaf = { cert: string; key: string };
 export type PrivateTLS = Leaf & { address: string; ca: string; caSha256: string; clientSha256: string };
 
-const privateLinks = new BlockList();
-privateLinks.addSubnet("10.0.0.0", 8);
-privateLinks.addSubnet("172.16.0.0", 12);
-privateLinks.addSubnet("192.168.0.0", 16);
-
 export function privateLink(address: string, port: 8443 | 8444): { host: string; port: number } {
-  check(isIPv4(address) && privateLinks.check(address));
-  return { host: address, port };
+  const suffix = `:${port}`;
+  check(typeof address === "string" && address.endsWith(suffix));
+  const host = address.slice(0, -suffix.length);
+  if (host.startsWith("[") && host.endsWith("]")) {
+    const literal = host.slice(1, -1);
+    check(isIPv6(literal) && !literal.includes("%"));
+    return { host: literal, port };
+  }
+  check(isIPv4(host) || host.length <= 253 && /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i.test(host));
+  return { host, port };
 }
 
 export function rootCertificate({ ca, caSha256 }: PrivateTLS) {

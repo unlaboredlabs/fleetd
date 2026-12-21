@@ -20,7 +20,7 @@ the hub process and administrative boundary.
 
 The owner imports `serveBenchScopeTLS` from `fleetd/src/bench_control/scope.ts`
 and awaits `serveBenchScopeTLS({address,ca,caSha256,cert,key,clientSha256,deadlineMs}, open)`.
-Listen only on the private observation address, port 8444. Here `cert` and `key`
+Bind `address` to the assigned local interface with explicit `:8444`. Here `cert` and `key`
 are the **server** leaf (SAN `scope.qa.bench.invalid`) and its private key.
 `deadlineMs` is QA's upper bound for the slot. The first pinned mTLS client
 consumes the listener. It carries the same bounded scoped RPC frames as the
@@ -34,7 +34,7 @@ hash. Loss of either end fences both until retirement is accepted. Never reconne
 or retry a mutation. Keep the owner running through independent closeout. Call
 `close()` to stop listening or cancel an active link, not an accepted retirement.
 
-## Controller microVM
+## Controller box
 
 From `fleetd/` with the pinned Bun release:
 
@@ -48,8 +48,14 @@ sha256sum dist/bench-controller.js
 Pin both outputs. Copy only that JS bundle into the fresh controller image
 with Bun and `/usr/bin/git`. Run `bun bench-controller.js` as a dedicated
 unprivileged user in a clean environment. No host mounts or management access.
-Allow inbound hub traffic only from QA's TLS edge; allow outbound only to the
-assigned private IPv4 on 8443 and 8444. No public owner or observer route.
+Allow inbound hub traffic only from QA's TLS edge and allow established replies.
+Default-deny outbound except TCP to `observation.address` on 8443 and
+`scope.address` on 8444. Use the approved IPs directly or map the fixed names
+in a read-only hosts file. Otherwise allow only the assigned DNS resolver
+(UDP/TCP 53) and restrict the two TCP destinations independently of DNS.
+The guest never dials Git, the cloud, the node, the issuer, evidence or relay.
+Use a private writable temporary directory for SQLite and scratch Git objects,
+an unprivileged listen port and a clock synchronized with QA before launch.
 
 Send **one private JSON object on stdin, then EOF**. Do not pass keys in files,
 arguments, environment variables or logs. QA issues a new bootstrap secret and
@@ -78,19 +84,21 @@ The input fields are:
 - `bootstrap`: fresh high-entropy single-trial bearer (32–256 base64url characters),
   never shared with the model issuer, guest evidence broker or any other trial.
   Deliver all private inputs out of band, not in command lines or logs.
-- `observation`: `address` is the pinned RFC1918 IPv4 on the controller's
-  private link to the owner, never the trial VM. The controller dials
-  that address directly, no DNS, with SNI and SAN `observe.qa.bench.invalid`,
-  port 8443, `POST /bench/v1/observe`. Supply the QA CA certificate `ca`, client
+- `observation`: `address` is the approved `host:8443` for `POST /bench/v1/observe`.
+  SNI and SAN remain `observe.qa.bench.invalid` regardless of the dial address.
+  Supply the QA CA certificate `ca`, client
   leaf `cert` and `key` as PEM and `caSha256` and `clientSha256` as lowercase
   SHA-256 of DER. QA authenticates and pins the same client leaf on both ports.
-- `scopeServerSha256`: lowercase SHA-256 of the DER server leaf on 8444.
+- `scope`: `address` is the approved `host:8444` and `serverSha256` is the
+  lowercase SHA-256 of the DER server leaf. SNI and SAN remain
+  `scope.qa.bench.invalid`. Both addresses require a DNS name, IPv4 or bracketed
+  IPv6 and the explicit port. They may use the same host. DNS grants no trust.
 
 The entry starts `serveBenchControl` in a new private temporary home. `ready`
 on stdout means listening, not proof of admission. SIGTERM or SIGINT cancels.
 After shutdown and home removal it prints `stopped`; exit 0 means driver release,
 not success or independent retirement. Any other exit or lost reply requires
-independent fencing and reconciliation. Destroy the microVM even after a crash.
+independent fencing and reconciliation. Destroy the box even after a crash.
 
 Only `POST /bench/v1/enroll`, `POST /bench/v1/control` and the signed node link
 `/node/link` are exposed. A nonce-bound pristine QA read and active custody precede
@@ -105,7 +113,11 @@ on a new submission. Only stage and revision stage return packs.
 
 The private native supervisor sends scope, durable ACKs, actual accepted input
 and both recursive emptiness observations directly to QA through the protected
-`evidence.sock`, not through these routes. The owner joins `delivered(dispatchId)`
+`evidence.sock`, not through these routes. The scope link also carries round
+records: timestamped dispatch and callback receipts, launch and input hashes,
+turn and review identifiers, review dispositions and verdict hashes, revision
+and merge records, checkout reconciliation and Git packs. It is not a transcript
+feed or an independent clock. The owner joins `delivered(dispatchId)`
 to that measured input. `reconcile(dispatchId, checks)` must return true after the
 durable turn and both `fresh` and `handoff` checks (`reason,head,treeDigest`);
 it must not wait for driver exit or seal. After fencing and retaining `change-N`,

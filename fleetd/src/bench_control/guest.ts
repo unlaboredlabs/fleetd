@@ -15,7 +15,8 @@ type Origins = {
   integrity: { relay: { origin: string } };
 };
 type Guest = Origins & {
-  listen: Listen; approval: Approval; bootstrap: string; tls: Leaf; observation: ObservationTLS; scopeServerSha256: string;
+  listen: Listen; approval: Approval; bootstrap: string; tls: Leaf; observation: ObservationTLS;
+  scope: { address: string; serverSha256: string };
 };
 
 export function fixedHub({ trial, issuer, integrity }: Origins) {
@@ -32,17 +33,18 @@ export function fixedHub({ trial, issuer, integrity }: Origins) {
 }
 
 export function startGuest(config: Guest) {
-  exact(config, "trial issuer integrity listen approval bootstrap tls observation scopeServerSha256");
+  exact(config, "trial issuer integrity listen approval bootstrap tls observation scope");
   const origin = fixedHub(config);
-  const { listen, approval, bootstrap, tls, observation, scopeServerSha256 } = config;
+  const { listen, approval, bootstrap, tls, observation, scope } = config;
   exact(tls, "cert key");
   exact(observation, "address ca caSha256 cert key clientSha256");
+  exact(scope, "address serverSha256");
   check(isIPv4(listen.host) && Number.isInteger(listen.port) && listen.port > 0 && listen.port <= 65535);
   const { expiresMs } = approval.expectation;
   check(typeof expiresMs === "number" && Number.isSafeInteger(expiresMs));
   const { leaf, expires } = localLeaf(tls, rootCertificate(observation), expiresMs, new URL(origin).hostname);
-  check(sha256(leaf.raw) !== observation.clientSha256 && sha256(leaf.raw) !== scopeServerSha256);
-  const connect = benchScopeTLS(observation, scopeServerSha256, expiresMs);
+  check(sha256(leaf.raw) !== observation.clientSha256 && sha256(leaf.raw) !== scope.serverSha256);
+  const connect = benchScopeTLS({ ...observation, address: scope.address }, scope.serverSha256, expiresMs);
   const directory = mkdtempSync(join(tmpdir(), "bench-control-"));
   const clean = () => rmSync(directory, { recursive: true, force: true });
   try {
