@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { landed } from "../src/hub/metrics/project.ts";
 import { upsertMerge } from "../src/hub/metrics/store.ts";
+import { catchUp } from "../src/hub/workspace_usage/fold.ts";
 import { period } from "../src/hub/workspace_usage/read.ts";
 import type { WorkspaceUsageOutput } from "../src/shared/contracts.ts";
 import { refusal, testHub } from "./people-kit.ts";
@@ -34,6 +35,23 @@ test("usage counts partial weeks exactly and credits agents to orders from the p
   expect(result.total).toMatchObject({ orders: 0, messages: 3, agents: 3 });
   expect(result.members.find((member) => member.person.personId === "p_maya")?.counts).toMatchObject({ agents: 2, messages: 3 });
   expect(result.members.find((member) => member.person.personId === "p_tom")?.counts.agents).toBe(1);
+});
+
+test("Usage keeps live counters, time and folded history current across page reads and the minute loop", async () => {
+  const kit = seeded(0);
+  const db = kit.hub.db.conn;
+  const first = await call(kit, 90);
+  expect(first.now.queued).toBe(2);
+  db.run("UPDATE tasks SET state = 'running' WHERE state = 'queued'");
+  db.run("INSERT INTO requests (n, project_key, kind, state, created_ms, data) VALUES (1, 'devbox/app', 'approval', 'open', 1000, '{}')");
+  expect((await call(kit, 90)).now).toEqual({ queued: 0, running: 2, waiting: 1 });
+  db.query("INSERT INTO time_rollups (day, scope, scope_id, cat, kind, ms, n) VALUES (?, 'fleet', '', 0, 2, 900, 1)").run(Math.floor(kit.now / 86_400_000) - 1);
+  expect((await call(kit, 90)).total).toEqual({ ...first.total, agentMs: first.total.agentMs + 900 });
+  db.query("UPDATE tasks SET state = 'failed', ended_at = ? WHERE state = 'running'").run(new Date(kit.now - 1000).toISOString());
+  expect(catchUp(kit.hub, "loop")).toBe(false);
+  expect((await call(kit, 90)).total.failed).toBe(first.total.failed + 2);
+  db.run("UPDATE tasks SET state = 'queued' WHERE state = 'failed'");
+  expect((await call(kit, 90)).total.failed).toBe(first.total.failed);
 });
 
 test("only the workspace's owners and admins may read it", async () => {

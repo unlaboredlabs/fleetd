@@ -621,7 +621,8 @@ export function selectThread(
   let newestFirst: ThreadRow[] = [];
   let openAsks: ReturnType<typeof openAskParts> = new Map();
   return (items: readonly ChatItem[]) => {
-    const newest = newestFirst[0];
+    const index = newestFirst.findIndex((row) => row.t !== "screen");
+    const newest = newestFirst[index];
     const last = items.at(-1);
     if (
       newest?.t === "item" && last?.state === "streaming" && last.author === "lead" &&
@@ -629,7 +630,7 @@ export function selectThread(
       items.length === arrivalItems.length && items.every((item, index) => index === items.length - 1 || item === arrivalItems[index])
     ) {
       newestFirst = newestFirst.slice();
-      newestFirst[0] = { ...newest, item: last };
+      newestFirst[index] = { ...newest, item: last };
     } else {
       newestFirst = withScreens(threadRows(items, worked, readSeq, {}, me), screens, hasOlder).reverse();
       openAsks = openAskParts(items);

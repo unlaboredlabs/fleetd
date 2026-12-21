@@ -169,12 +169,16 @@ export const KEY_FALLBACK_DAYS = 30;
 const dayRange = (list: readonly number[]): [number, number] => (list.length === 0 ? [1, 0] : [list[0]!, list[list.length - 1]!]);
 
 export async function read(q: Read, i: Inputs): Promise<WorkspaceUsageOutput> {
+  return (await readWithFacts(q, i)).out;
+}
+
+export async function readWithFacts(q: Read, i: Inputs, cachedFacts?: Rows["facts"]) {
   const frame = period(i);
   const { since, prevSince, until } = frame;
   const [allMin, allMax] = dayRange(frame.allDays);
   const [perMin, perMax] = dayRange(frame.periodDays);
   const [facts, perDay, merges, fleetMs, botMs, personMs, now, keyFallbacks, reviewSpans] = await Promise.all([
-    q<Rows["facts"][number]>(
+    cachedFacts ?? q<Rows["facts"][number]>(
       `WITH grouped AS (
          SELECT kind, machine_id, project_id, person_id, workstream_id, COUNT(*) AS n
          FROM usage_facts INDEXED BY usage_fact_groups
@@ -234,7 +238,7 @@ export async function read(q: Read, i: Inputs): Promise<WorkspaceUsageOutput> {
       [since, until],
     ),
   ]);
-  return assemble({ facts, perDay, merges, fleetMs, botMs, personMs, now, keyFallbacks, reviewSpans }, i, frame);
+  return { facts, out: assemble({ facts, perDay, merges, fleetMs, botMs, personMs, now, keyFallbacks, reviewSpans }, i, frame) };
 }
 
 /** The page's answer from the rows: the same figures wherever the rows came from. */

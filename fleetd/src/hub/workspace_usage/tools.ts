@@ -11,12 +11,14 @@ import { administrator } from "../people/tools.ts";
 import { people } from "../people/store.ts";
 import { tableVersion } from "../store/table_version.ts";
 import { isoMs } from "../store/time.ts";
-import { fold } from "./fold.ts";
-import { KEY_FALLBACK_DAYS, read } from "./read.ts";
+import { catchUp } from "./fold.ts";
+import { KEY_FALLBACK_DAYS, readWithFacts, type Rows } from "./read.ts";
 
 const DAY_MS = 86_400_000;
 type CachedUsage = {
   sig: string;
+  factSig: string;
+  facts: Rows["facts"] | undefined;
   now: number;
   maxFactAt: number;
   maxMergeAt: number;
@@ -25,9 +27,8 @@ type CachedUsage = {
   out: WorkspaceUsageOutput;
 };
 const usageCache = new WeakMap<Hub, Map<string, CachedUsage>>();
-const sourcesVersion = tableVersion("usage_sources", ["tasks", "workstreams", "requests", "chat_messages", "usage_facts", "usage_cursors", "people"]);
-const folded = new WeakMap<Hub, string>();
-const historyVersion = tableVersion("usage_history", ["usage_facts", "metric_merges", "time_rollups", "time_spans"]);
+const factsVersion = tableVersion("usage_counts", ["usage_facts"]);
+const historyVersion = tableVersion("usage_history", ["metric_merges", "time_rollups", "time_spans"]);
 
 /** Each bot's name by "<machine>/<project>", as the projects list reads it. */
 export function botNames(c: Database): Map<string, string> {
@@ -49,17 +50,8 @@ export function register(tools: Registry): void {
       );
     }
     // Whatever the loop hasn't folded yet (a year of history, the first time), a batch at a time between other work.
+    while (catchUp(hub, "read")) await Bun.sleep(0);
     const c = hub.db.conn;
-    if (folded.get(hub) !== sourcesVersion(c)) {
-      for (;;) {
-        const version = hub.db.transaction((conn) => (fold(conn) ? undefined : sourcesVersion(conn)));
-        if (version !== undefined) {
-          folded.set(hub, version);
-          break;
-        }
-        await Bun.sleep(0);
-      }
-    }
     const now = hub.clock.now();
     const tz = zone(input.tz);
     const days = input.days;
@@ -92,29 +84,27 @@ export function register(tools: Registry): void {
       .get()!;
     const peopleSig = peopleList.map((p) => `${p.personId}:${p.name}:${p.role}:${p.removedAt ?? ""}`).join("|");
     const botsSig = [...bots.entries()].map(([k, v]) => `${k}:${v}`).join("|");
-    const sig = `${historyVersion(c)}|${dateText(localDate(now, tz))}|${stats.q}|${stats.run}|${stats.w}|${stats.fb}|${stats.pr}|${peopleSig}|${botsSig}`;
+    const factSig = `${factsVersion(c)}|${dateText(localDate(now, tz))}`;
+    const sig = `${historyVersion(c)}|${stats.fb}|${stats.pr}|${peopleSig}|${botsSig}`;
     const cacheKey = `${days}\u0000${tz}`;
     let map = usageCache.get(hub);
     const cached = map?.get(cacheKey);
     const fbCutoff = now - KEY_FALLBACK_DAYS * DAY_MS;
+    const sameFacts = cached && cached.factSig === factSig && now >= cached.now && cached.maxFactAt < cached.now;
     if (
-      cached &&
+      sameFacts &&
       cached.sig === sig &&
-      now >= cached.now &&
-      cached.maxFactAt < cached.now &&
       cached.maxMergeAt < cached.now &&
       cached.maxSpanAt < cached.now &&
       (cached.oldestFallbackAt === undefined || cached.oldestFallbackAt >= fbCutoff)
     ) {
-      return { ...cached.out, until: isoMs(now) };
+      return { ...cached.out, until: isoMs(now), now: { queued: stats.q, running: stats.run, waiting: stats.w } };
     }
-    const out = await read(<T>(sql: string, params: (string | number)[]) => hub.db.read<T>(sql, params), {
-      now,
-      tz,
-      days,
-      people: peopleList,
-      bots,
-    });
+    const { out, facts } = await readWithFacts(
+      <T>(sql: string, params: (string | number)[]) => hub.db.read<T>(sql, params),
+      { now, tz, days, people: peopleList, bots },
+      sameFacts ? cached.facts : undefined,
+    );
     if (!map) {
       map = new Map();
       usageCache.set(hub, map);
@@ -124,7 +114,10 @@ export function register(tools: Registry): void {
       const t = Date.parse(line.at);
       return Number.isFinite(t) && (min === undefined || t < min) ? t : min;
     }, undefined);
-    map.set(cacheKey, { sig, now, maxFactAt: stats.mf, maxMergeAt: stats.mm, maxSpanAt: stats.ms, oldestFallbackAt, out });
+    map.set(cacheKey, {
+      sig, factSig, facts: facts.length <= 1_024 ? facts : undefined,
+      now, maxFactAt: stats.mf, maxMergeAt: stats.mm, maxSpanAt: stats.ms, oldestFallbackAt, out,
+    });
     return out;
   });
 }
