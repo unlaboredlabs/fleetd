@@ -19,65 +19,30 @@ export { DOWN_AFTER_MS, SWEEP_EVERY_MS } from "./rules.ts";
 /** The newest of a machine's outage events: seqs (0 when none), and when it last linked. */
 type Marks = { linked: number; down: number; back: number; linkedMs?: number };
 
-type OutageCache = {
-  lastSeq: number;
-  byMachine: Map<string, Marks>;
-};
-
-const EMPTY_MARKS: Marks = { linked: 0, down: 0, back: 0 };
-const caches = new WeakMap<Hub, OutageCache>();
-
-const OUTAGE_TYPES_SQL = "('machine.online', 'machine.degraded', 'machine.down', 'machine.back')";
-
-function applyMarkRow(byMachine: Map<string, Marks>, r: { machine_id: string; type: string; seq: number; at: number }): void {
-  let m = byMachine.get(r.machine_id);
-  if (!m) {
-    m = { linked: 0, down: 0, back: 0 };
-    byMachine.set(r.machine_id, m);
-  }
-  if (r.type === "machine.online" || r.type === "machine.degraded") {
-    if (r.seq > m.linked) {
-      m.linked = r.seq;
-      m.linkedMs = r.at;
-    }
-  } else if (r.type === "machine.down") {
-    if (r.seq > m.down) m.down = r.seq;
-  } else if (r.type === "machine.back") {
-    if (r.seq > m.back) m.back = r.seq;
-  }
-}
-
-/**
- * Keeps per-machine latest outage marks incrementally in memory, advancing only over events newer than `lastSeq`.
- * Rebuilds in one grouped query on cold start or if the event log was reset (`maxSeq < lastSeq`).
- */
-function allMarks(hub: Hub): Map<string, Marks> {
-  const maxSeq = hub.db.conn.query<{ seq: number | null }, []>("SELECT MAX(seq) AS seq FROM events").get()?.seq ?? 0;
-  let cache = caches.get(hub);
-  if (cache && maxSeq === cache.lastSeq) return cache.byMachine;
-  if (!cache || maxSeq < cache.lastSeq) {
-    const byMachine = new Map<string, Marks>();
-    for (const r of hub.db.all<{ machine_id: string; type: string; seq: number; at: number }>(
-      `SELECT machine_id, type, MAX(seq) AS seq, created_ms AS at FROM events
-       WHERE type IN ${OUTAGE_TYPES_SQL} AND machine_id IS NOT NULL
-       GROUP BY machine_id, type`,
-    )) {
-      applyMarkRow(byMachine, r);
-    }
-    cache = { lastSeq: maxSeq, byMachine };
-    caches.set(hub, cache);
-    return byMachine;
-  }
-  for (const r of hub.db.all<{ machine_id: string; type: string; seq: number; at: number }>(
-    `SELECT machine_id, type, MAX(seq) AS seq, created_ms AS at FROM events
-     WHERE type IN ${OUTAGE_TYPES_SQL} AND seq > ? AND machine_id IS NOT NULL
-     GROUP BY machine_id, type`,
-    [cache.lastSeq],
+function marks(hub: Hub, machine: string): Marks {
+  const rows = new Map<string, { seq: number; at: number }>();
+  // `+machine_id` reads the few machine.* events through events_by_type: on machine_id, SQLite walks every event the
+  // machine ever logged (440 ms on a busy hub, every SWEEP_EVERY_MS, with the hub stalled meanwhile).
+  for (const r of hub.db.all<{ type: string; seq: number; at: number }>(
+    `SELECT type, MAX(seq) AS seq, MAX(created_ms) AS at FROM events WHERE +machine_id = ?
+       AND type IN ('machine.online', 'machine.degraded', 'machine.offline', 'machine.down', 'machine.back')
+     GROUP BY type`,
+    [machine],
   )) {
-    applyMarkRow(cache.byMachine, r);
+    rows.set(r.type, { seq: r.seq, at: r.at });
   }
-  cache.lastSeq = maxSeq;
-  return cache.byMachine;
+  const seq = (k: string) => rows.get(k)?.seq ?? 0;
+  const at = (k: string) => rows.get(k)?.at;
+  // Rust's Option max: any time beats none.
+  const online = at("machine.online");
+  const degraded = at("machine.degraded");
+  const linkedMs = online === undefined ? degraded : degraded === undefined ? online : Math.max(online, degraded);
+  return {
+    linked: Math.max(seq("machine.online"), seq("machine.degraded")),
+    down: seq("machine.down"),
+    back: seq("machine.back"),
+    ...(linkedMs === undefined ? {} : { linkedMs }),
+  };
 }
 
 /**
@@ -85,22 +50,14 @@ function allMarks(hub: Hub): Map<string, Marks> {
  * before then. Later ones (a hub restart's, say) don't move it.
  */
 function outageFrom(hub: Hub, machine: string, before: number): number | undefined {
-  const lastLink =
-    hub.db.conn
-      .query<{ seq: number | null }, [string, number]>(
-        `SELECT MAX(seq) AS seq FROM (
-           SELECT seq FROM (SELECT seq FROM events WHERE type = 'machine.online' AND +machine_id = ?1 AND seq < ?2 ORDER BY seq DESC LIMIT 1)
-           UNION ALL
-           SELECT seq FROM (SELECT seq FROM events WHERE type = 'machine.degraded' AND +machine_id = ?1 AND seq < ?2 ORDER BY seq DESC LIMIT 1)
-         )`,
-      )
-      .get(machine, before)?.seq ?? 0;
   return (
     hub.db.conn
       .query<{ at: number | null }, [string, number]>(
-        `SELECT MIN(created_ms) AS at FROM events WHERE type = 'machine.offline' AND +machine_id = ?1 AND seq > ?2`,
+        `SELECT MIN(created_ms) AS at FROM events WHERE machine_id = ?1 AND type = 'machine.offline'
+           AND seq > (SELECT COALESCE(MAX(seq), 0) FROM events WHERE machine_id = ?1
+                        AND type IN ('machine.online', 'machine.degraded') AND seq < ?2)`,
       )
-      .get(machine, lastLink)?.at ?? undefined
+      .get(machine, before)?.at ?? undefined
   );
 }
 
@@ -117,11 +74,8 @@ function append(hub: Hub, type: "machine.down" | "machine.back", m: Machine, now
 /** One look at every machine: pages each one down past DOWN_AFTER_MS, and says each paged one is back. */
 export function sweep(hub: Hub): void {
   const now = hub.clock.now();
-  const machines = store(hub).machinesList();
-  if (machines.length === 0) return;
-  const byMachine = allMarks(hub);
-  for (const m of machines) {
-    const k = byMachine.get(m.machineId) ?? EMPTY_MARKS;
+  for (const m of store(hub).machinesList()) {
+    const k = marks(hub, m.machineId);
     const paged = k.down > k.linked;
     if (m.status === "offline") {
       if (paged) continue;

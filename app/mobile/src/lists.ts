@@ -74,38 +74,16 @@ export const mine = (r: HumanRequest, me: string | undefined): boolean => r.for 
 export const waitsOnMe = (chat: ProjectChatState | undefined, me: string | undefined): boolean =>
   chat?.needsYou === true && (chat.needsYouFor === undefined || me === undefined || chat.needsYouFor.includes(me));
 
-interface OpenBucket {
-  readonly approvals: HumanRequest[];
-  readonly signIns: HumanRequest[];
-  readonly secrets: HumanRequest[];
-}
+const openFor = (key: Key, requests: readonly HumanRequest[] | undefined, kind: HumanRequest["kind"], me: string | undefined): number =>
+  requests?.filter((r) => r.state === "open" && r.kind === kind && keyOf(r.projectRef) === key && mine(r, me)).length ?? 0;
 
-/** Single-pass O(R) index of open requests addressed to `me`, grouped by project key (replaces 5xP linear scans). */
-const indexOpenRequests = (requests: readonly HumanRequest[] | undefined, me: string | undefined): Map<Key, OpenBucket> => {
-  const map = new Map<Key, OpenBucket>();
-  if (requests === undefined || requests.length === 0) return map;
-  for (let i = 0; i < requests.length; i++) {
-    const r = requests[i]!;
-    if (r.state !== "open" || !mine(r, me)) continue;
-    const key = keyOf(r.projectRef);
-    let bucket = map.get(key);
-    if (bucket === undefined) {
-      bucket = { approvals: [], signIns: [], secrets: [] };
-      map.set(key, bucket);
-    }
-    if (r.kind === "approval") bucket.approvals.push(r);
-    if (r.secureInput?.signIn !== undefined) bucket.signIns.push(r);
-    else if (r.kind === "secret") bucket.secrets.push(r);
-  }
-  return map;
-};
-
-const wantFromBucket = (bucket: OpenBucket | undefined, needsYou: boolean): string | undefined => {
-  const approvals = bucket?.approvals.length ?? 0;
+const wantOf = (key: Key, needsYou: boolean, requests: readonly HumanRequest[] | undefined, me: string | undefined): string | undefined => {
+  // A sign-in form is filled in here; any other secret only on the desktop.
+  const signIns = requests?.filter((r) => r.state === "open" && r.secureInput?.signIn !== undefined && keyOf(r.projectRef) === key && mine(r, me)).length ?? 0;
+  const secrets = openFor(key, requests, "secret", me) - signIns;
+  const approvals = openFor(key, requests, "approval", me);
   if (approvals > 0) return `${plural(approvals, "approval", "approvals")} waiting`;
-  const signIns = bucket?.signIns.length ?? 0;
   if (signIns > 0) return `${plural(signIns, "sign-in", "sign-ins")} to fill in`;
-  const secrets = bucket?.secrets.length ?? 0;
   if (secrets > 0) return `${plural(secrets, "secret", "secrets")} to enter on the desktop`;
   return needsYou ? "Waiting for your reply" : undefined;
 };
@@ -123,16 +101,18 @@ const waitingAs = (w: Waiting): Waiting => {
   return w;
 };
 
-/** What waits on you in a chat, as its row's line says it: the same order as wantFromBucket. */
-const waitingFromBucket = (bucket: OpenBucket | undefined, needsYou: boolean): Waiting | undefined => {
+/** What waits on you in a chat, as its row's line says it: the same order as wantOf. */
+const waitingOf = (key: Key, needsYou: boolean, requests: readonly HumanRequest[] | undefined, me: string | undefined): Waiting | undefined => {
+  const open = requests?.filter((r) => r.state === "open" && keyOf(r.projectRef) === key && mine(r, me)) ?? [];
+  const approvals = open.filter((r) => r.kind === "approval");
+  const signIns = open.filter((r) => r.secureInput?.signIn !== undefined);
+  const secrets = open.filter((r) => r.kind === "secret" && r.secureInput?.signIn === undefined);
   const first = (rs: readonly HumanRequest[], kind: Waiting["kind"], elsewhere = false): Waiting =>
     waitingAs({ kind, count: rs.length, what: rs[0] === undefined ? undefined : requestWhat(rs[0]), ...(elsewhere ? { elsewhere } : {}) });
-  if (bucket !== undefined) {
-    if (bucket.approvals.length > 0) return first(bucket.approvals, "approve");
-    if (bucket.signIns.length > 0) return first(bucket.signIns, "signIn");
-    // A secret other than a sign-in is entered only on the desktop.
-    if (bucket.secrets.length > 0) return first(bucket.secrets, "secret", true);
-  }
+  if (approvals.length > 0) return first(approvals, "approve");
+  if (signIns.length > 0) return first(signIns, "signIn");
+  // A secret other than a sign-in is entered only on the desktop.
+  if (secrets.length > 0) return first(secrets, "secret", true);
   return needsYou ? waitingAs({ kind: "reply", count: 1 }) : undefined;
 };
 
@@ -169,56 +149,32 @@ const lineOf = (item: ChatItem): string => {
 /** How many of a chat's newest messages a preview looks through first: an opened chat holds up to 2000. */
 const PREVIEW_TAIL = 20;
 
-interface PreviewCacheEntry {
-  readonly chat: Chat | undefined;
-  readonly latest: readonly ChatMessage[] | undefined;
-  readonly sends: readonly import("./desktop").ChatSend[] | undefined;
-  readonly preview: string | undefined;
-}
-const PREVIEW_CACHE_MAX = 256;
-const previewCache = new Map<Key, PreviewCacheEntry>();
-
 const previewFor = (s: Partial<Pick<State, "chats" | "sends" | "latest">>, key: Key): string | undefined => {
-  const rawChat = s.chats?.[key];
-  const rawLatest = s.latest?.[key];
-  const rawSends = s.sends?.[key];
-  const cached = previewCache.get(key);
-  if (cached !== undefined && cached.chat === rawChat && cached.latest === rawLatest && cached.sends === rawSends) {
-    return cached.preview;
-  }
   const chat = knownChat(s, key);
-  let result: string | undefined;
-  if (chat !== undefined) {
-    const sends = rawSends ?? [];
-    const newest = (c: Chat): string | undefined => {
-      const items = chatItems(c, sends);
-      for (let i = items.length - 1; i >= 0; i--) {
-        const item = items[i];
-        // fleetd's own lines say nothing here; a message of yours or the lead's moved in from before the chat does.
-        if (item === undefined || (item.kind === "event" && (item.message === undefined || !sayable(item.message)))) continue;
-        const line = lineOf(item);
-        if (line !== "") return line;
-      }
-      return undefined;
-    };
-    // Read, with nothing in it to show: "", not undefined, which is "not read yet".
-    if (chat.messages.length <= PREVIEW_TAIL) {
-      result = newest(chat) ?? "";
-    } else {
-      const tail = chat.messages.slice(-PREVIEW_TAIL);
-      const before = chat.messages.length - PREVIEW_TAIL;
-      // A stream whose message is older than the tail isn't the newest line (chatItems would put it last).
-      const older = (id: string): boolean => {
-        const at = chat.messages.findIndex((m) => m.messageId === id);
-        return at !== -1 && at < before;
-      };
-      const streams = Object.fromEntries(Object.entries(chat.streams).filter(([id]) => !older(id)));
-      result = newest({ ...chat, messages: tail, streams }) ?? newest(chat) ?? "";
+  if (chat === undefined) return undefined;
+  const sends = s.sends?.[key] ?? [];
+  const newest = (c: Chat): string | undefined => {
+    const items = chatItems(c, sends);
+    for (let i = items.length - 1; i >= 0; i--) {
+      const item = items[i];
+      // fleetd's own lines say nothing here; a message of yours or the lead's moved in from before the chat does.
+      if (item === undefined || (item.kind === "event" && (item.message === undefined || !sayable(item.message)))) continue;
+      const line = lineOf(item);
+      if (line !== "") return line;
     }
-  }
-  if (previewCache.size >= PREVIEW_CACHE_MAX) previewCache.delete(previewCache.keys().next().value as Key);
-  previewCache.set(key, { chat: rawChat, latest: rawLatest, sends: rawSends, preview: result });
-  return result;
+    return undefined;
+  };
+  // Read, with nothing in it to show: "", not undefined, which is "not read yet".
+  if (chat.messages.length <= PREVIEW_TAIL) return newest(chat) ?? "";
+  const tail = chat.messages.slice(-PREVIEW_TAIL);
+  const before = chat.messages.length - PREVIEW_TAIL;
+  // A stream whose message is older than the tail isn't the newest line (chatItems would put it last).
+  const older = (id: string): boolean => {
+    const at = chat.messages.findIndex((m) => m.messageId === id);
+    return at !== -1 && at < before;
+  };
+  const streams = Object.fromEntries(Object.entries(chat.streams).filter(([id]) => !older(id)));
+  return newest({ ...chat, messages: tail, streams }) ?? newest(chat) ?? "";
 };
 
 /** Who spoke last first, as Messages orders chats. */
@@ -227,22 +183,19 @@ const byRecent = (a: Row, b: Row): number => b.at.localeCompare(a.at) || a.proje
 /** Undefined until the projects loaded: not "no projects". The chats read so far give the rows' previews. */
 export const lists = (s: Pick<State, "projects" | "chatStates" | "requests" | "billingHeld"> & Partial<Pick<State, "chats" | "sends" | "latest" | "me" | "running">>): Lists | undefined => {
   if (s.projects === undefined) return undefined;
-  const openByKey = indexOpenRequests(s.requests, s.me);
   const rows = Object.entries(s.projects)
     .map(([key, project]): Row => {
       const chat = s.chatStates[key];
       const blocked = chat?.leadWorking === true && s.billingHeld?.[leadLaneId(project)] !== undefined;
-      const bucket = openByKey.get(key);
-      const needsMe = waitsOnMe(chat, s.me);
       return {
         key,
         project,
         archived: isArchived(project),
-        want: wantFromBucket(bucket, needsMe),
-        waiting: waitingFromBucket(bucket, needsMe),
+        want: wantOf(key, waitsOnMe(chat, s.me), s.requests, s.me),
+        waiting: waitingOf(key, waitsOnMe(chat, s.me), s.requests, s.me),
         status: blocked ? "Blocked" : chat?.status?.line,
         working: !blocked && chat?.leadWorking === true,
-        approvals: bucket?.approvals.length ?? 0,
+        approvals: openFor(key, s.requests, "approval", s.me),
         preview: previewFor(s, key),
         running: s.running?.[key] ?? 0,
         empty: (s.chats?.[key]?.messages.length ?? s.latest?.[key]?.length) === 0,
@@ -326,23 +279,19 @@ const waitingFirst = (a: Row, b: Row): number => Number(b.want !== undefined) - 
 export const chatList = (s: Parameters<typeof lists>[0], prefs: Prefs, filter: Filter = "all", pinned: readonly Key[] = []): readonly ChatRow[] | undefined => {
   const all = lists(s);
   if (all === undefined) return undefined;
-  const pinnedRank = new Map<Key, number>();
-  for (let i = 0; i < pinned.length; i++) pinnedRank.set(pinned[i]!, i);
-  const mutedSet = new Set(prefs.muted);
-  const unreadSet = new Set(prefs.unread);
   const rows = [...(filter === "archived" ? all.archived : [...all.needsYou, ...all.chats])]
     .map((r): ChatRow => {
       const held = knownChat(s, r.key)?.messages ?? [];
       return {
         ...r,
-        pinned: pinnedRank.has(r.key),
-        muted: mutedSet.has(r.key),
+        pinned: pinned.includes(r.key),
+        muted: prefs.muted.includes(r.key),
         unread: unreadCount(prefs, r.key, s.chatStates[r.key]?.lastSeq, held),
-        markedUnread: unreadSet.has(r.key),
+        markedUnread: prefs.unread.includes(r.key),
         lastSeq: s.chatStates[r.key]?.lastSeq ?? 0,
       };
     })
-    .sort((a, b) => waitingFirst(a, b) || (a.pinned && b.pinned ? (pinnedRank.get(a.key) ?? 0) - (pinnedRank.get(b.key) ?? 0) : a.pinned ? -1 : b.pinned ? 1 : byRecent(a, b)));
+    .sort((a, b) => waitingFirst(a, b) || (a.pinned && b.pinned ? pinned.indexOf(a.key) - pinned.indexOf(b.key) : a.pinned ? -1 : b.pinned ? 1 : byRecent(a, b)));
   switch (filter) {
     case "all":
       return rows;

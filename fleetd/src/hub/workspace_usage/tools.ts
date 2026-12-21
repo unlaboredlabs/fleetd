@@ -6,10 +6,10 @@ import type { WorkspaceUsageOutput } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Registry } from "../api/registry.ts";
+import { metricsVersion } from "../metrics/store.ts";
 import { dateText, localDate, zone } from "../metrics/zone.ts";
 import { administrator } from "../people/tools.ts";
 import { people } from "../people/store.ts";
-import { tableVersion } from "../store/table_version.ts";
 import { isoMs } from "../store/time.ts";
 import { fold } from "./fold.ts";
 import { KEY_FALLBACK_DAYS, read } from "./read.ts";
@@ -25,9 +25,6 @@ type CachedUsage = {
   out: WorkspaceUsageOutput;
 };
 const usageCache = new WeakMap<Hub, Map<string, CachedUsage>>();
-const sourcesVersion = tableVersion("usage_sources", ["tasks", "workstreams", "requests", "chat_messages", "usage_facts", "usage_cursors", "people"]);
-const folded = new WeakMap<Hub, string>();
-const historyVersion = tableVersion("usage_history", ["usage_facts", "metric_merges", "time_rollups", "time_spans"]);
 
 /** Each bot's name by "<machine>/<project>", as the projects list reads it. */
 export function botNames(c: Database): Map<string, string> {
@@ -49,27 +46,22 @@ export function register(tools: Registry): void {
       );
     }
     // Whatever the loop hasn't folded yet (a year of history, the first time), a batch at a time between other work.
-    const c = hub.db.conn;
-    if (folded.get(hub) !== sourcesVersion(c)) {
-      for (;;) {
-        const version = hub.db.transaction((conn) => (fold(conn) ? undefined : sourcesVersion(conn)));
-        if (version !== undefined) {
-          folded.set(hub, version);
-          break;
-        }
-        await Bun.sleep(0);
-      }
-    }
+    while (hub.db.transaction((c) => fold(c))) await Bun.sleep(0);
     const now = hub.clock.now();
     const tz = zone(input.tz);
     const days = input.days;
+    const c = hub.db.conn;
     const peopleList = people(hub).list(true);
     const bots = botNames(c);
     const stats = c
       .query<
         {
+          f: string;
           mf: number;
+          m: string;
           mm: number;
+          r: string;
+          s: string;
           ms: number;
           q: number;
           run: number;
@@ -80,8 +72,13 @@ export function register(tools: Registry): void {
         []
       >(
         `SELECT
+           (SELECT COUNT(*) || ',' || COALESCE(MAX(at_ms), 0) || ',' || COUNT(person_id) FROM usage_facts) AS f,
            (SELECT COALESCE(MAX(at_ms), -1) FROM usage_facts) AS mf,
+           (SELECT COUNT(*) || ',' || COALESCE(MAX(merged_ms), 0) || ',' || COALESCE(SUM(requested_ms), 0) FROM metric_merges) AS m,
            (SELECT COALESCE(MAX(merged_ms), -1) FROM metric_merges) AS mm,
+           (SELECT COUNT(*) || ',' || COALESCE(SUM(ms), 0) FROM time_rollups) AS r,
+           (SELECT COUNT(*) || ',' || COALESCE(MAX(id), 0) || ',' || COALESCE(SUM(CASE WHEN end_ms IS NULL THEN 1 ELSE 0 END), 0)
+              || ',' || COALESCE(SUM(end_ms), 0) FROM time_spans WHERE role = 'reviewer' AND kind = 1) AS s,
            (SELECT COALESCE(MAX(start_ms), -1) FROM time_spans WHERE role = 'reviewer' AND kind = 1) AS ms,
            (SELECT COUNT(*) FROM tasks WHERE state = 'queued') AS q,
            (SELECT COUNT(*) FROM tasks WHERE state = 'running') AS run,
@@ -92,7 +89,7 @@ export function register(tools: Registry): void {
       .get()!;
     const peopleSig = peopleList.map((p) => `${p.personId}:${p.name}:${p.role}:${p.removedAt ?? ""}`).join("|");
     const botsSig = [...bots.entries()].map(([k, v]) => `${k}:${v}`).join("|");
-    const sig = `${historyVersion(c)}|${dateText(localDate(now, tz))}|${stats.q}|${stats.run}|${stats.w}|${stats.fb}|${stats.pr}|${peopleSig}|${botsSig}`;
+    const sig = `v${metricsVersion(c)}|${dateText(localDate(now, tz))}|${stats.f}|${stats.m}|${stats.r}|${stats.s}|${stats.q}|${stats.run}|${stats.w}|${stats.fb}|${stats.pr}|${peopleSig}|${botsSig}`;
     const cacheKey = `${days}\u0000${tz}`;
     let map = usageCache.get(hub);
     const cached = map?.get(cacheKey);

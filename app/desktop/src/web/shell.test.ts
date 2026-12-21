@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HubFrame } from "../shared/hub";
 import type { ConnectionEvents, Transport } from "../main/hub/link";
-import { createWebShell, followBrowser, frameUrl, type WebDeps } from "./shell";
+import { createWebShell, frameUrl, type WebDeps } from "./shell";
 import { type WebSession } from "./session";
 
 const ORIGIN = "https://app.fleetd.dev";
@@ -234,47 +234,5 @@ describe("the web shell", () => {
     expect(await opened).toEqual({ ok: true });
     expect(t.saved.map((s) => [s.name, s.blob.type])).toEqual([["report.pdf", "application/octet-stream"]]);
     expect(heard.at(-1)).toBe(1);
-  });
-
-  it("pauses sleep polling while the tab is hidden and notifies hubs on visibility changes", () => {
-    const shownCalls: boolean[] = [];
-    const hubs = [{ woke: () => undefined, shown: (v: boolean) => void shownCalls.push(v), check: () => undefined, probe: () => undefined }] as unknown as Parameters<typeof followBrowser>[0];
-    const docListeners = new Map<string, () => void>();
-    const winListeners = new Map<string, () => void>();
-    let visibilityState: DocumentVisibilityState = "visible";
-    let ticks = 0;
-    const target = {
-      addEventListener: (ev: string, fn: () => void) => void winListeners.set(ev, fn),
-      setInterval: (fn: () => void, ms?: number) =>
-        globalThis.setInterval(() => {
-          ticks++;
-          fn();
-        }, ms),
-      clearInterval: (id: ReturnType<typeof setInterval>) => globalThis.clearInterval(id),
-      document: {
-        get visibilityState() {
-          return visibilityState;
-        },
-        addEventListener: (ev: string, fn: () => void) => void docListeners.set(ev, fn),
-      },
-    } as unknown as Parameters<typeof followBrowser>[1];
-    followBrowser(hubs, target);
-    vi.advanceTimersByTime(10_000);
-    expect(ticks).toBe(2); // 5 s interval while visible
-
-    // Hide tab: timer stops completely (0 background ticks over 10 minutes).
-    visibilityState = "hidden";
-    docListeners.get("visibilitychange")?.();
-    expect(shownCalls).toEqual([false]);
-    const ticksBeforeHide = ticks;
-    vi.advanceTimersByTime(600_000);
-    expect(ticks).toBe(ticksBeforeHide);
-
-    // Tab returns: notifies hubs and resumes visible timer.
-    visibilityState = "visible";
-    docListeners.get("visibilitychange")?.();
-    expect(shownCalls).toEqual([false, true]);
-    vi.advanceTimersByTime(5_000);
-    expect(ticks).toBe(ticksBeforeHide + 1);
   });
 });

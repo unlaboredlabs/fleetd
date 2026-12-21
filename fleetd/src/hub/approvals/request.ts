@@ -32,7 +32,6 @@ export type RequestFilter = {
   projectRef?: ProjectRef;
   states?: RequestState[];
   kind?: RequestKind;
-  purchasesOnly?: boolean;
   limit: number;
 };
 

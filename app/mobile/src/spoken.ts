@@ -6,30 +6,8 @@ import { agentName } from "./chatView";
 import type { ChatItem } from "./desktop";
 import { parseMarkdown, plainText, type Block, type Inline } from "./markdown";
 
-const SPOKEN_CACHE_MAX = 256;
-const spokenCache = new Map<string, string>();
-const actionsCache = new Map<string, readonly BubbleAction[]>();
-const NO_ACTIONS: readonly BubbleAction[] = [];
-
-const cacheSet = <V>(map: Map<string, V>, key: string, value: V): void => {
-  if (map.size >= SPOKEN_CACHE_MAX) {
-    let drop = SPOKEN_CACHE_MAX >> 2;
-    for (const k of map.keys()) {
-      map.delete(k);
-      if (--drop <= 0) break;
-    }
-  }
-  map.set(key, value);
-};
-
 /** A bubble's words as said: its markdown's text, a table row by row with each value after its column's name. */
-export const spokenText = (source: string): string => {
-  const hit = spokenCache.get(source);
-  if (hit !== undefined) return hit;
-  const out = parseMarkdown(source).map(spokenBlock).filter((s) => s !== "").join("\n");
-  cacheSet(spokenCache, source, out);
-  return out;
-};
+export const spokenText = (source: string): string => parseMarkdown(source).map(spokenBlock).filter((s) => s !== "").join("\n");
 
 const spokenBlock = (b: Block): string => {
   switch (b.t) {
@@ -57,19 +35,7 @@ export const bubbleLabel = (who: string, words: string, at: string): string => `
 /** What VoiceOver can do inside a bubble besides its menu: open each link, copy each code block. */
 export type BubbleAction = { readonly t: "open"; readonly label: string; readonly url: string } | { readonly t: "copy"; readonly label: string; readonly text: string };
 
-/** Fast check for whether `source` could contain any link or fenced code block (the only items bubbleActions extracts). */
-const mayHaveBubbleActions = (source: string): boolean =>
-  source.includes("```") ||
-  source.includes("~~~") ||
-  source.includes("://") ||
-  source.includes("mailto:") ||
-  source.includes("artifact:") ||
-  source.includes("](");
-
-export const bubbleActions = (source: string): readonly BubbleAction[] => {
-  if (!mayHaveBubbleActions(source)) return NO_ACTIONS;
-  const hit = actionsCache.get(source);
-  if (hit !== undefined) return hit;
+export const bubbleActions = (source: string): BubbleAction[] => {
   const urls: string[] = [];
   const codes: string[] = [];
   const inline = (xs: readonly Inline[]): void => {
@@ -87,18 +53,12 @@ export const bubbleActions = (source: string): readonly BubbleAction[] => {
     else if (b.t === "code" && b.lang !== "fleetd-block") codes.push(b.text);
   };
   parseMarkdown(source).forEach(block);
-  if (urls.length === 0 && codes.length === 0) {
-    cacheSet(actionsCache, source, NO_ACTIONS);
-    return NO_ACTIONS;
-  }
   // Two links to one site are told apart by their path.
   const hosts = urls.map(hostOf);
-  const result: readonly BubbleAction[] = [
+  return [
     ...urls.map((url, i): BubbleAction => ({ t: "open", label: `Open ${hosts.filter((h) => h === hosts[i]).length > 1 ? shortUrl(url) : hosts[i]}`, url })),
     ...codes.map((text, i): BubbleAction => ({ t: "copy", label: codes.length > 1 ? `Copy Code ${String(i + 1)}` : "Copy Code", text })),
   ];
-  cacheSet(actionsCache, source, result);
-  return result;
 };
 
 const hostOf = (url: string): string => {

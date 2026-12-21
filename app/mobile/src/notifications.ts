@@ -17,12 +17,10 @@ import {
   CATEGORIES,
   CATEGORY_SUMMARIES,
   CHANNELS,
-  getLiveClient,
   inApp,
   opensRoute,
   readClears,
   pushedPayload,
-  setLiveClient,
   tapRoute,
   withHub,
   type Acted,
@@ -35,7 +33,6 @@ import {
 import { onPrefs } from "./prefsStore";
 import { switchesNow } from "./notifySwitchesStore";
 import { TEST_NOTIFICATION } from "./notifySwitches";
-import type { KeyPair } from "./seal";
 import type { Key } from "./store";
 import { loadPaired, loadPushDevice, loadPushKeys, pushKeys, savePushDevice } from "./vault";
 
@@ -44,23 +41,10 @@ const TASK = "fleetd-push";
 /** The chat on screen, whose notifications don't show while the app is open (push.ts inApp). */
 let onScreen: Key | null = null;
 
-/** In-memory cache of the phone's push keypair to avoid repeated SecureStore + X25519 derivation per notification. */
-let cachedKeys: KeyPair | null = null;
-const getKeys = async (fresh = false): Promise<KeyPair | null> => {
-  if (!fresh && cachedKeys !== null) return cachedKeys;
-  const loaded = await loadPushKeys();
-  cachedKeys = loaded;
-  return loaded;
-};
-
 export const pushDeps: PushDeps = {
   platform: Platform.OS === "ios" ? "ios" : "android",
   deviceName: Device.deviceName ?? (Platform.OS === "ios" ? "iPhone" : "Android phone"),
-  keys: async () => {
-    const pair = await pushKeys();
-    cachedKeys = pair;
-    return pair;
-  },
+  keys: pushKeys,
   token: async () => {
     // Never asks in the screens run's simulator build (mac.yml's ios screens, app/mobile/scripts/screens.sh): its
     // driver can't answer a system prompt on the iPhone Duo simulator. Unset, and so gone, in every other build.
@@ -83,7 +67,6 @@ export const pushDeps: PushDeps = {
   onScreen: (key) => {
     onScreen = key;
   },
-  onClient: setLiveClient,
 };
 
 /** Settings' Send a test: one shown now on this phone, whatever the switches say. */
@@ -95,25 +78,15 @@ export const sendTest = async (): Promise<void> => {
 /** iOS's (or Android's) own prompt, asked once the person chose to turn notifications on: whether they're allowed. */
 export const askNotifications = async (): Promise<boolean> => (await Notifications.requestPermissionsAsync()).granted;
 
-let channelsPromise: Promise<void> | null = null;
-const channels = (): Promise<void> => {
-  if (channelsPromise !== null) return channelsPromise;
-  channelsPromise = Promise.all(
-    Object.entries(CHANNELS).map(([id, channel]) =>
-      Notifications.setNotificationChannelAsync(id, {
-        name: channel.name,
-        importance: channel.sound ? Notifications.AndroidImportance.HIGH : Notifications.AndroidImportance.LOW,
-        sound: channel.sound ? "default" : null,
-        enableVibrate: channel.sound,
-      }),
-    ),
-  )
-    .then(() => undefined)
-    .catch((err) => {
-      channelsPromise = null;
-      throw err;
+const channels = async (): Promise<void> => {
+  for (const [id, channel] of Object.entries(CHANNELS)) {
+    await Notifications.setNotificationChannelAsync(id, {
+      name: channel.name,
+      importance: channel.sound ? Notifications.AndroidImportance.HIGH : Notifications.AndroidImportance.LOW,
+      sound: channel.sound ? "default" : null,
+      enableVibrate: channel.sound,
     });
-  return channelsPromise;
+  }
 };
 
 const post = async (shown: Shown): Promise<void> => {
@@ -135,7 +108,7 @@ const post = async (shown: Shown): Promise<void> => {
 
 const link = async (): Promise<HubLink | null> => {
   const paired = await loadPaired();
-  return paired === null ? null : { hub: paired.hub, key: paired.key, transport: webSocketTransport, liveClient: getLiveClient };
+  return paired === null ? null : { hub: paired.hub, key: paired.key, transport: webSocketTransport };
 };
 
 const newId = (): string => `n${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
@@ -154,11 +127,7 @@ const onResponse = async (response: Notifications.NotificationResponse): Promise
   if (opensRoute(response.actionIdentifier, Notifications.DEFAULT_ACTION_IDENTIFIER) || acted.has(once)) return;
   acted.add(once);
   const trigger = request.trigger as { payload?: unknown } | null;
-  let payload = pushedPayload(trigger?.payload, request.content.data, null);
-  if (payload === null) {
-    payload = pushedPayload(trigger?.payload, request.content.data, await getKeys());
-    if (payload === null && cachedKeys !== null) payload = pushedPayload(trigger?.payload, request.content.data, await getKeys(true));
-  }
+  const payload = pushedPayload(trigger?.payload, request.content.data, await loadPushKeys());
   const a = payload === null ? undefined : actOf(response.actionIdentifier, response.userText, payload);
   const hub = await link();
   if (payload === null || a === undefined || hub === null) return;
@@ -194,24 +163,15 @@ const categories = async (): Promise<void> => {
 };
 
 /** Where a shown notification goes, as a tap would. */
-const routeOfShown = (request: Notifications.NotificationRequest, keys: KeyPair | null): Route | undefined =>
+const routeOfShown = (request: Notifications.NotificationRequest, keys: Awaited<ReturnType<typeof loadPushKeys>>): Route | undefined =>
   tapRoute(request.content.data, (request.trigger as { payload?: unknown } | null)?.payload, keys);
 
 /** A chat read here: its messages go from Notification Center, as Messages clears a conversation once read. */
 const clearRead = async (key: Key): Promise<void> => {
-  const presented = await Notifications.getPresentedNotificationsAsync();
-  if (presented.length === 0) return;
-  let keys: KeyPair | null | undefined;
-  const dismiss: string[] = [];
-  for (const n of presented) {
-    let route = routeOfShown(n.request, null);
-    if (route === undefined) {
-      if (keys === undefined) keys = await getKeys();
-      route = routeOfShown(n.request, keys);
-    }
-    if (readClears(route, key)) dismiss.push(n.request.identifier);
+  const keys = await loadPushKeys();
+  for (const n of await Notifications.getPresentedNotificationsAsync()) {
+    if (readClears(routeOfShown(n.request, keys), key)) await Notifications.dismissNotificationAsync(n.request.identifier);
   }
-  if (dismiss.length > 0) await Promise.all(dismiss.map((id) => Notifications.dismissNotificationAsync(id)));
 };
 
 /** The badge again from the hub: as the app goes behind, after the person acted in it. */
@@ -228,8 +188,7 @@ const refreshBadge = async (): Promise<void> => {
 TaskManager.defineTask<Notifications.NotificationTaskPayload>(TASK, async ({ data }) => {
   if (Platform.OS !== "android") return;
   if ("actionIdentifier" in data) return onResponse(data);
-  let shown = androidShown(data, await getKeys());
-  if (shown === null && cachedKeys !== null) shown = androidShown(data, await getKeys(true));
+  const shown = androidShown(data, await loadPushKeys());
   if (shown !== null) await post(shown);
 });
 
@@ -243,12 +202,7 @@ export const setUpNotifications = (): void => {
       const words = (n.request.content.title ?? "") !== "" || (n.request.content.body ?? "") !== "";
       // The chat on screen only counts while the app is in front: Android's task posts with it behind too.
       const looking = AppState.currentState === "active" ? onScreen : null;
-      let route: Route | undefined;
-      if (words && looking !== null) {
-        route = routeOfShown(n.request, null);
-        if (route === undefined) route = routeOfShown(n.request, await getKeys());
-      }
-      const show = words && (looking === null || inApp(route, looking));
+      const show = words && (looking === null || inApp(routeOfShown(n.request, await loadPushKeys()), looking));
       return { shouldShowBanner: show, shouldShowList: show, shouldPlaySound: show && n.request.content.sound !== null, shouldSetBadge: true };
     },
   });
@@ -283,14 +237,8 @@ export const useTappedRoute = (onRoute: (route: Route) => void): void => {
     if (!opensRoute(response.actionIdentifier, Notifications.DEFAULT_ACTION_IDENTIFIER)) return;
     const request = response.notification.request;
     const trigger = request.trigger as { payload?: unknown } | null;
-    const direct = tapRoute(request.content.data, trigger?.payload, null);
-    if (direct !== undefined) {
-      onRoute(direct);
-      return;
-    }
-    void getKeys().then(async (keys) => {
-      let route = tapRoute(request.content.data, trigger?.payload, keys);
-      if (route === undefined && cachedKeys !== null) route = tapRoute(request.content.data, trigger?.payload, await getKeys(true));
+    void loadPushKeys().then((keys) => {
+      const route = tapRoute(request.content.data, trigger?.payload, keys);
       if (route !== undefined) onRoute(route);
     });
     // Once per response: the screen's callback changes with each render.

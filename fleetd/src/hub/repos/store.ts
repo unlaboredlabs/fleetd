@@ -242,22 +242,11 @@ export function holders(db: Database, checkout: ProjectRef): { project: ProjectR
  * archived bot's folder may be added as it is.
  */
 export function inUse(db: Database, checkout: ProjectRef): boolean {
-  const held = db
-    .query(
-      `SELECT 1 FROM repos WHERE checkout_machine_id = ?1 AND checkout_project_id = ?2
-         AND NOT (machine_id = ?1 AND project_id = ?2) LIMIT 1`,
-    )
-    .get(checkout.machineId, checkout.projectId);
-  if (held !== null) return true;
-  return (
-    db
-      .query(
-        `SELECT 1 FROM projects p
-           LEFT JOIN project_settings s ON s.machine_id = p.machine_id AND s.project_id = p.project_id
-           WHERE p.machine_id = ?1 AND p.project_id = ?2 AND s.archived_ms IS NULL LIMIT 1`,
-      )
-      .get(checkout.machineId, checkout.projectId) !== null
-  );
+  if (holders(db, checkout).length > 0) return true;
+  const known = db.query("SELECT 1 FROM projects WHERE machine_id = ? AND project_id = ?").get(checkout.machineId, checkout.projectId) !== null;
+  const archived =
+    db.query("SELECT 1 FROM project_settings WHERE machine_id = ? AND project_id = ? AND archived_ms IS NOT NULL").get(checkout.machineId, checkout.projectId) !== null;
+  return known && !archived;
 }
 
 /** Forgets the project's repos and every repo whose files were in it: its node no longer has it. */
@@ -275,12 +264,12 @@ const refOf = (r: RefRow): ProjectRef => ({ machineId: r.machine_id, projectId: 
 export function withKey(db: Database, repoKey: string): ProjectRef[] {
   return db
     .query<RefRow, [string]>(
-      `SELECT p.machine_id, p.project_id FROM (
-           SELECT machine_id, project_id FROM repos WHERE repo_key = ?1
-           UNION
-           SELECT machine_id, project_id FROM work_projects WHERE repo_key = ?1
-         ) m JOIN projects p ON p.machine_id = m.machine_id AND p.project_id = m.project_id
-         ORDER BY p.machine_id, p.project_id`,
+      `SELECT machine_id, project_id FROM projects p
+         WHERE EXISTS (SELECT 1 FROM repos r
+                       WHERE r.machine_id = p.machine_id AND r.project_id = p.project_id AND r.repo_key = ?1)
+            OR EXISTS (SELECT 1 FROM work_projects w
+                       WHERE w.machine_id = p.machine_id AND w.project_id = p.project_id AND w.repo_key = ?1)
+         ORDER BY machine_id, project_id`,
     )
     .all(repoKey)
     .map(refOf);

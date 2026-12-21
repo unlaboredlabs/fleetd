@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import { pairCodes, RedeemError, CODE_TTL_MS, MAC_CODE_TTL_MS } from "../src/hub/pair/codes.ts";
 import { Limiter, bucket, macPair, pair } from "../src/hub/pair/http.ts";
-import { phoneHubUrl } from "../src/hub/pair/urls.ts";
 import { clientOf } from "../src/hub/http/client.ts";
 import type { RouteContext } from "../src/hub/http/route.ts";
 import type { Hub } from "../src/hub/api/hub.ts";
@@ -155,11 +154,4 @@ test("wrong Mac codes close the open one at the tenth, and a new code revokes th
   const fourth = codes.createMac("mac");
   (hub.clock as unknown as { advance(ms: number): void }).advance(MAC_CODE_TTL_MS);
   expect(codes.macState(fourth.code)).toBe("expired");
-});
-
-test("phoneHubUrl returns configured or app URL directly without probing tailnet", async () => {
-  const { hub: withUrl } = testHub({ url: "https://fleet.example.com/", host: "0.0.0.0" });
-  expect(await phoneHubUrl(withUrl, undefined)).toBe("https://fleet.example.com");
-  const { hub: anyHost } = testHub({ host: "0.0.0.0" });
-  expect(await phoneHubUrl(anyHost, "http://100.64.0.9:4790/")).toBe("http://100.64.0.9:4790");
 });

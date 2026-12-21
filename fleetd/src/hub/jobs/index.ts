@@ -3,6 +3,7 @@ import { ToolError } from "../../shared/errors.ts";
 import { decodeJobAck, type JobAck, type JobInput, type JobRecord, type JobResult, validateAttemptRef, validateJob } from "../../shared/jobs.ts";
 import type { Hub } from "../api/hub.ts";
 import { unknownProject } from "../api/refusals.ts";
+import { every } from "../serve/every.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
 import { projectSet } from "../vault/deliver.ts";
@@ -41,76 +42,17 @@ function variable(hub: Hub, project: ProjectRef, name: string, jobId: string): U
   return Buffer.from(value);
 }
 
-/** Initial and maximum retry delay when releasing a stopped job fails. */
-const RELEASE_RETRY_MIN_MS = 1_000;
-const RELEASE_RETRY_MAX_MS = 30_000;
-const MAX_TIMEOUT_MS = 2_147_483_647;
-
 export class Jobs {
   private port?: JobPort;
   private releasing = new Set<string>();
-  private timer?: ReturnType<typeof setTimeout>;
-  private installed = false;
-  private retryMs = RELEASE_RETRY_MIN_MS;
-  private retryAt?: number;
 
   constructor(private readonly hub: Hub) {}
 
   install(port: JobPort): void {
     this.port = port;
-    if (!this.installed) {
-      this.installed = true;
-      this.hub.shutdown.signal.addEventListener("abort", () => this.clearTimer(), { once: true });
-    }
-    this.scheduleNext();
-  }
-
-  private clearTimer(): void {
-    if (this.timer !== undefined) {
-      clearTimeout(this.timer);
-      this.timer = undefined;
-    }
-  }
-
-  /** Arms one timer for the earlier of the next running deadline or stopped release retry; sleeps when idle. */
-  scheduleNext(): void {
-    this.clearTimer();
-    if (!this.installed || this.hub.shutdown.signal.aborted) return;
-    const rows = this.hub.db.conn
-      .query<{ job_id: string; stopped: number; deadline_ms: number }, []>(
-        "SELECT job_id, stopped_at IS NOT NULL AS stopped, deadline_ms FROM model_free_jobs WHERE released = 0",
-      )
-      .all();
-    let wakeAt = Number.POSITIVE_INFINITY;
-    let hasPendingRetry = false;
-    for (const row of rows) {
-      if (row.stopped) {
-        if (!this.releasing.has(row.job_id)) hasPendingRetry = true;
-      } else if (row.deadline_ms < wakeAt) {
-        wakeAt = row.deadline_ms;
-      }
-    }
-    const now = this.hub.clock.now();
-    if (hasPendingRetry) {
-      if (this.retryAt === undefined) this.retryAt = now + this.retryMs;
-      wakeAt = Math.min(wakeAt, this.retryAt);
-    } else {
-      this.retryAt = undefined;
-    }
-    if (!Number.isFinite(wakeAt)) return;
-    const delay = Math.max(0, wakeAt - now);
-    this.timer = setTimeout(() => {
-      this.timer = undefined;
-      void this.sweep()
-        .catch(() => console.warn("Could not check job deadlines; will retry."))
-        .finally(() => this.scheduleNext());
-    }, Math.min(delay, MAX_TIMEOUT_MS));
-    this.timer.unref?.();
-  }
-
-  /** Whether a background deadline/retry timer is currently armed (tests). */
-  hasTimer(): boolean {
-    return this.timer !== undefined;
+    every(this.hub, "jobs", 1000, () => {
+      void this.sweep().catch(() => console.warn("Could not check job deadlines; will retry."));
+    });
   }
 
   private find(project: ProjectRef, key: "job_id" | "attempt_ref", value: string): Row | null {
@@ -150,7 +92,6 @@ export class Jobs {
         VALUES (?, ?, ?, ?, 'starting', ?, ?, ?) ON CONFLICT(machine_id, project_id, attempt_ref) DO NOTHING`)
         .run(jobId, project.machineId, project.projectId, attemptRef, input.size, isoMs(now), now + input.timeoutSec * 1000);
       if (!admitted.changes) return this.show(project, undefined, attemptRef);
-      this.scheduleNext();
       try {
         await this.port.launch(project, jobId, input, secret, setupSecret);
       } catch {
@@ -208,15 +149,10 @@ export class Jobs {
     try {
       const cost = await this.port.release(project, jobId);
       this.hub.db.conn.query("UPDATE model_free_jobs SET released = 1, cost_usd = ? WHERE job_id = ?").run(cost, jobId);
-      this.retryMs = RELEASE_RETRY_MIN_MS;
-      this.retryAt = undefined;
     } catch {
       console.warn(`Could not release job ${jobId}; will retry.`);
-      this.retryAt = this.hub.clock.now() + this.retryMs;
-      this.retryMs = Math.min(this.retryMs * 2, RELEASE_RETRY_MAX_MS);
     } finally {
       this.releasing.delete(jobId);
-      this.scheduleNext();
     }
   }
 
@@ -224,7 +160,6 @@ export class Jobs {
     const due = this.hub.db.all<Target & { stopped: number }>(`SELECT ${target}, stopped_at IS NOT NULL AS stopped FROM model_free_jobs
       WHERE released = 0 AND (stopped_at IS NOT NULL OR deadline_ms <= ?)`, [this.hub.clock.now()]);
     await Promise.all(due.map(({ stopped, ...row }) => stopped ? this.release(row) : this.finish(row.jobId, timeout)));
-    this.scheduleNext();
   }
 }
 

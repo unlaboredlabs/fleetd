@@ -2,10 +2,10 @@
 // (sends, shares, a site it opens on its own for the first time, a final confirm on a site) are approved, one of the
 // three modes checked, with what every mode keeps; then what ran without asking, newest first, each opening its line
 // in the chat. Reads and writes the project's approvals tools (PROJECT_TOOLS).
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { RefreshControl, ScrollView } from "react-native";
 import { APPROVAL_MODES, BOT_ADMIN_ONLY, FLOORS, type ApprovalMode, type HubError } from "../../desktop";
-import { useHubSelect, useSession, type ChatInfoProps } from "../../hubContext";
+import { useHub, type ChatInfoProps } from "../../hubContext";
 import { refOf } from "../../store";
 import { space, useTheme } from "../../theme";
 import { haptics } from "../../ui/haptics";
@@ -21,16 +21,15 @@ const HELP = "Applies to messages, shares, invites, new sites and final confirma
 export function Approvals({ navigation, route }: ChatInfoProps<"Approvals">) {
   const t = useTheme();
   const now = useNow();
-  const session = useSession();
-  const live = useHubSelect((s) => s.hub.phase === "live");
+  const { state, session } = useHub();
   const key = route.params.key;
   const ref = refOf(key);
   const read = useRead(() => readApprovals(session, ref), [session, key]);
   const [busy, setBusy] = useState<ApprovalMode | null>(null);
   const [error, setError] = useState<HubError | null>(null);
+  const live = state.hub.phase === "live";
   const locked = useBotLocked();
   const view = read.value?.ok === true ? read.value.value : undefined;
-  const folded = useMemo(() => (view === undefined ? [] : foldApproved(view.log)), [view]);
 
   const pick = async (mode: ApprovalMode) => {
     if (view === undefined || busy !== null || mode === view.approvals.mode) return;
@@ -67,8 +66,8 @@ export function Approvals({ navigation, route }: ChatInfoProps<"Approvals">) {
           {view.log.length === 0
             ? [<ListRow key="none" title="Nothing yet" />]
             : [
-                ...approvedRows(folded.slice(0, APPROVED_SHOWN), now, (messageId) => navigation.navigate("Chat", { key, messageId })),
-                ...(moreApproved(folded, view.older)
+                ...approvedRows(foldApproved(view.log).slice(0, APPROVED_SHOWN), now, (messageId) => navigation.navigate("Chat", { key, messageId })),
+                ...(moreApproved(foldApproved(view.log), view.older)
                   ? [<ListRow key="all" title={showAllWord(view.total)} onPress={() => navigation.navigate("ApprovedLog", { key })} />]
                   : []),
               ]}

@@ -5,25 +5,23 @@
 // it was, so nothing is revealed just to change one thing, and a field the item can do without has Clear, which takes
 // it away. A new login, card or address goes to the team vault; a new variable to the project it was added from. What's
 // typed is sealed to the hub as ✓ is tapped (api.ts saveItem), and goes with the sheet.
-import { useLayoutEffect, useMemo, useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import { Keyboard, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View, type TextInputProps } from "react-native";
-import { useHubSelect, useSession } from "../../hubContext";
-import { refOf } from "../../store";
+import { useHub } from "../../hubContext";
 import { shape, space, type, useTheme } from "../../theme";
 import { haptics } from "../../ui/haptics";
 import { ListSection } from "../../ui/List";
 import { errorWords, Problem, sheetOptions } from "../manage/parts";
 import { saveItem, vaultErrorWords, vaultHub } from "./api";
 import { brandOf, check, CLEARABLE, emptyDraft, envNameProblem, groupNumber, isSecretEnv, KIND_WORDS, sitesMeta, titleOf, toggleCleared, typeExpiry, type Draft } from "./model";
-import { useVaultNav, useVaultRoute } from "./parts";
+import { useVaultNav, useVaultRoute, whoseOf } from "./parts";
 
 export function VaultEdit() {
   const t = useTheme();
   const navigation = useVaultNav();
   const { kind, item, key } = useVaultRoute<"VaultEdit">().params;
-  const session = useSession();
-  const projectTitle = useHubSelect((s) => (key === undefined ? undefined : s.projects?.[key]?.title));
-  const project = useMemo(() => (key === undefined ? undefined : { ...refOf(key), title: projectTitle ?? "This bot" }), [key, projectTitle]);
+  const { state, session } = useHub();
+  const { project } = whoseOf(state, key);
   const editing = item !== undefined;
   const [draft, setDraft] = useState<Draft>(() =>
     item === undefined

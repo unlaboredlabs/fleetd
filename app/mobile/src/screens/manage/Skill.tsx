@@ -3,9 +3,9 @@
 // editor (SkillEdit.tsx). What the person may do follows what it is (skillsModel offers): a hub-wide or installed
 // skill is only turned off here, and one in the project's folder is only read.
 import { StackActions } from "@react-navigation/native";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import { ActivityIndicator, Alert, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
-import { shallowEqual, useHubSelect, useSession, type ChatInfoProps } from "../../hubContext";
+import { useHub, type ChatInfoProps } from "../../hubContext";
 import { shape, space, type, useTheme } from "../../theme";
 import { haptics } from "../../ui/haptics";
 import { ListRow, ListSection } from "../../ui/List";
@@ -14,27 +14,17 @@ import { EmptyState } from "../../ui/States";
 import { useNow } from "../time";
 import { confirmDestructive, errorWords, Problem, useRead } from "./parts";
 import { SkillTile, useSkillsChanged } from "./Skills";
-import { deleteSkill, invalidateSkills, peekSkillView, readSkillView, turnSkillOff } from "./skillsApi";
+import { deleteSkill, readSkillView, turnSkillOff } from "./skillsApi";
 import { isOff, kindOf, offers, rowLine, sourceLine, splitSkill } from "./skillsModel";
 
 export function Skill({ navigation, route }: ChatInfoProps<"Skill">) {
   const t = useTheme();
   const now = useNow();
-  const session = useSession();
+  const { state, session } = useHub();
   const { key, origin, name } = route.params;
-  const slice = useHubSelect((s) => ({ p: s.projects?.[key], meName: s.meName, live: s.hub.phase === "live" }), shallowEqual);
-  const p = slice?.p;
-  const meName = slice?.meName;
-  const read = useRead(
-    () => (p === undefined ? Promise.resolve(undefined) : readSkillView(session, p, origin, name)),
-    [session, p?.machineId, p?.projectId, origin, name],
-    () => (p === undefined ? undefined : peekSkillView(session, p, origin, name)),
-  );
+  const p = state.projects?.[key];
+  const read = useRead(() => (p === undefined ? Promise.resolve(undefined) : readSkillView(session, p, origin, name)), [session, p?.machineId, p?.projectId, origin, name]);
   useSkillsChanged(session, p, read.reload);
-  const refresh = useCallback(() => {
-    if (p !== undefined) invalidateSkills(session, p);
-    read.reload();
-  }, [session, p, read.reload]);
   const [busy, setBusy] = useState<"off" | "delete" | null>(null);
   // The switch moves at once; the read after the hub's answer settles it.
   const [offNow, setOffNow] = useState<boolean | null>(null);
@@ -43,8 +33,7 @@ export function Skill({ navigation, route }: ChatInfoProps<"Skill">) {
   useEffect(() => setOffNow(null), [r]);
   const v = r?.ok === true ? r.value : undefined;
   const can = v === undefined ? undefined : offers(v.skill);
-  const live = slice?.live ?? false;
-  const body = useMemo(() => (v === undefined ? "" : splitSkill(v.text).body), [v?.text]);
+  const live = state.hub.phase === "live";
 
   useLayoutEffect(() => {
     const edit = can?.edit === true && live && busy === null;
@@ -76,9 +65,10 @@ export function Skill({ navigation, route }: ChatInfoProps<"Skill">) {
       </ScrollView>
     );
   }
-  const { skill: s, versions } = r.value;
+  const { skill: s, text, versions } = r.value;
+  const { body } = splitSkill(text);
   const off = offNow ?? isOff(s);
-  const last = rowLine(s, now, meName);
+  const last = rowLine(s, now, state.meName);
 
   const setOff = (value: boolean) => {
     haptics.tap();
@@ -115,7 +105,7 @@ export function Skill({ navigation, route }: ChatInfoProps<"Skill">) {
       style={{ backgroundColor: t.grouped }}
       contentInsetAdjustmentBehavior="automatic"
       contentContainerStyle={{ paddingBottom: space.xxl }}
-      refreshControl={<RefreshControl refreshing={false} onRefresh={refresh} tintColor={t.secondary} />}
+      refreshControl={<RefreshControl refreshing={false} onRefresh={read.reload} tintColor={t.secondary} />}
     >
       <View style={[styles.hero, off && styles.dim]}>
         <SkillTile kind={kindOf(s)} size={56} />

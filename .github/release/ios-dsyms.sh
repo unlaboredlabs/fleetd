@@ -20,57 +20,34 @@ rn="$(node -p 'require("react-native/package.json").version')"
 hermes="$(sed -n 's/^HERMES_VERSION_NAME=//p' node_modules/react-native/sdks/hermes-engine/version.properties)"
 maven=https://repo1.maven.org/maven2/com/facebook
 
-# One Maven dSYM tarball, its device slice alone unpacked into $work/<name>. When DSYM_CACHE_DIR is set, validated
-# tarballs are cached by basename so repeated builds on the same RN/Hermes version skip downloading from Maven Central.
+# One Maven dSYM tarball, its device slice alone unpacked into $work/<name>.
 fetch() {
-  local name="$1" url="$2" slice="$3" tgz sum cached=""
-  if [ -n "${DSYM_CACHE_DIR:-}" ]; then
-    mkdir -p "$DSYM_CACHE_DIR"
-    cached="$DSYM_CACHE_DIR/$(basename "$url")"
+  name="$1" url="$2" slice="$3"
+  tgz="$work/$name.tar.gz"
+  if ! curl -fsSL --proto '=https' --retry 3 --max-time 600 "$url" -o "$tgz" || ! sum="$(curl -fsSL --proto '=https' --retry 3 --max-time 60 "$url.sha256")"; then
+    echo "::warning::No $name dSYMs from Maven ($url)."
+    return 0
   fi
-  if [ -n "$cached" ] && [ -s "$cached" ] && [ -s "$cached.sha256" ] &&
-    [ "$(shasum -a 256 "$cached" | cut -d ' ' -f 1)" = "$(tr -d '[:space:]' < "$cached.sha256" | cut -c 1-64)" ]; then
-    tgz="$cached"
-  else
-    tgz="$work/$name.tar.gz"
-    if ! curl -fsSL --proto '=https' --retry 3 --max-time 600 "$url" -o "$tgz" || ! sum="$(curl -fsSL --proto '=https' --retry 3 --max-time 60 "$url.sha256")"; then
-      echo "::warning::No $name dSYMs from Maven ($url)."
-      return 0
-    fi
-    sum="$(printf %s "$sum" | tr -d '[:space:]' | cut -c 1-64)"
-    if [ "$(shasum -a 256 "$tgz" | cut -d ' ' -f 1)" != "$sum" ]; then
-      echo "::warning::$name dSYMs from Maven don't match their SHA-256: left out."
-      rm -f "$tgz"
-      return 0
-    fi
-    if [ -n "$cached" ]; then
-      cp "$tgz" "$cached.tmp" && mv "$cached.tmp" "$cached"
-      printf '%s\n' "$sum" > "$cached.sha256"
-    fi
+  if [ "$(shasum -a 256 "$tgz" | cut -d ' ' -f 1)" != "$(printf %s "$sum" | tr -d '[:space:]' | cut -c 1-64)" ]; then
+    echo "::warning::$name dSYMs from Maven don't match their SHA-256: left out."
+    rm -f "$tgz"
+    return 0
   fi
   mkdir -p "$work/$name"
   tar -xzf "$tgz" -C "$work/$name" "./$slice" 2>/dev/null || tar -xzf "$tgz" -C "$work/$name"
-  if [ "$tgz" != "$cached" ]; then rm -f "$tgz"; fi
+  rm -f "$tgz"
 }
-pids=()
-fetch core "$maven/react/react-native-artifacts/$rn/react-native-artifacts-$rn-reactnative-core-dSYM-release.tar.gz" ios-arm64 &
-pids+=("$!")
-fetch dependencies "$maven/react/react-native-artifacts/$rn/react-native-artifacts-$rn-reactnative-dependencies-dSYM-release.tar.gz" ios-arm64 &
-pids+=("$!")
-fetch hermes "$maven/hermes/hermes-ios/$hermes/hermes-ios-$hermes-hermes-framework-dSYM-release.tar.gz" iphoneos &
-pids+=("$!")
+fetch core "$maven/react/react-native-artifacts/$rn/react-native-artifacts-$rn-reactnative-core-dSYM-release.tar.gz" ios-arm64
+fetch dependencies "$maven/react/react-native-artifacts/$rn/react-native-artifacts-$rn-reactnative-dependencies-dSYM-release.tar.gz" ios-arm64
+fetch hermes "$maven/hermes/hermes-ios/$hermes/hermes-ios-$hermes-hermes-framework-dSYM-release.tar.gz" iphoneos
 
 # Expo's precompiled modules, release flavour, as their packages ship them; their Swift packages' are unpacked already.
 for tgz in node_modules/*/prebuilds/output/release/xcframeworks/*.tar.gz node_modules/@*/*/prebuilds/output/release/xcframeworks/*.tar.gz; do
   [ -f "$tgz" ] || continue
-  (
-    dir="$work/expo/$(basename "$tgz" .tar.gz)"
-    mkdir -p "$dir"
-    tar -xzf "$tgz" -C "$dir"
-  ) &
-  pids+=("$!")
+  dir="$work/expo/$(basename "$tgz" .tar.gz)"
+  mkdir -p "$dir"
+  tar -xzf "$tgz" -C "$dir"
 done
-for pid in "${pids[@]}"; do wait "$pid"; done
 
 uuids() { dwarfdump --uuid "$1" 2>/dev/null | awk '{ print $2 }' | sort; }
 

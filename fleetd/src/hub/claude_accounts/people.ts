@@ -18,12 +18,7 @@ export const roleOf = (text: string): HubRole => (text === "owner" || text === "
 export const administers = (role: HubRole) => role === "owner" || role === "admin";
 
 function cleanName(name: string): string {
-  const trimmed = name.trim();
-  if (!/\p{Cc}/u.test(trimmed)) {
-    const kept = trimmed.length <= 80 ? trimmed : [...trimmed].slice(0, 80).join("").trim();
-    return kept.length > 0 ? kept : "Owner";
-  }
-  const kept = [...trimmed].filter((c) => !/\p{Cc}/u.test(c)).slice(0, 80).join("").trim();
+  const kept = [...name.trim()].filter((c) => !/\p{Cc}/u.test(c)).slice(0, 80).join("").trim();
   return kept.length > 0 ? kept : "Owner";
 }
 

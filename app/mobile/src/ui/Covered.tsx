@@ -7,32 +7,10 @@ import type { NavigationProp, NavigationState, ParamListBase, RouteProp } from "
 import { useContext, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { HubStoreContext, type HubContextValue, type HubStore } from "../hubContext";
 import type { State } from "../store";
-import { caught } from "./Caught";
-import { StripRoom } from "./StripRoom";
 import { useAppShown } from "./beingLife";
 
 /** The screens that cover the whole screen under them when they're pushed over it: not sheets, which leave it showing. */
-export const COVERING: ReadonlySet<string> = new Set([
-  "Chat",
-  "Settings",
-  "ChatInfo",
-  "Screen",
-  "Photo",
-  "Bots",
-  "Bot",
-  "Devices",
-  "Billing",
-  "AgentConnector",
-  "ConnectorConnection",
-  "ConnectModel",
-  "Claude",
-  "Google",
-  "OpenAI",
-  "Vault",
-  "About",
-  "Licence",
-  "VaultItem",
-]);
+export const COVERING: ReadonlySet<string> = new Set(["Chat", "Settings", "ChatInfo", "Screen", "Photo"]);
 
 /** Whether the route `key` has one that covers it whole right above it. */
 export const coveredIn = (state: Pick<NavigationState, "routes"> | undefined, key: string): boolean => {
@@ -99,15 +77,3 @@ export const coveredRoom = ({ navigation, route, children }: { navigation: Navig
     {children}
   </Covered>
 );
-
-/** A stack screenLayout combining Caught, StripRoom, and Covered (e.g. SettingsScreens, where Bots/Vault cover Settings). */
-export const coveredStripRoom = ({ navigation, route, children }: { navigation: NavigationProp<ParamListBase>; route: RouteProp<ParamListBase>; children: ReactElement }): ReactElement =>
-  caught(
-    route.name,
-    <StripRoom>
-      <Covered navigation={navigation} route={route}>
-        {children}
-      </Covered>
-    </StripRoom>,
-    navigation,
-  );

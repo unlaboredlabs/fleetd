@@ -252,7 +252,7 @@ export async function candidates(t: Train, repo: string, ready: Change[]): Promi
   for (let change of ready) {
     let pull: Pull;
     try {
-      pull = await t.readPull(repo, change.prNumber);
+      pull = await t.github.pull(repo, change.prNumber);
     } catch (error) {
       readyError(t, change, (error as Error).message);
       continue;
@@ -293,7 +293,6 @@ export async function candidates(t: Train, repo: string, ready: Change[]): Promi
     const restacked = await restack(t, change, pull, "merge");
     if (restacked === "held") continue;
     if (restacked) {
-      t.invalidatePull(repo, change.prNumber);
       settled = true;
       continue;
     }
@@ -414,7 +413,6 @@ function leftOut(t: Train, repo: string, change: Change, why: string | undefined
 
 /** Deletes the train's scratch branches: no batch is in flight between passes, so any left is a leftover. */
 export async function sweepScratch(t: Train, repo: string): Promise<void> {
-  if (t.scratchSwept.has(repo) && !t.scratchDirty.has(repo)) return;
   const prefix = await scratchPrefix(t, repo);
   if (prefix === undefined) return;
   let branches: string[];
@@ -423,18 +421,12 @@ export async function sweepScratch(t: Train, repo: string): Promise<void> {
   } catch {
     return;
   }
-  let allDeleted = true;
   for (const branch of branches) {
     try {
       await t.github.deleteBranch(repo, branch);
     } catch (error) {
-      allDeleted = false;
       t.warnHourly([`train: scratch branch ${branch} of ${repo} not deleted`], (error as Error).message, `train: scratch branch ${branch} of ${repo} not deleted: ${(error as Error).message}`);
     }
-  }
-  if (allDeleted) {
-    t.scratchDirty.delete(repo);
-    t.scratchSwept.add(repo);
   }
 }
 
@@ -501,8 +493,6 @@ async function alone(t: Train, members: Candidate[], why: string): Promise<void>
 /** Makes `branch` the base with each member's head merged in, in order, on GitHub. The batch's head and its members. */
 async function buildBatch(t: Train, repo: string, base: string, branch: string, members: Candidate[]): Promise<[string, Candidate[]]> {
   let head = await t.github.branchSha(repo, base);
-  t.scratchDirty.add(repo);
-  t.batchesDirty.add(repo);
   await t.github.createBranch(repo, branch, head);
   const kept: Candidate[] = [];
   for (const m of members) {
@@ -577,8 +567,6 @@ async function follower(t: Train, repo: string, base: string, ahead: Stage, k: n
   let sha: string;
   const kept: Candidate[] = [];
   try {
-    t.scratchDirty.add(repo);
-    t.batchesDirty.add(repo);
     await t.github.createBranch(repo, branch, ahead.sha);
     sha = ahead.sha;
     for (const m of building) {
@@ -968,12 +956,6 @@ async function closeMember(t: Train, change: Change, landed: Landed): Promise<vo
 
 /** Each pass: members of merged batch PRs not finished (a restart, a failed call) are finished now, at their recorded heads. */
 export async function reconcileBatches(t: Train, repo: string): Promise<void> {
-  const needsCheck =
-    !t.batchesReconciled.has(repo) ||
-    t.batchesDirty.has(repo) ||
-    t.records.inTrain(repo, ["rebasing", "ci", "merging"]).length > 0 ||
-    t.records.hasUnclosedMerged(repo, NOT_CLOSED);
-  if (!needsCheck) return;
   const prefix = await scratchPrefix(t, repo);
   if (prefix === undefined) return;
   const pulls: Pull[] = [];
@@ -995,16 +977,12 @@ export async function reconcileBatches(t: Train, repo: string): Promise<void> {
       else if (["ready", "rebasing", "ci", "merging"].includes(change.state)) await finishBatchMember(t, change, landed);
     }
   }
-  t.batchesReconciled.add(repo);
-  if (!t.records.hasUnclosedMerged(repo, NOT_CLOSED)) t.batchesDirty.delete(repo);
 }
 
 /** After a restart, the batch whose members are all in `ci` at the heads the open batch PR names goes on being watched. */
 export async function resumeBatch(t: Train, repo: string, inCi: Change[]): Promise<boolean> {
   const first = inCi[0];
   if (!first) return false;
-  t.scratchDirty.add(repo);
-  t.batchesDirty.add(repo);
   const branch = await scratchBranch(t, first, "batch");
   if (branch === undefined) return false;
   let open: Pull[];

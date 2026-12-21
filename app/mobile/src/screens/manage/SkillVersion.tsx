@@ -2,87 +2,59 @@
 // version before as a prose diff (lines added in green, removed in red, the words that changed inside a line marked,
 // unchanged runs folded to a row that opens them). An older version of the project's own skill can be restored: it comes
 // back as a new version (skill_revert), so nothing is lost.
-import { memo, useCallback, useMemo, useState } from "react";
-import { ActivityIndicator, Alert, FlatList, Pressable, ScrollView, StyleSheet, Text, View, type ListRenderItemInfo } from "react-native";
+import { useState } from "react";
+import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { fullTime } from "../../chatView";
 import type { DiffLine, DiffPiece } from "../../desktop";
-import { shallowEqual, useHubSelect, useSession, type ChatInfoProps } from "../../hubContext";
-import { mono, space, type, useTheme, type Palette } from "../../theme";
+import { useHub, type ChatInfoProps } from "../../hubContext";
+import { mono, shape, space, type, useTheme, type Palette } from "../../theme";
 import { Button } from "../../ui/Button";
 import { haptics } from "../../ui/haptics";
-import { groupRowStyle } from "../../ui/List";
 import { EmptyState } from "../../ui/States";
 import { useNow } from "../time";
 import { errorWords, Note, Problem, useRead } from "./parts";
-import { peekSkillVersionPair, readSkillVersionPair, restoreSkill } from "./skillsApi";
-import { diffChunks, diffSummary, offers, whoOf, type DiffChunk } from "./skillsModel";
+import { readSkill, restoreSkill } from "./skillsApi";
+import { diffChunks, diffSummary, offers, whoOf, type SkillRead } from "./skillsModel";
+
+interface Pair {
+  readonly after: SkillRead;
+  /** The version before's text; undefined for the first, or one older than the hub keeps. */
+  readonly before?: string;
+}
 
 export function SkillVersion({ navigation, route }: ChatInfoProps<"SkillVersion">) {
   const t = useTheme();
   const now = useNow();
-  const session = useSession();
+  const { state, session } = useHub();
   const { key, origin, name, version } = route.params;
-  const slice = useHubSelect((s) => ({ p: s.projects?.[key], meName: s.meName, live: s.hub.phase === "live" }), shallowEqual);
-  const p = slice?.p;
-  const meName = slice?.meName;
-  const live = slice?.live ?? false;
-  const read = useRead(
-    () => (p === undefined ? Promise.resolve(undefined) : readSkillVersionPair(session, p, origin, name, version)),
-    [session, p?.machineId, p?.projectId, origin, name, version],
-    () => (p === undefined ? undefined : peekSkillVersionPair(session, p, origin, name, version)),
-  );
+  const p = state.projects?.[key];
+  const read = useRead(async () => {
+    if (p === undefined) return undefined;
+    const after = await readSkill(session, p, origin, name, version);
+    if (!after.ok) return after;
+    const previous = after.value.versions.find((v) => v.version < version);
+    if (previous === undefined) return { ok: true as const, value: { after: after.value } as Pair };
+    const before = await readSkill(session, p, origin, name, previous.version);
+    return before.ok ? { ok: true as const, value: { after: after.value, before: before.value.text } as Pair } : before;
+  }, [session, p?.machineId, p?.projectId, origin, name, version]);
   const [open, setOpen] = useState<ReadonlySet<number>>(new Set());
   const [busy, setBusy] = useState(false);
   const r = read.value;
-  const pair = r?.ok === true ? r.value : undefined;
-  const after = pair?.after;
-  const before = pair?.before;
-
-  const chunks = useMemo(() => (after === undefined ? [] : diffChunks(before ?? "", after.text, open)), [before, after?.text, open]);
-  const summary = useMemo(() => (after === undefined ? "" : before === undefined ? "Its first version" : diffSummary(before, after.text)), [before, after?.text]);
-  const c = useMemo(() => tones(t), [t.dark]);
-
-  const unfold = useCallback((from: number) => {
-    haptics.tap();
-    setOpen((prev) => {
-      const next = new Set(prev);
-      next.add(from);
-      return next;
-    });
-  }, []);
-
-  const renderItem = useCallback(
-    ({ item, index }: ListRenderItemInfo<DiffChunk>) => (
-      <View
-        style={[
-          groupRowStyle(index, chunks.length, t.cell),
-          index === 0 ? styles.firstChunk : null,
-          index === chunks.length - 1 ? styles.lastChunk : null,
-        ]}
-      >
-        {item.t === "fold" ? (
-          <FoldRow from={item.from} count={item.count} onOpen={unfold} />
-        ) : (
-          <Line line={item.line} tones={c} />
-        )}
-      </View>
-    ),
-    [chunks.length, t.cell, unfold, c],
-  );
-
   if (p === undefined) return <EmptyState icon="folder" title="Not Here" body="The workspace doesn't list it any more." />;
   if (r === undefined) return <ActivityIndicator style={styles.loading} color={t.secondary} />;
-  if (!r.ok || after === undefined) {
+  if (!r.ok) {
     return (
       <ScrollView style={{ backgroundColor: t.grouped }} contentInsetAdjustmentBehavior="automatic">
-        <Problem text={`Couldn't read this version: ${r.ok ? "Missing version" : errorWords(r.error)}`} />
+        <Problem text={`Couldn't read this version: ${errorWords(r.error)}`} />
       </ScrollView>
     );
   }
+  const { after, before } = r.value;
   const v = after.versions.find((x) => x.version === version);
   const current = after.versions[0]?.version === version;
-  const restorable = !current && offers(after.skill).edit && live;
-  const who = v === undefined ? undefined : whoOf(v, meName);
+  const restorable = !current && offers(after.skill).edit && state.hub.phase === "live";
+  const chunks = diffChunks(before ?? "", after.text, open);
+  const who = v === undefined ? undefined : whoOf(v, state.meName);
 
   const restore = () => {
     setBusy(true);
@@ -95,68 +67,60 @@ export function SkillVersion({ navigation, route }: ChatInfoProps<"SkillVersion"
   };
 
   return (
-    <FlatList<DiffChunk>
-      style={{ backgroundColor: t.grouped }}
-      data={chunks}
-      keyExtractor={chunkKey}
-      initialNumToRender={30}
-      maxToRenderPerBatch={20}
-      windowSize={7}
-      contentInsetAdjustmentBehavior="automatic"
-      contentContainerStyle={{ paddingBottom: space.xxl }}
-      ListHeaderComponent={
-        <>
-          <View style={styles.head}>
-            {v?.why === undefined ? null : (
-              <Text style={[type.title3, { color: t.label }]} selectable>
-                {v.why}
-              </Text>
-            )}
-            {v === undefined || who === undefined ? null : (
-              <Text style={[type.subhead, { color: t.secondary }]}>
-                {who === "you" ? "You" : who}, {fullTime(v.at, now)}
-              </Text>
-            )}
-            {current ? (
-              <View style={[styles.pill, { backgroundColor: t.accentSoft }]}>
-                <Text style={[type.footnote, styles.pillText, { color: t.accent }]}>Current version</Text>
-              </View>
-            ) : null}
+    <ScrollView style={{ backgroundColor: t.grouped }} contentInsetAdjustmentBehavior="automatic" contentContainerStyle={{ paddingBottom: space.xxl }}>
+      <View style={styles.head}>
+        {v?.why === undefined ? null : (
+          <Text style={[type.title3, { color: t.label }]} selectable>
+            {v.why}
+          </Text>
+        )}
+        {v === undefined || who === undefined ? null : (
+          <Text style={[type.subhead, { color: t.secondary }]}>
+            {who === "you" ? "You" : who}, {fullTime(v.at, now)}
+          </Text>
+        )}
+        {current ? (
+          <View style={[styles.pill, { backgroundColor: t.accentSoft }]}>
+            <Text style={[type.footnote, styles.pillText, { color: t.accent }]}>Current version</Text>
           </View>
-          <Text style={[type.footnote, styles.summary, { color: t.secondary }]}>{summary}</Text>
+        ) : null}
+      </View>
+
+      <Text style={[type.footnote, styles.summary, { color: t.secondary }]}>{before === undefined ? "Its first version" : diffSummary(before, after.text)}</Text>
+      <View style={[styles.diff, { backgroundColor: t.cell }]}>
+        {chunks.map((c) =>
+          c.t === "fold" ? (
+            <Pressable
+              key={`fold${String(c.from)}`}
+              accessibilityRole="button"
+              onPress={() => {
+                haptics.tap();
+                setOpen(new Set([...open, c.from]));
+              }}
+            >
+              {({ pressed }) => (
+                <View style={[styles.fold, { backgroundColor: pressed ? t.fill : t.fillQuiet }]}>
+                  <Text style={[type.footnote, { color: t.accent }]}>{c.count === 1 ? "1 unchanged line" : `${String(c.count)} unchanged lines`}</Text>
+                </View>
+              )}
+            </Pressable>
+          ) : (
+            <Line key={c.ix} line={c.line} />
+          ),
+        )}
+      </View>
+
+      {restorable ? (
+        <>
+          <View style={styles.actions}>
+            <Button label="Restore This Version" kind="tinted" size="large" icon="update" busy={busy} disabled={busy} onPress={restore} />
+          </View>
+          <Note>It comes back as a new version. The versions after it stay in the history.</Note>
         </>
-      }
-      ListFooterComponent={
-        restorable ? (
-          <>
-            <View style={styles.actions}>
-              <Button label="Restore This Version" kind="tinted" size="large" icon="update" busy={busy} disabled={busy} onPress={restore} />
-            </View>
-            <Note>It comes back as a new version. The versions after it stay in the history.</Note>
-          </>
-        ) : undefined
-      }
-      renderItem={renderItem}
-    />
+      ) : null}
+    </ScrollView>
   );
 }
-
-const chunkKey = (c: DiffChunk): string => (c.t === "fold" ? `fold${String(c.from)}` : String(c.ix));
-
-const FoldRow = memo(function FoldRow({ from, count, onOpen }: { from: number; count: number; onOpen: (from: number) => void }) {
-  const t = useTheme();
-  return (
-    <Pressable accessibilityRole="button" onPress={() => onOpen(from)}>
-      {({ pressed }) => (
-        <View style={[styles.fold, { backgroundColor: pressed ? t.fill : t.fillQuiet }]}>
-          <Text style={[type.footnote, { color: t.accent }]}>{count === 1 ? "1 unchanged line" : `${String(count)} unchanged lines`}</Text>
-        </View>
-      )}
-    </Pressable>
-  );
-});
-
-type DiffTones = ReturnType<typeof tones>;
 
 /** Its colors for an added and a removed line, and stronger ones for the words that changed inside it. */
 const tones = (t: Palette) =>
@@ -164,8 +128,9 @@ const tones = (t: Palette) =>
     ? { add: "rgba(48,209,88,0.16)", addWord: "rgba(48,209,88,0.38)", del: "rgba(255,69,58,0.16)", delWord: "rgba(255,69,58,0.38)" }
     : { add: "rgba(52,199,89,0.13)", addWord: "rgba(52,199,89,0.34)", del: "rgba(255,59,48,0.09)", delWord: "rgba(255,59,48,0.24)" };
 
-const Line = memo(function Line({ line, tones: c }: { line: DiffLine; tones: DiffTones }) {
+function Line({ line }: { line: DiffLine }) {
   const t = useTheme();
+  const c = tones(t);
   const add = line.op === "add";
   const del = line.op === "del";
   const words = line.words;
@@ -177,7 +142,7 @@ const Line = memo(function Line({ line, tones: c }: { line: DiffLine; tones: Dif
       </Text>
     </View>
   );
-});
+}
 
 const styles = StyleSheet.create({
   loading: { marginTop: 64 },
@@ -185,8 +150,7 @@ const styles = StyleSheet.create({
   pill: { alignSelf: "flex-start", marginTop: space.sm, paddingHorizontal: 10, paddingVertical: 3, borderRadius: 100 },
   pillText: { fontWeight: "600" },
   summary: { marginHorizontal: space.lg * 2, marginTop: space.xl, paddingBottom: 7 },
-  firstChunk: { paddingTop: space.sm },
-  lastChunk: { paddingBottom: space.sm },
+  diff: { marginHorizontal: space.lg, borderRadius: shape.group, borderCurve: "continuous", overflow: "hidden", paddingVertical: space.sm },
   line: { flexDirection: "row", paddingRight: space.lg, paddingVertical: 2 },
   gutter: { width: 28, textAlign: "center", fontFamily: mono, fontSize: 14, lineHeight: 20 },
   text: { flex: 1 },

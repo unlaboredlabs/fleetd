@@ -6,6 +6,7 @@ import type { Virtualizer } from "@tanstack/react-virtual";
 import { memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { afterShown, Button, cx, holdScroll, preloadable, preloadWhenIdle, Text, VirtualList } from "../../ui";
+import { onWeb } from "../../src/web";
 import { useData } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
 import type { ChatItem } from "../../src/data/chat";
@@ -26,17 +27,21 @@ import { EventBody, FoldLine, SystemLine } from "./SystemLine";
 import { eventLabel, relayRun } from "./systemLines";
 import { RelayGroup } from "./RelayGroup";
 import { keepPlace } from "./keptPlace";
-// The vault's import card draws from Settings' vault parts: a chunk of its own, loaded once the first chat has shown.
+// The vault's import card draws from Settings' vault parts: a chunk of its own, asked for at once on the desktop and
+// once the chat has shown on the web (a card is rare; its place is busy the moment it takes to come).
 const VaultImportCardView = preloadable(() => import("./VaultImportCard").then((m) => m.VaultImportCardView));
-preloadWhenIdle(VaultImportCardView);
-// The list's keys (one Tab stop, the arrows between bubbles: keys.ts) come as a chunk once the first chat has shown.
+if (onWeb()) preloadWhenIdle(VaultImportCardView);
+else VaultImportCardView.preload().catch(() => undefined);
+// The list's keys (one Tab stop, the arrows between bubbles: keys.ts) come as a chunk: at once on the desktop, on the
+// web once the chat has shown, out of its first load. Until then the list has the browser's own keys.
 let chatKeys: typeof Keys | undefined;
 const loadKeys = () =>
   void import("./keys").then(
     (m) => (chatKeys = m),
     () => undefined,
   );
-afterShown(loadKeys);
+if (onWeb()) afterShown(loadKeys);
+else loadKeys();
 /** A screen's card (ScreenCard.tsx): out of the first chat's load, there before a chat with a screen needs it. */
 const ScreenCard = preloadable(() => import("./ScreenCard").then((m) => m.ScreenCard));
 preloadWhenIdle(ScreenCard);
@@ -341,29 +346,13 @@ const estimateRowSize = (r: Row): number => {
   }
 };
 
-/** Fast 32-bit FNV-1a hash of text, cached per ChatItem so rowHeightToken never concatenates full message bodies. */
-const itemTextHash = new WeakMap<ChatItem, number>();
-const textHashOf = (it: ChatItem): number => {
-  const cached = itemTextHash.get(it);
-  if (cached !== undefined) return cached;
-  const s = it.text;
-  let h = 0x811c9dc5;
-  for (let i = 0; i < s.length; i++) {
-    h ^= s.charCodeAt(i);
-    h = Math.imul(h, 0x01000193);
-  }
-  const out = h >>> 0;
-  itemTextHash.set(it, out);
-  return out;
-};
-
 /** Value-based content token for a row's cached height so warm switches survive ChatItem wrapper rebuilds (trimAway). */
 const rowHeightToken = (r: Row): string => {
   if ("item" in r) {
     const it = r.item;
     const parts = it.message?.parts?.length ?? 0;
     const replyTarget = r.kind === "message" ? (r.reply?.target ?? "") : "";
-    return `${it.state}:${String(it.text.length)}:${String(textHashOf(it))}:${String(parts)}:${String(it.attachments.length)}:${it.error?.code ?? ""}:${it.delivery ?? ""}:${replyTarget}`;
+    return `${it.state}:${String(it.text.length)}:${String(parts)}:${String(it.attachments.length)}:${it.error?.code ?? ""}:${it.delivery ?? ""}:${replyTarget}:${it.text}`;
   }
   if (r.kind === "day" || r.kind === "time") return r.label;
   if (r.kind === "fold") return String(r.rows.length);

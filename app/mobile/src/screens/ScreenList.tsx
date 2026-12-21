@@ -3,10 +3,10 @@
 // whose task finished and that stay open a while in case it's woken again; then the ended ones. A picture or a row
 // opens its live view (Screen.tsx), watching, with Take Over there, once the sheet has gone.
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { AppState, Image, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { bubbleTime, listTime } from "../chatView";
-import { shallowEqual, useHubSelect, useSession, type RootParams } from "../hubContext";
+import { useHub, useSession, type RootParams } from "../hubContext";
 import { notPhone } from "../phone";
 import { cardOf, cardTitle, endedSessions, finishedCards, screenCards, thumbColumns, type ScreenCard } from "../screen";
 import { space, type, useTheme } from "../theme";
@@ -26,22 +26,14 @@ const ENDED_SHOWN = 8;
 export function ScreenList({ navigation, route }: NativeStackScreenProps<RootParams, "ScreenList">) {
   const t = useTheme();
   const now = useNow();
-  const session = useSession();
+  const { state, session } = useHub();
   const key = route.params.key;
-  // Narrow selector: ScreenList only re-renders when THIS chat's screens or title change, never on other bots' traffic.
-  const slice = useHubSelect(
-    (s) => ({
-      title: s.projects?.[key]?.title,
-      screens: s.screens[key],
-    }),
-    shallowEqual,
-  );
-  const who = slice?.title ?? "Its agent";
+  const who = state.projects?.[key]?.title ?? "Its agent";
   // The phone's lends are under Phone (Phone.tsx), not here.
-  const sessions = useMemo(() => notPhone(slice?.screens), [slice?.screens]);
-  const live = useMemo(() => screenCards(sessions), [sessions]);
-  const finished = useMemo(() => finishedCards(sessions), [sessions]);
-  const ended = useMemo(() => endedSessions(sessions).slice(0, ENDED_SHOWN), [sessions]);
+  const sessions = notPhone(state.screens[key]);
+  const live = screenCards(sessions);
+  const finished = finishedCards(sessions);
+  const ended = endedSessions(sessions).slice(0, ENDED_SHOWN);
   const [width, setWidth] = useState(0);
   const columns = thumbColumns(width);
 

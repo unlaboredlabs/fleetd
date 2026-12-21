@@ -1,7 +1,6 @@
 // The ledger (overturn_tests.rs).
 import { expect, test } from "bun:test";
 import { leadWakes, type Trigger } from "../src/hub/api/leads.ts";
-import { decisions } from "../src/hub/ledger/decisions.ts";
 import { decide } from "../src/hub/ledger/tools.ts";
 import { key, kit, project } from "./work-kit.ts";
 
@@ -33,32 +32,5 @@ test("the list is the bot's and needs read on its machine", async () => {
   expect(await refused(key("read", { machines: ["laptop"] }), "decisions_list", { projectRef: r })).toBe("forbidden");
   expect(await refused(person, "decisions_list", { projectRef: { machineId: "devbox", projectId: "nope" } })).toBe("not_found");
   expect((await ok(key("read"), "decisions_list", { projectRef: r })).decisions.length).toBe(1);
-});
-
-test("globalValue, cited, and scoped list queries respect active state and project boundaries", () => {
-  const { hub, r } = setup();
-  const other = { machineId: "devbox", projectId: "other" };
-  project(hub, other);
-  const led = decisions(hub);
-  const actor = { source: "human" as const, by: "Ada" };
-  const g1 = led.record({ key: "policy.tz", scope: { kind: "global" }, value: "  UTC  " }, actor);
-  const p1 = led.record({ key: "api.health.path", scope: { kind: "project", projectRef: r }, value: "/healthz" }, actor);
-  const pOther = led.record({ key: "api.secret.path", scope: { kind: "project", projectRef: other }, value: "/hidden" }, actor);
-
-  expect(led.globalValue("policy.tz")).toBe("UTC");
-  expect(led.globalValue("policy.missing")).toBeUndefined();
-
-  // Cited resolves IDs + dotted keys in chain and ignores other projects' decisions.
-  const cited = led.cited(r, `Use ${p1.decisionId}, ${pOther.decisionId}, policy.tz, and api.secret.path`);
-  expect(cited.map((d) => d.key).sort()).toEqual(["api.health.path", "policy.tz"]);
-  // No dotted keys fast path still resolves explicit decision IDs.
-  expect(led.cited(r, `See ${g1.decisionId}`).map((d) => d.decisionId)).toEqual([g1.decisionId]);
-
-  // Scoped list queries match exact scope.
-  expect(led.list({ scope: { kind: "global" } }).map((d) => d.key)).toEqual(["policy.tz"]);
-  expect(led.list({ scope: { kind: "project", projectRef: r } }).map((d) => d.key)).toEqual(["api.health.path"]);
-  expect(led.list({ chain: { projectRef: r } }).map((d) => d.key).sort()).toEqual(["api.health.path", "policy.tz"]);
-  // Contradictory chain + project scope returns empty.
-  expect(led.list({ chain: { projectRef: r }, scope: { kind: "project", projectRef: other } })).toEqual([]);
 });
 

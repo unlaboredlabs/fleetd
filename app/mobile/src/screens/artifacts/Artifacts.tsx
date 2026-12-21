@@ -19,7 +19,7 @@ import { openFile } from "../../shareFile";
 import { EmptyState } from "../../ui/States";
 import { errorWords, Problem, Symbol, useRead } from "../manage/parts";
 import { useNow } from "../time";
-import { invalidateArtifacts, listArtifacts, peekArtifacts, touchesArtifacts } from "./api";
+import { listArtifacts, touchesArtifacts } from "./api";
 import { fileLine, rowLine, type ArtifactFormat, type ChatFile } from "./model";
 
 type ArtifactEntry = { readonly kind: "artifact"; readonly name: string; readonly title: string; readonly format: ArtifactFormat; readonly meta: Parameters<typeof rowLine>[0]; readonly at: string };
@@ -38,16 +38,8 @@ export function Artifacts({ navigation, route }: ChatInfoProps<"Artifacts">) {
   const session = useSession();
   const key = route.params.key;
   const p = useHubSelect((s) => s.projects?.[key]);
-  const list = useRead(
-    () => (p === undefined ? Promise.resolve(undefined) : listArtifacts(session, p)),
-    [session, p?.machineId, p?.projectId],
-    () => (p === undefined ? undefined : peekArtifacts(session, p)),
-  );
+  const list = useRead(() => (p === undefined ? Promise.resolve(undefined) : listArtifacts(session, p)), [session, p?.machineId, p?.projectId]);
   useArtifactsChanged(session, p, list.reload);
-  const refresh = useCallback(() => {
-    if (p !== undefined) invalidateArtifacts(session, p);
-    list.reload();
-  }, [session, p, list.reload]);
   const r = list.value;
 
   const openArtifact = useCallback(
@@ -121,7 +113,7 @@ export function Artifacts({ navigation, route }: ChatInfoProps<"Artifacts">) {
       windowSize={5}
       contentInsetAdjustmentBehavior="automatic"
       contentContainerStyle={{ paddingBottom: space.xxl }}
-      refreshControl={<RefreshControl refreshing={false} onRefresh={refresh} tintColor={t.secondary} />}
+      refreshControl={<RefreshControl refreshing={false} onRefresh={list.reload} tintColor={t.secondary} />}
       ListHeaderComponent={
         r === undefined ? (
           <ActivityIndicator style={styles.loading} color={t.secondary} />
@@ -212,12 +204,8 @@ export const useArtifactsChanged = (session: Session, p: ProjectRef | undefined,
   const projectId = p?.projectId;
   useEffect(() => {
     if (machineId === undefined || projectId === undefined) return;
-    const ref = { machineId, projectId };
     return session.onEvent((event) => {
-      if (touchesArtifacts(event, ref)) {
-        invalidateArtifacts(session, ref);
-        reload();
-      }
+      if (touchesArtifacts(event, { machineId, projectId })) reload();
     });
   }, [session, machineId, projectId, reload]);
   const shown = useRef(false);

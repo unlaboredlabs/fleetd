@@ -470,25 +470,20 @@ export async function relaySecret(
   const on = endpoint !== undefined ? { endpoint } : {};
   const sends: [string, Record<string, unknown>][] =
     seals.length === 0 ? before.map((s) => [s.machineId, on]) : seals.map((s) => [s.machineId, { sealed: s.sealed, ...on }]);
-  const outcomes = await Promise.all(
-    sends.map(async ([m, set]): Promise<{ ok?: ClaudeSealedOn; problem?: string }> => {
-      try {
-        secret.ready(hub, m);
-      } catch (e) {
-        return { problem: (e as Error).message };
-      }
-      try {
-        const fingerprint = fingerprintOf(await sessionCall(hub, m, secret.call(set)));
-        if (fingerprint !== undefined) return { ok: { machineId: m, fingerprint } };
-        return { problem: `${m} kept nothing.` };
-      } catch (e) {
-        return { problem: `${m}: ${(e as Error).message}` };
-      }
-    }),
-  );
-  for (const r of outcomes) {
-    if (r.ok) held.push(r.ok);
-    else if (r.problem !== undefined) problems.push(r.problem);
+  for (const [m, set] of sends) {
+    try {
+      secret.ready(hub, m);
+    } catch (e) {
+      problems.push((e as Error).message);
+      continue;
+    }
+    try {
+      const fingerprint = fingerprintOf(await sessionCall(hub, m, secret.call(set)));
+      if (fingerprint !== undefined) held.push({ machineId: m, fingerprint });
+      else problems.push(`${m} kept nothing.`);
+    } catch (e) {
+      problems.push(`${m}: ${(e as Error).message}`);
+    }
   }
   const now = new Set(held.map((s) => s.machineId));
   await forgetSecret(hub, secret, before.map((s) => s.machineId).filter((m) => !now.has(m)));
@@ -502,37 +497,30 @@ export const forget = (hub: Hub, account: ClaudeAccount, machines: string[]): Pr
 
 /** forget for any secret the nodes keep. */
 export async function forgetSecret(hub: Hub, secret: NodeSecret, machines: string[], what = "a secret"): Promise<void> {
-  await Promise.all(
-    machines.map(async (m) => {
-      try {
-        secret.ready(hub, m);
-      } catch {
-        return;
-      }
-      try {
-        await sessionCall(hub, m, secret.call());
-      } catch (e) {
-        console.warn(`${what} not forgotten on ${m}:`, (e as Error).message);
-      }
-    }),
-  );
+  for (const m of machines) {
+    try {
+      secret.ready(hub, m);
+    } catch {
+      continue;
+    }
+    try {
+      await sessionCall(hub, m, secret.call());
+    } catch (e) {
+      console.warn(`${what} not forgotten on ${m}:`, (e as Error).message);
+    }
+  }
 }
 
 /** Forgets each of a removed person's accounts everywhere (`person_remove`): nobody's work runs on them again. */
 export async function forgetPerson(hub: Hub, personId: string): Promise<void> {
   const s = accounts(hub);
   signinWaiting(hub).delete(personId);
-  await Promise.all(
-    s
-      .setup()
-      .accountsOf(personId)
-      .map(async (account) => {
-        const held = s.subscription(accountKey(account))?.sealedOn;
-        if (!held) return;
-        await forget(hub, account, held.map((x) => x.machineId));
-        s.removeSubscription(accountKey(account));
-      }),
-  );
+  for (const account of s.setup().accountsOf(personId)) {
+    const held = s.subscription(accountKey(account))?.sealedOn;
+    if (!held) continue;
+    await forget(hub, account, held.map((x) => x.machineId));
+    s.removeSubscription(accountKey(account));
+  }
 }
 
 const notYours = (id: string) => new ToolError("not_found", `${id} isn't one of your Claude accounts.`, "Open Settings › AI to see your accounts.");

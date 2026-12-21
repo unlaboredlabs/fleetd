@@ -27,7 +27,7 @@ import { SEND_WAIT, sims } from "../mac_tool/index.ts";
 import { store } from "../store/hub_store.ts";
 import { request } from "./calls.ts";
 import { isOwnMac, macMachine } from "./mac.ts";
-import { endPlace, newKey, type Place, runnerOf, runnerOn, simPlace } from "./places.ts";
+import { endPlace, newKey, type Place, runnerOf, runners, simPlace } from "./places.ts";
 import { WAIT_MS } from "./screen_rules.ts";
 
 /**
@@ -125,7 +125,7 @@ export function prepareSim(hub: Hub, caller: Caller, r: ProjectRef, person: Pers
   if (!link(hub).can(mac, CAP_SCREEN_CONTROL)) {
     throw new ToolError("failed", "The Mac runs an older fleetd: it starts no iPhone for a person yet.", "An admin updates fleetd on the Mac.");
   }
-  const runner = runnerOn(hub, mac)?.runner;
+  const runner = runners(hub).find((m) => m.runner.machineId === mac)?.runner;
   const ios = runner?.hosts?.find((h) => h.host === "ios");
   if (!runner?.online || !ios?.ready) {
     throw new ToolError("failed", `The Mac can't start an iPhone now: ${ios?.detail ?? "it hasn't said why"}.`, "Try again shortly.");

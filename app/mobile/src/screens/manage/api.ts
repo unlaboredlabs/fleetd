@@ -120,13 +120,7 @@ export const withPart = (shown: Info, got: Info): Info => ({ ...shown, ...got, .
  * `part` as it lands, so a slow one (pr_list waits on GitHub, seconds on a cold cache) holds up none of the others;
  * the promise answers them all, with the first that failed.
  */
-export const readInfo = async (
-  hub: Hub,
-  p: ProjectRef,
-  nowMs: number,
-  has: { readonly skills: boolean; readonly dms: boolean; readonly orders?: boolean },
-  part?: (got: Info) => void,
-): Promise<Info> => {
+export const readInfo = async (hub: Hub, p: ProjectRef, nowMs: number, has: { readonly skills: boolean; readonly dms: boolean }, part?: (got: Info) => void): Promise<Info> => {
   const projectRef = ref(p);
   const since = new Date(nowMs - MERGES_DAYS * 86_400_000).toISOString();
   let all: Info = {};
@@ -141,24 +135,15 @@ export const readInfo = async (
     const rows = new Map<string, PrRow>();
     const seen = new Set<string>();
     let cursor: string | undefined;
-    let pageNum = 0;
     do {
       const page = await hub.call("pr_list", { projectRef, closedSince: since, ...(cursor ? { cursor } : {}) });
-      if (!page.ok) {
-        if (pageNum > 1) publish({ prs: [...rows.values()] });
-        return publish(failed(page));
-      }
-      pageNum++;
+      if (!page.ok) return publish(failed(page));
       const { prs, nextCursor } = page.output;
       for (const pr of prs) rows.set(`${pr.repo}:${pr.number}`, pr);
-      // Publish page 1 right away for fast first paint; coalesce remaining pages into one final publish.
-      if (pageNum === 1) publish({ prs: [...rows.values()] });
+      publish({ prs: [...rows.values()] });
       // Every page: the week's merges and the two weeks' chart count them all. The hub leaves out what closed before
       // closedSince, so the pages end by themselves.
-      if (!nextCursor || seen.has(nextCursor)) {
-        if (pageNum > 1) publish({ prs: [...rows.values()] });
-        return;
-      }
+      if (!nextCursor || seen.has(nextCursor)) return;
       seen.add(nextCursor);
       cursor = nextCursor;
     } while (cursor);
@@ -167,7 +152,7 @@ export const readInfo = async (
     // Those that ended in the last day too: each opens the record the workspace kept of it.
     land(hub.call("agents_list", { projectRef, endedSince: new Date(nowMs - 86_400_000).toISOString() }), (r) => (r.ok ? { agents: r.output.agents } : failed(r))),
     land(hub.call("checklist_get", { projectRef }), (r) => (r.ok ? { checklist: r.output.items, checklistTruncated: r.output.truncated === true } : failed(r))),
-    ...(has.orders === false ? [] : [land(hub.call("orders_board", { projectRef }), (r) => (r.ok ? { orders: r.output.orders } : failed(r)))]),
+    land(hub.call("orders_board", { projectRef }), (r) => (r.ok ? { orders: r.output.orders } : failed(r))),
     shipping(),
     ...(has.skills ? [land(hub.call("skills_list", { projectRef }), (r) => (r.ok ? { skills: r.output.skills } : failed(r)))] : []),
     ...(has.dms ? [land(hub.call("agent_messages", { projectRef, limit: 1 }), (r) => (r.ok ? { dms: r.output.total } : failed(r)))] : []),
@@ -244,65 +229,6 @@ export const readMergeFacts = async (hub: Hub, p: ProjectRef): Promise<Result<{ 
   if (!r.ok) return r;
   const { upToDate, mergeShared } = r.output.settings;
   return { ok: true, value: { upToDate: upToDate ?? [], ...(mergeShared ? { shared: mergeShared } : {}) } };
-};
-
-/** Both WhoMerges' risk rules and merge train facts in a single project_settings_get call. */
-export const readMergeSettings = async (
-  hub: Hub,
-  p: ProjectRef,
-): Promise<Result<{ rules: RiskRules | undefined; upToDate: UpToDateRule[]; shared?: MergeShared }>> => {
-  const r = await hub.call("project_settings_get", ref(p));
-  if (!r.ok) return r;
-  const { mergeRules, upToDate, mergeShared } = r.output.settings;
-  return { ok: true, value: { rules: mergeRules, upToDate: upToDate ?? [], ...(mergeShared ? { shared: mergeShared } : {}) } };
-};
-
-const callAutomationList = (hub: Hub, p: ProjectRef) => hub.call("automation_list", { projectRef: ref(p) });
-export type AutomationListResult = Awaited<ReturnType<typeof callAutomationList>>;
-
-const AUTOMATIONS_TTL_MS = 15_000;
-const automationsCache = new WeakMap<Hub, Map<string, { value: AutomationListResult; at: number }>>();
-const automationsInFlight = new WeakMap<Hub, Map<string, Promise<AutomationListResult>>>();
-const autoKey = (p: ProjectRef): string => `${p.machineId}/${p.projectId}`;
-
-export const peekAutomations = (hub: Hub, p: ProjectRef): AutomationListResult | undefined => {
-  const hit = automationsCache.get(hub)?.get(autoKey(p));
-  if (hit === undefined || Date.now() - hit.at > AUTOMATIONS_TTL_MS) return undefined;
-  return hit.value;
-};
-
-export const invalidateAutomations = (hub: Hub, p: ProjectRef): void => {
-  automationsCache.get(hub)?.delete(autoKey(p));
-};
-
-/** Cached + deduplicated automation_list shared by Watching, Watcher, CheckIn and SimpleInfo. */
-export const readAutomations = (hub: Hub, p: ProjectRef, force = false): Promise<AutomationListResult> => {
-  const k = autoKey(p);
-  if (!force) {
-    const cached = peekAutomations(hub, p);
-    if (cached !== undefined) return Promise.resolve(cached);
-    const pending = automationsInFlight.get(hub)?.get(k);
-    if (pending !== undefined) return pending;
-  }
-  let inflight = automationsInFlight.get(hub);
-  if (inflight === undefined) {
-    inflight = new Map();
-    automationsInFlight.set(hub, inflight);
-  }
-  const req = callAutomationList(hub, p).then((r) => {
-    inflight!.delete(k);
-    if (r.ok) {
-      let map = automationsCache.get(hub);
-      if (map === undefined) {
-        map = new Map();
-        automationsCache.set(hub, map);
-      }
-      map.set(k, { value: r, at: Date.now() });
-    }
-    return r;
-  });
-  inflight.set(k, req);
-  return req;
 };
 
 

@@ -54,8 +54,6 @@ const keyOf = (r: ProjectRef) => `${r.machineId}/${r.projectId}`;
 
 export class Policies {
   private readonly cache = new Map<string, [number, PolicyFile | ToolError]>();
-  private readonly inflight = new Map<string, Promise<PolicyFile>>();
-  private readonly gen = new Map<string, number>();
 
   constructor(
     private readonly source: PolicySource,
@@ -64,50 +62,28 @@ export class Policies {
 
   /** The project's policy from its file, cached up to 60 s. A read failure is not cached, except "no such project". */
   async get(r: ProjectRef): Promise<PolicyFile> {
-    const key = keyOf(r);
     const now = this.clock.now();
-    const hit = this.cache.get(key);
+    const hit = this.cache.get(keyOf(r));
     if (hit && now - hit[0] < POLICY_TTL_MS) {
       if (hit[1] instanceof ToolError) throw hit[1];
       return hit[1];
     }
-    return this.fetch(key, r, now);
-  }
-
-  private async fetch(key: string, r: ProjectRef, now: number): Promise<PolicyFile> {
-    const pending = this.inflight.get(key);
-    if (pending) return pending;
-
-    const myGen = this.gen.get(key) ?? 0;
-    const promise = (async (): Promise<PolicyFile> => {
-      let result: PolicyFile | ToolError;
-      try {
-        const text = await this.source(r);
-        result = text === undefined ? {} : parsePolicy(text);
-      } catch (e) {
-        if (e instanceof ReadFailure && !e.noProject) throw e.error;
-        result = e instanceof ReadFailure ? e.error : e instanceof ToolError ? e : new ToolError("failed", String(e));
-      }
-      if ((this.gen.get(key) ?? 0) === myGen) {
-        this.cache.set(key, [now, result]);
-      }
-      if (result instanceof ToolError) throw result;
-      return result;
-    })();
-    this.inflight.set(key, promise);
+    let result: PolicyFile | ToolError;
     try {
-      return await promise;
-    } finally {
-      if (this.inflight.get(key) === promise) this.inflight.delete(key);
+      const text = await this.source(r);
+      result = text === undefined ? {} : parsePolicy(text);
+    } catch (e) {
+      if (e instanceof ReadFailure && !e.noProject) throw e.error;
+      result = e instanceof ReadFailure ? e.error : e instanceof ToolError ? e : new ToolError("failed", String(e));
     }
+    this.cache.set(keyOf(r), [now, result]);
+    if (result instanceof ToolError) throw result;
+    return result;
   }
 
   /** Forgets the cached policy, so the next `get` reads the file again. */
   invalidate(r: ProjectRef): void {
-    const key = keyOf(r);
-    this.gen.set(key, (this.gen.get(key) ?? 0) + 1);
-    this.cache.delete(key);
-    this.inflight.delete(key);
+    this.cache.delete(keyOf(r));
   }
 }
 

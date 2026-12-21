@@ -14,30 +14,18 @@
 set -euo pipefail
 : "${FLEETD_VERSION:?}"
 root="$(pwd)"
+work="$(mktemp -d)"
 mkdir -p dist
-# Keep intermediate .map and .meta.json files on the same filesystem so moving binaries into dist/ is an instant rename.
-work="$(mktemp -d "$root/dist/.work.XXXXXX")"
-trap 'rm -rf "$work"' EXIT
 cd fleetd
-pids=()
 for pair in linux-x64:bun-linux-x64-baseline linux-arm64:bun-linux-arm64 darwin-arm64:bun-darwin-arm64 darwin-x64:bun-darwin-x64-baseline; do
   asset="fleetd-bun-${pair%%:*}"
-  meta=()
-  # Every target bundles the same files; only linux-x64 needs to write the metafile for notices.ts.
-  if [ "$asset" = fleetd-bun-linux-x64 ]; then meta=(--metafile="$work/$asset.meta.json"); fi
-  # The entry points and flags of package.json's `compile`, for one target, run in parallel across all 4 targets.
-  (
-    bun build --compile --minify --bytecode --sourcemap --target="${pair#*:}" \
-      --define "process.env.FLEETD_VERSION=\"$FLEETD_VERSION\"" \
-      "${meta[@]}" \
-      --root . src/main.ts src/hub/store/read-worker.ts src/hub/projects/avatar-worker.ts --outfile "$work/$asset"
-    mv "$work/$asset" "$root/dist/$asset"
-  ) &
-  pids+=("$!")
+  # The entry points and flags of package.json's `compile`, for one target.
+  bun build --compile --minify --bytecode --sourcemap --target="${pair#*:}" \
+    --define "process.env.FLEETD_VERSION=\"$FLEETD_VERSION\"" \
+    --metafile="$work/$asset.meta.json" \
+    --root . src/main.ts src/hub/store/read-worker.ts src/hub/projects/avatar-worker.ts --outfile "$work/$asset"
+  cp "$work/$asset" "$root/dist/$asset"
 done
-rc=0
-for pid in "${pids[@]}"; do wait "$pid" || rc=1; done
-[ "$rc" = 0 ] || exit "$rc"
 cd "$root"
 bun .github/release/notices.ts "$work/fleetd-bun-linux-x64.meta.json" > dist/fleetd-NOTICE.txt
 case "$(uname -s)-$(uname -m)" in

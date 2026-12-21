@@ -321,14 +321,6 @@ export class Train {
   readonly regenTurns = new Locks();
   /** The warnings logged, so one that repeats every pass logs at most hourly (`warnHourly`). */
   readonly repeats = new Repeats();
-  /** Repos whose closed batch PRs were reconciled since startup (and those with a batch created/unclosed since). */
-  readonly batchesReconciled = new Set<string>();
-  readonly batchesDirty = new Set<string>();
-  /** Repos whose scratch branches were swept since startup (and those where a scratch branch was created since). */
-  readonly scratchSwept = new Set<string>();
-  readonly scratchDirty = new Set<string>();
-  /** Pass-scoped PR read cache per repo, shared across refresh -> candidates -> takeInner; cleared when stepInner finishes. */
-  private readonly passPulls = new Map<string, Map<number, Pull>>();
   private readonly stopped = new AbortController();
 
   constructor(
@@ -488,10 +480,7 @@ export class Train {
         `${changed.changeId} ${was} → ${changed.state}: ${changed.repo}#${changed.prNumber}${reason !== undefined ? ` (${reason})` : ""}`,
         data,
       );
-      if (TERMINAL_STATES.includes(changed.state) && !TERMINAL_STATES.includes(was)) {
-        this.closeLabelled(changed);
-        this.forgetChange(changed);
-      }
+      if (TERMINAL_STATES.includes(changed.state) && !TERMINAL_STATES.includes(was)) this.closeLabelled(changed);
     } else if (heldFor(current) !== heldFor(changed)) {
       // A ready PR that starts or stops waiting for a person keeps its state: the apps read its PR panel again on this.
       const held = heldFor(changed);
@@ -602,41 +591,6 @@ export class Train {
       .filter((c) => leavesTheTrain(c.state) && removed(c.projectRef))
       .filter((c) => this.update(c.changeId, [c.state], (x) => ({ ...x, state: "abandoned", lastError: errorText(REMOVED_PROJECT) })) !== undefined).length;
     if (left > 0) console.info(`train: the PRs of removed projects left the train (${left})`);
-  }
-
-  /** Reads a PR, reusing a fresh read made earlier in the same `stepInner` pass unless invalidated. */
-  async readPull(repo: string, prNumber: number): Promise<Pull> {
-    const cache = this.passPulls.get(repo.toLowerCase());
-    if (!cache) return this.github.pull(repo, prNumber);
-    const cached = cache.get(prNumber);
-    if (cached !== undefined) return cached;
-    const pull = await this.github.pull(repo, prNumber);
-    cache.set(prNumber, pull);
-    return pull;
-  }
-
-  /** Drops any pass-scoped cached read of `repo#prNumber` after a state-changing action on GitHub. */
-  invalidatePull(repo: string, prNumber: number): void {
-    this.passPulls.get(repo.toLowerCase())?.delete(prNumber);
-  }
-
-  /** Frees per-change in-memory maps/sets once a Change reaches a terminal state so long-lived hubs stay bounded. */
-  private forgetChange(change: Change): void {
-    const id = change.changeId;
-    this.pushed.delete(id);
-    this.lateReruns.delete(id);
-    this.mergeRefusals.delete(id);
-    this.decisions.delete(id);
-    this.personChecks.delete(id);
-    this.heldUpdates.delete(id);
-    this.pullFiles.delete(id);
-    this.patchBases.delete(id);
-    const prefix = `${id}\u0000`;
-    for (const key of this.overdue) if (key.startsWith(prefix)) this.overdue.delete(key);
-    for (const key of this.afterTold) if (key.startsWith(prefix)) this.afterTold.delete(key);
-    const headPrefix = `${change.repo}\u0000${change.prNumber}\u0000`;
-    for (const key of this.readyHeads) if (key.startsWith(headPrefix)) this.readyHeads.delete(key);
-    while (this.scheduledSeen.size > 512) this.scheduledSeen.delete(this.scheduledSeen.values().next().value!);
   }
 
   /** `console.warn` at most hourly while `what` repeats for `key` (`warn_hourly!`). */
@@ -1713,16 +1667,12 @@ export class Train {
 
   private async takeInner(change: Change): Promise<void> {
     const repo = change.repo;
-    const pull = await this.readPull(repo, change.prNumber);
+    const pull = await this.github.pull(repo, change.prNumber);
     this.guardBase(repo, pull.base.ref);
     if (pull.merged) return this.mergedOnGitHub(change, pull);
     if (pull.state !== "open") return this.closed(change);
     if (pull.head.sha.toLowerCase() !== change.headSha) return this.readyMoved(change, pull);
-    if (await restack(this, change, pull, "merge")) {
-      this.invalidatePull(repo, change.prNumber);
-      return;
-    }
-    this.invalidatePull(repo, change.prNumber);
+    if (await restack(this, change, pull, "merge")) return;
     // A Change in review goes only as a re-review, which runs alongside its CI.
     const rebasing = this.update(change.changeId, ["ready", "reviewing"], (c) => ({ ...c, state: "rebasing" }));
     if (!rebasing) return;
@@ -1998,7 +1948,7 @@ export class Train {
     for (const change of changes) {
       let pull: Pull;
       try {
-        pull = await this.readPull(repo, change.prNumber);
+        pull = await this.github.pull(repo, change.prNumber);
       } catch (error) {
         this.warnHourly([`train: refresh of ${change.changeId} failed`], ghMessage(error), `train: refresh of ${change.changeId} failed: ${ghMessage(error)}`);
         continue;
@@ -2008,18 +1958,14 @@ export class Train {
       if (moved || pull.merged || pull.state !== "open") this.records.endWait(change.changeId, STRANDED);
       const inLine = !moved && !pull.draft && ["queued", "reviewing", "ready"].includes(change.state);
       let blocked = change.state === "needs_rebase" || change.state === "ci_failed";
-      if (pull.merged) {
-        this.invalidatePull(repo, change.prNumber);
-        await this.mergedOnGitHub(change, pull);
-      } else if (pull.state !== "open") {
-        this.invalidatePull(repo, change.prNumber);
+      if (pull.merged) await this.mergedOnGitHub(change, pull);
+      else if (pull.state !== "open") {
         await this.closed(change).catch((error: unknown) => {
           this.warnHourly([`train: the close of ${change.changeId}'s PR not read`], ghMessage(error), `train: the close of ${change.changeId}'s PR not read: ${ghMessage(error)}`);
         });
       }
       // On a branch that landed: pointed at its base and rebased onto it first, never bounced for the old branch's conflict.
       else if (await restack(this, change, pull, "refresh")) {
-        this.invalidatePull(repo, change.prNumber);
         this.records.endWait(change.changeId, STRANDED);
         continue;
       }
@@ -2514,27 +2460,22 @@ export class Train {
       return false;
     }
     if (!this.recovered.has(repo)) await this.recover(repo);
-    this.passPulls.set(repo, new Map());
-    try {
-      // Before refresh: a member of a batch that landed is merged, never read as a waiting PR that conflicts.
-      await batch.reconcileBatches(this, repo);
-      await this.refresh(repo);
-      // A revert of the train's own whose check is green again on main is dropped before it is reviewed or lands.
-      await dropHealed(this, repo);
-      await this.unreadPass(repo);
-      await this.readyPass(repo, train.projectRef);
-      await this.mainCiPass(repo, train.projectRef);
-      // While main is red, what tells its fix on the train apart: the status and the line go by it.
-      await readFixes(this, repo);
-      await watchPass(this, repo);
-      await scheduledPass(this, repo, train.projectRef);
-      await this.checkMergedOutside(repo, train.watchSinceMs, train.projectRef);
-      await batch.sweepScratch(this, repo);
-      await next.afterPass(this, repo);
-      return await (verifying(this, this.trainProject(repo, train.projectRef)) ? lanes.laneNext(this, repo) : batch.next(this, repo));
-    } finally {
-      this.passPulls.delete(repo);
-    }
+    // Before refresh: a member of a batch that landed is merged, never read as a waiting PR that conflicts.
+    await batch.reconcileBatches(this, repo);
+    await this.refresh(repo);
+    // A revert of the train's own whose check is green again on main is dropped before it is reviewed or lands.
+    await dropHealed(this, repo);
+    await this.unreadPass(repo);
+    await this.readyPass(repo, train.projectRef);
+    await this.mainCiPass(repo, train.projectRef);
+    // While main is red, what tells its fix on the train apart: the status and the line go by it.
+    await readFixes(this, repo);
+    await watchPass(this, repo);
+    await scheduledPass(this, repo, train.projectRef);
+    await this.checkMergedOutside(repo, train.watchSinceMs, train.projectRef);
+    await batch.sweepScratch(this, repo);
+    await next.afterPass(this, repo);
+    return verifying(this, this.trainProject(repo, train.projectRef)) ? lanes.laneNext(this, repo) : batch.next(this, repo);
   }
 
   ensureLoop(repo: string): void {

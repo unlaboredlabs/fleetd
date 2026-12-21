@@ -47,8 +47,6 @@ export interface PushDeps {
   readonly notify?: () => PushNotify;
   /** The chat on screen (null: none), whose notifications don't show while the app is open (inApp). */
   readonly onScreen?: (key: Key | null) => void;
-  /** Called with the live app HubClient when registration starts, so notification actions can reuse it. */
-  readonly onClient?: (client: HubClient) => void;
 }
 
 export type Registered =
@@ -58,7 +56,6 @@ export type Registered =
 
 /** Registers {platform, token, public key, name, its switches} with the hub; the same token again updates its device. */
 export const registerDevice = async (client: HubClient, deps: PushDeps, token?: string): Promise<Registered> => {
-  deps.onClient?.(client);
   let pushToken: string | null;
   try {
     pushToken = token ?? (await deps.token());
@@ -195,27 +192,14 @@ export interface HubLink {
   readonly hub: string;
   readonly key: string;
   readonly transport: Transport;
-  /** Optional accessor for the foreground app's live HubClient; reused directly when live to avoid dialing a second socket. */
-  readonly liveClient?: () => HubClient | null;
 }
 
-/** The foreground app's current HubClient, if registered via PushDeps.onClient. */
-let liveAppClient: HubClient | null = null;
-export const setLiveClient = (client: HubClient | null): void => {
-  liveAppClient = client;
-};
-export const getLiveClient = (): HubClient | null => liveAppClient;
-
 /**
- * One connection for a few calls: reuses a live app client when available, or dials a dedicated connection, runs `use`,
- * and hangs up.
+ * One connection for a few calls: dials, waits for the link, runs `use`, hangs up; an error when it doesn't come up
+ * within `readyMs`.
  */
-export const withHub = async <T>(link: HubLink, use: (client: HubClient) => Promise<T>, readyMs = READY_TIMEOUT_MS): Promise<{ readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: HubError }> => {
-  const live = link.liveClient?.() ?? null;
-  if (live !== null && live.state.phase === "live") {
-    return { ok: true, value: await use(live) };
-  }
-  return new Promise((resolve) => {
+export const withHub = <T>(link: HubLink, use: (client: HubClient) => Promise<T>, readyMs = READY_TIMEOUT_MS): Promise<{ readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: HubError }> =>
+  new Promise((resolve) => {
     let started = false;
     let done = false;
     const finish = (outcome: { ok: true; value: T } | { ok: false; error: HubError }) => {
@@ -242,7 +226,6 @@ export const withHub = async <T>(link: HubLink, use: (client: HubClient) => Prom
     const timer = setTimeout(() => finish({ ok: false, error: { code: "offline", message: "The workspace can't be reached." } }), readyMs);
     client.start();
   });
-};
 
 /** What an action leaves on the phone: the notification shown in place of the one acted on (null: none), and the badge. */
 export interface Acted {

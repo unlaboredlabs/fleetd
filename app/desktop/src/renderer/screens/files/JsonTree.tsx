@@ -59,13 +59,7 @@ function Node({ name, v, depth }: { name: string | undefined; v: Json; depth: nu
       </div>
     );
   }
-  const entries: readonly (readonly [string, Json])[] = !open
-    ? []
-    : Array.isArray(v)
-      ? v.slice(0, shown).map((child: Json, index) => [String(index), child] as const)
-      : Object.entries(v);
-  const count = Array.isArray(v) ? v.length : entries.length;
-  const preview = open ? "" : peek(v);
+  const entries: readonly (readonly [string | undefined, Json])[] = Array.isArray(v) ? v.map((x, i) => [String(i), x] as const) : Object.entries(v);
   return (
     <>
       <button type="button" className={cx(f.jsonLine, f.jsonBranch)} style={{ paddingLeft: depth * 16 }} aria-expanded={open} onClick={() => setOpen((o) => !o)}>
@@ -73,16 +67,16 @@ function Node({ name, v, depth }: { name: string | undefined; v: Json; depth: nu
         {key}
         {key !== null ? <span className={f.jsonPunct}>: </span> : null}
         <span className={f.jsonPunct}>{open ? (Array.isArray(v) ? "[" : "{") : what(v)}</span>
-        {preview !== "" ? <span className={f.jsonPeek}>{preview}</span> : null}
+        {!open && peek(v) !== "" ? <span className={f.jsonPeek}>{peek(v)}</span> : null}
       </button>
       {open ? (
         <>
           {entries.slice(0, shown).map(([k, x]) => (
             <Node key={k} name={k} v={x} depth={depth + 1} />
           ))}
-          {count > shown ? (
+          {entries.length > shown ? (
             <button type="button" className={cx(f.jsonLine, f.jsonMore)} style={{ paddingLeft: (depth + 1) * 16 + 16 }} onClick={() => setShown((n) => n + PAGE)}>
-              {`Show ${String(Math.min(PAGE, count - shown))} more of ${String(count - shown)}`}
+              {`Show ${String(Math.min(PAGE, entries.length - shown))} more of ${String(entries.length - shown)}`}
             </button>
           ) : null}
           <div className={cx(f.jsonLine, f.jsonPunct)} style={{ paddingLeft: depth * 16 + 16 }}>

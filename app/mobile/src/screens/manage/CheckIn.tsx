@@ -4,25 +4,20 @@
 import { useState } from "react";
 import { Switch } from "react-native";
 import { CHECKIN_ABOUT, CHECKIN_TITLE, checkInInput, checkInLast, isCheckIn, type HubError } from "../../desktop";
-import { useSession } from "../../hubContext";
+import { useHub } from "../../hubContext";
 import { refOf } from "../../store";
 import { haptics } from "../../ui/haptics";
 import { ListRow, ListSection } from "../../ui/List";
-import { invalidateAutomations, peekAutomations, readAutomations } from "./api";
 import { errorWords, Problem, useBotLocked, useRead } from "./parts";
 
 const zone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 
 export function CheckIn({ chatKey, live }: { chatKey: string; live: boolean }) {
-  const session = useSession();
+  const { session } = useHub();
   const ref = refOf(chatKey);
   // A member sees it; only an admin switches it.
   const locked = useBotLocked();
-  const read = useRead(
-    () => readAutomations(session, ref),
-    [session, chatKey],
-    () => peekAutomations(session, ref),
-  );
+  const read = useRead(() => session.call("automation_list", { projectRef: ref }), [session, chatKey]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<HubError | null>(null);
   const [requestId] = useState(() => `checkin-${String(Date.now())}`);
@@ -45,7 +40,6 @@ export function CheckIn({ chatKey, live }: { chatKey: string; live: boolean }) {
         : await session.call("automation_create", checkInInput(ref, zone(), requestId));
     setBusy(false);
     if (r !== undefined && !r.ok) setError(r.error);
-    invalidateAutomations(session, ref);
     read.reload();
   };
 

@@ -1001,28 +1001,19 @@ export class Automations {
 
   // ---- runs that close themselves ------------------------------------------------------------------------------------
 
-  /** Runs each lead thread was seen running, by `<machine>/<thread>` (bounded LRU so old lead threads don't accumulate). */
+  /** Runs each lead thread was seen running, by `<machine>/<thread>`. */
   private readonly ran = new Map<string, string[]>();
-  private static readonly RAN_THREADS_MAX = 128;
 
   /** One followed thread event: the run it names remembered, and at a turn's end the runs it dealt with closed. */
   async threadEvent(event: HubEvent): Promise<void> {
     const data = (event.data ?? undefined) as Record<string, unknown> | undefined;
     const thread = event.threadId ?? (typeof data?.threadId === "string" ? data.threadId : undefined);
-    if (event.machineId === undefined || thread === undefined) return;
-    const lead = leads(this.hub).records.leadByThread(event.machineId, thread);
+    const lead = leads(this.hub)
+      .records.leadsList()
+      .find((l) => event.machineId === threadMachineOf(l) && thread === l.threadId);
     if (!lead) return;
     const key = `${threadMachineOf(lead)}/${lead.threadId}`;
-    let seen = this.ran.get(key);
-    if (seen === undefined) {
-      seen = [];
-      if (this.ran.size >= Automations.RAN_THREADS_MAX) {
-        const oldest = this.ran.keys().next().value;
-        if (oldest !== undefined) this.ran.delete(oldest);
-      }
-    } else {
-      this.ran.delete(key);
-    }
+    const seen = this.ran.get(key) ?? [];
     this.ran.set(key, seen);
     const run = data?.runId;
     if (typeof run === "string" && !seen.includes(run)) {
@@ -1243,16 +1234,14 @@ export class Automations {
           void this.then("pruning a removed bot", () => this.pruneRemoved());
           break;
         case "workstream.done":
-        case "workstream.state": {
-          const data = event.data as { workstreamId?: unknown; state?: unknown } | undefined;
-          if (event.type === "workstream.state" && data?.state === "open") break;
+        case "workstream.state":
           void this.then("an order's end", async () => {
-            if (typeof data?.workstreamId === "string") this.orderEnded(data.workstreamId);
+            const w = (event.data as { workstreamId?: unknown } | undefined)?.workstreamId;
+            if (typeof w === "string") this.orderEnded(w);
             await this.deliverAll();
             await this.fireWaiting();
           });
           break;
-        }
         case "thread.started":
         case "thread.waiting":
         case "thread.completed":

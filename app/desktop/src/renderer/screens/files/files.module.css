@@ -279,7 +279,7 @@
   text-align: right;
   color: var(--faint);
   user-select: none;
-  white-space: pre;
+  white-space: nowrap;
 }
 .lineText {
   display: table-cell;

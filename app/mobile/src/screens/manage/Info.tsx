@@ -9,7 +9,7 @@
 // tickbox for its folder, once its name is typed (TypedDelete). Its name, repos, setup, AI picks, approvals,
 // payments, vault, skills, check-in and browser sign-ins are the desktop's and the web's.
 import { StackActions, useFocusEffect } from "@react-navigation/native";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Alert, FlatList, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 import type { NativeStackHeaderItem } from "@react-navigation/native-stack";
 import { asks, HAS_ORDER, HAS_WORDS, NO_QUERY, othersOf, toggleHas, WHEN_WORDS, type FindFrom, type FindQuery, type FindWhen } from "../../chatFind";
@@ -21,7 +21,7 @@ import { BOT_ADMIN_ONLY, isArchived, mergesOf, type ProjectSummary, type TodoIte
 import { heldForMe, heldValue } from "../../botMemory";
 import { approvals, mine } from "../../lists";
 import { keyOf } from "../../projectKey";
-import { shallowEqual, useHubMeta, useHubSelect, useSession, type ChatInfoProps } from "../../hubContext";
+import { useHub, type ChatInfoProps } from "../../hubContext";
 import { space, type, useTheme } from "../../theme";
 import { haptics } from "../../ui/haptics";
 import { Icon } from "../../ui/Icon";
@@ -40,79 +40,40 @@ import { SimpleInfo } from "./SimpleInfo";
 
 /** Each project's screen as last read this launch: it opens on that at once, as chat apps' profiles do, while its reads go again. */
 const lastRead = new Map<string, InfoRead>();
-const lastReadAt = new Map<string, number>();
-/** Focus returns within this window keep the fresh read instead of firing another fan-out. */
-const FOCUS_FRESH_MS = 5_000;
-const EMPTY_OTHERS: readonly { personId: string; name: string }[] = [];
 
 /**
- * The screen's reads, coalesced per frame over what was last read; `reading` until all have landed.
+ * The screen's reads, each section shown as its own read lands, over what was last read; `reading` until all have.
  * A failure said by the last read goes until one of these fails again.
  */
-const useInfo = (
-  key: string,
-  read: (part: (got: InfoRead) => void) => Promise<InfoRead>,
-  deps: readonly unknown[],
-): { value: InfoRead | undefined; reading: boolean; reload: (force?: boolean) => void } => {
+const useInfo = (key: string, read: (part: (got: InfoRead) => void) => Promise<InfoRead>, deps: readonly unknown[]): { value: InfoRead | undefined; reading: boolean; reload: () => void } => {
   const shown = useRef(lastRead.get(key));
   const [value, setValue] = useState(shown.current);
   const [reading, setReading] = useState(true);
   const gen = useRef(0);
-  const flushTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // `read` is new on each render; what it reads is in `deps`.
   const run = useCallback(read, deps);
-  const reload = useCallback(
-    (force = true) => {
-      if (!force) {
-        const at = lastReadAt.get(key);
-        if (at !== undefined && Date.now() - at < FOCUS_FRESH_MS && shown.current?.error === undefined) return;
-      }
-      const mine = ++gen.current;
-      if (flushTimer.current !== null) {
-        clearTimeout(flushTimer.current);
-        flushTimer.current = null;
-      }
-      const commit = () => {
-        flushTimer.current = null;
-        if (mine === gen.current && shown.current !== undefined) setValue(shown.current);
-      };
-      const putNow = (v: InfoRead) => {
-        shown.current = v;
-        lastRead.set(key, v);
-        setValue(v);
-      };
-      if (shown.current?.error !== undefined) {
-        const { error: _error, ...rest } = shown.current;
-        putNow(rest);
-      }
-      setReading(true);
-      void run((got) => {
-        if (mine !== gen.current) return;
-        shown.current = withPart(shown.current ?? {}, got);
-        lastRead.set(key, shown.current);
-        // Coalesce RPCs landing within one frame (16ms) into a single React render.
-        if (flushTimer.current === null) flushTimer.current = setTimeout(commit, 16);
-      }).then(() => {
-        if (mine !== gen.current) return;
-        if (flushTimer.current !== null) {
-          clearTimeout(flushTimer.current);
-          flushTimer.current = null;
-        }
-        lastReadAt.set(key, Date.now());
-        if (shown.current !== undefined) setValue(shown.current);
-        setReading(false);
-      });
-    },
-    [run, key],
-  );
+  const reload = useCallback(() => {
+    const mine = ++gen.current;
+    const put = (v: InfoRead) => {
+      shown.current = v;
+      lastRead.set(key, v);
+      setValue(v);
+    };
+    if (shown.current?.error !== undefined) {
+      const { error: _error, ...rest } = shown.current;
+      put(rest);
+    }
+    setReading(true);
+    void run((got) => {
+      if (mine === gen.current) put(withPart(shown.current ?? {}, got));
+    }).then(() => {
+      if (mine === gen.current) setReading(false);
+    });
+  }, [run, key]);
   useEffect(() => {
-    reload(true);
+    reload();
     return () => {
       gen.current++;
-      if (flushTimer.current !== null) {
-        clearTimeout(flushTimer.current);
-        flushTimer.current = null;
-      }
     };
   }, [reload]);
   return { value, reading, reload };
@@ -145,19 +106,15 @@ export function AgentGroup({ navigation, route }: ChatInfoProps<"AgentGroup">) {
 
 export function Info({ navigation, route }: ChatInfoProps<"Info">) {
   const t = useTheme();
+  const { state } = useHub();
   const key = route.params.key;
-  const slice = useHubSelect(
-    (s) => ({ project: s.projects?.[key], loaded: s.projects !== undefined }),
-    shallowEqual,
-  );
-  const project = slice?.project;
-  const loaded = slice?.loaded ?? false;
+  const project = state.projects?.[key];
   const title = project?.simpleMode ? project.title : "Info";
   useLayoutEffect(() => navigation.setOptions({ title }), [navigation, title]);
   if (project === undefined) {
     return (
       <View style={[styles.fill, { backgroundColor: t.bg }]}>
-        {!loaded ? <ActivityIndicator style={styles.loading} color={t.secondary} /> : <EmptyState icon="folder" title="Not Here" body="The workspace doesn't list it any more." />}
+        {state.projects === undefined ? <ActivityIndicator style={styles.loading} color={t.secondary} /> : <EmptyState icon="folder" title="Not Here" body="The workspace doesn't list it any more." />}
       </View>
     );
   }
@@ -167,50 +124,25 @@ export function Info({ navigation, route }: ChatInfoProps<"Info">) {
 function Page({ project: p, navigation }: { project: ProjectSummary; navigation: ChatInfoProps<"Info">["navigation"] }) {
   const t = useTheme();
   const now = useNow();
-  const session = useSession();
-  const { paired } = useHubMeta();
-  const key = `${p.machineId}/${p.projectId}`;
-  const slice = useHubSelect(
-    (s) => ({
-      machines: s.machines,
-      hub: s.hub,
-      openItems: s.chatStates[key]?.openItems,
-      requests: s.requests,
-      orders: s.orders,
-      me: s.me,
-    }),
-    shallowEqual,
-  );
-  const machines = slice?.machines ?? [];
-  const hub = slice?.hub ?? ({ phase: "unpaired" } as const);
-  const openItems = slice?.openItems;
-  const requests = slice?.requests;
-  const orders = slice?.orders ?? [];
-  const me = slice?.me;
-  const botState = useBot(key);
-  const machine = useMemo(() => machineName(machines, p.machineId, paired.cloud === true), [machines, p.machineId, paired.cloud]);
+  const { state, session, paired } = useHub();
+  const botState = useBot(`${p.machineId}/${p.projectId}`);
+  const machine = machineName(state.machines, p.machineId, paired.cloud === true);
   const archived = isArchived(p);
-  const dms = dmsShown(hub);
-  const live = hub.phase === "live";
-  const showArtifacts = artifactsShown(hub);
+  const dms = dmsShown(state.hub);
+  const live = state.hub.phase === "live";
   // Deleting a bot is an admin's: a member sees the row off, with why.
   const locked = useBotLocked();
+  const key = `${p.machineId}/${p.projectId}`;
   // Read again when its machine comes back or goes: what its node holds is as of the read.
-  const status = machines.find((m) => m.machineId === p.machineId)?.status;
-  // Orders already live in store.orders (orders_board is read at boot and updated by workstream.* events).
-  const projectOrders = useMemo(() => orders.filter((o) => keyOf(o.projectRef) === key), [orders, key]);
+  const status = state.machines.find((m) => m.machineId === p.machineId)?.status;
   // Read again once the link is live: one read before it (a launch opening on the cached chats) answers offline.
-  const info = useInfo(
-    key,
-    (part) => (p.simpleMode ? Promise.resolve({}) : readInfo(session, p, Date.now(), { skills: false, dms }, part)),
-    [session, key, dms, live, status, p.simpleMode],
-  );
-  // Back from a screen it pushed: read again unless just read (the first focus is the mount's read).
+  const info = useInfo(key, (part) => p.simpleMode ? Promise.resolve({}) : readInfo(session, p, Date.now(), { skills: false, dms }, part), [session, key, dms, live, status, p.simpleMode]);
+  // Back from a screen it pushed: read again (the first focus is the mount's read).
   const { reload } = info;
   const shown = useRef(false);
   useFocusEffect(
     useCallback(() => {
-      if (shown.current) reload(false);
+      if (shown.current) reload();
       shown.current = true;
     }, [reload]),
   );
@@ -218,11 +150,8 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
   const [typing, setTyping] = useState<DeleteWords | null>(null);
   const v = info.value;
   // Memory lines waiting for this person's OK, as an owner or admin.
-  const heldCount = useMemo(() => heldForMe(openItems, me), [openItems, me]);
-  const pending = useMemo(
-    () => approvals(requests).filter((request) => keyOf(request.projectRef) === key && mine(request, me)),
-    [requests, key, me],
-  );
+  const heldCount = heldForMe(state.chatStates[key]?.openItems, state.me);
+  const pending = approvals(state.requests).filter((request) => keyOf(request.projectRef) === key && mine(request, state.me));
   const first = pending[0];
   const memory = (
     <ListRow
@@ -233,44 +162,42 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
   );
 
   // The chat's search: the bar's words and the filters, the hits for them, and the day sheet.
-  const searchable = findPinsShown(hub);
+  const searchable = findPinsShown(state.hub);
   const [query, setQuery] = useState<FindQuery>(NO_QUERY);
   const [searching, setSearching] = useState(false);
   const [picking, setPicking] = useState(false);
-  const finding = searchable && (searching || asks(query));
-  const found = useChatFind(session, key, query, me);
-  // Only subscribe to chat messages while the search bar is active so live streaming ticks never re-render Info.
-  const chatMessages = useHubSelect((s) => (finding ? s.chats[key]?.messages : undefined));
-  const others = useMemo(() => (finding ? othersOf(chatMessages ?? [], me) : EMPTY_OTHERS), [finding, chatMessages, me]);
+  const found = useChatFind(session, key, query, state.me);
+  const others = useMemo(() => othersOf(state.chats[key]?.messages ?? [], state.me), [state.chats, key, state.me]);
   // Only on a hub that searches chats for people: an older one's bar would only fail.
   useLayoutEffect(() => {
     if (!searchable) return;
     navigation.setOptions({
       headerSearchBarOptions: {
-        placeholder: "Search",
-        // Under the title, tucked away as the page scrolls, as iOS Settings' is: a pill floating at the bottom drew
-        // over the page's last rows.
-        placement: "stacked",
-        hideWhenScrolling: true,
-        autoCapitalize: "none",
-        tintColor: t.accent,
-        onFocus: () => setSearching(true),
-        onChangeText: (e) => {
-          const words = e.nativeEvent.text;
-          setQuery((q) => ({ ...q, words }));
-        },
-        // Cancel ends the search, its filters too, and the page comes back.
-        onCancelButtonPress: () => {
-          setQuery(NO_QUERY);
-          setSearching(false);
-        },
-      },
+            placeholder: "Search",
+            // Under the title, tucked away as the page scrolls, as iOS Settings' is: a pill floating at the bottom drew
+            // over the page's last rows.
+            placement: "stacked",
+            hideWhenScrolling: true,
+            autoCapitalize: "none",
+            tintColor: t.accent,
+            onFocus: () => setSearching(true),
+            onChangeText: (e) => {
+              const words = e.nativeEvent.text;
+              setQuery((q) => ({ ...q, words }));
+            },
+            // Cancel ends the search, its filters too, and the page comes back.
+            onCancelButtonPress: () => {
+              setQuery(NO_QUERY);
+              setSearching(false);
+            },
+          },
     });
   }, [navigation, searchable, t.accent]);
   // The filters, in the bar's own menu while searching, each ticked while it's on (iOS 26).
   const filtered = query.from !== undefined || query.when !== undefined || query.has.length > 0;
   useLayoutEffect(() => {
     if (Platform.OS !== "ios") return;
+    const finding = searchable && (searching || asks(query));
     // Edit at the bar's end, as a contact's in iOS; the filters there instead while searching.
     navigation.setOptions({
       unstable_headerRightItems: () =>
@@ -280,7 +207,7 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
             ? []
             : [{ type: "button", label: "Edit", disabled: !live || busy !== null, onPress: () => setTimeout(() => navigation.navigate("Icon", { key }), 0) }],
     });
-  }, [navigation, finding, query, p.title, p.simpleMode, others, filtered, live, busy, key]);
+  }, [navigation, searchable, searching, query, p.title, p.simpleMode, others, filtered, live, busy, key]);
   const openHit = (messageId: string) => {
     haptics.tap();
     navigation.navigate(...returnToChat(key, { messageId }));
@@ -296,32 +223,23 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
       }}
     />
   );
-
-  const groupedAgents = useMemo(() => agentGroups(v?.agents ?? [], now.nowMs), [v?.agents, now.nowMs]);
-  const { attention, active, idle, finished } = groupedAgents;
-  const liveAgents = useMemo(() => [...attention, ...active], [attention, active]);
-  const glance = useMemo(() => glanceOf(liveAgents, v?.prs ?? [], v?.orders ?? projectOrders, now.nowMs), [liveAgents, v?.prs, v?.orders, projectOrders, now.nowMs]);
-  const days = useMemo(() => mergesByDay(v?.prs ?? [], now.nowMs), [v?.prs, now.nowMs]);
-  const landed = useMemo(() => merges(v?.prs ?? []), [v?.prs]);
-  const list = useMemo(() => checklist(v?.checklist ?? [], v?.checklistTruncated), [v?.checklist, v?.checklistTruncated]);
-  const changes = useMemo(() => openChanges(v?.prs ?? []), [v?.prs]);
-
-  const editIcon = useCallback(() => {
-    haptics.tap();
-    navigation.navigate("Icon", { key });
-  }, [navigation, key]);
-
-  if (finding) {
+  if (searchable && (searching || asks(query))) {
     return (
       <>
-        <FindView query={query} setQuery={setQuery} find={found.find} more={found.more} again={found.again} bot={p.title} me={me} onOpen={(hit) => openHit(hit.messageId)} onPickDay={() => setPicking(true)} />
+        <FindView query={query} setQuery={setQuery} find={found.find} more={found.more} again={found.again} bot={p.title} me={state.me} onOpen={(hit) => openHit(hit.messageId)} onPickDay={() => setPicking(true)} />
         {daySheet}
       </>
     );
   }
   if (p.simpleMode) return <SimpleInfo key={key} project={p} navigation={navigation} />;
+  const { attention, active, idle, finished } = agentGroups(v?.agents ?? [], now.nowMs);
   const openAgent = (agent: AgentLine) => navigation.push("Agent", { key, laneId: agent.id, taskId: agent.taskId, title: agent.title });
   const agentRow = (agent: AgentLine) => <AgentLive key={agent.id} agent={agent} ran={runningFor(agent.startedAt, now.nowMs)} onPress={() => openAgent(agent)} />;
+  const glance = glanceOf([...attention, ...active], v?.prs ?? [], v?.orders ?? [], now.nowMs);
+  const days = mergesByDay(v?.prs ?? [], now.nowMs);
+  const landed = merges(v?.prs ?? []);
+  const list = checklist(v?.checklist ?? [], v?.checklistTruncated);
+  const changes = openChanges(v?.prs ?? []);
 
   const remove = async () => {
     setBusy("delete");
@@ -356,6 +274,10 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
     });
   };
 
+  const editIcon = () => {
+    haptics.tap();
+    navigation.navigate("Icon", { key });
+  };
   const editable = live && busy === null;
 
   const spinner = <ActivityIndicator color={t.secondary} />;
@@ -364,7 +286,7 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
       style={{ backgroundColor: t.bg }}
       contentInsetAdjustmentBehavior="automatic"
       contentContainerStyle={{ paddingBottom: space.xxl }}
-      refreshControl={<RefreshControl refreshing={false} onRefresh={() => reload(true)} tintColor={t.secondary} />}
+      refreshControl={<RefreshControl refreshing={false} onRefresh={reload} tintColor={t.secondary} />}
     >
       <Hero project={p} state={botState} glance={glance} days={days} onBot={editable ? editIcon : undefined} />
 
@@ -430,7 +352,7 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
         {heldCount === 0 ? memory : null}
         {/* Its agents' screens: the live ones' pictures, the finished and ended ones (ScreenList.tsx); none is in the chat. */}
         <ListRow title="Screens" onPress={() => navigation.navigate("ScreenList", { key })} />
-        {showArtifacts ? <ListRow title="Artifacts" onPress={() => navigation.navigate("Artifacts", { key })} /> : null}
+        {artifactsShown(state.hub) ? <ListRow title="Artifacts" onPress={() => navigation.navigate("Artifacts", { key })} /> : null}
       </ListSection>
 
       {/* Archive and Delete, quiet at the foot: Archive is undone from Archived; Delete asks in its own sheet first. */}
@@ -499,7 +421,7 @@ function FootLink({ label, color, busy, onPress }: { label: string; color: strin
   );
 }
 
-const ChecklistRow = memo(function ChecklistRow({ item }: { item: TodoItem }) {
+function ChecklistRow({ item }: { item: TodoItem }) {
   const t = useTheme();
   const done = item.state === "done";
   return (
@@ -509,7 +431,7 @@ const ChecklistRow = memo(function ChecklistRow({ item }: { item: TodoItem }) {
       {item.state === "doing" ? <Text style={[type.footnote, { color: t.quiet }]}>In progress</Text> : null}
     </View>
   );
-});
+}
 
 const styles = StyleSheet.create({
   fill: { flex: 1 },

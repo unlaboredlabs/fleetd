@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { auditLine, check, countryName, emptyDraft, NOT_CHANGED, NOT_SHOWN, offWhy, sections, toggleCleared, type Draft } from "./model";
+import { auditLine, check, emptyDraft, NOT_CHANGED, NOT_SHOWN, offWhy, toggleCleared, type Draft } from "./model";
 import type { VaultAuditEntry, VaultItemSummary } from "./types";
 
 /** An item's metadata as the hub sends it: what it holds, and where it came from. */
@@ -74,24 +74,5 @@ describe("activity", () => {
     expect(auditLine({ ...entry, action: "reveal", data: {} }, name)).toEqual({ title: "Shown", detail: undefined });
     expect(auditLine({ ...entry, action: "fill_refused", outcome: "refused", data: { site: "amaz0n.com", message: "not one of its sites" } }, name)).toEqual({ title: "Fill refused", detail: "amaz0n.com, Not one of its sites" });
     expect(auditLine({ ...entry, action: "some_new_thing" }, name).title).toBe("Some new thing");
-  });
-});
-
-describe("sections & countryName", () => {
-  it("groups, sorts, filters case-insensitively and excludes deleted items in one pass", () => {
-    const list: VaultItemSummary[] = [
-      item({ itemId: "1", kind: "login", label: "Zebra", meta: m({ sites: ["zebra.io"] }) }),
-      item({ itemId: "2", kind: "login", label: "Amazon", meta: m({ sites: ["amazon.com"] }) }),
-      item({ itemId: "3", kind: "login", label: "Deleted", deletedMs: 123 }),
-      item({ itemId: "4", kind: "card", label: "Corp Visa", meta: m({ brand: "Visa", last4: "4242" }) }),
-      item({ itemId: "5", kind: "address", label: "Berlin Office", meta: m({ country: "DE" }) }),
-    ];
-    const all = sections(list, "");
-    expect(all.map((s) => s.kind)).toEqual(["login", "card", "address"]);
-    expect(all[0]!.items.map((x) => x.label)).toEqual(["Amazon", "Zebra"]);
-    expect(sections(list, "  AMAz ").map((s) => s.items.map((x) => x.itemId))).toEqual([["2"]]);
-    expect(sections(list, "4242").map((s) => s.items.map((x) => x.itemId))).toEqual([["4"]]);
-    expect(sections(list, "germany").map((s) => s.items.map((x) => x.itemId))).toEqual([["5"]]);
-    expect(countryName("de")).toBe(countryName("DE"));
   });
 });

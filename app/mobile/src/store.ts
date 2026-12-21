@@ -222,7 +222,6 @@ export type Action =
   /** An older page asked for: one at a time, its spinner at the top. */
   | { readonly t: "loading_older"; readonly key: Key }
   | { readonly t: "latest"; readonly key: Key; readonly messages: readonly ChatMessage[] }
-  | { readonly t: "latest_batch"; readonly entries: Readonly<Record<Key, readonly ChatMessage[]>> }
   | { readonly t: "missing_read"; readonly key: Key; readonly message: ChatMessage }
   | { readonly t: "corpus"; readonly key: Key; readonly messages: readonly ChatMessage[] }
   | { readonly t: "corpus_batch"; readonly entries: Readonly<Record<Key, readonly ChatMessage[]>> }
@@ -243,7 +242,6 @@ export type Action =
   /** Status's rows: which bots are blocked, and why. */
   | { readonly t: "status"; readonly rows: readonly ProjectStatusRow[] }
   | { readonly t: "screens"; readonly key: Key; readonly sessions: readonly BrowserSession[] }
-  | { readonly t: "screens_batch"; readonly entries: Readonly<Record<Key, readonly BrowserSession[]>> }
   /** One screen as the hub answered a change of control with it. */
   | { readonly t: "screen"; readonly session: BrowserSession }
   | { readonly t: "answer"; readonly requestId: string }
@@ -374,54 +372,13 @@ export const keptLatest = (messages: readonly ChatMessage[], most = LATEST): rea
  * A chat's newest messages with `messages` in: a new one as it comes, or a page of its newest read (`page`). A page that
  * doesn't reach back to what was kept leaves a gap between them, so that goes. A warm chat (more than LATEST) stays warm.
  */
-/** Fast zero-allocation deep structural equality for plain JSON data (orders, status maps) without JSON.stringify GC. */
-export const sameJson = (a: unknown, b: unknown): boolean => {
-  if (a === b) return true;
-  if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
-  if (Array.isArray(a)) {
-    if (!Array.isArray(b) || a.length !== b.length) return false;
-    for (let i = 0; i < a.length; i++) if (!sameJson(a[i], b[i])) return false;
-    return true;
-  }
-  if (Array.isArray(b)) return false;
-  const ao = a as Record<string, unknown>;
-  const bo = b as Record<string, unknown>;
-  let aCount = 0;
-  for (const k in ao) {
-    if (ao[k] === undefined) continue;
-    aCount++;
-    if (!sameJson(ao[k], bo[k])) return false;
-  }
-  let bCount = 0;
-  for (const k in bo) {
-    if (bo[k] !== undefined) bCount++;
-  }
-  return aCount === bCount;
-};
-
-const mergeLatestEntry = (was: readonly ChatMessage[] | undefined, messages: readonly ChatMessage[], page = false): readonly ChatMessage[] => {
-  const prev = was ?? [];
-  const newest = prev.reduce((n, m) => Math.max(n, m.seq), 0);
-  const known = page && messages.length > 0 && messages.every((m) => m.seq > newest) ? [] : prev;
+const withLatest = (s: State, key: Key, messages: readonly ChatMessage[], page = false): State => {
+  const was = s.latest[key] ?? [];
+  const newest = was.reduce((n, m) => Math.max(n, m.seq), 0);
+  const known = page && messages.length > 0 && messages.every((m) => m.seq > newest) ? [] : was;
   const merged = new Map([...known, ...messages].map((m) => [m.messageId, m]));
-  const most = prev.length > LATEST || messages.length > LATEST ? WARM : LATEST;
-  return keptLatest([...merged.values()], most);
-};
-
-const withLatest = (s: State, key: Key, messages: readonly ChatMessage[], page = false): State => ({
-  ...s,
-  latest: { ...s.latest, [key]: mergeLatestEntry(s.latest[key], messages, page) },
-});
-
-const withLatestBatch = (s: State, entries: Readonly<Record<Key, readonly ChatMessage[]>>): State => {
-  const keys = Object.keys(entries);
-  if (keys.length === 0) return s;
-  const latest: Record<Key, readonly ChatMessage[]> = { ...s.latest };
-  for (let i = 0; i < keys.length; i++) {
-    const key = keys[i]!;
-    latest[key] = mergeLatestEntry(s.latest[key], entries[key]!, true);
-  }
-  return { ...s, latest };
+  const most = was.length > LATEST || messages.length > LATEST ? WARM : LATEST;
+  return { ...s, latest: { ...s.latest, [key]: keptLatest([...merged.values()], most) } };
 };
 
 /** An error from not reaching the workspace, rather than its refusal. */
@@ -468,8 +425,6 @@ export const reduce = (s: State, a: Action): State => {
         : withChat(s, a.key, { ...chatOf(s, a.key), error: a.error, loadingOlder: false });
     case "latest":
       return withLatest(s, a.key, a.messages, true);
-    case "latest_batch":
-      return withLatestBatch(s, a.entries);
     case "missing_read":
       return withChatMessage(s, a.key, a.message);
     case "corpus":
@@ -526,7 +481,7 @@ export const reduce = (s: State, a: Action): State => {
     }
     case "board":
       // Read again with each of an order's events, mostly as it was: the same board changes nothing, and draws nothing.
-      return sameJson(a.orders, s.orders) ? s : { ...s, running: runningOf(a.orders), orders: a.orders };
+      return JSON.stringify(a.orders) === JSON.stringify(s.orders) ? s : { ...s, running: runningOf(a.orders), orders: a.orders };
     case "status": {
       const blocked = Object.fromEntries(a.rows.filter((r) => r.state === "blocked").map((r) => [keyOf(r.projectRef), r.blockedReason ?? ""]));
       const holds: Record<string, Activity> = {};
@@ -538,7 +493,8 @@ export const reduce = (s: State, a: Action): State => {
       const billingHeld = withLiveHolds(holds, s.leadActivity) ?? holds;
       const moved = Object.fromEntries(a.rows.filter((r) => r.leadMoved === true).map((r) => [keyOf(r.projectRef), true as const]));
       const usagePaused = Object.fromEntries(a.rows.flatMap((r) => (r.state === "blocked" && r.usagePausedOn !== undefined ? [[keyOf(r.projectRef), r.usagePausedOn] as const] : [])));
-      return sameJson(blocked, s.blocked) && sameJson(billingHeld, s.billingHeld ?? {}) && sameJson(moved, s.moved) && sameJson(usagePaused, s.usagePaused) ? s : { ...s, blocked, billingHeld, moved, usagePaused };
+      const same = (x: object, y: object | undefined) => JSON.stringify(x) === JSON.stringify(y ?? {});
+      return same(blocked, s.blocked) && same(billingHeld, s.billingHeld) && same(moved, s.moved) && same(usagePaused, s.usagePaused) ? s : { ...s, blocked, billingHeld, moved, usagePaused };
     }
     case "requests": {
       const answering = Object.keys(s.cut).length === 0 ? s.answering : Object.fromEntries(Object.entries(s.answering).filter(([id]) => s.cut[id] === undefined));
@@ -548,8 +504,6 @@ export const reduce = (s: State, a: Action): State => {
     }
     case "screens":
       return { ...s, screens: { ...s.screens, [a.key]: a.sessions } };
-    case "screens_batch":
-      return Object.keys(a.entries).length === 0 ? s : { ...s, screens: { ...s.screens, ...a.entries } };
     case "screen": {
       const key = keyOf(a.session.projectRef);
       const known = s.screens[key] ?? [];

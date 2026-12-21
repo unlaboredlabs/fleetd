@@ -10,7 +10,7 @@
 //
 // The hub must not be running: it keeps much of this in memory. The caller checks (the CLI: who has the file open).
 import { Database } from "bun:sqlite";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, renameSync, rmSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { MIGRATIONS } from "../../gen/migrations.ts";
@@ -19,9 +19,9 @@ import { seal } from "../../shared/sealed_box_core.ts";
 import { HubDb } from "../store/db.ts";
 import { migrate } from "../store/migrations.ts";
 import { fileChunks } from "./export.ts";
-import { damaged, decodeValue, MANIFEST_PATH, readPartAsync, sha256Hex, TransferError, type Verified, verifyExport } from "./format.ts";
+import { damaged, decodeValue, MANIFEST_PATH, readPart, sha256Hex, TransferError, type Verified, verifyExport } from "./format.ts";
 import { itemFromExport, openSecrets, openValue } from "./seal.ts";
-import { AREAS, CARRIED, DROPPED, fateOf, LEFT_OUT, MARKS_USE, RETIRED, SEALED, type SealedColumns, SECRET_TABLES, VAULT_ITEMS } from "./tables.ts";
+import { AREAS, CARRIED, DROPPED, fateOf, MARKS_USE, RETIRED, SEALED, type SealedColumns, SECRET_TABLES, VAULT_ITEMS } from "./tables.ts";
 import { bodyBytes, TarError, tarEntries } from "./tar.ts";
 
 const quoted = (name: string) => `"${name.replaceAll('"', '""')}"`;
@@ -129,58 +129,25 @@ function refillChatFind(conn: Database): void {
 
 type Loader = (row: HubExportRow) => (null | number | string | Uint8Array)[];
 
-const yieldTick = () => new Promise<void>((resolve) => setImmediate(resolve));
-
 /** How a row of `t` becomes the values to insert, its secrets sealed to the new hub's keys. */
 function loader(t: HubExportTable, key: Uint8Array | undefined, target: TargetKeys | undefined): Loader {
   const spec: SealedColumns | undefined = SEALED[t.name];
-  const cols = t.columns;
-  const colCount = cols.length;
-  const known = new Set(cols);
-  const values = new Array<null | number | string | Uint8Array>(colCount);
-
-  if (!spec && t.name !== VAULT_ITEMS) {
-    return (row) => {
-      for (const column in row) if (!known.has(column)) throw damaged(`a row of ${t.name} has a column its table doesn't: ${column}`);
-      for (let i = 0; i < colCount; i++) {
-        const v = row[cols[i]!];
-        if (v === undefined || v === null) values[i] = null;
-        else if (typeof v !== "object") values[i] = v;
-        else if ("$bytes" in v) values[i] = decodeValue(v);
-        else throw damaged(`a secret of ${t.name} is out of place`);
-      }
-      return values;
-    };
-  }
-
-  const jsonByCol = new Map<string, string[][]>();
-  for (const j of spec?.json ?? []) jsonByCol.set(j.column, j.paths);
-  const base64Cols = new Set(spec?.base64 ?? []);
-  const sealedIdx = t.name === VAULT_ITEMS ? cols.indexOf("sealed") : -1;
-  const itemIdIdx = t.name === VAULT_ITEMS ? cols.indexOf("item_id") : -1;
-  const versionIdx = t.name === VAULT_ITEMS ? cols.indexOf("version") : -1;
-  const keyIdIdx = t.name === VAULT_ITEMS ? cols.indexOf("key_id") : -1;
-
+  const known = new Set(t.columns);
   const opened = (column: string, row: HubExportRow, v: HubExportValue): Uint8Array => {
     if (v === null || typeof v !== "object" || !("$sealed" in v) || !spec || !key || !target) throw damaged(`a secret of ${t.name} is out of place`);
     const plain = openValue(key, { table: t.name, column, row: spec.key.map((k) => row[k] as string | number | null) }, v.$sealed);
     if (!plain) throw damaged(`a secret of ${t.name} doesn't open with the export's key`);
     return seal(target.boxPublic, plain);
   };
-
   return (row) => {
-    for (const column in row) if (!known.has(column)) throw damaged(`a row of ${t.name} has a column its table doesn't: ${column}`);
-    for (let i = 0; i < colCount; i++) {
-      const column = cols[i]!;
+    for (const column of Object.keys(row)) if (!known.has(column)) throw damaged(`a row of ${t.name} has a column its table doesn't: ${column}`);
+    const value = (column: string): null | number | string | Uint8Array => {
       const v = row[column] ?? null;
       if (v === null || typeof v !== "object") {
-        const paths = jsonByCol.get(column);
-        if (!paths || typeof v !== "string") {
-          values[i] = v;
-          continue;
-        }
+        const json = spec?.json?.find((j) => j.column === column);
+        if (!json || typeof v !== "string") return v;
         const doc = JSON.parse(v) as Record<string, unknown>;
-        for (const path of paths) {
+        for (const path of json.paths) {
           let holder: Record<string, unknown> | undefined = doc;
           for (const part of path.slice(0, -1)) holder = holder?.[part] as Record<string, unknown> | undefined;
           const last = path[path.length - 1]!;
@@ -188,23 +155,23 @@ function loader(t: HubExportTable, key: Uint8Array | undefined, target: TargetKe
           if (typeof holder !== "object" || holder === null || inner === undefined || inner === null) continue;
           holder[last] = Buffer.from(opened(`${column}:${path.join(".")}`, row, inner as HubExportValue)).toString("base64");
         }
-        values[i] = JSON.stringify(doc);
-      } else if ("$bytes" in v) {
-        values[i] = decodeValue(v);
-      } else {
-        const boxed = opened(column, row, v);
-        values[i] = base64Cols.has(column) ? Buffer.from(boxed).toString("base64") : boxed;
+        return JSON.stringify(doc);
       }
-    }
+      if ("$bytes" in v) return decodeValue(v);
+      const boxed = opened(column, row, v);
+      return spec?.base64?.includes(column) ? Buffer.from(boxed).toString("base64") : boxed;
+    };
+    const values = t.columns.map(value);
     if (t.name === VAULT_ITEMS) {
-      const sealed = values[sealedIdx];
+      const at = (name: string) => t.columns.indexOf(name);
+      const sealed = values[at("sealed")];
       const moved =
         key && target && sealed instanceof Uint8Array
-          ? itemFromExport(key, target.root.key, target.root.id, { itemId: values[itemIdIdx] as string, version: values[versionIdx] as number }, sealed)
+          ? itemFromExport(key, target.root.key, target.root.id, { itemId: values[at("item_id")] as string, version: values[at("version")] as number }, sealed)
           : null;
       if (!moved) throw damaged("a vault item doesn't open with the export's key");
-      values[sealedIdx] = moved;
-      values[keyIdIdx] = target!.root.id;
+      values[at("sealed")] = moved;
+      values[at("key_id")] = target!.root.id;
     }
     return values;
   };
@@ -212,7 +179,7 @@ function loader(t: HubExportTable, key: Uint8Array | undefined, target: TargetKe
 
 /** Writes an entry's bytes to `path`, checked against the manifest's size and SHA-256 as they go by. */
 async function stageFile(path: string, f: HubExportFile, body: AsyncGenerator<Uint8Array>): Promise<void> {
-  const hash = new Bun.CryptoHasher("sha256");
+  const hash = createHash("sha256");
   const fd = openSync(path, "wx", 0o600);
   let bytes = 0;
   try {
@@ -237,7 +204,6 @@ async function stageFile(path: string, f: HubExportFile, body: AsyncGenerator<Ui
 export async function importHub(o: ImportOptions): Promise<ImportSummary> {
   const { manifest, manifestSha256 } = o.checked;
   const hub = HubDb.open(o.home);
-  let hubClosed = false;
   const stage = join(o.home, `.import-${randomBytes(6).toString("hex")}`);
   try {
     if (hub.drift.some((d) => d.kind === "unknown")) {
@@ -265,52 +231,23 @@ export async function importHub(o: ImportOptions): Promise<ImportSummary> {
     if (sameSchema) writeFileSync(stagePath, hub.conn.serialize(), { mode: 0o600 });
     const staged = new Database(stagePath, { create: true, strict: true });
     const loaded = new Map<string, number>();
-    let copied: { name: string; rows: number }[] = [];
-    let people: { personId: string; name: string; role: string }[] = [];
     try {
       staged.run("PRAGMA synchronous = OFF");
       staged.run("PRAGMA journal_mode = MEMORY");
-      staged.run("PRAGMA temp_store = MEMORY");
-      staged.run("PRAGMA cache_size = -16384");
-      staged.run("PRAGMA locking_mode = EXCLUSIVE");
       if (!sameSchema) migrate(staged, MIGRATIONS.filter((m) => theirs.has(m.name)));
       const there = tablesOf(staged);
-      for (const table of there) {
-        if (table !== "migrations_applied" && table !== "prompt_renames" && !table.startsWith("decisions_fts_") && !/^chat_find_(config|content|data|docsize|idx)$/.test(table)) {
-          staged.run(`DELETE FROM ${quoted(table)}`);
-        }
-      }
+      for (const table of there) if (table !== "migrations_applied" && !table.startsWith("decisions_fts_") && !/^chat_find_(config|content|data|docsize|idx)$/.test(table)) staged.run(`DELETE FROM ${quoted(table)}`);
       staged.run("DELETE FROM sqlite_sequence");
 
-      const tables = new Map<
-        string,
-        {
-          t: HubExportTable;
-          insert: ReturnType<Database["query"]>;
-          batchInsert?: { size: number; query: ReturnType<Database["query"]>; buf: (null | number | string | Uint8Array)[] };
-          load: Loader;
-        }
-      >();
+      const tables = new Map<string, { t: HubExportTable; insert: ReturnType<Database["query"]>; load: Loader }>();
       const parts = new Map<string, { table: string; rows: number; bytes: number; sha256: string }>();
-      const BATCH = 50;
       for (const t of manifest.tables) {
         // A table a later migration drops loads nowhere: its rows are named as left behind below.
         if ((!key && secret(t.name)) || DROPPED[t.name] !== undefined) continue;
         const columns = there.has(t.name) ? new Set(columnsOf(staged, t.name)) : undefined;
         if (!columns || t.columns.some((c) => !columns.has(c))) throw damaged(`its table ${t.name} isn't the workspace's at its migrations`);
-        const colList = t.columns.map(quoted).join(", ");
-        const rowPh = `(${t.columns.map(() => "?").join(", ")})`;
-        const insert = staged.query(`INSERT INTO ${quoted(t.name)} (${colList}) VALUES ${rowPh}`);
-        const batchSize = t.columns.length > 0 ? Math.min(BATCH, Math.floor(32_000 / t.columns.length)) : 1;
-        const batchInsert =
-          batchSize > 1
-            ? {
-                size: batchSize,
-                query: staged.query(`INSERT INTO ${quoted(t.name)} (${colList}) VALUES ${Array(batchSize).fill(rowPh).join(", ")}`),
-                buf: new Array<null | number | string | Uint8Array>(batchSize * t.columns.length),
-              }
-            : undefined;
-        tables.set(t.name, { t, insert, ...(batchInsert ? { batchInsert } : {}), load: loader(t, key, target) });
+        const insert = staged.query(`INSERT INTO ${quoted(t.name)} (${t.columns.map(quoted).join(", ")}) VALUES (${t.columns.map(() => "?").join(", ")})`);
+        tables.set(t.name, { t, insert, load: loader(t, key, target) });
         for (const p of t.parts) parts.set(p.path, { table: t.name, ...p });
       }
       const files = new Map(manifest.files.flatMap((a) => a.files.map((f) => [f.path, f] as const)));
@@ -323,31 +260,13 @@ export async function importHub(o: ImportOptions): Promise<ImportSummary> {
           if (part) {
             const gz = await bodyBytes(entry, part.bytes);
             if (gz.length !== part.bytes || sha256Hex(gz) !== part.sha256) throw damaged(`${entry.path} changed since it was checked`);
-            const rows = await readPartAsync(entry.path, gz);
+            const rows = readPart(entry.path, gz);
             if (rows.length !== part.rows) throw damaged(`${entry.path} doesn't hold the rows its manifest counts`);
-            const { t, insert, batchInsert, load } = tables.get(part.table)!;
-            const colCount = t.columns.length;
+            const { insert, load } = tables.get(part.table)!;
             try {
-              const CHUNK = 1500;
-              for (let off = 0; off < rows.length; off += CHUNK) {
-                const end = Math.min(off + CHUNK, rows.length);
-                staged.transaction(() => {
-                  let i = off;
-                  if (batchInsert) {
-                    const { size, query, buf } = batchInsert;
-                    for (; i + size <= end; i += size) {
-                      let w = 0;
-                      for (let r = 0; r < size; r++) {
-                        const vals = load(rows[i + r]!);
-                        for (let c = 0; c < colCount; c++) buf[w++] = vals[c]!;
-                      }
-                      query.run(...buf);
-                    }
-                  }
-                  for (; i < end; i++) insert.run(...load(rows[i]!));
-                })();
-                if (end < rows.length) await yieldTick();
-              }
+              staged.transaction(() => {
+                for (const row of rows) insert.run(...load(row));
+              })();
             } catch (e) {
               if (e instanceof TransferError) throw e;
               throw damaged(`${entry.path} holds a row the workspace's table refuses (${(e as Error).message})`);
@@ -361,105 +280,67 @@ export async function importHub(o: ImportOptions): Promise<ImportSummary> {
         throw e;
       }
       if (sum !== manifestSha256) throw damaged("it changed since it was checked");
-      for (const [name, { t, insert, batchInsert }] of tables) {
-        insert.finalize();
-        batchInsert?.query.finalize();
+      for (const [name, { t }] of tables) {
         if ((loaded.get(name) ?? 0) !== t.rows) throw damaged(`the rows of ${name} changed since they were checked`);
         if (t.sequence === undefined) continue;
         const set = staged.query("UPDATE sqlite_sequence SET seq = ? WHERE name = ?").run(t.sequence, name);
         if (set.changes === 0) staged.query("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)").run(name, t.sequence);
       }
-
+      if (there.has("decisions_fts")) rebuildDecisionsFts(staged, "main");
+      if (there.has("chat_find")) refillChatFind(staged);
       // The migrations this fleetd has past the export's, on the rows as the old hub's update would have run them.
-      if (!sameSchema) migrate(staged, MIGRATIONS);
-
-      // Carry over the fresh target hub's own local-only rows (paired keys, node keys, vault keys, and skipped secret
-      // tables when `--no-secrets`) so swapping `stage.sqlite` into place preserves everything the target hub kept.
-      const ours = tablesOf(hub.conn);
-      const finalStaged = tablesOf(staged);
-      const preserve = [...Object.keys(LEFT_OUT), "prompt_renames", "usage_cursors", "usage_facts", ...(key ? [] : SECRET_TABLES)];
-      staged.transaction(() => {
-        for (const name of preserve) {
-          if (!ours.has(name) || !finalStaged.has(name)) continue;
-          staged.run(`DELETE FROM ${quoted(name)}`);
-          const any = hub.conn.query(`SELECT 1 FROM ${quoted(name)} LIMIT 1`).get() !== null;
-          if (any) {
-            const targetCols = new Set(columnsOf(staged, name));
-            const cols = columnsOf(hub.conn, name).filter((c) => targetCols.has(c));
-            const colList = cols.map(quoted).join(", ");
-            const ins = staged.query(`INSERT INTO ${quoted(name)} (${colList}) VALUES (${cols.map(() => "?").join(", ")})`);
-            const rows = hub.conn.query<Record<string, null | number | string | Uint8Array>, []>(`SELECT ${colList} FROM ${quoted(name)}`).all();
-            for (const r of rows) ins.run(...cols.map((c) => r[c] ?? null));
-            const seq = hub.conn.query<{ seq: number }, [string]>("SELECT seq FROM sqlite_sequence WHERE name = ?").get(name)?.seq;
-            if (seq !== undefined) {
-              const set = staged.query("UPDATE sqlite_sequence SET seq = ? WHERE name = ?").run(seq, name);
-              if (set.changes === 0) staged.query("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)").run(name, seq);
-            }
-          }
-        }
-        // The devices this hub paired before the import were its self-made owner's: its next start gives them to the
-        // owner that came with the export (people/store.ts `ensureOwnerOn`).
-        staged.run("UPDATE agent_keys SET person_id = NULL WHERE kind = 'human' AND person_id NOT IN (SELECT person_id FROM people)");
-        if (finalStaged.has("decisions_fts")) rebuildDecisionsFts(staged, "main");
-        if (finalStaged.has("chat_find")) refillChatFind(staged);
-      })();
-
-      copied = [];
-      for (const name of CARRIED) {
-        if (!ours.has(name) || !finalStaged.has(name) || (!key && secret(name))) continue;
-        const rows = sameSchema
-          ? (loaded.get(name) ?? 0)
-          : (staged.query<{ n: number }, []>(`SELECT COUNT(*) AS n FROM ${quoted(name)}`).get()?.n ?? 0);
-        copied.push({ name, rows });
-      }
-      people = staged
-        .query<{ personId: string; name: string; role: string }, []>(
-          "SELECT person_id AS personId, name, role FROM people WHERE removed_ms IS NULL ORDER BY created_ms, rowid",
-        )
-        .all();
-
-      staged.run("PRAGMA locking_mode = NORMAL");
-      staged.run("PRAGMA journal_mode = WAL");
-      staged.run("PRAGMA synchronous = NORMAL");
+      migrate(staged, MIGRATIONS);
     } finally {
       staged.close();
     }
-    rmSync(`${stagePath}-wal`, { force: true });
-    rmSync(`${stagePath}-shm`, { force: true });
 
-    // Move files into place first (taking them back on failure); then atomically swap the staged DB into `hub.sqlite`.
     const moved: string[] = [];
+    const copied: { name: string; rows: number }[] = [];
+    hub.conn.query("ATTACH DATABASE ? AS stage").run(stagePath);
     try {
-      for (const area of manifest.files) {
-        for (const f of area.files) {
-          const to = join(o.home, AREAS[area.area], ...f.name.split("/"));
-          mkdirSync(dirname(to), { recursive: true, mode: 0o700 });
-          const fresh = !existsSync(to);
-          renameSync(join(stage, f.path), to);
-          if (fresh) moved.push(to);
+      hub.transaction((conn) => {
+        const ours = tablesOf(conn);
+        const theirs = tablesOf(conn, "stage");
+        for (const name of CARRIED) {
+          if (!ours.has(name) || !theirs.has(name) || (!key && secret(name))) continue;
+          const have = new Set(columnsOf(conn, name, "stage"));
+          const columns = columnsOf(conn, name).filter((c) => have.has(c)).map(quoted).join(", ");
+          conn.run(`DELETE FROM main.${quoted(name)}`);
+          // An INSERT that selects no row still gives an AUTOINCREMENT table its line in sqlite_sequence.
+          const any = conn.query(`SELECT 1 FROM stage.${quoted(name)} LIMIT 1`).get() !== null;
+          const rows = any ? conn.run(`INSERT INTO main.${quoted(name)} (${columns}) SELECT ${columns} FROM stage.${quoted(name)}`).changes : 0;
+          const seq = conn.query<{ seq: number }, [string]>("SELECT seq FROM stage.sqlite_sequence WHERE name = ?").get(name)?.seq;
+          if (seq !== undefined) {
+            const set = conn.query("UPDATE main.sqlite_sequence SET seq = ? WHERE name = ?").run(seq, name);
+            if (set.changes === 0) conn.query("INSERT INTO main.sqlite_sequence (name, seq) VALUES (?, ?)").run(name, seq);
+          }
+          copied.push({ name, rows });
         }
-      }
-      const hubPath = hub.path ?? join(o.home, "hub.sqlite");
-      hub.conn.run("PRAGMA wal_checkpoint(TRUNCATE)");
-      hub.close();
-      hubClosed = true;
-      const backupPath = join(stage, "hub.sqlite.prev");
-      try {
-        if (existsSync(hubPath)) renameSync(hubPath, backupPath);
-        rmSync(`${hubPath}-wal`, { force: true });
-        rmSync(`${hubPath}-shm`, { force: true });
-        renameSync(stagePath, hubPath);
-      } catch (e) {
-        if (existsSync(backupPath) && !existsSync(hubPath)) {
-          try {
-            renameSync(backupPath, hubPath);
-          } catch {}
+        rebuildDecisionsFts(conn, "main");
+        // The devices this hub paired before the import were its self-made owner's: its next start gives them to the
+        // owner that came with the export (people/store.ts `ensureOwnerOn`).
+        conn.run("UPDATE agent_keys SET person_id = NULL WHERE kind = 'human' AND person_id NOT IN (SELECT person_id FROM people)");
+        // The files last, so a failure above moves none; one below takes back the ones it moved.
+        try {
+          for (const area of manifest.files) {
+            for (const f of area.files) {
+              const to = join(o.home, AREAS[area.area], ...f.name.split("/"));
+              mkdirSync(dirname(to), { recursive: true, mode: 0o700 });
+              const fresh = !existsSync(to);
+              renameSync(join(stage, f.path), to);
+              if (fresh) moved.push(to);
+            }
+          }
+        } catch (e) {
+          for (const path of moved) rmSync(path, { force: true });
+          throw e;
         }
-        throw e;
-      }
+      });
     } catch (e) {
       for (const path of moved) rmSync(path, { force: true });
       throw e;
+    } finally {
+      hub.conn.run("DETACH DATABASE stage");
     }
 
     for (const t of manifest.tables) {
@@ -470,12 +351,14 @@ export async function importHub(o: ImportOptions): Promise<ImportSummary> {
       rows: copied.reduce((sum, c) => sum + c.rows, 0),
       files: manifest.files.map((a) => ({ area: a.area, files: a.files.length, bytes: a.files.reduce((sum, f) => sum + f.bytes, 0) })),
       machines: manifest.machines,
-      people,
+      people: hub.all<{ personId: string; name: string; role: string }>(
+        "SELECT person_id AS personId, name, role FROM people WHERE removed_ms IS NULL ORDER BY created_ms, rowid",
+      ),
       secrets: key !== undefined,
       skipped,
     };
   } finally {
     rmSync(stage, { recursive: true, force: true });
-    if (!hubClosed) hub.close();
+    hub.close();
   }
 }

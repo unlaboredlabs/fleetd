@@ -25,20 +25,6 @@ export const widthsOf = (rows: readonly (readonly string[])[], columns: number, 
   return chars.map((n) => Math.round(Math.min(360, Math.max(64, n * 7.2 + 20))));
 };
 
-export function visibleColumns(widths: readonly number[], left: number, width: number) {
-  const overscan = 192;
-  const columns = [];
-  let offset = 0;
-  let end = 0;
-  for (const [index, size] of widths.entries()) {
-    end += size;
-    if (end <= left - overscan) offset = end;
-    else columns.push({ index, size });
-    if (end >= left + width + overscan) break;
-  }
-  return { offset, columns };
-}
-
 const numeric = (v: string) => v.trim() !== "" && Number.isFinite(Number(v.replaceAll(",", "")));
 
 /** Whether the first row names the columns: all words, none a number, over rows that hold some numbers or more text. */

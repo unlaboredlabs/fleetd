@@ -12,7 +12,6 @@ import { join } from "node:path";
 import type {
   MemoryCaps,
   MemoryFile,
-  MemoryNote,
   MemoryScope,
   PersonId,
   ProjectRef,
@@ -23,7 +22,7 @@ import type { Hub } from "../api/hub.ts";
 import type { HubDb } from "../store/db.ts";
 import { isoMs } from "../store/time.ts";
 import { redact } from "../../shared/redact.ts";
-import { CAP_MIN, charCount, coreOf, DEFAULT_CAPS, FILE_CAP_MAX, type ForgetCall, INDEX_FILE, isTopic, linesOf, nameOf, PEOPLE_DIR, PROJECT_CAP_MAX, projectDirName, projectTarget, type RememberCall, scopeOf, SHARED_TOPICS_DIR, type Target, USER_FILE, userTarget, type You, youTarget } from "./target.ts";
+import { CAP_MIN, coreOf, DEFAULT_CAPS, FILE_CAP_MAX, type ForgetCall, INDEX_FILE, isTopic, linesOf, nameOf, PEOPLE_DIR, PROJECT_CAP_MAX, projectDirName, projectTarget, type RememberCall, scopeOf, SHARED_TOPICS_DIR, type Target, USER_FILE, userTarget, type You, youTarget } from "./target.ts";
 import { notesForTarget } from "./changes_store.ts";
 import type { Snapshot } from "./tidy_rules.ts";
 import { askTidy, noteOutsideWrite } from "./tidy_store.ts";
@@ -33,7 +32,7 @@ export type Injection = { text: string; personal?: { personId: PersonId; text: s
 
 const MIGRATED_KEY = "user_migrated";
 
-export { CAP_MIN, charCount, coreOf, DEFAULT_CAPS, FILE_CAP_MAX, type ForgetCall, INDEX_FILE, isTopic, linesOf, nameOf, PEOPLE_DIR, PROJECT_CAP_MAX, projectDirName, projectTarget, type RememberCall, scopeOf, type Target, USER_FILE, userTarget, type You, youTarget } from "./target.ts";
+export { CAP_MIN, coreOf, DEFAULT_CAPS, FILE_CAP_MAX, type ForgetCall, INDEX_FILE, isTopic, linesOf, nameOf, PEOPLE_DIR, PROJECT_CAP_MAX, projectDirName, projectTarget, type RememberCall, scopeOf, type Target, USER_FILE, userTarget, type You, youTarget } from "./target.ts";
 
 export const memoryDir = (hub: Hub) => (hub.config.home ? join(hub.config.home, "memory") : undefined);
 
@@ -52,7 +51,7 @@ const entryLine = (text: string) => `- ${text}`;
 const indexLine = (topic: string) => `- [${topic}](${topic}.md)`;
 /** A core's `- [topic](topic.md)` line, which lists a topic and is no entry. */
 export const isIndexLine = (line: string) => line.startsWith("- [") && line.trimEnd().endsWith(".md)");
-const chars = charCount;
+const chars = (text: string) => [...text].length;
 
 const joinLines = (lines: string[]) => (lines.length === 0 ? "" : `${lines.join("\n")}\n`);
 
@@ -398,126 +397,10 @@ export class Memory {
     }
   }
 
-  /**
-   * Batched user-memory import: applies pre-validated entries in memory with the exact cap, replacement, and
-   * deduplication rules of `remember(scope: "user")`, then writes atomically once.
-   */
-  importUserEntries(
-    person: PersonId | undefined,
-    entries: readonly { text: string; replaces?: string; norm: string; secret?: string }[],
-    sameOf: (line: string) => string,
-    maxAdded: number,
-  ): {
-    added: { text: string; replaced?: string }[];
-    skipped: { text: string; why: "secret" | "duplicate" | "full" }[];
-    chars: number;
-    cap: number;
-  } {
-    this.root();
-    const t = userTarget(person);
-    const before = this.read(t);
-    const lines = linesOf(before);
-    const cap = this.cap(t);
-    const isPersonal = personal(t);
-    const existingNorm = new Set<string>(lines.map((l) => sameOf(l)));
-    const exactLines = new Set<string>(lines.map((l) => l.trimEnd()));
-    const existingHasSecret = redact(before) !== before;
-    let curChars = chars(joinLines(lines));
-    let dirty = false;
-    let crossedCap = false;
-    const added: { text: string; replaced?: string }[] = [];
-    const skipped: { text: string; why: "secret" | "duplicate" | "full" }[] = [];
-
-    for (const e of entries) {
-      if (added.length >= maxAdded) break;
-      if (e.secret !== undefined) {
-        skipped.push({ text: e.secret, why: "secret" });
-        continue;
-      }
-      if (existingNorm.has(e.norm)) {
-        skipped.push({ text: e.text, why: "duplicate" });
-        continue;
-      }
-      const line = entryLine(e.text);
-      if (exactLines.has(line)) {
-        skipped.push({ text: e.text, why: "duplicate" });
-        continue;
-      }
-      if (existingHasSecret) {
-        skipped.push({ text: e.text, why: "full" });
-        continue;
-      }
-      let replaceIdx = -1;
-      let replaced: string | undefined;
-      if (e.replaces !== undefined) {
-        let hit = -1;
-        let count = 0;
-        for (let i = 0; i < lines.length; i++) {
-          const l = lines[i]!;
-          if (!isIndexLine(l) && l.includes(e.replaces)) {
-            hit = i;
-            if (++count > 1) break;
-          }
-        }
-        if (count === 1) {
-          replaceIdx = hit;
-          const old = lines[hit]!.replace(/^(- )+/, "");
-          if (old.length >= 1 && old.length <= FILE_CAP_MAX && !/[\r\n]/.test(old)) replaced = old;
-        }
-      }
-      const prevLine = replaceIdx >= 0 ? lines[replaceIdx]! : undefined;
-      let insertAt = -1;
-      if (replaceIdx >= 0) {
-        lines[replaceIdx] = line;
-      } else {
-        insertAt = lines.findIndex(isIndexLine);
-        if (insertAt >= 0) lines.splice(insertAt, 0, line);
-        else {
-          insertAt = lines.length;
-          lines.push(line);
-        }
-      }
-      const nextChars = curChars + (prevLine !== undefined ? chars(line) - chars(prevLine) : chars(line) + 1);
-      if (!isPersonal && nextChars > cap && nextChars > curChars) {
-        if (replaceIdx >= 0) lines[replaceIdx] = prevLine!;
-        else lines.splice(insertAt, 1);
-        skipped.push({ text: e.text, why: "full" });
-        continue;
-      }
-      if (isPersonal && nextChars > cap) crossedCap = true;
-      curChars = nextChars;
-      dirty = true;
-      if (prevLine !== undefined) {
-        exactLines.delete(prevLine.trimEnd());
-        const prevNorm = sameOf(prevLine);
-        if (!lines.some((l) => sameOf(l) === prevNorm)) existingNorm.delete(prevNorm);
-      }
-      exactLines.add(line);
-      existingNorm.add(e.norm);
-      added.push({ text: e.text, ...(replaced === undefined ? {} : { replaced }) });
-    }
-
-    if (dirty) {
-      const finalText = joinLines(lines);
-      secretRefusal(finalText);
-      if (isPersonal && t.person !== this.tidying) noteOutsideWrite(this.db, t.person as PersonId);
-      if (crossedCap && isPersonal) askTidy(this.db, t.person as PersonId, this.now());
-      const path = this.path(t) as string;
-      try {
-        writeAtomic(path, finalText);
-      } catch (error) {
-        throw new ToolError("failed", `cannot write the memory file: ${(error as Error).message}`);
-      }
-      curChars = chars(finalText);
-    }
-
-    return { added, skipped, chars: curChars, cap };
-  }
-
   /** The file as the app shows it, with the notes of the entries `remember` wrote that are still in it. */
-  file(t: Target, preloadedNotes?: MemoryNote[]): MemoryFile {
+  file(t: Target): MemoryFile {
     const text = this.read(t);
-    const lineSet = new Set(linesOf(text).map((l) => l.trimEnd()));
+    const lines = linesOf(text).map((l) => l.trimEnd());
     const updatedAt = this.updatedAt(t);
     return {
       scope: scopeOf(t),
@@ -526,7 +409,7 @@ export class Memory {
       cap: this.cap(t),
       text,
       ...(updatedAt === undefined ? {} : { updatedAt }),
-      notes: (preloadedNotes ?? notesForTarget(this.db, t)).filter((n) => lineSet.has(entryLine(n.text))),
+      notes: notesForTarget(this.db, t).filter((n) => lines.includes(entryLine(n.text))),
     };
   }
 

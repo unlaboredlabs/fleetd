@@ -34,37 +34,6 @@ export const FLEETD_SERVER = "fleetd";
 
 /** A tool name's words, lower case: `create_account`, `createAccount` and `API-create-account` are all `[create, account]`. */
 export function words(name: string): string[] {
-  const len = name.length;
-  const out: string[] = [];
-  let start = -1;
-  let prevLower = false;
-  for (let i = 0; i < len; i++) {
-    const code = name.charCodeAt(i);
-    if (code >= 128) return wordsUnicode(name);
-    if (code >= 65 && code <= 90) {
-      if (prevLower && start >= 0) {
-        out.push(name.slice(start, i).toLowerCase());
-        start = i;
-      } else if (start < 0) {
-        start = i;
-      }
-      prevLower = false;
-    } else if ((code >= 97 && code <= 122) || (code >= 48 && code <= 57)) {
-      if (start < 0) start = i;
-      prevLower = true;
-    } else {
-      if (start >= 0) {
-        out.push(name.slice(start, i).toLowerCase());
-        start = -1;
-      }
-      prevLower = false;
-    }
-  }
-  if (start >= 0) out.push(name.slice(start, len).toLowerCase());
-  return out;
-}
-
-function wordsUnicode(name: string): string[] {
   const out: string[] = [];
   let word = "";
   let prevLower = false;
@@ -83,19 +52,15 @@ function wordsUnicode(name: string): string[] {
   return out;
 }
 
-const MONEY = new Set(["transfer", "transfers", "payout", "payouts", "withdraw", "withdrawal", "withdrawals", "wire", "remit", "remittance", "money", "fund", "funds"]);
-const MONEY_VERBS = new Set(["send", "sign", "submit", "broadcast"]);
-const MONEY_NOUNS = new Set(["transaction", "transactions", "tx"]);
-const TRADING = new Set(["trade", "trades", "trading", "sell", "swap", "stake", "unstake", "stock", "stocks", "equity", "equities", "crypto", "bitcoin", "btc"]);
-const TRADED_VERBS = new Set(["buy", "place", "submit", "open", "close"]);
-const TRADED_NOUNS = new Set(["order", "orders", "share", "shares", "position", "positions"]);
-const ACCOUNT_VERBS = new Set(["create", "open", "new"]);
-const ACCOUNT_NOUNS = new Set(["account", "accounts"]);
-const SPEND = new Set(["pay", "payment", "payments", "purchase", "buy", "checkout", "charge", "book", "reserve", "subscribe", "rent"]);
-const SPENT = new Set(["order", "orders", "booking", "bookings", "reservation", "reservations", "ticket", "tickets", "subscription"]);
-const READS = new Set(["get", "list", "search", "find", "read", "show", "fetch", "view", "lookup", "query", "describe", "track", "status", "cancel"]);
-const READ_ONLY = new Set(["get", "list", "search", "find", "read", "show", "fetch", "view", "lookup", "describe", "status", "count"]);
-const ACTS = new Set([
+const MONEY = ["transfer", "transfers", "payout", "payouts", "withdraw", "withdrawal", "withdrawals", "wire", "remit", "remittance", "money", "fund", "funds"];
+const MONEY_SENT: [string[], string[]] = [["send", "sign", "submit", "broadcast"], ["transaction", "transactions", "tx"]];
+const TRADING = ["trade", "trades", "trading", "sell", "swap", "stake", "unstake", "stock", "stocks", "equity", "equities", "crypto", "bitcoin", "btc"];
+const TRADED: [string[], string[]] = [["buy", "place", "submit", "open", "close"], ["order", "orders", "share", "shares", "position", "positions"]];
+const SPEND = ["pay", "payment", "payments", "purchase", "buy", "checkout", "charge", "book", "reserve", "subscribe", "rent"];
+const SPENT = ["order", "orders", "booking", "bookings", "reservation", "reservations", "ticket", "tickets", "subscription"];
+const READS = ["get", "list", "search", "find", "read", "show", "fetch", "view", "lookup", "query", "describe", "track", "status", "cancel"];
+const READ_ONLY = ["get", "list", "search", "find", "read", "show", "fetch", "view", "lookup", "describe", "status", "count"];
+const ACTS = [
   "create", "add", "new", "update", "upsert", "set", "edit", "modify", "change", "write", "put", "patch", "insert",
   "upload", "save", "move", "rename", "archive", "mark", "label", "run", "execute", "exec", "cancel", "approve",
   "accept", "decline", "reject", "submit", "complete", "close", "open", "start", "stop", "enable", "disable", "sync",
@@ -104,33 +69,27 @@ const ACTS = new Set([
   "publish", "invite", "notify", "tweet", "share", "grant", "pay", "purchase", "buy", "checkout", "charge", "book",
   "reserve", "subscribe", "rent", "replace", "respond", "comment", "react", "resolve", "revoke", "unshare",
   "unsubscribe", "deploy", "push", "commit", "sign",
-]);
-const DELETE = new Set(["delete", "remove", "trash", "destroy", "erase", "purge", "drop"]);
-const SEND = new Set(["send", "reply", "forward", "email", "message", "post", "publish", "invite", "notify", "tweet"]);
-const SHARE = new Set(["share", "grant", "permission", "permissions"]);
-const GATEWAY_VERBS = new Set(["call", "run", "invoke", "use", "execute", "exec", "dispatch", "proxy"]);
+];
+const DELETE = ["delete", "remove", "trash", "destroy", "erase", "purge", "drop"];
+const SEND = ["send", "reply", "forward", "email", "message", "post", "publish", "invite", "notify", "tweet"];
+const SHARE = ["share", "grant", "permission", "permissions"];
 
-function hasAny(w: string[], set: ReadonlySet<string>): boolean {
-  for (let i = 0; i < w.length; i++) if (set.has(w[i] as string)) return true;
-  return false;
-}
-
-function neverWords(w: string[]): Never | undefined {
-  if (hasAny(w, MONEY) || (hasAny(w, MONEY_VERBS) && hasAny(w, MONEY_NOUNS))) return "money";
-  if (hasAny(w, TRADING) || (hasAny(w, TRADED_VERBS) && hasAny(w, TRADED_NOUNS))) return "trading";
-  for (let i = 0; i < w.length; i++) {
-    const x = w[i];
-    if (x === "signup" || x === "register" || (x === "sign" && w[i + 1] === "up")) return "accounts";
-  }
-  return hasAny(w, ACCOUNT_VERBS) && hasAny(w, ACCOUNT_NOUNS) ? "accounts" : undefined;
-}
+const hasAny = (w: string[], list: string[]) => w.some((x) => list.includes(x));
 
 /** What the name alone refuses, on any server. */
 export function never(tool: string): Never | undefined {
-  return neverWords(words(tool));
+  const w = words(tool);
+  const both = ([verbs, nouns]: [string[], string[]]) => hasAny(w, verbs) && hasAny(w, nouns);
+  if (hasAny(w, MONEY) || both(MONEY_SENT)) return "money";
+  if (hasAny(w, TRADING) || both(TRADED)) return "trading";
+  const signsUp = w.some((x) => x === "signup" || x === "register") || w.some((x, i) => x === "sign" && w[i + 1] === "up");
+  const opensAccount = hasAny(w, ["create", "open", "new"]) && hasAny(w, ["account", "accounts"]);
+  return signsUp || opensAccount ? "accounts" : undefined;
 }
 
-function guessWords(w: string[]): ToolAction {
+/** What an unknown tool would do, from its name. */
+export function guess(tool: string): ToolAction {
+  const w = words(tool);
   if (hasAny(w, SPEND) || (hasAny(w, SPENT) && !hasAny(w, READS))) return "spend";
   if (hasAny(w, DELETE)) return "delete";
   if (hasAny(w, SHARE)) return "share";
@@ -138,41 +97,36 @@ function guessWords(w: string[]): ToolAction {
   return "write";
 }
 
-/** What an unknown tool would do, from its name. */
-export function guess(tool: string): ToolAction {
-  return guessWords(words(tool));
-}
-
-const readsWords = (w: string[]) => hasAny(w, READ_ONLY) && !hasAny(w, ACTS);
-
 /** Whether a tool's name says it only reads: a word of READ_ONLY, and none of ACTS. */
-export const reads = (tool: string) => readsWords(words(tool));
-
-const gatewayWords = (w: string[]) => w.includes("tool") && hasAny(w, GATEWAY_VERBS);
+export const reads = (tool: string) => {
+  const w = words(tool);
+  return hasAny(w, READ_ONLY) && !hasAny(w, ACTS);
+};
 
 /** A gateway's tool, running another it names in its input: `call_tool`, `call_read_tool`, `run_tool`. */
-export const gateway = (tool: string) => gatewayWords(words(tool));
+export const gateway = (tool: string) => {
+  const w = words(tool);
+  return w.includes("tool") && hasAny(w, ["call", "run", "invoke", "use", "execute", "exec", "dispatch", "proxy"]);
+};
 
-const CALLED = new Set(["name", "tool", "tool_name", "toolName", "toolname", "method"]);
-const ARGUMENTS = new Set(["arguments", "args", "params", "parameters", "input", "payload"]);
+const CALLED = ["name", "tool", "tool_name", "toolName", "toolname", "method"];
+const ARGUMENTS = ["arguments", "args", "params", "parameters", "input", "payload"];
 
-function calledFromInput(input: unknown): string | undefined {
+/** serde_json's map order: keys sorted, as the Rust hub's `Value` holds them. */
+const entries = (o: Record<string, unknown>) => Object.keys(o).sort().map((k) => [k, o[k]] as const);
+
+/** The tool a gateway's call runs: the first string under a key of CALLED, level by level, outside its arguments. */
+export function called(tool: string, input: unknown): string | undefined {
+  if (!gateway(tool)) return undefined;
   let level: unknown[] = [input];
   while (level.length > 0) {
     const next: unknown[] = [];
-    for (let i = 0; i < level.length; i++) {
-      const v = level[i];
-      if (Array.isArray(v)) {
-        for (let j = 0; j < v.length; j++) next.push(v[j]);
-      } else if (v !== null && typeof v === "object") {
-        const obj = v as Record<string, unknown>;
-        const keys = Object.keys(obj);
-        if (keys.length > 1) keys.sort();
-        for (let j = 0; j < keys.length; j++) {
-          const k = keys[j] as string;
-          if (ARGUMENTS.has(k)) continue;
-          const x = obj[k];
-          if (typeof x === "string" && CALLED.has(k)) return x;
+    for (const v of level) {
+      if (Array.isArray(v)) next.push(...v);
+      else if (v !== null && typeof v === "object") {
+        for (const [k, x] of entries(v as Record<string, unknown>)) {
+          if (ARGUMENTS.includes(k)) continue;
+          if (typeof x === "string" && CALLED.includes(k)) return x;
           next.push(x);
         }
       }
@@ -182,79 +136,50 @@ function calledFromInput(input: unknown): string | undefined {
   return undefined;
 }
 
-/** The tool a gateway's call runs: the first string under a key of CALLED, level by level, outside its arguments. */
-export function called(tool: string, input: unknown): string | undefined {
-  return gateway(tool) ? calledFromInput(input) : undefined;
-}
-
 /** Whether a call's names say it only reads: its own, and a gateway's the tool it calls too. */
 export function namedReads(tool: string, input: unknown): boolean {
-  const w = words(tool);
-  if (!gatewayWords(w)) return readsWords(w);
-  const inner = calledFromInput(input);
-  return inner !== undefined && reads(inner) && !hasAny(w, ACTS);
+  if (!gateway(tool)) return reads(tool);
+  const inner = called(tool, input);
+  return inner !== undefined && reads(inner) && !hasAny(words(tool), ACTS);
 }
 
 const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g;
 const BARE_LINK = /\bwww\.[a-z0-9-]+\.|\b(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?[/?#]/i;
-const LINK_KEYS = new Set(["url", "uri", "link", "href", "site", "host", "hostname", "domain", "endpoint", "website"]);
+const LINK_KEYS = ["url", "uri", "link", "href", "site", "host", "hostname", "domain", "endpoint", "website"];
 
 /** Whether `input` holds a link: a string with a scheme or shaped like one, or any value under a key of LINK_KEYS. */
 function links(input: unknown): boolean {
-  if (typeof input === "string") {
-    if (input.includes("://")) return true;
-    if (!input.includes(".")) return false;
-    if (!BARE_LINK.test(input)) return false;
-    return !input.includes("@") || BARE_LINK.test(input.replace(EMAIL, " "));
-  }
-  if (Array.isArray(input)) {
-    for (let i = 0; i < input.length; i++) if (links(input[i])) return true;
-    return false;
-  }
+  if (typeof input === "string") return input.includes("://") || BARE_LINK.test(input.replace(EMAIL, " "));
+  if (Array.isArray(input)) return input.some(links);
   if (input !== null && typeof input === "object") {
-    const obj = input as Record<string, unknown>;
-    const keys = Object.keys(obj);
-    for (let i = 0; i < keys.length; i++) {
-      const k = keys[i] as string;
-      const v = obj[k];
-      if (links(v) || (LINK_KEYS.has(k.toLowerCase()) && typeof v === "string" && v.trim() !== "")) return true;
-    }
+    return Object.entries(input).some(
+      ([k, v]) => links(v) || (LINK_KEYS.includes(k.toLowerCase()) && typeof v === "string" && v.trim() !== ""),
+    );
   }
   return false;
 }
 
-const readsOf = (server: McpServer | undefined): string[] => server?.integration?.readTools ?? [];
-
-type RuleOutcome = { rule: Rule; credChecked?: boolean; hasCred?: boolean };
-
-function evalRule(readTools: string[], tool: string, input: unknown): RuleOutcome {
-  const w = words(tool);
-  const isGw = gatewayWords(w);
-  const inner = isGw ? calledFromInput(input) : undefined;
-  const innerW = inner !== undefined ? words(inner) : undefined;
-  const n = neverWords(w) ?? (innerW !== undefined ? neverWords(innerW) : undefined);
-  if (n) return { rule: { blocked: n } };
-  if (readTools.includes(tool)) return { rule: { read: true } };
-  const isNamedRead = isGw ? innerW !== undefined && readsWords(innerW) && !hasAny(w, ACTS) : readsWords(w);
-  if (isNamedRead) {
-    if (links(input)) return { rule: { ask: "write" } };
-    const hasCred = holdsCredentialWithText(input, JSON.stringify(input, null, 2) ?? "null");
-    return hasCred
-      ? { rule: { ask: "write" }, credChecked: true, hasCred: true }
-      : { rule: { read: true }, credChecked: true, hasCred: false };
-  }
-  const innerAct = innerW !== undefined ? guessWords(innerW) : undefined;
-  return { rule: { ask: innerAct !== undefined && innerAct !== "write" ? innerAct : guessWords(w) } };
+function action(tool: string, input: unknown): ToolAction {
+  const inner = called(tool, input);
+  const a = inner !== undefined ? guess(inner) : undefined;
+  return a !== undefined && a !== "write" ? a : guess(tool);
 }
+
+const readsOf = (server: McpServer | undefined): string[] => server?.integration?.readTools ?? [];
 
 /** The rule for one call. */
 export function rule(readTools: string[], tool: string, input: unknown): Rule {
-  return evalRule(readTools, tool, input).rule;
+  const inner = called(tool, input);
+  const n = never(tool) ?? (inner !== undefined ? never(inner) : undefined);
+  if (n) return { blocked: n };
+  if (readTools.includes(tool)) return { read: true };
+  if (namedReads(tool, input)) return !links(input) && !holdsCredential(input) ? { read: true } : { ask: "write" };
+  return { ask: action(tool, input) };
 }
 
 /** A tool's policy by its name alone, as the connect screen lists it. */
 export function toolPolicy(server: McpServer, tool: string): ToolPolicy {
-  const r = evalRule(readsOf(server), tool, null).rule;
+  const r = rule(readsOf(server), tool, null);
   return "read" in r ? "read" : "ask" in r ? "ask" : "blocked";
 }
 
@@ -263,7 +188,7 @@ function split(toolName: string, servers: McpServer[]): [string, string] | undef
   if (!toolName.startsWith("mcp__")) return undefined;
   const rest = toolName.slice(5);
   for (const s of servers) {
-    if (rest.startsWith(s.name) && rest.startsWith("__", s.name.length)) {
+    if (rest.startsWith(s.name) && rest.slice(s.name.length).startsWith("__")) {
       const tool = rest.slice(s.name.length + 2);
       return tool ? [s.name, tool] : undefined;
     }
@@ -276,28 +201,14 @@ function split(toolName: string, servers: McpServer[]): [string, string] | undef
 
 /** serde_json's `Value` with its keys sorted, so its text reads as the Rust hub writes it. */
 export function sortedValue(v: unknown): unknown {
-  if (Array.isArray(v)) {
-    const len = v.length;
-    const out = new Array(len);
-    for (let i = 0; i < len; i++) out[i] = sortedValue(v[i]);
-    return out;
-  }
+  if (Array.isArray(v)) return v.map(sortedValue);
   if (v !== null && typeof v === "object") {
-    const src = v as Record<string, unknown>;
-    const keys = Object.keys(src);
-    if (keys.length > 1) keys.sort();
-    const out: Record<string, unknown> = {};
-    for (let i = 0; i < keys.length; i++) {
-      const k = keys[i] as string;
-      out[k] = sortedValue(src[k]);
-    }
-    return out;
+    return Object.fromEntries(entries(v as Record<string, unknown>).map(([k, x]) => [k, sortedValue(x)]));
   }
   return v;
 }
 
-const prettySorted = (sorted: unknown) => JSON.stringify(sorted, null, 2) ?? "null";
-const pretty = (input: unknown) => prettySorted(sortedValue(input));
+const pretty = (input: unknown) => JSON.stringify(sortedValue(input), null, 2) ?? "null";
 
 /**
  * The hub's answer to a permission prompt for `toolName` with `input`, given the session's MCP servers. Undefined for
@@ -311,50 +222,32 @@ export function verdict(toolName: string, input: unknown, servers: McpServer[]):
   if (serverName.toLowerCase() === FLEETD_SERVER) return undefined;
   const server = servers.find((s) => s.name === serverName);
   if (server && !server.integration) return { allow: true };
-  const outcome = evalRule(readsOf(server), tool, input);
-  const r = outcome.rule;
+  const r = rule(readsOf(server), tool, input);
   if ("read" in r) return { allow: true };
   if ("blocked" in r) return { block: WHY[r.blocked] };
-  if (outcome.credChecked && outcome.hasCred) return { block: WHY.credential };
-  const prettyText = pretty(input);
-  if (!outcome.credChecked && holdsCredentialWithText(input, prettyText)) return { block: WHY.credential };
-  if (prettyText.length > PREVIEW_INPUT_MAX) return { block: TOO_LARGE };
-  const p = previewWithText(serverName, tool, r.ask, prettyText);
+  if (holdsCredential(input)) return { block: WHY.credential };
+  if (pretty(input).length > PREVIEW_INPUT_MAX) return { block: TOO_LARGE };
+  const p = preview(serverName, tool, r.ask, input);
   return p ? { ask: p } : { block: "Blocked by fleetd: this tool's name can't be shown on an approval card." };
 }
 
-/** Characters that `JSON.stringify` escapes, so their raw string form differs from how they appear in JSON text. */
-const JSON_ESCAPED = /["\\\x00-\x1f]/;
-
-function hasEscapedSecretString(v: unknown): boolean {
-  if (typeof v === "string") return JSON_ESCAPED.test(v) && redact(v) !== v;
-  if (Array.isArray(v)) {
-    for (let i = 0; i < v.length; i++) if (hasEscapedSecretString(v[i])) return true;
-    return false;
-  }
-  if (v !== null && typeof v === "object") {
-    const obj = v as Record<string, unknown>;
-    const keys = Object.keys(obj);
-    for (let i = 0; i < keys.length; i++) {
-      if (hasEscapedSecretString(obj[keys[i] as string])) return true;
-    }
-  }
-  return false;
-}
-
 /** Whether any part of `input` looks like a credential: the whole of it, and each string in it on its own. */
-function holdsCredentialWithText(input: unknown, jsonText: string): boolean {
-  if (redact(jsonText) !== jsonText) return true;
-  // Unescaped strings appear verbatim inside `"..."` in `jsonText` (which already checked them); only JSON-escaped
-  // strings (quotes, backslashes, newlines, control chars) can match `redact(s)` without matching `jsonText`.
-  return hasEscapedSecretString(input);
+function holdsCredential(input: unknown): boolean {
+  const shows = (text: string) => redact(text) !== text;
+  const all: string[] = [];
+  const strings = (v: unknown) => {
+    if (typeof v === "string") all.push(v);
+    else if (Array.isArray(v)) v.forEach(strings);
+    else if (v !== null && typeof v === "object") Object.values(v).forEach(strings);
+  };
+  strings(input);
+  return shows(JSON.stringify(sortedValue(input)) ?? "null") || all.some(shows);
 }
 
 /** What a session's claude gets at launch: the read tools in `--allowedTools`, refused ones in `--disallowedTools`. */
 export function launchRules(servers: McpServer[]): { allowed: string[]; disallowed: string[] } {
   const out = { allowed: [] as string[], disallowed: [] as string[] };
-  for (const s of servers) {
-    if (!s.enabled || !s.roles.lead) continue;
+  for (const s of servers.filter((s) => s.enabled && s.roles.lead)) {
     if (!s.integration) {
       out.allowed.push(`mcp__${s.name}`);
       continue;
@@ -375,13 +268,9 @@ export function clipUtf16(text: string, max: number): string {
   return `${out}…`;
 }
 
-function previewWithText(server: string, tool: string, act: ToolAction, inputText: string): ToolPreview | undefined {
-  if (!/^[A-Za-z0-9_-]{1,64}$/.test(server) || !/^[A-Za-z0-9_.:/-]{1,128}$/.test(tool)) return undefined;
-  const title = clipUtf16(`Use ${tool} on ${server}`.trim().replace(/\s+/g, " "), 200);
-  return { server, tool, action: act, title, input: inputText };
-}
-
 /** The card for an asking call: its title, and the whole input it runs with. */
 export function preview(server: string, tool: string, act: ToolAction, input: unknown): ToolPreview | undefined {
-  return previewWithText(server, tool, act, pretty(input));
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(server) || !/^[A-Za-z0-9_.:/-]{1,128}$/.test(tool)) return undefined;
+  const title = clipUtf16(`Use ${tool} on ${server}`.split(/\s+/).filter(Boolean).join(" "), 200);
+  return { server, tool, action: act, title, input: pretty(input) };
 }

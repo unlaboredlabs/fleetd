@@ -9,7 +9,7 @@ import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
 import { botAtFolder, botHolding, botName, createBusy, createStep, typedRepo, type ProjectRef, type ProjectSummary, initialCreate, NAME_MAX, NEW_BOT_MERGES, NEW_BOT_MERGES_SWITCH, NEW_BOT_MERGES_WHAT, nameProblem, needsUpdate, otherHost, projectHome, repoKey, repoSuggestions, target, tilde, type CopyChoice, type CreateMsg, type CreateState, type RepoDraft, type RepoJob, type RepoPick } from "../../desktop";
-import { shallowEqual, useHubMeta, useHubSelect, useSession, type RootParams } from "../../hubContext";
+import { useHub, type RootParams } from "../../hubContext";
 import { keyOf } from "../../store";
 import { space, type, useTheme } from "../../theme";
 import { Button } from "../../ui/Button";
@@ -26,19 +26,12 @@ type Props = NativeStackScreenProps<RootParams, "NewProject">;
 /** How many of what the hub found show under the add field. */
 const SUGGESTIONS_SHOWN = 8;
 
-const EMPTY_MACHINES: readonly [] = [];
-
 export function NewProject({ navigation }: Props) {
   const t = useTheme();
-  const session = useSession();
-  const { paired } = useHubMeta();
-  const slice = useHubSelect((s) => ({ machines: s.machines, projects: s.projects, live: s.hub.phase === "live" }), shallowEqual);
-  const machines = slice?.machines ?? EMPTY_MACHINES;
-  const projects = slice?.projects;
-  const live = slice?.live ?? false;
-  const names = useCallback((id: string) => machineName(machines, id, paired.cloud === true), [machines, paired.cloud]);
+  const { state, session, paired } = useHub();
+  const names = useCallback((id: string) => machineName(state.machines, id, paired.cloud === true), [state.machines, paired.cloud]);
   // The agents' Mac is no bot's home: neither offered nor searched.
-  const home = useCallback((id: string) => projectHome(machines.find((m) => m.machineId === id)), [machines]);
+  const home = useCallback((id: string) => projectHome(state.machines.find((m) => m.machineId === id)), [state.machines]);
   const found = useRead(() => discover(session, names, home), [session]);
   const d = found.value?.ok === true ? found.value.value : null;
   const [name, setName] = useState("");
@@ -52,7 +45,7 @@ export function NewProject({ navigation }: Props) {
   mergesNow.current = repos.length === 0 ? "people" : merges;
 
   // The bot and its repos, as the desktop makes them: messages in, its calls out.
-  const flow = useRef<CreateState>({ ...initialCreate, live });
+  const flow = useRef<CreateState>({ ...initialCreate, live: state.hub.phase === "live" });
   const [s, setS] = useState(flow.current);
   const send = useCallback(
     (msg: CreateMsg) => {
@@ -72,15 +65,16 @@ export function NewProject({ navigation }: Props) {
     [session],
   );
   useEffect(() => session.onEvent((event) => send({ t: "event", event })), [session, send]);
+  const live = state.hub.phase === "live";
   useEffect(() => send({ t: "live", live }), [live, send]);
   // Back online: Create's "Not connected" no longer holds.
   useEffect(() => setRefused((now) => refusalNow(now, live)), [live]);
   // After a drop, the next snapshot says which repos came in meanwhile.
   useEffect(() => {
-    if (projects !== undefined) send({ t: "snapshot", projects: Object.values(projects) });
-  }, [projects, send]);
+    if (state.projects !== undefined) send({ t: "snapshot", projects: Object.values(state.projects) });
+  }, [state.projects, send]);
 
-  const workers = onlineNow(d?.workers ?? machines.filter(projectHome).map((m) => ({ machineId: m.machineId, name: m.name, online: m.status !== "offline" })), machines);
+  const workers = onlineNow(d?.workers ?? state.machines.filter(projectHome).map((m) => ({ machineId: m.machineId, name: m.name, online: m.status !== "offline" })), state.machines);
   const to = target(d, null) ?? workers[0] ?? null;
   const nameIssue = nameProblem(name);
   const named = botName(name, repos);
@@ -93,7 +87,7 @@ export function NewProject({ navigation }: Props) {
     if (nameIssue !== undefined) return;
     // A repo typed but not yet added goes in with the rest, or Create says why it can't.
     const typed = adding === null ? null : typedRepo(adding);
-    const typedBot = typed !== null && "repo" in typed && typed.repo.kind === "folder" ? botAtFolder(projects ?? {}, to?.machineId, typed.repo.path) : undefined;
+    const typedBot = typed !== null && "repo" in typed && typed.repo.kind === "folder" ? botAtFolder(state.projects ?? {}, to?.machineId, typed.repo.path) : undefined;
     const all = typed !== null && "repo" in typed && !repos.some((x) => repoKey(x) === repoKey(typed.repo)) ? [...repos, typed.repo] : repos;
     const why = createRefusal({ live, typed, typedBot, block, named: botName(name, all) });
     if (live && typed !== null && "repo" in typed && typedBot === undefined) {
@@ -169,7 +163,7 @@ export function NewProject({ navigation }: Props) {
       <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerStyle={{ paddingBottom: space.xxl }} style={{ backgroundColor: t.grouped }}>
         <ListSection header="Repos" {...(createBusy(s) ? { footer: "It carries on if you close this." } : {})}>
           {s.jobs.map((j) => (
-            <JobRow key={j.key} job={j} bot={phase.bot.project} projects={projects ?? {}} onRetry={(use) => send(use === undefined ? { t: "retry", key: j.key } : { t: "retry", key: j.key, use })} />
+            <JobRow key={j.key} job={j} bot={phase.bot.project} projects={state.projects ?? {}} onRetry={(use) => send(use === undefined ? { t: "retry", key: j.key } : { t: "retry", key: j.key, use })} />
           ))}
         </ListSection>
       </ScrollView>
@@ -180,7 +174,7 @@ export function NewProject({ navigation }: Props) {
     if (r === undefined) return;
     if (r.kind === "folder" && !r.path.startsWith("/")) return setRefused("Type the folder's full path, starting with /.");
     // A folder that is a bot already would take that bot's place: not added.
-    const bot = r.kind === "folder" ? botAtFolder(projects ?? {}, r.machineId ?? to?.machineId, r.path) : undefined;
+    const bot = r.kind === "folder" ? botAtFolder(state.projects ?? {}, r.machineId ?? to?.machineId, r.path) : undefined;
     if (r.kind === "folder" && bot !== undefined) return setRefused(`${tilde(r.path)} is already the bot ${bot.title}: open it from Chats.`);
     haptics.select();
     setRefused(undefined);

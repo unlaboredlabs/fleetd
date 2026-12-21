@@ -50,14 +50,11 @@ function measure(dir) {
   return { bytes, count };
 }
 
-/** Assembles `outDir` from `siteDir`, rewriting `home.html` with `urls` (name -> R2 URL), omitting those media files,
- * and inlining `/legal.css` into legal pages so cold loads pay zero render-blocking CSS round trips. */
+/** Assembles `outDir` from `siteDir`, rewriting `home.html` with `urls` (name -> R2 URL) and omitting those media files. */
 export function assemble({ siteDir = SITE, outDir = DIST, urls }) {
   fs.rmSync(outDir, { recursive: true, force: true });
   fs.mkdirSync(outDir, { recursive: true });
   const r2Media = new Set(urls.keys());
-  const legalCssPath = path.join(siteDir, "legal.css");
-  const legalCss = fs.existsSync(legalCssPath) ? fs.readFileSync(legalCssPath, "utf8").trim() : null;
   const entries = fs.readdirSync(siteDir).sort();
   for (const name of entries) {
     if (!includeEntry(name, r2Media)) continue;
@@ -66,12 +63,6 @@ export function assemble({ siteDir = SITE, outDir = DIST, urls }) {
     if (name === "home.html") {
       const html = fs.readFileSync(from, "utf8");
       fs.writeFileSync(to, urls.size > 0 ? rewrite(html, urls) : html);
-    } else if (legalCss && name.endsWith(".html")) {
-      const html = fs.readFileSync(from, "utf8");
-      const inlined = html.includes('<link rel="stylesheet" href="/legal.css">')
-        ? html.replace('<link rel="stylesheet" href="/legal.css">', `<style>\n${legalCss}\n</style>`)
-        : html;
-      fs.writeFileSync(to, inlined);
     } else {
       fs.cpSync(from, to, { recursive: true });
     }

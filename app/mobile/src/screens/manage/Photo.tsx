@@ -12,7 +12,7 @@ import { GestureDetector, usePanGesture, usePinchGesture, useSimultaneousGesture
 import Animated, { useAnimatedStyle, useSharedValue, withSpring } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { baseScale, clampPan, clampZoom, cropOf, MAX_ZOOM, zoomAbout } from "../../desktop";
-import { useHubSelect, useSession, type RootParams } from "../../hubContext";
+import { useHub, type RootParams } from "../../hubContext";
 import { space, type } from "../../theme";
 import { haptics } from "../../ui/haptics";
 import { setMyPicture, setPicture } from "./api";
@@ -24,8 +24,8 @@ const OVERZOOM = 1.25;
 
 export function Photo({ navigation, route }: NativeStackScreenProps<RootParams, "Photo">) {
   const { key, uri, width, height, mime } = route.params;
-  const session = useSession();
-  const project = useHubSelect((s) => (key === undefined ? undefined : s.projects?.[key]));
+  const { session, state } = useHub();
+  const project = key === undefined ? undefined : state.projects?.[key];
   const win = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const [saving, setSaving] = useState(false);

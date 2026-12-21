@@ -54,7 +54,6 @@ const net: flow.Net = { http, version: VERSION };
 
 export const offersSignIn = (url: string, sse: boolean) => flow.offersSignIn(url, sse, net);
 export const discover = (url: string, sse: boolean) => flow.discover(url, sse, net);
-export const discoverIfOffered = (url: string, sse: boolean) => flow.discoverIfOffered(url, sse, net);
 export const register = (d: Discovered, redirect: string) => flow.register(d, redirect, net);
 export const token = (endpoint: string, client: Client, resource: string, form: [string, string][]) => flow.token(endpoint, client, resource, form, net);
 export const revoke = (endpoint: string, client: Client, tok: string, hint: string) => flow.revoke(endpoint, client, tok, hint, net);

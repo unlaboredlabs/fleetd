@@ -50,30 +50,18 @@ function legacyToChange(m: ChatMessage): MemoryChange | undefined {
 }
 
 /** Whether `viewerPerson` (undefined for shared/anonymous) may see a personal-scope item. */
-export function visibleItemTo(
-  db: HubDb,
-  item: RememberedItem,
-  viewerPerson: PersonId | undefined,
-  userOnly = false,
-  hasPeople?: boolean,
-): boolean {
+export function visibleItemTo(db: HubDb, item: RememberedItem, viewerPerson: PersonId | undefined, userOnly = false): boolean {
   if (userOnly) return item.scope === "user" && item.person === viewerPerson;
   if (item?.scope === "project") return true;
   if (item?.scope !== "user") return false;
   if (item.person !== undefined) return item.person === viewerPerson;
   // Before people, user.md really was shared. A missing owner on a multi-person hub isn't permission.
-  return !(hasPeople ?? Boolean(db.conn.query("SELECT 1 FROM people WHERE removed_ms IS NULL LIMIT 1").get()));
+  return !db.conn.query("SELECT 1 FROM people WHERE removed_ms IS NULL LIMIT 1").get();
 }
 
 /** A mixed refresh's original text may describe hidden items. Rebuild it alongside the filtered list. */
-export function visibleChangeTo(
-  db: HubDb,
-  change: MemoryChange,
-  person: PersonId | undefined,
-  userOnly = false,
-  hasPeople?: boolean,
-): MemoryChange | undefined {
-  const include = (item: RememberedItem) => visibleItemTo(db, item, person, userOnly, hasPeople);
+export function visibleChangeTo(db: HubDb, change: MemoryChange, person: PersonId | undefined, userOnly = false): MemoryChange | undefined {
+  const include = (item: RememberedItem) => visibleItemTo(db, item, person, userOnly);
   if (change.remembered !== undefined) return !change.memoryRefreshed && include(change.remembered) ? change : undefined;
   if (Array.isArray(change.memoryRefreshed?.items)) {
     const refreshed = change.memoryRefreshed;
@@ -117,7 +105,6 @@ function mergeChanges(primary: MemoryChange[], legacy: MemoryChange[], limit: nu
 
 /** Recent memory changes for bot `r` (new `memory_changes` + legacy `chat_messages`), newest first, respecting personal privacy. */
 export function listProjectMemoryChanges(db: HubDb, r: ProjectRef, viewerPerson: PersonId | undefined, limit = 100): MemoryChange[] {
-  const hasPeople = Boolean(db.conn.query("SELECT 1 FROM people WHERE removed_ms IS NULL LIMIT 1").get());
   const fresh = parseRows<MemoryChange>(
     db.all<{ data: string }>(
       `SELECT data FROM memory_changes WHERE machine_id = ?1 AND project_id = ?2 AND (person_id IS NULL OR person_id = ?3)
@@ -125,7 +112,7 @@ export function listProjectMemoryChanges(db: HubDb, r: ProjectRef, viewerPerson:
       [r.machineId, r.projectId, viewerPerson ?? null, limit * 2],
     ),
   )
-    .map((c) => visibleChangeTo(db, c, viewerPerson, false, hasPeople))
+    .map((c) => visibleChangeTo(db, c, viewerPerson))
     .filter((c): c is MemoryChange => c !== undefined);
 
   const legacy = parseRows<ChatMessage>(
@@ -139,42 +126,28 @@ export function listProjectMemoryChanges(db: HubDb, r: ProjectRef, viewerPerson:
   )
     .map(legacyToChange)
     .filter((c): c is MemoryChange => c !== undefined)
-    .map((c) => visibleChangeTo(db, c, viewerPerson, false, hasPeople))
+    .map((c) => visibleChangeTo(db, c, viewerPerson))
     .filter((c): c is MemoryChange => c !== undefined);
 
   return mergeChanges(fresh, legacy, limit);
 }
 
-/** Recent `memory_changes` rows for `person` (personal + shared), using `memory_changes_person` on each branch. */
-function queryUserMemoryChanges(db: HubDb, person: PersonId | undefined, limit: number): { data: string }[] {
-  if (person === undefined) {
-    return db.all<{ data: string }>(
-      "SELECT data FROM memory_changes WHERE person_id IS NULL ORDER BY created_ms DESC, rowid DESC LIMIT ?1",
-      [limit],
-    );
-  }
-  return db.all<{ data: string }>(
-    `SELECT data FROM (
-       SELECT data, created_ms, rowid AS rid FROM (
-         SELECT data, created_ms, rowid FROM memory_changes
-          WHERE person_id = ?1
-          ORDER BY created_ms DESC, rowid DESC LIMIT ?2
-       )
-       UNION ALL
-       SELECT data, created_ms, rowid AS rid FROM (
-         SELECT data, created_ms, rowid FROM memory_changes
-          WHERE person_id IS NULL
-          ORDER BY created_ms DESC, rowid DESC LIMIT ?2
-       )
-     ) ORDER BY created_ms DESC, rid DESC LIMIT ?2`,
-    [person, limit],
-  );
-}
-
 /** Recent user-scope memory changes for `person` (or shared `user.md` when `person` is undefined), newest first. */
 export function listUserMemoryChanges(db: HubDb, person: PersonId | undefined, limit = 100): MemoryChange[] {
   const pickUser = (change: MemoryChange) => visibleChangeTo(db, change, person, true);
-  const fresh = parseRows<MemoryChange>(queryUserMemoryChanges(db, person, limit * 3))
+
+  const freshRows =
+    person !== undefined
+      ? db.all<{ data: string }>(
+          "SELECT data FROM memory_changes WHERE person_id = ?1 OR person_id IS NULL ORDER BY created_ms DESC, rowid DESC LIMIT ?2",
+          [person, limit * 3],
+        )
+      : db.all<{ data: string }>(
+          "SELECT data FROM memory_changes WHERE person_id IS NULL ORDER BY created_ms DESC, rowid DESC LIMIT ?1",
+          [limit * 3],
+        );
+
+  const fresh = parseRows<MemoryChange>(freshRows)
     .map(pickUser)
     .filter((c): c is MemoryChange => c !== undefined);
 
@@ -194,77 +167,33 @@ export function listUserMemoryChanges(db: HubDb, person: PersonId | undefined, l
   return mergeChanges(fresh, legacy, limit);
 }
 
-/** Merged newest 400 memory changes for a project or user scope, using index-friendly queries. */
-function mergedChangesForScope(db: HubDb, project: ProjectRef | undefined, person: PersonId | undefined): MemoryChange[] {
-  const freshRows =
-    project !== undefined
-      ? db.all<{ data: string }>(
-          `SELECT data FROM memory_changes
-           WHERE machine_id = ?1 AND project_id = ?2 AND (person_id IS NULL OR person_id = ?3)
-           ORDER BY created_ms DESC, rowid DESC LIMIT 400`,
-          [project.machineId, project.projectId, person ?? null],
-        )
-      : queryUserMemoryChanges(db, person, 400);
-  const fresh = parseRows<MemoryChange>(freshRows);
-  const legacyRows =
-    project !== undefined
-      ? db.all<{ data: string }>(
-          `SELECT data FROM chat_messages
-           WHERE +machine_id = ?1 AND +project_id = ?2
-             AND (json_type(data, '$.remembered') IS NOT NULL OR json_type(data, '$.memoryRefreshed') IS NOT NULL)
-           ORDER BY n DESC LIMIT 400`,
-          [project.machineId, project.projectId],
-        )
-      : db.all<{ data: string }>(
-          `SELECT data FROM chat_messages
-           WHERE (json_type(data, '$.remembered') IS NOT NULL OR json_type(data, '$.memoryRefreshed') IS NOT NULL)
-           ORDER BY n DESC LIMIT 400`,
-        );
-  const legacy = parseRows<ChatMessage>(legacyRows)
-    .map(legacyToChange)
-    .filter((c): c is MemoryChange => c !== undefined);
-  return mergeChanges(fresh, legacy, 400);
-}
-
-/** Extracts `MemoryNote[]` grouped by topic (core = `undefined`) for a whole project or user scope in 2 queries. */
-export function notesByTopic(
-  db: HubDb,
-  scope: "project" | "user",
-  project: ProjectRef | undefined,
-  person: PersonId | undefined,
-): Map<string | undefined, MemoryNote[]> {
-  const merged = mergedChangesForScope(db, project, person);
-  const byTopic = new Map<string | undefined, MemoryNote[]>();
-  for (const c of merged) {
-    const items = c.remembered && c.memoryRefreshed?.items
-      ? [c.remembered, ...c.memoryRefreshed.items]
-      : c.remembered
-        ? [c.remembered]
-        : (c.memoryRefreshed?.items ?? []);
-    for (const item of items) {
-      if (item.undone === true || item.forgotten === true || item.scope !== scope || item.person !== person) continue;
-      let list = byTopic.get(item.topic);
-      if (!list) {
-        list = [];
-        byTopic.set(item.topic, list);
-      }
-      if (list.length < 200) list.push({ text: item.text, at: c.createdAt, projectRef: c.projectRef, messageId: c.messageId });
-    }
-  }
-  return byTopic;
-}
-
 /** Extracts `MemoryNote[]` for file `t` from both `memory_changes` and legacy `chat_messages`, newest first. */
 export function notesForTarget(db: HubDb, t: Target): MemoryNote[] {
   const scope = scopeOf(t);
-  const merged = mergedChangesForScope(db, t.project, t.person);
+  const fresh = parseRows<MemoryChange>(
+    db.all<{ data: string }>(
+      `SELECT data FROM memory_changes
+       WHERE (?1 IS NULL OR (machine_id = ?1 AND project_id = ?2)) AND (person_id IS NULL OR person_id = ?3)
+       ORDER BY created_ms DESC, rowid DESC LIMIT 400`,
+      [t.project?.machineId ?? null, t.project?.projectId ?? null, t.person ?? null],
+    ),
+  );
+  const legacy = parseRows<ChatMessage>(
+    db.all<{ data: string }>(
+      `SELECT data FROM chat_messages
+       WHERE (json_type(data, '$.remembered') IS NOT NULL OR json_type(data, '$.memoryRefreshed') IS NOT NULL)
+         AND (?1 IS NULL OR (machine_id = ?1 AND project_id = ?2))
+       ORDER BY n DESC LIMIT 400`,
+      [t.project?.machineId ?? null, t.project?.projectId ?? null],
+    ),
+  )
+    .map(legacyToChange)
+    .filter((c): c is MemoryChange => c !== undefined);
+
+  const merged = mergeChanges(fresh, legacy, 400);
   const out: MemoryNote[] = [];
   for (const c of merged) {
-    const items = c.remembered && c.memoryRefreshed?.items
-      ? [c.remembered, ...c.memoryRefreshed.items]
-      : c.remembered
-        ? [c.remembered]
-        : (c.memoryRefreshed?.items ?? []);
+    const items = [...(c.remembered ? [c.remembered] : []), ...(c.memoryRefreshed?.items ?? [])];
     for (const item of items) {
       if (item.undone === true || item.forgotten === true || item.scope !== scope || item.topic !== t.topic || item.person !== t.person) continue;
       if (out.length < 200) out.push({ text: item.text, at: c.createdAt, projectRef: c.projectRef, messageId: c.messageId });

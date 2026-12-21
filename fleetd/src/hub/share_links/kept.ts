@@ -10,7 +10,11 @@ import { shareLinks } from "./store.ts";
 /** The agents' open links on `machineId`, as `share_kept` lists them: none while share links are off. */
 export function keptOn(hub: Hub, machineId: string): KeptLink[] {
   const sl = shareLinks(hub);
-  return sl.enabled() ? sl.keptOn(machineId) : [];
+  if (!sl.enabled()) return [];
+  return sl
+    .open()
+    .filter((l) => l.machineId === machineId && l.threadId !== undefined && l.createdBy.kind === "agent")
+    .map((l) => ({ thread: l.threadId!, port: l.port, untilMs: l.expiresMs }));
 }
 
 /** Tells `machineId` what it keeps now, when its node keeps anything (an older one doesn't). */

@@ -1,7 +1,7 @@
-import { useEffect, useMemo } from "react";
+import { useEffect } from "react";
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { readWaiting, requestsForMe, upcoming, waitingKey, type ProjectSummary } from "../../desktop";
-import { shallowEqual, useHubSelect, useSession, type ChatInfoProps } from "../../hubContext";
+import { useHub, type ChatInfoProps } from "../../hubContext";
 import { keyOf, refOf } from "../../projectKey";
 import { chatScreens } from "../../screen";
 import { space, TOUCH, type, useTheme } from "../../theme";
@@ -10,71 +10,40 @@ import { DismissAsk } from "../../ui/DismissAsk";
 import { Icon } from "../../ui/Icon";
 import { artifactsShown } from "../artifacts/model";
 import { useNow } from "../time";
-import { invalidateAutomations, peekAutomations, readAutomations } from "./api";
 import { useRead } from "./parts";
 import { returnToChat } from "./returnToChat";
 
 export function SimpleInfo({ project, navigation }: { project: ProjectSummary; navigation: ChatInfoProps<"Info">["navigation"] }) {
   const theme = useTheme();
   const { fontScale, width } = useWindowDimensions();
-  const session = useSession();
+  const { session, state } = useHub();
   const now = useNow();
   const key = keyOf(project);
-  const projectRef = useMemo(() => refOf(key), [key]);
-  const slice = useHubSelect(
-    (s) => ({
-      hub: s.hub,
-      sends: s.sends[key],
-      chat: s.chatStates[key],
-      chatMessages: s.chats[key]?.messages,
-      latest: s.latest[key],
-      allOrders: s.orders,
-      me: s.me,
-      meRole: s.meRole,
-      screens: s.screens[key],
-    }),
-    shallowEqual,
-  );
-  const hub = slice?.hub ?? ({ phase: "unpaired" } as const);
-  const sends = slice?.sends;
-  const chat = slice?.chat;
-  const chatMessages = slice?.chatMessages;
-  const latest = slice?.latest;
-  const allOrders = slice?.allOrders ?? [];
-  const me = slice?.me;
-  const meRole = slice?.meRole;
-  const screens = slice?.screens;
-  const live = hub.phase === "live";
-  const ready = live && !sends?.some((send) => send.state.t === "sending");
-  const messages = chatMessages ?? latest ?? [];
+  const projectRef = refOf(key);
+  const live = state.hub.phase === "live";
+  const ready = live && !state.sends[key]?.some((send) => send.state.t === "sending");
+  const chat = state.chatStates[key];
+  const messages = state.chats[key]?.messages ?? state.latest[key] ?? [];
   const version = waitingKey(chat, messages);
   const waiting = useRead(async () => ({ version, messages: await readWaiting(projectRef, (input) => session.call("chat_history", input)) }), [session, key, version, live]);
-  const schedules = useRead(
-    () => readAutomations(session, projectRef),
-    [session, key, live],
-    () => peekAutomations(session, projectRef),
-  );
+  const board = useRead(() => session.call("orders_board", { projectRef }), [session, key, live]);
+  const schedules = useRead(() => session.call("automation_list", { projectRef }), [session, key, live]);
+  const { reload: refreshOrders } = board;
   const { reload: refreshSchedules } = schedules;
   useEffect(() => {
     if (live) void session.readScreens(key);
   }, [session, key, live]);
-  useEffect(
-    () =>
-      session.onEvent((event) => {
-        if (event.projectId !== project.projectId || event.machineId !== project.machineId) return;
-        if (event.type.startsWith("automation.")) {
-          invalidateAutomations(session, projectRef);
-          refreshSchedules();
-        }
-      }),
-    [session, project.projectId, project.machineId, projectRef, refreshSchedules],
-  );
-  // Reuse store.orders (live-synced via workstream.* events) instead of issuing a redundant orders_board RPC.
-  const orders = useMemo(() => allOrders.filter((order) => keyOf(order.projectRef) === key && order.state === "open"), [allOrders, key]);
-  const scheduled = useMemo(() => upcoming(schedules.value?.ok ? schedules.value.output.automations : [], now.nowMs), [schedules.value, now.nowMs]);
+  useEffect(() => session.onEvent((event) => {
+    if (event.projectId !== project.projectId || event.machineId !== project.machineId) return;
+    if (event.type.startsWith("workstream.")) refreshOrders();
+    if (event.type.startsWith("automation.")) refreshSchedules();
+  }), [session, project.projectId, project.machineId, refreshOrders, refreshSchedules]);
+  const orders = board.value?.ok ? board.value.output.orders.filter((order) => order.state === "open") : [];
+  const scheduled = upcoming(schedules.value?.ok ? schedules.value.output.automations : [], now.nowMs);
   const current = waiting.value?.version === version ? waiting.value.messages : undefined;
-  const requests = useMemo(() => requestsForMe(chat, messages, me, meRole === "owner" || meRole === "admin", current), [chat, messages, me, meRole, current]);
-  const takeovers = useMemo(() => chatScreens(screens), [screens]);
+  const requests = requestsForMe(chat, messages, state.me, state.meRole === "owner" || state.meRole === "admin", current);
+  const screens = state.screens[key];
+  const takeovers = chatScreens(screens);
   const open = (messageId: string) => navigation.navigate(...returnToChat(key, { messageId }));
   const heading = [type.headline, { color: theme.label }];
   const text = [type.body, { color: theme.label }];
@@ -82,7 +51,7 @@ export function SimpleInfo({ project, navigation }: { project: ProjectSummary; n
   const count = requests.length + takeovers.length;
   return (
     <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: theme.bg }} contentContainerStyle={styles.page}
-      refreshControl={<RefreshControl refreshing={schedules.reading && schedules.value === undefined} onRefresh={() => { waiting.reload(); invalidateAutomations(session, projectRef); schedules.reload(); void session.readScreens(key); }} />}>
+      refreshControl={<RefreshControl refreshing={board.reading || schedules.reading} onRefresh={() => { waiting.reload(); board.reload(); schedules.reload(); void session.readScreens(key); }} />}>
       {!current && !waiting.reading ? <Text style={quiet}>Some requests couldn’t load. Check the chat.</Text> : null}
       {count > 0 ? (
         <View style={styles.group}>
@@ -139,11 +108,11 @@ export function SimpleInfo({ project, navigation }: { project: ProjectSummary; n
           ))}
         </View>
       ) : null}
-      {schedules.value?.ok === false ? <Text style={quiet}>Some tasks couldn’t load.</Text> : null}
-      {current && schedules.value?.ok && !count && !orders.length && !scheduled.length ? <Text style={quiet}>Nothing pending. Ask {project.title} to set a reminder in chat.</Text> : null}
+      {board.value?.ok === false || schedules.value?.ok === false ? <Text style={quiet}>Some tasks couldn’t load.</Text> : null}
+      {current && board.value?.ok && schedules.value?.ok && !count && !orders.length && !scheduled.length ? <Text style={quiet}>Nothing pending. Ask {project.title} to set a reminder in chat.</Text> : null}
       <View style={styles.options}>
         <Button kind="plain" label="Memory" onPress={() => navigation.navigate("Memory", { key })} />
-        {artifactsShown(hub) ? <Button kind="plain" label="Files and reports" onPress={() => navigation.navigate("Artifacts", { key })} /> : null}
+        {artifactsShown(state.hub) ? <Button kind="plain" label="Files and reports" onPress={() => navigation.navigate("Artifacts", { key })} /> : null}
       </View>
     </ScrollView>
   );

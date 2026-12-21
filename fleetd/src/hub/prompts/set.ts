@@ -7,25 +7,7 @@ import { refOf, render, type Vars } from "./render.ts";
 /** One resolved text. */
 export type Resolved = { ref: string; scope: PromptScope; text: string };
 
-const DEFAULT_MAP = new Map<string, Resolved>(
-  ENTRIES.map((e) => [e.id, { ref: refOf(e.id, e.default), scope: "default" as const, text: e.default }]),
-);
-
-const AUDIENCE_IDS: Record<Audience, readonly string[]> = {
-  lead: ENTRIES.filter((e) => e.audience === "lead" || e.audience === "any").map((e) => e.id),
-  task: ENTRIES.filter((e) => e.audience === "task" || e.audience === "any").map((e) => e.id),
-  any: ENTRIES.filter((e) => e.audience === "any").map((e) => e.id),
-  none: ENTRIES.filter((e) => e.audience === "none" || e.audience === "any").map((e) => e.id),
-};
-
-export function defaultOf(e: RegistryEntry): Resolved {
-  const cached = DEFAULT_MAP.get(e.id);
-  if (cached && cached.text === e.default) return cached;
-  return { ref: refOf(e.id, e.default), scope: "default", text: e.default };
-}
-
-/** Precomputed shipped defaults keyed by prompt id (treat values as immutable). */
-export const defaultEntries = (): ReadonlyMap<string, Resolved> => DEFAULT_MAP;
+export const defaultOf = (e: RegistryEntry): Resolved => ({ ref: refOf(e.id, e.default), scope: "default", text: e.default });
 
 /** The texts one message is rendered from: a session's pinned ones, or the current ones for a project. */
 export class PromptSet {
@@ -33,7 +15,7 @@ export class PromptSet {
 
   /** The shipped texts. */
   static defaults(): PromptSet {
-    return new PromptSet(new Map(DEFAULT_MAP));
+    return new PromptSet(new Map(ENTRIES.map((e) => [e.id, defaultOf(e)])));
   }
 
   get(id: string): Resolved {
@@ -48,7 +30,7 @@ export class PromptSet {
 
   /** What a session of `audience` pins: every entry it may receive. */
   refs(audience: Audience): [SessionPromptRef, string][] {
-    return AUDIENCE_IDS[audience].map((id) => {
+    return ENTRIES.filter((e) => e.audience === audience || e.audience === "any").map(({ id }) => {
       const { ref, scope, text } = this.get(id);
       return [{ id, ref, scope }, text];
     });

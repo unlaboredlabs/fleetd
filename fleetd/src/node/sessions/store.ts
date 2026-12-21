@@ -23,10 +23,6 @@ export const ITEMS_KEPT_MS = 30 * 24 * 3600 * 1000;
 /** Rows pruneItems looks at per transaction, so no other store call waits long on it. */
 export const ITEMS_PRUNE_BATCH = 500;
 
-const TURN_HISTORY = `json_extract(json, '$.status') IS NOT 'completed'
-  OR json_extract(json, '$.joinedTo') IS NOT NULL OR json_extract(json, '$.supersededBy') IS NOT NULL
-  OR json_array_length(json, '$.carriedRunIds') > 0 OR json_extract(json, '$.failure.class') = 'sandbox'`;
-
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, json TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions (
@@ -34,16 +30,12 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE TABLE IF NOT EXISTS runs (
   session_id TEXT NOT NULL, id TEXT NOT NULL, ordinal INTEGER NOT NULL, json TEXT NOT NULL,
   PRIMARY KEY (session_id, id));
-CREATE INDEX IF NOT EXISTS runs_by_ordinal ON runs (session_id, ordinal);
-CREATE INDEX IF NOT EXISTS runs_turn_history ON runs (session_id, ordinal) WHERE ${TURN_HISTORY};
 CREATE TABLE IF NOT EXISTS messages (
   rid INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, id TEXT NOT NULL, json TEXT NOT NULL,
   UNIQUE (session_id, id));
-CREATE INDEX IF NOT EXISTS messages_by_session ON messages (session_id, rid);
 CREATE TABLE IF NOT EXISTS items (
   rid INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, id TEXT NOT NULL, json TEXT NOT NULL,
   UNIQUE (session_id, id));
-CREATE INDEX IF NOT EXISTS items_by_session ON items (session_id, rid);
 CREATE TABLE IF NOT EXISTS machine_events (
   seq INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, json TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS spans (
@@ -245,23 +237,6 @@ export class NodeStore {
       .query<{ json: string }, [string]>("SELECT json FROM runs WHERE session_id = ? ORDER BY ordinal")
       .all(sessionId)
       .map((r) => JSON.parse(r.json) as RunInfo);
-  }
-
-  turnRuns(sessionId: string, runId: string): RunInfo[] {
-    return this.db
-      .query<{ json: string }, [string, string, string, string]>(
-        `SELECT json FROM runs WHERE rowid IN (
-           SELECT rowid FROM runs WHERE session_id = ? AND (${TURN_HISTORY})
-           UNION ALL SELECT rowid FROM runs WHERE session_id = ? AND id = ?
-           UNION ALL SELECT (SELECT rowid FROM runs WHERE session_id = ? AND json_extract(json, '$.status') = 'completed' ORDER BY ordinal DESC LIMIT 1)
-         ) ORDER BY ordinal`,
-      )
-      .all(sessionId, sessionId, runId, sessionId)
-      .map((row) => JSON.parse(row.json) as RunInfo);
-  }
-
-  nextOrdinal(sessionId: string): number {
-    return this.db.query<{ next: number }, [string]>("SELECT count(*) + 1 AS next FROM runs WHERE session_id = ?").get(sessionId)!.next;
   }
 
   #put(table: "messages" | "items", sessionId: string, id: string, json: string): void {

@@ -25,12 +25,10 @@ build)
   app="${2:?app}" out="${3:?out.dmg}"
   [ -d "$app/Contents" ] || die "$app is no app"
   [ "$(basename "$app")" = fleetd.app ] || die "the window's layout names fleetd.app, not $(basename "$app")"
-  venv="${DMGBUILD_VENV:-$tmp/dmgbuild-venv}"
-  if [ ! -x "$venv/bin/dmgbuild" ]; then
-    rm -rf "$venv"
-    python3 -m venv "$venv"
-    "$venv/bin/pip" install --quiet --disable-pip-version-check --no-deps --require-hashes -r "$here/dmg-requirements.txt"
-  fi
+  venv="$tmp/dmgbuild-venv"
+  rm -rf "$venv"
+  python3 -m venv "$venv"
+  "$venv/bin/pip" install --quiet --disable-pip-version-check --no-deps --require-hashes -r "$here/dmg-requirements.txt"
   rm -f "$out"
   "$venv/bin/dmgbuild" -s "$here/dmg-settings.py" -D app="$app" fleetd "$out"
   ls -l "$out"

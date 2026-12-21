@@ -142,20 +142,19 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
   if (active !== wasActive) {
     setWasActive(active);
     if (active) {
-      const nextSeen = seenOf(hubKey(hub, key));
-      if (opened.seen !== nextSeen || opened.last !== lastSeq) setOpened({ seen: nextSeen, last: lastSeq });
-      if (sent !== 0) setSent(0);
-      if (shown !== undefined) setShown(undefined);
-      if (finding !== 0) setFinding(0);
-      if (prevMessage !== message) setPrevMessage(message);
+      setOpened({ seen: seenOf(hubKey(hub, key)), last: lastSeq });
+      setSent(0);
+      setShown(undefined);
+      setFinding(0);
+      setPrevMessage(message);
       setVisitSeq((n) => n + 1);
     }
   } else {
     if (active && message !== prevMessage) {
       setPrevMessage(message);
       if (message !== undefined) {
-        if (sent !== 0) setSent(0);
-        if (shown !== undefined) setShown(undefined);
+        setSent(0);
+        setShown(undefined);
         setVisitSeq((n) => n + 1);
       }
     }
@@ -491,11 +490,6 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
     const next = looks[0];
     if (next !== undefined) clear(next, true);
   };
-  // Hidden pooled chats stay in the viewport geometry with visibility: hidden, which still triggers
-  // IntersectionObserver: suppress lookAt while inactive (and seen already guards on activeRef.current) so unread
-  // nudges are never dismissed off-screen AND warm bot switches keep BubbleActionsContext referentially stable when
-  // there are no unread nudges (avoiding re-rendering every mounted bubble in both chats).
-  const activeLookAt = active && looks.length > 0 ? lookAt : EMPTY_LOOKS;
   const actions = useMemo(
     (): BubbleActions => ({
       project,
@@ -508,11 +502,13 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
       reply: setReplyTo,
       show: (id) => setShown((p) => ({ id, n: (p?.n ?? 0) + 1 })),
       shown: mark,
-      lookAt: activeLookAt,
-      seen,
+      // Hidden pooled chats stay in the viewport geometry with visibility: hidden, which still triggers
+      // IntersectionObserver: suppress lookAt/seen while inactive so unread nudges are never dismissed off-screen.
+      lookAt: active ? lookAt : EMPTY_LOOKS,
+      seen: active ? seen : undefined,
       pins: pinActions,
     }),
-    [project, simple, me, onSent, layer, key, mark, activeLookAt, seen, pinActions],
+    [project, simple, me, onSent, layer, key, mark, active, lookAt, seen, pinActions],
   );
 
   const findOn = findPins && view !== undefined && !data.missing;

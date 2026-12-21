@@ -20,7 +20,7 @@
   window.fleetdTheme={get:get,apply:apply,set:function(t){try{localStorage.setItem(KEY,t)}catch(e){}apply()}};
   apply();
   // Opened from the phone app (?app=1): the policy alone, no way to the site's pricing or sign-up (legal.js).
-  if(/[?&]app=1(&|$)/.test(location.search)){root.classList.add("app");var s=document.createElement("script");s.src="/legal.js";s.defer=true;document.head.appendChild(s);}
+  if(/[?&]app=1(&|$)/.test(location.search))root.classList.add("app");
 })();
 </script>
 <title>Terms of Service · fleetd</title>
@@ -41,6 +41,7 @@
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="preload" href="/fonts/geist-sans.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/legal.css">
+<script src="/legal.js" defer></script>
 </head>
 <body>
 

@@ -18,16 +18,15 @@ import { preloadChunks } from "./scripts/preloadChunks.ts";
  * its width; the markdown parser (the messages show their plain words until it comes: ui/markdown), Settings, Shiki and
  * the rest load then too (ui/lib/idle.ts).
  */
-const SIGNED_IN = { entries: ["src/web/start.ts", "src/renderer/src/main.tsx"] };
+const SIGNED_IN = { entries: ["src/renderer/src/main.tsx"] };
 const SIGNED_OUT = { entries: ["src/web/Gate.tsx"], fonts: /Geist-(Medium|SemiBold)-basic-/u };
 /** The page's first script: an input of its own, with no imports. */
 const BOOT = "src/web/first.ts";
 /**
- * Design-system modules whose only side effect is importing their own CSS module (not tokens.css / base.css in
- * UiProvider.tsx): ui/index.ts re-exports every primitive, so marking them side-effect-free lets Rolldown drop unused
- * primitives (and their Radix overlays, icons and CSS) from both the sign-in gate and the first chat.
+ * Primitives only later screens draw. ui/index.ts names every primitive, and a module with styles of its own counts as
+ * having side effects, so each would come with the first load whether drawn or not; these come with what draws them.
  */
-const PURE_UI_MODULE = /[\\/]src[\\/]renderer[\\/]ui[\\/](?!UiProvider\.tsx$).+\.tsx?$/u;
+const LATER_PRIMITIVES = /[\\/]src[\\/]renderer[\\/]ui[\\/]primitives[\\/](Select|Tabs|Choice)\.tsx$/u;
 /**
  * The build's stamp in index.html, `<meta name="fleetd-build" content="<at>.<commit>">`, from FLEETD_WEB_BUILD (the
  * commit's time in seconds since the epoch, a dot, the commit): what an open page compares with the one the cloud
@@ -42,7 +41,7 @@ const buildStamp = (stamp: string | undefined): Plugin => ({
     return [{ tag: "meta", attrs: { name: "fleetd-build", content: stamp }, injectTo: "head-prepend" }];
   },
 });
-const first = firstLoadChunks({ entry: "src/web/main.tsx", shell: "src/web/start.ts", app: "src/renderer/src/main.tsx" });
+const first = firstLoadChunks({ entry: "src/web/main.tsx", app: "src/renderer/src/main.tsx" });
 
 export default defineConfig({
   root: resolve(import.meta.dirname, "src/web"),
@@ -62,7 +61,7 @@ export default defineConfig({
     // The app and the first chat's icons as a file each (scripts/firstLoadChunks.ts).
     rolldownOptions: {
       input: { index: resolve(import.meta.dirname, "src/web/index.html"), first: resolve(import.meta.dirname, BOOT) },
-      treeshake: { moduleSideEffects: (id: string) => (PURE_UI_MODULE.test(id) ? false : undefined) },
+      treeshake: { moduleSideEffects: (id: string) => (LATER_PRIMITIVES.test(id) ? false : undefined) },
       output: { codeSplitting: { groups: first.groups } },
     },
   },

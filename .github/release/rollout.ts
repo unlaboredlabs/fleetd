@@ -46,7 +46,7 @@
 // over-the-air updates go out after each merge (mobile-release.yml, D800) through stages of their own, by install
 // (phone-rollout.ts): every tick writes what each serves to R2 (site/mobile-updates.mjs) and edge's mobile-updates.tar.gz.
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { parseRollout, percentAt, STAGES, type Rollout, type RolloutBuild } from "../../fleetd/src/update/rollout.ts";
@@ -291,23 +291,6 @@ const NETWORK = /connection reset|connection refused|no such host|i\/o timeout|t
 /** Whether a failed gh call may well pass a moment later: GitHub's 5xx, its rate limit, or no answer at all. */
 export const ghTransient = (stderr: string) => transient(httpStatus(stderr), stderr) || NETWORK.test(stderr);
 
-/** Run up to `limit` async tasks concurrently, preserving result order. */
-async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
-  const out = new Array<R>(items.length);
-  let next = 0;
-  const worker = async () => {
-    while (next < items.length) {
-      const i = next++;
-      out[i] = await fn(items[i]!);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
-  return out;
-}
-
-const GH_CONCURRENCY = 6;
-const SERVED_MARKER = "mobile-updates-served.txt";
-
 /**
  * One gh call, tried again (GH_TRIES at most, about 75 s of waits) while it fails on GitHub rather than on what it
  * asked: on Nov 25 an edit of edge's notes got HTTP 500 twice through an incident. Any other failure ends at once.
@@ -329,38 +312,8 @@ function runGh(args: string[], input?: string): { status: number; stdout: string
   }
 }
 
-async function runGhAsync(args: string[]): Promise<{ status: number; stdout: string; stderr: string; transient: boolean }> {
-  if (DRY && args[0] === "release" && ["upload", "edit", "delete-asset", "create", "delete"].includes(args[1] ?? "")) {
-    console.log(`dry run, not done: gh ${args.slice(0, 4).map((a) => (a.startsWith("/") ? basename(a) : a.length > 60 ? `${a.slice(0, 60)}…` : a)).join(" ")}`);
-    return { status: 0, stdout: "", stderr: "", transient: false };
-  }
-  for (let attempt = 1; ; attempt++) {
-    const proc = Bun.spawn(["gh", ...args], { stdout: "pipe", stderr: "pipe" });
-    let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      proc.kill();
-    }, GH_TRY_MS);
-    const [stdout, stderr, status] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
-    clearTimeout(timer);
-    const errText = timedOut ? `${stderr}ETIMEDOUT` : stderr;
-    if (status === 0 && !timedOut) return { status: 0, stdout, stderr: errText, transient: false };
-    const again = ghTransient(errText);
-    if (!again || attempt >= GH_TRIES) return { status: status || 1, stdout, stderr: errText, transient: again };
-    const wait = GH_RETRY_MS * 2 ** (attempt - 1);
-    console.log(`::warning::gh ${args.slice(0, 2).join(" ")} failed (try ${attempt} of ${GH_TRIES}), retrying in ${wait / 1000} s: ${errText.trim()}`);
-    await Bun.sleep(wait);
-  }
-}
-
 function gh(args: string[], input?: string): string {
   const r = runGh(args, input);
-  if (r.status !== 0) throw new Error(`gh ${args.join(" ")}: ${(r.stderr || r.stdout).trim()}`);
-  return r.stdout;
-}
-
-async function ghAsync(args: string[]): Promise<string> {
-  const r = await runGhAsync(args);
   if (r.status !== 0) throw new Error(`gh ${args.join(" ")}: ${(r.stderr || r.stdout).trim()}`);
   return r.stdout;
 }
@@ -371,18 +324,6 @@ function readJson<T>(name: string, parse: (text: string) => T, none: T): T {
   if (dry !== undefined) return parse(dry);
   const dir = mkdtempSync(join(process.env.RUNNER_TEMP ?? tmpdir(), "rollout-"));
   const r = runGh(["release", "download", TAG, "-p", name, "-D", dir]);
-  if (r.status !== 0 || !existsSync(join(dir, name))) {
-    if (/no assets match|not found/i.test(r.stderr)) return none;
-    throw new Error(`couldn't read ${name}: ${r.stderr.trim()}`);
-  }
-  return parse(readFileSync(join(dir, name), "utf8"));
-}
-
-async function readJsonAsync<T>(name: string, parse: (text: string) => T, none: T): Promise<T> {
-  const dry = dryWritten.get(name);
-  if (dry !== undefined) return parse(dry);
-  const dir = mkdtempSync(join(process.env.RUNNER_TEMP ?? tmpdir(), "rollout-"));
-  const r = await runGhAsync(["release", "download", TAG, "-p", name, "-D", dir]);
   if (r.status !== 0 || !existsSync(join(dir, name))) {
     if (/no assets match|not found/i.test(r.stderr)) return none;
     throw new Error(`couldn't read ${name}: ${r.stderr.trim()}`);
@@ -415,9 +356,9 @@ const SETTLE_MS = settleMs(process.env.ROLLOUT_SETTLE_MS);
 
 /** Applies `change` to a JSON file on the edge release and writes it, until a read back holds it (`holds`); what it
  * wrote. */
-function updateJson<T>(read: () => T, name: string, change: (r: T) => boolean, holds: (r: T) => boolean, initial?: T): T {
+function updateJson<T>(read: () => T, name: string, change: (r: T) => boolean, holds: (r: T) => boolean): T {
   for (let attempt = 1; ; attempt++) {
-    const r = attempt === 1 && initial !== undefined ? initial : read();
+    const r = read();
     if (!change(r)) return r;
     writeJson(name, r);
     // A write that crossed this one lands within seconds of it.
@@ -430,23 +371,14 @@ function updateJson<T>(read: () => T, name: string, change: (r: T) => boolean, h
 }
 
 const readRollout = (): Rollout => readJson("rollout.json", parseRollout, { builds: [] });
-const readRolloutAsync = (): Promise<Rollout> => readJsonAsync("rollout.json", parseRollout, { builds: [] });
-const update = (change: (r: Rollout) => boolean, holds: (r: Rollout) => boolean, initial?: Rollout): Rollout =>
-  updateJson(readRollout, "rollout.json", change, holds, initial);
+const update = (change: (r: Rollout) => boolean, holds: (r: Rollout) => boolean): Rollout => updateJson(readRollout, "rollout.json", change, holds);
 const readPhone = (): PhoneRollout => readJson("phone.json", parsePhoneRollout, { updates: [] });
-const readPhoneAsync = (): Promise<PhoneRollout> => readJsonAsync("phone.json", parsePhoneRollout, { updates: [] });
-const updatePhone = (change: (r: PhoneRollout) => boolean, holds: (r: PhoneRollout) => boolean, initial?: PhoneRollout): PhoneRollout =>
-  updateJson(readPhone, "phone.json", change, holds, initial);
+const updatePhone = (change: (r: PhoneRollout) => boolean, holds: (r: PhoneRollout) => boolean): PhoneRollout =>
+  updateJson(readPhone, "phone.json", change, holds);
 
 /** A release's file names; none when it doesn't exist (any more). GitHub failing isn't "none": it throws. */
 function assets(tag: string): string[] {
   const r = runGh(["release", "view", tag, "--json", "assets", "-q", ".assets[].name"]);
-  if (r.status !== 0 && r.transient) throw new Error(`gh release view ${tag}: ${r.stderr.trim()}`);
-  return r.status === 0 ? r.stdout.split("\n").filter((n) => n !== "") : [];
-}
-
-async function assetsAsync(tag: string): Promise<string[]> {
-  const r = await runGhAsync(["release", "view", tag, "--json", "assets", "-q", ".assets[].name"]);
   if (r.status !== 0 && r.transient) throw new Error(`gh release view ${tag}: ${r.stderr.trim()}`);
   return r.status === 0 ? r.stdout.split("\n").filter((n) => n !== "") : [];
 }
@@ -456,34 +388,9 @@ function download(tag: string, name: string, dir: string): string {
   return join(dir, name);
 }
 
-async function downloadAsync(tag: string, name: string, dir: string): Promise<string> {
-  await ghAsync(["release", "download", tag, "-p", name, "-D", dir, "--clobber"]);
-  return join(dir, name);
-}
-
 const git = (args: string[]) => spawnSync("git", args, { encoding: "utf8" });
-let unshallowed = false;
-function ensureCommit(commit: string): void {
-  if (git(["cat-file", "-e", `${commit}^{commit}`]).status === 0) return;
-  git(["fetch", "-q", "--no-tags", "origin", commit]);
-  if (git(["cat-file", "-e", `${commit}^{commit}`]).status === 0) return;
-  if (!unshallowed && git(["rev-parse", "--is-shallow-repository"]).stdout.trim() === "true") {
-    unshallowed = true;
-    git(["fetch", "-q", "--no-tags", "--unshallow", "origin"]);
-  }
-}
-const contains = (a: string, b: string) => {
-  if (a === b) return true;
-  if (git(["merge-base", "--is-ancestor", a, b]).status === 0) return true;
-  if (!unshallowed && git(["rev-parse", "--is-shallow-repository"]).stdout.trim() === "true") {
-    unshallowed = true;
-    git(["fetch", "-q", "--no-tags", "--unshallow", "origin"]);
-    return git(["merge-base", "--is-ancestor", a, b]).status === 0;
-  }
-  return false;
-};
+const contains = (a: string, b: string) => a === b || git(["merge-base", "--is-ancestor", a, b]).status === 0;
 const dateOf = (commit: string) => {
-  ensureCommit(commit);
   const r = git(["show", "-s", "--format=%ct", commit]);
   return r.status === 0 ? Number(r.stdout.trim()) * 1000 : undefined;
 };
@@ -525,111 +432,38 @@ async function readCloud(): Promise<Cloud> {
  * before it fell back to latest by itself (2026.11.23.1), fails on a missing one. Each is the feed of the newest build
  * that reached its stage (`stageSources`), else edge's own latest-*.yml as it stands. `edge` is edge's file names.
  */
-async function writeFeeds(r: Rollout, now: number, work: string, filesOf: (build: string) => string[], edge: Set<string>): Promise<void> {
-  type Plan = { platform: (typeof PLATFORMS)[number]; feed: string; from: string | undefined; own: string; target: string };
-  const plans: Plan[] = [];
+function writeFeeds(r: Rollout, now: number, work: string, filesOf: (build: string) => string[], edge: Set<string>): void {
+  const same = (name: string, text: string) => edge.has(name) && readFileSync(download(TAG, name, join(work, "edge")), "utf8") === text;
   for (const platform of PLATFORMS) {
     const own = `latest-${platform}.yml`;
     for (const { feed, from } of stageSources(r, now, (build) => filesOf(build).includes(own))) {
-      if (from === undefined && (feed === "latest" || !edge.has(own))) continue;
-      plans.push({ platform, feed, from, own, target: `${feed}-${platform}.yml` });
-    }
-  }
-  if (plans.length === 0) return;
-
-  // Deduplicate source downloads, existing edge targets, and the nightly asset list so all reads run in parallel.
-  const sourceKeys = new Map<string, { tag: string; name: string; dir: string }>();
-  const edgeTargets = new Set<string>();
-  let needNightly = false;
-  for (const p of plans) {
-    if (p.from !== undefined) {
-      const k = `${p.from}/${p.own}`;
-      if (!sourceKeys.has(k)) sourceKeys.set(k, { tag: releaseOf(p.from), name: p.own, dir: join(work, p.from) });
-      if (p.feed === "latest") needNightly = true;
-    } else {
-      const k = `edge/${p.own}`;
-      if (!sourceKeys.has(k)) sourceKeys.set(k, { tag: TAG, name: p.own, dir: join(work, "edge-latest") });
-    }
-    if (edge.has(p.target)) edgeTargets.add(p.target);
-  }
-
-  const sourceTexts = new Map<string, string>();
-  const edgeHeld = new Map<string, string>();
-  const readTasks: (() => Promise<void>)[] = [];
-  for (const [k, s] of sourceKeys) {
-    readTasks.push(async () => {
-      sourceTexts.set(k, readFileSync(await downloadAsync(s.tag, s.name, s.dir), "utf8"));
-    });
-  }
-  for (const target of edgeTargets) {
-    readTasks.push(async () => {
-      edgeHeld.set(target, readFileSync(await downloadAsync(TAG, target, join(work, "edge")), "utf8"));
-    });
-  }
-  let nightlySet = new Set<string>();
-  if (needNightly) {
-    readTasks.push(async () => {
-      nightlySet = new Set(await assetsAsync("nightly"));
-    });
-  }
-  await mapLimit(readTasks, GH_CONCURRENCY, (fn) => fn());
-
-  // Apps from before Edge's rename read the nightly copy (publish.sh): only a build that reached everyone, under
-  // the nightly-named version they compare.
-  const nightlyPlans = plans.filter((p) => p.feed === "latest" && p.from !== undefined);
-  const nightlyHeld = new Map<string, string>();
-  await mapLimit(
-    nightlyPlans.filter((p) => nightlySet.has(p.target)),
-    GH_CONCURRENCY,
-    async (p) => {
-      nightlyHeld.set(p.target, readFileSync(await downloadAsync("nightly", p.target, join(work, "nightly")), "utf8"));
-    },
-  );
-
-  const uploads: { tag: string; path: string; log: string; onDone?: () => void }[] = [];
-  for (const p of plans) {
-    const text =
-      p.from !== undefined
-        ? absolute(sourceTexts.get(`${p.from}/${p.own}`)!, p.from)
-        : sourceTexts.get(`edge/${p.own}`)!;
-    if (edgeHeld.get(p.target) !== text) {
-      const out = join(work, p.target);
-      writeFileSync(out, text);
-      uploads.push({
-        tag: TAG,
-        path: out,
-        log: `${p.target}: ${p.from ?? "edge's latest"}`,
-        onDone: () => edge.add(p.target),
-      });
-    }
-    if (p.feed === "latest" && p.from !== undefined) {
-      const old = nightlyFeed(text);
-      if ((nightlyHeld.get(p.target) ?? "") !== old) {
-        const out = join(work, "nightly-out", p.target);
-        mkdirSync(join(work, "nightly-out"), { recursive: true });
-        writeFileSync(out, old);
-        uploads.push({ tag: "nightly", path: out, log: `nightly ${p.target}: ${p.from}` });
+      let text: string;
+      if (from !== undefined) text = absolute(readFileSync(download(releaseOf(from), own, join(work, from)), "utf8"), from);
+      else if (feed !== "latest" && edge.has(own)) text = readFileSync(download(TAG, own, join(work, "edge-latest")), "utf8");
+      else continue;
+      const target = `${feed}-${platform}.yml`;
+      if (!same(target, text)) {
+        const out = join(work, target);
+        writeFileSync(out, text);
+        gh(["release", "upload", TAG, out, "--clobber"]);
+        edge.add(target);
+        console.log(`${target}: ${from ?? "edge's latest"}`);
+      }
+      // Apps from before Edge's rename read the nightly copy (publish.sh): only a build that reached everyone, under
+      // the nightly-named version they compare.
+      if (feed === "latest" && from !== undefined) {
+        const old = nightlyFeed(text);
+        const was = assets("nightly").includes(target) ? readFileSync(download("nightly", target, join(work, "nightly")), "utf8") : "";
+        if (was !== old) {
+          const out = join(work, "nightly-out", target);
+          mkdirSync(join(work, "nightly-out"), { recursive: true });
+          writeFileSync(out, old);
+          gh(["release", "upload", "nightly", out, "--clobber"]);
+          console.log(`nightly ${target}: ${from}`);
+        }
       }
     }
   }
-  await mapLimit(uploads, GH_CONCURRENCY, async (u) => {
-    await ghAsync(["release", "upload", u.tag, u.path, "--clobber"]);
-    u.onDone?.();
-    console.log(u.log);
-  });
-}
-
-/** Pre-fetch the asset lists of the newest candidate builds that could serve desktop feeds, in parallel. */
-async function prefetchFeedAssets(r: Rollout, files: Map<string, string[]>): Promise<void> {
-  const candidates: string[] = [];
-  for (const b of r.builds) {
-    if (b.haltedAt !== undefined || b.pulledAt !== undefined || b.appPulledAt !== undefined) continue;
-    if (!files.has(b.build)) candidates.push(b.build);
-    if (b.appVersion !== undefined || candidates.length >= 4) break;
-  }
-  await mapLimit(candidates, GH_CONCURRENCY, async (build) => {
-    files.set(build, await assetsAsync(releaseOf(build)));
-  });
 }
 
 /**
@@ -644,7 +478,7 @@ export function appCommits(changes: { commit: string; areas?: string[] }[]): str
   return changes.filter((c) => c.areas === undefined || c.areas.includes("app")).map((c) => c.commit);
 }
 
-async function add(): Promise<void> {
+function add(): void {
   const build = process.env.BUILD ?? "";
   const version = process.env.VERSION ?? "";
   const commit = process.env.RELEASE_SHA ?? "";
@@ -685,22 +519,13 @@ async function add(): Promise<void> {
     },
     (r) => r.builds.some((b) => b.build === build),
   );
+  gh(["release", "edit", TAG, "--notes", releaseNotes(r, now)]);
+  // Every stage feed there from the first build on (`writeFeeds`).
   const work = mkdtempSync(join(process.env.RUNNER_TEMP ?? tmpdir(), "rollout-"));
-  const files = new Map<string, string[]>();
-  const filesOf = (b: string) => {
-    if (!files.has(b)) files.set(b, assets(releaseOf(b)));
-    return files.get(b)!;
-  };
+  writeFeeds(r, now, work, (b) => assets(releaseOf(b)), new Set(assets(TAG)));
   const mine = r.builds.find((b) => b.build === build);
   const notes = (mine?.notes ?? []).map((n) => `- ${n}`).join("\n") || "- No merged changes listed.";
-  const [edgeList] = await Promise.all([
-    assetsAsync(TAG),
-    prefetchFeedAssets(r, files),
-    ghAsync(["release", "edit", TAG, "--notes", releaseNotes(r, now)]),
-    ghAsync(["release", "edit", releaseOf(build), "--notes", `fleetd ${mine === undefined ? build : heading(mine)}, built from main at ${commit}.\n\n### What's new\n\n${notes}`]),
-  ]);
-  // Every stage feed there from the first build on (`writeFeeds`).
-  await writeFeeds(r, now, work, filesOf, new Set(edgeList));
+  gh(["release", "edit", releaseOf(build), "--notes", `fleetd ${mine === undefined ? build : heading(mine)}, built from main at ${commit}.\n\n### What's new\n\n${notes}`]);
   console.log(`rollout.json: added ${build}; ${r.builds.length} builds listed`);
 }
 
@@ -770,55 +595,34 @@ function flag(kind: "halt" | "pull" | "app-pull" | "resume" | "pass" | "urgent",
 
 // ---- The phone's over-the-air updates (phone-rollout.ts) ----
 
-const tar = (args: string[], env?: NodeJS.ProcessEnv) => {
-  const r = spawnSync("tar", args, { encoding: "utf8", ...(env ? { env } : {}) });
+const tar = (args: string[]) => {
+  const r = spawnSync("tar", args, { encoding: "utf8" });
   if (r.status !== 0) throw new Error(`tar ${args.join(" ")}: ${r.stderr.trim()}`);
   return r.stdout;
 };
 
-async function tarAsync(args: string[], env?: NodeJS.ProcessEnv): Promise<string> {
-  const proc = Bun.spawn(["tar", ...args], { stdout: "pipe", stderr: "pipe", ...(env ? { env } : {}) });
-  const [stdout, stderr, status] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
-  if (status !== 0) throw new Error(`tar ${args.join(" ")}: ${stderr.trim()}`);
-  return stdout;
-}
-
 /**
  * Publishes what each stage serves (`served`) to R2 (site/mobile-updates.mjs) and edge's mobile-updates.tar.gz when it
  * changed, from the updates' packages. Uploads to R2 before updating mobile-updates.tar.gz so a failed R2 upload is
- * retried on the next tick. A tiny SERVED_MARKER asset beside mobile-updates.tar.gz lets ticks verify nothing changed
- * without downloading the ~90 MB tarball; if absent, falls back to reading ./served.txt from mobile-updates.tar.gz.
- * With nothing listed it leaves what edge holds.
+ * retried on the next tick. With nothing listed it leaves what edge holds.
  */
-async function servePhone(
-  p: PhoneRollout,
-  now: number,
-  work: string,
-  edge: Set<string>,
-  localPackages?: ReadonlyMap<string, string>,
-): Promise<void> {
+async function servePhone(p: PhoneRollout, now: number, work: string, edge: Set<string>): Promise<void> {
   const s = served(p, now);
   if (s.length === 0) return;
   const text = servedText(s);
-  const livePromise = fetch(`https://media.unlabored.net/updates/${TAG}/served.txt`, { cache: "no-store", signal: AbortSignal.timeout(10_000) })
-    .then((r) => (r.ok ? r.text() : undefined))
-    .catch(() => undefined);
-  let heldText: string | undefined;
-  if (edge.has(SERVED_MARKER)) {
-    heldText = readFileSync(await downloadAsync(TAG, SERVED_MARKER, join(work, "phone-held")), "utf8");
-  } else if (edge.has("mobile-updates.tar.gz")) {
-    const held = spawnSync("tar", ["-xzOf", await downloadAsync(TAG, "mobile-updates.tar.gz", join(work, "phone-held")), "./served.txt"], { encoding: "utf8" });
-    if (held.status === 0) heldText = held.stdout;
+  const held = edge.has("mobile-updates.tar.gz") ? spawnSync("tar", ["-xzOf", download(TAG, "mobile-updates.tar.gz", join(work, "phone-held")), "./served.txt"], { encoding: "utf8" }) : undefined;
+  if (held?.status === 0 && held.stdout === text) {
+    const live = await fetch(`https://media.unlabored.net/updates/${TAG}/served.txt`, { cache: "no-store", signal: AbortSignal.timeout(10_000) })
+      .then((r) => (r.ok ? r.text() : undefined))
+      .catch(() => undefined);
+    if (live === text) return;
   }
-  if (heldText === text && (await livePromise) === text) return;
   const out = join(work, "phone-served");
   const dir = (id: string) => join(work, "phone-packages", id);
-  const uniqueIds = [...new Set(s.map((x) => x.from))];
-  await mapLimit(uniqueIds, GH_CONCURRENCY, async (id) => {
+  for (const id of new Set(s.map((x) => x.from))) {
     mkdirSync(dir(id), { recursive: true });
-    const pkg = localPackages?.get(id) ?? (await downloadAsync(TAG, packageOf(id), join(work, "phone-download", id)));
-    await tarAsync(["-xzf", pkg, "-C", dir(id)]);
-  });
+    tar(["-xzf", download(TAG, packageOf(id), join(work, "phone-download", id)), "-C", dir(id)]);
+  }
   writeServed(s, dir, out);
   if (DRY) {
     console.log("dry run, not done: upload edge updates to R2");
@@ -827,15 +631,9 @@ async function servePhone(
     if (up.status !== 0) throw new Error(`site/mobile-updates.mjs upload ${TAG}: exited ${up.status ?? up.signal}`);
   }
   const tarball = join(work, "mobile-updates.tar.gz");
-  // Fast gzip level 1: Hermes bytecode and PNG assets inside are already incompressible; cuts pack time ~5x.
-  await tarAsync(["-czf", tarball, "-C", out, "."], { ...process.env, GZIP: "-1" });
-  await ghAsync(["release", "upload", TAG, tarball, "--clobber"]);
+  tar(["-czf", tarball, "-C", out, "."]);
+  gh(["release", "upload", TAG, tarball, "--clobber"]);
   edge.add("mobile-updates.tar.gz");
-  // Written AFTER mobile-updates.tar.gz so the marker never advances ahead of the tarball.
-  const marker = join(work, SERVED_MARKER);
-  writeFileSync(marker, text);
-  await ghAsync(["release", "upload", TAG, marker, "--clobber"]);
-  edge.add(SERVED_MARKER);
   console.log(`mobile-updates.tar.gz:\n${text}`);
 }
 
@@ -844,29 +642,21 @@ async function phoneAdd(path: string): Promise<void> {
   const commit = process.env.RELEASE_SHA ?? "";
   if (!/^[0-9a-f]{40}$/.test(commit)) throw new Error("phone-add needs RELEASE_SHA");
   const now = Date.now();
-  const [updatesTxt, files, currentPhone, edgeList] = await Promise.all([
-    tarAsync(["-xzOf", path, "./updates.txt"]),
-    tarAsync(["-tzf", path]),
-    readPhoneAsync(),
-    assetsAsync(TAG),
-  ]);
-  const u: PhoneUpdate = updateOf(updatesTxt, commit, iso(now));
+  const u: PhoneUpdate = updateOf(tar(["-xzOf", path, "./updates.txt"]), commit, iso(now));
+  const files = tar(["-tzf", path]);
   for (const platform of PHONE_PLATFORMS) {
     const p = u.platforms[platform];
     if (p && !files.includes(`./back/${p.runtime}/${platform}`)) throw new Error(`the package has no back copy for ${platform}: a pull couldn't take phones back`);
   }
-  if (currentPhone.updates.some((x) => x.id === u.id)) {
+  const listed = readPhone().updates.some((x) => x.id === u.id);
+  if (listed) {
     console.log(`phone update ${u.id} is listed already: nothing new`);
     return;
   }
   // The package first: a listed update's package is always there to serve.
   const named = join(mkdtempSync(join(process.env.RUNNER_TEMP ?? tmpdir(), "rollout-")), packageOf(u.id));
-  try {
-    linkSync(path, named);
-  } catch {
-    cpSync(path, named);
-  }
-  await ghAsync(["release", "upload", TAG, named, "--clobber"]);
+  cpSync(path, named);
+  gh(["release", "upload", TAG, named, "--clobber"]);
   const r = updatePhone(
     (r) => {
       if (r.updates.some((x) => x.id === u.id)) return false;
@@ -874,12 +664,9 @@ async function phoneAdd(path: string): Promise<void> {
       return true;
     },
     (r) => r.updates.some((x) => x.id === u.id),
-    currentPhone,
   );
   console.log(`phone.json: added ${u.id} (${u.commit.slice(0, 9)}), ${r.updates.length} listed`);
-  const edge = new Set(edgeList);
-  edge.add(packageOf(u.id));
-  await servePhone(r, now, mkdtempSync(join(process.env.RUNNER_TEMP ?? tmpdir(), "rollout-")), edge, new Map([[u.id, path]]));
+  await servePhone(r, now, mkdtempSync(join(process.env.RUNNER_TEMP ?? tmpdir(), "rollout-")), new Set(assets(TAG)));
 }
 
 function phoneFlag(kind: "halt" | "pull" | "resume" | "urgent", id: string): void {
@@ -920,16 +707,9 @@ function phoneFlag(kind: "halt" | "pull" | "resume" | "urgent", id: string): voi
   console.log(`phone update ${id}: ${words[kind]}`);
 }
 
-async function tick(): Promise<{ rollout: Rollout; phone: PhoneRollout }> {
+async function tick(): Promise<void> {
   const now = Date.now();
-  // Fan out all independent read calls (cloud status, cloud phone errors, rollout.json, phone.json, edge asset list).
-  const [cloud, cloudErrors, initialRollout, initialPhone, edgeList] = await Promise.all([
-    readCloud(),
-    readCloudErrors(),
-    readRolloutAsync(),
-    readPhoneAsync(),
-    assetsAsync(TAG),
-  ]);
+  const cloud = await readCloud();
   let dropped: string[] = [];
   // A write that crosses this one (a new build, a flag) is kept: the next tick gates again.
   const r = update(
@@ -941,7 +721,6 @@ async function tick(): Promise<{ rollout: Rollout; phone: PhoneRollout }> {
       return changed || dropped.length > 0;
     },
     () => true,
-    initialRollout,
   );
   const work = mkdtempSync(join(process.env.RUNNER_TEMP ?? tmpdir(), "rollout-"));
   const files = new Map<string, string[]>();
@@ -949,12 +728,12 @@ async function tick(): Promise<{ rollout: Rollout; phone: PhoneRollout }> {
     if (!files.has(build)) files.set(build, assets(releaseOf(build)));
     return files.get(build)!;
   };
-  const edge = new Set(edgeList);
+  const edge = new Set(assets(TAG));
+  writeFeeds(r, now, work, filesOf, edge);
 
   // The phone's updates: pulled when the cloud's teams' reports spike (fleetd's own workspace pulls by its own phones'
   // reports itself), each stage as far as it got, and the packages no longer listed gone.
-  const pulls = cloudPulls(initialPhone, cloudErrors, now);
-  for (const { id, why } of pulls) {
+  for (const { id, why } of cloudPulls(readPhone(), await readCloudErrors(), now)) {
     console.log(`phone update ${id}: ${why}`);
     phoneFlag("pull", id);
   }
@@ -967,51 +746,28 @@ async function tick(): Promise<{ rollout: Rollout; phone: PhoneRollout }> {
       return dropped.length > 0;
     },
     () => true,
-    pulls.length === 0 ? initialPhone : undefined,
   );
+  await servePhone(phone, now, work, edge);
+  for (const id of droppedPhone) {
+    runGh(["release", "delete-asset", TAG, packageOf(id), "-y"]);
+    console.log(`${packageOf(id)}: removed, no longer listed`);
+  }
 
-  // Pre-fetch candidate build asset lists for feeds + dropped builds in parallel, then run feed updates, phone serving,
-  // asset pruning, and release notes edit concurrently.
-  await Promise.all([
-    prefetchFeedAssets(r, files),
-    mapLimit(dropped, GH_CONCURRENCY, async (build) => {
-      if (!files.has(build)) files.set(build, await assetsAsync(releaseOf(build)));
-    }),
-  ]);
-  await Promise.all([
-    writeFeeds(r, now, work, filesOf, edge),
-    servePhone(phone, now, work, edge),
-    mapLimit(droppedPhone, GH_CONCURRENCY, async (id) => {
-      await runGhAsync(["release", "delete-asset", TAG, packageOf(id), "-y"]);
-      console.log(`${packageOf(id)}: removed, no longer listed`);
-    }),
-    mapLimit(dropped, GH_CONCURRENCY, async (build) => {
-      await mapLimit(filesOf(build), GH_CONCURRENCY, (name) => runGhAsync(["release", "delete-asset", releaseOf(build), name, "-y"]));
-      console.log(`${releaseOf(build)}: files removed, no longer listed`);
-    }),
-    ghAsync(["release", "edit", TAG, "--notes", releaseNotes(r, now)]),
-  ]);
-  return { rollout: r, phone };
+  // The builds this tick stopped listing lose their files; their releases stay, for their notes.
+  for (const build of dropped) {
+    for (const name of filesOf(build)) runGh(["release", "delete-asset", releaseOf(build), name, "-y"]);
+    console.log(`${releaseOf(build)}: files removed, no longer listed`);
+  }
+  gh(["release", "edit", TAG, "--notes", releaseNotes(r, now)]);
 }
 
 if (import.meta.main) {
   const [command, build] = process.argv.slice(2);
   try {
-    if (command === "add") await add();
-    else if (command === "tick") {
-      const state = await tick();
-      // With --check-moving (rollout.yml ticker), exits 0 while moving and 10 once idle, avoiding a second bun+gh round-trip.
-      if (process.argv.includes("--check-moving")) {
-        const now = Date.now();
-        process.exit(moving(state.rollout, now) || phoneMoving(state.phone, now) ? 0 : 10);
-      }
-    }
+    if (command === "add") add();
+    else if (command === "tick") await tick();
     // Exits 0 while something is still moving (`moving`), 1 once nothing is.
-    else if (command === "moving") {
-      const [r, p] = await Promise.all([readRolloutAsync(), readPhoneAsync()]);
-      const now = Date.now();
-      process.exit(moving(r, now) || phoneMoving(p, now) ? 0 : 1);
-    }
+    else if (command === "moving") process.exit(moving(readRollout(), Date.now()) || phoneMoving(readPhone(), Date.now()) ? 0 : 1);
     else if (command === "phone-add" && build) await phoneAdd(build);
     else if ((command === "phone-halt" || command === "phone-pull" || command === "phone-resume" || command === "phone-urgent") && build) {
       phoneFlag(command.slice("phone-".length) as "halt" | "pull" | "resume" | "urgent", build);
@@ -1022,7 +778,7 @@ if (import.meta.main) {
       await tick();
     } else {
       console.error(
-        "usage: rollout.ts add | tick [--check-moving] | pass <build> | halt <build> | pull <build> | app-pull <build> | resume <build> | urgent <build> | phone-add <package> | phone-halt <id> | phone-pull <id> | phone-resume <id> | phone-urgent <id>",
+        "usage: rollout.ts add | tick | pass <build> | halt <build> | pull <build> | app-pull <build> | resume <build> | urgent <build> | phone-add <package> | phone-halt <id> | phone-pull <id> | phone-resume <id> | phone-urgent <id>",
       );
       process.exit(2);
     }

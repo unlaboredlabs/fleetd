@@ -279,26 +279,12 @@ export const MOVE_HISTORY: Record<string, { recent: string }> = {
   // nudges still waiting, the cards not settled, the memory lines held for an admin, and the pinned messages (a pin
   // whose message is gone is dropped at the chat's next pin).
   chat_messages: {
-    recent: `chat_messages.n IN (
-      WITH b AS MATERIALIZED (
-        SELECT p.machine_id, p.project_id,
-               COALESCE((SELECT c2.seq FROM chat_messages c2 WHERE c2.machine_id = p.machine_id AND c2.project_id = p.project_id ORDER BY c2.seq DESC LIMIT 1 OFFSET ${CHAT_KEPT - 1}), -9223372036854775808) AS min_seq
-        FROM (SELECT DISTINCT machine_id, project_id FROM chat_messages) p
-      )
-      SELECT c.n FROM b CROSS JOIN chat_messages c ON c.machine_id = b.machine_id AND c.project_id = b.project_id AND c.created_ms >= ?
-      UNION ALL
-      SELECT c.n FROM b CROSS JOIN chat_messages c ON c.machine_id = b.machine_id AND c.project_id = b.project_id AND c.seq >= b.min_seq
-      UNION ALL
-      SELECT n FROM chat_messages WHERE held = 1
-      UNION ALL
-      SELECT n FROM chat_messages WHERE json_extract(data, '$.nudge') IS NOT NULL AND json_extract(data, '$.nudge.cleared') IS NULL
-      UNION ALL
-      SELECT n FROM chat_messages WHERE json_extract(data, '$.item.state') IN ('open', 'approved')
-      UNION ALL
-      SELECT n FROM chat_messages WHERE json_extract(data, '$.remembered.hold') = 'waiting'
-      UNION ALL
-      SELECT message_n FROM chat_message_pins WHERE message_n IS NOT NULL
-    )`,
+    recent: `chat_messages.created_ms >= ? OR chat_messages.held = 1 OR (json_valid(chat_messages.data) AND (
+      (json_extract(chat_messages.data, '$.nudge') IS NOT NULL AND json_extract(chat_messages.data, '$.nudge.cleared') IS NULL)
+      OR json_extract(chat_messages.data, '$.item.state') IN ('open', 'approved')
+      OR json_extract(chat_messages.data, '$.remembered.hold') = 'waiting'))
+      OR chat_messages.n IN (SELECT p.message_n FROM chat_message_pins p)
+      OR chat_messages.n IN (SELECT k.n FROM (SELECT c.n, row_number() OVER (PARTITION BY c.machine_id, c.project_id ORDER BY c.seq DESC) AS r FROM chat_messages c) k WHERE k.r <= ${CHAT_KEPT})`,
   },
   steers: { recent: "steers.stage IN ('queued', 'unacknowledged') OR steers.queued_ms >= ?" },
   // Often a workspace's largest rows (whole pages): the last hour's stay, the rest open once the history is in. The

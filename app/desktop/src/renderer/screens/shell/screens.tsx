@@ -4,7 +4,6 @@ import { cx, preloadable, preloadWhenIdle } from "../../ui";
 import { Boundary } from "../../src/Boundary";
 import { onWeb } from "../../src/web";
 import { toHash, type Screen } from "./routes";
-import { preloadProjectPanel } from "./panel";
 import { ChatScreen } from "../chat";
 import type { ProjectRef } from "../chat/slots";
 import s from "./shell.module.css";
@@ -20,19 +19,18 @@ const settings = () => import("../settings/SettingsScreen");
 const SettingsScreen = preloadable(() => settings().then((m) => m.SettingsScreen));
 /** Settings opens as a sheet over the app (Shell); the sheet ships in Settings' chunk. */
 export const SettingsSheet = preloadable(() => import("../settings/SettingsSheet").then((m) => m.SettingsSheet));
-const ScreensPage = preloadable(() => import("../screensPage/ScreensPage").then((m) => m.ScreensPage));
+const ScreensPage = lazy(() => import("../screensPage/ScreensPage").then((m) => ({ default: m.ScreensPage })));
 const FactoryScreen = preloadable(() => import("../factory/FactoryScreen").then((m) => m.FactoryScreen));
 const TimeScreen = lazy(() => import("../time/TimeScreen").then((m) => ({ default: m.TimeScreen })));
 const StartScreen = lazy(() => import("../start/StartScreen").then((m) => ({ default: m.StartScreen })));
 const SetupScreen = lazy(() => import("../setup/SetupScreen").then((m) => ({ default: m.SetupScreen })));
 
 const commonSettings = { preload: () => settings().then((m) => m.preloadCommonSettings()) };
-const projectPanel = { preload: preloadProjectPanel };
 
 /** Loads, once the app has painted, the screens opened often enough that a wait on their first open would show. */
 export const preloadScreens = (): void => {
   preloadWhenIdle(SettingsScreen, SettingsSheet, commonSettings);
-  if (!onWeb()) preloadWhenIdle(projectPanel, ScreensPage, FactoryScreen);
+  if (!onWeb()) preloadWhenIdle(FactoryScreen);
 };
 
 /** A screen in words, for its error card and the log, and its identity: a new key opens it afresh. */

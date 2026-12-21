@@ -7,7 +7,7 @@ import { useState } from "react";
 import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, TextInput, View } from "react-native";
 import type { OpenaiStatusOutput } from "../../../desktop/src/shared/contracts";
 import { boxesOf, endpointOk, keyOf, keyWords, sealEach } from "../claude";
-import { useHubSelect, useSession } from "../hubContext";
+import { useHub } from "../hubContext";
 import { useModelSetup } from "./useModelSetup";
 import { shape, space, type, useTheme } from "../theme";
 import { haptics } from "../ui/haptics";
@@ -17,13 +17,10 @@ import { confirmDestructive, errorWords, Problem, useRead } from "./manage/parts
 /** A Test is one tiny request to OpenAI from a machine; the hub waits for it. */
 const TEST_MS = 120_000;
 
-const EMPTY_MACHINES: readonly [] = [];
-
 export function OpenAI() {
   const { fromSettings, connected } = useModelSetup();
   const t = useTheme();
-  const session = useSession();
-  const machines = useHubSelect((s) => s.machines) ?? EMPTY_MACHINES;
+  const { session, state } = useHub();
   const status = useRead(() => session.call("openai_status", {}), [session]);
   const key = status.value?.ok === true ? (status.value.output as OpenaiStatusOutput).teamKey : undefined;
   const [endpoint, setEndpoint] = useState<string | null>(null);
@@ -49,7 +46,7 @@ export function OpenAI() {
     if (typed.trim() !== "" && value === null) return setProblem("That isn't an API key: it has spaces or line breaks in it.");
     if (!endpointOk(shown)) return setProblem("The endpoint isn't an http:// or https:// URL.");
     if (value === null && key === undefined) return setProblem("Paste the API key from platform.openai.com.");
-    const boxes = boxesOf(machines);
+    const boxes = boxesOf(state.machines);
     if (value !== null && boxes.length === 0) return setProblem("No machine takes secrets yet: add a machine or connect a provider first.");
     const saved = shown.trim() === "" ? undefined : shown.trim();
     setBusy("save");

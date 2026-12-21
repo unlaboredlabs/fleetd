@@ -124,7 +124,7 @@ export class Fills {
     let row: ItemRow | undefined;
     try {
       v.requireOpen();
-      row = resolve(v.fillCandidates(call.item, call.ref), call.item, call.ref);
+      row = resolve(v.usable(), call.item, call.ref);
       this.check(row, field, site, frame, sessionId, ctx, host);
     } catch (e) {
       if (e instanceof ToolError && (e.code === "forbidden" || e.code === "not_found" || e.reason === "vault_rate_limited")) {

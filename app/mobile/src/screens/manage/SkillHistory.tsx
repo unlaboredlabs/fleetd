@@ -1,90 +1,64 @@
 // A skill's history, pushed from its view: every version the hub keeps, newest first, each with its why, who wrote it
 // (its lead, or a person) and when. Tapping one opens what it changed (SkillVersion.tsx).
-import { memo, useCallback } from "react";
-import { ActivityIndicator, FlatList, Pressable, RefreshControl, StyleSheet, Text, View, type ListRenderItemInfo } from "react-native";
-import { shallowEqual, useHubSelect, useSession, type ChatInfoProps } from "../../hubContext";
+import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useHub, type ChatInfoProps } from "../../hubContext";
 import { shape, space, type, useTheme } from "../../theme";
 import { haptics } from "../../ui/haptics";
 import { Icon } from "../../ui/Icon";
+import { ListSection } from "../../ui/List";
 import { EmptyState } from "../../ui/States";
 import { useNow } from "../time";
 import { errorWords, Problem, Symbol, useRead } from "./parts";
 import { useSkillsChanged } from "./Skills";
-import { invalidateSkills, peekSkill, readSkill } from "./skillsApi";
+import { readSkill } from "./skillsApi";
 import { versionLine, type SkillVersion } from "./skillsModel";
 
 export function SkillHistory({ navigation, route }: ChatInfoProps<"SkillHistory">) {
   const t = useTheme();
   const now = useNow();
-  const session = useSession();
+  const { state, session } = useHub();
   const { key, origin, name } = route.params;
-  const slice = useHubSelect((s) => ({ p: s.projects?.[key], meName: s.meName }), shallowEqual);
-  const p = slice?.p;
-  const meName = slice?.meName;
-  const read = useRead(
-    () => (p === undefined ? Promise.resolve(undefined) : readSkill(session, p, origin, name)),
-    [session, p?.machineId, p?.projectId, origin, name],
-    () => (p === undefined ? undefined : peekSkill(session, p, origin, name)),
-  );
+  const p = state.projects?.[key];
+  const read = useRead(() => (p === undefined ? Promise.resolve(undefined) : readSkill(session, p, origin, name)), [session, p?.machineId, p?.projectId, origin, name]);
   useSkillsChanged(session, p, read.reload);
-  const refresh = useCallback(() => {
-    if (p !== undefined) invalidateSkills(session, p);
-    read.reload();
-  }, [session, p, read.reload]);
-
-  const openVersion = useCallback(
-    (version: number) => {
-      haptics.tap();
-      navigation.navigate("SkillVersion", { key, origin, name, version });
-    },
-    [navigation, key, origin, name],
-  );
-
-  const renderItem = useCallback(
-    ({ item, index }: ListRenderItemInfo<SkillVersion>) => (
-      <VersionRow v={item} current={index === 0} line={versionLine(item, now, meName)} onOpen={openVersion} />
-    ),
-    [now, meName, openVersion],
-  );
-
   const r = read.value;
   if (p === undefined) return <EmptyState icon="folder" title="Not Here" body="The workspace doesn't list it any more." />;
   if (r === undefined) return <ActivityIndicator style={styles.loading} color={t.secondary} />;
   const versions = r.ok ? r.value.versions : [];
   return (
-    <FlatList<SkillVersion>
+    <ScrollView
       style={{ backgroundColor: t.grouped }}
-      data={r.ok ? versions : []}
-      keyExtractor={versionKey}
-      initialNumToRender={16}
-      maxToRenderPerBatch={12}
-      windowSize={5}
       contentInsetAdjustmentBehavior="automatic"
-      contentContainerStyle={styles.list}
-      refreshControl={<RefreshControl refreshing={false} onRefresh={refresh} tintColor={t.secondary} />}
-      ListHeaderComponent={!r.ok ? <Problem text={`Couldn't read its history: ${errorWords(r.error)}`} /> : undefined}
-      renderItem={renderItem}
-    />
+      contentContainerStyle={{ paddingBottom: space.xxl }}
+      refreshControl={<RefreshControl refreshing={false} onRefresh={read.reload} tintColor={t.secondary} />}
+    >
+      {!r.ok ? (
+        <Problem text={`Couldn't read its history: ${errorWords(r.error)}`} />
+      ) : (
+        <ListSection plain>
+          {versions.map((v, i) => (
+            <VersionRow
+              key={v.version}
+              v={v}
+              current={i === 0}
+              line={versionLine(v, now, state.meName)}
+              onPress={() => {
+                haptics.tap();
+                navigation.navigate("SkillVersion", { key, origin, name, version: v.version });
+              }}
+            />
+          ))}
+        </ListSection>
+      )}
+    </ScrollView>
   );
 }
 
-const versionKey = (v: SkillVersion): string => String(v.version);
-
-const VersionRow = memo(function VersionRow({
-  v,
-  current,
-  line,
-  onOpen,
-}: {
-  v: SkillVersion;
-  current: boolean;
-  line: { title: string; detail: string };
-  onOpen: (version: number) => void;
-}) {
+function VersionRow({ v, current, line, onPress }: { v: SkillVersion; current: boolean; line: { title: string; detail: string }; onPress: () => void }) {
   const t = useTheme();
   const agent = v.author === "agent";
   return (
-    <Pressable accessibilityRole="button" accessibilityLabel={`Version ${String(v.version)}${current ? ", current" : ""}: ${line.title}. ${line.detail}`} onPress={() => onOpen(v.version)}>
+    <Pressable accessibilityRole="button" accessibilityLabel={`Version ${String(v.version)}${current ? ", current" : ""}: ${line.title}. ${line.detail}`} onPress={onPress}>
       {({ pressed }) => (
         <View style={[styles.row, pressed && { backgroundColor: t.fillQuiet }]}>
           <View style={[styles.mark, { backgroundColor: agent ? t.accentSoft : t.fillQuiet }]}>
@@ -104,11 +78,10 @@ const VersionRow = memo(function VersionRow({
       )}
     </Pressable>
   );
-});
+}
 
 const styles = StyleSheet.create({
   loading: { marginTop: 64 },
-  list: { paddingHorizontal: space.lg, paddingTop: space.xl, paddingBottom: space.xxl },
   row: { flexDirection: "row", alignItems: "center", gap: space.md, minHeight: shape.row, paddingHorizontal: space.lg, paddingVertical: 10 },
   mark: { width: 29, height: 29, borderRadius: 14.5, alignItems: "center", justifyContent: "center" },
   grow: { flex: 1, gap: 1 },

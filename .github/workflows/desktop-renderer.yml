@@ -97,12 +97,9 @@ jobs:
 
   check:
     # What the page needs to be right, as CI's desktop job runs it: the typecheck (tsc-rs, then tsc on the renderer's
-    # config) and the unit tests. Lint and the packaged checks stay CI's and the full build's. Every unit test mocks
-    # Electron, so the Electron binary isn't needed here.
+    # config) and the unit tests. Lint and the packaged checks stay CI's and the full build's.
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    env:
-      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
     defaults:
       run:
         working-directory: app/desktop
@@ -118,23 +115,11 @@ jobs:
           node-version: 24
           cache: pnpm
           cache-dependency-path: app/desktop/pnpm-lock.yaml
+      - uses: ./.github/actions/electron-cache
       - run: pnpm install --frozen-lockfile
-      - name: Typecheck and unit tests (parallel)
-        run: |
-          logs="$RUNNER_TEMP/desktop-check"
-          mkdir -p "$logs"
-          pnpm typecheck > "$logs/typecheck.log" 2>&1 &
-          p_tc=$!
-          pnpm test > "$logs/test.log" 2>&1 &
-          p_test=$!
-          rc=0
-          wait "$p_tc" || rc=1
-          wait "$p_test" || rc=1
-          echo "=== typecheck ==="
-          cat "$logs/typecheck.log"
-          echo "=== test ==="
-          cat "$logs/test.log"
-          exit "$rc"
+      - run: ../../.github/actions/electron-cache/retry.sh pnpm exec install-electron
+      - run: pnpm typecheck
+      - run: pnpm test
 
   build:
     needs: [plan, sequence]
@@ -267,11 +252,8 @@ jobs:
           echo "edge serves the renderer of $(jq -r .version "$dir/payload.json"), generation $GENERATION, as $archive"
           # Archives no renderer.json names go once they are 2 hours old: an app holding the one before still finds it.
           cutoff="$(date -u -d '2 hours ago' +%FT%TZ)"
-          pids=()
-          while read -r at name; do
+          gh release view edge -R "$GITHUB_REPOSITORY" --json assets -q '.assets[] | "\(.createdAt) \(.name)"' | while read -r at name; do
             if [[ "$name" =~ ^renderer-.+\.bin$ && "$name" != "$archive" && "$at" < "$cutoff" ]]; then
-              gh release delete-asset edge "$name" -R "$GITHUB_REPOSITORY" -y &
-              pids+=("$!")
+              gh release delete-asset edge "$name" -R "$GITHUB_REPOSITORY" -y || true
             fi
-          done < <(gh release view edge -R "$GITHUB_REPOSITORY" --json assets -q '.assets[] | "\(.createdAt) \(.name)"')
-          for pid in "${pids[@]}"; do wait "$pid" || true; done
+          done

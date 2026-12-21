@@ -114,27 +114,6 @@ describe("followNewBuild", () => {
     await deploy(p, "index-3.js", AT3);
     expect(p.went).toHaveLength(1);
   });
-
-  it("does not fetch /index.html on boot and wakes only once per CHECK_EVERY_MS when idle", async () => {
-    const p = open("index-1.js");
-    // No redundant boot fetch: the page just loaded its own index.html.
-    expect(p.cloud.asked).toBe(0);
-    await vi.advanceTimersByTimeAsync(CHECK_EVERY_MS - 1_000);
-    expect(p.cloud.asked).toBe(0);
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(p.cloud.asked).toBe(1);
-  });
-
-  it("takes a newer build pushed by the service worker without polling /index.html", () => {
-    const listeners: Array<(e: MessageEvent) => void> = [];
-    const swMock = { addEventListener: (_: string, fn: (e: MessageEvent) => void) => void listeners.push(fn) };
-    Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: swMock });
-    const p = open("index-1.js", { stamp: AT1 });
-    p.hide();
-    for (const fn of listeners) fn({ data: { t: "fleetd-new-build", html: index("index-2.js", AT2) } } as MessageEvent);
-    expect(p.cloud.asked).toBe(0);
-    expect(p.went).toHaveLength(1);
-  });
 });
 
 const AT1 = `1765440000.${"1".repeat(40)}`;

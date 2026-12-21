@@ -229,7 +229,7 @@ export function cardLabelOf(hub: Hub, ref: string): { label: string; brand?: str
 export function checkCardPick(hub: Hub, ref: string): void {
   const id = vaultCardId(ref);
   if (id === undefined) return;
-  const [row] = vault(hub).usable(id);
+  const row = vault(hub).usable().find((x) => x.itemId === id);
   if (!row || row.kind !== "card") {
     throw notInVault();
   }
@@ -248,7 +248,7 @@ export function sealedCardFor(hub: Hub, r: ProjectRef, ref: string, requestId: s
     throw new ToolError("failed", `Update fleetd on ${host}: its fleetd can't fill a vault card yet.`, "Tell the person; the purchase can be asked again after.");
   }
   const { personId, workstreamId } = vt.personFor(r, undefined);
-  const [row] = vt.usable(id);
+  const row = vt.usable().find((x) => x.itemId === id);
   if (!row || row.kind !== "card") throw new ToolError("forbidden", "The bot's card is gone from the team vault.", `Ask the person to pick a card again in ${botSettingsPath(undefined, "Payments")}.`);
   const box = hubStore(hub).machineGet(host)?.boxPubKey;
   if (!box) throw new ToolError("failed", `fleetd on ${host} can't take encrypted values yet.`, `Update fleetd on ${host}.`);

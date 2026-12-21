@@ -39,21 +39,15 @@ const REMOVED = "the App was removed meanwhile";
 // --- the `github_app` row ---
 
 type AppRow = { data: string; sealed_key: Uint8Array };
-const appCache = new WeakMap<Hub, { app: GithubApp | undefined }>();
 
 export const appStore = {
   get(hub: Hub): GithubApp | undefined {
-    const cached = appCache.get(hub);
-    if (cached !== undefined) return cached.app;
     const row = hub.db.conn.query<{ data: string }, []>("SELECT data FROM github_app WHERE id = 1").get();
-    const app = row ? parse<GithubApp>(row.data) : undefined;
-    appCache.set(hub, { app });
-    return app;
+    return row ? parse<GithubApp>(row.data) : undefined;
   },
   withKey(hub: Hub): { app: GithubApp; sealed: Uint8Array } | undefined {
     const row = hub.db.conn.query<AppRow, []>("SELECT data, sealed_key FROM github_app WHERE id = 1").get();
     const app = row ? parse<GithubApp>(row.data) : undefined;
-    appCache.set(hub, { app });
     return row && app ? { app, sealed: new Uint8Array(row.sealed_key) } : undefined;
   },
   put(hub: Hub, app: GithubApp, sealed: Sealed): void {
@@ -66,24 +60,19 @@ export const appStore = {
              sealed_webhook_secret = excluded.sealed_webhook_secret`,
       )
       .run(JSON.stringify(app), sealed.key, sealed.clientSecret ?? null, sealed.webhookSecret ?? null);
-    appCache.set(hub, { app });
   },
   /** Updates what the hub read about the same App; false when it is gone or another took its place meanwhile. */
   update(hub: Hub, app: GithubApp): boolean {
-    const same = hub.db.transaction((c) => {
+    return hub.db.transaction((c) => {
       const now = c.query<{ data: string }, []>("SELECT data FROM github_app WHERE id = 1").get();
-      const match = now !== null && parse<GithubApp>(now.data)?.appId === app.appId;
-      if (match) c.query("UPDATE github_app SET data = ? WHERE id = 1").run(JSON.stringify(app));
-      return match;
+      const same = now !== null && parse<GithubApp>(now.data)?.appId === app.appId;
+      if (same) c.query("UPDATE github_app SET data = ? WHERE id = 1").run(JSON.stringify(app));
+      return same;
     });
-    if (same) appCache.set(hub, { app });
-    else appCache.delete(hub);
-    return same;
   },
   remove(hub: Hub): GithubApp | undefined {
     const app = appStore.get(hub);
     hub.db.conn.run("DELETE FROM github_app WHERE id = 1");
-    appCache.set(hub, { app: undefined });
     return app;
   },
 };

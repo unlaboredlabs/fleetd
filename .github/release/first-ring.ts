@@ -22,7 +22,7 @@ import { parseRollout, type Rollout, type RolloutBuild } from "../../fleetd/src/
 export const ASSET = "fleetd-bun-linux-x64";
 /** How long one update gets, from hub_update to its last part: the workspace's restart and self-check, then its node's. */
 const RUN_MS = 25 * 60_000;
-const POLL_MS = 1_000;
+const POLL_MS = 5_000;
 
 const usable = (b: RolloutBuild) => b.haltedAt === undefined && b.pulledAt === undefined;
 
@@ -118,7 +118,7 @@ async function waitLinked(url: string, key: string): Promise<Machine> {
     const node = s.machines?.find((m) => m.machineId === NODE);
     if (linked(node)) return node!;
     if (Date.now() > end) throw new Error(`${NODE} wasn't linked within ${LINK_MS / 60_000} minutes: ${JSON.stringify(s.machines ?? [])}`);
-    await Bun.sleep(500);
+    await Bun.sleep(2_000);
   }
 }
 

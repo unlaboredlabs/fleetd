@@ -196,16 +196,14 @@ function machineAsked(hub: Hub, s: ModelAccountStore, m: unknown): string {
 
 /** Each online machine of `machines` forgets the person's sign-in; one offline keeps it unused. */
 async function forgetOn(hub: Hub, provider: Provider, personId: string, machines: string[]): Promise<void> {
-  await Promise.all(
-    machines.map(async (m) => {
-      if (!ready(hub, m)) return;
-      try {
-        await sessionCall(hub, m, { op: "model_signin_secret", provider: provider.name, personId });
-      } catch (e) {
-        console.warn(`a ${provider.title} sign-in not forgotten on ${m}:`, (e as Error).message);
-      }
-    }),
-  );
+  for (const m of machines) {
+    if (!ready(hub, m)) continue;
+    try {
+      await sessionCall(hub, m, { op: "model_signin_secret", provider: provider.name, personId });
+    } catch (e) {
+      console.warn(`a ${provider.title} sign-in not forgotten on ${m}:`, (e as Error).message);
+    }
+  }
 }
 
 /** Cancel the waiting sign-in too: it may be on a machine that never held the old one. */
@@ -223,13 +221,11 @@ async function disconnect(hub: Hub, s: ModelAccountStore, personId: string, acco
 
 /** Forgets a removed person's sign-ins and picks on every provider (`person_remove`): nobody's work runs on them again. */
 export async function forgetPerson(hub: Hub, personId: string, providers: readonly Provider[]): Promise<void> {
-  await Promise.all(
-    providers.map(async (provider) => {
-      const accounts = new ModelAccountStore(hub.db, provider);
-      const keys = new Set(accounts.setup().accountsOf(personId).map(accountKey));
-      const attempt = waiting(hub).get(`${provider.name}/${personId}`);
-      if (attempt) keys.add(attempt.account);
-      await Promise.all([...keys].map((key) => disconnect(hub, accounts, personId, key)));
-    }),
-  );
+  for (const provider of providers) {
+    const accounts = new ModelAccountStore(hub.db, provider);
+    const keys = new Set(accounts.setup().accountsOf(personId).map(accountKey));
+    const attempt = waiting(hub).get(`${provider.name}/${personId}`);
+    if (attempt) keys.add(attempt.account);
+    for (const key of keys) await disconnect(hub, accounts, personId, key);
+  }
 }

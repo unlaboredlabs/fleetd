@@ -1,24 +1,22 @@
 // A page left open learns that the cloud serves a newer build and switches to it by itself, with no banner: it asks
 // for index.html now and then (past the service worker, which leaves a page's own fetch to the network) and compares
-// the build it names with its own. It also listens for the service worker's background refresh notice, so a page
-// opened from the offline shell learns of a newer build without making a duplicate boot fetch. Once a newer build is
-// known, the page loads again, `fresh` (so no worker serves it an older index), once its tab is hidden, or at once on
-// the person's next move to another screen. Only newer: an index from a server still on an older build (a deploy
-// rolling out, a cloud whose newest page is waiting on its pin) never takes a page back to it. A build names itself by
-// its stamp (`<meta name="fleetd-build" content="<at>.<commit>">`, FLEETD_WEB_BUILD at its build: vite.web.config.ts),
-// the commit's time first; a build with none (a local one) by the script it starts from, named by content, which
-// counts as older than any stamped one.
+// the build it names with its own. Once that one is newer, the page loads again, `fresh` (so no worker serves it an
+// older index), once its tab is hidden, or at once on the person's next move to another screen. Only newer: an index
+// from a server still on an older build (a deploy rolling out, a cloud whose newest page is waiting on its pin) never
+// takes a page back to it. A build names itself by its stamp (`<meta name="fleetd-build" content="<at>.<commit>">`,
+// FLEETD_WEB_BUILD at its build: vite.web.config.ts), the commit's time first; a build with none (a local one) by the
+// script it starts from, named by content, which counts as older than any stamped one.
 // Never in sight otherwise (people read long chats and watch screens without a key or pointer), never offline (the new
 // build's page couldn't load), and never while a field holds words they typed in this load, a dialog is open, or a
 // draft holds files (only a draft's words outlive a reload).
-import { FRESH_LOAD } from "./fresh";
+import { FRESH_LOAD } from "./shell";
 
 /** How often an open page asks which build is current. */
 export const CHECK_EVERY_MS = 5 * 60_000;
 /** The least time between two asks on coming back (focus, shown, online). */
 export const CHECK_GAP_MS = 60_000;
-/** Once a newer build is waiting on typing/dialog/files, how often the page re-checks whether it may switch. */
-const RETRY_SWITCH_MS = 60_000;
+/** How often the page looks again whether it may switch. */
+const TICK_MS = 60_000;
 /** After a move to another screen: its screen drawn before the fields are looked at. */
 const DRAWN_MS = 250;
 const EDITABLE = 'textarea, [contenteditable]:not([contenteditable="false"]), input:not([type="button"], [type="checkbox"], [type="color"], [type="file"], [type="hidden"], [type="image"], [type="radio"], [type="range"], [type="reset"], [type="submit"])';
@@ -73,9 +71,7 @@ export const followNewBuild = (page: Pick<Window, "document" | "location" | "ses
   const own: Build = { entry: deps.own, stamp: deps.ownBuild ?? null };
   const { document } = page;
   let newer = false;
-  // This page just loaded its own index.html; don't fire a duplicate /index.html fetch during cold boot.
-  let checked = Date.now();
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  let checked = Number.NEGATIVE_INFINITY;
   /** The fields typed into in this load; one gone from the page no longer counts. */
   const typed = new Set<Element>();
 
@@ -84,46 +80,29 @@ export const followNewBuild = (page: Pick<Window, "document" | "location" | "ses
     for (const el of typed) if (!el.isConnected) typed.delete(el);
     return [...typed].some(holdsWords) || document.querySelector('[role="dialog"], [role="alertdialog"]') !== null || deps.holding();
   };
-  const schedule = () => {
-    if (timer !== undefined) clearTimeout(timer);
-    // While idle with no pending update, wake only once per CHECK_EVERY_MS (5 min) instead of polling every minute.
-    const delay = newer ? RETRY_SWITCH_MS : Math.max(1_000, CHECK_EVERY_MS - (Date.now() - checked));
-    timer = setTimeout(() => {
-      timer = undefined;
-      if (!newer && Date.now() - checked >= CHECK_EVERY_MS) void check();
-      else maybe(false);
-    }, delay);
-  };
   const maybe = (navigated: boolean) => {
-    if (!newer || !navigator.onLine || busy() || !(navigated || document.visibilityState === "hidden")) {
-      schedule();
-      return;
-    }
+    if (!newer || !navigator.onLine || busy() || !(navigated || document.visibilityState === "hidden")) return;
     newer = false;
-    if (timer !== undefined) clearTimeout(timer);
-    timer = undefined;
     const url = new URL(page.location.href);
     url.searchParams.set("fresh", "1");
-    // This load is the new build's first: a chunk failing in it may still load the page again (fresh.ts).
+    // This load is the new build's first: a chunk failing in it may still load the page again (shell.ts).
     page.sessionStorage.removeItem(FRESH_LOAD);
     deps.go(url.toString());
-  };
-  const inspect = (html: string) => {
-    const entry = entryOf(html);
-    if (entry !== null && isNewerBuild({ entry, stamp: buildOf(html) }, own)) newer = true;
   };
   const check = async () => {
     checked = Date.now();
     try {
       const answer = await deps.fetch("/index.html", { cache: "no-store" });
-      if (answer.ok) inspect(await answer.text());
+      const html = answer.ok ? await answer.text() : "";
+      const entry = entryOf(html);
+      if (entry !== null && isNewerBuild({ entry, stamp: buildOf(html) }, own)) newer = true;
     } catch {
       // Offline or a deploy's restart: asked again later.
     }
     maybe(false);
   };
   const soon = () => {
-    if (!newer && Date.now() - checked >= CHECK_GAP_MS) void check();
+    if (Date.now() - checked >= CHECK_GAP_MS) void check();
     else maybe(false);
   };
 
@@ -138,16 +117,6 @@ export const followNewBuild = (page: Pick<Window, "document" | "location" | "ses
   page.addEventListener("focus", soon);
   page.addEventListener("online", soon);
   document.addEventListener("visibilitychange", () => (document.visibilityState === "visible" ? soon() : maybe(false)));
-  // When the service worker serves a kept shell and refreshes a newer build in the background, learn about it directly.
-  if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
-    navigator.serviceWorker.addEventListener("message", (event) => {
-      const data = event.data as { t?: unknown; html?: unknown } | null;
-      if (data !== null && typeof data === "object" && data.t === "fleetd-new-build" && typeof data.html === "string") {
-        checked = Date.now();
-        inspect(data.html);
-        maybe(false);
-      }
-    });
-  }
-  schedule();
+  setInterval(() => (Date.now() - checked >= CHECK_EVERY_MS ? void check() : maybe(false)), TICK_MS);
+  void check();
 };

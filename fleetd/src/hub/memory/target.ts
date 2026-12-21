@@ -39,20 +39,6 @@ export function projectDirName(r: ProjectRef): string {
   return `p-${new Bun.CryptoHasher("sha256").update(id).digest("hex").slice(0, 16)}`;
 }
 
-/** Allocation-free Unicode code-point count, matching `[...text].length`. */
-export function charCount(text: string): number {
-  let n = 0;
-  for (let i = 0; i < text.length; i++) {
-    const c = text.charCodeAt(i);
-    if (c >= 0xd800 && c <= 0xdbff && i + 1 < text.length) {
-      const next = text.charCodeAt(i + 1);
-      if (next >= 0xdc00 && next <= 0xdfff) i++;
-    }
-    n++;
-  }
-  return n;
-}
-
 /** Rust's `str::lines`: split on \n, a trailing \r dropped, no last empty line. */
 export function linesOf(text: string): string[] {
   const lines = text.split("\n").map((l) => (l.endsWith("\r") ? l.slice(0, -1) : l));

@@ -1,6 +1,6 @@
 // The hub's skills (saves_tests.rs, install.rs tests).
 import { expect, test } from "bun:test";
-import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { registerAll } from "../src/hub/serve/areas.ts";
 import { Registry } from "../src/hub/api/registry.ts";
@@ -98,28 +98,3 @@ test("a person installs from a local repo, pinned; a lead may not; a link is ref
   done();
   // Git runs a process for each step and the install clones: a loaded machine takes longer than bun's 5 s default.
 }, 30_000);
-
-test("external skill file edits and directory removal bypass the stat-validated cache", async () => {
-  const { hub, done } = testHub();
-  const skills = Skills.of(hub);
-  await tools.call(hub, person, "skill_set", { scope: "project", projectRef: PROJECT, name: "check", text: md("check", "v1"), create: true });
-  const dir = join(skills.scopeDir("project", PROJECT)!, "check");
-  mkdirSync(join(dir, "scripts"), { recursive: true });
-  writeFileSync(join(dir, "scripts", "run.sh"), "echo v1\n");
-
-  // Populate cache via list() and bundles().
-  expect(skills.list("project", PROJECT)[0]?.text).toContain("v1");
-  expect(skills.bundles(PROJECT)[0]?.files.find((f) => f.path === "scripts/run.sh")?.text).toBe("echo v1\n");
-
-  // External edit to SKILL.md and support file (with different size/ctime) must be seen immediately.
-  writeFileSync(join(dir, "SKILL.md"), md("check", "v2-updated-externally"));
-  writeFileSync(join(dir, "scripts", "run.sh"), "echo v2-updated\n");
-  expect(skills.list("project", PROJECT)[0]?.text).toContain("v2-updated-externally");
-  expect(skills.bundles(PROJECT)[0]?.files.find((f) => f.path === "scripts/run.sh")?.text).toBe("echo v2-updated\n");
-
-  // External removal (e.g. project erase) clears the cached entry.
-  rmSync(dir, { recursive: true, force: true });
-  expect(skills.list("project", PROJECT)).toEqual([]);
-  expect(skills.bundles(PROJECT)).toEqual([]);
-  done();
-});

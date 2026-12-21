@@ -56,13 +56,10 @@
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="alternate" type="text/plain" href="/fleetd.txt" title="fleetd.sh as plain text">
 <link rel="preload" href="/fonts/geist-sans.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="preload" href="/hero/back.webp" as="image" media="(min-width:681px)" fetchpriority="high">
-<link rel="preload" href="/hero/fold-wide-closed.webp" as="image" media="(min-width:681px) and (prefers-reduced-motion:no-preference)" fetchpriority="high">
 <link rel="preload" href="/hero/fold-phone-closed.webp" as="image" media="(max-width:680px) and (prefers-reduced-motion:no-preference)" fetchpriority="high">
 <style>
-@font-face{font-family:"Geist";src:url(/fonts/geist-sans.woff2) format("woff2");font-weight:400 700;font-display:swap}
-@font-face{font-family:"Geist Fallback";src:local("Arial"),local("Liberation Sans"),local("Helvetica Neue");ascent-override:97.5%;descent-override:28.6%;line-gap-override:0%;size-adjust:103%}
-@font-face{font-family:"Geist Mono";src:url(/fonts/geist-mono.woff2) format("woff2");font-weight:400 700;font-display:swap}
+@font-face{font-family:"Geist";src:url(/fonts/geist-sans.woff2) format("woff2");font-weight:100 900;font-display:swap}
+@font-face{font-family:"Geist Mono";src:url(/fonts/geist-mono.woff2) format("woff2");font-weight:100 900;font-display:swap}
 
 /* Dark: the app's own dark greys, one step darker around it so a clip sits on the page as a window does. */
 :root{
@@ -84,7 +81,7 @@
   --soft:#b9b9b9;
   --dim:rgba(162,163,165,.75);
   --floor-ring:rgba(255,255,255,.06);
-  --sans:"Geist","Geist Fallback",ui-sans-serif,-apple-system,"Segoe UI",sans-serif;
+  --sans:"Geist",ui-sans-serif,-apple-system,"Segoe UI",sans-serif;
   --mono:"Geist Mono",ui-monospace,"SF Mono",Menlo,monospace;
   --pad:clamp(20px,4.4vw,64px);
   --max:1280px;
@@ -214,7 +211,6 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
 .win picture,.win img,.win video{position:absolute;inset:0;display:block;width:100%;height:100%}
 .win .folded,.win video{opacity:0}
 .win:not([data-at]) .folded,.win video.on{opacity:1}
-.win[data-lazy] img,.win[data-at="open"]:not([data-folded-ready]) .folded img{display:none}
 /* Agents message each other: a part of the chat, the conversation around two texts between bots, at 2x. */
 .shot.relay img{aspect-ratio:710/392}
 .shot.wide img{aspect-ratio:730/348}
@@ -234,13 +230,12 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
 .loop{--card:#17181b;--card-ring:rgba(255,255,255,.075);--wire:#4a4b50;--row:64px;--rows:12px;position:relative;display:grid;grid-template-columns:236px minmax(32px,1fr) 396px minmax(32px,1fr) 404px 32px;grid-template-rows:auto auto auto;row-gap:12px;margin:clamp(40px,4.4vw,64px) 0 0}
 [data-theme="light"] .loop{--card:#fff;--card-ring:rgba(0,0,0,.085);--wire:#bebeb8}
 .loop img{display:block;width:100%;height:auto}
-.loading-phone .loop .card img,.loop[data-lazy] img{display:none}
-.loop .ask{grid-column:1;grid-row:2;align-self:center;aspect-ratio:236/84}
+.loading-phone .loop .card img{display:none}
+.loop .ask{grid-column:1;grid-row:2;align-self:center}
 .loop .agents{grid-column:3;grid-row:2}
 .loop .prs{grid-column:5;grid-row:2}
 .loop .done{grid-column:1/5;grid-row:3;justify-self:start;width:494px;margin-top:4px}
-.loop .done.wide{aspect-ratio:494/62}
-.loop .done.tall{display:none;aspect-ratio:404/84}
+.loop .done.tall{display:none}
 /* What each column is, over it, in the page's words. */
 .loop .lab{grid-row:1;align-self:end;padding:0 0 0 2px;font-size:14px;line-height:1.3;color:var(--faint);letter-spacing:-.006em}
 .loop .lab.a{grid-column:3}
@@ -389,7 +384,7 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
     <div class="floor" id="devices" aria-hidden="true">
       <picture>
         <source media="(max-width:680px)" srcset="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=">
-        <img class="lap" src="/hero/back.webp" alt="" width="2304" height="1248" fetchpriority="high">
+        <img class="lap" src="/hero/back.webp" alt="" width="2304" height="1248">
       </picture>
       <div class="fold">
         <span id="duo"></span>
@@ -402,7 +397,6 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
             const image = new Image();
             image.alt = "";
             image.className = "exposure";
-            image.fetchPriority = "high";
             image.src = `/hero/fold-${phone ? "phone" : "wide"}-${calm ? "open" : "closed"}.webp`;
             document.currentScript.before(image);
             if (phone && !image.complete) {
@@ -427,7 +421,7 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
   <h2 class="say" id="fac">What is a software factory?</h2>
   <p>You tell a lead agent what you want, and it hands the work to agents that write the code in parallel. After review and tests, you merge the changes yourself or turn on “Let fleetd merge” to have it merge for you.</p>
   <figure class="loop" id="loop" role="img" aria-label="In the fleetd app: you ask, “Let shoppers save their cart and pick it up on the web or the iPhone app.” Three agents start at once: Save carts per shopper, Bring the saved cart back on the web, and Bring the saved cart back in the iPhone app. Each opens a pull request and is done, its pull request in review with its checks running, then approved by three models with all 6 checks passed: Carts are saved per shopper at 8:48 AM, The web cart comes back at sign-in at 8:56 AM, and The iPhone app picks up the saved cart at 9:02 AM. Then the lead says: “#231, #232 and #233 merged as one batch. Saved carts now follow shoppers between the web and the iPhone app.”">
-    <script>if(!matchMedia("(prefers-reduced-motion: reduce)").matches){var l=document.getElementById("loop");l.dataset.at="wait";l.dataset.lazy=""}</script>
+    <script>if(!matchMedia("(prefers-reduced-motion: reduce)").matches)document.getElementById("loop").dataset.at="wait"</script>
     <picture class="pc ask"><source data-light srcset="/factory/ask-light.webp" media="not all"><img src="/factory/ask-dark.webp" width="236" height="84" alt="" decoding="async" loading="lazy"></picture>
     <span class="lab a pc">Three agents, in parallel</span>
     <span class="lab p pc">Their pull requests, tested and reviewed by three models</span>
@@ -446,7 +440,7 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
     <p>Most agent tools keep adding features until the whole app is bloated, and you spend your time learning it. We believe simplicity ships faster.</p>
   </div>
   <figure class="win" id="less">
-    <script>if(!matchMedia("(prefers-reduced-motion: reduce)").matches){var w=document.getElementById("less");w.dataset.at="open";w.dataset.lazy=""}</script>
+    <script>if(!matchMedia("(prefers-reduced-motion: reduce)").matches)document.getElementById("less").dataset.at="open"</script>
     <picture class="open">
       <source data-light srcset="/showcase-simple-open-light.jpg" media="not all">
       <img src="/showcase-simple-open-dark.jpg" width="2048" height="1280" loading="lazy" decoding="async" alt="">
@@ -543,9 +537,9 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
     <table class="models">
       <thead><tr><th scope="col"><span class="sr">Provider</span></th><th scope="col">Subscription</th><th scope="col">API key</th></tr></thead>
       <tbody>
-        <tr><th scope="row">Anthropic</th><td><span class="m"><img class="mk" src="/brand/models/claude.svg" alt="" width="20" height="20" loading="lazy" decoding="async">Claude</span></td><td><span class="m"><svg class="mk" viewBox="0 0 92 64" aria-hidden="true"><path d="M66.4915 0H52.5029L78.0115 64H92.0001L66.4915 0Z" fill="currentColor"/><path d="M26.08 0L0.571472 64H14.8343L20.0512 50.56H46.7374L51.9543 64H66.2172L40.7086 0H26.08ZM24.6647 38.6743L33.3943 16.1829L42.1239 38.6743H24.6647Z" fill="currentColor"/></svg>Anthropic API</span></td></tr>
-        <tr><th scope="row">Google</th><td><span class="m"><img class="mk" src="/brand/models/antigravity.svg" alt="" width="20" height="20" loading="lazy" decoding="async">Antigravity</span></td><td><span class="m"><img class="mk" src="/brand/models/gemini.svg" alt="" width="20" height="20" loading="lazy" decoding="async">Gemini API</span></td></tr>
-        <tr><th scope="row">OpenAI</th><td><span class="m"><svg class="mk" viewBox="176 176 364 364" aria-hidden="true"><path id="m-openai" d="M508.749 317.399C516.777 287.314 508.991 253.884 485.389 230.282C461.788 206.681 428.36 198.895 398.273 206.923C376.231 184.928 343.39 174.956 311.148 183.596C278.906 192.234 255.45 217.292 247.36 247.361C217.291 255.451 192.233 278.91 183.595 311.149C174.957 343.391 184.927 376.232 206.924 398.274C198.896 428.359 206.683 461.789 230.284 485.391C253.885 508.992 287.313 516.779 317.401 508.75C339.442 530.745 372.286 540.717 404.525 532.079C436.767 523.441 460.223 498.384 468.313 468.315C498.383 460.224 523.44 436.766 532.078 404.526C540.716 372.285 530.747 339.443 508.749 317.402V317.399ZM470.899 244.776C486.892 260.77 493.488 282.601 490.687 303.412L415.577 260.046C412.411 258.218 408.509 258.218 405.345 260.046L317.401 310.82V277.526C317.401 275.191 318.652 273.005 320.676 271.837L387.644 233.174C414.178 218.353 448.346 222.223 470.901 244.776H470.899ZM357.837 311.144L398.275 334.491V381.185L357.837 404.532L317.398 381.185V334.491L357.837 311.144ZM264.776 269.693C265.207 239.305 285.644 211.649 316.453 203.393C338.3 197.54 360.505 202.744 377.127 215.573L302.014 258.937C298.848 260.764 296.898 264.144 296.898 267.798V369.346L268.065 352.699C266.043 351.531 264.776 349.353 264.776 347.017V269.691V269.693ZM203.391 316.454C209.244 294.608 224.854 277.978 244.276 269.999V356.73C244.276 360.384 246.226 363.763 249.392 365.591L337.337 416.365L308.503 433.013C306.481 434.181 303.961 434.188 301.939 433.02L234.971 394.357C208.868 378.789 195.138 347.261 203.391 316.454ZM244.775 470.9C228.781 454.906 222.186 433.075 224.986 412.264L300.096 455.63C303.263 457.457 307.164 457.457 310.328 455.63L398.273 404.856V438.149C398.273 440.485 397.022 442.671 394.997 443.839L328.029 482.502C301.495 497.322 267.327 493.452 244.772 470.9H244.775ZM450.897 445.982C450.466 476.371 430.029 504.027 399.22 512.283C377.373 518.136 355.168 512.932 338.547 500.102L413.659 456.738C416.826 454.911 418.775 451.532 418.775 447.877V346.329L447.609 362.977C449.631 364.145 450.897 366.323 450.897 368.659V445.985V445.982ZM512.282 399.221C506.429 421.068 490.819 437.697 471.397 445.676V358.946C471.397 355.292 469.448 351.912 466.281 350.085L378.336 299.311L407.17 282.663C409.192 281.495 411.712 281.487 413.734 282.655L480.702 321.318C506.805 336.887 520.536 368.415 512.282 399.221Z" fill="currentColor"/></svg>ChatGPT</span></td><td><span class="m"><svg class="mk" viewBox="176 176 364 364" aria-hidden="true"><use href="#m-openai"/></svg>OpenAI API</span></td></tr>
+        <tr><th scope="row">Anthropic</th><td><span class="m"><img class="mk" src="/brand/models/claude.svg" alt="" width="20" height="20">Claude</span></td><td><span class="m"><svg class="mk" viewBox="0 0 92 64" aria-hidden="true"><path d="M66.4915 0H52.5029L78.0115 64H92.0001L66.4915 0Z" fill="currentColor"/><path d="M26.08 0L0.571472 64H14.8343L20.0512 50.56H46.7374L51.9543 64H66.2172L40.7086 0H26.08ZM24.6647 38.6743L33.3943 16.1829L42.1239 38.6743H24.6647Z" fill="currentColor"/></svg>Anthropic API</span></td></tr>
+        <tr><th scope="row">Google</th><td><span class="m"><img class="mk" src="/brand/models/antigravity.svg" alt="" width="20" height="20">Antigravity</span></td><td><span class="m"><img class="mk" src="/brand/models/gemini.svg" alt="" width="20" height="20">Gemini API</span></td></tr>
+        <tr><th scope="row">OpenAI</th><td><span class="m"><svg class="mk" viewBox="176 176 364 364" aria-hidden="true"><path d="M508.749 317.399C516.777 287.314 508.991 253.884 485.389 230.282C461.788 206.681 428.36 198.895 398.273 206.923C376.231 184.928 343.39 174.956 311.148 183.596C278.906 192.234 255.45 217.292 247.36 247.361C217.291 255.451 192.233 278.91 183.595 311.149C174.957 343.391 184.927 376.232 206.924 398.274C198.896 428.359 206.683 461.789 230.284 485.391C253.885 508.992 287.313 516.779 317.401 508.75C339.442 530.745 372.286 540.717 404.525 532.079C436.767 523.441 460.223 498.384 468.313 468.315C498.383 460.224 523.44 436.766 532.078 404.526C540.716 372.285 530.747 339.443 508.749 317.402V317.399ZM470.899 244.776C486.892 260.77 493.488 282.601 490.687 303.412L415.577 260.046C412.411 258.218 408.509 258.218 405.345 260.046L317.401 310.82V277.526C317.401 275.191 318.652 273.005 320.676 271.837L387.644 233.174C414.178 218.353 448.346 222.223 470.901 244.776H470.899ZM357.837 311.144L398.275 334.491V381.185L357.837 404.532L317.398 381.185V334.491L357.837 311.144ZM264.776 269.693C265.207 239.305 285.644 211.649 316.453 203.393C338.3 197.54 360.505 202.744 377.127 215.573L302.014 258.937C298.848 260.764 296.898 264.144 296.898 267.798V369.346L268.065 352.699C266.043 351.531 264.776 349.353 264.776 347.017V269.691V269.693ZM203.391 316.454C209.244 294.608 224.854 277.978 244.276 269.999V356.73C244.276 360.384 246.226 363.763 249.392 365.591L337.337 416.365L308.503 433.013C306.481 434.181 303.961 434.188 301.939 433.02L234.971 394.357C208.868 378.789 195.138 347.261 203.391 316.454ZM244.775 470.9C228.781 454.906 222.186 433.075 224.986 412.264L300.096 455.63C303.263 457.457 307.164 457.457 310.328 455.63L398.273 404.856V438.149C398.273 440.485 397.022 442.671 394.997 443.839L328.029 482.502C301.495 497.322 267.327 493.452 244.772 470.9H244.775ZM450.897 445.982C450.466 476.371 430.029 504.027 399.22 512.283C377.373 518.136 355.168 512.932 338.547 500.102L413.659 456.738C416.826 454.911 418.775 451.532 418.775 447.877V346.329L447.609 362.977C449.631 364.145 450.897 366.323 450.897 368.659V445.985V445.982ZM512.282 399.221C506.429 421.068 490.819 437.697 471.397 445.676V358.946C471.397 355.292 469.448 351.912 466.281 350.085L378.336 299.311L407.17 282.663C409.192 281.495 411.712 281.487 413.734 282.655L480.702 321.318C506.805 336.887 520.536 368.415 512.282 399.221Z" fill="currentColor"/></svg>ChatGPT</span></td><td><span class="m"><svg class="mk" viewBox="176 176 364 364" aria-hidden="true"><path d="M508.749 317.399C516.777 287.314 508.991 253.884 485.389 230.282C461.788 206.681 428.36 198.895 398.273 206.923C376.231 184.928 343.39 174.956 311.148 183.596C278.906 192.234 255.45 217.292 247.36 247.361C217.291 255.451 192.233 278.91 183.595 311.149C174.957 343.391 184.927 376.232 206.924 398.274C198.896 428.359 206.683 461.789 230.284 485.391C253.885 508.992 287.313 516.779 317.401 508.75C339.442 530.745 372.286 540.717 404.525 532.079C436.767 523.441 460.223 498.384 468.313 468.315C498.383 460.224 523.44 436.766 532.078 404.526C540.716 372.285 530.747 339.443 508.749 317.402V317.399ZM470.899 244.776C486.892 260.77 493.488 282.601 490.687 303.412L415.577 260.046C412.411 258.218 408.509 258.218 405.345 260.046L317.401 310.82V277.526C317.401 275.191 318.652 273.005 320.676 271.837L387.644 233.174C414.178 218.353 448.346 222.223 470.901 244.776H470.899ZM357.837 311.144L398.275 334.491V381.185L357.837 404.532L317.398 381.185V334.491L357.837 311.144ZM264.776 269.693C265.207 239.305 285.644 211.649 316.453 203.393C338.3 197.54 360.505 202.744 377.127 215.573L302.014 258.937C298.848 260.764 296.898 264.144 296.898 267.798V369.346L268.065 352.699C266.043 351.531 264.776 349.353 264.776 347.017V269.691V269.693ZM203.391 316.454C209.244 294.608 224.854 277.978 244.276 269.999V356.73C244.276 360.384 246.226 363.763 249.392 365.591L337.337 416.365L308.503 433.013C306.481 434.181 303.961 434.188 301.939 433.02L234.971 394.357C208.868 378.789 195.138 347.261 203.391 316.454ZM244.775 470.9C228.781 454.906 222.186 433.075 224.986 412.264L300.096 455.63C303.263 457.457 307.164 457.457 310.328 455.63L398.273 404.856V438.149C398.273 440.485 397.022 442.671 394.997 443.839L328.029 482.502C301.495 497.322 267.327 493.452 244.772 470.9H244.775ZM450.897 445.982C450.466 476.371 430.029 504.027 399.22 512.283C377.373 518.136 355.168 512.932 338.547 500.102L413.659 456.738C416.826 454.911 418.775 451.532 418.775 447.877V346.329L447.609 362.977C449.631 364.145 450.897 366.323 450.897 368.659V445.985V445.982ZM512.282 399.221C506.429 421.068 490.819 437.697 471.397 445.676V358.946C471.397 355.292 469.448 351.912 466.281 350.085L378.336 299.311L407.17 282.663C409.192 281.495 411.712 281.487 413.734 282.655L480.702 321.318C506.805 336.887 520.536 368.415 512.282 399.221Z" fill="currentColor"/></svg>OpenAI API</span></td></tr>
       </tbody>
     </table>
     <p class="after">A subscription keeps its own usage limits, and a key is billed by its provider. fleetd adds nothing on top.</p>
@@ -597,7 +591,7 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
   </nav>
 </footer>
 
-<script src="/pebble.js" defer></script>
+<script src="/pebble.js"></script>
 <script>
 "use strict";
 // Each clip's URL on R2, by name: the Vercel build fills it (site/media.mjs); empty, the clips are the repo's own files.
@@ -605,14 +599,14 @@ var fleetdMedia={};
 (() => {
   const calm = matchMedia("(prefers-reduced-motion: reduce)");
 
-  // ---- The bots, drawn by the app's own code (pebble.js, loaded with defer). The hero's lives; every other one is
-  // drawn once, lazily as its section nears the viewport, and drawn again when the theme changes.
+  // ---- The bots, drawn by the app's own code (pebble.js). The hero's lives; every other one is drawn once, a still
+  // pose, and drawn again when the theme changes.
+  const { bringToLife, newRig, drawnAt, LARGE } = window.Pebble;
   const heroHost = document.getElementById("hero-bot");
   let hero = null;
   let heroRig = null;
   let heroState = "idle";
   let heroBox = 0;
-  const drawnStills = new Set();
   const canvasIn = (host) => {
     host.textContent = "";
     const c = document.createElement("canvas");
@@ -620,8 +614,6 @@ var fleetdMedia={};
     return c;
   };
   const mountHero = () => {
-    if (!window.Pebble) return;
-    const { bringToLife, newRig, drawnAt } = window.Pebble;
     const box = Math.round(heroHost.getBoundingClientRect().width);
     if (hero && box === heroBox) return;
     hero?.release();
@@ -629,33 +621,16 @@ var fleetdMedia={};
     heroRig = newRig(heroState, drawnAt(box), 11, true);
     hero = bringToLife(canvasIn(heroHost), heroRig, box, ...look);
   };
-  const mountStill = (host, n) => {
-    if (!window.Pebble) return;
-    const { bringToLife, newRig, drawnAt, LARGE } = window.Pebble;
-    const kind = host.dataset.bot;
-    const box = Math.round(host.getBoundingClientRect().width);
-    if (!box) return;
-    const rig = newRig(kind.startsWith("look") ? "idle" : kind, drawnAt(box), 100 + n, box >= LARGE);
-    // Two agents in conversation: each turns its look toward the other (the rig's look channel, shared/bot.ts's GX).
-    if (kind === "look-right") rig.x[4] = 0.7;
-    if (kind === "look-left") rig.x[4] = -0.7;
-    bringToLife(canvasIn(host), rig, box).release();
-    drawnStills.add(host);
-  };
   const mountStills = () => {
-    const hosts = [...document.querySelectorAll("[data-bot]")];
-    hosts.forEach((host, n) => { if (drawnStills.has(host)) mountStill(host, n); });
-  };
-  const initStills = () => {
-    const hosts = [...document.querySelectorAll("[data-bot]")];
-    const obs = new IntersectionObserver((es) => {
-      for (const e of es) {
-        if (!e.isIntersecting) continue;
-        obs.unobserve(e.target);
-        mountStill(e.target, hosts.indexOf(e.target));
-      }
-    }, { rootMargin: "300px 0px" });
-    hosts.forEach((h) => obs.observe(h));
+    document.querySelectorAll("[data-bot]").forEach((host, n) => {
+      const kind = host.dataset.bot;
+      const box = Math.round(host.getBoundingClientRect().width);
+      const rig = newRig(kind.startsWith("look") ? "idle" : kind, drawnAt(box), 100 + n, box >= LARGE);
+      // Two agents in conversation: each turns its look toward the other (the rig's look channel, shared/bot.ts's GX).
+      if (kind === "look-right") rig.x[4] = 0.7;
+      if (kind === "look-left") rig.x[4] = -0.7;
+      bringToLife(canvasIn(host), rig, box).release();
+    });
   };
 
   // The hero shows itself early and often, on the rig's own springs: a first change within a second of load, then one
@@ -895,9 +870,7 @@ var fleetdMedia={};
     const check = () => {
       if (done || started) return;
       const r = floor.getBoundingClientRect();
-      // Wait for the hero still(s) to finish before fetching the video so the MP4 never competes with LCP.
-      const ready = image.complete && (narrow.matches || floor.querySelector(".lap").complete);
-      if (ready && r.top < innerHeight + 120 && r.bottom > 0) load();
+      if (r.top < innerHeight + 120 && r.bottom > 0) load();
       if (!visible()) { clearTimeout(delay); delay = null; return; }
       if (delay) return;
       delay = setTimeout(() => {
@@ -1022,35 +995,17 @@ var fleetdMedia={};
       getComputedStyle(svg.lastChild).strokeDashoffset;
       svg.style.removeProperty("--now");
     };
-    let loopReady = !("lazy" in loop.dataset);
-    const drawIfReady = () => { if (loopReady) draw(); };
-    if (loopReady) draw();
-    else {
-      const wakeLoop = () => {
-        if (loopReady) return;
-        loopReady = true;
-        delete loop.dataset.lazy;
-        draw();
-      };
-      const nearLoop = new IntersectionObserver((es) => {
-        if (!es[es.length - 1].isIntersecting) return;
-        nearLoop.disconnect();
-        wakeLoop();
-      }, { rootMargin: "300px 0px" });
-      nearLoop.observe(loop);
-      calm.addEventListener("change", () => { if (calm.matches) { nearLoop.disconnect(); wakeLoop(); } });
-    }
+    draw();
     let w = innerWidth;
-    addEventListener("resize", () => { if (innerWidth !== w) { w = innerWidth; drawIfReady(); } });
-    addEventListener("load", drawIfReady, { once: true });
-    if (document.fonts) document.fonts.ready.then(drawIfReady);
+    addEventListener("resize", () => { if (innerWidth !== w) { w = innerWidth; draw(); } });
+    addEventListener("load", draw, { once: true });
+    if (document.fonts) document.fonts.ready.then(draw);
     if (loop.dataset.at === "wait") {
-      const show = () => { delete loop.dataset.lazy; delete loop.dataset.at; };
+      const show = () => { delete loop.dataset.at; };
       const watch = new IntersectionObserver((es) => {
         // The whole of it, or as much as the window holds where it is taller (one column on a phone).
         if (es[es.length - 1].intersectionRatio < Math.min(0.99, innerHeight / loop.offsetHeight - 0.02)) return;
         watch.disconnect();
-        if (!loopReady) { loopReady = true; delete loop.dataset.lazy; draw(); }
         const start = performance.now();
         const ready = document.readyState === "complete" ? Promise.resolve() : new Promise((d) => addEventListener("load", d, { once: true }));
         ready.then(() => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(show)), Math.max(0, 500 - (performance.now() - start))));
@@ -1067,21 +1022,10 @@ var fleetdMedia={};
   // motion it is folded from the start.
   {
     const win = document.getElementById("less");
-    if ("lazy" in win.dataset) {
-      const nearWin = new IntersectionObserver((es) => {
-        if (!es[es.length - 1].isIntersecting) return;
-        nearWin.disconnect();
-        delete win.dataset.lazy;
-      }, { rootMargin: "300px 0px" });
-      nearWin.observe(win);
-      calm.addEventListener("change", () => { if (calm.matches) { nearWin.disconnect(); delete win.dataset.lazy; } });
-    }
     if (win.dataset.at === "open") {
       const video = win.querySelector("video");
-      const folded = () => { delete win.dataset.lazy; delete win.dataset.at; video.classList.remove("on"); video.removeAttribute("src"); video.load(); };
+      const folded = () => { delete win.dataset.at; video.classList.remove("on"); video.removeAttribute("src"); video.load(); };
       const play = () => {
-        delete win.dataset.lazy;
-        win.dataset.foldedReady = "";
         const kind = video.canPlayType('video/webm; codecs="vp9"') === "probably" ? "Webm" : "Mp4";
         video.src = video.dataset[fleetdTheme.get() + kind];
         // 4 s to start; once it plays, a stall of a second. With nothing loaded yet, play() fires `waiting` at once,
@@ -1187,9 +1131,9 @@ var fleetdMedia={};
 
   fleetdTheme.apply();
   showTheme();
-  const startBots = () => { mountHero(); initStills(); begin(); };
-  if (window.Pebble) startBots();
-  else addEventListener("DOMContentLoaded", startBots, { once: true });
+  mountHero();
+  mountStills();
+  begin();
 })();
 </script>
 </body>

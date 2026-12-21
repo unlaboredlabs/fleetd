@@ -69,7 +69,4 @@ export const RETIRED: Retired[] = [
   { id: "review.unreported", title: "Review: unreported", why: "the assigned reviewers judge findings and fixes directly", target: "review.reviewer" },
 ];
 
-export const RETIRED_BY_ID = new Map<string, Retired>(RETIRED.map((r) => [r.id, r]));
-export const RETIRED_ORDER = new Map<string, number>(RETIRED.map((r, i) => [r.id, i]));
-
-export const retired = (id: string) => RETIRED_BY_ID.get(id);
+export const retired = (id: string) => RETIRED.find((r) => r.id === id);

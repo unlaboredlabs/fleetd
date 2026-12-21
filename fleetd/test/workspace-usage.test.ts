@@ -115,8 +115,6 @@ test("workspace_usage reports per-lane Review cost across Claude, Google Antigra
     },
   ]);
   expect(out.review!.costUsd).toBe(0.3025);
-  kit.hub.db.conn.query("UPDATE time_spans SET extra = json_set(extra, '$.costUsd', 0.245) WHERE src_key = 'rev-claude-1'").run();
-  expect((await call(kit, 7)).review!.costUsd).toBe(0.4025);
 });
 
 test("workspace_usage cache invalidates when a merge is reclassified in place", async () => {

@@ -68,9 +68,8 @@ const parseOr = <T>(text: string | null, fallback: T): T => {
   }
 };
 
-type KeyedRow = Row & { person_id: string };
-
-function tidyOfRow(row: Row | undefined): Tidy {
+export function getTidy(db: HubDb, person: PersonId): Tidy {
+  const row = db.all<Row>("SELECT * FROM memory_tidies WHERE person_id = ?", [person])[0];
   if (!row) return { watermarks: {}, items: [] };
   const t: Tidy = { watermarks: parseOr<Record<string, number>>(row.watermarks, {}), items: parseOr<RememberedItem[]>(row.items, []) };
   if (row.night_ms !== null) t.nightMs = row.night_ms;
@@ -92,26 +91,6 @@ function tidyOfRow(row: Row | undefined): Tidy {
   const line = parseOr<ChatMessage | undefined>(row.line, undefined);
   if (line) t.line = line;
   return t;
-}
-
-export function getTidy(db: HubDb, person: PersonId): Tidy {
-  return tidyOfRow(db.all<Row>("SELECT * FROM memory_tidies WHERE person_id = ?", [person])[0]);
-}
-
-/** All stored tidy rows, keyed by personId. */
-export function listTidies(db: HubDb): Map<PersonId, Tidy> {
-  const out = new Map<PersonId, Tidy>();
-  for (const row of db.all<KeyedRow>("SELECT * FROM memory_tidies")) out.set(row.person_id, tidyOfRow(row));
-  return out;
-}
-
-/** Only tidy rows that are running or have a cap-triggered tidy due. */
-export function listActiveOrDueTidies(db: HubDb): Map<PersonId, Tidy> {
-  const out = new Map<PersonId, Tidy>();
-  for (const row of db.all<KeyedRow>("SELECT * FROM memory_tidies WHERE thread_id IS NOT NULL OR due_ms IS NOT NULL")) {
-    out.set(row.person_id, tidyOfRow(row));
-  }
-  return out;
 }
 
 export function putTidy(db: HubDb, person: PersonId, t: Tidy): void {

@@ -17,10 +17,10 @@ import { prompts } from "../prompts/store.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
 import { getMemoryChange, putMemoryChange } from "./changes_store.ts";
-import { activePeople, charCount, Memory } from "./index.ts";
+import { activePeople, Memory } from "./index.ts";
 import { ended, held, type Launcher, launchOptions, nightDue, nodeAccounts, outcome, refreshPorts, RUN_LIMIT_MS, schedule } from "./refresh.ts";
 import { refreshedSummary } from "./refresh_rules.ts";
-import { listed, putLineItems } from "./refresh_store.ts";
+import { getRun, listed, putLineItems } from "./refresh_store.ts";
 import {
   ownWords,
   type Snapshot,
@@ -34,7 +34,7 @@ import {
   tidyMemory,
   tidyPrompt,
 } from "./tidy_rules.ts";
-import { botKey, getTidy, listActiveOrDueTidies, listTidies, putLineSnapshot, putTidy, reserveMessageId, type Tidy } from "./tidy_store.ts";
+import { botKey, getTidy, putLineSnapshot, putTidy, reserveMessageId, type Tidy } from "./tidy_store.ts";
 
 /** The chat rows of one bot a tidy looks at. */
 const CHAT_ROWS = 2_000;
@@ -57,17 +57,10 @@ const nameOf = (hub: Hub, person: PersonId) =>
  */
 export async function tick(hub: Hub, launcher: Launcher = refreshPorts(hub).launcher): Promise<void> {
   const now = hub.clock.now();
-  const [tz, at] = schedule(hub);
-  const night = nightDue(now, tz, at);
-  // Outside the night window, avoid loading people, bots, and every tidy row when nothing is running or cap-due.
-  const initialTidies = night === undefined ? listActiveOrDueTidies(hub.db) : listTidies(hub.db);
-  if (night === undefined && initialTidies.size === 0) return;
-
   const people = activePeople(hub.db).map((p) => p.personId);
-  let finishedAny = false;
   for (const person of people) {
-    const t = initialTidies.get(person);
-    if (!t || t.threadId === undefined || t.startedMs === undefined || t.host === undefined) continue;
+    const t = getTidy(hub.db, person);
+    if (t.threadId === undefined || t.startedMs === undefined || t.host === undefined) continue;
     const thread = { machineId: t.host.machineId, threadId: t.threadId };
     let completed = ended(hub, thread, t.startedMs);
     if (completed === undefined) {
@@ -82,42 +75,28 @@ export async function tick(hub: Hub, launcher: Launcher = refreshPorts(hub).laun
       }
     }
     finish(hub, person, completed);
-    finishedAny = true;
   }
-  const tidies = finishedAny ? (night === undefined ? listActiveOrDueTidies(hub.db) : listTidies(hub.db)) : initialTidies;
-  if (night === undefined && tidies.size === 0) return;
-
+  const [tz, at] = schedule(hub);
+  const night = nightDue(now, tz, at);
   const bots = liveBots(hub);
-  let refreshesDone = false;
-  if (night !== undefined) {
-    if (now - night >= TIDY_LATEST_MS) {
-      refreshesDone = true;
-    } else {
-      const done = new Set(
-        hub.db
-          .all<{ machine_id: string; project_id: string }>(
-            "SELECT machine_id, project_id FROM memory_refreshes WHERE thread_id IS NULL AND night_ms IS NOT NULL AND night_ms >= ?",
-            [night],
-          )
-          .map((row) => `${row.machine_id}\0${row.project_id}`),
-      );
-      refreshesDone = bots.every(({ r }) => done.has(`${r.machineId}\0${r.projectId}`));
-    }
-  }
-  const only = people.length === 1;
-  let cachedStats: Map<string, BotChatStats> | undefined;
-  const stats = () => (cachedStats ??= loadChatStats(hub));
+  const refreshesDone =
+    night !== undefined &&
+    (now - night >= TIDY_LATEST_MS ||
+      bots.every(({ r }) => {
+        const run = getRun(hub.db, r);
+        return run.threadId === undefined && run.nightMs !== undefined && run.nightMs >= night;
+      }));
   for (const person of people) {
-    const t = tidies.get(person) ?? { watermarks: {}, items: [] };
+    const t = getTidy(hub.db, person);
     if (t.threadId !== undefined) continue;
     if (refreshesDone && night !== undefined && (t.nightMs === undefined || t.nightMs < night)) {
-      if (quiet(hub, person, t, bots, only)) {
+      if (quiet(hub, person, t, bots, people.length === 1)) {
         t.nightMs = night;
         t.lastRun = outcome(night, "schedule", "skipped", [], QUIET);
         putTidy(hub.db, person, t);
         continue;
       }
-      if (await start(hub, launcher, person, t, bots, "schedule", night, only, stats)) return;
+      if (await start(hub, launcher, person, t, bots, "schedule", night)) return;
       continue;
     }
     if (t.dueMs !== undefined) {
@@ -129,7 +108,7 @@ export async function tick(hub: Hub, launcher: Launcher = refreshPorts(hub).laun
         putTidy(hub.db, person, t);
         continue;
       }
-      if (await start(hub, launcher, person, t, bots, "cap", now, only, stats)) return;
+      if (await start(hub, launcher, person, t, bots, "cap", now)) return;
     }
   }
 }
@@ -138,23 +117,20 @@ export async function tick(hub: Hub, launcher: Launcher = refreshPorts(hub).laun
 function quiet(hub: Hub, person: PersonId, t: Tidy, bots: Bot[], only: boolean): boolean {
   const files = Memory.of(hub).snapshot(person);
   if (Object.keys(files).length > 0 && snapshotKey(files) !== t.seen) return false;
-  const stmt = hub.db.conn.query<{ has: number }, [string, string, number, number, string, number]>(
-    `SELECT EXISTS (
-       SELECT 1 FROM (
-         SELECT data FROM chat_messages
-          WHERE machine_id = ?1 AND project_id = ?2 AND seq > ?3 AND held = 0
-            AND instr(data, '"human"') > 0 AND json_extract(data, '$.author') = 'human'
-          ORDER BY seq DESC LIMIT ?4
-       )
-       WHERE json_extract(data, '$.person.personId') = ?5
-          OR (?6 = 1 AND json_extract(data, '$.person') IS NULL)
-     ) AS has`,
-  );
-  const onlyInt = only ? 1 : 0;
-  for (const { r } of bots) {
-    if (stmt.get(r.machineId, r.projectId, t.watermarks[botKey(r)] ?? 0, CHAT_ROWS, person, onlyInt)?.has) return false;
-  }
-  return true;
+  return bots.every(({ r }) => {
+    const rows = hub.db.all<{ data: string }>(
+      `SELECT data FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND seq > ?3 AND held = 0
+       AND json_extract(data, '$.author') = 'human' ORDER BY seq DESC LIMIT ?4`,
+      [r.machineId, r.projectId, t.watermarks[botKey(r)] ?? 0, CHAT_ROWS],
+    );
+    return !rows.some(({ data }) => {
+      try {
+        return ownWords(JSON.parse(data) as ChatMessage, person, only);
+      } catch {
+        return false;
+      }
+    });
+  });
 }
 
 /**
@@ -182,7 +158,7 @@ function chatOf(hub: Hub, r: ProjectRef, person: PersonId, only: boolean, waterm
   for (const m of messages) {
     const line = tidyChatLine(m, person, only, solo);
     if (line === undefined) continue;
-    const size = charCount(line);
+    const size = [...line].length;
     if (used + size > TIDY_CHAT_CHARS) {
       cut += 1;
       continue;
@@ -195,61 +171,29 @@ function chatOf(hub: Hub, r: ProjectRef, person: PersonId, only: boolean, waterm
   return [`${cut > 0 ? `(${cut} older messages left out.)\n` : ""}${lines.join("\n")}`, readTo];
 }
 
-type BotChatStats = {
-  byPerson: Map<string, number>;
-  noPersonSeq?: number;
-  otherNullPid: boolean;
-};
-
-/** Single-pass summary of which people wrote in each bot (and their newest `seq`), shared across a `tick()`. */
-function loadChatStats(hub: Hub): Map<string, BotChatStats> {
-  const out = new Map<string, BotChatStats>();
-  const rows = hub.db.all<{ machine_id: string; project_id: string; pid: string | null; no_person: number; seq: number }>(
-    `SELECT machine_id, project_id,
-            json_extract(data, '$.person.personId') AS pid,
-            CASE WHEN json_extract(data, '$.person') IS NULL THEN 1 ELSE 0 END AS no_person,
-            MAX(seq) AS seq
-       FROM chat_messages
-      WHERE held = 0 AND instr(data, '"human"') > 0 AND json_extract(data, '$.author') = 'human'
-      GROUP BY machine_id, project_id, pid, no_person`,
+/** The bots `person` wrote in, by the `seq` of their last message there. */
+function wroteIn(hub: Hub, person: PersonId, only: boolean): Map<string, number> {
+  const last = new Map<string, number>();
+  const rows = hub.db.all<{ machine_id: string; project_id: string; seq: number }>(
+    `SELECT machine_id, project_id, MAX(seq) AS seq FROM chat_messages
+     WHERE held = 0 AND json_extract(data, '$.author') = 'human'
+       AND (json_extract(data, '$.person.personId') = ?1 OR (?2 = 1 AND json_extract(data, '$.person') IS NULL))
+     GROUP BY machine_id, project_id`,
+    [person, only ? 1 : 0],
   );
-  for (const row of rows) {
-    const key = botKey({ machineId: row.machine_id, projectId: row.project_id });
-    let s = out.get(key);
-    if (!s) {
-      s = { byPerson: new Map(), otherNullPid: false };
-      out.set(key, s);
-    }
-    if (row.pid !== null) {
-      const prev = s.byPerson.get(row.pid);
-      if (prev === undefined || row.seq > prev) s.byPerson.set(row.pid, row.seq);
-    } else if (row.no_person === 1) {
-      if (s.noPersonSeq === undefined || row.seq > s.noPersonSeq) s.noPersonSeq = row.seq;
-    } else {
-      s.otherNullPid = true;
-    }
-  }
-  return out;
+  for (const row of rows) last.set(botKey({ machineId: row.machine_id, projectId: row.project_id }), row.seq);
+  return last;
 }
 
 /** Whether `r` is `person`'s own bot: they wrote in it and nobody else did, so its chat may show their entries (D212). */
 function ownBot(hub: Hub, person: PersonId, r: ProjectRef, only: boolean): boolean {
-  const onlyInt = only ? 1 : 0;
-  const wrote = hub.db.conn
-    .query<{ yes: number }, [string, string, string, number]>(
-      `SELECT EXISTS (SELECT 1 FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND held = 0
-         AND instr(data, '"human"') > 0 AND json_extract(data, '$.author') = 'human'
-         AND (json_extract(data, '$.person.personId') = ?3 OR (?4 = 1 AND json_extract(data, '$.person') IS NULL))) AS yes`,
-    )
-    .get(r.machineId, r.projectId, person, onlyInt);
-  if (!wrote?.yes) return false;
-  const other = hub.db.conn
-    .query<{ yes: number }, [string, string, string, number]>(
-      `SELECT EXISTS (SELECT 1 FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND held = 0
-         AND instr(data, '"human"') > 0 AND json_extract(data, '$.author') = 'human'
-         AND json_extract(data, '$.person.personId') IS NOT ?3 AND NOT (?4 = 1 AND json_extract(data, '$.person') IS NULL)) AS yes`,
-    )
-    .get(r.machineId, r.projectId, person, onlyInt);
+  if (!wroteIn(hub, person, only).has(botKey(r))) return false;
+  const other = hub.db.all<{ yes: number }>(
+    `SELECT EXISTS (SELECT 1 FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND held = 0
+       AND json_extract(data, '$.author') = 'human'
+       AND json_extract(data, '$.person.personId') IS NOT ?3 AND NOT (?4 = 1 AND json_extract(data, '$.person') IS NULL)) AS yes`,
+    [r.machineId, r.projectId, person, only ? 1 : 0],
+  )[0];
   return !other?.yes;
 }
 
@@ -257,41 +201,22 @@ function ownBot(hub: Hub, person: PersonId, r: ProjectRef, only: boolean): boole
  * The bot whose machine runs `person`'s tidy: their own bot they wrote in last, else any bot they wrote in, last
  * first, else any bot, that can hold the session now. Only their own bot's chat gets the line (`finish`).
  */
-function host(hub: Hub, person: PersonId, bots: Bot[], only: boolean, stats: ReadonlyMap<string, BotChatStats>): Bot | undefined {
+function host(hub: Hub, person: PersonId, bots: Bot[], only: boolean): Bot | undefined {
+  const last = wroteIn(hub, person, only);
+  const rank = (b: Bot) => (ownBot(hub, person, b.r, only) ? 2 : last.has(botKey(b.r)) ? 1 : 0);
   const ports = refreshPorts(hub);
   return bots
-    .map((b) => {
-      const s = stats.get(botKey(b.r));
-      if (!s) return { b, rank: 0, seq: -1 };
-      const s1 = s.byPerson.get(person);
-      const s2 = only ? s.noPersonSeq : undefined;
-      const lastSeq = s1 === undefined ? s2 : s2 === undefined ? s1 : Math.max(s1, s2);
-      if (lastSeq === undefined) return { b, rank: 0, seq: -1 };
-      const hasOther =
-        s.otherNullPid ||
-        s.byPerson.size > (s1 !== undefined ? 1 : 0) ||
-        (!only && s.noPersonSeq !== undefined);
-      return { b, rank: hasOther ? 1 : 2, seq: lastSeq };
-    })
+    .map((b) => ({ b, rank: rank(b), seq: last.get(botKey(b.r)) ?? -1 }))
     .sort((x, y) => y.rank - x.rank || y.seq - x.seq)
     .map((x) => x.b)
     .find((b) => ports.can(b.r.machineId, CAP_ALLOWED_ONLY) && held(hub, b.r) === undefined);
 }
 
 /** Starts `person`'s tidy; whether it started (one that can't yet is tried on the next pass). */
-async function start(
-  hub: Hub,
-  launcher: Launcher,
-  person: PersonId,
-  t: Tidy,
-  bots: Bot[],
-  trigger: AutomationTrigger,
-  at: number,
-  only: boolean,
-  getStats: () => ReadonlyMap<string, BotChatStats>,
-): Promise<boolean> {
+async function start(hub: Hub, launcher: Launcher, person: PersonId, t: Tidy, bots: Bot[], trigger: AutomationTrigger, at: number): Promise<boolean> {
+  const only = activePeople(hub.db).length === 1;
   const now = hub.clock.now();
-  const on = host(hub, person, bots, only, getStats());
+  const on = host(hub, person, bots, only);
   if (on === undefined) {
     // Tried again on the next pass; the Memory page says why meanwhile.
     t.lastRun = outcome(now, trigger, "failed", [], "No bot's machine can run it now: each is offline, runs an old fleetd or is busy with a turn.");
@@ -385,8 +310,8 @@ export function finish(hub: Hub, person: PersonId, completed: boolean): void {
 }
 
 /** `person`'s last tidy's line, for the top of their Memory page: stored on tidy, memory_changes, or legacy chat. */
-export function lastTidied(hub: Hub, person: PersonId, cached?: Tidy): ChatMessage | undefined {
-  const t = cached ?? getTidy(hub.db, person);
+export function lastTidied(hub: Hub, person: PersonId): ChatMessage | undefined {
+  const t = getTidy(hub.db, person);
   if (t.messageId === undefined) return undefined;
   if (t.line?.messageId === t.messageId) return t.line;
   const stored = getMemoryChange(hub.db, t.messageId)?.change;

@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { invalidateArtifacts, peekArtifact, readArtifact, touchesArtifacts } from "./api";
 import { ARTIFACT_CSP, ARTIFACT_LINK, artifactPage, FENCE, first, linkOf, loadsOnly } from "./model";
 
 
@@ -58,47 +57,5 @@ describe("an HTML artifact on the phone", () => {
       mediaCapturePermissionGrantType: "deny",
     });
     for (const bridge of ["injectedJavaScript", "injectedJavaScriptBeforeContentLoaded", "injectedJavaScriptObject"]) expect(FENCE).not.toHaveProperty(bridge);
-  });
-});
-
-describe("artifacts cache & event filtering", () => {
-  const p = { machineId: "devbox", projectId: "shop" };
-
-  it("ignores streaming and plain text chat.message events, while reloading on files/artifacts", () => {
-    expect(touchesArtifacts({ type: "chat.message", machineId: "devbox", projectId: "shop", data: { state: "streaming", message: { text: "tok" } } } as never, p)).toBe(false);
-    expect(touchesArtifacts({ type: "chat.message", machineId: "devbox", projectId: "shop", data: { state: "final", message: { text: "plain reply" } } } as never, p)).toBe(false);
-    expect(touchesArtifacts({ type: "chat.message", machineId: "devbox", projectId: "other", data: { state: "final", message: { attachments: [{ id: "F1" }] } } } as never, p)).toBe(false);
-    expect(touchesArtifacts({ type: "chat.message", machineId: "devbox", projectId: "shop", data: { state: "final", message: { attachments: [{ id: "F1" }] } } } as never, p)).toBe(true);
-    expect(touchesArtifacts({ type: "chat.message", machineId: "devbox", projectId: "shop", data: { state: "final", message: { artifact: { name: "rep" } } } } as never, p)).toBe(true);
-    expect(touchesArtifacts({ type: "chat.message", machineId: "devbox", projectId: "shop", data: { state: "final", message: { text: "```fleetd-block\n{}\n```" } } } as never, p)).toBe(true);
-    expect(touchesArtifacts({ type: "chat.message", machineId: "devbox", projectId: "shop", data: { state: "final" } } as never, p)).toBe(true);
-    expect(touchesArtifacts({ type: "artifacts.changed", data: { projectRef: p } } as never, p)).toBe(true);
-  });
-
-  it("caches artifact reads for ArtifactVersions and clears on invalidateArtifacts", async () => {
-    let calls = 0;
-    const hub = {
-      call: async () => {
-        calls++;
-        return {
-          ok: true,
-          output: {
-            name: "rep",
-            artifact: { version: 3, title: "Report", format: "markdown", by: "lead", at: "2026-12-20T00:00:00Z" },
-            content: "# Hi",
-            versions: [{ version: 3, title: "Report", format: "markdown", by: "lead", at: "2026-12-20T00:00:00Z" }],
-          },
-        };
-      },
-    };
-    const first = await readArtifact(hub as never, p, "rep");
-    expect(first.ok).toBe(true);
-    expect(calls).toBe(1);
-    expect(peekArtifact(hub as never, p, "rep")?.ok).toBe(true);
-    expect(peekArtifact(hub as never, p, "rep", 3)?.ok).toBe(true);
-    await readArtifact(hub as never, p, "rep");
-    expect(calls).toBe(1);
-    invalidateArtifacts(hub as never, p);
-    expect(peekArtifact(hub as never, p, "rep")).toBeUndefined();
   });
 });

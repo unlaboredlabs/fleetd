@@ -50,18 +50,11 @@ const OVERLAYS = /[\\/]node_modules[\\/](@radix-ui|@floating-ui|react-remove-scr
 export interface FirstLoadChunks {
   /** The page's entry, from app/desktop. */
   readonly entry: string;
-  /** The signed-in web shell chunk, from app/desktop: loaded before `app` to define `window.fleetd`, never by the gate. */
-  readonly shell?: string;
-  /** The signed-in app chunk, from app/desktop: loaded by import() once signed in and `window.fleetd` is ready. */
+  /** The app, from app/desktop: the entry imports it by import() once the session is read. */
   readonly app: string;
 }
 
-/** Primitives re-exported by ui/index.ts and radix-ui's barrel that reach unused Radix packages (overlays handles used ones). */
-const SKIP_IN_APP = /[\\/](?:src[\\/]renderer[\\/]ui[\\/]primitives[\\/](?:Select|Tabs|Choice)\.tsx|node_modules[\\/]radix-ui[\\/].+)$/u;
-
-export const firstLoadChunks = ({ entry, shell, app }: FirstLoadChunks) => {
-  const inShared = new Set<string>();
-  const inShell = new Set<string>();
+export const firstLoadChunks = ({ entry, app }: FirstLoadChunks) => {
   const inApp = new Set<string>();
   const overlays = new Set<string>();
   const pageGroup = new Set<string>();
@@ -71,8 +64,6 @@ export const firstLoadChunks = ({ entry, shell, app }: FirstLoadChunks) => {
     const path = id.replace(/\\/gu, "/");
     return /lucide-react\/dist\/esm\/icons\//u.test(path) ? path.slice(path.lastIndexOf("/icons/")) : null;
   };
-  /** lucide-react's own small helpers (createLucideIcon, defaultAttributes): kept with `icons`, never in `main`, without pulling React into `icons`. */
-  const iconHelper = (id: string) => /[\\/]node_modules[\\/]lucide-react[\\/]/u.test(id) && icon(id) === null;
   const plugin: Plugin = {
     name: "fleetd-first-load-chunks",
     apply: "build",
@@ -85,45 +76,30 @@ export const firstLoadChunks = ({ entry, shell, app }: FirstLoadChunks) => {
         if (id === undefined) throw new Error(`fleetd-first-load-chunks: ${source} isn't in the build`);
         return id;
       };
-      const statics = (roots: Iterable<string>, skip?: (id: string) => boolean) => {
+      const statics = (roots: Iterable<string>) => {
         const seen = new Set(roots);
         const queue = [...seen];
         for (let id = queue.pop(); id !== undefined; id = queue.pop())
           for (const next of this.getModuleInfo(id)?.importedIds ?? [])
-            if (!seen.has(next) && skip?.(next) !== true) {
+            if (!seen.has(next)) {
               seen.add(next);
               queue.push(next);
             }
         return seen;
       };
       const appId = at(app);
-      const shellId = shell === undefined ? null : at(shell);
       const page = statics([at(entry)]);
-      // What can load before the app: whatever the page's own modules import by import(), except the signed-in shell and app.
+      // What can load before the app: whatever the page's own modules import by import(), but the app, and theirs.
       const early = new Set<string>();
-      for (const id of page)
-        for (const next of this.getModuleInfo(id)?.dynamicallyImportedIds ?? [])
-          if (next !== appId && next !== shellId) early.add(next);
+      for (const id of page) for (const next of this.getModuleInfo(id)?.dynamicallyImportedIds ?? []) if (next !== appId) early.add(next);
       const before = statics(early);
-      // Shell modules stay separate from `main`: `start.ts` must evaluate and define `window.fleetd` before `main` runs.
-      const shellModules = shellId === null ? new Set<string>() : statics([shellId], (next) => SKIP_IN_APP.test(next));
-      const appModules = statics([appId], (next) => SKIP_IN_APP.test(next));
-      // Modules shared by both the sign-in gate (`before`) and signed-in boot (`shell`/`app`) — React, ThemeProvider,
-      // Button, shared runtime helpers — go into one `react` chunk so neither path splits them into 4-5 tiny files.
-      inShared.clear();
-      for (const id of before)
-        if (!early.has(id) && !page.has(id) && (shellModules.has(id) || appModules.has(id))) inShared.add(id);
-      inShell.clear();
-      for (const id of shellModules) if (id !== shellId && !page.has(id) && !before.has(id)) inShell.add(id);
       inApp.clear();
       // The app's own module stays the chunk the page imports: captured in a group, Rolldown names its exports in the
       // group's chunk and leaves the import() a chunk that exports them undefined (1.2.14).
-      for (const id of appModules)
-        if (id !== appId && !page.has(id) && !before.has(id) && !shellModules.has(id)) inApp.add(id);
+      for (const id of statics([appId])) if (id !== appId && !page.has(id) && !before.has(id)) inApp.add(id);
       // From the packages themselves: through radix-ui's index every Radix package is reachable, used or not.
       overlays.clear();
       for (const id of statics(ids.filter((i) => DRAWN_CLOSED.test(i)))) if (OVERLAYS.test(id)) overlays.add(id);
-      for (const id of overlays) inShared.delete(id);
       pageGroup.clear();
       const entryId = at(entry);
       for (const id of page)
@@ -143,7 +119,7 @@ export const firstLoadChunks = ({ entry, shell, app }: FirstLoadChunks) => {
       allIcons = false;
       const index = ids.find((i) => /lucide-react[\\/]dist[\\/]esm[\\/]lucide-react\.mjs$/u.test(i));
       const files = iconFiles(index === undefined ? "" : (this.getModuleInfo(index)?.code ?? ""));
-      for (const id of [...page, ...shellModules, ...inApp]) {
+      for (const id of [...page, ...inApp]) {
         if (id.includes("node_modules")) continue;
         const names = iconNames(this.getModuleInfo(id)?.code ?? "");
         if (names === null) allIcons = true;
@@ -158,18 +134,14 @@ export const firstLoadChunks = ({ entry, shell, app }: FirstLoadChunks) => {
     {
       name: "icons",
       test: (id: string) => {
-        if (iconHelper(id)) return true;
         const file = icon(id);
         return file !== null && (allIcons || firstIcons.has(file));
       },
-      includeDependenciesRecursively: false,
     },
-    { name: "icons-later", test: (id: string) => icon(id) !== null, includeDependenciesRecursively: false },
-    { name: "overlays", test: (id: string) => overlays.has(id), includeDependenciesRecursively: false },
+    { name: "icons-later", test: (id: string) => icon(id) !== null },
     // Only the modules found above: Rolldown's default would add their imports too, the page's own among them.
-    { name: "react", test: (id: string) => inShared.has(id), includeDependenciesRecursively: false },
-    { name: "shell", test: (id: string) => inShell.has(id), includeDependenciesRecursively: false },
     { name: "main", test: (id: string) => inApp.has(id), includeDependenciesRecursively: false },
+    { name: "overlays", test: (id: string) => overlays.has(id), includeDependenciesRecursively: false },
     { name: "page", test: (id: string) => pageGroup.has(id), includeDependenciesRecursively: false },
   ];
   return { plugin, groups };

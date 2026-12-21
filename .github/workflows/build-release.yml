@@ -64,37 +64,23 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ env.RELEASE_SHA }}
-          fetch-depth: 1
-          fetch-tags: false
+          fetch-depth: 0
       - id: plan
         env:
-          GH_TOKEN: ${{ github.token }}
           CHANNEL: ${{ inputs.channel }}
           PUBLISH: ${{ inputs.publish }}
           FORCE_APP: ${{ inputs.force-app }}
         run: |
           build=""
-          tmp="$(mktemp -d)"
-          trap 'rm -rf "$tmp"' EXIT
-          # What edge holds now and the build-MINOR.* tags, fetched in parallel.
+          # What edge holds now, read once: its build number, commit and app's commit.
           edge='{}'
+          if [ "$CHANNEL" = edge ]; then
+            edge="$(curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/edge/release.json" 2>/dev/null || true)"
+            jq -e . <<< "$edge" > /dev/null 2>&1 || edge='{}'
+          fi
           if [ "$CHANNEL" = stable ]; then
             version="${GITHUB_REF_NAME#v}"
           else
-            minor="$(tr -d '[:space:]' < .github/release/minor)"
-            (
-              raw="$(curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/edge/release.json" 2>/dev/null || true)"
-              if jq -e . <<< "$raw" > /dev/null 2>&1; then printf '%s\n' "$raw"; else echo '{}'; fi
-            ) > "$tmp/edge.json" &
-            p_edge=$!
-            git ls-remote --tags --refs origin "refs/tags/build-$minor.*" > "$tmp/tags" &
-            p_tags=$!
-            wait "$p_edge"
-            if ! wait "$p_tags"; then
-              echo "::error::couldn't list the build-$minor.* tags, so the build's number is unknown; run it again"
-              exit 1
-            fi
-            edge="$(cat "$tmp/edge.json")"
             # The build's version (release.version-scheme): 0.MINOR.PATCH. MINOR is the one line in
             # .github/release/minor, bumped by hand (1.0 at launch); PATCH is one past the highest build-MINOR.* tag
             # (each published build's own release, publish.sh, which is never deleted), and 0 for the first build of a
@@ -102,7 +88,12 @@ jobs:
             # then fails the first ring keeps it. Never from edge's release.json alone: on Nov 26 a read that crossed a
             # publish got nothing, PATCH went back to 0, and every app on 0.9.42-0.9.49 saw each newer build as a
             # downgrade. So a tag list that can't be read fails the build rather than guess.
-            last="$(sed -n "s|^[0-9a-f]*[[:space:]]*refs/tags/build-${minor//./\\.}\.\([0-9][0-9]*\)$|\1|p" "$tmp/tags" | sort -n | tail -1)"
+            minor="$(tr -d '[:space:]' < .github/release/minor)"
+            if ! tags="$(git ls-remote --tags --refs origin "refs/tags/build-$minor.*")"; then
+              echo "::error::couldn't list the build-$minor.* tags, so the build's number is unknown; run it again"
+              exit 1
+            fi
+            last="$(sed -n "s|^[0-9a-f]*[[:space:]]*refs/tags/build-${minor//./\\.}\.\([0-9][0-9]*\)$|\1|p" <<< "$tags" | sort -n | tail -1)"
             # Edge's own build too, should its tag be missing: never below what apps already run.
             held="$(jq -r '.build // empty' <<< "$edge")"
             if [ "${held%.*}" = "$minor" ] && [ "${held##*.}" -gt "${last:--1}" ] 2>/dev/null; then last="${held##*.}"; fi
@@ -124,13 +115,9 @@ jobs:
           build_app=true
           if [ "$CHANNEL" = edge ] && [ "$PUBLISH" = true ] && [ "$FORCE_APP" != true ]; then
             prev="$(jq -r '.appCommit // empty' <<< "$edge")"
-            if [ -n "$prev" ]; then
-              if ! git cat-file -e "$prev^{commit}" 2>/dev/null; then
-                git fetch -q --no-tags --depth=1 origin "$prev" 2>/dev/null || true
-              fi
-              if git cat-file -e "$prev^{commit}" 2>/dev/null && git diff --quiet "$prev" HEAD -- app/desktop; then
-                build_app=false
-              fi
+            if [ -n "$prev" ] && git cat-file -e "$prev^{commit}" 2>/dev/null &&
+              git diff --quiet "$prev" HEAD -- app/desktop; then
+              build_app=false
             fi
             echo "app last built from: ${prev:-none}"
           fi
@@ -141,18 +128,11 @@ jobs:
           skip=false
           if [ "$CHANNEL" = edge ] && [ "$PUBLISH" = true ] && [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] && [ "$FORCE_APP" != true ]; then
             held="$(jq -r '.commit // empty' <<< "$edge")"
-            if [ -n "$held" ]; then
-              if [ "$held" = "$RELEASE_SHA" ]; then
-                rel=identical
-              else
-                rel="$(gh api "repos/$GITHUB_REPOSITORY/compare/$RELEASE_SHA...$held" --jq .status 2>/dev/null || true)"
-              fi
-              if [ "$rel" = ahead ] || [ "$rel" = identical ]; then
-                echo "edge already holds $held, which has $RELEASE_SHA: nothing to build"
-                skip=true
-                has_cli=false
-                build_app=false
-              fi
+            if [ -n "$held" ] && git cat-file -e "$held^{commit}" 2>/dev/null && git merge-base --is-ancestor "$RELEASE_SHA" "$held"; then
+              echo "edge already holds $held, which has $RELEASE_SHA: nothing to build"
+              skip=true
+              has_cli=false
+              build_app=false
             fi
           fi
           echo "version=$version build=$build has-cli=$has_cli build-app=$build_app skip=$skip"
@@ -224,30 +204,15 @@ jobs:
         with:
           # As fleetd.yml's.
           bun-version: 1.4.3
-      - uses: actions/cache@v5
-        with:
-          path: ~/.bun/install/cache
-          key: ${{ runner.os }}-bun-${{ hashFiles('fleetd/bun.lock') }}
-          restore-keys: ${{ runner.os }}-bun-
       - run: bun install --frozen-lockfile
         working-directory: fleetd
       - name: Build
         run: .github/release/bun-build.sh
-      # Split Linux and darwin artifacts with compression-level: 0 so cli-macos downloads and re-uploads only darwin binaries.
       - uses: actions/upload-artifact@v7
         with:
-          name: cli-linux
-          path: |
-            dist/fleetd-bun-linux-*
-            dist/fleetd-NOTICE.txt
+          name: cli
+          path: dist/
           if-no-files-found: error
-          compression-level: 0
-      - uses: actions/upload-artifact@v7
-        with:
-          name: cli-darwin
-          path: dist/fleetd-bun-darwin-*
-          if-no-files-found: error
-          compression-level: 0
 
   cli-macos:
     # Signs and notarizes the darwin CLI binaries the Linux job cross-built. Without the secrets it does nothing
@@ -268,8 +233,6 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ env.RELEASE_SHA }}
-          persist-credentials: false
-          sparse-checkout: .github/release
       - name: Signing secrets
         id: secrets
         run: |
@@ -280,8 +243,9 @@ jobs:
       - if: steps.secrets.outputs.sign == 'true'
         uses: actions/download-artifact@v8
         with:
-          name: cli-darwin
+          pattern: cli*
           path: dist
+          merge-multiple: true
       - name: Sign with the Developer ID
         if: steps.secrets.outputs.sign == 'true'
         run: |
@@ -319,11 +283,13 @@ jobs:
       - if: steps.secrets.outputs.sign == 'true'
         uses: actions/upload-artifact@v7
         with:
-          name: cli-darwin
-          path: dist/fleetd-bun-darwin-*
+          name: cli
+          # It replaces the Linux job's artifact: the notices beside the binaries go with them.
+          path: |
+            dist/fleetd-bun-*
+            dist/fleetd-NOTICE.txt
           if-no-files-found: error
           overwrite: true
-          compression-level: 0
 
   desktop-macos:
     needs: plan
@@ -350,10 +316,6 @@ jobs:
       - uses: ./.github/actions/electron-cache
         with:
           packs: edge-macos
-      - uses: actions/cache@v5
-        with:
-          path: ~/.cache/fleetd-dmgbuild-venv
-          key: dmgbuild-${{ runner.os }}-${{ hashFiles('.github/release/dmg-requirements.txt') }}
       - name: Build
         working-directory: app/desktop
         run: |
@@ -409,42 +371,21 @@ jobs:
           mv dist/mac-universal/fleetd.app ../../dist/fleetd.app
           lipo -info ../../dist/fleetd.app/Contents/MacOS/fleetd
           plutil -p ../../dist/fleetd.app/Contents/Info.plist | grep -E 'CFBundle(Identifier|ShortVersionString|Version|URLSchemes)' -A1
-      - name: Verify signature, fuses and shell (parallel)
-        env:
-          SIGN: ${{ steps.secrets.outputs.sign }}
+      - name: Check the signature
+        if: steps.secrets.outputs.sign == 'true'
         run: |
-          logs="$RUNNER_TEMP/mac-verify"
-          mkdir -p "$logs"
-          p_sig=""
-          if [ "$SIGN" = true ]; then
-            (
-              .github/release/macos-sign.sh verify dist/fleetd.app
-              codesign -d --entitlements - --xml dist/fleetd.app | plutil -p -
-            ) > "$logs/sig.log" 2>&1 &
-            p_sig=$!
-          fi
-          (
-            .github/release/desktop-fuses-check.sh dist/fleetd.app dist/fleetd.app/Contents/MacOS/fleetd
-            # The keyring module (it reads the GPUI app's keychain item once) loads only from outside the asar.
-            find dist/fleetd.app/Contents/Resources/app.asar.unpacked -name '*.node' -exec lipo -archs {} \; -print
-          ) > "$logs/fuses.log" 2>&1 &
-          p_fuses=$!
-          (
-            .github/release/desktop-shell.sh packaged "$RUNNER_TEMP/desktop-shell-macos.json" dist/fleetd.app/Contents/Resources/app.asar \
-              dist/fleetd.app/Contents/Resources native-macos
-            .github/release/desktop-shell.sh shadow "$RUNNER_TEMP/desktop-shell-macos.json" native-macos
-          ) > "$logs/shell.log" 2>&1 &
-          p_shell=$!
-          rc=0
-          if [ -n "$p_sig" ]; then wait "$p_sig" || rc=1; fi
-          wait "$p_fuses" || rc=1
-          wait "$p_shell" || rc=1
-          for name in sig fuses shell; do
-            [ -f "$logs/$name.log" ] || continue
-            echo "=== $name ==="
-            cat "$logs/$name.log"
-          done
-          exit "$rc"
+          .github/release/macos-sign.sh verify dist/fleetd.app
+          codesign -d --entitlements - --xml dist/fleetd.app | plutil -p -
+      - name: Fuses and native modules
+        run: |
+          .github/release/desktop-fuses-check.sh dist/fleetd.app dist/fleetd.app/Contents/MacOS/fleetd
+          # The keyring module (it reads the GPUI app's keychain item once) loads only from outside the asar.
+          find dist/fleetd.app/Contents/Resources/app.asar.unpacked -name '*.node' -exec lipo -archs {} \; -print
+      - name: The shell it holds (shadow)
+        run: |
+          .github/release/desktop-shell.sh packaged "$RUNNER_TEMP/desktop-shell-macos.json" dist/fleetd.app/Contents/Resources/app.asar \
+            dist/fleetd.app/Contents/Resources native-macos
+          .github/release/desktop-shell.sh shadow "$RUNNER_TEMP/desktop-shell-macos.json" native-macos
       - name: Notarize and staple
         id: notarize
         if: steps.secrets.outputs.sign == 'true' && steps.secrets.outputs.notarize == 'true'
@@ -493,7 +434,7 @@ jobs:
           NOTARY_WAIT: 20m
         run: |
           dmg=dist/fleetd-desktop-macos-universal.dmg
-          DMGBUILD_VENV="$HOME/.cache/fleetd-dmgbuild-venv" .github/release/macos-dmg.sh build dist/fleetd.app "$dmg"
+          .github/release/macos-dmg.sh build dist/fleetd.app "$dmg"
           # A disk image is signed as data: no hardened runtime, no entitlements.
           .github/release/codesign/codesign --force --timestamp --sign "$MACOS_SIGN_IDENTITY" "$dmg"
           .github/release/macos-dmg.sh check "$dmg"
@@ -519,45 +460,27 @@ jobs:
           ditto -c -k --keepParent --norsrc dist/fleetd.app dist/fleetd-desktop-macos-universal.zip
           .github/release/update-yml.sh dist/fleetd-desktop-macos-universal.zip "$FLEETD_VERSION" > dist/latest-mac.yml
           cat dist/latest-mac.yml
-      - name: Verify plain unzip and local feed update (parallel)
+      - name: The zip unpacks to a valid app with a plain unzip
         env:
-          SIGN: ${{ steps.secrets.outputs.sign }}
           NOTARIZED: ${{ steps.notarize.outputs.stapled }}
         run: |
-          logs="$RUNNER_TEMP/mac-post"
-          mkdir -p "$logs"
-          (
-            zip=dist/fleetd-desktop-macos-universal.zip
-            if zipinfo -1 "$zip" | grep -E '(^|/)\._'; then echo "::error::$zip has AppleDouble entries"; exit 1; fi
-            rm -rf "$RUNNER_TEMP/unzip" && mkdir -p "$RUNNER_TEMP/unzip"
-            unzip -q "$zip" -d "$RUNNER_TEMP/unzip"
-            codesign --verify --deep --strict --verbose=2 "$RUNNER_TEMP/unzip/fleetd.app"
-            out="$(spctl -a -vv -t exec "$RUNNER_TEMP/unzip/fleetd.app" 2>&1 || true)"
-            echo "$out"
-            if [ "$NOTARIZED" = true ] && { ! grep -q ': accepted' <<< "$out" || ! grep -q 'source=Notarized Developer ID' <<< "$out"; }; then
-              echo "::error::Gatekeeper doesn't accept the app unzipped with unzip"; exit 1
-            fi
-          ) > "$logs/unzip.log" 2>&1 &
-          p_unzip=$!
-          p_launch=""
-          # Squirrel.Mac only takes an update signed like the running app, so ad-hoc builds can't do this.
-          if [ "$SIGN" = true ]; then
-            (
-              mkdir -p "$RUNNER_TEMP/launch"
-              ditto dist/fleetd.app "$RUNNER_TEMP/launch/fleetd.app"
-              .github/release/desktop-update-check.sh dist/fleetd-desktop-macos-universal.zip "$RUNNER_TEMP/launch/fleetd.app/Contents/MacOS/fleetd"
-            ) > "$logs/launch.log" 2>&1 &
-            p_launch=$!
+          zip=dist/fleetd-desktop-macos-universal.zip
+          if zipinfo -1 "$zip" | grep -E '(^|/)\._'; then echo "::error::$zip has AppleDouble entries"; exit 1; fi
+          rm -rf "$RUNNER_TEMP/unzip" && mkdir -p "$RUNNER_TEMP/unzip"
+          unzip -q "$zip" -d "$RUNNER_TEMP/unzip"
+          codesign --verify --deep --strict --verbose=2 "$RUNNER_TEMP/unzip/fleetd.app"
+          out="$(spctl -a -vv -t exec "$RUNNER_TEMP/unzip/fleetd.app" 2>&1 || true)"
+          echo "$out"
+          if [ "$NOTARIZED" = true ] && { ! grep -q ': accepted' <<< "$out" || ! grep -q 'source=Notarized Developer ID' <<< "$out"; }; then
+            echo "::error::Gatekeeper doesn't accept the app unzipped with unzip"; exit 1
           fi
-          rc=0
-          wait "$p_unzip" || rc=1
-          if [ -n "$p_launch" ]; then wait "$p_launch" || rc=1; fi
-          for name in unzip launch; do
-            [ -f "$logs/$name.log" ] || continue
-            echo "=== $name ==="
-            cat "$logs/$name.log"
-          done
-          exit "$rc"
+      - name: Launch the signed app and update it from a local feed
+        # Squirrel.Mac only takes an update signed like the running app, so ad-hoc builds can't do this.
+        if: steps.secrets.outputs.sign == 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/launch"
+          ditto dist/fleetd.app "$RUNNER_TEMP/launch/fleetd.app"
+          .github/release/desktop-update-check.sh dist/fleetd-desktop-macos-universal.zip "$RUNNER_TEMP/launch/fleetd.app/Contents/MacOS/fleetd"
       - name: Disk image notarized
         # Waits for the notarization the Disk image step started (macos-sign.sh's NOTARY_WAIT bounds it).
         if: steps.dmg.outcome == 'success'
@@ -587,7 +510,6 @@ jobs:
           name: desktop-macos
           path: dist/
           if-no-files-found: error
-          compression-level: 0
 
   desktop-macos-smoke:
     # The packed mac app launches and its screens and recorder load from the asar, on an unpublished test build:
@@ -673,59 +595,44 @@ jobs:
           ../../.github/release/desktop-fuses-check.sh dist/linux-unpacked/fleetd-desktop dist/linux-unpacked/fleetd-desktop --no-sandbox --ozone-platform=headless
           mv dist/fleetd-desktop-linux-x86_64.AppImage dist/fleetd-desktop-linux-amd64.deb ../../dist/
           dpkg-deb -I ../../dist/fleetd-desktop-linux-amd64.deb | grep -E '^ (Package|Version|Depends):'
-      - name: Shell check, legacy archive, latest-linux.yml and local feed checks (parallel)
-        # All five tasks read the packaged AppImage, deb and linux-unpacked read-only and write to disjoint outputs/ports.
+      - name: The shell it holds (shadow)
         run: |
-          logs="$RUNNER_TEMP/linux-post"
-          mkdir -p "$logs"
-          (
-            .github/release/desktop-shell.sh packaged dist/fleetd-desktop-shell.json app/desktop/dist/linux-unpacked/resources/app.asar \
-              app/desktop/dist/linux-unpacked/resources native-linux
-            .github/release/desktop-shell.sh shadow dist/fleetd-desktop-shell.json native-linux
-          ) > "$logs/shell.log" 2>&1 &
-          p_shell=$!
-          (
-            # A `fleetd update` from before the Electron app knows only fleetd-app-linux-x64.tar.gz and unpacks it over
-            # ~/.local/share/fleetd/app, whose menu entry runs `fleetd-app`. Remove once those CLIs are gone.
-            stage="$RUNNER_TEMP/legacy"
-            mkdir -p "$stage"
-            ln dist/fleetd-desktop-linux-x86_64.AppImage "$stage/fleetd-desktop.AppImage" 2>/dev/null || cp dist/fleetd-desktop-linux-x86_64.AppImage "$stage/fleetd-desktop.AppImage"
-            cp app/desktop/build/icon.png "$stage/fleetd.png"
-            # shellcheck disable=SC2016 # $0 and $@ belong to the launcher.
-            printf '#!/bin/sh\nexec "$(dirname "$0")/fleetd-desktop.AppImage" "$@"\n' > "$stage/fleetd-app"
-            chmod 755 "$stage/fleetd-desktop.AppImage" "$stage/fleetd-app"
-            GZIP=-1 tar -C "$stage" -czf dist/fleetd-app-linux-x64.tar.gz fleetd-desktop.AppImage fleetd.png fleetd-app
-            tar -tvzf dist/fleetd-app-linux-x64.tar.gz
-          ) > "$logs/legacy.log" 2>&1 &
-          p_legacy=$!
-          (
-            # The AppImage only: the deb is updated by the installer or the package manager (see src/main/updater.ts).
-            .github/release/update-yml.sh dist/fleetd-desktop-linux-x86_64.AppImage "$FLEETD_VERSION" > dist/latest-linux.yml
-            cat dist/latest-linux.yml
-          ) > "$logs/yml.log" 2>&1 &
-          p_yml=$!
-          (
-            cp dist/fleetd-desktop-linux-x86_64.AppImage "$RUNNER_TEMP/fleetd.AppImage"
-            # No FUSE or display on the runner; Ubuntu's AppArmor refuses Chromium's user-namespace sandbox.
-            FEED_PORT=8765 .github/release/desktop-update-check.sh dist/fleetd-desktop-linux-x86_64.AppImage \
-              "$RUNNER_TEMP/fleetd.AppImage" --appimage-extract-and-run --no-sandbox --ozone-platform=headless
-          ) > "$logs/appimage.log" 2>&1 &
-          p_appimage=$!
-          (
-            # The deb can't update itself; it offers the update in its window, hence a virtual display.
-            dpkg-deb -x dist/fleetd-desktop-linux-amd64.deb "$RUNNER_TEMP/deb"
-            FEED_PORT=8766 DONE_MARKER="update notice: fleetd 99.0.0" xvfb-run -a .github/release/desktop-update-check.sh \
-              dist/fleetd-desktop-linux-x86_64.AppImage "$RUNNER_TEMP/deb/opt/fleetd/fleetd-desktop" --no-sandbox
-          ) > "$logs/deb.log" 2>&1 &
-          p_deb=$!
-          rc=0
-          for pid in "$p_shell" "$p_legacy" "$p_yml" "$p_appimage" "$p_deb"; do wait "$pid" || rc=1; done
-          for name in shell legacy yml appimage deb; do
-            echo "=== $name ==="
-            cat "$logs/$name.log"
-          done
+          .github/release/desktop-shell.sh packaged dist/fleetd-desktop-shell.json app/desktop/dist/linux-unpacked/resources/app.asar \
+            app/desktop/dist/linux-unpacked/resources native-linux
+          .github/release/desktop-shell.sh shadow dist/fleetd-desktop-shell.json native-linux
+      - name: The app under the GPUI app's name, for pre-Electron CLIs
+        # A `fleetd update` from before the Electron app knows only fleetd-app-linux-x64.tar.gz and unpacks it over
+        # ~/.local/share/fleetd/app, whose menu entry runs `fleetd-app`. So this ships the AppImage with a `fleetd-app`
+        # that launches it, and that one update moves the user over; the next `fleetd update` or install replaces the
+        # menu entry and drops the launcher. Remove once those CLIs are gone.
+        run: |
+          stage="$RUNNER_TEMP/legacy"
+          mkdir -p "$stage"
+          cp dist/fleetd-desktop-linux-x86_64.AppImage "$stage/fleetd-desktop.AppImage"
+          cp app/desktop/build/icon.png "$stage/fleetd.png"
+          # shellcheck disable=SC2016 # $0 and $@ belong to the launcher.
+          printf '#!/bin/sh\nexec "$(dirname "$0")/fleetd-desktop.AppImage" "$@"\n' > "$stage/fleetd-app"
+          chmod 755 "$stage/fleetd-desktop.AppImage" "$stage/fleetd-app"
+          tar -C "$stage" -czf dist/fleetd-app-linux-x64.tar.gz fleetd-desktop.AppImage fleetd.png fleetd-app
+          tar -tvzf dist/fleetd-app-linux-x64.tar.gz
+      - name: Write latest-linux.yml
+        # The AppImage only: the deb is updated by the installer or the package manager (see src/main/updater.ts).
+        run: |
+          .github/release/update-yml.sh dist/fleetd-desktop-linux-x86_64.AppImage "$FLEETD_VERSION" > dist/latest-linux.yml
+          cat dist/latest-linux.yml
+      - name: Launch the AppImage and update it from a local feed
+        run: |
+          cp dist/fleetd-desktop-linux-x86_64.AppImage "$RUNNER_TEMP/fleetd.AppImage"
+          # No FUSE or display on the runner; Ubuntu's AppArmor refuses Chromium's user-namespace sandbox.
+          .github/release/desktop-update-check.sh dist/fleetd-desktop-linux-x86_64.AppImage \
+            "$RUNNER_TEMP/fleetd.AppImage" --appimage-extract-and-run --no-sandbox --ozone-platform=headless
+      - name: Launch the deb's app and have it announce the update
+        # The deb can't update itself; it offers the update in its window, hence a virtual display.
+        run: |
+          dpkg-deb -x dist/fleetd-desktop-linux-amd64.deb "$RUNNER_TEMP/deb"
+          DONE_MARKER="update notice: fleetd 99.0.0" xvfb-run -a .github/release/desktop-update-check.sh \
+            dist/fleetd-desktop-linux-x86_64.AppImage "$RUNNER_TEMP/deb/opt/fleetd/fleetd-desktop" --no-sandbox
           ls -l dist
-          exit "$rc"
       - name: Debug guard and packaged smoke (on the unpublished test build)
         # The release package above must refuse every debugging switch; the test build (MAIN_VITE_FLEETD_TEST_BUILD=1)
         # accepts --remote-debugging-port, so the smoke can drive the packed app and see a module missing from the
@@ -749,7 +656,6 @@ jobs:
           name: desktop-linux
           path: dist/
           if-no-files-found: error
-          compression-level: 0
 
   publish:
     needs: [plan, ci, cli, cli-macos, desktop-macos, desktop-macos-smoke, desktop-linux]
@@ -767,9 +673,8 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ env.RELEASE_SHA }}
-          # changes.sh auto-deepens if the previous release is older than 60 commits.
-          fetch-depth: 60
-          fetch-tags: false
+          # changes.sh reads the history since the previous release.
+          fetch-depth: 0
       - uses: actions/download-artifact@v8
         with:
           path: dist
@@ -785,17 +690,10 @@ jobs:
         run: |
           held="$(gh release download edge -p release.json -O - 2>/dev/null | jq -r '.commit // empty' || true)"
           echo "edge holds: ${held:-nothing}, this run: $RELEASE_SHA"
-          if [ -n "$held" ] && [ "$held" != "$RELEASE_SHA" ]; then
-            newer=false
-            if git cat-file -e "$held^{commit}" 2>/dev/null && git merge-base --is-ancestor "$RELEASE_SHA" "$held"; then
-              newer=true
-            elif [ "$(gh api "repos/$GITHUB_REPOSITORY/compare/$RELEASE_SHA...$held" --jq .status 2>/dev/null || true)" = ahead ]; then
-              newer=true
-            fi
-            if [ "$newer" = true ]; then
-              echo "edge already holds a newer commit; not publishing"
-              echo "skip=true" >> "$GITHUB_OUTPUT"
-            fi
+          if [ -n "$held" ] && [ "$held" != "$RELEASE_SHA" ] && git cat-file -e "$held^{commit}" 2>/dev/null &&
+            git merge-base --is-ancestor "$RELEASE_SHA" "$held"; then
+            echo "edge already holds a newer commit; not publishing"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
           fi
       - name: One desktop shell on Mac and Linux (shadow)
         if: hashFiles('dist/fleetd-desktop-shell.json') != ''
@@ -850,13 +748,6 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: app/mobile/package-lock.json
-      - uses: actions/cache@v5
-        with:
-          path: |
-            ~/.cache/metro
-            app/mobile/.expo
-          key: ${{ runner.os }}-metro-${{ hashFiles('app/mobile/package-lock.json') }}
-          restore-keys: ${{ runner.os }}-metro-
       - run: npm ci --no-audit --no-fund
       - name: Build settings
         env:
@@ -875,7 +766,6 @@ jobs:
           path: ${{ runner.temp }}/export/
           if-no-files-found: error
           retention-days: 1
-          compression-level: 0
 
   mobile-updates:
     # Signs the export's manifests with the code signing key (.github/release/mobile-update.sh, which needs only Node's
@@ -893,12 +783,6 @@ jobs:
         with:
           ref: ${{ env.RELEASE_SHA }}
           persist-credentials: false
-          sparse-checkout: |
-            .github/release
-            app/mobile/scripts/updates.ts
-            site/mobile-updates.mjs
-            site/media.mjs
-          sparse-checkout-cone-mode: false
       - name: Signing key
         id: key
         env:

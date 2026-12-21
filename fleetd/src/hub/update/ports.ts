@@ -106,13 +106,11 @@ export function hubPorts(hub: Hub): UpdatePorts {
       },
       working: () => leads(hub).records.leadsList().filter((l) => leadWorking(hub, l.projectRef)).length,
     },
-    nodes(machineId): NodeFacts[] {
+    nodes(): NodeFacts[] {
       const l = link(hub);
       const ex = executors(hub);
-      const db = store(hub);
-      const machines = machineId === undefined ? db.machinesList() : [db.machineGet(machineId)];
-      return machines
-        .filter((machine) => machine !== undefined)
+      return store(hub)
+        .machinesList()
         .map((m) => {
           const claude = ex.cachedRunner(m.machineId)?.version;
           const live = ex.liveSince(m.machineId);
@@ -131,7 +129,7 @@ export function hubPorts(hub: Hub): UpdatePorts {
           else if (l.can(m.machineId, CAP_BUILD_RUST)) facts.flavour = "rust";
           if (live !== undefined) facts.liveSince = live;
           if (typeof claude === "string") facts.claude = claude;
-          const b = machineId === undefined ? undefined : busy(hub, m.machineId);
+          const b = busy(hub, m.machineId);
           if (b !== undefined) facts.busy = b;
           return facts;
         });

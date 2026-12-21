@@ -129,17 +129,6 @@ export class ChangeRecords {
       .find((c) => c.headSha === headSha.toLowerCase());
   }
 
-  /** Whether any merged Change in `repo` still has a `lastError` starting with `prefix` (e.g. an unclosed PR). */
-  hasUnclosedMerged(repo: string, prefix: string): boolean {
-    return (
-      this.db.conn
-        .query(
-          "SELECT 1 FROM changes WHERE repo = ?1 AND state = 'merged' AND json_extract(data, '$.lastError') LIKE ?2 LIMIT 1",
-        )
-        .get(repo.toLowerCase(), `${prefix}%`) !== null
-    );
-  }
-
   /** Whether a Change of the workstream merged. */
   anyMerged(r: ProjectRef, workstreamId: string): boolean {
     return (

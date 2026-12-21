@@ -24,7 +24,7 @@ import { handoffSignIn } from "../cloud/handoff";
 import { DEVICE } from "../device";
 import { invitationLine, invitationTitle, type PairFailure } from "../desktop";
 import { deviceName } from "../hub/deviceName";
-import { useHubMeta, useSession } from "../hubContext";
+import { useHub } from "../hubContext";
 import { COLUMN, space, TOUCH, type, useTheme } from "../theme";
 import { useAnnounce } from "../ui/announce";
 import { Button } from "../ui/Button";
@@ -315,7 +315,7 @@ export function ReviewSignIn({ onSignedIn }: { onSignedIn: OnSignedIn }) {
  * line or key's sealed field, so it says where either is set up (the desktop's setup/ConnectComputer.tsx). Refresh reads the hub again, and so does coming back to the app.
  */
 export function ConnectComputer() {
-  const session = useSession();
+  const { session } = useHub();
   useEffect(() => {
     const sub = AppState.addEventListener("change", (s) => {
       if (s === "active") session.refresh();
@@ -346,7 +346,8 @@ export function ConnectComputer() {
  */
 /** `plain`: in Settings' document look (List.tsx). */
 export function CloudSettings({ plain = false }: { plain?: boolean }) {
-  const { paired, hubs, account, switchTo, signedIn, signOutCloud, previewCloudAccount, deleteCloudAccount } = useHubMeta();
+  const t = useTheme();
+  const { paired, hubs, account, switchTo, signedIn, signOutCloud, previewCloudAccount, deleteCloudAccount } = useHub();
   const { busy, note, start } = useSignIn(signedIn);
   const [leaving, setLeaving] = useState(false);
   const signOut = () => {

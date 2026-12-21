@@ -2,10 +2,10 @@
 // recipient with what became of it for them and when, with the hub's own words on it (why it is held, what it answers). Its
 // receipts read again on a DM event in the project, while it is among the newest. Read-only: there is nothing to
 // edit or delete.
-import { memo, useCallback, useState } from "react";
+import { useCallback, useState } from "react";
 import { ScrollView, StyleSheet, Text, View } from "react-native";
 import { bubbleTime, fullTime, listTime, type Clock } from "../../chatView";
-import { useHubSelect, useSession, type ChatInfoProps } from "../../hubContext";
+import { useHub, type ChatInfoProps } from "../../hubContext";
 import { space, type, useTheme } from "../../theme";
 import { ListRow, ListSection } from "../../ui/List";
 import { Names } from "../../ui/Names";
@@ -24,9 +24,9 @@ const receiptTime = (at: string, clock: Clock): string => {
 export function Dm({ route }: ChatInfoProps<"Dm">) {
   const t = useTheme();
   const now = useNow();
-  const session = useSession();
+  const { state, session } = useHub();
   const { key } = route.params;
-  const p = useHubSelect((s) => s.projects?.[key]);
+  const p = state.projects?.[key];
   const [m, setM] = useState<AgentMessage>(route.params.message);
   const reload = useCallback(() => {
     if (p === undefined) return;
@@ -60,7 +60,7 @@ export function Dm({ route }: ChatInfoProps<"Dm">) {
 }
 
 /** One recipient, as the log's rows: its title and when, what became of it, and the hub's words on that. */
-const ReceiptRow = memo(function ReceiptRow({ receipt: r, when }: { receipt: DmReceipt; when: string | undefined }) {
+function ReceiptRow({ receipt: r, when }: { receipt: DmReceipt; when: string | undefined }) {
   const t = useTheme();
   return (
     <View style={styles.receipt} accessible>
@@ -74,7 +74,7 @@ const ReceiptRow = memo(function ReceiptRow({ receipt: r, when }: { receipt: DmR
       {r.detail === undefined || r.detail.trim() === "" ? null : <Text style={[type.footnote, { color: t.secondary }]}><Names text={r.detail} /></Text>}
     </View>
   );
-});
+}
 
 const styles = StyleSheet.create({
   text: { paddingHorizontal: space.lg, paddingVertical: 12 },

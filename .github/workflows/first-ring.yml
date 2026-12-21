@@ -54,13 +54,6 @@ jobs:
       DRY: ${{ (github.event_name == 'pull_request' || inputs.dry_run == true) && '1' || '' }}
     steps:
       - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-          sparse-checkout: |
-            .github/release
-            fleetd/src
-            fleetd/package.json
-          sparse-checkout-cone-mode: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.3

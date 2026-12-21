@@ -11,7 +11,6 @@ import { store } from "../store/hub_store.ts";
 import { isoMs, nowMs } from "../store/time.ts";
 import { refOf, warnings } from "./render.ts";
 import { retired } from "./retired.ts";
-import { defaultOf } from "./set.ts";
 import { entryOr, PromptError, prompts } from "./store.ts";
 import { allBotsPath } from "../../shared/settings_path.ts";
 
@@ -92,24 +91,16 @@ export function start(hub: Hub): void {
   const p = prompts(hub.db);
   p.moveRenamed();
   p.keepDefaults();
-  const staleList = p.stale();
-  if (staleList.length === 0) return;
-  const seen = new Set(
-    hub.db.conn
-      .query<{ id: string | null; current: string | null; project: string }, []>(
-        "SELECT json_extract(data, '$.data.id') AS id, json_extract(data, '$.data.current') AS current, IFNULL(json_extract(data, '$.data.project'), '') AS project FROM events WHERE type = 'prompt.default_changed'",
-      )
-      .all()
-      .map((r) => `${r.id ?? ""}\0${r.current ?? ""}\0${r.project}`),
-  );
   const at = isoMs(nowMs(hub.clock));
-  for (const stale of staleList) {
+  for (const stale of p.stale()) {
     const e = stale.entry;
-    const current = defaultOf(e).ref;
+    const current = refOf(e.id, e.default);
     const project = stale.project ? `${stale.project.machineId}/${stale.project.projectId}` : undefined;
-    const key = `${e.id}\0${current}\0${project ?? ""}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
+    const seen = hub.db.all<{ seen: number }>(
+      "SELECT EXISTS (SELECT 1 FROM events WHERE type = 'prompt.default_changed' AND json_extract(data, '$.data.id') = ? AND json_extract(data, '$.data.current') = ? AND IFNULL(json_extract(data, '$.data.project'), '') = ?) AS seen",
+      [e.id, current, project ?? ""],
+    )[0]?.seen;
+    if (seen) continue;
     events(hub).append({
       at,
       type: "prompt.default_changed",

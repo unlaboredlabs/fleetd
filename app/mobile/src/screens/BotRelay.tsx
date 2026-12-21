@@ -10,7 +10,7 @@ import Animated, { FadeIn } from "react-native-reanimated";
 import { bubble as metrics } from "../bubble";
 import { fullTime, senderOf, type RelayRun } from "../chatView";
 import { botNamed, type ChatItem } from "../desktop";
-import { useHubSelect } from "../hubContext";
+import { useHub } from "../hubContext";
 import { space, type, useTheme } from "../theme";
 import { Avatar, type Pictured } from "../ui/Avatar";
 import { haptics } from "../ui/haptics";
@@ -123,11 +123,9 @@ export function BotRelayRow({ relays, lit, ...text }: RelayProps & { relays?: Re
 
 /** A run's one line: "3 messages with [avatar] Shop", opening to every text. */
 function RelayRunLine({ run, open, afterRelay }: { run: RelayRun; open: boolean; afterRelay: boolean }) {
-  const bot = useHubSelect((s) => {
-    if (s.projects === undefined) return undefined;
-    const bots = Object.values(s.projects);
-    return bots.find((p) => p.title === run.bot) ?? botNamed(run.bot, bots);
-  });
+  const { state } = useHub();
+  const bots = state.projects === undefined ? [] : Object.values(state.projects);
+  const bot = bots.find((p) => p.title === run.bot) ?? botNamed(run.bot, bots);
   const count = run.ids.length;
   return (
     <View style={[styles.unit, afterRelay ? styles.afterRelay : styles.rowGap]}>
@@ -153,12 +151,10 @@ function RelayText({ item, afterRelay, more, onSelectText, onOpenArtifact, media
   const t = useTheme();
   const now = useNow();
   const reduce = useReduceMotion();
+  const { state } = useHub();
+  const bots = state.projects === undefined ? [] : Object.values(state.projects);
   const sender = senderOf(item) ?? { way: "from" as const, name: "another bot" };
-  const bot = useHubSelect((s) => {
-    if (s.projects === undefined) return undefined;
-    const bots = Object.values(s.projects);
-    return bots.find((p) => p.title === sender.name) ?? botNamed(sender.name, bots);
-  });
+  const bot = bots.find((p) => p.title === sender.name) ?? botNamed(sender.name, bots);
 
   const [open, setOpen] = useState(() => opened.has(item.id));
   const toggle = () => {

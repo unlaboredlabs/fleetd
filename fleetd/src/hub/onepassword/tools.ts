@@ -59,25 +59,20 @@ export function register(tools: Registry): void {
     const before = token(hub.db, id)?.sealedOn.map((s) => s.machineId) ?? [];
     const held: ClaudeSealedOn[] = [];
     const problems: string[] = [];
-    const outcomes = await Promise.all(
-      seals.map(async ({ machineId, sealed }): Promise<{ ok?: ClaudeSealedOn; problem?: string }> => {
-        try {
-          nodeReady(hub, machineId);
-        } catch (e) {
-          return { problem: (e as Error).message };
-        }
-        try {
-          const out = await sessionCall(hub, machineId, { op: "onepassword_token", personId: id, sealed });
-          if (typeof out.fingerprint === "string") return { ok: { machineId, fingerprint: out.fingerprint } };
-          return { problem: `${machineId} kept nothing.` };
-        } catch (e) {
-          return { problem: `${machineId}: ${(e as Error).message}` };
-        }
-      }),
-    );
-    for (const r of outcomes) {
-      if (r.ok) held.push(r.ok);
-      else if (r.problem !== undefined) problems.push(r.problem);
+    for (const { machineId, sealed } of seals) {
+      try {
+        nodeReady(hub, machineId);
+      } catch (e) {
+        problems.push((e as Error).message);
+        continue;
+      }
+      try {
+        const out = await sessionCall(hub, machineId, { op: "onepassword_token", personId: id, sealed });
+        if (typeof out.fingerprint === "string") held.push({ machineId, fingerprint: out.fingerprint });
+        else problems.push(`${machineId} kept nothing.`);
+      } catch (e) {
+        problems.push(`${machineId}: ${(e as Error).message}`);
+      }
     }
     const now = new Set(held.map((s) => s.machineId));
     await forget(hub, id, before.filter((m) => !now.has(m)));

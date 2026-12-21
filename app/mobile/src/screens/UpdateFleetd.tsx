@@ -5,7 +5,7 @@
 // (hubWord.ts): after an update everyone, members too, reads how it ended, without a button.
 import { ActivityIndicator, StyleSheet, View } from "react-native";
 import { clockAt, serves, startUpdate, useAuto, useFlow, useReady, useRun, type Status } from "../desktop";
-import { shallowEqual, useHubSelect, useSession } from "../hubContext";
+import { useHub } from "../hubContext";
 import { space, useTheme } from "../theme";
 import { useAnnounce } from "../ui/announce";
 import { Button } from "../ui/Button";
@@ -18,34 +18,12 @@ const plain = (text: string | undefined): string | undefined => text?.replace(/`
 
 /** The section's status as it is now (null where it shows none). */
 export function useUpdateStatus(): Status | null {
-  const slice = useHubSelect(
-    (s) => ({
-      admin: s.admin,
-      hub: s.hub,
-      machines: s.machines,
-      restart: s.restart,
-      hubUpdate: s.hubUpdate,
-      updates: serves(s, "hub_update"),
-    }),
-    shallowEqual,
-  );
+  const { state } = useHub();
   const flow = useFlow();
   const run = useRun();
   const ready = useReady();
   const auto = useAuto();
-  if (slice === undefined) return null;
-  return updateSection({
-    admin: slice.admin,
-    hub: slice.hub,
-    machines: slice.machines,
-    run,
-    flow,
-    ready,
-    auto,
-    restart: slice.restart,
-    update: slice.hubUpdate,
-    updates: slice.updates,
-  });
+  return updateSection({ admin: state.admin, hub: state.hub, machines: state.machines, run, flow, ready, auto, restart: state.restart, update: state.hubUpdate, updates: serves(state, "hub_update") });
 }
 
 /**
@@ -58,7 +36,7 @@ export const updateShown = (status: Status | null): status is Status =>
 /** `version`: the workspace's own, folded in under the title where the status has no line of its own. */
 export function UpdateFleetd({ version }: { version?: string | undefined }) {
   const t = useTheme();
-  const session = useSession();
+  const { session } = useHub();
   const status = useUpdateStatus();
   // An update as it goes and how it ended; what merely stands (up to date, one to take) is read, not announced.
   useAnnounce(status !== null && (status.kind === "updating" || status.kind === "failed" || status.updatedAt !== undefined) ? status.title : undefined);

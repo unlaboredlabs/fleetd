@@ -54,31 +54,5 @@ describe("search", () => {
     const capped = searchMessages({ a: many }, "alpha");
     expect(capped).toHaveLength(60);
     expect(capped[0]?.messageId).toBe("x79");
-    expect(capped[59]?.messageId).toBe("x20");
-  });
-
-  it("returns the exact 60 newest hits across multiple chats regardless of chat key order", () => {
-    const oldChat = Array.from({ length: 70 }, (_, i) =>
-      msg(`old-${String(i)}`, i + 1, `warehouse old ${String(i)}`, {
-        createdAt: `2026-11-01T${String(Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}:00Z`,
-      }),
-    );
-    const midChat = Array.from({ length: 30 }, (_, i) =>
-      msg(`mid-${String(i)}`, i + 1, `warehouse mid ${String(i)}`, {
-        createdAt: `2026-11-15T00:${String(i).padStart(2, "0")}:00Z`,
-      }),
-    );
-    const freshChat = Array.from({ length: 35 }, (_, i) =>
-      msg(`new-${String(i)}`, i + 1, `warehouse fresh ${String(i)}`, {
-        createdAt: `2026-12-01T00:${String(i).padStart(2, "0")}:00Z`,
-      }),
-    );
-    const hits = searchMessages({ aOld: oldChat, bMid: midChat, cFresh: freshChat }, "warehouse");
-    expect(hits).toHaveLength(60);
-    expect(hits[0]?.messageId).toBe("new-34");
-    expect(hits[34]?.messageId).toBe("new-0");
-    expect(hits[35]?.messageId).toBe("mid-29");
-    expect(hits[59]?.messageId).toBe("mid-5");
-    expect(hits.some((h) => h.key === "aOld")).toBe(false);
   });
 });

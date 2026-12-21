@@ -14,7 +14,7 @@
 // screen shows inside its own device (DeviceFrame): in 3D by default, a drag while you watch turning it.
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { StatusBar } from "expo-status-bar";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentRef } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentRef } from "react";
 import { ActionSheetIOS, ActivityIndicator, Alert, AppState, Image, Platform, Pressable, StyleSheet, Text, TextInput, View, type LayoutChangeEvent } from "react-native";
 import { GestureDetector, usePanGesture, usePinchGesture, useSimultaneousGestures } from "react-native-gesture-handler";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
@@ -22,7 +22,7 @@ import Animated, { useAnimatedStyle, useSharedValue, withSpring } from "react-na
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { scheduleOnRN } from "react-native-worklets";
 import { bodyOf, flatOf, moveOf, poseOf, turnBetween, zoomAbout, type BrowserFrame, type BrowserInput } from "../desktop";
-import { shallowEqual, useHubSelect, useSession, type RootParams } from "../hubContext";
+import { useHub, type RootParams } from "../hubContext";
 import { addressable, addressOf, ASKED_AGAIN, cardOf, clampView, controlLine, controlOf, ENDED_ASKING, ENTER, FramePacer, hostOf, KeyField, KIND_WORD, MAX_ZOOM, NAVIGATE, PageTouches, pixelsPerPoint, toFrame, type Navigation, type Size } from "../screen";
 import { space, type, useTheme } from "../theme";
 import { useAnnounce } from "../ui/announce";
@@ -68,180 +68,14 @@ const PAGE_RADIUS = 14;
 /** How long the touch hint shows once the page is yours. */
 const HINT_MS = 4000;
 
-/** Metadata extracted from live frames that actually affects Screen chrome or device geometry. */
-interface FrameMeta {
-  readonly width: number | undefined;
-  readonly height: number | undefined;
-  readonly url: string | undefined;
-  readonly control: BrowserFrame["control"] | undefined;
-  readonly hasFrame: boolean;
-}
-
-const EMPTY_FRAME_META: FrameMeta = { width: undefined, height: undefined, url: undefined, control: undefined, hasFrame: false };
-
-/**
- * Isolated live-frame store shared between Screen and its ScreenFrames leaf(s) (1 on phone/browser, 2 on Duo).
- * Keeps 15-30 fps JPEG frame updates strictly inside ScreenFrames so Screen, DeviceFrame (10 Reanimated planes),
- * DeviceStrip, PhoneDock, and GestureDetector render 0 times/sec while video streams.
- */
-class FrameChannel {
-  #slots: FrameSlots = { top: "a" };
-  #newest: BrowserFrame | undefined = undefined;
-  #loads = new WeakMap<BrowserFrame, number>();
-  readonly #listeners = new Set<() => void>();
-  copies = 1;
-  meter: PerfMeter | undefined = undefined;
-  onMoveTo: (frame: BrowserFrame) => void = () => {};
-  onFresh: (fresh: boolean) => void = () => {};
-  onError: (isNewest: boolean) => void = () => {};
-  onMeta: (next: FrameMeta) => void = () => {};
-
-  subscribe = (listener: () => void): (() => void) => {
-    this.#listeners.add(listener);
-    return () => this.#listeners.delete(listener);
-  };
-
-  getSlots = (): FrameSlots => this.#slots;
-
-  get newestUrl(): string | undefined {
-    return this.#newest?.url;
-  }
-
-  #emit(): void {
-    for (const listener of this.#listeners) listener();
-  }
-
-  #shown(): BrowserFrame | undefined {
-    return (this.#slots[this.#slots.top] ?? this.#slots.a ?? this.#slots.b)?.frame;
-  }
-
-  #syncMeta(frame: BrowserFrame): void {
-    const sized = this.#shown() ?? frame;
-    this.onMeta({
-      width: sized.width,
-      height: sized.height,
-      url: frame.url,
-      control: frame.control,
-      hasFrame: true,
-    });
-  }
-
-  offer(frame: BrowserFrame, watch: number): void {
-    this.#newest = frame;
-    const shown = this.#shown();
-    // Skip re-decoding and remounting an identical static frame (common on idle simulator streams).
-    if (
-      shown !== undefined &&
-      this.#slots.loading !== true &&
-      shown.width === frame.width &&
-      shown.height === frame.height &&
-      shown.jpegB64 === frame.jpegB64
-    ) {
-      this.meter?.drawn(frame);
-      this.onMoveTo(frame);
-      this.onFresh(true);
-      this.#syncMeta(frame);
-      return;
-    }
-    const next = stageFrame(this.#slots, frame, watch);
-    if (next !== this.#slots) {
-      this.#slots = next;
-      this.#emit();
-    }
-    this.#syncMeta(frame);
-  }
-
-  loaded(slot: "a" | "b", frame: BrowserFrame): void {
-    const n = (this.#loads.get(frame) ?? 0) + 1;
-    this.#loads.set(frame, n);
-    if (n < this.copies) return;
-    if (n === this.copies) this.meter?.drawn(frame);
-    if (frame === this.#newest) {
-      this.onMoveTo(frame);
-      this.onFresh(true);
-    }
-    if (this.#slots[slot]?.frame === frame && this.#slots.top !== slot && frame === this.#newest) {
-      this.#slots = { ...this.#slots, top: slot, loading: false };
-      this.#emit();
-      this.#syncMeta(frame);
-    }
-  }
-
-  failed(frame: BrowserFrame): void {
-    this.onError(frame === this.#newest);
-  }
-
-  stopWatch(): void {
-    this.#newest = undefined;
-    this.onFresh(false);
-  }
-}
-
-/** Leaf component that renders only the 2 stacked JPEG frame images, re-rendering independently of Screen/DeviceFrame. */
-const ScreenFrames = memo(function ScreenFrames({
-  channel,
-  ended,
-  connectingText,
-}: {
-  channel: FrameChannel;
-  ended: boolean;
-  connectingText: string;
-}) {
-  const t = useTheme();
-  const slots = useSyncExternalStore(channel.subscribe, channel.getSlots);
-  const shownFrame = (slots[slots.top] ?? slots.a ?? slots.b)?.frame;
-  const image = (slot: "a" | "b") => {
-    const imageSlot = slots[slot];
-    if (imageSlot === undefined) return null;
-    const f = imageSlot.frame;
-    return (
-      <Image
-        key={`${slot}:${imageSlot.key}`}
-        source={{ uri: `data:image/jpeg;base64,${f.jpegB64}` }}
-        onLoad={() => channel.loaded(slot, f)}
-        onError={() => channel.failed(f)}
-        fadeDuration={0}
-        style={[StyleSheet.absoluteFill, { zIndex: slots.top === slot ? 1 : 0 }]}
-        accessibilityIgnoresInvertColors
-      />
-    );
-  };
-  return (
-    <>
-      {image("a")}
-      {image("b")}
-      {shownFrame === undefined && !ended ? (
-        <View style={styles.center}>
-          <ActivityIndicator color={t.secondary} />
-          <Text style={[type.footnote, { color: t.secondary }]}>{connectingText}</Text>
-        </View>
-      ) : null}
-    </>
-  );
-});
-
 export function Screen({ navigation, route }: NativeStackScreenProps<RootParams, "Screen">) {
   const t = useTheme();
   const insets = useSafeAreaInsets();
-  const session = useSession();
+  const { state, session } = useHub();
   const { key, sessionId } = route.params;
-  // Narrow subscription: Screen ignores all other chats, messages, orders, and requests.
-  const slice = useHubSelect(
-    (s) => ({
-      project: s.projects?.[key],
-      listed: s.screens[key]?.find((sc) => sc.sessionId === sessionId),
-      screensLoaded: s.screens[key] !== undefined,
-      live: s.hub.phase === "live",
-      canNavigate: s.hub.phase === "live" && s.hub.features?.includes(NAVIGATE) === true,
-    }),
-    shallowEqual,
-  );
-  const project = slice?.project;
+  const project = state.projects?.[key];
   const who = project?.title ?? "Its agent";
-  const listed = slice?.listed;
-  const screensLoaded = slice?.screensLoaded === true;
-  const hubLive = slice?.live === true;
-  const hubCanNavigate = slice?.canNavigate === true;
+  const listed = state.screens[key]?.find((s) => s.sessionId === sessionId);
   const card = listed === undefined ? undefined : cardOf(listed);
   const ended = listed !== undefined && listed.state !== "live";
   const phoneKind = card?.kind === "ios" || card?.kind === "android" ? card.kind : undefined;
@@ -252,7 +86,7 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
   const [fresh, setFresh] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [delayed, setDelayed] = useState(false);
-  const connected = active && hubLive;
+  const connected = active && state.hub.phase === "live";
   const watching = !ended && (!simulator || connected);
   useEffect(() => {
     if (!simulator) return;
@@ -269,59 +103,67 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
 
   // Read its screens when they aren't known yet (a push opened it straight away).
   useEffect(() => {
-    if (!screensLoaded) void session.readScreens(key);
-  }, [session, key, screensLoaded]);
+    if (state.screens[key] === undefined) void session.readScreens(key);
+  }, [session, key, state.screens]);
 
-  // Isolated frame channel: JPEG frame arrivals update ScreenFrames directly without re-rendering Screen or DeviceFrame.
-  const [channel] = useState(() => new FrameChannel());
+  // The frames: watched while this is open, drawn at most MAX_FPS a second, into whichever image isn't on top.
+  const [slots, setSlots] = useState<FrameSlots>({ top: "a" });
   const watchId = useRef(0);
-  const [frameMeta, setFrameMeta] = useState<FrameMeta>(EMPTY_FRAME_META);
+  const [newest, setNewest] = useState<BrowserFrame | undefined>(undefined);
+  const newestRef = useRef<BrowserFrame | undefined>(undefined);
   // The performance card's counts, only while it is open.
   const perfOn = usePerfOpen();
   const meter = useMemo(() => (perfOn ? new PerfMeter() : undefined), [perfOn, sessionId]);
-  channel.meter = meter;
+  const meterRef = useRef(meter);
+  meterRef.current = meter;
   const perfNow = useScreenPerf(meter);
   // Every measure under the strip, while the person keeps it open.
   const [perfMore, setPerfMore] = useState(false);
-  const moveTo = useRef<(frame: BrowserFrame) => void>(() => {});
-  channel.onMoveTo = (f) => moveTo.current(f);
-  channel.onFresh = (next) => setFresh((prev) => (prev === next ? prev : next));
-  channel.onError = (isNewest) => {
-    if (simulator && isNewest) {
-      setFresh(false);
-      setDelayed(true);
-    }
-  };
-  channel.onMeta = (next) => {
-    setFrameMeta((prev) =>
-      prev.width === next.width &&
-      prev.height === next.height &&
-      prev.url === next.url &&
-      prev.control === next.control &&
-      prev.hasFrame === next.hasFrame
-        ? prev
-        : next,
-    );
-  };
   useEffect(() => {
     if (!watching) return;
     const watch = ++watchId.current;
-    const pacer = new FramePacer<BrowserFrame>((f) => channel.offer(f, watch));
+    const pacer = new FramePacer<BrowserFrame>((f) => {
+      newestRef.current = f;
+      setNewest(f);
+      setSlots((s) => stageFrame(s, f, watch));
+    });
     const off = session.onFrame((f) => {
       if (f.sessionId !== sessionId) return;
-      channel.meter?.arrived(f);
+      meterRef.current?.arrived(f);
       pacer.offer(f);
     });
     session.watch(sessionId);
     return () => {
       off();
       pacer.stop();
-      channel.stopWatch();
+      newestRef.current = undefined;
+      setFresh(false);
       session.watch(null);
     };
-  }, [session, sessionId, watching, attempt, channel]);
+  }, [session, sessionId, watching, attempt]);
+  // A slot goes on top once its frame has drawn, and only while that frame is the newest: an older one loads again when
+  // the page changes size (a Duo opened), and must not cover the frame that did.
+  // A Duo keeps both display copies mounted even on its cover and in flat mode (DeviceFrame). A picture
+  // goes on top once both have drawn, or one half would show the picture before it for a moment.
+  const copies = useRef(1);
+  const loads = useRef(new WeakMap<BrowserFrame, number>());
+  const loaded = (slot: "a" | "b", frame: BrowserFrame) => {
+    const n = (loads.current.get(frame) ?? 0) + 1;
+    loads.current.set(frame, n);
+    if (n < copies.current) return;
+    if (n === copies.current) meterRef.current?.drawn(frame);
+    // Its move to the new shape is set up now, as it goes on top, so the first frame at the new size already starts
+    // from the old one.
+    if (frame === newestRef.current) {
+      moveTo.current(frame);
+      setFresh(true);
+    }
+    setSlots((s) => (s[slot]?.frame === frame && s.top !== slot && frame === newestRef.current ? { ...s, top: slot, loading: false } : s));
+  };
+  const moveTo = useRef<(frame: BrowserFrame) => void>(() => {});
+  const shownFrame = (slots[slots.top] ?? slots.a ?? slots.b)?.frame;
 
-  const control = controlOf(listed, frameMeta.control === undefined ? undefined : { control: frameMeta.control });
+  const control = controlOf(listed, newest);
   const yours = control === "human";
   const [inspecting, setInspecting] = useState(false);
   const mode = phoneMode(control, fresh && connected && !ended, inspecting);
@@ -387,20 +229,15 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
   const [box, setBox] = useState<Size>({ width: 1, height: 1 });
   // The page takes the shape of the picture that shows (the one on top), never of one still loading under it: a device
   // that took the new shape a frame early would stretch the old picture across it.
-  const frameSize: Size = useMemo(() => ({ width: frameMeta.width ?? 1280, height: frameMeta.height ?? 800 }), [frameMeta.width, frameMeta.height]);
+  const sized = shownFrame ?? newest;
+  const frameSize: Size = useMemo(() => ({ width: sized?.width ?? 1280, height: sized?.height ?? 800 }), [sized?.width, sized?.height]);
   // A phone screen's device around its picture (DeviceFrame): the frame fits the box, the picture inside its bezel;
   // any other screen's picture fits the box itself. The picture's shape says which device and how it stands.
   const [three, setThree] = useState(true);
   const flat = simulator && !three;
-  const placed = useCallback(
-    (size: Size | undefined) => layoutOf(phoneKind, listed?.model, listed?.fold, listed?.orientation, size, box, flat),
-    [phoneKind, listed?.model, listed?.fold, listed?.orientation, box, flat],
-  );
-  const { body, pose, device, page, fit } = useMemo(
-    () => placed(frameMeta.hasFrame ? frameSize : undefined),
-    [placed, frameMeta.hasFrame, frameSize],
-  );
-  channel.copies = body?.kind === "duo" ? 2 : 1;
+  const placed = (size: Size | undefined) => layoutOf(phoneKind, listed?.model, listed?.fold, listed?.orientation, size, box, flat);
+  const { body, pose, device, page, fit } = placed(sized === undefined ? undefined : frameSize);
+  copies.current = body?.kind === "duo" ? 2 : 1;
   const yaw = useSharedValue(0);
   const pitch = useSharedValue(0);
   const turnsV = useSharedValue(false);
@@ -656,14 +493,14 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
     const scale = turningDuo && turnScale(boxV.value, turningDuo, spin.value, growX.value);
     return { transform: turnTransform(flat, spin.value, scale ?? growX.value, scale ?? growY.value) };
   });
-  const host = hostOf(frameMeta.url);
-  const canGo = addressable(hubCanNavigate, card?.kind, control, ended);
+  const host = hostOf(newest?.url);
+  const canGo = addressable(state.hub.phase === "live" && state.hub.features?.includes(NAVIGATE) === true, card?.kind, control, ended);
   const keyboardUp = typing || editing;
   useEffect(() => {
     if (!canGo) setEditing(false);
   }, [canGo]);
   const kind = card === undefined ? "screen" : KIND_WORD[card.kind];
-  const connecting = simulator ? !fresh : control === "agent" && card?.reason === undefined && !frameMeta.hasFrame;
+  const connecting = simulator ? !fresh : control === "agent" && card?.reason === undefined && newest === undefined;
   let status = controlLine(control, who, own);
   if (ended) status = "Ended";
   else if (simulator && !connected) status = "Reconnecting…";
@@ -719,13 +556,41 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
   const paneEdge = pane === undefined ? undefined : { left: pane.left + pane.gap + space.lg };
   const laptopBar = simulator && !pane && insets.top === 0 && box.width >= 500 && (insets.left > 0 || insets.right > 0);
 
-  const connectingText = `Connecting to ${who}'s ${kind}…`;
-  const pageContent = useMemo(
-    () => <ScreenFrames channel={channel} ended={ended} connectingText={connectingText} />,
-    [channel, ended, connectingText],
+  const image = (slot: "a" | "b") => {
+    const imageSlot = slots[slot];
+    if (imageSlot === undefined) return null;
+    const f = imageSlot.frame;
+    return (
+      <Image
+        key={`${slot}:${imageSlot.key}`}
+        source={{ uri: `data:image/jpeg;base64,${f.jpegB64}` }}
+        onLoad={() => loaded(slot, f)}
+        onError={() => {
+          if (simulator && f === newestRef.current) {
+            setFresh(false);
+            setDelayed(true);
+          }
+        }}
+        fadeDuration={0}
+        style={[StyleSheet.absoluteFill, { zIndex: slots.top === slot ? 1 : 0 }]}
+        accessibilityIgnoresInvertColors
+      />
+    );
+  };
+
+  // The page's pictures, and what it says before its first.
+  const pageContent = (
+    <>
+      {image("a")}
+      {image("b")}
+      {shownFrame === undefined && !ended ? (
+        <View style={styles.center}>
+          <ActivityIndicator color={t.secondary} />
+          <Text style={[type.footnote, { color: t.secondary }]}>{`Connecting to ${who}'s ${kind}…`}</Text>
+        </View>
+      ) : null}
+    </>
   );
-  const deviceScreen = useMemo(() => <View style={styles.fill}>{pageContent}</View>, [pageContent]);
-  const onScreensChanged = useCallback(() => void session.readScreens(key), [session, key]);
 
   return (
     <View style={[styles.fill, { backgroundColor: ground }]}>
@@ -742,7 +607,7 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
               <Animated.View style={[device ?? page, moved]}>
                 {device !== undefined && body !== undefined && pose !== undefined ? (
                   <Animated.View style={turning}>
-                    <DeviceFrame body={body} pose={pose} size={device} three={three} folds={!driving} yaw={yaw} pitch={pitch} screen={deviceScreen} />
+                    <DeviceFrame body={body} pose={pose} size={device} three={three} folds={!driving} yaw={yaw} pitch={pitch} screen={<View style={styles.fill}>{pageContent}</View>} />
                   </Animated.View>
                 ) : (
                   <Animated.View
@@ -843,7 +708,7 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
               onPress={() => {
                 haptics.tap();
                 keys.current?.blur();
-                setAddress(channel.newestUrl ?? "");
+                setAddress(newest?.url ?? "");
                 setEditing(true);
               }}
               style={({ pressed }) => [styles.titleHit, pressed && styles.pressed]}
@@ -862,7 +727,7 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
             </Pressable>
           )}
           {simulator && !ended && listed !== undefined ? (
-            <DeviceStrip screen={listed} name={model} three={three} onThree={setThree} onChanged={onScreensChanged} menu={{ driving, items: viewItems }} />
+            <DeviceStrip screen={listed} name={model} three={three} onThree={setThree} onChanged={() => void session.readScreens(key)} menu={{ driving, items: viewItems }} />
           ) : editing || ended ? null : (
             <Glass interactive style={styles.round}>
               <Pressable
@@ -915,7 +780,7 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
         <View style={[styles.toolbar, { paddingBottom: keyboardUp ? space.sm : Math.max(insets.bottom, space.md) }, pane && { position: "absolute", right: 0, bottom: 0, width: pane.right }]} pointerEvents="box-none">
           {pane && !typing ? <Text style={[type.subhead, styles.paneHint, { color: t.secondary }]}>{hintLine}</Text> : null}
           {strip && listed !== undefined && card !== undefined ? (
-            <DeviceStrip screen={listed} name={listed.model ?? (card.kind === "ios" ? "iPhone" : "Android")} three={three} onThree={setThree} onChanged={onScreensChanged} />
+            <DeviceStrip screen={listed} name={listed.model ?? (card.kind === "ios" ? "iPhone" : "Android")} three={three} onThree={setThree} onChanged={() => void session.readScreens(key)} />
           ) : null}
           {ended && endedAsking?.askedAgain === false ? (
             <Action label="Ask Again" icon="hand" prominent busy={askAgain.busy} onPress={() => void askAgain.run(sessionId).then((ok) => ok && navigation.goBack())} />

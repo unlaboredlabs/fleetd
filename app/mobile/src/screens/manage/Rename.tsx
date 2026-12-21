@@ -4,7 +4,7 @@
 import { useLayoutEffect, useState } from "react";
 import { ScrollView } from "react-native";
 import { NAME_MAX, nameProblem, type HubError } from "../../desktop";
-import { useHubSelect, useSession, type ChatInfoProps } from "../../hubContext";
+import { useHub, type ChatInfoProps } from "../../hubContext";
 import { space, useTheme } from "../../theme";
 import { haptics } from "../../ui/haptics";
 import { ListSection } from "../../ui/List";
@@ -13,8 +13,8 @@ import { errorWords, FieldRow, Problem, sheetOptions } from "./parts";
 
 export function Rename({ navigation, route }: ChatInfoProps<"Rename">) {
   const t = useTheme();
-  const session = useSession();
-  const p = useHubSelect((s) => s.projects?.[route.params.key]);
+  const { state, session } = useHub();
+  const p = state.projects?.[route.params.key];
   const [name, setName] = useState(p?.title ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<HubError | null>(null);

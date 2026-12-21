@@ -200,19 +200,18 @@ export function find(conn: Database, r: ProjectRef, asked: FindQuery): Found {
     where += " AND f.rowid IN (SELECT message_n FROM chat_message_pins p WHERE p.machine_id = ?3 AND p.project_id = ?4)";
   }
   // The index first, always: a time filter would otherwise lead the planner to walk the messages and ask the index of each.
-  const from = `FROM chat_find f CROSS JOIN chat_messages m INDEXED BY chat_search_visible ON m.n = CAST(f.rowid AS INTEGER) WHERE ${where}`;
-  const hits = `SELECT f.rowid AS id ${from} ORDER BY f.rowid DESC LIMIT ?${args.length + 1}`;
-  const sql = q.count
-    ? `WITH hits AS MATERIALIZED (${hits})
-       SELECT data, (SELECT COUNT(*) FROM hits) AS total FROM chat_messages
-       WHERE n IN (SELECT id FROM hits ORDER BY id DESC LIMIT ?${args.length + 2}) ORDER BY n DESC`
-    : `SELECT data FROM chat_messages WHERE n IN (${hits}) ORDER BY n DESC`;
-  if (q.count) args.push(Math.max(FIND_COUNT_CAP, q.limit) + 1);
-  const rows = conn.query<{ data: string; total?: number }, (string | number)[]>(sql).all(...args, q.limit + 1);
+  const from = `FROM chat_find f CROSS JOIN chat_messages m ON m.n = f.rowid WHERE ${where}`;
+  const rows = conn
+    .query<{ data: string }, (string | number)[]>(`SELECT m.data ${from} ORDER BY f.rowid DESC LIMIT ?${args.length + 1}`)
+    .all(...args, q.limit + 1);
   const more = rows.length > q.limit;
   const out: Found = { messages: rows.slice(0, q.limit).map((row) => readStored(conn, row.data)), more, ...indexing };
   if (q.count) {
-    const n = rows[0]?.total ?? 0;
+    const n = (
+      conn
+        .query<{ k: number }, (string | number)[]>(`SELECT COUNT(*) AS k FROM (SELECT 1 ${from} LIMIT ?${args.length + 1})`)
+        .get(...args, FIND_COUNT_CAP + 1) as { k: number }
+    ).k;
     out.count = Math.min(n, FIND_COUNT_CAP);
     if (n > FIND_COUNT_CAP) out.countMore = true;
   }

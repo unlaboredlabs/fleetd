@@ -58,9 +58,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          # rollout.ts fetches or unshallows on demand if a commit is older than 50 commits.
-          fetch-depth: 50
-          fetch-tags: false
+          # The first ring's gate compares commits: the cloud's fleetd holds the build's.
+          fetch-depth: 0
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.3
@@ -124,8 +123,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 50
-          fetch-tags: false
+          fetch-depth: 0
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.3
@@ -137,28 +135,16 @@ jobs:
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
         run: |
           end=$(( $(date +%s) + 340 * 60 ))
-          first=1
           while :; do
             # Each tick runs main's newest rollout code, not the code the ticker started with: a ticker runs for up to
             # 340 minutes and, one at a time, holds every newer one back, so one started before a change to how builds
             # move kept writing the feeds by the old rules for hours (on Dec 9, the desktop app's stages for 3 hours
-            # after they were dropped). The first iteration already checked out main seconds ago. A fetch that fails
-            # ticks with the code it has.
-            if [ "$first" = 0 ]; then
-              git fetch -q --no-tags --depth=50 origin main && git checkout -q --detach FETCH_HEAD ||
-                echo "::warning::couldn't fetch main: this tick runs $(git rev-parse --short HEAD)'s rollout code"
-            fi
-            first=0
+            # after they were dropped). A fetch that fails ticks with the code it has.
+            git fetch -q origin main && git checkout -q --detach FETCH_HEAD ||
+              echo "::warning::couldn't fetch main: this tick runs $(git rev-parse --short HEAD)'s rollout code"
             # The cloud's fleetd may be newer than this checkout knows: the gate fetches what it lacks.
-            # --check-moving exits 0 while moving, 10 once idle (avoids a second bun + gh round-trip).
-            rc=0
-            bun .github/release/rollout.ts tick --check-moving || rc=$?
-            if [ "$rc" = 10 ]; then
-              echo "nothing is moving: the ticker ends"
-              break
-            elif [ "$rc" != 0 ]; then
-              exit "$rc"
-            fi
+            bun .github/release/rollout.ts tick
+            bun .github/release/rollout.ts moving || { echo "nothing is moving: the ticker ends"; break; }
             [ "$(date +%s)" -lt "$end" ] || { echo "the next start ticks on"; break; }
             sleep 600
           done

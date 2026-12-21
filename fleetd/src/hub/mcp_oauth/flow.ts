@@ -207,10 +207,11 @@ async function resourceMetadata(url: string, advertised: string | undefined, net
   } catch {
     return undefined;
   }
-  const candidates = wellKnown(base, "oauth-protected-resource");
-  if (candidates.length <= 1) return candidates[0] !== undefined ? jsonAt(candidates[0], net) : undefined;
-  const results = await Promise.all(candidates.map((candidate) => jsonAt(candidate, net)));
-  return results.find((found) => found !== undefined);
+  for (const candidate of wellKnown(base, "oauth-protected-resource")) {
+    const found = await jsonAt(candidate, net);
+    if (found) return found;
+  }
+  return undefined;
 }
 
 const str = (v: unknown) => (typeof v === "string" ? v : undefined);
@@ -223,22 +224,6 @@ const originOf = (u: string) => {
   }
 };
 
-/** Discovers OAuth metadata when the server at `url` asks for OAuth sign-in (401 with Bearer challenge or protected
- * resource metadata), avoiding a second `knock` / `resourceMetadata` round-trip compared to `offersSignIn` + `discover`. */
-export async function discoverIfOffered(url: string, sse: boolean, net: Net): Promise<Discovered | undefined> {
-  try {
-    secure(url);
-    const [unauthorized, challenge] = await knock(url, sse, net);
-    if (!unauthorized) return undefined;
-    const advertised = challenge !== undefined ? challengeParam(challenge, "resource_metadata") : undefined;
-    const prm = await resourceMetadata(url, advertised, net);
-    if (challenge === undefined && !prm) return undefined;
-    return await finishDiscover(url, challenge, prm, net);
-  } catch {
-    return undefined;
-  }
-}
-
 /** Where the MCP server at `url` signs in. An `sse` server is knocked on with a GET, as its stream opens. */
 export async function discover(url: string, sse: boolean, net: Net): Promise<Discovered> {
   const host = hostOf(url);
@@ -249,15 +234,6 @@ export async function discover(url: string, sse: boolean, net: Net): Promise<Dis
   if (!unauthorized && !prm) {
     throw new Error(`${host} answers without asking anyone to sign in: if it takes a key, add it with one instead`);
   }
-  return finishDiscover(url, challenge, prm, net);
-}
-
-async function finishDiscover(
-  url: string,
-  challenge: string | undefined,
-  prm: Record<string, unknown> | undefined,
-  net: Net,
-): Promise<Discovered> {
   const listedResource = str(prm?.resource);
   const resource = listedResource !== undefined && originOf(listedResource) !== undefined && originOf(listedResource) === originOf(url) ? listedResource : url;
   const listed = strings(prm?.scopes_supported) ?? [];
@@ -270,8 +246,11 @@ async function finishDiscover(
   const candidates = [...wellKnown(issuerUrl, "oauth-authorization-server"), ...wellKnown(issuerUrl, "openid-configuration")];
   candidates.push(`${issuer.replace(/\/+$/, "")}/.well-known/openid-configuration`);
   const deduped = candidates.filter((c, i) => i === 0 || c !== candidates[i - 1]);
-  const results = await Promise.all(deduped.map((c) => jsonAt(c, net)));
-  const meta = results.find((m) => m !== undefined);
+  let meta: Record<string, unknown> | undefined;
+  for (const c of deduped) {
+    meta = await jsonAt(c, net);
+    if (meta) break;
+  }
   const base = issuer.replace(/\/+$/, "");
   let authorization: string | undefined;
   let token: string | undefined;

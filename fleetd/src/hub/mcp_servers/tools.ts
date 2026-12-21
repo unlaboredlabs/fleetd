@@ -9,7 +9,7 @@ import type { Caller, Registry } from "../api/registry.ts";
 import { linked, nodeCan, offline, sessionCall } from "../link/node_port.ts";
 import { toolPolicy } from "../integrations/policy.ts";
 import * as oauth from "../mcp_oauth/index.ts";
-import { discoverIfOffered, offersSignIn } from "../mcp_oauth/oauth.ts";
+import { discover, offersSignIn } from "../mcp_oauth/oauth.ts";
 import { suffix as tailnetSuffix } from "../tailnet/index.ts";
 import { vault } from "../vault/index.ts";
 import { keepPasted } from "./pasted.ts";
@@ -66,17 +66,14 @@ export function register(tools: Registry): void {
     oauth.removed(hub, scope, input.name);
     // Each node holding its secrets forgets them; one offline keeps them unused until the server is saved again.
     const holders = [...new Set(valuesOf(before).flatMap(([, v]) => (v.sealedOn ?? []).map((x) => x.machineId)))].sort();
-    const sScope = secretScope(scope);
-    await Promise.all(
-      holders.map(async (m) => {
-        if (!ready(hub, m)) return;
-        try {
-          await sessionCall(hub, m, { op: "mcp_secrets", scope: sScope, server: input.name, set: [], keep: [] });
-        } catch (e) {
-          console.warn(`MCP secrets of ${input.name} not forgotten on ${m}:`, (e as Error).message);
-        }
-      }),
-    );
+    for (const m of holders) {
+      if (!ready(hub, m)) continue;
+      try {
+        await sessionCall(hub, m, { op: "mcp_secrets", scope: secretScope(scope), server: input.name, set: [], keep: [] });
+      } catch (e) {
+        console.warn(`MCP secrets of ${input.name} not forgotten on ${m}:`, (e as Error).message);
+      }
+    }
     return { ok: true, next: "Agents started from now on go without it; a running agent keeps it until its next start." };
   });
   tools.add("mcp_server_test", async (hub, caller, input) => {
@@ -226,51 +223,38 @@ async function set(hub: Hub, caller: Caller, given: McpServerSetInput) {
   const reached = new Set<string>();
   const problems: string[] = [];
   const sScope = secretScope(scope);
-  const sortedTargets = [...targets].sort();
-  const outcomes = await Promise.all(
-    sortedTargets.map(async (m) => {
-      try {
-        nodeReady(hub, m);
-      } catch (e) {
-        return { m, reached: false as const, problem: (e as Error).message };
-      }
-      const setList: { field: McpField; name: string; sealed: string }[] = [];
-      const keep: { field: McpField; name: string }[] = [];
-      for (const field of ["env", "header"] as const) {
-        for (const v of fieldOf(field)) {
-          if (v.kind === "secret") {
-            const x = v.sealed.find((y) => y.machineId === m);
-            if (x) setList.push({ field, name: v.name, sealed: x.sealed });
-          } else if (v.kind === "keep" && (savedSecret(field, v.name)?.sealedOn ?? []).some((y) => y.machineId === m)) {
-            keep.push({ field, name: v.name });
-          } else if (v.kind === "vault" && (savedVault(field, v)?.sealedOn ?? []).some((y) => y.machineId === m)) {
-            keep.push({ field, name: v.name });
-          }
+  for (const m of [...targets].sort()) {
+    try {
+      nodeReady(hub, m);
+    } catch (e) {
+      problems.push((e as Error).message);
+      continue;
+    }
+    const setList: { field: McpField; name: string; sealed: string }[] = [];
+    const keep: { field: McpField; name: string }[] = [];
+    for (const field of ["env", "header"] as const) {
+      for (const v of fieldOf(field)) {
+        if (v.kind === "secret") {
+          const x = v.sealed.find((y) => y.machineId === m);
+          if (x) setList.push({ field, name: v.name, sealed: x.sealed });
+        } else if (v.kind === "keep" && (savedSecret(field, v.name)?.sealedOn ?? []).some((y) => y.machineId === m)) {
+          keep.push({ field, name: v.name });
+        } else if (v.kind === "vault" && (savedVault(field, v)?.sealedOn ?? []).some((y) => y.machineId === m)) {
+          keep.push({ field, name: v.name });
         }
       }
-      try {
-        const out = await sessionCall(hub, m, { op: "mcp_secrets", scope: sScope, server: input.name, set: setList, keep });
-        return {
-          m,
-          reached: true as const,
-          secrets: (out.secrets as { field: McpField; name: string; fingerprint: string }[] | undefined) ?? [],
-        };
-      } catch (e) {
-        // A project server's machine is the only one: all or nothing.
-        if (project) throw e;
-        return { m, reached: false as const, problem: `${m}: ${(e as Error).message}` };
-      }
-    }),
-  );
-  for (const r of outcomes) {
-    if (r.reached) {
-      reached.add(r.m);
-      for (const saved of r.secrets) {
+    }
+    try {
+      const out = await sessionCall(hub, m, { op: "mcp_secrets", scope: sScope, server: input.name, set: setList, keep });
+      reached.add(m);
+      for (const saved of (out.secrets as { field: McpField; name: string; fingerprint: string }[] | undefined) ?? []) {
         const key = `${saved.field}\u0000${saved.name}`;
-        held.set(key, [...(held.get(key) ?? []), { machineId: r.m, fingerprint: saved.fingerprint }]);
+        held.set(key, [...(held.get(key) ?? []), { machineId: m, fingerprint: saved.fingerprint }]);
       }
-    } else {
-      problems.push(r.problem);
+    } catch (e) {
+      // A project server's machine is the only one: all or nothing.
+      if (project) throw e;
+      problems.push(`${m}: ${(e as Error).message}`);
     }
   }
   const values = (field: McpField): McpValue[] =>
@@ -339,7 +323,7 @@ async function offered(t: McpServer["transport"]): Promise<McpServer["oauth"]> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const found = await Promise.race([
-      discoverIfOffered(t.url, sse),
+      offersSignIn(t.url, sse).then((asks) => (asks ? discover(t.url, sse) : undefined)),
       new Promise<undefined>((resolve) => (timer = setTimeout(() => resolve(undefined), DISCOVER_WAIT_MS))),
     ]);
     return found ? { status: "signed_out", issuer: found.issuer } : undefined;
@@ -349,8 +333,6 @@ async function offered(t: McpServer["transport"]): Promise<McpServer["oauth"]> {
     clearTimeout(timer);
   }
 }
-
-const FORGET_CONCURRENCY = 16;
 
 /** Has each online node forget the secrets queued for it; one offline, or too old, is asked again next round. */
 export async function forgetQueued(hub: Hub): Promise<void> {
@@ -362,23 +344,15 @@ export async function forgetQueued(hub: Hub): Promise<void> {
     console.warn("MCP secrets to forget not read:", e);
     return;
   }
-  const runnable = queued.filter(([m]) => ready(hub, m));
-  if (runnable.length === 0) return;
-  let next = 0;
-  const workers = Array.from({ length: Math.min(FORGET_CONCURRENCY, runnable.length) }, async () => {
-    for (;;) {
-      const i = next++;
-      if (i >= runnable.length) return;
-      const [m, scope, name] = runnable[i]!;
-      try {
-        await sessionCall(hub, m, { op: "mcp_secrets", scope, server: name, set: [], keep: [] });
-        s.forgot(m, scope, name);
-      } catch (e) {
-        console.warn(`MCP secrets of ${name} not forgotten on ${m}:`, (e as Error).message);
-      }
+  for (const [m, scope, name] of queued) {
+    if (!ready(hub, m)) continue;
+    try {
+      await sessionCall(hub, m, { op: "mcp_secrets", scope, server: name, set: [], keep: [] });
+      s.forgot(m, scope, name);
+    } catch (e) {
+      console.warn(`MCP secrets of ${name} not forgotten on ${m}:`, (e as Error).message);
     }
-  });
-  await Promise.all(workers);
+  }
 }
 
 async function test(hub: Hub, caller: Caller, scopeIn: McpScope, name: string, asked: string | undefined) {

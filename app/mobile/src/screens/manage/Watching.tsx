@@ -20,12 +20,11 @@ import {
   type HubError,
 } from "../../desktop";
 import type { Automation, AutomationWatch, KnownWatchEvery, KnownWatchKind } from "../../desktop";
-import { useHubSelect, useSession, type ChatInfoProps } from "../../hubContext";
+import { useHub, type ChatInfoProps } from "../../hubContext";
 import { refOf } from "../../store";
 import { space, useTheme } from "../../theme";
 import { haptics } from "../../ui/haptics";
 import { ListRow, ListSection } from "../../ui/List";
-import { invalidateAutomations, peekAutomations, readAutomations } from "./api";
 import { CheckRow, confirmDestructive, errorWords, FieldRow, Note, Problem, sheetOptions, useBotLocked, useRead } from "./parts";
 
 /** The phone's zone, which a new watcher's daily look keeps to. */
@@ -33,17 +32,13 @@ const zone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 
 export function Watching({ navigation, route }: ChatInfoProps<"Watching">) {
   const t = useTheme();
-  const session = useSession();
-  const live = useHubSelect((s) => s.hub.phase === "live");
+  const { state, session } = useHub();
   const key = route.params.key;
   const ref = refOf(key);
+  const live = state.hub.phase === "live";
   // A member sees the watchers; only an admin adds, changes, pauses or deletes one.
   const locked = useBotLocked();
-  const read = useRead(
-    () => readAutomations(session, ref),
-    [session, key],
-    () => peekAutomations(session, ref),
-  );
+  const read = useRead(() => session.call("automation_list", { projectRef: ref }), [session, key]);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<HubError | null>(null);
   // Read again on each return: a watcher added, changed or deleted on Watcher shows once you are back.
@@ -67,7 +62,6 @@ export function Watching({ navigation, route }: ChatInfoProps<"Watching">) {
     const r = await session.call("automation_pause", { automationId: a.automationId, paused: !on });
     setBusy(null);
     if (!r.ok) setError(r.error);
-    invalidateAutomations(session, ref);
     read.reload();
   };
 
@@ -76,7 +70,7 @@ export function Watching({ navigation, route }: ChatInfoProps<"Watching">) {
       contentInsetAdjustmentBehavior="automatic"
       contentContainerStyle={{ paddingBottom: space.xxl }}
       style={{ backgroundColor: t.grouped }}
-      refreshControl={<RefreshControl refreshing={false} onRefresh={() => { invalidateAutomations(session, ref); read.reload(); }} tintColor={t.secondary} />}
+      refreshControl={<RefreshControl refreshing={false} onRefresh={read.reload} tintColor={t.secondary} />}
     >
       <ListSection {...(list?.ok === true ? { footer: watchersAbout(list.output.watchable) } : {})}>
         {watchers === undefined ? (
@@ -115,15 +109,11 @@ export function Watching({ navigation, route }: ChatInfoProps<"Watching">) {
 /** A new watcher, or one to change: what it watches (new only) and how often; then Look Now and Delete. */
 export function Watcher({ navigation, route }: ChatInfoProps<"Watcher">) {
   const t = useTheme();
-  const session = useSession();
+  const { session } = useHub();
   const key = route.params.key;
   const ref = refOf(key);
   const id = route.params.automationId;
-  const read = useRead(
-    () => readAutomations(session, ref),
-    [session, key],
-    () => peekAutomations(session, ref),
-  );
+  const read = useRead(() => session.call("automation_list", { projectRef: ref }), [session, key]);
   const list = read.value;
   const all = list?.ok === true ? list.output.automations.filter(isWatcher) : [];
   const w = id === undefined ? undefined : all.find((a) => a.automationId === id);
@@ -159,7 +149,6 @@ export function Watcher({ navigation, route }: ChatInfoProps<"Watcher">) {
       return setError(r.error);
     }
     haptics.success();
-    invalidateAutomations(session, ref);
     navigation.goBack();
   };
 
@@ -185,7 +174,6 @@ export function Watcher({ navigation, route }: ChatInfoProps<"Watcher">) {
           const r = await session.call("automation_delete", { automationId: w.automationId });
           setBusy(null);
           if (!r.ok) return setError(r.error);
-          invalidateAutomations(session, ref);
           navigation.goBack();
         })(),
     });

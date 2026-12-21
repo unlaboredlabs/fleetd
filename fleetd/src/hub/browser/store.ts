@@ -85,7 +85,6 @@ export const deleteAside = (aside: string) => rm(aside, { recursive: true, force
 export function sweepLost(hub: Hub): number {
   const root = join(hub.config.home, "browser");
   if (!existsSync(root)) return 0;
-  const lost = new Set(hub.db.all<{ session_id: string }>("SELECT session_id FROM browser_sessions WHERE state = 'lost'").map((row) => row.session_id));
   const gone: string[] = [];
   for (const name of readdirSync(root)) {
     if (name.startsWith(".") && name.includes(ASIDE)) {
@@ -93,7 +92,7 @@ export function sweepLost(hub: Hub): number {
       continue;
     }
     // Anything else there is no session's: left alone.
-    if (!isSessionId(name) || !lost.has(name)) continue;
+    if (!isSessionId(name)) continue;
     const aside = hub.db.transaction((c) => (getOn(c, name)?.state === "lost" ? setAside(hub, name) : undefined));
     if (aside) gone.push(aside);
   }
@@ -206,17 +205,9 @@ export const waiting = (hub: Hub, r: ProjectRef) =>
 export const list = (hub: Hub, r: ProjectRef, limit: number, waitingFirst = false) =>
   rows(
     hub.db.conn,
-    waitingFirst
-      ? `WITH asking AS (
-           SELECT session_id, data FROM browser_sessions WHERE machine_id = ?1 AND project_id = ?2 AND state = 'live'
-             AND json_extract(data, '$.takeoverReason') IS NOT NULL AND json_extract(data, '$.control') NOT IN ('human', 'handing_back')
-           ORDER BY started_ms DESC LIMIT ?3
-         ), recent AS (
-           SELECT data FROM browser_sessions WHERE machine_id = ?1 AND project_id = ?2
-             AND session_id NOT IN (SELECT session_id FROM asking) ORDER BY started_ms DESC LIMIT ?3
-         )
-         SELECT data FROM asking UNION ALL SELECT data FROM recent LIMIT ?3`
-      : "SELECT data FROM browser_sessions WHERE machine_id = ?1 AND project_id = ?2 ORDER BY started_ms DESC LIMIT ?3",
+    `SELECT data FROM browser_sessions WHERE machine_id = ?1 AND project_id = ?2 ORDER BY
+       ${waitingFirst ? "(state = 'live' AND json_extract(data, '$.takeoverReason') IS NOT NULL AND json_extract(data, '$.control') NOT IN ('human', 'handing_back')) DESC," : ""}
+       started_ms DESC LIMIT ?3`,
     r.machineId,
     r.projectId,
     limit,
@@ -391,19 +382,20 @@ const onDisk = (hub: Hub, id: string) =>
 export function prune(hub: Hub): number {
   const now = hub.clock.now();
   const retention = retentionOn(hub.db.conn);
-  const found = hub.db.all<{ machine_id: string; project_id: string; started_ms: number; bytes: number; session_id: string; state: string }>(
-    `SELECT machine_id, project_id, started_ms, bytes, session_id, state FROM browser_sessions
+  const found = hub.db.all<{ machine_id: string; project_id: string; started_ms: number; bytes: number; data: string }>(
+    `SELECT machine_id, project_id, started_ms, bytes, data FROM browser_sessions
      WHERE state IN ('recorded', 'uploading', 'live') ORDER BY started_ms ASC`,
   );
   const cutoff = now - retention.retentionDays * DAY_MS;
   const maxBytes = retention.maxGbPerProject * GB;
   const totals = new Map<string, number>();
   const sessions = found.map((row) => {
-    const partial = row.state !== "recorded";
-    const bytes = partial ? onDisk(hub, row.session_id) : row.bytes;
+    const session = JSON.parse(row.data) as BrowserSession;
+    const partial = session.state !== "recorded";
+    const bytes = partial ? onDisk(hub, session.sessionId) : row.bytes;
     const project = `${row.machine_id}\u0000${row.project_id}`;
     totals.set(project, (totals.get(project) ?? 0) + bytes);
-    return { project, startedMs: row.started_ms, bytes, partial, sessionId: row.session_id };
+    return { project, startedMs: row.started_ms, bytes, partial, session };
   });
   let expired = 0;
   for (const s of sessions) {
@@ -412,9 +404,7 @@ export function prune(hub: Hub): number {
     const total = totals.get(s.project) ?? 0;
     if (s.startedMs >= cutoff && total <= maxBytes) continue;
     totals.set(s.project, total - s.bytes);
-    const session = get(hub, s.sessionId);
-    if (!session) continue;
-    expire(hub, session, s.startedMs);
+    expire(hub, s.session, s.startedMs);
     expired += 1;
   }
   return expired;

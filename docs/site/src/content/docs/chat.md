@@ -5,7 +5,7 @@ description: Give a bot work, answer its questions and follow the work, all in o
 
 Each bot has one lead and one chat. You tell the lead what you want in plain words, and it plans the work and starts agents to do it.
 
-<img src="/docs/img/chat.webp" alt="A bot’s chat with the panel open beside it" width="1408" height="905" fetchpriority="high" decoding="async">
+![A bot's chat with the panel open beside it](/docs/img/chat.png)
 
 ## Send a message {#send}
 

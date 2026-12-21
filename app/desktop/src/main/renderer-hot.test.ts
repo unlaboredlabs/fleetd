@@ -127,19 +127,6 @@ describe("renderer hot updates", () => {
     expect(readdirSync(t.root)).toEqual([]);
   });
 
-  it("never replaces a working page with a partial download", async () => {
-    const t = setup();
-    const { hot } = t.open();
-    const good = bundle("0.9.233+20261209.abcdef0", "good");
-    t.publish(good);
-    await hot.check();
-    const next = bundle("0.9.234+20261209.abcdef1", "new");
-    t.publish({ ...next, archive: next.archive.subarray(0, -1) });
-    await hot.check();
-    expect(hot.key()).toBe(keyOf(good.payload));
-    expect(t.open().hot.key()).toBe(keyOf(good.payload));
-  });
-
   it("never serve a file changed on disk after it was checked", async () => {
     const t = setup();
     const { hot } = t.open();
@@ -288,20 +275,6 @@ describe("sequenced pages", () => {
 });
 
 describe("the last good page", () => {
-  it("retires an old directory before the feed can reinstall the same archive", async () => {
-    const t = setup();
-    const { hot } = t.open();
-    const first = bundle("0.9.233+20261212.1111111", "A", CONTRACT, { generation: 1 });
-    await confirmed(t, hot, first);
-    await confirmed(t, hot, bundle("0.9.234+20261212.2222222", "B", CONTRACT, { generation: 2 }), 2);
-    await confirmed(t, hot, bundle("0.9.235+20261212.3333333", "C", CONTRACT, { generation: 3 }), 3);
-    const again = t.open();
-    expect(readdirSync(t.root)).not.toContain(keyOf(first.payload));
-    t.publish(bundle(first.payload.version, "A", CONTRACT, { generation: 4 }));
-    await again.hot.check();
-    expect(await text(await again.hot.serve("app://fleetd/index.html"))).toBe("<html>A</html>");
-  });
-
   it("is where a failing page goes back to, and stays there offline across relaunches", async () => {
     const t = setup();
     const { hot } = t.open();

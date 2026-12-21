@@ -52,16 +52,6 @@ interface CachedPlain {
 }
 
 const plainCache = new WeakMap<ChatMessage, CachedPlain>();
-const rawFoldCache = new WeakMap<ChatMessage, string>();
-
-const rawFoldOf = (m: ChatMessage): string => {
-  let cached = rawFoldCache.get(m);
-  if (cached === undefined) {
-    cached = fold(m.text);
-    rawFoldCache.set(m, cached);
-  }
-  return cached;
-};
 
 const plainOf = (m: ChatMessage, blocks: boolean): CachedPlain => {
   const cached = plainCache.get(m);
@@ -96,46 +86,18 @@ export const snippetOf = (text: string, query: string, blocks: boolean): { snipp
   return cutSnippet(plain, fold(plain), needle, query.length);
 };
 
-/** Insert `hit` into a newest-first array capped at MAX_HITS; returns the updated cutoff timestamp when full. */
-const insertHit = (hits: MessageHit[], hit: MessageHit): string | undefined => {
-  let lo = 0;
-  let hi = hits.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >>> 1;
-    if (hits[mid]!.at >= hit.at) lo = mid + 1;
-    else hi = mid;
-  }
-  if (lo >= MAX_HITS) return hits[MAX_HITS - 1]!.at;
-  hits.splice(lo, 0, hit);
-  if (hits.length > MAX_HITS) hits.length = MAX_HITS;
-  return hits.length === MAX_HITS ? hits[MAX_HITS - 1]!.at : undefined;
-};
-
 /** Every held message that says `query`, newest first, each once. */
 export const searchMessages = (sources: Readonly<Record<Key, readonly ChatMessage[]>>, query: string): readonly MessageHit[] => {
   if (query === "") return [];
   const needle = fold(query);
   const queryLen = query.length;
-  // Order chats by their newest message first so the top-MAX_HITS cutoff tightens immediately and skips older
-  // messages without calling rawFoldOf/plainOf (critical for short 1–2 char queries across thousands of messages).
-  const chats: { key: Key; messages: readonly ChatMessage[]; newest: string }[] = [];
-  for (const key in sources) {
-    const messages = sources[key];
-    if (messages === undefined || messages.length === 0) continue;
-    let newest = messages[messages.length - 1]!.createdAt;
-    const first = messages[0]!.createdAt;
-    if (first > newest) newest = first;
-    chats.push({ key, messages, newest });
-  }
-  chats.sort((a, b) => (b.newest > a.newest ? 1 : b.newest < a.newest ? -1 : 0));
   const seen = new Set<string>();
   const hits: MessageHit[] = [];
-  let cutoffAt: string | undefined;
-  for (let c = 0; c < chats.length; c++) {
-    const { key, messages } = chats[c]!;
-    for (let i = messages.length - 1; i >= 0; i--) {
+  for (const key in sources) {
+    const messages = sources[key];
+    if (messages === undefined) continue;
+    for (let i = 0; i < messages.length; i++) {
       const m = messages[i]!;
-      if (cutoffAt !== undefined && m.createdAt <= cutoffAt) continue;
       if (m.state === "streaming" || seen.has(m.messageId)) continue;
       seen.add(m.messageId);
       const blocks = m.author !== "human";
@@ -144,14 +106,12 @@ export const searchMessages = (sources: Readonly<Record<Key, readonly ChatMessag
       if (cached !== undefined) {
         entry = cached;
       } else {
-        if ((!blocks || !m.text.includes("fleetd-block")) && !couldMatch(rawFoldOf(m), needle)) continue;
+        if ((!blocks || !m.text.includes("fleetd-block")) && !couldMatch(fold(m.text), needle)) continue;
         entry = plainOf(m, blocks);
       }
       const found = cutSnippet(entry.plain, entry.folded, needle, queryLen);
-      if (found !== undefined) {
-        cutoffAt = insertHit(hits, { key, messageId: m.messageId, seq: m.seq, at: m.createdAt, author: m.author, ...found });
-      }
+      if (found !== undefined) hits.push({ key, messageId: m.messageId, seq: m.seq, at: m.createdAt, author: m.author, ...found });
     }
   }
-  return hits;
+  return hits.sort((a, b) => (b.at > a.at ? 1 : b.at < a.at ? -1 : 0)).slice(0, MAX_HITS);
 };

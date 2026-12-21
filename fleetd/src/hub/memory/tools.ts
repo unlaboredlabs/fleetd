@@ -17,9 +17,9 @@ import { settingsPath } from "../../shared/settings_path.ts";
 import { mayChangeBot } from "../api/bot_admin.ts";
 import { nowMs } from "../store/time.ts";
 import { changed } from "./calls.ts";
-import { getMemoryChange, listProjectMemoryChanges, listUserMemoryChanges, notesByTopic, updateMemoryChange, userRefreshSource, visibleItemTo } from "./changes_store.ts";
+import { getMemoryChange, listProjectMemoryChanges, listUserMemoryChanges, updateMemoryChange, userRefreshSource, visibleItemTo } from "./changes_store.ts";
 import { activePeople, isIndexLine, linesOf, Memory, projectTarget, type Target, type You, youTarget, userTarget } from "./index.ts";
-import { authors, authorsByTopic, held, personRef, taught } from "./lines.ts";
+import { authors, held, personRef, taught } from "./lines.ts";
 import { registerImportAndRefresh } from "./import.ts";
 import { refreshedSummary } from "./refresh_rules.ts";
 import { lineItems, listed, putLineItems } from "./refresh_store.ts";
@@ -173,16 +173,10 @@ export function register(tools: Registry): void {
   tools.add("memory_get", (hub, caller, input) => {
     const memory = Memory.of(hub);
     const own = youTarget(mine(hub, caller));
-    const userNotes = own ? notesByTopic(hub.db, "user", undefined, own.person) : undefined;
-    const user: MemoryFile = own
-      ? memory.file(own, userNotes!.get(undefined) ?? [])
-      : { scope: "user", text: "", chars: 0, cap: memory.caps.user, notes: [] };
-    const userFiles = own
-      ? memory.topicsOf(own).map((topic) => memory.file(userTarget(own.person, topic), userNotes!.get(topic) ?? []))
-      : [];
-    const tidy = own?.person === undefined ? undefined : getTidy(hub.db, own.person);
-    const tidied = own?.person === undefined ? undefined : lastTidied(hub, own.person, tidy);
-    const tidyRun = tidy?.lastRun;
+    const user: MemoryFile = own ? memory.file(own) : { scope: "user", text: "", chars: 0, cap: memory.caps.user, notes: [] };
+    const userFiles = own ? memory.topicsOf(own).map((topic) => memory.file(userTarget(own.person, topic))) : [];
+    const tidied = own?.person === undefined ? undefined : lastTidied(hub, own.person);
+    const tidyRun = own?.person === undefined ? undefined : getTidy(hub.db, own.person).lastRun;
     const yours = { user, ...(userFiles.length ? { userFiles } : {}), ...(tidied ? { tidied } : {}), ...(tidyRun ? { tidyRun } : {}) };
     const r = input.projectRef;
     if (!r) {
@@ -190,11 +184,9 @@ export function register(tools: Registry): void {
       return { ...yours, changes, caps: memory.caps, next: "memory_get with projectRef adds that bot's MEMORY.md and topic files." };
     }
     knownProject(hub, caller, r, "read");
-    const projectNotes = notesByTopic(hub.db, "project", r, undefined);
-    const authorsFor = authorsByTopic(hub.db, r);
     const files = [undefined, ...memory.topics(r)].map((topic) => {
-      const file = memory.file(projectTarget(r, topic), projectNotes.get(topic) ?? []);
-      const taughtBy = authorsFor(topic, file.text);
+      const file = memory.file(projectTarget(r, topic));
+      const taughtBy = authors(hub.db, r, topic, file.text);
       return taughtBy.length > 0 ? { ...file, authors: taughtBy } : file;
     });
     const waiting = held(hub, r);
@@ -204,7 +196,7 @@ export function register(tools: Registry): void {
       files,
       changes,
       ...(waiting.length > 0 ? { held: waiting } : {}),
-      projectChars: files.reduce((n, f) => n + f.chars, 0),
+      projectChars: memory.projectChars(r),
       projectCap: memory.caps.project,
       caps: memory.caps,
     };

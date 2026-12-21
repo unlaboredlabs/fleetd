@@ -7,7 +7,7 @@
 // `OP_SERVICE_ACCOUNT_TOKEN` of their own.
 import type { OnePasswordToken } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
-import { startedBy } from "../claude_accounts/index.ts";
+import { ClaudeAccountStore, type Whose, whoseForTask } from "../claude_accounts/index.ts";
 import { linked, nodeCan, sessionCall } from "../link/node_port.ts";
 import type { HubDb } from "../store/db.ts";
 import { CAP_ONEPASSWORD } from "./caps.ts";
@@ -25,19 +25,6 @@ export function token(db: HubDb, person: string): OnePasswordToken | undefined {
   }
 }
 
-/** Every person's saved token in one query. */
-export function allTokens(db: HubDb): Map<string, OnePasswordToken> {
-  const out = new Map<string, OnePasswordToken>();
-  for (const row of db.conn.query<{ person_id: string; data: string }, []>("SELECT person_id, data FROM onepassword_tokens").all()) {
-    try {
-      out.set(row.person_id, JSON.parse(row.data) as OnePasswordToken);
-    } catch {
-      // ignore malformed row
-    }
-  }
-  return out;
-}
-
 export function putToken(db: HubDb, person: string, t: OnePasswordToken): void {
   db.conn
     .query("INSERT INTO onepassword_tokens (person_id, data) VALUES (?, ?) ON CONFLICT (person_id) DO UPDATE SET data = excluded.data")
@@ -48,16 +35,21 @@ export function removeToken(db: HubDb, person: string): void {
   db.conn.query("DELETE FROM onepassword_tokens WHERE person_id = ?").run(person);
 }
 
+/**
+ * `whose` work's person, when their token is held on `machine`. A machine the hub no longer records as holding it
+ * may still have an old one on disk: no launch there names the person, so it is never used.
+ */
+function theirs(db: HubDb, whose: Whose, machine: string): string | undefined {
+  if (!("person" in whose)) return undefined;
+  const held = token(db, whose.person);
+  return held?.sealedOn.some((s) => s.machineId === machine) ? whose.person : undefined;
+}
+
 /** The person whose token a task of `order`, launched on `machine`, falls back on: whoever started the order. */
 export function forTask(db: HubDb, order: string | undefined, machine: string): string | undefined {
-  if (order === undefined) return undefined;
   try {
-    const started = startedBy(db, order);
-    if (started === undefined) return undefined;
-    const active = db.conn.query<{ x: number }, [string]>("SELECT 1 AS x FROM people WHERE person_id = ? AND removed_ms IS NULL").get(started);
-    if (!active) return undefined;
-    const held = token(db, started);
-    return held?.sealedOn.some((s) => s.machineId === machine) ? started : undefined;
+    const setup = new ClaudeAccountStore(db).setup();
+    return theirs(db, whoseForTask(db, setup, order), machine);
   } catch {
     return undefined;
   }
@@ -68,16 +60,14 @@ export const ready = (hub: Hub, m: string) => linked(hub, m) && nodeCan(hub, m, 
 
 /** Each online node of `machines` forgets the person's token. */
 export async function forget(hub: Hub, person: string, machines: string[]): Promise<void> {
-  await Promise.all(
-    machines.map(async (m) => {
-      if (!ready(hub, m)) return;
-      try {
-        await sessionCall(hub, m, { op: "onepassword_token", personId: person });
-      } catch (e) {
-        console.warn(`1Password token of ${person} not forgotten on ${m}:`, (e as Error).message);
-      }
-    }),
-  );
+  for (const m of machines) {
+    if (!ready(hub, m)) continue;
+    try {
+      await sessionCall(hub, m, { op: "onepassword_token", personId: person });
+    } catch (e) {
+      console.warn(`1Password token of ${person} not forgotten on ${m}:`, (e as Error).message);
+    }
+  }
 }
 
 /** Forgets a removed person's token everywhere (`person_remove`). */

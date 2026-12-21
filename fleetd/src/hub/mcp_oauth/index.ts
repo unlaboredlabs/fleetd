@@ -201,48 +201,15 @@ function say(hub: Hub, row: Row, label: string, detail?: string, broken?: string
 /** Where a person signs the server in again. */
 const reconnectAt = (_row: Row) => "Connections";
 
-/** Every machine that runs at least one bot, sorted ascending (same order as `projectsList()`). */
-function distinctProjectMachines(hub: Hub): string[] {
-  return hub.db.conn
-    .query<{ machine_id: string }, []>("SELECT DISTINCT machine_id FROM projects")
-    .all()
-    .map((r) => r.machine_id)
-    .sort();
-}
-
 /** The machines that keep the server's token: its bot's, or, for the team's, every machine a bot runs on. */
 export function machinesOf(hub: Hub, row: Row): string[] {
   const own = projectOfRow(row);
   if (own) return [own.machineId];
-  return distinctProjectMachines(hub);
+  return [...new Set(store(hub).projectsList().map((p) => p.machineId))].sort();
 }
 
 /** The fingerprint a node answers for the header holding `access`: what it keeps, unopened. */
 const printOf = (access: string) => createHash("sha256").update(`Bearer ${access}`).digest("hex").slice(0, 8);
-
-const PRINT_CACHE_MAX = 512;
-const printCaches = new WeakMap<Hub, Map<string, string>>();
-const sealedKey = (sealed: Uint8Array) => createHash("sha256").update(sealed).digest("base64");
-
-function rememberPrint(hub: Hub, sealed: Uint8Array, print: string): void {
-  let cache = printCaches.get(hub);
-  if (!cache) {
-    cache = new Map();
-    printCaches.set(hub, cache);
-  }
-  if (cache.size >= PRINT_CACHE_MAX) cache.clear();
-  cache.set(sealedKey(sealed), print);
-}
-
-/** Cached public 8-char fingerprint of a hub-sealed access token (never caches the plaintext token). */
-function printOfSealed(hub: Hub, sealed: Uint8Array): string {
-  const key = sealedKey(sealed);
-  const cached = printCaches.get(hub)?.get(key);
-  if (cached !== undefined) return cached;
-  const print = printOf(openOwn(hub, sealed));
-  rememberPrint(hub, sealed, print);
-  return print;
-}
 
 const reachable = (hub: Hub, m: string) => linked(hub, m) && nodeCan(hub, m, CAP_MCP_SERVERS);
 
@@ -253,61 +220,19 @@ export function urlOf(s: McpServer): [string, boolean] | undefined {
   return undefined;
 }
 
-/** One token change at a time per server name: a renewal, sign-in or carry-over for one server serialize, while distinct servers proceed concurrently. */
-const locks = new WeakMap<Hub, Map<string, Promise<unknown>>>();
-async function oneFor<T>(hub: Hub, name: string, f: () => Promise<T>): Promise<T> {
-  let map = locks.get(hub);
-  if (!map) {
-    map = new Map();
-    locks.set(hub, map);
-  }
-  const before = map.get(name) ?? Promise.resolve();
+/** One token change at a time, hub-wide: a renewal and a sign-in of one server would each replace the other's tokens. */
+const locks = new WeakMap<Hub, Promise<unknown>>();
+async function one<T>(hub: Hub, f: () => Promise<T>): Promise<T> {
+  const before = locks.get(hub) ?? Promise.resolve();
   let release!: () => void;
   const mine = new Promise<void>((r) => (release = r));
-  const tail = before.then(() => mine);
-  map.set(name, tail);
+  locks.set(hub, before.then(() => mine));
   await before.catch(() => {});
   try {
     return await f();
   } finally {
     release();
-    if (map.get(name) === tail) map.delete(name);
   }
-}
-
-const RENEW_CONCURRENCY = 16;
-
-async function runPool<T>(items: readonly T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> {
-  if (items.length === 0) return;
-  let next = 0;
-  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (true) {
-      const i = next++;
-      if (i >= items.length) return;
-      await fn(items[i]!);
-    }
-  });
-  await Promise.all(workers);
-}
-
-type PushContext = {
-  globalMachines?: string[];
-  boxKeys?: Map<string, Uint8Array | null>;
-  servers?: Map<string, McpServer>;
-};
-
-const serverMapKey = (scope: McpScope, name: string) => {
-  const [m, p] = scopeKey(scope);
-  return `${m}\u0000${p}\u0000${name}`;
-};
-
-function boxPubOf(hub: Hub, m: string, ctx?: PushContext): Uint8Array | undefined {
-  if (ctx?.boxKeys?.has(m)) return ctx.boxKeys.get(m) ?? undefined;
-  const boxKey = store(hub).machineGet(m)?.boxPubKey;
-  const pub = boxKey ? Buffer.from(boxKey, "base64") : undefined;
-  const valid = pub && pub.length === 32 ? new Uint8Array(pub) : undefined;
-  ctx?.boxKeys?.set(m, valid ?? null);
-  return valid;
 }
 
 export type Started = { signIn: string } | { needsClient: string };
@@ -369,7 +294,7 @@ export async function start(hub: Hub, server: McpServer, redirect: string, own?:
     st = returnState(st, via);
   }
   const url = oauth.authorizeUrl(client.authorizationEndpoint, client.clientId, client.redirectUri, challenge, st, client.scope, client.resource);
-  return oneFor(hub, server.name, async () => {
+  return one(hub, async () => {
     const row: Row = getRow(hub, server.scope, server.name) ?? { scope: server.scope, name: server.name, record: {} };
     const ownId = client.registered ? undefined : client.clientId;
     row.record.pending = { client, verifier, startedMs: hub.clock.now() };
@@ -388,17 +313,8 @@ export async function start(hub: Hub, server: McpServer, redirect: string, own?:
 export type Finished = { connected: string; onMachine: boolean } | { failed: string; name?: string };
 
 /** The service sent the browser back with `state` and a `code`, or an `error`: trades the code for the tokens. */
-export async function finish(hub: Hub, st: string, code: string | undefined, error: string | undefined): Promise<Finished> {
-  let initial: Row | undefined;
-  try {
-    initial = byState(hub, st);
-  } catch (e) {
-    return { failed: `The workspace can't read its sign-ins: ${(e as Error).message}` };
-  }
-  if (!initial) {
-    return { failed: "This sign-in link was already used, or replaced by a newer one. Start the sign-in again from fleetd." };
-  }
-  return oneFor(hub, initial.name, async () => {
+export function finish(hub: Hub, st: string, code: string | undefined, error: string | undefined): Promise<Finished> {
+  return one(hub, async () => {
     let row: Row | undefined;
     try {
       row = byState(hub, st);
@@ -476,7 +392,6 @@ async function exchange(hub: Hub, row: Row, code: string | undefined, error: str
 /** Seals new tokens in the row: a refresh token the service didn't replace stays. */
 function keepTokens(hub: Hub, row: Row, tokens: oauth.Tokens, at: number): void {
   row.access = sealOwn(hub, tokens.access);
-  rememberPrint(hub, row.access, printOf(tokens.access));
   if (tokens.refresh !== undefined) row.refresh = sealOwn(hub, tokens.refresh);
   row.record.lifetimeMs = tokens.expiresIn !== undefined ? tokens.expiresIn * 1000 : undefined;
   row.record.expiresMs = tokens.expiresIn !== undefined ? at + tokens.expiresIn * 1000 : undefined;
@@ -491,63 +406,51 @@ function keepTokens(hub: Hub, row: Row, tokens: oauth.Tokens, at: number): void 
  * one offline gets it on a later round of the renewal loop. A bot's server needs its one machine (else it throws);
  * the team's throws only when it reached none.
  */
-export function push(hub: Hub, row: Row): Promise<void> {
-  return pushWith(hub, row);
-}
-
-async function pushWith(hub: Hub, row: Row, ctx?: PushContext): Promise<void> {
+export async function push(hub: Hub, row: Row): Promise<void> {
   const own = projectOfRow(row);
   if (own) nodeReady(hub, own.machineId);
   if (!row.access) throw new Error("no token to hand over");
   const access = openOwn(hub, row.access);
   const print = printOf(access);
-  rememberPrint(hub, row.access, print);
   const server = mcpServers(hub).get(row.scope, row.name);
   if (!server) throw new Error("the server was removed");
   const holding = (server.headers ?? []).find((v) => isToken("header", v.name))?.sealedOn ?? [];
-  const heldSet = new Set(holding.filter((x) => x.fingerprint === print).map((x) => x.machineId));
-  const machines = own ? [own.machineId] : (ctx?.globalMachines ?? distinctProjectMachines(hub));
-  const bearerBytes = new TextEncoder().encode(`Bearer ${access}`);
-  const scope = secretScope(row.scope);
-
-  type Outcome = { kind: "skip" } | { kind: "held"; machineId: string; fingerprint: string } | { kind: "missed"; message: string };
-  const outcomes = await Promise.all(
-    machines.map(async (m): Promise<Outcome> => {
-      if (heldSet.has(m)) return { kind: "skip" };
-      if (!reachable(hub, m)) return { kind: "missed", message: `${m} is offline` };
-      const pub = boxPubOf(hub, m, ctx);
-      if (!pub) return { kind: "missed", message: `${m} has no box key to seal the token to` };
-      const sealedBox = Buffer.from(seal(pub, bearerBytes)).toString("base64");
-      try {
-        const out = await sessionCall(hub, m, {
-          op: "mcp_secrets",
-          scope,
-          server: row.name,
-          set: [{ field: "header", name: OAUTH_HEADER, sealed: sealedBox }],
-          keep: othersOn(server, m),
-        });
-        const saved = (out.secrets as { field: string; name: string; fingerprint: string }[] | undefined) ?? [];
-        const fingerprint = saved.find((x) => x.field === "header" && x.name === OAUTH_HEADER)?.fingerprint;
-        if (!fingerprint) throw new Error(`${m} didn't keep the token`);
-        return { kind: "held", machineId: m, fingerprint };
-      } catch (e) {
-        if (own) throw e;
-        return { kind: "missed", message: `${m}: ${(e as Error).message}` };
-      }
-    }),
-  );
-
   const held: { machineId: string; fingerprint: string }[] = [];
   const missed: string[] = [];
-  for (const o of outcomes) {
-    if (o.kind === "held") held.push({ machineId: o.machineId, fingerprint: o.fingerprint });
-    else if (o.kind === "missed") missed.push(o.message);
+  for (const m of machinesOf(hub, row)) {
+    if (holding.some((x) => x.machineId === m && x.fingerprint === print)) continue;
+    if (!reachable(hub, m)) {
+      missed.push(`${m} is offline`);
+      continue;
+    }
+    const boxKey = store(hub).machineGet(m)?.boxPubKey;
+    const pub = boxKey ? Buffer.from(boxKey, "base64") : undefined;
+    if (!pub || pub.length !== 32) {
+      missed.push(`${m} has no box key to seal the token to`);
+      continue;
+    }
+    const sealedBox = Buffer.from(seal(new Uint8Array(pub), new TextEncoder().encode(`Bearer ${access}`))).toString("base64");
+    try {
+      const out = await sessionCall(hub, m, {
+        op: "mcp_secrets",
+        scope: secretScope(row.scope),
+        server: row.name,
+        set: [{ field: "header", name: OAUTH_HEADER, sealed: sealedBox }],
+        keep: othersOn(server, m),
+      });
+      const saved = (out.secrets as { field: string; name: string; fingerprint: string }[] | undefined) ?? [];
+      const fingerprint = saved.find((x) => x.field === "header" && x.name === OAUTH_HEADER)?.fingerprint;
+      if (!fingerprint) throw new Error(`${m} didn't keep the token`);
+      held.push({ machineId: m, fingerprint });
+    } catch (e) {
+      if (own) throw e;
+      missed.push(`${m}: ${(e as Error).message}`);
+    }
   }
   if (held.length > 0) {
     updateServer(hub, row.scope, row.name, (s) => {
       const before = (s.headers ?? []).find((v) => isToken("header", v.name))?.sealedOn ?? [];
-      const heldIds = new Set(held.map((h) => h.machineId));
-      const sealedOn = [...before.filter((x) => !heldIds.has(x.machineId)), ...held].sort((x, y) => (x.machineId < y.machineId ? -1 : 1));
+      const sealedOn = [...before.filter((x) => !held.some((h) => h.machineId === x.machineId)), ...held].sort((x, y) => (x.machineId < y.machineId ? -1 : 1));
       s.headers = (s.headers ?? []).filter((v) => !isToken("header", v.name));
       s.headers.push({ name: OAUTH_HEADER, kind: "secret", sealedOn });
     });
@@ -576,18 +479,15 @@ export async function erase(hub: Hub, row: Row): Promise<void> {
   if (!server || row.access || !holding) return;
   const own = projectOfRow(row);
   if (own) nodeReady(hub, own.machineId);
-  const scope = secretScope(row.scope);
-  const targets = (holding.sealedOn ?? []).map((x) => x.machineId).filter((m) => reachable(hub, m));
-  const gone = await Promise.all(
-    targets.map(async (m) => {
-      await sessionCall(hub, m, { op: "mcp_secrets", scope, server: row.name, set: [], keep: othersOn(server, m) });
-      return m;
-    }),
-  );
-  const goneSet = new Set(gone);
+  const gone: string[] = [];
+  for (const { machineId: m } of holding.sealedOn ?? []) {
+    if (!reachable(hub, m)) continue;
+    await sessionCall(hub, m, { op: "mcp_secrets", scope: secretScope(row.scope), server: row.name, set: [], keep: othersOn(server, m) });
+    gone.push(m);
+  }
   updateServer(hub, row.scope, row.name, (s) => {
     const token = (s.headers ?? []).find((v) => isToken("header", v.name));
-    const left = (token?.sealedOn ?? []).filter((x) => !goneSet.has(x.machineId));
+    const left = (token?.sealedOn ?? []).filter((x) => !gone.includes(x.machineId));
     s.headers = (s.headers ?? []).filter((v) => !isToken("header", v.name));
     if (left.length > 0) s.headers.push({ name: OAUTH_HEADER, kind: "secret", sealedOn: left });
   });
@@ -626,11 +526,7 @@ async function signOut(hub: Hub, row: Row, problem: string): Promise<void> {
 export type Renewed = "yes" | "later" | "signed_out";
 
 /** Renews the server's access token with its refresh token, and hands the new one to the machine. */
-export function renew(hub: Hub, row: Row): Promise<Renewed> {
-  return renewWith(hub, row);
-}
-
-async function renewWith(hub: Hub, row: Row, ctx?: PushContext): Promise<Renewed> {
+export async function renew(hub: Hub, row: Row): Promise<Renewed> {
   const at = hub.clock.now();
   const client = row.record.client;
   if (!client) return "signed_out";
@@ -681,7 +577,7 @@ async function renewWith(hub: Hub, row: Row, ctx?: PushContext): Promise<Renewed
   });
   if (told) say(hub, row, `${row.name} works again`, "The lead can use it.");
   try {
-    await pushWith(hub, row, ctx);
+    await push(hub, row);
   } catch (e) {
     console.info(`a renewed MCP token waits for its machine (${row.name}): ${(e as Error).message}`);
   }
@@ -741,24 +637,13 @@ const serviceOf = (s: McpServer) => `${s.name}\u0000${JSON.stringify(transportOf
  * to every bot's machine. One with a key of its own stays the bot's: its key is sealed under the bot's scope. */
 export async function carryOver(hub: Hub): Promise<void> {
   const byService = new Map<string, McpServer[]>();
-  for (const server of mcpServers(hub).perBotOauth()) {
-    if (server.oauth && teamable(server)) {
-      const key = serviceOf(server);
-      const list = byService.get(key);
-      if (list) list.push(server);
-      else byService.set(key, [server]);
-    }
+  for (const server of mcpServers(hub).perBot()) {
+    if (server.oauth && teamable(server)) byService.set(serviceOf(server), [...(byService.get(serviceOf(server)) ?? []), server]);
   }
-  if (byService.size === 0) return;
-  const ctx: PushContext = { globalMachines: distinctProjectMachines(hub), boxKeys: new Map() };
-  await Promise.all(
-    [...byService.values()].map(async (servers) => {
-      const row = await oneFor(hub, servers[0]!.name, async () => toTeam(hub, servers));
-      if (row?.access) {
-        await pushWith(hub, row, ctx).catch((e) => console.info(`a team sign-in's token waits for its machines (${row.name}): ${(e as Error).message}`));
-      }
-    }),
-  );
+  for (const servers of byService.values()) {
+    const row = await one(hub, async () => toTeam(hub, servers));
+    if (row?.access) await push(hub, row).catch((e) => console.info(`a team sign-in's token waits for its machines (${row.name}): ${(e as Error).message}`));
+  }
 }
 
 /** A server that signs in with an account and has no key of its own, which the team connects once. */
@@ -772,16 +657,15 @@ export const teamable = (s: McpServer) =>
 export async function teamScope(hub: Hub, server: McpServer, by?: string): Promise<McpServer> {
   const at = server.scope;
   if (at.kind === "global" || !teamable(server)) return server;
-  const key = serviceOf(server);
   const same = mcpServers(hub)
-    .perBotOauth()
-    .filter((s) => serviceOf(s) === key && s.oauth !== undefined && teamable(s));
-  if (!same.some((s) => s.scope.kind === "project" && s.scope.machineId === at.machineId && s.scope.projectId === at.projectId)) {
-    const current = mcpServers(hub).get(at, server.name);
-    if (current && serviceOf(current) === key) same.push(current);
-  }
+    .perBot()
+    .filter(
+      (s) =>
+        serviceOf(s) === serviceOf(server) &&
+        ((s.oauth !== undefined && teamable(s)) || (s.scope.kind === "project" && s.scope.machineId === at.machineId && s.scope.projectId === at.projectId)),
+    );
   const had = mcpServers(hub).get(TEAM, server.name);
-  const row = await oneFor(hub, server.name, async () => toTeam(hub, same));
+  const row = await one(hub, async () => toTeam(hub, same));
   if (row?.access) await push(hub, row).catch(() => {});
   // The team's only when the bot's went to it; else (the team keeps a server of that name of its own) the bot's.
   const team = mcpServers(hub).get(TEAM, server.name);
@@ -811,43 +695,21 @@ export async function renewDue(hub: Hub): Promise<void> {
     console.warn("MCP sign-ins not read:", e);
     return;
   }
-  if (rows.length === 0) return;
-  const servers = new Map<string, McpServer>();
-  for (const s of mcpServers(hub).withOauth()) servers.set(serverMapKey(s.scope, s.name), s);
-  const ctx: PushContext = { globalMachines: distinctProjectMachines(hub), boxKeys: new Map(), servers };
-  const at = hub.clock.now();
-  const work = rows.filter((r) => rowNeedsWork(hub, r, at, ctx));
-  if (work.length === 0) return;
-  await runPool(work, RENEW_CONCURRENCY, async (listed) => {
-    await oneFor(hub, listed.name, async () => {
+  for (const listed of rows) {
+    await one(hub, async () => {
       // Read again under the lock: a callback may have changed it.
       const row = getRow(hub, listed.scope, listed.name);
       if (!row) return;
       try {
-        await renewOne(hub, row, ctx);
+        await renewOne(hub, row);
       } catch (e) {
         console.warn(`MCP sign-in not renewed (${row.name}): ${(e as Error).message}`);
       }
     });
-  });
-}
-
-function rowNeedsWork(hub: Hub, row: Row, at: number, ctx: PushContext): boolean {
-  if (row.record.pending && at - row.record.pending.startedMs > PENDING_MS) return true;
-  if (!row.access) {
-    const server = ctx.servers?.get(serverMapKey(row.scope, row.name)) ?? mcpServers(hub).get(row.scope, row.name);
-    return (server?.headers ?? []).some((v) => isToken("header", v.name));
-  }
-  if (due(row.record, at) && (row.record.retryMs === undefined || row.record.retryMs <= at)) return true;
-  if (!row.record.pushed) return true;
-  try {
-    return lacking(hub, row, ctx, true);
-  } catch {
-    return true;
   }
 }
 
-async function renewOne(hub: Hub, row: Row, ctx?: PushContext): Promise<void> {
+async function renewOne(hub: Hub, row: Row): Promise<void> {
   const at = hub.clock.now();
   if (row.record.pending && at - row.record.pending.startedMs > PENDING_MS) {
     delete row.record.pending;
@@ -863,25 +725,20 @@ async function renewOne(hub: Hub, row: Row, ctx?: PushContext): Promise<void> {
     await erase(hub, row).catch(() => {});
     return;
   }
-  if (due(row.record, at) && (row.record.retryMs === undefined || row.record.retryMs <= at)) await renewWith(hub, row, ctx);
-  if (row.access && (!row.record.pushed || lacking(hub, row, ctx))) {
+  if (due(row.record, at) && (row.record.retryMs === undefined || row.record.retryMs <= at)) await renew(hub, row);
+  if (row.access && (!row.record.pushed || lacking(hub, row))) {
     // A machine offline now, or one that has run a bot only since, gets it on a later round.
-    await pushWith(hub, row, ctx).catch(() => {});
+    await push(hub, row).catch(() => {});
   }
 }
 
 /** A machine that keeps the server's token (`machinesOf`) doesn't hold the current one: one that got its first bot
  * since the last push. */
-function lacking(hub: Hub, row: Row, ctx?: PushContext, useSnapshot = false): boolean {
+function lacking(hub: Hub, row: Row): boolean {
   if (!row.access) return false;
-  const print = printOfSealed(hub, row.access);
-  const server = useSnapshot
-    ? (ctx?.servers?.get(serverMapKey(row.scope, row.name)) ?? mcpServers(hub).get(row.scope, row.name))
-    : mcpServers(hub).get(row.scope, row.name);
-  const holding = (server?.headers ?? []).find((v) => isToken("header", v.name))?.sealedOn ?? [];
-  const own = projectOfRow(row);
-  const machines = own ? [own.machineId] : (ctx?.globalMachines ?? distinctProjectMachines(hub));
-  return machines.some((m) => !holding.some((x) => x.machineId === m && x.fingerprint === print));
+  const print = printOf(openOwn(hub, row.access));
+  const holding = (mcpServers(hub).get(row.scope, row.name)?.headers ?? []).find((v) => isToken("header", v.name))?.sealedOn ?? [];
+  return machinesOf(hub, row).some((m) => !holding.some((x) => x.machineId === m && x.fingerprint === print));
 }
 
 /**
@@ -889,7 +746,7 @@ function lacking(hub: Hub, row: Row, ctx?: PushContext, useSnapshot = false): bo
  * offers it.
  */
 export function forget(hub: Hub, scope: McpScope, name: string): Promise<void> {
-  return oneFor(hub, name, async () => {
+  return one(hub, async () => {
     let row: Row | undefined;
     try {
       row = getRow(hub, scope, name);
@@ -922,7 +779,7 @@ export function forget(hub: Hub, scope: McpScope, name: string): Promise<void> {
  * machines that still lack it, and the agent tries that one.
  */
 async function superseded(hub: Hub, row: Row, stale: string | undefined): Promise<boolean> {
-  if (stale === undefined || !row.access || printOfSealed(hub, row.access) === stale) return false;
+  if (stale === undefined || !row.access || printOf(openOwn(hub, row.access)) === stale) return false;
   await push(hub, row).catch((e) => console.info(`a renewed MCP token waits for its machine (${row.name}): ${(e as Error).message}`));
   return true;
 }
@@ -930,7 +787,7 @@ async function superseded(hub: Hub, row: Row, stale: string | undefined): Promis
 /** Renews the server's token now, as when the server turned the token away before it was due: unless `stale`, the
  * token it turned away, is older than the hub's current one (`superseded`). */
 export function renewNow(hub: Hub, scope: McpScope, name: string, stale?: string): Promise<Renewed> {
-  return oneFor(hub, name, async () => {
+  return one(hub, async () => {
     const row = getRow(hub, scope, name);
     if (!row?.access) return "signed_out";
     if (await superseded(hub, row, stale)) return "yes";
@@ -945,7 +802,7 @@ export function renewNow(hub: Hub, scope: McpScope, name: string, stale?: string
  * never signs out.
  */
 export function turnedAway(hub: Hub, scope: McpScope, name: string, stale?: string): Promise<Renewed> {
-  return oneFor(hub, name, async (): Promise<Renewed> => {
+  return one(hub, async (): Promise<Renewed> => {
     const row = getRow(hub, scope, name);
     if (!row?.access) return "signed_out";
     if (await superseded(hub, row, stale)) return "yes";

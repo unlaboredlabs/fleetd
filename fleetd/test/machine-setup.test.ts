@@ -212,17 +212,6 @@ test("only an admin's device adds or removes", async () => {
   expect(ran).toEqual([]);
 });
 
-test("provider status asks only readable machines that run agents", async () => {
-  for (const machineId of ["signed", "screens", "hidden"]) {
-    store(t.hub).machineUpsert({ machineId, name: machineId, status: "online", lastSeenAt: new Date().toISOString(), nodeVersion: "1" });
-  }
-  t.hub.db.conn.query("INSERT INTO machine_roles (machine_id, agents, sessions) VALUES ('screens', 0, 1)").run();
-  const reader: Caller = { ...admin, grants: [{ role: "read", machines: ["signed", "screens"] }] };
-  const result = await call("antigravity_status", {}, reader);
-  expect(result.machines).toEqual([{ machineId: "signed", checked: true, signedIn: "Google AI Pro" }]);
-  expect(statusAsked).toEqual(["signed"]);
-});
-
 test("a machine that runs leads is removed without force, keeps its bots, and tells open apps", async () => {
   store(t.hub).machineUpsert({ machineId: "lab-a", name: "lab-a", tags: [], status: "online", lastSeenAt: new Date().toISOString(), nodeVersion: "1" } as never);
   t.hub.db.conn.query("INSERT INTO node_keys (machine_id, pub_key) VALUES ('lab-a', 'k')").run();

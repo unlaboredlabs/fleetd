@@ -36,7 +36,7 @@ sign)
     ${served[0]:+--served "${served[0]}"} ${RELEASE_SHA:+--commit "$RELEASE_SHA"}
   # The same updates signed with another certificate's key are new ones too.
   echo "cert $(printf '%s\n' "${UPDATES_CERT_PEM:?}" | sha256sum | cut -d' ' -f1)" >> "$out/updates.txt"
-  GZIP=-1 tar -czf "$tarball" -C "$out" .
+  tar -czf "$tarball" -C "$out" .
   ;;
 served)
   tarball="${2:?}"
@@ -45,29 +45,22 @@ served)
   deadline=$((SECONDS + ${SERVED_WAIT_S:-900}))
   # An install id the first stage (about 10%) serves: site/cloudflare/worker.mjs routes 00-1a there.
   client=00000000-0000-4000-8000-000000000000
-  pids=()
-  while read -r platform runtime id; do
-    (
-      while :; do
-        got="$(curl -fsS --max-time 30 "$url" -H "expo-channel-name: $channel" -H "eas-client-id: $client" \
-          -H "expo-runtime-version: $runtime" -H "expo-platform: $platform" -H 'expo-protocol-version: 1' 2>/dev/null |
-          grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4 || true)"
-        if [ "$got" = "$id" ]; then
-          echo "$url serves $platform $runtime its update $id."
-          exit 0
-        fi
-        if [ "$SECONDS" -ge "$deadline" ]; then
-          echo "::error::$url still serves ${got:-no update} to $platform runtime $runtime, not the update $id just published: phones won't get it." >&2
-          exit 1
-        fi
-        sleep 3
-      done
-    ) &
-    pids+=("$!")
-  done < <(tar -xzOf "$tarball" ./updates.txt | grep -E '^(ios|android) ')
-  rc=0
-  for pid in "${pids[@]}"; do wait "$pid" || rc=1; done
-  [ "$rc" = 0 ] || exit "$rc"
+  tar -xzOf "$tarball" ./updates.txt | grep -E '^(ios|android) ' | while read -r platform runtime id; do
+    while :; do
+      got="$(curl -fsS --max-time 30 "$url" -H "expo-channel-name: $channel" -H "eas-client-id: $client" \
+        -H "expo-runtime-version: $runtime" -H "expo-platform: $platform" -H 'expo-protocol-version: 1' 2>/dev/null |
+        grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4 || true)"
+      if [ "$got" = "$id" ]; then
+        echo "$url serves $platform $runtime its update $id."
+        break
+      fi
+      if [ "$SECONDS" -ge "$deadline" ]; then
+        echo "::error::$url still serves ${got:-no update} to $platform runtime $runtime, not the update $id just published: phones won't get it." >&2
+        exit 1
+      fi
+      sleep 20
+    done
+  done
   ;;
 *)
   echo "usage: mobile-update.sh sign <export dir> <channel> <tarball> [<served dir>] | served <tarball> <channel>" >&2

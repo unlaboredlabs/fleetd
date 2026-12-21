@@ -8,7 +8,7 @@ import { selectOrderEvents } from "../../src/data/selectors";
 import { useData, useDataLayer, useToolQuery } from "../../src/data/react";
 import type { HubError, HubEvent } from "../../../shared/hub";
 import { spansInput, type TimeQuery } from "./filters";
-import type { Call, OrderCard, ProfileName, TimeSpansInput, TimeSpansOutput } from "../../../shared/contracts";
+import type { OrderCard, ProfileName } from "../../../shared/contracts";
 import { NO_NAMES, numberCollisions, type Lane, type Names } from "./format";
 import type { DataState } from "../../src/data/store";
 import type { AgentRole, Coverage, InsightRule, Span, SpanKind, ThreadWindowOutput, TimeBreakdownOutput, TimeInsightsOutput } from "./types";
@@ -109,25 +109,6 @@ export const topUp = (prev: Newer, key: string, got: readonly Span[], whole: boo
   return { key, spans: mergeSpans(same ? prev.spans : noSpans, got), ...(at === undefined ? {} : { readMs: at }) };
 };
 
-const BATCH_PAGES = 8;
-const PROGRESS_MS = 100;
-
-export async function readSpanBatch(call: Call, base: TimeSpansInput, after: number | undefined, signal: AbortSignal): Promise<TimeSpansOutput> {
-  const spans: Span[] = [];
-  const started = performance.now();
-  const limit = after === undefined ? 1 : BATCH_PAGES;
-  let cursor = after;
-  signal.throwIfAborted();
-  for (let page = 1; ; page++) {
-    const outcome = await call("time_spans", cursor === undefined ? base : { ...base, afterId: cursor });
-    signal.throwIfAborted();
-    if (!outcome.ok) throw new CallError(outcome.error);
-    spans.push(...outcome.output.spans);
-    cursor = outcome.output.nextAfterId;
-    if (cursor === undefined || page >= limit || performance.now() - started >= PROGRESS_MS) return { ...outcome.output, spans };
-  }
-}
-
 /** The breakdown, the insights and (for an order) every span, page by page. */
 export const useTimeData = (query: TimeQuery): TimeData => {
   const layer = useDataLayer();
@@ -141,7 +122,11 @@ export const useTimeData = (query: TimeQuery): TimeData => {
   // there refetches a query whole, which for ~30 pages would mean ~30 calls per event. A snapshot still resets it.
   const pages = useInfiniteQuery({
     queryKey: ["time_spans", base],
-    queryFn: ({ pageParam, signal }) => readSpanBatch(layer.call, base, pageParam, signal),
+    queryFn: async ({ pageParam }) => {
+      const outcome = await layer.call("time_spans", pageParam === undefined ? base : { ...base, afterId: pageParam });
+      if (!outcome.ok) throw new CallError(outcome.error);
+      return outcome.output;
+    },
     initialPageParam: undefined as number | undefined,
     getNextPageParam: (last) => last.nextAfterId,
     enabled: fresh && query.spans,
@@ -152,10 +137,10 @@ export const useTimeData = (query: TimeQuery): TimeData => {
   // flag alone may never be seen to change.
   const pageCount = pages.data?.pages.length ?? 0;
   useEffect(() => {
-    if (fresh && query.spans && hasNextPage && !isFetchingNextPage && !isError) void fetchNextPage();
-  }, [fresh, query.spans, hasNextPage, isFetchingNextPage, isError, fetchNextPage, pageCount]);
+    if (hasNextPage && !isFetchingNextPage && !isError) void fetchNextPage();
+  }, [hasNextPage, isFetchingNextPage, isError, fetchNextPage, pageCount]);
   const data = pages.data;
-  const loaded = useMemo(() => data?.pages.flatMap((page) => page.spans) ?? noSpans, [data]);
+  const loaded = useMemo(() => data?.pages.reduce<Span[]>((all, p) => mergeSpans(all, p.spans), []) ?? noSpans, [data]);
   const done = data !== undefined && !hasNextPage;
 
   // Then, as the order's events arrive, only what changed: from just before the oldest open span (GPUI's rule).

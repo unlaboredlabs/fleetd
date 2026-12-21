@@ -20,6 +20,15 @@ export function retentionDays(c: Database): number {
   return row?.value ?? DEFAULT_RETENTION_DAYS;
 }
 
+/** Monotonic per-connection write counter so in-place metric mutations invalidate `metrics_get`'s cache at once. */
+const writeGen = new WeakMap<Database, number>();
+export function bumpMetrics(c: Database): void {
+  writeGen.set(c, (writeGen.get(c) ?? 0) + 1);
+}
+export function metricsVersion(c: Database): number {
+  return writeGen.get(c) ?? 0;
+}
+
 /** Deletes up to PRUNE_BATCH landed changes and touches older than the retention; true when there may be more. */
 export function prune(c: Database, nowMs: number): boolean {
   const cutoff = nowMs - retentionDays(c) * DAY_MS;
@@ -36,6 +45,7 @@ export function prune(c: Database, nowMs: number): boolean {
   c.query("DELETE FROM metric_changes WHERE review_passed_ms < ?1").run(cutoff);
   c.query("DELETE FROM metric_pipeline WHERE merged_ms < ?1").run(cutoff);
   pruneReviews(c, cutoff);
+  bumpMetrics(c);
   return merges === PRUNE_BATCH || touches === PRUNE_BATCH;
 }
 
@@ -105,11 +115,13 @@ export function upsertMerge(c: Database, m: MergeRow): void {
     n(m.seenClaim),
     m.src,
   );
+  bumpMetrics(c);
 }
 
 /** A repo the metrics read, created on first sight. */
 export function seeRepo(c: Database, repo: string, host: string): void {
   c.query("INSERT OR IGNORE INTO metric_repos (repo, host) VALUES (?1, ?2)").run(repo, host);
+  bumpMetrics(c);
 }
 
 /** When a Change first passed review: the earliest kept. A Change that already landed takes it too. */
@@ -122,6 +134,7 @@ export function stampReview(c: Database, changeId: string, atMs: number): void {
     `UPDATE metric_merges SET review_passed_ms = (SELECT review_passed_ms FROM metric_changes WHERE change_id = ?1)
      WHERE change_id = ?1 AND review_passed_ms IS NULL`,
   ).run(changeId);
+  bumpMetrics(c);
 }
 
 export function reviewPassed(c: Database, changeId: string): number | undefined {
@@ -137,6 +150,7 @@ export function setRequested(c: Database, workstreamId: string, atMs: number, ba
     `UPDATE metric_merges SET requested_ms = ?2, requested_basis = ?3
      WHERE workstream_id = ?1 AND requested_ms IS NULL`,
   ).run(workstreamId, atMs, basis);
+  bumpMetrics(c);
 }
 
 type MergeSql = {
@@ -328,6 +342,7 @@ export function upsertTouch(c: Database, t: TouchRow): void {
     t.estimated ? 1 : 0,
     t.outside ? 1 : 0,
   );
+  bumpMetrics(c);
 }
 
 type TouchSql = {
@@ -394,6 +409,7 @@ export function addIdentity(c: Database, identity: string, src: string): void {
     `INSERT INTO metric_identities (identity, src) VALUES (?1, ?2)
      ON CONFLICT(identity) DO UPDATE SET src = excluded.src`,
   ).run(identity.trim().toLowerCase(), src);
+  bumpMetrics(c);
 }
 
 /** Where a repo's reviews and comments were last read up to. */
@@ -403,4 +419,5 @@ export function reviewsCursor(c: Database, repo: string): number | undefined {
 
 export function setReviewsCursor(c: Database, repo: string, atMs: number): void {
   c.query("UPDATE metric_repos SET reviews_cursor_ms = MAX(COALESCE(reviews_cursor_ms, 0), ?2) WHERE repo = ?1").run(repo, atMs);
+  bumpMetrics(c);
 }

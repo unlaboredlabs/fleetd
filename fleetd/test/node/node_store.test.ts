@@ -3,8 +3,7 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { NodeStore } from "../../src/node/sessions/store.ts";
-import { ending, settle } from "../../src/node/sessions/state.ts";
-import type { RunInfo, SessionSummary, ThreadItem } from "../../src/node/sessions/types.ts";
+import type { ThreadItem } from "../../src/node/sessions/types.ts";
 import { tempHome } from "../helpers.ts";
 
 const open = () => {
@@ -16,56 +15,6 @@ test("new node databases support incremental space reclamation", () => {
   const { store, home } = open();
   try {
     expect(store.db.query("PRAGMA auto_vacuum").values()).toEqual([[2]]);
-  } finally {
-    store.close();
-    home.done();
-  }
-});
-
-test("turn updates skip old completions without losing replays, ordering or input attribution", () => {
-  const { store, home } = open();
-  try {
-    const put = store.db.query("INSERT INTO runs (session_id, id, ordinal, json) VALUES ('thread', ?, ?, ?)");
-    const add = (run: RunInfo) => put.run(run.id, run.ordinal, JSON.stringify(run));
-    store.tx(() => {
-      for (let ordinal = 1; ordinal <= 500; ordinal++) add({ id: `old${ordinal}`, status: "completed", ordinal, carriedRunIds: [] });
-      add({ id: "withdrawn", ordinal: 501, status: "interrupted" });
-    });
-    const summary = (runs: RunInfo[]) => {
-      const current = { model: "gpt-6.3-astra" } as SessionSummary;
-      settle(current, runs, "now");
-      return current;
-    };
-    const check = () => {
-      const turns = store.turnRuns("thread", "old42");
-      expect(summary(turns)).toEqual(summary(store.runs("thread")));
-      expect(ending(turns, "old42")).toBeUndefined();
-      return turns;
-    };
-    expect(check().map(run => run.id)).toEqual(["old42", "old500", "withdrawn"]);
-    expect(store.nextOrdinal("thread")).toBe(502);
-    add({ id: "previous", ordinal: 502, status: "interrupted", supersededBy: "live", carriedRunIds: ["old1"] });
-    add({ id: "live", ordinal: 503, status: "running", carriedRunIds: [] });
-    expect(summary(check()).turnRunIds).toEqual(["old1", "previous", "live"]);
-    store.db.query("DELETE FROM runs WHERE id = 'live'").run();
-    add({ id: "joined", ordinal: 503, status: "completed", joinedTo: "live", carriedRunIds: ["old2"] });
-    add({ id: "other", ordinal: 504, status: "completed" });
-    add({ id: "live", ordinal: 505, status: "failed", failure: { class: "usage_limit", message: "limit", retries: 0 } });
-    expect(summary(check()).turnRunIds).toContain("old2");
-  } finally {
-    store.close();
-    home.done();
-  }
-});
-
-test("transcript windows seek by session in insertion order without sorting the thread", () => {
-  const { store, home } = open();
-  try {
-    for (const table of ["messages", "items"]) {
-      const plan = store.db.query(`EXPLAIN QUERY PLAN SELECT json FROM ${table} WHERE session_id = ? ORDER BY rid DESC LIMIT ?`).values("thread", 201);
-      expect(plan.flat().join(" ")).toContain(`SEARCH ${table} USING INDEX ${table}_by_session`);
-      expect(plan.flat().join(" ")).not.toContain("TEMP B-TREE");
-    }
   } finally {
     store.close();
     home.done();

@@ -1139,13 +1139,13 @@ export class SessionService {
   }
 
   /** Loads a session and its runs, applies `f`, settles the summary and commits, then sends what changed. */
-  update<R>(id: string, f: (c: Change) => R, turnId?: string): R {
+  update<R>(id: string, f: (c: Change) => R): R {
     // One transaction: the change's own rows (a message, an item) and the session's with its runs land together, so a
     // node that dies part way through finds the change made or not, never a message whose run was never stored.
     const receipts: MachineEventFrame[] = [];
     const { c, out, changed, frame } = this.store.tx(() => {
       const row = this.#session(id);
-      const runs = turnId === undefined ? this.store.runs(id) : this.store.turnRuns(id, turnId);
+      const runs = this.store.runs(id);
       const before = { summary: JSON.stringify({ ...row.summary, updatedAt: "" }), runs: runs.map((r) => JSON.stringify(r)), updatedAt: row.summary.updatedAt };
       // The receipt log and the pending tags advance together. An adopting node sees both or neither.
       const steers = new Steers((r) => receipts.push(this.store.appendEvent({ type: "steer", ...r })), row.local.steerTracks);
@@ -2148,7 +2148,7 @@ export class SessionService {
         takeAccount(c, runId);
         moved = true;
       }
-      c.runs.push({ id: runId, status: queued ? "queued" : "starting", ordinal: this.store.nextOrdinal(id), queuedAt: c.at, ...(track ? { carriedRunIds: [] } : {}) });
+      c.runs.push({ id: runId, status: queued ? "queued" : "starting", ordinal: c.runs.length + 1, queuedAt: c.at, ...(track ? { carriedRunIds: [] } : {}) });
       this.#putMessage(c, { id: runId, runId, role: "user", text, createdAt: c.at });
       const retry = startRetry && track && !steer && !leadGroup && mode === "plain";
       if (retry && !c.row.local.legacyWaiting && (!c.row.local.unsent?.length || c.row.local.unsentRunIds?.length === 0)) {
@@ -2172,7 +2172,7 @@ export class SessionService {
         }
       }
       return { queued };
-    }, runId);
+    });
     if ("again" in recorded) {
       const same = this.store.message(id, runId)?.text === text;
       return { queued: recorded.again, ...(same ? {} : { differentText: true }) };
@@ -3232,12 +3232,12 @@ exec /bin/sh "$@"
               let run = c.runs.find((r) => r.id === started);
               // A turn claude started by itself (a Monitor's notice): a run of the session's from here.
               if (!run) {
-                run = { id: started, status: "running", ordinal: this.store.nextOrdinal(id), startedAt: c.at };
+                run = { id: started, status: "running", ordinal: c.runs.length + 1, startedAt: c.at };
                 c.runs.push(run);
               }
               state.started(c.runs, run, c.at);
               this.#dropRunOut(c, live);
-            }, started);
+            });
             break;
           }
           case "Joined":
@@ -3270,7 +3270,7 @@ exec /bin/sh "$@"
                 : { id: body.message_id, ...(runId ? { runId } : {}), role: "assistant", text: body.text, createdAt: c.at };
               c.row.summary.latestAssistantTail = state.assistantTail(message.text);
               this.#putMessage(c, message);
-            }, runId);
+            });
             break;
           case "Item": {
             const item = body as ThreadItem;
@@ -3284,7 +3284,7 @@ exec /bin/sh "$@"
             } else {
               this.#step(live, item);
               this.#watching(id, live, item);
-              this.update(id, (c) => this.#putItem(c, item), runId);
+              this.update(id, (c) => this.#putItem(c, item));
               if (item.status === "completed" || item.status === "failed") this.onItemEnded?.(id, item);
             }
             break;
@@ -3549,7 +3549,7 @@ exec /bin/sh "$@"
       // not cut off, so it stays kept until that turn starts.
       if (typeof outcome === "object" && "Completed" in outcome) this.#dropRunOut(c, live, untold);
       if (!c.runs.some((r) => isActive(r.status))) this.#cancelPending(c);
-    }, retried ? undefined : runId);
+    });
   }
 
   #exited(id: string, live: Live, exit: state.ExitInfo): void {

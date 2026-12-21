@@ -16,8 +16,7 @@ import { HeadSlot, useProjects } from "./parts";
 import { isProjectTab, pageOf, projectFor, PROJECT_TABS, useSettingsRoute } from "./route";
 import { openItem } from "./reveal";
 import { PAGE_LABEL, openOption, optionsFor, searchSettings, whereOf } from "./search";
-import { preloadAllSettings, preloadSettingsTab, SettingsScreen } from "./SettingsScreen";
-import { onWeb } from "../../src/web";
+import { preloadSettingsTab, SettingsScreen } from "./SettingsScreen";
 import n from "./sheet.module.css";
 
 const noInput = {};
@@ -73,8 +72,6 @@ export function SettingsSheet({ hub: on, onClose }: { hub?: HubView; onClose: ()
   // Focus goes into the sheet, on the sheet itself, so the first Tab reaches the search and nothing shows a ring.
   useEffect(() => {
     sheet.current?.focus({ preventScroll: true });
-    // On desktop, warm every Settings tab chunk as soon as the sheet opens (in case it opened before idle preload ran).
-    if (!onWeb()) void preloadAllSettings();
   }, []);
   return (
     <div

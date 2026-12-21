@@ -1,5 +1,5 @@
 import { LinearGradient } from "expo-linear-gradient";
-import { memo, useLayoutEffect, useMemo, type ReactNode } from "react";
+import { useLayoutEffect, useMemo, type ReactNode } from "react";
 import { Platform, StyleSheet, View } from "react-native";
 import Animated, { useAnimatedStyle, useDerivedValue, useSharedValue, withSpring, type SharedValue } from "react-native-reanimated";
 import { flatOf, type Body, type Pose } from "../desktop";
@@ -21,7 +21,7 @@ function corners(radii: readonly number[], inset = 0) {
   return { borderTopLeftRadius: radius(0), borderTopRightRadius: radius(1), borderBottomRightRadius: radius(2), borderBottomLeftRadius: radius(3) };
 }
 
-export const DeviceFrame = memo(function DeviceFrame({ body, pose, size, three, folds, yaw, pitch, screen }: {
+export function DeviceFrame({ body, pose, size, three, folds, yaw, pitch, screen }: {
   body: Body;
   pose: Pose;
   size: { width: number; height: number };
@@ -86,40 +86,6 @@ export const DeviceFrame = memo(function DeviceFrame({ body, pose, size, three, 
       ))}
     </View>
   );
-});
-
-/** Duo mask worklet: only mounted for foldable Duo planes so single-screen phones avoid mounting 9 unused worklets. */
-function DuoMask({ view, first, size, children }: {
-  view: SharedValue<Projection>;
-  first: boolean;
-  size: { width: number; height: number };
-  children: ReactNode;
-}) {
-  const mask = useAnimatedStyle(() => ({
-    left: !first && view.value.split === "down" ? "50%" : -SHADOW_MARGIN,
-    right: first && view.value.split === "down" ? "50%" : -SHADOW_MARGIN,
-    top: !first && view.value.split === "across" ? "50%" : -SHADOW_MARGIN,
-    bottom: first && view.value.split === "across" ? "50%" : -SHADOW_MARGIN,
-    opacity: first || view.value.split ? 1 : 0,
-  } as const));
-  return (
-    <Animated.View style={[styles.mask, mask]}>
-      <View style={[size, first ? styles.start : styles.end]}>{children}</View>
-    </Animated.View>
-  );
-}
-
-/** Android inner rotation worklet: never mounted on iOS so iOS saves 9-10 unused worklets per 3D device. */
-function AndroidInner({ view, first, depth, children }: {
-  view: SharedValue<Projection>;
-  first: boolean;
-  depth: number;
-  children: ReactNode;
-}) {
-  const inner = useAnimatedStyle(() => ({
-    transform: [{ rotate: `${androidPlane(view.value, first, depth).innerRotate}rad` }],
-  }));
-  return <Animated.View style={[StyleSheet.absoluteFill, inner]}>{children}</Animated.View>;
 }
 
 function Plane({ view, first, duo, size, depth, children }: {
@@ -135,10 +101,22 @@ function Plane({ view, first, duo, size, depth, children }: {
     const { translateX, translateY, rotate, scaleX, scaleY } = androidPlane(view.value, first, depth);
     return { transform: [{ translateX }, { translateY }, { rotate: `${rotate}rad` }, { scaleX }, { scaleY }] };
   });
-  const face = duo ? <DuoMask view={view} first={first} size={size}>{children}</DuoMask> : children;
+  const inner = useAnimatedStyle(() => ANDROID ? { transform: [{ rotate: `${androidPlane(view.value, first, depth).innerRotate}rad` }] } : {});
+  const mask = useAnimatedStyle(() => ({
+    left: !first && view.value.split === "down" ? "50%" : -SHADOW_MARGIN,
+    right: first && view.value.split === "down" ? "50%" : -SHADOW_MARGIN,
+    top: !first && view.value.split === "across" ? "50%" : -SHADOW_MARGIN,
+    bottom: first && view.value.split === "across" ? "50%" : -SHADOW_MARGIN,
+    opacity: first || view.value.split ? 1 : 0,
+  } as const));
+  const face = duo ? (
+    <Animated.View style={[styles.mask, mask]}>
+      <View style={[size, first ? styles.start : styles.end]}>{children}</View>
+    </Animated.View>
+  ) : children;
   return (
     <Animated.View pointerEvents={depth ? "none" : "auto"} style={[StyleSheet.absoluteFill, moved]}>
-      {ANDROID ? <AndroidInner view={view} first={first} depth={depth}>{face}</AndroidInner> : face}
+      {ANDROID ? <Animated.View style={[StyleSheet.absoluteFill, inner]}>{face}</Animated.View> : face}
     </Animated.View>
   );
 }

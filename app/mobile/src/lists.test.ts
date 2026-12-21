@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { ChatMessage, HumanRequest, ProjectSummary } from "./desktop";
-import { approvals, approvalView, chatList } from "./lists";
-import { noPrefs } from "./prefs";
-import { initial } from "./store";
+import type { HumanRequest } from "./desktop";
+import { approvals, approvalView } from "./lists";
 import { exactRuns } from "./exact";
 
 const AT = "2026-10-28T10:00:00Z";
@@ -93,58 +91,5 @@ describe("an approval whose fields hide or reorder text", () => {
     expect(command?.words).toEqual(["rm", "-rf", "'\u202E~ fr- mr\u202C'", "'שלום.txt'", "'עולם.txt'"]);
     // The words run exactly as given: only the card draws them otherwise.
     expect(r.gated?.argv[2]).toBe("\u202E~ fr- mr\u202C");
-  });
-});
-
-describe("chatList indexing and preview cache", () => {
-  const proj = (id: string, title: string): ProjectSummary => ({
-    machineId: "m1",
-    projectId: id,
-    title,
-    repos: [],
-    lastActivityAt: AT,
-    threads: { running: 0, waiting: 0, failed: 0, idle: 0 },
-    workspaceRoot: `/srv/${id}`,
-  });
-  const chatMsg = (id: string, seq: number, text: string, createdAt: string): ChatMessage => ({
-    messageId: `msg-${id}-${String(seq)}`,
-    projectRef: { machineId: "m1", projectId: id },
-    seq,
-    author: "lead",
-    text,
-    state: "final",
-    createdAt,
-  });
-
-  it("indexes open approvals per bot and updates cached previews when latest or sends change", () => {
-    const aKey = "m1/alpha";
-    const bKey = "m1/beta";
-    const base = {
-      ...initial({ phase: "live", hub: "http://devbox:4790", protocol: 1 }),
-      projects: { [aKey]: proj("alpha", "Alpha"), [bKey]: proj("beta", "Beta") },
-      latest: {
-        [aKey]: [chatMsg("alpha", 1, "Initial alpha reply", "2026-12-01T10:00:00Z")],
-        [bKey]: [chatMsg("beta", 1, "Initial beta reply", "2026-12-01T09:00:00Z")],
-      },
-      requests: [
-        { ...asked("r1", "2026-12-01T10:01:00Z"), projectRef: { machineId: "m1", projectId: "beta" } },
-        { ...asked("r2", "2026-12-01T10:02:00Z"), projectRef: { machineId: "m1", projectId: "beta" } },
-        { ...asked("r3", "2026-12-01T10:03:00Z"), projectRef: { machineId: "m1", projectId: "alpha" }, state: "approved" as const },
-      ],
-    };
-    const first = chatList(base, noPrefs, "all", []);
-    expect(first?.map((r) => [r.key, r.approvals])).toEqual([[bKey, 2], [aKey, 0]]);
-    expect(first?.find((r) => r.key === aKey)?.preview).toBe("Initial alpha reply");
-
-    const updated = {
-      ...base,
-      latest: {
-        ...base.latest,
-        [aKey]: [chatMsg("alpha", 2, "Updated alpha reply", "2026-12-01T10:05:00Z")],
-      },
-    };
-    const second = chatList(updated, noPrefs, "all", []);
-    expect(second?.find((r) => r.key === aKey)?.preview).toBe("Updated alpha reply");
-    expect(second?.find((r) => r.key === bKey)?.preview).toBe("Initial beta reply");
   });
 });

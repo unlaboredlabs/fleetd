@@ -4,48 +4,39 @@
 // nears its end; the newest page reads again on a DM or a receipt in the project and on coming back to it, and goes
 // over the log as shown, every row read before staying. Read-only.
 import { useFocusEffect } from "@react-navigation/native";
-import { memo, useCallback, useEffect, useRef, useState } from "react";
-import { ActivityIndicator, FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from "react-native";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
 import { listTime } from "../../chatView";
-import { useHubSelect, useSession, type ChatInfoProps } from "../../hubContext";
+import { useHub, type ChatInfoProps } from "../../hubContext";
 import { space, type, useTheme } from "../../theme";
 import { haptics } from "../../ui/haptics";
 import { Icon } from "../../ui/Icon";
-import { listStyles } from "../../ui/List";
+import { ListSection } from "../../ui/List";
 import { Names } from "../../ui/Names";
 import { EmptyState } from "../../ui/States";
 import { errorWords, Problem, useRead } from "../manage/parts";
 import { useNow } from "../time";
-import { invalidateDms, peekDms, readDms } from "./api";
+import { readDms } from "./api";
 import { opening, route as routeLine, rowLabel, rowOutcome, touchesDms, withNewest, withOlder, type AgentMessage, type DmLog } from "./model";
+
+/** How near the end the older ones are read: about two screens' worth of rows ahead. */
+const AHEAD = 600;
 
 export function Dms({ navigation, route }: ChatInfoProps<"Dms">) {
   const t = useTheme();
   const now = useNow();
-  const session = useSession();
+  const { state, session } = useHub();
   const key = route.params.key;
-  const p = useHubSelect((s) => s.projects?.[key]);
-  const first = useRead(
-    () => (p === undefined ? Promise.resolve(undefined) : readDms(session, p)),
-    [session, p?.machineId, p?.projectId],
-    () => (p === undefined ? undefined : peekDms(session, p)),
-  );
+  const p = state.projects?.[key];
+  const first = useRead(() => (p === undefined ? Promise.resolve(undefined) : readDms(session, p)), [session, p?.machineId, p?.projectId]);
   // The whole log as shown: each newest page read goes over it (withNewest), each older one under it (withOlder).
-  const [log, setLog] = useState<DmLog | null>(() => {
-    const cached = first.value?.ok === true ? first.value.value : undefined;
-    return cached === undefined ? null : withNewest(null, cached);
-  });
+  const [log, setLog] = useState<DmLog | null>(null);
   const [reading, setReading] = useState(false);
   const [olderError, setOlderError] = useState<string | undefined>(undefined);
   // Another project's (or hub's) log starts over.
-  const prevKey = useRef(`${p?.machineId ?? ""}/${p?.projectId ?? ""}`);
   useEffect(() => {
-    const nextKey = `${p?.machineId ?? ""}/${p?.projectId ?? ""}`;
-    if (prevKey.current !== nextKey) {
-      prevKey.current = nextKey;
-      setLog(null);
-      setOlderError(undefined);
-    }
+    setLog(null);
+    setOlderError(undefined);
   }, [session, p?.machineId, p?.projectId]);
   useEffect(() => {
     const page = first.value?.ok === true ? first.value.value : undefined;
@@ -72,69 +63,54 @@ export function Dms({ navigation, route }: ChatInfoProps<"Dms">) {
     });
   }, [messages, more, p, session]);
 
-  const openDm = useCallback(
-    (m: AgentMessage) => {
-      haptics.tap();
-      navigation.navigate("Dm", { key, message: m });
-    },
-    [navigation, key],
-  );
-
-  const renderItem = useCallback(
-    ({ item }: { item: AgentMessage }) => (
-      <View style={listStyles.plainWrap}>
-        <DmRow message={item} when={listTime(item.sentAt, now)} onOpen={openDm} />
-      </View>
-    ),
-    [now, openDm],
-  );
-
-  const onRefresh = useCallback(() => {
-    if (p !== undefined) invalidateDms(session, p);
-    first.reload();
-  }, [session, p, first.reload]);
+  const onScroll = ({ nativeEvent: e }: NativeSyntheticEvent<NativeScrollEvent>) => {
+    if (e.contentOffset.y + e.layoutMeasurement.height >= e.contentSize.height - AHEAD) readOlder();
+  };
 
   if (p === undefined) return <EmptyState icon="folder" title="Not Here" body="The workspace doesn't list it any more." />;
   return (
-    <FlatList
-      data={messages}
-      keyExtractor={(m) => m.id}
-      renderItem={renderItem}
+    <ScrollView
       style={{ backgroundColor: t.grouped }}
       contentInsetAdjustmentBehavior="automatic"
-      contentContainerStyle={{ paddingBottom: space.xxl, paddingTop: space.xl }}
-      onEndReached={readOlder}
-      onEndReachedThreshold={0.4}
-      initialNumToRender={16}
-      maxToRenderPerBatch={16}
-      windowSize={9}
-      refreshControl={<RefreshControl refreshing={false} onRefresh={onRefresh} tintColor={t.secondary} />}
-      ListEmptyComponent={
-        log === null && failed === undefined ? (
-          <ActivityIndicator style={styles.loading} color={t.secondary} />
-        ) : log === null && failed !== undefined ? (
-          <Problem text={`Couldn't read the DMs: ${errorWords(failed)}`} />
-        ) : (
-          <EmptyState icon="bubble" title="No DMs Yet" body="When one of its agents writes to another, the DM shows here, with who got it and when. Nobody can edit or delete one." />
-        )
-      }
-      ListFooterComponent={
-        messages.length === 0 ? undefined : (
-          <>
-            {reading ? <ActivityIndicator style={styles.more} color={t.secondary} /> : null}
-            <Problem text={olderError ?? (failed === undefined ? undefined : `Couldn't read the newest DMs: ${errorWords(failed)}`)} />
-          </>
-        )
-      }
-    />
+      contentContainerStyle={{ paddingBottom: space.xxl }}
+      onScroll={onScroll}
+      scrollEventThrottle={100}
+      refreshControl={<RefreshControl refreshing={false} onRefresh={first.reload} tintColor={t.secondary} />}
+    >
+      {log === null && failed === undefined ? (
+        <ActivityIndicator style={styles.loading} color={t.secondary} />
+      ) : log === null && failed !== undefined ? (
+        <Problem text={`Couldn't read the DMs: ${errorWords(failed)}`} />
+      ) : messages.length === 0 ? (
+        <EmptyState icon="bubble" title="No DMs Yet" body="When one of its agents writes to another, the DM shows here, with who got it and when. Nobody can edit or delete one." />
+      ) : (
+        <>
+          <ListSection plain>
+            {messages.map((m) => (
+              <DmRow
+                key={m.id}
+                message={m}
+                when={listTime(m.sentAt, now)}
+                onPress={() => {
+                  haptics.tap();
+                  navigation.navigate("Dm", { key, message: m });
+                }}
+              />
+            ))}
+          </ListSection>
+          {reading ? <ActivityIndicator style={styles.more} color={t.secondary} /> : null}
+          <Problem text={olderError ?? (failed === undefined ? undefined : `Couldn't read the newest DMs: ${errorWords(failed)}`)} />
+        </>
+      )}
+    </ScrollView>
   );
 }
 
 /** A DM's row, as a mail list's: who to whom and when, two lines of its words, and what became of it. */
-const DmRow = memo(function DmRow({ message: m, when, onOpen }: { message: AgentMessage; when: string; onOpen: (m: AgentMessage) => void }) {
+function DmRow({ message: m, when, onPress }: { message: AgentMessage; when: string; onPress: () => void }) {
   const t = useTheme();
   return (
-    <Pressable accessibilityRole="button" accessibilityLabel={rowLabel(m, when)} onPress={() => onOpen(m)}>
+    <Pressable accessibilityRole="button" accessibilityLabel={rowLabel(m, when)} onPress={onPress}>
       {({ pressed }) => (
         <View style={[styles.row, pressed && { backgroundColor: t.fillQuiet }]}>
           <View style={styles.top}>
@@ -156,39 +132,23 @@ const DmRow = memo(function DmRow({ message: m, when, onOpen }: { message: Agent
       )}
     </Pressable>
   );
-});
+}
 
-/** Reads again on a DM or a receipt in this project (debounced), and on coming back to the screen (after a short freshness window). */
+/** Reads again on a DM or a receipt in this project, and on coming back to the screen (the first focus is the mount's read). */
 export const useDmsChanged = (p: { machineId: string; projectId: string } | undefined, reload: () => void): void => {
-  const session = useSession();
+  const { session } = useHub();
   const machineId = p?.machineId;
   const projectId = p?.projectId;
-  const lastReloadAt = useRef(Date.now());
   useEffect(() => {
     if (machineId === undefined || projectId === undefined) return;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const unsub = session.onEvent((event) => {
-      if (!touchesDms(event, { machineId, projectId })) return;
-      invalidateDms(session, { machineId, projectId });
-      if (timer !== null) return;
-      timer = setTimeout(() => {
-        timer = null;
-        lastReloadAt.current = Date.now();
-        reload();
-      }, 250);
+    return session.onEvent((event) => {
+      if (touchesDms(event, { machineId, projectId })) reload();
     });
-    return () => {
-      if (timer !== null) clearTimeout(timer);
-      unsub();
-    };
   }, [session, machineId, projectId, reload]);
   const shown = useRef(false);
   useFocusEffect(
     useCallback(() => {
-      if (shown.current && Date.now() - lastReloadAt.current >= 3_000) {
-        lastReloadAt.current = Date.now();
-        reload();
-      }
+      if (shown.current) reload();
       shown.current = true;
     }, [reload]),
   );

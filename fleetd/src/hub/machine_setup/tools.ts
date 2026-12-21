@@ -9,7 +9,7 @@ import { workerJoin, workerReachNote } from "../../cli/pair.ts";
 import * as machine from "../../cli/setup/machine.ts";
 import { type AddArgs, type Found, type HubSide, type Progress, type Resolved, Stop } from "../../cli/setup/machine.ts";
 import { isHuman, readable } from "../api/grants.ts";
-import { rolesOn } from "../machine_roles/places.ts";
+import { runners } from "../machine_roles/places.ts";
 import { accounts } from "../claude_accounts/tools.ts";
 import type { Hub } from "../api/hub.ts";
 import { leads } from "../leads/index.ts";
@@ -222,9 +222,9 @@ export function register(tools: Registry): void {
     const seen = agyChecked(hub);
     const ports = machineSetup(hub).ports;
     const asked = await Promise.all(
-      store(hub).machinesList()
-        .filter(({ machineId }) => readable(caller, machineId) && rolesOn(hub.db.conn, machineId).agents)
-        .map(async ({ machineId }) => {
+      runners(hub)
+        .filter((r) => r.roles.agents && readable(caller, r.runner.machineId))
+        .map(async ({ runner: { machineId } }) => {
           const kept = seen.get(machineId);
           if (kept !== undefined && now - kept.at < AGY_CHECKED_MS) return { machineId, checked: true, ...(kept.signedIn !== undefined ? { signedIn: kept.signedIn } : {}) };
           const said = await ports.antigravityStatus(hub, machineId);

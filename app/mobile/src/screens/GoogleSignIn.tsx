@@ -6,7 +6,7 @@
 import { useEffect, useState } from "react";
 import { Linking, StyleSheet, TextInput, View } from "react-native";
 import { RUNNER_ID, signInWait, WHY_COMPUTER } from "../desktop";
-import { useHubSelect, useSession } from "../hubContext";
+import { useHub } from "../hubContext";
 import { shape, space, type, useTheme } from "../theme";
 import { haptics } from "../ui/haptics";
 import { ListRow, ListSection } from "../ui/List";
@@ -44,14 +44,13 @@ type Step = { step: "idle" } | { step: "starting" } | { step: "url"; url: string
 /** One machine's sign-in, under its name: Signed In with the plan once it is (`signedIn`, as antigravity_status says). */
 export function GoogleSignIn({ machineId, name, signedIn, onSigned }: { machineId: string; name: string; signedIn?: string | undefined; onSigned?: () => void }) {
   const t = useTheme();
-  const session = useSession();
-  const isRunner = useHubSelect((s) => s.machines.some((m) => m.machineId === machineId && m.runner === true)) ?? false;
+  const { session, state } = useHub();
   const [now, setStep] = useState<Step>({ step: "idle" });
   const [code, setCode] = useState("");
   const [problem, setProblem] = useState<string | undefined>(undefined);
   const step: Step = now.step === "idle" && signedIn !== undefined && problem === undefined ? { step: "signed", plan: signedIn } : now;
   // fleetd's computers start a computer for each sign-in, which takes a moment: the runner, as the desktop tells it.
-  const computer = machineId === RUNNER_ID || isRunner;
+  const computer = machineId === RUNNER_ID || state.machines.some((m) => m.machineId === machineId && m.runner === true);
   const wait = useWait(step.step === "starting", computer);
 
   const start = async () => {

@@ -8,11 +8,11 @@
 // show, change or delete it: for anyone else the fields stay hidden and Delete is off, each with a line saying why.
 import { useFocusEffect } from "@react-navigation/native";
 import * as Clipboard from "expo-clipboard";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { VaultItemSummary } from "./types";
 import { ActivityIndicator, AppState, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { listTime } from "../../chatView";
-import { shallowEqual, useHubSelect, useSession } from "../../hubContext";
+import { useHub } from "../../hubContext";
 import { mono, space, type, useTheme } from "../../theme";
 import { haptics } from "../../ui/haptics";
 import { Icon } from "../../ui/Icon";
@@ -53,15 +53,13 @@ export function VaultItem() {
   const now = useNow();
   const navigation = useVaultNav();
   const { itemId, item: passed, key, notUsed } = useVaultRoute<"VaultItem">().params;
-  const session = useSession();
-  const slice = useHubSelect((s) => ({ live: s.hub.phase === "live", projects: s.projects }), shallowEqual);
-  const projects = slice?.projects;
+  const { state, session } = useHub();
   const hub = useMemo(() => vaultHub(session), [session]);
   const read = useRead(() => readItem(hub, itemId), [hub, itemId]);
   useVaultChanged(session, read.reload);
   const got = read.value?.ok === true ? read.value.value : undefined;
   const item = got?.item ?? passed;
-  const live = slice?.live ?? false;
+  const live = state.hub.phase === "live";
 
   // The values on screen, and when they go. Nothing else holds them.
   const [shown, setShown] = useState<Record<string, string> | null>(null);
@@ -112,7 +110,17 @@ export function VaultItem() {
 
   // A plain variable's value comes with the list: there's nothing to guard.
   const values = plain && item?.value !== undefined ? { value: item.value } : shown;
+
+  // A shown verification code turns over every 30 seconds: the screen ticks each second while it's there.
   const seed = shown?.totp;
+  const [tickMs, setTick] = useState(() => Date.now());
+  useEffect(() => {
+    if (seed === undefined) return;
+    setTick(Date.now());
+    const every = setInterval(() => setTick(Date.now()), 1000);
+    return () => clearInterval(every);
+  }, [seed]);
+  const code = seed === undefined ? undefined : totpNow(seed, tickMs);
 
   const copy = async (f: FieldSpec) => {
     // A shown value was unlocked a moment ago; a hidden one asks first.
@@ -182,7 +190,7 @@ export function VaultItem() {
   }
 
   const sites = sitesMeta(item);
-  const projectName = (machineId: string, projectId: string) => projects?.[`${machineId}/${projectId}`]?.title;
+  const projectName = (machineId: string, projectId: string) => state.projects?.[`${machineId}/${projectId}`]?.title;
   const off = offWhy(item);
   const footer =
     off.show ??
@@ -203,29 +211,18 @@ export function VaultItem() {
       </View>
 
       <ListSection footer={footer}>
-        {fields.map((f) =>
-          f.key === "totp" && seed !== undefined ? (
-            <TotpFieldRow
-              key={f.key}
-              field={f}
-              seed={seed}
-              shown={values !== null}
-              copied={copied === f.key}
-              busy={busy}
-              {...(item.canReveal && live ? { onPress: () => onField(f) } : {})}
-            />
-          ) : (
-            <FieldRow
-              key={f.key}
-              field={f}
-              value={values?.[f.key]}
-              shown={values !== null}
-              copied={copied === f.key}
-              busy={busy}
-              {...(item.canReveal && live ? { onPress: () => onField(f) } : {})}
-            />
-          ),
-        )}
+        {fields.map((f) => (
+          <FieldRow
+            key={f.key}
+            field={f}
+            value={f.key === "totp" && seed !== undefined ? (code === undefined ? undefined : groupCode(code.code)) : values?.[f.key]}
+            {...(f.key === "totp" && seed !== undefined ? { note: code === undefined ? "Its setup key makes no codes. Edit it to add the site's." : `${String(code.left)} s` } : {})}
+            shown={values !== null}
+            copied={copied === f.key}
+            busy={busy}
+            {...(item.canReveal && live ? { onPress: () => onField(f) } : {})}
+          />
+        ))}
       </ListSection>
       <Problem text={problem} />
 
@@ -284,15 +281,11 @@ function UsedBySection({
   onSaved: () => void;
   onProblem: (why: string | undefined) => void;
 }) {
-  const session = useSession();
-  const projects = useHubSelect((s) => s.projects);
+  const { state, session } = useHub();
   const hub = useMemo(() => vaultHub(session), [session]);
   const [now, setNow] = useState(() => usedByOf(item));
   useEffect(() => setNow(usedByOf(item)), [item]);
-  const others = useMemo(
-    () => Object.values(projects ?? {}).filter((p) => !(p.machineId === item.machineId && p.projectId === item.projectId) && !isArchived(p)),
-    [projects, item.machineId, item.projectId],
-  );
+  const others = Object.values(state.projects ?? {}).filter((p) => !(p.machineId === item.machineId && p.projectId === item.projectId) && !isArchived(p));
   const editable = item.canEdit && live;
   const pick = (p: Parameters<typeof usedByAfter>[1]) => {
     haptics.tap();
@@ -316,42 +309,6 @@ function UsedBySection({
     </ListSection>
   );
 }
-
-/** Isolates the 1-second TOTP countdown timer to this single row so the rest of VaultItem stays idle. */
-const TotpFieldRow = memo(function TotpFieldRow({
-  field,
-  seed,
-  shown,
-  copied,
-  busy,
-  onPress,
-}: {
-  field: FieldSpec;
-  seed: string;
-  shown: boolean;
-  copied: boolean;
-  busy: boolean;
-  onPress?: () => void;
-}) {
-  const [tickMs, setTick] = useState(() => Date.now());
-  useEffect(() => {
-    setTick(Date.now());
-    const every = setInterval(() => setTick(Date.now()), 1000);
-    return () => clearInterval(every);
-  }, [seed]);
-  const code = totpNow(seed, tickMs);
-  return (
-    <FieldRow
-      field={field}
-      value={code === undefined ? undefined : groupCode(code.code)}
-      note={code === undefined ? "Its setup key makes no codes. Edit it to add the site's." : `${String(code.left)} s`}
-      shown={shown}
-      copied={copied}
-      busy={busy}
-      {...(onPress === undefined ? {} : { onPress })}
-    />
-  );
-});
 
 /** A field as iOS's Passwords shows one: its name small above, its value (or dots) below, and Copy's mark once shown. */
 function FieldRow({

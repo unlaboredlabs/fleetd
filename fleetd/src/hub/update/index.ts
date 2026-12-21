@@ -193,7 +193,7 @@ export interface UpdatePorts {
   healthUrl(): string;
   /** Starts the watcher of `plan` from the binary at `from` (the plan's previous binary when absent). */
   startWatcher(plan: Plan, planPath: string, from?: string): void;
-  nodes(machineId?: string): NodeFacts[];
+  nodes(): NodeFacts[];
   fetchOnNode(machineId: string, update: NodeUpdate): void;
   /**
    * Holds the node's agents between steps for a while (`node_action` `hold`): how many are still mid-step. With
@@ -605,14 +605,16 @@ export class Updates {
   /** An online machine that can update runs an older build than the hub: an update left it behind. */
   private behind(): boolean {
     const ports = this.ports_;
-    if (!ports || !ports.releaseBuild()) return false;
+    if (!ports) return false;
     const running = ports.running();
     const last = this.run?.to === running ? this.run : undefined;
-    const back = this.back(running);
-    return ports.nodes().some((n) => {
-      const refused = last?.parts.some((p) => p.part === "node" && p.machineId === n.machineId && refusedForGood(p)) ?? false;
-      return n.liveSince !== undefined && n.canUpdate && !refused && !runs(n, running, back);
-    });
+    return (
+      ports.releaseBuild() &&
+      ports.nodes().some((n) => {
+        const refused = last?.parts.some((p) => p.part === "node" && p.machineId === n.machineId && refusedForGood(p)) ?? false;
+        return n.liveSince !== undefined && n.canUpdate && !refused && !runs(n, running, this.back(running));
+      })
+    );
   }
 
   /** With automatic updates on and something to do: when the update starts by itself, ms. */
@@ -1383,7 +1385,7 @@ class Drive {
   }
 
   async updateNode(ports: UpdatePorts, machineId: string, update: NodeUpdate): Promise<void> {
-    const facts = () => ports.nodes(machineId).find((n) => n.machineId === machineId);
+    const facts = () => ports.nodes().find((n) => n.machineId === machineId);
     const to = update.version;
     const label = versionLabel(to);
     // Never backwards: a node on `to` or newer is settled as it is, whenever it is looked at.
@@ -1517,7 +1519,7 @@ class Drive {
       return this.setClaude(machineId, undefined, "skipped", undefined, why);
     }
     const target = ports.claudeTarget();
-    const facts = ports.nodes(machineId).find((n) => n.machineId === machineId);
+    const facts = ports.nodes().find((n) => n.machineId === machineId);
     // Its fleetd is past the run's build: the Claude Code that build was tested with would be a step back.
     if (facts && run.to !== undefined && versionCmp(facts.version, run.to) === 1) {
       return this.setClaude(machineId, undefined, "skipped", undefined, `left as it is: its fleetd runs ${versionLabel(facts.version)}, newer than this update's`);

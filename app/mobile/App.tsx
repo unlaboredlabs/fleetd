@@ -22,7 +22,7 @@ import * as SystemUI from "expo-system-ui";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ActionSheetIOS, Alert, AppState, Linking, Platform, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
-import { KeyboardProvider } from "react-native-keyboard-controller";
+import { KeyboardController, KeyboardProvider } from "react-native-keyboard-controller";
 import { runOnJS, useFrameCallback, useSharedValue } from "react-native-reanimated";
 import { initialWindowMetrics, SafeAreaProvider } from "react-native-safe-area-context";
 import { sendAgain } from "./src/appErrors";
@@ -36,9 +36,7 @@ import { thisBuild, useNewBuild, watchNewBuild } from "./src/appBuildDevice";
 import { webSocketTransport } from "./src/hub/socket";
 import { afterForget, afterSignIn, endSession, revokeDropped, revokeOver, shownAfterSignIn, shownHub, signOutAll, SIGN_OUT_TRY_MS, type KeptHub, type SavedAccount } from "./src/cloud/account";
 import { builtCloudConfig } from "./src/cloud/config";
-import { cloudDomain } from "../desktop/src/shared/accounts";
-import { WORKSPACE_DELETED } from "../desktop/src/shared/hub";
-import { isPhoneLink, parsePhoneLink } from "../desktop/src/shared/phoneLink";
+import { cloudDomain, isPhoneLink, parsePhoneLink, WORKSPACE_DELETED } from "./src/desktop";
 import { accountPreview, askedOn, deleteAccount } from "./src/accountDelete";
 import { pairAgainTitle, pairLinkStep, refusedWords } from "./src/hub/pairLink";
 import { HubMetaContext, HubStoreContext, SessionContext, useHubSelect, type ChatsParams, type HubMeta, type HubStore, type PairParams, type RootParams, type SettingsParams } from "./src/hubContext";
@@ -63,7 +61,7 @@ import { appShown } from "./src/ui/beingLife";
 import { haptics } from "./src/ui/haptics";
 import { BesideContext, PaneSide, PaneWidth, useBeside, useStrip, type Beside } from "./src/ui/pane";
 import { Caught, caught } from "./src/ui/Caught";
-import { coveredRoom as covered, coveredStripRoom } from "./src/ui/Covered";
+import { coveredRoom as covered } from "./src/ui/Covered";
 import { sheetRoom, stripRoom, useStripBars } from "./src/ui/StripRoom";
 import { SwipeGroup, useSwipeGroup } from "./src/ui/SwipeRow";
 import { forgetPaired, forgetPush, loadAccount, loadHubs, loadPaired, loadPairedSync, pairWith, saveAccount, saveHubs, withShown } from "./src/vault";
@@ -93,10 +91,14 @@ const firstScreen = (): void => {
   SplashScreen.hide();
   // The bots start moving now: drawn as the first screen was, they held up its frame (beingLife.ts).
   appShown();
-  // Pre-warm Chat module once boot settles so neither cold-boot JS nor UI frames stall.
+  // Pre-warm Chat module off the boot critical path so the first tap into any chat has zero require() stall, and
+  // preload the keyboard after the first interactive frames so it never stalls the UI thread right as splash hides.
   setTimeout(() => {
     void require("./src/screens/Chat");
-  }, 1200);
+  }, 350);
+  setTimeout(() => {
+    KeyboardController.preload();
+  }, 900);
 };
 registerFirstScreen(firstScreen);
 setTimeout(firstScreen, SPLASH_MOST_MS);
@@ -885,7 +887,7 @@ function SettingsScreens() {
     ...(Platform.OS === "ios" ? { headerStyle: {}, headerLargeStyle: {}, ...stripBars } : {}),
   });
   return (
-    <SettingsStack.Navigator screenLayout={coveredStripRoom} screenOptions={{ ...largeTitle(t), contentStyle: { backgroundColor: t.grouped }, ...stripBars }}>
+    <SettingsStack.Navigator screenLayout={stripRoom} screenOptions={{ ...largeTitle(t), contentStyle: { backgroundColor: t.grouped }, ...stripBars }}>
       {/* Settings is a document (List.tsx plain sections): on the page's own ground, not the grouped one. */}
       <SettingsStack.Screen name="Settings" getComponent={() => (require("./src/screens/Settings") as typeof import("./src/screens/Settings")).Settings} options={{ ...backTo(t, () => root.goBack()), contentStyle: { backgroundColor: t.bg }, ...documentBars }} />
       <SettingsStack.Screen name="Bots" getComponent={() => (require("./src/screens/BotSettings") as typeof import("./src/screens/BotSettings")).Bots} options={{ ...pushed(t, "Bots"), headerLargeTitleEnabled: false, ...documentBars }} />

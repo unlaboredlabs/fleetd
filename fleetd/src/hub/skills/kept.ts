@@ -36,19 +36,13 @@ export function summary(k: Kept): SkillSummary {
 export const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
 export const ORIGINS: SkillOrigin[] = ["repo_agents", "repo_claude", "project", "global"];
-const ORIGIN_RANK: Record<SkillOrigin, number> = { repo_agents: 0, repo_claude: 1, project: 2, global: 3 };
 
 /** Marks each skill that another of the same name outranks, and sorts the list by origin, then name. */
 export function markShadowed(skills: SkillSummary[]): void {
-  skills.sort((a, b) => ORIGIN_RANK[a.origin] - ORIGIN_RANK[b.origin] || cmp(a.name, b.name));
-  const winners = new Map<string, SkillOrigin>();
-  for (const s of skills) {
-    const winner = winners.get(s.name);
-    if (winner === undefined) {
-      winners.set(s.name, s.origin);
-      delete s.shadowedBy;
-    } else {
-      s.shadowedBy = winner;
-    }
-  }
+  skills.sort((a, b) => ORIGINS.indexOf(a.origin) - ORIGINS.indexOf(b.origin) || cmp(a.name, b.name));
+  skills.forEach((s, i) => {
+    const winner = skills.slice(0, i).find((o) => o.name === s.name)?.origin;
+    if (winner === undefined) delete s.shadowedBy;
+    else s.shadowedBy = winner;
+  });
 }

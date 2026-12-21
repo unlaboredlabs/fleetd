@@ -19,7 +19,6 @@ import { allows } from "../auth/index.ts";
 import { executors, peek } from "../executor/index.ts";
 import { profiles } from "../projects/profiles.ts";
 import { store } from "../store/hub_store.ts";
-import { tableVersion } from "../store/table_version.ts";
 import { isoMs } from "../store/time.ts";
 import { TaskRecords } from "../tasks/records.ts";
 import { stillWaiting } from "../tasks/still_waits.ts";
@@ -172,23 +171,7 @@ export function openRequestsByOrder(hub: Hub): Map<string, number> {
   return out;
 }
 
-const changesVersion = tableVersion("orders_changes", ["changes"]);
-const recentChanges = new WeakMap<Hub, { version: string; projects: Map<string, Change[]> }>();
-
-export function projectChanges(hub: Hub, project: ProjectRef): Change[] {
-  const version = changesVersion(hub.db.conn);
-  let cached = recentChanges.get(hub);
-  if (cached?.version !== version) {
-    cached = { version, projects: new Map() };
-    recentChanges.set(hub, cached);
-  }
-  const key = `${project.machineId}\u0000${project.projectId}`;
-  const hit = cached.projects.get(key);
-  if (hit) return hit;
-  const changes = trainChanges(hub, { projectRef: project, limit: PROJECT_CHANGES });
-  if (cached.projects.size < 32) cached.projects.set(key, changes);
-  return changes;
-}
+export const projectChanges = (hub: Hub, project: ProjectRef) => trainChanges(hub, { projectRef: project, limit: PROJECT_CHANGES });
 
 const leadWorking = (hub: Hub, project: ProjectRef) => leadGet(hub, project)?.state === "working";
 
