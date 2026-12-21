@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { entry } from "../src/hub/prompts/entry.ts";
+import { merge } from "../src/hub/prompts/render.ts";
 import { projectKey, prompts, promptsDir } from "../src/hub/prompts/store.ts";
 import { openHubDb, tempHome } from "./helpers.ts";
 
@@ -46,6 +47,44 @@ test("a renamed prompt's overrides move to its new id at the hub's start, base a
   expect(p.current({ machineId: "devbox", projectId: "ada" }).render("assistant.start", { project: "Ada" }).startsWith("You are Ada, Ada's own.")).toBe(true);
   // Again: nothing left to move.
   expect(p.moveRenamed()).toEqual([]);
+  db.close();
+  home.done();
+});
+
+test("3-way merge handles prefix, suffix, clean non-overlapping edits, and conflicts", () => {
+  expect(merge("a\nb\nc\n", "a\nb\nc\n", "a\nb\nc\n")).toEqual({ text: "a\nb\nc\n", conflicts: false });
+  // Identical prefix and suffix around clean edits on separate lines.
+  const base = "h1\nh2\nlineA\nmid\nlineB\nf1\nf2\n";
+  const current = "h1\nh2\nlineA-new\nmid\nlineB\nf1\nf2\n";
+  const mine = "h1\nh2\nlineA\nmid\nlineB-mine\nf1\nf2\n";
+  expect(merge(base, current, mine)).toEqual({ text: "h1\nh2\nlineA-new\nmid\nlineB-mine\nf1\nf2\n", conflicts: false });
+  // Conflicting edit on the same line emits conflict markers.
+  const conflict = merge("a\nb\nc\n", "a\nB-default\nc\n", "a\nB-mine\nc\n");
+  expect(conflict.conflicts).toBe(true);
+  expect(conflict.text).toContain("<<<<<<< ours");
+  expect(conflict.text).toContain("B-mine");
+  expect(conflict.text).toContain("B-default");
+});
+
+test("external prompt file edits and stale/orphan detection stay exact", () => {
+  const home = tempHome();
+  const db = openHubDb(home.dir);
+  const p = prompts(db);
+  const dir = promptsDir(db) as string;
+  const r = { machineId: "devbox", projectId: "shop" };
+  db.conn
+    .query("INSERT INTO projects (machine_id, project_id, search, last_activity_at, data) VALUES (?, ?, ?, ?, ?)")
+    .run(r.machineId, r.projectId, "shop", "2026-12-21T00:00:00Z", JSON.stringify({ machineId: r.machineId, projectId: r.projectId }));
+  const e = entry("lead.start");
+  p.save(e, "project", r, `${e.default}\nCustom note.\n`);
+  // External edit directly on disk must be visible immediately on current().
+  const projDir = join(dir, "projects", projectKey(r));
+  writeFileSync(join(projDir, "lead.start.md"), "---\nbase: lead.start@0000000000\n---\nExternal edit.\n");
+  writeFileSync(join(projDir, "lead.digest.md"), "retired override");
+  expect(p.current(r).get("lead.start")?.text).toBe("External edit.\n");
+  expect(p.orphans(r).map((o) => o.id)).toEqual(["lead.digest"]);
+  expect(p.allOrphans().map((o) => o.id)).toEqual(["lead.digest"]);
+  expect(p.stale().some((s) => s.entry.id === "lead.start" && s.project?.projectId === "shop")).toBe(true);
   db.close();
   home.done();
 });
