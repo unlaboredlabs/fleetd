@@ -2,29 +2,37 @@
 // main, then State, Checks, Review (the short verdict) and Size (amber over budget), then its review as one verdict
 // (Council.tsx) and Open on GitHub at the foot. Reads pr_get; a person's choice when the review stopped for them is
 // review_choose, then read again.
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { Linking, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 import { checksWord, choiceWords, councilOf, findingsWord, reviewerWords, reviewsWord, stateLine, verdictWord, type PrCouncilChoice } from "../../desktop";
-import { useHub, type ChatInfoProps } from "../../hubContext";
+import { useHubSelect, useSession, type ChatInfoProps } from "../../hubContext";
 import { space, type, useTheme } from "../../theme";
 import { haptics } from "../../ui/haptics";
 import { ListRow, ListSection } from "../../ui/List";
 import { SkeletonRow } from "../../ui/Skeleton";
 import { confirmDestructive, errorWords, useRead } from "../manage/parts";
-import { choose, readPr } from "./api";
+import { choose, invalidatePr, peekPr, readPr } from "./api";
 import { Council } from "./Council";
 import { githubOf, titleOf } from "./model";
 import { ReviewerChange } from "./ReviewerChange";
 
 export function Pr({ route }: ChatInfoProps<"Pr">) {
   const t = useTheme();
-  const { session, state } = useHub();
+  const session = useSession();
+  const live = useHubSelect((s) => s.hub.phase === "live") ?? false;
   const { repo, number } = route.params;
-  const read = useRead(() => readPr(session, repo, number), [session, repo, number]);
+  const read = useRead(
+    () => readPr(session, repo, number),
+    [session, repo, number],
+    () => peekPr(session, repo, number),
+  );
+  const refresh = useCallback(() => {
+    invalidatePr(session, repo, number);
+    read.reload();
+  }, [session, repo, number, read.reload]);
   const [choosing, setChoosing] = useState<string | null>(null);
   const [chosen, setChosen] = useState<{ choice: PrCouncilChoice; revision: string | undefined } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const live = state.hub.phase === "live";
   const got = read.value?.ok === true ? read.value.value : undefined;
   const pr = got?.pr;
   const council = councilOf(pr);
@@ -62,7 +70,7 @@ export function Pr({ route }: ChatInfoProps<"Pr">) {
       contentInsetAdjustmentBehavior="automatic"
       contentContainerStyle={styles.page}
       style={{ backgroundColor: t.bg }}
-      refreshControl={<RefreshControl refreshing={false} onRefresh={read.reload} tintColor={t.secondary} />}
+      refreshControl={<RefreshControl refreshing={false} onRefresh={refresh} tintColor={t.secondary} />}
     >
       <View style={styles.top}>
         <Text style={[type.title2, { color: t.label }]} selectable>
@@ -89,7 +97,7 @@ export function Pr({ route }: ChatInfoProps<"Pr">) {
             {checks === undefined ? null : <ListRow title="Checks" value={checks.text.replace(/ · /gu, ", ")} issue={checks.tone === "failed" ? "danger" : undefined} />}
             {review === undefined ? null : <ListRow title={council === undefined ? "Reviews" : "Review"} value={review.text.replace(/ · /gu, ", ")} issue={review.tone === "needs-you" ? "warning" : review.tone === "failed" ? "danger" : undefined} />}
           </ListSection>
-          {got ? <ReviewerChange key={`${repo}:${number}`} got={got} live={live} refreshing={read.reading || choosing !== null} reload={read.reload} /> : null}
+          {got ? <ReviewerChange key={`${repo}:${number}`} got={got} live={live} refreshing={read.reading || choosing !== null} reload={refresh} /> : null}
           {council === undefined ? null : (
             <View style={styles.council}>
               <Council council={council} choosing={choosing} chosen={council.ask && chosen && chosen.revision === revision ? chosen.choice : null} onChoose={live ? onChoose : undefined} />

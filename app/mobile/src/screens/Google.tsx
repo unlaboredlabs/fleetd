@@ -6,7 +6,7 @@ import { useState } from "react";
 import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, TextInput, View } from "react-native";
 import type { AntigravityStatusOutput, GeminiKey } from "../../../desktop/src/shared/contracts";
 import { boxesOf, endpointOk, geminiKeyWords, keyOf as keyOfTyped, sealEach } from "../claude";
-import { useHub } from "../hubContext";
+import { shallowEqual, useHubMeta, useHubSelect, useSession } from "../hubContext";
 import { keyOf } from "../store";
 import { shape, space, type, useTheme } from "../theme";
 import { haptics } from "../ui/haptics";
@@ -16,21 +16,28 @@ import { useModelSetup } from "./useModelSetup";
 import { machineName } from "./manage/model";
 import { confirmDestructive, errorWords, Problem, useRead } from "./manage/parts";
 
+const EMPTY_MACHINES: readonly [] = [];
+
 /** Where Google is connected: undefined on a hub that doesn't say (it offers the sign-in on each machine that takes it). */
 const useGoogle = () => {
-  const { session } = useHub();
+  const session = useSession();
   const read = useRead(() => session.call("antigravity_status", {}), [session]);
-  const roles = useRead(() => session.call("machine_roles", {}), [session]);
   const status = read.value?.ok === true ? (read.value.output as AntigravityStatusOutput) : undefined;
+  // Current hubs return machines directly in antigravity_status; only fall back to machine_roles when absent.
+  const needRoles = read.value !== undefined && status?.machines === undefined;
+  const roles = useRead(() => (needRoles ? session.call("machine_roles", {}) : Promise.resolve(undefined)), [session, needRoles]);
   const machines: { machineId: string; signedIn?: string | undefined }[] =
     status?.machines ?? (roles.value?.ok === true ? roles.value.output.machines.filter((m) => m.antigravityLogin === true).map((m) => ({ machineId: m.machineId })) : []);
-  return { status, machines, reading: read.value === undefined, reload: () => (read.reload(), roles.reload()) };
+  return { status, machines, reading: read.value === undefined, reload: () => (read.reload(), needRoles ? roles.reload() : undefined) };
 };
 
 /** Google: each machine's sign-in, then the bots whose Vault holds a Gemini key. */
 export function Google() {
   const t = useTheme();
-  const { state, paired } = useHub();
+  const { paired } = useHubMeta();
+  const slice = useHubSelect((s) => ({ machines: s.machines, projects: s.projects }), shallowEqual);
+  const machines = slice?.machines ?? EMPTY_MACHINES;
+  const projects = slice?.projects;
   const google = useGoogle();
   const { connected } = useModelSetup();
   const signedIn = () => {
@@ -48,13 +55,13 @@ export function Google() {
       refreshControl={<RefreshControl refreshing={false} onRefresh={google.reload} tintColor={t.secondary} />}
     >
       {google.machines.map((m) => (
-        <GoogleSignIn key={m.machineId} machineId={m.machineId} name={machineName(state.machines, m.machineId, paired.cloud === true)} signedIn={m.signedIn} onSigned={signedIn} />
+        <GoogleSignIn key={m.machineId} machineId={m.machineId} name={machineName(machines, m.machineId, paired.cloud === true)} signedIn={m.signedIn} onSigned={signedIn} />
       ))}
       <GeminiKeySection teamKey={google.status?.teamKey} onSaved={google.reload} />
       {keyIn.length === 0 ? null : (
         <ListSection header="Bots with Their Own Key" footer="Their agents on Google run on the GEMINI_API_KEY in the bot's Vault instead of the workspace's.">
           {keyIn.map((r) => (
-            <ListRow key={`${r.machineId}/${r.projectId}`} title={state.projects?.[keyOf(r)]?.title ?? r.projectId} />
+            <ListRow key={`${r.machineId}/${r.projectId}`} title={projects?.[keyOf(r)]?.title ?? r.projectId} />
           ))}
         </ListSection>
       )}
@@ -69,7 +76,8 @@ export function Google() {
 function GeminiKeySection({ teamKey, onSaved }: { teamKey: GeminiKey | undefined; onSaved: () => void }) {
   const { fromSettings, connected } = useModelSetup();
   const t = useTheme();
-  const { session, state } = useHub();
+  const session = useSession();
+  const machines = useHubSelect((s) => s.machines) ?? EMPTY_MACHINES;
   const [key, setKey] = useState("");
   const [endpoint, setEndpoint] = useState<string | null>(null);
   const [busy, setBusy] = useState<"save" | "remove" | null>(null);
@@ -81,7 +89,7 @@ function GeminiKeySection({ teamKey, onSaved }: { teamKey: GeminiKey | undefined
     if (key.trim() !== "" && typed === null) return setProblem("That isn't an API key: it has spaces or line breaks in it.");
     if (!endpointOk(shown)) return setProblem("The endpoint isn't an http:// or https:// URL.");
     if (typed === null && teamKey === undefined) return setProblem("Paste the key from Google AI Studio.");
-    const boxes = boxesOf(state.machines);
+    const boxes = boxesOf(machines);
     if (typed !== null && boxes.length === 0) return setProblem("No machine can keep the key yet: add a machine first.");
     setBusy("save");
     setProblem(undefined);

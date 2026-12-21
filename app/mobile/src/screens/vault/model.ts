@@ -190,14 +190,25 @@ export const parseDotenv = (text: string): { vars: Array<{ name: string; value: 
 
 const str = (v: unknown): string | undefined => (typeof v === "string" && v !== "" ? v : undefined);
 
+let regionNames: Intl.DisplayNames | null | undefined;
+const countryCache = new Map<string, string>();
+
 /** A region's name for a two-letter country code, or the code when Intl can't name it. */
-const countryName = (code: string): string => {
+export const countryName = (code: string): string => {
+  const upper = code.toUpperCase();
+  const cached = countryCache.get(upper);
+  if (cached !== undefined) return cached;
+  let resolved = code;
   try {
-    const names = new Intl.DisplayNames(undefined, { type: "region" });
-    return names.of(code.toUpperCase()) ?? code;
+    if (regionNames === undefined) {
+      regionNames = typeof Intl !== "undefined" && typeof Intl.DisplayNames === "function" ? new Intl.DisplayNames(undefined, { type: "region" }) : null;
+    }
+    resolved = regionNames?.of(upper) ?? code;
   } catch {
-    return code;
+    resolved = code;
   }
+  countryCache.set(upper, resolved);
+  return resolved;
 };
 
 /** The one quiet line under a row's label, from its readable metadata alone. */
@@ -248,14 +259,27 @@ export const SET_ASIDE_WHY = "Yours from before the workspace vault. Only you se
 export const titleOf = (item: Pick<VaultItemSummary, "kind" | "label" | "envName" | "meta">): string =>
   item.kind !== "env" || item.envName === undefined || item.meta.sink !== undefined || item.envName.startsWith("sink:") ? item.label : item.envName;
 
-/** Whether an item matches what was typed in the search bar: its title, its line, its sites. */
-export const matches = (item: VaultItemSummary, query: string): boolean => {
-  const q = query.trim().toLowerCase();
+const matchesNormalized = (item: VaultItemSummary, q: string): boolean => {
   if (q === "") return true;
+  if (titleOf(item).toLowerCase().includes(q)) return true;
+  if (rowLine(item).toLowerCase().includes(q)) return true;
   const meta = item.meta as Record<string, unknown>;
-  const sites = Array.isArray(meta.sites) ? meta.sites.join(" ") : "";
-  return `${titleOf(item)} ${rowLine(item)} ${sites}`.toLowerCase().includes(q);
+  if (Array.isArray(meta.sites)) {
+    for (let i = 0; i < meta.sites.length; i++) {
+      const s = meta.sites[i];
+      if (typeof s === "string" && s.toLowerCase().includes(q)) return true;
+    }
+  }
+  // Preserve multi-token matching across title + line + sites when q contains spaces.
+  if (q.includes(" ")) {
+    const sites = Array.isArray(meta.sites) ? meta.sites.join(" ") : "";
+    return `${titleOf(item)} ${rowLine(item)} ${sites}`.toLowerCase().includes(q);
+  }
+  return false;
 };
+
+/** Whether an item matches what was typed in the search bar: its title, its line, its sites. */
+export const matches = (item: VaultItemSummary, query: string): boolean => matchesNormalized(item, query.trim().toLowerCase());
 
 export interface Section {
   readonly kind: VaultKind;
@@ -263,16 +287,103 @@ export interface Section {
   readonly items: readonly VaultItemSummary[];
 }
 
+const compareTitles = (() => {
+  try {
+    if (typeof Intl !== "undefined" && typeof Intl.Collator === "function") {
+      const collator = new Intl.Collator();
+      return (a: string, b: string) => collator.compare(a, b);
+    }
+  } catch {
+    // Fall back to localeCompare when Intl.Collator isn't available.
+  }
+  return (a: string, b: string) => a.localeCompare(b);
+})();
+
+interface IndexedVaultItem {
+  readonly item: VaultItemSummary;
+  readonly title: string;
+  readonly titleLower: string;
+  readonly lineLower: string;
+  readonly sitesLower: readonly string[];
+  readonly haystack: string;
+}
+
+const indexCache = new WeakMap<readonly VaultItemSummary[], Readonly<Record<VaultKind, readonly IndexedVaultItem[]>>>();
+
+const indexOf = (items: readonly VaultItemSummary[]): Readonly<Record<VaultKind, readonly IndexedVaultItem[]>> => {
+  const cached = indexCache.get(items);
+  if (cached !== undefined) return cached;
+  const buckets: Record<VaultKind, IndexedVaultItem[]> = {
+    login: [],
+    card: [],
+    address: [],
+    env: [],
+  };
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]!;
+    if (item.deletedMs !== undefined) continue;
+    const bucket = buckets[item.kind];
+    if (bucket === undefined) continue;
+    const title = titleOf(item);
+    const titleLower = title.toLowerCase();
+    const lineLower = rowLine(item).toLowerCase();
+    const meta = item.meta as Record<string, unknown>;
+    const sitesLower: string[] = [];
+    if (Array.isArray(meta.sites)) {
+      for (let j = 0; j < meta.sites.length; j++) {
+        const s = meta.sites[j];
+        if (typeof s === "string") sitesLower.push(s.toLowerCase());
+      }
+    }
+    const haystack = sitesLower.length === 0 ? `${titleLower} ${lineLower}` : `${titleLower} ${lineLower} ${sitesLower.join(" ")}`;
+    bucket.push({ item, title, titleLower, lineLower, sitesLower, haystack });
+  }
+  for (const kind of KINDS) {
+    if (buckets[kind].length > 1) buckets[kind].sort((a, b) => compareTitles(a.title, b.title));
+  }
+  indexCache.set(items, buckets);
+  return buckets;
+};
+
+const indexedMatches = (entry: IndexedVaultItem, q: string, hasSpace: boolean): boolean => {
+  if (entry.titleLower.includes(q) || entry.lineLower.includes(q)) return true;
+  for (let i = 0; i < entry.sitesLower.length; i++) {
+    if (entry.sitesLower[i]!.includes(q)) return true;
+  }
+  return hasSpace && entry.haystack.includes(q);
+};
+
 /** The list's sections, one per kind that has items matching the search, each sorted by title. */
-export const sections = (items: readonly VaultItemSummary[], query: string): Section[] =>
-  KINDS.map((kind) => ({
-    kind,
-    header: KIND_WORDS[kind].plural,
-    items: items
-      .filter((i) => i.kind === kind && i.deletedMs === undefined && matches(i, query))
-      .slice()
-      .sort((a, b) => titleOf(a).localeCompare(titleOf(b))),
-  })).filter((s) => s.items.length > 0);
+export const sections = (items: readonly VaultItemSummary[], query: string): Section[] => {
+  const q = query.trim().toLowerCase();
+  const buckets = indexOf(items);
+  const out: Section[] = [];
+  if (q === "") {
+    for (const kind of KINDS) {
+      const bucket = buckets[kind];
+      if (bucket.length === 0) continue;
+      const matched: VaultItemSummary[] = [];
+      for (let i = 0; i < bucket.length; i++) {
+        const item = bucket[i]!.item;
+        if (item.deletedMs === undefined) matched.push(item);
+      }
+      if (matched.length > 0) out.push({ kind, header: KIND_WORDS[kind].plural, items: matched });
+    }
+    return out;
+  }
+  const hasSpace = q.includes(" ");
+  for (const kind of KINDS) {
+    const bucket = buckets[kind];
+    if (bucket.length === 0) continue;
+    const matched: VaultItemSummary[] = [];
+    for (let i = 0; i < bucket.length; i++) {
+      const entry = bucket[i]!;
+      if (entry.item.deletedMs === undefined && indexedMatches(entry, q, hasSpace)) matched.push(entry.item);
+    }
+    if (matched.length > 0) out.push({ kind, header: KIND_WORDS[kind].plural, items: matched });
+  }
+  return out;
+};
 
 /** The projects a set-aside variable may go to: every one not archived, by title. */
 export const moveTargets = (projects: Readonly<Record<string, ProjectSummary>> | undefined): Array<{ key: string; title: string }> =>

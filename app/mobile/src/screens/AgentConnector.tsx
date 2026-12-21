@@ -5,7 +5,7 @@
 // self-hosted hub lists no row in Settings and has none of it.
 import { useFocusEffect, useNavigation, useRoute, type NavigationProp, type RouteProp } from "@react-navigation/native";
 import * as Clipboard from "expo-clipboard";
-import { useCallback, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet } from "react-native";
 import { failureWords, type Got } from "../billing";
 import {
@@ -24,7 +24,7 @@ import {
   type ConnectorList,
 } from "../connector";
 import { isArchived } from "../desktop";
-import { useHub, type SettingsParams } from "../hubContext";
+import { useHubMeta, useHubSelect, type SettingsParams } from "../hubContext";
 import { space, useTheme } from "../theme";
 import { announce } from "../ui/announce";
 import { haptics } from "../ui/haptics";
@@ -37,28 +37,68 @@ const copy = (text: string) =>
     announce("Copied");
   });
 
-/** The team's list, read on each visit: a row's screen changes it. */
+const CONNECTOR_CACHE_TTL_MS = 15_000;
+const connectorCache = new Map<string, { value: ConnectorList; at: number }>();
+const connectorInflight = new Map<string, Promise<Got<ConnectorList>>>();
+
+const peekConnector = (hub: string): Got<ConnectorList> | undefined => {
+  const hit = connectorCache.get(hub);
+  return hit === undefined ? undefined : { ok: true, value: hit.value };
+};
+
+const putConnector = (hub: string, list: ConnectorList) => {
+  connectorCache.set(hub, { value: list, at: Date.now() });
+};
+
+/** The team's list, shared between AgentConnector and ConnectorConnection with 15s SWR + in-flight dedupe. */
 const useList = () => {
-  const { paired } = useHub();
-  const [read, setRead] = useState<Got<ConnectorList> | undefined>(undefined);
-  const load = useCallback(async () => {
-    const got = await connector(paired, { op: "list" });
-    setRead(got.ok ? { ok: true, value: got.value.list } : got);
-  }, [paired]);
+  const { paired } = useHubMeta();
+  const [read, setRead] = useState<Got<ConnectorList> | undefined>(() => peekConnector(paired.hub));
+  const setAndCache = useCallback(
+    (next: Got<ConnectorList>) => {
+      if (next.ok) putConnector(paired.hub, next.value);
+      setRead(next);
+    },
+    [paired.hub],
+  );
+  const load = useCallback(
+    async (force = false) => {
+      const hit = connectorCache.get(paired.hub);
+      if (!force && hit !== undefined && Date.now() - hit.at < CONNECTOR_CACHE_TTL_MS) {
+        setRead({ ok: true, value: hit.value });
+        return;
+      }
+      let p = force ? undefined : connectorInflight.get(paired.hub);
+      if (p === undefined) {
+        p = connector(paired, { op: "list" }).then((got): Got<ConnectorList> => {
+          if (got.ok) {
+            putConnector(paired.hub, got.value.list);
+            return { ok: true, value: got.value.list };
+          }
+          return got;
+        });
+        connectorInflight.set(paired.hub, p);
+        void p.finally(() => {
+          if (connectorInflight.get(paired.hub) === p) connectorInflight.delete(paired.hub);
+        });
+      }
+      setRead(await p);
+    },
+    [paired],
+  );
   useFocusEffect(
     useCallback(() => {
-      void load();
+      void load(false);
     }, [load]),
   );
-  return { read, setRead, load };
+  return { read, setRead: setAndCache, load };
 };
 
 /** A key or prompt just made: shown once. */
 type Made = { readonly name: string; readonly key: string; readonly prompt: string; readonly as: "key" | "prompt" };
 
 export function AgentConnector() {
-  const t = useTheme();
-  const { paired } = useHub();
+  const { paired } = useHubMeta();
   const navigation = useNavigation<NavigationProp<SettingsParams>>();
   const { read, setRead, load } = useList();
   const [refreshing, setRefreshing] = useState(false);
@@ -73,7 +113,7 @@ export function AgentConnector() {
   if (read === undefined) return <ActivityIndicator style={styles.loading} />;
   const refresh = () => {
     setRefreshing(true);
-    void load().finally(() => setRefreshing(false));
+    void load(true).finally(() => setRefreshing(false));
   };
   const scroll = (children: ReactNode) => (
     <ScrollView
@@ -190,8 +230,8 @@ function ConnectionRow({ c, onPress }: { c: Connection; onPress: (() => void) | 
 
 /** One app's or key's own screen: its bots and access, its webhook, Disconnect. Owners and admins only. */
 export function ConnectorConnection() {
-  const t = useTheme();
-  const { paired, state } = useHub();
+  const { paired } = useHubMeta();
+  const projects = useHubSelect((s) => s.projects);
   const navigation = useNavigation();
   const { params } = useRoute<RouteProp<SettingsParams, "ConnectorConnection">>();
   const { read, setRead, load } = useList();
@@ -202,6 +242,14 @@ export function ConnectorConnection() {
   const [busy, setBusy] = useState(false);
   // A secret shown here goes with the screen.
   useFocusEffect(useCallback(() => () => setSecret(null), []));
+  const bots = useMemo<ConnectorBot[]>(
+    () =>
+      Object.values(projects ?? {})
+        .filter((p) => !isArchived(p))
+        .sort((a, b) => a.title.localeCompare(b.title))
+        .map((p) => ({ machineId: p.machineId, projectId: p.projectId })),
+    [projects],
+  );
 
   if (read === undefined) return <ActivityIndicator style={styles.loading} />;
   const c = read.ok ? read.value.connections.find((x) => x.id === params.id) : undefined;
@@ -209,7 +257,7 @@ export function ConnectorConnection() {
     return (
       <ScrollView contentInsetAdjustmentBehavior="automatic">
         <ListSection>
-          <ListRow title="Try Again" onPress={() => void load()} chevron={false} />
+          <ListRow title="Try Again" onPress={() => void load(true)} chevron={false} />
         </ListSection>
         <Problem text={read.ok ? `${params.name} isn't connected now.` : `Couldn't read it: ${failureWords(read.failure)}`} />
       </ScrollView>
@@ -217,11 +265,7 @@ export function ConnectorConnection() {
   }
   const list = read.value;
   const put = (next: Connection) => setRead({ ok: true, value: { ...list, connections: list.connections.map((x) => (x.id === next.id ? next : x)) } });
-  const bots: ConnectorBot[] = Object.values(state.projects ?? {})
-    .filter((p) => !isArchived(p))
-    .sort((a, b) => a.title.localeCompare(b.title))
-    .map((p) => ({ machineId: p.machineId, projectId: p.projectId }));
-  const titleOf = (b: ConnectorBot) => state.projects?.[`${b.machineId}/${b.projectId}`]?.title ?? b.projectId;
+  const titleOf = (b: ConnectorBot) => projects?.[`${b.machineId}/${b.projectId}`]?.title ?? b.projectId;
 
   const change = (patch: { access?: ConnectorAccess; bots?: ConnectorBot[] | null }) => {
     setProblem(undefined);
@@ -264,6 +308,7 @@ export function ConnectorConnection() {
       onConfirm: () =>
         void connector(paired, { op: "disconnect", id: c.id }).then((got) => {
           if (!got.ok) return setProblem(failureWords(got.failure));
+          setRead({ ok: true, value: { ...list, connections: list.connections.filter((x) => x.id !== c.id) } });
           haptics.success();
           navigation.goBack();
         }),

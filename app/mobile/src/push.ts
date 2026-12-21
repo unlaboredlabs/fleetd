@@ -47,6 +47,8 @@ export interface PushDeps {
   readonly notify?: () => PushNotify;
   /** The chat on screen (null: none), whose notifications don't show while the app is open (inApp). */
   readonly onScreen?: (key: Key | null) => void;
+  /** Called with the live app HubClient when registration starts, so notification actions can reuse it. */
+  readonly onClient?: (client: HubClient) => void;
 }
 
 export type Registered =
@@ -56,6 +58,7 @@ export type Registered =
 
 /** Registers {platform, token, public key, name, its switches} with the hub; the same token again updates its device. */
 export const registerDevice = async (client: HubClient, deps: PushDeps, token?: string): Promise<Registered> => {
+  deps.onClient?.(client);
   let pushToken: string | null;
   try {
     pushToken = token ?? (await deps.token());
@@ -192,14 +195,131 @@ export interface HubLink {
   readonly hub: string;
   readonly key: string;
   readonly transport: Transport;
+  /** Optional accessor for the foreground app's live HubClient; reused directly when live to avoid dialing a second socket. */
+  readonly liveClient?: () => HubClient | null;
+  /** Keep a warm short-TTL background HubClient so consecutive notification actions share one handshake. */
+  readonly pool?: boolean;
 }
 
+/** The foreground app's current HubClient, if registered via PushDeps.onClient. */
+let liveAppClient: HubClient | null = null;
+export const setLiveClient = (client: HubClient | null): void => {
+  liveAppClient = client;
+};
+export const getLiveClient = (): HubClient | null => liveAppClient;
+
+interface PooledHub {
+  readonly client: HubClient;
+  readonly ready: Promise<{ readonly ok: true } | { readonly ok: false; readonly error: HubError }>;
+  inFlight: number;
+  idleTimer: ReturnType<typeof setTimeout> | null;
+  dead: boolean;
+}
+
+/** How long a warm background socket stays open after its last call finishes before closing cleanly. */
+const POOL_IDLE_MS = 15_000;
+const pooledHubs = new Map<string, PooledHub>();
+
+/** Closes any warm background sockets immediately (used on disconnect or in tests). */
+export const closePooledHubs = (): void => {
+  for (const entry of pooledHubs.values()) {
+    entry.dead = true;
+    if (entry.idleTimer !== null) clearTimeout(entry.idleTimer);
+    entry.client.stop();
+  }
+  pooledHubs.clear();
+};
+
+const acquirePooled = (link: HubLink, readyMs: number): { readonly key: string; readonly entry: PooledHub } => {
+  const poolKey = `${link.hub}\u0000${link.key}`;
+  const existing = pooledHubs.get(poolKey);
+  if (existing !== undefined && !existing.dead && existing.client.state.phase !== "refused") {
+    if (existing.idleTimer !== null) {
+      clearTimeout(existing.idleTimer);
+      existing.idleTimer = null;
+    }
+    return { key: poolKey, entry: existing };
+  }
+  if (existing !== undefined) {
+    existing.dead = true;
+    if (existing.idleTimer !== null) clearTimeout(existing.idleTimer);
+    existing.client.stop();
+    pooledHubs.delete(poolKey);
+  }
+  let resolveReady!: (outcome: { readonly ok: true } | { readonly ok: false; readonly error: HubError }) => void;
+  let settled = false;
+  const ready = new Promise<{ readonly ok: true } | { readonly ok: false; readonly error: HubError }>((r) => {
+    resolveReady = r;
+  });
+  const finishReady = (outcome: { readonly ok: true } | { readonly ok: false; readonly error: HubError }) => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    resolveReady(outcome);
+  };
+  let entry!: PooledHub;
+  const client = new HubClient({
+    hub: link.hub,
+    key: link.key,
+    transport: link.transport,
+    emit: (f) => {
+      if (f.t !== "state") return;
+      if (f.state.phase === "refused") {
+        entry.dead = true;
+        pooledHubs.delete(poolKey);
+        client.stop();
+        finishReady({ ok: false, error: { code: "unauthorized", message: f.state.message } });
+      } else if (f.state.phase === "live") {
+        finishReady({ ok: true });
+      } else if (settled && (f.state.phase === "retrying" || f.state.phase === "unpaired")) {
+        entry.dead = true;
+        if (pooledHubs.get(poolKey) === entry) pooledHubs.delete(poolKey);
+      }
+    },
+  });
+  const timer = setTimeout(() => {
+    entry.dead = true;
+    if (pooledHubs.get(poolKey) === entry) pooledHubs.delete(poolKey);
+    client.stop();
+    finishReady({ ok: false, error: { code: "offline", message: "The workspace can't be reached." } });
+  }, readyMs);
+  entry = { client, ready, inFlight: 0, idleTimer: null, dead: false };
+  pooledHubs.set(poolKey, entry);
+  client.start();
+  return { key: poolKey, entry };
+};
+
 /**
- * One connection for a few calls: dials, waits for the link, runs `use`, hangs up; an error when it doesn't come up
- * within `readyMs`.
+ * One connection for a few calls: reuses a live app client when available, shares a short-TTL warm socket when
+ * `link.pool` is enabled, or dials a dedicated connection, runs `use`, and hangs up.
  */
-export const withHub = <T>(link: HubLink, use: (client: HubClient) => Promise<T>, readyMs = READY_TIMEOUT_MS): Promise<{ readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: HubError }> =>
-  new Promise((resolve) => {
+export const withHub = async <T>(link: HubLink, use: (client: HubClient) => Promise<T>, readyMs = READY_TIMEOUT_MS): Promise<{ readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: HubError }> => {
+  const live = link.liveClient?.() ?? null;
+  if (live !== null && live.state.phase === "live") {
+    return { ok: true, value: await use(live) };
+  }
+  if (link.pool === true) {
+    const { key: poolKey, entry } = acquirePooled(link, readyMs);
+    entry.inFlight++;
+    try {
+      const up = await entry.ready;
+      if (!up.ok) return up;
+      return { ok: true, value: await use(entry.client) };
+    } finally {
+      entry.inFlight--;
+      if (entry.inFlight === 0 && !entry.dead) {
+        const t = setTimeout(() => {
+          if (entry.inFlight > 0 || entry.dead) return;
+          entry.dead = true;
+          if (pooledHubs.get(poolKey) === entry) pooledHubs.delete(poolKey);
+          entry.client.stop();
+        }, POOL_IDLE_MS);
+        (t as { unref?: () => void }).unref?.();
+        entry.idleTimer = t;
+      }
+    }
+  }
+  return new Promise((resolve) => {
     let started = false;
     let done = false;
     const finish = (outcome: { ok: true; value: T } | { ok: false; error: HubError }) => {
@@ -226,6 +346,7 @@ export const withHub = <T>(link: HubLink, use: (client: HubClient) => Promise<T>
     const timer = setTimeout(() => finish({ ok: false, error: { code: "offline", message: "The workspace can't be reached." } }), readyMs);
     client.start();
   });
+};
 
 /** What an action leaves on the phone: the notification shown in place of the one acted on (null: none), and the badge. */
 export interface Acted {

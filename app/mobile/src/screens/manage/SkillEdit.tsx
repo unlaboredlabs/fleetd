@@ -9,11 +9,11 @@ import { useReanimatedKeyboardAnimation } from "react-native-keyboard-controller
 import Animated, { useAnimatedStyle } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { HubError } from "../../desktop";
-import { useHub, type ChatInfoProps } from "../../hubContext";
+import { useHubSelect, useSession, type ChatInfoProps } from "../../hubContext";
 import { mono, shape, space, type, useTheme } from "../../theme";
 import { haptics } from "../../ui/haptics";
 import { confirmDestructive, errorWords, Problem, sheetOptions } from "./parts";
-import { readSkill, saveSkill } from "./skillsApi";
+import { peekSkill, readSkill, saveSkill } from "./skillsApi";
 
 export function SkillEdit({ navigation, route }: ChatInfoProps<"SkillEdit">) {
   const t = useTheme();
@@ -22,11 +22,15 @@ export function SkillEdit({ navigation, route }: ChatInfoProps<"SkillEdit">) {
   const keyboard = useReanimatedKeyboardAnimation();
   const bottom = Math.max(insets.bottom, space.md);
   const above = useAnimatedStyle(() => ({ paddingBottom: Math.max(bottom, -keyboard.height.value + space.md) }));
-  const { state, session } = useHub();
+  const session = useSession();
   const { key, name } = route.params;
-  const p = state.projects?.[key];
-  const [base, setBase] = useState<string | null>(null);
-  const [text, setText] = useState("");
+  const p = useHubSelect((s) => s.projects?.[key]);
+  const cachedText = p === undefined ? null : (() => {
+    const hit = peekSkill(session, p, "project", name);
+    return hit?.ok === true ? hit.value.text : null;
+  })();
+  const [base, setBase] = useState<string | null>(cachedText);
+  const [text, setText] = useState(cachedText ?? "");
   const [why, setWhy] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<HubError | null>(null);
@@ -35,7 +39,7 @@ export function SkillEdit({ navigation, route }: ChatInfoProps<"SkillEdit">) {
   const ready = dirty && text.trim() !== "" && !busy;
 
   useEffect(() => {
-    if (p === undefined) return;
+    if (p === undefined || base !== null) return;
     let gone = false;
     void readSkill(session, p, "project", name).then((r) => {
       if (gone) return;

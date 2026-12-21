@@ -4,10 +4,10 @@
 // (the hub answers with Tailscale's sign-in page, which opens). Save tests it at once; Test and Remove once it is set.
 import { getRandomBytes } from "expo-crypto";
 import { useEffect, useState } from "react";
-import { ActivityIndicator, Linking, RefreshControl, ScrollView, StyleSheet, TextInput, View } from "react-native";
+import { ActivityIndicator, AppState, Linking, RefreshControl, ScrollView, StyleSheet, TextInput, View } from "react-native";
 import type { ClaudeAccountsGetOutput, TailnetState } from "../../../desktop/src/shared/contracts";
 import { boxesOf, endpointOk, endpointShown, endpointToSave, keyOf, keyWords, sealEach, tailnetLine } from "../claude";
-import { useHub } from "../hubContext";
+import { useHubSelect, useSession } from "../hubContext";
 import { useModelSetup } from "./useModelSetup";
 import { CONNECT_WAIT_MS, tailnetWaiting } from "../machines";
 import { shape, space, type, useTheme } from "../theme";
@@ -18,10 +18,13 @@ import { confirmDestructive, errorWords, Problem, useRead } from "./manage/parts
 /** A Test is one tiny claude call on a machine; the hub waits for it. */
 const TEST_MS = 120_000;
 
+const EMPTY_MACHINES: readonly [] = [];
+
 export function Claude() {
   const { fromSettings, connected } = useModelSetup();
   const t = useTheme();
-  const { session, state } = useHub();
+  const session = useSession();
+  const machines = useHubSelect((s) => s.machines) ?? EMPTY_MACHINES;
   const accounts = useRead(() => session.call("claude_accounts_get", {}), [session]);
   const tailnet = useRead(() => session.call("tailnet_get", {}), [session]);
   const api = accounts.value?.ok === true ? (accounts.value.output as ClaudeAccountsGetOutput).hubApi : undefined;
@@ -33,13 +36,32 @@ export function Claude() {
   const [works, setWorks] = useState(false);
   // The field holds the saved endpoint until the person types over it.
   const shown = endpoint ?? endpointShown(api?.endpoint);
-  // The person signs in on Tailscale's page: its state is read again until it isn't waiting on them.
+  // The person signs in on Tailscale's page: its state is read again while active until it isn't waiting on them.
   const waitingOn = tailnetWaiting(ts);
   const rereadTailnet = tailnet.reload;
   useEffect(() => {
     if (!waitingOn) return;
-    const timer = setInterval(rereadTailnet, 2_000);
-    return () => clearInterval(timer);
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const start = () => {
+      timer ??= setInterval(rereadTailnet, 2_000);
+    };
+    const stop = () => {
+      clearInterval(timer);
+      timer = undefined;
+    };
+    if (AppState.currentState === "active") start();
+    const sub = AppState.addEventListener("change", (s) => {
+      if (s === "active") {
+        rereadTailnet();
+        start();
+      } else {
+        stop();
+      }
+    });
+    return () => {
+      sub.remove();
+      stop();
+    };
   }, [waitingOn, rereadTailnet]);
 
   if (accounts.value === undefined) return <ActivityIndicator style={styles.loading} color={t.secondary} />;
@@ -57,7 +79,7 @@ export function Claude() {
     if (key.trim() !== "" && typed === null) return setProblem("That isn't an API key: it has spaces or line breaks in it.");
     if (!endpointOk(shown)) return setProblem("The endpoint isn't an http:// or https:// URL.");
     if (typed === null && api === undefined) return setProblem("Paste the API key from the Claude Console.");
-    const boxes = boxesOf(state.machines);
+    const boxes = boxesOf(machines);
     if (typed !== null && boxes.length === 0) return setProblem("No machine can keep the key yet: add a machine or connect a provider first.");
     const saved = endpointToSave(shown);
     setBusy("save");

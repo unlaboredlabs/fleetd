@@ -5,10 +5,10 @@
 // whose motion shows what it's doing; its shape and color are what to pick. A pick shows at once and is saved with
 // project_settings_set; the hub's project.settings event brings it to every app.
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
-import { useEffect, useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import { Alert, Pressable, ScrollView, StyleSheet, View } from "react-native";
 import { BOT_COLORS, BOT_PAINT, BOT_SHAPES, botColorLabel, botShapeLabel, colorOf, shapeOf, type BotColorName, type BotShapeName } from "../../desktop";
-import { useHub, type RootParams } from "../../hubContext";
+import { useHubSelect, useSession, type RootParams } from "../../hubContext";
 import { space, useTheme } from "../../theme";
 import { Avatar } from "../../ui/Avatar";
 import { Being } from "../../ui/Being";
@@ -31,18 +31,18 @@ const ROW = 6 * (SWATCH + 6) + 5 * GAP;
 
 export function IconPicker({ navigation, route }: NativeStackScreenProps<RootParams, "Icon">) {
   const t = useTheme();
-  const { state, session } = useHub();
+  const session = useSession();
   const key = route.params.key;
-  const p = state.projects?.[key];
+  const p = useHubSelect((s) => s.projects?.[key]);
   const bot = useBot(key);
   const [busy, setBusy] = useState(false);
   // The color in flight, with the color it was picked over: shown until the hub's summary names another (this one,
   // or another device's).
   const [picked, setPicked] = useState<{ color: BotColorName; over: BotColorName } | null>(null);
   const [pickedShape, setPickedShape] = useState<{ shape: BotShapeName; over: BotShapeName } | null>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     navigation.setOptions(sheetOptions(t, () => navigation.goBack(), { label: "Done", enabled: true, busy, onPress: () => navigation.goBack() }, !busy));
-  });
+  }, [navigation, t, busy]);
 
   if (p === undefined) {
     return <EmptyState icon="folder" title="Not Here" body="The workspace doesn't list it any more." />;

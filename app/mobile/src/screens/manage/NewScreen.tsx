@@ -10,7 +10,7 @@ import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ActivityIndicator, Keyboard, ScrollView, StyleSheet, Text, View } from "react-native";
 import { adminNames, askLine, hostsFor, openWord, pickHost, pickModel, SCREEN_KINDS, simModels, slotLine, whyOff, type HubError, type ScreenKind } from "../../desktop";
-import { useHub, type RootParams } from "../../hubContext";
+import { useHubMeta, useHubSelect, useSession, type RootParams } from "../../hubContext";
 import { waitLine, waitOutcome, type Wait } from "../../screen";
 import { refOf } from "../../store";
 import { space, type, useTheme } from "../../theme";
@@ -23,7 +23,9 @@ import { CheckRow, errorWords, Problem, sheetOptions, useRead } from "./parts";
 
 export function NewScreen({ navigation, route }: NativeStackScreenProps<RootParams, "NewScreen">) {
   const t = useTheme();
-  const { session, state, paired } = useHub();
+  const session = useSession();
+  const { paired } = useHubMeta();
+  const admin = useHubSelect((s) => s.admin === true) ?? false;
   const key = route.params.key;
   const roles = useRead(() => session.call("machine_roles", {}), [session]);
   const machines = roles.value?.ok === true ? roles.value.output.machines : [];
@@ -32,7 +34,9 @@ export function NewScreen({ navigation, route }: NativeStackScreenProps<RootPara
   const [kind, setKind] = useState<ScreenKind>("browser");
   const shownKind = kind;
   const off = whyOff(machines, shownKind, home);
-  const people = useRead(() => session.call("people_list", {}), [session]);
+  // Only a non-admin viewing a blocked kind needs the admin names list.
+  const needAdmins = off !== null && !admin;
+  const people = useRead(() => (needAdmins ? session.call("people_list", {}) : Promise.resolve(undefined)), [session, needAdmins]);
   const admins = people.value?.ok === true ? adminNames(people.value.output.people) : [];
   const [picked, setPicked] = useState<string | null>(null);
   const hosts = hostsFor(machines, shownKind, home);
@@ -78,6 +82,9 @@ export function NewScreen({ navigation, route }: NativeStackScreenProps<RootPara
     if (w !== undefined) setWait({ wait: { waitId: w.waitId, stage: w.stage, ahead: w.ahead, ...(w.threadId === undefined ? {} : { threadId: w.threadId }) }, since, machine: host.name });
   };
 
+  const openRef = useRef(open);
+  openRef.current = open;
+
   // A wait, followed: each move of a wait or a screen reads the project's screens again.
   useEffect(() => {
     if (wait === null) return;
@@ -85,7 +92,7 @@ export function NewScreen({ navigation, route }: NativeStackScreenProps<RootPara
       const r = await session.call("browser_sessions", { projectRef: refOf(key), limit: 20 });
       if (!r.ok) return;
       const out = waitOutcome(r.output, wait.wait, wait.since);
-      if (out.t === "opened") open(out.sessionId);
+      if (out.t === "opened") openRef.current(out.sessionId);
       else if (out.t === "failed") {
         setWait(null);
         setError({ code: "failed", message: out.error });
@@ -96,7 +103,7 @@ export function NewScreen({ navigation, route }: NativeStackScreenProps<RootPara
     return session.onEvent((e) => {
       if (e.type === "screen.wait" || e.type === "browser.session") void check();
     });
-  });
+  }, [session, key, wait]);
 
   // Cancel gives a wait up on the hub; else it just closes.
   const cancel = () => {
@@ -138,7 +145,7 @@ export function NewScreen({ navigation, route }: NativeStackScreenProps<RootPara
             })}
           </ListSection>
           {off !== null ? (
-            <ListSection header="Can't open" {...offFooter(off, state.admin === true, askLine(off, shownKind, admins), paired.cloud === true)}>
+            <ListSection header="Can't open" {...offFooter(off, admin, askLine(off, shownKind, admins), paired.cloud === true)}>
               <ListRow title={off.short} detail={off.why} />
             </ListSection>
           ) : (
