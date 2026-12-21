@@ -713,7 +713,7 @@ export class StreamMapper {
           ...(exit !== undefined ? { exitCode: exit } : {}),
           // claude moved it to the background (`run_in_background`, or a long one it backgrounded): it runs on past
           // this result, and its end comes as a notice of its own, as a Monitor's does.
-          ...(backgroundTask(user.tool_use_result) ? { background: true } : {}),
+          ...(backgroundTask(user.tool_use_result) ? { background: true, waitForExit: true } : {}),
         };
       else if (kind.type === "tool")
         kind = { type: "tool", toolName: kind.toolName, input: kind.input, output, outputOmitted: false, ...(kind.class ? { class: kind.class } : {}) };

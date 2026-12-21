@@ -14,7 +14,7 @@ import { AUTH_ENV as CODEX_AUTH_ENV } from "../codex_spec.ts";
 import { HARNESS_AUTH_VARS } from "../../secrets/env.ts";
 import { signal, table } from "../procs.ts";
 import { sessionCgroups } from "../scope.ts";
-import { SESSION_MARKER } from "./reaper.ts";
+import { SESSION_MARKER, track, untrack } from "./reaper.ts";
 
 export const MONITOR_SOCK_ENV = "FLEETD_MONITOR_SOCK";
 export const MONITOR_DEFAULT_MS = 5 * 60_000;
@@ -172,6 +172,11 @@ export class HostMonitors {
       stdio: ["ignore", "pipe", "pipe"],
       detached: true,
     });
+    if (child?.pid) {
+      const pid = child.pid;
+      track(pid);
+      child.once("exit", () => untrack(pid));
+    }
 
     let outBuf = "";
     let errTail = "";

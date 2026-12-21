@@ -3,7 +3,7 @@
 // (its argv, environment and ACP spec: model, thinking level, MCP servers, fences), a turn through to the thread, and
 // the refusal of a hosted sandbox.
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { SessionService, type SessionConfig } from "../../src/node/sessions/index.ts";
 import { ACCOUNT_MOVED_NOTE } from "../../src/shared/key_fallback.ts";
@@ -47,6 +47,43 @@ afterAll(async () => {
   await service.stopAll();
   delete process.env.FLEETD_AGY_BIN;
   home.done();
+});
+
+for (const prompt of ["native-check", "detached-check", "shared-check"]) test.skipIf(process.platform !== "linux")(`Gemini ${prompt}: only unfinished, unshared commands hold a wait after the turn`, async () => {
+  const key = join(home.dir, "node", "gemini-key.json");
+  writeFileSync(key, JSON.stringify({ value: "team-key" }), { mode: 0o600 });
+  const release = join(repo, "release");
+  const ready = join(repo, "ready");
+  expect(Bun.spawnSync(["mkfifo", ready, release]).exitCode).toBe(0);
+  const gate = openSync(release, "r+");
+  try {
+    await ok("launch", { sessionId: prompt, projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt, runId: "r1", role: "worker", profile: "gemini", model: "gemini-4-neon", effort: "high" });
+    await until("the first turn to complete", () => summary(prompt)?.latestRun?.status === "completed");
+    if (prompt === "shared-check") {
+      expect(summary(prompt)?.watchingUntil).toBeUndefined();
+      expect(summary(prompt)?.backgroundUntil).toBeUndefined();
+      writeFileSync(gate, "go\n");
+      return;
+    }
+    expect(summary(prompt)?.watchingUntil).toBeDefined();
+    expect(summary(prompt)?.watching).toHaveLength(1);
+    if (prompt === "native-check") {
+      expect(summary(prompt)?.watching).toEqual(["Run check"]);
+      return;
+    }
+    await ok("stop", { sessionId: prompt, idle: true });
+    writeFileSync(gate, "go\n");
+    await until("the exit wake to finish", () => service.store.runs(prompt)[1]?.status === "completed");
+    expect(service.store.runs(prompt)).toHaveLength(2);
+    expect(summary(prompt)?.watchingUntil).toBeUndefined();
+    const prompts = readFileSync(agyLog, "utf8").trim().split("\n").map(line => JSON.parse(line)).filter(frame => frame.method === "session/prompt");
+    expect(prompts.at(-1).params.prompt[0].text).toContain("code 23");
+  } finally {
+    rmSync(join(home.dir, "node", "hosts", `${prompt}.kept`), { force: true });
+    closeSync(gate);
+    await ok("stop", { sessionId: prompt });
+    for (const path of [key, ready, release]) rmSync(path, { force: true });
+  }
 });
 
 test("the team's Gemini key runs agents even when a bot sets its own GEMINI_API_KEY or endpoint, which reach shell commands via BASH_ENV only", async () => {

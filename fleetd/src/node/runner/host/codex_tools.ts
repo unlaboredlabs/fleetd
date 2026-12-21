@@ -5,7 +5,7 @@ import { plainCommands } from "../../../hub/project_lead/site_visit.ts";
 import { keyLike, type KeyLike } from "../../../shared/redact.ts";
 import { headUtf16, tailUtf16 } from "../../util.ts";
 import { GATEWAY } from "../antigravity_spec.ts";
-import { matchesRule, type AcpOut } from "./acp.ts";
+import { BACKGROUND_OUTPUT, commandExit, matchesRule, type AcpOut } from "./acp.ts";
 import type { DecidedBy } from "./events.ts";
 import type { Now } from "./mapper.ts";
 import type { SpanBuilder } from "./spans.ts";
@@ -17,6 +17,7 @@ type Call = { toolName: string; input: unknown; summary: string; target?: string
 type Ask = { id: string | number; call: Call; result: (allow: boolean) => unknown };
 /** `reply`: the model's reply the call came in, counted from 0 within the turn. */
 type Open = { item: ThreadItem; wire: Wire; name: string; reply: number };
+export type BackgroundCommands = Map<string, { turnId: string; item: ThreadItem }>;
 /** A tool's result the model's next request carries: which tool, how long, and its first and last `SCANNED / 2`
  * characters, which only a refused request has scanned for credential-shaped values (`lastRequestLine`). */
 export type SentResult = { tool: string; chars: number; head: string; tail: string; reply: number };
@@ -103,6 +104,21 @@ function output(item: Wire): string {
   if (typeof item.error?.message === "string") return item.error.message;
   const text = item.result?.content?.flatMap((c: Wire) => typeof c.text === "string" ? [c.text] : []).join("\n");
   return text || (item.result?.structuredContent != null ? JSON.stringify(item.result.structuredContent) : "");
+}
+
+export function finishBackground(jobs: BackgroundCommands, params: Wire, now: Now, out: AcpOut): boolean {
+  const wire = params.item;
+  const job = jobs.get(wire?.id);
+  if (!job || job.turnId !== params.turnId || wire.type !== "commandExecution" || job.item.kind.type !== "command") return false;
+  jobs.delete(wire.id);
+  const text = output(wire);
+  const exitCode = typeof wire.exitCode === "number" ? wire.exitCode : undefined;
+  const kind = { ...job.item.kind, output: tailUtf16(text, MAX), outputOmitted: text.length > MAX, exitCode };
+  out.events.push({ WatchEnded: { tool_use_id: wire.id } }, { Item: {
+    ...job.item, kind, status: wire.status === "failed" && exitCode === undefined ? "failed" : "completed", completedAt: now.at, updatedAt: now.at,
+  } });
+  out.wake = commandExit(job.item.title, exitCode, wire.status, text);
+  return true;
 }
 
 /** One line on what a refused request carried: "Last request: 2 tool results: Bash 18204 chars; Read 2100 chars,
@@ -257,9 +273,15 @@ export class CodexTools {
     this.#asks.clear();
   }
 
-  finish(now: Now, out: AcpOut): void {
+  finish(now: Now, out: AcpOut, background?: { turnId: string; jobs: BackgroundCommands }): void {
     this.cancel(now, out);
     for (const { item } of this.#open.values()) {
+      if (background && item.kind.type === "command") {
+        background.jobs.set(item.id, { turnId: background.turnId, item });
+        const kind: ItemKind = { ...item.kind, background: true, waitForExit: true, output: BACKGROUND_OUTPUT };
+        out.events.push({ Item: { ...item, kind, status: "completed", completedAt: now.at, updatedAt: now.at } });
+        continue;
+      }
       out.events.push({ Item: { ...item, status: "cancelled", completedAt: now.at, updatedAt: now.at } });
     }
   }

@@ -1143,9 +1143,7 @@ export class SessionService {
       const c: Change = { row, runs, events: [], steers, at: nowIso(), announce: false };
       const out = f(c);
       // The hub reads the session's armed Monitors off its summary: an order with a finished agent one may wake stays open.
-      // Not a command in the background: one may never end (a dev server it shares), so its task's end is told and
-      // its messages delivered as before, while the node still keeps its claude up for the command's notice.
-      const monitors = (c.row.local.monitors ?? []).filter((m) => !m.command);
+      const monitors = (c.row.local.monitors ?? []).filter((m) => !m.command || m.waitForExit);
       const until = Math.max(...monitors.map((m) => m.untilMs));
       if (Number.isFinite(until)) {
         c.row.summary.watchingUntil = new Date(until).toISOString();
@@ -3697,12 +3695,13 @@ exec /bin/sh "$@"
   /** A Monitor the agent armed keeps its claude up until its own deadline, and is kept on the session's row, so a
    * claude lost before then wakes the session to say so. So does a command claude runs in the background (its end
    * comes as a notice the same way, and wakes the agent), for up to BACKGROUND_MS: an agent that ends its turn on one,
-   * with no Monitor on it, is still woken when it exits. The hub isn't told of it as a wait (see `update`). */
+   * with no Monitor on it, is still woken when it exits. */
   #watching(id: string, live: Live, item: ThreadItem): void {
     if (item.status !== "completed") return;
     let ms: number;
     let description: unknown;
     let command: true | undefined;
+    let waitForExit: true | undefined;
     let host: true | undefined;
     if (item.kind.type === "tool" && (item.kind.toolName === "Monitor" || item.kind.toolName === "mcp__fleetd__monitor")) {
       const input = (item.kind.input ?? {}) as { timeout_ms?: unknown; description?: unknown };
@@ -3714,13 +3713,14 @@ exec /bin/sh "$@"
       // Its title is the call's description, else its command.
       description = item.title;
       command = true;
+      waitForExit = item.kind.waitForExit;
     } else return;
     // From the call's start, before claude starts its clock: a turn past `untilMs - MONITOR_GRACE_MS` is past its time.
     const started = Date.parse(item.startedAt ?? "");
     const now = this.#now();
     const untilMs = Math.min(now, Number.isFinite(started) ? started : now) + Math.min(ms, MONITOR_MAX_MS) + MONITOR_GRACE_MS;
     live.watching.set(item.id, untilMs);
-    const armed = { id: item.id, ...(typeof description === "string" && description !== "" ? { description } : {}), untilMs, ...(command ? { command } : {}), ...(host ? { host } : {}) };
+    const armed = { id: item.id, ...(typeof description === "string" && description !== "" ? { description } : {}), untilMs, ...(command ? { command } : {}), ...(waitForExit ? { waitForExit } : {}), ...(host ? { host } : {}) };
     this.update(id, (c) => {
       c.row.local.monitors = [...(c.row.local.monitors ?? []).filter((m) => m.id !== armed.id), armed];
     });

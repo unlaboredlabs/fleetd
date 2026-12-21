@@ -28,7 +28,7 @@ export type { AcpSpec };
 /** What one line or command produced: events, and the lines to write to the agent. */
 /** `close`: the agent can take no turn any more (it refused its start), so its input closes and it exits; the next
  * message starts another. */
-export type AcpOut = { events: RunnerEvent[]; replies: unknown[]; close?: true };
+export type AcpOut = { events: RunnerEvent[]; replies: unknown[]; close?: true; wake?: string };
 export type Classify = (e: FailureEvidence) => RunFailure | undefined;
 
 const STDERR_TAIL = 4000;
@@ -285,6 +285,12 @@ export const BACKGROUND_OUTPUT = "Running in the background: the agent is woken 
 /** How long agy stays quiet once the last step of a turn it woke into by itself told its usage, before that turn ends:
  * its words come within moments of that usage, before or after it, all at once or streamed. */
 export const WOKE_QUIET_MS = 5_000;
+export const NATIVE_WAKE_GRACE_MS = 60_000;
+
+export function commandExit(title: string, exit: number | undefined, status: string, output?: string): string {
+  const reason = exit === undefined ? status : `exited (code ${exit})`;
+  return `Background command "${headUtf16(title, 200)}" ${reason}.${output ? `\n${tailUtf16(output, MESSAGE_MAX)}` : ""}`;
+}
 
 /** agy compacts its context by itself and says nothing of it over ACP but the context its `usage_update` tells
  * (`used`): a fall from at least this many tokens to under half is a compaction, recorded as claude's are. */
@@ -345,9 +351,8 @@ export class AcpDriver {
   #interrupted = false;
   #stopping = false;
   #tools = new Map<string, Tool>();
-  /** Commands agy runs on in the background past the turn that started them (see #background): their end, when it
-   * comes, wakes the agent by itself. */
   #background = new Map<string, Tool>();
+  #unanswered?: { at: number; notices: string[] };
   #toolCalls = new Map<string, number>();
   /** The context the agent last told it holds (`usage_update`'s `used`), to see it compact (COMPACTED_FROM). */
   #contextUsed: number | undefined;
@@ -487,6 +492,7 @@ export class AcpDriver {
 
   /** A person's stop: the running turn is cancelled, and what waited on it ends withdrawn. */
   stop(now?: Now): AcpOut {
+    this.#unanswered = undefined;
     const out: AcpOut = { events: [], replies: [] };
     const at = now ?? systemNow();
     for (const w of this.#waiting.splice(0)) {
@@ -849,6 +855,7 @@ export class AcpDriver {
   }
 
   #begin(runId: string, now: Now, out: AcpOut): void {
+    this.#unanswered = undefined;
     if (!this.#open.includes(runId)) this.#open.push(runId);
     if (this.#carried?.runId !== runId) this.#carried = undefined;
     this.#active = runId;
@@ -972,10 +979,10 @@ export class AcpDriver {
       // `WaitMsBeforeAsync`), and agy wakes the agent by itself when it exits; so does one a steer took the turn over
       // from. Its call ends as Claude's
       // `run_in_background` does, so the node keeps agy up for it (sessions `#watching`); any other call is cut off.
-      if (completed && tool.kind.type === "command") {
+      if (completed && tool.kind.type === "command" && tool.status === "in_progress") {
         this.#background.set(id, tool);
         this.#spans.toolResult(id, "", "ok", undefined, undefined, now.ms);
-        const kind: ItemKind = { ...tool.kind, output: BACKGROUND_OUTPUT, outputOmitted: false, background: true };
+        const kind: ItemKind = { ...tool.kind, output: BACKGROUND_OUTPUT, outputOmitted: false, background: true, waitForExit: true };
         out.events.push({ Item: { ...this.#item(id, "completed", tool.title, tool.startedAt, now, kind), runId } });
         continue;
       }
@@ -1042,6 +1049,7 @@ export class AcpDriver {
   /** When the turn agy woke into by itself ends unless agy says more: WOKE_QUIET_MS after it last spoke, once its last
    * step told its usage with no call open. Undefined while it may go on: a call open, or a step not done yet. */
   quietAt(): number | undefined {
+    if (this.#unanswered) return this.#unanswered.at;
     const runId = this.#woken;
     if (runId === undefined || this.#active !== runId || !this.#wokeDone) return undefined;
     if ([...this.#tools.values()].some((t) => t.runId === runId)) return undefined;
@@ -1053,6 +1061,11 @@ export class AcpDriver {
   quiet(now: Now): AcpOut | undefined {
     const at = this.quietAt();
     if (at === undefined || now.ms < at) return undefined;
+    if (this.#unanswered) {
+      const wake = this.#unanswered.notices.join("\n");
+      this.#unanswered = undefined;
+      return { events: [], replies: [], wake };
+    }
     const out: AcpOut = { events: [], replies: [] };
     this.#endWoken(this.#woken!, now, out);
     return out;
@@ -1080,14 +1093,10 @@ export class AcpDriver {
     if (this.#active === undefined && !this.#stopping && this.#sessionId !== undefined) {
       if (kind === "agent_message_chunk" || kind === "agent_thought_chunk") {
         if (str(u.content?.text)) this.#wake(now, out);
-      } else if (kind === "tool_call") {
+      } else if (kind === "tool_call" && !this.#background.has(u.toolCallId)) {
         this.#wake(now, out);
-      } else if (kind === "tool_call_update") {
-        const id = str(u.toolCallId);
-        const ended = id ? this.#background.get(id) : undefined;
-        // Only a tracked background command exiting on its own wakes a turn; a late update for an already-closed
-        // tool, or a background command killed by a stop (`#interrupted` + `failed`), must not mint a zombie turn.
-        if (ended && !(this.#interrupted && str(u.status) === "failed")) this.#wake(now, out);
+      } else if (kind === "usage_update" && this.#unanswered) {
+        this.#wake(now, out);
       }
     }
     const runId = this.#active;
@@ -1152,6 +1161,10 @@ export class AcpDriver {
           }
           const text = outputOf(u);
           const exit = typeof u.rawOutput?.exit_code === "number" ? u.rawOutput.exit_code : undefined;
+          if (ended && runId === undefined && !this.#stopping && !this.#interrupted) {
+            this.#unanswered ??= { at: now.ms + NATIVE_WAKE_GRACE_MS, notices: [] };
+            this.#unanswered.notices.push(commandExit(tool.title, exit, status, text));
+          }
           const itemStatus: ItemStatus = status === "completed" ? "completed" : this.#cancelled ? "cancelled" : "failed";
           const spanStatus: SpanStatus = itemStatus === "completed" ? "ok" : itemStatus === "cancelled" ? "cancelled" : "failed";
           this.#spans.toolResult(id, text ?? "", spanStatus, exit, undefined, now.ms);

@@ -38,6 +38,23 @@ function session(options: Partial<CodexOptions> = {}, resume?: string, passes?: 
   return { driver, kept, events, requests, line, event, take, send, start, ends, finish };
 }
 
+test("unified exec completing after turn/completed wakes exactly once for the original turn", () => {
+  const agent = session();
+  agent.start();
+  const shell = { type: "commandExecution", id: "job", command: "bun test", status: "inProgress" };
+  agent.event("item/started", { item: shell });
+  expect(agent.finish("completed", [final])?.events).toContainEqual(expect.objectContaining({ Item: expect.objectContaining({
+    id: "job", status: "completed", kind: expect.objectContaining({ background: true, waitForExit: true }),
+  }) }));
+  const end = { item: { ...shell, source: "unifiedExecStartup", status: "failed", exitCode: 23, aggregatedOutput: "failed assertion" } };
+  expect(agent.event("item/completed", { ...end, turnId: "unrelated" })?.wake).toBeUndefined();
+  const result = agent.event("item/completed", end);
+  expect(result?.wake).toContain("code 23");
+  expect(result?.wake).toContain("failed assertion");
+  expect(result?.events).toMatchObject([{ WatchEnded: { tool_use_id: "job" } }, { Item: { runId: "one", kind: { exitCode: 23 } } }]);
+  expect(agent.event("item/completed", end)?.wake).toBeUndefined();
+});
+
 test("lead groups follow a consumed steer but never another person, a wake, or a concurrent host", () => {
   const first = session();
   const second = session();
