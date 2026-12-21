@@ -193,6 +193,19 @@ test("a pasted value is checked before it is kept, and named after its server an
   expect(pastedLabel(team, "a".repeat(64), "B".repeat(128))).toHaveLength(120);
 });
 
+test("syncAllVault seals each server's own vault item without mixing cached values", async () => {
+  const first = await save({ kind: "login", label: "First", sites: [], sealed: k.sealToHub({ password: "secret-one" }) });
+  const second = await save({ kind: "login", label: "Second", sites: [], sealed: k.sealToHub({ password: "secret-two" }) });
+  await set({ scope: team, name: "svc-one", transport: { type: "http", url: "http://127.0.0.1:9/one" }, headers: [{ kind: "vault", name: "Authorization", itemId: first, prefix: "Bearer " }] });
+  await set({ scope: team, name: "svc-two", transport: { type: "http", url: "http://127.0.0.1:9/two" }, headers: [{ kind: "vault", name: "Authorization", itemId: second, prefix: "Bearer " }] });
+  // Rotate both items and run syncAllVault in one pass: each server must receive its own rotated secret.
+  await k.call(k.ownerDevice, "vault_save", { itemId: first, sealed: k.sealToHub({ password: "rotated-one" }) });
+  await k.call(k.ownerDevice, "vault_save", { itemId: second, sealed: k.sealToHub({ password: "rotated-two" }) });
+  await syncAllVault(k.hub);
+  expect(held.get("svc-one/header/Authorization")).toBe("Bearer rotated-one");
+  expect(held.get("svc-two/header/Authorization")).toBe("Bearer rotated-two");
+});
+
 /** A stand-in service that asks for a sign-in as MCP's authorization spec has it. */
 function signsIn() {
   let base = "";

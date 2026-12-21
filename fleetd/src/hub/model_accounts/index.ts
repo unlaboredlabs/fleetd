@@ -77,8 +77,7 @@ export class ModelAccountStore {
   }
 
   /** Every person's sign-in, by person. */
-  subscriptions(): Map<string, ModelSubscription> {
-    const machines = this.machines();
+  subscriptions(machines = this.machines()): Map<string, ModelSubscription> {
     const out = new Map<string, ModelSubscription>();
     const rows = this.db.conn
       .query<{ account: string; data: string }, [string]>("SELECT account, data FROM model_accounts WHERE provider = ? ORDER BY rowid")
@@ -86,6 +85,19 @@ export class ModelAccountStore {
     for (const r of rows) {
       const s = parse<ModelSubscription>(r.data);
       if (s) out.set(r.account, this.present(s, machines));
+    }
+    return out;
+  }
+
+  /** Every person's sign-in along with any durable pending renewal marker, in one query. */
+  subscriptionsWithPending(machines = this.machines()): Map<string, { sub: ModelSubscription; pending?: Renewal }> {
+    const out = new Map<string, { sub: ModelSubscription; pending?: Renewal }>();
+    const rows = this.db.conn
+      .query<{ account: string; data: string }, [string]>("SELECT account, data FROM model_accounts WHERE provider = ? ORDER BY rowid")
+      .all(this.provider.name);
+    for (const r of rows) {
+      const s = parse<StoredSubscription>(r.data);
+      if (s) out.set(r.account, { sub: this.present(s, machines), ...(s.renewal ? { pending: s.renewal } : {}) });
     }
     return out;
   }

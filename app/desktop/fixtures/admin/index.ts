@@ -245,6 +245,9 @@ export function answerHub(f: Fixture, me: JsonObject = sam, admin = true, member
     next: "Open loginUrl and sign in with your Claude account; then call claude_signin again with the code the page shows.",
   });
   f.answer("model_accounts_get", { provider: "openai" }, openaiAccounts(me, membersUseHubApi));
+  const grok = { kind: "refused", message: "Grok Build isn't connected for this work.", fix: "Sign in with your Grok subscription or add an xAI key in Settings › Providers › Grok Build." };
+  f.answer("model_accounts_get", { provider: "xai" }, { provider: "xai", settings: { membersUseHubApi }, leadsRunOn: grok, me: { person: ref(me), mayUseHubApi: false, runsOn: grok } });
+  f.answer("model_signin", { provider: "xai" }, { loginUrl: "https://cursor.com/api/auth/login?redirect_uri=sample" });
   f.answer("model_accounts_get", undefined, googleAccounts(me, membersUseHubApi));
   // The workspace's OpenAI key, sealed on devbox and buildbox, tested this morning.
   f.answer("xai_status", undefined, { keyIn: [] });

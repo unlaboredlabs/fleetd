@@ -155,6 +155,33 @@ export class McpServerStore {
       .filter((s): s is McpServer => s !== undefined);
   }
 
+  /** Every bot's own OAuth servers (none global), skipping non-OAuth rows before JSON parsing. */
+  perBotOauth(): McpServer[] {
+    return this.db.conn
+      .query<{ data: string }, []>(`SELECT data FROM mcp_servers WHERE machine_id != '' AND data LIKE '%"oauth"%' ORDER BY machine_id, project_id, name`)
+      .all()
+      .map((r) => parse(r.data))
+      .filter((s): s is McpServer => s !== undefined && s.oauth !== undefined);
+  }
+
+  /** Every server (global or bot) with OAuth metadata, skipping non-OAuth rows before JSON parsing. */
+  withOauth(): McpServer[] {
+    return this.db.conn
+      .query<{ data: string }, []>(`SELECT data FROM mcp_servers WHERE data LIKE '%"oauth"%' ORDER BY machine_id, project_id, name`)
+      .all()
+      .map((r) => parse(r.data))
+      .filter((s): s is McpServer => s !== undefined && s.oauth !== undefined);
+  }
+
+  /** Every server (global or bot) that references a vault item, skipping non-vaulted rows before JSON parsing. */
+  withVaultValues(): McpServer[] {
+    return this.db.conn
+      .query<{ data: string }, []>(`SELECT data FROM mcp_servers WHERE data LIKE '%"vault"%' ORDER BY machine_id, project_id, name`)
+      .all()
+      .map((r) => parse(r.data))
+      .filter((s): s is McpServer => s !== undefined && valuesOf(s).some(([, v]) => v.kind === "vault"));
+  }
+
   /** Queues machine `m`'s node to forget a bot's server's secrets (`forgetQueued`). */
   forget(m: string, projectId: string, name: string): void {
     this.db.conn.query("INSERT OR IGNORE INTO mcp_secret_forgets (machine_id, project_id, name) VALUES (?, ?, ?)").run(m, projectId, name);

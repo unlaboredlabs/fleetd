@@ -144,14 +144,22 @@ Workspaces from before Settings › AI had profiles. Nothing you set is lost:
 
 ## Grok Build {#grok-build}
 
-1. As an owner or admin, make an API key in the [xAI Console](https://console.x.ai/team/default/api-keys).
-2. In **Settings › AI & models**, find **Grok Build** under **Providers**. Choose **Add an API key**, paste it and press
-   **Save**. The app seals the key to your machines and tests it.
-3. Pick **Grok 4.7** for a lead, writer or reviewer. To use **Grok 4.6**, turn it on under **Available models** first.
+In **Settings › AI & models**, find **Grok Build** under **Providers**. Choose one of two ways to connect:
 
-fleetd installs the official Grok Build CLI on the machine that runs the agent. Use a workspace API key, not a
-personal Grok subscription or a bot variable. xAI bills the key's account. In the row's **⋯** menu you can test,
-replace or remove the key and choose whether members can use workspace keys.
+- **Sign in with your Grok subscription**. Open the link, sign in on Cursor's page for Grok Build and approve access.
+  Leave Settings open. It updates automatically; there's no code to paste. Cancel discards the pending sign-in.
+- **Use an API key**. An owner or admin can paste a key from the [xAI Console](https://console.x.ai/team/default/api-keys)
+  and press **Save**. The app seals it to your machines and tests it. xAI bills the key's account separately.
+
+Grok Build is included in [The X Subscription](https://docs.grok.com/build/agents-window/help/account-and-billing/pricing)
+(Plus, Premium, Super and Ultra). Legacy Grok Build plans also work. If you have an older SuperGrok or X Premium
+subscription, check that your account has Grok Build access. You may need to link your accounts or switch plans.
+
+Pick **Grok 4.7** for a lead, writer or reviewer. To use **Grok 4.6**, turn it on under **Available models** first.
+fleetd installs the official Grok Build CLI and lets it refresh your sign-in. Your work uses your subscription first.
+If you reach its usage limit, work can continue on a workspace key you're allowed to use. Otherwise fleetd tells you
+the limit was reached. Wait for usage to reset or check your plan in Grok Build. In the row's **⋯** menu an admin can
+test, replace or remove the key and choose whether members can use workspace keys.
 
 An xAI key doesn't sign you in to X. X Search can find public posts; it can't post as your account or give agents
 unlimited X API access.

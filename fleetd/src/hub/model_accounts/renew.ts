@@ -2,6 +2,7 @@
 // ones, ask their host for current access tokens and cannot themselves spend a refresh grant.
 // A machine that misses a rotation is not a holder until it's brought the current copy again.
 import type { ClaudeSealedOn } from "../../shared/contracts.ts";
+import { RENEW_BEFORE_MS as GROK_RENEW_BEFORE_MS } from "../../node/runner/grok_spec.ts";
 import type { Hub } from "../api/hub.ts";
 import { spread } from "../claude_accounts/spread.ts";
 import { linked, nodeCan, sessionCall } from "../link/node_port.ts";
@@ -25,21 +26,38 @@ export function renewSignins(hub: Hub): Promise<void> {
   return pass;
 }
 
+const RENEW_CONCURRENCY = 16;
+
 /** Renews each person's sign-in that is due, on each provider whose sign-ins the workspace renews; one person's
  * failure never stops the others'. */
 async function renewAll(hub: Hub): Promise<void> {
-  let changed = false;
+  const boxKeys = new Map<string, string>();
+  const machineIds = new Set<string>();
+  for (const m of store(hub).machinesList()) {
+    machineIds.add(m.machineId);
+    if (m.boxPubKey) boxKeys.set(m.machineId, m.boxPubKey);
+  }
+  const tasks: { provider: Provider; store: ModelAccountStore; personId: string }[] = [];
   for (const provider of PROVIDERS) {
     if (!provider.renews) continue;
     const s = new ModelAccountStore(hub.db, provider);
-    for (const personId of s.subscriptions().keys()) {
+    for (const personId of s.subscriptions(machineIds).keys()) tasks.push({ provider, store: s, personId });
+  }
+  let changed = false;
+  let next = 0;
+  const workers = Array.from({ length: Math.min(RENEW_CONCURRENCY, tasks.length) }, async () => {
+    for (;;) {
+      const i = next++;
+      if (i >= tasks.length) return;
+      const { provider, store: s, personId } = tasks[i]!;
       try {
-        changed = (await renewOne(hub, s, personId)) || changed;
+        if (await renewOne(hub, s, personId, boxKeys)) changed = true;
       } catch (e) {
         console.warn(`${personId}'s ${provider.title} sign-in not renewed:`, (e as Error).message);
       }
     }
-  }
+  });
+  await Promise.all(workers);
   if (changed) await spread(hub);
 }
 
@@ -53,7 +71,7 @@ async function copyOn(hub: Hub, provider: Provider, personId: string, machineId:
 
 /** The person's sign-in renewed when due and held only where it is the newest; true when another machine must be
  * brought it. */
-async function renewOne(hub: Hub, s: ModelAccountStore, personId: string): Promise<boolean> {
+async function renewOne(hub: Hub, s: ModelAccountStore, personId: string, boxKeys: Map<string, string>): Promise<boolean> {
   const before = s.subscription(personId);
   if (!before) return false;
   // Only current holders vote. A machine offline during logout might still hold the previous
@@ -64,19 +82,21 @@ async function renewOne(hub: Hub, s: ModelAccountStore, personId: string): Promi
   // elect another copy until that same holder reports the result, even after a hub restart.
   const pending = s.pendingRenewal(personId);
   if (!online.length || (pending && !online.includes(pending.machineId))) return false;
+  const polled = await Promise.all(online.map((m) => copyOn(hub, s.provider, personId, m, false)));
   const copies: Copy[] = [];
   const gone: string[] = [];
-  for (const m of online) {
-    const copy = await copyOn(hub, s.provider, personId, m, false);
+  for (let i = 0; i < online.length; i++) {
+    const copy = polled[i];
     if (copy) copies.push(copy);
-    else gone.push(m);
+    else gone.push(online[i]!);
   }
   if (s.subscription(personId)?.connectedAt !== before.connectedAt) return false;
   const owner = pending && copies.find((c) => c.machineId === pending.machineId);
   if (pending && !owner) return false;
   let newest = owner ?? copies.reduce<Copy | undefined>((a, b) => (a === undefined || b.expiresAtMs > a.expiresAtMs ? b : a), undefined);
   // A changed fingerprint reconciles the previous rotation; spread it before another renewal.
-  if (newest && (!pending || newest.fingerprint === pending.fingerprint) && newest.expiresAtMs - hub.clock.now() <= RENEW_BEFORE_MS) {
+  const buffer = s.provider.name === "xai" ? GROK_RENEW_BEFORE_MS : RENEW_BEFORE_MS;
+  if (newest && (!pending || newest.fingerprint === pending.fingerprint) && newest.expiresAtMs - hub.clock.now() <= buffer) {
     if (!pending) s.beginRenewal(personId, newest);
     newest = await copyOn(hub, s.provider, personId, newest.machineId, true);
     if (!newest || s.subscription(personId)?.connectedAt !== before.connectedAt) return false;
@@ -88,20 +108,25 @@ async function renewOne(hub: Hub, s: ModelAccountStore, personId: string): Promi
     return false;
   }
   // Bring the newest to each other online holder. Drop outdated copies that are unreachable.
-  const held: ClaudeSealedOn[] = [{ machineId: newest.machineId, fingerprint: newest.fingerprint }];
-  for (const c of copies) {
-    if (c.machineId === newest.machineId) continue;
-    if (s.subscription(personId)?.connectedAt !== before.connectedAt) return false;
-    if (c.fingerprint === newest.fingerprint || (await bring(hub, s.provider, personId, newest.machineId, c.machineId)) === newest.fingerprint) {
-      held.push({ machineId: c.machineId, fingerprint: newest.fingerprint });
-    }
-  }
+  const current = newest;
+  const held: ClaudeSealedOn[] = [{ machineId: current.machineId, fingerprint: current.fingerprint }];
+  const others = copies.filter((c) => c.machineId !== current.machineId);
+  const synced = await Promise.all(
+    others.map(async (c): Promise<ClaudeSealedOn | undefined> => {
+      if (c.fingerprint === current.fingerprint) return { machineId: c.machineId, fingerprint: current.fingerprint };
+      if (s.subscription(personId)?.connectedAt !== before.connectedAt) return undefined;
+      return (await bring(hub, s.provider, personId, current.machineId, c.machineId, boxKeys)) === current.fingerprint
+        ? { machineId: c.machineId, fingerprint: current.fingerprint }
+        : undefined;
+    }),
+  );
+  for (const h of synced) if (h) held.push(h);
   const now = s.subscription(personId);
   if (!now || now.connectedAt !== before.connectedAt) return false; // signed in anew meanwhile: that one stands
   // Never count a spent copy on an offline or pre-Codex node as a holder after it upgrades.
   for (const x of now.sealedOn) {
     if (online.includes(x.machineId)) continue;
-    if (x.fingerprint === newest.fingerprint) held.push(x);
+    if (x.fingerprint === current.fingerprint) held.push(x);
   }
   const sealedOn = held.sort((a, b) => (a.machineId < b.machineId ? -1 : a.machineId > b.machineId ? 1 : 0));
   const same = sealedOn.length === now.sealedOn.length && sealedOn.every((x, i) => x.machineId === now.sealedOn[i]!.machineId && x.fingerprint === now.sealedOn[i]!.fingerprint);
@@ -112,8 +137,8 @@ async function renewOne(hub: Hub, s: ModelAccountStore, personId: string): Promi
 
 /** The person's sign-in on `from` sealed to `to` and kept there: the fingerprint `to` then holds, undefined when it
  * couldn't be brought. */
-async function bring(hub: Hub, provider: Provider, personId: string, from: string, to: string): Promise<string | undefined> {
-  const box = store(hub).machinesList().find((m) => m.machineId === to)?.boxPubKey;
+async function bring(hub: Hub, provider: Provider, personId: string, from: string, to: string, boxKeys: Map<string, string>): Promise<string | undefined> {
+  const box = boxKeys.get(to) ?? store(hub).machineGet(to)?.boxPubKey;
   if (!box) return undefined;
   try {
     const sealed = (await sessionCall(hub, from, { op: "model_signin_reseal", provider: provider.name, personId, to: box })).sealed;

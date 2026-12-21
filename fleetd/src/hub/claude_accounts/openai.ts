@@ -83,7 +83,7 @@ function registerKey(tools: Registry, provider: Provider): void {
       await forgetSecret(hub, secret, before.sealedOn.map((x) => x.machineId), `the workspace's ${name} key`);
       signedInAgain(hub);
     }
-    return { ok: true, next: provider === "xai" ? "Grok Build agents need a new xAI key before their next start." : "Agents on OpenAI run on their person's ChatGPT subscription from their next start." };
+    return { ok: true, next: provider === "xai" ? "Grok Build agents now need a Grok subscription or a new xAI key." : "Agents on OpenAI run on their person's ChatGPT subscription from their next start." };
   });
 
   // Where an OpenAI key is, for the Providers page and the model pickers: the workspace's key. A person's own ChatGPT

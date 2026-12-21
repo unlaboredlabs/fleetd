@@ -88,7 +88,9 @@ it("before the checkout, a plan's sign-in comes after it: Sign in goes on to Sta
   const calls: Call[] = [];
   const later = vi.fn();
   await render("model", calls, { onModelLater: later });
-  expect(controls("xai")).toEqual(["Add an API key"]);
+  await click(press("xai", "Sign in with your Grok subscription"));
+  expect(later).toHaveBeenCalledWith("xai");
+  expect(calls.some((c) => c.tool === "model_signin")).toBe(false);
   expect(controls("claude")).toEqual(["Use an API key", "Sign in"]);
   await click(press("claude", "Sign in"));
   for (let i = 0; i < 3; i++) await settle();

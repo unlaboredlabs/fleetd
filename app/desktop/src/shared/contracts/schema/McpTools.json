@@ -14829,6 +14829,7 @@
     "ModelSigninInput": {
       "properties": {
         "add": { "type": "boolean", "enum": [true] },
+        "attemptId": { "type": "string", "minLength": 1, "maxLength": 64 },
         "code": {
           "description": "The code the sign-in page showed; absent starts a sign-in.",
           "maxLength": 4000,
