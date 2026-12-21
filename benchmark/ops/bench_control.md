@@ -3,7 +3,7 @@
 For `offline-native-private-git-v1` only. This is not a normal workspace hub,
 a grant to start a trial, or a way to certify a run. Repack the node and
 `bench_native.py` and `bench_native_host.py`, recompute the module, network,
-image and manifest pins, and obtain separate approval before connecting.
+image and manifest pins, and obtain series approval before connecting.
 
 ## Two principals
 
@@ -18,47 +18,79 @@ expose the trial object, observer, credentials, sink, filesystem, grade, cleanup
 or host control to the hub. An operator must enforce this separation outside
 the hub process and administrative boundary.
 
-Use `serveBenchScope` and `openBenchScope` from `fleetd/src/bench_control/scope.ts`
-in the two Bun processes. The owner awaits `serveBenchScope(path, open)` in a
-fresh private `0700` directory. Use an absent absolute socket path (at most 103
-bytes). Its `open(identity, signal)` must independently check the reservation,
-including the cloud binding and deadline, **before** starting the trial. Return
-only `trial.scoped`, with any required turn-completion barrier before `reconcile`.
-Keep the owner running through independent closeout. `close()` stops the listener
-or cancels an active link, not an accepted retirement.
+The owner imports `serveBenchScopeTLS` from `fleetd/src/bench_control/scope.ts`
+and awaits `serveBenchScopeTLS({address,ca,caSha256,cert,key,clientSha256,deadlineMs}, open)`.
+Listen only on the private observation address, port 8444. Here `cert` and `key`
+are the **server** leaf (SAN `scope.qa.bench.invalid`) and its private key.
+`deadlineMs` is QA's upper bound for the slot. The first pinned mTLS client
+consumes the listener. It carries the same bounded scoped RPC frames as the
+local Unix socket, not HTTP, a tunnel, a host mount or a selectable destination.
 
-Bind-mount only the resulting `0600` socket read-only into the isolated controller
-under the same effective UID. This private mount is the capability: no other
-process may have access. Set the controller's `open` to `(identity, signal) =>
-openBenchScope(mountedPath, identity, signal)`. The first connection consumes the
-listener. A lost connection aborts both sides until retirement is accepted; never
-retry or reconnect. The controller shutdown signal cancels opening only.
+`open(identity, signal)` must independently check the signed reservation, pins,
+cloud binding and actual deadline **before** starting the trial. Return only
+`trial.scoped`, with any required turn-completion barrier before `reconcile`.
+`acknowledge(row)` retains access and callback receipts and returns the canonical
+hash. Loss of either end fences both until retirement is accepted. Never reconnect
+or retry a mutation. Keep the owner running through independent closeout. Call
+`close()` to stop listening or cancel an active link, not an accepted retirement.
 
-In a disposable Bun process import `serveBenchControl` from
-`fleetd/src/bench_control/index.ts`. The operator passes:
+## Controller microVM
 
-- `home`: an absolute, **nonexistent** private `FLEETD_HOME` on disposable storage.
-  `listen: {host,port}`, `origin` (HTTPS origin only) and `tls: {cert,key}` for
-  this trial. No normal hub server, user API, cloud workspace, or extra runner.
+From `fleetd/` with the pinned Bun release:
+
+```sh
+bun install --frozen-lockfile
+bun build --target=bun --outfile=dist/bench-controller.js src/bench_control/guest.ts
+bun --version
+sha256sum dist/bench-controller.js
+```
+
+Pin both outputs. Copy only that JS bundle into the fresh controller image
+with Bun and `/usr/bin/git`. Run `bun bench-controller.js` as a dedicated
+unprivileged user in a clean environment. No host mounts or management access.
+Allow inbound hub traffic only from QA's TLS edge; allow outbound only to the
+assigned private IPv4 on 8443 and 8444. No public owner or observer route.
+
+Send **one private JSON object on stdin, then EOF**. Do not pass keys in files,
+arguments, environment variables or logs. QA issues a new bootstrap secret and
+new hub, scope-server and client keys for each attempt, never reused. The series
+CA signing key never leaves QA. Each leaf must already be valid and expire no
+later than the actual attempt deadline (also checked against the slot ceiling).
+The input fields are:
+
+- `trial.origin`, `trial.evidence.origin`, `issuer.url` (origin plus exactly
+  `/bench/v1/issue`) and `integrity.relay.origin`: four distinct fixed portless
+  HTTPS origins from the approved policy. Pass only these nested fields, not
+  the rest of the manifest or any other role's credentials.
+- `listen: {host,port}` (guest IPv4 and port) and `tls: {cert,key}` (PEM hub
+  leaf with the `trial.origin` hostname SAN and its key). QA terminates public
+  TLS on 443 with the pinned public identity and verifies the assigned internal
+  hub leaf on the second TLS hop. Preserve `Host`, paths, WSS upgrades and body
+  lengths. No transforms, caching, redirects, retries or short idle timeout on
+  driver wait. Allow 43 MiB envelopes for 32 MiB raw packs, and the separate
+  evidence service must carry 17 MiB accepted-input requests plus its framing.
 - `approval`: `assignment` from the [private Git contract](private_git/README.md)
-  without the cloud-issued `binding` and `deadlineMs`, exact cloud `expectation`,
+  without the cloud-issued `binding` and `deadlineMs`, exact `expectation` from
+  the signed reservation covered by the series commitment,
   manifest `repoId`, `originalPrompt`, and the ordered, unique `sessionUids` from
   native policy. Pin a workstream such as `W1`, writer branch `fleetd/T1-bench`,
   and the single Astra medium reviewer roster. Each dispatch needs a fresh UID.
 - `bootstrap`: fresh high-entropy single-trial bearer (32–256 base64url characters),
   never shared with the model issuer, guest evidence broker or any other trial.
   Deliver all private inputs out of band, not in command lines or logs.
-- `observation`: `address` is the RFC1918 IPv4 pinned at packing, on the hub's
-  private link to the independent owner, never the guest. The controller dials
+- `observation`: `address` is the pinned RFC1918 IPv4 on the controller's
+  private link to the owner, never the trial VM. The controller dials
   that address directly, no DNS, with SNI and SAN `observe.qa.bench.invalid`,
-  port 8443, `POST /bench/v1/observe`. Supply a fresh trial-only CA `ca`, client
+  port 8443, `POST /bench/v1/observe`. Supply the QA CA certificate `ca`, client
   leaf `cert` and `key` as PEM and `caSha256` and `clientSha256` as lowercase
-  SHA-256 of DER. QA authenticates and pins the same client leaf.
-- `open(identity,signal)` returns only the scoped publisher and supervisor proxies
-  for that assignment. The signal cancels opening, **not** owner retirement.
-  The owner must independently enforce the original deadline, custody and
-  non-reuse. `acknowledge(row)` retains access and callback receipts and returns
-  the canonical hash. An ambiguous call must abort, never retry a mutation.
+  SHA-256 of DER. QA authenticates and pins the same client leaf on both ports.
+- `scopeServerSha256`: lowercase SHA-256 of the DER server leaf on 8444.
+
+The entry starts `serveBenchControl` in a new private temporary home. `ready`
+on stdout means listening, not proof of admission. SIGTERM or SIGINT cancels.
+After shutdown and home removal it prints `stopped`; exit 0 means driver release,
+not success or independent retirement. Any other exit or lost reply requires
+independent fencing and reconciliation. Destroy the microVM even after a crash.
 
 Only `POST /bench/v1/enroll`, `POST /bench/v1/control` and the signed node link
 `/node/link` are exposed. A nonce-bound pristine QA read and active custody precede

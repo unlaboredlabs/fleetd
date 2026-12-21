@@ -248,17 +248,19 @@ export function serveBenchControl(config: Config) {
   const hub = new Hub({ home, listen, url: origin }, HubDb.open(home), systemClock);
   const controller = new Controller(hub, structuredClone(config.approval), config.bootstrap, config.open, observe);
   const socket = link(hub).socket;
+  const host = new URL(origin).host;
   const server = Bun.serve<SocketData>({
     hostname: listen.host, port: listen.port, tls, development: false, maxRequestBodySize: max, idleTimeout: 0,
     fetch(request, server) {
-      const url = new URL(request.url);
-      if (url.origin !== origin || url.search) return denied();
-      if (request.method === "GET" && url.pathname === "/node/link" && controller.canLink() &&
+      if (request.headers.get("host") !== host) return denied();
+      if (request.method === "GET" && request.url === `${origin}/node/link` && controller.canLink() &&
         server.upgrade(request, { data: { handler: socket, state: undefined } })) return;
-      return controller.request(request, url.pathname);
+      if (request.url === `${origin}/bench/v1/enroll`) return controller.request(request, "/bench/v1/enroll");
+      if (request.url === `${origin}/bench/v1/control`) return controller.request(request, "/bench/v1/control");
+      return denied();
     },
     error: denied,
-    websocket: { open: ws => socket.open?.(ws), message: (ws, data) => socket.message(ws, data),
+    websocket: { idleTimeout: 0, open: ws => socket.open?.(ws), message: (ws, data) => socket.message(ws, data),
       close: (ws, code, reason) => socket.close?.(ws, code, reason) },
   });
   const stopped = new Promise<void>(resolve => hub.shutdown.signal.addEventListener("abort", () => {
@@ -268,5 +270,5 @@ export function serveBenchControl(config: Config) {
       resolve();
     });
   }, { once: true }));
-  return { stopped, cancel: controller.cancel };
+  return { stopped, cancel: controller.cancel, get successful() { return controller.successful; } };
 }

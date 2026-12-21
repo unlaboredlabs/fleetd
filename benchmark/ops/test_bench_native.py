@@ -365,6 +365,34 @@ class Closure(unittest.TestCase):
             self.journal.wait.assert_called_once()
             peer.sendall.assert_called_with(encoded(dict(op='ack', request=dict(seq=2, digest=self.journal.digest))))
 
+    def test_accepted_input_can_fill_but_not_exceed_the_separate_17_mib_socket_request(self):
+        trial = self.trial(Mock())
+        trial.manifest.update(profile=PRIVATE_PROFILE)
+        request = dict(seq=1, digest='b' * 64, dispatchId='dispatch', input=[dict(type='text', text='')])
+        limit = 17 << 20
+        request['input'][0]['text'] = 'a' * (limit - len(encoded(dict(op='accepted', request=request))))
+        received = []
+        client, server = socket.socketpair()
+
+        def acknowledge():
+            with server, server.makefile('rb') as stream:
+                received.append(stream.readline(limit + 1))
+                server.sendall(encoded(dict(ok=True, result=dict(recorded=True))))
+
+        thread = threading.Thread(target=acknowledge)
+        thread.start()
+        with client, patch('bench_native.socket.socket') as socket_type:
+            peer = socket_type.return_value.__enter__.return_value
+            peer.sendall = client.sendall
+            peer.makefile = client.makefile
+            trial.evidence('accepted', **request)
+            peer.connect.assert_called_once_with('/run/fleetd-bench-control/evidence.sock')
+            request['input'][0]['text'] += 'a'
+            with self.assertRaisesRegex(ValueError, 'oversized protected observation'):
+                trial.evidence('accepted', **request)
+        thread.join()
+        self.assertEqual(len(received[0]), limit)
+
     def test_gate_requires_exact_identity_handoff_and_ack_before_release(self):
         trial = self.trial()
         self.parent.fenced = False

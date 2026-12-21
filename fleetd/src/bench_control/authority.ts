@@ -1,6 +1,5 @@
-import { createPrivateKey, randomBytes, timingSafeEqual, X509Certificate } from "node:crypto";
+import { randomBytes, timingSafeEqual, X509Certificate } from "node:crypto";
 import { request } from "node:https";
-import { BlockList, isIPv4 } from "node:net";
 import { isDeepStrictEqual as same } from "node:util";
 import { assertPrivateAssignment, privateHash, type PrivateAssignment, type PrivatePublisher } from "../bench_git/index.ts";
 import { check, digest, sha256 } from "../bench_git/contract.ts";
@@ -10,6 +9,7 @@ import { ENROLL_PREFIX, secret } from "../hub/auth/node_rules.ts";
 import type { BenchSupervisor } from "../hub/train/bench.ts";
 import { Mutex } from "../hub/train/mutex.ts";
 import type { Change } from "../shared/contracts.ts";
+import { localLeaf, privateLink, rootCertificate, type PrivateTLS } from "./tls.ts";
 
 export type Enrollment = Pick<PrivateAssignment, "trialId" | "project"> & {
   repoId: string;
@@ -30,23 +30,19 @@ export type Approval = {
   assignment: Omit<PrivateAssignment, "binding" | "deadlineMs">;
   repoId: string; expectation: Record<string, unknown>; originalPrompt: string; sessionUids: number[];
 };
-export type ObservationTLS = { address: string; ca: string; caSha256: string; cert: string; key: string; clientSha256: string };
+export type ObservationTLS = PrivateTLS;
 
 const observerName = "observe.qa.bench.invalid";
-const privateLinks = new BlockList();
-privateLinks.addSubnet("10.0.0.0", 8);
-privateLinks.addSubnet("172.16.0.0", 12);
-privateLinks.addSubnet("192.168.0.0", 16);
-export function privateObserver({ address, ca, caSha256, cert, key, clientSha256 }: ObservationTLS): Observer {
-  const root = new X509Certificate(ca);
-  const client = new X509Certificate(cert);
-  check(isIPv4(address) && privateLinks.check(address) &&
-    root.ca && !client.ca && sha256(root.raw) === caSha256 && sha256(client.raw) === clientSha256 &&
-    client.checkPrivateKey(createPrivateKey(key)) && client.verify(root.publicKey));
+export function privateObserver(config: ObservationTLS): Observer {
+  const { address, cert, key, clientSha256 } = config;
+  const link = privateLink(address, 8443);
+  const root = rootCertificate(config);
+  const { leaf } = localLeaf(config, root, Infinity);
+  check(sha256(leaf.raw) === clientSha256);
   return (observation, signal) => new Promise((resolve, reject) => {
     const body = Buffer.from(JSON.stringify(observation));
     const refuse = () => reject(new Error("Missing trial observation"));
-    const call = request({ host: address, servername: observerName, port: 8443, method: "POST", path: "/bench/v1/observe",
+    const call = request({ ...link, servername: observerName, method: "POST", path: "/bench/v1/observe",
       agent: false, ca: root.toString(), cert, key, rejectUnauthorized: true, signal,
       checkServerIdentity: (_, peer) => new X509Certificate(peer.raw).checkHost(observerName, { subject: "never", wildcards: false }) === observerName ?
         undefined : new Error("Unverified observation peer"),
