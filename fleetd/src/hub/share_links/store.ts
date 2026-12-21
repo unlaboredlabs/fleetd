@@ -1,6 +1,7 @@
 // The workspace's share links (`share_links`, migration 202611261901) and its switch and preview address
 // (`share_link_settings`). A link is open while it is neither revoked nor past `expires_ms`; ended rows go a week after.
 import type { AuditActor, MachineId, ProjectRef, ShareLink, ThreadRef } from "../../shared/contracts.ts";
+import type { KeptLink } from "../../shared/share_kept.ts";
 import type { Hub } from "../api/hub.ts";
 import type { HubDb } from "../store/db.ts";
 import { isoMs } from "../store/time.ts";
@@ -110,6 +111,16 @@ export class ShareLinks {
       .map(held);
   }
 
+  keptOn(machineId: MachineId): KeptLink[] {
+    return this.db.conn
+      .query<KeptLink, [string, number]>(
+        `SELECT thread_id AS thread, port, expires_ms AS untilMs FROM share_links
+         WHERE machine_id = ? AND revoked_ms IS NULL AND expires_ms > ? AND thread_id IS NOT NULL AND actor_kind = 'agent'
+         ORDER BY created_ms DESC, name`,
+      )
+      .all(machineId, this.now());
+  }
+
   /** The open link of `port` on `machineId`, if one is. */
   openAt(machineId: MachineId, port: number): Held | undefined {
     const r = this.db.conn
@@ -165,8 +176,14 @@ export class ShareLinks {
 
   /** The agents' open links made in the sessions `threads`: what ends with their order or their agent. */
   openOfThreads(threads: string[]): Held[] {
-    const set = new Set(threads);
-    return set.size === 0 ? [] : this.open().filter((l) => l.createdBy.kind === "agent" && l.threadId !== undefined && set.has(l.threadId));
+    if (threads.length === 0) return [];
+    return this.db.conn
+      .query<Row, [number, string]>(
+        `SELECT * FROM share_links WHERE revoked_ms IS NULL AND expires_ms > ? AND actor_kind = 'agent'
+         AND thread_id IN (SELECT value FROM json_each(?)) ORDER BY created_ms DESC, name`,
+      )
+      .all(this.now(), JSON.stringify(threads))
+      .map(held);
   }
 
   revoke(name: string): void {
