@@ -176,14 +176,8 @@ export class ShareLinks {
 
   /** The agents' open links made in the sessions `threads`: what ends with their order or their agent. */
   openOfThreads(threads: string[]): Held[] {
-    if (threads.length === 0) return [];
-    return this.db.conn
-      .query<Row, [number, string]>(
-        `SELECT * FROM share_links WHERE revoked_ms IS NULL AND expires_ms > ? AND actor_kind = 'agent'
-         AND thread_id IN (SELECT value FROM json_each(?)) ORDER BY created_ms DESC, name`,
-      )
-      .all(this.now(), JSON.stringify(threads))
-      .map(held);
+    const set = new Set(threads);
+    return set.size === 0 ? [] : this.open().filter((l) => l.createdBy.kind === "agent" && l.threadId !== undefined && set.has(l.threadId));
   }
 
   revoke(name: string): void {
