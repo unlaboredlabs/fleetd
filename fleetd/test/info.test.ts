@@ -5,6 +5,7 @@ import { type Caller, Registry } from "../src/hub/api/registry.ts";
 import { leads } from "../src/hub/leads/index.ts";
 import { HubDb } from "../src/hub/store/db.ts";
 import { store } from "../src/hub/store/hub_store.ts";
+import { changeRecords } from "../src/hub/train/index.ts";
 import { fingerprintOf, platformUuid } from "../src/shared/fingerprint.ts";
 import type { Grant, HubInfoOutput } from "../src/shared/contracts.ts";
 import { tempHome } from "./helpers.ts";
@@ -49,6 +50,25 @@ test("an idle workspace reports its version and nothing busy; admin only for a k
   expect(out.people).toBe(0);
   expect((await call([{ role: "admin", machines: "*" }])).admin).toBe(true);
   expect((await call([{ role: "admin", machines: ["devbox"] }])).admin).toBe(false);
+});
+
+test("restart warnings include a working lead and its merging PR, not the queue or a PR waiting on CI", async () => {
+  const { hub, call } = setup();
+  const projectRef = { machineId: "devbox", projectId: "p1" };
+  leads(hub).records.leadPut({ projectRef, threadId: "lead-thread", startedAt: AT, sessionGeneration: 1 } as never);
+  putThread(hub, "lead-thread", "running");
+  const records = changeRecords(hub);
+  records.ensureTrain("acme/shop", projectRef, hub.clock.now());
+  const change = records.create({
+    changeId: "X1", repo: "acme/shop", projectRef, prNumber: 12, prUrl: "https://github.com/acme/shop/pull/12", branch: "shop",
+    workstreamId: "W1", headSha: "abc", state: "queued", reviews: [], createdAt: AT, updatedAt: AT,
+  });
+  const warnings = async () => (await call([{ role: "read", machines: "*" }])).busy.map((entry) => entry.text);
+  expect(await warnings()).toEqual(["the storefront lead is working"]);
+  records.put({ ...change, state: "merging" });
+  expect(await warnings()).toEqual(["the storefront lead is working", "merging PR #12 into acme/shop"]);
+  records.put({ ...change, state: "ci" });
+  expect(await warnings()).toEqual(["the storefront lead is working"]);
 });
 
 test("the machine fingerprint is a hash of the OS id, never the id", () => {

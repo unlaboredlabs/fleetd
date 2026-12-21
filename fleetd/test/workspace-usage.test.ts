@@ -35,6 +35,10 @@ test("usage counts partial weeks exactly and credits agents to orders from the p
   expect(result.total).toMatchObject({ orders: 0, messages: 3, agents: 3 });
   expect(result.members.find((member) => member.person.personId === "p_maya")?.counts).toMatchObject({ agents: 2, messages: 3 });
   expect(result.members.find((member) => member.person.personId === "p_tom")?.counts.agents).toBe(1);
+  for (const at of [since, since + 7 * 86_400_000, until - 1, until]) insert.run("order", String(at), at, "p_maya", null);
+  const { days } = await call(kit, 30, tz);
+  expect(days.filter((day) => day.orders).map((day) => day.date)).toEqual([days[0]!.date, days[7]!.date, days[29]!.date]);
+  expect(days[29]!.orders).toBe(1);
 });
 
 test("Usage keeps live counters, time and folded history current across page reads and the minute loop", async () => {

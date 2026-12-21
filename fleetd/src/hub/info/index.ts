@@ -7,9 +7,9 @@ import { Requests } from "../approvals/store.ts";
 import { shownArgv } from "../approvals/text.ts";
 import { leads } from "../leads/index.ts";
 import { events } from "../store/events.ts";
-import { store } from "../store/hub_store.ts";
 import { TaskRecords } from "../tasks/records.ts";
 import { changeRecords } from "../train/index.ts";
+import { HEAD_STATES } from "../train/records.ts";
 import { BUSY_MAX, hubStep, item, text } from "./state.ts";
 
 export { BUSY_MAX, channel, hubStep, item, text } from "./state.ts";
@@ -41,7 +41,18 @@ export function openClones(hub: Hub): [MachineId | undefined, { repo?: string; p
  */
 export function busy(hub: Hub): HubBusyItem[] {
   try {
-    const title = (r: ProjectRef) => store(hub).projectGet(r)?.title ?? r.projectId;
+    const readTitle = hub.db.conn.query<{ title: string | null }, [string, string]>(
+      "SELECT json_extract(data, '$.title') AS title FROM projects WHERE machine_id = ? AND project_id = ?",
+    );
+    const titles = new Map<string, string>();
+    const title = (r: ProjectRef) => {
+      const key = `${r.machineId}\0${r.projectId}`;
+      const cached = titles.get(key);
+      if (cached !== undefined) return cached;
+      const name = readTitle.get(r.machineId, r.projectId)?.title ?? r.projectId;
+      titles.set(key, name);
+      return name;
+    };
     const out: HubBusyItem[] = [];
     for (const lead of leads(hub).list()) {
       if (lead.state === "working") out.push(item("lead", `the ${title(lead.projectRef)} lead is working`, lead.projectRef));
@@ -51,8 +62,7 @@ export function busy(hub: Hub): HubBusyItem[] {
     }
     const records = changeRecords(hub);
     for (const train of records.trains()) {
-      const headId = records.trainState(train.repo).head;
-      const head = headId === undefined ? undefined : records.get(headId);
+      const head = records.inTrain(train.repo, HEAD_STATES)[0];
       const step = head ? hubStep(head) : undefined;
       if (head && step) out.push(item("train", step, train.projectRef, head.updatedAt));
     }
