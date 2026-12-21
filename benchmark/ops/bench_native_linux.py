@@ -187,6 +187,8 @@ def mount(*args):
 def session_mounts(root, uid, gid):
     require(os.getpid() == 1, 'private PID namespace required')
     mount('-t', 'proc', '-o', 'ro,nosuid,nodev,noexec,hidepid=2,subset=pid', 'proc', root / 'proc')
+    mount('-t', 'devpts', '-o', 'newinstance,ptmxmode=0666,mode=0600,nosuid,noexec', 'devpts', root / 'dev/pts')
+    mount('--bind', root / 'dev/pts/ptmx', root / 'dev/ptmx')
     mount('-t', 'tmpfs', '-o', f'mode=0700,uid={uid},gid={gid},nosuid,nodev', 'tmpfs', root / 'home')
     mount('-t', 'tmpfs', '-o', 'mode=1777,nosuid,nodev', 'tmpfs', root / 'tmp')
 
