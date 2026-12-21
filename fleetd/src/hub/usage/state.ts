@@ -147,6 +147,7 @@ function place(login: string): string {
   if (account === "google:hub") return `the workspace's Gemini key on ${machine}`;
   if (account.startsWith("google:")) return `${account.slice(7)}'s Google sign-in on ${machine}`;
   if (account === "xai:hub") return `the workspace's xAI key on ${machine}`;
+  if (account.startsWith("xai:")) return `${account.slice(4)}'s Grok subscription on ${machine}`;
   if (account === "openai:hub") return `the workspace's OpenAI key on ${machine}`;
   if (account.startsWith("openai:")) return `${account.slice(7)}'s ChatGPT sign-in on ${machine}`;
   return `${account}'s subscription on ${machine}`;

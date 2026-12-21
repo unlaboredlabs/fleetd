@@ -210,12 +210,11 @@ const type = (el: HTMLInputElement, value: string) =>
     el.dispatchEvent(new Event("input", { bubbles: true }));
   });
 
-it("shows Grok Build models and connects, tests and removes only a workspace key", async () => {
+it("shows Grok Build models and connects, tests and removes a workspace key", async () => {
   const calls: Call[] = [];
   await render(calls);
   expect(shown("xai")).toContain("Grok 4.7, Grok 4.6");
-  expect(shown("xai")).not.toContain("Sign in");
-  await click(buttonIn(row("xai"), "Add an API key"));
+  await click(buttonIn(row("xai"), "Use an API key"));
   const field = row("xai").querySelector<HTMLInputElement>("input[aria-label='Grok Build API key']");
   if (field === null) throw new Error("no key field");
   type(field, "xai-team");
@@ -228,7 +227,7 @@ it("shows Grok Build models and connects, tests and removes only a workspace key
   await click(buttonIn(document.body, "Remove"));
   for (let i = 0; i < 3; i++) await settle();
   expect(calls.some((call) => call.tool === "xai_key_remove")).toBe(true);
-  expect(shown("xai")).toContain("Add an API key");
+  expect(shown("xai")).toContain("Use an API key");
 });
 
 it("adds Google's API key in place, sealed by main, then reads it as connected and removes it from the menu", async () => {

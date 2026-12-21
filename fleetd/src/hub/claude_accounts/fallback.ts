@@ -6,7 +6,7 @@ import type { KeyFallback } from "../../shared/sessions.ts";
 import { modelAccountKey } from "./setup.ts";
 
 /** Each provider's plan and sign-in, as a person reads it. */
-const PLAN: Record<string, string> = { claude: "Claude", google: "Google", openai: "ChatGPT" };
+const PLAN: Record<string, string> = { claude: "Claude", google: "Google", openai: "ChatGPT", xai: "Grok" };
 
 /** The line Usage shows: "Ran on the workspace key: Bob's Claude plan hit its limit.", or for a sign-in removed under
  * running work (`why` `signed_out`), "Ran on the workspace key: Bob's Google sign-in was removed." */

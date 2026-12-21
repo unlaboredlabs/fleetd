@@ -99,7 +99,7 @@
       "parts": [
         {
           "links": [],
-          "note": "In Settings › AI, press Sign in beside Claude, Google Antigravity or OpenAI. Leads and work nobody started run on the owner's sign-in; each person's work runs on their own.",
+          "note": "In Settings › AI & models, sign in with Claude, Google Antigravity, OpenAI or Grok Build. Leads and work nobody started run on the owner's sign-in; each person's work runs on their own.",
           "title": "Sign in with your subscription",
           "values": []
         },
@@ -184,6 +184,12 @@
             "hub/xai_key"
           ],
           "label": "the workspace's xAI key"
+        },
+        {
+          "checks": [
+            "hub/xai_owner"
+          ],
+          "label": "the owner's Grok subscription"
         },
         {
           "checks": [
