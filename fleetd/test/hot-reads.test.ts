@@ -25,6 +25,7 @@ import { projectChanges } from "../src/hub/orders/index.ts";
 import { listSql, TaskRecords } from "../src/hub/tasks/records.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
 import { events } from "../src/hub/store/events.ts";
+import { Status } from "../src/hub/status/index.ts";
 import type { ChatFindOutput, ProjectRef } from "../src/shared/contracts.ts";
 import { MACHINE, seed, type Seeded } from "./hub_seed.ts";
 
@@ -137,6 +138,20 @@ describe("hot reads", () => {
     explain(sql)
       .map((r) => r.detail)
       .join(" | ");
+
+  test("a single-bot status read never serves as the fleet or another bot's row", () => {
+    const status = new Status(seeded.hub);
+    const [first, second] = seeded.bots;
+    const row = status.project(owner, first!);
+    expect(row?.projectRef).toEqual(first);
+    expect(status.project(owner, first!)).toBe(row);
+    expect(status.project(owner, second!)?.projectRef).toEqual(second);
+    expect(status.all()).toHaveLength(seeded.bots.length);
+    expect(status.all().find((item) => item.projectRef.projectId === first!.projectId)).toEqual({ ...row!, asOf: expect.any(String) });
+    const missing = new Status(seeded.hub);
+    expect(missing.project(owner, { ...first!, projectId: "missing" })).toBeUndefined();
+    expect(missing.projectRows(owner)).toHaveLength(seeded.bots.length);
+  });
 
   test("sparse activity pages keep workspace events and fall back for mixed filters", async () => {
     const log = events(seeded.hub);

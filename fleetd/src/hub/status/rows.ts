@@ -41,7 +41,8 @@ export function readChanges(c: Database): [Map<string, Merged>, Map<string, numb
   for (const row of c
     .query<{ pk: string; n: number }, []>(
       `SELECT machine_id || '/' || project_id AS pk, COUNT(*) AS n FROM changes
-       WHERE state IN ('queued', 'reviewing', 'ready', 'rebasing', 'ci', 'merging') GROUP BY 1`,
+       WHERE state NOT IN ('merged', 'refused', 'abandoned')
+         AND state IN ('queued', 'reviewing', 'ready', 'rebasing', 'ci', 'merging') GROUP BY 1`,
     )
     .all()) {
     inFlight.set(row.pk, row.n);
@@ -115,8 +116,8 @@ export const statusInputs = (hub: Hub) =>
     weeks: () => new Map(),
   }));
 
-/** Every project's row, by title, read at `now`. */
-export function read(hub: Hub, fresh: Fresh, now: number): ProjectStatusRow[] {
+/** The requested project's row or every project's row, by title, read at `now`. */
+export function read(hub: Hub, fresh: Fresh, now: number, only?: ProjectRef): ProjectStatusRow[] {
   const tz = hubZone();
   const inputs = statusInputs(hub);
   const [merges, inFlight] = readChanges(hub.db.conn);
@@ -135,6 +136,7 @@ export function read(hub: Hub, fresh: Fresh, now: number): ProjectStatusRow[] {
   const noModel = noEligibleMachine && leadBlocker(leadMachines) === "model";
   const projects = store(hub)
     .projectsShown()
+    .filter((p) => !only || (p.machineId === only.machineId && p.projectId === only.projectId))
     .map((p) => [`${p.machineId}/${p.projectId}`, p.title] as const)
     .sort((a, b) => {
       const ta = a[1].toLowerCase();

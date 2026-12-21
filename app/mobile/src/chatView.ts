@@ -607,6 +607,35 @@ export const threadRows = (
   return relayRuns(rows);
 };
 
+export function selectThread(
+  worked: Parameters<typeof threadRows>[1],
+  readSeq: number | undefined,
+  me: string | undefined,
+  screens: Parameters<typeof withScreens>[1],
+  hasOlder: boolean,
+) {
+  let arrivalItems: readonly ChatItem[] = [];
+  let newestFirst: ThreadRow[] = [];
+  let openAsks: ReturnType<typeof openAskParts> = new Map();
+  return (items: readonly ChatItem[]) => {
+    const newest = newestFirst[0];
+    const last = items.at(-1);
+    if (
+      newest?.t === "item" && last?.state === "streaming" && last.author === "lead" &&
+      sameItem(newest.item, { ...last, text: newest.item.text }) &&
+      items.length === arrivalItems.length && items.every((item, index) => index === items.length - 1 || item === arrivalItems[index])
+    ) {
+      newestFirst = newestFirst.slice();
+      newestFirst[0] = { ...newest, item: last };
+    } else {
+      newestFirst = withScreens(threadRows(items, worked, readSeq, {}, me), screens, hasOlder).reverse();
+      openAsks = openAskParts(items);
+      arrivalItems = items;
+    }
+    return { newestFirst, openAsks, arrivalItems };
+  };
+}
+
 export interface Clock {
   readonly nowMs: number;
   readonly locale?: string | undefined;

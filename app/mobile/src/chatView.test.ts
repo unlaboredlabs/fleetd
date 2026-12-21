@@ -1,0 +1,32 @@
+import { expect, it } from "vitest";
+import { openAskParts, selectThread, threadRows, withScreens } from "./chatView";
+import { chatItems, emptyChat, type ChatItem, type ChatMessage } from "./desktop";
+
+it("updates the streaming reply without losing a changed ask, unread marker or screen", () => {
+  const ask: ChatMessage = {
+    messageId: "ask", projectRef: { machineId: "devbox", projectId: "shop" }, seq: 1,
+    author: "lead", text: "Which?", state: "final", createdAt: "2026-10-28T10:00:00Z",
+    parts: [{ start: 0, end: 6, block: { v: 1, kind: "ask", question: "Which?", options: ["Yes", "No"] } }],
+  };
+  const reply: ChatMessage = { ...ask, messageId: "reply", seq: 2, state: "streaming", parts: [], text: "A", createdAt: "2026-10-28T10:02:00Z" };
+  const screens = [{ id: "live", at: "2026-10-28T10:01:00Z" }];
+  const select = selectThread(undefined, 1, "owner", screens, false);
+  const check = (items: readonly ChatItem[]) => {
+    const actual = select(items);
+    expect(actual.newestFirst).toEqual(withScreens(threadRows(items, undefined, 1, {}, "owner"), screens, false).reverse());
+    expect(actual.openAsks).toEqual(openAskParts(items));
+    return actual;
+  };
+  const [question, stream] = chatItems({ ...emptyChat, messages: [ask, reply] }, []);
+  const before = check([question!, stream!]);
+  const longer = { ...stream!, text: "Answer" };
+  const after = check([question!, longer]);
+  expect(after.arrivalItems).toBe(before.arrivalItems);
+  expect(after.newestFirst.at(-1)).toBe(before.newestFirst.at(-1));
+  expect(before.newestFirst[0]).toMatchObject({ item: { text: "A" } });
+  expect(after.openAsks.get("ask")).toEqual(new Set([0]));
+  const dismissed = { ...question!, message: { ...ask, parts: [] } };
+  expect(check([dismissed, longer]).openAsks.size).toBe(0);
+  const final = [dismissed, { ...longer, state: "sent" as const }];
+  expect(check(final).arrivalItems).toBe(final);
+});

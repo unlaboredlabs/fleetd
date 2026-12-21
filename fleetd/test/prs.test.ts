@@ -227,6 +227,16 @@ test("pr_get keeps a standing GitHub approval beyond the 30 displayed reviews", 
   expect(detail.pr.review).toMatchObject({ state: "pending", github: "approved" });
 });
 
+test("refreshing the PR list picks up changes to the writer even with a cached GitHub page", async () => {
+  const lab = toolLab();
+  const writer = async () => (await call(lab, "pr_list", { projectRef: lab.made.projectRef })).prs[0].author;
+  expect(await writer()).toMatchObject({ taskId: "T4", title: "Add the pricing page" });
+  lab.hub.db.conn.run("UPDATE tasks SET data = json_set(data, '$.title', 'Revised title') WHERE n = 4");
+  expect(await writer()).toMatchObject({ taskId: "T4", title: "Revised title" });
+  lab.hub.db.conn.run("DELETE FROM tasks WHERE n = 4");
+  expect((await writer()).taskId).toBeUndefined();
+});
+
 test("a later refusal cannot hide a landing, but a new head has not landed", async () => {
   const l = toolLab();
   l.gh.state = "CLOSED";

@@ -30,7 +30,7 @@ import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { capsuleOf, findPinsShown } from "../messagePins";
 import { arrivalsOf, ENTER_MS, rowKeyOf, type Arrival, type Arrivals } from "../arrivals";
-import { agentName, answersOf, directReplyOf, farFailure, farOpening, farStep, isBotRelay, shownWindow, windowChat, aimOf, barHeld, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, foldPictures, sentStrip, type Picture, cardOf, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, openAskParts, outgoing, partBubbles, quoteOf, replyOf, sameRow, seenSeq, sendNote, sendStays, sentSays, sendWait, streamingAt, timeLine, unmarked, viaNote, threadRows, withScreens, type Answers, type Bubble as BubbleData, type ThreadRow } from "../chatView";
+import { agentName, answersOf, directReplyOf, farFailure, farOpening, farStep, isBotRelay, shownWindow, windowChat, aimOf, barHeld, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, foldPictures, sentStrip, type Picture, cardOf, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, outgoing, partBubbles, quoteOf, replyOf, sameRow, seenSeq, selectThread, sendNote, sendStays, sentSays, sendWait, streamingAt, timeLine, unmarked, viaNote, type Answers, type Bubble as BubbleData, type ThreadRow } from "../chatView";
 import { messagePlaceholder, chatItems, emptyChat, holds, leadRun, PERSONAL_STARTERS, pickTransientStatus, replied, showBlock, transientStatusExpiryMs, useOwnTurn, useWakeHold, type AttachmentRef, type ChatMention, type ChatMentionOrigin, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem } from "../desktop";
 import { shallowEqual, useHubMeta, useHubSelect, useSession, type RootParams } from "../hubContext";
 import { keptRunning } from "../machines";
@@ -306,9 +306,8 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   // A screen has a card only while it asks for you, where it asked (screen.ts inChat); not in a window far back, which doesn't reach the newest.
   const screens = slice?.screens;
   const screenTimes = useMemo(() => (win !== undefined ? [] : chatScreens(screens)), [screens, win]);
-  const rows = useMemo(() => withScreens(threadRows(items, worked, unreadFrom, {}, me), screenTimes, chat.hasOlder), [items, worked, unreadFrom, me, screenTimes, chat.hasOlder]);
-  const newestFirst = useMemo(() => [...rows].reverse(), [rows]);
-  const openAsks = useMemo(() => openAskParts(items), [items]);
+  const thread = useMemo(() => selectThread(worked, unreadFrom, me, screenTimes, chat.hasOlder), [worked, unreadFrom, me, screenTimes, chat.hasOlder]);
+  const { newestFirst, openAsks, arrivalItems } = useMemo(() => thread(items), [items, thread]);
   const title = project?.title ?? "Chat";
   // The iPhone Duo unfolded has no top inset (its status is a column at the right, `insets.right`), yet iOS lays its
   // own bars, the list's beside the chat among them, a status bar's height down: the chat's bar lines up with them.
@@ -333,14 +332,14 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   const entering = useMemo(() => {
     // Not until its first page is in: what the chat opens with shows still.
     if (!chat.loaded) return new Map<string, { at: number; step: number }>();
-    arrivals.current = arrivalsOf(arrivals.current, items, live, Date.now());
+    arrivals.current = arrivalsOf(arrivals.current, arrivalItems, live, Date.now());
     return arrivals.current.entering;
-  }, [items, live, chat.loaded]);
+  }, [arrivalItems, live, chat.loaded]);
   // VoiceOver says each reply that comes in while you look, as Messages does.
   const heard = useRef(new Set<Arrival>());
   useEffect(() => {
-    for (const said of arrivedReplies(heard.current, entering, items, title)) announce(said);
-  }, [entering, items, title]);
+    for (const said of arrivedReplies(heard.current, entering, arrivalItems, title)) announce(said);
+  }, [entering, arrivalItems, title]);
 
   // The session follows one chat, the one on top: back to this one from a chat opened over it, it's followed again
   // (its newest page read, as the session holds only the chats opened last).
@@ -423,7 +422,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
     requestAnimationFrame(() => list.current?.scrollToOffset({ offset: newestEnd(), animated: false }));
   };
 
-  const newestSeq = useMemo(() => items.reduce((n, i) => Math.max(n, i.message?.seq ?? 0), 0), [items]);
+  const newestSeq = useMemo(() => arrivalItems.reduce((n, i) => Math.max(n, i.message?.seq ?? 0), 0), [arrivalItems]);
   // Scrolled away from the newest end at all: the seq it was at. The rows hold still there (holdFrom), so a reply lands
   // under the view, and the button down shows to count it, however close to the end the reader is.
   const [heldAt, setHeldAt] = useState<number | null>(() => (reopened !== undefined && reopened.offset > AT_NEWEST ? newestSeq : null));

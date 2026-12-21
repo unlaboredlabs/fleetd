@@ -26,7 +26,7 @@ const IGNORED_STATUS_EVENTS = new Set([
 
 export class Status {
   /** The rows as last read, and the event head they were read at. */
-  private rows: { head: number; rows: ProjectStatusRow[] } | undefined;
+  private rows: { head: number; rows: ProjectStatusRow[]; only?: ProjectRef } | undefined;
 
   constructor(private readonly hub: Hub) {
     const unsub = events(hub).subscribe((ev) => {
@@ -40,7 +40,7 @@ export class Status {
   /** Every project's row, by title, as of the last event (no caller's filter). */
   all(): ProjectStatusRow[] {
     const head = events(this.hub).head();
-    if (this.rows?.head !== head) this.rows = { head, rows: read(this.hub, fresh(this.hub), this.hub.clock.now()) };
+    if (this.rows?.head !== head || this.rows.only) this.rows = { head, rows: read(this.hub, fresh(this.hub), this.hub.clock.now()) };
     return this.rows.rows;
   }
 
@@ -51,7 +51,12 @@ export class Status {
 
   /** One project's row; undefined when the caller reads no such project. */
   project(caller: Caller, r: ProjectRef): ProjectStatusRow | undefined {
-    return this.projectRows(caller).find((row) => row.projectRef.machineId === r.machineId && row.projectRef.projectId === r.projectId);
+    if (!readable(caller, r.machineId)) return undefined;
+    const head = events(this.hub).head();
+    if (this.rows?.head !== head) this.rows = { head, only: r, rows: read(this.hub, fresh(this.hub), this.hub.clock.now(), r) };
+    const { only } = this.rows;
+    if (only && only.machineId === r.machineId && only.projectId === r.projectId) return this.rows.rows[0];
+    return this.all().find((row) => row.projectRef.machineId === r.machineId && row.projectRef.projectId === r.projectId);
   }
 
   private emitFlip(flip: Flip): void {
