@@ -50,8 +50,14 @@ for _ in $(seq 100); do
   sleep 0.1
 done
 # Its own process group, so the stop below reaches every helper (and the AppImage runtime's child).
+# Give each check its own FLEETD_HOME and XDG_CACHE_HOME so parallel checks (AppImage + deb) never share userData,
+# Electron's single-instance lock, or electron-updater's cache.
+mkdir -p "$feed/home" "$feed/cache"
 set -m
-FLEETD_BASE_URL="http://127.0.0.1:$port" "$@" > "$log" 2>&1 &
+FLEETD_BASE_URL="http://127.0.0.1:$port" \
+  FLEETD_HOME="${FLEETD_HOME:-$feed/home}" \
+  XDG_CACHE_HOME="${XDG_CACHE_HOME:-$feed/cache}" \
+  "$@" > "$log" 2>&1 &
 app=$!
 set +m
 stop() {
