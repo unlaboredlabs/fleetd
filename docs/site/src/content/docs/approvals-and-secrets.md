@@ -79,7 +79,7 @@ An automation the lead wrote counts only after you approve its **Let it run on i
 
 When the lead needs an API key or a password, a card asks for it.
 
-![A secret card in the chat](/docs/img/chat-secret.png)
+<img src="/docs/img/chat-secret.webp" alt="A secret card in the chat" width="1408" height="905" loading="lazy" decoding="async">
 
 1. Paste the value into the masked field.
 2. Click **Save secret**.

@@ -2,8 +2,9 @@
    compact sidebar, and framed tables, code and callouts. No coloured edges; hairlines and fills do the separating.
    The faces are the apps' sans and mono, Geist and Geist Mono (OFL, public/fonts/OFL-Geist.txt): Vercel's variable
    woff2 files, one per family for every weight, served from the docs' own base so `npm run dev` draws them too. */
-@font-face{font-family:"Geist";src:url(/fonts/Geist-Variable.woff2) format("woff2");font-weight:100 900;font-display:swap}
-@font-face{font-family:"Geist Mono";src:url(/fonts/GeistMono-Variable.woff2) format("woff2");font-weight:100 900;font-display:swap}
+@font-face{font-family:"Geist";src:url(/fonts/Geist-Variable.woff2) format("woff2");font-weight:400 700;font-display:swap}
+@font-face{font-family:"Geist Fallback";src:local("Arial"),local("Liberation Sans"),local("Helvetica Neue");ascent-override:97.5%;descent-override:28.6%;line-gap-override:0%;size-adjust:103%}
+@font-face{font-family:"Geist Mono";src:url(/fonts/GeistMono-Variable.woff2) format("woff2");font-weight:400 700;font-display:swap}
 
 /* Dark. Starlight's scale runs from --sl-color-white (headings) to --sl-color-black (the page). */
 :root {
@@ -34,7 +35,7 @@
   --fd-warn: #f0a050;
   --fd-shade: rgba(255, 255, 255, 0.2);
 
-  --sl-font: "Geist", system-ui, sans-serif;
+  --sl-font: "Geist", "Geist Fallback", system-ui, sans-serif;
   --sl-font-mono: "Geist Mono", ui-monospace, monospace;
   --sl-text-body: 0.9375rem;
   --sl-text-h1: 1.5rem;
@@ -437,50 +438,14 @@ footer .meta {
   font-size: 0.75rem;
 }
 
-/* Search */
-#starlight__search {
-  --pagefind-ui-primary: var(--sl-color-white);
-  --pagefind-ui-text: var(--sl-color-gray-2);
-  --pagefind-ui-background: var(--sl-color-black);
-  --pagefind-ui-border: var(--sl-color-hairline);
-  --pagefind-ui-tag: var(--fd-pick);
-  --pagefind-ui-border-radius: 6px;
-  --pagefind-ui-scale: 0.8;
-}
+/* Search modal shell (Search.astro wires directly to Pagefind's JS engine on open). */
 site-search dialog {
   border-color: var(--sl-color-hairline);
   border-radius: 10px;
   background-color: var(--sl-color-black);
 }
-#starlight__search input:focus {
-  --pagefind-ui-border: var(--sl-color-gray-4);
-  outline: 0;
-}
 site-search button[data-close-modal] {
   color: var(--sl-color-gray-3);
-}
-#starlight__search .pagefind-ui__search-clear::before {
-  background-color: var(--sl-color-gray-3);
-}
-#starlight__search .pagefind-ui__result-title:not(:where(.pagefind-ui__result-nested *)),
-#starlight__search .pagefind-ui__result-nested {
-  background-color: var(--fd-fill);
-}
-#starlight__search .pagefind-ui__result-title:not(:where(.pagefind-ui__result-nested *)):is(:hover, :focus-within),
-#starlight__search .pagefind-ui__result-nested:is(:hover, :focus-within) {
-  outline: 1px solid var(--sl-color-gray-4);
-}
-#starlight__search .pagefind-ui__result-title:not(:where(.pagefind-ui__result-nested *)):focus-within,
-#starlight__search .pagefind-ui__result-nested:focus-within {
-  background-color: var(--fd-pick);
-}
-#starlight__search .pagefind-ui__result-link {
-  color: var(--sl-color-white);
-}
-#starlight__search mark {
-  background-color: transparent;
-  color: var(--sl-color-white);
-  font-weight: 600;
 }
 
 /* Expressive Code's copy button, sized for compact blocks. */

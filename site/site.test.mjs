@@ -28,6 +28,9 @@ test("site/build.mjs omits R2-served showcase media, scripts, cloudflare/ and up
   const outDir = path.join(siteDir, "dist");
   const sourceHome = '<img src="/showcase-a-dark.jpg"><img src="/showcase-b-dark.jpg"><script>var fleetdMedia={};</script>';
   fs.writeFileSync(path.join(siteDir, "home.html"), sourceHome);
+  const sourceTerms = '<head><link rel="stylesheet" href="/legal.css"></head>';
+  fs.writeFileSync(path.join(siteDir, "terms.html"), sourceTerms);
+  fs.writeFileSync(path.join(siteDir, "legal.css"), "body{color:red}\n");
   fs.writeFileSync(path.join(siteDir, "404.html"), "404");
   fs.writeFileSync(path.join(siteDir, "install.sh"), "#!/bin/sh\n");
   fs.writeFileSync(path.join(siteDir, "README.md"), "docs");
@@ -54,8 +57,10 @@ test("site/build.mjs omits R2-served showcase media, scripts, cloudflare/ and up
   const res = assemble({ siteDir, outDir, urls });
 
   assert.ok(res.count > 0);
-  // Source home.html stays untouched.
+  // Source home.html and terms.html stay untouched; built terms.html inlines legal.css.
   assert.equal(fs.readFileSync(path.join(siteDir, "home.html"), "utf8"), sourceHome);
+  assert.equal(fs.readFileSync(path.join(siteDir, "terms.html"), "utf8"), sourceTerms);
+  assert.equal(fs.readFileSync(path.join(outDir, "terms.html"), "utf8"), "<head><style>\nbody{color:red}\n</style></head>");
   // Rewritten dist/home.html points showcase-a at R2 and leaves showcase-b local.
   const builtHome = fs.readFileSync(path.join(outDir, "home.html"), "utf8");
   assert.ok(builtHome.includes("https://media.unlabored.net/showcase-a-dark.1111111111111111.jpg"));
@@ -143,4 +148,31 @@ test("site/mobile-updates.mjs --require-r2 exits non-zero when R2 env vars are m
   });
   assert.equal(optional.status, 0);
   assert.match(optional.stdout, /skipped/);
+});
+
+test("landing site and docs static asset size budgets prevent unoptimized asset regressions", () => {
+  const ROOT = path.resolve(HERE, "..");
+  const budgets = [
+    ["site/fonts/geist-sans.woff2", 30_000],
+    ["site/fonts/geist-mono.woff2", 30_000],
+    ["docs/site/public/fonts/Geist-Variable.woff2", 30_000],
+    ["docs/site/public/fonts/GeistMono-Variable.woff2", 30_000],
+    ["site/hero/back.webp", 140_000],
+    ["site/hero/fold-wide-closed.webp", 50_000],
+    ["site/hero/fold-wide-open.webp", 80_000],
+    ["site/hero/fold-phone-closed.webp", 45_000],
+    ["site/hero/fold-phone-open.webp", 85_000],
+    ["site/hero/fold-wide-dark.mp4", 300_000],
+    ["site/hero/fold-wide-light.mp4", 300_000],
+    ["site/hero/fold-phone-dark.mp4", 340_000],
+    ["site/hero/fold-phone-light.mp4", 360_000],
+    ["site/brand/models/gemini.svg", 8_000],
+    ["docs/site/src/assets/icon.svg", 2_000],
+    ["docs/site/public/img/chat.webp", 55_000],
+    ["docs/site/public/img/chat-secret.webp", 75_000],
+  ];
+  for (const [rel, maxBytes] of budgets) {
+    const size = fs.statSync(path.join(ROOT, rel)).size;
+    assert.ok(size <= maxBytes, `${rel} is ${size} bytes (budget ${maxBytes})`);
+  }
 });

@@ -29,8 +29,9 @@
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="preload" href="/fonts/geist-sans.woff2" as="font" type="font/woff2" crossorigin>
 <style>
-@font-face{font-family:"Geist";src:url(/fonts/geist-sans.woff2) format("woff2");font-weight:100 900;font-display:swap}
-@font-face{font-family:"Geist Mono";src:url(/fonts/geist-mono.woff2) format("woff2");font-weight:100 900;font-display:swap}
+@font-face{font-family:"Geist";src:url(/fonts/geist-sans.woff2) format("woff2");font-weight:400 700;font-display:swap}
+@font-face{font-family:"Geist Fallback";src:local("Arial"),local("Liberation Sans"),local("Helvetica Neue");ascent-override:97.5%;descent-override:28.6%;line-gap-override:0%;size-adjust:103%}
+@font-face{font-family:"Geist Mono";src:url(/fonts/geist-mono.woff2) format("woff2");font-weight:400 700;font-display:swap}
 
 :root{
   color-scheme:dark;
@@ -40,7 +41,7 @@
   --grey:#a2a3a5;
   --faint:#808285;
   --rule:#2c2c2e;
-  --sans:"Geist",ui-sans-serif,-apple-system,"Segoe UI",sans-serif;
+  --sans:"Geist","Geist Fallback",ui-sans-serif,-apple-system,"Segoe UI",sans-serif;
   --mono:"Geist Mono",ui-monospace,"SF Mono",Menlo,monospace;
   --pad:clamp(20px,4.4vw,64px);
   --max:1280px;

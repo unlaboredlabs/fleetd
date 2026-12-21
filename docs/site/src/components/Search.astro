@@ -1,0 +1,718 @@
+---
+// Lightweight Starlight search wired directly to Pagefind's JS engine (/docs/pagefind/pagefind.js).
+// Keeps @pagefind/default-ui (~120 KB JS + 15 KB CSS) completely out of the bundle while rendering the
+// search input statically in the dialog so Cmd+K / click opens synchronously with zero dropped keystrokes
+// and warms the Pagefind engine immediately on hover, focus, touch, or modal open.
+const pagefindTranslations = {
+  placeholder: Astro.locals.t("search.label"),
+  ...Object.fromEntries(
+    Object.entries(Astro.locals.t.all())
+      .filter(([key]) => key.startsWith("pagefind."))
+      .map(([key, value]) => [key.replace("pagefind.", ""), value]),
+  ),
+};
+---
+
+<site-search class={Astro.props.class} data-translations={JSON.stringify(pagefindTranslations)} data-strip-trailing-slash="">
+  <button data-open-modal disabled aria-label={Astro.locals.t("search.label")} aria-keyshortcuts="Control+K">
+    <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="width:1em;height:1em"><path d="M21.71 20.29 18 16.61A9 9 0 1 0 16.61 18l3.68 3.68a1 1 0 0 0 1.42 0 1 1 0 0 0 0-1.39ZM11 18a7 7 0 1 1 7-7 7 7 0 0 1-7 7Z" /></svg>
+    <span class="sl-hidden md:sl-block" aria-hidden="true">{Astro.locals.t("search.label")}</span>
+    <kbd class="sl-hidden md:sl-flex" style="display: none;">
+      <kbd>{Astro.locals.t("search.ctrlKey")}</kbd><kbd>K</kbd>
+    </kbd>
+  </button>
+
+  <dialog style="padding:0" aria-label={Astro.locals.t("search.label")}>
+    <div class="dialog-frame sl-flex">
+      <button data-close-modal class="sl-flex md:sl-hidden">
+        {Astro.locals.t("search.cancelLabel")}
+      </button>
+      {
+        import.meta.env.DEV ? (
+          <div style="margin: auto; text-align: center; white-space: pre-line;" dir="ltr">
+            <p>{Astro.locals.t("search.devWarning")}</p>
+          </div>
+        ) : (
+          <div class="search-container">
+            <div id="starlight__search" class="pagefind-ui">
+              <form class="pagefind-ui__form" role="search" aria-label={Astro.locals.t("search.label")}>
+                <input
+                  class="pagefind-ui__search-input"
+                  type="text"
+                  placeholder={pagefindTranslations.placeholder}
+                  autocapitalize="none"
+                  autocomplete="off"
+                  spellcheck="false"
+                  enterkeyhint="search"
+                />
+                <button class="pagefind-ui__search-clear pagefind-ui__suppressed" type="button" aria-label={pagefindTranslations.clear_search ?? "Clear"}>
+                  {pagefindTranslations.clear_search ?? "Clear"}
+                </button>
+                <div class="pagefind-ui__drawer pagefind-ui__hidden">
+                  <div class="pagefind-ui__results-area">
+                    <div class="pagefind-ui__message" aria-live="polite"></div>
+                    <ol class="pagefind-ui__results"></ol>
+                    <button type="button" class="pagefind-ui__button" hidden>
+                      {pagefindTranslations.load_more ?? "Load more results"}
+                    </button>
+                  </div>
+                </div>
+              </form>
+            </div>
+          </div>
+        )
+      }
+    </div>
+  </dialog>
+</site-search>
+
+<script is:inline>
+  (() => {
+    const openBtn = document.querySelector("button[data-open-modal]");
+    const shortcut = openBtn?.querySelector("kbd");
+    if (!openBtn || !(shortcut instanceof HTMLElement)) return;
+    const platformKey = shortcut.querySelector("kbd");
+    if (platformKey && /(Mac|iPhone|iPod|iPad)/i.test(navigator.platform)) {
+      platformKey.textContent = "⌘";
+      openBtn.setAttribute("aria-keyshortcuts", "Meta+K");
+    }
+    shortcut.style.display = "";
+  })();
+</script>
+
+<script>
+  interface PagefindSubResult {
+    title: string;
+    url: string;
+    excerpt: string;
+    locations: number[];
+  }
+  interface PagefindResultData {
+    url: string;
+    excerpt: string;
+    meta?: { title?: string; url?: string };
+    sub_results?: PagefindSubResult[];
+  }
+  interface PagefindResult {
+    id: string;
+    data: () => Promise<PagefindResultData>;
+  }
+  interface PagefindEngine {
+    options: (opts: { baseUrl?: string }) => Promise<void>;
+    init: () => Promise<void>;
+    search: (query: string) => Promise<{ results: PagefindResult[] }>;
+  }
+
+  const PAGE_SIZE = 5;
+
+  const setExcerpt = (el: HTMLElement, html: string) => {
+    const tpl = document.createElement("template");
+    tpl.innerHTML = html;
+    const frag = document.createDocumentFragment();
+    for (const node of Array.from(tpl.content.childNodes)) {
+      if (node.nodeType === 1 && (node as Element).tagName === "MARK") {
+        const mark = document.createElement("mark");
+        mark.textContent = node.textContent || "";
+        frag.append(mark);
+      } else {
+        frag.append(document.createTextNode(node.textContent || ""));
+      }
+    }
+    el.replaceChildren(frag);
+  };
+
+  const pickSubs = (subs: PagefindSubResult[], limit: number) => {
+    if (subs.length <= limit) return subs;
+    const top = new Set(
+      [...subs]
+        .sort((a, b) => (b.locations?.length || 0) - (a.locations?.length || 0))
+        .slice(0, limit)
+        .map((s) => s.url),
+    );
+    return subs.filter((s) => top.has(s.url));
+  };
+
+  class SiteSearch extends HTMLElement {
+    constructor() {
+      super();
+      const openBtn = this.querySelector<HTMLButtonElement>("button[data-open-modal]")!;
+      const closeBtn = this.querySelector<HTMLButtonElement>("button[data-close-modal]")!;
+      const dialog = this.querySelector("dialog")!;
+      const dialogFrame = this.querySelector(".dialog-frame")!;
+      const form = this.querySelector<HTMLFormElement>(".pagefind-ui__form");
+      const input = this.querySelector<HTMLInputElement>(".pagefind-ui__search-input");
+      const clearBtn = this.querySelector<HTMLButtonElement>(".pagefind-ui__search-clear");
+      const drawer = this.querySelector<HTMLElement>(".pagefind-ui__drawer");
+      const message = this.querySelector<HTMLElement>(".pagefind-ui__message");
+      const resultsEl = this.querySelector<HTMLOListElement>(".pagefind-ui__results");
+      const loadMoreBtn = this.querySelector<HTMLButtonElement>(".pagefind-ui__button");
+
+      const stripTrailingSlash = (path: string) => path.replace(/(.)\/(#.*)?$/, "$1$2");
+      const formatURL = (path: string) => {
+        const clean = path.replace(/\/index\.html(#.*)?$/, "$1").replace(/\.html(#.*)?$/, "$1");
+        return this.dataset.stripTrailingSlash !== undefined ? stripTrailingSlash(clean) : clean;
+      };
+      let t: Record<string, string> = {};
+      try {
+        t = JSON.parse(this.dataset.translations || "{}");
+      } catch {}
+      const msg = (key: string, fallback: string, vars: Record<string, string | number>) =>
+        (t[key] || fallback).replace(/\[([A-Z_]+)\]/g, (_, k) => String(vars[k] ?? ""));
+
+      let engine: PagefindEngine | null = null;
+      let enginePromise: Promise<PagefindEngine> | null = null;
+      const ensureEngine = () => {
+        if (import.meta.env.DEV) return null;
+        if (!enginePromise) {
+          const base = import.meta.env.BASE_URL.replace(/\/$/, "");
+          enginePromise = (import(/* @vite-ignore */ base + "/pagefind/pagefind.js") as Promise<PagefindEngine>)
+            .then(async (pf) => {
+              await pf.options({ baseUrl: import.meta.env.BASE_URL });
+              await pf.init();
+              engine = pf;
+              return pf;
+            });
+        }
+        return enginePromise;
+      };
+
+      let seq = 0;
+      let debounceTimer: ReturnType<typeof setTimeout> | undefined;
+      let currentResults: PagefindResult[] = [];
+      let shown = 0;
+
+      const renderItem = (data: PagefindResultData) => {
+        const li = document.createElement("li");
+        li.className = "pagefind-ui__result";
+        const inner = document.createElement("div");
+        inner.className = "pagefind-ui__result-inner";
+
+        const pageUrl = formatURL(data.url);
+        const titleP = document.createElement("p");
+        titleP.className = "pagefind-ui__result-title";
+        const titleLink = document.createElement("a");
+        titleLink.className = "pagefind-ui__result-link";
+        titleLink.href = pageUrl;
+        titleLink.textContent = data.meta?.title || pageUrl;
+        titleP.append(titleLink);
+        inner.append(titleP);
+
+        const subs = Array.isArray(data.sub_results) ? data.sub_results : [];
+        const rootSub = subs[0]?.url === (data.meta?.url || data.url);
+        if (rootSub && subs[0]?.excerpt) {
+          const excerptP = document.createElement("p");
+          excerptP.className = "pagefind-ui__result-excerpt";
+          setExcerpt(excerptP, subs[0].excerpt);
+          titleP.append(excerptP);
+        } else if (!subs.length && data.excerpt) {
+          const excerptP = document.createElement("p");
+          excerptP.className = "pagefind-ui__result-excerpt";
+          setExcerpt(excerptP, data.excerpt);
+          titleP.append(excerptP);
+        }
+
+        const nested = pickSubs(rootSub ? subs.slice(1) : subs, 3);
+        for (const sub of nested) {
+          const box = document.createElement("div");
+          box.className = "pagefind-ui__result-nested";
+          const link = document.createElement("a");
+          link.className = "pagefind-ui__result-link";
+          link.href = formatURL(sub.url);
+          link.textContent = sub.title;
+          const excerpt = document.createElement("p");
+          excerpt.className = "pagefind-ui__result-excerpt";
+          setExcerpt(excerpt, sub.excerpt || "");
+          box.append(link, excerpt);
+          inner.append(box);
+        }
+
+        li.append(inner);
+        return li;
+      };
+
+      const appendPage = async (id: number) => {
+        if (!resultsEl || !loadMoreBtn) return;
+        const batch = currentResults.slice(shown, shown + PAGE_SIZE);
+        const loaded = await Promise.all(batch.map((r) => r.data()));
+        if (id !== seq) return;
+        const frag = document.createDocumentFragment();
+        for (const item of loaded) frag.append(renderItem(item));
+        resultsEl.append(frag);
+        shown += loaded.length;
+        loadMoreBtn.hidden = shown >= currentResults.length;
+      };
+
+      const execute = async (query: string, id: number) => {
+        const pending = ensureEngine();
+        if (!pending || !message || !resultsEl || !loadMoreBtn) return;
+        let pf: PagefindEngine;
+        try {
+          pf = await pending;
+        } catch {
+          if (id === seq) message.textContent = "Search unavailable.";
+          return;
+        }
+        if (id !== seq) return;
+        const { results } = await pf.search(query);
+        if (id !== seq) return;
+        currentResults = results;
+        shown = 0;
+        resultsEl.replaceChildren();
+        loadMoreBtn.hidden = true;
+        if (results.length === 0) {
+          message.textContent = msg("zero_results", "No results for [SEARCH_TERM]", { SEARCH_TERM: query });
+          return;
+        }
+        message.textContent =
+          results.length === 1
+            ? msg("one_result", "[COUNT] result for [SEARCH_TERM]", { COUNT: 1, SEARCH_TERM: query })
+            : msg("many_results", "[COUNT] results for [SEARCH_TERM]", { COUNT: results.length, SEARCH_TERM: query });
+        await appendPage(id);
+      };
+
+      const onInput = () => {
+        if (!input || !clearBtn || !drawer || !message || !resultsEl || !loadMoreBtn) return;
+        const query = input.value.trim();
+        clearBtn.classList.toggle("pagefind-ui__suppressed", input.value.length === 0);
+        clearTimeout(debounceTimer);
+        const id = ++seq;
+        if (!query) {
+          drawer.classList.add("pagefind-ui__hidden");
+          resultsEl.replaceChildren();
+          message.textContent = "";
+          loadMoreBtn.hidden = true;
+          currentResults = [];
+          shown = 0;
+          return;
+        }
+        drawer.classList.remove("pagefind-ui__hidden");
+        if (!engine) {
+          message.textContent = msg("searching", "Searching for [SEARCH_TERM]...", { SEARCH_TERM: query });
+          ensureEngine();
+          void execute(query, id);
+          return;
+        }
+        debounceTimer = setTimeout(() => void execute(query, id), 80);
+      };
+
+      form?.addEventListener("submit", (e) => e.preventDefault());
+      input?.addEventListener("input", onInput);
+      clearBtn?.addEventListener("click", () => {
+        if (!input) return;
+        input.value = "";
+        onInput();
+        input.focus();
+      });
+      loadMoreBtn?.addEventListener("click", () => {
+        void appendPage(seq);
+      });
+
+      const onClick = (event: MouseEvent) => {
+        const target = event.target as Element | null;
+        const isLink = Boolean(target?.closest?.("a[href]"));
+        if (isLink || (target && document.body.contains(target) && !dialogFrame.contains(target))) {
+          closeModal();
+        }
+      };
+
+      const openModal = (event?: MouseEvent) => {
+        dialog.showModal();
+        document.body.toggleAttribute("data-search-modal-open", true);
+        input?.focus();
+        queueMicrotask(() => void ensureEngine());
+        event?.stopPropagation();
+        window.addEventListener("click", onClick);
+      };
+
+      const closeModal = () => dialog.close();
+
+      openBtn.addEventListener("click", openModal);
+      openBtn.addEventListener("pointerenter", ensureEngine, { once: true });
+      openBtn.addEventListener("focus", ensureEngine, { once: true });
+      openBtn.addEventListener("touchstart", ensureEngine, { once: true, passive: true });
+      openBtn.disabled = false;
+      closeBtn.addEventListener("click", closeModal);
+
+      dialog.addEventListener("close", () => {
+        document.body.toggleAttribute("data-search-modal-open", false);
+        window.removeEventListener("click", onClick);
+      });
+
+      window.addEventListener("keydown", (e) => {
+        if ((e.metaKey === true || e.ctrlKey === true) && e.key === "k") {
+          dialog.open ? closeModal() : openModal();
+          e.preventDefault();
+        }
+      });
+    }
+  }
+  customElements.define("site-search", SiteSearch);
+</script>
+
+<style>
+  @layer starlight.core {
+    site-search {
+      display: contents;
+    }
+    button[data-open-modal] {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      border: 0;
+      background-color: transparent;
+      color: var(--sl-color-gray-1);
+      cursor: pointer;
+      height: 2.5rem;
+      font-size: var(--sl-text-xl);
+    }
+
+    @media (min-width: 50rem) {
+      button[data-open-modal] {
+        border: 1px solid var(--sl-color-gray-5);
+        border-radius: 0.5rem;
+        padding-inline-start: 0.75rem;
+        padding-inline-end: 0.5rem;
+        background-color: var(--sl-color-black);
+        color: var(--sl-color-gray-2);
+        font-size: var(--sl-text-sm);
+        width: 100%;
+        max-width: 22rem;
+      }
+      button[data-open-modal]:hover {
+        border-color: var(--sl-color-gray-2);
+        color: var(--sl-color-white);
+      }
+      button[data-open-modal] > :last-child {
+        margin-inline-start: auto;
+      }
+    }
+
+    button > kbd {
+      border-radius: 0.25rem;
+      font-size: var(--sl-text-2xs);
+      gap: 0.25em;
+      padding-inline: 0.375rem;
+      background-color: var(--sl-color-gray-6);
+    }
+
+    kbd {
+      font-family: var(--__sl-font);
+    }
+
+    dialog {
+      margin: 0;
+      background-color: var(--sl-color-gray-6);
+      border: 1px solid var(--sl-color-gray-5);
+      width: 100%;
+      max-width: 100%;
+      height: 100%;
+      max-height: 100%;
+      box-shadow: var(--sl-shadow-lg);
+    }
+    dialog[open] {
+      display: flex;
+    }
+
+    dialog::backdrop {
+      background-color: var(--sl-color-backdrop-overlay);
+      -webkit-backdrop-filter: blur(0.25rem);
+      backdrop-filter: blur(0.25rem);
+    }
+
+    .dialog-frame {
+      position: relative;
+      overflow: auto;
+      flex-direction: column;
+      flex-grow: 1;
+      gap: 1rem;
+      padding: 1rem;
+    }
+
+    button[data-close-modal] {
+      position: absolute;
+      z-index: 1;
+      align-items: center;
+      align-self: flex-end;
+      height: calc(64px * var(--pagefind-ui-scale, 0.8));
+      padding: 0.25rem;
+      border: 0;
+      background: transparent;
+      cursor: pointer;
+      color: var(--sl-color-text-accent);
+    }
+
+    #starlight__search {
+      --pagefind-ui-primary: var(--sl-color-text);
+      --pagefind-ui-text: var(--sl-color-gray-2);
+      --pagefind-ui-font: var(--__sl-font);
+      --pagefind-ui-background: var(--sl-color-black);
+      --pagefind-ui-border: var(--sl-color-gray-5);
+      --pagefind-ui-border-width: 1px;
+      --pagefind-ui-border-radius: 6px;
+      --pagefind-ui-scale: 0.8;
+      --sl-search-cancel-space: 5rem;
+      --sl-search-result-spacing: calc(1.25rem * var(--pagefind-ui-scale));
+      --sl-search-result-pad-inline-start: calc(3.75rem * var(--pagefind-ui-scale));
+      --sl-search-result-pad-inline-end: calc(1.25rem * var(--pagefind-ui-scale));
+      --sl-search-result-pad-block: calc(0.9375rem * var(--pagefind-ui-scale));
+      --sl-search-result-nested-pad-block: calc(0.625rem * var(--pagefind-ui-scale));
+      --sl-search-corners: calc(0.3125rem * var(--pagefind-ui-scale));
+      --sl-search-page-icon-size: calc(1.875rem * var(--pagefind-ui-scale));
+      --sl-search-page-icon-inline-start: calc((var(--sl-search-result-pad-inline-start) - var(--sl-search-page-icon-size)) / 2);
+      --sl-search-tree-diagram-size: calc(2.5rem * var(--pagefind-ui-scale));
+      --sl-search-tree-diagram-inline-start: calc((var(--sl-search-result-pad-inline-start) - var(--sl-search-tree-diagram-size)) / 2);
+      width: 100%;
+      color: var(--pagefind-ui-text);
+      font-family: var(--pagefind-ui-font);
+    }
+
+    @media (min-width: 50rem) {
+      #starlight__search {
+        --sl-search-cancel-space: 0px;
+      }
+
+      dialog {
+        margin: 4rem auto auto;
+        border-radius: 0.5rem;
+        width: 90%;
+        max-width: 40rem;
+        height: max-content;
+        min-height: 15rem;
+        max-height: calc(100% - 8rem);
+      }
+
+      .dialog-frame {
+        padding: 1.5rem;
+      }
+    }
+  }
+</style>
+
+<style is:global>
+  @layer starlight.core {
+    [data-search-modal-open] {
+      overflow: hidden;
+    }
+    #starlight__search .pagefind-ui__hidden {
+      display: none !important;
+    }
+    #starlight__search .pagefind-ui__suppressed {
+      opacity: 0;
+      pointer-events: none;
+    }
+    #starlight__search .pagefind-ui__form {
+      position: relative;
+    }
+    #starlight__search .pagefind-ui__form::before {
+      content: "";
+      position: absolute;
+      display: block;
+      z-index: 9;
+      pointer-events: none;
+      background-color: var(--sl-color-gray-1);
+      width: calc(18px * var(--pagefind-ui-scale));
+      height: calc(18px * var(--pagefind-ui-scale));
+      top: calc(23px * var(--pagefind-ui-scale));
+      left: calc(20px * var(--pagefind-ui-scale));
+      -webkit-mask: url("data:image/svg+xml,%3Csvg width='18' height='18' viewBox='0 0 18 18' fill='none' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M12.7549 11.255H11.9649L11.6849 10.985C12.6649 9.845 13.2549 8.365 13.2549 6.755C13.2549 3.165 10.3449 0.255005 6.75488 0.255005C3.16488 0.255005 0.254883 3.165 0.254883 6.755C0.254883 10.345 3.16488 13.255 6.75488 13.255C8.36488 13.255 9.84488 12.665 10.9849 11.685L11.2549 11.965V12.755L16.2549 17.745L17.7449 16.255L12.7549 11.255ZM6.75488 11.255C4.26488 11.255 2.25488 9.245 2.25488 6.755C2.25488 4.26501 4.26488 2.255 6.75488 2.255C9.24488 2.255 11.2549 4.26501 11.2549 6.755C11.2549 9.245 9.24488 11.255 6.75488 11.255Z' fill='%23000000'/%3E%3C/svg%3E") center / 100% no-repeat;
+      mask: url("data:image/svg+xml,%3Csvg width='18' height='18' viewBox='0 0 18 18' fill='none' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M12.7549 11.255H11.9649L11.6849 10.985C12.6649 9.845 13.2549 8.365 13.2549 6.755C13.2549 3.165 10.3449 0.255005 6.75488 0.255005C3.16488 0.255005 0.254883 3.165 0.254883 6.755C0.254883 10.345 3.16488 13.255 6.75488 13.255C8.36488 13.255 9.84488 12.665 10.9849 11.685L11.2549 11.965V12.755L16.2549 17.745L17.7449 16.255L12.7549 11.255ZM6.75488 11.255C4.26488 11.255 2.25488 9.245 2.25488 6.755C2.25488 4.26501 4.26488 2.255 6.75488 2.255C9.24488 2.255 11.2549 4.26501 11.2549 6.755C11.2549 9.245 9.24488 11.255 6.75488 11.255Z' fill='%23000000'/%3E%3C/svg%3E") center / 100% no-repeat;
+    }
+    #starlight__search .pagefind-ui__search-input {
+      height: calc(64px * var(--pagefind-ui-scale));
+      padding: 0 calc(70px * var(--pagefind-ui-scale)) 0 calc(54px * var(--pagefind-ui-scale));
+      background-color: var(--pagefind-ui-background);
+      border: var(--pagefind-ui-border-width) solid var(--pagefind-ui-border);
+      border-radius: var(--pagefind-ui-border-radius);
+      font-size: calc(21px * var(--pagefind-ui-scale));
+      font-weight: 400;
+      color: var(--sl-color-white);
+      width: calc(100% - var(--sl-search-cancel-space));
+      box-sizing: border-box;
+      appearance: none;
+      -webkit-appearance: none;
+    }
+    #starlight__search .pagefind-ui__search-input::placeholder {
+      opacity: 0.4;
+      color: var(--pagefind-ui-text);
+    }
+    #starlight__search .pagefind-ui__search-clear {
+      position: absolute;
+      top: calc(3px * var(--pagefind-ui-scale));
+      inset-inline-end: var(--sl-search-cancel-space);
+      width: calc(60px * var(--pagefind-ui-scale));
+      height: calc(58px * var(--pagefind-ui-scale));
+      padding: 0;
+      border: 0;
+      background-color: transparent;
+      color: transparent;
+      font-size: 0;
+      overflow: hidden;
+      cursor: pointer;
+    }
+    #starlight__search .pagefind-ui__search-clear:focus {
+      outline: 1px solid var(--sl-color-accent);
+    }
+    #starlight__search .pagefind-ui__search-clear::before {
+      content: "";
+      display: block;
+      width: 100%;
+      height: 100%;
+      background-color: var(--sl-color-text-accent);
+      -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='m13.41 12 6.3-6.29a1 1 0 1 0-1.42-1.42L12 10.59l-6.29-6.3a1 1 0 0 0-1.42 1.42l6.3 6.29-6.3 6.29a1 1 0 0 0 .33 1.64 1 1 0 0 0 1.09-.22l6.29-6.3 6.29 6.3a1 1 0 0 0 1.64-.33 1 1 0 0 0-.22-1.09L13.41 12Z'/%3E%3C/svg%3E") center / 50% no-repeat;
+      mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='m13.41 12 6.3-6.29a1 1 0 1 0-1.42-1.42L12 10.59l-6.29-6.3a1 1 0 0 0-1.42 1.42l6.3 6.29-6.3 6.29a1 1 0 0 0 .33 1.64 1 1 0 0 0 1.09-.22l6.29-6.3 6.29 6.3a1 1 0 0 0 1.64-.33 1 1 0 0 0-.22-1.09L13.41 12Z'/%3E%3C/svg%3E") center / 50% no-repeat;
+    }
+    #starlight__search .pagefind-ui__results-area {
+      margin-top: calc(20px * var(--pagefind-ui-scale));
+    }
+    #starlight__search .pagefind-ui__message {
+      box-sizing: content-box;
+      font-size: calc(16px * var(--pagefind-ui-scale));
+      min-height: calc(24px * var(--pagefind-ui-scale));
+      padding: calc(12px * var(--pagefind-ui-scale)) 0;
+      display: flex;
+      align-items: center;
+      font-weight: 600;
+      color: var(--pagefind-ui-text);
+    }
+    #starlight__search .pagefind-ui__results {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+    }
+    #starlight__search .pagefind-ui__results > * + * {
+      margin-top: var(--sl-search-result-spacing);
+    }
+    #starlight__search .pagefind-ui__result {
+      border: 0;
+      padding: 0;
+    }
+    #starlight__search .pagefind-ui__result-inner {
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 1px;
+    }
+    #starlight__search .pagefind-ui__result-inner > :first-child {
+      border-radius: var(--sl-search-corners) var(--sl-search-corners) 0 0;
+    }
+    #starlight__search .pagefind-ui__result-inner > :last-child {
+      border-radius: 0 0 var(--sl-search-corners) var(--sl-search-corners);
+    }
+    #starlight__search .pagefind-ui__result-inner > :only-child {
+      border-radius: var(--sl-search-corners);
+    }
+    #starlight__search .pagefind-ui__result-title {
+      margin: 0;
+      font-size: calc(21px * var(--pagefind-ui-scale));
+      font-weight: 600;
+    }
+    #starlight__search .pagefind-ui__result-inner > .pagefind-ui__result-title {
+      position: relative;
+      padding: var(--sl-search-result-pad-block) var(--sl-search-result-pad-inline-end);
+      padding-inline-start: var(--sl-search-result-pad-inline-start);
+      background-color: var(--sl-color-black);
+    }
+    #starlight__search .pagefind-ui__result-inner > .pagefind-ui__result-title::before {
+      content: "";
+      position: absolute;
+      inset-block: 0;
+      inset-inline-start: var(--sl-search-page-icon-inline-start);
+      width: var(--sl-search-page-icon-size);
+      background: var(--sl-color-gray-3);
+      -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='currentColor' viewBox='0 0 24 24'%3E%3Cpath d='M9 10h1a1 1 0 1 0 0-2H9a1 1 0 0 0 0 2Zm0 2a1 1 0 0 0 0 2h6a1 1 0 0 0 0-2H9Zm11-3V8l-6-6a1 1 0 0 0-1 0H7a3 3 0 0 0-3 3v14a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3V9Zm-6-4 3 3h-2a1 1 0 0 1-1-1V5Zm4 14a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h5v3a3 3 0 0 0 3 3h3v9Zm-3-3H9a1 1 0 0 0 0 2h6a1 1 0 0 0 0-2Z'/%3E%3C/svg%3E") center no-repeat;
+      mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='currentColor' viewBox='0 0 24 24'%3E%3Cpath d='M9 10h1a1 1 0 1 0 0-2H9a1 1 0 0 0 0 2Zm0 2a1 1 0 0 0 0 2h6a1 1 0 0 0 0-2H9Zm11-3V8l-6-6a1 1 0 0 0-1 0H7a3 3 0 0 0-3 3v14a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3V9Zm-6-4 3 3h-2a1 1 0 0 1-1-1V5Zm4 14a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h5v3a3 3 0 0 0 3 3h3v9Zm-3-3H9a1 1 0 0 0 0 2h6a1 1 0 0 0 0-2Z'/%3E%3C/svg%3E") center no-repeat;
+    }
+    #starlight__search .pagefind-ui__result-nested {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      padding: var(--sl-search-result-nested-pad-block) var(--sl-search-result-pad-inline-end);
+      padding-inline-start: var(--sl-search-result-pad-inline-start);
+      background-color: var(--sl-color-black);
+    }
+    #starlight__search .pagefind-ui__result-nested::before {
+      content: "";
+      position: absolute;
+      inset-block: 0;
+      inset-inline-start: var(--sl-search-tree-diagram-inline-start);
+      width: var(--sl-search-tree-diagram-size);
+      background: var(--sl-color-gray-4);
+      -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='none' stroke='currentColor' stroke-linecap='round' viewBox='0 0 16 1000' preserveAspectRatio='xMinYMin slice'%3E%3Cpath d='M8 0v1000m6-988H8'/%3E%3C/svg%3E") 0% 0% / 100% no-repeat;
+      mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='none' stroke='currentColor' stroke-linecap='round' viewBox='0 0 16 1000' preserveAspectRatio='xMinYMin slice'%3E%3Cpath d='M8 0v1000m6-988H8'/%3E%3C/svg%3E") 0% 0% / 100% no-repeat;
+    }
+    #starlight__search .pagefind-ui__result-nested:last-of-type::before {
+      -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='none' stroke='currentColor' stroke-linecap='round' stroke-linejoin='round' viewBox='0 0 16 16'%3E%3Cpath d='M8 0v12m6 0H8'/%3E%3C/svg%3E");
+      mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='none' stroke='currentColor' stroke-linecap='round' stroke-linejoin='round' viewBox='0 0 16 16'%3E%3Cpath d='M8 0v12m6 0H8'/%3E%3C/svg%3E");
+    }
+    #starlight__search .pagefind-ui__result-link {
+      color: var(--sl-color-white);
+      font-weight: 600;
+      text-decoration: none;
+    }
+    #starlight__search .pagefind-ui__result-nested .pagefind-ui__result-link {
+      font-size: 0.9em;
+    }
+    #starlight__search .pagefind-ui__result-link::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+    }
+    #starlight__search .pagefind-ui__result-excerpt {
+      margin: calc(4px * var(--pagefind-ui-scale)) 0 0;
+      font-size: calc(16px * var(--pagefind-ui-scale));
+      font-weight: 400;
+      color: var(--pagefind-ui-text);
+      overflow-wrap: anywhere;
+    }
+    #starlight__search .pagefind-ui__button {
+      margin-top: calc(24px * var(--pagefind-ui-scale));
+      border: var(--pagefind-ui-border-width) solid var(--pagefind-ui-border);
+      border-radius: var(--pagefind-ui-border-radius);
+      height: calc(48px * var(--pagefind-ui-scale));
+      padding: 0 calc(12px * var(--pagefind-ui-scale));
+      font-size: calc(16px * var(--pagefind-ui-scale));
+      color: var(--pagefind-ui-primary);
+      background: var(--pagefind-ui-background);
+      width: 100%;
+      text-align: center;
+      font-weight: 600;
+      cursor: pointer;
+    }
+  }
+
+  #starlight__search {
+    --pagefind-ui-primary: var(--sl-color-white);
+    --pagefind-ui-text: var(--sl-color-gray-2);
+    --pagefind-ui-background: var(--sl-color-black);
+    --pagefind-ui-border: var(--sl-color-hairline);
+    --pagefind-ui-border-radius: 6px;
+    --pagefind-ui-scale: 0.8;
+  }
+  #starlight__search input:focus {
+    --pagefind-ui-border: var(--sl-color-gray-4);
+    outline: 0;
+  }
+  #starlight__search .pagefind-ui__search-clear::before {
+    background-color: var(--sl-color-gray-3);
+  }
+  #starlight__search .pagefind-ui__result-inner > .pagefind-ui__result-title,
+  #starlight__search .pagefind-ui__result-nested {
+    background-color: var(--fd-fill);
+  }
+  #starlight__search .pagefind-ui__result-inner > .pagefind-ui__result-title:is(:hover, :focus-within),
+  #starlight__search .pagefind-ui__result-nested:is(:hover, :focus-within) {
+    outline: 1px solid var(--sl-color-gray-4);
+  }
+  #starlight__search .pagefind-ui__result-inner > .pagefind-ui__result-title:focus-within,
+  #starlight__search .pagefind-ui__result-nested:focus-within {
+    background-color: var(--fd-pick);
+  }
+  #starlight__search .pagefind-ui__result-link {
+    color: var(--sl-color-white);
+  }
+  #starlight__search mark {
+    background-color: transparent;
+    color: var(--sl-color-white);
+    font-weight: 600;
+  }
+</style>
