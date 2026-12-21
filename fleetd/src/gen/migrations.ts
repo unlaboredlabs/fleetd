@@ -261,6 +261,7 @@ import m257 from "../hub/store/migrations/202612181305_hub_request_indexes.sql" 
 import m258 from "../hub/store/migrations/202612190501_answered_task_questions.sql" with { type: "text" };
 import m259 from "../hub/store/migrations/202612210840_hub_request_paths.sql" with { type: "text" };
 import m260 from "../hub/store/migrations/202612210920_screen_reads.sql" with { type: "text" };
+import m261 from "../hub/store/migrations/202612210937_checkout_reads.sql" with { type: "text" };
 
 export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "0001_initial", sql: m0 },
@@ -524,4 +525,5 @@ export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "202612190501_answered_task_questions", sql: m258 },
   { name: "202612210840_hub_request_paths", sql: m259 },
   { name: "202612210920_screen_reads", sql: m260 },
+  { name: "202612210937_checkout_reads", sql: m261 },
 ];

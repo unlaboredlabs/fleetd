@@ -190,6 +190,8 @@ describe("hot reads", () => {
   });
 
   test("request-path queries use partial and covering indexes", () => {
+    expect(planText(`SELECT data FROM requests WHERE project_key = 'project' AND json_valid(data)
+      AND json_extract(data, '$.purchase') IS NOT NULL ORDER BY n DESC`)).toContain("requests_purchases");
     expect(planText("SELECT COUNT(*) FROM browser_sessions WHERE machine_id = 'm1' AND state = 'live'")).toContain("browser_sessions_live");
     expect(planText("SELECT data FROM browser_sessions WHERE state = 'lost' AND json_extract(data, '$.endedAt') >= '2026-01-01'"))
       .toContain("browser_sessions_lost_end");
