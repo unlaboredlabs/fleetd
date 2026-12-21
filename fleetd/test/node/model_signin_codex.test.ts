@@ -128,7 +128,7 @@ test("logout or a new sign-in during renewal wins, and provider refusals never e
   applySignin(c.home, "openai", person, undefined, undefined);
   expect(await running).toEqual({});
   expect(signinOf(c.home, "openai", person)).toBeUndefined();
-  await expect(renewSignin(c.home, {}, "google", person, true)).rejects.toThrow("only a ChatGPT sign-in");
+  await expect(renewSignin(c.home, {}, "google", person, true)).rejects.toThrow("the workspace does not renew google sign-ins");
 });
 
 // No install or user configuration. Run only on a machine with the tested CLI.

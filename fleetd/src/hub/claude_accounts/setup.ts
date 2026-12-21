@@ -71,10 +71,10 @@ export const GOOGLE_WORDS: SetupWords = {
 };
 
 export const XAI_WORDS: SetupWords = {
-  account: () => "The workspace's xAI key",
-  connect: () => "Save the workspace's xAI key in Settings › Providers › Grok Build",
-  refusal: () => "Waiting for access to the workspace's xAI key.",
-  subscribe: "ask an admin for access to the workspace's xAI key",
+  account: (a) => a.kind === "hub" ? "The workspace's xAI key" : "The Grok subscription this runs on",
+  connect: (a) => a.kind === "hub" ? "Save the workspace's xAI key in Settings › Providers › Grok Build" : "Sign in with your Grok subscription in Settings › Providers › Grok Build",
+  refusal: waitingFor("Grok subscriptions"),
+  subscribe: "sign in with your Grok subscription in Settings › Providers › Grok Build",
   place: "Settings › Providers › Grok Build",
 };
 
@@ -167,7 +167,9 @@ export class Setup {
     if ("removed" in whose) return { kind: "refused", ...(whose.why ?? { message: "This order's starter is no longer on this workspace.", fix: "Tell an admin the order is waiting." }) };
     // Nothing set up: the machines' own login is the owner's, so it runs only the owner's and the hub's work; a member's
     // waits for their own sign-in.
-    if (this.provider === "xai" && !this.hubApi) return { kind: "refused", message: this.words.refusal(""), fix: this.words.connect({ kind: "hub" }) + "." };
+    if (this.provider === "xai" && !this.hubApi && !("hub" in whose ? this.owner && this.accountsOf(this.owner).length : this.accountsOf(whose.person).length)) {
+      return { kind: "refused", message: "Grok Build isn't connected for this work.", fix: "Sign in with your Grok subscription or add an xAI key in Settings › Providers › Grok Build." };
+    }
     if (!this.configured() && ("hub" in whose || whose.person === this.owner)) return { kind: "machine_login" };
     const hub: Way = { account: { kind: "hub" }, held: this.hubHeld() };
     let ways: Way[];
@@ -197,7 +199,7 @@ export class Setup {
         if (retry) return { kind: "account", account: retry.account };
       }
       const [until] = plans.flatMap(({ account }) => this.room(account, machine)?.until ?? []).sort();
-      const provider = this.provider === "google" ? "Google" : this.provider === "openai" ? "ChatGPT" : "Claude";
+      const provider = this.provider === "google" ? "Google" : this.provider === "openai" ? "ChatGPT" : this.provider === "xai" ? "Grok" : "Claude";
       const message = until
         ? `Waiting for ${name}'s ${provider} ${plans.length === 1 ? "account: at its limit" : "accounts: at their limit"} until ${resetText(until)}.`
         : this.words.refusal(name, true);

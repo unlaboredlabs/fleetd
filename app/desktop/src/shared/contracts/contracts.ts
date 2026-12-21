@@ -7061,6 +7061,7 @@ export type ModelProvider = KnownModelProvider | (string & {});
 
 export type ModelSigninInput = {
   add?: true;
+  attemptId?: string;
   /** The code the sign-in page showed; absent starts a sign-in. */
   code?: string;
   /** The machine to start the sign-in on; absent: one already holding the person's sign-in, else the first agent

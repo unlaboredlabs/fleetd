@@ -173,7 +173,7 @@ export function guides(hub: string, version = VERSION): HubSetupStep[] {
       parts: [
         part(
           "Sign in with your subscription",
-          "In Settings › AI, press Sign in beside Claude, Google Antigravity or OpenAI. Leads and work nobody started run " +
+          "In Settings › AI & models, sign in with Claude, Google Antigravity, OpenAI or Grok Build. Leads and work nobody started run " +
             "on the owner's sign-in; each person's work runs on their own.",
           [],
           [],
@@ -206,6 +206,7 @@ export function guides(hub: string, version = VERSION): HubSetupStep[] {
         way("the workspace's OpenAI key", ["hub/openai_key"]),
         way("the owner's ChatGPT sign-in", ["hub/openai_owner"]),
         way("the workspace's xAI key", ["hub/xai_key"]),
+        way("the owner's Grok subscription", ["hub/xai_owner"]),
         way("the workspace's Gemini key", ["hub/google_key"]),
         way("the owner's Google sign-in", ["hub/google_owner"]),
       ],
