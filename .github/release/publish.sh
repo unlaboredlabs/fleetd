@@ -65,12 +65,41 @@ shopt -s nullglob
 packing=()
 for target in linux-x64 darwin-arm64 darwin-x64; do
   if [ -f "fleetd-bun-$target" ]; then
-    cp "fleetd-bun-$target" "fleetd-$target"
+    ln -f "fleetd-bun-$target" "fleetd-$target" 2>/dev/null || cp "fleetd-bun-$target" "fleetd-$target"
     xz --format=lzma -1 -c "fleetd-$target" > "fleetd-$target.lzma" &
     packing+=("$!")
   fi
 done
+
+if [ "$CHANNEL" = edge ]; then tag=edge; else tag="${GITHUB_REF_NAME:?}"; fi
+# One line for whoever updates from before the Electron app (see the retired zip above).
+upgrade="Updating a Mac from before the Electron app: run \`fleetd update\` twice (the CLI first, then the app)."
+
+# Fetch previous release metadata (and nightly's SHA256SUMS for edge) while xz compresses in parallel.
+prev="$(mktemp -d)"
+fetch_pids=()
+if [ "$CHANNEL" = edge ]; then
+  (
+    # Before the first edge build, the last nightly carries on: its checksums, versions and what's new.
+    gh release download edge -p SHA256SUMS -p release.json -p changes.json -D "$prev" 2>/dev/null ||
+      gh release download nightly -p SHA256SUMS -p release.json -p changes.json -D "$prev" --clobber 2>/dev/null ||
+      echo "no previous edge build"
+  ) &
+  fetch_pids+=("$!")
+  mkdir -p "$prev/nightly-was"
+  (gh release download nightly -p SHA256SUMS -D "$prev/nightly-was" 2>/dev/null || true) &
+  fetch_pids+=("$!")
+  since="$prev"
+else
+  # The latest stable release, before this one exists: what's new runs from its commit.
+  since="$(mktemp -d)"
+  (gh release download -p release.json -p changes.json -D "$since" 2>/dev/null || echo "no previous release") &
+  fetch_pids+=("$!")
+fi
+
 for pid in ${packing[@]+"${packing[@]}"}; do wait "$pid"; done
+for pid in ${fetch_pids[@]+"${fetch_pids[@]}"}; do wait "$pid"; done
+
 assets=(fleetd-*)
 if [ ${#assets[@]} -eq 0 ]; then
   echo "nothing was built; the release stays as it is"
@@ -79,28 +108,25 @@ fi
 cli_built=false
 if [ -n "$(compgen -G 'fleetd-bun-linux-*')" ]; then cli_built=true; fi
 
-if [ "$CHANNEL" = edge ]; then tag=edge; else tag="${GITHUB_REF_NAME:?}"; fi
-# One line for whoever updates from before the Electron app (see the retired zip above).
-upgrade="Updating a Mac from before the Electron app: run \`fleetd update\` twice (the CLI first, then the app)."
-
-
-prev="$(mktemp -d)"
-if [ "$CHANNEL" = edge ]; then
-  # Before the first edge build, the last nightly carries on: its checksums, versions and what's new.
-  gh release download edge -p SHA256SUMS -p release.json -p changes.json -D "$prev" 2>/dev/null ||
-    gh release download nightly -p SHA256SUMS -p release.json -p changes.json -D "$prev" --clobber 2>/dev/null ||
-    echo "no previous edge build"
-  since="$prev"
-else
-  # The latest stable release, before this one exists: what's new runs from its commit.
-  since="$(mktemp -d)"
-  gh release download -p release.json -p changes.json -D "$since" 2>/dev/null || echo "no previous release"
-fi
 [ -s "$prev/release.json" ] || echo '{}' > "$prev/release.json"
-"$here/changes.sh" "$since" "$RELEASE_SHA" > changes.json
 touch "$prev/SHA256SUMS"
 
-sha256sum "${assets[@]}" > "$prev/built"
+# Compute changes.json and per-asset sha256 sums in parallel.
+"$here/changes.sh" "$since" "$RELEASE_SHA" > changes.json &
+changes_pid="$!"
+
+sum_dir="$(mktemp -d)"
+sum_pids=()
+for i in "${!assets[@]}"; do
+  sha256sum "${assets[i]}" > "$sum_dir/$i" &
+  sum_pids+=("$!")
+done
+for pid in "${sum_pids[@]}"; do wait "$pid"; done
+: > "$prev/built"
+for i in "${!assets[@]}"; do cat "$sum_dir/$i" >> "$prev/built"; done
+rm -rf "$sum_dir"
+wait "$changes_pid"
+
 retired=(fleetd-app-macos-universal.zip)
 # sums <previous SHA256SUMS>: this run's lines, then the previous ones for the assets it didn't build.
 sums() {
@@ -121,10 +147,10 @@ mkdir -p "$prev/pins"
 while read -r sum name; do
   if [[ "$name" =~ $pinnable ]]; then
     pin="$(pinned "$name" "$sum")"
-    cp "$name" "$prev/pins/$pin"
+    ln -f "$name" "$prev/pins/$pin" 2>/dev/null || cp "$name" "$prev/pins/$pin"
     pins+=("$prev/pins/$pin")
     if [ -f "$name.blockmap" ]; then
-      cp "$name.blockmap" "$prev/pins/$pin.blockmap"
+      ln -f "$name.blockmap" "$prev/pins/$pin.blockmap" 2>/dev/null || cp "$name.blockmap" "$prev/pins/$pin.blockmap"
       pins+=("$prev/pins/$pin.blockmap")
     fi
     echo "$sum $name" >> "$prev/pinned"
@@ -155,6 +181,31 @@ jq -n --arg channel "$CHANNEL" --arg version "$VERSION" --arg build "$BUILD" --a
 cat SHA256SUMS release.json
 jq -r '.changes[:20][] | "\(.commit[:7]) \(.areas | join(",")): \(.subject)"' changes.json
 
+# upload_many <tag> <file>...: uploads independent files concurrently (up to 6 at once) so multi-hundred-MB releases
+# saturate runner uplink instead of blocking sequentially inside a single `gh release upload`.
+upload_many() {
+  local to="$1"
+  shift
+  [ $# -gt 0 ] || return 0
+  if [ $# -eq 1 ]; then
+    gh release upload "$to" "$1" --clobber
+    return
+  fi
+  local max="${PUBLISH_UPLOAD_JOBS:-6}"
+  local -a pids=()
+  local failed=0
+  for file in "$@"; do
+    gh release upload "$to" "$file" --clobber &
+    pids+=("$!")
+    if [ "${#pids[@]}" -ge "$max" ]; then
+      wait "${pids[0]}" || failed=1
+      pids=("${pids[@]:1}")
+    fi
+  done
+  for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+  [ "$failed" -eq 0 ]
+}
+
 # rolling <tag> <title> <notes> [keep]: points <tag> at this commit and makes its prerelease say so; with `keep`, an
 # existing release keeps its notes (edge's, once rollout.ts add wrote the rollout's there).
 rolling() {
@@ -175,9 +226,9 @@ rolling() {
 upload() {
   local to="$1" lists="$2"
   shift 2
-  gh release upload "$to" "${assets[@]}" --clobber
-  if [ $# -gt 0 ]; then gh release upload "$to" "$@" --clobber; fi
-  gh release upload "$to" "$lists/SHA256SUMS" "$lists/release.json" changes.json --clobber
+  upload_many "$to" "${assets[@]}"
+  if [ $# -gt 0 ]; then upload_many "$to" "$@"; fi
+  upload_many "$to" "$lists/SHA256SUMS" "$lists/release.json" changes.json
   for name in "${retired[@]}"; do gh release delete-asset "$to" "$name" -y 2>/dev/null || true; done
   echo "published https://github.com/${GITHUB_REPOSITORY:-unlaboredlabs/fleetd}/releases/tag/$to"
 }
@@ -207,58 +258,79 @@ if [ "$numbered" = true ]; then
   for pin in ${pins[@]+"${pins[@]}"}; do
     [[ "$(basename "$pin")" =~ ^fleetd-(linux|darwin)- ]] || mine+=("$pin")
   done
-  if [ ${#mine[@]} -gt 0 ]; then gh release upload "$own" "${mine[@]}" --clobber; fi
-  if [ ${#feeds[@]} -gt 0 ]; then gh release upload "$own" "${feeds[@]}" --clobber; fi
+  if [ ${#mine[@]} -gt 0 ]; then upload_many "$own" "${mine[@]}"; fi
+  if [ ${#feeds[@]} -gt 0 ]; then upload_many "$own" "${feeds[@]}"; fi
   feeds=()
   # Hubs take the build from here, ring by ring, and the desktop app's feeds offer it now (rollout.ts). Everything it
   # reads is up: the build's own release, and release.json and changes.json here in dist/.
   BUILD="$BUILD" VERSION="$VERSION" RELEASE_SHA="$RELEASE_SHA" bun "$here/rollout.ts" add
 fi
-if [ "$CHANNEL" = edge ]; then
-  notes="Rolling build of main at ${RELEASE_SHA} (${VERSION}), published after each merge."
-  notes+=" Install: curl -fsSL https://fleetd.sh | sh"
-  notes+=$'\n\n'"$upgrade"
-  rolling edge "Edge" "$notes" "$([ "$numbered" = true ] && echo keep)"
-else
-  gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --verify-tag --title "fleetd $VERSION" --notes "$upgrade" --generate-notes
-fi
-# The pins first: the release.json that names them goes up after them.
-if [ ${#pins[@]} -gt 0 ]; then gh release upload "$tag" "${pins[@]}" --clobber; fi
-upload "$tag" . ${feeds[@]+"${feeds[@]}"}
-if [ "$CHANNEL" = edge ]; then
-  keep="$(jq -r '.sha256 // {} | to_entries[] | "\(.key) \(.value)"' release.json | while read -r name sum; do
-    pin="$(pinned "$name" "$sum")"
-    printf '%s\n%s\n' "$pin" "$pin.blockmap"
-  done)"
-  cutoff="$(date -u -d '2 hours ago' +%FT%TZ)"
-  gh release view edge --json assets -q '.assets[] | "\(.createdAt) \(.name)"' | while read -r at name; do
-    if [[ "$name" =~ ^fleetd-.+-[0-9a-f]{16}(\.zip|\.zip\.blockmap|\.AppImage)?$ && "$at" < "$cutoff" ]] && ! grep -qxF "$name" <<< "$keep"; then
-      gh release delete-asset edge "$name" -y || true
-    fi
-  done
-fi
 
 if [ "$CHANNEL" = edge ]; then
-  # The copy for builds from before the rename (see the top): the same files, with a nightly-named app version. A
-  # numbered build's feeds go there only once it reached everyone (rollout.ts tick), as edge's latest-*.yml do.
-  mkdir -p "$prev/nightly" "$prev/nightly-was"
-  nightly_feeds=()
-  for feed in latest-*.yml; do
-    if [ "$numbered" = true ]; then break; fi
-    unpinned "$feed" | sed 's/^\(version: .*\)-edge\./\1-nightly./' > "$prev/nightly/$feed"
-    nightly_feeds+=("$prev/nightly/$feed")
-  done
-  # Without pins, which nightly doesn't hold.
-  jq '.appVersion |= (if type == "string" then sub("-edge\\."; "-nightly.") else . end) | del(.sha256)' release.json > "$prev/nightly/release.json"
-  if gh release download nightly -p SHA256SUMS -D "$prev/nightly-was" 2>/dev/null; then
-    sums "$prev/nightly-was/SHA256SUMS" > "$prev/nightly/SHA256SUMS"
-  else
-    cp SHA256SUMS "$prev/nightly/SHA256SUMS"
-  fi
-  notes="A copy of the edge release (${VERSION}) for fleetd builds from before Nightly was renamed Edge: they update"
-  notes+=" from here to Edge, and follow https://github.com/${GITHUB_REPOSITORY:-unlaboredlabs/fleetd}/releases/tag/edge"
-  notes+=" from then on."
-  rolling nightly "Nightly (now Edge)" "$notes"
-  upload nightly "$prev/nightly" ${nightly_feeds[@]+"${nightly_feeds[@]}"}
+  # edge and nightly are independent releases; publish both in parallel once build-<n> and rollout.json are live.
+  (
+    notes="Rolling build of main at ${RELEASE_SHA} (${VERSION}), published after each merge."
+    notes+=" Install: curl -fsSL https://fleetd.sh | sh"
+    notes+=$'\n\n'"$upgrade"
+    rolling edge "Edge" "$notes" "$([ "$numbered" = true ] && echo keep)"
+    # Pins and plain assets have disjoint names; upload both before feeds, SHA256SUMS and release.json.
+    upload_many edge ${pins[@]+"${pins[@]}"} "${assets[@]}"
+    if [ ${#feeds[@]} -gt 0 ]; then upload_many edge "${feeds[@]}"; fi
+    upload_many edge ./SHA256SUMS ./release.json changes.json
+    keep="$(jq -r '.sha256 // {} | to_entries[] | "\(.key) \(.value)"' release.json | while read -r name sum; do
+      pin="$(pinned "$name" "$sum")"
+      printf '%s\n%s\n' "$pin" "$pin.blockmap"
+    done)"
+    cutoff="$(date -u -d '2 hours ago' +%FT%TZ)"
+    del_pids=()
+    while read -r at name; do
+      if [[ "$name" =~ ^fleetd-.+-[0-9a-f]{16}(\.zip|\.zip\.blockmap|\.AppImage)?$ && "$at" < "$cutoff" ]] && ! grep -qxF "$name" <<< "$keep"; then
+        (gh release delete-asset edge "$name" -y || true) &
+        del_pids+=("$!")
+        if [ "${#del_pids[@]}" -ge 6 ]; then
+          wait "${del_pids[0]}" || true
+          del_pids=("${del_pids[@]:1}")
+        fi
+      fi
+    done < <(gh release view edge --json assets -q '.assets[] | "\(.createdAt) \(.name)"')
+    for pid in ${del_pids[@]+"${del_pids[@]}"}; do wait "$pid" || true; done
+    echo "published https://github.com/${GITHUB_REPOSITORY:-unlaboredlabs/fleetd}/releases/tag/edge"
+  ) &
+  edge_pid="$!"
+
+  (
+    # The copy for builds from before the rename (see the top): the same files, with a nightly-named app version. A
+    # numbered build's feeds go there only once it reached everyone (rollout.ts tick), as edge's latest-*.yml do.
+    mkdir -p "$prev/nightly"
+    nightly_feeds=()
+    for feed in latest-*.yml; do
+      if [ "$numbered" = true ]; then break; fi
+      unpinned "$feed" | sed 's/^\(version: .*\)-edge\./\1-nightly./' > "$prev/nightly/$feed"
+      nightly_feeds+=("$prev/nightly/$feed")
+    done
+    # Without pins, which nightly doesn't hold.
+    jq '.appVersion |= (if type == "string" then sub("-edge\\."; "-nightly.") else . end) | del(.sha256)' release.json > "$prev/nightly/release.json"
+    if [ -f "$prev/nightly-was/SHA256SUMS" ]; then
+      sums "$prev/nightly-was/SHA256SUMS" > "$prev/nightly/SHA256SUMS"
+    else
+      cp SHA256SUMS "$prev/nightly/SHA256SUMS"
+    fi
+    notes="A copy of the edge release (${VERSION}) for fleetd builds from before Nightly was renamed Edge: they update"
+    notes+=" from here to Edge, and follow https://github.com/${GITHUB_REPOSITORY:-unlaboredlabs/fleetd}/releases/tag/edge"
+    notes+=" from then on."
+    rolling nightly "Nightly (now Edge)" "$notes"
+    upload nightly "$prev/nightly" ${nightly_feeds[@]+"${nightly_feeds[@]}"}
+  ) &
+  nightly_pid="$!"
+
+  edge_rc=0; nightly_rc=0
+  wait "$edge_pid" || edge_rc=$?
+  wait "$nightly_pid" || nightly_rc=$?
+  [ "$edge_rc" -eq 0 ] && [ "$nightly_rc" -eq 0 ]
+else
+  gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --verify-tag --title "fleetd $VERSION" --notes "$upgrade" --generate-notes
+  # The pins first: the release.json that names them goes up after them.
+  if [ ${#pins[@]} -gt 0 ]; then upload_many "$tag" "${pins[@]}"; fi
+  upload "$tag" . ${feeds[@]+"${feeds[@]}"}
 fi
 
