@@ -7,6 +7,7 @@ import { fixedHub, startGuest } from "../src/bench_control/guest.ts";
 import { type Approval, type Enrollment, type Observation, type Observer, type Scope, token } from "../src/bench_control/authority.ts";
 import { encodePack, unpack } from "../src/bench_control/gate.ts";
 import { benchScopeTLS, openBenchScope, serveBenchScope, serveBenchScopeTLS, type Open } from "../src/bench_control/scope.ts";
+import { privateLink } from "../src/bench_control/tls.ts";
 import { privateHash, privatePolicy, sha256, type PrivateAssignment } from "../src/bench_git/contract.ts";
 import { startPrivateTrial } from "../src/bench_witness/index.ts";
 import { Hub } from "../src/hub/api/hub.ts";
@@ -131,15 +132,29 @@ test("only four distinct portless HTTPS names and the fixed issue path are valid
   expect(() => fixedHub({ ...origins, issuer: { url: origins.issuer.url + "?other" } })).toThrow();
 });
 
-test("the guest and owner refuse non-private links, mismatched keys and leaves extending beyond the deadline", async () => {
+test("QA hostnames accept only the assigned observation and scope ports", () => {
+  expect(privateLink("observer.bench.example:8443", 8443)).toEqual({ host: "observer.bench.example", port: 8443 });
+  expect(privateLink("scope.bench.example:8444", 8444)).toEqual({ host: "scope.bench.example", port: 8444 });
+  expect(privateLink("203.0.113.1:8444", 8444)).toEqual({ host: "203.0.113.1", port: 8444 });
+  expect(privateLink("[2001:db8::1]:8443", 8443)).toEqual({ host: "2001:db8::1", port: 8443 });
+  for (const address of ["qa.bench.example:443", "qa.bench.example:8444", "https://qa.bench.example:8443", "user@qa.bench.example:8443",
+    "qa.bench.example/:8443", "qa.bench.example:8443?url=other", "localhost:8443", "10.0.0.1", "observer.bench.example"]) {
+    expect(() => privateLink(address, 8443)).toThrow();
+  }
+});
+
+test("the guest and owner refuse invalid links, mismatched keys and leaves extending beyond the deadline", async () => {
   const { guest, owner } = certificates(tlsDeadline);
   const config = { ...guest, approval, bootstrap };
   expect(() => startGuest(config)).toThrow();
   await expect(serveBenchScopeTLS({ ...owner, deadlineMs }, fixture().scope)).rejects.toThrow();
   const pinned = { ...approval, expectation: { ...expectation, expiresMs: tlsDeadline } };
   expect(() => startGuest({ ...config, approval: pinned, tls: { ...guest.tls, key: owner.key } })).toThrow();
-  for (const address of ["127.0.0.1", "169.254.169.254", "8.8.8.8", "qa.bench.invalid"]) {
+  const stale = { ...config, approval: pinned, scopeServerSha256: guest.scope.serverSha256 };
+  expect(() => startGuest(stale)).toThrow();
+  for (const address of ["10.0.0.1", "qa.bench.example", "qa.bench.example:22"]) {
     expect(() => startGuest({ ...config, approval: pinned, observation: { ...guest.observation, address } })).toThrow();
+    expect(() => startGuest({ ...config, approval: pinned, scope: { ...guest.scope, address } })).toThrow();
   }
 });
 
@@ -195,7 +210,7 @@ test("scope mTLS carries a 32 MiB pack once and fences both ends when the owner 
   granted.supervisor.verify = () => { started.resolve(); return new Promise(() => {}); };
   const server = await serveBenchScopeTLS(owner, async () => granted);
   cleanup.push(server.close);
-  const connect = benchScopeTLS(guest.observation, guest.scopeServerSha256, tlsDeadline);
+  const connect = benchScopeTLS({ ...guest.observation, address: guest.scope.address }, guest.scope.serverSha256, tlsDeadline);
   const signal = new AbortController().signal;
   const client = await connect(identity, signal);
   await expect(connect(identity, signal)).rejects.toThrow();
@@ -214,10 +229,10 @@ test.each(["client", "server"])("scope mTLS refuses a wrong %s pin before open",
   let opened = false;
   const wrong = sha256("another trial");
   if (side === "client") owner.clientSha256 = wrong;
-  else guest.scopeServerSha256 = wrong;
+  else guest.scope.serverSha256 = wrong;
   const server = await serveBenchScopeTLS(owner, async () => { opened = true; throw new Error(); });
   cleanup.push(server.close);
-  const connect = benchScopeTLS(guest.observation, guest.scopeServerSha256, tlsDeadline);
+  const connect = benchScopeTLS({ ...guest.observation, address: guest.scope.address }, guest.scope.serverSha256, tlsDeadline);
   await expect(connect({ ...assignment, deadlineMs: tlsDeadline }, new AbortController().signal)).rejects.toThrow();
   expect(opened).toBeFalse();
 });

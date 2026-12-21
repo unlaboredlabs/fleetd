@@ -32,18 +32,22 @@ export function certificates(deadlineMs: number) {
     const ca = read("ca");
     const client = leaf("client.qa.bench.invalid");
     const server = leaf("scope.qa.bench.invalid");
-    const pins = { address: "10.0.0.1", ca, caSha256: pin(ca), clientSha256: pin(client.cert) };
-    const observation = { ...pins, ...client };
-    const scopeServerSha256 = pin(server.cert);
+    const pins = { ca, caSha256: pin(ca), clientSha256: pin(client.cert) };
+    const observation = { ...pins, ...client, address: "observer.bench.example:8443" };
+    const scope = { address: "scope.bench.example:8444", serverSha256: pin(server.cert) };
     const listen = { host: "127.0.0.1", port: listenPort() };
-    return { guest: { ...origins, listen, observation, scopeServerSha256, tls: leaf("hub.bench.invalid") },
-      observer: leaf("observe.qa.bench.invalid"), owner: { ...pins, ...server, deadlineMs } };
+    return { guest: { ...origins, listen, observation, scope, tls: leaf("hub.bench.invalid") },
+      observer: leaf("observe.qa.bench.invalid"), owner: { ...pins, ...server, deadlineMs, address: "127.0.0.1:8444" } };
   } finally { home.done(); }
 }
 
 export function loopback() {
   const scope = listenPort();
   const observer = listenPort();
-  const mock = spyOn(tls, "privateLink").mockImplementation((_, port) => ({ host: "127.0.0.1", port: port === 8444 ? scope : observer }));
+  const parse = tls.privateLink;
+  const mock = spyOn(tls, "privateLink").mockImplementation((address, port) => {
+    parse(address, port);
+    return { host: "127.0.0.1", port: port === 8444 ? scope : observer };
+  });
   return { observer, scope, close: () => mock.mockRestore() };
 }
