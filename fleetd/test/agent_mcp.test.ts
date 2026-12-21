@@ -13,13 +13,14 @@ const refusal = (fn: () => unknown) => {
 
 describe("agent-mcp", () => {
   test("fill_variable takes a name and a selector, not a value", () => {
-    const args = { name: "API_KEY", target: "#key", submit: false };
+    const args = { name: "API_KEY", target: "#key" };
     for (const role of ["lead", "worker"] as const) {
       const call = callOf(role, "fill_variable", args);
       expect(call).toEqual({ op: "fill_variable", ...args });
       const frame = { id: "fill", cwd: "/work", call };
       expect(decodeLeadCall({ op: "session_route", frame })).toMatchObject({ frame });
       expect(refusal(() => callOf(role, "fill_variable", { ...args, value: "canary" }))).toContain("unknown field");
+      expect(refusal(() => callOf(role, "fill_variable", { ...args, submit: true }))).toContain("unknown field");
     }
   });
 

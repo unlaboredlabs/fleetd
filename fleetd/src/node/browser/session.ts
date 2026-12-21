@@ -60,6 +60,7 @@ export type SessionState = {
   credentialsFilled: number;
   secrets: [string, string][];
   filledFields: [target: string, site: string, nodes: number[]][];
+  fieldMasks?: string[];
   driverTargets: [session: string, target: string][];
   pages: [target: string, session: string][];
   urls: [target: string, url: string][];
@@ -117,6 +118,7 @@ export class Session implements GuardSession {
   /** The fields filled from 1Password, by target: the site the target was on then and their `backendNodeId`s. The
    * driver may not write to them (credentials.ts `filledFieldRefusal`). */
   private readonly filledFields = new Map<string, { site: string; nodes: Set<number> }>();
+  private readonly fieldMasks = new Set<string>();
   /** The driver's own target sessions, by session id: the target each is on, from its attach events. */
   private readonly driverTargets = new Map<string, string>();
   private readonly frameSessions = new Map<string, string>();
@@ -176,6 +178,7 @@ export class Session implements GuardSession {
       credentialsFilled: this.credentialsFilled,
       secrets: [...this.secrets],
       filledFields: [...this.filledFields].map(([target, on]) => [target, on.site, [...on.nodes]]),
+      fieldMasks: [...this.fieldMasks],
       driverTargets: [...this.driverTargets],
       pages: this.pages.map(([t, s]) => [t, s]),
       urls: [...this.urls],
@@ -193,6 +196,7 @@ export class Session implements GuardSession {
     s.controlNow = state.control;
     s.credentialsFilled = state.credentialsFilled;
     for (const [target, site, nodes] of state.filledFields) s.filledFields.set(target, { site, nodes: new Set(nodes) });
+    for (const mask of state.fieldMasks ?? []) s.fieldMasks.add(mask);
     for (const [session, target] of state.driverTargets) s.driverTargets.set(session, target);
     s.pages.push(...state.pages.map(([t, p]) => [t, p] as [string, string]));
     for (const [target, url] of state.urls) s.urls.set(target, url);
@@ -732,6 +736,11 @@ export class Session implements GuardSession {
     }
   }
 
+  async keepMask(page: string, source: string): Promise<void> {
+    this.fieldMasks.add(source);
+    await this.cdp.call(page, "Page.addScriptToEvaluateOnNewDocument", { source, worldName: "fleetd input", runImmediately: true });
+  }
+
   /** Follows `page` (a new one), or the newest left when none: its screencast feeds the live view from now on. */
   private async follow(page: [string, string] | undefined): Promise<void> {
     const before = this.page();
@@ -740,6 +749,11 @@ export class Session implements GuardSession {
     if (!now) return;
     if (before && before[1] !== now) await this.cdp.call(before[1], "Page.stopScreencast").catch(() => {});
     await this.cdp.call(now, "Page.enable").catch(() => {});
+    try {
+      for (const mask of this.fieldMasks) await this.keepMask(now, mask);
+    } catch {
+      return;
+    }
     // A page swapping renderers has none to screencast for a moment, and Chrome refuses: start again once it has one.
     const deadline = performance.now() + SCREENCAST_START;
     for (;;) {

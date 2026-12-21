@@ -1246,9 +1246,6 @@
         "name": {
           "$ref": "defs.json#/$defs/EnvName"
         },
-        "submit": {
-          "type": "boolean"
-        },
         "target": {
           "maxLength": 500,
           "minLength": 1,
