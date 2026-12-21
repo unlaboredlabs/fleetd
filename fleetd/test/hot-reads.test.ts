@@ -195,6 +195,9 @@ describe("hot reads", () => {
       .toContain("browser_sessions_lost_end");
     expect(planText(`SELECT n FROM vault_audit WHERE action = 'purchase' AND outcome = 'pending'
       AND json_extract(data, '$.purchaseId') = 'test' ORDER BY n DESC LIMIT 1`)).toContain("vault_audit_pending_purchase");
+    expect(planText(`SELECT DISTINCT json_extract(data, '$.site'), json_extract(data, '$.fields[0]') FROM vault_audit
+      WHERE action = 'fill' AND outcome IN ('pending', 'ok') AND json_extract(data, '$.sessionId') = 'test'
+      AND json_extract(data, '$.fields[0]') IN ('username', 'password')`)).toContain("vault_login_sessions");
     expect(planText("SELECT DISTINCT automation_id FROM automation_runs WHERE state = 'queued'")).toContain("automation_runs_active");
     expect(planText("SELECT data FROM steers WHERE stage IN ('queued', 'delivered') AND held = 0")).toContain("steers_open");
     expect(planText(`SELECT data, worktree FROM tasks WHERE state IN ('done', 'failed', 'cancelled') AND thread_id IS NOT NULL
