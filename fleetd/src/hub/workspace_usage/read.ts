@@ -378,6 +378,8 @@ type TokenRates = readonly [number, number, number, number];
 function ratesFor(model: string): TokenRates {
   const m = model.toLowerCase();
   if (m.includes("haiku")) return [1, 1.25, 0.1, 5];
+  if (m.includes("claude-opus-5-6")) return [4, 5, 0.2, 20];
+  if (m.includes("claude-sonnet-5-6")) return [2, 2.5, 0.1, 10];
   if (m.includes("fable") || m.includes("sonnet")) return [3, 3.75, 0.3, 15];
   if (m.includes("claude")) return [4, 5, 0.4, 20];
   if (m.includes("flash")) return [0.3, 0.3, 0.03, 2.5];

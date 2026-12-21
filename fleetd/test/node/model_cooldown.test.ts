@@ -38,7 +38,7 @@ test("a checker's turn on a cooled-down Sonnet goes on on its profile's own mode
   const run = await ended("s-checker");
   expect(run.status).toBe("completed");
   const s = summary("s-checker")!;
-  expect(s.model).toBe("claude-opus-5-5");
+  expect(s.model).toBe("claude-opus-5-6");
   // A cooldown passes: the profiles keep the model.
   expect(s.modelRefused).toBeUndefined();
 });
