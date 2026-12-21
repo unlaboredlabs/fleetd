@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ChatItem } from "../../src/data/chat";
 import type { ChatMessage } from "../../src/data/chat-contract";
-import { chatRows, dayLabel } from "./model";
+import { chatRows, dayLabel, prepareRows } from "./model";
 
 const at = (d: number, h: number, m = 0) => new Date(Date.UTC(2026, 9, d, h, m)).toISOString();
 const NOW = Date.parse(at(19, 18));
@@ -19,6 +19,24 @@ const rows = (items: ChatItem[], over: Partial<Parameters<typeof chatRows>[0]> =
   chatRows({ items, hasOlder: false, loadingOlder: false, nowMs: NOW, timeZone: "UTC", ...over });
 
 describe("the chat's rows", () => {
+  it("keeps a streaming reply aligned with edits, day boundaries and the finished turn", () => {
+    const sent = item("sent", "human", at(19, 9));
+    const stream = item("reply", "lead", at(19, 10), { state: "streaming" });
+    const input = { items: [sent, stream], hasOlder: false, loadingOlder: false, nowMs: NOW, timeZone: "UTC" };
+    const start = prepareRows(undefined, input);
+    const reply = { ...stream, text: "One more word" };
+    const delta = { ...input, items: [sent, reply], nowMs: NOW + 100 };
+    const next = prepareRows(start, delta);
+    expect(next.rows).toEqual(chatRows(delta));
+    expect(next.rows.at(-2)).toBe(start.rows.at(-2));
+    for (const changed of [
+      { ...delta, items: [{ ...sent, text: "edited" }, reply] },
+      { ...delta, nowMs: Date.parse(at(20, 1)) },
+      { ...delta, loadingOlder: true },
+      { ...delta, items: [sent, { ...reply, state: "sent" as const }], worked: { since: Date.parse(at(19, 9)), until: NOW } },
+    ]) expect(prepareRows(next, changed).rows).toEqual(chatRows(changed));
+  });
+
   it.each(["separate messages", "one message"])("marks only the addressed one of two identical asks in %s answered", (placement) => {
     const block = { v: 1, kind: "ask" as const, question: "Which?", options: ["Red", "Blue"] };
     const ask = (id: string, count: number) => {

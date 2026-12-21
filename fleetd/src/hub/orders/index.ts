@@ -19,7 +19,7 @@ import { allows } from "../auth/index.ts";
 import { executors, peek } from "../executor/index.ts";
 import { profiles } from "../projects/profiles.ts";
 import { store } from "../store/hub_store.ts";
-import { tableVersion } from "../store/table_version.ts";
+import { tableVersion, tasksVersion } from "../store/table_version.ts";
 import { isoMs } from "../store/time.ts";
 import { TaskRecords } from "../tasks/records.ts";
 import { stillWaiting } from "../tasks/still_waits.ts";
@@ -206,46 +206,51 @@ export function join(hub: Hub, w: Workstream, changes: Change[], requests: numbe
   );
 }
 
+const recentBoard = new WeakMap<Hub, { version: string; ids: WorkstreamId[]; tasks: Map<WorkstreamId, Task[]> }>();
+
+function boardTasks(hub: Hub, ids: WorkstreamId[]): Map<WorkstreamId, Task[]> {
+  const version = tasksVersion(hub.db.conn);
+  const cached = recentBoard.get(hub);
+  if (cached?.version === version && cached.ids.length === ids.length && ids.every((id, index) => id === cached.ids[index])) return cached.tasks;
+  const tasks = TaskRecords.byWorkstreams(hub.db.conn, ids, ORDER_TASKS);
+  let count = 0;
+  for (const list of tasks.values()) count += list.length;
+  if (count <= 1000) recentBoard.set(hub, { version, ids, tasks });
+  return tasks;
+}
+
 /** Cards for these orders, sorted for the board, and the trains of their repos. */
 export function board(hub: Hub, orders: Workstream[]): { cards: OrderCard[]; trains: TrainLive[]; truncated: boolean } {
   const shown = orders.slice(0, BOARD_ORDERS);
   const requests = openRequestsByOrder(hub);
   const look = lookups(hub);
-  const tasksByOrder = TaskRecords.byWorkstreams(
-    hub.db.conn,
-    shown.map((w) => w.workstreamId),
-    ORDER_TASKS,
-  );
+  const tasksByOrder = boardTasks(hub, shown.map((order) => order.workstreamId));
   const changes = new Map<string, Change[]>();
-  const changesByOrder = new Map<string, Change[]>();
   const leadWorkingByProject = new Map<string, boolean>();
   const keyOf = (r: ProjectRef) => `${r.machineId}\u0000${r.projectId}`;
   const cards: OrderCard[] = [];
   let truncated = orders.length > BOARD_ORDERS;
   for (const w of shown) {
     const k = keyOf(w.projectRef);
-    if (!changes.has(k)) {
-      const list = projectChanges(hub, w.projectRef);
+    let list = changes.get(k);
+    if (!list) {
+      list = projectChanges(hub, w.projectRef);
       changes.set(k, list);
-      for (const c of list) {
-        if (c.workstreamId === undefined) continue;
-        const wk = `${k}\u0000${c.workstreamId}`;
-        let arr = changesByOrder.get(wk);
-        if (!arr) changesByOrder.set(wk, (arr = []));
-        arr.push(c);
-      }
+    }
+    const tasks = tasksByOrder.get(w.workstreamId) ?? [];
+    if (!tasks.length && !leadWorkingByProject.has(k)) {
       leadWorkingByProject.set(k, leadWorking(hub, w.projectRef));
     }
-    const orderChanges = changesByOrder.get(`${k}\u0000${w.workstreamId}`) ?? [];
     const joined = card(
       {
         workstream: w,
-        tasks: tasksByOrder.get(w.workstreamId) ?? [],
-        changes: orderChanges,
+        tasks,
+        changes: list.filter((change) => change.workstreamId === w.workstreamId),
         openRequests: requests.get(w.workstreamId) ?? 0,
         leadWorking: leadWorkingByProject.get(k) ?? false,
       },
       look,
+      false,
     );
     truncated ||= joined.truncated;
     cards.push(joined.card);

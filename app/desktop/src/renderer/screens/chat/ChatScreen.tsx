@@ -29,7 +29,7 @@ import { CONNECT_MODEL_FIX } from "./ConnectModel";
 import { EmptyChat } from "./EmptyChat";
 import { foldRuns } from "./systemLines";
 import { pageStorage, takePlace } from "./keptPlace";
-import { arrivalsOf, chatRows, heldLabel, isMine, keepRows, rowIndexOf, type Arrivals, type Row } from "./model";
+import { arrivalsOf, heldLabel, isMine, prepareRows, rowIndexOf, type Arrivals, type PreparedRows } from "./model";
 import { ChatComposer } from "./Composer";
 import { stopFailed } from "./composerModel";
 import { PinCapsule, useFindPins, useGoTo, usePinActions, usePins } from "./pins/pins";
@@ -181,11 +181,11 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
     // eslint-disable-next-line react-hooks/purity
     setArrived(arrivalsOf(arrived, view.items, live, Date.now()));
   }
-  const built = useMemo(
+  const input = useMemo(
     () =>
       view === undefined
         ? undefined
-        : chatRows({
+        : {
             items: view.items,
             hasOlder: view.hasOlder,
             loadingOlder: view.loadingOlder,
@@ -200,12 +200,12 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
             // "Today" is read against the clock when the chat changes; nothing ticks while it's idle.
             // eslint-disable-next-line react-hooks/purity
             nowMs: Date.now(),
-          }),
+          },
     [view, worked, seenSeq, me, names],
   );
   // Rows that say what they said keep their object, so a streamed word draws its own row and not the whole list.
-  const [kept, setKept] = useState<{ from?: readonly Row[] | undefined; rows?: readonly Row[] | undefined }>({});
-  const next = kept.from === built ? kept : { from: built, rows: built === undefined ? undefined : keepRows(kept.rows, built) };
+  const [kept, setKept] = useState<PreparedRows>();
+  const next = input === undefined ? undefined : kept?.from === input ? kept : prepareRows(kept, input);
   if (next !== kept) setKept(next);
   // The bot's screens that asked for you, each a card where it asked (screens.ts); the rest are in the pill over the
   // composer, not the chat.
@@ -215,8 +215,8 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
   // A run of lines that aren't messages folds into one row here, so every index into the rows (where it opens, the
   // list's) counts the rows as drawn.
   const rows = useMemo(
-    () => (next.rows === undefined ? undefined : foldRuns(withScreens(next.rows, screenTimes, { hasOlder: older, newer: windowedRows }))),
-    [next.rows, screenTimes, older, windowedRows],
+    () => (next === undefined ? undefined : foldRuns(withScreens(next.rows, screenTimes, { hasOlder: older, newer: windowedRows }))),
+    [next, screenTimes, older, windowedRows],
   );
   // The chat's first rows are what the app opened on: what waits for them (Settings' chunk, the web's side panel) may
   // load now. So may it when the chat couldn't be read: what the screen shows then is its error.

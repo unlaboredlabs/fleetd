@@ -241,19 +241,24 @@ export function laneTitle(task: Task, laneRole: AgentRole, num: number | undefin
   return n !== undefined ? `${verb} #${n}` : task.title;
 }
 
+export function taskProgress(task: Task, threadStatus: string | undefined, look: Lookups) {
+  // A done task that still waits on a job of its own is at work for the person: idle, saying on what.
+  const still = task.state === "done" ? look.stillWaits?.(task.taskId) : undefined;
+  const status: LaneStatus = still ? "idle" : taskLaneStatus(task, threadStatus);
+  const reason = still ? stillWaitingReason(still) : reasonOf(task, status);
+  return { status, statusReason: reason === undefined ? undefined : text(reason, REASON_MAX) };
+}
+
 /** A task as one agent lane. */
 export function taskLane(task: Task, prs: [Change, PrRef][], look: Lookups): AgentLane {
   const thread = task.threadRef ? look.thread(task.threadRef) : undefined;
-  // A done task that still waits on a job of its own is at work for the person: idle, saying on what.
-  const still = task.state === "done" ? look.stillWaits?.(task.taskId) : undefined;
-  const status = still ? "idle" : taskLaneStatus(task, thread?.status);
+  const { status, statusReason } = taskProgress(task, thread?.status, look);
   const laneRole = role(task.kind, task.qa === true);
   const prUrl = task.result?.prUrl ?? task.pr;
   const pr =
     prs.find(([c]) => c.taskId !== undefined && c.taskId === task.taskId)?.[1] ??
     (prUrl !== undefined ? prs.find(([c]) => c.prUrl === prUrl)?.[1] : undefined);
   const parts = task.threadRef ? look.live(task.threadRef) : undefined;
-  const reason = still ? stillWaitingReason(still) : reasonOf(task, status);
   const since = waitingSince(task, status);
   const hosted = look.hosted?.(task.taskId);
   const m = model(thread?.model);
@@ -276,7 +281,7 @@ export function taskLane(task: Task, prs: [Change, PrRef][], look: Lookups): Age
     ...(e !== undefined ? { effort: e } : {}),
     ...(profile !== undefined ? { profile } : {}),
     status,
-    ...(reason !== undefined ? { statusReason: text(reason, REASON_MAX) } : {}),
+    ...(statusReason !== undefined ? { statusReason } : {}),
     ...(hosted !== undefined && isProvider(hosted) ? { sandbox: NAMES[hosted] } : {}),
     ...(task.startedAt !== undefined ? { startedAt: task.startedAt } : {}),
     ...(task.endedAt !== undefined ? { endedAt: task.endedAt } : {}),
@@ -324,9 +329,13 @@ export type Joined = { card: OrderCard; done: AgentLane[]; truncated: boolean };
 export const byDesc = (a: string | undefined, b: string | undefined) => ((b ?? "") > (a ?? "") ? 1 : (b ?? "") < (a ?? "") ? -1 : 0);
 
 /** The card: active lanes (newest first), PRs, the phase and the agent counts. */
-export function card(p: OrderParts, look: Lookups): Joined {
+export function card(p: OrderParts, look: Lookups, includeDone = true): Joined {
   const prs: [Change, PrRef][] = p.changes.map((c) => [c, prRef(c)]);
-  const lanes = p.tasks.map((t) => taskLane(t, prs, look));
+  const lanes: AgentLane[] = [];
+  for (const task of p.tasks) {
+    if (!includeDone && (task.state === "failed" || task.state === "cancelled" || (task.state === "done" && !look.stillWaits?.(task.taskId)))) continue;
+    lanes.push(taskLane(task, prs, look));
+  }
   // Absent sorts first, as Rust's `None < Some`.
   lanes.sort((a, b) => {
     if (a.startedAt !== b.startedAt) {
@@ -343,13 +352,13 @@ export function card(p: OrderParts, look: Lookups): Joined {
     openRequests: p.openRequests,
     lanes: lanes.map((l) => [l.role, l.status, l.statusReason]),
     prs: prs.map(([c]) => ({ state: c.state, number: c.prNumber })),
-    leadWorking: p.leadWorking,
+    leadWorking: p.leadWorking && p.tasks.length === 0,
   });
-  const total = lanes.length;
+  const total = p.tasks.length;
   const done = lanes.filter((l) => settled(l.status));
   let active = lanes.filter((l) => !settled(l.status));
-  const settledCount = done.length;
-  const truncated = active.length > CARD_LANES || prs.length > CARD_PRS || done.length > DONE_LANES;
+  const settledCount = total - active.length;
+  const truncated = active.length > CARD_LANES || prs.length > CARD_PRS || settledCount > DONE_LANES;
   active = active.slice(0, CARD_LANES);
   // Rust sorts the done lanes by `ended_at` descending: absent last.
   done.sort((a, b) => {

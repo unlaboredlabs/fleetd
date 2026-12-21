@@ -9,7 +9,7 @@ import { githubApps } from "../github_app/index.ts";
 import { readCouncilSnapshots } from "../reviews/council_store.ts";
 import { openOf } from "../reviews/people.ts";
 import { prKey, type ReviewVerdict } from "../reviews/verdicts.ts";
-import { tableVersion } from "../store/table_version.ts";
+import { tasksVersion } from "../store/table_version.ts";
 import { ChangeRecords } from "../train/records.ts";
 import { clip, isoMs, tasks } from "../train/seams.ts";
 import { TERMINAL_STATES } from "../train/states.ts";
@@ -55,7 +55,6 @@ export function ownerOf(hub: Hub, repo: string, number?: number): ProjectRef | u
   return records.train(repo)?.projectRef ?? records.list({ repo, limit: 1 })[0]?.projectRef;
 }
 
-const tasksVersion = tableVersion("prs_tasks", ["tasks"]);
 const recentTasks = new WeakMap<Hub, { project: ProjectRef; version: string; rows: Task[] }>();
 
 export function listTasks(hub: Hub, project: ProjectRef): Task[] {

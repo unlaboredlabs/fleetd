@@ -21,7 +21,9 @@ import { chartTouch, fromJson, touchesSql, upsertTouch } from "../src/hub/metric
 import { erase } from "../src/hub/project_lead/erase.ts";
 import { resumeIntros } from "../src/hub/projects/intro.ts";
 import { badge } from "../src/hub/push/index.ts";
-import { projectChanges } from "../src/hub/orders/index.ts";
+import { board, card, lookups, projectChanges } from "../src/hub/orders/index.ts";
+import { workstreamGet } from "../src/hub/orders/workstreams.ts";
+import { read as readGroups, WINDOW_MS } from "../src/hub/status/groups.ts";
 import { listSql, TaskRecords } from "../src/hub/tasks/records.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
 import { events } from "../src/hub/store/events.ts";
@@ -151,6 +153,36 @@ describe("hot reads", () => {
     const missing = new Status(seeded.hub);
     expect(missing.project(owner, { ...first!, projectId: "missing" })).toBeUndefined();
     expect(missing.projectRows(owner)).toHaveLength(seeded.bots.length);
+  });
+
+  test("board and status reuse tasks only until a write, and status ages finished tasks out", () => {
+    const { hub } = seeded;
+    const conn = hub.db.conn;
+    const order = workstreamGet(conn, fill.order)!;
+    const readBoard = () => board(hub, [order]).cards[0]!;
+    const now = Date.parse("2026-12-01T12:00:00Z");
+    const groups = (at: number) => readGroups(hub, fill.bot, false, at);
+    const first = readBoard();
+    const task = first.lanes[0]!.taskId!;
+    const before = groups(now);
+    conn.run("SAVEPOINT updating_task");
+    try {
+      conn.query(`UPDATE tasks SET state='done', ended_at=?1, data=json_set(data,'$.state','done','$.endedAt',?1,'$.kind','write') WHERE n=?2`)
+        .run(new Date(now).toISOString(), Number(task.slice(1)));
+      expect(readBoard().settled).toBe(first.settled + 1);
+      expect(groups(now)[1].some((item) => item.taskId === task)).toBe(true);
+      expect(groups(now + WINDOW_MS + 1)[1].some((item) => item.taskId === task)).toBe(false);
+      const tasks = TaskRecords.list(conn, { workstreamId: fill.order, limit: 200 });
+      const parts = { tasks, workstream: order, changes: [], openRequests: 0, leadWorking: true };
+      const look = lookups(hub);
+      expect(card(parts, look, false).card).toEqual(card(parts, look).card);
+      look.stillWaits = (id) => id === task ? { ci: [], asked: true } : undefined;
+      expect(card(parts, look, false).card).toEqual(card(parts, look).card);
+    } finally {
+      conn.run("ROLLBACK TO updating_task; RELEASE updating_task");
+    }
+    expect(readBoard()).toEqual(first);
+    expect(groups(now)).toEqual(before);
   });
 
   test("sparse activity pages keep workspace events and fall back for mixed filters", async () => {
