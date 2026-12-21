@@ -28,13 +28,7 @@ type CachedUsage = {
   out: WorkspaceUsageOutput;
 };
 const usageCache = new WeakMap<Hub, Map<string, CachedUsage>>();
-const historyVersion = tableVersion("usage_history", ["metric_merges", "time_rollups", "time_spans"], (table, op) => {
-  if (table !== "time_spans" || op === "INSERT") return "";
-  const review = "OLD.role = 'reviewer' AND OLD.kind = 1";
-  if (op === "DELETE") return `WHEN ${review}`;
-  return `WHEN (${review}) OR (NEW.role = 'reviewer' AND NEW.kind = 1)
-    OR NEW.id <> OLD.id OR NEW.src <> OLD.src OR NEW.src_key <> OLD.src_key`;
-});
+const historyVersion = tableVersion("usage_history", ["metric_merges", "time_rollups", "time_spans"]);
 const tracking = new WeakSet<Database>();
 
 function factVersions(c: Database, cutoff: number) {
