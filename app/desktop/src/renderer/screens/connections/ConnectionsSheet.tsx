@@ -51,6 +51,7 @@ import { requestOf } from "./signInModel";
 import c from "./connections.module.css";
 
 const noInput = {};
+const allProjectsInput = { allProjects: true };
 const open = (url: string): void => void window.fleetd.openExternal(url);
 
 type View = { kind: "list" } | { kind: "add" } | { kind: "edit"; server: McpServer } | { kind: "connector" };
@@ -70,11 +71,11 @@ function useBots(): Bot[] {
   return (projects ?? []).filter((p) => p.archivedAt === undefined).map((p) => ({ machineId: p.machineId, projectId: p.projectId, title: p.title }));
 }
 
-/** Each bot's own servers (a bot's own came before the team's, D592), one read per bot. */
-function useOwn(bots: ReadonlyArray<Bot>): McpServer[] {
+/** Fallback for hubs that predate `allProjects`: read each bot's own servers individually. */
+function useFallbackOwn(bots: ReadonlyArray<Bot>, needed: boolean): McpServer[] {
   const reads = useToolQueries(
     "mcp_servers_get",
-    bots.map((b) => ({ project: { machineId: b.machineId, projectId: b.projectId } })),
+    needed ? bots.map((b) => ({ project: { machineId: b.machineId, projectId: b.projectId } })) : [],
   );
   return reads.flatMap((r) => r.data?.project ?? []);
 }
@@ -125,9 +126,15 @@ export function ConnectionsSheet({ onClose, inline = false }: { onClose: () => v
   const live = useLive();
   const hub = useHub();
   const admin = useSettledAdministers();
-  const read = useToolQuery("mcp_servers_get", noInput, { enabled: live });
+  const read = useToolQuery("mcp_servers_get", allProjectsInput, { enabled: live });
   const bots = useBots();
-  const own = useOwn(bots);
+  const needsFallback = read.data !== undefined && read.data.projects === undefined;
+  const fallbackOwn = useFallbackOwn(bots, needsFallback);
+  const visibleBots = new Set(bots.map((b) => `${b.machineId}\0${b.projectId}`));
+  const own =
+    read.data?.projects !== undefined
+      ? read.data.projects.filter((s) => s.scope.kind === "project" && visibleBots.has(`${s.scope.machineId}\0${s.scope.projectId}`))
+      : fallbackOwn;
   const tailnet = useTailnet();
   const signIns = useSignIns();
   const [view, setView] = useState<View>({ kind: "list" });

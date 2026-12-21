@@ -141,6 +141,8 @@ export function boat(auth: ProviderAuth, o: ClientOptions = {}): Provider {
     if (!wait) return;
     const pid = started.body?.processId;
     const until = now() + STEP_MS;
+    const firstRegularPoll = performance.now() + pollMs;
+    let delay = Math.min(100, pollMs);
     const tail = (body: any) => noQuery(String(body?.stderr || body?.stdout || "").trim().split("\n").slice(-3).join(" / ")).slice(0, 300);
     let last: any;
     for (;;) {
@@ -148,10 +150,13 @@ export function boat(auth: ProviderAuth, o: ClientOptions = {}): Provider {
         const end = tail(last);
         throw new ProviderError("unreachable", `a step of the sandbox build at ${NAME} didn't finish within ${STEP_MS / 60_000} minutes${step ? `, ${step}` : ""}${end ? `: ${end}` : ""}`);
       }
-      await pause(pollMs, signal);
+      await pause(delay, signal);
       const st = await http.call("GET", `${box(id)}/commands/${pid}`, { query: { tailBytes: "2000" }, signal });
-      last = st.body;
-      if (st.body?.running) continue;
+      if (st.body?.running) {
+        delay = !last && delay < pollMs ? Math.max(0, firstRegularPoll - performance.now()) : pollMs;
+        last = st.body;
+        continue;
+      }
       if (st.body?.exitCode === 0) return;
       throw new ProviderError("failed", `a step failed in the build box at ${NAME} (exit ${st.body?.exitCode ?? st.body?.status})${step ? `, ${step}` : ""}: ${tail(st.body)}`);
     }

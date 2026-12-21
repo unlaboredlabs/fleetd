@@ -3,7 +3,7 @@
 // returned.
 import type { McpScope, McpSealedOn, McpServer, McpServerSetInput, McpTestResult, McpValue, McpValueSet, ProjectRef } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
-import { requireRole } from "../api/grants.ts";
+import { readable, requireRole } from "../api/grants.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Caller, Registry } from "../api/registry.ts";
 import { linked, nodeCan, offline, sessionCall } from "../link/node_port.ts";
@@ -40,16 +40,36 @@ export { CAP_MCP_SERVERS, CAP_ONE_LEAD_MODE, checkScope, mayChange, notFound } f
 export function register(tools: Registry): void {
   tools.add("mcp_servers_get", (hub, caller, input) => {
     const s = mcpServers(hub);
+    if (input.project !== undefined && input.allProjects === true) {
+      throw new ToolError("invalid", "Pass either project or allProjects, not both.");
+    }
     let project: McpServer[] = [];
-    if (input.project === undefined) requireRole(caller, "read");
-    else {
+    let projects: McpServer[] | undefined;
+    if (input.project === undefined) {
+      requireRole(caller, "read");
+      if (input.allProjects === true) {
+        const perBot = s.perBot();
+        if (perBot.length === 0) {
+          projects = [];
+        } else {
+          const shown = new Set(
+            store(hub)
+              .projectsShown()
+              .filter((p) => p.archivedAt === undefined && readable(caller, p.machineId))
+              .map((p) => `${p.machineId}\0${p.projectId}`),
+          );
+          const own = perBot.filter((srv) => srv.scope.kind === "project" && shown.has(`${srv.scope.machineId}\0${srv.scope.projectId}`));
+          projects = s.withTests(own);
+        }
+      }
+    } else {
       requireRole(caller, "read", input.project.machineId);
       const scope: McpScope = { kind: "project", machineId: input.project.machineId, projectId: input.project.projectId };
       projectOf(hub, scope);
       project = s.withTests(s.list(scope));
     }
     // Each with its last Test's failure while it stands: the apps show it as not working.
-    return { global: s.withTests(s.list({ kind: "global" })), project };
+    return { global: s.withTests(s.list({ kind: "global" })), project, ...(projects !== undefined ? { projects } : {}) };
   });
   tools.add("mcp_server_set", (hub, caller, input) => set(hub, caller, input));
   tools.add("mcp_server_remove", async (hub, caller, input) => {

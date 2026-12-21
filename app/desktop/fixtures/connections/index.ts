@@ -42,7 +42,7 @@ const connections = (base: Fixture, name: string, note: string, opts: { team: Js
   const f = Fixture.from(base, name, note);
   const admin = (opts.me ?? sam) === sam;
   answerHub(f, opts.me ?? sam, admin);
-  f.answer("mcp_servers_get", undefined, { global: opts.team, project: [] });
+  f.answer("mcp_servers_get", undefined, { global: opts.team, project: [], projects: [] });
   f.answer("tailnet_get", undefined, opts.tailnet);
   f.answer("sign_ins_get", undefined, { returnPage: opts.returnPage ?? true, returnPageUrl: RETURN_PAGE });
   f.answer("vault_list", {}, { items: items(f) });

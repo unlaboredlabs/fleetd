@@ -6310,6 +6310,8 @@ export type McpServerTestOutput = {
 };
 
 export type McpServersGetInput = {
+  /** Also every readable unarchived project's own servers, returned in `projects`. */
+  allProjects?: boolean;
   /** Also this project's own servers. */
   project?: ProjectRef;
 };
@@ -6320,6 +6322,8 @@ export type McpServersGetOutput = {
   next?: string;
   /** The asked project's own, by name; each replaces a global one of the same name there. */
   project?: McpServer[];
+  /** When `allProjects` was set: every readable unarchived project's own servers, by project and name. */
+  projects?: McpServer[];
   truncated?: boolean;
 };
 
