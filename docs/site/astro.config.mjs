@@ -3,7 +3,6 @@
 import { satteri } from "@astrojs/markdown-satteri";
 import starlight from "@astrojs/starlight";
 import { defineConfig } from "astro/config";
-import { oldAnchorScript } from "./src/old-anchors.mjs";
 
 // Every table sits in its own box that scrolls sideways when the table is wider than the page, so a wide table on a
 // phone scrolls inside the box instead of being cut off at the page's edge.
@@ -22,7 +21,8 @@ export default defineConfig({
   base: "/docs",
   outDir: "../../site/docs",
   // The Worker serves docs/<page>.html at /docs/<page>, the URLs the docs have always had.
-  build: { format: "file" },
+  // Inline stylesheets so cold loads pay zero render-blocking CSS round trips.
+  build: { format: "file", inlineStylesheets: "always", concurrency: 4 },
   trailingSlash: "never",
   // `## Remove a machine {#remove}`: anchors that other pages and fleetd's own output link to stay put when a
   // heading's wording changes.
@@ -37,9 +37,15 @@ export default defineConfig({
       editLink: { baseUrl: "https://github.com/unlaboredlabs/fleetd/edit/main/docs/site/" },
       // The Worker serves site/404 for the whole site; a /docs/404 page would never be reached.
       disable404Route: true,
+      // search.mjs builds site/docs/pagefind deterministically after `astro build`; skip Starlight's throwaway pass.
+      pagefind: false,
       customCss: ["./src/styles/theme.css"],
-      // The header links back to the site, and a first visit opens Dark as the site does (src/components/).
-      components: { SocialIcons: "./src/components/SocialIcons.astro", ThemeProvider: "./src/components/ThemeProvider.astro" },
+      // The header links back to the site, a first visit opens Dark as the site does, and Search lazy-loads Pagefind UI.
+      components: {
+        Search: "./src/components/Search.astro",
+        SocialIcons: "./src/components/SocialIcons.astro",
+        ThemeProvider: "./src/components/ThemeProvider.astro",
+      },
       // Canonical links and og:url at the clean address, not the built .html file.
       routeMiddleware: "./src/route-data.ts",
       head: [
@@ -48,8 +54,6 @@ export default defineConfig({
         { tag: "meta", attrs: { property: "og:image:width", content: "2400" } },
         { tag: "meta", attrs: { property: "og:image:height", content: "1260" } },
         { tag: "link", attrs: { rel: "preload", href: "/docs/fonts/Geist-Variable.woff2", as: "font", type: "font/woff2", crossorigin: "" } },
-        // Old links to a section that moved go on to where it lives now (src/old-anchors.mjs).
-        { tag: "script", content: oldAnchorScript },
       ],
       // Code is a compact hairline panel in Geist Mono: no window chrome (a terminal frame's three dots), no shadow, a copy
       // button that shows on hover. Muted themes, so a block reads as text before it reads as colour.

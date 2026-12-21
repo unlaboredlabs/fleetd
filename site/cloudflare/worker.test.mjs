@@ -174,3 +174,14 @@ test("both feed channels redirect only single assets and proxy other files, not 
   }
   await get("/updates/other/served.txt", {}, () => assert.fail("unexpected channel"));
 });
+
+test("content-hashed docs assets get immutable caching while pages revalidate", async () => {
+  for (const path of ["/docs/_astro/page.cNngjUgL.js", "/docs/_astro/icon.eADEZ5Ov.svg", "/docs/pagefind/pagefind.en_8d7f322da0.pf_meta"]) {
+    const response = await get(path);
+    assert.equal(response.headers.get("cache-control"), "public, max-age=31536000, immutable", path);
+  }
+  for (const path of ["/docs", "/docs/chat", "/pricing", "/docs/pagefind/pagefind.js"]) {
+    const response = await get(path);
+    assert.equal(response.headers.get("cache-control"), "public, max-age=0, must-revalidate", path);
+  }
+});
