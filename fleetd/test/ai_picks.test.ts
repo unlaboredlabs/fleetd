@@ -87,7 +87,7 @@ test("ai_picks_set: the workspace's by an owner or admin, a bot's own over it, n
   const t = hub();
   const bot = { machineId: PROJECT.machineId, projectId: PROJECT.projectId };
   const fresh = await t.call<AiPicksGetOutput>("ai_picks_get", bot);
-  expect(fresh).toMatchObject({ leads: { auto: true }, agents: { auto: true }, bot: {}, autoLead: { model: "claude-opus-5-5" } });
+  expect(fresh).toMatchObject({ leads: { auto: true }, agents: { auto: true }, bot: {}, autoLead: { model: "claude-opus-5-6" } });
   expect(fresh.models.map((m) => m.company)).toContain("claude");
 
   await expect(t.call("ai_picks_set", { part: "agents", pick: { model: "claude-sonnet-5-5", reasoning: "medium" } }, MEMBER)).rejects.toThrow(
@@ -304,22 +304,23 @@ test("one answer from a proxy cooling its only Codex account, or a failed ask, n
 
 test("Settings › AI's switches: only models switched on feed the pickers, the lead's Models list and Auto; owners and admins switch them", async () => {
   const t = hub([]);
-  // The newest Opus and Fable start on; the rest of Claude's list is there, off.
+  // The two newest Opus and the newest Fable start on; the rest of Claude's list is there, off.
   const listed = await t.call<AiModelsGetOutput>("ai_models_get", {}, MEMBER);
   expect(listed.canEdit).toBe(false);
   const claude = listed.companies.find((c) => c.company === "claude")!;
   expect(claude).toMatchObject({ connected: true, source: "fallback" });
-  expect(claude.models.filter((m) => m.enabled).map((m) => m.id)).toEqual(["claude-opus-5-5", "claude-fable-5-2"]);
+  expect(claude.models.filter((m) => m.enabled).map((m) => m.id)).toEqual(["claude-opus-5-6", "claude-opus-5-5", "claude-fable-5-2"]);
   expect(claude.models.map((m) => m.id)).toContain("claude-sonnet-5-5");
   expect(listed.companies.find((c) => c.company === "google")!.models.filter((m) => m.enabled).map((m) => m.id)).toEqual(["gemini-4-neon"]);
   // Each company's newest flagship starts on too, so a connected OpenAI keeps its review council reviewer; and a newer
   // version that took an older model's row (GPT-6.3 Astra, GPT-6.2 Astra's), so it is pickable at once.
   expect(listed.companies.find((c) => c.company === "openai")!.models.filter((m) => m.enabled).map((m) => m.id)).toEqual(["gpt-6.2-sol", "gpt-6.3-astra"]);
   expect([...defaultEnabled([{ id: "gpt-7-sol" }, { id: "gpt-6.2-sol" }, { id: "gpt-7-luna" }])]).toEqual(["gpt-7-sol"]);
+  expect([...defaultEnabled([{ id: "claude-opus-5-5" }, { id: "claude-opus-5-7" }, { id: "claude-opus-5-6" }])]).toEqual(["claude-opus-5-7", "claude-opus-5-6"]);
   expect([...defaultEnabled([{ id: "gpt-7" }, { id: "gpt-6.2-astra" }, { id: "gpt-7-luna" }])]).toEqual(["gpt-7"]);
 
   const got = await t.call<AiPicksGetOutput>("ai_picks_get", {});
-  expect(got.models.map((m) => m.id)).toEqual(["claude-opus-5-5", "claude-fable-5-2"]);
+  expect(got.models.map((m) => m.id)).toEqual(["claude-opus-5-6", "claude-opus-5-5", "claude-fable-5-2"]);
   expect(leadModels(t.hub, PROJECT)).not.toContain("claude-sonnet-5-5");
   await expect(t.call("ai_picks_set", { part: "agents", pick: { model: "claude-sonnet-5-5", reasoning: "high" } })).rejects.toThrow(
     /Sonnet 5\.5 is switched off in Settings › AI/,
@@ -328,6 +329,7 @@ test("Settings › AI's switches: only models switched on feed the pickers, the 
   await expect(t.call("ai_model_set", { model: "claude-opus-9", enabled: true })).rejects.toThrow(/not in this workspace's model lists/);
 
   await t.call("ai_model_set", { model: "claude-sonnet-5-5", enabled: true });
+  await t.call("ai_model_set", { model: "claude-opus-5-6", enabled: false });
   const off = await t.call<AiModelsGetOutput>("ai_model_set", { model: "claude-opus-5-5", enabled: false });
   expect(off.canEdit).toBe(true);
   expect(off.next).toMatch(/^Opus 5\.5 is off/);
@@ -337,7 +339,8 @@ test("Settings › AI's switches: only models switched on feed the pickers, the 
   expect(now.autoLead).toEqual({ model: "claude-fable-5-2" });
   expect(leadModels(t.hub, PROJECT)).toContain("`claude-sonnet-5-5`");
   expect(leadModels(t.hub, PROJECT)).not.toContain("`claude-opus-5-5`");
-  expect(events(t.hub).page(0).events.filter((e) => e.type === "ai_models.changed").length).toBe(2);
+  expect(leadModels(t.hub, PROJECT)).not.toContain("`claude-opus-5-6`");
+  expect(events(t.hub).page(0).events.filter((e) => e.type === "ai_models.changed").length).toBe(3);
 });
 
 test("a pick on a model switched off keeps running on it, shown off, and takes a new level; the migration keeps every picked model on", async () => {
@@ -348,9 +351,9 @@ test("a pick on a model switched off keeps running on it, shown off, and takes a
   expect(spawnProfile(t.hub, PROJECT, { kind: "write" })).toBe("claude-fable-5-2-high");
   const got = await t.call<AiPicksGetOutput>("ai_picks_get", PROJECT);
   expect(got.models.find((m) => m.id === "claude-fable-5-2")).toMatchObject({ off: true });
-  expect(got.models.filter((m) => m.off !== true).map((m) => m.id)).toEqual(["claude-opus-5-5"]);
+  expect(got.models.filter((m) => m.off !== true).map((m) => m.id)).toEqual(["claude-opus-5-6", "claude-opus-5-5"]);
   // The workspace's view, with no pick on it, doesn't list it.
-  expect((await t.call<AiPicksGetOutput>("ai_picks_get", {})).models.map((m) => m.id)).toEqual(["claude-opus-5-5"]);
+  expect((await t.call<AiPicksGetOutput>("ai_picks_get", {})).models.map((m) => m.id)).toEqual(["claude-opus-5-6", "claude-opus-5-5"]);
   const lower = await t.call<AiPicksSetOutput>("ai_picks_set", { ...PROJECT, part: "agents", pick: { model: "claude-fable-5-2", reasoning: "low" } });
   expect(lower.bot?.agents).toEqual({ model: "claude-fable-5-2", reasoning: "low" });
   // Another scope can't newly pick it.

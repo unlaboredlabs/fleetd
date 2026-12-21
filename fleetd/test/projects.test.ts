@@ -1,5 +1,6 @@
 // Task profiles, a project's icon and picture (icon.rs, avatar.rs).
 import { expect, test } from "bun:test";
+import type { Profile } from "../src/shared/contracts.ts";
 import { picks } from "../src/hub/projects/picks.ts";
 import { profiles } from "../src/hub/projects/profiles.ts";
 
@@ -36,10 +37,19 @@ test("only an owner or admin changes profiles; create, rename, default, lead (no
   k.hub.db.conn.run("UPDATE tasks SET state = 'done'");
   const s = profiles(k.hub);
   expect(s.chosen("fast-lane")).toEqual({ profile: "fast-lane", model: "claude-haiku-5-5", effort: "low", fast: false });
-  expect(s.chosen("gone").profile).toBe("high");
+  expect(s.chosen("gone").profile).toBe("claude-opus-5-6-high");
   const deleted = await k.ok(own, "profile_delete", { id: made.profile.id });
   expect(deleted.next).toBe("fast-lane is gone; a pick on its model makes another when one is needed.");
-  const high = s.defaultProfile();
+  // Under Auto the default is the profile Auto runs on (Opus 5.6 at high): listed first, the only one marked, the
+  // stored fallback, and the one delete refuses.
+  const listed = (await k.ok<{ profiles: Profile[] }>(own, "profiles_list", {})).profiles;
+  expect(listed[0]).toMatchObject({ model: "claude-opus-5-6", effort: "high", default: true });
+  expect(listed.filter((p) => p.default).map((p) => p.name)).toEqual([listed[0]!.name]);
+  expect(s.defaultProfile().name).toBe(listed[0]!.name);
+  expect(await k.refused(own, "profile_delete", { id: listed[0]!.id })).toBe("invalid");
+  // Making high the default pins Agents to it.
+  const high = s.byName("high")!;
+  await k.ok(own, "profile_update", { id: high.id, default: true });
   expect(await k.refused(own, "profile_delete", { id: high.id })).toBe("invalid");
   expect(await k.refused(own, "profile_update", { id: high.id, default: false })).toBe("invalid");
   // Making another the default moves the mark.

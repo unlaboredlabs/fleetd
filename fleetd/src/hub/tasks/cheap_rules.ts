@@ -9,7 +9,7 @@ import { jsPrefix } from "../../shared/text.ts";
 export const LADDER_MODEL = "claude-sonnet-5-5";
 
 /** The ladder's one step up from Sonnet, whatever the bot's Agents pick: never down to Haiku or along on Sonnet. */
-export const CLIMB_MODEL = "claude-opus-5-5";
+export const CLIMB_MODEL = "claude-opus-5-6";
 
 /** The helpers' model (tasks/helpers.ts). */
 export const HELPER_MODEL = "claude-haiku-5-5";
@@ -40,7 +40,7 @@ export const cheapOff = (models: readonly AiModel[]) => ladderOff(models) ?? mod
 /** What a lead with its bot's cheap helpers on is told of the routine ladder (tasks/ladder.ts `ledRoutine`), in its
  * Models text, as the lead's tools have no room left in Antigravity's budget for it. */
 export const ROUTINE_LINE =
-  "Cheap helpers are on: run a rebase, a conflict fix or PR text on model claude-sonnet-5-5. If its run fails there, it moves up to claude-opus-5-5.";
+  "Cheap helpers are on: run a rebase, a conflict fix or PR text on model claude-sonnet-5-5. If its run fails there, it moves up to claude-opus-5-6.";
 
 /** A helper's only tools: it looks and runs commands in its own worktree, and edits nothing. */
 export const HELPER_TOOLS = ["Read", "Grep", "Glob", "Bash"];
