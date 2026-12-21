@@ -48,6 +48,8 @@ linux.mount_image(root, dict(checkout=root.parent / 'checkout', broker=root.pare
 linux.restrict()
 os.chroot(root)
 os.chdir('/work')
+for descriptor in os.openpty():
+    os.close(descriptor)
 env = linux.harness_env()
 subprocess.run(['/bin/bash', '-lec', sys.argv[2]], env=env, check=True)
 for command in json.loads(sys.argv[3]):
@@ -235,13 +237,59 @@ sys.stdin.readline()
             self.assertEqual(forwarded['call'], call)
 
     @unittest.skipUnless(shutil.which('unshare'), 'needs Linux namespace tools')
+    def test_dispatches_have_separate_ptys(self):
+        program = '''import os, signal, sys
+from pathlib import Path
+import bench_native_linux as linux
+signal.alarm(10)
+host = os.stat('/dev/pts').st_dev
+root = Path(sys.argv[1])
+linux.session_mounts(root, os.getuid(), os.getgid())
+linux.restrict()
+os.chroot(root)
+os.chdir('/')
+master, slave = os.openpty()
+assert not os.path.islink('/dev/ptmx') and os.path.samefile('/dev/ptmx', '/dev/pts/ptmx')
+assert os.stat('/dev/ptmx').st_mode & 0o777 == 0o666
+assert os.fstat(slave).st_dev != host and os.ttyname(slave) == '/dev/pts/0'
+os.write(master, b'ready\\n')
+assert os.read(slave, 6) == b'ready\\n'
+print(os.fstat(slave).st_dev, flush=True)
+input()
+'''
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name in ('home', 'tmp', 'proc', 'dev/pts'):
+                (root / name).mkdir(parents=True)
+            (root / 'dev/ptmx').touch()
+            cmd = ['unshare', '--user', '--map-root-user', '--mount', '--pid', '--fork', '--mount-proc',
+                   sys.executable, '-B', '-c', program, root]
+            with subprocess.Popen(cmd, cwd=Path(__file__).parent, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True) as first:
+                try:
+                    device = first.stdout.readline()
+                    if not device:
+                        error = first.stderr.read()
+                        if error.startswith('unshare:') and 'Operation not permitted' in error:
+                            self.skipTest('user namespaces disabled')
+                        self.fail(error)
+                    second = subprocess.run(cmd, cwd=Path(__file__).parent, input='\n', capture_output=True, text=True, timeout=5)
+                    self.assertEqual(second.returncode, 0, second.stderr)
+                    self.assertIsNone(first.poll())
+                    self.assertNotEqual(second.stdout, device)
+                finally:
+                    _, error = first.communicate('\n', timeout=5)
+                self.assertEqual(first.returncode, 0, error)
+
+    @unittest.skipUnless(shutil.which('unshare'), 'needs Linux namespace tools')
     def test_isolated_home_and_self_executable(self):
         program = '''import os, sys
 from pathlib import Path
 import bench_native_linux as linux
 root = Path(sys.argv[1])
-for name in ('home', 'tmp', 'proc'):
-    (root / name).mkdir()
+for name in ('home', 'tmp', 'proc', 'dev/pts'):
+    (root / name).mkdir(parents=True)
+(root / 'dev/ptmx').touch()
 linux.session_mounts(root, os.getuid(), os.getgid())
 env = linux.harness_env(root)
 assert Path(env['CODEX_HOME']).is_dir() and not Path(env['CODEX_HOME']).is_relative_to(env['TMPDIR'])

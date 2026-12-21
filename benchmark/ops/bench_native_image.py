@@ -52,9 +52,9 @@ def runtime(codex, fleetd):
 def build(root, codex, fleetd):
     files = runtime(codex, fleetd)
     root.mkdir()
-    for directory in ('home', 'proc', 'tmp', 'work'):
-        (root / directory).mkdir()
-    for name in ('dev/null', 'dev/zero', 'dev/random', 'dev/urandom', 'run/broker.sock'):
+    for directory in ('home', 'proc', 'tmp', 'work', 'dev/pts'):
+        (root / directory).mkdir(parents=True)
+    for name in ('dev/null', 'dev/zero', 'dev/random', 'dev/urandom', 'dev/ptmx', 'run/broker.sock'):
         files[Path(name)] = b''
     files[Path('etc/gitconfig')] = GIT_CONFIG
     records = []
