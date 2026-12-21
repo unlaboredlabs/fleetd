@@ -2,6 +2,11 @@ import { DMG, RELEASES, dmgThere } from "./download-mac.mjs";
 
 const MEDIA = "https://media.unlabored.net";
 const REVALIDATE = "public, max-age=0, must-revalidate";
+const IMMUTABLE = "public, max-age=31536000, immutable";
+const FONT_CACHE = "public, max-age=86400, stale-while-revalidate=604800";
+const MEDIA_CACHE = "public, max-age=3600, stale-while-revalidate=86400";
+const STATIC_CACHE = "public, max-age=300, stale-while-revalidate=3600";
+const REDIRECT_CACHE = "public, max-age=3600, stale-while-revalidate=86400";
 const SECURITY = {
   "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://media.unlabored.net; media-src 'self' https://media.unlabored.net; font-src 'self' data:; connect-src 'self' https://accounts.fleetd.dev; worker-src 'self' blob:; frame-ancestors 'self'; base-uri 'self'; form-action 'self'; object-src 'none'; upgrade-insecure-requests",
   "x-content-type-options": "nosniff",
@@ -19,6 +24,26 @@ export const DOCS = new Map([
   ["/docs/several-hubs", "/docs/several-workspaces"],
 ]);
 
+/**
+ * Cache-Control policy for static assets served by the Worker.
+ * Content-hashed bundles and search chunks are immutable; unhashed static assets cache briefly with
+ * stale-while-revalidate; HTML, JSON entry manifests (e.g. pagefind-entry.json), and text/XML metadata revalidate so
+ * deploys take effect immediately without referencing stale hashed chunks.
+ */
+export function cacheControl(pathname) {
+  if (
+    pathname.startsWith("/docs/_astro/") ||
+    /^\/docs\/pagefind\/(?:(?:fragment|index)\/[^/]+\.pf_(?:fragment|index)|pagefind\.[^/]+\.pf_meta)$/u.test(pathname) ||
+    /\.[0-9a-f]{16}\.[a-z0-9]+$/iu.test(pathname)
+  ) {
+    return IMMUTABLE;
+  }
+  if (/\.(?:woff2?|ttf|otf)$/iu.test(pathname)) return FONT_CACHE;
+  if (/\.(?:webp|mp4|webm|png|jpe?g|gif|avif|svg|ico)$/iu.test(pathname)) return MEDIA_CACHE;
+  if (/\.(?:js|mjs|css|pagefind|wasm)$/iu.test(pathname)) return STATIC_CACHE;
+  return REVALIDATE;
+}
+
 function redirectQuery(search) {
   const parts = search.slice(1).split("&").filter(Boolean).map((part) => {
     const [key, value] = new URLSearchParams(`?${part}`).entries().next().value;
@@ -28,7 +53,13 @@ function redirectQuery(search) {
   return parts.length ? `?${parts.join("&")}` : "";
 }
 
-function redirect(request, location, status = 308, security = { "strict-transport-security": "max-age=63072000" }) {
+function redirect(
+  request,
+  location,
+  status = 308,
+  security = { "strict-transport-security": "max-age=63072000" },
+  cache = REDIRECT_CACHE,
+) {
   const html = request.headers.get("accept")?.includes("text/html");
   const message = html
     ? `<!doctype html>\n<!-- https://vercel.app -->\n<h1>Redirecting (${status})</h1>\nThe document has moved\n<a href="${encodeURI(location)}">here</a>\n`
@@ -37,7 +68,7 @@ function redirect(request, location, status = 308, security = { "strict-transpor
     status,
     headers: {
       location,
-      "cache-control": REVALIDATE,
+      "cache-control": cache,
       "content-type": html ? "text/html" : "text/plain",
       ...security,
     },
@@ -70,28 +101,103 @@ async function download(url, fetcher, context) {
   return response;
 }
 
-async function partial(response, headers, range) {
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  const size = bytes.length;
-  const start = range[1] ? Number(range[1]) : Math.max(0, size - Number(range[2]));
-  const end = range[1] && range[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
-  if (start > end) {
-    headers.set("content-range", `bytes */${size}`);
-    return new Response(bytes, { status: 416, headers });
+function parseRange(range, size) {
+  if (size <= 0) return null;
+  if (range[1]) {
+    const start = Number(range[1]);
+    const end = range[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
+    return start <= end && start < size ? [start, end] : null;
   }
-  headers.set("content-range", `bytes ${start}-${end}/${size}`);
+  const suffix = Number(range[2]);
+  if (!suffix) return null;
+  return [Math.max(0, size - suffix), size - 1];
+}
+
+/** Streams bytes [start, end] (inclusive) from `body` and cancels the upstream reader as soon as `end` is sent. */
+function sliceStream(body, start, end) {
+  const reader = body.getReader();
+  let offset = 0;
+  return new ReadableStream({
+    async pull(controller) {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) {
+          controller.close();
+          return;
+        }
+        const chunkStart = offset;
+        offset += value.byteLength;
+        if (offset <= start) continue;
+        const sliceStart = Math.max(0, start - chunkStart);
+        const sliceEnd = Math.min(value.byteLength, end - chunkStart + 1);
+        const out = sliceStart === 0 && sliceEnd === value.byteLength ? value : value.subarray(sliceStart, sliceEnd);
+        if (out.byteLength > 0) controller.enqueue(out);
+        if (offset > end) {
+          await reader.cancel();
+          controller.close();
+        }
+        return;
+      }
+    },
+    cancel(reason) {
+      return reader.cancel(reason);
+    },
+  });
+}
+
+async function partial(response, headers, range, head) {
+  const lengthHeader = response.headers.get("content-length");
+  const knownSize =
+    !response.headers.has("content-encoding") && lengthHeader !== null && /^\d+$/u.test(lengthHeader)
+      ? Number(lengthHeader)
+      : null;
+  if (knownSize !== null) {
+    const bounds = parseRange(range, knownSize);
+    if (!bounds) {
+      await response.body?.cancel();
+      headers.set("content-range", `bytes */${knownSize}`);
+      headers.set("content-length", "0");
+      return new Response(null, { status: 416, headers });
+    }
+    const [start, end] = bounds;
+    headers.set("content-range", `bytes ${start}-${end}/${knownSize}`);
+    headers.set("content-length", String(end - start + 1));
+    if (head || !response.body) {
+      await response.body?.cancel();
+      return new Response(null, { status: 206, headers });
+    }
+    return new Response(sliceStream(response.body, start, end), { status: 206, headers });
+  }
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  const bounds = parseRange(range, bytes.length);
+  if (!bounds) {
+    headers.set("content-range", `bytes */${bytes.length}`);
+    headers.set("content-length", "0");
+    return new Response(null, { status: 416, headers });
+  }
+  const [start, end] = bounds;
+  headers.set("content-range", `bytes ${start}-${end}/${bytes.length}`);
   headers.set("content-length", String(end - start + 1));
-  return new Response(bytes.subarray(start, end + 1), { status: 206, headers });
+  return new Response(head ? null : bytes.subarray(start, end + 1), { status: 206, headers });
 }
 
 async function asset(request, assets, pathname) {
   const target = new URL(request.url);
   const clean = pathname.replace(/\/$/u, "");
   target.pathname = clean === "/docs" ? "/docs/index.html" : /\.[^/]+$/u.test(clean) ? clean : `${clean}.html`;
-  const range = request.headers.get("range")?.match(/^bytes=(\d*)-(\d*)$/iu);
+  const rangeHeader = request.headers.get("range");
+  const range = rangeHeader?.match(/^bytes=(\d*)-(\d*)$/iu);
+  const singleRange = Boolean(range && (range[1] || range[2]));
   const source = new Request(target, request);
-  if (range) source.headers.delete("range");
-  const response = await assets.fetch(range && request.method === "HEAD" ? new Request(source, { method: "GET" }) : source);
+  // Forward valid single-byte Range requests to the Assets binding so native 206 responses stream without slicing.
+  // Strip multi-range/malformed Range headers so the binding returns a full 200 representation.
+  if (rangeHeader && !singleRange) source.headers.delete("range");
+  let response = await assets.fetch(source);
+  if (singleRange && request.method === "HEAD" && response.status === 200 && !response.headers.has("content-length")) {
+    const fallback = new Request(source, { method: "GET" });
+    fallback.headers.delete("range");
+    response = await assets.fetch(fallback);
+  }
   const headers = new Headers(response.headers);
   if (response.status === 404 || target.pathname.endsWith(".html")) headers.set("content-type", "text/html; charset=utf-8");
   else if (target.pathname.endsWith(".css")) headers.set("content-type", "text/css; charset=utf-8");
@@ -101,13 +207,15 @@ async function asset(request, assets, pathname) {
   else if (target.pathname.endsWith(".xml")) headers.set("content-type", "application/xml");
   else if (target.pathname.endsWith(".ico")) headers.set("content-type", "image/vnd.microsoft.icon");
   else if (!headers.has("content-type")) headers.set("content-type", "application/octet-stream");
-  headers.set("cache-control", REVALIDATE);
+  headers.set("cache-control", response.status < 400 ? cacheControl(target.pathname) : REVALIDATE);
   if (response.status === 200) {
     headers.set("accept-ranges", "bytes");
     const validator = request.headers.get("if-range");
-    if (range && (range[1] || range[2]) && (!validator || validator === headers.get("etag") || validator === headers.get("last-modified"))) {
-      return partial(response, headers, range);
+    if (singleRange && (!validator || validator === headers.get("etag") || validator === headers.get("last-modified"))) {
+      return partial(response, headers, range, request.method === "HEAD");
     }
+  } else if (response.status === 206) {
+    headers.set("accept-ranges", "bytes");
   }
   return new Response(response.body, { status: response.status, headers });
 }
@@ -130,7 +238,9 @@ export async function serve(request, env, context, fetcher = fetch) {
     return redirect(request, (destination || "/") + redirectQuery(search));
   }
   if (DOCS.has(clean)) return redirect(request, DOCS.get(clean) + redirectQuery(search));
-  if (/^\/updates\/(edge|stable)\/assets\/[^/]+$/u.test(pathname)) return redirect(request, MEDIA + pathname + redirectQuery(search), 302);
+  if (/^\/updates\/(edge|stable)\/assets\/[^/]+$/u.test(pathname)) {
+    return redirect(request, MEDIA + pathname + redirectQuery(search), 302, undefined, IMMUTABLE);
+  }
 
   const installer = pathname === "/install.sh" || (pathname === "/" && /^(curl|Wget|fetch)\//iu.test(request.headers.get("user-agent")));
   const phone = pathname === "/updates";
