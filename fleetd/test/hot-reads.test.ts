@@ -190,6 +190,11 @@ describe("hot reads", () => {
   });
 
   test("request-path queries use partial and covering indexes", () => {
+    expect(planText("SELECT COUNT(*) FROM browser_sessions WHERE machine_id = 'm1' AND state = 'live'")).toContain("browser_sessions_live");
+    expect(planText("SELECT data FROM browser_sessions WHERE state = 'lost' AND json_extract(data, '$.endedAt') >= '2026-01-01'"))
+      .toContain("browser_sessions_lost_end");
+    expect(planText(`SELECT n FROM vault_audit WHERE action = 'purchase' AND outcome = 'pending'
+      AND json_extract(data, '$.purchaseId') = 'test' ORDER BY n DESC LIMIT 1`)).toContain("vault_audit_pending_purchase");
     expect(planText("SELECT DISTINCT automation_id FROM automation_runs WHERE state = 'queued'")).toContain("automation_runs_active");
     expect(planText("SELECT data FROM steers WHERE stage IN ('queued', 'delivered') AND held = 0")).toContain("steers_open");
     expect(planText(`SELECT data, worktree FROM tasks WHERE state IN ('done', 'failed', 'cancelled') AND thread_id IS NOT NULL
