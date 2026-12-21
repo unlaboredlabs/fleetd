@@ -118,20 +118,38 @@ export function hubUrls(listenHost: string, port: number, configured: string | u
   return [...new Set(candidates.map(([, u]) => u))];
 }
 
+const TAILNET_CACHE_MS = 30_000;
+let tailnetCache: { at: number; value: string | undefined } | undefined;
+let tailnetInFlight: Promise<string | undefined> | undefined;
+
 /** `tailscale ip -4`, only when a `tailscale` binary is on PATH; off the event loop, and given up on at 5 s. */
 async function tailnetIp(): Promise<string | undefined> {
-  const bin = Bun.which("tailscale");
-  if (!bin) return undefined;
-  try {
-    const child = Bun.spawn([bin, "ip", "-4"], { stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout: 5000 });
-    const [out] = await Promise.all([new Response(child.stdout).text(), child.exited]);
-    return out
-      .split("\n")
-      .map((l) => l.trim())
-      .find((l) => isIP(l) === 4 && isTailnet(l));
-  } catch {
-    return undefined;
-  }
+  const now = Date.now();
+  if (tailnetCache && now - tailnetCache.at < TAILNET_CACHE_MS) return tailnetCache.value;
+  if (tailnetInFlight) return tailnetInFlight;
+  const probe = (async () => {
+    const bin = Bun.which("tailscale");
+    if (!bin) return undefined;
+    try {
+      const child = Bun.spawn([bin, "ip", "-4"], { stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout: 5000 });
+      const [out] = await Promise.all([new Response(child.stdout).text(), child.exited]);
+      return out
+        .split("\n")
+        .map((l) => l.trim())
+        .find((l) => isIP(l) === 4 && isTailnet(l));
+    } catch {
+      return undefined;
+    }
+  })()
+    .then((value) => {
+      tailnetCache = { at: Date.now(), value };
+      return value;
+    })
+    .finally(() => {
+      tailnetInFlight = undefined;
+    });
+  tailnetInFlight = probe;
+  return probe;
 }
 
 /** The address of the interface the default route leaves by. Connecting a UDP socket sends nothing. */
@@ -194,9 +212,8 @@ export async function hubUrlsAt(hub: Hub): Promise<string[]> {
  * saved, its tailnet and LAN addresses), never a loopback one. Undefined when it has only those.
  */
 export async function phoneHubUrl(hub: Hub, appUrl: string | undefined): Promise<string | undefined> {
-  const own = await hubUrlsAt(hub);
-  const candidates = [...(appUrl === undefined ? [] : [appUrl]), ...(hub.config.url === undefined ? [] : [hub.config.url]), ...own];
-  const found = phoneUrl(candidates);
+  const direct = phoneUrl([...(appUrl === undefined ? [] : [appUrl]), ...(hub.config.url === undefined ? [] : [hub.config.url])]);
+  const found = direct ?? phoneUrl(await hubUrlsAt(hub));
   if (found === undefined) return undefined;
   const url = found.replace(/\/+$/, "");
   // The phone opens the link's hub as a URL: an address saved without its scheme gets http's.

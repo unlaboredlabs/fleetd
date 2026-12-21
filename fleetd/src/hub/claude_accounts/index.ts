@@ -57,6 +57,10 @@ const parse = <T>(data: string | undefined | null): T | undefined => {
 export class ClaudeAccountStore {
   constructor(private readonly db: HubDb) {}
 
+  private machines(): Set<string> {
+    return new Set(this.db.conn.query<{ machine_id: string }, []>("SELECT machine_id FROM machines").all().map((r) => r.machine_id));
+  }
+
   private get<T extends Held>(account: string): T | undefined {
     const row = this.db.conn.query<{ data: string }, [string]>("SELECT data FROM claude_accounts WHERE account = ?").get(account);
     const held = parse<T>(row?.data);
@@ -65,8 +69,7 @@ export class ClaudeAccountStore {
 
   /** The account as the machines there are now hold it: a machine removed since (a cloud machine, say) neither holds
    * it nor tested it, so its last Test is not the account's current result. */
-  private present<T extends Held>(held: T): T {
-    const machines = new Set(this.db.conn.query<{ machine_id: string }, []>("SELECT machine_id FROM machines").all().map((r) => r.machine_id));
+  private present<T extends Held>(held: T, machines = this.machines()): T {
     const out = { ...held, sealedOn: held.sealedOn.filter((s) => machines.has(s.machineId)) };
     if (held.lastTest && !machines.has(held.lastTest.machineId)) delete out.lastTest;
     return out;
@@ -101,16 +104,51 @@ export class ClaudeAccountStore {
   removeSubscription = (person: string) => this.remove(person);
 
   /** Every connected subscription, by person. */
-  subscriptions(): Map<string, ClaudeSubscription> {
+  subscriptions(machines = this.machines()): Map<string, ClaudeSubscription> {
     const rows = this.db.conn
       .query<{ account: string; data: string }, [string, string, string, string]>("SELECT account, data FROM claude_accounts WHERE account NOT IN (?, ?, ?, ?) ORDER BY rowid")
       .all(HUB, GEMINI, OPENAI, XAI);
     const out = new Map<string, ClaudeSubscription>();
     for (const r of rows) {
       const s = parse<ClaudeSubscription>(r.data);
-      if (s) out.set(r.account, this.present(s));
+      if (s) out.set(r.account, this.present(s, machines));
     }
     return out;
+  }
+
+  /** All stored Claude accounts and workspace keys in one query, filtered to `machines`. */
+  all(machines = this.machines()): {
+    hubApi?: ClaudeHubApi;
+    geminiKey?: GeminiKey;
+    openaiKey?: OpenaiKey;
+    xaiKey?: XaiKey;
+    subscriptions: Map<string, ClaudeSubscription>;
+  } {
+    const rows = this.db.conn.query<{ account: string; data: string }, []>("SELECT account, data FROM claude_accounts ORDER BY rowid").all();
+    let hubApi: ClaudeHubApi | undefined;
+    let geminiKey: GeminiKey | undefined;
+    let openaiKey: OpenaiKey | undefined;
+    let xaiKey: XaiKey | undefined;
+    const subscriptions = new Map<string, ClaudeSubscription>();
+    for (const r of rows) {
+      if (r.account === HUB) {
+        const v = parse<ClaudeHubApi>(r.data);
+        if (v) hubApi = this.present(v, machines);
+      } else if (r.account === GEMINI) {
+        const v = parse<GeminiKey>(r.data);
+        if (v) geminiKey = this.present(v, machines);
+      } else if (r.account === OPENAI) {
+        const v = parse<OpenaiKey>(r.data);
+        if (v) openaiKey = this.present(v, machines);
+      } else if (r.account === XAI) {
+        const v = parse<XaiKey>(r.data);
+        if (v) xaiKey = this.present(v, machines);
+      } else {
+        const v = parse<ClaudeSubscription>(r.data);
+        if (v) subscriptions.set(r.account, this.present(v, machines));
+      }
+    }
+    return { hubApi, geminiKey, openaiKey, xaiKey, subscriptions };
   }
 
   /** The hub-wide switches; no row is the default. */
@@ -164,22 +202,21 @@ export class ClaudeAccountStore {
   /** Everything `Setup.runsOn` reads, as it is now. */
   setup(): Setup {
     const people = activePeople(this.db.conn);
-    return new Setup(
-      this.hubApi(),
-      this.settings(),
-      this.subscriptions(),
-      people.find((p) => p.role === "owner")?.personId,
-      new Map(people.map((p) => [p.personId, p.role])),
-      undefined,
-      new Map(people.map((p) => [p.personId, p.name])),
-      "claude",
-      roomReader(this.db),
-    );
+    const { hubApi, subscriptions } = this.all();
+    let owner: string | undefined;
+    const roles = new Map<string, (typeof people)[number]["role"]>();
+    const names = new Map<string, string>();
+    for (const p of people) {
+      if (owner === undefined && p.role === "owner") owner = p.personId;
+      roles.set(p.personId, p.role);
+      names.set(p.personId, p.name);
+    }
+    return new Setup(hubApi, this.settings(), subscriptions, owner, roles, undefined, names, "claude", roomReader(this.db));
   }
 }
 
 /** The person who started order `id` (its workstream record's `startedBy`). */
-function startedBy(db: HubDb, id: string): string | undefined {
+export function startedBy(db: HubDb, id: string): string | undefined {
   const n = /^W([1-9][0-9]{0,9})$/.exec(id)?.[1];
   if (n === undefined) return undefined;
   const row = db.conn.query<{ data: string }, [number]>("SELECT data FROM workstreams WHERE n = ?").get(Number(n));

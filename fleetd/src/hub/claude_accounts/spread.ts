@@ -16,7 +16,7 @@ import { ModelAccountStore } from "../model_accounts/index.ts";
 import { renewSignins } from "../model_accounts/renew.ts";
 import { sweep } from "../sweep/index.ts";
 import { PROVIDERS } from "../model_accounts/providers.ts";
-import { CAP_ONEPASSWORD, putToken, token } from "../onepassword/index.ts";
+import { allTokens, CAP_ONEPASSWORD, putToken, token } from "../onepassword/index.ts";
 import { store } from "../store/hub_store.ts";
 import { accountFromKey, ClaudeAccountStore } from "./index.ts";
 import { CAP_CLAUDE_ACCOUNTS } from "./setup.ts";
@@ -47,8 +47,23 @@ type Held = {
   want?: string;
 };
 
+const SPREAD_CONCURRENCY = 16;
+
+async function runPool<T>(items: T[], concurrency: number, fn: (item: T, index: number) => Promise<void>): Promise<void> {
+  if (items.length === 0) return;
+  let next = 0;
+  const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    for (;;) {
+      const i = next++;
+      if (i >= items.length) return;
+      await fn(items[i]!, i);
+    }
+  });
+  await Promise.all(workers);
+}
+
 /** Each secret the team keeps on machines, where it is held now. */
-function held(hub: Hub, s: ClaudeAccountStore): Held[] {
+function held(hub: Hub, s: ClaudeAccountStore, machines: Set<string>): Held[] {
   const out: Held[] = [];
   const claude = (account: ClaudeAccount, on: ClaudeSealedOn[], endpoint: string | undefined, record: Held["record"]) =>
     out.push({
@@ -60,7 +75,8 @@ function held(hub: Hub, s: ClaudeAccountStore): Held[] {
       put: (sealed) => ({ op: "claude_account_secret", account, set: { sealed, ...(endpoint !== undefined ? { endpoint } : {}) } }),
       record,
     });
-  const api = s.hubApi();
+  const all = s.all(machines);
+  const api = all.hubApi;
   if (api) {
     claude({ kind: "hub" }, api.sealedOn, api.endpoint, (m, fp) => {
       const now = s.hubApi();
@@ -68,7 +84,7 @@ function held(hub: Hub, s: ClaudeAccountStore): Held[] {
       if (now && on) s.putHubApi({ ...now, sealedOn: on });
     });
   }
-  for (const [key, sub] of s.subscriptions()) {
+  for (const [key, sub] of all.subscriptions) {
     const account = accountFromKey(key);
     if (account?.kind !== "person") continue;
     claude(account, sub.sealedOn, undefined, (m, fp) => {
@@ -77,7 +93,7 @@ function held(hub: Hub, s: ClaudeAccountStore): Held[] {
       if (now && on) s.putSubscription(key, { ...now, sealedOn: on });
     });
   }
-  const gemini = s.geminiKey();
+  const gemini = all.geminiKey;
   if (gemini) {
     const { endpoint } = gemini;
     out.push({
@@ -98,9 +114,9 @@ function held(hub: Hub, s: ClaudeAccountStore): Held[] {
   // ChatGPT one only to a node that leaves its renewal to the workspace (../model_accounts/renew.ts).
   for (const provider of PROVIDERS) {
     const models = new ModelAccountStore(hub.db, provider);
-    for (const [personId, sub] of models.subscriptions()) {
+    for (const [personId, { sub, pending }] of models.subscriptionsWithPending(machines)) {
       // Do not spread an uncertain grant or let a stale reseal clear its durable renewal owner.
-      if (provider.renews && models.pendingRenewal(personId)) continue;
+      if (provider.renews && pending) continue;
       const call = { provider: provider.name, personId };
       out.push({
         what: `a ${provider.title} sign-in`,
@@ -118,7 +134,7 @@ function held(hub: Hub, s: ClaudeAccountStore): Held[] {
       });
     }
   }
-  const openai = s.openaiKey();
+  const openai = all.openaiKey;
   if (openai) {
     const { endpoint } = openai;
     out.push({
@@ -135,7 +151,7 @@ function held(hub: Hub, s: ClaudeAccountStore): Held[] {
       },
     });
   }
-  const xai = s.xaiKey();
+  const xai = all.xaiKey;
   if (xai) {
     const { endpoint } = xai;
     out.push({
@@ -152,9 +168,7 @@ function held(hub: Hub, s: ClaudeAccountStore): Held[] {
       },
     });
   }
-  for (const { person_id: personId } of hub.db.conn.query<{ person_id: string }, []>("SELECT person_id FROM onepassword_tokens").all()) {
-    const t = token(hub.db, personId);
-    if (!t) continue;
+  for (const [personId, t] of allTokens(hub.db)) {
     out.push({
       what: "a 1Password token",
       on: t.sealedOn,
@@ -173,11 +187,14 @@ function held(hub: Hub, s: ClaudeAccountStore): Held[] {
 }
 
 /** Brings one secret `machine` lacks to it, sealed by a machine holding it; throws why it couldn't. */
-async function bring(hub: Hub, secret: Held, machine: string, to: string): Promise<void> {
+async function bring(hub: Hub, secret: Held, machine: string, to: string, startOffset = 0): Promise<void> {
   const want = secret.want ?? secret.on[0]!.fingerprint;
   const holders = secret.on.filter((x) => x.machineId !== machine && x.fingerprint === want && ready(hub, x.machineId, secret.seals));
   const problems: string[] = [];
-  for (const { machineId: from } of holders) {
+  const n = holders.length;
+  const offset = n > 1 ? startOffset % n : 0;
+  for (let i = 0; i < n; i++) {
+    const from = holders[(offset + i) % n]!.machineId;
     let sealed: unknown;
     try {
       sealed = (await sessionCall(hub, from, secret.reseal(to))).sealed;
@@ -199,32 +216,63 @@ async function bring(hub: Hub, secret: Held, machine: string, to: string): Promi
 
 /** Brings every secret to each agent machine that lacks one; quiet for a machine away or one nothing is missing on. */
 async function bringAll(hub: Hub): Promise<void> {
+  const allMachines = store(hub).machinesList();
+  const targets = allMachines.filter((m) => m.agentsMac !== true && !!m.boxPubKey && linked(hub, m.machineId));
+  if (targets.length === 0) return;
+  const machineIds = new Set(allMachines.map((m) => m.machineId));
   const s = new ClaudeAccountStore(hub.db);
-  let brought = false;
-  for (const m of store(hub).machinesList()) {
-    if (m.agentsMac === true || !m.boxPubKey || !linked(hub, m.machineId)) continue;
-    for (const secret of held(hub, s)) {
+  const secrets = held(hub, s, machineIds);
+  const work: { secret: Held; machineId: string; boxPubKey: string }[] = [];
+  for (const m of targets) {
+    for (const secret of secrets) {
       if (secret.on.length === 0 || secret.on.some((x) => x.machineId === m.machineId) || !nodeCan(hub, m.machineId, secret.takes)) continue;
       if (secret.slot && !nodeCan(hub, m.machineId, CAP_ACCOUNT_SLOTS)) continue;
-      try {
-        await bring(hub, secret, m.machineId, m.boxPubKey);
-        brought = true;
-      } catch (e) {
-        console.warn(`${secret.what}: not on ${m.machineId} yet: ${(e as Error).message}`);
-      }
+      work.push({ secret, machineId: m.machineId, boxPubKey: m.boxPubKey! });
     }
   }
+  let brought = false;
+  await runPool(work, SPREAD_CONCURRENCY, async ({ secret, machineId, boxPubKey }, i) => {
+    try {
+      await bring(hub, secret, machineId, boxPubKey, i);
+      brought = true;
+    } catch (e) {
+      console.warn(`${secret.what}: not on ${machineId} yet: ${(e as Error).message}`);
+    }
+  });
   // A sign-in or key now on a machine where work waited for one (its person's removed): that work goes on there.
   if (brought) signedInAgain(hub);
 }
 
-const queue = new WeakMap<Hub, Promise<void>>();
+type SpreadQueue = { active: Promise<void>; pending?: Promise<void> };
+const queues = new WeakMap<Hub, SpreadQueue>();
 
-/** Brings the team's secrets to every machine lacking one, one pass at a time per hub; resolves when this pass is done. */
+/** Brings the team's secrets to every machine lacking one, one pass at a time per hub; coalesces concurrent callers
+ * into at most one queued follow-up pass so a burst of links doesn't repeat identical scans. */
 export function spread(hub: Hub): Promise<void> {
-  const next = (queue.get(hub) ?? Promise.resolve()).then(() => bringAll(hub));
-  queue.set(hub, next);
-  return next;
+  const q = queues.get(hub);
+  if (!q) {
+    const state: SpreadQueue = {
+      active: bringAll(hub).finally(() => {
+        if (queues.get(hub) === state && !state.pending) queues.delete(hub);
+      }),
+    };
+    queues.set(hub, state);
+    return state.active;
+  }
+  if (!q.pending) {
+    const next = q.active
+      .catch(() => {})
+      .then(() => {
+        q.pending = undefined;
+        return bringAll(hub);
+      })
+      .finally(() => {
+        if (queues.get(hub) === q && !q.pending) queues.delete(hub);
+      });
+    q.pending = next;
+    q.active = next;
+  }
+  return q.pending;
 }
 
 /** Spreads the secrets whenever a machine's link is live: it may be one that joined since they were saved. Renews each
