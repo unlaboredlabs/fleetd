@@ -202,7 +202,8 @@ export function digestRead(c: Database, pick: Selection, since: number, until: n
   for (const [h, rows] of byHour) {
     const one = digestOf(rows);
     addDigest(d, one, !skipped(h * HOUR));
-    addSeqs(h, one.seqs, (t) => new Set(rows.flatMap((r) => (r.threadId === t ? [r.machineId ?? ""] : []))));
+    const byThread = Map.groupBy(rows, (row) => row.threadId);
+    addSeqs(h, one.seqs, (thread) => byThread.get(thread)?.map((row) => row.machineId ?? "") ?? []);
   }
   d.rows.sort((a, b) => a.id - b.id);
 
