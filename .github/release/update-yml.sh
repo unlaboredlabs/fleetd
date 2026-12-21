@@ -19,25 +19,12 @@ here="$(cd "$(dirname "$0")" && pwd)"
 . "$here/pinned.sh"
 asset="$1"
 version="$2"
-tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
-# Run sha256, sha512 and zip blockmap generation in parallel over the ~150-230 MB desktop asset.
-shasum -a 256 "$asset" | cut -d' ' -f1 > "$tmp/sha256" &
-p_sha256=$!
-openssl dgst -sha512 -binary "$asset" | base64 | tr -d '\n' > "$tmp/sha512" &
-p_sha512=$!
-p_bm=""
-case "$asset" in
-*.zip)
-  if [ "${REUSE_BLOCKMAP:-0}" != 1 ] || [ ! -f "$asset.blockmap" ]; then
-    node "$here/blockmap.mjs" "$asset" &
-    p_bm=$!
-  fi
-  ;;
-esac
+name="$(pinned "$(basename "$asset")" "$(shasum -a 256 "$asset" | cut -d' ' -f1)")"
+sha512="$(openssl dgst -sha512 -binary "$asset" | base64 | tr -d '\n')"
 size="$(wc -c < "$asset" | tr -d ' ')"
 blockmap=""
 case "$asset" in
+*.zip) node "$here/blockmap.mjs" "$asset" ;;
 *.AppImage)
   blockmap="$(tail -c 4 "$asset" | od -An -tu1 | awk '{ print $1 * 16777216 + $2 * 65536 + $3 * 256 + $4 }')"
   if [ "$blockmap" -le 0 ] || [ "$blockmap" -ge "$size" ]; then
@@ -47,11 +34,6 @@ case "$asset" in
   blockmap="    blockMapSize: $blockmap"$'\n'
   ;;
 esac
-wait "$p_sha256"
-wait "$p_sha512"
-if [ -n "$p_bm" ]; then wait "$p_bm"; fi
-name="$(pinned "$(basename "$asset")" "$(cat "$tmp/sha256")")"
-sha512="$(cat "$tmp/sha512")"
 cat <<YML
 version: $version
 files:

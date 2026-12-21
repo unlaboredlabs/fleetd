@@ -51,7 +51,7 @@ export const watchUpdates = (): (() => void) => {
         cancelPending();
         timer = setTimeout(() => {
           timer = null;
-          if (AppState.currentState === "active") runCheck(Date.now() - leftAt);
+          if (AppState.currentState === "active") runCheck(awayMs);
         }, DEFER_MS);
       }
     }

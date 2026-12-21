@@ -22,7 +22,7 @@ export function Pr({ route }: ChatInfoProps<"Pr">) {
   const live = useHubSelect((s) => s.hub.phase === "live") ?? false;
   const { repo, number } = route.params;
   const read = useRead(
-    () => readPr(session, repo, number),
+    () => readPr(session, repo, number, true),
     [session, repo, number],
     () => peekPr(session, repo, number),
   );

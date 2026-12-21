@@ -52,21 +52,17 @@ export const readScreens = async (hub: Hub, p: ProjectRef, taskId: string): Prom
 };
 
 /**
- * Reads an agent's row, task, screens and newest steps in at most 2 RTT waves (1 when cached for an ended agent):
- * when `taskIdHint` is known, agents_list, task_get and browser_sessions fire in parallel on wave 1, and agent_work
- * fires immediately once task_get (or agents_list) provides threadRef.
+ * Reads an agent's row, task, screens and newest steps in at most 2 RTT waves: when `taskIdHint` is known,
+ * agents_list, task_get and browser_sessions fire in parallel on wave 1, and agent_work fires immediately once
+ * task_get provides threadRef. `peekEndedAgent` still gives instant first paint before this revalidation lands.
  */
 export const readAgentBundle = async (
   hub: Hub,
   p: ProjectRef,
   laneId: string,
   taskIdHint?: string,
-  force = false,
+  _force = false,
 ): Promise<Result<AgentBundle>> => {
-  if (!force) {
-    const cached = peekEndedAgent(hub, p, laneId, taskIdHint);
-    if (cached !== undefined) return { ok: true, value: cached };
-  }
   let rowRes: Result<AgentRow | undefined>;
   let taskRes: Result<Task> | undefined;
   let screensRes: Result<BrowserSession[]> | undefined;
@@ -114,13 +110,16 @@ export const readAgentBundle = async (
   }
 
   const bundle: AgentBundle = { row: rowRes.value, task, screens, steps, ...(stepsError === undefined ? {} : { stepsError }) };
+  const key = bundleKey(p, laneId, taskIdHint);
   if (stepsError === undefined && task !== undefined && endedLine(task) !== undefined && !screens.some((s) => s.state === "live")) {
     let map = endedCache.get(hub);
     if (map === undefined) {
       map = new Map();
       endedCache.set(hub, map);
     }
-    map.set(bundleKey(p, laneId, taskIdHint), bundle);
+    map.set(key, bundle);
+  } else {
+    endedCache.get(hub)?.delete(key);
   }
   return { ok: true, value: bundle };
 };

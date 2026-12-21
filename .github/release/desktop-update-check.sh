@@ -32,10 +32,7 @@ Darwin)
 esac
 done_marker="${DONE_MARKER:-$done_marker}"
 ln "$asset" "$feed/" 2>/dev/null || cp "$asset" "$feed/"
-if [ -f "$asset.blockmap" ]; then
-  ln "$asset.blockmap" "$feed/" 2>/dev/null || cp "$asset.blockmap" "$feed/"
-fi
-REUSE_BLOCKMAP=1 "$here/update-yml.sh" "$feed/$(basename "$asset")" 99.0.0 > "$feed/$yml"
+"$here/update-yml.sh" "$feed/$(basename "$asset")" 99.0.0 > "$feed/$yml"
 # The feed names the package's pinned copy, as a release holds it (publish.sh). The plain name then holds another
 # build's bytes, as when edge republishes mid-update: an app that downloaded it would fail the feed's sha512.
 pin="$(awk '$1 == "path:" { print $2 }' "$feed/$yml")"

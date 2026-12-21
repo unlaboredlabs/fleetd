@@ -135,7 +135,7 @@ const post = async (shown: Shown): Promise<void> => {
 
 const link = async (): Promise<HubLink | null> => {
   const paired = await loadPaired();
-  return paired === null ? null : { hub: paired.hub, key: paired.key, transport: webSocketTransport, liveClient: getLiveClient, pool: true };
+  return paired === null ? null : { hub: paired.hub, key: paired.key, transport: webSocketTransport, liveClient: getLiveClient };
 };
 
 const newId = (): string => `n${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;

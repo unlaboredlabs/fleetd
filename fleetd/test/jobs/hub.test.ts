@@ -445,3 +445,46 @@ test("worker and lead tools seal the local file and use only their attributed bo
   expect(setupReceived).toEqual([undefined, sha256(setupBytes)]);
   expect(runtimes).toEqual(["podman", undefined]);
 });
+
+test("a failed release retry never masks or postpones an earlier running job deadline", async () => {
+  const { hub, clock } = kit;
+  const service = jobs(hub);
+  const delays: number[] = [];
+  const realSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = ((fn: Parameters<typeof setTimeout>[0], ms?: number, ...rest: unknown[]) => {
+    delays.push(ms ?? 0);
+    return realSetTimeout(fn, ms, ...rest);
+  }) as typeof setTimeout;
+  try {
+    service.install({
+      async launch() {},
+      async release() {
+        throw new Error("offline");
+      },
+    });
+    const cancelled = await service.run(PROJECT, { ...spec, timeoutSec: 10 });
+    await service.cancel(PROJECT, cancelled.jobId);
+    // First failed release schedules a 1s retry; a second failed retry backs off to 2s.
+    expect(delays.at(-1)).toBe(1000);
+    clock.advance(1000);
+    await service.sweep();
+    expect(delays.at(-1)).toBe(2000);
+
+    // Launching a 1s job must schedule its 1000ms deadline, not wait behind the 2000ms retry.
+    const shortJob = await service.run(PROJECT, { ...spec, timeoutSec: 1 });
+    expect(delays.at(-1)).toBe(1000);
+
+    // Launching a longer 60s job after 300ms must keep the 700ms remaining deadline for shortJob.
+    clock.advance(300);
+    await service.run(PROJECT, { ...spec, timeoutSec: 60 });
+    expect(delays.at(-1)).toBe(700);
+
+    // At 1000ms, sweep times out shortJob and rejects any late success.
+    clock.advance(700);
+    await service.sweep();
+    await service.finish(shortJob.jobId, { state: "succeeded", exitCode: 0, outputTail: "late" });
+    expect(service.show(PROJECT, shortJob.jobId).state).toBe("timed_out");
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+  }
+});

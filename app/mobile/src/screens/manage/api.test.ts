@@ -13,20 +13,27 @@ describe("readInfo", () => {
       return { repo: "acme/shop", number: 1000 - i, title: `PR ${String(i)}`, state: "merged", mergedAt: at, updatedAt: at } as PrRow;
     });
     const tools: string[] = [];
+    let ordersInput: unknown;
     const prParts: number[] = [];
     const hub = {
-      call: async (name: string, args: { cursor?: string }) => {
+      call: async (name: string, args: { cursor?: string; projectRef?: unknown }) => {
         tools.push(name);
+        if (name === "orders_board") {
+          ordersInput = args;
+          return { ok: true, output: { orders: [{ workstreamId: "W1", title: "Ship fix", state: "open" }] } };
+        }
         if (name !== "pr_list") return { ok: true, output: { agents: [], items: [], orders: [] } };
         const from = Number(args.cursor ?? 0);
         const next = from + 60;
         return { ok: true, output: { prs: all.slice(from, next), ...(next < all.length ? { nextCursor: String(next) } : {}) } };
       },
     };
-    const info = await readInfo(hub as never, { machineId: "devbox", projectId: "shop" }, now, { skills: false, dms: false, orders: false }, (part) => {
+    const info = await readInfo(hub as never, { machineId: "devbox", projectId: "shop" }, now, { skills: false, dms: false }, (part) => {
       if (part.prs !== undefined) prParts.push(part.prs.length);
     });
-    expect(tools).not.toContain("orders_board");
+    expect(tools).toContain("orders_board");
+    expect(ordersInput).toEqual({ projectRef: { machineId: "devbox", projectId: "shop" } });
+    expect(info.orders).toHaveLength(1);
     expect(prParts).toEqual([60, 140]);
     expect(info.prs).toHaveLength(140);
     expect(mergesByDay(info.prs ?? [], now)).toEqual(Array.from({ length: 14 }, () => 10));

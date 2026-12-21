@@ -215,6 +215,10 @@ export const webCache = (
   return {
     read: async (teamId) => {
       if (own()?.teams.includes(teamId) !== true) return null;
+      // A localStorage entry exists only for legacy data or a newer fallback written after IndexedDB failed
+      // (every successful IndexedDB write removes it), so it outranks any older IndexedDB snapshot.
+      const fallback = storage.getItem(itemKey(teamId));
+      if (fallback !== null) return fallback;
       if (db !== null) {
         const pending = prefetched.get(teamId);
         prefetched.delete(teamId);
@@ -224,7 +228,7 @@ export const webCache = (
           if (own()?.teams.includes(teamId) !== true) return null;
           if (fromDb !== null) return fromDb;
         } catch {
-          // Fall through to legacy localStorage entry if IndexedDB errored.
+          // Fall through to localStorage entry if IndexedDB errored.
         }
       }
       return own()?.teams.includes(teamId) === true ? storage.getItem(itemKey(teamId)) : null;
@@ -261,8 +265,9 @@ export const webCache = (
         storage.setItem(itemKey(teamId), text);
         lastWritten.set(teamId, text);
       } catch {
-        // Over the browser's quota: no cache for this team rather than a cut one, and nothing thrown.
+        // Over the browser's quota: no cache for this team rather than a cut or stale one, and nothing thrown.
         storage.removeItem(itemKey(teamId));
+        if (db !== null) void db.remove([teamId]).catch(() => undefined);
       }
     },
     clear: () => {

@@ -35,4 +35,29 @@ describe("pr api cache & deduplication", () => {
     await choose(hub as never, "acme/shop", 42, "merge");
     expect(peekPr(hub as never, "acme/shop", 42)).toBeUndefined();
   });
+
+  it("revalidates on forced open read so newer review verdicts replace the cached snapshot", async () => {
+    let calls = 0;
+    let verdict: "pending" | "approved" = "pending";
+    const hub = {
+      call: async () => {
+        calls++;
+        return { ok: true, output: { pr: { repo: "acme/shop", number: 7, title: "Fix", state: "open" }, reviews: [{ id: "r1", verdict }] } };
+      },
+    };
+
+    const first = await readPr(hub as never, "acme/shop", 7);
+    expect(first.ok).toBe(true);
+    expect(calls).toBe(1);
+
+    // Verdict updates on the hub while the user is away; forced read on open must bypass cache and refresh peekPr.
+    verdict = "approved";
+    const fresh = await readPr(hub as never, "acme/shop", 7, true);
+    expect(calls).toBe(2);
+    expect(fresh.ok).toBe(true);
+    if (fresh.ok) expect((fresh.value.reviews[0] as { verdict: string }).verdict).toBe("approved");
+    const peeked = peekPr(hub as never, "acme/shop", 7);
+    expect(peeked?.ok).toBe(true);
+    if (peeked?.ok) expect((peeked.value.reviews[0] as { verdict: string }).verdict).toBe("approved");
+  });
 });

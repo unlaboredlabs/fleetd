@@ -4,18 +4,27 @@ import { invalidateAgentCache, peekEndedAgent, readAgentBundle } from "./api";
 describe("readAgentBundle", () => {
   const p = { machineId: "devbox", projectId: "shop" };
 
-  it("fires agents_list, task_get and browser_sessions in parallel and caches ended agents", async () => {
+  it("fires agents_list, task_get and browser_sessions in parallel, paints ended cache, and revalidates if continued", async () => {
     const started: string[] = [];
     let calls = 0;
+    let state: "done" | "running" = "done";
     const hub = {
       call: async (tool: string) => {
         calls++;
         started.push(tool);
-        if (tool === "agents_list") return { ok: true, output: { agents: [{ laneId: "l1", taskId: "T1", status: "done" }] } };
+        if (tool === "agents_list") return { ok: true, output: { agents: [{ laneId: "l1", taskId: "T1", status: state }] } };
         if (tool === "task_get") {
           return {
             ok: true,
-            output: { task: { taskId: "T1", state: "done", startedAt: "2026-12-20T00:00:00Z", endedAt: "2026-12-20T00:05:00Z", threadRef: { machineId: "devbox", threadId: "thr-1" } } },
+            output: {
+              task: {
+                taskId: "T1",
+                state,
+                startedAt: "2026-12-20T00:00:00Z",
+                ...(state === "done" ? { endedAt: "2026-12-20T00:05:00Z" } : {}),
+                threadRef: { machineId: "devbox", threadId: "thr-1" },
+              },
+            },
           };
         }
         if (tool === "browser_sessions") return { ok: true, output: { sessions: [] } };
@@ -32,12 +41,19 @@ describe("readAgentBundle", () => {
     expect(calls).toBe(4);
     expect(peekEndedAgent(hub as never, p, "l1", "T1")?.steps.list).toHaveLength(1);
 
-    // Reopening the ended agent uses 0 RPCs.
-    const second = await readAgentBundle(hub as never, p, "l1", "T1");
-    expect(second.ok).toBe(true);
-    expect(calls).toBe(4);
+    // If the ended agent is later continued under the same taskId, reopening must fetch the live state
+    // and evict the stale ended snapshot rather than sticking on the completed view.
+    state = "running";
+    const reopened = await readAgentBundle(hub as never, p, "l1", "T1");
+    expect(reopened.ok).toBe(true);
+    if (reopened.ok) expect(reopened.value.task?.state).toBe("running");
+    expect(calls).toBe(8);
+    expect(peekEndedAgent(hub as never, p, "l1", "T1")).toBeUndefined();
 
-    // Invalidating clears the cache and forces a fresh read.
+    // When it finishes again, peekEndedAgent caches the snapshot and invalidateAgentCache clears it.
+    state = "done";
+    await readAgentBundle(hub as never, p, "l1", "T1");
+    expect(peekEndedAgent(hub as never, p, "l1", "T1")?.task?.state).toBe("done");
     invalidateAgentCache(hub as never, p, "l1", "T1");
     expect(peekEndedAgent(hub as never, p, "l1", "T1")).toBeUndefined();
   });

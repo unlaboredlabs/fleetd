@@ -202,7 +202,7 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
   // Read again once the link is live: one read before it (a launch opening on the cached chats) answers offline.
   const info = useInfo(
     key,
-    (part) => (p.simpleMode ? Promise.resolve({}) : readInfo(session, p, Date.now(), { skills: false, dms, orders: false }, part)),
+    (part) => (p.simpleMode ? Promise.resolve({}) : readInfo(session, p, Date.now(), { skills: false, dms }, part)),
     [session, key, dms, live, status, p.simpleMode],
   );
   // Back from a screen it pushed: read again unless just read (the first focus is the mount's read).
@@ -300,7 +300,7 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
   const groupedAgents = useMemo(() => agentGroups(v?.agents ?? [], now.nowMs), [v?.agents, now.nowMs]);
   const { attention, active, idle, finished } = groupedAgents;
   const liveAgents = useMemo(() => [...attention, ...active], [attention, active]);
-  const glance = useMemo(() => glanceOf(liveAgents, v?.prs ?? [], projectOrders, now.nowMs), [liveAgents, v?.prs, projectOrders, now.nowMs]);
+  const glance = useMemo(() => glanceOf(liveAgents, v?.prs ?? [], v?.orders ?? projectOrders, now.nowMs), [liveAgents, v?.prs, v?.orders, projectOrders, now.nowMs]);
   const days = useMemo(() => mergesByDay(v?.prs ?? [], now.nowMs), [v?.prs, now.nowMs]);
   const landed = useMemo(() => merges(v?.prs ?? []), [v?.prs]);
   const list = useMemo(() => checklist(v?.checklist ?? [], v?.checklistTruncated), [v?.checklist, v?.checklistTruncated]);

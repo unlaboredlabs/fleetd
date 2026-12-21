@@ -6,9 +6,9 @@
 // started is a quiet row of its own. On fleetd cloud, computer time and spend join each. Last, the work that moved from
 // a person's own plan to the workspace's key when the plan hit its limit, over the last 30 days; then the slowest parts
 // of the app and calls to the workspace (Slowest.tsx). Counts only: nothing here says what anyone wrote.
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { WorkspaceUsageCounts, WorkspaceUsageOutput } from "../../../shared/contracts";
-import { useDataLayer, useToolQuery } from "../../src/data/react";
+import { useToolQuery } from "../../src/data/react";
 import { Avatar, Button, Segmented, Text, cx } from "../../ui";
 import { columnPath } from "../factory/model";
 import { HoverCard, useWidth, type Card, type Hover } from "../factory/charts/parts";
@@ -56,22 +56,12 @@ const savedPeriod = (): Period => {
 export function Usage({ foot }: { foot?: ReactNode } = {}) {
   const [days, setDays] = useState<Period>(savedPeriod);
   const tz = useMemo(() => viewerZone(), []);
-  const layer = useDataLayer();
   const query = useToolQuery("workspace_usage", { days, tz }, { keepPrevious: true });
-  const data = query.data;
-  // Once the active period has loaded, prefetch the sibling periods so switching 7d / 30d / 90d renders immediately
-  // from cache with no refetch flash.
-  useEffect(() => {
-    if (data === undefined) return;
-    for (const p of PERIODS) {
-      if (p === days) continue;
-      void layer.queryClient.query(layer.toolQuery("workspace_usage", { days: p, tz })).catch(() => undefined);
-    }
-  }, [data, days, tz, layer]);
   const pick = (d: Period) => {
     setDays(d);
     localStorage.setItem(PERIOD_KEY, String(d));
   };
+  const data = query.data;
   return (
     <div className={s.scroll} data-screen="settings.hub.usage">
       <div className={s.column}>

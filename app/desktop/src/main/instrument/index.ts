@@ -1,8 +1,10 @@
 // Scripted-run hooks, each inert unless its variable is set: FLEETD_PERF (perf/run.ts), FLEETD_RECORD (the app
 // records its own window) and FLEETD_DEMO_TYPE (it types an order into the composer).
 import type { BrowserWindow } from "electron";
+import { demoType } from "./demoType";
 import { reportLaunch } from "./perf";
-import type { Recording } from "./record";
+import { startRecording, type Recording } from "./record";
+import { parseRecord } from "./recordConfig";
 
 const env = (name: string): string | undefined => {
   const value = process.env[name];
@@ -23,13 +25,11 @@ export const instrument = (win: BrowserWindow): void => {
     void (async () => {
       let recording: Recording | undefined;
       if (record !== undefined) {
-        const [{ parseRecord }, { startRecording }] = await Promise.all([import("./recordConfig"), import("./record")]);
         const parsed = parseRecord(record);
         if (parsed.ok) recording = await startRecording(win, parsed.value);
         else console.error(`FLEETD_RECORD error=${parsed.error}`);
       }
       if (order !== undefined) {
-        const { demoType } = await import("./demoType");
         await demoType(win, order, () => recording?.clipStart()).catch((error: unknown) => console.error(`FLEETD_DEMO error=${String(error)}`));
       }
     })();

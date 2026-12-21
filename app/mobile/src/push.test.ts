@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fakeHub } from "./hub/fake";
 import fixture from "./push.fixture.json";
 import { HubClient, READY_TIMEOUT_MS } from "./hub/client";
-import { act, androidShown, CATEGORIES, categoryOf, closePooledHubs, openPayload, withHub, type PushDeps, type PushPayload } from "./push";
+import { act, androidShown, CATEGORIES, categoryOf, openPayload, withHub, type PushDeps, type PushPayload } from "./push";
 import { fromBase64, keyPairOf, seal, toBase64, type KeyPair } from "./seal";
 import { Session } from "./session";
 
@@ -170,25 +170,25 @@ describe("a notification's buttons", () => {
     client.stop();
   });
 
-  it("reuses one pooled background socket across consecutive push actions and closes cleanly", async () => {
-    const hub = fakeHub();
-    const link = { hub: "http://devbox:4790", key: "fld_phone", transport: hub.transport, pool: true };
+  it("closes its background socket once finished so nothing keeps reconnecting", async () => {
+    vi.useFakeTimers();
     try {
-      const first = withHub(link, (c) => c.call("push_badge", {}));
+      const hub = fakeHub();
+      const link = { hub: "http://devbox:4790", key: "fld_phone", transport: hub.transport };
+      const out = withHub(link, (c) => c.call("push_badge", {}));
       await flush();
       hub.ready();
       await flush();
       hub.answer("push_badge", { badge: 3 });
-      expect(await first).toEqual({ ok: true, value: { ok: true, output: { badge: 3 } } });
+      expect(await out).toEqual({ ok: true, value: { ok: true, output: { badge: 3 } } });
       expect(hub.links).toHaveLength(1);
-
-      const second = withHub(link, (c) => c.call("push_badge", {}));
-      await flush();
+      // Even if a disconnect arrives later and time passes, the stopped client never dials again.
+      expect(hub.links[0]?.closed).toBe(true);
+      hub.links[0]?.close(1006);
+      await vi.advanceTimersByTimeAsync(60_000);
       expect(hub.links).toHaveLength(1);
-      hub.answer("push_badge", { badge: 2 });
-      expect(await second).toEqual({ ok: true, value: { ok: true, output: { badge: 2 } } });
     } finally {
-      closePooledHubs();
+      vi.useRealTimers();
     }
   });
 });

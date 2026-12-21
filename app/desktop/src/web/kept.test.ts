@@ -22,6 +22,7 @@ const fakeIdb = () => {
   const deleted: string[] = [];
   let getCount = 0;
   let putCount = 0;
+  let failPut = false;
   let gate: (() => void) | null = null;
   const factory = {
     open: (name: string) => {
@@ -59,6 +60,7 @@ const fakeIdb = () => {
                 },
                 put: (val: string, key: string) => {
                   putCount++;
+                  if (failPut) throw new Error("quota");
                   active.set(key, val);
                   queueMicrotask(() => tx.oncomplete?.());
                 },
@@ -88,6 +90,9 @@ const fakeIdb = () => {
     dbs,
     deleted,
     counts: () => ({ getCount, putCount }),
+    setFailPut: (v: boolean) => {
+      failPut = v;
+    },
     holdNextGet: () => {
       gate = () => undefined;
       return () => {
@@ -185,5 +190,31 @@ describe("the kept account", () => {
     const other = webCache(storage, LEA.email, ["t1"], idb.factory);
     expect(await other.read("t1")).toBeNull();
     holder.fleetdCachePrefetch = null;
+  });
+
+  it("prefers a newer localStorage fallback over an older IndexedDB snapshot after an IndexedDB write fails", async () => {
+    const storage = memory();
+    const idb = fakeIdb();
+    const tabA = webCache(storage, LEA.email, ["t1"], idb.factory);
+    await tabA.write("t1", "first");
+    expect(idb.dbs.get("fleetd-web-cache")?.get("t1")).toBe("first");
+
+    // Next write fails in IndexedDB and falls back to localStorage.
+    idb.setFailPut(true);
+    await tabA.write("t1", "second");
+    expect(storage.getItem("fleetd.web.cache.t1")).toBe("second");
+
+    // Reopening the tab must return the newer fallback payload, even if an early IDB prefetch resolved to the older one.
+    const holder = globalThis as { fleetdCachePrefetch?: { email: string; teamId: string; promise: Promise<string | null> } | null };
+    holder.fleetdCachePrefetch = { email: LEA.email, teamId: "t1", promise: Promise.resolve("first") };
+    const tabB = webCache(storage, LEA.email, ["t1"], idb.factory);
+    expect(await tabB.read("t1")).toBe("second");
+    holder.fleetdCachePrefetch = null;
+
+    // Once IndexedDB accepts writes again, the fallback is removed and the fresh IndexedDB snapshot wins.
+    idb.setFailPut(false);
+    await tabB.write("t1", "third");
+    expect(storage.getItem("fleetd.web.cache.t1")).toBeNull();
+    expect(await webCache(storage, LEA.email, ["t1"], idb.factory).read("t1")).toBe("third");
   });
 });

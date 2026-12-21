@@ -56,6 +56,11 @@ holds() {
   [ "$r" = ahead ] || [ "$r" = identical ]
 }
 
+# Edge's release.json: the commit its build holds, and its number.
+edge="$(curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/edge/release.json" 2>/dev/null || true)"
+jq -e . <<< "$edge" > /dev/null 2>&1 || edge='{}'
+edge_commit="$(jq -r '.commit // empty' <<< "$edge")"
+
 minor="$(tr -d '[:space:]' < "$here/minor")"
 # The build-MINOR.* tags, `<commit> <number>` each, highest number last.
 build_tags() {
@@ -67,32 +72,15 @@ build_tags() {
   sed -n "s|^\([0-9a-f]*\)[[:space:]]*refs/tags/build-${minor//./\\.}\.\([0-9][0-9]*\)$|\1 \2|p" <<< "$tags" | sort -n -k2
 }
 
-read_edge() {
-  local raw
-  raw="$(curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/edge/release.json" 2>/dev/null || true)"
-  if jq -e . <<< "$raw" > /dev/null 2>&1; then printf '%s\n' "$raw"; else echo '{}'; fi
-}
-
 case "${1:-}" in
   version)
-    tmp="$(mktemp -d)"
-    trap 'rm -rf "$tmp"' EXIT
-    # Fetch edge release.json and build-* tags in parallel (saves a full network round-trip).
-    read_edge > "$tmp/edge.json" &
-    p_edge=$!
-    build_tags > "$tmp/tags" &
-    p_tags=$!
-    wait "$p_edge"
-    edge="$(cat "$tmp/edge.json")"
-    edge_commit="$(jq -r '.commit // empty' <<< "$edge")"
     if [ -n "$edge_commit" ] && holds "$edge_commit"; then
-      kill "$p_tags" 2>/dev/null || true
       echo "edge's build already holds $RELEASE_SHA ($edge_commit): its app carries this page" >&2
       echo skip
       exit 0
     fi
-    wait "$p_tags"
-    last="$(tail -1 "$tmp/tags" | cut -s -d' ' -f2)"
+    tags="$(build_tags)"
+    last="$(tail -1 <<< "$tags" | cut -s -d' ' -f2)"
     held="$(jq -r '.build // empty' <<< "$edge")"
     if [ "${held%.*}" = "$minor" ] && [ "${held##*.}" -gt "${last:--1}" ] 2>/dev/null; then last="${held##*.}"; fi
     patch=$((${last:--1} + 1))
@@ -100,49 +88,15 @@ case "${1:-}" in
     ;;
   publishable)
     held_file="${2:?usage: renderer-plan.sh publishable <held renderer.json>}"
-    tmp="$(mktemp -d)"
-    trap 'rm -rf "$tmp"' EXIT
-    held_version="$(jq -r '.payload | fromjson | .version // empty' "$held_file" 2>/dev/null || true)"
-    held_commit="${held_version##*.}"
-    # Run edge release.json, build_tags, and the held page commit compare in parallel.
-    read_edge > "$tmp/edge.json" &
-    p_edge=$!
-    build_tags > "$tmp/tags" &
-    p_tags=$!
-    p_held=""
-    if [[ "$held_version" == *+* && "$held_commit" =~ ^[0-9a-f]{7,40}$ ]]; then
-      relation "$RELEASE_SHA" "$held_commit" > "$tmp/rel_held" &
-      p_held=$!
-    fi
-    wait "$p_edge"
-    wait "$p_tags"
-    edge="$(cat "$tmp/edge.json")"
-    edge_commit="$(jq -r '.commit // empty' <<< "$edge")"
-    tagged="$(tail -1 "$tmp/tags" | cut -s -d' ' -f1)"
-    p_edge_rel=""
-    if [ -n "$edge_commit" ]; then
-      relation "$RELEASE_SHA" "$edge_commit" > "$tmp/rel_edge" &
-      p_edge_rel=$!
-    fi
-    p_tag_rel=""
-    if [ -n "$tagged" ] && [ "$tagged" != "$edge_commit" ]; then
-      relation "$RELEASE_SHA" "$tagged" > "$tmp/rel_tag" &
-      p_tag_rel=$!
-    fi
-    if [ -n "$p_edge_rel" ]; then wait "$p_edge_rel"; fi
-    if [ -n "$p_tag_rel" ]; then wait "$p_tag_rel"; fi
-    if [ -n "$p_held" ]; then wait "$p_held"; fi
-    if [ -n "$edge_commit" ]; then
-      r="$(cat "$tmp/rel_edge")"
-      if [ "$r" = ahead ] || [ "$r" = identical ]; then
-        echo "edge's build already holds $RELEASE_SHA ($edge_commit): not publishing" >&2
-        exit 1
-      fi
+    if [ -n "$edge_commit" ] && holds "$edge_commit"; then
+      echo "edge's build already holds $RELEASE_SHA ($edge_commit): not publishing" >&2
+      exit 1
     fi
     # The newest build tagged: publish.sh tags it before it lists it, and its app carries this page once it holds it.
+    tags="$(build_tags)"
+    tagged="$(tail -1 <<< "$tags" | cut -s -d' ' -f1)"
     if [ -n "$tagged" ]; then
-      if [ "$tagged" = "$edge_commit" ]; then r="$(cat "$tmp/rel_edge")"; else r="$(cat "$tmp/rel_tag")"; fi
-      case "$r" in
+      case "$(relation "$RELEASE_SHA" "$tagged")" in
         ahead | identical)
           echo "the newest build tag's commit $tagged holds $RELEASE_SHA: its build carries this page; not publishing" >&2
           exit 1
@@ -154,8 +108,10 @@ case "${1:-}" in
       esac
     fi
     # The held page's commit, from its version's metadata (`+day.commit`).
-    if [ -n "$p_held" ]; then
-      r="$(cat "$tmp/rel_held")"
+    held_version="$(jq -r '.payload | fromjson | .version // empty' "$held_file" 2>/dev/null || true)"
+    held_commit="${held_version##*.}"
+    if [[ "$held_version" == *+* && "$held_commit" =~ ^[0-9a-f]{7,40}$ ]]; then
+      r="$(relation "$RELEASE_SHA" "$held_commit")"
       case "$r" in
         ahead | identical)
           echo "edge already serves the page of $held_version, which holds $RELEASE_SHA: not publishing" >&2

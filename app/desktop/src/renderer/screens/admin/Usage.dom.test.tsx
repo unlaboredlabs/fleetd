@@ -1,6 +1,5 @@
 // @vitest-environment happy-dom
-// Usage & billing prefetches sibling periods (7d / 30d / 90d) once the active range loads so switching ranges
-// serves directly from cache with zero extra workspace_usage calls.
+// Usage & billing revalidates workspace_usage on remount so live usage.now counters never stay stale for 60s.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -23,7 +22,7 @@ const counts = (orders: number) => ({
   approvals: orders,
 });
 
-const usageFor = (days: number): WorkspaceUsageOutput => ({
+const usageFor = (days: number, running: number): WorkspaceUsageOutput => ({
   since: "2026-10-01T00:00:00.000Z",
   until: "2026-10-20T00:00:00.000Z",
   days: [
@@ -32,7 +31,7 @@ const usageFor = (days: number): WorkspaceUsageOutput => ({
   ],
   total: counts(days),
   previous: counts(Math.max(1, days - 2)),
-  now: { running: 1, queued: 0, waiting: 0 },
+  now: { running, queued: 0, waiting: 0 },
   members: [],
   unattributed: counts(0),
   bots: [],
@@ -58,15 +57,16 @@ afterEach(() => {
 
 const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
 
-it("prefetches sibling periods on load so switching 7d / 30d / 90d makes no extra hub calls", async () => {
+it("revalidates workspace_usage on remount so live usage.now counts update immediately", async () => {
   const usageCalls: number[] = [];
+  let running = 1;
   let send: Parameters<HubApi["subscribe"]>[0] = () => undefined;
   const hub: HubApi = {
     call: (tool, input) => {
       if (tool === "workspace_usage") {
         const days = (input as { days: number }).days;
         usageCalls.push(days);
-        return Promise.resolve({ ok: true, output: usageFor(days) } as never);
+        return Promise.resolve({ ok: true, output: usageFor(days, running) } as never);
       }
       if (tool === "timings_get") {
         return Promise.resolve({ ok: true, output: { since: "2026-10-19T00:00:00.000Z", budgetMs: 300, slowest: [] } } as never);
@@ -79,16 +79,19 @@ it("prefetches sibling periods on load so switching 7d / 30d / 90d makes no extr
     chat: () => Promise.resolve(),
   };
   const layer = createDataLayer(hub);
-  root = createRoot(host);
-  act(() => {
-    root?.render(
-      <DataProvider layer={layer}>
-        <TooltipProvider>
-          <Usage />
-        </TooltipProvider>
-      </DataProvider>,
-    );
-  });
+  const renderUsage = () => {
+    root = createRoot(host);
+    act(() => {
+      root?.render(
+        <DataProvider layer={layer}>
+          <TooltipProvider>
+            <Usage />
+          </TooltipProvider>
+        </DataProvider>,
+      );
+    });
+  };
+  renderUsage();
   act(() => {
     send(live());
     send(snapshot(1));
@@ -96,17 +99,18 @@ it("prefetches sibling periods on load so switching 7d / 30d / 90d makes no extr
   await settle();
   await settle();
 
-  // Default 30d loaded, and sibling periods 7d and 90d were prefetched once each.
-  expect(usageCalls).toEqual([30, 7, 90]);
+  // Only the active 30d window is fetched on mount (no sibling prefetch).
+  expect(usageCalls).toEqual([30]);
+  expect(host.textContent).toContain("1 agent running now");
 
-  const btn = (label: string) => [...host.querySelectorAll("button")].find((b) => b.textContent.trim() === label);
-  for (const label of ["7 days", "90 days", "30 days", "7 days"]) {
-    const button = btn(label);
-    expect(button).toBeDefined();
-    act(() => button?.click());
-    await settle();
-  }
+  // Unmount, change live running count, and remount: workspace_usage must refetch immediately.
+  act(() => root?.unmount());
+  root = undefined;
+  running = 0;
+  renderUsage();
+  await settle();
+  await settle();
 
-  // Switching across all three ranges hit the cache every time with zero additional hub calls.
-  expect(usageCalls).toEqual([30, 7, 90]);
+  expect(usageCalls).toEqual([30, 30]);
+  expect(host.textContent).not.toContain("1 agent running now");
 });
