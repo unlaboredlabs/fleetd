@@ -6,7 +6,7 @@
 import { Copy } from "lucide-react";
 import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { Button, copyText, cx, Text } from "../../ui";
-import { bounds, columnsOf, hasHeader, isIn, letters, rangeName, selectedText, step, summary, widthsOf, type Cell, type Selection } from "./grid";
+import { bounds, columnsOf, hasHeader, isIn, letters, rangeName, selectedText, step, summary, visibleColumns, widthsOf, type Cell, type Selection } from "./grid";
 import f from "./files.module.css";
 
 const ROW = 26;
@@ -14,22 +14,25 @@ const ROW = 26;
 const OVER = 12;
 
 const figures = new Intl.NumberFormat(undefined, { maximumFractionDigits: 4 });
+const viewport = (el: HTMLDivElement) => ({ top: el.scrollTop, height: el.clientHeight, left: el.scrollLeft, width: el.clientWidth });
 
 export function Table({ rows, more, note, tabs }: { rows: readonly (readonly string[])[]; more: boolean; note?: string | undefined; tabs?: ReactNode }) {
   const columns = Math.max(1, columnsOf(rows));
   const widths = useMemo(() => widthsOf(rows, columns), [rows, columns]);
   const header = useMemo(() => hasHeader(rows), [rows]);
-  const gutter = Math.max(36, String(rows.length).length * 8 + 16);
+  const gutter = Math.max(44, String(rows.length).length * 8 + 16);
   const total = gutter + widths.reduce((s, w) => s + w, 0);
   const box = useRef<HTMLDivElement>(null);
-  const [view, setView] = useState({ top: 0, height: 600 });
+  const [view, setView] = useState({ top: 0, height: 600, left: 0, width: 800 });
+  const visible = visibleColumns(widths, view.left, view.width);
+  const spacer = visible.offset > 0 ? <span aria-hidden style={{ flex: `0 0 ${visible.offset}px` }} /> : null;
   const [sel, setSel] = useState<Selection | null>(null);
   const dragging = useRef(false);
 
   useLayoutEffect(() => {
     const el = box.current;
     if (el === null) return;
-    const read = () => setView({ top: el.scrollTop, height: el.clientHeight });
+    const read = () => setView(viewport(el));
     read();
     const seen = new ResizeObserver(read);
     seen.observe(el);
@@ -109,13 +112,15 @@ export function Table({ rows, more, note, tabs }: { rows: readonly (readonly str
         <span className={f.gridGutter} data-row={r} role="rowheader">
           {r + 1}
         </span>
-        {widths.map((w, c) => {
+        {spacer}
+        {visible.columns.map(({ size, index: c }) => {
           const v = row[c] ?? "";
           return (
             <span
               key={c}
               className={cx(f.gridCell, isIn(sel, r, c) && f.gridOn, sel?.focus[0] === r && sel.focus[1] === c && f.gridFocus)}
-              style={{ width: w }}
+              style={{ width: size }}
+              aria-colindex={c + 1}
               data-r={r}
               data-c={c}
               data-num={/^-?[\d,.]+%?$/u.test(v) ? "" : undefined}
@@ -144,7 +149,7 @@ export function Table({ rows, more, note, tabs }: { rows: readonly (readonly str
         aria-colcount={columns}
         aria-multiselectable
         style={{ ["--gutter-width" as string]: `${String(gutter)}px` }}
-        onScroll={(e) => setView({ top: e.currentTarget.scrollTop, height: e.currentTarget.clientHeight })}
+        onScroll={(e) => setView(viewport(e.currentTarget))}
         onMouseDown={onMouseDown}
         onMouseMove={onMouseMove}
         onMouseUp={() => (dragging.current = false)}
@@ -153,8 +158,9 @@ export function Table({ rows, more, note, tabs }: { rows: readonly (readonly str
         <div style={{ width: total }}>
           <div className={cx(f.gridRow, f.gridLetters)} role="row">
             <span className={f.gridGutter} data-all="" aria-label="Select all" />
-            {widths.map((w, c) => (
-              <span key={c} className={cx(f.gridCell, b !== undefined && c >= b.left && c <= b.right && f.gridMarked)} style={{ width: w }} data-col={c} role="columnheader">
+            {spacer}
+            {visible.columns.map(({ size, index: c }) => (
+              <span key={c} className={cx(f.gridCell, b !== undefined && c >= b.left && c <= b.right && f.gridMarked)} style={{ width: size }} data-col={c} role="columnheader" aria-colindex={c + 1}>
                 {letters(c)}
               </span>
             ))}
