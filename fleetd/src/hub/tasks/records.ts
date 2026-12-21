@@ -252,6 +252,26 @@ export const TaskRecords = {
     return earlier ? storedOf(db, earlier) : undefined;
   },
 
+  /**
+   * Tasks that have an earlier thread on `machineId` different from their current `threadRef`.
+   * Scans only `task_threads` rows for `machineId` instead of loading every historical task.
+   */
+  staleThreadTasksOn(db: Database, machineId: string): Task[] {
+    const rows = db
+      .query<{ data: string }, [string]>(
+        `SELECT DISTINCT t.data
+         FROM task_threads p
+         JOIN tasks t ON t.n = p.n
+         WHERE p.machine_id = ?1
+           AND instr(t.data, '"previousThreads"') > 0
+           AND (t.thread_id IS NULL
+                OR t.thread_id != p.thread_id
+                OR json_extract(t.data, '$.threadRef.machineId') != ?1)`,
+      )
+      .all(machineId);
+    return decodeMany(db, rows);
+  },
+
   /** Where the project's newest launched worktree started. */
   latestBase(db: Database, r: ProjectRef): WorktreeBase | undefined {
     const row = db

@@ -44,6 +44,16 @@ export class LeadRecords {
     return row ? leadOf(row) : undefined;
   }
 
+  /** The lead currently running in `threadId` on `machineId`, if any. */
+  leadByThread(machineId: string, threadId: string): StoredLead | undefined {
+    const row = this.db.conn
+      .query<LeadRow, [string, string]>(
+        "SELECT * FROM leads WHERE coalesce(thread_machine, machine_id) = ? AND thread_id = ? LIMIT 1",
+      )
+      .get(machineId, threadId);
+    return row ? leadOf(row) : undefined;
+  }
+
   leadPut(lead: StoredLead): void {
     this.db.conn
       .query(
