@@ -69,6 +69,10 @@ test("Grok's ACP payment-required response stops the turn with a subscription li
   expect(JSON.stringify(result)).not.toContain("402");
 });
 
+test("Grok Build trusts the session's checkout or worktree before opening ACP", () => {
+  expect(args(options.model, options.effort).slice(0, -2)).toContain("--trust");
+});
+
 test("Grok Build launches its official ACP command with isolated auth, no subagents and no default-model substitution", () => {
   expect(companyOf("grok-4.7")).toBe("xai");
   expect(grokModel("xai/grok-custom")).toBe("grok-custom");

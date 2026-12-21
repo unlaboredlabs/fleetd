@@ -77,7 +77,7 @@ export function args(model: string, effort: Effort): string[] {
   const id = grokModel(model) ?? model;
   const levels = effortsOf(`${PREFIX}${id}`);
   const reasoning = levels.length ? ["--reasoning-effort", nearestBelow(levels, effort)] : [];
-  return ["--no-auto-update", "--no-subagents", "--no-memory", "--model", id, ...reasoning, "agent", "stdio"];
+  return ["--no-auto-update", "--trust", "--no-subagents", "--no-memory", "--model", id, ...reasoning, "agent", "stdio"];
 }
 
 export function spawnEnv(env: Record<string, string>, auth: Auth, home: string): Record<string, string> {
