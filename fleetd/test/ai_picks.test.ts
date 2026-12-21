@@ -446,4 +446,10 @@ test("ai_models_get names whose picks still use each model: the workspace's firs
   expect(row("claude-haiku-5-5")).toMatchObject({ enabled: false, pinned: true, usedBy: ["Alpha's agents", "Shop's lead and agents"] });
   expect(row("claude-sonnet-5-5")).toMatchObject({ pinned: true, usedBy: ["the workspace's agents"] });
   expect(row("claude-fable-5-2").usedBy).toBeUndefined();
+  // A caller who reads only another machine learns no bot's name or picks; the model still shows as pinned.
+  const elsewhere = { ...MEMBER, grants: [{ role: "read" as const, machines: ["lab-z"] }] };
+  const theirs = (await t.call<AiModelsGetOutput>("ai_models_get", {}, elsewhere)).companies.flatMap((c) => c.models);
+  expect(theirs.find((m) => m.id === "claude-haiku-5-5")).toMatchObject({ pinned: true });
+  expect(theirs.find((m) => m.id === "claude-haiku-5-5")?.usedBy).toBeUndefined();
+  expect(theirs.find((m) => m.id === "claude-sonnet-5-5")?.usedBy).toEqual(["the workspace's agents"]);
 });

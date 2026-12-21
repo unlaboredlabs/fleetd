@@ -28,7 +28,7 @@ import {
 import { accountKey } from "../../shared/account_key.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { CAP_CODEX, CAP_MODEL_TEST, CAP_MODEL_TEST_SIGNIN } from "../../shared/node_link.ts";
-import { requireRole } from "../api/grants.ts";
+import { readable, requireRole } from "../api/grants.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Caller, Registry } from "../api/registry.ts";
 import { executors } from "../executor/index.ts";
@@ -132,8 +132,8 @@ export function pinnedKeys(db: Database): Set<string> {
   );
 }
 
-/** Every saved pick on a model, with its bot's name (`usedBy`). */
-function pickUses(db: Database): PickUse[] {
+/** Every saved pick on a model, with its bot's name (`usedBy`) and machine. */
+function pickUses(db: Database): (PickUse & { machine: string })[] {
   return db
     .query<{ model: string; part: AiPickPart; m: string; p: string; title: string | null }, []>(
       `SELECT a.model, a.part, a.machine_id AS m, a.project_id AS p, json_extract(j.data, '$.title') AS title
@@ -141,7 +141,7 @@ function pickUses(db: Database): PickUse[] {
        WHERE a.model IS NOT NULL`,
     )
     .all()
-    .map((r) => ({ model: r.model, part: r.part, ...(r.p === "" ? {} : { bot: { key: `${r.m}/${r.p}`, name: r.title ?? r.p } }) }));
+    .map((r) => ({ model: r.model, part: r.part, machine: r.m, ...(r.p === "" ? {} : { bot: { key: `${r.m}/${r.p}`, name: r.title ?? r.p } }) }));
 }
 
 /** The models a workspace's or a bot's pick names at Ultrafast (`ai_picks.fast` 2). */
@@ -160,7 +160,10 @@ export function modelsView(hub: Hub, caller: Caller, served: ServedModels = cach
   const custom = new Set(s.custom());
   const all = allModels(hub, served);
   const enabled = enabledOf(all, s.overrides());
-  const users = usedBy(pickUses(hub.db.conn));
+  const uses = pickUses(hub.db.conn);
+  const pins = new Set(uses.map((u) => modelKey(u.model)));
+  // A bot's name and picks only to a caller who may read its machine; its pick still marks the model pinned.
+  const users = usedBy(uses.filter((u) => u.bot === undefined || readable(caller, u.machine)));
   const refused = refusedModels(hub.db.conn);
   const connected = connectedCompanies(hub);
   const ultrafast = ultrafastRuns(hub);
@@ -182,7 +185,7 @@ export function modelsView(hub: Hub, caller: Caller, served: ServedModels = cach
             ...model,
             enabled: enabled.has(key),
             ...(custom.has(m.id) ? { custom: true as const } : {}),
-            ...(used !== undefined ? { pinned: true as const } : {}),
+            ...(pins.has(key) ? { pinned: true as const } : {}),
             ...(asFast.has(m.id) && m.speeds?.includes("ultrafast") === true ? { ultrafastAsFast: true as const } : {}),
             ...(used !== undefined ? { usedBy: used } : {}),
           };
