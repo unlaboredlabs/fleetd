@@ -246,7 +246,9 @@ test.skipIf(!BINARY || !chrome)("agent-browser can click, fill and scroll refs a
     hostname: "127.0.0.1", port: 0, tls: testTls(),
     fetch: () => html(`<script>window.name='Widget'</script><label>Email or Phone Number<input id=email></label>
       <button onclick="this.textContent='Selected'">Continue</button>
-      <label>Notes<textarea oninput="this.setAttribute('aria-label', this.value === 'hello' ? 'Saved' : 'Notes')"></textarea></label>`),
+      <label>Notes<textarea oninput="this.setAttribute('aria-label', this.value === 'hello' ? 'Saved' : 'Notes')"></textarea></label>
+      ${'<button>Option</button>'.repeat(28)}
+      <a href="#other" onclick="event.preventDefault(); this.textContent='Other options'"><span>Try another way</span></a>`),
   });
   const login = `https://localhost:${widget.port}/`;
   const shell = Bun.serve({
@@ -295,8 +297,29 @@ test.skipIf(!BINARY || !chrome)("agent-browser can click, fill and scroll refs a
     const sealed = await run("snapshot", "-i");
     expect(sealed.text).toContain('textbox "Email or Phone Number"');
     expect(sealed.text).not.toContain(user);
-    expect((await run("get", "value", "#email")).code).not.toBe(0);
-    expect((await run("eval", "document.title")).code).not.toBe(0);
+    const link = sealed.text.match(/link "Try another way" \[ref=(e\d+)\]/)?.[1];
+    expect(link, sealed.text).toBeDefined();
+    for (const command of [["click", `@${link}`], ["hover", `@${link}`], ["press", "Tab"], ["scrollintoview", `@${link}`]]) {
+      const result = await run(...command);
+      expect(result.code, `${command.join(" ")}: ${result.text}`).toBe(0);
+    }
+    expect((await run("snapshot", "-i")).text).toContain('link "Other options"');
+    const scroll = await run("scroll", "up", "100", "-s", `@${link}`, "--json");
+    expect(scroll.code, scroll.text).toBe(0);
+    expect(scroll.text).toContain('"scrolled":true');
+    for (const command of [
+      ["get", "value", "#email"], ["eval", "document.title"], ["cookies", "get"], ["storage", "local", "get"], ["storage", "session", "get"],
+    ]) {
+      const result = await run(...command);
+      expect(result.code, command.join(" ")).not.toBe(0);
+      expect(result.text).toMatch(/denied|refused/);
+      expect(result.text).not.toContain(user);
+    }
+    for (const kind of ["text", "html"]) {
+      const result = await run("get", kind, "#email");
+      expect(result.code, result.text).toBe(0);
+      expect(result.text).not.toContain(user);
+    }
     const button = sealed.text.match(/button "Continue" \[ref=(e\d+)\]/)?.[1];
     const notes = sealed.text.match(/textbox "Notes" \[ref=(e\d+)\]/)?.[1];
     expect(button, sealed.text).toBeDefined();

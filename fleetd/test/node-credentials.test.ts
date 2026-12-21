@@ -41,7 +41,9 @@ test("the thorough scrub masks every form a page shows a value in, and a short v
 });
 
 test("a sealed session refuses whatever could carry a value off the page or tell it, and runs agent-browser's own scripts", () => {
+  const clickWorld = { frameId: "frame", worldName: "agent-browser-click", grantUniveralAccess: false };
   for (const [method, params] of [
+    ["Page.createIsolatedWorld", clickWorld],
     ["Runtime.evaluate", { expression: "document.title" }],
     ["Runtime.callFunctionOn", { functionDeclaration: "function() { return this.getAttribute('href'); }" }],
     ["Page.navigate", { url: "https://shop.example.test/" }],
@@ -52,6 +54,9 @@ test("a sealed session refuses whatever could carry a value off the page or tell
     expect(sealedRefusal(method, params)).toBeUndefined();
   }
   for (const [method, params, says] of [
+    ["Page.createIsolatedWorld", { ...clickWorld, grantUniveralAccess: true }, "Page.createIsolatedWorld is off"],
+    ["Page.createIsolatedWorld", { ...clickWorld, worldName: "another world" }, "Page.createIsolatedWorld is off"],
+    ["Page.createIsolatedWorld", { ...clickWorld, grantUniversalAccess: true }, "Page.createIsolatedWorld is off"],
     ["Runtime.evaluate", { expression: "btoa(document.querySelector('#pw').value)" }, "not one of agent-browser 0.45.1's own scripts"],
     ["Runtime.callFunctionOn", { functionDeclaration: "function() { return this.value; }" }, "not one of agent-browser 0.45.1's own scripts"],
     ["Runtime.evaluate", { expression: "document.title +" }, "not a script fleetd can read"],
