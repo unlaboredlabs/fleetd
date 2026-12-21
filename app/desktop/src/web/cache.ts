@@ -12,12 +12,12 @@
 // available (tests or restricted browsers), team payloads fall back to `storage`.
 
 const PREFIX = "fleetd.web.cache";
-const INDEX_KEY = PREFIX;
+export const CACHE_INDEX_KEY = PREFIX;
 const itemKey = (teamId: string) => `${PREFIX}.${teamId}`;
 
-const DB_NAME = "fleetd-web-cache";
+export const CACHE_DB_NAME = "fleetd-web-cache";
 const PREVIEWS_DB_NAME = "fleetd-previews";
-const STORE_NAME = "teams";
+export const CACHE_STORE_NAME = "teams";
 
 export type CacheStorage = Pick<Storage, "getItem" | "setItem" | "removeItem" | "key" | "length">;
 
@@ -28,7 +28,7 @@ interface Index {
 
 const readIndex = (storage: CacheStorage): Index | null => {
   try {
-    const raw: unknown = JSON.parse(storage.getItem(INDEX_KEY) ?? "null");
+    const raw: unknown = JSON.parse(storage.getItem(CACHE_INDEX_KEY) ?? "null");
     if (raw === null || typeof raw !== "object") return null;
     const { owner, teams } = raw as { owner?: unknown; teams?: unknown };
     if (typeof owner !== "string" || !Array.isArray(teams)) return null;
@@ -55,9 +55,9 @@ const openCacheDb = (idb: IDBFactory): CacheDb => {
   const connect = (): Promise<IDBDatabase> => {
     if (db !== null) return Promise.resolve(db);
     opening ??= new Promise<IDBDatabase>((resolve, reject) => {
-      const req = idb.open(DB_NAME, 1);
+      const req = idb.open(CACHE_DB_NAME, 1);
       req.onupgradeneeded = () => {
-        if (!req.result.objectStoreNames.contains(STORE_NAME)) req.result.createObjectStore(STORE_NAME);
+        if (!req.result.objectStoreNames.contains(CACHE_STORE_NAME)) req.result.createObjectStore(CACHE_STORE_NAME);
       };
       req.onsuccess = () => {
         const opened = req.result;
@@ -79,8 +79,8 @@ const openCacheDb = (idb: IDBFactory): CacheDb => {
   };
   const putOn = (opened: IDBDatabase, teamId: string, text: string): Promise<void> =>
     new Promise((resolve, reject) => {
-      const tx = opened.transaction(STORE_NAME, "readwrite");
-      tx.objectStore(STORE_NAME).put(text, teamId);
+      const tx = opened.transaction(CACHE_STORE_NAME, "readwrite");
+      tx.objectStore(CACHE_STORE_NAME).put(text, teamId);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error ?? new Error("IndexedDB write failed"));
       tx.onabort = () => reject(tx.error ?? new Error("IndexedDB write aborted"));
@@ -89,8 +89,8 @@ const openCacheDb = (idb: IDBFactory): CacheDb => {
     get: async (teamId) => {
       const opened = await connect();
       return new Promise<string | null>((resolve, reject) => {
-        const tx = opened.transaction(STORE_NAME, "readonly");
-        const req = tx.objectStore(STORE_NAME).get(teamId);
+        const tx = opened.transaction(CACHE_STORE_NAME, "readonly");
+        const req = tx.objectStore(CACHE_STORE_NAME).get(teamId);
         req.onsuccess = () => resolve(typeof req.result === "string" ? req.result : null);
         req.onerror = () => reject(req.error ?? new Error("IndexedDB read failed"));
       });
@@ -101,8 +101,8 @@ const openCacheDb = (idb: IDBFactory): CacheDb => {
       if (teamIds.length === 0) return;
       const opened = await connect();
       await new Promise<void>((resolve, reject) => {
-        const tx = opened.transaction(STORE_NAME, "readwrite");
-        const store = tx.objectStore(STORE_NAME);
+        const tx = opened.transaction(CACHE_STORE_NAME, "readwrite");
+        const store = tx.objectStore(CACHE_STORE_NAME);
         for (const id of teamIds) store.delete(id);
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error ?? new Error("IndexedDB delete failed"));
@@ -115,6 +115,20 @@ const openCacheDb = (idb: IDBFactory): CacheDb => {
       opening = null;
     },
   };
+};
+
+interface EarlyCachePrefetch {
+  readonly email: string;
+  readonly teamId: string;
+  readonly promise: Promise<string | null>;
+}
+
+const takeEarlyPrefetch = (email: string, kept: readonly string[]): { readonly teamId: string; readonly promise: Promise<string | null> } | null => {
+  const holder = globalThis as { fleetdCachePrefetch?: EarlyCachePrefetch | null };
+  const early = holder.fleetdCachePrefetch;
+  holder.fleetdCachePrefetch = null;
+  if (early === undefined || early === null) return null;
+  return early.email === email && kept.includes(early.teamId) ? { teamId: early.teamId, promise: early.promise } : null;
 };
 
 const deleteIdb = (name: string, idb: IDBFactory | undefined = runtimeIdb()): void => {
@@ -131,12 +145,13 @@ const deleteIdb = (name: string, idb: IDBFactory | undefined = runtimeIdb()): vo
  * team store, and the chat pictures' previews kept beside it (renderer/src/data/previews.ts).
  */
 export const clearWebCache = (storage: CacheStorage, idb: IDBFactory | undefined = runtimeIdb()): void => {
+  (globalThis as { fleetdCachePrefetch?: EarlyCachePrefetch | null }).fleetdCachePrefetch = null;
   deleteIdb(PREVIEWS_DB_NAME, idb);
-  deleteIdb(DB_NAME, idb);
+  deleteIdb(CACHE_DB_NAME, idb);
   const keys: string[] = [];
   for (let i = 0; i < storage.length; i++) {
     const key = storage.key(i);
-    if (key !== null && (key === INDEX_KEY || key.startsWith(`${PREFIX}.`))) keys.push(key);
+    if (key !== null && (key === CACHE_INDEX_KEY || key.startsWith(`${PREFIX}.`))) keys.push(key);
   }
   for (const key of keys) storage.removeItem(key);
 };
@@ -162,9 +177,9 @@ export const webCache = (
   const kept = (found?.owner === email ? found.teams : []).filter((t) => teams.includes(t));
   let cleared = false;
   const nextIndex = JSON.stringify({ owner: email, teams: kept });
-  if (storage.getItem(INDEX_KEY) !== nextIndex) {
+  if (storage.getItem(CACHE_INDEX_KEY) !== nextIndex) {
     try {
-      storage.setItem(INDEX_KEY, nextIndex);
+      storage.setItem(CACHE_INDEX_KEY, nextIndex);
     } catch {
       // The browser's storage is full: this page keeps no cache, and the page itself goes on.
       clearWebCache(storage, idb);
@@ -183,10 +198,12 @@ export const webCache = (
     return null;
   };
 
-  // Prefetch the first team's cache off-thread right away so it is ready by the time the renderer mounts.
+  // Adopt any early IndexedDB read started by first.ts on warm boot, else prefetch the first team off-thread now.
   const prefetched = new Map<string, Promise<string | null>>();
+  const early = cleared ? null : takeEarlyPrefetch(email, kept);
+  if (early !== null) prefetched.set(early.teamId, early.promise);
   const firstTeam = teams[0];
-  if (db !== null && firstTeam !== undefined && kept.includes(firstTeam)) {
+  if (db !== null && firstTeam !== undefined && kept.includes(firstTeam) && !prefetched.has(firstTeam)) {
     prefetched.set(
       firstTeam,
       db.get(firstTeam).catch(() => null),
@@ -219,7 +236,7 @@ export const webCache = (
       prefetched.delete(teamId);
       if (!index.teams.includes(teamId)) {
         try {
-          storage.setItem(INDEX_KEY, JSON.stringify({ owner: email, teams: [...index.teams, teamId] }));
+          storage.setItem(CACHE_INDEX_KEY, JSON.stringify({ owner: email, teams: [...index.teams, teamId] }));
         } catch {
           return;
         }

@@ -14,7 +14,6 @@
 //                        (renderer/src/web.ts)
 import type { FleetdApi } from "../preload/api";
 import type { LinkHandlerStatus, OpenTarget } from "../shared/app";
-import { framedPage } from "../shared/artifactPage";
 import { fromBase64 } from "../shared/base64";
 import type { CloudState, InstallGithubOutcome, InvitesOutcome } from "../shared/cloud";
 import { safeFileName } from "../shared/files";
@@ -25,19 +24,19 @@ import { readFile } from "../shared/transfer";
 import type { UpdatesState } from "../shared/updates";
 import type { KeyedTeam } from "../main/cloud/invites";
 
-// Invites, GitHub, billing and sign-in, asked for from Settings only: loaded on their first use, so their checks (zod) stay out
-// of the first load.
+// Invites, GitHub, billing, sign-in, vault and report framing: loaded on first use so they stay out of the first chat's load.
 const invites = () => import("../main/cloud/invites");
 const billing = () => import("../main/cloud/billing");
 const signin = () => import("../main/cloud/signin");
 const connector = () => import("../main/cloud/connector");
 const github = () => import("../main/cloud/github");
 const phone = () => import("../main/cloud/phone");
+const vault = () => import("../main/vault");
+const artifactPage = () => import("../shared/artifactPage");
 import { externalUrl } from "../main/external";
 import type { Transport } from "../main/hub/link";
 import { sessionHash } from "../shared/sessionHash";
 import { ErrorReports, reportOf, routeHub } from "../shared/errorReport";
-import { saveVaultItem, unlockVault } from "../main/vault";
 import { clearWebCache, keepSession, webCache, type CacheStorage } from "./cache";
 import { startScreen } from "../renderer/screens/start/kept";
 import { toHash } from "../renderer/screens/shell/routes";
@@ -312,7 +311,10 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
       // phone, hotel wifi) took a big report past the call's time limit. A cloud without it (404), or one that fails
       // it, gets the page uploaded as before; signed out is said as such.
       const byRef = source === undefined ? null : await webCall(deps.fetch, "POST", teamPath(team.id, "/web/frames/ref"), { json: { ...source, key } });
-      const answer = byRef !== null && (byRef.ok || byRef.signedOut === true) ? byRef : await webCall(deps.fetch, "POST", teamPath(team.id, "/web/frames"), { html: framedPage(html, key) });
+      const answer =
+        byRef !== null && (byRef.ok || byRef.signedOut === true)
+          ? byRef
+          : await webCall(deps.fetch, "POST", teamPath(team.id, "/web/frames"), { html: (await artifactPage()).framedPage(html, key) });
       if (!answer.ok) throw new Error(answer.signedOut === true ? "Signed out." : answer.failure.message);
       const url = frameUrl(answer.body, deps.origin);
       if (url === null) throw new Error("fleetd cloud answered with no address to show the report at.");
@@ -330,11 +332,11 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
       onePassword: (hub, request) => secrets().then((s) => s.submitOnePassword(request, call(hub))),
     },
     vault: {
-      save: (hub, request) => saveVaultItem(request, call(hub)),
+      save: (hub, request) => vault().then((v) => v.saveVaultItem(request, call(hub))),
       // A value is shown only behind Touch ID or Face ID, in the desktop and phone apps.
       reveal: () => Promise.resolve({ ok: false, error: desktopOnly }),
       copy: () => Promise.resolve({ ok: false, error: desktopOnly }),
-      unlock: (hub, request) => unlockVault(request, call(hub)),
+      unlock: (hub, request) => vault().then((v) => v.unlockVault(request, call(hub))),
     },
     github: {
       createApp: () => Promise.resolve({ ok: false, error: desktopOnly }),

@@ -40,8 +40,27 @@ const kindOf = (request, origin) => {
   return "page";
 };
 
+/** Cache open handles per CacheStorage instance so rapid /assets/* fetches avoid repeated caches.open() IPCs. */
+const cacheHandles = new WeakMap();
+const openCache = (caches, name) => {
+  let byName = cacheHandles.get(caches);
+  if (!byName) {
+    byName = new Map();
+    cacheHandles.set(caches, byName);
+  }
+  let pending = byName.get(name);
+  if (!pending) {
+    pending = Promise.resolve(caches.open(name)).catch((err) => {
+      byName.delete(name);
+      throw err;
+    });
+    byName.set(name, pending);
+  }
+  return pending;
+};
+
 const asset = async (caches, fetch, request) => {
-  const cache = await caches.open(ASSETS);
+  const cache = await openCache(caches, ASSETS);
   const kept = await cache.match(request);
   if (kept) return kept;
   const fresh = await fetch(request);
@@ -64,11 +83,11 @@ const refresh = async (caches, fetch, answer) => {
   const fresh = answer ?? (await fetch(INDEX, { cache: "no-store" }));
   if (!fresh.ok) return null;
   const html = await fresh.clone().text();
-  const shell = await caches.open(SHELL);
+  const shell = await openCache(caches, SHELL);
   const was = await shell.match(INDEX);
   const old = was ? await was.text() : "";
   if (old === html) return null;
-  const assets = await caches.open(ASSETS);
+  const assets = await openCache(caches, ASSETS);
   const have = await cachedPaths(assets);
   const wanted = namedIn(html);
   const missing = wanted.filter((p) => !have.has(p));
@@ -95,7 +114,7 @@ const refresh = async (caches, fetch, answer) => {
 
 /** The kept index when every file it names is kept too, else null. */
 const keptWhole = async (caches) => {
-  const [shell, assets] = await Promise.all([caches.open(SHELL), caches.open(ASSETS)]);
+  const [shell, assets] = await Promise.all([openCache(caches, SHELL), openCache(caches, ASSETS)]);
   const kept = await shell.match(INDEX);
   if (!kept) return null;
   const [html, have] = await Promise.all([kept.clone().text(), cachedPaths(assets)]);

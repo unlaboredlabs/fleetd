@@ -168,4 +168,22 @@ describe("the kept account", () => {
     expect(idb.deleted).toContain("fleetd-web-cache");
     expect(idb.deleted).toContain("fleetd-previews");
   });
+
+  it("adopts first.ts's early prefetch for the matching owner and rejects mismatched owners", async () => {
+    const storage = memory();
+    const idb = fakeIdb();
+    storage.setItem("fleetd.web.cache", JSON.stringify({ owner: LEA.email, teams: ["t1"] }));
+
+    const holder = globalThis as { fleetdCachePrefetch?: { email: string; teamId: string; promise: Promise<string | null> } | null };
+    holder.fleetdCachePrefetch = { email: LEA.email, teamId: "t1", promise: Promise.resolve("early-payload") };
+    const matched = webCache(storage, LEA.email, ["t1"], idb.factory);
+    expect(await matched.read("t1")).toBe("early-payload");
+    expect(idb.counts().getCount).toBe(0);
+
+    // A prefetch belonging to another email is discarded and never returned.
+    holder.fleetdCachePrefetch = { email: "other@example.com", teamId: "t1", promise: Promise.resolve("other-secret") };
+    const other = webCache(storage, LEA.email, ["t1"], idb.factory);
+    expect(await other.read("t1")).toBeNull();
+    holder.fleetdCachePrefetch = null;
+  });
 });
