@@ -173,7 +173,7 @@ interface Stamp {
 const stamps = new Map<string, Stamp>();
 const STAMPS_KEPT = 10_000;
 const stampOf = (iso: string, nowMs: number, timeZone?: string): Stamp => {
-  const key = `${timeZone ?? ""} ${iso}`;
+  const key = timeZone === undefined ? iso : `${timeZone} ${iso}`;
   const kept = stamps.get(key);
   if (kept !== undefined) return kept;
   const ms = msOf(iso, nowMs);
@@ -212,8 +212,10 @@ const DAY_LABELS_KEPT = 2_000;
 
 /** "Today", "Yesterday", or "Mon 19 Oct" (with the year when it isn't this year's). */
 export function dayLabel(iso: string, nowMs: number, timeZone?: string): string {
-  const stamp = stampOf(iso, nowMs, timeZone);
-  const ref = dayRefOf(nowMs, timeZone);
+  return labelOf(stampOf(iso, nowMs, timeZone), dayRefOf(nowMs, timeZone), timeZone);
+}
+
+function labelOf(stamp: Stamp, ref: DayRef, timeZone?: string): string {
   if (stamp.day === ref.today) return "Today";
   if (stamp.day === ref.yesterday) return "Yesterday";
   const sameYear = stamp.day.slice(0, 4) === ref.year;
@@ -285,18 +287,12 @@ export function chatRows(i: RowsInput): Row[] {
   const reply = turn === undefined ? -1 : i.items.findLastIndex((item) => item.author === "lead" && item.kind === "message" && item.state !== "streaming" && inTurn(item));
   const worked = turn === undefined ? undefined : `Worked for ${workedFor(turn.ms ?? turn.until - turn.since)}`;
   // Compute today/yesterday keys once per call instead of per day divider.
-  const todayDay = formatter("day", i.timeZone).format(i.nowMs);
-  const yesterdayDay = formatter("day", i.timeZone).format(i.nowMs - 86_400_000);
-  const todayYear = todayDay.slice(0, 4);
-  const fastDayLabel = (at: Stamp): string => {
-    if (at.day === todayDay) return "Today";
-    if (at.day === yesterdayDay) return "Yesterday";
-    return formatter(at.day.slice(0, 4) === todayYear ? "label" : "labelYear", i.timeZone)
-      .format(at.ms)
-      .replace(",", "");
-  };
+  const ref = dayRefOf(i.nowMs, i.timeZone);
   // A day's line and a pause's say the same: the day and the time ("Today 10:27 AM"), never a day and then a time.
-  const stampLabel = (at: Stamp) => (at.clock === "" ? fastDayLabel(at) : `${fastDayLabel(at)} ${at.clock}`);
+  const stampLabel = (at: Stamp) => {
+    const label = labelOf(at, ref, i.timeZone);
+    return at.clock === "" ? label : `${label} ${at.clock}`;
+  };
   const day = (at: Stamp) => {
     const d = at.day;
     if (d === lastDay) return;

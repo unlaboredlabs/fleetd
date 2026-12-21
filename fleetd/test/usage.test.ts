@@ -366,6 +366,29 @@ describe("the service", () => {
 });
 
 describe("the hub's tools and lead call", () => {
+  test("startup replays whole failures and only a matching successful turn restores each account", async () => {
+    const { hub } = kit(T0);
+    const log = events(hub);
+    const model = "gpt-6.3-astra";
+    const error = { class: "invalid_request", message: "out of credits" };
+    const thread = { machineId: "devbox", threadId: "writer", summary: "turn" };
+    const local = { model };
+    const assigned = { model, usageAccount: "openai:hub" };
+    log.append({ ...thread, at: isoMs(T0 - 5), type: "thread.failed", data: { ...local, error } });
+    log.append({ ...thread, at: isoMs(T0 - 4), type: "thread.failed", data: { ...assigned, error } });
+    log.append({ ...thread, at: isoMs(T0 - 3), type: "thread.started", data: assigned });
+    log.append({ ...thread, at: isoMs(T0 - 2), type: "thread.completed", data: local });
+    log.append({ ...thread, at: isoMs(T0 - 1), type: "thread.completed", data: assigned });
+    const meter = usage(hub);
+    await meter.serve(AbortSignal.abort());
+    expect(meter.outOfCapacity("devbox", "openai:hub", model)).toBeFalse();
+    expect(meter.outOfCapacity("devbox", "openai:local", model)).toBeTrue();
+    log.append({ ...thread, at: isoMs(T0), type: "thread.started", data: local });
+    log.append({ ...thread, at: isoMs(T0 + 1), type: "thread.completed", data: local });
+    await meter.drain();
+    expect(meter.outOfCapacity("devbox", "openai:local", model)).toBeFalse();
+  });
+
   test("usage_status and usage_resume over the hub, and a lead's resume on any machine of its workspace, once per 10 minutes each", async () => {
     const { hub, tools, clock, ok, refused } = kit(T0);
     register(tools);

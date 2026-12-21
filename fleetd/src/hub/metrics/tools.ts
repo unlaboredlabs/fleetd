@@ -193,15 +193,15 @@ export async function metricsGet(hub: Hub, caller: Caller, input: import("../../
   // The big reads, off the event loop: landed changes of both periods, and touches up to a review's credit past
   // `until` (one recorded then may have started before it).
   const [mergeSql, mergeParams] = store.mergesSql(prevSince, until, repos);
-  const [touchSql, touchParams] = store.touchesSql(prevSince, until + REVIEW_MAX_MS, p ? { project: p, repos } : undefined);
+  const [touchSql, touchParams] = store.touchesSql(prevSince, until + REVIEW_MAX_MS, p ? { project: p, repos } : undefined, "chart");
   const [pipeSql, pipeParams] = pipelineSql(prevSince, until);
   const [mergeAnswer, touchAnswer, pipeAnswer] = await Promise.all([
     hub.db.read<{ j: string }>(store.asJson(mergeSql, store.MERGE_COLUMN_LIST), mergeParams),
-    hub.db.read<{ j: string }>(store.asJson(touchSql, store.TOUCH_COLUMN_LIST), touchParams),
+    hub.db.read<{ j: string }>(touchSql, touchParams),
     hub.db.read<{ j: string }>(store.asJson(pipeSql, PIPELINE_COLUMN_LIST), pipeParams),
   ]);
   const rows = store.fromJson(mergeAnswer).map(store.mergeOfValues);
-  const touches = store.fromJson(touchAnswer).map(store.touchOfValues).filter((t) => {
+  const touches = store.fromJson(touchAnswer).map(store.chartTouch).filter((t) => {
     const onRepo = t.repo !== undefined && projects.has(t.repo);
     if (onRepo) return attributed(t, ids);
     const project = t.machineId !== undefined && t.projectId !== undefined;

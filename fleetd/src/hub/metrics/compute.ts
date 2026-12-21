@@ -17,7 +17,7 @@ import type {
 } from "../../shared/contracts.ts";
 import { isoMs } from "../store/time.ts";
 import * as human from "./human.ts";
-import { type MergeRow, SKIPPED, type TouchRow } from "./rows.ts";
+import { type ChartTouch, type MergeRow, SKIPPED } from "./rows.ts";
 import { addDays, dateText, dayStart, type LocalDate, localDate } from "./zone.ts";
 
 /** The day list's bound: a range is clamped to this many calendar days in its zone. */
@@ -204,30 +204,35 @@ function perDay(s: Stats, ds: Day[]): number {
 }
 
 /** A range's rows (landed and skipped), the person's touches around it, and its days. */
-export type Period = { rows: MergeRow[]; touches: TouchRow[]; days: Day[] };
+export type Period = { rows: MergeRow[]; touches: ChartTouch[]; days: Day[] };
 
 function bounds(p: Period): [number, number] {
   return [p.days[0]?.start ?? 0, p.days[p.days.length - 1]?.end ?? 0];
 }
 
 /** The spans of the touches `keep` admits, cut to the period. */
-function spans(p: Period, keep: (t: TouchRow) => boolean): human.Span[] {
+function spans(p: Period, keep: (t: ChartTouch) => boolean): human.Span[] {
   const [from, to] = bounds(p);
-  return human.clip(
-    p.touches.filter(keep).map(human.span),
-    from,
-    to,
-  );
+  const clipped: human.Span[] = [];
+  for (const touch of p.touches) {
+    if (!keep(touch)) continue;
+    const span = human.span(touch);
+    span.start = Math.max(span.start, from);
+    span.end = Math.min(span.end, to);
+    if (span.end > span.start) clipped.push(span);
+  }
+  return clipped;
 }
 
 export type HumanMinutes = { fleetd: human.Minutes; outside: human.Minutes; fleetdPieces: human.Span[] };
 
 export function humanMinutes(p: Period): HumanMinutes {
   const fleetd = spans(p, (t) => !t.outside);
+  const fleetdPieces = human.sessions(fleetd, human.BRIDGE_MS);
   return {
-    fleetd: human.minutes(fleetd),
+    fleetd: { totalMs: human.total(fleetdPieces), lowMs: human.total(human.sessions(fleetd, 0)) },
     outside: human.minutes(spans(p, (t) => t.outside)),
-    fleetdPieces: human.sessions(fleetd, human.BRIDGE_MS),
+    fleetdPieces,
   };
 }
 
@@ -298,7 +303,7 @@ export function tiles(cur: Period, previous?: Period): MetricsTiles {
       spark: sl.map(({ slice, stats }) => {
         const from = slice[0]!.start;
         const to = slice[slice.length - 1]!.end;
-        const ms = human.within(h.fleetdPieces, from, to);
+        const ms = human.withinSessions(h.fleetdPieces, from, to);
         return point(from, perPr(ms, stats.madeByFleetd()));
       }),
     },
@@ -355,7 +360,7 @@ export function dayList(p: Period): MetricsDay[] {
     const dayTouches = perDayTouches[i]!;
     const touchBySource = new Map<string, number>();
     for (const t of dayTouches) {
-      const src = human.span(t).source;
+      const src = human.TOUCH_SOURCE[t.kind] ?? "other";
       touchBySource.set(src, (touchBySource.get(src) ?? 0) + 1);
     }
     return {
@@ -363,7 +368,7 @@ export function dayList(p: Period): MetricsDay[] {
       merged: Stats.of(rows).counts(),
       notCounted: SKIP_ORDER.filter((w) => skipped.has(w)).map((why) => ({ why, n: count(skipped.get(why)!) })),
       human: human.HUMAN_SOURCES.flatMap((source) => {
-        const ms = human.within(bySource.get(source)!, d.start, d.end);
+        const ms = human.withinSessions(bySource.get(source)!, d.start, d.end);
         const touches = touchBySource.get(source) ?? 0;
         return ms > 0 || touches > 0 ? [{ source, ms: count(ms), touches: count(touches) }] : [];
       }),
@@ -378,7 +383,7 @@ const projectRef = (m: string, p: string): ProjectRef | undefined =>
 /** The person's touches on each PR: "repo#pr" → touches. */
 export type PrTouches = Map<string, number>;
 
-export function prTouches(touches: TouchRow[]): PrTouches {
+export function prTouches(touches: ChartTouch[]): PrTouches {
   const out: PrTouches = new Map();
   for (const t of touches) {
     if (t.repo !== undefined && t.prNumber !== undefined) {
@@ -485,8 +490,8 @@ export function repoRows(p: Period, projects: Projects): MetricsRepoRow[] {
       list.push(repo);
     }
   }
-  const touchesOf = new Map<string, TouchRow[]>();
-  const add = (repo: string, t: TouchRow) => {
+  const touchesOf = new Map<string, ChartTouch[]>();
+  const add = (repo: string, t: ChartTouch) => {
     let list = touchesOf.get(repo);
     if (!list) touchesOf.set(repo, (list = []));
     list.push(t);
@@ -515,7 +520,7 @@ export function repoRows(p: Period, projects: Projects): MetricsRepoRow[] {
       mergedPerDay: num(perDay(s, p.days)),
       n: count(s.n()),
       ...opt("orderToMergedMedianMs", median(s.orderMs)),
-      ...opt("humanPerPrMs", perPr(human.minutes(own).totalMs, s.madeByFleetd())),
+      ...opt("humanPerPrMs", perPr(human.total(human.sessions(own, human.BRIDGE_MS)), s.madeByFleetd())),
       ...opt("throughFleetdPct", s.pct() === undefined ? undefined : num(s.pct()!)),
       spark: spark(rows, p.days, (x, d) => perDay(x, d)),
     });

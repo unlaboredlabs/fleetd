@@ -5,7 +5,7 @@ import type { Database } from "bun:sqlite";
 import type { ProjectRef } from "../../shared/contracts.ts";
 import { ROLLUP_DAYS } from "../time/store.ts";
 import { prune as pruneReviews } from "./escapes_store.ts";
-import { DAY_MS, type MergeRow, type TouchRow } from "./rows.ts";
+import { type ChartTouch, DAY_MS, type MergeRow, type TouchRow } from "./rows.ts";
 
 export { DAY_MS, githubRemote, type MergeRow, SKIPPED, type TouchRow, trainRepo } from "./rows.ts";
 
@@ -233,20 +233,21 @@ export function mergeOfValues(v: unknown[]): MergeRow {
   return m;
 }
 
-/** A row of TOUCH_COLUMN_LIST's values, as `touchOf` reads the same columns by name. */
-export function touchOfValues(v: unknown[]): TouchRow {
-  const t: TouchRow = {
-    src: v[0] as string,
-    srcKey: v[1] as string,
-    kind: v[2] as string,
-    atMs: v[3] as number,
-    creditMs: v[4] as number,
-    estimated: v[12] !== 0,
-    outside: v[13] !== 0,
+const CHART_TOUCH = "json_array(kind, at_ms, credit_ms, end_ms, machine_id, project_id, repo, pr_number, key_id, outside)";
+
+export function chartTouch(values: unknown[]): ChartTouch {
+  return {
+    kind: values[0] as string,
+    atMs: values[1] as number,
+    creditMs: values[2] as number,
+    endMs: (values[3] as number | null) ?? undefined,
+    machineId: (values[4] as string | null) ?? undefined,
+    projectId: (values[5] as string | null) ?? undefined,
+    repo: (values[6] as string | null) ?? undefined,
+    prNumber: (values[7] as number | null) ?? undefined,
+    keyId: (values[8] as string | null) ?? undefined,
+    outside: values[9] !== 0,
   };
-  const keys: [number, keyof TouchRow][] = [[5, "endMs"], [6, "machineId"], [7, "projectId"], [8, "repo"], [9, "workstreamId"], [10, "prNumber"], [11, "keyId"]];
-  for (const [i, k] of keys) if (v[i] !== null) (t as Record<string, unknown>)[k] = v[i];
-  return t;
 }
 
 export const MERGE_COLUMN_LIST = MERGE_COLUMNS;
@@ -349,10 +350,13 @@ type TouchSql = {
 };
 
 /** Touches recorded in `[since, until)`, optionally on a project or any of its repos, oldest first. */
-export function touchesSql(sinceMs: number, untilMs: number, scope?: { project: ProjectRef; repos: string[] }): [string, (number | string)[]] {
+export function touchesSql(sinceMs: number, untilMs: number, scope?: { project: ProjectRef; repos: string[] }, format: "rows" | "chart" = "rows"): [string, (number | string)[]] {
+  const chart = format === "chart";
   const filter = scope ? " AND ((machine_id = ?3 AND project_id = ?4) OR repo IN (SELECT value FROM json_each(?5)))" : "";
+  const index = chart && !scope ? " INDEXED BY metric_touch_chart" : "";
+  const rows = `SELECT ${chart ? `${CHART_TOUCH} AS packed` : TOUCH_COLUMN_LIST} FROM metric_touches${index} WHERE at_ms >= ?1 AND at_ms < ?2${filter} ORDER BY at_ms, id`;
   return [
-    `SELECT ${TOUCH_COLUMN_LIST} FROM metric_touches WHERE at_ms >= ?1 AND at_ms < ?2${filter} ORDER BY at_ms, id`,
+    chart ? `SELECT '[' || COALESCE(group_concat(packed), '') || ']' AS j FROM (${rows})` : rows,
     scope ? [sinceMs, untilMs, scope.project.machineId, scope.project.projectId, JSON.stringify(scope.repos)] : [sinceMs, untilMs],
   ];
 }

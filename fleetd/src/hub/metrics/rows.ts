@@ -68,3 +68,5 @@ export type TouchRow = {
   /** On work fleetd didn't write. */
   outside: boolean;
 };
+
+export type ChartTouch = Omit<TouchRow, "src" | "srcKey" | "workstreamId" | "estimated">;

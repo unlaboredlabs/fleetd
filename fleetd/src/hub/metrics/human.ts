@@ -2,7 +2,7 @@
 // least time its act could take, as the interval before it was recorded. Touches less than BRIDGE_MS apart join one
 // session, and the minutes are the union of the sessions; the low bound is the union of the credits alone.
 import type { HumanSource } from "../../shared/contracts.ts";
-import type { TouchRow } from "./rows.ts";
+import type { ChartTouch } from "./rows.ts";
 
 export const MINUTE_MS = 60_000;
 /** Touches closer than this join one session; the gap between them counts. */
@@ -69,13 +69,13 @@ export class Identities {
 const ON_HOST = new Set(["host.review", "host.comment", "merge.by_hand", "commit"]);
 
 /** Whether a touch is the person's own: one read from the git host only when its account is one of theirs. */
-export const attributed = (t: TouchRow, ids: Identities) => !ON_HOST.has(t.kind) || (t.keyId !== undefined && ids.has(t.keyId));
+export const attributed = (t: ChartTouch, ids: Identities) => !ON_HOST.has(t.kind) || (t.keyId !== undefined && ids.has(t.keyId));
 
 /** One touch's interval, cut to a range. */
 export type Span = { start: number; end: number; source: HumanSource };
 
 /** A touch's interval: the credit before it was recorded, or an observed interval as it is. */
-export function span(t: TouchRow): Span {
+export function span(t: ChartTouch): Span {
   const source = TOUCH_SOURCE[t.kind] ?? "other";
   return t.endMs !== undefined
     ? { start: t.atMs, end: Math.max(t.endMs, t.atMs), source }
@@ -125,3 +125,20 @@ export const minutes = (spans: Span[]): Minutes => ({
 /** The part of `pieces` inside `[from, to)`. */
 export const within = (pieces: Span[], from: number, to: number) =>
   pieces.reduce((sum, p) => sum + Math.max(Math.min(p.end, to) - Math.max(p.start, from), 0), 0);
+
+export function withinSessions(pieces: Span[], from: number, to: number): number {
+  let first = 0;
+  let end = pieces.length;
+  while (first < end) {
+    const mid = (first + end) >> 1;
+    if (pieces[mid]!.end <= from) first = mid + 1;
+    else end = mid;
+  }
+  let sum = 0;
+  for (let index = first; index < pieces.length; index++) {
+    const piece = pieces[index]!;
+    if (piece.start >= to) break;
+    sum += Math.max(Math.min(piece.end, to) - Math.max(piece.start, from), 0);
+  }
+  return sum;
+}
