@@ -207,6 +207,30 @@ test("workspace_usage reports per-lane Review cost across Claude, Google Antigra
   expect((await call(kit, 7)).review!.costUsd).toBe(0.4025);
 });
 
+test("review totals survive new counts but expire at local midnight and include runs once their start passes", async () => {
+  const kit = seeded(0);
+  const tz = "Asia/Kathmandu";
+  const db = kit.hub.db.conn;
+  const { since, end } = period({ now: kit.now, days: 7, tz });
+  const insert = db.query(`INSERT INTO time_spans (src, src_key, kind, cat, start_ms, end_ms, lane, role, status)
+    VALUES ('n:devbox', ?, 1, 2, ?, ?, 'thread:devbox/s', 'reviewer', 0)`);
+  insert.run("old", since, since + 100);
+  const read = () => call(kit, 7, tz);
+  expect((await read()).review?.agentMs).toBe(100);
+  db.query("INSERT INTO usage_facts(kind, key, machine_id, project_id, at_ms) VALUES ('message', 'new', 'devbox', 'app', ?)").run(kit.now - 1);
+  const updated = await read();
+  expect(updated.review?.agentMs).toBe(100);
+  expect(updated.total.messages).toBe(1);
+  kit.clock.ms = end;
+  expect((await read()).review).toBeUndefined();
+  insert.run("current", end, end + 200);
+  insert.run("future", end + 500, end + 800);
+  kit.clock.advance(500);
+  expect((await read()).review?.agentMs).toBe(200);
+  kit.clock.advance(500);
+  expect((await read()).review?.agentMs).toBe(500);
+});
+
 test("workspace_usage cache invalidates when a merge is reclassified in place", async () => {
   const { hub, clock, call: rpc, device } = testHub();
   const admin = device([{ role: "admin", machines: "*" }]);

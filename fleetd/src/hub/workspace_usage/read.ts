@@ -190,7 +190,7 @@ function counts(q: Read, prevSince: number, since: number, until: number) {
   );
 }
 
-export async function readWithFacts(q: Read, i: Inputs, cached?: { cutoff: number; history?: Rows["facts"]; recent?: Rows["facts"] }) {
+export async function readWithFacts(q: Read, i: Inputs, cached?: { cutoff: number; history?: Rows["facts"]; recent?: Rows["facts"]; review?: WorkspaceUsageReview }) {
   const frame = period(i);
   const { since, prevSince, until } = frame;
   const cutoff = cached?.cutoff ?? until;
@@ -238,7 +238,7 @@ export async function readWithFacts(q: Read, i: Inputs, cached?: { cutoff: numbe
        WHERE type = 'usage.key_fallback' AND created_ms >= ?1 AND created_ms <= ?2 ORDER BY seq DESC LIMIT ${KEY_FALLBACKS}`,
       [until - KEY_FALLBACK_DAYS * DAY_MS, until],
     ),
-    q<ReviewSpanRow>(
+    cached?.review ? [] : q<ReviewSpanRow>(
       `SELECT COALESCE(json_extract(s.extra, '$.model'), p.model) AS model, s.profile,
               MAX(0, COALESCE(s.end_ms, s.start_ms) - s.start_ms) AS ms, s.extra
        FROM time_spans s LEFT JOIN profiles p ON p.name = s.profile
@@ -254,11 +254,11 @@ export async function readWithFacts(q: Read, i: Inputs, cached?: { cutoff: numbe
     }
     return 0;
   });
-  return { history, recent, out: assemble({ facts, perDay, merges, fleetMs, botMs, personMs, now, keyFallbacks, reviewSpans }, i, frame) };
+  return { history, recent, out: assemble({ facts, perDay, merges, fleetMs, botMs, personMs, now, keyFallbacks, reviewSpans }, i, frame, cached?.review) };
 }
 
 /** The page's answer from the rows: the same figures wherever the rows came from. */
-export function assemble(rows: Rows, i: Inputs, frame: Frame): WorkspaceUsageOutput {
+export function assemble(rows: Rows, i: Inputs, frame: Frame, review = reviewUsage(rows.reviewSpans ?? [])): WorkspaceUsageOutput {
   const { facts, perDay, merges, fleetMs, botMs, personMs, now } = rows;
   const { since, until, dates, bounds, periodDays } = frame;
   const people = new Tally();
@@ -349,7 +349,6 @@ export function assemble(rows: Rows, i: Inputs, frame: Frame): WorkspaceUsageOut
     .sort((a, b) => b.counts.agentMs - a.counts.agentMs || b.counts.orders - a.counts.orders || a.name.localeCompare(b.name));
 
   const fallbacks = keyFallbackLines(rows.keyFallbacks ?? [], i.people);
-  const review = reviewUsage(rows.reviewSpans ?? []);
   return {
     bots: usage,
     days,
