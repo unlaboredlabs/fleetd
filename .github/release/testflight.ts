@@ -83,14 +83,18 @@ async function api(path: string): Promise<Json> {
   return (await res.json()) as Json;
 }
 
+let cachedAppId: string | undefined;
 /** The app's newest builds, newest upload first. */
 async function builds(limit = 10): Promise<Build[]> {
-  const bundle = process.env.FLEETD_APP_ID || "sh.fleetd.app";
-  const apps = (await api(`/v1/apps?filter[bundleId]=${encodeURIComponent(bundle)}&fields[apps]=bundleId`)).data as Resource[];
-  const app = apps.find((a) => a.attributes?.bundleId === bundle);
-  if (!app) throw new Error(`App Store Connect has no app ${bundle}`);
+  if (cachedAppId === undefined) {
+    const bundle = process.env.FLEETD_APP_ID || "sh.fleetd.app";
+    const apps = (await api(`/v1/apps?filter[bundleId]=${encodeURIComponent(bundle)}&fields[apps]=bundleId`)).data as Resource[];
+    const app = apps.find((a) => a.attributes?.bundleId === bundle);
+    if (!app) throw new Error(`App Store Connect has no app ${bundle}`);
+    cachedAppId = app.id;
+  }
   const q = [
-    `filter[app]=${app.id}`,
+    `filter[app]=${cachedAppId}`,
     "sort=-uploadedDate",
     `limit=${limit}`,
     "include=buildBetaDetail,preReleaseVersion",
@@ -151,7 +155,7 @@ async function main(argv: string[]): Promise<number> {
         last = `processing ${b.processing.toLowerCase()}, internal testing ${b.internal.toLowerCase().replaceAll("_", " ")}`;
       }
       console.error(`build ${arg}: ${last}`);
-      await Bun.sleep(30_000);
+      await Bun.sleep(Number(process.env.TESTFLIGHT_POLL_MS ?? 10_000));
     }
     console.log(`::error::TestFlight build ${arg} wasn't ready for testers in time (${last}).`);
     return 1;

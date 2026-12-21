@@ -13,22 +13,26 @@ set -euo pipefail
 repo="${GITHUB_REPOSITORY:-unlaboredlabs/fleetd}"
 url="http://127.0.0.1:$PORT"
 
+# Start downloading the CLI in parallel with enabling systemd linger and waiting for the user bus.
+mkdir -p "$HOME/.fleetd/bin" "$HOME/.local/bin"
+(
+  curl -fsSL --retry 5 -o "$HOME/.fleetd/bin/fleetd" "https://github.com/$repo/releases/download/build-$FROM_BUILD/$FROM_ASSET"
+  echo "$FROM_SHA256  $HOME/.fleetd/bin/fleetd" | sha256sum -c -
+  chmod 755 "$HOME/.fleetd/bin/fleetd"
+  ln -sfn "$HOME/.fleetd/bin/fleetd" "$HOME/.local/bin/fleetd"
+) &
+p_cli=$!
+
 # The user's own systemd manager, kept running without a login (linger), as `fleetd init` asks of a worker.
 sudo loginctl enable-linger "$USER"
 export XDG_RUNTIME_DIR="/run/user/$(id -u)"
 export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
-for _ in $(seq 1 60); do
+for _ in $(seq 1 300); do
   [ -S "$XDG_RUNTIME_DIR/bus" ] && systemctl --user show-environment >/dev/null 2>&1 && break
-  sleep 1
+  sleep 0.2
 done
 systemctl --user show-environment >/dev/null
-
-# The CLI, checked against rollout.json's sha256, where site/install.sh puts it.
-mkdir -p "$HOME/.fleetd/bin" "$HOME/.local/bin"
-curl -fsSL --retry 5 -o "$HOME/.fleetd/bin/fleetd" "https://github.com/$repo/releases/download/build-$FROM_BUILD/$FROM_ASSET"
-echo "$FROM_SHA256  $HOME/.fleetd/bin/fleetd" | sha256sum -c -
-chmod 755 "$HOME/.fleetd/bin/fleetd"
-ln -sfn "$HOME/.fleetd/bin/fleetd" "$HOME/.local/bin/fleetd"
+wait "$p_cli"
 export PATH="$HOME/.local/bin:$PATH"
 
 # Claude Code's stand-in: a version in fleetd's range, and an install that only notes the version it was asked for.
@@ -46,7 +50,7 @@ chmod 755 "$HOME/.local/bin/claude"
 fleetd --version
 identity="fleetd first ring <first-ring@users.noreply.github.com>"
 fleetd init --listen "127.0.0.1:$PORT" --git-identity "$identity" </dev/null
-for _ in $(seq 1 60); do curl -fsS "$url/healthz" >/dev/null 2>&1 && break; sleep 1; done
+for _ in $(seq 1 300); do curl -fsS "$url/healthz" >/dev/null 2>&1 && break; sleep 0.2; done
 curl -fsS "$url/healthz" >/dev/null
 
 # This machine as the workspace's worker, by the line Add machine shows.

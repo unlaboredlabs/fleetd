@@ -15,6 +15,15 @@ prev_dir="$1"
 head="$2"
 since="$(jq -r '.commit // empty' "$prev_dir/release.json" 2>/dev/null || true)"
 range=("$head" -n 50)
+if [ -n "$since" ]; then
+  if ! git merge-base --is-ancestor "$since" "$head" 2>/dev/null && [ "$(git rev-parse --is-shallow-repository 2>/dev/null || echo false)" = true ]; then
+    # Shallow checkouts (e.g. fetch-depth: 60) deepen on demand only when more than 60 commits merged since the last build.
+    git fetch -q --no-tags --deepen=250 origin "$head" 2>/dev/null || true
+    if ! git merge-base --is-ancestor "$since" "$head" 2>/dev/null; then
+      git fetch -q --no-tags --unshallow origin 2>/dev/null || true
+    fi
+  fi
+fi
 if [ -n "$since" ] && git merge-base --is-ancestor "$since" "$head" 2>/dev/null; then
   range=("$since..$head")
 else
@@ -23,11 +32,32 @@ fi
 older='[]'
 if [ -s "$prev_dir/changes.json" ]; then older="$(jq -c '.changes // []' "$prev_dir/changes.json")"; fi
 
-TZ=UTC git log --first-parent --date=format-local:%Y-%m-%dT%H:%M:%SZ --format='%H%x1f%cd%x1f%s' "${range[@]}" |
-  while IFS=$'\x1f' read -r commit date subject; do
-    areas="$(git diff-tree --no-commit-id --name-only -r --root -m --first-parent "$commit" |
-      awk '{ print /^app\// ? "app" : /^(crates|fleetd|experimental\/bun)\// ? "hub" : "other" }' | sort -u | paste -sd, -)"
-    jq -nc --arg commit "$commit" --arg date "$date" --arg subject "$subject" --arg areas "${areas:-other}" \
-      '{commit: $commit, date: $date, subject: $subject, areas: ($areas | split(","))}'
-  done |
-  jq -s --argjson older "$older" '{changes: ((. + $older) | reduce .[] as $c ([]; if any(.[]; .commit == $c.commit) then . else . + [$c] end) | .[:300])}'
+# Single git log pass instead of spawning git diff-tree + jq per commit.
+TZ=UTC git log --first-parent -m --name-only --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=$'__COMMIT__\x1f%H\x1f%cd\x1f%s' "${range[@]}" |
+  awk -F $'\x1f' '
+    function flush(   out) {
+      if (!have) return
+      out = ""
+      if (app) out = (out ? out "," : "") "app"
+      if (hub) out = (out ? out "," : "") "hub"
+      if (other) out = (out ? out "," : "") "other"
+      if (out == "") out = "other"
+      printf "%s\x1f%s\x1f%s\x1f%s\n", commit, date, subject, out
+    }
+    $1 == "__COMMIT__" {
+      flush()
+      have = 1; commit = $2; date = $3; subject = $4
+      app = 0; hub = 0; other = 0
+      next
+    }
+    $0 == "" { next }
+    {
+      if ($0 ~ /^app\//) app = 1
+      else if ($0 ~ /^(crates|fleetd|experimental\/bun)\//) hub = 1
+      else other = 1
+    }
+    END { flush() }
+  ' |
+  jq -R -s --argjson older "$older" '
+    (split("\n") | map(select(. != "") | split("\u001f") | {commit: .[0], date: .[1], subject: .[2], areas: (.[3] | split(","))})) as $fresh
+    | {changes: (($fresh + $older) | reduce .[] as $c ([]; if any(.[]; .commit == $c.commit) then . else . + [$c] end) | .[:300])}'

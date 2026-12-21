@@ -31,8 +31,11 @@ Darwin)
   ;;
 esac
 done_marker="${DONE_MARKER:-$done_marker}"
-cp "$asset" "$feed/"
-"$here/update-yml.sh" "$feed/$(basename "$asset")" 99.0.0 > "$feed/$yml"
+ln "$asset" "$feed/" 2>/dev/null || cp "$asset" "$feed/"
+if [ -f "$asset.blockmap" ]; then
+  ln "$asset.blockmap" "$feed/" 2>/dev/null || cp "$asset.blockmap" "$feed/"
+fi
+REUSE_BLOCKMAP=1 "$here/update-yml.sh" "$feed/$(basename "$asset")" 99.0.0 > "$feed/$yml"
 # The feed names the package's pinned copy, as a release holds it (publish.sh). The plain name then holds another
 # build's bytes, as when edge republishes mid-update: an app that downloaded it would fail the feed's sha512.
 pin="$(awk '$1 == "path:" { print $2 }' "$feed/$yml")"
@@ -43,12 +46,11 @@ printf 'the next build\n' > "$plain"
 
 python3 -I "$here/feed-server.py" "$feed" "$port" > "$feed/http.log" 2>&1 &
 server=$!
-# Serving this feed, not an older one still on the port (a server that can't bind exits within the first second).
-sleep 1
-for _ in $(seq 20); do
+# Serving this feed, not an older one still on the port (a server that can't bind exits quickly).
+for _ in $(seq 100); do
   kill -0 "$server" 2>/dev/null || { cat "$feed/http.log"; echo "::error::the feed server didn't start"; exit 1; }
   if curl -fsS -o /dev/null "http://127.0.0.1:$port/$yml" 2>/dev/null && kill -0 "$server" 2>/dev/null; then break; fi
-  sleep 0.5
+  sleep 0.1
 done
 # Its own process group, so the stop below reaches every helper (and the AppImage runtime's child).
 set -m
@@ -65,7 +67,8 @@ trap stop EXIT
 # Chromium's GPU and display noise on a headless runner isn't the app's.
 show() { grep -vE '^\[[0-9:./]+:(ERROR|WARNING):|^ERR: |dbus|Gtk-|^File exists and file size matches' "$log" | tail -n 40 || true; }
 result=""
-for _ in $(seq "${CHECK_WAIT:-180}"); do
+max_polls=$(( ${CHECK_WAIT:-180} * 4 ))
+for _ in $(seq "$max_polls"); do
   if grep -q "$done_marker" "$log"; then
     # And it survives what follows (the deb shows a dialog).
     sleep 5
@@ -80,7 +83,7 @@ for _ in $(seq "${CHECK_WAIT:-180}"); do
     result="the update failed"
     break
   fi
-  sleep 1
+  sleep 0.25
 done
 show
 echo "feed requests:"
