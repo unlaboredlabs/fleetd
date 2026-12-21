@@ -7,7 +7,7 @@ import type {
   RequestState,
 } from "../../shared/contracts.ts";
 import type { TaskRoute } from "./task_target.ts";
-import type { HubDb } from "../store/db.ts";
+import { type HubDb, runCountingRows } from "../store/db.ts";
 import { canonical, kindRule, kindText, type NewRequest as SharedRequest, nOf, projectKey, type RequestFilter, RequestStoreError, settled } from "./request.ts";
 
 export { canonical, kindRule, projectKey, type RequestFilter, RequestStoreError, settled } from "./request.ts";
@@ -132,9 +132,8 @@ export class Requests {
       const saved = canonical(request);
       const why = kindRule(saved);
       if (why) throw new RequestStoreError("invalid", id, why);
-      const changed = c
-        .query("UPDATE requests SET state = ?, data = ? WHERE n = ? AND state = ?")
-        .run(saved.state, encode(saved, route, gatedMachine), n, was).changes;
+      const changed = runCountingRows(c, "UPDATE requests SET state = ?, data = ? WHERE n = ? AND state = ?",
+        saved.state, encode(saved, route, gatedMachine), n, was);
       if (changed !== 1) throw new RequestStoreError("moved", id, settled(id, request.state), request.state);
       return saved;
     });

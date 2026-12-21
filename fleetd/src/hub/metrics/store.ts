@@ -3,6 +3,7 @@
 // inside the caller's transaction; the same SQL as Rust.
 import type { Database } from "bun:sqlite";
 import type { ProjectRef } from "../../shared/contracts.ts";
+import { runCountingRows } from "../store/db.ts";
 import { ROLLUP_DAYS } from "../time/store.ts";
 import { prune as pruneReviews } from "./escapes_store.ts";
 import { type ChartTouch, DAY_MS, type MergeRow, type TouchRow } from "./rows.ts";
@@ -24,15 +25,13 @@ export function retentionDays(c: Database): number {
 /** Deletes up to PRUNE_BATCH landed changes and touches older than the retention; true when there may be more. */
 export function prune(c: Database, nowMs: number): boolean {
   const cutoff = nowMs - retentionDays(c) * DAY_MS;
-  const merges = c
-    .query(
-      `DELETE FROM metric_merges WHERE (repo, unit_key) IN
-         (SELECT repo, unit_key FROM metric_merges WHERE merged_ms < ?1 ORDER BY merged_ms LIMIT ?2)`,
-    )
-    .run(cutoff, PRUNE_BATCH).changes;
-  const touches = c
-    .query("DELETE FROM metric_touches WHERE id IN (SELECT id FROM metric_touches WHERE at_ms < ?1 ORDER BY at_ms LIMIT ?2)")
-    .run(cutoff, PRUNE_BATCH).changes;
+  const merges = runCountingRows(c,
+    `DELETE FROM metric_merges WHERE (repo, unit_key) IN
+       (SELECT repo, unit_key FROM metric_merges WHERE merged_ms < ?1 ORDER BY merged_ms LIMIT ?2)`,
+    cutoff, PRUNE_BATCH);
+  const touches = runCountingRows(c,
+    "DELETE FROM metric_touches WHERE id IN (SELECT id FROM metric_touches WHERE at_ms < ?1 ORDER BY at_ms LIMIT ?2)",
+    cutoff, PRUNE_BATCH);
   // A Change's stamp is read when it lands; one older than the retention would land outside every range.
   c.query("DELETE FROM metric_changes WHERE review_passed_ms < ?1").run(cutoff);
   c.query("DELETE FROM metric_pipeline WHERE merged_ms < ?1").run(cutoff);

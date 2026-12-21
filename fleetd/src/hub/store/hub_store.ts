@@ -19,7 +19,7 @@ import * as avatar from "../projects/avatar_read.ts";
 import * as icon from "../projects/icon_read.ts";
 import { prompts } from "../prompts/store.ts";
 import * as repos from "../repos/store.ts";
-import type { HubDb } from "./db.ts";
+import { type HubDb, runCountingRows } from "./db.ts";
 
 /** A thread row: the summary, and what the node stream last said of its run. */
 export type StoredThread = {
@@ -427,7 +427,7 @@ export class HubStore {
         }
       }
       for (const table of byProject) {
-        n += conn.query(`DELETE FROM ${table} WHERE machine_id = ? AND project_id = ?`).run(m, p).changes;
+        n += runCountingRows(conn, `DELETE FROM ${table} WHERE machine_id = ? AND project_id = ?`, m, p);
       }
       for (const sql of [
         `DELETE FROM repos WHERE (machine_id = ?1 AND project_id = ?2)

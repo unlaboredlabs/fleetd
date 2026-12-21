@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
+import { Requests } from "../src/hub/approvals/store.ts";
 import { landed } from "../src/hub/metrics/project.ts";
-import { upsertMerge } from "../src/hub/metrics/store.ts";
+import { PRUNE_BATCH as mergeBatch, prune as pruneMetrics, upsertMerge } from "../src/hub/metrics/store.ts";
+import { store } from "../src/hub/store/hub_store.ts";
+import { PRUNE_BATCH as spanBatch, prune as pruneTime } from "../src/hub/time/store.ts";
 import { catchUp } from "../src/hub/workspace_usage/fold.ts";
 import { period } from "../src/hub/workspace_usage/read.ts";
 import type { WorkspaceUsageOutput } from "../src/shared/contracts.ts";
@@ -16,6 +19,42 @@ function seeded(days: number) {
 }
 
 const call = (kit: ReturnType<typeof seeded>, days: 7 | 30 | 90, tz = "UTC") => kit.call<WorkspaceUsageOutput>(kit.owner, "workspace_usage", { days, tz });
+
+test("an approval can be answered exactly once after reading Usage", async () => {
+  const kit = seeded(0);
+  const requests = new Requests(kit.hub.db);
+  const { requestId } = requests.create({
+    projectRef: { machineId: "devbox", projectId: "prj-storefront" },
+    kind: "approval", text: "Publish?", at: new Date(kit.now).toISOString(), atMs: kit.now,
+    gated: { argv: ["echo", "publish"], class: "irreversible", reason: "Publish the report", timeoutSec: 60 },
+  });
+  await call(kit, 7);
+  await kit.call(kit.owner, "approval_answer", { requestId, decision: "deny" });
+  expect(requests.get(requestId)?.state).toBe("denied");
+  expect((await refusal(kit.call(kit.owner, "approval_answer", { requestId, decision: "approve" }))).code).toBe("invalid");
+});
+
+test("Usage tracking doesn't hide full retention batches", async () => {
+  const kit = seeded(0);
+  const db = kit.hub.db.conn;
+  const series = "WITH RECURSIVE rows(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM rows WHERE n < ?)";
+  db.query(`${series} INSERT INTO metric_merges (repo, unit_key, merged_ms, route, src)
+    SELECT 'shop', n, 0, 'train', 'test' FROM rows`).run(mergeBatch + 1);
+  db.query(`${series} INSERT INTO time_spans (src, src_key, kind, cat, start_ms, end_ms, lane, status)
+    SELECT 'test', n, 1, 0, 0, 1, 'lead', 0 FROM rows`).run(spanBatch + 1);
+  await call(kit, 7);
+  expect(pruneMetrics(db, kit.now)).toBe(true);
+  expect(pruneTime(db, kit.now)).toBe(true);
+  expect(pruneMetrics(db, kit.now)).toBe(false);
+  expect(pruneTime(db, kit.now)).toBe(false);
+});
+
+test("forgetting a bot counts its messages but not Usage tracker writes", async () => {
+  const kit = seeded(0);
+  await call(kit, 7);
+  kit.hub.db.conn.run("INSERT INTO chat_messages (machine_id, project_id, seq, created_ms, data) VALUES ('devbox', 'old', 1, 0, '{}')");
+  expect(store(kit.hub).machineProjectForget({ machineId: "devbox", projectId: "old" })).toBe(1);
+});
 
 test("usage counts partial weeks exactly and credits agents to orders from the previous period", async () => {
   const kit = seeded(0);
