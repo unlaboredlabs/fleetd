@@ -48,7 +48,7 @@ async function standInChrome() {
       for (let at = buffered.indexOf(0); at >= 0; at = buffered.indexOf(0)) {
         const text = buffered.subarray(0, at).toString();
         buffered = buffered.subarray(at + 1);
-        let m: { id: number; method: string; sessionId?: string; params?: { text?: string; targetId?: string } };
+        let m: { id: number; method: string; sessionId?: string; params?: { text?: string; targetId?: string; functionDeclaration?: string } };
         try {
           m = JSON.parse(text) as typeof m;
         } catch {
