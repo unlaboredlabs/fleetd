@@ -313,6 +313,10 @@ export const runsOn = (task: Task): MachineId => task.projectRef.machineId;
 export const taskUnreachableLines = (task: Task, minutes: number) =>
   renderEvent({ kind: "agent_unreachable", task: task.taskId, title: task.title, place: branchPlace(task), machine: runsOn(task), minutes });
 
+/** The lead's one line for a task parked `minutes` on an overloaded provider: it goes on by itself. */
+export const taskParkedLines = (task: Task, cause: string, provider: string, minutes: number) =>
+  renderEvent({ kind: "agent_parked", task: task.taskId, title: task.title, place: branchPlace(task), cause, provider, minutes });
+
 /** The lead's quiet line for a finished writer whose PR lookup the host refused. */
 export const taskPrSkippedLines = (taskId: string, why: string) => renderEvent({ kind: "agent_pr_skipped", task: taskId, why });
 
