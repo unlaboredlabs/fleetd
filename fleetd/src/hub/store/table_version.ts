@@ -1,5 +1,7 @@
 import type { Database } from "bun:sqlite";
 
+export const tasksVersion = tableVersion("tasks", ["tasks"]);
+
 export function tableVersion(name: string, tables: string[]) {
   const installed = new WeakSet<Database>();
   const version = `${name}_version`;

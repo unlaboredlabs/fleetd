@@ -374,6 +374,32 @@ const same = (a: unknown, b: unknown, depth = 1): boolean => {
   return ka.length === kb.length && ka.every((k) => same((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k], depth - 1));
 };
 
+export interface PreparedRows {
+  readonly from: RowsInput;
+  readonly rows: readonly Row[];
+  readonly streaming: boolean;
+}
+
+export function prepareRows(prev: PreparedRows | undefined, input: RowsInput): PreparedRows {
+  const { items, nowMs } = input;
+  const tail = items.at(-1);
+  const last = prev?.rows.at(-1);
+  if (
+    prev?.streaming && last?.kind === "message" && tail !== undefined &&
+    Math.floor(nowMs / 60_000) === Math.floor(prev.from.nowMs / 60_000) &&
+    same(input, { ...prev.from, items, nowMs }) && same(tail, { ...last.item, text: tail.text }) &&
+    items.length === prev.from.items.length && items.every((item, index) => index === items.length - 1 || item === prev.from.items[index])
+  ) {
+    const rows = prev.rows.slice();
+    rows[rows.length - 1] = { ...last, item: tail };
+    return { from: input, rows, streaming: true };
+  }
+  const rows = keepRows(prev?.rows, chatRows(input));
+  const streaming = tail?.state === "streaming" && tail.author === "lead" && tail.kind === "message" &&
+    !tail.message?.parts?.length && items.every((item) => !Number.isNaN(Date.parse(item.at)));
+  return { from: input, rows, streaming };
+}
+
 /**
  * `next`, with each row that says what it said in `prev` kept as that same object. The chat's items are made anew
  * on every streamed word, so without this each row would be new, and every bubble in the list drawn again for one

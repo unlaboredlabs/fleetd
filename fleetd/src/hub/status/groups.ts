@@ -7,7 +7,6 @@ import type {
   ChangeState,
   HumanRequest,
   LaneStatus,
-  PrRef,
   ProjectRef,
   StatusCounts,
   StatusGroup,
@@ -17,7 +16,9 @@ import type {
   TaskState,
 } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
-import { type Lookups, lookups, prRef, projectChanges, taskLane } from "../orders/index.ts";
+import { type Lookups, lookups, projectChanges } from "../orders/index.ts";
+import { taskProgress } from "../orders/cards.ts";
+import { tasksVersion } from "../store/table_version.ts";
 import { TaskRecords } from "../tasks/records.ts";
 import { isoMs, parseMs } from "../store/time.ts";
 
@@ -80,24 +81,48 @@ export function agentGroup(status: LaneStatus, pr: ChangeState | undefined, orde
 
 const prOf = (c: Change): StatusPr => ({ number: c.prNumber, repo: c.repo, url: clip(c.prUrl, 300) });
 
-const ms = (t: string | undefined) => (t === undefined ? 0 : (parseMs(t) ?? 0));
+const stamps = new Map<string, number>();
+function ms(stamp: string): number {
+  const cached = stamps.get(stamp);
+  if (cached !== undefined) return cached;
+  const parsed = parseMs(stamp) ?? 0;
+  if (stamps.size >= 16_384) stamps.clear();
+  stamps.set(stamp, parsed);
+  return parsed;
+}
+
+type RecentTasks = { since: number; live: Task[]; ended: Task[] };
+const recent = new WeakMap<Hub, { version: string; tasks: Map<string, RecentTasks>; count: number }>();
 
 function tasksOf(hub: Hub, r: ProjectRef, sinceMs: number): Task[] {
+  const version = tasksVersion(hub.db.conn);
+  let cache = recent.get(hub);
+  if (cache?.version !== version) {
+    cache = { version, tasks: new Map(), count: 0 };
+    recent.set(hub, cache);
+  }
+  const key = `${r.machineId}\0${r.projectId}`;
+  const hit = cache.tasks.get(key);
+  const sinceIso = isoMs(sinceMs);
+  const inWindow = (task: Task) => task.endedAt !== undefined && task.endedAt >= sinceIso && ms(task.endedAt) >= sinceMs;
+  if (hit && sinceMs >= hit.since) return hit.live.concat(hit.ended.filter(inWindow));
+  let failed = false;
   const list = (state: TaskState, limit: number, endedSince?: string) => {
     try {
       return TaskRecords.list(hub.db.conn, { projectRef: r, state, ...(endedSince !== undefined ? { endedSince } : {}), limit });
     } catch (error) {
       console.warn("status: tasks not read:", error);
+      failed = true;
       return [];
     }
   };
-  const sinceIso = isoMs(sinceMs);
-  const out: Task[] = [];
-  for (const state of ["running", "queued", "idle"] as const) out.push(...list(state, TASK_SCAN));
-  for (const state of ["done", "failed", "cancelled"] as const) {
-    out.push(...list(state, ENDED_SCAN, sinceIso).filter((t) => t.endedAt !== undefined && ms(t.endedAt) >= sinceMs));
+  const live = (["running", "queued", "idle"] as const).flatMap((state) => list(state, TASK_SCAN));
+  const ended = (["done", "failed", "cancelled"] as const).flatMap((state) => list(state, ENDED_SCAN, sinceIso));
+  if (!failed && cache.count + live.length + ended.length <= 1000 && cache.tasks.size < 64) {
+    cache.tasks.set(key, { since: sinceMs, live, ended });
+    cache.count += live.length + ended.length;
   }
-  return out;
+  return live.concat(ended.filter(inWindow));
 }
 
 function openOrders(hub: Hub, r: ProjectRef): Set<string> {
@@ -173,7 +198,11 @@ export function grouped(items: StatusItem[]): [StatusCounts, StatusItem[]] {
   for (const i of items) counts[key[i.group] ?? "idle"]++;
   const sorted = [...items].sort((a, b) => rank(a.group) - rank(b.group) || ms(b.at) - ms(a.at));
   const out: StatusItem[] = [];
-  for (const i of sorted) if (out.filter((o) => o.group === i.group).length < STATUS_ITEMS_PER_GROUP) out.push(i);
+  let inGroup = 0;
+  for (const item of sorted) {
+    if (out.at(-1)?.group !== item.group) inGroup = 0;
+    if (inGroup++ < STATUS_ITEMS_PER_GROUP) out.push(item);
+  }
   return [counts, out];
 }
 
@@ -185,8 +214,6 @@ export function read(hub: Hub, r: ProjectRef, needsYou: boolean, now: number, sh
   const since = now - WINDOW_MS;
   const tasks = tasksOf(hub, r, since);
   const changes = projectChanges(hub, r);
-  const prs: [Change, PrRef][] = changes.map((c) => [c, prRef(c)]);
-  const changeById = new Map(changes.map((c) => [c.changeId, c]));
   const look = sharedLook ?? lookups(hub);
   const open = openOrders(hub, r);
   const requests = openRequests(hub, r, 50);
@@ -195,14 +222,16 @@ export function read(hub: Hub, r: ProjectRef, needsYou: boolean, now: number, sh
   const threads = new Set<string>();
   const listed = new Set(tasks.map((t) => t.taskId));
   for (const task of tasks) {
-    const lane = taskLane(task, prs, look);
+    const thread = task.state === "running" && task.threadRef ? look.thread(task.threadRef) : undefined;
+    const { status, statusReason } = taskProgress(task, thread?.status, look);
     const reviewer = task.kind === "review";
-    if (reviewer && lane.status !== "waiting") continue;
+    if (reviewer && status !== "waiting") continue;
     if (task.threadRef) threads.add(task.threadRef.threadId);
-    const change = reviewer || lane.pr === undefined ? undefined : changeById.get(lane.pr.changeId);
+    const url = task.result?.prUrl ?? task.pr;
+    const change = reviewer ? undefined : changes.find((c) => c.taskId === task.taskId) ?? (url === undefined ? undefined : changes.find((c) => c.prUrl === url));
     if (change) covered.add(change.changeId);
-    const group = agentGroup(lane.status, change?.state, open.has(task.workstreamId));
-    const why = lane.statusReason ?? (change ? prWhy(change) : undefined);
+    const group = agentGroup(status, change?.state, open.has(task.workstreamId));
+    const why = statusReason ?? (change ? prWhy(change) : undefined);
     const at = [task.createdAt, task.startedAt, task.endedAt, change?.updatedAt]
       .filter((t): t is string => t !== undefined)
       .reduce((best, t) => (ms(t) > ms(best) ? t : best), task.createdAt);
@@ -217,8 +246,10 @@ export function read(hub: Hub, r: ProjectRef, needsYou: boolean, now: number, sh
   }
   for (const c of changes) {
     if (covered.has(c.changeId) || (c.taskId !== undefined && listed.has(c.taskId))) continue;
+    const group = prGroup(c.state);
+    if ((group === "idle" || group === "done") && ms(c.updatedAt) < since) continue;
     const why = prWhy(c);
-    items.push({ at: c.updatedAt, group: prGroup(c.state), pr: prOf(c), title: line(c.branch, TITLE), ...(why ? { why: line(why, WHY) } : {}) });
+    items.push({ at: c.updatedAt, group, pr: prOf(c), title: line(c.branch, TITLE), ...(why ? { why: line(why, WHY) } : {}) });
   }
   let asks = 0;
   for (const req of requests) {
