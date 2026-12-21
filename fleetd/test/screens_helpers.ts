@@ -8,6 +8,7 @@ import { type AppConn, ShimAppWs } from "../src/hub/browser/app_seam.ts";
 import type { Socket } from "../src/hub/http/route.ts";
 import { leadCalls } from "../src/hub/lead_calls/index.ts";
 import type { LeadCaller } from "../src/hub/lead_calls/types.ts";
+import { LeadRecords } from "../src/hub/leads/records.ts";
 import type { Linked } from "../src/hub/link/index.ts";
 import { events } from "../src/hub/store/events.ts";
 import { ToolError } from "../src/shared/errors.ts";
@@ -161,6 +162,11 @@ export function addProject(hub: Hub, machineId: string, projectId: string): void
   hub.db.conn
     .query("INSERT INTO projects (machine_id, project_id, search, last_activity_at, data) VALUES (?, ?, '', '', ?)")
     .run(machineId, projectId, JSON.stringify({ machineId, projectId, title: projectId }));
+}
+
+export function setLead(hub: Hub, threadId = "t1", sessionGeneration = 1): void {
+  const projectRef = { machineId: "devbox", projectId: "p1" };
+  new LeadRecords(hub.db).leadPut({ projectRef, threadId, sessionGeneration, startedAt: new Date(hub.clock.now()).toISOString() });
 }
 
 export const agent = (machineId: string, projectId: string, taskId?: string): LeadCaller => ({

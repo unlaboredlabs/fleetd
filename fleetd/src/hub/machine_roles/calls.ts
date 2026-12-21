@@ -14,6 +14,7 @@ import {
   type SessionStepCall,
 } from "../../shared/screens_wire.ts";
 import type { Hub } from "../api/hub.ts";
+import { endPreviousLeadBrowser, get as screen } from "../browser/store.ts";
 import type { LeadCaller } from "../lead_calls/types.ts";
 import { leadCalls } from "../lead_calls/index.ts";
 import { type HubFrame, link } from "../link/index.ts";
@@ -104,6 +105,18 @@ export async function route(hub: Hub, caller: LeadCaller, call: SessionRouteCall
   const open = openHosted(hub.db.conn, origin, thread, now);
   const op = call.frame.call.op;
   if (op !== "session_start") {
+    if (op === "session_end" && caller.agent.kind === "lead" && caller.threadId === thread) {
+      if (open?.sessionId) {
+        const session = screen(hub, open.sessionId);
+        if (session?.kind === "browser" && session.control === "human") throw new ToolError("invalid", "A person has control of the browser.");
+      } else if (!open) {
+        const sessionId = endPreviousLeadBrowser(hub, caller.projectRef, thread);
+        if (sessionId) return relayed(origin, {
+          id: call.frame.id,
+          result: { op, kind: "browser", sessionId, message: `Ended the previous lead's browser screen ${sessionId} in the workspace.` },
+        });
+      }
+    }
     // Not one the hub placed elsewhere: the agent's own node has it, or nobody does.
     if (!open) return here(origin);
     // The agents' Mac never gets a 1Password value: it hosts no browser, and a fill is refused before it goes.

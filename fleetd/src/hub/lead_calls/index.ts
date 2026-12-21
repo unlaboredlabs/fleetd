@@ -52,7 +52,7 @@ export const SCREEN_OPS: readonly string[] = [
 ];
 
 /** The agent whose screen `sessionId` on `machineId` the hub holds unfinished under `threadId` (hub/browser sets it). */
-export type Screens = (machineId: MachineId, threadId: ThreadId, sessionId: string) => HostedCaller | undefined;
+export type Screens = (machineId: MachineId, threadId: ThreadId, sessionId: string, finishing: boolean) => HostedCaller | undefined;
 
 export const leadBy = (r: ProjectRef) => `lead:${r.machineId}/${r.projectId}`;
 
@@ -309,7 +309,8 @@ export class LeadCalls {
     if (!SCREEN_OPS.includes(op) || frame.threadId === undefined || typeof sessionId !== "string") return undefined;
     const handler = this.handlers.get(op);
     if (!handler || this.knows({ machineId, threadId: frame.threadId })) return undefined;
-    const held = this.screens?.(machineId, frame.threadId, sessionId);
+    const finishing = op === "browser_signins_put" || (op === "browser_session" && frame.call.state !== "live");
+    const held = this.screens?.(machineId, frame.threadId, sessionId, finishing);
     if (!held) return undefined;
     const caller: LeadCaller = {
       by: leadBy(held.projectRef),

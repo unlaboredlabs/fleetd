@@ -29,6 +29,7 @@ import {
   get,
   getOn,
   GONE_NOTE,
+  LEAD_ENDED_NOTE,
   putOn,
   save,
   saveAsking,
@@ -41,17 +42,18 @@ export const OPS = ["browser_session", "browser_recording_part", "browser_takeov
 export function registerLeadCalls(hub: Hub): void {
   const calls = leadCalls(hub);
   for (const op of OPS) calls.register(op, (caller, call) => answer(hub, caller, call));
-  calls.setScreens((machineId, threadId, sessionId) => heldBy(hub, machineId, threadId, sessionId));
+  calls.setScreens((machineId, threadId, sessionId, finishing) => heldBy(hub, machineId, threadId, sessionId, finishing));
 }
 
 /**
  * The agent screen `sessionId` was opened for, while it is unfinished on `machineId` under `threadId`: its session
  * keeps reporting it after that session stopped being its project's lead.
  */
-function heldBy(hub: Hub, machineId: string, threadId: string, sessionId: string): HostedCaller | undefined {
+function heldBy(hub: Hub, machineId: string, threadId: string, sessionId: string, finishing: boolean): HostedCaller | undefined {
   const s = get(hub, sessionId);
   if (!s || s.threadId !== threadId) return undefined;
-  if (s.state !== "live" && s.state !== "uploading") return undefined;
+  const closing = finishing && s.state === "lost" && s.note === LEAD_ENDED_NOTE && s.machineId === machineId;
+  if (s.state !== "live" && s.state !== "uploading" && !closing) return undefined;
   const sameMachine =
     s.projectRef.machineId === machineId ||
     hub.db.conn
@@ -151,6 +153,7 @@ async function session(hub: Hub, caller: LeadCaller, call: BrowserSessionCall) {
   // that read the row before another made it final must not undo it.
   const written: Written = hub.db.transaction((c) => {
     const now = getOn(c, next.sessionId);
+    if (next.state === "live" && now?.state === "lost" && now.note === LEAD_ENDED_NOTE) return { kind: "final", state: now.state };
     if (now && (now.state === "recorded" || now.state === "expired")) return { kind: "final", state: now.state };
     if (next.state === "recorded") {
       for (const entry of next.files ?? []) {
