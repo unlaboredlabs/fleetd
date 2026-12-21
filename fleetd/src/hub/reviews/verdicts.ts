@@ -96,7 +96,7 @@ export async function record(hub: Hub, caller: VerdictCaller, input: ReviewVerdi
   const inserted = hub.db.conn
     .query("INSERT INTO review_verdicts (task_id, pr_key, sha, blocking, at_ms, data) VALUES (?, ?, ?, ?, ?, ?)")
     .run(task.taskId, key, sha, recorded.blocking, now, retained);
-  offlineBench(hub)?.submitted(Number(inserted.lastInsertRowid), caller.benchCallId, caller.threadId, task, sha, retained);
+  offlineBench(hub)?.submitted(Number(inserted.lastInsertRowid), caller.benchReport, caller.threadId, task, sha, retained);
   const data: Record<string, unknown> = {
     taskId: task.taskId,
     workstreamId: task.workstreamId,

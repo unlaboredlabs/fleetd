@@ -10,12 +10,14 @@ import { NotImplemented, ToolError } from "../../shared/errors.ts";
 import { isCallId } from "../../shared/lead_once.ts";
 import type { Hub } from "../api/hub.ts";
 import { offlineBench } from "../train/bench.ts";
+import { jcs } from "../train/bench_jcs.ts";
 import { callOrder, TOUCHING_OPS, touched } from "../chat/about.ts";
 import { outsideEveryProject, projectIndexForCwd } from "./cwd.ts";
 import { decodeFrame } from "./decode.ts";
 import { checkCall } from "./policy.ts";
 import { directoryOver, projectsOn, type Directory, type WorkspaceProject } from "./store.ts";
 import type {
+  BenchReport,
   CallerAgent,
   HostedCaller,
   LeadCall,
@@ -219,8 +221,12 @@ export class LeadCalls {
     const { id } = sent;
     try {
       const frame = decodeFrame(sent);
-      if (offlineBench(this.hub)) frame.callId = sent.callId;
-      const result = await this.outcome(machineId, frame, missingSpawn);
+      let benchReport: BenchReport | undefined;
+      if (offlineBench(this.hub)) {
+        const { op: _, ...args } = sent.call;
+        benchReport = { callId: sent.callId, argsJcs: jcs(args) };
+      }
+      const result = await this.outcome(machineId, frame, missingSpawn, benchReport);
       return { id, result: { ...result, op: frame.call.op } };
     } catch (error) {
       if (error instanceof ToolError) return { id, error: error.toJSON() };
@@ -234,7 +240,7 @@ export class LeadCalls {
     }
   }
 
-  private async outcome(machineId: MachineId, frame: LeadCallFrame, missingSpawn?: ToolError): Promise<Record<string, unknown>> {
+  private async outcome(machineId: MachineId, frame: LeadCallFrame, missingSpawn?: ToolError, benchReport?: BenchReport): Promise<Record<string, unknown>> {
     const hosted = this.answerHosted(machineId, frame);
     if (hosted) return await hosted;
     const screen = this.answerScreen(machineId, frame);
@@ -263,7 +269,7 @@ export class LeadCalls {
     }
     checkCall(agent, frame.call);
     const caller: LeadCaller = { by: leadBy(projectRef), projectRef, agent, via: machineId };
-    if (bench) caller.benchCallId = frame.callId;
+    if (bench) caller.benchReport = benchReport;
     if (frame.threadId !== undefined) caller.threadId = frame.threadId;
     if (missingSpawn) caller.missingSpawn = missingSpawn;
     const result = await handler(caller, frame.call);
