@@ -11,7 +11,6 @@ import {
   autoModel,
   columnSpeed,
   companyOf,
-  hintOf,
   known,
   listModels,
   modelKey,
@@ -222,14 +221,12 @@ function offPins(hub: Hub, picked: readonly (AiPick | undefined)[], shown: reado
     if (p === undefined || !("model" in p)) continue;
     if (has(p.model)) continue;
     const listed = all.find((m) => m.id === p.model);
-    const hint = hintOf(p.model);
     const speeds = [...speedsOf(p.model)];
     const entry = listed ?? {
       id: p.model,
       name: shortName(p.model),
       company: companyOf(p.model),
       tier: tierOf(p.model),
-      ...(hint !== undefined ? { hint } : {}),
       ...(speeds.length > 0 ? { speeds } : {}),
     };
     out.push({ ...aiModel(entry, refusedModels(hub.db.conn), ultrafast), off: true });

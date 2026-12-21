@@ -11,7 +11,7 @@ import { Button, Dialog, Input, Text } from "../../ui";
 import { Problem } from "./claudeParts";
 import { errorText, useHubCall, useLive, useRefetch } from "./hub";
 import { ListDetail } from "./ListDetail";
-import { companyName, modelKey, SPEED_WORD, speedsOf, ULTRAFAST_AS_FAST } from "./modelsModel";
+import { companyName, modelKey, ULTRAFAST_AS_FAST } from "./modelsModel";
 import { GroupNote, SettingsList, SettingsListRow, SettingsRow, SettingsSection, SwitchRow } from "./parts";
 import a from "./ai.module.css";
 
@@ -28,14 +28,6 @@ function useShowModels() {
     },
     [layer, refetch],
   );
-}
-
-/** What a company's list is, in its row's hover and its page's. */
-function sourceWords(c: AiModelsCompany): string {
-  const name = companyName(c.company);
-  return c.source === "live"
-    ? `${name}'s current models the workspace's key can use, and the model IDs added here.`
-    : `${name}'s current models, and the model IDs added here. With the workspace's ${name} key, only those it can use.`;
 }
 
 /** The ID a company's models start with, as a field's example. */
@@ -65,7 +57,6 @@ export function AiModels() {
               name={companyName(c.company)}
               label={`${companyName(c.company)} models`}
               controls={<Text size="sm" tone="quiet">{`${c.models.filter((x) => x.enabled).length} of ${c.models.length} enabled`}</Text>}
-              hint={sourceWords(c)}
               open={{ onClick: () => setOpen(c.company) }}
               data={{ "data-models": c.company }}
             />
@@ -109,7 +100,7 @@ function CompanyModels({ view, company }: { view: AiModelsGetOutput; company: Ai
   return (
     <>
       {view.canEdit ? <AddModel company={company.company} disabled={!live} /> : null}
-      <SettingsSection title="Models" hint={sourceWords(company)}>
+      <SettingsSection title="Models">
         {view.canEdit ? null : <GroupNote>Only the workspace's owners and admins switch models on or off.</GroupNote>}
         {company.models.map((x) => {
           const key = modelKey(x);
@@ -121,16 +112,14 @@ function CompanyModels({ view, company }: { view: AiModelsGetOutput; company: Ai
               : x.refused !== undefined
                 ? { line: `Refused: ${x.refused}`, lineTone: "danger" as const }
                 : !on && x.pinned === true
-                  ? { line: "Off · a pick still runs on it" }
+                  ? { line: `Off · still used by ${users(x.usedBy)}` }
                   : x.ultrafastAsFast === true
                     ? { line: ULTRAFAST_AS_FAST }
                     : {};
-          const speeds = speedsOf(x);
           return (
             <SwitchRow
               key={key}
               title={x.name}
-              hint={`${x.hint === undefined ? "" : `${capital(x.hint)}. `}Its ID is ${x.id}${x.fast === true ? ", in fast mode" : ""}.${speeds.length === 0 ? "" : ` A pick may run it at ${speeds.map((sp) => SPEED_WORD[sp]).join(" or ")}, which ${speeds.length > 1 ? "cost" : "costs"} more.`}${x.custom === true ? " Added in this workspace." : ""}`}
               {...line}
               checked={on}
               disabled={!edit}
@@ -152,7 +141,12 @@ function CompanyModels({ view, company }: { view: AiModelsGetOutput; company: Ai
   );
 }
 
-const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+/** Whose picks still name a switched-off model: up to two, then how many more; "a saved pick" from a hub that doesn't say. */
+function users(names: readonly string[] | undefined): string {
+  if (names === undefined || names.length === 0) return "a saved pick";
+  if (names.length <= 2) return names.join(" and ");
+  return `${names.slice(0, 2).join(", ")} +${names.length - 2} more`;
+}
 
 /** Add a model ID: the provider's own ID, saved once the key's list names it or one tiny call on it worked; the refusal otherwise. */
 function AddModel({ company, disabled }: { company: AiCompany; disabled: boolean }) {

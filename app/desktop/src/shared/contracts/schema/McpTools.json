@@ -1103,11 +1103,6 @@
           "description": "From older hubs only: its fast mode as an entry of its own, `id` with fast on.",
           "type": "boolean"
         },
-        "hint": {
-          "description": "What it is for, in a few plain words: \"best for UI and taste\", \"fast\", \"costly\".",
-          "maxLength": 80,
-          "type": "string"
-        },
         "id": {
           "$ref": "#/$defs/ModelName"
         },
@@ -1338,11 +1333,6 @@
           "description": "From older hubs only: its fast mode as an entry of its own, `id` with fast on.",
           "type": "boolean"
         },
-        "hint": {
-          "description": "What it is for, in a few plain words.",
-          "maxLength": 80,
-          "type": "string"
-        },
         "id": {
           "$ref": "#/$defs/ModelName"
         },
@@ -1372,6 +1362,15 @@
           "const": true,
           "description": "A pick names it at Ultrafast, which runs only on the workspace's OpenAI API key: without one it runs in Fast.",
           "type": "boolean"
+        },
+        "usedBy": {
+          "description": "Whose picks name it, in plain words, the workspace's first, then the bots' by name: \"the workspace's agents\", \"Plain's lead\", \"Duo's lead and agents\".",
+          "items": {
+            "maxLength": 300,
+            "type": "string"
+          },
+          "maxItems": 10000,
+          "type": "array"
         }
       },
       "required": [

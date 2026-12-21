@@ -722,8 +722,6 @@ export type AiModel = {
   efforts: Effort[];
   /** From older hubs only: its fast mode as an entry of its own, `id` with fast on. */
   fast?: true;
-  /** What it is for, in a few plain words: "best for UI and taste", "fast", "costly". */
-  hint?: string;
   id: ModelName;
   /** Its short name: "Opus 5.5", "GPT-6.2 Sol". */
   name: string;
@@ -780,8 +778,6 @@ export type AiModelsEntry = {
   enabled: boolean;
   /** From older hubs only: its fast mode as an entry of its own, `id` with fast on. */
   fast?: true;
-  /** What it is for, in a few plain words. */
-  hint?: string;
   id: ModelName;
   /** Its short name: "Opus 5.5", "Gemini 2.5 Pro". */
   name: string;
@@ -793,6 +789,9 @@ export type AiModelsEntry = {
   speeds?: AiSpeed[];
   /** A pick names it at Ultrafast, which runs only on the workspace's OpenAI API key: without one it runs in Fast. */
   ultrafastAsFast?: true;
+  /** Whose picks name it, in plain words, the workspace's first, then the bots' by name: "the workspace's agents",
+   * "Plain's lead", "Duo's lead and agents". */
+  usedBy?: string[];
 };
 
 /** One company's models in Settings › AI. */
