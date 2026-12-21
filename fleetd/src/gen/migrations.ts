@@ -273,6 +273,9 @@ import m269 from "../hub/store/migrations/202612211533_factory_touch_reads.sql" 
 import m270 from "../hub/store/migrations/202612211932_time_spans_end.sql" with { type: "text" };
 import m271 from "../hub/store/migrations/202612211955_time_span_kinds.sql" with { type: "text" };
 import m272 from "../hub/store/migrations/202612212050_usage_replay_indexes.sql" with { type: "text" };
+import m273 from "../hub/store/migrations/202612212315_usage_replay_pages.sql" with { type: "text" };
+import m274 from "../hub/store/migrations/202612212316_chat_reply_people.sql" with { type: "text" };
+import m275 from "../hub/store/migrations/202612212317_time_rollup_scope.sql" with { type: "text" };
 
 export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "0001_initial", sql: m0 },
@@ -548,4 +551,7 @@ export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "202612211932_time_spans_end", sql: m270 },
   { name: "202612211955_time_span_kinds", sql: m271 },
   { name: "202612212050_usage_replay_indexes", sql: m272 },
+  { name: "202612212315_usage_replay_pages", sql: m273 },
+  { name: "202612212316_chat_reply_people", sql: m274 },
+  { name: "202612212317_time_rollup_scope", sql: m275 },
 ];

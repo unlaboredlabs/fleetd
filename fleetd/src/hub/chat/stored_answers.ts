@@ -5,6 +5,9 @@ import type { ChatAnswers, ChatMessage } from "../../shared/contracts.ts";
 import { answerFor, unmarkedStored } from "./answers.ts";
 import { parse } from "./rules.ts";
 
+const humanMessages = `FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2
+  AND json_extract(data, '$.author') = 'human' AND json_extract(data, '$.history') IS NULL`;
+
 /** Finds, for `m`'s bubbles, the answer each id gives by answerFor's rule, reading the chat once at most for each. */
 export function answerFinder(c: Database, m: ChatMessage): (messageId: string) => ChatAnswers | undefined {
   const { machineId, projectId } = m.projectRef;
@@ -15,17 +18,15 @@ export function answerFinder(c: Database, m: ChatMessage): (messageId: string) =
     const answered = row ? parse(row.data) : undefined;
     latest ??= c
       .query<{ seq: number | null }, [string, string, number]>(
-        `SELECT MAX(seq) AS seq FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND seq < ?3
-         AND json_extract(data, '$.author') = 'human' AND json_extract(data, '$.history') IS NULL`,
+        `SELECT MAX(seq) AS seq ${humanMessages} AND seq < ?3`,
       )
       .get(machineId, projectId, m.seq)?.seq;
-    many ??=
-      (c
-        .query<{ n: number }, [string, string]>(
-          `SELECT COUNT(DISTINCT json_extract(data, '$.person.personId')) AS n FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2
-           AND json_extract(data, '$.author') = 'human' AND json_extract(data, '$.history') IS NULL`,
-        )
-        .get(machineId, projectId)?.n ?? 0) > 1;
+    many ??= c
+      .query<{ many: number | null }, [string, string]>(
+        `SELECT (SELECT MIN(json_extract(data, '$.person.personId')) ${humanMessages})
+             <> (SELECT MAX(json_extract(data, '$.person.personId')) ${humanMessages}) AS many`,
+      )
+      .get(machineId, projectId)?.many === 1;
     return answerFor(m, answered, latest ?? undefined, many);
   };
 }

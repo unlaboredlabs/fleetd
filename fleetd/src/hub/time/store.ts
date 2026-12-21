@@ -288,7 +288,7 @@ export function readMeta(c: Database, f: Filter, limit: number, seek?: "end" | "
     sql += ` AND ${out}`;
   };
   if (f.machineId !== undefined) {
-    const seekGapsOrLabels = f.untilMs - f.sinceMs <= DAY && (f.kind === "gap" || f.labelIds !== undefined);
+    const seekGapsOrLabels = f.kind === "gap" || (f.untilMs - f.sinceMs <= DAY && f.labelIds !== undefined);
     add(seek === "end" || seekGapsOrLabels ? "+s.machine_id = ?" : "s.machine_id = ?", [f.machineId]);
   }
   if (f.project) add("s.machine_id = ? AND s.project_id = ?", f.project);
@@ -627,7 +627,10 @@ export function readLiveDigestSpans(
     }
     sql += ` AND ${out}`;
   };
-  if (f.machineId !== undefined) add(f.untilMs - f.sinceMs <= DAY ? "+machine_id = ?" : "machine_id = ?", [f.machineId]);
+  if (f.machineId !== undefined) {
+    const window = (f.startBefore ?? f.untilMs) - (f.startFrom ?? f.sinceMs);
+    add(window <= DAY ? "+machine_id = ?" : "machine_id = ?", [f.machineId]);
+  }
   if (f.project) add("machine_id = ? AND project_id = ?", f.project);
   if (f.lead) add("machine_id = ? AND project_id = ? AND role = 'lead'", f.lead);
   if (f.startFrom !== undefined) add("start_ms >= ?", [f.startFrom]);

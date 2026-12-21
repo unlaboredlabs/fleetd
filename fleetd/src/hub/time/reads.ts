@@ -717,17 +717,24 @@ type Reading = { c: Database; caller: Caller; now: number; spansOnly: boolean };
 
 /** Short per-connection cache for `time_breakdown` and `time_insights`, keyed on query + DB head + minute. */
 const answerCache = new WeakMap<Database, Map<string, { sig: string; value: unknown }>>();
-const signatures = new WeakMap<Database, { revision: string; sig: string }>();
+const signatures = new WeakMap<Database, { revision: string; byScope: Map<string, string> }>();
 
-function timeSignature(c: Database, now: number): string {
+function timeSignature(c: Database, now: number, scope: TimeScope): string {
   const revision = c.inTransaction
     ? undefined
     : c.query<{ revision: string }, []>("SELECT data_version || '/' || total_changes() AS revision FROM pragma_data_version").get()?.revision;
   const minute = Math.floor(now / 60_000);
-  const last = signatures.get(c);
-  if (last && last.revision === revision) return `${last.sig}|${minute}`;
+  const [kind, id] = rollupScope(scope) ?? ["", ""];
+  const key = `${kind}:${id}`;
+  let last = signatures.get(c);
+  if (revision !== undefined && last?.revision !== revision) {
+    last = { revision, byScope: new Map() };
+    signatures.set(c, last);
+  }
+  const cached = revision !== undefined ? last?.byScope.get(key) : undefined;
+  if (cached !== undefined) return `${cached}|${minute}`;
   const row = c
-    .query<{ s: number; so: number; o: string; p: string; ci: string; h: string; r: string; lr: number; st: string | null }, []>(
+    .query<{ s: number; so: number; o: string; p: string; ci: string; h: string; r: string; lr: number; st: string | null }, [string, string]>(
       `SELECT
          (SELECT COALESCE(MAX(id), 0) FROM time_spans) AS s,
          (SELECT COUNT(*) FROM time_spans WHERE end_ms IS NULL) AS so,
@@ -735,13 +742,16 @@ function timeSignature(c: Database, now: number): string {
          (SELECT COUNT(*) || ',' || COALESCE(MAX(computed_ms), 0) || ',' || COALESCE(SUM(computed_ms), 0) FROM time_paths) AS p,
          (SELECT COUNT(*) || ',' || COALESCE(MAX(computed_ms), 0) || ',' || COALESCE(SUM(done), 0) FROM time_order_ci) AS ci,
          (SELECT COUNT(*) || ',' || COALESCE(SUM(version), 0) || ',' || COALESCE(SUM(reset), 0) || ',' || COALESCE(MAX(built_ms), 0) FROM time_hours) AS h,
-         (SELECT COUNT(*) || ',' || COALESCE(SUM(n), 0) || ',' || COALESCE(SUM(ms), 0) FROM time_rollups) AS r,
+         (SELECT COUNT(*) || ',' || COALESCE(SUM(n), 0) || ',' || COALESCE(SUM(ms), 0) FROM time_rollups WHERE scope = ?1 AND scope_id = ?2) AS r,
          (SELECT COUNT(*) FROM time_lead_runs) AS lr,
          (SELECT GROUP_CONCAT(key || '=' || value, ',') FROM (SELECT key, value FROM time_settings ORDER BY key)) AS st`,
     )
-    .get();
+    .get(kind, id);
   const sig = `${row?.s},${row?.so}|${row?.o}|${row?.p}|${row?.ci}|${row?.h}|${row?.r}|${row?.lr}|${row?.st ?? ""}`;
-  if (revision !== undefined) signatures.set(c, { revision, sig });
+  if (revision !== undefined && last) {
+    if (last.byScope.size >= 32) last.byScope.clear();
+    last.byScope.set(key, sig);
+  }
   return `${sig}|${minute}`;
 }
 
@@ -764,7 +774,7 @@ export function answer(c: Database, job: TimeJob, spansOnly = false): unknown {
     // Authorization check runs before cache lookup so forbidden callers never read cached entries.
     const scope = job.tool === "time_breakdown" ? narrow(job.input.scope, job.input.filters) : job.input.scope;
     check(c, job.caller, scope);
-    const sig = timeSignature(c, job.now);
+    const sig = timeSignature(c, job.now, scope);
     const key = `${job.tool}|${callerKey(job.caller)}|${JSON.stringify(job.input)}`;
     let map = answerCache.get(c);
     const hit = map?.get(key);
