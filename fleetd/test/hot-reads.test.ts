@@ -4,6 +4,7 @@
 // a whole big table: the event log, the chats, the tasks, the Changes. A read that starts scanning one is fast on a
 // test's small seed and slow on a team's year of them, so the plans are what catch it here, not the clock.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,8 +14,10 @@ installSqlCounter();
 
 import type { Caller } from "../src/hub/api/registry.ts";
 import { Registry } from "../src/hub/api/registry.ts";
+import { fillStep } from "../src/hub/chat/find.ts";
+import { projectChanges } from "../src/hub/orders/index.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
-import type { ProjectRef } from "../src/shared/contracts.ts";
+import type { ChatFindOutput, ProjectRef } from "../src/shared/contracts.ts";
 import { MACHINE, seed, type Seeded } from "./hub_seed.ts";
 
 /** The tables that grow with a workspace's age: a statement that walks one whole is a full scan. */
@@ -84,7 +87,7 @@ function fullScans(bySql: Map<string, number>): string[] {
     if (!/\bWHERE\b/i.test(sql) && /\bLIMIT\b/i.test(sql)) continue;
     let plan: { detail: string }[];
     try {
-      plan = seeded.hub.db.conn.prepare<{ detail: string }, []>(`EXPLAIN QUERY PLAN ${sql}`).all();
+      plan = explain(sql);
     } catch {
       continue;
     }
@@ -97,6 +100,15 @@ function fullScans(bySql: Map<string, number>): string[] {
     }
   }
   return out;
+}
+
+function explain(sql: string) {
+  const statement = seeded.hub.db.conn.prepare<{ detail: string }, []>(`EXPLAIN QUERY PLAN ${sql}`);
+  try {
+    return statement.all();
+  } finally {
+    statement.finalize();
+  }
 }
 
 describe("hot reads", () => {
@@ -113,13 +125,77 @@ describe("hot reads", () => {
     });
   }
 
+  const planText = (sql: string) =>
+    explain(sql)
+      .map((r) => r.detail)
+      .join(" | ");
+
+  test("a counted chat page searches once and probes visibility by message number", async () => {
+    while (fillStep(seeded.hub.db.conn)) {}
+    const search = async (limit: number, before?: string) => {
+      const reply = await tools.call(seeded.hub, owner, "chat_find", { projectRef: fill.bot, words: "the", limit, before });
+      if (!("output" in reply)) throw new Error(JSON.stringify(reply));
+      return reply.output as ChatFindOutput;
+    };
+    const page = await countSql(() => search(3));
+    expect(page.value.more).toBe(true);
+    expect(page.value.count).toBeGreaterThan(3);
+    const next = await search(3, page.value.hits.at(-1)!.messageId);
+    expect(next.count).toBeUndefined();
+    const combined = await search(6);
+    expect(combined.count).toBe(page.value.count);
+    expect(combined.hits).toEqual([...page.value.hits, ...next.hits]);
+    const searches = [...page.bySql].filter(([sql]) => sql.includes("chat_find MATCH"));
+    expect(searches).toHaveLength(1);
+    const [sql, count] = searches[0]!;
+    expect(count).toBe(1);
+    expect(planText(sql)).toMatch(/chat_search_visible \(machine_id=\? AND project_id=\? AND n=\?\)/);
+  });
+
+  test("unchanged usage and metrics skip history totals and failed-task reconciliation", async () => {
+    for (const [tool, input] of [
+      ["workspace_usage", { days: 30, tz: "UTC" }],
+      ["metrics_get", { since: "2026-11-01T00:00:00Z", tz: "UTC" }],
+    ] as const) {
+      const read = () => tools.call(seeded.hub, owner, tool, input);
+      await read();
+      const warm = await countSql(read);
+      expect("output" in warm.value).toBe(true);
+      expect([...warm.bySql.keys()].join("\n")).not.toMatch(/FROM (metric_touches|time_rollups)|FROM tasks WHERE state = 'failed'|COUNT\(person_id\)/);
+    }
+  });
+
+  test("project changes are reused until a write, including rollback and other connections", async () => {
+    const read = () => projectChanges(seeded.hub, fill.bot);
+    const first = read()[0]!;
+    const warm = await countSql(read);
+    expect([...warm.bySql.keys()].join("\n")).not.toContain("FROM changes");
+    const update = (conn: Database, branch: string) =>
+      conn.query("UPDATE changes SET data = json_set(data, '$.branch', ?) WHERE json_extract(data, '$.changeId') = ?").run(branch, first.changeId);
+    expect(() =>
+      seeded.hub.db.transaction((conn) => {
+        update(conn, "rolled-back");
+        expect(read()[0]!.branch).toBe("rolled-back");
+        throw new Error("rollback");
+      }),
+    ).toThrow("rollback");
+    expect(read()[0]!.branch).toBe(first.branch);
+    const other = new Database(seeded.hub.db.path!);
+    try {
+      update(other, "external");
+      expect(read()[0]!.branch).toBe("external");
+    } finally {
+      other.close();
+    }
+  });
+
   test("request-path queries use partial and covering indexes", () => {
-    const planText = (sql: string) =>
-      seeded.hub.db.conn
-        .prepare<{ detail: string }, []>(`EXPLAIN QUERY PLAN ${sql}`)
-        .all()
-        .map((r) => r.detail)
-        .join(" | ");
+    expect(planText("SELECT DISTINCT automation_id FROM automation_runs WHERE state = 'queued'")).toContain("automation_runs_active");
+    expect(planText("SELECT data FROM steers WHERE stage IN ('queued', 'delivered') AND held = 0")).toContain("steers_open");
+    expect(planText(`SELECT data, worktree FROM tasks WHERE state IN ('done', 'failed', 'cancelled') AND thread_id IS NOT NULL
+      AND ended_at < '2026-01-01' AND (worktree IS NULL OR worktree = 'flagged') ORDER BY n`)).toContain("tasks_unswept_worktree");
+    expect(planText(`SELECT data FROM tasks WHERE machine_id = 'm1' AND project_id = 'p1'
+      AND state IN ('queued', 'running', 'idle') ORDER BY n DESC LIMIT 10`)).toContain("tasks_live_by_project");
     expect(
       planText(
         `SELECT seq, created_ms, type FROM events
@@ -136,11 +212,11 @@ describe("hot reads", () => {
     ).toContain("events_lead_started_thread");
     expect(
       planText(
-        `SELECT json_extract(data, '$.data.workstreamIds') AS ids FROM events
+        `SELECT json_extract(data, '$.data.workstreamIds[0]') AS id FROM events INDEXED BY events_lead_woken_order
          WHERE type = 'lead.woken' AND machine_id = 'm1' AND json_extract(data, '$.projectId') = 'p1'
-           AND created_ms > 0 AND created_ms <= 100 AND json_extract(data, '$.data.workstreamIds') IS NOT NULL`,
+           AND created_ms > 0 AND created_ms <= 100 AND json_array_length(data, '$.data.workstreamIds') = 1`,
       ),
-    ).toContain("events_lead_woken");
+    ).toContain("events_lead_woken_order (machine_id=? AND <expr>=? AND created_ms>? AND created_ms<?)");
     expect(
       planText(
         `SELECT data FROM chat_messages

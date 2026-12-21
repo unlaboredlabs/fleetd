@@ -116,21 +116,13 @@ export function turnOrders(
   const { fromMs, toMs } = runAt(hub, r, thread, atMs, window);
   const out = new Set<WorkstreamId>();
   for (const t of touches(hub).get(keyOf(r)) ?? []) if (t.atMs > fromMs && t.atMs <= toMs) out.add(t.workstreamId);
-  const wakes = hub.db.all<{ ids: string }>(
-    `SELECT json_extract(data, '$.data.workstreamIds') AS ids FROM events
+  const wakes = hub.db.all<{ id: unknown }>(
+    `SELECT json_extract(data, '$.data.workstreamIds[0]') AS id FROM events INDEXED BY events_lead_woken_order
      WHERE type = 'lead.woken' AND machine_id = ?1 AND json_extract(data, '$.projectId') = ?2
-       AND created_ms > ?3 AND created_ms <= ?4 AND json_extract(data, '$.data.workstreamIds') IS NOT NULL`,
+       AND created_ms > ?3 AND created_ms <= ?4 AND json_array_length(data, '$.data.workstreamIds') = 1`,
     [r.machineId, r.projectId, fromMs, toMs],
   );
-  for (const w of wakes) {
-    let ids: unknown;
-    try {
-      ids = JSON.parse(w.ids);
-    } catch {
-      ids = [];
-    }
-    if (Array.isArray(ids) && ids.length === 1 && typeof ids[0] === "string") out.add(ids[0]);
-  }
+  for (const wake of wakes) if (typeof wake.id === "string") out.add(wake.id);
   if (out.size === 0) return [];
   const nums: number[] = [];
   for (const id of out) if (/^W\d+$/.test(id)) nums.push(Number(id.slice(1)));
