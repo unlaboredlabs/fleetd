@@ -11,6 +11,11 @@ import { step } from "../../shared/timing.ts";
 
 export type Params = SQLQueryBindings[] | Record<string, SQLQueryBindings>;
 
+export function runCountingRows(conn: Database, sql: string, ...params: SQLQueryBindings[]): number {
+  conn.query(sql).run(...params);
+  return conn.query<{ rows: number }, []>("SELECT changes() AS rows").get()!.rows;
+}
+
 export class HubDb {
   /** Serialized empty migrated in-memory database, reused by `HubDb.memory()` so tests don't replay every migration. */
   private static memoryTemplate: Uint8Array | undefined;
