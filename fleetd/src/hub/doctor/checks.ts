@@ -663,7 +663,7 @@ export function modelOwner(setup: ClaudeSetupView, m: ModelSetupView): DoctorChe
 export const modelChecks = (setup: ClaudeSetupView): DoctorCheck[] => [
   claudeKey(setup),
   claudeOwner(setup),
-  ...(setup.models ?? []).flatMap((m) => m.id === "xai" ? [modelKey(setup, m)] : [modelKey(setup, m), modelOwner(setup, m)]),
+  ...(setup.models ?? []).flatMap((m) => [modelKey(setup, m), modelOwner(setup, m)]),
 ];
 
 /** The usage breaker's view (hub/usage/service.rs `UsageBreaker`). */

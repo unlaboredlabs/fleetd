@@ -152,7 +152,7 @@ export function hubSources(hub: Hub): DoctorSources {
           if (id === undefined) return [];
           const m = new ModelAccountStore(hub.db, p);
           const key = p.hubKey(accounts(hub));
-          const sub = owner ? m.subscription(owner.personId) : undefined;
+          const sub = owner ? m.setup().person(owner).subscription : undefined;
           const model: ModelSetupView = {
             id,
             title: id === "google" ? "Google" : p.title,

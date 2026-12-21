@@ -1,7 +1,11 @@
 import { expect, test } from "bun:test";
+import { join } from "node:path";
+import { tempHome } from "../helpers.ts";
+import { acpDriver } from "../../src/node/runner/host/session.ts";
+import { writeAtomic } from "../../src/node/secrets/files.ts";
 import { catalogOf, companyOf, defaultEnabled, listModels, modelKey } from "../../src/shared/ai_models.ts";
 import { effortsOf } from "../../src/shared/efforts.ts";
-import { args, grokModel, spec, spawnEnv } from "../../src/node/runner/grok_spec.ts";
+import { args, grokModel, loginEnv, signInUrl, spec, spawnEnv } from "../../src/node/runner/grok_spec.ts";
 import { AcpDriver, ruleName } from "../../src/node/runner/host/acp.ts";
 import { classify } from "../../src/node/runner/host/failure.ts";
 import { grokRelay } from "../../src/node/runner/host/grok_relay.ts";
@@ -13,6 +17,57 @@ const options = {
   approval: false, deny: [], allow: [], ask: [], stateFile: "grok-session",
 } satisfies Parameters<typeof spec>[0];
 const launch = spec(options);
+
+test("Grok subscription sessions use the cached sign-in, never inherited keys, endpoints or interactive login", () => {
+  const home = tempHome();
+  try {
+    const path = join(home.dir, "auth.json");
+    const secret = "old-credential-value";
+    const renewed = "new-credential-value";
+    const refresh = "renewal-grant-value";
+    const save = (key: string) => writeAtomic(path, JSON.stringify({ session: { key, refresh_token: refresh } }));
+    save(secret);
+    const inherited = { XAI_API_KEY: secret, GROK_XAI_API_BASE_URL: "https://wrong.example", GROK_AUTH_PROVIDER_COMMAND: "wrong", CURSOR_API_KEY: secret, OPENAI_API_KEY: secret };
+    const signin = { kind: "signin" as const, path };
+    const env = spawnEnv(inherited, signin, join(home.dir, "session"));
+    const subscription = spec({ ...options, auth: signin });
+    expect(env.GROK_AUTH_PATH).toBe(path);
+    expect(JSON.stringify([env, loginEnv(inherited, home.dir), subscription])).not.toMatch(/wrong|old-credential-value/);
+    expect(signInUrl("https://cursor.com/api/auth/login?redirect_uri=sample\n")).toBe("https://cursor.com/api/auth/login?redirect_uri=sample");
+    expect(signInUrl("https://cursor.com.invalid/api/auth/login?redirect_uri=sample\n")).toBeUndefined();
+    const driver = acpDriver("test", subscription, "", env);
+    driver.start();
+    const now = { at: new Date(0).toISOString(), ms: 0 };
+    expect(driver.line(JSON.stringify({ jsonrpc: "2.0", id: 1, result: {} }), now)?.replies[0]).toMatchObject({ method: "authenticate", params: { methodId: "cached_token" } });
+    driver.stderr(`before: ${secret}`);
+    save(renewed);
+    driver.stderr(`after: ${secret} ${renewed} ${refresh}`);
+    expect(driver.stderrTail()).toContain("after:");
+    expect(driver.stderrTail()).not.toMatch(/credential-value|renewal-grant/);
+    driver.send("test", "hello", "plain");
+    const error = { code: -32000, message: "Authentication required", data: renewed };
+    const result = driver.line(JSON.stringify({ jsonrpc: "2.0", id: 2, error }), now);
+    expect(result?.events.at(-1)).toMatchObject({ RunEnded: { outcome: { Failed: { class: "auth", message: expect.stringContaining("Sign in again") } } } });
+    expect(JSON.stringify(result)).not.toContain(renewed);
+  } finally {
+    home.done();
+  }
+});
+
+test("Grok's ACP payment-required response stops the turn with a subscription limit, not a raw error", () => {
+  const driver = new AcpDriver(spec({ ...options, auth: { kind: "signin" } }), undefined, classify);
+  const now = { at: new Date(0).toISOString(), ms: 0 };
+  const line = (id: number, reply: object) => driver.line(JSON.stringify({ jsonrpc: "2.0", id, ...reply }), now)!;
+  driver.start();
+  line(1, { result: {} });
+  line(2, { result: {} });
+  line(3, { result: { sessionId: "session", configOptions: [{ id: "model", currentValue: options.model }, { id: "reasoning_effort", category: "thought_level", currentValue: "high" }] } });
+  driver.send("turn", "hello", "plain", now);
+  const error = { code: -32603, message: "Internal error", data: { message: "API error (status 402 Payment Required): No usage remaining", http_status: 402 } };
+  const result = line(4, { error });
+  expect(result.events.at(-1)).toMatchObject({ RunEnded: { outcome: { Failed: { class: "usage_limit", message: expect.stringContaining("Grok subscription") } } } });
+  expect(JSON.stringify(result)).not.toContain("402");
+});
 
 test("Grok Build launches its official ACP command with isolated auth, no subagents and no default-model substitution", () => {
   expect(companyOf("grok-4.7")).toBe("xai");

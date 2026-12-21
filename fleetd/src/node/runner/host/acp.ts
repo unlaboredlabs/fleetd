@@ -624,6 +624,7 @@ export class AcpDriver {
         else this.#openSession(out);
         return;
       case "authenticate":
+        if (failed && this.spec.authMethod === "cached_token") return this.#startFailed(`Grok Build couldn't use your subscription: ${failed}`, now, out);
         if (failed && this.spec.agent === "grok") return this.#startFailed(`Grok Build refused the workspace's xAI key: ${failed}`, now, out);
         if (failed) return this.#startFailed(`Antigravity refused the project's Gemini API key: ${failed}`, now, out);
         this.#openSession(out);
@@ -1018,6 +1019,14 @@ export class AcpDriver {
 
   #failure(e: FailureEvidence): RunFailure {
     const grok = this.spec.agent === "grok";
+    if (grok && this.spec.authMethod === "cached_token") {
+      if (/(?:\bstatus |\bHTTP |"http_status":)402\b|\b402 Payment Required\b/iu.test(e.text)) {
+        return { class: "usage_limit", message: "Your Grok subscription is out of usage. Wait for the limit to reset or check your plan in Grok Build.", retries: 0 };
+      }
+      if (/authentication required|\b401\b|couldn't use your subscription|not authenticated/iu.test(e.text)) {
+        return { class: "auth", message: "Grok Build couldn't refresh your sign-in. Sign in again in Settings › Providers › Grok Build.", retries: 0 };
+      }
+    }
     const status = grok && /API error \(status (\d{3})\b/u.exec(e.text)?.[1];
     const known = this.classify({ ...e, ...(status ? { apiErrorStatus: Number(status) } : {}), runner: e.runner ?? (grok ? "Grok Build" : "Antigravity") });
     return (

@@ -7061,6 +7061,7 @@ export type ModelProvider = KnownModelProvider | (string & {});
 
 export type ModelSigninInput = {
   add?: true;
+  attemptId?: string;
   /** The code the sign-in page showed; absent starts a sign-in. */
   code?: string;
   /** The machine to start the sign-in on; absent: one already holding the person's sign-in, else the first agent
@@ -11549,6 +11550,13 @@ export type TaskRecovery = {
    * `count`, with a high ceiling of its own only so a node that keeps dying can't loop it forever.
    */
   nodeLost?: number;
+  /**
+   * When it was first parked on an overloaded provider, this spell: such waits use none of `count`, and its lead is
+   * told once it has waited long.
+   */
+  parkedSince?: Timestamp;
+  /** Its lead was told it has been parked long, this spell. */
+  parkedTold?: boolean;
   /** When the last resume went out. */
   resumedAt?: Timestamp;
   /**

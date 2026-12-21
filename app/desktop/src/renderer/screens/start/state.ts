@@ -62,6 +62,7 @@ const BACK_HERE = "/#/start";
 const noInput = {};
 const GOOGLE = { provider: "google" } as const;
 const OPENAI = { provider: "openai" } as const;
+const XAI = { provider: "xai" } as const;
 
 /** A query answered, or failed. */
 const told = (q: { readonly data?: unknown; readonly error: unknown }) => q.data !== undefined || q.error !== null;
@@ -308,6 +309,7 @@ export function useStart(
   });
 
   const xaiKeys = useToolQuery("xai_status", noInput, { enabled: admin && live });
+  const grokPlan = useToolQuery("model_accounts_get", XAI, { enabled: admin && live }).data?.me?.subscription;
   const [xaiThrew, setXaiThrew] = useState<{ readonly of: string; readonly error: string } | null>(null);
   const xaiKey = xaiKeys.data?.teamKey;
   const xaiUntested = page && admin && xaiKey !== undefined && xaiKey.lastTest === undefined ? xaiKey.updatedAt : null;
@@ -319,7 +321,7 @@ export function useStart(
     );
   }, [xaiUntested, call, refetch]);
   const xaiStep = companyStepOf({
-    signedIn: null,
+    signedIn: grokPlan === undefined ? null : "Your Grok subscription",
     teamKey: keyTest(xaiKey, xaiThrew, "xAI refused this key."),
   });
 

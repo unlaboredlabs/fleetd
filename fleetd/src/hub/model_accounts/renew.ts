@@ -2,6 +2,7 @@
 // ones, ask their host for current access tokens and cannot themselves spend a refresh grant.
 // A machine that misses a rotation is not a holder until it's brought the current copy again.
 import type { ClaudeSealedOn } from "../../shared/contracts.ts";
+import { RENEW_BEFORE_MS as GROK_RENEW_BEFORE_MS } from "../../node/runner/grok_spec.ts";
 import type { Hub } from "../api/hub.ts";
 import { spread } from "../claude_accounts/spread.ts";
 import { linked, nodeCan, sessionCall } from "../link/node_port.ts";
@@ -76,7 +77,8 @@ async function renewOne(hub: Hub, s: ModelAccountStore, personId: string): Promi
   if (pending && !owner) return false;
   let newest = owner ?? copies.reduce<Copy | undefined>((a, b) => (a === undefined || b.expiresAtMs > a.expiresAtMs ? b : a), undefined);
   // A changed fingerprint reconciles the previous rotation; spread it before another renewal.
-  if (newest && (!pending || newest.fingerprint === pending.fingerprint) && newest.expiresAtMs - hub.clock.now() <= RENEW_BEFORE_MS) {
+  const buffer = s.provider.name === "xai" ? GROK_RENEW_BEFORE_MS : RENEW_BEFORE_MS;
+  if (newest && (!pending || newest.fingerprint === pending.fingerprint) && newest.expiresAtMs - hub.clock.now() <= buffer) {
     if (!pending) s.beginRenewal(personId, newest);
     newest = await copyOn(hub, s.provider, personId, newest.machineId, true);
     if (!newest || s.subscription(personId)?.connectedAt !== before.connectedAt) return false;
