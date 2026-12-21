@@ -49,6 +49,7 @@ test("one lead call gives the owner and patch writer private branches; scope dri
   const rules = (branch: string) => ports.launches.find(({ request }) => request.worktree?.branch === branch)!.request.systemPrompt!;
   expect(rules(owner.branch!)).toContain("push and open a ready PR");
   expect(rules(partner.branch!)).toContain("git diff --cached --binary HEAD");
+  expect(rules(partner.branch!)).toMatch(/TMPDIR.*deleted.*publish_artifact.*message/);
   expect(rules(partner.branch!)).toContain("never commit, push or open PRs");
   expect(rules(partner.branch!)).not.toContain("push and open a ready PR");
   expect(rules(partner.branch!)).not.toContain("gh pr create");

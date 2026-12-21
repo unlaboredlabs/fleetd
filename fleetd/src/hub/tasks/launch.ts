@@ -13,13 +13,14 @@ export class PortError extends Error {
     message: string,
     /** Its node no longer knows the thread: there is nothing left to stop. */
     readonly gone = false,
+    readonly handed = false,
   ) {
     super(message);
     this.name = "PortError";
   }
 
   static offline(machineId: MachineId): PortError {
-    return new PortError(true, `machine ${machineId} is not connected`);
+    return new PortError(true, `machine ${machineId} is not connected`, false, true);
   }
 
   /** The refusal a lead's call answers with. */
@@ -37,7 +38,7 @@ export class PortError extends Error {
 /** Any error from the executor as a port's: not connected is offline (wire.rs `port_error`). */
 export function portError(error: unknown): PortError {
   if (error instanceof PortError) return error;
-  if (error instanceof ExecutorError && error.kind === "not_connected") return new PortError(true, error.message);
+  if (error instanceof ExecutorError && error.kind === "not_connected") return new PortError(true, error.message, false, error.extra.handed);
   if (error instanceof ExecutorError && error.kind === "thread_not_found") return new PortError(false, error.message, true);
   return new PortError(false, error instanceof Error ? error.message : String(error));
 }
@@ -105,12 +106,13 @@ export class StartError extends Error {
     message: string,
     /** Its node no longer knows the thread: there is nothing left to stop. */
     readonly gone = false,
+    readonly handed = false,
   ) {
     super(message);
   }
   static of(error: unknown): StartError {
     if (error instanceof StartError) return error;
-    if (error instanceof PortError) return new StartError(error.offline, error.message);
+    if (error instanceof PortError) return new StartError(error.offline, error.message, error.gone, error.handed);
     // The policy read at launch: a node gone since the start's check queues the task, like the launch itself.
     if (error instanceof ToolError) return new StartError(error.code === "machine_offline", error.message);
     return new StartError(false, error instanceof Error ? error.message : String(error));

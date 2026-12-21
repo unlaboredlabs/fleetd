@@ -11,6 +11,7 @@ import { check } from "../lead_calls/policy.ts";
 import type { LeadCall, LeadCaller } from "../lead_calls/types.ts";
 import { sortedJson } from "../mcp/rpc.ts";
 import { notes as botNotes } from "../steer/dm.ts";
+import { QUEUED_AT_START } from "../steer/index.ts";
 import { jsPrefix } from "../../shared/text.ts";
 import { line as baseLine } from "./base.ts";
 import { openCiWaits, waitCi, waitsNote } from "./ci_wait.ts";
@@ -177,7 +178,7 @@ export async function leadCall(hub: Hub, t: Tasks, caller: LeadCaller, call: Lea
       // This fallback has no steer receipt and cannot settle an ask.
       if (c.answerTo !== undefined) throw new ToolError("failed", "Answer delivery is unavailable until steering starts.");
       const task = await t.message(lead, String(c.taskId), String(c.message));
-      return frame(task);
+      return frame(task, task.state === "queued" && !task.threadRef ? QUEUED_AT_START : undefined);
     }
     case "task_cancel": {
       const { task, said } = await t.stop(lead, String(c.taskId), typeof c.reason === "string" ? c.reason : undefined);
