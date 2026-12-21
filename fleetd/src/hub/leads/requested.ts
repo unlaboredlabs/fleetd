@@ -59,6 +59,10 @@ export function runHuman(
  * `floor`, when the run before that ended; and whether the last one was interrupted (a message sent with `now`).
  */
 export function runWindow(db: HubDb, r: ProjectRef, thread: string, nowMs: number): RunWindow {
+  if (!db.conn.query("SELECT 1 FROM events WHERE created_ms <= ?1 LIMIT 1").get(nowMs)) {
+    const floor = nowMs - LOG_KEPT_MS;
+    return { floor, since: floor, interrupted: false };
+  }
   // The lead's earlier threads count too: a fresh lead's first run follows the old one's last.
   const started = db.all<{ t: string | null }>(
     `SELECT DISTINCT json_extract(data, '$.threadId') AS t FROM events

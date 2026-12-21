@@ -462,83 +462,8 @@ function badges(hub: Hub, peopleIds: readonly PersonId[]): Map<PersonId, number>
       .all()) {
       heldProjects.add(`${row.m}/${row.p}`);
     }
-    // On bulk misses (cold hub), one hub-wide candidate-question scan skips per-bot scans for bots with no lead questions.
-    let candidateQs: Map<string, { seq: number; data: string }[]> | undefined;
-    if (misses.length >= 4) {
-      candidateQs = new Map();
-      for (const row of c
-        .query<{ m: string; p: string; seq: number; data: string }, []>(
-          `SELECT machine_id AS m, project_id AS p, seq, data FROM chat_messages
-           WHERE (instr(data, '?') > 0 OR instr(data, '"ask"') > 0 OR instr(data, '\\u') > 0)
-             AND json_extract(data, '$.author') = 'lead'
-             AND json_extract(data, '$.history') IS NULL
-             AND json_extract(data, '$.state') = 'final'
-             AND json_extract(data, '$.item') IS NULL
-           ORDER BY machine_id, project_id, seq`,
-        )
-        .all()) {
-        const k = `${row.m}/${row.p}`;
-        if (!missSet.has(k)) continue;
-        let list = candidateQs.get(k);
-        if (!list) {
-          list = [];
-          candidateQs.set(k, list);
-        }
-        list.push({ seq: row.seq, data: row.data });
-      }
-    }
-    const humanAfter = candidateQs
-      ? c.query<{ seq: number; data: string }, [string, string, number]>(
-          `SELECT seq, data FROM chat_messages
-           WHERE machine_id = ?1 AND project_id = ?2 AND seq > ?3
-             AND json_extract(data, '$.author') = 'human' AND json_extract(data, '$.history') IS NULL
-           ORDER BY seq`,
-        )
-      : undefined;
-
     for (const m of misses) {
-      const openItems = openItemsByProject.get(m.key) ?? [];
-      let waitingNoHeld: (PersonId | undefined)[];
-      if (candidateQs) {
-        const qs = candidateQs.get(m.key);
-        if (!qs || qs.length === 0) {
-          waitingNoHeld = waiters([], openItems);
-        } else if (qs[0]!.seq === 2) {
-          // Preserve overtakenIntro check when a question is at seq 2.
-          waitingNoHeld = waiters(askedMessages(c, m.ref), openItems);
-        } else {
-          const humans = humanAfter!.all(m.ref.machineId, m.ref.projectId, qs[0]!.seq);
-          if (humans.length === 0) {
-            waitingNoHeld = waiters(
-              qs.map((row) => readStored(c, row.data)),
-              openItems,
-            );
-          } else {
-            // Merge candidate questions and subsequent human replies in seq order.
-            const merged: ChatMessage[] = [];
-            let qi = 0;
-            let hi = 0;
-            let hasUntargeted = false;
-            while (qi < qs.length || hi < humans.length) {
-              if (hi >= humans.length || (qi < qs.length && qs[qi]!.seq < humans[hi]!.seq)) {
-                merged.push(readStored(c, qs[qi++]!.data));
-              } else {
-                const hm = readStored(c, humans[hi++]!.data);
-                if (!hm.replyTo) hasUntargeted = true;
-                merged.push(hm);
-              }
-            }
-            if (!hasUntargeted) {
-              waitingNoHeld = waiters(merged, openItems);
-            } else {
-              const qWait = waiters(merged, []);
-              waitingNoHeld = qWait.length === 0 ? waiters([], openItems) : waiters(askedMessages(c, m.ref), openItems);
-            }
-          }
-        }
-      } else {
-        waitingNoHeld = waiters(askedMessages(c, m.ref), openItems);
-      }
+      const waitingNoHeld = waiters(askedMessages(c, m.ref), openItemsByProject.get(m.key) ?? []);
       const entry: BadgeChatEntry = {
         version: m.version,
         waitingNoHeld,
