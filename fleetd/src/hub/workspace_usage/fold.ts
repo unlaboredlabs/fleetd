@@ -188,21 +188,39 @@ function approvals(c: Database, o: ReturnType<typeof owner>): boolean {
 }
 
 /** One fold step over every source table; true while some table has more to fold. */
-export function fold(c: Database): boolean {
+export function fold(c: Database, reconcile = true): boolean {
   const o = owner(c);
   // Orders before their agents, though a read joins them either way.
   const more = [orders(c, o), agents(c), messages(c, o), approvals(c, o)].some(Boolean);
-  ended(c);
+  if (reconcile) ended(c);
   return more;
 }
 
-const sourcesVersion = tableVersion("usage_sources", ["tasks", "workstreams", "requests", "chat_messages", "usage_facts", "usage_cursors", "people"]);
-const folded = new WeakMap<Hub, string>();
+const sourcesVersion = tableVersion("usage_sources", ["requests", "chat_messages", "usage_cursors", "people"]);
+const endingsVersion = tableVersion("usage_endings", ["tasks", "workstreams", "usage_facts"], (table, op) => {
+  if (table === "usage_facts") {
+    const old = "OLD.kind IN ('failed', 'stopped')";
+    const next = "NEW.kind IN ('failed', 'stopped')";
+    if (op === "INSERT") return `WHEN ${next}`;
+    if (op === "DELETE") return `WHEN ${old}`;
+    return `WHEN ${old} OR ${next}`;
+  }
+  if (op !== "UPDATE") return "";
+  const state = table === "tasks" ? "failed" : "stopped";
+  return `WHEN OLD.n <> NEW.n OR OLD.state = '${state}' OR NEW.state = '${state}'`;
+});
+const folded = new WeakMap<Hub, { sources: string; endings: string }>();
 
 export function catchUp(hub: Hub, source: "loop" | "read"): boolean {
-  if (source === "loop" && !folded.has(hub)) return hub.db.transaction(fold);
-  if (folded.get(hub) === sourcesVersion(hub.db.conn)) return false;
-  const version = hub.db.transaction((conn) => (fold(conn) ? undefined : sourcesVersion(conn)));
+  const last = folded.get(hub);
+  if (source === "loop" && !last) return hub.db.transaction(fold);
+  const endings = endingsVersion(hub.db.conn);
+  const sources = sourcesVersion(hub.db.conn);
+  if (last?.endings === endings && last.sources === sources) return false;
+  const version = hub.db.transaction((conn) => {
+    if (fold(conn, last?.endings !== endingsVersion(conn))) return undefined;
+    return { sources: sourcesVersion(conn), endings: endingsVersion(conn) };
+  });
   if (version === undefined) return true;
   folded.set(hub, version);
   return false;

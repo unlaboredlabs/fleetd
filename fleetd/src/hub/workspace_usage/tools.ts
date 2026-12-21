@@ -18,7 +18,8 @@ const DAY_MS = 86_400_000;
 type CachedUsage = {
   sig: string;
   factSig: string;
-  facts: Rows["facts"] | undefined;
+  historySig: string;
+  counts?: { history: Rows["facts"]; recent: Rows["facts"] };
   now: number;
   maxFactAt: number;
   maxMergeAt: number;
@@ -27,8 +28,31 @@ type CachedUsage = {
   out: WorkspaceUsageOutput;
 };
 const usageCache = new WeakMap<Hub, Map<string, CachedUsage>>();
-const factsVersion = tableVersion("usage_counts", ["usage_facts"]);
 const historyVersion = tableVersion("usage_history", ["metric_merges", "time_rollups", "time_spans"]);
+const tracking = new WeakSet<Database>();
+
+function factVersions(c: Database, cutoff: number) {
+  if (!tracking.has(c)) {
+    c.run(`CREATE TEMP TABLE IF NOT EXISTS usage_counts_version (id INTEGER PRIMARY KEY, cutoff INTEGER, token INTEGER, history INTEGER);
+      INSERT OR IGNORE INTO usage_counts_version VALUES (1, 0, random(), random());
+      CREATE TEMP TRIGGER IF NOT EXISTS usage_counts_insert BEFORE INSERT ON main.usage_facts BEGIN
+        UPDATE usage_counts_version SET token = random(), history = CASE
+          WHEN NEW.at_ms < cutoff OR NEW.kind = 'order' OR EXISTS (SELECT 1 FROM usage_facts WHERE kind = NEW.kind AND key = NEW.key)
+          THEN random() ELSE history END;
+      END;
+      CREATE TEMP TRIGGER IF NOT EXISTS usage_counts_update AFTER UPDATE ON main.usage_facts BEGIN
+        UPDATE usage_counts_version SET token = random(), history = random();
+      END;
+      CREATE TEMP TRIGGER IF NOT EXISTS usage_counts_delete AFTER DELETE ON main.usage_facts BEGIN
+        UPDATE usage_counts_version SET token = random(), history = random();
+      END;`);
+    if (!c.inTransaction) tracking.add(c);
+  }
+  c.query("UPDATE temp.usage_counts_version SET cutoff = ?1, history = random() WHERE cutoff <> ?1").run(cutoff);
+  return c.query<{ facts: string; history: string }, []>(
+    `SELECT token || ':' || data_version AS facts, history || ':' || data_version AS history FROM temp.usage_counts_version, pragma_data_version`,
+  ).get()!;
+}
 
 /** Each bot's name by "<machine>/<project>", as the projects list reads it. */
 export function botNames(c: Database): Map<string, string> {
@@ -84,7 +108,11 @@ export function register(tools: Registry): void {
       .get()!;
     const peopleSig = peopleList.map((p) => `${p.personId}:${p.name}:${p.role}:${p.removedAt ?? ""}`).join("|");
     const botsSig = [...bots.entries()].map(([k, v]) => `${k}:${v}`).join("|");
-    const factSig = `${factsVersion(c)}|${dateText(localDate(now, tz))}`;
+    const cutoff = Math.floor(now / DAY_MS) * DAY_MS;
+    const versions = factVersions(c, cutoff);
+    const day = dateText(localDate(now, tz));
+    const factSig = `${versions.facts}|${day}`;
+    const historySig = `${versions.history}|${day}`;
     const sig = `${historyVersion(c)}|${stats.fb}|${stats.pr}|${peopleSig}|${botsSig}`;
     const cacheKey = `${days}\u0000${tz}`;
     let map = usageCache.get(hub);
@@ -100,10 +128,11 @@ export function register(tools: Registry): void {
     ) {
       return { ...cached.out, until: isoMs(now), now: { queued: stats.q, running: stats.run, waiting: stats.w } };
     }
-    const { out, facts } = await readWithFacts(
+    const reusable = cached?.historySig === historySig ? cached.counts : undefined;
+    const { out, history, recent } = await readWithFacts(
       <T>(sql: string, params: (string | number)[]) => hub.db.read<T>(sql, params),
       { now, tz, days, people: peopleList, bots },
-      sameFacts ? cached.facts : undefined,
+      { cutoff, history: reusable?.history, recent: sameFacts ? reusable?.recent : undefined },
     );
     if (!map) {
       map = new Map();
@@ -115,7 +144,8 @@ export function register(tools: Registry): void {
       return Number.isFinite(t) && (min === undefined || t < min) ? t : min;
     }, undefined);
     map.set(cacheKey, {
-      sig, factSig, facts: facts.length <= 1_024 ? facts : undefined,
+      sig, factSig, historySig,
+      counts: history.length + recent.length <= 1_024 ? { history, recent } : undefined,
       now, maxFactAt: stats.mf, maxMergeAt: stats.mm, maxSpanAt: stats.ms, oldestFallbackAt, out,
     });
     return out;
