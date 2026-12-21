@@ -289,6 +289,7 @@ export const AGENT_MCP_TOOLS = [
   { name: "session_end", op: "session_end" },
   { name: "request_takeover", op: "request_takeover" },
   { name: "fill_credential", op: "fill_credential" },
+  { name: "fill_variable", op: "fill_variable" },
   { name: "fill_address", op: "fill_address" },
   { name: "job_run", op: "job_run" },
   { name: "job_show", op: "job_show" },

@@ -3,6 +3,7 @@
 // and refusal audited; rate limits.
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { leadWakes, type Trigger } from "../src/hub/api/leads.ts";
+import { decodeLeadCall } from "../src/hub/api/decode.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { leadCalls, type LeadCaller } from "../src/hub/lead_calls/index.ts";
 import { events } from "../src/hub/store/events.ts";
@@ -73,6 +74,40 @@ test("a login fills on its site and subdomains, sealed to the hosting node; vaul
   ]);
   expect(JSON.parse(rows[0]!.data)).toMatchObject({ label: "Shop", fields: ["password"], site: "www.shop.example", host: M, sessionId: S, typed: true });
   for (const r of rows) expect(r.data).not.toContain("planted-pw-77");
+});
+
+test("variable fills use only the browser agent's environment, in order, bot, shared precedence", async () => {
+  const ask = { name: "API_KEY", field: "value", page: "https://panel.example" };
+  expect(decodeLeadCall({ op: "vault_fill", sessionId: S, ...ask })).toMatchObject(ask);
+  const variable = (value: string, extra: Record<string, unknown> = {}) =>
+    save({ kind: "env", scope: "project", ...PROJECT, envName: ask.name, sealed: k.sealToHub({ value }), ...extra });
+  await variable("private-canary", OTHER);
+  expect((await refused(fill(ask))).code).toBe("not_found");
+  const shared = await variable("shared-canary", { ...OTHER, envName: "SHARED", usedBy: [PROJECT] });
+  expect((await fill({ ...ask, name: "SHARED" })).itemId).toBe(shared);
+  await variable("own-canary", { envName: "SHARED" });
+  expect(JSON.parse(k.open((await fill({ ...ask, name: "SHARED" })).sealed)).value).toBe("own-canary");
+  k.hub.db.conn.query("INSERT INTO workstreams (n, machine_id, project_id, state, data) VALUES (8, ?, ?, 'open', ?)")
+    .run(M, PROJECT.projectId, JSON.stringify({ workstreamId: "W8", projectRef: PROJECT, state: "open" }));
+  const order = await variable("order-canary", { scope: "order", workstreamId: "W8", envName: "SHARED" });
+  const sessionId = `B${"a".repeat(32)}`;
+  browserSession(k, sessionId, PROJECT, { threadId: "th-task", taskId: "T8" });
+  k.v.orderOfTask = (taskId) => taskId === "T8" ? "W8" : undefined;
+  const request = { ...ask, name: "SHARED", sessionId };
+  expect((await refused(fill(request))).code).toBe("forbidden");
+  const result = await fill(request, { ...lead, threadId: "th-task", agent: { kind: "task", taskId: "T8" } });
+  expect(result.itemId).toBe(order);
+  expect(JSON.parse(k.open(result.sealed)).value).toBe("order-canary");
+  expect(k.v.audit.get(result.auditId)).toMatchObject({ taskId: "T8", threadId: "th-task", data: { label: "SHARED", site: "panel.example", kind: "env" } });
+  expect(JSON.stringify([result, audit(), events(k.hub).page(0, ["chat.activity"])])).not.toContain("-canary");
+});
+
+test("variable fills never resolve names as login labels, item ids or non-exported service tokens", async () => {
+  const id = await shopLogin();
+  await save({ kind: "env", scope: "project", ...PROJECT, envName: "OP_SERVICE_ACCOUNT_TOKEN", sealed: k.sealToHub({ value: "service-canary" }) });
+  for (const name of ["Shop", id, "OP_SERVICE_ACCOUNT_TOKEN"]) {
+    expect((await refused(fill({ name, field: "value", page: "https://shop.example" }))).code).toBe("not_found");
+  }
 });
 
 test("refused: off its site, over http, a card, an unknown session, another bot's session, another machine", async () => {

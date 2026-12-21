@@ -19,7 +19,7 @@ import { GroupNote, SettingsRow, SettingsSection } from "./parts";
 
 const noInput = {};
 
-const LEAD_NOTE = "The lead works best on Opus 5.5 right now. Big models like Fable or Astra are great as agents, but as lead they can miss requests and run slower.";
+const LEAD_NOTE = "The lead works best on Opus 5.6 right now. Big models like Fable or Astra are great as agents, but as lead they can miss requests and run slower.";
 
 const HINT: Record<AiPickPart, { workspace: string; bot: string }> = {
   leads: {

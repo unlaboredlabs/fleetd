@@ -20,7 +20,7 @@ import { storeCall } from "./agent_store.ts";
 import { vaultShare } from "./share_call.ts";
 import type { AuditData } from "./audit.ts";
 import { envRows } from "./deliver.ts";
-import { FIELDS, hostOf, type Secret, totpCode, type VaultKind } from "./fields.ts";
+import { checkEnvName, FIELDS, hostOf, type Secret, totpCode, type VaultKind } from "./fields.ts";
 import { FILLS_PER_HOST_HOUR, FILLS_PER_ITEM_HOUR, onAny, onSite, resolve } from "./fill.ts";
 import { type ItemRow, type UseContext, vault } from "./index.ts";
 
@@ -103,7 +103,7 @@ export class Fills {
     const v = vault(hub);
     const { ctx, host, sessionId } = sessionContext(hub, caller, call.sessionId);
     const field = String(call.field ?? "");
-    if (!["username", "password", "otp", "address"].includes(field)) throw new ToolError("invalid", "field: username, password, otp or address");
+    if (!["username", "password", "otp", "address", "value"].includes(field)) throw new ToolError("invalid", "field: username, password, otp, address or value");
     const site = pageHost(call.page, "page");
     const frame = call.frame !== undefined && call.frame !== null ? pageHost(call.frame, "frame") : undefined;
     const base: AuditData = { fields: [field], site, ...(frame !== undefined ? { frame } : {}), host, sessionId };
@@ -124,7 +124,15 @@ export class Fills {
     let row: ItemRow | undefined;
     try {
       v.requireOpen();
-      row = resolve(v.fillCandidates(call.item, call.ref), call.item, call.ref);
+      if (field === "value") {
+        if (!caller.threadId || caller.threadId !== ctx.threadId) throw refuse("This is another agent's browser session.", "Fill in your own browser session.");
+        const name = String(call.name ?? "");
+        checkEnvName(name);
+        row = envRows(hub, ctx.projectRef, ctx.workstreamId).find((candidate) => candidate.envName === name);
+        if (!row || name === "OP_SERVICE_ACCOUNT_TOKEN") throw new ToolError("not_found", `No vault variable ${name} this session may use.`, "List variables with vault_items kind env.");
+      } else {
+        row = resolve(v.fillCandidates(call.item, call.ref), call.item, call.ref);
+      }
       this.check(row, field, site, frame, sessionId, ctx, host);
     } catch (e) {
       if (e instanceof ToolError && (e.code === "forbidden" || e.code === "not_found" || e.reason === "vault_rate_limited")) {
@@ -167,7 +175,7 @@ export class Fills {
           );
         }
       }
-    } else {
+    } else if (field !== "value") {
       if (row.kind !== "login") throw refuse(`${row.label} isn't a login.`, "Name a login from vault_items.");
       const name = field === "otp" ? "totp" : field;
       if (!row.meta.fields?.includes(name as never)) {

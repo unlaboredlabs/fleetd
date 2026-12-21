@@ -278,7 +278,7 @@ export const revealingSelector = (selector: string) => {
 
 /** Why a session that filled a credential refuses `method` with `params`, if it does. */
 export function sealedRefusal(method: string, params: Record<string, unknown>): string | undefined {
-  const sealed = `${method} is off in this browser session: it filled a login from 1Password, and nothing may read that value back or send it elsewhere. Use snapshots, clicks and typing; start a new session for anything else.`;
+  const sealed = `${method} is off in this browser session: it filled a protected field, and nothing may read that value back or send it elsewhere. Use snapshots, clicks and typing; start a new session for anything else.`;
   if (
     method === "Page.createIsolatedWorld" &&
     params.worldName === "agent-browser-click" &&
@@ -294,7 +294,7 @@ export function sealedRefusal(method: string, params: Record<string, unknown>): 
   if (method === "DOM.querySelectorAll") {
     const part = revealingSelector(typeof params.selector === "string" ? params.selector : "");
     return part
-      ? `${method} with ${part} is off in this browser session: it filled a login from 1Password, and a field's state (${part}) could tell that value one guess at a time. Select by id, name, role or text.`
+      ? `${method} with ${part} is off in this browser session: it filled a protected field, and a field's state (${part}) could tell that value one guess at a time. Select by id, name, role or text.`
       : undefined;
   }
   if (method === "Page.navigate" || method === "Target.createTarget") {
@@ -313,7 +313,7 @@ export function sealedRefusal(method: string, params: Record<string, unknown>): 
     }
     const why = scriptRefusal(typeof script === "string" ? script : "", kind);
     return why
-      ? `This script is refused: this browser session filled a login from 1Password, so it runs only agent-browser's own scripts, and ${why}. Use agent-browser's snapshot, get, click, fill and scroll; start a new session for anything else.`
+      ? `This script is refused: this browser session filled a protected field, so it runs only agent-browser's own scripts, and ${why}. Use agent-browser's snapshot, get, click, fill and scroll; start a new session for anything else.`
       : undefined;
   }
   return undefined;

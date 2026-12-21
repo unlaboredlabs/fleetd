@@ -87,7 +87,7 @@ From a terminal, after `fleetd login`:
 
 ```sh
 fleetd project models                                        # the workspace's picks and the models listed
-fleetd project models --leads "Opus 5.5" --reasoning high    # pin the workspace's Leads pick
+fleetd project models --leads "Opus 5.6" --reasoning high    # pin the workspace's Leads pick
 fleetd project models devbox/storefront --agents auto        # the bot's own Agents pick
 fleetd project models devbox/storefront --agents workspace   # back to the workspace's
 ```

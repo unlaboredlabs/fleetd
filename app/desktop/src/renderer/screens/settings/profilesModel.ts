@@ -19,7 +19,7 @@ export interface ProfileDraft {
 /** A new profile starts on the first of its provider's models, at high, not fast. */
 export const newDraft = (models: ReadonlyArray<ProfileModel>): ProfileDraft => ({
   name: "",
-  model: models[0]?.id ?? "claude-opus-5-5",
+  model: models[0]?.id ?? "claude-opus-5-6",
   effort: "high",
   fast: false,
 });

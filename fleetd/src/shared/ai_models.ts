@@ -96,8 +96,10 @@ const OPENAI_BOTH: readonly Speed[] = ["fast", "ultrafast"];
  * its ID.
  */
 const CURRENT: readonly Entry[] = [
+  entry("claude-opus-5-6", "Opus 5.6", "claude"),
   entry("claude-opus-5-5", "Opus 5.5", "claude", CLAUDE_FAST),
   entry("claude-fable-5-2", "Fable 5.2", "claude"),
+  entry("claude-sonnet-5-6", "Sonnet 5.6", "claude"),
   entry("claude-sonnet-5-5", "Sonnet 5.5", "claude"),
   entry("claude-haiku-5-5", "Haiku 5.5", "claude"),
   entry("gemini-4-neon", "Gemini 4 Neon", "google"),
@@ -363,11 +365,17 @@ export function catalogOf(company: AiCompany, live?: readonly string[], custom: 
 /** The older model `id` took the row of in fleetd's list (`newVersion`), if any. */
 const replacedBy = (id: string): string | undefined => FALLBACK.find((e) => e.id === id)?.replaces;
 
-/** The families whose newest model starts on: Opus, Fable and Gemini Neon. */
-const ON_BY_DEFAULT: readonly RegExp[] = [/^claude-opus-/u, /^claude-fable-/u, /^(antigravity\/)?gemini-[\d.]+-neon$/u];
+/** The families whose newest models start on, and how many of them: Opus's two newest (the one before stays on, so
+ * the rosters and picks naming it keep running when a new Opus lands), Fable's and Gemini Neon's newest. */
+const ON_BY_DEFAULT: readonly (readonly [RegExp, number])[] = [
+  [/^claude-opus-/u, 2],
+  [/^claude-fable-/u, 1],
+  [/^(antigravity\/)?gemini-[\d.]+-neon$/u, 1],
+];
 
 /**
- * The keys of the models on until a person switches them: the newest Opus, Fable and Gemini Neon of `models`, and
+ * The keys of the models on until a person switches them: the two newest Opus and the newest Fable and Gemini Neon of
+ * `models`, and
  * each company's newest flagship (the newest of its strongest models: for OpenAI the newest GPT Sol), so a company
  * connected always has one model on, and the review council keeps a reviewer of each; and a newer version of a model
  * fleetd listed (`newVersion`), so a person can pick it as soon as fleetd lists it. A person who switches one off drops
@@ -377,9 +385,8 @@ export function defaultEnabled(models: readonly { id: string; fast?: boolean | u
   const out = new Set<string>();
   const own = models.filter((m) => m.fast !== true && m.custom !== true && routeOf(m.id) === undefined);
   const newest = (ids: string[]) => ids.sort(newer)[0];
-  for (const family of ON_BY_DEFAULT) {
-    const id = newest(own.filter((m) => family.test(m.id)).map((m) => m.id));
-    if (id !== undefined) out.add(modelKey(id));
+  for (const [family, count] of ON_BY_DEFAULT) {
+    for (const id of own.filter((m) => family.test(m.id)).map((m) => m.id).sort(newer).slice(0, count)) out.add(modelKey(id));
   }
   for (const company of COMPANIES) {
     const theirs = own.filter((m) => companyOf(m.id) === company);
@@ -632,9 +639,9 @@ export const resolvePick = (bot: AiPick | undefined, workspace: AiPick | undefin
 /**
  * What Auto runs on: the newest top model (of the two strongest tiers) on (`enabled`, every one when not given) of the
  * first connected company (Claude, then Google, then OpenAI) that Claude hasn't refused, never a fast mode, at its
- * default level: Opus 5.5 on Claude, GPT-6.3 Astra on OpenAI, never the older GPT-6.2 Sol. A company with no top model
+ * default level: Opus 5.6 on Claude, GPT-6.3 Astra on OpenAI, never the older GPT-6.2 Sol. A company with no top model
  * on: its first model on. None on of a connected company: the newest top model of any, as before there were switches.
- * Nothing connected or everything refused: Opus 5.5, which a machine's own Claude login runs.
+ * Nothing connected or everything refused: Opus 5.6, which a machine's own Claude login runs.
  */
 export function autoModel(
   companies: readonly AiCompany[],
@@ -647,7 +654,7 @@ export function autoModel(
   const on = all.filter((m) => enabled === undefined || enabled.has(modelKey(m.id)));
   const pool = on.length > 0 ? on : all;
   const first = pool[0];
-  if (first === undefined) return { model: "claude-opus-5-5", fast: false, effort: "high" };
+  if (first === undefined) return { model: "claude-opus-5-6", fast: false, effort: "high" };
   const top = pool.filter((m) => m.company === first.company && (m.tier === "strongest" || m.tier === "strong") && !custom.includes(m.id));
   const found = [...top].sort((a, b) => newer(a.id, b.id))[0] ?? first;
   return { model: found.id, fast: false, effort: defaultEffortOf(found.id) };

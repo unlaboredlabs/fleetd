@@ -1042,7 +1042,8 @@ export class BrowserBroker {
       case "request_takeover":
         return { op: "request_takeover", ...(await this.requestTakeover(thread, String(call.reason ?? ""))) };
       case "fill_credential":
-        return { op: "fill_credential", ...(await fillCredential(this, thread, call as FillCredentialCall, given)) };
+      case "fill_variable":
+        return { op: call.op, ...(await fillCredential(this, thread, call as FillCredentialCall, given)) };
       case "fill_address":
         return { op: "fill_address", ...(await fillAddress(this, thread, call as FillAddressCall)) };
       case "purchase_request":

@@ -10,7 +10,7 @@ import { ToolError } from "../../shared/errors.ts";
 import type { SecretDeliver as LinkDeliver, SecretResult } from "../../shared/node_link.ts";
 import { fingerprintOf, parseSecretSink } from "../secrets/sink.ts";
 import { CardError, docs, FILL_WINDOW_MINUTES, leadSession, notTyped, onDomain, oneLine, WAIT_ON_PERSON_MS } from "./cards.ts";
-import { FOCUS, FORM_ACTION, HIDE, insertField, movedOn, pageUrl, scrubbed, seal, sentItself, SUBMIT, WATCH } from "./credentials.ts";
+import { FORM_ACTION, hideField, insertField, movedOn, pageUrl, scrubbed, seal, sentItself, SUBMIT, WATCH } from "./credentials.ts";
 import type { BrowserBroker as Broker } from "./broker.ts";
 import { hostOf } from "./logins.ts";
 import type { Session } from "./session.ts";
@@ -179,8 +179,7 @@ export async function typeAt(session: Session, found: Found, target: string, dom
     const backend = (described.node as { backendNodeId?: unknown } | undefined)?.backendNodeId;
     if (typeof backend !== "number") throw new Error("the browser could not identify the field");
     session.filledField(inTarget, host, backend);
-    await on(HIDE);
-    await on(FOCUS);
+    await hideField(on);
     if (submit) await on(WATCH);
   } catch (e) {
     throw notTyped((e as Error).message);

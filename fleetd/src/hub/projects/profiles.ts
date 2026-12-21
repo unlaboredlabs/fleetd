@@ -30,8 +30,10 @@ export const PROFILES_MAX = 50;
 
 /** fleetd's own list of current Claude models, for a hub without an API key or whose endpoint lists none. */
 export const BUILTIN_MODELS: [string, string][] = [
+  ["claude-opus-5-6", "Claude Opus 5.6"],
   ["claude-opus-5-5", "Claude Opus 5.5"],
   ["claude-fable-5-1", "Claude Fable 5.1"],
+  ["claude-sonnet-5-6", "Claude Sonnet 5.6"],
   ["claude-sonnet-5-5", "Claude Sonnet 5.5"],
   ["claude-haiku-5-5", "Claude Haiku 5.5"],
   ["claude-fable-5", "Claude Fable 5"],
@@ -236,6 +238,19 @@ export class ProfileStore {
     return updated;
   }
 
+  /**
+   * Moves the default mark to `name` when it is a profile and isn't marked already, so the stored default (the list's
+   * first row, the fallback for a name that's gone) is the one the workspace's Agents pick runs on.
+   */
+  markDefault(name: string): void {
+    const to = this.byName(name);
+    if (to === undefined || to.default) return;
+    this.db.transaction(() => {
+      this.db.run("UPDATE profiles SET is_default = 0 WHERE is_default = 1");
+      this.db.query("UPDATE profiles SET is_default = 1 WHERE id = ?").run(to.id);
+    })();
+  }
+
   /** Removes a profile. The caller refuses the default and one in use. */
   delete(id: number): void {
     this.db.transaction(() => {
@@ -410,6 +425,7 @@ function pinFrom(hub: Hub, p: Profile, lead: boolean | undefined, isDefault: boo
 function marks(hub: Hub): (p: Profile) => Profile {
   const lead = pickProfile(hub, undefined, "leads");
   const agents = pickProfile(hub, undefined, "agents");
+  profiles(hub).markDefault(agents);
   return (p) => ({ ...p, default: p.name === agents, lead: p.name === lead });
 }
 
@@ -566,9 +582,10 @@ export function register(tools: Registry): void {
   tools.add("profile_delete", (hub, caller, input) => {
     requireAdministrator(hub, caller);
     const s = profiles(hub);
+    const marked = marks(hub);
     const profile = s.get(input.id);
     if (!profile) throw unknown(input.id);
-    if (profile.default || marks(hub)(profile).default) {
+    if (profile.default || marked(profile).default) {
       throw new ToolError(
         "invalid",
         `${profile.name} is the default: every review and helper call runs on it.`,

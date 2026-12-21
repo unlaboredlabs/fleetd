@@ -48,7 +48,7 @@ async function standInChrome() {
       for (let at = buffered.indexOf(0); at >= 0; at = buffered.indexOf(0)) {
         const text = buffered.subarray(0, at).toString();
         buffered = buffered.subarray(at + 1);
-        let m: { id: number; method: string; sessionId?: string; params?: { text?: string; targetId?: string } };
+        let m: { id: number; method: string; sessionId?: string; params?: { text?: string; targetId?: string; functionDeclaration?: string } };
         try {
           m = JSON.parse(text) as typeof m;
         } catch {
@@ -64,7 +64,9 @@ async function standInChrome() {
           "Page.getFrameTree": { frameTree: { frame: { id: "F1", url: page } } },
           "Page.createIsolatedWorld": { executionContextId: 3 },
           "Runtime.evaluate": { result: { type: "object", objectId: "O1" } },
-          "Runtime.callFunctionOn": { result: { type: "object", value: { field: true, url: page } } },
+          "Runtime.callFunctionOn": String(m.params?.functionDeclaration).includes("data-fleetd-filled")
+            ? { result: { type: "boolean", value: true } }
+            : { result: { type: "object", value: { field: true, url: page } } },
           "DOM.describeNode": { node: { backendNodeId: 42 } },
         };
         const result =

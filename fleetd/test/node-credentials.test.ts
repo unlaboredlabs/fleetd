@@ -69,7 +69,7 @@ test("a sealed session refuses whatever could carry a value off the page or tell
   ] as const) {
     const why = sealedRefusal(method, params) ?? "";
     expect(why).toContain(says);
-    expect(why).toContain("filled a login from 1Password");
+    expect(why).toContain("filled a protected field");
   }
 });
 
@@ -144,7 +144,7 @@ test.skipIf(!chrome)("a login filled from 1Password never reaches the agent, the
   ]) {
     const answer = await d.send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, page);
     heard += JSON.stringify(answer);
-    expect(answer.error?.message ?? "").toContain("filled a login from 1Password");
+    expect(answer.error?.message ?? "").toContain("filled a protected field");
   }
   expect(await d.evaluate(page, "document.title")).toBe("Welcome");
   const root = (await d.ok("DOM.getDocument", { depth: 0 }, page)).root;
