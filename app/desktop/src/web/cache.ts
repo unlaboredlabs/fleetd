@@ -265,9 +265,7 @@ export const webCache = (
         storage.setItem(itemKey(teamId), text);
         lastWritten.set(teamId, text);
       } catch {
-        // Over the browser's quota: no cache for this team rather than a cut or stale one, and nothing thrown.
-        storage.removeItem(itemKey(teamId));
-        if (db !== null) void db.remove([teamId]).catch(() => undefined);
+        // Over the browser's quota: preserve the last committed snapshot rather than deleting it, and throw nothing.
       }
     },
     clear: () => {

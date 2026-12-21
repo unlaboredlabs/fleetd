@@ -76,25 +76,28 @@ export class Jobs {
   scheduleNext(): void {
     this.clearTimer();
     if (!this.installed || this.hub.shutdown.signal.aborted) return;
-    const row = this.hub.db.conn
-      .query<{ deadline_ms: number | null; has_stopped: number }, []>(
-        `SELECT MIN(CASE WHEN stopped_at IS NULL THEN deadline_ms END) AS deadline_ms,
-                MAX(CASE WHEN stopped_at IS NOT NULL THEN 1 ELSE 0 END) AS has_stopped
-         FROM model_free_jobs WHERE released = 0`,
+    const rows = this.hub.db.conn
+      .query<{ job_id: string; stopped: number; deadline_ms: number }, []>(
+        "SELECT job_id, stopped_at IS NOT NULL AS stopped, deadline_ms FROM model_free_jobs WHERE released = 0",
       )
-      .get();
-    if (!row || (row.deadline_ms == null && !row.has_stopped)) {
-      this.retryAt = undefined;
-      return;
+      .all();
+    let wakeAt = Number.POSITIVE_INFINITY;
+    let hasPendingRetry = false;
+    for (const row of rows) {
+      if (row.stopped) {
+        if (!this.releasing.has(row.job_id)) hasPendingRetry = true;
+      } else if (row.deadline_ms < wakeAt) {
+        wakeAt = row.deadline_ms;
+      }
     }
     const now = this.hub.clock.now();
-    let wakeAt = row.deadline_ms ?? Number.POSITIVE_INFINITY;
-    if (row.has_stopped) {
+    if (hasPendingRetry) {
       if (this.retryAt === undefined) this.retryAt = now + this.retryMs;
       wakeAt = Math.min(wakeAt, this.retryAt);
     } else {
       this.retryAt = undefined;
     }
+    if (!Number.isFinite(wakeAt)) return;
     const delay = Math.max(0, wakeAt - now);
     this.timer = setTimeout(() => {
       this.timer = undefined;

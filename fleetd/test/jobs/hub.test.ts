@@ -488,3 +488,58 @@ test("a failed release retry never masks or postpones an earlier running job dea
     globalThis.setTimeout = realSetTimeout;
   }
 });
+
+test("in-flight release retries never spin the scheduler on launch or sibling release completion", async () => {
+  const { hub, clock } = kit;
+  const service = jobs(hub);
+  let wake: { fn: () => void; ms: number } | undefined;
+  let releaseAttempts = 0;
+  let finishInFlight!: () => void;
+  const inFlight = new Promise<void>((r) => {
+    finishInFlight = r;
+  });
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  globalThis.setTimeout = ((fn: () => void, ms?: number) => {
+    wake = { fn, ms: ms ?? 0 };
+    return wake as unknown as ReturnType<typeof setTimeout>;
+  }) as typeof setTimeout;
+  globalThis.clearTimeout = (() => {
+    wake = undefined;
+  }) as typeof clearTimeout;
+  try {
+    service.install({
+      async launch() {},
+      async release() {
+        releaseAttempts++;
+        if (releaseAttempts === 1) throw new Error("offline");
+        if (releaseAttempts === 2) await inFlight;
+        return 0;
+      },
+    });
+    const stopped = await service.run(PROJECT, { ...spec, timeoutSec: 30 });
+    await service.cancel(PROJECT, stopped.jobId);
+    expect(wake?.ms).toBe(1000);
+
+    // Advance to retryAt and start the second release attempt, keeping it in flight.
+    clock.advance(1000);
+    wake!.fn();
+    expect(releaseAttempts).toBe(2);
+
+    // Launching a 30s job while stopped's release retry is in flight must arm 30_000ms, never a 0ms loop.
+    const running = await service.run(PROJECT, { ...spec, timeoutSec: 30 });
+    expect(wake?.ms).toBe(30_000);
+
+    // Cancelling the sibling job whose release finishes immediately must also leave no 0ms spin timer.
+    await service.cancel(PROJECT, running.jobId);
+    expect(wake).toBeUndefined();
+
+    finishInFlight();
+    await new Promise((r) => setImmediate(r));
+    expect(service.show(PROJECT, stopped.jobId).state).toBe("cancelled");
+    expect(wake).toBeUndefined();
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+    globalThis.clearTimeout = realClearTimeout;
+  }
+});

@@ -217,4 +217,37 @@ describe("the kept account", () => {
     expect(storage.getItem("fleetd.web.cache.t1")).toBeNull();
     expect(await webCache(storage, LEA.email, ["t1"], idb.factory).read("t1")).toBe("third");
   });
+
+  it("preserves the last committed IndexedDB snapshot when both IndexedDB and localStorage reject a larger write", async () => {
+    let failStorage = false;
+    const base = memory();
+    const storage: CacheStorage = {
+      getItem: (k) => base.getItem(k),
+      setItem: (k, v) => {
+        if (failStorage) throw new Error("quota");
+        base.setItem(k, v);
+      },
+      removeItem: (k) => base.removeItem(k),
+      key: (i) => base.key(i),
+      get length() {
+        return base.length;
+      },
+    };
+    const idb = fakeIdb();
+    const cache = webCache(storage, LEA.email, ["t1"], idb.factory);
+    const first = JSON.stringify({ sends: ["one"] });
+    await cache.write("t1", first);
+    expect(idb.dbs.get("fleetd-web-cache")?.get("t1")).toBe(first);
+
+    // Double quota failure: neither store accepts the larger snapshot, so the committed IndexedDB queue must survive.
+    idb.setFailPut(true);
+    failStorage = true;
+    await cache.write("t1", JSON.stringify({ sends: ["one", "two"] }));
+
+    // Even if storage recovers and the previous value is written again, reopening still returns the committed queue.
+    idb.setFailPut(false);
+    failStorage = false;
+    await cache.write("t1", first);
+    expect(await webCache(storage, LEA.email, ["t1"], idb.factory).read("t1")).toBe(first);
+  });
 });
