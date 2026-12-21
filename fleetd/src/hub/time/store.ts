@@ -284,7 +284,10 @@ export function readMeta(c: Database, f: Filter, limit: number): [Row, Meta][] {
     }
     sql += ` AND ${out}`;
   };
-  if (f.machineId !== undefined) add("s.machine_id = ?", [f.machineId]);
+  if (f.machineId !== undefined) {
+    const seekGapsOrLabels = f.untilMs - f.sinceMs <= DAY && (f.kind === "gap" || f.labelIds !== undefined);
+    add(seekGapsOrLabels ? "+s.machine_id = ?" : "s.machine_id = ?", [f.machineId]);
+  }
   if (f.project) add("s.machine_id = ? AND s.project_id = ?", f.project);
   if (f.lead) add("s.machine_id = ? AND s.project_id = ? AND s.role = 'lead'", f.lead);
   if (f.startFrom !== undefined) add("s.start_ms >= ?", [f.startFrom]);

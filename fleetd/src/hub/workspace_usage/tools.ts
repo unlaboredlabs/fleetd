@@ -17,6 +17,7 @@ import { KEY_FALLBACK_DAYS, readWithFacts, type Rows } from "./read.ts";
 const DAY_MS = 86_400_000;
 type CachedUsage = {
   sig: string;
+  reviewSig: string;
   factSig: string;
   historySig: string;
   counts?: { history: Rows["facts"]; recent: Rows["facts"] };
@@ -113,17 +114,19 @@ export function register(tools: Registry): void {
     const day = dateText(localDate(now, tz));
     const factSig = `${versions.facts}|${day}`;
     const historySig = `${versions.history}|${day}`;
-    const sig = `${historyVersion(c)}|${stats.fb}|${stats.pr}|${peopleSig}|${botsSig}`;
+    const reviewSig = `${historyVersion(c)}|${day}|${stats.pr}`;
+    const sig = `${stats.fb}|${peopleSig}|${botsSig}`;
     const cacheKey = `${days}\u0000${tz}`;
     let map = usageCache.get(hub);
     const cached = map?.get(cacheKey);
     const fbCutoff = now - KEY_FALLBACK_DAYS * DAY_MS;
     const sameFacts = cached && cached.factSig === factSig && now >= cached.now && cached.maxFactAt < cached.now;
+    const sameReview = cached && cached.reviewSig === reviewSig && now >= cached.now && cached.maxSpanAt < cached.now;
     if (
       sameFacts &&
+      sameReview &&
       cached.sig === sig &&
       cached.maxMergeAt < cached.now &&
-      cached.maxSpanAt < cached.now &&
       (cached.oldestFallbackAt === undefined || cached.oldestFallbackAt >= fbCutoff)
     ) {
       return { ...cached.out, until: isoMs(now), now: { queued: stats.q, running: stats.run, waiting: stats.w } };
@@ -132,7 +135,7 @@ export function register(tools: Registry): void {
     const { out, history, recent } = await readWithFacts(
       <T>(sql: string, params: (string | number)[]) => hub.db.read<T>(sql, params),
       { now, tz, days, people: peopleList, bots },
-      { cutoff, history: reusable?.history, recent: sameFacts ? reusable?.recent : undefined },
+      { cutoff, history: reusable?.history, recent: sameFacts ? reusable?.recent : undefined, review: sameReview ? cached.out.review : undefined },
     );
     if (!map) {
       map = new Map();
@@ -144,7 +147,7 @@ export function register(tools: Registry): void {
       return Number.isFinite(t) && (min === undefined || t < min) ? t : min;
     }, undefined);
     map.set(cacheKey, {
-      sig, factSig, historySig,
+      sig, reviewSig, factSig, historySig,
       counts: history.length + recent.length <= 1_024 ? { history, recent } : undefined,
       now, maxFactAt: stats.mf, maxMergeAt: stats.mm, maxSpanAt: stats.ms, oldestFallbackAt, out,
     });

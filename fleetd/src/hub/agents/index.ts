@@ -5,7 +5,7 @@ import type { Hub } from "../api/hub.ts";
 import type { Caller } from "../api/registry.ts";
 import { allows } from "../auth/index.ts";
 import { leadLane, lookups, prRef, projectChanges, stillWaitingNow, taskLane } from "../orders/index.ts";
-import { leadsList } from "../orders/sources.ts";
+import { leadGet, leadsList } from "../orders/sources.ts";
 import { store } from "../store/hub_store.ts";
 import { TaskRecords } from "../tasks/records.ts";
 import { ENDED_SCAN, row, sortRows, TASK_SCAN } from "./sort.ts";
@@ -17,10 +17,10 @@ const keyOf = (r: ProjectRef) => `${r.machineId}\u0000${r.projectId}`;
 /** The projects the key may read, with their titles, optionally one of them. */
 export function readableProjects(hub: Hub, caller: Caller, only: ProjectRef | undefined): Map<string, { r: ProjectRef; title: string }> {
   const out = new Map<string, { r: ProjectRef; title: string }>();
-  for (const p of store(hub).projectsList(only?.machineId)) {
+  const projects = store(hub);
+  for (const p of only ? [projects.projectGet(only)] : projects.projectsList()) {
+    if (!p || !allows(caller, "read", p.machineId)) continue;
     const r = { machineId: p.machineId, projectId: p.projectId };
-    if (!allows(caller, "read", p.machineId)) continue;
-    if (only && (only.machineId !== r.machineId || only.projectId !== r.projectId)) continue;
     out.set(keyOf(r), { r, title: p.title });
   }
   return out;
@@ -73,7 +73,8 @@ export function rows(hub: Hub, caller: Caller, project: ProjectRef | undefined, 
     }
     out.push(row(taskLane(task, prs, look), task.projectRef, projects.get(k)?.title ?? "", task));
   }
-  for (const lead of leadsList(hub)) {
+  for (const lead of project ? [leadGet(hub, project)] : leadsList(hub)) {
+    if (!lead) continue;
     const r = lead.projectRef;
     const project = projects.get(keyOf(r));
     if (!project) continue;

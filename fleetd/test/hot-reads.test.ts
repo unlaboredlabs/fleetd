@@ -14,6 +14,7 @@ installSqlCounter();
 
 import type { Caller } from "../src/hub/api/registry.ts";
 import { Registry } from "../src/hub/api/registry.ts";
+import { rows as agentRows } from "../src/hub/agents/index.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { fillStep } from "../src/hub/chat/find.ts";
 import { sessions, within, withinSessions } from "../src/hub/metrics/human.ts";
@@ -26,6 +27,7 @@ import { board, card, lookups, projectChanges } from "../src/hub/orders/index.ts
 import { workstreamGet } from "../src/hub/orders/workstreams.ts";
 import { read as readGroups, WINDOW_MS } from "../src/hub/status/groups.ts";
 import { listSql, TaskRecords } from "../src/hub/tasks/records.ts";
+import { readMeta } from "../src/hub/time/store.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
 import { events } from "../src/hub/store/events.ts";
 import { Status } from "../src/hub/status/index.ts";
@@ -154,6 +156,26 @@ describe("hot reads", () => {
     const missing = new Status(seeded.hub);
     expect(missing.project(owner, { ...first!, projectId: "missing" })).toBeUndefined();
     expect(missing.projectRows(owner)).toHaveLength(seeded.bots.length);
+  });
+
+  test("one bot's agents match its fleet rows without scanning unrelated leads", async () => {
+    const read = (project?: ProjectRef) => agentRows(seeded.hub, owner, project, undefined, 100)[0];
+    const fleet = read();
+    const scoped = await countSql(() => read(fill.bot));
+    expect(scoped.value).toEqual(fleet.filter((agent) => agent.projectRef.projectId === fill.bot.projectId));
+    expect(scoped.value.some((agent) => agent.role === "lead")).toBe(true);
+    expect([...scoped.bySql.keys()].join("\n")).not.toContain("FROM leads ORDER BY");
+    expect(read({ ...fill.bot, projectId: "missing" })).toEqual([]);
+  });
+
+  test("machine Time reads seek gaps and command labels rather than scanning all its threads", async () => {
+    for (const filter of [{ kind: "gap" as const }, { labelIds: [1] }]) {
+      const read = await countSql(() => readMeta(seeded.hub.db.conn, {
+        machineId: MACHINE, sinceMs: 0, startFrom: 0, untilMs: 60_000, ...filter,
+      }, 10_000_000));
+      const sql = [...read.bySql.keys()].find((query) => query.includes("FROM time_spans"))!;
+      expect(planText(sql)).toContain(filter.kind ? "time_spans_gaps" : "time_spans_by_label");
+    }
   });
 
   test("board and status reuse tasks only until a write, and status ages finished tasks out", () => {
