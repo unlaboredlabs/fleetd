@@ -2,7 +2,7 @@
 // scripted Gemini endpoint, trimmed): fleetd waits on it as on a command Claude runs in the background, never cutting
 // it off as the turn ends nor taking the quiet wait for a stall, and the agent's own turn when it exits shows it ended.
 import { expect, test } from "bun:test";
-import { AcpDriver, type AcpOut, BACKGROUND_OUTPUT, CLOSED_TEXT, WOKE_QUIET_MS } from "../../src/node/runner/host/acp.ts";
+import { AcpDriver, type AcpOut, BACKGROUND_OUTPUT, CLOSED_TEXT, NATIVE_WAKE_GRACE_MS, WOKE_QUIET_MS } from "../../src/node/runner/host/acp.ts";
 import { acpDriver } from "../../src/node/runner/host/session.ts";
 import { tempHome } from "../helpers.ts";
 import type { RunnerEvent } from "../../src/node/runner/host/events.ts";
@@ -19,8 +19,10 @@ function session() {
     () => undefined,
   );
   const events: RunnerEvent[] = [];
+  const wakes: string[] = [];
   const prompts: number[] = [];
   const take = (out: AcpOut | undefined) => {
+    if (out?.wake) wakes.push(out.wake);
     for (const r of (out?.replies ?? []) as { id?: number; method?: string }[]) {
       if (r.method === "session/prompt") prompts.push(r.id!);
       // fleetd's start, answered as agy does.
@@ -37,7 +39,7 @@ function session() {
   /** The session's timer for a turn agy woke into by itself, fired at `s` (the node fires it at `driver.quietAt()`). */
   const quiet = (s: number) => take(driver.quiet(at(s)));
   const steer = (s: number, runId: string) => take(driver.send(runId, "Also note the p95.", "boundary", at(s)));
-  return { events, update, promptEnds, quiet, steer, driver };
+  return { events, wakes, update, promptEnds, quiet, steer, driver };
 }
 
 const CALL = "c1b59c24";
@@ -62,6 +64,39 @@ const items = (events: RunnerEvent[]) =>
     return [i.id, i.runId, i.status, k.background ?? false, k.exitCode ?? null] as const;
   });
 const names = (events: RunnerEvent[]) => events.flatMap((e) => (typeof e === "object" ? Object.keys(e) : [e])).filter((k) => k !== "Delta" && k !== "Spans");
+
+test("Gemini reports a background exit without starting another model step: wake once with status and tail", () => {
+  const agent = session();
+  agent.update(1, call("new"));
+  agent.update(2, said("Done."));
+  agent.promptEnds(2);
+  agent.events.length = 0;
+  const result = call("completed", { rawOutput: { output: `first line\n${"-".repeat(5000)}\nlast line`, exit_code: 23 } });
+  agent.update(3, result);
+  agent.update(4, result);
+  expect(agent.driver.quietAt()).toBe(at(3).ms + NATIVE_WAKE_GRACE_MS);
+  agent.quiet(3 + NATIVE_WAKE_GRACE_MS / 1000);
+  agent.quiet(120);
+  expect(agent.wakes).toHaveLength(1);
+  expect(agent.wakes[0]).toContain("code 23");
+  expect(agent.wakes[0]).toContain("last line");
+  expect(agent.wakes[0]).not.toContain("first line");
+  expect(agent.driver.hasOpenRun()).toBe(false);
+  expect(names(agent.events)).toEqual(["WatchEnded", "Item"]);
+});
+
+test("the native wake can report usage before its first text, without a second wake", () => {
+  const agent = session();
+  agent.update(1, call("new"));
+  agent.promptEnds(2);
+  agent.events.length = 0;
+  agent.update(3, call("completed", exited));
+  agent.update(4, { sessionUpdate: "usage_update", used: 400, size: 1048576 });
+  agent.update(5, said("Finished"));
+  agent.quiet(120);
+  expect(names(agent.events)).toEqual(["WatchEnded", "Item", "RunStarted", "AssistantText", "RunEnded"]);
+  expect(agent.wakes).toEqual([]);
+});
 
 test("a command agy runs on past its turn (IsDaemon) ends its call into the background, and its exit wakes the agent's own turn", () => {
   const s = session();
@@ -88,9 +123,11 @@ test("a command agy runs on past its turn (IsDaemon) ends its call into the back
   // Nothing agy sends marks the end of that turn: it ends once agy goes quiet.
   expect(s.driver.quietAt()).toBe(at(900.3).ms + WOKE_QUIET_MS);
   s.quiet(900.3 + WOKE_QUIET_MS / 1000 - 0.1);
-  expect(names(s.events)).toEqual(["RunStarted", "WatchEnded", "Item"]);
+  expect(names(s.events)).toEqual(["WatchEnded", "Item", "RunStarted"]);
   s.quiet(900.3 + WOKE_QUIET_MS / 1000);
-  expect(names(s.events)).toEqual(["RunStarted", "WatchEnded", "Item", "AssistantText", "RunEnded"]);
+  s.quiet(1200);
+  expect(s.wakes).toEqual([]);
+  expect(names(s.events)).toEqual(["WatchEnded", "Item", "RunStarted", "AssistantText", "RunEnded"]);
   expect(s.events.find((e) => typeof e === "object" && "WatchEnded" in e)).toEqual({ WatchEnded: { tool_use_id: CALL } });
   // The call shows how it ended, in the turn that started it, no longer in the background.
   expect(items(s.events)).toEqual([[CALL, "run-1", "completed", false, 0]]);

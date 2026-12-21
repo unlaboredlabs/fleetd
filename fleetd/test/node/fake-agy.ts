@@ -15,6 +15,8 @@
 // `acp --login` plays Antigravity's sign-in: a Google link, then the code
 // `good-code` creates $AGY_SIGNIN.
 import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { keptFile, keptText } from "../../src/shared/share_kept.ts";
 
 if (process.argv[2] === "--version") {
   process.stdout.write("1.5.14\n");
@@ -58,6 +60,22 @@ let asked = 0;
 let dropped = false;
 
 async function prompt(id: unknown, sessionId: string, text: string): Promise<void> {
+  if (["detached-check", "native-check", "shared-check"].includes(text)) {
+    const command = text === "native-check" ? "bun test" : "setsid sh -c 'echo $$ > ready; read answer < release; exit 23' </dev/null >/dev/null 2>&1 & cat ready";
+    const call = { toolCallId: "check", name: "run_command", kind: "execute", title: "Run check", rawInput: { CommandLine: command, toolSummary: "Run check" } };
+    update(sessionId, { sessionUpdate: "tool_call", status: "in_progress", ...call });
+    if (text !== "native-check") {
+      const shell = Bun.spawnSync(["sh", "-c", command]);
+      if (text === "shared-check") {
+        const pid = Number(shell.stdout.toString().trim());
+        const file = keptFile(join(dirname(log!), "node", "hosts", text));
+        writeFileSync(file, keptText([{ port: 4173, untilMs: Date.now() + 60_000, group: { pid, pgid: pid } }]));
+      }
+      update(sessionId, { sessionUpdate: "tool_call_update", ...call, status: "completed", rawOutput: { exit_code: shell.exitCode } });
+    }
+    update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done." } });
+    return void reply(id, { stopReason: "end_turn" });
+  }
   if (text === "call-model") {
     const base = process.env.GOOGLE_GEMINI_BASE_URL ?? "https://generativelanguage.googleapis.com";
     const answer = await fetch(`${base}/v1beta/models/${model}:generateContent`, {

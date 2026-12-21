@@ -32,10 +32,10 @@ import { classify } from "./failure.ts";
 import { StreamMapper, systemNow, type Now } from "./mapper.ts";
 import { separateLeadInputs } from "./lead_inputs.ts";
 import { decodeLine } from "./protocol.ts";
-import { AcpDriver, type AcpSpec } from "./acp.ts";
+import { AcpDriver, type AcpOut, type AcpSpec } from "./acp.ts";
 import { coldStart } from "./cold.ts";
 import { withoutRefused } from "./refused.ts";
-import { reap, SESSION_MARKER, sweep, sweepMarked, track, untrack } from "./reaper.ts";
+import { reap, SESSION_MARKER, sweep, sweepMarked, track, untrack, watchDetached } from "./reaper.ts";
 import { ACP_ENV, FLEETD } from "../antigravity_spec.ts";
 import { COLD_COMPACT_ENV } from "../claude/compact.ts";
 import { geminiRelay } from "./gemini_relay.ts";
@@ -137,7 +137,7 @@ export type Driver = {
   stderrTail(): string;
   exited(exit: ExitInfo, now: Now): RunnerEvent[];
 };
-type Out = { events: RunnerEvent[]; replies: unknown[]; close?: true };
+type Out = AcpOut;
 
 /** Claude's mapper as a Driver. */
 export function claudeDriver(mapper: StreamMapper): Driver {
@@ -377,6 +377,7 @@ class Live {
   readonly #sessionStartHead: string | undefined;
   #claudeWatches = new Map<string, number>();
   #askedLeadInRun = false;
+  #ranShell = false;
   #lastUnpushedHead: string | undefined;
   #unpushedHeadCount = 0;
   #unpushedTotal = 0;
@@ -441,6 +442,7 @@ class Live {
     this.#quietTimer = setTimeout(() => {
       const out = this.mapper.quiet?.(systemNow());
       if (out) this.#take(out);
+      this.#armQuiet();
       this.#deliver();
     }, Math.max(0, at - Date.now()));
   }
@@ -450,6 +452,7 @@ class Live {
     let wrote = true;
     for (const reply of out.replies) wrote = this.#write(reply) && wrote;
     this.#push(out.events);
+    if (out.wake) this.wakeFromMonitor(out.wake);
     if (out.close) this.#endInput();
     return wrote;
   }
@@ -597,6 +600,7 @@ class Live {
     if (typeof event !== "object" || event === null) return;
     if ("RunStarted" in event) {
       this.#askedLeadInRun = false;
+      this.#ranShell = false;
       return;
     }
     if ("WatchEnded" in event) {
@@ -621,8 +625,10 @@ class Live {
               : MONITOR_DEFAULT_MS;
           this.#claudeWatches.set(item.id, Date.now() + ms + 60_000);
         }
-      } else if (item.kind.type === "command" && item.kind.background) {
-        this.#claudeWatches.set(item.id, Date.now() + MONITOR_MAX_MS + 60_000);
+      } else if (item.kind.type === "command") {
+        if (item.kind.background) {
+          this.#claudeWatches.set(item.id, Date.now() + MONITOR_MAX_MS + 60_000);
+        } else this.#ranShell = true;
       }
     }
   }
@@ -634,6 +640,28 @@ class Live {
     return this.#pendingWakes > 0 || this.monitors.hasActive() || this.#claudeWatches.size > 0;
   }
 
+  #watchDetached(runId: string): void {
+    const epoch = this.#monitorEpoch;
+    const id = (child: Proc) => `detached-${child.pid}-${child.start}`;
+    const title = (child: Proc) => `Background process ${child.pid}`;
+    const jobs = watchDetached(this.marker, (child, status) => {
+      if (this.#phase !== "running") return;
+      this.#push([{ WatchEnded: { tool_use_id: id(child) } }]);
+      this.#deliver();
+      if (epoch !== this.#monitorEpoch) return;
+      const signal = status & 127;
+      const reason = signal ? `killed (signal ${signal})` : `exited (code ${status >> 8})`;
+      this.wakeFromMonitor(`${title(child)} ${reason}.`);
+    });
+    const at = nowIso();
+    for (const child of jobs) {
+      this.#push([{ Item: {
+        id: id(child), runId, status: "completed", title: title(child), startedAt: at, completedAt: at, updatedAt: at,
+        kind: { type: "command", command: title(child), background: true, waitForExit: true },
+      } }]);
+    }
+  }
+
   /** Prevents a writer from ending a turn with a running background pre-push check or unpushed local commits and no
    * armed wake: either arms a host monitor on the running check, or resumes the writer immediately to push first. */
   #handleRunEnded(event: Extract<RunnerEvent, { RunEnded: unknown }>): void {
@@ -643,25 +671,19 @@ class Live {
     const askedLead = this.#askedLeadInRun;
     this.#askedLeadInRun = false;
 
-    if (
-      !this.#writer ||
-      this.#phase !== "running" ||
-      !completed ||
-      untold > 0 ||
-      this.mapper.hasOpenRun() ||
-      this.#hasActiveWatch(Date.now())
-    ) {
+    if (this.#phase !== "running" || !completed || untold > 0 || this.mapper.hasOpenRun()) {
       this.#queue.push(event);
       return;
     }
 
-    const found = inspectUnpushed({
+    const found = this.#writer && !this.#hasActiveWatch(Date.now()) ? inspectUnpushed({
       cwd: this.cwd,
       sessionStartHead: this.#sessionStartHead,
       sessionPid: this.pid,
       marker: this.marker,
-    });
-    if (!found) {
+    }) : undefined;
+    if (this.#ranShell && !this.#bench && !this.monitors.hasActive() && found?.kind !== "running_check") this.#watchDetached(body.run_id);
+    if (!found || this.#hasActiveWatch(Date.now())) {
       this.#queue.push(event);
       return;
     }
