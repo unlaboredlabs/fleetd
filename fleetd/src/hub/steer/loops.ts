@@ -12,7 +12,7 @@ import { TaskRecords } from "../tasks/records.ts";
 import { writeQueue } from "../queue/index.ts";
 import type { Task } from "../../shared/contracts.ts";
 import { list, sendMessage } from "./dm.ts";
-import { checkPendingAcks, expired, holdUnrun, onReceipt, rehold, send, steersSince, steerTasks, sweep, takeHeld, waitingOn } from "./index.ts";
+import { checkPendingAcks, expired, holdUnrun, onReceipt, QUEUED_AT_START, rehold, send, steersSince, steerTasks, sweep, takeHeld, waitingOn } from "./index.ts";
 
 export function start(hub: Hub): void {
   // One agent's message to another, as a steer by it.
@@ -59,7 +59,8 @@ export function start(hub: Hub): void {
     const { taskId: id, title, kind, state, branch, workstreamId } = task;
     const prUrl = task.result?.prUrl;
     const slim = { taskId: id, title, kind, state, workstreamId, ...(branch !== undefined ? { branch } : {}), ...(prUrl !== undefined ? { prUrl } : {}) };
-    return { task: slim, next: `${steer.id} ${steer.stage}${steer.detail ? `: ${steer.detail}` : ""}.`, steerId: steer.id };
+    const next = steer.held && !task.threadRef ? QUEUED_AT_START : `${steer.id} ${steer.stage}${steer.detail ? `: ${steer.detail}` : ""}.`;
+    return { task: slim, next, steerId: steer.id };
   });
   // A task's agent writes to others of its project; a lead reads what they wrote.
   leadCalls(hub).register("agent_message", async (caller, call) => {

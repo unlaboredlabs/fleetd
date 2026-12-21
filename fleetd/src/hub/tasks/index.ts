@@ -51,7 +51,7 @@ import { prompts } from "../prompts/store.ts";
 import * as repos from "../repos/store.ts";
 import { type Grant, priorityOf, type SlotRequest, slots } from "../slots/index.ts";
 import { recentFor, unreadLines } from "../steer/dm.ts";
-import { guardHandoff } from "../steer/index.ts";
+import { cancelHeld, guardHandoff } from "../steer/index.ts";
 import { events, type NewEvent, THREAD_END_TYPES_SQL } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs, parseMs } from "../store/time.ts";
@@ -1055,7 +1055,7 @@ export class Tasks {
       }
       const id = start.continuing && !start.compact && stored.monitorRunId ? `fleetd-monitor:${stored.monitorRunId}`
         : task.parked && task.threadRef && start.continuing ? usageContinueId(task.threadRef, task.parked.since) : requestId(task, [String(task.attempt)]);
-      if (start.handoff !== undefined) {
+      if (start.handoff !== undefined || (!task.threadRef && stored.pendingMessage)) {
         if (stored.pendingMessage !== undefined && !stored.monitorRunId) {
           const { machineId } = this.checkoutOf(task);
           const { sessionId, runId } = launchIds(machineId, id);
@@ -1077,6 +1077,13 @@ export class Tasks {
         this.continuing.set(task.taskId, [sendRunId(thread, id), this.now()]);
         started = { thread };
       } else started = await this.launch(task, undefined);
+      if (stored.launched && stored.following?.length) {
+        const [late, ...rest] = stored.following;
+        steer = undefined;
+        late!.launched = true;
+        await this.deliver(task, started.thread, late!.text, `${id}:after-launch`);
+        stored.following = rest;
+      }
     } catch (error) {
       started = StartError.of(error);
       if (steer) {
@@ -1102,7 +1109,9 @@ export class Tasks {
       if (started.offline) {
         slots(this.hub).release(task.taskId);
         this.retryWhenLive(machine);
-        return this.queue(stored, "offline", `machine ${machine} is offline`);
+        const replay = started.handed && !task.threadRef;
+        const queued = replay ? { ...stored, launched: true as const, pendingMessage: stored.pendingMessage ?? "" } : stored;
+        return this.queue(queued, "offline", `machine ${machine} is offline`, replay);
       }
       // The node might have been replaced by an older one during launch preparation.
       const waiting = this.waitForNodeUpdate(stored, machine);
@@ -1717,14 +1726,18 @@ export class Tasks {
   }
 
   /** Sends a message held for the task into the run a person started in its thread; its lead is told when it can't. */
-  private async deliver(task: Task, thread: ThreadRef, text: string): Promise<void> {
-    const id = requestId(task, ["msg", crypto.randomUUID()]);
+  private async deliver(task: Task, thread: ThreadRef, text: string, retryId?: string): Promise<void> {
+    const id = retryId ?? requestId(task, ["msg", crypto.randomUUID()]);
     const steer: HeldSteer | undefined = this.ports.takeHeld(task.taskId, thread, id, text);
     try {
       if (steer) await this.ports.sendSteer(thread, text, id, steer);
       else await this.ports.send(thread, text, id);
     } catch (error) {
       const e = portError(error);
+      if (retryId && e.offline) {
+        if (steer) this.ports.rehold(steer.id);
+        throw e;
+      }
       if (steer) this.ports.rehold(steer.id, e.message);
       const why = e.offline ? `${thread.machineId} is offline` : e.message;
       console.warn(`held message not delivered (${task.taskId}): ${why}`);
@@ -2599,13 +2612,6 @@ export class Tasks {
         case "cancelled":
           throw leadError("invalid", `${taskId} was cancelled.`, "Spawn a new task for the remaining work.");
         case "queued": {
-          if (!task.threadRef) {
-            throw leadError(
-              "invalid",
-              `${taskId} has not started yet (${task.queuedReason ?? "queued"}).`,
-              "Wait for it to start, or stop it with `stop_agent` and spawn it again with the new prompt.",
-            );
-          }
           // A recovering task resumes now (once a node just back has settled), with the note and this.
           const next: Task = { ...task };
           const recovering = recovery.waiting(next.recovery, this.now());
@@ -2904,6 +2910,7 @@ export class Tasks {
       }
       try {
         this.put({ task: next });
+        if (task.state === "queued") cancelHeld(this.hub, taskId);
         this.releaseAll(task);
         this.reportsBack.delete(task.taskId);
         this.quietEnds.delete(task.taskId);

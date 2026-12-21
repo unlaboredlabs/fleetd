@@ -5,30 +5,31 @@ import type { WorktreeBase } from "../../shared/sessions.ts";
 import * as repos from "../repos/store.ts";
 import type { MonitorWait } from "./render.ts";
 
-type PendingTurn = { text: string; monitorRunId?: string };
+type PendingTurn = { text: string; monitorRunId?: string; launched?: true };
 
 export type StoredTask = {
   task: Task;
   /** A `task message` that waits for a slot before it goes out. */
   pendingMessage?: string;
+  launched?: true;
   monitorRunId?: string;
   following?: PendingTurn[];
 };
 
 export function pendingTurns(stored: StoredTask): PendingTurn[] {
   if (stored.pendingMessage === undefined) return [];
-  return [{ text: stored.pendingMessage, monitorRunId: stored.monitorRunId }, ...(stored.following ?? [])];
+  return [{ text: stored.pendingMessage, monitorRunId: stored.monitorRunId, launched: stored.launched }, ...(stored.following ?? [])];
 }
 
 export function withTurns(task: Task, [first, ...following]: PendingTurn[]): StoredTask {
   if (!first) return { task };
-  return { task, pendingMessage: first.text, monitorRunId: first.monitorRunId, following };
+  return { task, pendingMessage: first.text, monitorRunId: first.monitorRunId, launched: first.launched, following };
 }
 
 export function appendTurn(stored: StoredTask, text: string, monitorRunId?: string): StoredTask {
   const turns = pendingTurns(stored);
   const last = turns.at(-1);
-  if (last && !last.monitorRunId && !monitorRunId) last.text += `\n\n${text}`;
+  if (last && !last.launched && !last.monitorRunId && !monitorRunId) last.text += `\n\n${text}`;
   else turns.push({ text, monitorRunId });
   return withTurns(stored.task, turns);
 }
@@ -122,7 +123,7 @@ function storedOf(db: Database, row: Row, task = decode(db, row.data)): StoredTa
 function write(db: Database, stored: StoredTask): void {
   const t = stored.task;
   const { pendingMessage, monitorRunId, following } = stored;
-  const pending = monitorRunId || following?.length || pendingMessage?.startsWith("\x1e") ? `\x1e${JSON.stringify(pendingTurns(stored))}` : pendingMessage;
+  const pending = stored.launched || monitorRunId || following?.length || pendingMessage?.startsWith("\x1e") ? `\x1e${JSON.stringify(pendingTurns(stored))}` : pendingMessage;
   if (t.state === "cancelled") db.query("DELETE FROM task_questions WHERE task_id = ?").run(t.taskId);
   for (const r of [...(t.previousThreads ?? []), ...(t.threadRef ? [t.threadRef] : [])]) {
     db.query("INSERT OR IGNORE INTO task_threads (machine_id, thread_id, n) VALUES (?, ?, ?)").run(r.machineId, r.threadId, numberOf(t.taskId));

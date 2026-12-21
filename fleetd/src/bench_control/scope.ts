@@ -1,13 +1,16 @@
+import { X509Certificate } from "node:crypto";
 import { chmodSync, lstatSync } from "node:fs";
 import { createConnection, createServer, type Socket } from "node:net";
 import { dirname, isAbsolute } from "node:path";
+import { connect, createServer as createTLSServer } from "node:tls";
 import { isDeepStrictEqual as same } from "node:util";
-import { assertPrivateAssignment, check, type PrivateAssignment, type PrivateRefs, type PrivateWrite } from "../bench_git/contract.ts";
+import { assertPrivateAssignment, check, digest, sha256, type PrivateAssignment, type PrivateRefs, type PrivateWrite } from "../bench_git/contract.ts";
 import type { CheckoutCheck } from "../bench_witness/index.ts";
 import type { BenchSeal } from "../hub/train/bench.ts";
 import type { Change } from "../shared/contracts.ts";
 import type { Scope } from "./authority.ts";
 import { encodePack, unpack, type Pack } from "./gate.ts";
+import { checkLeaf, localLeaf, privateLink, rootCertificate, type PrivateTLS } from "./tls.ts";
 
 export type Open = (identity: PrivateAssignment, signal: AbortSignal) => Promise<Scope>;
 type Write = Exclude<PrivateWrite, { op: "push" }> | (Omit<Extract<PrivateWrite, { op: "push" }>, "pack"> & { pack: Pack });
@@ -61,7 +64,10 @@ export async function openBenchScope(path: string, identity: PrivateAssignment, 
   check(file.isSocket() && file.uid === process.geteuid!() && (file.mode & 0o777) === 0o600);
   assertPrivateAssignment(identity);
   check(!signal.aborted && identity.deadlineMs > Date.now());
-  const socket = createConnection(path);
+  return openPeer(createConnection(path), identity, signal);
+}
+
+async function openPeer(socket: Socket, identity: PrivateAssignment, signal: AbortSignal): Promise<Scope> {
   const stop = new AbortController();
   let seq = 0;
   const pending = new Map<number, PromiseWithResolvers<unknown>>();
@@ -89,6 +95,7 @@ export async function openBenchScope(path: string, identity: PrivateAssignment, 
   }
   signal.addEventListener("abort", cancel, { once: true });
   try {
+    signal.throwIfAborted();
     const approved = await call<PrivateAssignment>("open", identity);
     check(!stop.signal.aborted && same(identity, approved));
     return {
@@ -218,4 +225,70 @@ export async function serveBenchScope(path: string, open: Open) {
     chmodSync(path, 0o600);
     return { close };
   } catch { close(); throw refused(); }
+}
+
+const scopeName = "scope.qa.bench.invalid";
+
+export function benchScopeTLS(config: PrivateTLS, serverSha256: string, expiresMs: number): Open {
+  const link = privateLink(config.address, 8444);
+  const root = rootCertificate(config);
+  const { leaf, expires } = localLeaf(config, root, expiresMs);
+  check(sha256(leaf.raw) === config.clientSha256 && digest(serverSha256) && serverSha256 !== config.clientSha256);
+  return async (identity, signal) => {
+    assertPrivateAssignment(identity);
+    check(!signal.aborted && Date.now() < expires && expires <= identity.deadlineMs);
+    const socket = connect({ ...link, servername: scopeName, ca: root.toString(), cert: leaf.toString(), key: config.key,
+      rejectUnauthorized: true });
+    const cancel = () => socket.destroy();
+    signal.addEventListener("abort", cancel, { once: true });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        socket.once("secureConnect", resolve).once("error", reject).once("close", () => reject(refused()));
+      });
+      const peer = new X509Certificate(socket.getPeerCertificate().raw);
+      check(socket.authorized && sha256(peer.raw) === serverSha256);
+      checkLeaf(peer, root, identity.deadlineMs, scopeName);
+      socket.setKeepAlive(true, 10000);
+      return openPeer(socket, identity, signal);
+    } catch { cancel(); throw refused(); }
+    finally { signal.removeEventListener("abort", cancel); }
+  };
+}
+
+export async function serveBenchScopeTLS(config: PrivateTLS & { deadlineMs: number }, open: Open) {
+  const link = privateLink(config.address, 8444);
+  const root = rootCertificate(config);
+  const { deadlineMs, clientSha256 } = config;
+  const { leaf, expires } = localLeaf(config, root, deadlineMs, scopeName);
+  check(Number.isSafeInteger(deadlineMs) && digest(clientSha256) && expires - Date.now() <= 2147483647);
+  let peer: (() => void) | undefined;
+  let closed = false;
+  const server = createTLSServer({ ca: root.toString(), cert: leaf.toString(), key: config.key,
+    requestCert: true, rejectUnauthorized: true, handshakeTimeout: 10000 }, socket => {
+    try {
+      const client = new X509Certificate(socket.getPeerCertificate().raw);
+      check(!closed && !peer && socket.authorized && sha256(client.raw) === clientSha256);
+      const clientExpires = checkLeaf(client, root, deadlineMs);
+      socket.setKeepAlive(true, 10000);
+      socket.once("close", () => clearTimeout(deadline));
+      peer = servePeer(socket, (identity, signal) => {
+        check(Math.max(expires, clientExpires) <= identity.deadlineMs && identity.deadlineMs <= deadlineMs);
+        return open(identity, signal);
+      });
+      server.close();
+    } catch { socket.destroy(); }
+  });
+  const deadline = setTimeout(close, expires - Date.now());
+  deadline.unref();
+  function close() {
+    closed = true;
+    clearTimeout(deadline);
+    if (server.listening) server.close();
+    peer?.();
+  }
+  await new Promise<void>((resolve, reject) => {
+    server.on("error", () => { close(); reject(refused()); });
+    server.listen(link, resolve);
+  });
+  return { close };
 }

@@ -212,6 +212,7 @@ export function renderTaskPrompt(set: PromptSet, input: PromptInput): TaskPrompt
   const first = at >= 0 ? text.slice(0, at).trimEnd() : text.trimEnd();
   const rules = task.integrationOwner
     ? `## Rules
+- \`$TMPDIR\` is deleted when you finish. Share results via \`publish_artifact\` or in the message, never as a \`$TMPDIR\` path.
 - Work only in your worktree on ${vars.branch}, based on origin/${vars.baseBranch}. Never merge or post a fleetd/train status.
 - Handoff lane: never commit, push or open PRs; only ${task.integrationOwner} submits. Call agents({taskId:"${task.taskId}"}) before handoff. On stop or after acceptance tests stage only your edits, zip a git diff --cached --binary HEAD patch, send its chat_file id, base SHA, tests and gaps to ${task.integrationOwner} via agent_message and end.
 - Use ask_lead for missing prerequisites. Never request, print or send secrets. Use fill_credential or request_sign_in for logins.`
