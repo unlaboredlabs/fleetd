@@ -1,7 +1,35 @@
 import { expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { answer } from "../src/hub/time/reads.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
 import { Registry } from "../src/hub/api/registry.ts";
 import { caller, testHub } from "./hub-helpers.ts";
+
+test("cached Time reads see writes on either connection and forget rolled-back changes", () => {
+  const { hub, done } = testHub();
+  const reader = new Database(hub.db.path!, { readonly: true });
+  const writer = hub.db.conn;
+  const now = hub.clock.now();
+  const read = (conn: Database) => answer(conn, {
+    tool: "time_breakdown", caller: caller("read"), now,
+    input: { scope: { kind: "fleet" }, since: new Date(now - 60_000).toISOString() },
+  });
+  const setDays = (days: number) => writer.query("INSERT OR REPLACE INTO time_settings VALUES ('retention_days', ?)").run(days);
+  try {
+    setDays(30);
+    for (const conn of [reader, writer]) expect(read(conn)).toMatchObject({ retentionDays: 30 });
+    setDays(60);
+    for (const conn of [reader, writer]) expect(read(conn)).toMatchObject({ retentionDays: 60 });
+    writer.run("BEGIN");
+    setDays(90);
+    expect(read(writer)).toMatchObject({ retentionDays: 90 });
+    writer.run("ROLLBACK");
+    expect(read(writer)).toMatchObject({ retentionDays: 60 });
+  } finally {
+    reader.close();
+    done();
+  }
+});
 
 test("thread_window needs read on the machine, and says why it can't reach an offline one", async () => {
   const { hub, done } = testHub();

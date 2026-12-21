@@ -685,8 +685,15 @@ type Reading = { c: Database; caller: Caller; now: number; spansOnly: boolean };
 
 /** Short per-connection cache for `time_breakdown` and `time_insights`, keyed on query + DB head + minute. */
 const answerCache = new WeakMap<Database, Map<string, { sig: string; value: unknown }>>();
+const signatures = new WeakMap<Database, { revision: string; sig: string }>();
 
 function timeSignature(c: Database, now: number): string {
+  const revision = c.inTransaction
+    ? undefined
+    : c.query<{ revision: string }, []>("SELECT data_version || '/' || total_changes() AS revision FROM pragma_data_version").get()?.revision;
+  const minute = Math.floor(now / 60_000);
+  const last = signatures.get(c);
+  if (last && last.revision === revision) return `${last.sig}|${minute}`;
   const row = c
     .query<{ s: number; so: number; o: string; p: string; ci: string; h: string; r: string; lr: number; st: string | null }, []>(
       `SELECT
@@ -701,7 +708,9 @@ function timeSignature(c: Database, now: number): string {
          (SELECT GROUP_CONCAT(key || '=' || value, ',') FROM (SELECT key, value FROM time_settings ORDER BY key)) AS st`,
     )
     .get();
-  return `${row?.s},${row?.so}|${row?.o}|${row?.p}|${row?.ci}|${row?.h}|${row?.r}|${row?.lr}|${row?.st ?? ""}|${Math.floor(now / 60_000)}`;
+  const sig = `${row?.s},${row?.so}|${row?.o}|${row?.p}|${row?.ci}|${row?.h}|${row?.r}|${row?.lr}|${row?.st ?? ""}`;
+  if (revision !== undefined) signatures.set(c, { revision, sig });
+  return `${sig}|${minute}`;
 }
 
 function callerKey(caller: Caller): string {
