@@ -320,14 +320,18 @@ const FIELD = `function() {
   const type = (this.type || '').toLowerCase();
   const field = tag === 'textarea' || (tag === 'input' && !['hidden','checkbox','radio','submit','button','file','image','reset','color','range'].includes(type));
   ${FORM_OF}
-  let locator = this.id ? '#' + CSS.escape(this.id) : this.name ? tag + '[name=' + CSS.escape(this.name) + ']' : '';
-  if (!locator) {
+  const locators = [];
+  if (this.id) locators.push('#' + CSS.escape(this.id));
+  if (this.name) locators.push(tag + '[name=' + CSS.escape(this.name) + ']');
+  else {
+    let path = '';
     for (let node = this; node.parentElement; node = node.parentElement) {
       const index = Array.prototype.indexOf.call(node.parentElement.children, node) + 1;
-      locator = node.localName + ':nth-child(' + index + ')' + (locator ? ' > ' + locator : '');
+      path = node.localName + ':nth-child(' + index + ')' + (path ? ' > ' + path : '');
     }
+    if (path) locators.push(path);
   }
-  return { field, locator, maxLength: this.maxLength, url: this.ownerDocument.location.href, action: sendsTo };
+  return { field, locators, maxLength: this.maxLength, url: this.ownerDocument.location.href, action: sendsTo };
 }`;
 
 const MASK_FIELD = `function() {
@@ -373,27 +377,29 @@ export async function hideField(on: (fn: string) => Promise<Record<string, unkno
   if ((hidden.result as { value?: unknown })?.value !== true) throw new Error("the browser could not mask and focus the field");
 }
 
-export async function insertField(session: Session, found: Found, value: string, locator?: string): Promise<void> {
-  if (!found.embedded && !locator) {
+export async function insertField(session: Session, found: Found, value: string, locators?: string[]): Promise<void> {
+  if (!found.embedded && !locators) {
     await session.cdp.call(found.via, "Input.insertText", { text: value });
     return;
   }
   const answer = await session.cdp.call(found.via, "Runtime.callFunctionOn", {
     objectId: found.object,
-    functionDeclaration: `async function(text, locator) {
+    functionDeclaration: `async function(text, locators) {
       if (!this.isConnected || this.ownerDocument !== document || this.disabled || this.readOnly) return false;
       if (this.maxLength >= 0 && text.length > this.maxLength) return false;
       this.value = text;
       if (this.value !== text) return false;
       this.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, inputType: 'insertText', data: text }));
       this.dispatchEvent(new Event('change', { bubbles: true }));
-      if (!locator) return !this.isConnected || this.value === text;
+      if (!locators) return !this.isConnected || this.value === text;
       await Promise.resolve();
       if (this.isConnected) return this.value === text;
-      const replacements = document.querySelectorAll(locator);
-      return replacements.length === 1 && replacements[0].value === text;
+      return locators.some(selector => {
+        const replacements = document.querySelectorAll(selector);
+        return replacements.length === 1 && replacements[0].value === text;
+      });
     }`,
-    arguments: [{ value }, { value: locator ?? "" }],
+    arguments: [{ value }, { value: locators ?? null }],
     awaitPromise: true,
     returnByValue: true,
   });
@@ -495,7 +501,7 @@ export async function fill(session: Session, target: string, value: string, subm
     throw e instanceof FillError ? e : fail(message(e), false);
   }
   const on = (fn: string) => call("Runtime.callFunctionOn", { objectId: object, functionDeclaration: fn, returnByValue: true });
-  let field: { field?: unknown; maxLength?: unknown; locator?: unknown; url?: unknown; action?: unknown };
+  let field: { field?: unknown; maxLength?: unknown; locators?: string[]; url?: unknown; action?: unknown };
   try {
     field = ((await on(FIELD)).result as { value?: typeof field } | undefined)?.value ?? {};
   } catch (e) {
@@ -503,7 +509,7 @@ export async function fill(session: Session, target: string, value: string, subm
   }
   if (field.field !== true) throw fail(`${target} is not a text or password field`, false);
   if (variable && typeof field.maxLength === "number" && field.maxLength >= 0 && value.length > field.maxLength) throw fail("the variable exceeds the field's maxlength", false);
-  const locator = typeof field.locator === "string" && field.locator ? field.locator : target;
+  const locators = [...new Set([target, ...(field.locators ?? [])])];
   const url = typeof field.url === "string" ? field.url : "";
   const action = typeof field.action === "string" ? field.action : "";
   const refused = typingRefusal(url, action, submit, allowed);
@@ -511,7 +517,7 @@ export async function fill(session: Session, target: string, value: string, subm
   // From here the driver may not write to this field (filledFieldRefusal).
   session.filledField(inTarget, hostOf(url) ?? "", backend);
   try {
-    const keep = keepMasked(locator === target ? target : `${target},${locator}`, url);
+    const keep = keepMasked(locators.join(","), url);
     await session.keepMask(via, keep);
     await hideField(on, keep);
     if (submit) await on(WATCH);
@@ -521,7 +527,7 @@ export async function fill(session: Session, target: string, value: string, subm
   try {
     typed = true;
     // The one copy of the value the node makes for the page.
-    await insertField(session, found, value, variable ? locator : undefined);
+    await insertField(session, found, value, variable ? locators : undefined);
     if (submit && !(await sentItself(session, on))) {
       const submitted = await on(SUBMIT);
       if ((submitted.result as { value?: unknown } | undefined)?.value !== true) {

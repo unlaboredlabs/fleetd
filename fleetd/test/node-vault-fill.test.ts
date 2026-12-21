@@ -263,6 +263,24 @@ test.skipIf(!chrome)("a variable stays masked after the remounted field stops ma
   await expectMaskedVideo(setup);
 });
 
+for (const selector of ["input:placeholder-shown", "input[name=key]", "#key"]) {
+  test.skipIf(!chrome)(`a variable filled via ${selector} stays masked and verified when the field gets a new ID`, async () => {
+    const setup = await variableBrowser("/variable");
+    await setup.evaluate(`document.querySelector('input').oninput = function() {
+      const field = document.createElement('input');
+      field.id = 'key-2';
+      field.name = this.name;
+      field.placeholder = this.placeholder;
+      field.value = this.value;
+      this.replaceWith(field);
+    }; true`);
+    const result = await setup.fill(selector);
+    expect(await setup.evaluate("document.querySelector('input').id")).toBe("key-2");
+    await expectMaskedVideo(setup);
+    expect(result.error).toBeUndefined();
+  });
+}
+
 test.skipIf(!chrome)("a variable stays masked on a form return in a new tab", async () => {
   const setup = await variableBrowser("/variable");
   const { session, page, evaluate, fill } = setup;
@@ -307,7 +325,7 @@ test.skipIf(!chrome)("a variable stays masked in DOM and video across a remount 
 async function expectMaskedVideo({ session, recording, evaluate }: Awaited<ReturnType<typeof variableBrowser>>) {
   const page = session.page()![1];
   await evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))");
-  expect(await evaluate("document.querySelector('#key').value")).toBe(PASSWORD);
+  expect(await evaluate("document.querySelector('input[name=key]').value")).toBe(PASSWORD);
   await session.cdp.call(page, "Page.stopScreencast");
   const video = Promise.withResolvers<Uint8Array>();
   const original = recording.to;
