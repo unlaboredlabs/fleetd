@@ -1055,7 +1055,7 @@ export class Tasks {
       }
       const id = start.continuing && !start.compact && stored.monitorRunId ? `fleetd-monitor:${stored.monitorRunId}`
         : task.parked && task.threadRef && start.continuing ? usageContinueId(task.threadRef, task.parked.since) : requestId(task, [String(task.attempt)]);
-      if (start.handoff !== undefined || (!task.threadRef && stored.pendingMessage !== undefined)) {
+      if (start.handoff !== undefined || (!task.threadRef && stored.pendingMessage)) {
         if (stored.pendingMessage !== undefined && !stored.monitorRunId) {
           const { machineId } = this.checkoutOf(task);
           const { sessionId, runId } = launchIds(machineId, id);
@@ -1077,6 +1077,11 @@ export class Tasks {
         this.continuing.set(task.taskId, [sendRunId(thread, id), this.now()]);
         started = { thread };
       } else started = await this.launch(task, undefined);
+      if (stored.launched && stored.following?.length) {
+        const [late, ...rest] = stored.following;
+        await this.deliver(task, started.thread, late!.text, `${id}:after-launch`);
+        stored.following = rest;
+      }
     } catch (error) {
       started = StartError.of(error);
       if (steer) {
@@ -1102,7 +1107,9 @@ export class Tasks {
       if (started.offline) {
         slots(this.hub).release(task.taskId);
         this.retryWhenLive(machine);
-        return this.queue(stored, "offline", `machine ${machine} is offline`);
+        const replay = started.handed && !task.threadRef;
+        const queued = replay ? { ...stored, launched: true as const, pendingMessage: stored.pendingMessage ?? "" } : stored;
+        return this.queue(queued, "offline", `machine ${machine} is offline`, replay);
       }
       // The node might have been replaced by an older one during launch preparation.
       const waiting = this.waitForNodeUpdate(stored, machine);
@@ -1717,8 +1724,7 @@ export class Tasks {
   }
 
   /** Sends a message held for the task into the run a person started in its thread; its lead is told when it can't. */
-  private async deliver(task: Task, thread: ThreadRef, text: string): Promise<void> {
-    const id = requestId(task, ["msg", crypto.randomUUID()]);
+  private async deliver(task: Task, thread: ThreadRef, text: string, id = requestId(task, ["msg", crypto.randomUUID()])): Promise<void> {
     const steer: HeldSteer | undefined = this.ports.takeHeld(task.taskId, thread, id, text);
     try {
       if (steer) await this.ports.sendSteer(thread, text, id, steer);

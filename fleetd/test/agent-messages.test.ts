@@ -15,7 +15,8 @@ import { pollCiWaits } from "../src/hub/tasks/ci_wait.ts";
 import { list, PER_MINUTE, sendMessage } from "../src/hub/steer/dm.ts";
 import { leadCall } from "../src/hub/tasks/calls.ts";
 import { launchIds } from "../src/hub/executor/launch_call.ts";
-import { PortError } from "../src/hub/tasks/ports.ts";
+import { ExecutorError } from "../src/hub/executor/error.ts";
+import { PortError, portError } from "../src/hub/tasks/ports.ts";
 import { Tasks } from "../src/hub/tasks/index.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
 import { stillWaiting } from "../src/hub/tasks/still_waits.ts";
@@ -514,6 +515,39 @@ test("message_agent and a peer note reach a queued agent once, in order, in its 
   expect(TaskRecords.get(k.hub.db.conn, taskId)?.pendingMessage).toBeUndefined();
   expect(k.boundary).toEqual([]);
   expect(k.ports.sends).toEqual([]);
+  k.hub.shutdown.abort();
+});
+
+test.each(["with", "without"])("a lost launch reply sends only later steers to the existing session, %s an earlier steer", async (earlier) => {
+  const k = await setup();
+  k.ports.usagePaused = "paused";
+  const { taskId } = await k.spawn("Layout");
+  if (earlier === "with") await k.dm([taskId], "Use blue");
+  const sessions = new Map<string, string>();
+  k.ports.launch = async (machine, request) => {
+    const { sessionId } = launchIds(machine, request.clientRequestId);
+    if (!sessions.has(sessionId)) {
+      sessions.set(sessionId, request.prompt);
+      k.ports.connected.delete(machine);
+      throw portError(ExecutorError.notConnected(machine, true));
+    }
+    return { threadId: sessionId };
+  };
+  k.ports.usagePaused = undefined;
+  k.t.retrySoon();
+  await until(() => k.t.get(taskId)?.queuedReason?.includes("offline") === true);
+  const peer = await k.dm([taskId], "Check spacing");
+  expect(peer.to[0]?.outcome).toBe("held");
+  k.ports.link(P.machineId);
+  await until(() => k.t.get(taskId)?.state === "running");
+  expect(sessions.size).toBe(1);
+  expect(k.ports.sends).toHaveLength(1);
+  const [sent] = k.ports.sends;
+  expect(sent!.message).toContain("Check spacing");
+  expect(sent!.message).not.toContain("Use blue");
+  expect([...sessions.values()][0]!.includes("Use blue")).toBe(earlier === "with");
+  expect(steerOf(k as never, peer.messageId).runId).toBe(sendRunId(sent!.thread, sent!.id));
+  expect(steers.heldForTask(k.hub.db, taskId)).toEqual([]);
   k.hub.shutdown.abort();
 });
 
