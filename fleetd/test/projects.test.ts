@@ -39,7 +39,9 @@ test("only an owner or admin changes profiles; create, rename, default, lead (no
   expect(s.chosen("gone").profile).toBe("high");
   const deleted = await k.ok(own, "profile_delete", { id: made.profile.id });
   expect(deleted.next).toBe("fast-lane is gone; a pick on its model makes another when one is needed.");
-  const high = s.defaultProfile();
+  // Auto runs on a model no profile names yet (Opus 5.6): making high the default pins Agents to it.
+  const high = s.byName("high")!;
+  await k.ok(own, "profile_update", { id: high.id, default: true });
   expect(await k.refused(own, "profile_delete", { id: high.id })).toBe("invalid");
   expect(await k.refused(own, "profile_update", { id: high.id, default: false })).toBe("invalid");
   // Making another the default moves the mark.

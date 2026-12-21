@@ -21,7 +21,7 @@ export {
 type Env = Record<string, string>;
 
 /** Every profile's own model (guide.rs MODEL). */
-export const MODEL = "claude-opus-5-5";
+export const MODEL = "claude-opus-5-6";
 
 /** A profile's own model and effort: `medium` at effort medium and any other at high. */
 export const profileModel = (profile: string): { model: string; effort: Effort } => ({ model: MODEL, effort: profile === "medium" ? "medium" : "high" });
