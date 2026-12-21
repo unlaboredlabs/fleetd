@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { callOf } from "../src/cli/agent_mcp/index.ts";
+import { decodeLeadCall } from "../src/hub/api/decode.ts";
 
 const refusal = (fn: () => unknown) => {
   try {
@@ -14,7 +15,10 @@ describe("agent-mcp", () => {
   test("fill_variable takes a name and a selector, not a value", () => {
     const args = { name: "API_KEY", target: "#key", submit: false };
     for (const role of ["lead", "worker"] as const) {
-      expect(callOf(role, "fill_variable", args)).toEqual({ op: "fill_variable", ...args });
+      const call = callOf(role, "fill_variable", args);
+      expect(call).toEqual({ op: "fill_variable", ...args });
+      const frame = { id: "fill", cwd: "/work", call };
+      expect(decodeLeadCall({ op: "session_route", frame })).toMatchObject({ frame });
       expect(refusal(() => callOf(role, "fill_variable", { ...args, value: "canary" }))).toContain("unknown field");
     }
   });

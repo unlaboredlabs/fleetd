@@ -79,7 +79,8 @@ function fakeHub(r: Rig, items: Item[], opts: { lenient?: boolean } = {}) {
   const to = () => Buffer.from(r.broker.boxKey().publicKey(), "base64");
   r.answers.set("vault_fill", (args) => {
     asked.push(args);
-    const named = args.ref !== undefined ? items.find((i) => i.fields.ref === String(args.ref).split("/").slice(0, 4).join("/")) : items.find((i) => i.itemId === args.item || i.label === args.item);
+    const named = args.field === "value" ? items.find((i) => i.kind === "env" && i.label === args.name)
+      : args.ref !== undefined ? items.find((i) => i.fields.ref === String(args.ref).split("/").slice(0, 4).join("/")) : items.find((i) => i.itemId === args.item || i.label === args.item);
     if (!named) {
       if (args.ref !== undefined) throw new ToolError("not_found", `${String(args.ref)} isn't in fleetd's vault yet.`, "Find it with vault_import_search.", "vault_not_imported");
       throw new ToolError("not_found", `No vault item ${String(args.item)} this session may use.`);
@@ -193,7 +194,7 @@ test.skipIf(!chrome)("a variable reaches only the chosen field; the recorder get
   const filled = await browser.call("fill_variable", args);
   expect(filled.result).toMatchObject({ op: "fill_variable", message: expect.stringContaining("API_KEY") });
   expect(session.sealed()).toBe(true);
-  expect(hub.asked.at(-1)).toMatchObject({ item: "API_KEY", field: "value", page: site });
+  expect(hub.asked.at(-1)).toMatchObject({ name: "API_KEY", field: "value", page: site });
   expect(hub.filled).toMatchObject([{ ok: true, typed: true }]);
   await session.flushCaptures();
   const dom = trace.mock.calls.filter(([file]) => file === "dom").at(-1)?.[1];

@@ -126,7 +126,7 @@ export class Fills {
       v.requireOpen();
       if (field === "value") {
         if (!caller.threadId || caller.threadId !== ctx.threadId) throw refuse("This is another agent's browser session.", "Fill in your own browser session.");
-        const name = String(call.item ?? "");
+        const name = String(call.name ?? "");
         checkEnvName(name);
         row = envRows(hub, ctx.projectRef, ctx.workstreamId).find((candidate) => candidate.envName === name);
         if (!row || name === "OP_SERVICE_ACCOUNT_TOKEN") throw new ToolError("not_found", `No vault variable ${name} this session may use.`, "List variables with vault_items kind env.");

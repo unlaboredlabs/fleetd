@@ -64,7 +64,9 @@ async function standInChrome() {
           "Page.getFrameTree": { frameTree: { frame: { id: "F1", url: page } } },
           "Page.createIsolatedWorld": { executionContextId: 3 },
           "Runtime.evaluate": { result: { type: "object", objectId: "O1" } },
-          "Runtime.callFunctionOn": { result: { type: "object", value: { field: true, url: page } } },
+          "Runtime.callFunctionOn": String(m.params?.functionDeclaration).includes("data-fleetd-filled")
+            ? { result: { type: "boolean", value: true } }
+            : { result: { type: "object", value: { field: true, url: page } } },
           "DOM.describeNode": { node: { backendNodeId: 42 } },
         };
         const result =

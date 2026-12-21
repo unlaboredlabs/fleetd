@@ -389,6 +389,19 @@
           "type": "object"
         },
         {
+          "$ref": "#/$defs/FillVariableCall",
+          "properties": {
+            "op": {
+              "const": "fill_variable",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
           "$ref": "#/$defs/FillAddressCall",
           "properties": {
             "op": {
@@ -1224,6 +1237,26 @@
         }
       },
       "required": [
+        "target"
+      ],
+      "type": "object"
+    },
+    "FillVariableCall": {
+      "properties": {
+        "name": {
+          "$ref": "defs.json#/$defs/EnvName"
+        },
+        "submit": {
+          "type": "boolean"
+        },
+        "target": {
+          "maxLength": 500,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
         "target"
       ],
       "type": "object"
@@ -4744,6 +4777,9 @@
           "$ref": "#/$defs/VaultItemName",
           "description": "The item, by id or unique label; or `ref`."
         },
+        "name": {
+          "$ref": "defs.json#/$defs/EnvName"
+        },
         "page": {
           "description": "The page's address, as the node read it.",
           "maxLength": 2000,
@@ -4784,6 +4820,11 @@
         {
           "const": "address",
           "description": "An address item's fields.",
+          "type": "string"
+        },
+        {
+          "const": "value",
+          "description": "A variable from the agent's environment, by name.",
           "type": "string"
         }
       ]

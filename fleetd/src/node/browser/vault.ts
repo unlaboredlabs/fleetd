@@ -80,7 +80,7 @@ export function openSealed<T>(broker: Broker, sealed: unknown, what: string): T 
 export async function vaultFill(broker: Broker, session: Session, ask: VaultAsk): Promise<VaultFilled> {
   const answer = await broker.inTurn(session, "vault_fill", {
     sessionId: session.id,
-    ...(ask.item !== undefined ? { item: ask.item } : {}),
+    ...(ask.field === "value" ? { name: ask.item } : ask.item !== undefined ? { item: ask.item } : {}),
     ...(ask.ref !== undefined ? { ref: ask.ref } : {}),
     field: ask.field,
     page: [...ask.page].slice(0, 2000).join(""),
