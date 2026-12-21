@@ -48,6 +48,7 @@ import {
   PLACE_COLUMNS,
   type Place,
   placeOf,
+  runnerOn,
   runners,
 } from "./places.ts";
 import {
@@ -259,7 +260,7 @@ async function screenOpen(
   const runnerId = input.machineId;
   requireRole(caller, "read", runnerId);
   const host = hostOf(kind);
-  const runner = runners(hub).find((m) => m.runner.machineId === runnerId)?.runner;
+  const runner = runnerOn(hub, runnerId)?.runner;
   if (!runner) throw unknownMachine(runnerId);
   if (host !== "mac" && isAgentsMac(hub, runnerId)) {
     throw new ToolError(

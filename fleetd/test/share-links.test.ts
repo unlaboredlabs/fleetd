@@ -10,6 +10,8 @@ import { leadCalls } from "../src/hub/lead_calls/index.ts";
 import type { SocketData } from "../src/hub/http/route.ts";
 import { people } from "../src/hub/people/store.ts";
 import { start } from "../src/hub/share_links/loops.ts";
+import { keptOn } from "../src/hub/share_links/kept.ts";
+import { shareLinks } from "../src/hub/share_links/store.ts";
 import { dial, type Reach } from "../src/node/share/index.ts";
 import net from "node:net";
 import { testHub } from "./people-kit.ts";
@@ -101,6 +103,23 @@ async function signIn(l: ShareLink): Promise<string> {
 }
 
 const audit = async () => (await t.call<AuditListOutput>(t.owner, "audit_list", { kind: "share_link" })).events.map((e) => [e.kind, e.actor.name, e.summary]);
+
+test("reconnect keeps only this machine's active agent ports; closing an order matches its threads across machines", () => {
+  const links = shareLinks(t.hub);
+  const now = t.hub.clock.now();
+  const common = { machineId: "devbox", threadId: "th7", createdBy: { kind: "agent" as const, name: "agent" }, expiresMs: now + 60_000 };
+  links.create({ ...common, port: 4000 });
+  links.create({ ...common, port: 4001, machineId: "other" });
+  links.create({ ...common, port: 4002, threadId: "th8" });
+  links.create({ ...common, port: 4003, expiresMs: now });
+  links.create({ ...common, port: 4004, createdBy: { kind: "person", name: "owner" } });
+  links.revoke(links.create({ ...common, port: 4005 }).name);
+  expect(keptOn(t.hub, "devbox")).toEqual(links.open().filter((link) => [4000, 4002].includes(link.port))
+    .map((link) => ({ thread: link.threadId!, port: link.port, untilMs: common.expiresMs })));
+  expect(links.openOfThreads(["th7", "th7"])).toEqual(links.open().filter((link) => [4000, 4001].includes(link.port)));
+  links.set("enabled", "0");
+  expect(keptOn(t.hub, "devbox")).toEqual([]);
+});
 
 test("an agent's link opens for a signed-in member, HTTP and hot reload alike", async () => {
   const { link, block } = await agentShares();
