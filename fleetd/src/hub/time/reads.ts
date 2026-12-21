@@ -769,7 +769,10 @@ function spans(j: Reading, input: ToolMap["time_spans"]["input"]): ToolMap["time
     const after = f.afterId ?? 0;
     const wanted = new Set(ruleSpans(ri, input.rule).filter((i) => i > after));
     rows = ri.rows.map((r, i): [Row, Meta] => [r, metas[i] as Meta]).filter(([r]) => wanted.has(r.id)).slice(0, limit + 1);
-  } else rows = readMeta(c, f, limit + 1);
+  } else {
+    const recent = (input.scope.kind === "machine" || input.scope.kind === "fleet") && since >= now - DAY;
+    rows = readMeta(c, f, limit + 1, recent);
+  }
   rows = rows.filter(([r]) => mayRead(caller, r));
   const cov = coverage(c, input.scope, { rows: rows.map(([r]) => r), metas: rows.map(([, m]) => m), weights: rows.map(() => 1), truncated: false }, undefined, since, now);
   const more = rows.length > limit;

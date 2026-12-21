@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test";
 import { Requests } from "../src/hub/approvals/store.ts";
+import { LeadRecords } from "../src/hub/leads/records.ts";
 import { landed } from "../src/hub/metrics/project.ts";
 import { PRUNE_BATCH as mergeBatch, prune as pruneMetrics, upsertMerge } from "../src/hub/metrics/store.ts";
 import { store } from "../src/hub/store/hub_store.ts";
+import { TaskRecords } from "../src/hub/tasks/records.ts";
 import { PRUNE_BATCH as spanBatch, prune as pruneTime } from "../src/hub/time/store.ts";
 import { catchUp } from "../src/hub/workspace_usage/fold.ts";
 import { period } from "../src/hub/workspace_usage/read.ts";
@@ -22,16 +24,40 @@ const call = (kit: ReturnType<typeof seeded>, days: 7 | 30 | 90, tz = "UTC") => 
 
 test("an approval can be answered exactly once after reading Usage", async () => {
   const kit = seeded(0);
+  const before = await call(kit, 7);
   const requests = new Requests(kit.hub.db);
   const { requestId } = requests.create({
     projectRef: { machineId: "devbox", projectId: "prj-storefront" },
     kind: "approval", text: "Publish?", at: new Date(kit.now).toISOString(), atMs: kit.now,
     gated: { argv: ["echo", "publish"], class: "irreversible", reason: "Publish the report", timeoutSec: 60 },
   });
-  await call(kit, 7);
+  expect((await call(kit, 7)).now.waiting).toBe(before.now.waiting + 1);
   await kit.call(kit.owner, "approval_answer", { requestId, decision: "deny" });
   expect(requests.get(requestId)?.state).toBe("denied");
   expect((await refusal(kit.call(kit.owner, "approval_answer", { requestId, decision: "approve" }))).code).toBe("invalid");
+  kit.clock.advance(1);
+  expect((await call(kit, 7)).total.approvals).toBe(before.total.approvals + 1);
+});
+
+test("Usage folds new agents without losing failures or a replacement of a failed task", async () => {
+  const kit = seeded(0);
+  const db = kit.hub.db.conn;
+  const projectRef = { machineId: "devbox", projectId: "prj-storefront" };
+  const at = new Date(kit.now - 1000).toISOString();
+  const before = await call(kit, 7);
+  const { workstream } = new LeadRecords(kit.hub.db).workstreamCreate({ projectRef, title: "Check", text: "Check", channel: "app", by: "human", at });
+  expect((await call(kit, 7)).total.orders).toBe(before.total.orders + 1);
+  const task = TaskRecords.create(db, {
+    projectRef, workstreamId: workstream.workstreamId, taskId: "", title: "Check", prompt: "Check", kind: "read", state: "queued", attempt: 1, createdAt: at,
+  });
+  expect(catchUp(kit.hub, "loop")).toBe(false);
+  expect((await call(kit, 7)).total.agents).toBe(before.total.agents + 1);
+  const failed = TaskRecords.create(db, { ...task, state: "failed", endedAt: at });
+  expect((await call(kit, 7)).total.failed).toBe(before.total.failed + 1);
+  db.query(`INSERT OR REPLACE INTO tasks (n, machine_id, project_id, workstream_id, state, data)
+    SELECT n, machine_id, project_id, workstream_id, 'queued', json_set(data, '$.state', 'queued') FROM tasks WHERE n = ?`)
+    .run(Number(failed.taskId.slice(1)));
+  expect((await call(kit, 7)).total.failed).toBe(before.total.failed);
 });
 
 test("Usage tracking doesn't hide full retention batches", async () => {
@@ -108,6 +134,7 @@ test("Usage refreshes recent facts without missing backfills, replacements or or
   );
   insert.run("message", "old", midnight - 1, "p_maya", null);
   insert.run("agent", "early", midnight - day, null, "late");
+  db.query("INSERT INTO time_rollups (day, scope, scope_id, cat, kind, ms, n) VALUES (?, 'order', 'late', 0, 2, 900, 1)").run(midnight / day - 1);
   const first = await read();
   insert.run("message", "today", midnight, "p_tom", null);
   insert.run("message", "future", kit.now, "p_maya", null);
@@ -119,7 +146,9 @@ test("Usage refreshes recent facts without missing backfills, replacements or or
   insert.run("message", "backfill", midnight - day, "p_maya", null);
   expect((await read()).total.messages).toBe(first.total.messages + 3);
   insert.run("order", "late", midnight, "p_tom", "late");
-  expect((await read()).members.find((member) => member.person.personId === "p_tom")?.counts.agents).toBe(1);
+  expect((await read()).members.find((member) => member.person.personId === "p_tom")?.counts).toMatchObject({ agents: 1, agentMs: 900 });
+  db.run("UPDATE time_rollups SET ms = 1000 WHERE scope_id = 'late'");
+  expect((await read()).members.find((member) => member.person.personId === "p_tom")?.counts.agentMs).toBe(1000);
   kit.clock.ms = midnight + day + 1;
   insert.run("message", "tomorrow", midnight + day, "p_tom", null);
   expect((await read()).total.messages).toBe(first.total.messages + 4);
