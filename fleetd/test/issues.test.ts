@@ -126,6 +126,31 @@ async function watching(r: ReturnType<typeof rig>) {
   r.clock.ms = NOW + 120_000;
 }
 
+test("poll checks missing issues only for orders that are still open", async () => {
+  const r = rig();
+  try {
+    await watching(r);
+    for (const number of [11, 12]) {
+      r.gh.issues.set(number, issue(number));
+      r.gh.labelled.set(number, [labelling(`LE_${number}`)]);
+    }
+    await r.poll();
+    r.closeOrder(r.orders()[0]!.workstreamId);
+    const checked: number[] = [];
+    const read = r.gh.issue.bind(r.gh);
+    r.gh.issue = async (repo, number) => {
+      checked.push(number);
+      return read(repo, number);
+    };
+    for (const number of [11, 12]) r.gh.issues.set(number, issue(number, { state: "closed" }));
+    await r.poll();
+    await r.poll();
+    expect(checked).toEqual([12]);
+  } finally {
+    r.done();
+  }
+});
+
 test("dedupe: polls again, the same webhook twice, and the label put back while the order runs open nothing more", async () => {
   const r = rig();
   await watching(r);

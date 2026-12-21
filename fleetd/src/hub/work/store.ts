@@ -74,11 +74,19 @@ export function inScope(db: Database, scope: WorkScope, expiredSinceMs: number):
 
 /** Active claims whose time ran out by `nowMs`, oldest first. */
 export const due = (db: Database, nowMs: number) =>
-  claimsOf(db.query<{ data: string }, [number]>("SELECT data FROM work_claims WHERE state = 'active' AND expires_ms <= ? ORDER BY n").all(nowMs));
+  claimsOf(
+    db.query<{ data: string }, [number]>(
+      "SELECT data FROM work_claims INDEXED BY work_claims_active_by_expiry WHERE state = 'active' AND expires_ms <= ? ORDER BY n",
+    ).all(nowMs),
+  );
 
 /** The owner's active claims, oldest first. */
 export const activeOfOwner = (db: Database, keyId: string) =>
-  claimsOf(db.query<{ data: string }, [string]>("SELECT data FROM work_claims WHERE state = 'active' AND owner_key = ? ORDER BY n").all(keyId));
+  claimsOf(
+    db.query<{ data: string }, [string]>(
+      "SELECT data FROM work_claims INDEXED BY work_claims_active_by_expiry WHERE state = 'active' AND owner_key = ? ORDER BY n",
+    ).all(keyId),
+  );
 
 /** Records the repo and base the project's work lands on, replacing what it had. */
 export function bind(db: Database, project: ProjectRef, scope: WorkScope, nowMs: number): void {

@@ -212,8 +212,9 @@ export function storedBytes(c: Database): number {
     return (
       c
         .query<{ bytes: number | null }, []>(
-          `SELECT SUM(pgsize) AS bytes FROM dbstat WHERE name LIKE 'time\\_%' ESCAPE '\\'
-             OR name LIKE 'sqlite_autoindex_time\\_%' ESCAPE '\\'`,
+          `SELECT SUM(pgsize) AS bytes FROM dbstat WHERE aggregate = TRUE AND name IN (
+             SELECT name FROM sqlite_schema WHERE name LIKE 'time\\_%' ESCAPE '\\' OR name LIKE 'sqlite_autoindex_time\\_%' ESCAPE '\\'
+           )`,
         )
         .get()?.bytes ?? 0
     );

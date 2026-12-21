@@ -178,7 +178,7 @@ function streaks(input: RuleInput): Row[][] {
         const prev = cur[cur.length - 1];
         if (prev && editedBetween(e, prev.startMs, r.startMs)) cur = [];
         cur.push(r);
-        if (cur.length > best.length) best = [...cur];
+        if (cur.length > best.length) best = cur;
       }
       if (best.length > 0) found.push(best);
     }

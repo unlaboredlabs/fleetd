@@ -348,10 +348,13 @@ export class IssueOrders {
     }
     const shown = new Set(open.map((i) => i.number));
     const rows = this.hub.db.conn
-      .query<Row, [string]>("SELECT * FROM issue_orders WHERE repo = ? AND workstream_id IS NOT NULL ORDER BY number")
+      .query<Row, [string]>(
+        `SELECT i.* FROM workstreams w CROSS JOIN issue_orders i INDEXED BY issue_orders_by_workstream
+         WHERE w.state = 'open' AND i.workstream_id = 'W' || w.n AND i.repo = ? ORDER BY i.number`,
+      )
       .all(repo)
       .map(kept)
-      .filter((k) => k.row.state === "order" && !k.row.closedTold && !shown.has(k.number) && this.orderOpen(k.row.workstreamId));
+      .filter((k) => k.row.state === "order" && !k.row.closedTold && !shown.has(k.number));
     for (const k of rows.slice(0, CLOSE_CHECKS)) {
       const now = await gh.issue(repo, k.number);
       if (now?.issue.state === "closed") await this.closed(now.issue, now.closedBy);
