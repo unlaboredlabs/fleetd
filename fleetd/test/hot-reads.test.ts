@@ -16,6 +16,7 @@ import type { Caller } from "../src/hub/api/registry.ts";
 import { Registry } from "../src/hub/api/registry.ts";
 import { fillStep } from "../src/hub/chat/find.ts";
 import { projectChanges } from "../src/hub/orders/index.ts";
+import { listSql, TaskRecords } from "../src/hub/tasks/records.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
 import type { ChatFindOutput, ProjectRef } from "../src/shared/contracts.ts";
 import { MACHINE, seed, type Seeded } from "./hub_seed.ts";
@@ -130,6 +131,17 @@ describe("hot reads", () => {
       .map((r) => r.detail)
       .join(" | ");
 
+  test("stopping an order reads only that order's tasks, newest first within the bot", () => {
+    const conn = seeded.hub.db.conn;
+    const filter = { projectRef: fill.bot, workstreamId: fill.order, limit: 3 };
+    const expected = TaskRecords.list(conn, { projectRef: fill.bot, limit: 1000 })
+      .filter(task => task.workstreamId === fill.order)
+      .slice(0, filter.limit);
+    expect(expected.length).toBeGreaterThan(0);
+    expect(TaskRecords.list(conn, filter)).toEqual(expected);
+    expect(planText(listSql(filter)[0])).toContain("tasks_by_workstream");
+  });
+
   test("a counted chat page searches once and probes visibility by message number", async () => {
     while (fillStep(seeded.hub.db.conn)) {}
     const search = async (limit: number, before?: string) => {
@@ -190,6 +202,11 @@ describe("hot reads", () => {
   });
 
   test("request-path queries use partial and covering indexes", () => {
+    expect(planText(`SELECT seq, data FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2
+      AND source LIKE 'checkin:%' ORDER BY seq DESC LIMIT 1`)).toContain("chat_checkin_offers");
+    expect(planText(`SELECT DISTINCT json_extract(data, '$.person.personId') FROM chat_messages
+      WHERE machine_id = ?1 AND project_id = ?2 AND seq > ?3 AND seq <= ?4 AND held = 0
+        AND json_extract(data, '$.author') = 'human' AND json_extract(data, '$.person') IS NOT NULL`)).toContain("chat_refresh_people");
     expect(planText(`SELECT data FROM requests WHERE project_key = 'project' AND json_valid(data)
       AND json_extract(data, '$.purchase') IS NOT NULL ORDER BY n DESC`)).toContain("requests_purchases");
     expect(planText("SELECT COUNT(*) FROM browser_sessions WHERE machine_id = 'm1' AND state = 'live'")).toContain("browser_sessions_live");
