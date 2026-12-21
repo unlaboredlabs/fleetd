@@ -1,6 +1,6 @@
 // A page opened again starts from the account this browser kept (cache.ts), and its session read decides whether it
 // goes on (session.ts afterKeptStart).
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { clearWebCache, keepSession, keptSession, webCache, type CacheStorage } from "./cache";
 
 const memory = (): CacheStorage => {
@@ -12,6 +12,89 @@ const memory = (): CacheStorage => {
     key: (i) => [...kept.keys()][i] ?? null,
     get length() {
       return kept.size;
+    },
+  };
+};
+
+/** Minimal in-memory IDBFactory matching the subset cache.ts uses (open, get, put, delete, deleteDatabase). */
+const fakeIdb = () => {
+  const dbs = new Map<string, Map<string, string>>();
+  const deleted: string[] = [];
+  let getCount = 0;
+  let putCount = 0;
+  let gate: (() => void) | null = null;
+  const factory = {
+    open: (name: string) => {
+      const req: { result?: unknown; onupgradeneeded?: () => void; onsuccess?: () => void; onerror?: () => void } = {};
+      queueMicrotask(() => {
+        let store = dbs.get(name);
+        const created = store === undefined;
+        if (store === undefined) {
+          store = new Map();
+          dbs.set(name, store);
+        }
+        const active = store;
+        const db = {
+          objectStoreNames: { contains: () => !created },
+          createObjectStore: () => ({}),
+          close: () => undefined,
+          transaction: () => {
+            const tx: { oncomplete?: () => void; onerror?: () => void; onabort?: () => void; objectStore: () => unknown } = {
+              objectStore: () => ({
+                get: (key: string) => {
+                  getCount++;
+                  const gReq: { result?: unknown; onsuccess?: () => void } = {};
+                  const finish = () => {
+                    gReq.result = active.get(key);
+                    gReq.onsuccess?.();
+                  };
+                  if (gate !== null) {
+                    const prev = gate;
+                    gate = () => {
+                      prev();
+                      finish();
+                    };
+                  } else queueMicrotask(finish);
+                  return gReq;
+                },
+                put: (val: string, key: string) => {
+                  putCount++;
+                  active.set(key, val);
+                  queueMicrotask(() => tx.oncomplete?.());
+                },
+                delete: (key: string) => {
+                  active.delete(key);
+                  queueMicrotask(() => tx.oncomplete?.());
+                },
+              }),
+            };
+            return tx;
+          },
+        };
+        req.result = db;
+        if (created) req.onupgradeneeded?.();
+        req.onsuccess?.();
+      });
+      return req;
+    },
+    deleteDatabase: vi.fn((name: string) => {
+      deleted.push(name);
+      dbs.delete(name);
+      return {} as IDBOpenDBRequest;
+    }),
+  } as unknown as IDBFactory;
+  return {
+    factory,
+    dbs,
+    deleted,
+    counts: () => ({ getCount, putCount }),
+    holdNextGet: () => {
+      gate = () => undefined;
+      return () => {
+        const fn = gate;
+        gate = null;
+        fn?.();
+      };
     },
   };
 };
@@ -35,5 +118,54 @@ describe("the kept account", () => {
     webCache(storage, LEA.email, ["t1"]);
     keepSession(storage, { ...LEA, teams: LEA.teams.map((t) => ({ ...t, secret: "x" })) });
     expect(JSON.stringify(keptSession(storage))).not.toContain("secret");
+  });
+
+  it("stores team payloads in IndexedDB (not localStorage), deduplicates writes, and cleans legacy localStorage", async () => {
+    const storage = memory();
+    const idb = fakeIdb();
+    // Seed a legacy localStorage entry from an older version.
+    storage.setItem("fleetd.web.cache", JSON.stringify({ owner: LEA.email, teams: ["t1"] }));
+    storage.setItem("fleetd.web.cache.t1", "legacy-payload");
+
+    const c = webCache(storage, LEA.email, ["t1", "t2"], idb.factory);
+    expect(await c.read("t1")).toBe("legacy-payload");
+
+    await c.write("t1", "new-big-payload");
+    expect(storage.getItem("fleetd.web.cache.t1")).toBeNull();
+    expect(idb.dbs.get("fleetd-web-cache")?.get("t1")).toBe("new-big-payload");
+
+    // Writing the identical payload again is a no-op.
+    const before = idb.counts().putCount;
+    await c.write("t1", "new-big-payload");
+    expect(idb.counts().putCount).toBe(before);
+
+    // Next tab prefetches t1 and reads from IndexedDB cleanly.
+    const next = webCache(storage, LEA.email, ["t1", "t2"], idb.factory);
+    expect(await next.read("t1")).toBe("new-big-payload");
+
+    // Leaving team t2 drops it from IndexedDB.
+    await next.write("t2", "team-two");
+    webCache(storage, LEA.email, ["t1"], idb.factory);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(idb.dbs.get("fleetd-web-cache")?.has("t2")).toBe(false);
+    expect(idb.dbs.get("fleetd-web-cache")?.has("t1")).toBe(true);
+  });
+
+  it("never returns a stale IndexedDB read if another tab signed out mid-read, and deletes both DBs on clear", async () => {
+    const storage = memory();
+    const idb = fakeIdb();
+    const tabA = webCache(storage, LEA.email, ["t1"], idb.factory);
+    await tabA.write("t1", "lea-secret-chat");
+
+    const release = idb.holdNextGet();
+    const tabB = webCache(storage, LEA.email, ["t1"], idb.factory);
+    const pendingRead = tabB.read("t1");
+    // Tab A signs out while Tab B's IndexedDB read is in flight.
+    tabA.clear();
+    release();
+
+    expect(await pendingRead).toBeNull();
+    expect(idb.deleted).toContain("fleetd-web-cache");
+    expect(idb.deleted).toContain("fleetd-previews");
   });
 });

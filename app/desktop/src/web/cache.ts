@@ -5,11 +5,19 @@
 // and when another account signs in here. Several tabs share it, so each read and write first checks that the index
 // still names this page's account: a tab whose account was signed out in another, or replaced by another account,
 // keeps nothing from then on.
-import { clearPreviews } from "../renderer/src/data/previews";
+//
+// Large per-team payloads (up to 2 MB each) live in IndexedDB (`fleetd-web-cache`) so reading or autosaving never
+// blocks the main thread or blows the 5 MB localStorage origin quota; only the tiny ownership index and kept session
+// stay in localStorage (under 1 KB) for synchronous boot and cross-tab ownership checks. When IndexedDB isn't
+// available (tests or restricted browsers), team payloads fall back to `storage`.
 
 const PREFIX = "fleetd.web.cache";
 const INDEX_KEY = PREFIX;
 const itemKey = (teamId: string) => `${PREFIX}.${teamId}`;
+
+const DB_NAME = "fleetd-web-cache";
+const PREVIEWS_DB_NAME = "fleetd-previews";
+const STORE_NAME = "teams";
 
 export type CacheStorage = Pick<Storage, "getItem" | "setItem" | "removeItem" | "key" | "length">;
 
@@ -30,12 +38,101 @@ const readIndex = (storage: CacheStorage): Index | null => {
   }
 };
 
+const runtimeIdb = (): IDBFactory | undefined => (globalThis as { indexedDB?: IDBFactory }).indexedDB;
+
+const hasIdbOpen = (idb: IDBFactory | undefined): idb is IDBFactory => idb !== undefined && typeof idb.open === "function";
+
+interface CacheDb {
+  get(teamId: string): Promise<string | null>;
+  put(teamId: string, text: string): Promise<void>;
+  remove(teamIds: readonly string[]): Promise<void>;
+  close(): void;
+}
+
+const openCacheDb = (idb: IDBFactory): CacheDb => {
+  let db: IDBDatabase | null = null;
+  let opening: Promise<IDBDatabase> | null = null;
+  const connect = (): Promise<IDBDatabase> => {
+    if (db !== null) return Promise.resolve(db);
+    opening ??= new Promise<IDBDatabase>((resolve, reject) => {
+      const req = idb.open(DB_NAME, 1);
+      req.onupgradeneeded = () => {
+        if (!req.result.objectStoreNames.contains(STORE_NAME)) req.result.createObjectStore(STORE_NAME);
+      };
+      req.onsuccess = () => {
+        const opened = req.result;
+        db = opened;
+        // Another tab deleting the database (sign-out or account switch) closes this handle cleanly.
+        opened.onversionchange = () => {
+          opened.close();
+          if (db === opened) db = null;
+          opening = null;
+        };
+        resolve(opened);
+      };
+      req.onerror = () => {
+        opening = null;
+        reject(req.error ?? new Error("IndexedDB failed"));
+      };
+    });
+    return opening;
+  };
+  const putOn = (opened: IDBDatabase, teamId: string, text: string): Promise<void> =>
+    new Promise((resolve, reject) => {
+      const tx = opened.transaction(STORE_NAME, "readwrite");
+      tx.objectStore(STORE_NAME).put(text, teamId);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error ?? new Error("IndexedDB write failed"));
+      tx.onabort = () => reject(tx.error ?? new Error("IndexedDB write aborted"));
+    });
+  return {
+    get: async (teamId) => {
+      const opened = await connect();
+      return new Promise<string | null>((resolve, reject) => {
+        const tx = opened.transaction(STORE_NAME, "readonly");
+        const req = tx.objectStore(STORE_NAME).get(teamId);
+        req.onsuccess = () => resolve(typeof req.result === "string" ? req.result : null);
+        req.onerror = () => reject(req.error ?? new Error("IndexedDB read failed"));
+      });
+    },
+    // When already connected, begin the readwrite transaction synchronously so pagehide flushes commit before unload.
+    put: (teamId, text) => (db !== null ? putOn(db, teamId, text) : connect().then((opened) => putOn(opened, teamId, text))),
+    remove: async (teamIds) => {
+      if (teamIds.length === 0) return;
+      const opened = await connect();
+      await new Promise<void>((resolve, reject) => {
+        const tx = opened.transaction(STORE_NAME, "readwrite");
+        const store = tx.objectStore(STORE_NAME);
+        for (const id of teamIds) store.delete(id);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error ?? new Error("IndexedDB delete failed"));
+        tx.onabort = () => reject(tx.error ?? new Error("IndexedDB delete aborted"));
+      });
+    },
+    close: () => {
+      db?.close();
+      db = null;
+      opening = null;
+    },
+  };
+};
+
+const deleteIdb = (name: string, idb: IDBFactory | undefined = runtimeIdb()): void => {
+  if (idb === undefined || typeof idb.deleteDatabase !== "function") return;
+  try {
+    idb.deleteDatabase(name);
+  } catch {
+    // A browser that keeps no IndexedDB kept nothing there.
+  }
+};
+
 /**
- * Every team's cache in this browser, whoever it was kept for: each key of the cache's, listed or not, and the chat
- * pictures' previews kept beside it (renderer/src/data/previews.ts).
+ * Every team's cache in this browser, whoever it was kept for: each key of the cache's, listed or not, the IndexedDB
+ * team store, and the chat pictures' previews kept beside it (renderer/src/data/previews.ts).
  */
-export const clearWebCache = (storage: CacheStorage): void => {
-  clearPreviews();
+export const clearWebCache = (storage: CacheStorage, idb: IDBFactory | undefined = runtimeIdb()): void => {
+  deleteIdb(PREVIEWS_DB_NAME, idb);
+  deleteIdb(DB_NAME, idb);
   const keys: string[] = [];
   for (let i = 0; i < storage.length; i++) {
     const key = storage.key(i);
@@ -45,41 +142,107 @@ export const clearWebCache = (storage: CacheStorage): void => {
 };
 
 export interface WebCache {
-  read(teamId: string): string | null;
-  write(teamId: string, text: string): void;
+  read(teamId: string): Promise<string | null>;
+  write(teamId: string, text: string): Promise<void>;
   /** Clears it, and keeps it clear for the rest of this page: a write on the way out (pagehide) is dropped. */
   clear(): void;
 }
 
 /** The cache of `email`'s `teams`: another account's, and a team the account has left, are dropped first. */
-export const webCache = (storage: CacheStorage, email: string, teams: readonly string[]): WebCache => {
+export const webCache = (
+  storage: CacheStorage,
+  email: string,
+  teams: readonly string[],
+  idb: IDBFactory | undefined = runtimeIdb(),
+): WebCache => {
   const found = readIndex(storage);
-  if (found === null || found.owner !== email) clearWebCache(storage);
-  else for (const team of found.teams.filter((t) => !teams.includes(t))) storage.removeItem(itemKey(team));
+  const dropped = found?.owner === email ? found.teams.filter((t) => !teams.includes(t)) : [];
+  if (found === null || found.owner !== email) clearWebCache(storage, idb);
+  else for (const team of dropped) storage.removeItem(itemKey(team));
   const kept = (found?.owner === email ? found.teams : []).filter((t) => teams.includes(t));
   let cleared = false;
-  try {
-    storage.setItem(INDEX_KEY, JSON.stringify({ owner: email, teams: kept }));
-  } catch {
-    // The browser's storage is full: this page keeps no cache, and the page itself goes on.
-    clearWebCache(storage);
-    cleared = true;
+  const nextIndex = JSON.stringify({ owner: email, teams: kept });
+  if (storage.getItem(INDEX_KEY) !== nextIndex) {
+    try {
+      storage.setItem(INDEX_KEY, nextIndex);
+    } catch {
+      // The browser's storage is full: this page keeps no cache, and the page itself goes on.
+      clearWebCache(storage, idb);
+      cleared = true;
+    }
   }
+  const db = !cleared && hasIdbOpen(idb) ? openCacheDb(idb) : null;
+  if (db !== null && dropped.length > 0) void db.remove(dropped).catch(() => undefined);
+
   /** This page's account still owns the cache; once it doesn't (signed out, or another account here), never again. */
   const own = (): Index | null => {
     const index = cleared ? null : readIndex(storage);
     if (index?.owner === email) return index;
     cleared = true;
+    db?.close();
     return null;
   };
+
+  // Prefetch the first team's cache off-thread right away so it is ready by the time the renderer mounts.
+  const prefetched = new Map<string, Promise<string | null>>();
+  const firstTeam = teams[0];
+  if (db !== null && firstTeam !== undefined && kept.includes(firstTeam)) {
+    prefetched.set(
+      firstTeam,
+      db.get(firstTeam).catch(() => null),
+    );
+  }
+  // Skip redundant writes when the serialized cache hasn't changed since the last write.
+  const lastWritten = new Map<string, string>();
+
   return {
-    read: (teamId) => (own()?.teams.includes(teamId) === true ? storage.getItem(itemKey(teamId)) : null),
-    write: (teamId, text) => {
+    read: async (teamId) => {
+      if (own()?.teams.includes(teamId) !== true) return null;
+      if (db !== null) {
+        const pending = prefetched.get(teamId);
+        prefetched.delete(teamId);
+        try {
+          const fromDb = pending !== undefined ? await pending : await db.get(teamId);
+          // Re-verify ownership after the async read in case another tab signed out while reading.
+          if (own()?.teams.includes(teamId) !== true) return null;
+          if (fromDb !== null) return fromDb;
+        } catch {
+          // Fall through to legacy localStorage entry if IndexedDB errored.
+        }
+      }
+      return own()?.teams.includes(teamId) === true ? storage.getItem(itemKey(teamId)) : null;
+    },
+    write: async (teamId, text) => {
       const index = own();
       if (index === null || !teams.includes(teamId)) return;
+      if (lastWritten.get(teamId) === text) return;
+      prefetched.delete(teamId);
+      if (!index.teams.includes(teamId)) {
+        try {
+          storage.setItem(INDEX_KEY, JSON.stringify({ owner: email, teams: [...index.teams, teamId] }));
+        } catch {
+          return;
+        }
+      }
+      if (db !== null) {
+        try {
+          await db.put(teamId, text);
+          lastWritten.set(teamId, text);
+          // Drop any legacy localStorage payload so origin localStorage stays tiny.
+          try {
+            storage.removeItem(itemKey(teamId));
+          } catch {
+            // Ignore cleanup failure.
+          }
+          return;
+        } catch {
+          // Fall back to storage below if IndexedDB refuses the write.
+        }
+      }
+      if (own() === null) return;
       try {
-        if (!index.teams.includes(teamId)) storage.setItem(INDEX_KEY, JSON.stringify({ owner: email, teams: [...index.teams, teamId] }));
         storage.setItem(itemKey(teamId), text);
+        lastWritten.set(teamId, text);
       } catch {
         // Over the browser's quota: no cache for this team rather than a cut one, and nothing thrown.
         storage.removeItem(itemKey(teamId));
@@ -87,7 +250,10 @@ export const webCache = (storage: CacheStorage, email: string, teams: readonly s
     },
     clear: () => {
       cleared = true;
-      clearWebCache(storage);
+      prefetched.clear();
+      lastWritten.clear();
+      db?.close();
+      clearWebCache(storage, idb);
     },
   };
 };
@@ -106,8 +272,10 @@ export const keepSession = (storage: CacheStorage, session: KeptSession): void =
   const index = readIndex(storage);
   // Only for the account the cache is kept for (webCache wrote the index as the app started).
   if (index?.owner !== session.email) return;
+  const next = JSON.stringify({ email: session.email, teams: session.teams.map(({ id, name, url }) => ({ id, name, url })) });
+  if (storage.getItem(SESSION_KEY) === next) return;
   try {
-    storage.setItem(SESSION_KEY, JSON.stringify({ email: session.email, teams: session.teams.map(({ id, name, url }) => ({ id, name, url })) }));
+    storage.setItem(SESSION_KEY, next);
   } catch {
     // Over the quota: the next page reads its session first, as before.
   }

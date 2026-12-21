@@ -117,6 +117,9 @@ export const preloadChunks = ({ entries, later = [], fonts, bySession }: Preload
         if (boot.imports.length > 0 || boot.dynamicImports.length > 0)
           throw new Error(`fleetd-preload-chunks: ${bySession.boot} imports ${[...boot.imports, ...boot.dynamicImports].join(", ")}: it runs alone, first`);
         return [
+          // Preload the tiny boot script at high priority at the top of <head> so it arrives ahead of larger chunks and
+          // immediately injects the session's <template> and opens the early WebSocket.
+          { tag: "link", attrs: { rel: "modulepreload", fetchpriority: "high", crossorigin: true, href: `${base}${boot.fileName}` }, injectTo: "head-prepend" },
           ...always,
           template(SESSION_TEMPLATES.signedIn, bySession.signedIn),
           template(SESSION_TEMPLATES.signedOut, bySession.signedOut),

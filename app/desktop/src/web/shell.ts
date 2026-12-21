@@ -47,8 +47,8 @@ import { readSession, teamHubId, teamHubIds, teamPath, webCall, WEB_HEADER, type
 
 const secrets = () => import("../main/secret");
 
-/** The address's word, after Delete account, that the welcome page says the account is deleted. */
-export const DELETED_PARAM = "deleted";
+import { DELETED_PARAM, followFreshBuild, FRESH_LOAD } from "./fresh";
+export { DELETED_PARAM, followFreshBuild, FRESH_LOAD };
 
 /** What a desktop-only part answers here; the screens hide those parts, so it is a last word, not a control. */
 export const NEEDS_DESKTOP = "This needs the fleetd desktop app.";
@@ -434,12 +434,11 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
       cache: {
         read: (hub) => {
           const team = teams.get(hub);
-          return Promise.resolve(team === undefined ? null : cache.read(team.id));
+          return team === undefined ? Promise.resolve(null) : cache.read(team.id);
         },
         write: (hub, text) => {
           const team = teams.get(hub);
-          if (team !== undefined) cache.write(team.id, text);
-          return Promise.resolve();
+          return team === undefined ? Promise.resolve() : cache.write(team.id, text);
         },
       },
       connect: () => Promise.resolve({ ok: false, message: NEEDS_DESKTOP }),
@@ -645,65 +644,54 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
   return { api, hubs: [...hubs.values()] };
 };
 
-/** How often the page reads the clock for a sleep, and a gap past which it was one (followBrowser). */
-export const SLEEP_TICK_MS = 2_000;
+/** How often a visible page reads the clock for a sleep, and a gap past which it was one (followBrowser). */
+export const SLEEP_TICK_MS = 5_000;
 export const SLEEP_GAP_MS = 10_000;
 
 /**
  * Back-forward cache, the network, the tab shown or focused, a sleep: what main hears from the OS, the page hears from
  * the browser. A browser says nothing when the computer resumes, so a clock that jumped while the page showed was a
- * sleep (a hidden tab's timers are slowed, so only a visible page's gap counts).
+ * sleep (paused while the tab is hidden so background tabs have zero periodic timer wakeups).
  */
 export const followBrowser = (
   hubs: Iterable<WebHub>,
-  target: Pick<Window, "addEventListener" | "setInterval"> & { readonly document: Pick<Document, "visibilityState" | "addEventListener"> },
+  target: Pick<Window, "addEventListener" | "setInterval"> & {
+    readonly clearInterval?: Window["clearInterval"];
+    readonly document: Pick<Document, "visibilityState" | "addEventListener">;
+  },
   now: () => number = Date.now,
 ): void => {
   const each = (fn: (hub: WebHub) => void) => {
     for (const hub of hubs) fn(hub);
   };
+  const stopInterval = (id: ReturnType<typeof target.setInterval>) =>
+    target.clearInterval !== undefined ? target.clearInterval(id) : clearInterval(id);
   let tick = now();
-  let shown = target.document.visibilityState === "visible";
-  target.setInterval(() => {
-    const at = now();
-    if (shown && at - tick > SLEEP_GAP_MS) each((h) => h.woke());
-    tick = at;
-    shown = target.document.visibilityState === "visible";
-  }, SLEEP_TICK_MS);
+  let timer: ReturnType<typeof target.setInterval> | null = null;
+  const startTimer = () => {
+    if (timer !== null) return;
+    tick = now();
+    timer = target.setInterval(() => {
+      const at = now();
+      if (at - tick > SLEEP_GAP_MS) each((h) => h.woke());
+      tick = at;
+    }, SLEEP_TICK_MS);
+  };
+  const stopTimer = () => {
+    if (timer === null) return;
+    stopInterval(timer);
+    timer = null;
+  };
+  if (target.document.visibilityState === "visible") startTimer();
   target.addEventListener("focus", () => each((h) => h.check()));
   target.addEventListener("online", () => each((h) => h.probe()));
   target.addEventListener("pageshow", (e) => {
     if (e.persisted) each((h) => h.probe());
   });
-  target.document.addEventListener("visibilitychange", () => each((h) => h.shown(target.document.visibilityState === "visible")));
-};
-
-/** Set for the page load that came back `fresh`: one more failed chunk shows its error card, not another reload. */
-export const FRESH_LOAD = "fleetd.web.freshLoad";
-
-/**
- * A chunk the page asks for that the cloud no longer serves: the page opened on an older build (a deploy while it was
- * open, or a slow link's kept index, public/sw.js) and the cloud holds only the current build's files. The page loads
- * once more with `fresh`, which the service worker leaves to the network, so it opens on the current build; once a
- * page load, so a chunk that fails for another reason (offline) shows its error card rather than reloading again.
- */
-export const followFreshBuild = (page: {
-  readonly location: Pick<Location, "href" | "replace">;
-  readonly history: Pick<History, "state" | "replaceState">;
-  readonly sessionStorage: Pick<Storage, "getItem" | "setItem" | "removeItem">;
-  readonly addEventListener: (type: "vite:preloadError", listener: (event: Event) => void) => void;
-}): void => {
-  const here = new URL(page.location.href);
-  if (here.searchParams.has("fresh")) {
-    here.searchParams.delete("fresh");
-    page.history.replaceState(page.history.state, "", `${here.pathname}${here.search}${here.hash}`);
-  } else page.sessionStorage.removeItem(FRESH_LOAD);
-  page.addEventListener("vite:preloadError", (event) => {
-    if (page.sessionStorage.getItem(FRESH_LOAD) !== null) return;
-    page.sessionStorage.setItem(FRESH_LOAD, "1");
-    event.preventDefault();
-    const url = new URL(page.location.href);
-    url.searchParams.set("fresh", "1");
-    page.location.replace(url.toString());
+  target.document.addEventListener("visibilitychange", () => {
+    const visible = target.document.visibilityState === "visible";
+    if (visible) startTimer();
+    else stopTimer();
+    each((h) => h.shown(visible));
   });
 };
