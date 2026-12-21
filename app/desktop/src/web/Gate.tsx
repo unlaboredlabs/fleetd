@@ -2,16 +2,43 @@
 // or an email code), each invitation to answer, or why there's no team to open. In Get started's own look
 // (screens/start): the bot and the title where that page has them, and under them one soft box holding the screen's
 // one thing to do, as that page's open step does, so signing in, joining and setting up read as one page.
-import { lazy, Suspense, useState, type ReactNode } from "react";
+import { lazy, StrictMode, Suspense, useState, type ReactNode } from "react";
+import { createRoot, type Root } from "react-dom/client";
 import { invitationLine } from "../shared/accounts";
 import { LEGAL_PAGES } from "../shared/legal";
 import { REPORT_PROBLEM, reportMail } from "../shared/support";
 import type { BotState } from "../shared/bot";
 import type { AccountPreviewOutcome, DeleteAccountOutcome } from "../shared/cloud";
-import { Bot, Button, cx, Text } from "../renderer/ui";
+import { addLaterFonts } from "../renderer/ui/laterFonts";
+import { cx } from "../renderer/ui/lib/cx";
+import { Bot } from "../renderer/ui/primitives/Bot";
+import { Button } from "../renderer/ui/primitives/Button";
+import { Text } from "../renderer/ui/text/Text";
+import { ThemeProvider } from "../renderer/ui/theme";
 import st from "../renderer/screens/start/start.module.css";
 import s from "./gate.module.css";
 import type { WebFailure, WebInvitation } from "./session";
+
+let gateRoot: Root | null = null;
+
+/** Mounts or updates the gate in `element` without loading Radix overlays, icons, or the signed-in shell. */
+export const renderGate = (element: HTMLElement, view: GateView, actions: GateActions): (() => void) => {
+  // Its title and the box's line are medium weight: with no chat to make room for, those faces load now, rather than
+  // the browser bolding Regular (smeared stems) on the first page a new person sees. The app's later call does nothing.
+  addLaterFonts("block");
+  gateRoot ??= createRoot(element);
+  gateRoot.render(
+    <StrictMode>
+      <ThemeProvider>
+        <Gate view={view} actions={actions} />
+      </ThemeProvider>
+    </StrictMode>,
+  );
+  return () => {
+    gateRoot?.unmount();
+    gateRoot = null;
+  };
+};
 
 // Loaded only in the no-workspace view, never on the signed-out sign-in page.
 const DeleteAccountDialog = lazy(() =>

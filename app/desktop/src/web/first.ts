@@ -10,10 +10,20 @@
 // dialling only once its script has come and run, a round trip or three later on a slow line.
 // No imports: it runs alone, before anything of the entry has come.
 
-/** cache.ts's SESSION_KEY: an account kept in this browser (first.test.ts keeps them equal). */
+/** cache.ts's keys and IndexedDB names (first.test.ts keeps them equal). */
 export const KEPT_SESSION_KEY = "fleetd.web.cache.session";
+export const CACHE_INDEX_KEY = "fleetd.web.cache";
+export const CACHE_DB_NAME = "fleetd-web-cache";
+export const CACHE_STORE_NAME = "teams";
 export const SIGNED_IN = "fleetd-signed-in";
 export const SIGNED_OUT = "fleetd-signed-out";
+
+/** Early IndexedDB read started on warm boot before the app chunks evaluate (claimed by cache.ts). */
+export interface EarlyCachePrefetch {
+  readonly email: string;
+  readonly teamId: string;
+  readonly promise: Promise<string | null>;
+}
 
 /** A team's socket opened here, and what it heard until the app's hub took it. */
 export interface EarlySocket {
@@ -33,6 +43,8 @@ declare global {
     fleetdSession?: Promise<Response> | null;
     /** The first team's socket, until the app's hub takes it or it is let go. */
     fleetdSocket?: EarlySocket | null;
+    /** The first team's cached HubCache JSON read off-thread before the app modules run (claimed by cache.ts). */
+    fleetdCachePrefetch?: EarlyCachePrefetch | null;
   }
 }
 
@@ -90,10 +102,67 @@ const kept = (): unknown => {
   }
 };
 
+/** Kick off the first team's IndexedDB read immediately so it runs in parallel with JS/CSS loading and parsing. */
+const prefetchCache = (account: unknown): void => {
+  if (typeof indexedDB === "undefined" || typeof indexedDB.open !== "function" || window.fleetdCachePrefetch !== undefined) return;
+  const email = typeof account === "object" && account !== null ? (account as { email?: unknown }).email : undefined;
+  const teamId = firstTeam(account);
+  if (typeof email !== "string" || email === "" || teamId === null) return;
+  try {
+    // Skip if main.tsx is about to do a fresh session reload instead of booting from kept.
+    if (window.sessionStorage.getItem("fleetd.web.fresh") !== null) return;
+    const raw = window.localStorage.getItem(CACHE_INDEX_KEY);
+    if (raw === null) return;
+    const index = JSON.parse(raw) as { owner?: unknown; teams?: unknown };
+    if (index.owner !== email || !Array.isArray(index.teams) || !index.teams.includes(teamId)) return;
+  } catch {
+    return;
+  }
+  const promise = new Promise<string | null>((resolve) => {
+    try {
+      const req = indexedDB.open(CACHE_DB_NAME, 1);
+      let created = false;
+      req.onupgradeneeded = () => {
+        created = true;
+        if (!req.result.objectStoreNames.contains(CACHE_STORE_NAME)) req.result.createObjectStore(CACHE_STORE_NAME);
+      };
+      req.onerror = () => resolve(null);
+      req.onsuccess = () => {
+        const db = req.result;
+        if (created || !db.objectStoreNames.contains(CACHE_STORE_NAME)) {
+          db.close();
+          resolve(null);
+          return;
+        }
+        try {
+          const tx = db.transaction(CACHE_STORE_NAME, "readonly");
+          const get = tx.objectStore(CACHE_STORE_NAME).get(teamId);
+          get.onsuccess = () => {
+            const val = typeof get.result === "string" ? get.result : null;
+            db.close();
+            resolve(val);
+          };
+          get.onerror = () => {
+            db.close();
+            resolve(null);
+          };
+        } catch {
+          db.close();
+          resolve(null);
+        }
+      };
+    } catch {
+      resolve(null);
+    }
+  });
+  window.fleetdCachePrefetch = { email, teamId, promise };
+};
+
 const run = (): void => {
   const account = kept();
   if (account !== null) {
     add(SIGNED_IN);
+    prefetchCache(account);
     return openSocket(firstTeam(account));
   }
   // The page's own read began first (this script came late): it is the one that asks.
