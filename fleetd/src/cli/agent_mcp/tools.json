@@ -2699,7 +2699,7 @@
    "lead": true,
    "worker": true,
    "browser": true,
-   "description": "Fill an HTTPS field from a vault variable by name, never type the value with agent-browser. Masked in recordings; no readback. Submits unless submit:false.",
+   "description": "Fill an HTTPS field from a vault variable by name, never type the value with agent-browser. Masked in recordings; no readback. Only submit:true submits the form.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {

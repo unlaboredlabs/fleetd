@@ -405,8 +405,9 @@ export class Session implements GuardSession {
     const info = ((await this.cdp.call(undefined, "Target.getTargetInfo", { targetId: page[0] }).catch(() => ({}))) ?? {}) as {
       targetInfo?: { url?: unknown; title?: unknown };
     };
-    const url = typeof info.targetInfo?.url === "string" ? info.targetInfo.url : "";
-    const title = typeof info.targetInfo?.title === "string" ? info.targetInfo.title : "";
+    const recorded = (part: unknown) => typeof part !== "string" ? "" : this.sealed() ? part.replace(/[?#].*$/, "") : part;
+    const url = recorded(info.targetInfo?.url);
+    const title = recorded(info.targetInfo?.title);
     const hash = new Bun.CryptoHasher("sha256").update(`${url}\n${html}`).digest("hex");
     if (hash === this.lastDom) return;
     this.lastDom = hash;

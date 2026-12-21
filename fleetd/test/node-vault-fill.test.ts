@@ -111,6 +111,8 @@ function shop() {
     async fetch(req): Promise<Response> {
       const path = new URL(req.url).pathname;
       const html = (page: string) => new Response(page, { headers: { "content-type": "text/html" } });
+      const editor = (input: string) => html(`<style>body{margin:0;background:black}input{width:100%;height:50vh;box-sizing:border-box;border:0;background:white;color:black;font:40px monospace}</style>
+        <form method=post action=/variable>${input}</form>`);
       if (path === "/charge") {
         charges.push(JSON.parse(await req.text()));
         return Response.json({ charged: true });
@@ -118,6 +120,7 @@ function shop() {
       if (req.method === "POST") {
         const body = await req.text();
         bodies.push(body);
+        if (path === "/variable") return editor(`<input id=key name=key value="${Bun.escapeHTML(formValue(body, "key") ?? "")}">`);
         if (path === "/login") return html(`<html><head><title>Welcome</title></head><body><h1>Welcome ${formValue(body, "user")}</h1></body></html>`);
         if (path === "/named") {
           return html(`<html><head><title>Named</title></head><body><p>Thanks ${formValue(body, "first")}</p><p>Family ${formValue(body, "last")}</p></body></html>`);
@@ -141,8 +144,11 @@ addEventListener('message', (e) => { if (e.data && e.data.ready) document.title 
 </script></body></html>`);
       }
       if (path === "/variable") {
-        return html(`<style>body{margin:0;background:black}input{width:100%;height:50vh;box-sizing:border-box;border:0;background:white;color:black;font:40px monospace}</style>
-          <input id=key oninput="this.defaultValue=this.value;this.removeAttribute('style');this.removeAttribute('data-fleetd-filled')">`);
+        return editor(`<input id=key name=key oninput="this.defaultValue=this.value;this.removeAttribute('style');this.removeAttribute('data-fleetd-filled');this.replaceWith(this.cloneNode())">`);
+      }
+      if (path === "/fields") {
+        return html(`<input id=focus onfocus="queueMicrotask(() => document.getElementById('second').focus())"><input id=second>
+          <textarea id=area></textarea><input id=limited maxlength=10><form action=/confirm><input id=code name=code></form>`);
       }
       if (path === "/names") {
         return html(`<html><head><title>Names</title></head><body><form method=post action=/named>
@@ -169,24 +175,70 @@ addEventListener('message', (e) => { if (e.data && e.data.ready) document.title 
 const LOGIN: Item = { itemId: `V${"a".repeat(32)}`, label: "Shop", kind: "login", sites: ["127.0.0.1"], fields: { username: USER, password: PASSWORD, ref: "op://Team/Shop" } };
 const HOME: Item = { itemId: `V${"b".repeat(32)}`, label: "Home", kind: "address", sites: [], fields: ADDRESS };
 
-test.skipIf(!chrome)("a variable reaches only the chosen field; the recorder gets redacted HTML and a blank field in Chrome's video", async () => {
-  const logs = captureLogs();
+async function variableBrowser(path: string, value = PASSWORD) {
   const browser = await rig([]);
   cleanups.push(browser.done);
   const { site } = shop();
-  const hub = fakeHub(browser, [{ itemId: "V1", kind: "env", label: "API_KEY", sites: ["127.0.0.1"], fields: { value: PASSWORD } }]);
+  const hub = fakeHub(browser, [{ itemId: "V1", kind: "env", label: "API_KEY", sites: ["127.0.0.1"], fields: { value } }]);
   const started = await browser.call("session_start", { purpose: "Set a variable" });
   const session = browser.broker.live(THREAD)!;
   const page = session.page()![1];
-  const loaded = Promise.withResolvers<void>();
-  const stop = session.cdp.events((event) => {
-    if (event.sessionId === page && event.method === "Page.loadEventFired") loaded.resolve();
-  });
-  await session.cdp.call(page, "Page.navigate", { url: `${site}/variable` });
-  await loaded.promise;
-  stop();
+  const load = async (action: () => Promise<unknown>) => {
+    const loaded = Promise.withResolvers<void>();
+    const stop = session.cdp.events((event) => {
+      if (event.sessionId === page && event.method === "Page.loadEventFired") loaded.resolve();
+    });
+    await action();
+    await loaded.promise;
+    stop();
+  };
+  await load(() => session.cdp.call(page, "Page.navigate", { url: site + path }));
+  const evaluate = async (expression: string) => {
+    const evaluated = await session.cdp.call(page, "Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
+    return (evaluated.result as { value: unknown }).value;
+  };
   const recording = session.recording!;
   const trace = spyOn(recording.to, "append");
+  const fill = (target: string, submit?: boolean) => browser.call("fill_variable", { name: "API_KEY", target, ...(submit === undefined ? {} : { submit }) });
+  return { browser, site, hub, started, session, page, load, evaluate, recording, trace, fill };
+}
+
+test.skipIf(!chrome)("a variable stays on its target when focus moves to another field in a microtask", async () => {
+  const { fill, evaluate } = await variableBrowser("/fields");
+  expect((await fill("#focus", false)).error).toBeUndefined();
+  expect(await evaluate("['focus','second'].map(id => document.getElementById(id).value)")).toEqual([PASSWORD, ""]);
+});
+
+test.skipIf(!chrome)("a variable in a standalone textarea does not submit or append Enter", async () => {
+  const { fill, evaluate } = await variableBrowser("/fields");
+  const result = await fill("#area");
+  expect(result.error).toBeUndefined();
+  expect(await evaluate("document.getElementById('area').value")).toBe(PASSWORD);
+  expect(result.result?.message).not.toContain("submitted");
+});
+
+test.skipIf(!chrome)("a variable too long for the field is refused before typing", async () => {
+  const { fill, evaluate, hub } = await variableBrowser("/fields");
+  const result = await fill("#limited", false);
+  expect(await evaluate("document.getElementById('limited').value.length")).toBe(0);
+  expect(result.error?.message).toContain("maxlength");
+  expect(hub.filled).toMatchObject([{ ok: false, typed: false }]);
+});
+
+test.skipIf(!chrome)("a short variable submitted with GET stays out of the recorded DOM URL", async () => {
+  const { fill, load, session, trace, site } = await variableBrowser("/fields", "723");
+  await load(async () => expect((await fill("#code", true)).error).toBeUndefined());
+  session.agentStep("snapshot", true, undefined, 0);
+  await session.flushCaptures();
+  const dom = trace.mock.calls.filter(([file]) => file === "dom").at(-1)?.[1];
+  expect(JSON.parse(dom!).url).toBe(`${site}/confirm`);
+  expect(dom).not.toContain("code=723");
+});
+
+test.skipIf(!chrome)("a variable stays masked in DOM and video across a remount and a POST returning the populated field", async () => {
+  const logs = captureLogs();
+  const setup = await variableBrowser("/variable");
+  const { browser, site, hub, started, session, trace, load, evaluate } = setup;
   const args = { name: "API_KEY", target: "#key", submit: false };
   const missing = await browser.call("fill_variable", { ...args, name: "OTHER" });
   expect(missing.error?.code).toBe("not_found");
@@ -204,10 +256,13 @@ test.skipIf(!chrome)("a variable reaches only the chosen field; the recorder get
   cleanups.push(agent.close);
   const read = await agent.send("Runtime.evaluate", { expression: "document.querySelector('#key').value" }, await agent.page());
   expect(read.error).toBeDefined();
-  const evaluate = async (expression: string) => {
-    const evaluated = await session.cdp.call(page, "Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
-    return (evaluated.result as { value: unknown }).value;
-  };
+  await expectMaskedVideo(setup);
+  await load(() => evaluate("document.querySelector('form').requestSubmit()"));
+  await expectMaskedVideo(setup);
+  expectClean("result, logs, recording and driver", JSON.stringify([filled, logs.text(), trace.mock.calls, agent.got, browser.link.calls]));
+});
+
+async function expectMaskedVideo({ session, page, recording, evaluate }: Awaited<ReturnType<typeof variableBrowser>>) {
   expect(await evaluate("document.querySelector('#key').value")).toBe(PASSWORD);
   await session.cdp.call(page, "Page.stopScreencast");
   const video = Promise.withResolvers<Uint8Array>();
@@ -226,8 +281,7 @@ test.skipIf(!chrome)("a variable reaches only the chosen field; the recorder get
     return [field.data.every(channel => channel > 245), canvas.getImageData(20, image.height * .75, 1, 1).data[0] < 10];
   })()`);
   expect(pixels).toEqual([true, true]);
-  expectClean("result, logs, recording and driver", JSON.stringify([filled, logs.text(), trace.mock.calls, agent.got, browser.link.calls]));
-});
+}
 
 test.skipIf(!chrome)("a vault login fills on its own site from the hub's sealed value, and never reaches the agent, the recording, the hub or the logs", async () => {
   const logs = captureLogs();

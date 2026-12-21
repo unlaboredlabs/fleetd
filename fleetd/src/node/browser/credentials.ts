@@ -137,7 +137,7 @@ export async function fillCredential(broker: Broker, thread: string, call: FillC
   const item = typeof named === "string" && named ? named : undefined;
   const field = typeof call.field === "string" ? call.field : undefined;
   const target = String(call.target ?? "");
-  const submit = call.submit !== false;
+  const submit = variable ? call.submit === true : call.submit !== false;
   const session = broker.live(thread);
   if (!session) throw broker.endedRefusal(thread) ?? new ToolError("not_found", "No browser session is open.", "start one with session_start, open the site's login page, then fill");
   if (session.control() === "human") throw new ToolError("invalid", PAUSED, "fill once they hand it back");
@@ -244,7 +244,7 @@ export async function fillCredential(broker: Broker, thread: string, call: FillC
   // reads are refused.
   seal(broker, session, source.mask, source.value);
   try {
-    await fill(session, target, source.value, submit, source.allowed, found);
+    await fill(session, target, source.value, submit, source.allowed, found, variable);
   } catch (e) {
     const error = e as FillError;
     if (!error.typed) session.credentialsFilled -= 1;
@@ -315,10 +315,10 @@ export const SUBMIT = `function() { ${FORM_OF} if (!f) return false; if (button 
 
 /** What the node reads of the field before it types: whether it takes text, its type, its document's address and its
  * form's. */
-const FIELD = `function() { const tag = this.tagName.toLowerCase(); const type = (this.type || '').toLowerCase(); const field = tag === 'textarea' || (tag === 'input' && !['hidden','checkbox','radio','submit','button','file','image','reset','color','range'].includes(type)); ${FORM_OF} return { field, type, url: this.ownerDocument.location.href, action: sendsTo }; }`;
+const FIELD = `function() { const tag = this.tagName.toLowerCase(); const type = (this.type || '').toLowerCase(); const field = tag === 'textarea' || (tag === 'input' && !['hidden','checkbox','radio','submit','button','file','image','reset','color','range'].includes(type)); ${FORM_OF} return { field, maxLength: this.maxLength, form: !!f, url: this.ownerDocument.location.href, action: sendsTo }; }`;
 
-export async function hideField(on: (fn: string) => Promise<Record<string, unknown>>): Promise<void> {
-  const hidden = await on(`function() {
+const MASK_FIELD = `function() {
+    if (this.__fleetdMask) return;
     const mask = () => {
       observer.disconnect();
       this.setAttribute('data-fleetd-filled', '');
@@ -328,8 +328,30 @@ export async function hideField(on: (fn: string) => Promise<Record<string, unkno
       })) this.style.setProperty(name, value, 'important');
       observer.observe(this, { attributeFilter: ['style', 'data-fleetd-filled'] });
     };
-    const observer = this.__fleetdMask || (this.__fleetdMask = new MutationObserver(mask));
+    const observer = this.__fleetdMask = new MutationObserver(mask);
     mask();
+}`;
+
+const keepMasked = (target: string, url: string) => `(() => {
+  if (location.origin !== ${JSON.stringify(new URL(url).origin)}) return;
+  const selector = ${JSON.stringify(target)};
+  const watched = globalThis.__fleetdSelectors ??= new Set();
+  if (watched.has(selector)) return;
+  watched.add(selector);
+  const mask = ${MASK_FIELD};
+  const refresh = () => {
+    for (const field of document.querySelectorAll(selector)) {
+      if (field.matches('input,textarea')) mask.call(field);
+    }
+  };
+  new MutationObserver(refresh).observe(document, { subtree: true, childList: true, attributeFilter: ['id','name','class'] });
+  refresh();
+})();`;
+
+export async function hideField(on: (fn: string) => Promise<Record<string, unknown>>, keep = ""): Promise<void> {
+  const hidden = await on(`function() {
+    (${MASK_FIELD}).call(this);
+    ${keep}
     if (this instanceof HTMLSelectElement) return true;
     this.focus();
     try { this.select(); } catch {}
@@ -338,8 +360,8 @@ export async function hideField(on: (fn: string) => Promise<Record<string, unkno
   if ((hidden.result as { value?: unknown })?.value !== true) throw new Error("the browser could not mask and focus the field");
 }
 
-export async function insertField(session: Session, found: Found, value: string): Promise<void> {
-  if (!found.embedded) {
+export async function insertField(session: Session, found: Found, value: string, bind = false): Promise<void> {
+  if (!found.embedded && !bind) {
     await session.cdp.call(found.via, "Input.insertText", { text: value });
     return;
   }
@@ -347,10 +369,12 @@ export async function insertField(session: Session, found: Found, value: string)
     objectId: found.object,
     functionDeclaration: `function(text) {
       if (!this.isConnected || this.ownerDocument !== document || this.disabled || this.readOnly) return false;
+      if (this.maxLength >= 0 && text.length > this.maxLength) return false;
       this.value = text;
+      if (this.value !== text) return false;
       this.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, inputType: 'insertText', data: text }));
       this.dispatchEvent(new Event('change', { bubbles: true }));
-      return true;
+      return !this.isConnected || this.value === text;
     }`,
     arguments: [{ value }],
     returnByValue: true,
@@ -432,7 +456,7 @@ export function typingRefusal(url: string, action: string, submit: boolean, allo
  * field's document, and its form's address when it submits, must be `allowed`, and both https (typingRefusal): checked
  * here, just before typing, so a page that moved since the caller looked gets nothing. The value never passes the proxy.
  */
-export async function fill(session: Session, target: string, value: string, submit: boolean, allowed: (url: string) => boolean, matched?: Found): Promise<void> {
+export async function fill(session: Session, target: string, value: string, submit: boolean, allowed: (url: string) => boolean, matched?: Found, variable = false): Promise<void> {
   let typed = false;
   const fail = (m: string, t: boolean) => new FillError(m, t);
   if (!session.page()) throw fail("the browser has no page", false);
@@ -453,13 +477,15 @@ export async function fill(session: Session, target: string, value: string, subm
     throw e instanceof FillError ? e : fail(message(e), false);
   }
   const on = (fn: string) => call("Runtime.callFunctionOn", { objectId: object, functionDeclaration: fn, returnByValue: true });
-  let field: { field?: unknown; type?: unknown; url?: unknown; action?: unknown };
+  let field: { field?: unknown; maxLength?: unknown; form?: unknown; url?: unknown; action?: unknown };
   try {
     field = ((await on(FIELD)).result as { value?: typeof field } | undefined)?.value ?? {};
   } catch (e) {
     throw fail(message(e), false);
   }
   if (field.field !== true) throw fail(`${target} is not a text or password field`, false);
+  if (variable && typeof field.maxLength === "number" && field.maxLength >= 0 && value.length > field.maxLength) throw fail("the variable exceeds the field's maxlength", false);
+  if (variable && submit && !field.form) throw fail("the field has no form to submit", false);
   const url = typeof field.url === "string" ? field.url : "";
   const action = typeof field.action === "string" ? field.action : "";
   const refused = typingRefusal(url, action, submit, allowed);
@@ -467,7 +493,9 @@ export async function fill(session: Session, target: string, value: string, subm
   // From here the driver may not write to this field (filledFieldRefusal).
   session.filledField(inTarget, hostOf(url) ?? "", backend);
   try {
-    await hideField(on);
+    const keep = keepMasked(target, url);
+    await call("Page.addScriptToEvaluateOnNewDocument", { source: keep, worldName: "fleetd input" });
+    await hideField(on, keep);
     if (submit) await on(WATCH);
   } catch (e) {
     throw fail(message(e), false);
@@ -475,10 +503,11 @@ export async function fill(session: Session, target: string, value: string, subm
   try {
     typed = true;
     // The one copy of the value the node makes for the page.
-    await insertField(session, found, value);
+    await insertField(session, found, value, variable);
     if (submit && !(await sentItself(session, on))) {
       const submitted = await on(SUBMIT);
       if ((submitted.result as { value?: unknown } | undefined)?.value !== true) {
+        if (variable) throw fail("the field has no form to submit", true);
         for (const type of ["keyDown", "keyUp"]) {
           await call("Input.dispatchKeyEvent", { type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, ...(type === "keyDown" ? { text: "\r" } : {}) });
         }
