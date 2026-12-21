@@ -387,72 +387,108 @@ test("site/mobile-updates.mjs uploads via signed S3 HTTP with immutable assets, 
   }
 });
 
-test("site/install.sh downloads large HTTP assets in parallel ranges and refuses corrupted checksums", async () => {
+test("site/install.sh downloads large HTTP assets in parallel ranges, handles spaces/lying servers, and refuses corrupted checksums", async () => {
   const installerPath = path.resolve(HERE, "..", "install.sh");
   const arch = process.arch === "arm64" ? "arm64" : "x64";
   const osName = process.platform === "darwin" ? "darwin" : "linux";
   const cliName = `fleetd-bun-${osName}-${arch}`;
+  const appName = osName === "darwin" ? "fleetd-desktop-macos-universal.zip" : arch === "x64" ? "fleetd-desktop-linux-x86_64.AppImage" : null;
   // 16 MiB + 123 bytes triggers 4-part parallel Range download (>= 16 MiB threshold).
   const payload = Buffer.alloc(16 * 1024 * 1024 + 123, 0x20);
   Buffer.from("#!/bin/sh\necho ok\n# ").copy(payload, 0);
   const sha = createHash("sha256").update(payload).digest("hex");
   const pinnedName = `${cliName}-${sha.slice(0, 16)}`;
-  const releaseJson = JSON.stringify({ channel: "edge", cliVersion: "0.0.1-test", sha256: { [cliName]: sha } });
+
+  const appPayload = Buffer.alloc(16 * 1024 * 1024 + 45, 0x41);
+  const appSha = createHash("sha256").update(appPayload).digest("hex");
+  const pinnedAppName = appName
+    ? `${appName.slice(0, appName.lastIndexOf("."))}-${appSha.slice(0, 16)}${appName.slice(appName.lastIndexOf("."))}`
+    : null;
+
+  const shaMap = { [cliName]: sha };
+  if (appName) shaMap[appName] = appSha;
+  const releaseJson = JSON.stringify({ channel: "edge", cliVersion: "0.0.1-test", sha256: shaMap });
 
   let rangeRequests = 0;
-  let corrupt = false;
+  let fullGets = 0;
+  let corruptCli = false;
+  let corruptApp = false;
+  let lieRange = false;
+  const serveAsset = (req, res, buf, corrupt) => {
+    if (req.method === "HEAD") {
+      res.writeHead(200, { "accept-ranges": "bytes", "content-length": String(buf.length) });
+      res.end();
+      return;
+    }
+    const m = /^bytes=(\d+)-(\d+)$/u.exec(req.headers.range ?? "");
+    if (m && !lieRange) {
+      rangeRequests += 1;
+      const start = Number(m[1]);
+      const end = Math.min(Number(m[2]), buf.length - 1);
+      const slice = Buffer.from(buf.subarray(start, end + 1));
+      if (corrupt && start === 0) slice[slice.length - 1] ^= 0xff;
+      res.writeHead(206, {
+        "accept-ranges": "bytes",
+        "content-range": `bytes ${start}-${end}/${buf.length}`,
+        "content-length": String(slice.length),
+      });
+      res.end(slice);
+      return;
+    }
+    if (!m) fullGets += 1;
+    res.writeHead(200, { "accept-ranges": "bytes", "content-length": String(buf.length) });
+    res.end(buf);
+  };
   const server = http.createServer((req, res) => {
     if (req.url === "/release.json") {
       res.writeHead(200, { "content-type": "application/json", "content-length": String(releaseJson.length) });
       res.end(req.method === "HEAD" ? undefined : releaseJson);
       return;
     }
-    if (req.url === `/${pinnedName}`) {
-      if (req.method === "HEAD") {
-        res.writeHead(200, { "accept-ranges": "bytes", "content-length": String(payload.length) });
-        res.end();
-        return;
-      }
-      const m = /^bytes=(\d+)-(\d+)$/u.exec(req.headers.range ?? "");
-      if (m) {
-        rangeRequests += 1;
-        const start = Number(m[1]);
-        const end = Math.min(Number(m[2]), payload.length - 1);
-        const slice = Buffer.from(payload.subarray(start, end + 1));
-        if (corrupt && start === 0) slice[slice.length - 1] ^= 0xff;
-        res.writeHead(206, {
-          "accept-ranges": "bytes",
-          "content-range": `bytes ${start}-${end}/${payload.length}`,
-          "content-length": String(slice.length),
-        });
-        res.end(slice);
-        return;
-      }
-      res.writeHead(200, { "accept-ranges": "bytes", "content-length": String(payload.length) });
-      res.end(payload);
-      return;
-    }
+    if (req.url === `/${pinnedName}`) return serveAsset(req, res, payload, corruptCli);
+    if (pinnedAppName && req.url === `/${pinnedAppName}`) return serveAsset(req, res, appPayload, corruptApp);
     res.writeHead(404);
     res.end();
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "install-range-"));
+  const spacedTmp = fs.mkdtempSync(path.join(os.tmpdir(), "install tmp dir "));
   try {
     const { port } = server.address();
     const env = {
       ...process.env,
       HOME: home,
+      TMPDIR: spacedTmp,
       FLEETD_BASE_URL: `http://127.0.0.1:${port}`,
       NO_COLOR: "1",
     };
+    // 1. Parallel 4-part Range download succeeds even when TMPDIR contains spaces.
     const ok = await execFileAsync("sh", [installerPath, "--no-app", "--no-init"], { env, encoding: "utf8" });
     assert.match(ok.stdout, /Installed fleetd 0\.0\.1-test/);
     assert.equal(rangeRequests, 4, "expected 4 parallel Range chunk requests");
     const installed = fs.readFileSync(path.join(home, ".fleetd/bin/fleetd"));
     assert.equal(createHash("sha256").update(installed).digest("hex"), sha);
 
-    // A corrupted chunk must fail SHA-256 verification and never install.
-    corrupt = true;
+    // 2. A server that advertises Accept-Ranges: bytes on HEAD but returns 200 full bodies on Range GET falls back cleanly.
+    lieRange = true;
+    fullGets = 0;
+    const lieHome = fs.mkdtempSync(path.join(os.tmpdir(), "install-lie-"));
+    try {
+      const fallback = await execFileAsync("sh", [installerPath, "--no-app", "--no-init"], {
+        env: { ...env, HOME: lieHome },
+        encoding: "utf8",
+      });
+      assert.match(fallback.stdout, /Installed fleetd 0\.0\.1-test/);
+      assert.equal(fullGets, 1, "expected single-stream fallback after Range 200 rejection");
+      const fallbackBin = fs.readFileSync(path.join(lieHome, ".fleetd/bin/fleetd"));
+      assert.equal(createHash("sha256").update(fallbackBin).digest("hex"), sha);
+    } finally {
+      lieRange = false;
+      fs.rmSync(lieHome, { recursive: true, force: true });
+    }
+
+    // 3. A corrupted Range CLI chunk must fail SHA-256 verification and never install.
+    corruptCli = true;
     const badHome = fs.mkdtempSync(path.join(os.tmpdir(), "install-bad-"));
     try {
       await assert.rejects(
@@ -461,10 +497,28 @@ test("site/install.sh downloads large HTTP assets in parallel ranges and refuses
       );
       assert.equal(fs.existsSync(path.join(badHome, ".fleetd/bin/fleetd")), false);
     } finally {
+      corruptCli = false;
       fs.rmSync(badHome, { recursive: true, force: true });
+    }
+
+    // 4. A corrupted prefetched desktop app chunk must fail SHA-256 verification and never install the app.
+    if (appName) {
+      corruptApp = true;
+      const badAppHome = fs.mkdtempSync(path.join(os.tmpdir(), "install-bad-app-"));
+      try {
+        await assert.rejects(
+          () => execFileAsync("sh", [installerPath, "--app", "--no-init"], { env: { ...env, HOME: badAppHome }, encoding: "utf8" }),
+          (err) => err.code === 1 && new RegExp(`checksum mismatch for ${appName.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}`).test(err.stderr),
+        );
+        assert.equal(fs.existsSync(path.join(badAppHome, ".local/share/fleetd/app/fleetd.AppImage")), false);
+      } finally {
+        corruptApp = false;
+        fs.rmSync(badAppHome, { recursive: true, force: true });
+      }
     }
   } finally {
     server.close();
     fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(spacedTmp, { recursive: true, force: true });
   }
 });

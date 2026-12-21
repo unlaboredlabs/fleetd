@@ -40,11 +40,11 @@ ui_init() {
   if [ -t 1 ] && [ -t 2 ] && [ -z "${NO_COLOR:-}" ] && [ -z "${CI:-}" ]; then
     case "${TERM:-dumb}" in dumb) ;; *) rich=1 ;; esac
   fi
-  # live: a step's line is on the screen without its newline. job: the background command it shows. bg_pids: parallel
-  # download or prefetch background PIDs cleaned up on exit. why: what it said on stderr when it failed.
+  # live: a step's line is on the screen without its newline. job: the background command it shows. dc_pids and
+  # app_bg_pid: active unwaited download/prefetch PIDs cleaned up on exit (cleared as soon as waited). why: stderr.
   live=0
   job=""
-  bg_pids=""
+  dc_pids=""
   app_bg_pid=""
   app_bg_asset=""
   app_bg_dest=""
@@ -261,11 +261,13 @@ download_chunks() {
     else
       dc_e=$(((dc_i + 1) * dc_chunk - 1))
     fi
-    get -r "${dc_s}-${dc_e}" -o "$dc_dir/p${dc_i}" "$probe_eff" 2>"$dc_dir/e${dc_i}" &
+    dc_len=$((dc_e - dc_s + 1))
+    # --max-filesize aborts immediately at headers (exit 63) if a server ignores Range and sends a 200 full body.
+    get -r "${dc_s}-${dc_e}" --max-filesize "$dc_len" -o "$dc_dir/p${dc_i}" -w '%{http_code}' "$probe_eff" \
+      >"$dc_dir/s${dc_i}" 2>"$dc_dir/e${dc_i}" &
     dc_pids="${dc_pids}${dc_pids:+ }$!"
     dc_i=$((dc_i + 1))
   done
-  bg_pids="${bg_pids}${bg_pids:+ }${dc_pids}"
   if [ "$rich" = 1 ] && [ "$dc_quiet" = 0 ]; then
     dl_what="$dc_what"
     dl_total="$probe_len"
@@ -288,35 +290,58 @@ download_chunks() {
   fi
   dc_rc=0
   dc_idx=0
-  for dc_p in $dc_pids; do
+  dc_wait="$dc_pids"
+  for dc_p in $dc_wait; do
     dc_one=0
     wait "$dc_p" || dc_one=$?
+    dc_pids="${dc_pids#"$dc_p"}"
+    dc_pids="${dc_pids# }"
     if [ "$dc_one" != 0 ] && [ "$dc_rc" = 0 ]; then
       dc_rc="$dc_one"
       [ ! -f "$dc_dir/e${dc_idx}" ] || why="$(cat "$dc_dir/e${dc_idx}")"
     fi
     dc_idx=$((dc_idx + 1))
   done
+  dc_pids=""
   if [ "$dc_rc" != 0 ]; then
-    kill_pids "$dc_pids"
     rm -rf "$dc_dir"
     if [ "$dc_rc" = 23 ] || offline "$dc_rc"; then return "$dc_rc"; fi
     return 100
   fi
-  dc_files=""
   dc_i=0
   while [ "$dc_i" -lt "$dc_parts" ]; do
-    dc_files="${dc_files}${dc_files:+ }$dc_dir/p${dc_i}"
+    dc_s=$((dc_i * dc_chunk))
+    if [ "$dc_i" -eq $((dc_parts - 1)) ]; then
+      dc_e=$((probe_len - 1))
+    else
+      dc_e=$(((dc_i + 1) * dc_chunk - 1))
+    fi
+    dc_len=$((dc_e - dc_s + 1))
+    dc_code=""
+    [ ! -f "$dc_dir/s${dc_i}" ] || dc_code="$(cat "$dc_dir/s${dc_i}")"
+    dc_part_got=0
+    [ ! -f "$dc_dir/p${dc_i}" ] || dc_part_got=$(($(wc -c <"$dc_dir/p${dc_i}")))
+    if [ "$dc_code" != 206 ] || [ "$dc_part_got" -ne "$dc_len" ]; then
+      rm -rf "$dc_dir"
+      return 100
+    fi
     dc_i=$((dc_i + 1))
   done
-  rm -f "$dc_dir/tee.err" "$dc_dest"
-  # shellcheck disable=SC2086 # dc_files is an ordered list of temp paths with no spaces
-  dl_sha256="$(cat $dc_files | { tee "$dc_dest" || : >"$dc_dir/tee.err"; } | sha256_stdin)"
+  rm -f "$dc_dir/cat.err" "$dc_dir/tee.err" "$dc_dest"
+  dl_sha256="$({
+    dc_i=0
+    while [ "$dc_i" -lt "$dc_parts" ]; do
+      cat "$dc_dir/p${dc_i}" || { : >"$dc_dir/cat.err"; exit 1; }
+      dc_i=$((dc_i + 1))
+    done
+  } | { tee "$dc_dest" || : >"$dc_dir/tee.err"; } | sha256_stdin)"
+  dc_cat_err=0
   dc_tee_err=0
+  [ ! -f "$dc_dir/cat.err" ] || dc_cat_err=1
   [ ! -f "$dc_dir/tee.err" ] || dc_tee_err=1
   rm -rf "$dc_dir"
   [ ! -f "$dc_dest" ] || dl_got=$(($(wc -c <"$dc_dest")))
-  if [ "$dc_tee_err" = 1 ] || [ "$dl_got" -ne "$probe_len" ]; then
+  if [ "$dc_cat_err" = 1 ] || [ "$dc_tee_err" = 1 ] || [ "$dl_got" -ne "$probe_len" ]; then
     rm -f "$dc_dest"
     return 23
   fi
@@ -488,8 +513,9 @@ start_prefetch_app() {
   app_bg_asset="$pf_asset"
   app_bg_dest="$pf_dest"
   (
-    bg_pids=""
-    trap 'kill_pids "$bg_pids"' EXIT INT TERM
+    dc_pids=""
+    app_bg_pid=""
+    trap 'kill_pids "$dc_pids"' EXIT INT TERM
     pf_rc=0
     download_chunks "$pf_url" "$pf_dest" "the app" 4 1 || pf_rc=$?
     if [ "$pf_rc" = 100 ]; then
@@ -512,7 +538,6 @@ start_prefetch_app() {
     fi
   ) &
   app_bg_pid=$!
-  bg_pids="${bg_pids}${bg_pids:+ }${app_bg_pid}"
 }
 
 # consume_prefetch <asset> <dest> <what>: waits for start_prefetch_app if it matches <asset> and <dest>, reporting the
@@ -1297,7 +1322,7 @@ Install it with this machine's package manager (sudo apt install curl, say), the
   tmp="$(mktemp -d 2>/dev/null || mktemp -d -t fleetd)"
   # A download still running in the background goes with the script, and so does the hidden cursor, and what it left
   # half written (a dropped network, Ctrl-C): a finished step has renamed its .new into place already.
-  trap '[ -z "$job" ] || kill "$job" 2>/dev/null; kill_pids "$bg_pids"; rm -rf "$tmp" "${bin_dir}/.fleetd.new" "${apps:-${HOME}/Applications}/.fleetd.app.new" "${app_dir}.new"; unlive; [ "$rich" = 0 ] || printf "\033[?25h"' EXIT
+  trap '[ -z "$job" ] || kill "$job" 2>/dev/null; kill_pids "$dc_pids $app_bg_pid"; rm -rf "$tmp" "${bin_dir}/.fleetd.new" "${apps:-${HOME}/Applications}/.fleetd.app.new" "${app_dir}.new"; unlive; [ "$rich" = 0 ] || printf "\033[?25h"' EXIT
   trap 'exit 1' INT TERM
   as_root
   # release.json first: it names the channel's build and pins its assets (fetch). A release without one has SHA256SUMS.
