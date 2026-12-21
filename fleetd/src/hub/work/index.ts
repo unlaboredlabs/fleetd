@@ -26,9 +26,10 @@ import type {
 } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { executors, READ_TIMEOUT_MS } from "../executor/index.ts";
-import { projectChanges } from "../orders/index.ts";
+import { ordersChangesVersion, projectChangesIndexed } from "../orders/index.ts";
 import { ensureOwn } from "../repos/store.ts";
 import { events } from "../store/events.ts";
+import { dbStamp } from "../store/table_version.ts";
 import { isoMs, parseMs } from "../store/time.ts";
 import { TaskRecords } from "../tasks/records.ts";
 import { addDeclared, matcherKeys, matcherScope, matchesIn } from "./check.ts";
@@ -107,6 +108,9 @@ export class Work {
   private readonly scanFailures = new Map<string, ScanFailure>();
   /** Machines whose git couldn't reach GitHub at the scanner's last poll of them. */
   private readonly down = new Set<MachineId>();
+  private cachedSources:
+    | { stamp: string; entries: Map<string, { builtAt: number; validBefore: number | undefined; sources: view.Sources }> }
+    | undefined;
 
   constructor(private readonly hub: Hub) {
     this.ports = taskPaths(hub);
@@ -412,8 +416,11 @@ export class Work {
 
   /** The work in flight on the scope; each writer's changed paths are asked of its node. */
   async inFlight(scope: WorkScope): Promise<WorkItem[]> {
-    const observed = await this.observe(scope);
-    return this.inFlightObserved(scope, observed.paths);
+    const stampBefore = dbStamp(this.db.conn);
+    const sources = this.sources(scope);
+    const observed = await this.observeSources(sources);
+    const fresh = dbStamp(this.db.conn) === stampBefore ? sources : this.sources(scope);
+    return view.items({ ...fresh, observed: new Map(observed.paths) });
   }
 
   /**
@@ -421,7 +428,10 @@ export class Work {
    * hasn't answered by then is not waited on: its writers are `unknown`, like those whose node couldn't say.
    */
   async observe(scope: WorkScope, timeoutMs?: number): Promise<Observed> {
-    const sources = this.sources(scope);
+    return this.observeSources(this.sources(scope), timeoutMs);
+  }
+
+  private async observeSources(sources: view.Sources, timeoutMs?: number): Promise<Observed> {
     const threads = [...sources.tasks, ...sources.changeTasks]
       .filter((t) => t.kind === "write")
       .flatMap((t) => (t.threadRef ? [[t.taskId, t.threadRef] as const] : []));
@@ -462,27 +472,72 @@ export class Work {
 
   private sources(scope: WorkScope): view.Sources {
     const c = this.db.conn;
-    const since = this.now() - EXPIRED_SHOWN_MS;
+    const now = this.now();
+    const stamp = dbStamp(c);
+    const scopeKey = `${scope.repoKey}\u0000${scope.base}`;
+    if (this.cachedSources?.stamp === stamp) {
+      const hit = this.cachedSources.entries.get(scopeKey);
+      if (hit && now >= hit.builtAt && (hit.validBefore === undefined || now < hit.validBefore)) {
+        return hit.sources;
+      }
+    }
+    const since = now - EXPIRED_SHOWN_MS;
     const projects = store.projectsIn(c, scope);
+    const liveByProject = TaskRecords.liveMany(c, projects, PROJECT_ROWS);
+    const projectScopes = store.scopesOfProjects(c, projects);
+    const repoIds: RepoId[] = [];
+    for (const list of liveByProject.values()) {
+      for (const task of list) if (task.repoId !== undefined) repoIds.push(task.repoId);
+    }
+    const repoScopes = store.taskRepoScopes(c, repoIds);
+    const sameProject = (a: ProjectRef, b: ProjectRef) => a.machineId === b.machineId && a.projectId === b.projectId;
     const tasks: Task[] = [];
     for (const project of projects) {
+      const pk = `${project.machineId}\u0000${project.projectId}`;
+      const projectScope = projectScopes.get(pk);
       // A project's tasks in its other repos land elsewhere.
-      for (const task of TaskRecords.live(c, project, PROJECT_ROWS)) {
-        if (store.sameScope(store.scopeOfTask(c, task), scope)) tasks.push(task);
+      for (const task of liveByProject.get(pk) ?? []) {
+        let taskScope = projectScope;
+        if (task.repoId !== undefined) {
+          const found = repoScopes.get(task.repoId);
+          if (found && sameProject(found.project, task.projectRef) && !sameProject(found.checkout, task.projectRef)) {
+            taskScope = found.scope;
+          }
+        }
+        if (store.sameScope(taskScope, scope)) tasks.push(task);
       }
     }
     const claims = store.inScope(c, scope, since);
+    const version = ordersChangesVersion(this.hub);
     const changes: Change[] = projects
-      .flatMap((project) => projectChanges(this.hub, project))
+      .flatMap((project) => projectChangesIndexed(this.hub, project, version).changes)
       .filter((ch) => onRepo(scope.repoKey, ch.repo) && !view.ENDED_CHANGE_STATES.includes(ch.state));
     const known = new Set(tasks.map((t) => t.taskId));
-    const changeTasks = changes
-      .flatMap((ch) => (ch.taskId !== undefined && !known.has(ch.taskId) ? [ch.taskId] : []))
-      .flatMap((id) => {
-        const stored = TaskRecords.get(c, id);
-        return stored ? [stored.task] : [];
-      });
-    return { tasks, changes, changeTasks, claims, observed: new Map() };
+    const missingTaskIds = changes.flatMap((ch) => (ch.taskId !== undefined && !known.has(ch.taskId) ? [ch.taskId] : []));
+    const byId = new Map(TaskRecords.byIds(c, missingTaskIds).map((t) => [t.taskId, t]));
+    const changeTasks = missingTaskIds.flatMap((id) => {
+      const t = byId.get(id);
+      return t ? [t] : [];
+    });
+    const out: view.Sources = { tasks, changes, changeTasks, claims, observed: new Map() };
+    let canCache = true;
+    let validBefore: number | undefined;
+    for (const cl of claims) {
+      if (cl.state !== "expired") continue;
+      const endedMs = cl.end?.at !== undefined ? parseMs(cl.end.at) : undefined;
+      if (endedMs === undefined) {
+        canCache = false;
+        break;
+      }
+      const exp = endedMs + EXPIRED_SHOWN_MS;
+      if (validBefore === undefined || exp < validBefore) validBefore = exp;
+    }
+    if (canCache) {
+      if (this.cachedSources?.stamp !== stamp) this.cachedSources = { stamp, entries: new Map() };
+      if (this.cachedSources.entries.size >= 16) this.cachedSources.entries.clear();
+      this.cachedSources.entries.set(scopeKey, { builtAt: now, validBefore, sources: out });
+    }
+    return out;
   }
 
   private announceEnd(claim: Claim): void {

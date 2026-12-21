@@ -19,7 +19,7 @@ import * as pipeline from "./pipeline.ts";
 import type { ChartTouch } from "./rows.ts";
 import { pipelineOfValues, pipelineSql, PIPELINE_COLUMN_LIST } from "./pipeline_store.ts";
 import { read as readReviews } from "./escapes_store.ts";
-import { Identities, attributed, REVIEW_MAX_MS } from "./human.ts";
+import { EMPTY_SPAN_INDEX, ensurePiecePrefixMs, Identities, attributed, indexSpans, REVIEW_MAX_MS, sessionMinutesIndexed, TOUCH_SOURCE, type SpanIndex } from "./human.ts";
 import * as store from "./store.ts";
 import { sweepArea } from "./sweep.ts";
 import { clock, zone } from "./zone.ts";
@@ -122,10 +122,36 @@ function setupEmail(home: string): string | undefined {
 
 const readsEverywhere = (caller: Caller) => caller.revokedAt === undefined && caller.grants.some((g) => g.machines === "*");
 
+type ScopedTouches = {
+  scopeKey: string;
+  kept: ChartTouch[];
+  prefixTouchSrc: Int32Array;
+  prTouches: ChartTouch[];
+  allPrTouches: compute.PrTouches;
+  hasOutside: boolean;
+  fleetd: SpanIndex;
+  outside: SpanIndex;
+  all: SpanIndex;
+  byRepo?: Map<string, SpanIndex>;
+  mergeItems: Map<number, import("../../shared/contracts.ts").MetricsMerge | null>;
+};
+
+const TOUCH_SRC_IDX: Record<string, number> = { chat: 0, reviews: 1, app: 2, sessions: 3, other: 4 };
+
+type ChartEntry = {
+  key: string;
+  from: number;
+  to: number;
+  merges: store.MergeRow[];
+  touches: ChartTouch[];
+  pipes: Map<string, pipeline.PipelineRow>;
+  scoped?: ScopedTouches;
+};
+
 /** Lightweight per-hub cache of `metrics_get` answers, invalidated whenever metric tables or source freshness change. */
 const metricsCache = new WeakMap<Hub, Map<string, { sig: string; repos: string[]; out: MetricsGetOutput }>>();
 const projectCache = new WeakMap<Hub, { sig: string; projects: compute.Projects }>();
-const chartCache = new WeakMap<Hub, { key: string; from: number; to: number; merges: store.MergeRow[]; touches: ChartTouch[] }>();
+const chartCache = new WeakMap<Hub, ChartEntry>();
 const historyVersion = tableVersion("metrics", [
   "metric_merges", "metric_touches", "metric_pipeline", "metric_review_changes", "metric_reviews", "metric_findings", "metric_escapes",
   "metric_identities", "changes", "trains", "metric_project_repos", "metric_repos", "time_settings",
@@ -155,7 +181,7 @@ function metricsSignature(hub: Hub, c: Database, stored: store.RepoRow[], knownS
   return `${historyVersion(c)}|${knownSince ?? ""}|${repoSig}|${freshSig}`;
 }
 
-async function chartRows(hub: Hub, sig: string, repos: string[], project: ProjectRef | undefined, since: number, until: number) {
+async function chartRows(hub: Hub, sig: string, repos: string[], project: ProjectRef | undefined, since: number, until: number): Promise<ChartEntry> {
   const key = JSON.stringify([sig, repos, project?.machineId, project?.projectId]);
   const saved = chartCache.get(hub);
   if (saved?.key === key && saved.from <= since && saved.to >= until) return saved;
@@ -164,16 +190,132 @@ async function chartRows(hub: Hub, sig: string, repos: string[], project: Projec
   const to = Math.ceil(until / bucket) * bucket;
   const [mergeSql, mergeParams] = store.mergesSql(from, to, repos);
   const [touchSql, touchParams] = store.touchesSql(from, to + REVIEW_MAX_MS, project ? { project, repos } : undefined, "chart");
-  const [mergeAnswer, touchAnswer] = await Promise.all([
+  const [pipeSql, pipeParams] = pipelineSql(from, to);
+  const [mergeAnswer, touchAnswer, pipeAnswer] = await Promise.all([
     hub.db.read<{ j: string }>(store.asJson(mergeSql, store.MERGE_COLUMN_LIST), mergeParams),
     hub.db.read<{ j: string }>(touchSql, touchParams),
+    hub.db.read<{ j: string }>(store.asJson(pipeSql, PIPELINE_COLUMN_LIST), pipeParams),
   ]);
   const merges = store.fromJson(mergeAnswer).map(store.mergeOfValues);
   const touches = store.fromJson(touchAnswer).map(store.chartTouch);
-  const result = { key, from, to, merges, touches };
-  const chars = (mergeAnswer[0]?.j.length ?? 0) + (touchAnswer[0]?.j.length ?? 0);
+  const pipes = new Map(store.fromJson(pipeAnswer).map(pipelineOfValues).map((r) => [r.changeId, r]));
+  const result: ChartEntry = { key, from, to, merges, touches, pipes };
+  const chars = (mergeAnswer[0]?.j.length ?? 0) + (touchAnswer[0]?.j.length ?? 0) + (pipeAnswer[0]?.j.length ?? 0);
   if (merges.length + touches.length <= 50_000 && chars <= 8_000_000) chartCache.set(hub, result);
   return result;
+}
+
+function lowerBoundAtMs(touches: readonly ChartTouch[], target: number): number {
+  let lo = 0;
+  let hi = touches.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (touches[mid]!.atMs < target) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+function sliceByAtMs(touches: readonly ChartTouch[], from: number, to: number): ChartTouch[] {
+  const start = lowerBoundAtMs(touches, from);
+  const end = lowerBoundAtMs(touches, to);
+  return start >= end ? [] : touches.slice(start, end);
+}
+
+function getScopedTouches(
+  chart: ChartEntry,
+  scopeKey: string,
+  projects: compute.Projects,
+  p: ProjectRef | undefined,
+  caller: Caller,
+  everywhere: boolean,
+  ids: Identities,
+): ScopedTouches {
+  if (chart.scoped?.scopeKey === scopeKey) return chart.scoped;
+  const kept: ChartTouch[] = [];
+  const prTouches: ChartTouch[] = [];
+  let hasOutside = false;
+  for (let i = 0; i < chart.touches.length; i++) {
+    const t = chart.touches[i]!;
+    const onRepo = t.repo !== undefined && projects.has(t.repo);
+    let ok: boolean;
+    if (onRepo) {
+      ok = attributed(t, ids);
+    } else {
+      const project = t.machineId !== undefined && t.projectId !== undefined;
+      const inScope = p
+        ? project && t.machineId === p.machineId && t.projectId === p.projectId
+        : project
+          ? allows(caller, "read", t.machineId!)
+          : everywhere;
+      ok = inScope && attributed(t, ids);
+    }
+    if (!ok) continue;
+    kept.push(t);
+    if (t.repo !== undefined && t.prNumber !== undefined) prTouches.push(t);
+    if (t.outside) hasOutside = true;
+  }
+  const fleetd = indexSpans(kept, (t) => !t.outside);
+  const outside: SpanIndex = hasOutside ? indexSpans(kept, (t) => t.outside) : EMPTY_SPAN_INDEX;
+  const all: SpanIndex = hasOutside ? indexSpans(kept) : fleetd;
+  ensurePiecePrefixMs(all);
+  const prefixTouchSrc = new Int32Array((kept.length + 1) * 5);
+  for (let i = 0; i < kept.length; i++) {
+    const prev = i * 5;
+    const next = prev + 5;
+    prefixTouchSrc[next] = prefixTouchSrc[prev]!;
+    prefixTouchSrc[next + 1] = prefixTouchSrc[prev + 1]!;
+    prefixTouchSrc[next + 2] = prefixTouchSrc[prev + 2]!;
+    prefixTouchSrc[next + 3] = prefixTouchSrc[prev + 3]!;
+    prefixTouchSrc[next + 4] = prefixTouchSrc[prev + 4]!;
+    const src = TOUCH_SOURCE[kept[i]!.kind] ?? "other";
+    const k = next + (TOUCH_SRC_IDX[src] ?? 4);
+    prefixTouchSrc[k] = prefixTouchSrc[k]! + 1;
+  }
+  const allPrTouches = compute.prTouches(prTouches);
+  let byRepo: Map<string, SpanIndex> | undefined;
+  if (!p) {
+    const reposOf = new Map<string, string[]>();
+    for (const [repo, refs] of projects) {
+      for (const k of refs) {
+        let list = reposOf.get(k);
+        if (!list) reposOf.set(k, (list = []));
+        list.push(repo);
+      }
+    }
+    const perRepo = new Map<string, ChartTouch[]>();
+    const add = (repo: string, t: ChartTouch) => {
+      let list = perRepo.get(repo);
+      if (!list) perRepo.set(repo, (list = []));
+      list.push(t);
+    };
+    for (let i = 0; i < kept.length; i++) {
+      const t = kept[i]!;
+      if (t.outside) continue;
+      if (t.repo !== undefined) add(t.repo, t);
+      else if (t.machineId !== undefined && t.projectId !== undefined) {
+        const list = reposOf.get(compute.pairKey(t.machineId, t.projectId));
+        if (list) for (let j = 0; j < list.length; j++) add(list[j]!, t);
+      }
+    }
+    byRepo = new Map();
+    for (const [repo, list] of perRepo) byRepo.set(repo, indexSpans(list));
+  }
+  const scoped: ScopedTouches = {
+    scopeKey,
+    kept,
+    prefixTouchSrc,
+    prTouches,
+    allPrTouches,
+    hasOutside,
+    fleetd,
+    outside,
+    all,
+    byRepo,
+    mergeItems: new Map(),
+  };
+  chart.scoped = scoped;
+  return scoped;
 }
 
 export async function metricsGet(hub: Hub, caller: Caller, input: import("../../shared/contracts.ts").MetricsGetInput): Promise<MetricsGetOutput> {
@@ -192,8 +334,9 @@ export async function metricsGet(hub: Hub, caller: Caller, input: import("../../
   const knownSince = readCursor(c, store.KNOWN_SINCE);
   const stored = store.repos(c);
   // Check cache BEFORE `repoProjects(c)` (which scans changes + metric_merges).
+  const scopeStr = callerScopeKey(caller);
   const untilKey = input.until === undefined ? Math.floor(until / 60_000) : until;
-  const cacheKey = `${callerScopeKey(caller)}|${p ? `${p.machineId}/${p.projectId}` : "*"}|${since}|${untilKey}|${tz}|${input.compare ? 1 : 0}|${email ?? ""}`;
+  const cacheKey = `${scopeStr}|${p ? `${p.machineId}/${p.projectId}` : "*"}|${since}|${untilKey}|${tz}|${input.compare ? 1 : 0}|${email ?? ""}`;
   const sig = metricsSignature(hub, c, stored, knownSince, now);
   let map = metricsCache.get(hub);
   const cached = map?.get(cacheKey);
@@ -216,33 +359,57 @@ export async function metricsGet(hub: Hub, caller: Caller, input: import("../../
   // A read asks the sweep for these repos' latest; it answers with what is stored now.
   sweepArea(hub).want(repos);
   const ids = new Identities([...store.identities(c), ...(email === undefined ? [] : [email])]);
-  // The big reads, off the event loop: landed changes of both periods, and touches up to a review's credit past
-  // `until` (one recorded then may have started before it).
-  const [pipeSql, pipeParams] = pipelineSql(prevSince, until);
-  const [chart, pipeAnswer] = await Promise.all([
-    chartRows(hub, sig, repos, p, prevSince, until),
-    hub.db.read<{ j: string }>(store.asJson(pipeSql, PIPELINE_COLUMN_LIST), pipeParams),
-  ]);
-  const rows = chart.merges.filter((r) => r.mergedMs >= prevSince && r.mergedMs < until);
-  const touches = chart.touches.filter((t) => {
-    if (t.atMs < prevSince || t.atMs >= until + REVIEW_MAX_MS) return false;
-    const onRepo = t.repo !== undefined && projects.has(t.repo);
-    if (onRepo) return attributed(t, ids);
-    const project = t.machineId !== undefined && t.projectId !== undefined;
-    const kept = p
-      ? project && t.machineId === p.machineId && t.projectId === p.projectId
-      : project
-        ? allows(caller, "read", t.machineId!)
-        : everywhere;
-    return kept && attributed(t, ids);
-  });
-  const cur = rows.filter((r) => r.mergedMs >= since);
-  const prevRows = rows.filter((r) => r.mergedMs < since);
+  // The big reads, off the event loop: landed changes of both periods, pipeline rows, and touches up to a review's
+  // credit past `until` (one recorded then may have started before it).
+  const chart = await chartRows(hub, sig, repos, p, prevSince, until);
+  const touchScopeKey = `${scopeStr}|${email ?? ""}`;
+  const scoped = getScopedTouches(chart, touchScopeKey, projects, p, caller, everywhere, ids);
+
+  // `chart.merges` is sorted DESC by mergedMs.
+  const cur: store.MergeRow[] = [];
+  const curIdx: number[] = [];
+  const prevRows: store.MergeRow[] = [];
+  {
+    const merges = chart.merges;
+    let lo = 0;
+    let hi = merges.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (merges[mid]!.mergedMs >= until) lo = mid + 1;
+      else hi = mid;
+    }
+    for (let i = lo; i < merges.length; i++) {
+      const r = merges[i]!;
+      if (r.mergedMs < prevSince) break;
+      if (r.mergedMs >= since) {
+        cur.push(r);
+        curIdx.push(i);
+      } else prevRows.push(r);
+    }
+  }
+
   const days = compute.days(since, until, tz);
   const prevDays = compute.days(prevSince, since, tz);
-  const currentTouches = touches.filter((t) => t.atMs >= since || (t.endMs !== undefined && t.endMs > since));
-  const curPeriod: compute.Period = { rows: cur, touches: currentTouches, days };
-  const prevPeriod: compute.Period = { rows: prevRows, touches, days: prevDays };
+  const atFrom = prevSince;
+  const atTo = until + REVIEW_MAX_MS;
+  const curTouchStart = lowerBoundAtMs(scoped.kept, since);
+  const curTouchEnd = lowerBoundAtMs(scoped.kept, until);
+  const curTouchSlice: compute.TouchSlice = {
+    touches: scoped.kept,
+    start: curTouchStart,
+    end: curTouchEnd,
+    prefixSrc: scoped.prefixTouchSrc,
+  };
+  const prevTouchSlice: compute.TouchSlice = input.compare
+    ? {
+        touches: scoped.kept,
+        start: lowerBoundAtMs(scoped.kept, prevSince),
+        end: curTouchStart,
+        prefixSrc: scoped.prefixTouchSrc,
+      }
+    : { touches: [], start: 0, end: 0 };
+  const curPeriod: compute.Period = { rows: cur, touches: [], days };
+  const prevPeriod: compute.Period = { rows: prevRows, touches: [], days: prevDays };
   // The original backfill may reach farther back than the merges still kept after pruning.
   const retainedFrom = now - store.retentionDays(c) * store.DAY_MS;
   const byRepo = new Map(stored.map((s) => [s.repo, s]));
@@ -256,37 +423,121 @@ export async function metricsGet(hub: Hub, caller: Caller, input: import("../../
     knownFrom = Math.max(knownFrom, k);
   }
   const prevKnown = knownFrom !== undefined && knownFrom <= prevSince;
-  const onPrs = compute.prTouches(touches);
+  const prT = scoped.prTouches;
+  const samePrTouches = prT.length === 0 || (prT[0]!.atMs >= atFrom && prT[prT.length - 1]!.atMs < atTo);
+  const onPrs = samePrTouches ? scoped.allPrTouches : compute.prTouches(sliceByAtMs(prT, atFrom, atTo));
   // The train's figures, for the landed changes in scope: a pipeline row is its Change's.
-  const pipes = new Map(store.fromJson(pipeAnswer).map(pipelineOfValues).map((r) => [r.changeId, r]));
-  const pipeOf = (rows: store.MergeRow[]) => rows.flatMap((r) => (r.route === "train" && r.changeId !== undefined ? (pipes.get(r.changeId) ?? []) : []));
+  const pipes = chart.pipes;
+  const pipeFor = (id: string) => {
+    const row = pipes.get(id);
+    return row !== undefined && row.mergedMs >= prevSince && row.mergedMs < until ? row : undefined;
+  };
+  const pipeOf = (rows: store.MergeRow[]) => {
+    const out: pipeline.PipelineRow[] = [];
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i]!;
+      if (r.route === "train" && r.changeId !== undefined) {
+        const pipe = pipeFor(r.changeId);
+        if (pipe) out.push(pipe);
+      }
+    }
+    return out;
+  };
   const curPipes = pipeOf(cur);
   const prevPipes = prevKnown ? pipeOf(prevRows) : undefined;
-  const items = cur.flatMap((r) => {
-    const item = compute.mergeItem(r, onPrs);
-    const pipe = r.changeId === undefined ? undefined : pipes.get(r.changeId);
-    return item === undefined ? [] : [pipe?.known === true && r.route === "train" ? { ...item, pipeline: pipeline.item(pipe) } : item];
-  });
-  const minutes = compute.humanMinutes(curPeriod);
-  const tiles = compute.tiles(curPeriod, prevKnown ? prevPeriod : undefined, minutes);
+  const mergesOut: import("../../shared/contracts.ts").MetricsMerge[] = [];
+  let mergesTotal = 0;
+  for (let i = 0; i < cur.length; i++) {
+    const r = cur[i]!;
+    if (mergesOut.length < MAX_MERGES) {
+      const mIdx = curIdx[i]!;
+      let base = scoped.mergeItems.get(mIdx);
+      if (base === undefined) {
+        base = compute.mergeItem(r, scoped.allPrTouches) ?? null;
+        scoped.mergeItems.set(mIdx, base);
+      }
+      if (base === null) continue;
+      mergesTotal++;
+      const pipe = r.changeId === undefined ? undefined : pipeFor(r.changeId);
+      const hasPipe = pipe?.known === true && r.route === "train";
+      if (samePrTouches && !hasPipe) {
+        mergesOut.push(base);
+      } else {
+        const touches = samePrTouches
+          ? base.touches
+          : Math.max(r.prNumber === undefined ? 0 : (onPrs.get(`${r.repo}#${r.prNumber}`) ?? 0), 0);
+        mergesOut.push({
+          ...base,
+          touches,
+          ...(hasPipe ? { pipeline: pipeline.item(pipe!) } : {}),
+        });
+      }
+    } else if (compute.isValidMergeRow(r)) {
+      mergesTotal++;
+    }
+  }
+
+  const curFleetd = sessionMinutesIndexed(scoped.fleetd, since, until, atFrom, atTo, true);
+  const curOutside = scoped.hasOutside
+    ? sessionMinutesIndexed(scoped.outside, since, until, atFrom, atTo, false).minutes
+    : { totalMs: 0, lowMs: 0 };
+  const curAllView = scoped.hasOutside
+    ? sessionMinutesIndexed(scoped.all, since, until, atFrom, atTo, true).view
+    : curFleetd.view;
+  const minutes: compute.HumanMinutes = {
+    fleetd: curFleetd.minutes,
+    outside: curOutside,
+    fleetdPieces: [],
+    fleetdView: curFleetd.view,
+    allView: curAllView,
+  };
+
+  let prevMinutes: compute.HumanMinutes | undefined;
+  if (prevKnown || input.compare) {
+    const needPrevAll = Boolean(input.compare);
+    const prevFleetd = prevKnown || (needPrevAll && !scoped.hasOutside)
+      ? sessionMinutesIndexed(scoped.fleetd, prevSince, since, atFrom, atTo, needPrevAll && !scoped.hasOutside)
+      : { view: undefined, minutes: { totalMs: 0, lowMs: 0 } };
+    const prevAllView = needPrevAll
+      ? scoped.hasOutside
+        ? sessionMinutesIndexed(scoped.all, prevSince, since, atFrom, atTo, true).view
+        : prevFleetd.view
+      : undefined;
+    prevMinutes = {
+      fleetd: prevFleetd.minutes,
+      outside: { totalMs: 0, lowMs: 0 },
+      fleetdPieces: [],
+      fleetdView: prevFleetd.view,
+      allView: prevAllView,
+    };
+  }
+
+  const tiles = compute.tiles(curPeriod, prevKnown ? prevPeriod : undefined, minutes, prevMinutes);
   const reviews = readReviews(c, since, until, repos);
-  const dayList = withPipeline(compute.dayList(curPeriod, minutes), days, curPipes);
+  const dayList = withPipeline(compute.dayList(curPeriod, minutes, curTouchSlice), days, curPipes);
+  let repoHumanMs: Map<string, number> | undefined;
+  if (!p && scoped.byRepo) {
+    repoHumanMs = new Map();
+    for (const [repo, idx] of scoped.byRepo) {
+      repoHumanMs.set(repo, sessionMinutesIndexed(idx, since, until, atFrom, atTo, false).minutes.totalMs);
+    }
+  }
   const out: MetricsGetOutput = {
     since: isoMs(since),
     until: isoMs(until),
     tiles: curPipes.length > 0 || (prevPipes?.length ?? 0) > 0 ? { ...tiles, pipeline: pipeline.tiles(curPipes, days, prevPipes) } : tiles,
     days: dayList,
     ...(curPipes.length > 0 ? { ciJobs: pipeline.jobs(curPipes, prevPipes) } : {}),
-    merges: items.slice(0, MAX_MERGES),
-    mergesTotal: items.length,
-    ...(p ? {} : { repos: compute.repoRows(curPeriod, projects).slice(0, MAX_REPOS) }),
+    merges: mergesOut,
+    mergesTotal,
+    ...(p ? {} : { repos: compute.repoRows(curPeriod, projects, repoHumanMs).slice(0, MAX_REPOS) }),
     ...(reviews ? { reviews } : {}),
     coverage: coverage(hub, repos, stored, knownSince, retainedFrom, now, tz),
     ...(input.compare
-      ? { compare: { since: isoMs(prevSince), until: isoMs(since), days: withPipeline(compute.dayList(prevPeriod), prevDays, pipeOf(prevRows)) } }
+      ? { compare: { since: isoMs(prevSince), until: isoMs(since), days: withPipeline(compute.dayList(prevPeriod, prevMinutes, prevTouchSlice), prevDays, pipeOf(prevRows)) } }
       : {}),
     next: NEXT,
-    ...(items.length > MAX_MERGES ? { truncated: true } : {}),
+    ...(mergesTotal > MAX_MERGES ? { truncated: true } : {}),
   };
   if (!map) {
     map = new Map();

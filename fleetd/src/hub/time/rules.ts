@@ -22,10 +22,9 @@ type Candidate = {
   rule: InsightRule;
   key: string;
   fired: boolean;
-  message: string;
+  buildMessage: () => string;
   numbers: [string, number][];
-  /** (start, id), sorted. */
-  spans: [number, number][];
+  rows: Row[];
   /** The total time the finding names; findings rank by it. */
   weight: number;
 };
@@ -44,14 +43,16 @@ export function fmtDur(ms: number): string {
 }
 
 /** Nearest-rank percentile; 0 for no values. */
-function pct(values: number[], p: number): number {
-  if (values.length === 0) return 0;
-  const v = [...values].sort((a, b) => a - b);
-  const idx = Math.max(Math.ceil((v.length * p) / 100), 1) - 1;
-  return v[Math.min(idx, v.length - 1)] as number;
+function pct(values: Float64Array, p: number): number {
+  const len = values.length;
+  if (len === 0) return 0;
+  values.sort();
+  const idx = Math.max(Math.ceil((len * p) / 100), 1) - 1;
+  return values[Math.min(idx, len - 1)] as number;
 }
 
 function short(label: string): string {
+  if (label.length <= 150) return label;
   let out = "";
   for (const ch of label) {
     if (out.length + ch.length > 150) return `${out}…`;
@@ -67,7 +68,11 @@ function spansOf(rows: Row[]): [number, number][] {
   return out.filter((x, i) => i === 0 || x[0] !== (out[i - 1] as [number, number])[0] || x[1] !== (out[i - 1] as [number, number])[1]);
 }
 
-const total = (rows: Row[]) => rows.reduce((n, r) => n + dur(r), 0);
+function total(rows: Row[]): number {
+  let n = 0;
+  for (let i = 0; i < rows.length; i++) n += dur(rows[i] as Row);
+  return n;
+}
 
 function taskName(input: RuleInput, row: Row): string {
   if (row.taskId !== undefined) {
@@ -79,15 +84,16 @@ function taskName(input: RuleInput, row: Row): string {
 
 const isCommand = (row: Row) => (row.kind === "tool.bash" || row.kind === "git") && row.label !== undefined;
 
-function familyOf(row: Row): string | undefined {
-  const fam = row.family ?? "";
-  const lab = label(row);
-  return TEST_FAMILIES.find((f) => fam === f || lab === f || lab.startsWith(`${f} `));
+function familyOf(fam: string, lab: string): string | undefined {
+  for (let i = 0; i < TEST_FAMILIES.length; i++) {
+    const f = TEST_FAMILIES[i] as string;
+    if (fam === f || lab === f || lab.startsWith(`${f} `)) return f;
+  }
+  return undefined;
 }
 
 /** The label runs the whole suite: after the family (and a `run` subcommand) nothing but flags until a shell operator. */
-function isFullSuite(row: Row, family: string): boolean {
-  const lab = label(row);
+function isFullSuite(lab: string, family: string): boolean {
   const pos = lab.indexOf(family);
   if (pos < 0) return true;
   const rest = lab
@@ -97,7 +103,7 @@ function isFullSuite(row: Row, family: string): boolean {
   if (rest[0] === "run") rest.shift();
   let afterDashes = false;
   for (const tok of rest) {
-    if (["|", "||", "&&", ";"].includes(tok) || tok.includes(">") || tok.includes("<")) break;
+    if (tok === "|" || tok === "||" || tok === "&&" || tok === ";" || tok.includes(">") || tok.includes("<")) break;
     if (tok === "--") {
       afterDashes = true;
       continue;
@@ -107,131 +113,213 @@ function isFullSuite(row: Row, family: string): boolean {
   return true;
 }
 
-/** Rows by thread (sorted by thread), oldest first within each. */
-function byThread(rows: Row[]): Map<string, Row[]> {
-  const out = new Map<string, Row[]>();
-  for (const r of rows) {
-    if (r.threadId === undefined) continue;
-    const list = out.get(r.threadId) ?? [];
-    list.push(r);
-    out.set(r.threadId, list);
+type Prepared = {
+  editsByThread: Map<string, number[]>;
+  cmdByLabel: Map<string, { rows: Row[]; totalMs: number }>;
+  cmdByThread: Map<string, Row[]>;
+};
+
+function prepare(input: RuleInput): Prepared {
+  const editsByThread = new Map<string, number[]>();
+  const cmdByLabel = new Map<string, { rows: Row[]; totalMs: number }>();
+  const cmdByThread = new Map<string, Row[]>();
+  for (let i = 0; i < input.rows.length; i++) {
+    const r = input.rows[i] as Row;
+    if (r.kind === "tool.edit") {
+      if (r.threadId !== undefined) {
+        let list = editsByThread.get(r.threadId);
+        if (!list) editsByThread.set(r.threadId, (list = []));
+        list.push(r.startMs);
+      }
+      continue;
+    }
+    if (!isCommand(r)) continue;
+    const lab = r.label as string;
+    let entry = cmdByLabel.get(lab);
+    if (!entry) cmdByLabel.set(lab, (entry = { rows: [], totalMs: 0 }));
+    entry.rows.push(r);
+    entry.totalMs += dur(r);
+    if (r.threadId !== undefined) {
+      let tlist = cmdByThread.get(r.threadId);
+      if (!tlist) cmdByThread.set(r.threadId, (tlist = []));
+      tlist.push(r);
+    }
   }
-  for (const v of out.values()) v.sort((a, b) => a.startMs - b.startMs || a.id - b.id);
-  return new Map([...out.entries()].sort(([a], [b]) => cmp(a, b)));
+  for (const e of editsByThread.values()) if (e.length > 1) e.sort((a, b) => a - b);
+  return { editsByThread, cmdByLabel, cmdByThread };
 }
 
-function groupBy(rows: Row[], key: (r: Row) => string): Map<string, Row[]> {
-  const out = new Map<string, Row[]>();
-  for (const r of rows) {
-    const k = key(r);
-    const list = out.get(k) ?? [];
-    list.push(r);
-    out.set(k, list);
-  }
-  return new Map([...out.entries()].sort(([a], [b]) => cmp(a, b)));
-}
-
-const editedBetween = (edits: Row[], from: number, to: number) => edits.some((e) => e.startMs >= from && e.startMs < to);
-
-function fullSuiteRepeat(input: RuleInput, out: Candidate[]): void {
-  const edits = byThread(input.rows.filter((r) => r.kind === "tool.edit"));
-  const runs0 = input.rows.filter((r) => {
-    if (r.kind !== "tool.bash") return false;
-    const f = familyOf(r);
-    return f !== undefined && isFullSuite(r, f);
-  });
-  for (const [lab, runs] of groupBy(runs0, label)) {
+function fullSuiteRepeat(prep: Prepared, firedOnly: boolean, out: Candidate[]): void {
+  const suiteCache = new Map<string, boolean>();
+  for (const [lab, entry] of prep.cmdByLabel) {
+    let runs: Row[] | undefined;
+    let sum = 0;
+    for (let i = 0; i < entry.rows.length; i++) {
+      const r = entry.rows[i] as Row;
+      if (r.kind !== "tool.bash") continue;
+      const fam = r.family ?? "";
+      const cacheKey = `${fam}\0${lab}`;
+      let ok = suiteCache.get(cacheKey);
+      if (ok === undefined) {
+        const f = familyOf(fam, lab);
+        ok = f !== undefined && isFullSuite(lab, f);
+        suiteCache.set(cacheKey, ok);
+      }
+      if (!ok) continue;
+      if (!runs) runs = [];
+      runs.push(r);
+      sum += dur(r);
+    }
+    if (!runs || runs.length === 0) continue;
+    const n = runs.length;
+    const fired = n >= FULL_SUITE_MIN_RUNS && sum >= FULL_SUITE_MIN_TOTAL;
+    if (firedOnly && !fired) continue;
     let k = 0;
-    for (const [thread, threadRuns] of byThread(runs)) {
-      const e = edits.get(thread) ?? [];
+    const byT = new Map<string, Row[]>();
+    for (let i = 0; i < runs.length; i++) {
+      const r = runs[i] as Row;
+      if (r.threadId === undefined) continue;
+      let list = byT.get(r.threadId);
+      if (!list) byT.set(r.threadId, (list = []));
+      list.push(r);
+    }
+    for (const [thread, threadRuns] of byT) {
+      if (threadRuns.length < 2) continue;
+      threadRuns.sort((a, b) => a.startMs - b.startMs || a.id - b.id);
+      const editMs = prep.editsByThread.get(thread);
+      if (!editMs || editMs.length === 0) {
+        k += threadRuns.length - 1;
+        continue;
+      }
+      let ei = 0;
+      const elen = editMs.length;
       for (let i = 1; i < threadRuns.length; i++) {
-        if (!editedBetween(e, (threadRuns[i - 1] as Row).startMs, (threadRuns[i] as Row).startMs)) k += 1;
+        const from = (threadRuns[i - 1] as Row).startMs;
+        const to = (threadRuns[i] as Row).startMs;
+        while (ei < elen && (editMs[ei] as number) < from) ei++;
+        if (ei >= elen || (editMs[ei] as number) >= to) k += 1;
       }
     }
-    const [n, sum] = [runs.length, total(runs)];
     out.push({
       rule: "full_suite_repeat",
       key: lab,
-      fired: n >= FULL_SUITE_MIN_RUNS && sum >= FULL_SUITE_MIN_TOTAL,
-      message: `agents ran the full test suite \`${short(lab)}\` ${n}× (${fmtDur(sum)}); ${k} runs followed no edit since the previous run`,
+      fired,
+      buildMessage: () => `agents ran the full test suite \`${short(lab)}\` ${n}× (${fmtDur(sum)}); ${k} runs followed no edit since the previous run`,
       numbers: [
         ["runs", n],
         ["total_ms", sum],
         ["no_edit", k],
       ],
-      spans: spansOf(runs),
+      rows: runs,
       weight: sum,
     });
   }
 }
 
-/** The longest streak per (thread, label) of runs of that label with nothing edited between them. */
-function streaks(input: RuleInput): Row[][] {
-  const edits = byThread(input.rows.filter((r) => r.kind === "tool.edit"));
-  const found: Row[][] = [];
-  for (const [thread, rows] of byThread(input.rows.filter(isCommand))) {
-    const e = edits.get(thread) ?? [];
-    for (const runs of groupBy(rows, label).values()) {
-      let best: Row[] = [];
+function repeatNoChange(input: RuleInput, prep: Prepared, firedOnly: boolean, out: Candidate[]): void {
+  const emitStreak = (lab: string, runs: Row[], editMs: number[] | undefined, elen: number) => {
+    if (firedOnly && runs.length < REPEAT_MIN_RUNS) return;
+    let best: Row[];
+    if (elen === 0) {
+      best = runs;
+    } else {
+      best = [];
       let cur: Row[] = [];
-      for (const r of runs) {
+      let ei = 0;
+      for (let i = 0; i < runs.length; i++) {
+        const r = runs[i] as Row;
         const prev = cur[cur.length - 1];
-        if (prev && editedBetween(e, prev.startMs, r.startMs)) cur = [];
+        if (prev) {
+          while (ei < elen && (editMs![ei] as number) < prev.startMs) ei++;
+          if (ei < elen && (editMs![ei] as number) < r.startMs) cur = [];
+        }
         cur.push(r);
         if (cur.length > best.length) best = cur;
       }
-      if (best.length > 0) found.push(best);
     }
-  }
-  return found;
-}
-
-function repeatNoChange(input: RuleInput, out: Candidate[]): void {
-  for (const runs of streaks(input)) {
-    const first = runs[0] as Row;
-    const sum = total(runs);
+    if (best.length === 0) return;
+    const fired = best.length >= REPEAT_MIN_RUNS;
+    if (firedOnly && !fired) return;
+    const first = best[0] as Row;
+    const sum = total(best);
     out.push({
       rule: "repeat_no_change",
-      key: `${first.threadId ?? ""}|${label(first)}`,
-      fired: runs.length >= REPEAT_MIN_RUNS,
-      message: `\`${short(label(first))}\` ran ${runs.length}× in a row in ${taskName(input, first)} with nothing changed between runs (${fmtDur(sum)})`,
+      key: `${first.threadId ?? ""}|${lab}`,
+      fired,
+      buildMessage: () => `\`${short(lab)}\` ran ${best.length}× in a row in ${taskName(input, first)} with nothing changed between runs (${fmtDur(sum)})`,
       numbers: [
-        ["runs", runs.length],
+        ["runs", best.length],
         ["total_ms", sum],
       ],
-      spans: spansOf(runs),
+      rows: best,
       weight: sum,
     });
+  };
+
+  for (const [thread, rows] of prep.cmdByThread) {
+    const n = rows.length;
+    if (firedOnly && n < REPEAT_MIN_RUNS) continue;
+    let sorted = true;
+    const firstLab = (rows[0] as Row).label as string;
+    let sameLab = true;
+    for (let i = 1; i < n; i++) {
+      const prev = rows[i - 1] as Row;
+      const cur = rows[i] as Row;
+      if (cur.startMs < prev.startMs || (cur.startMs === prev.startMs && cur.id < prev.id)) sorted = false;
+      if (cur.label !== firstLab) sameLab = false;
+    }
+    if (!sorted) rows.sort((a, b) => a.startMs - b.startMs || a.id - b.id);
+    const editMs = prep.editsByThread.get(thread);
+    const elen = editMs ? editMs.length : 0;
+    if (sameLab) {
+      emitStreak(firstLab, rows, editMs, elen);
+      continue;
+    }
+    const byLab = new Map<string, Row[]>();
+    for (let i = 0; i < n; i++) {
+      const r = rows[i] as Row;
+      const lab = r.label as string;
+      let list = byLab.get(lab);
+      if (!list) byLab.set(lab, (list = []));
+      list.push(r);
+    }
+    for (const [lab, runs] of byLab) emitStreak(lab, runs, editMs, elen);
   }
 }
 
-function slowCommands(input: RuleInput, out: Candidate[]): void {
-  const all = [...groupBy(input.rows.filter(isCommand), label).entries()]
-    .map(([l, rows]): [number, string, Row[]] => [total(rows), l, rows])
-    .sort((a, b) => b[0] - a[0] || cmp(a[1], b[1]));
-  all.forEach(([sum, lab, rows], i) => {
-    const p50 = pct(rows.map(dur), 50);
+function slowCommands(prep: Prepared, firedOnly: boolean, out: Candidate[]): void {
+  const all: [number, string, Row[]][] = [];
+  for (const [lab, entry] of prep.cmdByLabel) all.push([entry.totalMs, lab, entry.rows]);
+  all.sort((a, b) => b[0] - a[0] || cmp(a[1], b[1]));
+  for (let i = 0; i < all.length; i++) {
+    const [sum, lab, rows] = all[i] as [number, string, Row[]];
+    const fired = i < SLOW_TOP && sum >= SLOW_MIN_TOTAL;
+    if (firedOnly && !fired) break;
+    const durs = new Float64Array(rows.length);
+    for (let j = 0; j < rows.length; j++) durs[j] = dur(rows[j] as Row);
+    const p50 = pct(durs, 50);
     out.push({
       rule: "slow_commands",
       key: lab,
-      fired: i < SLOW_TOP && sum >= SLOW_MIN_TOTAL,
-      message: `\`${short(lab)}\`: ${rows.length}×, ${fmtDur(sum)}, median ${fmtDur(p50)}`,
+      fired,
+      buildMessage: () => `\`${short(lab)}\`: ${rows.length}×, ${fmtDur(sum)}, median ${fmtDur(p50)}`,
       numbers: [
         ["runs", rows.length],
         ["total_ms", sum],
         ["p50_ms", p50],
       ],
-      spans: spansOf(rows),
+      rows,
       weight: sum,
     });
-  });
+  }
 }
 
-function candidates(input: RuleInput): Candidate[] {
+function candidates(input: RuleInput, firedOnly: boolean, onlyRule?: InsightRule): Candidate[] {
+  const prep = prepare(input);
   const out: Candidate[] = [];
-  fullSuiteRepeat(input, out);
-  repeatNoChange(input, out);
-  slowCommands(input, out);
+  if (!onlyRule || onlyRule === "full_suite_repeat") fullSuiteRepeat(prep, firedOnly, out);
+  if (!onlyRule || onlyRule === "repeat_no_change") repeatNoChange(input, prep, firedOnly, out);
+  if (!onlyRule || onlyRule === "slow_commands") slowCommands(prep, firedOnly, out);
   return out;
 }
 
@@ -246,9 +334,9 @@ function message(m: string): string {
 
 const toInsight = (c: Candidate): Insight => ({
   rule: c.rule,
-  message: message(c.message),
+  message: message(c.buildMessage()),
   numbers: numbers(c.numbers),
-  spanIds: c.spans.slice(0, MAX_SPAN_IDS).map(([, id]) => id),
+  spanIds: spansOf(c.rows).slice(0, MAX_SPAN_IDS).map(([, id]) => id),
 });
 
 /** Strongest first: the time a finding names, then rule name and key. */
@@ -256,8 +344,7 @@ const byStrength = (a: Candidate, b: Candidate, wa: number, wb: number) => wb - 
 
 /** Every rule that fires on `input`, strongest first, at most MAX_INSIGHTS. */
 export function insights(input: RuleInput): Insight[] {
-  return candidates(input)
-    .filter((c) => c.fired)
+  return candidates(input, true)
     .sort((a, b) => byStrength(a, b, a.weight, b.weight))
     .slice(0, MAX_INSIGHTS)
     .map(toInsight);
@@ -266,8 +353,8 @@ export function insights(input: RuleInput): Insight[] {
 /** `insights` for the current period, with each finding's numbers for the compare period beside it. */
 export function compare(current: RuleInput, previous: RuleInput): Insight[] {
   const key = (c: Candidate) => `${c.rule}\u0000${c.key}`;
-  const cur = new Map(candidates(current).map((c) => [key(c), c]));
-  const prev = new Map(candidates(previous).map((c) => [key(c), c]));
+  const cur = new Map(candidates(current, false).map((c) => [key(c), c]));
+  const prev = new Map(candidates(previous, false).map((c) => [key(c), c]));
   const keys = [...new Set([...[...cur.entries(), ...prev.entries()].filter(([, c]) => c.fired).map(([k]) => k)])].sort(cmp);
   const found = keys.map((k): [number, Candidate, Candidate | undefined, FiredIn] => {
     const c = cur.get(k);
@@ -287,9 +374,8 @@ export function compare(current: RuleInput, previous: RuleInput): Insight[] {
 
 /** The span ids a rule links to on `input`, all of them, oldest first. */
 export function ruleSpans(input: RuleInput, rule: InsightRule): number[] {
-  const all = candidates(input)
-    .filter((c) => c.fired && c.rule === rule)
-    .flatMap((c) => c.spans)
+  const all = candidates(input, true, rule)
+    .flatMap((c) => spansOf(c.rows))
     .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
   return all.filter((x, i) => i === 0 || x[0] !== (all[i - 1] as [number, number])[0] || x[1] !== (all[i - 1] as [number, number])[1]).map(([, id]) => id);
 }

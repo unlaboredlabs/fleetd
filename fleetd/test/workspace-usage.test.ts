@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { Requests } from "../src/hub/approvals/store.ts";
 import { LeadRecords } from "../src/hub/leads/records.ts";
 import { landed } from "../src/hub/metrics/project.ts";
@@ -313,4 +314,62 @@ test("workspace_usage cache invalidates when a merge is reclassified in place", 
   put("main");
   expect(await merged(7)).toBe(0);
   expect(await merged(30)).toBe(0);
+});
+
+test("workspace_usage invalidates historical week caches on backfill, replace, span close, and external connection writes", async () => {
+  const kit = seeded(35);
+  const db = kit.hub.db.conn;
+  const before90 = await call(kit, 90);
+  const oldAt = kit.now - 20 * 86_400_000;
+
+  // Backfill a historical usage_facts row (older than current week) -> dirty week recomputed.
+  db.query("INSERT INTO usage_facts(kind, key, machine_id, project_id, person_id, at_ms) VALUES ('message', 'hist-bf-1', 'devbox', 'prj-storefront', 'p_maya', ?)").run(oldAt);
+  const afterBackfill = await call(kit, 90);
+  expect(afterBackfill.total.messages).toBe(before90.total.messages + 1);
+
+  // INSERT OR REPLACE mutates an existing historical fact's person_id -> weekCache + perDayHistory invalidate.
+  db.query("INSERT OR REPLACE INTO usage_facts(kind, key, machine_id, project_id, person_id, at_ms) VALUES ('message', 'hist-bf-1', 'devbox', 'prj-storefront', 'p_leo', ?)").run(oldAt);
+  const afterReplace = await call(kit, 90);
+  const mayaBefore = afterBackfill.members.find((m) => m.person.personId === "p_maya")?.counts.messages ?? 0;
+  const mayaAfter = afterReplace.members.find((m) => m.person.personId === "p_maya")?.counts.messages ?? 0;
+  expect(mayaAfter).toBe(mayaBefore - 1);
+
+  // Writer span close does not dirty review totals; reviewer span close updates review.agentMs immediately,
+  // and time_rollups updates invalidate total.agentMs immediately.
+  db.query(
+    `INSERT INTO time_spans (src, src_key, kind, cat, start_ms, end_ms, lane, machine_id, project_id, role, status)
+     VALUES ('n:devbox', 'w-open', 1, 2, ?, NULL, 'thread:devbox/w', 'devbox', 'prj-storefront', 'writer', 0)`,
+  ).run(kit.now - 5_000);
+  db.query(
+    `INSERT INTO time_spans (src, src_key, kind, cat, start_ms, end_ms, lane, machine_id, project_id, role, status)
+     VALUES ('n:devbox', 'r-open', 1, 2, ?, NULL, 'thread:devbox/r', 'devbox', 'prj-storefront', 'reviewer', 0)`,
+  ).run(kit.now - 4_000);
+  const withOpen = await call(kit, 7);
+  db.query("UPDATE time_spans SET end_ms = start_ms + 1_234 WHERE src_key = 'w-open'").run();
+  const afterWriterClose = await call(kit, 7);
+  expect(afterWriterClose.review?.agentMs ?? 0).toBe(withOpen.review?.agentMs ?? 0);
+
+  db.query("UPDATE time_spans SET end_ms = start_ms + 2_345 WHERE src_key = 'r-open'").run();
+  const afterRevClose = await call(kit, 7);
+  expect(afterRevClose.review?.agentMs).toBe((afterWriterClose.review?.agentMs ?? 0) + 2_345);
+
+  const today = Math.floor(kit.now / 86_400_000);
+  db.query(
+    `INSERT INTO time_rollups (day, scope, scope_id, cat, kind, ms, n) VALUES (?, 'fleet', '', 2, 2, 1234, 1)
+     ON CONFLICT(day, scope, scope_id, cat, kind) DO UPDATE SET ms = ms + 1234`,
+  ).run(today);
+  const afterRollup = await call(kit, 7);
+  expect(afterRollup.total.agentMs).toBe(withOpen.total.agentMs + 1_234);
+
+  // External connection write invalidates via PRAGMA data_version.
+  if (kit.hub.db.path) {
+    const other = new Database(kit.hub.db.path);
+    try {
+      other.query("INSERT INTO usage_facts(kind, key, machine_id, project_id, person_id, at_ms) VALUES ('message', 'ext-1', 'devbox', 'prj-storefront', 'p_maya', ?)").run(oldAt + 1_000);
+      const afterExt = await call(kit, 90);
+      expect(afterExt.total.messages).toBe(afterReplace.total.messages + 1);
+    } finally {
+      other.close();
+    }
+  }
 });

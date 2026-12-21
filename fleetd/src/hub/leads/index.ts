@@ -143,7 +143,17 @@ export class Leads {
 
   /** Every project's lead, by machine and project. */
   list(): Lead[] {
-    return this.records.leadsList().map((l) => this.withState(l));
+    const stored = this.records.leadsList();
+    if (stored.length === 0) return [];
+    const hubStore = store(this.hub);
+    const existing = hubStore.existingProjects();
+    const threads = hubStore.threadsGetMany(stored.map((l) => threadOf(l)));
+    return stored.map((l) => {
+      const ref = threadOf(l);
+      const thread = threads.get(`${ref.machineId}\u0000${ref.threadId}`)?.thread ?? null;
+      const exists = existing.has(`${l.projectRef.machineId}\u0000${l.projectRef.projectId}`);
+      return this.withState(l, { thread, exists });
+    });
   }
 
   /** Workspace machines as deterministic lead placement sees them (own machines that take agents). */
@@ -258,11 +268,11 @@ export class Leads {
     return list.length === 0 ? undefined : leadBlocker(list);
   }
 
-  withState(lead: StoredLead): Lead {
+  withState(lead: StoredLead, preloaded?: { thread?: import("../../shared/contracts.ts").ThreadSummary | null; exists?: boolean }): Lead {
     const ref = threadOf(lead);
-    const thread = store(this.hub).threadGet(ref)?.thread;
+    const thread = preloaded && "thread" in preloaded ? (preloaded.thread ?? undefined) : store(this.hub).threadGet(ref)?.thread;
     const parked = this.parkedOf(ref);
-    const gone = store(this.hub).projectGet(lead.projectRef) === undefined;
+    const gone = preloaded?.exists !== undefined ? !preloaded.exists : !store(this.hub).projectExists(lead.projectRef);
     return {
       state: leadState(thread, gone),
       projectRef: lead.projectRef,

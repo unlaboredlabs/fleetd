@@ -21,7 +21,7 @@ import { allows } from "../auth/index.ts";
 import { requireRole } from "../api/grants.ts";
 import type { Caller } from "../api/registry.ts";
 import { isoMs } from "../store/time.ts";
-import { type Digest, runsOf } from "./digest.ts";
+import type { Digest } from "./digest.ts";
 import { ANY_ROLE, built, digestRead, type Merged, type Selection } from "./hours.ts";
 import { categoryOf, kindCode, kindOf } from "./kinds.ts";
 import { isDetail, type Row, type RuleInput } from "./model.ts";
@@ -52,7 +52,7 @@ import {
   unionMs,
   wholeDays,
 } from "./stats.ts";
-import { DAY, type Meta, read, readMeta, retentionDays, rollupTotals, storedBytes } from "./store.ts";
+import { DAY, type Meta, read, readCommandLabels, readMeta, retentionDays, rollupTotals, storedBytes } from "./store.ts";
 
 export { type CiSegments, ciOf, LIVE_CI_MS, MAX_ROWS } from "./stats.ts";
 
@@ -477,29 +477,38 @@ function readable(j: Reading, l: Loaded): Loaded {
   };
 }
 
+/** Lazy task-title lookup backed by SQLite PK `tasks.n`, avoiding bulk-loading thousands of titles when only top insights need them. */
+class LazyTaskTitles extends Map<string, string> {
+  private readonly loaded = new Map<string, string | undefined>();
+  private readonly stmt;
+
+  constructor(c: Database) {
+    super();
+    this.stmt = c.query<{ t: string | null }, [number]>("SELECT json_extract(data, '$.title') AS t FROM tasks WHERE n = ?1");
+  }
+
+  override get(id: string): string | undefined {
+    if (this.loaded.has(id)) return this.loaded.get(id);
+    const n = numberOf(id);
+    const t = n > 0 ? (this.stmt.get(n)?.t ?? undefined) : undefined;
+    const val = t || undefined;
+    this.loaded.set(id, val);
+    return val;
+  }
+}
+
 /** The rules' input over the period's spans of `l`, with those spans' metas in the same order. */
 function ruleInput(c: Database, l: Loaded, since: number, until: number): { input: RuleInput; metas: Meta[] } {
-  const titles = new Map<string, string>();
-  const ids = [...new Set(l.rows.flatMap((r) => (r.taskId === undefined ? [] : [r.taskId])))].sort().slice(0, 2000);
-  const ns = ids.map(numberOf).filter((n) => n > 0);
-  for (let i = 0; i < ns.length; i += 500) {
-    const chunk = ns.slice(i, i + 500);
-    const placeholders = chunk.map(() => "?").join(", ");
-    for (const r of c
-      .query<{ n: number; t: string | null }, number[]>(`SELECT n, json_extract(data, '$.title') AS t FROM tasks WHERE n IN (${placeholders})`)
-      .all(...chunk)) {
-      if (r.t) titles.set(`T${r.n}`, r.t);
-    }
-  }
   const rows: Row[] = [];
   const metas: Meta[] = [];
-  l.rows.forEach((r, i) => {
+  for (let i = 0; i < l.rows.length; i++) {
+    const r = l.rows[i] as Row;
     if (r.startMs >= since && r.startMs < until) {
       rows.push(r);
       metas.push(l.metas[i] as Meta);
     }
-  });
-  return { input: { rows, taskTitles: titles }, metas };
+  }
+  return { input: { rows, taskTitles: new LazyTaskTitles(c) }, metas };
 }
 
 function periodBreakdown(j: Reading, scope: TimeScope, since: number, until: number, role?: string) {
@@ -521,18 +530,22 @@ function periodBreakdown(j: Reading, scope: TimeScope, since: number, until: num
 function selectionOf(j: Reading, scope: TimeScope, role: string | undefined): Selection | undefined {
   const mayRead = (machineId: string | undefined) => machineId === undefined || allows(j.caller, "read", machineId);
   let s: Selection;
+  let scopeKey: string;
   switch (scope.kind) {
     case "fleet":
       s = { role: ANY_ROLE, filter: {}, mayRead };
+      scopeKey = "fleet";
       break;
     case "machine":
       s = { machineId: scope.machineId, role: ANY_ROLE, filter: { machineId: scope.machineId }, mayRead };
+      scopeKey = `machine:${scope.machineId}`;
       break;
     case "project":
     case "lead": {
       const { machineId, projectId } = scope.projectRef;
       const ref: [string, string] = [machineId, projectId];
       s = scope.kind === "lead" ? { machineId, projectId, role: "lead", filter: { lead: ref }, mayRead } : { machineId, projectId, role: ANY_ROLE, filter: { project: ref }, mayRead };
+      scopeKey = `${scope.kind}:${machineId}/${projectId}`;
       break;
     }
     default:
@@ -543,6 +556,7 @@ function selectionOf(j: Reading, scope: TimeScope, role: string | undefined): Se
     // A lead scope filtered to another role has no spans; no digest has that role.
     s.role = s.role === ANY_ROLE || s.role === role ? role : "\u0000";
   }
+  s.cacheKey = `${callerKey(j.caller)}|${scopeKey}|${s.role}`;
   return s;
 }
 
@@ -564,11 +578,8 @@ function topLabels(labels: Digest["labels"], k: number): number[] {
 }
 
 /** The spans of these labels that a selection reads in the period: commands only. */
-function labelRows(c: Database, sel: Selection, ids: number[], since: number, until: number): [Row, Meta][] {
-  if (ids.length === 0) return [];
-  return readMeta(c, { ...sel.filter, sinceMs: since, untilMs: until, startFrom: since, labelIds: ids }, ALL).filter(
-    ([r]) => (r.kind === "tool.bash" || r.kind === "git") && sel.mayRead(r.machineId, r.projectId),
-  );
+function labelRows(c: Database, sel: Selection, ids: number[], since: number, until: number): Row[] {
+  return readCommandLabels(c, sel.filter, sel.mayRead, ids, since, until, sel.cacheKey);
 }
 
 /** A period's wall and agent time per category, from the digests. */
@@ -589,13 +600,32 @@ const NO_SPANS: Loaded = { rows: [], metas: [], weights: [], truncated: false };
 
 /** `repeated`, from the threads' folded commands. */
 function repeatedOf(c: Database, m: Merged): RepeatStat[] {
-  // Most time first, then by thread and place in it, as `repeated` lists them.
-  const runs = [...m.seqs]
-    .flatMap(([thread, s]) => runsOf(s).map((r) => ({ thread, r })))
-    .sort((a, b) => b.r.ms - a.r.ms || (a.thread < b.thread ? -1 : a.thread > b.thread ? 1 : 0) || a.r.start - b.r.start || a.r.id - b.r.id)
-    .slice(0, 10);
+  // Maintain only the top 10 runs instead of flattening and sorting thousands of threads.
+  type Entry = { thread: string; r: { label: number; n: number; ms: number; task?: string; start: number; id: number } };
+  const cmpEntry = (a: Entry, b: Entry) =>
+    b.r.ms - a.r.ms || (a.thread < b.thread ? -1 : a.thread > b.thread ? 1 : 0) || a.r.start - b.r.start || a.r.id - b.r.id;
+  const top: Entry[] = [];
+  const consider = (thread: string, r: Entry["r"]) => {
+    if (r.n < 3) return;
+    if (top.length === 10 && r.ms < (top[9] as Entry).r.ms) return;
+    const entry: Entry = { thread, r };
+    if (top.length === 10 && cmpEntry(entry, top[9] as Entry) >= 0) return;
+    let i = top.length;
+    while (i > 0 && cmpEntry(entry, top[i - 1] as Entry) < 0) i--;
+    top.splice(i, 0, entry);
+    if (top.length > 10) top.pop();
+  };
+  for (const [thread, s] of m.seqs) {
+    if (s.one) {
+      if (s.first) consider(thread, s.first);
+    } else {
+      if (s.first) consider(thread, s.first);
+      for (let i = 0; i < s.done.length; i++) consider(thread, s.done[i]!);
+      if (s.last) consider(thread, s.last);
+    }
+  }
   const text = c.query<{ text: string }, [number]>("SELECT text FROM time_labels WHERE id = ?1");
-  return runs.map(({ thread, r }) => ({
+  return top.map(({ thread, r }) => ({
     label: text.get(r.label)?.text ?? "",
     threadId: thread,
     ...(r.task === undefined ? {} : { taskId: r.task }),
@@ -615,7 +645,7 @@ function digestBreakdown(j: Reading, scope: TimeScope, sel: Selection, input: To
     compare = { since: isoMs(cmp[0]), until: isoMs(cmp[1]), wallMs: Math.max(p.wall, 0), agentMs: Math.max(p.agent, 0), byCategory: p.cats };
   }
   const { m, orders, wall: wallMs, agent, cats } = digestTotals(j, scope, sel, role, since, until);
-  const commands = labelRows(c, sel, topLabels(m.d.labels, 20), since, until).map(([r]) => r);
+  const commands = labelRows(c, sel, topLabels(m.d.labels, 20), since, until);
   const gaps = readMeta(c, { ...sel.filter, sinceMs: since, untilMs: until, startFrom: since - DAY, kind: "gap" }, ALL).filter(([r]) =>
     sel.mayRead(r.machineId, r.projectId),
   );
@@ -643,11 +673,13 @@ function digestBreakdown(j: Reading, scope: TimeScope, sel: Selection, input: To
 
 /** The rules' input from the digests: every span of the labels that can fire or that `want` names, and the edits. */
 function digestRuleInput(c: Database, sel: Selection, m: Merged, want: number[], since: number, until: number): RuleInput {
-  const rows = [...labelRows(c, sel, want, since, until).map(([r]) => r), ...m.d.rows.filter((r) => r.kind === "tool.edit")].sort((a, b) => a.id - b.id);
-  return ruleInput(c, { rows, metas: rows.map(() => NO_META), weights: rows.map(() => 1), truncated: false }, since, until).input;
+  const rows = labelRows(c, sel, want, since, until);
+  for (let i = 0; i < m.d.rows.length; i++) {
+    const r = m.d.rows[i] as Row;
+    if (r.kind === "tool.edit" && r.startMs >= since && r.startMs < until) rows.push(r);
+  }
+  return { rows, taskTitles: new LazyTaskTitles(c) };
 }
-
-const NO_META: Meta = { srcKey: "", open: false };
 
 /**
  * The labels the rules need spans of: a finding needs a label run REPEAT_MIN_RUNS times (FULL_SUITE_MIN_RUNS for a
@@ -665,8 +697,8 @@ function digestInsights(j: Reading, sel: Selection, input: ToolMap["time_insight
   const { c, now } = j;
   const [since, until] = period(input.since, input.until, now);
   const cmp = input.compare ? period(input.compare.since, input.compare.until, now) : undefined;
-  const cur = digestRead(c, sel, since, until);
-  const prev = cmp ? digestRead(c, sel, cmp[0], cmp[1]) : undefined;
+  const cur = digestRead(c, sel, since, until, undefined, "insights");
+  const prev = cmp ? digestRead(c, sel, cmp[0], cmp[1], undefined, "insights") : undefined;
   // Both periods read the same labels, so a finding of one has its numbers in the other.
   const want = [...new Set([...ruleLabels(cur), ...(prev ? ruleLabels(prev) : [])])].sort((a, b) => a - b);
   const a = digestRuleInput(c, sel, cur, want, since, until);

@@ -295,6 +295,12 @@ export class UsageState {
     return m;
   }
 
+  /** Seeds a login (and an optional open turn start time) during fast prefix replay before any usage marker event. */
+  seedLogin(login: string, threadId?: string, startedAtMs?: number): void {
+    const m = this.machine(login);
+    if (threadId !== undefined && startedAtMs !== undefined) m.started.set(threadId, startedAtMs);
+  }
+
   private static remember(m: MachineUsage, event: HubEvent): void {
     m.lastEvents.push(event);
     if (m.lastEvents.length > LAST_EVENTS) m.lastEvents.splice(0, m.lastEvents.length - LAST_EVENTS);

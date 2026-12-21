@@ -58,8 +58,6 @@ const dayWeight = (ds: Day[]) => ds.reduce((sum, d) => sum + Math.min(Math.max(d
 
 export const routeOf = (row: MergeRow): MergeRoute | undefined => (ROUTES as string[]).includes(row.route) ? (row.route as MergeRoute) : undefined;
 
-const SKIPS = new Set(["bot", "other_base", "merge_back"]);
-const skipOf = (row: MergeRow): SkipWhy | undefined => (row.route === SKIPPED && row.skipWhy !== undefined && SKIPS.has(row.skipWhy) ? row.skipWhy : undefined);
 const ACTORS = new Set(["human", "bot", "train", "unknown"]);
 const actorOf = (s?: string): ActorKind | undefined => (s !== undefined && ACTORS.has(s) ? (s as ActorKind) : undefined);
 const BASES = new Set(["source", "chat", "opened"]);
@@ -224,7 +222,13 @@ function spans(p: Period, keep: (t: ChartTouch) => boolean): human.Span[] {
   return clipped;
 }
 
-export type HumanMinutes = { fleetd: human.Minutes; outside: human.Minutes; fleetdPieces: human.Span[] };
+export type HumanMinutes = {
+  fleetd: human.Minutes;
+  outside: human.Minutes;
+  fleetdPieces: human.Span[];
+  fleetdView?: human.PieceView;
+  allView?: human.PieceView;
+};
 
 export function humanMinutes(p: Period): HumanMinutes {
   const fleetd = human.sessionMinutes(spans(p, (t) => !t.outside));
@@ -262,10 +266,15 @@ function orderTrend(p: Period, width: number): OrderToMergedBucket[] {
 }
 
 /** The KPI row. `previous` is the period of the same length before, when its merges were known. */
-export function tiles(cur: Period, previous?: Period, minutes = humanMinutes(cur)): MetricsTiles {
+export function tiles(
+  cur: Period,
+  previous?: Period,
+  minutes = humanMinutes(cur),
+  prevMinutes?: HumanMinutes,
+): MetricsTiles {
   const s = Stats.of(cur.rows);
   const prev = previous ? { s: Stats.of(previous.rows), days: previous.days } : undefined;
-  const prevPerPr = previous && prev ? perPr(humanMinutes(previous).fleetd.totalMs, prev.s.madeByFleetd()) : undefined;
+  const prevPerPr = previous && prev ? perPr((prevMinutes ?? humanMinutes(previous)).fleetd.totalMs, prev.s.madeByFleetd()) : undefined;
   const prevPct = prev?.s.pct();
   const sl = sliceStats(cur.rows, slices(cur.days));
   const trendDays = cur.days.length > 31 ? 7 : 1;
@@ -301,7 +310,9 @@ export function tiles(cur: Period, previous?: Period, minutes = humanMinutes(cur
       spark: sl.map(({ slice, stats }) => {
         const from = slice[0]!.start;
         const to = slice[slice.length - 1]!.end;
-        const ms = human.withinSessions(minutes.fleetdPieces, from, to);
+        const ms = minutes.fleetdView
+          ? human.withinPieceView(minutes.fleetdView, from, to)
+          : human.withinSessions(minutes.fleetdPieces, from, to);
         return point(from, perPr(ms, stats.madeByFleetd()));
       }),
     },
@@ -341,37 +352,260 @@ export function byDay<T>(items: readonly T[], at: (x: T) => number, ds: Day[]): 
 }
 
 const SKIP_ORDER: SkipWhy[] = ["bot", "other_base", "merge_back"];
+const SOURCE_IDX: Record<string, number> = { chat: 0, reviews: 1, app: 2, sessions: 3, other: 4 };
+const ROUTE_IDX: Record<string, number> = { train: 0, fleetd_by_hand: 1, outside: 2, direct: 3 };
+const SKIP_IDX: Record<string, number> = { bot: 0, other_base: 1, merge_back: 2 };
+
+function findDay(ds: Day[], ms: number, hint: number): number {
+  const n = ds.length;
+  if (hint < n) {
+    const d = ds[hint]!;
+    if (ms >= d.start && ms < d.end) return hint;
+    if (hint + 1 < n) {
+      const next = ds[hint + 1]!;
+      if (ms >= next.start && ms < next.end) return hint + 1;
+    }
+  }
+  let lo = 0;
+  let hi = n - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const d = ds[mid]!;
+    if (ms < d.start) hi = mid - 1;
+    else if (ms >= d.end) lo = mid + 1;
+    else return mid;
+  }
+  return -1;
+}
+
+export type TouchSlice = { touches: readonly ChartTouch[]; start: number; end: number; prefixSrc?: Int32Array };
+
+function sweepPieces(
+  pieces: readonly human.Span[],
+  startIdx: number,
+  endIdx: number,
+  ds: Day[],
+  dayMs: Float64Array,
+  di: number,
+): number {
+  const n = ds.length;
+  for (let i = startIdx; i < endIdx; i++) {
+    const piece = pieces[i]!;
+    const srcIdx = SOURCE_IDX[piece.source] ?? 4;
+    while (di < n && ds[di]!.end <= piece.start) di++;
+    if (di >= n) break;
+    let j = di;
+    for (; j < n; j++) {
+      const d = ds[j]!;
+      if (d.start >= piece.end) break;
+      const ov = (piece.end < d.end ? piece.end : d.end) - (piece.start > d.start ? piece.start : d.start);
+      if (ov > 0) {
+        const idx = j * 5 + srcIdx;
+        dayMs[idx] = dayMs[idx]! + ov;
+      }
+    }
+    if (j > di) di = j - 1;
+  }
+  return di;
+}
+
+function sweepPiecesPrefix(
+  pieces: readonly human.Span[],
+  startIdx: number,
+  endIdx: number,
+  prefixMs: Float64Array,
+  ds: Day[],
+  dayMs: Float64Array,
+): void {
+  if (startIdx >= endIdx) return;
+  let pos = startIdx;
+  for (let dayIdx = 0; dayIdx < ds.length; dayIdx++) {
+    const d = ds[dayIdx]!;
+    // First piece in [pos, endIdx) with end > d.start.
+    let lo = pos;
+    let hi = endIdx;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (pieces[mid]!.end <= d.start) lo = mid + 1;
+      else hi = mid;
+    }
+    const pFirst = lo;
+    if (pFirst >= endIdx) break;
+    if (pieces[pFirst]!.start >= d.end) {
+      pos = pFirst;
+      continue;
+    }
+    // First piece in [pFirst, endIdx) with start >= d.end.
+    lo = pFirst;
+    hi = endIdx;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (pieces[mid]!.start < d.end) lo = mid + 1;
+      else hi = mid;
+    }
+    const pLast = lo;
+    const base = dayIdx * 5;
+    if (pLast - pFirst <= 2) {
+      for (let k = pFirst; k < pLast; k++) {
+        const p = pieces[k]!;
+        const ov = (p.end < d.end ? p.end : d.end) - (p.start > d.start ? p.start : d.start);
+        if (ov > 0) {
+          const idx = base + (SOURCE_IDX[p.source] ?? 4);
+          dayMs[idx] = dayMs[idx]! + ov;
+        }
+      }
+    } else {
+      const first = pieces[pFirst]!;
+      const ovFirst = first.end - (first.start > d.start ? first.start : d.start);
+      if (ovFirst > 0) {
+        const idx = base + (SOURCE_IDX[first.source] ?? 4);
+        dayMs[idx] = dayMs[idx]! + ovFirst;
+      }
+      const midLo = (pFirst + 1) * 5;
+      const midHi = (pLast - 1) * 5;
+      dayMs[base] = dayMs[base]! + (prefixMs[midHi]! - prefixMs[midLo]!);
+      dayMs[base + 1] = dayMs[base + 1]! + (prefixMs[midHi + 1]! - prefixMs[midLo + 1]!);
+      dayMs[base + 2] = dayMs[base + 2]! + (prefixMs[midHi + 2]! - prefixMs[midLo + 2]!);
+      dayMs[base + 3] = dayMs[base + 3]! + (prefixMs[midHi + 3]! - prefixMs[midLo + 3]!);
+      dayMs[base + 4] = dayMs[base + 4]! + (prefixMs[midHi + 4]! - prefixMs[midLo + 4]!);
+      const last = pieces[pLast - 1]!;
+      const ovLast = (last.end < d.end ? last.end : d.end) - last.start;
+      if (ovLast > 0) {
+        const idx = base + (SOURCE_IDX[last.source] ?? 4);
+        dayMs[idx] = dayMs[idx]! + ovLast;
+      }
+    }
+    pos = pieces[pLast - 1]!.end > d.end ? pLast - 1 : pLast;
+  }
+}
+
+function lowerBoundTouchAt(touches: readonly ChartTouch[], lo: number, hi: number, target: number): number {
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (touches[mid]!.atMs < target) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
 
 /** Every day of the period, empty ones too: merges by route, merges not counted by why, the minutes by source. */
-export function dayList(p: Period, known?: HumanMinutes): MetricsDay[] {
-  const pieces = known && !p.touches.some((t) => t.outside) ? known.fleetdPieces : human.sessions(spans(p, () => true), human.BRIDGE_MS);
-  const bySource = new Map(human.HUMAN_SOURCES.map((s) => [s, pieces.filter((x) => x.source === s)]));
-  const perDayRows = byDay(p.rows, (r) => r.mergedMs, p.days);
-  const perDayTouches = byDay(p.touches, (t) => t.atMs, p.days);
-  return p.days.map((d, i) => {
-    const rows = perDayRows[i]!;
-    const skipped = new Map<SkipWhy, number>();
-    for (const r of rows) {
-      const why = skipOf(r);
-      if (why !== undefined) skipped.set(why, (skipped.get(why) ?? 0) + 1);
+export function dayList(p: Period, known?: HumanMinutes, touchSlice?: TouchSlice): MetricsDay[] {
+  const ds = p.days;
+  const n = ds.length;
+  if (n === 0) return [];
+
+  // Linear two-pointer sweep (or O(days * log N) prefix sums when midPrefixMs is available).
+  const dayMs = new Float64Array(n * 5);
+  if (known?.allView) {
+    const v = known.allView;
+    if (v.head.length > 0) sweepPieces(v.head, 0, v.head.length, ds, dayMs, 0);
+    if (v.midPrefixMs && v.midEnd > v.midStart) {
+      sweepPiecesPrefix(v.mid, v.midStart, v.midEnd, v.midPrefixMs, ds, dayMs);
+    } else if (v.midEnd > v.midStart) {
+      sweepPieces(v.mid, v.midStart, v.midEnd, ds, dayMs, 0);
     }
-    const dayTouches = perDayTouches[i]!;
-    const touchBySource = new Map<string, number>();
-    for (const t of dayTouches) {
+    if (v.tail.length > 0) sweepPieces(v.tail, 0, v.tail.length, ds, dayMs, 0);
+  } else {
+    const pieces =
+      known && !p.touches.some((t) => t.outside) ? known.fleetdPieces : human.sessions(spans(p, () => true), human.BRIDGE_MS);
+    sweepPieces(pieces, 0, pieces.length, ds, dayMs, 0);
+  }
+
+  // Count touches per (day, source) via prefix sums in O(days * log N) when available, else single pass.
+  const dayTouchCounts = new Int32Array(n * 5);
+  const firstStart = ds[0]!.start;
+  const lastEnd = ds[n - 1]!.end;
+  if (touchSlice?.prefixSrc) {
+    const touches = touchSlice.touches;
+    const prefix = touchSlice.prefixSrc;
+    let pos = touchSlice.start;
+    const end = touchSlice.end;
+    for (let i = 0; i < n; i++) {
+      const d = ds[i]!;
+      const lo = lowerBoundTouchAt(touches, pos, end, d.start);
+      const hi = lowerBoundTouchAt(touches, lo, end, d.end);
+      pos = hi;
+      if (hi > lo) {
+        const base = i * 5;
+        const pLo = lo * 5;
+        const pHi = hi * 5;
+        dayTouchCounts[base] = prefix[pHi]! - prefix[pLo]!;
+        dayTouchCounts[base + 1] = prefix[pHi + 1]! - prefix[pLo + 1]!;
+        dayTouchCounts[base + 2] = prefix[pHi + 2]! - prefix[pLo + 2]!;
+        dayTouchCounts[base + 3] = prefix[pHi + 3]! - prefix[pLo + 3]!;
+        dayTouchCounts[base + 4] = prefix[pHi + 4]! - prefix[pLo + 4]!;
+      }
+    }
+  } else {
+    const touches = touchSlice ? touchSlice.touches : p.touches;
+    const tStart = touchSlice ? touchSlice.start : 0;
+    const tEnd = touchSlice ? touchSlice.end : touches.length;
+    let thint = 0;
+    for (let i = tStart; i < tEnd; i++) {
+      const t = touches[i]!;
+      if (t.atMs < firstStart || t.atMs >= lastEnd) continue;
+      const idx = findDay(ds, t.atMs, thint);
+      if (idx < 0) continue;
+      thint = idx;
       const src = human.TOUCH_SOURCE[t.kind] ?? "other";
-      touchBySource.set(src, (touchBySource.get(src) ?? 0) + 1);
+      const tIdx = idx * 5 + (SOURCE_IDX[src] ?? 4);
+      dayTouchCounts[tIdx] = dayTouchCounts[tIdx]! + 1;
     }
-    return {
+  }
+
+  // Count routes and skip reasons per day in a single pass.
+  const dayRoutes = new Int32Array(n * 4);
+  const daySkips = new Int32Array(n * 3);
+  let rhint = 0;
+  for (let i = 0; i < p.rows.length; i++) {
+    const r = p.rows[i]!;
+    if (r.mergedMs < firstStart || r.mergedMs >= lastEnd) continue;
+    const idx = findDay(ds, r.mergedMs, rhint);
+    if (idx < 0) continue;
+    rhint = idx;
+    const rIdx = ROUTE_IDX[r.route];
+    if (rIdx !== undefined) {
+      const k = idx * 4 + rIdx;
+      dayRoutes[k] = dayRoutes[k]! + 1;
+    } else if (r.route === SKIPPED && r.skipWhy !== undefined) {
+      const sIdx = SKIP_IDX[r.skipWhy];
+      if (sIdx !== undefined) {
+        const k = idx * 3 + sIdx;
+        daySkips[k] = daySkips[k]! + 1;
+      }
+    }
+  }
+
+  const out: MetricsDay[] = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const d = ds[i]!;
+    const rOff = i * 4;
+    const sOff = i * 3;
+    const hOff = i * 5;
+    const notCounted: { why: SkipWhy; n: number }[] = [];
+    for (let s = 0; s < 3; s++) {
+      const cnt = daySkips[sOff + s]!;
+      if (cnt > 0) notCounted.push({ why: SKIP_ORDER[s]!, n: cnt });
+    }
+    const humanOut: { source: (typeof human.HUMAN_SOURCES)[number]; ms: number; touches: number }[] = [];
+    for (let s = 0; s < 5; s++) {
+      const ms = dayMs[hOff + s]!;
+      const touches = dayTouchCounts[hOff + s]!;
+      if (ms > 0 || touches > 0) humanOut.push({ source: human.HUMAN_SOURCES[s]!, ms: count(ms), touches: count(touches) });
+    }
+    out[i] = {
       day: dateText(d.date),
-      merged: Stats.of(rows).counts(),
-      notCounted: SKIP_ORDER.filter((w) => skipped.has(w)).map((why) => ({ why, n: count(skipped.get(why)!) })),
-      human: human.HUMAN_SOURCES.flatMap((source) => {
-        const ms = human.withinSessions(bySource.get(source)!, d.start, d.end);
-        const touches = touchBySource.get(source) ?? 0;
-        return ms > 0 || touches > 0 ? [{ source, ms: count(ms), touches: count(touches) }] : [];
-      }),
+      merged: {
+        train: dayRoutes[rOff]!,
+        fleetdByHand: dayRoutes[rOff + 1]!,
+        outside: dayRoutes[rOff + 2]!,
+        direct: dayRoutes[rOff + 3]!,
+      },
+      notCounted,
+      human: humanOut,
     };
-  });
+  }
+  return out;
 }
 
 const MACHINE_ID = /^[a-z0-9-]{1,32}$/;
@@ -392,26 +626,35 @@ export function prTouches(touches: ChartTouch[]): PrTouches {
   return out;
 }
 
+const remoteRepoCache = new Map<string, boolean>();
+
 /** A remote repository as `projects::short_remote` writes it: host, then path, no scheme, user or `.git`. */
 export function isRemoteRepo(repo: string): boolean {
+  const hit = remoteRepoCache.get(repo);
+  if (hit !== undefined) return hit;
   const slash = repo.indexOf("/");
-  if (slash < 0) return false;
-  const host = repo.slice(0, slash);
-  const path = repo.slice(slash + 1);
-  return (
-    repo.length <= 300 &&
-    host !== "" &&
-    path !== "" &&
-    !path.endsWith("/") &&
-    !repo.includes("://") &&
-    !repo.includes("//") &&
-    !repo.includes("@") &&
-    !/[\s\p{Cc}]/u.test(repo)
-  );
+  let ok = false;
+  if (slash >= 0) {
+    const host = repo.slice(0, slash);
+    const path = repo.slice(slash + 1);
+    ok =
+      repo.length <= 300 &&
+      host !== "" &&
+      path !== "" &&
+      !path.endsWith("/") &&
+      !repo.includes("://") &&
+      !repo.includes("//") &&
+      !repo.includes("@") &&
+      !/[\s\p{Cc}]/u.test(repo);
+  }
+  if (remoteRepoCache.size >= 512) remoteRepoCache.clear();
+  remoteRepoCache.set(repo, ok);
+  return ok;
 }
 
 /** At most `max` UTF-16 units, never inside a character (node/util.rs head_utf16). */
 export function headUtf16(text: string, max: number): string {
+  if (text.length <= max) return text;
   let units = 0;
   let out = "";
   for (const ch of text) {
@@ -428,6 +671,9 @@ export const line = (s: string | undefined, max: number) =>
 
 const positive = (n?: number) => (n !== undefined && Number.isInteger(n) && n > 0 ? n : undefined);
 const matching = (re: RegExp, s?: string) => (s !== undefined && re.test(s) ? s : undefined);
+
+/** Whether `mergeItem` will produce an entry for `row`. */
+export const isValidMergeRow = (row: MergeRow): boolean => routeOf(row) !== undefined && isRemoteRepo(row.repo);
 
 /** One landed change for the list; undefined for a skipped merge or a row this build can't name. */
 export function mergeItem(row: MergeRow, touches: PrTouches): MetricsMerge | undefined {
@@ -472,32 +718,35 @@ export const pairKey = (m: string, p: string) => `${m}\u0000${p}`;
 export const pairOf = (key: string): [string, string] => key.split("\u0000") as [string, string];
 
 /** One row per repo, every repo in `projects` included even with no merges, for the cross-fleet table. */
-export function repoRows(p: Period, projects: Projects): MetricsRepoRow[] {
+export function repoRows(p: Period, projects: Projects, repoHumanMs?: ReadonlyMap<string, number>): MetricsRepoRow[] {
   const byRepo = new Map<string, MergeRow[]>();
   for (const r of p.rows) {
     let list = byRepo.get(r.repo);
     if (!list) byRepo.set(r.repo, (list = []));
     list.push(r);
   }
-  // Each repo's touches, in one pass: a touch on the repo, or one with no repo in a project that has it checked out.
-  const reposOf = new Map<string, string[]>();
-  for (const [repo, refs] of projects) {
-    for (const k of refs) {
-      let list = reposOf.get(k);
-      if (!list) reposOf.set(k, (list = []));
-      list.push(repo);
+  let touchesOf: Map<string, ChartTouch[]> | undefined;
+  if (!repoHumanMs) {
+    // Each repo's touches, in one pass: a touch on the repo, or one with no repo in a project that has it checked out.
+    const reposOf = new Map<string, string[]>();
+    for (const [repo, refs] of projects) {
+      for (const k of refs) {
+        let list = reposOf.get(k);
+        if (!list) reposOf.set(k, (list = []));
+        list.push(repo);
+      }
     }
-  }
-  const touchesOf = new Map<string, ChartTouch[]>();
-  const add = (repo: string, t: ChartTouch) => {
-    let list = touchesOf.get(repo);
-    if (!list) touchesOf.set(repo, (list = []));
-    list.push(t);
-  };
-  for (const t of p.touches) {
-    if (t.outside) continue;
-    if (t.repo !== undefined) add(t.repo, t);
-    else if (t.machineId !== undefined && t.projectId !== undefined) for (const repo of reposOf.get(pairKey(t.machineId, t.projectId)) ?? []) add(repo, t);
+    touchesOf = new Map<string, ChartTouch[]>();
+    const add = (repo: string, t: ChartTouch) => {
+      let list = touchesOf!.get(repo);
+      if (!list) touchesOf!.set(repo, (list = []));
+      list.push(t);
+    };
+    for (const t of p.touches) {
+      if (t.outside) continue;
+      if (t.repo !== undefined) add(t.repo, t);
+      else if (t.machineId !== undefined && t.projectId !== undefined) for (const repo of reposOf.get(pairKey(t.machineId, t.projectId)) ?? []) add(repo, t);
+    }
   }
   const out: MetricsRepoRow[] = [];
   for (const repo of [...projects.keys()].sort()) {
@@ -505,7 +754,9 @@ export function repoRows(p: Period, projects: Projects): MetricsRepoRow[] {
     if (!isRemoteRepo(repo)) continue;
     const rows = byRepo.get(repo) ?? [];
     const s = Stats.of(rows);
-    const own = spans({ ...p, touches: touchesOf.get(repo) ?? [] }, () => true);
+    const humanMs = repoHumanMs
+      ? (repoHumanMs.get(repo) ?? 0)
+      : human.sessionsMs(spans({ ...p, touches: touchesOf!.get(repo) ?? [] }, () => true), human.BRIDGE_MS);
     out.push({
       repo,
       projects: [...refs]
@@ -518,7 +769,7 @@ export function repoRows(p: Period, projects: Projects): MetricsRepoRow[] {
       mergedPerDay: num(perDay(s, p.days)),
       n: count(s.n()),
       ...opt("orderToMergedMedianMs", median(s.orderMs)),
-      ...opt("humanPerPrMs", perPr(human.total(human.sessions(own, human.BRIDGE_MS)), s.madeByFleetd())),
+      ...opt("humanPerPrMs", perPr(humanMs, s.madeByFleetd())),
       ...opt("throughFleetdPct", s.pct() === undefined ? undefined : num(s.pct()!)),
       spark: spark(rows, p.days, (x, d) => perDay(x, d)),
     });

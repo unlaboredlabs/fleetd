@@ -433,4 +433,97 @@ describe("the hub's tools and lead call", () => {
     const resumed = await ok(key("operate"), "usage_resume", { machineId: "devbox" });
     expect([resumed.resumed, resumed.status.breaker.state]).toEqual([0, "closed"]);
   });
+
+  test("indexed startup replay matches full event replay across accounts, model switches, null threads and failures", async () => {
+    for (const scenario of ["completed_only", "mixed_markers"] as const) {
+      const { hub, clock } = kit();
+      const baseMs = clock.now();
+      const append = (ev: Omit<NewEvent, "at"> & { offsetMs?: number }) => {
+        const { offsetMs = 0, ...rest } = ev;
+        events(hub).append({ ...rest, at: isoMs(baseMs + offsetMs) });
+      };
+
+      if (scenario === "completed_only") {
+        append({ type: "thread.completed", machineId: "devbox", threadId: "t1", summary: "ok", data: { model: "claude-opus-5-5" } });
+        append({ type: "thread.completed", machineId: "devbox", summary: "no tid", data: { model: "gpt-6.3-astra" } });
+        append({ type: "thread.completed", machineId: "mac", threadId: "t2", summary: "ok", data: { usageAccount: "person-1", model: "claude-opus-5-5" } });
+      } else {
+        // Thread with thread_accounts override and mid-thread model switch (causes login collision on devbox).
+        hub.db.conn
+          .query("INSERT INTO thread_accounts (machine_id, thread_id, account) VALUES ('devbox', 't-override', 'acct-a')")
+          .run();
+        append({ type: "thread.started", machineId: "devbox", threadId: "t-override", summary: "s", data: { model: "claude-opus-5-5" }, offsetMs: 100 });
+        append({ type: "thread.started", machineId: "devbox", threadId: "t-override", summary: "s2", data: { model: "gpt-6.3-astra" }, offsetMs: 200 });
+        append({ type: "thread.started", machineId: "devbox", threadId: "t-open", summary: "s", data: { model: "claude-opus-5-5" }, offsetMs: 300 });
+        // Ordinary 'other' failure must NOT count as a creditsGone marker.
+        append({
+          type: "thread.failed",
+          machineId: "devbox",
+          threadId: "t-err",
+          summary: "err",
+          data: { model: "claude-opus-5-5", error: { class: "other", message: "network reset" } },
+          offsetMs: 400,
+        });
+        append({ type: "thread.completed", machineId: "devbox", summary: "null tid", data: { model: "gpt-6.3-astra" }, offsetMs: 500 });
+        // Marker event: creditsGone on mac, then a usage limit on devbox.
+        append({
+          type: "thread.failed",
+          machineId: "mac",
+          threadId: "t-cred",
+          summary: "credits",
+          data: { model: "claude-opus-5-5", error: { class: "other", message: "You're out of usage credits" } },
+          offsetMs: 600,
+        });
+        append({
+          type: "thread.usage_limited",
+          machineId: "devbox",
+          threadId: "t-lim",
+          summary: "limited",
+          data: {
+            model: "claude-opus-5-5",
+            error: { class: "usage_limit", message: "Claude usage limit reached." },
+            ...limitData(classifyLimit({ errorClass: "usage_limit", at: isoMs(baseMs + 700), resetAt: isoMs(baseMs + HOUR), model: "claude-opus-5-5" })!),
+          },
+          offsetMs: 700,
+        });
+      }
+
+      const fast = usage(hub);
+      await fast.drain();
+
+      // Reference replay: feed every event from events.page() into a clean UsageState using the same account map.
+      const ref = new UsageState();
+      const accountOf = (m: string, tid: string | undefined) => {
+        if (!tid) return undefined;
+        const row = hub.db.conn
+          .query<{ account: string }, [string, string]>("SELECT account FROM thread_accounts WHERE machine_id = ? AND thread_id = ?")
+          .get(m, tid);
+        return row?.account;
+      };
+      let cursor = 0;
+      while (true) {
+        const page = events(hub).page(cursor);
+        for (const ev of page.events) {
+          const acc = ev.machineId ? accountOf(ev.machineId, ev.threadId) : undefined;
+          ref.apply(ev, undefined, acc);
+        }
+        cursor = page.cursor;
+        if (!page.more) break;
+      }
+
+      const now = clock.now();
+      for (const m of ["devbox", "mac"]) {
+        expect(fast.gate(m)).toEqual(ref.gate(m, now));
+        const st = await fast.status(m, { login: "unknown" });
+        expect(st.breaker.state).toBe(ref.machines.get(m)?.breaker ? "open" : "closed");
+        expect(st.parked).toEqual(ref.countsOn(m));
+        expect(st.lastEvents).toEqual([...(ref.machines.get(m)?.lastEvents ?? [])]);
+        for (const acc of [undefined, "acct-a", "person-1", "openai:local"]) {
+          const login = acc ? `${m}\0${acc}` : m;
+          expect(fast.outOfCapacity(m, acc, "claude-opus-5-5")).toEqual(ref.outOfCapacity(login, "claude-opus-5-5", now));
+          expect(fast.outOfCapacity(m, acc, "gpt-6.3-astra")).toEqual(ref.outOfCapacity(login, "gpt-6.3-astra", now));
+        }
+      }
+    }
+  });
 });

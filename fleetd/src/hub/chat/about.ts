@@ -24,15 +24,23 @@ const keyOf = (r: ProjectRef) => `${r.machineId}/${r.projectId}`;
  * The orders each project's lead acted on, as its calls came: kept in memory, so a hub restart mid-turn forgets the
  * turn's touches and its messages fall back to the person the turn answered.
  */
-const touches = (hub: Hub) => hub.area("chat_about_touches", () => new Map<string, Touch[]>());
+const touchesState = (hub: Hub) =>
+  hub.area("chat_about_touches_state", () => ({ map: new Map<string, Touch[]>(), version: 0 }));
+
+/** Monotonic version incremented whenever `touched()` records a lead action in memory. */
+export const touchesVersion = (hub: Hub): number => touchesState(hub).version;
+
+/** The orders `r`'s lead acted on in memory, for batched `requests_list` attribution. */
+export const touchesOf = (hub: Hub, r: ProjectRef): readonly Touch[] => touchesState(hub).map.get(keyOf(r)) ?? [];
 
 /** The lead of `r` acted on `workstreamId` (one of TOUCHING_OPS). */
 export function touched(hub: Hub, r: ProjectRef, workstreamId: WorkstreamId, atMs = nowMs(hub.clock)): void {
-  const map = touches(hub);
+  const state = touchesState(hub);
   const key = keyOf(r);
-  const kept = (map.get(key) ?? []).filter((t) => atMs - t.atMs < TOUCH_KEPT_MS);
+  const kept = (state.map.get(key) ?? []).filter((t) => atMs - t.atMs < TOUCH_KEPT_MS);
   kept.push({ workstreamId, atMs });
-  map.set(key, kept);
+  state.map.set(key, kept);
+  state.version += 1;
 }
 
 /** The order a lead call names: its result's or its own `workstreamId`, an `order:` sink's, or its task's. */
@@ -106,7 +114,7 @@ export function turnOrders(
   const thread = knownThread === undefined ? leadThread(hub, r) : (knownThread ?? undefined);
   if (thread === undefined) return [];
   const { since: fromMs } = window ?? runWindow(hub.db, r, thread.threadId, atMs);
-  const calls = touches(hub).get(keyOf(r)) ?? [];
+  const calls = touchesState(hub).map.get(keyOf(r)) ?? [];
   if (!calls.some((touch) => touch.atMs > fromMs)) {
     const wake = hub.db.all(
       `SELECT 1 FROM events INDEXED BY events_lead_woken_order

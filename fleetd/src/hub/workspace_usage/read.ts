@@ -172,7 +172,19 @@ export async function read(q: Read, i: Inputs): Promise<WorkspaceUsageOutput> {
   return (await readWithFacts(q, i)).out;
 }
 
+const WEEK_MS = 7 * DAY_MS;
+
+export type WeekSliver = { week: number; rows: Rows["facts"] };
+
+export type WeekCache = {
+  curWeeks: Map<number, Rows["facts"]>;
+  prevWeeks: Map<number, Rows["facts"]>;
+  curSlivers: Map<string, WeekSliver>;
+  prevSlivers: Map<string, WeekSliver>;
+};
+
 function counts(q: Read, prevSince: number, since: number, until: number) {
+  const hi = Math.trunc((until > since ? until - 1 : until) / WEEK_MS);
   return q<Rows["facts"][number]>(
     `WITH grouped AS (
        SELECT kind, machine_id, project_id, person_id, workstream_id, COUNT(*) AS n
@@ -186,82 +198,281 @@ function counts(q: Read, prevSince: number, since: number, until: number) {
      GROUP BY f.kind, m, p, who
      UNION ALL
      SELECT kind, '', '', NULL, 0, COUNT(*) FROM usage_facts WHERE at_ms >= ?2 AND at_ms < ?1 GROUP BY kind`,
-    [since, prevSince, until, Math.trunc(since / (7 * DAY_MS)), Math.trunc(until / (7 * DAY_MS))],
+    [since, prevSince, until, Math.trunc(since / WEEK_MS), hi],
   );
+}
+
+function countsCurRange(q: Read, from: number, to: number) {
+  if (to <= from) return Promise.resolve([] as Rows["facts"]);
+  return q<Rows["facts"][number]>(
+    `WITH grouped AS (
+       SELECT kind, machine_id, project_id, person_id, workstream_id, COUNT(*) AS n
+       FROM usage_facts INDEXED BY usage_fact_groups
+       WHERE at_ms / 604800000 BETWEEN ?3 AND ?4 AND at_ms >= ?1 AND at_ms < ?2
+       GROUP BY at_ms / 604800000, kind, machine_id, project_id, person_id, workstream_id
+     )
+     SELECT f.kind, f.machine_id AS m, f.project_id AS p, COALESCE(f.person_id, o.person_id) AS who, 1 AS cur, SUM(f.n) AS n
+     FROM grouped f
+     LEFT JOIN usage_facts o ON f.person_id IS NULL AND f.kind IN ('agent', 'failed', 'stopped') AND o.kind = 'order' AND o.key = f.workstream_id
+     GROUP BY f.kind, m, p, who`,
+    [from, to, Math.trunc(from / WEEK_MS), Math.trunc((to - 1) / WEEK_MS)],
+  );
+}
+
+function countsCurWeeks(q: Read, weeks: number[]) {
+  if (weeks.length === 0) return Promise.resolve([] as (Rows["facts"][number] & { w: number })[]);
+  return q<Rows["facts"][number] & { w: number }>(
+    `WITH grouped AS (
+       SELECT at_ms / 604800000 AS w, kind, machine_id, project_id, person_id, workstream_id, COUNT(*) AS n
+       FROM usage_facts INDEXED BY usage_fact_groups
+       WHERE at_ms / 604800000 IN (SELECT value FROM json_each(?1))
+       GROUP BY at_ms / 604800000, kind, machine_id, project_id, person_id, workstream_id
+     )
+     SELECT f.w, f.kind, f.machine_id AS m, f.project_id AS p, COALESCE(f.person_id, o.person_id) AS who, 1 AS cur, SUM(f.n) AS n
+     FROM grouped f
+     LEFT JOIN usage_facts o ON f.person_id IS NULL AND f.kind IN ('agent', 'failed', 'stopped') AND o.kind = 'order' AND o.key = f.workstream_id
+     GROUP BY f.w, f.kind, m, p, who`,
+    [JSON.stringify(weeks)],
+  );
+}
+
+function countsPrevRange(q: Read, from: number, to: number) {
+  if (to <= from) return Promise.resolve([] as Rows["facts"]);
+  return q<Rows["facts"][number]>(
+    `SELECT kind, '' AS m, '' AS p, NULL AS who, 0 AS cur, COUNT(*) AS n
+     FROM usage_facts INDEXED BY usage_fact_groups
+     WHERE at_ms / 604800000 BETWEEN ?3 AND ?4 AND at_ms >= ?1 AND at_ms < ?2
+     GROUP BY kind`,
+    [from, to, Math.trunc(from / WEEK_MS), Math.trunc((to - 1) / WEEK_MS)],
+  );
+}
+
+function countsPrevWeeks(q: Read, weeks: number[]) {
+  if (weeks.length === 0) return Promise.resolve([] as (Rows["facts"][number] & { w: number })[]);
+  return q<Rows["facts"][number] & { w: number }>(
+    `SELECT at_ms / 604800000 AS w, kind, '' AS m, '' AS p, NULL AS who, 0 AS cur, COUNT(*) AS n
+     FROM usage_facts INDEXED BY usage_fact_groups
+     WHERE at_ms / 604800000 IN (SELECT value FROM json_each(?1))
+     GROUP BY at_ms / 604800000, kind`,
+    [JSON.stringify(weeks)],
+  );
+}
+
+function cachedSliver(
+  slivers: Map<string, WeekSliver>,
+  from: number,
+  to: number,
+  load: (from: number, to: number) => Promise<Rows["facts"]>,
+): Promise<Rows["facts"]> {
+  if (to <= from) return Promise.resolve([] as Rows["facts"]);
+  const key = `${from}:${to}`;
+  const hit = slivers.get(key);
+  if (hit) return Promise.resolve(hit.rows);
+  const week = Math.trunc(from / WEEK_MS);
+  return load(from, to).then((rows) => {
+    if (slivers.size >= 64) slivers.clear();
+    slivers.set(key, { week, rows });
+    return rows;
+  });
+}
+
+async function countsWithWeeks(q: Read, prevSince: number, since: number, until: number, cache: WeekCache): Promise<Rows["facts"]> {
+  if (prevSince < 0 || since < 0 || until <= since) return counts(q, prevSince, since, until);
+  const cFirst = Math.ceil(since / WEEK_MS);
+  const cLast = Math.floor(until / WEEK_MS);
+  const pFirst = Math.ceil(prevSince / WEEK_MS);
+  const pLast = Math.floor(since / WEEK_MS);
+
+  const missingCur: number[] = [];
+  if (cFirst < cLast) {
+    for (let w = cFirst; w < cLast; w++) if (!cache.curWeeks.has(w)) missingCur.push(w);
+  }
+  const missingPrev: number[] = [];
+  if (pFirst < pLast) {
+    for (let w = pFirst; w < pLast; w++) if (!cache.prevWeeks.has(w)) missingPrev.push(w);
+  }
+
+  const [curMissingRows, curLeft, curRight, prevMissingRows, prevLeft, prevRight] = await Promise.all([
+    countsCurWeeks(q, missingCur),
+    cFirst <= cLast
+      ? cachedSliver(cache.curSlivers, since, cFirst * WEEK_MS, (a, b) => countsCurRange(q, a, b))
+      : cachedSliver(cache.curSlivers, since, until, (a, b) => countsCurRange(q, a, b)),
+    cFirst <= cLast
+      ? cachedSliver(cache.curSlivers, cLast * WEEK_MS, until, (a, b) => countsCurRange(q, a, b))
+      : Promise.resolve([] as Rows["facts"]),
+    countsPrevWeeks(q, missingPrev),
+    pFirst <= pLast
+      ? cachedSliver(cache.prevSlivers, prevSince, pFirst * WEEK_MS, (a, b) => countsPrevRange(q, a, b))
+      : cachedSliver(cache.prevSlivers, prevSince, since, (a, b) => countsPrevRange(q, a, b)),
+    pFirst <= pLast
+      ? cachedSliver(cache.prevSlivers, pLast * WEEK_MS, since, (a, b) => countsPrevRange(q, a, b))
+      : Promise.resolve([] as Rows["facts"]),
+  ]);
+
+  if (missingCur.length > 0) {
+    if (cache.curWeeks.size > 128) cache.curWeeks.clear();
+    const byW = new Map<number, Rows["facts"]>();
+    for (const w of missingCur) byW.set(w, []);
+    for (const r of curMissingRows) {
+      byW.get(r.w)!.push({ kind: r.kind, m: r.m, p: r.p, who: r.who, cur: 1, n: r.n });
+    }
+    for (const [w, list] of byW) cache.curWeeks.set(w, list);
+  }
+  if (missingPrev.length > 0) {
+    if (cache.prevWeeks.size > 128) cache.prevWeeks.clear();
+    const byW = new Map<number, Rows["facts"]>();
+    for (const w of missingPrev) byW.set(w, []);
+    for (const r of prevMissingRows) {
+      byW.get(r.w)!.push({ kind: r.kind, m: "", p: "", who: null, cur: 0, n: r.n });
+    }
+    for (const [w, list] of byW) cache.prevWeeks.set(w, list);
+  }
+
+  const curMerged = new Map<string, Rows["facts"][number]>();
+  const addCur = (list: Rows["facts"]) => {
+    for (let k = 0; k < list.length; k++) {
+      const r = list[k]!;
+      const key = `${r.kind}\u0000${r.m}\u0000${r.p}\u0000${r.who ?? ""}`;
+      const prev = curMerged.get(key);
+      if (prev) prev.n += r.n;
+      else curMerged.set(key, { kind: r.kind, m: r.m, p: r.p, who: r.who, cur: 1, n: r.n });
+    }
+  };
+  addCur(curLeft);
+  if (cFirst < cLast) {
+    for (let w = cFirst; w < cLast; w++) addCur(cache.curWeeks.get(w) ?? []);
+  }
+  addCur(curRight);
+
+  const prevMerged = new Map<Kind, number>();
+  const addPrev = (list: Rows["facts"]) => {
+    for (let k = 0; k < list.length; k++) {
+      const r = list[k]!;
+      prevMerged.set(r.kind, (prevMerged.get(r.kind) ?? 0) + r.n);
+    }
+  };
+  addPrev(prevLeft);
+  if (pFirst < pLast) {
+    for (let w = pFirst; w < pLast; w++) addPrev(cache.prevWeeks.get(w) ?? []);
+  }
+  addPrev(prevRight);
+
+  const out: Rows["facts"] = [...curMerged.values()];
+  for (const [kind, n] of prevMerged) out.push({ kind, m: "", p: "", who: null, cur: 0, n });
+  return out;
 }
 
 export type Rollups = Pick<Rows, "fleetMs" | "botMs" | "personMs">;
 
+function perDayRange(q: Read, from: number, to: number) {
+  if (to <= from) return Promise.resolve([] as Rows["perDay"]);
+  return q<Rows["perDay"][number]>(
+    `WITH RECURSIVE weeks(week) AS (
+       SELECT ?1 / 604800000 UNION ALL SELECT week + 1 FROM weeks WHERE week < ?3 / 604800000
+     )
+     SELECT kind, at_ms AS at FROM weeks CROSS JOIN usage_facts INDEXED BY usage_fact_groups
+     WHERE at_ms / 604800000 = week AND kind IN ('order', 'failed', 'stopped') AND at_ms >= ?1 AND at_ms < ?2`,
+    [from, to, to - 1],
+  );
+}
+
 export async function readWithFacts(
   q: Read,
   i: Inputs,
-  cached?: { cutoff: number; history?: Rows["facts"]; recent?: Rows["facts"]; review?: WorkspaceUsageReview; rollups?: Rollups },
+  cached?: {
+    cutoff: number;
+    frame?: Frame;
+    weekCache?: WeekCache;
+    history?: Rows["facts"];
+    recent?: Rows["facts"];
+    perDayHistory?: Rows["perDay"];
+    perDayRecent?: Rows["perDay"];
+    merges?: Rows["merges"];
+    keyFallbacks?: NonNullable<Rows["keyFallbacks"]>;
+    now?: Rows["now"];
+    review?: WorkspaceUsageReview;
+    rollups?: Partial<Rollups>;
+  },
 ) {
-  const frame = period(i);
+  const frame = cached?.frame ?? period(i);
   const { since, prevSince, until } = frame;
   const cutoff = cached?.cutoff ?? until;
+  const perCutoff = Math.max(since, Math.min(cutoff, until));
   const [allMin, allMax] = dayRange(frame.allDays);
   const [perMin, perMax] = dayRange(frame.periodDays);
-  const [history, perDay, merges, fleetMs, botMs, personMs, now, keyFallbacks, reviewSpans, recent] = await Promise.all([
-    cached?.history ?? counts(q, prevSince, since, cutoff),
-    q<Rows["perDay"][number]>(
-      `WITH RECURSIVE weeks(week) AS (
-         SELECT ?1 / 604800000 UNION ALL SELECT week + 1 FROM weeks WHERE week < ?2 / 604800000
-       )
-       SELECT kind, at_ms AS at FROM weeks CROSS JOIN usage_facts INDEXED BY usage_fact_groups
-       WHERE at_ms / 604800000 = week AND kind IN ('order', 'failed', 'stopped') AND at_ms >= ?1 AND at_ms < ?2`,
-      [since, until],
-    ),
-    q<Rows["merges"][number]>(
-      `SELECT mm.machine_id AS m, mm.project_id AS p, o.person_id AS who, mm.merged_ms AS at, mm.requested_ms AS req
-       FROM metric_merges mm LEFT JOIN usage_facts o ON o.kind = 'order' AND o.key = mm.workstream_id
-       WHERE mm.merged_ms >= ?1 AND mm.merged_ms < ?2 AND ${THROUGH_FLEETD}`,
-      [prevSince, until],
-    ),
-    cached?.rollups?.fleetMs ?? q<Rows["fleetMs"][number]>(
-      `SELECT r.day, SUM(r.ms) AS ms FROM time_rollups r
-       WHERE r.scope = 'fleet' AND r.day >= ?1 AND r.day <= ?2 AND ${WORKING} GROUP BY r.day`,
-      [allMin, allMax],
-    ),
-    cached?.rollups?.botMs ?? q<Rows["botMs"][number]>(
-      `SELECT r.scope_id AS key, SUM(r.ms) AS ms FROM time_rollups r
-       WHERE r.scope = 'project' AND r.day >= ?1 AND r.day <= ?2 AND ${WORKING} GROUP BY r.scope_id`,
-      [perMin, perMax],
-    ),
-    cached?.rollups?.personMs ?? q<Rows["personMs"][number]>(
-      `SELECT o.person_id AS who, SUM(r.ms) AS ms FROM time_rollups r
-       JOIN usage_facts o ON o.kind = 'order' AND o.key = r.scope_id
-       WHERE r.scope = 'order' AND r.day >= ?1 AND r.day <= ?2 AND ${WORKING} AND o.person_id IS NOT NULL GROUP BY o.person_id`,
-      [perMin, perMax],
-    ),
-    q<Rows["now"][number]>(
-      `SELECT (SELECT COUNT(*) FROM tasks WHERE state = 'queued') AS queued, (SELECT COUNT(*) FROM tasks WHERE state = 'running') AS running,
-         (SELECT COUNT(*) FROM requests WHERE state IN ('open', 'approved') AND state = 'open') AS waiting`,
-      [],
-    ),
-    q<NonNullable<Rows["keyFallbacks"]>[number]>(
-      `SELECT created_ms AS at, machine_id AS m, json_extract(data, '$.projectId') AS p, json_extract(data, '$.data') AS data FROM events
-       WHERE type = 'usage.key_fallback' AND created_ms >= ?1 AND created_ms <= ?2 ORDER BY seq DESC LIMIT ${KEY_FALLBACKS}`,
-      [until - KEY_FALLBACK_DAYS * DAY_MS, until],
-    ),
-    cached?.review ? [] : q<ReviewSpanRow>(
-      `SELECT COALESCE(json_extract(s.extra, '$.model'), p.model) AS model, s.profile,
-              MAX(0, COALESCE(s.end_ms, s.start_ms) - s.start_ms) AS ms, s.extra
-       FROM time_spans s LEFT JOIN profiles p ON p.name = s.profile
-       WHERE s.start_ms >= ?1 AND s.start_ms < ?2 AND s.role = 'reviewer' AND s.kind = 1`,
-      [since, until],
-    ),
-    cached?.recent ?? (cutoff < until ? counts(q, cutoff, cutoff, until) : []),
+  const [history, perDayHistory, perDayRecent, merges, fleetMs, botMs, personMs, now, keyFallbacks, reviewSpans, recent] = await Promise.all([
+    cached?.history ?? (cached?.weekCache ? countsWithWeeks(q, prevSince, since, cutoff, cached.weekCache) : counts(q, prevSince, since, cutoff)),
+    cached?.perDayHistory ?? perDayRange(q, since, perCutoff),
+    cached?.perDayRecent ?? perDayRange(q, perCutoff, until),
+    cached?.merges ??
+      q<Rows["merges"][number]>(
+        `SELECT mm.machine_id AS m, mm.project_id AS p, o.person_id AS who, mm.merged_ms AS at, mm.requested_ms AS req
+         FROM metric_merges mm LEFT JOIN usage_facts o ON o.kind = 'order' AND o.key = mm.workstream_id
+         WHERE mm.merged_ms >= ?1 AND mm.merged_ms < ?2 AND ${THROUGH_FLEETD}`,
+        [prevSince, until],
+      ),
+    cached?.rollups?.fleetMs ??
+      q<Rows["fleetMs"][number]>(
+        `SELECT r.day, SUM(r.ms) AS ms FROM time_rollups r
+         WHERE r.scope = 'fleet' AND r.day >= ?1 AND r.day <= ?2 AND ${WORKING} GROUP BY r.day`,
+        [allMin, allMax],
+      ),
+    cached?.rollups?.botMs ??
+      q<Rows["botMs"][number]>(
+        `SELECT r.scope_id AS key, SUM(r.ms) AS ms FROM time_rollups r
+         WHERE r.scope = 'project' AND r.day >= ?1 AND r.day <= ?2 AND ${WORKING} GROUP BY r.scope_id`,
+        [perMin, perMax],
+      ),
+    cached?.rollups?.personMs ??
+      q<Rows["personMs"][number]>(
+        `SELECT o.person_id AS who, SUM(r.ms) AS ms FROM time_rollups r
+         JOIN usage_facts o ON o.kind = 'order' AND o.key = r.scope_id
+         WHERE r.scope = 'order' AND r.day >= ?1 AND r.day <= ?2 AND ${WORKING} AND o.person_id IS NOT NULL GROUP BY o.person_id`,
+        [perMin, perMax],
+      ),
+    cached?.now ??
+      q<Rows["now"][number]>(
+        `SELECT (SELECT COUNT(*) FROM tasks WHERE state = 'queued') AS queued, (SELECT COUNT(*) FROM tasks WHERE state = 'running') AS running,
+           (SELECT COUNT(*) FROM requests WHERE state IN ('open', 'approved') AND state = 'open') AS waiting`,
+        [],
+      ),
+    cached?.keyFallbacks ??
+      q<NonNullable<Rows["keyFallbacks"]>[number]>(
+        `SELECT created_ms AS at, machine_id AS m, json_extract(data, '$.projectId') AS p, json_extract(data, '$.data') AS data FROM events
+         WHERE type = 'usage.key_fallback' AND created_ms >= ?1 AND created_ms <= ?2 ORDER BY seq DESC LIMIT ${KEY_FALLBACKS}`,
+        [until - KEY_FALLBACK_DAYS * DAY_MS, until],
+      ),
+    cached?.review
+      ? []
+      : q<ReviewSpanRow>(
+          `SELECT COALESCE(json_extract(s.extra, '$.model'), p.model) AS model, s.profile,
+                  MAX(0, COALESCE(s.end_ms, s.start_ms) - s.start_ms) AS ms, s.extra
+           FROM time_spans s LEFT JOIN profiles p ON p.name = s.profile
+           WHERE s.start_ms >= ?1 AND s.start_ms < ?2 AND s.role = 'reviewer' AND s.kind = 1`,
+          [since, until],
+        ),
+    cached?.recent ?? (cutoff < until ? countsCurRange(q, cutoff, until) : []),
   ]);
   const facts = history.concat(recent);
-  if (recent.length) facts.sort((left, right) => {
-    for (const key of ["kind", "m", "p"] as const) {
-      if (left[key] !== right[key]) return left[key] < right[key] ? -1 : 1;
-    }
-    return 0;
-  });
+  if (recent.length)
+    facts.sort((left, right) => {
+      for (const key of ["kind", "m", "p"] as const) {
+        if (left[key] !== right[key]) return left[key] < right[key] ? -1 : 1;
+      }
+      return 0;
+    });
+  const perDay = perDayRecent.length ? perDayHistory.concat(perDayRecent) : perDayHistory;
   const rollups = { fleetMs, botMs, personMs };
-  return { history, recent, rollups, out: assemble({ facts, perDay, merges, ...rollups, now, keyFallbacks, reviewSpans }, i, frame, cached?.review) };
+  return {
+    history,
+    recent,
+    rollups,
+    perDayHistory,
+    perDayRecent,
+    merges,
+    keyFallbacks,
+    out: assemble({ facts, perDay, merges, ...rollups, now, keyFallbacks, reviewSpans }, i, frame, cached?.review),
+  };
 }
 
 /** The page's answer from the rows: the same figures wherever the rows came from. */
@@ -302,8 +513,11 @@ export function assemble(rows: Rows, i: Inputs, frame: Frame, review = reviewUsa
 
   const days: WorkspaceUsageDay[] = dates.map((d) => ({ agentMs: 0, date: dateText(d), failed: 0, merged: 0, orders: 0 }));
   const dayOf = (ms: number) => {
-    for (let k = bounds.length - 1; k >= 0; k--) if (ms >= bounds[k]![0]!) return k;
-    return -1;
+    if (ms < since || bounds.length === 0) return -1;
+    let k = Math.min(bounds.length - 1, Math.floor((ms - since) / DAY_MS));
+    while (k > 0 && ms < bounds[k]![0]!) k--;
+    while (k + 1 < bounds.length && ms >= bounds[k + 1]![0]!) k++;
+    return k;
   };
   for (const r of perDay) {
     const day = days[dayOf(r.at)];

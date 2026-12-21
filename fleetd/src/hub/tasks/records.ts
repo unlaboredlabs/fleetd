@@ -534,6 +534,38 @@ export const TaskRecords = {
     );
   },
 
+  /** Queued, running and idle tasks for several projects in one query, grouped by `${machineId}\0${projectId}`, newest first. */
+  liveMany(db: Database, projects: readonly ProjectRef[], limitPerProject: number): Map<string, Task[]> {
+    const out = new Map<string, Task[]>();
+    if (projects.length === 0) return out;
+    const pairs = projects.map((p) => [p.machineId, p.projectId]);
+    const rows = db
+      .query<{ machine_id: string; project_id: string; data: string }, [string]>(
+        `SELECT machine_id, project_id, data FROM tasks
+           WHERE (machine_id, project_id) IN (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?1))
+             AND state IN ('queued', 'running', 'idle')
+           ORDER BY n DESC`,
+      )
+      .all(JSON.stringify(pairs));
+    const kept: { key: string; data: string }[] = [];
+    const counts = new Map<string, number>();
+    for (const row of rows) {
+      const k = `${row.machine_id}\u0000${row.project_id}`;
+      const c = counts.get(k) ?? 0;
+      if (c >= limitPerProject) continue;
+      counts.set(k, c + 1);
+      kept.push({ key: k, data: row.data });
+    }
+    const decoded = decodeMany(db, kept);
+    for (let i = 0; i < kept.length; i++) {
+      const k = kept[i]!.key;
+      let list = out.get(k);
+      if (!list) out.set(k, (list = []));
+      list.push(decoded[i]!);
+    }
+    return out;
+  },
+
   /** The project's tasks by state. */
   counts(db: Database, r: ProjectRef): TaskCounts {
     const counts: TaskCounts = { queued: 0, running: 0, idle: 0, done: 0, failed: 0, cancelled: 0 };

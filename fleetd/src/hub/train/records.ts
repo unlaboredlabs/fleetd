@@ -211,6 +211,26 @@ export class ChangeRecords {
       .map((row) => decode(row.data));
   }
 
+  /** First unlanded Change in `states` per repo (by train order), in one query over `changes_unlanded`. */
+  firstInTrains(states: ChangeState[]): Map<string, Change> {
+    const valid = states.filter((s) => parseState(s) !== undefined && !TERMINAL_STATES.includes(s));
+    const out = new Map<string, Change>();
+    if (valid.length === 0) return out;
+    const rows = this.db.conn
+      .query<{ repo: string; data: string }, [string]>(
+        `SELECT repo, data FROM changes INDEXED BY changes_unlanded
+           WHERE state NOT IN ('merged', 'refused', 'abandoned')
+             AND state IN (SELECT value FROM json_each(?1))
+           ORDER BY train_order, n`,
+      )
+      .all(JSON.stringify(valid));
+    for (const row of rows) {
+      const k = row.repo.toLowerCase();
+      if (!out.has(k)) out.set(k, decode(row.data));
+    }
+    return out;
+  }
+
   /**
    * Newest first. Only the given filters are in the query, so a bot's are read through `changes_by_project`; an
    * `?1 IS NULL OR` term for an absent one kept SQLite off every index, walking every Change from the newest.

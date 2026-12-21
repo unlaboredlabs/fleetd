@@ -61,6 +61,8 @@ export type UsageLog = {
 export type UsageDeps = {
   events: UsageLog;
   replayPage?: (after: number, limit: number) => WaitResult;
+  /** Optional prefix fast-path before the first usage marker event; returns the cursor folded up to and whether the log is done. */
+  replayFast?: (state: UsageState, replayAccounts?: Map<string, string>) => { cursor: number; done: boolean } | undefined;
   /** The write queue's send of the `usage.continue` prompt, delivered once per `clientMessageId`. Throws when not. */
   sendContinue(thread: ThreadKey, clientMessageId: string, queueTask: boolean): Promise<void | "queued">;
   /** A task's thread (with its kind and id) or a lead's current thread; undefined for any other thread. */
@@ -127,7 +129,13 @@ export class Usage {
       let cursor = 0;
       let since = performance.now();
       const replayAccounts = this.deps.allAccounts?.();
-      for (;;) {
+      const fast = this.deps.replayFast?.(this.state, replayAccounts);
+      let done = false;
+      if (fast) {
+        cursor = fast.cursor;
+        done = fast.done;
+      }
+      while (!done) {
         const page = this.deps.replayPage?.(cursor, 2000) ?? await this.deps.events.wait({ cursor, types: REPLAYED, timeoutSec: 0, limit: 2000 });
         for (const event of page.events) this.apply(event, replayAccounts);
         cursor = page.cursor;
