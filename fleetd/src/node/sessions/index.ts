@@ -1130,17 +1130,13 @@ export class SessionService {
   }
 
   /** Loads a session and its runs, applies `f`, settles the summary and commits, then sends what changed. */
-  update<R>(id: string, f: (c: Change) => R): R {
-    return this.#change(id, undefined, f);
-  }
-
-  #change<R>(id: string, turn: string | undefined, f: (c: Change) => R): R {
+  update<R>(id: string, f: (c: Change) => R, turnId?: string): R {
     // One transaction: the change's own rows (a message, an item) and the session's with its runs land together, so a
     // node that dies part way through finds the change made or not, never a message whose run was never stored.
     const receipts: MachineEventFrame[] = [];
     const { c, out, changed, frame } = this.store.tx(() => {
       const row = this.#session(id);
-      const runs = turn === undefined ? this.store.runs(id) : this.store.turnRuns(id, turn);
+      const runs = turnId === undefined ? this.store.runs(id) : this.store.turnRuns(id, turnId);
       const before = { summary: JSON.stringify({ ...row.summary, updatedAt: "" }), runs: runs.map((r) => JSON.stringify(r)), updatedAt: row.summary.updatedAt };
       // The receipt log and the pending tags advance together. An adopting node sees both or neither.
       const steers = new Steers((r) => receipts.push(this.store.appendEvent({ type: "steer", ...r })), row.local.steerTracks);
@@ -2124,7 +2120,7 @@ export class SessionService {
     if (session && (session.local.superseded || this.#hasSuccessor(session))) throw invalid(`session ${id} was superseded by a newer thread`);
     const live = this.#live.get(id);
     let moved = false;
-    const recorded = this.#change(id, runId, (c): { again: boolean } | { queued: boolean; held?: true } => {
+    const recorded = this.update(id, (c): { again: boolean } | { queued: boolean; held?: true } => {
       const known = c.runs.find((r) => r.id === runId);
       if (known && this.#gated(c.row) && (known.status === "failed" || known.status === "interrupted")) throw invalid("Bench run failed or was interrupted");
       if (known) return { again: known.status === "queued" };
@@ -2169,7 +2165,7 @@ export class SessionService {
         }
       }
       return { queued };
-    });
+    }, runId);
     if ("again" in recorded) {
       const same = this.store.message(id, runId)?.text === text;
       return { queued: recorded.again, ...(same ? {} : { differentText: true }) };
@@ -3218,7 +3214,7 @@ exec /bin/sh "$@"
             secrets = live.secrets = this.#secrets(this.#session(id));
             masker = maskerNow();
             live.ending = undefined;
-            this.#change(id, started, (c) => {
+            this.update(id, (c) => {
               c.row.local.pumpRunId = started;
               c.steers.started(started, started, providerOfModel(c.row.summary.model) === "openai");
               let run = c.runs.find((r) => r.id === started);
@@ -3229,7 +3225,7 @@ exec /bin/sh "$@"
               }
               state.started(c.runs, run, c.at);
               this.#dropRunOut(c, live);
-            });
+            }, started);
             break;
           }
           case "Joined":
@@ -3254,7 +3250,7 @@ exec /bin/sh "$@"
             break;
           case "AssistantText":
             if (delta?.messageId === body.message_id) delta = undefined;
-            this.#change(id, runId, (c) => {
+            this.update(id, (c) => {
               const prior = this.store.message(id, body.message_id);
               if (!prior || prior.runId === runId) c.steers.text(runId, body.message_id, body.text);
               const message: ThreadMessage = prior
@@ -3262,7 +3258,7 @@ exec /bin/sh "$@"
                 : { id: body.message_id, ...(runId ? { runId } : {}), role: "assistant", text: body.text, createdAt: c.at };
               c.row.summary.latestAssistantTail = state.assistantTail(message.text);
               this.#putMessage(c, message);
-            });
+            }, runId);
             break;
           case "Item": {
             const item = body as ThreadItem;
@@ -3276,7 +3272,7 @@ exec /bin/sh "$@"
             } else {
               this.#step(live, item);
               this.#watching(id, live, item);
-              this.#change(id, runId, (c) => this.#putItem(c, item));
+              this.update(id, (c) => this.#putItem(c, item), runId);
               if (item.status === "completed" || item.status === "failed") this.onItemEnded?.(id, item);
             }
             break;
@@ -3491,7 +3487,7 @@ exec /bin/sh "$@"
     const cause = live.ending ?? (this.#stopping ? ({ kind: "node_stopping" } as const) : undefined);
     const end = state.runEnd(outcome, cause, false);
     const endedBy = cause && state.causeEndedBy(cause);
-    this.#change(id, retried ? undefined : runId, (c) => {
+    this.update(id, (c) => {
       const at = state.ending(c.runs, runId);
       const root = at === undefined ? undefined : c.runs[at];
       const turn = root ? [root, ...joinedRuns(c.runs, root.id)] : [];
@@ -3541,7 +3537,7 @@ exec /bin/sh "$@"
       // not cut off, so it stays kept until that turn starts.
       if (typeof outcome === "object" && "Completed" in outcome) this.#dropRunOut(c, live, untold);
       if (!c.runs.some((r) => isActive(r.status))) this.#cancelPending(c);
-    });
+    }, retried ? undefined : runId);
   }
 
   #exited(id: string, live: Live, exit: state.ExitInfo): void {
