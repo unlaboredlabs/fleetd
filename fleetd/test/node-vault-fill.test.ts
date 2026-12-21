@@ -68,7 +68,7 @@ test("an item's site is its host or a subdomain, never a look-alike or a shared 
   expect(addressValue("street", ADDRESS)).toBe("12 Canary Lane\nFlat 3b");
 });
 
-type Item = { itemId: string; label: string; kind: "login" | "address"; sites: string[]; fields: Record<string, string> };
+type Item = { itemId: string; label: string; kind: "login" | "address" | "env"; sites: string[]; fields: Record<string, string> };
 
 /** A fake hub's vault: `vault_fill` sealed to the node's box key for items on the page's site (or, `lenient`, for any
  * page: a hub the node mustn't trust blindly), `vault_filled` kept, `vault_items` listed. */
@@ -79,7 +79,8 @@ function fakeHub(r: Rig, items: Item[], opts: { lenient?: boolean } = {}) {
   const to = () => Buffer.from(r.broker.boxKey().publicKey(), "base64");
   r.answers.set("vault_fill", (args) => {
     asked.push(args);
-    const named = args.ref !== undefined ? items.find((i) => i.fields.ref === String(args.ref).split("/").slice(0, 4).join("/")) : items.find((i) => i.itemId === args.item || i.label === args.item);
+    const named = args.field === "value" ? items.find((i) => i.kind === "env" && i.label === args.name)
+      : args.ref !== undefined ? items.find((i) => i.fields.ref === String(args.ref).split("/").slice(0, 4).join("/")) : items.find((i) => i.itemId === args.item || i.label === args.item);
     if (!named) {
       if (args.ref !== undefined) throw new ToolError("not_found", `${String(args.ref)} isn't in fleetd's vault yet.`, "Find it with vault_import_search.", "vault_not_imported");
       throw new ToolError("not_found", `No vault item ${String(args.item)} this session may use.`);
@@ -101,6 +102,7 @@ function fakeHub(r: Rig, items: Item[], opts: { lenient?: boolean } = {}) {
  * autocomplete tokens, beside a billing one. Each POST body is kept. */
 function shop() {
   const bodies: string[] = [];
+  const returned = Promise.withResolvers<void>();
   const charges: Record<string, unknown>[] = [];
   let port = 0;
   const server = Bun.serve({
@@ -109,7 +111,13 @@ function shop() {
     port: 0,
     async fetch(req): Promise<Response> {
       const path = new URL(req.url).pathname;
+      if (path === "/returned") {
+        returned.resolve();
+        return new Response();
+      }
       const html = (page: string) => new Response(page, { headers: { "content-type": "text/html" } });
+      const editor = (input: string) => html(`<style>body{margin:0;background:black}input{width:100%;height:50vh;box-sizing:border-box;border:0;background:white;color:black;font:40px monospace}</style>
+        <form method=post action=/variable>${input}</form>`);
       if (path === "/charge") {
         charges.push(JSON.parse(await req.text()));
         return Response.json({ charged: true });
@@ -117,6 +125,7 @@ function shop() {
       if (req.method === "POST") {
         const body = await req.text();
         bodies.push(body);
+        if (path === "/variable") return editor(`<input id=key name=key value="${Bun.escapeHTML(formValue(body, "key") ?? "")}"><script>fetch('/returned')</script>`);
         if (path === "/login") return html(`<html><head><title>Welcome</title></head><body><h1>Welcome ${formValue(body, "user")}</h1></body></html>`);
         if (path === "/named") {
           return html(`<html><head><title>Named</title></head><body><p>Thanks ${formValue(body, "first")}</p><p>Family ${formValue(body, "last")}</p></body></html>`);
@@ -139,6 +148,14 @@ pay.onclick = () => card.contentWindow.postMessage({ pay: true }, '*');
 addEventListener('message', (e) => { if (e.data && e.data.ready) document.title = 'Checkout ready'; if (e.data && e.data.charged) document.title = 'Paid'; });
 </script></body></html>`);
       }
+      if (path === "/variable") {
+        return editor(`<input id=key name=key placeholder="API key" oninput="this.defaultValue=this.value;this.removeAttribute('style');this.removeAttribute('data-fleetd-filled');this.replaceWith(this.cloneNode())">`);
+      }
+      if (path === "/short") return editor(`<input id=key name=key oninput="let field=document.createElement('input');field.id='key';field.name='key';field.value=this.value.slice(0,10);this.replaceWith(field)">`);
+      if (path === "/fields") {
+        return html(`<input id=focus onfocus="queueMicrotask(() => document.getElementById('second').focus())"><input id=second>
+          <textarea id=area></textarea><input id=limited maxlength=10><form action=/confirm><input id=code name=code></form>`);
+      }
       if (path === "/names") {
         return html(`<html><head><title>Names</title></head><body><form method=post action=/named>
 <input name=first autocomplete=given-name><input name=last autocomplete=family-name>
@@ -158,11 +175,175 @@ addEventListener('message', (e) => { if (e.data && e.data.ready) document.title 
   });
   port = server.port ?? 0;
   cleanups.push(() => void server.stop(true));
-  return { site: `https://127.0.0.1:${port}`, bodies, charges };
+  return { site: `https://127.0.0.1:${port}`, bodies, charges, returned: returned.promise };
 }
 
 const LOGIN: Item = { itemId: `V${"a".repeat(32)}`, label: "Shop", kind: "login", sites: ["127.0.0.1"], fields: { username: USER, password: PASSWORD, ref: "op://Team/Shop" } };
 const HOME: Item = { itemId: `V${"b".repeat(32)}`, label: "Home", kind: "address", sites: [], fields: ADDRESS };
+
+async function variableBrowser(path: string, value = PASSWORD) {
+  const browser = await rig([]);
+  cleanups.push(browser.done);
+  const { site, bodies, returned } = shop();
+  const hub = fakeHub(browser, [{ itemId: "V1", kind: "env", label: "API_KEY", sites: ["127.0.0.1"], fields: { value } }]);
+  const started = await browser.call("session_start", { purpose: "Set a variable" });
+  const session = browser.broker.live(THREAD)!;
+  const page = session.page()![1];
+  const load = async (action: () => Promise<unknown>) => {
+    const loaded = Promise.withResolvers<void>();
+    const stop = session.cdp.events((event) => {
+      if (event.sessionId === page && event.method === "Page.loadEventFired") loaded.resolve();
+    });
+    await action();
+    await loaded.promise;
+    stop();
+  };
+  await load(() => session.cdp.call(page, "Page.navigate", { url: site + path }));
+  const evaluate = async (expression: string) => {
+    const evaluated = await session.cdp.call(session.page()![1], "Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
+    return (evaluated.result as { value: unknown }).value;
+  };
+  const recording = session.recording!;
+  const trace = spyOn(recording.to, "append");
+  const fill = (target: string) => browser.call("fill_variable", { name: "API_KEY", target });
+  return { browser, site, bodies, returned, hub, started, session, page, load, evaluate, recording, trace, fill };
+}
+
+test.skipIf(!chrome)("a variable stays on its target when focus moves to another field in a microtask", async () => {
+  const { fill, evaluate } = await variableBrowser("/fields");
+  expect((await fill("#focus")).error).toBeUndefined();
+  expect(await evaluate("['focus','second'].map(id => document.getElementById(id).value)")).toEqual([PASSWORD, ""]);
+});
+
+test.skipIf(!chrome)("a variable in a standalone textarea does not submit or append Enter", async () => {
+  const { fill, evaluate } = await variableBrowser("/fields");
+  const result = await fill("#area");
+  expect(result.error).toBeUndefined();
+  expect(await evaluate("document.getElementById('area').value")).toBe(PASSWORD);
+  expect(result.result?.message).not.toContain("submitted");
+});
+
+test.skipIf(!chrome)("a variable too long for the field is refused before typing", async () => {
+  const { fill, evaluate, hub } = await variableBrowser("/fields");
+  const result = await fill("#limited");
+  expect(await evaluate("document.getElementById('limited').value.length")).toBe(0);
+  expect(result.error?.message).toContain("maxlength");
+  expect(hub.filled).toMatchObject([{ ok: false, typed: false }]);
+});
+
+test.skipIf(!chrome)("a short variable submitted with GET stays out of the recorded DOM URL", async () => {
+  const { fill, load, session, trace, site, evaluate } = await variableBrowser("/fields", "723");
+  expect((await fill("#code")).error).toBeUndefined();
+  await load(() => evaluate("document.querySelector('form').requestSubmit()"));
+  session.agentStep("snapshot", true, undefined, 0);
+  await session.flushCaptures();
+  const dom = trace.mock.calls.filter(([file]) => file === "dom").at(-1)?.[1];
+  expect(JSON.parse(dom!).url).toBe(`${site}/confirm`);
+  expect(dom).not.toContain("code=723");
+});
+
+test.skipIf(!chrome)("a variable rejects submission even if a form remount would look like navigation", async () => {
+  const { browser, bodies } = await variableBrowser("/variable");
+  const result = await browser.call("fill_variable", { name: "API_KEY", target: "#key", submit: true });
+  expect(result.error?.code).toBe("invalid");
+  expect(bodies).toHaveLength(0);
+});
+
+test.skipIf(!chrome)("a variable shortened by a redraw is not reported as filled", async () => {
+  const { fill, evaluate, hub } = await variableBrowser("/short");
+  const result = await fill("#key");
+  expect(await evaluate("document.querySelector('#key').value.length")).toBe(10);
+  expect(result.error).toBeDefined();
+  expect(hub.filled).toMatchObject([{ ok: false, typed: true }]);
+});
+
+test.skipIf(!chrome)("a variable stays masked after the remounted field stops matching its empty selector", async () => {
+  const setup = await variableBrowser("/variable");
+  expect((await setup.fill("input:placeholder-shown")).error).toBeUndefined();
+  await expectMaskedVideo(setup);
+});
+
+for (const selector of ["input:placeholder-shown", "input[name=key]", "#key"]) {
+  test.skipIf(!chrome)(`a variable filled via ${selector} stays masked and verified when the field gets a new ID`, async () => {
+    const setup = await variableBrowser("/variable");
+    await setup.evaluate(`document.querySelector('input').oninput = function() {
+      const field = document.createElement('input');
+      field.id = 'key-2';
+      field.name = this.name;
+      field.placeholder = this.placeholder;
+      field.value = this.value;
+      this.replaceWith(field);
+    }; true`);
+    const result = await setup.fill(selector);
+    expect(await setup.evaluate("document.querySelector('input').id")).toBe("key-2");
+    await expectMaskedVideo(setup);
+    expect(result.error).toBeUndefined();
+  });
+}
+
+test.skipIf(!chrome)("a variable stays masked on a form return in a new tab", async () => {
+  const setup = await variableBrowser("/variable");
+  const { session, page, evaluate, fill } = setup;
+  expect((await fill("#key")).error).toBeUndefined();
+  const started = Promise.withResolvers<void>();
+  const stop = session.cdp.events((event) => {
+    if (event.method === "Page.screencastFrame" && event.sessionId !== page && event.sessionId === session.page()?.[1]) started.resolve();
+  });
+  await evaluate("document.forms[0].target='_blank'; document.forms[0].requestSubmit()");
+  await Promise.all([started.promise, setup.returned]);
+  stop();
+  await expectMaskedVideo(setup);
+});
+
+test.skipIf(!chrome)("a variable stays masked in DOM and video across a remount and a POST returning the populated field", async () => {
+  const logs = captureLogs();
+  const setup = await variableBrowser("/variable");
+  const { browser, site, hub, started, session, trace, load, evaluate } = setup;
+  const args = { name: "API_KEY", target: "#key" };
+  const missing = await browser.call("fill_variable", { ...args, name: "OTHER" });
+  expect(missing.error?.code).toBe("not_found");
+  expect(session.sealed()).toBe(false);
+  const filled = await browser.call("fill_variable", args);
+  expect(filled.result).toMatchObject({ op: "fill_variable", message: expect.stringContaining("API_KEY") });
+  expect(session.sealed()).toBe(true);
+  expect(hub.asked.at(-1)).toMatchObject({ name: "API_KEY", field: "value", page: site });
+  expect(hub.filled).toMatchObject([{ ok: true, typed: true }]);
+  await session.flushCaptures();
+  const dom = trace.mock.calls.filter(([file]) => file === "dom").at(-1)?.[1];
+  expect(dom).toContain("***filled***");
+  expect(dom).not.toContain("<input");
+  const agent = await driver(String(started.result!.cdp));
+  cleanups.push(agent.close);
+  const read = await agent.send("Runtime.evaluate", { expression: "document.querySelector('#key').value" }, await agent.page());
+  expect(read.error).toBeDefined();
+  await expectMaskedVideo(setup);
+  await load(() => evaluate("document.querySelector('form').requestSubmit()"));
+  await expectMaskedVideo(setup);
+  expectClean("result, logs, recording and driver", JSON.stringify([filled, logs.text(), trace.mock.calls, agent.got, browser.link.calls]));
+});
+
+async function expectMaskedVideo({ session, recording, evaluate }: Awaited<ReturnType<typeof variableBrowser>>) {
+  const page = session.page()![1];
+  await evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))");
+  expect(await evaluate("document.querySelector('input[name=key]').value")).toBe(PASSWORD);
+  await session.cdp.call(page, "Page.stopScreencast");
+  const video = Promise.withResolvers<Uint8Array>();
+  const original = recording.to;
+  recording.to = { ...original, video: { frame: video.resolve, tick() {}, async finish() { return undefined; } } };
+  await session.cdp.call(page, "Page.startScreencast", { format: "jpeg", quality: 70 });
+  const frame = Buffer.from(await video.promise).toString("base64");
+  recording.to = original;
+  const pixels = await evaluate(`(async () => {
+    const image = new Image();
+    image.src = 'data:image/jpeg;base64,${frame}';
+    await image.decode();
+    const canvas = new OffscreenCanvas(image.width, image.height).getContext('2d');
+    canvas.drawImage(image, 0, 0);
+    const field = canvas.getImageData(20, image.height / 8, image.width - 40, image.height / 4);
+    return [field.data.every(channel => channel > 245), canvas.getImageData(20, image.height * .75, 1, 1).data[0] < 10];
+  })()`);
+  expect(pixels).toEqual([true, true]);
+}
 
 test.skipIf(!chrome)("a vault login fills on its own site from the hub's sealed value, and never reaches the agent, the recording, the hub or the logs", async () => {
   const logs = captureLogs();

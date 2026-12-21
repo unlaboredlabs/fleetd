@@ -7,7 +7,7 @@
 import type { AddressSecret } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { CardError, docs, notTyped } from "./cards.ts";
-import { FOCUS, HIDE, pageUrl, scrubbed, seal } from "./credentials.ts";
+import { hideField, pageUrl, scrubbed, seal } from "./credentials.ts";
 import type { BrowserBroker as Broker } from "./broker.ts";
 import { hostOf, overHttps } from "./logins.ts";
 import { PAUSED, type Session } from "./session.ts";
@@ -267,6 +267,11 @@ export async function fillAddressFields(
         const backend = (described.node as { backendNodeId?: unknown } | undefined)?.backendNodeId;
         if (typeof backend === "number") session.filledField(doc.target, hostOf(url) ?? "", backend);
       } catch {}
+      try {
+        await hideField(on);
+      } catch (e) {
+        throw err(e);
+      }
       if (about.tag === "select") {
         typed = true;
         let picked: Record<string, unknown>;
@@ -282,12 +287,6 @@ export async function fillAddressFields(
         }
         if ((picked.result as { value?: unknown } | undefined)?.value === true) filled.push(role);
         continue;
-      }
-      try {
-        await on(HIDE);
-        await on(FOCUS);
-      } catch (e) {
-        throw err(e);
       }
       typed = true;
       // The one copy of each part the node makes for the page.

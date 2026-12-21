@@ -2657,7 +2657,7 @@
    "lead": true,
    "worker": true,
    "browser": true,
-   "description": "Fill a login field of your browser session from fleetd's vault without seeing the value: item (its label or id, from vault_items), field username, password or otp (a one-time code), target the field's CSS selector. It fills only on the item's own site, then submits the form; submit: false for a field before the last (a username before its password). From the first fill on, the session refuses reading values back. ref (op://<vault>/<item>/<field>) instead of item and field works for one release. Never ask anyone for a password: a login not in the vault goes through request_sign_in.",
+   "description": "Fill a vault login on its own site: item label or id, field, target CSS selector. Submits unless submit:false. No readback after filling. Legacy ref replaces item and field. For missing logins use request_sign_in, never ask for passwords.",
    "inputSchema": {
     "properties": {
      "field": {
@@ -2694,12 +2694,40 @@
    }
   },
   {
+   "name": "fill_variable",
+   "op": "fill_variable",
+   "lead": true,
+   "worker": true,
+   "browser": true,
+   "description": "Fill an HTTPS field from a vault variable by name. Masked in recordings; no readback. Click Save separately. Never type the value with agent-browser.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "name": {
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$",
+      "type": "string"
+     },
+     "target": {
+      "description": "The field's CSS selector.",
+      "maxLength": 500,
+      "minLength": 1,
+      "type": "string"
+     }
+    },
+    "required": [
+     "name",
+     "target"
+    ],
+    "type": "object"
+   }
+  },
+  {
    "name": "fill_address",
    "op": "fill_address",
    "lead": true,
    "worker": true,
    "browser": true,
-   "description": "Fill a vault address into your browser page's address form without seeing it: item (label or id; absent, the only one you may use, or Home), part shipping or billing when the form has both, target a CSS selector in the form when the page has several. It fills only at a checkout recorded with purchase_request, on the address's own sites, or a site the vault has a login for. Check the form after it; from then on the session refuses reading values back.",
+   "description": "Fill an address by label or id (default: only address or Home). Only at a purchase_request checkout, its own sites or sites with a vault login. Choose shipping or billing and target form by CSS if needed. No readback.",
    "inputSchema": {
     "properties": {
      "item": {
@@ -2840,7 +2868,7 @@
    "lead": true,
    "worker": true,
    "browser": false,
-   "description": "The vault items your session may use: the workspace vault's logins (label, sites, fields present), addresses and cards (label only), and the variables already in your environment (names). site narrows to a host's logins (its subdomains' too), kind to one kind. Never a value: fill with fill_credential, fill_address or purchase_fill.",
+   "description": "Vault items you may use, never values: logins (sites, fields), addresses, cards and variables (kind env, names for fill_variable). Site filters logins including subdomains.",
    "inputSchema": {
     "properties": {
      "kind": {
@@ -4282,6 +4310,15 @@
    },
    "/submit": {
     "expected": "a boolean"
+   },
+   "/target": {
+    "expected": "a string"
+   }
+  },
+  "fill_variable": {
+   "/name": {
+    "expected": "a variable name",
+    "pattern": "expected a variable name"
    },
    "/target": {
     "expected": "a string"
