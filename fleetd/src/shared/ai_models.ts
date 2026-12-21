@@ -9,7 +9,7 @@
 // reasoning level and a speed (Standard, or Fast or Ultrafast where the model offers it); a bot's own pick wins over the
 // workspace's, and Auto resolves to the strongest enabled model of a connected company that Claude hasn't refused, at
 // Standard.
-import type { AiCompany, AiModel, AiModelRef, AiPick, Effort } from "./contracts.ts";
+import type { AiCompany, AiModel, AiModelRef, AiPick, AiPickPart, Effort } from "./contracts.ts";
 import { effortsOf, nearestBelow } from "./efforts.ts";
 
 /** How strong a model is for the lead's guide: strongest, strong, fast or fastest. */
@@ -42,39 +42,39 @@ export const SPEED_WORD: Record<Speed, string> = { fast: "Fast", ultrafast: "Ult
 
 /** `replaces`: the older model this one took the row of in fleetd's list (`CURRENT`); it starts on whatever the older
  * one's switch says (`defaultEnabled`): switching an older model off was no choice about its newer version. */
-type Entry = { id: string; name: string; company: AiCompany; tier: Tier; hint?: string; speeds?: readonly Speed[]; replaces?: string };
+type Entry = { id: string; name: string; company: AiCompany; tier: Tier; speeds?: readonly Speed[]; replaces?: string };
 
 /**
  * A model of a company's list (`catalogOf`): fleetd's own, one its live list serves, or a custom ID a person added.
  * One row a model: `speeds` are the ones it offers beside Standard. `fast` is never set: a list from before speeds had
  * a fast mode as its own row.
  */
-export type AiCatalogModel = { id: string; name: string; company: AiCompany; tier: Tier; hint?: string; speeds?: Speed[]; fast?: true; custom?: true };
+export type AiCatalogModel = { id: string; name: string; company: AiCompany; tier: Tier; speeds?: Speed[]; fast?: true; custom?: true };
 
 const TIER_RANK: Record<Tier, number> = { strongest: 0, strong: 1, fast: 2, fastest: 3 };
 
-/** What a family is for, in a few plain words, by the word in its id, and how strong it is. First match wins. */
-const FAMILIES: readonly { word: RegExp; tier: Tier; hint: string }[] = [
-  { word: /opus/u, tier: "strongest", hint: "best for UI and taste" },
-  { word: /fable/u, tier: "strong", hint: "for critical work, costly" },
-  { word: /sonnet/u, tier: "fast", hint: "quick, everyday work" },
-  { word: /haiku/u, tier: "fastest", hint: "fastest, cheapest" },
-  { word: /neon/u, tier: "strongest", hint: "best for hard engineering" },
-  { word: /argon/u, tier: "strong", hint: "strong and quicker" },
-  { word: /hydrogen/u, tier: "fast", hint: "fast" },
-  { word: /flash|lite/u, tier: "fastest", hint: "fastest, cheapest" },
-  { word: /gemini-[\d.]+-pro/u, tier: "strongest", hint: "strong all-round" },
-  { word: /sol/u, tier: "strongest", hint: "deep reasoning" },
-  { word: /astra/u, tier: "strong", hint: "strong and quicker" },
-  { word: /terra/u, tier: "fast", hint: "fast" },
-  { word: /\b(luna|mini|nano)\b/u, tier: "fastest", hint: "fastest, cheapest" },
+/** How strong a family is, by the word in its id. First match wins. */
+const FAMILIES: readonly { word: RegExp; tier: Tier }[] = [
+  { word: /opus/u, tier: "strongest" },
+  { word: /fable/u, tier: "strong" },
+  { word: /sonnet/u, tier: "fast" },
+  { word: /haiku/u, tier: "fastest" },
+  { word: /neon/u, tier: "strongest" },
+  { word: /argon/u, tier: "strong" },
+  { word: /hydrogen/u, tier: "fast" },
+  { word: /flash|lite/u, tier: "fastest" },
+  { word: /gemini-[\d.]+-pro/u, tier: "strongest" },
+  { word: /sol/u, tier: "strongest" },
+  { word: /astra/u, tier: "strong" },
+  { word: /terra/u, tier: "fast" },
+  { word: /\b(luna|mini|nano)\b/u, tier: "fastest" },
 ];
 
 const familyOf = (id: string) => FAMILIES.find((f) => f.word.test(id));
 
 const entry = (id: string, name: string, company: AiCompany, speeds: readonly Speed[] = []): Entry => {
   const family = familyOf(id);
-  return { id, name, company, tier: family?.tier ?? "strong", ...(family ? { hint: family.hint } : {}), ...(speeds.length > 0 ? { speeds } : {}) };
+  return { id, name, company, tier: family?.tier ?? "strong", ...(speeds.length > 0 ? { speeds } : {}) };
 };
 
 /** A newer version of a model fleetd listed (`replaced`), in its row: on as soon as fleetd lists it, until a person
@@ -115,7 +115,7 @@ const CURRENT: readonly Entry[] = [
 ];
 
 /**
- * Models fleetd still knows by name, tier and hint but no longer lists: older generations. A pick on one keeps running
+ * Models fleetd still knows by name and tier but no longer lists: older generations. A pick on one keeps running
  * on it, shown with a quiet note.
  */
 const UNLISTED: readonly Entry[] = [
@@ -144,15 +144,43 @@ export const CATALOG = FALLBACK;
 /** The companies, in the order Settings › AI lists them and Auto prefers them. */
 export const COMPANIES: readonly AiCompany[] = ["claude", "google", "openai", "xai"];
 
+/** A saved pick on a model (`ai_picks`): the workspace's (no `bot`) or a bot's, its Leads or Agents. */
+export type PickUse = { model: string; part: AiPickPart; bot?: { key: string; name: string } };
+
+/**
+ * Whose picks name each model (by `modelKey`), in plain words for Settings › AI's "still used by": "the workspace's
+ * agents", "Plain's lead", "Duo's lead and agents". The workspace's first, then the bots' by name.
+ */
+export function usedBy(picks: readonly PickUse[]): Map<string, string[]> {
+  const by = new Map<string, Map<string, { name?: string; parts: Set<AiPickPart> }>>();
+  for (const p of picks) {
+    const key = modelKey(p.model);
+    const users = by.get(key) ?? new Map<string, { name?: string; parts: Set<AiPickPart> }>();
+    by.set(key, users);
+    const who = p.bot?.key ?? "";
+    const user = users.get(who) ?? { ...(p.bot ? { name: p.bot.name } : {}), parts: new Set<AiPickPart>() };
+    users.set(who, user);
+    user.parts.add(p.part);
+  }
+  const out = new Map<string, string[]>();
+  for (const [key, users] of by) {
+    const sorted = [...users.values()].sort((x, y) => (x.name === undefined ? -1 : y.name === undefined ? 1 : x.name.localeCompare(y.name)));
+    out.set(
+      key,
+      sorted.map((u) => {
+        const parts = u.parts.size === 2 ? (u.name === undefined ? "leads and agents" : "lead and agents") : u.parts.has("leads") ? (u.name === undefined ? "leads" : "lead") : "agents";
+        return `${u.name === undefined ? "the workspace" : u.name}'s ${parts}`;
+      }),
+    );
+  }
+  return out;
+}
+
 /** The level a pinned model starts at: high, or the nearest below it the model takes. */
 export const defaultEffortOf = (model: string): Effort => nearestBelow(effortsOf(model), "high");
 
 /** How strong a model is: fleetd's own word, else its family's; one fleetd can't place counts as strong. */
 export const tierOf = (model: string): Tier => FALLBACK.find((e) => e.id === model)?.tier ?? familyOf(bareId(model))?.tier ?? "strong";
-
-/** What a model is for, in a few plain words ("best for UI and taste", "fast"); none when fleetd can't tell. */
-export const hintOf = (model: string, _speed?: Speed | boolean): string | undefined =>
-  FALLBACK.find((e) => e.id === model)?.hint ?? familyOf(bareId(model))?.hint;
 
 /**
  * The speeds `model` offers beside Standard, as fleetd knows them: none for a model fleetd doesn't list by name (an ID
@@ -321,14 +349,10 @@ const fromEntry = (e: Entry): AiCatalogModel => ({
   name: e.name,
   company: e.company,
   tier: e.tier,
-  ...(e.hint !== undefined ? { hint: e.hint } : {}),
   ...(e.speeds !== undefined && e.speeds.length > 0 ? { speeds: [...e.speeds] } : {}),
 });
 
-const added = (id: string, company: AiCompany): AiCatalogModel => {
-  const hint = hintOf(id);
-  return { id, name: nameOf(id), company, tier: tierOf(id), ...(hint !== undefined ? { hint } : {}), custom: true };
-};
+const added = (id: string, company: AiCompany): AiCatalogModel => ({ id, name: nameOf(id), company, tier: tierOf(id), custom: true });
 
 /**
  * Whether Settings › AI lists `id` for `company`: only one of fleetd's own current models (`CURRENT`), and when the
@@ -578,7 +602,6 @@ export function aiModel(m: AiCatalogModel, refused: ReadonlyMap<string, string> 
     id: m.id,
     name: m.name,
     company: m.company,
-    ...(m.hint !== undefined ? { hint: m.hint } : {}),
     efforts: effortsOf(m.id),
     defaultEffort: defaultEffortOf(m.id),
     ...(speeds.length > 0 ? { speeds } : {}),

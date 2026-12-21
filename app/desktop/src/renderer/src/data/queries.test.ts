@@ -44,6 +44,11 @@ describe("data layer", () => {
     expect(invalidate).toEqual(expect.arrayContaining([{ tool: "orders_board" }, { tool: "agents_list" }]));
   });
 
+  it("reads Settings › AI's models again when a pick changes, as their rows name whose picks still use them", () => {
+    const { invalidate } = effectsOf({ seq: 3, at: AT, type: "ai_picks.changed", summary: "Picks", data: {} });
+    expect(invalidate).toEqual(expect.arrayContaining([{ tool: "ai_models_get" }, { tool: "ai_picks_get" }]));
+  });
+
   it.each(["time_breakdown", "time_insights"] as const)("shows the first %s timeout and retries only on request", async (tool) => {
     vi.useFakeTimers();
     const fake = fakeHub();
