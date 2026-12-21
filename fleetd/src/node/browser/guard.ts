@@ -279,6 +279,13 @@ export const revealingSelector = (selector: string) => {
 /** Why a session that filled a credential refuses `method` with `params`, if it does. */
 export function sealedRefusal(method: string, params: Record<string, unknown>): string | undefined {
   const sealed = `${method} is off in this browser session: it filled a login from 1Password, and nothing may read that value back or send it elsewhere. Use snapshots, clicks and typing; start a new session for anything else.`;
+  if (
+    method === "Page.createIsolatedWorld" &&
+    params.worldName === "agent-browser-click" &&
+    params.grantUniveralAccess === false &&
+    typeof params.frameId === "string" &&
+    Object.keys(params).length === 3
+  ) return undefined;
   if (!SEALED_METHODS.has(method)) return sealed;
   // A reload may carry a script to run.
   if (method === "Page.reload" && params.scriptToEvaluateOnLoad !== undefined && params.scriptToEvaluateOnLoad !== null) {
