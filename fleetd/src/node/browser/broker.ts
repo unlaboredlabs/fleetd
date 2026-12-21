@@ -1132,9 +1132,10 @@ export class BrowserBroker {
   exited(thread: string): void {
     this.credentials.ended(thread);
     this.credentials.forget(remoteVault(thread));
+    const lead = this.hasKept(thread);
     this.dropKept(thread);
     const open = this.sessions.get(thread);
-    if (!open) return;
+    if (!open || (lead && open.session.control() === "human")) return;
     open.session.stepAt("agent_session_ended", {}, true, undefined, 0);
     void this.end(thread, "its agent's session ended").catch(() => {});
     this.setEnded(thread, undefined);

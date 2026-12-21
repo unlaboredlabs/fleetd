@@ -18,6 +18,7 @@ import type { Hub } from "../api/hub.ts";
 import { isoMs } from "../auth/index.ts";
 import { taskEnded, TURN_WAIT_MS } from "../machine_roles/places.ts";
 import { isRecordingFile, isSessionId } from "./check.ts";
+import { live, runsOn } from "./live.ts";
 import { events } from "../store/events.ts";
 import { link } from "../link/index.ts";
 
@@ -29,6 +30,7 @@ const MAX_GB_KEY = "max_gb_per_project";
 const ASIDE = ".lost-";
 /** What a session the hub ended with its task says. */
 export const OUTLIVED_NOTE = "its task ended with it still open, so the workspace ended it";
+export const LEAD_ENDED_NOTE = "its lead session ended with it still open, so the workspace ended it";
 /** What a session says that its machine no longer had open, its end never reported (`browser_gone`). */
 export const GONE_NOTE = "its machine no longer had it open, likely because fleetd there restarted";
 /** How long the hub keeps telling a node of a screen it ended. */
@@ -247,24 +249,50 @@ export function heldUntil(c: Database, s: BrowserSession, lastInput: number | un
 export const endedAskingOf = (s: BrowserSession, now: number): Pick<BrowserSession, "endedAsking"> =>
   s.state === "live" && s.control === "agent" && s.takeoverReason !== undefined ? { endedAsking: { at: isoMs(now) } } : {};
 
+const previousLeadBrowser = `json_extract(b.data, '$.taskId') IS NULL
+  AND json_extract(b.data, '$.openedBy') IS NULL AND coalesce(json_extract(b.data, '$.kind'), 'browser') = 'browser'
+  AND json_extract(b.data, '$.control') != 'human'
+  AND NOT EXISTS (SELECT 1 FROM leads l WHERE l.machine_id = b.machine_id AND l.project_id = b.project_id
+    AND l.thread_id = json_extract(b.data, '$.threadId') AND l.switch_due < 3)`;
+
+function endScreen(hub: Hub, session: BrowserSession, now: number): boolean {
+  if (session.taskId === undefined && live(hub).awaiting(session.sessionId)) return false;
+  const { takeoverReason: _, ...rest } = session;
+  if (session.taskId === undefined) rest.machineId = runsOn(hub, session);
+  const note = session.taskId === undefined ? LEAD_ENDED_NOTE : OUTLIVED_NOTE;
+  save(hub, { ...rest, state: "lost", endedAt: isoMs(now), note, ...endedAskingOf(session, now) });
+  return true;
+}
+
+export function endPreviousLeadBrowser(hub: Hub, project: ProjectRef, thread: string): string | undefined {
+  const [session] = rows(
+    hub.db.conn,
+    `SELECT data FROM browser_sessions b WHERE b.machine_id = ?1 AND b.project_id = ?2 AND b.state = 'live'
+       AND json_extract(b.data, '$.threadId') != ?3 AND ${previousLeadBrowser} ORDER BY started_ms DESC LIMIT 1`,
+    project.machineId,
+    project.projectId,
+    thread,
+  );
+  return session && endScreen(hub, session, hub.clock.now()) ? session.sessionId : undefined;
+}
+
 /**
- * Ends every live session whose task ended (cancelled, or done or failed past a screen's idle limit) and that no person
- * in it holds open (`heldUntil`, `lastInput` a session's last input from a person): lost on the hub, for `tellNodes` to
- * have its node close it. Returns how many it ended.
+ * Ends live browsers whose lead is gone and sessions whose task ended (cancelled, or done or failed past a screen's
+ * idle limit) that no person holds open: lost on the hub, for `tellNodes` to have its node close it.
+ * Returns how many it ended.
  */
 export function endOutlived(hub: Hub, lastInput: (sessionId: string) => number | undefined = () => undefined): number {
   const now = hub.clock.now();
   const sessions = rows(
     hub.db.conn,
-    `SELECT data FROM browser_sessions b WHERE b.state = 'live' AND ${taskEnded("json_extract(b.data, '$.taskId')", now)}`,
+    `SELECT data FROM browser_sessions b WHERE b.state = 'live'
+       AND (${taskEnded("json_extract(b.data, '$.taskId')", now)} OR (${previousLeadBrowser}))`,
   );
   let ended = 0;
   for (const s of sessions) {
     const held = heldUntil(hub.db.conn, s, lastInput(s.sessionId));
     if (held !== undefined && held > now) continue;
-    const { takeoverReason: _, ...rest } = s;
-    save(hub, { ...rest, state: "lost", endedAt: isoMs(now), note: OUTLIVED_NOTE, ...endedAskingOf(s, now) });
-    ended += 1;
+    if (endScreen(hub, s, now)) ended += 1;
   }
   return ended;
 }
@@ -280,19 +308,23 @@ export function tellNodes(hub: Hub, told: Told): number {
   const now = hub.clock.now();
   const sessions = rows(
     hub.db.conn,
-    `SELECT data FROM browser_sessions WHERE state = 'lost' AND json_extract(data, '$.note') = ?1
-       AND json_extract(data, '$.endedAt') >= ?2`,
+    `SELECT data FROM browser_sessions WHERE state = 'lost' AND json_extract(data, '$.note') IN (?1, ?2)
+       AND json_extract(data, '$.endedAt') >= ?3`,
     OUTLIVED_NOTE,
+    LEAD_ENDED_NOTE,
     isoMs(now - TELL_MS),
   );
   for (const id of told.keys()) if (!sessions.some((s) => s.sessionId === id)) told.delete(id);
   const nodes = link(hub);
   let sent = 0;
   for (const s of sessions) {
-    const machine = s.projectRef.machineId;
+    const machine = s.machineId ?? s.projectRef.machineId;
     const linkId = nodes.linkId(machine);
     if (linkId === undefined || told.get(s.sessionId) === linkId || !nodes.can(machine, CAP_SESSION_END)) continue;
-    if (nodes.send(machine, { t: "session_end", threadId: s.threadId, sessionId: s.sessionId })) {
+    const hosted = s.taskId === undefined ? hub.db.conn.query<{ place_id: string }, [string, string]>(
+      "SELECT place_id FROM session_places WHERE session_id = ? AND runner_id = ? AND hosted = 1 ORDER BY started_ms DESC LIMIT 1",
+    ).get(s.sessionId, machine) : undefined;
+    if (nodes.send(machine, { t: "session_end", threadId: hosted?.place_id ?? s.threadId, sessionId: s.sessionId })) {
       told.set(s.sessionId, linkId);
       sent += 1;
     }

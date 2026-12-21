@@ -2,17 +2,20 @@ import { afterEach, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { start as startBrowser } from "../src/hub/browser/loops.ts";
+import { liveSessions } from "../src/hub/browser/store.ts";
 import { serve, stop } from "../src/hub/http/index.ts";
-import { leadCalls } from "../src/hub/lead_calls/index.ts";
+import { leadCalls, type LeadCall } from "../src/hub/lead_calls/index.ts";
+import { events } from "../src/hub/store/events.ts";
 import { start as startRoles } from "../src/hub/machine_roles/loops.ts";
 import { relays } from "../src/hub/machine_roles/relay.ts";
 import { Cdp, type Transport } from "../src/node/browser/cdp.ts";
-import { Broker, start as startNodeBrowser } from "../src/node/browser/index.ts";
+import { Broker, broker as browser, start as startNodeBrowser } from "../src/node/browser/index.ts";
+import { start as startScreens } from "../src/node/screens/index.ts";
 import { Channel } from "../src/node/session_route/relay.ts";
 import { Router, start as startRoute } from "../src/node/session_route/index.ts";
 import { publicKeyOf, seal } from "../src/shared/sealed_box.ts";
 import { ToolError } from "../src/shared/errors.ts";
-import { addMachine, addProject, agent, callLead, testHub } from "./screens_helpers.ts";
+import { addMachine, addProject, agent, callLead, setLead, testHub } from "./screens_helpers.ts";
 import { NodeBoxKey } from "../src/node/identity.ts";
 import { Masker } from "../src/node/mask.ts";
 import { type TestNode, testNode } from "./node_helpers.ts";
@@ -70,7 +73,7 @@ function fakeBrowser(): Transport {
  * Two nodes and a real hub between them (its HTTP server, its relay), each node answering its lead calls through the
  * hub as the link would: devbox runs the agent, box2 hosts its screens. `secrets` are the agent session's own.
  */
-async function fleet(opts: { secrets?: [string, string][]; box2Hosts?: { host: string; ready: boolean; detail: string }[]; box2Config?: Record<string, unknown> } = {}) {
+async function fleet(opts: { lead?: boolean; secrets?: [string, string][]; box2Hosts?: { host: string; ready: boolean; detail: string }[]; box2Config?: Record<string, unknown> } = {}) {
   const t = testHub();
   cleanups.push(t.done);
   startBrowser(t.hub);
@@ -81,9 +84,10 @@ async function fleet(opts: { secrets?: [string, string][]; box2Hosts?: { host: s
   addMachine(t.hub, "devbox", { boxPubKey: Buffer.from(publicKeyOf(crypto.getRandomValues(new Uint8Array(32)))).toString("base64") });
   addMachine(t.hub, "box2", { boxPubKey: Buffer.from(publicKeyOf(runnerSecret)).toString("base64") });
   addProject(t.hub, "devbox", "p1");
+  if (opts.lead) t.hub.db.conn.run("UPDATE projects SET data = json_set(data, '$.workspaceRoot', '/')");
   t.hub.db.conn.query("INSERT INTO machine_roles (machine_id, agents, sessions) VALUES ('devbox', 1, 0)").run();
-  t.link.link("devbox", ["browser", "session_seal", "session_host"]);
-  t.link.link("box2", ["browser", "session_seal", "session_host"]);
+  t.link.link("devbox", ["browser", "session_seal", "session_host", "session_end"]);
+  t.link.link("box2", ["browser", "session_seal", "session_host", "session_end"]);
   const hosts = opts.box2Hosts ?? [{ host: "browser", ready: true, detail: "Chrome" }];
   t.link.deliver("box2", { t: "hb", load: { cpus: 8, load1: 0, memTotalBytes: 16 * 2 ** 30, hosts } });
 
@@ -98,8 +102,14 @@ async function fleet(opts: { secrets?: [string, string][]; box2Hosts?: { host: s
     }
     const broker = startNodeBrowser(node, new Broker(node, async () => ({ cdp: new Cdp(fakeBrowser()) })));
     const router = startRoute(node, new Router(node, broker, new NodeBoxKey(secret)));
+    startScreens(node);
     const link = tn.link;
     link.answer = async (op, args, threadId) => {
+      if (opts.lead) {
+        const answer = await leadCalls(t.hub).answer(machine, { id: op, cwd: "/", threadId, call: { op, ...args } as LeadCall });
+        if ("error" in answer) throw new ToolError(answer.error.code, answer.error.message, answer.error.fix);
+        return answer.result;
+      }
       const thread = typeof args.threadId === "string" ? args.threadId : threadId;
       const caller =
         thread && leadCalls(t.hub).hosted(machine, thread)
@@ -124,12 +134,59 @@ async function fleet(opts: { secrets?: [string, string][]; box2Hosts?: { host: s
     return { id: f.id ?? "x", frame: await runner.router.host(f) };
   };
   t.link.onSend = (machine, frame) => {
-    if (machine === "box2") runner.link.deliver(frame);
+    nodes.get(machine)?.link.deliver(frame);
   };
   const piped: string[] = [];
   relays(t.hub).tap = (m) => piped.push(Buffer.from(m as Uint8Array).toString("latin1"));
   return { t, runner, agentNode: nodes.get("devbox")!, piped };
 }
+
+test("a restarted lead can end the browser still listed under its previous thread", async () => {
+  const { t, agentNode } = await fleet({ lead: true });
+  const broker = browser(agentNode.node);
+  const launch = (threadId: string, sessionGeneration: number) => {
+    setLead(t.hub, threadId, sessionGeneration);
+    broker.lead(threadId, "assistant", "p1");
+  };
+  launch("first", 1);
+  const { sessionId } = await agentNode.local.call("session_start", { purpose: "check the page" }, "first") as { sessionId: string };
+  launch("next", 2);
+  expect(liveSessions(t.hub)).toMatchObject([{ sessionId, threadId: "first" }]);
+  expect(await agentNode.local.call("session_end", {}, "next")).toMatchObject({ op: "session_end", sessionId });
+  expect(liveSessions(t.hub)).toEqual([]);
+  expect(broker.live("first")).toBeUndefined();
+});
+
+test("a new lead automatically ends its predecessor's hosted browser under the runner's key", async () => {
+  const { t, agentNode, runner } = await fleet({ lead: true });
+  setLead(t.hub);
+  browser(agentNode.node).lead("t1", "lead", "p1");
+  const { sessionId } = await agentNode.local.call("session_start", { purpose: "check the page" }, "t1") as { sessionId: string };
+  expect(browser(runner.node).byId(sessionId)).toBeDefined();
+  setLead(t.hub, "next", 2);
+  events(t.hub).append({ type: "lead.started", at: new Date(t.clock.now()).toISOString(), summary: "Lead restarted" });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(liveSessions(t.hub)).toEqual([]);
+  expect(browser(runner.node).byId(sessionId)).toBeUndefined();
+});
+
+test("the node leaves a person's takeover open when its lead exits", async () => {
+  const { t, agentNode } = await fleet({ lead: true });
+  setLead(t.hub);
+  const broker = browser(agentNode.node);
+  broker.lead("t1", "assistant", "p1");
+  const { sessionId } = await agentNode.local.call("session_start", { purpose: "check the page" }, "t1") as { sessionId: string };
+  broker.control({ sessionId, control: "human", by: "Ada" });
+  await expect(agentNode.local.call("session_end", {}, "t1")).rejects.toThrow("A person has control");
+  agentNode.node.area("launch").ended("t1");
+  expect(broker.live("t1")?.control()).toBe("human");
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  setLead(t.hub, "next", 2);
+  expect(liveSessions(t.hub)).toMatchObject([{ sessionId, control: "human" }]);
+  broker.control({ sessionId, control: "agent", by: "Ada" });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(broker.live("t1")).toBeUndefined();
+});
 
 test("a session the hub places on another machine: sealed to it, started there, driven through the relay", async () => {
   const { t, runner, agentNode, piped } = await fleet({ secrets: [["DEPLOY_TOKEN", "tok-hunter2-secret"], ["OP_SERVICE_ACCOUNT_TOKEN", "ops_fake-token-0123"]] });

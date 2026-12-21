@@ -143,6 +143,8 @@ export class Router {
   /** An agent's session call: here, or wherever the hub placed its session. */
   async route(thread: string, frame: BrowserCallFrame): Promise<Record<string, unknown>> {
     const op = frame.call.op;
+    const endLeadScreen = op === "session_end" && this.broker.hasKept(thread);
+    if (endLeadScreen && this.broker.live(thread)?.control() === "human") throw new ToolError("invalid", "A person has control of the browser.");
     if (screens(this.node).live(thread)) return this.here(thread, frame);
     const host = hostOf(frame);
     // A lead's runs here, on its project's kept profile: another machine hasn't that profile. And the browser and every
@@ -150,7 +152,8 @@ export class Router {
     // place/box_android.ts), which only this node reaches: where the agent runs.
     const boxed = this.broker.boxed?.(thread);
     const hosted = boxed === "starting" ? hasBox(thread) : boxed !== undefined;
-    if (this.broker.staysHere(thread) || (host === "browser" && boxed !== undefined) || (hosted && (host === "desktop" || host === "android"))) return this.here(thread, frame);
+    const local = this.broker.staysHere(thread) || (host === "browser" && boxed !== undefined) || (hosted && (host === "desktop" || host === "android"));
+    if (local && !endLeadScreen) return this.here(thread, frame);
     // A fill of a session hosted elsewhere: its runner asks the hub's vault itself. Only a 1Password reference the vault
     // doesn't hold yet (one release) is read here, with this machine's token, and only the value goes, sealed.
     const remote = this.remotes.get(thread);

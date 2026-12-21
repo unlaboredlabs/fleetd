@@ -3,7 +3,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { start as startBrowser } from "../src/hub/browser/loops.ts";
 import { executors, type HubToNodeSession } from "../src/hub/executor/index.ts";
-import { addMachine, addProject, agent, caller, testHub } from "./screens_helpers.ts";
+import { addMachine, addProject, agent, caller, setLead, testHub } from "./screens_helpers.ts";
 
 const S1 = "B11111111111111111111111111111111";
 const PDF = new TextEncoder().encode("%PDF-1.7 a dummy PDF file, long enough for a few pieces");
@@ -51,6 +51,7 @@ function setup() {
   startBrowser(t.hub);
   addMachine(t.hub, "devbox");
   addProject(t.hub, "devbox", "p1");
+  setLead(t.hub);
   t.link.link("devbox", ["browser", "session_end"]);
   return t;
 }

@@ -138,6 +138,8 @@ export function browserResult(answer: Record<string, unknown>): ToolResult {
       false,
     );
   }
+  const message = at(result, "message");
+  if (typeof op === "string" && typeof message === "string") return text(message, false);
   if (op === "session_end") {
     return text(
       `Browser session ${id} ended; the browser and its profile are gone. Its recording (${files(result)}) goes to ` +
@@ -145,8 +147,6 @@ export function browserResult(answer: Record<string, unknown>): ToolResult {
       false,
     );
   }
-  const message = at(result, "message");
-  if (typeof op === "string" && typeof message === "string") return text(message, false);
   return toolResult(answer);
 }
 
