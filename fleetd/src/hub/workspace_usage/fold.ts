@@ -5,6 +5,8 @@
 // count for the owner. A message copied into the chat from before it (`history`, an order's own words) is no one's
 // message to a lead. Writes run inside the caller's transaction.
 import type { Database } from "bun:sqlite";
+import type { Hub } from "../api/hub.ts";
+import { tableVersion } from "../store/table_version.ts";
 import { parseMs } from "../store/time.ts";
 import { ROLLUP_DAYS } from "../time/store.ts";
 import type { Kind } from "./read.ts";
@@ -192,6 +194,18 @@ export function fold(c: Database): boolean {
   const more = [orders(c, o), agents(c), messages(c, o), approvals(c, o)].some(Boolean);
   ended(c);
   return more;
+}
+
+const sourcesVersion = tableVersion("usage_sources", ["tasks", "workstreams", "requests", "chat_messages", "usage_facts", "usage_cursors", "people"]);
+const folded = new WeakMap<Hub, string>();
+
+export function catchUp(hub: Hub, source: "loop" | "read"): boolean {
+  if (source === "loop" && !folded.has(hub)) return hub.db.transaction(fold);
+  if (folded.get(hub) === sourcesVersion(hub.db.conn)) return false;
+  const version = hub.db.transaction((conn) => (fold(conn) ? undefined : sourcesVersion(conn)));
+  if (version === undefined) return true;
+  folded.set(hub, version);
+  return false;
 }
 
 /** Drops counts older than KEEP_DAYS. */

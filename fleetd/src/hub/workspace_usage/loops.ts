@@ -2,7 +2,7 @@
 // pruned past KEEP_DAYS each hour. Each stops on `hub.shutdown`.
 import type { Hub } from "../api/hub.ts";
 import { every } from "../sweep/index.ts";
-import { fold, prune } from "./fold.ts";
+import { catchUp, prune } from "./fold.ts";
 
 const FOLD_EVERY_MS = 60_000;
 const PRUNE_EVERY_MS = 3_600_000;
@@ -12,14 +12,14 @@ export function start(hub: Hub): void {
   setTimeout(() => {
     void (async () => {
       try {
-        while (!hub.shutdown.signal.aborted && hub.db.transaction((c) => fold(c))) await Bun.sleep(0);
+        while (!hub.shutdown.signal.aborted && catchUp(hub, "loop")) await Bun.sleep(0);
       } catch (error) {
         console.warn("usage: fold failed:", error);
       }
     })();
   }, 0);
   every(hub, FOLD_EVERY_MS, async () => {
-    while (hub.db.transaction((c) => fold(c))) await Bun.sleep(0);
+    while (catchUp(hub, "loop")) await Bun.sleep(0);
   });
   every(hub, PRUNE_EVERY_MS, () => {
     hub.db.transaction((c) => prune(c, hub.clock.now()));

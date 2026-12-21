@@ -375,15 +375,16 @@ const same = (a: unknown, b: unknown, depth = 1): boolean => {
 };
 
 export interface PreparedRows {
-  readonly from: RowsInput;
+  readonly from: RowsInput & { readonly display?: (rows: readonly Row[]) => readonly Row[] };
   readonly rows: readonly Row[];
   readonly streaming: boolean;
 }
 
-export function prepareRows(prev: PreparedRows | undefined, input: RowsInput): PreparedRows {
+export function prepareRows(prev: PreparedRows | undefined, input: PreparedRows["from"]): PreparedRows {
   const { items, nowMs } = input;
   const tail = items.at(-1);
-  const last = prev?.rows.at(-1);
+  const index = prev?.rows.findLastIndex((row) => row.kind !== "screen") ?? -1;
+  const last = prev?.rows[index];
   if (
     prev?.streaming && last?.kind === "message" && tail !== undefined &&
     Math.floor(nowMs / 60_000) === Math.floor(prev.from.nowMs / 60_000) &&
@@ -391,10 +392,11 @@ export function prepareRows(prev: PreparedRows | undefined, input: RowsInput): P
     items.length === prev.from.items.length && items.every((item, index) => index === items.length - 1 || item === prev.from.items[index])
   ) {
     const rows = prev.rows.slice();
-    rows[rows.length - 1] = { ...last, item: tail };
+    rows[index] = { ...last, item: tail };
     return { from: input, rows, streaming: true };
   }
-  const rows = keepRows(prev?.rows, chatRows(input));
+  const raw = chatRows(input);
+  const rows = keepRows(prev?.rows, input.display?.(raw) ?? raw);
   const streaming = tail?.state === "streaming" && tail.author === "lead" && tail.kind === "message" &&
     !tail.message?.parts?.length && items.every((item) => !Number.isNaN(Date.parse(item.at)));
   return { from: input, rows, streaming };
