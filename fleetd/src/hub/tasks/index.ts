@@ -104,6 +104,7 @@ import {
   taskResultLines,
   taskTurnLines,
   taskUnreachableLines,
+  taskParkedLines,
   taskWaitingLines,
 } from "./render.ts";
 import { type Reviewer, reviewerError, roster } from "../reviews/plan.ts";
@@ -1506,6 +1507,11 @@ export class Tasks {
           this.recover({ task, pendingMessage: withPending(input, withSteers.pendingMessage) }, { ...action.recovery, mode: "resume" }, runId);
         } else this.recover(withSteers, action.recovery, runId);
         this.holdIfPaused(task.taskId, thread.machineId);
+        // Parked on an overloaded provider for long: its lead hears so once, and needn't act.
+        if (action.tell) {
+          const minutes = Math.trunc((this.now() - (parseMs(action.recovery.parkedSince ?? "") ?? this.now())) / 60_000);
+          this.ports.wake(task.projectRef, "recovery", taskParkedLines(task, action.recovery.lastCauseText, recovery.parkedOn(action.recovery) ?? "its provider", minutes), undefined, task.workstreamId);
+        }
         break;
       }
     }
@@ -1668,6 +1674,28 @@ export class Tasks {
     return prompts(this.hub.db)
       .forThread(thread.machineId, thread.threadId)
       .render("task.recover", { cause: rec.lastCauseText, doing, used: recovery.used(rec) });
+  }
+
+  /**
+   * A turn got through its provider (any thread's, a lead's too): the agents parked on that provider being overloaded
+   * go on within `OVERLOADED_ANSWERED_MS`, each at its own moment, rather than at the end of their backoff.
+   */
+  private providerAnswered(event: HubEvent): void {
+    const model = (event.data as { model?: unknown } | undefined)?.model;
+    if (typeof model !== "string") return;
+    const provider = recovery.providerOf(model);
+    const now = this.now();
+    for (const stored of this.tryDb(() => TaskRecords.queued(this.db)) ?? []) {
+      const rec = stored.task.recovery;
+      if (recovery.parkedOn(rec) !== provider) continue;
+      const at = parseMs(rec!.nextAt!);
+      const soon = now + Math.trunc(Math.random() * recovery.OVERLOADED_ANSWERED_MS);
+      if (at === undefined || at <= soon) continue;
+      const next: TaskRecovery = { ...rec!, nextAt: isoMs(soon) };
+      console.info(`parked task goes on sooner, as ${provider} answered (${stored.task.taskId})`);
+      this.put({ ...stored, task: { ...stored.task, recovery: next, queuedReason: recovery.queuedReason(next) } });
+      this.resumeAt(next);
+    }
   }
 
   /** Runs the queue once a recovery's delay is over. */
@@ -1911,6 +1939,7 @@ export class Tasks {
         return;
     }
     if (event.machineId === undefined || event.threadId === undefined) return;
+    if (event.type === "thread.completed") this.providerAnswered(event);
     const threadRef: ThreadRef = { machineId: event.machineId, threadId: event.threadId };
     const stored = TaskRecords.byThread(this.db, threadRef);
     if (!stored) return;
@@ -1961,6 +1990,8 @@ export class Tasks {
       if (!resumed) return;
       this.resumed.delete(task.taskId);
       if (!task.recovery) return;
+      // A retry on an overloaded provider is no news to its lead.
+      if (task.recovery.signature?.startsWith(recovery.OVERLOADED_SIGNATURE)) return;
       const [doing, before] = resumed;
       const now = this.ports.recreatedFrom(threadRef);
       const rebuilt = now && !(before && before[0] === now[0] && before[1] === now[1]) ? now[0] : undefined;

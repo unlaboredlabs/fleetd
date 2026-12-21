@@ -16,7 +16,7 @@ const warn = (message: string) => process.stderr.write(`${nowIso()} WARN ${messa
 
 type Libc = {
   prctl: (option: number, a: number, b: number, c: number, d: number) => number;
-  waitpid: (pid: number, status: null, options: number) => number;
+  waitpid: (pid: number, status: Int32Array | null, options: number) => number;
   getpgrp: () => number;
   getsid: (pid: number) => number;
 };
@@ -93,6 +93,7 @@ export const untrack = (pid: number) => void tracked.delete(pid);
 const key = (p: Proc) => `${p.pid} ${p.start ?? ""}`;
 /** Live children seen carrying a runner marker: orphans this process adopted. */
 const adoptedOrphans = new Set<string>();
+const onExit = new Map<string, (child: Proc, status: number) => void>();
 let left: string | undefined;
 const recorded = new Set<string>();
 
@@ -102,12 +103,22 @@ const recorded = new Set<string>();
 export const adopted = (p: Proc, ownGroup: number, ownSession: number) => p.pgid !== ownGroup && (p.pgid !== p.pid || p.sid !== ownSession);
 
 let adopting = false;
+export function watchDetached(marker: string, notify: (child: Proc, status: number) => void): Proc[] {
+  if (!linux || !adopting) return [];
+  const children = ownChildren(process.pid).filter(child => !tracked.has(child.pid) && !onExit.has(key(child)));
+  const jobs = unkept(marked(children, marker));
+  for (const child of jobs) {
+    adoptedOrphans.add(key(child));
+    onExit.set(key(child), notify);
+  }
+  return jobs;
+}
+
 /** Makes this process child subreaper (Linux), so a session's orphans reparent to it, where a sweep still finds them by
  * ppid, instead of escaping to init. From then on `reapAdopted` runs every second, so an adopted orphan that exits on
  * its own never lingers as a zombie. Idempotent. Only a host calls it: Bun's own children elsewhere could be taken. */
 export function adoptOrphans(): void {
   if (!linux || adopting) return;
-  adopting = true;
   try {
     if (lib().prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) !== 0) {
       warn("could not become child subreaper");
@@ -117,6 +128,7 @@ export function adoptOrphans(): void {
     warn(`could not become child subreaper: ${(error as Error).message}`);
     return;
   }
+  adopting = true;
   setInterval(reapAdopted, 1000).unref();
 }
 
@@ -149,11 +161,19 @@ export function reapAdopted(): void {
     else if (!p.zombie) {
       const m = markerOf(p.pid);
       if (m !== undefined && m !== ownMarker) adoptedOrphans.add(key(p));
-    } else if (adoptedOrphans.delete(key(p)) || adopted(p, ownGroup, ownSession)) lib().waitpid(p.pid, null, WNOHANG);
+    } else if (adoptedOrphans.delete(key(p)) || adopted(p, ownGroup, ownSession)) {
+      const notify = onExit.get(key(p));
+      onExit.delete(key(p));
+      const status = notify ? new Int32Array(1) : null;
+      if (lib().waitpid(p.pid, status, WNOHANG) === p.pid && status) notify?.(p, status[0]!);
+    }
   }
   if (left) recordLeft(left, children.filter((p) => !p.zombie && !tracked.has(p.pid)));
   // Forget orphans that are gone some other way (a sweep reaped them).
-  for (const k of adoptedOrphans) if (!children.some((p) => key(p) === k)) adoptedOrphans.delete(k);
+  for (const k of adoptedOrphans) if (!children.some((p) => key(p) === k)) {
+    adoptedOrphans.delete(k);
+    onExit.delete(k);
+  }
 }
 
 /** Appends to `file` the processes of `live` it doesn't list yet, one `<pid> <start>` line each. */

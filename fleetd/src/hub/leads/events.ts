@@ -40,6 +40,7 @@ export type Event =
       worktree: string;
     }
   | { kind: "agent_unreachable"; task: string; title: string; place: string; machine: string; minutes: number }
+  | { kind: "agent_parked"; task: string; title: string; place: string; cause: string; provider: string; minutes: number }
   | { kind: "message_not_sent"; task: string; title: string; why: string; text: string }
   | { kind: "agent_waiting"; task: string; title: string; question: string; questionId?: string }
   | { kind: "agent_pr"; task: string; prUrl: string }
@@ -115,6 +116,11 @@ export function renderEvent(e: Event): string {
         return [
           `- ${e.task} waits for ${e.machine}, offline for ${e.minutes} min: ${oneLine(e.title, 80)}${e.place}; it resumes on its own when ${e.machine} is back`,
           [stays(e.machine)],
+        ];
+      case "agent_parked":
+        return [
+          `- ${e.task} parked for ${e.minutes} min (${oneLine(e.cause, 120)}): ${oneLine(e.title, 80)}${e.place}; it keeps retrying and goes on by itself once ${e.provider} answers, its work kept, so nothing for you to do`,
+          [],
         ];
       case "message_not_sent":
         return [

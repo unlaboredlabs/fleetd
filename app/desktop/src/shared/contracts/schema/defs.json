@@ -6040,6 +6040,14 @@
           "minimum": 0,
           "type": "integer"
         },
+        "parkedSince": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "When it was first parked on an overloaded provider, this spell: such waits use none of `count`, and its lead is\ntold once it has waited long."
+        },
+        "parkedTold": {
+          "description": "Its lead was told it has been parked long, this spell.",
+          "type": "boolean"
+        },
         "resumedAt": {
           "$ref": "#/$defs/Timestamp",
           "description": "When the last resume went out."

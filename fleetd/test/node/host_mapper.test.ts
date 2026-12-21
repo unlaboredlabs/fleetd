@@ -20,6 +20,22 @@ const AT = "2026-10-18T10:00:00.000Z";
 const nowAt = (ms = 0): Now => ({ at: AT, ms: 1_792_000_000_000 + ms });
 const now = () => nowAt(0);
 
+test("Claude's background Bash task is a visible wait and its native notice starts only one turn", () => {
+  const host = claudeDriver(new StreamMapper("worker", classify));
+  const feed = (message: object) => host.line(JSON.stringify(message), now())!;
+  host.send("first", "test", "plain");
+  feed({ type: "command_lifecycle", command_uuid: "first", state: "started" });
+  feed({ type: "assistant", message: { id: "m1", content: [{ type: "tool_use", id: "check", name: "Bash", input: { command: "bun test", run_in_background: true } }] } });
+  const job = feed({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "check", content: "running" }] }, tool_use_result: { backgroundTaskId: "task" } });
+  expect(job.events).toMatchObject([{ Item: { id: "check", status: "completed", kind: { background: true, waitForExit: true } } }]);
+  feed({ type: "result", subtype: "success", is_error: false, result: "Done", user_message_uuid: "first" });
+  const notice = feed({ type: "system", subtype: "task_notification", status: "completed", tool_use_id: "check" });
+  expect(notice.events).toEqual([{ WatchEnded: { tool_use_id: "check" } }]);
+  expect(notice.wake).toBeUndefined();
+  const reply = feed({ type: "assistant", message: { id: "m2", content: [{ type: "text", text: "Passed" }] } });
+  expect(reply.events.filter(event => "RunStarted" in event)).toHaveLength(1);
+});
+
 test("plain Claude lead messages cannot join unrelated turns, nor starve a waiting person or wake", () => {
   const host = claudeDriver(new StreamMapper("lead", classify));
   const send = (id: string, group?: string) => host.send(id, id, "plain", undefined, group).replies;

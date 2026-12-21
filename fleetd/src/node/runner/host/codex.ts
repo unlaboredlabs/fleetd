@@ -5,7 +5,7 @@ import { shortName } from "../../../shared/ai_models.ts";
 import type { ItemKind, PermissionDecision, RunFailure, SendMode } from "../../../shared/sessions.ts";
 import { headUtf16, tailUtf16 } from "../../util.ts";
 import { ACP_TURN_PROMPT, CLOSED_TEXT, SUBAGENT_TEXT, type AcpOut as Out } from "./acp.ts";
-import { CodexTools, lastRequestLine } from "./codex_tools.ts";
+import { type BackgroundCommands, CodexTools, finishBackground, lastRequestLine } from "./codex_tools.ts";
 import { CodexUsage, codexFailure, codexLimits, diagnostic } from "./codex_usage.ts";
 import type { DecidedBy, ExitInfo, RateLimit, RunOutcome, RunnerEvent } from "./events.ts";
 import { classify, evidence } from "./failure.ts";
@@ -73,6 +73,7 @@ export class CodexDriver {
   #id = 0;
   #thread?: string;
   #turn?: Turn;
+  readonly #background: BackgroundCommands = new Map();
   #limit?: RateLimit;
   #closed?: RunFailure;
   #stopping = false;
@@ -244,6 +245,8 @@ export class CodexDriver {
 
   stop(): Out {
     const out = empty();
+    for (const id of this.#background.keys()) out.events.push({ WatchEnded: { tool_use_id: id } });
+    this.#background.clear();
     const now = systemNow();
     for (const w of this.#waiting.splice(0)) {
       out.events.push({ Withdrawn: { run_id: w.runId, cancelled: true, by_stop: true } });
@@ -368,6 +371,7 @@ export class CodexDriver {
     }
     const turn = this.#turn;
     if (!this.#thread || p.threadId !== this.#thread) return;
+    if (method === "item/completed" && finishBackground(this.#background, p, now, out)) return;
     // Settings can arrive before turn/start answers and have no turn id. Only fleetd can
     // authorize a model change, by starting a new process with a new spec.
     if (method === "thread/settings/updated" && p.threadSettings?.model && p.threadSettings.model !== this.#model) {
@@ -517,7 +521,7 @@ export class CodexDriver {
   }
 
   #ended(runId: string, outcome: RunOutcome, now: Now, out: Out, turn?: Turn): void {
-    turn?.tools.finish(now, out);
+    turn?.tools.finish(now, out, turn.id && typeof outcome === "object" && "Completed" in outcome ? { turnId: turn.id, jobs: this.#background } : undefined);
     if (typeof outcome === "object" && "Failed" in outcome) {
       // Codex keeps even the first user input when the provider flags a request. The hub's one
       // recovery turn should continue from it, not append a second copy of the assignment.

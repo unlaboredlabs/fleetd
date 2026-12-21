@@ -844,9 +844,8 @@ export type ToolClass =
 
 /** What a run did, one tool call or event per item, tagged by `type`. */
 export type ItemKind =
-  /** `background`: claude runs it in the background (`run_in_background`, or moved there), and tells of its end in a
-   * notice of its own; absent from older nodes. */
-  | { type: "command"; command: string; timeoutMs?: number; output?: string; outputOmitted?: boolean; exitCode?: number; background?: boolean }
+  /** `background`: the command is still running. `waitForExit`: the host is keeping a wake for it like a Monitor. */
+  | { type: "command"; command: string; timeoutMs?: number; output?: string; outputOmitted?: boolean; exitCode?: number; background?: boolean; waitForExit?: true }
   | { type: "file_change"; toolName: string; path: string }
   | { type: "tool"; toolName: string; input: unknown; output?: string; outputOmitted?: boolean; class?: ToolClass }
   | { type: "permission"; requestId: string; toolName: string; summary: string; decision?: PermissionDecision }
