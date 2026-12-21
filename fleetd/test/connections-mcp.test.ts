@@ -8,6 +8,8 @@ import type { NodePort } from "../src/hub/link/node_port.ts";
 import { mcpServers } from "../src/hub/mcp_servers/index.ts";
 import { syncAllVault } from "../src/hub/mcp_servers/vault_sync.ts";
 import { pastedLabel, vaultProblem, vaultValue } from "../src/hub/mcp_servers/vault_values.ts";
+import { asked as markErasing } from "../src/hub/project_lead/erase.ts";
+import { setArchived } from "../src/hub/project_lead/store.ts";
 import { vault } from "../src/hub/vault/index.ts";
 import type { McpServer, McpTestResult } from "../src/shared/contracts.ts";
 import { M, OTHER, PROJECT, type VaultHub, vaultHub } from "./vault-kit.ts";
@@ -204,6 +206,35 @@ test("syncAllVault seals each server's own vault item without mixing cached valu
   await syncAllVault(k.hub);
   expect(held.get("svc-one/header/Authorization")).toBe("Bearer rotated-one");
   expect(held.get("svc-two/header/Authorization")).toBe("Bearer rotated-two");
+});
+
+test("mcp_servers_get with allProjects batches readable unarchived bots and rejects project + allProjects", async () => {
+  await set({ scope: team, name: "team-crm", transport: { type: "stdio", command: "crm-mcp" } });
+  await set({ scope: { kind: "project", ...PROJECT }, name: "bot-a", transport: { type: "stdio", command: "a-mcp" } });
+  await set({ scope: { kind: "project", ...OTHER }, name: "bot-b", transport: { type: "stdio", command: "b-mcp" } });
+
+  const all = await k.call<{ global: McpServer[]; project: McpServer[]; projects?: McpServer[] }>(k.ownerDevice, "mcp_servers_get", { allProjects: true });
+  expect(all.global.map((s) => s.name)).toEqual(["team-crm"]);
+  expect(all.project).toEqual([]);
+  expect(all.projects?.map((s) => s.name)).toEqual(["bot-a", "bot-b"]);
+
+  // Archiving a bot omits its servers from allProjects.
+  setArchived(k.hub.db.conn, OTHER, k.hub.clock.now());
+  const afterArchive = await k.call<{ projects?: McpServer[] }>(k.ownerDevice, "mcp_servers_get", { allProjects: true });
+  expect(afterArchive.projects?.map((s) => s.name)).toEqual(["bot-a"]);
+
+  // A caller without read grant on the machine sees no servers for that machine's bots.
+  const otherMachineKey = k.device([{ role: "read", machines: ["other-machine"] }], k.member.personId, "other-only");
+  const scoped = await k.call<{ projects?: McpServer[] }>(otherMachineKey, "mcp_servers_get", { allProjects: true });
+  expect(scoped.projects).toEqual([]);
+
+  // A bot being deleted (project_erases) leaves allProjects immediately, matching projectsShown().
+  markErasing(k.hub, PROJECT);
+  const afterErase = await k.call<{ projects?: McpServer[] }>(k.ownerDevice, "mcp_servers_get", { allProjects: true });
+  expect(afterErase.projects).toEqual([]);
+
+  // Passing both project and allProjects is rejected.
+  await expect(k.call(k.ownerDevice, "mcp_servers_get", { project: PROJECT, allProjects: true })).rejects.toMatchObject({ code: "invalid" });
 });
 
 /** A stand-in service that asks for a sign-in as MCP's authorization spec has it. */

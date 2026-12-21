@@ -10832,6 +10832,10 @@
     },
     "McpServersGetInput": {
       "properties": {
+        "allProjects": {
+          "description": "Also every readable unarchived project's own servers, returned in `projects`.",
+          "type": "boolean"
+        },
         "project": {
           "$ref": "defs.json#/$defs/ProjectRef",
           "description": "Also this project's own servers."
@@ -10854,6 +10858,13 @@
         "project": {
           "default": [],
           "description": "The asked project's own, by name; each replaces a global one of the same name there.",
+          "items": {
+            "$ref": "#/$defs/McpServer"
+          },
+          "type": "array"
+        },
+        "projects": {
+          "description": "When `allProjects` was set: every readable unarchived project's own servers, by project and name.",
           "items": {
             "$ref": "#/$defs/McpServer"
           },

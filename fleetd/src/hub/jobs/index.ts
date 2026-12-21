@@ -223,7 +223,10 @@ export class Jobs {
   async sweep(): Promise<void> {
     const due = this.hub.db.all<Target & { stopped: number }>(`SELECT ${target}, stopped_at IS NOT NULL AS stopped FROM model_free_jobs
       WHERE released = 0 AND (stopped_at IS NOT NULL OR deadline_ms <= ?)`, [this.hub.clock.now()]);
-    await Promise.all(due.map(({ stopped, ...row }) => stopped ? this.release(row) : this.finish(row.jobId, timeout)));
+    const pending = due.map(({ stopped, ...row }) => stopped ? this.release(row) : this.finish(row.jobId, timeout));
+    // Re-arm immediately so running siblings keep their deadline timer even while a due release retry is slow.
+    this.scheduleNext();
+    await Promise.all(pending);
     this.scheduleNext();
   }
 }

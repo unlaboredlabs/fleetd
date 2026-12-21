@@ -49,7 +49,8 @@ export function numberOf(taskId: TaskId): number {
  * col = ?1` form scanned the whole table on every board tick.
  */
 export function listSql(filter: TaskFilter): [string, SQLQueryBindings[]] {
-  let sql = "SELECT data FROM tasks WHERE 1";
+  const index = filter.workstreamId !== undefined ? " INDEXED BY tasks_by_workstream" : "";
+  let sql = `SELECT data FROM tasks${index} WHERE 1`;
   const args: SQLQueryBindings[] = [];
   if (filter.projectRef) {
     sql += " AND machine_id = ? AND project_id = ?";

@@ -13,6 +13,7 @@ import { leadWiring } from "../src/hub/leads/ports.ts";
 import { type SendOpts, WriteQueue } from "../src/hub/queue/index.ts";
 import { workstreams } from "../src/hub/leads/workstreams.ts";
 import { events } from "../src/hub/store/events.ts";
+import { OFFER_SOURCE, offerText } from "../src/hub/watchers/checkin.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
 import { quickWakes } from "./quick_wakes.ts";
 
@@ -113,6 +114,22 @@ test("only a human can dismiss a card and a sibling stays open", async () => {
   await call(human, "chat_ask_dismiss", { ...input, part: 1 });
   expect(chatState(hub, PROJECT).needsYou).toBe(false);
   done();
+});
+
+test("only the first tap replies to the newest check-in, not another lead message", async () => {
+  const { hub, call, done } = withFlow();
+  try {
+    const text = offerText({ text: "Review the changes?", options: ["Review"] });
+    const messages = chat(hub);
+    messages.add(PROJECT, { author: "lead", text, source: `${OFFER_SOURCE}older` });
+    const { message } = messages.add(PROJECT, { author: "lead", text, source: `${OFFER_SOURCE}newer` });
+    messages.add(PROJECT, { author: "lead", text, source: "lead:session:later" });
+    const tap = (clientRequestId: string) => call(human, "chat_send", { projectRef: PROJECT, text: "review", clientRequestId });
+    expect((await tap("first")).message.replyTo).toEqual({ messageId: message.messageId, part: 0 });
+    expect((await tap("second")).message.replyTo).toBeUndefined();
+  } finally {
+    done();
+  }
 });
 
 test("chat_send starts the lead with the message, then sends the next into its session, once per clientRequestId", async () => {

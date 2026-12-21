@@ -319,6 +319,7 @@ export function answerHub(f: Fixture, me: JsonObject = sam, admin = true, member
       },
     ],
     project: [],
+    projects: [],
   });
   return f;
 }
