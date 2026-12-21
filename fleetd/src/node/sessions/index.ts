@@ -69,7 +69,7 @@ import * as clone from "../worktree/clone.ts";
 import { gitFiles, hasFile, putFile, rank, readProjectFile } from "./files.ts";
 import { inspect, projectsRoot, scan } from "../repos/index.ts";
 import { accountKey, accountSecrets, accountSettingsEnv, envFor, geminiVars, held, keyFileOf, openaiVars, putOn, tryAccountApi } from "../actions/accounts.ts";
-import { holdsSignin, signinDirFor } from "../actions/model_signin.ts";
+import { holdsSignin, signinDirFor, signinOf } from "../actions/model_signin.ts";
 import { accountMovedNote, keyFallbackPrompt, signedOutNote } from "../../shared/key_fallback.ts";
 import { privateByName } from "../place/endpoint.ts";
 import { answers, boxAnswers, serve as servePort } from "../share/serve.ts";
@@ -269,7 +269,11 @@ const providerOfModel = (model: string): "claude" | "google" | "openai" | "xai" 
   antigravity.agyModel(model) !== undefined ? "google" : codex.codexModel(model) !== undefined ? "openai" : grok.grokModel(model) !== undefined ? "xai" : "claude";
 
 /** What a session whose person's sign-in is gone says, by provider: what happened, and what brings it back. */
-const SIGNED_OUT_WORDS: Record<"claude" | "google" | "openai", { gone: string; fix: string }> = {
+const SIGNED_OUT_WORDS: Record<ReturnType<typeof providerOfModel>, { gone: string; fix: string }> = {
+  xai: {
+    gone: `The Grok ${SIGNED_OUT_MARK}.`,
+    fix: "Sign in with your Grok subscription again in Settings › Providers › Grok Build.",
+  },
   claude: {
     gone: `The Claude ${SIGNED_OUT_MARK}, and the workspace's API key isn't one it may go on on here.`,
     fix: "Sign in with Claude again in Settings › AI, or an admin saves the workspace's API key and lets members use it: the agent then goes on by itself.",
@@ -1021,6 +1025,11 @@ export class SessionService {
       const xai = keyFileOf(this.home, "xai");
       if (xai) out.push([grok.KEY_ENV, xai.value]);
     } catch {}
+    const chosen = row.local.modelAccount as ModelAccount | undefined;
+    if (chosen?.provider === "xai" && chosen.account.kind === "person") {
+      const text = signinOf(this.home, "xai", accountKey(chosen.account));
+      if (text) out.push(...grok.signinSecrets(text));
+    }
     try {
       out.push(...openaiVars(this.home).filter(([n]) => n === codex.KEY_ENV));
     } catch {}
@@ -2784,16 +2793,15 @@ export class SessionService {
       delete authEnv[antigravity.ENDPOINT_ENV];
     }
     let signinDir: string | undefined;
-    if (onGrok) {
-      if (chosen && (chosen.provider !== "xai" || chosen.account.kind !== "hub")) throw invalid("Grok Build requires the workspace's xAI account.");
-    } else if (chosen?.account.kind === "person") {
+    if (chosen && chosen.provider !== (onGrok ? "xai" : "google")) throw invalid("The sign-in doesn't match the model provider.");
+    if (chosen?.account.kind === "person") {
       try {
         signinDir = signinDirFor(this.home, chosen.provider, accountKey(chosen.account));
       } catch (error) {
         throw new Refusal("runner_unavailable", (error as Error).message);
       }
       delete authEnv[antigravity.ENDPOINT_ENV];
-    } else if (!authEnv[antigravity.KEY_ENV] && !authEnv[antigravity.ENDPOINT_ENV]) {
+    } else if (!onGrok && !authEnv[antigravity.KEY_ENV] && !authEnv[antigravity.ENDPOINT_ENV]) {
       // The team's key goes only to Google's own endpoint or the one its admins saved with it: never to an endpoint
       // the machine's environment set.
       let team: [string, string][];
@@ -2813,8 +2821,15 @@ export class SessionService {
       }
       for (const [k, v] of team) authEnv[k] = v;
     }
-    const saved = onGrok ? keyFileOf(this.home, "xai") : undefined;
-    if (onGrok && !saved) throw new Refusal("runner_unavailable", `This machine ${KEY_GONE_MARK}: reconnect Grok Build in Settings › Providers.`, undefined, "signed_out");
+    let xai: grok.Auth | undefined;
+    if (onGrok) {
+      if (signinDir) xai = { kind: "signin", path: join(signinDir, grok.SIGNIN_FILE) };
+      else {
+        const saved = keyFileOf(this.home, "xai");
+        if (!saved) throw new Refusal("runner_unavailable", `This machine ${KEY_GONE_MARK}: reconnect Grok Build in Settings › Providers.`, undefined, "signed_out");
+        xai = { kind: "key", key: "linked", endpoint: saved.endpoint };
+      }
+    }
     const options = {
       exactReview: row.local.exactReview ?? row.local.exactModel,
       cwd: spec.cwd,
@@ -2831,7 +2846,6 @@ export class SessionService {
       role: row.local.role ?? "plain",
     };
     const auth = antigravity.authOf(authEnv);
-    const xai = saved && { kind: "key" as const, key: "linked", endpoint: saved.endpoint };
     const acp = xai ? grok.spec({ ...options, auth: xai }) : antigravity.spec({ ...options, auth });
     // It holds the MCP servers' secrets, as mcp.json does.
     writeAtomic(join(dir, "acp.json"), JSON.stringify(acp));
@@ -4134,7 +4148,7 @@ exec /bin/sh "$@"
     const provider = providerOfModel(row.summary.model);
     const plan = provider === "claude" ? (row.local.claudeAccount as ClaudeAccount | undefined) : (row.local.modelAccount as ModelAccount | undefined)?.account;
     if (plan?.kind !== "person") return false;
-    if (provider === "xai" || !this.#keyHeld(provider)) return false;
+    if (!this.#keyHeld(provider)) return false;
     // Once: the launch's leave to fall back goes with it, so the key's own limit fails the turn as any limit does.
     if (!this.#retries.has(runId)) this.#retries.set(runId, 0);
     live.closing = true;
@@ -4161,9 +4175,8 @@ exec /bin/sh "$@"
   }
 
   /** The person's own sign-in a session runs on, when this machine no longer holds it (`#signedOut`). */
-  #signinGone(row: SessionRow): { provider: "claude" | "google" | "openai"; plan: { kind: "person"; personId: string } } | undefined {
+  #signinGone(row: SessionRow): { provider: ReturnType<typeof providerOfModel>; plan: { kind: "person"; personId: string } } | undefined {
     const provider = providerOfModel(row.summary.model);
-    if (provider === "xai") return undefined;
     const plan = provider === "claude" ? (row.local.claudeAccount as ClaudeAccount | undefined) : (row.local.modelAccount as ModelAccount | undefined)?.account;
     if (plan?.kind !== "person") return undefined;
     try {
@@ -4213,8 +4226,9 @@ exec /bin/sh "$@"
   }
 
   /** Whether this machine holds the workspace's key for `provider`. */
-  #keyHeld(provider: "claude" | "google" | "openai"): boolean {
+  #keyHeld(provider: ReturnType<typeof providerOfModel>): boolean {
     try {
+      if (provider === "xai") return keyFileOf(this.home, "xai") !== undefined;
       return (provider === "claude" ? accountSecrets(this.home, { kind: "hub" }) : provider === "google" ? geminiVars(this.home) : openaiVars(this.home)).length > 0;
     } catch {
       return false;

@@ -27,7 +27,7 @@ import { dedupe, signal, statOf, type Proc } from "../procs.ts";
 import { sessionCgroups } from "../scope.ts";
 import { graceMs, type DecidedBy, type ExitInfo, type RunnerEvent, type SessionCommand } from "./events.ts";
 import type { PermissionDecision, SendMode } from "../../../shared/sessions.ts";
-import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { classify } from "./failure.ts";
 import { StreamMapper, systemNow, type Now } from "./mapper.ts";
 import { separateLeadInputs } from "./lead_inputs.ts";
@@ -40,6 +40,8 @@ import { ACP_ENV, FLEETD } from "../antigravity_spec.ts";
 import { COLD_COMPACT_ENV } from "../claude/compact.ts";
 import { geminiRelay } from "./gemini_relay.ts";
 import { grokRelay } from "./grok_relay.ts";
+import { SIGNIN_FILE, signinSecrets } from "../grok_spec.ts";
+import { Masker } from "../../mask.ts";
 import { writeAtomic } from "../../secrets/files.ts";
 import { keyFileOf } from "../../actions/accounts.ts";
 import { type CodexSpec, DEFAULT_ENDPOINT, SPEC_ENV } from "../codex_spec.ts";
@@ -166,7 +168,9 @@ export function claudeDriver(mapper: StreamMapper): Driver {
 }
 
 /** The ACP driver of the spec `FLEETD_ACP` names (../antigravity.ts), resuming the conversation its state file keeps. */
-export function acpDriver(sessionId: string, spec: AcpSpec, monitorSock: string): Driver {
+export function acpDriver(sessionId: string, spec: AcpSpec, monitorSock: string, env = process.env): Driver {
+  const mask = spec.authMethod === "cached_token" && env.GROK_HOME
+    ? grokOutput(env.GROK_AUTH_PATH ?? join(env.GROK_HOME, SIGNIN_FILE)) : (line: string) => line;
   // Give fleetd's own agent-mcp the Monitor socket
   // explicitly on session/new and session/resume. It doesn't exist yet when the node writes the ACP spec.
   for (const entry of spec.mcpServers) {
@@ -195,7 +199,7 @@ export function acpDriver(sessionId: string, spec: AcpSpec, monitorSock: string)
   );
   return separateLeadInputs({
     start: () => acp.start(),
-    line: (raw, now) => acp.line(raw, now),
+    line: (raw, now) => acp.line(mask(raw), now),
     send: (runId, text, mode) => acp.send(runId, text, mode, systemNow()),
     stop: () => acp.stop(systemNow()),
     withdraw: (runId) => acp.withdraw(runId),
@@ -205,10 +209,29 @@ export function acpDriver(sessionId: string, spec: AcpSpec, monitorSock: string)
     quiet: (now) => acp.quiet(now),
     interrupt: () => acp.interrupt(),
     stopping: () => acp.stopping(),
-    stderr: (line) => acp.stderr(line),
+    stderr: (line) => acp.stderr(mask(line)),
     stderrTail: () => acp.stderrTail(),
     exited: (exit, now) => acp.exited(exit, now),
   });
+}
+
+function grokOutput(path: string) {
+  const masker = new Masker();
+  let revision: string | undefined;
+  return (line: string) => {
+    try {
+      const file = statSync(path, { throwIfNoEntry: false, bigint: true });
+      const current = file && `${file.ino}:${file.mtimeNs}`;
+      if (current && revision !== current) {
+        const secrets = signinSecrets(readFileSync(path, "utf8"));
+        if (secrets.length) {
+          masker.and(new Masker(secrets));
+          revision = current;
+        }
+      }
+    } catch {}
+    return masker.text(line);
+  };
 }
 
 /** Attach the current host's socket on every start and resume. It belongs to fleetd's worker MCP only,
@@ -282,6 +305,7 @@ export async function startSession(program: string, given: string[], sessionId: 
     return undefined;
   } : undefined;
   const relay = codex ? openaiRelay(codex, env, liveMask ?? masker, currentKey, tags, record)
+    : spec?.agent === "grok" && spec.authMethod === "cached_token" ? undefined
     : spec?.agent === "grok" ? grokRelay(spec, env, masker, tags, maskHome ? () => keyFileOf(maskHome, "xai") : undefined)
     : spec ? await geminiRelay(spec, env, undefined, masker, tags)
       : claudeRelay(env, liveMask ?? masker, args, tags, record);
@@ -299,7 +323,7 @@ export async function startSession(program: string, given: string[], sessionId: 
   const driver = codex
     ? codexDriver(sessionId, codex, monitors.sockPath, env[CODE_CHECKOUT], record)
     : spec
-      ? acpDriver(sessionId, spec, monitors.sockPath)
+      ? acpDriver(sessionId, spec, monitors.sockPath, env)
       : claudeDriver(mapper ?? new StreamMapper(sessionId, classify, warn, ...coldStart(env, args, process.cwd()), args.includes("--resume")));
   const child = spawn(program, args, {
     env: { ...env, [SESSION_MARKER]: marker, [MONITOR_SOCK_ENV]: monitors.sockPath },

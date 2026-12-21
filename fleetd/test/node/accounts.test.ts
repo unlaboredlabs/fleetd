@@ -67,6 +67,24 @@ test("a person's subscription is saved sealed, in the Rust node's file, and forg
   expect((await call("claude_account_secret", { account: alice, set: { endpoint: "https://gw.devbox.example" } })).result).toMatchObject({ err: { code: "invalid" } });
 });
 
+test("a CLI-refreshed Grok login reseals to another node without exposing either token or changing accounts", async () => {
+  const account = { provider: "xai", personId: "p_aaaaaaaa" };
+  const auth = { key: "old-access-token", refresh_token: "grok-refresh-grant" };
+  const saved = await ok("model_signin_secret", { ...account, set: { sealed: sealed(JSON.stringify({ session: auth })) } });
+  expect(saved).toEqual({ kind: "model_signin_saved", fingerprint: fingerprintOf(auth.refresh_token) });
+  const file = join(nodeHome, "model-accounts", "xai", account.personId, "auth.json");
+  expect(statSync(file).mode & 0o777).toBe(0o600);
+  auth.key = "refreshed-access-token";
+  writeFileSync(file, JSON.stringify({ session: auth }, null, 2));
+  const result = await ok("model_signin_reseal", { ...account, to: boxKey.publicKey() });
+  expect(JSON.stringify(result)).not.toMatch(/access-token|grok-refresh-grant/);
+  await ok("model_signin_secret", account);
+  expect(existsSync(file)).toBe(false);
+  expect(await ok("model_signin_secret", { ...account, set: { sealed: result.sealed } })).toEqual(saved);
+  expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ session: auth });
+  await ok("model_signin_secret", account);
+});
+
 test("Grok Build opens a key sealed to this node, tests it at its own endpoint, and forgets it", async () => {
   let status = 200;
   const api = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {

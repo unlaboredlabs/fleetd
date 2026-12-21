@@ -1,6 +1,7 @@
 import type { Effort } from "../../shared/contracts.ts";
 import { effortsOf, nearestBelow } from "../../shared/efforts.ts";
 import { type AcpSpec, spec as acpSpec } from "./antigravity_spec.ts";
+import { signInUrl as printedUrl } from "./sign_in_url.ts";
 
 export { ACP_ENV } from "./antigravity_spec.ts";
 export const RUNNER = "grok";
@@ -23,7 +24,37 @@ export const PREFIX = "xai/";
 export const grokModel = (model: string): string | undefined =>
   model.startsWith(PREFIX) ? model.slice(PREFIX.length) || undefined : model.startsWith("grok-") ? model : undefined;
 
-export type Auth = { kind: "key"; key: string; endpoint?: string };
+export const SIGNIN_FILE = "auth.json";
+export type Auth = { kind: "key"; key: string; endpoint?: string } | { kind: "signin"; path?: string };
+
+export function signInUrl(text: string): string | undefined {
+  const url = printedUrl(text);
+  return url && /^https:\/\/(?:cursor\.com\/api\/auth\/login\?|(?:auth\.x\.ai|grok\.com)\/)/u.test(url) ? url : undefined;
+}
+
+export function signinSecrets(text: string): [string, string][] {
+  const secrets: [string, string][] = [];
+  try {
+    JSON.parse(text, (name, value: unknown) => {
+      if (typeof value === "string" && value && /^(?:key|(?:access|refresh|id)_?token)$/iu.test(name)) {
+        secrets.push([/^refresh/iu.test(name) ? "GROK_REFRESH_TOKEN" : "GROK_SIGNIN", value]);
+      }
+      return value;
+    });
+  } catch {
+    return [];
+  }
+  return secrets;
+}
+
+export const isSignin = (text: string): boolean => signinSecrets(text).some(([name]) => name === "GROK_SIGNIN");
+export const signinText = (text: string): string | undefined => isSignin(text) ? JSON.stringify(JSON.parse(text)) : undefined;
+export const signinIdentity = (text: string): string => signinSecrets(text).find(([name]) => name === "GROK_REFRESH_TOKEN")?.[1] ?? signinText(text) ?? text.trim();
+export const loginArgs = () => ["--no-auto-update", "login", "--device-auth"];
+export const loginEnv = (env: Record<string, string>, home: string) => ({
+  ...spawnEnv(env, { kind: "signin" }, home), HOME: home, BROWSER: "true", NO_COLOR: "1",
+});
+
 export function args(model: string, effort: Effort): string[] {
   const id = grokModel(model) ?? model;
   const levels = effortsOf(`${PREFIX}${id}`);
@@ -32,7 +63,7 @@ export function args(model: string, effort: Effort): string[] {
 }
 
 export function spawnEnv(env: Record<string, string>, auth: Auth, home: string): Record<string, string> {
-  if (!auth.key) throw new Error("Grok Build needs the workspace's xAI key.");
+  if (auth.kind === "key" && !auth.key) throw new Error("Grok Build needs the workspace's xAI key.");
   const clean = Object.fromEntries(Object.entries(env).filter(([name]) => !/^(?:GROK_|XAI_|CURSOR_|ANTHROPIC_|OPENAI_|GEMINI_|CLAUDE_CODE_OAUTH_TOKEN)/u.test(name)));
   return {
     ...clean,
@@ -41,8 +72,8 @@ export function spawnEnv(env: Record<string, string>, auth: Auth, home: string):
     GROK_SUBAGENTS: "0",
     GROK_MEMORY: "0",
     GROK_GOAL: "0",
-    [KEY_ENV]: auth.key,
-    [ENDPOINT_ENV]: auth.endpoint ?? DEFAULT_ENDPOINT,
+    ...(auth.kind === "key" ? { [KEY_ENV]: auth.key, [ENDPOINT_ENV]: auth.endpoint ?? DEFAULT_ENDPOINT }
+      : auth.path ? { GROK_AUTH_PATH: auth.path } : {}),
   };
 }
 
@@ -51,5 +82,5 @@ export function spec(options: Omit<Parameters<typeof acpSpec>[0], "auth"> & { au
   if (!model) throw new Error(`Not a Grok Build model: ${options.model}`);
   const { compactAt: _, ...common } = acpSpec(options);
   const effort = effortsOf(options.model).length ? common.effort : "";
-  return { ...common, agent: RUNNER, model, effort, exactModel: true, authMethod: "xai.api_key" };
+  return { ...common, agent: RUNNER, model, effort, exactModel: true, authMethod: options.auth.kind === "key" ? "xai.api_key" : "cached_token" };
 }

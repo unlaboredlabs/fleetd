@@ -4,7 +4,7 @@
 // The sign-in stays on the workspace's machines; only the code the page shows (or the address ChatGPT's page ends on)
 // passes through the hub, once. Each is a form under its company's row (Ai.tsx).
 import { Check, Copy, ExternalLink } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { claudeTokenProblem } from "../../../shared/claudeToken";
 import { CLAUDE_SIGNIN_NEEDS_CREDITS, type KnownModelProvider } from "../../../shared/contracts";
 import type { SignInPlace } from "../../../shared/signInWait";
@@ -29,10 +29,11 @@ import s from "./settings.module.css";
 export const PLAN_READS = ["model_accounts_get", "antigravity_status", "openai_status", "claude_accounts_get", "setup_list", "ai_models_get", "ai_picks_get"] as const;
 
 /** A plan signed in on its company's page: Claude's, Google's or ChatGPT's. */
-export type PlanProvider = Exclude<KnownModelProvider, "xai"> | "claude";
+export type PlanProvider = KnownModelProvider | "claude";
 
 /** Whose sign-in page it is, and what the person pastes back from it. */
-const PAGES: Record<PlanProvider, { company: string; page: string; say: string; code: { label: string; placeholder: string } }> = {
+const PAGES: Record<PlanProvider, { company: string; page: string; say: string; code?: { label: string; placeholder: string } }> = {
+  xai: { company: "Grok Build", page: "Open Grok Build sign-in", say: "Sign in on Cursor’s page for Grok Build. This window updates automatically when you approve." },
   claude: { company: "Claude", page: "Open Claude's page", say: "Sign in on Claude's page, then paste the code it shows.", code: { label: "Code", placeholder: "Paste the code" } },
   google: { company: "Google", page: "Open Google's page", say: "Sign in on Google's page, then paste the code it shows.", code: { label: "Code", placeholder: "Paste the code" } },
   // ChatGPT's page sends the browser on to an address on the machine that started the sign-in, which doesn't load here:
@@ -97,12 +98,50 @@ export function PlanSignIn({
       (e: unknown) => setSign(failed(`Couldn't start ${p.company}'s sign-in.`, signInFailed(p.company, e), e)),
     );
   };
-  const started = useRef(false);
+  const pending = useRef(false);
+  const begin = useEffectEvent(start);
   useEffect(() => {
-    if (started.current) return;
-    started.current = true;
-    start();
-  });
+    let active = true;
+    queueMicrotask(() => {
+      if (!active) return;
+      pending.current = provider === "xai";
+      begin();
+    });
+    return () => {
+      active = false;
+      if (pending.current) void hubCall("model_signin", { provider, code: "cancel" }).catch(() => {});
+    };
+  }, [provider, hubCall]);
+  const done = useEffectEvent(onDone);
+  useEffect(() => {
+    if (provider !== "xai" || sign?.step !== "url") return;
+    let active = true;
+    const check = () => {
+      void hubCall("model_signin", { provider, code: "finish" }, { timeoutMs: MACHINE_WAIT_MS }).then(
+        (out) => {
+          if (!active) return;
+          if (out.loginUrl === sign.url && !out.signedIn) {
+            timer = setTimeout(check, 2000);
+          } else if (out.signedIn) {
+            pending.current = false;
+            refetch(PLAN_READS);
+            done();
+          } else {
+            pending.current = false;
+            setSign({ step: "failed", reason: "This sign-in was replaced. Start again for a new link." });
+          }
+        },
+        (error: unknown) => {
+          if (active) setSign(failed("Grok Build couldn't finish signing in. Try again for a new link.", errorText(error), error));
+        },
+      );
+    };
+    let timer = setTimeout(check, 2000);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [provider, sign, hubCall, refetch]);
   const finish = (url: string) => {
     if (code.trim() === "") return;
     setSign({ step: "finishing", url });
@@ -196,7 +235,7 @@ function CodeForm(props: { url: string; page: (typeof PAGES)[PlanProvider]; code
           </Button>
         </Tooltip>
       </div>
-      <div className={a.codeRow}>
+      {props.page.code ? <div className={a.codeRow}>
         <Input
           value={props.code}
           autoComplete="off"
@@ -209,7 +248,7 @@ function CodeForm(props: { url: string; page: (typeof PAGES)[PlanProvider]; code
         <Button type="submit" variant="primary" disabled={props.code.trim() === "" || props.finishing}>
           {props.finishing ? "Signing in…" : "Sign in"}
         </Button>
-      </div>
+      </div> : null}
     </form>
   );
 }

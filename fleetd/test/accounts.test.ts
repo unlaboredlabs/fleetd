@@ -380,7 +380,39 @@ test("an OpenAI, Claude or Gemini endpoint is plain http only on the person's ow
   }
 });
 
-test("Grok Build requires a sealed workspace key, never another provider or machine login", async () => {
+test("Grok waits for approval, discards cancelled attempts and uses only the starter's subscription", async () => {
+  const { hub, link, call, ann, bob } = setup();
+  const provider = "xai";
+  const loginUrl = "https://cursor.com/api/auth/login?redirect_uri=sample";
+  const signin = (code?: string) => call(bob, "model_signin", { provider, code });
+  const launch = (payer: Whose) => forLaunch(hub.db, "grok-4.7", undefined, "lab", () => "runs", payer);
+  link.online.delete("mac");
+  link.caps.add("model_accounts").add("xai_key");
+  await expect(signin()).rejects.toMatchObject({ code: "invalid" });
+  link.caps.add("grok_signin");
+  let approved = false;
+  const answer = link.answer;
+  link.answer = (machine, input) => {
+    if (input.op === "xai_key") return { kind: "xai_key_saved", fingerprint: "abc123" };
+    if (input.op !== "model_signin") return answer(machine, input);
+    return approved ? { kind: "model_signin", signedIn: "Grok Build", fingerprint: "abcd" } : { kind: "model_signin", loginUrl };
+  };
+  expect(await signin()).toMatchObject({ loginUrl });
+  expect(await signin("finish")).toMatchObject({ loginUrl });
+  await signin("cancel");
+  expect(link.calls.at(-1)?.[1]).toMatchObject({ op: "model_signin", code: "cancel" });
+  await expect(signin("finish")).rejects.toMatchObject({ code: "invalid" });
+  expect(launch(person("p_bbbbbbbb"))).toHaveProperty("fix");
+  await signin();
+  approved = true;
+  expect(await signin("finish")).toMatchObject({ signedIn: "Grok Build" });
+  expect(launch({ hub: true })).toHaveProperty("fix");
+  await call(ann, "xai_key_set", { sealed: [{ machineId: "lab", sealed: SEALED }] });
+  expect(launch(person("p_bbbbbbbb"))).toEqual({ provider, account: { kind: "person", personId: "p_bbbbbbbb" } });
+  expect(launch({ hub: true })).toEqual({ provider, account: { kind: "hub" } });
+});
+
+test("Grok Build accepts a sealed workspace key, never another provider or machine login", async () => {
   const { hub, link, call, ann, bob } = setup();
   link.caps.add("model_accounts").add("xai_key").add("xai_key_test");
   const answer = link.answer;

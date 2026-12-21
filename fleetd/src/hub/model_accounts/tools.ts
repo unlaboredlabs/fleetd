@@ -63,6 +63,15 @@ export function register(tools: Registry): void {
     if (code === "") throw new ToolError("invalid", "The code is empty: paste the one the sign-in page shows.");
     const key = `${s.provider.name}/${p.personId}`;
     const current = waiting(hub).get(key);
+    const grok = s.provider.name === "xai";
+    if (grok && code !== "finish") {
+      if (code !== undefined && code !== "cancel") throw new ToolError("invalid", "Grok sign-in doesn't use a code.");
+      if (current) {
+        waiting(hub).delete(key);
+        if (ready(hub, current.machine)) await sessionCall(hub, current.machine, { op: "model_signin", provider: "xai", personId: current.account, code: "cancel" });
+      }
+      if (code === "cancel") return { next: "Sign-in cancelled." };
+    }
     const target = code !== undefined ? current?.account : input.add ? newAccountId(p.personId) : firstKey(s, p.personId);
     if (!target) throw new ToolError("invalid", "No sign-in is waiting for a code.", `Press ${s.provider.signIn} again.`);
     const m = code !== undefined ? current?.machine : input.machineId !== undefined ? machineAsked(hub, s, input.machineId) : machineFor(hub, s, target);
@@ -82,7 +91,7 @@ export function register(tools: Registry): void {
     const loginUrl = typeof out.loginUrl === "string" ? out.loginUrl : undefined;
     const signedIn = typeof out.signedIn === "string" ? out.signedIn : undefined;
     const fingerprint = typeof out.fingerprint === "string" ? out.fingerprint : undefined;
-    if (loginUrl !== undefined && code === undefined) {
+    if (loginUrl !== undefined && (code === undefined || grok)) {
       return {
         loginUrl,
         next: `Open loginUrl and sign in; then call model_signin again with ${s.provider.code}. The sign-in waits 10 minutes.`,
@@ -136,7 +145,6 @@ export function personModel(setup: Setup, p: Person): PersonModel {
 function store_(hub: Hub, name: unknown): ModelAccountStore {
   const provider = providerFor(name);
   if (provider === undefined) throw new ToolError("invalid", `This workspace knows no provider ${String(name)}.`, "Update the workspace's fleetd.");
-  if (provider.name === "xai") throw new ToolError("invalid", "Grok Build uses the workspace's xAI key.", "Open Settings › Providers › Grok Build.");
   return new ModelAccountStore(hub.db, provider);
 }
 

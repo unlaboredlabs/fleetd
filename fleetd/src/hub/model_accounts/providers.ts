@@ -8,7 +8,7 @@ import { grokModel } from "../../node/runner/grok_spec.ts";
 import { codexModel } from "../../node/runner/codex_auth.ts";
 import type { ClaudeAccountStore } from "../claude_accounts/index.ts";
 import { GOOGLE_WORDS, OPENAI_WORDS, XAI_WORDS, type SetupWords } from "../claude_accounts/setup.ts";
-import { CAP_MODEL_ACCOUNTS, CAP_CODEX, CAP_XAI_KEY } from "../../shared/node_link.ts";
+import { CAP_MODEL_ACCOUNTS, CAP_CODEX, CAP_GROK_SIGNIN } from "../../shared/node_link.ts";
 
 export type Provider = {
   name: ModelProvider;
@@ -59,9 +59,9 @@ export const PROVIDERS: readonly Provider[] = [
     words: XAI_WORDS,
     hubKey: (claude) => claude.xaiKey(),
     runs: (model) => grokModel(model) !== undefined,
-    signIn: "Connect with an xAI key",
-    code: "the xAI API key",
-    spreadsWith: CAP_XAI_KEY,
+    signIn: "Sign in with your Grok subscription",
+    code: 'code "finish" to check for approval',
+    spreadsWith: CAP_GROK_SIGNIN,
     renews: false,
   },
 ];
