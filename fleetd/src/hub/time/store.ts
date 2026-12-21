@@ -369,15 +369,16 @@ export function spansRevision(c: Database): string {
   const cached = spansRevCache.get(c);
   if (dbRev !== undefined && cached && cached.dbRev === dbRev) return cached.spansRev;
   const row = c
-    .query<{ min_id: number; max_id: number; open_n: number; reset_sum: number }, []>(
+    .query<{ min_id: number; max_id: number; first_start: string | null; open_n: number; hours_rev: string }, []>(
       `SELECT
          (SELECT COALESCE(MIN(id), 0) FROM time_spans) AS min_id,
          (SELECT COALESCE(MAX(id), 0) FROM time_spans) AS max_id,
+         (SELECT start_ms || ',' || id FROM time_spans ORDER BY start_ms ASC, id ASC LIMIT 1) AS first_start,
          (SELECT COUNT(*) FROM time_spans WHERE end_ms IS NULL) AS open_n,
-         (SELECT COALESCE(SUM(reset), 0) FROM time_hours) AS reset_sum`,
+         (SELECT COUNT(*) || ',' || COALESCE(SUM(version), 0) || ',' || COALESCE(SUM(reset), 0) FROM time_hours) AS hours_rev`,
     )
     .get();
-  const spansRev = `${row?.min_id ?? 0}:${row?.max_id ?? 0}:${row?.open_n ?? 0}:${row?.reset_sum ?? 0}`;
+  const spansRev = `${row?.min_id ?? 0}:${row?.max_id ?? 0}:${row?.first_start ?? ""}:${row?.open_n ?? 0}:${row?.hours_rev ?? "0,0,0"}`;
   if (dbRev !== undefined) spansRevCache.set(c, { dbRev, spansRev });
   return spansRev;
 }

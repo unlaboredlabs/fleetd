@@ -23,7 +23,7 @@ import {
   prefetchThreads,
   projectChanges,
 } from "./index.ts";
-import { leadGet, openRequests } from "./sources.ts";
+import { leadGet, leadThread, openRequests } from "./sources.ts";
 import { workstreamGet } from "./workstreams.ts";
 import { ORDER_ASKS, ORDER_DECISIONS, ORDER_STEERS, trimmed, unknownOrder } from "./board.ts";
 
@@ -110,8 +110,13 @@ export function register(tools: Registry): void {
     let requests = openRequests(hub, 200, project).filter((r) => r.workstreamId === id);
     const tasks = orderTasks(hub, id);
     const lead = leadGet(hub, project);
+    const leadRef = lead ? (leadThread(hub, project) ?? { machineId: lead.projectRef.machineId, threadId: lead.threadId }) : undefined;
     const refs = tasks.flatMap((t) => (t.threadRef ? [t.threadRef] : []));
-    const look = lookups(hub, undefined, { threads: prefetchThreads(hub, refs) });
+    if (leadRef) refs.push(leadRef);
+    const look = lookups(hub, undefined, {
+      threads: prefetchThreads(hub, refs),
+      ...(leadRef ? { leadThreads: new Map([[`${project.machineId}\u0000${project.projectId}`, leadRef]]) } : {}),
+    });
     const joined = join(hub, w, projectChanges(hub, project), requests.length, look, tasks, lead?.state === "working");
     let truncated = joined.truncated || requests.length > ORDER_ASKS;
     requests = requests.slice(0, ORDER_ASKS);

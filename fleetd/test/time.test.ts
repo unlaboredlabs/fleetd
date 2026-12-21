@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { buildHour, saveHour } from "../src/hub/time/hours.ts";
 import { answer } from "../src/hub/time/reads.ts";
-import { resetHours, write } from "../src/hub/time/store.ts";
+import { DAY, HOUR, prune, resetHours, spansRevision, write } from "../src/hub/time/store.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
 import { Registry } from "../src/hub/api/registry.ts";
 import { caller, testHub } from "./hub-helpers.ts";
@@ -237,6 +237,50 @@ test("long unbuilt gap in 90-day Time read queries once rather than once per hou
       }),
     );
     expect(res.queries).toBeLessThan(30);
+  } finally {
+    done();
+  }
+});
+
+test("pruning out-of-order spans invalidates spansRevision and cached command breakdown", () => {
+  const { hub, done } = testHub();
+  const now = hub.clock.now();
+  const cut = now - 30 * DAY;
+  const c = hub.db.conn;
+  const iso = (ms: number) => new Date(ms).toISOString();
+  try {
+    for (const startMs of [cut + 120_000, cut - 60_000, cut + 180_000]) {
+      write(c, {
+        src: "n:devbox",
+        srcKey: String(startMs),
+        lane: "a",
+        ids: { machineId: "devbox", threadId: "s" },
+        kind: "tool.bash",
+        label: "bun test",
+        status: "ok",
+        startMs,
+        endMs: startMs + 9_000,
+      });
+    }
+    const cutHour = Math.floor(cut / HOUR);
+    for (const h of [cutHour - 1, cutHour]) saveHour(c, buildHour(c, h), now - 1_000);
+    const job = {
+      tool: "time_breakdown" as const,
+      caller: caller("read"),
+      now: now - 1_000,
+      input: { scope: { kind: "fleet" as const }, since: iso(cut - HOUR), until: iso(cut + HOUR) },
+    };
+    const revBefore = spansRevision(c);
+    const before = answer(c, job) as { topCommands: { label: string; n: number; totalMs: number }[] };
+    expect(before.topCommands[0]).toMatchObject({ label: "bun test", n: 3, totalMs: 27_000 });
+
+    prune(c, now);
+    job.now = now;
+    expect(spansRevision(c)).not.toBe(revBefore);
+    const after = answer(c, job) as { topCommands: { label: string; n: number; totalMs: number }[] };
+    const uncached = answer(c, job, true) as { topCommands: { label: string; n: number; totalMs: number }[] };
+    expect(after.topCommands[0]).toMatchObject({ label: "bun test", n: 2, totalMs: 18_000 });
+    expect(after.topCommands).toEqual(uncached.topCommands);
   } finally {
     done();
   }

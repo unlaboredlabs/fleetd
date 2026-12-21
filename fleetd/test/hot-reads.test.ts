@@ -25,7 +25,10 @@ import { erase } from "../src/hub/project_lead/erase.ts";
 import { resumeIntros } from "../src/hub/projects/intro.ts";
 import { badge } from "../src/hub/push/index.ts";
 import { board, card, lookups, projectChanges } from "../src/hub/orders/index.ts";
+import { PrsGitHub } from "../src/hub/prs/github.ts";
+import { ChangeRecords } from "../src/hub/train/records.ts";
 import { workstreamGet } from "../src/hub/orders/workstreams.ts";
+import { caller as testCaller, PROJECT as TEST_PROJECT, testHub } from "./hub-helpers.ts";
 import { read as readGroups, WINDOW_MS } from "../src/hub/status/groups.ts";
 import { listSql, TaskRecords } from "../src/hub/tasks/records.ts";
 import { readMeta } from "../src/hub/time/store.ts";
@@ -597,6 +600,72 @@ describe("hot reads", () => {
       expect(await callTool(owner, "work_list", { projectRef: bot })).toEqual(workAfter);
     } finally {
       seeded.hub.db.conn.query("DELETE FROM changes WHERE n = 99999").run();
+    }
+  });
+
+  test("order_get preserves stored model and effort for an untracked lead thread", async () => {
+    const conn = seeded.hub.db.conn;
+    conn.run("SAVEPOINT lead_model_test");
+    try {
+      conn
+        .query("UPDATE threads SET data = json_set(data, '$.model', ?1, '$.effort', ?2) WHERE thread_id LIKE 'lead-%'")
+        .run("gpt-6.3-astra", "high");
+      const res = await tools.call(seeded.hub, owner, "order_get", { workstreamId: fill.order });
+      if ("error" in res) throw new Error(JSON.stringify(res.error));
+      const lead = (res.output as { lead?: { model?: string; effort?: string } }).lead;
+      expect(lead?.model).toBe("gpt-6.3-astra");
+      expect(lead?.effort).toBe("high");
+    } finally {
+      conn.run("ROLLBACK TO lead_model_test; RELEASE lead_model_test");
+    }
+  });
+
+  test("pr_list does not cache stale local rows when a change commits during GitHub fetch", async () => {
+    const { hub, clock, done } = testHub();
+    const localTools = new Registry();
+    registerAll(localTools);
+    const rec = new ChangeRecords(hub.db);
+    const repo = "acme/web";
+    const at = new Date(clock.now()).toISOString();
+    rec.ensureTrain(repo, TEST_PROJECT, clock.now());
+    let once = false;
+    const gh = {
+      async run() {
+        if (!once) {
+          once = true;
+          rec.create({
+            changeId: "X0",
+            workstreamId: "W1",
+            branch: "fleetd/test",
+            createdAt: at,
+            updatedAt: at,
+            headSha: "b".repeat(40),
+            prNumber: 7,
+            prUrl: `https://github.com/${repo}/pull/7`,
+            projectRef: TEST_PROJECT,
+            repo,
+            reviews: [],
+            state: "queued",
+          });
+        }
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({ data: { repository: { pullRequests: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } } }),
+          stderr: "",
+        };
+      },
+    };
+    hub.area("prs", () => new PrsGitHub(gh, clock));
+    const listNums = async () => {
+      const r = await localTools.call(hub, testCaller("read"), "pr_list", { projectRef: TEST_PROJECT });
+      if ("error" in r) throw new Error(JSON.stringify(r.error));
+      return (r.output as { prs: { number: number }[] }).prs.map((p) => p.number);
+    };
+    try {
+      expect(await listNums()).toEqual([]);
+      expect(await listNums()).toEqual([7]);
+    } finally {
+      done();
     }
   });
 

@@ -116,7 +116,8 @@ async function prList(hub: Hub, caller: Caller, input: Record<string, unknown>) 
     }
   }
   const gh = prsGithub(hub);
-  const stamp = `${dbStamp(hub.db.conn)}:${gh.listGeneration()}`;
+  const beforeDb = dbStamp(hub.db.conn);
+  const stamp = `${beforeDb}:${gh.listGeneration()}`;
   const cacheKey = `${project.machineId}\u0000${project.projectId}|${closedSince}|${cursor ?? ""}`;
   let cached = prListCache.get(hub);
   if (cached?.stamp === stamp) {
@@ -141,12 +142,18 @@ async function prList(hub: Hub, caller: Caller, input: Record<string, unknown>) 
   fillCtx(hub, ctx, repos);
   fillCouncils(hub, ctx, changes);
   const clockDependent = fillHolds(hub, ctx, changes);
+  const localDb = dbStamp(hub.db.conn);
   const pagesRead: [string, boolean, string | undefined][] = [];
   const page = await listPage(gh, repos, changes, closedSince, ctx, after, (pulls) => pageLandings(hub, pulls), pagesRead);
   const last = page.rows.at(-1);
   const nextCursor = last && page.more ? join.cursorOf(join.rowKey(last)) : undefined;
-  if (!clockDependent) {
-    const afterStamp = `${dbStamp(hub.db.conn)}:${gh.listGeneration()}`;
+  const afterDb = dbStamp(hub.db.conn);
+  if (
+    !clockDependent &&
+    afterDb === localDb &&
+    afterDb.slice(afterDb.indexOf(":")) === beforeDb.slice(beforeDb.indexOf(":"))
+  ) {
+    const afterStamp = `${localDb}:${gh.listGeneration()}`;
     let target = prListCache.get(hub);
     if (target?.stamp !== afterStamp) {
       target = { stamp: afterStamp, entries: new Map() };
