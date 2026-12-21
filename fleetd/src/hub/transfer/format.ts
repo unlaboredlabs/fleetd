@@ -12,8 +12,7 @@
 //
 // So every byte is under a checksum: a tar header under its own, a part under the manifest's, the manifest under the
 // last entry's. A reader checks them all before it changes anything.
-import { createHash } from "node:crypto";
-import { gunzipSync, gzipSync } from "node:zlib";
+import { gunzip, gunzipSync } from "node:zlib";
 import schemaText from "../../../../app/desktop/src/shared/contracts/schema/HubExport.json" with { type: "text" };
 import type { HubExportHeader, HubExportManifest, HubExportPart, HubExportRow, HubExportValue } from "../../shared/contracts.ts";
 import { SchemaCheck } from "../chat/schema.ts";
@@ -93,7 +92,7 @@ export function readManifest(bytes: Uint8Array): HubExportManifest {
 
 export const jsonBytes = (value: unknown) => new TextEncoder().encode(`${JSON.stringify(value, null, 2)}\n`);
 
-export const sha256Hex = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+export const sha256Hex = (bytes: Uint8Array) => new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
 
 /** A name the manifest gives a file: a relative path of plain parts, so it stays inside its area's folder. */
 export const safeName = (name: string) =>
@@ -168,7 +167,7 @@ export async function verifyExport(source: AsyncIterable<Uint8Array>): Promise<V
       } else if (entry.path === MANIFEST_PATH) manifest = await bodyBytes(entry, MANIFEST_MAX);
       else {
         if (seen.has(entry.path)) throw damaged(`${entry.path} is there twice`);
-        const hash = createHash("sha256");
+        const hash = new Bun.CryptoHasher("sha256");
         for await (const chunk of entry.body()) hash.update(chunk);
         seen.set(entry.path, { bytes: entry.size, sha256: hash.digest("hex") });
       }
@@ -205,6 +204,11 @@ export function decodeValue(v: HubExportValue): null | number | string | Uint8Ar
   throw new Error("a sealed value was read as a plain one");
 }
 
+const gunzipAsync = (gz: Uint8Array): Promise<Buffer> =>
+  new Promise((resolve, reject) => {
+    gunzip(gz, { maxOutputLength: PART_MAX }, (err, out) => (err ? reject(err) : resolve(out)));
+  });
+
 /** Gathers a table's rows into parts: `add` answers a finished part once its rows pass PART_BYTES, `end` the last. */
 export class PartWriter {
   private lines: string[] = [];
@@ -213,7 +217,10 @@ export class PartWriter {
   constructor(private readonly limit = PART_BYTES) {}
 
   add(row: HubExportRow): { gz: Uint8Array; rows: number } | undefined {
-    const line = JSON.stringify(row);
+    return this.addLine(JSON.stringify(row));
+  }
+
+  addLine(line: string): { gz: Uint8Array; rows: number } | undefined {
     this.lines.push(line);
     this.size += line.length + 1;
     return this.size >= this.limit ? this.end() : undefined;
@@ -222,11 +229,35 @@ export class PartWriter {
   end(): { gz: Uint8Array; rows: number } | undefined {
     if (this.lines.length === 0) return undefined;
     const rows = this.lines.length;
-    const gz = new Uint8Array(gzipSync(Buffer.from(`${this.lines.join("\n")}\n`, "utf8")));
+    const payload = Buffer.from(`${this.lines.join("\n")}\n`, "utf8");
     this.lines = [];
     this.size = 0;
+    const gz = Bun.gzipSync(payload, { level: 4 });
     return { gz, rows };
   }
+}
+
+function parsePartLines(path: string, text: string): HubExportRow[] {
+  const rows: HubExportRow[] = [];
+  let start = 0;
+  const len = text.length;
+  while (start < len) {
+    let end = text.indexOf("\n", start);
+    if (end < 0) end = len;
+    if (end > start) {
+      const line = text.slice(start, end);
+      let row: unknown;
+      try {
+        row = JSON.parse(line);
+      } catch {
+        throw damaged(`${path} holds a line that isn't JSON`);
+      }
+      if (typeof row !== "object" || row === null || Array.isArray(row)) throw damaged(`${path} holds a line that isn't a row`);
+      rows.push(row as HubExportRow);
+    }
+    start = end + 1;
+  }
+  return rows;
 }
 
 /** A part's rows. Throws `damaged` for one that doesn't unpack or holds a line that isn't a row. */
@@ -237,17 +268,16 @@ export function readPart(path: string, gz: Uint8Array): HubExportRow[] {
   } catch {
     throw damaged(`${path} doesn't unpack`);
   }
-  const rows: HubExportRow[] = [];
-  for (const line of text.split("\n")) {
-    if (line === "") continue;
-    let row: unknown;
-    try {
-      row = JSON.parse(line);
-    } catch {
-      throw damaged(`${path} holds a line that isn't JSON`);
-    }
-    if (typeof row !== "object" || row === null || Array.isArray(row)) throw damaged(`${path} holds a line that isn't a row`);
-    rows.push(row as HubExportRow);
+  return parsePartLines(path, text);
+}
+
+/** Async version of `readPart`: decompresses off the event loop via libuv threadpool. */
+export async function readPartAsync(path: string, gz: Uint8Array): Promise<HubExportRow[]> {
+  let text: string;
+  try {
+    text = (await gunzipAsync(gz)).toString("utf8");
+  } catch {
+    throw damaged(`${path} doesn't unpack`);
   }
-  return rows;
+  return parsePartLines(path, text);
 }
