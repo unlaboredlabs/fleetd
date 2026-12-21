@@ -160,9 +160,8 @@ export class Router {
     return (this.android?.endScreen(thread, id) ?? false) || (this.desktops?.endScreen(thread, id) ?? false);
   }
 
-  /** The agent session ended: its screen of every kind goes now. */
+  /** The agent session ended: the browser broker handles its own on exit. */
   ended(thread: string): void {
-    if (this.browser?.live(thread)) void this.browser.end(thread).catch(() => {});
     this.android?.ended(thread);
     this.desktops?.ended(thread);
   }

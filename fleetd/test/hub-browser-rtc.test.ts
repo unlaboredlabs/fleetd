@@ -6,7 +6,7 @@ import { afterEach, expect, test } from "bun:test";
 import { start as startBrowser } from "../src/hub/browser/loops.ts";
 import { recheckPeers } from "../src/hub/browser/app.ts";
 import { start as startRoles } from "../src/hub/machine_roles/loops.ts";
-import { addMachine, addProject, agent, as, caller, fakeSocket, testHub } from "./screens_helpers.ts";
+import { addMachine, addProject, agent, as, caller, fakeSocket, setLead, testHub } from "./screens_helpers.ts";
 
 const S1 = "B11111111111111111111111111111111";
 let t: ReturnType<typeof testHub>;
@@ -18,6 +18,7 @@ async function setup(caps = ["browser", "session_end", "browser_rtc"]) {
   startRoles(t.hub);
   addMachine(t.hub, "devbox");
   addProject(t.hub, "devbox", "p1");
+  setLead(t.hub);
   t.link.link("devbox", caps);
   await t.calls.call(agent("devbox", "p1"), {
     op: "browser_session",

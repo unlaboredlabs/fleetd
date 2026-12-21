@@ -1,11 +1,13 @@
 import { afterEach, expect, test } from "bun:test";
 import { start as startBrowser } from "../src/hub/browser/loops.ts";
 import { live } from "../src/hub/browser/live.ts";
-import { endOutlived, get, OUTLIVED_NOTE } from "../src/hub/browser/store.ts";
+import { endOutlived, get, OUTLIVED_NOTE, save } from "../src/hub/browser/store.ts";
+import { leadCalls } from "../src/hub/lead_calls/index.ts";
+import { registerLeadCalls as registerRoutes } from "../src/hub/machine_roles/calls.ts";
 import { TURN_WAIT_MS } from "../src/hub/machine_roles/places.ts";
 import { events } from "../src/hub/store/events.ts";
 import { start as startRoles } from "../src/hub/machine_roles/loops.ts";
-import { addMachine, addProject, agent, as, caller, fakeSocket, testHub } from "./screens_helpers.ts";
+import { addMachine, addProject, agent, as, caller, fakeSocket, setLead, testHub } from "./screens_helpers.ts";
 
 const S1 = "B11111111111111111111111111111111";
 const S2 = "B22222222222222222222222222222222";
@@ -18,6 +20,7 @@ function setup() {
   startRoles(t.hub);
   addMachine(t.hub, "devbox");
   addProject(t.hub, "devbox", "p1");
+  setLead(t.hub);
   t.link.link("devbox", ["browser", "session_end"]);
   return t;
 }
@@ -31,6 +34,57 @@ const report = (state: string, extra: Record<string, unknown> = {}) => ({
   control: "agent",
   startedAt: "2026-11-08T12:00:00.000Z",
   ...extra,
+});
+
+test("a missing lead drops out of Screens automatically, but its final recording can still arrive", async () => {
+  setup();
+  const who = agent("devbox", "p1");
+  await t.calls.call(who, report("live"));
+  const count = () => t.tools.call(t.hub, caller("read"), "screens_count", {});
+  expect(await count()).toMatchObject({ output: { live: 1 } });
+  t.hub.db.conn.run("DELETE FROM leads");
+  const closed = Promise.withResolvers<void>();
+  t.link.onSend = (_, frame) => {
+    if (frame.t === "session_end" && frame.sessionId === S1 && frame.threadId === "t1") closed.resolve();
+  };
+  events(t.hub).append({ type: "browser.session", at: new Date(t.clock.now()).toISOString(), summary: "recheck" });
+  await closed.promise;
+  expect(await count()).toMatchObject({ output: { live: 0 } });
+  expect((await t.calls.call(who, report("live"))).result).toMatchObject({ state: "lost" });
+  const answer = await leadCalls(t.hub).answer("devbox", { id: "finish", threadId: "t1", cwd: "/", call: { ...report("uploading"), op: "browser_session" } });
+  expect(answer).toMatchObject({ result: { state: "uploading" } });
+});
+
+test("the manual close is scoped to the lead's bot and is not available to its tasks", async () => {
+  t = testHub();
+  registerRoutes(t.hub);
+  setLead(t.hub, "next", 2);
+  const lead = { ...agent("devbox", "p1"), threadId: "next" };
+  const session = { sessionId: S1, threadId: "old", kind: "browser", state: "live", control: "agent", purpose: "check", startedAt: new Date(t.clock.now()).toISOString() } as const;
+  save(t.hub, { ...session, projectRef: lead.projectRef });
+  save(t.hub, { ...session, sessionId: S2, projectRef: { machineId: "devbox", projectId: "other" } });
+  const end = { op: "session_route", frame: { id: "end", threadId: "next", cwd: "/", call: { op: "session_end" } } };
+  expect((await t.calls.call({ ...lead, agent: { kind: "task", taskId: "T8" } }, end)).result).toMatchObject({ here: true });
+  expect((await t.calls.call(lead, end)).result).toMatchObject({ answer: { result: { sessionId: S1 } } });
+  expect((await t.calls.call(lead, end)).result).toMatchObject({ here: true });
+  expect(get(t.hub, S2)?.state).toBe("live");
+});
+
+test("a replacement lead cannot close a taken-over screen, a person's own screen or a task's browser", async () => {
+  setup();
+  const lead = agent("devbox", "p1");
+  await t.calls.call(lead, report("live", { control: "human" }));
+  await t.calls.call(agent("devbox", "p1", "T8"), report("live", { sessionId: S2, threadId: "task" }));
+  save(t.hub, { ...get(t.hub, S1)!, sessionId: `B${"3".repeat(32)}`, control: "agent", openedBy: { personId: "p", name: "Ada" } });
+  setLead(t.hub, "next", 2);
+  const frame = { id: "end", threadId: "next", cwd: "/", call: { op: "session_end" } };
+  const answer = await t.calls.call({ ...lead, threadId: "next" }, { op: "session_route", frame });
+  expect(answer.result).toMatchObject({ here: true });
+  expect(endOutlived(t.hub)).toBe(0);
+  expect(await t.tools.call(t.hub, caller("read"), "screens_count", {})).toMatchObject({ output: { live: 3 } });
+  await t.calls.call(lead, report("live", { control: "handing_back" }));
+  expect(get(t.hub, S1)?.state).toBe("lost");
+  expect(get(t.hub, S2)?.state).toBe("live");
 });
 
 test("a recording uploads in pieces, records only with every byte, and reads back", async () => {
