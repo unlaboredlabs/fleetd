@@ -949,14 +949,16 @@ export class Session {
     }
   }
 
-  async #loadLatest(key: Key): Promise<void> {
+  async #loadLatest(key: Key, deferStatus = false): Promise<void> {
     const gen = this.#snapshotGen;
     if (this.#loadingLatest.get(key) === gen) return;
     this.#loadingLatest.set(key, gen);
     try {
-      void this.#readStatus();
       const asked = perfOn ? Date.now() : 0;
-      const r = await this.#client.call("chat_history", { projectRef: refOf(key), limit: CHAT_PAGE });
+      const call = this.#client.call("chat_history", { projectRef: refOf(key), limit: CHAT_PAGE });
+      // Send chat_history before status_get on the wire; on cold snapshot, status_get runs after chat_history returns.
+      if (!deferStatus) void this.#readStatus();
+      const r = await call;
       if (perfOn) perfMark("call", { key, ms: Date.now() - asked, ok: r.ok, bytes: r.ok ? JSON.stringify(r.output).length : 0, messages: r.ok ? r.output.messages.length : 0 });
       if (this.#stopped || gen !== this.#snapshotGen) return;
       if (r.ok) {
@@ -974,16 +976,36 @@ export class Session {
   /**
    * Each chat's newest messages, for the chats list, a few chats at a time: what spoke last first. The open chat's
    * latest page is read whole (loadLatest); a chat opened earlier is read too, as it's held and may have moved on.
+   * Coalesces completions into `latest_batch` dispatches so 48-bot cold boot/resume doesn't trigger 48 full-list renders.
    */
   async #readLatest(): Promise<void> {
     const keys = Object.entries(this.#state.projects ?? {})
       .filter(([key]) => key !== this.#open && this.#stale(key))
       .sort(([, a], [, b]) => b.lastActivityAt.localeCompare(a.lastActivityAt))
       .map(([key]) => key);
+    if (keys.length === 0) return;
     let failed = false;
+    let pending: Record<Key, readonly import("./desktop").ChatMessage[]> = {};
+    let pendingCount = 0;
+    let flushTimer: ReturnType<typeof setTimeout> | null = null;
+    const flush = () => {
+      if (flushTimer !== null) {
+        clearTimeout(flushTimer);
+        flushTimer = null;
+      }
+      if (pendingCount === 0 || this.#stopped) {
+        pending = {};
+        pendingCount = 0;
+        return;
+      }
+      const entries = pending;
+      pending = {};
+      pendingCount = 0;
+      this.#dispatch({ t: "latest_batch", entries });
+    };
     const next = async (): Promise<void> => {
       const key = keys.shift();
-      if (key === undefined || failed) return;
+      if (key === undefined || failed || this.#stopped) return;
       // A warm chat is read as deep, so it stays a screenful (store.ts withLatest).
       let r = await this.#client.call("chat_history", { projectRef: refOf(key), limit: (this.#state.latest[key]?.length ?? 0) > LATEST ? WARM : LATEST });
       // None of them one to show (fleetd's own lines): a few more, so its row has a line (store.ts keptLatest).
@@ -993,10 +1015,17 @@ export class Session {
         return;
       }
       this.#lookedBack.add(key);
-      this.#dispatch({ t: "latest", key, messages: r.output.messages });
+      pending[key] = r.output.messages;
+      pendingCount += 1;
+      if (pendingCount >= LATEST_AT_ONCE * 2) flush();
+      else if (flushTimer === null) flushTimer = setTimeout(flush, 60);
       return next();
     };
-    await Promise.all(Array.from({ length: LATEST_AT_ONCE }, next));
+    try {
+      await Promise.all(Array.from({ length: Math.min(LATEST_AT_ONCE, keys.length) }, next));
+    } finally {
+      flush();
+    }
   }
 
   /**
@@ -1195,13 +1224,14 @@ export class Session {
       if (active !== null && frame.replay === true && this.#resumable === active) {
         this.#dispatch({ t: "resume", key: active });
         this.#loadedGen.set(active, this.#snapshotGen);
-      } else if (active !== null) openPage = this.#loadLatest(active);
+      } else if (active !== null) openPage = this.#loadLatest(active, true);
       this.#resumable = null;
+      // Open requests are small and needed for inline approval cards; send right after chat_history goes on the wire.
       void this.#readRequests();
-      if (active !== null) void this.readMessagePins(active);
-      // Background metadata reads run after the open chat's page starts (or immediately on the Chats list).
+      // Background metadata reads run after the open chat's page finishes (or immediately on the Chats list).
       const background = () => {
         if (this.#stopped) return;
+        if (active !== null) void this.readMessagePins(active);
         void this.#readBoard();
         void this.#readStatus();
         // After the snapshot: an older build's pins go up only for this hub's own chats.

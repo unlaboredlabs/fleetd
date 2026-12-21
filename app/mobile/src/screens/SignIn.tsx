@@ -9,7 +9,7 @@ import { type ComponentRef, useRef, useState } from "react";
 import { Alert, Keyboard, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View, type TextInputProps } from "react-native";
 import { boxesOf, sealEach } from "../claude";
 import { CONNECT_NOTE, PICK_NOTE, SERVICE_ACCOUNTS, loginPicker, type PickedSignIn, type SecretRequestItem, type SignInField, type SignInPicker } from "../desktop";
-import { useHub } from "../hubContext";
+import { shallowEqual, useHubSelect, useSession } from "../hubContext";
 import { shape, space, type, useTheme } from "../theme";
 import { Button } from "../ui/Button";
 import { haptics } from "../ui/haptics";
@@ -29,11 +29,17 @@ const WORDS: Record<SignInField, string> = { username: "Email or username", pass
 
 export function SignInCard({ item }: { item: SecretRequestItem }) {
   const t = useTheme();
-  const { state, session } = useHub();
+  const session = useSession();
   const input = item.secureInput;
   const signIn = input?.signIn;
   // Open while the hub lists it open; answered elsewhere, it is gone from that list.
-  const listed = state.requests?.find((r) => r.requestId === item.requestId);
+  const reqState = useHubSelect(
+    (s) => ({
+      loaded: s.requests !== undefined,
+      listed: s.requests?.some((r) => r.requestId === item.requestId) === true,
+    }),
+    shallowEqual,
+  );
   const [open, setOpen] = useState(false);
   const [done, setDone] = useState<string | undefined>(undefined);
   const [dismissing, setDismissing] = useState(false);
@@ -42,7 +48,7 @@ export function SignInCard({ item }: { item: SecretRequestItem }) {
   const filled = useRef<string | undefined>(undefined);
   if (input === undefined || signIn === undefined) return null;
   const code = codeOnly(signIn.fields);
-  const settled = done ?? (item.state === "stored" ? signInOutcome(signIn.fields, signIn.saved !== undefined) : withdrawnOutcome(item.state, item.by) ?? (listed === undefined && state.requests !== undefined ? "Answered" : undefined));
+  const settled = done ?? (item.state === "stored" ? signInOutcome(signIn.fields, signIn.saved !== undefined) : withdrawnOutcome(item.state, item.by) ?? (reqState?.loaded === true && !reqState.listed ? "Answered" : undefined));
   if (settled !== undefined) {
     const filledIn = item.state === "stored" || filled.current !== undefined;
     return (
@@ -145,7 +151,7 @@ function SignInSheet(props: {
   onSubmit: (values: SignInDraft | PickedSignIn, save: boolean) => Promise<string | undefined>;
 }) {
   const t = useTheme();
-  const { session, state } = useHub();
+  const session = useSession();
   const [picker, setPicker] = useState<SignInPicker>();
   const [token, setToken] = useState("");
   const generation = useRef(0);
@@ -193,7 +199,7 @@ function SignInSheet(props: {
       domain: props.domain,
       asksCode: props.asks.includes("otp"),
       connect: async (value) => {
-        const boxes = boxesOf(state.machines);
+        const boxes = boxesOf(session.state.machines);
         return boxes.length > 0 && (await session.call("onepassword_set", { sealed: sealEach(value, boxes, getRandomBytes) })).ok;
       },
       update: (next) => {

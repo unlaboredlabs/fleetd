@@ -4,7 +4,7 @@ import { Alert, Linking } from "react-native";
 import Svg, { Circle } from "react-native-svg";
 import type { TailnetState } from "../../../desktop/src/shared/contracts";
 import { tailnetCanConnect, tailnetLineOf, TAILSCALE_MACHINES_URL, tailnetWordOf } from "../desktop";
-import { useHub } from "../hubContext";
+import { useSession } from "../hubContext";
 import { CONNECT_WAIT_MS } from "../machines";
 import { haptics } from "../ui/haptics";
 import { ListRow } from "../ui/List";
@@ -35,7 +35,7 @@ function TailscaleMark({ size = 15 }: { size?: number }) {
 
 /** Tailscale: Connect (an admin's), its sign-in or approval while it waits, then the tailnet with Disconnect. */
 export function TailscaleRow({ state, admin, reload }: { state: TailnetState; admin: boolean; reload: () => void }) {
-  const { session } = useHub();
+  const session = useSession();
   const word = tailnetWordOf(state);
   const line = tailnetLineOf(state, admin);
   const off = () =>
