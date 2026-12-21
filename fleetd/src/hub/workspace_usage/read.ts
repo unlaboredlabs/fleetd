@@ -172,27 +172,32 @@ export async function read(q: Read, i: Inputs): Promise<WorkspaceUsageOutput> {
   return (await readWithFacts(q, i)).out;
 }
 
-export async function readWithFacts(q: Read, i: Inputs, cachedFacts?: Rows["facts"]) {
+function counts(q: Read, prevSince: number, since: number, until: number) {
+  return q<Rows["facts"][number]>(
+    `WITH grouped AS (
+       SELECT kind, machine_id, project_id, person_id, workstream_id, COUNT(*) AS n
+       FROM usage_facts INDEXED BY usage_fact_groups
+       WHERE at_ms / 604800000 BETWEEN ?4 AND ?5 AND at_ms >= ?1 AND at_ms < ?3
+       GROUP BY at_ms / 604800000, kind, machine_id, project_id, person_id, workstream_id
+     )
+     SELECT f.kind, f.machine_id AS m, f.project_id AS p, COALESCE(f.person_id, o.person_id) AS who, 1 AS cur, SUM(f.n) AS n
+     FROM grouped f
+     LEFT JOIN usage_facts o ON f.person_id IS NULL AND f.kind IN ('agent', 'failed', 'stopped') AND o.kind = 'order' AND o.key = f.workstream_id
+     GROUP BY f.kind, m, p, who
+     UNION ALL
+     SELECT kind, '', '', NULL, 0, COUNT(*) FROM usage_facts WHERE at_ms >= ?2 AND at_ms < ?1 GROUP BY kind`,
+    [since, prevSince, until, Math.trunc(since / (7 * DAY_MS)), Math.trunc(until / (7 * DAY_MS))],
+  );
+}
+
+export async function readWithFacts(q: Read, i: Inputs, cached?: { cutoff: number; history?: Rows["facts"]; recent?: Rows["facts"] }) {
   const frame = period(i);
   const { since, prevSince, until } = frame;
+  const cutoff = cached?.cutoff ?? until;
   const [allMin, allMax] = dayRange(frame.allDays);
   const [perMin, perMax] = dayRange(frame.periodDays);
-  const [facts, perDay, merges, fleetMs, botMs, personMs, now, keyFallbacks, reviewSpans] = await Promise.all([
-    cachedFacts ?? q<Rows["facts"][number]>(
-      `WITH grouped AS (
-         SELECT kind, machine_id, project_id, person_id, workstream_id, COUNT(*) AS n
-         FROM usage_facts INDEXED BY usage_fact_groups
-         WHERE at_ms / 604800000 BETWEEN ?4 AND ?5 AND at_ms >= ?1 AND at_ms < ?3
-         GROUP BY at_ms / 604800000, kind, machine_id, project_id, person_id, workstream_id
-       )
-       SELECT f.kind, f.machine_id AS m, f.project_id AS p, COALESCE(f.person_id, o.person_id) AS who, 1 AS cur, SUM(f.n) AS n
-       FROM grouped f
-       LEFT JOIN usage_facts o ON f.person_id IS NULL AND f.kind IN ('agent', 'failed', 'stopped') AND o.kind = 'order' AND o.key = f.workstream_id
-       GROUP BY f.kind, m, p, who
-       UNION ALL
-       SELECT kind, '', '', NULL, 0, COUNT(*) FROM usage_facts WHERE at_ms >= ?2 AND at_ms < ?1 GROUP BY kind`,
-      [since, prevSince, until, Math.trunc(since / (7 * DAY_MS)), Math.trunc(until / (7 * DAY_MS))],
-    ),
+  const [history, perDay, merges, fleetMs, botMs, personMs, now, keyFallbacks, reviewSpans, recent] = await Promise.all([
+    cached?.history ?? counts(q, prevSince, since, cutoff),
     q<Rows["perDay"][number]>(
       // `+kind`: the time index, never the key on kind, which would read every order there ever was.
       `SELECT kind, at_ms AS at FROM usage_facts WHERE at_ms >= ?1 AND at_ms < ?2 AND +kind IN ('order', 'failed', 'stopped')`,
@@ -237,8 +242,16 @@ export async function readWithFacts(q: Read, i: Inputs, cachedFacts?: Rows["fact
        WHERE s.start_ms >= ?1 AND s.start_ms < ?2 AND s.role = 'reviewer' AND s.kind = 1`,
       [since, until],
     ),
+    cached?.recent ?? (cutoff < until ? counts(q, cutoff, cutoff, until) : []),
   ]);
-  return { facts, out: assemble({ facts, perDay, merges, fleetMs, botMs, personMs, now, keyFallbacks, reviewSpans }, i, frame) };
+  const facts = history.concat(recent);
+  if (recent.length) facts.sort((left, right) => {
+    for (const key of ["kind", "m", "p"] as const) {
+      if (left[key] !== right[key]) return left[key] < right[key] ? -1 : 1;
+    }
+    return 0;
+  });
+  return { history, recent, out: assemble({ facts, perDay, merges, fleetMs, botMs, personMs, now, keyFallbacks, reviewSpans }, i, frame) };
 }
 
 /** The page's answer from the rows: the same figures wherever the rows came from. */

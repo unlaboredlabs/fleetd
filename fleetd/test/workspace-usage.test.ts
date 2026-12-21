@@ -54,6 +54,51 @@ test("Usage keeps live counters, time and folded history current across page rea
   expect((await call(kit, 90)).total.failed).toBe(first.total.failed);
 });
 
+test("Usage refreshes recent facts without missing backfills, replacements or orders attributed late", async () => {
+  const kit = seeded(0);
+  const db = kit.hub.db.conn;
+  const read = () => call(kit, 90, "Asia/Kathmandu");
+  const day = 86_400_000;
+  const midnight = Math.floor(kit.now / day) * day;
+  const insert = db.query(
+    `INSERT OR REPLACE INTO usage_facts(kind, key, machine_id, project_id, at_ms, person_id, workstream_id) VALUES (?, ?, 'devbox', 'app', ?, ?, ?)`,
+  );
+  insert.run("message", "old", midnight - 1, "p_maya", null);
+  insert.run("agent", "early", midnight - day, null, "late");
+  const first = await read();
+  insert.run("message", "today", midnight, "p_tom", null);
+  insert.run("message", "future", kit.now, "p_maya", null);
+  expect((await read()).total.messages).toBe(first.total.messages + 1);
+  kit.clock.advance(1);
+  expect((await read()).total.messages).toBe(first.total.messages + 2);
+  insert.run("message", "old", midnight + 1, "p_tom", null);
+  expect((await read()).members.find((member) => member.person.personId === "p_tom")?.counts.messages).toBe(2);
+  insert.run("message", "backfill", midnight - day, "p_maya", null);
+  expect((await read()).total.messages).toBe(first.total.messages + 3);
+  insert.run("order", "late", midnight, "p_tom", "late");
+  expect((await read()).members.find((member) => member.person.personId === "p_tom")?.counts.agents).toBe(1);
+  kit.clock.ms = midnight + day + 1;
+  insert.run("message", "tomorrow", midnight + day, "p_tom", null);
+  expect((await read()).total.messages).toBe(first.total.messages + 4);
+  db.run("DELETE FROM usage_facts WHERE key = 'today'");
+  expect((await read()).total.messages).toBe(first.total.messages + 3);
+});
+
+test("Usage reconciles a stopped order, its corrected timestamp and a reopen", async () => {
+  const kit = seeded(0);
+  const db = kit.hub.db.conn;
+  const before = await call(kit, 7);
+  db.query(`INSERT INTO workstreams (n, machine_id, project_id, state, data) VALUES (123, 'devbox', 'app', 'open', ?)`)
+    .run(JSON.stringify({ workstreamId: "W123", createdAt: new Date(kit.now - 2000).toISOString(), updatedAt: new Date(kit.now - 1000).toISOString() }));
+  expect((await call(kit, 7)).total.orders).toBe(before.total.orders + 1);
+  db.run("UPDATE workstreams SET state = 'stopped' WHERE n = 123");
+  expect((await call(kit, 7)).total.failed).toBe(before.total.failed + 1);
+  db.query("UPDATE workstreams SET data = json_set(data, '$.updatedAt', ?) WHERE n = 123").run(new Date(kit.now - 8 * 86_400_000).toISOString());
+  expect((await call(kit, 7)).previous.failed).toBe(before.previous.failed + 1);
+  db.run("UPDATE workstreams SET state = 'open' WHERE n = 123");
+  expect((await call(kit, 7)).previous.failed).toBe(before.previous.failed);
+});
+
 test("only the workspace's owners and admins may read it", async () => {
   const kit = seeded(5);
   const admin = kit.device([{ role: "admin", machines: "*" }], "p_tom", "tom");

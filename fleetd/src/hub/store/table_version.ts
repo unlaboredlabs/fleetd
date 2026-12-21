@@ -2,12 +2,12 @@ import type { Database } from "bun:sqlite";
 
 export const tasksVersion = tableVersion("tasks", ["tasks"]);
 
-export function tableVersion(name: string, tables: string[]) {
+export function tableVersion(name: string, tables: string[], when?: (table: string, op: "INSERT" | "UPDATE" | "DELETE") => string) {
   const installed = new WeakSet<Database>();
   const version = `${name}_version`;
   const triggers = tables.flatMap((table) =>
-    ["INSERT", "UPDATE", "DELETE"].map(
-      (op) => `CREATE TEMP TRIGGER IF NOT EXISTS ${version}_${table}_${op} AFTER ${op} ON main.${table}
+    (["INSERT", "UPDATE", "DELETE"] as const).map(
+      (op) => `CREATE TEMP TRIGGER IF NOT EXISTS ${version}_${table}_${op} AFTER ${op} ON main.${table} ${when?.(table, op) ?? ""}
         BEGIN UPDATE ${version} SET token = random(); END;`,
     ),
   );
