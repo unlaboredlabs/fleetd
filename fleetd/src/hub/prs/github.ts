@@ -54,6 +54,7 @@ class Cache<T> {
   /** The read of each key running now, which a burst of calls for the key shares. */
   readonly asking = new Map<string, Promise<Read<T>>>();
   private tick = 0;
+  generation = 0;
   constructor(private readonly max: number) {}
 
   get(key: string, now: number, ttl: number): Read<T> | undefined {
@@ -65,8 +66,15 @@ class Cache<T> {
     return fresh ? read(e) : undefined;
   }
 
+  isFresh(key: string, now: number, ttl: number): boolean {
+    const e = this.entries.get(key);
+    if (!e) return false;
+    return e.error ? now - e.error[1] < ERROR_TTL_MS : e.value !== undefined && now - e.okMs < ttl;
+  }
+
   put(key: string, result: { ok: true; value: T } | { ok: false; error: string }, now: number): Read<T> {
     this.tick++;
+    this.generation++;
     if (this.entries.size >= this.max && !this.entries.has(key)) {
       let oldest: string | undefined;
       let used = Infinity;
@@ -162,6 +170,18 @@ export class PrsGitHub {
       if (next) next();
       else this.running--;
     }
+  }
+
+  /** Monotonic counter bumped whenever any cached `page()` entry is populated or refreshed. */
+  listGeneration(): number {
+    return this.lists.generation;
+  }
+
+  /** Whether `page(repo, closed, after)` is currently cached and fresh at `clock.now()`. */
+  isPageFresh(repo: string, closed: boolean, after?: string): boolean {
+    const state = closed ? "closed" : "open";
+    const key = JSON.stringify([repo.toLowerCase(), state, after ?? null]);
+    return this.lists.isFresh(key, this.clock.now(), LIST_TTL_MS);
   }
 
   /** A page of the repo's open PRs (`closed` false) or of its closed and merged ones, most recently updated first. */

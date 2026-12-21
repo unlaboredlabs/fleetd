@@ -2,7 +2,7 @@
 // its work lands on.
 import type { Database } from "bun:sqlite";
 import type { Claim, ClaimId, LandingRoute, ProjectRef, RepoId, Task } from "../../shared/contracts.ts";
-import { get as repoGet } from "../repos/store.ts";
+import { get as repoGet, number as repoNumber } from "../repos/store.ts";
 import { parseMs } from "../store/time.ts";
 import type { Landing } from "./landings.ts";
 import type { WorkScope } from "./repo_key.ts";
@@ -116,6 +116,66 @@ export function scopeOfTask(db: Database, task: Task): WorkScope | undefined {
     if (found && sameProject(found.project, project) && !sameProject(found.repo.checkout, project)) return scopeOfRepo(db, task.repoId);
   }
   return scopeOf(db, project);
+}
+
+/** Batch `scopeOf` for many projects in one query, keyed by `${machineId}\0${projectId}`. */
+export function scopesOfProjects(db: Database, projects: readonly ProjectRef[]): Map<string, WorkScope> {
+  const out = new Map<string, WorkScope>();
+  if (projects.length === 0) return out;
+  const pairs = projects.map((p) => [p.machineId, p.projectId]);
+  for (const row of db
+    .query<{ machine_id: string; project_id: string; repo_key: string; base: string }, [string]>(
+      `SELECT machine_id, project_id, repo_key, base FROM work_projects
+       WHERE (machine_id, project_id) IN (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?1))`,
+    )
+    .all(JSON.stringify(pairs))) {
+    out.set(`${row.machine_id}\u0000${row.project_id}`, { repoKey: row.repo_key, base: row.base });
+  }
+  return out;
+}
+
+/** Batch repo scope lookup for task `repoId`s in one query, matching `scopeOfTask`. */
+export function taskRepoScopes(
+  db: Database,
+  repoIds: readonly RepoId[],
+): Map<RepoId, { project: ProjectRef; checkout: ProjectRef; scope?: WorkScope }> {
+  const out = new Map<RepoId, { project: ProjectRef; checkout: ProjectRef; scope?: WorkScope }>();
+  if (repoIds.length === 0) return out;
+  const ns: number[] = [];
+  const seen = new Set<number>();
+  for (const id of repoIds) {
+    const n = repoNumber(id);
+    if (n !== undefined && !seen.has(n)) {
+      seen.add(n);
+      ns.push(n);
+    }
+  }
+  if (ns.length === 0) return out;
+  const placeholders = ns.map(() => "?").join(", ");
+  for (const row of db
+    .query<
+      {
+        n: number;
+        machine_id: string;
+        project_id: string;
+        checkout_machine_id: string;
+        checkout_project_id: string;
+        repo_key: string | null;
+        base: string | null;
+      },
+      number[]
+    >(
+      `SELECT n, machine_id, project_id, checkout_machine_id, checkout_project_id, repo_key, base FROM repos
+       WHERE n IN (${placeholders})`,
+    )
+    .all(...ns)) {
+    out.set(`R${row.n}` as RepoId, {
+      project: { machineId: row.machine_id, projectId: row.project_id },
+      checkout: { machineId: row.checkout_machine_id, projectId: row.checkout_project_id },
+      ...(row.repo_key !== null && row.base !== null ? { scope: { repoKey: row.repo_key, base: row.base } } : {}),
+    });
+  }
+  return out;
 }
 
 /** Every project whose work lands on the scope, in a stable order: by its own repo, or by another of its repos. */

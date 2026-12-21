@@ -509,6 +509,11 @@ export class Slots {
     return this.board.room(r);
   }
 
+  /** Monotonic version incremented whenever any claim's state or placement changes. */
+  version(): number {
+    return this.board.version();
+  }
+
   state(): SlotState {
     return slotState(this.board.state());
   }

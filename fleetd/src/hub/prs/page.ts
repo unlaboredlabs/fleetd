@@ -42,10 +42,16 @@ export async function listPage(
   ctx: join.RowCtx,
   after: join.RowKey | undefined,
   landings?: (pulls: [string, GhPull][]) => join.PageLanding[] | Promise<join.PageLanding[]>,
+  pagesRead?: [string, boolean, string | undefined][],
 ): Promise<{ rows: PrRow[]; more: boolean; error?: string }> {
   let error: string | undefined;
   const reads = await Promise.all(
-    repos.flatMap((repo) => ([false, true] as const).map(async (closed) => ({ repo, closed, read: await github.page(repo, closed) }))),
+    repos.flatMap((repo) =>
+      ([false, true] as const).map(async (closed) => {
+        pagesRead?.push([repo, closed, undefined]);
+        return { repo, closed, read: await github.page(repo, closed) };
+      }),
+    ),
   );
   const sources: Source[] = [];
   for (const { repo, closed, read } of reads) {
@@ -95,6 +101,7 @@ export async function listPage(
       return { rows: afterCursor.slice(0, shown), more, ...(error !== undefined ? { error } : {}) };
     }
     pages++;
+    pagesRead?.push([blocking.repo, blocking.closed, blocking.next]);
     const read = await github.page(blocking.repo, blocking.closed, blocking.next);
     if (read.value && read.error === undefined) {
       for (const p of read.value.pulls) added.push([blocking.repo, p]);

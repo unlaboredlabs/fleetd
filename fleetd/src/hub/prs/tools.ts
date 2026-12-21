@@ -10,6 +10,7 @@ import { clip, isoMs, project as projectRow } from "../train/seams.ts";
 import { trainArea } from "../train/index.ts";
 import { hubReviewChoose } from "../reviews/choose.ts";
 import { amendReview, ownerAssignment } from "../reviews/amend.ts";
+import { dbStamp } from "../store/table_version.ts";
 import { TaskRecords } from "../tasks/records.ts";
 import {
   agentReview,
@@ -18,7 +19,7 @@ import {
   fillCtx,
   fillHolds,
   history,
-  listTasks,
+  listTasksCtx,
   ownerOf,
   pageLandings,
   personReview,
@@ -75,6 +76,17 @@ async function prPriority(hub: Hub, caller: Caller, input: Record<string, unknow
 
 const errorText = (error: string | undefined) => (error === undefined ? {} : { githubError: clip(error, 300) });
 
+type PrListEntry = {
+  prs: PrRow[];
+  nextCursor?: string;
+  githubError?: string;
+  truncated?: true;
+  pagesRead: [string, boolean, string | undefined][];
+};
+
+const prListCache = new WeakMap<Hub, { stamp: string; entries: Map<string, PrListEntry> }>();
+const PR_LIST_CACHE_MAX = 32;
+
 async function prList(hub: Hub, caller: Caller, input: Record<string, unknown>) {
   const project = projectRef(input, "projectRef");
   requireRole(caller, "read", project.machineId);
@@ -103,17 +115,65 @@ async function prList(hub: Hub, caller: Caller, input: Record<string, unknown>) 
       );
     }
   }
+  const gh = prsGithub(hub);
+  const beforeDb = dbStamp(hub.db.conn);
+  const stamp = `${beforeDb}:${gh.listGeneration()}`;
+  const cacheKey = `${project.machineId}\u0000${project.projectId}|${closedSince}|${cursor ?? ""}`;
+  let cached = prListCache.get(hub);
+  if (cached?.stamp === stamp) {
+    const hit = cached.entries.get(cacheKey);
+    if (hit && hit.pagesRead.every(([repo, closed, afterCur]) => gh.isPageFresh(repo, closed, afterCur))) {
+      return {
+        prs: hit.prs,
+        ...(hit.nextCursor !== undefined ? { nextCursor: hit.nextCursor } : {}),
+        ...errorText(hit.githubError),
+        at: isoMs(now),
+        next: "pr_get with a row's repo and number reads it in full.",
+        ...(hit.truncated ? { truncated: true } : {}),
+      };
+    }
+  } else {
+    cached = { stamp, entries: new Map() };
+    prListCache.set(hub, cached);
+  }
   const changes = projectChanges(hub, project);
   const repos = projectRepos(hub, project, changes);
-  const ctx = join.rowCtx(listTasks(hub, project));
+  const ctx = listTasksCtx(hub, project);
   fillCtx(hub, ctx, repos);
   fillCouncils(hub, ctx, changes);
-  fillHolds(hub, ctx, changes);
-  const page = await listPage(prsGithub(hub), repos, changes, closedSince, ctx, after, (pulls) => pageLandings(hub, pulls));
+  const clockDependent = fillHolds(hub, ctx, changes);
+  const localDb = dbStamp(hub.db.conn);
+  const pagesRead: [string, boolean, string | undefined][] = [];
+  const page = await listPage(gh, repos, changes, closedSince, ctx, after, (pulls) => pageLandings(hub, pulls), pagesRead);
   const last = page.rows.at(-1);
+  const nextCursor = last && page.more ? join.cursorOf(join.rowKey(last)) : undefined;
+  const afterDb = dbStamp(hub.db.conn);
+  if (
+    !clockDependent &&
+    afterDb === localDb &&
+    afterDb.slice(afterDb.indexOf(":")) === beforeDb.slice(beforeDb.indexOf(":"))
+  ) {
+    const afterStamp = `${localDb}:${gh.listGeneration()}`;
+    let target = prListCache.get(hub);
+    if (target?.stamp !== afterStamp) {
+      target = { stamp: afterStamp, entries: new Map() };
+      prListCache.set(hub, target);
+    }
+    if (target.entries.size >= PR_LIST_CACHE_MAX) {
+      const oldest = target.entries.keys().next().value;
+      if (oldest !== undefined) target.entries.delete(oldest);
+    }
+    target.entries.set(cacheKey, {
+      prs: page.rows,
+      ...(nextCursor !== undefined ? { nextCursor } : {}),
+      ...(page.error !== undefined ? { githubError: page.error } : {}),
+      ...(page.more ? { truncated: true } : {}),
+      pagesRead,
+    });
+  }
   return {
     prs: page.rows,
-    ...(last && page.more ? { nextCursor: join.cursorOf(join.rowKey(last)) } : {}),
+    ...(nextCursor !== undefined ? { nextCursor } : {}),
     ...errorText(page.error),
     at: isoMs(now),
     next: "pr_get with a row's repo and number reads it in full.",

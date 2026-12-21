@@ -174,6 +174,7 @@ export type ThreadSink = (machineId: MachineId, frame: ThreadEventFrame) => void
 
 export class Executors {
   private readonly machines = new Map<MachineId, Slot>();
+  private trackedVersion_ = 0;
   /** Per machine: true while live. `awaitLive` waits on it. */
   readonly live = new Flags();
   /** Per machine: true once the link server announced the machine online by its runner's verdict. */
@@ -566,6 +567,7 @@ export class Executors {
     // Which start's left-out MCP servers each session's summary named before this event (`mcpSkipped`'s time).
     const skippedBefore = new Map(ids.map((id) => [id, slot.shell.threads.get(id)?.mcpSkipped?.at]));
     const applied = applyMachineEvent(slot.shell, seq, event, { machineId, now, stored, baseline });
+    this.trackedVersion_++;
     // A start that left MCP servers out, as its summary first says so (the frame a run's start went on: never the one
     // that carries an older start's fields on, which name the same time): told once, whatever frame brought it.
     for (const id of ids) {
@@ -760,6 +762,11 @@ export class Executors {
   }
 
   /** The thread as the machine stream last said, while this hub has seen it. */
+  /** Monotonic version incremented whenever any machine's tracked thread state changes. */
+  trackedVersion(): number {
+    return this.trackedVersion_;
+  }
+
   tracked(r: ThreadRef): TrackedThread | undefined {
     return this.machines.get(r.machineId)?.shell.threads.get(r.threadId);
   }

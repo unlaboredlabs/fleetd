@@ -249,15 +249,36 @@ export function taskProgress(task: Task, threadStatus: string | undefined, look:
   return { status, statusReason: reason === undefined ? undefined : text(reason, REASON_MAX) };
 }
 
+/** Pre-indexed PR references for O(1) lookup by taskId or prUrl (first-match order preserved). */
+export type PrIndex = {
+  readonly list: readonly [Change, PrRef][];
+  readonly byTaskId: ReadonlyMap<string, PrRef>;
+  readonly byPrUrl: ReadonlyMap<string, PrRef>;
+};
+
+export function indexPrs(changes: readonly Change[]): PrIndex {
+  const list: [Change, PrRef][] = [];
+  const byTaskId = new Map<string, PrRef>();
+  const byPrUrl = new Map<string, PrRef>();
+  for (const c of changes) {
+    const ref = prRef(c);
+    list.push([c, ref]);
+    if (c.taskId !== undefined && !byTaskId.has(c.taskId)) byTaskId.set(c.taskId, ref);
+    if (!byPrUrl.has(c.prUrl)) byPrUrl.set(c.prUrl, ref);
+  }
+  return { list, byTaskId, byPrUrl };
+}
+
 /** A task as one agent lane. */
-export function taskLane(task: Task, prs: [Change, PrRef][], look: Lookups): AgentLane {
+export function taskLane(task: Task, prs: [Change, PrRef][] | PrIndex, look: Lookups): AgentLane {
   const thread = task.threadRef ? look.thread(task.threadRef) : undefined;
   const { status, statusReason } = taskProgress(task, thread?.status, look);
   const laneRole = role(task.kind, task.qa === true);
   const prUrl = task.result?.prUrl ?? task.pr;
-  const pr =
-    prs.find(([c]) => c.taskId !== undefined && c.taskId === task.taskId)?.[1] ??
-    (prUrl !== undefined ? prs.find(([c]) => c.prUrl === prUrl)?.[1] : undefined);
+  const pr = Array.isArray(prs)
+    ? (prs.find(([c]) => c.taskId !== undefined && c.taskId === task.taskId)?.[1] ??
+      (prUrl !== undefined ? prs.find(([c]) => c.prUrl === prUrl)?.[1] : undefined))
+    : (prs.byTaskId.get(task.taskId) ?? (prUrl !== undefined ? prs.byPrUrl.get(prUrl) : undefined));
   const parts = task.threadRef ? look.live(task.threadRef) : undefined;
   const since = waitingSince(task, status);
   const hosted = look.hosted?.(task.taskId);
@@ -329,12 +350,13 @@ export type Joined = { card: OrderCard; done: AgentLane[]; truncated: boolean };
 export const byDesc = (a: string | undefined, b: string | undefined) => ((b ?? "") > (a ?? "") ? 1 : (b ?? "") < (a ?? "") ? -1 : 0);
 
 /** The card: active lanes (newest first), PRs, the phase and the agent counts. */
-export function card(p: OrderParts, look: Lookups, includeDone = true): Joined {
-  const prs: [Change, PrRef][] = p.changes.map((c) => [c, prRef(c)]);
+export function card(p: OrderParts, look: Lookups, includeDone = true, preIndexedPrs?: PrIndex): Joined {
+  const prsIndex = preIndexedPrs ?? indexPrs(p.changes);
+  const prs = prsIndex.list;
   const lanes: AgentLane[] = [];
   for (const task of p.tasks) {
     if (!includeDone && (task.state === "failed" || task.state === "cancelled" || (task.state === "done" && !look.stillWaits?.(task.taskId)))) continue;
-    lanes.push(taskLane(task, prs, look));
+    lanes.push(taskLane(task, prsIndex, look));
   }
   // Absent sorts first, as Rust's `None < Some`.
   lanes.sort((a, b) => {
@@ -386,22 +408,95 @@ export function card(p: OrderParts, look: Lookups, includeDone = true): Joined {
   return { card: orderCard, done: done.slice(0, DONE_LANES), truncated };
 }
 
+/** Pre-bucketed and pre-sorted changes for one repo's train strip (cached per project/repo). */
+export type TrainBuckets = {
+  /** First seen repo casing for this lowercase repo key. */
+  readonly repo: string;
+  readonly head: readonly Change[];
+  readonly queue: readonly Change[];
+  /** Merged changes sorted by updatedAt DESC, so filtering `>= today` scans only the prefix. */
+  readonly merged: readonly Change[];
+};
+
+const chipOf = (c: Change, position: number | undefined): PrChip => ({
+  changeId: c.changeId,
+  number: c.prNumber,
+  url: c.prUrl,
+  workstreamId: c.workstreamId,
+  state: c.state,
+  ...(position !== undefined ? { position } : {}),
+});
+
+const byUpdatedAsc = (a: Change, b: Change) => (a.updatedAt < b.updatedAt ? -1 : a.updatedAt > b.updatedAt ? 1 : 0);
+const byQueueOrder = (a: Change, b: Change) =>
+  (a.position ?? Number.MAX_SAFE_INTEGER) - (b.position ?? Number.MAX_SAFE_INTEGER) || (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0);
+const byUpdatedDesc = (a: Change, b: Change) => byDesc(a.updatedAt, b.updatedAt);
+
+/** Groups one list of changes by lowercase repo key into pre-sorted train buckets. */
+export function bucketTrainChanges(changes: readonly Change[]): Map<string, TrainBuckets> {
+  const raw = new Map<string, { repo: string; head: Change[]; queue: Change[]; merged: Change[] }>();
+  for (const c of changes) {
+    const k = c.repo.toLowerCase();
+    let b = raw.get(k);
+    if (!b) raw.set(k, (b = { repo: c.repo, head: [], queue: [], merged: [] }));
+    const s = c.state;
+    if (s === "rebasing" || s === "ci" || s === "merging") b.head.push(c);
+    else if (s === "queued" || s === "reviewing" || s === "ready") b.queue.push(c);
+    else if (s === "merged") b.merged.push(c);
+  }
+  for (const b of raw.values()) {
+    if (b.head.length > 1) b.head.sort(byUpdatedAsc);
+    if (b.queue.length > 1) b.queue.sort(byQueueOrder);
+    if (b.merged.length > 1) b.merged.sort(byUpdatedDesc);
+  }
+  return raw;
+}
+
+/** Builds a repo's TrainLive strip from one or more pre-sorted TrainBuckets (avoids scanning historical merges). */
+export function trainLiveFromBuckets(buckets: readonly TrainBuckets[], today: string): TrainLive {
+  const repo = buckets[0]!.repo;
+  if (buckets.length === 1) {
+    const b = buckets[0]!;
+    let mergedToday = 0;
+    while (mergedToday < b.merged.length && b.merged[mergedToday]!.updatedAt >= today) mergedToday++;
+    const chips: PrChip[] = [];
+    for (let i = 0; i < b.head.length && chips.length < 12; i++) chips.push(chipOf(b.head[i]!, undefined));
+    for (let i = 0; i < b.queue.length && chips.length < 12; i++) {
+      const c = b.queue[i]!;
+      chips.push(chipOf(c, c.position));
+    }
+    for (let i = 0; i < mergedToday && chips.length < 12; i++) chips.push(chipOf(b.merged[i]!, undefined));
+    return { repo, chips, mergedToday };
+  }
+  const head: Change[] = [];
+  const queue: Change[] = [];
+  const merged: Change[] = [];
+  for (const b of buckets) {
+    for (const c of b.head) head.push(c);
+    for (const c of b.queue) queue.push(c);
+    for (let i = 0; i < b.merged.length && b.merged[i]!.updatedAt >= today; i++) merged.push(b.merged[i]!);
+  }
+  if (head.length > 1) head.sort(byUpdatedAsc);
+  if (queue.length > 1) queue.sort(byQueueOrder);
+  if (merged.length > 1) merged.sort(byUpdatedDesc);
+  const chips: PrChip[] = [];
+  for (let i = 0; i < head.length && chips.length < 12; i++) chips.push(chipOf(head[i]!, undefined));
+  for (let i = 0; i < queue.length && chips.length < 12; i++) {
+    const c = queue[i]!;
+    chips.push(chipOf(c, c.position));
+  }
+  for (let i = 0; i < merged.length && chips.length < 12; i++) chips.push(chipOf(merged[i]!, undefined));
+  return { repo, chips, mergedToday: merged.length };
+}
+
 /** The repo's train for the strip: the head, then the queue in order, then today's merges, newest first. */
 export function trainLive(repo: string, changes: Change[], today: string): TrainLive {
-  const chip = (c: Change, position: number | undefined): PrChip => ({
-    changeId: c.changeId,
-    number: c.prNumber,
-    url: c.prUrl,
-    workstreamId: c.workstreamId,
-    state: c.state,
-    ...(position !== undefined ? { position } : {}),
-  });
   const head = changes.filter((c) => c.state === "rebasing" || c.state === "ci" || c.state === "merging");
-  head.sort((a, b) => (a.updatedAt < b.updatedAt ? -1 : a.updatedAt > b.updatedAt ? 1 : 0));
+  head.sort(byUpdatedAsc);
   const queue = changes.filter((c) => c.state === "queued" || c.state === "reviewing" || c.state === "ready");
-  queue.sort((a, b) => (a.position ?? Number.MAX_SAFE_INTEGER) - (b.position ?? Number.MAX_SAFE_INTEGER) || (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0));
+  queue.sort(byQueueOrder);
   const merged = changes.filter((c) => c.state === "merged" && c.updatedAt >= today);
-  merged.sort((a, b) => byDesc(a.updatedAt, b.updatedAt));
-  const chips = [...head.map((c) => chip(c, undefined)), ...queue.map((c) => chip(c, c.position)), ...merged.map((c) => chip(c, undefined))].slice(0, 12);
+  merged.sort(byUpdatedDesc);
+  const chips = [...head.map((c) => chipOf(c, undefined)), ...queue.map((c) => chipOf(c, c.position)), ...merged.map((c) => chipOf(c, undefined))].slice(0, 12);
   return { repo, chips, mergedToday: merged.length };
 }

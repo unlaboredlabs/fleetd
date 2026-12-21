@@ -84,12 +84,19 @@ export function limitOfEvent(event: HubEvent): Limit | undefined {
   return classifyLimit({ errorClass, at: event.at, ...(resetAt !== undefined ? { resetAt } : {}) });
 }
 
+const CREDITS_GONE_RE =
+  /credit balance is too low|out of (?:usage )?credits?\b|insufficient_quota|billing_hard_limit|exceeded your current quota|spend_limit|SpendLimitExceeded|reached its spending limit/i;
+
+export function isCreditsGoneMessage(message: string | null | undefined): boolean {
+  return typeof message === "string" && CREDITS_GONE_RE.test(message);
+}
+
 export function creditsGone(event: HubEvent): boolean {
   if (event.type !== "thread.failed" && event.type !== "thread.usage_limited") return false;
   const error = (event.data as { error?: { message?: unknown; class?: string } } | undefined)?.error;
   if (typeof error?.message !== "string") return false;
   if (event.type === "thread.failed" && error.class !== "invalid_request" && error.class !== "other") return false;
-  return /credit balance is too low|out of (?:usage )?credits?\b|insufficient_quota|billing_hard_limit|exceeded your current quota|spend_limit|SpendLimitExceeded|reached its spending limit/i.test(error.message);
+  return CREDITS_GONE_RE.test(error.message);
 }
 
 export function capacityLost(event: HubEvent): boolean {

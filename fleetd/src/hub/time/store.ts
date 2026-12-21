@@ -348,6 +348,336 @@ export function readMeta(c: Database, f: Filter, limit: number, seek?: "end" | "
   return out;
 }
 
+const BASH_CODE = kindCode("tool.bash");
+const GIT_CODE = kindCode("git");
+const EDIT_CODE = kindCode("tool.edit");
+const CI_CHECK_CODE = kindCode("ci.check");
+const WAIT_REQ_CODE = kindCode("wait.request");
+const WAIT_PERM_CODE = kindCode("wait.permission");
+
+type SpansRevCache = { dbRev: string; spansRev: string };
+const spansRevCache = new WeakMap<Database, SpansRevCache>();
+
+/**
+ * Lightweight revision token for `time_spans` + `time_hours` resets, so per-connection caches survive
+ * unrelated hub writes (like `chat.message` events) while invalidating on any span insert, close, prune or reset.
+ */
+export function spansRevision(c: Database): string {
+  const dbRev = c.inTransaction
+    ? undefined
+    : c.query<{ rev: string }, []>("SELECT data_version || '/' || total_changes() AS rev FROM pragma_data_version").get()?.rev;
+  const cached = spansRevCache.get(c);
+  if (dbRev !== undefined && cached && cached.dbRev === dbRev) return cached.spansRev;
+  const row = c
+    .query<{ min_id: number; max_id: number; first_start: string | null; open_n: number; hours_rev: string }, []>(
+      `SELECT
+         (SELECT COALESCE(MIN(id), 0) FROM time_spans) AS min_id,
+         (SELECT COALESCE(MAX(id), 0) FROM time_spans) AS max_id,
+         (SELECT start_ms || ',' || id FROM time_spans ORDER BY start_ms ASC, id ASC LIMIT 1) AS first_start,
+         (SELECT COUNT(*) FROM time_spans WHERE end_ms IS NULL) AS open_n,
+         (SELECT COUNT(*) || ',' || COALESCE(SUM(version), 0) || ',' || COALESCE(SUM(reset), 0) FROM time_hours) AS hours_rev`,
+    )
+    .get();
+  const spansRev = `${row?.min_id ?? 0}:${row?.max_id ?? 0}:${row?.first_start ?? ""}:${row?.open_n ?? 0}:${row?.hours_rev ?? "0,0,0"}`;
+  if (dbRev !== undefined) spansRevCache.set(c, { dbRev, spansRev });
+  return spansRev;
+}
+
+type RawCmdRow = {
+  id: number;
+  kind: number;
+  start_ms: number;
+  end_ms: number | null;
+  excl_ms: number | null;
+  label_id: number;
+  exit_code: number | null;
+  status: number;
+  machine_id: string | null;
+  project_id: string | null;
+  task_id: string | null;
+  thread_id: string | null;
+};
+
+type LabelCacheEntry = {
+  since: number;
+  until: number;
+  /** Closed spans with `end_ms >= start_ms`, sorted by `startMs` ascending. */
+  closed: Row[];
+  /** Open spans (`end_ms IS NULL`) or spans with `end_ms < start_ms` whose bounds/filter depend on `[since, until)`. */
+  variable: { raw: RawCmdRow; text: string; family: string }[];
+};
+
+type LabelCache = { rev: string; entries: Map<string, LabelCacheEntry>; totalRows: number };
+const labelCaches = new WeakMap<Database, LabelCache>();
+const MAX_LABEL_CACHE_ENTRIES = 64;
+const MAX_LABEL_CACHE_ROWS = 120_000;
+
+function toCmdRow(r: RawCmdRow, text: string, family: string, until: number): Row {
+  const kind = kindOf(r.kind) ?? "runner.other";
+  return {
+    id: r.id,
+    kind,
+    startMs: r.start_ms,
+    endMs: r.end_ms ?? Math.max(until, r.start_ms),
+    exclMs: r.excl_ms ?? (isDetail(kind) ? 0 : Math.max(until, r.start_ms) - r.start_ms),
+    lane: "",
+    labelId: r.label_id,
+    label: text,
+    family,
+    exitCode: opt(r.exit_code),
+    status: statusOf(r.status),
+    machineId: opt(r.machine_id),
+    projectId: opt(r.project_id),
+    taskId: opt(r.task_id),
+    threadId: opt(r.thread_id),
+    extra: {},
+  };
+}
+
+function lowerBoundStart(rows: Row[], target: number): number {
+  let lo = 0;
+  let hi = rows.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if ((rows[mid] as Row).startMs < target) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+/**
+ * Lightweight command-span reader for `topCommands` and `digestRuleInput`: skips `LEFT JOIN time_labels`,
+ * `ORDER BY s.id`, and `extra` JSON parsing, and caches per `(connection, cacheKey, labelId)` snapped to
+ * hour boundaries so companion `time_insights` calls and shifted ranges binary-search in memory.
+ */
+export function readCommandLabels(
+  c: Database,
+  f: Pick<Filter, "machineId" | "project" | "lead" | "role">,
+  mayRead: (machineId: string | undefined, projectId: string | undefined) => boolean,
+  ids: number[],
+  since: number,
+  until: number,
+  cacheKey?: string,
+): Row[] {
+  if (ids.length === 0) return [];
+  const canCache = cacheKey !== undefined && !c.inTransaction;
+  let cache: LabelCache | undefined;
+  if (canCache) {
+    const rev = spansRevision(c);
+    cache = labelCaches.get(c);
+    if (!cache || cache.rev !== rev) {
+      cache = { rev, entries: new Map(), totalRows: 0 };
+      labelCaches.set(c, cache);
+    }
+  }
+
+  const out: Row[] = [];
+  const missing: number[] = [];
+  const pushEntry = (entry: LabelCacheEntry) => {
+    const startIdx = lowerBoundStart(entry.closed, since);
+    for (let i = startIdx; i < entry.closed.length; i++) {
+      const r = entry.closed[i] as Row;
+      if (r.startMs >= until) break;
+      out.push(r);
+    }
+    for (let i = 0; i < entry.variable.length; i++) {
+      const v = entry.variable[i] as { raw: RawCmdRow; text: string; family: string };
+      if (v.raw.start_ms < since || v.raw.start_ms >= until) continue;
+      if ((v.raw.end_ms ?? until) < since) continue;
+      out.push(toCmdRow(v.raw, v.text, v.family, until));
+    }
+  };
+
+  if (cache) {
+    for (const id of ids) {
+      const hit = cache.entries.get(`${cacheKey}\0${id}`);
+      if (hit && since >= hit.since && until <= hit.until) pushEntry(hit);
+      else missing.push(id);
+    }
+  } else {
+    missing.push(...ids);
+  }
+
+  if (missing.length === 0) return out;
+
+  // Fetch label text/family once for the uncached label ids (at most ~20–100 rows).
+  const labels = new Map<number, { text: string; family: string }>();
+  for (let i = 0; i < missing.length; i += 500) {
+    const chunk = missing.slice(i, i + 500);
+    const ph = chunk.map((_, idx) => `?${idx + 1}`).join(", ");
+    for (const l of c.query<{ id: number; text: string; family: string }, number[]>(`SELECT id, text, family FROM time_labels WHERE id IN (${ph})`).all(...chunk)) {
+      labels.set(l.id, { text: l.text, family: l.family });
+    }
+  }
+
+  // Snap fetch window to hour boundaries when caching so 10ms/1s range shifts stay inside the cached slice.
+  const fetchSince = canCache ? Math.floor(since / HOUR) * HOUR : since;
+  const fetchUntil = canCache ? Math.ceil(until / HOUR) * HOUR : until;
+
+  // Build scope clauses once.
+  const scopeArgs: SQLQueryBindings[] = [];
+  let scopeSql = "";
+  const addScope = (clause: string, values: SQLQueryBindings[]) => {
+    const parts = clause.split("?");
+    let s = parts[0] as string;
+    for (let i = 1; i < parts.length; i++) {
+      scopeArgs.push(values[i - 1] as SQLQueryBindings);
+      s += `?${2 + scopeArgs.length}${parts[i]}`;
+    }
+    scopeSql += ` AND ${s}`;
+  };
+  if (f.machineId !== undefined) addScope("+machine_id = ?", [f.machineId]);
+  if (f.project) addScope("machine_id = ? AND project_id = ?", f.project);
+  if (f.lead) addScope("machine_id = ? AND project_id = ? AND role = 'lead'", f.lead);
+  if (f.role !== undefined) addScope("role = ?", [f.role]);
+
+  // Query all missing labels in one batch: for a single project/lead SQLite scans time_spans_project once
+  // instead of once per label, and for fleet/machine it seeks time_spans_by_label across the IN list.
+  const idxHint = f.project || f.lead ? "" : " INDEXED BY time_spans_by_label";
+  const byLabel = new Map<number, { closed: Row[]; variable: { raw: RawCmdRow; text: string; family: string }[] }>();
+  for (const id of missing) {
+    if (labels.has(id)) byLabel.set(id, { closed: [], variable: [] });
+  }
+  const baseParamCount = 2 + scopeArgs.length;
+  for (let i = 0; i < missing.length; i += 500) {
+    const chunk = missing.slice(i, i + 500);
+    const ph = chunk.map((_, idx) => `?${baseParamCount + idx + 1}`).join(", ");
+    const sql = `SELECT id, kind, start_ms, end_ms, excl_ms, label_id, exit_code, status, machine_id, project_id, task_id, thread_id
+      FROM time_spans${idxHint}
+      WHERE start_ms >= ?1 AND start_ms < ?2
+        AND kind IN (${BASH_CODE}, ${GIT_CODE})${scopeSql}
+        AND label_id IN (${ph})`;
+    const rawRows = c.query<RawCmdRow, SQLQueryBindings[]>(sql).all(fetchSince, fetchUntil, ...scopeArgs, ...chunk);
+    for (let j = 0; j < rawRows.length; j++) {
+      const r = rawRows[j] as RawCmdRow;
+      if (!mayRead(r.machine_id ?? undefined, r.project_id ?? undefined)) continue;
+      const bucket = byLabel.get(r.label_id);
+      const lab = labels.get(r.label_id);
+      if (!bucket || !lab) continue;
+      if (r.end_ms === null || r.end_ms < r.start_ms) {
+        bucket.variable.push({ raw: r, text: lab.text, family: lab.family });
+      } else {
+        bucket.closed.push(toCmdRow(r, lab.text, lab.family, fetchUntil));
+      }
+    }
+  }
+
+  for (const [id, bucket] of byLabel) {
+    if (bucket.closed.length > 1) bucket.closed.sort((a, b) => a.startMs - b.startMs || a.id - b.id);
+    const entry: LabelCacheEntry = { since: fetchSince, until: fetchUntil, closed: bucket.closed, variable: bucket.variable };
+    pushEntry(entry);
+    if (cache) {
+      const key = `${cacheKey}\0${id}`;
+      const prev = cache.entries.get(key);
+      if (prev) cache.totalRows -= prev.closed.length + prev.variable.length;
+      const sz = bucket.closed.length + bucket.variable.length;
+      if (sz <= MAX_LABEL_CACHE_ROWS) {
+        if (cache.entries.size >= MAX_LABEL_CACHE_ENTRIES || cache.totalRows + sz > MAX_LABEL_CACHE_ROWS) {
+          cache.entries.clear();
+          cache.totalRows = 0;
+        }
+        cache.entries.set(key, entry);
+        cache.totalRows += sz;
+      }
+    }
+  }
+  return out;
+}
+
+type LiveDigestRow = {
+  id: number;
+  kind: number;
+  start_ms: number;
+  end_ms: number | null;
+  excl_ms: number | null;
+  label_id: number | null;
+  machine_id: string | null;
+  project_id: string | null;
+  workstream_id: string | null;
+  task_id: string | null;
+  thread_id: string | null;
+  profile: string | null;
+  extra: string | null;
+};
+
+/**
+ * Lightweight live-span reader for `digestRead`: skips `LEFT JOIN time_labels`, `ORDER BY s.id`, and
+ * skips fetching/parsing `extra` except for spans that use it (`profile`, `ci.check`, `wait.*`).
+ * In `insightsOnly` mode, reads only labelled commands and threaded edits.
+ */
+export function readLiveDigestSpans(
+  c: Database,
+  f: Filter,
+  mayRead: (machineId: string | undefined, projectId: string | undefined) => boolean,
+  insightsOnly = false,
+): { rows: Row[]; hasVariable: boolean } {
+  const args: SQLQueryBindings[] = [f.untilMs, f.sinceMs];
+  const extraCol = insightsOnly
+    ? "NULL AS extra"
+    : `CASE WHEN profile IS NOT NULL OR kind IN (${CI_CHECK_CODE}, ${WAIT_REQ_CODE}, ${WAIT_PERM_CODE}) THEN extra END AS extra`;
+  let sql = `SELECT id, kind, start_ms, end_ms, excl_ms, label_id, machine_id, project_id, workstream_id, task_id, thread_id, profile, ${extraCol}
+    FROM time_spans
+    WHERE start_ms < ?1 AND COALESCE(end_ms, ?1) >= ?2`;
+  const add = (clause: string, values: SQLQueryBindings[]) => {
+    const parts = clause.split("?");
+    let out = parts[0] as string;
+    for (let i = 1; i < parts.length; i++) {
+      args.push(values[i - 1] as SQLQueryBindings);
+      out += `?${args.length}${parts[i]}`;
+    }
+    sql += ` AND ${out}`;
+  };
+  if (f.machineId !== undefined) add(f.untilMs - f.sinceMs <= DAY ? "+machine_id = ?" : "machine_id = ?", [f.machineId]);
+  if (f.project) add("machine_id = ? AND project_id = ?", f.project);
+  if (f.lead) add("machine_id = ? AND project_id = ? AND role = 'lead'", f.lead);
+  if (f.startFrom !== undefined) add("start_ms >= ?", [f.startFrom]);
+  if (f.startBefore !== undefined) add("start_ms < ?", [f.startBefore]);
+  if (f.ids) add("id IN (SELECT value FROM json_each(?))", [JSON.stringify(f.ids)]);
+  if (f.role !== undefined) add("role = ?", [f.role]);
+  if (f.afterId !== undefined) add("id > ?", [f.afterId]);
+  if (insightsOnly) {
+    sql += ` AND ((kind IN (${BASH_CODE}, ${GIT_CODE}) AND label_id IS NOT NULL) OR (kind = ${EDIT_CODE} AND thread_id IS NOT NULL))`;
+  }
+  const until = f.untilMs;
+  const rawRows = c.query<LiveDigestRow, SQLQueryBindings[]>(sql).all(...args);
+  const rows: Row[] = [];
+  let hasVariable = false;
+  for (let i = 0; i < rawRows.length; i++) {
+    const r = rawRows[i] as LiveDigestRow;
+    if (!mayRead(r.machine_id ?? undefined, r.project_id ?? undefined)) continue;
+    if (r.end_ms === null || r.end_ms < r.start_ms) hasVariable = true;
+    const kind = kindOf(r.kind) ?? "runner.other";
+    let extra: SpanExtra = {};
+    if (r.extra !== null) {
+      try {
+        extra = JSON.parse(r.extra) as SpanExtra;
+      } catch {
+        extra = {};
+      }
+    }
+    rows.push({
+      id: r.id,
+      kind,
+      startMs: r.start_ms,
+      endMs: r.end_ms ?? Math.max(until, r.start_ms),
+      exclMs: r.excl_ms ?? (isDetail(kind) ? 0 : Math.max(until, r.start_ms) - r.start_ms),
+      lane: "",
+      labelId: opt(r.label_id),
+      // `digestOf` only checks `label !== undefined` alongside `labelId !== undefined`.
+      label: r.label_id !== null ? "" : undefined,
+      status: "ok",
+      machineId: opt(r.machine_id),
+      projectId: opt(r.project_id),
+      workstreamId: opt(r.workstream_id),
+      taskId: opt(r.task_id),
+      threadId: opt(r.thread_id),
+      profile: opt(r.profile),
+      extra,
+    });
+  }
+  return { rows, hasVariable };
+}
+
 /** Per category and kind, exclusive ms and count, from the roll-ups for whole UTC days in `[fromDay, toDay)`. */
 export function rollupTotals(c: Database, scope: string, scopeId: string, fromDay: number, toDay: number): [Category, SpanKind, number, number][] {
   const out: [Category, SpanKind, number, number][] = [];

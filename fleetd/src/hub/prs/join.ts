@@ -369,8 +369,12 @@ export function rows(
       if (r) out.push(r);
     }
   }
-  out.sort((a, b) => compareKeys(rowKey(b), rowKey(a)));
-  return { rows: out.slice(0, max), truncated: out.length > max };
+  const keyed = out.map((r): [PrRow, RowKey] => [r, rowKey(r)]);
+  keyed.sort((a, b) => compareKeys(b[1], a[1]));
+  const limit = Math.min(keyed.length, max);
+  const sliced: PrRow[] = new Array(limit);
+  for (let i = 0; i < limit; i++) sliced[i] = keyed[i]![0];
+  return { rows: sliced, truncated: out.length > max };
 }
 
 /** A `pr_list` cursor: the key of the last row of its page. */

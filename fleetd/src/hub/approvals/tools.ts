@@ -6,8 +6,13 @@ import { requireRole } from "../api/grants.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Caller, Registry } from "../api/registry.ts";
 import { allows } from "../auth/index.ts";
-import { requestFor } from "../chat/whom.ts";
+import { touchesVersion } from "../chat/about.ts";
+import { requestsFor } from "../chat/whom.ts";
+import { dbStamp } from "../store/table_version.ts";
 import { type ApprovalCaller, approvals } from "./index.ts";
+
+const requestsListCache = new WeakMap<Hub, { stamp: string; entries: Map<string, HumanRequest[]> }>();
+const REQUESTS_CACHE_MAX = 16;
 
 export function register(tools: Registry): void {
   tools.add("secret_submit", async (hub, caller, input) => {
@@ -32,19 +37,47 @@ export function register(tools: Registry): void {
     if (input.projectRef) requireRole(caller, "read", input.projectRef.machineId);
     const limit = input.limit ?? 50;
     if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new ToolError("invalid", "limit is 1 to 100.");
+    const stamp = `${dbStamp(hub.db.conn)}:${touchesVersion(hub)}`;
+    const cacheKey = `${input.projectRef ? `${input.projectRef.machineId}\0${input.projectRef.projectId}` : "*"}|${input.state ?? "*"}|${limit}`;
+    let cached = requestsListCache.get(hub);
+    if (cached?.stamp === stamp) {
+      const hit = cached.entries.get(cacheKey);
+      if (hit !== undefined) {
+        return { requests: hit.filter((r) => allows(caller, "read", r.projectRef.machineId)) };
+      }
+    } else {
+      cached = { stamp, entries: new Map() };
+      requestsListCache.set(hub, cached);
+    }
     const listed = approvals(hub).list({
       projectRef: input.projectRef,
       states: input.state ? [input.state] : undefined,
       limit,
     });
     // An open one says whom it waits on, so each app marks only its own person's.
-    const requests: HumanRequest[] = listed
-      .filter((r) => allows(caller, "read", r.projectRef.machineId))
-      .map((r) => {
-        const person = r.state === "open" ? requestFor(hub, r) : undefined;
-        return person ? { ...r, for: person } : r;
-      });
-    return { requests };
+    const openIdx: number[] = [];
+    const openReqs: HumanRequest[] = [];
+    for (let i = 0; i < listed.length; i++) {
+      const r = listed[i]!;
+      if (r.state === "open") {
+        openIdx.push(i);
+        openReqs.push(r);
+      }
+    }
+    const { persons, usedClock } = requestsFor(hub, openReqs);
+    const enriched: HumanRequest[] = listed.slice();
+    for (let j = 0; j < openIdx.length; j++) {
+      const person = persons[j];
+      if (person) enriched[openIdx[j]!] = { ...enriched[openIdx[j]!]!, for: person };
+    }
+    if (!usedClock) {
+      if (cached.entries.size >= REQUESTS_CACHE_MAX) {
+        const oldest = cached.entries.keys().next().value;
+        if (oldest !== undefined) cached.entries.delete(oldest);
+      }
+      cached.entries.set(cacheKey, enriched);
+    }
+    return { requests: enriched.filter((r) => allows(caller, "read", r.projectRef.machineId)) };
   });
 }
 

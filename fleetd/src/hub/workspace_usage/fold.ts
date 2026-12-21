@@ -197,35 +197,196 @@ export function fold(c: Database, reconcile = true): boolean {
 }
 
 const sourcesVersion = tableVersion("usage_sources", ["requests", "chat_messages", "usage_cursors", "people"]);
-const endingsVersion = tableVersion("usage_endings", ["tasks", "workstreams", "usage_facts"], (table, op) => {
-  if (table === "usage_facts") {
-    const old = "OLD.kind IN ('failed', 'stopped')";
-    const next = "NEW.kind IN ('failed', 'stopped')";
-    if (op === "INSERT") return `WHEN ${next}`;
-    if (op === "DELETE") return `WHEN ${old}`;
-    return `WHEN ${old} OR ${next}`;
+const endingsInstalled = new WeakSet<Database>();
+const folded = new WeakMap<Hub, { sources: string; endings: string; dataVersion: number }>();
+const loopChecked = new WeakMap<Hub, { dataVersion: number; totalChanges: number }>();
+
+function ensureEndingsTracking(c: Database): void {
+  if (endingsInstalled.has(c)) return;
+  c.run(`CREATE TEMP TABLE IF NOT EXISTS usage_endings_version (id INTEGER PRIMARY KEY, token INTEGER NOT NULL, in_ended INTEGER NOT NULL DEFAULT 0);
+    INSERT OR IGNORE INTO usage_endings_version VALUES (1, random(), 0);
+    CREATE TEMP TABLE IF NOT EXISTS usage_dirty_tasks (n INTEGER PRIMARY KEY);
+    CREATE TEMP TABLE IF NOT EXISTS usage_dirty_orders (n INTEGER PRIMARY KEY);
+    CREATE TEMP TABLE IF NOT EXISTS usage_dirty_full (id INTEGER PRIMARY KEY);
+    CREATE TEMP TRIGGER IF NOT EXISTS usage_endings_tasks_ins AFTER INSERT ON main.tasks
+      WHEN NEW.state = 'failed' OR EXISTS (SELECT 1 FROM usage_facts WHERE kind = 'failed' AND key = 'T' || NEW.n)
+      BEGIN
+        UPDATE usage_endings_version SET token = random();
+        INSERT OR IGNORE INTO usage_dirty_tasks VALUES (NEW.n);
+      END;
+    CREATE TEMP TRIGGER IF NOT EXISTS usage_endings_tasks_upd AFTER UPDATE ON main.tasks
+      WHEN (OLD.n <> NEW.n OR OLD.state = 'failed' OR NEW.state = 'failed')
+        AND NOT (OLD.n = NEW.n AND OLD.state = NEW.state AND OLD.machine_id = NEW.machine_id
+          AND OLD.project_id = NEW.project_id AND OLD.workstream_id = NEW.workstream_id
+          AND OLD.ended_at IS NEW.ended_at AND OLD.data = NEW.data)
+      BEGIN
+        UPDATE usage_endings_version SET token = random();
+        INSERT OR IGNORE INTO usage_dirty_tasks VALUES (NEW.n);
+        INSERT OR IGNORE INTO usage_dirty_tasks VALUES (OLD.n);
+      END;
+    CREATE TEMP TRIGGER IF NOT EXISTS usage_endings_tasks_del AFTER DELETE ON main.tasks
+      WHEN OLD.state = 'failed'
+      BEGIN
+        UPDATE usage_endings_version SET token = random();
+        INSERT OR IGNORE INTO usage_dirty_tasks VALUES (OLD.n);
+      END;
+    CREATE TEMP TRIGGER IF NOT EXISTS usage_endings_ws_ins AFTER INSERT ON main.workstreams
+      WHEN NEW.state = 'stopped' OR (NEW.data <> '' AND json_valid(NEW.data) AND EXISTS (SELECT 1 FROM usage_facts WHERE kind = 'stopped' AND key = json_extract(NEW.data, '$.workstreamId')))
+      BEGIN
+        UPDATE usage_endings_version SET token = random();
+        INSERT OR IGNORE INTO usage_dirty_orders VALUES (NEW.n);
+      END;
+    CREATE TEMP TRIGGER IF NOT EXISTS usage_endings_ws_upd AFTER UPDATE ON main.workstreams
+      WHEN (OLD.n <> NEW.n OR OLD.state = 'stopped' OR NEW.state = 'stopped')
+        AND NOT (OLD.n = NEW.n AND OLD.state = NEW.state AND OLD.machine_id = NEW.machine_id
+          AND OLD.project_id = NEW.project_id AND OLD.data = NEW.data)
+      BEGIN
+        UPDATE usage_endings_version SET token = random();
+        INSERT OR IGNORE INTO usage_dirty_orders VALUES (NEW.n);
+        INSERT OR IGNORE INTO usage_dirty_orders VALUES (OLD.n);
+      END;
+    CREATE TEMP TRIGGER IF NOT EXISTS usage_endings_ws_del AFTER DELETE ON main.workstreams
+      WHEN OLD.state = 'stopped'
+      BEGIN
+        UPDATE usage_endings_version SET token = random();
+        INSERT OR IGNORE INTO usage_dirty_full VALUES (1);
+      END;
+    CREATE TEMP TRIGGER IF NOT EXISTS usage_endings_facts_ins AFTER INSERT ON main.usage_facts
+      WHEN (NEW.kind = 'failed' OR NEW.kind = 'stopped') AND (SELECT in_ended FROM usage_endings_version WHERE id = 1) = 0
+      BEGIN
+        UPDATE usage_endings_version SET token = random();
+        INSERT OR IGNORE INTO usage_dirty_full VALUES (1);
+      END;
+    CREATE TEMP TRIGGER IF NOT EXISTS usage_endings_facts_upd AFTER UPDATE ON main.usage_facts
+      WHEN (OLD.kind = 'failed' OR OLD.kind = 'stopped' OR NEW.kind = 'failed' OR NEW.kind = 'stopped')
+        AND (SELECT in_ended FROM usage_endings_version WHERE id = 1) = 0
+      BEGIN
+        UPDATE usage_endings_version SET token = random();
+        INSERT OR IGNORE INTO usage_dirty_full VALUES (1);
+      END;
+    CREATE TEMP TRIGGER IF NOT EXISTS usage_endings_facts_del AFTER DELETE ON main.usage_facts
+      WHEN (OLD.kind = 'failed' OR OLD.kind = 'stopped') AND (SELECT in_ended FROM usage_endings_version WHERE id = 1) = 0
+      BEGIN
+        UPDATE usage_endings_version SET token = random();
+        INSERT OR IGNORE INTO usage_dirty_full VALUES (1);
+      END;`);
+  if (!c.inTransaction) endingsInstalled.add(c);
+}
+
+function endingsState(c: Database): { sig: string; dataVersion: number } {
+  ensureEndingsTracking(c);
+  const row = c
+    .query<{ sig: string; dv: number }, []>(
+      `SELECT token || ':' || data_version AS sig, data_version AS dv FROM temp.usage_endings_version, pragma_data_version`,
+    )
+    .get()!;
+  return { sig: row.sig, dataVersion: row.dv };
+}
+
+function endedIncremental(c: Database): void {
+  const dirtyTasks = c.query<{ n: number }, []>("SELECT n FROM temp.usage_dirty_tasks").all();
+  const dirtyOrders = c.query<{ n: number }, []>("SELECT n FROM temp.usage_dirty_orders").all();
+  if (dirtyTasks.length === 0 && dirtyOrders.length === 0) return;
+
+  c.run("UPDATE temp.usage_endings_version SET in_ended = 1 WHERE id = 1");
+  try {
+    const readTask = c.query<
+      { m: string; p: string; id: string; order: string; state: string; at: string | null },
+      [number]
+    >(
+      `SELECT machine_id AS m, project_id AS p, 'T' || n AS id, workstream_id AS "order", state,
+         CASE WHEN ended_at IS NOT NULL THEN ended_at ELSE json_extract(data, '$.endedAt') END AS at
+       FROM tasks WHERE n = ?1`,
+    );
+    const readOrder = c.query<{ m: string; p: string; id: string; state: string; at: string }, [number]>(
+      `SELECT machine_id AS m, project_id AS p, json_extract(data, '$.workstreamId') AS id, state, json_extract(data, '$.updatedAt') AS at
+       FROM workstreams WHERE n = ?1`,
+    );
+    const readFact = c.query<{ at: number; m: string; p: string; order: string | null }, [Kind, string]>(
+      `SELECT at_ms AS at, machine_id AS m, project_id AS p, workstream_id AS "order" FROM usage_facts WHERE kind = ?1 AND key = ?2`,
+    );
+    const gone = c.query("DELETE FROM usage_facts WHERE kind = ?1 AND key = ?2");
+
+    for (const { n } of dirtyTasks) {
+      const key = `T${n}`;
+      const t = readTask.get(n);
+      const was = readFact.get("failed", key);
+      if (t && t.state === "failed") {
+        const at = parseMs(t.at ?? "") ?? 0;
+        if (was && was.at === at && was.m === t.m && was.p === t.p && was.order === t.order) continue;
+        if (was) gone.run("failed", key);
+        put(c, { kind: "failed", key, at, m: t.m, p: t.p, order: t.order });
+      } else if (was) {
+        gone.run("failed", key);
+      }
+    }
+
+    for (const { n } of dirtyOrders) {
+      const w = readOrder.get(n);
+      if (!w) {
+        ended(c);
+        break;
+      }
+      const key = w.id;
+      const was = readFact.get("stopped", key);
+      if (w.state === "stopped") {
+        const at = parseMs(w.at) ?? 0;
+        if (was && was.at === at && was.m === w.m && was.p === w.p && was.order === key) continue;
+        if (was) gone.run("stopped", key);
+        put(c, { kind: "stopped", key, at, m: w.m, p: w.p, order: key });
+      } else if (was) {
+        gone.run("stopped", key);
+      }
+    }
+
+    c.run("DELETE FROM temp.usage_dirty_tasks; DELETE FROM temp.usage_dirty_orders");
+  } finally {
+    c.run("UPDATE temp.usage_endings_version SET in_ended = 0 WHERE id = 1");
   }
-  if (table === "tasks" && op === "INSERT") {
-    return `WHEN NEW.state = 'failed' OR EXISTS (SELECT 1 FROM usage_facts WHERE kind = 'failed' AND key = 'T' || NEW.n)`;
-  }
-  if (op !== "UPDATE") return "";
-  const state = table === "tasks" ? "failed" : "stopped";
-  return `WHEN OLD.n <> NEW.n OR OLD.state = '${state}' OR NEW.state = '${state}'`;
-});
-const folded = new WeakMap<Hub, { sources: string; endings: string }>();
+}
+
+function clearEndingsDirty(c: Database): void {
+  c.run("DELETE FROM temp.usage_dirty_tasks; DELETE FROM temp.usage_dirty_orders; DELETE FROM temp.usage_dirty_full");
+}
+
+function dbChangeStamp(c: Database): { dataVersion: number; totalChanges: number } {
+  const row = c.query<{ dv: number; tc: number }, []>("SELECT data_version AS dv, total_changes() AS tc FROM pragma_data_version").get()!;
+  return { dataVersion: row.dv, totalChanges: row.tc };
+}
 
 export function catchUp(hub: Hub, source: "loop" | "read"): boolean {
   const last = folded.get(hub);
-  if (source === "loop" && !last) return hub.db.transaction(fold);
-  const endings = endingsVersion(hub.db.conn);
+  if (source === "loop" && !last) {
+    const stamp = dbChangeStamp(hub.db.conn);
+    const prev = loopChecked.get(hub);
+    if (prev && prev.dataVersion === stamp.dataVersion && prev.totalChanges === stamp.totalChanges) return false;
+    const more = hub.db.transaction(fold);
+    if (!more) loopChecked.set(hub, dbChangeStamp(hub.db.conn));
+    else loopChecked.delete(hub);
+    return more;
+  }
+  const end = endingsState(hub.db.conn);
   const sources = sourcesVersion(hub.db.conn);
-  if (last?.endings === endings && last.sources === sources) {
-    const newTask = hub.db.conn.query("SELECT 1 FROM tasks WHERE n > COALESCE((SELECT n FROM usage_cursors WHERE source = 'tasks'), 0) LIMIT 1");
-    if (!newTask.get()) return false;
+  if (last?.endings === end.sig && last.sources === sources) {
+    const hasNew = hub.db.conn.query(
+      `SELECT 1 WHERE EXISTS (SELECT 1 FROM tasks WHERE n > COALESCE((SELECT n FROM usage_cursors WHERE source = 'tasks'), 0))
+                  OR EXISTS (SELECT 1 FROM workstreams WHERE n > COALESCE((SELECT n FROM usage_cursors WHERE source = 'orders'), 0))`,
+    );
+    if (!hasNew.get()) return false;
   }
   const version = hub.db.transaction((conn) => {
-    if (fold(conn, last?.endings !== endingsVersion(conn))) return undefined;
-    return { sources: sourcesVersion(conn), endings: endingsVersion(conn) };
+    const endNow = endingsState(conn);
+    const needEndings = last?.endings !== endNow.sig;
+    const canIncremental =
+      needEndings &&
+      last !== undefined &&
+      last.dataVersion === endNow.dataVersion &&
+      conn.query("SELECT 1 FROM temp.usage_dirty_full LIMIT 1").get() === null;
+    if (fold(conn, needEndings && !canIncremental)) return undefined;
+    if (canIncremental) endedIncremental(conn);
+    else if (needEndings) clearEndingsDirty(conn);
+    const endAfter = endingsState(conn);
+    return { sources: sourcesVersion(conn), endings: endAfter.sig, dataVersion: endAfter.dataVersion };
   });
   if (version === undefined) return true;
   folded.set(hub, version);

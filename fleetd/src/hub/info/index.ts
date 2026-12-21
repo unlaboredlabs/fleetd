@@ -5,35 +5,52 @@ import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import { Requests } from "../approvals/store.ts";
 import { shownArgv } from "../approvals/text.ts";
-import { leads } from "../leads/index.ts";
 import { events } from "../store/events.ts";
-import { TaskRecords } from "../tasks/records.ts";
+import { store } from "../store/hub_store.ts";
+import { dbStamp } from "../store/table_version.ts";
 import { changeRecords } from "../train/index.ts";
 import { HEAD_STATES } from "../train/records.ts";
 import { BUSY_MAX, hubStep, item, text } from "./state.ts";
 
 export { BUSY_MAX, channel, hubStep, item, text } from "./state.ts";
 
+type ClonesCache = {
+  cursor: number;
+  open: Map<string, [MachineId | undefined, { repo?: string; path: string }]>;
+};
+
+const CLONE_EVENT_TYPES = ["project.clone_progress", "project.added", "project.add_failed"] as HubEvent["type"][];
+
 /** Clones a project add started and no `project.added` or `project.add_failed` ended yet (projects `open_clones`). */
 export function openClones(hub: Hub): [MachineId | undefined, { repo?: string; path: string }][] {
-  const types = ["project.clone_progress", "project.added", "project.add_failed"] as HubEvent["type"][];
-  const open = new Map<string, [MachineId | undefined, { repo?: string; path: string }]>();
-  let after = 0;
-  for (;;) {
-    const page = events(hub).page(after, types);
-    for (const e of page.events) {
-      const id = (e.data as { addId?: unknown } | undefined)?.addId;
-      if (typeof id !== "string") continue;
-      if (e.type === "project.clone_progress") {
-        const d = e.data as { repo?: string; path?: unknown };
-        if (typeof d.path === "string") open.set(id, [e.machineId, { ...(d.repo === undefined ? {} : { repo: d.repo }), path: d.path }]);
-      } else open.delete(id);
-    }
-    if (!page.more) break;
-    after = page.cursor;
+  const cache = hub.area<ClonesCache>("info_open_clones", () => ({ cursor: 0, open: new Map() }));
+  const ev = events(hub);
+  const head = ev.head();
+  if (head < cache.cursor) {
+    cache.cursor = 0;
+    cache.open.clear();
   }
-  return [...open.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, v]) => v);
+  if (head > cache.cursor) {
+    let after = cache.cursor;
+    for (;;) {
+      const page = ev.page(after, CLONE_EVENT_TYPES);
+      for (const e of page.events) {
+        const id = (e.data as { addId?: unknown } | undefined)?.addId;
+        if (typeof id !== "string") continue;
+        if (e.type === "project.clone_progress") {
+          const d = e.data as { repo?: string; path?: unknown };
+          if (typeof d.path === "string") cache.open.set(id, [e.machineId, { ...(d.repo === undefined ? {} : { repo: d.repo }), path: d.path }]);
+        } else cache.open.delete(id);
+      }
+      if (!page.more) break;
+      after = page.cursor;
+    }
+    cache.cursor = head;
+  }
+  return [...cache.open.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, v]) => v);
 }
+
+const busyCache = new WeakMap<Hub, { stamp: string; items: HubBusyItem[] }>();
 
 /**
  * Everything in flight, every machine: lead turns, running agents, merges at the head of their repo's queue, approved
@@ -41,28 +58,44 @@ export function openClones(hub: Hub): [MachineId | undefined, { repo?: string; p
  */
 export function busy(hub: Hub): HubBusyItem[] {
   try {
-    const readTitle = hub.db.conn.query<{ title: string | null }, [string, string]>(
-      "SELECT json_extract(data, '$.title') AS title FROM projects WHERE machine_id = ? AND project_id = ?",
-    );
-    const titles = new Map<string, string>();
-    const title = (r: ProjectRef) => {
-      const key = `${r.machineId}\0${r.projectId}`;
-      const cached = titles.get(key);
-      if (cached !== undefined) return cached;
-      const name = readTitle.get(r.machineId, r.projectId)?.title ?? r.projectId;
-      titles.set(key, name);
-      return name;
-    };
+    const conn = hub.db.conn;
+    const stamp = dbStamp(conn);
+    const cached = busyCache.get(hub);
+    if (cached?.stamp === stamp) return cached.items;
+
+    const titles = store(hub).projectTitles();
+    const title = (r: ProjectRef) => titles.get(`${r.machineId}\u0000${r.projectId}`)?.title ?? r.projectId;
     const out: HubBusyItem[] = [];
-    for (const lead of leads(hub).list()) {
-      if (lead.state === "working") out.push(item("lead", `the ${title(lead.projectRef)} lead is working`, lead.projectRef));
+    // Matches `leads(hub).list()` + `leadState(thread, !projectExists) === "working"`:
+    // project exists, thread exists, not stale, and status === "running", ordered by machine_id, project_id.
+    for (const row of conn
+      .query<{ machine_id: string; project_id: string }, []>(
+        `SELECT l.machine_id, l.project_id
+         FROM leads l
+         JOIN threads t ON t.machine_id = COALESCE(l.thread_machine, l.machine_id) AND t.thread_id = l.thread_id
+         WHERE EXISTS (SELECT 1 FROM projects p WHERE p.machine_id = l.machine_id AND p.project_id = l.project_id)
+           AND json_extract(t.data, '$.status') = 'running'
+           AND COALESCE(json_extract(t.data, '$.stale'), 0) = 0
+         ORDER BY l.machine_id, l.project_id`,
+      )
+      .all()) {
+      const ref: ProjectRef = { machineId: row.machine_id, projectId: row.project_id };
+      out.push(item("lead", `the ${title(ref)} lead is working`, ref));
     }
-    for (const task of TaskRecords.list(hub.db.conn, { state: "running", limit: BUSY_MAX * 4 })) {
-      out.push(item("agent", `${task.taskId} in ${title(task.projectRef)}: ${task.title}`, task.projectRef, task.startedAt));
+    for (const row of conn
+      .query<{ n: number; machine_id: string; project_id: string; title: string | null; started_at: string | null }, [number]>(
+        `SELECT n, machine_id, project_id, json_extract(data, '$.title') AS title, json_extract(data, '$.startedAt') AS started_at
+         FROM tasks WHERE state = 'running' ORDER BY n DESC LIMIT ?1`,
+      )
+      .all(BUSY_MAX * 4)) {
+      const ref: ProjectRef = { machineId: row.machine_id, projectId: row.project_id };
+      out.push(item("agent", `T${row.n} in ${title(ref)}: ${row.title ?? ""}`, ref, row.started_at ?? undefined));
     }
     const records = changeRecords(hub);
-    for (const train of records.trains()) {
-      const head = records.inTrain(train.repo, HEAD_STATES)[0];
+    const trains = records.trains();
+    const heads = trains.length > 0 ? records.firstInTrains(HEAD_STATES) : undefined;
+    for (const train of trains) {
+      const head = heads?.get(train.repo.toLowerCase());
       const step = head ? hubStep(head) : undefined;
       if (head && step) out.push(item("train", step, train.projectRef, head.updatedAt));
     }
@@ -79,6 +112,7 @@ export function busy(hub: Hub): HubBusyItem[] {
         text: text(`cloning ${clone.repo ?? clone.path}${machineId === undefined ? "" : ` on ${machineId}`}`),
       });
     }
+    busyCache.set(hub, { stamp, items: out });
     return out;
   } catch (error) {
     if (error instanceof ToolError) throw error;

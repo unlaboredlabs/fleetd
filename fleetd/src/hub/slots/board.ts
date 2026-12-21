@@ -169,6 +169,8 @@ export class Board {
   private readonly maxAgents: [ProjectRef, number][];
   private readonly machines: Machine[];
   private claims_: Claim[];
+  private readonly byHolder = new Map<string, Claim>();
+  private version_ = 0;
   /** Same-machine sends waiting to reclaim a released slot. Not a binding until the grant. */
   private readonly continuing = new WeakMap<Claim, string>();
   private readonly launched = new WeakSet<Claim>();
@@ -197,7 +199,13 @@ export class Board {
     this.maxAgents = maxAgents;
     this.machines = machines;
     this.claims_ = claims;
+    for (const c of claims) this.byHolder.set(c.holder, c);
     this.nextOrder = Math.max(claims.reduce((n, c) => Math.max(n, c.order), 0), 0) + 1;
+  }
+
+  /** Monotonic version incremented whenever any claim's state or placement changes. */
+  version(): number {
+    return this.version_;
   }
 
   /** Whether the machine runs agents: false takes its cap to 0, so its projects' agents wait. */
@@ -455,7 +463,7 @@ export class Board {
 
   /** The claim's place (LOCAL or a provider), or undefined while it holds no slot. */
   placeOf(holder: string): string | undefined {
-    const c = this.claims_[this.idx(holder)];
+    const c = this.byHolder.get(holder);
     return c && c.state === "held" ? (c.place ?? LOCAL) : undefined;
   }
 
@@ -590,6 +598,7 @@ export class Board {
   }
 
   private save(i: number): void {
+    this.version_++;
     this.ops.push({ op: "save", claim: cloneClaim(this.claims_[i] as Claim) });
   }
 
@@ -836,10 +845,11 @@ export class Board {
   }
 
   recheckOffer(holder: string): void {
-    const claim = this.claims_[this.idx(holder)];
+    const claim = this.byHolder.get(holder);
     if (claim?.state !== "held" || this.launched.has(claim)) return;
     this.starts = this.starts.filter(([id]) => id !== holder);
     claim.state = "queued";
+    this.version_++;
   }
 
   acquire(holder: string, projectRef: ProjectRef, priority: SlotPriority, hostable = false, runMachine?: MachineId, continuingThread?: string, computer?: Pick<Claim, "size" | "provider">): Grant {
@@ -878,6 +888,7 @@ export class Board {
         hostable,
       };
       this.claims_.push(c);
+      this.byHolder.set(c.holder, c);
       i = this.claims_.length - 1;
     }
     const c = this.claims_[i] as Claim;
@@ -913,6 +924,8 @@ export class Board {
     const i = this.idx(holder);
     if (i < 0) return false;
     const [c] = this.claims_.splice(i, 1) as [Claim];
+    this.byHolder.delete(c.holder);
+    this.version_++;
     // Granted but never launched (the node went offline, or the launch failed): it made no worktree.
     const unlaunched = c.threadId === undefined && this.starts.some(([h]) => h === c.holder);
     this.starts = this.starts.filter(([h]) => h !== c.holder);
@@ -941,7 +954,9 @@ export class Board {
         current.runMachine = machineId;
         this.continuing.delete(current);
       } else {
-        i = this.claims_.push({ ...task, runMachine: machineId, threadId, state: "idle", order: this.nextOrder++ }) - 1;
+        const created: Claim = { ...task, runMachine: machineId, threadId, state: "idle", order: this.nextOrder++ };
+        i = this.claims_.push(created) - 1;
+        this.byHolder.set(created.holder, created);
       }
     }
     const c = this.claims_[i];
