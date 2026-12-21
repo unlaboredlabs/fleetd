@@ -16,12 +16,14 @@ import type { Caller } from "../src/hub/api/registry.ts";
 import { Registry } from "../src/hub/api/registry.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { fillStep } from "../src/hub/chat/find.ts";
+import { touchesSql, upsertTouch } from "../src/hub/metrics/store.ts";
 import { erase } from "../src/hub/project_lead/erase.ts";
 import { resumeIntros } from "../src/hub/projects/intro.ts";
 import { badge } from "../src/hub/push/index.ts";
 import { projectChanges } from "../src/hub/orders/index.ts";
 import { listSql, TaskRecords } from "../src/hub/tasks/records.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
+import { events } from "../src/hub/store/events.ts";
 import type { ChatFindOutput, ProjectRef } from "../src/shared/contracts.ts";
 import { MACHINE, seed, type Seeded } from "./hub_seed.ts";
 
@@ -135,6 +137,37 @@ describe("hot reads", () => {
       .map((r) => r.detail)
       .join(" | ");
 
+  test("sparse activity pages keep workspace events and fall back for mixed filters", async () => {
+    const log = events(seeded.hub);
+    const ref = { machineId: MACHINE, projectId: "activity" };
+    const base = { at: new Date().toISOString(), summary: "event", data: {} };
+    const review = log.append({ ...base, ...ref, type: "review.verdict" });
+    const paired = log.append({ ...base, type: "key.paired" });
+    const progress = log.append({ ...base, ...ref, type: "thread.progress" });
+    const read = await countSql(() => log.projectPage(ref, undefined, ["review.verdict", "key.paired"], true, 1));
+    expect(read.value).toEqual({ events: [paired], more: true });
+    const sql = [...read.bySql.keys()].find((query) => query.includes("msg_data"));
+    expect(planText(sql!)).toContain("SEARCH events USING INDEX events_project_activity");
+    expect(log.projectPage(ref, paired.seq, ["review.verdict"], false, 1)).toEqual({ events: [review], more: false });
+    expect(log.projectPage(ref, undefined, ["thread.progress", "review.verdict"], false, 2).events).toEqual([progress, review]);
+  });
+
+  test("Factory reads project and shared repo touches once, in time and insertion order", () => {
+    const conn = seeded.hub.db.conn;
+    const repo = "github.com/acme/shared";
+    const base = { src: "chat", kind: "chat.message", creditMs: 100, estimated: false, outside: false, atMs: 5 };
+    upsertTouch(conn, { ...base, srcKey: "both", ...fill.bot, repo });
+    upsertTouch(conn, { ...base, srcKey: "repo", repo });
+    upsertTouch(conn, { ...base, srcKey: "bot", ...fill.bot, atMs: 4 });
+    upsertTouch(conn, { ...base, srcKey: "other", ...fill.bot, machineId: "other" });
+    upsertTouch(conn, { ...base, srcKey: "late", repo, atMs: 6 });
+    const [sql, params] = touchesSql(4, 6, { project: fill.bot, repos: [repo] });
+    const rows = conn.query<{ src_key: string }, (number | string)[]>(sql).all(...params);
+    expect(rows.map((row) => row.src_key)).toEqual(["bot", "both", "repo"]);
+    expect(planText(sql)).toContain("metric_touches_by_project");
+    expect(planText(sql)).toContain("metric_touches_by_repo");
+  });
+
   test("erasing a bot finds both forms of its events without walking the log", async () => {
     const counts = await countSql(() => erase(seeded.hub, { machineId: MACHINE, projectId: "retired" }));
     const sql = [...counts.bySql.keys()].find((query) => query.startsWith("DELETE FROM events WHERE type"));
@@ -221,6 +254,7 @@ describe("hot reads", () => {
   });
 
   test("request-path queries use partial and covering indexes", () => {
+    expect(planText("SELECT machine_id FROM threads WHERE thread_id = ? LIMIT 1")).toContain("SEARCH threads USING COVERING INDEX threads_by_id");
     expect(planText(`SELECT seq, data FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2
       AND source LIKE 'checkin:%' ORDER BY seq DESC LIMIT 1`)).toContain("chat_checkin_offers");
     expect(planText(`SELECT DISTINCT json_extract(data, '$.person.personId') FROM chat_messages
