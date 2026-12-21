@@ -2,6 +2,10 @@
 // answers a hub for what they say (crates/fleetd/src/push_relay/tests.rs's cases).
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createSecureServer, type ServerHttp2Session, type ServerHttp2Stream } from "node:http2";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Apns, Fcm, Relay, router } from "../src/push_relay/index.ts";
 
 const ec = generateKeyPairSync("ec", { namedCurve: "P-256" });
@@ -12,6 +16,8 @@ type Seen = { path: string; headers: Record<string, string>; body: string };
 const seen: Seen[] = [];
 let apnsAnswer: { status: number; reason?: string } = { status: 200 };
 let fcmAnswer: { status: number; body?: unknown } = { status: 200 };
+let tokenCalls = 0;
+let tokenGate: Promise<void> | undefined;
 
 const upstream = Bun.serve({
   port: 0,
@@ -24,7 +30,11 @@ const upstream = Bun.serve({
         ? new Response(null, { status: apnsAnswer.status })
         : Response.json({ reason: apnsAnswer.reason }, { status: apnsAnswer.status });
     }
-    if (url.pathname === "/token") return Response.json({ access_token: "ya29.test", expires_in: 3600 });
+    if (url.pathname === "/token") {
+      tokenCalls++;
+      if (tokenGate) await tokenGate;
+      return Response.json({ access_token: "ya29.test", expires_in: 3600 });
+    }
     return Response.json(fcmAnswer.body ?? {}, { status: fcmAnswer.status });
   },
 });
@@ -70,6 +80,91 @@ describe("the push relay", () => {
     } finally {
       relay.key = undefined;
     }
+  });
+
+  test("concurrent cold FCM pushes coalesce into one OAuth token exchange", async () => {
+    const freshFcm = Fcm.create(account, base);
+    tokenCalls = 0;
+    let release!: () => void;
+    tokenGate = new Promise<void>((r) => void (release = r));
+    try {
+      const pending = Array.from({ length: 10 }, (_, i) =>
+        freshFcm.send({ platform: "android", token: `fcm-tok-${i}`, ciphertext: "c2VhbGVk" }),
+      );
+      // Let all 10 callers enter accessToken() before releasing the single /token response.
+      await Promise.resolve();
+      release();
+      const results = await Promise.all(pending);
+      expect(results.every((r) => r.kind === "sent")).toBe(true);
+      expect(tokenCalls).toBe(1);
+    } finally {
+      tokenGate = undefined;
+    }
+  });
+
+  test("APNs reuses one HTTP/2 connection across concurrent pushes and recovers after session close", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "fleetd-apns-h2-"));
+    const keyPath = join(dir, "key.pem");
+    const certPath = join(dir, "cert.pem");
+    const made = Bun.spawnSync([
+      "openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+      "-keyout", keyPath, "-out", certPath, "-days", "1", "-nodes",
+      "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
+    ]);
+    if (made.exitCode !== 0) {
+      rmSync(dir, { recursive: true, force: true });
+      return;
+    }
+    const cert = readFileSync(certPath);
+    const sessions = new Set<ServerHttp2Session>();
+    let connections = 0;
+    let streams = 0;
+    const h2Server = createSecureServer({ key: readFileSync(keyPath), cert });
+    h2Server.on("session", (s) => {
+      connections++;
+      sessions.add(s);
+      s.on("close", () => sessions.delete(s));
+    });
+    h2Server.on("stream", (stream: ServerHttp2Stream) => {
+      streams++;
+      stream.on("data", () => {});
+      stream.on("end", () => {
+        stream.respond({ ":status": 200 });
+        stream.end();
+      });
+    });
+    await new Promise<void>((r) => h2Server.listen(0, "127.0.0.1", r));
+    const port = (h2Server.address() as { port: number }).port;
+    const apns = Apns.create(p8, "KEY123", "TEAM456", "sh.fleetd.app", `https://127.0.0.1:${port}`, cert);
+    try {
+      const batch = await Promise.all(
+        Array.from({ length: 12 }, (_, i) => apns.send({ platform: "ios", token: `tok${i}`, ciphertext: "c2VhbGVk" })),
+      );
+      expect(batch.every((r) => r.kind === "sent")).toBe(true);
+      expect(connections).toBe(1);
+      expect(streams).toBe(12);
+
+      // Simulate APNs closing the idle pooled session; the next push must transparently reconnect.
+      for (const s of sessions) s.destroy();
+      await new Promise((r) => setTimeout(r, 10));
+      const afterDrop = await apns.send({ platform: "ios", token: "tok-after", ciphertext: "c2VhbGVk" });
+      expect(afterDrop).toEqual({ kind: "sent" });
+      expect(connections).toBe(2);
+      expect(streams).toBe(13);
+    } finally {
+      apns.close();
+      for (const s of sessions) s.destroy();
+      await new Promise<void>((r) => h2Server.close(() => r()));
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("rate-limit window still enforces per-token cap past 10,000 tracked tokens", () => {
+    const r = new Relay(undefined, undefined);
+    for (let i = 0; i < 10_050; i++) expect(r.allowToken(`bulk-${i}`)).toBe(true);
+    let allowed = 0;
+    for (let i = 0; i < 65; i++) if (r.allowToken("hot-token")) allowed++;
+    expect(allowed).toBe(60);
   });
 
 });

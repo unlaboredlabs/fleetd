@@ -19,18 +19,17 @@ import type {
 } from "../../shared/contracts.ts";
 import { openSealed, seal as sealBox } from "../../shared/sealed_box.ts";
 import type { Hub } from "../api/hub.ts";
-import { quietPolicy, quietUntil } from "../attention/index.ts";
-import { openRequests } from "../approvals/index.ts";
-import { Requests } from "../approvals/store.ts";
+import { hubZone, POLICY_TZ_KEY, QUIET_HOURS_KEY, type QuietHours, quietHours } from "../attention/index.ts";
+import { readRequest, Requests } from "../approvals/store.ts";
+import { allows, info, type KeyRow } from "../auth/index.ts";
 import { base32 } from "../auth/nodes.ts";
-import { chat } from "../chat/index.ts";
-import { personCanSee } from "../chat/mentions.ts";
-import { orderPerson, requestFor } from "../chat/whom.ts";
 import { boxKey } from "../auth/box_key.ts";
-import { decisions } from "../ledger/decisions.ts";
+import { chat } from "../chat/index.ts";
+import { waiters, waitsFor } from "../chat/rules.ts";
+import { readStored } from "../chat/stored_answers.ts";
+import { orderPerson, requestFor } from "../chat/whom.ts";
 import { ownerOn } from "../people/store.ts";
 import { events } from "../store/events.ts";
-import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
 import {
   DEFAULT_RELAY,
@@ -78,6 +77,10 @@ const SENT_MEMORY = 500;
 /** How long a failure logged stays quiet. */
 const WARN_EVERY_MS = 60 * 60 * 1000;
 const RELAY_TIMEOUT_MS = 15_000;
+/** Maximum concurrent HTTP requests from one `step()` to the push relay. */
+const PUSH_CONCURRENCY = 32;
+/** How many of the latest lead and people's messages a question may still wait in (matches `chat/index.ts`). */
+const CHAT_WAIT_WINDOW = 100;
 /** The waits before posting again a push that never reached the relay (no connection). */
 const RECONNECT_MS = [1000, 3000];
 
@@ -129,8 +132,11 @@ export function register(c: Database, d: NewDevice, atMs: number): PushDevice {
 export const list = (c: Database, person: PersonId): PushDevice[] =>
   c
     .query<DeviceRow, [string]>(
-      `SELECT ${COLUMNS} FROM push_devices WHERE person_id = ?
-       AND key_id IN (SELECT key_id FROM agent_keys WHERE revoked_ms IS NULL) ORDER BY created_ms, rowid`,
+      `SELECT d.device_id, d.platform, d.name, d.created_ms, d.last_sent_ms, d.notify
+       FROM push_devices d
+       JOIN agent_keys k ON k.key_id = d.key_id AND k.revoked_ms IS NULL
+       WHERE d.person_id = ?
+       ORDER BY d.created_ms, d.rowid`,
     )
     .all(person)
     .map(readDevice);
@@ -169,58 +175,433 @@ export function setRelay(c: Database, r: RelaySetting | undefined): void {
 /** A device a notification goes to. */
 export type Target = { deviceId: string; platform: PushPlatform; token: string; publicKey: Uint8Array };
 
-/**
- * `person`'s devices that may still get notifications: their key not revoked, the person still on the hub, and the
- * switch `turnsOff` on for that device.
- */
-function targets(c: Database, person: PersonId, turnsOff: PushSwitch): Target[] {
+type StoredTarget = Target & { notify: PushNotify };
+
+function targetsMany(c: Database, people: readonly PersonId[]): Map<PersonId, StoredTarget[]> {
+  const out = new Map<PersonId, StoredTarget[]>();
+  if (people.length === 0) return out;
   const rows = c
-    .query<{ device_id: string; platform: string; token: string; public_key: string; notify: string | null }, [string]>(
-      `SELECT d.device_id, d.platform, d.token, d.public_key, d.notify FROM push_devices d
+    .query<{ person_id: string; device_id: string; platform: string; token: string; public_key: string; notify: string | null }, [string]>(
+      `SELECT d.person_id, d.device_id, d.platform, d.token, d.public_key, d.notify FROM push_devices d
        JOIN people p ON p.person_id = d.person_id AND p.removed_ms IS NULL
        JOIN agent_keys k ON k.key_id = d.key_id AND k.revoked_ms IS NULL
-       WHERE d.person_id = ? ORDER BY d.created_ms, d.rowid`,
+       WHERE d.person_id IN (SELECT value FROM json_each(?))
+       ORDER BY d.created_ms, d.rowid`,
     )
-    .all(person);
-  return rows.flatMap((r) => {
-    if (!takes(readNotify(r.notify), turnsOff)) return [];
+    .all(JSON.stringify(people));
+  for (const r of rows) {
     const key = Buffer.from(r.public_key, "base64");
-    if (key.length !== 32) return [];
-    return [{ deviceId: r.device_id, platform: r.platform === "android" ? "android" : "ios", token: r.token, publicKey: new Uint8Array(key) }];
-  });
+    if (key.length !== 32) continue;
+    const item: StoredTarget = {
+      deviceId: r.device_id,
+      platform: r.platform === "android" ? "android" : "ios",
+      token: r.token,
+      publicKey: new Uint8Array(key),
+      notify: readNotify(r.notify),
+    };
+    const list = out.get(r.person_id);
+    if (list) list.push(item);
+    else out.set(r.person_id, [item]);
+  }
+  return out;
 }
 
 /** Seals `plain` to a device's X25519 public key: a libsodium sealed box, standard base64. */
 export const seal = (publicKey: Uint8Array, plain: Uint8Array) => B64(sealBox(publicKey, plain));
 
-const sameRef = (a: ProjectRef, b: ProjectRef) => a.machineId === b.machineId && a.projectId === b.projectId;
+/** Cached chat wait state per project, keyed by `temp.chat_versions` so any SQLite chat write invalidates it. */
+type BadgeChatEntry = {
+  version: number | null;
+  waitingNoHeld: (PersonId | undefined)[];
+  hasHeld: boolean;
+  /** Lazily populated last human writer (`undefined` = not queried yet, `null` = none). */
+  lastHumanWriter?: PersonId | null;
+};
+
+type BadgeCacheState = {
+  chat: Map<string, BadgeChatEntry>;
+  reqFor: Map<number, PersonId | null>;
+  reqForEventSeq: number;
+  reqForPeopleSig: string;
+};
+
+function badgeCache(hub: Hub): BadgeCacheState {
+  return hub.area("push_badge_cache", (h) => {
+    // Ensure `temp.chat_versions` and its triggers exist on `chat_messages` when writable.
+    chat(h);
+    const state: BadgeCacheState = {
+      chat: new Map<string, BadgeChatEntry>(),
+      reqFor: new Map<number, PersonId | null>(),
+      reqForEventSeq: -1,
+      reqForPeopleSig: "",
+    };
+    events(h).onOthers((got) => {
+      state.reqFor.clear();
+      state.reqForEventSeq = -1;
+      if (got.some((e) => e.type === "chat.message" || e.type === "people.changed")) state.chat.clear();
+    });
+    return state;
+  });
+}
+
+const mayContainQuestion = (raw: string) => raw.includes("?") || raw.includes('"ask"') || raw.includes("\\u");
+
+function hasUntargetedHuman(rows: readonly { data: string }[]): boolean {
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const raw = rows[i]!.data;
+    if (!raw.includes('"human"') && !raw.includes("\\u")) continue;
+    try {
+      const m = JSON.parse(raw) as { author?: string; replyTo?: unknown };
+      if (m.author === "human" && !m.replyTo) return true;
+    } catch {}
+  }
+  return false;
+}
+
+function askedMessages(c: Database, r: ProjectRef): ChatMessage[] {
+  const tail = c
+    .query<{ seq: number; data: string }, [string, string, number]>(
+      `SELECT seq, data FROM (SELECT seq, data FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2
+       AND json_extract(data, '$.author') IN ('lead', 'human') AND json_extract(data, '$.history') IS NULL
+       ORDER BY seq DESC LIMIT ?3) ORDER BY seq`,
+    )
+    .all(r.machineId, r.projectId, CHAT_WAIT_WINDOW);
+  let rows = tail;
+  const first = tail[0]?.seq;
+  if (first !== undefined && tail.length === CHAT_WAIT_WINDOW && !hasUntargetedHuman(tail)) {
+    const earlier = c
+      .query<{ seq: number; data: string }, [string, string, number]>(
+        `SELECT seq, data FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND seq < ?3
+         AND seq > (SELECT COALESCE(MAX(seq), 0) FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2
+           AND json_extract(data, '$.author') = 'human' AND json_extract(data, '$.history') IS NULL
+           AND json_extract(data, '$.replyTo') IS NULL)
+         AND json_extract(data, '$.author') IN ('lead', 'human') AND json_extract(data, '$.history') IS NULL
+         ORDER BY seq`,
+      )
+      .all(r.machineId, r.projectId, first);
+    if (earlier.length > 0) rows = [...earlier, ...tail];
+  }
+  if (!rows.some((row) => mayContainQuestion(row.data))) return [];
+  return rows.map((row) => readStored(c, row.data));
+}
+
+function lastHumanWriterOf(c: Database, r: ProjectRef): PersonId | null {
+  const row = c
+    .query<{ p: string }, [string, string]>(
+      `SELECT json_extract(data, '$.person.personId') AS p FROM chat_messages
+       WHERE machine_id = ? AND project_id = ? AND json_extract(data, '$.author') = 'human'
+         AND json_extract(data, '$.person.personId') IS NOT NULL
+       ORDER BY seq DESC LIMIT 1`,
+    )
+    .get(r.machineId, r.projectId);
+  return row?.p ?? null;
+}
+
+/**
+ * The app icon's badge for each person in `peopleIds`, computed in one shared pass: each open request for them, and
+ * each chat waiting on them with none of theirs open. A chat waiting on no one in particular counts for its project's
+ * `recipients`.
+ */
+function badges(hub: Hub, peopleIds: readonly PersonId[]): Map<PersonId, number> {
+  const counts = new Map<PersonId, number>();
+  for (const p of peopleIds) counts.set(p, 0);
+  if (peopleIds.length === 0) return counts;
+
+  const c = hub.db.conn;
+  const shown = c
+    .query<{ machine_id: string; project_id: string }, []>(
+      `SELECT machine_id, project_id FROM projects
+       WHERE NOT EXISTS (SELECT 1 FROM repos r WHERE r.checkout_machine_id = projects.machine_id
+           AND r.checkout_project_id = projects.project_id
+           AND NOT (r.machine_id = projects.machine_id AND r.project_id = projects.project_id))
+         AND NOT EXISTS (SELECT 1 FROM project_erases e WHERE e.machine_id = projects.machine_id
+           AND e.project_id = projects.project_id)`,
+    )
+    .all();
+  if (shown.length === 0) return counts;
+
+  const shownKeys = new Set<string>();
+  for (const s of shown) shownKeys.add(`${s.machine_id}/${s.project_id}`);
+
+  // Read active & removed people once: gives onHub, admins, ownerId, and removedIds in 1 query.
+  const onHub = new Set<PersonId>();
+  const removedIds = new Set<PersonId>();
+  const admins: PersonId[] = [];
+  let ownerId: PersonId | undefined;
+  for (const row of c
+    .query<{ person_id: string; role: string; removed_ms: number | null }, []>(
+      "SELECT person_id, role, removed_ms FROM people ORDER BY created_ms, rowid",
+    )
+    .all()) {
+    if (row.removed_ms !== null) {
+      removedIds.add(row.person_id);
+      continue;
+    }
+    onHub.add(row.person_id);
+    if (row.role === "owner") {
+      if (ownerId === undefined) ownerId = row.person_id;
+      admins.push(row.person_id);
+    } else if (row.role === "admin") {
+      admins.push(row.person_id);
+    }
+  }
+
+  // Read open requests once through `requests_by_state`, resolving `requestFor` once per request across all people.
+  const canCache = !hub.db.readonly;
+  const cacheState = canCache ? badgeCache(hub) : undefined;
+  const cache = cacheState?.chat;
+  const peopleSig = `${removedIds.size}:${ownerId ?? ""}`;
+  const headSeq = cacheState ? events(hub).head() : -1;
+  if (cacheState && (cacheState.reqForEventSeq !== headSeq || cacheState.reqForPeopleSig !== peopleSig)) {
+    cacheState.reqFor.clear();
+    cacheState.reqForEventSeq = headSeq;
+    cacheState.reqForPeopleSig = peopleSig;
+  }
+
+  const openRows = c
+    .query<{ n: number; project_key: string; ws: string | null; data: string }, []>(
+      `SELECT n, project_key, json_extract(data, '$.workstreamId') AS ws, data
+       FROM requests WHERE state = 'open' ORDER BY n DESC LIMIT 1000`,
+    )
+    .all();
+  const openShown: { n: number; projectKey: string; ws: string | null; data: string }[] = [];
+  const wsNums = new Set<number>();
+  for (const row of openRows) {
+    if (!shownKeys.has(row.project_key)) continue;
+    openShown.push({ n: row.n, projectKey: row.project_key, ws: row.ws, data: row.data });
+    if (typeof row.ws === "string" && /^W[1-9][0-9]*$/.test(row.ws)) {
+      wsNums.add(Number(row.ws.slice(1)));
+    }
+  }
+  const wsStarter = new Map<number, string | null>();
+  if (wsNums.size > 0) {
+    for (const row of c
+      .query<{ n: number; starter: string | null }, [string]>(
+        "SELECT n, json_extract(data, '$.startedBy.personId') AS starter FROM workstreams WHERE n IN (SELECT value FROM json_each(?))",
+      )
+      .all(JSON.stringify([...wsNums]))) {
+      wsStarter.set(row.n, row.starter);
+    }
+  }
+  const reqByProject = new Map<string, Map<PersonId, number>>();
+  const uniquePeople = new Set(peopleIds);
+  for (const q of openShown) {
+    let who: PersonId | undefined;
+    if (typeof q.ws === "string" && /^W[1-9][0-9]*$/.test(q.ws)) {
+      const starter = wsStarter.get(Number(q.ws.slice(1))) ?? undefined;
+      who = starter !== undefined && !removedIds.has(starter) ? starter : ownerId;
+    } else if (cacheState && cacheState.reqFor.has(q.n)) {
+      who = cacheState.reqFor.get(q.n) ?? undefined;
+    } else {
+      who = requestFor(hub, readRequest(q.data).request)?.personId;
+      cacheState?.reqFor.set(q.n, who ?? null);
+    }
+    if (who === undefined || !uniquePeople.has(who)) continue;
+    let perPerson = reqByProject.get(q.projectKey);
+    if (!perPerson) {
+      perPerson = new Map();
+      reqByProject.set(q.projectKey, perPerson);
+    }
+    perPerson.set(who, (perPerson.get(who) ?? 0) + 1);
+  }
+
+  // Load current chat versions once when writable; check which projects need a cache fill.
+  const versions = canCache ? new Map<string, number>() : undefined;
+  if (versions) {
+    for (const row of c.query<{ m: string; p: string; v: number }, []>("SELECT machine_id AS m, project_id AS p, v FROM temp.chat_versions").all()) {
+      versions.set(`${row.m}/${row.p}`, row.v);
+    }
+  }
+
+  const misses: { key: string; ref: ProjectRef; version: number | null }[] = [];
+  const needChat: { key: string; ref: ProjectRef; people: PersonId[] }[] = [];
+  for (const s of shown) {
+    const k = `${s.machine_id}/${s.project_id}`;
+    const perPerson = reqByProject.get(k);
+    const withoutReq: PersonId[] = [];
+    for (const person of uniquePeople) {
+      const n = perPerson?.get(person) ?? 0;
+      if (n > 0) counts.set(person, (counts.get(person) ?? 0) + n);
+      else withoutReq.push(person);
+    }
+    if (withoutReq.length === 0) continue;
+    const ref: ProjectRef = { machineId: s.machine_id, projectId: s.project_id };
+    needChat.push({ key: k, ref, people: withoutReq });
+    const version = versions ? (versions.get(k) ?? null) : null;
+    const cached = cache?.get(k);
+    if (!cached || cached.version !== version) misses.push({ key: k, ref, version });
+  }
+
+  // Populate only cache-missed projects, batching open items and held memory lines hub-wide in 2 index queries.
+  const entries = new Map<string, BadgeChatEntry>();
+  if (misses.length > 0) {
+    const missSet = new Set(misses.map((m) => m.key));
+    const openItemsByProject = new Map<string, ChatMessage[]>();
+    for (const row of c
+      .query<{ m: string; p: string; data: string }, []>(
+        `SELECT machine_id AS m, project_id AS p, data FROM chat_messages
+         WHERE json_extract(data, '$.item.state') IN ('open', 'approved') AND json_extract(data, '$.item.state') = 'open'
+         ORDER BY machine_id, project_id, seq`,
+      )
+      .all()) {
+      const k = `${row.m}/${row.p}`;
+      if (!missSet.has(k)) continue;
+      let list = openItemsByProject.get(k);
+      if (!list) {
+        list = [];
+        openItemsByProject.set(k, list);
+      }
+      if (list.length < 20) list.push(readStored(c, row.data));
+    }
+    const heldProjects = new Set<string>();
+    for (const row of c
+      .query<{ m: string; p: string }, []>(
+        `SELECT DISTINCT machine_id AS m, project_id AS p FROM chat_messages
+         WHERE json_extract(data, '$.remembered.hold') = 'waiting' AND json_extract(data, '$.remembered.scope') = 'project'`,
+      )
+      .all()) {
+      heldProjects.add(`${row.m}/${row.p}`);
+    }
+    // On bulk misses (cold hub), one hub-wide candidate-question scan skips per-bot scans for bots with no lead questions.
+    let candidateQs: Map<string, { seq: number; data: string }[]> | undefined;
+    if (misses.length >= 4) {
+      candidateQs = new Map();
+      for (const row of c
+        .query<{ m: string; p: string; seq: number; data: string }, []>(
+          `SELECT machine_id AS m, project_id AS p, seq, data FROM chat_messages
+           WHERE (instr(data, '?') > 0 OR instr(data, '"ask"') > 0 OR instr(data, '\\u') > 0)
+             AND json_extract(data, '$.author') = 'lead'
+             AND json_extract(data, '$.history') IS NULL
+             AND json_extract(data, '$.state') = 'final'
+             AND json_extract(data, '$.item') IS NULL
+           ORDER BY machine_id, project_id, seq`,
+        )
+        .all()) {
+        const k = `${row.m}/${row.p}`;
+        if (!missSet.has(k)) continue;
+        let list = candidateQs.get(k);
+        if (!list) {
+          list = [];
+          candidateQs.set(k, list);
+        }
+        list.push({ seq: row.seq, data: row.data });
+      }
+    }
+    const humanAfter = candidateQs
+      ? c.query<{ seq: number; data: string }, [string, string, number]>(
+          `SELECT seq, data FROM chat_messages
+           WHERE machine_id = ?1 AND project_id = ?2 AND seq > ?3
+             AND json_extract(data, '$.author') = 'human' AND json_extract(data, '$.history') IS NULL
+           ORDER BY seq`,
+        )
+      : undefined;
+
+    for (const m of misses) {
+      const openItems = openItemsByProject.get(m.key) ?? [];
+      let waitingNoHeld: (PersonId | undefined)[];
+      if (candidateQs) {
+        const qs = candidateQs.get(m.key);
+        if (!qs || qs.length === 0) {
+          waitingNoHeld = waiters([], openItems);
+        } else if (qs[0]!.seq === 2) {
+          // Preserve overtakenIntro check when a question is at seq 2.
+          waitingNoHeld = waiters(askedMessages(c, m.ref), openItems);
+        } else {
+          const humans = humanAfter!.all(m.ref.machineId, m.ref.projectId, qs[0]!.seq);
+          if (humans.length === 0) {
+            waitingNoHeld = waiters(
+              qs.map((row) => readStored(c, row.data)),
+              openItems,
+            );
+          } else {
+            // Merge candidate questions and subsequent human replies in seq order.
+            const merged: ChatMessage[] = [];
+            let qi = 0;
+            let hi = 0;
+            let hasUntargeted = false;
+            while (qi < qs.length || hi < humans.length) {
+              if (hi >= humans.length || (qi < qs.length && qs[qi]!.seq < humans[hi]!.seq)) {
+                merged.push(readStored(c, qs[qi++]!.data));
+              } else {
+                const hm = readStored(c, humans[hi++]!.data);
+                if (!hm.replyTo) hasUntargeted = true;
+                merged.push(hm);
+              }
+            }
+            if (!hasUntargeted) {
+              waitingNoHeld = waiters(merged, openItems);
+            } else {
+              const qWait = waiters(merged, []);
+              waitingNoHeld = qWait.length === 0 ? waiters([], openItems) : waiters(askedMessages(c, m.ref), openItems);
+            }
+          }
+        }
+      } else {
+        waitingNoHeld = waiters(askedMessages(c, m.ref), openItems);
+      }
+      const entry: BadgeChatEntry = {
+        version: m.version,
+        waitingNoHeld,
+        hasHeld: heldProjects.has(m.key),
+      };
+      if (cache) cache.set(m.key, entry);
+      else entries.set(m.key, entry);
+    }
+  }
+
+  for (const item of needChat) {
+    const entry = cache ? cache.get(item.key)! : entries.get(item.key)!;
+    const waiting = entry.hasHeld ? [...entry.waitingNoHeld, ...admins] : entry.waitingNoHeld;
+    if (waiting.length === 0) continue;
+    const waits = waitsFor(waiting, (p) => onHub.has(p));
+    if (!waits.needsYou) continue;
+    let recipientsFor: readonly PersonId[];
+    if (waits.for !== undefined) {
+      recipientsFor = waits.for;
+    } else {
+      if (entry.lastHumanWriter === undefined) entry.lastHumanWriter = lastHumanWriterOf(c, item.ref);
+      const fallback = entry.lastHumanWriter ?? ownerId;
+      recipientsFor = fallback !== undefined && onHub.has(fallback) ? [fallback] : [];
+    }
+    for (const person of item.people) {
+      if (recipientsFor.includes(person)) counts.set(person, (counts.get(person) ?? 0) + 1);
+    }
+  }
+  return counts;
+}
 
 /**
  * The app icon's badge for `person`: each open request for them, and each chat waiting on them with none of theirs
  * open. A chat waiting on no one in particular counts for its project's `recipients`.
  */
 export function badge(hub: Hub, person: PersonId): number {
-  const open = openRequests(hub, 1000);
-  let count = 0;
-  for (const project of store(hub).projectsShown()) {
-    const r = { machineId: project.machineId, projectId: project.projectId };
-    const requests = open.filter((q) => sameRef(q.projectRef, r) && requestFor(hub, q)?.personId === person).length;
-    if (requests > 0) {
-      count += requests;
-      continue;
-    }
-    const state = chat(hub).state(r, false);
-    if (!state.needsYou) continue;
-    const waits = state.needsYouFor ?? recipients(hub.db.conn, r);
-    if (waits.includes(person)) count += 1;
-  }
-  return count;
+  return badges(hub, [person]).get(person) ?? 0;
 }
 
 /** `person` while still on the hub, else who an event about `project` is for (`recipients`). */
 function forOrRecipients(c: Database, person: PersonRef | undefined, project: ProjectRef | undefined): PersonId[] {
   if (person && c.query("SELECT 1 FROM people WHERE person_id = ? AND removed_ms IS NULL").get(person.personId)) return [person.personId];
   return recipients(c, project);
+}
+
+function peopleCanSeeMany(c: Database, ids: readonly string[], r: ProjectRef): Set<PersonId> {
+  const allowed = new Set<PersonId>();
+  if (ids.length === 0) return allowed;
+  const rows = c
+    .query<KeyRow, [string]>(
+      `SELECT k.key_id, k.name, k.kind, k.prefix, k.grants, k.created_ms, k.last_used_ms, k.revoked_ms,
+         p.person_id, p.name AS person_name, p.role AS person_role, p.removed_ms IS NOT NULL AS person_removed
+       FROM agent_keys k JOIN people p ON p.person_id = k.person_id
+       WHERE k.kind = 'human' AND k.revoked_ms IS NULL AND p.removed_ms IS NULL
+         AND p.person_id IN (SELECT value FROM json_each(?1))`,
+    )
+    .all(JSON.stringify(ids));
+  for (const row of rows) {
+    if (row.person_id !== null && !allowed.has(row.person_id) && allows(info(row), "read", r.machineId)) {
+      allowed.add(row.person_id);
+    }
+  }
+  return allowed;
 }
 
 /**
@@ -232,12 +613,25 @@ function peopleFor(hub: Hub, event: HubEvent, shape: NoticeShape, message: ChatM
   // A deleted bot's people, read before it went (projects/remove.ts), still on the hub.
   const told = event.type === "project.erased" ? (event.data as { people?: unknown } | undefined)?.people : undefined;
   if (Array.isArray(told)) {
-    return told.filter((p): p is string => typeof p === "string" && c.query("SELECT 1 FROM people WHERE person_id = ? AND removed_ms IS NULL").get(p) !== null);
+    const strs = told.filter((p): p is string => typeof p === "string");
+    if (strs.length === 0) return [];
+    const active = new Set(
+      c
+        .query<{ person_id: string }, [string]>(
+          "SELECT person_id FROM people WHERE removed_ms IS NULL AND person_id IN (SELECT value FROM json_each(?))",
+        )
+        .all(JSON.stringify(strs))
+        .map((r) => r.person_id),
+    );
+    return strs.filter((p) => active.has(p));
   }
   if (shape.kind === "mention") {
     const told = (event.data as { people?: unknown } | undefined)?.people;
     if (!Array.isArray(told)) return [];
-    return told.filter((p): p is string => typeof p === "string" && personCanSee(hub, p, shape.project));
+    const strs = told.filter((p): p is string => typeof p === "string");
+    if (strs.length === 0) return [];
+    const allowed = peopleCanSeeMany(c, strs, shape.project);
+    return strs.filter((p) => allowed.has(p));
   }
   if (shape.kind === "message") return forOrRecipients(c, message?.for, shape.project);
   if (shape.kind === "approval") return forOrRecipients(c, request ? requestFor(hub, request) : undefined, shape.project);
@@ -260,26 +654,94 @@ function messageAt(hub: Hub, r: ProjectRef, seq: number): ChatMessage | undefine
   }
 }
 
-/** The notification `event` makes, if it is one a person is pushed for. */
-export function notice(hub: Hub, event: HubEvent): Notice | undefined {
-  const shape = noticeShape(event);
-  if (!shape) return undefined;
+let cachedEnvTz: string | undefined;
+let cachedLocalZone: string | undefined;
+function localZone(): string {
+  const envTz = process.env.TZ;
+  if (cachedLocalZone !== undefined && cachedEnvTz === envTz) return cachedLocalZone;
+  cachedEnvTz = envTz;
+  cachedLocalZone = hubZone();
+  return cachedLocalZone;
+}
+
+const zoneFormatters = new Map<string, Intl.DateTimeFormat | null>();
+function formatterFor(tz: string): Intl.DateTimeFormat | undefined {
+  let fmt = zoneFormatters.get(tz);
+  if (fmt === undefined) {
+    try {
+      fmt = new Intl.DateTimeFormat("en-US", { timeZone: tz, hourCycle: "h23", hour: "2-digit", minute: "2-digit" });
+    } catch {
+      fmt = null;
+    }
+    if (zoneFormatters.size < 64) zoneFormatters.set(tz, fmt);
+  }
+  return fmt ?? undefined;
+}
+
+function isQuietNow(nowMs: number, tz: string, qh: QuietHours | undefined): boolean {
+  if (!qh) return false;
+  const fmt = formatterFor(tz);
+  if (!fmt) return false;
+  const parts = fmt.formatToParts(new Date(nowMs));
+  let h = 0;
+  let m = 0;
+  for (const p of parts) {
+    if (p.type === "hour") h = Number(p.value);
+    else if (p.type === "minute") m = Number(p.value);
+  }
+  const minutes = h * 60 + m;
+  return qh.start < qh.end ? minutes >= qh.start && minutes < qh.end : minutes >= qh.start || minutes < qh.end;
+}
+
+function globalDecisionValue(c: Database, key: string): string | undefined {
+  const row = c
+    .query<{ value: unknown }, [string]>(
+      `SELECT json_extract(data, '$.value') AS value FROM decisions
+       WHERE key = ? AND scope_kind = 'global' AND scope_id = '' AND state = 'active'
+       ORDER BY n DESC LIMIT 1`,
+    )
+    .get(key);
+  return typeof row?.value === "string" ? row.value.trim() : undefined;
+}
+
+function readQuietPolicy(c: Database): [string, QuietHours | undefined] {
+  const tzName = globalDecisionValue(c, POLICY_TZ_KEY);
+  const tz = (tzName !== undefined && formatterFor(tzName) !== undefined ? tzName : undefined) ?? localZone();
+  return [tz, quietHours(globalDecisionValue(c, QUIET_HOURS_KEY))];
+}
+
+function projectTitle(c: Database, r: ProjectRef): string | undefined {
+  const row = c
+    .query<{ title: unknown }, [string, string]>(
+      "SELECT json_extract(data, '$.title') AS title FROM projects WHERE machine_id = ? AND project_id = ?",
+    )
+    .get(r.machineId, r.projectId);
+  return typeof row?.title === "string" ? row.title : undefined;
+}
+
+function noticeWith(hub: Hub, event: HubEvent, shape: NoticeShape, policy: [string, QuietHours | undefined]): Notice | undefined {
   const project = shape.project;
   let message: ChatMessage | undefined;
   if (shape.kind === "message") {
     // Too big for the event: read it from the chat.
     message = shape.message ?? (shape.seq === undefined ? undefined : messageAt(hub, shape.project, shape.seq));
   }
-  const [tz, quietHours] = quietPolicy((k) => decisions(hub).globalValue(k));
   const request = shape.kind === "approval" ? new Requests(hub.db).get(shape.requestId) : undefined;
   return noticeOf(event, shape, {
     message,
     request,
     people: peopleFor(hub, event, shape, message, request),
-    title: project ? store(hub).projectGet(project)?.title : undefined,
-    quietNow: quietUntil(hub.clock.now(), tz, quietHours) !== undefined,
+    title: project ? projectTitle(hub.db.conn, project) : undefined,
+    quietNow: isQuietNow(hub.clock.now(), policy[0], policy[1]),
     hubUrl: hub.url(),
   });
+}
+
+/** The notification `event` makes, if it is one a person is pushed for. */
+export function notice(hub: Hub, event: HubEvent): Notice | undefined {
+  const shape = noticeShape(event);
+  if (!shape) return undefined;
+  return noticeWith(hub, event, shape, readQuietPolicy(hub.db.conn));
 }
 
 /**
@@ -341,6 +803,8 @@ export class Follow {
   private readonly order: string[] = [];
   /** Each failure logged, and when. */
   private readonly warned = new Map<string, number>();
+  /** Opened relay key cached per (hub, sealed ciphertext) to avoid X25519 open per page. */
+  private keyCache: { hub: Hub; sealed: string; plain: string } | undefined;
 
   /** `defaultRelay`: where pushes go when no relay is set; a fake one in tests. */
   constructor(readonly defaultRelay = DEFAULT_RELAY) {}
@@ -362,6 +826,16 @@ export class Follow {
     this.warned.set(why, nowMs);
     return true;
   }
+
+  /** Opens `sealed` with `hub`'s box key, reusing the plaintext while both are unchanged. */
+  openRelayKey(hub: Hub, sealed: string): string | undefined {
+    if (this.keyCache !== undefined && this.keyCache.hub === hub && this.keyCache.sealed === sealed) {
+      return this.keyCache.plain;
+    }
+    const plain = openKey(hub, sealed);
+    if (plain !== undefined) this.keyCache = { hub, sealed, plain };
+    return plain;
+  }
 }
 
 /** The relay's key, opened with the hub's box key. */
@@ -372,6 +846,22 @@ function openKey(hub: Hub, sealed: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** Bounds concurrent relay HTTP requests across a step without serializing independent devices. */
+function limiter(max: number) {
+  let active = 0;
+  const queue: (() => void)[] = [];
+  return async <T>(fn: () => Promise<T>): Promise<T> => {
+    if (active >= max) await new Promise<void>((resolve) => queue.push(resolve));
+    active++;
+    try {
+      return await fn();
+    } finally {
+      active--;
+      queue.shift()?.();
+    }
+  };
 }
 
 /**
@@ -395,7 +885,7 @@ export async function step(
   }
   let key: string | undefined;
   if (sendableKey.key !== undefined) {
-    key = openKey(hub, sendableKey.key);
+    key = follow.openRelayKey(hub, sendableKey.key);
     if (key === undefined) {
       follow.warnOnce(
         "the push relay's key can't be opened with this workspace's box key: set it again with " +
@@ -405,45 +895,119 @@ export async function step(
       return done;
     }
   }
+  if (page.events.length === 0) return done;
+
+  // Build notices for pushable events only; read quiet policy at most once per step.
+  let policy: [string, QuietHours | undefined] | undefined;
+  const notices: Notice[] = [];
   for (const event of page.events) {
-    const n = notice(hub, event);
+    const shape = noticeShape(event);
+    if (!shape) continue;
+    policy ??= readQuietPolicy(hub.db.conn);
+    const n = noticeWith(hub, event, shape, policy);
     if (!n) continue;
     if (n.payload.messageId !== undefined && !follow.first(n.payload.messageId)) continue;
+    notices.push(n);
+  }
+  if (notices.length === 0) return done;
+
+  // Collect unique people once, compute all badges in one shared pass, and load all devices in one query.
+  const allPeople: PersonId[] = [];
+  const seenPeople = new Set<PersonId>();
+  for (const n of notices) {
     for (const person of n.people) {
-      // A count that can't be read leaves the badge as it was rather than holding the notification back.
-      let count: number | undefined;
-      try {
-        count = badge(hub, person);
-      } catch (error) {
-        console.warn("push: badge not counted:", error);
-      }
-      const plainJson = payloadJson({ ...n.payload, ...(count === undefined ? {} : { badge: count }) });
-      const posted: [string, Outcome][] = [];
-      for (const target of targets(hub.db.conn, person, n.turnsOff)) {
-        const push: RelayPush = {
-          platform: target.platform,
-          token: target.token,
-          ciphertext: seal(target.publicKey, plainJson),
-          ...(n.collapse === undefined ? {} : { collapseKey: n.collapse }),
-        };
-        posted.push([target.deviceId, await post(r.url, key, push)]);
-      }
-      // A relay set up wrong answers every token dead: one notification never drops most of a person's phones.
-      const dead = posted.filter(([, o]) => o.kind === "dead").length;
-      if (dead * 2 > posted.length) {
-        const why =
-          `the push relay says ${dead} of ${person}'s ${posted.length} phones are gone at once: kept them, as a relay set ` +
-          "up wrong (APNs environment or bundle id, Firebase project) is the likelier cause; check its log";
-        for (const p of posted) if (p[1].kind === "dead") p[1] = { kind: "failed", why };
-      }
-      const now = hub.clock.now();
-      for (const [deviceId, outcome] of posted) {
-        if (outcome.kind === "failed") follow.warnOnce(outcome.why, now);
-        else if (outcome.kind === "sent") hub.db.conn.query("UPDATE push_devices SET last_sent_ms = ? WHERE device_id = ?").run(now, deviceId);
-        else hub.db.conn.query("DELETE FROM push_devices WHERE device_id = ?").run(deviceId);
-      }
-      outcomes.push(...posted);
+      if (seenPeople.has(person)) continue;
+      seenPeople.add(person);
+      allPeople.push(person);
     }
+  }
+  let badgeMap: Map<PersonId, number> | undefined;
+  try {
+    badgeMap = badges(hub, allPeople);
+  } catch (error) {
+    console.warn("push: badge not counted:", error);
+  }
+  const devicesByPerson = targetsMany(hub.db.conn, allPeople);
+
+  type Group = {
+    person: PersonId;
+    notice: Notice;
+    plainJson: Uint8Array;
+    devices: Target[];
+    posted: [string, Outcome][];
+  };
+  const groups: Group[] = [];
+  const byPerson = new Map<PersonId, Group[]>();
+  for (const n of notices) {
+    for (const person of n.people) {
+      const count = badgeMap?.get(person);
+      const plainJson = payloadJson({ ...n.payload, ...(count === undefined ? {} : { badge: count }) });
+      const matching = (devicesByPerson.get(person) ?? []).filter((d) => takes(d.notify, n.turnsOff));
+      const group: Group = { person, notice: n, plainJson, devices: matching, posted: [] };
+      groups.push(group);
+      const list = byPerson.get(person);
+      if (list) list.push(group);
+      else byPerson.set(person, [group]);
+    }
+  }
+
+  // Dispatch across people and devices concurrently while preserving per-person event order and dead-majority checks.
+  const runLimited = limiter(PUSH_CONCURRENCY);
+  await Promise.all(
+    [...byPerson.values()].map(async (personGroups) => {
+      const deadDevices = new Set<string>();
+      for (const group of personGroups) {
+        const active = deadDevices.size === 0 ? group.devices : group.devices.filter((d) => !deadDevices.has(d.deviceId));
+        if (active.length === 0) continue;
+        const posted = await Promise.all(
+          active.map(async (target): Promise<[string, Outcome]> => {
+            const push: RelayPush = {
+              platform: target.platform,
+              token: target.token,
+              ciphertext: seal(target.publicKey, group.plainJson),
+              ...(group.notice.collapse === undefined ? {} : { collapseKey: group.notice.collapse }),
+            };
+            return [target.deviceId, await runLimited(() => post(r.url, key, push))];
+          }),
+        );
+        // A relay set up wrong answers every token dead: one notification never drops most of a person's phones.
+        const dead = posted.filter(([, o]) => o.kind === "dead").length;
+        if (dead * 2 > posted.length) {
+          const why =
+            `the push relay says ${dead} of ${group.person}'s ${posted.length} phones are gone at once: kept them, as a relay set ` +
+            "up wrong (APNs environment or bundle id, Firebase project) is the likelier cause; check its log";
+          for (const p of posted) if (p[1].kind === "dead") p[1] = { kind: "failed", why };
+        } else {
+          for (const [deviceId, outcome] of posted) if (outcome.kind === "dead") deadDevices.add(deviceId);
+        }
+        group.posted = posted;
+      }
+    }),
+  );
+
+  // Record warnings and batch all device timestamp/delete writes into one transaction.
+  const now = hub.clock.now();
+  const sentIds: string[] = [];
+  const deletedIds: string[] = [];
+  for (const group of groups) {
+    for (const [deviceId, outcome] of group.posted) {
+      if (outcome.kind === "failed") follow.warnOnce(outcome.why, now);
+      else if (outcome.kind === "sent") sentIds.push(deviceId);
+      else deletedIds.push(deviceId);
+    }
+    outcomes.push(...group.posted);
+  }
+  if (sentIds.length > 0 || deletedIds.length > 0) {
+    hub.db.transaction((c) => {
+      if (sentIds.length > 0) {
+        const markSent = c.query("UPDATE push_devices SET last_sent_ms = ? WHERE device_id = ?");
+        for (const deviceId of sentIds) markSent.run(now, deviceId);
+      }
+      if (deletedIds.length > 0) {
+        const dropDead = c.query("DELETE FROM push_devices WHERE device_id = ?");
+        for (const deviceId of deletedIds) dropDead.run(deviceId);
+      }
+    });
   }
   return done;
 }
@@ -482,6 +1046,12 @@ export function run(hub: Hub, follow = new Follow()): void {
       running = false;
     }
   };
-  const unsubscribe = events(hub).subscribe(() => void drain());
+  const unsubscribe = events(hub).subscribe((event) => {
+    if (!running && event.seq === cursor + 1 && noticeShape(event) === undefined) {
+      cursor = event.seq;
+      return;
+    }
+    void drain();
+  });
   signal.addEventListener("abort", unsubscribe, { once: true });
 }

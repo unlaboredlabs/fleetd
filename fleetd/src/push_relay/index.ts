@@ -5,9 +5,9 @@
 // PER_SOURCE_PER_MIN from one address. A token APNs or FCM no longer knows is answered `dead`; an answer that means the
 // relay's own setup is wrong is `failed`, saying what to fix. With FLEETD_PUSH_RELAY_KEY_FILE set, it takes only
 // requests that carry that key as a bearer token.
-import { createHash, createPrivateKey, type KeyObject, sign, timingSafeEqual } from "node:crypto";
+import { createPrivateKey, type KeyObject, sign, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { connect, type ClientHttp2Session } from "node:http2";
+import { connect, constants as h2Constants, type ClientHttp2Session } from "node:http2";
 import { isIP } from "node:net";
 import { ioMessage } from "../cli/common.ts";
 
@@ -71,45 +71,71 @@ export const FALLBACK_BODY = "New activity";
 
 type Answer = { status: number; body: string };
 
-/** One POST: over HTTP/2 for an https URL (APNs takes nothing else), else fetch (a test's server). */
-async function post(url: string, headers: Record<string, string>, body: string): Promise<Answer> {
-  const u = new URL(url);
-  if (u.protocol !== "https:") {
-    const res = await fetch(url, { method: "POST", headers, body, signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS) });
-    return { status: res.status, body: await res.text() };
+type H2Conn = {
+  session: ClientHttp2Session;
+  pending: Set<(err: Error) => void>;
+};
+
+class H2StreamError extends Error {
+  constructor(
+    message: string,
+    readonly gotResponse: boolean,
+    readonly timedOut: boolean,
+  ) {
+    super(message);
   }
+}
+
+const sha256Hex = (what: string) => new Bun.CryptoHasher("sha256").update(what).digest("hex");
+const sha256Bytes = (what: string) => new Bun.CryptoHasher("sha256").update(what).digest();
+
+/** Sends one POST over an existing HTTP/2 session; cancels only this stream on timeout. */
+function postH2Once(conn: H2Conn, path: string, headers: Record<string, string>, body: string): Promise<Answer> {
   return new Promise((resolve, reject) => {
-    let session: ClientHttp2Session;
+    let settled = false;
+    let gotResponse = false;
+    let req: ReturnType<ClientHttp2Session["request"]>;
+    const cleanup = () => {
+      clearTimeout(timer);
+      conn.pending.delete(onConnFail);
+    };
+    const fail = (error: unknown, timedOut = false) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      const msg = error instanceof Error ? error.message : String(error);
+      reject(new H2StreamError(msg, gotResponse, timedOut));
+    };
+    const onConnFail = (err: Error) => fail(err, false);
+    const timer = setTimeout(() => {
+      try {
+        req?.close(h2Constants.NGHTTP2_CANCEL);
+      } catch {}
+      fail(new Error("timed out"), true);
+    }, UPSTREAM_TIMEOUT_MS);
+    conn.pending.add(onConnFail);
     try {
-      session = connect(u.origin);
+      req = conn.session.request({ ":method": "POST", ":path": path, ...headers });
     } catch (error) {
-      reject(error);
+      fail(error, false);
       return;
     }
-    const timer = setTimeout(() => {
-      session.destroy();
-      reject(new Error("timed out"));
-    }, UPSTREAM_TIMEOUT_MS);
-    session.on("error", (error) => {
-      clearTimeout(timer);
-      reject(error);
-    });
-    const req = session.request({ ":method": "POST", ":path": u.pathname + u.search, ...headers });
     let status = 0;
     let text = "";
-    req.on("response", (h) => void (status = Number(h[":status"] ?? 0)));
+    req.on("response", (h) => {
+      gotResponse = true;
+      status = Number(h[":status"] ?? 0);
+    });
     req.setEncoding("utf8");
     req.on("data", (chunk: string) => void (text += chunk));
     req.on("end", () => {
-      clearTimeout(timer);
-      session.close();
+      if (settled) return;
+      settled = true;
+      cleanup();
       resolve({ status, body: text });
     });
-    req.on("error", (error) => {
-      clearTimeout(timer);
-      session.destroy();
-      reject(error);
-    });
+    req.on("error", (error) => fail(error, false));
+    req.on("aborted", () => fail(new Error("stream aborted"), false));
     req.end(body);
   });
 }
@@ -127,6 +153,11 @@ export class Apns {
   private jwtCache: [number, string] | undefined;
   /** A push has gone through since the relay started: its setup is right. */
   private proven = false;
+  /** Reused multiplexed HTTP/2 connection to APNs (https only). */
+  private h2: H2Conn | undefined;
+  private readonly origin: string;
+  private readonly basePath: string;
+  private readonly isHttps: boolean;
   readonly url: string;
 
   private constructor(
@@ -135,18 +166,72 @@ export class Apns {
     private readonly teamId: string,
     private readonly topic: string,
     url: string,
+    private readonly ca?: string | Buffer,
   ) {
     this.url = url.replace(/\/+$/, "");
+    const parsed = new URL(this.url);
+    this.origin = parsed.origin;
+    this.basePath = parsed.pathname.replace(/\/+$/, "");
+    this.isHttps = parsed.protocol === "https:";
   }
 
-  static create(pem: string, keyId: string, teamId: string, topic: string, url: string): Apns {
+  /** Closes any pooled HTTP/2 session cleanly. */
+  close(): void {
+    const conn = this.h2;
+    this.h2 = undefined;
+    if (conn && !conn.session.destroyed) conn.session.close();
+  }
+
+  private getH2(): { conn: H2Conn; reused: boolean } {
+    const existing = this.h2;
+    if (existing && !existing.session.closed && !existing.session.destroyed) {
+      return { conn: existing, reused: true };
+    }
+    const session = connect(this.origin, this.ca ? { ca: this.ca } : undefined);
+    session.unref();
+    const conn: H2Conn = { session, pending: new Set() };
+    const failAll = (err: Error) => {
+      if (this.h2 === conn) this.h2 = undefined;
+      for (const fn of [...conn.pending]) fn(err);
+    };
+    session.on("error", (err) => failAll(err instanceof Error ? err : new Error(String(err))));
+    session.on("close", () => failAll(new Error("HTTP/2 session closed")));
+    session.on("goaway", () => {
+      if (this.h2 === conn) this.h2 = undefined;
+      if (!session.destroyed) session.close();
+    });
+    this.h2 = conn;
+    return { conn, reused: false };
+  }
+
+  private async post(path: string, headers: Record<string, string>, body: string): Promise<Answer> {
+    if (!this.isHttps) {
+      const res = await fetch(`${this.url}${path}`, { method: "POST", headers, body, signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS) });
+      return { status: res.status, body: await res.text() };
+    }
+    const fullPath = `${this.basePath}${path}`;
+    const { conn, reused } = this.getH2();
+    try {
+      return await postH2Once(conn, fullPath, headers, body);
+    } catch (error) {
+      if (reused && error instanceof H2StreamError && !error.gotResponse && !error.timedOut) {
+        if (this.h2 === conn) this.h2 = undefined;
+        if (conn.pending.size === 0 && !conn.session.closed && !conn.session.destroyed) conn.session.close();
+        const fresh = this.getH2().conn;
+        return await postH2Once(fresh, fullPath, headers, body);
+      }
+      throw error;
+    }
+  }
+
+  static create(pem: string, keyId: string, teamId: string, topic: string, url: string, ca?: string | Buffer): Apns {
     const der = pemDer(pem);
     if (der === undefined) throw new Error("the APNs key isn't a .p8 file");
     const key = pkcs8(der);
     if (key === undefined || key.asymmetricKeyType !== "ec" || key.asymmetricKeyDetails?.namedCurve !== "prime256v1") {
       throw new Error("the APNs key isn't an EC key Apple made");
     }
-    return new Apns(key, keyId, teamId, topic, url);
+    return new Apns(key, keyId, teamId, topic, url, ca);
   }
 
   static fromEnv(): Apns | undefined {
@@ -195,7 +280,7 @@ export class Apns {
     if (push.collapseKey !== undefined) headers["apns-collapse-id"] = push.collapseKey;
     let answer: Answer;
     try {
-      answer = await post(`${this.url}/3/device/${push.token}`, headers, JSON.stringify(Apns.body(push)));
+      answer = await this.post(`/3/device/${push.token}`, headers, JSON.stringify(Apns.body(push)));
     } catch (error) {
       // Without the URL: it holds the token.
       return { kind: "failed", why: `APNs can't be reached: ${(error as Error).message.replaceAll(push.token, "<token>")}` };
@@ -245,6 +330,7 @@ const statusText = (n: number) => {
 
 export class Fcm {
   private access: [number, string] | undefined;
+  private pendingAccess: Promise<string> | undefined;
   readonly url: string;
 
   private constructor(
@@ -289,8 +375,17 @@ export class Fcm {
     return account === undefined ? undefined : Fcm.create(account, FCM_API);
   }
 
-  private async accessToken(): Promise<string> {
-    if (this.access && Date.now() < this.access[0]) return this.access[1];
+  private accessToken(): Promise<string> {
+    if (this.access && Date.now() < this.access[0]) return Promise.resolve(this.access[1]);
+    if (this.pendingAccess) return this.pendingAccess;
+    const req = this.fetchAccessToken().finally(() => {
+      if (this.pendingAccess === req) this.pendingAccess = undefined;
+    });
+    this.pendingAccess = req;
+    return req;
+  }
+
+  private async fetchAccessToken(): Promise<string> {
     const now = unixNow();
     const signed = `${b64url(JSON.stringify({ alg: "RS256", typ: "JWT" }))}.${b64url(
       JSON.stringify({ iss: this.clientEmail, scope: SCOPE, aud: this.tokenUri, iat: now, exp: now + 3600 }),
@@ -371,22 +466,28 @@ export class Fcm {
 /** Pushes a minute per key (a token, an address), counted by its sha256. */
 class Window {
   private readonly counts = new Map<string, [number, number]>();
+  private lastSweep = 0;
   constructor(private readonly perMin: number) {}
   allow(what: string, now = Date.now()): boolean {
-    const key = createHash("sha256").update(what).digest("hex");
-    if (this.counts.size > 10_000) {
+    const key = sha256Hex(what);
+    if (this.counts.size > 10_000 && now - this.lastSweep >= 10_000) {
+      this.lastSweep = now;
       for (const [k, [start]] of this.counts) if (now - start >= 60_000) this.counts.delete(k);
     }
     let entry = this.counts.get(key);
-    if (!entry || now - entry[0] >= 60_000) entry = [now, 0];
+    if (!entry || now - entry[0] >= 60_000) {
+      entry = [now, 1];
+      this.counts.set(key, entry);
+      return 1 <= this.perMin;
+    }
     entry[1]++;
-    this.counts.set(key, entry);
     return entry[1] <= this.perMin;
   }
 }
 
 export class Relay {
-  key: string | undefined;
+  private _key: string | undefined;
+  private keyDigest: Uint8Array | undefined;
   private readonly tokens = new Window(PER_TOKEN_PER_MIN);
   private sources: Window = new Window(PER_SOURCE_PER_MIN);
 
@@ -394,6 +495,15 @@ export class Relay {
     readonly apns: Apns | undefined,
     readonly fcm: Fcm | undefined,
   ) {}
+
+  get key(): string | undefined {
+    return this._key;
+  }
+
+  set key(value: string | undefined) {
+    this._key = value;
+    this.keyDigest = value === undefined ? undefined : sha256Bytes(value);
+  }
 
   static fromEnv(): Relay {
     const relay = new Relay(Apns.fromEnv(), Fcm.fromEnv());
@@ -412,12 +522,10 @@ export class Relay {
   }
 
   admits(headers: Headers): boolean {
-    if (this.key === undefined) return true;
+    if (this.keyDigest === undefined) return true;
     const auth = headers.get("authorization") ?? "";
     const sent = auth.startsWith("Bearer ") ? auth.slice(7) : "";
-    const a = createHash("sha256").update(sent.trim()).digest();
-    const b = createHash("sha256").update(this.key).digest();
-    return timingSafeEqual(a, b);
+    return timingSafeEqual(sha256Bytes(sent.trim()), this.keyDigest);
   }
 
   allowToken = (token: string) => this.tokens.allow(token);
@@ -529,4 +637,5 @@ export async function serve(host: string, port: number, relay: Relay): Promise<v
     process.once("SIGTERM", resolve);
   });
   await server.stop();
+  relay.apns?.close();
 }
