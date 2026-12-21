@@ -71,7 +71,7 @@ const render = async (cloud: boolean) => {
   const hub: HubApi = {
     call: (tool) => {
       if (tool === "hub_info") return Promise.resolve({ ok: true, output: { version: "1", protocol: 1, busy: [], admin: true } });
-      if (tool === "mcp_servers_get") return Promise.resolve({ ok: true, output: { global: [], project: [] } });
+      if (tool === "mcp_servers_get") return Promise.resolve({ ok: true, output: { global: [], project: [], projects: [] } });
       return Promise.resolve({ ok: false, error: { code: "unknown_tool", message: "no" } });
     },
     subscribe: (l) => ((listener = l), () => undefined),
@@ -147,4 +147,78 @@ it("gives a member the list and the address, without making keys or changing row
   await click(button("Open"));
   expect(document.querySelector<HTMLInputElement>("input[aria-label='Address']")?.value).toBe("https://acme.fleetd.dev/mcp");
   expect([...document.querySelectorAll("button")].some((b) => b.textContent.trim() === "Make a key")).toBe(false);
+});
+
+it("batches per-bot MCP server reads into one call on new hubs and falls back on older hubs", async () => {
+  const threads = { running: 0, waiting: 0, idle: 0, failed: 0 };
+  const bots = [
+    { machineId: "devbox", projectId: "alpha", title: "Alpha", workspaceRoot: "/alpha", lastActivityAt: AT, threads },
+    { machineId: "devbox", projectId: "beta", title: "Beta", workspaceRoot: "/beta", lastActivityAt: AT, threads },
+    { machineId: "devbox", projectId: "gamma", title: "Gamma", workspaceRoot: "/gamma", lastActivityAt: AT, threads },
+  ];
+  const ownServer = (projectId: string, name: string) => ({
+    scope: { kind: "project", machineId: "devbox", projectId },
+    name,
+    enabled: true,
+    roles: { lead: true, writers: true, reviewers: true },
+    transport: { type: "stdio", command: `${name}-mcp` },
+    updatedAt: AT,
+  });
+
+  const runWith = async (key: string, legacy: boolean) => {
+    const mcpCalls: unknown[] = [];
+    let listener: (frame: HubFrame) => void = () => undefined;
+    const hub: HubApi = {
+      call: (tool, input) => {
+        if (tool === "hub_info") return Promise.resolve({ ok: true, output: { version: "1", protocol: 1, busy: [], admin: true } });
+        if (tool === "project_get") return Promise.resolve({ ok: true, output: { projects: bots } });
+        if (tool === "mcp_servers_get") {
+          mcpCalls.push(input);
+          if (legacy) {
+            const p = (input as { project?: { projectId?: string } } | undefined)?.project;
+            return Promise.resolve({ ok: true, output: { global: [], project: p?.projectId === "alpha" ? [ownServer("alpha", "alpha-tool")] : [] } });
+          }
+          return Promise.resolve({ ok: true, output: { global: [], project: [], projects: [ownServer("alpha", "alpha-tool")] } });
+        }
+        return Promise.resolve({ ok: false, error: { code: "unknown_tool", message: "no" } });
+      },
+      subscribe: (l) => ((listener = l), () => undefined),
+      resync: () => Promise.resolve(),
+      focus: () => Promise.resolve(),
+      chat: () => Promise.resolve(),
+    };
+    await act(async () => {
+      root.render(
+        <UiProvider>
+          <DataProvider key={key} layer={createDataLayer(hub)}>
+            <Scoped cloud={false}>
+              <ConnectionsSheet onClose={() => undefined} />
+            </Scoped>
+          </DataProvider>
+        </UiProvider>,
+      );
+      await Promise.resolve();
+    });
+    await act(async () => {
+      listener({ t: "state", state: { phase: "live", hub: "devbox", protocol: 1 } });
+      listener({ t: "snapshot", snapshot: { cursor: 1, attention: [], machines: [], projects: bots, chats: [] } });
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    await settle();
+    await settle();
+    return mcpCalls;
+  };
+
+  const batchedCalls = await runWith("batched", false);
+  expect(batchedCalls).toEqual([{ allProjects: true }]);
+  expect(document.body.textContent).toContain("alpha-tool");
+
+  const legacyCalls = await runWith("legacy", true);
+  expect(legacyCalls).toEqual([
+    { allProjects: true },
+    { project: { machineId: "devbox", projectId: "alpha" } },
+    { project: { machineId: "devbox", projectId: "beta" } },
+    { project: { machineId: "devbox", projectId: "gamma" } },
+  ]);
+  expect(document.body.textContent).toContain("alpha-tool");
 });
