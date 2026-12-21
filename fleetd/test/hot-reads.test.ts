@@ -16,7 +16,9 @@ import type { Caller } from "../src/hub/api/registry.ts";
 import { Registry } from "../src/hub/api/registry.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { fillStep } from "../src/hub/chat/find.ts";
+import { erase } from "../src/hub/project_lead/erase.ts";
 import { resumeIntros } from "../src/hub/projects/intro.ts";
+import { badge } from "../src/hub/push/index.ts";
 import { projectChanges } from "../src/hub/orders/index.ts";
 import { listSql, TaskRecords } from "../src/hub/tasks/records.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
@@ -132,6 +134,21 @@ describe("hot reads", () => {
     explain(sql)
       .map((r) => r.detail)
       .join(" | ");
+
+  test("erasing a bot finds both forms of its events without walking the log", async () => {
+    const counts = await countSql(() => erase(seeded.hub, { machineId: MACHINE, projectId: "retired" }));
+    const sql = [...counts.bySql.keys()].find((query) => query.startsWith("DELETE FROM events WHERE type"));
+    const plan = planText(sql!);
+    expect(plan).toContain("events_by_project");
+    expect(plan).toContain("events_project_ref");
+  });
+
+  test("a cold phone badge reads chat tails, not the whole message history", async () => {
+    const counts = await countSql(() => badge(seeded.hub, "other"));
+    const reads = [...counts.bySql.keys()].filter((sql) => sql.includes("seq, data FROM chat_messages"));
+    expect(reads.length).toBeGreaterThan(0);
+    for (const sql of reads) expect(planText(sql)).toContain("SEARCH chat_messages");
+  });
 
   test("stopping an order reads only that order's tasks, newest first within the bot", () => {
     const conn = seeded.hub.db.conn;

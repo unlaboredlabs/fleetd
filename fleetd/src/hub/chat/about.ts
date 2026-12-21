@@ -84,15 +84,7 @@ function leadThread(hub: Hub, r: ProjectRef): { machineId: string; threadId: str
   return row ? { machineId: row.run_machine, threadId: row.thread_id } : undefined;
 }
 
-/** The lead's run that holds `atMs`: from when the run before it ended to when it ended (still running: now). */
-function runAt(
-  hub: Hub,
-  r: ProjectRef,
-  thread: { machineId: string; threadId: string },
-  atMs: number,
-  window?: RunWindow,
-): { fromMs: number; toMs: number } {
-  const { since } = window ?? runWindow(hub.db, r, thread.threadId, atMs);
+function runEnd(hub: Hub, thread: { machineId: string; threadId: string }, atMs: number): number {
   const end = hub.db.all<{ created_ms: number }>(
     `SELECT created_ms FROM events
      WHERE type IN ('thread.completed', 'thread.failed', 'thread.interrupted', 'thread.usage_limited')
@@ -100,7 +92,7 @@ function runAt(
      ORDER BY seq LIMIT 1`,
     [thread.machineId, atMs, thread.threadId],
   )[0];
-  return { fromMs: since, toMs: end?.created_ms ?? Math.max(nowMs(hub.clock), atMs) };
+  return end?.created_ms ?? Math.max(nowMs(hub.clock), atMs);
 }
 
 /** The orders the lead's run holding `atMs` touched: its calls' orders, and each wake of it all about one order. */
@@ -113,9 +105,20 @@ export function turnOrders(
 ): WorkstreamId[] {
   const thread = knownThread === undefined ? leadThread(hub, r) : (knownThread ?? undefined);
   if (thread === undefined) return [];
-  const { fromMs, toMs } = runAt(hub, r, thread, atMs, window);
+  const { since: fromMs } = window ?? runWindow(hub.db, r, thread.threadId, atMs);
+  const calls = touches(hub).get(keyOf(r)) ?? [];
+  if (!calls.some((touch) => touch.atMs > fromMs)) {
+    const wake = hub.db.all(
+      `SELECT 1 FROM events INDEXED BY events_lead_woken_order
+       WHERE type = 'lead.woken' AND machine_id = ?1 AND json_extract(data, '$.projectId') = ?2
+         AND created_ms > ?3 AND json_array_length(data, '$.data.workstreamIds') = 1 LIMIT 1`,
+      [r.machineId, r.projectId, fromMs],
+    );
+    if (wake.length === 0) return [];
+  }
+  const toMs = runEnd(hub, thread, atMs);
   const out = new Set<WorkstreamId>();
-  for (const t of touches(hub).get(keyOf(r)) ?? []) if (t.atMs > fromMs && t.atMs <= toMs) out.add(t.workstreamId);
+  for (const t of calls) if (t.atMs > fromMs && t.atMs <= toMs) out.add(t.workstreamId);
   const wakes = hub.db.all<{ id: unknown }>(
     `SELECT json_extract(data, '$.data.workstreamIds[0]') AS id FROM events INDEXED BY events_lead_woken_order
      WHERE type = 'lead.woken' AND machine_id = ?1 AND json_extract(data, '$.projectId') = ?2
