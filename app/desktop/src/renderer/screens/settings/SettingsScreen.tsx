@@ -34,12 +34,12 @@ const Automations = preloadable(() => import("../automations").then((m) => m.Aut
 const Prompts = preloadable(() => import("./Prompts").then((m) => m.Prompts));
 
 /**
- * Loads bot details and, on desktop, the Bots and Machines lists with Settings once the app has painted (preloadScreens).
+ * Loads bot details on the web and, on desktop, every Settings tab chunk once the app has painted (preloadScreens).
  * A page whose code is still loading shows its placeholder, and React then holds the page
  * back until 300 ms after the placeholder showed, however soon the code is there.
  */
 export const preloadCommonSettings = (): Promise<unknown> =>
-  onWeb() ? ProjectSettings.preload() : Promise.all([ProjectSettings.preload(), ProjectList.preload(), preloadSettingsTab("hub.machines")]);
+  onWeb() ? ProjectSettings.preload() : preloadAllSettings();
 
 /** Preloads the chunk(s) for a Settings sidebar entry on hover or focus so clicking it never suspends. */
 export const preloadSettingsTab = (key: string): Promise<void> => {

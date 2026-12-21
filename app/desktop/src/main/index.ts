@@ -201,7 +201,7 @@ const pageHolds = (win: BrowserWindow): Promise<boolean> =>
 
 /** `back`: the app restarted itself into an update, and the window comes back as it was: in front if it was, else
  * without the focus. */
-const createWindow = (mode: HubsMode, back: Restart | null = null): BrowserWindow => {
+const createWindow = (mode: HubsMode, back: Restart | null = null, onOpened?: () => void): BrowserWindow => {
   const mac = process.platform === "darwin";
   const placement = restorePlacement(LIMITS);
   const win = new BrowserWindow({
@@ -234,6 +234,7 @@ const createWindow = (mode: HubsMode, back: Restart | null = null): BrowserWindo
       win.showInactive();
       if (back.window === "minimized") win.minimize();
     }
+    onOpened?.();
     // Outside /Applications it can't update itself (Mac S3): asked once, as a sheet on the window just shown, which
     // returns at once, so the workspaces and the updater go on while it is open; Move quits and opens it from there.
     if (!moveAsked) {
@@ -301,32 +302,17 @@ void app.whenReady().then(() => {
   // Every window has spellcheck off; this keeps the session from setting up (and fetching) dictionaries anyway.
   session.defaultSession.setSpellCheckerEnabled(false);
   let mode: HubsMode;
-  let pairing: PairingService;
-  let cloud: Cloud;
   let hub: Hubs;
   let fixtureFile: string | null;
+  let chosenKeyStore: KeyStore;
   try {
     const chosen = hubMode();
     fixtureFile = chosen.fixtureFile;
     mode = chosen.mode;
+    chosenKeyStore = chosen.keyStore;
     const service = new Hubs(mode);
     hub = service;
     hubService = service;
-    const connect: Parameters<typeof realPairingDeps>[1] = (url, key, target) => service.connect({ url, key }, target);
-    const firstRun = () => service.firstRun();
-    pairing = new PairingService(
-      chosen.fixtureFile === null
-        ? realPairingDeps(FLEETD_DIR, connect, firstRun, chosen.keyStore)
-        : fixturePairingDeps(chosen.fixtureFile, connect, firstRun),
-    );
-    cloud =
-      chosen.fixtureFile === null
-        ? realCloud(builtCloudConfig(), service, FLEETD_DIR, !RELEASE_BUILD, async (url) => {
-            const checked = externalUrl(url);
-            if (!checked.ok) throw new Error(checked.message);
-            await shell.openExternal(checked.url);
-          })
-        : new FixtureCloud(readCloudSection(chosen.fixtureFile));
   } catch (error) {
     appLog.write({ source: "main", what: "fleetd couldn't start", error: asError(error) });
     console.error(error instanceof Error ? error.message : error);
@@ -335,6 +321,50 @@ void app.whenReady().then(() => {
   }
   // Came back from installing an update at a quiet moment: the first window reopens as it was (openApp).
   let back = fixtureFile === null ? takeRestart(restartFile(), app.getVersion(), Date.now()) : null;
+  let appWindow: BrowserWindow | undefined;
+  let macWindow: BrowserWindow | undefined;
+  let agentsMac = false;
+  let backgroundStarted = false;
+  let hubsStarted = false;
+  let stopOnline: (() => void) | undefined;
+  let stopPresence: (() => void) | undefined;
+  const startHubs = () => {
+    if (hubsStarted || quitting) return;
+    hubsStarted = true;
+    hub.start();
+  };
+  const background: { run?: () => void } = {};
+  const startBackground = () => {
+    startHubs();
+    if (backgroundStarted || quitting) return;
+    backgroundStarted = true;
+    background.run?.();
+  };
+  // Open the main window before wiring pairing, cloud, updater, menu bar and IPC handlers so Electron spawns the
+  // renderer process and starts loading index.html in parallel with the rest of main's synchronous setup.
+  const deferMacOpen = process.platform === "darwin" || process.env["FLEETD_FIXTURE_MAC"] !== undefined;
+  const earlyOpen = !deferMacOpen && back?.window !== "none" && back?.sessions === undefined;
+  if (earlyOpen) {
+    const b = back;
+    back = null;
+    appWindow = createWindow(mode, b, startBackground);
+    setImmediate(startHubs);
+  }
+  const connect: Parameters<typeof realPairingDeps>[1] = (url, key, target) => hub.connect({ url, key }, target);
+  const firstRun = () => hub.firstRun();
+  const pairing = new PairingService(
+    fixtureFile === null
+      ? realPairingDeps(FLEETD_DIR, connect, firstRun, chosenKeyStore)
+      : fixturePairingDeps(fixtureFile, connect, firstRun),
+  );
+  const cloud: Cloud =
+    fixtureFile === null
+      ? realCloud(builtCloudConfig(), hub, FLEETD_DIR, !RELEASE_BUILD, async (url) => {
+          const checked = externalUrl(url);
+          if (!checked.ok) throw new Error(checked.message);
+          await shell.openExternal(checked.url);
+        })
+      : new FixtureCloud(readCloudSection(fixtureFile));
   // onHotPage: a page on a renderer hot update dies on that bundle, which rolls back by itself; not this build's to judge.
   const updater = updates(fixtureFile, {
     now: async () => {
@@ -391,21 +421,49 @@ void app.whenReady().then(() => {
   // the agents' Mac it is the app's only window: it opens on the Mac's status, and the app's own window never opens
   // there. Setting up from Welcome closes the app's window, so one window shows at a time; closing this one before
   // the Mac joined (or after it left) brings Welcome back.
-  let macWindow: BrowserWindow | undefined;
-  let appWindow: BrowserWindow | undefined;
-  /** This Mac is the agents' Mac (its node.json), as last read: what a new window opens on. */
-  let agentsMac = false;
   const readAgentsMac = async () => (agentsMac = (await macSetup.current?.status())?.kind === "joined");
+  background.run = () => {
+    if (process.platform === "darwin") {
+      setInterval(() => {
+        void macSetup.current?.status().then((status) => {
+          if (status.kind === "joined") return macSetup.current?.health(status.found.hubUrl);
+          return undefined;
+        }).catch(() => undefined);
+      }, 30_000).unref();
+    }
+    if (process.platform === "darwin" || (mode.kind === "fixture" && process.env["FLEETD_FIXTURE_MAC"] !== undefined)) menuBar.start();
+    // QA opens the popover at once, under a fixture only: it has no menu bar to click.
+    if (mode.kind === "fixture" && process.env["FLEETD_FIXTURE_MAC_OPEN"] === "1") void menuBar.look().then(() => menuBar.show({ pinned: true }));
+    installMenu(opener, help, process.platform === "darwin" ? () => macSetupWindow.show() : undefined);
+    claimOnFirstRun();
+    stopOnline = watchWake(powerMonitor, () => net.isOnline(), () => hub.systemResumed(), () => hub.linkInDoubt());
+    stopPresence = startPresence({
+      on: () => presence.on,
+      focused: () => BrowserWindow.getFocusedWindow() !== null,
+      active: (seconds) => powerMonitor.getSystemIdleState(seconds) === "active",
+      // Each hub hears its own project on screen, if any (Hubs.presence).
+      project: () => null,
+      send: (frame) => hub.presence(frame),
+    });
+    updater.start();
+    hot?.start();
+  };
   const openApp = () => {
     const b = back;
     back = null;
     // Its session windows come back on their sessions, whatever the app's own window does.
     if (b?.sessions !== undefined) sessionWindows.reopen(b.sessions);
     // Restarted into an update with no window open: it stays that way until the app is opened.
-    if (b?.window === "none") return;
+    if (b?.window === "none") {
+      startBackground();
+      return;
+    }
     if (agentsMac) macSetupWindow.show(b);
-    else if (appWindow === undefined || appWindow.isDestroyed()) appWindow = createWindow(mode, b);
-    else appWindow.focus();
+    else if (appWindow === undefined || appWindow.isDestroyed()) appWindow = createWindow(mode, b, startBackground);
+    else {
+      appWindow.focus();
+      startBackground();
+    }
   };
   const macSetupWindow = {
     /** `b`: back from a quiet restart into an update, as it was: in front if it was, else without the focus. */
@@ -429,9 +487,12 @@ void app.whenReady().then(() => {
         webPreferences: pagePreferences(mode),
       });
       win.once("ready-to-show", () => {
-        if (b === null || b.focused === true) return win.show();
-        win.showInactive();
-        if (b.window === "minimized") win.minimize();
+        if (b === null || b.focused === true) win.show();
+        else {
+          win.showInactive();
+          if (b.window === "minimized") win.minimize();
+        }
+        startBackground();
       });
       win.once("closed", () => {
         if (macWindow === win) macWindow = undefined;
@@ -496,19 +557,6 @@ void app.whenReady().then(() => {
     marker: join(app.getPath("userData"), "menu-bar-login"),
   });
   macSetup.current = registerIpc(hub, { opener, notifier: new Notifier(opener), log: appLog, updates: updater, presence, sessionWindows, macSetupWindow, menuBar, reportProblem: help.reportProblem, ...(hot === null ? {} : { renderer: hot.hot }) }, pairing, cloud);
-  if (process.platform === "darwin") {
-    setInterval(() => {
-      void macSetup.current?.status().then((status) => {
-        if (status.kind === "joined") return macSetup.current?.health(status.found.hubUrl);
-        return undefined;
-      }).catch(() => undefined);
-    }, 30_000).unref();
-  }
-  if (process.platform === "darwin" || (mode.kind === "fixture" && process.env["FLEETD_FIXTURE_MAC"] !== undefined)) menuBar.start();
-  // QA opens the popover at once, under a fixture only: it has no menu bar to click.
-  if (mode.kind === "fixture" && process.env["FLEETD_FIXTURE_MAC_OPEN"] === "1") void menuBar.look().then(() => menuBar.show({ pinned: true }));
-  installMenu(opener, help, process.platform === "darwin" ? () => macSetupWindow.show() : undefined);
-  claimOnFirstRun();
   // The hubs' live feeds only fill what windows show: paused while every window is hidden or minimized (or, on macOS,
   // closed with the app still running), and asked for again, in full, once one is about to show.
   const windowsShown = () => hub.windowsShown(BrowserWindow.getAllWindows().some((w) => !w.isDestroyed() && w.isVisible() && !w.isMinimized()));
@@ -522,18 +570,9 @@ void app.whenReady().then(() => {
     updater.focused();
     hot?.focused();
   });
-  const stopOnline = watchWake(powerMonitor, () => net.isOnline(), () => hub.systemResumed(), () => hub.linkInDoubt());
-  const stopPresence = startPresence({
-    on: () => presence.on,
-    focused: () => BrowserWindow.getFocusedWindow() !== null,
-    active: (seconds) => powerMonitor.getSystemIdleState(seconds) === "active",
-    // Each hub hears its own project on screen, if any (Hubs.presence).
-    project: () => null,
-    send: (frame) => hub.presence(frame),
-  });
   app.on("will-quit", () => {
-    stopPresence();
-    stopOnline();
+    stopPresence?.();
+    stopOnline?.();
     hub.stop();
   });
   opener.setHooks({
@@ -558,15 +597,26 @@ void app.whenReady().then(() => {
         tell: (message, detail) => void dialog.showMessageBox({ type: "info", message, detail, buttons: ["OK"] }),
       }),
   });
-  // The hubs dial as the window opens: the hub answers while the page loads (its renderer is a process of its own
-  // starting up), and the page's subscribe gets the snapshot main holds, not a round trip after it asks.
-  // On the agents' Mac, its status window alone (node.json says so before any page loads); elsewhere openApp() runs
-  // synchronously without waiting on macSetup's async disk check.
-  hub.start();
-  if (process.platform === "darwin" || process.env["FLEETD_FIXTURE_MAC"] !== undefined) void readAgentsMac().then(openApp);
-  else openApp();
-  updater.start();
-  hot?.start();
+  // Open the window first so BrowserWindow creation and page loading start immediately; hubs dial right after the
+  // window opens (on the next tick so the renderer boots in parallel) and background services start once it shows.
+  // On the agents' Mac, its status window alone (node.json says so before any page loads); elsewhere earlyOpen already
+  // created the window above before pairing/cloud/IPC wiring.
+  if (deferMacOpen) {
+    void readAgentsMac().then(() => {
+      openApp();
+      setImmediate(startHubs);
+    });
+  } else if (!earlyOpen) {
+    openApp();
+    setImmediate(startHubs);
+  } else {
+    // Wire window visibility tracking for the window opened early above.
+    const win = appWindow;
+    if (win !== undefined && !win.isDestroyed()) {
+      hub.windowsShown(true);
+      win.on("show", windowsShown).on("hide", windowsShown).on("minimize", windowsShown).on("restore", windowsShown).on("closed", windowsShown);
+    }
+  }
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().every((w) => w.isDestroyed() || !w.isVisible())) void readAgentsMac().then(openApp);
   });

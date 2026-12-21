@@ -5,12 +5,12 @@
 // out as it closes it (AppFrame), only by transform, so the chat beside it never lays out again mid-way; leaving the
 // project's chat takes it away at once. Its contents load with its first opening, and once it has gone nothing in it
 // reads from the hub. Its way in is the chat's pill at the top row's start (no panel icon), ⌥⌘B and the View menu.
-import { createContext, lazy, memo, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
+import { createContext, memo, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { Boundary } from "../../src/Boundary";
 import { useData } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
 import { onWeb } from "../../src/web";
-import { useShownYet } from "../../ui";
+import { preloadable, useShownYet } from "../../ui";
 import { navigate } from "./navigation";
 import { ResizeEdge } from "./ResizeEdge";
 import { shownWidth, usePanelWidths, useWindowWidth, widthBounds, type PanelMode } from "./panelWidth";
@@ -18,7 +18,9 @@ import { backView, listView, panelRoute, type PanelView, type ProjectKey, type S
 import { usePanel } from "./sidebarState";
 import s from "./shell.module.css";
 
-const ProjectPanel = memo(lazy(() => import("../panel/ProjectPanel").then((m) => ({ default: m.ProjectPanel }))));
+const ProjectPanelInner = preloadable(() => import("../panel/ProjectPanel").then((m) => m.ProjectPanel));
+const ProjectPanel = memo(ProjectPanelInner);
+export const preloadProjectPanel = (): Promise<unknown> => ProjectPanelInner.preload();
 
 export const PANEL_LABEL = "Bot panel";
 
