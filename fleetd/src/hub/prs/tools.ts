@@ -18,6 +18,7 @@ import {
   fillCtx,
   fillHolds,
   history,
+  listTasks,
   ownerOf,
   pageLandings,
   personReview,
@@ -104,7 +105,7 @@ async function prList(hub: Hub, caller: Caller, input: Record<string, unknown>) 
   }
   const changes = projectChanges(hub, project);
   const repos = projectRepos(hub, project, changes);
-  const ctx = join.rowCtx(projectTasks(hub, project));
+  const ctx = join.rowCtx(listTasks(hub, project));
   fillCtx(hub, ctx, repos);
   fillCouncils(hub, ctx, changes);
   fillHolds(hub, ctx, changes);

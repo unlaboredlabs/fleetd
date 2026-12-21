@@ -9,6 +9,7 @@ import { githubApps } from "../github_app/index.ts";
 import { readCouncilSnapshots } from "../reviews/council_store.ts";
 import { openOf } from "../reviews/people.ts";
 import { prKey, type ReviewVerdict } from "../reviews/verdicts.ts";
+import { tableVersion } from "../store/table_version.ts";
 import { ChangeRecords } from "../train/records.ts";
 import { clip, isoMs, tasks } from "../train/seams.ts";
 import { TERMINAL_STATES } from "../train/states.ts";
@@ -54,9 +55,26 @@ export function ownerOf(hub: Hub, repo: string, number?: number): ProjectRef | u
   return records.train(repo)?.projectRef ?? records.list({ repo, limit: 1 })[0]?.projectRef;
 }
 
+const tasksVersion = tableVersion("prs_tasks", ["tasks"]);
+const recentTasks = new WeakMap<Hub, { project: ProjectRef; version: string; rows: Task[] }>();
+
+export function listTasks(hub: Hub, project: ProjectRef): Task[] {
+  let version: string;
+  try {
+    version = tasksVersion(hub.db.conn);
+  } catch {
+    return projectTasks(hub, project);
+  }
+  const cached = recentTasks.get(hub);
+  if (cached?.version === version && cached.project.machineId === project.machineId && cached.project.projectId === project.projectId) return cached.rows;
+  const rows = projectTasks(hub, project);
+  if (rows.length) recentTasks.set(hub, { project, version, rows });
+  return rows;
+}
+
 export function projectTasks(hub: Hub, project: ProjectRef): Task[] {
   try {
-    return tasks(hub.db.conn, { projectRef: project, limit: PROJECT_TASKS });
+    return tasks<Task>(hub.db.conn, { projectRef: project, limit: PROJECT_TASKS });
   } catch (error) {
     console.warn(`prs: tasks not read: ${error}`);
     return [];
