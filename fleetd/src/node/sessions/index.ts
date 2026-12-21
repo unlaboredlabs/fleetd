@@ -2823,7 +2823,7 @@ export class SessionService {
     }
     let xai: grok.Auth | undefined;
     if (onGrok) {
-      if (signinDir) xai = { kind: "signin", path: join(signinDir, grok.SIGNIN_FILE) };
+      if (signinDir) xai = { kind: "signin", path: join(signinDir, grok.ACCESS_FILE) };
       else {
         const saved = keyFileOf(this.home, "xai");
         if (!saved) throw new Refusal("runner_unavailable", `This machine ${KEY_GONE_MARK}: reconnect Grok Build in Settings › Providers.`, undefined, "signed_out");

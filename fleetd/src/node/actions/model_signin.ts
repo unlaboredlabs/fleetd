@@ -8,7 +8,7 @@ import type { NodeBoxKey } from "../identity.ts";
 import * as agy from "../runner/antigravity.ts";
 import * as codex from "../runner/codex_auth.ts";
 import * as grok from "../runner/grok_spec.ts";
-import { cancelGrok, grokLogin } from "../runner/grok_login.ts";
+import { cancelGrok, grokLogin, renewGrok } from "../runner/grok_login.ts";
 import { Logins } from "../runner/login.ts";
 import { fingerprintOf, writeAtomic } from "../secrets/files.ts";
 import type { Env } from "../util.ts";
@@ -40,6 +40,11 @@ function readSignin(dir: string): string | undefined {
   if (!existsSync(file)) return undefined;
   const text = readFileSync(file, "utf8").trim();
   return providerOfDir(dir) === "xai" ? grok.signinText(text) : text || undefined;
+}
+
+function saveSignin(dir: string, text: string): void {
+  writeAtomic(signinFile(dir), text);
+  if (providerOfDir(dir) === "xai") writeAtomic(join(dir, grok.ACCESS_FILE), grok.signinAccess(text));
 }
 
 /** What tells one sign-in from another: its refresh token. agy keeps it across the access tokens it refreshes; ChatGPT
@@ -86,7 +91,7 @@ export async function modelSignin(
   if (provider === "xai") {
     const result = await grokLogin(dir, env, code);
     if ("loginUrl" in result) return result;
-    writeAtomic(signinFile(dir), result.text);
+    saveSignin(dir, result.text);
     return { signedIn: "Grok Build", fingerprint: signinFingerprint(result.text, provider) };
   }
   if (provider === "openai") return chatgptSignin(dir, code, fetcher);
@@ -148,7 +153,7 @@ export function applySignin(home: string, provider: string, personId: string, se
   const held = provider === "openai" ? readSignin(dir) : undefined;
   if (held !== undefined && newer(held, text)) return signinFingerprint(held, provider);
   mkdirPrivate(join(signinFile(dir), ".."));
-  writeAtomic(signinFile(dir), text);
+  saveSignin(dir, text);
   return fingerprint;
 }
 
@@ -160,21 +165,24 @@ const renewals = new Map<string, Promise<State>>();
 
 /** Read the copy held here or, if elected by the workspace, spend its refresh grant once.
  * Overlapping calls on this node share the exchange, never a scratch copy of the sign-in. */
-export async function renewSignin(home: string, _env: Env, provider: string, personId: string, renew: boolean, fetcher: Fetcher = fetch): Promise<State> {
-  if (provider !== "openai") throw invalid(`only a ChatGPT sign-in is renewed by the workspace, not ${provider}'s`);
+export async function renewSignin(home: string, env: Env, provider: string, personId: string, renew: boolean, fetcher: Fetcher = fetch): Promise<State> {
+  if (provider !== "openai" && provider !== "xai") throw invalid(`the workspace does not renew ${provider} sign-ins`);
   const dir = personDir(home, provider, personId);
-  const state = (t: string | undefined): State => t === undefined ? {} : { fingerprint: signinFingerprint(t, provider), expiresAtMs: codex.expiresAt(t) };
+  const state = (t: string | undefined): State => t === undefined ? {} : {
+    fingerprint: signinFingerprint(t, provider), expiresAtMs: provider === "xai" ? grok.signinExpiresAt(t) ?? 0 : codex.expiresAt(t),
+  };
   const text = readSignin(dir);
-  if (text === undefined || !codex.isSignin(text)) return {};
+  if (text === undefined || !signinFingerprint(text, provider)) return {};
   // A restarted hub may ask for the outcome while the earlier exchange is still in flight.
   const running = renewals.get(dir);
   if (running) return running;
   if (!renew) return state(text);
-  const exchange = codex.refreshChatgpt(text, fetcher).then((renewed): State => {
+  const refresh = provider === "xai" ? renewGrok(dir, env, text) : codex.refreshChatgpt(text, fetcher);
+  const exchange = refresh.then((renewed): State => {
     // Sign-out, a replacement sign-in, or a newer copy arriving during the exchange wins.
     const current = readSignin(dir);
-    if (current !== text) return state(current);
-    writeAtomic(signinFile(dir), renewed);
+    if (current !== text || renewed === text) return state(current);
+    saveSignin(dir, renewed);
     return { ...state(renewed), renewed: true };
   });
   renewals.set(dir, exchange);

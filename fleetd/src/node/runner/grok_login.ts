@@ -1,8 +1,27 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { writeAtomic } from "../secrets/files.ts";
 import type { Env } from "../util.ts";
 import { ensure } from "./grok_install.ts";
-import { loginArgs, loginEnv, SIGNIN_FILE, signinText, signInUrl } from "./grok_spec.ts";
+import { loginArgs, loginEnv, renewArgs, SIGNIN_FILE, signinText, signInUrl } from "./grok_spec.ts";
+
+export async function renewGrok(dir: string, env: Env, text: string): Promise<string> {
+  const binary = await ensure();
+  const home = mkdtempSync(join(dir, "renew-"));
+  try {
+    const file = join(home, SIGNIN_FILE);
+    writeAtomic(file, text);
+    const proc = Bun.spawn([binary, ...renewArgs()], {
+      cwd: home, env: loginEnv(env, home), stdin: "ignore", stdout: "ignore", stderr: "ignore", timeout: 45_000,
+    });
+    await proc.exited;
+    const renewed = signinText(readFileSync(file, "utf8"));
+    if (!renewed) throw new Error("Grok Build couldn't refresh your sign-in. Sign in again in Settings › Providers.");
+    return renewed;
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+}
 
 type Attempt = { cancel: () => void; loginUrl?: string; text?: string; ended?: true };
 const pending = new Map<string, Attempt>();

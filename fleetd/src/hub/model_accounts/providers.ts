@@ -62,7 +62,7 @@ export const PROVIDERS: readonly Provider[] = [
     signIn: "Sign in with your Grok subscription",
     code: 'code "finish" to check for approval',
     spreadsWith: CAP_GROK_SIGNIN,
-    renews: false,
+    renews: true,
   },
 ];
 

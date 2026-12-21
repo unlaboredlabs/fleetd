@@ -83,12 +83,15 @@ export function PlanSignIn({
     machineId !== undefined ? (machineId === RUNNER_ID || machines[machineId]?.runner === true ? "computer" : "machine") : !team ? "machine" : provider === "openai" ? "server" : "computer";
   const wait = useSignInWait(sign?.step === "starting", p.company, place);
   const on = { ...(machineId === undefined ? {} : { machineId }), ...(add ? { add: true as const } : {}) };
+  const pending = useRef<string | undefined>(undefined);
   const start = () => {
+    const attemptId = provider === "xai" ? crypto.randomUUID() : undefined;
+    pending.current = attemptId;
     setCode("");
     setSign({ step: "starting" });
     (provider === "claude"
       ? hubCall("claude_signin", on, { timeoutMs: SIGN_IN_WAIT_MS })
-      : hubCall("model_signin", { provider, ...on }, { timeoutMs: SIGN_IN_WAIT_MS })
+      : hubCall("model_signin", { provider, ...on, ...(attemptId ? { attemptId } : {}) }, { timeoutMs: SIGN_IN_WAIT_MS })
     ).then(
       (out) => {
         if (out.loginUrl !== undefined && out.signedIn === undefined) return setSign({ step: "url", url: out.loginUrl });
@@ -98,36 +101,35 @@ export function PlanSignIn({
       (e: unknown) => setSign(failed(`Couldn't start ${p.company}'s sign-in.`, signInFailed(p.company, e), e)),
     );
   };
-  const pending = useRef(false);
   const begin = useEffectEvent(start);
   useEffect(() => {
     let active = true;
     queueMicrotask(() => {
       if (!active) return;
-      pending.current = provider === "xai";
       begin();
     });
     return () => {
       active = false;
-      if (pending.current) void hubCall("model_signin", { provider, code: "cancel" }).catch(() => {});
+      if (pending.current) void hubCall("model_signin", { provider, code: "cancel", attemptId: pending.current }).catch(() => {});
     };
   }, [provider, hubCall]);
   const done = useEffectEvent(onDone);
   useEffect(() => {
-    if (provider !== "xai" || sign?.step !== "url") return;
+    const attemptId = pending.current;
+    if (provider !== "xai" || sign?.step !== "url" || !attemptId) return;
     let active = true;
     const check = () => {
-      void hubCall("model_signin", { provider, code: "finish" }, { timeoutMs: MACHINE_WAIT_MS }).then(
+      void hubCall("model_signin", { provider, code: "finish", attemptId }, { timeoutMs: MACHINE_WAIT_MS }).then(
         (out) => {
           if (!active) return;
           if (out.loginUrl === sign.url && !out.signedIn) {
             timer = setTimeout(check, 2000);
           } else if (out.signedIn) {
-            pending.current = false;
+            pending.current = undefined;
             refetch(PLAN_READS);
             done();
           } else {
-            pending.current = false;
+            pending.current = undefined;
             setSign({ step: "failed", reason: "This sign-in was replaced. Start again for a new link." });
           }
         },

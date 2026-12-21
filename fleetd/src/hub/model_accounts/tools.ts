@@ -27,7 +27,7 @@ import { type Provider, providerFor } from "./providers.ts";
 const STARTED_NEXT = "Agents started from now on run this way; a running agent keeps the account it started on.";
 
 /** Where each person's sign-in waits for its code: the machine it started on, by `provider/person`. */
-const waiting = (hub: Hub) => hub.area("model_signin_waiting", () => new Map<string, { machine: string; account: string }>());
+const waiting = (hub: Hub) => hub.area("model_signin_waiting", () => new Map<string, { machine: string; account: string; attemptId?: string }>());
 
 export function register(tools: Registry): void {
   tools.add("model_accounts_get", (hub, caller, input) => {
@@ -64,9 +64,11 @@ export function register(tools: Registry): void {
     const key = `${s.provider.name}/${p.personId}`;
     const current = waiting(hub).get(key);
     const grok = s.provider.name === "xai";
-    if (grok && code !== "finish") {
-      if (code !== undefined && code !== "cancel") throw new ToolError("invalid", "Grok sign-in doesn't use a code.");
-      if (current) {
+    if (grok) {
+      if (!input.attemptId) throw new ToolError("invalid", "Start Grok sign-in with an attempt ID and use it to finish or cancel.");
+      if (code !== undefined && code !== "finish" && code !== "cancel") throw new ToolError("invalid", "Grok sign-in doesn't use a code.");
+      if (code === "finish" && input.attemptId !== current?.attemptId) throw new ToolError("invalid", "That Grok sign-in was cancelled or replaced.");
+      if (code === "cancel" && current?.attemptId === input.attemptId) {
         waiting(hub).delete(key);
         if (ready(hub, current.machine)) await sessionCall(hub, current.machine, { op: "model_signin", provider: "xai", personId: current.account, code: "cancel" });
       }
@@ -84,8 +86,12 @@ export function register(tools: Registry): void {
     }
     // A replacement login or logout while this node call is in flight must win, even on
     // the same machine. Compare attempts, not just machine ids.
-    const attempt = current && code !== undefined ? current : { machine: m, account };
+    const attempt = current && code !== undefined ? current : { machine: m, account, ...(grok ? { attemptId: input.attemptId } : {}) };
     waiting(hub).set(key, attempt);
+    if (grok && current && code === undefined && ready(hub, current.machine)) {
+      await sessionCall(hub, current.machine, { op: "model_signin", provider: "xai", personId: current.account, code: "cancel" });
+      if (waiting(hub).get(key) !== attempt) throw new ToolError("invalid", "That sign-in was cancelled.");
+    }
     const out = await sessionCall(hub, m, { op: "model_signin", provider: s.provider.name, personId: account, ...(code !== undefined ? { code } : {}) });
     if (waiting(hub).get(key) !== attempt) throw new ToolError("invalid", "That sign-in was cancelled.");
     const loginUrl = typeof out.loginUrl === "string" ? out.loginUrl : undefined;

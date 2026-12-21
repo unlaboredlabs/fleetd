@@ -67,20 +67,27 @@ test("a person's subscription is saved sealed, in the Rust node's file, and forg
   expect((await call("claude_account_secret", { account: alice, set: { endpoint: "https://gw.devbox.example" } })).result).toMatchObject({ err: { code: "invalid" } });
 });
 
-test("a CLI-refreshed Grok login reseals to another node without exposing either token or changing accounts", async () => {
+test("Grok runners get only access while the workspace tracks and reseals the rotated grant", async () => {
   const account = { provider: "xai", personId: "p_aaaaaaaa" };
-  const auth = { key: "old-access-token", refresh_token: "grok-refresh-grant" };
+  const auth = { key: "old-access-token", refresh_token: "grok-refresh-grant", expires_at: "2026-12-21T09:10:57.259354497Z" };
   const saved = await ok("model_signin_secret", { ...account, set: { sealed: sealed(JSON.stringify({ session: auth })) } });
   expect(saved).toEqual({ kind: "model_signin_saved", fingerprint: fingerprintOf(auth.refresh_token) });
   const file = join(nodeHome, "model-accounts", "xai", account.personId, "auth.json");
+  const access = join(nodeHome, "model-accounts", "xai", account.personId, "access.json");
   expect(statSync(file).mode & 0o777).toBe(0o600);
+  expect(statSync(access).mode & 0o777).toBe(0o600);
+  expect(JSON.parse(readFileSync(access, "utf8"))).toEqual({ session: { key: auth.key, expires_at: auth.expires_at } });
+  expect(await ok("model_signin_renew", account)).toMatchObject({ fingerprint: saved.fingerprint, expiresAtMs: Date.parse(auth.expires_at) });
   auth.key = "refreshed-access-token";
+  auth.refresh_token = "grok-refresh-grant-rotated";
   writeFileSync(file, JSON.stringify({ session: auth }, null, 2));
   const result = await ok("model_signin_reseal", { ...account, to: boxKey.publicKey() });
   expect(JSON.stringify(result)).not.toMatch(/access-token|grok-refresh-grant/);
   await ok("model_signin_secret", account);
   expect(existsSync(file)).toBe(false);
-  expect(await ok("model_signin_secret", { ...account, set: { sealed: result.sealed } })).toEqual(saved);
+  expect(existsSync(access)).toBe(false);
+  expect(await ok("model_signin_secret", { ...account, set: { sealed: result.sealed } })).toEqual({ ...saved, fingerprint: fingerprintOf(auth.refresh_token) });
+  expect(JSON.parse(readFileSync(access, "utf8"))).toEqual({ session: { key: auth.key, expires_at: auth.expires_at } });
   expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ session: auth });
   await ok("model_signin_secret", account);
 });

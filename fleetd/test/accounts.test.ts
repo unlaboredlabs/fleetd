@@ -384,7 +384,7 @@ test("Grok waits for approval, discards cancelled attempts and uses only the sta
   const { hub, link, call, ann, bob } = setup();
   const provider = "xai";
   const loginUrl = "https://cursor.com/api/auth/login?redirect_uri=sample";
-  const signin = (code?: string) => call(bob, "model_signin", { provider, code });
+  const signin = (code?: string, attemptId = "desktop") => call(bob, "model_signin", { provider, code, attemptId });
   const launch = (payer: Whose) => forLaunch(hub.db, "grok-4.7", undefined, "lab", () => "runs", payer);
   link.online.delete("mac");
   link.caps.add("model_accounts").add("xai_key");
@@ -404,12 +404,48 @@ test("Grok waits for approval, discards cancelled attempts and uses only the sta
   await expect(signin("finish")).rejects.toMatchObject({ code: "invalid" });
   expect(launch(person("p_bbbbbbbb"))).toHaveProperty("fix");
   await signin();
+  await signin(undefined, "web");
+  const before = link.calls.length;
+  await signin("cancel");
+  await expect(signin("finish")).rejects.toMatchObject({ code: "invalid" });
+  expect(link.calls).toHaveLength(before);
   approved = true;
-  expect(await signin("finish")).toMatchObject({ signedIn: "Grok Build" });
+  expect(await signin("finish", "web")).toMatchObject({ signedIn: "Grok Build" });
   expect(launch({ hub: true })).toHaveProperty("fix");
   await call(ann, "xai_key_set", { sealed: [{ machineId: "lab", sealed: SEALED }] });
   expect(launch(person("p_bbbbbbbb"))).toEqual({ provider, account: { kind: "person", personId: "p_bbbbbbbb" } });
   expect(launch({ hub: true })).toEqual({ provider, account: { kind: "hub" } });
+});
+
+test("Grok rotates a single grant and reseals the new fingerprint to current and future holders", async () => {
+  const { hub, link } = setup();
+  const models = new ModelAccountStore(hub.db, providerFor("xai")!);
+  const personId = "p_bbbbbbbb";
+  const now = hub.clock.now();
+  link.caps.add("model_accounts").add("grok_signin");
+  for (const machineId of ["lab", "mac", "new"]) {
+    store(hub).machineUpsert({ machineId, name: machineId, nodeVersion: "1", status: "online", lastSeenAt: new Date(now).toISOString(), boxPubKey: `box-${machineId}` } as never);
+  }
+  models.putSubscription(personId, { ...sub(["lab", "mac"]), plan: "Grok Build" });
+  const copies = new Map([["lab", "ab12cd34"], ["mac", "ab12cd34"]]);
+  link.answer = (machine, input) => {
+    if (input.op === "model_signin_renew") {
+      if (input.renew) copies.set(machine, "rotated");
+      const fingerprint = copies.get(machine);
+      return { kind: "model_signin_renewed", fingerprint, expiresAtMs: now + (fingerprint === "rotated" ? 3600_000 : 60_000) };
+    }
+    if (input.op === "model_signin_reseal") return { kind: "secret_resealed", sealed: copies.get(machine) };
+    if (input.op !== "model_signin_secret") throw new Error("unexpected call");
+    const fingerprint = (input.set as { sealed: string }).sealed;
+    copies.set(machine, fingerprint);
+    return { kind: "model_signin_saved", fingerprint };
+  };
+  await Promise.all([renewSignins(hub), renewSignins(hub)]);
+  await renewSignins(hub);
+  expect(link.calls.filter(([, input]) => input.renew)).toHaveLength(1);
+  link.online.add("new");
+  await spread(hub);
+  expect(models.subscription(personId)?.sealedOn).toEqual(["lab", "mac", "new"].map((machineId) => ({ machineId, fingerprint: "rotated" })));
 });
 
 test("Grok Build accepts a sealed workspace key, never another provider or machine login", async () => {

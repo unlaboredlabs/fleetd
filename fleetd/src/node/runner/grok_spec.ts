@@ -25,6 +25,8 @@ export const grokModel = (model: string): string | undefined =>
   model.startsWith(PREFIX) ? model.slice(PREFIX.length) || undefined : model.startsWith("grok-") ? model : undefined;
 
 export const SIGNIN_FILE = "auth.json";
+export const ACCESS_FILE = "access.json";
+export const RENEW_BEFORE_MS = 10 * 60_000;
 export type Auth = { kind: "key"; key: string; endpoint?: string } | { kind: "signin"; path?: string };
 
 export function signInUrl(text: string): string | undefined {
@@ -50,9 +52,25 @@ export function signinSecrets(text: string): [string, string][] {
 export const isSignin = (text: string): boolean => signinSecrets(text).some(([name]) => name === "GROK_SIGNIN");
 export const signinText = (text: string): string | undefined => isSignin(text) ? JSON.stringify(JSON.parse(text)) : undefined;
 export const signinIdentity = (text: string): string => signinSecrets(text).find(([name]) => name === "GROK_REFRESH_TOKEN")?.[1] ?? signinText(text) ?? text.trim();
+export const signinAccess = (text: string): string => JSON.stringify(JSON.parse(text), (name, value) => /^refresh_?token$/iu.test(name) ? undefined : value);
+
+export function signinExpiresAt(text: string): number | undefined {
+  let expires: number | undefined;
+  JSON.parse(text, (_name, value) => {
+    if (value && typeof value === "object" && (value.key || value.access_token || value.accessToken)) {
+      const end = Date.parse(value.expires_at ?? value.expiresAt);
+      const time = Number.isFinite(end) ? end : Date.parse(value.create_time) + 30 * 86_400_000;
+      if (Number.isFinite(time)) expires = Math.min(expires ?? Infinity, time);
+    }
+    return value;
+  });
+  return expires;
+}
+
+export const renewArgs = () => ["--no-auto-update", "usage"];
 export const loginArgs = () => ["--no-auto-update", "login", "--device-auth"];
 export const loginEnv = (env: Record<string, string>, home: string) => ({
-  ...spawnEnv(env, { kind: "signin" }, home), HOME: home, BROWSER: "true", NO_COLOR: "1",
+  ...spawnEnv(env, { kind: "signin" }, home), HOME: home, BROWSER: "true", NO_COLOR: "1", GROK_AUTH_EARLY_INVALIDATION_SECS: String(RENEW_BEFORE_MS / 1000),
 });
 
 export function args(model: string, effort: Effort): string[] {
@@ -73,7 +91,7 @@ export function spawnEnv(env: Record<string, string>, auth: Auth, home: string):
     GROK_MEMORY: "0",
     GROK_GOAL: "0",
     ...(auth.kind === "key" ? { [KEY_ENV]: auth.key, [ENDPOINT_ENV]: auth.endpoint ?? DEFAULT_ENDPOINT }
-      : auth.path ? { GROK_AUTH_PATH: auth.path } : {}),
+      : { GROK_AUTH_EARLY_INVALIDATION_SECS: "0", ...(auth.path ? { GROK_AUTH_PATH: auth.path } : {}) }),
   };
 }
 
