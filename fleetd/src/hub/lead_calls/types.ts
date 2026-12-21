@@ -7,6 +7,8 @@ import type { ToolError } from "../../shared/errors.ts";
 /** One lead call: its `op` and the call's own fields, camelCase as on the wire. */
 export type LeadCall = { op: LeadCallOp } & Record<string, unknown>;
 
+export type BenchReport = { callId?: string; argsJcs: string };
+
 /** CLI → node on the local socket, and node → hub on the link (`t: "lead_call"`). */
 export type LeadCallFrame = {
   id: string;
@@ -53,7 +55,7 @@ export type LeadCaller = {
   threadId?: ThreadId;
   /** The machine whose node sent the call: the project's own, or the runner hosting a session for it. */
   via?: string;
-  benchCallId?: string;
+  benchReport?: BenchReport;
   missingSpawn?: ToolError;
 };
 

@@ -96,7 +96,8 @@ export class Approval {
       const { reportId, disposition, changeId, patchId } = data;
       requireBench(this.phase === "ready" && data.head === head && data.revision === revision && data.number === number &&
         typeof changeId === "string" && changeId && (this.changeId ? this.changeId === changeId : !this.changes.has(changeId)) &&
-        typeof patchId === "string" && patchId && (!this.patchId || patchId === this.patchId) && digest(data.verdictSha256) &&
+        typeof patchId === "string" && patchId && (!this.patchId || patchId === this.patchId) &&
+        digest(data.argsSha256) && digest(data.verdictSha256) &&
         typeof data.callId === "string" && data.callId && Number.isSafeInteger(data.round) &&
         typeof reportId === "number" && Number.isSafeInteger(reportId) && reportId > 0 && !this.reports.has(reportId) &&
         (disposition === "blocked" || disposition === "approved"));
