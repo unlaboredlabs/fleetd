@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
+import { buildHour, saveHour } from "../src/hub/time/hours.ts";
 import { answer } from "../src/hub/time/reads.ts";
 import { write } from "../src/hub/time/store.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
@@ -30,6 +31,60 @@ test("recent machine spans page by id across open and closed intervals", () => {
     const last = page(first.nextAfterId);
     expect(last.spans.map((span) => span.lane)).toEqual(["boundary"]);
     expect(last.nextAfterId).toBeUndefined();
+  } finally {
+    done();
+  }
+});
+
+test("historical Time lists page across kinds and keep mixed filters and machine boundaries", () => {
+  const { hub, done } = testHub();
+  const now = hub.clock.now();
+  const since = now - 7 * 86_400_000;
+  try {
+    hub.db.transaction((conn) => {
+      const add = (lane: string, kind: "ci.check" | "wait.request" | "tool.bash", machineId = "devbox") => write(conn, {
+        src: "h", srcKey: lane, lane, ids: { machineId }, kind, status: "ok", startMs: since - 1,
+        endMs: lane === "open" ? undefined : since,
+      });
+      add("open", "ci.check");
+      add("other", "wait.request", "other");
+      add("command", "tool.bash");
+      add("boundary", "wait.request");
+    });
+    const page = (kinds: ("ci.check" | "wait.request" | "tool.bash")[], afterId?: number) => answer(hub.db.conn, {
+      tool: "time_spans", caller: caller("read"), now,
+      input: { scope: { kind: "machine", machineId: "devbox" }, since: new Date(since).toISOString(), kinds, limit: 1, afterId },
+    }) as { nextAfterId?: number; spans: { lane: string }[] };
+    const first = page(["wait.request", "ci.check"]);
+    expect(first.spans.map((span) => span.lane)).toEqual(["open"]);
+    expect(page(["wait.request", "ci.check"], first.nextAfterId).spans.map((span) => span.lane)).toEqual(["boundary"]);
+    expect(page(["tool.bash", "wait.request"]).spans.map((span) => span.lane)).toEqual(["command"]);
+  } finally {
+    done();
+  }
+});
+
+test("a thread split between a digest and live commands keeps every machine", () => {
+  const { hub, done } = testHub();
+  const now = hub.clock.now();
+  const hour = Math.floor(now / 3_600_000) - 1;
+  const since = hour * 3_600_000;
+  try {
+    hub.db.transaction((conn) => {
+      const add = (machineId: string, offset: number, threadId = "shared") => write(conn, {
+        src: `n:${machineId}`, srcKey: `${offset}`, lane: threadId, ids: { machineId, threadId }, kind: "tool.bash",
+        label: "bun test", status: "ok", startMs: since + offset, endMs: since + offset + 1,
+      });
+      add("devbox", 1);
+      saveHour(conn, buildHour(conn, hour), now);
+      add("other", 2);
+      add("other", 3, "unrelated");
+      add("third", 4);
+    });
+    const output = answer(hub.db.conn, {
+      tool: "time_breakdown", caller: caller("read"), now, input: { scope: { kind: "fleet" }, since: new Date(since).toISOString() },
+    });
+    expect(output).toMatchObject({ repeated: [{ threadId: "shared", n: 3, totalMs: 3 }] });
   } finally {
     done();
   }
