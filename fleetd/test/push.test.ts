@@ -1,8 +1,10 @@
 import { afterAll, expect, test } from "bun:test";
 import { openSealed, publicKeyOf, seal } from "../src/shared/sealed_box.ts";
-import { approvalNotice, Follow, payloadJson, PUSH_PAYLOAD_MAX, step, type PushPayload } from "../src/hub/push/index.ts";
+import { approvalNotice, badge, Follow, payloadJson, PUSH_PAYLOAD_MAX, run, step, type PushPayload } from "../src/hub/push/index.ts";
 import { boxKey } from "../src/hub/auth/box_key.ts";
+import { chat } from "../src/hub/chat/index.ts";
 import { events } from "../src/hub/store/events.ts";
+import { store } from "../src/hub/store/hub_store.ts";
 import { people } from "../src/hub/people/store.ts";
 import { refusal, testHub } from "./people-kit.ts";
 import { tempHome } from "./helpers.ts";
@@ -99,4 +101,112 @@ test("an approval is approved from the notification only when the body is its wh
   expect(long.length).toBeLessThanOrEqual(PUSH_PAYLOAD_MAX);
   expect(parsed.category).toBe("review");
   expect(parsed.body.endsWith("…")).toBe(true);
+});
+
+test("concurrent step() preserves outcome order, dead-majority protection, and drops dead devices across events", async () => {
+  const { hub, call, owner, device } = setup();
+  const ownerId = people(hub).list(false)[0]!.personId;
+  const member = people(hub).create("Sam", "member");
+  const memberDev = device([{ role: "operate", machines: "*" }], member.personId, "sam-phone");
+  const project = { machineId: "devbox", projectId: "bot-1" };
+  store(hub).projectsUpsertMany("devbox", [
+    { machineId: "devbox", projectId: "bot-1", title: "Bot 1", workspaceRoot: "/srv/bot-1", lastActivityAt: "2026-11-08T10:00:00.000Z" } as never,
+  ]);
+  await call(owner, "push_relay_set", { url: RELAY });
+
+  const ownerDevs: string[] = [];
+  const memberDevs: string[] = [];
+  for (let i = 0; i < 3; i++) {
+    const r = await call<{ device: { deviceId: string } }>(owner, "push_device_register", {
+      platform: "ios",
+      token: `o-tok-${i}`,
+      publicKey: phoneKey().pub,
+      name: `Owner ${i}`,
+    });
+    ownerDevs.push(r.device.deviceId);
+    const m = await call<{ device: { deviceId: string } }>(memberDev, "push_device_register", {
+      platform: "ios",
+      token: `m-tok-${i}`,
+      publicKey: phoneKey().pub,
+      name: `Member ${i}`,
+    });
+    memberDevs.push(m.device.deviceId);
+  }
+
+  // Event 1: owner loses 1 of 3 (dropped + skipped on event 2); member loses 2 of 3 (majority dead -> kept as failed).
+  got.length = 0;
+  const prevAnswer = answer;
+  answer = (token) => {
+    if (token === "o-tok-2" || token === "m-tok-0" || token === "m-tok-1") return { status: "dead" };
+    return { status: "sent" };
+  };
+  try {
+    const startCursor = events(hub).head();
+    for (const seq of [1, 2]) {
+      events(hub).append({
+        at: `2026-11-08T10:00:0${seq}.000Z`,
+        type: "chat.mention",
+        machineId: project.machineId,
+        projectId: project.projectId,
+        summary: `Mention ${seq}`,
+        data: {
+          projectRef: project,
+          seq,
+          messageId: `mention-${seq}`,
+          people: [ownerId, member.personId],
+          by: "Alex",
+          text: `Ping ${seq}`,
+        },
+      });
+    }
+    const out = await step(hub, new Follow(RELAY), startCursor);
+    expect(out.outcomes.map(([id, o]) => [id, o.kind])).toEqual([
+      // Event 1: owner (3 devs, dev2 dead) then member (3 devs, 2/3 majority dead -> all dead turned into failed)
+      [ownerDevs[0]!, "sent"],
+      [ownerDevs[1]!, "sent"],
+      [ownerDevs[2]!, "dead"],
+      [memberDevs[0]!, "failed"],
+      [memberDevs[1]!, "failed"],
+      [memberDevs[2]!, "sent"],
+      // Event 2: owner's dead dev2 skipped (only 2 active devs), member still has all 3 devs
+      [ownerDevs[0]!, "sent"],
+      [ownerDevs[1]!, "sent"],
+      [memberDevs[0]!, "failed"],
+      [memberDevs[1]!, "failed"],
+      [memberDevs[2]!, "sent"],
+    ]);
+    const ownerRemaining = await call<{ devices: { deviceId: string }[] }>(owner, "push_devices_list");
+    const memberRemaining = await call<{ devices: { deviceId: string }[] }>(memberDev, "push_devices_list");
+    expect(ownerRemaining.devices.map((d) => d.deviceId).sort()).toEqual([ownerDevs[0]!, ownerDevs[1]!].sort());
+    expect(memberRemaining.devices.length).toBe(3);
+  } finally {
+    answer = prevAnswer;
+  }
+});
+
+test("badge() tracks open chat questions and invalidates when answered, and run() fast-paths non-pushable events", async () => {
+  const { hub, call, owner } = setup();
+  const ownerId = people(hub).list(false)[0]!.personId;
+  const project = { machineId: "devbox", projectId: "bot-q" };
+  store(hub).projectsUpsertMany("devbox", [
+    { machineId: "devbox", projectId: "bot-q", title: "Bot Q", workspaceRoot: "/srv/bot-q", lastActivityAt: "2026-11-08T10:00:00.000Z" } as never,
+  ]);
+  expect(badge(hub, ownerId)).toBe(0);
+  chat(hub).add(project, { author: "lead", text: "Should we proceed?", for: { personId: ownerId, name: "Owner" } });
+  expect(badge(hub, ownerId)).toBe(1);
+  chat(hub).add(project, { author: "human", text: "Yes", person: { personId: ownerId, name: "Owner" } });
+  expect(badge(hub, ownerId)).toBe(0);
+
+  await call(owner, "push_device_register", { platform: "ios", token: "live-tok", publicKey: phoneKey().pub, name: "Live" });
+  await call(owner, "push_relay_set", { url: RELAY });
+  got.length = 0;
+  run(hub, new Follow(RELAY));
+  for (let i = 0; i < 5; i++) {
+    events(hub).append({ at: `2026-11-08T10:01:0${i}.000Z`, type: "machine.online", summary: `noop ${i}` });
+  }
+  events(hub).append({ at: "2026-11-08T10:01:09.000Z", type: "machine.offline", summary: "devbox down", attention: "loud" });
+  for (let i = 0; i < 50 && got.length === 0; i++) await Bun.sleep(5);
+  hub.shutdown.abort();
+  expect(got.length).toBe(1);
+  expect(got[0]?.body.token).toBe("live-tok");
 });
