@@ -10,6 +10,8 @@
 // - Update fleetd, for an admin while an update waits, runs or just ended (UpdateFleetd.tsx), the workspace's version in it.
 // - A foot line: this app's version (a newer build waiting, in blue: TestFlight, appBuild.ts) and About (fleetd.sh's
 //   Privacy Policy, Terms of Service and Support, App Store 5.1.1(i), and the Open Source Licences).
+import * as Application from "expo-application";
+import Constants from "expo-constants";
 import { useFocusEffect, useNavigation, type NavigationProp } from "@react-navigation/native";
 import * as Notifications from "expo-notifications";
 import { useCallback, useEffect, useState } from "react";
@@ -21,7 +23,7 @@ import { linkTone, linkWords as statusOf } from "../chatsBar";
 import type { HubRole } from "../desktop";
 import { DEVICE } from "../device";
 import { pairAgainTitle } from "../hub/pairLink";
-import { useHub, type RootParams, type SettingsParams } from "../hubContext";
+import { shallowEqual, useHubMeta, useHubSelect, useSession, type RootParams, type SettingsParams } from "../hubContext";
 import { atRest, MY_NAME_MAX, NameField, shownName, type NameEdit } from "../myName";
 import { askNotifications, sendTest } from "../notifications";
 import { keptByWorkspace, SWITCHES } from "../notifySwitches";
@@ -33,12 +35,18 @@ import { haptics } from "../ui/haptics";
 import { ListRow, ListSection } from "../ui/List";
 import { loadPushDevice } from "../vault";
 import { cloud, CloudSettings } from "./Cloud";
-import { appVersion } from "./Licences";
 import { removeMyPicture, setMyName } from "./manage/api";
 import { errorWords } from "./manage/parts";
 import { fromLibrary } from "./manage/pick";
 import { UpdateFleetd } from "./UpdateFleetd";
 import { vaultShown } from "./vault/model";
+
+/** Local copy of Licences.appVersion so Settings doesn't eagerly import Licences.tsx + notices.json (53 KB). */
+const appVersion = (): string | undefined => {
+  const version = Application.nativeApplicationVersion ?? Constants.expoConfig?.version;
+  const build = Application.nativeBuildVersion;
+  return version === undefined || build === null || build === "" ? version : `${version} (${build})`;
+};
 
 /** A role as the person reads it; one a newer hub has that this app doesn't know reads as a member's. */
 const roleWord = (role: HubRole): string => (role === "owner" ? "Owner" : role === "admin" ? "Admin" : "Member");
@@ -48,7 +56,39 @@ type Allowed = "on" | "ask" | "off";
 
 export function Settings() {
   const t = useTheme();
-  const { paired, state, session, account, disconnect, forget } = useHub();
+  const { paired, session, account, disconnect, forget } = useHubMeta();
+  // Narrow subscription: Settings ignores chat messages, orders, requests, latest, and unrelated project activity ticks.
+  const slice = useHubSelect(
+    (s) => {
+      let hasSimpleBots = false;
+      const ps = s.projects;
+      if (ps !== undefined) {
+        for (const k in ps) {
+          if (ps[k]?.simpleMode !== undefined) {
+            hasSimpleBots = true;
+            break;
+          }
+        }
+      }
+      return {
+        hub: s.hub,
+        me: s.me,
+        meName: s.meName,
+        meAvatar: s.meAvatar,
+        meRole: s.meRole,
+        admin: s.admin,
+        hasSimpleBots,
+      };
+    },
+    shallowEqual,
+  );
+  const hub = slice?.hub ?? session.state.hub;
+  const me = slice?.me;
+  const meName = slice?.meName;
+  const meAvatar = slice?.meAvatar;
+  const meRole = slice?.meRole;
+  const admin = slice?.admin;
+  const hasSimpleBots = slice?.hasSimpleBots === true;
   const navigation = useNavigation<NavigationProp<SettingsParams & RootParams>>();
   const [allowed, setAllowed] = useState<Allowed | undefined>(undefined);
   // Whether the workspace keeps this phone's switches: it lists this phone with them (push_devices_list). An older one,
@@ -95,12 +135,10 @@ export function Settings() {
     void sendTest().catch(() => Alert.alert("Couldn't send a test", "Check that notifications are on for fleetd in iOS Settings."));
   };
   const look = useLook();
-  const hub = state.hub;
 
   // The person, once the workspace says who they are; one before people says no one, and its own name stands in.
-  const me = state.me;
-  const name = state.meName ?? paired.hubName;
-  const role = state.meRole === undefined ? undefined : roleWord(state.meRole);
+  const name = meName ?? paired.hubName;
+  const role = meRole === undefined ? undefined : roleWord(meRole);
   const choosePhoto = () =>
     void fromLibrary().then((got) => {
       if (got !== null) navigation.navigate("Photo", got);
@@ -113,7 +151,7 @@ export function Settings() {
   // Choose Photo, then Move and Scale; Remove Photo once there is one.
   const onMe = () => {
     haptics.select();
-    const has = state.meAvatar !== undefined;
+    const has = meAvatar !== undefined;
     if (Platform.OS === "ios") {
       const options = has ? ["Choose Photo", "Remove Photo", "Cancel"] : ["Choose Photo", "Cancel"];
       ActionSheetIOS.showActionSheetWithOptions({ options, cancelButtonIndex: options.length - 1, ...(has ? { destructiveButtonIndex: 1 } : {}) }, (i) => {
@@ -131,14 +169,14 @@ export function Settings() {
   const version = hub.phase === "live" && paired.cloud !== true ? hub.version : undefined;
   // At the accessibility text sizes the photo goes above the name and role, which get the row's whole width.
   const big = useWindowDimensions().fontScale >= 1.35;
-  const picture = <Avatar person name={name} size={52} picture={me === undefined ? undefined : { personId: me, avatar: state.meAvatar }} />;
+  const picture = <Avatar person name={name} size={52} picture={me === undefined ? undefined : { personId: me, avatar: meAvatar }} />;
   const tone = linkTone(hub.phase);
 
   return (
     <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: t.bg }} contentContainerStyle={{ paddingBottom: space.xxl }}>
       <ListSection header="Account" plain>
         <View style={[styles.me, big && styles.meStacked]}>
-          {me === undefined || state.meName === undefined ? (
+          {me === undefined || meName === undefined ? (
             <>
               {picture}
               <View style={[styles.meText, big && styles.meTextStacked]} accessible accessibilityLabel={name}>
@@ -152,7 +190,7 @@ export function Settings() {
               <Pressable accessibilityRole="button" accessibilityLabel="Your photo" accessibilityHint="Chooses or removes your photo." hitSlop={8} onPress={onMe} style={({ pressed }) => pressed && styles.pressed}>
                 {picture}
               </Pressable>
-              <MyName saved={state.meName} role={role} big={big} />
+              <MyName saved={meName} role={role} big={big} />
             </>
           )}
         </View>
@@ -166,7 +204,7 @@ export function Settings() {
         {disconnectShown(paired, cloud !== null && account !== null) ? <ListRow title="Disconnect" destructive onPress={disconnect} chevron={false} /> : null}
       </ListSection>
       <CloudSettings plain />
-      {Object.values(state.projects ?? {}).some((project) => project.simpleMode !== undefined) ? (
+      {hasSimpleBots ? (
         <ListSection plain>
           <ListRow title="Bots" onPress={() => navigation.navigate("Bots")} />
         </ListSection>
@@ -195,9 +233,9 @@ export function Settings() {
           />
         ))}
       </ListSection>
-      {vaultShown(hub) || paired.cloud === true || state.admin === true ? (
+      {vaultShown(hub) || paired.cloud === true || admin === true ? (
         <ListSection plain>
-          {state.admin === true ? <ListRow title="Connect a model" onPress={() => navigation.navigate("ConnectModel")} /> : null}
+          {admin === true ? <ListRow title="Connect a model" onPress={() => navigation.navigate("ConnectModel")} /> : null}
           {vaultShown(hub) ? <ListRow title="Vault" onPress={() => navigation.navigate("Vault")} /> : null}
           {paired.cloud === true ? <ListRow title="Agent connector" onPress={() => navigation.navigate("AgentConnector")} /> : null}
         </ListSection>
@@ -237,7 +275,7 @@ export function Settings() {
  */
 function MyName({ saved, role, big }: { saved: string; role: string | undefined; big: boolean }) {
   const t = useTheme();
-  const { session } = useHub();
+  const session = useSession();
   const [edit, setEdit] = useState<NameEdit>(atRest);
   // One for the field's life: the session never changes while paired.
   const [field] = useState(

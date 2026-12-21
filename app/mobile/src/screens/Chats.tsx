@@ -14,7 +14,7 @@
 // flat list, with no labels. Beside the chat (src/split.ts), a row opens its chat in the other pane, marked while it's open.
 import { useNavigation, type NavigationProp } from "@react-navigation/native";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { NativeStackHeaderItem, NativeStackHeaderItemMenu, NativeStackNavigationOptions } from "@react-navigation/native-stack";
 import { ActivityIndicator, Alert, PixelRatio, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 import Animated, { cancelAnimation, Easing, FadeIn, FadeOut, useAnimatedStyle, useSharedValue, withRepeat, withTiming } from "react-native-reanimated";
@@ -50,7 +50,7 @@ import { haptics } from "../ui/haptics";
 import { Icon, type IconName } from "../ui/Icon";
 import { HoldMenu } from "../ui/HoldMenu";
 import type { MenuItem } from "../ui/Menu";
-import { dur, ease, rowIn, rowMove, rowOut, useReduceMotion } from "../ui/motion";
+import { dur, ease, rowIn, rowMove, useReduceMotion } from "../ui/motion";
 import { SkeletonRow } from "../ui/Skeleton";
 import { Badge, EmptyState } from "../ui/States";
 import { SwipeRow, useSwipes, type SwipeAction } from "../ui/SwipeRow";
@@ -132,8 +132,10 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
   const [typed, setTyped] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
   const query = queryOf(typed);
+  // Defer heavy message-corpus search & 60-row result list updates so typing into the native search field stays 60 fps.
+  const shownQuery = useDeferredValue(query);
   // Narrow subscription: Chats ignores leadActivity, orders, screens, messagePins, turnSince, turnWorked, and chatActivity.
-  const state = useHubSelect((store) => chatsState(store, query !== ""), shallowEqual) ?? chatsState(session.state, query !== "");
+  const state = useHubSelect((store) => chatsState(store, query !== "" || shownQuery !== ""), shallowEqual) ?? chatsState(session.state, query !== "" || shownQuery !== "");
   const noBots = state.projects !== undefined && Object.keys(state.projects).length === 0;
   // A link's filter (Open Approvals: Needs You), each time it's opened.
   const asked = beside === null ? route.params : beside.asked;
@@ -288,24 +290,47 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
         return chatList(state, prefs, "archived", pins);
     }
   }, [all, filter, state, prefs, pins]);
-  const split = useMemo(() => pinnedSplit(shown ?? [], pins, filter, query), [shown, pins, filter, query]);
+  const split = useMemo(() => pinnedSplit(shown ?? [], pins, filter, shownQuery), [shown, pins, filter, shownQuery]);
   const sections = sectionsOf(prefs, paired.hub);
   const folded = useMemo(() => foldedOn(prefs.folded, paired.hub), [prefs.folded, paired.hub]);
+  // Memoized search corpus built in O(M) without O(N²) array spread copying on every keystroke.
+  const searching = shownQuery !== "";
+  const wantCorpus = query !== "" || searching;
+  const searchSources = useMemo((): Readonly<Record<Key, readonly ChatMessage[]>> | undefined => {
+    if (!wantCorpus) return undefined;
+    const sources: Record<Key, ChatMessage[]> = {};
+    const add = (k: Key, ms: readonly ChatMessage[] | undefined) => {
+      if (ms === undefined || ms.length === 0) return;
+      let list = sources[k];
+      if (list === undefined) {
+        list = [];
+        sources[k] = list;
+      }
+      for (let i = 0; i < ms.length; i++) list.push(ms[i]!);
+    };
+    if (state.corpus !== undefined) {
+      for (const k in state.corpus) add(k, state.corpus[k]);
+    }
+    for (const k in state.latest) add(k, state.latest[k]);
+    for (const k in state.chats) add(k, state.chats[k]?.messages);
+    return sources;
+  }, [wantCorpus, state.corpus, state.latest, state.chats]);
   const lines = useMemo((): readonly Line[] => {
     if (shown === undefined || all === undefined) return [];
     // Sections are the whole list's: a filter's is flat. A chat keeps its key in or out of a section, so a move slides it.
-    if (query === "" && filter === "all") return sectionLines(split.rows, sections, folded).map((l) => (l.t === "chat" ? { t: "chat", key: l.row.key, row: l.row } : { ...l, key: `s:${l.section.id}` }));
-    if (query === "") return split.rows.map((row) => ({ t: "chat", key: row.key, row }));
-    const chats = all.filter((r) => matchesName(r.project.title, query));
-    const sources: Record<Key, ChatMessage[]> = {};
-    for (const [k, ms] of [...Object.entries(state.corpus ?? {}), ...Object.entries(state.latest), ...Object.entries(state.chats).map(([k, c]) => [k, c.messages] as const)]) sources[k] = [...(sources[k] ?? []), ...ms];
-    const hits = searchMessages(sources, query).filter((h) => state.projects?.[h.key] !== undefined);
+    if (!searching && filter === "all") return sectionLines(split.rows, sections, folded).map((l) => (l.t === "chat" ? { t: "chat", key: l.row.key, row: l.row } : { ...l, key: `s:${l.section.id}` }));
+    if (!searching) return split.rows.map((row) => ({ t: "chat", key: row.key, row }));
+    const chats = all.filter((r) => matchesName(r.project.title, shownQuery));
+    const hits = searchSources === undefined ? [] : searchMessages(searchSources, shownQuery).filter((h) => state.projects?.[h.key] !== undefined);
     return [
       ...(chats.length === 0 ? [] : [{ t: "head" as const, key: "h:chats", title: "Chats" }, ...chats.map((row) => ({ t: "chat" as const, key: `c:${row.key}`, row }))]),
       ...(hits.length === 0 ? [] : [{ t: "head" as const, key: "h:messages", title: "Messages" }, ...hits.map((hit) => ({ t: "hit" as const, key: `m:${hit.messageId}`, hit }))]),
     ];
-  }, [shown, all, split, query, filter, sections, folded, state.corpus, state.latest, state.chats, state.projects]);
-  const arrived = useArrived(lines.map((l) => l.key));
+  }, [shown, all, split, searching, shownQuery, filter, sections, folded, searchSources, state.projects]);
+  // Only animate newly-arrived rows on the normal "all" list: filter switches and search replace the whole dataset and
+  // running entering/exiting/layout animations on 50+ swapped rows stalls the UI thread.
+  const animateList = !reduce && !searching && filter === "all";
+  const arrived = useArrived(animateList ? lines.map((l) => l.key) : EMPTY_KEYS);
   const pinArrived = useArrived(split.grid.map((r) => r.key));
 
   const open = (key: Key, messageId?: string) => {
@@ -352,7 +377,7 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
   const holdActions = (row: ChatRow): readonly MenuItem[] => [...rowActions(row, pin), sectionMenus.moveItem(row), hideItem(row), archiveItem(row)];
   // What a row does, as the list is now: one object for good, so a row draws again only when its own chat changed.
   const rowActs = useRef<RowActs>({ open: () => undefined, pin, more: () => [] });
-  rowActs.current = { open: (key) => open(key), pin, more: (row) => [sectionMenus.moveItem(row), hideItem(row), archiveItem(row)] };
+  rowActs.current = { open: (key, messageId) => open(key, messageId), pin, more: (row) => [sectionMenus.moveItem(row), hideItem(row), archiveItem(row)] };
   // A change to the sections the hub refused is taken back: a quiet line over the list says why, for a while.
   const [refused, setRefused] = useState<string>();
   useEffect(
@@ -369,8 +394,19 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
     return () => clearTimeout(gone);
   }, [refused]);
   useAnnounce(refused);
-  const counts = { unread: all?.filter((r) => (r.unread > 0 && !r.muted) || r.markedUnread).length ?? 0, needsYou: all?.filter((r) => r.approvals > 0).length ?? 0 };
-  const choices = filterChoices(counts);
+  const counts = useMemo(() => {
+    let unread = 0;
+    let needsYou = 0;
+    if (all !== undefined) {
+      for (let i = 0; i < all.length; i++) {
+        const r = all[i]!;
+        if ((r.unread > 0 && !r.muted) || r.markedUnread) unread++;
+        if (r.approvals > 0) needsYou++;
+      }
+    }
+    return { unread, needsYou };
+  }, [all]);
+  const choices = useMemo(() => filterChoices(counts), [counts]);
   const pick = (f: Filter) => {
     // VoiceOver picks a filter without a touch on the list.
     swiped.close();
@@ -467,6 +503,27 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
   const warmShown = useRef(({ viewableItems }: { viewableItems: ReadonlyArray<{ item: unknown }> }) => {
     sessionNow.current.warm(viewableItems.flatMap((v) => ((v.item as Line).t === "chat" ? [(v.item as Extract<Line, { t: "chat" }>).row.key] : [])));
   }).current;
+  const sectionLabelRef = useRef((section: Extract<SectionLine, { t: "section" }>["section"]) => sectionMenus.labelItems(section, sectionsShown));
+  sectionLabelRef.current = (section) => sectionMenus.labelItems(section, sectionsShown);
+  const renderLine = useCallback(
+    ({ item: line }: { item: Line }) => {
+      const inner =
+        line.t === "head" ? (
+          <Text style={[type.subhead, styles.section, { color: t.secondary }]} accessibilityRole="header">
+            {line.title}
+          </Text>
+        ) : line.t === "section" ? (
+          <SectionLabel line={line} items={sectionLabelRef.current(line.section)} hub={paired.hub} />
+        ) : line.t === "hit" ? (
+          <HitRow hit={line.hit} picture={state.projects?.[line.hit.key]} title={state.projects?.[line.hit.key]?.title ?? ""} acts={rowActs} />
+        ) : (
+          <SwipingChat row={line.row} open={beside?.openKey === line.row.key} acts={rowActs} />
+        );
+      if (!animateList || !arrived.has(line.key)) return inner;
+      return <Animated.View entering={rowIn(reduce)}>{inner}</Animated.View>;
+    },
+    [t.secondary, paired.hub, state.projects, beside?.openKey, animateList, arrived, reduce],
+  );
   const list = (
     <Animated.FlatList
       data={lines}
@@ -490,7 +547,7 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
       keyboardDismissMode="on-drag"
       keyboardShouldPersistTaps="handled"
       onScrollBeginDrag={swiped.close}
-      {...(reduce ? {} : { itemLayoutAnimation: rowMove })}
+      {...(animateList ? { itemLayoutAnimation: rowMove } : {})}
       refreshControl={
         <RefreshControl
           refreshing={refreshing.on}
@@ -529,23 +586,7 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
       }
       // Every chat pinned: the grid is the list, with nothing under it.
       ListEmptyComponent={split.grid.length > 0 ? undefined : empty}
-      renderItem={({ item: line }) => {
-        return (
-          <Animated.View {...(arrived.has(line.key) ? { entering: rowIn(reduce) } : {})} exiting={rowOut}>
-            {line.t === "head" ? (
-              <Text style={[type.subhead, styles.section, { color: t.secondary }]} accessibilityRole="header">
-                {line.title}
-              </Text>
-            ) : line.t === "section" ? (
-              <SectionLabel line={line} items={sectionMenus.labelItems(line.section, sectionsShown)} hub={paired.hub} />
-            ) : line.t === "hit" ? (
-              <HitRow hit={line.hit} picture={state.projects?.[line.hit.key]} title={state.projects?.[line.hit.key]?.title ?? ""} onPress={() => open(line.hit.key, line.hit.messageId)} />
-            ) : (
-              <SwipingChat row={line.row} open={beside?.openKey === line.row.key} acts={rowActs} />
-            )}
-          </Animated.View>
-        );
-      }}
+      renderItem={renderLine}
     />
   );
   return (
@@ -889,7 +930,7 @@ const FILLED: Partial<Record<IconName, IconName>> = { read: "readFill", unread: 
 
 /** What a row does: open its chat, pin it, and what its hold menu offers after read, pin and mute. */
 interface RowActs {
-  readonly open: (key: Key) => void;
+  readonly open: (key: Key, messageId?: string) => void;
   readonly pin: (row: ChatRow) => void;
   readonly more: (row: ChatRow) => readonly MenuItem[];
 }
@@ -997,14 +1038,14 @@ function ChatRowFace({ row, open = false }: { row: ChatRow; open?: boolean }) {
 }
 
 /** A message that says what was searched for: its chat, when, and its words with the match in bold. */
-function HitRow({ hit, picture, title, onPress }: { hit: MessageHit; picture: Pictured | undefined; title: string; onPress: () => void }) {
+const HitRow = memo(function HitRow({ hit, picture, title, acts }: { hit: MessageHit; picture: Pictured | undefined; title: string; acts: { readonly current: RowActs } }) {
   const t = useTheme();
   const now = useNow();
   const [from, to] = hit.match;
   const who = hit.author === "human" ? "You: " : "";
   const big = useFontScale() >= STACKED_SCALE;
   return (
-    <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={`${title}, ${who}${hit.snippet}`}>
+    <Pressable onPress={() => acts.current.open(hit.key, hit.messageId)} accessibilityRole="button" accessibilityLabel={`${title}, ${who}${hit.snippet}`}>
       {({ pressed }) => (
         <View style={[styles.row, styles.hitRow, pressed && { backgroundColor: t.fillQuiet }]}>
           <Avatar name={title} size={44} picture={picture} />
@@ -1026,7 +1067,9 @@ function HitRow({ hit, picture, title, onPress }: { hit: MessageHit; picture: Pi
       )}
     </Pressable>
   );
-}
+});
+
+const EMPTY_KEYS: readonly string[] = [];
 
 /** A held row lifts as a card with these corners, as a chat in Messages. */
 const ROW_RADIUS = 16;

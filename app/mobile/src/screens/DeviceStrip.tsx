@@ -3,9 +3,9 @@
 // Fold (an iPhone Duo's posture: closed, book, open, laptop), text size and location pick from an action sheet; a
 // screenshot opens the share sheet. Each press is one screen_control. Its last icon shows the device in 3D or flat.
 import { ActionSheetIOS, Alert, Platform, Pressable, Share, StyleSheet, View } from "react-native";
-import { useState } from "react";
+import { memo, useState } from "react";
 import { appearanceWord, CONTROL_WORD, latLon, otherAppearance, PLACES, POSTURE, railOf, shotName, stripOf, TEXT_SIZES, type BrowserSession, type StripControl } from "../desktop";
-import { useHub } from "../hubContext";
+import { useSession } from "../hubContext";
 import { useTheme } from "../theme";
 import { Glass } from "../ui/Glass";
 import { haptics } from "../ui/haptics";
@@ -26,7 +26,7 @@ const ICON: Readonly<Record<Exclude<StripControl, "appearance">, IconName>> = {
   text_size: "textSize",
 };
 
-export function DeviceStrip({
+export const DeviceStrip = memo(function DeviceStrip({
   screen,
   name,
   three,
@@ -43,7 +43,7 @@ export function DeviceStrip({
   menu?: { driving: boolean; items: MenuItem[] };
 }) {
   const t = useTheme();
-  const { session } = useHub();
+  const session = useSession();
   const [busy, setBusy] = useState<StripControl | null>(null);
   // The desktop toolbar's groups (strip.ts railOf): home and rotate; the look, the rest behind More; a Duo's posture.
   const rail = railOf(screen.controls ?? [], screen.folds);
@@ -175,7 +175,7 @@ export function DeviceStrip({
       </View>
     </Glass>
   );
-}
+});
 
 const styles = StyleSheet.create({
   strip: { flexDirection: "row", alignItems: "center", height: 44, borderRadius: 22, paddingHorizontal: 6, marginBottom: 10 },
