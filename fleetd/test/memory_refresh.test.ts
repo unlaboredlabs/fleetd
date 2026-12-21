@@ -11,6 +11,7 @@ import { importPorts, registerImportAndRefresh, type Turn } from "../src/hub/mem
 import { Memory, userTarget } from "../src/hub/memory/index.ts";
 import type { LaunchInput, LaunchOptions } from "../src/hub/executor/sessions.ts";
 import { refreshPorts, tick } from "../src/hub/memory/refresh.ts";
+import { youOver } from "../src/hub/memory/refresh_store.ts";
 import { put as putProject } from "../src/hub/project_lead/store.ts";
 import { events } from "../src/hub/store/events.ts";
 import { CAP_ALLOWED_ONLY } from "../src/shared/node_link.ts";
@@ -56,6 +57,23 @@ function global(hub: Hub, key: string, value: string): void {
 }
 
 const say = (hub: Hub, author: "human" | "lead", text: string) => chat(hub).add(PROJECT, { author, text });
+
+test("a refresh counts distinct people in its range, excluding held messages", () => {
+  const { hub } = setup();
+  const ada = { personId: "pe_ada00001", name: "Ada" };
+  const bo = { personId: "pe_bob00002", name: "Bo" };
+  for (const person of [ada, bo]) {
+    hub.db.conn.run("INSERT INTO people (person_id, name, role, created_ms) VALUES (?, ?, 'member', 0)", [person.personId, person.name]);
+  }
+  const write = (person: typeof ada, held = false) => chat(hub).add(PROJECT, { author: "human", person, text: "Check the build", held }).message.seq;
+  const watermark = write(bo);
+  write(ada);
+  write(bo, true);
+  const readTo = write(ada);
+  const later = write(bo);
+  expect(youOver(hub.db, PROJECT, watermark, readTo)).toEqual({ kind: "person", person: ada.personId });
+  expect(youOver(hub.db, PROJECT, watermark, later)).toEqual({ kind: "nobody" });
+});
 
 test("a bot's refresh reads legacy project changes but not personal system lines", async () => {
   const { hub, node } = setup();
