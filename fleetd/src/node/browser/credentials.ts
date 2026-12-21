@@ -106,7 +106,7 @@ export function scrubbed(session: Session, error: ToolError): ToolError {
 
 /** The fill_credential call's fields, as agent-mcp sends them: a vault login's `item` and `field`, or a 1Password
  * `ref`. */
-export type FillCredentialCall = { item?: unknown; field?: unknown; ref?: unknown; target?: unknown; submit?: unknown };
+export type FillCredentialCall = { op?: string; name?: unknown; item?: unknown; field?: unknown; ref?: unknown; target?: unknown; submit?: unknown };
 
 const LOGIN_FIELDS = ["username", "password", "otp"] as const;
 type LoginField = (typeof LOGIN_FIELDS)[number];
@@ -130,21 +130,26 @@ type Source = { value: string; allowed: (url: string) => boolean; sites: string[
  */
 export async function fillCredential(broker: Broker, thread: string, call: FillCredentialCall, given?: Credential, found?: Found): Promise<{ message: string }> {
   const started = performance.now();
-  const reference = typeof call.ref === "string" ? call.ref : "";
-  const item = typeof call.item === "string" && call.item ? call.item : undefined;
+  const variable = call.op === "fill_variable";
+  const op = variable ? "fill_variable" : "fill_credential";
+  const reference = !variable && typeof call.ref === "string" ? call.ref : "";
+  const named = variable ? call.name : call.item;
+  const item = typeof named === "string" && named ? named : undefined;
   const field = typeof call.field === "string" ? call.field : undefined;
   const target = String(call.target ?? "");
   const submit = call.submit !== false;
   const session = broker.live(thread);
   if (!session) throw broker.endedRefusal(thread) ?? new ToolError("not_found", "No browser session is open.", "start one with session_start, open the site's login page, then fill");
   if (session.control() === "human") throw new ToolError("invalid", PAUSED, "fill once they hand it back");
-  const args = item !== undefined ? { item, field, target, submit } : { ref: reference, target, submit };
+  const args = variable ? { name: item, target, submit } : item !== undefined ? { item, field, target, submit } : { ref: reference, target, submit };
   const failed = (error: ToolError) => {
     const out = scrubbed(session, error);
-    session.stepAt("fill_credential", args, false, out.message, Math.round(performance.now() - started));
+    session.stepAt(op, args, false, out.message, Math.round(performance.now() - started));
     return out;
   };
-  if (item !== undefined || field !== undefined) {
+  if (variable) {
+    if (!item || !target) throw failed(new ToolError("invalid", "Give a vault variable name and a CSS selector."));
+  } else if (item !== undefined || field !== undefined) {
     if (item === undefined || !LOGIN_FIELDS.includes(field as LoginField) || reference) {
       throw failed(new ToolError("invalid", "Give item and field (username, password or otp), or ref.", "list the logins this session may use with vault_items"));
     }
@@ -153,17 +158,18 @@ export async function fillCredential(broker: Broker, thread: string, call: FillC
   }
   const page = (await pageUrl(session)) ?? "";
   let source: Source | undefined;
-  const vaultField = item !== undefined ? (field as LoginField) : refField(reference);
+  const vaultField = variable ? "value" : item !== undefined ? (field as LoginField) : refField(reference);
   if (!given && vaultField !== undefined) {
     try {
-      const got = await vaultFill(broker, session, { ...(item !== undefined ? { item } : { ref: reference }), field: vaultField, page });
-      const sites = got.plain.sites;
+      const origin = URL.parse(page)?.origin;
+      const got = await vaultFill(broker, session, { ...(item !== undefined ? { item } : { ref: reference }), field: vaultField, page: variable ? origin ?? "" : page });
+      const sites = variable ? [hostOf(page) ?? ""] : got.plain.sites;
       source = {
         value: got.plain.value ?? "",
-        allowed: (url) => onSites(url, sites),
+        allowed: variable ? (url) => overHttps(url) && URL.parse(url)?.origin === origin : (url) => onSites(url, sites),
         sites,
         mask: maskName(got.label, vaultField),
-        said: `the vault's ${got.label} (${vaultField === "otp" ? "a one-time code" : vaultField})`,
+        said: variable ? `vault variable ${got.label}` : `the vault's ${got.label} (${vaultField === "otp" ? "a one-time code" : vaultField})`,
         otp: vaultField === "otp",
         auditId: got.auditId,
       };
@@ -247,14 +253,14 @@ export async function fillCredential(broker: Broker, thread: string, call: FillC
       new ToolError(
         "invalid",
         `${target} was not filled: ${error.message}.`,
-        "check the selector with agent-browser snapshot -i; fill a text or password field of the item's own login form",
+        variable ? "check the selector with agent-browser snapshot -i; fill a text field on the current site" : "check the selector with agent-browser snapshot -i; fill a text or password field of the item's own login form",
       ),
     );
   }
   await report(true, true, `filled ${target}${submit ? " and submitted its form" : ""}`);
   const message = `Filled ${target} from ${source.said}${source.otp && source.auditId === undefined ? " (a one-time code)" : ""}${submit ? " and submitted its form" : ""}. This browser session now refuses reading filled values back (agent-browser eval and get value among them) and runs only agent-browser's own scripts; snapshots, clicks, typing and scrolling work as before.`;
   // The page as the fill left it, in the DOM trace; the agent's next command records the one its submit loads.
-  session.queueCapture(session.stepAt("fill_credential", args, true, message, Math.round(performance.now() - started)));
+  session.queueCapture(session.stepAt(op, args, true, message, Math.round(performance.now() - started)));
   broker.filledMeta(session);
   void broker.report(session, "live");
   return { message: session.scrub().text(message) };
@@ -311,12 +317,26 @@ export const SUBMIT = `function() { ${FORM_OF} if (!f) return false; if (button 
  * form's. */
 const FIELD = `function() { const tag = this.tagName.toLowerCase(); const type = (this.type || '').toLowerCase(); const field = tag === 'textarea' || (tag === 'input' && !['hidden','checkbox','radio','submit','button','file','image','reset','color','range'].includes(type)); ${FORM_OF} return { field, type, url: this.ownerDocument.location.href, action: sendsTo }; }`;
 
-/** Hides what is typed in a field that isn't a password field (a one-time code, a username) from the video and the
- * live view: dots, as a password field shows, and blurred. */
-export const HIDE =
-  "function() { this.style.setProperty('-webkit-text-security', 'disc', 'important'); this.style.setProperty('filter', 'blur(6px)', 'important'); }";
-
-export const FOCUS = "function() { this.focus(); try { this.select(); } catch (e) {} }";
+export async function hideField(on: (fn: string) => Promise<Record<string, unknown>>): Promise<void> {
+  const hidden = await on(`function() {
+    const mask = () => {
+      observer.disconnect();
+      this.setAttribute('data-fleetd-filled', '');
+      for (const [name, value] of Object.entries({
+        transition: 'none', animation: 'none', '-webkit-text-security': 'disc', filter: 'blur(6px)',
+        '-webkit-text-fill-color': 'transparent', 'text-shadow': 'none', 'caret-color': 'transparent'
+      })) this.style.setProperty(name, value, 'important');
+      observer.observe(this, { attributeFilter: ['style', 'data-fleetd-filled'] });
+    };
+    const observer = this.__fleetdMask || (this.__fleetdMask = new MutationObserver(mask));
+    mask();
+    if (this instanceof HTMLSelectElement) return true;
+    this.focus();
+    try { this.select(); } catch {}
+    return this.isConnected && this.ownerDocument.activeElement === this;
+  }`);
+  if ((hidden.result as { value?: unknown })?.value !== true) throw new Error("the browser could not mask and focus the field");
+}
 
 export async function insertField(session: Session, found: Found, value: string): Promise<void> {
   if (!found.embedded) {
@@ -444,17 +464,10 @@ export async function fill(session: Session, target: string, value: string, subm
   const action = typeof field.action === "string" ? field.action : "";
   const refused = typingRefusal(url, action, submit, allowed);
   if (refused !== undefined) throw fail(refused, false);
-  if (field.type !== "password") {
-    try {
-      await on(HIDE);
-    } catch (e) {
-      throw fail(message(e), false);
-    }
-  }
   // From here the driver may not write to this field (filledFieldRefusal).
   session.filledField(inTarget, hostOf(url) ?? "", backend);
   try {
-    await on(FOCUS);
+    await hideField(on);
     if (submit) await on(WATCH);
   } catch (e) {
     throw fail(message(e), false);
@@ -487,7 +500,7 @@ export const writesNode = (method: unknown) => typeof method === "string" && NOD
 
 /** Why a sealed session refused a write it couldn't place: the node couldn't tell which element it is for. */
 export const unplacedWrite = (method: unknown) =>
-  `${String(method)} was refused: this browser session filled a login from 1Password, and the node couldn't tell which element this write is for, so it didn't make it. Try again; if it keeps failing, look the element up again (agent-browser snapshot -i).`;
+  `${String(method)} was refused: this browser session filled a protected field, and the node couldn't tell which element this write is for, so it didn't make it. Try again; if it keeps failing, look the element up again (agent-browser snapshot -i).`;
 
 /**
  * Why a session that filled a credential refuses the driver's `command`, if it writes to a field it filled: whatever
@@ -512,7 +525,7 @@ export async function filledFieldRefusal(session: Session, command: { method?: u
   if (typeof backend !== "number") return unknown;
   const target = driver === undefined ? undefined : session.driverTarget(driver);
   return session.isFilledField(target, backend)
-    ? `${method} is off on this field: this browser session filled it from 1Password, and nothing may change it until the session ends.`
+    ? `${method} is off on this field: this browser session filled it, and nothing may change it until the session ends.`
     : undefined;
 }
 

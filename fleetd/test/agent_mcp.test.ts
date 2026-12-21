@@ -11,6 +11,14 @@ const refusal = (fn: () => unknown) => {
 };
 
 describe("agent-mcp", () => {
+  test("fill_variable takes a name and a selector, not a value", () => {
+    const args = { name: "API_KEY", target: "#key", submit: false };
+    for (const role of ["lead", "worker"] as const) {
+      expect(callOf(role, "fill_variable", args)).toEqual({ op: "fill_variable", ...args });
+      expect(refusal(() => callOf(role, "fill_variable", { ...args, value: "canary" }))).toContain("unknown field");
+    }
+  });
+
   test("spawn_agent accepts just the three computer sizes without forcing placement", () => {
     const input = { workstreamId: "W1", title: "Check the browser", prompt: "Run the benchmark" };
     expect(callOf("lead", "spawn_agent", input)).not.toHaveProperty("size");

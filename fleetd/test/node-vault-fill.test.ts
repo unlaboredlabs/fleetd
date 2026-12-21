@@ -68,7 +68,7 @@ test("an item's site is its host or a subdomain, never a look-alike or a shared 
   expect(addressValue("street", ADDRESS)).toBe("12 Canary Lane\nFlat 3b");
 });
 
-type Item = { itemId: string; label: string; kind: "login" | "address"; sites: string[]; fields: Record<string, string> };
+type Item = { itemId: string; label: string; kind: "login" | "address" | "env"; sites: string[]; fields: Record<string, string> };
 
 /** A fake hub's vault: `vault_fill` sealed to the node's box key for items on the page's site (or, `lenient`, for any
  * page: a hub the node mustn't trust blindly), `vault_filled` kept, `vault_items` listed. */
@@ -139,6 +139,10 @@ pay.onclick = () => card.contentWindow.postMessage({ pay: true }, '*');
 addEventListener('message', (e) => { if (e.data && e.data.ready) document.title = 'Checkout ready'; if (e.data && e.data.charged) document.title = 'Paid'; });
 </script></body></html>`);
       }
+      if (path === "/variable") {
+        return html(`<style>body{margin:0;background:black}input{width:100%;height:50vh;box-sizing:border-box;border:0;background:white;color:black;font:40px monospace}</style>
+          <input id=key oninput="this.defaultValue=this.value;this.removeAttribute('style');this.removeAttribute('data-fleetd-filled')">`);
+      }
       if (path === "/names") {
         return html(`<html><head><title>Names</title></head><body><form method=post action=/named>
 <input name=first autocomplete=given-name><input name=last autocomplete=family-name>
@@ -163,6 +167,66 @@ addEventListener('message', (e) => { if (e.data && e.data.ready) document.title 
 
 const LOGIN: Item = { itemId: `V${"a".repeat(32)}`, label: "Shop", kind: "login", sites: ["127.0.0.1"], fields: { username: USER, password: PASSWORD, ref: "op://Team/Shop" } };
 const HOME: Item = { itemId: `V${"b".repeat(32)}`, label: "Home", kind: "address", sites: [], fields: ADDRESS };
+
+test.skipIf(!chrome)("a variable reaches only the chosen field; the recorder gets redacted HTML and a blank field in Chrome's video", async () => {
+  const logs = captureLogs();
+  const browser = await rig([]);
+  cleanups.push(browser.done);
+  const { site } = shop();
+  const hub = fakeHub(browser, [{ itemId: "V1", kind: "env", label: "API_KEY", sites: ["127.0.0.1"], fields: { value: PASSWORD } }]);
+  const started = await browser.call("session_start", { purpose: "Set a variable" });
+  const session = browser.broker.live(THREAD)!;
+  const page = session.page()![1];
+  const loaded = Promise.withResolvers<void>();
+  const stop = session.cdp.events((event) => {
+    if (event.sessionId === page && event.method === "Page.loadEventFired") loaded.resolve();
+  });
+  await session.cdp.call(page, "Page.navigate", { url: `${site}/variable` });
+  await loaded.promise;
+  stop();
+  const recording = session.recording!;
+  const trace = spyOn(recording.to, "append");
+  const args = { name: "API_KEY", target: "#key", submit: false };
+  const missing = await browser.call("fill_variable", { ...args, name: "OTHER" });
+  expect(missing.error?.code).toBe("not_found");
+  expect(session.sealed()).toBe(false);
+  const filled = await browser.call("fill_variable", args);
+  expect(filled.result).toMatchObject({ op: "fill_variable", message: expect.stringContaining("API_KEY") });
+  expect(session.sealed()).toBe(true);
+  expect(hub.asked.at(-1)).toMatchObject({ item: "API_KEY", field: "value", page: site });
+  expect(hub.filled).toMatchObject([{ ok: true, typed: true }]);
+  await session.flushCaptures();
+  const dom = trace.mock.calls.filter(([file]) => file === "dom").at(-1)?.[1];
+  expect(dom).toContain("***filled***");
+  expect(dom).not.toContain("<input");
+  const agent = await driver(String(started.result!.cdp));
+  cleanups.push(agent.close);
+  const read = await agent.send("Runtime.evaluate", { expression: "document.querySelector('#key').value" }, await agent.page());
+  expect(read.error).toBeDefined();
+  const evaluate = async (expression: string) => {
+    const evaluated = await session.cdp.call(page, "Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
+    return (evaluated.result as { value: unknown }).value;
+  };
+  expect(await evaluate("document.querySelector('#key').value")).toBe(PASSWORD);
+  await session.cdp.call(page, "Page.stopScreencast");
+  const video = Promise.withResolvers<Uint8Array>();
+  const original = recording.to;
+  recording.to = { ...original, video: { frame: video.resolve, tick() {}, async finish() { return undefined; } } };
+  await session.cdp.call(page, "Page.startScreencast", { format: "jpeg", quality: 70 });
+  const frame = Buffer.from(await video.promise).toString("base64");
+  recording.to = original;
+  const pixels = await evaluate(`(async () => {
+    const image = new Image();
+    image.src = 'data:image/jpeg;base64,${frame}';
+    await image.decode();
+    const canvas = new OffscreenCanvas(image.width, image.height).getContext('2d');
+    canvas.drawImage(image, 0, 0);
+    const field = canvas.getImageData(20, image.height / 8, image.width - 40, image.height / 4);
+    return [field.data.every(channel => channel > 245), canvas.getImageData(20, image.height * .75, 1, 1).data[0] < 10];
+  })()`);
+  expect(pixels).toEqual([true, true]);
+  expectClean("result, logs, recording and driver", JSON.stringify([filled, logs.text(), trace.mock.calls, agent.got, browser.link.calls]));
+});
 
 test.skipIf(!chrome)("a vault login fills on its own site from the hub's sealed value, and never reaches the agent, the recording, the hub or the logs", async () => {
   const logs = captureLogs();

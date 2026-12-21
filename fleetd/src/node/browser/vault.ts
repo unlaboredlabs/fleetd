@@ -52,7 +52,7 @@ export const maskName = (label: string, field: string) => `vault:${label}/${fiel
 export type VaultFilled = { itemId: string; label: string; auditId: number; plain: VaultFillPlain };
 
 /** What a fill names: a vault item (id or label) or, for one release, the `op://` reference it was imported from. */
-export type VaultAsk = { item?: string; ref?: string; field: "username" | "password" | "otp" | "address"; page: string; frame?: string };
+export type VaultAsk = { item?: string; ref?: string; field: "username" | "password" | "otp" | "address" | "value"; page: string; frame?: string };
 
 /** Whether the hub's refusal of a `ref` fill means "not in the vault": the item was never imported, or the hub has no
  * vault yet. Only then does a `ref` fill fall back to 1Password. */

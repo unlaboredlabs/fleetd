@@ -10,7 +10,7 @@
 //   checkouts embed (Stripe, Adyen, Braintree, ...; cross-origin, so the node attaches to them itself). Each filled
 //   field shows dots and a blur. The details pass only the node's own connection to the browser.
 import { ToolError } from "../../shared/errors.ts";
-import { FOCUS, HIDE, pageUrl, scrubbed, seal } from "./credentials.ts";
+import { hideField, pageUrl, scrubbed, seal } from "./credentials.ts";
 import type { BrowserBroker as Broker } from "./broker.ts";
 import { type Card, hostOf, overHttps } from "./logins.ts";
 import { PAUSED, type Session } from "./session.ts";
@@ -406,6 +406,11 @@ export async function fillCard(session: Session, card: Card, allowed: (url: stri
         const backend = (described.node as { backendNodeId?: unknown } | undefined)?.backendNodeId;
         if (typeof backend === "number") session.filledField(doc.target, hostOf(url) ?? "", backend);
       } catch {}
+      try {
+        await hideField(on);
+      } catch (e) {
+        throw err(e);
+      }
       if (about.tag === "select") {
         typed = true;
         let picked: Record<string, unknown>;
@@ -421,12 +426,6 @@ export async function fillCard(session: Session, card: Card, allowed: (url: stri
         }
         if ((picked.result as { value?: unknown } | undefined)?.value === true) filled.push(role);
         continue;
-      }
-      try {
-        await on(HIDE);
-        await on(FOCUS);
-      } catch (e) {
-        throw err(e);
       }
       typed = true;
       // The one copy of the detail the node makes for the page. A frame in another process takes its input through its

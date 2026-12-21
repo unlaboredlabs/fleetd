@@ -397,6 +397,11 @@ export class Session implements GuardSession {
     if (typeof root !== "number") return;
     const outer = (await this.cdp.call(page[1], "DOM.getOuterHTML", { nodeId: root })) as { outerHTML?: unknown };
     let html = typeof outer.outerHTML === "string" ? outer.outerHTML : "";
+    if (html.includes("data-fleetd-filled")) {
+      html = new HTMLRewriter().on("[data-fleetd-filled]", {
+        element(field) { field.replace("***filled***"); },
+      }).transform(html);
+    }
     const info = ((await this.cdp.call(undefined, "Target.getTargetInfo", { targetId: page[0] }).catch(() => ({}))) ?? {}) as {
       targetInfo?: { url?: unknown; title?: unknown };
     };
