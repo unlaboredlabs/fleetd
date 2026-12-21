@@ -14,7 +14,9 @@ installSqlCounter();
 
 import type { Caller } from "../src/hub/api/registry.ts";
 import { Registry } from "../src/hub/api/registry.ts";
+import { chat } from "../src/hub/chat/index.ts";
 import { fillStep } from "../src/hub/chat/find.ts";
+import { resumeIntros } from "../src/hub/projects/intro.ts";
 import { projectChanges } from "../src/hub/orders/index.ts";
 import { listSql, TaskRecords } from "../src/hub/tasks/records.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
@@ -271,5 +273,14 @@ describe("hot reads", () => {
     );
     expect(threadPlan).toContain("SEARCH threads");
     expect(threadPlan).not.toContain("SCAN threads");
+  });
+
+  test("resuming intros and handing off questions probe only project additions and the departing member's messages", async () => {
+    const intros = await countSql(() => resumeIntros(seeded.hub, MACHINE));
+    const handoff = await countSql(() => chat(seeded.hub).handOn({ personId: "former", name: "Former" }, owner.person!));
+    expect(handoff.value).toEqual([]);
+    const plans = (counts: Map<string, number>) => [...counts.keys()].map(planText).join(" | ");
+    expect(plans(intros.bySql)).toContain("events_by_type (type=?)");
+    expect(plans(handoff.bySql)).toContain("chat_messages_for_person (<expr>=?)");
   });
 });

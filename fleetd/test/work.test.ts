@@ -5,6 +5,7 @@ import type { Hub } from "../src/hub/api/hub.ts";
 import type { Caller } from "../src/hub/api/registry.ts";
 import { events } from "../src/hub/store/events.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
+import { changeRecords } from "../src/hub/train/index.ts";
 import { work } from "../src/hub/work/index.ts";
 import { start } from "../src/hub/work/loops.ts";
 import { type WorkScope } from "../src/hub/work/store.ts";
@@ -46,6 +47,35 @@ function task(hub: Hub, r: ProjectRef, title: string, extra: Partial<Task> = {})
 }
 
 const ids = (answer: any) => answer.matches.map((m: any) => [m.item.id, m.strength]);
+
+test("in-flight work keeps the newest 200 changes before filtering and reflects changes to a warm view", () => {
+  const { hub } = rig();
+  work(hub).bindProject(shopRef, shop);
+  const records = changeRecords(hub);
+  const add = (prNumber: number, state: "queued" | "merged" | "refused") => records.create({
+    changeId: `X${prNumber}`,
+    projectRef: shopRef,
+    workstreamId: "W1",
+    branch: `feature-${prNumber}`,
+    repo: "acme/shop",
+    prNumber,
+    prUrl: `https://github.com/acme/shop/pull/${prNumber}`,
+    headSha: SHA,
+    state,
+    reviews: [],
+    createdAt: AT,
+    updatedAt: AT,
+  });
+  add(1, "queued");
+  add(2, "refused");
+  for (let number = 3; number <= 200; number++) add(number, "merged");
+  const latest = add(201, "queued");
+  const current = () => work(hub).inFlightStored(shop).map((item) => [item.id, item.state]);
+  expect(current()).toEqual([["X201", "queued"], ["X2", "refused"]]);
+  expect(current()).toEqual([["X201", "queued"], ["X2", "refused"]]);
+  records.put({ ...latest, state: "merged" });
+  expect(current()).toEqual([["X2", "refused"]]);
+});
 
 test("an exact match is taken, and only a human key claims it anyway", async () => {
   const k = rig();
