@@ -2,8 +2,6 @@ import { DMG, RELEASES, dmgThere } from "./download-mac.mjs";
 
 const MEDIA = "https://media.unlabored.net";
 const REVALIDATE = "public, max-age=0, must-revalidate";
-const IMMUTABLE = "public, max-age=31536000, immutable";
-const isImmutable = (p) => /^\/docs\/_astro\//u.test(p) || /^\/docs\/pagefind\/.*\.(?:pf_meta|pf_fragment|pf_index)$/u.test(p);
 const SECURITY = {
   "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://media.unlabored.net; media-src 'self' https://media.unlabored.net; font-src 'self' data:; connect-src 'self' https://accounts.fleetd.dev; worker-src 'self' blob:; frame-ancestors 'self'; base-uri 'self'; form-action 'self'; object-src 'none'; upgrade-insecure-requests",
   "x-content-type-options": "nosniff",
@@ -103,7 +101,7 @@ async function asset(request, assets, pathname) {
   else if (target.pathname.endsWith(".xml")) headers.set("content-type", "application/xml");
   else if (target.pathname.endsWith(".ico")) headers.set("content-type", "image/vnd.microsoft.icon");
   else if (!headers.has("content-type")) headers.set("content-type", "application/octet-stream");
-  headers.set("cache-control", response.status === 200 && isImmutable(target.pathname) ? IMMUTABLE : REVALIDATE);
+  headers.set("cache-control", REVALIDATE);
   if (response.status === 200) {
     headers.set("accept-ranges", "bytes");
     const validator = request.headers.get("if-range");

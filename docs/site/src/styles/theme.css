@@ -438,7 +438,7 @@ footer .meta {
   font-size: 0.75rem;
 }
 
-/* Search modal shell; Pagefind UI styles load lazily with search-ui.css when the modal opens. */
+/* Search modal shell (Search.astro wires directly to Pagefind's JS engine on open). */
 site-search dialog {
   border-color: var(--sl-color-hairline);
   border-radius: 10px;
