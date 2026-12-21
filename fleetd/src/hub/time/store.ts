@@ -3,6 +3,7 @@
 // roll-ups and cursor commit together.
 import type { Database, SQLQueryBindings } from "bun:sqlite";
 import type { Category, SpanExtra, SpanKind } from "../../shared/contracts.ts";
+import { runCountingRows } from "../store/db.ts";
 import { categoryCode, categoryOf, categoryOfCode, kindCode, kindOf, statusCode, statusOf } from "./kinds.ts";
 import { isDetail, type Row } from "./model.ts";
 import { DAY, DEFAULT_RETENTION_DAYS, family, type Filter, HOUR, type Meta, type NewSpan, normalize, PRUNE_BATCH, ROLLUP_DAYS, type Share, type Wrote } from "./spans.ts";
@@ -190,9 +191,9 @@ export function prune(c: Database, nowMs: number): boolean {
   c.query("DELETE FROM time_digests WHERE hour < ?1").run(cutHour);
   c.query("DELETE FROM time_hours WHERE hour < ?1").run(cutHour);
   if (c.query("SELECT 1 FROM time_spans WHERE start_ms >= ?1 AND start_ms < ?2 LIMIT 1").get(cutHour * HOUR, cutoff)) resetHours(c, [cutHour]);
-  const n = c
-    .query("DELETE FROM time_spans WHERE id IN (SELECT id FROM time_spans WHERE start_ms < ?1 ORDER BY start_ms LIMIT ?2)")
-    .run(cutoff, PRUNE_BATCH).changes;
+  const n = runCountingRows(c,
+    "DELETE FROM time_spans WHERE id IN (SELECT id FROM time_spans WHERE start_ms < ?1 ORDER BY start_ms LIMIT ?2)",
+    cutoff, PRUNE_BATCH);
   c.query(
     `DELETE FROM time_labels WHERE id IN (SELECT l.id FROM time_labels l
        WHERE NOT EXISTS (SELECT 1 FROM time_spans s WHERE s.label_id = l.id) LIMIT ?1)`,
