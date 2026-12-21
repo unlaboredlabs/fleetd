@@ -157,53 +157,93 @@ function carry(table: string, raw: Raw, s: Sealing | undefined): HubExportRow | 
   return row;
 }
 
+/** Fast serializer for plain tables when every value in `raw` is already a JSON-ready SQLite primitive. */
+function fastPlainLine(raw: Raw): string | undefined {
+  for (const k in raw) {
+    const v = raw[k];
+    if (v !== null && typeof v !== "string" && typeof v !== "number") return undefined;
+  }
+  return JSON.stringify(raw);
+}
+
+const yieldTick = () => new Promise<void>((resolve) => setImmediate(resolve));
+
 /** Which of a table's rows go in `part`: an SQL condition and its values; undefined for all of them. */
 function partRows(name: string, part: ExportOptions["part"]): { where: string; values: (string | number)[] } | undefined {
   if (part === undefined) return undefined;
   const split = part.tables.includes(name) ? MOVE_HISTORY[name] : undefined;
   if (split === undefined) return part.kind === "core" ? undefined : { where: "0", values: [] };
   const values = Array.from(split.recent.match(/\?/g) ?? [], () => part.cutMs);
-  // A NULL the rule meets is no: the row goes in the history, never in neither file.
-  return { where: part.kind === "core" ? `coalesce((${split.recent}), 0)` : `NOT coalesce((${split.recent}), 0)`, values };
+  // In SQL WHERE, a NULL predicate already excludes the row (same as coalesce(..., 0)); keeping `core` unwrapped lets
+  // SQLite use indexes on split tables, while `history` wraps in coalesce so NULL rows always go into history.
+  return { where: part.kind === "core" ? `(${split.recent})` : `NOT coalesce((${split.recent}), 0)`, values };
 }
+
+type TableInfoCol = { name: string; type: string; pk: number };
 
 /**
  * The highest key a table's rows have, all of them, when it is one INTEGER column: a core without the older rows still
  * gives the cloud's counter the whole table's, so nothing it numbers meets a row its history brings.
  */
-function topKey(conn: Database, name: string): number | undefined {
-  const keys = conn.query<{ name: string; type: string; pk: number }, []>(`PRAGMA table_info(${quoted(name)})`).all().filter((c) => c.pk > 0);
+function topKey(conn: Database, name: string, info: TableInfoCol[]): number | undefined {
+  const keys = info.filter((c) => c.pk > 0);
   if (keys.length !== 1 || keys[0]?.type.toUpperCase() !== "INTEGER") return undefined;
   return conn.query<{ n: number | null }, []>(`SELECT max(${quoted(keys[0].name)}) AS n FROM ${quoted(name)}`).get()?.n ?? undefined;
 }
 
 async function writeTable(conn: Database, tar: TarWriter, name: string, s: Sealing | undefined, skipped: string[], part?: ExportOptions["part"]): Promise<HubExportTable> {
-  const columns = conn.query<{ name: string }, []>(`PRAGMA table_info(${quoted(name)})`).all().map((c) => c.name);
+  const info = conn.query<TableInfoCol, []>(`PRAGMA table_info(${quoted(name)})`).all();
+  const columns = info.map((c) => c.name);
+  const only = partRows(name, part);
+  if (only?.where === "0") {
+    const counted = conn.query<{ seq: number }, [string]>("SELECT seq FROM sqlite_sequence WHERE name = ?").get(name)?.seq;
+    return { name, columns, rows: 0, parts: [], ...(counted === undefined ? {} : { sequence: counted }) };
+  }
   const writer = new PartWriter();
   const parts: HubExportTablePart[] = [];
   let rows = 0;
   let unopened = 0;
-  const put = async (part: { gz: Uint8Array; rows: number } | undefined) => {
-    if (!part) return;
+  const put = async (finished: { gz: Uint8Array; rows: number } | undefined) => {
+    if (!finished) return;
     const path = tablePartPath(name, parts.length + 1);
-    parts.push({ path, rows: part.rows, ...(await tar.entry(path, part.gz.length, part.gz)) });
+    parts.push({ path, rows: finished.rows, ...(await tar.entry(path, finished.gz.length, finished.gz)) });
   };
   const left = ROWS_LEFT_OUT[name];
-  const only = partRows(name, part);
   const where = [...(left ? [`NOT (${left.where})`] : []), ...(only ? [only.where] : [])];
+  const plainTable = name !== "machines" && SEALED[name] === undefined && !(name === VAULT_ITEMS && s);
+  let lastYield = performance.now();
+  let sinceYield = 0;
   for (const raw of conn.query<Raw, (string | number)[]>(`SELECT * FROM ${quoted(name)}${where.length > 0 ? ` WHERE ${where.join(" AND ")}` : ""}`).iterate(...(only?.values ?? []))) {
-    const row = carry(name, raw, s);
-    if (!row) {
-      unopened++;
-      continue;
+    let line: string | undefined;
+    if (plainTable) line = fastPlainLine(raw);
+    if (line === undefined) {
+      const row = carry(name, raw, s);
+      if (!row) {
+        unopened++;
+        continue;
+      }
+      line = JSON.stringify(row);
     }
     rows++;
-    await put(writer.add(row));
+    const finished = writer.addLine(line);
+    if (finished) {
+      await put(finished);
+      await yieldTick();
+      sinceYield = 0;
+      lastYield = performance.now();
+    } else if (++sinceYield >= 1000) {
+      sinceYield = 0;
+      const now = performance.now();
+      if (now - lastYield >= 5) {
+        await yieldTick();
+        lastYield = performance.now();
+      }
+    }
   }
   await put(writer.end());
   if (unopened > 0) skipped.push(`${plural(unopened, "row")} of ${name}: this workspace's keys don't open ${unopened === 1 ? "its secret" : "their secrets"}`);
   const counted = conn.query<{ seq: number }, [string]>("SELECT seq FROM sqlite_sequence WHERE name = ?").get(name)?.seq;
-  const top = only !== undefined && part?.kind === "core" ? topKey(conn, name) : undefined;
+  const top = only !== undefined && part?.kind === "core" ? topKey(conn, name, info) : undefined;
   const sequence = top === undefined ? counted : Math.max(counted ?? 0, top);
   return { name, columns, rows, parts, ...(sequence === undefined ? {} : { sequence }) };
 }

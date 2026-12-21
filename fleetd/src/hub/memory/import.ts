@@ -24,7 +24,7 @@ import { pickProfile } from "../projects/picks.ts";
 import { prompts } from "../prompts/store.ts";
 import { redact } from "../../shared/redact.ts";
 import { changed } from "./calls.ts";
-import { activePeople, Memory, type RememberCall, type You, userTarget, youTarget } from "./index.ts";
+import { activePeople, charCount, Memory, type You, youTarget } from "./index.ts";
 import {
   clean,
   type Distilled,
@@ -136,10 +136,8 @@ export async function importMemory(hub: Hub, you: You, by: string, text: string,
   }
   const entries = parse(reply);
   if (!entries) throw new ToolError("failed", "The model's answer couldn't be read as memory entries. Nothing was added.", "Try again.");
-  const [added, skipped] = write(hub, r, person, entries);
+  const { added, skipped, chars: finalChars, cap } = write(hub, person, entries);
   if (added.length > 0) changed(hub, undefined, undefined, by);
-  const now = memory.read(t);
-  const cap = memory.cap(t);
   const full = skipped.filter((s) => s.why === "full").length;
   const next =
     added.length === 0 && full === 0
@@ -147,63 +145,41 @@ export async function importMemory(hub: Hub, you: You, by: string, text: string,
       : full === 0
         ? `Added ${added.length} to your memory.`
         : `Added ${added.length} to your memory; ${full} more didn't fit under its cap of ${cap} characters (skipped, why full). Trim your memory, then import again to add them.`;
-  return { prompt: exportPrompt(hub), added, skipped, chars: [...now].length, cap, next };
+  return { prompt: exportPrompt(hub), added, skipped, chars: finalChars, cap, next };
 }
 
-/** Writes `entries` to the person's own memory as `remember` writes them, the more lasting kinds first. */
-function write(hub: Hub, r: ProjectRef, person: PersonId | undefined, entries: Distilled[]): [MemoryImported[], MemorySkipped[]] {
+/** Writes `entries` to the person's own memory as `remember` writes them, the more lasting kinds first, in one atomic write. */
+function write(
+  hub: Hub,
+  person: PersonId | undefined,
+  entries: Distilled[],
+): { added: MemoryImported[]; skipped: MemorySkipped[]; chars: number; cap: number } {
   const sorted = entries.map((e, i) => [e, i] as const).sort((a, b) => rank(a[0].kind) - rank(b[0].kind) || a[1] - b[1]);
   const memory = Memory.of(hub);
-  const t = userTarget(person);
-  const added: MemoryImported[] = [];
   const skipped: MemorySkipped[] = [];
-  const seen: string[] = [];
+  const seen = new Set<string>();
   const skip = (text: string, why: MemoryImportSkip) => {
     if (entryOk(text)) skipped.push({ text, why });
   };
+  const ready: { text: string; replaces?: string; norm: string; secret?: string }[] = [];
   for (const [e] of sorted) {
-    if (added.length >= IMPORT_ENTRIES_MAX) break;
     const text = clean(e.text);
-    if (!text || seen.includes(same(text))) continue;
-    seen.push(same(text));
+    if (!text) continue;
+    const norm = same(text);
+    if (seen.has(norm)) continue;
+    seen.add(norm);
     const redacted = redact(text);
     if (redacted !== text) {
-      skip(redacted, "secret");
-      continue;
-    }
-    if (memory.read(t).split("\n").some((l) => same(l) === same(text))) {
-      skip(text, "duplicate");
+      ready.push({ text, norm, secret: redacted });
       continue;
     }
     if (!entryOk(text)) continue;
     const old = e.replaces === undefined ? undefined : clean(e.replaces);
-    const call: RememberCall = { scope: "user", text, ...(old && entryOk(old) ? { replaces: old } : {}) };
-    let wrote: ReturnType<Memory["remember"]> | ToolError;
-    const attempt = (c: RememberCall) => {
-      try {
-        return memory.remember(r, person, c);
-      } catch (error) {
-        if (error instanceof ToolError) return error;
-        throw error;
-      }
-    };
-    wrote = attempt(call);
-    // The entry it names isn't there as quoted: it goes in as a new one.
-    if (wrote instanceof ToolError && call.replaces !== undefined) {
-      const { replaces: _, ...plain } = call;
-      wrote = attempt(plain);
-    }
-    if (wrote instanceof ToolError) {
-      if (wrote.code === "invalid") {
-        skip(text, "full");
-        continue;
-      }
-      throw wrote;
-    }
-    if (wrote.item) added.push({ text: wrote.item.text, ...(wrote.item.replaced === undefined ? {} : { replaced: wrote.item.replaced }) });
-    else skip(text, "duplicate");
+    ready.push({ text, norm, ...(old && entryOk(old) ? { replaces: old } : {}) });
   }
-  return [added, skipped.slice(0, IMPORT_ENTRIES_MAX)];
+  const result = memory.importUserEntries(person, ready, same, IMPORT_ENTRIES_MAX);
+  for (const s of result.skipped) skip(s.text, s.why);
+  return { added: result.added, skipped: skipped.slice(0, IMPORT_ENTRIES_MAX), chars: result.chars, cap: result.cap };
 }
 
 /**
@@ -223,7 +199,7 @@ export function registerImportAndRefresh(tools: Registry): void {
         prompt: exportPrompt(hub),
         added: [],
         skipped: [],
-        chars: t ? [...memory.read(t)].length : 0,
+        chars: t ? charCount(memory.read(t)) : 0,
         cap: t ? memory.cap(t) : memory.caps.user,
         next: "Copy the prompt into your other assistant, then call again with its answer as text.",
       };

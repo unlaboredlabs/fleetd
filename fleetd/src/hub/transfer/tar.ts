@@ -2,7 +2,6 @@
 // and read as a stream, an entry at a time: neither side holds more than the chunk in its hands. The reader is
 // strict, since the file is a contract and every byte of it is checked: only plain files, each header's checksum,
 // zero padding, and nothing but zeros after the end.
-import { createHash } from "node:crypto";
 
 export const BLOCK = 512;
 /** The largest size ustar's octal field holds; larger ones are written base-256, as GNU tar and pax readers do. */
@@ -13,7 +12,13 @@ export class TarError extends Error {}
 
 const pad = (size: number) => (BLOCK - (size % BLOCK)) % BLOCK;
 const zeros = (n: number) => new Uint8Array(n);
-const isZero = (b: Uint8Array) => b.every((x) => x === 0);
+const ZERO_PAD = new Uint8Array(BLOCK);
+const ZERO_END = new Uint8Array(2 * BLOCK);
+const EMPTY = new Uint8Array(0);
+function isZero(b: Uint8Array): boolean {
+  for (let i = 0; i < b.length; i++) if (b[i] !== 0) return false;
+  return true;
+}
 
 function octal(block: Uint8Array, at: number, len: number, value: number): void {
   block.set(Buffer.from(`${value.toString(8).padStart(len - 1, "0")}\0`, "ascii"), at);
@@ -86,30 +91,37 @@ export class TarWriter {
    */
   async entry(path: string, size: number, body: Body): Promise<Written> {
     await this.write(tarHeader(path, size));
-    const hash = createHash("sha256");
-    let left = size;
-    const chunks = body instanceof Uint8Array ? [body] : body;
-    for await (const chunk of chunks) {
-      if (left === 0) break;
-      const part = chunk.length > left ? chunk.subarray(0, left) : chunk;
+    const hash = new Bun.CryptoHasher("sha256");
+    if (body instanceof Uint8Array) {
+      if (body.length < size) throw new TarError(`${path} ended ${size - body.length} bytes short`);
+      const part = body.length > size ? body.subarray(0, size) : body;
       hash.update(part);
-      await this.write(part);
-      left -= part.length;
+      if (part.length > 0) await this.write(part);
+    } else {
+      let left = size;
+      for await (const chunk of body) {
+        if (left === 0) break;
+        const part = chunk.length > left ? chunk.subarray(0, left) : chunk;
+        hash.update(part);
+        await this.write(part);
+        left -= part.length;
+      }
+      if (left > 0) throw new TarError(`${path} ended ${left} bytes short`);
     }
-    if (left > 0) throw new TarError(`${path} ended ${left} bytes short`);
-    if (pad(size) > 0) await this.write(zeros(pad(size)));
+    const p = pad(size);
+    if (p > 0) await this.write(ZERO_PAD.subarray(0, p));
     return { bytes: size, sha256: hash.digest("hex") };
   }
 
   async end(): Promise<void> {
-    await this.write(zeros(2 * BLOCK));
+    await this.write(ZERO_END);
   }
 }
 
 /** Hands out a stream's bytes in the sizes asked for. */
 class Feed {
   private readonly it: AsyncIterator<Uint8Array>;
-  private held: Uint8Array = zeros(0);
+  private held: Uint8Array = EMPTY;
   private done = false;
 
   constructor(source: AsyncIterable<Uint8Array>) {
