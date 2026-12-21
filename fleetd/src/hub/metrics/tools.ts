@@ -11,6 +11,7 @@ import { allows } from "../auth/index.ts";
 import { requireRole } from "../api/grants.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Caller, Registry } from "../api/registry.ts";
+import { tableVersion } from "../store/table_version.ts";
 import { isoMs, parseMs } from "../store/time.ts";
 import { cursor as readCursor } from "../time/store.ts";
 import * as compute from "./compute.ts";
@@ -122,6 +123,10 @@ const readsEverywhere = (caller: Caller) => caller.revokedAt === undefined && ca
 
 /** Lightweight per-hub cache of `metrics_get` answers, invalidated whenever metric tables or source freshness change. */
 const metricsCache = new WeakMap<Hub, Map<string, { sig: string; repos: string[]; out: MetricsGetOutput }>>();
+const historyVersion = tableVersion("metrics", [
+  "metric_merges", "metric_touches", "metric_pipeline", "metric_review_changes", "metric_reviews", "metric_findings", "metric_escapes",
+  "metric_identities", "changes", "trains", "metric_project_repos", "metric_repos", "time_settings",
+]);
 
 function callerScopeKey(caller: Caller): string {
   if (readsEverywhere(caller)) return "*";
@@ -132,41 +137,6 @@ function callerScopeKey(caller: Caller): string {
 }
 
 function metricsSignature(hub: Hub, c: Database, stored: store.RepoRow[], knownSince: number | undefined, now: number): string {
-  const stats = c
-    .query<
-      {
-        m: string;
-        t: string;
-        p: string;
-        rc: string;
-        rv: string;
-        rf: string;
-        re: string;
-        ids: string;
-        ch: string;
-        tr: string;
-        mpr: string;
-      },
-      []
-    >(
-      `SELECT
-         (SELECT COUNT(*) || ',' || COALESCE(SUM(CASE WHEN route = 'train' THEN 1 WHEN route = 'skipped' THEN 2 ELSE 0 END), 0)
-            || ',' || COALESCE(SUM(requested_ms), 0) || ',' || COALESCE(SUM(review_passed_ms), 0)
-            || ',' || COALESCE(SUM(merged_ms), 0) || ',' || COALESCE(SUM(additions), 0) || ',' || COALESCE(SUM(deletions), 0)
-            || ',' || COUNT(change_id) || ',' || COUNT(workstream_id) FROM metric_merges) AS m,
-         (SELECT COUNT(*) || ',' || COALESCE(MAX(at_ms), 0) || ',' || COALESCE(SUM(credit_ms), 0) || ',' || COALESCE(SUM(end_ms), 0) FROM metric_touches) AS t,
-         (SELECT COUNT(*) || ',' || COALESCE(SUM(known), 0) || ',' || COALESCE(SUM(review_ms + back_ms + queue_ms + ci_ms + merge_ms), 0)
-            || ',' || COALESCE(SUM(conflicts + red_ci + reviews + blocking), 0) FROM metric_pipeline) AS p,
-         (SELECT COUNT(*) || ',' || COALESCE(SUM(panel), 0) || ',' || COALESCE(SUM(reviews), 0) || ',' || COALESCE(SUM(checked), 0) FROM metric_review_changes) AS rc,
-         (SELECT COUNT(*) || ',' || COALESCE(SUM(verdicts), 0) || ',' || COALESCE(SUM(blocking), 0) || ',' || COALESCE(SUM(tokens), 0) FROM metric_reviews) AS rv,
-         (SELECT COUNT(*) || ',' || COALESCE(SUM(blocking), 0) || ',' || COUNT(outcome) FROM metric_findings) AS rf,
-         (SELECT COUNT(*) || ',' || COALESCE(SUM(flagged), 0) || ',' || COALESCE(MAX(found_ms), 0) FROM metric_escapes) AS re,
-         (SELECT COUNT(*) || ',' || COALESCE(GROUP_CONCAT(identity || ':' || src, ','), '') FROM (SELECT identity, src FROM metric_identities ORDER BY identity)) AS ids,
-         (SELECT COUNT(*) || ',' || COALESCE(MAX(rowid), 0) FROM changes) AS ch,
-         (SELECT COUNT(*) || ',' || COALESCE(MAX(rowid), 0) FROM trains) AS tr,
-         (SELECT COUNT(*) || ',' || COALESCE(MAX(checked_ms), 0) FROM metric_project_repos) AS mpr`,
-    )
-    .get();
   const fresh = hub.peek<Fresh>("status_fresh");
   const repoSig = stored
     .map((r) => `${r.repo}:${r.host}:${r.defaultBranch ?? ""}:${r.lastOkMs ?? ""}:${r.lastError ?? ""}:${r.backfilledMs ?? ""}:${r.partlyRead ? 1 : 0}`)
@@ -179,7 +149,7 @@ function metricsSignature(hub: Hub, c: Database, stored: store.RepoRow[], knownS
     })
     .filter(Boolean)
     .join(";");
-  return `v${store.metricsVersion(c)}|${stats?.m}|${stats?.t}|${stats?.p}|${stats?.rc}|${stats?.rv}|${stats?.rf}|${stats?.re}|${stats?.ids}|${stats?.ch}|${stats?.tr}|${stats?.mpr}|${knownSince ?? ""}|${repoSig}|${freshSig}`;
+  return `${historyVersion(c)}|${knownSince ?? ""}|${repoSig}|${freshSig}`;
 }
 
 export async function metricsGet(hub: Hub, caller: Caller, input: import("../../shared/contracts.ts").MetricsGetInput): Promise<MetricsGetOutput> {
