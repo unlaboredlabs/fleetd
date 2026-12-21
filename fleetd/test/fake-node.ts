@@ -44,9 +44,9 @@ export class FakeNode {
   private inflater = new Inflater(64 << 20);
   private queue: Promise<void> = Promise.resolve();
 
-  constructor(url: string, readonly options: FakeNodeOptions = {}) {
+  constructor(url: string | WebSocket, readonly options: FakeNodeOptions = {}) {
     this.key = options.key ?? nodeKey();
-    this.ws = new WebSocket(url);
+    this.ws = typeof url === "string" ? new WebSocket(url) : url;
     this.ws.binaryType = "arraybuffer";
     this.closed = new Promise((resolve) => this.ws.addEventListener("close", (e) => resolve({ code: e.code, reason: e.reason })));
     this.ws.addEventListener("message", (e) => {
