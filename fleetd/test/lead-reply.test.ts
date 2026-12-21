@@ -108,6 +108,20 @@ test("rapid A and B: a reply for A alone leaves B waiting, and B gets its own re
   expect(leadBubbles()).toHaveLength(2);
 });
 
+test("quotes name the writer only after another person has written in this chat", () => {
+  const { hub } = setup();
+  const messages = chat(hub);
+  const { messageId } = messages.add(bot, { author: "human", person: ada, text: "Which queue?" }).message;
+  const quote = () => messages.add(bot, { author: "lead", text: `[${messageId}] The managed queue.` }).message.answers;
+  const sam = { personId: "sam", name: "Sam" };
+  messages.add(bot, { author: "human", text: "Why?" });
+  messages.add(bot, { author: "human", person: sam, text: "Imported", history: "lead_message" });
+  messages.add(PROJECT, { author: "human", person: sam, text: "Different chat" });
+  expect(quote()).toEqual({ messageId, quote: "Which queue?" });
+  messages.add(bot, { author: "human", person: sam, text: "And when?" });
+  expect(quote()).toEqual({ messageId, quote: "Which queue?", by: "Ada" });
+});
+
 test("a message still queued for the model is never claimed, by name or by default", async () => {
   const { hub, say, reply, open, leadBubbles } = setup();
   const a = await say("Recommendation on the queue?");

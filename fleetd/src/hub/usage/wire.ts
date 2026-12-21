@@ -140,8 +140,11 @@ const MARKER_WHERE = `type IN ('thread.usage_limited', 'usage.breaker', 'usage.r
 const REPLAY_SQL = `SELECT seq, type, machine_id AS machineId, ${TID_EXPR} AS threadId, json_extract(data, '$.at') AS at,
     ${UA_EXPR} AS usageAccount,
     ${MODEL_EXPR} AS model,
-    CASE WHEN ${MARKER_WHERE} THEN data END AS full
-  FROM events
+    CASE WHEN seq IN (
+      SELECT seq FROM events INDEXED BY events_usage_markers
+      WHERE (${MARKER_WHERE}) AND seq > ?1 ORDER BY seq LIMIT ?2
+    ) THEN data END AS full
+  FROM events INDEXED BY events_usage_pages
   WHERE type IN (${REPLAY_TYPES}) AND seq > ?1 ORDER BY seq LIMIT ?2`;
 
 function replayPage(hub: Hub, after: number, limit: number): WaitResult {

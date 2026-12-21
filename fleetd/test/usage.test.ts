@@ -489,7 +489,7 @@ describe("the hub's tools and lead call", () => {
       }
 
       const fast = usage(hub);
-      await fast.drain();
+      await fast.serve(AbortSignal.abort());
 
       // Reference replay: feed every event from events.page() into a clean UsageState using the same account map.
       const ref = new UsageState();

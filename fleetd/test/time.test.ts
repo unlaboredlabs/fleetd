@@ -117,6 +117,30 @@ test("cached Time reads see writes on either connection and forget rolled-back c
   }
 });
 
+test("cached Time totals follow the narrowed scope when a day's work moves between machines", () => {
+  const { hub, done } = testHub();
+  const reader = new Database(hub.db.path!, { readonly: true });
+  const writer = hub.db.conn;
+  const now = hub.clock.now();
+  const day = Math.floor(now / DAY) - 1;
+  const since = new Date(day * DAY).toISOString();
+  const read = (machineId: string) => answer(reader, {
+    tool: "time_breakdown", caller: caller("read"), now,
+    input: { scope: { kind: "fleet" }, filters: { machineId }, since },
+  });
+  try {
+    writer.query("INSERT INTO time_rollups VALUES (?, 'machine', 'devbox', 1, 10, 500, 1)").run(day);
+    expect(read("devbox")).toMatchObject({ agentMs: 500 });
+    expect(read("other")).toMatchObject({ agentMs: 0 });
+    writer.run("UPDATE time_rollups SET scope_id = 'other' WHERE scope = 'machine'");
+    expect(read("devbox")).toMatchObject({ agentMs: 0 });
+    expect(read("other")).toMatchObject({ agentMs: 500 });
+  } finally {
+    reader.close();
+    done();
+  }
+});
+
 test("thread_window needs read on the machine, and says why it can't reach an offline one", async () => {
   const { hub, done } = testHub();
   const tools = new Registry();

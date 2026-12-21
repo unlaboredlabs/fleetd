@@ -137,11 +137,11 @@ export async function fill(hub: Hub): Promise<void> {
 function bounded(conn: Database, r: ProjectRef, q: FindQuery): FindQuery {
   if ((q.sinceMs === undefined) === (q.untilMs === undefined)) return q;
   const edge = conn
-    .query<{ lo: number | null; hi: number | null }, [string, string]>(
-      "SELECT MIN(created_ms) AS lo, MAX(created_ms) AS hi FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2",
+    .query<{ at: number | null }, [string, string]>(
+      `SELECT ${q.sinceMs === undefined ? "MIN" : "MAX"}(created_ms) AS at FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2`,
     )
     .get(r.machineId, r.projectId);
-  return q.sinceMs === undefined ? { ...q, sinceMs: edge?.lo ?? 0 } : { ...q, untilMs: (edge?.hi ?? q.sinceMs!) + 1 };
+  return q.sinceMs === undefined ? { ...q, sinceMs: edge?.at ?? 0 } : { ...q, untilMs: (edge?.at ?? q.sinceMs) + 1 };
 }
 
 /** The MATCH expression of `q` in `r`'s chat. */
