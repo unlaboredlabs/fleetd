@@ -199,8 +199,11 @@ export async function readWithFacts(q: Read, i: Inputs, cached?: { cutoff: numbe
   const [history, perDay, merges, fleetMs, botMs, personMs, now, keyFallbacks, reviewSpans, recent] = await Promise.all([
     cached?.history ?? counts(q, prevSince, since, cutoff),
     q<Rows["perDay"][number]>(
-      // `+kind`: the time index, never the key on kind, which would read every order there ever was.
-      `SELECT kind, at_ms AS at FROM usage_facts WHERE at_ms >= ?1 AND at_ms < ?2 AND +kind IN ('order', 'failed', 'stopped')`,
+      `WITH RECURSIVE weeks(week) AS (
+         SELECT ?1 / 604800000 UNION ALL SELECT week + 1 FROM weeks WHERE week < ?2 / 604800000
+       )
+       SELECT kind, at_ms AS at FROM weeks CROSS JOIN usage_facts INDEXED BY usage_fact_groups
+       WHERE at_ms / 604800000 = week AND kind IN ('order', 'failed', 'stopped') AND at_ms >= ?1 AND at_ms < ?2`,
       [since, until],
     ),
     q<Rows["merges"][number]>(

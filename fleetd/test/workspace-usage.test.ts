@@ -35,6 +35,10 @@ test("usage counts partial weeks exactly and credits agents to orders from the p
   expect(result.total).toMatchObject({ orders: 0, messages: 3, agents: 3 });
   expect(result.members.find((member) => member.person.personId === "p_maya")?.counts).toMatchObject({ agents: 2, messages: 3 });
   expect(result.members.find((member) => member.person.personId === "p_tom")?.counts.agents).toBe(1);
+  for (const at of [since, since + 7 * 86_400_000, until - 1, until]) insert.run("order", String(at), at, "p_maya", null);
+  const { days } = await call(kit, 30, tz);
+  expect(days.filter((day) => day.orders).map((day) => day.date)).toEqual([days[0]!.date, days[7]!.date, days[29]!.date]);
+  expect(days[29]!.orders).toBe(1);
 });
 
 test("Usage keeps live counters, time and folded history current across page reads and the minute loop", async () => {
@@ -201,6 +205,12 @@ test("workspace_usage reports per-lane Review cost across Claude, Google Antigra
   expect(out.review!.costUsd).toBe(0.3025);
   kit.hub.db.conn.query("UPDATE time_spans SET extra = json_set(extra, '$.costUsd', 0.245) WHERE src_key = 'rev-claude-1'").run();
   expect((await call(kit, 7)).review!.costUsd).toBe(0.4025);
+  kit.hub.db.conn.run("UPDATE time_spans SET role = 'writer' WHERE src_key = 'rev-claude-1'");
+  expect((await call(kit, 7)).review!.runs).toBe(2);
+  kit.hub.db.conn.run("UPDATE time_spans SET role = 'reviewer' WHERE src_key = 'rev-claude-1'");
+  expect((await call(kit, 7)).review!.runs).toBe(3);
+  kit.hub.db.conn.run("DELETE FROM time_spans WHERE src_key = 'rev-claude-1'");
+  expect((await call(kit, 7)).review!.runs).toBe(2);
 });
 
 test("workspace_usage cache invalidates when a merge is reclassified in place", async () => {
