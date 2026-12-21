@@ -48,21 +48,19 @@ export function register(tools: Registry): void {
     if (input.project === undefined) {
       requireRole(caller, "read");
       if (input.allProjects === true) {
-        const st = store(hub);
-        const liveProject = new Map<string, boolean>();
-        const own = s.perBot().filter((srv) => {
-          if (srv.scope.kind !== "project") return false;
-          if (!readable(caller, srv.scope.machineId)) return false;
-          const key = `${srv.scope.machineId}\0${srv.scope.projectId}`;
-          let ok = liveProject.get(key);
-          if (ok === undefined) {
-            const p = st.projectGet({ machineId: srv.scope.machineId, projectId: srv.scope.projectId });
-            ok = p !== undefined && p.archivedAt === undefined;
-            liveProject.set(key, ok);
-          }
-          return ok;
-        });
-        projects = s.withTests(own);
+        const perBot = s.perBot();
+        if (perBot.length === 0) {
+          projects = [];
+        } else {
+          const shown = new Set(
+            store(hub)
+              .projectsShown()
+              .filter((p) => p.archivedAt === undefined && readable(caller, p.machineId))
+              .map((p) => `${p.machineId}\0${p.projectId}`),
+          );
+          const own = perBot.filter((srv) => srv.scope.kind === "project" && shown.has(`${srv.scope.machineId}\0${srv.scope.projectId}`));
+          projects = s.withTests(own);
+        }
       }
     } else {
       requireRole(caller, "read", input.project.machineId);

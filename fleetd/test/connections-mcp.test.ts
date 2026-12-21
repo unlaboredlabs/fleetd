@@ -8,6 +8,7 @@ import type { NodePort } from "../src/hub/link/node_port.ts";
 import { mcpServers } from "../src/hub/mcp_servers/index.ts";
 import { syncAllVault } from "../src/hub/mcp_servers/vault_sync.ts";
 import { pastedLabel, vaultProblem, vaultValue } from "../src/hub/mcp_servers/vault_values.ts";
+import { asked as markErasing } from "../src/hub/project_lead/erase.ts";
 import { setArchived } from "../src/hub/project_lead/store.ts";
 import { vault } from "../src/hub/vault/index.ts";
 import type { McpServer, McpTestResult } from "../src/shared/contracts.ts";
@@ -226,6 +227,11 @@ test("mcp_servers_get with allProjects batches readable unarchived bots and reje
   const otherMachineKey = k.device([{ role: "read", machines: ["other-machine"] }], k.member.personId, "other-only");
   const scoped = await k.call<{ projects?: McpServer[] }>(otherMachineKey, "mcp_servers_get", { allProjects: true });
   expect(scoped.projects).toEqual([]);
+
+  // A bot being deleted (project_erases) leaves allProjects immediately, matching projectsShown().
+  markErasing(k.hub, PROJECT);
+  const afterErase = await k.call<{ projects?: McpServer[] }>(k.ownerDevice, "mcp_servers_get", { allProjects: true });
+  expect(afterErase.projects).toEqual([]);
 
   // Passing both project and allProjects is rejected.
   await expect(k.call(k.ownerDevice, "mcp_servers_get", { project: PROJECT, allProjects: true })).rejects.toMatchObject({ code: "invalid" });

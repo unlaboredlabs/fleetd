@@ -178,7 +178,10 @@ it("batches per-bot MCP server reads into one call on new hubs and falls back on
             const p = (input as { project?: { projectId?: string } } | undefined)?.project;
             return Promise.resolve({ ok: true, output: { global: [], project: p?.projectId === "alpha" ? [ownServer("alpha", "alpha-tool")] : [] } });
           }
-          return Promise.resolve({ ok: true, output: { global: [], project: [], projects: [ownServer("alpha", "alpha-tool")] } });
+          return Promise.resolve({
+            ok: true,
+            output: { global: [], project: [], projects: [ownServer("alpha", "alpha-tool"), ownServer("hidden-bot", "hidden-tool")] },
+          });
         }
         return Promise.resolve({ ok: false, error: { code: "unknown_tool", message: "no" } });
       },
@@ -212,6 +215,9 @@ it("batches per-bot MCP server reads into one call on new hubs and falls back on
   const batchedCalls = await runWith("batched", false);
   expect(batchedCalls).toEqual([{ allProjects: true }]);
   expect(document.body.textContent).toContain("alpha-tool");
+  expect(document.body.textContent).not.toContain("hidden-tool");
+  expect(document.body.textContent).not.toContain("Only hidden-bot");
+  expect(document.querySelectorAll("ul[aria-label='Custom MCP'] > li")).toHaveLength(1);
 
   const legacyCalls = await runWith("legacy", true);
   expect(legacyCalls).toEqual([

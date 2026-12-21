@@ -130,7 +130,11 @@ export function ConnectionsSheet({ onClose, inline = false }: { onClose: () => v
   const bots = useBots();
   const needsFallback = read.data !== undefined && read.data.projects === undefined;
   const fallbackOwn = useFallbackOwn(bots, needsFallback);
-  const own = read.data?.projects ?? fallbackOwn;
+  const visibleBots = new Set(bots.map((b) => `${b.machineId}\0${b.projectId}`));
+  const own =
+    read.data?.projects !== undefined
+      ? read.data.projects.filter((s) => s.scope.kind === "project" && visibleBots.has(`${s.scope.machineId}\0${s.scope.projectId}`))
+      : fallbackOwn;
   const tailnet = useTailnet();
   const signIns = useSignIns();
   const [view, setView] = useState<View>({ kind: "list" });
