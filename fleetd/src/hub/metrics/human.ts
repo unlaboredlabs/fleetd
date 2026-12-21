@@ -95,7 +95,12 @@ export function clip(spans: Iterable<Span>, since: number, until: number): Span[
 
 /** The time spans add to the union, each credited to the source of the touch that added it. */
 export function sessions(spans: Span[], bridgeMs: number): Span[] {
-  const sorted = [...spans].sort((a, b) => a.start - b.start || a.end - b.end);
+  return piecesOf([...spans].sort(byStart), bridgeMs);
+}
+
+const byStart = (a: Span, b: Span) => a.start - b.start || a.end - b.end;
+
+function piecesOf(sorted: Span[], bridgeMs: number): Span[] {
   const out: Span[] = [];
   let end: number | undefined;
   for (const s of sorted) {
@@ -117,10 +122,13 @@ export const total = (pieces: Span[]) => pieces.reduce((sum, p) => sum + (p.end 
 /** The estimate and the low bound over the same spans. */
 export type Minutes = { totalMs: number; lowMs: number };
 
-export const minutes = (spans: Span[]): Minutes => ({
-  totalMs: total(sessions(spans, BRIDGE_MS)),
-  lowMs: total(sessions(spans, 0)),
-});
+export function sessionMinutes(spans: Span[]) {
+  const sorted = [...spans].sort(byStart);
+  const pieces = piecesOf(sorted, BRIDGE_MS);
+  return { pieces, minutes: { totalMs: total(pieces), lowMs: total(piecesOf(sorted, 0)) } };
+}
+
+export const minutes = (spans: Span[]): Minutes => sessionMinutes(spans).minutes;
 
 /** The part of `pieces` inside `[from, to)`. */
 export const within = (pieces: Span[], from: number, to: number) =>

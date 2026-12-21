@@ -17,7 +17,8 @@ import { Registry } from "../src/hub/api/registry.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { fillStep } from "../src/hub/chat/find.ts";
 import { sessions, within, withinSessions } from "../src/hub/metrics/human.ts";
-import { chartTouch, fromJson, touchesSql, upsertTouch } from "../src/hub/metrics/store.ts";
+import { chartTouch, fromJson, touchesSql, upsertMerge, upsertTouch } from "../src/hub/metrics/store.ts";
+import { metricsGet } from "../src/hub/metrics/tools.ts";
 import { erase } from "../src/hub/project_lead/erase.ts";
 import { resumeIntros } from "../src/hub/projects/intro.ts";
 import { badge } from "../src/hub/push/index.ts";
@@ -230,6 +231,30 @@ describe("hot reads", () => {
     }
     const pieces = sessions([{ start: 5, end: 15, source: "chat" }, { start: 18, end: 27, source: "app" }], 5);
     for (const start of [0, 5, 10, 15, 20, 27, 30]) expect(withinSessions(pieces, start, start + 10)).toBe(within(pieces, start, start + 10));
+  });
+
+  test("Factory reuses chart inputs without widening the time range or bot scope, and rereads writes", async () => {
+    const conn = seeded.hub.db.conn;
+    const since = "2001-01-02T00:00:00Z";
+    const start = Date.parse(since);
+    const repo = "github.com/acme/factory";
+    const merge = { ...fill.bot, repo, route: "train", src: "event", mergedMs: start, unitKey: "one", prNumber: 1 };
+    upsertMerge(conn, merge);
+    upsertMerge(conn, { ...merge, mergedMs: start + 60_000, unitKey: "two", prNumber: 2 });
+    const touch = { ...fill.bot, repo, src: "chat", kind: "chat.message", creditMs: 100, estimated: false, outside: false, prNumber: 1 };
+    upsertTouch(conn, { ...touch, srcKey: "cross", atMs: start - 1000, endMs: start + 1000 });
+    upsertTouch(conn, { ...touch, srcKey: "edge", atMs: start + 21 * 60_000 });
+    const read = (minutes: number, projectRef?: ProjectRef) => metricsGet(seeded.hub, owner, {
+      since, until: new Date(start + minutes * 60_000).toISOString(), tz: "UTC", projectRef,
+    });
+    expect((await read(120)).mergesTotal).toBe(2);
+    const narrow = await read(1);
+    expect(narrow.merges.map((row) => [row.prNumber, row.touches])).toEqual([[1, 1]]);
+    expect(narrow.tiles.human.totalMs).toBe(1000);
+    expect((await read(1, seeded.bots[0])).mergesTotal).toBe(0);
+    expect((await read(2)).mergesTotal).toBe(2);
+    upsertMerge(conn, { ...merge, mergedMs: start + 90_000, unitKey: "three", prNumber: 3 });
+    expect((await read(2)).mergesTotal).toBe(3);
   });
 
   test("erasing a bot finds both forms of its events without walking the log", async () => {

@@ -227,12 +227,11 @@ function spans(p: Period, keep: (t: ChartTouch) => boolean): human.Span[] {
 export type HumanMinutes = { fleetd: human.Minutes; outside: human.Minutes; fleetdPieces: human.Span[] };
 
 export function humanMinutes(p: Period): HumanMinutes {
-  const fleetd = spans(p, (t) => !t.outside);
-  const fleetdPieces = human.sessions(fleetd, human.BRIDGE_MS);
+  const fleetd = human.sessionMinutes(spans(p, (t) => !t.outside));
   return {
-    fleetd: { totalMs: human.total(fleetdPieces), lowMs: human.total(human.sessions(fleetd, 0)) },
+    fleetd: fleetd.minutes,
     outside: human.minutes(spans(p, (t) => t.outside)),
-    fleetdPieces,
+    fleetdPieces: fleetd.pieces,
   };
 }
 
@@ -263,10 +262,9 @@ function orderTrend(p: Period, width: number): OrderToMergedBucket[] {
 }
 
 /** The KPI row. `previous` is the period of the same length before, when its merges were known. */
-export function tiles(cur: Period, previous?: Period): MetricsTiles {
+export function tiles(cur: Period, previous?: Period, minutes = humanMinutes(cur)): MetricsTiles {
   const s = Stats.of(cur.rows);
   const prev = previous ? { s: Stats.of(previous.rows), days: previous.days } : undefined;
-  const h = humanMinutes(cur);
   const prevPerPr = previous && prev ? perPr(humanMinutes(previous).fleetd.totalMs, prev.s.madeByFleetd()) : undefined;
   const prevPct = prev?.s.pct();
   const sl = sliceStats(cur.rows, slices(cur.days));
@@ -292,18 +290,18 @@ export function tiles(cur: Period, previous?: Period): MetricsTiles {
       spark: sl.map(({ slice, stats }) => point(slice[0]!.start, median(stats.orderMs))),
     },
     human: {
-      ...opt("perPrMs", perPr(h.fleetd.totalMs, s.madeByFleetd())),
-      totalMs: count(h.fleetd.totalMs),
-      lowMs: count(h.fleetd.lowMs),
+      ...opt("perPrMs", perPr(minutes.fleetd.totalMs, s.madeByFleetd())),
+      totalMs: count(minutes.fleetd.totalMs),
+      lowMs: count(minutes.fleetd.lowMs),
       prs: count(s.madeByFleetd()),
-      ...opt("outsidePerPrMs", perPr(h.outside.totalMs, s.noOrder())),
-      outsideTotalMs: count(h.outside.totalMs),
+      ...opt("outsidePerPrMs", perPr(minutes.outside.totalMs, s.noOrder())),
+      outsideTotalMs: count(minutes.outside.totalMs),
       outsidePrs: count(s.noOrder()),
       ...opt("previousPerPrMs", prevPerPr),
       spark: sl.map(({ slice, stats }) => {
         const from = slice[0]!.start;
         const to = slice[slice.length - 1]!.end;
-        const ms = human.withinSessions(h.fleetdPieces, from, to);
+        const ms = human.withinSessions(minutes.fleetdPieces, from, to);
         return point(from, perPr(ms, stats.madeByFleetd()));
       }),
     },
@@ -345,8 +343,8 @@ export function byDay<T>(items: readonly T[], at: (x: T) => number, ds: Day[]): 
 const SKIP_ORDER: SkipWhy[] = ["bot", "other_base", "merge_back"];
 
 /** Every day of the period, empty ones too: merges by route, merges not counted by why, the minutes by source. */
-export function dayList(p: Period): MetricsDay[] {
-  const pieces = human.sessions(spans(p, () => true), human.BRIDGE_MS);
+export function dayList(p: Period, known?: HumanMinutes): MetricsDay[] {
+  const pieces = known && !p.touches.some((t) => t.outside) ? known.fleetdPieces : human.sessions(spans(p, () => true), human.BRIDGE_MS);
   const bySource = new Map(human.HUMAN_SOURCES.map((s) => [s, pieces.filter((x) => x.source === s)]));
   const perDayRows = byDay(p.rows, (r) => r.mergedMs, p.days);
   const perDayTouches = byDay(p.touches, (t) => t.atMs, p.days);

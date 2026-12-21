@@ -5,7 +5,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Database } from "bun:sqlite";
-import type { GitHost, MetricsCoverage, MetricsDay, MetricsGetOutput, RepoCoverage, RepoStale } from "../../shared/contracts.ts";
+import type { GitHost, MetricsCoverage, MetricsDay, MetricsGetOutput, ProjectRef, RepoCoverage, RepoStale } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { allows } from "../auth/index.ts";
 import { requireRole } from "../api/grants.ts";
@@ -16,6 +16,7 @@ import { isoMs, parseMs } from "../store/time.ts";
 import { cursor as readCursor } from "../time/store.ts";
 import * as compute from "./compute.ts";
 import * as pipeline from "./pipeline.ts";
+import type { ChartTouch } from "./rows.ts";
 import { pipelineOfValues, pipelineSql, PIPELINE_COLUMN_LIST } from "./pipeline_store.ts";
 import { read as readReviews } from "./escapes_store.ts";
 import { Identities, attributed, REVIEW_MAX_MS } from "./human.ts";
@@ -123,6 +124,8 @@ const readsEverywhere = (caller: Caller) => caller.revokedAt === undefined && ca
 
 /** Lightweight per-hub cache of `metrics_get` answers, invalidated whenever metric tables or source freshness change. */
 const metricsCache = new WeakMap<Hub, Map<string, { sig: string; repos: string[]; out: MetricsGetOutput }>>();
+const projectCache = new WeakMap<Hub, { sig: string; projects: compute.Projects }>();
+const chartCache = new WeakMap<Hub, { key: string; from: number; to: number; merges: store.MergeRow[]; touches: ChartTouch[] }>();
 const historyVersion = tableVersion("metrics", [
   "metric_merges", "metric_touches", "metric_pipeline", "metric_review_changes", "metric_reviews", "metric_findings", "metric_escapes",
   "metric_identities", "changes", "trains", "metric_project_repos", "metric_repos", "time_settings",
@@ -152,6 +155,27 @@ function metricsSignature(hub: Hub, c: Database, stored: store.RepoRow[], knownS
   return `${historyVersion(c)}|${knownSince ?? ""}|${repoSig}|${freshSig}`;
 }
 
+async function chartRows(hub: Hub, sig: string, repos: string[], project: ProjectRef | undefined, since: number, until: number) {
+  const key = JSON.stringify([sig, repos, project?.machineId, project?.projectId]);
+  const saved = chartCache.get(hub);
+  if (saved?.key === key && saved.from <= since && saved.to >= until) return saved;
+  const bucket = until - since >= store.DAY_MS ? 3_600_000 : 1;
+  const from = Math.floor(since / bucket) * bucket;
+  const to = Math.ceil(until / bucket) * bucket;
+  const [mergeSql, mergeParams] = store.mergesSql(from, to, repos);
+  const [touchSql, touchParams] = store.touchesSql(from, to + REVIEW_MAX_MS, project ? { project, repos } : undefined, "chart");
+  const [mergeAnswer, touchAnswer] = await Promise.all([
+    hub.db.read<{ j: string }>(store.asJson(mergeSql, store.MERGE_COLUMN_LIST), mergeParams),
+    hub.db.read<{ j: string }>(touchSql, touchParams),
+  ]);
+  const merges = store.fromJson(mergeAnswer).map(store.mergeOfValues);
+  const touches = store.fromJson(touchAnswer).map(store.chartTouch);
+  const result = { key, from, to, merges, touches };
+  const chars = (mergeAnswer[0]?.j.length ?? 0) + (touchAnswer[0]?.j.length ?? 0);
+  if (merges.length + touches.length <= 50_000 && chars <= 8_000_000) chartCache.set(hub, result);
+  return result;
+}
+
 export async function metricsGet(hub: Hub, caller: Caller, input: import("../../shared/contracts.ts").MetricsGetInput): Promise<MetricsGetOutput> {
   const p = input.projectRef;
   if (p) requireRole(caller, "read", p.machineId);
@@ -178,7 +202,9 @@ export async function metricsGet(hub: Hub, caller: Caller, input: import("../../
     sweepArea(hub).want(cached.repos);
     return input.until === undefined ? { ...cached.out, until: isoMs(until) } : cached.out;
   }
-  const projects = repoProjects(c);
+  const saved = projectCache.get(hub);
+  const projects = saved?.sig === sig ? new Map(saved.projects) : repoProjects(c);
+  if (saved?.sig !== sig) projectCache.set(hub, { sig, projects: new Map(projects) });
   const everywhere = readsEverywhere(caller);
   for (const [repo, refs] of projects) {
     const keep = p
@@ -192,16 +218,14 @@ export async function metricsGet(hub: Hub, caller: Caller, input: import("../../
   const ids = new Identities([...store.identities(c), ...(email === undefined ? [] : [email])]);
   // The big reads, off the event loop: landed changes of both periods, and touches up to a review's credit past
   // `until` (one recorded then may have started before it).
-  const [mergeSql, mergeParams] = store.mergesSql(prevSince, until, repos);
-  const [touchSql, touchParams] = store.touchesSql(prevSince, until + REVIEW_MAX_MS, p ? { project: p, repos } : undefined, "chart");
   const [pipeSql, pipeParams] = pipelineSql(prevSince, until);
-  const [mergeAnswer, touchAnswer, pipeAnswer] = await Promise.all([
-    hub.db.read<{ j: string }>(store.asJson(mergeSql, store.MERGE_COLUMN_LIST), mergeParams),
-    hub.db.read<{ j: string }>(touchSql, touchParams),
+  const [chart, pipeAnswer] = await Promise.all([
+    chartRows(hub, sig, repos, p, prevSince, until),
     hub.db.read<{ j: string }>(store.asJson(pipeSql, PIPELINE_COLUMN_LIST), pipeParams),
   ]);
-  const rows = store.fromJson(mergeAnswer).map(store.mergeOfValues);
-  const touches = store.fromJson(touchAnswer).map(store.chartTouch).filter((t) => {
+  const rows = chart.merges.filter((r) => r.mergedMs >= prevSince && r.mergedMs < until);
+  const touches = chart.touches.filter((t) => {
+    if (t.atMs < prevSince || t.atMs >= until + REVIEW_MAX_MS) return false;
     const onRepo = t.repo !== undefined && projects.has(t.repo);
     if (onRepo) return attributed(t, ids);
     const project = t.machineId !== undefined && t.projectId !== undefined;
@@ -216,7 +240,8 @@ export async function metricsGet(hub: Hub, caller: Caller, input: import("../../
   const prevRows = rows.filter((r) => r.mergedMs < since);
   const days = compute.days(since, until, tz);
   const prevDays = compute.days(prevSince, since, tz);
-  const curPeriod: compute.Period = { rows: cur, touches, days };
+  const currentTouches = touches.filter((t) => t.atMs >= since || (t.endMs !== undefined && t.endMs > since));
+  const curPeriod: compute.Period = { rows: cur, touches: currentTouches, days };
   const prevPeriod: compute.Period = { rows: prevRows, touches, days: prevDays };
   // The original backfill may reach farther back than the merges still kept after pruning.
   const retainedFrom = now - store.retentionDays(c) * store.DAY_MS;
@@ -242,9 +267,10 @@ export async function metricsGet(hub: Hub, caller: Caller, input: import("../../
     const pipe = r.changeId === undefined ? undefined : pipes.get(r.changeId);
     return item === undefined ? [] : [pipe?.known === true && r.route === "train" ? { ...item, pipeline: pipeline.item(pipe) } : item];
   });
-  const tiles = compute.tiles(curPeriod, prevKnown ? prevPeriod : undefined);
+  const minutes = compute.humanMinutes(curPeriod);
+  const tiles = compute.tiles(curPeriod, prevKnown ? prevPeriod : undefined, minutes);
   const reviews = readReviews(c, since, until, repos);
-  const dayList = withPipeline(compute.dayList(curPeriod), days, curPipes);
+  const dayList = withPipeline(compute.dayList(curPeriod, minutes), days, curPipes);
   const out: MetricsGetOutput = {
     since: isoMs(since),
     until: isoMs(until),
