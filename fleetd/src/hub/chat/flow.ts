@@ -842,8 +842,8 @@ function repliedIn(hub: Hub, reply: Pick<ChatMessage, "projectRef" | "author" | 
  */
 function offerTapped(hub: Hub, r: ProjectRef, text: string): { message: ChatMessage; replyTo: ChatReplyTo } | undefined {
   const row = hub.db.all<{ seq: number; data: string }>(
-    `SELECT seq, data FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND source LIKE ?3 ORDER BY seq DESC LIMIT 1`,
-    [r.machineId, r.projectId, `${OFFER_SOURCE}%`],
+    `SELECT seq, data FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND source LIKE '${OFFER_SOURCE}%' ORDER BY seq DESC LIMIT 1`,
+    [r.machineId, r.projectId],
   )[0];
   if (!row) return undefined;
   const later = hub.db.all(

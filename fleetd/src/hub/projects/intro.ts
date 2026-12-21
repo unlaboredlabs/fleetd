@@ -59,7 +59,7 @@ export async function startIntro(hub: Hub, r: ProjectRef, hello: Hello, waitForR
 function introsWaiting(hub: Hub, machineId: string, projectId?: string) {
   const rows = hub.db.all<{ projectId: string; hello: Hello | null; intro: number | null }>(
     `SELECT json_extract(data, '$.projectId') AS projectId, json_extract(data, '$.data.hello') AS hello,
-            json_extract(data, '$.data.intro') AS intro FROM events
+            json_extract(data, '$.data.intro') AS intro FROM events INDEXED BY events_by_type
      WHERE type = 'project.added' AND machine_id = ?1 AND (hello IS NOT NULL OR intro = 1)
        AND (?2 IS NULL OR projectId = ?2)
        AND NOT EXISTS (SELECT 1 FROM leads WHERE machine_id = ?1 AND project_id = json_extract(events.data, '$.projectId'))`,

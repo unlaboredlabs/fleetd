@@ -20,7 +20,7 @@ import { executors } from "../executor/index.ts";
 import { orderEnvDrop, projectEnv } from "../executor/projects.ts";
 import { link } from "../link/server.ts";
 import { orderEnvStore } from "../projects/order_env.ts";
-import { otherCheckouts, projectSettings } from "../projects/settings.ts";
+import { projectSettings } from "../projects/settings.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
 import { fingerprintOf } from "./fields.ts";
@@ -63,10 +63,14 @@ const projectVars = (v: Vault, r: ProjectRef) => envOf(v, "scope = 'project' AND
 
 /** The projects on `r`'s machine that hold it as a checkout of one of their repos (W79). */
 function holdersOf(hub: Hub, r: ProjectRef): ProjectRef[] {
-  return store(hub)
-    .projectsList(r.machineId)
-    .map((p) => ({ machineId: p.machineId, projectId: p.projectId }))
-    .filter((h) => h.projectId !== r.projectId && otherCheckouts(hub, h).some((c) => c.projectId === r.projectId));
+  return hub.db.conn
+    .query<{ project_id: string }, [string, string]>(
+      `SELECT project_id FROM projects WHERE machine_id = ?1 AND project_id != ?2
+         AND project_id IN (SELECT project_id FROM repos WHERE machine_id = ?1 AND checkout_machine_id = ?1 AND checkout_project_id = ?2)
+       ORDER BY last_activity_at DESC, rowid`,
+    )
+    .all(r.machineId, r.projectId)
+    .map(({ project_id }) => ({ machineId: r.machineId, projectId: project_id }));
 }
 
 /** The project variables some bot shares beyond itself (share.ts): every candidate for a shared layer. */
