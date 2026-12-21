@@ -262,19 +262,21 @@ export const read = (c: Database, f: Filter, limit: number): Row[] => readMeta(c
 const opt = <T>(v: T | null): T | undefined => (v === null ? undefined : v);
 
 /** Spans overlapping `[since, until)` that match, by id after `afterId`, at most `limit`. Open spans are cut at `until`. */
-export function readMeta(c: Database, f: Filter, limit: number, recent = false): [Row, Meta][] {
+export function readMeta(c: Database, f: Filter, limit: number, seek?: "end" | "kind"): [Row, Meta][] {
   const args: SQLQueryBindings[] = [f.untilMs, f.sinceMs];
   let from = "time_spans";
   if (f.workstreamId !== undefined) {
     args.push(f.workstreamId);
     from = ORDER_SPANS;
   }
+  const index = seek === "kind" ? " INDEXED BY time_spans_by_kind" : "";
   let sql = `SELECT s.id, s.kind, s.start_ms, s.end_ms, s.excl_ms, s.lane, s.parent_id, s.label_id, l.text, l.family,
        s.exit_code, s.out_bytes, s.status, s.machine_id, s.project_id, s.workstream_id, s.task_id, s.thread_id,
        s.extra, s.src_key, s.role, s.run_id, s.profile
-     FROM ${from} s LEFT JOIN time_labels l ON l.id = s.label_id
+     FROM ${from} s${index} LEFT JOIN time_labels l ON l.id = s.label_id
      WHERE s.start_ms < ?1 AND COALESCE(s.end_ms, ?1) >= ?2`;
-  if (recent) sql += ` AND s.id IN (SELECT id FROM time_spans WHERE end_ms >= ?2 UNION ALL SELECT id FROM time_spans WHERE end_ms IS NULL)`;
+  if (seek === "end") sql += ` AND s.id IN (SELECT id FROM time_spans WHERE end_ms >= ?2 UNION ALL SELECT id FROM time_spans WHERE end_ms IS NULL)`;
+  if (seek === "kind") sql += ` AND s.kind >= 20`;
   // Each `?` in a clause numbered after the parameters bound so far.
   const add = (clause: string, values: SQLQueryBindings[]) => {
     const parts = clause.split("?");
@@ -287,7 +289,7 @@ export function readMeta(c: Database, f: Filter, limit: number, recent = false):
   };
   if (f.machineId !== undefined) {
     const seekGapsOrLabels = f.untilMs - f.sinceMs <= DAY && (f.kind === "gap" || f.labelIds !== undefined);
-    add(recent || seekGapsOrLabels ? "+s.machine_id = ?" : "s.machine_id = ?", [f.machineId]);
+    add(seek === "end" || seekGapsOrLabels ? "+s.machine_id = ?" : "s.machine_id = ?", [f.machineId]);
   }
   if (f.project) add("s.machine_id = ? AND s.project_id = ?", f.project);
   if (f.lead) add("s.machine_id = ? AND s.project_id = ? AND s.role = 'lead'", f.lead);
