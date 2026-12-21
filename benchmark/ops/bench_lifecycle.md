@@ -60,8 +60,9 @@ Under `/usr/lib/fleetd-bench`, preinstall root-owned files and directories:
   data; no ambient mounts, host links, credentials, services or sockets.
 - `image/` is a minimal, immutable, `bench_native_linux.image_digest`-pinned
   tool tree with an actual executable `bin/tool` (not a script or shell
-  wrapper), runtime dependencies, empty `work/`, `home/`, `tmp/`, `proc/`
-  and empty file targets `dev/{null,zero,random,urandom}`. No delegated
+  wrapper), runtime dependencies, empty `work/`, `home/`, `tmp/`, `proc/`, `dev/pts/`
+  and empty file targets `dev/{null,zero,random,urandom,ptmx}`. Each dispatch
+  mounts its own devpts instance and binds its `ptmx` over `dev/ptmx`. No delegated
   cgroups, ambient configuration, external brokers or nested mounts.
 
 One assignment covers one session and explicit API. Every dispatch starts

@@ -46,12 +46,14 @@ fixtures, not a way to run model work.
   those pins via the manifest, not measurements chosen by the workload.
 * `image/` contains only root-owned directories and regular files, including
   real `bin/codex` and `bin/fleetd` binaries, their runtime dependencies,
-  staged tools, empty `work/`, `tmp/`, `home/`, `proc/`, and empty mount targets `dev/null`,
-  `dev/zero`, `dev/random`, `dev/urandom`, `run/broker.sock`. No ambient
+  staged tools, empty `work/`, `tmp/`, `home/`, `proc/`, `dev/pts/`, and empty mount targets `dev/null`,
+  `dev/zero`, `dev/random`, `dev/urandom`, `dev/ptmx`, `run/broker.sock`. No ambient
   sockets, credentials, writable harness configuration, host `/proc`, service
   managers or nested mounts. Each dispatch gets a private PID namespace with
   read-only process-only procfs and a writable home on a separate tmpfs from
-  `/tmp`. The private protocol uses sockets, not pipes reopenable via procfs.
+  `/tmp`. Each dispatch mounts a new devpts instance at `/dev/pts` and binds
+  its `ptmx` over `/dev/ptmx`, never a host terminal or a symlink.
+  The private protocol uses sockets, not pipes reopenable via procfs.
   Configure Git for the shared `/work` checkout
   in the pinned tool tree. Do not copy host Git or Codex configuration.
 * Provide separate `fleetd-bench` (node), `fleetd-qa` (trusted setup and
@@ -116,7 +118,7 @@ model run. The builder is not an installed supervisor module.
   ASCII JSON, one trailing LF. Review and pin its exact SHA-256 outside the
   bundle; a repeat build on the pinned snapshot must match byte for byte.
   Reject extra, changed or absent entries. The only directories are their
-  parents and empty `home`, `proc`, `tmp`, `work`. No links or special files.
+  parents and empty `home`, `proc`, `tmp`, `work`, `dev/pts`. No links or special files.
   Install root:root, 0755 directories and executables, 0644 other files.
 * Executables: `bin/{codex,fleetd,bash,sh}` (Dash as `sh`),
   `lib64/ld-linux-x86-64.so.2` and `usr/bin/` with exactly `TOOLS` and
@@ -125,7 +127,7 @@ model run. The builder is not an installed supervisor module.
   files under `usr/lib/python3.X/` ending in `.py`, `.json` or `.so`, except
   `sitecustomize.py`. Include the transitive `ld.so --list` libraries of all
   programs and Python extensions by SONAME in `usr/lib/x86_64-linux-gnu/`.
-  Only other files: the five empty mount targets above and fixed
+  Only other files: the six empty mount targets above and fixed
   `etc/gitconfig` (`GIT_CONFIG` in `bench_native_linux.py`, safe only for
   `/work`). No host tool mounts, site packages, host config or network tools
   are required. The session disables Python bytecode writes and uses UTC.
