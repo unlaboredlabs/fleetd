@@ -607,6 +607,8 @@ export const threadRows = (
   return relayRuns(rows);
 };
 
+const linksReport = (item: ChatItem) => item.author !== "human" && item.text.includes("artifact:");
+
 export function selectThread(
   worked: Parameters<typeof threadRows>[1],
   readSeq: number | undefined,
@@ -615,6 +617,7 @@ export function selectThread(
   hasOlder: boolean,
 ) {
   let arrivalItems: readonly ChatItem[] = [];
+  let earlierReport = false;
   let newestFirst: ThreadRow[] = [];
   let openAsks: ReturnType<typeof openAskParts> = new Map();
   return (items: readonly ChatItem[]) => {
@@ -630,9 +633,10 @@ export function selectThread(
     } else {
       newestFirst = withScreens(threadRows(items, worked, readSeq, {}, me), screens, hasOlder).reverse();
       openAsks = openAskParts(items);
+      earlierReport = items.some((item, index) => index < items.length - 1 && linksReport(item));
       arrivalItems = items;
     }
-    return { newestFirst, openAsks, arrivalItems };
+    return { newestFirst, openAsks, arrivalItems, linksReports: earlierReport || (last !== undefined && linksReport(last)) };
   };
 }
 

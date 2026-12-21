@@ -148,7 +148,7 @@ export class Devices implements Screens {
     private readonly options: DevicesOptions = {},
   ) {
     this.kvm = options.kvm ?? kvm;
-    const killed = killLeftovers(sdkAt(node.home));
+    const killed = existsSync(deviceDir(node.home)) ? killLeftovers(sdkAt(node.home)) : 0;
     if (killed > 0) console.info(`${killed} emulators a stopped node left running were killed`);
     const swept = sweepRuns(sdkAt(node.home));
     if (swept > 0) console.info(`${swept} temporary folders of emulators that ended were removed`);

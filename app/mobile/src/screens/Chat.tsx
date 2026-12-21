@@ -307,7 +307,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   const screens = slice?.screens;
   const screenTimes = useMemo(() => (win !== undefined ? [] : chatScreens(screens)), [screens, win]);
   const thread = useMemo(() => selectThread(worked, unreadFrom, me, screenTimes, chat.hasOlder), [worked, unreadFrom, me, screenTimes, chat.hasOlder]);
-  const { newestFirst, openAsks, arrivalItems } = useMemo(() => thread(items), [items, thread]);
+  const { newestFirst, openAsks, arrivalItems, linksReports } = useMemo(() => thread(items), [items, thread]);
   const title = project?.title ?? "Chat";
   // The iPhone Duo unfolded has no top inset (its status is a column at the right, `insets.right`), yet iOS lays its
   // own bars, the list's beside the chat among them, a status bar's height down: the chat's bar lines up with them.
@@ -883,7 +883,6 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   );
 
   // The chat's reports, read once a lead's message links one, for its cards (LinkedReports), and again as one changes.
-  const linksReports = useMemo(() => items.some((i) => i.author !== "human" && i.text.includes("artifact:")), [items]);
   const readsReports = linksReports && project !== undefined && artifactsShown(hub);
   const reports = useRead(
     () => (readsReports ? listArtifacts(session, project) : Promise.resolve(undefined)),

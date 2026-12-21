@@ -15,6 +15,7 @@ it("updates the streaming reply without losing a changed ask, unread marker or s
     const actual = select(items);
     expect(actual.newestFirst).toEqual(withScreens(threadRows(items, undefined, 1, {}, "owner"), screens, false).reverse());
     expect(actual.openAsks).toEqual(openAskParts(items));
+    expect(actual.linksReports).toBe(items.some((item) => item.author !== "human" && item.text.includes("artifact:")));
     return actual;
   };
   const [question, stream] = chatItems({ ...emptyChat, messages: [ask, reply] }, []);
@@ -25,6 +26,10 @@ it("updates the streaming reply without losing a changed ask, unread marker or s
   expect(after.newestFirst.at(-1)).toBe(before.newestFirst.at(-1));
   expect(before.newestFirst[0]).toMatchObject({ item: { text: "A" } });
   expect(after.openAsks.get("ask")).toEqual(new Set([0]));
+  check([question!, { ...longer, text: "[Results](artifact:results)" }]);
+  check([question!, longer]);
+  check([{ ...question!, text: "artifact:earlier" }, longer]);
+  check([{ ...question!, author: "human", text: "artifact:earlier" }, longer]);
   const dismissed = { ...question!, message: { ...ask, parts: [] } };
   expect(check([dismissed, longer]).openAsks.size).toBe(0);
   const final = [dismissed, { ...longer, state: "sent" as const }];
