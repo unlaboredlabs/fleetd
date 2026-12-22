@@ -5,7 +5,7 @@ import type { CheckoutCheck } from "../bench_witness/index.ts";
 import type { recoverFields } from "../hub/tasks/recover_note.ts";
 import type { BenchSeal, BenchTrain } from "../hub/train/bench.ts";
 import type { BenchDispatch, BenchPin } from "../hub/train/bench_evidence.ts";
-import { withBenchPack } from "../hub/train/bench_store.ts";
+import { links, withBenchPack } from "../hub/train/bench_store.ts";
 import { RETRY_MESSAGE, type RunFailure, type SessionLaunch } from "../shared/sessions.ts";
 import type { Authority } from "./authority.ts";
 
@@ -58,6 +58,17 @@ type Dispatched = {
   dispatch?: BenchDispatch; launch?: Extract<BenchPin, { op: "launchIntent" }>;
 };
 
+/** The attempt is over, and why. */
+export class Ended extends Error {
+  constructor(readonly code: string) { super(code); }
+}
+
+/** Records why the attempt is over; the error stops the controller with the same code. */
+export async function endAttempt(authority: Authority, code: string): Promise<never> {
+  await authority.record("attemptEnded", { code });
+  throw new Ended(code);
+}
+
 export class Gate {
   private readonly dispatches: Dispatched[] = [];
   private generation?: string;
@@ -65,10 +76,10 @@ export class Gate {
   private retries = 0;
   private sealed = false;
   /** The turn did what it was for, so nothing carries it on. */
-  private settled = false;
+  settled = false;
   readonly published = Promise.withResolvers<void>();
   constructor(private bench: BenchTrain, private authority: Authority, private planned: SessionLaunch,
-    private copy: Awaited<ReturnType<typeof snapshot>>, private uid: number, private revision: number,
+    private copy: Awaited<ReturnType<typeof snapshot>>, private scratch: string, private uid: number, private revision: number,
     private consume: (id: string) => void,
     /** Why the node is about to try `runId` again, for the `n`th time; undefined when it isn't. */
     private retrying: (runId: string, n: number) => Promise<Failure | undefined>) {}
@@ -135,12 +146,17 @@ export class Gate {
   /** The owner confirms from the protected journal that the last dispatch is over before another may follow it. */
   private async failed(last: Dispatched) {
     if (!this.parked) {
-      const failure = await this.retrying(last.runId, this.retries + 1);
+      const failure = await this.kept();
       allow(failure);
       this.retries++;
       await this.ended(failure, "retry");
     }
     await this.settle(last);
+  }
+
+  /** Why the last turn failed, when the node keeps it to try again. */
+  kept() {
+    return this.retrying(this.last!.runId, this.retries + 1);
   }
 
   private async settle({ id, checks }: Dispatched) {
@@ -208,15 +224,30 @@ export class Gate {
     check(same(proof, { base, branch, parent, lease, seal }) && same(seal, { ...seal, taskId, attempt, sessionId, runId,
       alias, generation, dispatch: now.id, revision: this.revision + 1, previous: this.revision ? head : null }));
     this.sealed = true;
-    await this.bench.publish(seal, unpack(pack));
+    const bytes = unpack(pack);
+    const code = await this.unpublished(seal, bytes, base);
+    if (code) return endAttempt(this.authority, code);
+    await this.bench.publish(seal, bytes);
     return { result: { ok: true, head: seal.head, treeDigest: seal.treeDigest, gitlinksUnchanged: true } };
+  }
+
+  /** Why a sealed commit is not published, if so. */
+  private async unpublished({ head, treeDigest }: BenchSeal, bytes: Uint8Array, base: string) {
+    const { scratch, bench, copy } = this;
+    return withBenchPack(scratch, bench.live(), bytes, async read => {
+      const [initial, entries] = await Promise.all([read("ls-tree", "-rz", base), read("ls-tree", "-rz", head)]);
+      check(sha256(entries) === treeDigest);
+      // Ordinary fleetd's train lands no pull request without a change either.
+      if (treeDigest === copy.treeDigest) return "turn_no_commit";
+      return same(links(initial, true), links(entries, true)) ? undefined : "publish_refused";
+    });
   }
 
   acknowledged() {
     if (this.sealed) this.published.resolve();
   }
 
-  /** The planned turn is done: its last dispatch is confirmed over, and no other may follow it. */
+  /** The planned turn is done and has ended: the owner confirms its last dispatch is over, and no other may follow it. */
   async reconcile() {
     this.settled = true;
     check(this.last?.sent);

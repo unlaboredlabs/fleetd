@@ -694,6 +694,31 @@ class Closure(unittest.TestCase):
         self.assertNotIn('continues', run.call_args.args[3])
         self.assertEqual(trial.turns[second['dispatchId']]['resumes'], 'thread')
 
+    def test_the_journal_alone_names_the_writers_own_commit_beside_every_published_one(self):
+        work = self.parent.path / 'work'
+        refs = work / '.git/refs/heads/fleetd'
+        refs.mkdir(parents=True)
+        identity = dict(assignment(taskId='T1'), head='c' * 40, treeDigest='b' * 64)
+        sealed = dict(head='a' * 40, treeDigest='b' * 64, gitlinksUnchanged=True)
+
+        def published(op='publish', **answer):
+            trial = self.trial()
+            trial.request = Mock(return_value=dict(sealed, ok=True, **answer))
+            self.assertEqual(trial.revision(op, identity, work), {**sealed, **answer})
+            self.assertNotIn('writerHead', trial.request.call_args.args[1])
+            return self.records[-1]
+
+        for writer in ('a' * 40, 'd' * 40):
+            (refs / 'T1-bench').write_text(f'{writer}\n')
+            self.assertEqual(published(), {**identity, **sealed, 'event': 'revisionPublished', 'writerHead': writer})
+        (refs / 'T1-bench').unlink()
+        (work / '.git/packed-refs').write_text(f'# pack-refs with: peeled\n{"f" * 40} refs/heads/fleetd/T1-bench-2\n{"e" * 40} refs/heads/fleetd/T1-bench\n')
+        self.assertEqual(published()['writerHead'], 'e' * 40)
+        self.assertNotIn('writerHead', published('stage', head=identity['head']))
+        (refs / 'T1-bench').symlink_to(work / '.git/packed-refs')
+        with self.assertRaises(OSError):
+            published()
+
     def test_a_failed_turns_home_stays_until_a_turn_of_its_session_ends_well(self):
         trial = self.trial()
         trial.runtime = self.parent.path

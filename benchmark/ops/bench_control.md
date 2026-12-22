@@ -164,9 +164,9 @@ UID and Codex thread (`thread/resume`), and its only input is the text below.
 
 | Failure | Carried on by | Waits | Run | Input |
 | --- | --- | --- | --- | --- |
-| 503 and other overload, network, a broken stream | The node | 15 s, 30 s, 1 min, then every 2 min, each ±10%, 30 times | Same `runId`, new `alias` | `Continue where you left off.` |
+| 503 and other overload, network, a broken stream | The node | 15 s, 30 s, 1 min, then every 2 min, each ±10%, 30 times in one run | Same `runId`, new `alias` | `Continue where you left off.` |
 | 429 | The controller's usage part | Until the reset Codex names, else 1, 2, 5, 10, then every 15 min | New `runId`, null `alias` | `Continue where you left off; the usage limit has reset.` |
-| OpenAI at capacity: a 503 past the node's 30 retries, or "Selected model is at capacity" | The hub's own recovery | 1, 2, 4, 8, then every 15 min, each ±10%, without end | New `runId`, null `alias` | The `task.recover` note |
+| OpenAI at capacity: a 503 past the node's 30 retries, or "Selected model is at capacity" | The hub's own recovery | 1, 2, 4, 8, then every 15 min, each ±10%, without end; again from 1 min after a run of 5 min or more | New `runId`, null `alias` | The `task.recover` note |
 | The network or another overload past the node's 30 retries | The hub's own recovery | 15 min, then 60 min, each ±10% | The same | The same |
 | The content filter, once | The hub's own recovery | None | The same | The same |
 
@@ -176,7 +176,12 @@ every new turn until one that started afterwards completes, as in the product. T
 starts once the failed dispatch is retired at the relay.
 
 The hub's own recovery is the one that ordinary tasks use (`hub/tasks/recovery.ts`), with its
-three recoveries per writer or reviewer; an outage at capacity uses none. Its note is
+three recoveries per writer or reviewer, over all its turns; an outage at capacity uses none.
+A resumed run that a network failure ends within 5 minutes uses two. A second failure is the
+same one again when its cause is, and for the network the last action too, however long the
+work between them went well; only a new prompt to the writer (a repair, the next submission)
+starts that over, though not the recoveries used. A stop by the content filter goes on in the same thread because Codex has
+kept the flagged input by then. The note is
 `task.recover` in the product's default words, around a `cause`, what the turn was `doing`
 last and the recoveries `used`. The owner accepts exactly the text those three make.
 
@@ -192,12 +197,17 @@ Any other failure ends the attempt at once, with `attemptEnded {code}` in the re
 | Code | When |
 | --- | --- |
 | `turn_auth`, `turn_invalid_request`, `turn_refused`, `turn_other` | The product doesn't carry it on either. Codex names no kind for a plain 400, so that is `turn_other` |
-| `turn_tries_spent` | A turn failed after the runner had counted [64 failed tries](bench_duplex.md) |
+| `turn_tries_spent` | A limit of the trial: a turn failed after the runner had counted [64 failed tries](bench_duplex.md). 30 retries are 31 failed calls, so a lasting outage ends here, in the third run, before the product's own recovery gives up |
 | `review_no_verdict` | A reviewer's turn completed without a verdict |
-| `turn_recoveries_spent` | The product's own recovery gives up too: a second content filter or a third network failure in a row, or no recoveries left |
-| `turn_private_unsupported` | The product would go on in a way the trial can't: after Codex or the node is gone, in a new or compacted thread, or after a turn that never started |
+| `turn_recoveries_spent` | The product's own recovery gives up too: a second stop by the content filter, a third time the same network failure, or no recoveries left |
+| `turn_no_commit` | A writer's turn completed and its commits change nothing: none (also when the branch was moved back to an older commit), an empty one, or a change and its revert. Nothing is published |
+| `publish_refused` | A limit of the trial: the commit changes a submodule link or `.fleetd/pre-push.json`. Nothing is published |
+| `turn_private_unsupported` | The product would go on in a way the trial can't: after Codex or the runner's process for it exits (also when the owner's revision program fails on a publish), after a stall, in a new or compacted thread, or after a turn that never started. A writer's turn that completes with nothing published ends so too, but the runner publishes first or stops, so only a fault in it gets there |
 
-A reviewer whose verdict is in is done, so a turn that breaks off after it isn't carried on.
+A reviewer whose verdict is in is done, but its turn goes on to its end, as in the product.
+One that breaks off now isn't carried on: every 5 s the controller asks the node whether it
+kept the turn to try again, and interrupts it if so. That never waits for the owner, who is
+asked to `reconcile` the dispatch only once its turn has ended.
 
 Only `POST /bench/v1/enroll`, `POST /bench/v1/control` and the signed node link
 `/node/link` are exposed. A nonce-bound pristine QA read and active custody precede
@@ -219,8 +229,8 @@ and merge records, checkout reconciliation and Git packs. It is not a transcript
 feed or an independent clock. The owner joins `delivered(dispatchId)`
 to that measured input. `reconcile(dispatchId, checks)` must return true after the
 durable turn and both its checks, `fresh` (`reuse` for a carried-on dispatch) and `handoff`
-(`reason,head,treeDigest`). It is asked for a failed dispatch too, before its successor;
-it must not wait for driver exit or seal. After fencing and retaining `change-N`,
+(`reason,head,treeDigest`). It is asked only about a turn that has ended, and for a failed
+dispatch too, before its successor; it must not wait for driver exit or seal. After fencing and retaining `change-N`,
 `readback-N` and `snapshot-N`, `readback()` returns the timestamp of completed
 independent verification. Only then can `grade(request,pack,signal)` authorize
 another submission. See the [landing and replay requirements](private_git/README.md).

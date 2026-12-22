@@ -38,7 +38,8 @@ async function git(cwd: string, signal: AbortSignal, args: string[], input?: Uin
   return Buffer.from(output);
 }
 
-function links(entries: Buffer, workflows = false): string[] {
+/** What a publish may not change: the submodule links and the check fleetd runs before a push. */
+export function links(entries: Buffer, workflows = false): string[] {
   const result: string[] = [];
   for (const entry of entries.toString("latin1").split("\0")) {
     const path = entry.slice(entry.indexOf("\t") + 1);
