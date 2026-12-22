@@ -13,7 +13,7 @@
 import { connect, type Connection, type ProbeIo, resolvedOf, RpcError, TIMEOUT_MS, toolsOf } from "../node/actions/mcp_probe.ts";
 import { spawnGroup } from "../node/actions/mcp_spawn.ts";
 import { Masker } from "../node/mask.ts";
-import { GATEWAY_ENV } from "../node/runner/antigravity_spec.ts";
+import { GATEWAY_ENV, gatewayCall } from "../node/runner/antigravity_spec.ts";
 import { HARNESS_AUTH_VARS } from "../node/secrets/env.ts";
 import { VERSION } from "../shared/version.ts";
 
@@ -159,8 +159,9 @@ export class Gateway {
     const tool = typeof args.tool === "string" ? args.tool : "";
     if (!(name in this.#servers)) return text(`No MCP server ${name || "(none named)"} here: this session's are ${this.names.join(", ")}. Find a tool with search first.`, true);
     if (!tool) return text("Name the tool to run: find it with search first.", true);
-    const params = args.arguments === undefined || args.arguments === null ? {} : args.arguments;
-    if (typeof params !== "object" || Array.isArray(params)) return text("The arguments must be an object.", true);
+    // Read as the session's host read it for the rules and the approval (`gatewayCall`): what it couldn't read never runs.
+    const params = gatewayCall(args)?.args;
+    if (!params) return text("The arguments must be an object.", true);
     let reached: Reached;
     try {
       reached = await this.#reach(name);
