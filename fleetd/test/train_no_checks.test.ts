@@ -314,6 +314,23 @@ test("a check the base requires since is waited for while it runs, though the ru
   expect(merges(k)).toEqual([]);
 });
 
+for (const read of ["again", "at all"]) {
+  test(`a check the repo's own file names is waited for though the base's rules can't be read ${read}, beside an unrelated green one`, async () => {
+    const k = kit({ ciTimeoutMs: 120_000 });
+    k.commitMain({ ".github/workflows/ci.yml": "name: CI\non: pull_request\njobs:\n  integration:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n" });
+    k.trainFile(["integration"]);
+    if (read === "again") await k.train.ciConfig(REPO, "main");
+    k.clock.ms += 20 * 60_000;
+    k.gh.unreadable = ["rules"];
+    k.gh.runs = () => [check({ name: "unrelated", app: { slug: "other-app" } })];
+    k.pr(2, "feature/doc", DOC);
+    await k.enqueue(2);
+    await k.train.step(REPO);
+    expect(merges(k)).toEqual([]);
+    expect(k.change(2).state).toBe("ci_failed");
+  });
+}
+
 test("a Code Quality rule is read past the first page of workflows: off, it holds nothing; on, it does", async () => {
   const manual = Array.from({ length: 100 }, (_, i) => ({ name: `Manual ${i}`, path: `.github/workflows/manual${i}.yml`, state: "disabled_manually" }));
   const state = async (...more: { name: string; path: string; state: string }[]) => {

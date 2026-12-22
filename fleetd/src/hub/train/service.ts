@@ -32,7 +32,7 @@ import { ChangeRecords, DRAFT, errorText, HEAD_STATES, isDraft, type ListFilter,
 import { conflicted, forgetRegens, REGEN_RUNNING, type Regenerate } from "./regen.ts";
 import { restack, waitingForBase } from "./restack.ts";
 import { type Copies, prHasWorkflow } from "./pr_workflows.ts";
-import { repoChecks, type Cached as RepoChecksCached } from "./repo_checks.ts";
+import { repoChecks, type Cached as RepoChecksCached, type TrainSettings } from "./repo_checks.ts";
 import * as reverts from "./reverts.ts";
 import {
   allCancelled,
@@ -1278,7 +1278,7 @@ export class Train {
         }
       } else if (judged.kind === "green") {
         const required = (await this.ciConfigOk(repo, base))?.requiredChecks;
-        let waits = mustReport(fast, required);
+        let waits = mustReport(fast, required, await this.knownSettings(repo, base));
         for (const name of skippedByBatch) {
           waits ??= [];
           if (!waits.includes(name) && !runs.some((r) => next.gatedName(name, r.name))) waits.push(name);
@@ -1713,6 +1713,11 @@ export class Train {
     if (!ci) return undefined;
     const settings = await repoChecks(this, repo, base);
     return settings ? new Fast(ci.requiredChecks, settings) : undefined;
+  }
+
+  /** `base`'s `.fleetd/train.json`; while it can't be read again, as it was last read. */
+  private async knownSettings(repo: string, base: string): Promise<TrainSettings | undefined> {
+    return (await repoChecks(this, repo, base)) ?? this.repoChecks.get(`${repo}\u0000${base}`)?.[1];
   }
 
   /** `base`'s CI config, read at most every `CI_CONFIG_TTL_MS`; one that can't be read, at most once per pass. */
@@ -2444,7 +2449,7 @@ export class Train {
     if (judged.kind === "none" && runs.length > 0) judged = { kind: "green" };
     if (judged.kind === "green") {
       const required = (await this.ciConfigOk(change.repo, base))?.requiredChecks;
-      judged = (await this.requiredReported(change.repo, change.headSha, runs, mustReport(fast, required)))[0];
+      judged = (await this.requiredReported(change.repo, change.headSha, runs, mustReport(fast, required, await this.knownSettings(change.repo, base))))[0];
     }
     if (judged.kind === "green") {
       if (this.setReady(change, [])) await this.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, CI_FINISHED_LATE), change.workstreamId);
