@@ -1,10 +1,10 @@
-// The services the team connects by name, one record each, at the top of Connections (the desktop's sheet,
-// the phone's Connections screen). Connect saves the same server the manual form would (mcp_server_set), then signs in to
+// The services the team connects by name, one record each, at the top of Connections.
+// Connect saves the same server the manual form would (mcp_server_set), then signs in to
 // it with the person's own account (mcp_oauth_start): nothing to type. Each account of a service is one more server at
 // its URL (notion, notion-2, or a name the person gives it), signed in, given bots and disconnected on its own; one
-// saved by hand at an entry's URL is an account of it too. Another service is one more record in NAMED. Pure, for both apps: it imports the
-// hub's contract types alone (the phone has no zod, which the desktop's ipc.ts needs).
+// saved by hand at an entry's URL is an account of it too. Another service is one more record in NAMED.
 import type { McpScope, McpServer, McpServerSetInput, McpValue, McpValueSet } from "../../../shared/contracts";
+import { NOTION_MARK } from "../connections/logos";
 
 export interface Named {
   readonly id: string;
@@ -15,8 +15,7 @@ export interface Named {
   readonly name: string;
   /** "Agents get it too": its writers and reviewers as well as its lead. */
   readonly agents: boolean;
-  /** Its mark, one path drawn in one colour, and the colour of the phone's tile under it. */
-  readonly mark: { readonly viewBox: string; readonly path: string; readonly tint: string };
+  readonly mark: { readonly viewBox: string; readonly paths: readonly { readonly d: string; readonly fill: string }[] };
 }
 
 export const NAMED: ReadonlyArray<Named> = [
@@ -26,7 +25,7 @@ export const NAMED: ReadonlyArray<Named> = [
     url: "https://mcp.paper.design",
     name: "paper",
     agents: true,
-    mark: { viewBox: "0 0 21 21", path: "M3 0H21V13H13V3H3ZM0 3H3V13H13V21H0Z", tint: "#81ACEC" },
+    mark: { viewBox: "0 0 21 21", paths: [{ d: "M3 0H21V13H13V3H3ZM0 3H3V13H13V21H0Z", fill: "#81ACEC" }] },
   },
   {
     // Notion's hosted MCP server: OAuth with dynamic client registration, so Connect is a sign-in and nothing else.
@@ -35,7 +34,7 @@ export const NAMED: ReadonlyArray<Named> = [
     url: "https://mcp.notion.com/mcp",
     name: "notion",
     agents: true,
-    mark: { viewBox: "0 0 21 21", path: "M4 2.5H8.2L13.6 11.6V2.5H17V18.5H12.9L7.4 9.3V18.5H4Z", tint: "#191919" },
+    mark: NOTION_MARK,
   },
 ];
 

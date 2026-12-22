@@ -111,6 +111,10 @@
   width: 12px;
   height: 12px;
 }
+/* The next chip and its ring cover 7px. Centre the logo in what stays visible. */
+.chip:not(:last-child) .mark {
+  translate: -3px;
+}
 .chip .monogram {
   font-size: 11px;
 }

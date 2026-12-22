@@ -2,7 +2,7 @@
 // rules, a file's trip to and from the hub, the chat reducers, whose a project is and the tools it calls, the Add
 // project flow, its watchers' words, its approvals', who merges' and payments' words, the prose
 // diff a skill's history shows, the Update button's run and its wording, the characters an approval card marks, the
-// state glyph's frames, the lead's turn line's words and how it holds steady, a chat row's second line, a finished agent's words and an order's whole time (finished.ts), the New screen picker's machines, the device a phone screen shows (deviceModel), Connections' named services (Paper, Notion), custom MCPs and Tailscale's words, a cloud bot waking and the working row (wake.ts), steps in plain words (steps.ts), an artifact link's target (artifactTarget.ts),
+// state glyph's frames, the lead's turn line's words and how it holds steady, a chat row's second line, a finished agent's words and an order's whole time (finished.ts), the New screen picker's machines, the device a phone screen shows (deviceModel), custom MCPs and Tailscale's words and logo, a cloud bot waking and the working row (wake.ts), steps in plain words (steps.ts), an artifact link's target (artifactTarget.ts),
 // fleetd cloud's accounts call and the workspace pickers' words (workspaces.ts), and whether Google is connected. Pure modules that import no packages, so Metro and vitest read them as they are (metro.config.js); ci.yml
 // runs this app's checks when they change.
 export { readWaiting, requestsForMe, showBlock, upcoming, waitingKey, PERSONAL_STARTERS, SIMPLE_DESCRIPTION } from "../../desktop/src/shared/simpleBot";
@@ -184,7 +184,7 @@ export {
   type RepoJob,
 } from "../../desktop/src/renderer/screens/projects/create";
 export { googleConnected, type AgentProviderId } from "../../desktop/src/shared/agentProviders";
-export { namedState, type Named } from "../../desktop/src/renderer/screens/settings/namedServers";
+export { TAILSCALE_MARK } from "../../desktop/src/renderer/screens/connections/logos";
 export {
   isTailnetHost,
   type Tested,
