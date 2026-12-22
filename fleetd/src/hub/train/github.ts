@@ -390,10 +390,9 @@ export type BaseConfig = CiInfo & { requiredComplete: boolean; rules: BaseRules;
 
 /**
  * What a base requires, each source by its own last good read, one never read left out: the repo's workflows, the
- * checks its classic protection names (`classicListed`: whether the last read of the branch listed them) and what its
- * rulesets wait for.
+ * checks its classic protection names and what its rulesets wait for.
  */
-export type ReadRequirements = { workflows?: string[]; classicListed?: boolean; classicChecks?: string[]; ruleChecks?: string[]; gates?: Gates };
+export type ReadRequirements = { workflows?: string[]; classicChecks?: string[]; ruleChecks?: string[]; gates?: Gates };
 
 /**
  * A base's rules from its rulesets (`rules/branches/<base>`), its classic protection (GraphQL's `branchProtectionRule`,
@@ -1311,7 +1310,7 @@ export class TrainGitHub {
   private async branchRules(repo: string, branch: string): Promise<unknown> {
     const path = `repos/${repo}/rules/branches/${branch}`;
     const r = await this.call("GET", path);
-    if (r.ok && r.value !== null && typeof r.value === "object") return r.value;
+    if (r.ok && Array.isArray(r.value)) return r.value;
     if (r.ok) throw GhError.failed(`gh api ${path} returned an unexpected shape`);
     if (noRulesOnPlan(r.status, r.message)) return [];
     throw TrainGitHub.failed(path, r.status, r.message);
@@ -1330,7 +1329,7 @@ export class TrainGitHub {
       const workflows: unknown[] = [];
       for (let page = 1; ; page++) {
         const rows = ((await this.json("GET", `repos/${repo}/actions/workflows?per_page=100${page > 1 ? `&page=${page}` : ""}`, [], obj)) as { workflows?: unknown }).workflows;
-        if (!Array.isArray(rows)) break;
+        if (!Array.isArray(rows)) throw GhError.failed("GitHub omitted the workflow list");
         workflows.push(...rows);
         if (rows.length < 100) break;
       }
@@ -1342,7 +1341,7 @@ export class TrainGitHub {
     const classicRead = ciFromAnswers(undefined, protection, undefined);
     keep?.({
       ...(workflows && { workflows: ciFromAnswers(workflows, undefined, undefined).workflows }),
-      ...(protection !== undefined && { classicListed: classicRead.requiredComplete, ...(classicRead.requiredComplete && { classicChecks: classicRead.requiredChecks }) }),
+      ...(classicRead.requiredComplete && { classicChecks: classicRead.requiredChecks }),
       // Whether Code Quality is on is told by the workflows: with those unread, a rule for it counts.
       ...(rules !== undefined && { ruleChecks: ciFromAnswers(undefined, undefined, rules).requiredChecks, gates: gatesFromAnswers(workflows ?? { workflows: [{ path: QUALITY_PATH, state: "active" }] }, rules).gates }),
     });

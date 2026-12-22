@@ -510,6 +510,70 @@ for (const [before, saved] of [["nothing", undefined], ["an incomplete set", ["c
   }
 }
 
+test("an empty saved rules list cannot hide a pending required status when the next rules request fails", async () => {
+  for (const restart of [false, true]) {
+    const k = kit({ ciTimeoutMs: 120_000 });
+    k.gh.classicChecks = ["smoke"];
+    k.gh.unreadable = ["contexts"];
+    await k.train.ciConfig(REPO, "main");
+    k.clock.ms += 20 * 60_000;
+    k.gh.required = ["integration"];
+    k.gh.unreadable = ["rules"];
+    k.gh.runs = () => [check({ name: "smoke" })];
+    k.gh.provider = () => [["integration", "pending"]];
+    k.pr(3, "feature/doc", DOC);
+    await k.enqueue(3);
+    await runQueued(k, restart ? k.restarted() : k.train);
+    expect(merges(k)).toEqual([]);
+    expect(k.change(3).state).toBe("ci_failed");
+  }
+});
+
+// Isolate each refresh on its own base. A zero timeout gives the real CI decision after one poll.
+const refreshes = ["", "contexts", "branch"].flatMap((branch) =>
+  ["", "omit-rules", "rules"].flatMap((rules) =>
+    ["", "omit-workflows", "deny-workflows"].flatMap((workflows) =>
+      ["empty-settings", "", "deny-settings"].map((file) => [branch, rules, workflows, file].filter(Boolean)))));
+
+for (const saved of ["nothing", "empty", "partial", "full"]) {
+  test(`only fresh sources can narrow the statuses judged (previous read: ${saved})`, async () => {
+    for (const restart of [false, true]) {
+      const k = kit({ ciTimeoutMs: 0 });
+      k.pr(3, "feature/doc", DOC);
+      const change = await k.enqueue(3);
+      if (saved !== "nothing") {
+        k.gh.classicChecks = saved === "full" ? ["smoke"] : [];
+        k.gh.required = saved === "empty" ? [] : ["integration"];
+        k.gh.unreadable = saved === "partial" ? ["contexts"] : [];
+        for (const i of refreshes.keys()) await k.train.namedChecks(REPO, `base-${i}`);
+        // Force a refresh even while the old train.json would still be cached.
+        k.train.ciConfigs.clear();
+      }
+      const train = restart ? k.restarted() : k.train;
+      k.gh.classicChecks = ["smoke"];
+      k.gh.required = ["integration"];
+      k.gh.runs = () => [check({ name: "smoke" })];
+      for (const [i, unreadable] of refreshes.entries()) {
+        const base = `base-${i}`;
+        k.gh.unreadable = unreadable;
+        const why = JSON.stringify({ saved, restart, unreadable });
+        const decide = async () => (await train.waitCi(change, REPO, change.headSha, base, undefined, [])).kind;
+        k.gh.provider = () => [["integration", "pending"]];
+        expect(await decide(), why).toBe("timeout");
+        // Even a requirement that hasn't reported yet blocks as soon as either read named it.
+        if (saved === "partial" || saved === "full" || !(unreadable.includes("rules") || unreadable.includes("omit-rules"))) {
+          k.gh.provider = () => [];
+          expect(await decide(), why).toBe("timeout");
+        }
+        // An absent train.json is a successful read of an empty configuration.
+        const complete = unreadable.every((part) => part === "empty-settings");
+        k.gh.provider = () => [["integration", "success"], ["other", "pending"]];
+        expect(await decide(), why).toBe(complete ? "green" : "timeout");
+      }
+    }
+  });
+}
+
 test("a complete read replaces removed requirements even if the next read after restart fails", async () => {
   const k = kit({ ciTimeoutMs: 120_000 });
   k.gh.classicChecks = ["integration"];

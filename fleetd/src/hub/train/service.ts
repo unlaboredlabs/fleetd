@@ -1746,7 +1746,12 @@ export class Train {
     }
     try {
       const read = await this.github.ciConfig(repo, base, (config) => this.records.keepBaseConfig(repo, base, { config }));
-      const ci = { ...read, ...this.requirements(repo, base) };
+      // Saved answers can add names, but only this refresh can establish that we have every requirement.
+      const ci = read.requiredComplete ? read : { ...read, ...this.requirements(repo, base) };
+      if (ci.requiredComplete) {
+        this.repoChecks.delete(key);
+        if (!(await repoChecks(this, repo, base))) ci.requiredComplete = false;
+      }
       this.ciConfigs.set(key, [now, ci]);
       return ci;
     } catch (error) {
@@ -1760,7 +1765,7 @@ export class Train {
     const known = this.records.baseConfig(repo, base).config;
     if (!known) return undefined;
     const { workflows = [], classicChecks = [], ruleChecks, gates } = known;
-    return { workflows, requiredChecks: [...new Set([...classicChecks, ...(ruleChecks ?? [])])], requiredComplete: known.classicListed === true && ruleChecks !== undefined, gates };
+    return { workflows, requiredChecks: [...new Set([...classicChecks, ...(ruleChecks ?? [])])], requiredComplete: false, gates };
   }
 
   /** `base`'s CI config; while it can't be read in full, what is known of it, the same after a restart. */
