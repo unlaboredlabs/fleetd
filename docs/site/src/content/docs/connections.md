@@ -1,14 +1,18 @@
 ---
 title: Connections
-description: Connect Paper, Notion, Tailscale or any MCP server, so your bots' agents can use them.
+description: Connect Google, Paper, Notion, Tailscale or any MCP server, so your bots' agents can use them.
 ---
 
-Connections gives your bots' agents other services to use: Paper, Notion, your Tailscale network (tailnet), or any MCP server.
+Connections gives your bots' agents other services to use: Google, Paper, Notion, your Tailscale network (tailnet), or any MCP server.
 
 Open it with **Connections** at the foot of the sidebar, beside your picture.
 
 A connection belongs to the whole team. Connect it once, and every bot's lead and agents can use it. To limit it,
 pick bots under **Bots** in its row's menu.
+
+## Connect Google {#google}
+
+One account's Gmail, Calendar, Drive, Docs and Sheets. See [Google](/docs/google).
 
 ## Connect Paper {#paper}
 
@@ -100,7 +104,8 @@ The workspace decides each tool call, not the lead.
 - **Never**: moving money between accounts, trading, creating accounts in your name, or sending something that looks
   like a password or key. These are refused even if you'd approve.
 
-The same rules apply to MCP servers from your own Claude Code setup.
+The same rules apply to MCP servers from your own Claude Code setup. Google saves drafts and edits documents
+without asking: see [what bots can do in Google](/docs/google#tools).
 
 ## Approval cards {#card}
 
