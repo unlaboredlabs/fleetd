@@ -224,6 +224,7 @@ if [ -n "$run_site" ]; then
   # The landing and pricing pages in Chrome at every width, about a minute: they change only with the site's own files.
   [ "$run_site" = help ] || step site node .github/site-layout-check.mjs
 fi
+step site bun test ./scripts/settings-paths.test.ts
 step site node .github/personal-check.mjs --untracked
 step site node .github/supplier-check.mjs --untracked
 step reverts scripts/reverts.sh origin/main

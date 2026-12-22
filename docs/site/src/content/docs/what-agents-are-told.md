@@ -20,7 +20,7 @@ first message and which prompts it got.
 2. Open a prompt, edit it and press **Save**.
 3. To undo your edit, press **Reset to the built-in**.
 
-Edits for every bot live under **Settings › Bots › All bots**, for owners and admins. A bot's own
+Edits for every bot live under **Settings › Bots › Bot defaults**, for owners and admins. A bot's own
 edit wins over the workspace-wide one.
 
 From the workspace machine:

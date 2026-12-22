@@ -1,6 +1,7 @@
 // The people reads and the `people.changed` announcement this area's tools need (crates/fleetd/src/hub/people/mod.rs
 // `get_on`, `active`, `owner_on`; people/tools.rs `administrator`, `account_removed`), with the Rust SQL. The people
 // area itself is ported elsewhere; these only read its table.
+import { AI_SETTINGS } from "../../shared/settings_path.ts";
 import type { Database } from "bun:sqlite";
 import type { HubRole, Person, PersonRef } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
@@ -79,4 +80,4 @@ export function accountRemoved(hub: Hub, person: PersonRef, what: string): void 
 
 /** What an older app hears when it sets Runs on (claude_choice_set, model_choice_set), gone with Settings › AI. */
 export const RUNS_ON_GONE =
-  "Runs on is gone: each person's agents run on their own plan first, then the workspace's key when the plan hits its limit (if members may use it). Nothing was changed; see Settings › AI.";
+  `Runs on is gone: each person's agents run on their own plan first, then the workspace's key when the plan hits its limit (if members may use it). Nothing was changed; see ${AI_SETTINGS}.`;

@@ -1,5 +1,6 @@
 // lead_start, project_set (the profiles a bot's agents may run on, its lead's own, who merges and how, its cheap-helpers
 // switch) and workstream_list.
+import { AI_SETTINGS } from "../../shared/settings_path.ts";
 import { allows } from "../auth/index.ts";
 import { mergeModeNext, setHowItMerges, setWhoMerges, whoMergesNext } from "../projects/settings.ts";
 import { requireBotAdmin } from "../api/bot_admin.ts";
@@ -35,7 +36,7 @@ export function register(tools: Registry): void {
     if (input.cheapHelpers !== undefined) requireBotAdmin(hub, caller, r, "models");
     // On only where the models it runs on are: the catalog ships Sonnet and Haiku switched off.
     const off = input.cheapHelpers === true ? cheapOff(offered(hub)) : undefined;
-    if (off !== undefined) throw new ToolError("invalid", `${off}.`, "Switch it on in Settings › AI, then turn cheap helpers on again.");
+    if (off !== undefined) throw new ToolError("invalid", `${off}.`, `Switch it on in ${AI_SETTINGS}, then turn cheap helpers on again.`);
     const area = leads(hub);
     const said: string[] = [];
     if (input.merges !== undefined) {

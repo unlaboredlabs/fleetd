@@ -66,7 +66,7 @@ export const pinWords = (models: readonly AiModel[], p: { model: string } & Sped
  * is off in Settings › AI (switched off, or an added ID removed) and keeps running.
  */
 export function offWords(model: Pick<AiModel, "company">, unconnected: ReadonlySet<AiCompany>): string {
-  return unconnected.has(model.company) ? `${companyName(model.company)} isn't connected` : "Off in Settings › AI · still runs here";
+  return unconnected.has(model.company) ? `${companyName(model.company)} isn't connected` : "Off in Settings › AI & models · still runs here";
 }
 
 /** The levels a pinned model takes, lowest first. */

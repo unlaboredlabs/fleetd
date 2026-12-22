@@ -1,3 +1,4 @@
+import { settingsSections } from "./sidebar";
 import type { ReactNode } from "react";
 import { useData } from "../../src/data/react";
 import { useBillingShown } from "../admin/billingQuery";
@@ -11,16 +12,7 @@ export function useSections() {
   const administers = useSettledAdministers();
   const vault = useData((state) => vaultServed(state.features));
   const billing = useBillingShown(administers);
-  const sections: { title: string; pages: SettingsTab[] }[] = [
-    { title: "Personal", pages: ["general", "accounts", "your-memory"] },
-    { title: "Bots & AI", pages: ["projects", "ai"] },
-  ];
-  const workspace: SettingsTab[] = administers ? ["hub.people", "hub.github", "hub.machines"] : [];
-  if (vault) workspace.push("vault");
-  if (workspace.length > 0) sections.push({ title: "Workspace", pages: workspace });
-  if (administers) {
-    sections.push({ title: "Administration", pages: billing ? ["hub.usage", "hub.billing", "hub.audit"] : ["hub.usage", "hub.audit"] });
-  }
+  const sections = settingsSections(administers, vault, billing);
   return { sections, administers, vault, billing };
 }
 

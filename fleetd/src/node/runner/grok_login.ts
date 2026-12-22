@@ -1,3 +1,4 @@
+import { GROK_SETTINGS } from "../../shared/settings_path.ts";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { writeAtomic } from "../secrets/files.ts";
@@ -16,7 +17,7 @@ export async function renewGrok(dir: string, env: Env, text: string): Promise<st
     });
     await proc.exited;
     const renewed = signinText(readFileSync(file, "utf8"));
-    if (!renewed) throw new Error("Grok Build couldn't refresh your sign-in. Sign in again in Settings › Providers.");
+    if (!renewed) throw new Error(`Grok Build couldn't refresh your sign-in. Sign in again in ${GROK_SETTINGS}.`);
     return renewed;
   } finally {
     rmSync(home, { recursive: true, force: true });
@@ -33,10 +34,10 @@ export function cancelGrok(dir: string): void {
 export async function grokLogin(dir: string, env: Env, code?: string): Promise<{ loginUrl: string } | { text: string }> {
   if (code !== undefined) {
     const attempt = pending.get(dir);
-    if (code !== "finish" || !attempt?.loginUrl) throw new Error("No Grok sign-in is waiting. Start again in Settings › Providers.");
+    if (code !== "finish" || !attempt?.loginUrl) throw new Error(`No Grok sign-in is waiting. Start again in ${GROK_SETTINGS}.`);
     if (!attempt.ended) return { loginUrl: attempt.loginUrl };
     attempt.cancel();
-    if (!attempt.text) throw new Error("Grok Build didn't finish signing in. Start again in Settings › Providers.");
+    if (!attempt.text) throw new Error(`Grok Build didn't finish signing in. Start again in ${GROK_SETTINGS}.`);
     return { text: attempt.text };
   }
   cancelGrok(dir);
@@ -96,5 +97,5 @@ export async function grokLogin(dir: string, env: Env, code?: string): Promise<{
     }
   } catch {}
   if (pending.get(dir) === attempt) attempt.cancel();
-  throw new Error("Grok Build didn't provide a sign-in link. Try again in Settings › Providers.");
+  throw new Error(`Grok Build didn't provide a sign-in link. Try again in ${GROK_SETTINGS}.`);
 }

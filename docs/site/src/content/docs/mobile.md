@@ -17,7 +17,7 @@ On fleetd cloud, sign the phone in from the web or desktop app, with no email an
    **Open in fleetd**.
 
 The code works once, for two minutes; a new one takes its place while the dialog stays open. The phone becomes a device of
-its own: sign it out in **Settings › Account › Your devices** like any other.
+its own: sign it out in **Settings › Account › Your devices** on the web or desktop.
 
 ## Pair it {#pair}
 

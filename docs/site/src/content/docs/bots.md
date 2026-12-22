@@ -32,7 +32,7 @@ fleetd project add --new "Field notes"                  # an empty folder
 
 A bot can hold several repos, so one lead works across them. The lead picks the repo for each agent.
 
-- **Add:** Settings › Bots › *your bot* › Bot › **Add repo**, or ask the lead in the chat.
+- **Add:** Settings › Bots › *your bot* › General › **Add a repo**, or ask the lead in the chat.
 - **Remove:** **Remove…** on the repo's row. Its agents stop; its files stay on disk.
 - **One repo can be in several bots,** each with its own copy. Adding a repo never takes another bot's folder: fleetd clones a separate copy beside it, such as `~/src/web-2`. If a copy no bot uses is already there, it asks: **Use the same copy** or **Make a separate copy**.
 
@@ -46,18 +46,22 @@ Open **Settings › Bots** and pick the bot, or right-click it in the sidebar an
 
 | Page | Has |
 |---|---|
-| Bot | Name, picture and look, repos and computers, variables, its AI (models and agents at once), its rules, what it can use, and Archive and Delete at the foot |
+| General | Name, picture and look, repos and computers, variables, models and limits, and Archive and Delete at the foot |
 | Memory | What the lead and its agents remember, and skills |
 | Automations | Daily check-in, scheduled and triggered work, watchers |
+| Rules & access | Merges, approvals, payments, connections and sign-ins |
 
-On a workspace with a vault, the bot's environment variables and secrets open in its vault, from **Environment variables**.
+On a workspace with a vault, the bot's environment variables and secrets open in its vault, from **General › Environment variables**.
 
-The main settings on **Bot**:
+On **General**:
 
 - **Picture and look:** click the bot's picture beside its name, then upload an image or pick a shape and color for the bot's character.
 - **Repos and computers:** add or remove a repo, choose where agents run and rebuild a repo's computer image when available.
-- **AI:** the models its lead and agents run on, and how many agents run at once. See [Models and agent limits](/docs/models).
+- **Models & limits:** the models its lead and agents run on, and how many agents run at once. See [Models and agent limits](/docs/models).
 - **Environment variables:** given to every agent. Paste a `.env` file or add one at a time. See [Vault](/docs/vault).
+
+On **Rules & access**:
+
 - **Who merges:** **You** (the default) or **fleetd**. See [Merge train](/docs/merge-train#who-merges).
 - **How it merges:** while fleetd merges, **Test, then merge** or **Merge, then verify**. See [Merge train](/docs/merge-train#verify).
 - **Ask me before it acts:** **When unsure**, **Always** or **Never**. See [Approvals and secrets](/docs/approvals-and-secrets#modes).
@@ -87,12 +91,12 @@ Sections are yours: teammates have their own. They follow you to every computer 
 
 Right-click the bot and pick **Archive**. It leaves the sidebar and its lead stops. Its chat, memory, folder and settings stay.
 
-To bring it back, open **Settings › Bots › All bots**, find it under **Archived**, and click **Bring back**.
+To bring it back, open **Settings › Bots › Archived**, find the bot, and click **Bring back**.
 
 ## Delete {#delete}
 
 1. Open the bot's settings.
-2. At the end of **Bot**, click **Delete bot…**.
+2. At the end of **General**, click **Delete bot…**.
 3. Type the bot's name to confirm.
 
 Deleting stops its agents and erases everything fleetd keeps for it: chat, memory, skills, automations and sign-ins. Its checkout, branches and pull requests stay. Tick **Also delete its folder** to remove the files too.
@@ -111,7 +115,9 @@ Work this bot asked of others shows in the panel's **Plan** tab, under **Asked o
 
 ## Who sees a bot {#who-sees}
 
-Every bot is open to everyone on the workspace, as their [role](/docs/people#roles) allows. For work only you should see, use a workspace of your own.
+Everyone in the workspace can open every bot, including bots that used to be **Only me**. Anyone in the workspace can [bring back an archived bot](#archive) and its chat from the app.
+
+For work only you should see, use a workspace of your own.
 
 ## Clean-up {#cleanup}
 

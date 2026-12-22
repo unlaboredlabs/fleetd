@@ -16,7 +16,7 @@ The audit log records who did what in the workspace, when, and on which bot or i
 | Vault | Items added, changed, deleted or shown, and fills by agents, including refused ones |
 | Approvals | Approvals answered and secrets entered (never the secret itself) |
 | Merges | PRs merged by the merge train, or on GitHub |
-| Workspace settings | Changes in **Settings › Workspace**: updates, machines, recordings and the workspace's caps; and the Leads and Agents picks in **Settings › AI** |
+| Workspace settings | Changes in **Settings › Workspace › Machines**: updates, machines, recordings and the workspace's caps; and the Leads and Agents picks in **Settings › AI & models** |
 | Connections | Tool servers, GitHub, Claude, Gemini, 1Password and Tailscale connected or removed |
 | Share links | [Share links](/docs/share-links) made, opened, renewed and stopped, and the feature turned on or off |
 
@@ -26,7 +26,7 @@ Rows are kept for a year.
 
 ## In the app {#app}
 
-Open **Settings › Workspace › Audit log**. It shows the newest rows first, 100 to a page. Use **Older** and **Newer** to page through them.
+Open **Settings › Administration › Audit log**. It shows the newest rows first, 100 to a page. Use **Older** and **Newer** to page through them.
 
 Filter by person, bot, kind and date range. **Export CSV** saves every row that matches the filters, not just the page on screen.
 

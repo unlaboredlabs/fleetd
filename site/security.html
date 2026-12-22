@@ -122,7 +122,7 @@
     <h2 id="staff">What fleetd’s staff can see</h2>
     <ul>
       <li><b>Day to day: counts, not content.</b> Our operations console shows numbers per workspace: people, machines, storage used, last activity and failing jobs. It sits behind Cloudflare Access, for named staff only.</li>
-      <li><b>A workspace’s content, when there is a reason.</b> Staff can download an export of a workspace: its chats, tasks, files and recordings, but no vault items or tokens. We do it only when you ask, for a security incident, or when the law requires it. Each download is recorded in that workspace’s audit log, which its admins see in Settings › Workspace.</li>
+      <li><b>A workspace’s content, when there is a reason.</b> Staff can download an export of a workspace: its chats, tasks, files and recordings, but no vault items or tokens. We do it only when you ask, for a security incident, or when the law requires it. Each download is recorded in that workspace’s audit log, which its admins see in Settings › Administration › Audit log.</li>
       <li><b>Vault items:</b> see <a href="#vault">The vault</a>. No staff tool shows them.</li>
     </ul>
 
@@ -137,7 +137,7 @@
     <h2 id="computers">Where agents run</h2>
     <ul>
       <li><b>On fleetd’s computers</b>, each bot gets a computer of its own, which no other bot or workspace shares. Before a computer goes to sleep, the logins fleetd put on it are removed, and a computer asleep too long is deleted. fleetd’s computers are run by a supplier, on machines in the EU (Germany, Finland and France). A sleeping computer’s saved disk, with the bot’s files and checkout, can be stored outside the EU.</li>
-      <li><b>Agents on fleetd’s computers hold your workspace’s Claude key.</b> To call Claude, each agent has the workspace’s Anthropic API key (or the Claude sign-in its bot uses) on its computer, and agents can reach the internet. An agent tricked by something it reads, such as a booby-trapped file, issue or web page, could send that key out. Give fleetd an API key made only for it, with a spend limit at Anthropic, and if you think it leaked, revoke it at Anthropic and add a new one in Settings › Workspace › Setup › Claude.</li>
+      <li><b>Agents on fleetd’s computers hold your workspace’s Claude key.</b> To call Claude, each agent has the workspace’s Anthropic API key (or the Claude sign-in its bot uses) on its computer, and agents can reach the internet. An agent tricked by something it reads, such as a booby-trapped file, issue or web page, could send that key out. Give fleetd an API key made only for it, with a spend limit at Anthropic, and if you think it leaked, revoke it at Anthropic and add a new one in Settings › AI &amp; models › Providers › Claude.</li>
       <li><b>On your own machines</b>, agents run as your own user, directly on the machine, with no sandbox. They can reach what that user can. Use a machine or user set aside for agents if that matters to you.</li>
     </ul>
 

@@ -71,11 +71,10 @@ work; the rest of the workspace carries on.
 
 - **A person**: Settings › Workspace › People, then **Spend limit…** in their row's menu. Each row shows what that
   person's work spent this month. A person's spend is what the orders they started used.
-- **A bot**: its settings (Settings › the bot › **Spend limit**). Only bots on fleetd's computers have one.
+- **A bot**: its settings (Settings › Bots › *your bot* › Rules & access › **Spend limit**). Only bots on fleetd's computers have one.
 - **All of them**: Billing lists every limit set, and opens where each is set.
 
-Members don't see others' limits. A member with a limit sees theirs, and this month's spend against it, in Settings ›
-You › **Account**.
+Members don't see others' limits. A member with a limit sees theirs, and this month's spend against it, in Settings › **Account**.
 
 ## When computers stop {#stops}
 

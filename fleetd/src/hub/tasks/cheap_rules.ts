@@ -1,6 +1,7 @@
 // The pure rules of a bot's cheap-helpers switch, which the cloud imports as they are: the ladder's model and the
 // helpers' (tasks/ladder.ts, tasks/helpers.ts), why either can't run, what a lead is told of the ladder, and what a
 // helper is told, may use and sends back.
+import { AI_SETTINGS } from "../../shared/settings_path.ts";
 import type { AiModel, Task, TaskResult } from "../../shared/contracts.ts";
 import { shortName } from "../../shared/ai_models.ts";
 import { jsPrefix } from "../../shared/text.ts";
@@ -20,7 +21,7 @@ export const HELPER_MODEL = "claude-haiku-5-5";
  */
 export function modelOff(models: readonly AiModel[], model: string, forWhat: string): string | undefined {
   const m = models.find((x) => x.id === model && x.fast !== true);
-  if (m === undefined) return `${shortName(model)} is switched off in this workspace: switch it on in Settings › AI first, as ${forWhat}`;
+  if (m === undefined) return `${shortName(model)} is switched off in this workspace: switch it on in ${AI_SETTINGS} first, as ${forWhat}`;
   if (m.refused !== undefined) return `Claude refused ${m.name}: ${m.refused}`;
   return undefined;
 }
