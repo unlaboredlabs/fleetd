@@ -316,6 +316,45 @@ test("a recorded session build survives emergency, idle and stale cleanup", asyn
   }
 });
 
+test("below the build line, tools' idle caches in ~/.cache go, never one written lately or open, job or not", async () => {
+  const home = tempHome();
+  cleanups.push(home.done);
+  const root = join(home.dir, "work");
+  mkdirSync(root, { recursive: true });
+  const now = Date.now();
+  const cache = (name: string, ageMs: number) => {
+    const dir = join(home.dir, ".cache", name);
+    mkdirSync(join(dir, "sdk"), { recursive: true });
+    writeFileSync(join(dir, "sdk", "a.jar"), "x");
+    const at = (now - ageMs) / 1000;
+    for (const p of [join(dir, "sdk"), dir]) utimesSync(p, at, at);
+    return dir;
+  };
+  const stale = cache("android-sdk", 11 * DAY);
+  const open = cache("huggingface", 11 * DAY);
+  const fresh = cache("node", 60_000);
+  const openFiles = async () => `p10\0n/usr/bin/tool\0n${open}/model.bin\0`;
+  const sweepAt = (free: number, busyJobs = new Set<string>()) =>
+    relieve(root, undefined, busyJobs, () => free, now, { cacheHome: home.dir, openFiles, busyJobs });
+  // Above the build line they stay: builds still start.
+  expect(await sweepAt(27e9)).toEqual([]);
+  expect(existsSync(stale)).toBe(true);
+  // Below it, with an agent's job running: the idle one nothing has open is emptied. The folder stays, so a job's
+  // HOME linking its own `.cache/<tool>` to it still finds it and fills it again.
+  const agentHome = join(root, "T1", "home");
+  mkdirSync(join(agentHome, ".cache"), { recursive: true });
+  symlinkSync(stale, join(agentHome, ".cache", "android-sdk"));
+  expect(await sweepAt(24.9e9, new Set(["T1"]))).toEqual(["~/.cache/android-sdk"]);
+  expect(readdirSync(stale)).toEqual([]);
+  mkdirSync(join(agentHome, ".cache", "android-sdk", "sdk"), { recursive: true });
+  expect(existsSync(join(open, "sdk", "a.jar"))).toBe(true);
+  expect(existsSync(join(fresh, "sdk", "a.jar"))).toBe(true);
+  // An unreadable list of open files keeps them all.
+  cache("android-sdk", 11 * DAY);
+  expect(await relieve(root, undefined, new Set(), () => 24.9e9, now, { cacheHome: home.dir })).toEqual([]);
+  expect(existsSync(join(stale, "sdk", "a.jar"))).toBe(true);
+});
+
 test("a build recorded by another task keeps its ended owner's folder through confirmation", async () => {
   const { host, root } = mac();
   const owner = folder(root, "T1", 2 * ENDED_QUIET);

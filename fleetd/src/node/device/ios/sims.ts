@@ -326,11 +326,12 @@ export class MacSims {
   /**
    * Holds the Mac to its budget, at every sweep: warm clones (or boots under way) go, the one wanted least first, while
    * those held and being lent fill the budget (the cap lowered, a person's simulator ahead of agents). Under memory
-   * or disk pressure only clones a start waits for stay in the pool. A simulator booted in the node's
-   * set, or one of the node's clones booted in the default set, that is none of fleetd's now (a clone whose delete
-   * failed, one an ended task's node left, one another process booted in the node's set) is shut down and deleted once
-   * two sweeps in a row found it. A simulator an agent holds is never touched, nor one in the default set that isn't
-   * the node's by name (a person's own, another node's). What went, by udid.
+   * or disk pressure only clones a start waits for stay in the pool. A simulator booted in the node's set, or one of
+   * the node's clones in the default set, booted or shut down, that is none of fleetd's now (a clone whose delete
+   * failed, one an ended task's node left, one another process booted in the node's set) is shut down and deleted
+   * once two sweeps in a row found it: a shut-down one used to keep its disk until the node restarted. A simulator an
+   * agent holds is never touched, nor one in the default set that isn't the node's by name (a person's own, another
+   * node's). What went, by udid.
    */
   async enforce(): Promise<string[]> {
     if (!this.diskRoom() && !this.starting.size && !this.queue.names(Date.now()).length) this.simulators.clearRequests();
@@ -352,12 +353,13 @@ export class MacSims {
       }
       for (const device of await this.simulators.clones.devices()) {
         present.add(device.udid);
-        if (device.state !== "Shutdown" && this.simulators.mine(device)) sets.set(device.udid, this.simulators.clones);
+        // A clone of the node's is a stray shut down too: one whose delete failed keeps its disk until it goes.
+        if (this.simulators.mine(device)) sets.set(device.udid, this.simulators.clones);
       }
     } catch {
       return [];
     }
-    const booted = [...sets.keys()];
+    const candidates = [...sets.keys()];
     // Read after simctl answered, so a simulator lent meanwhile is known.
     const own = this.simulators.own();
     if (!own) {
@@ -365,11 +367,11 @@ export class MacSims {
       return [];
     }
     const known = new Set([...own, ...this.ending, ...[...this.held.values()].map((h) => h.lent.udid)]);
-    const strays = new Set(booted.filter((u) => !known.has(u)));
+    const strays = new Set(candidates.filter((u) => !known.has(u)));
     const gone = [...strays].filter((u) => this.strays.has(u));
     this.strays = new Set([...strays].filter((u) => !gone.includes(u)));
     for (const udid of gone) {
-      console.warn(`${new Date().toISOString()} WARN an iOS simulator booted in the node's set that is none of fleetd's was shut down {"udid":${JSON.stringify(udid)}}`);
+      console.warn(`${new Date().toISOString()} WARN an iOS simulator of the node's that is none of fleetd's now was deleted {"udid":${JSON.stringify(udid)}}`);
       await new Lent(udid, cloneHome(this.home, udid), sets.get(udid)!).discard();
     }
     if (this.diskFull() && !this.starting.size) {
