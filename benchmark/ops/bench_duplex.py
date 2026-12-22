@@ -35,6 +35,7 @@ FAILURES = 64
 TCP_RTO_MAX_MS = 44  # linux/tcp.h, since Linux 6.15
 RTO_MAX = 2000
 SYN_RETRIES = 20  # at most 2 s apart, so connecting outlasts LAG; the usual 6 end after 13 s
+USER_TIMEOUT = 60_000  # ms; replaces the usual 15 retries, which end after 28 s at 2 s apart, before LAG
 
 
 def binary(text):
@@ -59,6 +60,7 @@ async def dial(host, port):
             sock = socket.socket(family, kind, proto)
             sock.setblocking(False)
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_SYNCNT, SYN_RETRIES)
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_USER_TIMEOUT, USER_TIMEOUT)
             capped = cap_retries(sock)
             await loop.sock_connect(sock, address)
             return sock, capped
