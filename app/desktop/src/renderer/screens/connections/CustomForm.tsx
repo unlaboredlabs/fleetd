@@ -44,7 +44,7 @@ interface Bot {
   readonly title: string;
 }
 
-type Phase = { kind: "edit" } | { kind: "saving" } | { kind: "testing"; server: McpServer } | { kind: "tested"; server: McpServer; tested: Tested } | { kind: "signin"; server: McpServer };
+type Phase = { kind: "edit" } | { kind: "saving" } | { kind: "testing"; server: McpServer } | { kind: "tested"; server: McpServer; tested: Tested; waiting?: boolean } | { kind: "signin"; server: McpServer };
 
 const KINDS = [
   { value: "url", label: "URL" },
@@ -134,7 +134,8 @@ export function CustomForm(props: { editing: McpServer | null; taken: ReadonlyAr
   };
 
   const tested = phase.kind === "tested" ? phase.tested : null;
-  const signInWanted = phase.kind === "tested" && needsSignIn(phase.server, phase.tested);
+  // The saved server predates the browser sign-in. Only the subsequent test can ask for it again.
+  const signInWanted = phase.kind === "tested" && !("error" in phase.tested) && phase.tested.result.signIn === true;
   const works = tested !== null && !("error" in tested) && tested.result.error === undefined && tested.result.signIn !== true;
   const result = tested === null || signInWanted ? null : testLine(tested, "machineId" in tested ? (machines[tested.machineId]?.name ?? tested.machineId) : "", phase.kind === "tested" ? phase.server : undefined);
   const busy = phase.kind === "saving" || phase.kind === "testing" || phase.kind === "signin";
@@ -266,10 +267,12 @@ export function CustomForm(props: { editing: McpServer | null; taken: ReadonlyAr
           </Button>
         )}
       </footer>
-      {phase.kind === "signin" ? (
+      {/* Closing the waiting dialog leaves the browser sign-in running. Keep following it until the form moves on. */}
+      {phase.kind === "signin" || (phase.kind === "tested" && phase.waiting) ? (
         <SignInDialog
+          open={phase.kind === "signin"}
           server={phase.server}
-          onClose={() => setPhase((p) => (p.kind === "signin" ? { kind: "tested", server: p.server, tested: { machineId: "", result: { signIn: true } } } : p))}
+          onClose={(waiting) => setPhase((p) => (p.kind === "signin" ? { kind: "tested", server: p.server, waiting, tested: { machineId: "", result: { signIn: true } } } : p))}
           onSignedIn={() => test(phase.server)}
         />
       ) : null}
