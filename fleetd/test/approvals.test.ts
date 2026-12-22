@@ -1019,6 +1019,6 @@ test("a custom gateway's call too large for the node to send is refused on a bot
       expect([mode, got]).toEqual([mode, [["p-1", "deny", "hub_rule"], ["p-2", "deny", "hub_rule"], ["p-3", "allow", "hub_rule"]]]);
       for (const x of fake.answers.slice(0, 2)) expect((x.decision as { message: string }).message).toContain("too large to show on an approval card");
     }
-    expect([mode, fake.request("Q1")]).toEqual([mode, undefined]);
+    expect([mode, fake.request("Q1") === undefined]).toEqual([mode, true]);
   }
 });
