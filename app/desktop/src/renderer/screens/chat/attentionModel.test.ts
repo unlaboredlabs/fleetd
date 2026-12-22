@@ -19,7 +19,7 @@ const item = (id: string, author: ChatItem["author"], text: string, time = at(19
 const inline = (id: string, kind: "secret" | "gated", state: string): ChatItem =>
   item(id, "lead", "", at(19, 9, 5), {
     kind,
-    message: { item: kind === "secret" ? { kind: "secret_request", state } : { kind: "command_approval", state } } as unknown as ChatMessage,
+    message: { item: kind === "secret" ? { kind: "secret_request", state } : { kind: "command_approval", state, gated: {} } } as unknown as ChatMessage,
   });
 const LOADED = { older: false };
 const QUESTIONS = "Two calls before I ship it:\n\n1. **Copy link**: public or image only? Rec: public.\n2. **Headline**: literal or prorated? Rec: literal.";
@@ -71,5 +71,22 @@ describe("what the lead waits on", () => {
     expect(waitingOn([item("a", "human", "search is slow"), question], { older: false, open: [{ messageId: "m9", kind: "command_approval", for: "p_dana" }] }, NOW, "UTC", "p_sam")).toBeUndefined();
     expect(waitingOn([item("a", "human", "search is slow"), question, theirs], LOADED, NOW, "UTC", "p_dana")?.what).toBe("1 command to approve");
     expect(waitingOn([item("a", "human", "search is slow"), question], LOADED, NOW, "UTC", "p_dana")?.what).toBe("1 question, asked at 09:02");
+  });
+
+  it("names what waits for your approval, and only counts a mix or one that isn't loaded", () => {
+    const asks = (id: string, tool: string) => {
+      const preview = { server: "fleetd", tool, action: "write", title: "Create the bot “Garden”", input: JSON.stringify({ title: "Garden", machineId: "devbox", path: "/srv/garden" }) };
+      return item(id, "lead", "", at(19, 9, 5), { kind: "gated", message: { item: { kind: "command_approval", state: "open", permission: { toolName: tool, preview } } } as unknown as ChatMessage });
+    };
+    const [bot, other, command] = [asks("b", "project_propose"), asks("o", "create_page"), inline("c", "gated", "open")];
+    const what = (...items: ChatItem[]) => waitingOn(items, LOADED, NOW)?.what;
+    expect(what(bot)).toBe("1 new bot to approve");
+    expect(what(bot, asks("b2", "project_propose"))).toBe("2 new bots to approve");
+    expect(what(command, inline("c2", "gated", "open"))).toBe("2 commands to approve");
+    expect(what(bot, command, other)).toBe("3 to approve");
+    expect(what(other)).toBe("1 to approve");
+    expect(what(bot, inline("s", "secret", "open"))).toBe("1 new bot to approve, 1 secret to enter");
+    const open = [{ messageId: "far", kind: "command_approval" as const }];
+    expect(waitingOn([bot], { older: true, open }, NOW)?.what).toBe("2 to approve");
   });
 });
