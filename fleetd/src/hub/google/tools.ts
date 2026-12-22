@@ -49,7 +49,12 @@ function mailText(message: string): string {
   const text = message.trim();
   const quote = text.search(/<div class="gmail_quote">\s*<div class="gmail_attr">/i);
   const quoted = quote > 0 && /<\/blockquote>\s*<\/div>$/i.test(text);
-  let body = quoted ? text.slice(0, quote).trimEnd() : text;
+  let body = text;
+  if (quoted) {
+    // Remove each quote separately so answers between sibling quotes survive.
+    const rest = new HTMLRewriter().on("div.gmail_quote", { element(e) { e.replace("\n"); } }).transform(text.slice(quote));
+    body = (text.slice(0, quote) + rest).trimEnd();
+  }
   if (body.startsWith(MAIL_DIV) && body.endsWith("</div>")) body = body.slice(MAIL_DIV.length, -6);
   else if (!quoted) return text;
   // Decode once, breaks first, so literal &lt;br&gt; stays text.

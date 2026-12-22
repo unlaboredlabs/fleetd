@@ -63,12 +63,14 @@ test("thread and search read Composio's HTML draft and sent reply without the tr
   const messages = [
     { labelIds: ["DRAFT"], messageText: "One<br/>1 &lt; 2 &amp; &lt;b&gt;not bold&lt;/b&gt;.<br/><br/>Four.\n" + quote },
     { labelIds: ["SENT"], messageText: "One<br>1 < 2 & 3 > 2.<br><br>Four.\n" + quote.replaceAll("\n", "") },
+    { messageText: "Answers below:" + quote + "Friday at noon." + quote },
     { messageText: plain }, { messageText: below },
   ];
   for (const name of ["gmail_thread", "gmail_search"]) {
     expect(JSON.parse(googleResult(name, { messages })).mails).toEqual([
       { labels: ["DRAFT"], text: "One\n1 < 2 & <b>not bold</b>.\n\nFour." },
       { labels: ["SENT"], text: "One\n1 < 2 & 3 > 2.\n\nFour." },
+      { text: "Answers below:\nFriday at noon." },
       { text: plain }, { text: below },
     ]);
   }
