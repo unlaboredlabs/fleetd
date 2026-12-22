@@ -208,7 +208,8 @@ missing, and missing means unknown. Lifecycle journals have none of the three:
 there, a round's last two lines stay `commandStarted` and `commandExited`, which
 carry the same start (`startTicks`) and end (`goneMs`).
 
-Focused tests: `python3 -B -m unittest -v test_bench_native` here and
+Focused tests: `python3 -B -m unittest -v test_bench_native` here (also as root on a throwaway Linux machine with
+cgroup v2, for the test under separate user ids) and
 `bun test test/node/bench_gate.test.ts` in `fleetd/`. To also exercise local
 initialization, set `BENCH_TEST_CODEX` and `BENCH_TEST_FLEETD` to absolute
 paths of the trusted test binaries. These are fixtures,

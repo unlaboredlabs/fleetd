@@ -19,7 +19,8 @@ if sys.platform != 'linux' or sys.version_info < (3, 12):
 from bench_native import IDENTITY, PRIVATE_PROFILE, PROFILE, Trial, measured_network, native_profile
 from bench_native_host import Witness, broker_call, complete, encoded, exchange, host, review, sha
 from bench_native_image import build
-from bench_native_linux import Parent, boot_ms, group, harness_env, private_runtime
+from bench_native_linux import CGROUP, Parent, boot_ms, digest, group, harness_env, launch, private_runtime, stop
+from bench_revision import git, seal, stage
 
 
 INITIALIZE = dict(jsonrpc='2.0', id=1, method='initialize', params=dict(protocolVersion='2025-03-26',
@@ -105,6 +106,90 @@ test -z "$(git ls-files --others)"
             (root / 'usr/bin/python3').unlink()
             with self.assertRaisesRegex(ValueError, 'missing private Git runtime'):
                 private_runtime(root)
+
+    @unittest.skipUnless(os.geteuid() == 0 and os.access(CGROUP, os.W_OK) and Path('/usr/bin/dpkg-query').exists() and
+                         Path('/usr/bin/rg').exists() and os.uname().machine == 'x86_64', 'needs root and the image builder')
+    def test_qa_reads_a_writers_commit_and_no_other_user_reads_its_session(self):
+        qa, writer, other = 999, 61001, 61002
+        self.addCleanup(os.umask, os.umask(0o022))
+        base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        base.chmod(0o755)
+        build(base / 'image', Path('/usr/bin/dash'), Path('/usr/bin/dash'))
+        source, session, scratch = base / 'source', base / str(writer), base / 'scratch'
+        for folder in (source, session, scratch):
+            folder.mkdir()
+        os.chown(scratch, qa, qa)
+        git(source, 'init', '--template=', '-b', 'main')
+        (source / 'file').write_text('before\n')
+        git(source, 'add', 'file')
+        git(source, '-c', 'user.name=Base', '-c', 'user.email=base@example.invalid', 'commit', '-m', 'base')
+        head = git(source, 'rev-parse', 'HEAD').decode().strip()
+        work, branch = session / 'work', 'fleetd/T1-bench'
+        stage(work, git(source, 'pack-objects', '--stdout', '--revs', data=b'HEAD\n'), head, head, [], branch)
+        git(work, 'config', 'core.sharedRepository', 'group')
+        for path in (work, *work.rglob('*')):
+            os.chown(path, qa, writer)
+            path.chmod(0o2770 if path.is_dir() else 0o660)
+
+        def denied(uid, read):
+            child = os.fork()
+            if not child:
+                try:
+                    os.setgroups([])
+                    os.setgid(uid)
+                    os.setuid(uid)
+                    read()
+                    os._exit(0)
+                except PermissionError:
+                    os._exit(13)
+                finally:
+                    os._exit(1)
+            return os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == 13
+
+        # The runner starts the supervisor this way, and everything but the harness keeps it.
+        os.umask(0o077)
+        path = CGROUP / f'bench-test-{os.getpid()}'
+        parent = Parent(path)
+        try:
+            leaf = path / 'work' / 'dispatch'
+            leaf.mkdir()
+            broker = base / 'broker'
+            broker.touch()
+            script = ('cd /work; echo after > file; git commit -qam edit; echo secret > ~/.codex/auth.json; echo secret > ~/note;'
+                      'echo secret > /tmp/note; echo ready; read -r line')
+            plan = dict(uid=writer, gid=writer, root=str(base / 'image'), checkout=str(work), broker=str(broker),
+                        args=['-ec', script], sha256=digest(base / 'image/bin/codex'), env={})
+            process, pidfd, before = launch(leaf, parent.net, plan, lambda: None)
+            os.close(pidfd)
+            self.assertEqual(process.stdout.readline(), b'ready\n')
+            inside = Path(f'/proc/{before["pid"]}/root')
+            home = os.open(inside / 'home', os.O_PATH)
+            self.addCleanup(os.close, home)
+            for name in ('home/.codex/auth.json', 'home/note', 'tmp/note'):
+                self.assertEqual((inside / name).read_text(), 'secret\n')
+            for uid in (qa, other):
+                for name in ('home/note', 'tmp/note'):
+                    self.assertTrue(denied(uid, (inside / name).read_text), (uid, name))
+                # Not even with a handle on the home itself.
+                for name in ('note', '.codex/auth.json'):
+                    self.assertTrue(denied(uid, lambda: os.open(name, os.O_RDONLY, dir_fd=home)), (uid, name))
+            self.assertTrue(denied(other, (work / 'file').read_text))
+            self.assertTrue(denied(other, (work / '.git/refs/heads' / branch).read_text))
+        finally:
+            stop(path, time.monotonic() + 5)
+            process.wait(timeout=5)
+            for folder in sorted((item for item in path.rglob('*') if item.is_dir()), reverse=True):
+                folder.rmdir()
+            path.rmdir()
+            parent.close()
+
+        def export():
+            os.umask(0o077)
+            proof, _ = seal(work, scratch, branch, head, head)
+            (scratch / 'proof').write_text(proof['head'])
+        self.assertFalse(denied(qa, export))
+        self.assertEqual((scratch / 'proof').read_text(), (work / '.git/refs/heads' / branch).read_text().strip())
+        self.assertNotEqual((scratch / 'proof').read_text(), head)
 
     def test_practice_tests_leave_no_untracked_bytecode(self):
         with tempfile.TemporaryDirectory() as directory:
