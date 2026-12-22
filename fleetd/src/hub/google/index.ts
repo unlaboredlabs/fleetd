@@ -176,10 +176,12 @@ export function finish(hub: Hub, state: string, by: string, back: URLSearchParam
     try {
       if (hub.clock.now() - pending.startedMs > PENDING_MS) return failed(hub, pending, "This sign-in took over 15 minutes. Try again.");
       if (c === undefined) return failed(hub, pending, "The workspace's Composio key no longer works.");
-      if (back.get("status") !== "success" || back.get("connected_account_id") !== pending.accountId) return failed(hub, pending, AGAIN);
-      // A project that holds a sign-in until its browser's session is handed back, by the person who began it.
+      // A project that holds a sign-in until its browser's session is handed back, by the person who began it: the
+      // session says how the trip ended. With none, the address must say this sign-in's own account succeeded.
       const sessionUri = back.get("session_uri");
-      if (sessionUri && (await c.completeAuth({ userId: pending.userId, sessionUri })).accountId !== pending.accountId) return failed(hub, pending, AGAIN);
+      if (sessionUri && sessionUri.length <= 200) {
+        if ((await c.completeAuth({ userId: pending.userId, sessionUri })).accountId !== pending.accountId) return failed(hub, pending, AGAIN);
+      } else if (back.get("status") !== "success" || back.get("connected_account_id") !== pending.accountId) return failed(hub, pending, AGAIN);
       const now = await c.account(pending.accountId);
       if (!now.active || now.userId !== pending.userId) return failed(hub, pending, AGAIN);
       if (now.missing.length === GOOGLE_APPS.length) return failed(hub, pending, "Nothing was ticked on Google's page. Try again and tick what your bots may use.");

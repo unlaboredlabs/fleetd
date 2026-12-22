@@ -312,15 +312,16 @@ test("Google's sign-in is the starter's only when their own browser's trip ended
     expect([service.ended.length, service.removed.at(-1)]).toEqual([n + 1, id]);
   }
   // A project that holds a sign-in until its browser's session is handed back: handed back for the starter, once, and
-  // one that isn't this sign-in's attaches nothing.
+  // one that isn't this sign-in's attaches nothing, whatever else the address says.
   await open(k.memberDevice);
   service.signIn("someone@example.com");
   expect((await back(`${service.back}&session_uri=${encodeURIComponent("https://connect.example/session/ca_0")}`, k.memberDevice)).status).toBe(400);
   expect(googleRecord(k.hub).account).toBeUndefined();
+  // The session is read first: it is enough by itself, as such a project's return carries nothing else.
   await open(k.memberDevice);
   const id = service.signIn("bo@example.com");
   const uri = `https://connect.example/session/${id}`;
-  expect((await back(`${service.back}&session_uri=${encodeURIComponent(uri)}`, k.memberDevice)).status).toBe(200);
+  expect((await back(`${service.callback}&session_uri=${encodeURIComponent(uri)}`, k.memberDevice)).status).toBe(200);
   expect(service.completed.at(-1)).toEqual({ user_id: googleRecord(k.hub).account!.userId, session_uri: uri });
   expect(service.completed.length).toBe(2);
   expect(row()?.oauth).toMatchObject({ status: "connected", account: "bo@example.com" });
