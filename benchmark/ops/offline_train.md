@@ -63,7 +63,9 @@ local library for the callback, not a network service:
   failing: forward that seal too, as the controller ends the attempt with
   `publish_refused`, and with `turn_no_commit` when the tree is the parent's. The
   supervisor adds the branch's own commit to its `revisionPublished` line as
-  `writerHead`.
+  `writerHead`. When the writer renamed or deleted that branch, the supervisor
+  journals `revisionRefused` with `code: turn_branch_gone` and ends without
+  asking for the seal.
   Compare the head, tree, SHA-256 of raw
   `git ls-tree -rz HEAD`, gitlinks and metadata (commit bytes after the tree
   and parent lines) with independent approval. Keep the pack and seal private.

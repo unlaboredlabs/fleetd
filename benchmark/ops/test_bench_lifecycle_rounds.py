@@ -5,6 +5,8 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -22,6 +24,7 @@ import bench_lifecycle_rounds as rounds
 
 ROOT = Path(__file__).resolve().parent
 FIXTURE = ROOT / 'fixtures/rounds'
+LINKS = ('top', 'vendor/[a]*', 'vendor/deep/lib', 'vendor/lib')
 sys.path.insert(0, str(ROOT.parents[1] / 'fleetd/src/node/jobs'))
 from bench_journal import Journal, encoded
 
@@ -89,7 +92,7 @@ class RevisionTest(unittest.TestCase):
             collect(self.root, self.base, output)
         tree, patch_bytes = target.read_bytes().split(b'\n', 1)
         self.git('read-tree', self.base)
-        self.git('apply', '--cached', '--whitespace=nowarn', '-', data=patch_bytes)
+        self.git('apply', '--cached', '--allow-empty', '--whitespace=nowarn', '-', data=patch_bytes)
         self.assertEqual(self.git('write-tree'), tree + b'\n')
         return patch_bytes
 
@@ -127,6 +130,75 @@ class RevisionTest(unittest.TestCase):
         self.assertEqual(self.git('show', ':new'), b'binary\0bytes')
         self.assertEqual(self.git('ls-files', '-z').split(b'\0'),
                          [b'.gitattributes', b'.gitignore', b'edited', b'mode', b'new', b''])
+
+    def linked(self):
+        """A base with several submodule links, and the checkout a tool is given: an empty folder for each."""
+        shutil.rmtree(self.work)
+        self.work.mkdir()
+        (self.work / 'kept').write_bytes(b'kept\n')
+        self.git('read-tree', '--empty')
+        self.git('add', '-A')
+        for number, path in enumerate(LINKS, 1):
+            self.git('update-index', '--add', '--cacheinfo', f'160000,{str(number) * 40},{path}')
+            (self.work / path).mkdir(parents=True)
+        self.base = self.git('commit-tree', self.git('write-tree').decode().strip(), '-m', 'links').decode().strip()
+
+    def links(self, tree):
+        return [line for line in self.git('ls-tree', '-rz', tree).split(b'\0') if line.startswith(b'160000 ')]
+
+    def test_unchanged_submodule_links_are_submitted_as_they_were(self):
+        top, vendor = self.work / 'top', self.work / 'vendor'
+
+        def edit():
+            (self.work / 'kept').write_bytes(b'edited\n')
+            (vendor / 'new').write_bytes(b'new\n')
+
+        modules = b'[submodule "top"]\n\tpath = top\n\tignore = all\n'
+        for name, tool, changed in (
+                ('nothing', lambda: None, []),
+                ('an edit', edit, ['kept', 'vendor/new']),
+                ('an empty folder removed', lambda: top.rmdir(), []),
+                ('a folder removed and an edit', lambda: ((vendor / '[a]*').rmdir(), edit()), ['kept', 'vendor/new']),
+                ('every folder removed', lambda: (shutil.rmtree(vendor), top.rmdir()), []),
+                ('empty folders in a folder and an edit', lambda: ((top / 'build/cache').mkdir(parents=True), edit()), ['kept', 'vendor/new']),
+                ('other submodule settings', lambda: (self.work / '.gitmodules').write_bytes(modules), ['.gitmodules'])):
+            with self.subTest(name):
+                self.linked()
+                tool()
+                patch_bytes = self.submit()
+                self.assertEqual(re.findall('^diff --git a/(.*) b/', patch_bytes.decode(), re.M), changed)
+                self.assertNotIn(b'160000', patch_bytes)
+                tree = self.git('write-tree').decode().strip()
+                self.assertEqual(len(self.links(tree)), len(LINKS))
+                self.assertEqual(self.links(tree), self.links(self.base))
+
+    def test_any_other_submodule_link_is_refused_by_name(self):
+        top, vendor = self.work / 'top', self.work / 'vendor'
+
+        def repository(path):
+            path.mkdir(exist_ok=True)
+            subprocess.run(['/usr/bin/git', 'init', '-q', '--template=', path], check=True)
+            subprocess.run(['/usr/bin/git', '-C', path, '-c', 'user.name=Tool', '-c', 'user.email=tool@example.invalid',
+                            'commit', '-q', '--allow-empty', '-m', 'tool'], check=True)
+
+        for name, tool in (
+                ('added', lambda: repository(self.work / 'added')),
+                ('changed', lambda: repository(top)),
+                ('a file', lambda: (top.rmdir(), top.write_bytes(b'file\n'))),
+                ('an ignored file', lambda: (top.rmdir(), top.write_bytes(b''), (self.work / '.gitignore').write_bytes(b'top\n'))),
+                ('a symbolic link', lambda: (top.rmdir(), top.symlink_to('vendor'))),
+                ('a folder with files', lambda: (top / 'file').write_bytes(b'file\n')),
+                ('a folder with a file further down', lambda: ((top / 'build').mkdir(), (top / 'build/file').write_bytes(b'file\n'))),
+                ('a folder with a symbolic link', lambda: (top / 'link').symlink_to('nowhere')),
+                ('a folder with a repository further down', lambda: repository(top / 'build')),
+                ('a parent that is a file', lambda: (shutil.rmtree(vendor), vendor.write_bytes(b'file\n'))),
+                ('a parent that is a symbolic link', lambda: (vendor.rename(self.work / 'moved'), vendor.symlink_to('moved')))):
+            with self.subTest(name):
+                self.linked()
+                tool()
+                with self.assertRaisesRegex(ValueError, '^submodule_link_changed$'):
+                    self.submit()
+                self.assertEqual((self.root / 'private').read_bytes(), b'')
 
 
 class RoundTest(unittest.TestCase):
