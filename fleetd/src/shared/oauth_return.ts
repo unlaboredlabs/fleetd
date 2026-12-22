@@ -3,10 +3,10 @@
 // (on a tailnet or a LAN) and the service takes only https or loopback callbacks. The page forwards the browser to the
 // workspace's own `/oauth/callback` with the service's query as it came: the browser reaches the workspace, fleetd
 // never does. The workspace's address travels in the OAuth `state` (`<random>.<base64url(origin)>`), which the
-// workspace made and checks again when the browser arrives; PKCE ties the code to that workspace's verifier, so a code
-// sent anywhere else is worthless. The page forwards only to a private plain-http origin (loopback, LAN, tailnet,
-// `.ts.net`, `.local`, a one-label name), always to its `/oauth/callback`, keeps nothing and must log nothing: the
-// cloud mounts `returnResponse` as it is.
+// workspace made and knows again when the sign-in is finished there. The page only forwards and checks nothing else:
+// whose sign-in it is, is the workspace's to check. It forwards only to a private plain-http origin (loopback, LAN,
+// tailnet, `.ts.net`, `.local`, a one-label name), always to its `/oauth/callback`, keeps nothing and must log
+// nothing: the cloud mounts `returnResponse` as it is.
 
 /** fleetd's return page: the redirect a self-hosted workspace registers with a service when it has no https address. */
 export const RETURN_PAGE = "https://accounts.fleetd.dev/oauth/return";
