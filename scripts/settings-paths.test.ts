@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { botPageLabel, PAGE_LABEL, PROJECT_TABS, settingsSections } from "../app/desktop/src/renderer/screens/settings/sidebar.ts";
-import { HUB_PAGES } from "../app/desktop/src/shared/settingsPages.ts";
+import { botPageLabel, PAGE_LABEL, settingsSections } from "../app/desktop/src/renderer/screens/settings/sidebar.ts";
+import { HUB_PAGES, PROJECT_TABS } from "../app/desktop/src/shared/settingsPages.ts";
 import { botSettingsPath, settingsPath } from "../fleetd/src/shared/settings_path.ts";
 
 const root = resolve(import.meta.dir, "..");

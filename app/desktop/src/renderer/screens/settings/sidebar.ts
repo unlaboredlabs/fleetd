@@ -1,6 +1,6 @@
 // The labels search uses include old routes. Only the pages in settingsSections appear in the sidebar.
 import type { SettingsTab } from "../shell/routes";
-import { BOT_DEFAULTS } from "../../../shared/settingsPages";
+import { BOT_DEFAULTS, type PROJECT_TABS } from "../../../shared/settingsPages";
 
 export const PAGE_LABEL = {
   general: "General",
@@ -51,5 +51,4 @@ export function settingsSections(administers: boolean, vault: boolean, billing: 
   return sections;
 }
 
-export const PROJECT_TABS = ["projects", "bot-memory", "automations", "rules"] as const;
 export const botPageLabel = (key: typeof PROJECT_TABS[number]): string => key === "projects" ? "General" : PAGE_LABEL[key];

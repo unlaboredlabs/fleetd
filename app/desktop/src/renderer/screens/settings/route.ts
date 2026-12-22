@@ -2,7 +2,7 @@
 // and the Hub group's #/settings/hub/<page>. They make a built-in prompt and a project's texts linkable, from the
 // palette or the screenshot suite. A tab is a page, or a part of one that was a page once (PART_OF): a link to it opens
 // the page that holds it, at that part.
-import { PROJECT_TABS } from "./sidebar";
+import { PROJECT_TABS } from "../../../shared/settingsPages";
 import { useRoute } from "../shell/navigation";
 import { isHubTab, parseHash, toHash, type Screen, type SettingsTab } from "../shell/routes";
 

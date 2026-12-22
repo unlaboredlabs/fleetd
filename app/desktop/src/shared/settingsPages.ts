@@ -19,6 +19,7 @@ export const HUB_PAGES = {
   audit: "Audit log",
 } as const;
 
+export const PROJECT_TABS = ["projects", "bot-memory", "automations", "rules"] as const;
 export const ALL_BOTS = "All bots";
 export const BOT_DEFAULTS = "Bot defaults";
 
