@@ -440,10 +440,21 @@ export function start(node: Node, given?: Router): Router {
   b.remote = (thread) => r.remotes.get(thread);
   b.gone = (thread) => void r.forgetRemote(thread);
   node.area("caps").contribute(() => [CAP_BROWSER_POLICY]);
-  onHub(node, "browser_policy", ({ threadId, sessionId, state }) => {
-    if (typeof threadId !== "string" || !sessionId || r.remotes.get(threadId)?.sessionId !== sessionId) return;
+  const updatePolicy = (threadId: string, state: unknown) => {
     if (state === "closed") void r.forgetRemote(threadId);
     if (state === "sealed") void b.policy(threadId, true).catch((e) => console.warn("Could not seal the remote browser policy", e));
+  };
+  onHub(node, "browser_policy", ({ threadId, sessionId, state, active }) => {
+    if (Array.isArray(active)) {
+      const live = new Map(active.map((s) => [s.sessionId, s.sealed]));
+      for (const [thread, remote] of r.remotes) {
+        if (!remote.sessionId) continue;
+        if (!live.has(remote.sessionId)) updatePolicy(thread, "closed");
+        else if (live.get(remote.sessionId)) updatePolicy(thread, "sealed");
+      }
+    } else if (typeof threadId === "string" && sessionId && r.remotes.get(threadId)?.sessionId === sessionId) {
+      updatePolicy(threadId, state);
+    }
   });
   // However a hosted session ends here, its report of it makes this node forget what was sealed to it for it.
   const link = node.area("link");

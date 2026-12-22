@@ -190,20 +190,36 @@ test("the node leaves a person's takeover open when its lead exits", async () =>
   expect(broker.live("t1")).toBeUndefined();
 });
 
-test("the agent's CLI policy follows its remote browser through a fill, idle expiry and replacement", async () => {
-  const { agentNode, runner } = await fleet({ secrets: [] });
+test.each(["connected", "offline during fill", "offline during expiry"])("the agent's CLI policy follows a remote browser while %s", async (connection) => {
+  const { t, agentNode, runner } = await fleet({ secrets: [] });
+  const caps = [...t.link.linked.get("devbox")!.caps];
   const file = Bun.file(policyPath(agentNode.node.home, "t1"));
   const start = () => agentNode.local.call("session_start", { purpose: "look" }, "t1");
   const { sessionId } = await start() as { sessionId: string };
   expect(await file.text()).toBe(policy(false));
   const host = browser(runner.node);
   const session = host.live([...runner.router.hosted.keys()][0]!)!;
+  if (connection === "offline during fill") t.link.unlink("devbox");
   sealBrowser(host, session, "fake", "test value");
   await new Promise<void>((resolve) => setImmediate(resolve));
+  if (connection === "offline during fill") {
+    expect(await file.text()).toBe(policy(false));
+    t.link.link("devbox", caps);
+  }
   expect(await file.text()).toBe(policy(true));
+  if (connection === "offline during expiry") t.link.unlink("devbox");
   await host.housekeep(Date.now() + 60 * 60_000);
+  if (connection === "offline during expiry") {
+    expect(await file.text()).toBe(policy(true));
+    t.link.link("devbox", caps);
+  }
+  expect(agentNode.router.remotes.has("t1")).toBe(false);
   expect(await file.text()).toBe("");
   await start();
+  if (connection === "offline during expiry") {
+    t.link.unlink("devbox");
+    t.link.link("devbox", caps);
+  }
   agentNode.link.deliver({ t: "browser_policy", threadId: "t1", sessionId, state: "closed" });
   expect(await file.text()).toBe(policy(false));
   await agentNode.local.call("session_end", {}, "t1");

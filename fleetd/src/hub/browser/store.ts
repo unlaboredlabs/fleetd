@@ -342,6 +342,21 @@ export function tellNodes(hub: Hub, told: Told): number {
   return sent;
 }
 
+/** A runner may have filled or ended a browser while its agent's machine was offline. Send just the relays
+ * still open (as in placeByRelay), so even an end whose recording was pruned reaches the agent. */
+export function relinkBrowserPolicies(hub: Hub, origin: string): void {
+  const nodes = link(hub);
+  if (!nodes.can(origin, CAP_BROWSER_POLICY)) return;
+  const active = hub.db.all<{ sessionId: string; sealed: number | null }>(
+    `SELECT p.session_id AS sessionId, json_extract(b.data, '$.credentialsFilled') > 0 AS sealed
+       FROM session_places p LEFT JOIN browser_sessions b ON b.session_id = p.session_id
+      WHERE p.origin_machine = ? AND p.hosted = 1 AND p.relay_hash IS NOT NULL AND p.ended_ms IS NULL
+        AND (b.state IS NULL OR b.state = 'live')`,
+    [origin],
+  );
+  nodes.send(origin, { t: "browser_policy", active });
+}
+
 /** `browser.session`, which tells the app to read the session again. */
 export function announce(hub: Hub, s: BrowserSession): void {
   // The agent's CLI runs on its own machine even when a runner fills or idles out its browser.
