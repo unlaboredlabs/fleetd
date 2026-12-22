@@ -1,20 +1,25 @@
 // A lead's project_propose opens a card through its session's permission prompt or directly if the runner didn't
 // ask. Only a person's Approve makes the project. Its result goes to the waiting call or wakes the proposing lead.
-import type { GitHubRepo, MachineId, ProjectProblem, ProjectRef, ToolPreview } from "../../shared/contracts.ts";
+import type { GitHubRepo, MachineId, ProjectId, ProjectProblem, ProjectRef, ToolPreview } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Caller } from "../api/registry.ts";
 import { approvals } from "../approvals/index.ts";
-import { directProposal, proposalPending } from "../approvals/permissions.ts";
+import { PROJECT_PROPOSE_TOOL } from "../approvals/names.ts";
+import { directProposal, proposalPending, settleProposal } from "../approvals/permissions.ts";
 import type { ProposalApprover } from "../approvals/ports.ts";
 import { executors } from "../executor/index.ts";
 import { clipUtf16, sortedValue } from "../integrations/policy.ts";
 import { type LeadCall, type LeadCaller, leadWakes } from "../leads/seams.ts";
+import { store } from "../store/hub_store.ts";
 import { add, type CloneEnd } from "./add.ts";
 import { repoOf } from "./discover.ts";
 
-/** What a card shows, and all that approving it makes. */
-type Shown = { title: string; repo: GitHubRepo | null; machineId: MachineId; path: string };
+/**
+ * What a card shows, and all that approving it makes. `projectId` is the id the new bot will have, reserved as the card
+ * opens: a bot's shape and color come from its id, so the card shows the ones it gets. None on a card from before.
+ */
+type Shown = { title: string; repo: GitHubRepo | null; machineId: MachineId; path: string; projectId?: ProjectId };
 
 /** What a lead's call returns once a person approved its card. */
 type Outcome = { key: string; result: Record<string, unknown> };
@@ -80,7 +85,7 @@ export async function proposal(hub: Hub, _project: ProjectRef, input: unknown): 
     if (out.clone?.exists) {
       return { deny: `Blocked by fleetd: no card was shown. ${out.clone.path} already exists, so ${repo} can't be cloned there. ${THEMSELVES}, where a checkout that is there can be added as it is.` };
     }
-    return { ask: preview({ title, repo, machineId: m, path: out.path }) };
+    return { ask: preview({ title, repo, machineId: m, path: out.path, projectId: crypto.randomUUID() as ProjectId }) };
   } catch (e) {
     if (!(e instanceof ToolError)) throw e;
     // A folder that is taken has a fix worded for a person's form; any other fix is the lead's to pass on.
@@ -93,7 +98,37 @@ function shownOf(shown: unknown): Shown | undefined {
   const s = (shown !== null && typeof shown === "object" ? shown : {}) as Record<string, unknown>;
   if (typeof s.title !== "string" || typeof s.machineId !== "string" || typeof s.path !== "string") return undefined;
   if (s.repo !== null && typeof s.repo !== "string") return undefined;
-  return { title: s.title, repo: s.repo as GitHubRepo | null, machineId: s.machineId as MachineId, path: s.path };
+  const id = typeof s.projectId === "string" && UUID.test(s.projectId) ? { projectId: s.projectId as ProjectId } : {};
+  return { title: s.title, repo: s.repo as GitHubRepo | null, machineId: s.machineId as MachineId, path: s.path, ...id };
+}
+
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
+
+/** Why a bot was not made, for the person looking at its card: no path, no command, no machine's own words. */
+function plainly(code: string, message: string, repo: GitHubRepo | null): string {
+  if (/no space left/iu.test(message)) return "The computer is out of disk space.";
+  if (code === "machine_offline" || /link dropped/iu.test(message)) return "The computer went offline.";
+  if (code === "dest_exists" || /\balready (?:exists|holds|has|is)\b/u.test(message)) return "Its folder is already taken.";
+  if (repo === null) return "Its folder couldn't be made.";
+  return code === "gh_no_access" || code === "not_found" ? `GitHub didn't let fleetd open ${repo}.` : `${repo} couldn't be cloned.`;
+}
+
+/**
+ * The proposals a stopped hub left approved, once their clones are told of (calls.ts `tellInterrupted`): one whose bot
+ * is there was made, any other was not. A card from before bots' ids were reserved stays as it is.
+ */
+export function settleInterrupted(hub: Hub): void {
+  const a = approvals(hub);
+  for (const r of a.listQuiet({ states: ["approved"], kind: "approval" })) {
+    if (r.permission?.toolName !== PROJECT_PROPOSE_TOOL) continue;
+    let card: Shown | undefined;
+    try {
+      card = shownOf(JSON.parse(r.permission.preview?.input ?? ""));
+    } catch {}
+    if (card?.projectId === undefined) continue;
+    const there = store(hub).projectExists({ machineId: card.machineId, projectId: card.projectId });
+    settleProposal(a, r.requestId, there ? undefined : card.repo === null ? "fleetd restarted before it was made." : `fleetd restarted while cloning ${card.repo}.`);
+  }
 }
 
 /** Wakes the proposing lead with one line. Never throws: what it tells of has happened. */
@@ -113,14 +148,15 @@ export const interrupted = (title: string, repo: string, path: string) =>
 
 /**
  * A person approved the card showing `shown`: the project is made as their own `project_add` makes it, at the folder
- * the card named. A string is why it was not made. A card approved twice (its answer undelivered) makes one.
+ * the card named. A string is why it was not made, its first line in the
+ * person's words and the rest for the lead. The request ends when the bot does: made, or not (its clone failed). A card approved twice (its answer undelivered) makes one.
  */
 export async function make(hub: Hub, project: ProjectRef, shown: unknown, by: ProposalApprover, requestId: string): Promise<string | undefined> {
   const state = proposals(hub);
   if (state.made.has(requestId)) return undefined;
   const card = shownOf(shown);
-  if (!card) return "its card showed nothing to create";
-  const { title, repo, path } = card;
+  if (!card) return "Its card showed nothing to create.";
+  const { title, repo, path, projectId } = card;
   const keepMachine = executors(hub).isConnected(card.machineId);
   const who = by.person?.name ?? by.name;
   const LEAD = "its own lead starts with their first message there";
@@ -133,7 +169,8 @@ export async function make(hub: Hub, project: ProjectRef, shown: unknown, by: Pr
   };
   try {
     if (repo === null) {
-      const out = await add(hub, keyFor(by), keepMachine ? { create: true, title, path, machineId: card.machineId } : { create: true, title });
+      const out = await add(hub, keyFor(by), keepMachine ? { create: true, title, path, machineId: card.machineId } : { create: true, title }, undefined, projectId);
+      settleProposal(approvals(hub), requestId);
       done({ created: true, projectId: out.projectId, title, path: out.path, next: `${title} is a bot now, at ${out.path}, in everyone's list of bots; ${LEAD}.` });
       return undefined;
     }
@@ -144,15 +181,17 @@ export async function make(hub: Hub, project: ProjectRef, shown: unknown, by: Pr
       added: (projectId, at) => {
         ended = true;
         if (addId !== undefined) cloneDone(hub, addId);
+        settleProposal(approvals(hub), requestId);
         tell(hub, project, `project_propose: ${repo} is cloned, and ${title} is a bot now (${projectId}), at ${at}, as one ${who} added themselves; ${LEAD}.`);
       },
       failed: (problem: ProjectProblem) => {
         ended = true;
         if (addId !== undefined) cloneDone(hub, addId);
+        settleProposal(approvals(hub), requestId, `${plainly(problem.code, problem.message, repo)}\n${problem.message}${problem.fix ? `. ${problem.fix}` : ""}`);
         tell(hub, project, `project_propose: the bot ${title} was not created. ${problem.message}${problem.fix ? ` ${problem.fix}.` : ""} Tell the person.`);
       },
     };
-    const out = await add(hub, keyFor(by), keepMachine ? { url: repo, title, dest: path, machineId: card.machineId } : { url: repo, title }, end);
+    const out = await add(hub, keyFor(by), keepMachine ? { url: repo, title, dest: path, machineId: card.machineId } : { url: repo, title }, end, projectId);
     addId = out.addId;
     if (!ended && addId !== undefined) {
       hub.db.conn
@@ -168,7 +207,7 @@ export async function make(hub: Hub, project: ProjectRef, shown: unknown, by: Pr
     return undefined;
   } catch (e) {
     if (!(e instanceof ToolError)) throw e;
-    return `the bot was not created: ${words(e)}. Propose it again once that is sorted, or: ${THEMSELVES}`;
+    return `${plainly(e.code, e.message, repo)}\nThe bot was not created: ${words(e)}. Propose it again once that is sorted, or: ${THEMSELVES}`;
   }
 }
 

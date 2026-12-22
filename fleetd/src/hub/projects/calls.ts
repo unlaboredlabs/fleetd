@@ -713,4 +713,5 @@ export function registerLeadCalls(hub: Hub): void {
   });
   propose.fill(hub);
   tellInterrupted(hub);
+  propose.settleInterrupted(hub);
 }

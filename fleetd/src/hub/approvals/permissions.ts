@@ -167,6 +167,11 @@ async function raise(a: Approvals, project: ProjectRef, machine: string, threadI
     confirming && typeof automationId === "string" ? await hooks.ownAutomation(project, automationId) : undefined;
   // A new project a lead proposes: its card says exactly what would be made, and only a person's answer settles it.
   const proposing = tool === PROJECT_PROPOSE_TOOL;
+  const before = proposing ? answeredBefore(a, project, threadId, prompt.requestId) : undefined;
+  if (before) {
+    await answerByRule(a, machine, threadId, prompt, before);
+    return;
+  }
   // The integrations policy first, for an MCP server's tool; then the project's own rules (its confirm step, its bridge,
   // automation confirm), which the project-lead area sets.
   const policy = proposing ? undefined : policyVerdict(tool, input, servers);
@@ -496,14 +501,43 @@ export async function refusePrompt(a: Approvals, r: HumanRequest, why: string): 
       r.finishedAt = at;
     }),
   );
+  // Its first line is the person's, for the card; the lead hears it all on one.
+  const line = why.replaceAll("\n", " ");
   if (isDirectProposal(p)) {
-    if (failed) await a.deps.hub.wakeRequest(failed);
+    if (failed) await a.deps.hub.wakeRequest({ ...failed, evidence: clip(line, 2000) });
     return;
   }
   const by = r.answeredBy ?? "a person";
   const project = projectOf(r);
   const machine = a.deps.hub.threadMachine?.(project, p.threadId) ?? project.machineId;
-  await answerByRule(a, project, machine, p.threadId, { requestId: p.requestId, toolName: p.toolName, summary: p.summary, askedAt: r.createdAt }, deny(`${by} approved it (${r.requestId}), but ${why}`));
+  await answerByRule(a, project, machine, p.threadId, { requestId: p.requestId, toolName: p.toolName, summary: p.summary, askedAt: r.createdAt }, deny(`${by} approved it (${r.requestId}), but the bot was not created: ${line}`));
+}
+
+/**
+ * What became of an approved `project_propose`: the bot is there, or `why` it isn't, its first line in the person's
+ * words. Only an approved request moves, so a second end changes nothing.
+ */
+export function settleProposal(a: Pick<Approvals, "quietly" | "changeFrom" | "now">, requestId: string, why?: string): HumanRequest | undefined {
+  const at = a.now();
+  return a.quietly(() =>
+    a.changeFrom(requestId, "approved", (r) => {
+      r.state = why === undefined ? "ran" : "failed";
+      if (why !== undefined) r.evidence = clip(why, 2000);
+      r.finishedAt = at;
+    }),
+  );
+}
+
+/**
+ * The answer a prompt already had, for one raised again because it never reached the session: a proposal's approval
+ * makes its bot before the session hears, so asking the person twice would make two.
+ */
+function answeredBefore(a: Approvals, project: ProjectRef, threadId: string, requestId: string): PermissionDecision | undefined {
+  const r = a
+    .listQuiet({ states: ["approved", "ran", "failed"], kind: "approval" })
+    .find((r) => r.permission?.toolName === PROJECT_PROPOSE_TOOL && r.permission.requestId === requestId && r.permission.threadId === threadId && sameProject(projectOf(r), project));
+  if (!r) return undefined;
+  return r.state === "failed" ? deny(`${r.answeredBy ?? "a person"} approved it (${r.requestId}), but the bot was not created: ${(r.evidence ?? "").replaceAll("\n", " ")}`) : ALLOW;
 }
 
 /**
@@ -521,7 +555,17 @@ export async function answerPrompt(a: Approvals, r: HumanRequest, said: string |
   const project = projectOf(r);
   const machine = a.deps.hub.threadMachine?.(project, p.threadId) ?? project.machineId;
   const by = r.answeredBy ?? "a person";
-  const allow = r.state === "approved";
+  // A proposal's bot is made before its call hears so: its request may have ended already, and never opens again.
+  const proposed = p.toolName === PROJECT_PROPOSE_TOOL;
+  const allow = proposed ? r.state !== "denied" : r.state === "approved";
+  const told = (evidence: string) =>
+    a.quietly(() =>
+      proposed && allow
+        ? a.changeFrom(r.requestId, "approved", (r) => {
+            r.evidence = evidence;
+          })
+        : a.note(r.requestId, evidence),
+    );
   const current = () => a.deps.hub.promptCurrent?.(project, p.threadId) !== false;
   if (!current()) return;
   // Its prompt was refused already: approved anyway, the project hears so and runs exactly this input once when it asks
@@ -547,15 +591,15 @@ export async function answerPrompt(a: Approvals, r: HumanRequest, said: string |
   } catch (e) {
     const reason = (e as { reason?: string }).reason;
     const message = e instanceof Error ? e.message : String(e);
-    if (allow && reason === "offline" && current()) {
+    if (allow && !proposed && reason === "offline" && current()) {
       a.quietly(() => a.reopen(r.requestId, `not delivered: ${message}; approve it again once ${machine} is online`));
       return;
     }
     evidence = `not delivered to ${machine}: ${message}`;
-    a.quietly(() => a.note(r.requestId, evidence));
+    told(evidence);
     return;
   }
-  a.quietly(() => a.note(r.requestId, evidence));
+  told(evidence);
   // Don't persist a site grant for a prompt the retired runner never accepted.
   if (allow && p.site !== undefined && current()) await a.deps.hooks.allowSite(project, p.site, by);
 }
