@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import data from "../../../../fixtures/inline/items.json";
 import hidden from "../../../../fixtures/inline/hidden.json";
 import integrations from "../../../../fixtures/inline/integrations.json";
@@ -14,7 +14,7 @@ import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
 import { preloadDialog } from "../../ui/primitives/Dialog";
 import { button as dialogButton, click as clickDialog, fakeHub } from "../dom.test-util";
-import { InlineChatItem } from "./InlineChatItem";
+import { InlineChatItem, preloadBotItem } from "./InlineChatItem";
 import { SignInForm } from "./SignInForm";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -289,6 +289,10 @@ describe("an approval whose fields hide or reorder text", () => {
 });
 
 describe("the card a new bot is proposed on", () => {
+  // Its code comes after the first chat's; each test starts once it is there.
+  beforeAll(async () => {
+    await preloadBotItem();
+  });
   const card = () => one("section");
   const stage = () => card().dataset["botStage"];
   const never = () => new Promise<CallOutcome>(() => undefined);

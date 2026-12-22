@@ -43,6 +43,16 @@
   gap: var(--space-2);
   min-width: 0;
 }
+/* Where a proposed bot's card comes, as big as it is (BotCard.module.css). */
+.botPlace {
+  box-sizing: border-box;
+  width: 460px;
+  max-width: 100%;
+  height: 144px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  background: var(--raised);
+}
 .everything summary {
   cursor: pointer;
   list-style-position: inside;

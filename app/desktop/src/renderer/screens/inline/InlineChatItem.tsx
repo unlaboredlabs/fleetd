@@ -5,7 +5,7 @@
 // Once answered, an item folds to one line that opens back up to the whole card.
 import { ChevronDown, ChevronRight, KeyRound } from "lucide-react";
 import { createContext, Fragment, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
-import type { ChatItem, CloneProgressData, CommandApprovalItem, Machine, SecretRequestItem, SecureInput, SignInForm, ToolPreview } from "../../../shared/contracts";
+import type { ChatItem, CommandApprovalItem, Machine, SecretRequestItem, SecureInput, SignInForm, ToolPreview } from "../../../shared/contracts";
 import type { HubError } from "../../../shared/hub";
 import type { PickedSignIn } from "../../../shared/signInPicker";
 import { Button, Code, cx, InlineCode, Input, preloadable, preloadWhenIdle, Text } from "../../ui";
@@ -15,9 +15,7 @@ import { patchLocal, useLocal, type Failed } from "./local";
 import { prose } from "./prose";
 import { Media } from "../chat/blocks/Media";
 import { actionPlace, actionWarning, actionWords, answerWords, blockedWords, confirmStep, confirmWords } from "./toolPreview";
-import { botStage, clonePercent, proposal, type Proposal } from "../../../shared/proposal";
-import { navigate } from "../shell/navigation";
-import { BotCard, type BotNote } from "./BotCard";
+import { proposal } from "../../../shared/proposal";
 import {
   approvalOffline,
   approvalOutcome,
@@ -45,10 +43,13 @@ import v from "../chat/view.module.css";
 
 /** The form a sign-in card opens, a dialog: loaded once the chat has shown, or when it first opens. */
 const SignInForm = preloadable(() => import("./SignInForm").then((m) => m.SignInForm));
-preloadWhenIdle(SignInForm);
+/** A proposed bot's card: few chats have one, so its code comes after the first chat, and an empty card holds its place. */
+const BotItem = preloadable(() => import("./BotItem").then((m) => m.BotItem));
+preloadWhenIdle(SignInForm, BotItem);
+export const preloadBotItem = (): Promise<unknown> => BotItem.preload();
 
 /** Machines with the live feed's status, which is newer than the snapshot's. */
-const useMachines = (): Readonly<Record<string, Machine>> => {
+export const useMachines = (): Readonly<Record<string, Machine>> => {
   const machines = useData((d) => d.machines);
   const live = useData((d) => d.live.machines);
   return useMemo(
@@ -63,7 +64,7 @@ const useMachines = (): Readonly<Record<string, Machine>> => {
   );
 };
 
-const useLive = (): boolean => useData((d) => d.fresh && d.hub.phase === "live");
+export const useLive = (): boolean => useData((d) => d.fresh && d.hub.phase === "live");
 
 /**
  * Main gives up on a hub call after 30 s (DEFAULT_CALL_TIMEOUT_MS); this only ends a wait whose answer never comes
@@ -83,7 +84,7 @@ const settled = <T,>(work: () => Promise<Answer<T>>): Promise<Answer<T>> => {
 };
 
 /** Where this item's local state lives: per hub, since request ids count from Q1 on every hub. */
-const useKey = (requestId: string): string => useData((d) => `${d.hub.phase === "unpaired" ? "" : d.hub.hub}/${requestId}`);
+export const useKey = (requestId: string): string => useData((d) => `${d.hub.phase === "unpaired" ? "" : d.hub.hub}/${requestId}`);
 
 /**
  * What the person did (an answer the hub accepted, a failed one, an Approve waiting for its second key) bridges the
@@ -94,7 +95,7 @@ const useKey = (requestId: string): string => useData((d) => `${d.hub.phase === 
  * The controls are disabled while an answer is on its way, which drops keyboard focus; `refocus` says it was in the
  * card, so the folded line (or Retry) takes it back once the answer lands, and `focused` clears it.
  */
-const useSent = <T extends { readonly state: string }>(key: string, item: T, read: number | undefined, machine: string, section: RefObject<HTMLElement | null>) => {
+export const useSent = <T extends { readonly state: string }>(key: string, item: T, read: number | undefined, machine: string, section: RefObject<HTMLElement | null>) => {
   const { readsStarted } = useDataLayer();
   const local = useLocal(key);
   const reread = read !== undefined && local.after !== null && read > local.after;
@@ -148,7 +149,12 @@ export function InlineChatItem({ item: posted, asker }: { item: ChatItem; asker?
     return <SignInItem item={item} input={item.secureInput} signIn={item.secureInput.signIn} read={listed === undefined ? undefined : read} />;
   }
   const made = item.kind === "command_approval" && item.permission?.preview !== undefined ? proposal(item.permission.preview) : undefined;
-  if (item.kind === "command_approval" && made !== undefined) return <BotItem item={item} made={made} read={listed === undefined ? undefined : read} />;
+  if (item.kind === "command_approval" && made !== undefined)
+    return (
+      <Suspense fallback={<div className={s.botPlace} />}>
+        <BotItem item={item} made={made} read={listed === undefined ? undefined : read} />
+      </Suspense>
+    );
   return item.kind === "secret_request" ? <SecretItem item={item} read={listed === undefined ? undefined : read} asker={asker} /> : <ApprovalItem item={item} read={listed === undefined ? undefined : read} asker={asker} />;
 }
 
@@ -461,7 +467,7 @@ function SignInItem({ item, input, signIn, read }: { item: SecretRequestItem; in
 const sentence = (text: string): string => (/[.!?]$/u.test(text.trim()) ? text.trim() : `${text.trim()}.`);
 
 /** A keydown from a control inside the card does what that control does: Enter on Deny denies. */
-const fromControl = (e: KeyboardEvent<HTMLElement>): boolean =>
+export const fromControl = (e: KeyboardEvent<HTMLElement>): boolean =>
   e.target !== e.currentTarget && (e.target as HTMLElement).closest("button, input, textarea, select, a, [role=button]") !== null;
 
 /** An integration's ask, exactly as it would run: everything the tool gets, behind one disclosure. */
@@ -511,87 +517,6 @@ function CommandDetail({ argv, always = false }: { argv: readonly string[]; alwa
         </Code>
       ) : null}
     </>
-  );
-}
-
-/** A lead's proposal for a new bot: its card stays as it is answered, and becomes the bot. */
-function BotItem({ item, made, read }: { item: CommandApprovalItem; made: Proposal; read: number | undefined }) {
-  const live = useLive();
-  const computer = useMachines()[made.machineId]?.name ?? made.machineId;
-  const { call } = useDataLayer();
-  const section = useRef<HTMLElement>(null);
-  const firstAction = useRef<HTMLButtonElement>(null);
-  const { local, shown, busy, failed, run, refocus, focused } = useSent(useKey(item.requestId), item, read, computer, section);
-  // An answer on its way already shows as given: only its failure brings the buttons back.
-  const state = !busy ? shown.state : local.acting === "approve" ? "approved" : local.acting === "deny" ? "denied" : shown.state;
-  const { projectId } = made;
-  const bot = useData((d) => (projectId === undefined ? undefined : Object.values(d.projects).find((p) => p.projectId === projectId)));
-  const stage = botStage({ state, by: busy ? undefined : shown.by, reserved: projectId !== undefined, exists: bot !== undefined });
-  const percent = useData((d) =>
-    stage !== "creating" ? undefined : d.events.reduce<number | undefined>((seen, e) => {
-      if (e.type !== "project.clone_progress") return seen;
-      const at = e.data as CloneProgressData;
-      return at.addId === projectId ? clonePercent(at, seen) : seen;
-    }, undefined),
-  );
-  // A card from before bots' ids were reserved says why in the lead's words, paths and all.
-  const why = stage === "failed" && projectId !== undefined ? item.note?.trim() : undefined;
-  const forbidden = failed?.code === "forbidden";
-  const problem = failed === null || forbidden ? undefined : failureLine(failed.action, failed, computer, failed.action === "approve" ? "Not created" : "Not answered");
-  const note: BotNote | undefined =
-    why !== undefined && why !== ""
-      ? { text: why, tone: "quiet" }
-      : problem !== undefined
-        ? { text: problem.text, tone: "danger" }
-        : stage === "waiting" && !live
-          ? { text: "You're offline.", tone: "quiet" }
-          : stage === "waiting" && item.note !== undefined && item.note.trim() !== ""
-            ? { text: item.note, tone: "warning" }
-            : undefined;
-  const canAnswer = live && !busy && shown.state === "open" && !forbidden;
-  const answer = (decision: "approve" | "deny"): void => {
-    // The buttons go as it is answered, so the card keeps the focus they had.
-    if (section.current?.contains(document.activeElement) === true) section.current.focus({ preventScroll: true });
-    run(decision, async () => {
-      const out = await call("approval_answer", { requestId: item.requestId, decision });
-      return out.ok ? { ok: true, sent: { state: decision === "approve" ? "approved" : "denied" } } : out;
-    });
-  };
-  const open = bot === undefined ? undefined : (): void => navigate({ id: "project", project: { machineId: bot.machineId, projectId: bot.projectId }, message: null });
-  // Focus kept by the card goes to what it offers next: Open once the bot is there, or Create again after a failure.
-  const opens = stage === "created" && open !== undefined;
-  useLayoutEffect(() => {
-    if (!refocus || stage === "creating" || (stage === "created" && !opens)) return;
-    if (document.activeElement === section.current) firstAction.current?.focus({ preventScroll: true });
-    focused();
-  }, [refocus, stage, opens, focused]);
-  const onKeyDown = (e: KeyboardEvent<HTMLElement>): void => {
-    // Details floats outside the card, though its keys pass through here: Escape there only closes it.
-    if (e.nativeEvent.isComposing || !canAnswer || !e.currentTarget.contains(e.target as Node)) return;
-    if (e.key !== "Escape" && (e.key !== "Enter" || fromControl(e))) return;
-    e.preventDefault();
-    e.stopPropagation();
-    if (!e.repeat) answer(e.key === "Enter" ? "approve" : "deny");
-  };
-  return (
-    <BotCard
-      ref={section}
-      firstAction={firstAction}
-      requestId={item.requestId}
-      made={made}
-      stage={stage}
-      percent={percent}
-      note={note}
-      why={why}
-      computer={computer}
-      forbidden={forbidden}
-      again={problem?.retry === true && failed?.action === "approve"}
-      canAnswer={canAnswer}
-      onCreate={() => answer("approve")}
-      onDecline={() => answer("deny")}
-      onOpen={stage === "created" ? open : undefined}
-      onKeyDown={onKeyDown}
-    />
   );
 }
 
