@@ -137,22 +137,22 @@ const waitingFromBucket = (bucket: OpenBucket | undefined, needsYou: boolean): W
 };
 
 /**
- * What the list knows of a chat: the chat opened here, with its newest few messages in it where those are newer (a
- * chat held from an earlier link, which keeps what came since aside, or a card answered since, too big for its event),
- * or only those newest few.
+ * What the list knows of a chat: the chat opened here, with its newest few messages in it where it lacks them or those
+ * are newer (a chat held from an earlier link, which keeps what came since aside, or a card too big for its event, new
+ * or answered since), or only those newest few.
  */
 const knownChat = (s: Partial<Pick<State, "chats" | "latest">>, key: Key): Chat | undefined => {
   const chat = s.chats?.[key];
   const latest = s.latest?.[key];
   if (latest === undefined) return chat;
   if (chat === undefined) return { ...emptyChat, messages: [...latest] };
-  const newest = chat.messages.at(-1)?.seq ?? 0;
   const messages = [...chat.messages];
   let changed = false;
   for (const m of latest) {
-    const at = m.seq > newest ? messages.length : messages.findLastIndex((x) => x.messageId === m.messageId && newerCopy(m, x));
-    if (at === -1) continue;
-    messages[at] = m;
+    const at = messages.findLastIndex((x) => x.messageId === m.messageId);
+    if (at === -1) messages.splice(messages.findLastIndex((x) => x.seq < m.seq) + 1, 0, m);
+    else if (newerCopy(m, messages[at]!)) messages[at] = m;
+    else continue;
     changed = true;
   }
   return changed ? { ...chat, messages } : chat;

@@ -307,6 +307,24 @@ describe("Session", () => {
       expect(row(session)).toBe("Declined: Garden");
     });
 
+    it("says how a proposed bot went when its card never reached the held chat and an answered command came after it", async () => {
+      const { hub, session } = setup();
+      session.openChat(KEY);
+      await answer(hub, [message(1, "Hi")]);
+      session.openChat(SHOP_KEY);
+      const command = (state: string, updatedAt?: string) =>
+        message(3, "", { item: { kind: "command_approval", requestId: "r2", machineId: "m1", state } as unknown as NonNullable<ChatMessage["item"]>, ...(updatedAt === undefined ? {} : { updatedAt }) });
+      hub.link.frame(big(3));
+      await answer(hub, [message(1, "Hi"), card("open", true)]);
+      hub.link.frame({ ...big(4), data: { ...big(4).data, messageId: "msg3", seq: 3, message: command("open") } });
+      hub.link.frame(big(5));
+      await answer(hub, [message(1, "Hi"), card("denied", true, LATER), command("open")]);
+      hub.link.frame({ ...big(6), data: { ...big(6).data, messageId: "msg3", seq: 3, message: command("denied", LATER) } });
+      await flush();
+      expect(session.state.chats[KEY]?.messages.map((m) => m.seq)).toEqual([1, 3]);
+      expect(row(session)).toBe("Declined: Garden");
+    });
+
     it("keeps the news over an older copy that a slow read brings after it", async () => {
       const { hub, session } = setup();
       await answer(hub, [message(1, "Hi"), card("open", true)]);
