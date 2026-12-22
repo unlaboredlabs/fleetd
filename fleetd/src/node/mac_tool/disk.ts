@@ -1,4 +1,4 @@
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ToolError } from "../../shared/errors.ts";
 import { lock, tryLock } from "../flock.ts";
@@ -42,20 +42,38 @@ export function reservedBytes(home: string): number {
 }
 
 const askPath = (home: string) => join(home, "mac", "room-asked");
-/** How long a build waits for the node to take its ask, between two asks, and in all. */
-const WAIT = { taken: 10_000, again: 10_000, most: 180_000 };
+/** How long a build waits for room, and how often it asks the node for another sweep meanwhile. */
+const WAIT = { most: 15 * 60_000, again: 30_000 };
 
-/** `reserveMacDisk` for a build: short of room, it asks the Mac's node to free some, since a build may come long after
- * its job's own start made room. Still short after that sweep it asks again: another build may have taken the room. */
-export async function reserveBuild(home: string, free?: () => number, wait = WAIT): Promise<() => void> {
+/** Refused for room: what is free, and what it takes with what others reserved. */
+class NoRoom extends ToolError {
+  constructor(
+    message: string,
+    readonly free: number,
+    readonly needed: number,
+  ) {
+    super("failed", message, "Retry after other builds or simulator boots finish.");
+  }
+}
+
+/** `reserveMacDisk` for a build: short of room, it `say`s so, asks the Mac's node again and again to free some, and
+ * starts as soon as there is enough. On Dec 22 a build was refused 0.08 GB short after 3 minutes, and there was room 10
+ * minutes later: another build had ended, and what it wrote could go once it was quiet. It is refused only at the end of
+ * its wait, since a sweep can't tell what will be free by then. A node that starts drops an ask its predecessor left
+ * unfinished (index.ts), and the build asks again. */
+export async function reserveBuild(home: string, free?: () => number, say: (line: string) => void = () => {}, wait = WAIT): Promise<() => void> {
   const path = askPath(home);
   const until = Date.now() + wait.most;
   let asked = 0;
+  let said = false;
   for (;;) {
     try {
       return reserveMacDisk(home, "build", free);
     } catch (error) {
-      if (!(error instanceof ToolError) || Date.now() >= until || untaken(path, wait.taken)) throw error;
+      if (!(error instanceof NoRoom)) throw error;
+      if (Date.now() >= until) throw new ToolError(error.code, `${error.message} It waited ${Math.round(wait.most / 60_000)} minutes for room. Deleting ${OWN_OUTPUT} makes room.`, error.fix);
+      if (!said) say(waitingForRoom(error, until));
+      said = true;
     }
     if (!existsSync(path) && Date.now() - asked >= wait.again) {
       writeFileSync(path, "asked");
@@ -65,13 +83,26 @@ export async function reserveBuild(home: string, free?: () => number, wait = WAI
   }
 }
 
-/** Whether an ask has waited `ms` with no node taking it. */
-function untaken(path: string, ms: number): boolean {
+const OWN_OUTPUT = "old build output in your own folder (mac run 'rm -rf <full path>')";
+/** What a waiting build's agent is told: its own command may end first. */
+export const KEEPS_ON = "If your command ends first, the job keeps waiting: don't start another, follow it with mac logs <job> -f (mac ps lists it). Once its builds no longer wait, a job nobody follows ends within about 15 minutes.";
+const waitingForRoom = ({ free, needed }: NoRoom, until: number) =>
+  `fleetd: this build waits for disk space on the Mac: ${gb(Math.floor(free / 1e8) * 1e8)} free, ${gb(needed)} needed. It starts by itself as soon as there is room, and waits until ${new Date(until).toISOString().slice(11, 16)} UTC. Deleting ${OWN_OUTPUT} gets it going sooner. ${KEEPS_ON}`;
+
+/** Set in a Mac job's environment: its record (host.ts `JobRecord`). */
+export const JOB_ENV = "FLEETD_MAC_JOB";
+
+/** Notes in this job's record until when a build in it may wait for its turn or for room: until then the job goes on with
+ * nobody following it (host.ts `endUnfollowed`), since its agent's command ends after minutes. The latest time counts and
+ * no build clears it: another in the same job may still wait. */
+export function noteWaiting(path = process.env[JOB_ENV]): void {
+  if (!path) return;
   try {
-    return readFileSync(path, "utf8") === "asked" && Date.now() - statSync(path).mtimeMs >= ms;
-  } catch {
-    return false;
-  }
+    const record = JSON.parse(readFileSync(path, "utf8")) as { waitsUntil?: number };
+    const waitsUntil = Math.max(record.waitsUntil ?? 0, Date.now() + WAIT.most);
+    writeFileSync(`${path}.${process.pid}`, JSON.stringify({ ...record, waitsUntil }));
+    renameSync(`${path}.${process.pid}`, path);
+  } catch {}
 }
 
 /** On the node: a build's ask for room (`reserveBuild`) answered with a sweep. False with none waiting. */
@@ -114,10 +145,10 @@ export function reserveMacDisk(home: string, kind: keyof typeof footprint, free 
     const left = free();
     if (!Number.isFinite(left) || left < floor + reserved + footprint[kind]) {
       const holders = readHolders(holdersPath(home));
-      throw new ToolError(
-        "failed",
+      throw new NoRoom(
         `Mac ${kind} needs ${gb(footprint[kind])} above the ${gb(floor)} floor; ${gb(left)} free, ${gb(reserved)} reserved.${holders ? ` ${holders}` : ""}`,
-        "Retry after other builds or simulator boots finish.",
+        left,
+        floor + reserved + footprint[kind],
       );
     }
     if (slot === undefined) {
