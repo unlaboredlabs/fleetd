@@ -60,14 +60,14 @@ export type UnpushedResult =
 function gitSync(cwd: string, args: string[]): string | undefined {
   try {
     const out = Bun.spawnSync(["git", "-C", cwd, ...args], {
-      env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" },
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", GIT_ALLOW_PROTOCOL: "" },
       stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",
       timeout: GIT_TIMEOUT_MS,
     });
     if (out.exitCode !== 0) return undefined;
-    return out.stdout.toString("utf8").replace(/\n+$/, "");
+    return out.stdout.toString("utf8").trim();
   } catch {
     return undefined;
   }
@@ -263,20 +263,20 @@ function revListCount(cwd: string, args: string[]): number {
   return Number.isFinite(n) && n > 0 ? n : 0;
 }
 
-// The train can rebase the pushed branch while the writer stays on its original commits. Match the
-// remote tip back through those commits by exact paths, modes and blob IDs. Patch IDs ignore whitespace.
+// The train can rebase the pushed branch while the writer stays on its original commits.
+// Git lists the local patches oldest first, marking equivalents on the remote with a minus.
 function countAfterRebase(cwd: string, head: string, remoteHead: string, ahead: number): number {
-  const changes = (range: string) => gitSync(cwd, [
-    "log", `-${ahead}`, "--format=%x00", "--raw", "--no-abbrev", "--no-renames", range,
-  ])?.split(/\n*\0\n*/).slice(1);
-  const pushed = changes(`${head}..${remoteHead}`);
-  if (!pushed?.[0]) return ahead;
-  const local = changes(`${remoteHead}..${head}`);
+  const local = gitSync(cwd, ["cherry", remoteHead, head])?.split("\n");
   if (local?.length !== ahead) return ahead;
-  // Both logs are newest first. Local commits newer than the matching sequence still need a push.
-  const tip = local.indexOf(pushed[0]);
-  if (tip < 0 || !local.slice(tip).every((diff, i) => diff && diff === pushed[i])) return ahead;
-  return tip;
+  let matched = 0;
+  while (local[matched]?.startsWith("- ")) matched++;
+  if (!matched) return ahead;
+
+  // Git's patch IDs ignore whitespace. Only discount the matching prefix if merging it would
+  // leave the remote tree unchanged, including any independent edits to the same files.
+  const tip = local[matched - 1]!.slice(2);
+  const tree = gitSync(cwd, ["rev-parse", "--verify", `${remoteHead}^{tree}`]);
+  return tree && gitSync(cwd, ["merge-tree", "--write-tree", remoteHead, tip]) === tree ? ahead - matched : ahead;
 }
 
 function remoteBase(cwd: string, remote: string): { sha: string; name: string } | undefined {
@@ -330,7 +330,8 @@ export function inspectUnpushed(input: InspectInput): UnpushedResult | undefined
         compareTarget = base.name;
         // Count only commits not held by any remote-tracking ref on `remote`, so a takeover writer that pushed
         // `HEAD:<other PR branch>` is not treated as unpushed.
-        ahead = headSha === base.sha ? 0 : revListCount(cwd, ["HEAD", "--not", `--remotes=${remote}`]);
+        ahead = headSha === base.sha ? 0 : revListCount(cwd, [headSha, "--not", `--remotes=${remote}`]);
+        if (ahead > 0) ahead = countAfterRebase(cwd, headSha, base.sha, ahead);
       }
     }
   }

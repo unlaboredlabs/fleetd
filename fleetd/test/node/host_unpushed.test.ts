@@ -43,7 +43,7 @@ function git(cwd: string, ...args: string[]): string {
 }
 
 /** Creates a bare origin and a writer worktree on `branch` already pushed once (simulating an open PR). */
-function makeWriterRepo(branch = "fleetd/T10581-fix") {
+function makeWriterRepo(branch = "fleetd/T10581-fix", tail = "") {
   const root = tempDir();
   const bare = join(root, "origin.git");
   const mainRepo = join(root, "repo");
@@ -91,13 +91,13 @@ echo "check.sh: pushable $tree"
 `,
   );
   chmodSync(join(mainRepo, "scripts", "check.sh"), 0o755);
-  writeFileSync(join(mainRepo, "file.txt"), "initial\n");
+  writeFileSync(join(mainRepo, "file.txt"), "initial\n" + tail);
   git(mainRepo, "add", "-A");
   git(mainRepo, "commit", "-m", "initial");
   git(mainRepo, "push", "-u", "origin", "main");
 
   git(mainRepo, "worktree", "add", "--no-track", "-b", branch, wt, "origin/main");
-  writeFileSync(join(wt, "file.txt"), "pr-round-1\n");
+  writeFileSync(join(wt, "file.txt"), "pr-round-1\n" + tail);
   git(wt, "add", "file.txt");
   git(wt, "commit", "-m", "PR commit 1");
   git(wt, "push", "-u", "origin", branch);
@@ -223,8 +223,10 @@ rl.on("line", (line) => {
     expect(git(wtPath, "rev-parse", "HEAD")).toBe(git(wtPath, "rev-parse", `origin/${repo.branch}`));
   }, 25_000);
 
-  test.each([1, 2])("after the train rebases and merges a %i-commit PR, only new work needs a push", (count) => {
-    const { root, bare, wt, branch } = makeWriterRepo();
+  test.each(["one commit", "two commits", "same file", "pruned branch"])("only new work needs a push after a train merge (%s)", (scenario) => {
+    const sameFile = scenario === "same file";
+    const { root, bare, wt, branch } = makeWriterRepo(undefined, sameFile ? "2\n3\n4\n5\n6\nend\n" : "");
+    const count = scenario === "two commits" ? 2 : 1;
     const input = { cwd: wt, sessionStartHead: git(wt, "rev-parse", "origin/main"), sessionPid: process.pid, marker: "m" };
     if (count === 2) {
       writeFileSync(join(wt, "file.txt"), "pr-round-2\n");
@@ -234,8 +236,9 @@ rl.on("line", (line) => {
 
     const train = join(root, "train");
     git(root, "clone", bare, train);
-    writeFileSync(join(train, "other.txt"), "another PR\n");
-    git(train, "add", "other.txt");
+    if (sameFile) writeFileSync(join(train, "file.txt"), "initial\n2\n3\n4\n5\n6\nanother PR\n");
+    else writeFileSync(join(train, "other.txt"), "another PR\n");
+    git(train, "add", "-A");
     git(train, "commit", "-m", "Advance main");
     git(train, "switch", branch);
     git(train, "rebase", "main");
@@ -246,7 +249,8 @@ rl.on("line", (line) => {
     git(train, "push", "origin", "main");
 
     // The writer still has the original commit. Its tracking refs now see the rebase and the squash.
-    git(wt, "fetch", "origin");
+    if (scenario === "pruned branch") git(train, "push", "origin", "--delete", branch);
+    git(wt, "fetch", "--prune", "origin");
     expect(git(wt, "rev-list", "--count", "HEAD", "--not", "--remotes=origin")).toBe(String(count));
     expect(inspectUnpushed(input)).toBeUndefined();
 
