@@ -202,6 +202,7 @@ export const REBUILT: Record<string, string> = {
 
 /** The tables that stay behind, each with why. */
 export const LEFT_OUT: Record<string, string> = {
+  google_connection: "the workspace's Google sign-in and its own Composio key: the cloud has its own, so a person signs in to Google again there",
   agent_keys: "keys and device sign-ins: people sign in again, agents get new keys",
   app_builds: "the phone app each device key last reported: it says so again when it links to the new workspace",
   artifact_seen: "the version of each report an agent last read: it reads the newest again before it publishes",

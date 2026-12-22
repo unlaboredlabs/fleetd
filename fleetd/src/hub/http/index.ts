@@ -11,6 +11,7 @@ import { nodeLink } from "../link/socket.ts";
 import { relay } from "../machine_roles/relay.ts";
 import { previewDialRoute, previewNameOf, servePreview } from "../share_links/serve.ts";
 import { mcp } from "../mcp/http.ts";
+import { googleCallback } from "../google/callback.ts";
 import { oauthCallback } from "../mcp_oauth/callback.ts";
 import { dialRoute } from "../tailnet/route.ts";
 import { macPair, pair } from "../pair/http.ts";
@@ -43,6 +44,7 @@ export const ROUTES: [method: "GET" | "POST" | "ANY", path: string, route: Route
   ["GET", "/node/tailnet/dial", dialRoute],
   ["POST", "/hooks/{automation_id}/{secret}", hook],
   ["GET", "/oauth/callback", oauthCallback],
+  ["GET", "/oauth/google", googleCallback],
 ];
 
 type Compiled = { method: string; pattern: RegExp; names: string[]; route: Route };

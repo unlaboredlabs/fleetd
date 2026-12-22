@@ -232,6 +232,16 @@ export const McpOauthClientRequest = z.strictObject({
 export type McpOauthClientRequest = z.infer<typeof McpOauthClientRequest>;
 
 /**
+ * A self-hosted workspace's own Composio key, which its Google connection runs on (Connections, Google): main seals
+ * `key` to the hub's own key (vault_status) and calls google_key_set. `authConfigId`: its own Google app there.
+ */
+export const GoogleKeyRequest = z.strictObject({
+  key: z.string().min(1).max(4096),
+  authConfigId: z.string().trim().max(64).optional(),
+});
+export type GoogleKeyRequest = z.infer<typeof GoogleKeyRequest>;
+
+/**
  * The team's own key at a hosted sandbox provider (Settings › Hub › Machines › Providers): main seals `key` to
  * `boxPubKey`, the hub's own key from sandbox_get, and calls sandbox_connect with `provider`.
  * The hub gets the box, never the key, and nothing returns it.
@@ -504,6 +514,7 @@ export const REQUESTS = {
   [IPC.sandboxKeySubmit]: z.tuple([HubId, SandboxKeyRequest]),
   [IPC.browserProxySubmit]: z.tuple([HubId, BrowserProxyRequest]),
   [IPC.mcpOauthClientSubmit]: z.tuple([HubId, McpOauthClientRequest]),
+  [IPC.googleKeySubmit]: z.tuple([HubId, GoogleKeyRequest]),
   [IPC.githubAppCreate]: z.tuple([HubId, GithubAppRequest]),
   [IPC.githubAppCancel]: none,
   [IPC.githubConnect]: z.tuple([HubId]),

@@ -107,7 +107,7 @@ export default defineConfig({
         },
         {
           label: "Shipping code",
-          items: ["github", "merge-train", "merge-train-ci", "issues", "what-agents-are-told", "mcp-servers", "mcp-clients", "connections", "agent-connector"],
+          items: ["github", "merge-train", "merge-train-ci", "issues", "what-agents-are-told", "mcp-servers", "mcp-clients", "connections", "google", "agent-connector"],
         },
         {
           label: "Machines & screens",

@@ -13,6 +13,7 @@ import { start as sIssues } from "../issues/loops.ts";
 import { start as s7 } from "../leads/loops.ts";
 import { start as s8 } from "../link/loops.ts";
 import { start as s9 } from "../machine_roles/loops.ts";
+import { start as sGoogle } from "../google/loops.ts";
 import { start as s10 } from "../mcp_oauth/loops.ts";
 import { start as s11 } from "../mcp_servers/loops.ts";
 import { start as sTailnet } from "../tailnet/loops.ts";
@@ -61,6 +62,7 @@ export function startAll(hub: Hub): void {
   s7(hub); // hub/leads
   s8(hub); // hub/link
   s9(hub); // hub/machine_roles
+  sGoogle(hub); // hub/google
   s10(hub); // hub/mcp_oauth
   s11(hub); // hub/mcp_servers
   sTailnet(hub); // hub/tailnet

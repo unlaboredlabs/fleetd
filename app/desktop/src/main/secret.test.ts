@@ -4,7 +4,7 @@ import rust from "./secret.rust-seal.json";
 import { SECRET_MAX_BYTES } from "../shared/contracts";
 import { IPC } from "../shared/channels";
 import { parseRequest } from "../shared/ipc";
-import { seal, submitClaudeAccount, submitMcpOauthClient, submitMcpServer, submitOnePassword, SANDBOX_CONNECT_TIMEOUT_MS, submitBrowserProxy, submitProjectEnv, submitSandboxKey, submitSecret } from "./secret";
+import { GOOGLE_KEY_TIMEOUT_MS, seal, submitClaudeAccount, submitGoogleKey, submitMcpOauthClient, submitMcpServer, submitOnePassword, SANDBOX_CONNECT_TIMEOUT_MS, submitBrowserProxy, submitProjectEnv, submitSandboxKey, submitSecret } from "./secret";
 
 const bytes = (b64: string) => new Uint8Array(Buffer.from(b64, "base64"));
 
@@ -237,6 +237,35 @@ describe("the team's own key at a hosted sandbox provider", () => {
     expect(JSON.parse(sodium.to_string(sodium.crypto_box_seal_open(bytes(input.sealed), pk, sk)))).toEqual({ key });
     expect(sent[2]).toBe(SANDBOX_CONNECT_TIMEOUT_MS);
 
+  });
+});
+
+describe("a self-hosted workspace's own Composio key", () => {
+  it("goes to google_key_set as {key} sealed to the hub's own key, never in the clear", async () => {
+    await sodium.ready;
+    const [pk, sk] = [bytes(rust.publicKey), bytes(rust.secretKey)];
+    const sent: unknown[][] = [];
+    const call = (tool: string, input: unknown, timeoutMs?: number) => {
+      sent.push([tool, input, timeoutMs]);
+      return Promise.resolve({ ok: true as const, output: tool === "vault_status" ? { hubBoxKey: rust.publicKey } : { ok: true } });
+    };
+    const key = "ak_0123456789abcdef";
+    expect(parseRequest(IPC.googleKeySubmit, ["hub", { key }]).ok).toBe(true);
+    expect(parseRequest(IPC.googleKeySubmit, ["hub", { key: "" }]).ok).toBe(false);
+    expect((await submitGoogleKey({ key: `  ${key}\n`, authConfigId: " ac_1 " }, call)).ok).toBe(true);
+    expect(sent.map(([tool]) => tool)).toEqual(["vault_status", "google_key_set"]);
+    const input = sent[1]?.[1] as { sealed: string; authConfigId: string };
+    expect(Object.keys(input).sort()).toEqual(["authConfigId", "sealed"]);
+    expect(input.authConfigId).toBe("ac_1");
+    expect(sent[1]?.[2]).toBe(GOOGLE_KEY_TIMEOUT_MS);
+    expect(JSON.stringify(sent)).not.toContain(key);
+    expect(JSON.parse(sodium.to_string(sodium.crypto_box_seal_open(bytes(input.sealed), pk, sk)))).toEqual({ key });
+
+    sent.length = 0;
+    const refused = await submitGoogleKey({ key: "two words" }, call);
+    expect(refused.ok).toBe(false);
+    expect(JSON.stringify(refused)).not.toContain("two words");
+    expect(sent).toEqual([]);
   });
 });
 

@@ -43,6 +43,8 @@ export const TOOLS = {
   mcp_server_remove: { scope: "operate", module: "src/hub/mcp_servers" },
   mcp_server_test: { scope: "operate", module: "src/hub/mcp_servers" },
   mcp_oauth_start: { scope: "operate", module: "src/hub/mcp_oauth" },
+  google_connect: { scope: "operate", module: "src/hub/google" },
+  google_key_set: { scope: "admin", module: "src/hub/google" },
   sign_ins_get: { scope: "read", module: "src/hub/mcp_oauth" },
   sign_ins_set: { scope: "admin", module: "src/hub/mcp_oauth" },
   https_address_add: { scope: "admin", module: "src/hub/mcp_oauth" },

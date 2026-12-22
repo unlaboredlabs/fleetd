@@ -163,6 +163,50 @@ test.if(process.platform === "linux" || process.platform === "darwin")("a detach
   }
 });
 
+test("a container gone between Docker's listing and its inspect holds nothing; any other failed inspect keeps the directory", async () => {
+  const home = tempHome();
+  const db = new Database(":memory:");
+  const storage = new Storage(home.dir, db);
+  const saved = process.env.PATH;
+  const dir = join(home.dir, "worker");
+  try {
+    mkdirSync(join(dir, "data"), { recursive: true });
+    storage.claim(dir, "scratch", "session:ended");
+    process.env.PATH = `${home.dir}:${saved}`;
+    writeFileSync(join(home.dir, "ps"), `#!/bin/sh\necho '1 0 init'\necho '${process.pid} 1 bun'\necho '41 1 containerd'\necho '42 41 containerd-shim'\n`, { mode: 0o755 });
+    const inspect = (script: string) =>
+      writeFileSync(join(home.dir, "docker"), `#!/bin/sh\nif [ "$1" = ps ]; then echo aaa; echo bbb; exit 0; fi\n${script}\n`, { mode: 0o755 });
+    const held = `echo '${JSON.stringify([{ Type: "bind", Source: join(dir, "data") }])}'`;
+    const lost = (id: string) => `echo 'error: no such object: ${id}' >&2`;
+    for (const [script, why] of [
+      // The one still there is looked at.
+      [`${held}; ${lost("bbb")}; exit 1`, "mounted"],
+      // Docker failed on the other one.
+      [`echo '[]'; echo 'permission denied' >&2; exit 1`, "verify storage with docker"],
+      [`${lost("aaa")}; echo 'Error response from daemon: context deadline exceeded' >&2; exit 1`, "verify storage with docker"],
+      [`echo '[]'; ${lost("ccc")}; exit 1`, "verify storage with docker"],
+      ["exit 1", "verify storage with docker"],
+      // One of the two is neither shown nor gone.
+      [`${lost("aaa")}; exit 1`, "Incomplete Docker mount inventory"],
+      ["echo '[]'", "Incomplete Docker mount inventory"],
+    ] as const) {
+      inspect(script);
+      await expect(storage.dropScratch("session:ended")).rejects.toThrow(why);
+      expect(existsSync(dir)).toBe(true);
+    }
+    inspect(`${lost("aaa")}; echo 'Error response from daemon: No such container: bbb' >&2; exit 1`);
+    await protectStorage(dir);
+    inspect(`echo '[]'; echo; ${lost("bbb")}; exit 1`);
+    await storage.dropScratch("session:ended");
+    expect(existsSync(dir)).toBe(false);
+  } finally {
+    process.env.PATH = saved;
+    await storage.close();
+    db.close();
+    home.done();
+  }
+});
+
 test("an unavailable Docker API keeps possible bind holders but an unrelated QEMU guest permits cleanup", async () => {
   const home = tempHome();
   const db = new Database(":memory:");

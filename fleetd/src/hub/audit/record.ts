@@ -257,6 +257,8 @@ const PLANS: Record<AuditedTool, Plan> = {
   },
   mcp_server_set: (_hub, input) => connection(true, `${scopeName(input.scope)} tool server ${str(input.name) ?? ""}`.trim()),
   mcp_server_remove: (_hub, input) => connection(false, `${scopeName(input.scope)} tool server ${str(input.name) ?? ""}`.trim()),
+  google_connect: () => connection(true, "Google"),
+  google_key_set: () => connection(true, "the workspace's Composio key"),
   github_connect: () => connection(true, "their GitHub account"),
   github_disconnect: () => connection(false, "their GitHub account"),
   github_app_create: () => connection(true, "the workspace's GitHub App"),

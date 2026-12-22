@@ -6,7 +6,7 @@ import { SECRET_MAX_BYTES, type EnvVarSet, type McpValueSet, type ToolInput } fr
 import type { CallOutcome, HubError, SecretOutcome } from "../shared/hub";
 import { proxyUrlProblem } from "../shared/browserAddress";
 import { claudeTokenProblem } from "../shared/claudeToken";
-import type { BrowserProxyRequest, ClaudeAccountRequest, McpOauthClientRequest, McpServerRequest, OnePasswordRequest, ProjectEnvRequest, SandboxKeyRequest, SecretRequest } from "../shared/ipc";
+import type { BrowserProxyRequest, ClaudeAccountRequest, GoogleKeyRequest, McpOauthClientRequest, McpServerRequest, OnePasswordRequest, ProjectEnvRequest, SandboxKeyRequest, SecretRequest } from "../shared/ipc";
 import { settingsPath } from "../shared/settingsPages";
 
 
@@ -105,6 +105,37 @@ export const submitMcpOauthClient = async (
   });
 };
 
+/** The hub's own box key, from vault_status (main/vault.ts's, kept out of this module: the web app's first load splits
+ * otherwise). */
+const hubBoxKey = async (call: (tool: "vault_status", input: ToolInput<"vault_status">) => Promise<CallOutcome>): Promise<{ ok: true; key: string } | { ok: false; error: HubError }> => {
+  const status = await call("vault_status", {});
+  if (!status.ok) return status;
+  const key = (status.output as { hubBoxKey?: unknown } | null)?.hubBoxKey;
+  if (typeof key !== "string" || fromBase64(key.trim())?.length !== 32) return { ok: false, error: { code: "failed", message: "The workspace didn't send the key that encrypts your item.", fix: "Update fleetd on the workspace, then try again." } };
+  return { ok: true, key };
+};
+
+/** How long google_key_set may take: it tries the key at Composio before keeping it. */
+export const GOOGLE_KEY_TIMEOUT_MS = 45_000;
+
+/**
+ * A self-hosted workspace's own Composio key, for its Google connection: trimmed, sealed as `{"key":…}` to the hub's
+ * own key, then google_key_set, which tries it before keeping it. The answer never has the key.
+ */
+export const submitGoogleKey = async (
+  request: GoogleKeyRequest,
+  call: <T extends "google_key_set" | "vault_status">(tool: T, input: ToolInput<T>, timeoutMs?: number) => Promise<CallOutcome>,
+): Promise<CallOutcome> => {
+  const key = request.key.trim().replace(/^["']|["']$/gu, "");
+  if (key === "" || /\s/u.test(key) || key.includes("\0")) return refused("That isn't an API key: it has spaces or line breaks in it.", "Copy the key again and paste only the key.");
+  const hub = await hubBoxKey(call);
+  if (!hub.ok) return hub;
+  const sealed = await seal(hub.key, JSON.stringify({ key }));
+  if (!sealed.ok) return sealed;
+  const authConfigId = request.authConfigId?.trim() ?? "";
+  return call("google_key_set", { sealed: sealed.sealed, ...(authConfigId === "" ? {} : { authConfigId }) }, GOOGLE_KEY_TIMEOUT_MS);
+};
+
 /**
  * A project's environment changes: each secret's value sealed to the project machine's key, then project_env_set.
  * Plain values go as typed. The hub's answer lists the variables with a secret's fingerprint, never its value.
@@ -141,22 +172,14 @@ export const submitMcpServer = async (
   request: McpServerRequest,
   call: <T extends "mcp_server_set" | "vault_status">(tool: T, input: ToolInput<T>) => Promise<CallOutcome>,
 ): Promise<CallOutcome> => {
-  // The hub's own key, from vault_status, read on the first pasted value (main/vault.ts's, kept out of this module: the
-  // web app's first load splits otherwise).
+  // The hub's own key, read on the first pasted value.
   let hub: { ok: true; key: string } | { ok: false; error: HubError } | undefined;
-  const hubKey = async (): Promise<{ ok: true; key: string } | { ok: false; error: HubError }> => {
-    const status = await call("vault_status", {});
-    if (!status.ok) return status;
-    const key = (status.output as { hubBoxKey?: unknown } | null)?.hubBoxKey;
-    if (typeof key !== "string" || fromBase64(key.trim())?.length !== 32) return { ok: false, error: { code: "failed", message: "The workspace didn't send the key that encrypts your item.", fix: "Update fleetd on the workspace, then try again." } };
-    return { ok: true, key };
-  };
   const values = async (list: McpServerRequest["env"]): Promise<{ ok: true; set: McpValueSet[] } | { ok: false; error: HubError }> => {
     const set: McpValueSet[] = [];
     for (const v of list) {
       if (v.kind === "paste") {
         if (v.value.includes("\0")) return refused(`${v.name}'s value holds a NUL character.`, "Remove it, then save.");
-        hub ??= await hubKey();
+        hub ??= await hubBoxKey(call);
         if (!hub.ok) return hub;
         const one = await seal(hub.key, JSON.stringify({ value: v.value }));
         if (!one.ok) return { ok: false, error: { ...one.error, message: `${v.name}: ${one.error.message}` } };

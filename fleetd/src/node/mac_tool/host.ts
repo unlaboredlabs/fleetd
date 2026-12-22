@@ -9,7 +9,8 @@
 // run there, with no push, and their pulls read from it; a step from any other machine never names one.
 // What agents do on the Mac goes to the menu bar (`activity`, ./activity.ts). A task's folder goes, with its snapshot
 // in the mirror, only once the hub says the task ended (`ended`) and its jobs have ended. Only non-task sessions'
-// folders age out or go with the build caches while the disk is short (`relieve`), and a
+// folders age out or go with the build caches while the disk is short (`relieve`); a quiet task gives up only build
+// output it can make again, and only while a build has no room (`freeOutput`, ./output.ts). A
 // step that writes waits for that and is refused under FLOOR (`room`), never left to die on a full disk.
 import { dlopen, FFIType } from "bun:ffi";
 import { createHash } from "node:crypto";
@@ -32,7 +33,7 @@ import {
   writeSync,
 } from "node:fs";
 import { lstat, open, readdir, rm, rmdir, stat } from "node:fs/promises";
-import { dirname, basename, isAbsolute, join } from "node:path";
+import { dirname, basename, isAbsolute, join, resolve } from "node:path";
 import type { Subprocess } from "bun";
 import { ToolError } from "../../shared/errors.ts";
 import { homeVars, prepareAgentHome } from "../agent_home.ts";
@@ -60,10 +61,11 @@ import {
   type Step,
 } from "./protocol.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
-import { type JobSpec, masker } from "./job.ts";
+import { type JobSpec, masker, type Rm } from "./job.ts";
+import { clearOutput, outputOf, REBUILDABLE_CACHES, removeEndedFolder } from "./output.ts";
 import { BUILD_ROOM, FLOOR, freeBytes, LOW_FREE, readHolders } from "./disk.ts";
 
-export { FLOOR, LOW_FREE };
+export { FLOOR, LOW_FREE, REBUILDABLE_CACHES };
 
 /** A non-task session's folder untouched for this many days goes, as does a build of Xcode's own DerivedData. */
 export const FOLDER_DAYS = 3;
@@ -83,6 +85,8 @@ export const JOBS_KEPT = 20;
 export const LOG_MAX = 256 * 2 ** 20;
 /** In a folder freed for room (`relieve`): the agent's pushed work went, so its next job waits for a push. */
 export const FREED = ".freed";
+/** In a task's folder: the build output freed for room there, which its next job's log says first. */
+export const OUTPUT_FREED = ".output-freed";
 /** A foreground job nobody followed for this long ends: its agent stopped waiting for it. */
 export const FOREGROUND_IDLE = 60_000;
 /** How long `logs` waits for output while the job runs. */
@@ -297,38 +301,9 @@ const gb = (bytes: number) => `${(bytes / 1e9).toFixed(1)} GB`;
 const WRITES = new Set(["put", "checkout", "run", "sim_start"]);
 const failed = (what: string, e: unknown) => new ToolError("failed", `${what}: ${e instanceof Error ? e.message : String(e)}`);
 
-/**
- * Safely rebuildable, agent-made cache directories under the agents' Mac's home directory, freed automatically when
- * disk space drops below LOW_FREE. Never touches user documents, Xcode itself, Xcode Archives, or simulator runtimes
- * or devices in use.
- */
-export const REBUILDABLE_CACHES: readonly { rel: string; label: string }[] = [
-  { rel: "Library/Developer/CoreSimulator/Caches", label: "CoreSimulator caches" },
-  { rel: "Library/Logs/CoreSimulator", label: "CoreSimulator logs" },
-  { rel: "Library/Caches/Homebrew", label: "Homebrew cache" },
-  { rel: "Library/Caches/com.apple.dt.Xcode", label: "Xcode cache" },
-  { rel: "Library/Caches/CocoaPods", label: "CocoaPods cache" },
-  { rel: "Library/Caches/pnpm", label: "pnpm cache" },
-  { rel: "Library/pnpm/store", label: "pnpm store" },
-  { rel: ".local/share/pnpm/store", label: "pnpm store" },
-  { rel: ".pnpm-store", label: "pnpm store" },
-  { rel: ".npm/_cacache", label: "npm cache" },
-  { rel: ".npm/_npx", label: "npx cache" },
-  { rel: ".bun/install/cache", label: "bun cache" },
-  { rel: "Library/Caches/Yarn", label: "Yarn cache" },
-  { rel: "Library/Caches/org.swift.swiftpm", label: "SwiftPM cache" },
-  { rel: "Library/Caches/Expo", label: "Expo cache" },
-  { rel: ".expo/ios-simulator-app-cache", label: "Expo simulator cache" },
-  { rel: "Library/Caches/node-gyp", label: "node-gyp cache" },
-  { rel: "Library/Caches/pip", label: "pip cache" },
-  { rel: "Library/Caches/uv", label: "uv cache" },
-  { rel: "Library/Caches/go-build", label: "Go build cache" },
-  { rel: "Library/Developer/Xcode/iOS DeviceSupport", label: "Xcode iOS DeviceSupport cache" },
-];
-
 /** Plain summary of the commands allowed to run via `mac run` even when disk space is below FLOOR. */
 export const CLEANUP_HINT =
-  "df, du, xcrun simctl list, xcrun simctl delete unavailable, pnpm store prune, npm cache clean, pod cache clean, bun pm cache rm, yarn cache clean, brew cleanup, or rm -rf on DerivedData/cache paths";
+  "each on its own, with nothing chained to it: df, du, xcrun simctl list, or rm -rf on anything in your own folder there, by its full path with no quotes, variables or patterns; and while no Mac job runs, xcrun simctl delete unavailable, pnpm store prune, npm cache clean, pod cache clean, bun pm cache rm, yarn cache clean, brew cleanup, or rm -rf on DerivedData/cache paths";
 
 /** Splits one simple shell command into words, rejecting command chaining, pipes, redirections and subshells. */
 function splitSimpleCommand(line: string): string[] | undefined {
@@ -487,6 +462,16 @@ export function isCleanupCommand(args: string[], cacheHome?: string): boolean {
     return paths.length > 0 && paths.every((p) => isSafeCleanupPath(p, cacheHome));
   }
   return false;
+}
+
+/** What a plain `rm` names, for the job's relay to delete without a shell (job.ts `remove`). Nothing for a line a shell
+ * could read as anything else (quotes, variables, patterns, `..`): only `~/` and `$HOME/` are known, as the job's home. */
+export function plainRm(step: { args: string[]; env?: MacEnv[] }): Rm | undefined {
+  const [cmd, ...words] = step.args.join(" ").trim().split(/ +/);
+  const flags = words.splice(0, words.findIndex((w) => !/^-[rRfv]+$/.test(w))).join("");
+  const plain = (w: string) => /^(~\/|\$HOME\/|\.?\/)?[\w.@][\w.@%+,:=/-]*$/.test(w) && !/(^|\/)\.\.?(\/|$)/.test(w.replace(/^\.\/+(?=[^/])/, ""));
+  if (cmd !== "rm" || step.env?.length || words.length === 0 || !words.every(plain)) return undefined;
+  return { paths: words, recursive: /r/i.test(flags), force: flags.includes("f") };
 }
 
 /** Runs `argv` with a timeout, killing it if it hangs. */
@@ -741,6 +726,8 @@ export class Host {
   private stopped = false;
   /** The upkeep under way, which every caller shares (`housekeep`). */
   private keeping: Promise<{ gone: string[]; freedBytes: number }> | undefined;
+  /** The steps being answered, by their agent's folder: it is in use before the step touches it, while `room` sweeps. */
+  private readonly arrived = new Set<{ name: string | undefined }>();
   private readonly cacheTurns = new Map<string, Promise<unknown>>();
   private readonly desktops = new Set<string>();
 
@@ -781,20 +768,28 @@ export class Host {
     if (answerKey.length !== 32) return refused({ code: "invalid", message: "the step's answer key is not 32 bytes" });
     let answer: Answer;
     let out: Uint8Array = new Uint8Array();
+    const arrived = { name: safePart(frame.caller.taskId ?? frame.caller.threadId) };
+    this.arrived.add(arrived);
     try {
       // Room first: on a full disk even the agent's folder can't be made.
-      if (WRITES.has(envelope.step.step)) await this.room(envelope.step);
+      const { step } = envelope;
+      // Under the floor a plain `rm` needs no room, and is never a shell's from here on: its relay deletes only what is
+      // in the agent's own folder. The shared caches' stays a cleanup job.
+      const own = step.step === "run" && this.free() < FLOOR && !isCleanupCommand(step.args, this.cacheHome) ? plainRm(step) : undefined;
+      if (WRITES.has(step.step) && !own) await this.room(step);
       const agent = this.agent(frame.caller, this.worktree(frame.caller, envelope.worktree));
       if (frame.sims !== undefined) this.setSims(frame.sims);
       if (frame.phone !== undefined) this.phone?.setOn(frame.phone);
       // Any step of the agent's keeps its simulator, and its lend of the phone.
       this.sims?.touch(agent.name);
       this.phone?.touch(agent.name);
-      const [done, after] = await this.step(agent, envelope.step, raw, frame.screen);
+      const [done, after] = await this.step(agent, step, raw, frame.screen, own);
       answer = { done };
       out = after;
     } catch (e) {
       answer = { error: e instanceof ToolError ? e.toJSON() : { code: "failed", message: (e as Error).message } };
+    } finally {
+      this.arrived.delete(arrived);
     }
     return { id: frame.id, sealed: sealAnswer(answerKey, answer, out) };
   }
@@ -861,7 +856,7 @@ export class Host {
    * The step, with the raw bytes after it (a `put`'s piece); the answer, with those that go after it (a raw `get`'s).
    * `screen`: the screen the hub made for a `sim_start`, which the simulator it lends shows as.
    */
-  async step(agent: Agent, step: Step, raw: Uint8Array = new Uint8Array(), screen?: SimScreen): Promise<[Done, Uint8Array]> {
+  async step(agent: Agent, step: Step, raw: Uint8Array = new Uint8Array(), screen?: SimScreen, own?: Rm): Promise<[Done, Uint8Array]> {
     const none = new Uint8Array();
     switch (step.step) {
       case "have":
@@ -884,7 +879,7 @@ export class Host {
         return [done, none];
       }
       case "run":
-        return [await inTurn(this.cacheTurns, "shared", async () => this.start(agent, step.args, step.env ?? [], step.background)), none];
+        return [await inTurn(this.cacheTurns, "shared", async () => this.start(agent, step.args, step.env ?? [], step.background, own)), none];
       case "logs":
         return [await this.logs(agent.name, step.job, step.offset), none];
       case "ps":
@@ -950,16 +945,16 @@ export class Host {
     return cleanup;
   }
 
-  private start(agent: Agent, args: string[], named: MacEnv[], background: boolean): Done {
+  private start(agent: Agent, args: string[], named: MacEnv[], background: boolean, own?: Rm): Done {
     if (args.every((a) => a.trim() === "")) throw refuse("mac run needs a command", "mac run -- <command line>");
-    const cleanup = this.checkCleanup(args);
+    const cleanup = !own && this.checkCleanup(args);
     let mine = this.jobs.get(agent.name);
     if (!mine) this.jobs.set(agent.name, (mine = { project: agent.project, next: 0, jobs: new Map() }));
     const running = [...mine.jobs.values()].filter((j) => j.exit === undefined).length;
     if (running >= RUNNING_MAX) {
       throw refuse(`you have ${running} jobs running on the Mac, the most at once`, "end some with mac kill (mac ps lists them)");
     }
-    if (!isCleanupCommand(args, this.cacheHome) && !existsSync(repoOf(agent)) && existsSync(join(agent.dir, FREED))) {
+    if (!own && !isCleanupCommand(args, this.cacheHome) && !existsSync(repoOf(agent)) && existsSync(join(agent.dir, FREED))) {
       throw refuse("Your pushed work on the Mac was freed for room after an hour unused.", "run mac push, then this command again");
     }
     mkdirSync(this.cache(), { recursive: true });
@@ -973,7 +968,7 @@ export class Host {
     const log = join(agent.dir, "jobs", `${job}.log`);
     const end = join(agent.dir, "jobs", `${job}.end`);
     try {
-      closeSync(openSync(log, "w"));
+      writeFileSync(log, this.outputNote(agent.dir));
       rmSync(end, { force: true });
     } catch (e) {
       throw failed("the job's log was not made on the Mac", e);
@@ -985,7 +980,13 @@ export class Host {
       throw failed("the job's home was not made on the Mac", e);
     }
     const cwd = existsSync(repoOf(agent)) ? repoOf(agent) : agent.dir;
-    const spec: JobSpec = { argv: shellLine(args), cwd, named, logMax: this.logMax };
+    const at = (p: string) => resolve(cwd, p.replace(/^(~|\$HOME)(?=\/)/, () => jobHome(agent))) + (p.endsWith("/") ? "/" : "");
+    const spec: JobSpec = {
+      ...(own ? { argv: [], remove: { ...own, root: agent.dir, paths: own.paths.map(at) } } : { argv: shellLine(args) }),
+      cwd,
+      named,
+      logMax: this.logMax,
+    };
     let child: Subprocess<"pipe", "ignore", "ignore">;
     const storage = storageAt(cwd);
     const line = args.join(" ");
@@ -1218,8 +1219,53 @@ export class Host {
     }
   }
 
+  /** What a task's next job is told, once, after its build output was freed; else nothing. */
+  private outputNote(dir: string): string {
+    const marker = join(dir, OUTPUT_FREED);
+    if (!existsSync(marker)) return "";
+    const paths = readFileSync(marker, "utf8").trim().split("\n").join(", ");
+    rmSync(marker, { force: true });
+    return `fleetd: the Mac had no room for a build while you ran nothing here, so it freed output you can make again: ${paths}. Your files, results and logs are as they were; install or build again if this needs it.\n`;
+  }
+
+  /**
+   * Still short of the `need` a build has, quiet tasks' build output goes (output.ts), longest unused first, until a
+   * build fits: a task's folder stays until its order lets it end, often hours after its last build (Dec 22: tasks'
+   * folders held 23 GB while builds were refused at 22.6 GB free). Never a task's with a step, job, simulator or
+   * phone, one a running job names, one with a file open in it, or one a step used within ENDED_QUIET.
+   */
+  private async freeOutput(now: number, need: number): Promise<string[]> {
+    if (!this.cacheHome || this.free() >= need || !existsSync(this.root)) return [];
+    const tasks = readdirSync(this.root)
+      .filter((name) => TASK_ID.test(name))
+      .map((name) => ({ name, used: usedAt(join(this.root, name)) ?? now }))
+      .sort((a, b) => a.used - b.used);
+    const gone: string[] = [];
+    for (const { name } of tasks) {
+      if (this.free() >= Math.max(LOW_FREE, need)) break;
+      const dir = join(this.root, name);
+      const quiet = () => (usedAt(dir) ?? now) <= now - ENDED_QUIET && !this.inUse(name);
+      try {
+        if (!quiet() || [...this.protectedDerivedData(new Set([name]))].some((path) => path.startsWith(`${dir}/`))) continue;
+        const paths = await outputOf(dir);
+        if (!paths.length || !(await this.unusedDuringJobs(name, dir)) || !quiet()) continue;
+        const marker = join(dir, OUTPUT_FREED);
+        const freed = new Set(existsSync(marker) ? readFileSync(marker, "utf8").trim().split("\n") : []);
+        for (const path of paths) {
+          if (!quiet()) break;
+          writeFileSync(marker, `${[...freed.add(path)].join("\n")}\n`);
+          await clearOutput(dir, path, quiet);
+        }
+        gone.push(`${name}'s build output`);
+      } catch (e) {
+        console.warn(`${new Date().toISOString()} WARN the Mac kept ${name}'s build output {"error":${JSON.stringify(String(e))}}`);
+      }
+    }
+    return gone;
+  }
+
   private inUse(name: string): boolean {
-    return this.removing.has(name) || this.running(name);
+    return this.removing.has(name) || this.running(name) || [...this.arrived].some((step) => step.name === name);
   }
 
   /** Whether agent `name` has a job running. */
@@ -1347,7 +1393,7 @@ export class Host {
   /** The Mac's upkeep: old non-task sessions and builds in Xcode's own DerivedData go, then rebuildable caches
    * and idle non-task sessions while the disk is short of LOW_FREE. What went, by name. One runs at a time:
    * a caller while it runs gets its answer. */
-  private housekeepWithBytes(now = Date.now()): Promise<{ gone: string[]; freedBytes: number }> {
+  private housekeepWithBytes(now = Date.now(), need = BUILD_ROOM): Promise<{ gone: string[]; freedBytes: number }> {
     this.keeping ??= inTurn(this.cacheTurns, "shared", async () => {
       const before = this.free();
       const busy = this.busy();
@@ -1369,11 +1415,13 @@ export class Host {
           pruneUnavailableSims: this.pruneUnavailableSims,
           busyJobs,
           openFiles: () => this.listOpenFiles(),
+          buildRoom: need,
         })),
+        ...(await this.freeOutput(now, need)),
       );
       const after = this.free();
       // Measuring takes a while on a full disk: the steps waiting on this sweep don't wait for it too.
-      this.noting ??= this.noteHolders(after)
+      this.noting ??= this.noteHolders(after, need)
         .catch((e: unknown) => console.warn(`${new Date().toISOString()} WARN the Mac's disk holders were not noted {"error":${JSON.stringify(String(e))}}`))
         .finally(() => (this.noting = undefined));
       return { gone, freedBytes: Math.max(0, after - before) };
@@ -1389,10 +1437,10 @@ export class Host {
    * build refused for room (disk.ts `reserveMacDisk`) and a step refused under the floor say what to free, not only
    * that nothing could be. Gone once there is room again.
    */
-  private async noteHolders(free: number): Promise<void> {
+  private async noteHolders(free: number, need: number): Promise<void> {
     const file = this.holdersFile;
     if (!file) return;
-    if (free >= BUILD_ROOM) {
+    if (free >= need) {
       rmSync(file, { force: true });
       return;
     }
@@ -1444,6 +1492,12 @@ export class Host {
 
   housekeep(now = Date.now()): Promise<string[]> {
     return this.housekeepWithBytes(now).then((r) => r.gone);
+  }
+
+  /** A sweep of its own for a build that needs `need` bytes free, not one already under way for less. */
+  async makeRoom(need: number): Promise<void> {
+    await this.keeping?.catch(() => undefined);
+    await this.housekeepWithBytes(Date.now(), need);
   }
 
   holdDesktop(id: string): Promise<void> {
@@ -1646,33 +1700,6 @@ export async function reapEndedNode(dir: string, binary: string, inspect = run, 
   }
 }
 
-async function removeEndedFolder(dir: string): Promise<void> {
-  try {
-    return await rm(dir, { recursive: true, force: true });
-  } catch (error) {
-    // macOS says ENOTEMPTY for a read-only folder inside (DotSlash's apps), Linux EACCES.
-    if (!["EACCES", "EPERM", "ENOTEMPTY"].includes(errnoName(error) ?? "") || !(await lstat(dir)).isDirectory()) throw error;
-  }
-  const handle = await open(dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
-  try {
-    const info = await handle.stat();
-    if (info.uid !== process.getuid?.()) return;
-    if (!(info.mode & 0o200)) await handle.chmod((info.mode & 0o777) | 0o200);
-  } finally {
-    await handle.close();
-  }
-  let blocked: unknown;
-  for (const name of await readdir(dir)) {
-    try {
-      await removeEndedFolder(join(dir, name));
-    } catch (error) {
-      blocked ??= error;
-    }
-  }
-  if (blocked) throw blocked;
-  await rmdir(dir);
-}
-
 /** A name fleetd gives an agent's folder: a task's id, or a session's. Only such a folder without `.used` is fleetd's. */
 const OURS = /^(T[1-9][0-9]*|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
 
@@ -1843,6 +1870,8 @@ export type RelieveOptions = {
   busyJobs?: Set<string>;
   /** The Mac's open files (`lsof -nP -Fn0`): while jobs run, a shared cache or build goes only when none is open in it. */
   openFiles?: () => Promise<string | undefined>;
+  /** Free space the next build needs, what others reserved included (BUILD_ROOM with none). */
+  buildRoom?: number;
 };
 
 /** When anything was last written in `dir` or its direct entries; 0 when it can't be read. */
@@ -1880,7 +1909,8 @@ export async function relieve(
       return Number.POSITIVE_INFINITY;
     }
   };
-  if (free() >= LOW_FREE) return [];
+  const buildRoom = opts.buildRoom ?? BUILD_ROOM;
+  if (free() >= Math.max(LOW_FREE, buildRoom)) return [];
   const idle = now - CACHE_IDLE;
   const jobsBusy = (opts.busyJobs ?? busy).size;
   let files: Promise<string> | undefined;
@@ -1959,7 +1989,7 @@ export async function relieve(
     note(`.cache/${c.name}`);
   }
   // Below the build line builds are refused: don't wait for CACHE_IDLE while one is held.
-  if (free() >= BUILD_ROOM) return gone;
+  if (free() >= buildRoom) return gone;
   // What tools left in the Mac's own ~/.cache, least recently written first: each entry nothing wrote to for
   // CACHE_IDLE and nothing has open, job or not (Dec 22: an Android SDK idle for 11 days held 5.9 GB there while
   // builds were refused). Tools fetch theirs again.

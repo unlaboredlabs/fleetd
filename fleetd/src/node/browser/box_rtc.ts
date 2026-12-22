@@ -5,8 +5,8 @@
 // Wire (both ways): binary framing (u32BE length, u8 type, body):
 //   1 UTF-8 CDP JSON message (without NUL; empty body sends a bare NUL to Chrome to flush a cut frame)
 //   2 UTF-8 JSON control/RTC envelope:
-//     holder -> bridge: { watch?, control?, rtc?, record?, url?, driver?, driverUpstream?, driverOff?, driverCounts?, pages? }
-//     bridge -> holder: { ready?, can?, rtc?, input?, driver?, used?, take?, driverTargets? }
+//     holder -> bridge: { watch?, control?, rtc?, record?, url?, target?, via?, driver?, driverUpstream?, driverOff?, driverCounts?, pages? }
+//     bridge -> holder: { ready?, can?, rtc?, input?, driver?, used?, take?, driverTargets?, driverPage? }
 //   `can` with `ready` names what this bridge understands beyond screens ("driver", "pages"): a bridge before it sends
 //   none, and the holder then asks it nothing it would leave unanswered.
 //
@@ -25,6 +25,7 @@ import type { Peers } from "../rtc/index.ts";
 import { attachBytes } from "../screen/live.ts";
 import type { BoxDriver, DriverOptions } from "./box_driver.ts";
 import { jpegSize } from "./fit.ts";
+import { browserPage } from "./session.ts";
 import { MkvVideo } from "./recording.ts";
 import { rewriteToExpected } from "./user_agent.ts";
 
@@ -110,6 +111,8 @@ export async function serveBrowserRtc(o: ServeOptions): Promise<{ port: number; 
     let localVideoTicker: ReturnType<typeof setInterval> | undefined;
     let localVideoStart = 0;
     let url: string | undefined;
+    let target: string | undefined;
+    let via: string | undefined;
     let seq = 0;
     let bridgeId = BRIDGE_ID_START;
     const pendingBridgeIds = new Set<number>();
@@ -216,6 +219,11 @@ export async function serveBrowserRtc(o: ServeOptions): Promise<{ port: number; 
         }
         if (msg.recordPort === null) stopLocalVideo();
         if (typeof msg.url === "string") url = msg.url;
+        if (typeof msg.target === "string" && typeof msg.via === "string") {
+          target = msg.target;
+          via = msg.via;
+          lastScreencastRaw = undefined;
+        }
         if ("watch" in msg) {
           const w = msg.watch as BrowserWatchFrame | null;
           watched = Boolean(w?.on);
@@ -324,6 +332,8 @@ export async function serveBrowserRtc(o: ServeOptions): Promise<{ port: number; 
             params?: { data?: string; sessionId?: number; metadata?: Record<string, unknown> };
           };
           if (parsed.method === "Page.screencastFrame" && typeof parsed.params?.data === "string") {
+            // Late frames from a previous page still need the holder's ACK, but never go to peers or local video.
+            if (via !== undefined && parsed.sessionId !== via) return sendHolder(1, rawMsg);
             const jpeg = Buffer.from(parsed.params.data, "base64");
             if (localVideo) localVideo.frame(jpeg, Math.max(0, Date.now() - localVideoStart));
             const sz = jpegSize(jpeg);
@@ -366,9 +376,12 @@ export async function serveBrowserRtc(o: ServeOptions): Promise<{ port: number; 
         } catch {}
       } else if (text.includes('"Target.targetInfoChanged"')) {
         try {
-          const parsed = JSON.parse(text) as { method?: string; params?: { targetInfo?: { type?: string; url?: string } } };
-          if (parsed.method === "Target.targetInfoChanged" && parsed.params?.targetInfo?.type === "page" && typeof parsed.params.targetInfo.url === "string") {
-            url = parsed.params.targetInfo.url;
+          const parsed = JSON.parse(text) as { method?: string; params?: { targetInfo?: { targetId?: string; type?: string; url?: string } } };
+          const info = parsed.params?.targetInfo;
+          if (parsed.method === "Target.targetInfoChanged" && info?.type === "page" && typeof info.url === "string" && (!target || target === info.targetId)) {
+            // A blank popup can turn into browser UI. Pause direct delivery until the holder picks the page.
+            if (target && browserPage(info.url) && !browserPage(url)) via = "";
+            url = info.url;
           }
         } catch {}
       } else if (pendingBridgeIds.size > 0 && text.includes('"id":')) {
