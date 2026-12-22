@@ -1,6 +1,7 @@
 // The train never sits on a PR: one no CI runs on merges on its review alone, judged from the repo's own workflows and
 // rules, and one that gets the `hold` label gives its place to the next at once.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { ownCi } from "../src/hub/train/batch.ts";
 import { QUALITY_PATH } from "../src/hub/train/github.ts";
 import { GAINED_CI, HELD } from "../src/hub/train/notes.ts";
 import { type PrFacts, prHasWorkflow, type Reads, runsOnPr } from "../src/hub/train/pr_workflows.ts";
@@ -330,6 +331,54 @@ for (const read of ["again", "at all"]) {
     expect(k.change(2).state).toBe("ci_failed");
   });
 }
+
+test("rulesets that name only the train's own check, on a branch that doesn't say what its classic protection requires: no merge on the review alone", async () => {
+  const k = deployOnly();
+  k.gh.required = ["fleetd/train"];
+  k.gh.unreadable = ["contexts"];
+  k.pr(3, "fleetd/T3-x", { "x.md": "x\n" });
+  await k.enqueue(3);
+  await k.settle();
+  expect(merges(k)).toEqual([]);
+  expect(k.change(3).state).toBe("ci_failed");
+});
+
+for (const late of ["a check run", "a commit status"]) {
+  test(`a ruleset's check passed, on a branch that doesn't say what its classic protection requires: ${late} still going is waited for`, async () => {
+    const k = kit();
+    k.gh.required = ["smoke"];
+    k.gh.unreadable = ["contexts"];
+    k.pr(3, "fleetd/T3-x", { "x.md": "x\n" });
+    await k.enqueue(3);
+    let reads = 0;
+    const early: string[] = [];
+    const smoke = check({ id: 6, name: "smoke" });
+    k.gh.runs = () => {
+      const going = reads++ < 8;
+      if (going) early.push(...merges(k));
+      const integration = going ? { status: "in_progress", conclusion: null } : {};
+      if (late === "a check run") return [smoke, check({ name: "integration", ...integration })];
+      k.gh.provider = () => [["ci/integration", going ? "pending" : "success"]];
+      return [smoke];
+    };
+    await k.settle();
+    expect(reads).toBeGreaterThan(8);
+    expect(early).toEqual([]);
+    expect(merges(k)).toEqual(["merge #3"]);
+  });
+}
+
+test("there, a green check beside the ruleset's isn't it: alone or for a batch, the PR waits for that one too", async () => {
+  const k = kit({ ciTimeoutMs: 120_000 });
+  k.gh.required = ["smoke"];
+  k.gh.unreadable = ["contexts"];
+  k.gh.runs = () => [check({ name: "preview" })];
+  k.pr(3, "fleetd/T3-x", { "x.md": "x\n" });
+  await k.enqueue(3);
+  expect(await ownCi(k.train, REPO, k.change(3), "main")).toContain("smoke");
+  await k.settle();
+  expect(merges(k)).toEqual([]);
+});
 
 test("a Code Quality rule is read past the first page of workflows: off, it holds nothing; on, it does", async () => {
   const manual = Array.from({ length: 100 }, (_, i) => ({ name: `Manual ${i}`, path: `.github/workflows/manual${i}.yml`, state: "disabled_manually" }));

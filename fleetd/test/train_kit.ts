@@ -146,7 +146,7 @@ export class FakeGh implements GhRunner {
   methods: string[] = ["squash", "rebase", "merge"];
   /** The merge methods main's ruleset allows, when it names them. */
   ruleMethods?: string[];
-  /** What GitHub doesn't show the train: `classic` (branch protection), `decision` (a PR's reviews) and `rules` (the base's), refused; `methods`, the repo's merge methods, left out of its answer. */
+  /** What GitHub doesn't show the train: `classic` (branch protection), `decision` (a PR's reviews) and `rules` (the base's), refused; `methods` (the repo's merge methods) and `contexts` (the checks the protected base's classic protection requires), left out of its answer. */
   unreadable: string[] = [];
   /** A private repo of a free account: GitHub refuses its rules with a 403 that says to upgrade. */
   planless = false;
@@ -682,6 +682,7 @@ export class FakeGh implements GhRunner {
       this.log.push(`rerun ${c}`);
       return ok({});
     }
+    if (a === "branches" && this.unreadable.includes("contexts")) return ok({ name: "main", protected: true, protection: { enabled: true } });
     if (a === "branches") return ok({ name: "main", protected: false, protection: { enabled: false, required_status_checks: { contexts: [] } } });
     if (a === "rules") {
       if (this.planless) return httpError(403, "Upgrade to GitHub Pro or make this repository public to enable this feature.");

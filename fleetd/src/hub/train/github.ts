@@ -295,8 +295,8 @@ const LISTED_FILES = 300;
 const PUSHED_COMMITS = 20;
 
 /** The repo's workflows and branch rules as adding a project reads them (projects/inspect.rs, its CI part). */
-export function ciFromAnswers(workflows: unknown, branch: unknown, rules: unknown): CiInfo {
-  const ci: CiInfo = { requiredChecks: [], workflows: [] };
+export function ciFromAnswers(workflows: unknown, branch: unknown, rules: unknown): CiInfo & { requiredComplete: boolean } {
+  const ci = { requiredChecks: [] as string[], requiredComplete: true, workflows: [] as string[] };
   const push = (list: string[], v: string) => {
     if (!list.includes(v)) list.push(v);
   };
@@ -310,6 +310,8 @@ export function ciFromAnswers(workflows: unknown, branch: unknown, rules: unknow
   }
   const contexts = (branch as any)?.protection?.required_status_checks?.contexts;
   if (Array.isArray(contexts)) for (const c of contexts) if (typeof c === "string") push(ci.requiredChecks, c);
+  // A protected branch that doesn't say which checks its classic protection requires: its rulesets' are not all.
+  if (!Array.isArray(contexts) && (branch as any)?.protected !== false) ci.requiredComplete = false;
   if (Array.isArray(rules)) {
     for (const rule of rules as Record<string, any>[]) {
       if (rule.type !== "required_status_checks") continue;
@@ -379,8 +381,12 @@ export type BaseRules = {
   admin?: boolean;
 };
 
-/** A base's CI config, its rules and its gates (`gatesFromAnswers`). */
-export type BaseConfig = CiInfo & { rules: BaseRules; disabled?: string[]; gates?: Gates };
+/**
+ * A base's CI config, its rules and its gates (`gatesFromAnswers`). `requiredComplete`: whether `requiredChecks` are all
+ * it requires. The names only ever add checks to wait for; whatever waits for less (a merge on the review alone, runs
+ * left out) needs the whole list.
+ */
+export type BaseConfig = CiInfo & { requiredComplete: boolean; rules: BaseRules; disabled?: string[]; gates?: Gates };
 
 /**
  * A base's rules from its rulesets (`rules/branches/<base>`), its classic protection (GraphQL's `branchProtectionRule`,

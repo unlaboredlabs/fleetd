@@ -1195,7 +1195,7 @@ export class Train {
         all = await this.prOwn(repo, sha, read, events);
         // A check only such a run reports is no longer waited for, should an earlier read have counted it (seen).
         for (const r of read) if (!all.some((a) => a.name === r.name)) seen.delete(r.name);
-        runsRead = all.length > 0 ? latest(all) : await this.statusRuns(repo, sha, base);
+        runsRead = [...latest(all), ...(await this.statusRuns(repo, sha, base, all.length > 0))];
       } catch (error) {
         const reset = limitReset(error);
         if (reset !== undefined) {
@@ -1277,7 +1277,8 @@ export class Train {
           await this.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, text), change.workstreamId);
         }
       } else if (judged.kind === "green") {
-        const required = (await this.ciConfigOk(repo, base))?.requiredChecks;
+        const config = await this.ciConfigOk(repo, base);
+        const required = config?.requiredChecks;
         let waits = mustReport(fast, required, await this.knownSettings(repo, base));
         for (const name of skippedByBatch) {
           waits ??= [];
@@ -1289,7 +1290,7 @@ export class Train {
           if (unrun.length > 0) {
             const gone = await next.undefinedAt(this, repo, base, sha, unrun);
             if (gone.length > 0) console.info(`train: checks the tree at ${repo}@${sha} doesn't define: ${gone.join(", ")}`);
-            waits = waits.filter((n) => baseRequires.includes(n) || !gone.includes(n));
+            waits = waits.filter((n) => config?.requiredComplete === false || baseRequires.includes(n) || !gone.includes(n));
             removedRequired = gone.filter((n) => baseRequires.includes(n));
           }
         }
@@ -1302,7 +1303,7 @@ export class Train {
           return { kind: "red", runs: reported.runs };
         }
         if (reported.kind === "green" && ruled.missing.length === 0) {
-          const cancelled = cancelledRequired(all, required);
+          const cancelled = cancelledRequired(all, config?.requiredComplete ? required : undefined);
           if (cancelled.length === 0) {
             this.checkSpans(change, sha, runs, flaky);
             await flakyNote(this, change, sha, flaky);
@@ -1537,7 +1538,7 @@ export class Train {
   }
 
   /**
-   * Whether `change`'s PR into `base` gets CI: `base` requires a check other than the train's own or its
+   * Whether `change`'s PR into `base` gets CI: `base` requires a check other than the train's own (or may), or its
    * `.fleetd/train.json` waits for one, a rule of it waits for a run (an organization's required workflow), a workflow
    * file of `base` or of the PR's head (`heads[0]`) runs on it (`prHasWorkflow`: one that only deploys on pushes to main
    * doesn't), or some CI reports, a check run (not GitHub Actions')
@@ -1547,7 +1548,7 @@ export class Train {
   async hasCi(change: Change, base: string, heads: string[]): Promise<boolean> {
     const repo = change.repo;
     const ci = await this.ciConfig(repo, base);
-    if (ci.requiredChecks.some((c) => c !== TRAIN_CONTEXT)) return true;
+    if (!ci.requiredComplete || ci.requiredChecks.some((c) => c !== TRAIN_CONTEXT)) return true;
     const settings = await repoChecks(this, repo, base);
     if (!settings || settings.fastChecks.length > 0) return true;
     return ci.gates?.ruled === true || (await this.runsWorkflow(change, base, heads[0]!, ci)) || (await this.otherCi(repo, heads));
@@ -1670,11 +1671,14 @@ export class Train {
   /**
    * The commit statuses on `sha` as check runs, for a head no check run reports on: CI another provider reports. The
    * fast set's where there is one; else every status, in a repo with no workflow, whose check runs would still be to
-   * come. None while the base's rules can't be read.
+   * come. None while the base's rules can't be read. While they don't name every check the base requires, any status
+   * may be one: every status, `beside` check runs too.
    */
-  async statusRuns(repo: string, sha: string, base: string): Promise<CheckRun[]> {
-    const fast = await this.fast(repo, base);
+  async statusRuns(repo: string, sha: string, base: string, beside = false): Promise<CheckRun[]> {
     const ci = await this.ciConfigOk(repo, base);
+    if (ci && !ci.requiredComplete && (beside || ci.requiredChecks.length > 0 || ci.workflows.length === 0)) return statusRuns(await this.github.statuses(repo, sha), new Fast([], { fastChecks: [], afterMerge: [] }));
+    if (beside) return [];
+    const fast = await this.fast(repo, base);
     if (!fast || !ci || (fast.set.length === 0 && ci.workflows.length > 0)) return [];
     return statusRuns(await this.github.statuses(repo, sha), fast);
   }
@@ -1706,11 +1710,11 @@ export class Train {
     return undefined;
   }
 
-  /** The fast set of a head into `base`; undefined while the base's rules or the repo's file can't be read. */
+  /** The fast set of a head into `base`; undefined while the base's rules or the repo's file can't be read in full. */
   async fast(repo: string, base: string): Promise<Fast | undefined> {
     // Never by rules read before: they may leave out a check the base requires by now.
     const ci = await this.ciConfig(repo, base).catch(() => undefined);
-    if (!ci) return undefined;
+    if (!ci?.requiredComplete) return undefined;
     const settings = await repoChecks(this, repo, base);
     return settings ? new Fast(ci.requiredChecks, settings) : undefined;
   }
@@ -1741,7 +1745,7 @@ export class Train {
   }
 
   /** `base`'s CI config; while it can't be read again, as it was last read: what it required then it still does. */
-  private async ciConfigOk(repo: string, base: string): Promise<BaseConfig | undefined> {
+  async ciConfigOk(repo: string, base: string): Promise<BaseConfig | undefined> {
     try {
       return await this.ciConfig(repo, base);
     } catch {
@@ -2337,7 +2341,7 @@ export class Train {
     const wait = this.records.wait(change.changeId, WAIT_UNSTARTED);
     if (!wait || wait.state !== WAITING || now - wait.sinceMs < this.options.checksStartWaitMs) return;
     const ci = await this.ciConfigOk(change.repo, base);
-    if (!ci) return;
+    if (!ci?.requiredComplete) return;
     const required = ci.requiredChecks.filter((c) => c !== TRAIN_CONTEXT);
     if (ci.workflows.length === 0 && required.length === 0) return;
     // Workflows, but none that runs on it: nothing to start.
@@ -2434,7 +2438,7 @@ export class Train {
     }
     try {
       runs = await this.github.checkRuns(change.repo, change.headSha);
-      if (runs.length === 0) runs = await this.statusRuns(change.repo, change.headSha, base);
+      runs = [...runs, ...(await this.statusRuns(change.repo, change.headSha, base, runs.length > 0))];
     } catch (error) {
       return this.warnHourly([`train: check runs of ${change.changeId} not read`], ghMessage(error), `train: check runs of ${change.changeId} not read: ${ghMessage(error)}`);
     }
