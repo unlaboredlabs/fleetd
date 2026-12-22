@@ -60,8 +60,12 @@ describe("a proposed bot's card", () => {
     expect(seen).toEqual([40, 80, 80, 86, 99, 99, 99]);
   });
 
-  it("names the bot in the chats list", () => {
-    expect(botLine(read(garden))).toBe("New bot: Garden");
+  it("says in the chats list what the card says", () => {
+    const line = (state: string, by = "human:Ada", repo?: string) => botLine({ ...read({ ...garden, projectId: ID }), repo }, { state, by });
+    expect(line("open")).toBe("Asks for your approval");
+    expect([line("approved"), line("ran"), line("failed")]).toEqual(["Creating: Garden", "Created: Garden", "Not created: Garden"]);
+    expect([line("denied"), line("denied", "lead"), line("denied", "hub")]).toEqual(["Declined: Garden", "Withdrawn: Garden", "Expired: Garden"]);
+    expect(line("approved", "human:Ada", "acme/shop")).toBe("Cloning: Garden");
   });
 
   it("lists all that will be made, with no empty facts", () => {
