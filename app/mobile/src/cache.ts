@@ -1,5 +1,5 @@
 // What the phone keeps of a hub between launches, so it opens on the chats as it last saw them, as Messages and
-// other chat apps do, rather than on skeleton rows: the projects and their chat states, each chat's newest few messages (the
+// other chat apps do, rather than on skeleton rows: the projects and their chat states, how many agents work in each, each chat's newest few messages (the
 // list's previews), the open approvals (each chat's count and place), who the person is, the messages on their way,
 // which an app iOS kills must not lose, and the chat that was open, which opens again where it was, as in Messages.
 // The snapshot and pages replace it all once the link is live. Pure, so it is unit-tested; cacheStore.ts keeps it on
@@ -33,6 +33,8 @@ export interface Cached {
   readonly hub: string;
   readonly projects: Readonly<Record<Key, ProjectSummary>> | undefined;
   readonly chatStates: Readonly<Record<Key, ProjectChatState>>;
+  /** Each chat's agents at work (store.ts running), so a busy bot's row says so from the first frame, not "Idle". */
+  readonly running?: Readonly<Record<Key, number>> | undefined;
   readonly latest: Readonly<Record<Key, readonly ChatMessage[]>>;
   readonly sends: Readonly<Record<Key, readonly ChatSend[]>>;
   readonly requests: readonly HumanRequest[] | undefined;
@@ -84,6 +86,7 @@ export const cachedOf = (hub: string, s: State, open?: { readonly key: Key; read
     hub,
     projects: s.projects,
     chatStates: s.chatStates,
+    running: s.running,
     latest,
     screens: screensKept(s, latest, open?.key),
     // Not a message still waiting on its files: their uploads end with the app.
@@ -110,6 +113,7 @@ export const withCached = (s: State, c: Cached): State => ({
   ...s,
   projects: c.projects,
   chatStates: Object.fromEntries(Object.entries(c.chatStates).map(([key, state]) => [key, state.leadWorking ? { ...state, leadWorking: false } : state])),
+  running: c.running ?? s.running,
   latest: c.latest,
   sends: c.sends,
   requests: c.requests,
@@ -138,6 +142,7 @@ export const parseCached = (raw: unknown, hub: string): Cached | null => {
     hub,
     projects: projects as Cached["projects"],
     chatStates: chatStates as Cached["chatStates"],
+    running: Object.fromEntries(Object.entries(record(o.running) ?? {}).filter((e): e is [string, number] => typeof e[1] === "number")),
     latest: lists<ChatMessage>(latest),
     sends: lists<ChatSend>(sends),
     requests: Array.isArray(o.requests) ? (o.requests as HumanRequest[]) : undefined,

@@ -524,9 +524,12 @@ export const reduce = (s: State, a: Action): State => {
       const sends = rows.filter((r) => r.clientRequestId !== a.clientRequestId);
       return sends.length === rows.length ? s : { ...s, sends: { ...s.sends, [a.key]: sends } };
     }
-    case "board":
+    case "board": {
       // Read again with each of an order's events, mostly as it was: the same board changes nothing, and draws nothing.
-      return sameJson(a.orders, s.orders) ? s : { ...s, running: runningOf(a.orders), orders: a.orders };
+      // The counts are compared too: those kept from the last launch (cache.ts) go even when the board is as empty as at start.
+      const running = runningOf(a.orders);
+      return sameJson(a.orders, s.orders) && sameJson(running, s.running) ? s : { ...s, running, orders: a.orders };
+    }
     case "status": {
       const blocked = Object.fromEntries(a.rows.filter((r) => r.state === "blocked").map((r) => [keyOf(r.projectRef), r.blockedReason ?? ""]));
       const holds: Record<string, Activity> = {};
