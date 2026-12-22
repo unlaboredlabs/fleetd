@@ -1,16 +1,19 @@
 // @vitest-environment happy-dom
 // The sidebar's line under a bot whose newest message is a proposed bot's card: it changes as the card does.
 import { act } from "react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import propose from "../../../../fixtures/inline/propose.json";
 import type { ChatMessage } from "../../../shared/contracts";
 import type { CallOutcome, HubFrame } from "../../../shared/hub";
 import { live, snapshot } from "../../src/data/fixtures.test-util";
 import { createDataLayer, type DataLayer } from "../../src/data/queries";
+import { markShown } from "../../ui/lib/idle";
 import { domRoot, fakeHub, settle } from "../dom.test-util";
 import { linesOf, readAll, useFollowLatest } from "./latest";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+markShown();
 
 const { render } = domRoot();
 const KEY = "devbox/storefront";
@@ -23,8 +26,8 @@ const event = (seq: number, m: ChatMessage, big = false): HubFrame => ({
   event: { seq, at: m.createdAt, type: "chat.message", summary: "", data: { projectRef, messageId: m.messageId, seq: m.seq, author: m.author, state: m.state, ...(big ? {} : { message: m }) } },
 });
 
-function Follow({ layer }: { layer: DataLayer }) {
-  useFollowLatest(layer, undefined, true);
+function Follow({ layer, live: up = true }: { layer: DataLayer; live?: boolean }) {
+  useFollowLatest(layer, up ? [] : undefined, up);
   return null;
 }
 
@@ -52,12 +55,20 @@ const follow = async (messages: ChatMessage[], held = false) => {
   };
   await push(live());
   await push(snapshot(1));
+  layer.store.setState({ chatStates: { [KEY]: { projectRef, needsYou: false, leadWorking: false, lastSeq: now.messages.at(-1)?.seq ?? 0 } } });
   if (held) {
     layer.chat.open(KEY);
     await settle();
   }
   await readAll(layer, [KEY]);
-  return { now, push, slow, line: () => linesOf(layer.hub)[KEY]?.text };
+  /** The link drops, and comes back with nothing said of what happened meanwhile. */
+  const away = async (meanwhile: () => void) => {
+    await render(<Follow layer={layer} live={false} />);
+    meanwhile();
+    await render(<Follow layer={layer} />);
+    await settle();
+  };
+  return { layer, now, push, slow, away, line: () => linesOf(layer.hub)[KEY]?.text };
 };
 
 describe("the sidebar's line for a proposed bot", () => {
@@ -77,6 +88,43 @@ describe("the sidebar's line for a proposed bot", () => {
     await push(event(3, text(4, "lead")));
     await push(event(4, card("failed", "human:Ada")));
     expect(line()).toBe("Noted");
+  });
+
+  it("reads a card's line again as the link comes back, as it may have been answered elsewhere", async () => {
+    const { now, away, line } = await follow([card("open"), text(3, "system"), text(4, "system")]);
+    expect(line()).toBe("Asks for your approval");
+    await away(() => (now.messages = [{ ...card("ran", "human:Ada"), updatedAt: "2026-10-19T10:01:00.000Z" }, text(3, "system"), text(4, "system")]));
+    expect(line()).toBe("Created: Garden");
+  });
+
+  it("does so for a line kept by an earlier build", async () => {
+    window.localStorage.setItem("fleetd.sidebarLatest", JSON.stringify({ old: { [KEY]: { text: "Asks for your approval", at: card("open").createdAt, seq: 2 } } }));
+    vi.resetModules();
+    const kept = await import("./latest");
+    const fake = fakeHub((tool) => Promise.resolve({ ok: true, output: tool === "chat_history" ? { messages: [card("denied", "human:Ada")] } : {} }));
+    const layer = createDataLayer(fake.hub, Date.now, "old");
+    layer.store.setState({ chatStates: { [KEY]: { projectRef, needsYou: false, leadWorking: false, lastSeq: 2 } } });
+    (await import("../../ui/lib/idle")).markShown();
+    function Kept() {
+      kept.useFollowLatest(layer, [], true);
+      return null;
+    }
+    await render(<Kept />);
+    await settle();
+    expect(kept.linesOf("old")[KEY]?.text).toBe("Declined: Garden");
+  });
+
+  it("never goes back to an older copy that a slow read brings after the news", async () => {
+    const { layer, now, push, slow, line } = await follow([card("open")]);
+    slow.hold = true;
+    now.messages = [{ ...card("approved", "human:Ada"), updatedAt: "2026-10-19T10:01:00.000Z" }];
+    const reading = readAll(layer, [KEY], true);
+    await push(event(2, { ...card("ran", "human:Ada"), updatedAt: "2026-10-19T10:02:00.000Z" }));
+    expect(line()).toBe("Created: Garden");
+    slow.hold = false;
+    for (const go of slow.go) go();
+    await act(async () => reading);
+    expect(line()).toBe("Created: Garden");
   });
 
   it.each([false, true])("reads a card too big for its event again (the chat open: %s)", async (held) => {

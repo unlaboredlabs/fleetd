@@ -25,6 +25,10 @@ export interface Latest {
   readonly at: string;
   /** The newest seq looked at, line or not: a chat whose lastSeq is past it is read again. */
   readonly seq: number;
+  /** When the copy of the message it was made from last changed, so an older copy read late never replaces it. */
+  readonly rev?: string | undefined;
+  /** Its request had not ended: the line may be out of date after a time offline. */
+  readonly pending?: true | undefined;
 }
 
 const KEPT = "fleetd.sidebarLatest";
@@ -93,7 +97,8 @@ export const lineOf = (m: ChatMessage): string | null => {
 /**
  * The newest line among `messages` (any order), and the newest seq among them that is settled. A reply still
  * streaming is not looked at yet: its final copy comes with the same seq, and it must still be one to read. The message
- * the line is of is read again when it comes again: a proposed bot's card says something else once it is answered.
+ * the line is of is read again when it comes again: a proposed bot's card says something else once it is answered (an
+ * older copy of it, read late, is left).
  */
 export const latestOf = (messages: readonly ChatMessage[], before?: Latest): Latest => {
   const newest = [...messages].sort((a, b) => b.seq - a.seq);
@@ -101,10 +106,18 @@ export const latestOf = (messages: readonly ChatMessage[], before?: Latest): Lat
   const seq = Math.max(before?.seq ?? 0, settled);
   for (const m of newest) {
     if (before !== undefined && m.seq <= before.seq && before.text !== "" && m.createdAt < before.at) break;
+    if (before?.rev !== undefined && m.seq <= before.seq && m.createdAt === before.at && (m.updatedAt ?? m.createdAt) < before.rev) break;
     const text = lineOf(m);
     if (text === null) continue;
     const person = m.author === "human" ? { id: m.person?.personId ?? "", name: m.person?.name ?? "" } : undefined;
-    return person === undefined ? { text, at: m.createdAt, seq } : { text, at: m.createdAt, seq, person };
+    return {
+      text,
+      at: m.createdAt,
+      seq,
+      ...(person === undefined ? {} : { person }),
+      ...(m.item === undefined && m.updatedAt === undefined ? {} : { rev: m.updatedAt ?? m.createdAt }),
+      ...(m.item?.state === "open" || m.item?.state === "approved" ? { pending: true as const } : {}),
+    };
   }
   return before === undefined ? { text: "", at: "", seq } : { ...before, seq };
 };
@@ -158,7 +171,7 @@ const keepSoon = () => {
 
 const put = (hub: HubId, key: string, next: Latest, batch = false) => {
   const was = lines.get(hub)?.[key];
-  if (was !== undefined && was.text === next.text && was.at === next.at && was.seq === next.seq) return;
+  if (was !== undefined && was.text === next.text && was.at === next.at && was.seq === next.seq && was.rev === next.rev) return;
   lines = new Map(lines).set(hub, { ...lines.get(hub), [key]: next });
   if (batch) scheduleNotify();
   else {
@@ -207,7 +220,7 @@ export const readAll = async (layer: DataLayer, keys: readonly string[], changed
   const queue = keys.filter((k) => !busy.has(k));
   if (changed) for (const k of keys) if (busy.has(k)) busy.set(k, true);
   for (const k of queue) busy.set(k, false);
-  // What this computer holds of these may be from before the change, so the hub is asked.
+  // What this computer holds of these may be from before the change, so the hub is asked as well.
   const moved = new Set(changed ? queue : []);
   const batch = queue.length > 1;
   const next = async (): Promise<void> => {
@@ -218,18 +231,20 @@ export const readAll = async (layer: DataLayer, keys: readonly string[], changed
     const state = layer.store.getState();
     const cached = state.chats[key];
     const targetSeq = state.chatStates[key]?.lastSeq ?? 0;
-    if (cached !== undefined && cached.messages.length > 0 && !moved.has(key)) {
+    if (cached !== undefined && cached.messages.length > 0) {
       const candidate = latestOf(cached.messages, before);
       const hasEnough = candidate.seq >= targetSeq && (candidate.text !== "" || !cached.hasOlder || cached.messages.length >= LOOK);
       if (hasEnough) {
-        busy.delete(key);
         put(layer.hub, key, candidate, batch);
-        return next();
+        if (!moved.has(key)) {
+          busy.delete(key);
+          return next();
+        }
       }
     }
     let out = await layer.call("chat_history", { projectRef: refOf(key), limit: FIRST_LOOK });
-    // None of them a line, and older ones not looked at yet since the kept line: the rest of the LOOK.
-    const more = (m: readonly ChatMessage[]) => m.length >= FIRST_LOOK && m.every((x) => lineOf(x) === null) && Math.min(...m.map((x) => x.seq)) > (before?.seq ?? 0) + 1;
+    // None of them a line, and older ones not looked at yet since the kept line (or its own message is wanted): the rest of the LOOK.
+    const more = (m: readonly ChatMessage[]) => m.length >= FIRST_LOOK && m.every((x) => lineOf(x) === null) && (moved.has(key) || Math.min(...m.map((x) => x.seq)) > (before?.seq ?? 0) + 1);
     if (out.ok && more(out.output.messages)) {
       out = await layer.call("chat_history", { projectRef: refOf(key), limit: LOOK });
     }
@@ -262,6 +277,15 @@ export const useFollowLatest = (layer: DataLayer, rows: ReadonlyArray<ProjectRow
           .map((r) => r.key)
       : [];
   const want = stale.join("\n");
+  const ready = live && shown && rows !== undefined;
+  // A request answered while this computer was away keeps its place in the chat, so no newer seq tells: its line is read
+  // again as the link comes up. A line kept by a build from before `pending` has only its words to know it by.
+  useEffect(() => {
+    if (!ready) return;
+    const { chatStates } = layer.store.getState();
+    const waiting = Object.entries(lines.get(layer.hub) ?? none).filter(([key, l]) => chatStates[key] !== undefined && (l.pending === true || (l.rev === undefined && l.text === "Asks for your approval")));
+    if (waiting.length > 0) void readAll(layer, waiting.map(([key]) => key), true);
+  }, [layer, ready]);
   useEffect(() => {
     if (want !== "") void readAll(layer, want.split("\n"));
   }, [layer, want]);
