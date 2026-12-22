@@ -1,4 +1,4 @@
-// Connections (D653): one sheet over the app, opened from the plain icon at the sidebar's foot (ConnectionsHost). Its
+// Connections (D653): one sheet over the app, opened from its button at the sidebar's foot (ConnectionsHost). Its
 // head is the title and what is connected (each one's mark and a count). Then the few named connections, one line
 // each: Paper and Notion (hosted MCP servers the team signs in to once: Connect saves it and opens the service's own
 // sign-in; Add another account saves one more under a name of its own and signs it in, a line per account) and Tailscale (the hub's route to the team's tailnet). Then Custom MCP: every other server, the team's and
