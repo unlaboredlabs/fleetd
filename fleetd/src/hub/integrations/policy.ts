@@ -126,9 +126,56 @@ function neverWords(w: string[]): Never | undefined {
   return hasAny(w, ACCOUNT_VERBS) && hasAny(w, ACCOUNT_NOUNS) ? "accounts" : undefined;
 }
 
-/** What the name alone refuses, on any server. */
-export function never(tool: string): Never | undefined {
-  return neverWords(words(tool));
+/** What these words refuse wherever they stand: a link's path, a step's button, a kind. */
+export function never(text: string): Never | undefined {
+  return neverWords(words(text));
+}
+
+const set = (list: string) => new Set(list.split(" "));
+const MOVED = set("repo repos repository repositories issue issues project projects file files call calls chat chats conversation conversations");
+const ENROLLED = set("webhook webhooks hook hooks callback callbacks command commands schema schemas device devices webinar webinars attendee attendees");
+const PICTURED = set("photo photos image images video videos footage");
+/**
+ * Words of the lists above that a tool's name also uses for ordinary work, each with the objects that show it: a
+ * repository is transferred, a webhook registered and a stock photo searched with no money moved, no account made and
+ * nothing traded. Only these objects clear the word; alone, or before anything else (`transfer_asset`,
+ * `register_user`), it refuses as ever.
+ */
+const PLAIN = new Map([
+  ["transfer", MOVED],
+  ["register", ENROLLED],
+  ["signup", ENROLLED],
+  ["stock", PICTURED],
+]);
+
+/**
+ * A tool name's words without those its own object clears (PLAIN). The object is the very next word of the same part
+ * of the name, so a server called `transfer` clears nothing for its tool `issue`; and a name with an account in it
+ * keeps its `register`.
+ */
+function namedWords(tool: string): string[] {
+  const out: string[] = [];
+  for (const part of tool.split("__")) {
+    const w = words(part);
+    const account = hasAny(w, ACCOUNT_NOUNS);
+    for (let i = 0; i < w.length; i++) {
+      const x = w[i] as string;
+      const two = x === "sign" && w[i + 1] === "up";
+      const objects = PLAIN.get(two ? "signup" : x);
+      const cleared = objects?.has(w[i + (two ? 2 : 1)] ?? "") === true && !(account && objects === ENROLLED);
+      if (!cleared) out.push(x);
+      else if (two) i++;
+    }
+  }
+  return out;
+}
+
+/**
+ * What a tool's name alone refuses, on any server: `never` of its words, less those its own object clears. `beside`
+ * is free text that stands with the name (an action's kind) and is read whole.
+ */
+export function neverNamed(tool: string, beside = ""): Never | undefined {
+  return neverWords([...namedWords(tool), ...words(beside)]);
 }
 
 function guessWords(w: string[]): ToolAction {
@@ -233,7 +280,7 @@ function evalRule(readTools: string[], tool: string, input: unknown): RuleOutcom
   const isGw = gatewayWords(w);
   const inner = isGw ? calledFromInput(input) : undefined;
   const innerW = inner !== undefined ? words(inner) : undefined;
-  const n = neverWords(w) ?? (innerW !== undefined ? neverWords(innerW) : undefined);
+  const n = neverNamed(tool) ?? (inner !== undefined ? neverNamed(inner) : undefined);
   if (n) return { rule: { blocked: n } };
   if (readTools.includes(tool)) return { rule: { read: true } };
   const isNamedRead = isGw ? innerW !== undefined && readsWords(innerW) && !hasAny(w, ACTS) : readsWords(w);
@@ -378,7 +425,7 @@ export function launchRules(servers: McpServer[]): { allowed: string[]; disallow
       out.allowed.push(`mcp__${s.name}`);
       continue;
     }
-    for (const tool of readsOf(s)) (never(tool) ? out.disallowed : out.allowed).push(`mcp__${s.name}__${tool}`);
+    for (const tool of readsOf(s)) (neverNamed(tool) ? out.disallowed : out.allowed).push(`mcp__${s.name}__${tool}`);
   }
   return out;
 }
