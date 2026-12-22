@@ -96,7 +96,8 @@ export function BotCard({
     navigation.navigate("BotDetails", { made, stage: now, ...(why === undefined ? {} : { why }) });
   };
   return (
-    <View style={[styles.card, over && styles.cardOver, { backgroundColor: t.surface }]}>
+    // Made anew when it turns: the native layout keeps the other way's width after a text size changes, and Details ran off the edge.
+    <View key={over ? "over" : "beside"} style={[styles.card, over && styles.cardOver, { backgroundColor: t.surface }]}>
       <Stage made={made} stage={now} size={(over ? STAGE_OVER : width) * BOT} style={over ? styles.stageOver : { width }} />
       <View style={[styles.side, over && styles.sideOver]}>
         <View accessible accessibilityRole="header" accessibilityLabel={`${marked(made.title)}, ${made.repo === undefined ? "new bot" : `new bot on ${marked(made.repo)}`}`}>
