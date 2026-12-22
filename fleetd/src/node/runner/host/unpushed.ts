@@ -57,11 +57,11 @@ export type UnpushedResult =
       prePush?: PrePushConfig;
     };
 
-function gitSync(cwd: string, args: string[]): string | undefined {
+function gitSync(cwd: string, args: string[], input?: string): string | undefined {
   try {
     const out = Bun.spawnSync(["git", "-C", cwd, ...args], {
       env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", GIT_ALLOW_PROTOCOL: "" },
-      stdin: "ignore",
+      stdin: input ? Buffer.from(input) : "ignore",
       stdout: "pipe",
       stderr: "pipe",
       timeout: GIT_TIMEOUT_MS,
@@ -263,20 +263,23 @@ function revListCount(cwd: string, args: string[]): number {
   return Number.isFinite(n) && n > 0 ? n : 0;
 }
 
-// The train can rebase the pushed branch while the writer stays on its original commits.
-// Git lists the local patches oldest first, marking equivalents on the remote with a minus.
+// A rebase can change patch context and a squash can combine several commits. Find the newest
+// local commit whose changes are already present, leaving any later work in the reminder.
 function countAfterRebase(cwd: string, head: string, remoteHead: string, ahead: number): number {
-  const local = gitSync(cwd, ["cherry", remoteHead, head])?.split("\n");
-  if (local?.length !== ahead) return ahead;
-  let matched = 0;
-  while (local[matched]?.startsWith("- ")) matched++;
-  if (!matched) return ahead;
+  const base = gitSync(cwd, ["merge-base", remoteHead, head]);
+  if (!base || base === remoteHead) return ahead;
+  const [remoteTree, baseTree] = gitSync(cwd, ["rev-parse", `${remoteHead}^{tree}`, `${base}^{tree}`])?.split("\n") ?? [];
+  const local = gitSync(cwd, ["log", "--no-merges", "--format=%H %T", `${remoteHead}..${head}`])
+    ?.split("\n").map((line) => line.split(" "));
+  if (!remoteTree || !baseTree || local?.length !== ahead) return ahead;
 
-  // Git's patch IDs ignore whitespace. Only discount the matching prefix if merging it would
-  // leave the remote tree unchanged, including any independent edits to the same files.
-  const tip = local[matched - 1]!.slice(2);
-  const tree = gitSync(cwd, ["rev-parse", "--verify", `${remoteHead}^{tree}`]);
-  return tree && gitSync(cwd, ["merge-tree", "--write-tree", remoteHead, tip]) === tree ? ahead - matched : ahead;
+  // Batch the trial merges under one timeout. Each clean result is 1, NUL, tree ID, then two NULs.
+  const input = local.map(([commit]) => `${remoteHead} ${commit}\n`).join("");
+  const merges = gitSync(cwd, ["merge-tree", "--write-tree", "--stdin", "--no-messages"], input)?.split("\0\0");
+  if (merges?.length !== ahead + 1) return ahead;
+  // A local revert back to the common base would also merge cleanly without changing the remote.
+  const matched = local.findIndex(([, tree], i) => tree !== baseTree && merges[i] === `1\0${remoteTree}`);
+  return matched < 0 ? ahead : matched;
 }
 
 function remoteBase(cwd: string, remote: string): { sha: string; name: string } | undefined {

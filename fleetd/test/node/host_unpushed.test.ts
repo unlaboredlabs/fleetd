@@ -223,10 +223,12 @@ rl.on("line", (line) => {
     expect(git(wtPath, "rev-parse", "HEAD")).toBe(git(wtPath, "rev-parse", `origin/${repo.branch}`));
   }, 25_000);
 
-  test.each(["one commit", "two commits", "same file", "pruned branch"])("only new work needs a push after a train merge (%s)", (scenario) => {
-    const sameFile = scenario === "same file";
+  test.each([
+    "one commit", "two commits", "same file", "nearby edits", "pruned branch", "pruned squash",
+  ])("only new work needs a push after a train merge (%s)", (scenario) => {
+    const sameFile = scenario === "same file" || scenario === "nearby edits";
     const { root, bare, wt, branch } = makeWriterRepo(undefined, sameFile ? "2\n3\n4\n5\n6\nend\n" : "");
-    const count = scenario === "two commits" ? 2 : 1;
+    const count = scenario === "two commits" || scenario === "pruned squash" ? 2 : 1;
     const input = { cwd: wt, sessionStartHead: git(wt, "rev-parse", "origin/main"), sessionPid: process.pid, marker: "m" };
     if (count === 2) {
       writeFileSync(join(wt, "file.txt"), "pr-round-2\n");
@@ -236,7 +238,8 @@ rl.on("line", (line) => {
 
     const train = join(root, "train");
     git(root, "clone", bare, train);
-    if (sameFile) writeFileSync(join(train, "file.txt"), "initial\n2\n3\n4\n5\n6\nanother PR\n");
+    if (scenario === "nearby edits") writeFileSync(join(train, "file.txt"), "initial\n2\nanother PR\n4\n5\n6\nend\n");
+    else if (sameFile) writeFileSync(join(train, "file.txt"), "initial\n2\n3\n4\n5\n6\nanother PR\n");
     else writeFileSync(join(train, "other.txt"), "another PR\n");
     git(train, "add", "-A");
     git(train, "commit", "-m", "Advance main");
@@ -249,12 +252,13 @@ rl.on("line", (line) => {
     git(train, "push", "origin", "main");
 
     // The writer still has the original commit. Its tracking refs now see the rebase and the squash.
-    if (scenario === "pruned branch") git(train, "push", "origin", "--delete", branch);
+    if (scenario.startsWith("pruned")) git(train, "push", "origin", "--delete", branch);
     git(wt, "fetch", "--prune", "origin");
     expect(git(wt, "rev-list", "--count", "HEAD", "--not", "--remotes=origin")).toBe(String(count));
     expect(inspectUnpushed(input)).toBeUndefined();
 
-    writeFileSync(join(wt, "file.txt"), "follow-up\n");
+    // Reverting the landed edit is also new work, even though it restores the common base.
+    writeFileSync(join(wt, "file.txt"), scenario === "pruned squash" ? "initial\n" : "follow-up\n");
     git(wt, "commit", "-am", "Work after merge");
     expect(inspectUnpushed(input)).toMatchObject({ kind: "unpushed", ahead: 1 });
   });
