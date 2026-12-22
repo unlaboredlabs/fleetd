@@ -33,6 +33,7 @@ export type Approval = {
 export type ObservationTLS = PrivateTLS;
 
 const observerName = "observe.qa.bench.invalid";
+const clockSkewMs = 2000;
 export function privateObserver(config: ObservationTLS): Observer {
   const { address, cert, key, clientSha256 } = config;
   const link = privateLink(address, 8443);
@@ -65,8 +66,9 @@ export function privateObserver(config: ObservationTLS): Observer {
   });
 }
 
-export function assignment(approval: Approval, enrollment: Enrollment) {
+export function assignment(approval: Approval, enrollment: Enrollment, now: number) {
   const { expectation, repoId } = approval;
+  const { timeoutSec } = expectation;
   const { target } = enrollment;
   const { binding, deadlineMs } = target;
   const identity = { ...approval.assignment, binding, deadlineMs };
@@ -74,7 +76,7 @@ export function assignment(approval: Approval, enrollment: Enrollment) {
   check(same(enrollment, { target: { expectation, binding, deadlineMs }, trialId: identity.trialId, project: identity.project, repoId }) &&
     expectation.profile === identity.profile && ["workspaceId", "botId", "attemptRef", "manifestSha256"].every(field =>
       expectation[field] === Reflect.get(binding, field)) && typeof expectation.expiresMs === "number" && deadlineMs <= expectation.expiresMs &&
-    Number.isSafeInteger(expectation.timeoutSec) && deadlineMs - Number(expectation.timeoutSec) * 1000 <= Date.now());
+    typeof timeoutSec === "number" && Number.isSafeInteger(timeoutSec) && timeoutSec > 0 && deadlineMs - timeoutSec * 1000 <= now + clockSkewMs);
   return identity;
 }
 
@@ -86,7 +88,7 @@ export function authentic(request: Request, hashed?: string) {
 
 export class Authority {
   private readonly serial = new Mutex();
-  private receipt?: Receipt;
+  private receipt?: Receipt & { localExpiresMs: number };
   private expiry?: Timer;
   private renewal?: Timer;
   issued?: string;
@@ -102,7 +104,7 @@ export class Authority {
 
   live() {
     check(!this.hub.shutdown.signal.aborted && !this.scope.supervisor.signal.aborted &&
-      this.hub.clock.now() < (this.receipt?.expiresMs ?? this.enrollment.target.deadlineMs));
+      this.hub.clock.now() < (this.receipt?.localExpiresMs ?? this.enrollment.target.deadlineMs));
   }
 
   async record(event: string, data: object) {
@@ -124,18 +126,24 @@ export class Authority {
       const { state, observedAtMs, expiresMs, seq, digest: tip, ...echo } = receipt;
       const now = this.hub.clock.now();
       const previous = this.receipt;
-      check(same(echo, query) && [observedAtMs, expiresMs, seq].every(Number.isSafeInteger) && start <= observedAtMs && observedAtMs <= now &&
-        now < expiresMs && expiresMs <= Math.min(observedAtMs + 60000, query.target.deadlineMs) &&
+      check(same(echo, query) && [observedAtMs, expiresMs, seq].every(Number.isSafeInteger) &&
+        start <= now && start - clockSkewMs <= observedAtMs && observedAtMs <= now + clockSkewMs &&
+        observedAtMs < expiresMs && expiresMs <= Math.min(observedAtMs + 60000, query.target.deadlineMs) &&
         (state === "running" || state === "starting" && previous?.state !== "running") &&
         (previous || state === "starting" && seq === 0) && seq >= (previous?.seq ?? 0) && seq <= 4096 &&
         (seq === 0 ? tip === null : typeof tip === "string" && digest(tip)) && (previous?.seq !== seq || previous.digest === tip));
+      const localObservedAtMs = Math.max(start, Math.min(observedAtMs, now));
+      const localExpiresMs = Math.min(query.target.deadlineMs, localObservedAtMs + (expiresMs - observedAtMs));
+      check(now < localExpiresMs);
       await this.record("observation", receipt);
-      check(this.hub.clock.now() < expiresMs);
-      this.receipt = receipt;
+      const remaining = localExpiresMs - this.hub.clock.now();
+      check(remaining > 0);
+      this.receipt = { ...receipt, localExpiresMs };
       this.clear();
-      const remaining = expiresMs - this.hub.clock.now();
       this.expiry = setTimeout(this.stop, remaining);
-      if (expiresMs < query.target.deadlineMs) this.renewal = setTimeout(() => void this.refresh().catch(this.stop), remaining / 2);
+      if (expiresMs < query.target.deadlineMs && localExpiresMs < query.target.deadlineMs) {
+        this.renewal = setTimeout(() => void this.refresh().catch(this.stop), remaining / 2);
+      }
       return state;
     });
   }
