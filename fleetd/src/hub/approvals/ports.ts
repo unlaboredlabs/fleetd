@@ -51,7 +51,7 @@ export type PendingPermission = { requestId: string; toolName: string; summary: 
 /** The node link's request/reply commands approvals sends. Every failure is a `NodeCommandError`. */
 export interface ApprovalNodes {
   checkSecretSink(machineId: string, sink: string): Promise<string | undefined>;
-  /** `secret_deliver`: `{ sink, sealed, secretKey, envName?, projectId?, requestId? }`. */
+  /** `secret_deliver`: `{ sink, sealed, secretKey, envName?, projectId?, requestId?, hold? }`. */
   deliverSecret(machineId: string, input: Record<string, unknown>): Promise<SecretOutcome>;
   /** `gated_run`: `{ argv, cwd, timeoutSec, secretEnv?, requestId }`. */
   runGated(machineId: string, input: Record<string, unknown>): Promise<GatedOutcome>;

@@ -436,7 +436,7 @@ test("a code held for its agent goes with the browser to the next holder, which 
   await first.broker.call(THREAD, { id: "2", cwd: "/", call: ask });
   // The page shows no field as the code comes: nothing is typed, and the node holds it.
   chrome.fields(false);
-  const frame = { id: "d1", sink: `fill:devbox:${started.sessionId}`, sealed: Buffer.from("sealed").toString("base64"), requestId: "R1" } as never;
+  const frame = { id: "d1", sink: `fill:devbox:${started.sessionId}`, sealed: Buffer.from("sealed").toString("base64"), requestId: "R1", hold: true } as never;
   const key = { open: () => new TextEncoder().encode(JSON.stringify({ otp: CODE })) };
   const kept = await first.broker.deliver(frame, key, "devbox");
   expect(kept).toMatchObject({ id: "d1", fingerprint: expect.stringMatching(/^[0-9a-f]{8}$/), held: "the page shows no field for the one-time code" });

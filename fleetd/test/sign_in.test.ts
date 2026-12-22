@@ -179,8 +179,11 @@ test("two accounts on one site: a code's secret goes into the login this session
 test("a code the node took but could not type in: stored as held, its agent told to have it filled, the person told nothing is left to do", async () => {
   const opened = await open({ otp: "#code" });
   const why = "the page shows no field for the one-time code";
-  approvals(k.hub).deps.nodes.deliverSecret = async () => ({ fingerprint: "0badf00d", held: why });
+  const frames: Record<string, unknown>[] = [];
+  approvals(k.hub).deps.nodes.deliverSecret = async (_m, input) => (frames.push(input), { fingerprint: "0badf00d", held: why });
   const out = await submit(opened.requestId!, { otp: CODE }, false);
+  // The node holds a form only for a workspace that says it reads `held`.
+  expect(frames.map((f) => f.hold)).toEqual([true]);
   // Never "try again" or "tell the agent in the chat": the code is with the agent already.
   expect(out.next).toBe("The code is with the agent: shop.example's page wasn't ready for it, so fleetd kept it sealed and woke the agent to fill it in. Nothing more to do; the agent never sees it.");
   const r = approvals(k.hub).get(opened.requestId!)!;

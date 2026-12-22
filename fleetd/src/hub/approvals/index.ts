@@ -479,6 +479,8 @@ export class Approvals {
     if (sink.order !== undefined) input.projectId = r.projectRef.projectId;
     // A secure input's value fills its own field, of the several its browser session may wait for.
     if (sink.fill !== undefined) input.requestId = id;
+    // A form the node can't type in is held for its agent and answered `held`, which this hub reads (`stored`).
+    if (signIn) input.hold = true;
     // The ciphertext is never queued: the person enters it again once the node is back.
     let delivered;
     try {

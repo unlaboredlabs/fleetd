@@ -80,11 +80,21 @@ export type LoginField = "username" | "password" | "otp";
  * as such boxes carry no hint of their own. Its first box. */
 const CODE_ROW_HINT = ":fleetd-code-row";
 const notSecret = ':not([type="password" i]):not([type="hidden" i])';
-const named = (words: string[]) => words.flatMap((w) => [`input[name*="${w}" i]${notSecret}`, `input[id*="${w}" i]${notSecret}`]);
-export const HINTS: Record<LoginField, string[]> = {
-  username: [`input[autocomplete~="username" i]${notSecret}`, 'input[type="email" i]', `input[autocomplete~="email" i]${notSecret}`, ...named(["user", "email", "login", "identifier"])],
+const named = (words: string[], not = notSecret) => words.flatMap((w) => [`input[name*="${w}" i]${not}`, `input[id*="${w}" i]${not}`]);
+/** A field the page tells the browser's autofill is a part of an address, a phone number or a card: never a one-time
+ * code's, whatever its name holds (`postcode`, `countryCode`, `cc-code`). */
+const notElsewhere = ["postal", "address", "country", "tel", "cc-"].map((w) => `:not([autocomplete*="${w}" i])`).join("");
+/** What says outright which field it is: the standard HTML hints, and a code's row of boxes. */
+const EXPLICIT: Record<LoginField, string[]> = {
+  username: [`input[autocomplete~="username" i]${notSecret}`, 'input[type="email" i]', `input[autocomplete~="email" i]${notSecret}`],
   password: ['input[type="password" i][autocomplete~="current-password" i]', 'input[type="password" i]'],
-  otp: ['input[autocomplete~="one-time-code" i]', CODE_ROW_HINT, ...named(["otp", "code", "token"])],
+  otp: ['input[autocomplete~="one-time-code" i]', CODE_ROW_HINT],
+};
+/** A guess from a field's name or id, after every explicit hint in the page and its frames. */
+const BY_NAME: Record<LoginField, string[]> = {
+  username: named(["user", "email", "login", "identifier"]),
+  password: [],
+  otp: named(["otp", "code", "token"], notSecret + notElsewhere),
 };
 
 /** Whether a person could type in the element: an input or a textarea, not hidden, not disabled, not aria-hidden or
@@ -102,8 +112,10 @@ const SHOWN = `(el) => {
  * first, then its hints. Only a field a person could type in counts (SHOWN: Google's sign-in keeps a hidden password
  * field on its email page). Every field found
  * sits in one form, the first found's, so a hint never lands in another form on the page (a newsletter's email). An
- * array, a field's element or null at its index. */
-const FIND_FIELDS = `(want, requireSelector) => {
+ * array, a field's element or null at its index. `need`, what the document must show for anything to be found in it:
+ * 'selector', a field one of the selectors matches; 'explicit', one a selector or an explicit hint (`explicit`)
+ * matches; 'any', nothing more. */
+const FIND_FIELDS = `(want, need) => {
   const shown = ${SHOWN};
   const first = (selectors, anchor) => {
     for (const s of selectors) {
@@ -120,7 +132,8 @@ const FIND_FIELDS = `(want, requireSelector) => {
   };
   const own = want.map((w) => (w.selector ? first([w.selector]) : null));
   let anchor = own.find(Boolean);
-  if (requireSelector && !anchor) return [];
+  if (need === 'selector' && !anchor) return [];
+  if (need === 'explicit' && !anchor && !want.some((w) => first(w.explicit))) return [];
   const found = want.map((w, i) => {
     const el = own[i] || first(w.hints, anchor);
     anchor ||= el;
@@ -130,27 +143,32 @@ const FIND_FIELDS = `(want, requireSelector) => {
 }`;
 
 export const locateLogin = (session: Session, target: string, allowed: (url: string) => boolean): Promise<Found | undefined> =>
-  inDocs(session, allowed, `(${FIND_FIELDS})(${JSON.stringify([{ selector: target, hints: [] }])}, true)[0]`);
+  inDocs(session, allowed, `(${FIND_FIELDS})(${JSON.stringify([{ selector: target, explicit: [], hints: [] }])}, 'selector')[0]`);
 
 /** Which of `want` the page shows now, in the page or the first of its frames on `domain` that shows any: each field
  * found, by its kind. `hints`: whether a field with no selector, or whose selector matches nothing shown, is looked
- * for by its hints. */
+ * for by its hints. The page and its frames are gone through up to three times, for the first document that shows a
+ * field by a selector, then by an explicit hint, then by a name: a code's own field in a frame is found before a
+ * postcode field in the page around it. */
 export async function findFields(
   session: Session,
   domain: string,
   want: { field: LoginField; selector?: string }[],
   hints = true,
 ): Promise<Partial<Record<LoginField, Found>>> {
-  const asked = want.map((w) => ({ selector: w.selector ?? "", hints: hints ? HINTS[w.field] : [] }));
+  const asked = want.map((w) => ({ selector: w.selector ?? "", explicit: hints ? EXPLICIT[w.field] : [], hints: hints ? [...EXPLICIT[w.field], ...BY_NAME[w.field]] : [] }));
   // The document checks its own address too: the frame tree can still name the page a navigation is leaving.
   const site = JSON.stringify(domain.toLowerCase());
-  const search = (requireSelector: boolean) => inDocs(
+  const search = (need: "selector" | "explicit" | "any") => inDocs(
     session,
     domain,
-    `(() => { const h = location.hostname.toLowerCase(); if (h !== ${site} && !h.endsWith('.' + ${site})) return null; const out = (${FIND_FIELDS})(${JSON.stringify(asked)}, ${requireSelector}); return out.some(Boolean) ? out : null; })()`,
+    `(() => { const h = location.hostname.toLowerCase(); if (h !== ${site} && !h.endsWith('.' + ${site})) return null; const out = (${FIND_FIELDS})(${JSON.stringify(asked)}, '${need}'); return out.some(Boolean) ? out : null; })()`,
   );
-  const named = asked.some((w) => w.selector);
-  const array = (await search(named)) ?? (named && hints ? await search(false) : undefined);
+  let array: Found | undefined;
+  for (const need of [...(asked.some((w) => w.selector) ? (["selector"] as const) : []), ...(hints ? (["explicit", "any"] as const) : [])]) {
+    array = await search(need);
+    if (array) break;
+  }
   if (!array) return {};
   const got: Partial<Record<LoginField, Found>> = {};
   try {
@@ -257,15 +275,18 @@ export async function typeAt(session: Session, found: Found, target: string, dom
     throw notTyped((e as Error).message);
   }
   // The one copy of the value the node makes for the page.
+  let last = false;
   try {
     for (const [i, { box, text }] of parts.entries()) {
       if (i > 0) await hideField(onBox(box));
+      last = i === parts.length - 1;
       await insertField(session, box, text);
     }
   } catch (e) {
-    // The page took the code and left as its last box filled: it has it.
-    if (submit && parts.length > 1 && (await movedOn(session, on))) return;
-    throw new CardError((e as Error).message, true);
+    // The page took the code and left as its last box filled: it has it. A row the page drew again before its last
+    // box has only a part of it, which is no code: not typed in, for the caller to keep.
+    if (submit && parts.length > 1 && last && (await movedOn(session, on))) return;
+    throw new CardError(last || parts.length === 1 ? (e as Error).message : `the page changed its row of boxes before the whole code was in (${(e as Error).message})`, true);
   }
   if (!submit) return;
   // A page that sends its form by itself once the value is in (GitHub's code field, on its sixth digit) has it: the
