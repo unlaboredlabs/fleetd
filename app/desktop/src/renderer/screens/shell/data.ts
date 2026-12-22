@@ -1,7 +1,7 @@
 // The sidebar's projects, from the data layer: your pinned ones first, then the rest by their newest line, newest first
 // (pins.ts), the ones in your sections after the ones in none (sections.ts), archived ones left out: the project list
-// (needs-you and agents at work), the open requests (what a lead waits on you for), Status's rows (what is blocked,
-// what is red on main), each chat's newest line (latest.ts) and what you last saw in each chat. Offline, the projects
+// (needs-you and agents at work), the open requests (what a lead waits on you for), Status's rows (what is blocked),
+// each chat's newest line (latest.ts) and what you last saw in each chat. Offline, the projects
 // held from before, with their marks as last known (the open requests the store keeps).
 import { useEffect, useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
@@ -47,10 +47,6 @@ export const useSidebarProjects = (open: ProjectKey | null): ReadonlyArray<Sideb
     () => (status === undefined ? undefined : new Map(status.filter((r) => r.state === "blocked").map((r) => [projectId(r.projectRef), r.blockedReason]))),
     [status],
   );
-  const warnings = useMemo(
-    () => (status === undefined ? undefined : new Map(status.flatMap((r) => (r.warning === undefined ? [] : [[projectId(r.projectRef), r.warning] as const])))),
-    [status],
-  );
   // Your pinned ones on top, in your order (pins.ts).
   const pins = usePins();
   // Then the ones in none of your sections, then each section's (sections.ts).
@@ -94,7 +90,7 @@ export const useSidebarProjects = (open: ProjectKey | null): ReadonlyArray<Sideb
     markSeen(marks);
   }, [rows, openKey, seen, hub]);
   return useMemo(() => {
-    const shown = toSidebar(rows, { requests, blocked, warnings, seen, open, latest, lastAt, pins, sections, me, names, hiddenReplies });
+    const shown = toSidebar(rows, { requests, blocked, seen, open, latest, lastAt, pins, sections, me, names, hiddenReplies });
     return shown === undefined
       ? undefined
       : arranged(
@@ -103,6 +99,6 @@ export const useSidebarProjects = (open: ProjectKey | null): ReadonlyArray<Sideb
           undefined,
           sections?.map((s) => s.id),
         );
-  }, [rows, requests, blocked, warnings, seen, open, latest, lastAt, pins, sections, me, names, hiddenReplies]);
+  }, [rows, requests, blocked, seen, open, latest, lastAt, pins, sections, me, names, hiddenReplies]);
 };
 
