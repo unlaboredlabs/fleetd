@@ -8,8 +8,9 @@ import s from "./pixelStrip.module.css";
  * Agents at work or waiting, on the state glyph's 3×3 cells and the app's beat (shared/glyph.ts markOn): each beat marks
  * the cells whose light changes and CSS eases them. The beat is the app's, not the mark's, so a count changing or a mark
  * mounting never restarts it. `phase`: where in the loop it starts, 0 to 3, so a list of them is out of step.
+ * `idle`: none in that state, its cells dim and still.
  */
-export function AgentMark({ state, phase = 0, className }: { state: "working" | "waiting"; phase?: number; className?: string | undefined }) {
+export function AgentMark({ state, phase = 0, idle = false, className }: { state: "working" | "waiting"; phase?: number; idle?: boolean; className?: string | undefined }) {
   const box = useRef<HTMLSpanElement>(null);
   const step = useCallback(
     (beat: number) => {
@@ -19,9 +20,9 @@ export function AgentMark({ state, phase = 0, className }: { state: "working" | 
     },
     [state, phase],
   );
-  useBeat(true, step);
+  useBeat(!idle, step);
   return (
-    <span ref={box} className={cx(s.agent, className)} data-mark={state} aria-hidden>
+    <span ref={box} className={cx(s.agent, className)} data-mark={state} data-idle={idle ? "" : undefined} aria-hidden>
       {CELLS.map((i) => (
         <span key={i} />
       ))}

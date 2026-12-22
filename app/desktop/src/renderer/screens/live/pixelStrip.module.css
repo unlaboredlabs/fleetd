@@ -1,6 +1,6 @@
 /* An agent at work or waiting (AgentMark): the state glyph's 3×3 cells. A cell lights over one beat (120 ms) and fades
    over two, so the light glides from cell to cell and leaves a tail. Without a beat (the window hidden or not focused,
-   reduced motion) both hold still: working the glyph's diamond on a dim field, waiting two whole bars. */
+   reduced motion) both hold still: working the glyph's diamond on a dim field, waiting two whole bars. Idle (none in that state), every cell stays dim. */
 .agent {
   --cell: 3px;
   --gap: 1px;
@@ -30,9 +30,9 @@
 .agent[data-mark="waiting"] > :nth-child(3n + 2) {
   visibility: hidden;
 }
-:root[data-beat] .agent > [data-lit],
-:root:not([data-beat]) .agent[data-mark="working"] > :nth-child(2n),
-:root:not([data-beat]) .agent[data-mark="waiting"] > span {
+:root[data-beat] .agent:not([data-idle]) > [data-lit],
+:root:not([data-beat]) .agent[data-mark="working"]:not([data-idle]) > :nth-child(2n),
+:root:not([data-beat]) .agent[data-mark="waiting"]:not([data-idle]) > span {
   opacity: 1;
   transition: opacity var(--rise) linear;
 }

@@ -157,7 +157,7 @@ breaks a rule changes this page in the same PR and says why.
   - Sweep (the agents pill's working mark, `live/PixelStrip.tsx` `AgentMark`): a band of light two diagonals wide
     crosses the glyph's cells, a diagonal a beat (720 ms). This mark alone eases between beats: a cell lights over one
     beat and fades over two, on the compositor, so the light glides. Its waiting twin is paused's two bars, one row of
-    them dipping top to bottom once a loop (2.9 s). Neither restarts when a count changes.
+    them dipping top to bottom once a loop (2.9 s). Neither restarts when a count changes, and at zero each keeps its place, dim and still.
   - Scan (words being made, `[data-sweep]` in `base.css`): a narrow band of 2 px dither steps across the words, then
     rests. The train's CI band is the same.
   - Dots (the lead writing): three square cells lit in turn, two beats each.

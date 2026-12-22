@@ -5,7 +5,9 @@ import { expect, it, vi } from "vitest";
 import { CELLS, GRAIN_BEATS, markOn } from "../../../shared/glyph";
 import { BEAT_MS } from "../../ui/lib/beat";
 import { domRoot } from "../dom.test-util";
+import { Fleet } from "../chat/Island";
 import { AgentMark } from "./PixelStrip";
+import type { Strip } from "./strip";
 
 const beats = Array.from({ length: GRAIN_BEATS }, (_, b) => b);
 const litCells = (state: "working" | "waiting", beat: number, phase = 0) => CELLS.filter((c) => markOn(state, phase, c, beat));
@@ -44,6 +46,25 @@ it("keeps its elements and its place in the loop while the count beside it chang
   expect(litIn(marks()[1] ?? null)).toEqual(before);
   act(() => void vi.advanceTimersByTime(BEAT_MS));
   expect(litIn(first)).not.toEqual(before);
+});
+
+it("keeps the pill's working and waiting groups in place through zero, the empty one dim and still", () => {
+  const strip = (working: number, waiting: number) =>
+    ({ lanes: [...Array.from({ length: working }, () => ({ group: "working" })), ...Array.from({ length: waiting }, () => ({ group: "waiting" }))], more: 0 }) as unknown as Strip;
+  const marks = () => [...dom.host.querySelectorAll("[data-mark]")];
+  render(<Fleet strip={strip(4, 1)} />);
+  const first = marks();
+  expect(first).toHaveLength(2);
+  for (const [working, waiting] of [[4, 0], [0, 3], [4, 1]] as const) {
+    render(<Fleet strip={strip(working, waiting)} />);
+    expect(marks()).toEqual(first);
+    expect(dom.host.textContent).toBe(`${String(working)}working${String(waiting)}waiting`);
+    expect(first.map((m) => m.hasAttribute("data-idle"))).toEqual([working === 0, waiting === 0]);
+    const idle = first.filter((m) => m.hasAttribute("data-idle"));
+    const before = idle.map(litIn);
+    act(() => void vi.advanceTimersByTime(5 * BEAT_MS));
+    expect(idle.map(litIn)).toEqual(before);
+  }
 });
 
 it("holds still while the window is hidden", () => {
