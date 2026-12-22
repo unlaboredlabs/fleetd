@@ -122,7 +122,10 @@ test("a shell command's floor is a literal token, and only the lead's own shell 
   // the command's own.
   const open = (url: string) => review.floor({ tool: "Bash", kind: "visit", command: `agent-browser open "${url}"`, url });
   expect(open("https://shop.example/account")).toBeUndefined();
-  expect(open("https://shop.example/login?password=hunter22")).toBeDefined();
+  for (const url of ["https://shop.example/login?password=hunter22", "shop.example/login?password=hunter22", "HTTPS://shop.example/login?password=hunter22", "https://shop.example/login_(mobile)?password=hunter22"]) {
+    expect([url, open(url) !== undefined]).toEqual([url, true]);
+    expect([url, review.floor({ tool: "Bash", command: `agent-browser open "${url}"` }) !== undefined]).toEqual([url, true]);
+  }
   expect(review.floor({ tool: "Bash", command: 'agent-browser open https://shop.example && agent-browser open "https://other.example/?api_key=hunter22"' })).toBeDefined();
   expect(review.floor({ tool: "Bash", command: 'curl -sS "https://api.example/v1/items?api_key=$ITEMS_KEY"' })).toBeUndefined();
   // Money and trading by a link hold in a shell command as anywhere.

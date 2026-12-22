@@ -9,7 +9,7 @@
 // The project-lead and integrations decisions are hooks (ports.ts, D348) that their areas fill; until it does, every
 // prompt files a card for the person.
 import type { CheckerNote, HubEvent, HumanRequest, ProjectRef, ToolPermission, ToolPreview } from "../../shared/contracts.ts";
-import { machineWords } from "../../shared/sandbox.ts";
+import { inMachineWords, machineWords } from "../../shared/sandbox.ts";
 import { isoMs } from "../store/time.ts";
 import { verdict as policyVerdict } from "../integrations/policy.ts";
 import { AUTOMATION_CONFIRM_TOOL, PROJECT_PROPOSE_TOOL, projectOf } from "./names.ts";
@@ -602,7 +602,7 @@ export async function answerPrompt(a: Approvals, r: HumanRequest, said: string |
     evidence = `${verb} on ${where}, answered by ${by}`;
   } catch (e) {
     const reason = (e as { reason?: string }).reason;
-    const message = e instanceof Error ? e.message : String(e);
+    const message = inMachineWords(machine, e instanceof Error ? e.message : String(e));
     if (allow && !proposed && reason === "offline" && current()) {
       a.quietly(() => a.reopen(r.requestId, `not delivered: ${message}; approve it again once ${where} is online`));
       return;

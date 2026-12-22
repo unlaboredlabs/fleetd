@@ -23,10 +23,13 @@ import { start as startIntake } from "../src/hub/intake/loops.ts";
 import { leadBy } from "../src/hub/lead_calls/index.ts";
 import { setApprovals } from "../src/hub/project_lead/checker.ts";
 import { start as startProjectLead } from "../src/hub/project_lead/start.ts";
+import { ExecutorError } from "../src/hub/executor/error.ts";
+import { fromSessionError } from "../src/hub/executor/rules.ts";
 import { EventLog } from "../src/hub/store/events.ts";
 import { HubDb } from "../src/hub/store/db.ts";
 import { GatedRuns } from "../src/node/gated/index.ts";
 import type { HubEvent, HumanRequest, ProjectRef } from "../src/shared/contracts.ts";
+import { inMachineWords } from "../src/shared/sandbox.ts";
 import { tempHome } from "./helpers.ts";
 import { PROJECT, testHub } from "./hub-helpers.ts";
 
@@ -698,8 +701,16 @@ test("a literal token in a shell command is refused in every mode, and so are a 
     const transfer = await lead.ask("Bash", { command: 'curl -X POST "https://bank.example/transfer?from=savings&to=checking&amount=2000"' });
     expect([mode, transfer?.behavior, transfer?.message]).toEqual([mode, "deny", expect.stringContaining("never moves money")]);
     // A link the lead's browser opens is a link: a password in it is refused as in any other.
-    const link = await lead.ask("Bash", { command: 'agent-browser open "https://shop.example/login?password=hunter22"' });
-    expect([mode, link?.behavior, CREDENTIAL.test(link?.message ?? "")]).toEqual([mode, "deny", true]);
+    // With no scheme, an upper-case one or a bracket in its path too: whatever the site gate reads as a visit.
+    for (const url of [
+      "https://shop.example/login?password=hunter22",
+      "shop.example/login?password=hunter22",
+      "HTTPS://shop.example/login?password=hunter22",
+      "https://shop.example/login_(mobile)?password=hunter22",
+    ]) {
+      const link = await lead.ask("Bash", { command: `agent-browser open "${url}"` });
+      expect([mode, url, link?.behavior, CREDENTIAL.test(link?.message ?? "")]).toEqual([mode, url, "deny", true]);
+    }
     expect(lead.cards()).toEqual([]);
     await lead.end();
   }
@@ -745,7 +756,7 @@ test("an approval's lines name fleetd's computers as the bot's computer, and a p
     await a.answer(person, allowed, true);
     // Its machine away when the person approved: the card comes back, saying when to approve it again.
     a.deps.nodes.answerPermission = async () => {
-      throw new NodeCommandError("offline", "the link dropped");
+      throw new NodeCommandError("offline", ExecutorError.notConnected(machineId).message);
     };
     const away = await ask("p-2");
     await a.answer(person, away, true);
@@ -753,7 +764,7 @@ test("an approval's lines name fleetd's computers as the bot's computer, and a p
     expect(back.state).toBe("open");
     // Refused there for another reason: said once, and the card stays answered.
     a.deps.nodes.answerPermission = async () => {
-      throw new NodeCommandError("failed", "its session ended");
+      throw new NodeCommandError("failed", fromSessionError(machineId, "answer", "s-1", { code: "not_found", message: "no permission request p-2 is waiting" }).message);
     };
     await a.answer(person, away, true);
     return [fake.request(allowed).evidence, back.evidence, fake.request(away).evidence];
@@ -761,15 +772,18 @@ test("an approval's lines name fleetd's computers as the bot's computer, and a p
   const hosted = await lines("hosted");
   expect(hosted).toEqual([
     "allowed on the bot's computer, answered by human:desk",
-    "not delivered: the link dropped; approve it again once the bot's computer is online",
-    "not delivered to the bot's computer: its session ended",
+    "not delivered: the bot's computer isn't connected to the workspace; approve it again once the bot's computer is online",
+    "not delivered to the bot's computer: fleetd on the bot's computer refused or failed the answer request: no permission request p-2 is waiting",
   ]);
   for (const line of hosted) expect(line).not.toMatch(/\bhosted\b/);
   expect(await lines("lab-a")).toEqual([
     "allowed on lab-a, answered by human:desk",
-    "not delivered: the link dropped; approve it again once lab-a is online",
-    "not delivered to lab-a: its session ended",
+    "not delivered: lab-a isn't connected to the workspace; approve it again once lab-a is online",
+    "not delivered to lab-a: fleetd on lab-a refused or failed the answer request: no permission request p-2 is waiting",
   ]);
+  // Only the id itself is reworded: a word that holds it, or a machine a person named with it, stays.
+  expect(inMachineWords("hosted", "a self-hosted hub said hosted is away")).toBe("a self-hosted hub said the bot's computer is away");
+  expect(inMachineWords("lab-a", "hosted is away")).toBe("hosted is away");
 });
 
 test("a truncated thread.waiting event falls back to the node's pending permission, and reconcilePending re-drives orphaned prompts", async () => {

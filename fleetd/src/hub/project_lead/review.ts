@@ -665,12 +665,6 @@ function shellCommand(action: unknown): string | undefined {
   return str(action, "tool") === SHELL && (kind === undefined || kind === "tool" || kind === "visit") ? str(action, "command") : undefined;
 }
 
-/** Every link in a shell command, and the one read off it for a visit (`url`). */
-function links(action: unknown, command: string): string[] {
-  const url = str(action, "url");
-  return [...(command.match(new RegExp(URL_RE.source, "gu")) ?? []), ...(url !== undefined ? [url] : [])];
-}
-
 /**
  * The floors, refused in every mode, YOLO's too: moving money or trading by the tool's name or by a link that performs
  * it (its path says transfer or trade and its query carries the amount), and what looks like a password, key or token
@@ -701,14 +695,11 @@ export function floor(action: unknown): string | undefined {
   const texts = leaves(action)
     .filter(([at]) => at !== "tool" && at !== "kind")
     .map(([, v]) => v);
-  const command = shellCommand(action);
   // A shell command (D311, D264) names passwords and keys all day without holding one (`export API_KEY=$(cat key.txt)`,
   // `grep -rn "api_key = os.environ" .`): only a literal value in a format fleetd recognises is one, in the command or
-  // beside it. A link its browser opens is still a link, read as any other.
-  const credential =
-    command === undefined
-      ? texts.some((v) => holds(v, worded))
-      : texts.some((v) => holds(v, holdsToken)) || (visit(SHELL, action) !== undefined && links(action, command).some((v) => holds(v, worded)));
+  // beside it. One that opens a page in its browser is a link going out, read whole as any other.
+  const shell = shellCommand(action) !== undefined && visit(SHELL, action) === undefined;
+  const credential = texts.some((v) => holds(v, shell ? holdsToken : worded));
   return credential ? neverWhy("credential") : undefined;
 }
 
