@@ -445,7 +445,7 @@ export class BrowserBroker {
     return this.writePolicy(thread, agentBrowserPolicy(credentials));
   }
 
-  private clearPolicy(thread: string): Promise<void> {
+  clearPolicy(thread: string): Promise<void> {
     return this.writePolicy(thread, "").catch((e: Error) => console.warn(`Could not clear the browser policy: ${e.message}`));
   }
 

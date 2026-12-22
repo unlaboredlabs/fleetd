@@ -9,6 +9,8 @@ import { events } from "../src/hub/store/events.ts";
 import { start as startRoles } from "../src/hub/machine_roles/loops.ts";
 import { relays } from "../src/hub/machine_roles/relay.ts";
 import { Cdp, type Transport } from "../src/node/browser/cdp.ts";
+import { policy, policyPath } from "../src/node/browser/agent_browser.ts";
+import { seal as sealBrowser } from "../src/node/browser/credentials.ts";
 import { Broker, broker as browser, start as startNodeBrowser } from "../src/node/browser/index.ts";
 import { start as startScreens } from "../src/node/screens/index.ts";
 import { Channel } from "../src/node/session_route/relay.ts";
@@ -86,7 +88,7 @@ async function fleet(opts: { lead?: boolean; secrets?: [string, string][]; box2H
   addProject(t.hub, "devbox", "p1");
   if (opts.lead) t.hub.db.conn.run("UPDATE projects SET data = json_set(data, '$.workspaceRoot', '/')");
   t.hub.db.conn.query("INSERT INTO machine_roles (machine_id, agents, sessions) VALUES ('devbox', 1, 0)").run();
-  t.link.link("devbox", ["browser", "session_seal", "session_host", "session_end"]);
+  t.link.link("devbox", ["browser", "session_seal", "session_host", "session_end", "browser_policy"]);
   t.link.link("box2", ["browser", "session_seal", "session_host", "session_end"]);
   const hosts = opts.box2Hosts ?? [{ host: "browser", ready: true, detail: "Chrome" }];
   t.link.deliver("box2", { t: "hb", load: { cpus: 8, load1: 0, memTotalBytes: 16 * 2 ** 30, hosts } });
@@ -186,6 +188,26 @@ test("the node leaves a person's takeover open when its lead exits", async () =>
   broker.control({ sessionId, control: "agent", by: "Ada" });
   await new Promise<void>((resolve) => setImmediate(resolve));
   expect(broker.live("t1")).toBeUndefined();
+});
+
+test("the agent's CLI policy follows its remote browser through a fill, idle expiry and replacement", async () => {
+  const { agentNode, runner } = await fleet({ secrets: [] });
+  const file = Bun.file(policyPath(agentNode.node.home, "t1"));
+  const start = () => agentNode.local.call("session_start", { purpose: "look" }, "t1");
+  const { sessionId } = await start() as { sessionId: string };
+  expect(await file.text()).toBe(policy(false));
+  const host = browser(runner.node);
+  const session = host.live([...runner.router.hosted.keys()][0]!)!;
+  sealBrowser(host, session, "fake", "test value");
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(await file.text()).toBe(policy(true));
+  await host.housekeep(Date.now() + 60 * 60_000);
+  expect(await file.text()).toBe("");
+  await start();
+  agentNode.link.deliver({ t: "browser_policy", threadId: "t1", sessionId, state: "closed" });
+  expect(await file.text()).toBe(policy(false));
+  await agentNode.local.call("session_end", {}, "t1");
+  expect(await file.text()).toBe("");
 });
 
 test("a session the hub places on another machine: sealed to it, started there, driven through the relay", async () => {

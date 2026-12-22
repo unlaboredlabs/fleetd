@@ -35,6 +35,7 @@ export const CAP_BROWSER = "browser";
 export const CAP_SESSION_HOST = "session_host";
 export const CAP_SESSION_END = "session_end";
 export const CAP_SESSION_SEAL = "session_seal";
+export const CAP_BROWSER_POLICY = "browser_policy";
 export const CAP_PROJECT_SIGNINS = "project_signins";
 export const CAP_MAC_TOOL = "mac_tool";
 export const CAP_AGENTS_MAC = "agents_mac";
