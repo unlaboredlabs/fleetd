@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { redact, keyLike } from "../src/shared/redact.ts";
+import { holdsToken, keyLike, redact } from "../src/shared/redact.ts";
 
 test("credentials are replaced by their shape", () => {
   const cases: [string, string][] = [
@@ -16,6 +16,15 @@ test("credentials are replaced by their shape", () => {
   const key = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXk\n-----END OPENSSH PRIVATE KEY-----\nnext";
   expect(redact(key)).toBe("[secret]\nnext");
   expect(redact("-----BEGIN RSA PRIVATE KEY-----\nMIIE cut off")).toBe("[secret]");
+});
+
+test("holdsToken counts a literal value in a recognised format, not the words redact names a value by", () => {
+  const literal = [`gh auth login --with-token <<< ghp_${"a".repeat(30)}`, `key sk-ant-${"b".repeat(20)}`, "aws AKIAABCDEFGHIJKLMNOP", "-----BEGIN RSA PRIVATE KEY-----\nMIIE"];
+  for (const text of literal) expect([text, holdsToken(text)]).toEqual([text, true]);
+  // The same test twice: it keeps no place in the text between calls.
+  expect(holdsToken(literal[0]!)).toBe(true);
+  const named = ["curl -H 'Authorization: Bearer abc123def456ghi789jkl'", "git clone https://bot:hunter2token@github.com/o/r", "DATABASE_PASSWORD=s3cr3t-v4lue npm test"];
+  for (const text of named) expect([text, holdsToken(text), redact(text) !== text]).toEqual([text, false, true]);
 });
 
 test("keyLike names each credential by kind and where it starts, never its value", () => {

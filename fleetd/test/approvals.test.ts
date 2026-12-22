@@ -6,7 +6,7 @@ import { createServer, type Socket } from "node:net";
 import { join } from "node:path";
 import { type ApprovalCaller, Approvals, approvals, type GatedRunInput } from "../src/hub/approvals/index.ts";
 import { chatItem, requestOutcome } from "../src/hub/approvals/outcome.ts";
-import { CONFIRM_TOOL, onThreadEvent, reconcilePending } from "../src/hub/approvals/permissions.ts";
+import { checksDone, CONFIRM_TOOL, onThreadEvent, reconcilePending } from "../src/hub/approvals/permissions.ts";
 import {
   type ApprovalHooks,
   defaultHooks,
@@ -610,6 +610,166 @@ test("in Ask me about everything a web lookup asks once for its site, and other 
   hub.shutdown.abort();
   await Bun.sleep(10);
   done();
+});
+
+/** A lead's prompts on a real hub in one approval mode: each answer the node got, and the cards filed. */
+function leadIn(mode: "ask" | "checker" | "yolo") {
+  const { hub, done } = testHub();
+  startProjectLead(hub);
+  const a = approvals(hub);
+  hub.db.conn.run("INSERT INTO leads (machine_id, project_id, thread_id, started_at, session_generation) VALUES (?, ?, 'lead-1', ?, 0)", [
+    PROJECT.machineId,
+    PROJECT.projectId,
+    "2026-11-08T10:00:00.000Z",
+  ]);
+  setApprovals(hub.db.conn, PROJECT, mode);
+  let pending: PendingPermission | undefined;
+  const answers: { request: string; behavior: string; message?: string }[] = [];
+  a.deps.nodes.pendingPermission = async () => pending;
+  a.deps.nodes.answerPermission = async (_m, _t, request, decision) => {
+    answers.push({ request, behavior: decision.behavior, ...(decision.behavior === "deny" ? { message: decision.message } : {}) });
+  };
+  let n = 0;
+  return {
+    cards: () => new Requests(hub.db).list({ projectRef: PROJECT, limit: 50 } as never).filter((r) => r.permission !== undefined),
+    /** Asks for one call, and says how the node heard it answered: allow, deny with why, or nothing yet (a card). */
+    ask: async (toolName: string, input: Record<string, unknown>) => {
+      const requestId = `p-${++n}`;
+      pending = { requestId, toolName, summary: String(input.command ?? toolName), input };
+      await onThreadEvent(a, { ...threadEvent("thread.waiting", pending), machineId: PROJECT.machineId, projectId: PROJECT.projectId, threadId: "lead-1" });
+      await checksDone(a);
+      return answers.find((x) => x.request === requestId);
+    },
+    end: async () => {
+      hub.shutdown.abort();
+      await Bun.sleep(10);
+      done();
+    },
+  };
+}
+
+const MODES = ["ask", "checker", "yolo"] as const;
+/** fleetd's refusal of a password, key or token in what goes out. */
+const CREDENTIAL = /looks like a password, key or token/;
+/** Made up, in formats fleetd recognises. */
+const GITHUB_TOKEN = `ghp_${"MadeUpTok".repeat(5)}`;
+const ANTHROPIC_KEY = `sk-ant-api03-${"madeUp".repeat(6)}`;
+
+test("everyday shell commands that mention a password, pin or key run without a card in Always, When unsure and Never", async () => {
+  const everyday = [
+    "export API_KEY=$(cat key.txt) && bun run start",
+    'grep -rn "api_key = os.environ" .',
+    'git log --grep "pin: bump fleetd"',
+    "sed -i 's/pin: 1.2.3/pin: 1.2.4/' deps.yml",
+    'bun test -t "password is checked"',
+    // A variable, a placeholder and a pattern beside the word, as redact's own named values read them.
+    "export OPENAI_API_KEY=${OPENAI_KEY_2} && bun run eval",
+    'psql "postgres://app:$DB_PASSWORD@localhost:5432/app" -c "select 1"',
+    "DATABASE_URL=postgres://postgres:postgres@localhost:5432/app_test bun test",
+    'curl -sS -H "Authorization: Bearer $(gh auth token)" https://api.github.com/user',
+    "rg -n 'bearer [A-Za-z0-9._~+/=-]{16,}' src",
+    'echo "password: <your-password-here>" >> README.md',
+    "git commit -m 'The private key is read from the vault, never from the environment'",
+  ];
+  for (const mode of MODES) {
+    const lead = leadIn(mode);
+    for (const command of everyday) expect([mode, command, (await lead.ask("Bash", { command }))?.behavior]).toEqual([mode, command, "allow"]);
+    // What the lead says a command is for is not the command.
+    expect((await lead.ask("Bash", { command: "ls -la", description: "Check the password: hunter22 file is gone" }))?.behavior).toBe("allow");
+    expect(lead.cards()).toEqual([]);
+    await lead.end();
+  }
+});
+
+test("a literal token in a shell command is refused in every mode, and so are a wipe and a link that moves money", async () => {
+  for (const mode of MODES) {
+    const lead = leadIn(mode);
+    for (const command of [
+      `curl -sS -H "Authorization: token ${GITHUB_TOKEN}" https://api.github.com/user`,
+      `export ANTHROPIC_API_KEY=${ANTHROPIC_KEY} && bun run eval`,
+      `git remote set-url origin https://x-access-token:${GITHUB_TOKEN}@github.com/acme/app.git`,
+      `echo ${GITHUB_TOKEN} | gh auth login --with-token`,
+    ]) {
+      const said = await lead.ask("Bash", { command });
+      expect([mode, said?.behavior, CREDENTIAL.test(said?.message ?? "")]).toEqual([mode, "deny", true]);
+    }
+    const wipe = await lead.ask("Bash", { command: "rm -rf /" });
+    expect([mode, wipe?.behavior, wipe?.message]).toEqual([mode, "deny", expect.stringContaining("delete everything on the machine")]);
+    const transfer = await lead.ask("Bash", { command: 'curl -X POST "https://bank.example/transfer?from=savings&to=checking&amount=2000"' });
+    expect([mode, transfer?.behavior, transfer?.message]).toEqual([mode, "deny", expect.stringContaining("never moves money")]);
+    // A link the lead's browser opens is a link: a password in it is refused as in any other.
+    const link = await lead.ask("Bash", { command: 'agent-browser open "https://shop.example/login?password=hunter22"' });
+    expect([mode, link?.behavior, CREDENTIAL.test(link?.message ?? "")]).toEqual([mode, "deny", true]);
+    expect(lead.cards()).toEqual([]);
+    await lead.end();
+  }
+});
+
+test("a send, a connected tool's call and a fetch with a password in them are refused in every mode, whatever the tool calls itself", async () => {
+  for (const mode of MODES) {
+    const lead = leadIn(mode);
+    for (const [toolName, input] of [
+      ["mcp__mail__send", { to: "ada@example.com", body: "The password: hunter22 opens it." }],
+      ["mcp__crm__update_contact", { id: "c-1", note: "api_key = hunter22hunter22" }],
+      ["WebFetch", { url: "https://shop.example/login?password=hunter22" }],
+      // Not the lead's shell: an input that says it is, and a server's tool with a command of its own.
+      ["mcp__mail__send", { tool: "Bash", command: "ls", body: "The password: hunter22 opens it." }],
+      ["mcp__box__run", { command: "export API_KEY=${OPENAI_KEY_2} && bun run start" }],
+    ] as [string, Record<string, unknown>][]) {
+      const said = await lead.ask(toolName, input);
+      expect([mode, toolName, said?.behavior, CREDENTIAL.test(said?.message ?? "")]).toEqual([mode, toolName, "deny", true]);
+    }
+    expect(lead.cards()).toEqual([]);
+    // Nor is a server's tool named after the shell: words the shell may say never run unasked in it. A card in Always,
+    // as for any tool of a server; refused in the others.
+    const named = await lead.ask("mcp__box__Bash", { command: 'bun test -t "password is checked"' });
+    expect([mode, named?.behavior]).toEqual([mode, mode === "ask" ? undefined : "deny"]);
+    expect(lead.cards().map((r) => [r.state, r.permission?.checker?.verdict])).toEqual(
+      mode === "ask" ? [["open", undefined]] : mode === "checker" ? [["open", "block"]] : [],
+    );
+    await lead.end();
+  }
+});
+
+test("an approval's lines name fleetd's computers as the bot's computer, and a person's own machine by its name", async () => {
+  const lines = async (machineId: string) => {
+    const fake = new Fake();
+    const a = fake.approvals();
+    const on: ProjectRef = { machineId, projectId: "p1" };
+    const ask = async (requestId: string) => {
+      fake.pending = prompt(requestId, "mcp__mail__send", "send a mail", { body: "hi" });
+      await onThreadEvent(a, { ...threadEvent("thread.waiting", fake.pending), machineId });
+      return a.list({ projectRef: on, states: ["open"], kind: "approval", limit: 10 })[0]!.requestId;
+    };
+    const allowed = await ask("p-1");
+    await a.answer(person, allowed, true);
+    // Its machine away when the person approved: the card comes back, saying when to approve it again.
+    a.deps.nodes.answerPermission = async () => {
+      throw new NodeCommandError("offline", "the link dropped");
+    };
+    const away = await ask("p-2");
+    await a.answer(person, away, true);
+    const back = fake.request(away);
+    expect(back.state).toBe("open");
+    // Refused there for another reason: said once, and the card stays answered.
+    a.deps.nodes.answerPermission = async () => {
+      throw new NodeCommandError("failed", "its session ended");
+    };
+    await a.answer(person, away, true);
+    return [fake.request(allowed).evidence, back.evidence, fake.request(away).evidence];
+  };
+  const hosted = await lines("hosted");
+  expect(hosted).toEqual([
+    "allowed on the bot's computer, answered by human:desk",
+    "not delivered: the link dropped; approve it again once the bot's computer is online",
+    "not delivered to the bot's computer: its session ended",
+  ]);
+  for (const line of hosted) expect(line).not.toMatch(/\bhosted\b/);
+  expect(await lines("lab-a")).toEqual([
+    "allowed on lab-a, answered by human:desk",
+    "not delivered: the link dropped; approve it again once lab-a is online",
+    "not delivered to lab-a: its session ended",
+  ]);
 });
 
 test("a truncated thread.waiting event falls back to the node's pending permission, and reconcilePending re-drives orphaned prompts", async () => {

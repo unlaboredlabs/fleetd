@@ -16,7 +16,8 @@
 // Rust's regex classes are Unicode (`\w`, `\d`, `\b`) and its `str::len` counts UTF-8 bytes: both are kept here.
 import type { CheckerNote, CheckerVerdict } from "../../shared/contracts.ts";
 import { called, gateway, never, neverWhy, sortedValue, words } from "../integrations/policy.ts";
-import { redact } from "../../shared/redact.ts";
+import { holdsToken, redact } from "../../shared/redact.ts";
+import { visit } from "./site_visit.ts";
 import { siteOf } from "./sites.ts";
 
 /** More recipients than this in one send asks. */
@@ -651,11 +652,31 @@ function distance(a: string, b: string): number {
   return row[y.length]!;
 }
 
+/** The lead's own shell tool, by the name the hub put beside its input: the input's own fields never say so. */
+const SHELL = "Bash";
+
+/**
+ * The command of a shell call: `action` is the shell tool's (`tool` exactly SHELL, a kind no other than a plain call's
+ * or a visit's) and has one. Any other tool with a `command` of its own (a connected server's `run`, one named
+ * `mcp__box__Bash`) is not, and keeps every rule.
+ */
+function shellCommand(action: unknown): string | undefined {
+  const kind = str(action, "kind");
+  return str(action, "tool") === SHELL && (kind === undefined || kind === "tool" || kind === "visit") ? str(action, "command") : undefined;
+}
+
+/** Every link in a shell command, and the one read off it for a visit (`url`). */
+function links(action: unknown, command: string): string[] {
+  const url = str(action, "url");
+  return [...(command.match(new RegExp(URL_RE.source, "gu")) ?? []), ...(url !== undefined ? [url] : [])];
+}
+
 /**
  * The floors, refused in every mode, YOLO's too: moving money or trading by the tool's name or by a link that performs
  * it (its path says transfer or trade and its query carries the amount), and what looks like a password, key or token
- * anywhere in what goes out, a link it opens included. Why, or undefined. `action` is the tool's input with its `tool`
- * (and `kind`) beside it.
+ * anywhere in what goes out, a link it opens included. In the lead's own shell command only a literal key or token
+ * does, the words beside it don't. Why, or undefined. `action` is the tool's input with its `tool` (and `kind`) beside
+ * it, put there by the hub.
  */
 export function floor(action: unknown): string | undefined {
   const n = never(`${str(action, "tool") ?? ""} ${str(action, "kind") ?? ""}`);
@@ -669,14 +690,25 @@ export function floor(action: unknown): string | undefined {
     const m = amount ? never(`${parsed.url.pathname} ${query}`) : undefined;
     if (m === "money" || m === "trading") return neverWhy(m);
   }
-  const credential = leaves(action)
+  // A text as written, and as a link's query reads once decoded.
+  const holds = (v: string, test: (t: string) => boolean) => {
+    const decoded = formParse(v)
+      .map(([k, x]) => `${k}=${x} `)
+      .join("");
+    return [v, decoded].some(test);
+  };
+  const worded = (t: string) => SECRET.test(t) || redact(t) !== t;
+  const texts = leaves(action)
     .filter(([at]) => at !== "tool" && at !== "kind")
-    .some(([, v]) => {
-      const decoded = formParse(v)
-        .map(([k, x]) => `${k}=${x} `)
-        .join("");
-      return [v, decoded].some((t) => SECRET.test(t) || redact(t) !== t);
-    });
+    .map(([, v]) => v);
+  const command = shellCommand(action);
+  // A shell command (D311, D264) names passwords and keys all day without holding one (`export API_KEY=$(cat key.txt)`,
+  // `grep -rn "api_key = os.environ" .`): only a literal value in a format fleetd recognises is one, in the command or
+  // beside it. A link its browser opens is still a link, read as any other.
+  const credential =
+    command === undefined
+      ? texts.some((v) => holds(v, worded))
+      : texts.some((v) => holds(v, holdsToken)) || (visit(SHELL, action) !== undefined && links(action, command).some((v) => holds(v, worded)));
   return credential ? neverWhy("credential") : undefined;
 }
 
