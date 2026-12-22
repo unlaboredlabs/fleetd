@@ -33,7 +33,7 @@ import {
   writeSync,
 } from "node:fs";
 import { lstat, open, readdir, rm, rmdir, stat } from "node:fs/promises";
-import { dirname, basename, isAbsolute, join } from "node:path";
+import { dirname, basename, isAbsolute, join, resolve } from "node:path";
 import type { Subprocess } from "bun";
 import { ToolError } from "../../shared/errors.ts";
 import { homeVars, prepareAgentHome } from "../agent_home.ts";
@@ -61,7 +61,7 @@ import {
   type Step,
 } from "./protocol.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
-import { type JobSpec, masker } from "./job.ts";
+import { type JobSpec, masker, type Rm } from "./job.ts";
 import { clearOutput, outputOf, REBUILDABLE_CACHES, removeEndedFolder } from "./output.ts";
 import { BUILD_ROOM, FLOOR, freeBytes, LOW_FREE, readHolders } from "./disk.ts";
 
@@ -303,7 +303,7 @@ const failed = (what: string, e: unknown) => new ToolError("failed", `${what}: $
 
 /** Plain summary of the commands allowed to run via `mac run` even when disk space is below FLOOR. */
 export const CLEANUP_HINT =
-  "df, du, xcrun simctl list, xcrun simctl delete unavailable, pnpm store prune, npm cache clean, pod cache clean, bun pm cache rm, yarn cache clean, brew cleanup, or rm -rf on DerivedData/cache paths";
+  "each on its own, with nothing chained to it: df, du, xcrun simctl list, or rm -rf on anything in your own folder there, by its full path with no quotes, variables or patterns; and while no Mac job runs, xcrun simctl delete unavailable, pnpm store prune, npm cache clean, pod cache clean, bun pm cache rm, yarn cache clean, brew cleanup, or rm -rf on DerivedData/cache paths";
 
 /** Splits one simple shell command into words, rejecting command chaining, pipes, redirections and subshells. */
 function splitSimpleCommand(line: string): string[] | undefined {
@@ -462,6 +462,16 @@ export function isCleanupCommand(args: string[], cacheHome?: string): boolean {
     return paths.length > 0 && paths.every((p) => isSafeCleanupPath(p, cacheHome));
   }
   return false;
+}
+
+/** What a plain `rm` names, for the job's relay to delete without a shell (job.ts `remove`). Nothing for a line a shell
+ * could read as anything else (quotes, variables, patterns, `..`): only `~/` and `$HOME/` are known, as the job's home. */
+export function plainRm(step: { args: string[]; env?: MacEnv[] }): Rm | undefined {
+  const [cmd, ...words] = step.args.join(" ").trim().split(/ +/);
+  const flags = words.splice(0, words.findIndex((w) => !/^-[rRfv]+$/.test(w))).join("");
+  const plain = (w: string) => /^(~\/|\$HOME\/|\.?\/)?[\w.@][\w.@%+,:=/-]*$/.test(w) && !/(^|\/)\.\.?(\/|$)/.test(w.replace(/^\.\/+(?=[^/])/, ""));
+  if (cmd !== "rm" || step.env?.length || words.length === 0 || !words.every(plain)) return undefined;
+  return { paths: words, recursive: /r/i.test(flags), force: flags.includes("f") };
 }
 
 /** Runs `argv` with a timeout, killing it if it hangs. */
@@ -762,14 +772,18 @@ export class Host {
     this.arrived.add(arrived);
     try {
       // Room first: on a full disk even the agent's folder can't be made.
-      if (WRITES.has(envelope.step.step)) await this.room(envelope.step);
+      const { step } = envelope;
+      // Under the floor a plain `rm` needs no room, and is never a shell's from here on: its relay deletes only what is
+      // in the agent's own folder. The shared caches' stays a cleanup job.
+      const own = step.step === "run" && this.free() < FLOOR && !isCleanupCommand(step.args, this.cacheHome) ? plainRm(step) : undefined;
+      if (WRITES.has(step.step) && !own) await this.room(step);
       const agent = this.agent(frame.caller, this.worktree(frame.caller, envelope.worktree));
       if (frame.sims !== undefined) this.setSims(frame.sims);
       if (frame.phone !== undefined) this.phone?.setOn(frame.phone);
       // Any step of the agent's keeps its simulator, and its lend of the phone.
       this.sims?.touch(agent.name);
       this.phone?.touch(agent.name);
-      const [done, after] = await this.step(agent, envelope.step, raw, frame.screen);
+      const [done, after] = await this.step(agent, step, raw, frame.screen, own);
       answer = { done };
       out = after;
     } catch (e) {
@@ -842,7 +856,7 @@ export class Host {
    * The step, with the raw bytes after it (a `put`'s piece); the answer, with those that go after it (a raw `get`'s).
    * `screen`: the screen the hub made for a `sim_start`, which the simulator it lends shows as.
    */
-  async step(agent: Agent, step: Step, raw: Uint8Array = new Uint8Array(), screen?: SimScreen): Promise<[Done, Uint8Array]> {
+  async step(agent: Agent, step: Step, raw: Uint8Array = new Uint8Array(), screen?: SimScreen, own?: Rm): Promise<[Done, Uint8Array]> {
     const none = new Uint8Array();
     switch (step.step) {
       case "have":
@@ -865,7 +879,7 @@ export class Host {
         return [done, none];
       }
       case "run":
-        return [await inTurn(this.cacheTurns, "shared", async () => this.start(agent, step.args, step.env ?? [], step.background)), none];
+        return [await inTurn(this.cacheTurns, "shared", async () => this.start(agent, step.args, step.env ?? [], step.background, own)), none];
       case "logs":
         return [await this.logs(agent.name, step.job, step.offset), none];
       case "ps":
@@ -931,16 +945,16 @@ export class Host {
     return cleanup;
   }
 
-  private start(agent: Agent, args: string[], named: MacEnv[], background: boolean): Done {
+  private start(agent: Agent, args: string[], named: MacEnv[], background: boolean, own?: Rm): Done {
     if (args.every((a) => a.trim() === "")) throw refuse("mac run needs a command", "mac run -- <command line>");
-    const cleanup = this.checkCleanup(args);
+    const cleanup = !own && this.checkCleanup(args);
     let mine = this.jobs.get(agent.name);
     if (!mine) this.jobs.set(agent.name, (mine = { project: agent.project, next: 0, jobs: new Map() }));
     const running = [...mine.jobs.values()].filter((j) => j.exit === undefined).length;
     if (running >= RUNNING_MAX) {
       throw refuse(`you have ${running} jobs running on the Mac, the most at once`, "end some with mac kill (mac ps lists them)");
     }
-    if (!isCleanupCommand(args, this.cacheHome) && !existsSync(repoOf(agent)) && existsSync(join(agent.dir, FREED))) {
+    if (!own && !isCleanupCommand(args, this.cacheHome) && !existsSync(repoOf(agent)) && existsSync(join(agent.dir, FREED))) {
       throw refuse("Your pushed work on the Mac was freed for room after an hour unused.", "run mac push, then this command again");
     }
     mkdirSync(this.cache(), { recursive: true });
@@ -966,7 +980,13 @@ export class Host {
       throw failed("the job's home was not made on the Mac", e);
     }
     const cwd = existsSync(repoOf(agent)) ? repoOf(agent) : agent.dir;
-    const spec: JobSpec = { argv: shellLine(args), cwd, named, logMax: this.logMax };
+    const at = (p: string) => resolve(cwd, p.replace(/^(~|\$HOME)(?=\/)/, () => jobHome(agent))) + (p.endsWith("/") ? "/" : "");
+    const spec: JobSpec = {
+      ...(own ? { argv: [], remove: { ...own, root: agent.dir, paths: own.paths.map(at) } } : { argv: shellLine(args) }),
+      cwd,
+      named,
+      logMax: this.logMax,
+    };
     let child: Subprocess<"pipe", "ignore", "ignore">;
     const storage = storageAt(cwd);
     const line = args.join(" ");
