@@ -96,6 +96,7 @@ export default defineGroup({
     const first = withGoogle("connections-google", "Google can be connected and isn't yet; its sign-in page opens.", []);
     first.answer("google_connect", undefined, { url: "https://accounts.google.com/o/oauth2/v2/auth" });
     const key = withGoogle("connections-google-key", "A self-hosted workspace with no Composio key: Connect asks for one, which the hub refuses.", [], { available: true, needsKey: true });
+    key.answer("vault_status", undefined, { hubBoxKey: "PLbT6u/TjE7fUmFDY/LwzCP3+H8lWoWn974ap9elY2c=", keyMode: "file", keyMissing: false, locked: false, migration: { done: true, machines: [] }, recoverySaved: true });
     key.fail("google_key_set", undefined, { code: "invalid", message: "Composio didn't take that key.", fix: "Copy the key again from your Composio project's settings." });
     return [
       first,
