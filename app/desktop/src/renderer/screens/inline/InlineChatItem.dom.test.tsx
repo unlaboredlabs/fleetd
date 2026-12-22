@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import data from "../../../../fixtures/inline/items.json";
+import google from "../../../../fixtures/inline/google.json";
 import hidden from "../../../../fixtures/inline/hidden.json";
 import integrations from "../../../../fixtures/inline/integrations.json";
 import propose from "../../../../fixtures/inline/propose.json";
@@ -28,7 +29,7 @@ const linked = {
     machineId: "devbox", machineName: "Build computer", taskId: "T4", confirmationId: "this-card",
   },
 };
-const items = [linked, ...data.items, ...integrations.items, ...hidden.items, ...propose.items, ...forms] as unknown as ChatItem[];
+const items = [linked, ...data.items, ...integrations.items, ...google.items, ...hidden.items, ...propose.items, ...forms] as unknown as ChatItem[];
 const item = (id: string): ChatItem => {
   const it = items.find((x) => x.requestId === id);
   if (it === undefined) throw new Error(`no item ${id}`);
@@ -456,5 +457,40 @@ describe("the card a new bot is proposed on", () => {
     await hub.show("Q72");
     expect(host.textContent).toContain("Contains hidden characters");
     expect(one("[data-hidden]").textContent).toBe("⟨U+202E⟩");
+  });
+});
+
+describe("a call through Google", () => {
+  const input = (id: string): string => (item(id) as { permission: { preview: { input: string } } }).permission.preview.input;
+  const rows = (): string[] => [...host.querySelectorAll("dt")].map((dt) => `${dt.textContent}: ${dt.nextElementSibling?.textContent ?? ""}`);
+
+  it("shows who gets a mail and what it says, with the whole input behind it", async () => {
+    await render("Q81");
+    expect(rows()).toEqual(["To: Ana Ruiz <ana@example.com>", "Cc: cy@example.com", "Subject: Lunch on Tuesday"]);
+    expect(one("[role=group][aria-label=Message]").textContent).toBe((JSON.parse(input("Q81")) as { body: string }).body);
+    expect(one("details").textContent).toContain(input("Q81"));
+    expect(host.textContent).toContain("wants to send an email");
+    expect(host.textContent).not.toContain("devbox");
+    button("Send it");
+    button("Don't send");
+  });
+
+  it("shows the first of many people and lines, and all of them once asked", async () => {
+    await render("Q85");
+    const sent = JSON.parse(input("Q85")) as { to: string[]; body: string };
+    const message = () => one("[role=group][aria-label=Message]").textContent;
+    expect(rows()[0]).toBe(`To: ${sent.to.slice(0, 5).join(", ")} and ${String(sent.to.length - 5)} more`);
+    expect(message()).not.toContain("<Team A> & <Team B>");
+    await click(button(`and ${String(sent.to.length - 5)} more`));
+    expect(rows()[0]).toBe(`To: ${sent.to.join(", ")} Show less`);
+    await click(button("Show all"));
+    expect(message()).toBe(`${sent.body} Show less`);
+  });
+
+  it("names the mail a reply answers, or says it couldn't look it up", async () => {
+    await render("Q82");
+    expect(rows()).toContain("Replies to: Lunch on Tuesdayfrom Ana Ruiz <ana@example.com>");
+    await render("Q86");
+    expect(rows()).toContain("Replies to: Couldn't look up which email");
   });
 });

@@ -15,7 +15,9 @@ import { patchLocal, useLocal, type Failed } from "./local";
 import { prose } from "./prose";
 import { Media } from "../chat/blocks/Media";
 import { actionPlace, actionWarning, actionWords, answerWords, blockedWords, confirmStep, confirmWords } from "./toolPreview";
+import { googleAsk } from "../../../shared/googleAsk";
 import { proposal } from "../../../shared/proposal";
+import { GoogleAskDetail } from "./GoogleAskDetail";
 import {
   approvalOffline,
   approvalOutcome,
@@ -534,6 +536,8 @@ function ApprovalItem({ item, read, asker }: { item: CommandApprovalItem; read: 
   const { permission } = item;
   const gated = target ?? item.gated;
   const preview = permission?.preview;
+  // A call through Google shows what goes out and to whom; it runs on no machine of theirs.
+  const ask = useMemo(() => (preview === undefined ? undefined : googleAsk(preview)), [preview]);
   // The approval checker judged it first: why it asks, or why it refused it (the person may approve it anyway).
   const checker = permission?.checker;
   const blocked = checker?.verdict === "block";
@@ -603,7 +607,7 @@ function ApprovalItem({ item, read, asker }: { item: CommandApprovalItem; read: 
     <Shell ref={section} label="Command to approve" requestId={item.requestId} outcome={outcome} about={approvalTitle(item)} refocus={refocus} onFocused={focused} open={local.open} onToggle={() => patchLocal(key, { open: !local.open })} onKeyDown={onKeyDown}>
       <div className={s.head}>
         <Text size="xs" tone="quiet" strong>
-          {preview !== undefined ? `${actionWords(preview.action)} · ${actionPlace(preview)}` : site !== undefined ? "First visit" : gated === undefined ? "Permission" : "Command"}
+          {preview !== undefined ? `${actionWords(preview.action)} · ${ask?.app ?? actionPlace(preview)}` : site !== undefined ? "First visit" : gated === undefined ? "Permission" : "Command"}
         </Text>
         {warning === undefined ? null : (
           <Text size="xs" tone={warning.tone} strong>
@@ -628,6 +632,8 @@ function ApprovalItem({ item, read, asker }: { item: CommandApprovalItem; read: 
                     </InlineCode>
                   </>
                 )
+            : ask !== undefined
+              ? marks(`${who} wants to ${ask.wants}`)
             : preview !== undefined
               ? (
                   <>
@@ -666,8 +672,9 @@ function ApprovalItem({ item, read, asker }: { item: CommandApprovalItem; read: 
           ...(item.gated?.secretEnv ?? []).flatMap((e) => [e.name, e.secretKey]),
           permission?.toolName,
           preview?.title,
+          ...(ask?.fields ?? []).flatMap((f) => [...f.values, f.from]),
         ]}
-        lines={[...(gated?.argv ?? []), gated?.reason, permission?.summary, preview?.input]}
+        lines={[...(gated?.argv ?? []), gated?.reason, permission?.summary, preview?.input, ask?.text?.value]}
       />
       {checker === undefined ? null : (
         <Text as="p" size="sm" tone={blocked ? "danger" : "quiet"} className={cx(s.line)} data-checker={checker.verdict}>
@@ -675,6 +682,7 @@ function ApprovalItem({ item, read, asker }: { item: CommandApprovalItem; read: 
         </Text>
       )}
       {permission?.screenshot === undefined ? null : <Media media={{ attachmentId: permission.screenshot, caption: "What the page shows" }} clip={false} />}
+      {ask === undefined ? null : <GoogleAskDetail key={item.requestId} ask={ask} />}
       <div className={s.detail}>
         {preview !== undefined ? <PreviewDetail preview={preview} /> : null}
         {gated === undefined && permission !== undefined && preview === undefined ? (
@@ -682,19 +690,21 @@ function ApprovalItem({ item, read, asker }: { item: CommandApprovalItem; read: 
             {marks(permission.summary, true)}
           </Code>
         ) : null}
-        <Text size="xs" tone="quiet">
-          on <Exact text={machine} ltr />
-          {gated?.cwd === undefined ? null : (
-            <>
-              {" "}
-              in{" "}
-              <InlineCode>
-                <Exact text={gated.cwd} ltr />
-              </InlineCode>
-            </>
-          )}
-          {gated === undefined ? null : ` · stops after ${String(Math.ceil(gated.timeoutSec / 60))} min`}
-        </Text>
+        {ask !== undefined ? null : (
+          <Text size="xs" tone="quiet">
+            on <Exact text={machine} ltr />
+            {gated?.cwd === undefined ? null : (
+              <>
+                {" "}
+                in{" "}
+                <InlineCode>
+                  <Exact text={gated.cwd} ltr />
+                </InlineCode>
+              </>
+            )}
+            {gated === undefined ? null : ` · stops after ${String(Math.ceil(gated.timeoutSec / 60))} min`}
+          </Text>
+        )}
         {gated === undefined
           ? null
           : secretEnvLines(gated).map((line) => (

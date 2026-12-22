@@ -5,6 +5,7 @@ import type { JsonObject, JsonValue } from "../kit/json.ts";
 import { arr } from "../kit/stress.ts";
 import { botLookOf } from "../../src/shared/contracts/contracts.ts";
 import data from "./items.json" with { type: "json" };
+import google from "./google.json" with { type: "json" };
 import hidden from "./hidden.json" with { type: "json" };
 import propose from "./propose.json" with { type: "json" };
 
@@ -157,6 +158,7 @@ export default defineGroup({
   fixtures: (base) => {
     const items = inlineItems(base("typical"));
     const marked = inlineItems(base("typical"), "inline-hidden", "A chat with approvals whose fields hide or reorder text, each shown as its mark, and an email in several languages shown as written.", hidden.items);
-    return [items, inlineFailures(base("typical")), marked, inlineBots(base("typical"))];
+    const sends = inlineItems(base("typical"), "inline-google", google.note, google.items, ["Sort out Tuesday's lunch with Ana, and tell everyone about the move.", "On it. Each of these waits for your OK."]);
+    return [items, inlineFailures(base("typical")), marked, sends, inlineBots(base("typical"))];
   },
 });

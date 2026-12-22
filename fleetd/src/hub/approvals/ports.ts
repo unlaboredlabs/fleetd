@@ -12,6 +12,7 @@ import type {
   PersonRef,
   ProjectRef,
   RequestState,
+  ToolAbout,
   ToolPreview,
 } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
@@ -131,6 +132,9 @@ export type ApprovalHooks = {
   /** A tool prompt is about to be let through, by a person or a rule: what its area keeps of that, before the tool runs.
    * `askedAt`: when the call it answers was asked for. */
   allowed(project: ProjectRef, threadId: string, tool: string, input: unknown, askedAt: string): void;
+  /** What a call's card says of a thing its input names by an id alone (the subject a reply answers, a shared file's
+   * name); undefined: the card says it couldn't be looked up. It waits for this a moment at most (`LOOK_UP_MS`). */
+  about(project: ProjectRef, tool: string, input: unknown): Promise<ToolAbout | undefined>;
   /** An action ran without asking: an entry in the project's auto-approved log (checker.rs `auto_approved`). */
   autoApproved(project: ProjectRef, action: Action, by: "checker" | "yolo", reason?: string): Promise<void>;
   /**
@@ -215,6 +219,7 @@ export const defaultHooks = (): ApprovalHooks => ({
   approvalSettings: async () => undefined,
   checkAction: async () => ({ note: { verdict: "ask", reason: "the approval checker isn't ported to the Bun workspace yet" } }),
   allowed: () => {},
+  about: async () => undefined,
   autoApproved: async () => {},
   promptVerdict: () => undefined,
   siteVisit: () => undefined,

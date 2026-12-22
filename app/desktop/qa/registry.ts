@@ -63,6 +63,8 @@ export const fixtures = [
   "inline-failures",
   // Approvals whose fields hide or reorder text (fixtures/inline/hidden.json).
   "inline-hidden",
+  // What a bot sends through Google: a mail, a reply, an invitation and a share (fixtures/inline/google.json).
+  "inline-google",
   // A proposed bot's card in every state (fixtures/inline/propose.json).
   "inline-bots",
   // Three hubs, nineteen bots, each with pins and sections: what each of the sidebar's layouts has to carry.
@@ -255,6 +257,21 @@ export const screens: readonly Screen[] = [
       }
       await expect(card("Tag and push the 2.4.0 release").getByText("Contains hidden characters")).toHaveCount(0);
       await expect(card("Clean the build cache").getByText("⟨U+000D⟩")).toBeVisible();
+    },
+  },
+  // What a bot sends through Google: who gets it and the text on the card, a long one cut until it is asked for, and
+  // the whole input a click away.
+  {
+    id: "chat",
+    route: CHAT,
+    fixtures: ["inline-google"],
+    variant: "inline-google",
+    open: async (page) => {
+      const card = (n: number) => page.locator(`[data-request="Q${String(n)}"]`);
+      await card(85).getByRole("button", { name: "Show all" }).click();
+      await card(85).getByRole("button", { name: "and 6 more" }).click();
+      await card(87).getByText("Everything it sends").click();
+      await expect(card(87).locator("pre")).toContainText("file_id");
     },
   },
   // A proposed bot's card for someone who may not create bots, and one whose answer never arrived: both keep their size.

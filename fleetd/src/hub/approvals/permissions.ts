@@ -283,7 +283,38 @@ async function raise(a: Approvals, project: ProjectRef, machine: string, threadI
     })();
     return;
   }
-  await file(a, project, threadId, prompt, action, undefined);
+  // The card is on its way while its names are looked up: no second one for the prompt meanwhile.
+  const key = JSON.stringify([machine, threadId, prompt.requestId]);
+  if (a.checking.has(key)) return;
+  a.checking.add(key);
+  try {
+    await file(a, project, threadId, prompt, await named(a, project, action), undefined);
+  } finally {
+    a.checking.delete(key);
+    for (const f of a.idle) f();
+  }
+}
+
+/** How long a card waits for the names of what its input gives by an id alone. */
+export const LOOK_UP_MS = 2_000;
+
+/** The action with what its preview's input names by an id alone, looked up; as it was when that fails or takes long. */
+async function named(a: Approvals, project: ProjectRef, action: Action): Promise<Action> {
+  const { preview } = action;
+  if (preview === undefined) return action;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), LOOK_UP_MS);
+  });
+  try {
+    const about = await Promise.race([a.deps.hooks.about(project, action.tool, action.input), late]);
+    return about === undefined ? action : { ...action, preview: { ...preview, about } };
+  } catch (e) {
+    console.warn("approvals: what a card names wasn't looked up:", e instanceof Error ? e.message : e);
+    return action;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** The request a prompt's card would be, before there is one: what `personOnly` judges. */
@@ -366,6 +397,8 @@ async function checked(
   action: Action,
   verdict: Checked,
 ): Promise<void> {
+  // Before the prompt is read again: it may be gone by the time a name came.
+  if ("note" in verdict && verdict.note.verdict !== "go") action = await named(a, project, action);
   const still = await a.deps.nodes.pendingPermission(machine, threadId);
   if (still?.requestId !== prompt.requestId || a.deps.hub.promptCurrent?.(project, threadId) === false) return;
   if ("publicRead" in verdict) {

@@ -212,3 +212,46 @@ test("a sign-in opens only an https address, and an account is read as the servi
   expect(await service({ body: { user_id: "u1", status: "ACTIVE", data: { scope: "https://mail.google.com/" } } }).api.account("ca_1")).toEqual({ userId: "u1", active: true, missing: ["Calendar", "Drive", "Docs", "Sheets"] });
   expect((await service({ body: { user_id: "u1", status: "FAILED" } }).api.account("ca_1")).active).toBe(false);
 });
+
+test("what a card names is looked up: the mail a reply answers and a shared file, and nothing for any other call", async () => {
+  const mail = (labelIds: string[], at: string, sender: string, subject = "Lunch") => ({ labelIds, messageTimestamp: at, sender, subject });
+  const got = (data: unknown) => ({ body: { result_type: "completed", data, error: null } });
+  const about = async (tool: string, args: Record<string, unknown>, data: unknown) => {
+    const s = service(session, got(data));
+    const out = await s.api.about({ ...RUN, tool, arguments: args });
+    return { about: out.about, sent: s.calls[1]?.body };
+  };
+  const reply = { thread_id: "19aa", to: ["ana@example.com"], body: "Yes" };
+  const thread = [
+    mail(["SENT"], "2026-12-03T10:00:00Z", "me@example.com"),
+    mail(["INBOX"], "2026-12-02T10:00:00Z", "Ana <ana@example.com>", "Re: Lunch"),
+    mail(["INBOX"], "2026-12-01T10:00:00Z", "Bo <bo@example.com>"),
+    mail(["DRAFT"], "2026-12-04T10:00:00Z", "me@example.com", "Not this"),
+  ];
+  // The newest mail another person wrote, whatever order they come in.
+  for (const messages of [thread, [...thread].reverse()]) {
+    expect(await about("gmail_reply", reply, { messages })).toEqual({
+      about: { title: "Re: Lunch", from: "Ana <ana@example.com>" },
+      sent: { tool_slug: "GOOGLESUPER_FETCH_MESSAGE_BY_THREAD_ID", arguments: { thread_id: "19aa" } },
+    });
+  }
+  // With more pages the newest may not be here: its subject alone, never a wrong name.
+  expect((await about("gmail_reply", reply, { messages: thread.slice(1), nextPageToken: "2" })).about).toEqual({ title: "Re: Lunch" });
+  expect((await about("gmail_reply", reply, { messages: [] })).about).toBeUndefined();
+  expect((await about("gmail_reply", reply, { messages: [mail(["INBOX"], "2026-12-01T10:00:00Z", "a", "s".repeat(900))] })).about?.title).toHaveLength(499);
+
+  const share = { file_id: "https://drive.google.com/file/d/1Bxi/view", with: "ana@example.com", role: "reader" };
+  expect(await about("drive_share", share, { id: "1Bxi", name: "Q3 plan", mimeType: "text/plain" })).toEqual({
+    about: { title: "Q3 plan" },
+    sent: { tool_slug: "GOOGLESUPER_GET_FILE_METADATA", arguments: { fileId: "1Bxi", fields: "id,name,mimeType", supportsAllDrives: true } },
+  });
+  expect((await about("drive_share", share, { name: "Plans", mimeType: "application/vnd.google-apps.folder" })).about).toEqual({ title: "Plans", folder: true });
+  expect((await about("drive_share", share, {})).about).toBeUndefined();
+
+  // A call that names all itself, or that wouldn't run: nothing is asked.
+  for (const [tool, args] of [["gmail_send", { to: ["a@example.com"], subject: "S", body: "B" }], ["gmail_reply", { to: ["a@example.com"] }]] as const) {
+    const s = service(session, done);
+    expect(await s.api.about({ ...RUN, tool, arguments: args })).toEqual({});
+    expect(s.calls).toEqual([]);
+  }
+});

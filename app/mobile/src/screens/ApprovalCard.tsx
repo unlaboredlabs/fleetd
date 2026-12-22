@@ -9,10 +9,10 @@
 import * as Clipboard from "expo-clipboard";
 import { useNavigation, type NavigationProp } from "@react-navigation/native";
 import { useEffect, useState } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { useHubSelect, type ChatInfoProps, type RootParams } from "../hubContext";
 import { listTime } from "../chatView";
-import { HIDDEN_WARNING, marked, type HubError, type HumanRequest } from "../desktop";
+import { firstOf, HIDDEN_WARNING, marked, textStart, type AskField, type GoogleAsk, type HubError, type HumanRequest } from "../desktop";
 import { exactRuns, FSI, markRuns, PDI, type Run } from "../exact";
 import { approvalOutcome, approvalView, fieldCopy, moreWords, type ApprovalField, type ApprovalView } from "../lists";
 import { mono, space, type, useTheme } from "../theme";
@@ -92,6 +92,7 @@ export function ApprovalCard({
           <Text style={[type.footnote, styles.riskText, { color: t.label }]}>{HIDDEN_WARNING}</Text>
         </View>
       )}
+      {view.ask === undefined ? null : <GoogleAskView key={request.requestId} ask={view.ask} />}
       {shown.length === 0 ? null : (
         <View style={styles.fields}>
           {shown.map((f) => (
@@ -189,6 +190,19 @@ export function ApprovalOutcomeLine({
  */
 export function Field({ field: f }: { field: ApprovalField }) {
   const t = useTheme();
+  const { copied, copy } = useCopy(fieldCopy(f));
+  return (
+    <Pressable style={styles.field} onLongPress={copy} delayLongPress={300} accessibilityHint="Touch and hold to copy it exactly">
+      <Text style={[type.footnote, { color: t.secondary }]}>{copied ? `${f.label}, Copied` : f.label}</Text>
+      <Text style={[f.mono === true ? styles.mono : type.subhead, { color: t.label }]}>
+        <Value field={f} />
+      </Text>
+    </Pressable>
+  );
+}
+
+/** Copies `text` as it is, and for a moment says so. */
+const useCopy = (text: string): { copied: boolean; copy: () => void } => {
   const [copied, setCopied] = useState(false);
   useEffect(() => {
     if (!copied) return;
@@ -196,16 +210,100 @@ export function Field({ field: f }: { field: ApprovalField }) {
     return () => clearTimeout(timer);
   }, [copied]);
   const copy = () => {
-    void Clipboard.setStringAsync(fieldCopy(f));
+    void Clipboard.setStringAsync(text);
     haptics.success();
     setCopied(true);
   };
+  return { copied, copy };
+};
+
+/** What a call through Google sends (shared/googleAsk.ts, as on the desktop): who gets it, then the text as it will read. */
+function GoogleAskView({ ask }: { ask: GoogleAsk }) {
+  const t = useTheme();
   return (
-    <Pressable style={styles.field} onLongPress={copy} delayLongPress={300} accessibilityHint="Touch and hold to copy it exactly">
-      <Text style={[type.footnote, { color: t.secondary }]}>{copied ? `${f.label}, Copied` : f.label}</Text>
-      <Text style={[f.mono === true ? styles.mono : type.subhead, { color: t.label }]}>
-        <Value field={f} />
-      </Text>
+    <View style={styles.ask}>
+      {ask.fields.map((f) => (
+        <AskRow key={f.label} field={f} />
+      ))}
+      {ask.text === undefined ? null : (
+        <View style={[styles.askText, { borderTopColor: t.separator }]}>
+          <AskValue label={ask.text.label} text={ask.text.value} lines />
+        </View>
+      )}
+    </View>
+  );
+}
+
+/** Its label beside its value; above it at the larger text sizes, where two columns leave no room. */
+function AskRow({ field: f }: { field: AskField }) {
+  const t = useTheme();
+  const { fontScale } = useWindowDimensions();
+  const [all, setAll] = useState(false);
+  const first = firstOf(f.values);
+  const shown = all ? f.values : first;
+  const left = f.values.length - first.length;
+  return (
+    <View style={fontScale > 1.4 ? styles.field : styles.askRow}>
+      <Text style={[type.subhead, { color: t.secondary }, fontScale > 1.4 ? undefined : { width: 76 * fontScale }]}>{f.label}</Text>
+      <View style={styles.askValue}>
+        {f.values.length > 1 ? (
+          <Text style={[type.subhead, { color: t.label }]}>
+            {shown.map((v, i) => (
+              <Text key={i}>
+                {i === 0 ? null : ", "}
+                <Exact text={v} />
+              </Text>
+            ))}
+          </Text>
+        ) : (
+          f.values.map((v) => <AskValue key={v} label={f.label} text={v} />)
+        )}
+        {left === 0 ? null : <More all={all} more={`and ${String(left)} more`} onPress={() => setAll(!all)} />}
+        {f.from === undefined ? null : (
+          <Text style={[type.subhead, { color: t.secondary }]}>
+            from <Exact text={f.from} />
+          </Text>
+        )}
+        {f.missing === undefined ? null : <Text style={[type.subhead, { color: t.secondary }]}>{f.missing}</Text>}
+      </View>
+    </View>
+  );
+}
+
+/** One text as written, its start alone while it is long. A long press copies all of it. */
+function AskValue({ label, text, lines = false }: { label: string; text: string; lines?: boolean }) {
+  const t = useTheme();
+  const { copied, copy } = useCopy(text);
+  const [all, setAll] = useState(false);
+  const start = textStart(text);
+  return (
+    <>
+      <Pressable onLongPress={copy} delayLongPress={300} accessibilityHint="Touch and hold to copy it exactly">
+        <Text style={[type.subhead, { color: t.label }]}>
+          <Exact text={all ? text : (start ?? text)} lines={lines} />
+          {start === undefined || all ? null : "\u00a0…"}
+        </Text>
+        {copied ? <Text style={[type.footnote, { color: t.secondary }]}>{label}, Copied</Text> : null}
+      </Pressable>
+      {start === undefined ? null : <More all={all} more="Show all" onPress={() => setAll(!all)} />}
+    </>
+  );
+}
+
+function More({ all, more, onPress }: { all: boolean; more: string; onPress: () => void }) {
+  const t = useTheme();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ expanded: all }}
+      hitSlop={10}
+      style={styles.more}
+      onPress={() => {
+        haptics.select();
+        onPress();
+      }}
+    >
+      <Text style={[type.subhead, styles.moreWords, { color: t.secondary }]}>{all ? "Show less" : more}</Text>
     </Pressable>
   );
 }
@@ -276,6 +374,12 @@ const styles = StyleSheet.create({
   riskText: { fontWeight: "600" },
   fields: { gap: space.md },
   field: { gap: 2 },
+  ask: { gap: space.sm },
+  askRow: { flexDirection: "row", gap: space.md },
+  askValue: { flex: 1, gap: 2 },
+  askText: { marginTop: space.xs, paddingTop: space.md, borderTopWidth: StyleSheet.hairlineWidth, gap: 4 },
+  more: { alignSelf: "flex-start" },
+  moreWords: { textDecorationLine: "underline" },
   mono: { fontFamily: mono, fontSize: 14, lineHeight: 19 },
   inlineCode: { fontFamily: mono, fontSize: 14 },
   mark: { fontFamily: mono, fontSize: 12, fontWeight: "600" },

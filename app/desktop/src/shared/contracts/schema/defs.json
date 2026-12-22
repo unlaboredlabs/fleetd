@@ -6398,6 +6398,29 @@
       ],
       "type": "object"
     },
+    "ToolAbout": {
+      "description": "A thing an asking tool's input names by its id alone, looked up beside it: a mail thread or a file.",
+      "properties": {
+        "folder": {
+          "description": "A folder, not a file.",
+          "type": "boolean"
+        },
+        "from": {
+          "description": "Who wrote the mail a reply answers.",
+          "maxLength": 500,
+          "type": "string"
+        },
+        "title": {
+          "description": "The thread's subject, empty when it has none, or the file's name.",
+          "maxLength": 500,
+          "type": "string"
+        }
+      },
+      "required": [
+        "title"
+      ],
+      "type": "object"
+    },
     "ToolAction": {
       "description": "What an asking tool would do, for the card's heading and its urgency.",
       "oneOf": [
@@ -6483,6 +6506,10 @@
     "ToolPreview": {
       "description": "What an approval card shows for an asking tool: what it does and everything it gets. The input is the exact one\nthe tool runs with once approved; nothing is a summary the agent wrote.",
       "properties": {
+        "about": {
+          "$ref": "#/$defs/ToolAbout",
+          "description": "What the input names by its id alone, as the connection has it. Absent: not looked up in time, or nothing found."
+        },
         "action": {
           "$ref": "#/$defs/ToolAction"
         },

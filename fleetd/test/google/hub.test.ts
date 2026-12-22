@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { leadWakes, type Trigger } from "../../src/hub/api/leads.ts";
 import type { Caller } from "../../src/hub/api/registry.ts";
 import { approvals } from "../../src/hub/approvals/index.ts";
-import { checksDone, onThreadEvent } from "../../src/hub/approvals/permissions.ts";
+import { checksDone, LOOK_UP_MS, onThreadEvent } from "../../src/hub/approvals/permissions.ts";
 import { GOOGLE_SCOPES } from "../../src/hub/google/composio.ts";
 import { googleServer, type Http, tidyGoogle } from "../../src/hub/google/index.ts";
 import { start } from "../../src/hub/google/loops.ts";
@@ -42,6 +42,8 @@ function standIn() {
     completed: [] as Json[],
     down: false,
     answer: undefined as { status: number; body: Json } | undefined,
+    /** What one tool answers, when it isn't the usual; a promise that never comes is one the service never answers. */
+    data: {} as Record<string, unknown>,
     n: 0,
   };
   const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
@@ -98,6 +100,7 @@ function standIn() {
     if (run![2] === "/proxy_execute") return reply({ status: 200, data: { sub: a.sub, email: a.email } });
     if (s.answer) return reply(s.answer.body, s.answer.status);
     s.ran.push({ tool: String(body.tool_slug), arguments: body.arguments as Json, ...held });
+    if (s.data[String(body.tool_slug)] !== undefined) return reply({ result_type: "completed", data: await s.data[String(body.tool_slug)], error: null });
     return reply({ result_type: "completed", data: { id: "m1", plain_text: "Hello from Google" }, error: null });
   };
   /** The person ticks `scope` at Google and signs in to the account that opened last. */
@@ -463,6 +466,44 @@ test("a send waits for its approval in ask mode, runs once for exactly what was 
   expect((await use("lead-1", "gmail_send", MAIL)).isError).toBe(true);
   expect(service.ran.length).toBe(1);
 });
+
+test("a reply's card names the mail it answers, looked up as the card is made; the input stays the call's own", async () => {
+  await connected();
+  const REPLY = { thread_id: "19aa", to: ["ana@example.com"], body: "Yes" };
+  const LOOK_UP = "GOOGLESUPER_FETCH_MESSAGE_BY_THREAD_ID";
+  service.data[LOOK_UP] = { messages: [{ labelIds: ["INBOX"], messageTimestamp: "2026-12-01T10:00:00Z", sender: "Ana <ana@example.com>", subject: "Lunch" }] };
+  await mode("ask");
+  const card = await prompt("p1", "gmail_reply", REPLY);
+  expect(card?.permission?.preview?.about).toEqual({ title: "Lunch", from: "Ana <ana@example.com>" });
+  expect(JSON.parse(card!.permission!.preview!.input)).toEqual(REPLY);
+  expect(service.ran.map((r) => r.tool)).toEqual([LOOK_UP]);
+  // A mail names all it sends itself.
+  expect((await prompt("p2", "gmail_send", MAIL))?.permission?.preview?.about).toBeUndefined();
+  expect(service.ran.length).toBe(1);
+  // Nothing asks in YOLO mode, so nothing is looked up.
+  await mode("yolo");
+  expect(await prompt("p3", "gmail_reply", REPLY)).toBeUndefined();
+  expect(service.ran.length).toBe(1);
+});
+
+test("a card comes without a name that can't be looked up, a moment later at most", async () => {
+  await connected();
+  await mode("ask");
+  const REPLY = { thread_id: "19aa", to: ["ana@example.com"], body: "Yes" };
+  service.answer = { status: 500, body: {} };
+  const failed = await prompt("p1", "gmail_reply", REPLY);
+  expect([failed?.state, failed?.permission?.preview?.about]).toEqual(["open", undefined]);
+  service.answer = undefined;
+  service.data.GOOGLESUPER_FETCH_MESSAGE_BY_THREAD_ID = new Promise(() => {});
+  const from = performance.now();
+  const late = await prompt("p2", "gmail_reply", REPLY);
+  expect([late?.state, late?.permission?.preview?.about]).toEqual(["open", undefined]);
+  expect(performance.now() - from).toBeLessThan(LOOK_UP_MS + 1_500);
+  // One card, though the prompt is heard of again while its names are looked up.
+  const both = await Promise.all([prompt("p3", "gmail_reply", REPLY), prompt("p3", "gmail_reply", REPLY)]);
+  expect(both.map((r) => r?.state)).toEqual(["open", "open"]);
+  expect(approvals(k.hub).listQuiet({ kind: "approval" }).filter((r) => r.permission?.requestId === "p3")).toHaveLength(1);
+}, 15_000);
 
 test("an approval is for the Google account it was asked for: after a switch the send is asked again", async () => {
   await connected();

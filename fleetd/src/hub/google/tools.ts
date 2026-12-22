@@ -3,6 +3,7 @@
 // what its answer says. A tool that isn't here can't be run, whatever an agent asks for: nothing deletes mail for
 // good, and arguments go out only as the fields named here. Pure: the hub and fleetd's cloud both run it.
 import { createHash } from "node:crypto";
+import type { ToolAbout } from "../../shared/contracts.ts";
 
 export type GoogleApp = "Gmail" | "Calendar" | "Drive" | "Docs" | "Sheets";
 /** What a call does. `read` and `write` (the person's own files, drafts and calendar) run; the rest follow the bot's
@@ -509,9 +510,48 @@ export function googleResult(name: string, data: unknown, text?: string, args?: 
   return cut(JSON.stringify(tool(name)?.shape(obj(data), given(args)) ?? {}, null, 1), RESULT_MAX);
 }
 
-/** Every tool of the service's a call of this list runs. */
+/**
+ * What an approval card says of a thing its call names by an id alone: read beside the call for the person, never by an
+ * agent. `shape` gives undefined when the answer doesn't say.
+ */
+const ABOUT: Record<string, { slug: string; map: (args: Args) => Args; shape: (data: Args) => ToolAbout | undefined }> = {
+  gmail_reply: {
+    slug: "GOOGLESUPER_FETCH_MESSAGE_BY_THREAD_ID",
+    map: (a) => ({ thread_id: a.thread_id }),
+    shape: (d) => {
+      const labels = (m: Args) => (Array.isArray(m.labelIds) ? m.labelIds : []);
+      const time = (m: Args) => Date.parse(String(m.messageTimestamp)) || 0;
+      const mails = list(d.messages).filter((m) => !labels(m).includes("DRAFT")).sort((a, b) => time(b) - time(a));
+      const newest = mails[0];
+      if (newest === undefined) return undefined;
+      // The newest one another person wrote. With more pages, that one may not be on this one.
+      const answered = str(d.nextPageToken) === undefined ? mails.find((m) => !labels(m).includes("SENT")) : undefined;
+      const from = str(answered?.sender);
+      return { title: said(str((answered ?? newest).subject) ?? ""), ...(from === undefined ? {} : { from: said(from) }) };
+    },
+  },
+  drive_share: {
+    slug: "GOOGLESUPER_GET_FILE_METADATA",
+    map: (a) => ({ fileId: idOf(a.file_id), fields: "id,name,mimeType", supportsAllDrives: true }),
+    shape: (d) => {
+      const f = str(d.name) === undefined ? obj(d.response_data) : d;
+      const name = str(f.name);
+      return name === undefined ? undefined : { title: said(name), ...(f.mimeType === "application/vnd.google-apps.folder" ? { folder: true } : {}) };
+    },
+  },
+};
+/** At most what the contract takes of a name, whole characters. */
+const said = (text: string) => (text.length <= 500 ? text : `${Array.from(text.slice(0, 499)).slice(0, -1).join("")}…`);
+
+/** The look-up beside a call, as the service takes it; undefined for a call that names all it does itself. */
+export function googleAbout(name: string, args: unknown): { slug: string; arguments: Args; shape: (data: unknown) => ToolAbout | undefined } | undefined {
+  const about = Object.hasOwn(ABOUT, name) ? ABOUT[name] : undefined;
+  return about === undefined || !googleCall(name, args).ok ? undefined : { slug: about.slug, arguments: about.map(given(args)), shape: (data) => about.shape(obj(data)) };
+}
+
+/** Every tool of the service's a call of this list, or the look-up beside one, runs. */
 export const GOOGLE_SLUGS: ReadonlyArray<string> = [
-  ...new Set(Object.values(TOOLS).flatMap((t) => (typeof t.slug === "string" ? [t.slug] : [t.slug({}), t.slug({ append: "" })]))),
+  ...new Set([...Object.values(TOOLS).flatMap((t) => (typeof t.slug === "string" ? [t.slug] : [t.slug({}), t.slug({ append: "" })])), ...Object.values(ABOUT).map((a) => a.slug)]),
 ].sort();
 
 const sorted = (v: unknown): unknown =>

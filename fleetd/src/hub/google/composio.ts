@@ -3,7 +3,8 @@
 // logged here is a refusal's tool and code. Only the server calls this: an agent gets the text of a tool's answer and
 // nothing else.
 import { createHash } from "node:crypto";
-import { GOOGLE_SLUGS, googleAction, googleCall, googleFile, googleResult, type GoogleApp } from "./tools.ts";
+import type { ToolAbout } from "../../shared/contracts.ts";
+import { GOOGLE_SLUGS, googleAbout, googleAction, googleCall, googleFile, googleResult, type GoogleApp } from "./tools.ts";
 
 /** Composio's API, in its US region: its shared Google app is offered nowhere else. */
 export const COMPOSIO_URL = "https://backend.composio.dev/api/v3.1";
@@ -220,6 +221,27 @@ export function composio(o: { key: string; http: (url: string, init?: RequestIni
     }
   }
 
+  /** One call of the service's, in the session kept for it or a new one: the answer's data and the session to keep. */
+  async function exec(c: GoogleRun, made: { slug: string; arguments: Json; app: GoogleApp }, reads: boolean): Promise<{ data: unknown; session: string }> {
+    const run = (id: string) =>
+      send("POST", `${sessionPath(id)}/execute`, { tool_slug: made.slug, arguments: made.arguments }, RUN_TIMEOUT_MS).catch((e: unknown) => {
+        throw reads ? e : new ComposioError("failed", UNSURE);
+      });
+    const kept = c.session?.startsWith(`${LIST}:`) === true ? c.session.slice(LIST.length + 1) : undefined;
+    let id = kept ?? (await open(c, true));
+    let r = await run(id);
+    // The kept session is gone or no longer fits: nothing ran, so a fresh one takes the call.
+    if (kept !== undefined && (r.status === 404 || (r.status === 400 && [...ENDED, 4310].includes(codeOf(r))))) {
+      id = await open(c, true);
+      r = await run(id);
+    }
+    // Whatever changes something may have happened though no answer says so: tried again, a mail would go twice.
+    if (r.status >= 500 && !reads) throw new ComposioError("failed", UNSURE);
+    if (r.status < 200 || r.status > 299) throw errorOf(r);
+    if (r.body.result_type !== "completed" || str(r.body.error) !== undefined) throw await refusal(r.body, made.app, c);
+    return { data: r.body.data, session: `${LIST}:${id}` };
+  }
+
   return {
     /** The auth config the sign-ins use: this key's one with exactly our scopes, made when there is none. Throws
      * `bad_key` for a key that doesn't work, so this is the key's test too. */
@@ -271,25 +293,19 @@ export function composio(o: { key: string; http: (url: string, init?: RequestIni
     async execute(c: GoogleRun): Promise<{ text: string; session: string }> {
       const made = googleCall(c.tool, c.arguments);
       if (!made.ok) throw new ComposioError("refused", made.message);
-      const reads = googleAction(c.tool, c.arguments) === "read";
-      const run = (id: string) =>
-        send("POST", `${sessionPath(id)}/execute`, { tool_slug: made.slug, arguments: made.arguments }, RUN_TIMEOUT_MS).catch((e: unknown) => {
-          throw reads ? e : new ComposioError("failed", UNSURE);
-        });
-      const kept = c.session?.startsWith(`${LIST}:`) === true ? c.session.slice(LIST.length + 1) : undefined;
-      let id = kept ?? (await open(c, true));
-      let r = await run(id);
-      // The kept session is gone or no longer fits: nothing ran, so a fresh one takes the call.
-      if (kept !== undefined && (r.status === 404 || (r.status === 400 && [...ENDED, 4310].includes(codeOf(r))))) {
-        id = await open(c, true);
-        r = await run(id);
-      }
-      // Whatever changes something may have happened though no answer says so: tried again, a mail would go twice.
-      if (r.status >= 500 && !reads) throw new ComposioError("failed", UNSURE);
-      if (r.status < 200 || r.status > 299) throw errorOf(r);
-      if (r.body.result_type !== "completed" || str(r.body.error) !== undefined) throw await refusal(r.body, made.app, c);
-      const file = googleFile(c.tool, r.body.data);
-      return { text: googleResult(c.tool, r.body.data, file === undefined ? undefined : await text(file), c.arguments), session: `${LIST}:${id}` };
+      const { data, session } = await exec(c, made, googleAction(c.tool, c.arguments) === "read");
+      const file = googleFile(c.tool, data);
+      return { text: googleResult(c.tool, data, file === undefined ? undefined : await text(file), c.arguments), session };
+    },
+    /** What the approval card of a call says of the thing it names by an id alone: nothing when the call names all
+     * itself, or Google doesn't say. */
+    async about(c: GoogleRun): Promise<{ about?: ToolAbout; session?: string }> {
+      const look = googleAbout(c.tool, c.arguments);
+      const made = googleCall(c.tool, c.arguments);
+      if (look === undefined || !made.ok) return {};
+      const { data, session } = await exec(c, { ...look, app: made.app }, true);
+      const about = look.shape(data);
+      return { session, ...(about === undefined ? {} : { about }) };
     },
     /** Ends the access at Google, for the whole Google account: only when no other connection uses it. False when
      * there was nothing left to end. */

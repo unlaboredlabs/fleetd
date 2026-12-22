@@ -12084,11 +12084,23 @@ export type ToolPermission = {
 /** The hub's policy for one tool. */
 export type ToolPolicy = "read" | "ask" | "blocked";
 
+/** A thing an asking tool's input names by its id alone, looked up beside it: a mail thread or a file. */
+export type ToolAbout = {
+  /** A folder, not a file. */
+  folder?: boolean;
+  /** Who wrote the mail a reply answers. */
+  from?: string;
+  /** The thread's subject, empty when it has none, or the file's name. */
+  title: string;
+};
+
 /**
  * What an approval card shows for an asking tool: what it does and everything it gets. The input is the exact one
  * the tool runs with once approved; nothing is a summary the agent wrote.
  */
 export type ToolPreview = {
+  /** What the input names by its id alone, as the connection has it. Absent: not looked up in time, or nothing found. */
+  about?: ToolAbout;
   action: ToolAction;
   /** Everything the tool gets, as JSON. */
   input: string;

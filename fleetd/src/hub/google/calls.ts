@@ -2,6 +2,7 @@
 // runs one of the fixed Google tools. The bot is the session's (never named by the agent), and every call looks the
 // connection up again, so one disconnected, turned off or taken from the bot stops at once. What sends, shares or
 // deletes runs only in YOLO mode, or once for an approval of exactly that call.
+import type { ToolAbout } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Registry } from "../api/registry.ts";
@@ -15,7 +16,7 @@ import { forBot, mcpServers } from "../mcp_servers/index.ts";
 import { administrator } from "../people/tools.ts";
 import { TaskRecords } from "../tasks/records.ts";
 import { openSealed } from "../../shared/sealed_box.ts";
-import { ASK_SIGN_IN, ASK_TICK, connect, ENDED, googleServer, type Ran, runGoogle, setKey } from "./index.ts";
+import { aboutGoogle, ASK_SIGN_IN, ASK_TICK, connect, ENDED, googleServer, type Ran, runGoogle, setKey } from "./index.ts";
 import { googleRecord } from "./store.ts";
 import { googleAction, googleAsks, googleCall, grantKey } from "./tools.ts";
 
@@ -52,6 +53,13 @@ const GRANT_MS = 10 * 60_000;
 /** `accountId`: the connection it was approved for. Another one, even of the same Google account, asks again. */
 type Grant = { threadId: string; key: string; accountId: string; at: number };
 const grants = (hub: Hub) => hub.area<Grant[]>("google_grants", () => []);
+
+/** What the card of an asking call says of a thing it names by an id alone, asked of Google for the person to read. */
+export async function aboutCall(hub: Hub, toolName: string, input: unknown): Promise<ToolAbout | undefined> {
+  const tool = /^mcp__google__(.+)$/.exec(toolName)?.[1];
+  const server = googleServer(hub);
+  return tool === undefined || !server?.enabled || server.oauth?.status !== "connected" ? undefined : aboutGoogle(hub, tool, input);
+}
 
 /** The approval step let `threadId` run `toolName` with `input`: a Google call that asks may run once. One asked for at
  * `askedAt`, before the Google account here now had signed in, was for another account and gets nothing. */
