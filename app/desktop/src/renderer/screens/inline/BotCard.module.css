@@ -239,7 +239,7 @@ button + .word {
     display: none;
   }
 }
-@container (max-width: 320px) {
+@container (max-width: 360px) {
   .stage {
     width: 72px;
   }
@@ -247,6 +247,13 @@ button + .word {
     margin-right: -34px;
     margin-left: -34px;
     transform: scale(0.52);
+  }
+  /* Room for the longest row of buttons, "Try again". */
+  .acts {
+    gap: 0;
+  }
+  .details {
+    padding-left: var(--space-1);
   }
 }
 /* Nothing passes by: a still, faint bar says it works. */

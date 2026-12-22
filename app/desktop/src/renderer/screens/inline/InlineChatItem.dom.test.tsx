@@ -355,7 +355,7 @@ describe("the card a new bot is proposed on", () => {
     await click(button("Create"));
     await settle();
     expect(stage()).toBe("waiting");
-    expect(host.textContent).toContain("You can't create bots here");
+    expect(host.textContent).toContain("You can't create bots");
     expect(has("Create") || has("Try again") || has("Not now")).toBe(false);
   });
 

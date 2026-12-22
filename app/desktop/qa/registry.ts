@@ -265,7 +265,7 @@ export const screens: readonly Screen[] = [
       const card = (name: string) => page.getByRole("region", { name: `New bot: ${name}` });
       const before = await card("Payroll").boundingBox();
       await card("Payroll").getByRole("button", { name: "Create" }).click();
-      await card("Payroll").getByText("You can't create bots here").waitFor();
+      await card("Payroll").getByText("You can't create bots").waitFor();
       await card("Changelog").getByRole("button", { name: "Create" }).click();
       await card("Changelog").getByText("Not created: no answer in time.").waitFor();
       await card("Changelog").getByRole("button", { name: "Try again" }).waitFor();

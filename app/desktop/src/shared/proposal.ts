@@ -84,4 +84,4 @@ export const botDetails = (made: Proposal, computer: string, stage: BotStage, wh
 export const botLine = (made: Proposal): string => `New bot: ${made.title}`;
 
 /** The buttons, and what the card says to someone who may not answer it. */
-export const botCardWords = { yes: "Create", no: "Not now", open: "Open", details: "Details", forbidden: "You can't create bots here" } as const;
+export const botCardWords = { yes: "Create", no: "Not now", open: "Open", details: "Details", forbidden: "You can't create bots" } as const;
