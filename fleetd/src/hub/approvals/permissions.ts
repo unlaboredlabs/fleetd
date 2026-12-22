@@ -11,7 +11,7 @@
 import type { CheckerNote, HubEvent, HumanRequest, ProjectRef, ToolPermission, ToolPreview } from "../../shared/contracts.ts";
 import { inMachineWords, machineWords } from "../../shared/sandbox.ts";
 import { isoMs } from "../store/time.ts";
-import { custom, verdict as policyVerdict } from "../integrations/policy.ts";
+import { custom, customGateway, verdict as policyVerdict } from "../integrations/policy.ts";
 import { AUTOMATION_CONFIRM_TOOL, PROJECT_PROPOSE_TOOL, projectOf } from "./names.ts";
 import { personOnly } from "./person_only.ts";
 import type { Action, Checked, PendingPermission, PermissionDecision, PromptApprovals as Approvals, PromptVerdict } from "./ports.ts";
@@ -178,8 +178,12 @@ async function raise(a: Approvals, project: ProjectRef, machine: string, threadI
   // A custom connection's send, share, delete or spend asks only on a bot whose setting asks (D2044). The setting is
   // read here just for such a call, and once: every other call of the connection is answered without it, as before.
   const asking = proposing ? undefined : policyVerdict(tool, input, servers, true);
-  const early = asking && !("allow" in asking) && custom(tool, servers) ? await hooks.approvalSettings(project) : undefined;
-  const policy = early?.mode === "yolo" ? policyVerdict(tool, input, servers) : asking;
+  // A gateway's call is the tool its input names: one whose input the node didn't send could be a send, so on a bot
+  // that asks it is refused as any call too large to show is, never run by the gateway's own name.
+  const hidden = !proposing && unshown && customGateway(tool, servers);
+  const hangs = hidden || (asking !== undefined && !("allow" in asking) && custom(tool, servers));
+  const early = hangs ? await hooks.approvalSettings(project) : undefined;
+  const policy = hangs && early?.mode === "yolo" ? policyVerdict(tool, input, servers) : hidden ? { block: UNSHOWN } : asking;
   const verdict: PromptVerdict | undefined = proposing
     ? unshown
       ? undefined

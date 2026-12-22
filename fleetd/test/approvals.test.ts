@@ -991,3 +991,34 @@ test("the approval step with a workspace's own ports asks for a custom connectio
     expect([mode, fake.answers.slice(4).map((x) => [x.request, x.decision.behavior])]).toEqual([mode, [["p-4", "deny"]]]);
   }
 });
+
+test("a custom gateway's call too large for the node to send is refused on a bot that asks, and runs on Never", async () => {
+  for (const mode of MODES) {
+    const fake = new Fake();
+    fake.servers = [customServer("crm")];
+    fake.hooks.approvalSettings = async () => ({ mode, defaults: true, model: "m", effort: "low" }) as ProjectApprovals;
+    const a = fake.approvals();
+    /** A prompt as the node sends one whose input is over 64 KiB: without it. */
+    const ask = async (requestId: string, toolName: string, input: Record<string, unknown>) => {
+      const p = prompt(requestId, toolName, toolName, input);
+      delete (p as { input?: unknown }).input;
+      fake.pending = p;
+      await onThreadEvent(a, threadEvent("thread.waiting", fake.pending));
+      await checksDone(a);
+    };
+    const body = "x".repeat(65 * 1024);
+    // The gateway's own name says nothing: the send is in the input that isn't there.
+    await ask("p-1", "mcp__crm__call_tool", { name: "send_email", arguments: { ...SEND, body } });
+    // A tool named for a send is refused the same way, and one named for a plain write runs, as its name is all it is judged by.
+    await ask("p-2", "mcp__crm__send_message", { ...SEND, body });
+    await ask("p-3", "mcp__crm__update_contact", { id: "c-1", note: body });
+    const got = fake.answers.map((x) => [x.request, x.decision.behavior, x.by]);
+    if (mode === "yolo") {
+      expect([mode, got]).toEqual([mode, [["p-1", "allow", "hub_rule"], ["p-2", "allow", "hub_rule"], ["p-3", "allow", "hub_rule"]]]);
+    } else {
+      expect([mode, got]).toEqual([mode, [["p-1", "deny", "hub_rule"], ["p-2", "deny", "hub_rule"], ["p-3", "allow", "hub_rule"]]]);
+      for (const x of fake.answers.slice(0, 2)) expect((x.decision as { message: string }).message).toContain("too large to show on an approval card");
+    }
+    expect([mode, fake.request("Q1")]).toEqual([mode, undefined]);
+  }
+});

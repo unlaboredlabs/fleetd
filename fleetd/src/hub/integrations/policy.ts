@@ -375,6 +375,15 @@ export function custom(toolName: string, servers: McpServer[]): boolean {
 }
 
 /**
+ * Whether `toolName` is a gateway of a custom connection (`call_tool`): its call is the tool its input names, so one
+ * whose input isn't there to read can't be judged by its own name.
+ */
+export function customGateway(toolName: string, servers: McpServer[]): boolean {
+  const parts = split(toolName, servers);
+  return parts !== undefined && gateway(parts[1]) && isCustom(servers.find((s) => s.name === parts[0]));
+}
+
+/**
  * What a custom connection's call asks for, on a bot whose setting asks: its name's send, share, delete or spend, a
  * gateway's by the tool it runs. Undefined for every other name, a read's and an unknown one's alike, which runs.
  */
