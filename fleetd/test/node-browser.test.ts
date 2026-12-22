@@ -228,6 +228,63 @@ test("during takeover only a popup from the person's gesture can replace their o
   expect(session.page()?.[0]).toBe("P2");
 });
 
+const fullChrome = chrome ?? Bun.which("google-chrome");
+test.skipIf(!fullChrome || fullChrome.includes("headless-shell"))("takeover follows a clicked sign-in link into a tab or popup window and back", async () => {
+  const home = tempHome();
+  cleanups.push(home.done);
+  const browser = await launch(fullChrome!, home.dir, false);
+  cleanups.push(() => browser.close());
+  const session = new Session("screen", "thread", browser.cdp);
+  cleanups.push(() => session.end());
+  const site = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req) {
+      const body = new URL(req.url).pathname === "/"
+        ? `<a href="/tab" target="_blank">Sign in in a tab</a>
+           <button onclick="window.open('/popup','signin','popup,width=410,height=480')">Sign in in a window</button>
+           <a href="/done">Continue</a>`
+        : `<button onclick="window.close()">Finish sign-in</button>`;
+      return new Response(`<style>button,a { display:block; width:100%; height:100px }</style>${body}`, { headers: { "content-type": "text/html" } });
+    },
+  });
+  cleanups.push(() => void site.stop(true));
+  await session.start();
+  session.setControl("human");
+  const opener = session.page()![0];
+  const windowOf = async (targetId: string) => (await browser.cdp.call(undefined, "Browser.getWindowForTarget", { targetId })).windowId;
+  const parentWindow = await windowOf(opener);
+  let shown = Promise.withResolvers<void>();
+  let expected = site.url.href;
+  session.setWatcher({
+    kbps: undefined,
+    send: (f) => {
+      if (f.url === expected && f.jpegB64 && f.control === "human") shown.resolve();
+    },
+  });
+  const clickTo = async (y: number, path: string) => {
+    expected = new URL(path, site.url).href;
+    shown = Promise.withResolvers<void>();
+    for (const action of ["pressed", "released"] as const) {
+      await session.input({ kind: "mouse", action, x: 20, y, button: "left", clickCount: 1 });
+    }
+    await by(shown.promise, Date.now() + 5000, `live frame for ${path}`);
+  };
+  await session.input({ kind: "navigate", url: site.url.href });
+  await by(shown.promise, Date.now() + 5000, "opener");
+  for (const [path, y] of [["/tab", 20], ["/popup", 140]] as const) {
+    await clickTo(y, path);
+    const child = session.page()![0];
+    expect(child).not.toBe(opener);
+    expect((await windowOf(child)) === parentWindow).toBe(path === "/tab");
+    // Only the child's button can close it. The next click must work on the original page again.
+    await clickTo(20, "/");
+    expect(session.page()?.[0]).toBe(opener);
+  }
+  await clickTo(240, "/done");
+  expect(session.page()?.[0]).toBe(opener);
+}, 30_000);
+
 test("a blank popup can become browser UI, then a site again, and closing it returns to the opener", async () => {
   const browser = fakeBrowser([site]);
   const session = new Session("screen", "thread", new Cdp(browser));
