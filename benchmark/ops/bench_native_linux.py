@@ -243,6 +243,8 @@ def workload(control, net):
     control.set_inheritable(False)
     control.sendall(b'!')
     require(control.recv(1) == b'+', 'launch not released')
+    # QA reads what a writer committed as a user of its own. The home, /tmp and the checkout's 2770 keep every other out.
+    os.umask(0o022)
     os.execve('/bin/codex', ['codex', *plan['args']], {**env, **plan['env']})
 
 
