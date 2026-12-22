@@ -209,10 +209,11 @@ export function guess(tool: string): ToolAction {
 }
 
 const WHO = set("user users member members channel channels team teams group groups contact contacts customer customers client clients person people everyone all to");
-const WRITES = set("create add new write schedule");
+const MAKES = set("create make place submit new add write schedule");
+const CARRIES = set("process execute capture confirm approve complete authorize initiate refund");
 const WRITTEN = set("message email post tweet");
-const PAYS = set("create make place submit new add process execute capture confirm approve complete authorize initiate refund");
 const PAID = set("payment charge checkout purchase");
+const SHARED = set("share shared sharing");
 const ENDS = set("send publish notify delete remove destroy erase purge");
 const ORDERS = set("place submit");
 const JOINS = set("and or");
@@ -222,22 +223,27 @@ const JOINS = set("and or");
  * (`send_message` sends; `get_post`, `list_payments` and `create_ticket` don't), and the first after an `and` or `or`
  * too. A name that ends on a verb only a verb can be is that verb, whatever thing leads it (`draft_send`,
  * `comment_delete`, `list_delete`). `message` and `email` are verbs only before who they go to (`message_user`, not
- * `message_history`). What a making verb makes counts only as the name's last word, and only where the name then
- * plainly sends or moves money: a message, an email, a post or a tweet (`create_message`, not
- * `create_message_template`), a payment, a charge, a checkout or a purchase made or carried out (`create_payment`,
- * `capture_payment`, not `create_payment_link`), and an order placed or submitted (`place_order`, not `create_order`).
+ * `message_history`). What a making verb (MAKES, one list for all of these) makes counts only as the name's last
+ * word, and only where the name then plainly sends, shares or moves money: a message, an email, a post or a tweet
+ * (`create_message`, not `create_message_template`); a share link (`create_share_link`); a payment, a payment intent,
+ * a charge, a checkout or a purchase, which the verbs that carry one out (CARRIES) spend too (`create_payment`,
+ * `capture_payment`, not `create_payment_link`); and an order placed or submitted (`place_order`, not `create_order`).
  */
 function verbWords(w: string[]): ToolAction {
   const last = w[w.length - 1] ?? "";
+  const before = w[w.length - 2] ?? "";
   if (ENDS.has(last)) return guessWords([last]);
+  const link = last === "link" && SHARED.has(before);
+  const paid = PAID.has(last) || (last === "intent" && before === "payment");
   let led = false;
   for (let i = 0; i < w.length; i++) {
     const x = w[i] as string;
     if (JOINS.has(x)) led = false;
     else if (led) continue;
     else if (WRITTEN.has(x) && WHO.has(w[i + 1] ?? "")) return "send";
-    else if (WRITES.has(x) && WRITTEN.has(last)) return "send";
-    else if (PAYS.has(x) && (PAID.has(last) || (ORDERS.has(x) && last === "order"))) return "spend";
+    else if (MAKES.has(x) && WRITTEN.has(last)) return "send";
+    else if (MAKES.has(x) && link) return "share";
+    else if (((MAKES.has(x) || CARRIES.has(x)) && paid) || (ORDERS.has(x) && last === "order")) return "spend";
     else if (ACTS.has(x)) {
       const act = guessWords([x]);
       if (act !== "write") return act;
