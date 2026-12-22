@@ -1,4 +1,4 @@
-"""Opt-in protected supervisor client for the offline Bench duplex v3 fixture."""
+"""Opt-in protected supervisor client for the offline Bench duplex v4 fixture."""
 
 import asyncio
 import base64
@@ -23,15 +23,17 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 import h11
 from websockets.asyncio.client import ClientConnection, connect
 
-from bench_model_http import Exchange, NATIVE, PATHS, parse, require
+from bench_model_http import BLOCK, Exchange, NATIVE, PATHS, parse, require
 
 
-PROTOCOL = 'bench.duplex.v3'
+PROTOCOL = 'bench.duplex.v4'
 PATH = '/bench/v1/duplex'
 HEX = re.compile('[0-9a-f]{64}')
-LAG = 5
-BLOCK = 32768
+LAG = 30
 WINDOW = 64
+FAILURES = 64
+TCP_RTO_MAX_MS = 44  # linux/tcp.h, since Linux 6.15
+RTO_MAX = 2000
 
 
 def binary(text):
@@ -74,6 +76,15 @@ async def attach(relay, authorization, cafile):
                         logger=logging.Logger('bench-duplex', logging.CRITICAL))
 
 
+def cap_retries(sock):
+    """TCP doubles its wait between retries, so a 15 s pause could otherwise cost 30 s of silence."""
+    try:
+        sock.setsockopt(socket.IPPROTO_TCP, TCP_RTO_MAX_MS, RTO_MAX)
+        return RTO_MAX if sock.getsockopt(socket.IPPROTO_TCP, TCP_RTO_MAX_MS) == RTO_MAX else None
+    except OSError:
+        return None
+
+
 class Bridge:
     """Synchronous supervisor seam. The private event loop owns all relay and listener state."""
 
@@ -91,7 +102,7 @@ class Bridge:
         self.spool, self.deadline, self.on_break = Path(spool), deadline, on_break
         self.state = 'new'
         self.ws = self.pending = self.interval = None
-        self.seq = self.ack = self.received = self.cursor = self.next_id = self.inbound = 0
+        self.seq = self.ack = self.received = self.cursor = self.next_id = self.inbound = self.failures = 0
         self.sent, self.window = deque(), deque()
         self.sessions, self.streams, self.used = {}, {}, set()
         self.changed = asyncio.Event()
@@ -249,7 +260,8 @@ class Bridge:
         self._watch()
         for operation in (self._heartbeat(), self._receive()):
             self.loop.create_task(self._guard(operation)).add_done_callback(self._supervise)
-        self.lock = await self._control('hello', self.hello, 'ready')
+        capped = cap_retries(self.ws.transport.get_extra_info('socket'))
+        self.lock = await self._control('hello', dict(self.hello, tcpRtoMaxMs=capped), 'ready')
         self.state = 'ready'
         return deepcopy(self.lock)
 
@@ -344,7 +356,7 @@ class Bridge:
         await self._wait(lambda: len(self.window) < WINDOW)
         if not self._admitted(client):
             return
-        if len(self.streams) >= 8:
+        if len(self.streams) >= 8 or self.failures >= FAILURES:
             client.respond(429, 'application/json')
             client.write(h11.EndOfMessage())
             return
@@ -364,70 +376,34 @@ class Bridge:
         if self._admitted(client):
             client.uploaded = True
             await self._send('requestEnd', dict(id=number), stream=True)
-            delivery = None
-            if client.chat:
-                delivery = asyncio.create_task(self._deliver_chat(client))
-                delivery.add_done_callback(self._supervise)
+            delivery = asyncio.create_task(client.deliver())
+            delivery.add_done_callback(self._supervise)
             try:
                 await client.reader.read(1)
             except OSError:
                 pass
             finally:
-                if delivery:
-                    delivery.cancel()
+                delivery.cancel()
         if number in self.streams:
             await self._wait(lambda: len(self.window) < WINDOW)
             if number in self.streams:
                 client.cancelled = True
                 await self._send('cancel', dict(id=number), stream=True)
 
-    async def _deliver_chat(self, client):
-        try:
-            while (raw := await client.chat.output.get()) is not None:
-                for offset in range(0, len(raw), BLOCK):
-                    client.write(h11.Data(data=raw[offset:offset + BLOCK]))
-                    async with asyncio.timeout(LAG):
-                        await client.writer.drain()
-            client.write(h11.EndOfMessage())
-            client.writer.close()
-        except (OSError, TimeoutError):
-            client.writer.transport.abort()
-
     def _response(self, kind, data):
         number = data['id']
         require(type(number) is int)
         client = self.streams[number]
         if kind == 'response':
-            require(data.keys() == {'id', 'status', 'contentType'} and client.uploaded and not client.started)
-            status, mime = data['status'], data['contentType']
-            require(type(status) is int and (200 <= status < 300 or 400 <= status < 600))
-            require(mime in ('application/json', 'text/event-stream'))
-            if client.chat:
-                client.chat.start(status, mime)
-            client.respond(status, mime)
+            require(data.keys() == {'id', 'status', 'contentType', 'retryAfter'} and client.uploaded)
+            client.start(data['status'], data['contentType'], data['retryAfter'])
         elif kind == 'body':
-            require(data.keys() == {'id', 'bytes'} and client.started)
-            raw = binary(data['bytes'])
-            client.size += len(raw)
-            require(0 < len(raw) <= BLOCK and client.size <= 32 * 1024 * 1024)
-            if client.chat:
-                raw = client.chat.feed(raw)
-                if raw:
-                    client.chat.output.put_nowait(raw)
-                return
-            client.write(h11.Data(data=raw))
-            if client.writer.transport.get_write_buffer_size() > 2 * 1024 * 1024:
-                client.writer.transport.abort()
+            require(data.keys() == {'id', 'bytes'})
+            client.feed(binary(data['bytes']))
         else:
-            require(data.keys() == {'id'} and (client.started or client.cancelled))
-            if client.chat and not client.cancelled:
-                raw = client.chat.finish()
-                if raw:
-                    client.chat.output.put_nowait(raw)
-                client.chat.output.put_nowait(None)
-            else:
-                client.write(h11.EndOfMessage())
-                client.writer.close()
+            require(data.keys() == {'id', 'end'})
+            client.finish(data['end'])
+            self.failures += client.failed or data['end'] == 'broken'
             del self.streams[number]
 
     def revoke(self, session_id, dispatch_id):
