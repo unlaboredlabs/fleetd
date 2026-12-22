@@ -62,6 +62,12 @@ VMs while staying short relative to a 60-second lease. It moves an outlying
 observation time only to the nearest request boundary, keeps the granted
 duration, and never moves the absolute deadline or TLS validity bounds.
 
+**Set `notBefore` five minutes back on every leaf QA makes.** Neither the
+controller nor Bun's TLS handshake allows any skew there. Measured on Bun 1.4.3:
+a leaf starting 0.6 to 4.4 s ahead of the checking computer's clock is refused with
+`CERT_NOT_YET_VALID`, both as the server's leaf (checked by `tls.connect` and
+`https.request`) and as the client's (checked by `tls.createServer` and `Bun.serve`).
+
 Send **one private JSON object on stdin, then EOF**. Do not pass keys in files,
 arguments, environment variables or logs. QA issues a new bootstrap secret and
 new hub, scope-server and client keys for each attempt, never reused. The series
@@ -104,6 +110,40 @@ on stdout means listening, not proof of admission. SIGTERM or SIGINT cancels.
 After shutdown and home removal it prints `stopped`; exit 0 means driver release,
 not success or independent retirement. Any other exit or lost reply requires
 independent fencing and reconciliation. Destroy the box even after a crash.
+
+### Refusals and the journal
+
+Between `ready` and `stopped`, stdout carries one line per event, a UTC time then a
+fixed text. No line or answer holds a token, key, request body or raw error:
+
+- `enrollment received`, `enrollment issued`, `enrollment refused: <code>`
+- `node join received`, `node join refused: <code>`, `node enrolled`
+- `ticket unused: expired`, or `closed` when the trial ended first
+- `start refused: certificate`, instead of `ready`, for an own leaf or CA it cannot use
+
+A refused enrollment answers 403 with `{"refused":"<code>"}` to the holder of the
+bootstrap bearer only. Anyone else gets a bare 403. The code names the check, or
+the step under way when the attempt was cancelled:
+
+| Code | Refused by |
+| --- | --- |
+| `body` | Content type, length, encoding or JSON form |
+| `assignment_mismatch` | Any difference from the approval, or a cloud start over 2 s ahead (with `differenceMs`) |
+| `deadline_too_close` | A deadline that has passed, or ends before the controller's own certificates |
+| `scope_connection`, `scope_certificate` | The scope link, or its server's certificate |
+| `observe_receipt`, `observe_certificate` | The observer's receipt, or its server's certificate |
+| `receipt_clock` | A receipt over 2 s outside the request (with `differenceMs`) |
+| `supervisor_verification`, `record_acknowledgement` | The owner's `verify` or `acknowledge` |
+| `already_used` | The bootstrap was used before; this alone does not cancel the attempt |
+
+Clock refusals add `differenceMs` (the other clock minus the controller's) and
+`allowedMs`. When a peer refuses the controller's own client certificate, the
+controller sees only a closed connection: `scope_connection` or `observe_receipt`.
+
+Join codes are `wrong_address` (Host or URL), `not_open`, `not_websocket`, `trial_ended`, `hello`, `protocol`,
+`signature`, `ticket_unknown`, `ticket_expired`, `machine_mismatch`, `no_ticket`,
+`node_identity`, `record_acknowledgement` and `other`. Anyone can dial the link, so
+join lines stop at 100 per trial.
 
 Only `POST /bench/v1/enroll`, `POST /bench/v1/control` and the signed node link
 `/node/link` are exposed. A nonce-bound pristine QA read and active custody precede
