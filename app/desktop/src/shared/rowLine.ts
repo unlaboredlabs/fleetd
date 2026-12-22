@@ -4,10 +4,12 @@
 // work ("2 agents working"), else "Idle": every row has a line once its newest messages are read, and holds the line's
 // place, empty, until then. The line is the list's one quiet grey whatever its tone: the words say it waits on you, never a colour. Pure, so
 // both apps say it the same.
+import type { CommandApprovalItem } from "./contracts";
+import { proposal } from "./proposal";
 
 /** What waits on you in a chat, the most pressing first: its kind, how many, and the first one's words. */
 export interface Waiting {
-  /** A command to approve, a secret to enter, a sign-in to fill, a reply, a block outside the work, or something the
+  /** Something to approve (a command, a new bot), a secret to enter, a sign-in to fill, a reply, a block outside the work, or something the
    * open requests haven't said yet. */
   readonly kind: "approve" | "secret" | "signIn" | "reply" | "blocked" | "unknown";
   readonly count: number;
@@ -27,6 +29,19 @@ export const requestWhat = (r: {
   const s = r.secureInput;
   if (s !== undefined) return s.signIn !== undefined ? s.site.name : `${s.label} for ${s.site.name}`;
   return r.gated?.reason ?? r.text;
+};
+
+/** What an open approval asks for, by name; undefined for anything else, or one not loaded, which nothing says of. */
+export const approvalNoun = (a: Pick<CommandApprovalItem, "gated" | "taskGated" | "permission"> | undefined): "command" | "new bot" | undefined => {
+  if (a?.gated !== undefined || a?.taskGated !== undefined) return "command";
+  return a?.permission?.preview !== undefined && proposal(a.permission.preview) !== undefined ? "new bot" : undefined;
+};
+
+/** "1 new bot to approve", "2 commands to approve"; of several kinds, only what is true of them all: "3 to approve". */
+export const toApprove = (nouns: readonly ReturnType<typeof approvalNoun>[]): string => {
+  const n = String(nouns.length);
+  const [noun] = nouns;
+  return noun === undefined || nouns.some((other) => other !== noun) ? `${n} to approve` : `${n} ${noun}${nouns.length === 1 ? "" : "s"} to approve`;
 };
 
 /** A row's second line: `lead` in front of `text`, drawn a step stronger. */
@@ -50,7 +65,7 @@ export const waitingLine = (w: Waiting, status: string | undefined): RowLine => 
   const n = String(w.count);
   switch (w.kind) {
     case "approve":
-      if (what === undefined) return { text: many ? `${n} commands to approve` : "A command to approve", tone: "want" };
+      if (what === undefined) return { text: `${n} to approve`, tone: "want" };
       return { lead: many ? `${n} to approve:` : "Approve:", text: what, tone: "want" };
     case "secret":
       if (w.elsewhere === true) return what === undefined ? { text: many ? `${n} secrets to enter on the desktop` : "A secret to enter on the desktop", tone: "want" } : { lead: "Enter on the desktop:", text: what, tone: "want" };

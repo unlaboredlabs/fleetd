@@ -40,6 +40,7 @@ export const withRequest = (item: ChatItem, request: HumanRequest | undefined): 
     ...(request.exitCode === undefined ? {} : { exitCode: request.exitCode }),
     ...(request.outputTail === undefined ? {} : { outputTail: request.outputTail }),
     ...(request.answeredAt === undefined ? {} : { answeredAt: request.answeredAt }),
+    ...(request.answeredBy === undefined ? {} : { by: request.answeredBy }),
     ...(request.finishedAt === undefined ? {} : { finishedAt: request.finishedAt }),
   };
 };
@@ -274,8 +275,8 @@ export type Failure = { readonly text: string; readonly retry: boolean };
  * A failed answer as one plain sentence, by the error's code. The hub's own message never shows: it names request
  * ids and tools, and a fixture's or a newer hub's can be anything. Retry only where trying again can help.
  */
-export const failureLine = (action: Action, error: Pick<HubError, "code">, machine: string): Failure => {
-  const not = action === "save" ? "Not saved" : action === "fill" ? "Not filled in" : action === "dismiss" ? "Not dismissed" : action === "approve" ? "Not approved" : "Not denied";
+export const failureLine = (action: Action, error: Pick<HubError, "code">, machine: string, words?: string): Failure => {
+  const not = words ?? (action === "save" ? "Not saved" : action === "fill" ? "Not filled in" : action === "dismiss" ? "Not dismissed" : action === "approve" ? "Not approved" : "Not denied");
   switch (error.code) {
     case "offline":
     case "disconnected":

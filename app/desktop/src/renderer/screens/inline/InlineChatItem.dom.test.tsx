@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import data from "../../../../fixtures/inline/items.json";
 import hidden from "../../../../fixtures/inline/hidden.json";
 import integrations from "../../../../fixtures/inline/integrations.json";
@@ -14,7 +14,7 @@ import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
 import { preloadDialog } from "../../ui/primitives/Dialog";
 import { button as dialogButton, click as clickDialog, fakeHub } from "../dom.test-util";
-import { InlineChatItem } from "./InlineChatItem";
+import { InlineChatItem, preloadBotItem } from "./InlineChatItem";
 import { SignInForm } from "./SignInForm";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -285,5 +285,176 @@ describe("an approval whose fields hide or reorder text", () => {
     await click(button("Show command"));
     expect(marks()).toEqual(["⟨U+000D⟩"]);
     expect(one("pre").textContent).toBe("sh -c 'set -e\nrm -rf /srv/app/build⟨U+000D⟩echo cleaning cache'");
+  });
+});
+
+describe("the card a new bot is proposed on", () => {
+  // Its code comes after the first chat's; each test starts once it is there.
+  beforeAll(async () => {
+    await preloadBotItem();
+  });
+  const card = () => one("section");
+  const stage = () => card().dataset["botStage"];
+  const never = () => new Promise<CallOutcome>(() => undefined);
+  const refused = (code: string) => () => Promise.resolve({ ok: false, error: { code, message: "" } } as CallOutcome);
+  const project = (projectId: string, title: string) => ({ projectId, machineId: "devbox", path: "/srv/x", title, gitRemote: null }) as unknown as (typeof snapshot)["snapshot"]["projects"][number];
+  const bots = (projects: (typeof snapshot)["snapshot"]["projects"]): HubFrame => ({ ...snapshot, snapshot: { ...snapshot.snapshot, projects } });
+  const clone = (seq: number, addId: string, phase: string, percent?: number): HubFrame =>
+    ({ t: "event", event: { seq, at: "2026-10-19T10:31:00.000Z", type: "project.clone_progress", machineId: "devbox", summary: "", data: { addId, machineId: "devbox", repo: "acme/docs", phase, ...(percent === undefined ? {} : { percent }) } } }) as unknown as HubFrame;
+  const send = async (hub: { send: (f: HubFrame) => void }, frame: HubFrame) => {
+    await act(async () => {
+      hub.send(frame);
+      await Promise.resolve();
+    });
+  };
+  const projectId = (id: string) => /"projectId": "([^"]+)"/u.exec((item(id) as unknown as { permission: { preview: { input: string } } }).permission.preview.input)?.[1] ?? "";
+
+  it("names what will be made, with the folder and computer behind Details and nothing empty", async () => {
+    await render("Q61");
+    expect(card().getAttribute("aria-label")).toBe("New bot: Garden");
+    expect(host.textContent).toBe("GardenNew botCreateNot nowDetails");
+    await click(button("Details"));
+    await settle();
+    const details = document.body.querySelector("dl");
+    expect([...(details?.querySelectorAll("dt") ?? [])].map((x) => x.textContent)).toEqual(["Name", "Folder", "Starts on", "Open to"]);
+    expect(details?.textContent).toContain("/home/dev/fleetd/projects/garden");
+    // Escape closes Details, and says no to nothing.
+    await press(details ?? host, "Escape");
+    expect(stage()).toBe("waiting");
+  });
+
+  it("shows the repo when there is one", async () => {
+    await render("Q62");
+    expect(host.textContent).toContain("acme/pricing-page");
+  });
+
+  it("shows as being made the moment Create is pressed, once, and keeps the focus", async () => {
+    const hub = await render("Q61", never);
+    button("Create").focus();
+    await click(button("Create"));
+    expect(hub.answers).toEqual([{ requestId: "Q61", decision: "approve" }]);
+    expect(stage()).toBe("creating");
+    expect(has("Create")).toBe(false);
+    expect(one("[role=progressbar]").getAttribute("aria-label")).toBe("Creating Garden");
+    expect(document.activeElement).toBe(card());
+    await press(card(), "Enter");
+    expect(hub.answers).toHaveLength(1);
+  });
+
+  it("shows a failure that arrives before the answer's own reply, and keeps it after", async () => {
+    let reply: (out: CallOutcome) => void = () => undefined;
+    const hub = await render("Q61", () => new Promise<CallOutcome>((resolve) => (reply = resolve)));
+    await click(button("Create"));
+    expect(stage()).toBe("creating");
+    const failed = { ...item("Q61"), state: "failed", note: "The computer has no space left." } as unknown as ChatItem;
+    hub.requests.current = [failed];
+    await act(async () => {
+      root.render(
+        <UiProvider>
+          <DataProvider layer={hub.layer}>
+            <InlineChatItem item={failed} />
+          </DataProvider>
+        </UiProvider>,
+      );
+      await Promise.resolve();
+    });
+    expect(stage()).toBe("failed");
+    await act(async () => {
+      reply({ ok: true, output: { request: failed } } as unknown as CallOutcome);
+      await Promise.resolve();
+    });
+    await settle();
+    expect(stage()).toBe("failed");
+    expect(one("[role=status]").textContent).toBe("Not created");
+    expect(host.textContent).toContain("The computer has no space left.");
+  });
+
+  it("Enter creates and Escape says no; a held key does neither", async () => {
+    const no = await render("Q61", never);
+    await press(card(), "Enter", true);
+    await press(card(), "Escape", true);
+    expect(no.answers).toEqual([]);
+    await press(card(), "Escape");
+    expect(no.answers).toEqual([{ requestId: "Q61", decision: "deny" }]);
+    expect(stage()).toBe("declined");
+    const yes = await render("Q62", never);
+    await press(card(), "Enter");
+    expect(yes.answers).toEqual([{ requestId: "Q62", decision: "approve" }]);
+  });
+
+  it("tells someone who may not create bots so, in place of the buttons", async () => {
+    await render("Q73", refused("forbidden"));
+    await click(button("Create"));
+    await settle();
+    expect(stage()).toBe("waiting");
+    expect(host.textContent).toContain("You can't create bots");
+    expect(has("Create") || has("Try again") || has("Not now")).toBe(false);
+  });
+
+  it("brings the buttons and the focus back when the answer never arrived", async () => {
+    const hub = await render("Q74", refused("timeout"));
+    button("Create").focus();
+    await click(button("Create"));
+    await settle();
+    expect(one("[role=alert]").textContent).toBe("Not created: no answer in time.");
+    expect(document.activeElement).toBe(button("Try again"));
+    await click(button("Try again"));
+    await settle();
+    expect(hub.answers).toHaveLength(2);
+  });
+
+  it("counts its own clone, never backwards", async () => {
+    const hub = await render("Q64");
+    const bar = () => one("[role=progressbar]").getAttribute("aria-valuenow");
+    expect(host.textContent).toContain("Cloning");
+    expect(bar()).toBeNull();
+    await send(hub, clone(20, projectId("Q64"), "receiving", 50));
+    expect(bar()).toBe("40");
+    await send(hub, clone(21, projectId("Q63"), "receiving", 100));
+    expect(bar()).toBe("40");
+    await send(hub, clone(22, projectId("Q64"), "resolving", 0));
+    expect(host.textContent).toContain("Cloning 80%");
+  });
+
+  it("becomes the bot once it is there, and opens it", async () => {
+    window.location.hash = "#/";
+    const hub = await render("Q61");
+    button("Create").focus();
+    await click(button("Create"));
+    await settle();
+    expect(stage()).toBe("creating");
+    await send(hub, bots([project(projectId("Q61"), "Garden")]));
+    expect(stage()).toBe("created");
+    expect(document.activeElement).toBe(button("Open"));
+    await click(button("Open"));
+    expect(window.location.hash).toContain(projectId("Q61"));
+  });
+
+  it("offers no Open for a bot that has since been deleted", async () => {
+    await render("Q66");
+    expect(stage()).toBe("created");
+    expect(has("Open")).toBe(false);
+  });
+
+  it.each([
+    ["Q67", "declined", "Declined"],
+    ["Q68", "withdrawn", "Withdrawn"],
+    ["Q69", "expired", "Expired"],
+    ["Q70", "failed", "Not created"],
+  ])("%s stays a card once it is %s", async (id, at, word) => {
+    await render(id);
+    expect(stage()).toBe(at);
+    expect(one("[role=status]").textContent).toBe(word);
+    expect(has("Create") || has("Open")).toBe(false);
+    if (at === "failed") expect(host.textContent).toContain("The computer is out of disk space.");
+  });
+
+  it("draws no face on a card from before a bot's id was reserved, and marks hidden characters", async () => {
+    const hub = await render("Q75");
+    expect(host.querySelector("[data-bot]")).toBeNull();
+    expect(has("Create")).toBe(true);
+    await hub.show("Q72");
+    expect(host.textContent).toContain("Contains hidden characters");
+    expect(one("[data-hidden]").textContent).toBe("⟨U+202E⟩");
   });
 });

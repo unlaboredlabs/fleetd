@@ -1,0 +1,269 @@
+/* A proposed bot's card: one size in every state, so nothing under it moves when it is answered. */
+.card {
+  container-type: inline-size;
+  position: relative;
+  box-sizing: border-box;
+  display: flex;
+  width: 460px;
+  max-width: 100%;
+  height: 144px;
+  overflow: hidden;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  background: var(--raised);
+}
+.opens {
+  cursor: pointer;
+}
+/* The bot rises from the card's foot, on a tint of its own color. */
+.stage {
+  flex: none;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  width: 152px;
+  background: color-mix(in oklab, var(--raised), var(--bot, var(--text)) 18%);
+  transition: background-color var(--dur-spring) var(--ease-out);
+}
+.stage > * {
+  flex: none;
+  margin-bottom: -27px;
+  transform-origin: 50% 80%;
+}
+.plain {
+  background: color-mix(in oklab, var(--raised), var(--text) 5%);
+}
+/* A card from before bots' ids were reserved: no face is shown that the bot might not get. */
+.stage > .unmade {
+  align-self: center;
+  width: 28px;
+  height: 28px;
+  margin-bottom: 0;
+  color: var(--quiet);
+}
+.side {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  min-width: 0;
+  padding: 14px var(--space-3) var(--space-3) var(--space-4);
+}
+.words {
+  min-width: 0;
+}
+.words p {
+  margin: 0;
+}
+.words .name {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--text);
+  font-size: var(--text-xl);
+  font-weight: var(--weight-strong);
+  line-height: 26px;
+  letter-spacing: -0.015em;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.words .oneLine {
+  -webkit-line-clamp: 1;
+}
+.sub {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  color: var(--quiet);
+  font-size: var(--text-md);
+  line-height: 20px;
+  white-space: nowrap;
+}
+.repo {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  color: var(--text);
+}
+.repoName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.github {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+.note {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--quiet);
+  font-size: var(--text-sm);
+  line-height: 18px;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.note[data-tone="danger"],
+.word[data-tone="danger"] {
+  color: var(--danger);
+}
+.note[data-tone="warning"] {
+  color: var(--warning);
+}
+/* One row as tall as its buttons in every state, Details always at its end. */
+.acts {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  height: var(--control);
+}
+.word {
+  flex: none;
+  color: var(--quiet);
+  font-size: var(--text-sm);
+  line-height: 18px;
+  white-space: nowrap;
+}
+button + .word {
+  margin-left: var(--space-2);
+}
+/* As wide at 9% as at 99%, so the bar beside it stands still. */
+.counted {
+  min-width: 80px;
+  font-variant-numeric: tabular-nums;
+}
+.details {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  margin-left: auto;
+  padding: 2px 0 2px var(--space-2);
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: none;
+  color: var(--quiet);
+  font: inherit;
+  font-size: var(--text-sm);
+  line-height: 18px;
+  cursor: pointer;
+}
+.details:hover,
+.details[data-state="open"] {
+  color: var(--text);
+}
+.details svg {
+  width: 12px;
+  height: 12px;
+}
+/* Shown once it takes a moment: most bots with no repo are there before it would. */
+.bar {
+  flex: 1;
+  height: 3px;
+  min-width: 24px;
+  margin: 0 var(--space-2) 0 var(--space-1);
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--hairline);
+  animation: show 160ms 240ms var(--ease-out) backwards;
+}
+.fill {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--accent-fill);
+  transform-origin: left;
+  transition: transform var(--dur-spring) var(--ease-out);
+}
+.unknown {
+  width: 40%;
+  animation: pass 1.4s ease-in-out infinite;
+}
+@keyframes show {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes pass {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(250%);
+  }
+}
+.facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px 14px;
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: 18px;
+}
+.fact {
+  display: contents;
+}
+.facts dt {
+  color: var(--quiet);
+}
+.facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.heard {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+@container (max-width: 400px) {
+  .stage {
+    width: 104px;
+  }
+  .stage > [data-bot] {
+    margin-right: -20px;
+    margin-left: -20px;
+    transform: scale(0.74);
+  }
+  .side {
+    padding-left: var(--space-3);
+  }
+  .lead {
+    display: none;
+  }
+}
+@container (max-width: 360px) {
+  .stage {
+    width: 72px;
+  }
+  .stage > [data-bot] {
+    margin-right: -34px;
+    margin-left: -34px;
+    transform: scale(0.52);
+  }
+  /* Room for the longest row of buttons, "Try again". */
+  .acts {
+    gap: 0;
+  }
+  .details {
+    padding-left: var(--space-1);
+  }
+}
+/* Nothing passes by: a still, faint bar says it works. */
+@media (prefers-reduced-motion: reduce) {
+  .bar {
+    animation: none;
+  }
+  .unknown {
+    width: 100%;
+    opacity: 0.35;
+    animation: none;
+  }
+}

@@ -8,6 +8,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { eventData, type ChatBlock, type ChatMessage, type HubEventOf } from "../../../shared/contracts";
 import type { HubId } from "../../../shared/hubs";
+import { botLine, proposal } from "../../../shared/proposal";
 import type { DataLayer } from "../../src/data/queries";
 import { CHAT_EVENTS } from "../../src/data/chat-contract";
 import type { ProjectRow } from "../../src/data/selectors";
@@ -72,7 +73,11 @@ export const lineOf = (m: ChatMessage): string | null => {
   if (m.state === "streaming") return null;
   const mine = m.author === "human";
   const item = m.item?.kind;
-  if (item === "command_approval") return "Asks for your approval";
+  if (m.item?.kind === "command_approval") {
+    // A proposed bot's card stays in the chat once answered, and nothing waits on it then.
+    const made = m.item.state === "open" || m.item.permission?.preview === undefined ? undefined : proposal(m.item.permission.preview);
+    return made === undefined ? "Asks for your approval" : botLine(made);
+  }
   if (item === "secret_request") return "Asks for a secret";
   const text = mine ? (replyOf(m.text)?.body ?? m.text) : m.text;
   const parts = m.parts ?? [];
