@@ -316,8 +316,9 @@ export class Desktops extends DesktopSessions implements Screens {
       void installAgentDesktop(this.node.home).catch((e: Error) => console.warn(`agent-desktop not installed yet: ${e.message}`));
     }
     if (enabled(this.config)) {
-      // The encoder's ffmpeg now (~40 MB, once), so the first desktop's first frame doesn't wait for it.
-      if (process.arch === "x64") void ensureFfmpeg(this.node.home).catch((e: Error) => console.warn(`ffmpeg for desktop video not fetched yet: ${e.message}`));
+      // The encoder's ffmpeg now (~40 MB, once), so the first desktop's first frame doesn't wait for it. Never in a
+      // private benchmark, whose clock is running and whose agents open no desktop.
+      if (process.arch === "x64" && !this.sessionsArea()?.offlineBench) void ensureFfmpeg(this.node.home).catch((e: Error) => console.warn(`ffmpeg for desktop video not fetched yet: ${e.message}`));
       // Ask the runtime now, so the next link's hello knows whether containers work.
       const { runtime } = choose(this.config, this.node.home);
       void (runtime ? runtimeAnswers(runtime, true) : Promise.resolve()).then(() => this.refreshCaps());

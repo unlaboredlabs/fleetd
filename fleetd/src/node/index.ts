@@ -521,6 +521,7 @@ export async function startNode(
     desktopStart: (thread: string) => sessions.desktopStart(thread),
     secretsFor: (thread: string) => sessions.secretsFor(thread),
     hasProject: (projectId: string) => sessions.store.project(projectId) !== undefined,
+    offlineBench: sessions.offlineBench,
   }));
   registerAreas(node);
   // The hub's own runner: every session in a box of the first connected provider the hub didn't place it elsewhere in.
