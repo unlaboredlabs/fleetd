@@ -17,7 +17,9 @@ type Identity = Project & {
   generation: string;
   path: string;
 };
-export type BenchState = { generation: string; task?: SessionLaunch["task"]; ready?: boolean };
+/** A failed turn that the session's next dispatch carries on, in the same Codex thread. */
+type Carry = { dispatchId: string; threadId: string };
+export type BenchState = { generation: string; task?: SessionLaunch["task"]; ready?: boolean; carry?: Carry };
 type Receipt = { ok?: boolean; head?: string; treeDigest?: string; gitlinksUnchanged?: boolean };
 type Event = Identity & { event: string; request?: Identity & { reason: Reason; head: string } };
 export const OFFLINE = "offline-native-train-v1";
@@ -123,6 +125,8 @@ export function benchConfig(): BenchConfig | undefined {
 export class BenchTurn {
   readonly dispatchId = crypto.randomUUID();
   alias?: string;
+  carry?: Carry;
+  threadId?: string;
   accepted?: Promise<void>;
   readonly abort = new AbortController();
   awaitingVerifier = false;
@@ -173,8 +177,10 @@ export class BenchTurn {
 }
 
 export function sessionTurn(config: BenchConfig, row: SessionRow, runId = row.summary.latestRun?.id ?? null, attempt?: number) {
-  const state = row.local.bench;
-  if (!state) throw new Error("Unknown Bench workspace generation");
+  if (!row.local.bench) throw new Error("Unknown Bench workspace generation");
+  const { carry, ...state } = row.local.bench;
   const task = state.task && attempt !== undefined ? { ...state.task, attempt } : state.task;
-  return new BenchTurn(config, row.summary.projectId, row.summary.sessionId, runId, row.local.cwd, { ...state, task });
+  const turn = new BenchTurn(config, row.summary.projectId, row.summary.sessionId, runId, row.local.cwd, { ...state, task });
+  turn.carry = carry;
+  return turn;
 }

@@ -92,7 +92,7 @@ The input fields are:
   the signed reservation covered by the series commitment,
   manifest `repoId`, `originalPrompt`, and the ordered, unique `sessionUids` from
   native policy. Pin a workstream such as `W1`, writer branch `fleetd/T1-bench`,
-  and the single Astra medium reviewer roster. Each dispatch needs a fresh UID.
+  and the single Astra medium reviewer roster. Each launch needs a fresh UID.
 - `bootstrap`: fresh high-entropy single-trial bearer (32–256 base64url characters),
   never shared with the model issuer, guest evidence broker or any other trial.
   Deliver all private inputs out of band, not in command lines or logs.
@@ -121,6 +121,15 @@ fixed text. No line or answer holds a token, key, request body or raw error:
 - `node join received`, `node join refused: <code>`, `node enrolled`
 - `ticket unused: expired`, or `closed` when the trial ended first
 - `start refused: certificate`, instead of `ready`, for an own leaf or CA it cannot use
+- `verify refused` or `revision refused`: a request the trial may not make now, such as a
+  second dispatch while the first still runs. It gets a 403, the record gets
+  `callbackRefused {intent}`, and the attempt goes on
+- `controller stopped: <code>`, once, when the attempt ends early: `cancelled`, `deadline`,
+  `node_refused`, `node_unlinked`, `scope_lost`, `client_disconnected`, `request_refused`,
+  `trial_failed`, or a code from the next section
+
+A refused `publish`, a replayed request ID, a request in the wrong phase and a failed owner
+or record still end the attempt.
 
 A refused enrollment answers 403 with `{"refused":"<code>"}` to the holder of the
 bootstrap bearer only. Anyone else gets a bare 403. The code names the check, or
@@ -147,6 +156,49 @@ Join codes are `wrong_address` (Host or URL), `not_open`, `not_websocket`, `tria
 `record_acknowledgement` and `other`. Anyone can dial the link, so join lines stop at
 100 per trial.
 
+### A failed model turn
+
+The product's own code carries it on, with its waits and its words. Codex's own two retry
+settings stay 0. The new turn is a new dispatch in the same session, checkout, generation,
+UID and Codex thread (`thread/resume`), and its only input is the text below.
+
+| Failure | Carried on by | Waits | Run | Input |
+| --- | --- | --- | --- | --- |
+| 503 and other overload, network, a broken stream | The node | 15 s, 30 s, 1 min, then every 2 min, each ±10%, 30 times | Same `runId`, new `alias` | `Continue where you left off.` |
+| 429 | The controller's usage part | Until the reset Codex names, else 1, 2, 5, 10, then every 15 min | New `runId`, null `alias` | `Continue where you left off; the usage limit has reset.` |
+| OpenAI at capacity: a 503 past the node's 30 retries, or "Selected model is at capacity" | The hub's own recovery | 1, 2, 4, 8, then every 15 min, each ±10%, without end | New `runId`, null `alias` | The `task.recover` note |
+| The network or another overload past the node's 30 retries | The hub's own recovery | 15 min, then 60 min, each ±10% | The same | The same |
+| The content filter, once | The hub's own recovery | None | The same | The same |
+
+Codex 0.179.0 passes a `Retry-After` header on in words only, so it isn't a reset it names.
+One 429 parks its own session. Two sessions that hit a limit within ten minutes hold back
+every new turn until one that started afterwards completes, as in the product. The wait
+starts once the failed dispatch is retired at the relay.
+
+The hub's own recovery is the one that ordinary tasks use (`hub/tasks/recovery.ts`), with its
+three recoveries per writer or reviewer; an outage at capacity uses none. Its note is
+`task.recover` in the product's default words, around a `cause`, what the turn was `doing`
+last and the recoveries `used`. The owner accepts exactly the text those three make.
+
+The gate lets a dispatch follow only one that was sent, ended failed, published nothing and
+is confirmed over by the owner's `reconcile`. Its first check is `reuse`; head, tree, uid and
+generation must be the same. The record gets `dispatchFailed {dispatchId,runId,class,
+apiStatus,next,tries}` for every failed turn: `next` is `retry`, `limit`, `recover` or `end`, `tries` the
+dispatches so far. With `recover` it also has `note {cause,doing,used}`. A carried-on dispatch's `stage` and `launchIntent` name the failed one in
+`continues`.
+
+Any other failure ends the attempt at once, with `attemptEnded {code}` in the record:
+
+| Code | When |
+| --- | --- |
+| `turn_auth`, `turn_invalid_request`, `turn_refused`, `turn_other` | The product doesn't carry it on either. Codex names no kind for a plain 400, so that is `turn_other` |
+| `turn_tries_spent` | A turn failed after the runner had counted [64 failed tries](bench_duplex.md) |
+| `review_no_verdict` | A reviewer's turn completed without a verdict |
+| `turn_recoveries_spent` | The product's own recovery gives up too: a second content filter or a third network failure in a row, or no recoveries left |
+| `turn_private_unsupported` | The product would go on in a way the trial can't: after Codex or the node is gone, in a new or compacted thread, or after a turn that never started |
+
+A reviewer whose verdict is in is done, so a turn that breaks off after it isn't carried on.
+
 Only `POST /bench/v1/enroll`, `POST /bench/v1/control` and the signed node link
 `/node/link` are exposed. A nonce-bound pristine QA read and active custody precede
 the one-use join ticket. The broker binds all control requests to the original
@@ -166,7 +218,8 @@ turn and review identifiers, review dispositions and verdict hashes, revision
 and merge records, checkout reconciliation and Git packs. It is not a transcript
 feed or an independent clock. The owner joins `delivered(dispatchId)`
 to that measured input. `reconcile(dispatchId, checks)` must return true after the
-durable turn and both `fresh` and `handoff` checks (`reason,head,treeDigest`);
+durable turn and both its checks, `fresh` (`reuse` for a carried-on dispatch) and `handoff`
+(`reason,head,treeDigest`). It is asked for a failed dispatch too, before its successor;
 it must not wait for driver exit or seal. After fencing and retaining `change-N`,
 `readback-N` and `snapshot-N`, `readback()` returns the timestamp of completed
 independent verification. Only then can `grade(request,pack,signal)` authorize

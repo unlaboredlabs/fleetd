@@ -3,21 +3,57 @@ import { isDeepStrictEqual as same } from "node:util";
 import { check, privateHash, sha256 } from "../bench_git/contract.ts";
 import type { Hub } from "../hub/api/hub.ts";
 import { toThread, toThreadSummary } from "../hub/executor/shell_mapper.ts";
+import { executors } from "../hub/executor/index.ts";
 import { link } from "../hub/link/index.ts";
+import { localUsageKey } from "../hub/model_accounts/index.ts";
+import { prompts } from "../hub/prompts/store.ts";
+import { events } from "../hub/store/events.ts";
 import { store } from "../hub/store/hub_store.ts";
+import { isoMs, parseMs } from "../hub/store/time.ts";
+import { hubTaskPorts } from "../hub/tasks/ports.ts";
+import { doing, recoverFields, recoverNote } from "../hub/tasks/recover_note.ts";
+import { type Action, death, decide, type Kind, RECOVERY_MAX } from "../hub/tasks/recovery.ts";
 import type { BenchTrain } from "../hub/train/bench.ts";
 import type { TasksPort } from "../hub/train/hub_host.ts";
 import { trainArea } from "../hub/train/index.ts";
 import { start } from "../hub/train/loops.ts";
-import type { Change, Task } from "../shared/contracts.ts";
+import { usage } from "../hub/usage/wire.ts";
+import type { Change, HubEvent, HubEventType, Task, TaskRecovery } from "../shared/contracts.ts";
 import { CAP_EXACT_REVIEW } from "../shared/node_link.ts";
-import type { SessionCall, SessionLaunch, SessionOutput } from "../shared/sessions.ts";
+import type { FailureClass, SessionCall, SessionLaunch, SessionOutput } from "../shared/sessions.ts";
 import type { Approval, Authority } from "./authority.ts";
 import { Gate, snapshot } from "./gate.ts";
 
 const root = "/var/lib/fleetd-bench-trial/repo";
 const model = { model: "gpt-6.3-astra", effort: "medium" } as const;
 const writerRules = "Use only the staged local files. Make exactly one clean commit on the assigned branch. Do not fetch, push, open a PR or merge; the protected train publishes your commit.";
+
+const over: HubEventType[] = ["thread.completed", "thread.failed", "thread.interrupted", "thread.usage_limited"];
+/** A node that kept a failed turn to try again sends no end for its run; its first try comes well after this. */
+const endMs = 5000;
+
+type Data = Record<string, unknown>;
+const dataOf = ({ data }: HubEvent) => (data ?? {}) as Data;
+const failureOf = (event: HubEvent) => (dataOf(event).error ?? {}) as { class?: FailureClass };
+
+/** The attempt is over, and why. */
+export class Ended extends Error {
+  constructor(readonly code: string) { super(code); }
+}
+
+/** The failures of a turn the hub's own recovery carries on in its thread. After any other the harness itself is gone. */
+const recovers: Kind[] = ["Overloaded", "Unreachable", "Flagged"];
+
+/** How a turn that isn't carried on ends the attempt. */
+function endCode(kind: Kind, action: Action["kind"] | undefined, cls: FailureClass | undefined, apiStatus: number | undefined) {
+  if (cls === "tries_spent") return "turn_tries_spent";
+  if (kind === "Declined") return "turn_refused";
+  if (recovers.includes(kind) && action === "escalate") return "turn_recoveries_spent";
+  // Here the product goes on in some way this attempt can't, such as a new thread.
+  if (kind !== "Fatal") return "turn_private_unsupported";
+  if (cls === "auth") return "turn_auth";
+  return cls === "invalid_request" || apiStatus === 400 ? "turn_invalid_request" : "turn_other";
+}
 
 export class Scheduler {
   private readonly pending: Task[] = [];
@@ -72,6 +108,7 @@ export class Scheduler {
     }));
     trainArea(hub).train.options.autoRun = false;
     start(hub);
+    void usage(hub).serve(hub.shutdown.signal);
   }
 
   private queue(input: Task) {
@@ -88,7 +125,9 @@ export class Scheduler {
 
   private resume(prompt: string) {
     this.prior = this.writer.threadRef!.threadId;
-    this.writer = this.queue({ ...this.writer, prompt, attempt: this.writer.attempt + 1 });
+    // As in the product, a message keeps the count of recoveries used, and forgets the last failure.
+    const { signature: _s, resumedAt: _r, ...kept } = this.writer.recovery ?? {};
+    this.writer = this.queue({ ...this.writer, ...(this.writer.recovery ? { recovery: kept as TaskRecovery } : {}), prompt, attempt: this.writer.attempt + 1 });
     return this.writer;
   }
 
@@ -135,15 +174,18 @@ export class Scheduler {
     }
     const intent = await this.authority.record("dispatchIntent", { taskId, attempt, sessionId, runId, head, uid,
       launchSha256: privateHash(launch), packSha256: copy.pack.sha256 });
-    const gate = this.gate = new Gate(this.bench, this.authority, launch, copy, uid, this.revision, this.consume);
-    const result = await this.call({ op: "launch", ...launch });
+    await this.clear(machineId, this.hub.shutdown.signal);
+    const gate = this.gate = new Gate(this.bench, this.authority, launch, copy, uid, this.revision, this.consume,
+      (run, n) => this.retrying(sessionId, run, n));
+    const from = events(this.hub).head();
+    const result = await this.turnCall({ op: "launch", ...launch });
     check(result.kind === "launched");
     const { summary } = result;
     check(summary.model === model.model && summary.effort === model.effort && summary.sessionId === sessionId &&
       summary.projectId === projectId && summary.latestRun?.id === runId &&
       summary.worktreePath === `/home/fleetd-bench/.bench-vm-node/worktrees/${projectId}/${sessionId}`);
     store(this.hub).threadUpsert({ thread: toThread(toThreadSummary(machineId, summary, undefined, new Date().toISOString())) });
-    await gate.reconcile();
+    await this.follow(gate, task, runId, from);
     this.gate = undefined;
     await this.authority.record("dispatchReconciled", { intent });
     if (writer) this.revision++;
@@ -153,6 +195,113 @@ export class Scheduler {
       await reviews.handle({ seq: 0, eventType: "review.verdict", data: { taskId } });
       await reviews.posted();
       this.hub.db.conn.run("UPDATE tasks SET state='done', data=json_set(data,'$.state','done') WHERE n=?", [Number(taskId.slice(1))]);
+    }
+  }
+
+  /** Waits, as a new task does, while a limit two agents hit holds back every new turn. */
+  private async clear(machineId: string, signal: AbortSignal) {
+    const log = events(this.hub);
+    for (;;) {
+      const cursor = log.head();
+      this.authority.live();
+      if (!usage(this.hub).gateFor(machineId, localUsageKey(model.model))) return;
+      await log.wait({ cursor, types: ["usage.resumed", "thread.started"], machineId, timeoutSec: 3600 }, signal);
+    }
+  }
+
+  /** A turn that can't even start has no failure of the model's to go by. */
+  private turnCall(call: SessionCall) {
+    return this.call(call).catch(async error => {
+      this.authority.live();
+      await this.end("turn_private_unsupported");
+      throw error;
+    });
+  }
+
+  private async end(code: string): Promise<never> {
+    await this.authority.record("attemptEnded", { code });
+    throw new Ended(code);
+  }
+
+  /** The node's own note that it tries `runId` again, for the `n`th time. */
+  private async retrying(sessionId: string, runId: string, n: number) {
+    const { machineId } = this.identity.project;
+    const answer = await link(this.hub).commands.sessionCall(machineId, { op: "read_item", sessionId, itemId: `node-retry-${runId}-${n}` }, 30);
+    const { ok } = answer.result as { ok?: SessionOutput };
+    return ok?.kind === "item" && ok.item.kind.type === "node_retry" ? ok.item.kind.reason : undefined;
+  }
+
+  /** The thread's next event of `types` after `cursor` that `wanted` accepts. */
+  private async next(cursor: number, types: HubEventType[], wanted: (event: HubEvent) => boolean, timeoutMs = Infinity) {
+    const { hub } = this;
+    const { machineId } = this.identity.project;
+    const until = hub.clock.now() + timeoutMs;
+    for (;;) {
+      this.authority.live();
+      const timeoutSec = Math.min(3600, (until - hub.clock.now()) / 1000);
+      if (timeoutSec <= 0) return;
+      const page = await events(hub).wait({ cursor, types, machineId, timeoutSec }, hub.shutdown.signal);
+      const event = page.events.find(wanted);
+      if (event) return event;
+      cursor = page.cursor;
+    }
+  }
+
+  /** Follows a turn until it has done its work, carrying it on after a limit or by the hub's own recovery as the product does. */
+  private async follow(gate: Gate, task: Task, runId: string, cursor: number) {
+    const { hub } = this;
+    const thread = task.threadRef!;
+    const { taskId, attempt } = task;
+    const { machineId, threadId: sessionId } = thread;
+    const writer = task.kind === "write";
+    const verdict = (event: HubEvent) => event.type === "review.verdict" && dataOf(event).taskId === taskId;
+    for (;;) {
+      const ended = (event: HubEvent) => over.includes(event.type) && event.threadId === sessionId && dataOf(event).runId === runId;
+      const event = await Promise.race([
+        ...(writer ? [gate.published.promise] : []),
+        this.next(cursor, writer ? over : [...over, "review.verdict"], event => ended(event) || !writer && verdict(event)),
+      ]);
+      if (!event || verdict(event)) {
+        await gate.reconcile();
+        // Its verdict is in, so a turn that broke off after it isn't tried again.
+        if (event && !await this.next(cursor, over, ended, endMs)) await this.call({ op: "interrupt", sessionId });
+        return;
+      }
+      if (event.type === "thread.completed") await this.end(writer ? "turn_private_unsupported" : "review_no_verdict");
+      const { class: cls = "other" } = failureOf(event);
+      const apiStatus = executors(hub).tracked(thread)?.apiStatus;
+      const limited = event.type === "thread.usage_limited";
+      let text: string;
+      cursor = event.seq;
+      if (limited) {
+        await gate.ended({ class: cls, apiStatus }, "limit");
+        const resumed = await this.next(cursor, ["usage.resumed"], resume =>
+          ((dataOf(resume).threads ?? []) as { threadId: string; limitSeq: number }[]).some(item => item.threadId === sessionId && item.limitSeq === event.seq));
+        cursor = resumed!.seq;
+        text = prompts(hub.db).forThread(machineId, sessionId).render("usage.continue", {});
+      } else {
+        const died = (last?: string) => death(event.type, dataOf(event), machineId, last);
+        const { kind } = died();
+        const stop = async (action?: Action) => {
+          await gate.ended({ class: cls, apiStatus }, "end");
+          return this.end(endCode(kind, action?.kind, cls, apiStatus));
+        };
+        if (!recovers.includes(kind) || !gate.sent) return stop();
+        const last = (await hubTaskPorts(hub).actionTexts(thread, 1))[0]?.[0];
+        const action = decide(died(last), task.recovery, false, hub.clock.now(), Math.random(), RECOVERY_MAX);
+        if (action.kind !== "resume" || action.recovery.mode !== "resume") return stop(action);
+        const { nextAt, ...recovery } = action.recovery;
+        const note = recoverFields(recovery, doing(hub, thread, last));
+        await gate.ended({ class: cls, apiStatus }, "recover", note);
+        await this.next(cursor, over, () => false, parseMs(nextAt!)! - hub.clock.now());
+        await this.clear(machineId, hub.shutdown.signal);
+        task.recovery = { ...recovery, resumedAt: isoMs(hub.clock.now()) };
+        text = recoverNote(hub, thread, note);
+      }
+      runId = crypto.randomUUID();
+      gate.resume(runId, text);
+      const sent = await this.turnCall({ op: "send", sessionId, runId, text, taskAttempt: attempt });
+      check(sent.kind === "sent");
     }
   }
 

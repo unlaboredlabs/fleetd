@@ -81,6 +81,7 @@ import { starterPresent } from "../leads/order_account.ts";
 import { agentBrief, proofSteps } from "../leads/steps.ts";
 import { stepsPart } from "../reviews/screens_rules.ts";
 import { KeptSteps } from "./steps_kept.ts";
+import { doing, recoverFields, recoverNote } from "./recover_note.ts";
 import * as recovery from "./recovery.ts";
 import {
   branchFor,
@@ -1036,10 +1037,10 @@ export class Tasks {
     const { stored } = start;
     const task = stored.task;
     // What the dead run did last and what its worktree was last rebuilt from: read before the resume adds to them.
-    let doing = "";
+    let did = "";
     let rebuiltBefore: Rebuilt | undefined;
     if (task.threadRef && start.recovering) {
-      doing = await this.lastDoing(task.threadRef);
+      did = await this.lastDoing(task.threadRef);
       rebuiltBefore = this.ports.recreatedFrom(task.threadRef);
     }
     // What the recovery says goes first, then anything sent into the gap.
@@ -1069,7 +1070,7 @@ export class Tasks {
         // A full context compacts first; the note and anything sent meanwhile follow once that run completed.
         const message = start.compact
           ? COMPACT
-          : pending(start.recovering && task.recovery ? this.recoverNote(thread, task.recovery, doing) : undefined);
+          : pending(start.recovering && task.recovery ? recoverNote(this.hub, thread, recoverFields(task.recovery, did)) : undefined);
         if (!start.compact && !stored.monitorRunId) steer = this.ports.takeHeld(task.taskId, thread, id, message);
         if (steer) await this.ports.sendSteer(thread, message, id, steer, task.attempt);
         else await this.ports.send(thread, message, id, task.attempt);
@@ -1095,7 +1096,7 @@ export class Tasks {
     } finally {
       if (endHandoff) this.tryDb(endHandoff);
     }
-    return { started, doing, ...(rebuiltBefore ? { rebuiltBefore } : {}) };
+    return { started, doing: did, ...(rebuiltBefore ? { rebuiltBefore } : {}) };
   }
 
   /** A start's last part, under the lock: the task as the node's answer leaves it. */
@@ -1204,22 +1205,12 @@ export class Tasks {
 
   /** The thread's last action, else its headline: what a dead run was doing. */
   private async lastDoing(thread: ThreadRef): Promise<string> {
-    return this.doing(thread, await this.lastAction(thread));
+    return doing(this.hub, thread, await this.lastAction(thread));
   }
 
   private async lastAction(thread: ThreadRef): Promise<string | undefined> {
     const actions = await this.bounded(this.ports.actionTexts(thread, 1));
     return actions?.[0]?.[0];
-  }
-
-  /** `last`, the thread's last action, else its headline. */
-  private doing(thread: ThreadRef, last: string | undefined): string {
-    let d = last;
-    if (d === undefined) {
-      const headline = this.tryDb(() => store(this.hub).threadGet(thread))?.thread.headline.trim();
-      if (headline) d = headline;
-    }
-    return d === undefined ? "nothing it said" : oneLine(d, 200);
   }
 
   /** FIFO over every project's queue; each task is tried once. Call with the lock held. */
@@ -1676,13 +1667,6 @@ export class Tasks {
     return movedMachine
       ? `${rendered}\n\n${recovery.machineMoveNotice(thread.machineId, targetMachine, branch, moveCommitState)}`
       : rendered;
-  }
-
-  /** The `task.recover` note a resume starts with: why the run ended and what it was doing. */
-  private recoverNote(thread: ThreadRef, rec: TaskRecovery, doing: string): string {
-    return prompts(this.hub.db)
-      .forThread(thread.machineId, thread.threadId)
-      .render("task.recover", { cause: rec.lastCauseText, doing, used: recovery.used(rec) });
   }
 
   /**

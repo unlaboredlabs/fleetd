@@ -17,7 +17,8 @@ import time
 import uuid
 
 from bench_native_host import encoded, host, sha
-from bench_native_linux import Parent, boot_ms, digest, group, image_digest, private_runtime, require, service, stop, trusted
+from bench_native_linux import (Parent, boot_ms, digest, drop_store, group, image_digest, private_runtime, require,
+                                service, session_store, stop, trusted)
 
 
 PROFILE = 'offline-native-train-v1'
@@ -77,6 +78,7 @@ class Trial:
         require(len(set(policy['sessionUids'])) == len(policy['sessionUids']) and
                 all(type(uid) is int and uid > 0 and uid not in users | groups for uid in policy['sessionUids']), 'invalid session UIDs')
         self.sessions = {}
+        self.stores = set()
         self.lock = dict(trialId=manifest['trialId'], mode='native', scope=parent.scope,
                          networkSha256=manifest['integrity']['networkSha256'], relayId=manifest['integrity']['relayId'])
 
@@ -166,8 +168,34 @@ class Trial:
                 child.kill()
                 child.wait(timeout=1)
 
-    def revision(self, op, identity, work):
-        answer = self.request('revision', dict(identity, op=op, workPath=str(work)))
+    def store(self, generation, uid, kept):
+        """The home and /tmp of a dispatch: the failed one's, when it carries that one on, else empty."""
+        store = self.runtime / f'session-{generation}'
+        if not kept:
+            self.release(generation)
+            session_store(store, uid, uid)
+            self.stores.add(generation)
+        require(generation in self.stores, 'nothing kept of the failed turn')
+        return store
+
+    def release(self, generation):
+        if generation in self.stores:
+            drop_store(self.runtime / f'session-{generation}')
+            self.stores.discard(generation)
+
+    def carried(self, event, identity, key):
+        """The failed dispatch this one carries on, once, as the same turn of the same session."""
+        dispatch = event['continues']
+        failed = self.turns.get(dispatch, {})
+        kept = lambda each: {field: value for field, value in each.items() if field not in ('dispatchId', 'runId', 'alias')}
+        require(failed.get('status') == 'failed' and not failed.get('continued') and failed.get('thread') and
+                self.generations.get(key) == failed['identity'] and kept(failed['identity']) == kept(identity),
+                'no failed turn to carry on')
+        failed['continued'] = True
+        return dict(continues=dispatch, resumes=failed['thread'])
+
+    def revision(self, op, identity, work, **carried):
+        answer = self.request('revision', dict(identity, op=op, workPath=str(work), **carried))
         revision = approved(answer, identity['head'] if op == 'stage' else None)
         require(op != 'stage' or revision['treeDigest'] == identity['treeDigest'], 'different staged tree')
         self.emit({**identity, **revision, 'event': 'workStaged' if op == 'stage' else 'revisionPublished'})
@@ -197,7 +225,8 @@ class Trial:
             work = BASE / 'sessions' / str(uid) / 'work'
             identity = {**identity, **turn['verified'], 'uid': uid, 'role': event['role'],
                         'review': event['review'], 'writer': event['writer']}
-            revision = self.revision('stage', identity, work)
+            carried = {key: turn[key] for key in ('continues',) if key in turn}
+            revision = self.revision('stage', identity, work, **carried)
             workspace(work, self.accounts['qa'].pw_uid, uid)
             result = host(self, connection, event, {**identity, **revision}, work, uid)
         finally:
@@ -227,7 +256,8 @@ class Trial:
             with self.admission:
                 require(dispatch not in self.turns and generation not in self.active and
                         identity['sessionId'] not in self.active.values(), 'busy or repeated dispatch')
-                self.turns[dispatch] = dict(state='intent', identity=identity)
+                carried = self.carried(event, identity, key) if 'continues' in event else {}
+                self.turns[dispatch] = dict(carried, state='intent', identity=identity)
                 self.generations[key] = identity
             self.emit(event)
             return {'ok': True}
@@ -243,7 +273,7 @@ class Trial:
                     and ((turn['state'] == 'intent' and reason in ('fresh', 'reuse', 'takeover')) or
                          (turn['state'] == 'verified' and reason == 'handoff')), 'misordered verification')
             self.emit(event)
-            answer = self.request('verify', request)
+            answer = self.request('verify', dict(request, dispatchId=dispatch))
             turn.update(state='check', reason=reason, verified=approved(answer, request['head']))
             return answer
         if name == 'verified':
@@ -403,6 +433,9 @@ class Trial:
                 self.watch_node(self.last)
             for process in processes:
                 process.poll()
+            for generation in list(self.stores):
+                with suppress(Exception):
+                    self.release(generation)
 
 
 def run_native(cgroup, manifest, journal, deadline, cancelled, authorization=None):

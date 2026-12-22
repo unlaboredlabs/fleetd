@@ -4,7 +4,7 @@ import { assertPrivateAssignment, privateHash, provisionPrivateGit, type Private
 import type { BenchAssignment, BenchSeal, BenchSupervisor } from "../hub/train/bench.ts";
 import { requireBench } from "../hub/train/bench_store.ts";
 import type { Change } from "../shared/contracts.ts";
-import { Approval } from "./approval.ts";
+import { Approval, textInput } from "./approval.ts";
 import { pin, retireTrial, type Custody } from "./custody.ts";
 import { checkGrade, repairPrompt, type Grade, type GradeRequest } from "./grade.ts";
 import { inspectLanding, type Submission } from "./landing.ts";
@@ -15,7 +15,7 @@ export type TrialHost = Omit<BenchSupervisor, "verify" | "witness"> & {
   verify(identity: PrivateAssignment, seal?: BenchSeal): Promise<boolean>;
   witness(identity: PrivateAssignment, key: Parameters<BenchSupervisor["witness"]>[1]): ReturnType<BenchSupervisor["witness"]>;
 };
-export type CheckoutCheck = { reason: "fresh" | "handoff"; head: string; treeDigest: string };
+export type CheckoutCheck = { reason: "fresh" | "reuse" | "handoff"; head: string; treeDigest: string };
 export type TrialOptions = Pick<PrivateGitOptions, "directory" | "identity" | "cert" | "key" | "rootPack"> & {
   host: TrialHost; custody: Custody; sink: EvidenceSink; originalPrompt: string;
   grade(request: GradeRequest, snapshot: Uint8Array, signal: AbortSignal): Promise<Grade>;
@@ -42,7 +42,9 @@ export async function startPrivateTrial(options: TrialOptions) {
   let state: Status = "active";
   let service: PrivateGit;
   let current = new Approval(1, identity.base, identity, ledger, reports, changes);
-  let repair: { gradeSha256: string; promptSha256: string; inputSha256: string; dispatchId?: string; measured: Set<string> } | undefined;
+  let repair: { gradeSha256: string; promptSha256: string; inputSha256: string; sent?: { dispatchId: string; inputSha256: string };
+    /** Every dispatch whose delivered text was measured, with its input. */
+    measured: Map<string, string> } | undefined;
   let verifiedRevision = 0;
   let graded: Awaited<ReturnType<typeof submit>> | undefined;
   let busy = false;
@@ -200,12 +202,12 @@ export async function startPrivateTrial(options: TrialOptions) {
       }
       if (["revisionIntent", "pullIntent", "revisionVerified", "mergeIntent", "mergeVerified"].includes(event)) data.branch = branch;
       await journal.retain(`controller-${++controllerRows}`, row);
-      if (repair?.dispatchId) {
-        const { gradeSha256, promptSha256, dispatchId } = repair;
-        requireBench(sha256(Buffer.from(await delivered(dispatchId))) === promptSha256);
+      if (repair?.sent) {
+        const { gradeSha256, promptSha256, sent: { dispatchId, inputSha256 } } = repair;
+        requireBench(textInput(await delivered(dispatchId)) === inputSha256);
         if (!repair.measured.size) await record("repairDelivered", { gradeSha256, promptSha256, dispatchId });
-        repair.measured.add(dispatchId);
-        repair.dispatchId = undefined;
+        repair.measured.set(dispatchId, inputSha256);
+        repair.sent = undefined;
       }
       current.accept(event, data);
       if (event === "sendIntent") {
@@ -214,13 +216,16 @@ export async function startPrivateTrial(options: TrialOptions) {
       }
       if (repair && event === "revisionIntent") {
         const { dispatchId, inputSha256 } = data.turn as Payload;
-        requireBench(typeof dispatchId === "string" && repair.measured.has(dispatchId) && inputSha256 === repair.inputSha256);
+        requireBench(typeof dispatchId === "string" && inputSha256 === repair.measured.get(dispatchId));
         repair = undefined;
       }
       if (repair && event === "sendIntent" && (data.dispatch as Payload).writer === true) {
         const { dispatchId } = data.dispatch as Payload;
-        requireBench(typeof dispatchId === "string" && dispatchId && data.inputSha256 === repair.inputSha256);
-        repair.dispatchId = dispatchId;
+        const { inputSha256 } = data;
+        requireBench(typeof dispatchId === "string" && dispatchId && typeof inputSha256 === "string");
+        const continued = current.continues(dispatchId);
+        requireBench(continued ? repair.measured.has(continued) : inputSha256 === repair.inputSha256);
+        repair.sent = { dispatchId, inputSha256 };
       }
       requireBench(await host.record(structuredClone(row)) === true);
       await record(event, data);
@@ -282,6 +287,8 @@ export async function startPrivateTrial(options: TrialOptions) {
         requireBench(!retiring && row.identitySha256 === journal.identitySha256 && Number.isSafeInteger(row.atMs) &&
           typeof row.event === "string" && row.data && typeof row.data === "object");
         requireBench(same(controls, await custody.measure()));
+        const { dispatchId, note } = row.data as Payload;
+        if (row.event === "dispatchFailed" && note) current.recovers(dispatchId, note);
         return journal.retain(`access-${++accesses}`, structuredClone(row));
       });
     },
@@ -299,12 +306,13 @@ export async function startPrivateTrial(options: TrialOptions) {
     reconcile(dispatchId: string, checks: CheckoutCheck[]) {
       return exclusive(async () => {
         const dispatch = pending.get(dispatchId);
-        requireBench(dispatch && same(checks, ["fresh", "handoff"].map(reason => ({
+        requireBench(dispatch && same(checks, [current.continues(dispatchId) ? "reuse" : "fresh", "handoff"].map(reason => ({
           reason, head: dispatch.head, treeDigest: dispatch.treeDigest,
         }))));
         requireBench(await options.reconcile(dispatchId, structuredClone(checks)) === true);
         await journal.retain(`reconciled-${dispatchId}`, { dispatchId, checks });
         pending.delete(dispatchId);
+        current.reconciled(dispatchId);
         return true as const;
       });
     },
@@ -320,8 +328,8 @@ export async function startPrivateTrial(options: TrialOptions) {
         const { result, gradeSha256 } = await disposition(change);
         requireBench(result.decision === "repairable" && result.nextPromptSha256 && current.number < 4);
         const text = repairPrompt(originalPrompt, result.feedback);
-        repair = { gradeSha256, promptSha256: result.nextPromptSha256, measured: new Set(),
-          inputSha256: privateHash([{ type: "text", text, text_elements: [] }]) };
+        repair = { gradeSha256, promptSha256: result.nextPromptSha256, measured: new Map(),
+          inputSha256: textInput(text) };
         current = new Approval(current.number + 1, result.merged, identity, ledger, reports, changes);
         await begin(result.tree, gradeSha256);
         return { submission: current.number, base: result.merged, baseTree: result.tree, priorGradeSha256: gradeSha256,
