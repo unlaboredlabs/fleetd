@@ -16,6 +16,7 @@ import { mcpServers } from "../../src/hub/mcp_servers/index.ts";
 import { people } from "../../src/hub/people/store.ts";
 import { projectHooks } from "../../src/hub/project_lead/hooks.ts";
 import type { McpServer, McpServersGetOutput, McpTestResult, ProjectRef } from "../../src/shared/contracts.ts";
+import { type GatewayLead, GATEWAY_LEADS, gatewayLead, gatewayRuns } from "../gateway-lead-kit.ts";
 import { refusal } from "../people-kit.ts";
 import { M, OTHER, PROJECT, type VaultHub, vaultHub } from "../vault-kit.ts";
 
@@ -557,6 +558,176 @@ test("sharing a file and inviting people wait too; in YOLO mode everyone's calls
   expect(answers.at(-1)).toEqual({ requestId: "p3", behavior: "allow" });
   for (const agent of ["lead-1", "task-1"]) expect((await use(agent, "gmail_send", MAIL)).isError).toBe(false);
 });
+
+// A lead on Gemini (Antigravity) or OpenAI (Codex) reaches Google through fleetd's gateway: its harness asks leave for
+// the gateway's `call` tool, whose input wraps the Google tool's own (and on Antigravity a `toolSummary` of agy's). The
+// tests below go the whole way: the lead's real session host raises the prompt, the hub answers it as the bot is set,
+// the harness hears the answer, and on a yes the gateway passes the call on to the hub, which looks its approval up.
+function googleLead(model: GatewayLead) {
+  const lead = gatewayLead(model);
+  let n = 0;
+  return {
+    /** The lead calls `tool` with `args`, and its node passes on what its host asks: the person's card, if it became one. */
+    async calls(tool: string, args: Json) {
+      const wrapped = lead.wraps("google", tool, args, `Step ${++n}: ${tool}`);
+      const call = lead.calls(wrapped);
+      const asked = call.asked;
+      const a = approvals(k.hub);
+      if (asked) {
+        const permission = { requestId: asked.requestId, toolName: asked.toolName, summary: asked.summary, input: asked.input };
+        a.deps.nodes.pendingPermission = async () => permission;
+        await onThreadEvent(a, { seq: 1, at: new Date(k.clock.now()).toISOString(), type: "thread.waiting", machineId: M, projectId: "p1", threadId: "lead-1", summary: "", data: { permission } });
+        await checksDone(a);
+      }
+      let heard: "allow" | "deny" | undefined = call.answered;
+      return {
+        asked,
+        card: asked ? a.listQuiet({ kind: "approval" }).find((q) => q.permission?.requestId === asked.requestId) : undefined,
+        /** The person's answer on the card. */
+        async decide(decision: "approve" | "deny") {
+          await k.call(k.ownerDevice, "approval_answer", { requestId: this.card!.requestId, decision });
+          await settle();
+        },
+        /** What the lead's harness has heard for this call: the hub's answer, passed on by its host. */
+        heard() {
+          const said = asked ? answers.find((x) => x.requestId === asked.requestId) : undefined;
+          if (heard === undefined && said) heard = lead.answer(call, said.behavior === "allow");
+          return heard;
+        },
+        /** The gateway runs the call (as asked, or with other arguments): the hub's own Google tool, with what the gateway passes on. */
+        async runs(other?: Json) {
+          const { ran } = await gatewayRuns(other ? lead.wraps("google", tool, other) : wrapped);
+          return use("lead-1", ran!.tool, ran!.arguments as Json);
+        },
+      };
+    },
+  };
+}
+
+for (const model of GATEWAY_LEADS) {
+  test(`a lead on ${model} sends through Google once after a yes on Always, exactly the mail on the card, and never after a no`, async () => {
+    await connected();
+    await mode("ask");
+    service.ran.length = 0;
+    const lead = googleLead(model);
+    const send = await lead.calls("gmail_send", MAIL);
+    // Held: the person has its card, the harness has no answer, and nothing goes out while it waits.
+    expect([send.card?.state, send.heard(), (await send.runs()).isError]).toEqual(["open", undefined, true]);
+    await send.decide("approve");
+    expect(send.heard()).toBe("allow");
+    // The yes was for that mail: it doesn't send another.
+    expect(await send.runs({ ...MAIL, to: ["eve@example.com"] })).toMatchObject({ isError: true, text: expect.stringContaining("needs an approval") });
+    expect(service.ran).toEqual([]);
+    expect(await send.runs()).toEqual({ isError: false, text: expect.any(String) });
+    expect(service.ran.map((r) => [r.tool, r.arguments.recipient_email, r.arguments.subject, r.arguments.body])).toEqual([["GOOGLESUPER_SEND_EMAIL", "bo@example.com", "Hi", "Lunch?"]]);
+    // What the hub was asked about, showed and kept its approval for is the Google tool with that tool's own
+    // arguments: the mail, not the gateway's wrapper around it.
+    expect(send.asked).toEqual({ requestId: expect.any(String), toolName: "mcp__google__gmail_send", input: MAIL, summary: expect.any(String) });
+    expect(send.card?.permission?.preview).toEqual({
+      server: "google",
+      tool: "gmail_send",
+      action: "send",
+      title: expect.any(String),
+      input: JSON.stringify({ body: MAIL.body, subject: MAIL.subject, to: MAIL.to }, null, 2),
+    });
+    // One yes sends once.
+    expect((await send.runs()).isError).toBe(true);
+
+    // The same mail again is asked again, and a no keeps it in: the harness hears the no, and no approval is kept.
+    const again = await lead.calls("gmail_send", MAIL);
+    expect(again.card?.state).toBe("open");
+    await again.decide("deny");
+    expect(again.heard()).toBe("deny");
+    expect((await again.runs()).isError).toBe(true);
+    expect(service.ran.length).toBe(1);
+  });
+
+  test(`a lead on ${model} shares a file, deletes an event and invites people once each after a yes on Always; what it reads and changes for itself runs unasked`, async () => {
+    await connected();
+    await mode("ask");
+    service.ran.length = 0;
+    const lead = googleLead(model);
+    const invite = { title: "Lunch", start: "2026-12-23T12:00:00", end: "2026-12-23T13:00:00", timezone: "Europe/London", guests: ["bo@example.com"] };
+    const { guests: _, ...own } = invite;
+    for (const [tool, args, action] of [
+      ["drive_share", { file_id: "f1", with: "bo@example.com", role: "reader" }, "share"],
+      ["calendar_delete_event", { event_id: "e1" }, "delete"],
+      // An event with guests mails them: what the call carries decides, so it is judged by its own arguments.
+      ["calendar_create_event", invite, "send"],
+    ] as const) {
+      const call = await lead.calls(tool, args);
+      expect([tool, call.card?.state, call.card?.permission?.preview?.action, (await call.runs()).isError]).toEqual([tool, "open", action, true]);
+      await call.decide("approve");
+      expect([tool, call.heard(), (await call.runs()).isError, (await call.runs()).isError]).toEqual([tool, "allow", false, true]);
+      expect([tool, call.asked?.input]).toEqual([tool, args]);
+    }
+    expect(service.ran.map((r) => r.tool)).toEqual(["GOOGLESUPER_CREATE_PERMISSION", "GOOGLESUPER_DELETE_EVENT", "GOOGLESUPER_CREATE_EVENT"]);
+    for (const [tool, args] of [READ, ["calendar_create_event", own]] as const) {
+      const call = await lead.calls(tool, args);
+      expect([tool, call.card, call.heard(), (await call.runs()).isError]).toEqual([tool, undefined, "allow", false]);
+    }
+    expect(service.ran.length).toBe(5);
+  });
+
+  test(`a lead on ${model} on When unsure: the check judges the mail itself, and its go, the person's yes after its ask, and a yes given anyway after its block each send once`, async () => {
+    await connected();
+    await mode("checker");
+    service.ran.length = 0;
+    const lead = googleLead(model);
+    const a = approvals(k.hub);
+    const judged: unknown[] = [];
+    const says = (verdict: "go" | "ask" | "block") => {
+      a.deps.hooks.checkAction = async (_project, _thread, action) => {
+        judged.push([action.tool, action.input]);
+        return { note: { verdict, reason: "Checked" } };
+      };
+    };
+    const sentOnce = async (call: { runs(): Promise<{ isError: boolean }> }) => [(await call.runs()).isError, (await call.runs()).isError];
+    // Go: no card, and it goes out once.
+    says("go");
+    const gone = await lead.calls("gmail_send", MAIL);
+    expect([gone.card, gone.heard(), await sentOnce(gone)]).toEqual([undefined, "allow", [false, true]]);
+    // What ran without the person is written down as the mail it was: the tool, and who it went to.
+    const written = k.hub.db.conn.query<{ data: string }, []>("SELECT data FROM project_auto_approved").all().map((r) => JSON.parse(r.data) as { tool: string; what: string });
+    expect(written.map((w) => [w.tool, w.what])).toEqual([["mcp__google__gmail_send", "`gmail_send` on `google`, to bo@example.com"]]);
+    // Ask: the person's card, and their yes.
+    says("ask");
+    const asked = await lead.calls("gmail_send", MAIL);
+    expect([asked.card?.state, asked.card?.permission?.checker?.verdict, asked.heard()]).toEqual(["open", "ask", undefined]);
+    await asked.decide("approve");
+    expect([asked.heard(), await sentOnce(asked)]).toEqual(["allow", [false, true]]);
+    // Block: refused, with a card the person may approve anyway; then the lead's same call again runs once, with no
+    // second card (agy's own summary of the call differs each time, and is no part of what was approved).
+    says("block");
+    const blocked = await lead.calls("gmail_send", MAIL);
+    expect([blocked.heard(), blocked.card?.permission?.checker?.verdict, (await blocked.runs()).isError]).toEqual(["deny", "block", true]);
+    await blocked.decide("approve");
+    const retried = await lead.calls("gmail_send", MAIL);
+    expect([retried.card, retried.heard(), await sentOnce(retried)]).toEqual([undefined, "allow", [false, true]]);
+    // The check saw the mail each time it judged, never the gateway's wrapper.
+    expect(judged).toEqual([["mcp__google__gmail_send", MAIL], ["mcp__google__gmail_send", MAIL], ["mcp__google__gmail_send", MAIL]]);
+    expect(service.ran.map((r) => r.tool)).toEqual(["GOOGLESUPER_SEND_EMAIL", "GOOGLESUPER_SEND_EMAIL", "GOOGLESUPER_SEND_EMAIL"]);
+  });
+
+  test(`a lead on ${model} on Never sends with no card, and in every setting a mail that carries a key or a tool off the list never goes out`, async () => {
+    await connected();
+    service.ran.length = 0;
+    const lead = googleLead(model);
+    const leaks = { ...MAIL, body: "ghp_0123456789abcdefghijABCDEFGHIJ012345" };
+    for (const m of ["yolo", "ask", "checker"] as const) {
+      await mode(m);
+      const leak = await lead.calls("gmail_send", leaks);
+      expect([m, leak.card, leak.heard(), (await leak.runs()).isError]).toEqual([m, undefined, "deny", true]);
+      const off = await lead.calls("gmail_delete", { message: "m1" });
+      expect([m, off.card, off.heard(), (await off.runs()).isError]).toEqual([m, undefined, "deny", true]);
+    }
+    expect(service.ran).toEqual([]);
+    await mode("yolo");
+    const send = await lead.calls("gmail_send", MAIL);
+    expect([send.card, send.heard(), (await send.runs()).isError]).toEqual([undefined, "allow", false]);
+    expect(service.ran.map((r) => r.tool)).toEqual(["GOOGLESUPER_SEND_EMAIL"]);
+  });
+}
 
 test("nothing off the fixed list runs, whatever the mode, and nothing deletes mail for good", async () => {
   await connected();

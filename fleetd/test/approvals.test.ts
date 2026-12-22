@@ -31,6 +31,7 @@ import { HubDb } from "../src/hub/store/db.ts";
 import { GatedRuns } from "../src/node/gated/index.ts";
 import type { HubEvent, HumanRequest, McpServer, ProjectApprovals, ProjectRef } from "../src/shared/contracts.ts";
 import { inMachineWords } from "../src/shared/sandbox.ts";
+import { GATEWAY_LEADS, gatewayLead, gatewayRuns } from "./gateway-lead-kit.ts";
 import { tempHome } from "./helpers.ts";
 import { PROJECT, testHub } from "./hub-helpers.ts";
 
@@ -896,6 +897,53 @@ test("on Always and When unsure a send through a custom connection waits for the
     await lead.end();
   }
 });
+
+// A lead on Gemini (Antigravity) or OpenAI (Codex) reaches a custom connection through fleetd's gateway (`servers`'
+// `call`, its input wrapping the connection's tool and arguments). From the lead's real session host to what the
+// gateway runs: the hub is asked about, shows and approves the connection's own tool and arguments.
+for (const model of GATEWAY_LEADS) {
+  test(`a lead on ${model} sends through a custom connection once after a yes, the card showing what goes out, and not after a no`, async () => {
+    for (const mode of ["ask", "checker"] as const) {
+      const lead = leadIn(mode);
+      mcpServers(lead.hub).put(customServer("crm"));
+      const host = gatewayLead(model);
+      /** One call of the lead's: what its host asks the hub is asked of it, and the hub's answer goes back to the harness. */
+      const calls = async (tool: string, args: Record<string, unknown>, yes?: boolean) => {
+        const wrapped = host.wraps("crm", tool, args);
+        const call = host.calls(wrapped);
+        let said = await lead.ask(call.asked!.toolName, call.asked!.input as Record<string, unknown>);
+        const card = said ? undefined : lead.cards().findLast((r) => r.state === "open");
+        if (card && yes !== undefined) {
+          await lead.answer(card.requestId, yes);
+          said = lead.answers.at(-1);
+        }
+        const heard = said ? host.answer(call, said.behavior === "allow") : undefined;
+        // On a yes the harness runs the gateway's call, which passes it on to the connection.
+        return { card, heard, ran: heard === "allow" ? (await gatewayRuns(wrapped)).ran : undefined };
+      };
+      const sent = await calls("send_message", SEND, true);
+      // The card is the send itself, and what ran is exactly what it showed: nothing of the gateway's wrapper.
+      expect([mode, sent.card?.permission?.preview]).toEqual([mode, { server: "crm", tool: "send_message", action: "send", title: "Use send_message on crm", input: '{\n  "body": "hi",\n  "to": "ada@example.com"\n}' }]);
+      expect([mode, sent.heard, sent.ran]).toEqual([mode, "allow", { server: "crm", tool: "send_message", arguments: SEND }]);
+      // One yes is one send: the same send again asks again, and a no keeps it in.
+      const refused = await calls("send_message", SEND, false);
+      expect([mode, refused.card?.state, refused.heard, refused.ran]).toEqual([mode, "open", "deny", undefined]);
+      // Sharing and deleting ask the same way, and a read or a plain write runs unasked.
+      for (const [tool, action] of [["share_document", "share"], ["delete_contact", "delete"]] as const) {
+        const held = await calls(tool, { id: "c-1" });
+        expect([mode, tool, held.card?.permission?.preview?.action, held.heard, held.ran]).toEqual([mode, tool, action, undefined, undefined]);
+      }
+      for (const tool of ["get_message", "update_contact"]) {
+        const ran = await calls(tool, { id: "c-1" });
+        expect([mode, tool, ran.card, ran.heard, ran.ran]).toEqual([mode, tool, undefined, "allow", { server: "crm", tool, arguments: { id: "c-1" } }]);
+      }
+      // The connection's own gateway tool is judged by the tool its input names, not by a name in fleetd's wrapper.
+      const inner = await calls("call_tool", { name: "send_email", arguments: SEND });
+      expect([mode, inner.card?.permission?.preview?.action, inner.heard, inner.ran]).toEqual([mode, "send", undefined, undefined]);
+      await lead.end();
+    }
+  });
+}
 
 test("on Always and When unsure a custom connection's reads, plain writes and unknown names run unasked, and so does the shell", async () => {
   for (const mode of ["ask", "checker"] as const) {
