@@ -403,7 +403,7 @@ test("there, a commit status the repo's file names is the PR's CI, though a work
   expect(merges(k)).toEqual(["merge #3"]);
 });
 
-test("what the classic protection required when last read is waited for while the branch doesn't say; a ruleset's old check isn't", async () => {
+test("what the classic protection required when last read is waited for while the branch doesn't say, after a restart too; a ruleset's old check isn't", async () => {
   const k = kit({ ciTimeoutMs: 120_000 });
   const answer = k.gh.answer.bind(k.gh);
   let classic: string[] | undefined = ["integration"];
@@ -411,10 +411,11 @@ test("what the classic protection required when last read is waited for while th
     classic && args.includes(`repos/${REPO}/branches/main`)
       ? { exitCode: 0, stdout: JSON.stringify({ name: "main", protected: true, protection: { enabled: true, required_status_checks: { contexts: classic } } }), stderr: "" }
       : answer(args);
+  let train = k.train;
   const read = async (ruleset: string) => {
     k.gh.required = [ruleset];
     k.clock.ms += 20 * 60_000;
-    const { requiredChecks, requiredComplete } = await k.train.ciConfig(REPO, "main");
+    const { requiredChecks, requiredComplete } = await train.ciConfig(REPO, "main");
     return [requiredChecks, requiredComplete];
   };
   expect(await read("smoke")).toEqual([["integration", "smoke"], true]);
@@ -422,13 +423,20 @@ test("what the classic protection required when last read is waited for while th
   k.gh.unreadable = ["contexts"];
   expect(await read("smoke")).toEqual([["integration", "smoke"], false]);
   expect(await read("unit")).toEqual([["integration", "unit"], false]);
+  train = k.restarted();
+  expect(await read("unit")).toEqual([["integration", "unit"], false]);
   k.gh.runs = () => [check({ name: "unit" })];
   k.pr(3, "fleetd/T3-x", { "x.md": "x\n" });
   await k.enqueue(3);
-  await k.settle();
+  for (let i = 0; i < 4; i++) {
+    k.clock.ms += 61_000;
+    await train.step(REPO);
+  }
   expect(merges(k)).toEqual([]);
   classic = [];
   expect(await read("unit")).toEqual([["unit"], true]);
+  classic = undefined;
+  expect(await read("unit")).toEqual([["unit"], false]);
 });
 
 test("there, a check that fails on main after the merge is still re-run and gets its fix order", async () => {

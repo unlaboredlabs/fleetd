@@ -290,6 +290,18 @@ export class ChangeRecords {
     return this.db.conn.query<TrainSql, []>("SELECT * FROM trains ORDER BY repo").all().map(toTrain);
   }
 
+  /** The checks `base`'s classic protection required when GitHub last listed them. */
+  classicChecks(repo: string, base: string): string[] {
+    const row = this.db.conn.query<{ checks: string }, [string, string]>("SELECT checks FROM train_classic_checks WHERE repo = ?1 AND base = ?2").get(repo.toLowerCase(), base);
+    return row ? (JSON.parse(row.checks) as string[]) : [];
+  }
+
+  keepClassicChecks(repo: string, base: string, checks: string[]): void {
+    if (JSON.stringify(checks) === JSON.stringify(this.classicChecks(repo, base))) return;
+    if (checks.length === 0) this.db.conn.query("DELETE FROM train_classic_checks WHERE repo = ?1 AND base = ?2").run(repo.toLowerCase(), base);
+    else this.db.conn.query("INSERT OR REPLACE INTO train_classic_checks (repo, base, checks) VALUES (?1, ?2, ?3)").run(repo.toLowerCase(), base, JSON.stringify(checks));
+  }
+
   /** Moves the repo's watch past a merge outside the train, so it is reported once. */
   watchPast(repo: string, mergedMs: number): void {
     this.db.conn.query("UPDATE trains SET watch_since_ms = max(watch_since_ms, ?1) WHERE repo = ?2").run(mergedMs, repo.toLowerCase());

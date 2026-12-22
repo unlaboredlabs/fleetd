@@ -1744,11 +1744,9 @@ export class Train {
     }
     try {
       const ci = await this.github.ciConfig(repo, base);
-      if (!ci.requiredComplete) {
-        // What its classic protection required when last read, it still does.
-        ci.classicChecks = this.knownConfigs.get(key)?.classicChecks ?? [];
-        ci.requiredChecks = [...new Set([...ci.classicChecks, ...ci.requiredChecks])];
-      }
+      // What its classic protection required when last listed, before a restart too, it still does.
+      if (ci.requiredComplete) this.records.keepClassicChecks(repo, base, ci.classicChecks);
+      else ci.requiredChecks = [...new Set([...this.records.classicChecks(repo, base), ...ci.requiredChecks])];
       this.ciConfigs.set(key, [now, ci]);
       this.knownConfigs.set(key, ci);
       return ci;
