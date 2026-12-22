@@ -19,7 +19,8 @@ if sys.platform != 'linux' or sys.version_info < (3, 12):
 from bench_native import IDENTITY, PRIVATE_PROFILE, PROFILE, Trial, measured_network, native_profile
 from bench_native_host import Witness, broker_call, complete, encoded, exchange, host, review, sha
 from bench_native_image import build
-from bench_native_linux import Parent, boot_ms, group, harness_env, private_runtime
+from bench_native_linux import CGROUP, Parent, boot_ms, digest, group, harness_env, launch, private_runtime, stop
+from bench_revision import git, seal, stage
 
 
 INITIALIZE = dict(jsonrpc='2.0', id=1, method='initialize', params=dict(protocolVersion='2025-03-26',
@@ -106,6 +107,90 @@ test -z "$(git ls-files --others)"
             with self.assertRaisesRegex(ValueError, 'missing private Git runtime'):
                 private_runtime(root)
 
+    @unittest.skipUnless(os.geteuid() == 0 and os.access(CGROUP, os.W_OK) and Path('/usr/bin/dpkg-query').exists() and
+                         Path('/usr/bin/rg').exists() and os.uname().machine == 'x86_64', 'needs root and the image builder')
+    def test_qa_reads_a_writers_commit_and_no_other_user_reads_its_session(self):
+        qa, writer, other = 999, 61001, 61002
+        self.addCleanup(os.umask, os.umask(0o022))
+        base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        base.chmod(0o755)
+        build(base / 'image', Path('/usr/bin/dash'), Path('/usr/bin/dash'))
+        source, session, scratch = base / 'source', base / str(writer), base / 'scratch'
+        for folder in (source, session, scratch):
+            folder.mkdir()
+        os.chown(scratch, qa, qa)
+        git(source, 'init', '--template=', '-b', 'main')
+        (source / 'file').write_text('before\n')
+        git(source, 'add', 'file')
+        git(source, '-c', 'user.name=Base', '-c', 'user.email=base@example.invalid', 'commit', '-m', 'base')
+        head = git(source, 'rev-parse', 'HEAD').decode().strip()
+        work, branch = session / 'work', 'fleetd/T1-bench'
+        stage(work, git(source, 'pack-objects', '--stdout', '--revs', data=b'HEAD\n'), head, head, [], branch)
+        git(work, 'config', 'core.sharedRepository', 'group')
+        for path in (work, *work.rglob('*')):
+            os.chown(path, qa, writer)
+            path.chmod(0o2770 if path.is_dir() else 0o660)
+
+        def denied(uid, read):
+            child = os.fork()
+            if not child:
+                try:
+                    os.setgroups([])
+                    os.setgid(uid)
+                    os.setuid(uid)
+                    read()
+                    os._exit(0)
+                except PermissionError:
+                    os._exit(13)
+                finally:
+                    os._exit(1)
+            return os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == 13
+
+        # The runner starts the supervisor this way, and everything but the harness keeps it.
+        os.umask(0o077)
+        path = CGROUP / f'bench-test-{os.getpid()}'
+        parent = Parent(path)
+        try:
+            leaf = path / 'work' / 'dispatch'
+            leaf.mkdir()
+            broker = base / 'broker'
+            broker.touch()
+            script = ('cd /work; echo after > file; git commit -qam edit; echo secret > ~/.codex/auth.json; echo secret > ~/note;'
+                      'echo secret > /tmp/note; echo ready; read -r line')
+            plan = dict(uid=writer, gid=writer, root=str(base / 'image'), checkout=str(work), broker=str(broker),
+                        args=['-ec', script], sha256=digest(base / 'image/bin/codex'), env={})
+            process, pidfd, before = launch(leaf, parent.net, plan, lambda: None)
+            os.close(pidfd)
+            self.assertEqual(process.stdout.readline(), b'ready\n')
+            inside = Path(f'/proc/{before["pid"]}/root')
+            home = os.open(inside / 'home', os.O_PATH)
+            self.addCleanup(os.close, home)
+            for name in ('home/.codex/auth.json', 'home/note', 'tmp/note'):
+                self.assertEqual((inside / name).read_text(), 'secret\n')
+            for uid in (qa, other):
+                for name in ('home/note', 'tmp/note'):
+                    self.assertTrue(denied(uid, (inside / name).read_text), (uid, name))
+                # Not even with a handle on the home itself.
+                for name in ('note', '.codex/auth.json'):
+                    self.assertTrue(denied(uid, lambda: os.open(name, os.O_RDONLY, dir_fd=home)), (uid, name))
+            self.assertTrue(denied(other, (work / 'file').read_text))
+            self.assertTrue(denied(other, (work / '.git/refs/heads' / branch).read_text))
+        finally:
+            stop(path, time.monotonic() + 5)
+            process.wait(timeout=5)
+            for folder in sorted((item for item in path.rglob('*') if item.is_dir()), reverse=True):
+                folder.rmdir()
+            path.rmdir()
+            parent.close()
+
+        def export():
+            os.umask(0o077)
+            proof, _ = seal(work, scratch, branch, head, head)
+            (scratch / 'proof').write_text(proof['head'])
+        self.assertFalse(denied(qa, export))
+        self.assertEqual((scratch / 'proof').read_text(), (work / '.git/refs/heads' / branch).read_text().strip())
+        self.assertNotEqual((scratch / 'proof').read_text(), head)
+
     def test_practice_tests_leave_no_untracked_bytecode(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -145,6 +230,38 @@ test -z "$(git ls-files --others)"
         with self.assertRaises(ValueError):
             witness.received(reply)
 
+    def test_a_failed_turn_says_what_it_failed_of(self):
+        for error, expected in [
+                (dict(message='busy', codexErrorInfo=dict(httpConnectionFailed=dict(httpStatusCode=503))),
+                 dict(kind='httpConnectionFailed', status=503)),
+                (dict(message='cut', codexErrorInfo=dict(responseStreamDisconnected=dict(httpStatusCode=None))),
+                 dict(kind='responseStreamDisconnected', status=None)),
+                (dict(message='bad', codexErrorInfo='badRequest'), dict(kind='badRequest', status=None)),
+                (dict(message='odd', codexErrorInfo=None), dict(kind=None, status=None)),
+                (None, dict(kind=None, status=None))]:
+            witness = Witness(assignment())
+            witness.sending(start())
+            witness.received(dict(id=3, result=dict(turn=dict(id='accepted'))))
+            self.assertEqual(witness.received(dict(method='turn/completed', params=dict(
+                threadId='thread', turn=dict(id='accepted', status='failed', error=error)))),
+                dict(event='turnCompleted', turnId='accepted', status='failed', error=expected))
+
+    def test_only_a_carried_on_turn_opens_its_own_earlier_thread(self):
+        first = Witness(assignment())
+        first.sending(dict(method='thread/start'))
+        with self.assertRaisesRegex(ValueError, 'unsupported'):
+            first.sending(dict(method='thread/resume'))
+        for thread in ('thread', 'other'):
+            carried = Witness(assignment(alias='retry'), thread)
+            carried.sending(dict(method='thread/resume'))
+            with self.assertRaisesRegex(ValueError, 'unsupported'):
+                carried.sending(dict(method='thread/start'))
+            if thread == 'thread':
+                carried.sending(start('retry'))
+            else:
+                with self.assertRaisesRegex(ValueError, 'unbound turn'):
+                    carried.sending(start('retry'))
+
     def test_witness_reads_a_real_child_private_protocol_after_ready(self):
         source = '''import json,sys
 json.loads(sys.stdin.readline())
@@ -165,7 +282,7 @@ sys.stdin.readline()
                       approvalsReviewer='user', allowProviderModelFallback=False, serviceTier=None, config=config)
         request = assignment(pid=process.pid, config=config, listenerPort=0,
                              configSha256=sha(dict(config, model_providers=dict(fleetd={}))))
-        trial = Mock(deadline=time.monotonic() + 3, ready={request['dispatchId']})
+        trial = Mock(deadline=time.monotonic() + 3, ready={request['dispatchId']}, turns={request['dispatchId']: {}})
         node, host = socket.socketpair()
         try:
             with node, host, socket.socket(socket.AF_UNIX) as server:
@@ -197,7 +314,7 @@ sys.stdin.readline()
 
     def test_no_rpc_without_send_pin(self):
         request = assignment(pid=42)
-        trial = Mock(deadline=time.monotonic() + 3, ready={request['dispatchId']})
+        trial = Mock(deadline=time.monotonic() + 3, ready={request['dispatchId']}, turns={request['dispatchId']: {}})
         trial.pin.side_effect = ValueError('pin refused')
         for plan in (None, ['private']):
             node, host = socket.socketpair()
@@ -332,6 +449,44 @@ print(json.dumps(dict(id=json.loads(input())['id'], result={})))
                 self.assertTrue(any(json.loads(line).get('id') == 1 and 'result' in json.loads(line)
                                     for line in result.stdout.splitlines()), result.stderr)
 
+    @unittest.skipUnless(shutil.which('unshare'), 'needs Linux namespace tools')
+    def test_the_next_dispatch_finds_the_conversation_but_no_settings_left_in_it(self):
+        child = '''import os, sys
+from pathlib import Path
+import bench_native_linux as linux
+root, store = map(Path, sys.argv[1:3])
+linux.session_mounts(root, os.getuid(), os.getgid(), store)
+first = not (root / 'home/.codex').exists()
+env = linux.harness_env(root)
+codex = Path(env['CODEX_HOME'])
+found = sorted(str(path.relative_to(root)) for name in ('home', 'tmp') for path in (root / name).rglob('*') if path.is_file())
+assert found == ([] if first else ['home/.cache/tool', 'home/.codex/sessions/thread', 'tmp/notes']), found
+for path in (codex / 'sessions/thread', codex / 'rules/allow', codex / 'config.toml', root / 'home/.cache/tool', root / 'tmp/notes'):
+    path.parent.mkdir(exist_ok=True)
+    path.write_text('kept')
+'''
+        program = '''import os, subprocess, sys
+from pathlib import Path
+import bench_native_linux as linux
+root, store, child = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+linux.session_store(store, os.getuid(), os.getgid())
+assert store.stat().st_mode & 0o777 == 0o700
+for _ in range(2):
+    subprocess.run(['unshare', '--mount', '--pid', '--fork', '--mount-proc', sys.executable, '-B', '-c', child, root, store], check=True)
+linux.drop_store(store)
+assert not store.exists()
+'''
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / 'image'
+            for name in ('home', 'tmp', 'proc', 'dev/pts'):
+                (root / name).mkdir(parents=True)
+            (root / 'dev/ptmx').touch()
+            result = subprocess.run(['unshare', '--user', '--map-root-user', '--mount', sys.executable, '-B', '-c', program, root,
+                                     Path(folder) / 'store', child], capture_output=True, timeout=15, cwd=Path(__file__).parent)
+            if result.stderr.startswith(b'unshare:') and b'Operation not permitted' in result.stderr:
+                self.skipTest('user namespaces disabled')
+            self.assertEqual(result.returncode, 0, result.stderr)
+
     @unittest.skipUnless(shutil.which('unshare') and shutil.which('ip'), 'needs Linux namespace tools')
     def test_workload_can_only_reach_loopback(self):
         program = '''import errno, socket, bench_native_linux as linux
@@ -362,6 +517,8 @@ class Closure(unittest.TestCase):
         self.addCleanup(os.close, self.parent.fd)
         self.parent.fenced = False
         self.enterContext(patch('bench_native_linux.trusted'))
+        self.made = self.enterContext(patch('bench_native.session_store'))
+        self.dropped = self.enterContext(patch('bench_native.drop_store'))
         self.enterContext(patch('bench_native.pwd.getpwnam', side_effect=lambda name: Mock(pw_uid=len(name))))
 
     def trial(self, bridge=None):
@@ -484,6 +641,100 @@ class Closure(unittest.TestCase):
         self.parent.fenced = True
         with self.assertRaisesRegex(ValueError, 'fenced'):
             gate('intent', dispatchId=str(uuid.uuid4()))
+
+    def failed(self, trial, **fields):
+        """A dispatch whose turn was accepted and ended failed."""
+        event = assignment(event='intent', **fields)
+        trial.gate(Mock(), event)
+        turn = trial.turns[event['dispatchId']]
+        turn.update(thread='thread', status='failed')
+        return event
+
+    def test_a_continues_naming_another_sessions_another_generations_or_an_already_continued_dispatch_is_refused(self):
+        def carry(event, **fields):
+            return dict(event, dispatchId=str(uuid.uuid4()), alias=str(uuid.uuid4()), continues=event['dispatchId'], **fields)
+
+        trial = self.trial()
+        first = self.failed(trial)
+        for other in (dict(sessionId='other'), dict(generation=str(uuid.uuid4())), dict(path='/elsewhere'), dict(taskId='other'),
+                      dict(attempt=2), dict(continues=str(uuid.uuid4())), dict(continues=None)):
+            with self.subTest(other=other), self.assertRaisesRegex(ValueError, 'no failed turn to carry on'):
+                trial.gate(Mock(), {**carry(first), **other})
+        second = carry(first)
+        trial.gate(Mock(), second)
+        self.assertEqual(self.records[-1], second)
+        for again in (carry(first), carry(second)):
+            with self.assertRaisesRegex(ValueError, 'no failed turn to carry on'):
+                trial.gate(Mock(), again)
+        trial.turns[second['dispatchId']].update(thread='thread', status='completed')
+        with self.assertRaisesRegex(ValueError, 'no failed turn to carry on'):
+            trial.gate(Mock(), carry(second))
+        self.assertEqual(len(self.records), 2)
+
+    def test_the_supervisor_not_the_guest_ties_a_carried_on_dispatch_to_the_failed_one(self):
+        trial = self.trial()
+        trial.runtime = self.parent.path
+        first = self.failed(trial)
+        second = dict(first, dispatchId=str(uuid.uuid4()), alias=str(uuid.uuid4()), continues=first['dispatchId'])
+        trial.gate(Mock(), second)
+        receipt = dict(ok=True, head='a' * 40, treeDigest='b' * 64, gitlinksUnchanged=True)
+        trial.request = Mock(return_value=receipt)
+        identity = {key: second[key] for key in IDENTITY}
+        base = dict(identity, event='check', request={key: value for key, value in identity.items() if key not in ('dispatchId', 'alias')})
+        for reason in ('reuse', 'handoff'):
+            request = dict(base['request'], head=receipt['head'], reason=reason)
+            trial.gate(Mock(), dict(base, request=request))
+            self.assertEqual(trial.request.call_args.args, ('verify', dict(request, dispatchId=second['dispatchId'])))
+            trial.gate(Mock(), dict(identity, **receipt, event='verified', reason=reason))
+        with patch('bench_native.host', return_value={}) as run, patch('bench_native.workspace'):
+            trial.gate(Mock(), dict(identity, event='launch', profile=PROFILE, writer=True, role='worker', review=False))
+            run.assert_called_once()
+        executable, stage = trial.request.call_args.args
+        self.assertEqual((executable, stage['op'], stage['continues'], stage['head']), ('revision', 'stage', first['dispatchId'], receipt['head']))
+        self.assertNotIn('continues', run.call_args.args[3])
+        self.assertEqual(trial.turns[second['dispatchId']]['resumes'], 'thread')
+
+    def test_a_failed_turns_home_stays_until_a_turn_of_its_session_ends_well(self):
+        trial = self.trial()
+        trial.runtime = self.parent.path
+        with self.assertRaisesRegex(ValueError, 'nothing kept'):
+            trial.store('one', 5001, kept=True)
+        store = trial.store('one', 5001, kept=False)
+        self.assertEqual(trial.store('one', 5001, kept=True), store)
+        self.made.assert_called_once_with(store, 5001, 5001)
+        self.dropped.assert_not_called()
+        trial.store('one', 5001, kept=False)
+        self.dropped.assert_called_once_with(store)
+        trial.release('one')
+        trial.release('one')
+        self.assertEqual((self.made.call_count, self.dropped.call_count), (2, 2))
+
+    def test_only_a_failed_turn_says_the_tries_are_spent_after_its_own_calls_are_over(self):
+        for spent, status, said in [(True, 'failed', True), (False, 'failed', False), (True, 'completed', False), (True, 'interrupted', False)]:
+            with self.subTest(spent=spent, status=status):
+                bridge = Mock(spent=False)
+                trial = self.trial(bridge)
+                trial.runtime = self.parent.path
+                trial.policy['args'] = ['app-server']
+                trial.manifest['integrity']['entrypointSha256'] = 'a' * 64
+                self.parent.net = Mock()
+                self.parent.network = Mock(return_value=Mock(getsockname=lambda: ('127.0.0.1', 1234)))
+                (trial.runtime / 'work').mkdir(exist_ok=True)
+                trial.phase = 'running'
+                trial.pin = Mock()
+                bridge.revoke.side_effect = lambda *_: setattr(bridge, 'spent', spent)
+                server = dict(command='/bin/fleetd', args=['agent-mcp', '--role', 'worker'],
+                              env=dict(FLEETD_THREAD_ID='review', FLEETD_NODE_SOCK='/run/broker.sock'))
+                event = assignment(writer=False, model='gpt-6.3-astra', effort='medium', args=['app-server'],
+                                   config=dict(mcp_servers=dict(fleetd=server)))
+                trial.turns[event['dispatchId']] = dict(identity=event)
+                with patch('bench_native_host.launch', return_value=(Mock(), os.open(trial.runtime, os.O_DIRECTORY), dict(pid=42))), \
+                        patch('bench_native_host.exchange', return_value=({}, dict(event='turnCompleted', turnId='turn', status=status), 1)), \
+                        patch('bench_native_host.stop'), patch('bench_native_host.os.chown'):
+                    answer = host(trial, Mock(), event, event, trial.runtime, os.getuid())
+                self.assertEqual(answer, dict(dispatchId=event['dispatchId'], rpc={}, **(dict(spent=True) if said else {})))
+                self.assertEqual(trial.turns[event['dispatchId']]['status'], status)
+                self.assertEqual(event['generation'] in trial.stores, status == 'failed')
 
     def test_disposition_uses_last_dispatch_in_generation_not_checkout_run(self):
         trial = self.trial()

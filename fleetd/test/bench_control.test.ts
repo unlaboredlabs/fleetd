@@ -19,11 +19,12 @@ import { advanceCheckout } from "../src/node/sessions/bench.ts";
 import type { SessionRow } from "../src/node/sessions/store.ts";
 import { ensure } from "../src/node/worktree/index.ts";
 import { CAP_EXACT_REVIEW } from "../src/shared/node_link.ts";
-import type { SessionLaunch } from "../src/shared/sessions.ts";
+import { RETRY_MESSAGE, type MachineEvent, type RunFailure, type SessionLaunch } from "../src/shared/sessions.ts";
 import { privateCertificate } from "./bench_git/fixture.ts";
 import { certificates, loopback, origins } from "./bench_tls.ts";
 import { fixtureControlsSha256, witnessOptions } from "./bench_witness/fixture.ts";
-import { FakeNode, type FakeNodeOptions, nodeKey } from "./fake-node.ts";
+import { LAST, limited, recovered, waited } from "./carried_on.ts";
+import { FakeNode, type FakeNodeOptions, type Frame, nodeKey } from "./fake-node.ts";
 import { memoryHubDb, tempHome } from "./helpers.ts";
 import { GIT_ENV, PROJECT } from "./train_kit.ts";
 
@@ -654,6 +655,10 @@ async function connected(project = PROJECT, bot = [project.machineId, project.pr
   const reviewHashes: unknown[] = [];
   const reviewerDone = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>();
   const accepted = new Map<string, string>();
+  const failedTurns = new Set<string>();
+  const continued = new Set<string>();
+  const rows: { event: string; data: Record<string, unknown> }[] = [];
+  const lines: string[] = [];
   let running = false;
   let trial: Awaited<ReturnType<typeof startPrivateTrial>>;
   cleanup.push(async () => { if (trial && trial.status() !== "closed") { trial.cancel(); await trial.retire(); } home.done(); });
@@ -666,7 +671,8 @@ async function connected(project = PROJECT, bot = [project.machineId, project.pr
     tls: { ...observer, ca, requestCert: true, rejectUnauthorized: true },
     async fetch(request) {
       if (request.method !== "POST" || new URL(request.url).pathname !== "/bench/v1/observe") return new Response(null, { status: 403 });
-      return Response.json({ ...await observe(await request.json() as Observation, request.signal), state: running ? "running" : "starting" });
+      const seen = await observe(await request.json() as Observation, request.signal);
+      return Response.json({ ...seen, state: running ? "running" : "starting", expiresMs: seen.observedAtMs + 60000 });
     },
   });
   cleanup.push(async () => { await observation.stop(true); });
@@ -684,15 +690,21 @@ async function connected(project = PROJECT, bot = [project.machineId, project.pr
       grade: number => ({ passed: number === 2, failedGates: number === 1 ? ["hidden"] : [], blockers: [] }),
     });
     options.reconcile = async (id, checks) => {
-      if (!witnesses.some(turn => turn.dispatchId === id && turn.writer)) await reviewerDone.get(id)!.promise;
-      expect(checks.map(check => check.reason)).toEqual(["fresh", "handoff"]);
+      if (!failedTurns.has(id) && !witnesses.some(turn => turn.dispatchId === id && turn.writer)) await reviewerDone.get(id)!.promise;
+      expect(checks.map(check => check.reason)).toEqual([continued.has(id) ? "reuse" : "fresh", "handoff"]);
       return true;
     };
     trial = await startPrivateTrial(options);
+    const { supervisor } = trial.scoped;
+    const { acknowledge } = supervisor;
+    supervisor.acknowledge = row => {
+      rows.push(row as typeof rows[number]);
+      return acknowledge(row);
+    };
     return trial.scoped;
   });
   cleanup.push(owner.close);
-  const controller = startGuest({ ...guest, approval: pinned, bootstrap });
+  const controller = startGuest({ ...guest, approval: pinned, bootstrap }, line => lines.push(line.slice(line.indexOf(" ") + 1)));
   cleanup.push(async () => { controller.cancel(); await controller.stopped; });
   const host = new URL(guest.trial.origin).host;
   const address = `127.0.0.1:${guest.listen.port}`;
@@ -717,7 +729,7 @@ async function connected(project = PROJECT, bot = [project.machineId, project.pr
   expect(await reply(staged)).toMatchObject({ enrolled: true, base: pinned.assignment.base, lease: null });
   running = true;
   return { control, stageId, controller, owner, trial: trial!, witnesses, accepted, reviewerDone, reviewHashes,
-    commit, git, ref, pack, pinned, machineId, socket, key: joining.key, writer };
+    failedTurns, continued, rows, lines, commit, git, ref, pack, pinned, machineId, socket, key: joining.key, writer };
 }
 
 function sameIdentity(actual: PrivateAssignment, expected: PrivateAssignment) {
@@ -745,6 +757,10 @@ test("HTTPS accepts the full 32 MiB base64 envelope before the phase gate refuse
   expect(await controller.stopped).toBeFalse();
 }, 15000);
 
+const now = () => new Date(Date.now()).toISOString();
+const calls = (op: string, wanted: (call: any) => boolean = () => true) => (frame: Frame) =>
+  frame.t === "session_call" && (frame.call as { op: string }).op === op && wanted(frame.call);
+
 async function dispatched(...bot: Parameters<typeof connected>) {
   const connection = await connected(...bot);
   const { machineId, socket, key, control } = connection;
@@ -754,7 +770,14 @@ async function dispatched(...bot: Parameters<typeof connected>) {
   const upsert = await node.next(frame => frame.t === "session_call" && (frame.call as { op: string }).op === "project_upsert");
   node.send({ t: "session_reply", id: upsert.id, result: { ok: { kind: "done" } } });
   expect((await dispatching).status).toBe(200);
-  return { ...connection, node };
+  const { id } = await node.next(calls("subscribe"));
+  node.send({ t: "session_reply", id, result: { ok: { kind: "done" } } });
+  let seq = 0;
+  const tell = (event: MachineEvent) => node.send({ t: "machine_event", seq: ++seq, at: now(), event });
+  const { projectId, order } = { ...connection.pinned.assignment.project, ...connection.pinned.assignment };
+  tell({ type: "snapshot", projects: [{ projectId, title: order, workspaceRoot: "/repo", updatedAt: now() }], sessions: [] });
+  tell({ type: "caught_up" });
+  return { ...connection, node, tell };
 }
 
 test("a hosted bot's trial joins, stages and launches its writer as bench-runner", async () => {
@@ -795,21 +818,160 @@ test("driver wait survives the default HTTP idle timeout; client cancellation fe
   expect(trial.status()).toBe("held");
 }, 25000);
 
-test("dispatch and wait span an actual blocker, same-PR fix, grade repair and second landing", async () => {
-  const { node, control, commit, git, ref, pack, witnesses, accepted, reviewerDone, reviewHashes, pinned, controller, trial, writer: root } = await dispatched();
+/** How long a whole attempt's next step may take while other test files keep the computer busy. */
+const STEP_MS = 30_000;
+
+/** Time a test moves on, by `step` ms at a time: each step takes with it every timer due by then. The next one waits until
+ * the hub has read what the node sent and the trial's scope is renewed: on a busy computer both would run out otherwise. */
+function movable(rows: { event: string; data: Record<string, unknown> }[], step = 1000) {
+  const real = { now: Date.now, setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout };
+  const timers = new Map<Timer, { due: number; run: () => void }>();
+  let ahead = 0;
+  /** From half its time on, and until the new end has its timer. */
+  const renewing = () => {
+    const end = Number(rows.findLast(({ event }) => event === "observation")!.data.expiresMs);
+    return end - Date.now() <= 30_000 || ![...timers.values()].some(({ due }) => Math.abs(due - end) < 1000);
+  };
+  Date.now = () => real.now() + ahead;
+  globalThis.setTimeout = ((run: (...args: unknown[]) => void, ms = 0, ...args: unknown[]) => {
+    const fire = () => { timers.delete(timer); run(...args); };
+    const timer: Timer = real.setTimeout(fire, ms);
+    timers.set(timer, { due: Date.now() + ms, run: fire });
+    return timer;
+  }) as typeof setTimeout;
+  globalThis.clearTimeout = ((timer: Timer) => { timers.delete(timer); real.clearTimeout(timer); }) as typeof clearTimeout;
+  cleanup.unshift(() => { Object.assign(globalThis, { setTimeout: real.setTimeout, clearTimeout: real.clearTimeout }); Date.now = real.now; });
+  /** Moves on step by step, a sign of life from `node` with each, until `done`; answers how long that was. */
+  return async (node: FakeNode, done: Promise<unknown>) => {
+    const from = Date.now();
+    let over = false, gone = false;
+    void node.closed.then(() => { gone = true; });
+    void done.finally(() => { over = true; }).catch(() => {});
+    while (!over) {
+      ahead += step;
+      node.send({ t: "hb", at: now() });
+      for (const [timer, { due, run }] of [...timers]) {
+        if (due > Date.now() || !timers.has(timer)) continue;
+        real.clearTimeout(timer);
+        run();
+      }
+      await Bun.sleep(20);
+      const read = new Promise(resolve => node.ws.addEventListener("pong", resolve, { once: true }));
+      node.ws.ping();
+      await Promise.race([read, node.closed, done.catch(() => {})]);
+      while (!over && !gone && renewing()) await Bun.sleep(5);
+    }
+    return Date.now() - from;
+  };
+}
+
+const failures = {
+  "503": { class: "overloaded", message: "unexpected status 503 Service Unavailable", apiStatus: 503 },
+  "broken stream": { class: "network", message: "stream disconnected before completion: stream closed before response.completed" },
+  "503 past the node's tries": recovered["503 past the node's tries"].failure,
+  "model at capacity": recovered["model at capacity"].failure,
+  "network failure past the node's tries": recovered["network failure past the node's tries"].failure,
+  "content filter": recovered["content filter"].failure,
+  "429": { class: "rate_limit", message: "exceeded retry limit, last status: 429 Too Many Requests. Try again at 2026-12-22 17:18:37 UTC.", apiStatus: 429 },
+} satisfies Record<string, RunFailure>;
+type Way = keyof typeof failures;
+
+/** Plays the node and its supervisor through one session: `ways` says how its first turns fail, and the next one is up to the caller. */
+async function session(trial: Awaited<ReturnType<typeof dispatched>>, frame: Frame, ways: Way[] = [],
+  pass?: ReturnType<typeof movable>, work?: () => void) {
+  const { node, tell, control, git, ref, accepted, reviewerDone, failedTurns, continued, pinned } = trial;
+  const launch = frame.call as SessionLaunch;
+  const { task, projectId, sessionId, model, effort, prompt, title, exactReview } = launch;
+  const writer = !exactReview;
+  const { taskId, attempt } = task!;
+  const path = `/home/fleetd-bench/.bench-vm-node/worktrees/${projectId}/${sessionId}`;
+  const checkout = { path, parentTaskId: null };
+  const uid = pinned.sessionUids[node.frames.filter(calls("launch")).indexOf(frame)];
+  const generation = crypto.randomUUID();
+  const pin = { argsSha256: sha256("args"), configSha256: sha256("config"), nodeConfigSha256: sha256("node"), listenerPort: 1024 };
+  const summary = (id: string, status: "running" | "completed" | "failed", failure?: RunFailure) => ({ sessionId, projectId, title: title!, model: model!, effort: effort!,
+    runtimeMode: launch.runtimeMode, worktreePath: path, status: status === "running" ? "running" as const : "idle" as const, createdAt: now(), updatedAt: now(),
+    ...(status === "running" ? { activeRunId: id } : {}), latestRun: { id, status, ordinal: 1, ...(failure ? { failure } : {}) } });
+  const waits: number[] = [];
+  const sent: string[] = [];
+  const head = ref("HEAD");
+  const treeDigest = sha256(git(["ls-tree", "-rz", head]));
+  let turn = { runId: launch.runId, alias: null as string | null, text: prompt, continues: undefined as string | undefined };
+  for (let n = 0; ; n++) {
+    const { runId, alias, text, continues } = turn;
+    const dispatchId = crypto.randomUUID();
+    const common = { trialId: enrollment.trialId, repoId: pinned.repoId, projectId, sessionId, taskId, attempt, runId, generation, head };
+    const dispatch = { ...common, dispatchId, alias, role: "worker", writer, review: !writer, treeDigest };
+    const staged = { ...dispatch, ...checkout, gitlinksUnchanged: true, uid, workPath: `/usr/lib/fleetd-bench/sessions/${uid}/work` };
+    const carried = continues ? { continues } : {};
+    if (continues) continued.add(dispatchId);
+    if (!writer) reviewerDone.set(dispatchId, Promise.withResolvers<void>());
+    for (const reason of [continues ? "reuse" : "fresh", "handoff"]) {
+      const verified = await control("verify", { ...common, ...checkout, dispatchId, reason });
+      expect(verified.status).toBe(200);
+      expect(await reply(verified)).toMatchObject({ head, treeDigest });
+    }
+    const stage = await control("revision", { ...staged, ...carried, op: "stage" });
+    expect(stage.status).toBe(200);
+    expect((await reply(stage)).branch).toBe(writer ? pinned.assignment.branch : null);
+    const inputSha256 = privateHash([{ type: "text", text, text_elements: [] }]);
+    for (const intent of [{ op: "launchIntent", ...pin, ...carried }, { op: "sendIntent", inputSha256 }]) {
+      const ack = await control("revision", { ...dispatch, ...checkout, ...intent });
+      expect(ack.status).toBe(200);
+      expect(await reply(ack)).toEqual({ ok: true, dispatchId, ...intent });
+    }
+    accepted.set(dispatchId, text);
+    if (!n) node.send({ t: "session_reply", id: frame.id, result: { ok: { kind: "launched", summary: summary(runId, "running") } } });
+    if (!alias) tell({ type: "session_updated", ...summary(runId, "running") });
+    if (!n) work?.();
+    const way = ways[n];
+    if (!way) return { launch, dispatchId, runId, generation, head, staged, pin, checkout, waits, sent, turn,
+      witness: { ...dispatch, ...pin, profile: pinned.assignment.profile, binding, inputSha256, requestId: 3, threadId: crypto.randomUUID(), turnId: crypto.randomUUID() },
+      over: (status: "completed" | "failed", failure?: RunFailure) => tell({ type: "session_updated", ...summary(runId, status, failure) }) };
+    failedTurns.add(dispatchId);
+    const failure = failures[way];
+    if (way !== "503" && way !== "broken stream") {
+      const before = new Set(node.frames);
+      const next = node.next(frame => !before.has(frame) && calls("send", call => call.sessionId === sessionId)(frame), 5_400_000);
+      // What the hub's own recovery reads to say what the turn did last.
+      if (way !== "429") void node.next(calls("follow", call => call.sessionId === sessionId), 5_400_000).then(({ id }) => node.send({ t: "session_reply", id, result: { ok: {
+        kind: "snapshot", summary: summary(runId, "failed", failure), messages: [], runs: [], truncated: false,
+        items: [{ id: "a1", runId, createdAt: now(), kind: { type: "command", command: LAST } }] } } }), () => {});
+      tell({ type: "session_updated", ...summary(runId, "failed", failure) });
+      waits.push(await pass!(node, next));
+      const { id, call } = await next as { id: string; call: { runId: string; text: string; taskAttempt: number } } & Frame;
+      expect(call.taskAttempt).toBe(attempt);
+      node.send({ t: "session_reply", id, result: { ok: { kind: "sent", runId: call.runId } } });
+      sent.push(call.text);
+      turn = { runId: call.runId, alias: null, text: call.text, continues: dispatchId };
+    } else {
+      const itemId = `node-retry-${runId}-${n + 1}`;
+      void node.next(calls("read_item", call => call.itemId === itemId), STEP_MS).then(({ id }) => node.send({ t: "session_reply", id, result: { ok: { kind: "item",
+        item: { id: itemId, runId, createdAt: now(), kind: { type: "node_retry", attempt: n + 1, of: 30, delayMs: 15000, reason: failure } } } } }));
+      turn = { runId, alias: crypto.randomUUID(), text: RETRY_MESSAGE, continues: dispatchId };
+    }
+  }
+}
+
+type Turn = Awaited<ReturnType<typeof session>>;
+/** What a test does as a session's last turn is under way, or in place of that turn's end; `true` stops the play there. */
+type Steps = Partial<Record<number, { work?(turn: Turn): true; end?(turn: Turn): Promise<void> }>>;
+
+/** Plays a whole trial: a blocker, its fix, a grade's repair and the second landing; `ways` says how each session's first turns fail. */
+async function play(trial: Awaited<ReturnType<typeof dispatched>>, ways: Partial<Record<number, Way[]>> = {}, pass?: ReturnType<typeof movable>, steps: Steps = {}) {
+  const { node, control, commit, git, ref, pack, witnesses, reviewerDone, reviewHashes, pinned, controller, writer: root } = trial;
   const expectedHashes: string[] = [];
   const waiting = control("wait");
-  const sessions = new Set<string>();
+  waiting.catch(() => {});
+  const turns: Turn[] = [];
   let base = pinned.assignment.base;
   let lease: string | null = null;
   let prior: SessionRow | undefined;
   git(["checkout", "--detach", base]);
   for (const [index, writer] of [true, false, true, false, true, false].entries()) {
-    const frame = await node.next(frame => frame.t === "session_call" && (frame.call as { op: string }).op === "launch" &&
-      !sessions.has((frame.call as SessionLaunch).sessionId));
+    const frame = await node.next(calls("launch", call => !turns.some(turn => turn.launch.sessionId === call.sessionId)), STEP_MS);
     const launch = frame.call as SessionLaunch;
-    const { task, projectId, sessionId, runId, model, effort, prompt, title } = launch;
-    sessions.add(sessionId);
+    const { projectId, sessionId, model, effort, prompt, title } = launch;
     expect(!!launch.exactReview).toBe(!writer);
     if (index === 2) {
       expect(prompt).toContain("Missing punctuation");
@@ -826,62 +988,32 @@ test("dispatch and wait span an actual blocker, same-PR fix, grade repair and se
       expect(ref("refs/heads/main")).toBe(base);
       expect(ref(`refs/heads/${pinned.assignment.branch}`)).toBe(launch.benchAdvance!.head);
     }
-    if (index === 4) {
-      git(["checkout", "--detach", base]);
-    }
-    const { taskId, attempt } = task!;
-    const head = ref("HEAD");
-    const treeDigest = sha256(git(["ls-tree", "-rz", head]));
-    const generation = crypto.randomUUID();
-    const dispatchId = crypto.randomUUID();
-    const common = { trialId: enrollment.trialId, repoId: pinned.repoId, projectId, sessionId, taskId, attempt, runId, generation, head };
-    const path = `/home/fleetd-bench/.bench-vm-node/worktrees/${projectId}/${sessionId}`;
-    const checkout = { path, parentTaskId: null };
-    const turn = { ...common, dispatchId, alias: null, role: "worker", writer, review: !writer, treeDigest };
-    const uid = pinned.sessionUids[index];
-    if (!writer) reviewerDone.set(dispatchId, Promise.withResolvers<void>());
-    const work = { ...turn, ...checkout, gitlinksUnchanged: true, uid, workPath: `/usr/lib/fleetd-bench/sessions/${uid}/work` };
-    for (const reason of ["fresh", "handoff"]) {
-      const verified = await control("verify", { ...common, ...checkout, reason });
-      expect(verified.status).toBe(200);
-      expect(await reply(verified)).toMatchObject({ head, treeDigest });
-    }
-    const stage = await control("revision", { ...work, op: "stage" });
-    expect(stage.status).toBe(200);
-    const result = await reply(stage);
-    expect(result.branch).toBe(writer ? pinned.assignment.branch : null);
-    const pin = { argsSha256: sha256("args"), configSha256: sha256("config"), nodeConfigSha256: sha256("node"), listenerPort: 1024 };
-    const inputSha256 = privateHash([{ type: "text", text: prompt, text_elements: [] }]);
-    for (const intent of [{ op: "launchIntent", ...pin }, { op: "sendIntent", inputSha256 }]) {
-      const ack = await control("revision", { ...turn, ...checkout, ...intent });
-      expect(ack.status).toBe(200);
-      expect(await reply(ack)).toEqual({ ok: true, dispatchId, ...intent });
-    }
-    const at = new Date().toISOString();
-    accepted.set(dispatchId, prompt);
-    const summary = { sessionId, projectId, title, model, effort, worktreePath: path, status: "running", activeRunId: runId,
-      latestRun: { id: runId, status: "running" }, createdAt: at, updatedAt: at };
-    node.send({ t: "session_reply", id: frame.id, result: { ok: { kind: "launched", summary } } });
-    const witness = { ...turn, ...pin, profile: pinned.assignment.profile, binding, inputSha256, requestId: 3,
-      threadId: crypto.randomUUID(), turnId: crypto.randomUUID() };
+    if (index === 4) git(["checkout", "--detach", base]);
+    // A writer commits in its first turn, so a turn that carries it on publishes what the failed one left.
+    const text = index === 0 ? "Hello reader" : index === 2 ? "Hello reader." : "Hello, reader!";
+    const done = await session(trial, frame, ways[index], pass, writer ? () => commit(text) : undefined);
+    turns.push(done);
+    if (steps[index]?.work?.(done)) return turns;
+    const { dispatchId, runId, generation, head, staged, pin, checkout: { path }, witness } = done;
+    const { alias } = done.turn;
     if (writer) {
+      const { taskId, attempt } = launch.task!;
       const branch = pinned.assignment.branch;
       const cwd = join(root, "..", sessionId);
       await ensure(root, cwd, branch, head);
       prior = { summary: { sessionId, projectId, title: title!, status: "idle", model: model!, effort: effort!,
-        runtimeMode: launch.runtimeMode, createdAt: at, updatedAt: at }, local: { branch, cwd, workspaceRoot: root,
-        addDirs: [], configDir: root, started: true, bench: { generation, task } } };
+        runtimeMode: launch.runtimeMode, createdAt: now(), updatedAt: now() }, local: { branch, cwd, workspaceRoot: root,
+        addDirs: [], configDir: root, started: true, bench: { generation, task: launch.task } } };
       witnesses.push({ ...witness, writer: true, review: false, event: "turnCompleted", status: "completed" });
-      commit(index === 0 ? "Hello reader" : index === 2 ? "Hello reader." : "Hello, reader!");
       const raw = git(["cat-file", "commit", "HEAD"]);
-      const seal = { taskId, attempt, sessionId, runId, alias: null, generation, dispatch: dispatchId,
+      const seal = { taskId, attempt, sessionId, runId, alias, generation, dispatch: dispatchId,
         revision: index === 2 ? 2 : 1, previous: index === 2 ? head : null,
         checks: "not-configured", head: ref("HEAD"), tree: ref("HEAD^{tree}"), treeDigest: sha256(git(["ls-tree", "-rz", "HEAD"])),
         metadataSha256: sha256(raw.subarray(raw.indexOf("author "))) };
       const bytes = pack();
-      const published = await control("revision", { ...work, op: "publish", configSha256: pin.configSha256, listenerPort: pin.listenerPort,
+      const published = await control("revision", { ...staged, op: "publish", configSha256: pin.configSha256, listenerPort: pin.listenerPort,
         pid: 123, start: "1", leaf: dispatchId, mountNsIno: "2", pidNsIno: "3", netnsIno: "4", checkoutIno: "5", entrypointSha256: sha256("exec") },
-      { proof: { base, branch: pinned.assignment.branch, parent: head, lease, seal },
+      { proof: { base, branch, parent: head, lease, seal },
         pack: { size: bytes.length, data: bytes.toString("base64"), sha256: sha256(bytes) } });
       expect(published.status).toBe(200);
       lease = seal.head;
@@ -895,15 +1027,153 @@ test("dispatch and wait span an actual blocker, same-PR fix, grade repair and se
       expectedHashes.push(sha256(jcs(args)));
       node.send({ t: "lead_call", id: callId, callId, threadId: sessionId, cwd: path,
         call: { op: "review_verdict", ...args } });
-      expect(await node.next(frame => frame.t === "lead_result" && frame.id === callId)).toHaveProperty("result");
+      expect(await node.next(frame => frame.t === "lead_result" && frame.id === callId, STEP_MS)).toHaveProperty("result");
       reviewerDone.get(dispatchId)!.resolve();
     }
+    if (steps[index]?.end) await steps[index].end(done);
+    else done.over("completed");
   }
   expect(await reply(await waiting)).toEqual({ finished: true });
   expect(reviewHashes).toEqual(expectedHashes);
   expect(await controller.stopped).toBeTrue();
+  return turns;
+}
+
+test("dispatch and wait span an actual blocker, same-PR fix, grade repair and second landing", async () => {
+  const connection = await dispatched();
+  const { control, trial } = connection;
+  await play(connection);
   await expect(control("dispatch")).rejects.toThrow();
   const { signal } = trial.scoped.supervisor;
   if (!signal.aborted) await new Promise(resolve => signal.addEventListener("abort", resolve));
   expect(trial.status()).toBe("closed");
 }, 20000);
+
+test.each(["503", "broken stream"] as const)("an attempt whose turns fail of a %s carries each on in its own run, and finishes", async way => {
+  const connection = await dispatched();
+  const turns = await play(connection, { 0: [way, way], 1: [way], 4: [way] });
+  expect(turns.map(({ turn, launch }) => turn.runId === launch.runId)).toEqual(Array(6).fill(true));
+  expect(turns.map(({ turn }) => turn.text === RETRY_MESSAGE)).toEqual([true, true, false, false, true, false]);
+  const { class: cls, ...failure } = failures[way];
+  const apiStatus = "apiStatus" in failure ? failure.apiStatus : null;
+  expect(connection.rows.filter(row => row.event === "dispatchFailed").map(({ data }) => data)).toMatchObject([1, 2, 1, 1].map(tries =>
+    ({ class: cls, apiStatus, next: "retry", tries })));
+  expect(connection.lines.filter(line => /stopped|refused/.test(line))).toEqual([]);
+}, 20000);
+
+test("an attempt whose turns fail of a 429 waits as a parked thread does, goes on in new runs, and finishes", async () => {
+  const connection = await dispatched();
+  const pass = movable(connection.rows);
+  const turns = await play(connection, { 0: ["429", "429"], 4: ["429"] }, pass);
+  const minutes = turns.map(({ waits }) => waits.map(ms => Math.round(ms / 60_000)));
+  expect(minutes).toEqual([limited.minutes, [], [], [], limited.minutes.slice(0, 1), []]);
+  expect(turns[0]!.turn).toMatchObject({ alias: null, text: limited.text });
+  expect(turns[0]!.turn.runId).not.toBe(turns[0]!.launch.runId);
+  expect(connection.rows.filter(row => row.event === "dispatchFailed").map(({ data }) => data)).toMatchObject([1, 2, 1].map(tries =>
+    ({ class: "rate_limit", apiStatus: 429, next: "limit", tries })));
+}, 90_000);
+
+test.each(Object.keys(recovered) as (keyof typeof recovered)[])("a turn that ends on a %s goes on as the hub's own recovery has it, and the attempt finishes", async way => {
+  const connection = await dispatched();
+  const { minutes, texts, failure } = recovered[way];
+  const turns = await play(connection, { 0: minutes.map(() => way) }, movable(connection.rows, minutes[0]! > 2 ? 10_000 : 1000));
+  const { launch, waits, turn, sent } = turns[0]!;
+  expect(sent).toEqual(texts);
+  expect(waits.map((ms, n) => waited(ms, minutes[n]!))).toEqual(minutes.map(() => true));
+  expect(turn.alias).toBeNull();
+  expect(turn.runId).not.toBe(launch.runId);
+  const apiStatus = "apiStatus" in failure ? failure.apiStatus : null;
+  expect(connection.rows.filter(row => row.event === "dispatchFailed").map(({ data }) => data)).toMatchObject(texts.map((_, n) =>
+    ({ class: failure.class, apiStatus, next: "recover", tries: n + 1, note: { doing: LAST } })));
+  expect(connection.lines.filter(line => /stopped|refused/.test(line))).toEqual([]);
+}, 90_000);
+
+test.each([["a second content filter", "content filter", 1], ["a third network failure past the node's tries", "network failure past the node's tries", 2]] as const)(
+  "%s in a row ends the attempt", async (_name, way, tries) => {
+  const connection = await dispatched();
+  const { over } = await session(connection, await connection.node.next(calls("launch")), Array(tries).fill(way), movable(connection.rows, tries > 1 ? 10_000 : 1000));
+  over("failed", recovered[way].failure);
+  expect(await connection.controller.stopped).toBeFalse();
+  expect(connection.lines.at(-1)).toBe("controller stopped: turn_recoveries_spent");
+  expect(connection.rows.at(-1)).toMatchObject({ event: "attemptEnded", data: { code: "turn_recoveries_spent" } });
+}, 90_000);
+
+test("two agents that hit a limit within ten minutes hold back the next agent's turn until one gets through", async () => {
+  const connection = await dispatched();
+  const { node } = connection;
+  const pass = movable(connection.rows);
+  const launches = () => node.frames.filter(calls("launch")).length;
+  const turns = await play(connection, { 0: ["429"], 1: ["429"] }, pass, { 1: { async end({ launch, over }) {
+    const interrupt = node.next(calls("interrupt", call => call.sessionId === launch.sessionId), 3_600_000);
+    await pass(node, interrupt);
+    node.send({ t: "session_reply", id: (await interrupt).id, result: { ok: { kind: "done" } } });
+    await pass(node, Bun.sleep(500));
+    expect(launches()).toBe(2);
+    over("completed");
+  } } });
+  expect(turns.map(({ waits }) => waits.map(ms => Math.round(ms / 60_000)))).toEqual([[1], [1], [], [], [], []]);
+  expect(launches()).toBe(6);
+}, 90_000);
+
+test("a review whose verdict is in isn't carried on when its turn breaks off after it", async () => {
+  const connection = await dispatched();
+  const turns = await play(connection, {}, undefined, { 1: { async end({ over }) { over("failed", failures["503"]); } } });
+  expect(turns).toHaveLength(6);
+  expect(connection.rows.filter(row => row.event === "dispatchFailed")).toEqual([]);
+}, 90_000);
+
+test("a review that ends with no verdict ends the attempt", async () => {
+  const connection = await dispatched();
+  await play(connection, {}, undefined, { 1: { work({ over }) { over("completed"); return true; } } });
+  expect(await connection.controller.stopped).toBeFalse();
+  expect(connection.lines.at(-1)).toBe("controller stopped: review_no_verdict");
+}, 90_000);
+
+/** A turn's failure that ordinary fleetd doesn't carry on in the same thread, and what the attempt ends with. */
+const ends: [string, RunFailure][] = [
+  ["turn_other", { class: "other", message: "Invalid value: input" }],
+  ["turn_invalid_request", { class: "invalid_request", message: "The model's context window is full." }],
+  ["turn_auth", { class: "auth", message: "OpenAI refused the API key this runs on.", apiStatus: 401 }],
+  ["turn_refused", { class: "refused", message: "Codex ended the turn without a final answer. The model may have refused the request." }],
+  ["turn_tries_spent", { class: "tries_spent", message: "exceeded retry limit, last status: 429 Too Many Requests", apiStatus: 429 }],
+  ["turn_private_unsupported", { class: "process_exited", message: "Codex exited with code 1 before the run finished" }],
+];
+test.each(ends)("an attempt ends at once with %s", async (code, failure) => {
+  const connection = await dispatched();
+  const { node, controller, rows, lines } = connection;
+  const { over, dispatchId, runId } = await session(connection, await node.next(calls("launch")));
+  over("failed", failure);
+  expect(await controller.stopped).toBeFalse();
+  expect(lines.at(-1)).toBe(`controller stopped: ${code}`);
+  const { class: cls, apiStatus = null } = failure;
+  expect(rows.slice(-2)).toMatchObject([
+    { event: "dispatchFailed", data: { dispatchId, runId, class: cls, apiStatus, next: "end", tries: 1 } },
+    { event: "attemptEnded", data: { code } }]);
+}, 15000);
+
+test("a dispatch that follows one still running is refused, and the attempt goes on", async () => {
+  const connection = await dispatched();
+  const { node, control, rows, lines } = connection;
+  const turns = await play(connection, {}, undefined, { 0: { work: () => true } });
+  const { staged, checkout, generation, head, dispatchId } = turns[0]!;
+  const { trialId, repoId, projectId, sessionId, taskId, attempt, runId } = staged;
+  const verify = (extra: object) => control("verify", { trialId, repoId, projectId, sessionId, taskId, attempt, runId, generation, head, ...checkout,
+    dispatchId: crypto.randomUUID(), reason: "reuse", ...extra });
+  const asked = node.next(calls("read_item"));
+  const early = verify({});
+  node.send({ t: "session_reply", id: (await asked).id, result: { err: { code: "not_found", message: "No such item" } } });
+  expect((await early).status).toBe(403);
+  for (const wrong of [{ reason: "fresh" }, { runId: crypto.randomUUID() }, { generation: crypto.randomUUID() }, { head: "f".repeat(40) }, { dispatchId, reason: "handoff" }]) {
+    expect((await verify(wrong)).status).toBe(403);
+  }
+  expect(lines.filter(line => line === "verify refused")).toHaveLength(6);
+  expect(rows.filter(row => row.event === "callbackRefused")).toHaveLength(6);
+  expect(rows.filter(row => row.event === "dispatchFailed")).toEqual([]);
+  connection.failedTurns.add(dispatchId);
+  const before = new Set(node.frames);
+  const next = verify({});
+  const { id } = await node.next(frame => !before.has(frame) && calls("read_item", call => call.itemId === `node-retry-${runId}-1`)(frame));
+  node.send({ t: "session_reply", id, result: { ok: { kind: "item", item: { id: "retry", runId, createdAt: now(),
+    kind: { type: "node_retry", attempt: 1, of: 30, delayMs: 15000, reason: failures["503"] } } } } });
+  expect((await next).status).toBe(200);
+}, 15000);

@@ -128,13 +128,11 @@ async function fixture() {
     host.offeredModels = () => [{ id: reviewer.model, name: reviewer.model, company: "openai", efforts: [reviewer.effort], defaultEffort: reviewer.effort }];
     start(hub);
     let revision = 0;
-    const generations = new Map<string, string>();
     async function dispatch(task: Task, callId?: string) {
       const dispatchId = crypto.randomUUID();
       const { taskId, attempt } = task;
       const sessionId = task.threadRef!.threadId;
-      const generation = generations.get(sessionId) ?? crypto.randomUUID();
-      generations.set(sessionId, generation);
+      const generation = crypto.randomUUID();
       const head = git(writer, ["rev-parse", "HEAD"]);
       const treeDigest = hash(bytes(["ls-tree", "-rz", head]));
       const turn = { trialId: identity.trialId, projectId, repoId: "repo", taskId, attempt, sessionId,
@@ -235,6 +233,9 @@ for (const submissions of [1, 2, 4]) test(`private Git: real train blocker, same
     await publish(number === 3 ? dir => {
       writeFileSync(join(dir, "greeting"), "Hello.\n");
       writeFileSync(join(dir, "other"), "fixed\n");
+    } : number === 2 ? dir => {
+      mkdirSync(join(dir, ".github/workflows"), { recursive: true });
+      writeFileSync(join(dir, ".github/workflows/ci.yml"), "on: push\n");
     } : `Hello, reader ${number}.\n`);
     await train.step(slug);
     expect(spawned.at(-1)?.pr).toBe(`${endpoint}/${slug}/pull/${number}`);

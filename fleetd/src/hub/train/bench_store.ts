@@ -38,11 +38,11 @@ async function git(cwd: string, signal: AbortSignal, args: string[], input?: Uin
   return Buffer.from(output);
 }
 
-function links(entries: Buffer): string[] {
+function links(entries: Buffer, workflows = false): string[] {
   const result: string[] = [];
   for (const entry of entries.toString("latin1").split("\0")) {
     const path = entry.slice(entry.indexOf("\t") + 1);
-    requireBench(!/^\.github\/workflows(?:\/|$)/i.test(path));
+    requireBench(workflows || !/^\.github\/workflows(?:\/|$)/i.test(path));
     if (entry.startsWith("160000 ") || path === ".fleetd/pre-push.json") result.push(entry);
   }
   return result;
@@ -80,8 +80,9 @@ export async function withBenchPack<T>(scratch: string, signal: AbortSignal, pac
   }
 }
 
+/** On GitHub a workflow file would run, so only a trial with a Git server of its own may have `workflows`. */
 export async function withBenchStore<T>(scratch: string, signal: AbortSignal, pack: Uint8Array, base: BenchBase,
-  parent: string, revision: BenchRevision, publish: (store: string) => Promise<T>): Promise<T> {
+  parent: string, revision: BenchRevision, workflows: boolean, publish: (store: string) => Promise<T>): Promise<T> {
   requireBench([base.base, base.baseTree, parent, revision.head, revision.tree].every(oid));
   return withBenchPack(scratch, signal, pack, async (read, store) => {
     requireBench((await read("cat-file", "-t", revision.head)).toString() === "commit\n");
@@ -93,7 +94,7 @@ export async function withBenchStore<T>(scratch: string, signal: AbortSignal, pa
     const metadata = commit.subarray(prefix.length);
     requireBench(metadata.toString("latin1").startsWith("author ") && digest(metadata) === revision.metadataSha256);
     const [initial, entries] = await Promise.all([read("ls-tree", "-rz", base.base), read("ls-tree", "-rz", revision.head)]);
-    requireBench(digest(entries) === revision.treeDigest && JSON.stringify(links(initial)) === JSON.stringify(links(entries)));
+    requireBench(digest(entries) === revision.treeDigest && JSON.stringify(links(initial)) === JSON.stringify(links(entries, workflows)));
     return await publish(store);
   });
 }

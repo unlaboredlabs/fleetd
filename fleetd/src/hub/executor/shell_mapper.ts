@@ -143,6 +143,8 @@ export type TrackedThread = {
   /** The steer's run that cut the latest run, if one did. */
   supersededBy?: string;
   keptTurn?: boolean;
+  /** The HTTP status its latest run failed on, if one is known. */
+  apiStatus?: number;
   /** Number of tool calls made during the latest run, if reported. */
   toolCalls?: number;
   usageAccount?: string;
@@ -426,6 +428,7 @@ class Applier {
       ...(session.mcpChange !== undefined ? { mcpSkipped: { change: session.mcpChange, at: session.mcpSkippedAt } } : {}),
       ...(session.latestRun?.supersededBy !== undefined ? { supersededBy: session.latestRun.supersededBy } : {}),
       ...(session.latestRun?.failure?.keptTurn ? { keptTurn: true } : {}),
+      ...(session.latestRun?.failure?.apiStatus !== undefined ? { apiStatus: session.latestRun.failure.apiStatus } : {}),
       ...(session.latestRun?.toolCalls !== undefined ? { toolCalls: session.latestRun.toolCalls } : {}),
       ...(session.usageAccount !== undefined ? { usageAccount: session.usageAccount } : {}),
     };

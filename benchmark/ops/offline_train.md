@@ -47,6 +47,11 @@ local library for the callback, not a network service:
   for reviewers. Keep earlier reviewed heads in the approved lineage. On
   reuse gate the retained checkout again; never overwrite it. The separate
   verifier checks both checkout identity and the required overlays.
+- `keep(work, scratch, pack, base, head, owner, group)` stands in for `stage` when
+  the request names a failed dispatch in `continues`. The checkout, with whatever the
+  failed turn left uncommitted, stays as it is. The receipt comes from the approved pack
+  alone: no Git runs in that folder, which must be a real directory of that owner and
+  group with mode `2770`.
 - After a completed writer turn, `seal(work, scratch, branch, base, parent)`
   reads a clean single commit against the approved predecessor. It requires
   loose writer refs, copies object data into a fresh store, and never invokes
@@ -76,8 +81,9 @@ the callback against its protected assignment and plan, not agent input.
   `launchIntent` pins `argsSha256`, `nodeConfigSha256` (expanded node config),
   `listenerPort` (0 without relay) and `configSha256` (exact config with the
   supervisor's provider and that port). `sendIntent` pins `inputSha256` over
-  the planned final input array including settled history and retry text,
-  before the first RPC. Compare to the independently observed `harnessExec`,
+  the planned final input array, before the first RPC: settled history and the
+  message, or only the continue text of a turn that carries a failed one on. Such a
+  launch also pins `continues`. Compare to the independently observed `harnessExec`,
   `threadConfig` and `turnAccepted`. These hashes use `bench_native_host.sha`:
   sorted compact ASCII-escaped JSON, no NaNs, with a final LF.
 - `BenchSupervisor.witness` must read the durable protected journal under

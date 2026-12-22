@@ -78,7 +78,12 @@ fixtures, not a way to run model work.
   receives the observed exec identity. Both return one JSON object on stdout
   with `ok: true`, full `head`, `treeDigest` and `gitlinksUnchanged: true`.
   Stage must reproduce the verified tree, with no ambient mounts, host links,
-  service sockets or `.codex` overrides. Publish only after dispatch quiescence;
+  service sockets or `.codex` overrides. A stage with `continues`, the failed
+  dispatch this one carries on, finds the folder that dispatch worked in: answer
+  with `keep` ([offline_train.md](offline_train.md)) and change nothing there.
+  Without it, an existing folder is a second writer: refuse. The supervisor adds
+  `dispatchId` to every `verify` request, and takes both from its own record,
+  never from the guest. Publish only after dispatch quiescence;
   the controller must verify protected Git metadata, assignment, clean commit,
   lineage, checks, tree and immutable transfer, and reconcile the trusted
   snapshot for the next turn. Never run workload code in these callbacks.
@@ -151,7 +156,11 @@ model run. The builder is not an installed supervisor module.
 
 Each dispatch starts a fresh protected host for Codex `gpt-6.3-astra` at
 `medium`, including wakes and repairs; the node supplies settled conversation
-context from the same session. Only an assigned reviewer can submit a fixed
+context from the same session. A turn that carries a failed one on resumes that
+turn's Codex thread instead. For it the generation's home and `/tmp` are kept as
+root-private tmpfs mounts from a failed dispatch to the next, and dropped once one
+ends any other way or the trial ends. Of `.codex` only `sessions/` is kept. No
+process of the failed dispatch survives. Only an assigned reviewer can submit a fixed
 `review_verdict` to its own trial. The actual node socket is not served.
 `ready` is acknowledged before send. `harnessExec` records kernel readback;
 `threadConfig` and `turnAccepted` must agree with the separate pre-send pins.
@@ -167,6 +176,14 @@ empty, relay drain and terminal checkpoint. The protected bridge observer
 outlives workload processes for that proof. A local seal does not prove remote
 cleanup or replace independent QA reconciliation of expected dispatches,
 interval, usage, timing, revisions, final checkpoint and exact merged tree.
+
+A failed turn's `turnCompleted` carries `error: {kind,status}`: Codex's own name
+for the error and its HTTP status, each null where Codex gives none, never its
+message. The `intent` of the dispatch that carries it on carries `continues`, the
+failed `dispatchId`. The supervisor refuses one unless that dispatch is the latest
+of the same generation, session, path, task and attempt, completed as failed, and
+isn't carried on already. Every dispatch, failed or not, has its own full set of
+lines, including `workStaged`.
 
 Three journal lines say when things ended. Their `…Ms` fields are whole
 milliseconds since boot, rounded up: the clock of `start` in `harnessExec`,
@@ -191,7 +208,8 @@ missing, and missing means unknown. Lifecycle journals have none of the three:
 there, a round's last two lines stay `commandStarted` and `commandExited`, which
 carry the same start (`startTicks`) and end (`goneMs`).
 
-Focused tests: `python3 -B -m unittest -v test_bench_native` here and
+Focused tests: `python3 -B -m unittest -v test_bench_native` here (also as root on a throwaway Linux machine with
+cgroup v2, for the test under separate user ids) and
 `bun test test/node/bench_gate.test.ts` in `fleetd/`. To also exercise local
 initialization, set `BENCH_TEST_CODEX` and `BENCH_TEST_FLEETD` to absolute
 paths of the trusted test binaries. These are fixtures,

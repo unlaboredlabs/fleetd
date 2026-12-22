@@ -17,11 +17,8 @@ const env = {
 };
 
 function protectedEntries(entries: Buffer) {
-  return entries.toString("latin1").split("\0").filter(entry => {
-    const path = entry.slice(entry.indexOf("\t") + 1);
-    check(!/^\.github\/workflows(?:\/|$)/i.test(path));
-    return entry.startsWith("160000 ") || path === ".fleetd/pre-push.json";
-  }).join("\0");
+  return entries.toString("latin1").split("\0").filter(entry =>
+    entry.startsWith("160000 ") || entry.endsWith("\t.fleetd/pre-push.json")).join("\0");
 }
 
 export class Repository {
@@ -59,7 +56,7 @@ export class Repository {
     await this.import(pack, base, {});
     const root = await this.git(["cat-file", "commit", base]);
     check(root.toString("latin1").startsWith(`tree ${baseTree}\nauthor `));
-    protectedEntries(await this.git(["ls-tree", "-rz", base]));
+    check(!/\t\.github\/workflows(?:\/|\0)/i.test((await this.git(["ls-tree", "-rz", base])).toString("latin1")));
     return Object.fromEntries([main, ...snapshotTags].map(ref => [ref, base]));
   }
 

@@ -40,7 +40,7 @@ async function tree(read: ReadGit, sha: string) {
     const split = row.indexOf("\t");
     const path = row.slice(split + 1);
     const blob = row.slice(split - 40, split);
-    requireBench(oid(blob) && !/^\.github\/workflows(?:\/|$)/i.test(path));
+    requireBench(oid(blob));
     if (path === ".fleetd/train.json" || path === ".fleetd/regenerate.json") requireBench(row.startsWith("100644 blob "));
     entries.set(path, blob);
   }

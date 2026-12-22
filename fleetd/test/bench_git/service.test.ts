@@ -160,13 +160,26 @@ test.each(["identity", "policy", "SPKI", "private key", "expired", "bootstrap ac
     expect(existsSync(directory)).toBe(false);
   });
 
-test.each([".github/workflows/action.yml", ".fleetd/pre-push.json", "gitlink"])("protected tree entry %s", async file => {
+test.each([".fleetd/pre-push.json", "gitlink"])("protected tree entry %s", async file => {
   const { start, options, commit } = fixture();
   const { publisher, observer } = await start();
   const original = await observer.snapshot();
   const change = commit("change", options.identity.base, file);
   await expect(publisher.write({ op: "push", branch, old: null, submission: 1, ...change })).rejects.toThrow();
   expect((await observer.snapshot()).refs).toEqual(original.refs);
+});
+
+test("a workflow file is published like any other, but the starting tree has none", async () => {
+  const { start, options, commit, open, merge } = fixture();
+  const { publisher } = await start();
+  const change = commit("change", options.identity.base, ".github/workflows/action.yml");
+  await publisher.write({ op: "push", branch, old: null, submission: 1, ...change });
+  await publisher.write(open(change.revision.head));
+  expect((await publisher.write(merge(change.revision))).pr?.merged).toBeString();
+  const other = fixture();
+  const root = other.commit("root", undefined, ".github/workflows/action.yml");
+  Object.assign(other.options.identity, { base: root.revision.head, baseTree: root.revision.tree });
+  await expect(provisionPrivateGit({ ...other.options, rootPack: root.pack })).rejects.toThrow();
 });
 
 test("packs require exactly the current ref table", async () => {
