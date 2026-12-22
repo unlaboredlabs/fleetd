@@ -56,11 +56,16 @@ test("an address that names a workspace forwards only a sign-in of that workspac
   const st = returnState(NONCE, WORKSPACE);
   const res = returnResponse(`${at}?code=c-1&state=${st}`);
   expect([res.status, res.headers.get("location")]).toEqual([302, `${WORKSPACE}/oauth/callback?code=c-1&state=${st}`]);
-  // A page mounted elsewhere reads its own path.
+  // A page mounted elsewhere reads its own path, as it is written: with a closing slash, or at the root.
   const own = "https://signin.example/back/";
   expect(returnPageFor(WORKSPACE, own)).toBe(`https://signin.example/back/${part(`${WORKSPACE}/`)}`);
   expect(returnResponse(`${returnPageFor(WORKSPACE, own)}?state=${st}`, own).status).toBe(302);
   expect(returnResponse(`${at}?state=${st}`, own).status).toBe(400);
+  for (const mounted of [own, "https://signin.example/back", "https://signin.example/", "https://signin.example"]) {
+    expect([mounted, returnResponse(`${mounted}?code=c-1&state=${st}`, mounted).headers.get("location")]).toEqual([mounted, `${WORKSPACE}/oauth/callback?code=c-1&state=${st}`]);
+    expect([mounted, returnResponse(`${returnPageFor(WORKSPACE, mounted)}?code=c-1&state=${st}`, mounted).status]).toEqual([mounted, 302]);
+    expect([mounted, returnResponse(`${returnPageFor("http://devbox-2:4790", mounted)}?code=c-1&state=${st}`, mounted).status]).toEqual([mounted, 400]);
+  }
 
   for (const origin of ["https://devbox.tail1234.ts.net", "http://example.com:4790", "http://user:pw@devbox:4790", "http://devbox:4790/elsewhere"]) expect(() => returnPageFor(origin)).toThrow();
   const refusedAt = [

@@ -130,10 +130,12 @@ function refused(title: string, text: string): Response {
  */
 export function returnResponse(url: string | URL, page: string = RETURN_PAGE): Response {
   const u = typeof url === "string" ? new URL(url) : url;
-  const at = new URL(page).pathname.replace(/\/+$/, "");
+  // The page's own path as it is mounted, a closing slash and all; a workspace's part follows one slash.
+  const own = new URL(page).pathname;
+  const at = own.replace(/\/+$/, "");
   // The workspace the address names; none at the address from before.
   let named: string | undefined;
-  if (u.pathname !== at) {
+  if (u.pathname !== own) {
     named = u.pathname.startsWith(`${at}/`) ? namedOrigin(u.pathname.slice(at.length + 1)) : undefined;
     if (named === undefined) return refused("Sign-in failed", "This isn't an address a sign-in comes back to. Start the sign-in again from fleetd.");
   }
