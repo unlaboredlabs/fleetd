@@ -35,6 +35,10 @@ function standIn() {
     ran: [] as { tool: string; arguments: Json; user: string; account: string }[],
     sessions: new Map<string, { user: string; account: string }>(),
     callback: "",
+    /** The address a browser comes back on once its person allowed the access: the callback, and what the service adds. */
+    back: "",
+    /** The sessions handed back to the service, when its project holds a sign-in until then. */
+    completed: [] as Json[],
     down: false,
     answer: undefined as { status: number; body: Json } | undefined,
     n: 0,
@@ -55,7 +59,14 @@ function standIn() {
       const id = `ca_${++s.n}`;
       s.accounts.set(id, { user: String(body.user_id), status: "INITIATED", scope: "", sub: "", email: "" });
       s.callback = String(body.callback_url);
+      s.back = `${s.callback}&status=success&connected_account_id=${id}`;
       return reply({ redirect_url: `https://connect.example/${id}`, connected_account_id: id }, 201);
+    }
+    if (path === "/connected_accounts/complete_auth") {
+      s.completed.push(body);
+      const id = String(body.session_uri).replace("https://connect.example/session/", "");
+      if (s.accounts.get(id)?.user !== body.user_id) return reply({ error: { message: "No such session" } }, 400);
+      return reply({ connected_account_id: id });
     }
     const account = /^\/connected_accounts\/([^/]+)(\/revoke)?$/.exec(path);
     if (account) {
@@ -106,6 +117,8 @@ let spies: { mockRestore(): void }[];
 
 beforeEach(() => {
   k = vaultHub();
+  // The workspace's own address, as it was started with (`--url`): where its people reach it.
+  (k.hub.config as { url?: string }).url = HUB_URL;
   service = standIn();
   k.hub.area("google_http", () => service.http);
   answers = [];
@@ -136,12 +149,29 @@ afterEach(() => {
 
 const settle = () => new Promise<void>((r) => setTimeout(r, 5));
 const saveKey = (key = KEY, extra: Json = {}, by: Caller = k.ownerDevice) => k.call<{ ok: boolean }>(by, "google_key_set", { sealed: k.sealToHub({ key }), ...extra });
-const open = (by: Caller = k.ownerDevice) => k.call<{ url: string }>(by, "google_connect", { hubUrl: HUB_URL });
-/** The person's browser, back from Google's page. */
-async function back(url = service.callback) {
+/** Where the app that starts a sign-in listens on its own computer: the stand-in for the desktop app's. */
+const APP = "http://127.0.0.1:53111/r/one";
+/** The device whose sign-in is open. */
+let opener: Caller;
+async function open(by: Caller = k.ownerDevice, returnTo = APP) {
+  const out = await k.call<{ url: string }>(by, "google_connect", { hubUrl: HUB_URL, returnTo });
+  opener = by;
+  return out;
+}
+/** A browser, back from Google's page at the hub's: where the page sends it on, or the page it shows. */
+async function sentBack(url = service.back) {
   const { googleCallback } = await import("../../src/hub/google/callback.ts");
   const res = (await googleCallback(new Request(url), { hub: k.hub } as never))!;
-  return { status: res.status, text: await res.text() };
+  return { status: res.status, text: await res.text(), to: res.status === 302 ? new URL(res.headers.get("location")!) : undefined };
+}
+const finishAs = (by: Caller, returned: string) => k.call<{ ok: boolean; title: string; text: string }>(by, "oauth_finish", { returned });
+/** The starter's own browser, back from Google's page: the hub's page sends it on to their app, which finishes. */
+async function back(url = service.back, by: Caller = opener) {
+  const sent = await sentBack(url);
+  if (sent.to === undefined) return sent;
+  expect(sent.to.origin + sent.to.pathname).toBe(APP);
+  const done = await finishAs(by, sent.to.search);
+  return { status: done.ok ? 200 : 400, text: `${done.title} ${done.text}` };
 }
 async function connected(by: Caller = k.ownerDevice, email?: string, scope?: string) {
   if (googleRecord(k.hub).authConfigId === undefined) await saveKey();
@@ -245,6 +275,99 @@ test("a sign-in cancelled, left open or given nothing says so and can be tried a
   expect(row()?.oauth?.problem).toBeUndefined();
 });
 
+test("Google's sign-in finishes only on the device that started it", async () => {
+  await saveKey();
+  await open(k.memberDevice);
+  service.signIn("someone@example.com");
+  // A browser back from Google's page is sent on to the starting app's own computer: nothing is read or kept.
+  const sent = await sentBack();
+  expect(row()?.oauth).toMatchObject({ status: "signed_out", signingIn: true });
+  expect(googleRecord(k.hub).account).toBeUndefined();
+  expect(names(PROJECT)).toEqual([]);
+  expect(sent).toMatchObject({ status: 302, text: "" });
+  expect(sent.to!.origin + sent.to!.pathname).toBe(APP);
+  // Another person's device, an admin's too, and another device of the starter's are refused, and change nothing.
+  const second = k.device([{ role: "operate", machines: "*" }], k.member.personId, "bo-laptop");
+  for (const by of [k.ownerDevice, second, k.agent([{ role: "operate", machines: "*" }])]) expect((await refusal(finishAs(by, sent.to!.search))).code).toBe("forbidden");
+  expect(row()?.oauth).toMatchObject({ status: "signed_out", signingIn: true });
+  expect(googleRecord(k.hub).account).toBeUndefined();
+  // The starter still finishes, once.
+  expect(await finishAs(k.memberDevice, sent.to!.search)).toMatchObject({ ok: true, title: "Google is connected" });
+  expect(row()).toMatchObject({ connectedBy: k.member.personId, oauth: { status: "connected", account: "someone@example.com" } });
+  expect(await finishAs(k.memberDevice, sent.to!.search)).toMatchObject({ ok: false, text: expect.stringContaining("already used") });
+  expect((await sentBack()).status).toBe(400);
+});
+
+test("Google's sign-in is the starter's only when their own browser's trip ended well for it", async () => {
+  await saveKey();
+  // The starter's browser comes back cancelled, for another account, or with nothing said: nothing is attached, and
+  // what was allowed at Google ends.
+  for (const [n, came] of ["&status=failed&error=access_denied&connected_account_id=ca_1", "&status=success&connected_account_id=ca_9", ""].entries()) {
+    await open(k.memberDevice);
+    const id = service.signIn("someone@example.com");
+    expect(await back(`${service.callback}${came.replace("ca_1", id)}`, k.memberDevice)).toMatchObject({ status: 400, text: expect.stringContaining("cancelled") });
+    await settle();
+    expect(googleRecord(k.hub).account).toBeUndefined();
+    expect(row()?.oauth).toMatchObject({ status: "signed_out", signingIn: false });
+    expect([service.ended.length, service.removed.at(-1)]).toEqual([n + 1, id]);
+  }
+  // A project that holds a sign-in until its browser's session is handed back: handed back for the starter, once, and
+  // one that isn't this sign-in's attaches nothing.
+  await open(k.memberDevice);
+  service.signIn("someone@example.com");
+  expect((await back(`${service.back}&session_uri=${encodeURIComponent("https://connect.example/session/ca_0")}`, k.memberDevice)).status).toBe(400);
+  expect(googleRecord(k.hub).account).toBeUndefined();
+  await open(k.memberDevice);
+  const id = service.signIn("bo@example.com");
+  const uri = `https://connect.example/session/${id}`;
+  expect((await back(`${service.back}&session_uri=${encodeURIComponent(uri)}`, k.memberDevice)).status).toBe(200);
+  expect(service.completed.at(-1)).toEqual({ user_id: googleRecord(k.hub).account!.userId, session_uri: uri });
+  expect(service.completed.length).toBe(2);
+  expect(row()?.oauth).toMatchObject({ status: "connected", account: "bo@example.com" });
+});
+
+test("Google's sign-in comes back only to an address the workspace has as its own", async () => {
+  await saveKey();
+  // One the workspace never gave out, from a member's device or an admin's: nothing is begun.
+  const admin = k.device([{ role: "admin", machines: "*" }], people(k.hub).create("Cy", "admin").personId, "cy-laptop");
+  for (const by of [k.memberDevice, admin]) {
+    expect(await refusal(k.call(by, "google_connect", { hubUrl: "http://elsewhere.example", returnTo: APP }))).toMatchObject({ code: "forbidden", message: expect.stringContaining("elsewhere.example") });
+  }
+  expect(service.callback).toBe("");
+  expect(row()?.oauth?.signingIn).not.toBe(true);
+  expect(googleRecord(k.hub).pending).toBeUndefined();
+  // The owner's device says where the workspace is reached.
+  await k.call(k.ownerDevice, "google_connect", { hubUrl: "http://elsewhere.example", returnTo: APP });
+  expect(service.callback).toStartWith("http://elsewhere.example/oauth/google?state=");
+  // At its own address a member signs in as ever.
+  await open(k.memberDevice);
+  service.signIn("bo@example.com");
+  expect((await back(service.back, k.memberDevice)).text).toContain("Go back to fleetd");
+  expect(row()?.oauth).toMatchObject({ status: "connected", account: "bo@example.com" });
+});
+
+test("Google's sign-in from an app that names no address of its own is told to update; one left in a browser elsewhere ends", async () => {
+  await saveKey();
+  expect(await refusal(k.call(k.ownerDevice, "google_connect", { hubUrl: HUB_URL }))).toMatchObject({ code: "invalid", fix: "Update fleetd, then sign in again." });
+  expect((await refusal(open(k.ownerDevice, "http://example.com:53111/r/one"))).code).toBe("invalid");
+  expect(googleRecord(k.hub).pending).toBeUndefined();
+  await open();
+  const id = service.signIn("someone@example.com");
+  await sentBack();
+  k.clock.advance(30_000);
+  await tidyGoogle(k.hub);
+  expect(row()?.oauth).toMatchObject({ signingIn: true });
+  k.clock.advance(31_000);
+  await tidyGoogle(k.hub);
+  await settle();
+  // The app that started it never answered: it says so, and what was allowed at Google ends.
+  expect(row()?.oauth).toMatchObject({ status: "signed_out", signingIn: false, problem: expect.stringContaining("didn't finish") });
+  expect(googleRecord(k.hub).account).toBeUndefined();
+  expect([service.ended, service.removed]).toEqual([["sub-someone@example.com"], [id]]);
+  await connected();
+  expect(row()?.oauth).toMatchObject({ status: "connected", account: "ann@example.com" });
+});
+
 test("what the person left unticked is named, and its tools say to sign in again", async () => {
   await connected(k.ownerDevice, undefined, "https://mail.google.com/ https://www.googleapis.com/auth/calendar.events");
   expect(row()?.oauth?.missing).toEqual(["Drive", "Docs", "Sheets"]);
@@ -297,7 +420,7 @@ test("another workspace is another user at the service, and its calls never name
   try {
     b.hub.area("google_http", () => service.http);
     await b.call(b.ownerDevice, "google_key_set", { sealed: b.sealToHub({ key: KEY }) });
-    await b.call(b.ownerDevice, "google_connect", { hubUrl: "https://b.example" });
+    await b.call(b.ownerDevice, "google_connect", { hubUrl: "https://b.example", returnTo: APP });
     const theirs = [...service.accounts.values()].at(-1)!.user;
     expect(theirs).not.toBe(user);
     expect(googleServer(b.hub)?.oauth?.status).toBe("signed_out");

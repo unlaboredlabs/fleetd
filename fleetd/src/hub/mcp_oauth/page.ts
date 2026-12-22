@@ -24,3 +24,8 @@ export function page(status: number, rawTitle: string, rawText: string): Respons
     },
   });
 }
+
+/** Sends a browser the service returned on to `to`, the starting app's own address, with what the service gave it. */
+export function onward(to: string, search: string): Response {
+  return new Response(null, { status: 302, headers: { location: `${to}${search}`, "cache-control": "no-store", "referrer-policy": "no-referrer" } });
+}

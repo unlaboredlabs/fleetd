@@ -1,8 +1,9 @@
 // Signing in to an MCP server that offers OAuth (a named service's Connect, a custom MCP's Sign in): mcp_oauth_start
 // answers with the service's own page, which opens in the browser; the dialog follows the server's sign-in as the
-// hub has it until it is done, then the server is tested. A service that lets no app register itself asks for the
-// person's own OAuth app (its client secret sealed in main to the hub's key). A named service goes straight to its
-// page: there is nothing to read or type first.
+// hub has it until it is done, then the server is tested. On a self-hosted workspace the browser ends at this app's
+// own address (main/signInReturn.ts), which finishes the sign-in with this device's key. A service that lets no app
+// register itself asks for the person's own OAuth app (its client secret sealed in main to the hub's key). A named
+// service goes straight to its page: there is nothing to read or type first.
 import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
 import type { McpOauthStartOutput, McpScope, McpServer } from "../../../shared/contracts";
 import { CallError } from "../../src/data/queries";
@@ -15,7 +16,7 @@ import { HttpsFix, needsHttps } from "./SignInAddress";
 import { hostOf, markOf, signInOutcome, type SignInMark } from "./signInModel";
 import c from "./connections.module.css";
 
-const open = (url: string): void => void window.fleetd.openExternal(url);
+const open = (returnTo: string | null, url: string): void => void window.fleetd.signInOpen(returnTo, url);
 
 type Phase =
   | { readonly kind: "ready" }
@@ -23,7 +24,7 @@ type Phase =
   /** The service lets no app register itself: the person's own OAuth app, allowing `redirectUri`. */
   | { readonly kind: "client"; readonly redirectUri: string; readonly issuer: string; readonly boxPubKey: string }
   /** Its sign-in page is open in the browser. */
-  | { readonly kind: "waiting"; readonly authorizeUrl: string; readonly mark: SignInMark }
+  | { readonly kind: "waiting"; readonly authorizeUrl: string; readonly returnTo: string | null; readonly mark: SignInMark }
   /** The hub has the tokens: the server is tested next. */
   | { readonly kind: "connected" };
 
@@ -46,12 +47,15 @@ function useSignIn(scope: McpScope, name: string, onSignedIn: () => void) {
   // The service takes only an https sign-in address and the workspace has none: one line and the fix, not its words.
   const [https, setHttps] = useState(false);
   const hubUrl = appUrl === undefined ? {} : { hubUrl: appUrl.includes("://") ? appUrl : `http://${appUrl}` };
-  const opened = (out: McpOauthStartOutput) => {
+  // Where the browser ends once the service sends it back: this app's own address, so only this device finishes it.
+  const returnTo = () => window.fleetd.signInReturn(hub).then((to) => (to === null ? {} : { returnTo: to }));
+  const opened = (out: McpOauthStartOutput, to: string | null) => {
     if (out.authorizeUrl !== undefined) {
       const url = out.authorizeUrl;
-      setPhase({ kind: "waiting", authorizeUrl: url, mark: markOf(oauth) });
+      setPhase({ kind: "waiting", authorizeUrl: url, returnTo: to, mark: markOf(oauth) });
       refetch(["mcp_servers_get"]);
-      void window.fleetd.openExternal(url).then((o) => {
+      // Through the app's own address, so that only the browser opened here finishes it.
+      void window.fleetd.signInOpen(to, url).then((o) => {
         if (!o.ok) setProblem(o.message);
       });
     } else if (out.needsClient !== undefined) {
@@ -67,16 +71,22 @@ function useSignIn(scope: McpScope, name: string, onSignedIn: () => void) {
     setPhase({ kind: "starting" });
     setProblem(null);
     setHttps(false);
-    hubCall("mcp_oauth_start", { scope, name, ...hubUrl }).then(opened, (e: unknown) => failed(e, { kind: "ready" }));
+    returnTo()
+      .then((to) => hubCall("mcp_oauth_start", { scope, name, ...hubUrl, ...to }).then((out) => opened(out, to.returnTo ?? null)))
+      .catch((e: unknown) => failed(e, { kind: "ready" }));
   };
   const withClient = (clientId: string, clientSecret: string) => {
     if (phase.kind !== "client") return;
     const back = phase;
     setPhase({ kind: "starting" });
     setProblem(null);
-    void window.fleetd.secret
-      .mcpOauthClient(hub, { scope, name, ...hubUrl, boxPubKey: back.boxPubKey, clientId, clientSecret })
-      .then((out) => (out.ok ? opened(out.output as McpOauthStartOutput) : failed(new CallError(out.error), back)), (e: unknown) => failed(e, back));
+    void returnTo()
+      .then((to) =>
+        window.fleetd.secret
+          .mcpOauthClient(hub, { scope, name, ...hubUrl, ...to, boxPubKey: back.boxPubKey, clientId, clientSecret })
+          .then((out) => (out.ok ? opened(out.output as McpOauthStartOutput, to.returnTo ?? null) : failed(new CallError(out.error), back))),
+      )
+      .catch((e: unknown) => failed(e, back));
   };
   // The server's sign-in as the hub has it moves this one on, while rendering.
   if (phase.kind === "waiting") {
@@ -113,7 +123,7 @@ function Body({ signIn, url, label, why, client, setClient }: { signIn: SignIn; 
           <Text size="sm">Finish signing in on <InlineCode>{hostOf(signIn.oauth?.issuer ?? url)}</InlineCode> in your browser. This moves on by itself.</Text>
         </div>
         <div>
-          <Button size="sm" variant="ghost" onClick={() => open(phase.authorizeUrl)}>
+          <Button size="sm" variant="ghost" onClick={() => open(phase.returnTo, phase.authorizeUrl)}>
             Open the sign-in page again
           </Button>
         </div>

@@ -128,7 +128,7 @@ export type BrokerHost = {
   boxKey(): { open(sealed: Uint8Array): Uint8Array | null };
   /** Where recordings go. */
   recordings: RecordingStore;
-  /** agent-browser's action policy `text` for the agent session, written where its agent-browser reads it. */
+  /** agent-browser's action policy, empty when the browser ends. */
   policy(thread: string, text: string): Promise<void>;
   /** The proxy's key (64 hex characters), which a new holder signs the same tokens with (none: a random one, this
    * broker's alone); or the proxy itself. */
@@ -426,9 +426,27 @@ export class BrowserBroker {
     return this.host.secrets(thread);
   }
 
-  /** Writes agent-browser's action policy for `thread` (sealed once a value was filled) where it reads it. */
-  async policy(thread: string, credentials: boolean): Promise<void> {
-    await this.host.policy(thread, agentBrowserPolicy(credentials));
+  /** Writes to a box can finish out of order. Queue the clear before a replacement browser writes its policy. */
+  private readonly policyWrites = new Map<string, Promise<void>>();
+
+  private async writePolicy(thread: string, text: string): Promise<void> {
+    const previous = this.policyWrites.get(thread);
+    const write = () => this.host.policy(thread, text);
+    const pending = previous ? previous.then(write, write) : write();
+    this.policyWrites.set(thread, pending);
+    try {
+      await pending;
+    } finally {
+      if (this.policyWrites.get(thread) === pending) this.policyWrites.delete(thread);
+    }
+  }
+
+  policy(thread: string, credentials: boolean): Promise<void> {
+    return this.writePolicy(thread, agentBrowserPolicy(credentials));
+  }
+
+  clearPolicy(thread: string): Promise<void> {
+    return this.writePolicy(thread, "").catch((e: Error) => console.warn(`Could not clear the browser policy: ${e.message}`));
   }
 
   /** The machine as a box, for a browser of its own held past it (held.ts): the node's; none elsewhere. */
@@ -629,6 +647,7 @@ export class BrowserBroker {
       this.timing({ startMs, ...timing }, thread);
       return { sessionId: session.id, cdp: this.proxy.url(thread), startMs, signins: signins.words };
     } finally {
+      if (!this.sessions.has(thread)) await this.clearPolicy(thread);
       this.starting.delete(thread);
       // Its Chrome went as it started: it ends now, after its start was answered and reported.
       const why = this.goneAsStarting.get(thread);
@@ -862,6 +881,7 @@ export class BrowserBroker {
     const open = this.sessions.get(thread);
     if (!open) throw this.noSession(thread);
     this.sessions.delete(thread);
+    const cleared = this.clearPolicy(thread);
     const { session } = open;
     this.setEnded(thread, note ? { sessionId: session.id, at: new Date().toISOString(), why: note } : undefined);
     // Out of the map but not yet ended: housekeeping's sweep leaves its recording alone until it is.
@@ -871,6 +891,7 @@ export class BrowserBroker {
     try {
       return await closing;
     } finally {
+      await cleared;
       this.closing.delete(closing);
       this.ending.delete(session.id);
       this.host.changed?.(thread);
@@ -1377,6 +1398,7 @@ export class BrowserBroker {
     try {
       return await this.adoptHeld(thread, snapshot, here);
     } finally {
+      if (!this.sessions.has(thread)) await this.clearPolicy(thread);
       this.starting.delete(thread);
       this.ending.delete(snapshot.session.id);
     }
