@@ -4,8 +4,13 @@ import * as fs from "node:fs";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { hubCall } from "../src/node/browser/node.ts";
+import { installWrapper, iosEnv, writeConfig } from "../src/node/device/ios/wrapper.ts";
+import { startupCleanups } from "../src/node/index.ts";
+import { serveLeadSocket } from "../src/node/lead/index.ts";
 import { MacClient, place } from "../src/node/mac_tool/client.ts";
 import { Host } from "../src/node/mac_tool/host.ts";
+import { start as startMac } from "../src/node/mac_tool/index.ts";
+import { forwarderDir, installForwarder, launchEnv } from "../src/node/mac_tool/shim.ts";
 import { sealStep } from "../src/node/mac_tool/protocol.ts";
 import { NodeBoxKey } from "../src/node/identity.ts";
 import { Storage } from "../src/node/storage.ts";
@@ -49,8 +54,56 @@ function setup({ own = false, sims }: { own?: boolean; sims?: number | null } = 
   writeFileSync(join(wt, ".gitignore"), "build/\n");
   cleanups.push(macHome.done, agent.done, work.done, () => (host.endJobs(), host.stop()));
   const side = { home: agent.node.home, call: (op: string, args: Record<string, unknown>, opts: { threadId: string; cwd: string; waitMs: number }) => hubCall(agent.node, op, args, opts) };
-  return { host, client: new MacClient(side, () => ["/pinned/fleetd-bun-1"]), wt, macRoot: join(macHome.dir, "mac"), secret, caller, sent, agentHome: agent.node.home };
+  return { host, client: new MacClient(side, () => ["/pinned/fleetd-bun-1"]), wt, macRoot: join(macHome.dir, "mac"), secret, caller, sent, agentHome: agent.node.home, link: agent.link };
 }
+
+test("after a node restart agent-device still reaches the session's Mac simulator or asks for mac sim start", async () => {
+  const { host, client, wt, agentHome, link } = setup();
+  host.freeBytes = () => 100e9;
+  const sim = join(host.root, "sim");
+  installWrapper(sim);
+  writeFileSync(join(sim, "node"), '#!/bin/sh\necho "$2 $(cat "$AGENT_DEVICE_CONFIG")"\n', { mode: 0o755 });
+  host.sims = {
+    touch() {},
+    ran() {},
+    start: async () => {
+      writeConfig(sim, "mac-T7", "U1");
+      return { step: "sim_start", udid: "U1", device: "iPhone" };
+    },
+    env: (name: string, path: string) => iosEnv(sim, `mac-${name}`, `${sim}:${path}`),
+  } as unknown as Host["sims"];
+  writeFileSync(join(agentHome, "agent-device"), '#!/bin/sh\necho local-android\n', { mode: 0o755 });
+  const env = Object.fromEntries(launchEnv(agentHome, "t1", `${agentHome}:/usr/bin:/bin`));
+  expect(await client.call("t1", wt, { step: "sim_start" })).toMatchObject({ udid: "U1" });
+
+  startupCleanups(agentHome);
+  const next = testNode("devbox", { runner: true }, agentHome);
+  next.link.answer = link.answer;
+  next.node.area("mac_tool.self", () => [process.execPath, join(import.meta.dir, "../src/main.ts")]);
+  startMac(next.node);
+  const socket = join(agentHome, "node.sock");
+  cleanups.push(await serveLeadSocket(socket, {
+    relay: next.node.area("link").relay,
+    identify: () => ({ kind: "session", session: "t1" }),
+    maskFor: () => { throw new Error("unexpected relay"); },
+    mac: (thread, frame) => next.node.area("local").answer(thread, frame),
+  }));
+  const snapshot = async () => {
+    const p = Bun.spawn(["/bin/sh", "-c", "agent-device snapshot"], {
+      cwd: wt, env: { ...env, FLEETD_NODE_SOCK: socket, FLEETD_THREAD_ID: "t1" }, stdout: "pipe", stderr: "pipe",
+    });
+    const [code, out, err] = await Promise.all([p.exited, p.stdout.text(), p.stderr.text()]);
+    return { code, text: (out + err).trim() };
+  };
+  expect(await snapshot()).toEqual({ code: 0, text: 'snapshot {"platform":"ios","udid":"U1"}' });
+  host.sims = undefined;
+  const gone = await snapshot();
+  expect(gone.code).not.toBe(0);
+  expect(gone.text).toContain("mac sim start");
+  expect(gone.text).not.toContain("local-android");
+  next.node.area("launch").ended("t1");
+  expect(existsSync(forwarderDir(agentHome, "t1"))).toBe(false);
+}, 30_000);
 
 test("an interrupted Mac launch cannot permanently pin an ended checkout", async () => {
   const { host, wt, macRoot } = setup({ own: true });
@@ -139,7 +192,6 @@ test("the Mac takes a step once, only for the session the hub names, sealed to i
 
 test("sim_end and phone_end are never blocked below the disk floor, and sim_end removes the forwarder even when the Mac is unreachable", async () => {
   const { host, client, wt, agentHome } = setup();
-  const { forwarderDir, installForwarder } = await import("../src/node/mac_tool/shim.ts");
   const { ToolError } = await import("../src/shared/errors.ts");
   // Simulate a Mac below the 20 GB floor (14 GB free).
   host.freeBytes = () => 14e9;

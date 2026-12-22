@@ -117,9 +117,27 @@ export const AGENT_DEVICE_SKILL_SHA256 = "ad3b4ccbd2d43c3baae80a5b0d5aaad14becff
 export const PAUSED =
   "A person has control of the device now. You are told the moment they hand it back (carry on with other work meanwhile, or end your turn); your next agent-device command after that sees the screen as they left it.";
 
+/** An explicit config is required even if it disappears during launch, and skips project defaults. Keep CLI
+ * selectors from overriding it. Internal iOS runner setup and screen controls supply their own udid. */
+const sessionTarget = `export AGENT_DEVICE_CONFIG="$AGENT_DEVICE_HOME/config.json"
+unset AGENT_DEVICE_SERIAL AGENT_DEVICE_UDID AGENT_DEVICE_DEVICE AGENT_DEVICE_PLATFORM
+for arg do
+  case "\${arg%%=*}" in
+    --) break ;;
+    --serial|--udid|--device|--platform|--config|--android-device-allowlist)
+      echo "agent-device already targets your session's device. Leave out \${arg%%=*}." >&2
+      exit 64 ;;
+  esac
+done
+`;
+export const iosSessionTarget = `if [ -n "$FLEETD_DEVICE_CONTROL" ]; then
+${sessionTarget}fi
+`;
+
 /**
- * The wrapper: refuses while the session's control file says a person has the device, else runs agent-device with the
- * node's SDK and adb (on the node's own adb server port). Those are set here only, for agent-device: an agent's own
+ * Require the serial session_start wrote. Without it agent-device discovers other sessions' emulators on the
+ * shared adb server. Make that config required even if it goes away during launch, and limit discovery to its serial.
+ * The node's SDK and adb are set here only, for agent-device: an agent's own
  * `ANDROID_HOME`, `PATH` and adb stay as they were for its own Android work.
  */
 export function wrapperScript(entryPath: string, sdk: Pick<Sdk, "root" | "adb">): string {
@@ -129,6 +147,10 @@ export function wrapperScript(entryPath: string, sdk: Pick<Sdk, "root" | "adb">)
     `# fleetd's: agent-device ${AGENT_DEVICE_VERSION}, pointed at this session's emulator.\n` +
     'if [ -n "$FLEETD_DEVICE_CONTROL" ] && [ -e "$FLEETD_DEVICE_CONTROL" ]; then\n' +
     `  echo '${quote(PAUSED)}' >&2\n  exit 75\nfi\n` +
+    `if [ -z "$AGENT_DEVICE_HOME" ] || ! serial=$(sed -n 's/^{"platform":"android","serial":"\\(emulator-[0-9][0-9]*\\)"}$/\\1/p' "$AGENT_DEVICE_HOME/config.json" 2>/dev/null) || [ -z "$serial" ]; then\n` +
+    '  echo "No Android emulator for this session. Run session_start kind android first." >&2\n  exit 69\nfi\n' +
+    sessionTarget +
+    'export AGENT_DEVICE_ANDROID_DEVICE_ALLOWLIST="$serial"\n' +
     `ANDROID_HOME='${quote(sdk.root)}'\nANDROID_SDK_ROOT='${quote(sdk.root)}'\nPATH='${quote(dirname(sdk.adb))}':"$PATH"\n` +
     `ANDROID_ADB_SERVER_PORT=${ADB_SERVER_PORT}\n` +
     "export ANDROID_HOME ANDROID_SDK_ROOT PATH ANDROID_ADB_SERVER_PORT\n" +

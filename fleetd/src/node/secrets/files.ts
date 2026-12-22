@@ -1,12 +1,12 @@
 // Writing secrets to disk as the Rust node does: a sibling temp file
-// (exclusive create, 0600), fsync, then a rename over the target, so a reader sees the old file or the new one.
+// (exclusive create, 0600 by default), fsync, then a rename over the target. PATH shims must be executable at rename.
 import { closeSync, fsyncSync, openSync, renameSync, rmSync, writeSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 
-export function writeAtomic(target: string, bytes: Uint8Array | string): void {
+export function writeAtomic(target: string, bytes: Uint8Array | string, mode = 0o600): void {
   const tmp = join(dirname(target), `.${basename(target)}.fleetd-${randomBytes(6).toString("hex")}`);
-  const fd = openSync(tmp, "wx", 0o600);
+  const fd = openSync(tmp, "wx", mode);
   try {
     writeSync(fd, typeof bytes === "string" ? Buffer.from(bytes) : bytes);
     fsyncSync(fd);
