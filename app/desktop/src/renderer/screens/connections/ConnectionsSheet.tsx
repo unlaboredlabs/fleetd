@@ -8,7 +8,7 @@
 // Settings' Integrations, MCP servers and Machines' Network.
 import { Dialog as D } from "radix-ui";
 import { ArrowLeft, Ellipsis, LockKeyhole, Plus, X } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { McpServer, McpServerSetOutput, ProjectRef, TailnetState } from "../../../shared/contracts";
 import type { McpServerRequest } from "../../../shared/ipc";
 import { CallError } from "../../src/data/queries";
@@ -23,8 +23,10 @@ import { useTailnet, type Tailnet } from "../settings/Tailscale";
 import { canConnect, lineOf, MACHINES_URL, waiting, wordOf } from "../settings/tailscaleModel";
 import { ConnectorGroup, ConnectorView, connectorShown, useConnector } from "./AgentConnector";
 import { CustomForm } from "./CustomForm";
+import { CONNECT_STEP, GOOGLE_APPS, googleOf, googleRow, googleTestLine, googleWord, listed } from "./google";
+import { GoogleConnect } from "./GoogleConnect";
 import { hostOfHttps, useSignIns } from "./SignInAddress";
-import { Mark, Monogram, TailscaleMark } from "./marks";
+import { GoogleMark, Mark, Monogram, TailscaleMark } from "./marks";
 import {
   botsText,
   connectedOf,
@@ -54,7 +56,7 @@ const noInput = {};
 const allProjectsInput = { allProjects: true };
 const open = (url: string): void => void window.fleetd.openExternal(url);
 
-type View = { kind: "list" } | { kind: "add" } | { kind: "edit"; server: McpServer } | { kind: "connector" };
+type View = { kind: "list" } | { kind: "add" } | { kind: "edit"; server: McpServer } | { kind: "connector" } | { kind: "google" };
 type Dialogs =
   | { kind: "signin"; server: McpServer; named?: Named | undefined; label?: string }
   | { kind: "another"; entry: Named }
@@ -139,9 +141,25 @@ export function ConnectionsSheet({ onClose, inline = false }: { onClose: () => v
   const signIns = useSignIns();
   const [view, setView] = useState<View>({ kind: "list" });
   const [dialog, setDialog] = useState<Dialogs | null>(null);
+  // Google's step takes the list's place: back from it, the list is where it was, on Google's own button.
+  const listBody = useRef<HTMLDivElement>(null);
+  const leftAt = useRef<number | null>(null);
+  const toList = () => setView({ kind: "list" });
+  const toGoogle = () => {
+    leftAt.current = listBody.current?.scrollTop ?? 0;
+    setView({ kind: "google" });
+  };
+  useLayoutEffect(() => {
+    const el = listBody.current;
+    if (view.kind !== "list" || leftAt.current === null || el === null) return;
+    el.scrollTop = leftAt.current;
+    leftAt.current = null;
+    el.querySelector<HTMLElement>('[data-named="google"] button')?.focus({ preventScroll: true });
+  }, [view.kind]);
   const tests = useTests();
   const connector = useConnector(live);
   const team = read.data?.global ?? [];
+  const google = googleOf(team);
   const strip = connectedOf(team, own, tailnet.state);
   const custom = customOf(team, own);
   const taken = [...team, ...own].map((s) => s.name);
@@ -160,16 +178,20 @@ export function ConnectionsSheet({ onClose, inline = false }: { onClose: () => v
     />
   ) : opened !== null ? (
     <ConnectorView list={opened} />
+  ) : view.kind === "google" ? (
+    <GoogleConnect server={google} needsKey={read.data?.google?.needsKey === true} admin={admin} onClose={toList} />
   ) : null;
-  const title = view.kind === "add" ? "Custom MCP" : view.kind === "edit" ? view.server.name : opened !== null ? "Agent connector" : "Connections";
+  const title = view.kind === "add" ? "Custom MCP" : view.kind === "edit" ? view.server.name : opened !== null ? "Agent connector" : view.kind === "google" ? CONNECT_STEP.title : "Connections";
+  const screen = form ? "form" : opened !== null ? "connector" : view.kind === "google" ? "google" : null;
   const list = (
-    <div className={c.body}>
+    <div ref={listBody} className={c.body}>
       {inline ? (
         <div className={c.label}>
           <h3 className={c.labelText}>Apps</h3>
         </div>
       ) : null}
       <ul className={c.group} aria-label="Connections">
+        {google !== undefined || read.data?.google?.available === true ? <GoogleRow server={google} bots={bots} tests={tests} onConnect={toGoogle} onDialog={setDialog} /> : null}
         {NAMED.map((entry) => {
           const accounts = accountsOf(entry, team);
           if (accounts.length === 0) return <NamedRow key={entry.id} entry={entry} team={team} bots={bots} tests={tests} onDialog={setDialog} />;
@@ -245,7 +267,7 @@ export function ConnectionsSheet({ onClose, inline = false }: { onClose: () => v
         <ListDetail
           back="Connections"
           onBack={() => setView({ kind: "list" })}
-          detail={detail === null ? null : { title, screen: form ? "settings.hub.connections.form" : "settings.hub.connections.connector", children: <SettingsSection title={form ? "Server" : "Connections"} bare><div className={c.inline}>{detail}</div></SettingsSection> }}
+          detail={detail === null ? null : { title, ...(view.kind === "google" ? { icon: <GoogleMark large /> } : {}), screen: `settings.hub.connections.${screen ?? "form"}`, children: <SettingsSection title={form ? "Server" : view.kind === "google" ? undefined : "Connections"} bare><div className={c.inline}>{detail}</div></SettingsSection> }}
         />
         {dialogs}
       </div>
@@ -254,21 +276,27 @@ export function ConnectionsSheet({ onClose, inline = false }: { onClose: () => v
     <D.Root open onOpenChange={(o) => !o && dialog === null && onClose()}>
       <D.Portal>
         <D.Overlay className={c.scrim} />
-        <D.Content className={c.sheet} {...(form ? { "data-screen": "connections.form" } : opened !== null ? { "data-screen": "connections.connector" } : read.data === undefined ? {} : { "data-screen": "connections" })} aria-describedby={undefined}
+        <D.Content className={c.sheet} {...(screen !== null ? { "data-screen": `connections.${screen}` } : read.data === undefined ? {} : { "data-screen": "connections" })} aria-describedby={undefined}
           // The sheet itself takes focus as it opens, not its × (a ring on it at rest): Tab goes on from there.
           onOpenAutoFocus={(e) => {
             e.preventDefault();
             (e.currentTarget as HTMLElement).focus();
           }}
+          onEscapeKeyDown={(e) => {
+            if (view.kind !== "google") return;
+            e.preventDefault();
+            toList();
+          }}
         >
           <header className={c.head}>
-            {form || opened !== null ? (
+            {detail !== null ? (
               <Button variant="quiet" iconOnly aria-label="Back to Connections" className={c.back} onClick={() => setView({ kind: "list" })}>
                 <ArrowLeft aria-hidden />
               </Button>
             ) : null}
+            {view.kind === "google" ? <GoogleMark large /> : null}
             <D.Title className={c.title}>{title}</D.Title>
-            {form || opened !== null ? null : <Strip items={strip} />}
+            {detail !== null ? null : <Strip items={strip} />}
             <D.Close asChild>
               <Button variant="quiet" iconOnly aria-label="Close" className={c.close}>
                 <X aria-hidden />
@@ -294,7 +322,7 @@ function Strip({ items }: { items: ReadonlyArray<StripItem> }) {
         <span className={c.stack3}>
           {shown.map((i) => (
             <span key={i.key} className={c.chip}>
-              {i.named !== undefined ? <Mark entry={i.named} /> : i.tailscale === true ? <TailscaleMark /> : <Monogram name={i.label} />}
+              {i.google === true ? <GoogleMark /> : i.named !== undefined ? <Mark entry={i.named} /> : i.tailscale === true ? <TailscaleMark /> : <Monogram name={i.label} />}
             </span>
           ))}
         </span>
@@ -485,6 +513,84 @@ function NamedRow(props: {
               ]}
               bots={<BotsSub server={server} bots={props.bots} onPick={(next) => run("bots", requestOf(withBots(server, next)))} />}
               onDisconnect={() => props.onDialog({ kind: "disconnect", server, label })}
+            />
+          </>
+        )
+      }
+    />
+  );
+}
+
+/** Google, one account for the workspace: what it covers until it is connected, then whose account it is, in the same
+ * place, so the row keeps its shape. */
+function GoogleRow(props: { server: McpServer | undefined; bots: ReadonlyArray<Bot>; tests: ReturnType<typeof useTests>; onConnect: () => void; onDialog: (d: Dialogs) => void }) {
+  const { server } = props;
+  const save = useSave();
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const state = googleRow(server);
+  const tested = server === undefined ? undefined : props.tests.of(server);
+  const run = (request: McpServerRequest) => {
+    setBusy(true);
+    setProblem(null);
+    save(request).then(
+      () => setBusy(false),
+      (e: unknown) => {
+        setBusy(false);
+        setProblem(errorText(e));
+      },
+    );
+  };
+  const connect = props.onConnect;
+  const missing = state.kind === "connected" ? (server?.oauth?.missing ?? []) : [];
+  const line =
+    problem !== null
+      ? { text: problem, tone: "danger" as const }
+      : tested === "testing"
+        ? { text: "Testing…", tone: "quiet" as const }
+        : missing.length > 0
+          ? { text: `${listed(missing)} not allowed`, tone: "warning" as const }
+          : tested === undefined || state.kind !== "connected"
+            ? null
+            : googleTestLine(tested);
+  return (
+    <Row
+      tile={<GoogleMark />}
+      name="Google"
+      where={<span className={cx(c.whereText, c.plain)}>{(state.kind === "add" ? undefined : server?.oauth?.account) ?? GOOGLE_APPS}</span>}
+      word={googleWord(state, server, props.bots)}
+      line={line}
+      data={{ "data-named": "google", "data-state": state.kind }}
+      controls={
+        server === undefined || state.kind === "add" ? (
+          <Button size="sm" onClick={connect}>
+            Connect
+          </Button>
+        ) : (
+          <>
+            {state.kind === "reconnect" || state.kind === "signing" || missing.length > 0 ? (
+              <Button size="sm" onClick={connect}>
+                {server.oauth?.signedInAt === undefined ? "Connect" : missing.length > 0 ? "Sign in again" : "Reconnect"}
+              </Button>
+            ) : null}
+            {state.kind === "off" ? (
+              <Button size="sm" disabled={busy} onClick={() => run(requestOf(turnOnInput(server)))}>
+                {busy ? "Turning on…" : "Turn on"}
+              </Button>
+            ) : null}
+            <RowMenu
+              label="Google"
+              items={
+                state.kind === "off"
+                  ? []
+                  : [
+                      { label: "Test", onSelect: () => void props.tests.run(server) },
+                      { label: "Use another account", onSelect: connect },
+                      { label: "Turn off", onSelect: () => run(requestOf(withEnabled(server, false))) },
+                    ]
+              }
+              bots={<BotsSub server={server} bots={props.bots} onPick={(next) => run(requestOf(withBots(server, next)))} />}
+              onDisconnect={() => props.onDialog({ kind: "disconnect", server, label: "Google" })}
             />
           </>
         )

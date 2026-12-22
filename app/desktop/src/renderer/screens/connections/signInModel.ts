@@ -36,7 +36,8 @@ export const signInOutcome = (
   if (oauth.signingIn === true) return { kind: "waiting", mark: mark.seen ? mark : { ...mark, seen: true } };
   const moved = mark.seen || oauth.signedInAt !== mark.signedInAt || oauth.problem !== mark.problem;
   if (!moved) return { kind: "waiting", mark };
-  if (oauth.status === "connected" && oauth.problem === undefined) return { kind: "connected" };
+  // Still connected as before: the sign-in that was to replace this one came to nothing.
+  if (oauth.status === "connected" && oauth.problem === undefined && oauth.signedInAt !== mark.signedInAt) return { kind: "connected" };
   return { kind: "failed", problem: oauth.problem ?? "The sign-in didn't finish. Try again." };
 };
 

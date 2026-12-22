@@ -4555,6 +4555,42 @@ export type GithubLoopback = string;
 
 export type GithubManifestCode = string;
 
+export type GoogleConnectInput = {
+  /** Where this app reaches the hub: Google's sign-in sends the person's browser back there. Absent: the hub's own URL. */
+  hubUrl?: string;
+};
+
+export type GoogleConnectOutput = {
+  next?: string;
+  truncated?: boolean;
+  /** Open this in the person's browser: the way to Google's sign-in page, good once and for a few minutes. */
+  url: string;
+};
+
+export type GoogleKeySetInput = {
+  /** The workspace's own auth config at Composio (`ac_…`), for its own Google app. Absent: Composio's shared Google app. */
+  authConfigId?: string;
+  /** `{"key":"<the workspace's own Composio API key>"}`, sealed to the hub's own box key (vault_status's hubBoxKey). */
+  sealed: SealedSecret;
+};
+
+export type GoogleKeySetOutput = {
+  next?: string;
+  ok: true;
+  truncated?: boolean;
+};
+
+/**
+ * The Google connection (Gmail, Calendar, Drive, Docs, Sheets) as this workspace can offer it. The connection itself
+ * is the team's server with a `provider`.
+ */
+export type GoogleState = {
+  /** It can be connected here. */
+  available: boolean;
+  /** A self-hosted workspace has no working Composio key yet: google_key_set first. */
+  needsKey: boolean;
+};
+
 export type Grant = {
   machines: GrantMachines;
   role: Role;
@@ -6117,6 +6153,10 @@ export type McpIntegration = {
 
 /** An OAuth server's sign-in as the app shows it; never a token. */
 export type McpOauth = {
+  /** The signed-in account's own address, where the service says it (Google's). */
+  account?: string;
+  /** The apps the person left unticked on Google's page ("Drive"): their tools say so. */
+  missing?: string[];
   /** The person's own OAuth client, when the service doesn't let fleetd register itself. */
   clientId?: string;
   /** When the access token agents have now ends; the hub renews it before then. */
@@ -6238,6 +6278,11 @@ export type McpServer = {
   oauth?: McpOauth;
   /** A global server's bots: their sessions get it, no other's. Absent: every bot's; empty: none. A project's own server ignores it. */
   projects?: ProjectRef[];
+  /**
+   * Who holds the account's access for the hub, which makes this server's calls itself: `composio`, for the Google
+   * connection. None: the server is reached at its `transport`.
+   */
+  provider?: string;
   roles: McpRoles;
   scope: McpScope;
   /**
@@ -6318,6 +6363,8 @@ export type McpServersGetInput = {
 export type McpServersGetOutput = {
   /** Every project's, by name. */
   global: McpServer[];
+  /** Whether Google can be connected here. Absent on a hub without it. */
+  google?: GoogleState;
   next?: string;
   /** The asked project's own, by name; each replaces a global one of the same name there. */
   project?: McpServer[];
@@ -13638,6 +13685,8 @@ export interface ToolMap {
   github_app_test: { input: GithubAppTestInput; output: GithubAppTestOutput };
   github_connect: { input: GithubConnectInput; output: GithubConnectOutput };
   github_disconnect: { input: GithubDisconnectInput; output: GithubDisconnectOutput };
+  google_connect: { input: GoogleConnectInput; output: GoogleConnectOutput };
+  google_key_set: { input: GoogleKeySetInput; output: GoogleKeySetOutput };
   https_address_add: { input: HttpsAddressAddInput; output: SignIns };
   hub_info: { input: HubInfoInput; output: HubInfoOutput };
   hub_move_cancel: { input: HubMoveCancelInput; output: HubMoveOutput };

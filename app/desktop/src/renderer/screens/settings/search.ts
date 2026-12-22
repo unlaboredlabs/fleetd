@@ -81,6 +81,7 @@ const CONNECTIONS: ReadonlyArray<SettingsOption> = [
     opens: "connections",
     keywords: ["integrations", "apps", "connect", "sign in", "oauth", "mcp", "mcp servers", "custom mcp", "tools", "servers", "global", "mcp servers for every bot", "headers"],
   },
+  { key: "connections.google", label: "Google", tab: "general", opens: "connections", keywords: ["google", "gmail", "mail", "email", "calendar", "drive", "docs", "sheets", "workspace", "connect"] },
   { key: "connections.paper", label: "Paper", tab: "general", opens: "connections", keywords: ["paper", "design", "connect"] },
   { key: "connections.notion", label: "Notion", tab: "general", opens: "connections", keywords: ["notion", "docs", "wiki", "connect"] },
   {

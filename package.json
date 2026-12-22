@@ -171,6 +171,8 @@
     "./hub/executor/thread_view": "./fleetd/src/hub/executor/thread_view.ts",
     "./hub/github_app/app_rules": "./fleetd/src/hub/github_app/app_rules.ts",
     "./hub/github_app/session_rules": "./fleetd/src/hub/github_app/session_rules.ts",
+    "./hub/google/composio": "./fleetd/src/hub/google/composio.ts",
+    "./hub/google/tools": "./fleetd/src/hub/google/tools.ts",
     "./hub/info/state": "./fleetd/src/hub/info/state.ts",
     "./hub/intake/mime": "./fleetd/src/hub/intake/mime.ts",
     "./hub/intake/office": "./fleetd/src/hub/intake/office.ts",

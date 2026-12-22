@@ -328,6 +328,7 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
       sandboxKey: (hub, request) => secrets().then((s) => s.submitSandboxKey(request, call(hub))),
       browserProxy: (hub, request) => secrets().then((s) => s.submitBrowserProxy(request, call(hub))),
       mcpOauthClient: (hub, request) => secrets().then((s) => s.submitMcpOauthClient(request, call(hub))),
+      googleKey: (hub, request) => secrets().then((s) => s.submitGoogleKey(request, call(hub))),
       claudeAccount: (hub, request) => secrets().then((s) => s.submitClaudeAccount(request, call(hub))),
       onePassword: (hub, request) => secrets().then((s) => s.submitOnePassword(request, call(hub))),
     },

@@ -1,0 +1,100 @@
+// The Google connection in an agent's session: the relay serves the fixed tools itself, hands each call to the hub and
+// never holds a key, a token or an address; what a lead may use unasked is the reads and the plain writes.
+import { afterAll, expect, test } from "bun:test";
+import { join } from "node:path";
+import { Relay } from "../../src/cli/mcp_relay.ts";
+import { GOOGLE_TOOLS } from "../../src/hub/google/tools.ts";
+import { launchRules, toolPolicy, verdict } from "../../src/hub/integrations/policy.ts";
+import { keep, kept, sessionConfig } from "../../src/node/actions/mcp.ts";
+import { relayCall } from "../../src/node/actions/mcp_relay.ts";
+import { relayServer } from "../../src/node/sessions/index.ts";
+import type { McpServer } from "../../src/shared/contracts.ts";
+import { tempHome } from "../helpers.ts";
+
+type Json = Record<string, unknown>;
+const home = tempHome();
+afterAll(() => home.done());
+
+const transport = { type: "http", url: "https://workspace.google.com/" } as const;
+const dir = join(home.dir, "sessions", "th-1");
+keep(dir, {
+  role: "lead",
+  config: { userServers: false, servers: [{ name: "google", secrets: { kind: "global" }, roles: { lead: true, writers: true, reviewers: true }, transport, env: [], headers: [], oauth: true, provider: "composio" }] },
+});
+
+/** The relay with a node whose `google_tool` is `answer`. */
+function relay(answer: (call: Json) => Promise<Json>) {
+  const out: Json[] = [];
+  const asked: { call: Json; timeoutMs?: number }[] = [];
+  const r = new Relay("google", {
+    node: async (call, timeoutMs) => {
+      if (call.op !== "google_tool") return relayCall(home.dir, "th-1", call, async () => ({}));
+      asked.push({ call, timeoutMs });
+      return answer(call);
+    },
+    fetch: async () => {
+      throw new Error("the relay reached the network");
+    },
+    write: async (line) => void out.push(JSON.parse(line) as Json),
+    log: () => {},
+    timeoutMs: 5_000,
+  });
+  return { r, out, asked, last: () => out.at(-1)! };
+}
+const call = (name: string, args: Json) => ({ jsonrpc: "2.0", id: 7, method: "tools/call", params: { name, arguments: args } });
+const textOf = (m: Json) => ((m.result as Json).content as { text: string }[])[0]!.text;
+
+test("a session reaches Google through the relay alone, with no address or header of its own", () => {
+  const config = sessionConfig(home.dir, kept(dir), undefined, "th-1", relayServer(["/opt/fleetd"], "/n/node.sock", "th-1"));
+  expect(JSON.parse(config.json).mcpServers).toEqual({
+    google: { type: "stdio", command: "/opt/fleetd", args: ["mcp-relay", "--server", "google"], env: { FLEETD_NODE_SOCK: "/n/node.sock", FLEETD_THREAD_ID: "th-1" } },
+  });
+  expect(config.secrets).toEqual([]);
+});
+
+test("the relay lists the fixed tools and passes a call and its answer on", async () => {
+  const t = relay(async () => ({ content: [{ type: "text", text: "3 mails" }] }));
+  await t.r.deliver({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18" } });
+  expect(t.last()).toMatchObject({ id: 1, result: { capabilities: { tools: {} } } });
+  await t.r.deliver({ jsonrpc: "2.0", method: "notifications/initialized" });
+  expect(t.out.length).toBe(1);
+  await t.r.deliver({ jsonrpc: "2.0", id: 2, method: "tools/list" });
+  expect(((t.last().result as Json).tools as { name: string }[]).map((x) => x.name)).toEqual(GOOGLE_TOOLS.map((x) => x.name));
+  await t.r.deliver(call("gmail_search", { query: "is:unread" }));
+  expect(textOf(t.last())).toBe("3 mails");
+  expect(t.asked[0]?.call).toEqual({ op: "google_tool", server: "google", tool: "gmail_search", arguments: { query: "is:unread" } });
+  await t.r.deliver({ jsonrpc: "2.0", id: 9, method: "resources/list" });
+  expect(t.last()).toMatchObject({ id: 9, error: { code: -32601 } });
+});
+
+test("a refusal reaches the agent as an error; a send cut short says it may have gone", async () => {
+  const no = relay(async () => ({ content: [{ type: "text", text: "This needs an approval first." }], isError: true }));
+  await no.r.deliver(call("gmail_send", {}));
+  expect(no.last()).toMatchObject({ result: { isError: true } });
+  const cut = relay(() => Promise.reject("the hub is offline"));
+  await cut.r.deliver(call("gmail_send", {}));
+  expect(textOf(cut.last())).toContain("may or may not have been done");
+  await cut.r.deliver(call("gmail_search", {}));
+  expect(textOf(cut.last())).toContain("Try again in a minute");
+});
+
+const server = { scope: { kind: "global" }, name: "google", enabled: true, roles: { lead: true, writers: true, reviewers: true }, transport, provider: "composio", updatedAt: "" } as unknown as McpServer;
+
+test("reads and plain writes run unasked; what sends, shares or deletes asks; nothing else is there", () => {
+  const { allowed, disallowed } = launchRules([server]);
+  expect(allowed).toContain("mcp__google__gmail_search");
+  expect(allowed).toContain("mcp__google__gmail_draft");
+  // Never the whole server, which would let each of its tools through.
+  expect(allowed).not.toContain("mcp__google");
+  const asks = ["gmail_send", "gmail_reply", "calendar_create_event", "calendar_update_event", "calendar_delete_event", "drive_share"];
+  expect(GOOGLE_TOOLS.map((t) => t.name).filter((n) => toolPolicy(server, n) !== "read")).toEqual(asks);
+  for (const n of asks) expect(allowed).not.toContain(`mcp__google__${n}`);
+  expect(disallowed).toEqual([]);
+  expect(toolPolicy(server, "gmail_delete")).toBe("blocked");
+  const said = (tool: string, input: Json) => verdict(`mcp__google__${tool}`, input, [server]);
+  expect(said("gmail_search", { query: "x" })).toEqual({ allow: true });
+  expect(said("gmail_send", { to: ["a@example.com"], subject: "Hi", body: "Hi" })).toHaveProperty("ask");
+  expect(said("calendar_create_event", { title: "Lunch" })).toEqual({ allow: true });
+  expect(said("calendar_create_event", { title: "Lunch", guests: ["a@example.com"] })).toHaveProperty("ask");
+  expect(said("gmail_delete", {})).toHaveProperty("block");
+});

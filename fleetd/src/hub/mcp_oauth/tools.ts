@@ -34,6 +34,7 @@ export function register(tools: Registry): void {
   tools.add("mcp_oauth_start", async (hub, caller, input) => {
     const scope = checkScope(input.scope);
     const found = teamOr(hub, scope, input.name);
+    if (found?.provider !== undefined) throw new ToolError("invalid", `${input.name} doesn't sign in this way.`, "google_connect opens its sign-in.");
     // Any person signs the team in to a service that takes no key (D592); a server with keys of its own is changed
     // only by who may change it.
     if (scope.kind === "global" && found !== undefined && teamable(found)) {
@@ -126,6 +127,11 @@ export function register(tools: Registry): void {
  * callback finds its sign-in by its state, so the app, still on http, carries on by itself.
  */
 export async function redirectUri(hub: Hub, appUrl: string | undefined): Promise<Return> {
+  return returnFor(hub, workspaceAddress(hub, appUrl));
+}
+
+/** The workspace's address as the app reaches it, else the hub's own. */
+export function workspaceAddress(hub: Hub, appUrl: string | undefined): URL {
   let base = appUrl !== undefined ? appUrl.trim() : hub.url();
   if (!base.includes("://")) base = `http://${base}`;
   let parsed: URL | undefined;
@@ -137,5 +143,5 @@ export async function redirectUri(hub: Hub, appUrl: string | undefined): Promise
   if (!parsed || !["http:", "https:"].includes(parsed.protocol) || !parsed.hostname) {
     throw new ToolError("invalid", `${base} isn't the workspace's address.`, "Pass hubUrl as the app reaches the workspace: http://<host>:<port>.");
   }
-  return returnFor(hub, parsed);
+  return parsed;
 }
