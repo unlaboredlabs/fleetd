@@ -202,7 +202,7 @@ export async function next_(t: Train, repo: string): Promise<boolean> {
   const members: Candidate[] = [];
   const left: [Candidate, string][] = [];
   const reds = new Map<string, Red[]>();
-  const single = head.change.urgent === true ? "it is marked urgent" : fixesRed(t, head.change) ? RED_FIX_ALONE : (await t.withoutCi(head.change, base)) ? NO_CI_ALONE : ((await t.oneAtATime(repo, base)) ?? (cands.length < 2 || (await t.batchHasCi(head.change, base)) ? undefined : NO_BATCH_CI));
+  const single = head.change.urgent === true ? "it is marked urgent" : fixesRed(t, head.change) ? RED_FIX_ALONE : (await t.withoutCi(head.change, base)) ? NO_CI_ALONE : await t.oneAtATime(repo, base);
   if (single !== undefined) {
     // No batch: each PR merges as itself.
     for (const c of cands.slice(1)) left.push([c, `${head.change.changeId} goes first: ${single}`]);
@@ -219,6 +219,9 @@ export async function next_(t: Train, repo: string): Promise<boolean> {
       if (why === undefined) members.push(c);
       else left.push([c, why]);
     }
+  }
+  if (members.length >= 2 && !(await t.batchHasCi(members.map((m) => m.change), base, "batch"))) {
+    for (const m of members.splice(0)) if (m !== head) left.push([m, `${head.change.changeId} goes first: ${NO_BATCH_CI}`]);
   }
   if (members.length < 2) {
     // Alone: the head goes, and every other PR waits for it.
@@ -544,6 +547,8 @@ async function takeBatch(t: Train, repo: string, base: string, members: Candidat
     return release(t, building, githubWhy(error));
   }
   if (kept.length < 2) return alone(t, kept, "the batch's other PRs conflict or are already in its base");
+  // As built: without the PRs that conflicted, and with the workflow files its PRs change.
+  if (!(await t.batchHasCi(kept.map((m) => m.change), base, "batch", sha))) return alone(t, kept, NO_BATCH_CI);
   const title = batchTitle(kept);
   let pr: number;
   try {
@@ -573,6 +578,8 @@ async function follower(t: Train, repo: string, base: string, ahead: Stage, k: n
     else if (own.red.length > 0) await tellOwnRed(t, c.change, own.red);
   }
   if (picked.length === 0) return undefined;
+  const runsCi = (added: Candidate[], sha?: string) => t.batchHasCi([...ahead.members, ...added].map((m) => m.change), base, followerName(k), sha);
+  if (!(await runsCi(picked))) return undefined;
   const building = startBatch(t, picked);
   if (building.length !== picked.length) {
     release(t, building, MEMBER_LEFT);
@@ -604,6 +611,10 @@ async function follower(t: Train, repo: string, base: string, ahead: Stage, k: n
     return undefined;
   }
   if (kept.length === 0) return undefined;
+  if (!(await runsCi(kept, sha))) {
+    release(t, kept, NO_BATCH_CI);
+    return undefined;
+  }
   const all = [...ahead.members, ...kept];
   const title = batchTitle(all);
   let pr: number;

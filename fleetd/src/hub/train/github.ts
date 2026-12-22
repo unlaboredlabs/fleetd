@@ -323,12 +323,32 @@ export function ciFromAnswers(workflows: unknown, branch: unknown, rules: unknow
 /** The rules that hold a merge until something no `required_status_checks` names has run on its head: an organization's required workflow, a scan. */
 const RUN_RULES = ["workflows", "code_scanning", "code_quality"];
 
-/** The workflow files switched off in the repo's Actions settings, by path, and whether a rule of the base waits for runs it doesn't name as checks. */
-export function gatesFromAnswers(workflows: unknown, rules: unknown): { disabled: string[]; ruled: boolean } {
+/** What a base's `RUN_RULES` wait for: the workflow files, each with its own repo's id, and the scanning tools; `ruled`: there is such a rule. */
+export type Gates = { ruled: boolean; runs: { path: string; repository_id?: number }[]; scans: string[] };
+
+/** The workflow files switched off in the repo's Actions settings, by path, and what the base's rules wait for that they don't name as checks. */
+export function gatesFromAnswers(workflows: unknown, rules: unknown): { disabled: string[]; gates: Gates } {
   const rows = (workflows as { workflows?: unknown } | null)?.workflows;
   const disabled = (Array.isArray(rows) ? (rows as Record<string, unknown>[]) : []).filter((w) => typeof w.state === "string" && w.state.startsWith("disabled") && typeof w.path === "string").map((w) => w.path as string);
-  return { disabled, ruled: Array.isArray(rules) && rules.some((r) => RUN_RULES.includes(r?.type)) };
+  const gating = (Array.isArray(rules) ? (rules as Record<string, any>[]) : []).filter((r) => RUN_RULES.includes(r?.type));
+  const listed = (key: string) => gating.flatMap((r) => (Array.isArray(r.parameters?.[key]) ? (r.parameters[key] as Record<string, any>[]) : []));
+  const runs = listed("workflows").filter((w) => typeof w.path === "string") as Gates["runs"];
+  const scans = listed("code_scanning_tools").map((t) => t.tool).filter((t): t is string => typeof t === "string");
+  return { disabled, gates: { ruled: gating.length > 0, runs, scans: [...new Set(scans)] } };
 }
+
+/** A workflow run on a commit; one that a rule of the organization requires has `required_workflows` in its `workflow_url`. */
+export type ShaRun = {
+  id: number;
+  event: string;
+  workflow_id?: number;
+  head_branch?: string;
+  path?: string;
+  workflow_url?: string;
+  status?: string;
+  conclusion?: string | null;
+  repository?: { id?: number };
+};
 
 /** How GitHub merges a PR. */
 export type MergeMethod = "squash" | "rebase" | "merge";
@@ -351,7 +371,7 @@ export type BaseRules = {
 };
 
 /** A base's CI config, its rules and its gates (`gatesFromAnswers`). */
-export type BaseConfig = CiInfo & { rules: BaseRules; disabled?: string[]; ruled?: boolean };
+export type BaseConfig = CiInfo & { rules: BaseRules; disabled?: string[]; gates?: Gates };
 
 /**
  * A base's rules from its rulesets (`rules/branches/<base>`), its classic protection (GraphQL's `branchProtectionRule`,
@@ -636,9 +656,9 @@ export class TrainGitHub {
   }
 
   /** The workflow runs on commit `sha`, each its id, its event and its workflow's id: one page of 100. */
-  shaRuns(repo: string, sha: string): Promise<{ id: number; event: string; workflow_id?: number; head_branch?: string }[]> {
+  shaRuns(repo: string, sha: string): Promise<ShaRun[]> {
     return this.json("GET", `repos/${repo}/actions/runs?head_sha=${sha}&per_page=100`, [], (v) =>
-      Array.isArray((v as any)?.workflow_runs) ? ((v as any).workflow_runs as { id: number; event: string; workflow_id?: number }[]) : undefined,
+      Array.isArray((v as any)?.workflow_runs) ? ((v as any).workflow_runs as ShaRun[]) : undefined,
     );
   }
 
@@ -1136,25 +1156,33 @@ export class TrainGitHub {
   }
 
   /**
-   * Every file that may differ between `before` and `sha`, by what each changes from their merge base; with no `before`
-   * (`sha` made its branch), by what each commit it has over `base` changes. Undefined when GitHub may not list them all.
+   * The files that differ between `before` and `sha`, by the blobs each has changed from their merge base; with no
+   * `before` (`sha` made its branch), from the parent of its first commit over `base`. Undefined when GitHub may not
+   * list them all.
    */
   async pushedFiles(repo: string, base: string, sha: string, before?: string): Promise<string[] | undefined> {
-    const paths = [`compare/${before}...${sha}`, `compare/${sha}...${before}`];
+    const compared = [`${before}...${sha}`, `${sha}...${before}`];
     if (before === undefined) {
       const made = await this.range(repo, base, sha);
       if (!made || made.commits.length > PUSHED_COMMITS) return undefined;
-      // A merge's own files are its first parent's side alone.
-      for (const c of made.commits) if ((await this.commit(repo, c)).parents.length !== 1) return undefined;
-      paths.splice(0, 2, ...made.commits.map((c) => `commits/${c}`));
+      const parents: string[][] = [];
+      for (const c of made.commits) parents.push((await this.commit(repo, c)).parents);
+      // With a merge among them, which commit is the first isn't told.
+      if (parents.length === 0 || parents.some((p) => p.length !== 1)) return undefined;
+      compared.splice(0, 2, `${parents[0]![0]}...${sha}`);
     }
-    const out = new Set<string>();
-    for (const path of paths) {
-      const files = await this.json<{ filename: string; previous_filename?: string }[]>("GET", `repos/${repo}/${path}`, [], (v) => (Array.isArray((v as any)?.files) ? (v as any).files : undefined));
+    // Each side's files that aren't as in the merge base: their blobs there, "" for one it has no more.
+    const sides: Map<string, string>[] = [];
+    for (const range of compared) {
+      const files = await this.json<{ filename: string; previous_filename?: string; status?: string; sha?: string | null }[]>("GET", `repos/${repo}/compare/${range}`, [], (v) => (Array.isArray((v as any)?.files) ? (v as any).files : undefined));
       if (files.length >= LISTED_FILES) return undefined;
-      for (const f of files) for (const p of [f.filename, f.previous_filename]) if (p !== undefined) out.add(p);
+      const side = new Map<string, string>();
+      for (const f of files) if (f.status === "renamed" && f.previous_filename !== undefined) side.set(f.previous_filename, "");
+      for (const f of files) side.set(f.filename, f.status === "removed" ? "" : (f.sha ?? `unknown at ${range}`));
+      sides.push(side);
     }
-    return [...out];
+    const all = new Set(sides.flatMap((s) => [...s.keys()]));
+    return [...all].filter((p) => sides.length === 1 || sides[0]!.get(p) !== sides[1]!.get(p));
   }
 
   /** What happened to PR `n` since `sinceMs`, by GitHub's names of its events (`labeled`, `reopened`…); undefined past 3,000 of them. */

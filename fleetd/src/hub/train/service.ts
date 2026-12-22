@@ -13,7 +13,7 @@ import * as back from "./back.ts";
 import * as batch from "./batch.ts";
 import { noCiMerged, prGaveUp, prLeft, prMerged, prNote, prRefused } from "./events.ts";
 import { type Flaky, flakyNote, type Mine, ownTests, ownText, rerunFailed } from "./flaky.ts";
-import { type BaseConfig, type BaseRules, type CheckRun, GhError, githubWhy, limitReset, type OpenPull, type Pull, READ_TRIES, TRAIN_CONTEXT, TrainGitHub, batchHeads, conflicts, held as isHeld, latest, NEXT_LABEL, labelled as hasLabel, workflowRun } from "./github.ts";
+import { type BaseConfig, type BaseRules, type CheckRun, GhError, githubWhy, limitReset, type OpenPull, type Pull, READ_TRIES, type ShaRun, TRAIN_CONTEXT, TrainGitHub, batchHeads, conflicts, held as isHeld, latest, NEXT_LABEL, labelled as hasLabel, workflowRun } from "./github.ts";
 import { limitNote, limitText } from "./budget.ts";
 import type { GhRunner } from "./gh.ts";
 import type { BenchTrain } from "./bench.ts";
@@ -217,6 +217,8 @@ const NOT_CHECKED = "";
 const CI_FIRST_WAIT_MS = 2000;
 /** How far GitHub's times of a push and of what happens to its PR may lie apart: within it, either may have come first. */
 const PUSH_SLACK_MS = 5000;
+/** The commits whose workflow files are kept, over all repos. */
+const WORKFLOWS_KEPT = 32;
 /** How often a wait on a head nothing reported on asks again whether any CI runs on it. */
 const NO_CI_RECHECK_MS = 60_000;
 const MERGE_RETRY_FIRST_MS = 15_000;
@@ -313,6 +315,8 @@ export class Train {
   readonly staleHeads = new Map<string, StaleHead>();
   /** Each repo and base branch's CI config and rules, and when they were read. */
   readonly ciConfigs = new Map<string, [number, BaseConfig | Error]>();
+  /** The workflow files at a commit (`<repo>@<sha>`), once read. */
+  private readonly workflowsAt = new Map<string, [string, string][]>();
   /** Per repo, when the train last read whether CI reported on its default branch's recent commits, and whether it did. */
   readonly ciHistory = new Map<string, [number, boolean]>();
   /** The bases a merge was refused on for a missing approval: they require one, whatever their rules read. */
@@ -460,6 +464,17 @@ export class Train {
     const files = await this.github.pullFiles(change.repo, change.prNumber);
     this.pullFiles.set(change.changeId, [change.headSha, files]);
     return files;
+  }
+
+  /** Every path the Changes' PRs change, a renamed file's old one too; undefined when one's aren't all listed. */
+  private async changePaths(changes: Change[]): Promise<string[] | undefined> {
+    const out: string[] = [];
+    for (const change of changes) {
+      const files = await this.changeFiles(change);
+      if (!files) return undefined;
+      out.push(...files.flatMap((f) => (f.previousPath ? [f.path, f.previousPath] : [f.path])));
+    }
+    return out;
   }
 
   /** Keeps the decision's words on the Change for the PR panel; a bot fleetd merges keeps none. */
@@ -1195,13 +1210,14 @@ export class Train {
       const fast = await this.fast(repo, base);
       const skips = alone ? ((await next.workflows(this, repo, base))?.batch ?? []) : [];
       if (runsRead) runsRead = next.provenRuns(runsRead, skips);
+      const ruled = await this.ruledRuns(repo, base, sha, runsRead ?? []);
       const skippedByBatch = skips.map((b) => b.name);
       // A check the train re-ran for failing is waited for until that re-run is done, in the fast set or not: queued
       // or running, it isn't red, and `gated` would let the PR merge past it.
       const judge = (runs: CheckRun[]) => {
         const judged = gated(runs, fast);
         for (const r of runs) {
-          const waited = skippedByBatch.some((n) => next.gatedName(n, r.name)) || flaky.some((f) => f.check === r.name);
+          const waited = skippedByBatch.some((n) => next.gatedName(n, r.name)) || flaky.some((f) => f.check === r.name) || ruled.checks.includes(r);
           if (waited && !judged.some((j) => j.name === r.name)) judged.push(r);
         }
         return judged;
@@ -1276,12 +1292,14 @@ export class Train {
           }
         }
         const [reported, missing] = await this.requiredReported(repo, sha, runs, waits);
-        unreported = missing;
+        // What the base's rules wait for without naming a check: the access the train merges with may bypass them.
+        unreported = [...missing, ...ruled.missing];
+        baseRequires.push(...ruled.missing);
         if (reported.kind === "red") {
           this.checkSpans(change, sha, runs);
           return { kind: "red", runs: reported.runs };
         }
-        if (reported.kind === "green") {
+        if (reported.kind === "green" && ruled.missing.length === 0) {
           const cancelled = cancelledRequired(all, required);
           if (cancelled.length === 0) {
             this.checkSpans(change, sha, runs, flaky);
@@ -1414,6 +1432,37 @@ export class Train {
     }
   }
 
+  /**
+   * What `base`'s rules wait for on `sha` beyond its required checks (`Gates`): the checks among `runs` they come with,
+   * and the workflows and scans not passed there yet. A workflow passed when its newest run succeeded or was skipped.
+   */
+  private async ruledRuns(repo: string, base: string, sha: string, runs: CheckRun[]): Promise<{ checks: CheckRun[]; missing: string[] }> {
+    const gates = (await this.ciConfigOk(repo, base))?.gates;
+    const passed = (r: { status?: string; conclusion?: string | null }) => r.status === "completed" && ["success", "skipped", "neutral"].includes(r.conclusion ?? "");
+    const checks: CheckRun[] = [];
+    const missing: string[] = [];
+    for (const tool of gates?.scans ?? []) {
+      const scan = runs.filter((r) => r.name === tool && r.app?.slug === "github-advanced-security");
+      checks.push(...scan);
+      if (scan.length === 0 || !scan.every(passed)) missing.push(`${tool} (a required scan)`);
+    }
+    if (!gates || gates.runs.length === 0) return { checks, missing };
+    let started: ShaRun[] = [];
+    try {
+      started = await this.github.shaRuns(repo, sha);
+    } catch (error) {
+      this.warnHourly([`train: workflow runs of ${repo}@${short(sha)} not read`], ghMessage(error), `train: workflow runs of ${repo}@${short(sha)} not read: ${ghMessage(error)}`);
+    }
+    for (const { path, repository_id } of gates.runs) {
+      // The repo's own workflow file of the same path isn't the one another repo's rule asks for.
+      const its = started.filter((r) => r.path === path && (r.workflow_url?.includes("/required_workflows/") || (repository_id !== undefined && r.repository?.id === repository_id)));
+      const newest = its.filter((r) => !its.some((o) => o.workflow_id === r.workflow_id && o.id > r.id));
+      checks.push(...runs.filter((r) => newest.some((n) => n.id === workflowRun(r))));
+      if (newest.length === 0 || !newest.every(passed)) missing.push(`${path} (a required workflow)`);
+    }
+    return { checks, missing };
+  }
+
   /** Whether the PR of a Change in CI alone at `sha` has moved to another head, read once per newer cancelled check. */
   private async superseded(change: Change, repo: string, sha: string, cancelled: CheckRun[], read: { n: number }): Promise<boolean> {
     const newest = cancelled.reduce((m, r) => Math.max(m, r.id), 0);
@@ -1490,7 +1539,7 @@ export class Train {
     if (ci.requiredChecks.some((c) => c !== TRAIN_CONTEXT)) return true;
     const settings = await repoChecks(this, repo, base);
     if (!settings || settings.fastChecks.length > 0) return true;
-    return ci.ruled === true || (await this.runsWorkflow(change, base, heads[0]!, ci)) || (await this.otherCi(repo, heads));
+    return ci.gates?.ruled === true || (await this.runsWorkflow(change, base, heads[0]!, ci)) || (await this.otherCi(repo, heads));
   }
 
   /** Whether a workflow file of `base` or of the PR's head `sha` that isn't switched off runs on the Change's PR (`prHasWorkflow`). */
@@ -1503,7 +1552,7 @@ export class Train {
     const fork = pull.head.repo?.full_name?.toLowerCase() !== repo.toLowerCase();
     const push = async () => (fork ? undefined : await this.github.headPush(repo, pull.head.ref, sha));
     return prHasWorkflow(copies, { base, head: pull.head.ref }, {
-      paths: async () => (await this.changeFiles(change))?.flatMap((f) => (f.previousPath ? [f.path, f.previousPath] : [f.path])),
+      paths: () => this.changePaths([change]),
       pushed: async () => {
         const made = await push();
         return made && this.github.pushedFiles(repo, base, sha, made.before);
@@ -1523,25 +1572,42 @@ export class Train {
    * `sha`, as a PR that adds the repo's first workflow is tested by it. None that is switched off.
    */
   private async workflowCopies(repo: string, base: string, sha: string, ci: BaseConfig): Promise<Copies> {
-    const at = async (ref: string) => (await this.github.workflowFiles(repo, ref)).filter(([path]) => !ci.disabled?.includes(path));
-    return { base: await at(base), head: await at(sha), current: async () => this.github.contains(repo, await this.github.branchSha(repo, base), sha) };
+    const at = async (commit: string) => {
+      const key = `${repo}@${commit}`;
+      const files = this.workflowsAt.get(key) ?? (await this.github.workflowFiles(repo, commit));
+      // The oldest goes as a new one comes: a commit's files never change, and a pass asks about the same few.
+      this.workflowsAt.set(key, files);
+      if (this.workflowsAt.size > WORKFLOWS_KEPT) this.workflowsAt.delete(this.workflowsAt.keys().next().value!);
+      return files.filter(([path]) => !ci.disabled?.includes(path));
+    };
+    const tip = await this.github.branchSha(repo, base);
+    return { base: await at(tip), head: await at(sha), current: () => this.github.contains(repo, tip, sha) };
   }
 
   /**
-   * Whether CI runs on a batch PR into `base` that starts with `change`: a workflow file takes its branch, a rule waits
-   * for a run, or another provider reports. A check the base requires, which only the PRs' own branches start, isn't
-   * CI for the batch. Unread counts as CI.
+   * Whether CI runs on the batch PR into `base` of `members`, in the order they merge into its branch, `name` in the
+   * train's namespace: a workflow file takes it, a rule waits for a run, or another provider reports. A check the base
+   * requires, which only the PRs' own branches start, isn't CI for the batch. `sha`: its head once built, whose
+   * workflow files count; before, the first PR's stand in. Unread counts as CI, but not files GitHub doesn't list in
+   * full: those PRs go alone, each by its own checks.
    */
-  async batchHasCi(change: Change, base: string): Promise<boolean> {
+  async batchHasCi(members: Change[], base: string, name: string, sha?: string): Promise<boolean> {
+    const [first, last] = [members[0]!, members.at(-1)!];
     try {
-      const ci = await this.ciConfig(change.repo, base);
-      const branch = await batch.scratchBranch(this, change, "batch");
-      if (ci.ruled || branch === undefined) return true;
-      const copies = await this.workflowCopies(change.repo, base, change.headSha, ci);
-      const unread = async () => undefined;
-      // Its files are its PRs' together: a path filter never rules it out here.
-      if (await prHasWorkflow(copies, { base, head: branch, acts: new Set(["opened"]) }, { paths: unread, pushed: unread, acts: unread })) return true;
-      return await this.otherCi(change.repo, [change.headSha, ...change.reviews.map((r) => r.prHeadSha)]);
+      const ci = await this.ciConfig(first.repo, base);
+      const branch = await batch.scratchBranch(this, first, name);
+      if (ci.gates?.ruled || branch === undefined) return true;
+      const copies = await this.workflowCopies(first.repo, base, sha ?? first.headSha, ci);
+      let cut = false;
+      const files = async (of: Change[]) => {
+        const paths = await this.changePaths(of);
+        cut ||= paths === undefined;
+        return paths;
+      };
+      // Each PR merged into its branch is a push of its own: its head comes with the last one's files.
+      const reads = { paths: () => files(members), pushed: () => files([last]), acts: async () => new Set(["opened"]) };
+      if (await prHasWorkflow(copies, { base, head: branch }, reads)) return !cut;
+      return await this.otherCi(first.repo, [first.headSha, ...first.reviews.map((r) => r.prHeadSha)]);
     } catch {
       return true;
     }
@@ -1917,7 +1983,7 @@ export class Train {
     const started = this.nowMs();
     const chain: batch.Stage[] = [{ pr: inCi.prNumber, sha: headSha, title: rebased.title, members: [{ change: inCi, pull: rebased }], added: 1, lone: true }];
     // No batch stacks behind it where each PR merges as itself, or when it is urgent.
-    const stack = inCi.urgent !== true && (await this.oneAtATime(repo, base)) === undefined && !repoVerifying(this, repo, inCi.projectRef) && (await this.batchHasCi(inCi, base)) ? batch.stacker(this, repo, base, chain) : undefined;
+    const stack = inCi.urgent !== true && (await this.oneAtATime(repo, base)) === undefined && !repoVerifying(this, repo, inCi.projectRef) ? batch.stacker(this, repo, base, chain) : undefined;
     // A PR no CI runs on goes on its review alone. One whose checks exist but haven't started waits for them, its
     // author and the lead told after `checksStartWaitMs` (`unstartedChecks`).
     const without = await this.withoutCi(inCi, base, true);

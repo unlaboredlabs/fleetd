@@ -209,11 +209,83 @@ test("a workflow the organization requires is CI, though nothing reported yet an
   expect(k.change(2).state).toBe("ci_failed");
 });
 
-test("PRs whose CI runs on their own branches and not on a batch's merge one at a time, at once", async () => {
-  const k = kit();
-  k.commitMain({ [CI]: `on: {push: {branches: ["feature/**"]}}\n${job}` });
+const ORG = ".github/workflows/org.yml";
+const orgRule = { type: "workflows", parameters: { workflows: [{ repository_id: 123, path: ORG, ref: "refs/heads/main" }] } };
+/** Workflow run `id` of the organization's required workflow, as GitHub lists it on a commit. */
+const orgRun = (id: number, more: object = {}) => ({ id, event: "pull_request", workflow_id: 7, path: ORG, workflow_url: `https://api.github.com/repos/${REPO}/actions/required_workflows/7`, status: "completed", conclusion: "success", repository: { id: 1 }, ...more });
+
+/** PR 2 through one pass, another app's check green on it, in a repo whose base has `rule`: what merged. */
+async function besideAGreenApp(rule: object, more: (k: Kit) => void): Promise<string[]> {
+  const k = deployOnly({ ciTimeoutMs: 120_000 });
+  k.gh.moreRules = [rule];
+  k.gh.runs = () => [check({ name: "unrelated", app: { slug: "other-app" } })];
   k.pr(2, "feature/doc", DOC);
-  k.pr(8, "feature/guide", { "docs/b.md": "b\n" });
+  await k.enqueue(2);
+  more(k);
+  await k.train.step(REPO);
+  return merges(k);
+}
+
+test("a workflow the organization requires must pass itself: another app's green check isn't it", async () => {
+  const merged = async (...runs: object[]) => (await besideAGreenApp(orgRule, (k) => (k.gh.shaRuns = () => runs))).length === 1;
+  expect(await merged()).toBe(false);
+  expect(await merged(orgRun(5, { status: "in_progress", conclusion: null }))).toBe(false);
+  expect(await merged(orgRun(5, { conclusion: "action_required" }))).toBe(false);
+  // The repo's own workflow file of that path.
+  expect(await merged(orgRun(5, { workflow_url: `https://api.github.com/repos/${REPO}/actions/workflows/7` }))).toBe(false);
+  expect(await merged(orgRun(5), orgRun(6, { conclusion: "failure" }))).toBe(false);
+  expect(await merged(orgRun(5, { conclusion: "failure" }), orgRun(6))).toBe(true);
+  expect(await merged(orgRun(5, { conclusion: "skipped" }))).toBe(true);
+});
+
+test("the organization's workflow starting late: the PR merges once it passed, not before", async () => {
+  let started = 0;
+  const merged = await besideAGreenApp(orgRule, (k) => {
+    started = k.clock.ms;
+    k.gh.shaRuns = () => (k.clock.ms - started < 60_000 ? [] : [orgRun(5)]);
+    const merge = k.gh.log.push.bind(k.gh.log);
+    k.gh.log.push = (...lines) => {
+      if (lines.some((l) => l.startsWith("merge"))) expect(k.clock.ms - started).toBeGreaterThanOrEqual(60_000);
+      return merge(...lines);
+    };
+  });
+  expect(merged).toEqual(["merge #2"]);
+});
+
+test("a scan the base's rules require must have reported", async () => {
+  const rule = { type: "code_scanning", parameters: { code_scanning_tools: [{ tool: "CodeQL", alerts_threshold: "errors", security_alerts_threshold: "high_or_higher" }] } };
+  expect(await besideAGreenApp(rule, () => {})).toEqual([]);
+  const scan = check({ id: 2, name: "CodeQL", app: { slug: "github-advanced-security" } });
+  expect(await besideAGreenApp(rule, (k) => (k.gh.runs = () => [check(), scan]))).toEqual(["merge #2"]);
+});
+
+test("a rebase over a docs change pushes only the docs: a workflow on pushes to src doesn't start for the PR's own file", async () => {
+  const k = kit();
+  await onReviewAlone(k, "{push: {paths: ['src/**']}}", { "src/a.ts": "a\n" }, () => k.commitMain({ "docs/latest.md": "latest\n" }));
+  expect(k.gh.log).toContain("rebase #2");
+});
+
+test("pushedFiles: what differs between the two heads, whatever each changed since they parted", async () => {
+  const k = kit();
+  k.pr(2, "feature/x", { "same.ts": "1\n", "both.ts": "1\n", "dropped.ts": "1\n" });
+  const old = k.gh.headOf("feature/x");
+  k.commitMain({ "base.ts": "1\n" });
+  k.pr(2, "feature/x", { "same.ts": "1\n", "both.ts": "2\n" });
+  const files = async (before?: string) => (await k.train.github.pushedFiles(REPO, "main", k.gh.headOf("feature/x")!, before))?.sort();
+  expect(await files(old)).toEqual(["base.ts", "both.ts", "dropped.ts"]);
+  expect(await files()).toEqual(["both.ts", "same.ts"]);
+});
+
+// `on` starts a run on each PR's own branch and none on the batch's.
+for (const [what, on, files] of [
+  ["by its branch", '{push: {branches: ["feature/**"]}}', ["docs/a.md", "docs/b.md"]],
+  ["by its files", '{push: {branches: ["feature/**"]}, pull_request: {paths: ["src/**"]}}', ["docs/a.md", "docs/b.md"]],
+  ["by the last PR merged into it", '{push: {paths: ["src/**"]}}', ["src/a.ts", "docs/b.md"]],
+] as const) test(`PRs whose CI leaves out a batch ${what} merge one at a time, at once`, async () => {
+  const k = kit();
+  k.commitMain({ [CI]: `on: ${on}\n${job}` });
+  k.pr(2, "feature/doc", { [files[0]]: "a\n" });
+  k.pr(8, "feature/guide", { [files[1]]: "b\n" });
   k.gh.runs = (sha) => (["feature/doc", "feature/guide"].some((b) => k.gh.headOf(b) === sha) ? [check()] : []);
   await k.enqueue(2);
   await k.enqueue(8);
@@ -223,6 +295,50 @@ test("PRs whose CI runs on their own branches and not on a batch's merge one at 
   expect(merges(k)).toEqual(["merge #2", "merge #8"]);
   expect(k.clock.ms - at).toBeLessThan(60_000);
   expect([...k.gh.pulls.values()].some((p) => p.branch.startsWith("fleetd/train/"))).toBe(false);
+});
+
+test("a batch one of whose PRs has files the workflow takes is tested as a batch", async () => {
+  const k = kit();
+  k.commitMain({ [CI]: `on: {pull_request: {paths: ["src/**"]}}\n${job}` });
+  k.pr(2, "feature/doc", DOC);
+  k.pr(8, "feature/src", { "src/b.ts": "b\n" });
+  k.gh.runs = () => [check()];
+  await k.enqueue(8);
+  await k.enqueue(2);
+  await k.train.step(REPO);
+  expect([...k.gh.pulls.values()].some((p) => p.branch.startsWith("fleetd/train/"))).toBe(true);
+  expect([k.change(2).state, k.change(8).state]).toEqual(["merged", "merged"]);
+});
+
+for (const [branches, stacks] of [["feature/**", false], ["**", true]] as const) test(`a batch forms behind a PR in CI only if CI runs on it: pushes to ${branches}`, async () => {
+  const k = kit({ pipelineDepth: 2, ciTimeoutMs: 120_000 });
+  k.commitMain({ [CI]: `on: {push: {branches: ["${branches}"]}}\n${job}` });
+  k.pr(2, "feature/doc", DOC);
+  await k.enqueue(2);
+  k.gh.runs = PENDING;
+  await duringCi(k, 2, () => {
+    k.pr(8, "feature/guide", { "docs/b.md": "b\n" });
+    const guide = k.gh.headOf("feature/guide");
+    k.gh.runs = (sha) => (sha === guide ? [check()] : PENDING());
+    k.train.records.create({ ...k.change(2), prNumber: 8, prUrl: `https://github.com/${REPO}/pull/8`, headSha: guide!, state: "ready" });
+  });
+  expect([...k.gh.pulls.values()].some((p) => p.branch.includes("train/"))).toBe(stacks);
+});
+
+test("a batch whose own PR takes the PR workflow away goes one at a time, with no wait", async () => {
+  const k = kit();
+  k.commitMain({ [CI]: `on: pull_request\n${job}` });
+  k.pr(2, "feature/doc", DOC);
+  k.pr(8, "feature/deploy", { [CI]: DEPLOY });
+  const own = ["feature/doc", "feature/deploy"].map((b) => k.gh.headOf(b));
+  k.gh.runs = (sha) => (own.includes(sha) ? [check()] : []);
+  await k.enqueue(2);
+  await k.enqueue(8);
+  const at = k.clock.ms;
+  await k.train.step(REPO);
+  await k.train.step(REPO);
+  expect(merges(k)).toEqual(["merge #2", "merge #8"]);
+  expect(k.clock.ms - at).toBeLessThan(60_000);
 });
 
 // The `hold` label on what the train has.

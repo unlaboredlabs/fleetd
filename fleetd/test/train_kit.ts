@@ -130,6 +130,8 @@ export class FakeGh implements GhRunner {
   required: string[] = [];
   /** Main's other rules, as its rulesets give them. */
   moreRules: unknown[] = [];
+  /** The workflow runs GitHub lists on a commit, beside `runEvents`. */
+  shaRuns: (sha: string) => unknown[] = () => [];
   /** The state of the workflow `.github/workflows/ci.yml` in the repo's Actions settings. */
   workflowState = "active";
   /** What people did to PRs, [PR, event, when]. */
@@ -229,8 +231,13 @@ export class FakeGh implements GhRunner {
   }
 
   /** The files that differ from `from` to `to`, as a comparison or a commit lists them. */
-  private changed(from: string, to: string): { filename: string }[] {
-    return git(this.origin, ["diff", "--name-only", "--no-renames", from, to]).split("\n").filter(Boolean).map((filename) => ({ filename }));
+  private changed(from: string, to: string): { filename: string; status: string; sha: string }[] {
+    const status: Record<string, string> = { A: "added", D: "removed" };
+    return git(this.origin, ["diff", "--raw", "--no-abbrev", "--no-renames", from, to]).split("\n").filter(Boolean).map((line) => {
+      const [meta, filename] = line.split("\t") as [string, string];
+      const [, , old, now, how] = meta.split(" ") as [string, string, string, string, string];
+      return { filename, status: status[how] ?? "modified", sha: how === "D" ? old : now };
+    });
   }
 
   /** The pushes to `ref`, newest first: the first as its PR opened (`created_at`), each other an hour after the one before. */
@@ -642,7 +649,7 @@ export class FakeGh implements GhRunner {
       );
     }
     if (a === "actions" && b === "runs" && q("head_sha") !== undefined) {
-      return ok({ workflow_runs: this.runEvents.map(([id, event, workflow_id]) => ({ id, event, workflow_id })) });
+      return ok({ workflow_runs: [...this.runEvents.map(([id, event, workflow_id]) => ({ id, event, workflow_id })), ...this.shaRuns(q("head_sha")!)] });
     }
     if (a === "actions" && b === "runs" && parts.length === 3) {
       const run = this.workflowRuns.get(Number(c));
