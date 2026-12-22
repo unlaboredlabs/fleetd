@@ -138,13 +138,13 @@ class Trial:
             return
         if stopping and self.node.poll() is None:
             emit(dict(event='nodeStopping', signal=int(stopping), atMs=boot_ms()))
-            if self.node.poll() is None:
-                self.stop_sent = True
         code = self.node.poll()
-        if code is not None:
-            self.node_ended = True
+        if code is None:
+            self.stop_sent = self.stop_sent or stopping is not None
+        else:
             emit(dict(event='nodeExited', exitCode=code if code >= 0 else None, signal=-code if code < 0 else None,
                       stopSent=self.stop_sent, atMs=boot_ms()))
+            self.node_ended = True
 
     def service(self, leaf, account, executable, *args, pipe=False):
         user = self.accounts[account]

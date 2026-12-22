@@ -716,6 +716,49 @@ class Closure(unittest.TestCase):
                                  [*stopping, dict(event='nodeExited', exitCode=None, signal=9, stopSent=False)])
                 self.assertEqual(self.ended, 'incomplete trial')
 
+    def test_the_last_look_before_the_kill_decides_who_stopped_the_node(self):
+        looks, seen = [], []
+
+        def on(trial, record):
+            if record['event'] == 'commandStarted':
+                trial.cancelled.set()
+            if record['event'] == 'nodeStopping':
+                poll = trial.node.poll
+
+                def look():
+                    looks.append(poll())
+                    if len(looks) == 1:
+                        self.die()
+                    return looks[-1]
+                trial.node.poll = look
+        write = Path.write_text
+
+        def kill(path, text):
+            if path.name == 'cgroup.kill':
+                seen.append(looks[-1])
+            return write(path, text)
+        with patch.object(Path, 'write_text', autospec=True, side_effect=kill):
+            stopping, exited = self.supervise(on=on)
+        self.assertEqual(stopping, dict(event='nodeStopping', signal=9))
+        self.assertEqual(exited, dict(event='nodeExited', exitCode=None, signal=9, stopSent=seen == [None]))
+
+    def test_a_cancel_as_the_node_exits_keeps_its_exit(self):
+        def on(trial, record):
+            if record['event'] == 'nodeStopping':
+                poll = trial.node.poll
+
+                def look():
+                    code = poll()
+                    if code is not None:
+                        trial.cancelled.set()
+                    return code
+                trial.node.poll = look
+        records = self.supervise(driver='', on=on)
+        self.assertEqual([record for record in records if record['event'].startswith('node')],
+                         [dict(event='nodeStopping', signal=15),
+                          dict(event='nodeExited', exitCode=0, signal=None, stopSent=True)])
+        self.assertIn('cancelled', self.ended)
+
     def test_a_lost_line_never_holds_up_the_kill(self):
         def broken(trial, record):
             if record['event'] == 'commandStarted':
