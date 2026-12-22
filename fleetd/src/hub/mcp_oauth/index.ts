@@ -391,10 +391,10 @@ export async function start(hub: Hub, server: McpServer, redirect: string, own?:
     row.state = st;
     putRow(hub, row);
     show(hub, row, (o) => {
+      // The current connection's warning still applies until the browser finishes.
       o.signingIn = true;
       o.issuer = found.issuer;
       o.clientId = ownId;
-      o.problem = undefined;
     });
     return { signIn: url };
   });
@@ -471,9 +471,10 @@ async function exchange(hub: Hub, row: Row, code: string | undefined, error: str
   delete row.record.pending;
   delete row.state;
   const host = oauth.hostOf(pending.client.issuer);
+  const expired = hub.clock.now() - pending.startedMs > PENDING_MS;
   let tokens: oauth.Tokens;
   try {
-    if (hub.clock.now() - pending.startedMs > PENDING_MS) throw new Error("This sign-in took over 15 minutes. Start it again from fleetd.");
+    if (expired) throw new Error("This sign-in took over 15 minutes. Start it again from fleetd.");
     if (error !== undefined) throw new Error(`${host} didn't sign you in (${error}).`);
     if (code === undefined) throw new Error(`${host} sent the browser back without a sign-in code.`);
     try {
@@ -494,7 +495,7 @@ async function exchange(hub: Hub, row: Row, code: string | undefined, error: str
     putRow(hub, row);
     show(hub, row, (o) => {
       o.signingIn = false;
-      o.problem = problem;
+      if (!expired || o.status !== "connected") o.problem = problem;
     });
     throw e;
   }
@@ -529,6 +530,7 @@ function keepTokens(hub: Hub, row: Row, tokens: oauth.Tokens, at: number): void 
   row.record.lifetimeMs = tokens.expiresIn !== undefined ? tokens.expiresIn * 1000 : undefined;
   row.record.expiresMs = tokens.expiresIn !== undefined ? at + tokens.expiresIn * 1000 : undefined;
   row.record.pushed = false;
+  row.record.told = false;
   delete row.record.failingSinceMs;
   delete row.record.retryMs;
 }
@@ -720,7 +722,6 @@ async function renewWith(hub: Hub, row: Row, ctx?: PushContext): Promise<Renewed
   }
   const told = row.record.told ?? false;
   keepTokens(hub, row, tokens, at);
-  row.record.told = false;
   putRow(hub, row);
   const expires = row.record.expiresMs;
   show(hub, row, (o) => {
@@ -908,7 +909,8 @@ async function renewOne(hub: Hub, row: Row, ctx?: PushContext): Promise<void> {
     putRow(hub, row);
     show(hub, row, (o) => {
       o.signingIn = false;
-      o.problem = problem;
+      // Abandoning a replacement doesn't break the existing connection.
+      if (o.status !== "connected") o.problem = problem;
     });
   }
   if (!row.access) {

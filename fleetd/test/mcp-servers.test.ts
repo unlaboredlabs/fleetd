@@ -29,7 +29,7 @@ setDefaultTimeout(30_000);
 
 /** A service that signs in with OAuth as MCP's spec has it, with dynamic client registration. */
 function service() {
-  const seen = { registered: 0, tokens: [] as Record<string, string>[], revoked: [] as string[], refreshes: 0, refuseRefresh: false, redirects: [] as string[], basic: [] as (string | null)[] };
+  const seen = { registered: 0, tokens: [] as Record<string, string>[], revoked: [] as string[], refreshes: 0, refuseRefresh: false, failRefresh: false, redirects: [] as string[], basic: [] as (string | null)[] };
   let n = 0;
   let port = 0;
   const server: Bun.Server<undefined> = Bun.serve({
@@ -73,6 +73,7 @@ function service() {
           seen.basic.push(basic);
           if (form.grant_type === "refresh_token") {
             seen.refreshes++;
+            if (seen.failRefresh) return Response.json({ error: "temporarily_unavailable" }, { status: 503 });
             if (form.refresh_token === "rt-revoked" || seen.refuseRefresh) return Response.json({ error: "invalid_grant", error_description: "revoked" }, { status: 400 });
           }
           n++;
@@ -652,6 +653,43 @@ async function signedIn(l: ReturnType<typeof lab>) {
   await comeBack(l, st);
   expect(mcpServers(l.hub).get(team, "docs")!.oauth?.status).toBe("connected");
 }
+
+test("an expired connection warns again if renewal fails after a fresh sign-in", async () => {
+  const l = lab();
+  await signedIn(l);
+  const problem = () => mcpServers(l.hub).get(team, "docs")!.oauth?.problem;
+  const failRenewal = async () => {
+    l.tick(60 * 60_000);
+    svc.seen.failRefresh = true;
+    try {
+      await renewDue(l.hub);
+    } finally {
+      svc.seen.failRefresh = false;
+    }
+  };
+  await failRenewal();
+  expect(problem()).toContain("can't renew");
+  const st = stateOf(await l.call("mcp_oauth_start", { scope: team, name: "docs", hubUrl: HUB, returnTo: APP }));
+  expect(problem()).toContain("can't renew");
+  expect(await comeBack(l, st)).toMatchObject({ ok: true });
+  expect(problem()).toBeUndefined();
+  await failRenewal();
+  expect(problem()).toContain("can't renew");
+});
+
+test("letting a replacement sign-in expire leaves the working connection alone", async () => {
+  const l = lab();
+  await signedIn(l);
+  const before = mcpServers(l.hub).get(team, "docs")!.oauth;
+  // Either the renewal loop or a late browser return can notice the timeout first.
+  for (const lateReturn of [false, true]) {
+    const st = stateOf(await l.call("mcp_oauth_start", { scope: team, name: "docs", hubUrl: HUB, returnTo: APP }));
+    l.tick(16 * 60_000);
+    if (lateReturn) expect(await comeBack(l, st)).toMatchObject({ ok: false });
+    else await renewDue(l.hub);
+    expect(mcpServers(l.hub).get(team, "docs")!.oauth).toEqual(before);
+  }
+});
 
 const agentCaller: LeadCaller = { projectRef: { machineId: "lab", projectId: "p1" }, by: "lead:lab/p1", agent: { kind: "task", taskId: "T1" }, threadId: "th-1" };
 
