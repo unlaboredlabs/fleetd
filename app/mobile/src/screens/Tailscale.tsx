@@ -1,34 +1,21 @@
 // Tailscale's row, which the chats list's first run offers beside fleetd's computers: Connect (an admin's), its
 // sign-in or approval while it waits, then the tailnet with Disconnect. The desktop's Connections has the rest.
 import { Alert, Linking } from "react-native";
-import Svg, { Circle } from "react-native-svg";
+import Svg, { Path } from "react-native-svg";
 import type { TailnetState } from "../../../desktop/src/shared/contracts";
-import { tailnetCanConnect, tailnetLineOf, TAILSCALE_MACHINES_URL, tailnetWordOf } from "../desktop";
+import { tailnetCanConnect, tailnetLineOf, TAILSCALE_MARK, TAILSCALE_MACHINES_URL, tailnetWordOf } from "../desktop";
 import { useSession } from "../hubContext";
 import { CONNECT_WAIT_MS } from "../machines";
 import { haptics } from "../ui/haptics";
 import { ListRow } from "../ui/List";
 import { confirmDestructive, errorWords, pick } from "./manage/parts";
 
-const DOTS: ReadonlyArray<readonly [number, number, boolean]> = [
-  [3, 3, false],
-  [10, 3, false],
-  [17, 3, false],
-  [3, 10, true],
-  [10, 10, true],
-  [17, 10, true],
-  [3, 17, false],
-  [10, 17, true],
-  [17, 17, false],
-];
-
 /** Tailscale's nine dots, white on its tile. */
 function TailscaleMark({ size = 15 }: { size?: number }) {
   return (
-    <Svg width={size} height={size} viewBox="0 0 20 20">
-      {DOTS.map(([x, y, full]) => (
-        <Circle key={`${String(x)}-${String(y)}`} cx={x} cy={y} r={2.4} fill="#FFFFFF" opacity={full ? 1 : 0.35} />
-      ))}
+    <Svg width={size} height={size} viewBox={TAILSCALE_MARK.viewBox} fill="#fff">
+      <Path d={TAILSCALE_MARK.solid} />
+      <Path d={TAILSCALE_MARK.faint} fillOpacity={0.4} />
     </Svg>
   );
 }
