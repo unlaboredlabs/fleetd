@@ -124,7 +124,7 @@ export class Controller {
   }
 
   private async enroll(enrollment: Enrollment) {
-    const identity = assignment(this.approval, enrollment);
+    const identity = assignment(this.approval, enrollment, this.hub.clock.now());
     const remaining = identity.deadlineMs - this.hub.clock.now();
     check(remaining > 0 && remaining < 2147483647);
     this.consume("bootstrap");

@@ -4,7 +4,7 @@ import { createConnection } from "node:net";
 import { join } from "node:path";
 import { Controller } from "../src/bench_control/index.ts";
 import { fixedHub, startGuest } from "../src/bench_control/guest.ts";
-import { type Approval, type Enrollment, type Observation, type Observer, type Scope, token } from "../src/bench_control/authority.ts";
+import { Authority, type Approval, type Enrollment, type Observation, type Observer, type Scope, token } from "../src/bench_control/authority.ts";
 import { encodePack, unpack } from "../src/bench_control/gate.ts";
 import { benchScopeTLS, openBenchScope, serveBenchScope, serveBenchScopeTLS, type Open } from "../src/bench_control/scope.ts";
 import { privateLink } from "../src/bench_control/tls.ts";
@@ -87,6 +87,87 @@ test.each(["wrong trial", "expired", "no scope", "wrong job", "stale", "nonce", 
   expect(result.status).toBe(403);
   expect(await result.text()).toBe("");
   expect(hub.auth.nodes.openEnrollTokens()).toHaveLength(0);
+});
+
+test.each([-2001, -2000, -1000, -23, 23, 1000, 2000, 2001])("observer clock offset %d ms at enrollment", async offset => {
+  let now = Date.now();
+  const observedAtMs = now + offset;
+  const { hub, enroll, controller } = fixture(undefined, async query => ({ ...query, state: "starting", seq: 0, digest: null,
+    observedAtMs, expiresMs: observedAtMs + 1000 }));
+  hub.clock.now = () => now;
+  const response = await enroll();
+  if (Math.abs(offset) > 2000) {
+    expect(response.status).toBe(403);
+    expect(hub.auth.nodes.openEnrollTokens()).toHaveLength(0);
+    return;
+  }
+  expect(response.status).toBe(200);
+  now += 999;
+  expect(controller.canLink()).toBeTrue();
+  now++;
+  expect(() => controller.canLink()).toThrow();
+});
+
+test.each([2000, 2001])("cloud start %d ms ahead of the controller", async offset => {
+  const now = deadlineMs - expectation.timeoutSec * 1000 - offset;
+  const { hub, enroll } = fixture(undefined, async query => ({ ...query, state: "starting", seq: 0, digest: null,
+    observedAtMs: now, expiresMs: now + 30000 }));
+  hub.clock.now = () => now;
+  expect((await enroll()).status).toBe(offset === 2000 ? 200 : 403);
+});
+
+test("clock skew never permits a replay, sequence rollback or changed digest", async () => {
+  const { hub, scope, controller } = fixture();
+  const now = Date.now();
+  hub.clock.now = () => now;
+  const observedAtMs = now - 23;
+  let seq = 0;
+  let digest: string | null = null;
+  let replay = false;
+  let last: Awaited<ReturnType<Observer>>;
+  const authority = new Authority(hub, enrollment, await scope(assignment), async query => {
+    if (!replay) last = { ...query, state: seq ? "running" : "starting", observedAtMs, expiresMs: observedAtMs + 30000, seq, digest };
+    return last;
+  }, controller.cancel);
+  expect(await authority.refresh()).toBe("starting");
+  seq = 2;
+  digest = sha256("tip");
+  expect(await authority.refresh()).toBe("running");
+  replay = true;
+  await expect(authority.refresh()).rejects.toThrow();
+  replay = false;
+  digest = sha256("different");
+  await expect(authority.refresh()).rejects.toThrow();
+  seq = 1;
+  await expect(authority.refresh()).rejects.toThrow();
+});
+
+test("skew cannot extend a grant through acknowledgement or past its deadline", async () => {
+  const { hub, scope, controller } = fixture();
+  let now = deadlineMs - 90000;
+  hub.clock.now = () => now;
+  const granted = await scope(assignment);
+  let delay = 0;
+  granted.supervisor.acknowledge = async row => { now += delay; return privateHash(row); };
+  let observedAtMs = now - 1000;
+  let expiresMs = observedAtMs;
+  const authority = new Authority(hub, enrollment, granted, async query => ({ ...query, state: "starting", seq: 0, digest: null,
+    observedAtMs, expiresMs }), controller.cancel);
+  await expect(authority.refresh()).rejects.toThrow();
+  expiresMs = observedAtMs + 60001;
+  await expect(authority.refresh()).rejects.toThrow();
+  now = deadlineMs - 30000;
+  observedAtMs = now - 1000;
+  expiresMs = deadlineMs + 1;
+  await expect(authority.refresh()).rejects.toThrow();
+  expiresMs = observedAtMs + 1000;
+  delay = 1000;
+  await expect(authority.refresh()).rejects.toThrow();
+  delay = 0;
+  expiresMs = deadlineMs;
+  expect(await authority.refresh()).toBe("starting");
+  now = deadlineMs;
+  expect(() => authority.live()).toThrow();
 });
 
 test("enrollment cannot issue a ticket without the full independent supervisor scope", async () => {

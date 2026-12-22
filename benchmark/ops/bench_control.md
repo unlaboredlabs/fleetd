@@ -56,6 +56,11 @@ in a read-only hosts file. Otherwise allow only the assigned DNS resolver
 The guest never dials Git, the cloud, the node, the issuer, evidence or relay.
 Use a private writable temporary directory for SQLite and scratch Git objects,
 an unprivileged listen port and a clock synchronized with QA before launch.
+The controller allows two seconds of clock skew at the cloud-issued start and
+around each observation request. This covers small offsets between synchronized
+VMs while staying short relative to a 60-second lease. It moves an outlying
+observation time only to the nearest request boundary, keeps the granted
+duration, and never moves the absolute deadline or TLS validity bounds.
 
 Send **one private JSON object on stdin, then EOF**. Do not pass keys in files,
 arguments, environment variables or logs. QA issues a new bootstrap secret and
