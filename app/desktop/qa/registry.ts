@@ -63,6 +63,8 @@ export const fixtures = [
   "inline-failures",
   // Approvals whose fields hide or reorder text (fixtures/inline/hidden.json).
   "inline-hidden",
+  // A proposed bot's card in every state (fixtures/inline/propose.json).
+  "inline-bots",
   // Three hubs, nineteen bots, each with pins and sections: what each of the sidebar's layouts has to carry.
   "sidebar-many-hubs",
   // Several hubs: Personal and Acme in one sidebar, and Acme unreachable beside Personal.
@@ -251,6 +253,23 @@ export const screens: readonly Screen[] = [
       }
       await expect(card("Tag and push the 2.4.0 release").getByText("Contains hidden characters")).toHaveCount(0);
       await expect(card("Clean the build cache").getByText("⟨U+000D⟩")).toBeVisible();
+    },
+  },
+  // A proposed bot's card for someone who may not create bots, and one whose answer never arrived: both keep their size.
+  {
+    id: "chat",
+    route: CHAT,
+    fixtures: ["inline-bots"],
+    variant: "bots",
+    open: async (page) => {
+      const card = (name: string) => page.getByRole("region", { name: `New bot: ${name}` });
+      const before = await card("Payroll").boundingBox();
+      await card("Payroll").getByRole("button", { name: "Create" }).click();
+      await card("Payroll").getByText("You can't create bots here").waitFor();
+      await card("Changelog").getByRole("button", { name: "Create" }).click();
+      await card("Changelog").getByText("Not created: no answer in time.").waitFor();
+      await card("Changelog").getByRole("button", { name: "Try again" }).waitFor();
+      for (const name of ["Payroll", "Changelog"]) expect((await card(name).boundingBox())?.height).toBe(before?.height);
     },
   },
   // Every answer fails: one plain line with Retry, and the typed secret stays in its field.

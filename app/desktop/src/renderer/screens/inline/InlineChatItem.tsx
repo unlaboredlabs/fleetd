@@ -5,7 +5,7 @@
 // Once answered, an item folds to one line that opens back up to the whole card.
 import { ChevronDown, ChevronRight, KeyRound } from "lucide-react";
 import { createContext, Fragment, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
-import type { ChatItem, CommandApprovalItem, Machine, SecretRequestItem, SecureInput, SignInForm, ToolPreview } from "../../../shared/contracts";
+import type { ChatItem, CloneProgressData, CommandApprovalItem, Machine, SecretRequestItem, SecureInput, SignInForm, ToolPreview } from "../../../shared/contracts";
 import type { HubError } from "../../../shared/hub";
 import type { PickedSignIn } from "../../../shared/signInPicker";
 import { Button, Code, cx, InlineCode, Input, preloadable, preloadWhenIdle, Text } from "../../ui";
@@ -14,7 +14,10 @@ import { Exact, HiddenWarning, marks } from "./Exact";
 import { patchLocal, useLocal, type Failed } from "./local";
 import { prose } from "./prose";
 import { Media } from "../chat/blocks/Media";
-import { actionPlace, actionWarning, actionWords, answerWords, blockedWords, confirmStep, confirmWords, proposal, proposalWords, type Proposal } from "./toolPreview";
+import { actionPlace, actionWarning, actionWords, answerWords, blockedWords, confirmStep, confirmWords } from "./toolPreview";
+import { botStage, clonePercent, proposal, type Proposal } from "../../../shared/proposal";
+import { navigate } from "../shell/navigation";
+import { BotCard, type BotNote } from "./BotCard";
 import {
   approvalOffline,
   approvalOutcome,
@@ -102,10 +105,10 @@ const useSent = <T extends { readonly state: string }>(key: string, item: T, rea
   }, [stale, open, key]);
   const shown: T = local.sent !== null && !reread ? { ...item, ...(local.sent as Partial<T>) } : item;
   const run = (action: Action, work: () => Promise<Answer<T>>): void => {
-    patchLocal(key, { refocus: section.current?.contains(document.activeElement) ?? false, busy: true, failed: null, sent: null });
+    patchLocal(key, { refocus: section.current?.contains(document.activeElement) ?? false, busy: true, acting: action, failed: null, sent: null });
     void settled(work).then((out) => {
       const after = readsStarted();
-      patchLocal(key, out.ok ? { busy: false, after, sent: out.sent } : { busy: false, after, failed: { action, failure: failureLine(action, out.error, machine) } });
+      patchLocal(key, out.ok ? { busy: false, acting: null, after, sent: out.sent } : { busy: false, acting: null, after, failed: { action, code: out.error.code, failure: failureLine(action, out.error, machine) } });
     });
   };
   const setConfirming = (on: boolean): void => patchLocal(key, on ? { confirming: true, after: readsStarted() } : { confirming: false });
@@ -144,6 +147,8 @@ export function InlineChatItem({ item: posted, asker }: { item: ChatItem; asker?
   if (item.kind === "secret_request" && item.secureInput?.signIn !== undefined) {
     return <SignInItem item={item} input={item.secureInput} signIn={item.secureInput.signIn} read={listed === undefined ? undefined : read} />;
   }
+  const made = item.kind === "command_approval" && item.permission?.preview !== undefined ? proposal(item.permission.preview) : undefined;
+  if (item.kind === "command_approval" && made !== undefined) return <BotItem item={item} made={made} read={listed === undefined ? undefined : read} />;
   return item.kind === "secret_request" ? <SecretItem item={item} read={listed === undefined ? undefined : read} asker={asker} /> : <ApprovalItem item={item} read={listed === undefined ? undefined : read} asker={asker} />;
 }
 
@@ -509,31 +514,84 @@ function CommandDetail({ argv, always = false }: { argv: readonly string[]; alwa
   );
 }
 
-/** A proposed project, as it would be made: its repo or none and its folder. The machine is the card's own line. */
-function ProposalDetail({ made }: { made: Proposal }) {
+/** A lead's proposal for a new bot: its card stays as it is answered, and becomes the bot. */
+function BotItem({ item, made, read }: { item: CommandApprovalItem; made: Proposal; read: number | undefined }) {
+  const live = useLive();
+  const computer = useMachines()[made.machineId]?.name ?? made.machineId;
+  const { call } = useDataLayer();
+  const section = useRef<HTMLElement>(null);
+  const firstAction = useRef<HTMLButtonElement>(null);
+  const { local, shown, busy, failed, run, refocus, focused } = useSent(useKey(item.requestId), item, read, computer, section);
+  // An answer on its way already shows as given: only its failure brings the buttons back.
+  const state = !busy ? shown.state : local.acting === "approve" ? "approved" : local.acting === "deny" ? "denied" : shown.state;
+  const { projectId } = made;
+  const bot = useData((d) => (projectId === undefined ? undefined : Object.values(d.projects).find((p) => p.projectId === projectId)));
+  const stage = botStage({ state, by: busy ? undefined : shown.by, reserved: projectId !== undefined, exists: bot !== undefined });
+  const percent = useData((d) =>
+    stage !== "creating" ? undefined : d.events.reduce<number | undefined>((seen, e) => {
+      if (e.type !== "project.clone_progress") return seen;
+      const at = e.data as CloneProgressData;
+      return at.addId === projectId ? clonePercent(at, seen) : seen;
+    }, undefined),
+  );
+  // A card from before bots' ids were reserved says why in the lead's words, paths and all.
+  const why = stage === "failed" && projectId !== undefined ? item.note?.trim() : undefined;
+  const forbidden = failed?.code === "forbidden";
+  const problem = failed === null || forbidden ? undefined : failureLine(failed.action, failed, computer, failed.action === "approve" ? "Not created" : "Not answered");
+  const note: BotNote | undefined =
+    why !== undefined && why !== ""
+      ? { text: why, tone: "quiet" }
+      : problem !== undefined
+        ? { text: problem.text, tone: "danger" }
+        : stage === "waiting" && !live
+          ? { text: "You're offline.", tone: "quiet" }
+          : stage === "waiting" && item.note !== undefined && item.note.trim() !== ""
+            ? { text: item.note, tone: "warning" }
+            : undefined;
+  const canAnswer = live && !busy && shown.state === "open" && !forbidden;
+  const answer = (decision: "approve" | "deny"): void => {
+    // The buttons go as it is answered, so the card keeps the focus they had.
+    if (section.current?.contains(document.activeElement) === true) section.current.focus({ preventScroll: true });
+    run(decision, async () => {
+      const out = await call("approval_answer", { requestId: item.requestId, decision });
+      return out.ok ? { ok: true, sent: { state: decision === "approve" ? "approved" : "denied" } } : out;
+    });
+  };
+  const open = bot === undefined ? undefined : (): void => navigate({ id: "project", project: { machineId: bot.machineId, projectId: bot.projectId }, message: null });
+  // Focus kept by the card goes to what it offers next: Open once the bot is there, or Create again after a failure.
+  const opens = stage === "created" && open !== undefined;
+  useLayoutEffect(() => {
+    if (!refocus || stage === "creating" || (stage === "created" && !opens)) return;
+    if (document.activeElement === section.current) firstAction.current?.focus({ preventScroll: true });
+    focused();
+  }, [refocus, stage, opens, focused]);
+  const onKeyDown = (e: KeyboardEvent<HTMLElement>): void => {
+    // Details floats outside the card, though its keys pass through here: Escape there only closes it.
+    if (e.nativeEvent.isComposing || !canAnswer || !e.currentTarget.contains(e.target as Node)) return;
+    if (e.key !== "Escape" && (e.key !== "Enter" || fromControl(e))) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (!e.repeat) answer(e.key === "Enter" ? "approve" : "deny");
+  };
   return (
-    <dl className={s.facts} data-proposal="">
-      <Text as="dt" size="sm" tone="quiet">
-        Repo
-      </Text>
-      <Text as="dd" size="sm">
-        {made.repo === undefined ? (
-          "None"
-        ) : (
-          <InlineCode>
-            <Exact text={made.repo} ltr />
-          </InlineCode>
-        )}
-      </Text>
-      <Text as="dt" size="sm" tone="quiet">
-        Folder
-      </Text>
-      <Text as="dd" size="sm">
-        <InlineCode>
-          <Exact text={made.path} ltr />
-        </InlineCode>
-      </Text>
-    </dl>
+    <BotCard
+      ref={section}
+      firstAction={firstAction}
+      requestId={item.requestId}
+      made={made}
+      stage={stage}
+      percent={percent}
+      note={note}
+      why={why}
+      computer={computer}
+      forbidden={forbidden}
+      again={problem?.retry === true && failed?.action === "approve"}
+      canAnswer={canAnswer}
+      onCreate={() => answer("approve")}
+      onDecline={() => answer("deny")}
+      onOpen={stage === "created" ? open : undefined}
+      onKeyDown={onKeyDown}
+    />
   );
 }
 
@@ -555,11 +613,9 @@ function ApprovalItem({ item, read, asker }: { item: CommandApprovalItem; read: 
   const checker = permission?.checker;
   const blocked = checker?.verdict === "block";
   const warning = blocked ? { text: "Blocked by the safety check", tone: "danger" as const } : preview === undefined ? undefined : actionWarning(preview.action);
-  // A lead's proposal for a new project: the card says what approving it makes.
-  const made = preview === undefined ? undefined : proposal(preview);
   // A first visit to a site: approving it allows the site from then on.
   const site = gated === undefined && preview === undefined ? permission?.site : undefined;
-  const words = blocked ? blockedWords : site !== undefined ? siteWords : preview === undefined ? undefined : made !== undefined ? proposalWords : answerWords(preview.action);
+  const words = blocked ? blockedWords : site !== undefined ? siteWords : preview === undefined ? undefined : answerWords(preview.action);
   const confirm = useRef<HTMLDivElement>(null);
   const approveButton = useRef<HTMLButtonElement>(null);
   const canAnswer = live && !busy && shown.state === "open";
@@ -622,7 +678,7 @@ function ApprovalItem({ item, read, asker }: { item: CommandApprovalItem; read: 
     <Shell ref={section} label="Command to approve" requestId={item.requestId} outcome={outcome} about={approvalTitle(item)} refocus={refocus} onFocused={focused} open={local.open} onToggle={() => patchLocal(key, { open: !local.open })} onKeyDown={onKeyDown}>
       <div className={s.head}>
         <Text size="xs" tone="quiet" strong>
-          {made !== undefined ? "New bot" : preview !== undefined ? `${actionWords(preview.action)} · ${actionPlace(preview)}` : site !== undefined ? "First visit" : gated === undefined ? "Permission" : "Command"}
+          {preview !== undefined ? `${actionWords(preview.action)} · ${actionPlace(preview)}` : site !== undefined ? "First visit" : gated === undefined ? "Permission" : "Command"}
         </Text>
         {warning === undefined ? null : (
           <Text size="xs" tone={warning.tone} strong>
@@ -638,13 +694,6 @@ function ApprovalItem({ item, read, asker }: { item: CommandApprovalItem; read: 
       <Text as="p" strong className={cx(s.title)}>
         {gated !== undefined
             ? prose(gated.reason)
-            : made !== undefined
-              ? (
-                  <>
-                    {marks(`${who} wants to create the bot “`)}
-                    <Exact text={made.title} />”
-                  </>
-                )
             : preview?.action === "confirm"
               ? (
                   <>
@@ -702,28 +751,25 @@ function ApprovalItem({ item, read, asker }: { item: CommandApprovalItem; read: 
       )}
       {permission?.screenshot === undefined ? null : <Media media={{ attachmentId: permission.screenshot, caption: "What the page shows" }} clip={false} />}
       <div className={s.detail}>
-        {made !== undefined ? <ProposalDetail made={made} /> : null}
         {preview !== undefined ? <PreviewDetail preview={preview} /> : null}
         {gated === undefined && permission !== undefined && preview === undefined ? (
           <Code code={permission.summary} bare>
             {marks(permission.summary, true)}
           </Code>
         ) : null}
-        {made === undefined ? (
-          <Text size="xs" tone="quiet">
-            on <Exact text={machine} ltr />
-            {gated?.cwd === undefined ? null : (
-              <>
-                {" "}
-                in{" "}
-                <InlineCode>
-                  <Exact text={gated.cwd} ltr />
-                </InlineCode>
-              </>
-            )}
-            {gated === undefined ? null : ` · stops after ${String(Math.ceil(gated.timeoutSec / 60))} min`}
-          </Text>
-        ) : null}
+        <Text size="xs" tone="quiet">
+          on <Exact text={machine} ltr />
+          {gated?.cwd === undefined ? null : (
+            <>
+              {" "}
+              in{" "}
+              <InlineCode>
+                <Exact text={gated.cwd} ltr />
+              </InlineCode>
+            </>
+          )}
+          {gated === undefined ? null : ` · stops after ${String(Math.ceil(gated.timeoutSec / 60))} min`}
+        </Text>
         {gated === undefined
           ? null
           : secretEnvLines(gated).map((line) => (
