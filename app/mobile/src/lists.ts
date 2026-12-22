@@ -6,7 +6,7 @@
 import { previewOf } from "./chatView";
 import { botStage, chatItems, emptyChat, hasHidden, isArchived, leadLaneId, requestWhat, rowSay, shellWord, tilde, type BotStage, type Chat, type ChatItem, type ChatMessage, type CommandApprovalItem, type HubError, type HumanRequest, type ProjectChatState, type ProjectSummary, type Proposal, type RowLine, type Waiting } from "./desktop";
 import { unreadCount, type Prefs } from "./prefs";
-import { keyOf, sayable, type Key, type State } from "./store";
+import { keyOf, newerCopy, sayable, type Key, type State } from "./store";
 
 export const chatsState = (state: State, searching: boolean) => ({
   admin: state.admin,
@@ -137,17 +137,25 @@ const waitingFromBucket = (bucket: OpenBucket | undefined, needsYou: boolean): W
 };
 
 /**
- * What the list knows of a chat: the chat opened here, with its newest few messages after it when those are newer (a
- * chat held from an earlier link, which keeps what came since aside), or only those newest few.
+ * What the list knows of a chat: the chat opened here, with its newest few messages in it where it lacks them or those
+ * are newer (a chat held from an earlier link, which keeps what came since aside, or a card too big for its event, new
+ * or answered since), or only those newest few.
  */
 const knownChat = (s: Partial<Pick<State, "chats" | "latest">>, key: Key): Chat | undefined => {
   const chat = s.chats?.[key];
   const latest = s.latest?.[key];
   if (latest === undefined) return chat;
   if (chat === undefined) return { ...emptyChat, messages: [...latest] };
-  const newest = chat.messages.at(-1)?.seq ?? 0;
-  const later = latest.filter((m) => m.seq > newest);
-  return later.length === 0 ? chat : { ...chat, messages: [...chat.messages, ...later] };
+  const messages = [...chat.messages];
+  let changed = false;
+  for (const m of latest) {
+    const at = messages.findLastIndex((x) => x.messageId === m.messageId);
+    if (at === -1) messages.splice(messages.findLastIndex((x) => x.seq < m.seq) + 1, 0, m);
+    else if (newerCopy(m, messages[at]!)) messages[at] = m;
+    else continue;
+    changed = true;
+  }
+  return changed ? { ...chat, messages } : chat;
 };
 
 /**

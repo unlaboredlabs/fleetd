@@ -24,6 +24,10 @@ describe("a proposed bot's card in the chat", () => {
     expect(lineOf(message("Q61", "ran"))).toBe("Created: Garden");
     expect(lineOf(message("Q61", "failed"))).toBe("Not created: Garden");
     expect(lineOf(message("Q67"))).toBe("Declined: Scratch");
-    expect(lineOf(command)).toBe("Asks for your approval");
+  });
+
+  it("leaves the chats list's line to the message before once any other request is answered", () => {
+    expect(lineOf({ ...command, item: { ...command.item, state: "open" } } as ChatMessage)).toBe("Asks for your approval");
+    expect(lineOf(command)).toBeNull();
   });
 });
