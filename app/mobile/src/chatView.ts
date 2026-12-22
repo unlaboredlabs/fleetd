@@ -319,9 +319,9 @@ export const viaNote = (item: Pick<ChatItem, "author" | "message">): string | un
 export const previewOf = (item: Pick<ChatItem, "text" | "message" | "author"> & Partial<Pick<ChatItem, "attachments">>): string => {
   const inline = item.message?.item;
   if (inline?.kind === "command_approval") {
-    // A proposed bot's card stays in the chat once it is answered.
-    const made = inline.state === "open" || inline.permission?.preview === undefined ? undefined : proposal(inline.permission.preview);
-    return made === undefined ? "Asks for your approval" : botLine(made);
+    // A proposed bot's card stays in the chat once it is answered, and the line says how it went, as the card does.
+    const made = inline.permission?.preview === undefined ? undefined : proposal(inline.permission.preview);
+    return made === undefined ? "Asks for your approval" : botLine(made, inline);
   }
   if (inline?.kind === "secret_request") return "Asks for a secret";
   const reply = item.author === "human" ? replyOf(item.text) : undefined;

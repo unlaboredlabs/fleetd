@@ -80,8 +80,11 @@ export const botDetails = (made: Proposal, computer: string, stage: BotStage, wh
   { label: "Open to", value: "Everyone in this workspace" },
 ];
 
-/** The chats list's line for a chat whose newest message is the card: "New bot: Garden", once it is answered. */
-export const botLine = (made: Proposal): string => `New bot: ${made.title}`;
+/** The chats list's line for a chat whose newest message is the card, `item`: its word once it is answered, "Created: Garden". */
+export const botLine = (made: Proposal, item: { readonly state: string; readonly by?: string | undefined }): string => {
+  const stage = botStage({ state: item.state, by: item.by, reserved: made.projectId !== undefined, exists: false });
+  return stage === "waiting" ? "Asks for your approval" : `${botStageWords(stage, made.repo)}: ${made.title}`;
+};
 
 /** The buttons, and what the card says to someone who may not answer it. */
 export const botCardWords = { yes: "Create", no: "Not now", open: "Open", details: "Details", forbidden: "You can't create bots" } as const;

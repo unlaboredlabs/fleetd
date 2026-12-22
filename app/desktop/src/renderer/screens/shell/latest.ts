@@ -74,9 +74,9 @@ export const lineOf = (m: ChatMessage): string | null => {
   const mine = m.author === "human";
   const item = m.item?.kind;
   if (m.item?.kind === "command_approval") {
-    // A proposed bot's card stays in the chat once answered, and nothing waits on it then.
-    const made = m.item.state === "open" || m.item.permission?.preview === undefined ? undefined : proposal(m.item.permission.preview);
-    return made === undefined ? "Asks for your approval" : botLine(made);
+    // A proposed bot's card stays in the chat once answered, and the row says how it went, as the card does.
+    const made = m.item.permission?.preview === undefined ? undefined : proposal(m.item.permission.preview);
+    return made === undefined ? "Asks for your approval" : flat(botLine(made, m.item));
   }
   if (item === "secret_request") return "Asks for a secret";
   const text = mine ? (replyOf(m.text)?.body ?? m.text) : m.text;
@@ -92,14 +92,15 @@ export const lineOf = (m: ChatMessage): string | null => {
 
 /**
  * The newest line among `messages` (any order), and the newest seq among them that is settled. A reply still
- * streaming is not looked at yet: its final copy comes with the same seq, and it must still be one to read.
+ * streaming is not looked at yet: its final copy comes with the same seq, and it must still be one to read. The message
+ * the line is of is read again when it comes again: a proposed bot's card says something else once it is answered.
  */
 export const latestOf = (messages: readonly ChatMessage[], before?: Latest): Latest => {
   const newest = [...messages].sort((a, b) => b.seq - a.seq);
   const settled = newest.find((m) => m.state !== "streaming")?.seq ?? 0;
   const seq = Math.max(before?.seq ?? 0, settled);
   for (const m of newest) {
-    if (before !== undefined && m.seq <= before.seq && before.text !== "") break;
+    if (before !== undefined && m.seq <= before.seq && before.text !== "" && m.createdAt < before.at) break;
     const text = lineOf(m);
     if (text === null) continue;
     const person = m.author === "human" ? { id: m.person?.personId ?? "", name: m.person?.name ?? "" } : undefined;
@@ -188,7 +189,8 @@ export const useLatest = (hub: HubId): Lines =>
     return lines.get(hub) ?? none;
   });
 
-const reading = new WeakMap<DataLayer, Set<string>>();
+/** The chats being read now, and whether one changed since its read began. */
+const reading = new WeakMap<DataLayer, Map<string, boolean>>();
 
 const refOf = (key: string) => {
   const at = key.indexOf("/");
@@ -198,12 +200,15 @@ const refOf = (key: string) => {
 /** One hub's lines as they stand (tests). */
 export const linesOf = (hub: HubId): Lines => lines.get(hub) ?? none;
 
-/** Reads `keys`' newest messages, AT_ONCE at a time, each chat once while one is on its way. */
-export const readAll = async (layer: DataLayer, keys: readonly string[]) => {
-  const busy = reading.get(layer) ?? new Set<string>();
+/** Reads `keys`' newest messages, AT_ONCE at a time, each chat once while one is on its way; `changed`: once more after it. */
+export const readAll = async (layer: DataLayer, keys: readonly string[], changed = false) => {
+  const busy = reading.get(layer) ?? new Map<string, boolean>();
   reading.set(layer, busy);
   const queue = keys.filter((k) => !busy.has(k));
-  for (const k of queue) busy.add(k);
+  if (changed) for (const k of keys) if (busy.has(k)) busy.set(k, true);
+  for (const k of queue) busy.set(k, false);
+  // What this computer holds of these may be from before the change, so the hub is asked.
+  const moved = new Set(changed ? queue : []);
   const batch = queue.length > 1;
   const next = async (): Promise<void> => {
     const key = queue.shift();
@@ -213,7 +218,7 @@ export const readAll = async (layer: DataLayer, keys: readonly string[]) => {
     const state = layer.store.getState();
     const cached = state.chats[key];
     const targetSeq = state.chatStates[key]?.lastSeq ?? 0;
-    if (cached !== undefined && cached.messages.length > 0) {
+    if (cached !== undefined && cached.messages.length > 0 && !moved.has(key)) {
       const candidate = latestOf(cached.messages, before);
       const hasEnough = candidate.seq >= targetSeq && (candidate.text !== "" || !cached.hasOlder || cached.messages.length >= LOOK);
       if (hasEnough) {
@@ -228,7 +233,11 @@ export const readAll = async (layer: DataLayer, keys: readonly string[]) => {
     if (out.ok && more(out.output.messages)) {
       out = await layer.call("chat_history", { projectRef: refOf(key), limit: LOOK });
     }
-    busy.delete(key);
+    if (out.ok && busy.get(key) === true) {
+      busy.set(key, false);
+      moved.add(key);
+      queue.push(key);
+    } else busy.delete(key);
     if (out.ok) put(layer.hub, key, latestOf(out.output.messages, lines.get(layer.hub)?.[key]), batch);
     return next();
   };
@@ -271,7 +280,7 @@ export const useFollowLatest = (layer: DataLayer, rows: ReadonlyArray<ProjectRow
         const before = lines.get(layer.hub)?.[key];
         if (data.message !== undefined && before !== undefined) put(layer.hub, key, latestOf([data.message], before));
         // Too big for its event, or a chat without a line yet: its newest are read, once the message is final.
-        else if (data.state !== "streaming") void readAll(layer, [key]);
+        else if (data.state !== "streaming") void readAll(layer, [key], true);
       }
     });
   }, [layer]);
