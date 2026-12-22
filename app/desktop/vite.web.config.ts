@@ -48,6 +48,8 @@ export default defineConfig({
   root: resolve(import.meta.dirname, "src/web"),
   // From the origin's root: the cloud answers index.html on any path, so a relative asset path would break on a deep one.
   base: "/",
+  // Desktop sign-in and update indicators have no work on the web. Keep their imports out of the sidebar.
+  resolve: { alias: { "./sidebarPlatform": resolve(import.meta.dirname, "src/web/sidebarPlatform.tsx") } },
   plugins: [react(), buildStamp(process.env["FLEETD_WEB_BUILD"]), first.plugin, pdfjsDecoders(), preloadChunks({ entries: [], fonts: /Geist-Regular-basic-/u, bySession: { boot: BOOT, signedIn: SIGNED_IN, signedOut: SIGNED_OUT } }),],
   build: {
     outDir: resolve(import.meta.dirname, "out/web"),

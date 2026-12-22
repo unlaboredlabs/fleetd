@@ -2,23 +2,7 @@
 // stage from the agent's own frames (steer_send, order_get, steer.*); these only word them. A steer speaks for the
 // person, so it goes with the app's own key, as chat does. The lead's are chat messages (chat_send's `now`).
 
-import { STEER_TEXT_MAX, type Steer, type SteerMode } from "../../../shared/contracts";
-import { sendsOn, type KeyLike } from "../chat/composerModel";
-
-export type SteerKey = KeyLike & { readonly metaKey: boolean; readonly ctrlKey: boolean };
-
-/** Enter: at the agent's next step. ⌘Enter (Ctrl+Enter off macOS): stop its current step and deliver now. */
-export const steerModeOn = (e: SteerKey): SteerMode | undefined => {
-  if (!sendsOn(e)) return undefined;
-  return e.metaKey || e.ctrlKey ? "now" : "queue";
-};
-
-/** The lead composer: ⌘Enter while the lead works sends now (it stops its step); every other send is a plain message. */
-export const composerSendOn = (e: SteerKey, leadWorking: boolean): "now" | "chat" | undefined => {
-  const mode = steerModeOn(e);
-  if (mode === undefined) return undefined;
-  return mode === "now" && leadWorking ? "now" : "chat";
-};
+import { STEER_TEXT_MAX, type Steer } from "../../../shared/contracts";
 
 /** steer_send's limit on a steer's text (SteerText). */
 export const STEER_MAX = STEER_TEXT_MAX;

@@ -5,6 +5,8 @@ import type { Discovered } from "./flow.ts";
 
 /** How long a sign-in waits for the person to finish it in their browser. */
 export const PENDING_MS = 15 * 60_000;
+/** How long the device that started a sign-in has to finish it once the browser is back from the service. */
+export const RETURN_MS = 60_000;
 /** How often the renewal loop looks. */
 export const RENEW_TICK_MS = 30_000;
 export const MARGIN_MAX_MS = 30 * 60_000;
@@ -27,7 +29,17 @@ export type Client = {
   tokenAuth?: string;
 };
 
-export type Pending = { client: Client; verifier: string; startedMs: number };
+export type Pending = {
+  client: Client;
+  verifier: string;
+  startedMs: number;
+  /** The device key that started it: only that device finishes it. None on a cloud, which knows the browser. */
+  by?: string;
+  /** Where the hub's return page sends the browser on: the starting app's own address on its computer. */
+  returnTo?: string;
+  /** When the browser first came back from the service. */
+  returnedMs?: number;
+};
 
 /** What the hub keeps of a server's sign-in besides its sealed tokens (`mcp_oauth.data`). */
 export type Record_ = {
@@ -77,7 +89,17 @@ export function recordText(r: Record_): string {
     failingSinceMs: r.failingSinceMs ?? null,
     retryMs: r.retryMs ?? null,
     told: r.told ?? false,
-    pending: r.pending ? { client: clientText(r.pending.client), verifier: r.pending.verifier, startedMs: r.pending.startedMs } : null,
+    pending: r.pending
+      ? {
+          client: clientText(r.pending.client),
+          verifier: r.pending.verifier,
+          startedMs: r.pending.startedMs,
+          // A hub's alone, written only when there: a record without them reads as before.
+          ...(r.pending.by !== undefined ? { by: r.pending.by } : {}),
+          ...(r.pending.returnTo !== undefined ? { returnTo: r.pending.returnTo } : {}),
+          ...(r.pending.returnedMs !== undefined ? { returnedMs: r.pending.returnedMs } : {}),
+        }
+      : null,
   });
 }
 

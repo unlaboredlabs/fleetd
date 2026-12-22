@@ -10,7 +10,7 @@ import { leadLaneId } from "../../src/data/selectors";
 import { projectKey } from "../../src/data/store";
 import { loadStepWords } from "../../src/stepWords";
 import { domRoot, fakeHub } from "../dom.test-util";
-import { WakeRow } from "./WakeRow";
+import { preloadRecentSteps, WakeRow } from "./WakeRow";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => vi.stubGlobal("fleetd", { platform: "darwin", fixture: null }));
@@ -34,7 +34,7 @@ const action = (summary: string, seconds = 1) => ({
 
 type Answer = Awaited<ReturnType<RawCall>>;
 async function openSteps(answer: (tool: string, input: unknown) => Answer | Promise<Answer>) {
-  await loadStepWords();
+  await Promise.all([loadStepWords(), preloadRecentSteps()]);
   const { hub, push } = fakeHub(() => Promise.resolve(ok({})));
   const call = vi.fn<RawCall>((tool, input) => {
     if (tool === "agents_list" || tool === "agent_work") return Promise.resolve(answer(tool, input));

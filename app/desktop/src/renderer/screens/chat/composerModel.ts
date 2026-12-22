@@ -2,7 +2,7 @@
 // reaches it mid-turn as a steer (chat_send, or with ⌘Enter `now`, which stops its step), so the composer only says
 // which to expect.
 
-import { CHAT_TEXT_MAX, type ChatDelivery } from "../../../shared/contracts";
+import { CHAT_TEXT_MAX, type ChatDelivery, type SteerMode } from "../../../shared/contracts";
 import type { HubError } from "../../../shared/hub";
 import { UPLOAD_CUT } from "../../src/data/chat";
 
@@ -16,6 +16,24 @@ export interface KeyLike {
 
 /** Enter sends; Shift+Enter (or Alt+Enter) is a newline. */
 export const sendsOn = (e: KeyLike): boolean => e.key === "Enter" && !e.shiftKey && !e.altKey && !e.isComposing;
+
+/** ⌘Enter, as this platform writes it. */
+export const nowKeys = (): string => (window.fleetd.platform === "darwin" ? "⌘↩" : "Ctrl+↩");
+
+export type SteerKey = KeyLike & { readonly metaKey: boolean; readonly ctrlKey: boolean };
+
+/** Enter: at the agent's next step. ⌘Enter (Ctrl+Enter off macOS): stop its current step and deliver now. */
+export const steerModeOn = (e: SteerKey): SteerMode | undefined => {
+  if (!sendsOn(e)) return undefined;
+  return e.metaKey || e.ctrlKey ? "now" : "queue";
+};
+
+/** The lead composer: ⌘Enter while the lead works sends now (it stops its step); every other send is a plain message. */
+export const composerSendOn = (e: SteerKey, leadWorking: boolean): "now" | "chat" | undefined => {
+  const mode = steerModeOn(e);
+  if (mode === undefined) return undefined;
+  return mode === "now" && leadWorking ? "now" : "chat";
+};
 
 /** ↑ with nothing in the box (no words, no files) brings back your last message, as in a shell. */
 export const recallsOn = (e: KeyLike & { readonly metaKey: boolean; readonly ctrlKey: boolean }, box: { readonly text: string; readonly attached: readonly unknown[] }): boolean =>

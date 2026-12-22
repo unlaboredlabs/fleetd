@@ -35,7 +35,7 @@ import { useSidebarWidth } from "./sidebarWidth";
 import { switchHubBy } from "./hubSwipe";
 import { SidebarEdge } from "./ResizeEdge";
 import { arranged } from "./pins";
-import { WorkspacePicker } from "./WorkspacePicker";
+import { WorkspacePicker } from "./sidebarPlatform";
 import { useAdministers } from "../admin/role";
 import { FirstOpen } from "../start/firstOpen";
 import { asksFirst } from "../start/kept";
