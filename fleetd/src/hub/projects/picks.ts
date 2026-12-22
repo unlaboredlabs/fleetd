@@ -4,6 +4,7 @@
 // the strongest model of a connected company (shared/ai_models.ts). Each pick runs on a profile row of its model,
 // level and speed, made the first time one is needed, so launches, refusals and time spans go on keying by a
 // profile name that no screen shows.
+import { AI_SETTINGS } from "../../shared/settings_path.ts";
 import type { Database } from "bun:sqlite";
 import type { AiCompany, AiModel, AiPick, AiPickPart, AiPicksGetOutput, Effort, Profile, ProjectRef } from "../../shared/contracts.ts";
 import {
@@ -54,7 +55,7 @@ import { administrator, profiles } from "./profiles.ts";
 import { cachedServed, refreshServed } from "./served.ts";
 
 /** Where a person changes the picks. */
-export const AI_PAGE = "Settings › AI";
+export const AI_PAGE = AI_SETTINGS;
 
 const WORKSPACE = { machineId: "", projectId: "" };
 
@@ -325,7 +326,7 @@ function requireWorkspaceAdmin(hub: Hub, caller: Caller): void {
   throw new ToolError(
     "forbidden",
     "Only the workspace's owners and admins change which models leads and agents run on.",
-    `Ask an owner or admin; they change it on ${AI_PAGE}, or a bot's own on its Models.`,
+    `Ask an owner or admin; they change it on ${AI_PAGE}, or a bot's own under General › Models & limits.`,
   );
 }
 

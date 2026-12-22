@@ -2,6 +2,7 @@
 // prompt plus the digest. A project with no repo's lead does its own work, from `assistant.start` in the assistant
 // role; no lead starts while its project is archived. `leads(hub)` is the area other areas read: `get` (a Lead with
 // its state off its thread), `list`, and `leadProfile`.
+import { AI_SETTINGS } from "../../shared/settings_path.ts";
 import type { ChatMessage, HubEvent, Lead, MachineId, Profile, ProjectRef, ProjectSummary, ThreadRef, UsageParked, Workstream } from "../../shared/contracts.ts";
 import { shortName, speedFlags, speedOf } from "../../shared/ai_models.ts";
 import { ToolError } from "../../shared/errors.ts";
@@ -21,7 +22,6 @@ import { launchRunId } from "../executor/launch_call.ts";
 import { latestRun, missingRuntime, sendRunId, threadOffClaude } from "../executor/sessions.ts";
 import * as attachments from "../intake/attachments.ts";
 import { link } from "../link/server.ts";
-import { settingsPath } from "../../shared/settings_path.ts";
 import { rolesOn } from "../machine_roles/places.ts";
 import { Memory, youForLead } from "../memory/index.ts";
 import { connectedSplit, type LeadMcpSet, mcpServers, newSince } from "../mcp_servers/index.ts";
@@ -1595,7 +1595,7 @@ export function noLeadMachine(machines: readonly LeadMachine[]): ToolError {
     return new ToolError(
       "machine_offline",
       `${CONNECT_MODEL}.`,
-      `Sign in to a model in ${settingsPath()} › AI; the lead starts and your message goes in by itself then.`,
+      `Sign in to a model in ${AI_SETTINGS}; the lead starts and your message goes in by itself then.`,
     );
   }
   return new ToolError(

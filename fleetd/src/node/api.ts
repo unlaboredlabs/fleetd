@@ -262,6 +262,8 @@ export type SessionsArea = {
   desktopStart?: (thread: string) => string | undefined;
   /** Whether this machine has the project. */
   hasProject?: (projectId: string) => boolean;
+  /** Whether this node runs a private benchmark: nothing is prepared there that its agents can't use. */
+  offlineBench?: boolean;
 };
 
 type Builtin = { link: LinkArea; local: LocalArea; hb: HbArea; items: ItemsArea; caps: CapsArea; launch: LaunchArea; sessions: SessionsArea };

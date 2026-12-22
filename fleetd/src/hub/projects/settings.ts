@@ -584,7 +584,7 @@ export function register(tools: Registry): void {
       input.upToDateOff !== undefined;
     // Checked before anything changes, so a refused call changes nothing.
     if (merging) requireBotAdmin(hub, caller, r, "merges");
-    if (input.simpleMode !== undefined && !isHuman(caller)) throw new ToolError("forbidden", "Only a person can change Simple mode.", `Ask the person to change it in ${botSettingsPath(project.title, "Simple")}.`);
+    if (input.simpleMode !== undefined && !isHuman(caller)) throw new ToolError("forbidden", "Only a person can change Simple mode.", `Ask the person to change it in ${botSettingsPath(project.title, "General", "Simple")}.`);
     if (input.title !== undefined && input.title !== project.title) await rename(hub, project, input.title);
     // An older app's onlyMe is dropped as the call is decoded: every project is everyone's on the hub (D491).
     if (input.avatarColor !== undefined) setColor(hub, project, input.avatarColor);
@@ -595,7 +595,7 @@ export function register(tools: Registry): void {
     }
     if (input.issueOrders !== undefined && input.issueOrders !== issueOrdersOn(hub.db.conn, r)) {
       // Only a person flips it: an order's text (an issue's, among others) never reaches a bot's settings.
-      if (!isHuman(caller)) throw new ToolError("forbidden", "Only a person turns issues as orders on or off.", `Ask the person to flip it in ${botSettingsPath(project.title, "Start orders from GitHub issues")}.`);
+      if (!isHuman(caller)) throw new ToolError("forbidden", "Only a person turns issues as orders on or off.", `Ask the person to flip it in ${botSettingsPath(project.title, "General", "Start orders from GitHub issues")}.`);
       setIssueOrders(hub.db.conn, r, input.issueOrders);
       // Labels its repos got while it was off stay as they are: only a labelling from now on opens an order.
       if (input.issueOrders) issueOrders(hub).rewatch(r);
@@ -603,7 +603,7 @@ export function register(tools: Registry): void {
     }
     if (input.proofByUse !== undefined && input.proofByUse !== proofByUseOn(hub.db.conn, r)) {
       // A person's alone, like issues as orders: each run costs, and an order's text never reaches a bot's settings.
-      if (!isHuman(caller)) throw new ToolError("forbidden", "Only a person turns checks on screens on or off.", `Ask the person to flip it in ${botSettingsPath(project.title, PROOF_BY_USE)}.`);
+      if (!isHuman(caller)) throw new ToolError("forbidden", "Only a person turns checks on screens on or off.", `Ask the person to flip it in ${botSettingsPath(project.title, "Rules & access", PROOF_BY_USE)}.`);
       setProofByUse(hub.db.conn, r, input.proofByUse);
       announce(hub, r, `${project.title}'s changes ${input.proofByUse ? "are" : "are no longer"} checked on screens before merge`, { proofByUse: input.proofByUse });
     }
@@ -645,7 +645,7 @@ export function register(tools: Registry): void {
     const m = input.machineId;
     requireRole(caller, "operate", m);
     if (!isHuman(caller)) {
-      throw new ToolError("forbidden", "Only a person sets a bot's environment.", `Set it in the app: ${botSettingsPath(undefined, "Environment variables")}.`);
+      throw new ToolError("forbidden", "Only a person sets a bot's environment.", `Set it in the app: ${botSettingsPath(undefined, "General", "Environment variables")}.`);
     }
     const r = { machineId: m, projectId: input.projectId };
     if (!store(hub).projectGet(r)) throw unknownProject(r);

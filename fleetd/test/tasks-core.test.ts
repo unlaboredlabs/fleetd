@@ -514,7 +514,7 @@ test("a provider's Request blocked restarts the writer once in a fresh thread wi
 test("a new writer refused at its first start for want of the Gemini key waits for it once, never launching in a loop", async () => {
   const k = tasksKit();
   void k.t.run();
-  const gone = `this machine ${KEY_GONE_MARK}: an admin saves the workspace's Gemini key again in Settings › AI while it is online, and the agent then goes on by itself.`;
+  const gone = `this machine ${KEY_GONE_MARK}: an admin saves the workspace's Gemini key again in Settings › AI & models on desktop or web while it is online, and the agent then goes on by itself.`;
   let launches = 0;
   k.ports.launch = async () => {
     launches++;

@@ -99,16 +99,16 @@ export function unowned(checks: any[], steps: any[]): any[] {
 
 function placeWords(place: string): string {
   if (place === "claude") {
-    return "Settings › AI, for the workspace's API key or your own subscription";
+    return "Settings › AI & models, for the workspace's API key or your own subscription";
   }
   const names: Record<string, string> = {
-    github: "Workspace › Connections",
-    invites: "Workspace › People",
-    people: "Workspace › People",
-    machines: "Workspace › Machines",
-    onepassword: "Accounts › 1Password",
+    github: "Settings › Workspace › Connections",
+    invites: "Settings › Workspace › People",
+    people: "Settings › Workspace › People",
+    machines: "Settings › Workspace › Machines",
+    onepassword: "Settings › Account › 1Password",
   };
-  return `Settings › ${names[place] ?? place}`;
+  return names[place] ?? `Settings › ${place}`;
 }
 
 /** The step as a guide: why, its numbered parts, and what happens after. */

@@ -1,5 +1,6 @@
 // What a launch's Claude account is decided from (index.ts reads it from the database): the hub's setup at one
 // moment, whose work a launch is, and what it runs on or why it can't run.
+import { AI_SETTINGS, GROK_SETTINGS } from "../../shared/settings_path.ts";
 import type {
   ClaudeAccount,
   ClaudeAccountRow,
@@ -40,51 +41,51 @@ type Way = { account: ClaudeAccount; held?: string[]; barred?: string };
 export type SetupWords = {
   /** The account some work needs: "The workspace's API key". */
   account: (a: ClaudeAccount) => string;
-  /** How it is set up: "Sign in with Claude in Settings › AI". */
+  /** How it is set up, including where. */
   connect: (a: ClaudeAccount) => string;
   /** Work `name` asked for with no way to run. */
   refusal: (name: string, limited?: boolean) => string;
   /** How a person connects their own, mid-sentence. */
   subscribe: string;
-  /** Where they do it: "Settings › AI". */
+  /** Where they do it. */
   place: string;
 };
 
 export const CLAUDE_WORDS: SetupWords = {
   account: (a) => (a.kind === "hub" ? "The workspace's API key" : "The Claude subscription this runs on"),
   connect: (a) =>
-    a.kind === "hub" ? "Save the workspace's API key in Settings › AI" : "Sign in with Claude in Settings › AI",
+    a.kind === "hub" ? `Save the workspace's API key in ${AI_SETTINGS}` : `Sign in with Claude in ${AI_SETTINGS}`,
   refusal: CONNECT_REFUSAL,
-  subscribe: "sign in with Claude in Settings › AI (or paste a token from its menu)",
-  place: "Settings › AI",
+  subscribe: "sign in with Claude (or paste a token from its menu)",
+  place: AI_SETTINGS,
 };
 
 export const GOOGLE_WORDS: SetupWords = {
   account: (a) => (a.kind === "hub" ? "The workspace's Gemini key" : "The Google sign-in this runs on"),
   connect: (a) =>
     a.kind === "hub"
-      ? "Save the workspace's Gemini key in Settings › AI"
-      : "Sign in with Google in Settings › AI",
+      ? `Save the workspace's Gemini key in ${AI_SETTINGS}`
+      : `Sign in with Google in ${AI_SETTINGS}`,
   refusal: waitingFor("Google sign-ins"),
-  subscribe: "sign in with Google in Settings › AI",
-  place: "Settings › AI",
+  subscribe: "sign in with Google",
+  place: AI_SETTINGS,
 };
 
 export const XAI_WORDS: SetupWords = {
   account: (a) => a.kind === "hub" ? "The workspace's xAI key" : "The Grok subscription this runs on",
-  connect: (a) => a.kind === "hub" ? "Save the workspace's xAI key in Settings › Providers › Grok Build" : "Sign in with your Grok subscription in Settings › Providers › Grok Build",
+  connect: (a) => a.kind === "hub" ? `Save the workspace's xAI key in ${GROK_SETTINGS}` : `Sign in with your Grok subscription in ${GROK_SETTINGS}`,
   refusal: waitingFor("Grok subscriptions"),
-  subscribe: "sign in with your Grok subscription in Settings › Providers › Grok Build",
-  place: "Settings › Providers › Grok Build",
+  subscribe: "sign in with your Grok subscription",
+  place: GROK_SETTINGS,
 };
 
 export const OPENAI_WORDS: SetupWords = {
   account: (a) => (a.kind === "hub" ? "The workspace's OpenAI key" : "The ChatGPT sign-in this runs on"),
   connect: (a) =>
-    a.kind === "hub" ? "Save the workspace's OpenAI key in Settings › AI" : "Sign in with ChatGPT in Settings › AI",
+    a.kind === "hub" ? `Save the workspace's OpenAI key in ${AI_SETTINGS}` : `Sign in with ChatGPT in ${AI_SETTINGS}`,
   refusal: waitingFor("ChatGPT sign-ins"),
-  subscribe: "sign in with ChatGPT in Settings › AI",
-  place: "Settings › AI",
+  subscribe: "sign in with ChatGPT",
+  place: AI_SETTINGS,
 };
 
 /** The hub's Claude setup at one moment: what a launch's account is decided from. Whoever asked for some work pays for
@@ -168,7 +169,7 @@ export class Setup {
     // Nothing set up: the machines' own login is the owner's, so it runs only the owner's and the hub's work; a member's
     // waits for their own sign-in.
     if (this.provider === "xai" && !this.hubApi && !("hub" in whose ? this.owner && this.accountsOf(this.owner).length : this.accountsOf(whose.person).length)) {
-      return { kind: "refused", message: "Grok Build isn't connected for this work.", fix: "Sign in with your Grok subscription or add an xAI key in Settings › Providers › Grok Build." };
+      return { kind: "refused", message: "Grok Build isn't connected for this work.", fix: `Sign in with your Grok subscription or add an xAI key in ${GROK_SETTINGS}.` };
     }
     if (!this.configured() && ("hub" in whose || whose.person === this.owner)) return { kind: "machine_login" };
     const hub: Way = { account: { kind: "hub" }, held: this.hubHeld() };
@@ -221,9 +222,9 @@ export class Setup {
 
   /** What someone with no way to run does, in their own settings. */
   private connectFix(person: string): string {
-    const subscribe = this.words.subscribe;
-    if (this.hubApi !== undefined && !this.mayUseHubApi(person)) return `Members may not use the workspace's API on this workspace: ${subscribe}.`;
-    return `Open ${this.words.place} and ${subscribe}.`;
+    const fix = `Open ${this.words.place} and ${this.words.subscribe}.`;
+    if (this.hubApi !== undefined && !this.mayUseHubApi(person)) return `Members may not use the workspace's API on this workspace. ${fix}`;
+    return fix;
   }
 
   /** A person's setup as the tools show it. */
