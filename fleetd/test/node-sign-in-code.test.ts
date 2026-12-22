@@ -24,7 +24,7 @@ const boxes = (ids: string, first = "") =>
   Array.from({ length: 6 }, (_, i) => `<input id=${ids}${i} class=digit type=tel maxlength=1 aria-label="Digit ${i + 1}" ${i === 0 ? first : "autocomplete=off"}>`).join("");
 
 /** The code site on 127.0.0.1: `/` shows the six boxes, `/later` nothing yet, `/login` a username and password form
- * above them (its submit kept in `logins`, the page staying), `/loginonly` that form alone, `/around` a postcode field (what is typed there counted
+ * above them (its submit kept in `logins`, the page staying), `/loginonly` that form alone, `/slow` nothing until the boxes show 6.5 s in (its title "Boxes ready" then), `/around` a postcode field (what is typed there counted
  * in `wrong`) around a frame of `/`. Its script does what such pages do: a typed box moves the cursor to the next, and
  * the sixth digit sends the code (kept in `sent`). */
 function codeSite(first = "") {
@@ -43,6 +43,7 @@ function codeSite(first = "") {
     const hide = () => { document.querySelector('#stage').innerHTML = ''; };
     document.querySelector('form')?.addEventListener('submit', (e) => { e.preventDefault(); fetch('/signin', { method: 'POST', body: e.target.user.value + ' ' + e.target.pass.value }); });
     document.querySelector('#postcode')?.addEventListener('input', () => fetch('/wrong', { method: 'POST', body: 'typed' }));
+    if (location.pathname === '/slow') setTimeout(() => { show('char'); document.title = 'Boxes ready'; }, 6500);
     wire();`;
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -58,7 +59,7 @@ function codeSite(first = "") {
       const html = (body: string) => new Response(`<html><head><title>Code${new URL(req.url).search ? " again" : ""}</title></head><body>${body}<script>${script}</script></body></html>`, { headers: { "content-type": "text/html" } });
       if (path === "/around") return html(`<h1>Your account</h1><input id=postcode name=postcode autocomplete=postal-code><iframe src="/" onload="document.title='Embedded'"></iframe>`);
       const login = path.startsWith("/login") ? "<form><input id=user name=user autocomplete=username><input id=pass name=pass type=password><button>Sign in</button></form>" : "";
-      const stage = path === "/later" ? "<p>One moment</p>" : path === "/loginonly" ? "" : boxes("char", first);
+      const stage = path === "/later" || path === "/slow" ? "<p>One moment</p>" : path === "/loginonly" ? "" : boxes("char", first);
       return html(`<h1>Two-factor authentication</h1>${login}<div id=stage>${stage}</div>`);
     },
   });
@@ -367,6 +368,25 @@ test.skipIf(!chrome)("an ask for the whole form while the code's page still load
   await d.ok("Page.navigate", { url: `${site}/` }, page);
   await d.until(page, "document.title", "Code");
   const next = await r.call("request_sign_in", { site: SITE, otp: "#char0", why: "the release" });
+  expect(next.error).toBeUndefined();
+  expect(next.result!.requestId).toBeUndefined();
+  expect(opened.length).toBe(1);
+  await eventually(() => sent.length > 0);
+  expect(sent).toEqual([CODE]);
+});
+
+test.skipIf(!chrome)("boxes that show while an ask for the whole form still waits for its other fields take the held code, and no second card opens", async () => {
+  const { site, sent } = codeSite();
+  const { r, d, page, opened, give } = await onPage(`${site}/login`);
+  await d.until(page, "document.title", "Code");
+  const ask = { site: SITE, username: "#user", password: "#pass", otp: "#char0", why: "the release" };
+  expect((await r.call("request_sign_in", ask)).result!.requestId).toBe("Q1");
+  await d.evaluate(page, "hide()");
+  expect((await give("Q1", CODE, { username: "ada", password: "not-a-real-password" })).held).toBeDefined();
+  // The code's page is slow: its boxes show after the ask stopped looking for the held code alone.
+  await d.ok("Page.navigate", { url: `${site}/slow?again` }, page);
+  await d.until(page, "document.title", "Code again");
+  const next = await r.call("request_sign_in", ask);
   expect(next.error).toBeUndefined();
   expect(next.result!.requestId).toBeUndefined();
   expect(opened.length).toBe(1);
