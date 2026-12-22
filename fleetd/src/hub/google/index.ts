@@ -135,8 +135,7 @@ export async function connect(hub: Hub, caller: Caller, back: URL): Promise<stri
   });
 }
 
-/** Queues what `r` holds under `what` to end at the service, and lets it go. A sign-in that never finished has
- * nothing at Google to end. */
+/** Queues what `r` holds under `what` to end at the service, and lets it go. */
 function drop(r: ReturnType<typeof googleRecord>, what: "pending" | "account"): void {
   const held = r[what];
   if (held === undefined) return;
@@ -229,7 +228,9 @@ export function disconnect(hub: Hub): void {
 
 /**
  * Ends what is queued: its access at Google, unless the connection here now is the same Google account's (Google ends
- * an account's access whole), then the connection at the service. What fails stays queued for the loop.
+ * an account's access whole), then the connection at the service. A sign-in whose browser never came back may have been
+ * allowed at Google all the same, by an account nobody knows: its access ends once no other here could be that
+ * account's. What fails stays queued for the loop.
  */
 export async function leave(hub: Hub): Promise<void> {
   if ((googleRecord(hub).leaving ?? []).length === 0) return;
@@ -238,7 +239,9 @@ export async function leave(hub: Hub): Promise<void> {
       const c = client(hub);
       if (c === undefined) return;
       try {
-        if (gone.googleId !== undefined && googleRecord(hub).account?.googleId !== gone.googleId) await c.revoke(gone.accountId);
+        const { account, pending } = googleRecord(hub);
+        if (gone.googleId === undefined && pending !== undefined) continue;
+        if (account === undefined || (gone.googleId !== undefined && account.googleId !== gone.googleId)) await c.revoke(gone.accountId);
         await c.remove(gone.accountId);
       } catch (e) {
         if (e instanceof ComposioError && e.kind === "bad_key") keyRefused(hub);

@@ -64,6 +64,9 @@ test("an event keeps its own time zone, whole days, and mails only guests", () =
   expect(refused("calendar_create_event", { title: "Plan", start: "2026-01-31T09:00:00Z", end: "2026-01-31T10:00:00Z" })).toContain("with no offset");
   expect(refused("calendar_create_event", { title: "Plan", start: "2026-01-31", end: "2026-01-31T10:00:00", timezone: "UTC" })).toBe("start and end are both times or both days.");
   expect(refused("calendar_update_event", { event_id: "e1" })).toBe("Say what to change.");
+  // No guests named leaves them; an empty list removes them all.
+  expect(sent("calendar_update_event", { event_id: "e1", title: "Private" })).toEqual({ slug: "PATCH_EVENT", calendar_id: "primary", event_id: "e1", summary: "Private", send_updates: "all" });
+  expect(sent("calendar_update_event", { event_id: "e1", guests: [] })).toEqual({ slug: "PATCH_EVENT", calendar_id: "primary", event_id: "e1", attendees: [], send_updates: "all" });
   expect(refused("calendar_events", { from: "today", until: "tomorrow" })).toContain("times with an offset");
 });
 

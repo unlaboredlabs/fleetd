@@ -48,6 +48,10 @@ export class ComposioError extends Error {
   }
 }
 
+/** All a key needs. The service sets a key's permissions as it is made, never after. */
+const KEY_LACKS =
+  "The Composio key is missing a permission. Create one with read and write access to Auth configs and Connected accounts, and write access to Session management and Session tool execution.";
+
 const TIMEOUT_MS = 30_000;
 const RUN_TIMEOUT_MS = 90_000;
 /** For a call that changes something and has no clear answer. */
@@ -103,7 +107,7 @@ export function composio(o: { key: string; http: (url: string, init?: RequestIni
   function errorOf(r: { status: number; body: Json; retryAfter?: number }): ComposioError {
     const said = words(obj(r.body.error).message);
     if (r.status === 401) return new ComposioError("bad_key", "Composio didn't accept the key.");
-    if (r.status === 403) return new ComposioError("bad_key", "The Composio key isn't allowed to do this. It needs full access to its project.");
+    if (r.status === 403) return new ComposioError("bad_key", KEY_LACKS);
     if (r.status === 402 || /quota|usage limit|plan limit/i.test(said)) return new ComposioError("quota", "This month's Google calls are used up.");
     if (r.status === 429) return new ComposioError("rate", `Google is getting too many calls right now. Try again in ${r.retryAfter ?? 60} seconds.`, r.retryAfter ?? 60);
     // Its own words name the account: these don't.

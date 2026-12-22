@@ -21,7 +21,7 @@ export type GoogleRecord = {
   keyBad?: true;
   account?: GoogleKept;
   pending?: GooglePending;
-  /** Connections still to end at the service; `googleId` when its access at Google ends too. */
+  /** Connections still to end at the service; `googleId` when its sign-in finished here. */
   leaving?: { accountId: string; googleId?: string }[];
 };
 

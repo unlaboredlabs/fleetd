@@ -101,7 +101,7 @@ export function GoogleConnect({ server, needsKey, admin, onClose }: { server: Mc
     if (outcome.kind === "connected") setPhase({ kind: "connected" });
     else if (outcome.kind === "failed") {
       setPhase({ kind: "ready" });
-      setProblem(outcome.problem);
+      setProblem(oauth?.status === "connected" && oauth.account !== undefined ? `${outcome.problem} ${oauth.account} is still connected.` : outcome.problem);
     } else if (outcome.mark !== phase.mark) setPhase({ ...phase, mark: outcome.mark });
   }
 

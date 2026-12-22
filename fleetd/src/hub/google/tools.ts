@@ -223,7 +223,7 @@ const TOOLS: Record<string, Tool> = {
       start: { type: "string", description: "Local time, 2026-01-31T09:00:00, or a day" },
       end: { type: "string", description: "As start" },
       timezone: ZONE,
-      guests: { type: "strings", description: "Every guest's address: this replaces the list", max: 100 },
+      guests: { type: "strings", description: "Every guest's address: this replaces the list, and an empty one removes everyone", max: 100 },
       location: { type: "string", description: "Where" },
       description: { type: "string", description: "Its notes", lines: true },
       calendar: CALENDAR,
@@ -233,9 +233,11 @@ const TOOLS: Record<string, Tool> = {
       const wrong = span(a);
       if (wrong !== null) return wrong;
       const time = (t: unknown) => (typeof t === "string" ? (LOCAL.test(t) ? seconds(t) : t) : undefined);
-      const change = some({ summary: a.title, start_time: time(a.start), end_time: time(a.end), attendees: a.guests, location: a.location, description: a.description });
-      if (Object.keys(change).length === 0) return "Say what to change.";
-      return some({ calendar_id: a.calendar ?? "primary", event_id: a.event_id, ...change, timezone: a.timezone, send_updates: "all" });
+      const change = some({ summary: a.title, start_time: time(a.start), end_time: time(a.end), location: a.location, description: a.description });
+      // An empty list takes every guest off: left out, they would all stay.
+      const attendees = a.guests === undefined ? {} : { attendees: a.guests };
+      if (Object.keys({ ...change, ...attendees }).length === 0) return "Say what to change.";
+      return { ...some({ calendar_id: a.calendar ?? "primary", event_id: a.event_id, ...change, timezone: a.timezone, send_updates: "all" }), ...attendees };
     },
     shape: (d) => event(Object.keys(obj(d.response_data)).length > 0 ? obj(d.response_data) : d),
   },

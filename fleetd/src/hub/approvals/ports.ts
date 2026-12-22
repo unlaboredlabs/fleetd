@@ -128,8 +128,9 @@ export type ApprovalHooks = {
   approvalSettings(project: ProjectRef): Promise<ProjectApprovals | undefined>;
   /** The checker's verdict on one of the lead's actions (project_lead/checker.rs `judge`). */
   checkAction(project: ProjectRef, threadId: string, action: Action, settings: ProjectApprovals): Promise<Checked>;
-  /** A tool prompt is about to be let through, by a person or a rule: what its area keeps of that, before the tool runs. */
-  allowed(project: ProjectRef, threadId: string, tool: string, input: unknown): void;
+  /** A tool prompt is about to be let through, by a person or a rule: what its area keeps of that, before the tool runs.
+   * `askedAt`: when the person was asked, for one they approved. */
+  allowed(project: ProjectRef, threadId: string, tool: string, input: unknown, askedAt?: string): void;
   /** An action ran without asking: an entry in the project's auto-approved log (checker.rs `auto_approved`). */
   autoApproved(project: ProjectRef, action: Action, by: "checker" | "yolo", reason?: string): Promise<void>;
   /**

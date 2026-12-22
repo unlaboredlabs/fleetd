@@ -13,8 +13,10 @@ import { hubBoxKey } from "../mcp_oauth/index.ts";
 import { workspaceAddress } from "../mcp_oauth/tools.ts";
 import { forBot, mcpServers } from "../mcp_servers/index.ts";
 import { administrator } from "../people/tools.ts";
+import { TaskRecords } from "../tasks/records.ts";
 import { openSealed } from "../../shared/sealed_box.ts";
-import { ASK_SIGN_IN, ASK_TICK, connect, ENDED, type Ran, runGoogle, setKey } from "./index.ts";
+import { ASK_SIGN_IN, ASK_TICK, connect, ENDED, googleServer, type Ran, runGoogle, setKey } from "./index.ts";
+import { googleRecord } from "./store.ts";
 import { googleAction, googleAsks, googleCall, grantKey } from "./tools.ts";
 
 export function register(tools: Registry): void {
@@ -47,22 +49,28 @@ function keyIn(hub: Hub, sealed: string): string {
 
 /** How long an approval of one call stands: the session makes it as soon as it hears. */
 const GRANT_MS = 10 * 60_000;
-type Grant = { threadId: string; key: string; at: number };
+/** `accountId`: the connection it was approved for. Another one, even of the same Google account, asks again. */
+type Grant = { threadId: string; key: string; accountId: string; at: number };
 const grants = (hub: Hub) => hub.area<Grant[]>("google_grants", () => []);
 
-/** The approval step let `threadId` run `toolName` with `input`: a Google call that asks may run once. */
-export function allowedOnce(hub: Hub, threadId: string, toolName: string, input: unknown): void {
+/** The approval step let `threadId` run `toolName` with `input`: a Google call that asks may run once. One asked for at
+ * `askedAt`, before the Google account here now signed in, was for another account and gets nothing. */
+export function allowedOnce(hub: Hub, threadId: string, toolName: string, input: unknown, askedAt?: string): void {
   const tool = /^mcp__google__(.+)$/.exec(toolName)?.[1];
   const action = tool === undefined ? undefined : googleAction(tool, input);
   if (tool === undefined || action === undefined || !googleAsks(action)) return;
+  const accountId = googleRecord(hub).account?.accountId;
+  const signedInAt = googleServer(hub)?.oauth?.signedInAt;
+  if (accountId === undefined || (askedAt !== undefined && signedInAt !== undefined && Date.parse(askedAt) < Date.parse(signedInAt))) return;
   const now = hub.clock.now();
   const held = grants(hub);
-  held.splice(0, held.length, ...held.filter((g) => now - g.at < GRANT_MS), { threadId, key: grantKey(tool, input), at: now });
+  held.splice(0, held.length, ...held.filter((g) => now - g.at < GRANT_MS), { threadId, key: grantKey(tool, input), accountId, at: now });
 }
 
 function takeGrant(hub: Hub, threadId: string, key: string): boolean {
   const held = grants(hub);
-  const i = held.findIndex((g) => g.threadId === threadId && g.key === key && hub.clock.now() - g.at < GRANT_MS);
+  const accountId = googleRecord(hub).account?.accountId;
+  const i = held.findIndex((g) => g.threadId === threadId && g.key === key && g.accountId === accountId && hub.clock.now() - g.at < GRANT_MS);
   if (i < 0) return false;
   held.splice(i, 1);
   return true;
@@ -77,7 +85,9 @@ async function run(hub: Hub, caller: LeadCaller, name: string, tool: string, arg
   const server = mcpServers(hub)
     .serversFor(caller.projectRef)
     .find((s) => s.name === name);
-  const role = agent.kind === "lead" ? server?.roles.lead : server?.roles.writers || server?.roles.reviewers;
+  // Its own role, as its session was given it (tasks/ports.ts): a writer, or anyone who only reads.
+  const its = agent.kind === "lead" ? "lead" : TaskRecords.get(hub.db.conn, agent.taskId)?.task.kind === "write" ? "writers" : "reviewers";
+  const role = server?.roles[its];
   if (!server?.provider || !server.enabled || !role || !forBot(server, caller.projectRef)) {
     return no("Google isn't connected for you. Carry on without it and say so in your result.");
   }

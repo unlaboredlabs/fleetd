@@ -63,7 +63,9 @@ You can check it on Google's own page, [Third-party apps and services](https://m
 A workspace you run yourself uses your own Composio account, under your own agreement with Composio.
 
 1. Sign in at [dashboard.composio.dev](https://dashboard.composio.dev) and create an API key in a project in the US
-   region. Composio's EU region doesn't offer its shared Google app.
+   region. Composio's EU region doesn't offer its shared Google app. The key needs only these permissions:
+   - **Read and write**: Auth configs, Connected accounts
+   - **Write only**: Session management, Session tool execution
 2. In **Connections**, press **Connect** on **Google** and paste the key. An owner or admin does this once.
 3. fleetd tries the key and keeps it encrypted. Then connect as above.
 

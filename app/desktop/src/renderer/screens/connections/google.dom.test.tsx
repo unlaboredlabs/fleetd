@@ -76,8 +76,8 @@ afterEach(() => {
 });
 
 const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
+let listener: (frame: HubFrame) => void = () => undefined;
 const render = async () => {
-  let listener: (frame: HubFrame) => void = () => undefined;
   const hub: HubApi = {
     call: (tool) => {
       calls.push(tool);
@@ -202,6 +202,35 @@ it("tells a member that an owner or admin adds the key", async () => {
   await click(button("Connect", row()));
   expect(document.querySelector("input[aria-label='Composio API key']")).toBeNull();
   expect(document.querySelector("[data-google]")?.textContent).toContain("An owner or admin");
+});
+
+it("says a sign-in to another account failed, and which account is still connected", async () => {
+  team = [google({ ...signedIn, missing: ["Drive"] })];
+  await render();
+  await click(button("Sign in again", row()));
+  const heard = async (oauth: Partial<NonNullable<McpServer["oauth"]>>) => {
+    team = [google({ ...signedIn, ...oauth })];
+    await act(async () => {
+      seq += 1;
+      listener({ t: "event", event: { seq, at: AT, type: "mcp.oauth", summary: "", data: {} } });
+      // The app gathers a burst's reads for 100 ms.
+      await new Promise((r) => setTimeout(r, 150));
+    });
+    await settle();
+  };
+  let seq = 1;
+  team = [google({ ...signedIn, missing: ["Drive"], signingIn: true })];
+  await click(button("Continue to Google"));
+  expect(step()).toBe("waiting");
+  await heard({ missing: ["Drive"], signingIn: false });
+  expect(step()).toBe("connect");
+  expect(document.body.textContent).toContain("sam@example.com is still connected.");
+
+  team = [google({ ...signedIn, signingIn: true })];
+  await click(button("Continue to Google"));
+  await heard({ signingIn: false, signedInAt: "2026-12-20T11:00:00.000Z", account: "work@example.com" });
+  expect(document.querySelector("[data-google]")).toBeNull();
+  expect(row().textContent).toContain("work@example.com");
 });
 
 it("says on the row whose account it is, which apps weren't allowed, and when it needs a new sign-in", async () => {

@@ -63,6 +63,8 @@ function standIn() {
       const a = s.accounts.get(id);
       if (!a) return reply({ error: { message: "Connected account not found" } }, 404);
       if (method === "GET") return reply({ id, user_id: a.user, status: a.status, data: { scope: a.scope } });
+      // One never signed in to has nothing to end.
+      if (revoke && a.status === "INITIATED") return reply({ error: { message: "Not active" } }, 409);
       if (revoke) s.ended.push(a.sub);
       else {
         s.accounts.delete(id);
@@ -117,8 +119,9 @@ beforeEach(() => {
   const db = k.hub.db.conn;
   for (const [r, lead, task, n] of [[PROJECT, "lead-1", "task-1", 1], [OTHER, "lead-2", "task-2", 2]] as const) {
     db.query("INSERT INTO leads (machine_id, project_id, thread_id, started_at, session_generation) VALUES (?, ?, ?, '', 1)").run(r.machineId, r.projectId, lead);
-    db.query("INSERT INTO tasks (n, machine_id, project_id, workstream_id, state, thread_id, data) VALUES (?, ?, ?, 'W1', 'running', ?, ?)").run(n, r.machineId, r.projectId, task, JSON.stringify({ taskId: `T${n}`, projectRef: r }));
+    db.query("INSERT INTO tasks (n, machine_id, project_id, workstream_id, state, thread_id, data) VALUES (?, ?, ?, 'W1', 'running', ?, ?)").run(n, r.machineId, r.projectId, task, JSON.stringify({ taskId: `T${n}`, projectRef: r, kind: "write" }));
   }
+  db.query("INSERT INTO tasks (n, machine_id, project_id, workstream_id, state, thread_id, data) VALUES (3, ?, ?, 'W1', 'running', 'review-1', ?)").run(M, PROJECT.projectId, JSON.stringify({ taskId: "T3", projectRef: PROJECT, kind: "review" }));
   wakes = [];
   leadWakes(k.hub).trigger = (r, t) => void wakes.push({ r, t });
   k.hub.area("project_hooks", () => projectHooks(k.hub));
@@ -156,7 +159,7 @@ const change = (input: Json, by: Caller = k.ownerDevice) => {
   return k.call<{ server: McpServer }>(by, "mcp_server_set", { scope, name, enabled, roles, transport, env: [], headers: [], ...input });
 };
 const remove = (by: Caller = k.ownerDevice) => k.call(by, "mcp_server_remove", { scope: { kind: "global" }, name: "google" });
-const mode = (m: "ask" | "yolo", r = PROJECT) => k.call(k.ownerDevice, "project_approvals_set", { ...r, mode: m });
+const mode = (m: "ask" | "checker" | "yolo", r = PROJECT) => k.call(k.ownerDevice, "project_approvals_set", { ...r, mode: m });
 /** One call of an agent's, as its node passes it on. */
 async function use(threadId: string, tool: string, args: Json): Promise<{ text: string; isError: boolean }> {
   const frame = await leadCalls(k.hub).answer(M, { id: "c1", threadId, cwd: "/", call: { op: "google_tool", server: "google", tool, arguments: args } as never });
@@ -273,6 +276,12 @@ test("only the bots it is shared with reach it, checked at every call; and only 
   await change({ projects: [PROJECT], roles: { lead: true, writers: false, reviewers: false } });
   expect((await use("task-1", ...READ)).isError).toBe(true);
   expect(service.ran.length).toBe(ran);
+  // Writers alone, then reviewers alone: each agent's own role counts.
+  const works = async () => [!(await use("task-1", ...READ)).isError, !(await use("review-1", ...READ)).isError];
+  mcpServers(k.hub).put({ ...row()!, roles: { lead: true, writers: true, reviewers: false } });
+  expect(await works()).toEqual([true, false]);
+  mcpServers(k.hub).put({ ...row()!, roles: { lead: true, writers: false, reviewers: true } });
+  expect(await works()).toEqual([false, true]);
   expect((await use("lead-1", ...READ)).isError).toBe(false);
   await change({ enabled: false });
   expect((await use("lead-1", ...READ)).isError).toBe(true);
@@ -328,6 +337,48 @@ test("a send waits for its approval in ask mode, runs once for exactly what was 
   expect(service.ran.length).toBe(1);
 });
 
+test("an approval is for the Google account it was asked for: after a switch the send is asked again", async () => {
+  await connected();
+  await mode("ask");
+  service.ran.length = 0;
+  const approve = async (requestId: string) => {
+    await k.call(k.ownerDevice, "approval_answer", { requestId, decision: "approve" });
+    await settle();
+  };
+  const asksAgain = async () => {
+    expect(await use("lead-1", "gmail_send", MAIL)).toMatchObject({ isError: true, text: expect.stringContaining("needs an approval") });
+    expect(service.ran).toEqual([]);
+  };
+  // Asked for, then the account changed, then approved.
+  const card = await prompt("p1", "gmail_send", MAIL);
+  k.clock.advance(1_000);
+  await connected(k.ownerDevice, "work@example.com");
+  await approve(card!.requestId);
+  await asksAgain();
+  // Approved, and the account changed before it ran.
+  await approve((await prompt("p2", "gmail_send", MAIL))!.requestId);
+  k.clock.advance(1_000);
+  await connected();
+  await asksAgain();
+  // Blocked by the checker and approved anyway, then disconnected and connected again.
+  await mode("checker");
+  approvals(k.hub).deps.hooks.checkAction = async () => ({ note: { verdict: "block", reason: "Not asked for" } });
+  approvals(k.hub).deps.nodes.pendingPermission = async () => ({ requestId: "p3", toolName: "mcp__google__gmail_send", summary: "", input: MAIL });
+  const held = await prompt("p3", "gmail_send", MAIL);
+  await approve(held!.requestId);
+  k.clock.advance(1_000);
+  await remove();
+  await connected(k.ownerDevice, "work@example.com");
+  await prompt("p4", "gmail_send", MAIL);
+  expect(answers.at(-1)).toEqual({ requestId: "p4", behavior: "allow" });
+  await asksAgain();
+  // A fresh approval goes out, from the account that is there now.
+  await mode("ask");
+  await approve((await prompt("p5", "gmail_send", MAIL))!.requestId);
+  expect((await use("lead-1", "gmail_send", MAIL)).isError).toBe(false);
+  expect(service.ran.map((r) => service.accounts.get(r.account)?.email)).toEqual(["work@example.com"]);
+});
+
 test("sharing a file and inviting people wait too; in YOLO mode everyone's calls run", async () => {
   await connected();
   await mode("ask");
@@ -375,6 +426,27 @@ test("disconnect stops every call at once, then ends the access at Google and at
   expect(googleRecord(k.hub).leaving).toBeUndefined();
   await connected();
   expect(row()?.oauth?.status).toBe("connected");
+});
+
+test("access allowed at Google by a browser that never came back ends too", async () => {
+  await saveKey();
+  await open();
+  const id = service.signIn();
+  await remove();
+  await settle();
+  expect([service.ended, service.removed]).toEqual([["sub-ann@example.com"], [id]]);
+
+  // Begun again: the one before it may be the same Google account's, so it waits for the new one's end.
+  await open();
+  const left = service.signIn();
+  await open();
+  await tidyGoogle(k.hub);
+  expect(service.removed).toEqual([id]);
+  service.signIn();
+  await back();
+  await settle();
+  expect([service.ended.length, service.removed]).toEqual([1, [id, left]]);
+  expect((await use("lead-1", ...READ)).isError).toBe(false);
 });
 
 test("signing in again: the same Google account keeps its access, another one's ends", async () => {

@@ -215,8 +215,9 @@ async function raise(a: Approvals, project: ProjectRef, machine: string, threadI
     ...(site !== undefined ? { site } : {}),
   };
   // What the person approved anyway after the checker blocked it runs once, when the project asks again.
-  if (!unshown && approvedAnyway(a, project, threadId, action)) {
-    await answerByRule(a, project, machine, threadId, prompt, ALLOW);
+  const anyway = unshown ? undefined : approvedAnyway(a, project, threadId, action);
+  if (anyway !== undefined) {
+    await answerByRule(a, project, machine, threadId, prompt, ALLOW, anyway.createdAt);
     return;
   }
   const risky = action.preview !== undefined || action.site !== undefined;
@@ -306,9 +307,10 @@ async function answerByRule(
   threadId: string,
   prompt: PendingPermission,
   decision: PermissionDecision,
+  askedAt?: string,
 ): Promise<boolean> {
   try {
-    if (decision.behavior === "allow") a.deps.hooks.allowed(project, threadId, prompt.toolName, prompt.input);
+    if (decision.behavior === "allow") a.deps.hooks.allowed(project, threadId, prompt.toolName, prompt.input, askedAt);
     await a.deps.nodes.answerPermission(machine, threadId, prompt.requestId, decision, "hub_rule");
     return true;
   } catch (e) {
@@ -366,8 +368,8 @@ async function checked(
   }
 }
 
-/** Whether the person approved exactly this call anyway after the checker blocked it, and it hasn't run since. */
-function approvedAnyway(a: Approvals, project: ProjectRef, threadId: string, action: Action): boolean {
+/** The request by which the person approved exactly this call anyway after the checker blocked it, if it hasn't run since. */
+function approvedAnyway(a: Approvals, project: ProjectRef, threadId: string, action: Action): HumanRequest | undefined {
   const same = JSON.stringify(action.input);
   const r = a
     .listQuiet({ states: ["approved"], kind: "approval" })
@@ -380,16 +382,14 @@ function approvedAnyway(a: Approvals, project: ProjectRef, threadId: string, act
         r.permission.input !== undefined &&
         jsonEqual(r.permission.input, action.input, same),
     );
-  if (!r) return false;
+  if (!r) return undefined;
   const at = a.now();
-  return (
-    a.quietly(() =>
-      a.changeFrom(r.requestId, "approved", (r) => {
-        r.state = "ran";
-        r.evidence = "ran: the lead asked again with exactly the input approved";
-        r.finishedAt = at;
-      }),
-    ) !== undefined
+  return a.quietly(() =>
+    a.changeFrom(r.requestId, "approved", (r) => {
+      r.state = "ran";
+      r.evidence = "ran: the lead asked again with exactly the input approved";
+      r.finishedAt = at;
+    }),
   );
 }
 
@@ -538,7 +538,7 @@ export async function answerPrompt(a: Approvals, r: HumanRequest, said: string |
   const verb = allow ? "allowed" : "denied";
   let evidence: string;
   try {
-    if (allow) a.deps.hooks.allowed(project, p.threadId, p.toolName, p.input);
+    if (allow) a.deps.hooks.allowed(project, p.threadId, p.toolName, p.input, r.createdAt);
     await a.deps.nodes.answerPermission(machine, p.threadId, p.requestId, decision, by.startsWith("human") ? "human" : "lead");
     evidence = `${verb} on ${machine}, answered by ${by}`;
   } catch (e) {

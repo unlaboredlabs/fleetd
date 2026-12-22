@@ -99,6 +99,9 @@ test("each failure says what helps, and none carries the key", async () => {
     expect(JSON.stringify([e.message, e.stack])).not.toContain(KEY);
   }
   expect((await failure(service(session, cases[3]?.[0] ?? {}).api.execute(RUN))).retryAfterSec).toBe(7);
+  // A key short of a permission: only the ones fleetd uses, never the whole project.
+  const lacks = (await failure(service(cases[1]?.[0] ?? {}).api.authConfig())).message;
+  for (const area of ["Auth configs", "Connected accounts", "Session management", "Session tool execution"]) expect(lacks).toContain(area);
   const down = composio({ key: KEY, http: () => Promise.reject(new Error(`connect ${KEY}`)) });
   expect((await failure(down.execute(RUN))).message).not.toContain(KEY);
 });
