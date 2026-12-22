@@ -49,6 +49,7 @@ import {
   workedToward,
   type TurnSpan,
   type CloneProgressData,
+  clonePercent,
 } from "./desktop";
 
 
@@ -774,10 +775,10 @@ const applyEvent = (s: State, event: HubEvent, replayed: boolean, nowMs: number)
     return { ...s, chatActivity: { ...s.chatActivity, [key]: status }, ...(waitEnded === s.waitEnded ? {} : { waitEnded }) };
   }
   if (event.type === "project.clone_progress") {
-    const { addId, percent } = (event.data ?? {}) as Partial<CloneProgressData>;
-    // Git counts each of its phases from 0 again: the number never goes back.
-    if (addId === undefined || percent === undefined || percent <= (s.clones[addId] ?? -1)) return s;
-    return { ...s, clones: { ...s.clones, [addId]: percent } };
+    const at = event.data as CloneProgressData | undefined;
+    if (at?.addId === undefined) return s;
+    const percent = clonePercent(at, s.clones[at.addId]);
+    return percent === undefined || percent === s.clones[at.addId] ? s : { ...s, clones: { ...s.clones, [at.addId]: percent } };
   }
   if (event.type === "project.added" || event.type === "project.add_failed") {
     const addId = (event.data as { addId?: string } | undefined)?.addId;

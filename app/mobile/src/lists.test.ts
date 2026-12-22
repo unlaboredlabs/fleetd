@@ -132,15 +132,15 @@ describe("a proposed bot's card", () => {
     expect(now(item("open")).forbidden).toBe(false);
   });
 
-  it("counts its clone up, never back as git begins its next phase, till it is done", () => {
+  it("counts its clone up as one number, never back, till it is done", () => {
     let seq = 0;
     const heard = (s: ReturnType<typeof initial>, type: string, data: unknown) =>
       reduce(s, { t: "frame", frame: { t: "event", event: { seq: (seq += 1), type, at: AT, text: "", data } as unknown as HubEvent } } as unknown as Parameters<typeof reduce>[1]);
     const at = (s: ReturnType<typeof initial>, percent: number, phase: string) => heard(s, "project.clone_progress", { addId: ID, path: "/p", phase, percent });
     let s = at(at(initial({ phase: "live", hub: "http://devbox:4790", protocol: 1 }), 40, "receiving"), 90, "receiving");
-    expect(now(item("approved"), s).percent).toBe(90);
-    s = at(s, 5, "resolving");
-    expect(now(item("approved"), s).percent).toBe(90);
+    expect(now(item("approved"), s).percent).toBe(72);
+    s = at(at(s, 0, "resolving"), 10, "receiving");
+    expect(now(item("approved"), s).percent).toBe(80);
     expect(now(item("approved"), heard(s, "project.added", { addId: ID })).percent).toBeUndefined();
   });
 

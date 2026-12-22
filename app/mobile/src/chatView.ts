@@ -2,7 +2,7 @@
 // are cards (a pull request, a checklist, a table, an ask with its buttons, a file, a share link's preview; a chart, diff or clip is for the desktop,
 // said in words). Messages from one side in a burst group, tight; a time line goes over a group once time passed;
 // and the desktop's turn line shows while the lead works. Pure, so it is unit-tested.
-import { emptyChat, holds, openWindow, pageWindow, proposal, windowJoins, workedFor, type Chat, type ChatHistoryOutput, type ChatItem, type ChatMessage, type ChatWindow, type HubError } from "./desktop";
+import { botLine, emptyChat, holds, openWindow, pageWindow, proposal, windowJoins, workedFor, type Chat, type ChatHistoryOutput, type ChatItem, type ChatMessage, type ChatWindow, type HubError } from "./desktop";
 import { fenceView, parseMarkdown, previewText, UNSHOWN } from "./markdown";
 import { keyOf } from "./projectKey";
 
@@ -321,7 +321,7 @@ export const previewOf = (item: Pick<ChatItem, "text" | "message" | "author"> & 
   if (inline?.kind === "command_approval") {
     // A proposed bot's card stays in the chat once it is answered.
     const made = inline.state === "open" || inline.permission?.preview === undefined ? undefined : proposal(inline.permission.preview);
-    return made === undefined ? "Asks for your approval" : `New bot: ${made.title}`;
+    return made === undefined ? "Asks for your approval" : botLine(made);
   }
   if (inline?.kind === "secret_request") return "Asks for a secret";
   const reply = item.author === "human" ? replyOf(item.text) : undefined;
