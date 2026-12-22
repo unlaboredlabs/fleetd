@@ -90,7 +90,7 @@ export function register(tools: Registry): void {
     }
     let started;
     try {
-      started = await start(hub, server, redirect, own, back.via, { by: caller.keyId, returnTo });
+      started = await start(hub, server, redirect, own, { by: caller.keyId, returnTo });
     } catch (e) {
       if (e instanceof NeedsHttps) {
         // One line, and the one fix the app offers as a button (reason needs_https).

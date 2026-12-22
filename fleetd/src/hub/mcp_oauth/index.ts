@@ -19,7 +19,7 @@ import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
 import { CAP_MCP_SERVERS, nodeReady } from "../mcp_servers/tools.ts";
 import { returnState } from "../../shared/oauth_return.ts";
-import { isPageAlone, isReturnPage, pageNames } from "./sign_ins.ts";
+import { isReturnPage, pageNames } from "./sign_ins.ts";
 import * as oauth from "./oauth.ts";
 import { type Client, clientOf, due, PENDING_MS, projectOfRow, type Record_, recordText, RETRY_MS, RETURN_MS, type Row, tidy } from "./record.ts";
 
@@ -317,13 +317,13 @@ export type Starter = { by: string; returnTo: string };
 
 /**
  * Opens a sign-in for a saved HTTP or SSE server of a project: where it signs in, which client (the one it signed in
- * with before, the person's own, or one fleetd registers now for `redirect`), and the sign-in page to open; `via`, the
- * workspace's address fleetd's return page forwards to when the client's redirect is that page's address from before;
+ * with before, the person's own, or one fleetd registers now for `redirect`), and the sign-in page to open;
  * `starter`, the device that opens it and where its app listens, as only that device finishes it (`finish`). A
- * person's own client that allows the page's address from before is asked for again, with the address to allow now:
- * nothing is changed until they give it. Errors are for the person.
+ * person's own client that allows a return page's address other than `redirect` (the page's address from before, or
+ * its address for the workspace where it was) is asked for again, with the address to allow now: nothing is changed
+ * until they give it. Errors are for the person.
  */
-export async function start(hub: Hub, server: McpServer, redirect: string, own?: { id: string; secret?: string }, via?: string, starter?: Starter): Promise<Started> {
+export async function start(hub: Hub, server: McpServer, redirect: string, own?: { id: string; secret?: string }, starter?: Starter): Promise<Started> {
   const at = urlOf(server);
   if (!at) throw new Error("only a server reached by URL signs in");
   const found = await oauth.discover(at[0], at[1]);
@@ -331,9 +331,10 @@ export async function start(hub: Hub, server: McpServer, redirect: string, own?:
   const earlierAny = before?.record.pending?.client ?? before?.record.client;
   const earlier = earlierAny && earlierAny.issuer === found.issuer ? earlierAny : undefined;
   const ownBefore = earlier && !earlier.registered ? earlier : undefined;
-  // The return page's address now names the workspace: a client of the person's own allows the new one before it
-  // signs in again. Not while sign-ins come back to a plain address, which the page still serves it from.
-  if (!own && ownBefore && isPageAlone(ownBefore.redirectUri) && redirect !== ownBefore.redirectUri && (isReturnPage(redirect) || redirect.startsWith("https://"))) {
+  // A return page's address names the workspace where the sign-in comes back: a client of the person's own that has
+  // the page's address from before, or its address for the workspace elsewhere, allows this one before it signs in
+  // again, also while sign-ins come back to the workspace's own address.
+  if (!own && ownBefore && isReturnPage(ownBefore.redirectUri) && redirect !== ownBefore.redirectUri) {
     return { needsClient: found.issuer, known: { clientId: ownBefore.clientId, secretKept: ownBefore.sealedSecret !== undefined } };
   }
   let client: Client;
@@ -375,11 +376,10 @@ export async function start(hub: Hub, server: McpServer, redirect: string, own?:
   }
   const [verifier, challenge] = oauth.pkce();
   // Through fleetd's return page, the state carries the workspace's address there (shared/oauth_return.ts): the one
-  // the client's redirect names, as the page forwards for no other; at the page's address from before, which a client
-  // given earlier keeps, the one the app reaches the workspace by.
+  // the client's redirect names, as the page forwards for no other. No sign-in starts at the page's address from before.
   let st = oauth.state();
   if (isReturnPage(client.redirectUri)) {
-    const to = pageNames(client.redirectUri) ?? via;
+    const to = pageNames(client.redirectUri);
     if (to === undefined) throw new Error("it signs in through fleetd's return page, which needs the workspace's Tailscale or local network address: sign in from an app that reaches it there");
     st = returnState(st, to);
   }

@@ -83,8 +83,9 @@ holds.
 
 An OAuth app of your own that you made while the redirect URL was the page's address alone needs the new one. The next
 time you sign in, the dialog shows it: put it in the app at the service in place of the old one and press
-**Continue**. Your client ID and
-secret stay as they are, and the connection keeps running until then.
+**Continue**. Your client ID and secret stay as they are, and the connection keeps running until then. The dialog asks
+the same when your workspace's address changes or the return page is switched off, with the address sign-ins come back
+to then.
 
 It's on by default. An admin can turn it off at the foot of **Connections**, with **Sign-in return page**. While the
 page can't be reached, sign-ins come back to the workspace's own address, as they did before. You can also give the

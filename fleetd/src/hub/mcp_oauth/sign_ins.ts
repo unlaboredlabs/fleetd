@@ -38,15 +38,11 @@ export async function setSignIns(hub: Hub, input: { returnPage: boolean }): Prom
 
 const loopback = (host: string) => host === "localhost" || host === "::1" || (isIP(host) === 4 && host.startsWith("127."));
 
-/**
- * Where a sign-in sends the browser back, and `via`: the workspace's address as the app reaches it, which a return-page
- * state carries when the client's redirect is the page's address from before (a person's own client keeps it until
- * they give it the new one).
- */
-export type Return = { redirect: string; via?: string };
+/** Where a sign-in sends the browser back. */
+export type Return = { redirect: string };
 
 /** Whether `url` is a return page's address from before, which names no workspace: fleetd's, or the one this workspace runs with. */
-export const isPageAlone = (url: string): boolean => url === RETURN_PAGE || url === returnPageUrl();
+const isPageAlone = (url: string): boolean => url === RETURN_PAGE || url === returnPageUrl();
 
 /** The workspace a return page's address names (`returnPageFor`): fleetd's page, or the one this workspace runs with. */
 export const pageNames = (url: string): string | undefined => returnPageNames(url, RETURN_PAGE) ?? returnPageNames(url, returnPageUrl());
@@ -101,12 +97,11 @@ async function returnPageUp(hub: Hub): Promise<boolean> {
 export async function returnFor(hub: Hub, base: URL): Promise<Return> {
   const host = base.hostname.replace(/^\[|\]$/g, "");
   const origin = base.protocol === "http:" && !loopback(host) ? returnable(base.origin) : undefined;
-  const via = origin !== undefined ? { via: origin } : {};
-  const own = (at: string) => ({ redirect: `${at}/oauth/callback`, ...via });
+  const own = (at: string) => ({ redirect: `${at}/oauth/callback` });
   if (base.protocol === "https:") return own(base.toString().replace(/\/+$/, ""));
   const front = await httpsFront(hub, { fresh: true });
   if (front !== undefined) return own(front);
-  if (origin !== undefined && returnPageOn(hub) && (await returnPageUp(hub))) return { redirect: returnPageFor(origin, returnPageUrl()), ...via };
+  if (origin !== undefined && returnPageOn(hub) && (await returnPageUp(hub))) return { redirect: returnPageFor(origin, returnPageUrl()) };
   return own(base.toString().replace(/\/+$/, ""));
 }
 
