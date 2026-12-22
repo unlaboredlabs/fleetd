@@ -195,7 +195,14 @@ export const value = (v: McpValue): McpValue => ({
 
 /** A lead's MCP set: a fingerprint by server name. userServers is always true now (W817); a lead that started while a
  * hub had them off differs by it, so it starts afresh once with its machine's own servers. */
-export type LeadMcpSet = { userServers: boolean; servers: Record<string, string> };
+export type LeadMcpSet = {
+  userServers: boolean;
+  servers: Record<string, string>;
+  /** The custom connections whose calls go to the approval step, not allowed whole at the start: those of a bot whose
+   * "Ask me before it acts" asks (D2044). Absent when none, so a lead without one, or on Never, is recorded as it
+   * always was; a lead that started the other way differs by it and starts afresh once, with the other rule. */
+  asking?: string[];
+};
 
 /** The servers in `now` that `before` didn't have, or had otherwise, by name. */
 export const newSince = (now: LeadMcpSet, before: LeadMcpSet) =>

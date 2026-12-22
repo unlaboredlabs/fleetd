@@ -18,6 +18,9 @@ export function approvals(c: Database, r: ProjectRef): ProjectApprovals {
   } as ProjectApprovals;
 }
 
+/** Whether the project's "Ask me before it acts" is one that asks: Always or When unsure, not Never. */
+export const asks = (c: Database, r: ProjectRef): boolean => approvals(c, r).mode !== "yolo";
+
 export function setApprovals(c: Database, r: ProjectRef, mode: ApprovalMode): void {
   c.query(
     `INSERT INTO project_approvals (machine_id, project_id, mode) VALUES (?, ?, ?)

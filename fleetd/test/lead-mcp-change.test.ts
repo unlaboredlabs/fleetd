@@ -8,6 +8,8 @@ import { chat } from "../src/hub/chat/index.ts";
 import { leads } from "../src/hub/leads/index.ts";
 import { start } from "../src/hub/leads/loops.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
+import { mcpServers } from "../src/hub/mcp_servers/index.ts";
+import { setApprovals } from "../src/hub/project_lead/checker.ts";
 import { type SendOpts, WriteQueue } from "../src/hub/queue/index.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
 import { events } from "../src/hub/store/events.ts";
@@ -55,12 +57,12 @@ function withLead() {
     if (out.error) throw new Error(out.error.error?.message ?? out.error.message ?? out.error.kind);
     return out.output;
   };
-  /** The lead's thread as its node reports it once its turn ended. */
-  const idle = () => {
+  /** The lead's thread as its node reports it once its turn ended, or while one is under way. */
+  const idle = (status: "idle" | "running" = "idle") => {
     const lead = leads(t.hub).records.leadGet(PROJECT)!;
     const at = isoMs(t.hub.clock.now());
     store(t.hub).threadUpsert({
-      thread: { machineId: PROJECT.machineId, threadId: lead.threadId, projectId: PROJECT.projectId, title: "lead", status: "idle", headline: "", latestMessageTail: "", lastProgressAt: at, stale: false, asOf: at } as never,
+      thread: { machineId: PROJECT.machineId, threadId: lead.threadId, projectId: PROJECT.projectId, title: "lead", status, headline: "", latestMessageTail: "", lastProgressAt: at, stale: false, asOf: at } as never,
     });
   };
   let n = 0;
@@ -108,3 +110,88 @@ test("a connection turned off or removed while the lead is idle leaves its next 
   expect(t.sends.length).toBe(1);
 });
 
+
+/** The bot's "Ask me before it acts", as `project_approvals_set` saves a person's choice: Always, When unsure, Never. */
+const mode = (t: ReturnType<typeof withLead>, m: "ask" | "checker" | "yolo") => setApprovals(t.hub.db.conn, PROJECT, m);
+/** What the lead's current session is recorded to have started with, as stored. */
+const started = (t: ReturnType<typeof withLead>) => {
+  const lead = leads(t.hub).records.leadGet(PROJECT)!;
+  return leads(t.hub).records.leadMcpGet(PROJECT, lead.threadId) as Record<string, unknown>;
+};
+
+test("a change of Ask me before it acts reaches a lead with a custom connection at its next turn, in a fresh session that keeps its chat", async () => {
+  const t = withLead();
+  mode(t, "yolo");
+  // As the Custom MCP form saves it: with no `integration`.
+  await t.server(true);
+  await t.say("the first thing I said");
+  expect(t.launches.length).toBe(1);
+  // On Never the session is recorded as it was before the setting counted: nothing a later read could differ on.
+  expect(Object.keys(started(t))).toEqual(["userServers", "servers"]);
+  t.idle();
+  await t.say("still Never");
+  expect([t.launches.length, t.sends.length]).toEqual([1, 1]);
+
+  // Never to Always while the lead sleeps: its session was started with the whole connection allowed, so its next turn
+  // is a fresh one that asks, and the chat so far goes with it.
+  t.idle();
+  mode(t, "ask");
+  await t.say("send it to Ada");
+  expect([t.launches.length, t.sends.length]).toEqual([2, 1]);
+  expect(t.launches[1]).toContain("the first thing I said");
+  expect(t.launches[1]).toContain("send it to Ada");
+  expect(started(t).asking).toEqual(["deepwiki"]);
+  expect(t.sessionHas()).toEqual(["deepwiki"]);
+
+  // Always to When unsure: both ask, so the session stays.
+  t.idle();
+  mode(t, "checker");
+  await t.say("and again");
+  expect([t.launches.length, t.sends.length]).toEqual([2, 2]);
+
+  // Changed while a turn is under way: the turn isn't cut, the message goes into it, and the turn after it is fresh.
+  t.idle("running");
+  mode(t, "yolo");
+  await t.say("while you work");
+  expect([t.launches.length, t.sends.length]).toEqual([2, 3]);
+  t.idle();
+  await t.say("now that you're done");
+  expect([t.launches.length, t.sends.length]).toEqual([3, 3]);
+  expect(t.launches[2]).toContain("while you work");
+  expect(Object.keys(started(t))).toEqual(["userServers", "servers"]);
+  // No connection was added: nothing says one was.
+  expect(t.activities().filter((label) => label.startsWith("Connected"))).toEqual([]);
+});
+
+test("a change of Ask me before it acts restarts no lead without a custom connection", async () => {
+  // No connection at all, a custom one turned off, and one with rules of its own, whose reads were always listed.
+  const cases: ((t: ReturnType<typeof withLead>) => Promise<unknown> | void)[] = [
+    () => {},
+    (t) => t.server(false),
+    (t) =>
+      mcpServers(t.hub).put({
+        name: "wiki",
+        scope: SCOPE,
+        enabled: true,
+        roles: { lead: true, writers: false, reviewers: false },
+        transport: { type: "stdio", command: "wiki-mcp" },
+        integration: { readTools: ["list_pages"] },
+        updatedAt: isoMs(t.hub.clock.now()),
+      } as never),
+  ];
+  for (const [i, setup] of cases.entries()) {
+    const t = withLead();
+    mode(t, "yolo");
+    await setup(t);
+    await t.say("hello");
+    const before = JSON.stringify(started(t));
+    expect([i, Object.keys(started(t))]).toEqual([i, ["userServers", "servers"]]);
+    for (const m of ["ask", "checker", "yolo", "ask"] as const) {
+      t.idle();
+      mode(t, m);
+      await t.say(`now ${m}`);
+      expect([i, m, t.launches.length, JSON.stringify(started(t))]).toEqual([i, m, 1, before]);
+    }
+    expect([i, t.sends.length]).toEqual([i, 4]);
+  }
+});

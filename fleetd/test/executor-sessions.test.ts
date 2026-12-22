@@ -4,6 +4,9 @@ import { expect, test } from "bun:test";
 import { executors, type HubToNodeSession } from "../src/hub/executor/index.ts";
 import { found, launch, send } from "../src/hub/executor/sessions.ts";
 import { link } from "../src/hub/link/index.ts";
+import { mcpServers } from "../src/hub/mcp_servers/index.ts";
+import { setApprovals } from "../src/hub/project_lead/checker.ts";
+import type { McpServer } from "../src/shared/contracts.ts";
 import { CAP_EXACT_REVIEW, CAP_USAGE_TAGS } from "../src/shared/node_link.ts";
 import { ProjectSettingsStore } from "../src/hub/projects/settings.ts";
 import { store } from "../src/hub/store/hub_store.ts";
@@ -116,4 +119,59 @@ test("a review node disconnecting before launch remains a retryable transport fa
     })).rejects.toMatchObject({ kind: "not_connected" });
     expect(calls.some(c => c.call.op === "launch")).toBe(false);
   } finally { found.beforeLaunch = original; }
+});
+
+test("a lead's launch allows a custom connection whole only while its bot's Ask me before it acts is Never", async () => {
+  const { hub, reply, next } = await node();
+  const projectRef = { machineId: "devbox", projectId: "p1" };
+  const scope = { kind: "project", ...projectRef } as const;
+  const roles = { lead: true, writers: true, reviewers: true };
+  // As the Custom MCP form saves one: with no `integration`.
+  const crm = { name: "crm", scope, enabled: true, roles, transport: { type: "http", url: "https://crm.example/mcp" }, updatedAt: AT } as McpServer;
+  const wiki = { name: "wiki", scope, enabled: true, roles, transport: { type: "stdio", command: "wiki-mcp" }, integration: { readTools: ["list_pages"] }, updatedAt: AT } as McpServer;
+  let n = 0;
+  /** The connections' rules a lead of the bot starts with, as its node gets them. */
+  const allowed = async (role: "lead" | "assistant" | "worker" = "lead") => {
+    const pending = launch(hub, "devbox", input(`rules-${++n}`), { projectRef, role });
+    const frame = await next();
+    const call = frame.call as SessionLaunch;
+    reply(frame, { kind: "launched", summary: summary(call.sessionId) });
+    await pending;
+    return (call.allowedTools ?? []).filter((rule) => rule.startsWith("mcp__crm") || rule.startsWith("mcp__wiki"));
+  };
+  mcpServers(hub).put(wiki);
+  // A bot with no custom connection starts the same in every setting, and no setting is read for it.
+  const read = hub.db.conn.query.bind(hub.db.conn);
+  let settingReads = 0;
+  hub.db.conn.query = ((sql: string) => {
+    if (sql.includes("FROM project_approvals")) settingReads++;
+    return read(sql);
+  }) as typeof hub.db.conn.query;
+  for (const mode of ["yolo", "ask", "checker"] as const) {
+    setApprovals(hub.db.conn, projectRef, mode);
+    expect([mode, await allowed()]).toEqual([mode, ["mcp__wiki__list_pages"]]);
+  }
+  expect(settingReads).toBe(0);
+  mcpServers(hub).put(crm);
+  // Never: the whole connection is allowed, so none of its calls waits on the workspace.
+  setApprovals(hub.db.conn, projectRef, "yolo");
+  expect(await allowed()).toEqual(["mcp__crm", "mcp__wiki__list_pages"]);
+  expect(await allowed("assistant")).toEqual(["mcp__crm", "mcp__wiki__list_pages"]);
+  // Always and When unsure: no rule for it, so each of its calls reaches the approval step, which answers by its name.
+  for (const mode of ["ask", "checker"] as const) {
+    setApprovals(hub.db.conn, projectRef, mode);
+    expect([mode, await allowed()]).toEqual([mode, ["mcp__wiki__list_pages"]]);
+    expect([mode, await allowed("assistant")]).toEqual([mode, ["mcp__wiki__list_pages"]]);
+  }
+  // A bot whose setting was never saved is on When unsure.
+  hub.db.conn.run("DELETE FROM project_approvals");
+  expect(await allowed()).toEqual(["mcp__wiki__list_pages"]);
+  // Back on Never, and a connection turned off, gets no rule either way.
+  setApprovals(hub.db.conn, projectRef, "yolo");
+  expect(await allowed()).toEqual(["mcp__crm", "mcp__wiki__list_pages"]);
+  mcpServers(hub).put({ ...crm, enabled: false });
+  expect(await allowed()).toEqual(["mcp__wiki__list_pages"]);
+  // An agent's launch carries none of a lead's connection rules, as before.
+  mcpServers(hub).put(crm);
+  expect(await allowed("worker")).toEqual([]);
 });

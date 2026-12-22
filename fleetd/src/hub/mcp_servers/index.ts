@@ -5,7 +5,8 @@
 import { createHash } from "node:crypto";
 import type { McpScope, McpServer, McpTestFailed, McpTestResult, ProjectRef } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
-import { sortedValue } from "../integrations/policy.ts";
+import { isCustom, sortedValue } from "../integrations/policy.ts";
+import { asks } from "../project_lead/checker.ts";
 import { holders } from "../repos/store.ts";
 import { suffix as tailnetSuffix } from "../tailnet/index.ts";
 import type { HubDb } from "../store/db.ts";
@@ -223,6 +224,7 @@ export class McpServerStore {
   /** What a lead's session of the project gets: each lead server as a fingerprint of what the node writes for it. */
   leadSet(r: ProjectRef): LeadMcpSet {
     const servers: Record<string, string> = {};
+    const custom: string[] = [];
     for (const s of this.serversFor(r).filter((s) => s.enabled && s.roles.lead && forBot(s, r))) {
       const session = forSession(s, r.machineId, this.suffix());
       if (!session) continue;
@@ -236,8 +238,11 @@ export class McpServerStore {
       // starts afresh once and is relayed from then on.
       const what = { secrets: session.secrets, transport: session.transport, env: session.env, headers: session.headers, keys, ...(session.oauth ? { oauth: true } : {}) };
       servers[s.name] = createHash("sha256").update(JSON.stringify(sortedValue(what))).digest("hex");
+      if (isCustom(s)) custom.push(s.name);
     }
-    return { userServers: true, servers };
+    // The bot's setting is read only when it has a custom connection: what such a lead's launch hangs on (D2044).
+    const asking = custom.length > 0 && asks(this.db.conn, r);
+    return { userServers: true, servers, ...(asking ? { asking: custom } : {}) };
   }
 }
 

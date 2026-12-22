@@ -168,3 +168,60 @@ test("a tool's name is refused for money, trading or an account unless its own o
   expect(never("register webhook")).toBe("accounts");
   expect(stepRefused({ site: "bank.example", button: "Transfer file", does: "moves the file to the other account" })).toContain("pays, orders or trades");
 });
+
+test("a custom connection's tool asks only when its name says send, share, delete or spend, and only for a bot whose setting asks", () => {
+  // As the Custom MCP form saves one: no `integration`.
+  const crm = { name: "crm", scope: { kind: "global" }, enabled: true, roles: { lead: true, writers: true, reviewers: true }, transport: { type: "http", url: "https://mcp.example/mcp" } } as unknown as McpServer;
+  /** What a call gets on a bot set to Always or When unsure: the action it asks for, the refusal's words, or "runs". */
+  const asking = (tool: string, input: unknown = { text: "hi" }) => {
+    const v = verdict(`mcp__crm__${tool}`, input, [crm], true);
+    return v === undefined ? "none" : "allow" in v ? "runs" : "ask" in v ? v.ask.action : v.block;
+  };
+  const acts = [
+    ["send_message", "send"],
+    ["sendEmail", "send"],
+    ["reply_to_thread", "send"],
+    ["post_update", "send"],
+    ["invite_member", "send"],
+    ["share_document", "share"],
+    ["grant_access", "share"],
+    ["delete_contact", "delete"],
+    ["remove_member", "delete"],
+    ["create_payment", "spend"],
+    ["buy_credits", "spend"],
+  ] as const;
+  for (const [tool, action] of acts) expect([tool, asking(tool)]).toEqual([tool, action]);
+  // The card says the connection, the tool and all of what it would send.
+  expect(verdict("mcp__crm__send_message", { to: "ada@example.com", body: "hi" }, [crm], true)).toEqual({
+    ask: { server: "crm", tool: "send_message", action: "send", title: "Use send_message on crm", input: '{\n  "body": "hi",\n  "to": "ada@example.com"\n}' },
+  });
+  // A gateway's call is the tool it runs.
+  expect(asking("call_tool", { name: "send_email", arguments: { to: "ada@example.com" } })).toBe("send");
+  expect(asking("call_tool", { name: "list_emails", arguments: {} })).toBe("runs");
+  // Reads, plain writes and names that say nothing run unasked, whatever they are called with: a read named after a
+  // message or a permission, a write, a name fleetd refuses on other connections.
+  const plain = ["get_message", "list_emails", "search_messages", "get_permissions", "get_order", "update_contact", "create_page", "upload_file", "run_query", "frobnicate", "transfer_money", "register_user"];
+  for (const tool of plain) expect([tool, asking(tool)]).toEqual([tool, "runs"]);
+  expect(asking("update_contact", { note: "see https://example.com/a", password: "supersecret99" })).toBe("runs");
+  // What asks is held to what any connection's asking call is: no credential goes out, and nothing too large to show.
+  expect(asking("send_message", { body: "the password: hunter22 opens it" })).toBe(neverWhy("credential"));
+  expect(asking("send_message", { body: "x".repeat(100_001) })).toContain("too large to show");
+
+  // On Never every tool runs, as it did in every setting before: the caller says nothing, or that the bot doesn't ask.
+  for (const tool of [...acts.map(([tool]) => tool), ...plain]) {
+    expect([tool, verdict(`mcp__crm__${tool}`, { text: "hi" }, [crm])]).toEqual([tool, { allow: true }]);
+    expect([tool, verdict(`mcp__crm__${tool}`, { text: "hi" }, [crm], false)]).toEqual([tool, { allow: true }]);
+  }
+  expect(verdict("mcp__crm__send_message", { body: "the password: hunter22 opens it" }, [crm])).toEqual({ allow: true });
+
+  // At launch: allowed whole only for a bot that doesn't ask. One that asks gets no rule for it, so each call reaches
+  // the workspace, which answers by the name.
+  expect(launchRules([crm])).toEqual({ allowed: ["mcp__crm"], disallowed: [] });
+  expect(launchRules([crm], false)).toEqual({ allowed: ["mcp__crm"], disallowed: [] });
+  expect(launchRules([crm], true)).toEqual({ allowed: [], disallowed: [] });
+  // A connection with its reads marked is the same in every setting.
+  const marked = { ...crm, name: "wiki", integration: { readTools: ["list_pages"] } } as McpServer;
+  expect(launchRules([crm, marked], true)).toEqual({ allowed: ["mcp__wiki__list_pages"], disallowed: [] });
+  expect(launchRules([crm, marked])).toEqual({ allowed: ["mcp__crm", "mcp__wiki__list_pages"], disallowed: [] });
+  expect(verdict("mcp__wiki__update_page", { text: "hi" }, [marked], false)).toHaveProperty("ask");
+});

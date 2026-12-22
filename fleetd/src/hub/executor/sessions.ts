@@ -23,11 +23,12 @@ import { agyModel } from "../../node/runner/antigravity_spec.ts";
 import { codexModel } from "../../node/runner/codex_spec.ts";
 import type { Hub } from "../api/hub.ts";
 import { accounts } from "../claude_accounts/tools.ts";
-import { launchRules } from "../integrations/policy.ts";
+import { isCustom, launchRules } from "../integrations/policy.ts";
 import { link } from "../link/server.ts";
 import { mcpServers } from "../mcp_servers/index.ts";
 import { forLaunch, fromThreadKey, keyFallback, ModelAccountStore, providerOf, threadKey as modelThreadKey } from "../model_accounts/index.ts";
 import { getOn } from "../people/store.ts";
+import { asks } from "../project_lead/checker.ts";
 import { type Chosen, profiles } from "../projects/profiles.ts";
 import * as repos from "../repos/store.ts";
 import { Skills } from "../skills/index.ts";
@@ -221,10 +222,13 @@ export async function launch(hub: Hub, m: MachineId, input: LaunchInput, options
   const plan = options.modelAccount?.account ?? options.claudeAccount;
   requireSlot(hub, m, "launch", plan);
   if (plan?.kind === "person" && nodeCan(hub, m, CAP_KEY_FALLBACK) && keyFallback(hub.db, model, plan.personId, m)) options = { ...options, keyFallback: true };
-  // A lead never asks for its integrations' reads, and never gets a tool the blocked list refuses.
+  // A lead never asks for its integrations' reads, and never gets a tool the blocked list refuses. A custom connection
+  // is allowed whole only on a bot set to Never: on one that asks, its calls go to the approval step (D2044). The
+  // setting is read only for a bot that has such a connection.
   if (options.role === "lead" || options.role === "assistant") {
     try {
-      const integrations = launchRules(mcpServers(hub).serversFor(r));
+      const servers = mcpServers(hub).serversFor(r);
+      const integrations = launchRules(servers, servers.some((s) => s.enabled && s.roles.lead && isCustom(s)) && asks(hub.db.conn, r));
       rules = { allow: [...rules.allow, ...integrations.allowed], deny: [...rules.deny, ...integrations.disallowed] };
     } catch (error) {
       console.warn(`a lead's integration rules not read: ${(error as Error).message}`);
