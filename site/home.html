@@ -316,7 +316,7 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
 #duo{position:absolute;inset:9% 7.6% 4.8%}
 /* The laptop's film is its screen under the menu bar. It lies under the phone's crop and ends just inside it, short
    of the open phone and its shade in its own corner: the phone's film alone shows the phone, closed, turning or open. */
-.stage .story{inset:10.289634% auto auto 6.770833%;width:67.447917%;height:74.085366%;visibility:hidden;pointer-events:none;transform-origin:0 0;clip-path:polygon(0 0,100% 0,100% 48%,76.8% 48%,76.8% 100%,0 100%)}
+.stage .story{inset:10.213415% auto auto 6.770833%;width:67.447917%;height:74.237805%;visibility:hidden;pointer-events:none;transform-origin:0 0;clip-path:polygon(0 0,100% 0,100% 48%,76.8% 48%,76.8% 100%,0 100%)}
 .stage .story.on{visibility:visible}
 @media (max-width:680px){
   .floor{aspect-ratio:976/752;scroll-margin-top:calc(50svh - 38.52459cqw)}
@@ -811,7 +811,7 @@ var fleetdMedia={};
       const place = (el, l, t, w, h) => Object.assign(el.style, { left: `${l-r.x}px`, top: `${t-r.y}px`, width: `${w}px`, height: `${h}px` });
       place(crop, x, y, px(r.right)-x, px(r.bottom)-y);
       // The laptop's film goes exactly over its picture: browsers lay a video out on whole pixels, a transform makes up the rest.
-      const w = r.width * 1554/2304, h = r.height * 972/1312, left = r.x + r.width * 156/2304, top = r.y + r.height * 135/1312;
+      const w = r.width * 1554/2304, h = r.height * 974/1312, left = r.x + r.width * 156/2304, top = r.y + r.height * 134/1312;
       place(story, px(left), px(top), px(w), px(h));
       story.style.transform = `translate(${left-px(left)}px,${top-px(top)}px) scale(${w/px(w)},${h/px(h)})`;
     };

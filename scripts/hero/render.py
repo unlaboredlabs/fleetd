@@ -60,10 +60,11 @@ def uint(a):
     return np.clip(np.round(a), 0, 255).astype("uint8")
 
 
-# The laptop's screen on the plate: a 14-inch MacBook Pro's 3024x1964 and its menu bar's strip. SCREEN is the app's film
-# under that strip, one row past the app so that it is even both ways, as H.264 wants.
+# The laptop's screen on the plate: a 14-inch MacBook Pro's 3024x1964 and its menu bar's strip. SCREEN is the app's film:
+# the strip's last row, the app and two rows of the bezel, so that its first row and its size are even. On a screen of one
+# pixel to a point it then lies on whole pixels, and smoothing its last row never draws the app onto the bezel.
 LEFT, TOP, WIDTH, BAR, APP = 156, 97, 1554, 38, 971
-SCREEN = (slice(TOP + BAR, TOP + BAR + APP + 1), slice(LEFT, LEFT + WIDTH))
+SCREEN = (slice(TOP + BAR - 1, TOP + BAR + APP + 2), slice(LEFT, LEFT + WIDTH))
 
 
 def halved(file, height, mode="RGB"):
@@ -397,11 +398,11 @@ def main():
     if inner.shape != (968, 1376, 3) or outer.shape != (978, 672, 3):
         raise ValueError("Unexpected Duo display size")
     themes = ("dark", "light")
-    first = np.zeros((APP + 1, WIDTH, 3), "uint8")
-    first[:APP] = halved(frames[0], APP)
-    first = filmed(first)[:APP]
+    first = halved(frames[0], APP)
     (dark, cover), (light, _) = laptop([25, 25, 25], False, first), laptop([235, 235, 231], True, first)
     plates = [dark, light]
+    for plate in plates:
+        plate[SCREEN] = filmed(plate[SCREEN])
     still(output, "back", plates)
     with tempfile.TemporaryDirectory() as work:
         shader = Path(work) / "phone.so"

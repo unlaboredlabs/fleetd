@@ -80,7 +80,7 @@ verifies that the video stays visible after ending and compares it with that fal
 The laptop's film doesn't wait for the phone. It is fetched as soon as the hero's stills are in (after the phone's film,
 if that is about to play), starts with about a third of the screen in view, at load too, and goes on while any of it is.
 It plays round after round, its last frame the same picture as its first; scrolled away, it pauses and later
-carries on. It is the screen alone (1554×972 of the plate), one film for both themes and served from R2 like the other
+carries on. It is the screen alone (1554×974 of the plate), one film for both themes and served from R2 like the other
 clips. It has the open phone in its corner, so the page puts it under the phone's crop and cuts it short of that corner,
 where nothing in the app moves: keep that corner still when recording again. Until it plays, with reduced motion and
 when it can't play, the laptop's still shows. A phone's width shows no laptop and loads no film of it.
