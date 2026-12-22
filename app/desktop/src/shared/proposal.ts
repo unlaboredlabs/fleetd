@@ -1,6 +1,6 @@
 // A lead's proposal for a new project (`project_propose`), read from what its approval card shows: all that approving
 // it makes. Pure, and shared with the phone: both cards say the same.
-import type { ChatItem, ToolPreview } from "./contracts";
+import type { ChatItem, CloneProgressData, ToolPreview } from "./contracts";
 
 export type Proposal = {
   readonly title: string;
@@ -42,10 +42,10 @@ export type BotStage = "waiting" | "creating" | "created" | "declined" | "withdr
 
 /** `state` and `by` are the request's (its chat item's); `exists`, whether the bots' list has the reserved id. */
 export const botStage = (at: { readonly state: string; readonly by?: string | undefined; readonly reserved: boolean; readonly exists: boolean }): BotStage => {
-  if (at.exists || at.state === "ran") return "created";
+  if (at.state === "ran") return "created";
   if (at.state === "open") return "waiting";
   if (at.state === "failed") return "failed";
-  if (at.state === "approved") return at.reserved ? "creating" : "approved";
+  if (at.state === "approved") return !at.reserved ? "approved" : at.exists ? "created" : "creating";
   if (at.by === "hub") return "expired";
   return at.by === undefined || at.by.startsWith("human:") ? "declined" : "withdrawn";
 };
@@ -54,6 +54,16 @@ export const botStage = (at: { readonly state: string; readonly by?: string | un
 export const botStageWords = (stage: BotStage, repo: string | undefined, percent?: number): string => {
   if (stage === "creating") return repo === undefined ? "Creating" : percent === undefined ? "Cloning" : `Cloning ${String(Math.floor(percent))}%`;
   return { waiting: "", created: "Created", declined: "Declined", withdrawn: "Withdrawn", expired: "Expired", failed: "Not created", approved: "Approved" }[stage];
+};
+
+/** Git counts each part of a clone from 0 again; these are each part's share of the whole. */
+const CLONE_SHARES: Partial<Record<CloneProgressData["phase"], readonly [from: number, to: number]>> = { receiving: [0, 80], resolving: [80, 92], checking_out: [92, 99], inspecting: [99, 99] };
+
+/** How far the whole clone is, never less than `seen`, the farthest so far; undefined until git counts. */
+export const clonePercent = (at: Pick<CloneProgressData, "phase" | "percent">, seen?: number): number | undefined => {
+  const share = CLONE_SHARES[at.phase];
+  if (share === undefined) return seen;
+  return Math.max(seen ?? 0, Math.floor(share[0] + ((share[1] - share[0]) * Math.min(Math.max(at.percent ?? 0, 0), 100)) / 100));
 };
 
 /** What the card's Details list: all that Create makes, and why it wasn't made. `computer`: its name, for its id. */
@@ -65,6 +75,9 @@ export const botDetails = (made: Proposal, computer: string, why?: string): read
   { label: "Open to", value: "Everyone in this workspace" },
   ...(why === undefined || why === "" ? [] : [{ label: "Problem", value: why }]),
 ];
+
+/** The chats list's line for a chat whose newest message is the card: "New bot: Garden", once it is answered. */
+export const botLine = (made: Proposal): string => `New bot: ${made.title}`;
 
 /** The buttons, and what the card says to someone who may not answer it. */
 export const botCardWords = { yes: "Create", no: "Not now", open: "Open", details: "Details", forbidden: "You can't create bots here" } as const;

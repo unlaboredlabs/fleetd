@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ChatItem } from "./contracts";
-import { botDetails, botStage, botStageWords, isBotCard, proposal, type BotStage } from "./proposal";
+import { botDetails, botLine, botStage, botStageWords, clonePercent, isBotCard, proposal, type BotStage } from "./proposal";
 
 const ID = "6b1f0c2e-4d7a-4e19-9c3b-000000000009";
 const preview = (input: Record<string, unknown>, more: Record<string, unknown> = {}) => ({ server: "fleetd", tool: "project_propose", action: "write" as const, title: "Create the bot", input: JSON.stringify(input, null, 2), ...more });
@@ -28,6 +28,10 @@ describe("a proposed bot's card", () => {
     ["approved", "human:Ada", false, false, "approved"],
     ["approved", "human:Ada", true, true, "created"],
     ["ran", "human:Ada", true, false, "created"],
+    // Only an approved card becomes the bot: what holds its id otherwise isn't what it proposed.
+    ["open", undefined, true, true, "waiting"],
+    ["failed", "human:Ada", true, true, "failed"],
+    ["denied", "human:Ada", true, true, "declined"],
     ["failed", "human:Ada", true, false, "failed"],
     ["denied", "human:Ada", true, false, "declined"],
     ["denied", undefined, true, false, "declined"],
@@ -42,6 +46,17 @@ describe("a proposed bot's card", () => {
     expect(botStageWords("creating", "acme/shop")).toBe("Cloning");
     expect(botStageWords("creating", undefined, 42)).toBe("Creating");
     expect(botStageWords("waiting", undefined)).toBe("");
+  });
+
+  it("counts a clone as one, never backwards, and not before git does", () => {
+    expect(clonePercent({ phase: "starting", percent: 100 })).toBeUndefined();
+    const seen: (number | undefined)[] = [];
+    for (const at of [{ phase: "receiving", percent: 50 }, { phase: "receiving", percent: 100 }, { phase: "resolving" }, { phase: "resolving", percent: 50 }, { phase: "checking_out", percent: 100 }, { phase: "inspecting" }, { phase: "receiving", percent: 5 }] as const) seen.push(clonePercent(at, seen[seen.length - 1]));
+    expect(seen).toEqual([40, 80, 80, 86, 99, 99, 99]);
+  });
+
+  it("names the bot in the chats list", () => {
+    expect(botLine(proposal(preview(garden))!)).toBe("New bot: Garden");
   });
 
   it("lists all that will be made, with no empty facts", () => {

@@ -14,6 +14,7 @@ import { type LeadCall, type LeadCaller, leadWakes } from "../leads/seams.ts";
 import { store } from "../store/hub_store.ts";
 import { add, type CloneEnd } from "./add.ts";
 import { repoOf } from "./discover.ts";
+import { proposalFailure } from "./inspect.ts";
 
 /**
  * What a card shows, and all that approving it makes. `projectId` is the id the new bot will have, reserved as the card
@@ -104,15 +105,6 @@ function shownOf(shown: unknown): Shown | undefined {
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 
-/** Why a bot was not made, for the person looking at its card: no path, no command, no machine's own words. */
-function plainly(code: string, message: string, repo: GitHubRepo | null): string {
-  if (/no space left/iu.test(message)) return "The computer is out of disk space.";
-  if (code === "machine_offline" || /link dropped/iu.test(message)) return "The computer went offline.";
-  if (code === "dest_exists" || /\balready (?:exists|holds|has|is)\b/u.test(message)) return "Its folder is already taken.";
-  if (repo === null) return "Its folder couldn't be made.";
-  return code === "gh_no_access" || code === "not_found" ? `GitHub didn't let fleetd open ${repo}.` : `${repo} couldn't be cloned.`;
-}
-
 /**
  * The proposals a stopped hub left approved, once their clones are told of (calls.ts `tellInterrupted`): one whose bot
  * is there was made, any other was not. A card from before bots' ids were reserved stays as it is.
@@ -187,7 +179,7 @@ export async function make(hub: Hub, project: ProjectRef, shown: unknown, by: Pr
       failed: (problem: ProjectProblem) => {
         ended = true;
         if (addId !== undefined) cloneDone(hub, addId);
-        settleProposal(approvals(hub), requestId, `${plainly(problem.code, problem.message, repo)}\n${problem.message}${problem.fix ? `. ${problem.fix}` : ""}`);
+        settleProposal(approvals(hub), requestId, `${proposalFailure(problem.code, problem.message, repo)}\n${problem.message}${problem.fix ? `. ${problem.fix}` : ""}`);
         tell(hub, project, `project_propose: the bot ${title} was not created. ${problem.message}${problem.fix ? ` ${problem.fix}.` : ""} Tell the person.`);
       },
     };
@@ -207,7 +199,7 @@ export async function make(hub: Hub, project: ProjectRef, shown: unknown, by: Pr
     return undefined;
   } catch (e) {
     if (!(e instanceof ToolError)) throw e;
-    return `${plainly(e.code, e.message, repo)}\nThe bot was not created: ${words(e)}. Propose it again once that is sorted, or: ${THEMSELVES}`;
+    return `${proposalFailure(e.code, e.message, repo)}\nThe bot was not created: ${words(e)}. Propose it again once that is sorted, or: ${THEMSELVES}`;
   }
 }
 
