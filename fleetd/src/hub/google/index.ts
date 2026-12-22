@@ -229,7 +229,7 @@ export function disconnect(hub: Hub): void {
 /**
  * Ends what is queued: its access at Google, unless the connection here now is the same Google account's (Google ends
  * an account's access whole), then the connection at the service. A sign-in whose browser never came back may have been
- * allowed at Google all the same, by an account nobody knows: its access ends once no other here could be that
+ * allowed at Google all the same: whose it is, is asked once no other sign-in is open, which could be the same
  * account's. What fails stays queued for the loop.
  */
 export async function leave(hub: Hub): Promise<void> {
@@ -239,9 +239,15 @@ export async function leave(hub: Hub): Promise<void> {
       const c = client(hub);
       if (c === undefined) return;
       try {
-        const { account, pending } = googleRecord(hub);
-        if (gone.googleId === undefined && pending !== undefined) continue;
-        if (account === undefined || (gone.googleId !== undefined && account.googleId !== gone.googleId)) await c.revoke(gone.accountId);
+        let { googleId } = gone;
+        if (googleId === undefined) {
+          if (googleRecord(hub).pending !== undefined) continue;
+          if (googleRecord(hub).account !== undefined) googleId = await allowedBy(c, gone.accountId);
+          // Begun again while the service was asked.
+          if (googleRecord(hub).pending !== undefined) continue;
+        }
+        const { account } = googleRecord(hub);
+        if (account === undefined || (googleId !== undefined && account.googleId !== googleId)) await c.revoke(gone.accountId);
         await c.remove(gone.accountId);
       } catch (e) {
         if (e instanceof ComposioError && e.kind === "bad_key") keyRefused(hub);
@@ -254,6 +260,17 @@ export async function leave(hub: Hub): Promise<void> {
       });
     }
   });
+}
+
+/** Google's id of the account that allowed a sign-in which never finished here; undefined when none did. */
+async function allowedBy(c: Composio, accountId: string): Promise<string | undefined> {
+  try {
+    const { active, userId } = await c.account(accountId);
+    return active ? (await c.who({ userId, accountId })).id : undefined;
+  } catch (e) {
+    if (e instanceof ComposioError && e.kind === "gone") return undefined;
+    throw e;
+  }
 }
 
 /** Asks the service for the account itself, on no machine. */

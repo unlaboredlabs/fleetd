@@ -54,14 +54,14 @@ type Grant = { threadId: string; key: string; accountId: string; at: number };
 const grants = (hub: Hub) => hub.area<Grant[]>("google_grants", () => []);
 
 /** The approval step let `threadId` run `toolName` with `input`: a Google call that asks may run once. One asked for at
- * `askedAt`, before the Google account here now signed in, was for another account and gets nothing. */
-export function allowedOnce(hub: Hub, threadId: string, toolName: string, input: unknown, askedAt?: string): void {
+ * `askedAt`, before the Google account here now had signed in, was for another account and gets nothing. */
+export function allowedOnce(hub: Hub, threadId: string, toolName: string, input: unknown, askedAt: string): void {
   const tool = /^mcp__google__(.+)$/.exec(toolName)?.[1];
   const action = tool === undefined ? undefined : googleAction(tool, input);
   if (tool === undefined || action === undefined || !googleAsks(action)) return;
   const accountId = googleRecord(hub).account?.accountId;
   const signedInAt = googleServer(hub)?.oauth?.signedInAt;
-  if (accountId === undefined || (askedAt !== undefined && signedInAt !== undefined && Date.parse(askedAt) < Date.parse(signedInAt))) return;
+  if (accountId === undefined || signedInAt === undefined || Date.parse(askedAt) <= Date.parse(signedInAt)) return;
   const now = hub.clock.now();
   const held = grants(hub);
   held.splice(0, held.length, ...held.filter((g) => now - g.at < GRANT_MS), { threadId, key: grantKey(tool, input), accountId, at: now });

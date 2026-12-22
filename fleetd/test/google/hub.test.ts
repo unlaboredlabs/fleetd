@@ -150,6 +150,8 @@ async function connected(by: Caller = k.ownerDevice, email?: string, scope?: str
   const page = await back();
   expect(page.status).toBe(200);
   await settle();
+  // What is asked from here on is asked of this account.
+  k.clock.advance(1);
   return id;
 }
 const row = () => googleServer(k.hub);
@@ -379,6 +381,41 @@ test("an approval is for the Google account it was asked for: after a switch the
   expect(service.ran.map((r) => service.accounts.get(r.account)?.email)).toEqual(["work@example.com"]);
 });
 
+test("a send the checker was still judging when the account changed is asked again, whatever it says", async () => {
+  await connected();
+  await mode("checker");
+  service.ran.length = 0;
+  const a = approvals(k.hub);
+  /** Raises a send, with the account changed to `email` while the checker thinks. */
+  const during = async (requestId: string, verdict: "go" | "ask", email: string) => {
+    a.deps.nodes.pendingPermission = async () => ({ requestId, toolName: "mcp__google__gmail_send", summary: "", input: MAIL });
+    a.deps.hooks.checkAction = async () => {
+      await connected(k.ownerDevice, email);
+      return { note: { verdict, reason: "Fine" } };
+    };
+    return prompt(requestId, "gmail_send", MAIL);
+  };
+  const asksAgain = async () => {
+    expect(await use("lead-1", "gmail_send", MAIL)).toMatchObject({ isError: true, text: expect.stringContaining("needs an approval") });
+    expect(service.ran).toEqual([]);
+  };
+  await during("p1", "go", "work@example.com");
+  expect(answers.at(-1)).toEqual({ requestId: "p1", behavior: "allow" });
+  await asksAgain();
+  // It asks the person instead, who approves the card.
+  const card = await during("p2", "ask", "ann@example.com");
+  await k.call(k.ownerDevice, "approval_answer", { requestId: card!.requestId, decision: "approve" });
+  await settle();
+  expect(answers.at(-1)).toEqual({ requestId: "p2", behavior: "allow" });
+  await asksAgain();
+  // Asked and judged with the one account, it goes out.
+  a.deps.nodes.pendingPermission = async () => ({ requestId: "p3", toolName: "mcp__google__gmail_send", summary: "", input: MAIL });
+  a.deps.hooks.checkAction = async () => ({ note: { verdict: "go", reason: "Fine" } });
+  await prompt("p3", "gmail_send", MAIL);
+  expect((await use("lead-1", "gmail_send", MAIL)).isError).toBe(false);
+  expect(service.ran.map((r) => service.accounts.get(r.account)?.email)).toEqual(["ann@example.com"]);
+});
+
 test("sharing a file and inviting people wait too; in YOLO mode everyone's calls run", async () => {
   await connected();
   await mode("ask");
@@ -447,6 +484,23 @@ test("access allowed at Google by a browser that never came back ends too", asyn
   await settle();
   expect([service.ended.length, service.removed]).toEqual([1, [id, left]]);
   expect((await use("lead-1", ...READ)).isError).toBe(false);
+
+  // Another account's ends once a different one has signed in, or the try to replace this one is given up.
+  service.ended.length = 0;
+  await open();
+  service.signIn("bo@example.com");
+  await connected(k.ownerDevice, "work@example.com");
+  expect(service.ended.sort()).toEqual(["sub-ann@example.com", "sub-bo@example.com"]);
+  await open();
+  service.signIn("cyn@example.com");
+  k.clock.advance(16 * 60_000);
+  await tidyGoogle(k.hub);
+  expect(service.ended.at(-1)).toBe("sub-cyn@example.com");
+  expect((await use("lead-1", ...READ)).isError).toBe(false);
+  await remove();
+  await settle();
+  expect(service.ended.slice(2)).toEqual(["sub-cyn@example.com", "sub-work@example.com"]);
+  expect(service.accounts.size).toBe(0);
 });
 
 test("signing in again: the same Google account keeps its access, another one's ends", async () => {

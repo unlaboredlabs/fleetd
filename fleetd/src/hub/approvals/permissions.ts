@@ -78,7 +78,11 @@ export async function followThreads(a: Approvals): Promise<void> {
   }
 }
 
+/** A prompt as the hub took it up at `askedAt`: whatever changes before its answer, it was asked for as things stood then. */
+type AskedPrompt = PendingPermission & { askedAt: string };
+
 export async function onThreadEvent(a: Approvals, event: HubEvent): Promise<void> {
+  const askedAt = a.now();
   const { machineId, threadId, projectId } = event;
   if (machineId === undefined || threadId === undefined || projectId === undefined) return;
   const runMachine = machineId;
@@ -108,7 +112,7 @@ export async function onThreadEvent(a: Approvals, event: HubEvent): Promise<void
   if (!leadChecked && !(await a.deps.hooks.isLead(project, threadId))) return;
   // The event carries no input (an event's data is at most 2 KB): the thread does.
   const pending = fetched ?? (await a.deps.nodes.pendingPermission(runMachine, threadId));
-  await raise(a, project, runMachine, threadId, pending && pending.requestId === current.requestId ? pending : current);
+  await raise(a, project, runMachine, threadId, { ...(pending && pending.requestId === current.requestId ? pending : current), askedAt });
 }
 
 /**
@@ -150,7 +154,7 @@ const toObject = (input: unknown): Record<string, unknown> =>
  * Answers a new prompt by the hub's policy, or decides it by the project's approval mode: a card the person answers,
  * the checker's verdict, or (YOLO) at once.
  */
-async function raise(a: Approvals, project: ProjectRef, machine: string, threadId: string, prompt: PendingPermission): Promise<void> {
+async function raise(a: Approvals, project: ProjectRef, machine: string, threadId: string, prompt: AskedPrompt): Promise<void> {
   const { hooks } = a.deps;
   const tool = prompt.toolName;
   const servers = await a.deps.hub.mcpServers(project);
@@ -217,7 +221,7 @@ async function raise(a: Approvals, project: ProjectRef, machine: string, threadI
   // What the person approved anyway after the checker blocked it runs once, when the project asks again.
   const anyway = unshown ? undefined : approvedAnyway(a, project, threadId, action);
   if (anyway !== undefined) {
-    await answerByRule(a, project, machine, threadId, prompt, ALLOW, anyway.createdAt);
+    await answerByRule(a, project, machine, threadId, { ...prompt, askedAt: anyway.createdAt }, ALLOW);
     return;
   }
   const risky = action.preview !== undefined || action.site !== undefined;
@@ -305,12 +309,11 @@ async function answerByRule(
   project: ProjectRef,
   machine: string,
   threadId: string,
-  prompt: PendingPermission,
+  prompt: AskedPrompt,
   decision: PermissionDecision,
-  askedAt?: string,
 ): Promise<boolean> {
   try {
-    if (decision.behavior === "allow") a.deps.hooks.allowed(project, threadId, prompt.toolName, prompt.input, askedAt);
+    if (decision.behavior === "allow") a.deps.hooks.allowed(project, threadId, prompt.toolName, prompt.input, prompt.askedAt);
     await a.deps.nodes.answerPermission(machine, threadId, prompt.requestId, decision, "hub_rule");
     return true;
   } catch (e) {
@@ -325,7 +328,7 @@ async function go(
   project: ProjectRef,
   machine: string,
   threadId: string,
-  prompt: PendingPermission,
+  prompt: AskedPrompt,
   action: Action,
   by: "checker" | "yolo",
   reason?: string,
@@ -345,7 +348,7 @@ async function checked(
   project: ProjectRef,
   machine: string,
   threadId: string,
-  prompt: PendingPermission,
+  prompt: AskedPrompt,
   action: Action,
   verdict: Checked,
 ): Promise<void> {
@@ -410,7 +413,7 @@ async function file(
   a: Approvals,
   project: ProjectRef,
   threadId: string,
-  prompt: PendingPermission,
+  prompt: AskedPrompt,
   action: Action,
   checker: CheckerNote | undefined,
 ): Promise<void> {
@@ -437,7 +440,7 @@ async function file(
           checker,
           screenshot,
         ),
-        at: isoMs(now),
+        at: prompt.askedAt,
         atMs: now,
       });
     } catch (e) {
@@ -500,7 +503,7 @@ export async function refusePrompt(a: Approvals, r: HumanRequest, why: string): 
   const by = r.answeredBy ?? "a person";
   const project = projectOf(r);
   const machine = a.deps.hub.threadMachine?.(project, p.threadId) ?? project.machineId;
-  await answerByRule(a, project, machine, p.threadId, { requestId: p.requestId, toolName: p.toolName, summary: p.summary }, deny(`${by} approved it (${r.requestId}), but ${why}`));
+  await answerByRule(a, project, machine, p.threadId, { requestId: p.requestId, toolName: p.toolName, summary: p.summary, askedAt: r.createdAt }, deny(`${by} approved it (${r.requestId}), but ${why}`));
 }
 
 /**
