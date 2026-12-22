@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { loginPicker, type SignInPicker } from "../desktop";
-import { signInAsks, signInReady, signInSend } from "./signInModel";
+import { SIGN_IN_NOT_TAKEN, signInAsks, signInOutcome, signInReady, signInSend } from "./signInModel";
 
 describe("a sign-in form", () => {
   it("only asks for a code with its selector, including on the later page", () => {
@@ -43,5 +43,13 @@ describe("a sign-in form", () => {
     expect(signInSend(["otp"], { otp: "123456" }, true, true)).toEqual({ values: { otp: "123456" }, save: false });
     expect(signInSend(["otp"], { totp: ` ${KEY} ` }, false, true)).toEqual({ values: { otp: "", totp: KEY }, save: true });
     expect(signInSend(["username", "password"], { username: "a", password: "b", totp: KEY }, false, false)).toEqual({ values: { username: "a", password: "b", totp: KEY }, save: false });
+  });
+
+  it("says a code kept for the agent went to the agent, and never sends the person to the chat with one", () => {
+    expect(signInOutcome(["otp"], false)).toBe("Code filled in");
+    expect(signInOutcome(["otp"], false, true)).toBe("Code passed to the agent, sealed");
+    expect(signInOutcome(["username", "password"], true, true)).toBe("Passed to the agent, sealed");
+    expect(SIGN_IN_NOT_TAKEN).toContain("nothing was typed and nothing was kept");
+    expect(SIGN_IN_NOT_TAKEN).not.toContain("chat");
   });
 });

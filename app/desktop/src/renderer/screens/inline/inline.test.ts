@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { authenticatorProblem, signInReady, signInSend } from "./request";
+import type { SecretRequestItem } from "../../../shared/contracts";
+import { authenticatorProblem, failureLine, secretOutcome, signInReady, signInSend } from "./request";
 
 describe("sign-in forms", () => {
   it("checks an authenticator secret as the workspace does: a site's base32 key or a QR code's otpauth://totp/ link", () => {
@@ -22,5 +23,16 @@ describe("sign-in forms", () => {
     expect(signInSend(["otp"], { otp: "123456" }, true, true)).toEqual({ values: { otp: "123456" }, save: false });
     expect(signInSend(["otp"], { totp: ` ${KEY} ` }, false, true)).toEqual({ values: { otp: "", totp: KEY }, save: true });
     expect(signInSend(["username", "password"], { username: "a", password: "b", totp: KEY }, false, false)).toEqual({ values: { username: "a", password: "b", totp: KEY }, save: false });
+  });
+  it("says a code kept for the agent went to the agent, and never sends the person to the chat with one", () => {
+    const item = (signIn: object): SecretRequestItem =>
+      ({ kind: "secret_request", requestId: "Q1", name: "browser.sign_in", state: "stored", secureInput: { label: "Code for Shop", site: { domain: "shop.example", name: "Shop" }, target: "#code", signIn } }) as SecretRequestItem;
+    expect(secretOutcome(item({ fields: ["otp"] }))?.text).toBe("Code filled in");
+    expect(secretOutcome(item({ fields: ["otp"], held: "the page shows no field for the one-time code" }))).toEqual({ tone: "success", text: "Code passed to the agent, sealed" });
+    expect(secretOutcome(item({ fields: ["username", "password"], held: "the page left shop.example" }))?.text).toBe("Passed to the agent, sealed");
+    // What is left of a refusal: plain about what happened and what became of what was typed.
+    const refused = failureLine("fill", { code: "invalid" }, "devbox");
+    expect(refused).toEqual({ text: "Not filled in: the workspace couldn't pass this on, so nothing was typed and nothing was kept. Try again, or dismiss it and the agent is told.", retry: true });
+    expect(refused.text).not.toContain("chat");
   });
 });

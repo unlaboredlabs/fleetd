@@ -216,8 +216,9 @@ export type BrowserSnapshot = {
   gen: number;
   /** The values filled into the agent session's browsers (Credentials `filledSince`). */
   filled: [string, string][];
-  /** The secure inputs a person was asked for that the session waits on: each request, where it types, never a
-   * value. Absent in a snapshot from before they were carried. */
+  /** The secure inputs a person was asked for that the session waits on: each request and where it types; a value
+   * only once the person gave a sign-in form's fields and the agent hasn't used them yet (`Held`), as `filled` holds
+   * the ones typed in. Absent in a snapshot from before they were carried. */
   waiting?: Waiting[];
   /** It goes out through its workspace's own address: enough to resume answering the gate, never its token. */
   egress?: EgressKept;
@@ -1453,8 +1454,17 @@ export class BrowserBroker {
     }
     this.attach(thread, entry, recording);
     // A secure input the person was asked for is typed in here once they give it: the hub's delivery finds it.
+    // A sign-in form's with each field's selector, and with what the person gave that the agent hasn't used yet: without
+    // them its fields would be typed as one value into its first field.
     for (const w of snapshot.waiting ?? []) {
-      this.waiting.set(waitingKey(session.id, w.requestId), { requestId: w.requestId, domain: w.domain, target: w.target, label: w.label });
+      this.waiting.set(waitingKey(session.id, w.requestId), {
+        requestId: w.requestId,
+        domain: w.domain,
+        target: w.target,
+        label: w.label,
+        ...(w.signIn ? { signIn: w.signIn } : {}),
+        ...(w.held ? { held: w.held } : {}),
+      });
     }
     try {
       await session.resume();

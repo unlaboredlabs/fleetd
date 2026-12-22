@@ -28,7 +28,9 @@ export class NodeCommandError extends Error {
   }
 }
 
-export type SecretOutcome = { fingerprint?: string; error?: string };
+/** What a node answered a `secret_deliver`. `held`, beside a fingerprint: a sign-in form's fields it took but could not
+ * type in, why; it keeps them sealed for the agent's next request_sign_in there. */
+export type SecretOutcome = { fingerprint?: string; error?: string; held?: string };
 
 export type GatedOutcome = {
   exitCode?: number;

@@ -4,7 +4,12 @@
 //   the hub (`sign_in_open`). A vault login for the site answers instead: it fills here at once, field by field, the
 //   way fill_credential does (credentials.ts), and nobody is asked. Else the session waits for the person.
 // - `deliverSignIn`: the person's fields, sealed by the hub to this node, typed into that site (the page or its frames),
-//   hidden, the session sealed against reading them back first.
+//   hidden, the session sealed against reading them back first. The node finds each field itself: by the agent's
+//   selector, else by the standard hints, a code's row of one-digit boxes by its shape (secure_input.ts).
+// - held: what the person gave while the page couldn't take it (no field for it showing, the page off the site) is
+//   never handed back to them to type again, nor to paste in the chat. The node keeps it, sealed as a filled value
+//   is, and answers the hub `held` with why: the agent is woken, and its next request_sign_in for those fields on
+//   that site fills them at once, nobody asked (`fillHeld`), within HELD_MS.
 // Either way a login fills a page at a time (`steps`), whatever its shape: one page with every field; an email page,
 // then a password page (Google, Microsoft, Okta); a password alone for a remembered user; a code on a later page. Each
 // step fills the fields the page shows now and submits, then waits, bounded, for the next page's field.
@@ -14,13 +19,16 @@ import { CardError, notTyped, WAIT_ON_PERSON_MS } from "./cards.ts";
 import { fillCredential, pageUrl, seal } from "./credentials.ts";
 import type { BrowserBroker as Broker } from "./broker.ts";
 import { hostOf } from "./logins.ts";
-import { findFields, type Found, onSite, type SecretDeliver, type SignInTargets, typeAt, type Waiting, waitingKey } from "./secure_input.ts";
+import { findFields, type Found, type Held, onSite, type SecretDeliver, type SignInTargets, typeAt, type Waiting, waitingKey } from "./secure_input.ts";
 import { PAUSED, type Session } from "./session.ts";
-import type { SecretResult } from "../../shared/node_link.ts";
+import { type SecretResult, SIGN_IN_HELD_MINUTES } from "../../shared/node_link.ts";
 
 type Field = keyof SignInTargets;
 const FIELDS: Field[] = ["username", "password", "otp"];
 const SAID: Record<Field, string> = { username: "username", password: "password", otp: "one-time code" };
+
+/** How long the node keeps what the person gave for the agent's next request_sign_in. */
+const HELD_MS = SIGN_IN_HELD_MINUTES * 60_000;
 
 /** An agent's `request_sign_in`, a lead's or a task's. */
 export async function requestSignIn(broker: Broker, thread: string, call: Record<string, unknown>): Promise<{ requestId?: string; message: string }> {
@@ -47,6 +55,8 @@ export async function requestSignIn(broker: Broker, thread: string, call: Record
       "check the selector with agent-browser snapshot -i, then ask again",
     );
   }
+  const kept = heldFor(broker, session, domain, fields);
+  if (kept) return fillHeld(broker, session, kept[0], kept[1], fields, targets);
   const args = { site: domain, fields: fields.join(",") };
   const { op: _op, ...input } = call;
   const opened = await broker.inTurn(session, "sign_in_open", { sessionId: session.id, input });
@@ -71,7 +81,61 @@ export async function requestSignIn(broker: Broker, thread: string, call: Record
   };
 }
 
-/** The person's fields from the hub, typed into the waiting form, once; the last field typed submits it. */
+/** What the session holds of the person's for every one of `fields` on `domain`, not yet typed in (`Held`): its key
+ * and its request. What ran out of time goes here. */
+function heldFor(broker: Broker, session: Session, domain: string, fields: Field[]): [string, Waiting & { held: Held }] | undefined {
+  for (const [key, w] of broker.waiting) {
+    if (!key.startsWith(`${session.id}/`) || !w.held) continue;
+    if (w.held.until <= Date.now()) broker.waiting.delete(key);
+    else if (w.domain === domain && fields.every((f) => w.held!.values[f] !== undefined)) return [key, w as Waiting & { held: Held }];
+  }
+  return undefined;
+}
+
+/** The agent asked again for fields the person gave already (`Held`): typed in now, a page at a time, nobody asked. */
+async function fillHeld(broker: Broker, session: Session, key: string, waiting: Waiting & { held: Held }, fields: Field[], targets: SignInTargets): Promise<{ message: string }> {
+  const { values } = waiting.held;
+  const started = performance.now();
+  for (const f of fields) seal(broker, session, `${waiting.requestId} ${f}`, values[f]!);
+  let typed = false;
+  let did: Did;
+  try {
+    did = await steps(session, waiting.domain, fields, targets, true, async (f, found, submit) => {
+      await typeAt(session, found, targets[f] ?? `the ${SAID[f]} field`, waiting.domain, values[f]!, submit, f === "otp");
+      typed = true;
+    });
+    if (did.pages.length === 0) throw notTyped(did.off ?? `the page no longer shows ${fields.map((f) => targets[f]).join(" or ")}`);
+  } catch (e) {
+    const error = e instanceof CardError ? e : notTyped((e as Error).message);
+    if (!typed && !error.typed) session.credentialsFilled -= fields.length;
+    broker.filledMeta(session);
+    const minutes = Math.max(1, Math.ceil((waiting.held.until - Date.now()) / 60_000));
+    throw new ToolError(
+      "invalid",
+      `What the person gave for ${waiting.requestId} was not filled: ${session.scrub().text(error.message)}.`,
+      `fleetd still holds it, sealed, for ${minutes} more min: open the page that asks for it, check the selector with agent-browser snapshot -i, then call request_sign_in again`,
+    );
+  }
+  // Used once: what a later page may still ask for stays held until its time runs out.
+  const used = new Set(did.pages.flat());
+  const left = Object.fromEntries(Object.entries(values).filter(([f]) => !used.has(f as Field)));
+  if (Object.keys(left).length === 0) broker.waiting.delete(key);
+  else broker.waiting.set(key, { ...waiting, held: { ...waiting.held, values: left } });
+  session.hold(undefined);
+  broker.filledMeta(session);
+  void broker.report(session, "live");
+  const host = hostOf((await pageUrl(session)) ?? "") ?? waiting.domain;
+  const words = filledWords(did, `the person (they gave it for ${waiting.requestId}, and fleetd kept it sealed until the page showed its field)`);
+  session.queueCapture(session.stepAt("sign_in", { requestId: waiting.requestId, fields: did.pages.flat().join(",") }, true, `Filled ${filledWords(did, "the person")} on ${host}`, Math.round(performance.now() - started)));
+  return {
+    message: session.scrub().text(
+      `Filled ${words}; nobody was asked again. This browser session now refuses reading filled values back. Look at the page: if it refused the code or asks for a new one, call request_sign_in again: the person is asked.`,
+    ),
+  };
+}
+
+/** The person's fields from the hub, typed into the waiting form, once; the last field typed submits it. What the page
+ * couldn't take is held for the agent instead (`Held`), and the hub told so. */
 export async function deliverSignIn(
   broker: Broker,
   frame: SecretDeliver,
@@ -115,20 +179,23 @@ export async function deliverSignIn(
   let did: Did;
   try {
     did = await steps(session, waiting.domain, order, targets, true, async (f, found, submit) => {
-      await typeAt(session, found, targets[f] ?? `the ${SAID[f]} field`, waiting.domain, values[f]!, submit);
+      await typeAt(session, found, targets[f] ?? `the ${SAID[f]} field`, waiting.domain, values[f]!, submit, f === "otp");
       typed = true;
     });
-    if (did.pages.length === 0) throw notTyped(did.off ? `nothing was typed: ${did.off}` : `nothing was typed: the page shows no field for the ${order.map((f) => SAID[f]).join(" or ")}`);
+    if (did.pages.length === 0) throw notTyped(did.off ?? `the page shows no field for the ${order.map((f) => SAID[f]).join(" or ")}`);
   } catch (e) {
     const error = e instanceof CardError ? e : notTyped((e as Error).message);
-    // Given back either way, so the person can submit it again: a field typed in already is typed over.
-    if (!typed && !error.typed) session.credentialsFilled -= order.length;
-    giveBack();
-    session.hold(undefined);
+    const part = typed || error.typed;
+    if (!part) session.credentialsFilled -= order.length;
+    // Never back to the person to type again: held for the agent, which the hub wakes with why. A field typed in
+    // already is typed over then.
+    const held = Object.fromEntries(order.map((f) => [f, values[f]!]));
+    broker.waiting.set(key, { ...waiting, held: { values: held, fingerprint, until: Date.now() + HELD_MS } });
+    session.holdForAnswer(HELD_MS);
     broker.filledMeta(session);
-    const why = session.scrub().text(error.message);
-    console.warn(`browser ${session.id}: sign-in ${waiting.requestId} on ${waiting.domain} not filled: ${why}`);
-    return fail(`not filled: ${why}`);
+    const why = session.scrub().text(part ? `it may be in the page, but ${error.message}` : error.message);
+    console.warn(`browser ${session.id}: sign-in ${waiting.requestId} on ${waiting.domain} not filled, held for its agent: ${why}`);
+    return { id: frame.id, fingerprint, held: [...why].slice(0, 300).join("") };
   }
   session.hold(undefined);
   broker.filledMeta(session);

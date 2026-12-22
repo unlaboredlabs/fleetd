@@ -176,6 +176,31 @@ test("two accounts on one site: a code's secret goes into the login this session
   expect(byId.get(bo)).toEqual({ username: "bo", password: PASSWORD });
 });
 
+test("a code the node took but could not type in: stored as held, its agent told to have it filled, the person told nothing is left to do", async () => {
+  const opened = await open({ otp: "#code" });
+  const why = "the page shows no field for the one-time code";
+  approvals(k.hub).deps.nodes.deliverSecret = async () => ({ fingerprint: "0badf00d", held: why });
+  const out = await submit(opened.requestId!, { otp: CODE }, false);
+  // Never "try again" or "tell the agent in the chat": the code is with the agent already.
+  expect(out.next).toBe("The code is with the agent: shop.example's page wasn't ready for it, so fleetd kept it sealed and woke the agent to fill it in. Nothing more to do; the agent never sees it.");
+  const r = approvals(k.hub).get(opened.requestId!)!;
+  expect(r.state).toBe("stored");
+  expect(r.secureInput?.signIn?.held).toBe(why);
+  expect(woken).toEqual([opened.requestId!]);
+  expect(requestOutcome(r).outcome).toBe(
+    `The person entered the code for shop.example, but fleetd did not fill it: ${why}. fleetd holds it, sealed, for 10 minutes. ` +
+      "Open the page that asks for it, then call request_sign_in again with the same site and fields: it is filled at once, and the person is not asked again. " +
+      "You never see it; don't ask for it in the chat.",
+  );
+  const seen = JSON.stringify([out, r, requestOutcome(r), k.hub.db.all("SELECT * FROM events"), k.hub.db.all("SELECT data FROM vault_audit")]);
+  expect(seen).not.toContain(CODE);
+  // A form that did fill reads as before.
+  const filled = await open({ otp: "#code" }, S2);
+  approvals(k.hub).deps.nodes.deliverSecret = async () => ({ fingerprint: "0badf00d" });
+  expect((await submit(filled.requestId!, { otp: CODE }, false)).next).toBe("Filled on shop.example. The agent never sees it.");
+  expect(approvals(k.hub).get(filled.requestId!)!.secureInput?.signIn?.held).toBeUndefined();
+});
+
 test("no value shows in the request, its events or the lead's wake", async () => {
   const opened = await open({ username: "#email", password: "#pw" });
   await submit(opened.requestId!, { username: USER, password: PASSWORD });

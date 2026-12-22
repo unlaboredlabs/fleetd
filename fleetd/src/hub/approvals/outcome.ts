@@ -1,7 +1,7 @@
 // How a request shows: as its chat item (approvals/mod.rs `chat_item`), and, settled, as the line in its lead's wake
 // (usage/wire_approvals.rs `request_outcome`, leads/events.rs `Event::Request`).
 import type { Attention, ChatItem, HumanRequest } from "../../shared/contracts.ts";
-import { signInDismissedLine, signInFilledLine } from "./sign_in_rules.ts";
+import { signInDismissedLine, signInFilledLine, signInHeldLine } from "./sign_in_rules.ts";
 import { NO_ASK } from "./rules.ts";
 import { parseSecretSink } from "./sink.ts";
 import { clip, shownArgv } from "./text.ts";
@@ -146,7 +146,11 @@ export function requestOutcome(r: HumanRequest): { what: string; outcome: string
   let outcome: string;
   if (r.state === "stored" && r.secureInput?.signIn) {
     const notSaved = evidence.startsWith("not saved to the vault: ") ? evidence.slice("not saved to the vault: ".length) : undefined;
-    outcome = signInFilledLine(r.secureInput.signIn.fields, r.secureInput.site, r.secureInput.signIn.saved, notSaved);
+    const form = r.secureInput.signIn;
+    outcome =
+      form.held !== undefined
+        ? signInHeldLine(form.fields, r.secureInput.site, form.held, form.saved, notSaved)
+        : signInFilledLine(form.fields, r.secureInput.site, form.saved, notSaved);
   } else if (r.state === "withdrawn" && r.secureInput?.signIn) {
     outcome = r.answeredBy?.startsWith("human:") === true ? signInDismissedLine(evidence) : "withdrawn: nothing was filled";
   } else if (r.state === "stored" && r.secureInput) {

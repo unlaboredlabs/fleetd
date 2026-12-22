@@ -10274,11 +10274,13 @@ export type SignInField = "username" | "password" | "otp";
 
 /**
  * A sign-in form (request_sign_in): the fields the page asks for, in the order they fill, and the vault login it
- * was saved as, once it was.
+ * was saved as, once it was. `held`: the person gave it but its page couldn't be typed in then, why; fleetd keeps
+ * what they gave sealed on the session's machine and its agent, woken, has it filled there.
  */
 export type SignInForm = {
   fields: SignInField[];
   saved?: SignInSaved;
+  held?: string;
 };
 
 /** The team vault login a sign-in form was saved as. */
