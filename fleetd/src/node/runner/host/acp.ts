@@ -22,7 +22,7 @@ import { systemNow, type Now } from "./mapper.ts";
 import { SpanBuilder } from "./spans.ts";
 import { companyOf, shortName } from "../../../shared/ai_models.ts";
 import { redact } from "../../../shared/redact.ts";
-import { type AcpSpec, agyModel, FLEETD, GATEWAY } from "../antigravity_spec.ts";
+import { type AcpSpec, agyModel, FLEETD, GATEWAY, GATEWAY_UNREAD, gatewayCall } from "../antigravity_spec.ts";
 
 export type { AcpSpec };
 
@@ -105,8 +105,9 @@ const glob = (pattern: string, text: string) => new RegExp(`^${pattern.replace(/
  * tool's arguments (and agy's a `toolSummary` of its own); a session's agent has fleetd's own server and fleetd's
  * gateway (../antigravity_spec.ts `mcpServers`), or the session's servers, `servers`, so the name says which. An input
  * naming `ServerName` and `ToolName` says so outright. Through the gateway,
- * `call` names the server's own tool, which is what the rules, the asks and the thread name. */
-function mcpTool(call: Record<string, any>, servers: string[] = []): { server: string; tool: string; args: unknown } | undefined {
+ * `call` names the server's own tool, which is what the rules, the asks and the thread name, with that tool's own
+ * arguments (`gatewayCall`): `unread` marks a gateway call that can't be unwrapped, which is refused. */
+function mcpTool(call: Record<string, any>, servers: string[] = []): { server: string; tool: string; args: unknown; unread?: true } | undefined {
   const input = rec(call.rawInput) ?? rec(call.args) ?? {};
   let server = str(input.ServerName);
   let tool = str(input.ToolName);
@@ -129,8 +130,7 @@ function mcpTool(call: Record<string, any>, servers: string[] = []): { server: s
       args = JSON.parse(args);
     } catch {}
   }
-  const inner = rec(args);
-  if (server === GATEWAY && tool === "call" && str(inner?.server) && str(inner?.tool)) return { server: inner!.server, tool: inner!.tool, args: inner!.arguments ?? {} };
+  if (server === GATEWAY && tool === "call") return gatewayCall(args) ?? { server, tool, args: args ?? input, unread: true };
   return { server, tool, args: args ?? input };
 }
 
@@ -394,6 +394,8 @@ export class AcpDriver {
   #ranSubagent = false;
   /** The subagent calls fleetd refused: their end is the refusal, not a run. */
   readonly #refusedCalls = new Set<string>();
+  /** This turn's gateway calls refused because they couldn't be unwrapped: each shows why as its output. */
+  readonly #unreadCalls = new Set<string>();
   /** The turn that ran a subagent ended, and the agent's input closed: the subagent lives in the agent's process,
    * so the process ends with it.
    * No prompt goes to it any more; the next message starts another, which resumes the session. */
@@ -868,6 +870,7 @@ export class AcpDriver {
     this.#lastChunk = "";
     this.#ranSubagent = false;
     this.#refusedCalls.clear();
+    this.#unreadCalls.clear();
     this.#sessionCostUsd = undefined;
     this.#toolCalls.set(runId, 0);
     this.#spans.runStarted(runId, now.ms);
@@ -1169,7 +1172,7 @@ export class AcpDriver {
             // agy answers this exit in the turn it woke into, if one is open: that turn's last step is yet to come.
             this.#wokeDone = false;
           }
-          const text = outputOf(u);
+          const text = this.#unreadCalls.has(id) ? GATEWAY_UNREAD : outputOf(u);
           const exit = typeof u.rawOutput?.exit_code === "number" ? u.rawOutput.exit_code : undefined;
           if (ended && runId === undefined && !this.#stopping && !this.#interrupted) {
             this.#unanswered ??= { at: now.ms + NATIVE_WAKE_GRACE_MS, notices: [] };
@@ -1252,6 +1255,16 @@ export class AcpDriver {
       out.replies.push(this.#selected(rpcId, deny));
       return;
     }
+    // The call is unwrapped once, here: the rules below, the card and the approval kept for it all name the server's
+    // own tool and that tool's own arguments. One that can't be unwrapped is never allowed or asked for as the gateway's.
+    const mcp = mcpTool(call, this.#servers);
+    if (mcp?.unread) {
+      const id = str(call.toolCallId);
+      if (id) this.#unreadCalls.add(id);
+      this.warn(`refused a call of the MCP gateway that names no server and tool, or whose arguments aren't an object`);
+      out.replies.push(this.#selected(rpcId, deny));
+      return;
+    }
     if (fenced(this.spec.deny, call, this.#servers)) {
       out.replies.push(this.#selected(rpcId, deny));
       return;
@@ -1264,7 +1277,8 @@ export class AcpDriver {
     this.#flush(now, out);
     const [toolName, target] = ruleName(call, this.#servers);
     const requestId = `acp-${String(rpcId)}`;
-    const input = call.rawInput ?? null;
+    // What approving runs: an MCP tool's own arguments, without the gateway's wrapper or agy's `toolSummary`.
+    const input = mcp ? mcp.args : call.rawInput ?? null;
     const summary = target ?? str(call.title) ?? "";
     this.#asks.set(requestId, { rpcId, allow, deny, toolName, summary });
     this.#spans.permission(requestId, str(call.toolCallId) ?? "", toolName, now.ms);

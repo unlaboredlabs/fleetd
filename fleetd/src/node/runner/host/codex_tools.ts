@@ -4,7 +4,7 @@ import type { ItemKind, PermissionDecision, ThreadItem } from "../../../shared/s
 import { plainCommands } from "../../../hub/project_lead/site_visit.ts";
 import { keyLike, type KeyLike } from "../../../shared/redact.ts";
 import { headUtf16, tailUtf16 } from "../../util.ts";
-import { GATEWAY } from "../antigravity_spec.ts";
+import { GATEWAY, GATEWAY_UNREAD, gatewayCall } from "../antigravity_spec.ts";
 import { BACKGROUND_OUTPUT, commandExit, matchesRule, type AcpOut } from "./acp.ts";
 import type { DecidedBy } from "./events.ts";
 import type { Now } from "./mapper.ts";
@@ -26,14 +26,16 @@ export type SentResult = { tool: string; chars: number; head: string; tail: stri
 const SCANNED = 16_000;
 const MAX = 16_000;
 
-// A gateway call is subject to the inner server's rules, not the gateway's.
+// A gateway call is subject to the inner server's rules, not the gateway's: it is unwrapped once (`gatewayCall`), and
+// the rules, the card and the approval all go by the server's own tool and arguments. `unread`: it can't be unwrapped.
 function mcp(server: string, tool: string, input: any) {
-  if (server === GATEWAY && tool === "call" && typeof input?.server === "string" && typeof input?.tool === "string") {
-    server = input.server;
-    tool = input.tool;
-    input = input.arguments ?? {};
+  let unread = false;
+  if (server === GATEWAY && tool === "call") {
+    const inner = gatewayCall(input);
+    if (inner) ({ server, tool, args: input } = inner);
+    else unread = true;
   }
-  return { toolName: `mcp__${server}__${tool}`, input, summary: `${server} ${tool}`, server, tool };
+  return { toolName: `mcp__${server}__${tool}`, input, summary: `${server} ${tool}`, server, tool, unread };
 }
 
 // Codex quotes the complete command for its login shell. Do not match allow rules against a
@@ -138,6 +140,8 @@ export function lastRequestLine(results: SentResult[]): string {
 export class CodexTools {
   readonly #open = new Map<string, Open>();
   readonly #asks = new Map<string, Ask>();
+  /** Gateway calls declined because they couldn't be unwrapped: each shows why as its output. */
+  readonly #unread = new Set<string>();
   calls = 0;
   /** The results its next request sends: diagnostics for a request the provider refuses. */
   pending: SentResult[] = [];
@@ -176,9 +180,11 @@ export class CodexTools {
     this.#open.delete(id);
     const exit = typeof wire.exitCode === "number" ? wire.exitCode : undefined;
     const failed = wire.status === "declined" || (wire.status === "failed" && exit === undefined) || wire.error != null || wire.result?.isError === true;
-    const text = output(wire);
+    let text = output(wire);
     const half = SCANNED / 2;
     this.pending.push({ tool: open.name, chars: text.length, head: headUtf16(text, text.length > SCANNED ? half : SCANNED), tail: text.length > SCANNED ? tailUtf16(text, half) : "", reply: open.reply });
+    // The model's next request carries Codex's own words for the decline; the thread says why fleetd declined it.
+    if (this.#unread.delete(id)) text = GATEWAY_UNREAD;
     const result = { output: headUtf16(text, MAX), outputOmitted: text.length > MAX };
     if (result.outputOmitted) this.policy.record?.beforeTruncate(id, text);
     let kind = open.item.kind;
@@ -214,7 +220,10 @@ export class CodexTools {
           const match = [...this.#open.values()].find(({ wire }) => wire.type === "mcpToolCall" && wire.server === p.serverName && wire.tool === meta.tool_name);
           if (match) {
             itemId = match.item.id;
-            calls = [mcp(p.serverName, meta.tool_name, meta.tool_params ?? match.wire.arguments)];
+            const call = mcp(p.serverName, meta.tool_name, meta.tool_params ?? match.wire.arguments);
+            // A gateway call that can't be unwrapped is never allowed or asked for as the gateway's own: declined below.
+            if (call.unread) this.#unread.add(itemId);
+            else calls = [call];
           }
         }
         break;
