@@ -5,7 +5,7 @@ import { createContext, useContext, useMemo, useRef, useSyncExternalStore } from
 import type { AccountPreview } from "./accountDelete";
 import type { BillingFailure, Got } from "./billing";
 import type { KeptHub, SavedAccount } from "./cloud/account";
-import type { AgentProviderId, CouncilGroup, PairFailure, SkillOrigin } from "./desktop";
+import type { AgentProviderId, CouncilGroup, PairFailure, Proposal, SkillOrigin } from "./desktop";
 import type { WorkspaceUsageCounts } from "../../desktop/src/shared/contracts";
 import type { OnSignedIn } from "./screens/Cloud";
 import type { AgentMessage } from "./screens/dms/model";
@@ -149,6 +149,8 @@ export type RootParams = {
   ScreenList: { key: Key };
   /** The Mac's real iPhone that agents borrow, a sheet from a chat's Info (screens/Phone.tsx). */
   Phone: { key: Key };
+  /** All that creating a proposed bot makes, a sheet from its card (screens/BotCard.tsx). */
+  BotDetails: { made: Proposal };
 } & ManageParams;
 /** The chats list's own stack: `filter` picks one, each time `at` changes (a link opened again). */
 export type ChatsParams = {

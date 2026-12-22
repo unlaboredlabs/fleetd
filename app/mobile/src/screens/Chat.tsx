@@ -31,7 +31,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { capsuleOf, findPinsShown } from "../messagePins";
 import { arrivalsOf, ENTER_MS, rowKeyOf, type Arrival, type Arrivals } from "../arrivals";
 import { agentName, answersOf, directReplyOf, farFailure, farOpening, farStep, isBotRelay, shownWindow, windowChat, aimOf, barHeld, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, foldPictures, sentStrip, type Picture, cardOf, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, outgoing, partBubbles, quoteOf, replyOf, sameRow, seenSeq, selectThread, sendNote, sendStays, sentSays, sendWait, streamingAt, timeLine, unmarked, viaNote, type Answers, type Bubble as BubbleData, type ThreadRow } from "../chatView";
-import { messagePlaceholder, chatItems, emptyChat, holds, leadRun, PERSONAL_STARTERS, pickTransientStatus, replied, showBlock, transientStatusExpiryMs, useOwnTurn, useWakeHold, type AttachmentRef, type ChatMention, type ChatMentionOrigin, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem } from "../desktop";
+import { messagePlaceholder, chatItems, emptyChat, holds, leadRun, PERSONAL_STARTERS, pickTransientStatus, replied, showBlock, transientStatusExpiryMs, useOwnTurn, useWakeHold, type AttachmentRef, type ChatMention, type ChatMentionOrigin, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem, proposal, type Proposal } from "../desktop";
 import { shallowEqual, useHubMeta, useHubSelect, useSession, type RootParams } from "../hubContext";
 import { keptRunning } from "../machines";
 import { openPreview, type Stopped } from "../preview";
@@ -56,6 +56,7 @@ import { space, type, useTheme, type Palette } from "../theme";
 import { upload } from "../upload";
 import { Avatar, type Pictured } from "../ui/Avatar";
 import { useBot, useJustDone } from "../ui/botState";
+import { botStage } from "../botCard";
 import { bubble as metrics, jumbo } from "../bubble";
 import { Bubble, Jumbo } from "../ui/Bubble";
 import { Button } from "../ui/Button";
@@ -80,6 +81,7 @@ import { SkeletonThread } from "../ui/Skeleton";
 import { StateGlyph } from "../ui/StateGlyph";
 import { StatusBarTap } from "../ui/StatusBarTap";
 import { arrivedReplies, bubbleActions, bubbleLabel, spokenText } from "../spoken";
+import { BotCard } from "./BotCard";
 import { ApprovalCard, ApprovalOutcomeLine } from "./ApprovalCard";
 import { BotRelayRow } from "./BotRelay";
 import { ArtifactCard, LinkedReports, ReportsList } from "./artifacts/ArtifactCard";
@@ -1422,8 +1424,50 @@ function placeOf(row: HostInstance): { y: number; length: number; visible: numbe
   return undefined;
 }
 
-/** An approval asked in the chat: its card while it's open, then a line saying how it went. */
-function InlineApproval({ chatKey, item }: { chatKey: Key; item: CommandApprovalItem }) {
+/** A bot this one proposes: its card, which stays the same card however it went. */
+function InlineBot({ item, made, onOpen }: { item: CommandApprovalItem; made: Proposal; onOpen: ThreadActions["openBot"] }) {
+  const session = useSession();
+  const slice = useHubSelect(
+    (s) => ({
+      decided: s.decided[item.requestId],
+      refused: s.answerErrors[item.requestId]?.code === "forbidden",
+      // By its id alone: its computer went offline as it was approved, and another took it.
+      bot: made.projectId === undefined ? undefined : Object.values(s.projects ?? {}).find((p) => p.projectId === made.projectId),
+    }),
+    shallowEqual,
+  );
+  // The message may lag the answer this phone just gave.
+  const decided = item.state === "open" ? slice?.decided : undefined;
+  const key = slice?.bot === undefined ? undefined : keyOf(slice.bot);
+  return (
+    <View style={[styles.card, styles.groupGap]}>
+      <BotCard
+        made={made}
+        stage={botStage({
+          state: decided?.state ?? item.state,
+          by: decided?.answeredBy ?? item.by,
+          exists: key !== undefined,
+          tracked: made.projectId !== undefined,
+          refused: slice?.refused === true,
+        })}
+        onAnswer={async (d) => {
+          const ok = await session.answer(item.requestId, d);
+          return { ok, error: session.state.answerErrors[item.requestId] };
+        }}
+        onOpen={key === undefined ? undefined : () => onOpen(key)}
+      />
+    </View>
+  );
+}
+
+/** An approval asked in the chat: its card while it's open, then a line saying how it went; a proposed bot's is its own. */
+function InlineApproval({ chatKey, item, onOpen }: { chatKey: Key; item: CommandApprovalItem; onOpen: ThreadActions["openBot"] }) {
+  const preview = item.permission?.preview;
+  const made = useMemo(() => (preview === undefined ? undefined : proposal(preview)), [preview]);
+  return made === undefined ? <InlineAsk chatKey={chatKey} item={item} /> : <InlineBot item={item} made={made} onOpen={onOpen} />;
+}
+
+function InlineAsk({ chatKey, item }: { chatKey: Key; item: CommandApprovalItem }) {
   const session = useSession();
   const slice = useHubSelect(
     (s) => ({
@@ -1520,7 +1564,7 @@ function ItemView({
   const continuation = headed ? undefined : directReplyOf(item);
   const gap = first && !headed && continuation === undefined ? styles.groupGap : styles.tightGap;
   const inline = item.message?.item;
-  if (inline?.kind === "command_approval") return <InlineApproval chatKey={chatKey} item={inline} />;
+  if (inline?.kind === "command_approval") return <InlineApproval chatKey={chatKey} item={inline} onOpen={actions.openBot} />;
   if (inline?.kind === "secret_request" && inline.secureInput?.signIn !== undefined) {
     return <SignInCard item={inline} />;
   }

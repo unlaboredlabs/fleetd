@@ -142,6 +142,7 @@ export {
   type AccountsHandoffInput,
   type AccountsSignInInput,
   type AccountsTeam,
+  botLookOf,
 } from "../../desktop/src/shared/contracts";
 export { cloudDomain, madeTeam, invitationLine, invitationTitle, readAccepted, readHandoff, readSignIn, teamOrigin, type SignedIn } from "../../desktop/src/shared/accounts";
 export { appPhoneLink, isPhoneLink, MOBILE_APP_PAGE, parsePhoneLink, phoneLink } from "../../desktop/src/shared/phoneLink";
