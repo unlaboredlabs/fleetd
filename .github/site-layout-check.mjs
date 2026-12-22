@@ -178,7 +178,7 @@ const STAGE = `(async () => {
   return {
     floor: { x: floor.left + scrollX, y: floor.top + scrollY, w: floor.width, h: floor.height }, at: [scrollX, scrollY],
     body: rect(film, 84, wide ? 103 : 87, 808, 578, film.width / 976),
-    lap: wide ? rect(floor, 66, 76, 1690, 1052, floor.width / 2304) : null,
+    lap: wide ? rect(floor, 24, 70, 1818, 1145, floor.width / 2304) : null,
   };
 })()`;
 
@@ -211,8 +211,9 @@ async function stray(width, resize = width === STAGE_WIDTHS[0]) {
     const { data } = await send("Page.captureScreenshot", { format: "png", clip: { x: g.floor.x, y: g.floor.y, width: g.floor.w, height: g.floor.h, scale: 1 } });
     return decodePng(Buffer.from(data, "base64"));
   };
-  const full = await shot("");
-  const still = await shot(".unfold{visibility:hidden!important}");
+  // The laptop's own film starts now: without it, the two shots differ by the phone's film alone.
+  const full = await shot(".story{visibility:hidden!important}");
+  const still = await shot(":is(.story,.unfold){visibility:hidden!important}");
   const { width: W, height: H } = full;
   // The devices' boxes are the window's coordinates, the floor's the page's.
   const fx = g.floor.x - g.at[0], fy = g.floor.y - g.at[1];
