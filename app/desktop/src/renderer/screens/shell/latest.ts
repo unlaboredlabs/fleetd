@@ -7,6 +7,7 @@
 // offline.
 import { useEffect, useSyncExternalStore } from "react";
 import { eventData, type ChatBlock, type ChatMessage, type HubEventOf } from "../../../shared/contracts";
+import { isChatVisible, isPendingRequest } from "../../../shared/chatActivity";
 import type { HubId } from "../../../shared/hubs";
 import { botLine, proposal } from "../../../shared/proposal";
 import type { DataLayer } from "../../src/data/queries";
@@ -71,10 +72,11 @@ const flat = (text: string): string => {
   return one.length <= MAX ? one : `${one.slice(0, MAX - 1)}…`;
 };
 
-/** A message as its row's line, without who wrote it; null for one that isn't (fleetd's own, an agent's, one still streaming). */
+/** A message as its row's line, without who wrote it; null for one that isn't (fleetd's own, an agent's, one still
+ * streaming, a request the chat no longer shows as it has been answered). */
 export const lineOf = (m: ChatMessage): string | null => {
   if (m.author !== "human" && m.author !== "lead") return null;
-  if (m.state === "streaming") return null;
+  if (m.state === "streaming" || !isChatVisible(m)) return null;
   const mine = m.author === "human";
   const item = m.item?.kind;
   if (m.item?.kind === "command_approval") {
@@ -94,13 +96,21 @@ export const lineOf = (m: ChatMessage): string | null => {
   return line === "" ? null : line;
 };
 
+/** The chat looked at as far, with no line: its message is no longer one to show. */
+const lineless = (l: Latest): Latest => ({ text: "", at: "", seq: l.seq });
+
+/** Whether a line may be out of date after a time offline: its request had not ended. One kept by a build from before
+ * `pending` has only its words to know it by, which were "New bot: Garden" once answered, made or not. */
+const waits = (l: Latest): boolean => l.pending === true || (l.rev === undefined && /^(?:Asks for (?:your approval|a secret)$|New bot: )/u.test(l.text));
+
 /**
  * The newest line among `messages` (any order), and the newest seq among them that is settled. A reply still
  * streaming is not looked at yet: its final copy comes with the same seq, and it must still be one to read. The message
- * the line is of is read again when it comes again: a proposed bot's card says something else once it is answered (an
- * older copy of it, read late, is left).
+ * the line is of is read again when it comes again: a proposed bot's card says something else once it is answered, and
+ * any other request says nothing, which leaves the line to the message before it (an older copy, read late, is left).
  */
-export const latestOf = (messages: readonly ChatMessage[], before?: Latest): Latest => {
+export const latestOf = (messages: readonly ChatMessage[], kept?: Latest): Latest => {
+  let before = kept;
   const newest = [...messages].sort((a, b) => b.seq - a.seq);
   const settled = newest.find((m) => m.state !== "streaming")?.seq ?? 0;
   const seq = Math.max(before?.seq ?? 0, settled);
@@ -108,7 +118,10 @@ export const latestOf = (messages: readonly ChatMessage[], before?: Latest): Lat
     if (before !== undefined && m.seq <= before.seq && before.text !== "" && m.createdAt < before.at) break;
     if (before?.rev !== undefined && m.seq <= before.seq && m.createdAt === before.at && (m.updatedAt ?? m.createdAt) < before.rev) break;
     const text = lineOf(m);
-    if (text === null) continue;
+    if (text === null) {
+      if (before !== undefined && m.createdAt === before.at && (m.item ?? m.vaultImport) !== undefined) before = lineless(before);
+      continue;
+    }
     const person = m.author === "human" ? { id: m.person?.personId ?? "", name: m.person?.name ?? "" } : undefined;
     return {
       text,
@@ -116,7 +129,7 @@ export const latestOf = (messages: readonly ChatMessage[], before?: Latest): Lat
       seq,
       ...(person === undefined ? {} : { person }),
       ...(m.item === undefined && m.updatedAt === undefined ? {} : { rev: m.updatedAt ?? m.createdAt }),
-      ...(m.item?.state === "open" || m.item?.state === "approved" ? { pending: true as const } : {}),
+      ...(isPendingRequest(m) ? { pending: true as const } : {}),
     };
   }
   return before === undefined ? { text: "", at: "", seq } : { ...before, seq };
@@ -242,6 +255,7 @@ export const readAll = async (layer: DataLayer, keys: readonly string[], changed
         }
       }
     }
+    const asked = lines.get(layer.hub)?.[key];
     let out = await layer.call("chat_history", { projectRef: refOf(key), limit: FIRST_LOOK });
     // None of them a line, and older ones not looked at yet since the kept line (or its own message is wanted): the rest of the LOOK.
     const more = (m: readonly ChatMessage[]) => m.length >= FIRST_LOOK && m.every((x) => lineOf(x) === null) && (moved.has(key) || Math.min(...m.map((x) => x.seq)) > (before?.seq ?? 0) + 1);
@@ -253,7 +267,13 @@ export const readAll = async (layer: DataLayer, keys: readonly string[], changed
       moved.add(key);
       queue.push(key);
     } else busy.delete(key);
-    if (out.ok) put(layer.hub, key, latestOf(out.output.messages, lines.get(layer.hub)?.[key]), batch);
+    if (out.ok) {
+      const { messages, moreBefore } = out.output;
+      const now = lines.get(layer.hub)?.[key];
+      // The hub leaves an answered request out, so a line of one the page should hold and doesn't is over.
+      const over = now !== undefined && now === asked && waits(now) && !messages.some((m) => m.createdAt === now.at) && (!moreBefore || messages.some((m) => m.createdAt < now.at));
+      put(layer.hub, key, latestOf(messages, over ? lineless(now) : now), batch);
+    }
     return next();
   };
   await Promise.all(Array.from({ length: AT_ONCE }, next));
@@ -279,12 +299,11 @@ export const useFollowLatest = (layer: DataLayer, rows: ReadonlyArray<ProjectRow
   const want = stale.join("\n");
   const ready = live && shown && rows !== undefined;
   // A request answered while this computer was away keeps its place in the chat, so no newer seq tells: its line is read
-  // again as the link comes up. A line kept by a build from before `pending` has only its words to know it by, which
-  // were "New bot: Garden" once answered, made or not.
+  // again as the link comes up.
   useEffect(() => {
     if (!ready) return;
     const { chatStates } = layer.store.getState();
-    const waiting = Object.entries(lines.get(layer.hub) ?? none).filter(([key, l]) => chatStates[key] !== undefined && (l.pending === true || (l.rev === undefined && /^(?:Asks for your approval$|New bot: )/u.test(l.text))));
+    const waiting = Object.entries(lines.get(layer.hub) ?? none).filter(([key, l]) => chatStates[key] !== undefined && waits(l));
     if (waiting.length > 0) void readAll(layer, waiting.map(([key]) => key), true);
   }, [layer, ready]);
   useEffect(() => {
@@ -303,8 +322,10 @@ export const useFollowLatest = (layer: DataLayer, rows: ReadonlyArray<ProjectRow
         if (data === undefined) continue;
         const key = `${data.projectRef.machineId}/${data.projectRef.projectId}`;
         const before = lines.get(layer.hub)?.[key];
-        if (data.message !== undefined && before !== undefined) put(layer.hub, key, latestOf([data.message], before));
-        // Too big for its event, or a chat without a line yet: its newest are read, once the message is final.
+        const next = data.message === undefined || before === undefined ? undefined : latestOf([data.message], before);
+        if (next !== undefined && (next.text !== "" || before?.text === "")) put(layer.hub, key, next);
+        // Too big for its event, a chat without a line yet, or one whose line's request was just answered: its newest
+        // are read, once the message is final.
         else if (data.state !== "streaming") void readAll(layer, [key], true);
       }
     });

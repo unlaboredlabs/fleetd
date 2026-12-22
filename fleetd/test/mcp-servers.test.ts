@@ -16,7 +16,9 @@ import { store } from "../src/hub/store/hub_store.ts";
 import { HubDb } from "../src/hub/store/db.ts";
 import { openSealed, publicKeyOf, seal } from "../src/shared/sealed_box.ts";
 import type { McpServer } from "../src/shared/contracts.ts";
-import { returnFor, signIns, type ReturnProbe } from "../src/hub/mcp_oauth/sign_ins.ts";
+import { returnFor, returnPageUrl, signIns, type ReturnProbe } from "../src/hub/mcp_oauth/sign_ins.ts";
+import { hubUrlsAt } from "../src/hub/pair/urls.ts";
+import { people } from "../src/hub/people/store.ts";
 import { tinyMcp } from "./tiny_mcp.ts";
 import { tempHome } from "./helpers.ts";
 
@@ -173,6 +175,21 @@ function lab(serve: ServeStatus = async () => undefined, pageUp = true) {
   return { hub, link, call, person, tick: (ms: number) => (now += ms) };
 }
 
+/** Where the app that starts a sign-in listens on its own computer: the lab's stand-in for the desktop app's. */
+const APP = "http://127.0.0.1:53111/r/one";
+const HUB = "http://127.0.0.1:4795";
+/** The service sends a browser back to the hub's page with `st`: where the page sends it on, or the page itself. */
+async function sentBack(l: Pick<ReturnType<typeof lab>, "hub">, st: string, code = "c-1") {
+  const res = (await oauthCallback(new Request(`${HUB}/oauth/callback?state=${st}&code=${code}`), { hub: l.hub } as never))!;
+  return { res, to: res.status === 302 ? new URL(res.headers.get("location")!) : undefined };
+}
+/** The starter's own browser comes back: the hub's page sends it on to their app, which finishes with its key. */
+async function comeBack(l: ReturnType<typeof lab>, st: string, by: Caller = l.person) {
+  const { to } = await sentBack(l, st);
+  expect(to!.origin + to!.pathname).toBe(APP);
+  return l.call("oauth_finish", { returned: to!.search }, by);
+}
+
 const scope = { kind: "project", machineId: "lab", projectId: "p1" } as const;
 /** Where a server that signs in is once signed in: the team's, for every bot (D592). */
 const team = { kind: "global" } as const;
@@ -251,7 +268,7 @@ test("signs in with a registered client and PKCE, hands the token to the machine
     transport: { type: "http", url: `${svc.base}/mcp` },
     integration: { readTools: [] },
   });
-  const started = await call("mcp_oauth_start", { scope, name: "docs", hubUrl: "http://127.0.0.1:4795" });
+  const started = await call("mcp_oauth_start", { scope, name: "docs", hubUrl: "http://127.0.0.1:4795", returnTo: APP });
   expect(started.redirectUri).toBe("http://127.0.0.1:4795/oauth/callback");
   const authorize = new URL(started.authorizeUrl as string);
   expect(authorize.origin + authorize.pathname).toBe(`${svc.base}/as/authorize`);
@@ -265,9 +282,11 @@ test("signs in with a registered client and PKCE, hands the token to the machine
   expect(svc.seen.registered).toBe(1);
   const st = authorize.searchParams.get("state")!;
   const ctx = { hub } as never;
-  const page = (await oauthCallback(new Request(`http://127.0.0.1:4795/oauth/callback?state=${st}&code=c-1`), ctx))!;
-  expect(page.status).toBe(200);
-  expect(await page.text()).toContain("Signed in to docs");
+  // The hub's page trades nothing: it sends the browser on to the app, and the app's word finishes it.
+  const { to } = await sentBack({ hub }, st);
+  expect(to!.href).toBe(`${APP}?state=${st}&code=c-1`);
+  expect(svc.seen.tokens.length).toBe(0);
+  expect(await call("oauth_finish", { returned: to!.search })).toMatchObject({ ok: true, title: "Signed in to docs" });
   // The code was traded with its verifier, and the token reached the machine sealed to its box key.
   const trade = svc.seen.tokens[0]!;
   expect(trade).toMatchObject({ grant_type: "authorization_code", code: "c-1", client_id: "fleetd-client" });
@@ -294,6 +313,131 @@ test("signs in with a registered client and PKCE, hands the token to the machine
   expect(getRow(hub, team, "docs")).toBeUndefined();
 });
 
+const docs = (l: ReturnType<typeof lab>, name = "docs") =>
+  l.call("mcp_server_set", { scope: team, name, enabled: true, roles: { lead: true, writers: true, reviewers: true }, transport: { type: "http", url: `${svc.base}/mcp` } });
+const stateOf = (started: Record<string, unknown>) => new URL(started.authorizeUrl as string).searchParams.get("state")!;
+const other = (l: ReturnType<typeof lab>, keyId: string, personId = l.person.person!.personId): Caller => ({ ...l.person, keyId, person: { personId, name: "Bo" } });
+
+test("a sign-in to a service finishes only on the device that started it", async () => {
+  const l = lab();
+  await docs(l);
+  const traded = svc.seen.tokens.length;
+  const st = stateOf(await l.call("mcp_oauth_start", { scope: team, name: "docs", hubUrl: HUB, returnTo: APP }));
+  // A browser the service sends back is sent on to the starting app's own computer: the hub trades and keeps nothing.
+  const { res, to } = await sentBack(l, st, "c-theirs");
+  expect(svc.seen.tokens.length).toBe(traded);
+  expect(getRow(l.hub, team, "docs")!.access).toBeUndefined();
+  expect(mcpServers(l.hub).get(team, "docs")!.oauth).toMatchObject({ status: "signed_out", signingIn: true });
+  expect(res.status).toBe(302);
+  expect(to!.origin + to!.pathname).toBe(APP);
+  expect(await res.text()).toBe("");
+  // Another member's device, and another device of the starter's, are refused with what the browser brought.
+  for (const by of [other(l, "k2", "p_bbbbbbbb"), other(l, "k3"), { ...l.person, kind: undefined } as Caller]) {
+    await expect(l.call("oauth_finish", { returned: to!.search }, by)).rejects.toMatchObject({ code: "forbidden" });
+  }
+  expect(svc.seen.tokens.length).toBe(traded);
+  expect(getRow(l.hub, team, "docs")!.access).toBeUndefined();
+  // The starter still finishes, once.
+  expect(await comeBack(l, st)).toMatchObject({ ok: true });
+  expect(svc.seen.tokens.length).toBe(traded + 1);
+  expect(mcpServers(l.hub).get(team, "docs")!.oauth).toMatchObject({ status: "connected", signingIn: false });
+  expect(await l.call("oauth_finish", { returned: `?state=${st}&code=c-1` })).toMatchObject({ ok: false, text: expect.stringContaining("already used") });
+  expect((await sentBack(l, st)).res.status).toBe(400);
+  expect(svc.seen.tokens.length).toBe(traded + 1);
+});
+
+test("a sign-in comes back only to an address the workspace has as its own", async () => {
+  // A member who joined the ordinary way reaches the workspace at an address it gave out, and notices nothing: the one
+  // in its pair link, its --url, its https front.
+  const fronted = lab(async () => JSON.stringify({ Web: { "devbox.example:443": { Handlers: { "/": { Proxy: "http://127.0.0.1:4795" } } } } }));
+  const named = lab();
+  (named.hub.config as { url?: string }).url = "http://devbox:4795";
+  const paired = lab();
+  for (const [l, hubUrl, redirect] of [
+    [paired, (await hubUrlsAt(paired.hub))[0]!, "http://127.0.0.1:4795/oauth/callback"],
+    [named, "http://devbox:4795", returnPageUrl()],
+    [fronted, "https://devbox.example", "https://devbox.example/oauth/callback"],
+  ] as const) {
+    await docs(l);
+    const started = await l.call("mcp_oauth_start", { scope: team, name: "docs", hubUrl, returnTo: APP });
+    expect(started.redirectUri).toBe(redirect);
+    expect(await comeBack(l, stateOf(started))).toMatchObject({ ok: true, title: "Signed in to docs" });
+  }
+  // One the workspace never gave out could be anyone's: nothing is begun.
+  const l = lab();
+  await docs(l);
+  for (const hubUrl of ["https://elsewhere.example", "http://elsewhere.example:4795", "http://127.0.0.1:4796"]) {
+    await expect(l.call("mcp_oauth_start", { scope: team, name: "docs", hubUrl, returnTo: APP })).rejects.toMatchObject({ code: "forbidden", message: expect.stringContaining("address of its own") });
+  }
+  expect(getRow(l.hub, team, "docs")?.state).toBeUndefined();
+  expect(mcpServers(l.hub).get(team, "docs")!.oauth?.signingIn).not.toBe(true);
+  // An admin's device is held to the same.
+  const admin: Caller = { ...l.person, keyId: "k-admin", person: { personId: people(l.hub).create("Cy", "admin").personId, name: "Cy" } };
+  await expect(l.call("mcp_oauth_start", { scope: team, name: "docs", hubUrl: "https://elsewhere.example", returnTo: APP }, admin)).rejects.toMatchObject({ code: "forbidden" });
+  expect(getRow(l.hub, team, "docs")?.state).toBeUndefined();
+  // The owner's device says where the workspace is reached.
+  const owner: Caller = { ...l.person, keyId: "k-owner", person: { personId: people(l.hub).ensureOwner().personId, name: "Ada" } };
+  expect((await l.call("mcp_oauth_start", { scope: team, name: "docs", hubUrl: "https://elsewhere.example", returnTo: APP }, owner)).redirectUri).toBe("https://elsewhere.example/oauth/callback");
+});
+
+test("two sign-ins at once each finish for their own device", async () => {
+  const l = lab();
+  await docs(l, "one");
+  await docs(l, "two");
+  const bo = other(l, "k2", "p_bbbbbbbb");
+  const one = stateOf(await l.call("mcp_oauth_start", { scope: team, name: "one", hubUrl: HUB, returnTo: APP }));
+  const two = stateOf(await l.call("mcp_oauth_start", { scope: team, name: "two", hubUrl: HUB, returnTo: "http://127.0.0.1:53222/r/two" }, bo));
+  expect((await sentBack(l, two)).to!.href).toBe(`http://127.0.0.1:53222/r/two?state=${two}&code=c-1`);
+  await expect(l.call("oauth_finish", { returned: `?state=${two}&code=c-1` })).rejects.toMatchObject({ code: "forbidden" });
+  await expect(l.call("oauth_finish", { returned: `?state=${one}&code=c-1` }, bo)).rejects.toMatchObject({ code: "forbidden" });
+  expect(await l.call("oauth_finish", { returned: `?state=${two}&code=c-1` }, bo)).toMatchObject({ ok: true, title: "Signed in to two" });
+  expect(await comeBack(l, one)).toMatchObject({ ok: true, title: "Signed in to one" });
+  expect(mcpServers(l.hub).get(team, "one")!.oauth?.status).toBe("connected");
+  expect(mcpServers(l.hub).get(team, "two")!.oauth?.status).toBe("connected");
+});
+
+test("an app that names no address of its own is told to update, and an older sign-in starts again", async () => {
+  const l = lab();
+  await docs(l);
+  const traded = svc.seen.tokens.length;
+  await expect(l.call("mcp_oauth_start", { scope: team, name: "docs", hubUrl: HUB })).rejects.toMatchObject({ code: "invalid", fix: "Update fleetd, then sign in again." });
+  for (const returnTo of ["http://example.com:53111/r/one", "https://127.0.0.1:53111/r/one", "http://127.0.0.1/r/one", "http://localhost:53111/r/one", "http://127.0.0.1:53111/r/one?x=1", "http://a@127.0.0.1:53111/r"]) {
+    await expect(l.call("mcp_oauth_start", { scope: team, name: "docs", hubUrl: HUB, returnTo })).rejects.toMatchObject({ code: "invalid" });
+  }
+  expect(getRow(l.hub, team, "docs")?.record.pending).toBeUndefined();
+  // One opened before the hub was updated says nothing of who opened it: its return trades nothing.
+  const st = stateOf(await l.call("mcp_oauth_start", { scope: team, name: "docs", hubUrl: HUB, returnTo: APP }));
+  const row = getRow(l.hub, team, "docs")!;
+  expect(row.record.pending).toMatchObject({ by: "k", returnTo: APP });
+  const { client, verifier, startedMs } = row.record.pending!;
+  putRow(l.hub, { ...row, record: { ...row.record, pending: { client, verifier, startedMs } } });
+  const { res } = await sentBack(l, st);
+  expect(res.status).toBe(400);
+  expect(await res.text()).toContain("Start it again from fleetd");
+  expect(await l.call("oauth_finish", { returned: `?state=${st}&code=c-1` })).toMatchObject({ ok: false, text: expect.stringContaining("older fleetd") });
+  expect(svc.seen.tokens.length).toBe(traded);
+  // Started again, it finishes.
+  expect(await comeBack(l, stateOf(await l.call("mcp_oauth_start", { scope: team, name: "docs", hubUrl: HUB, returnTo: APP })))).toMatchObject({ ok: true });
+});
+
+test("a sign-in whose browser never reaches the app that started it says so, and starts again", async () => {
+  const l = lab();
+  await docs(l);
+  const st = stateOf(await l.call("mcp_oauth_start", { scope: team, name: "docs", hubUrl: HUB, returnTo: APP }));
+  await renewDue(l.hub);
+  expect(mcpServers(l.hub).get(team, "docs")!.oauth).toMatchObject({ signingIn: true });
+  await sentBack(l, st);
+  l.tick(30_000);
+  await renewDue(l.hub);
+  expect(mcpServers(l.hub).get(team, "docs")!.oauth).toMatchObject({ signingIn: true });
+  l.tick(31_000);
+  await renewDue(l.hub);
+  expect(mcpServers(l.hub).get(team, "docs")!.oauth).toMatchObject({ status: "signed_out", signingIn: false, problem: expect.stringContaining("didn't finish") });
+  expect(await l.call("oauth_finish", { returned: `?state=${st}&code=c-1` })).toMatchObject({ ok: false });
+  expect(getRow(l.hub, team, "docs")?.access).toBeUndefined();
+  expect(await comeBack(l, stateOf(await l.call("mcp_oauth_start", { scope: team, name: "docs", hubUrl: HUB, returnTo: APP })))).toMatchObject({ ok: true });
+});
+
 /** A project's "docs" server, signed in through the fake service: its token is on the machine. */
 async function signedIn(l: ReturnType<typeof lab>) {
   await l.call("mcp_server_set", {
@@ -303,9 +447,9 @@ async function signedIn(l: ReturnType<typeof lab>) {
     roles: { lead: true, writers: true, reviewers: true },
     transport: { type: "http", url: `${svc.base}/mcp` },
   });
-  const started = await l.call("mcp_oauth_start", { scope, name: "docs", hubUrl: "http://127.0.0.1:4795" });
+  const started = await l.call("mcp_oauth_start", { scope, name: "docs", hubUrl: "http://127.0.0.1:4795", returnTo: APP });
   const st = new URL(started.authorizeUrl as string).searchParams.get("state")!;
-  await oauthCallback(new Request(`http://127.0.0.1:4795/oauth/callback?state=${st}&code=c-1`), { hub: l.hub } as never);
+  await comeBack(l, st);
   expect(mcpServers(l.hub).get(team, "docs")!.oauth?.status).toBe("connected");
 }
 
@@ -343,11 +487,11 @@ test("an agent's relay has a turned-away token renewed, and one that renewing ca
 test("a bot's server signs the team in: Connect from an older app, on a bot, ends as the team's", async () => {
   const l = lab();
   await l.call("mcp_server_set", { scope, name: "paper", enabled: true, roles: { lead: true, writers: true, reviewers: true }, transport: { type: "http", url: `${svc.base}/mcp` }, env: [], headers: [] });
-  const started = await l.call("mcp_oauth_start", { scope, name: "paper", hubUrl: "http://127.0.0.1:4795" });
+  const started = await l.call("mcp_oauth_start", { scope, name: "paper", hubUrl: "http://127.0.0.1:4795", returnTo: APP });
   expect(started.scope).toEqual(team);
   expect(mcpServers(l.hub).get(scope, "paper")).toBeUndefined();
   const st = new URL(started.authorizeUrl as string).searchParams.get("state")!;
-  await oauthCallback(new Request(`http://127.0.0.1:4795/oauth/callback?state=${st}&code=c-1`), { hub: l.hub } as never);
+  await comeBack(l, st);
   expect(mcpServers(l.hub).get(team, "paper")!.oauth?.status).toBe("connected");
   // The app still asking for it as the bot's reaches the team's.
   expect(((await l.call("mcp_server_test", { scope, name: "paper" })).result as { tools: unknown[] }).tools.length).toBeGreaterThan(0);

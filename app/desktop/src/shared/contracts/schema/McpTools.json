@@ -8246,6 +8246,13 @@
           "minLength": 1,
           "pattern": "^[^\\r\\n]*$",
           "type": "string"
+        },
+        "returnTo": {
+          "description": "Where this app listens on its own computer, `http://127.0.0.1:<port>/<path>`: a self-hosted hub sends the browser\non to it, and the app finishes with `oauth_finish`. A self-hosted hub refuses a start without one.",
+          "maxLength": 200,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
         }
       },
       "type": "object"
@@ -10542,6 +10549,13 @@
           "$ref": "defs.json#/$defs/McpServerName",
           "description": "A saved HTTP or SSE server of a project."
         },
+        "returnTo": {
+          "description": "Where this app listens on its own computer, `http://127.0.0.1:<port>/<path>`: a self-hosted hub sends the browser\non to it, and the app finishes with `oauth_finish`. A self-hosted hub refuses a start without one.",
+          "maxLength": 200,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
         "scope": {
           "$ref": "#/$defs/McpScope"
         }
@@ -10579,6 +10593,49 @@
       },
       "required": [
         "redirectUri"
+      ],
+      "type": "object"
+    },
+    "OauthFinishInput": {
+      "properties": {
+        "returned": {
+          "description": "The query the browser came to the app's `returnTo` with, as it is: the sign-in's state and what the service gave.",
+          "maxLength": 8192,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "returned"
+      ],
+      "type": "object"
+    },
+    "OauthFinishOutput": {
+      "properties": {
+        "next": {
+          "type": "string"
+        },
+        "ok": {
+          "description": "The sign-in finished and the connection is signed in.",
+          "type": "boolean"
+        },
+        "text": {
+          "description": "What the browser's tab says, in one line.",
+          "type": "string"
+        },
+        "title": {
+          "description": "The tab's heading.",
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ok",
+        "title",
+        "text"
       ],
       "type": "object"
     },
@@ -11737,6 +11794,12 @@
         },
         "mcp_oauth_start.output": {
           "$ref": "#/$defs/McpOauthStartOutput"
+        },
+        "oauth_finish.input": {
+          "$ref": "#/$defs/OauthFinishInput"
+        },
+        "oauth_finish.output": {
+          "$ref": "#/$defs/OauthFinishOutput"
         },
         "mcp_server_remove.input": {
           "$ref": "#/$defs/McpServerRemoveInput"
@@ -12944,6 +13007,8 @@
         "machine_roles_set.output",
         "mcp_oauth_start.input",
         "mcp_oauth_start.output",
+        "oauth_finish.input",
+        "oauth_finish.output",
         "mcp_server_remove.input",
         "mcp_server_remove.output",
         "mcp_server_set.input",

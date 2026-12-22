@@ -28,7 +28,7 @@ from websockets.asyncio.client import ClientConnection
 from websockets.exceptions import ConnectionClosed
 from websockets.sync.server import serve
 
-from bench_duplex import Bridge, FAILURES, RTO_MAX, TCP_RTO_MAX_MS, cap_retries
+from bench_duplex import Bridge, FAILURES, RTO_MAX, TCP_RTO_MAX_MS, USER_TIMEOUT, cap_retries
 import bench_lifecycle_rounds as rounds
 from bench_model_http import ChatResponse, ERROR_LIMIT, ModelResponse, clean, dump, validate
 
@@ -1058,8 +1058,76 @@ class Link:
             end.close()
 
 
+class Loss:
+    """Total packet loss both ways: the kernel drops whatever arrives below a socket's minimum TTL."""
+
+    def __init__(self, *socks):
+        self.socks = [socket.fromfd(sock.fileno(), socket.AF_INET, socket.SOCK_STREAM) for sock in socks]
+
+    def drop(self, on):
+        for sock in self.socks:
+            sock.setsockopt(socket.IPPROTO_IP, 21, 255 if on else 0)  # IP_MINTTL, linux/in.h
+
+    def close(self):
+        for sock in self.socks:
+            sock.close()
+
+
 class PauseTest(unittest.TestCase):
-    """Real pauses, all at once: about 35 s together."""
+    """Real pauses and losses: about 30 s for each test."""
+
+    def lose(self, mode, seconds):
+        """How long the bridge had heard nothing when it heard again, or when it broke, and which it was."""
+        relay = RelayTest()
+        try:
+            relay.setUp()
+            relay.limit, relay.mode = 60, mode
+            silence = lambda: time.monotonic() - min(relay.bridge.peer, relay.bridge.local)
+            broken = []
+            relay.stopped.set = lambda: (broken.append(silence()), threading.Event.set(relay.stopped))
+            relay.start()
+            bridge, far = relay.bridge, relay.ws.socket
+            # The relay's end, as the contract asks of it.
+            cap_retries(far)
+            far.setsockopt(socket.IPPROTO_TCP, socket.TCP_USER_TIMEOUT, USER_TIMEOUT)
+            loss = Loss(bridge.ws.transport.get_extra_info('socket'), far)
+            relay.addCleanup(loss.close)
+            # Just before a heartbeat: the longest silence, and the most retries, for a loss this long.
+            beat = bridge.local
+            while bridge.local == beat:
+                time.sleep(0.005)
+            time.sleep(0.85)
+            heard = bridge.peer
+            loss.drop(True)
+            relay.addCleanup(loss.drop, False)
+            if relay.stopped.wait(seconds):
+                return 'broken', broken[0]
+            loss.drop(False)
+            while bridge.peer == heard and not broken:
+                time.sleep(0.005)
+            if broken:
+                return 'broken', broken[0]
+            silent = bridge.peer - heard
+            time.sleep(1.5)
+            bridge.fence()
+            bridge.drain(relay.empty())
+            return 'whole', silent
+        finally:
+            relay.doCleanups()
+
+    def test_the_silence_limit_ends_a_lost_connection_and_never_the_kernel(self):
+        with socket.socket() as probe:
+            if not cap_retries(probe):
+                self.skipTest('needs Linux 6.15 for the retry cap')
+        cases = [(mode, seconds) for mode in ('native', 'lifecycle') for seconds in (26.5, 40)]
+        with ThreadPoolExecutor(len(cases)) as pool:
+            ends = dict(zip(cases, pool.map(lambda case: self.lose(*case), cases)))
+        for (mode, seconds), (end, silent) in ends.items():
+            with self.subTest(mode=mode, seconds=seconds, silent=silent):
+                self.assertEqual(end, 'whole' if seconds < 30 else 'broken')
+                if end == 'broken':
+                    self.assertGreaterEqual(silent, 30)
+                    self.assertLess(silent, 31)
 
     def pause(self, seconds, when):
         relay = RelayTest()
