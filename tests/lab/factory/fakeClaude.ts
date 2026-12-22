@@ -7,7 +7,8 @@
 // sends with partial messages), a few paragraphs of its own when replies.json has none. Claude overloaded, as the recorded 529s are: a `lab-overloaded: <s>` line retries
 // that many seconds (an `api_retry` 529 every 5 s) before the turn goes on. A lab that wants replies of its own (the phone lab's chats) writes replies.json in
 // its run dir (FLEETD_LAB_DIR, which kit.ts's wrapper sets): `[[needle, reply], …]`, the first whose needle the message
-// holds answers it instead of `lab-ok`. Every user message is filed in the session file claude would write, so
+// holds answers it instead of `lab-ok`. A person who asks for a new bot (askedBot.ts) gets the real thing: the lead
+// calls `project_propose`, so its card, and what its buttons do, are the hub's own. Every user message is filed in the session file claude would write, so
 // scenarios read what an agent was told (its brief, a lead's digest, a recovery note) as for the real claude.
 //
 // usage (from the `claude` wrapper kit.ts writes): node fakeClaude.ts <claude args…>
@@ -18,6 +19,7 @@ import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 import { leadIn } from "../harness.ts";
+import { askedBot } from "./askedBot.ts";
 
 type Msg = Record<string, any>;
 
@@ -228,6 +230,8 @@ const turn = async (msg: Msg) => {
       fs.renameSync(`${result}.tmp`, result);
     }
   }
+  const bot = canned === undefined ? askedBot(text) : undefined;
+  const proposed = bot === undefined ? undefined : leadIn(cwd, process.env)("project_propose", bot);
   const slowMs = Number(/^lab-slow: (\d+)$/mu.exec(text)?.[1] ?? 0);
   const streamMs = Number(/^lab-stream: (\d+)$/mu.exec(text)?.[1] ?? 0);
   for (const [i, command] of commands.entries()) {
@@ -257,7 +261,8 @@ const turn = async (msg: Msg) => {
   if (plan === "lab-offline-0" || plan === "lab-offline-1") {
     out({ type: "rate_limit_event", rate_limit_info: { status: "allowed", rateLimitType: "five_hour", utilization: plan === "lab-offline-0" ? 0.63 : 0.38 }, session_id: sessionId, uuid: randomUUID() });
   }
-  const reply = canned ?? (streamMs > 0 ? STREAMED : "lab-ok");
+  const proposal = proposed === undefined ? undefined : proposed.code === 0 ? `Here's ${bot!.title}. Create it when you're ready.` : proposed.text;
+  const reply = canned ?? proposal ?? (streamMs > 0 ? STREAMED : "lab-ok");
   const messageId = streamMs > 0 ? await stream(reply, streamMs, userUuid) : undefined;
   if (interrupted) {
     result(userUuid, startedMs, null, true);
