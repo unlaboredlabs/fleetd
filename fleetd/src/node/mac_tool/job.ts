@@ -4,11 +4,40 @@
 // sends its command line and the values to mask on stdin, never on disk. It copies what the job says into the log,
 // masked and capped, and writes the job's exit code to `end` as the job ends; the node reads both, this node or the
 // next one (host.ts `adoptJobs`). Imports only what it uses: one runs per job.
-import { closeSync, openSync, renameSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, lstatSync, openSync, realpathSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { basename, dirname } from "node:path";
 import type { MacEnv } from "./protocol.ts";
 
-/** What the node sends on stdin. */
-export type JobSpec = { argv: string[]; cwd: string; named: MacEnv[]; logMax: number };
+/** What an `rm` names, and its -r and -f. */
+export type Rm = { paths: string[]; recursive: boolean; force: boolean };
+/** What the node sends on stdin. `remove`: in place of `argv`, full paths to delete, each only inside `root`. */
+export type JobSpec = { argv: string[]; cwd: string; named: MacEnv[]; logMax: number; remove?: Rm & { root: string } };
+
+/** Goes into the folder that holds `path` and gives the name to delete there; throws when that folder isn't `root` or in
+ * it. The process then stays in the very folder checked, so a link put in its place later leads nowhere else. */
+export function enterOwn(root: string, path: string): string {
+  process.chdir(dirname(path));
+  if (!`${process.cwd()}/`.startsWith(`${realpathSync(root)}/`)) throw new Error("it isn't in your own folder on the Mac, so it was left alone");
+  return `./${basename(path)}`;
+}
+
+/** Deletes what `rm` names without a shell, a link as itself, and with a last slash only a folder; the exit code, as
+ * `rm` gives it. */
+function removeOwn({ root, paths, recursive, force }: Rm & { root: string }, say: (text: string) => void): number {
+  let code = 0;
+  for (const path of paths) {
+    try {
+      const name = enterOwn(root, path);
+      if (path.endsWith("/") && !lstatSync(name).isDirectory()) throw new Error("it isn't a folder, so it was left alone");
+      rmSync(name, { recursive, force });
+    } catch (e) {
+      if (force && (e as { code?: string }).code === "ENOENT") continue;
+      say(`rm: ${path}: ${(e as Error).message}\n`);
+      code = 1;
+    }
+  }
+  return code;
+}
 
 /** Masks the values the agent sent along with its job in what the job logs. */
 export function masker(named: MacEnv[]): (text: string) => string {
@@ -50,7 +79,8 @@ export async function main(argv: string[]): Promise<number> {
   }
   const spec = JSON.parse(await new Response(Bun.stdin.stream()).text()) as JobSpec;
   // `mac kill` signals the job's whole group, this process too: the job takes the signal, and this stays to keep its end.
-  for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.on(sig, () => {});
+  // A delete is this process itself, and ends with it.
+  if (!spec.remove) for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.on(sig, () => {});
   const fd = openSync(log, "a");
   const mask = masker(spec.named);
   const write = capped(spec.logMax, (bytes) => {
@@ -61,7 +91,8 @@ export async function main(argv: string[]): Promise<number> {
     }
   });
   let code: number;
-  try {
+  if (spec.remove) code = removeOwn(spec.remove, write);
+  else try {
     const child = Bun.spawn(spec.argv, { cwd: spec.cwd, env: process.env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
     const copy = async (stream: ReadableStream<Uint8Array>) => {
       const decoder = new TextDecoder();
