@@ -24,7 +24,7 @@ const boxes = (ids: string, first = "") =>
   Array.from({ length: 6 }, (_, i) => `<input id=${ids}${i} class=digit type=tel maxlength=1 aria-label="Digit ${i + 1}" ${i === 0 ? first : "autocomplete=off"}>`).join("");
 
 /** The code site on 127.0.0.1: `/` shows the six boxes, `/later` nothing yet, `/login` a username and password form
- * above them (its submit kept in `logins`, the page staying), `/around` a postcode field (what is typed there counted
+ * above them (its submit kept in `logins`, the page staying), `/loginonly` that form alone, `/around` a postcode field (what is typed there counted
  * in `wrong`) around a frame of `/`. Its script does what such pages do: a typed box moves the cursor to the next, and
  * the sixth digit sends the code (kept in `sent`). */
 function codeSite(first = "") {
@@ -57,8 +57,8 @@ function codeSite(first = "") {
       // A page opened again (`?again`) says so in its title, which a sealed session still lets its driver read.
       const html = (body: string) => new Response(`<html><head><title>Code${new URL(req.url).search ? " again" : ""}</title></head><body>${body}<script>${script}</script></body></html>`, { headers: { "content-type": "text/html" } });
       if (path === "/around") return html(`<h1>Your account</h1><input id=postcode name=postcode autocomplete=postal-code><iframe src="/" onload="document.title='Embedded'"></iframe>`);
-      const login = path === "/login" ? "<form><input id=user name=user autocomplete=username><input id=pass name=pass type=password><button>Sign in</button></form>" : "";
-      const stage = path === "/later" ? "<p>One moment</p>" : boxes("char", first);
+      const login = path.startsWith("/login") ? "<form><input id=user name=user autocomplete=username><input id=pass name=pass type=password><button>Sign in</button></form>" : "";
+      const stage = path === "/later" ? "<p>One moment</p>" : path === "/loginonly" ? "" : boxes("char", first);
       return html(`<h1>Two-factor authentication</h1>${login}<div id=stage>${stage}</div>`);
     },
   });
@@ -300,6 +300,50 @@ test.skipIf(!chrome)("a workspace that reads no held answer is told the code was
   await d.ok("Page.navigate", { url: `${site}/` }, page);
   await d.until(page, "document.querySelectorAll('.digit').length", 6);
   const filled = await give("Q1", CODE, {}, false);
+  expect(filled.error).toBeUndefined();
+  await eventually(() => sent.length > 0);
+  expect(sent).toEqual([CODE]);
+});
+
+test.skipIf(!chrome)("a login the site turned down after its code was held: the agent asks for the whole form again, and the person is asked, the old code dropped", async () => {
+  const { site, sent, logins } = codeSite();
+  const { r, d, page, opened, give } = await onPage(`${site}/login`);
+  await d.until(page, "document.title", "Code");
+  const ask = { site: SITE, username: "#user", password: "#pass", otp: "#char0", why: "the release" };
+  expect((await r.call("request_sign_in", ask)).result!.requestId).toBe("Q1");
+  await d.evaluate(page, "hide()");
+  const kept = await give("Q1", CODE, { username: "ada", password: "wrong-password" });
+  expect(kept.held).toBeDefined();
+  // The site shows its login form again, and no code field.
+  await d.ok("Page.navigate", { url: `${site}/loginonly?again` }, page);
+  await d.until(page, "document.title", "Code again");
+  const again = await r.call("request_sign_in", ask);
+  expect(again.error).toBeUndefined();
+  expect(again.result!.requestId).toBe("Q2");
+  expect(opened.length).toBe(2);
+  // Nothing of the first card is held any more: the next ask is the person's too.
+  expect((await r.call("request_sign_in", { site: SITE, username: "#user", why: "the release" })).result!.requestId).toBe("Q3");
+  expect(logins.length).toBe(1);
+  expect(sent).toEqual([]);
+});
+
+test.skipIf(!chrome)("a workspace that reads no held answer is not told a form filled whose code no page took: refused, the form left open", async () => {
+  const { site, sent, logins } = codeSite();
+  const { r, d, page, give } = await onPage(`${site}/login`);
+  await d.until(page, "document.title", "Code");
+  expect((await r.call("request_sign_in", { site: SITE, username: "#user", password: "#pass", otp: "#char0", why: "the release" })).result!.requestId).toBe("Q1");
+  await d.evaluate(page, "hide()");
+  const login = { username: "ada", password: "not-a-real-password" };
+  expect(await give("Q1", CODE, login, false)).toEqual({
+    id: "d-Q1",
+    error: "not filled: the username and password went in and the form was sent, but no page then showed a field for the one-time code",
+  } as never);
+  expect(logins.length).toBe(1);
+  expect(sent).toEqual([]);
+  // The person's next submit fills what the page shows by then, the code with it.
+  await d.ok("Page.navigate", { url: `${site}/login?again` }, page);
+  await d.until(page, "document.title", "Code again");
+  const filled = await give("Q1", CODE, login, false);
   expect(filled.error).toBeUndefined();
   await eventually(() => sent.length > 0);
   expect(sent).toEqual([CODE]);

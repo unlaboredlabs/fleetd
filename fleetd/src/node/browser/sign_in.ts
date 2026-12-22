@@ -48,7 +48,17 @@ export async function requestSignIn(broker: Broker, thread: string, call: Record
   // What the person gave for these already, held since the page couldn't take it: filled now, each field found as a
   // delivery finds it (the selector, else the hints), so a page that drew its fields again since still takes it.
   const kept = heldFor(broker, session, domain, fields);
-  if (kept) return fillHeld(broker, session, kept[0], kept[1], fields.filter((f) => kept[1].held.values[f] !== undefined), targets);
+  if (kept) {
+    const [key, waiting] = kept;
+    const have = fields.filter((f) => waiting.held.values[f] !== undefined);
+    // All that is asked, or the part of it the page shows a field for now (a code, its page come since the password
+    // went in): filled. A held part the page shows no field for is of a sign-in the site turned down, its login form
+    // back: dropped, and the person is asked for the whole form anew.
+    if (have.length === fields.length || Object.keys((await nextPage(session, domain, have, targets, true, FIRST_WAIT_MS, undefined)).found).length > 0) {
+      return fillHeld(broker, session, key, waiting, have, targets);
+    }
+    broker.waiting.delete(key);
+  }
   const { found: shown, off } = await nextPage(session, domain, fields, targets, false, FIRST_WAIT_MS, undefined);
   if (session.control() === "human") throw new ToolError("invalid", PAUSED, "ask once they hand it back");
   if (off) throw new ToolError("forbidden", `Not asked: ${off}.`, "open the sign-in page first, then ask with its own domain");
@@ -87,7 +97,8 @@ export async function requestSignIn(broker: Broker, thread: string, call: Record
 
 /** What the session holds of the person's for one of `fields` at least on `domain`, not yet typed in (`Held`): its key
  * and its request. A form of which only the code is held is found by a call that names the whole form again, and by
- * one that names the code alone. What ran out of time goes here. */
+ * one that names the code alone; the caller fills a part only on a page that shows it. What ran out of time goes
+ * here. */
 function heldFor(broker: Broker, session: Session, domain: string, fields: Field[]): [string, Waiting & { held: Held }] | undefined {
   for (const [key, w] of broker.waiting) {
     if (!key.startsWith(`${session.id}/`) || !w.held) continue;
@@ -200,33 +211,33 @@ export async function deliverSignIn(
   }
   const part = typed || fault?.typed === true;
   if (fault && !part) session.credentialsFilled -= order.length;
-  if (fault && frame.hold !== true) {
-    // A workspace that reads no `held`: given back, so the person can submit it again; a field typed in already is
-    // typed over.
-    giveBack();
-    session.hold(undefined);
-    broker.filledMeta(session);
-    const why = session.scrub().text(fault.message);
-    console.warn(`browser ${session.id}: sign-in ${waiting.requestId} on ${waiting.domain} not filled: ${why}`);
-    return fail(`not filled: ${why}`);
-  }
   // What no page took: after a fault, all but the pages already sent (a field typed in is typed over); else the
   // fields no page showed after the last one filled (a code, its page not come in time after the password's).
   const rest = fault ? order.filter((f) => !sent.includes(f)) : did!.left;
-  if ((fault || rest.length > 0) && frame.hold === true) {
+  const the = (fields: Field[]) => `the ${fields.map((f) => SAID[f]).join(" and ")}`;
+  const unsent = fault
+    ? undefined
+    : rest.length > 0
+      ? `${the(did!.pages.flat())} went in and the form was sent, but no page then showed a field for ${the(rest)}${did!.off ? ` (${did!.off})` : ""}`
+      : undefined;
+  if (frame.hold !== true && (fault || unsent)) {
+    // A workspace that reads no `held`: given back, so the person can submit it again; a field typed in already is
+    // typed over, and a page that shows only the code by then takes the code alone. Never a fingerprint, which it
+    // would read as all of it filled.
+    giveBack();
+    session.hold(undefined);
+    broker.filledMeta(session);
+    const why = session.scrub().text(fault?.message ?? unsent!);
+    console.warn(`browser ${session.id}: sign-in ${waiting.requestId} on ${waiting.domain} not filled: ${why}`);
+    return fail(`not filled: ${why}`);
+  }
+  if (fault || unsent) {
     // Never back to the person to type again: held for the agent, which the hub wakes with why.
     const held = Object.fromEntries(rest.map((f) => [f, values[f]!]));
     broker.waiting.set(key, { ...waiting, held: { values: held, fingerprint, until: Date.now() + HELD_MS } });
     session.holdForAnswer(HELD_MS);
     broker.filledMeta(session);
-    const the = (fields: Field[]) => `the ${fields.map((f) => SAID[f]).join(" and ")}`;
-    const why = session.scrub().text(
-      fault
-        ? part
-          ? `it may be in the page, but ${fault.message}`
-          : fault.message
-        : `${the(did!.pages.flat())} went in and the form was sent, but no page then showed a field for ${the(rest)}${did!.off ? ` (${did!.off})` : ""}`,
-    );
+    const why = session.scrub().text(fault ? (part ? `it may be in the page, but ${fault.message}` : fault.message) : unsent!);
     console.warn(`browser ${session.id}: sign-in ${waiting.requestId} on ${waiting.domain} not filled, held for its agent: ${why}`);
     if (did && !fault) {
       void broker.report(session, "live");
