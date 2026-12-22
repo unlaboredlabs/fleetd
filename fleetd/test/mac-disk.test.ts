@@ -797,6 +797,27 @@ test("a build still short after the sweep is told what holds the space", async (
   expect(existsSync(host.holdersFile)).toBe(false);
 });
 
+test("mac kill just before the relay starts a build prevents it from running", async () => {
+  const { home } = mac();
+  // Send the same group signal as the host at the last instant before the command joins the group.
+  const relay = Bun.spawn([process.execPath, "-e", `
+    import { main } from ${JSON.stringify(join(import.meta.dir, "../src/node/mac_tool/job.ts"))};
+    const spawn = Bun.spawn;
+    Bun.spawn = (...args) => {
+      process.kill(-process.pid, "SIGTERM");
+      return spawn(...args);
+    };
+    process.exit(await main(["build.log", "build.end"]));
+  `], {
+    cwd: home,
+    detached: true,
+    stdin: new Blob([JSON.stringify({ argv: ["touch", "started"], cwd: home, named: [], logMax: 1024 })]),
+  });
+  await relay.exited;
+  expect(existsSync(join(home, "started"))).toBe(false);
+  expect(relay.signalCode).toBe("SIGTERM");
+});
+
 test("an ended task's leftover background job is stopped and its folder removed once it has been quiet an hour", async () => {
   const { host, root } = mac();
   const agent = host.agent(caller("T1"));
