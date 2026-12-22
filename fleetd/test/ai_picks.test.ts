@@ -312,6 +312,7 @@ test("Settings › AI's switches: only models switched on feed the pickers, the 
   expect(claude).toMatchObject({ connected: true, source: "fallback" });
   expect(claude.models.filter((m) => m.enabled).map((m) => m.id)).toEqual(["claude-opus-5-6", "claude-opus-5-5", "claude-fable-5-2"]);
   expect(claude.models.map((m) => m.id)).toContain("claude-sonnet-5-5");
+  expect(claude.models.find((m) => m.id === "claude-mythos-5-2")).toMatchObject({ name: "Mythos 5.2", enabled: false });
   expect(listed.companies.find((c) => c.company === "google")!.models.filter((m) => m.enabled).map((m) => m.id)).toEqual(["gemini-4-neon"]);
   // Each company's newest flagship starts on too, so a connected OpenAI keeps its review council reviewer; and a newer
   // version that took an older model's row (GPT-6.3 Astra, GPT-6.2 Astra's), so it is pickable at once.

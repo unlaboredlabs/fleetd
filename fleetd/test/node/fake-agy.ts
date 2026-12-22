@@ -17,9 +17,10 @@
 import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { keptFile, keptText } from "../../src/shared/share_kept.ts";
+import { agentInfo, configOptions as CONFIG } from "../fixtures/agy-1.6.2-session.json";
 
 if (process.argv[2] === "--version") {
-  process.stdout.write("1.5.14\n");
+  process.stdout.write(`${agentInfo.version}\n`);
   process.exit(0);
 }
 // What it was started with, for the node's launch test: $AGY_START gets its argv and environment.
@@ -45,10 +46,6 @@ const update = (sessionId: string, u: Record<string, unknown>) => write({ jsonrp
 const reply = (id: unknown, result: unknown) => write({ jsonrpc: "2.0", id, result });
 const refuse = (id: unknown, code: number, message: string) => write({ jsonrpc: "2.0", id, error: { code, message } });
 
-const CONFIG = [
-  { id: "model", category: "model", type: "select", currentValue: "gemini-4-neon", options: [{ value: "gemini-4-neon" }, { value: "gemini-4-argon" }] },
-  { id: "thought_level", category: "thought_level", type: "select", currentValue: "high", options: [{ value: "low" }, { value: "medium" }, { value: "high" }, { value: "xhigh" }] },
-];
 let model = CONFIG[0]!.currentValue;
 let setting = 0;
 const overlap = (method: string) => {
@@ -175,7 +172,7 @@ if (!process.argv.includes("--login")) process.stdin.on("data", (chunk: Buffer) 
     }
     switch (m.method) {
       case "initialize":
-        reply(m.id, { protocolVersion: 1, agentInfo: { name: "Antigravity ACP Server", version: "1.5.14" }, agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } } });
+        reply(m.id, { protocolVersion: 1, agentInfo, agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } } });
         break;
       case "authenticate":
         if (p.methodId === "oauth-personal" && process.env.AGY_SIGNIN && existsSync(process.env.AGY_SIGNIN)) reply(m.id, { _meta: { antigravity: { tier: { name: "Google AI Pro" } } } });

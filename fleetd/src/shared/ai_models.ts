@@ -56,7 +56,7 @@ const TIER_RANK: Record<Tier, number> = { strongest: 0, strong: 1, fast: 2, fast
 /** How strong a family is, by the word in its id. First match wins. */
 const FAMILIES: readonly { word: RegExp; tier: Tier }[] = [
   { word: /opus/u, tier: "strongest" },
-  { word: /fable/u, tier: "strong" },
+  { word: /fable|mythos/u, tier: "strong" },
   { word: /sonnet/u, tier: "fast" },
   { word: /haiku/u, tier: "fastest" },
   { word: /neon/u, tier: "strongest" },
@@ -99,6 +99,7 @@ const CURRENT: readonly Entry[] = [
   entry("claude-opus-5-6", "Opus 5.6", "claude"),
   entry("claude-opus-5-5", "Opus 5.5", "claude", CLAUDE_FAST),
   entry("claude-fable-5-2", "Fable 5.2", "claude"),
+  entry("claude-mythos-5-2", "Mythos 5.2", "claude"),
   entry("claude-sonnet-5-6", "Sonnet 5.6", "claude"),
   entry("claude-sonnet-5-5", "Sonnet 5.5", "claude"),
   entry("claude-haiku-5-5", "Haiku 5.5", "claude"),

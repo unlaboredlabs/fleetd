@@ -4,7 +4,7 @@
 // or one a person installed themselves (npm, Homebrew, ~/.local/bin), so a session can't drift to another version, and
 // fleetd never writes over, updates or removes theirs, nor reads their ~/.codex.
 //
-// Installs stage in a directory of their own and land with one rename, so a session never starts a half-written binary
+// Installs stage in a directory of their own and land the tool host before Codex, so a session never starts a half-written binary
 // and two installs at once (two nodes on one machine, two sessions starting together) both end on the same verified
 // file. A pin's move installs beside the old one: a session still running the old binary keeps it.
 import { createHash, randomBytes } from "node:crypto";
@@ -25,6 +25,7 @@ const STAGING = ".staging-";
 export const installRoot = () => join(fleetdDir(), "codex");
 /** The pinned copy's path under `root`. */
 export const pinnedPath = (root = installRoot()) => join(root, TESTED, "codex");
+const hostPath = (root: string) => join(root, TESTED, "codex-code-mode-host");
 
 /** Whether `codex --version`'s output is the pinned release's. */
 export const versionOk = (printed: string) => printed.trim() === VERSION_LINE;
@@ -66,12 +67,13 @@ const fetchBytes: Fetch = async (url) => {
 };
 
 /** The release's facts install checks; tests stand in their own archive. */
-export type Release = {
+type Archive = {
   url: (triple: string) => string;
   member: (triple: string) => string;
   sha256: Readonly<Record<string, string>>;
   binarySha256: Readonly<Record<string, string>>;
 };
+export type Release = Archive & { codeModeHost: Archive };
 
 /** This machine's release name, or why it has none. */
 function thisPlatform(): string {
@@ -99,35 +101,39 @@ function sweepStaging(root: string, now: number) {
   }
 }
 
-/** Installs the pinned Codex at `pinnedPath(root)`: this machine's release downloaded, its archive's sha256 checked, its
- * binary unpacked into a staging directory, its sha256 checked and its version run, then renamed into place. Answers the
- * binary's path; throws why, leaving whatever was there before. */
-export async function installCodex(get: Fetch = fetchBytes, root = installRoot(), release: Release = RELEASE, triple = thisPlatform()): Promise<string> {
+async function unpack(get: Fetch, staged: string, release: Archive, triple: string): Promise<string> {
   const sum = release.sha256[triple];
   const binarySum = release.binarySha256[triple];
   if (!sum || !binarySum) throw new Error(`Codex ${TESTED} has no release for ${triple}`);
   const payload = await get(release.url(triple));
   if (createHash("sha256").update(payload).digest("hex") !== sum) throw new Error(`the Codex ${TESTED} download doesn't match its checksum`);
+  const member = release.member(triple);
+  const archive = join(staged, `${member}.tar.gz`);
+  writeFileSync(archive, payload);
+  const tar = Bun.spawnSync(["tar", "-xzf", archive, "-C", staged, member], { stdout: "ignore", stderr: "pipe" });
+  if (tar.exitCode !== 0) throw new Error(`unpacking Codex failed: ${tar.stderr.toString().trim()}`);
+  const unpacked = join(staged, member);
+  if (!existsSync(unpacked) || !statSync(unpacked).isFile()) throw new Error(`the Codex download holds no \`${member}\``);
+  if ((await sha256File(unpacked)) !== binarySum) throw new Error(`the Codex binary in the download doesn't match its checksum`);
+  chmodSync(unpacked, 0o755);
+  return unpacked;
+}
+
+export async function installCodex(get: Fetch = fetchBytes, root = installRoot(), release: Release = RELEASE, triple = thisPlatform()): Promise<string> {
   mkdirSync(root, { recursive: true });
   sweepStaging(root, Date.now());
   const staged = join(root, `${STAGING}${process.pid}-${randomBytes(4).toString("hex")}`);
   mkdirSync(staged);
   try {
-    const archive = join(staged, "codex.tar.gz");
-    writeFileSync(archive, payload);
-    const member = release.member(triple);
-    const tar = Bun.spawnSync(["tar", "-xzf", archive, "-C", staged, member], { stdout: "ignore", stderr: "pipe" });
-    if (tar.exitCode !== 0) throw new Error(`unpacking Codex failed: ${tar.stderr.toString().trim()}`);
-    const unpacked = join(staged, member);
-    if (!existsSync(unpacked) || !statSync(unpacked).isFile()) throw new Error(`the Codex download holds no \`${member}\``);
-    if ((await sha256File(unpacked)) !== binarySum) throw new Error(`the Codex binary in the download doesn't match its checksum`);
-    chmodSync(unpacked, 0o755);
+    const unpacked = await unpack(get, staged, release, triple);
     const printed = await codexVersion(unpacked, join(root, "probe-home"));
     if (printed === undefined || !versionOk(printed)) throw new Error(`the downloaded Codex ${printed === undefined ? "doesn't run here" : `says ${printed}, not ${VERSION_LINE}`}`);
+    const host = await unpack(get, staged, release.codeModeHost, triple);
     const target = pinnedPath(root);
     mkdirSync(join(target, ".."), { recursive: true });
+    renameSync(host, hostPath(root));
     renameSync(unpacked, target);
-    remember(target);
+    remember(root);
     return target;
   } finally {
     rmSync(staged, { recursive: true, force: true });
@@ -135,33 +141,28 @@ export async function installCodex(get: Fetch = fetchBytes, root = installRoot()
 }
 
 /** The copy this process already found whole, by its file's identity, so later sessions start without hashing it again. */
-let verified: { path: string; stamp: string } | undefined;
+let verified: { root: string; stamp: string } | undefined;
 const stampOf = (path: string) => {
   const s = statSync(path);
-  return `${s.dev}:${s.ino}:${s.size}:${s.mtimeMs}`;
+  return `${s.dev}:${s.ino}:${s.size}:${s.mtimeMs}:${s.mode}`;
 };
-const remember = (path: string) => {
-  verified = { path, stamp: stampOf(path) };
-};
-const known = (path: string) => {
-  try {
-    return verified?.path === path && verified.stamp === stampOf(path);
-  } catch {
-    return false;
-  }
+const stamp = (root: string) => `${stampOf(pinnedPath(root))}/${stampOf(hostPath(root))}`;
+const remember = (root: string) => {
+  verified = { root, stamp: stamp(root) };
 };
 
-/** Whether the copy at `path` is the pinned release's binary, whole. */
-async function intact(path: string, release: Release, triple: string): Promise<boolean> {
-  if (known(path)) return true;
+async function intact(root: string, release: Release, triple: string): Promise<boolean> {
   try {
-    if (!statSync(path).isFile()) return false;
-    if ((await sha256File(path)) !== release.binarySha256[triple]) return false;
+    if (verified?.root === root && verified.stamp === stamp(root)) return true;
+    for (const [path, archive] of [[hostPath(root), release.codeModeHost], [pinnedPath(root), release]] as const) {
+      const file = statSync(path);
+      if (!file.isFile() || !(file.mode & 0o100) || (await sha256File(path)) !== archive.binarySha256[triple]) return false;
+    }
+    remember(root);
+    return true;
   } catch {
     return false;
   }
-  remember(path);
-  return true;
 }
 
 /** The install under way in this process, by root, which every session starting meanwhile waits on. */
@@ -175,7 +176,7 @@ export async function ensureCodex(get?: Fetch, root = installRoot(), release: Re
   const run = (async () => {
     const triple = thisPlatform();
     const target = pinnedPath(root);
-    if (await intact(target, release, triple)) return target;
+    if (await intact(root, release, triple)) return target;
     try {
       return await installCodex(get, root, release, triple);
     } catch (error) {
@@ -190,5 +191,5 @@ export async function ensureCodex(get?: Fetch, root = installRoot(), release: Re
  * first when undefined. */
 export function foundCodex(root = installRoot()): string | undefined {
   const path = pinnedPath(root);
-  return existsSync(path) ? path : undefined;
+  return existsSync(path) && existsSync(hostPath(root)) ? path : undefined;
 }

@@ -8,10 +8,15 @@ import { store } from "../src/hub/store/hub_store.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
 import { PRUNE_BATCH as spanBatch, prune as pruneTime } from "../src/hub/time/store.ts";
 import { catchUp } from "../src/hub/workspace_usage/fold.ts";
-import { period } from "../src/hub/workspace_usage/read.ts";
+import { estimateReviewCostUsd, period } from "../src/hub/workspace_usage/read.ts";
 import type { WorkspaceUsageOutput } from "../src/shared/contracts.ts";
 import { refusal, testHub } from "./people-kit.ts";
 import { seed } from "./usage-seed.ts";
+
+test("Mythos 5.2 uses Anthropic's input, cache write, cache read and output rates", () => {
+  expect(estimateReviewCostUsd("claude-mythos-5-2", { inputTokens: 100_000, cacheWriteTokens: 10_000, cacheReadTokens: 50_000, outputTokens: 1_000 }))
+    .toEqual({ costUsd: 0.95, totalInputTokens: 160_000 });
+});
 
 function seeded(days: number) {
   const kit = testHub();
