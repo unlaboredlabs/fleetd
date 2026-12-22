@@ -17,11 +17,13 @@ export function BotItem({ item, made, read }: { item: CommandApprovalItem; made:
   const section = useRef<HTMLElement>(null);
   const firstAction = useRef<HTMLButtonElement>(null);
   const { local, shown, busy, failed, run, refocus, focused } = useSent(useKey(item.requestId), item, read, computer, section);
-  // An answer on its way already shows as given: only its failure brings the buttons back.
-  const state = !busy ? shown.state : local.acting === "approve" ? "approved" : local.acting === "deny" ? "denied" : shown.state;
+  // An answer on its way already shows as given: only its failure brings the buttons back. How the request ended can
+  // arrive before the answer's own reply, and always wins: an ended proposal never opens again.
+  const ended = item.state !== "open" && item.state !== "approved";
+  const state = ended ? item.state : !busy ? shown.state : local.acting === "approve" ? "approved" : local.acting === "deny" ? "denied" : shown.state;
   const { projectId } = made;
   const bot = useData((d) => (projectId === undefined ? undefined : Object.values(d.projects).find((p) => p.projectId === projectId)));
-  const stage = botStage({ state, by: busy ? undefined : shown.by, reserved: projectId !== undefined, exists: bot !== undefined });
+  const stage = botStage({ state, by: busy && !ended ? undefined : shown.by, reserved: projectId !== undefined, exists: bot !== undefined });
   const percent = useData((d) =>
     stage !== "creating" ? undefined : d.events.reduce<number | undefined>((seen, e) => {
       if (e.type !== "project.clone_progress") return seen;

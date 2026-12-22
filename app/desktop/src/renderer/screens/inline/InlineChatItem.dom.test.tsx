@@ -341,6 +341,34 @@ describe("the card a new bot is proposed on", () => {
     expect(hub.answers).toHaveLength(1);
   });
 
+  it("shows a failure that arrives before the answer's own reply, and keeps it after", async () => {
+    let reply: (out: CallOutcome) => void = () => undefined;
+    const hub = await render("Q61", () => new Promise<CallOutcome>((resolve) => (reply = resolve)));
+    await click(button("Create"));
+    expect(stage()).toBe("creating");
+    const failed = { ...item("Q61"), state: "failed", note: "The computer has no space left." } as unknown as ChatItem;
+    hub.requests.current = [failed];
+    await act(async () => {
+      root.render(
+        <UiProvider>
+          <DataProvider layer={hub.layer}>
+            <InlineChatItem item={failed} />
+          </DataProvider>
+        </UiProvider>,
+      );
+      await Promise.resolve();
+    });
+    expect(stage()).toBe("failed");
+    await act(async () => {
+      reply({ ok: true, output: { request: failed } } as unknown as CallOutcome);
+      await Promise.resolve();
+    });
+    await settle();
+    expect(stage()).toBe("failed");
+    expect(one("[role=status]").textContent).toBe("Not created");
+    expect(host.textContent).toContain("The computer has no space left.");
+  });
+
   it("Enter creates and Escape says no; a held key does neither", async () => {
     const no = await render("Q61", never);
     await press(card(), "Enter", true);
