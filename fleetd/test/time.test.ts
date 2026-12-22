@@ -60,6 +60,9 @@ test("historical Time lists page across kinds and keep mixed filters and machine
     expect(first.spans.map((span) => span.lane)).toEqual(["open"]);
     expect(page(["wait.request", "ci.check"], first.nextAfterId).spans.map((span) => span.lane)).toEqual(["boundary"]);
     expect(page(["tool.bash", "wait.request"]).spans.map((span) => span.lane)).toEqual(["command"]);
+    const mixed = page(["tool.bash", "ci.check"]);
+    expect(mixed.spans.map((span) => span.lane)).toEqual(["open"]);
+    expect(page(["tool.bash", "ci.check"], mixed.nextAfterId).spans.map((span) => span.lane)).toEqual(["command"]);
   } finally {
     done();
   }

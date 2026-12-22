@@ -812,10 +812,11 @@ function spans(j: Reading, input: ToolMap["time_spans"]["input"]): ToolMap["time
     const wanted = new Set(ruleSpans(ri, input.rule).filter((i) => i > after));
     rows = ri.rows.map((r, i): [Row, Meta] => [r, metas[i] as Meta]).filter(([r]) => wanted.has(r.id)).slice(0, limit + 1);
   } else {
-    let seek: "end" | "kind" | undefined;
+    let seek: "end" | "kind" | "first" | undefined;
     if (input.scope.kind === "machine" || input.scope.kind === "fleet") {
       if (since >= now - DAY) seek = "end";
       else if (f.kinds?.length && f.kinds.every((kind) => kindCode(kind) >= 20)) seek = "kind";
+      else if (since >= now - 8 * DAY && f.afterId === undefined) seek = "first";
     }
     rows = readMeta(c, f, limit + 1, seek);
   }

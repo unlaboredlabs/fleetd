@@ -1,5 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
 import { chat } from "../src/hub/chat/index.ts";
+import { parseWords } from "../src/hub/chat/find_rules.ts";
+import { setPin } from "../src/hub/chat/pins.ts";
 import { serve, stop } from "../src/hub/http/index.ts";
 import { build } from "../src/hub/serve/index.ts";
 import { sha256 } from "../src/hub/auth/allows.ts";
@@ -8,6 +10,41 @@ import type { ProjectRef } from "../src/shared/contracts.ts";
 import { events } from "../src/hub/store/events.ts";
 import { FakeApp } from "./fake-app.ts";
 import { hubHome } from "./helpers.ts";
+import { PROJECT, testHub } from "./hub-helpers.ts";
+
+test("date counts and pinned pages include only visible, indexed messages in this chat", () => {
+  const { hub, clock, done } = testHub();
+  try {
+    const messages = chat(hub);
+    const sinceMs = clock.now();
+    const by = { personId: "p_cccccccc", name: "Ann" };
+    const ids = Array.from({ length: 10 }, (_, index) => {
+      const { message } = messages.add(PROJECT, { author: "lead", text: `launch ${index}`, createdMs: sinceMs + index });
+      setPin(hub, PROJECT, message.messageId, true, by);
+      return message.messageId;
+    });
+    messages.add({ ...PROJECT, projectId: "other" }, { author: "lead", text: "launch", createdMs: sinceMs });
+    messages.add(PROJECT, { author: "lead", text: "launch", streaming: true, createdMs: sinceMs });
+    hub.db.conn.query("UPDATE chat_messages SET data = json_set(data, '$.author', 'system') WHERE n = ?").run(Number(ids[7]!.slice(1)));
+    const range = { sinceMs, untilMs: sinceMs + 9, limit: 2, count: true };
+    const dated = messages.find(PROJECT, { ...range, terms: [] });
+    expect(dated.count).toBe(8);
+    expect(dated.messages.map(message => message.messageId)).toEqual([ids[8]!, ids[6]!]);
+    for (const words of ["", "la", "launch"]) {
+      const query = { ...range, terms: parseWords(words), has: ["pinned" as const] };
+      const first = messages.find(PROJECT, query);
+      expect(first).toEqual(dated);
+      const second = messages.find(PROJECT, { ...query, count: false, beforeN: Number(ids[6]!.slice(1)) });
+      expect(second.messages.map(message => message.messageId)).toEqual([ids[5]!, ids[4]!]);
+    }
+    const below = Number(ids[2]!.slice(1));
+    hub.db.conn.query("DELETE FROM chat_find WHERE rowid < ?").run(below);
+    hub.db.conn.query("UPDATE chat_find_built SET below = ?").run(below);
+    expect(messages.find(PROJECT, { ...range, terms: [] })).toMatchObject({ indexing: true, count: 6 });
+  } finally {
+    done();
+  }
+});
 
 // Two apps of the bot over the real socket: one pins, the other hears it and reads the same list; a key without the
 // bot's machine hears nothing and is refused.
