@@ -103,6 +103,22 @@ test("each failure says what helps, and none carries the key", async () => {
   expect((await failure(down.execute(RUN))).message).not.toContain(KEY);
 });
 
+test("an account gone at the service is signed out, in words that name no account", async () => {
+  const e = await failure(service({ status: 400, body: { error: { code: 4306, message: 'Could not find connected account(s) ca_1 belonging to user "u1"' } } }).api.execute(RUN));
+  expect([e.kind, e.message]).toEqual(["expired", "Google's sign-in has ended."]);
+});
+
+test("a call that changes something and gets no answer isn't one to try again blindly", async () => {
+  const sending = { ...RUN, tool: "gmail_send", arguments: { to: ["a@example.com"], subject: "S", body: "B" } };
+  expect((await failure(service(session, { status: 502, text: "" }).api.execute(sending))).message).toContain("may or may not have been done");
+  let n = 0;
+  const drops = composio({ key: KEY, http: async () => (n++ === 0 ? Response.json(session.body, { status: 201 }) : Promise.reject(new Error("timeout"))) });
+  expect((await failure(drops.execute(sending))).message).toContain("may or may not have been done");
+  // Nothing ran when no session opened, and a read is safe to repeat.
+  expect((await failure(service({ status: 502, text: "" }).api.execute(sending))).message).toContain("Try again");
+  expect((await failure(service(session, { status: 502, text: "" }).api.execute(RUN))).message).toContain("Try again");
+});
+
 test("a file's link is fetched here without the key, and never reaches the agent", async () => {
   const s = service(session, { body: { result_type: "completed", data: { downloaded_file_content: { s3url: "https://files.example/a?sig=1" } } } }, { text: "﻿Hello" });
   const r = await s.api.execute({ ...RUN, tool: "drive_read", arguments: { file_id: "f1", type: "text/plain" } });

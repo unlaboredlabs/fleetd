@@ -2,7 +2,7 @@
 // (the hub's own, or fleetd's cloud). One sign-in covers the five apps. Nothing here logs, and no error carries the
 // key. Only the server calls this: an agent gets the text of a tool's answer and nothing else. Pure.
 import { createHash } from "node:crypto";
-import { GOOGLE_SLUGS, googleCall, googleFile, googleResult, type GoogleApp } from "./tools.ts";
+import { GOOGLE_SLUGS, googleAction, googleCall, googleFile, googleResult, type GoogleApp } from "./tools.ts";
 
 /** Composio's API, in its US region: its shared Google app is offered nowhere else. */
 export const COMPOSIO_URL = "https://backend.composio.dev/api/v3.1";
@@ -50,6 +50,8 @@ export class ComposioError extends Error {
 
 const TIMEOUT_MS = 30_000;
 const RUN_TIMEOUT_MS = 90_000;
+/** For a call that changes something and has no clear answer. */
+const UNSURE = "This may or may not have been done. Look in Google before you try it again.";
 const FILE_MAX = 2 * 1024 * 1024;
 
 type Json = Record<string, unknown>;
@@ -59,6 +61,10 @@ const str = (v: unknown): string | undefined => (typeof v === "string" && v !== 
 export type GoogleAccount = { userId: string; active: boolean; missing: GoogleApp[] };
 /** `session`: what the last run gave back, kept beside the connection; it spares a call when it still fits. */
 export type GoogleRun = { authConfigId: string; userId: string; accountId: string; session?: string; tool: string; arguments: unknown };
+
+/** The service's codes for an account that isn't signed in (4302), or isn't there or isn't this person's (4306). */
+const ENDED = [4302, 4306];
+const codeOf = (r: { body: Json }) => Number(obj(r.body.error).code ?? NaN);
 
 /** A session's mark: one made for another tool list isn't used again. */
 const LIST = createHash("sha256").update(GOOGLE_SLUGS.join()).digest("hex").slice(0, 12);
@@ -100,6 +106,8 @@ export function composio(o: { key: string; http: (url: string, init?: RequestIni
     if (r.status === 403) return new ComposioError("bad_key", "The Composio key isn't allowed to do this. It needs full access to its project.");
     if (r.status === 402 || /quota|usage limit|plan limit/i.test(said)) return new ComposioError("quota", "This month's Google calls are used up.");
     if (r.status === 429) return new ComposioError("rate", `Google is getting too many calls right now. Try again in ${r.retryAfter ?? 60} seconds.`, r.retryAfter ?? 60);
+    // Its own words name the account: these don't.
+    if (r.status === 400 && ENDED.includes(codeOf(r))) return new ComposioError("expired", "Google's sign-in has ended.");
     if (r.status === 404) return new ComposioError("gone", said || "It isn't there any more.");
     if (r.status >= 400 && r.status < 500) return new ComposioError("refused", said || `The Google connection's service refused the call (${r.status}).`);
     return new ComposioError("failed", "The Google connection's service had a problem. Try again in a minute.");
@@ -223,16 +231,21 @@ export function composio(o: { key: string; http: (url: string, init?: RequestIni
     async execute(c: GoogleRun): Promise<{ text: string; session: string }> {
       const made = googleCall(c.tool, c.arguments);
       if (!made.ok) throw new ComposioError("refused", made.message);
-      const run = (id: string) => send("POST", `${sessionPath(id)}/execute`, { tool_slug: made.slug, arguments: made.arguments }, RUN_TIMEOUT_MS);
+      const reads = googleAction(c.tool, c.arguments) === "read";
+      const run = (id: string) =>
+        send("POST", `${sessionPath(id)}/execute`, { tool_slug: made.slug, arguments: made.arguments }, RUN_TIMEOUT_MS).catch((e: unknown) => {
+          throw reads ? e : new ComposioError("failed", UNSURE);
+        });
       const kept = c.session?.startsWith(`${LIST}:`) === true ? c.session.slice(LIST.length + 1) : undefined;
       let id = kept ?? (await open(c, true));
       let r = await run(id);
       // The kept session is gone or no longer fits: nothing ran, so a fresh one takes the call.
-      if (kept !== undefined && (r.status === 404 || (r.status === 400 && [4302, 4306, 4310].includes(Number(obj(r.body.error).code))))) {
+      if (kept !== undefined && (r.status === 404 || (r.status === 400 && [...ENDED, 4310].includes(codeOf(r))))) {
         id = await open(c, true);
         r = await run(id);
       }
-      if (r.status === 400 && Number(obj(r.body.error).code) === 4302) throw new ComposioError("expired", "Google's sign-in has ended.");
+      // Whatever changes something may have happened though no answer says so: tried again, a mail would go twice.
+      if (r.status >= 500 && !reads) throw new ComposioError("failed", UNSURE);
       if (r.status < 200 || r.status > 299) throw errorOf(r);
       if (r.body.result_type !== "completed" || str(r.body.error) !== undefined) throw refusal(r.body, made.app);
       const file = googleFile(c.tool, r.body.data);
