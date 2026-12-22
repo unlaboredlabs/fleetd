@@ -19,7 +19,7 @@ if sys.platform != 'linux' or sys.version_info < (3, 12):
 from bench_native import IDENTITY, PRIVATE_PROFILE, PROFILE, Trial, measured_network, native_profile
 from bench_native_host import Witness, broker_call, complete, encoded, exchange, host, review, sha
 from bench_native_image import build
-from bench_native_linux import CGROUP, Parent, boot_ms, digest, group, harness_env, launch, private_runtime, stop
+from bench_native_linux import CGROUP, Parent, boot_ms, digest, group, harness_env, image_digest, launch, private_runtime, stop
 from bench_revision import git, seal, stage
 
 
@@ -39,24 +39,46 @@ def start(run='first'):
 
 
 class Protected(unittest.TestCase):
+    def test_old_image_needs_a_shared_memory_mount_point(self):
+        with tempfile.TemporaryDirectory() as folder, patch('bench_native_linux.trusted'):
+            root = Path(folder)
+            (root / 'dev/pts').mkdir(parents=True)
+            with self.assertRaisesRegex(ValueError, 'missing tool image mount point: /dev/shm'):
+                image_digest(root)
+
     @unittest.skipUnless(shutil.which('unshare') and Path('/usr/bin/dpkg-query').exists() and
                          Path('/usr/bin/rg').exists() and os.uname().machine == 'x86_64', 'needs the image builder')
     def test_private_git_chroot_runs_practice(self):
-        program = '''import json, os, subprocess, sys
+        program = '''import errno, json, os, subprocess, sys
 from pathlib import Path
 import bench_native_linux as linux
 root = Path(sys.argv[1])
-linux.mount_image(root, dict(checkout=root.parent / 'checkout', broker=root.parent / 'broker', uid=0, gid=0))
+plan = dict(checkout=root.parent / 'checkout', broker=root.parent / 'broker', uid=0, gid=0)
+if sys.argv[2] == 'retained':
+    plan['store'] = root.parent / 'store'
+    linux.session_store(plan['store'], 0, 0)
+linux.mount_image(root, plan)
 linux.restrict()
 os.chroot(root)
 os.chdir('/work')
 for descriptor in os.openpty():
     os.close(descriptor)
 env = linux.harness_env()
-subprocess.run(['/bin/bash', '-lec', sys.argv[2]], env=env, check=True)
-for command in json.loads(sys.argv[3]):
+subprocess.run(['/bin/bash', '-lec', sys.argv[3]], env=env, check=True)
+shm = os.statvfs('/dev/shm')
+assert shm.f_frsize * shm.f_blocks == 1 << 30
+assert shm.f_flag & os.ST_NOSUID and shm.f_flag & os.ST_NODEV
+assert os.stat('/dev/shm').st_mode & 0o7777 == 0o1777
+with open('/dev/shm/large', 'xb') as file:
+    try:
+        os.posix_fallocate(file.fileno(), 0, (1 << 30) + 1)
+    except OSError as error:
+        assert error.errno == errno.ENOSPC, error
+    else:
+        raise AssertionError('allocated more than 1 GiB')
+for command in json.loads(sys.argv[4]):
     with subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as server:
-        print(sys.argv[4], file=server.stdin, flush=True)
+        print(sys.argv[5], file=server.stdin, flush=True)
         for line in server.stdout:
             reply = json.loads(line)
             if reply.get('id') == 1:
@@ -66,6 +88,12 @@ for command in json.loads(sys.argv[3]):
             raise AssertionError(command)
         server.communicate()
         assert server.returncode == 0, command
+'''
+        limits = '''
+python3 -c "import multiprocessing; multiprocessing.Semaphore(1)"
+test "$(ulimit -Hc)" = 0
+test "$(ulimit -Sc)" = 0
+if ulimit -Hc unlimited; then exit 1; fi
 '''
         practice = '''
 test ! -w /bin/bash
@@ -97,12 +125,16 @@ test -z "$(git ls-files --others)"
             self.assertEqual([item['path'] for item in records], sorted('image/' + str(path.relative_to(root))
                                                                        for path in root.rglob('*') if path.is_file()))
             cmd = ['unshare', '--user', '--map-root-user', '--mount', '--net', '--pid', '--fork', '--mount-proc',
-                   sys.executable, '-B', '-c', program, root, practice, json.dumps(probes), json.dumps(INITIALIZE)]
-            result = subprocess.run(cmd, capture_output=True, timeout=15, cwd=Path(__file__).parent)
-            if result.stderr.startswith(b'unshare:') and b'Operation not permitted' in result.stderr:
-                self.skipTest('user namespaces disabled')
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn(b'Ran 1 test', result.stderr)
+                   sys.executable, '-B', '-c', program, root]
+            for mode, script, commands in [('new', limits + practice, probes), ('retained', limits, [])]:
+                with self.subTest(mode=mode):
+                    result = subprocess.run([*cmd, mode, script, json.dumps(commands), json.dumps(INITIALIZE)],
+                                            capture_output=True, timeout=15, cwd=Path(__file__).parent)
+                    if result.stderr.startswith(b'unshare:') and b'Operation not permitted' in result.stderr:
+                        self.skipTest('user namespaces disabled')
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    if mode == 'new':
+                        self.assertIn(b'Ran 1 test', result.stderr)
             (root / 'usr/bin/python3').unlink()
             with self.assertRaisesRegex(ValueError, 'missing private Git runtime'):
                 private_runtime(root)
@@ -365,7 +397,7 @@ sys.stdin.readline()
             self.assertEqual(forwarded['call'], call)
 
     @unittest.skipUnless(shutil.which('unshare'), 'needs Linux namespace tools')
-    def test_dispatches_have_separate_ptys(self):
+    def test_dispatches_have_separate_ptys_and_shared_memory(self):
         program = '''import os, signal, sys
 from pathlib import Path
 import bench_native_linux as linux
@@ -376,6 +408,7 @@ linux.session_mounts(root, os.getuid(), os.getgid())
 linux.restrict()
 os.chroot(root)
 os.chdir('/')
+Path('/dev/shm/marker').touch(exist_ok=False)
 master, slave = os.openpty()
 assert not os.path.islink('/dev/ptmx') and os.path.samefile('/dev/ptmx', '/dev/pts/ptmx')
 assert os.stat('/dev/ptmx').st_mode & 0o777 == 0o666
@@ -387,7 +420,7 @@ input()
 '''
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            for name in ('home', 'tmp', 'proc', 'dev/pts'):
+            for name in ('home', 'tmp', 'proc', 'dev/pts', 'dev/shm'):
                 (root / name).mkdir(parents=True)
             (root / 'dev/ptmx').touch()
             cmd = ['unshare', '--user', '--map-root-user', '--mount', '--pid', '--fork', '--mount-proc',
@@ -415,7 +448,7 @@ input()
 from pathlib import Path
 import bench_native_linux as linux
 root = Path(sys.argv[1])
-for name in ('home', 'tmp', 'proc', 'dev/pts'):
+for name in ('home', 'tmp', 'proc', 'dev/pts', 'dev/shm'):
     (root / name).mkdir(parents=True)
 (root / 'dev/ptmx').touch()
 linux.session_mounts(root, os.getuid(), os.getgid())
@@ -456,6 +489,7 @@ from pathlib import Path
 import bench_native_linux as linux
 root, store = map(Path, sys.argv[1:3])
 linux.session_mounts(root, os.getuid(), os.getgid(), store)
+(root / 'dev/shm/marker').touch(exist_ok=False)
 first = not (root / 'home/.codex').exists()
 env = linux.harness_env(root)
 codex = Path(env['CODEX_HOME'])
@@ -478,7 +512,7 @@ assert not store.exists()
 '''
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder) / 'image'
-            for name in ('home', 'tmp', 'proc', 'dev/pts'):
+            for name in ('home', 'tmp', 'proc', 'dev/pts', 'dev/shm'):
                 (root / name).mkdir(parents=True)
             (root / 'dev/ptmx').touch()
             result = subprocess.run(['unshare', '--user', '--map-root-user', '--mount', sys.executable, '-B', '-c', program, root,

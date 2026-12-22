@@ -52,7 +52,7 @@ def runtime(codex, fleetd):
 def build(root, codex, fleetd):
     files = runtime(codex, fleetd)
     root.mkdir()
-    for directory in ('home', 'proc', 'tmp', 'work', 'dev/pts'):
+    for directory in ('home', 'proc', 'tmp', 'work', 'dev/pts', 'dev/shm'):
         (root / directory).mkdir(parents=True)
     for name in ('dev/null', 'dev/zero', 'dev/random', 'dev/urandom', 'dev/ptmx', 'run/broker.sock'):
         files[Path(name)] = b''

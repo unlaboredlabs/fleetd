@@ -197,7 +197,7 @@ Any other failure ends the attempt at once, with `attemptEnded {code}` in the re
 | Code | When |
 | --- | --- |
 | `turn_auth`, `turn_invalid_request`, `turn_refused`, `turn_other` | The product doesn't carry it on either. Codex names no kind for a plain 400, so that is `turn_other` |
-| `turn_tries_spent` | A turn failed after the runner had counted [64 failed tries](bench_duplex.md). 30 retries are 31 failed calls, so a lasting outage ends here, in the third run, before the product's own recovery gives up. By most of the 64 it scores `unknown` (429, 5xx or broken answers) or `failed` (other 4xx), the same for every tool |
+| `turn_tries_spent` | A turn failed after the runner had counted [64 failed tries](bench_duplex.md). 30 retries are 31 failed calls, so a lasting outage ends here, in the third run, before the product's own recovery gives up. By most of the 64 it scores `unknown` (408, 429, 499, 5xx or broken answers) or `failed` (other 4xx), the same for every tool |
 | `review_no_verdict` | A reviewer's turn completed without a verdict |
 | `turn_recoveries_spent` | The product's own recovery gives up too: a second stop by the content filter, a third time the same network failure, or no recoveries left |
 | `turn_no_commit` | A writer's turn completed and its commits change nothing: none (also when the branch was moved back to an older commit), an empty one, or a change and its revert. Nothing is published |

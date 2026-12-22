@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import resource
 import select
 import shutil
 import socket
@@ -40,6 +41,7 @@ def trusted(path):
 
 def image_digest(root):
     trusted(root)
+    require((root / 'dev/shm').is_dir(), 'missing tool image mount point: /dev/shm')
     tree = hashlib.sha256()
 
     def measure(directory):
@@ -150,6 +152,7 @@ def network():
 
 
 def restrict():
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     library = ctypes.CDLL('libseccomp.so.2')
     library.seccomp_init.restype = ctypes.c_void_p
     ctx = ctypes.c_void_p(library.seccomp_init(0x7fff0000))
@@ -210,6 +213,7 @@ def session_mounts(root, uid, gid, store=None):
     mount('-t', 'proc', '-o', 'ro,nosuid,nodev,noexec,hidepid=2,subset=pid', 'proc', root / 'proc')
     mount('-t', 'devpts', '-o', 'newinstance,ptmxmode=0666,mode=0600,nosuid,noexec', 'devpts', root / 'dev/pts')
     mount('--bind', root / 'dev/pts/ptmx', root / 'dev/ptmx')
+    mount('-t', 'tmpfs', '-o', 'size=1g,mode=1777,nosuid,nodev', 'tmpfs', root / 'dev/shm')
     if store:
         for name in ('home', 'tmp'):
             mount('--bind', Path(store) / name, root / name)

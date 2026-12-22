@@ -46,13 +46,17 @@ fixtures, not a way to run model work.
   those pins via the manifest, not measurements chosen by the workload.
 * `image/` contains only root-owned directories and regular files, including
   real `bin/codex` and `bin/fleetd` binaries, their runtime dependencies,
-  staged tools, empty `work/`, `tmp/`, `home/`, `proc/`, `dev/pts/`, and empty mount targets `dev/null`,
+  staged tools, empty `work/`, `tmp/`, `home/`, `proc/`, `dev/pts/`, `dev/shm/`, and empty mount targets `dev/null`,
   `dev/zero`, `dev/random`, `dev/urandom`, `dev/ptmx`, `run/broker.sock`. No ambient
   sockets, credentials, writable harness configuration, host `/proc`, service
   managers or nested mounts. Each dispatch gets a private PID namespace with
   read-only process-only procfs and a writable home on a separate tmpfs from
   `/tmp`. Each dispatch mounts a new devpts instance at `/dev/pts` and binds
   its `ptmx` over `/dev/ptmx`, never a host terminal or a symlink.
+  Each dispatch also gets a private 1 GiB tmpfs at `/dev/shm` (mode 1777,
+  `nosuid,nodev`). It starts empty even when the home and `/tmp` carry over.
+  The launcher sets both soft and hard `RLIMIT_CORE` to zero before exec so
+  the tool and its children cannot leave core files in the checkout.
   The private protocol uses sockets, not pipes reopenable via procfs.
   Configure Git for the shared `/work` checkout
   in the pinned tool tree. Do not copy host Git or Codex configuration.
@@ -123,7 +127,7 @@ model run. The builder is not an installed supervisor module.
   ASCII JSON, one trailing LF. Review and pin its exact SHA-256 outside the
   bundle; a repeat build on the pinned snapshot must match byte for byte.
   Reject extra, changed or absent entries. The only directories are their
-  parents and empty `home`, `proc`, `tmp`, `work`, `dev/pts`. No links or special files.
+  parents and empty `home`, `proc`, `tmp`, `work`, `dev/pts`, `dev/shm`. No links or special files.
   Install root:root, 0755 directories and executables, 0644 other files.
 * Executables: `bin/{codex,fleetd,bash,sh}` (Dash as `sh`),
   `lib64/ld-linux-x86-64.so.2` and `usr/bin/` with exactly `TOOLS` and
@@ -145,7 +149,9 @@ model run. The builder is not an installed supervisor module.
 * **Wire only:** emit the inventory files except `image/bin/fleetd`; send
   top-level `fleetd` once. Require the cloud private Git preflight and
   installer that accept this omission and copy verified `fleetd` back to
-  `image/bin/fleetd` before measurement. Both copies must match `nodeSha256`.
+  `image/bin/fleetd` before measurement. The installer must also create the
+  empty `image/dev/shm` directory alongside `image/dev/pts` before hashing.
+  Both copies of `fleetd` must match `nodeSha256`.
   Never omit it from the image hash or substitute a host binary. Keep the
   complete image file sum ≤480 MiB (includes one fleetd). Allow at least
   32 MiB for everything else. Check the actual raw stream ≤512 MiB, including

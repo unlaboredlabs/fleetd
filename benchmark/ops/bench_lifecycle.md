@@ -64,10 +64,13 @@ Under `/usr/lib/fleetd-bench`, preinstall root-owned files and directories:
   data; no ambient mounts, host links, credentials, services or sockets.
 - `image/` is a minimal, immutable, `bench_native_linux.image_digest`-pinned
   tool tree with an actual executable `bin/tool` (not a script or shell
-  wrapper), runtime dependencies, empty `work/`, `home/`, `tmp/`, `proc/`, `dev/pts/`
+  wrapper), runtime dependencies, empty `work/`, `home/`, `tmp/`, `proc/`, `dev/pts/`, `dev/shm/`
   and empty file targets `dev/{null,zero,random,urandom,ptmx}`. Each dispatch
-  mounts its own devpts instance and binds its `ptmx` over `dev/ptmx`. No delegated
-  cgroups, ambient configuration, external brokers or nested mounts.
+  mounts its own devpts instance and binds its `ptmx` over `dev/ptmx`. It also gets
+  a fresh private 1 GiB tmpfs at `/dev/shm` (mode 1777, `nosuid,nodev`). The
+  launcher sets both soft and hard `RLIMIT_CORE` to zero before exec so the tool
+  and its children cannot leave core files in the checkout. No delegated cgroups,
+  ambient configuration, external brokers or nested mounts.
 
 One assignment covers one session and explicit API. Every dispatch starts
 the pinned executable anew in `/work` with the approved arguments, private
@@ -85,6 +88,7 @@ before an approved repair. On exception retain the durable prefix as unknown;
 never downgrade or retry. Qualification still requires independent matching
 of dispatches, interval evidence, usage, actual outcomes and final checkpoint.
 
-Run `python3 -B -m unittest -v test_bench_lifecycle test_bench_lifecycle_rounds` here on Linux with
-`requirements-duplex.txt` installed. These tests use real kernel exec stops
+On Linux, run the tests here in a temporary environment with
+`uv run --isolated --no-project --python 3.12 --with-requirements requirements-duplex.txt python -B -m unittest -v test_bench_lifecycle test_bench_lifecycle_rounds`.
+These tests use real kernel exec stops
 and local synthetic TLS, not a privileged allocation or live model job.
