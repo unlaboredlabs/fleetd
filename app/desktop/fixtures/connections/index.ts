@@ -25,6 +25,10 @@ const google = (oauth: JsonObject, more: JsonObject = {}): JsonObject =>
   server("google", { type: "http", url: "https://workspace.google.com/" }, { provider: "composio", oauth: { status: "connected", issuer: "https://accounts.google.com", signedInAt: AT, account: "sam@example.com", ...oauth }, ...more });
 const OFFERED = { available: true, needsKey: false };
 
+/** A custom server signed in with the person's own OAuth app, its sign-in ended by the service. */
+const tracker = server("tracker", { type: "http", url: "https://mcp.tracker.example.com" }, { oauth: { status: "signed_out", issuer: "https://tracker.example.com", signedInAt: AT, problem: "tracker.example.com ended this sign-in. Sign in again." } });
+const HUB_BOX_KEY = "PLbT6u/TjE7fUmFDY/LwzCP3+H8lWoWn974ap9elY2c=";
+
 function id(n: number): string {
   return `V${n.toString(16).padStart(32, "0")}`;
 }
@@ -96,11 +100,19 @@ export default defineGroup({
     const first = withGoogle("connections-google", "Google can be connected and isn't yet; its sign-in page opens.", []);
     first.answer("google_connect", undefined, { url: "https://accounts.google.com/o/oauth2/v2/auth" });
     const key = withGoogle("connections-google-key", "A self-hosted workspace with no Composio key: Connect asks for one, which the hub refuses.", [], { available: true, needsKey: true });
-    key.answer("vault_status", undefined, { hubBoxKey: "PLbT6u/TjE7fUmFDY/LwzCP3+H8lWoWn974ap9elY2c=", keyMode: "file", keyMissing: false, locked: false, migration: { done: true, machines: [] }, recoverySaved: true });
+    key.answer("vault_status", undefined, { hubBoxKey: HUB_BOX_KEY, keyMode: "file", keyMissing: false, locked: false, migration: { done: true, machines: [] }, recoverySaved: true });
     key.fail("google_key_set", undefined, { code: "invalid", message: "Composio didn't take that key.", fix: "Copy the key again from your Composio project's settings." });
+    // The page's address for the workspace at http://devbox:4795.
+    const ownApp = (name: string, note: string, known?: JsonObject): Fixture =>
+      connections(typical, name, note, { team: [paper, tracker], tailnet: TAILNET_ON }).answer("mcp_oauth_start", undefined, {
+        redirectUri: `${RETURN_PAGE}/aHR0cDovL2RldmJveDo0Nzk1Lw`,
+        needsClient: { issuer: "https://tracker.example.com", boxPubKey: HUB_BOX_KEY, ...(known === undefined ? {} : { known }) },
+      });
     return [
       first,
       key,
+      ownApp("connections-own-app", "A service that lets no app register itself: Sign in asks for the person's own OAuth app."),
+      ownApp("connections-own-app-address", "The person's own OAuth app is known and the address it must allow changed: Sign in gives the new one.", { clientId: "Iv1.8a61f9b3a7aba766", secretKept: true }),
       withGoogle("connections-google-on", "Google connected, for every bot.", [google({})]),
       withGoogle("connections-google-partly", "Google connected with two of its boxes left unticked.", [google({ missing: ["Calendar", "Drive"] })]),
       withGoogle("connections-google-expired", "Google's sign-in ended: it wants a new one.", [google({ status: "signed_out", problem: "Google ended this sign-in. Connect it again." })]),

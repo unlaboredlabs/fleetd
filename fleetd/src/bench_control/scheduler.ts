@@ -29,8 +29,8 @@ const model = { model: "gpt-6.3-astra", effort: "medium" } as const;
 const writerRules = "Use only the staged local files. Commit your work on the assigned branch; only committed work is published. Do not fetch, push, open a PR or merge; the protected train publishes your work.";
 
 const over: HubEventType[] = ["thread.completed", "thread.failed", "thread.interrupted", "thread.usage_limited"];
-/** A node that kept a failed turn to try again sends no end for its run; its first try comes well after this. */
-const endMs = 5000;
+/** How often the node is asked whether it kept a failed turn, which sends no end for its run; its first try comes well after this. */
+const keptMs = 5000;
 
 type Data = Record<string, unknown>;
 const dataOf = ({ data }: HubEvent) => (data ?? {}) as Data;
@@ -256,10 +256,14 @@ export class Scheduler {
         this.next(cursor, writer ? over : [...over, "review.verdict"], event => ended(event) || !writer && verdict(event)),
       ]);
       if (!event || verdict(event)) {
-        await gate.reconcile();
-        // Its verdict is in, so a turn that broke off after it isn't tried again.
-        if (event && !await this.next(cursor, over, ended, endMs)) await this.call({ op: "interrupt", sessionId });
-        return;
+        // The reviewer still says its closing words, as in the product. A turn that breaks off now isn't tried again.
+        gate.settled = true;
+        while (event && !await this.next(cursor, over, ended, keptMs)) {
+          if (!await gate.kept()) continue;
+          await this.call({ op: "interrupt", sessionId });
+          break;
+        }
+        return gate.reconcile();
       }
       if (event.type === "thread.completed") await this.end(writer ? "turn_private_unsupported" : "review_no_verdict");
       const { class: cls = "other" } = failureOf(event);
