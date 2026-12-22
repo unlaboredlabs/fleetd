@@ -15,7 +15,7 @@
 //
 // Rust's regex classes are Unicode (`\w`, `\d`, `\b`) and its `str::len` counts UTF-8 bytes: both are kept here.
 import type { CheckerNote, CheckerVerdict } from "../../shared/contracts.ts";
-import { called, gateway, never, neverWhy, sortedValue, words } from "../integrations/policy.ts";
+import { called, gateway, never, neverNamed, neverWhy, sortedValue, words } from "../integrations/policy.ts";
 import { holdsToken, redact } from "../../shared/redact.ts";
 import { visit } from "./site_visit.ts";
 import { siteOf } from "./sites.ts";
@@ -673,7 +673,7 @@ function shellCommand(action: unknown): string | undefined {
  * it, put there by the hub.
  */
 export function floor(action: unknown): string | undefined {
-  const n = never(`${str(action, "tool") ?? ""} ${str(action, "kind") ?? ""}`);
+  const n = neverNamed(str(action, "tool") ?? "", str(action, "kind") ?? "");
   if (n !== undefined) return neverWhy(n);
   // A link that performs a transfer or a trade: its path says so and its query carries the amount.
   const u = visitUrl(action);

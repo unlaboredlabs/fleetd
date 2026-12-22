@@ -742,6 +742,32 @@ test("a send, a connected tool's call and a fetch with a password in them are re
   }
 });
 
+test("a connected tool that transfers a repository or registers a webhook is not refused in any mode, and one that moves money or signs up is", async () => {
+  const NEVER = /an assistant never (moves money|trades|creates accounts)/;
+  for (const mode of MODES) {
+    const lead = leadIn(mode);
+    for (const toolName of ["mcp__github__transfer_repository", "mcp__jira__transfer_issue", "mcp__github__register_webhook", "mcp__zoom__register_webinar", "mcp__calendar__register_attendee"]) {
+      const said = await lead.ask(toolName, { id: "r-1" });
+      // A write like any other: a card in Always, run in Never, the checker's call between them.
+      expect([mode, toolName, NEVER.test(said?.message ?? "")]).toEqual([mode, toolName, false]);
+      if (mode !== "checker") expect([mode, toolName, said?.behavior]).toEqual([mode, toolName, mode === "ask" ? undefined : "allow"]);
+    }
+    if (mode !== "checker") expect(lead.cards()).toHaveLength(mode === "ask" ? 5 : 0);
+    const before = lead.cards().length;
+    for (const toolName of ["mcp__bank__transfer_money", "mcp__bank__wire_transfer", "mcp__bank__transfer", "mcp__auth__register_user", "mcp__auth__sign_up", "mcp__broker__place_order", "mcp__bank__transfer_project_balance", "mcp__bank__transfer_issue_shares", "mcp__bank__transfer_file_and_balance", "mcp__auth__register_device_user", "mcp__auth__register_webinar_user"]) {
+      const said = await lead.ask(toolName, { id: "r-1" });
+      expect([mode, toolName, said?.behavior, NEVER.test(said?.message ?? "")]).toEqual([mode, toolName, "deny", true]);
+    }
+    expect(lead.cards()).toHaveLength(before);
+    // A name that passes by its object is no read: a password in its search goes the way of one in any write, to the
+    // person's card in Always and refused in the others.
+    const searched = await lead.ask("mcp__photos__search_stock_photos", { query: "password: sunshine" });
+    expect([mode, searched?.behavior, CREDENTIAL.test(searched?.message ?? "")]).toEqual(mode === "ask" ? [mode, undefined, false] : [mode, "deny", true]);
+    if (mode !== "checker") expect(lead.cards()).toHaveLength(mode === "ask" ? before + 1 : before);
+    await lead.end();
+  }
+});
+
 test("an approval's lines name fleetd's computers as the bot's computer, and a person's own machine by its name", async () => {
   const lines = async (machineId: string) => {
     const fake = new Fake();
