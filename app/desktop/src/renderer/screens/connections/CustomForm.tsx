@@ -134,7 +134,8 @@ export function CustomForm(props: { editing: McpServer | null; taken: ReadonlyAr
   };
 
   const tested = phase.kind === "tested" ? phase.tested : null;
-  const signInWanted = phase.kind === "tested" && needsSignIn(phase.server, phase.tested);
+  // The saved server predates the browser sign-in. Only the subsequent test can ask for it again.
+  const signInWanted = phase.kind === "tested" && !("error" in phase.tested) && phase.tested.result.signIn === true;
   const works = tested !== null && !("error" in tested) && tested.result.error === undefined && tested.result.signIn !== true;
   const result = tested === null || signInWanted ? null : testLine(tested, "machineId" in tested ? (machines[tested.machineId]?.name ?? tested.machineId) : "", phase.kind === "tested" ? phase.server : undefined);
   const busy = phase.kind === "saving" || phase.kind === "testing" || phase.kind === "signin";
