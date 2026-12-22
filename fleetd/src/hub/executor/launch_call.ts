@@ -31,6 +31,8 @@ export type LaunchInput = {
   beforeDispatch?: () => () => void;
   /** Starts the session with no run: `prompt` goes in with its first send (SessionLaunch.ahead). */
   ahead?: boolean;
+  /** Replaces a lead that stays until this one's process started (SessionLaunch.confirmStart). */
+  switching?: boolean;
   /** Resumes the copy of a lead's session staged on the node for this launch's session (SessionLaunch.restore): a lead
    * moved to another computer, or back, carries on mid-conversation. */
   restore?: boolean;
@@ -139,7 +141,7 @@ export function launchCall(m: MachineId, input: LaunchInput, options: LaunchOpti
     runtimeMode: input.runtimeMode,
     workspace: options.workspace ?? { type: "root" },
     prompt,
-    ...(input.ahead ? { ahead: true } : {}),
+    ...(input.ahead ? { ahead: true, ...(input.switching ? { confirmStart: true as const } : {}) } : {}),
     ...(input.restore ? { restore: true as const } : {}),
     ...(systemPrompt !== undefined ? { systemPrompt } : {}),
     runId,

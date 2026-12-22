@@ -3,7 +3,7 @@
 // chat's Stop stops it, and the node's hello says whether it runs one lead per machine.
 import type { ProjectRef } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
-import { CAP_ASSISTANT, CAP_EXACT_LEAD, CAP_LAUNCH_AHEAD, CAP_ONE_LEAD_MODE, CAP_SESSION_RESTORE } from "../../shared/node_link.ts";
+import { CAP_ASSISTANT, CAP_CONFIRM_START, CAP_LAUNCH_AHEAD, CAP_ONE_LEAD_MODE, CAP_SESSION_RESTORE } from "../../shared/node_link.ts";
 import type { Hub } from "../api/hub.ts";
 import { forLead as accountForLead, isRefusal, type NodeAccounts } from "../claude_accounts/index.ts";
 import { CAP_CLAUDE_ACCOUNTS } from "../claude_accounts/tools.ts";
@@ -24,9 +24,17 @@ function nodeAccounts(hub: Hub, m: string): NodeAccounts {
 
 /** Sets the leads area's launch, send, interrupt and one-lead mode on `leadWiring(hub).ports`. */
 export function wire(hub: Hub): void {
+  const end = async (thread: { machineId: string; threadId: string }, superseded?: true) => {
+    try {
+      await executors(hub).call(thread.machineId, "stop", { op: "stop", sessionId: thread.threadId, ...(superseded ? { superseded } : {}) }, STOP_TIMEOUT_MS);
+    } catch (error) {
+      if (error instanceof ExecutorError && error.kind === "thread_not_found") return;
+      throw error instanceof ExecutorError ? fromExecutor(error) : error;
+    }
+  };
   Object.assign(leadWiring(hub).ports, {
     launch: async (machineId: string, input: LaunchInput, role: "lead" | "assistant", projectRef?: ProjectRef) => {
-      if (input.switching && !link(hub).can(machineId, CAP_EXACT_LEAD)) {
+      if (input.switching && !link(hub).can(machineId, CAP_CONFIRM_START)) {
         throw new ToolError("invalid", `The computer ${machineId} cannot confirm the selected lead model.`, `Update fleetd on ${machineId} and reconnect it.`);
       }
       // An older node can't decode the assistant role and would drop its link on the launch.
@@ -71,21 +79,15 @@ export function wire(hub: Hub): void {
           throw new ToolError(
             "machine_offline",
             `Machine ${thread.machineId} has no live node link.`,
-            "Wait for the machine to come back online (fleetd_status shows it), then retry.",
+            "Wait for the machine to come back online, then try again.",
           );
         }
         // The node's own words and fix, e.g. claude not logged in and how to log it in.
         throw new ToolError("failed", error.message, error.kind === "NodeRequestFailed" ? error.fix : undefined);
       }
     },
-    retire: async (thread: { machineId: string; threadId: string }) => {
-      try {
-        await executors(hub).call(thread.machineId, "stop", { op: "stop", sessionId: thread.threadId, superseded: true }, STOP_TIMEOUT_MS);
-      } catch (error) {
-        if (error instanceof ExecutorError && error.kind === "thread_not_found") return;
-        throw error instanceof ExecutorError ? fromExecutor(error) : error;
-      }
-    },
+    halt: (thread: { machineId: string; threadId: string }) => end(thread),
+    retire: (thread: { machineId: string; threadId: string }) => end(thread, true),
     interrupt: async (thread: { machineId: string; threadId: string }) => {
       try {
         await interruptNow(hub, thread);

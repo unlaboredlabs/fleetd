@@ -254,7 +254,7 @@ export function view(hub: Hub, r: ProjectRef | undefined, served: ServedModels =
   };
 }
 
-/** The pick is desired state. Only the matching thread's runner can say which model actually started. */
+/** The pick is desired state. What runs is the matching thread's: the model it was accepted on, then the one its runner says. */
 function restartOf(hub: Hub, r: ProjectRef): Pick<AiPicksGetOutput, "leadRestart" | "leadRestarting" | "leadRunning" | "leadSwitchError"> {
   const area = leads(hub);
   const lead = area.records.leadGet(r);
@@ -267,10 +267,12 @@ function restartOf(hub: Hub, r: ProjectRef): Pick<AiPicksGetOutput, "leadRestart
   const summary = tracked?.summary ?? store(hub).threadGet(thread)?.thread;
   const legacy = area.profileChanged(r) ? { leadRestart: true as const } : {};
   if (summary?.stale || summary?.asleep) return legacy;
-  const model = tracked?.leadModel;
-  if (!model) return { ...legacy, leadRestarting: true };
   const launched = area.records.leadLaunchedGet(r);
   const choice = launched ? JSON.parse(launched) : undefined;
+  // The computer accepted the session on the chosen model (a launch it answers with another one is refused). Claude's
+  // own word comes only as a turn starts, which an idle bot may not have for hours; if it says another model, that shows.
+  const model = tracked?.leadModel ?? choice?.model;
+  if (!model) return { ...legacy, leadRestarting: true };
   if (choice?.model && choice.model !== model) return { ...legacy, leadSwitchError: `The computer reported ${model} instead of ${choice.model}. Check the account and select the model again.` };
   return { ...legacy, leadRunning: { model, ...(choice ? speedFlags(speedOf(choice)) : {}) } };
 }
