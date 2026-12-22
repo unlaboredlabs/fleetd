@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { privateBot } from "../../bench_git/contract.ts";
 import type { PrivateAssignment } from "../../bench_git/index.ts";
 import type { Change, ProjectRef } from "../../shared/contracts.ts";
 import { isCallId } from "../../shared/lead_once.ts";
@@ -77,7 +78,8 @@ export class BenchTrain {
     const { binding, profile, project, deadlineMs } = assignment;
     requireBench((remote ? profile === "offline-native-private-git-v1" : profile === "offline-native-train-v1") && assignment.trialId && assignment.order &&
       binding.workspaceId && binding.jobId && binding.attemptRef && binding.allocationId && /^[a-f0-9]{64}$/.test(binding.manifestSha256) &&
-      binding.botId === JSON.stringify([project.machineId, project.projectId]) && Number.isSafeInteger(deadlineMs) && deadlineMs > Date.now());
+      (remote ? privateBot(assignment) : binding.botId === JSON.stringify([project.machineId, project.projectId])) &&
+      Number.isSafeInteger(deadlineMs) && deadlineMs > Date.now());
     this.assignment = structuredClone(assignment);
     Object.freeze(this.assignment.binding);
     Object.freeze(this.assignment.project);
