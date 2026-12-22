@@ -2477,7 +2477,7 @@
    "lead": true,
    "worker": true,
    "browser": true,
-   "description": "Open recorded Chrome with your bot's sealed sign-ins. Use agent-browser in Bash (no --cdp or own browser). Give a one-line purpose. android: Android 15 emulator, agent-device (no --serial or --platform). linux_desktop: 1280x800 xterm via desktop. mac: shared Mac via desktop and agent-desktop, ends after 5 idle minutes. On Mac: `mac sim start` (ios explains setup), `mac phone start` for an approved attached iPhone, one agent at a time.",
+   "description": "Open recorded Chrome with your bot's sealed sign-ins. Use agent-browser in Bash (no --cdp or own browser). If Chrome closes while idle, call session_start again. Give a one-line purpose. android: Android 15 emulator, agent-device (no --serial or --platform). linux_desktop: 1280x800 xterm via desktop. mac: shared Mac via desktop and agent-desktop, ends after 5 idle minutes. On Mac: `mac sim start` (ios explains setup), `mac phone start` for an approved attached iPhone, one agent at a time.",
    "inputSchema": {
     "properties": {
      "kind": {

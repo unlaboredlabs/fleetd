@@ -4,9 +4,10 @@
 // (`node.area("launch")`, Rust's `SessionHooks::env` and `plugin_dirs`). The node installs the pinned release from npm
 // where it is missing (`install`).
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
+import { writeWrapper } from "../build_slots.ts";
 import { pluginFiles } from "./agent_browser_plugin.ts";
-import { policy, sessionEnv, VERSION } from "./agent_browser_policy.ts";
+import { policy, sessionEnv, sessionLauncher, VERSION } from "./agent_browser_policy.ts";
 
 export { PLUGIN_MANIFEST, pluginFiles } from "./agent_browser_plugin.ts";
 export { ALWAYS_DENIED, CREDENTIAL_DENIED, policy, sessionEnv, VERSION } from "./agent_browser_policy.ts";
@@ -103,8 +104,12 @@ export function writePolicyText(home: string, thread: string, text: string): voi
 }
 
 /** A session's claude's environment for its browser: agent-browser first on PATH, at the session's proxy. */
-export const env = (home: string, thread: string, cdp: string, path: string | undefined): [string, string][] =>
-  sessionEnv({ thread, cdp, policyPath: policyPath(home, thread), bin: binDir(home), path });
+export function env(home: string, thread: string, cdp: string, path: string | undefined): [string, string][] {
+  const bin = binDir(home);
+  const launcher = sessionLauncher(bin);
+  writeWrapper(home, basename(launcher.path), launcher.text, dirname(launcher.path));
+  return sessionEnv({ thread, cdp, policyPath: policyPath(home, thread), bin, path });
+}
 
 /** agent-browser's skill as a plugin, where its install made one. */
 export const pluginDirs = (home: string) => (existsSync(join(pluginDir(home), ".claude-plugin")) ? [pluginDir(home)] : []);

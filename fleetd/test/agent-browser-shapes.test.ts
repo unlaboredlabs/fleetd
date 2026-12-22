@@ -5,10 +5,10 @@
 // runs it on the pinned version.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { type Node as AstNode, parse, tokenizer } from "acorn";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { policyPath, VERSION } from "../src/node/browser/agent_browser.ts";
+import { binDir, env as browserEnv, policyPath, VERSION } from "../src/node/browser/agent_browser.ts";
 import { sealedRefusal } from "../src/node/browser/guard.ts";
 import { type Kind, pinned, refusal, shape, writes } from "../src/node/browser/shapes.ts";
 import { chrome, driver, fakeVault, rig, signinsWorkspace, testTls, THREAD, wireSignins } from "./browser_rig.ts";
@@ -238,6 +238,48 @@ test("CI has what the shapes test needs", () => {
   if (!process.env.FLEETD_REQUIRE_AGENT_BROWSER) return;
   expect(BINARY, "FLEETD_TEST_AGENT_BROWSER").toBeTruthy();
   expect(chrome, "a Chrome (FLEETD_TEST_CHROME)").toBeTruthy();
+});
+
+test.skipIf(!BINARY || !chrome)("agent-browser distinguishes a closed browser from a policy denial", async () => {
+  const r = await rig();
+  mkdirSync(binDir(r.home), { recursive: true });
+  symlinkSync(BINARY!, join(binDir(r.home), "agent-browser"));
+  const env = {
+    HOME: r.home, AGENT_BROWSER_SOCKET_DIR: join(r.home, "sockets"),
+    ...Object.fromEntries(browserEnv(r.home, THREAD, r.broker.proxy.url(THREAD), "/usr/bin:/bin")),
+  };
+  const run = async (...args: string[]) => {
+    const child = Bun.spawn(["agent-browser", ...args], { env, cwd: r.home, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 10_000 });
+    const [out, err, code] = await Promise.all([child.stdout.text(), child.stderr.text(), child.exited]);
+    return { out, err, code };
+  };
+  try {
+    const before = await run("snapshot");
+    expect((await r.call("session_start")).error).toBeUndefined();
+    const snapshot = await run("snapshot", "--json");
+    expect(snapshot.code).toBe(0);
+    expect(JSON.parse(snapshot.out).success).toBe(true);
+    await r.broker.policy(THREAD, true);
+    const denied = await run("eval", "document.title");
+    expect(denied.code).toBe(1);
+    expect(denied.err).toContain("denied by policy");
+    await r.broker.housekeep(Date.now() + 60 * 60_000);
+    const idle = await run("eval", "document.title");
+    expect((await r.call("session_start")).error).toBeUndefined();
+    expect((await run("snapshot")).code).toBe(0);
+    expect((await r.call("session_end")).error).toBeUndefined();
+    const ended = await run("snapshot");
+    for (const result of [before, idle, ended]) {
+      expect(result.code).toBe(1);
+      expect(result.out).toBe("");
+      expect(result.err).toContain("No browser is open. Call session_start to open one.");
+      expect(result.err).not.toContain("denied by policy");
+    }
+  } finally {
+    const close = Bun.spawn([BINARY!, "close"], { env, cwd: r.home, stdout: "ignore", stderr: "ignore", timeout: 10_000 });
+    await close.exited;
+    await r.done();
+  }
 });
 
 test.skipIf(!BINARY || !chrome)("agent-browser can click, fill and scroll refs after a vault fill and the next browser opens signed in", async () => {

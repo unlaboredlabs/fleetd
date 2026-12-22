@@ -14,9 +14,26 @@ export const CREDENTIAL_DENIED = ["evaluate", "inputvalue", "addinitscript", "ad
 export const policy = (credentials: boolean) =>
   `${JSON.stringify({ default: "allow", deny: credentials ? [...ALWAYS_DENIED, ...CREDENTIAL_DENIED] : ALWAYS_DENIED })}\n`;
 
-/** A session's claude's environment for its browser: agent-browser (in `bin`, first on PATH when given) at the
+const launcherDir = (bin: string) => `${bin}/session`;
+
+/** Install this file at agent launch, even in a box that gets the native CLI only at session_start. The CLI
+ * reports a missing policy as a denial and has no custom error text. An ended browser leaves an empty file. */
+export const sessionLauncher = (bin: string) => ({
+  path: `${launcherDir(bin)}/agent-browser`,
+  mode: 0o755,
+  text: `#!/bin/sh
+if [ ! -s "$AGENT_BROWSER_ACTION_POLICY" ]; then
+  echo 'No browser is open. Call session_start to open one.' >&2
+  exit 1
+fi
+exec "\${0%/*}/../agent-browser" "$@"
+`,
+});
+
+/** A session's claude's environment for its browser: agent-browser (its launcher first on PATH when given) at the
  * session's proxy `cdp`, with a daemon and the policy file at `policyPath` of its own. */
 export function sessionEnv(o: { thread: string; cdp: string; policyPath: string; bin?: string; path?: string | undefined }): [string, string][] {
-  const path: [string, string][] = o.bin ? [["PATH", o.path ? `${o.bin}:${o.path}` : o.bin]] : [];
+  // Keep the native bin on PATH too so the node mirrors both into a hosted box.
+  const path: [string, string][] = o.bin ? [["PATH", [launcherDir(o.bin), o.bin, o.path].filter(Boolean).join(":")]] : [];
   return [...path, ["AGENT_BROWSER_CDP", o.cdp], ["AGENT_BROWSER_SESSION", `fleetd-${o.thread}`], ["AGENT_BROWSER_ACTION_POLICY", o.policyPath]];
 }
