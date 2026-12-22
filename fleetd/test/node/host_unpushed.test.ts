@@ -223,6 +223,45 @@ rl.on("line", (line) => {
     expect(git(wtPath, "rev-parse", "HEAD")).toBe(git(wtPath, "rev-parse", `origin/${repo.branch}`));
   }, 25_000);
 
+  test.each([1, 2])("after the train rebases and merges a %i-commit PR, only new work needs a push", (count) => {
+    const { root, bare, wt, branch } = makeWriterRepo();
+    const input = { cwd: wt, sessionStartHead: git(wt, "rev-parse", "origin/main"), sessionPid: process.pid, marker: "m" };
+    if (count === 2) {
+      writeFileSync(join(wt, "file.txt"), "pr-round-2\n");
+      git(wt, "commit", "-am", "PR commit 2");
+      git(wt, "push", "origin", branch);
+    }
+
+    const train = join(root, "train");
+    git(root, "clone", bare, train);
+    writeFileSync(join(train, "other.txt"), "another PR\n");
+    git(train, "add", "other.txt");
+    git(train, "commit", "-m", "Advance main");
+    git(train, "switch", branch);
+    git(train, "rebase", "main");
+    git(train, "push", "--force-with-lease", "origin", branch);
+    git(train, "switch", "main");
+    git(train, "merge", "--squash", branch);
+    git(train, "commit", "-m", "Land PR");
+    git(train, "push", "origin", "main");
+
+    // The writer still has the original commit. Its tracking refs now see the rebase and the squash.
+    git(wt, "fetch", "origin");
+    expect(git(wt, "rev-list", "--count", "HEAD", "--not", "--remotes=origin")).toBe(String(count));
+    expect(inspectUnpushed(input)).toBeUndefined();
+
+    writeFileSync(join(wt, "file.txt"), "follow-up\n");
+    git(wt, "commit", "-am", "Work after merge");
+    expect(inspectUnpushed(input)).toMatchObject({ kind: "unpushed", ahead: 1 });
+  });
+
+  test("a never-pushed edit to the whitespace in a pushed commit still needs a push", () => {
+    const { wt } = makeWriterRepo();
+    writeFileSync(join(wt, "file.txt"), "  pr-round-1\n");
+    git(wt, "commit", "-a", "--amend", "--no-edit");
+    expect(inspectUnpushed({ cwd: wt, sessionPid: process.pid, marker: "m" })).toMatchObject({ kind: "unpushed", ahead: 1 });
+  });
+
   test("takeover writer pushing HEAD to a differently-named PR branch is not treated as unpushed", () => {
     const repo = makeWriterRepo("fleetd/T100-original");
     const takeoverWt = join(repo.root, "takeover-wt");

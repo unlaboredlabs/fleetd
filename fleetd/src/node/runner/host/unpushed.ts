@@ -67,7 +67,7 @@ function gitSync(cwd: string, args: string[]): string | undefined {
       timeout: GIT_TIMEOUT_MS,
     });
     if (out.exitCode !== 0) return undefined;
-    return out.stdout.toString("utf8").trim();
+    return out.stdout.toString("utf8").replace(/\n+$/, "");
   } catch {
     return undefined;
   }
@@ -263,6 +263,22 @@ function revListCount(cwd: string, args: string[]): number {
   return Number.isFinite(n) && n > 0 ? n : 0;
 }
 
+// The train can rebase the pushed branch while the writer stays on its original commits. Match the
+// remote tip back through those commits by exact paths, modes and blob IDs. Patch IDs ignore whitespace.
+function countAfterRebase(cwd: string, head: string, remoteHead: string, ahead: number): number {
+  const changes = (range: string) => gitSync(cwd, [
+    "log", `-${ahead}`, "--format=%x00", "--raw", "--no-abbrev", "--no-renames", range,
+  ])?.split(/\n*\0\n*/).slice(1);
+  const pushed = changes(`${head}..${remoteHead}`);
+  if (!pushed?.[0]) return ahead;
+  const local = changes(`${remoteHead}..${head}`);
+  if (local?.length !== ahead) return ahead;
+  // Both logs are newest first. Local commits newer than the matching sequence still need a push.
+  const tip = local.indexOf(pushed[0]);
+  if (tip < 0 || !local.slice(tip).every((diff, i) => diff && diff === pushed[i])) return ahead;
+  return tip;
+}
+
 function remoteBase(cwd: string, remote: string): { sha: string; name: string } | undefined {
   const sym = gitSync(cwd, ["symbolic-ref", "--short", `refs/remotes/${remote}/HEAD`]);
   if (sym) {
@@ -306,7 +322,8 @@ export function inspectUnpushed(input: InspectInput): UnpushedResult | undefined
     const remoteSha = gitSync(cwd, ["rev-parse", "--verify", "-q", `refs/remotes/${remote}/${branch}^{commit}`]);
     if (remoteSha) {
       compareTarget = `${remote}/${branch}`;
-      ahead = headSha === remoteSha ? 0 : revListCount(cwd, ["HEAD", "--not", `--remotes=${remote}`]);
+      ahead = headSha === remoteSha ? 0 : revListCount(cwd, [headSha, "--not", `--remotes=${remote}`]);
+      if (ahead > 0) ahead = countAfterRebase(cwd, headSha, remoteSha, ahead);
     } else if (headSha !== sessionStartHead || runningCheck !== undefined) {
       const base = remoteBase(cwd, remote);
       if (base) {
