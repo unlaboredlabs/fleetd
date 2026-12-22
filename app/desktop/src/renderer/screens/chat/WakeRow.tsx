@@ -9,21 +9,20 @@
 // it. A cloud bot asleep arrives asleep, stirs, and wakes with its computer's steps, one quiet word beside it that rises
 // out as the next rises in. A failed try slumps, with one plain reason and a Try again that counts down to the start's
 // own retry and goes at once when pressed; a press that starts nothing says why beside it.
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Suspense, useEffect, useState, type ReactNode } from "react";
 import type { TransientStatus } from "../../../shared/chatActivity";
 import { plainWords, StepText } from "../agents/StepText";
 import { useSteady } from "../../../shared/steady";
 import { leadLaneId } from "../../../shared/turnWords";
-import { accountAtLimit, askedAt, atWork, endedAt, lineKey, needsModel, restartNote, STIR_MS, turnClock, tryAgainLabel, tryAgainNow, waitingFor, wakePose, wakeWords, workingLine, type Wake } from "../../../shared/wake";
+import { accountAtLimit, askedAt, atWork, endedAt, lineKey, needsModel, restartNote, STIR_MS, tryAgainLabel, tryAgainNow, waitingFor, wakePose, wakeWords, workingLine, type Wake } from "../../../shared/wake";
 import { useData, useDataLayer } from "../../src/data/react";
 import { projectKey, type DataState, type ProjectKey } from "../../src/data/store";
-import { Avatar, Popover, PopoverContent, PopoverTrigger } from "../../ui";
+import { Avatar, Popover, PopoverContent, PopoverTrigger, preloadable, preloadWhenIdle } from "../../ui";
 import { usePicture } from "../projects/ProjectAvatar";
 import { navigate } from "../shell/navigation";
 import { activityWords, useStepWords } from "../../src/stepWords";
 import { leadTurnSince } from "./activity";
 import type { ProjectRef } from "./slots";
-import { watchTurnSteps, type StepView } from "./turnSteps";
 import { useChatWake, useHubNow, useTransientStatus } from "./wake";
 import s from "./wake.module.css";
 import { ConnectModel } from "./ConnectModel";
@@ -159,7 +158,11 @@ function useLeadStep(key: ProjectKey): string | undefined {
   return useSteady(now, now ?? "", now === undefined);
 }
 
-/** The line as a button: pressed, the turn's last few steps open above it (TurnSteps.tsx). */
+const RecentSteps = preloadable(() => import("./RecentSteps").then((m) => m.RecentSteps));
+preloadWhenIdle(RecentSteps);
+export const preloadRecentSteps = () => RecentSteps.preload();
+
+/** The line as a button: pressed, the turn's last few steps open above it. */
 function TurnSteps({ project, since, now, doing, children }: { project: ProjectRef; since: number | undefined; now: number; doing: string | undefined; children: ReactNode }) {
   const [open, setOpen] = useState(false);
   return (
@@ -170,62 +173,13 @@ function TurnSteps({ project, since, now, doing, children }: { project: ProjectR
         </button>
       </PopoverTrigger>
       <PopoverContent side="top" align="start" className={s.steps} aria-label="The bot’s steps this turn" onOpenAutoFocus={(e) => e.preventDefault()}>
-        {open ? <RecentSteps project={project} since={since} now={now} doing={doing} /> : null}
+        {open ? (
+          <Suspense fallback={<div className={s.stepsNote} aria-busy="true">{doing ?? "Reading its steps…"}</div>}>
+            <RecentSteps project={project} since={since} now={now} doing={doing} />
+          </Suspense>
+        ) : null}
       </PopoverContent>
     </Popover>
-  );
-}
-
-type StepProps = { project: ProjectRef; now: number; doing: string | undefined };
-
-function RecentSteps({ project, since, now, doing }: StepProps & { since: number | undefined }) {
-  const layer = useDataLayer();
-  const generation = useData((state) => state.fresh && state.hub.phase === "live" ? state.generation : undefined);
-  const started = useData((state) => state.events.findLast((event) => event.type === "lead.started" && event.machineId === project.machineId && event.projectId === project.projectId)?.seq);
-  const [attempt, setAttempt] = useState(0);
-  if (generation === undefined) return <div className={s.stepsNote}>Waiting for the workspace to reconnect.</div>;
-  if (since === undefined) return <div className={s.stepsNote}>{doing ?? "No steps yet."}</div>;
-  const scope = JSON.stringify([layer.hub, projectKey(project), since, started, generation, attempt]);
-  return <StepList key={scope} project={project} since={since} now={now} doing={doing} retry={() => setAttempt(attempt + 1)} />;
-}
-
-function StepList({ project, since, now, doing, retry }: StepProps & { since: number; retry: () => void }) {
-  const layer = useDataLayer();
-  const { machineId, projectId } = project;
-  const [{ steps, error }, show] = useState<StepView>({});
-  const reader = useRef<ReturnType<typeof watchTurnSteps>>(undefined);
-  useEffect(() => {
-    const watch = watchTurnSteps(layer, { machineId, projectId }, since, show);
-    reader.current = watch;
-    return () => watch.stop();
-  }, [layer, machineId, projectId, since]);
-  const tick = Math.floor(now / 5_000);
-  useEffect(() => reader.current?.recheckOverlap(), [tick]);
-  if (error === undefined && steps === undefined) return <div className={s.stepsNote} aria-busy="true">{doing ?? "Reading its steps…"}</div>;
-  const empty = steps === undefined || steps.length === 0;
-  if (error === undefined && empty) return <div className={s.stepsNote}>{doing ?? "No steps yet."}</div>;
-  return (
-    <>
-      {empty ? null : (
-        <ol className={s.stepList} data-stale={error !== undefined ? "" : undefined}>
-          {steps.map((step, index) => (
-            <li key={`${String(index)}:${step.text}`} className={s.stepItem} data-failed={step.failed === undefined ? undefined : ""} title={step.raw ?? plainWords(step.text)}>
-              <span className={s.stepText}>
-                <StepText text={step.text} />
-              </span>
-              {step.failed === undefined ? null : <span className={s.stepFailed}>{step.failed}</span>}
-              <span className={s.stepAt}>{step.at === undefined ? null : turnClock(Math.min(step.at, now) - since)}</span>
-            </li>
-          ))}
-        </ol>
-      )}
-      {error === undefined ? null : (
-        <div className={s.stepsNote} role="status">
-          {empty ? "Couldn’t read its steps." : "Couldn’t update its steps."} {error}{" "}
-          <button type="button" className={s.act} onClick={retry}>Try again</button>
-        </div>
-      )}
-    </>
   );
 }
 
