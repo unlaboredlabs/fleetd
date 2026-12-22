@@ -1,8 +1,8 @@
 // The sidebar (W530, W714, W1105): one hub at a time, its row of its own under the window's traffic lights (on the web
 // its first line): the hub's mark and name, which pick another hub and say what is off with one, and at its end search
 // (the palette) and New bot as two round buttons. Then your chats, each a row with its picture, its name and its newest
-// line, newest first, and you alone at the foot, your picture (You.tsx), whose menu holds Connections, Screens, the
-// Factory and how the list is drawn. A two-finger swipe left or right across the sidebar switches hubs, the list
+// line, newest first, and at the foot your picture (You.tsx), whose menu holds Screens, the Factory and how the list is
+// drawn, with Connections beside it. A two-finger swipe left or right across the sidebar switches hubs, the list
 // following the fingers and the next or previous hub's sliding in beside it, as Dia's spaces do (hubSwipe.ts). Your pinned chats stay on top in your order
 // (pins.ts), up to three to a line, each a picture over its name in a capsule (a name cut short shows whole in a tooltip): drag one, or move a focused one with ⌥↑ / ⌥↓, among them;
 // drag a chat up among them to pin it there, or a pin down out of them to unpin it. Every other chat takes its place by
@@ -67,7 +67,7 @@ import { HubLines, useHubUpdate } from "./HubStatus";
 import { onWeb } from "../../src/web";
 import { useCloud } from "../onboarding/cloud";
 import { askedOn } from "./workspaceAsk";
-import { useHubsMark, You } from "./You";
+import { ConnectionsButton, useHubsMark, You } from "./You";
 import { clockFormat } from "../../../shared/clock";
 import s from "./sidebar.module.css";
 
@@ -543,6 +543,7 @@ export const Sidebar = memo(function Sidebar({ projects, screen, jumpHints, fact
       </div>
       <div className={s.foot}>
         <You screen={screen} factory={factory} go={go} />
+        <ConnectionsButton />
       </div>
     </nav>
   );

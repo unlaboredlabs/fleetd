@@ -9,6 +9,7 @@ import { ENROLL_PREFIX, secret } from "../hub/auth/node_rules.ts";
 import type { BenchSupervisor } from "../hub/train/bench.ts";
 import { Mutex } from "../hub/train/mutex.ts";
 import type { Change } from "../shared/contracts.ts";
+import { certificateRefused, checking, Refusal } from "./refusal.ts";
 import { localLeaf, privateLink, rootCertificate, type PrivateTLS } from "./tls.ts";
 
 export type Enrollment = Pick<PrivateAssignment, "trialId" | "project"> & {
@@ -33,7 +34,7 @@ export type Approval = {
 export type ObservationTLS = PrivateTLS;
 
 const observerName = "observe.qa.bench.invalid";
-const clockSkewMs = 2000;
+export const clockSkewMs = 2000;
 export function privateObserver(config: ObservationTLS): Observer {
   const { address, cert, key, clientSha256 } = config;
   const link = privateLink(address, 8443);
@@ -42,11 +43,12 @@ export function privateObserver(config: ObservationTLS): Observer {
   check(sha256(leaf.raw) === clientSha256);
   return (observation, signal) => new Promise((resolve, reject) => {
     const body = Buffer.from(JSON.stringify(observation));
-    const refuse = () => reject(new Error("Missing trial observation"));
+    const refuse = (error?: unknown) => reject(certificateRefused(error) ? new Refusal("observe_certificate") :
+      new Error("Missing trial observation"));
     const call = request({ ...link, servername: observerName, method: "POST", path: "/bench/v1/observe",
       agent: false, ca: root.toString(), cert, key, rejectUnauthorized: true, signal,
       checkServerIdentity: (_, peer) => new X509Certificate(peer.raw).checkHost(observerName, { subject: "never", wildcards: false }) === observerName ?
-        undefined : new Error("Unverified observation peer"),
+        undefined : Object.assign(new Error("Unverified observation peer"), { code: "ERR_TLS_CERT_ALTNAME_INVALID" }),
       headers: { Host: `${observerName}:8443`, "Content-Type": "application/json", "Content-Length": body.length },
     }, response => {
       const bytes: Buffer[] = [];
@@ -76,7 +78,9 @@ export function assignment(approval: Approval, enrollment: Enrollment, now: numb
   check(same(enrollment, { target: { expectation, binding, deadlineMs }, trialId: identity.trialId, project: identity.project, repoId }) &&
     expectation.profile === identity.profile && ["workspaceId", "botId", "attemptRef", "manifestSha256"].every(field =>
       expectation[field] === Reflect.get(binding, field)) && typeof expectation.expiresMs === "number" && deadlineMs <= expectation.expiresMs &&
-    typeof timeoutSec === "number" && Number.isSafeInteger(timeoutSec) && timeoutSec > 0 && deadlineMs - timeoutSec * 1000 <= now + clockSkewMs);
+    typeof timeoutSec === "number" && Number.isSafeInteger(timeoutSec) && timeoutSec > 0);
+  const startsInMs = deadlineMs - timeoutSec * 1000 - now;
+  if (startsInMs > clockSkewMs) throw new Refusal("assignment_mismatch", startsInMs);
   return identity;
 }
 
@@ -126,16 +130,17 @@ export class Authority {
       const { state, observedAtMs, expiresMs, seq, digest: tip, ...echo } = receipt;
       const now = this.hub.clock.now();
       const previous = this.receipt;
-      check(same(echo, query) && [observedAtMs, expiresMs, seq].every(Number.isSafeInteger) &&
-        start <= now && start - clockSkewMs <= observedAtMs && observedAtMs <= now + clockSkewMs &&
-        observedAtMs < expiresMs && expiresMs <= Math.min(observedAtMs + 60000, query.target.deadlineMs) &&
+      check(same(echo, query) && [observedAtMs, expiresMs, seq].every(Number.isSafeInteger) && start <= now);
+      if (observedAtMs < start - clockSkewMs) throw new Refusal("receipt_clock", observedAtMs - start);
+      if (observedAtMs > now + clockSkewMs) throw new Refusal("receipt_clock", observedAtMs - now);
+      check(observedAtMs < expiresMs && expiresMs <= Math.min(observedAtMs + 60000, query.target.deadlineMs) &&
         (state === "running" || state === "starting" && previous?.state !== "running") &&
         (previous || state === "starting" && seq === 0) && seq >= (previous?.seq ?? 0) && seq <= 4096 &&
         (seq === 0 ? tip === null : typeof tip === "string" && digest(tip)) && (previous?.seq !== seq || previous.digest === tip));
       const localObservedAtMs = Math.max(start, Math.min(observedAtMs, now));
       const localExpiresMs = Math.min(query.target.deadlineMs, localObservedAtMs + (expiresMs - observedAtMs));
       check(now < localExpiresMs);
-      await this.record("observation", receipt);
+      await checking("record_acknowledgement", () => this.record("observation", receipt));
       const remaining = localExpiresMs - this.hub.clock.now();
       check(remaining > 0);
       this.receipt = { ...receipt, localExpiresMs };
@@ -149,7 +154,12 @@ export class Authority {
   }
 
   async issue() {
-    check(await this.refresh() === "starting" && await this.scope.supervisor.verify(this.scope.publisher.identity));
+    await checking("observe_receipt", async () => check(await this.refresh() === "starting"));
+    await checking("supervisor_verification", async () => check(await this.scope.supervisor.verify(this.scope.publisher.identity)));
+    return checking("record_acknowledgement", () => this.grant());
+  }
+
+  private async grant() {
     const intent = await this.record("enrollmentIntent", this.enrollment);
     const { machineId } = this.enrollment.project;
     const ticket = secret(ENROLL_PREFIX);
