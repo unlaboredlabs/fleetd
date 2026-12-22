@@ -277,6 +277,7 @@ import m273 from "../hub/store/migrations/202612212315_usage_replay_pages.sql" w
 import m274 from "../hub/store/migrations/202612212316_chat_reply_people.sql" with { type: "text" };
 import m275 from "../hub/store/migrations/202612212317_time_rollup_scope.sql" with { type: "text" };
 import m276 from "../hub/store/migrations/202612212346_chat_filter_search.sql" with { type: "text" };
+import m277 from "../hub/store/migrations/202612220100_chat_find_one_letter.sql" with { type: "text" };
 
 export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "0001_initial", sql: m0 },
@@ -556,4 +557,5 @@ export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "202612212316_chat_reply_people", sql: m274 },
   { name: "202612212317_time_rollup_scope", sql: m275 },
   { name: "202612212346_chat_filter_search", sql: m276 },
+  { name: "202612220100_chat_find_one_letter", sql: m277 },
 ];
