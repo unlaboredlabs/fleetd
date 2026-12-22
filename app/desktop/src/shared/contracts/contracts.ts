@@ -6187,12 +6187,21 @@ export type McpOauthClientSet = {
   sealedSecret?: SealedSecret;
 };
 
+/** A person's own OAuth client the hub knows from an earlier sign-in. */
+export type McpOauthKnownClient = {
+  clientId: string;
+  /** The hub holds its secret: a start with this id and no secret keeps it. */
+  secretKept: boolean;
+};
+
 /** What making one's own OAuth client takes. */
 export type McpOauthNeedsClient = {
   /** The hub's own box key, which the client secret is sealed to. */
   boxPubKey: string;
   /** The service's sign-in server, where the client is made. */
   issuer: string;
+  /** The person's own client is known already: only the address it must allow changed, to `redirectUri`. */
+  known?: McpOauthKnownClient;
 };
 
 export type McpOauthStartInput = {

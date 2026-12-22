@@ -78,9 +78,6 @@ export async function main(argv: string[]): Promise<number> {
     return 64;
   }
   const spec = JSON.parse(await new Response(Bun.stdin.stream()).text()) as JobSpec;
-  // `mac kill` signals the job's whole group, this process too: the job takes the signal, and this stays to keep its end.
-  // A delete is this process itself, and ends with it.
-  if (!spec.remove) for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.on(sig, () => {});
   const fd = openSync(log, "a");
   const mask = masker(spec.named);
   const write = capped(spec.logMax, (bytes) => {
@@ -94,6 +91,9 @@ export async function main(argv: string[]): Promise<number> {
   if (spec.remove) code = removeOwn(spec.remove, write);
   else try {
     const child = Bun.spawn(spec.argv, { cwd: spec.cwd, env: process.env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+    // `mac kill` signals the whole group. Only stay to record the exit once the child can take the signal.
+    // Swallowing it before spawn would start a command the host already stopped.
+    for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.on(sig, () => {});
     const copy = async (stream: ReadableStream<Uint8Array>) => {
       const decoder = new TextDecoder();
       for await (const chunk of stream) write(mask(decoder.decode(chunk, { stream: true })));

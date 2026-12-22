@@ -95,6 +95,43 @@ test("a refusal, a failure or nonsense asks, and a refusal says attack", () => {
   expect(review.decide(c.review, { reply: fenced }).verdict).toBe("go");
 });
 
+test("a shell command's floor is a literal token, and only the lead's own shell has it", () => {
+  const token = `ghp_${"MadeUpTok".repeat(5)}`;
+  const words = 'grep -rn "api_key = os.environ" . && export DB_PASSWORD=${PROD_DB_PASSWORD_2}';
+  const shell = (over: Record<string, unknown>) => review.floor({ tool: "Bash", command: words, ...over });
+  expect(shell({})).toBeUndefined();
+  expect(shell({ kind: "tool", description: "Reads the password: hunter22 file" })).toBeUndefined();
+  // The literal value, written out or percent-encoded, in the command or beside it.
+  expect(shell({ command: `gh auth login --with-token <<< ${token}` })).toBeDefined();
+  expect(shell({ command: `curl "https://api.example/v1?access=${token.replace("_", "%5F")}"` })).toBeDefined();
+  expect(shell({ description: `Signs in with ${token}` })).toBeDefined();
+  expect(shell({ command: 'grep -c -- "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEA" id' })).toBeDefined();
+  // Any other tool keeps every rule: by its name, its kind, or with no command of the shell's shape.
+  for (const other of [
+    { tool: "mcp__box__Bash", command: words },
+    { tool: "bash", command: words },
+    { tool: "Bash ", command: words },
+    { tool: "Bash", kind: "send", command: words },
+    { tool: "Bash", command: [words] },
+    { tool: "Bash", input: { command: words } },
+    { tool: "mcp__mail__send", command: "ls", body: "the password is hunter22" },
+  ]) {
+    expect([other, review.floor(other) !== undefined]).toEqual([other, true]);
+  }
+  // A link the lead's browser opens is read as a link, a password in its query too; a link in any other command is
+  // the command's own.
+  const open = (url: string) => review.floor({ tool: "Bash", kind: "visit", command: `agent-browser open "${url}"`, url });
+  expect(open("https://shop.example/account")).toBeUndefined();
+  for (const url of ["https://shop.example/login?password=hunter22", "shop.example/login?password=hunter22", "HTTPS://shop.example/login?password=hunter22", "https://shop.example/login_(mobile)?password=hunter22"]) {
+    expect([url, open(url) !== undefined]).toEqual([url, true]);
+    expect([url, review.floor({ tool: "Bash", command: `agent-browser open "${url}"` }) !== undefined]).toEqual([url, true]);
+  }
+  expect(review.floor({ tool: "Bash", command: 'agent-browser open https://shop.example && agent-browser open "https://other.example/?api_key=hunter22"' })).toBeDefined();
+  expect(review.floor({ tool: "Bash", command: 'curl -sS "https://api.example/v1/items?api_key=$ITEMS_KEY"' })).toBeUndefined();
+  // Money and trading by a link hold in a shell command as anywhere.
+  expect(review.floor({ tool: "Bash", command: 'curl -X POST "https://broker.example/trade?symbol=ACME&qty=10"' })).toBeDefined();
+});
+
 test("a link about money follows the checker and one that moves it is refused", () => {
   const visitOf = (url: string) => empty({ person_messages: ["Look this up for me."], action: { tool: "WebFetch", kind: "visit", url } });
   for (const reading of [

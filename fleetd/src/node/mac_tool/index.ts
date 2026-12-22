@@ -33,7 +33,7 @@ import { answerAsk, BUILD_ROOM, holdersPath, reservedBytes, reserveMacBoot } fro
 import { FLOOR, Host, LOW_FREE, pruneTaskSimulators, pruneUnavailableSims } from "./host.ts";
 import { macBuilds } from "./protocol.ts";
 import { memTotal } from "../build_slots.ts";
-import { installShim, launchEnv, refreshForwarders } from "./shim.ts";
+import { installShim, launchEnv, refreshForwarders, removeForwarder } from "./shim.ts";
 
 export { worktreeOf } from "./client.ts";
 
@@ -102,7 +102,10 @@ export function start(node: Node): void {
   } catch (e) {
     console.warn(`${new Date().toISOString()} WARN the agents' \`mac\` command was not written {"error":${JSON.stringify(String(e))}}`);
   }
-  node.area("launch").contribute({ env: (thread, path) => launchEnv(node.home, thread, path) });
+  node.area("launch").contribute({
+    env: (thread, path) => launchEnv(node.home, thread, path),
+    ended: (thread) => removeForwarder(node.home, thread),
+  });
   const c = client(node);
   node.area("local").on("mac", async (session, frame) => {
     try {

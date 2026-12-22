@@ -220,9 +220,10 @@ export function toolsScript(): string {
     `  curl -fsSL -o "$A/plugin/skills/agent-device/SKILL.md" ${shq(AGENT_DEVICE_SKILL_URL)}`,
     `  echo "${AGENT_DEVICE_SKILL_SHA256}  $A/plugin/skills/agent-device/SKILL.md" | sha256sum -c - >/dev/null`,
     `  printf '%s\\n' ${shq(manifest)} > "$A/plugin/.claude-plugin/plugin.json"`,
-    `  printf %s ${shq(wrapperScript(ENTRY, boxSdk()))} > "$A/bin/agent-device" && chmod 755 "$A/bin/agent-device"`,
     '  touch "$A/.done"',
     "fi",
+    // The box image may already have the pinned package with an older wrapper.
+    `printf %s ${shq(wrapperScript(ENTRY, boxSdk()))} > "$A/bin/agent-device.$$" && chmod 755 "$A/bin/agent-device.$$" && mv "$A/bin/agent-device.$$" "$A/bin/agent-device"`,
   );
   return `${lines.join("\n")}\n`;
 }

@@ -7,7 +7,7 @@ import { MIGRATIONS } from "../src/gen/migrations.ts";
 import { Registry } from "../src/hub/api/registry.ts";
 import { renderLeadStart } from "../src/hub/leads/prompt.ts";
 import { PromptSet } from "../src/hub/prompts/set.ts";
-import { leadModels, picks, runsOn } from "../src/hub/projects/picks.ts";
+import { leadModels, offering, picks, runsOn } from "../src/hub/projects/picks.ts";
 import { ModelAccountStore } from "../src/hub/model_accounts/index.ts";
 import { providerFor } from "../src/hub/model_accounts/providers.ts";
 import { profiles } from "../src/hub/projects/profiles.ts";
@@ -15,6 +15,7 @@ import { registerAll } from "../src/hub/serve/areas.ts";
 import { events } from "../src/hub/store/events.ts";
 import { migrate } from "../src/hub/store/migrations.ts";
 import { spawnProfile } from "../src/hub/tasks/ports.ts";
+import { resolveRunsOn } from "../src/hub/tasks/resolve.ts";
 import { defaultEnabled, unservedReason } from "../src/shared/ai_models.ts";
 import { CAP_CODEX, CAP_CLAUDE_MODELS, CAP_MODEL_TEST, CAP_PROVIDER_MODELS } from "../src/shared/node_link.ts";
 import { fakeNodePort } from "../src/hub/link/node_port.ts";
@@ -251,6 +252,45 @@ test("OpenAI's speeds: Fast on a sign-in or a key, Ultrafast only on the workspa
   await expect(t.call("ai_picks_set", { part: "leads", pick: ultra })).rejects.toThrow(/runs only on the workspace's OpenAI API key/);
 });
 
+test("spawn_agent points an admin to a switched-off model even when none of its company's models are on", () => {
+  const t = hub([]);
+  new ClaudeAccountStore(t.hub.db).putGeminiKey({
+    sealedOn: [{ machineId: PROJECT.machineId, fingerprint: "ab12cd34" }],
+    updatedAt: "2026-11-08T10:00:00.000Z",
+    updatedBy: { personId: "p-own", name: "Own" },
+  });
+  switches(t.hub).set("gemini-4-neon", false);
+  const ask = { kind: "write", model: "gemini-4-neon" } as const;
+  const reason = "Gemini 4 Neon is switched off. Ask an admin to turn it on in Settings › AI & models › Available models › Google Antigravity. This workspace offers";
+  expect(() => spawnProfile(t.hub, PROJECT, ask)).toThrow(reason);
+  // Cloud checks endpoints separately. Its three-argument call keeps working until it passes the workspace.
+  const agents = runsOn(t.hub, PROJECT, "agents");
+  const workspace = offering(t.hub, {});
+  expect(() => resolveRunsOn(ask, agents, workspace.models)).toThrow("Gemini 4 Neon is not among the models this workspace offers; it offers");
+  expect(() => resolveRunsOn(ask, agents, workspace.models, undefined, workspace)).toThrow(reason);
+});
+
+test("spawn_agent keeps Claude's saved refusal when a model is switched off and back on", async () => {
+  const t = hub([]);
+  const model = "claude-opus-5-5";
+  const spawn = () => spawnProfile(t.hub, PROJECT, { kind: "write", model });
+  spawn();
+  expect(profiles(t.hub).refuse(model, "9999", "model not available")).toBe(true);
+  for (const enabled of [false, true]) {
+    await t.call("ai_model_set", { model, enabled });
+    expect(spawn).toThrow("Claude refused Opus 5.5: model not available");
+  }
+});
+
+test("spawn_agent distinguishes a disconnected company, a model with no switch and an unknown name", () => {
+  const t = hub([]);
+  const spawn = (model: string) => spawnProfile(t.hub, PROJECT, { kind: "write", model });
+  switches(t.hub).set("gemini-4-neon", false);
+  expect(() => spawn("gemini-4-neon")).toThrow("Gemini 4 Neon is unavailable because Google Antigravity isn't connected. This workspace offers");
+  expect(() => spawn("claude-opus-4-8")).toThrow("Opus 4.8 is not among the models this workspace offers; it offers");
+  expect(() => spawn("gemini-unknown")).toThrow("gemini-unknown is not a model fleetd knows; it offers");
+});
+
 test("one answer from a proxy cooling its only Codex account, or a failed ask, never refuses Astra; a model really gone drops after its grace", async () => {
   const t = hub(["gpt-6.3-astra"]);
   const full = [{ id: "gpt-6.3-astra" }, { id: "gpt-6.2-sol" }];
@@ -301,6 +341,9 @@ test("one answer from a proxy cooling its only Codex account, or a failed ask, n
   t.clock.ms += SERVED_GONE_MS;
   expect(await servedNow()).toEqual(["claude-opus-5-5", "gpt-6.3-astra"]);
   expect(unservedReason("gpt-6.2-sol", cachedServed(t.hub))).toBe("GPT-6.2 Sol is not served by this workspace's OpenAI endpoint");
+  expect(() => spawnProfile(t.hub, PROJECT, { kind: "write", model: "gpt-6.2-sol" })).toThrow(
+    "GPT-6.2 Sol is not served by this workspace's OpenAI endpoint; it offers",
+  );
 });
 
 test("Settings › AI's switches: only models switched on feed the pickers, the lead's Models list and Auto; owners and admins switch them", async () => {

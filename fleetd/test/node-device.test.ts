@@ -8,7 +8,7 @@ import { type DeviceCall, type DeviceDone, openDone, PIECE, sealCall, Work } fro
 import { NodeBoxKey } from "../src/node/identity.ts";
 import { Router, start as startRoute } from "../src/node/session_route/index.ts";
 import { publicKeyOf, seal } from "../src/shared/sealed_box.ts";
-import { PAUSED, sessionDir, VERSION, wrapperScript, entry, binDir } from "../src/node/device/agent_device.ts";
+import { PAUSED, sessionDir, VERSION, wrapperScript, entry, binDir, writeConfig } from "../src/node/device/agent_device.ts";
 import { maxEmulators, Pool } from "../src/node/device/emulator.ts";
 import { start as startDevices } from "../src/node/device/index.ts";
 import { markers, PINS, sdkAt } from "../src/node/device/sdk.ts";
@@ -45,13 +45,16 @@ test("the wrapper refuses while a person has control, and gives agent-device alo
   writeFileSync(wrapper, wrapperScript(fake, sdkAt("/n")));
   chmodSync(wrapper, 0o755);
   const control = join(home.dir, "device-control");
-  const run = () => Bun.spawnSync([wrapper, "open", "settings"], { env: { ...process.env, FLEETD_DEVICE_CONTROL: control, ANDROID_HOME: "/home/me/Android/Sdk" } });
+  const run = () => Bun.spawnSync([wrapper, "open", "settings"], {
+    env: { PATH: process.env.PATH, AGENT_DEVICE_HOME: sessionDir(home.dir, "t1"), FLEETD_DEVICE_CONTROL: control, ANDROID_HOME: "/home/me/Android/Sdk" },
+  });
   writeFileSync(control, "human");
   const paused = run();
   expect(paused.exitCode).toBe(75);
   expect(paused.stderr.toString()).toContain(PAUSED);
   if (!Bun.which("node")) return;
   rmFile(control);
+  writeConfig(home.dir, "t1", "emulator-5554");
   const ran = run();
   expect(ran.stdout.toString().trim()).toBe("ran open settings /n/device/sdk /n/device/sdk/platform-tools 15037");
 });

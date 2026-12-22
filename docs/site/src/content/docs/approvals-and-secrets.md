@@ -31,7 +31,8 @@ The lead can make the mode stricter when you ask in the chat ("ask me before eve
 Whatever the mode:
 
 - No moving money, trading or placing orders outside a [purchase](/docs/payments-and-sign-ins#purchases).
-- No passwords, keys or tokens sent out.
+- No passwords, keys or tokens sent out. A shell command may name one, as `export API_KEY=$(cat key.txt)` does; it is
+  refused only when it holds a real key or token.
 - No commands that would wipe the machine, such as `rm -rf ~`.
 
 A purchase with a card from the vault fills at the checkout without asking. Paying through a connected app or a
