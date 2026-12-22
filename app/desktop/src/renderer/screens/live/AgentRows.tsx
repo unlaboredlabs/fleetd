@@ -7,6 +7,7 @@
 import { Fragment, type ReactNode } from "react";
 import { useDataIf } from "../../src/data/react";
 import { StateGlyph, Text, Tooltip, cx, type GlyphState } from "../../ui";
+import { phaseOf } from "../../../shared/glyph";
 import { panelRoute, toHash } from "../shell/routes";
 import { useNow } from "./clock";
 import { useSteadyLine } from "./parts";
@@ -111,7 +112,7 @@ function Mark({ a, now, thinking }: { a: StripAgent; now: number; thinking: bool
     if (samples.some((sample) => sample > 0)) return <PixelStrip className={s.mark} kind="work" samples={samples} cols={SPARK_COLS} />;
   }
   if (a.progress !== undefined) return <PixelStrip className={s.mark} kind="progress" done={a.progress.done} total={a.progress.total} cols={SPARK_COLS} />;
-  return <AgentMark className={s.mark} state={a.group} />;
+  return <AgentMark className={s.mark} state={a.group} phase={phaseOf(a.laneId)} />;
 }
 
 /** One agent's row: its mark, title, what it does or waits on, its model and how long; all of it in full on hover. */
