@@ -37,6 +37,7 @@ IDENTITY = re.compile(r'''(?ix)
     | \b (organi[sz]ation | project | account | workspace) s? \b
     | \b api [\s_-]? key | \b request [\s_-]? id
 ''')
+WAIT = re.compile(r'(?i)\btry again in ([0-9]{1,5}(?:\.[0-9]{1,3})? ?(?:ms|s|seconds?))\b')
 
 
 def require(condition):
@@ -283,11 +284,14 @@ def clean(error, status=None):
         return value if isinstance(value, str) and pattern.fullmatch(value) else None
 
     message = error.get('message')
+    wait = WAIT.search(message) if isinstance(message, str) else None
     if not isinstance(message, str) or not 0 < len(message) <= 2048 or IDENTITY.search(message):
         try:
             message = f'The model request failed: {status} {HTTPStatus(status).phrase}.'
         except ValueError:
             message = 'The model request failed.'
+        if wait:
+            message += f' Please try again in {wait[1]}.'
     return dict(message=message, type=named('type', NAME), code=named('code', NAME), param=named('param', FIELD))
 
 
@@ -348,7 +352,10 @@ class ModelResponse(EventResponse):
         if b'error' not in raw and b'response.failed' not in raw:
             return None
         data = b'\n'.join(line[5:].strip() for line in raw.splitlines() if line.startswith(b'data:'))
-        body = parse(data.decode())
+        try:
+            body = parse(data.decode())
+        except (ValueError, RecursionError):
+            return b'' if IDENTITY.search(raw.decode(errors='replace')) else None
         kind = body.get('type')
         if kind == 'response.failed':
             response = body['response']
@@ -557,6 +564,8 @@ class Exchange:
     def finish(self, end):
         """A broken answer closes without its final chunk, or without any reply if none began."""
         require(end == 'broken' or end == 'complete' and self.started or end == 'cancelled' and self.cancelled)
+        if self.failed and end == 'broken':
+            self.answer = ErrorResponse(self.status)
         if not self.cancelled and (end == 'complete' or self.failed):
             self.release(self.answer.finish())
             self.output.put_nowait(h11.EndOfMessage())

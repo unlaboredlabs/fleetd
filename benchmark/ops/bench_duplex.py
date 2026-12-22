@@ -48,9 +48,37 @@ def identity(values, keys):
     require(all(isinstance(value, str) and value for value in values.values()))
 
 
+async def dial(host, port):
+    """The first address that answers, on a socket capped before its first packet."""
+    loop = asyncio.get_running_loop()
+    failed = OSError('no address')
+    for family, kind, proto, _, address in await loop.getaddrinfo(host, port, type=socket.SOCK_STREAM):
+        sock = None
+        try:
+            sock = socket.socket(family, kind, proto)
+            sock.setblocking(False)
+            capped = cap_retries(sock)
+            await loop.sock_connect(sock, address)
+            return sock, capped
+        except BaseException as error:
+            if sock:
+                sock.close()
+            if not isinstance(error, OSError):
+                raise
+            failed = error
+    raise failed
+
+
 class Direct(connect):
     def process_redirect(self, exc):
         return exc
+
+    async def create_connection(self):
+        url = urlsplit(self.uri)
+        self.connection_kwargs['sock'], capped = await dial(url.hostname, url.port or 443)
+        connection = await super().create_connection()
+        connection.capped = capped
+        return connection
 
 
 async def attach(relay, authorization, cafile):
@@ -260,8 +288,7 @@ class Bridge:
         self._watch()
         for operation in (self._heartbeat(), self._receive()):
             self.loop.create_task(self._guard(operation)).add_done_callback(self._supervise)
-        capped = cap_retries(self.ws.transport.get_extra_info('socket'))
-        self.lock = await self._control('hello', dict(self.hello, tcpRtoMaxMs=capped), 'ready')
+        self.lock = await self._control('hello', dict(self.hello, tcpRtoMaxMs=self.ws.capped), 'ready')
         self.state = 'ready'
         return deepcopy(self.lock)
 

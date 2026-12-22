@@ -70,7 +70,8 @@ interval for good. A pause never extends the job's deadline.
 
 After a pause TCP waits up to about as long again before it retries, so 15 s
 without a network can cost close to 30 s of silence. The bridge therefore caps
-its retry wait at 2 s with `TCP_RTO_MAX_MS` (option 44, Linux 6.15 or later).
+its retry wait at 2 s with `TCP_RTO_MAX_MS` (option 44, Linux 6.15 or later),
+before the socket connects, so the TLS and WebSocket opening is covered too.
 The referee sets the same cap wherever the public connection ends, since each
 side retries its own data. On an older kernel the bridge goes on without it; a
 15 s pause then usually survives but isn't guaranteed. `hello` says which it
@@ -110,14 +111,19 @@ like an account, project, key or request identifier, an email, a URL or an
 unbroken run of 16 letters and digits. Then the whole message is replaced by the
 status and its standard phrase. So is the message of a body that isn't JSON, is
 over 64 KiB or broke off; the tool still gets the status and a whole reply.
+If a replaced message held a plain wait, such as `try again in 6.2s`, `450ms` or
+`20 seconds`, the fixed text ends with that wait and nothing else of the message.
 Errors inside a 200 answer (`error`, `response.failed`, and chat's `error`
-object, after which chat ends `broken`) are cleaned the same way.
+object, after which chat ends `broken`) are cleaned the same way. For `codex` and
+`messages`, an event with no `data:` line, or whose data isn't a JSON object,
+passes unchanged; if it mentions an error and holds such an identifier, it is dropped.
 Successful answers pass unchanged, with the answer's own ID.
 
 Each forwarded request has the next `id`, from 1, and exactly one `responseEnd`,
 so the referee's log proves every try. After 64 tries of the attempt that had an
 error status or ended `broken`, the bridge answers 429 itself and forwards
-nothing. Tokens are the referee's to count: a try without usage is unknown,
+nothing. An error inside a stream that ended `complete` isn't one of the 64; the
+referee's token cap bounds those. Tokens are the referee's to count: a try without usage is unknown,
 never zero.
 
 ## Connected lifecycle chat fixture

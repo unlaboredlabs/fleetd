@@ -1,5 +1,6 @@
 """Synthetic QA only. Run in benchmark/ops: python3 -m unittest test_bench_duplex"""
 
+import asyncio
 import base64
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
@@ -23,12 +24,13 @@ from uuid import uuid4
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519
+from websockets.asyncio.client import ClientConnection
 from websockets.exceptions import ConnectionClosed
 from websockets.sync.server import serve
 
 from bench_duplex import Bridge, FAILURES, RTO_MAX, TCP_RTO_MAX_MS, cap_retries
 import bench_lifecycle_rounds as rounds
-from bench_model_http import ChatResponse, ModelResponse, clean, dump, validate
+from bench_model_http import ChatResponse, ERROR_LIMIT, ModelResponse, clean, dump, validate
 
 
 MODEL = 'gpt-6.3-astra'
@@ -792,6 +794,24 @@ class RelayTest(unittest.TestCase):
                                  'The model request failed: 503 Service Unavailable.')
                 self.assertEqual(set(first[1]), {'Content-Type', 'Connection', 'Retry-After', 'Transfer-Encoding'})
 
+    def test_error_body_that_breaks_off_becomes_the_fixed_text(self):
+        whole = json.dumps(dict(error=dict(message='Overloaded', type='server_error'))).encode()
+        for api in ('codex', 'chat'):
+            for raw in (whole, whole.ljust(ERROR_LIMIT), b''):
+                with self.subTest(api=api, size=len(raw)):
+                    self.setUp()
+                    seen, = self.tries(api, ((503, 'application/json', 4), raw, 'broken'))
+                    self.assertEqual((seen[0], seen[1]['Retry-After'], seen[3]), (503, '4', True))
+                    self.assertEqual(json.loads(seen[2])['error'], dict(
+                        message='The model request failed: 503 Service Unavailable.', type=None, code=None, param=None))
+
+    def test_odd_events_pass_and_the_attempt_goes_on(self):
+        odd = (b'event: error', b': error', b'data: [DONE] error', b'data: ["error"]', b'event: error\ndata: overloaded')
+        raw = b''.join(event + b'\n\n' for event in odd)
+        hidden = b'event: error\ndata: failed for org-Ab12\n\n'
+        seen, = self.tries('codex', ((200, 'text/event-stream', None), raw + hidden + b'data: {}\n\n', 'complete'))
+        self.assertEqual(seen[2], raw + b'data: {}\n\n')
+
     def test_cut_answer_reaches_the_tool_as_a_broken_stream(self):
         chat = (CHAT / 'cancel.response.sse').read_bytes()
         codex = b'event: response.created\ndata: {"type":"response.created"}\n\n'
@@ -852,6 +872,50 @@ class RelayTest(unittest.TestCase):
         self.assertEqual(self.kinds().count('request'), FAILURES)
         self.bridge.fence()
         self.bridge.drain(self.empty())
+
+    def test_retries_are_capped_before_the_first_packet(self):
+        with socket.socket() as probe:
+            supported = cap_retries(probe)
+        seen = []
+
+        def cap(sock):
+            with self.assertRaises(OSError):
+                sock.getpeername()
+            seen.append('cap')
+            return cap_retries(sock)
+
+        async def handshake(connection, *args, **kwargs):
+            if supported:
+                sock = connection.transport.get_extra_info('socket')
+                self.assertEqual(sock.getsockopt(socket.IPPROTO_TCP, TCP_RTO_MAX_MS), RTO_MAX)
+            seen.append('upgrade')
+            await upgrade(connection, *args, **kwargs)
+
+        upgrade = ClientConnection.handshake
+        with patch('bench_duplex.cap_retries', cap), patch.object(ClientConnection, 'handshake', handshake):
+            self.start()
+        self.assertEqual(seen, ['cap', 'upgrade'])
+        self.assertEqual(self.capped, supported)
+        self.bridge.fence()
+        self.bridge.drain(self.empty())
+
+    def test_next_address_is_tried_and_none_is_unknown(self):
+        def info(*ports):
+            async def found(loop, host, port, **kwargs):
+                return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('127.0.0.1', port)) for port in ports]
+            return patch.object(asyncio.BaseEventLoop, 'getaddrinfo', found)
+
+        with socket.socket() as closed:
+            closed.bind(('127.0.0.1', 0))
+            dead = closed.getsockname()[1]
+            with info(dead, int(self.relay_plan['origin'].rsplit(':', 1)[1])):
+                self.start()
+            self.bridge.fence()
+            self.bridge.drain(self.empty())
+            self.setUp()
+            with info(dead), self.assertRaises(RuntimeError):
+                self.start()
+            self.assertTrue(self.stopped.is_set())
 
     def test_opening_message_says_if_retries_are_capped(self):
         with socket.socket() as probe:
@@ -915,6 +979,22 @@ class ErrorWordingTest(unittest.TestCase):
                         self.assertRegex(seen['message'], f'^The model request failed: {status} ')
                         error['message'] = seen['message']
                     self.assertEqual(seen, error)
+
+    def test_replaced_message_keeps_only_a_plain_wait(self):
+        text = 'Rate limit reached in organization org-Ab12: Limit 30000. Please try again in {}. Visit https://host.'
+        for wait, kept in (('6.2s', '6.2s'), ('450ms', '450ms'), ('20 seconds', '20 seconds'), ('1 second', '1 second'),
+                           ('1m12s', None), ('6h', None), ('org-7s', None), ('1234567s', None), ('6.2sk', None)):
+            with self.subTest(wait=wait):
+                end = f' Please try again in {kept}.' if kept else ''
+                error = dict(message=text.format(wait), type='tokens', code='rate_limit_exceeded')
+                self.assertEqual(clean(error, 429)['message'], 'The model request failed: 429 Too Many Requests.' + end)
+                failed = dict(type='response.failed', response=dict(id='resp_1', error=error))
+                answer = ModelResponse()
+                answer.start(200, 'text/event-stream')
+                seen = answer.feed(b'data: ' + json.dumps(failed).encode() + b'\n\n')
+                error = json.loads(seen.split(b'data: ')[1])['response']['error']
+                self.assertEqual(error, dict(message='The model request failed.' + end, type='tokens',
+                                             code='rate_limit_exceeded', param=None))
 
     def test_identifiers_never_pass(self):
         for hidden in ('org-acme', 'proj_x1', 'user-7', 'acct_1', 'req_011CabcDEF', 'sess-a', 'sk-live', 'key_1',
