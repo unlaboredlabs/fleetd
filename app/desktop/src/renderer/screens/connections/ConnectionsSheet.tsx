@@ -196,7 +196,9 @@ export function ConnectionsSheet({ onClose, inline = false }: { onClose: () => v
         </div>
       ) : null}
       <ul className={c.group} aria-label="Connections">
-        {google !== undefined || read.data?.google?.available === true ? <GoogleRow server={google} bots={bots} tests={tests} onConnect={toGoogle} onDialog={setDialog} /> : null}
+        {google !== undefined || read.data?.google?.available === true ? (
+          <GoogleRow server={google && view.kind !== "google" ? forRow(google) : google} bots={bots} tests={tests} onConnect={toGoogle} onDialog={setDialog} />
+        ) : null}
         {NAMED.map((entry) => {
           const accounts = accountsOf(entry, team);
           if (accounts.length === 0) return <NamedRow key={entry.id} entry={entry} team={team} bots={bots} tests={tests} onDialog={setDialog} />;
