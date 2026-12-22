@@ -112,6 +112,9 @@ def seal(work, scratch, branch, base, parent):
             for item in directory(folder).iterdir():
                 if re.fullmatch(pattern, item.name):
                     shutil.copyfile(regular(item), target / item.name)
+        # A branch moved back to an older commit has nothing of the writer's: it changes nothing, rather than undo `parent`.
+        if not git(store, 'rev-list', '--max-count=1', head, f'^{parent}'):
+            head = parent
         commit = git(store, 'cat-file', 'commit', head)
         tree = git(store, 'rev-parse', head + '^{tree}').decode().strip()
         prefix = f'tree {tree}\nparent {parent}\n'.encode()

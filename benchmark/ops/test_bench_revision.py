@@ -148,6 +148,32 @@ class Revision(unittest.TestCase):
         stage(work, pack, base, base, tags, branch)
         return root, source, identity, base, pack, work
 
+    def test_a_repair_undoes_reviewed_work_only_by_a_commit_of_its_own(self):
+        root, _, identity, base, _, first = self.staged(BRANCH, [])
+        (first / 'file').write_text('reviewed')
+        git(first, *identity, 'commit', '-am', 'first revision')
+        reviewed, pack = seal(first, root, BRANCH, base, base)
+        back = ['reset', '--soft', 'HEAD^']
+        for name, commands, text in (
+                ('no commit', [], 'reviewed'),
+                ('moved back', [back], 'reviewed'),
+                ('moved back with the files', [['reset', '--hard', 'main']], 'reviewed'),
+                ('an amended revision', [['commit', '-a', '--amend', '-m', 'again']], 'repaired'),
+                ('moved back and committed', [back, ['commit', '-am', 'again']], 'repaired'),
+                ('an undo committed', [['revert', '--no-edit', 'HEAD']], 'base')):
+            with self.subTest(name):
+                work, reader = root / name, root / f'{name}, read'
+                staged = stage(work, pack, base, reviewed['head'], [], BRANCH)
+                if text == 'repaired':
+                    (work / 'file').write_text(text)
+                for command in commands:
+                    git(work, *identity, *command)
+                proof, output = seal(work, root, BRANCH, base, reviewed['head'])
+                self.assertEqual(proof['treeDigest'] == staged['treeDigest'], text == 'reviewed')
+                stage(reader, output, base, proof['head'], [])
+                self.assertEqual((reader / 'file').read_text(), text)
+                self.assertEqual(git(reader, 'rev-parse', 'HEAD^').decode().strip(), reviewed['head'])
+
     def test_a_failed_turns_uncommitted_work_is_still_there_in_the_next_one(self):
         root, _, identity, base, pack, work = self.staged('fleetd/T1-bench', [])
         owner = work.stat().st_uid, work.stat().st_gid

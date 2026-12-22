@@ -195,7 +195,7 @@ Any other failure ends the attempt at once, with `attemptEnded {code}` in the re
 | `turn_tries_spent` | A turn failed after the runner had counted [64 failed tries](bench_duplex.md) |
 | `review_no_verdict` | A reviewer's turn completed without a verdict |
 | `turn_recoveries_spent` | The product's own recovery gives up too: a second content filter or a third network failure in a row, or no recoveries left |
-| `turn_no_commit` | A writer's turn completed and its commits change nothing: none, an empty one, or a change and its revert. Nothing is published |
+| `turn_no_commit` | A writer's turn completed and its commits change nothing: none (also when the branch was moved back to an older commit), an empty one, or a change and its revert. Nothing is published |
 | `publish_refused` | A limit of the trial: the commit changes a submodule link or `.fleetd/pre-push.json`. Nothing is published |
 | `turn_private_unsupported` | The product would go on in a way the trial can't: after Codex or the node is gone, in a new or compacted thread, or after a turn that never started |
 
