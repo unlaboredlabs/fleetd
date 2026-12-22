@@ -38,7 +38,7 @@ def collect(root, base, output):
         paths = [entry.split(b'\t', 1)[1] for entry in initial]
         git('read-tree', base)
         inspect(work, work, paths)
-        # A link's folder is empty or gone, so `add` passes it by and the link stays as it was.
+        # A link's folder has no files or is gone, so `add` passes it by and the link stays as it was.
         git('add', '-A', '--', '.', *(b':(exclude,literal)' + path for path in paths))
         tree = git('write-tree')
         if links(tree.decode().strip()) != initial:
@@ -59,10 +59,9 @@ def inspect(work, directory, links):
         mode = path.lstat().st_mode
         name = os.fsencode(path.relative_to(work))
         if stat.S_ISDIR(mode):
-            if name in links and any(path.iterdir()):
-                raise ValueError(CHANGED)
             inspect(work, path, links)
-        elif any((link + b'/').startswith(name + b'/') for link in links):
+        elif any((link + b'/').startswith(name + b'/') or name.startswith(link + b'/') for link in links):
+            # Something in a link's place, above it or inside its folder. Folders alone are nothing to Git.
             raise ValueError(CHANGED)
         elif not (stat.S_ISREG(mode) or stat.S_ISLNK(mode)):
             raise ValueError('unsupported checkout entry')

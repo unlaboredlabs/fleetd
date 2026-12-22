@@ -25,7 +25,7 @@ base as `work/`. Give the dedicated QA account read access to the resulting
 tree throughout; use umask 022 in this isolated allocation. The collector
 runs as that account in the gate leaf, never as the tool or as root. No
 special files, filters or ambient Git settings. The base's submodule links stay
-exactly as they were while their folders are empty or gone. Any other link, or
+exactly as they were while their folders are gone or hold no files. Any other link, or
 something in a link's place (nested repositories included), is refused with
 `submodule_link_changed`. That goes to the collector's stderr, which the runner
 drops: outside, it looks like any refused collection.

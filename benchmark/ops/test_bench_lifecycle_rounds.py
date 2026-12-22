@@ -160,6 +160,7 @@ class RevisionTest(unittest.TestCase):
                 ('an empty folder removed', lambda: top.rmdir(), []),
                 ('a folder removed and an edit', lambda: ((vendor / '[a]*').rmdir(), edit()), ['kept', 'vendor/new']),
                 ('every folder removed', lambda: (shutil.rmtree(vendor), top.rmdir()), []),
+                ('empty folders in a folder and an edit', lambda: ((top / 'build/cache').mkdir(parents=True), edit()), ['kept', 'vendor/new']),
                 ('other submodule settings', lambda: (self.work / '.gitmodules').write_bytes(modules), ['.gitmodules'])):
             with self.subTest(name):
                 self.linked()
@@ -187,6 +188,9 @@ class RevisionTest(unittest.TestCase):
                 ('an ignored file', lambda: (top.rmdir(), top.write_bytes(b''), (self.work / '.gitignore').write_bytes(b'top\n'))),
                 ('a symbolic link', lambda: (top.rmdir(), top.symlink_to('vendor'))),
                 ('a folder with files', lambda: (top / 'file').write_bytes(b'file\n')),
+                ('a folder with a file further down', lambda: ((top / 'build').mkdir(), (top / 'build/file').write_bytes(b'file\n'))),
+                ('a folder with a symbolic link', lambda: (top / 'link').symlink_to('nowhere')),
+                ('a folder with a repository further down', lambda: repository(top / 'build')),
                 ('a parent that is a file', lambda: (shutil.rmtree(vendor), vendor.write_bytes(b'file\n'))),
                 ('a parent that is a symbolic link', lambda: (vendor.rename(self.work / 'moved'), vendor.symlink_to('moved')))):
             with self.subTest(name):
