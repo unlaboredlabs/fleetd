@@ -348,3 +348,28 @@ test.skipIf(!chrome)("a workspace that reads no held answer is not told a form f
   await eventually(() => sent.length > 0);
   expect(sent).toEqual([CODE]);
 });
+
+test.skipIf(!chrome)("an ask for the whole form while the code's page still loads keeps the held code: the ask that finds its boxes fills it", async () => {
+  const { site, sent } = codeSite();
+  const { r, d, page, opened, give } = await onPage(`${site}/login`);
+  await d.until(page, "document.title", "Code");
+  const ask = { site: SITE, username: "#user", password: "#pass", otp: "#char0", why: "the release" };
+  expect((await r.call("request_sign_in", ask)).result!.requestId).toBe("Q1");
+  await d.evaluate(page, "hide()");
+  expect((await give("Q1", CODE, { username: "ada", password: "not-a-real-password" })).held).toBeDefined();
+  // The agent is woken and asks as it is told to, for the same fields, but the page shows none of them yet.
+  await d.ok("Page.navigate", { url: `${site}/later?again` }, page);
+  await d.until(page, "document.title", "Code again");
+  const early = await r.call("request_sign_in", ask);
+  expect(early.error?.message).toStartWith("No field the page shows matches any of");
+  expect(opened.length).toBe(1);
+  // The boxes show: the code is still there for them, and no second card opens.
+  await d.ok("Page.navigate", { url: `${site}/` }, page);
+  await d.until(page, "document.title", "Code");
+  const next = await r.call("request_sign_in", { site: SITE, otp: "#char0", why: "the release" });
+  expect(next.error).toBeUndefined();
+  expect(next.result!.requestId).toBeUndefined();
+  expect(opened.length).toBe(1);
+  await eventually(() => sent.length > 0);
+  expect(sent).toEqual([CODE]);
+});

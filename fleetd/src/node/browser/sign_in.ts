@@ -48,16 +48,18 @@ export async function requestSignIn(broker: Broker, thread: string, call: Record
   // What the person gave for these already, held since the page couldn't take it: filled now, each field found as a
   // delivery finds it (the selector, else the hints), so a page that drew its fields again since still takes it.
   const kept = heldFor(broker, session, domain, fields);
+  let stale: string | undefined;
   if (kept) {
     const [key, waiting] = kept;
     const have = fields.filter((f) => waiting.held.values[f] !== undefined);
     // All that is asked, or the part of it the page shows a field for now (a code, its page come since the password
-    // went in): filled. A held part the page shows no field for is of a sign-in the site turned down, its login form
-    // back: dropped, and the person is asked for the whole form anew.
+    // went in): filled. A held part the page shows no field for may be of a sign-in the site turned down, its login
+    // form back: the person is asked for the whole form anew, and only once that form is open is the hold dropped
+    // (a page still loading shows neither, and the code stays for the ask that finds its field).
     if (have.length === fields.length || Object.keys((await nextPage(session, domain, have, targets, true, FIRST_WAIT_MS, undefined)).found).length > 0) {
       return fillHeld(broker, session, key, waiting, have, targets);
     }
-    broker.waiting.delete(key);
+    stale = key;
   }
   const { found: shown, off } = await nextPage(session, domain, fields, targets, false, FIRST_WAIT_MS, undefined);
   if (session.control() === "human") throw new ToolError("invalid", PAUSED, "ask once they hand it back");
@@ -74,6 +76,7 @@ export async function requestSignIn(broker: Broker, thread: string, call: Record
   const args = { site: domain, fields: fields.join(",") };
   const { op: _op, ...input } = call;
   const opened = await broker.inTurn(session, "sign_in_open", { sessionId: session.id, input });
+  if (stale !== undefined) broker.waiting.delete(stale);
   const hit = opened.vault as { itemId?: unknown; label?: unknown } | undefined;
   if (hit && typeof hit.itemId === "string") {
     // The vault has it: filled here a page at a time, each page's last field submitting its form; nobody is asked.
