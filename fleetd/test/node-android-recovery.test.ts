@@ -1,8 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { Duplex } from "node:stream";
 import { start as startBrowser } from "../src/node/browser/index.ts";
 import { agentEnv, binDir, entry, sessionDir, VERSION as AGENT_DEVICE_VERSION, writeConfig } from "../src/node/device/agent_device.ts";
+import { AndroidSessions, type AndroidBox, type DeviceHost } from "../src/node/device/devices.ts";
 import { type Lent } from "../src/node/device/emulator.ts";
 import { Devices, start as startDevices } from "../src/node/device/index.ts";
 import { CLIENT_PACKAGES } from "../src/node/device/pins.ts";
@@ -11,7 +13,7 @@ import { markers, PINS, sdkAt } from "../src/node/device/sdk.ts";
 import { startupCleanups } from "../src/node/index.ts";
 import { forwarderDir, installForwarder, launchEnv } from "../src/node/mac_tool/shim.ts";
 import { NodeBoxKey } from "../src/node/identity.ts";
-import { BOX_ROOT, boxAgentEnv, boxSessionDir, SERIAL, toolsScript } from "../src/node/place/box_emulator.ts";
+import { BOX_ROOT, boxSessionDir, SERIAL, toolsScript } from "../src/node/place/box_emulator.ts";
 import { Router, start as startRoute } from "../src/node/session_route/index.ts";
 import { testNode } from "./node_helpers.ts";
 
@@ -67,32 +69,40 @@ function androidCommands(home: string) {
   });
 }
 
-test("local agent-device only drives the emulator its own session started, including across restart cleanup", async () => {
+test("local agent-device refuses a non-owner and the former owner after a node restart closes its emulator", async () => {
   if (process.platform !== "linux") return;
   const t = testNode("devbox");
   cleanups.push(t.done);
   const home = t.node.home;
   const run = androidCommands(home);
-  const devices = startDevices(t.node, { kvm: () => ({ ok: "direct" as const }), warm: 0, stream: fakeStream })!;
+  const options = { kvm: () => ({ ok: "direct" as const }), warm: 0, stream: fakeStream };
+  const devices = startDevices(t.node, options)!;
   const b = startBrowser(t.node);
   startRoute(t.node, new Router(t.node, b, new NodeBoxKey(crypto.getRandomValues(new Uint8Array(32)))));
-  cleanups.push(async () => {
-    await devices.shutdown();
+  try {
+    const started = await router(t.node).handle("owner", { id: "1", cwd: "/w", call: { op: "session_start", purpose: "test", kind: "android" } });
+    const other = run("other");
+    expect(other.exitCode).not.toBe(0);
+    expect(other.stderr.toString()).toContain("session_start");
+    expect(other.stdout.toString()).toBe("");
+    expect(started.serial).toBe(run("owner").stdout.toString().trim());
+    expect(run("owner", "--serial", "emulator-5584", "--android-device-allowlist=emulator-5584").exitCode).not.toBe(0);
+  } finally {
     await b.shutdown();
-  });
-  const started = await router(t.node).handle("owner", { id: "1", cwd: "/w", call: { op: "session_start", purpose: "test", kind: "android" } });
-  const other = run("other");
-  expect(other.exitCode).not.toBe(0);
-  expect(other.stderr.toString()).toContain("session_start");
-  expect(other.stdout.toString()).toBe("");
+    await devices.shutdown();
+  }
   startupCleanups(home);
-  expect(started.serial).toBe(run("owner").stdout.toString().trim());
-  expect(run("owner", "--serial", "emulator-5584", "--android-device-allowlist=emulator-5584").exitCode).not.toBe(0);
-  devices.ended("owner");
-  expect(run("owner").stderr.toString()).toContain("session_start");
+  const next = testNode("devbox", {}, home);
+  const after = startDevices(next.node, options)!;
+  cleanups.push(() => after.shutdown());
+  expect(after.live("owner")).toBeUndefined();
+  const closed = run("owner");
+  expect(closed.exitCode).toBe(69);
+  expect(closed.stderr.toString()).toContain("session_start");
+  expect(closed.stdout.toString()).toBe("");
 });
 
-test("a hosted emulator's assignment survives a wrapper refresh on an already provisioned computer", () => {
+test("a hosted emulator survives a service restart and its owner keeps driving it after adoption", async () => {
   const t = testNode("devbox");
   cleanups.push(t.done);
   const root = t.node.home;
@@ -102,15 +112,45 @@ test("a hosted emulator's assignment survives a wrapper refresh on an already pr
   writeFileSync(join(root, "agent-device/.done"), "");
   script(join(root, "agent-device/bin/agent-device"), "echo old");
   script(join(root, "node"), 'echo "${AGENT_DEVICE_ANDROID_DEVICE_ALLOWLIST:-auto-selected}"');
-  const dir = local(boxSessionDir("owner"));
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, "config.json"), JSON.stringify({ platform: "android", serial: SERIAL }));
+  // Stand in for the box's emulator and screen stream. The service writes the real agent-device assignment.
+  const ports: number[] = [];
+  const box: AndroidBox = {
+    run: async ({ argv }) => ({ exitCode: 0, timedOut: false, outputTail: argv[2]?.includes("android_part.mjs") ? "42123" : "" }),
+    write: async (path, data) => {
+      if (path !== `${boxSessionDir("owner")}/config.json`) return;
+      mkdirSync(dirname(local(path)), { recursive: true });
+      writeFileSync(local(path), data);
+    },
+    read: async () => { throw new Error("unexpected box read"); },
+    dial: async (_, port) => {
+      ports.push(port);
+      return new Duplex({ read() {}, write: (_chunk, _encoding, done) => done() });
+    },
+  };
+  const host: DeviceHost = {
+    inBox: () => box, call: async () => ({}), send() {}, secrets: () => [],
+    recordings: { open: () => ({ append() {}, filled() {}, end: async () => ({ files: [] }) }) },
+  };
+  const before = new AndroidSessions(host);
+  cleanups.push(() => before.letGo());
+  const command = (thread: string) => {
+    const env = Object.fromEntries(before.env(thread, `${root}:/usr/bin:/bin`).map(([key, value]) => [key, local(value)]));
+    return () => Bun.spawnSync(["/bin/sh", "-c", "agent-device snapshot"], { env });
+  };
+  const owner = command("owner");
+  const other = command("other");
+  const started = await before.start("owner", "/w", "test");
   expect(Bun.spawnSync(["/bin/sh", "-c", local(toolsScript())]).exitCode).toBe(0);
-  const run = (thread: string) => Bun.spawnSync(["/bin/sh", "-c", "agent-device snapshot"], {
-    env: Object.fromEntries(boxAgentEnv(thread, `${root}:/usr/bin:/bin`).map(([key, value]) => [key, local(value)])),
-  });
-  expect(run("owner").stdout.toString().trim()).toBe(SERIAL);
-  expect(run("other").stderr.toString()).toContain("session_start");
+  expect(owner().stdout.toString().trim()).toBe(SERIAL);
+  const snapshot = before.snapshot("owner")!;
+  expect(started.sessionId).toBe(snapshot.id);
+  before.letGo();
+  const after = new AndroidSessions(host);
+  cleanups.push(() => after.letGo());
+  expect(await after.adopt("owner", snapshot)).toEqual({ adopted: true, sessionId: snapshot.id });
+  expect(ports).toEqual([42123, 42123]);
+  expect(owner().stdout.toString().trim()).toBe(SERIAL);
+  expect(other().stderr.toString()).toContain("session_start");
 });
 
 test("a closed local emulator's port reused by another session after restart gives the old session no access", async () => {
