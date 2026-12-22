@@ -818,11 +818,20 @@ test("driver wait survives the default HTTP idle timeout; client cancellation fe
   expect(trial.status()).toBe("held");
 }, 25000);
 
-/** Time a test moves on, by `step` ms at a time: each step takes with it every timer due by then. */
-function movable(step = 1000) {
+/** How long a whole attempt's next step may take while other test files keep the computer busy. */
+const STEP_MS = 30_000;
+
+/** Time a test moves on, by `step` ms at a time: each step takes with it every timer due by then. The next one waits until
+ * the hub has read what the node sent and the trial's scope is renewed: on a busy computer both would run out otherwise. */
+function movable(rows: { event: string; data: Record<string, unknown> }[], step = 1000) {
   const real = { now: Date.now, setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout };
   const timers = new Map<Timer, { due: number; run: () => void }>();
   let ahead = 0;
+  /** From half its time on, and until the new end has its timer. */
+  const renewing = () => {
+    const end = Number(rows.findLast(({ event }) => event === "observation")!.data.expiresMs);
+    return end - Date.now() <= 30_000 || ![...timers.values()].some(({ due }) => Math.abs(due - end) < 1000);
+  };
   Date.now = () => real.now() + ahead;
   globalThis.setTimeout = ((run: (...args: unknown[]) => void, ms = 0, ...args: unknown[]) => {
     const fire = () => { timers.delete(timer); run(...args); };
@@ -835,7 +844,8 @@ function movable(step = 1000) {
   /** Moves on step by step, a sign of life from `node` with each, until `done`; answers how long that was. */
   return async (node: FakeNode, done: Promise<unknown>) => {
     const from = Date.now();
-    let over = false;
+    let over = false, gone = false;
+    void node.closed.then(() => { gone = true; });
     void done.finally(() => { over = true; }).catch(() => {});
     while (!over) {
       ahead += step;
@@ -846,6 +856,10 @@ function movable(step = 1000) {
         run();
       }
       await Bun.sleep(20);
+      const read = new Promise(resolve => node.ws.addEventListener("pong", resolve, { once: true }));
+      node.ws.ping();
+      await Promise.race([read, node.closed, done.catch(() => {})]);
+      while (!over && !gone && renewing()) await Bun.sleep(5);
     }
     return Date.now() - from;
   };
@@ -932,7 +946,7 @@ async function session(trial: Awaited<ReturnType<typeof dispatched>>, frame: Fra
       turn = { runId: call.runId, alias: null, text: call.text, continues: dispatchId };
     } else {
       const itemId = `node-retry-${runId}-${n + 1}`;
-      void node.next(calls("read_item", call => call.itemId === itemId)).then(({ id }) => node.send({ t: "session_reply", id, result: { ok: { kind: "item",
+      void node.next(calls("read_item", call => call.itemId === itemId), STEP_MS).then(({ id }) => node.send({ t: "session_reply", id, result: { ok: { kind: "item",
         item: { id: itemId, runId, createdAt: now(), kind: { type: "node_retry", attempt: n + 1, of: 30, delayMs: 15000, reason: failure } } } } }));
       turn = { runId, alias: crypto.randomUUID(), text: RETRY_MESSAGE, continues: dispatchId };
     }
@@ -955,7 +969,7 @@ async function play(trial: Awaited<ReturnType<typeof dispatched>>, ways: Partial
   let prior: SessionRow | undefined;
   git(["checkout", "--detach", base]);
   for (const [index, writer] of [true, false, true, false, true, false].entries()) {
-    const frame = await node.next(calls("launch", call => !turns.some(turn => turn.launch.sessionId === call.sessionId)));
+    const frame = await node.next(calls("launch", call => !turns.some(turn => turn.launch.sessionId === call.sessionId)), STEP_MS);
     const launch = frame.call as SessionLaunch;
     const { projectId, sessionId, model, effort, prompt, title } = launch;
     expect(!!launch.exactReview).toBe(!writer);
@@ -1013,7 +1027,7 @@ async function play(trial: Awaited<ReturnType<typeof dispatched>>, ways: Partial
       expectedHashes.push(sha256(jcs(args)));
       node.send({ t: "lead_call", id: callId, callId, threadId: sessionId, cwd: path,
         call: { op: "review_verdict", ...args } });
-      expect(await node.next(frame => frame.t === "lead_result" && frame.id === callId)).toHaveProperty("result");
+      expect(await node.next(frame => frame.t === "lead_result" && frame.id === callId, STEP_MS)).toHaveProperty("result");
       reviewerDone.get(dispatchId)!.resolve();
     }
     if (steps[index]?.end) await steps[index].end(done);
@@ -1049,7 +1063,7 @@ test.each(["503", "broken stream"] as const)("an attempt whose turns fail of a %
 
 test("an attempt whose turns fail of a 429 waits as a parked thread does, goes on in new runs, and finishes", async () => {
   const connection = await dispatched();
-  const pass = movable();
+  const pass = movable(connection.rows);
   const turns = await play(connection, { 0: ["429", "429"], 4: ["429"] }, pass);
   const minutes = turns.map(({ waits }) => waits.map(ms => Math.round(ms / 60_000)));
   expect(minutes).toEqual([limited.minutes, [], [], [], limited.minutes.slice(0, 1), []]);
@@ -1057,12 +1071,12 @@ test("an attempt whose turns fail of a 429 waits as a parked thread does, goes o
   expect(turns[0]!.turn.runId).not.toBe(turns[0]!.launch.runId);
   expect(connection.rows.filter(row => row.event === "dispatchFailed").map(({ data }) => data)).toMatchObject([1, 2, 1].map(tries =>
     ({ class: "rate_limit", apiStatus: 429, next: "limit", tries })));
-}, 40000);
+}, 90_000);
 
 test.each(Object.keys(recovered) as (keyof typeof recovered)[])("a turn that ends on a %s goes on as the hub's own recovery has it, and the attempt finishes", async way => {
   const connection = await dispatched();
   const { minutes, texts, failure } = recovered[way];
-  const turns = await play(connection, { 0: minutes.map(() => way) }, movable(minutes[0]! > 2 ? 10_000 : 1000));
+  const turns = await play(connection, { 0: minutes.map(() => way) }, movable(connection.rows, minutes[0]! > 2 ? 10_000 : 1000));
   const { launch, waits, turn, sent } = turns[0]!;
   expect(sent).toEqual(texts);
   expect(waits.map((ms, n) => waited(ms, minutes[n]!))).toEqual(minutes.map(() => true));
@@ -1072,22 +1086,22 @@ test.each(Object.keys(recovered) as (keyof typeof recovered)[])("a turn that end
   expect(connection.rows.filter(row => row.event === "dispatchFailed").map(({ data }) => data)).toMatchObject(texts.map((_, n) =>
     ({ class: failure.class, apiStatus, next: "recover", tries: n + 1, note: { doing: LAST } })));
   expect(connection.lines.filter(line => /stopped|refused/.test(line))).toEqual([]);
-}, 40000);
+}, 90_000);
 
 test.each([["a second content filter", "content filter", 1], ["a third network failure past the node's tries", "network failure past the node's tries", 2]] as const)(
   "%s in a row ends the attempt", async (_name, way, tries) => {
   const connection = await dispatched();
-  const { over } = await session(connection, await connection.node.next(calls("launch")), Array(tries).fill(way), movable(tries > 1 ? 10_000 : 1000));
+  const { over } = await session(connection, await connection.node.next(calls("launch")), Array(tries).fill(way), movable(connection.rows, tries > 1 ? 10_000 : 1000));
   over("failed", recovered[way].failure);
   expect(await connection.controller.stopped).toBeFalse();
   expect(connection.lines.at(-1)).toBe("controller stopped: turn_recoveries_spent");
   expect(connection.rows.at(-1)).toMatchObject({ event: "attemptEnded", data: { code: "turn_recoveries_spent" } });
-}, 40000);
+}, 90_000);
 
 test("two agents that hit a limit within ten minutes hold back the next agent's turn until one gets through", async () => {
   const connection = await dispatched();
   const { node } = connection;
-  const pass = movable();
+  const pass = movable(connection.rows);
   const launches = () => node.frames.filter(calls("launch")).length;
   const turns = await play(connection, { 0: ["429"], 1: ["429"] }, pass, { 1: { async end({ launch, over }) {
     const interrupt = node.next(calls("interrupt", call => call.sessionId === launch.sessionId), 3_600_000);
@@ -1099,21 +1113,21 @@ test("two agents that hit a limit within ten minutes hold back the next agent's 
   } } });
   expect(turns.map(({ waits }) => waits.map(ms => Math.round(ms / 60_000)))).toEqual([[1], [1], [], [], [], []]);
   expect(launches()).toBe(6);
-}, 40000);
+}, 90_000);
 
 test("a review whose verdict is in isn't carried on when its turn breaks off after it", async () => {
   const connection = await dispatched();
   const turns = await play(connection, {}, undefined, { 1: { async end({ over }) { over("failed", failures["503"]); } } });
   expect(turns).toHaveLength(6);
   expect(connection.rows.filter(row => row.event === "dispatchFailed")).toEqual([]);
-}, 20000);
+}, 90_000);
 
 test("a review that ends with no verdict ends the attempt", async () => {
   const connection = await dispatched();
   await play(connection, {}, undefined, { 1: { work({ over }) { over("completed"); return true; } } });
   expect(await connection.controller.stopped).toBeFalse();
   expect(connection.lines.at(-1)).toBe("controller stopped: review_no_verdict");
-}, 20000);
+}, 90_000);
 
 /** A turn's failure that ordinary fleetd doesn't carry on in the same thread, and what the attempt ends with. */
 const ends: [string, RunFailure][] = [
