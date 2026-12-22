@@ -12,9 +12,9 @@ import { systemClock } from "../shared/clock.ts";
 import type { Change } from "../shared/contracts.ts";
 import { assignment, authentic, Authority, clockSkewMs, privateObserver, type Approval, type Enrollment, type ObservationTLS,
   type Observer } from "./authority.ts";
-import { Refused, snapshot, uuid, type Callback } from "./gate.ts";
+import { Ended, Refused, snapshot, uuid, type Callback } from "./gate.ts";
 import { checking, Refusal } from "./refusal.ts";
-import { Ended, Scheduler } from "./scheduler.ts";
+import { Scheduler } from "./scheduler.ts";
 import { assertScope, type Open } from "./scope.ts";
 
 type Config = {
@@ -322,7 +322,7 @@ export class Controller {
       return issued;
     } catch (error) {
       if (error instanceof Refused && !enrolling) return denied();
-      this.stop("request_refused");
+      this.stop(error instanceof Ended ? error.code : "request_refused");
       return enrolling && error instanceof Refusal ? this.refused(error) : denied();
     } finally { request.signal.removeEventListener("abort", left); }
   }

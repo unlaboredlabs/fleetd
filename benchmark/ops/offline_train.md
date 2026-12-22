@@ -53,9 +53,20 @@ local library for the callback, not a network service:
   alone: no Git runs in that folder, which must be a real directory of that owner and
   group with mode `2770`.
 - After a completed writer turn, `seal(work, scratch, branch, base, parent)`
-  reads a clean single commit against the approved predecessor. It requires
-  loose writer refs, copies object data into a fresh store, and never invokes
-  Git with the writer's config. Compare the head, tree, SHA-256 of raw
+  makes one commit of what the writer committed, on the approved predecessor
+  `parent`. The writer's own commit stays when it is that already; otherwise it is
+  a new one of the last commit's tree, author and message, and the pack has none
+  of the writer's. A branch at `parent` or a commit before it has no commit of the
+  writer's, and seals to the parent's tree. It reads only the assigned branch (loose or packed) and the
+  objects, so uncommitted files and other branches don't count, and never invokes
+  Git with the writer's config. It reports a changed submodule link instead of
+  failing: forward that seal too, as the controller ends the attempt with
+  `publish_refused`, and with `turn_no_commit` when the tree is the parent's. The
+  supervisor adds the branch's own commit to its `revisionPublished` line as
+  `writerHead`. When the writer renamed or deleted that branch, the supervisor
+  journals `revisionRefused` with `code: turn_branch_gone` and ends without
+  asking for the seal.
+  Compare the head, tree, SHA-256 of raw
   `git ls-tree -rz HEAD`, gitlinks and metadata (commit bytes after the tree
   and parent lines) with independent approval. Keep the pack and seal private.
 - Before reporting completion, trusted control calls `BenchTrain.publish` with

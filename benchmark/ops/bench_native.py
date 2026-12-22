@@ -16,7 +16,7 @@ import threading
 import time
 import uuid
 
-from bench_native_host import encoded, host, sha
+from bench_native_host import BranchGone, encoded, host, sha, writer_head
 from bench_native_linux import (Parent, boot_ms, digest, drop_store, group, image_digest, private_runtime, require,
                                 service, session_store, stop, trusted)
 
@@ -195,10 +195,16 @@ class Trial:
         return dict(continues=dispatch, resumes=failed['thread'])
 
     def revision(self, op, identity, work, **carried):
+        # QA seals one commit; the journal alone says which one the writer left, the same or not.
+        try:
+            left = {} if op == 'stage' else dict(writerHead=writer_head(work, identity['taskId']))
+        except BranchGone:
+            self.emit({**identity, 'event': 'revisionRefused', 'code': 'turn_branch_gone'})
+            raise
         answer = self.request('revision', dict(identity, op=op, workPath=str(work), **carried))
         revision = approved(answer, identity['head'] if op == 'stage' else None)
         require(op != 'stage' or revision['treeDigest'] == identity['treeDigest'], 'different staged tree')
-        self.emit({**identity, **revision, 'event': 'workStaged' if op == 'stage' else 'revisionPublished'})
+        self.emit({**identity, **revision, **left, 'event': 'workStaged' if op == 'stage' else 'revisionPublished'})
         return revision
 
     def pin(self, op, identity, **digests):

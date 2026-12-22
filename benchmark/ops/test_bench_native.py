@@ -694,6 +694,66 @@ class Closure(unittest.TestCase):
         self.assertNotIn('continues', run.call_args.args[3])
         self.assertEqual(trial.turns[second['dispatchId']]['resumes'], 'thread')
 
+    def test_the_journal_alone_names_the_writers_own_commit_beside_every_published_one(self):
+        work = self.parent.path / 'work'
+        refs = work / '.git/refs/heads/fleetd'
+        refs.mkdir(parents=True)
+        identity = dict(assignment(taskId='T1'), head='c' * 40, treeDigest='b' * 64)
+        sealed = dict(head='a' * 40, treeDigest='b' * 64, gitlinksUnchanged=True)
+
+        def published(op='publish', **answer):
+            trial = self.trial()
+            trial.request = Mock(return_value=dict(sealed, ok=True, **answer))
+            self.assertEqual(trial.revision(op, identity, work), {**sealed, **answer})
+            self.assertNotIn('writerHead', trial.request.call_args.args[1])
+            return self.records[-1]
+
+        for writer in ('a' * 40, 'd' * 40):
+            (refs / 'T1-bench').write_text(f'{writer}\n')
+            self.assertEqual(published(), {**identity, **sealed, 'event': 'revisionPublished', 'writerHead': writer})
+        (refs / 'T1-bench').unlink()
+        (work / '.git/packed-refs').write_text(f'# pack-refs with: peeled\n{"f" * 40} refs/heads/fleetd/T1-bench-2\n{"e" * 40} refs/heads/fleetd/T1-bench\n')
+        self.assertEqual(published()['writerHead'], 'e' * 40)
+        self.assertNotIn('writerHead', published('stage', head=identity['head']))
+        (refs / 'T1-bench').symlink_to(work / '.git/packed-refs')
+        with self.assertRaises(OSError):
+            published()
+
+    def test_the_journal_names_a_writer_whose_branch_is_gone_and_no_other_failure(self):
+        loose = 'git switch -qc fleetd/T1-bench; git commit -q --allow-empty -m work; '
+        packed = loose + 'git pack-refs --all; '
+        gone = {
+            'renamed': loose + 'git branch -m mine',
+            'renamed to its folder': loose + 'git branch -m fleetd',
+            'renamed below itself': loose + 'git branch -m fleetd/T1-bench/mine',
+            'renamed after packing': packed + 'git branch -m mine',
+            'deleted': loose + 'git switch -q --detach; git branch -qD fleetd/T1-bench',
+            'deleted after packing': packed + 'git switch -q --detach; git branch -qD fleetd/T1-bench',
+        }
+        other = {
+            'no repository': loose + 'rm -rf .git',
+            'no refs': packed + 'rm -rf .git/refs .git/packed-refs',
+            'linked refs': loose + 'mv .git/refs elsewhere; ln -s ../nowhere .git/refs',
+            'a linked folder': loose + 'rm -r .git/refs/heads/fleetd; ln -s nowhere .git/refs/heads/fleetd',
+            'linked packed refs': packed + 'mv .git/packed-refs elsewhere; ln -s ../nowhere .git/packed-refs',
+            'a branch that names no commit': loose + 'echo broken > .git/refs/heads/fleetd/T1-bench',
+            'a packed branch that names no commit': packed + 'echo "broken refs/heads/fleetd/T1-bench" > .git/packed-refs',
+            'packed refs past the limit': loose + 'rm -r .git/refs/heads/fleetd; head -c 1048577 /dev/zero > .git/packed-refs',
+        }
+        for name, script in {**gone, **other}.items():
+            with self.subTest(name):
+                work = Path(tempfile.mkdtemp(dir=self.parent.path))
+                subprocess.run(['/usr/bin/bash', '-ec', 'git init -q --template= -b main; ' + script], cwd=work, check=True, env=dict(
+                    PATH='/usr/bin:/bin', GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='/dev/null', GIT_AUTHOR_NAME='Writer',
+                    GIT_COMMITTER_NAME='Writer', GIT_AUTHOR_EMAIL='writer@example.invalid', GIT_COMMITTER_EMAIL='writer@example.invalid'))
+                trial = self.trial()
+                trial.request = Mock()
+                identity = dict(assignment(taskId='T1'), head='c' * 40, treeDigest='b' * 64)
+                with self.assertRaises((ValueError, OSError)):
+                    trial.revision('publish', identity, work)
+                trial.request.assert_not_called()
+                self.assertEqual(self.records, [{**identity, 'event': 'revisionRefused', 'code': 'turn_branch_gone'}] if name in gone else [])
+
     def test_a_failed_turns_home_stays_until_a_turn_of_its_session_ends_well(self):
         trial = self.trial()
         trial.runtime = self.parent.path

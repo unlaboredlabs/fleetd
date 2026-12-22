@@ -22,24 +22,19 @@ import type { Change, HubEvent, HubEventType, Task, TaskRecovery } from "../shar
 import { CAP_EXACT_REVIEW } from "../shared/node_link.ts";
 import type { FailureClass, SessionCall, SessionLaunch, SessionOutput } from "../shared/sessions.ts";
 import type { Approval, Authority } from "./authority.ts";
-import { Gate, snapshot } from "./gate.ts";
+import { endAttempt, Gate, snapshot } from "./gate.ts";
 
 const root = "/var/lib/fleetd-bench-trial/repo";
 const model = { model: "gpt-6.3-astra", effort: "medium" } as const;
-const writerRules = "Use only the staged local files. Make exactly one clean commit on the assigned branch. Do not fetch, push, open a PR or merge; the protected train publishes your commit.";
+const writerRules = "Use only the staged local files. Commit your work on the assigned branch; only committed work is published. Do not fetch, push, open a PR or merge; the protected train publishes your work.";
 
 const over: HubEventType[] = ["thread.completed", "thread.failed", "thread.interrupted", "thread.usage_limited"];
-/** A node that kept a failed turn to try again sends no end for its run; its first try comes well after this. */
-const endMs = 5000;
+/** How often the node is asked whether it kept a failed turn, which sends no end for its run; its first try comes well after this. */
+const keptMs = 5000;
 
 type Data = Record<string, unknown>;
 const dataOf = ({ data }: HubEvent) => (data ?? {}) as Data;
 const failureOf = (event: HubEvent) => (dataOf(event).error ?? {}) as { class?: FailureClass };
-
-/** The attempt is over, and why. */
-export class Ended extends Error {
-  constructor(readonly code: string) { super(code); }
-}
 
 /** The failures of a turn the hub's own recovery carries on in its thread. After any other the harness itself is gone. */
 const recovers: Kind[] = ["Overloaded", "Unreachable", "Flagged"];
@@ -175,7 +170,7 @@ export class Scheduler {
     const intent = await this.authority.record("dispatchIntent", { taskId, attempt, sessionId, runId, head, uid,
       launchSha256: privateHash(launch), packSha256: copy.pack.sha256 });
     await this.clear(machineId, this.hub.shutdown.signal);
-    const gate = this.gate = new Gate(this.bench, this.authority, launch, copy, uid, this.revision, this.consume,
+    const gate = this.gate = new Gate(this.bench, this.authority, launch, copy, this.scratch, uid, this.revision, this.consume,
       (run, n) => this.retrying(sessionId, run, n));
     const from = events(this.hub).head();
     const result = await this.turnCall({ op: "launch", ...launch });
@@ -218,9 +213,8 @@ export class Scheduler {
     });
   }
 
-  private async end(code: string): Promise<never> {
-    await this.authority.record("attemptEnded", { code });
-    throw new Ended(code);
+  private end(code: string) {
+    return endAttempt(this.authority, code);
   }
 
   /** The node's own note that it tries `runId` again, for the `n`th time. */
@@ -262,10 +256,14 @@ export class Scheduler {
         this.next(cursor, writer ? over : [...over, "review.verdict"], event => ended(event) || !writer && verdict(event)),
       ]);
       if (!event || verdict(event)) {
-        await gate.reconcile();
-        // Its verdict is in, so a turn that broke off after it isn't tried again.
-        if (event && !await this.next(cursor, over, ended, endMs)) await this.call({ op: "interrupt", sessionId });
-        return;
+        // The reviewer still says its closing words, as in the product. A turn that breaks off now isn't tried again.
+        gate.settled = true;
+        while (event && !await this.next(cursor, over, ended, keptMs)) {
+          if (!await gate.kept()) continue;
+          await this.call({ op: "interrupt", sessionId });
+          break;
+        }
+        return gate.reconcile();
       }
       if (event.type === "thread.completed") await this.end(writer ? "turn_private_unsupported" : "review_no_verdict");
       const { class: cls = "other" } = failureOf(event);
