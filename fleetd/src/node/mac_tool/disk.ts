@@ -1,4 +1,4 @@
-import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, statfsSync, statSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ToolError } from "../../shared/errors.ts";
 import { lock, tryLock } from "../flock.ts";
@@ -18,6 +18,77 @@ const gb = (bytes: number) => `${(bytes / 1e9).toFixed(1)} GB`;
 export function freeBytes(path: string): number {
   const stats = statfsSync(path);
   return stats.bavail * stats.bsize;
+}
+
+/** What the builds and simulator boots under way have reserved: the next build needs this much above BUILD_ROOM. */
+export function reservedBytes(home: string): number {
+  const dir = join(home, "mac", "disk-slots");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const gate = openSync(join(dir, "admission"), "a");
+  try {
+    lock(gate);
+    let reserved = 0;
+    for (const file of readdirSync(dir)) {
+      const kind = /^(boot|build)-\d+$/.exec(file)?.[1] as keyof typeof footprint | undefined;
+      if (!kind) continue;
+      const fd = openSync(join(dir, file), "a");
+      if (!tryLock(fd)) reserved += footprint[kind];
+      closeSync(fd);
+    }
+    return reserved;
+  } finally {
+    closeSync(gate);
+  }
+}
+
+const askPath = (home: string) => join(home, "mac", "room-asked");
+/** How long a build waits for the node to take its ask, between two asks, and in all. */
+const WAIT = { taken: 10_000, again: 10_000, most: 180_000 };
+
+/** `reserveMacDisk` for a build: short of room, it asks the Mac's node to free some, since a build may come long after
+ * its job's own start made room. Still short after that sweep it asks again: another build may have taken the room. */
+export async function reserveBuild(home: string, free?: () => number, wait = WAIT): Promise<() => void> {
+  const path = askPath(home);
+  const until = Date.now() + wait.most;
+  let asked = 0;
+  for (;;) {
+    try {
+      return reserveMacDisk(home, "build", free);
+    } catch (error) {
+      if (!(error instanceof ToolError) || Date.now() >= until || untaken(path, wait.taken)) throw error;
+    }
+    if (!existsSync(path) && Date.now() - asked >= wait.again) {
+      writeFileSync(path, "asked");
+      asked = Date.now();
+    }
+    await Bun.sleep(200);
+  }
+}
+
+/** Whether an ask has waited `ms` with no node taking it. */
+function untaken(path: string, ms: number): boolean {
+  try {
+    return readFileSync(path, "utf8") === "asked" && Date.now() - statSync(path).mtimeMs >= ms;
+  } catch {
+    return false;
+  }
+}
+
+/** On the node: a build's ask for room (`reserveBuild`) answered with a sweep. False with none waiting. */
+export async function answerAsk(home: string, sweep: () => Promise<unknown>): Promise<boolean> {
+  const path = askPath(home);
+  try {
+    if (readFileSync(path, "utf8") !== "asked") return false;
+  } catch {
+    return false;
+  }
+  writeFileSync(path, "freeing");
+  try {
+    await sweep();
+  } finally {
+    rmSync(path, { force: true });
+  }
+  return true;
 }
 
 export function reserveMacDisk(home: string, kind: keyof typeof footprint, free = () => freeBytes(home), floor = FLOOR): () => void {

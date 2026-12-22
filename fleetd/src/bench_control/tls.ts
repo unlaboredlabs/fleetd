@@ -1,6 +1,7 @@
 import { createPrivateKey, X509Certificate } from "node:crypto";
 import { isIPv4, isIPv6 } from "node:net";
 import { check, sha256 } from "../bench_git/contract.ts";
+import { Refusal } from "./refusal.ts";
 
 export type Leaf = { cert: string; key: string };
 export type PrivateTLS = Leaf & { address: string; ca: string; caSha256: string; clientSha256: string };
@@ -19,9 +20,11 @@ export function privateLink(address: string, port: 8443 | 8444): { host: string;
 }
 
 export function rootCertificate({ ca, caSha256 }: PrivateTLS) {
-  const root = new X509Certificate(ca);
-  check(root.ca && sha256(root.raw) === caSha256);
-  return root;
+  try {
+    const root = new X509Certificate(ca);
+    check(root.ca && sha256(root.raw) === caSha256);
+    return root;
+  } catch { throw new Refusal("certificate"); }
 }
 
 export function checkLeaf(leaf: X509Certificate, root: X509Certificate, deadlineMs: number, name?: string) {
@@ -33,8 +36,10 @@ export function checkLeaf(leaf: X509Certificate, root: X509Certificate, deadline
 }
 
 export function localLeaf({ cert, key }: Leaf, root: X509Certificate, deadlineMs: number, name?: string) {
-  const leaf = new X509Certificate(cert);
-  check(leaf.checkPrivateKey(createPrivateKey(key)));
-  const expires = checkLeaf(leaf, root, deadlineMs, name);
-  return { leaf, expires };
+  try {
+    const leaf = new X509Certificate(cert);
+    check(leaf.checkPrivateKey(createPrivateKey(key)));
+    const expires = checkLeaf(leaf, root, deadlineMs, name);
+    return { leaf, expires };
+  } catch { throw new Refusal("certificate"); }
 }

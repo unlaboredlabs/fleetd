@@ -6,6 +6,7 @@ import { check, exact, sha256 } from "../bench_git/contract.ts";
 import type { Listen } from "../hub/api/hub.ts";
 import type { Approval, ObservationTLS } from "./authority.ts";
 import { serveBenchControl } from "./index.ts";
+import { Refusal } from "./refusal.ts";
 import { benchScopeTLS } from "./scope.ts";
 import { localLeaf, rootCertificate, type Leaf } from "./tls.ts";
 
@@ -32,7 +33,7 @@ export function fixedHub({ trial, issuer, integrity }: Origins) {
   return trial.origin;
 }
 
-export function startGuest(config: Guest) {
+export function startGuest(config: Guest, report?: (line: string) => void) {
   exact(config, "trial issuer integrity listen approval bootstrap tls observation scope");
   const origin = fixedHub(config);
   const { listen, approval, bootstrap, tls, observation, scope } = config;
@@ -48,9 +49,9 @@ export function startGuest(config: Guest) {
   const directory = mkdtempSync(join(tmpdir(), "bench-control-"));
   const clean = () => rmSync(directory, { recursive: true, force: true });
   try {
-    const control = serveBenchControl({ home: join(directory, "hub"), origin, listen, tls, approval, bootstrap, observation,
+    const control = serveBenchControl({ home: join(directory, "hub"), origin, listen, tls, approval, bootstrap, observation, report,
       open(identity, signal) {
-        check(Date.now() < expires && expires <= identity.deadlineMs);
+        if (Date.now() >= expires || expires > identity.deadlineMs) throw new Refusal("deadline_too_close");
         return connect(identity, signal);
       },
     });
@@ -65,14 +66,15 @@ if (import.meta.main) {
   try {
     process.umask(0o077);
     check(process.argv.length === 2);
-    const guest = startGuest(JSON.parse(await Bun.stdin.text()));
+    const guest = startGuest(JSON.parse(await Bun.stdin.text()), status);
     process.once("SIGINT", guest.cancel);
     process.once("SIGTERM", guest.cancel);
     status("ready");
     const released = await guest.stopped;
     status("stopped");
     process.exit(released ? 0 : 1);
-  } catch {
+  } catch (error) {
+    if (error instanceof Refusal) status(`${new Date().toISOString()} start refused: ${error.code}`);
     fail("Bench controller unavailable");
     process.exit(1);
   }
