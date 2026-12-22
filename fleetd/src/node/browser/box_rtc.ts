@@ -6,7 +6,7 @@
 //   1 UTF-8 CDP JSON message (without NUL; empty body sends a bare NUL to Chrome to flush a cut frame)
 //   2 UTF-8 JSON control/RTC envelope:
 //     holder -> bridge: { watch?, control?, rtc?, record?, url?, target?, via?, driver?, driverUpstream?, driverOff?, driverCounts?, pages? }
-//     bridge -> holder: { ready?, can?, rtc?, input?, driver?, used?, take?, driverTargets? }
+//     bridge -> holder: { ready?, can?, rtc?, input?, driver?, used?, take?, driverTargets?, driverPage? }
 //   `can` with `ready` names what this bridge understands beyond screens ("driver", "pages"): a bridge before it sends
 //   none, and the holder then asks it nothing it would leave unanswered.
 //

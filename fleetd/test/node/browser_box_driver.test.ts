@@ -112,6 +112,23 @@ test("the holder's own attach hides the session it answers with, and holds that 
   expect(r.toHolder.find((m) => "driverTargets" in m)).toEqual({ driverTargets: [["DS", "T2"]] });
 });
 
+test("the box reports a selected tab with its attachment before the next popup, ignoring title reads and refusals", async () => {
+  const r = rig();
+  const a = await agent(r.port);
+  r.chrome({ method: "Target.attachedToTarget", params: { sessionId: "DS", targetInfo: { targetId: "T1" } } });
+  a.ws.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression: "document.title" }, sessionId: "DS" }));
+  a.ws.send(JSON.stringify({ id: 2, method: "Page.bringToFront", sessionId: "DS" }));
+  await settle(() => r.toChrome.length === 2);
+  expect(r.toHolder.filter((m) => m.driverTargets || m.driverPage)).toEqual([
+    { driverTargets: [["DS", "T1"]] },
+    { driverPage: { sessionId: "DS" } },
+  ]);
+  r.driver.setControl("human");
+  a.ws.send(JSON.stringify({ id: 3, method: "Target.activateTarget", params: { targetId: "T2" } }));
+  await settle(() => r.driver.counts.localRefusals === 1);
+  expect(r.toHolder.filter((m) => m.driverPage)).toHaveLength(1);
+});
+
 test("a seal through the holder's real proxy: the command in flight is interrupted and no event is lost on the way", async () => {
   // Chrome as the holder's connection sees it: every message the bridge passes on.
   let receive: (text: string) => void = () => {};

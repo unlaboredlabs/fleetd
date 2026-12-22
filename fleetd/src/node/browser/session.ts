@@ -1,12 +1,12 @@
 // One browser session of an agent's: its Chrome's connection, who drives
-// it, the page it follows (the newest site page open) and that page's screencast, which goes to the hub's live view while
+// it, the page it follows (the last one opened or used) and that page's screencast, which goes to the hub's live view while
 // the hub watches, at most one frame per LIVE_GAP and as the watcher's link has room. A person's input lands on the
 // followed page while they have control; the agent's commands are refused meanwhile.
 import type { BrowserAction, BrowserControl, BrowserFrame, BrowserInput, ScreenDownload } from "../../shared/contracts.ts";
 import { LIVE_VIDEO_FPS } from "../../shared/screens_wire.ts";
 import type { Cdp, Event } from "./cdp.ts";
 import { jpegSize, Pacer } from "./fit.ts";
-import { refusal as guardRefusal, type GuardSession } from "./guard.ts";
+import { refusal as guardRefusal, type DriverPage, type GuardSession } from "./guard.ts";
 import { hostOf } from "./logins.ts";
 import { Scrub } from "../mask.ts";
 import { attachBytes, carryBytes, rawBytesOf, type Encoded, type Input, type LiveEncoding, type MakeEncoder } from "../screen/live.ts";
@@ -77,9 +77,12 @@ export type SessionState = {
 
 export class Session implements GuardSession {
   private controlNow: BrowserControl = "agent";
-  /** Pages open, oldest first: the target and the broker's own session on it. Keep even browser windows, which can navigate to a site. */
+  /** Pages open, most recently used last: the target and the broker's own session on it. Keep even browser windows, which can navigate to a site. */
   private readonly pages: [target: string, session: string][] = [];
   private readonly urls = new Map<string, string>();
+  /** During takeover, only a user-initiated popup from the page being driven can take its place. */
+  private gestureOpener: string | undefined;
+  private pageChoice = 0;
   private watcher: Watcher | undefined;
   private seq = 0;
   private last: BrowserFrame | undefined;
@@ -250,13 +253,18 @@ export class Session implements GuardSession {
     }
   }
 
-  private async attachPage(target: string, follow: boolean): Promise<void> {
+  private async attachPage(target: string, follow: boolean, opener?: string): Promise<void> {
     if (this.pages.some(([t]) => t === target)) return;
+    const choice = this.pageChoice;
     const session = await this.cdp.attach(target).catch(() => undefined);
     // A popup can close or change address while the attach is in flight.
     if (!session || !this.urls.has(target)) return;
-    const before = this.page()?.[1];
-    this.pages.push([target, session]);
+    const current = this.page();
+    const before = current?.[1];
+    // An attach may finish after the agent has switched back, or after a person took control.
+    if (current && (choice !== this.pageChoice || (this.controlNow === "human" && current[0] !== opener))) {
+      this.pages.unshift([target, session]);
+    } else this.pages.push([target, session]);
     if (!follow) return;
     // A foreground browser window hides the site even when the screencast session hasn't changed.
     if (before && before === this.page()?.[1]) this.cdp.post(before, "Page.bringToFront");
@@ -492,6 +500,7 @@ export class Session implements GuardSession {
   setControl(control: BrowserControl): void {
     this.touched = Date.now();
     this.controlNow = control;
+    this.gestureOpener = undefined;
   }
 
   sealed(): boolean {
@@ -540,6 +549,24 @@ export class Session implements GuardSession {
       if (typeof target === "string") this.driverTargets.set(session, target);
       else this.driverTargets.delete(session);
     }
+  }
+
+  /** The proxy and the driver in the box report only commands they let through. */
+  driverActed(page: DriverPage): void {
+    if (this.controlNow !== "agent") return;
+    const target = "targetId" in page ? page.targetId : this.driverTarget(page.sessionId);
+    if (!target) return;
+    const i = this.pages.findIndex(([id]) => id === target);
+    if (i < 0) return;
+    const current = this.page();
+    if (browserPage(this.urls.get(target))) {
+      if (current && current[0] !== target) this.cdp.post(current[1], "Page.bringToFront");
+      return;
+    }
+    this.pageChoice++;
+    if (current?.[0] === target) return;
+    this.pages.push(...this.pages.splice(i, 1));
+    void this.follow(current?.[1]);
   }
 
   /** The pages open now: the broker's own session on each, and the URL it shows. */
@@ -711,6 +738,13 @@ export class Session implements GuardSession {
       case "Browser.downloadProgress":
         if (this.downloads?.progress(e.params)) this.onDownload?.();
         return;
+      case "Page.windowOpen": {
+        const current = this.page();
+        if (this.controlNow === "human" && current && current[1] === e.sessionId) {
+          this.gestureOpener = e.params.userGesture === true ? current[0] : undefined;
+        }
+        return;
+      }
       case "Target.targetInfoChanged": {
         const info = e.params.targetInfo as { targetId?: string; url?: string };
         if (info.targetId && info.url !== undefined) {
@@ -721,7 +755,8 @@ export class Session implements GuardSession {
           if (wasBrowser && !browserPage(info.url)) {
             // A previously skipped window has just opened a site.
             const i = this.pages.findIndex(([target]) => target === info.targetId);
-            if (i >= 0) this.pages.push(...this.pages.splice(i, 1));
+            if (i >= 0 && this.controlNow !== "human") this.pages.push(...this.pages.splice(i, 1));
+            else if (i >= 0 && this.pages[i]![1] !== before) this.pages.unshift(...this.pages.splice(i, 1));
           }
           const now = this.page();
           if (before !== now?.[1]) await this.follow(before);
@@ -733,10 +768,12 @@ export class Session implements GuardSession {
         return;
       }
       case "Target.targetCreated": {
-        const info = e.params.targetInfo as { targetId: string; type: string; url?: string };
+        const info = e.params.targetInfo as { targetId: string; type: string; url?: string; openerId?: string };
         if (info.type !== "page") return;
+        const opener = info.openerId === this.gestureOpener ? info.openerId : undefined;
+        this.gestureOpener = undefined;
         this.urls.set(info.targetId, info.url ?? "");
-        await this.attachPage(info.targetId, true);
+        await this.attachPage(info.targetId, true, opener);
         return;
       }
       case "Target.targetDestroyed":
@@ -767,6 +804,9 @@ export class Session implements GuardSession {
     const page = this.page();
     if (!page) return;
     const [target, now] = page;
+    // A watcher arriving before the first new frame must not see the previous tab under the new URL.
+    this.last = undefined;
+    this.fitting = undefined;
     // Chrome stops painting hidden tabs, including when a blank popup turns into browser UI.
     this.cdp.post(now, "Page.bringToFront");
     this.onPage?.(this.urls.get(target) ?? "", target, now);

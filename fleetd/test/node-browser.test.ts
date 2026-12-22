@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { join } from "node:path";
-import { chrome } from "./browser_rig.ts";
+import { chrome, driver as connectDriver } from "./browser_rig.ts";
 import { launch } from "../src/node/browser/chrome.ts";
 import { Session } from "../src/node/browser/session.ts";
 import { Steps } from "../src/node/browser/recording.ts";
@@ -138,11 +138,7 @@ function fakeBrowser(targetInfos = [{ targetId: "P1", type: "page", url: "about:
 const site = { targetId: "P1", type: "page", url: "https://shop.test/" };
 const intercept = { targetId: "P2", type: "page", url: "chrome://signin-dice-web-intercept.top-chrome/chrome-signin" };
 
-test("Chromium's sign-in window cannot take the live view, recording or a person's click", async () => {
-  const browser = fakeBrowser([site]);
-  const session = new Session("screen", "thread", new Cdp(browser));
-  cleanups.push(() => session.end());
-  await session.start();
+async function expectTakeoverOnSite(session: Session, browser: ReturnType<typeof fakeBrowser>) {
   const live: string[] = [];
   const video: number[] = [];
   session.setWatcher({ kbps: undefined, send: (frame) => live.push(frame.url!) });
@@ -153,16 +149,83 @@ test("Chromium's sign-in window cannot take the live view, recording or a person
       video: { frame: (jpeg) => video.push(jpeg.at(-1)!), tick() {}, finish: async () => undefined },
     },
   };
-  browser.emit("Target.targetCreated", { targetInfo: intercept });
-  await Bun.sleep(0);
   // A frame from each renderer, identified by its last byte.
   const frame = (id: number) => ({ data: Buffer.from([255, 216, 255, 192, 0, 11, 8, 0, 80, 0, 80, 1, id]).toString("base64") });
   browser.emit("Page.screencastFrame", frame(1), "broker-s");
   browser.emit("Page.screencastFrame", frame(2), "driver-s");
   session.setControl("human");
   await session.input({ kind: "mouse", action: "pressed", x: 10, y: 10, button: "left", clickCount: 1 });
-  const click = browser.got.find((m) => m.method === "Input.dispatchMouseEvent");
+  const click = browser.got.findLast((m) => m.method === "Input.dispatchMouseEvent");
   expect({ live, video, click: click?.sessionId }).toEqual({ live: [site.url], video: [1], click: "broker-s" });
+}
+
+test("Chromium's sign-in window cannot take the live view, recording or a person's click", async () => {
+  const browser = fakeBrowser([site]);
+  const session = new Session("screen", "thread", new Cdp(browser));
+  cleanups.push(() => session.end());
+  await session.start();
+  browser.emit("Target.targetCreated", { targetInfo: intercept });
+  await Bun.sleep(0);
+  await expectTakeoverOnSite(session, browser);
+});
+
+const second = { targetId: "P2", type: "page", url: "https://login.test/" };
+
+test("the agent selects an older tab and takeover shows, records and clicks that tab", async () => {
+  const browser = fakeBrowser([site, second]);
+  const session = new Session("screen", "thread", new Cdp(browser));
+  cleanups.push(() => session.end());
+  await session.start();
+  const proxy = Proxy.serve("a".repeat(64), { live: () => session });
+  cleanups.push(() => proxy.stop());
+  const agent = await connectDriver(proxy.url("thread"));
+  cleanups.push(agent.close);
+  browser.emit("Target.attachedToTarget", { targetInfo: site, sessionId: "old" });
+  browser.emit("Target.attachedToTarget", { targetInfo: second, sessionId: "new" });
+  expect(session.page()?.[0]).toBe("P2");
+  await agent.ok("Page.bringToFront", {}, "old");
+  await agent.ok("Target.getTargets");
+  await agent.ok("Page.enable", {}, "new");
+  await agent.evaluate("new", "document.title");
+  await agent.ok("Runtime.callFunctionOn", { executionContextId: 7 }, "new");
+  expect(browser.got.filter((m) => m.method === "Page.startScreencast")).toHaveLength(2);
+  await expectTakeoverOnSite(session, browser);
+  expect((await agent.send("Target.activateTarget", { targetId: "P2" })).error).toBeDefined();
+  expect(session.page()?.[0]).toBe("P1");
+  session.setControl("handing_back");
+  await agent.ok("Target.activateTarget", { targetId: "P2" });
+  expect(session.page()?.[0]).toBe("P2");
+  await agent.ok("Input.dispatchMouseEvent", { type: "mousePressed", x: 10, y: 10 }, "old");
+  expect(session.page()?.[0]).toBe("P1");
+  browser.emit("Target.targetCreated", { targetInfo: { ...second, targetId: "oauth" } });
+  await Bun.sleep(0);
+  await agent.ok("Input.dispatchMouseEvent", { type: "mouseReleased", x: 10, y: 10 }, "old");
+  expect(session.page()?.[0]).toBe("oauth");
+  browser.emit("Target.targetDestroyed", { targetId: "oauth" });
+  expect(session.page()?.[0]).toBe("P1");
+});
+
+test("during takeover only a popup from the person's gesture can replace their open tab", async () => {
+  const browser = fakeBrowser([site]);
+  const session = new Session("screen", "thread", new Cdp(browser));
+  cleanups.push(() => session.end());
+  await session.start();
+  session.setControl("human");
+  browser.emit("Page.windowOpen", { userGesture: false }, "broker-s");
+  browser.emit("Target.targetCreated", { targetInfo: { ...second, openerId: "P1" } });
+  await Bun.sleep(0);
+  expect(session.page()?.[0]).toBe("P1");
+  browser.emit("Target.targetInfoChanged", { targetInfo: intercept });
+  browser.emit("Target.targetInfoChanged", { targetInfo: second });
+  expect(session.page()?.[0]).toBe("P1");
+  browser.emit("Page.windowOpen", { userGesture: true }, "broker-s");
+  browser.emit("Target.targetCreated", { targetInfo: { ...second, targetId: "clicked", openerId: "P1" } });
+  await Bun.sleep(0);
+  expect(session.page()?.[0]).toBe("clicked");
+  browser.emit("Target.targetDestroyed", { targetId: "clicked" });
+  expect(session.page()?.[0]).toBe("P1");
+  browser.emit("Target.targetDestroyed", { targetId: "P1" });
+  expect(session.page()?.[0]).toBe("P2");
 });
 
 test("a blank popup can become browser UI, then a site again, and closing it returns to the opener", async () => {
@@ -287,9 +350,11 @@ test.skipIf(!chrome || chrome.includes("headless-shell"))("a foreground Chrome i
   await click();
   expect(recorded.has(await painted("red"))).toBe(true);
   // Chrome can also report the foreground popup as blank before its internal URL is known.
+  session.setControl("agent");
   await navigate(popup, "about:blank");
   expect(session.page()?.[0]).toBe(String(targetId));
   await navigate(popup, url);
+  session.setControl("human");
   await click();
   expect(recorded.has(await painted("blue"))).toBe(true);
   session.setWatcher(undefined);
@@ -305,6 +370,7 @@ test.skipIf(!chrome || chrome.includes("headless-shell"))("a foreground Chrome i
     });
   });
   const opener = session.page()![0];
+  session.setControl("agent");
   const opened = shown(String(targetId));
   await navigate(popup, "data:text/html,Site popup");
   await opened;
