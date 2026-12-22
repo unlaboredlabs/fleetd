@@ -24,6 +24,14 @@ function nodeAccounts(hub: Hub, m: string): NodeAccounts {
 
 /** Sets the leads area's launch, send, interrupt and one-lead mode on `leadWiring(hub).ports`. */
 export function wire(hub: Hub): void {
+  const end = async (thread: { machineId: string; threadId: string }, superseded?: true) => {
+    try {
+      await executors(hub).call(thread.machineId, "stop", { op: "stop", sessionId: thread.threadId, ...(superseded ? { superseded } : {}) }, STOP_TIMEOUT_MS);
+    } catch (error) {
+      if (error instanceof ExecutorError && error.kind === "thread_not_found") return;
+      throw error instanceof ExecutorError ? fromExecutor(error) : error;
+    }
+  };
   Object.assign(leadWiring(hub).ports, {
     launch: async (machineId: string, input: LaunchInput, role: "lead" | "assistant", projectRef?: ProjectRef) => {
       if (input.switching && !link(hub).can(machineId, CAP_EXACT_LEAD)) {
@@ -78,14 +86,8 @@ export function wire(hub: Hub): void {
         throw new ToolError("failed", error.message, error.kind === "NodeRequestFailed" ? error.fix : undefined);
       }
     },
-    retire: async (thread: { machineId: string; threadId: string }) => {
-      try {
-        await executors(hub).call(thread.machineId, "stop", { op: "stop", sessionId: thread.threadId, superseded: true }, STOP_TIMEOUT_MS);
-      } catch (error) {
-        if (error instanceof ExecutorError && error.kind === "thread_not_found") return;
-        throw error instanceof ExecutorError ? fromExecutor(error) : error;
-      }
-    },
+    halt: (thread: { machineId: string; threadId: string }) => end(thread),
+    retire: (thread: { machineId: string; threadId: string }) => end(thread, true),
     interrupt: async (thread: { machineId: string; threadId: string }) => {
       try {
         await interruptNow(hub, thread);

@@ -91,7 +91,7 @@ async function linkedLead(prompt: string, runtimeMode: string) {
     await done();
     throw error;
   }
-  return { t, hub, ex, node, call, attach, pick, done, old, model, next, at, log };
+  return { t, hub, ex, node, call, attach, pick, done, old, model, next, at, log, bin };
 }
 
 test("an idle lead's switch waits for nothing the old session still does, and the chat goes on with all it held", async () => {
@@ -123,6 +123,31 @@ test("an idle lead's switch waits for nothing the old session still does, and th
   }
 }, 30_000);
 
+test("a new lead whose program can't start never replaces the old one, says so, and the next try goes through", async () => {
+  const { t, hub, node, attach, pick, done, old, model, next, bin } = await linkedLead("hello there", "full-access");
+  try {
+    await until("the old lead's turn", () => node.store.runs(old).find((run) => run.status === "completed"));
+    const area = await attach();
+    const works = readFileSync(bin, "utf8");
+    writeFileSync(bin, "#!/missing-interpreter\n");
+    await pick();
+    await until("the failed switch", () => area.switchError(r));
+    t.clock.ms += 10 * 60_000;
+    expect(view(hub, r).leadRunning).toBeUndefined();
+    expect(area.switchError(r)).toContain("The lead is still on");
+    expect(area.get(r)?.threadId).toBe(old);
+    expect(node.store.session(old)?.local.superseded).toBeUndefined();
+    expect(node.store.session(old)?.summary.model).toBe(model);
+    writeFileSync(bin, works);
+    await pick();
+    await until("the new model in the row", () => view(hub, r).leadRunning?.model === next);
+    expect(area.switchError(r)).toBeUndefined();
+    await until("the old session's end", () => node.store.session(old)?.local.superseded);
+  } finally {
+    await done();
+  }
+}, 30_000);
+
 test("saving a lead pick takes over an actual blocked session and its queued message once", async () => {
   const { t, hub, ex, node, call, attach, pick, done, old, model, next, at, log } = await linkedLead("cmd echo first", "approval-required");
   try {
@@ -131,13 +156,13 @@ test("saving a lead pick takes over an actual blocked session and its queued mes
     const area = await attach();
     await until("the permission in the hub", () => ex.tracked({ machineId, threadId: old })?.pending);
     const card = approvals(hub).create({ projectRef: r, kind: "approval", text: "Run the example", at, atMs: t.clock.now(), permission: { ...permission, threadId: old } });
-    let lateAnswer: ReturnType<typeof call> | undefined;
+    const lateAnswers: ReturnType<typeof call>[] = [];
     const retire = node.handle.bind(node);
     node.handle = (frame) => {
       const stopped = retire(frame);
       if (frame.call.op === "stop" && frame.call.sessionId === old) {
-        // The stop has marked the session superseded but the old process has not exited yet.
-        lateAnswer = call("answer", { sessionId: old, requestId: permission.requestId, decision: { behavior: "allow" } });
+        // The old process was told to stop but has not exited yet.
+        lateAnswers.push(call("answer", { sessionId: old, requestId: permission.requestId, decision: { behavior: "allow" } }));
       }
       return stopped;
     };
@@ -155,9 +180,11 @@ test("saving a lead pick takes over an actual blocked session and its queued mes
       return area.get(r)?.sessionGeneration === 5;
     });
     const threadId = area.get(r)!.threadId;
-    await until("the old session's stop", () => lateAnswer);
-    expect(node.store.session(old)?.local.superseded).toBe(true);
-    expect((await lateAnswer)?.result).toMatchObject({ err: { code: "not_found" } });
+    await until("the old session's stop", () => node.store.session(old)?.local.superseded);
+    // One stop ends its turns, the other retires it. An answer that comes after either starts nothing there.
+    expect(lateAnswers).toHaveLength(2);
+    expect((await lateAnswers[1])?.result).toMatchObject({ err: { code: "not_found" } });
+    expect(node.store.runs(old).map((run) => run.status)).toEqual(["interrupted", "interrupted"]);
     expect(node.store.session(old)?.summary.pendingPermission).toBeUndefined();
     await until("the reply", () => {
       const run = node.store.session(threadId)?.summary.latestRun;

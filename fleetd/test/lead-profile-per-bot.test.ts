@@ -56,6 +56,7 @@ function hubWithTools() {
   const launched: string[] = [];
   const prompts: string[] = [];
   const interrupted: string[] = [];
+  const halted: string[] = [];
   Object.assign(leadWiring(t.hub).ports, {
     launch: async (_machineId: string, input: { profile: string; prompt: string }) => {
       launched.push(input.profile);
@@ -63,6 +64,7 @@ function hubWithTools() {
       return `lead-${++threads}`;
     },
     send: async () => false,
+    halt: async (thread: { threadId: string }) => void halted.push(thread.threadId),
     retire: async (thread: { threadId: string }) => void interrupted.push(thread.threadId),
     interrupt: async (thread: { threadId: string }) => void interrupted.push(thread.threadId),
   });
@@ -79,7 +81,7 @@ function hubWithTools() {
   const s = profiles(t.hub);
   const opus = s.create({ name: "opus", model: "claude-opus-5-5", effort: "max", default: false }, isoMs(t.clock.now()));
   const sonnet = s.create({ name: "sonnet", model: "claude-sonnet-5-5", effort: "high", default: false }, isoMs(t.clock.now()));
-  return { ...t, launched, prompts, interrupted, call, opus, sonnet };
+  return { ...t, launched, prompts, interrupted, halted, call, opus, sonnet };
 }
 
 /** The lead's thread as its node last reported it. */
@@ -372,6 +374,7 @@ test("a failed switch survives a hub restart and reconnect; the old offline writ
   await until(() => !!area.switchError(PROJECT));
   const starts: string[] = [];
   ports.retire = async (thread) => { expect(thread.threadId).toBe(old.threadId); };
+  ports.halt = ports.retire;
   ports.launch = async (_machine, input) => {
     starts.push(input.choice.model!);
     expect(input.prompt).not.toContain("queued offline");
@@ -448,6 +451,36 @@ test("a busy bot's switch goes through while its old session is still stopping, 
   expect(await mirror(t.hub, PROJECT, previous)).toBe(false);
   expect(() => leadCalls(t.hub).agentOf(previous, PROJECT)).toThrow(/neither a bot's lead/);
   expect(chat(t.hub).sinceHuman(PROJECT)).toEqual([]);
+});
+
+test("an answer the old lead finishes as the switch comes is kept, and its request isn't done again", async () => {
+  const t = hubWithTools();
+  const area = leads(t.hub);
+  const old = await area.start(PROJECT);
+  const previous = { machineId: PROJECT.machineId, threadId: old.threadId };
+  const c = chat(t.hub);
+  await c.readHistory(PROJECT, () => []);
+  const asked = c.add(PROJECT, { author: "human", text: "Send the invoice" }).message;
+  threadIs(t.hub, "running");
+  const run = sendRunId(previous, `chat:${asked.messageId}`);
+  const views = executors(t.hub).views;
+  let status = "running";
+  views.runs = async (thread) => thread.threadId === old.threadId ? [{ id: run, ordinal: 1, status }] as never : [];
+  views.messages = async (thread) => thread.threadId === old.threadId && status === "completed"
+    ? [{ id: "sent", role: "assistant", text: "The invoice is sent.", runId: run, createdAt: isoMs(t.clock.now()) }] : [];
+  const { ports } = leadWiring(t.hub);
+  // Its turn ends before it hears the stop, and its process takes longer still.
+  ports.halt = async () => { status = "completed"; await new Promise(() => {}); };
+  const { launch } = ports;
+  let atLaunch: string | undefined;
+  ports.launch = async (...args) => { atLaunch = status; return launch(...args); };
+  await set(t, "claude-sonnet-5-5");
+  await until(() => area.get(PROJECT)?.threadId !== old.threadId);
+  expect(atLaunch).toBe("completed");
+  expect(c.sinceHuman(PROJECT).map((m) => m.text)).toEqual(["The invoice is sent."]);
+  expect(t.prompts.at(-1)).toContain("The invoice is sent.");
+  expect(t.prompts.at(-1)).not.toContain("unanswered)");
+  expect(t.hub.db.all("SELECT * FROM queued_writes")).toEqual([]);
 });
 
 test("a switch the computer refuses leaves the old session running, says so plainly, and goes through on the next try", async () => {

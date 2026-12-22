@@ -139,6 +139,8 @@ const FILES_FOR_MS = 30_000;
 const INTERRUPT_GRACE_MS = 5_000;
 const STOP_GRACE_MS = 5_000;
 const EXIT_WAIT_MS = 20_000;
+/** How long a launch waits for its session's process to start (`SessionLaunch.confirmStart`), within the hub's 60 s. */
+const START_CONFIRM_MS = 45_000;
 const PROGRESS_EVERY_MS = 10_000;
 const SPANS_PER_FRAME = 256;
 const WITHDRAW_WAIT_MS = 3_000;
@@ -2076,9 +2078,11 @@ export class SessionService {
     if (launch.ahead) {
       if (!plan && !turn) {
         this.#ahead.add(id);
-        void this.#ensureLive(id, true)
+        const start = this.#ensureLive(id, true);
+        void start
           .catch((error: Error) => console.log(`${nowIso()} INFO a session started ahead didn't start; its first send starts it {"sessionId":"${id}","error":${JSON.stringify(error.message)}}`))
           .finally(() => this.#ahead.delete(id));
+        if (launch.confirmStart) await this.#confirmStart(id, start);
       }
       stages.done("ahead");
     } else if (plan && !launch.steer && !turn) {
@@ -2092,6 +2096,17 @@ export class SessionService {
     stages.end();
     const reported = base && { ref: base.baseRef, sha: base.sha, ...(base.fetchedAt ? { fetchedAt: base.fetchedAt } : {}), ...(base.error ? { error: base.error } : {}) };
     return { kind: "launched", summary: this.#session(id).summary, ...(reported ? { base: reported } : {}) };
+  }
+
+  /** Refuses the launch whose session's process can't start, and leaves that session nothing to come back for. A start
+   * still installing its agent program goes on past START_CONFIRM_MS: the first send joins it. */
+  async #confirmStart(id: string, start: Promise<unknown>): Promise<void> {
+    try {
+      await Promise.race([start, Bun.sleep(START_CONFIRM_MS)]);
+    } catch (error) {
+      this.update(id, (c) => void (c.row.local.superseded = true));
+      throw error;
+    }
   }
 
   /** Records a run and its user message, then hands it to the session's process. Whether it waits behind an active

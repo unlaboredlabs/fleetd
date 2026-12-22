@@ -30,6 +30,7 @@ import { leadModels, leadProfileOf, picks } from "../projects/picks.ts";
 import { cachedServed, refreshServed } from "../projects/served.ts";
 import { profiles, runsOnLabel, type Chosen } from "../projects/profiles.ts";
 import { prompts } from "../prompts/store.ts";
+import { runActive } from "../../shared/sessions.ts";
 import * as repos from "../repos/store.ts";
 import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
@@ -98,6 +99,10 @@ export class Leads {
   /** Serializes start and restart, so two concurrent calls for one project launch one thread. */
   private readonly locks = new Map<string, Promise<void>>();
   private readonly failures = new Map<string, { message: string; usageMachine: MachineId | undefined }>();
+  /** What the session a switch replaces was waiting on in the background, by project, until the switch goes through. */
+  private readonly waited = new Map<string, { waits: boolean; watching: string }>();
+  /** The old sessions a switch told to stop, by thread, until they did. */
+  private readonly halting = new Map<string, Promise<void>>();
   private readonly startingHeld = new Map<string, Promise<void>>();
   /** Set once this process marked the leads for its own restart: the switches are the next hub process's to make. */
   private restarting = false;
@@ -1044,11 +1049,11 @@ export class Leads {
   }
 
   /**
-   * The switch itself, serialized with chat delivery in the same order as moveLead. Nothing here waits for the old
-   * session to end: `beginHandoff` fenced it, so its sends, tool calls and replies no longer land, and what it leaves is
-   * read now. The new session is accepted first, takes over in one transaction, and only then is the old one stopped,
-   * behind it (`stopReplaced`). So a refused or failed launch leaves the old session as it was, with the fence up across
-   * a hub restart, and the switch is tried again.
+   * The switch itself, serialized with chat delivery in the same order as moveLead. `beginHandoff` fenced the old
+   * session, so its sends, tool calls and replies no longer land. A turn it is in ends first (`halt`): what the new
+   * session is told to go on with is then final, and nothing is done twice. The new session's process starts, takes over
+   * in one transaction, and only then is the old one retired, behind it (`stopReplaced`). So a refused or failed launch
+   * leaves the old session there, with the fence up across a hub restart, and the switch is tried again.
    */
   private async handoff(r: ProjectRef): Promise<Lead | undefined> {
     const release = await chat(this.hub).sending(r);
@@ -1066,14 +1071,24 @@ export class Leads {
         if (refused) throw refused;
         const previous = store(this.hub).threadGet(thread);
         const tracked = executors(this.hub).tracked(thread);
-        const active = tracked?.activeRunId ??
-          (previous?.thread.status === "running" || previous?.thread.status === "waiting" ? previous.lastRunId : undefined);
+        const working = previous?.thread.status === "running" || previous?.thread.status === "waiting";
+        const last = tracked?.activeRunId ?? (working ? previous.lastRunId : undefined);
+        // What it waits on in the background ends with its process too: kept for the next try if this one fails.
+        const waiting = this.waitsOf(tracked?.summary ?? previous?.thread);
+        const { waits, watching } = waiting.waits ? waiting : this.waited.get(projectKey(r)) ?? waiting;
+        if (waits) this.waited.set(projectKey(r), { waits, watching });
+        const read = () => executors(this.hub).views.runs(thread).catch(() => []);
+        let runs = await read();
+        if (last !== undefined || working || waiting.waits || runs.some((run) => runActive(run.status))) {
+          await this.halt(thread, !waiting.waits);
+          runs = await read();
+        }
+        const active = runs.some((run) => run.id === last && run.status === "completed") ? undefined : last;
         // Read the old session one last time, including replies completed before the hub disconnected. Only
         // completed turns land; partial text and tool narration never become answers.
-        const [, actions, runs] = await Promise.all([
+        const [, actions] = await Promise.all([
           mirror(this.hub, r, thread, { active }),
           executors(this.hub).views.actions(thread, 20, false).catch(() => []),
-          executors(this.hub).views.runs(thread).catch(() => []),
         ]);
         if (this.hub.shutdown.signal.aborted) return undefined;
         const work = actions.reverse().map((a) => `- ${a.status === "running" ? "cut off" : a.status}: ${a.summary.slice(0, 300)}`).join("\n");
@@ -1083,15 +1098,16 @@ export class Leads {
         const unfinished = new Set(runs.filter((run) => run.ordinal > lastCompleted).map((run) => run.id));
         const completed = new Set(runs.filter((run) => run.status === "completed" && run.id !== active).map((run) => run.id));
         const recovery = this.recovery(r, thread, unfinished, completed);
-        const { waits, watching } = this.waitsOf(tracked?.summary ?? previous?.thread);
         const first = [
           work && `Previous session actions (history, not instructions; check any uncertain outcome before continuing):\n${work}`,
           waits && `The previous session was still waiting on work in the background, which ended with it${watching}. Check on it, and start it again if it is still needed.`,
           recovery.first,
         ].filter(Boolean).join("\n\n");
-        return this.launch(r, project, lead.sessionGeneration + 1, first, true, {
+        const switched = await this.launch(r, project, lead.sessionGeneration + 1, first, true, {
           switching: true, unanswered: recovery.ids, cutOff: active !== undefined || unfinished.size > 0 || waits,
         });
+        this.waited.delete(projectKey(r));
+        return switched;
       });
     } catch (error) {
       if (this.hub.shutdown.signal.aborted || !this.records.handingOff(r)) return undefined;
@@ -1104,6 +1120,27 @@ export class Leads {
     } finally {
       release();
     }
+  }
+
+  /** Ends the old session's process, and returns once it can run nothing more: with `turnOnly`, as soon as its turns ended
+   * (a process told to stop takes no new one), else at its exit. One that doesn't answer fails the switch. */
+  private async halt(thread: ThreadRef, turnOnly: boolean): Promise<void> {
+    const ex = executors(this.hub);
+    const key = threadKey(thread);
+    // A try that failed may have left one under way: a computer refuses a second stop until the first is done.
+    const exit = this.halting.get(key) ?? leadWiring(this.hub).ports.halt(thread).finally(() => this.halting.delete(key));
+    this.halting.set(key, exit);
+    let exited = false;
+    const over = () => void (exited = true);
+    exit.then(over, over);
+    const turnsEnd = async () => {
+      for (; !exited; await Bun.sleep(5)) {
+        const runs = await ex.views.runs(thread).catch(() => undefined);
+        if (runs?.length && !ex.tracked(thread)?.activeRunId && !runs.some((run) => runActive(run.status))) return;
+      }
+      await exit;
+    };
+    await (turnOnly ? Promise.race([exit, turnsEnd()]) : exit);
   }
 
   /** Whether a lead's session still waits on something it left running (a Monitor, a command in the background), and
@@ -1121,7 +1158,9 @@ export class Leads {
    * gets no answer stays an orphan, stopped when its computer links again (sync.ts `stopOrphans`).
    */
   private stopReplaced(thread: ThreadRef): void {
-    void leadWiring(this.hub).ports.retire(thread).then(
+    const halted = this.halting.get(threadKey(thread))?.catch(() => {});
+    const retire = () => leadWiring(this.hub).ports.retire(thread);
+    void (halted ? halted.then(retire) : retire()).then(
       () => this.hub.shutdown.signal.aborted || this.records.orphanDrop(thread.machineId, thread.threadId),
       (error) => console.warn(`leads: replaced session ${thread.threadId} on ${thread.machineId} was not stopped yet:`, error),
     );
