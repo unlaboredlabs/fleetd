@@ -112,6 +112,19 @@ it("keeps the pill's working and waiting groups in place through zero, the empty
   }
 });
 
+it("stops an in-flight fade while covered, then rejoins the beat", async () => {
+  render(<AgentMark state="working" />);
+  dom.host.setAttribute("inert", "");
+  const mark = dom.host.querySelector("[data-mark]");
+  const before = litIn(mark);
+  await vi.advanceTimersByTimeAsync(3 * BEAT_MS);
+  expect(litIn(mark)).toBe(before);
+  dom.host.removeAttribute("inert");
+  await vi.advanceTimersByTimeAsync(BEAT_MS);
+  expect(litIn(mark)).not.toBe(before);
+  expect(litIn(mark)).toHaveLength(9);
+});
+
 it("holds still while the window is hidden", () => {
   render(<AgentMark state="working" />);
   const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);

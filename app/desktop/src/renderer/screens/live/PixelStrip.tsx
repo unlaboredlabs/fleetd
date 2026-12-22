@@ -23,11 +23,13 @@ export function AgentMark({ state, phase = 0, idle = false, className }: { state
   const box = useRef<HTMLSpanElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const visible = useRef(true);
+  const paintedTheme = useRef<string | null>(null);
   const frame = useRef<number | undefined>(undefined);
 
   useLayoutEffect(() => {
     if (idle || !box.current) return;
     visible.current = true;
+    paintedTheme.current = null;
     const observer = new IntersectionObserver(([entry]) => {
       visible.current = entry?.isIntersecting === true;
     });
@@ -36,20 +38,26 @@ export function AgentMark({ state, phase = 0, idle = false, className }: { state
       observer.disconnect();
       if (frame.current !== undefined) cancelAnimationFrame(frame.current);
     };
-  }, [idle]);
+  }, [idle, state]);
 
   const step = useCallback(
     (beat: number) => {
       const shown = () => visible.current && document.documentElement.hasAttribute("data-beat") && !covered(box.current);
       if (!shown()) return;
-      const ctx = canvas.current?.getContext("2d");
-      if (!ctx) return;
+      const surface = canvas.current;
+      const ctx = surface?.getContext("2d");
+      if (!surface || !ctx) return;
+      // Resolve currentColor on the element. Looking up its style on each frame would force a style flush.
+      const theme = document.documentElement.dataset["theme"] ?? "";
+      if (paintedTheme.current !== theme) {
+        ctx.fillStyle = getComputedStyle(surface).color;
+        paintedTheme.current = theme;
+      }
       const start = performance.now();
       const draw = (now: number) => {
         if (!shown()) return;
         const t = Math.min(1, Math.max(0, (now - start) / BEAT_MS));
         ctx.clearRect(0, 0, 11, 11);
-        ctx.fillStyle = "currentColor";
         let moving = state === "working";
         for (const i of CELLS) {
           if (state === "waiting" && i % 3 === 1) continue;
