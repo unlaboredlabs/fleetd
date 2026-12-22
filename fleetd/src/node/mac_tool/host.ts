@@ -61,7 +61,7 @@ import {
 } from "./protocol.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
 import { type JobSpec, masker } from "./job.ts";
-import { FLOOR, freeBytes, LOW_FREE } from "./disk.ts";
+import { BUILD_ROOM, FLOOR, freeBytes, LOW_FREE, readHolders } from "./disk.ts";
 
 export { FLOOR, LOW_FREE };
 
@@ -69,11 +69,14 @@ export { FLOOR, LOW_FREE };
 export const FOLDER_DAYS = 3;
 /** ...until it has this much free again, so one freed cache doesn't leave it at the edge for the next build. */
 export const ROOM_FREE = 50e9;
-const BUSY_ROOM_FREE = 35e9;
 /** A cache touched within this long may be a build's that runs now: it is never freed for room. */
 export const CACHE_IDLE = 3600_000;
 /** An ended task's folder a step used within this long stays until the hub's next word: the task may have gone on. */
 export const ENDED_QUIET = 10 * 60_000;
+/** An ended task's own job still running with no mac step from it for this long is a leftover (three ended tasks'
+ * fixture servers kept 10 GB for a day on Dec 22): its folder's removal stops it. A shorter wait (a Monitor's, 30
+ * minutes at most, whose wake goes on with the task) keeps it. */
+export const ENDED_JOBS_QUIET = CACHE_IDLE;
 /** The finished jobs whose logs an agent keeps on the Mac; an older one's goes as a new one starts. */
 export const JOBS_KEPT = 20;
 /** A job's log stops growing here (its command runs on), so one chatty job can't fill the disk. */
@@ -710,6 +713,12 @@ export class Host {
   managedNode?: string;
   inspectGradle = inspectMac;
   listOpenFiles = () => inspectMac(["/usr/sbin/lsof", "-nP", "-Fn0"]);
+  /** Where a sweep that leaves the disk short of BUILD_ROOM notes what holds it (disk.ts `holdersPath`). */
+  holdersFile: string | undefined;
+  /** Other folders of fleetd's on the Mac's disk the note names, with their labels (fleetd's own simulators). */
+  extraHolders: [string, string][] | undefined;
+  /** The least a holder holds to be named. */
+  holderMin = 100e6;
   /** Removes unavailable simulators (`xcrun simctl delete unavailable`); only set on the agents' Mac. */
   pruneUnavailableSims: (() => Promise<boolean>) | undefined;
   /** Removes simulators created by ended tasks (recorded `.sims` + per-task named devices). */
@@ -1210,7 +1219,25 @@ export class Host {
   }
 
   private inUse(name: string): boolean {
-    return this.removing.has(name) || [...(this.jobs.get(name)?.jobs.values() ?? [])].some((job) => job.exit === undefined);
+    return this.removing.has(name) || this.running(name);
+  }
+
+  /** Whether agent `name` has a job running. */
+  private running(name: string): boolean {
+    return [...(this.jobs.get(name)?.jobs.values() ?? [])].some((job) => job.exit === undefined);
+  }
+
+  /** Ends an ended task's leftover jobs (a server it started and never stopped) and waits for them; false if one
+   * outlives KILL_GRACE. */
+  private async stopJobs(name: string): Promise<boolean> {
+    const running = () => [...(this.jobs.get(name)?.jobs ?? [])].filter(([, j]) => j.exit === undefined).map(([job]) => job);
+    const jobs = running();
+    if (!jobs.length) return true;
+    for (const job of jobs) this.kill(name, job);
+    for (const end = Date.now() + KILL_GRACE + 3_000; running().length && Date.now() < end; ) await Bun.sleep(100);
+    if (running().length) return false;
+    console.info(`${new Date().toISOString()} INFO the Mac stopped ended task ${name}'s leftover jobs: ${jobs.join(", ")}`);
+    return true;
   }
 
   /** After slow simulator and artifact pruning, return the quiet folders for the hub to recheck one at a time. */
@@ -1221,14 +1248,14 @@ export class Host {
     const names: string[] = [];
     const orphanTasks: string[] = [];
     for (const t of tasks) {
-      if (!TASK_ID.test(t) || this.inUse(t)) continue;
+      if (!TASK_ID.test(t) || this.removing.has(t)) continue;
       // The phone is the Mac's only one: a task that ended lets it go at once, however lately it used it.
       this.phone?.end(t, "its task ended");
       if (!existsSync(join(this.root, t))) {
         if (!busy.has(t) && !this.prunedEnded.has(t)) orphanTasks.push(t);
         continue;
       }
-      if ((usedAt(join(this.root, t)) ?? now) > now - ENDED_QUIET) continue;
+      if ((usedAt(join(this.root, t)) ?? now) > now - (this.running(t) ? ENDED_JOBS_QUIET : ENDED_QUIET)) continue;
       names.push(t);
     }
     const allEnded = [...names, ...orphanTasks];
@@ -1251,7 +1278,7 @@ export class Host {
   }
 
   private async unusedDuringJobs(name: string, dir: string): Promise<boolean> {
-    if (!this.cacheHome || this.free() >= BUSY_ROOM_FREE || this.desktops.size || this.sims?.held.has(name) || this.phone?.holder?.agent === name) return false;
+    if (!this.cacheHome || this.desktops.size || this.sims?.held.has(name) || this.phone?.holder?.agent === name) return false;
     for (const { jobs } of this.jobs.values()) {
       for (const job of jobs.values()) {
         if (job.exit === undefined && (job.cleanup || !job.taskRefs || job.taskRefs.includes(name))) return false;
@@ -1267,15 +1294,18 @@ export class Host {
 
   /** The hub confirmed this task is still ended. Check for local activity again immediately before removal. */
   async ended(name: string, now = Date.now(), buildOnly = false): Promise<string[]> {
-    if (!TASK_ID.test(name) || !this.ready.delete(buildOnly ? `build:${name}` : name) || this.inUse(name)) return [];
+    if (!TASK_ID.test(name) || !this.ready.delete(buildOnly ? `build:${name}` : name) || (buildOnly ? this.inUse(name) : this.removing.has(name))) return [];
     const removal = Promise.withResolvers<void>();
     this.removing.set(name, removal);
     try {
       const removed = await inTurn(this.cacheTurns, "shared", async () => {
         const dir = join(this.root, name);
+        // The hub just confirmed the task ended: jobs of its own still running after ENDED_JOBS_QUIET are leftovers.
+        const leftovers = !buildOnly && this.running(name);
+        if ((usedAt(dir) ?? now) > now - (leftovers ? ENDED_JOBS_QUIET : ENDED_QUIET)) return false;
+        if (leftovers && !(await this.stopJobs(name))) return false;
         const busy = this.busyJobs();
         if (busy.size && (buildOnly || busy.has(name) || !(await this.unusedDuringJobs(name, dir)))) return false;
-        if ((usedAt(dir) ?? now) > now - ENDED_QUIET) return false;
         for (const path of this.protectedDerivedData(new Set([name]))) {
           if (matchesTaskToken(path.toUpperCase(), name)) return false;
           if (busy.size && existsSync(path) && matchesTaskToken(realpathSync(path).toUpperCase(), name)) return false;
@@ -1338,12 +1368,77 @@ export class Host {
           inspectGradle: this.inspectGradle,
           pruneUnavailableSims: this.pruneUnavailableSims,
           busyJobs,
+          openFiles: () => this.listOpenFiles(),
         })),
       );
       const after = this.free();
+      // Measuring takes a while on a full disk: the steps waiting on this sweep don't wait for it too.
+      this.noting ??= this.noteHolders(after)
+        .catch((e: unknown) => console.warn(`${new Date().toISOString()} WARN the Mac's disk holders were not noted {"error":${JSON.stringify(String(e))}}`))
+        .finally(() => (this.noting = undefined));
       return { gone, freedBytes: Math.max(0, after - before) };
     }).finally(() => (this.keeping = undefined));
     return this.keeping;
+  }
+
+  /** The note of what holds the disk being written, at most one at a time. */
+  private noting: Promise<void> | undefined;
+
+  /**
+   * While the disk is still short of BUILD_ROOM after a sweep, notes in `holdersFile` what holds it, biggest first, so a
+   * build refused for room (disk.ts `reserveMacDisk`) and a step refused under the floor say what to free, not only
+   * that nothing could be. Gone once there is room again.
+   */
+  private async noteHolders(free: number): Promise<void> {
+    const file = this.holdersFile;
+    if (!file) return;
+    if (free >= BUILD_ROOM) {
+      rmSync(file, { force: true });
+      return;
+    }
+    const line = await this.holders();
+    if (!line) return;
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, `${line}\n`);
+  }
+
+  /** What holds the Mac's disk among what fleetd knows, biggest first: agents' folders (running ones said so), builds,
+   * simulators and caches. Undefined when `du` can't say. */
+  async holders(): Promise<string | undefined> {
+    const busy = this.busy();
+    const named = new Map<string, string>();
+    for (const name of await readdir(this.root).catch(() => [] as string[])) {
+      if (name === ".mirrors") named.set(join(this.root, name), "project mirrors");
+      else if (name === ".cache") named.set(join(this.root, name), "the agents' shared cache");
+      else if (!name.startsWith(".")) named.set(join(this.root, name), `${name}'s folder${busy.has(name) ? " (in use)" : TASK_ID.test(name) ? " (kept until its task ends)" : ""}`);
+    }
+    if (this.xcodeData) named.set(this.xcodeData, "Xcode's own DerivedData");
+    if (this.cacheHome) {
+      named.set(join(this.cacheHome, "Library/Developer/CoreSimulator/Devices"), "Xcode's simulators");
+      named.set(join(this.cacheHome, "Library/Caches"), "app caches");
+    }
+    for (const [path, label] of this.extraHolders ?? []) named.set(path, label);
+    const paths = [...named.keys()].filter((p) => existsSync(p));
+    if (!paths.length) return undefined;
+    // Some files du can't read (a simulator's own) only make it complain: what it could count still counts.
+    const child = Bun.spawn(["du", "-sk", ...paths], { stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout: 120_000 });
+    const out = await new Response(child.stdout).text().catch(() => "");
+    await child.exited;
+    const sizes: { label: string; bytes: number }[] = [];
+    for (const row of out.split("\n")) {
+      const m = /^(\d+)\t(.+)$/.exec(row);
+      const label = m && named.get(m[2]!);
+      if (m && label) sizes.push({ label, bytes: Number(m[1]) * 1024 });
+    }
+    const top = sizes.filter((s) => s.bytes >= this.holderMin).sort((a, b) => b.bytes - a.bytes).slice(0, 6);
+    if (!top.length) return undefined;
+    return `What holds the space: ${top.map((s) => `${s.label} ${gb(s.bytes)}`).join(", ")}.`;
+  }
+
+  /** The last sweep's note of what holds the disk, as a sentence after a refusal; empty without one. */
+  private heldBy(): string {
+    const note = this.holdersFile ? readHolders(this.holdersFile) : undefined;
+    return note ? ` ${note}` : "";
   }
 
   housekeep(now = Date.now()): Promise<string[]> {
@@ -1370,9 +1465,10 @@ export class Host {
   }
 
   /**
-   * Room for a step that writes: short of LOW_FREE the upkeep starts; under FLOOR the step waits for it, and if still
-   * short, allows only the cleanup command allowlist (`isCleanupCommand`) while refusing every other write plainly with
-   * what fleetd freed, what's left, and what the agent may run.
+   * Room for a step that writes: short of LOW_FREE the upkeep starts; short of BUILD_ROOM (where builds are refused)
+   * the step waits for it, so a build goes on once fleetd freed what it could; still under FLOOR after it, allows only
+   * the cleanup command allowlist (`isCleanupCommand`) while refusing every other write plainly with what fleetd freed,
+   * what's left, what holds the disk, and what the agent may run.
    */
   async room(step?: Step): Promise<void> {
     if (step?.step === "run" && inspection(splitSimpleCommand(step.args.join(" ")))) return;
@@ -1381,7 +1477,7 @@ export class Host {
       console.warn(`${new Date().toISOString()} WARN the Mac's agent folders were not swept {"error":${JSON.stringify(String(e))}}`);
       return { gone: [] as string[], freedBytes: 0 };
     });
-    if (this.free() >= FLOOR) return;
+    if (this.free() >= BUILD_ROOM) return;
     const { gone, freedBytes } = await keeping;
     const left = this.free();
     if (left >= FLOOR) return;
@@ -1395,7 +1491,7 @@ export class Host {
           : `fleetd freed ${named} first`;
     throw new ToolError(
       "failed",
-      `${this.called()} has ${gb(left)} free on its disk, under the ${gb(FLOOR)} floor; ${freed}.`,
+      `${this.called()} has ${gb(left)} free on its disk, under the ${gb(FLOOR)} floor; ${freed}.${this.heldBy()}`,
       `you can still run disk inspection and cleanup via mac run (${CLEANUP_HINT}); otherwise do without the Mac and say so in your result (${settingsPath("Machines")} shows its disk)`,
     );
   }
@@ -1553,7 +1649,8 @@ async function removeEndedFolder(dir: string): Promise<void> {
   try {
     return await rm(dir, { recursive: true, force: true });
   } catch (error) {
-    if (!["EACCES", "EPERM"].includes(errnoName(error) ?? "") || !(await lstat(dir)).isDirectory()) throw error;
+    // macOS says ENOTEMPTY for a read-only folder inside (DotSlash's apps), Linux EACCES.
+    if (!["EACCES", "EPERM", "ENOTEMPTY"].includes(errnoName(error) ?? "") || !(await lstat(dir)).isDirectory()) throw error;
   }
   const handle = await open(dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
   try {
@@ -1743,15 +1840,29 @@ export type RelieveOptions = {
   pruneUnavailableSims?: () => Promise<boolean>;
   /** Agents currently running a `mac run` job (subset of `busy`, which also includes held simulators). */
   busyJobs?: Set<string>;
+  /** The Mac's open files (`lsof -nP -Fn0`): while jobs run, a shared cache or build goes only when none is open in it. */
+  openFiles?: () => Promise<string | undefined>;
 };
+
+/** When anything was last written in `dir` or its direct entries; 0 when it can't be read. */
+async function writtenAt(dir: string): Promise<number> {
+  let at = 0;
+  try {
+    at = (await stat(dir)).mtimeMs;
+    for (const name of await readdir(dir)) at = Math.max(at, await stat(join(dir, name)).then((s) => s.mtimeMs, () => 0));
+  } catch {}
+  return at;
+}
 
 /**
  * While the disk holding `root` has less than LOW_FREE free, frees what fleetd and agents made until it has ROOM_FREE:
  * idle Xcode DerivedData builds, idle non-busy agents' DerivedData, unavailable simulators, safely rebuildable caches
  * (CoreSimulator caches/logs, CocoaPods, pnpm, npm, bun, Homebrew, SwiftPM, Xcode cache, etc.), idle agents' folders
- * (FREED), and the agents' shared cache. When still below FLOOR, also frees recent DerivedData for non-busy agents
- * (and Xcode's own DerivedData and `.cache` while no job is running) so the Mac cannot deadlock on recent caches.
- * Task folders and `busy`'s folders are never touched. What went, by name.
+ * (FREED), and the agents' shared cache. When still below BUILD_ROOM (where builds are refused), also frees recent
+ * DerivedData for non-busy agents, Xcode's own DerivedData and `.cache`, so the Mac cannot deadlock on recent caches.
+ * A job running doesn't stop it (Nov 22 to Dec 22, one job always ran and builds sat refused for hours): then a shared
+ * cache or build goes only when no file in it is open and nothing wrote to it for ENDED_QUIET. Task folders and
+ * `busy`'s folders are never touched. What went, by name.
  */
 export async function relieve(
   root: string,
@@ -1771,13 +1882,31 @@ export async function relieve(
   if (free() >= LOW_FREE) return [];
   const idle = now - CACHE_IDLE;
   const jobsBusy = (opts.busyJobs ?? busy).size;
+  let files: Promise<string> | undefined;
+  /** Whether shared `path` may go now: always with no job running (`held`: and no simulator held); else only with no
+   * file in it open (an unreadable list keeps it) and nothing written to it lately. */
+  const unused = async (path: string, written?: number, held = false): Promise<boolean> => {
+    if (!jobsBusy && !(held && busy.size)) return true;
+    if (!opts.openFiles) return false;
+    files ??= opts.openFiles().then((f) => f?.toLowerCase() ?? "", () => "");
+    const open = await files;
+    if (!open.includes("\0n/")) return false;
+    let real: string;
+    try {
+      real = realpathSync(path).toLowerCase();
+    } catch {
+      return false;
+    }
+    if (open.includes(`\0n${real}/`) || open.includes(`\0n${real}\0`)) return false;
+    return (written ?? (await writtenAt(path))) < now - ENDED_QUIET;
+  };
   const gone: string[] = [];
   const note = (label: string) => {
     if (!gone.includes(label)) gone.push(label);
   };
-  for (const b of xcodeData && !jobsBusy ? await xcodeBuilds(xcodeData) : []) {
+  for (const b of xcodeData ? await xcodeBuilds(xcodeData) : []) {
     if (free() >= ROOM_FREE) return gone;
-    if (b.at >= idle) continue;
+    if (b.at >= idle || !(await unused(join(xcodeData!, b.name), b.at))) continue;
     await rm(join(xcodeData!, b.name), { recursive: true, force: true });
     note(`DerivedData/${b.name}`);
   }
@@ -1791,12 +1920,13 @@ export async function relieve(
   if (free() < ROOM_FREE && opts.pruneUnavailableSims) {
     if (await opts.pruneUnavailableSims().catch(() => false)) note("unavailable simulators");
   }
-  if (opts.cacheHome && !jobsBusy) {
+  if (opts.cacheHome) {
     for (const c of REBUILDABLE_CACHES) {
       if (free() >= ROOM_FREE) return gone;
-      if (await emptyDirContents(join(opts.cacheHome, c.rel))) note(c.label);
+      const path = join(opts.cacheHome, c.rel);
+      if (existsSync(path) && (await unused(path)) && (await emptyDirContents(path))) note(c.label);
     }
-    if (free() < ROOM_FREE && await clearIdleGradle(opts.cacheHome, opts.inspectGradle).catch(() => false)) note("Gradle cache");
+    if (!jobsBusy && free() < ROOM_FREE && await clearIdleGradle(opts.cacheHome, opts.inspectGradle).catch(() => false)) note("Gradle cache");
   }
   for (const f of idleAgents) {
     if (free() >= ROOM_FREE) return gone;
@@ -1811,34 +1941,37 @@ export async function relieve(
     utimesSync(join(dir, ".used"), f.used / 1000, f.used / 1000);
     note(f.name);
   }
-  if (busy.size === 0) {
-    const cache = join(root, ".cache");
-    const cached: { name: string; at: number }[] = [];
-    for (const name of await readdir(cache).catch(() => [] as string[])) {
-      const at = await stat(join(cache, name)).then((s) => s.mtimeMs, () => now);
-      if (at < idle) cached.push({ name, at });
-    }
-    for (const c of cached.sort((a, b) => a.at - b.at)) {
-      if (free() >= ROOM_FREE) return gone;
-      await rm(join(cache, c.name), { recursive: true, force: true });
-      note(`.cache/${c.name}`);
-    }
+  const cache = join(root, ".cache");
+  const cached: { name: string; at: number }[] = [];
+  for (const name of await readdir(cache).catch(() => [] as string[])) {
+    const at = await stat(join(cache, name)).then((s) => s.mtimeMs, () => now);
+    if (at < idle) cached.push({ name, at });
   }
-  // Emergency pass below FLOOR: don't deadlock for an hour waiting on CACHE_IDLE when the disk is already below FLOOR.
-  if (free() >= FLOOR) return gone;
+  for (const c of cached.sort((a, b) => a.at - b.at)) {
+    if (free() >= ROOM_FREE) return gone;
+    if (!(await unused(join(cache, c.name), c.at, true))) continue;
+    await rm(join(cache, c.name), { recursive: true, force: true });
+    note(`.cache/${c.name}`);
+  }
+  // Below the build line builds are refused: don't wait for CACHE_IDLE while one is held.
+  if (free() >= BUILD_ROOM) return gone;
   for (const f of allNonBusy) {
     if (free() >= ROOM_FREE) return gone;
     if (await emptyDirContents(join(root, f.name, "DerivedData"))) note(`${f.name}/DerivedData`);
     if (free() >= ROOM_FREE) return gone;
     if (await emptyDirContents(join(root, f.name, "tmp"))) note(`${f.name}/tmp`);
   }
-  if (jobsBusy === 0) {
-    for (const b of xcodeData ? await xcodeBuilds(xcodeData) : []) {
-      if (free() >= ROOM_FREE) return gone;
-      await rm(join(xcodeData!, b.name), { recursive: true, force: true });
-      note(`DerivedData/${b.name}`);
-    }
-    if (free() < ROOM_FREE && (await emptyDirContents(join(root, ".cache")))) note(".cache");
+  for (const b of xcodeData ? await xcodeBuilds(xcodeData) : []) {
+    if (free() >= ROOM_FREE) return gone;
+    if (!(await unused(join(xcodeData!, b.name), b.at))) continue;
+    await rm(join(xcodeData!, b.name), { recursive: true, force: true });
+    note(`DerivedData/${b.name}`);
+  }
+  for (const name of await readdir(cache).catch(() => [] as string[])) {
+    if (free() >= ROOM_FREE) return gone;
+    if (!(await unused(join(cache, name), undefined, true))) continue;
+    await rm(join(cache, name), { recursive: true, force: true });
+    note(".cache");
   }
   return gone;
 }

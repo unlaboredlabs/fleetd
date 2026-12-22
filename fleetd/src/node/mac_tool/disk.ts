@@ -1,4 +1,4 @@
-import { closeSync, mkdirSync, openSync, readdirSync, statfsSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, statfsSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { ToolError } from "../../shared/errors.ts";
 import { lock, tryLock } from "../flock.ts";
@@ -6,6 +6,13 @@ import { lock, tryLock } from "../flock.ts";
 export const FLOOR = 20e9;
 export const LOW_FREE = 30e9;
 const footprint = { build: 7e9, boot: 4e9 };
+/** Free space a build needs to start (with none reserved): below it builds are refused, so the Mac's sweep frees
+ * everything it safely can until it is back above it, not only below FLOOR. */
+export const BUILD_ROOM = FLOOR + footprint.build;
+/** What the Mac's last sweep found holding the disk while short of BUILD_ROOM (host.ts `noteHolders`), one line. */
+export const holdersPath = (home: string) => join(home, "mac", "disk-holders");
+/** A sweep's note older than this no longer says what holds the disk. */
+const HOLDERS_FRESH = 30 * 60_000;
 const gb = (bytes: number) => `${(bytes / 1e9).toFixed(1)} GB`;
 
 export function freeBytes(path: string): number {
@@ -35,9 +42,10 @@ export function reserveMacDisk(home: string, kind: keyof typeof footprint, free 
     }
     const left = free();
     if (!Number.isFinite(left) || left < floor + reserved + footprint[kind]) {
+      const holders = readHolders(holdersPath(home));
       throw new ToolError(
         "failed",
-        `Mac ${kind} needs ${gb(footprint[kind])} above the ${gb(floor)} floor; ${gb(left)} free, ${gb(reserved)} reserved.`,
+        `Mac ${kind} needs ${gb(footprint[kind])} above the ${gb(floor)} floor; ${gb(left)} free, ${gb(reserved)} reserved.${holders ? ` ${holders}` : ""}`,
         "Retry after other builds or simulator boots finish.",
       );
     }
@@ -53,6 +61,16 @@ export function reserveMacDisk(home: string, kind: keyof typeof footprint, free 
   } finally {
     if (slot !== undefined) closeSync(slot);
     closeSync(gate);
+  }
+}
+
+/** The Mac's last sweep's note at `path` (`holdersPath`) of what holds its disk, if it is fresh. */
+export function readHolders(path: string, now = Date.now()): string | undefined {
+  try {
+    if (statSync(path).mtimeMs < now - HOLDERS_FRESH) return undefined;
+    return readFileSync(path, "utf8").trim() || undefined;
+  } catch {
+    return undefined;
   }
 }
 

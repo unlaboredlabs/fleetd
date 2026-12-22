@@ -6,6 +6,7 @@ import { afterEach, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  ENDED_JOBS_QUIET,
   ENDED_QUIET,
   FLOOR,
   Host,
@@ -24,7 +25,7 @@ import { NodeBoxKey } from "../src/node/identity.ts";
 import { Desktops } from "../src/node/desktop/index.ts";
 import type { Screen } from "../src/node/desktop/screen.ts";
 import { host as macHost } from "../src/node/mac_tool/index.ts";
-import { reserveMacBoot, reserveMacDisk } from "../src/node/mac_tool/disk.ts";
+import { holdersPath, reserveMacBoot, reserveMacDisk } from "../src/node/mac_tool/disk.ts";
 import { tempHome } from "./helpers.ts";
 import { testNode } from "./node_helpers.ts";
 
@@ -335,9 +336,6 @@ test("under pressure an unrelated Mac job no longer strands a confirmed ended bu
   const consumer = host.agent(caller("T10"));
   const live = folder(root, consumer.name);
   await host.step(consumer, { step: "run", args: ["sleep 30 && ls ../T2/DerivedData"], env: [], background: true });
-  host.listOpenFiles = async () => `p10\0n${live}/repo\0`;
-  host.freeBytes = () => 40e9;
-  expect(await confirmEnded(host, ["T1"])).toEqual([]);
   host.freeBytes = () => 22e9;
   for (const files of [undefined, "", `p10\0n${owner}\0`, `p10\0n${owner}/DerivedData/Build/app.o\0`]) {
     host.listOpenFiles = async () => files;
@@ -360,7 +358,7 @@ test("under pressure an unrelated Mac job no longer strands a confirmed ended bu
   expect(existsSync(join(live, "DerivedData/Build/app.o"))).toBe(true);
 });
 
-test("busy cleanup keeps going past 30 GB to admit another reserved build", async () => {
+test("with a job running, every confirmed ended task's folder goes, past 30 GB and the reserved build too", async () => {
   const { host, root, home } = mac();
   host.cacheHome = home;
   const first = folder(root, "T1", 2 * ENDED_QUIET);
@@ -370,7 +368,7 @@ test("busy cleanup keeps going past 30 GB to admit another reserved build", asyn
   host.listOpenFiles = async () => "p10\0n/usr/bin/tool\0";
   cleanups.push(reserveMacDisk(home, "build", () => 36e9));
   await host.step(host.agent(caller("T4")), { step: "run", args: ["sleep 30"], env: [], background: true });
-  expect(await confirmEnded(host, ["T1", "T2", "T3"])).toEqual(["T1", "T2"]);
+  expect(await confirmEnded(host, ["T1", "T2", "T3"])).toEqual(["T1", "T2", "T3"]);
   reserveMacDisk(home, "build", () => host.free())();
 });
 
@@ -602,4 +600,80 @@ test("XCODEBUILD and XCRUN wrappers record per-task custom -derivedDataPath and 
   expect(matchesTaskToken("App-T120", "T12")).toBe(false);
   expect(isSafeTaskDerivedData(ddPath, taskDir, join(home.dir, "Library/Developer/Xcode/DerivedData"))).toBe(true);
   expect(isSafeTaskDerivedData(join(home.dir, "Documents"), taskDir, join(home.dir, "Library/Developer/Xcode/DerivedData"))).toBe(false);
+});
+
+// Dec 22: a build needs 27 GB (the floor and its own 7 GB), but with 20-27 GB free and some job always running the
+// sweep freed nothing, so builds sat refused for hours. Now a step short of the build line waits for a sweep that
+// frees shared caches and builds no running job has open, and keeps the ones in use.
+test("a step short of the build line reclaims shared caches and idle builds during an unrelated job, keeping those in use", async () => {
+  const { host, home } = mac();
+  host.cacheHome = home;
+  const xcodeData = join(home, "Library/Developer/Xcode/DerivedData");
+  host.xcodeData = xcodeData;
+  const old = (Date.now() - 2 * 3600_000) / 1000;
+  const make = (rel: string) => {
+    const dir = join(home, rel);
+    mkdirSync(join(dir, "Build"), { recursive: true });
+    writeFileSync(join(dir, "Build/a.o"), "x");
+    return dir;
+  };
+  const pods = make("Library/Caches/CocoaPods");
+  const idle = make("Library/Developer/Xcode/DerivedData/Idle-abc");
+  const live = make("Library/Developer/Xcode/DerivedData/Live-abc");
+  const fresh = make("Library/Developer/Xcode/DerivedData/Fresh-abc");
+  for (const dir of [pods, join(pods, "Build"), idle, live]) utimesSync(dir, old, old);
+  host.freeBytes = () => 24e9 + (existsSync(join(pods, "Build")) ? 0 : 2e9) + (existsSync(idle) ? 0 : 2e9);
+  host.listOpenFiles = async () => `p10\0n${live}/Build/a.o\0`;
+  await host.step(host.agent(caller("T1")), { step: "run", args: ["sleep 30"], env: [], background: true });
+  await host.room({ step: "run", args: ["xcodebuild"], env: [], background: false });
+  expect(existsSync(join(pods, "Build"))).toBe(false);
+  expect(existsSync(idle)).toBe(false);
+  expect(existsSync(live)).toBe(true);
+  expect(existsSync(fresh)).toBe(true);
+  // A build now fits: 28 GB free is above the 27 GB line.
+  reserveMacDisk(home, "build", () => host.free())();
+});
+
+test("a build still short after the sweep is told what holds the space", async () => {
+  const { host, root, home } = mac();
+  host.cacheHome = home;
+  host.holdersFile = holdersPath(home);
+  host.holderMin = 0;
+  host.freeBytes = () => 22e9;
+  const busy = host.agent(caller("T1"));
+  writeFileSync(join(busy.dir, "tmp/blob"), "x".repeat(64 * 1024));
+  folder(root, "T2");
+  await host.step(busy, { step: "run", args: ["sleep 30"], env: [], background: true });
+  await host.housekeep();
+  for (let i = 0; i < 100 && !existsSync(host.holdersFile); i++) await Bun.sleep(20);
+  let refusal = "";
+  try {
+    reserveMacDisk(home, "build", () => host.free());
+  } catch (error) {
+    refusal = (error as Error).message;
+  }
+  expect(refusal).toContain("needs 7.0 GB above the 20.0 GB floor");
+  expect(refusal).toContain("What holds the space: T1's folder (in use)");
+  expect(refusal).toContain("T2's folder (kept until its task ends)");
+  host.freeBytes = () => 40e9;
+  // Room again: the note goes.
+  await host.housekeep();
+  for (let i = 0; i < 100 && existsSync(host.holdersFile); i++) await Bun.sleep(20);
+  expect(existsSync(host.holdersFile)).toBe(false);
+});
+
+test("an ended task's leftover background job is stopped and its folder removed once it has been quiet an hour", async () => {
+  const { host, root } = mac();
+  const agent = host.agent(caller("T1"));
+  await host.step(agent, { step: "run", args: ["sleep 300"], env: [], background: true });
+  const dir = join(root, "T1");
+  const at = (Date.now() - 2 * ENDED_QUIET) / 1000;
+  utimesSync(join(dir, ".used"), at, at);
+  // Within the hour (a Monitor's wait, say) the job and its folder stay.
+  expect(await confirmEnded(host, ["T1"])).toEqual([]);
+  expect(existsSync(dir)).toBe(true);
+  const quiet = (Date.now() - ENDED_JOBS_QUIET - 60_000) / 1000;
+  utimesSync(join(dir, ".used"), quiet, quiet);
+  expect(await confirmEnded(host, ["T1"])).toEqual(["T1"]);
+  expect(existsSync(dir)).toBe(false);
 });
