@@ -1972,9 +1972,9 @@ export async function relieve(
     }
     for (const c of caches.sort((a, b) => a.at - b.at)) {
       if (free() >= ROOM_FREE) return gone;
+      // Emptied, never removed: each job's HOME links its own `.cache/<tool>` to it (agent_home.ts).
       if (!(await closed(join(home, c.name), c.at))) continue;
-      await rm(join(home, c.name), { recursive: true, force: true });
-      note(`~/.cache/${c.name}`);
+      if (await emptyDirContents(join(home, c.name))) note(`~/.cache/${c.name}`);
     }
   }
   for (const f of allNonBusy) {
