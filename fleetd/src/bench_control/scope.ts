@@ -10,6 +10,7 @@ import type { BenchSeal } from "../hub/train/bench.ts";
 import type { Change } from "../shared/contracts.ts";
 import type { Scope } from "./authority.ts";
 import { encodePack, unpack, type Pack } from "./gate.ts";
+import { certificateRefused, checking, Refusal } from "./refusal.ts";
 import { checkLeaf, localLeaf, privateLink, rootCertificate, type PrivateTLS } from "./tls.ts";
 
 export type Open = (identity: PrivateAssignment, signal: AbortSignal) => Promise<Scope>;
@@ -236,21 +237,26 @@ export function benchScopeTLS(config: PrivateTLS, serverSha256: string, expiresM
   check(sha256(leaf.raw) === config.clientSha256 && digest(serverSha256) && serverSha256 !== config.clientSha256);
   return async (identity, signal) => {
     assertPrivateAssignment(identity);
-    check(!signal.aborted && Date.now() < expires && expires <= identity.deadlineMs);
+    check(!signal.aborted);
+    if (Date.now() >= expires || expires > identity.deadlineMs) throw new Refusal("deadline_too_close");
     const socket = connect({ ...link, servername: scopeName, ca: root.toString(), cert: leaf.toString(), key: config.key,
       rejectUnauthorized: true });
     const cancel = () => socket.destroy();
     signal.addEventListener("abort", cancel, { once: true });
     try {
       await new Promise<void>((resolve, reject) => {
-        socket.once("secureConnect", resolve).once("error", reject).once("close", () => reject(refused()));
+        socket.once("secureConnect", resolve)
+          .once("error", error => reject(certificateRefused(error) ? new Refusal("scope_certificate") : refused()))
+          .once("close", () => reject(refused()));
       });
-      const peer = new X509Certificate(socket.getPeerCertificate().raw);
-      check(socket.authorized && sha256(peer.raw) === serverSha256);
-      checkLeaf(peer, root, identity.deadlineMs, scopeName);
+      await checking("scope_certificate", () => {
+        const peer = new X509Certificate(socket.getPeerCertificate().raw);
+        check(socket.authorized && sha256(peer.raw) === serverSha256);
+        checkLeaf(peer, root, identity.deadlineMs, scopeName);
+      });
       socket.setKeepAlive(true, 10000);
       return openPeer(socket, identity, signal);
-    } catch { cancel(); throw refused(); }
+    } catch (error) { cancel(); throw error instanceof Refusal ? error : refused(); }
     finally { signal.removeEventListener("abort", cancel); }
   };
 }

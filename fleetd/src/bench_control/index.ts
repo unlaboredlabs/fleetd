@@ -3,27 +3,30 @@ import { isAbsolute, join } from "node:path";
 import { isDeepStrictEqual as same } from "node:util";
 import { check, exact, privateHash, sha256, type PrivateAssignment } from "../bench_git/contract.ts";
 import { Hub, type Listen } from "../hub/api/hub.ts";
+import { HOSTED_ID } from "../hub/hosted_gone/rules.ts";
 import type { SocketData } from "../hub/http/route.ts";
-import { link, type Linked } from "../hub/link/index.ts";
+import { CLOSE, link, NOT_ENROLLED, type Linked } from "../hub/link/index.ts";
 import { HubDb } from "../hub/store/db.ts";
 import { installPrivateBenchTrain } from "../hub/train/bench_private.ts";
 import { systemClock } from "../shared/clock.ts";
 import type { Change } from "../shared/contracts.ts";
-import { assignment, authentic, Authority, privateObserver, type Approval, type Enrollment, type ObservationTLS,
+import { assignment, authentic, Authority, clockSkewMs, privateObserver, type Approval, type Enrollment, type ObservationTLS,
   type Observer } from "./authority.ts";
 import { snapshot, uuid, type Callback } from "./gate.ts";
+import { checking, Refusal } from "./refusal.ts";
 import { Scheduler } from "./scheduler.ts";
 import { assertScope, type Open } from "./scope.ts";
 
 type Config = {
   home: string; origin: string; listen: Listen; tls: { cert: string; key: string };
   approval: Approval; bootstrap: string; observation: ObservationTLS; open: Open;
+  report?: (line: string) => void;
 };
 type RequestBody = Callback & Pick<PrivateAssignment, "binding" | "deadlineMs" | "trialId"> & { requestId: string; op: string };
 type Phase = "new" | "opening" | "ticket" | "joined" | "staged" | "running" | "fenced" | "closed";
 const max = 43 << 20;
 const denied = () => new Response(null, { status: 403 });
-const response = (data: object) => Response.json(data, { headers: { "Cache-Control": "no-store", Connection: "close" } });
+const response = (data: object, status = 200) => Response.json(data, { status, headers: { "Cache-Control": "no-store", Connection: "close" } });
 
 async function body(request: Request) {
   const headers = request.headers;
@@ -40,6 +43,19 @@ async function body(request: Request) {
   return parsed;
 }
 
+/** The hub's refusals of a node's hello a trial can meet, as fixed codes: its reasons quote what the node sent. */
+function joinRefusal(code: number, reason: string) {
+  if (code === CLOSE.BAD_FRAME) return "hello";
+  if (code === CLOSE.PROTOCOL_MISMATCH) return "protocol";
+  if (code !== CLOSE.UNAUTHORIZED) return;
+  if (reason.startsWith("signature ")) return "signature";
+  if (reason.startsWith(`${HOSTED_ID} `)) return "reserved_id";
+  if (reason.startsWith("this code is unknown")) return "ticket_unknown";
+  if (reason.startsWith("this code expired")) return "ticket_expired";
+  if (/^th(is|e) code is for /.test(reason)) return "machine_mismatch";
+  return reason.includes(NOT_ENROLLED) ? "no_ticket" : "other";
+}
+
 export class Controller {
   private phase: Phase = "new";
   private authority?: Authority;
@@ -54,10 +70,15 @@ export class Controller {
   private wait = false;
   private released?: Change;
   private busy = false;
+  /** An enrollment is still being answered. */
+  enrolling = false;
   private deadline: Timer;
+  private ticket?: Timer;
+  private joinLines = 0;
   private scratch: string;
 
-  constructor(private hub: Hub, private approval: Approval, bootstrap: string, private open: Open, private observe: Observer) {
+  constructor(private hub: Hub, private approval: Approval, bootstrap: string, private open: Open, private observe: Observer,
+    private report: (line: string) => void = () => {}) {
     check(/^[A-Za-z0-9_-]{32,256}$/.test(bootstrap) && approval.originalPrompt.trim() && approval.repoId.trim() &&
       approval.sessionUids.length >= 2 && new Set(approval.sessionUids).size === approval.sessionUids.length &&
       approval.sessionUids.every(uid => Number.isSafeInteger(uid) && uid > 0));
@@ -78,6 +99,7 @@ export class Controller {
   };
 
   private close() {
+    this.unused("closed");
     this.phase = "closed";
     this.control = undefined;
     clearTimeout(this.deadline);
@@ -101,15 +123,26 @@ export class Controller {
 
   private async connected({ machineId, linkId, hello }: Linked) {
     const authority = this.authority!;
-    authority.live();
-    check(machineId === authority.enrollment.project.machineId && hello.pubKey === this.hub.auth.nodes.nodePubKey(machineId));
-    if (hello.enrollToken) {
-      check(this.phase === "ticket" && !this.nodeKey && authority.issued);
-      this.nodeKey = hello.pubKey;
-      await authority.record("nodeEnrolled", { issued: authority.issued, machineId, pubKey: hello.pubKey });
-      this.phase = "joined";
-      this.joined.resolve();
-    } else {
+    let step = "trial_ended";
+    try {
+      authority.live();
+      step = "node_identity";
+      check(machineId === authority.enrollment.project.machineId && hello.pubKey === this.hub.auth.nodes.nodePubKey(machineId));
+      if (hello.enrollToken) {
+        step = "not_open";
+        check(this.phase === "ticket" && !this.nodeKey && authority.issued);
+        this.nodeKey = hello.pubKey;
+        step = "record_acknowledgement";
+        await authority.record("nodeEnrolled", { issued: authority.issued, machineId, pubKey: hello.pubKey });
+        this.phase = "joined";
+        this.log("node enrolled");
+        this.joined.resolve();
+      }
+    } catch (error) {
+      if (hello.enrollToken) this.log(`node join refused: ${step}`);
+      throw error;
+    }
+    if (!hello.enrollToken) {
       check(this.phase === "staged" && hello.pubKey === this.nodeKey && !this.runLink);
       this.runLink = linkId;
       await authority.record("nodeLinked", { machineId, pubKey: hello.pubKey, linkId });
@@ -123,20 +156,64 @@ export class Controller {
     return true;
   }
 
+  /** Opens the link a node dials to join or, once staged, to work. */
+  dialed(addressed: boolean, upgrade: () => boolean) {
+    this.join("received");
+    let code = addressed ? "not_open" : "wrong_address";
+    try {
+      if (addressed && this.canLink()) {
+        if (upgrade()) return true;
+        code = "not_websocket";
+      }
+    } catch { code = "trial_ended"; }
+    this.join(`refused: ${code}`);
+    return false;
+  }
+
+  /** A link closed: journaled when the hub refused its hello. */
+  hungUp(code: number, reason: string) {
+    const refusal = joinRefusal(code, reason);
+    if (refusal) this.join(`refused: ${refusal}`);
+  }
+
+  /** Until the node is enrolled, anyone may dial, so these lines are capped. */
+  private join(event: string) {
+    if (!this.nodeKey && this.joinLines++ < 100) this.log(`node join ${event}`);
+  }
+
+  private unused(why: "expired" | "closed") {
+    if (this.phase === "ticket" && !this.nodeKey && this.ticket) this.log(`ticket unused: ${why}`);
+    clearTimeout(this.ticket);
+    this.ticket = undefined;
+  }
+
+  private log(line: string) { this.report(`${new Date(this.hub.clock.now()).toISOString()} ${line}`); }
+
+  private refused({ code, differenceMs }: Refusal) {
+    const clock = differenceMs === undefined ? undefined : { differenceMs, allowedMs: clockSkewMs };
+    this.log(`enrollment refused: ${code}${clock ? ` differenceMs=${clock.differenceMs} allowedMs=${clock.allowedMs}` : ""}`);
+    return response({ refused: code, ...clock }, 403);
+  }
+
   private async enroll(enrollment: Enrollment) {
-    const identity = assignment(this.approval, enrollment, this.hub.clock.now());
+    const identity = await checking("assignment_mismatch", () => assignment(this.approval, enrollment, this.hub.clock.now()));
     const remaining = identity.deadlineMs - this.hub.clock.now();
-    check(remaining > 0 && remaining < 2147483647);
-    this.consume("bootstrap");
+    if (!(remaining > 0 && remaining < 2147483647)) throw new Refusal("deadline_too_close");
+    await checking("already_used", () => this.consume("bootstrap"));
     clearTimeout(this.deadline);
     this.deadline = setTimeout(this.cancel, remaining);
-    const scope = await this.open(structuredClone(identity), this.hub.shutdown.signal);
-    if (this.hub.shutdown.signal.aborted) { scope.supervisor.cancel(); throw new Error("Expired trial"); }
-    this.authority = new Authority(this.hub, enrollment, scope, this.observe, this.cancel);
-    assertScope(scope, identity);
-    const grant = await this.authority.issue();
+    const authority = await checking("scope_connection", async () => {
+      const scope = await this.open(structuredClone(identity), this.hub.shutdown.signal);
+      if (this.hub.shutdown.signal.aborted) { scope.supervisor.cancel(); throw new Error("Expired trial"); }
+      this.authority = new Authority(this.hub, enrollment, scope, this.observe, this.cancel);
+      assertScope(scope, identity);
+      return this.authority;
+    });
+    const grant = await authority.issue();
     this.control = sha256(grant.controlToken);
     this.phase = "ticket";
+    this.log("enrollment issued");
+    this.ticket = setTimeout(() => this.unused("expired"), grant.expiresMs - this.hub.clock.now());
     return response({ ...enrollment, ...grant });
   }
 
@@ -218,17 +295,24 @@ export class Controller {
   async request(request: Request, path: string) {
     if (this.phase === "closed" || request.method !== "POST") return denied();
     const enrolling = path === "/bench/v1/enroll";
-    if (enrolling ? this.phase !== "new" || !authentic(request, this.bootstrap) :
+    if (enrolling ? !authentic(request, this.bootstrap) :
       path !== "/bench/v1/control" || !authentic(request, this.control)) return denied();
-    if (enrolling) this.phase = "opening";
+    if (enrolling) {
+      this.log("enrollment received");
+      if (this.phase !== "new") return this.refused(new Refusal("already_used"));
+      this.phase = "opening";
+      this.enrolling = true;
+    }
     request.signal.addEventListener("abort", this.cancel, { once: true });
     try {
-      request.signal.throwIfAborted();
-      const input = await body(request);
-      return enrolling ? await this.enroll(input) : await this.controlRequest(input);
-    } catch {
+      const input = await checking("body", () => { request.signal.throwIfAborted(); return body(request); });
+      if (!enrolling) return await this.controlRequest(input);
+      const issued = await this.enroll(input);
+      this.enrolling = false;
+      return issued;
+    } catch (error) {
       this.cancel();
-      return denied();
+      return enrolling && error instanceof Refusal ? this.refused(error) : denied();
     } finally { request.signal.removeEventListener("abort", this.cancel); }
   }
 
@@ -246,25 +330,31 @@ export function serveBenchControl(config: Config) {
   const observe = privateObserver(config.observation);
   mkdirSync(home, { mode: 0o700 });
   const hub = new Hub({ home, listen, url: origin }, HubDb.open(home), systemClock);
-  const controller = new Controller(hub, structuredClone(config.approval), config.bootstrap, config.open, observe);
+  const controller = new Controller(hub, structuredClone(config.approval), config.bootstrap, config.open, observe,
+    config.report);
   const socket = link(hub).socket;
   const host = new URL(origin).host;
   const server = Bun.serve<SocketData>({
     hostname: listen.host, port: listen.port, tls, development: false, maxRequestBodySize: max, idleTimeout: 0,
     fetch(request, server) {
-      if (request.headers.get("host") !== host) return denied();
-      if (request.method === "GET" && request.url === `${origin}/node/link` && controller.canLink() &&
-        server.upgrade(request, { data: { handler: socket, state: undefined } })) return;
+      const addressed = request.headers.get("host") === host;
+      if (request.method === "GET" && new URL(request.url).pathname === "/node/link") {
+        return controller.dialed(addressed && request.url === `${origin}/node/link`,
+          () => server.upgrade(request, { data: { handler: socket, state: undefined } })) ? undefined : denied();
+      }
+      if (!addressed) return denied();
       if (request.url === `${origin}/bench/v1/enroll`) return controller.request(request, "/bench/v1/enroll");
       if (request.url === `${origin}/bench/v1/control`) return controller.request(request, "/bench/v1/control");
       return denied();
     },
     error: denied,
     websocket: { idleTimeout: 0, open: ws => socket.open?.(ws), message: (ws, data) => socket.message(ws, data),
-      close: (ws, code, reason) => socket.close?.(ws, code, reason) },
+      close: (ws, code, reason) => { controller.hungUp(code, reason); socket.close?.(ws, code, reason); } },
   });
   const stopped = new Promise<void>(resolve => hub.shutdown.signal.addEventListener("abort", () => {
-    void server.stop(!controller.successful).then(async () => {
+    // Closing by force would drop the connection before a refused enrollment's answer is on it.
+    const answered = controller.enrolling ? Promise.race([server.stop(), Bun.sleep(1000)]) : Promise.resolve();
+    void answered.then(() => server.stop(!controller.successful)).then(async () => {
       hub.db.close();
       await controller.retired();
       resolve();
