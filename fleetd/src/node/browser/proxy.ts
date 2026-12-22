@@ -35,7 +35,9 @@ export class Proxy extends CdpProxy {
       pipe: (driver, relay, thread) => {
         const hub = new WebSocket(relay.url);
         // A session that ended there by itself (idle, a person, a lost runner): forget its relay here too.
-        hub.addEventListener("error", () => void relaySaysGone(relay.url).then((gone) => gone && sessions.gone?.(thread)), { once: true });
+        hub.addEventListener("error", () => void relaySaysGone(relay.url).then((gone) => {
+          if (gone && sessions.remote?.(thread) === relay) sessions.gone?.(thread);
+        }), { once: true });
         void pipeSealed(driver, clientEnd(hub), relay.key, "agent");
       },
     };
