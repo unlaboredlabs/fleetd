@@ -36,7 +36,8 @@ export const usable = (server: McpServer): boolean =>
 /** The custom MCPs, the team's first, then each bot's own, each by name. */
 export const customOf = (team: ReadonlyArray<McpServer>, own: ReadonlyArray<McpServer>): McpServer[] => {
   const byName = (a: McpServer, b: McpServer) => a.name.localeCompare(b.name);
-  return [...unnamed(team).sort(byName), ...[...own].sort(byName)];
+  // One with a provider is a row of its own (Google's).
+  return [...unnamed(team).filter((s) => s.provider === undefined).sort(byName), ...[...own].sort(byName)];
 };
 
 export interface StripItem {
@@ -45,11 +46,13 @@ export interface StripItem {
   /** A named entry's mark; none for a custom MCP, shown by its initial. */
   readonly named?: Named | undefined;
   readonly tailscale?: true;
+  readonly google?: true;
 }
 
 /** What the Connected strip shows: each account of a named service connected (two Notion accounts are two, each by
  * its name), Tailscale when it is, then the custom MCPs in use. */
 export const connectedOf = (team: ReadonlyArray<McpServer>, own: ReadonlyArray<McpServer>, tailnet: TailnetState | undefined): StripItem[] => [
+  ...team.filter((s) => s.provider !== undefined && accountState(s).kind === "connected").map(() => ({ key: "google", label: "Google", google: true as const })),
   ...NAMED.flatMap((n) =>
     accountsOf(n, team)
       .filter((s) => accountState(s).kind === "connected")

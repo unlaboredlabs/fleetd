@@ -180,6 +180,8 @@ export const IPC = {
    * then calls mcp_oauth_start with the client.
    */
   mcpOauthClientSubmit: "mcp:oauth-client-submit",
+  /** invoke(GoogleKeyRequest) → CallOutcome. Main seals the workspace's own Composio key to the hub's own key, then calls google_key_set. */
+  googleKeySubmit: "google:key-submit",
   /**
    * invoke(GithubAppRequest) → CallOutcome. Connect GitHub, self-hosted, in one trip (main/github.ts): main makes the
    * workspace's App from the hub's manifest, installs it and signs the admin in to it, through one loopback port, and

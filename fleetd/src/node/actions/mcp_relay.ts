@@ -115,7 +115,13 @@ export async function viaRoute(
   }
 }
 
+/** How long an agent's Google call waits for the hub: a large file takes the service a while. */
+const GOOGLE_WAIT_MS = 4 * 60_000;
+
 export function start(node: Node): void {
+  onLocal(node, "google_tool", (session, { server, tool, arguments: args }) =>
+    hubCall(node, "google_tool", { server, tool, arguments: args }, { threadId: session, cwd: "/", waitMs: GOOGLE_WAIT_MS }),
+  );
   onLocal(node, "mcp_fetch", (session, call) => relayCall(node.home, session, { ...call, op: "mcp_fetch" }, async () => ({})));
   for (const op of ["mcp_header", "mcp_renew"]) {
     onLocal(node, op, (session, call) =>

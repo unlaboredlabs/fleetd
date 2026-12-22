@@ -8238,6 +8238,89 @@
       "pattern": "^[A-Za-z0-9_-]{1,200}$",
       "type": "string"
     },
+    "GoogleConnectInput": {
+      "properties": {
+        "hubUrl": {
+          "description": "Where this app reaches the hub: Google's sign-in sends the person's browser back there. Absent: the hub's own URL.",
+          "maxLength": 2048,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "GoogleConnectOutput": {
+      "properties": {
+        "next": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "url": {
+          "description": "Open this in the person's browser: the way to Google's sign-in page, good once and for a few minutes.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "type": "object"
+    },
+    "GoogleKeySetInput": {
+      "properties": {
+        "authConfigId": {
+          "description": "The workspace's own auth config at Composio (`ac_…`), for its own Google app. Absent: Composio's shared Google app.",
+          "pattern": "^[A-Za-z0-9_-]{1,64}$",
+          "type": "string"
+        },
+        "sealed": {
+          "$ref": "#/$defs/SealedSecret",
+          "description": "`{\"key\":\"<the workspace's own Composio API key>\"}`, sealed (crypto_box_seal) to the hub's own box key (vault_status's hubBoxKey)."
+        }
+      },
+      "required": [
+        "sealed"
+      ],
+      "type": "object"
+    },
+    "GoogleKeySetOutput": {
+      "properties": {
+        "next": {
+          "type": "string"
+        },
+        "ok": {
+          "const": true,
+          "type": "boolean"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "type": "object"
+    },
+    "GoogleState": {
+      "description": "The Google connection (Gmail, Calendar, Drive, Docs, Sheets) as this workspace can offer it. The connection itself is the team's server with a `provider`.",
+      "properties": {
+        "available": {
+          "description": "It can be connected here.",
+          "type": "boolean"
+        },
+        "needsKey": {
+          "description": "A self-hosted workspace has no working Composio key yet: google_key_set first.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "available",
+        "needsKey"
+      ],
+      "type": "object"
+    },
     "Grant": {
       "properties": {
         "machines": {
@@ -10360,6 +10443,10 @@
     "McpOauth": {
       "description": "An OAuth server's sign-in as the app shows it; never a token.",
       "properties": {
+        "account": {
+          "description": "The signed-in account's own address, where the service says it (Google's).",
+          "type": "string"
+        },
         "clientId": {
           "description": "The person's own OAuth client, when the service doesn't let fleetd register itself.",
           "type": "string"
@@ -10371,6 +10458,13 @@
         "issuer": {
           "description": "Where the person signs in: the authorization server, e.g. `https://auth.example.com`.",
           "type": "string"
+        },
+        "missing": {
+          "description": "The apps the person left unticked on Google's page (\"Drive\"): their tools say so.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "problem": {
           "description": "What went wrong last, in words for the person: a sign-in that failed, or a token the service wouldn't renew.\nNone while it works.",
@@ -10636,6 +10730,10 @@
           "$ref": "#/$defs/McpOauth",
           "description": "It signs in with OAuth (`mcp_oauth_start`): the hub keeps the tokens and puts the access token in its\n`Authorization` header. None: a key or nothing."
         },
+        "provider": {
+          "description": "Who holds the account's access for the hub, which makes this server's calls itself: `composio`, for the\nGoogle connection. None: the server is reached at its `transport`.",
+          "type": "string"
+        },
         "roles": {
           "$ref": "#/$defs/McpRoles"
         },
@@ -10850,6 +10948,10 @@
             "$ref": "#/$defs/McpServer"
           },
           "type": "array"
+        },
+        "google": {
+          "$ref": "#/$defs/GoogleState",
+          "description": "Whether Google can be connected here. Absent on a hub without it."
         },
         "next": {
           "type": "string"
@@ -11467,6 +11569,18 @@
         },
         "github_disconnect.output": {
           "$ref": "#/$defs/GithubDisconnectOutput"
+        },
+        "google_connect.input": {
+          "$ref": "#/$defs/GoogleConnectInput"
+        },
+        "google_connect.output": {
+          "$ref": "#/$defs/GoogleConnectOutput"
+        },
+        "google_key_set.input": {
+          "$ref": "#/$defs/GoogleKeySetInput"
+        },
+        "google_key_set.output": {
+          "$ref": "#/$defs/GoogleKeySetOutput"
         },
         "https_address_add.input": {
           "$ref": "#/$defs/HttpsAddressAddInput"
@@ -12776,6 +12890,10 @@
         "github_connect.output",
         "github_disconnect.input",
         "github_disconnect.output",
+        "google_connect.input",
+        "google_connect.output",
+        "google_key_set.input",
+        "google_key_set.output",
         "https_address_add.input",
         "https_address_add.output",
         "hub_info.input",

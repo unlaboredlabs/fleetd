@@ -16,6 +16,8 @@ import s from "./settings.module.css";
 /** The item a list opened: its page's title, what acts on it at the title's end, and the page. */
 export interface Detail {
   readonly title: string;
+  /** Its mark, before the title (a service's logo). */
+  readonly icon?: ReactNode;
   readonly aside?: ReactNode;
   readonly children: ReactNode;
   /** Its `data-screen`, for the tests and the QA screens. */
@@ -118,7 +120,7 @@ export function ListDetail({ back, detail, onBack }: { back: string; detail: Det
     <PageFrame.Provider value={null}>
       <HeadSlot.Provider value={host?.head ?? null}>
         <div className={s.detail} data-screen={detail.screen}>
-          <PageHead title={detail.title} back={{ to: back, onClick: onBack }} aside={detail.aside} />
+          <PageHead title={detail.title} icon={detail.icon} back={{ to: back, onClick: onBack }} aside={detail.aside} />
           {detail.children}
         </div>
       </HeadSlot.Provider>
