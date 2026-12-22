@@ -35,10 +35,12 @@ own font and symbols by `swift scripts/hero/menu.swift <file>`. To update the ca
   "showcase hero"` in `app/desktop` (after `pnpm fixtures && pnpm qa:build`) records the app's window as on a Mac
   (traffic lights, ⌘ shortcuts) at 1344x840 points: the screen under the menu bar, at twice the pixels the page shows
   it at. The `showcase-story` fixture (`fixtures/showcase/story.ts`, its clock at 9:41 as on every device of the stage)
-  plays one request: it is typed and sent, the lead answers, three writers join the panel, #231 goes up, a reviewer
-  reads it and it merges. Its timers, the app's clock and its animations all step 1/60 s a frame, so the film is even
-  however slow the recorder is. The frames, 16 s of PNGs, are in the test's output directory. `HERO_EVERY=30` shoots
-  two a second instead, to judge the pace first.
+  plays two requests of one long conversation: each is typed and sent, the lead answers, writers join the panel, their
+  PRs go up, a reviewer reads them and they merge. The chat already holds the same two from the round before, so once
+  the second is done the window looks exactly as it did at the start, and the film goes round with no cut: `STORY` has
+  the beats, `LOOP` a round's length. Its timers, the app's clock and its animations all step 1/60 s a frame, so the
+  film is even however slow the recorder is. The frames, 26 s of PNGs and the next round's first, are in the test's
+  output directory. `HERO_EVERY=30` shoots two a second instead, to judge the pace first.
 - The phone app: on an iPhone Duo simulator on the agents' Mac (`mac sim start --device "iPhone Duo"`), paired with
   `node tests/lab/heroLab.ts <dir> <tailnet address>` run under libfaketime with its clock at 08:40 UTC (09:40 on the
   Mac, in Amsterdam: `FAKETIME_TIMESTAMP_FILE=<file holding -<seconds>s> LD_PRELOAD=<libfaketime.so.1>`, the file set
@@ -57,6 +59,12 @@ libx264 (`FFMPEG`). The site build doesn't need any of them. Inspect the result,
 python3 scripts/hero/render.py "$TMPDIR/devices" app/desktop/test-results/showcase-showcase-hero-showcase/frames
 ```
 
+The renderer refuses a recording whose round doesn't end as it began, but for the bots, who come to rest a fraction
+of a pixel off, and the working mark: those take their first look again as the round ends. It draws the laptop after
+Apple's pictures of the 14-inch MacBook Pro, in proportion to its 3024x1964 screen: the notch, 185x32 of its
+1512x982 points and one piece with the bezel, the menu bar a little taller, the lid's lit edge, the base and its
+feet.
+
 `back.webp` holds the laptop, the film's first frame on its screen. The `fold-{wide,phone}-{closed,open}.webp`
 stills and the four `fold-{wide,phone}-{dark,light}.mp4` films share the same camera. The right half stays still;
 the other turns around the spine, showing its edge before the inner screen wakes. The film includes the shadow on
@@ -71,11 +79,11 @@ verifies that the video stays visible after ending and compares it with that fal
 
 The laptop's film doesn't wait for the phone. It is fetched as soon as the hero's stills are in (after the phone's film,
 if that is about to play), starts with about a third of the screen in view, at load too, and goes on while any of it is.
-It plays once and holds its last frame; scrolled away, it pauses and later carries on. It is the screen alone (1554×972
-of the plate), one film for both themes and served from R2 like the other clips. It has the open phone in its corner, so
-the page puts it under the phone's crop and cuts it short of that corner, where nothing in the app moves: keep that
-corner still when recording again. Until it plays, with reduced motion and when it can't play, the laptop's still shows.
-A phone's width shows no laptop and loads no film of it.
+It plays round after round, its last frame the same picture as its first; scrolled away, it pauses and later
+carries on. It is the screen alone (1554×972 of the plate), one film for both themes and served from R2 like the other
+clips. It has the open phone in its corner, so the page puts it under the phone's crop and cuts it short of that corner,
+where nothing in the app moves: keep that corner still when recording again. Until it plays, with reduced motion and
+when it can't play, the laptop's still shows. A phone's width shows no laptop and loads no film of it.
 
 The Worker serves `docs/index.html` at `/docs` and `docs/<page>.html` at `/docs/<page>`.
 It serves `404.html`, with a 404, for any address it has no file for, `/docs` ones included (the docs turn off

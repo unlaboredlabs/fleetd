@@ -6,8 +6,8 @@
 // beside the two devices (no hairline from the folding half, the line a person found on Nov 23), no line on the
 // stage's floor, and neither device past the stage's edge (stray(), below).
 // And the stage's two films each play in their own video when the theme changes before they start (films(), below).
-// And the laptop's film starts by itself with a third of its screen in view, before the phone moves, and never goes back
-// to its start (plays(), below).
+// And the laptop's film starts by itself with a third of its screen in view, before the phone moves, waits out of view,
+// and goes round without a seam: it plays on past its end, whose picture is the one it starts with (plays(), below).
 // And each policy page legal.js names, opened as the phone app opens it (?app=1): no site header or footer shows, and
 // no link leads anywhere but another policy page (with the flag kept), a mail address or the status page, so App
 // Review finds no way from the app to pricing or sign-up (appOnly(), below).
@@ -181,7 +181,7 @@ const STAGE = `(async () => {
   return {
     floor: { x: floor.left + scrollX, y: floor.top + scrollY, w: floor.width, h: floor.height }, at: [scrollX, scrollY],
     body: rect(film, 84, wide ? 103 : 87, 808, 578, film.width / 976),
-    lap: wide ? rect(floor, 24, 70, 1818, 1145, floor.width / 2304) : null,
+    lap: wide ? rect(floor, 24, 70, 1818, 1149, floor.width / 2304) : null,
   };
 })()`;
 
@@ -287,7 +287,7 @@ async function films() {
 }
 
 /** The laptop's film in a window too short for its whole screen: loaded before it is in view, playing as soon as a third
- * of it is, though the phone hasn't moved, and carrying on from where it was after it was scrolled away. */
+ * of it is, though the phone hasn't moved, carrying on from where it was after it was scrolled away, and going round. */
 const PLAYS = `(async () => {
   const story = document.querySelector(".story"), phone = document.querySelector(".fold .unfold");
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -311,12 +311,16 @@ const PLAYS = `(async () => {
   await wait("the laptop's film didn't carry on when back in view", 2000, () => !story.paused);
   if (story.currentTime < at) throw new Error("the laptop's film went back");
   await wait("the laptop's film didn't carry on when back in view", 2000, () => story.currentTime > at + .1);
+  story.currentTime = story.duration - .4;
+  await wait("the laptop's film didn't get near its end", 5000, () => !story.seeking && story.currentTime > story.duration - .4);
+  await wait("the laptop's film didn't go round", 5000, () => story.currentTime < 5);
+  await wait("the laptop's film stopped at its end", 2000, () => story.currentTime > .1 && !story.paused && shown());
   // For two shots that differ by the film alone: it stays paused, and the phone closed, as in a hidden tab.
   Object.defineProperty(document, "hidden", { value: true });
   story.play = () => Promise.resolve();
   story.pause();
-  const r = document.querySelector(".fold").getBoundingClientRect();
-  return { x: r.x + scrollX, y: r.y + scrollY, width: r.width, height: r.height };
+  const box = (r) => ({ x: r.x + scrollX, y: r.y + scrollY, width: r.width, height: r.height });
+  return { fold: box(document.querySelector(".fold").getBoundingClientRect()), screen: box(story.getBoundingClientRect()) };
 })()`;
 
 async function plays() {
@@ -327,7 +331,17 @@ async function plays() {
   const { result, exceptionDetails } = await send("Runtime.evaluate", { expression: PLAYS, awaitPromise: true, returnByValue: true });
   if (exceptionDetails) return [exceptionDetails.exception?.description?.split("\n")[0] ?? exceptionDetails.text];
   // The film's own corner holds the open phone: none of it may show around the closed one.
-  const shot = async () => decodePng(Buffer.from((await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true, clip: { ...result.value, scale: 1 } })).data, "base64"));
+  const shot = async (clip = result.value.fold) => decodePng(Buffer.from((await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true, clip: { ...clip, scale: 1 } })).data, "base64"));
+  // Round after round without a seam: the picture it ends on is the one it starts with, but for the codec's rounding.
+  const still = async (t) => {
+    const expression = `new Promise((r) => { const v = document.querySelector(".story"); v.onseeked = () => setTimeout(r, 200); v.currentTime = ${t}; })`;
+    await send("Runtime.evaluate", { expression, awaitPromise: true });
+    return shot(result.value.screen);
+  };
+  const end = await still(`v.duration - .02`), start = await still("0");
+  let seam = 0;
+  for (let i = 0; i < start.px.length; i++) if (Math.abs(start.px[i] - end.px[i]) > 40) seam++;
+  if (seam > 30) return [`the laptop's film doesn't end on the picture it starts with (${seam} samples differ)`];
   const on = await shot();
   await send("Runtime.evaluate", { expression: `document.querySelector(".story").style.setProperty("visibility", "hidden", "important")` });
   const off = await shot();

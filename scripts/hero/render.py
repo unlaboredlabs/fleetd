@@ -62,85 +62,152 @@ def uint(a):
 
 # The laptop's screen on the plate: a 14-inch MacBook Pro's 3024x1964 and its menu bar's strip. SCREEN is the app's film
 # under that strip, one row past the app so that it is even both ways, as H.264 wants.
-LEFT, TOP, WIDTH, BAR, APP = 156, 94, 1554, 50, 971
+LEFT, TOP, WIDTH, BAR, APP = 156, 97, 1554, 38, 971
 SCREEN = (slice(TOP + BAR, TOP + BAR + APP + 1), slice(LEFT, LEFT + WIDTH))
 
 
-def halved(file, height):
+def halved(file, height, mode="RGB"):
     """A capture at twice the plate's pixels, averaged down to them."""
-    a = rgb(file)[: 2 * height]
-    if a.shape != (2 * height, 2 * WIDTH, 3):
+    a = np.array(Image.open(file).convert(mode))[: 2 * height]
+    if a.shape[:2] != (2 * height, 2 * WIDTH):
         raise ValueError(f"{file} is {a.shape[1]}x{a.shape[0]}, not {2 * WIDTH} wide and {2 * height} tall")
     return sharpen(cv.resize(a, (WIDTH, height), interpolation=cv.INTER_AREA), 0.16)
 
 
+def smooth(x, y, x0, y0, x1, y1, r):
+    """`rounded` with Apple's corners, which ease into the straight rather than meet it."""
+    u = (np.maximum(x0 - x, x - x1) + r).clip(0)
+    v = (np.maximum(y0 - y, y - y1) + r).clip(0)
+    out = np.maximum(np.maximum(x0 - x, x - x1), np.maximum(y0 - y, y - y1))
+    return np.where((u > 0) & (v > 0), r - (u**2.35 + v**2.35) ** (1 / 2.35), -out)
+
+
 def display(buf, app):
-    """Light the app's part of the screen, inside its two round bottom corners."""
+    """Put the app's window on the screen, its corners as macOS rounds them."""
     y, x = np.ogrid[:APP, :WIDTH]
-    inside = rounded(x + 0.5, y + 0.5, 0, -99, WIDTH, APP, 22) + 0.5
-    apply(buf[TOP + BAR : TOP + BAR + APP, LEFT : LEFT + WIDTH], app, inside)
+    window = smooth(x + 0.5, y + 0.5, 0, 0, WIDTH, APP, 13) + 0.5
+    apply(buf[TOP + BAR : TOP + BAR + APP, LEFT : LEFT + WIDTH], app, window)
+
+
+def desktop():
+    """What shows of the desktop around the window: a pale sky, the menu bar's ink on it (menu.swift), and the window's
+    own shade under its top edge."""
+    y, x = np.mgrid[: BAR + APP, :WIDTH].astype("f")
+    t = x / WIDTH
+    sky = np.float32([221, 228, 236]) + (np.float32([233, 233, 236]) - np.float32([221, 228, 236])) * t[..., None]
+    sky += (5 * bell((t - 0.32) / 0.2) - 4 * bell((t - 0.66) / 0.16))[..., None]
+    sky *= (1 - 0.085 * np.exp(-(BAR - y - 0.5).clip(0) / 3.2))[..., None]
+    menu = halved(HERE / "menu.png", BAR, "RGBA").astype("f")
+    apply(sky[:BAR], np.float32([26, 27, 31]), menu[..., 3] / 255)
+    return sky
 
 
 def laptop(floor, light, app):
-    """The machine on its floor, and how much of each pixel it covers."""
+    """The machine on its floor, and how much of each pixel it covers. Drawn after Apple's own pictures of the 14-inch
+    MacBook Pro, in silver: every proportion is that machine's at this screen's width."""
     y, x = np.ogrid[:1312, :2304]
     x = x.astype("f") + 0.5
     y = y.astype("f") + 0.5
     buf = np.full((1312, 2304, 3), floor, dtype="f")
     mid = LEFT + WIDTH / 2
-    # The lid reaches 23 px past the screen at the sides; the base is wider, being nearer.
-    lid0, lid1, lid = LEFT - 23, LEFT + WIDTH + 23, TOP - 24
-    deck0, deck1, deck, foot = mid - 909, mid + 909, 1149, 1209
-    shadow = span(x, deck0 + 116, deck1 - 60, 62) * bell((y - foot - 6) / 34) * (0.105 if light else 0.46)
-    shadow += span(x, deck0 + 84, deck1 - 60, 40) * bell((y - foot - 5) / 9) * 0.39
-    shadow += span(x, deck0 + 118, deck1 - 100, 52) * bell((y - foot - 4) / 4.3) * 0.51
+    # The lid reaches 27 px past the screen; the base is wider, being nearer.
+    lid0, lid1, lid = LEFT - 27, LEFT + WIDTH + 27, TOP - 27
+    deck0, deck1, deck, foot = mid - 909, mid + 909, 1148, 1210
+    shadow = span(x, deck0 + 116, deck1 - 60, 62) * bell((y - foot - 9) / 34) * (0.105 if light else 0.46)
+    shadow += span(x, deck0 + 90, deck1 - 66, 40) * bell((y - foot - 8) / 9) * 0.39
+    shadow += span(x, deck0 + 118, deck1 - 100, 52) * span(y, foot - 2, foot + 6, 5) * 0.6
     apply(buf, 0, shadow)
     cover = np.zeros((1312, 2304), "f")
-    d = rounded(x, y, lid0, lid, lid1, 1164, np.where(y < 664, np.float32(49), np.float32(14)))
-    lightfield = 15 * bell((x - 211) / 172) + 9 * bell((y - 120) / 133) + 13 * bell((x - 1588) / 90) - 2
-    rim = 175 + lightfield + 28 * bell((y - lid) / 15) - 40 * bell((x - lid1) / 66)
-    rim = gray(rim - 104 * bell((d - 0.1) / 0.7) + 41 * bell((d - 1.6) / 0.7) - 69 * bell((d - 3.1) / 0.68))
-    apply(buf, rim, d + 0.5)
-    black = 5 + lightfield * 0.45 + 8 * bell((d - 4.9) / 0.75) + 1.2 * bell((x + 0.2 * y - 283) / 286)
-    apply(buf, gray(black), d - 3.15)
-    cover = np.maximum(cover, sat(d + 0.5) * (y < deck))
-    # The Mac's menu bar (menu.swift) in the screen's round top corners, over the app's own window.
-    bar = halved(HERE / "menu.png", BAR)
-    sy, sx = np.ogrid[:BAR, :WIDTH]
-    apply(buf[TOP : TOP + BAR, LEFT : LEFT + WIDTH], bar, rounded(sx + 0.5, sy + 0.5, 0, 0, WIDTH, 999, 22) + 0.5)
+
+    # The lid, from its edge in: the aluminium shell seen edge-on, the dark seal the glass sits in, the glass.
+    d = np.where(y < deck, smooth(x, y, lid0, lid, lid1, 1300, 51), -9)
+    down = sat((y - lid) / (deck - lid))
+    # How far each point of the edge looks up at the light, which hangs over the left: full along the top, brightest
+    # round the left corner, dying away down the sides.
+    ny, nx = np.gradient(smooth(x, y, lid0, lid, lid1, 1300, 51))
+    lit = sat(0.92 * ny + 0.42 * nx)
+    along = 0.86 + 0.14 * bell((x - 520) / 520) - 0.1 * sat((x - 1050) / 700)
+    side = (0.5 + 0.16 * (x < mid)) * (1 - 0.42 * down)
+    rim = 44 + 122 * np.maximum(lit * along, side)
+    # Across its four pixels: a finer bright line where the edge turns, then the lip before the seal.
+    rim = rim * (1 + 0.2 * bell((d - 1.3) / 0.8) - 0.16 * bell((d - 3.1) / 0.8))
+    apply(buf, gray(rim), d + 0.5)
+    seal = 17 + 13 * lit * along + 9 * bell((d - 7.4) / 0.8) * (0.35 + 0.65 * lit)
+    apply(buf, gray(seal), d - 3.2)
+    glass = 3.2 + 1.5 * bell((x + 0.35 * y - 420) / 420)
+    # Under the glass, the hinge's cover: a hair of light on its top edge, then dark towards the base.
+    chin = y - (TOP + BAR + APP + 13)
+    hinge = 5 + 15 * np.exp(-chin.clip(0) / 13) + 13 * bell((chin - 0.7) / 0.7)
+    hinge = hinge * (0.75 + 0.25 * bell((x - 560) / 620))
+    glass = np.where(chin > 0, hinge, glass)
+    pane = np.minimum(d - 8.1, smooth(x, y, lid0 + 7.6, lid, lid1 - 7.6, deck + 0.6, 19))
+    apply(buf, gray(glass), pane)
+    cover = np.maximum(cover, sat(d + 0.5))
+
+    # The screen, round at the top as the lid is, square at the bottom, and the notch: the bezel itself reaching down
+    # round the camera, 185x32 of the screen's 1512 points, flowing out of the edge and round at its foot.
+    sy, sx = np.ogrid[: BAR + APP, :WIDTH]
+    screen = desktop()
+    area = (slice(TOP, TOP + BAR + APP), slice(LEFT, LEFT + WIDTH))
+    around = buf[area].copy()
+    off = np.abs(sx + 0.5 - WIDTH / 2)
+    notch = smooth(off, sy + 0.5, -99, -99, 95, 33, 10.5) + 0.5
+    notch = np.maximum(notch, np.where((off < 100.5) & (sy < 6), np.hypot(off - 100.5, sy + 0.5 - 5.5) - 5, -9))
+    shown = sat(smooth(sx + 0.5, sy + 0.5, 0, 0, WIDTH, 9999, 24) + 0.5) * (1 - sat(notch))
+    buf[area] = around + (screen - around) * shown[..., None]
     display(buf, app)
-    # The Dynamic Island: a black pill in the bar, its camera towards the right end, seen only by its glint.
-    pill = rounded(x, y, mid - 30.5, TOP + 5, mid + 30.5, TOP + 38, 16.5)
-    apply(buf, [3, 3, 4], pill + 0.5)
-    lens = np.hypot(x - mid - 14, y - TOP - 21.5)
-    apply(buf, [10, 11, 14], 6.6 - lens)
-    apply(buf, [6, 7, 10], 5.4 - lens)
-    apply(buf, [17, 24, 37], 3.4 - lens)
-    apply(buf, [58, 72, 86], 1.5 - np.hypot(x - mid - 15, y - TOP - 20.3))
-    # The base seen edge-on: straight sides into round lower corners, over two shallow feet.
-    for at in [deck0 + 150, deck1 - 150]:
-        d = rounded(x, y, at - 62, foot - 20, at + 62, foot + 6, 6)
-        apply(buf, gray(11 + 17 * bell((np.abs(x - at) - 55) / 5)), d + 0.5)
-        cover = np.maximum(cover, sat(d + 0.5))
+    # The camera, seen only by a trace of the light in its glass.
+    lens = np.hypot(x - mid, y - TOP - 14.5)
+    apply(buf, gray(np.float32(12)), sat(5.9 - lens) * 0.9)
+    apply(buf, gray(np.float32(6)), sat(4.6 - lens))
+    apply(buf, [17, 22, 34], sat(2.6 - lens))
+    apply(buf, [42, 52, 70], 0.8 * bell(np.hypot(x - mid + 0.8, y - TOP - 13.6) / 0.9))
+
+    # The base, edge-on. Its feet: a short collar of the same metal, then rubber.
+    for at in [deck0 + 162, deck1 - 162]:
+        z = (y - foot).clip(0)
+        w = 60 - 0.32 * z - 0.11 * z * z
+        d = np.minimum(w - np.abs(x - at), foot + 9 - y)
+        # The collar catches the light on its two shoulders, and the floor's on its rim.
+        turned = np.abs(x - at) / 60
+        collar = 62 + 78 * bell((turned - 0.84) / 0.14) + 20 * bell((x - at + 14) / 30)
+        collar = collar * (1 - 0.6 * np.exp(-z / 1.1)) + 26 * bell((z - 3.4) / 0.8)
+        rubber = 24 + 12 * bell((turned - 0.8) / 0.12)
+        tone = collar + (rubber - collar) * sat((z - 4.2) / 1.2)
+        apply(buf, gray(tone), sat(d + 0.5) * (y > foot - 4))
+        cover = np.maximum(cover, sat(d + 0.5) * (y > foot - 4))
     v = y - deck
+    tall = foot - deck
     end = np.minimum(x - deck0, deck1 - x)
-    mask = sat(rounded(x, y, deck0, deck - 60, deck1, foot, 32) + 0.5) * sat(v + 0.5)
-    # Milled aluminium under a wide overhead light: a bright top edge, an even face, the shade where it turns under and
-    # the floor's light on its last few pixels.
-    face = 171 + 9 * bell((x - mid + 420) / 420) + 6 * bell((x - mid - 500) / 380) - 7 * sat(v / 40)
-    turn = 1 / (1 + np.exp(-np.clip((v - 40) / 2.9, -30, 30)))
-    lit = face * (1 - turn) + turn * (92 + 25 * sat((v - 43) / 14))
-    lit = lit + 58 * bell((v - 0.6) / 1.2) - 12 * bell((v - 3.4) / 1.6)
-    # Each end is a round corner of the base: dark at its very edge, then the light's reflection down it.
-    fall = 1 - sat((v - 34) / 20)
-    lit = lit * (1 - 0.46 * bell(end / 6.5)) + 52 * bell((end - 19) / 8) * (0.25 + 0.75 * fall) - 9 * bell((end - 46) / 16) * fall
-    apply(buf, gray(lit), mask)
+    mask = sat(smooth(x, y, deck0, deck - 90, deck1, foot, 36) + 0.5) * sat(v + 0.5)
+    # Milled aluminium under one wide light overhead: brightest left of the middle, less towards the ends; the face even
+    # to two thirds down, then turning under into shade, with the floor's own light on the last of it.
+    q = v / tall
+    face = 158 + 26 * bell((x - mid + 210) / 560) + 7 * bell((x - mid - 560) / 300) - 9 * sat(q / 0.6)
+    turn = sat((q - 0.52) / 0.3)
+    turn = turn * turn * (3 - 2 * turn) * (0.42 + 0.58 * bell((x - mid) / 640))
+    under = 96 + 30 * bell((q - 0.93) / 0.1)
+    tone = face * (1 - turn) + turn * under
+    tone += 34 * bell((v - 0.7) / 1.0) - 7 * bell((v - 3.4) / 1.8)
+    tone *= 1 - 0.55 * sat((q - 0.955) / 0.045)
+    # Round each end the light runs down the corner in a bright band that dies where the corner turns under, with a
+    # darker one inside it.
+    fall = 1 - sat((q - 0.5) / 0.42) ** 1.5
+    band = end - 2.5 * sat(q) ** 2
+    shine = np.where(band < 16, bell((band - 16) / 5.5), bell((band - 16) / 8.5))
+    tone = tone * (1 - 0.15 * bell(end / 4)) + (58 * shine - 17 * bell((end - 40) / 13)) * fall
+    # The blasted metal's own grain, too fine to see as such.
+    grain = cv.GaussianBlur(np.random.default_rng(14).normal(size=(foot - deck + 1, 2304)).astype("f"), (0, 0), 0.7)
+    tone[deck : foot + 1] += 3 * grain
+    apply(buf, gray(tone), mask)
     cover = np.maximum(cover, mask)
-    # The opening for a finger: a shallow cut in the top edge, its floor catching the light, dark where its ends turn in.
-    side = np.abs(x - mid) + 0.55 * v.clip(0)
-    cut = sat(rounded(side, v, -9, -40, 137, 19, 9) + 0.5) * sat(v + 0.5)
-    apply(buf, gray(203 + 9 * bell((x - mid) / 90) + 30 * bell((v - 0.6) / 1.2) - 16 * sat(v / 19)), cut)
-    apply(buf, gray(np.float32(38)), sat(v + 0.5) * sat((17 - v) / 7) * bell((side - 137.8) / 1.3) * 0.85)
+    # The opening for a finger: a scoop out of the top edge, its floor full in the light, its two ends curving down
+    # into it from the dark.
+    into = 158 - 20 * (1 - np.sqrt(1 - sat(v / 24.5) ** 2)) - np.abs(x - mid)
+    scoop = sat(smooth(np.abs(x - mid), v, -99, -60, 158, 23, 20) + 0.5) * sat(v + 0.5)
+    bowl = 206 + 14 * bell((x - mid + 60) / 110) - 10 * sat(v / 23)
+    bowl = bowl * (1 - 0.86 * np.exp(-((into.clip(0) / 7.5) ** 1.4))) + 12 * bell((v - 21.8) / 0.9) * sat((into - 6) / 10)
+    apply(buf, gray(bowl), scoop)
     return uint(buf), cover
 
 
@@ -214,9 +281,9 @@ def still(output, name, pair):
         y = np.arange(1312)[:, None]
         shadow = (y >= 1159) & (x >= 1328) & (rgba[:, :, 3] < 254)
         rgba[shadow, 3] = uint(rgba[:, :, 3] * sat(1 - (x - 1328) / 48))[shadow]
-    # The laptop is flat colour and small text, which lossless holds in fewer bytes. The phone's screens are not.
-    options = {"lossless": True} if name == "back" else {"quality": 88, "alpha_quality": 100}
-    Image.fromarray(rgba).save(output / f"{name}.webp", method=6, **options)
+    # The laptop's small text is seen beside the film's, which is finer than the phone's screens need.
+    quality = 94 if name == "back" else 88
+    Image.fromarray(rgba).save(output / f"{name}.webp", method=6, quality=quality, alpha_quality=100)
 
 
 CONVERT = "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p"
@@ -239,7 +306,7 @@ def filmed(a):
     return np.frombuffer(out, "uint8").reshape(h, w, 3)
 
 
-def encode(frames, output, work, crf, preset):
+def encode(frames, output, work, crf, preset, *options):
     """Write 60 fps `frames` as H.264; returns the first and the last."""
     temp = Path(work) / "clip.mp4"
     first = last = film = None
@@ -247,7 +314,7 @@ def encode(frames, output, work, crf, preset):
         if film is None:
             first = last
             # Convert the sRGB samples to limited-range BT.709 YUV. Stream one frame at a time.
-            codec = ["-c:v", "libx264", "-preset", preset, "-crf", crf, "-threads", 2]
+            codec = ["-c:v", "libx264", "-preset", preset, "-crf", crf, "-threads", 2, *options]
             inputs = raw(last.shape[1], last.shape[0])
             command = ffmpeg(*inputs, "-i", "-", "-vf", CONVERT, "-colorspace", "bt709", *codec, "-an", temp)
             film = subprocess.Popen(command, stdin=subprocess.PIPE)
@@ -266,6 +333,33 @@ def encode(frames, output, work, crf, preset):
     return first, last
 
 
+def rests(files, first):
+    """What still moves at the film's end, and from which frame each such place can hold how `first` shows it.
+
+    The recording runs one frame into the next round, which must look as the first did: the loop is the app's own. All
+    that may differ is what never quite stands still: the bots, come to rest a fraction of a pixel off, and a working
+    mark. Each takes its first look as soon as it is closest to it.
+    """
+    after = halved(files[-1], APP)
+    moved = cv.dilate((cv.absdiff(first, after).max(2) > 0).astype("uint8"), np.ones((17, 17), "uint8"))
+    boxes = [tuple(b[:4]) for b in cv.connectedComponentsWithStats(moved)[2][1:]]
+    if any(w > 90 or h > 90 for _, _, w, h in boxes):
+        raise ValueError(f"The app's round doesn't end as it began: {boxes}")
+    # The bots' last second, in which they come to rest.
+    at = range(len(files) - 61, len(files) - 1)
+    with ThreadPoolExecutor(4) as pool:
+        late = pool.map(lambda i: [halved(files[i], APP)[y : y + h, x : x + w] for x, y, w, h in boxes], at)
+        off = [[cv.absdiff(a, first[y : y + h, x : x + w]).mean() for a, (x, y, w, h) in zip(f, boxes)] for f in late]
+    held = []
+    for (x, y, w, h), far in zip(boxes, np.array(off).reshape(len(at), len(boxes)).T):
+        near = int(np.flatnonzero(far <= far.min() + 0.02)[-1])
+        if far[near] > 1.6:
+            raise ValueError(f"Nothing at {x},{y} comes back to how it began: {far[near]:.2f}")
+        print(f"at rest from frame {at[near]}: {w}x{h} at {x},{y}, off by {far[near]:.2f}")
+        held.append((at[near], (slice(y, y + h), slice(x, x + w))))
+    return held
+
+
 def story(files, plate, cover, phone):
     """The app's film as the laptop shows it: inside the screen's round corners, behind the open phone and its shade."""
     # The phone's crop starts at PHONE on the plate. Where it covers the screen, its own film stays in view (home.html).
@@ -273,15 +367,21 @@ def story(files, plate, cover, phone):
     for whole, a in zip(shot, phone):
         whole[PHONE] = a
     shot = [a[SCREEN] for a in shot]
+    first = halved(files[0], APP)
+    held = rests(files, first)
 
-    def frame(file):
+    def frame(i):
+        app = halved(files[i], APP)
+        for start, box in held:
+            if i >= start:
+                app[box] = first[box]
         behind = plate.astype("f")
-        display(behind, halved(file, APP))
+        display(behind, app)
         return composite(behind[SCREEN], shot, cover[SCREEN])
 
     with ThreadPoolExecutor(4) as pool:
-        for start in range(0, len(files), 16):
-            yield from pool.map(frame, files[start : start + 16])
+        for start in range(0, len(files) - 1, 16):
+            yield from pool.map(frame, range(start, min(start + 16, len(files) - 1)))
 
 
 def main():
@@ -352,7 +452,12 @@ def main():
             for pose, pair in zip(("closed", "open"), zip(*ends)):
                 still(output, f"fold-{mode}-{pose}", pair)
         settled = render(lib, inner, outer, 57, False)
-        encode(story(frames, dark, cover, settled), output / "showcase-hero.mp4", work, 15, "slow")
+        # One key frame, as a second would show as a pulse. The round's two ends are finer than the rest, so that the still
+        # and the film, and the last frame and the first, differ by nothing one can see.
+        end = len(frames) - 2
+        zones = f"zones=0,1,q=13/{end - 25},{end},q=13"
+        options = ["-tune", "animation", "-g", "9999", "-refs", "5", "-x264-params", zones]
+        encode(story(frames, dark, cover, settled), output / "showcase-hero.mp4", work, 21, "veryslow", *options)
 
 
 if __name__ == "__main__":

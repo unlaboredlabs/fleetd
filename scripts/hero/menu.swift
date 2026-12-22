@@ -1,9 +1,9 @@
 // The macOS menu bar over the app on the landing page's laptop, in the Mac's own font and symbols: `swift menu.swift
-// menu.png` on a Mac (site/README.md). 1344x43 points, a 14-inch laptop's screen at its next larger text size, drawn at
-// twice the pixels render.py puts it at. The middle stays empty: the Dynamic Island is render.py's.
+// menu.png` on a Mac (site/README.md). 1344x33 points, a 14-inch laptop's screen at its next larger text size, drawn at
+// twice the pixels render.py puts it at: the ink alone, as render.py draws the desktop under it and the notch.
 import AppKit
 
-let scale: CGFloat = 2.3125, width: CGFloat = 1344, pixels = (w: 3108, h: 100)
+let scale: CGFloat = 2.3125, width: CGFloat = 1344, pixels = (w: 3108, h: 76)
 let height = CGFloat(pixels.h) / scale
 let rep = NSBitmapImageRep(
   bitmapDataPlanes: nil, pixelsWide: pixels.w, pixelsHigh: pixels.h, bitsPerSample: 8, samplesPerPixel: 4,
@@ -12,24 +12,24 @@ NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
 let context = NSGraphicsContext.current!.cgContext
 context.scaleBy(x: scale, y: scale)
 context.setShouldSmoothFonts(false)
-NSColor(deviceRed: 0.914, green: 0.914, blue: 0.922, alpha: 1).setFill()
-CGRect(x: 0, y: 0, width: width, height: height).fill()
-let ink = NSColor(deviceRed: 0.114, green: 0.114, blue: 0.122, alpha: 1)
+let ink = NSColor.black
+/// Everything sits on the middle of the notch, which is a little shorter than the bar.
+let line = height - 66 / scale / 2 - 0.6
 
 /// Text on the bar's line, from `x` or up to it; returns its other edge.
 @discardableResult func text(_ words: String, _ x: CGFloat, bold: Bool = false, before: Bool = false) -> CGFloat {
   let font = NSFont.systemFont(ofSize: 13, weight: bold ? .bold : .medium)
-  let line = NSAttributedString(string: words, attributes: [.font: font, .foregroundColor: ink])
-  let from = before ? x - line.size().width : x
-  line.draw(at: CGPoint(x: from, y: (height - font.capHeight) / 2 + font.descender))
-  return before ? from : from + line.size().width
+  let run = NSAttributedString(string: words, attributes: [.font: font, .foregroundColor: ink])
+  let from = before ? x - run.size().width : x
+  run.draw(at: CGPoint(x: from, y: line - font.capHeight / 2 + font.descender))
+  return before ? from : from + run.size().width
 }
 func symbol(_ name: String, _ x: CGFloat, size: CGFloat, before: Bool = true) -> CGFloat {
   let style = NSImage.SymbolConfiguration(pointSize: size, weight: .medium)
     .applying(NSImage.SymbolConfiguration(paletteColors: [ink]))
   let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)!.withSymbolConfiguration(style)!
   let from = before ? x - image.size.width : x
-  image.draw(at: CGPoint(x: from, y: (height - image.size.height) / 2), from: .zero, operation: .sourceOver, fraction: 1)
+  image.draw(at: CGPoint(x: from, y: line - image.size.height / 2), from: .zero, operation: .sourceOver, fraction: 1)
   return before ? from : from + image.size.width
 }
 

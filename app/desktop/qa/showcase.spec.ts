@@ -32,7 +32,7 @@ import path from "node:path";
 import { type ElectronApplication, type Locator, type Page, test } from "@playwright/test";
 import { CODE } from "../fixtures/showcase/pages.ts";
 import { DIGIT_MS, FACTORY_LATER, REQUEST, STEPS } from "../fixtures/showcase/index.ts";
-import { STORY } from "../fixtures/showcase/story.ts";
+import { LOOP, SECOND, STORY } from "../fixtures/showcase/story.ts";
 import { TEAM_REQUEST, TEAM_STEPS } from "../fixtures/showcase/more.ts";
 import { type Box, type Direction, direct, type Step } from "./camera.ts";
 import { appMain, desktopDir, fixtureMeta, fixturesDir, launch, scale, settle, setView, show } from "./harness.ts";
@@ -750,14 +750,16 @@ for (const theme of ["light", "dark"] as const) {
 
 // The landing page's hero film (site/home.html): the app's window as on a Mac, filling a 14-inch laptop's screen under
 // its menu bar (1344x840 points: the laptop's next larger text size, so it reads on the page), on the showcase-story
-// fixture: you type a request and send it, the lead answers, its agents start and work in the panel, and #231 opens and
-// merges. The app draws every frame itself: as in "showcase simple" below, the page's clock and animations, and the
+// fixture: you type a request and send it, the lead answers, its agents start and work in the panel, their PRs open and
+// merge, and a second request goes the same way, which leaves the window as it was at the start: the film goes round. The app draws every frame itself: as in "showcase simple" below, the page's clock and animations, and the
 // fixture's own timers in main, all move one 60th of a second at a time, so the film is even whatever this machine's
 // speed. The frames are PNGs at just over 2x (QA_SCALE=2.3125, twice the pixels the page shows them at), which
 // scripts/hero/render.py makes the film and its still from (site/README.md).
 const HERO_SCALE = 2.3125;
-/** The film's beats, in ms: the window at rest, a character each `key` ms, a breath before the send, then STORY. */
-const HERO_MS = { open: 500, key: 26, think: 380 } as const;
+/** The film's beats, in ms: the window at rest, a character each `key` ms, a breath before the send, then STORY; the
+ * bots come to rest for the last `still` ms. */
+const HERO_MS = { open: 500, key: 26, think: 380, still: 700 } as const;
+const HERO_SEED = Number(process.env["HERO_SEED"] ?? 7);
 /** HERO_EVERY=30 shoots two frames a second, to judge the pace before the whole film. */
 const EVERY = Number(process.env["HERO_EVERY"] ?? 1);
 test("showcase hero", async () => {
@@ -767,21 +769,31 @@ test("showcase hero", async () => {
   try {
     const { now } = fixtureMeta(path.join(fixturesDir, "showcase-story.json"));
     await page.clock.install({ time: new Date(now ?? Date.now()) });
+    // The bots' blinks and glances fall alike in every take.
+    await page.addInitScript((seed) => {
+      let n = seed;
+      Math.random = () => (n = (n * 48_271) % 2_147_483_647) / 2_147_483_647;
+    }, HERO_SEED);
     await page.reload();
     await setView(app, page, "hero", "light");
     await show(page, "chat", `${CHAT}/agents`);
     await settled();
     await asOnAMac(page);
     await page.emulateMedia({ colorScheme: "light", reducedMotion: "no-preference" });
-    // The caret stays lit instead of blinking on the machine's clock, which the film's isn't.
+    // The window rests at the start as it does at the end, the caret in the empty composer: the film loops there. It
+    // stays lit instead of blinking on the machine's clock, which the film's isn't.
     await page.addStyleTag({ content: "* { caret-animation: manual; }" });
     await page.mouse.move(2, 2);
-    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await page.locator("[data-composer] textarea").focus();
+    await botsStill(page, true);
     await settle(page);
+    // Their springs have settled within 0.6 s.
+    await page.waitForTimeout(800);
 
     const dir = test.info().outputPath("frames");
     mkdirSync(dir, { recursive: true });
     const stage = await stepped(page);
+    await botsStill(page, false);
     let frames = 0;
     const film = async (ms: number, each: () => Promise<void> = async () => {}) => {
       for (const end = stage.clock() + ms; stage.clock() < end - 0.5; ) {
@@ -790,53 +802,73 @@ test("showcase hero", async () => {
         if (frames++ % EVERY === 0) await page.screenshot({ type: "png", caret: "initial", path: path.join(dir, `${String(frames - 1).padStart(4, "0")}.png`) });
       }
     };
-    await film(HERO_MS.open);
-    await page.locator("[data-composer] textarea").focus();
-    let typed = 0;
-    const from = stage.clock();
-    await film(REQUEST.length * HERO_MS.key, async () => {
-      for (; typed < REQUEST.length && typed * HERO_MS.key <= stage.clock() - from; typed++) await page.keyboard.insertText(REQUEST[typed] ?? "");
-    });
-    await film(HERO_MS.think);
-    // The send: main's answer sets a timer for each beat of the story. They are held, and fire on the film's clock.
-    await app.evaluate(() => {
-      const main = globalThis as unknown as { __held: Array<{ ms: number; run: () => void }>; __set: typeof setTimeout };
-      main.__held = [];
-      main.__set = globalThis.setTimeout;
-      globalThis.setTimeout = ((run: () => void, ms = 0) => main.__held.push({ ms, run })) as unknown as typeof setTimeout;
-    });
-    await page.keyboard.press("Enter");
-    const sent = stage.clock();
-    // The app asks main over IPC, on the machine's clock.
-    const held = () => app.evaluate(() => (globalThis as unknown as { __held: Array<{ ms: number }> }).__held.map((h) => h.ms));
-    for (const until = Date.now() + 5000; !(await held()).some((ms) => ms > STORY.merged); await film(1)) {
-      if (Date.now() > until) throw new Error("the send set none of the story's timers");
+    const asks = [
+      { text: REQUEST, rest: HERO_MS.open, until: STORY.second - SECOND.length * HERO_MS.key - HERO_MS.think - HERO_MS.open },
+      { text: SECOND, rest: HERO_MS.open, until: Infinity },
+    ];
+    for (const ask of asks) {
+      await film(ask.rest);
+      let typed = 0;
+      const from = stage.clock();
+      await film(ask.text.length * HERO_MS.key, async () => {
+        for (; typed < ask.text.length && typed * HERO_MS.key <= stage.clock() - from; typed++) await page.keyboard.insertText(ask.text[typed] ?? "");
+      });
+      await film(HERO_MS.think);
+      // The send: main's answer sets a timer for each beat of the story. They are held, and fire on the film's clock.
+      await app.evaluate(() => {
+        const main = globalThis as unknown as { __held: Array<{ ms: number; run: () => void }>; __set: typeof setTimeout };
+        main.__held = [];
+        main.__set = globalThis.setTimeout;
+        globalThis.setTimeout = ((run: () => void, ms = 0) => main.__held.push({ ms, run })) as unknown as typeof setTimeout;
+      });
+      await page.keyboard.press("Enter");
+      const sent = stage.clock();
+      // The app asks main over IPC, on the machine's clock.
+      const held = () => app.evaluate(() => (globalThis as unknown as { __held: Array<{ ms: number }> }).__held.map((h) => h.ms));
+      for (const until = Date.now() + 5000; (await held()).filter((ms) => ms > 1000).length < 6; await film(1)) {
+        if (Date.now() > until) throw new Error("the send set none of the story's timers");
+      }
+      const beats = await app.evaluate(() => {
+        const main = globalThis as unknown as { __held: Array<{ ms: number }>; __set: typeof setTimeout };
+        globalThis.setTimeout = main.__set;
+        return main.__held.map((h) => h.ms);
+      });
+      console.log(`hero: sent at ${String(Math.round(sent))} ms, ${String(beats.length)} timers held`);
+      let played = -1;
+      let still = false;
+      await film(Math.min(ask.until - (stage.clock() - sent), LOOP - stage.clock()), async () => {
+        if (!still && stage.clock() >= LOOP - HERO_MS.still) await botsStill(page, (still = true));
+        const at = stage.clock() - sent;
+        if (!beats.some((ms) => ms > played && ms <= at)) return;
+        await app.evaluate(
+          (_, { played, at }) => {
+            for (const h of (globalThis as unknown as { __held: Array<{ ms: number; run: () => void }> }).__held) if (h.ms > played && h.ms <= at) h.run();
+          },
+          { played, at },
+        );
+        played = at;
+        // What main sent, and what the app reads because of it, come over IPC: on the machine's clock, not the film's.
+        await new Promise((done) => setTimeout(done, 120));
+      });
     }
-    const beats = await app.evaluate(() => {
-      const main = globalThis as unknown as { __held: Array<{ ms: number }>; __set: typeof setTimeout };
-      globalThis.setTimeout = main.__set;
-      return main.__held.map((h) => h.ms);
-    });
-    console.log(`hero: sent at ${String(Math.round(sent))} ms, ${String(beats.length)} timers held`);
-    let played = -1;
-    await film(STORY.end - (stage.clock() - sent), async () => {
-      const at = stage.clock() - sent;
-      if (!beats.some((ms) => ms > played && ms <= at)) return;
-      await app.evaluate(
-        (_, { played, at }) => {
-          for (const h of (globalThis as unknown as { __held: Array<{ ms: number; run: () => void }> }).__held) if (h.ms > played && h.ms <= at) h.run();
-        },
-        { played, at },
-      );
-      played = at;
-      // What main sent, and what the app reads because of it, come over IPC: on the machine's clock, not the film's.
-      await new Promise((done) => setTimeout(done, 120));
-    });
-    console.log(`hero: ${String(frames)} frames in ${dir}`);
+    // One more, the next round's first: render.py checks it is the film's first, and leaves it out.
+    await stage.tick();
+    await page.screenshot({ type: "png", caret: "initial", path: path.join(dir, `${String(frames).padStart(4, "0")}.png`) });
+    console.log(`hero: ${String(frames)} frames in ${dir}, and the next round's first`);
   } finally {
     await close();
   }
 });
+
+/** Every bot settles into its still pose and stays there, as the app has them do in a window without the focus
+ * (botLife.ts), or comes back to life: the round begins and ends on that one pose. Only the bots ask hasFocus on a focus
+ * event; the app's beat goes on, as the focus never left. */
+async function botsStill(page: Page, still: boolean) {
+  await page.evaluate((focused) => {
+    document.hasFocus = () => focused;
+    window.dispatchEvent(new Event("focus"));
+  }, !still);
+}
 
 /** The window as on a Mac: its traffic lights where hiddenInset puts them (shared/frame.ts's TRAFFIC_LIGHTS, macOS 26's
  * size and pitch, recordConfig.ts's trafficLights), the sidebar's first row left to them (tokens.css), a Mac's shortcuts,
