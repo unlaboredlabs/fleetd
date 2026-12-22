@@ -168,6 +168,23 @@ it("opens Google only from the step that says what bots get and who the connecti
   expect(step()).toBe("waiting");
 });
 
+it.each([
+  ["first sign-in", { status: "signed_out" as const }],
+  ["ended sign-in", { ...signedIn, status: "signed_out" as const }],
+])("Cancel restores Google's row (%s)", async (_n, oauth) => {
+  team = [google(oauth)];
+  await render();
+  const before = row().textContent;
+  await click(button("signedInAt" in oauth ? "Reconnect" : "Connect", row()));
+  team = [google({ ...oauth, signingIn: true })];
+  await click(button("Continue to Google"));
+  expect(step()).toBe("waiting");
+  await act(async () => new Promise((r) => setTimeout(r, 150)));
+  await click(button("Cancel"));
+  await act(async () => new Promise((r) => setTimeout(r, 150)));
+  expect(row().textContent).toBe(before);
+});
+
 it("goes back to the list on Cancel, the arrow and Esc, on Google's own button, the sheet still open", async () => {
   await render();
   const leave = [
