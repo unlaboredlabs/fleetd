@@ -36,7 +36,7 @@ const NARROW = 390;
 /** From this text size on, the bot stands over the words, which take the card's whole width. */
 const OVER_SCALE = 1.3;
 /** From this text size on, its buttons no longer fit side by side: each takes a line of its own. */
-const STACK_SCALE = 1.8;
+const STACK_SCALE = 1.6;
 /** The stage: the bot's own color at 18% over the card's, as its paint is one flat "#rrggbb". */
 const TINT = "2E";
 
@@ -117,7 +117,7 @@ export function BotCard({
           ) : (
             <View style={styles.said} accessible accessibilityLabel={words}>
               {now === "creating" ? <ActivityIndicator size="small" color={t.secondary} /> : null}
-              <Text style={[type.subhead, styles.saidText, { color: t.secondary }]} numberOfLines={over ? undefined : 1}>
+              <Text style={[type.subhead, styles.saidText, { color: t.secondary }]} numberOfLines={stacked ? undefined : 2}>
                 {words}
               </Text>
             </View>
@@ -212,8 +212,8 @@ const styles = StyleSheet.create({
   kind: { flexDirection: "row", flexWrap: "wrap", alignItems: "flex-start", columnGap: 5, marginTop: 1 },
   repo: { flexDirection: "row", alignItems: "flex-start", gap: 5, maxWidth: "100%" },
   repoName: { flexShrink: 1, fontWeight: "500" },
-  acts: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", minHeight: TOUCH, columnGap: space.xs },
-  actsStacked: { flexDirection: "column", flexWrap: "nowrap", alignItems: "flex-start" },
+  acts: { flexDirection: "row", alignItems: "center", minHeight: TOUCH, columnGap: space.xs },
+  actsStacked: { flexDirection: "column", alignItems: "flex-start" },
   push: { flex: 1 },
   said: { flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1 },
   saidText: { flexShrink: 1 },
