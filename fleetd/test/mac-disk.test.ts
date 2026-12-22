@@ -1107,7 +1107,7 @@ test("a build waiting for room asks the new node when the one sweeping for it st
   expect(asks).toBe(2);
 });
 
-test("a build that waits for room goes on when its agent's command ends; once it starts, its job ends unless followed", async () => {
+test("a build that waits for room goes on when its agent's command ends, and ends unfollowed once its wait has run out", async () => {
   const { host, home } = mac();
   host.foregroundIdle = 1500;
   const agent = host.agent(caller("T1"));
@@ -1136,9 +1136,44 @@ await Bun.sleep(60_000);
   expect(log).toContain("fleetd: this build waits for disk space on the Mac: 26.9 GB free, 27.0 GB needed.");
   expect(log).toContain("follow it with mac logs <job> -f");
   expect(log.trim().split("\n")).toHaveLength(1);
+  // It started early: its job still goes on until its wait would have run out, 15 minutes after it began.
   writeFileSync(room, "");
+  const path = join(host.root, "T1/jobs/1.json");
+  const record = JSON.parse(readFileSync(path, "utf8"));
+  expect(record.waitsUntil).toBeGreaterThan(Date.now() + 14 * 60_000);
+  expect(record.waitsUntil).toBeLessThanOrEqual(Date.now() + 15 * 60_000);
+  writeFileSync(path, JSON.stringify({ ...record, waitsUntil: Date.now() }));
   await ended(1);
   expect(await running()).toEqual([]);
+}, 30_000);
+
+test("two builds in one job nobody follows both get their room, the second long after the first", async () => {
+  const { host, home } = mac();
+  host.foregroundIdle = 1000;
+  const agent = host.agent(caller("T1"));
+  const script = join(home, "two.ts");
+  // /usr/bin/true stands in for xcodebuild. One build finds room after a second, the other three seconds later.
+  writeFileSync(script, `import { main } from ${JSON.stringify(join(import.meta.dir, "../src/node/heavy_slots.ts"))};
+const spawn = Bun.spawn;
+Bun.spawn = ((_: string[], options: object) => spawn(["/usr/bin/true"], options)) as typeof Bun.spawn;
+const start = Date.now();
+let first = true;
+const free = () => {
+  const passed = Date.now() - start;
+  if (passed > 4000) return 40e9;
+  if (passed > 1000 && first) return (first = false), 27e9;
+  return 26.92e9;
+};
+const build = () => main(["--slots", "2", ${JSON.stringify(home)}, "/usr/bin/xcodebuild"], free);
+await Promise.all([1, 2].map(async () => console.log("build ended", await build(), "after", Date.now() - start > 4000 ? "4 s" : "1 s")));
+`);
+  await host.step(agent, { step: "run", args: [`'${process.execPath}' '${script}'`], env: [], background: false });
+  const job = async () => ((await host.step(agent, { step: "ps" }))[0] as { jobs: { running: boolean; exit?: number }[] }).jobs[0]!;
+  for (const end = Date.now() + 15_000; Date.now() < end && (await job()).running; ) await Bun.sleep(100);
+  const log = readFileSync(join(host.root, "T1/jobs/1.log"), "utf8");
+  expect(log.match(/this build waits for disk space/g)).toHaveLength(2);
+  expect(log).toContain("build ended 0 after 1 s\nbuild ended 0 after 4 s\n");
+  expect(readFileSync(join(host.root, "T1/jobs/1.end"), "utf8").trim()).toBe("0");
 }, 30_000);
 
 test("a task is in use from the moment its step arrives, also while a cleanup runs", async () => {

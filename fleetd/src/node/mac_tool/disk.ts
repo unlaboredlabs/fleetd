@@ -85,22 +85,23 @@ export async function reserveBuild(home: string, free?: () => number, say: (line
 
 const OWN_OUTPUT = "old build output in your own folder (mac run 'rm -rf <full path>')";
 /** What a waiting build's agent is told: its own command may end first. */
-export const KEEPS_ON = "If your command ends first, the job keeps waiting: don't start another, follow it with mac logs <job> -f (mac ps lists it). A build nobody follows ends about a minute after it starts.";
+export const KEEPS_ON = "If your command ends first, the job keeps waiting: don't start another, follow it with mac logs <job> -f (mac ps lists it). Once its builds no longer wait, a job nobody follows ends within about 15 minutes.";
 const waitingForRoom = ({ free, needed }: NoRoom, until: number) =>
   `fleetd: this build waits for disk space on the Mac: ${gb(Math.floor(free / 1e8) * 1e8)} free, ${gb(needed)} needed. It starts by itself as soon as there is room, and waits until ${new Date(until).toISOString().slice(11, 16)} UTC. Deleting ${OWN_OUTPUT} gets it going sooner. ${KEEPS_ON}`;
 
 /** Set in a Mac job's environment: its record (host.ts `JobRecord`). */
 export const JOB_ENV = "FLEETD_MAC_JOB";
 
-/** Notes in this job's record whether its build `waits` for its turn or for room: meanwhile the job goes on with nobody
- * following it (host.ts `endUnfollowed`), since its agent's command ends after minutes. */
-export function noteWaiting(waits: boolean, path = process.env[JOB_ENV]): void {
+/** Notes in this job's record until when a build in it may wait for its turn or for room: until then the job goes on with
+ * nobody following it (host.ts `endUnfollowed`), since its agent's command ends after minutes. The latest time counts and
+ * no build clears it: another in the same job may still wait. */
+export function noteWaiting(path = process.env[JOB_ENV]): void {
   if (!path) return;
   try {
-    const record = JSON.parse(readFileSync(path, "utf8")) as { waits?: boolean };
-    if (waits === (record.waits ?? false)) return;
-    writeFileSync(`${path}.new`, JSON.stringify({ ...record, waits }));
-    renameSync(`${path}.new`, path);
+    const record = JSON.parse(readFileSync(path, "utf8")) as { waitsUntil?: number };
+    const waitsUntil = Math.max(record.waitsUntil ?? 0, Date.now() + WAIT.most);
+    writeFileSync(`${path}.${process.pid}`, JSON.stringify({ ...record, waitsUntil }));
+    renameSync(`${path}.${process.pid}`, path);
   } catch {}
 }
 

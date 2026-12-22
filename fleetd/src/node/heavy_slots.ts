@@ -358,13 +358,19 @@ export async function main(argv: string[], free?: () => number): Promise<number>
   const slots = held || declaredLight(process.cwd(), [bin, ...args]) ? undefined : (sized ?? slotsHere(home));
   if (slots === undefined) return runInherited(bin, args, process.env);
   let slot: number[] | undefined;
+  let queued: ReturnType<typeof setInterval> | undefined;
   try {
     slot = await take(dir(home), slots, 1, POLL_MS, (n) => {
       process.stderr.write(`${waitingLine(slots, n)}${sized === undefined ? "" : `. ${KEEPS_ON}`}\n`);
-      if (sized !== undefined) noteWaiting(true);
+      if (sized === undefined) return;
+      noteWaiting();
+      // A wait for a slot has no end to write down: it is renewed while it lasts.
+      queued = setInterval(() => noteWaiting(), 60_000);
     });
   } catch (error) {
     process.stderr.write(`fleetd: heavy-run slots unavailable (${(error as Error).message}): running without waiting\n`);
+  } finally {
+    clearInterval(queued);
   }
   const cap = slot === undefined ? undefined : capped(home, slots);
   // Held in this process only, never handed to the run's children: a server a test leaves running can't keep it.
@@ -376,13 +382,11 @@ export async function main(argv: string[], free?: () => number): Promise<number>
       try {
         release = await reserveBuild(home, free, (line) => {
           process.stderr.write(`${line}\n`);
-          noteWaiting(true);
+          noteWaiting();
         });
       } catch (error) {
         process.stderr.write(`fleetd: ${(error as Error).message}\n`);
         return 1;
-      } finally {
-        noteWaiting(false);
       }
     }
     return cap

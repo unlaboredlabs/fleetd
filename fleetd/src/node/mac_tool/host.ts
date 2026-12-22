@@ -627,12 +627,12 @@ async function git(dir: string, args: string[]): Promise<string> {
 /** A job: its relay's pid (its group's id, job.ts), its log and its end file; `exit` once it ended. */
 type Job = { cwd?: string; command: string; taskRefs?: string[]; cleanup?: boolean; background: boolean; startedMs: number; pid: number; log: string; end: string; exit: number | undefined; followed: number; signaled?: number };
 /** What a job's `<n>.json` beside its log keeps for the next node (`adoptJobs`). */
-type JobRecord = { cwd?: string; command: string; taskRefs?: string[]; cleanup?: boolean; background: boolean; startedMs: number; pid: number; project: string; waits?: boolean };
+type JobRecord = { cwd?: string; command: string; taskRefs?: string[]; cleanup?: boolean; background: boolean; startedMs: number; pid: number; project: string; waitsUntil?: number };
 
-/** Whether a build in this job waits for its turn or for room (disk.ts `noteWaiting`). */
-function waits(entry: Job): boolean {
+/** Whether a build in this job may still wait for its turn or for room (disk.ts `noteWaiting`). */
+function mayWait(entry: Job): boolean {
   try {
-    return (JSON.parse(readFileSync(`${entry.log.slice(0, -4)}.json`, "utf8")) as JobRecord).waits === true;
+    return ((JSON.parse(readFileSync(`${entry.log.slice(0, -4)}.json`, "utf8")) as JobRecord).waitsUntil ?? 0) > Date.now();
   } catch {
     return false;
   }
@@ -1066,13 +1066,13 @@ export class Host {
     if (!this.stopped) this.finish(agent, entry);
   }
 
-  /** A foreground job its agent stopped following ends. While the Mac's link is down no one can follow it, and while its
-   * build waits its agent's command may have ended: that time doesn't count. */
+  /** A foreground job its agent stopped following ends. While the Mac's link is down no one can follow it, and while a
+   * build in it may wait its agent's command may have ended: that time doesn't count. */
   private async endUnfollowed(agent: string, job: number): Promise<void> {
     for (;;) {
       const j = this.jobs.get(agent)?.jobs.get(job);
       if (this.stopped || !j || j.exit !== undefined) return;
-      if (!this.linked() || waits(j)) j.followed = Date.now();
+      if (!this.linked() || mayWait(j)) j.followed = Date.now();
       const left = this.foregroundIdle - (Date.now() - j.followed);
       if (left <= 0) {
         this.kill(agent, job);
