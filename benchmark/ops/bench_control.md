@@ -197,12 +197,12 @@ Any other failure ends the attempt at once, with `attemptEnded {code}` in the re
 | Code | When |
 | --- | --- |
 | `turn_auth`, `turn_invalid_request`, `turn_refused`, `turn_other` | The product doesn't carry it on either. Codex names no kind for a plain 400, so that is `turn_other` |
-| `turn_tries_spent` | A limit of the trial: a turn failed after the runner had counted [64 failed tries](bench_duplex.md). 30 retries are 31 failed calls, so a lasting outage ends here, in the third run, before the product's own recovery gives up |
+| `turn_tries_spent` | A turn failed after the runner had counted [64 failed tries](bench_duplex.md). 30 retries are 31 failed calls, so a lasting outage ends here, in the third run, before the product's own recovery gives up. By most of the 64 it scores `unknown` (429, 5xx or broken answers) or `failed` (other 4xx), the same for every tool |
 | `review_no_verdict` | A reviewer's turn completed without a verdict |
 | `turn_recoveries_spent` | The product's own recovery gives up too: a second stop by the content filter, a third time the same network failure, or no recoveries left |
 | `turn_no_commit` | A writer's turn completed and its commits change nothing: none (also when the branch was moved back to an older commit), an empty one, or a change and its revert. Nothing is published |
 | `publish_refused` | A limit of the trial: the commit changes a submodule link or `.fleetd/pre-push.json`. Nothing is published |
-| `turn_private_unsupported` | The product would go on in a way the trial can't: after Codex or the runner's process for it exits (also when the owner's revision program fails on a publish), after a stall, in a new or compacted thread, or after a turn that never started. A writer's turn that completes with nothing published ends so too, but the runner publishes first or stops, so only a fault in it gets there |
+| `turn_private_unsupported` | The product would go on in a way the trial can't: after Codex or the runner's process for it exits (also when the owner's revision program fails on a publish), after a stall, in a new or compacted thread, or after a turn that never started. A writer's turn that completes with nothing published ends so too, but the runner publishes first or stops, so only a fault in it gets there. One exception is the writer's doing: it renamed or deleted its assigned branch. The signed journal then has `revisionRefused` with `code: turn_branch_gone`, for that case only, and the attempt scores `failed`; if the controller sees the node's link drop first, its code is `node_unlinked` |
 
 A reviewer whose verdict is in is done, but its turn goes on to its end, as in the product.
 One that breaks off now isn't carried on: every 5 s the controller asks the node whether it
