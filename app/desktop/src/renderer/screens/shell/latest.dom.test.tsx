@@ -97,6 +97,43 @@ describe("the sidebar's line for a proposed bot", () => {
     expect(line()).toBe("Created: Garden");
   });
 
+  const LATER = "2026-10-19T10:01:00.000Z";
+  const command = (state: string): ChatMessage => ({ ...text(2, "lead"), text: "", item: { kind: "command_approval", requestId: "Q1", machineId: "devbox", state } as unknown as NonNullable<ChatMessage["item"]> });
+  const secret = (state: string): ChatMessage => ({ ...text(2, "lead"), text: "", item: { kind: "secret_request", requestId: "Q2", name: "KEY", text: "", state } as unknown as NonNullable<ChatMessage["item"]> });
+
+  it.each([
+    ["Asks for your approval", false, command],
+    ["Asks for your approval", true, command],
+    ["Asks for a secret", false, secret],
+  ] as const)("goes back to the message before once any other request is answered: %s (the chat open: %s)", async (words, held, ask) => {
+    const { now, push, line } = await follow([text(1, "human"), ask("open")], held);
+    expect(line()).toBe(words);
+    // The hub leaves an answered request out of what it reads.
+    now.messages = [text(1, "human")];
+    await push(event(2, { ...ask("denied"), updatedAt: LATER }));
+    await settle();
+    expect(line()).toBe("Noted");
+  });
+
+  it.each([["a command", command], ["a secret", secret]] as const)("does so for %s answered while this computer was away, and reads it no more", async (_, ask) => {
+    const { layer, now, away, line } = await follow([text(1, "human"), ask("open")]);
+    await away(() => (now.messages = [text(1, "human")]));
+    expect(line()).toBe("Noted");
+    expect(linesOf(layer.hub)[KEY]?.pending).toBeUndefined();
+  });
+
+  it("keeps the line of a request that comes while an earlier read is out", async () => {
+    const { layer, now, push, slow, line } = await follow([text(1, "human")]);
+    slow.hold = true;
+    const reading = readAll(layer, [KEY], true);
+    now.messages = [text(1, "human"), command("open")];
+    await push(event(2, command("open")));
+    slow.hold = false;
+    for (const go of slow.go) go();
+    await act(async () => reading);
+    expect(line()).toBe("Asks for your approval");
+  });
+
   it.each(["Asks for your approval", "New bot: Garden"])("does so for a line kept by an earlier build: %s", async (words) => {
     window.localStorage.setItem("fleetd.sidebarLatest", JSON.stringify({ old: { [KEY]: { text: words, at: card("open").createdAt, seq: 2 } } }));
     vi.resetModules();

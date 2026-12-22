@@ -250,6 +250,73 @@ describe("Session", () => {
     expect(session.state.chats[KEY]?.messages.map((m) => m.text)).toEqual(["Hi", "A long one"]);
   });
 
+  describe("the chats list's line for a request", () => {
+    const LATER = "2026-10-28T10:01:00Z";
+    const bot = { title: "Use project_propose on fleetd", input: '{"title":"Garden","machineId":"m1","path":"/srv/garden","projectId":"garden"}', server: "fleetd", tool: "project_propose", action: "write" };
+    const card = (state: string, made = false, updatedAt?: string) =>
+      message(2, "", { item: { kind: "command_approval", requestId: "r1", machineId: "m1", state, ...(made ? { permission: { preview: bot } } : {}) } as unknown as NonNullable<ChatMessage["item"]>, ...(updatedAt === undefined ? {} : { updatedAt }) });
+    const row = (session: Session) => lists(chatsState(session.state, false))?.chats.find((c) => c.key === KEY)?.preview;
+    /** Answers the newest read of KEY's chat (the other chat is read with it at a snapshot). */
+    const answer = async (hub: ReturnType<typeof fakeHub>, messages: ChatMessage[]) => {
+      const calls = hub.sentOf("call").filter((c) => c.tool === "chat_history" && (c.input as { projectRef: { projectId: string } }).projectRef.projectId === "inbox");
+      expect(calls.length).toBeGreaterThan(0);
+      hub.link.frame({ t: "result", id: calls.at(-1)?.id, output: page(messages) });
+      await flush();
+      vi.advanceTimersByTime(100);
+      await flush();
+    };
+    /** The link drops and comes back after too long for the events missed to be sent again. */
+    const back = (hub: ReturnType<typeof fakeHub>) => {
+      hub.link.close(1006);
+      vi.advanceTimersByTime(1000);
+      hub.ready();
+      hub.link.frame({ ...snapshot, cursor: 100_000 });
+    };
+    const big = (seq: number) => ({ t: "event", seq, type: "chat.message", at: LATER, data: { projectRef: REF, messageId: "msg2", seq: 2, author: "lead", state: "final" } });
+
+    it.each([false, true])("reads a card too big for its event again while its chat isn't open (opened before: %s)", async (held) => {
+      const { hub, session } = setup();
+      if (held) session.openChat(KEY);
+      await answer(hub, [message(1, "Hi"), card("open", true)]);
+      if (held) session.openChat(SHOP_KEY);
+      expect(row(session)).toBe("Asks for your approval");
+      hub.link.frame(big(3));
+      await answer(hub, [message(1, "Hi"), card("ran", true, LATER)]);
+      expect(row(session)).toBe("Created: Garden");
+    });
+
+    it.each([false, true])("goes back to the message before a command answered while the phone was away (its chat open: %s)", async (open) => {
+      const { hub, session } = setup();
+      if (open) session.openChat(KEY);
+      await answer(hub, [message(1, "Hi"), card("open")]);
+      expect(row(session)).toBe("Asks for your approval");
+      back(hub);
+      await answer(hub, [message(1, "Hi")]);
+      expect(row(session)).toBe("Hi");
+    });
+
+    it("says how a proposed bot went when it was answered while the phone was away", async () => {
+      const { hub, session } = setup();
+      session.openChat(KEY);
+      await answer(hub, [message(1, "Hi"), card("open", true)]);
+      session.openChat(SHOP_KEY);
+      back(hub);
+      hub.answer("chat_history", page([]));
+      await flush();
+      await answer(hub, [message(1, "Hi"), card("denied", true, LATER)]);
+      expect(row(session)).toBe("Declined: Garden");
+    });
+
+    it("keeps the news over an older copy that a slow read brings after it", async () => {
+      const { hub, session } = setup();
+      await answer(hub, [message(1, "Hi"), card("open", true)]);
+      hub.link.frame(big(3));
+      hub.link.frame({ ...big(4), data: { ...big(4).data, message: card("ran", true, "2026-10-28T10:02:00Z") } });
+      await answer(hub, [message(1, "Hi"), card("approved", true, LATER)]);
+      expect(row(session)).toBe("Created: Garden");
+    });
+  });
+
   it("keeps every model pick on an upload-held send and through a retry", async () => {
     const { hub, session } = setup();
     const chips = [{ model: "astra", speed: "fast", start: 0, end: 10 }, { model: "opus", effort: "high", start: 12, end: 21 }] as const;
