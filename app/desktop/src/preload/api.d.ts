@@ -115,6 +115,12 @@ export interface FleetdApi {
     cancel(): Promise<void>;
   };
   /**
+   * An address of this app's on 127.0.0.1 for one sign-in to a connected service to end on, to pass to mcp_oauth_start
+   * or google_connect as `returnTo`: a self-hosted workspace sends the browser on to it, and main finishes the sign-in
+   * there with this device's key. Null where nothing listens (the web app, whose cloud knows the browser itself).
+   */
+  signInReturn(hub: HubId): Promise<string | null>;
+  /**
    * Opens an https link to github.com (or a subdomain) or fleetd.sh in the user's browser. Anything else comes back
    * as `{ ok: false, message }` saying why; it never rejects.
    */

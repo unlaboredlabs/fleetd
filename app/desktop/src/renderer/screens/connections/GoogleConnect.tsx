@@ -77,7 +77,10 @@ export function GoogleConnect({ server, needsKey, admin, onClose }: { server: Mc
     setPhase({ kind: "starting" });
     setProblem(null);
     const hubUrl = appUrl === undefined ? {} : { hubUrl: appUrl.includes("://") ? appUrl : `http://${appUrl}` };
-    call("google_connect", hubUrl).then(
+    void window.fleetd
+      .signInReturn(hub)
+      .then((to) => call("google_connect", { ...hubUrl, ...(to === null ? {} : { returnTo: to }) }))
+      .then(
       ({ url }) => {
         if (!here.current) return;
         setPhase({ kind: "waiting", url, mark: markOf(oauth) });

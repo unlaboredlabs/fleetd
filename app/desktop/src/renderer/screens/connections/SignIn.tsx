@@ -1,8 +1,9 @@
 // Signing in to an MCP server that offers OAuth (a named service's Connect, a custom MCP's Sign in): mcp_oauth_start
 // answers with the service's own page, which opens in the browser; the dialog follows the server's sign-in as the
-// hub has it until it is done, then the server is tested. A service that lets no app register itself asks for the
-// person's own OAuth app (its client secret sealed in main to the hub's key). A named service goes straight to its
-// page: there is nothing to read or type first.
+// hub has it until it is done, then the server is tested. On a self-hosted workspace the browser ends at this app's
+// own address (main/signInReturn.ts), which finishes the sign-in with this device's key. A service that lets no app
+// register itself asks for the person's own OAuth app (its client secret sealed in main to the hub's key). A named
+// service goes straight to its page: there is nothing to read or type first.
 import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
 import type { McpOauthStartOutput, McpScope, McpServer } from "../../../shared/contracts";
 import { CallError } from "../../src/data/queries";
@@ -46,6 +47,8 @@ function useSignIn(scope: McpScope, name: string, onSignedIn: () => void) {
   // The service takes only an https sign-in address and the workspace has none: one line and the fix, not its words.
   const [https, setHttps] = useState(false);
   const hubUrl = appUrl === undefined ? {} : { hubUrl: appUrl.includes("://") ? appUrl : `http://${appUrl}` };
+  // Where the browser ends once the service sends it back: this app's own address, so only this device finishes it.
+  const returnTo = () => window.fleetd.signInReturn(hub).then((to) => (to === null ? {} : { returnTo: to }));
   const opened = (out: McpOauthStartOutput) => {
     if (out.authorizeUrl !== undefined) {
       const url = out.authorizeUrl;
@@ -67,15 +70,17 @@ function useSignIn(scope: McpScope, name: string, onSignedIn: () => void) {
     setPhase({ kind: "starting" });
     setProblem(null);
     setHttps(false);
-    hubCall("mcp_oauth_start", { scope, name, ...hubUrl }).then(opened, (e: unknown) => failed(e, { kind: "ready" }));
+    returnTo()
+      .then((to) => hubCall("mcp_oauth_start", { scope, name, ...hubUrl, ...to }))
+      .then(opened, (e: unknown) => failed(e, { kind: "ready" }));
   };
   const withClient = (clientId: string, clientSecret: string) => {
     if (phase.kind !== "client") return;
     const back = phase;
     setPhase({ kind: "starting" });
     setProblem(null);
-    void window.fleetd.secret
-      .mcpOauthClient(hub, { scope, name, ...hubUrl, boxPubKey: back.boxPubKey, clientId, clientSecret })
+    void returnTo()
+      .then((to) => window.fleetd.secret.mcpOauthClient(hub, { scope, name, ...hubUrl, ...to, boxPubKey: back.boxPubKey, clientId, clientSecret }))
       .then((out) => (out.ok ? opened(out.output as McpOauthStartOutput) : failed(new CallError(out.error), back)), (e: unknown) => failed(e, back));
   };
   // The server's sign-in as the hub has it moves this one on, while rendering.

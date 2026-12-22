@@ -7,7 +7,7 @@ import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Caller } from "../api/registry.ts";
 import { toolPolicy } from "../integrations/policy.ts";
-import { oneFor, openOwn, PENDING_MS, say, sealOwn, show } from "../mcp_oauth/index.ts";
+import { BEFORE, NOT_BACK, notBack, oneFor, openOwn, PENDING_MS, say, sealOwn, show } from "../mcp_oauth/index.ts";
 import { MCP_SERVERS_MAX, mcpServers } from "../mcp_servers/index.ts";
 import { mayConnect } from "../mcp_servers/rules.ts";
 import { isoMs } from "../store/time.ts";
@@ -86,8 +86,9 @@ export async function setKey(hub: Hub, key: string, authConfigId?: string): Prom
   });
 }
 
-/** Opens a sign-in for `caller`: the address of Google's page. `back` is where its browser returns. */
-export async function connect(hub: Hub, caller: Caller, back: URL): Promise<string> {
+/** Opens a sign-in for `caller`: the address of Google's page. `back` is where its browser returns, and `returnTo`
+ * where the return page sends it on: the caller's app, on its own computer. */
+export async function connect(hub: Hub, caller: Caller, back: URL, returnTo: string): Promise<string> {
   const s = mcpServers(hub);
   const named = s.get(TEAM, GOOGLE);
   if (named && named.provider === undefined) {
@@ -113,7 +114,7 @@ export async function connect(hub: Hub, caller: Caller, back: URL): Promise<stri
   return oneFor(hub, GOOGLE, async () => {
     changeGoogle(hub, (r) => {
       drop(r, "pending");
-      r.pending = { state, accountId: link.accountId, userId, authConfigId: kept.authConfigId!, startedMs: hub.clock.now(), personId };
+      r.pending = { state, accountId: link.accountId, userId, authConfigId: kept.authConfigId!, startedMs: hub.clock.now(), personId, keyId: caller.keyId, returnTo };
     });
     if (!googleServer(hub)) {
       s.put({
@@ -143,15 +144,33 @@ function drop(r: ReturnType<typeof googleRecord>, what: "pending" | "account"): 
   delete r[what];
 }
 
-export type Finished = { account: string } | { failed: string };
+export type Finished = { account: string } | { failed: string } | { notYours: true };
 const AGAIN = "Google's sign-in was cancelled or didn't finish. Try again.";
 const USED = "This sign-in link was already used, or replaced by a newer one. Start again from fleetd.";
 
-/** The person's browser came back with `state`. What happened is read from the service, never from the address. */
-export function finish(hub: Hub, state: string): Promise<Finished> {
+/** A browser came back from Google's page with `state`: where it goes on to, the starting app's own address on its
+ * computer. Nothing is read or kept here: whose browser it is isn't known until that app answers (`finish`). */
+export function returned(hub: Hub, state: string): Promise<{ to: string } | { failed: string }> {
   return oneFor(hub, GOOGLE, async () => {
     const pending = googleRecord(hub).pending;
     if (pending?.state !== state) return { failed: USED };
+    if (pending.returnTo === undefined) return { failed: BEFORE };
+    if (pending.returnedMs === undefined) changeGoogle(hub, (r) => void (r.pending!.returnedMs = hub.clock.now()));
+    return { to: pending.returnTo };
+  });
+}
+
+/** Whether `state` is the Google sign-in under way. */
+export const signingIn = (hub: Hub, state: string): boolean => googleRecord(hub).pending?.state === state;
+
+/** The device `by` says its browser came back with `state`: finished for the device that started the sign-in alone.
+ * What happened is read from the service, never from the address. */
+export function finish(hub: Hub, state: string, by: string): Promise<Finished> {
+  return oneFor(hub, GOOGLE, async () => {
+    const pending = googleRecord(hub).pending;
+    if (pending?.state !== state) return { failed: USED };
+    if (pending.keyId === undefined) return { failed: BEFORE };
+    if (pending.keyId !== by) return { notYours: true };
     const c = client(hub);
     try {
       if (hub.clock.now() - pending.startedMs > PENDING_MS) return failed(hub, pending, "This sign-in took over 15 minutes. Try again.");
@@ -333,6 +352,7 @@ export const ASK_TICK = "Ask the person to sign in to Google again in Connection
 export async function tidyGoogle(hub: Hub): Promise<void> {
   const { pending } = googleRecord(hub);
   if (pending !== undefined && hub.clock.now() - pending.startedMs > PENDING_MS) await oneFor(hub, GOOGLE, async () => void failed(hub, pending, AGAIN));
+  else if (pending !== undefined && notBack(pending, hub.clock.now())) await oneFor(hub, GOOGLE, async () => void failed(hub, pending, NOT_BACK));
   if (googleServer(hub)?.oauth?.status === "connected" && googleRecord(hub).account === undefined) signedOut(hub, "The workspace moved, and Google's sign-in didn't move with it.");
   await leave(hub);
 }

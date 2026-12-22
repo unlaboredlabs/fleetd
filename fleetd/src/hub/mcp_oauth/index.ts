@@ -21,7 +21,7 @@ import { CAP_MCP_SERVERS, nodeReady } from "../mcp_servers/tools.ts";
 import { returnState } from "../../shared/oauth_return.ts";
 import { isReturnPage } from "./sign_ins.ts";
 import * as oauth from "./oauth.ts";
-import { type Client, clientOf, due, PENDING_MS, projectOfRow, type Record_, recordText, RETRY_MS, type Row, tidy } from "./record.ts";
+import { type Client, clientOf, due, PENDING_MS, projectOfRow, type Record_, recordText, RETRY_MS, RETURN_MS, type Row, tidy } from "./record.ts";
 
 export { type Client, type Pending, PENDING_MS, projectOfRow, type Record_, RENEW_TICK_MS, type Row } from "./record.ts";
 
@@ -311,14 +311,16 @@ function boxPubOf(hub: Hub, m: string, ctx?: PushContext): Uint8Array | undefine
 }
 
 export type Started = { signIn: string } | { needsClient: string };
+/** Who opens a sign-in: its device key, and its app's own address on that computer for the browser to end on. */
+export type Starter = { by: string; returnTo: string };
 
 /**
  * Opens a sign-in for a saved HTTP or SSE server of a project: where it signs in, which client (the one it signed in
  * with before, the person's own, or one fleetd registers now for `redirect`), and the sign-in page to open; `via`, the
- * workspace's address fleetd's return page forwards to when the client's redirect is that page. Errors are for the
- * person.
+ * workspace's address fleetd's return page forwards to when the client's redirect is that page; `starter`, the device
+ * that opens it and where its app listens, as only that device finishes it (`finish`). Errors are for the person.
  */
-export async function start(hub: Hub, server: McpServer, redirect: string, own?: { id: string; secret?: string }, via?: string): Promise<Started> {
+export async function start(hub: Hub, server: McpServer, redirect: string, own?: { id: string; secret?: string }, via?: string, starter?: Starter): Promise<Started> {
   const at = urlOf(server);
   if (!at) throw new Error("only a server reached by URL signs in");
   const found = await oauth.discover(at[0], at[1]);
@@ -372,7 +374,7 @@ export async function start(hub: Hub, server: McpServer, redirect: string, own?:
   return oneFor(hub, server.name, async () => {
     const row: Row = getRow(hub, server.scope, server.name) ?? { scope: server.scope, name: server.name, record: {} };
     const ownId = client.registered ? undefined : client.clientId;
-    row.record.pending = { client, verifier, startedMs: hub.clock.now() };
+    row.record.pending = { client, verifier, startedMs: hub.clock.now(), ...starter };
     row.state = st;
     putRow(hub, row);
     show(hub, row, (o) => {
@@ -385,19 +387,52 @@ export async function start(hub: Hub, server: McpServer, redirect: string, own?:
   });
 }
 
-export type Finished = { connected: string; onMachine: boolean } | { failed: string; name?: string };
+export type Finished = { connected: string; onMachine: boolean } | { failed: string; name?: string } | { unknown: true } | { notYours: true };
 
-/** The service sent the browser back with `state` and a `code`, or an `error`: trades the code for the tokens. */
-export async function finish(hub: Hub, st: string, code: string | undefined, error: string | undefined): Promise<Finished> {
+const USED = "This sign-in link was already used, or replaced by a newer one. Start the sign-in again from fleetd.";
+/** A sign-in opened by a fleetd from before sign-ins ended on the device that started them. */
+export const BEFORE = "This sign-in was started by an older fleetd. Start it again from fleetd.";
+export const NOT_BACK = "The sign-in didn't finish: its browser has to be on the device that started it. Start it again.";
+
+export type Returned = { to: string } | { failed: string };
+
+/**
+ * The service sent a browser back with `st`: where it goes on to, the starting app's own address on its computer.
+ * Nothing is traded here: whose browser it is isn't known until that app answers with its key (`finish`).
+ */
+export async function returned(hub: Hub, st: string): Promise<Returned> {
   let initial: Row | undefined;
   try {
     initial = byState(hub, st);
   } catch (e) {
     return { failed: `The workspace can't read its sign-ins: ${(e as Error).message}` };
   }
-  if (!initial) {
-    return { failed: "This sign-in link was already used, or replaced by a newer one. Start the sign-in again from fleetd." };
+  if (!initial) return { failed: USED };
+  return oneFor(hub, initial.name, async () => {
+    const row = byState(hub, st);
+    const pending = row?.record.pending;
+    if (!row || !pending) return { failed: USED };
+    if (pending.returnTo === undefined) return { failed: BEFORE };
+    if (pending.returnedMs === undefined) {
+      pending.returnedMs = hub.clock.now();
+      putRow(hub, row);
+    }
+    return { to: pending.returnTo };
+  });
+}
+
+/**
+ * The device `by` says the service sent its browser back with `st` and a `code`, or an `error`: trades the code for
+ * the tokens, for the device that started the sign-in alone. Any other changes nothing.
+ */
+export async function finish(hub: Hub, st: string, code: string | undefined, error: string | undefined, by: string): Promise<Finished> {
+  let initial: Row | undefined;
+  try {
+    initial = byState(hub, st);
+  } catch (e) {
+    return { failed: `The workspace can't read its sign-ins: ${(e as Error).message}` };
   }
+  if (!initial) return { unknown: true };
   return oneFor(hub, initial.name, async () => {
     let row: Row | undefined;
     try {
@@ -405,9 +440,9 @@ export async function finish(hub: Hub, st: string, code: string | undefined, err
     } catch (e) {
       return { failed: `The workspace can't read its sign-ins: ${(e as Error).message}` };
     }
-    if (!row) {
-      return { failed: "This sign-in link was already used, or replaced by a newer one. Start the sign-in again from fleetd." };
-    }
+    if (!row) return { failed: USED };
+    if (row.record.pending !== undefined && row.record.pending.by === undefined) return { failed: BEFORE, name: row.name };
+    if (row.record.pending !== undefined && row.record.pending.by !== by) return { notYours: true };
     const name = row.name;
     try {
       return { connected: name, onMachine: await exchange(hub, row, code, error) };
@@ -832,8 +867,12 @@ export async function renewDue(hub: Hub): Promise<void> {
   });
 }
 
+/** Its browser came back from the service and the device that started it didn't answer: its app is closed, or the
+ * browser is someone else's. */
+export const notBack = (pending: { returnedMs?: number }, at: number): boolean => pending.returnedMs !== undefined && at - pending.returnedMs > RETURN_MS;
+
 function rowNeedsWork(hub: Hub, row: Row, at: number, ctx: PushContext): boolean {
-  if (row.record.pending && at - row.record.pending.startedMs > PENDING_MS) return true;
+  if (row.record.pending && (at - row.record.pending.startedMs > PENDING_MS || notBack(row.record.pending, at))) return true;
   if (!row.access) {
     const server = ctx.servers?.get(serverMapKey(row.scope, row.name)) ?? mcpServers(hub).get(row.scope, row.name);
     return (server?.headers ?? []).some((v) => isToken("header", v.name));
@@ -849,13 +888,14 @@ function rowNeedsWork(hub: Hub, row: Row, at: number, ctx: PushContext): boolean
 
 async function renewOne(hub: Hub, row: Row, ctx?: PushContext): Promise<void> {
   const at = hub.clock.now();
-  if (row.record.pending && at - row.record.pending.startedMs > PENDING_MS) {
+  if (row.record.pending && (at - row.record.pending.startedMs > PENDING_MS || notBack(row.record.pending, at))) {
+    const problem = notBack(row.record.pending, at) ? NOT_BACK : "The sign-in wasn't finished within 15 minutes. Start it again.";
     delete row.record.pending;
     delete row.state;
     putRow(hub, row);
     show(hub, row, (o) => {
       o.signingIn = false;
-      o.problem = "The sign-in wasn't finished within 15 minutes. Start it again.";
+      o.problem = problem;
     });
   }
   if (!row.access) {

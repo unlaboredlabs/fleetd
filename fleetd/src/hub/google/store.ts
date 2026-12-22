@@ -12,7 +12,20 @@ export type GoogleKept = {
   authConfigId: string;
   session?: string;
 };
-export type GooglePending = { state: string; accountId: string; userId: string; authConfigId: string; startedMs: number; personId: string };
+export type GooglePending = {
+  state: string;
+  accountId: string;
+  userId: string;
+  authConfigId: string;
+  startedMs: number;
+  personId: string;
+  /** The device key that started it: only that device finishes it. */
+  keyId?: string;
+  /** Where the return page sends the browser on: the starting app's own address on its computer. */
+  returnTo?: string;
+  /** When the browser first came back from Google's page. */
+  returnedMs?: number;
+};
 export type GoogleRecord = {
   /** This workspace, as the service is told of it: random, and nothing else's name. */
   workspace: string;

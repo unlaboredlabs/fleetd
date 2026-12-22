@@ -13,6 +13,7 @@ import type { Cloud } from "./cloud";
 import type { PresenceSetting } from "./presence";
 import { cancelGithubApp, createGithubApp } from "./github";
 import { cancelGithubConnect, connectGithub } from "./githubConnect";
+import { signInReturn } from "./signInReturn";
 import { submitClaudeAccount, submitGoogleKey, submitMcpOauthClient, submitMcpServer, submitOnePassword, submitProjectEnv, submitSandboxKey, submitSecret, submitBrowserProxy } from "./secret";
 import { applyMenuState } from "./menuState";
 import { authorizer, copyVaultField, revealVaultItem, saveVaultItem, unlockVault } from "./vault";
@@ -128,6 +129,7 @@ export const registerIpc = (
     cancelGithubApp();
     cancelGithubConnect();
   });
+  handle(IPC.signInReturn, (_event, id) => signInReturn(call(id)));
   handle(IPC.githubConnect, (_event, id) =>
     connectGithub(call(id), async (url) => {
       const checked = externalUrl(url);

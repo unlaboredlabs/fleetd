@@ -46,6 +46,8 @@ const google = (oauth: Partial<NonNullable<McpServer["oauth"]>>, more: Partial<M
   ...more,
 });
 const signedIn = { signedInAt: AT, account: "sam@example.com" };
+const APP = "http://127.0.0.1:53111/r/one";
+let connectInput: unknown;
 
 beforeEach(() => {
   host = document.createElement("div");
@@ -59,6 +61,7 @@ beforeEach(() => {
       opened.push(url);
       return Promise.resolve({ ok: true });
     },
+    signInReturn: () => Promise.resolve(APP),
     secret: {
       googleKey: (_hub: string, request: { key: string }) => {
         keys.push(request);
@@ -79,8 +82,9 @@ const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
 let listener: (frame: HubFrame) => void = () => undefined;
 const render = async () => {
   const hub: HubApi = {
-    call: (tool) => {
+    call: (tool, input) => {
       calls.push(tool);
+      if (tool === "google_connect") connectInput = input;
       if (tool === "hub_info") return Promise.resolve({ ok: true, output: { version: "1", protocol: 1, busy: [], admin } });
       if (tool === "mcp_servers_get") return Promise.resolve({ ok: true, output: { global: team, project: [], projects: [], google: { available: true, needsKey } } });
       if (tool === "google_connect") return Promise.resolve({ ok: true, output: { url: GOOGLE_URL } });
@@ -149,6 +153,8 @@ it("opens Google only from the step that says what bots get and who the connecti
   expect(opened).toEqual([]);
   await click(button("Continue to Google"));
   expect(calls).toContain("google_connect");
+  // The app's own address goes with it: the browser ends there, and only this device finishes the sign-in.
+  expect(connectInput).toMatchObject({ returnTo: APP });
   expect(opened).toEqual([GOOGLE_URL]);
   expect(step()).toBe("waiting");
 });

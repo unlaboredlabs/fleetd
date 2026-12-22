@@ -119,6 +119,7 @@ const api: FleetdApi = {
     connect: (hub) => ipcRenderer.invoke(IPC.githubConnect, hub) as Promise<CallOutcome>,
     cancel: () => ipcRenderer.invoke(IPC.githubAppCancel) as Promise<void>,
   },
+  signInReturn: (hub) => ipcRenderer.invoke(IPC.signInReturn, hub) as Promise<string | null>,
   openExternal: (url) => ipcRenderer.invoke(IPC.openExternal, url) as Promise<OpenOutcome>,
   files: {
     open: (hub, request) => ipcRenderer.invoke(IPC.fileOpen, hub, request) as Promise<OpenOutcome>,

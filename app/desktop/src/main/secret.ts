@@ -101,6 +101,7 @@ export const submitMcpOauthClient = async (
     scope: request.scope,
     name: request.name,
     ...(request.hubUrl === undefined ? {} : { hubUrl: request.hubUrl }),
+    ...(request.returnTo === undefined ? {} : { returnTo: request.returnTo }),
     client: { clientId: request.clientId.trim(), ...(sealedSecret === undefined ? {} : { sealedSecret }) },
   });
 };
