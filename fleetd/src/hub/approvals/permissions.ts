@@ -169,7 +169,7 @@ async function raise(a: Approvals, project: ProjectRef, machine: string, threadI
   const proposing = tool === PROJECT_PROPOSE_TOOL;
   const before = proposing ? answeredBefore(a, project, threadId, prompt.requestId) : undefined;
   if (before) {
-    await answerByRule(a, machine, threadId, prompt, before);
+    await answerByRule(a, project, machine, threadId, prompt, before);
     return;
   }
   // The integrations policy first, for an MCP server's tool; then the project's own rules (its confirm step, its bridge,
@@ -524,6 +524,15 @@ export function settleProposal(a: Pick<Approvals, "quietly" | "changeFrom" | "no
       r.state = why === undefined ? "ran" : "failed";
       if (why !== undefined) r.evidence = clip(why, 2000);
       r.finishedAt = at;
+    }),
+  );
+}
+
+/** Where an approved bot really went, as its card's fields, when that isn't the place the card named. */
+export function proposalPlaced(a: Pick<Approvals, "quietly" | "changeFrom">, requestId: string, input: string): void {
+  a.quietly(() =>
+    a.changeFrom(requestId, "approved", (r) => {
+      if (r.permission?.preview) r.permission.preview.input = input;
     }),
   );
 }

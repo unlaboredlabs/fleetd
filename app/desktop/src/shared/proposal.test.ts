@@ -6,7 +6,12 @@ const ID = "6b1f0c2e-4d7a-4e19-9c3b-000000000009";
 const preview = (input: Record<string, unknown>, more: Record<string, unknown> = {}) => ({ server: "fleetd", tool: "project_propose", action: "write" as const, title: "Create the bot", input: JSON.stringify(input, null, 2), ...more });
 const garden = { machineId: "devbox", path: "/home/dev/fleetd/projects/garden", repo: null, title: "Garden" };
 const card = (state: string, shown = preview({ ...garden, projectId: ID })): ChatItem =>
-  ({ kind: "command_approval", requestId: "Q1", machineId: "devbox", state, permission: { threadId: "t", requestId: "p", toolName: "mcp__fleetd__project_propose", summary: "", preview: shown } }) as ChatItem;
+  ({ kind: "command_approval", requestId: "Q1", machineId: "devbox", state, permission: { threadId: "t", requestId: "p", toolName: "mcp__fleetd__project_propose", summary: "", preview: shown } });
+const read = (input: Record<string, unknown>) => {
+  const made = proposal(preview(input));
+  if (made === undefined) throw new Error("not a proposal");
+  return made;
+};
 
 describe("a proposed bot's card", () => {
   it("reads the reserved id, and none from an older hub", () => {
@@ -56,12 +61,12 @@ describe("a proposed bot's card", () => {
   });
 
   it("names the bot in the chats list", () => {
-    expect(botLine(proposal(preview(garden))!)).toBe("New bot: Garden");
+    expect(botLine(read(garden))).toBe("New bot: Garden");
   });
 
   it("lists all that will be made, with no empty facts", () => {
-    const made = proposal(preview({ ...garden, projectId: ID }))!;
-    expect(botDetails(made, "Devbox").map((r) => [r.label, r.value])).toEqual([["Name", "Garden"], ["Folder", garden.path], ["Computer", "Devbox"], ["Open to", "Everyone in this workspace"]]);
-    expect(botDetails({ ...made, repo: "acme/shop" }, "Devbox", "No space.").map((r) => r.label)).toEqual(["Name", "Repository", "Folder", "Computer", "Open to", "Problem"]);
+    const made = read({ ...garden, projectId: ID });
+    expect(botDetails(made, "Devbox", "waiting").map((r) => [r.label, r.value])).toEqual([["Name", "Garden"], ["Folder", garden.path], ["Starts on", "Devbox"], ["Open to", "Everyone in this workspace"]]);
+    expect(botDetails({ ...made, repo: "acme/shop" }, "Devbox", "failed", "No space.").map((r) => r.label)).toEqual(["Name", "Repository", "Folder", "Computer", "Open to", "Problem"]);
   });
 });

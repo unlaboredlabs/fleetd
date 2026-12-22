@@ -6,7 +6,7 @@ import type { Hub } from "../api/hub.ts";
 import type { Caller } from "../api/registry.ts";
 import { approvals } from "../approvals/index.ts";
 import { PROJECT_PROPOSE_TOOL } from "../approvals/names.ts";
-import { directProposal, proposalPending, settleProposal } from "../approvals/permissions.ts";
+import { directProposal, proposalPending, proposalPlaced, settleProposal } from "../approvals/permissions.ts";
 import type { ProposalApprover } from "../approvals/ports.ts";
 import { executors } from "../executor/index.ts";
 import { clipUtf16, sortedValue } from "../integrations/policy.ts";
@@ -118,7 +118,8 @@ export function settleInterrupted(hub: Hub): void {
       card = shownOf(JSON.parse(r.permission.preview?.input ?? ""));
     } catch {}
     if (card?.projectId === undefined) continue;
-    const there = store(hub).projectExists({ machineId: card.machineId, projectId: card.projectId });
+    const { projectId } = card;
+    const there = store(hub).projectsList().some((p) => p.projectId === projectId);
     settleProposal(a, r.requestId, there ? undefined : card.repo === null ? "fleetd restarted before it was made." : `fleetd restarted while cloning ${card.repo}.`);
   }
 }
@@ -139,8 +140,9 @@ export const interrupted = (title: string, repo: string, path: string) =>
   `project_propose: the workspace restarted while cloning ${repo} into ${path}, so the bot ${title} was not created. Tell the person: they can add it with New bot in the app, where a clone that finished on the machine is added as it is.`;
 
 /**
- * A person approved the card showing `shown`: the project is made as their own `project_add` makes it, at the folder
- * the card named. A string is why it was not made, its first line in the
+ * A person approved the card showing `shown`: the project is made as their own `project_add` makes it, on the machine
+ * and at the folder the card named. With that machine offline it is made where a new bot is placed then, and the card
+ * says where. A string is why it was not made, its first line in the
  * person's words and the rest for the lead. The request ends when the bot does: made, or not (its clone failed). A card approved twice (its answer undelivered) makes one.
  */
 export async function make(hub: Hub, project: ProjectRef, shown: unknown, by: ProposalApprover, requestId: string): Promise<string | undefined> {
@@ -159,9 +161,14 @@ export async function make(hub: Hub, project: ProjectRef, shown: unknown, by: Pr
     // What no call came back for (a turn that ended first) is not kept for ever.
     if (state.outcomes.length > 50) state.outcomes.shift();
   };
+  // The card names where the bot really is from then on.
+  const placed = (at: { machineId: MachineId; path: string }) => {
+    if (at.machineId !== card.machineId || at.path !== path) proposalPlaced(approvals(hub), requestId, preview({ ...card, machineId: at.machineId, path: at.path }).input);
+  };
   try {
     if (repo === null) {
       const out = await add(hub, keyFor(by), keepMachine ? { create: true, title, path, machineId: card.machineId } : { create: true, title }, undefined, projectId);
+      placed(out);
       settleProposal(approvals(hub), requestId);
       done({ created: true, projectId: out.projectId, title, path: out.path, next: `${title} is a bot now, at ${out.path}, in everyone's list of bots; ${LEAD}.` });
       return undefined;
@@ -184,6 +191,7 @@ export async function make(hub: Hub, project: ProjectRef, shown: unknown, by: Pr
       },
     };
     const out = await add(hub, keyFor(by), keepMachine ? { url: repo, title, dest: path, machineId: card.machineId } : { url: repo, title }, end, projectId);
+    placed(out);
     addId = out.addId;
     if (!ended && addId !== undefined) {
       hub.db.conn

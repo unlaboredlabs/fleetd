@@ -13,14 +13,14 @@ export const settle = () => Bun.sleep(5);
 export type Answer = (call: SessionCall) => SessionReplyFrame["result"] | undefined;
 
 /** devbox's node, listing `caps`: answers each call with `answer`, else the defaults below, and records them. */
-export async function node(k: { hub: Hub }, caps: string[], answer: Answer = () => undefined) {
-  store(k.hub).machineUpsert({ machineId: "devbox", name: "devbox", nodeVersion: "1", status: "online", lastSeenAt: AT });
+export async function node(k: { hub: Hub }, caps: string[], answer: Answer = () => undefined, machineId = "devbox") {
+  store(k.hub).machineUpsert({ machineId, name: machineId, nodeVersion: "1", status: "online", lastSeenAt: AT });
   const ex = executors(k.hub);
   const calls: SessionCall[] = [];
   // Each folder made, and whether git init ran in it.
   const made = new Map<string, boolean>();
   let seq = 1;
-  const event = (e: unknown) => ex.handleFrame("devbox", { t: "machine_event", seq: ++seq, at: AT, event: e as never });
+  const event = (e: unknown) => ex.handleFrame(machineId, { t: "machine_event", seq: ++seq, at: AT, event: e as never });
   const defaults = (call: SessionCall): SessionReplyFrame["result"] => {
     switch (call.op) {
       case "repo_scan":
@@ -43,16 +43,16 @@ export async function node(k: { hub: Hub }, caps: string[], answer: Answer = () 
         return { ok: { kind: "done" } };
     }
   };
-  ex.attach("devbox", {
+  ex.attach(machineId, {
     linkId: 1,
     send(frame) {
       if (frame.call.op !== "subscribe") calls.push(frame.call);
-      queueMicrotask(() => ex.handleFrame("devbox", { t: "session_reply", id: frame.id, result: answer(frame.call) ?? defaults(frame.call) }));
+      queueMicrotask(() => ex.handleFrame(machineId, { t: "session_reply", id: frame.id, result: answer(frame.call) ?? defaults(frame.call) }));
     },
   });
-  await ex.awaitLive("devbox");
+  await ex.awaitLive(machineId);
   event({ type: "snapshot", projects: [], sessions: [] });
-  (link(k.hub) as unknown as { capabilities: Map<string, Set<string>> }).capabilities.set("devbox", new Set(caps));
+  (link(k.hub) as unknown as { capabilities: Map<string, Set<string>> }).capabilities.set(machineId, new Set(caps));
   await settle();
   return { calls, made, event };
 }

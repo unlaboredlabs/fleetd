@@ -293,6 +293,7 @@ export function repoGate(m: MachineId, connected: boolean, capable: boolean): Pr
 /** Why a bot was not made, for the person looking at its card: no path, no command, no machine's own words. */
 export function proposalFailure(code: string, message: string, repo: GitHubRepo | null): string {
   if (/no space left|disk is full/iu.test(message)) return "The computer is out of disk space.";
+  if (code === "no_worker" || /no computer is online/iu.test(message)) return "No computer is online.";
   if (code === "machine_offline" || /link dropped/iu.test(message)) return "The computer went offline.";
   if (code === "dest_exists" || /\balready (?:exists|holds|has|is)\b/u.test(message)) return "Its folder is already taken.";
   if (repo === null) return "Its folder couldn't be made.";

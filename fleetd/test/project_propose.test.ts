@@ -13,6 +13,7 @@ import { start as startLeadArea } from "../src/hub/project_lead/loops.ts";
 import { clones } from "../src/hub/projects/add.ts";
 import { registerLeadCalls } from "../src/hub/projects/calls.ts";
 import { PEOPLE_ONLY } from "../src/hub/projects/people_only.ts";
+import { executors } from "../src/hub/executor/index.ts";
 import { settleInterrupted } from "../src/hub/projects/propose.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import type { ChatItem, HumanRequest, ToolPreview } from "../src/shared/contracts.ts";
@@ -191,6 +192,42 @@ test("a repo's card is approved while it clones, with the clone's id the bot's, 
     expect(store(k.hub).projectsList().find((p) => p.title === "Billing")?.projectId).toBe(id);
     const progress = events(k.hub).page(0, ["project.clone_progress", "project.added"]).events.map((e) => (e.data as { addId?: string }).addId);
     expect(new Set(progress.filter((x) => x !== undefined))).toEqual(new Set([id]));
+  } finally {
+    k.hub.shutdown.abort();
+  }
+});
+
+test("with the card's machine gone the bot is made where a new one is placed then, and the card says where", async () => {
+  for (const url of [undefined, "acme/billing"]) {
+    const k = await rig(cloned);
+    try {
+      const { card } = await k.prompt("p-1", { title: "Billing", ...(url === undefined ? {} : { url }) });
+      expect(shown(card)?.machineId).toBe("devbox");
+      const roots = { ok: { kind: "repos", cloneRoot: "/srv/src", repos: [], projectsRoot: "/srv/bots" } } as const;
+      await node(k, ["repos", "folder_make"], (call) => (call.op === "repo_scan" ? (roots as never) : cloned(call)), "attic");
+      executors(k.hub).detach("devbox");
+      await k.tap(ada, card!.requestId, "approve");
+      for (let i = 0; i < 100 && k.a.get(card!.requestId)?.state === "approved"; i++) await settle();
+      const now = k.a.get(card!.requestId);
+      expect(now?.state).toBe("ran");
+      const { projectId, title } = shown(card)!;
+      expect(shown(now)).toEqual({ projectId, title, repo: url, machineId: "attic", path: url === undefined ? "/srv/bots/billing" : "/srv/src/billing" });
+      expect(store(k.hub).projectsList().find((p) => p.projectId === projectId)).toMatchObject({ machineId: "attic", workspaceRoot: shown(now)?.path });
+    } finally {
+      k.hub.shutdown.abort();
+    }
+  }
+});
+
+test("with no machine left to take it, the card says the bot was not made", async () => {
+  const k = await rig();
+  try {
+    const { card } = await k.prompt("p-1", { title: "Garden" });
+    executors(k.hub).detach("devbox");
+    await k.tap(ada, card!.requestId, "approve");
+    const failed = k.a.get(card!.requestId);
+    expect([failed?.state, failed?.evidence?.split("\n")[0]]).toEqual(["failed", "No computer is online."]);
+    expect(k.made()).toEqual([]);
   } finally {
     k.hub.shutdown.abort();
   }
