@@ -225,3 +225,162 @@ test("a custom connection's tool asks only when its name says send, share, delet
   expect(launchRules([crm, marked])).toEqual({ allowed: ["mcp__crm", "mcp__wiki__list_pages"], disallowed: [] });
   expect(verdict("mcp__wiki__update_page", { text: "hi" }, [marked], false)).toHaveProperty("ask");
 });
+
+test("a custom connection's tool is judged by its verb, not by a thing its name mentions", () => {
+  const custom = { name: "crm", scope: { kind: "global" }, enabled: true, roles: { lead: true, writers: true, reviewers: true }, transport: { type: "http", url: "https://mcp.example/mcp" } } as unknown as McpServer;
+  /** What a call gets on a bot set to Always or When unsure: the action it asks for, or "runs". */
+  const asking = (tool: string, input: unknown = { text: "hi" }) => {
+    const v = verdict(`mcp__crm__${tool}`, input, [custom], true);
+    return v === undefined ? "none" : "allow" in v ? "runs" : "ask" in v ? v.ask.action : v.block;
+  };
+  const table: [string, string][] = [
+    // The verb sends, shares, deletes or spends.
+    ["send_message", "send"],
+    ["message_user", "send"],
+    ["email_customer", "send"],
+    ["share_file", "share"],
+    ["delete_note", "delete"],
+    ["buy_ticket", "spend"],
+    ["book_table", "spend"],
+    ["messages_send", "send"],
+    ["find_and_delete_messages", "delete"],
+    // The word is only the thing the tool reads or writes.
+    ["message_history", "runs"],
+    ["get_message_history", "runs"],
+    ["list_messages", "runs"],
+    ["create_ticket", "runs"],
+    ["update_ticket", "runs"],
+    ["update_email_template", "runs"],
+    ["search_posts", "runs"],
+    ["get_post", "runs"],
+    ["read_post", "runs"],
+    ["get_share_link", "runs"],
+    ["list_payments", "runs"],
+    ["get_booking", "runs"],
+    ["email_templates", "runs"],
+    ["email_report", "runs"],
+    // Making a message or an email sends it, when that is what the name ends on.
+    ["create_message", "send"],
+    ["add_message", "send"],
+    ["new_message", "send"],
+    ["write_email", "send"],
+    ["create_email", "send"],
+    ["schedule_email", "send"],
+    ["create_message_template", "runs"],
+    ["create_email_template", "runs"],
+    ["add_message_reaction", "runs"],
+    ["update_message", "runs"],
+    // Making a payment or a charge, or placing an order, moves money; other records with such a name don't.
+    ["create_payment", "spend"],
+    ["make_payment", "spend"],
+    ["submit_payment", "spend"],
+    ["create_charge", "spend"],
+    ["add_charge", "spend"],
+    ["place_order", "spend"],
+    ["submit_order", "spend"],
+    ["pay_invoice", "spend"],
+    ["get_or_create_payment", "spend"],
+    ["create_order", "runs"],
+    ["create_subscription", "runs"],
+    ["create_invoice", "runs"],
+    ["create_booking", "runs"],
+    ["update_payment", "runs"],
+    ["get_payment", "runs"],
+    // Slack.
+    ["slack_post_message", "send"],
+    ["slack_reply_to_thread", "send"],
+    ["slack_send_message", "send"],
+    ["slack_schedule_message", "send"],
+    ["conversations_add_message", "send"],
+    ["slack_list_channels", "runs"],
+    ["slack_get_channel_history", "runs"],
+    ["slack_get_thread_replies", "runs"],
+    ["slack_add_reaction", "runs"],
+    ["slack_search_public_and_private", "runs"],
+    ["conversations_history", "runs"],
+    ["conversations_search_messages", "runs"],
+    // Linear.
+    ["list_issues", "runs"],
+    ["get_issue", "runs"],
+    ["create_issue", "runs"],
+    ["update_issue", "runs"],
+    ["create_comment", "runs"],
+    ["list_issue_statuses", "runs"],
+    ["search_documentation", "runs"],
+    // Notion.
+    ["notion-search", "runs"],
+    ["notion-fetch", "runs"],
+    ["notion-create-pages", "runs"],
+    ["notion-update-page", "runs"],
+    ["notion-move-pages", "runs"],
+    ["notion-create-comment", "runs"],
+    ["notion-get-users", "runs"],
+    ["API-retrieve-a-page", "runs"],
+    ["API-patch-page", "runs"],
+    ["API-delete-a-block", "delete"],
+    // GitHub.
+    ["create_pull_request", "runs"],
+    ["merge_pull_request", "runs"],
+    ["add_issue_comment", "runs"],
+    ["create_or_update_file", "runs"],
+    ["push_files", "runs"],
+    ["get_file_contents", "runs"],
+    ["list_notifications", "runs"],
+    ["manage_notification_subscription", "runs"],
+    ["delete_file", "delete"],
+    ["delete_workflow_run_logs", "delete"],
+    // Stripe.
+    ["create_customer", "runs"],
+    ["create_payment_link", "runs"],
+    ["finalize_invoice", "runs"],
+    ["create_refund", "runs"],
+    ["list_payment_intents", "runs"],
+    ["list_subscriptions", "runs"],
+    ["update_subscription", "runs"],
+    ["cancel_subscription", "runs"],
+    ["retrieve_balance", "runs"],
+    // Jira.
+    ["jira_search", "runs"],
+    ["jira_get_issue", "runs"],
+    ["jira_create_issue", "runs"],
+    ["jira_update_issue", "runs"],
+    ["jira_add_comment", "runs"],
+    ["jira_transition_issue", "runs"],
+    ["jira_delete_issue", "delete"],
+    ["jira_remove_issue_link", "delete"],
+    ["createJiraIssue", "runs"],
+    ["addCommentToJiraIssue", "runs"],
+    ["searchJiraIssuesUsingJql", "runs"],
+  ];
+  for (const [tool, does] of table) expect([tool, asking(tool)]).toEqual([tool, does]);
+  // A gateway's call is judged by the verb of the tool it runs.
+  expect(asking("call_tool", { name: "message_history", arguments: {} })).toBe("runs");
+  expect(asking("call_tool", { name: "create_ticket", arguments: {} })).toBe("runs");
+  expect(asking("call_tool", { name: "message_user", arguments: {} })).toBe("send");
+  // On Never all of them run, as ever.
+  for (const [tool] of table) expect([tool, verdict(`mcp__crm__${tool}`, { text: "hi" }, [custom])]).toEqual([tool, { allow: true }]);
+
+  // A connection with its reads marked keeps the stricter rule, where a thing in the name is enough: only a ticket
+  // is no longer money by itself, anywhere.
+  const marked = { ...custom, name: "desk", integration: { readTools: [] } } as McpServer;
+  const named = (tool: string) => {
+    const v = verdict(`mcp__desk__${tool}`, { text: "hi" }, [marked], true);
+    return v === undefined ? "none" : "allow" in v ? "runs" : "ask" in v ? v.ask.action : v.block;
+  };
+  const kept: [string, string][] = [
+    ["message_history", "send"],
+    ["update_email_template", "send"],
+    ["get_post", "send"],
+    ["get_share_link", "share"],
+    ["create_payment", "spend"],
+    ["create_order", "spend"],
+    ["update_subscription", "spend"],
+    ["buy_ticket", "spend"],
+    ["book_ticket", "spend"],
+    ["create_ticket", "write"],
+    ["update_ticket", "write"],
+    ["close_ticket", "write"],
+    ["get_ticket", "runs"],
+  ];
+  for (const [tool, does] of kept) expect([tool, named(tool)]).toEqual([tool, does]);
+});

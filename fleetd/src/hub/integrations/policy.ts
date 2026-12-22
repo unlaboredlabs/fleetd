@@ -6,7 +6,8 @@
 //
 // A custom connection (a server saved without `integration`, as the Custom MCP form saves every one) has no list of
 // reads and none of these rules: for a bot whose "Ask me before it acts" is Never all its tools run unasked, and for
-// one on Always or When unsure only a tool whose name says it sends, shares, deletes or spends asks (D2044).
+// one on Always or When unsure only a tool whose name says it sends, shares, deletes or spends asks (D2044), and
+// says it by its verb: a message, a payment or a share link the name only mentions is no reason to ask.
 import type { McpServer, ToolAction, ToolPolicy, ToolPreview } from "../../shared/contracts.ts";
 import { redact } from "../../shared/redact.ts";
 import { GOOGLE_TOOLS, googleAction, googleAsks, googlePolicy } from "../google/tools.ts";
@@ -97,7 +98,7 @@ const TRADED_NOUNS = new Set(["order", "orders", "share", "shares", "position", 
 const ACCOUNT_VERBS = new Set(["create", "open", "new"]);
 const ACCOUNT_NOUNS = new Set(["account", "accounts"]);
 const SPEND = new Set(["pay", "payment", "payments", "purchase", "buy", "checkout", "charge", "book", "reserve", "subscribe", "rent"]);
-const SPENT = new Set(["order", "orders", "booking", "bookings", "reservation", "reservations", "ticket", "tickets", "subscription"]);
+const SPENT = new Set(["order", "orders", "booking", "bookings", "reservation", "reservations", "subscription"]);
 const READS = new Set(["get", "list", "search", "find", "read", "show", "fetch", "view", "lookup", "query", "describe", "track", "status", "cancel"]);
 const READ_ONLY = new Set(["get", "list", "search", "find", "read", "show", "fetch", "view", "lookup", "describe", "status", "count"]);
 const ACTS = new Set([
@@ -205,6 +206,41 @@ function guessWords(w: string[]): ToolAction {
 /** What an unknown tool would do, from its name. */
 export function guess(tool: string): ToolAction {
   return guessWords(words(tool));
+}
+
+const WHO = set("user users member members channel channels team teams group groups contact contacts customer customers client clients person people everyone all to");
+const WRITES = set("create add new write schedule");
+const WRITTEN = set("message email");
+const PAYS = set("create make place submit new add");
+const PAID = set("payment charge");
+const ORDERS = set("place submit");
+const JOINS = set("and or");
+
+/**
+ * What a tool's verb says it does, whatever things its name mentions: the first verb of the name decides
+ * (`send_message` sends; `get_post`, `list_payments` and `create_ticket` don't), and the first after an `and` or `or`
+ * too. `message` and `email` are verbs only before who they go to (`message_user`, not `message_history`). What a
+ * making verb makes counts only as the name's last word, and only where the name then plainly sends or moves money: a
+ * message or an email (`create_message`, not `create_message_template`), a payment or a charge (`create_payment`, not
+ * `create_payment_link`), and an order placed or submitted (`place_order`, not `create_order`).
+ */
+function verbWords(w: string[]): ToolAction {
+  const last = w[w.length - 1] ?? "";
+  let led = false;
+  for (let i = 0; i < w.length; i++) {
+    const x = w[i] as string;
+    if (JOINS.has(x)) led = false;
+    else if (led) continue;
+    else if (WRITTEN.has(x) && WHO.has(w[i + 1] ?? "")) return "send";
+    else if (WRITES.has(x) && WRITTEN.has(last)) return "send";
+    else if (PAYS.has(x) && (PAID.has(last) || (ORDERS.has(x) && last === "order"))) return "spend";
+    else if (ACTS.has(x)) {
+      const act = guessWords([x]);
+      if (act !== "write") return act;
+      led = true;
+    } else if (READS.has(x) || READ_ONLY.has(x)) led = true;
+  }
+  return "write";
 }
 
 const readsWords = (w: string[]) => hasAny(w, READ_ONLY) && !hasAny(w, ACTS);
@@ -384,14 +420,15 @@ export function customGateway(toolName: string, servers: McpServer[]): boolean {
 }
 
 /**
- * What a custom connection's call asks for, on a bot whose setting asks: its name's send, share, delete or spend, a
- * gateway's by the tool it runs. Undefined for every other name, a read's and an unknown one's alike, which runs.
+ * What a custom connection's call asks for, on a bot whose setting asks: its verb's send, share, delete or spend
+ * (`verbWords`), a gateway's by the tool it runs. Undefined for every other name, a read's and an unknown one's alike, which
+ * runs.
  */
 function customAsks(tool: string, input: unknown): ToolAction | undefined {
   if (namedReads(tool, input)) return undefined;
   const inner = called(tool, input);
-  const innerAct = inner !== undefined ? guess(inner) : "write";
-  const act = innerAct !== "write" ? innerAct : guess(tool);
+  const innerAct = inner !== undefined ? verbWords(words(inner)) : "write";
+  const act = innerAct !== "write" ? innerAct : verbWords(words(tool));
   return act === "write" ? undefined : act;
 }
 
