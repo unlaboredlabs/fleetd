@@ -196,6 +196,18 @@ export const IPC = {
    * port and calls github_connect; `cancelled` when the person stops waiting.
    */
   githubConnect: "github:connect",
+  /**
+   * invoke() → string | null. An address of this app's on 127.0.0.1 for one sign-in to a connected service to end on
+   * (main/signInReturn.ts): the page passes it to mcp_oauth_start or google_connect as returnTo, and main finishes the
+   * sign-in with oauth_finish once the browser reaches it. Null when nothing can listen there.
+   */
+  signInReturn: "sign-in:return",
+  /**
+   * invoke(returnTo | null, url) → OpenOutcome. Opens a sign-in's page in the browser: through this app's own address,
+   * good once, when the sign-in ends on `returnTo` (main/signInReturn.ts), so that only the browser opened here
+   * finishes it; else `url` itself.
+   */
+  signInOpen: "sign-in:open",
   /** invoke(ClaudeAccountRequest) → CallOutcome. Main seals a Claude key or token to each machine's key, then calls claude_hub_api_set or claude_subscription_set. */
   claudeAccountSubmit: "claude-account:submit",
   /** invoke(OnePasswordRequest) → CallOutcome. Main seals a person's 1Password service account token to each machine's key, then calls onepassword_set. */

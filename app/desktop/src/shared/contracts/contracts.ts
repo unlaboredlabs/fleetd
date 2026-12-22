@@ -4558,6 +4558,11 @@ export type GithubManifestCode = string;
 export type GoogleConnectInput = {
   /** Where this app reaches the hub: Google's sign-in sends the person's browser back there. Absent: the hub's own URL. */
   hubUrl?: string;
+  /**
+   * Where this app listens on its own computer, `http://127.0.0.1:<port>/<path>`: a self-hosted hub sends the browser
+   * on to it, and the app finishes with `oauth_finish`. A self-hosted hub refuses a start without one.
+   */
+  returnTo?: string;
 };
 
 export type GoogleConnectOutput = {
@@ -6200,7 +6205,28 @@ export type McpOauthStartInput = {
   hubUrl?: string;
   /** A saved HTTP or SSE server of a project. */
   name: McpServerName;
+  /**
+   * Where this app listens on its own computer, `http://127.0.0.1:<port>/<path>`: a self-hosted hub sends the browser
+   * on to it, and the app finishes with `oauth_finish`. A self-hosted hub refuses a start without one.
+   */
+  returnTo?: string;
   scope: McpScope;
+};
+
+export type OauthFinishInput = {
+  /** The query the browser came to the app's `returnTo` with, as it is: the sign-in's state and what the service gave. */
+  returned: string;
+};
+
+export type OauthFinishOutput = {
+  next?: string;
+  /** The sign-in finished and the connection is signed in. */
+  ok: boolean;
+  /** What the browser's tab says, in one line. */
+  text: string;
+  /** The tab's heading. */
+  title: string;
+  truncated?: boolean;
 };
 
 export type McpOauthStartOutput = {
@@ -13713,6 +13739,7 @@ export interface ToolMap {
   machine_roles: { input: MachineRolesInput; output: MachineRolesOutput };
   machine_roles_set: { input: MachineRolesSetInput; output: MachineRolesSetOutput };
   mcp_oauth_start: { input: McpOauthStartInput; output: McpOauthStartOutput };
+  oauth_finish: { input: OauthFinishInput; output: OauthFinishOutput };
   mcp_server_remove: { input: McpServerRemoveInput; output: McpServerRemoveOutput };
   mcp_server_set: { input: McpServerSetInput; output: McpServerSetOutput };
   mcp_server_test: { input: McpServerTestInput; output: McpServerTestOutput };
