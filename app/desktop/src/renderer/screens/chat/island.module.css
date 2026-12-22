@@ -124,7 +124,7 @@ button.press:hover::before {
 .glyph > [data-state] {
   color: var(--text);
 }
-.waitingPart .count {
+.quiet .count {
   color: var(--quiet);
 }
 .needs > [data-state] {
@@ -138,6 +138,13 @@ button.press:hover::before {
 .word {
   margin-left: -1px;
   color: var(--quiet);
+}
+/* Beside what waits on you in a narrow band, the marks and figures say working and waiting alone, whatever their counts,
+   so that capsule keeps room for its words and its button. */
+@container (width < 500px) {
+  .island:has(~ * [data-attention]) .part:has([data-mark]) .word {
+    display: none;
+  }
 }
 /* A band squeezed past any use (the chat beside a wide panel in a small window): the strips and words go first, then the lead's
    step, so what is left, how many agents and the red dot, stays inside the glass. */

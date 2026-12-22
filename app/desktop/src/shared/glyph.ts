@@ -74,6 +74,21 @@ export const litOn = (state: "working" | "thinking", phase: number, cell: number
   return RING[(at + RING.length - 1) % RING.length] === cell ? "trail" : undefined;
 };
 
+/**
+ * The agents pill's two marks (screens/live/PixelStrip.tsx AgentMark), on the same cells and beat. Working is a sweep: a
+ * band of light two diagonals wide crosses from the bottom-left cell to the top-right one, a diagonal a beat, the next
+ * right behind it (720 ms). Waiting is paused's two bars, lit but for one row that dips, top to bottom, once a loop.
+ */
+export const markOn = (state: "working" | "waiting", phase: number, cell: number, beat: number): boolean => {
+  const col = cell % 3;
+  const row = Math.floor(cell / 3);
+  // Seven beats a phase: a row's sweep starts a diagonal further on, its dip about a quarter of the loop.
+  const at = (beat + 7 * phase) % GRAIN_BEATS;
+  if (state === "waiting") return SHAPES.paused.includes(cell) && at !== row;
+  const diagonal = col + 2 - row;
+  return at % 6 === diagonal || at % 6 === (diagonal + 1) % 6;
+};
+
 /** Where a glyph seeded by `seed` (an agent, a chat) starts its loop, 0 to 3: a list of them never steps as one. */
 export const phaseOf = (seed = ""): number => {
   let hash = 7;

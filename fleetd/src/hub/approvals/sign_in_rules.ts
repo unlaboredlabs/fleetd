@@ -6,6 +6,7 @@
 // next code fills by itself.
 import type { SecureInputSite, SignInField } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
+import { SIGN_IN_HELD_MINUTES } from "../../shared/node_link.ts";
 import { totpCode, totpParams } from "../vault/fields.ts";
 import { onAny } from "../vault/fill.ts";
 import type { ItemRow } from "../vault/item.ts";
@@ -217,6 +218,24 @@ export function signInFilledLine(fields: readonly SignInField[], site: SecureInp
       : "";
   return `The person entered ${what} for ${site.domain}; fleetd filled it and submitted the form${kept}. You never see it. Look at the page: if it now asks for a code the site emailed, read it from a connected mail server's tools first; else call request_sign_in with otp.`;
 }
+
+/**
+ * What a form's agent is told when the person gave it but the node could not type it in (`why`, the node's words):
+ * the node holds it sealed, and the agent's next request_sign_in for those fields there fills it, nobody asked again.
+ */
+export function signInHeldLine(fields: readonly SignInField[], site: SecureInputSite, why: string, saved: { label: string } | undefined, notSaved: string | undefined): string {
+  const what = codeOnly(fields) ? "the code" : "the sign-in";
+  const kept = saved ? ` It is also saved to the vault${codeOnly(fields) ? ` (its authenticator secret, in ${saved.label})` : ` as ${saved.label}`}.` : notSaved ? ` Not saved to the vault: ${notSaved}.` : "";
+  return (
+    `The person entered ${what} for ${site.domain}, but fleetd did not fill it: ${why}. fleetd holds it, sealed, for ${SIGN_IN_HELD_MINUTES} minutes. ` +
+    `Open the page that asks for it, then call request_sign_in again with the same site and fields: it is filled at once, and the person is not asked again.${kept} ` +
+    "You never see it; don't ask for it in the chat."
+  );
+}
+
+/** What the person reads on such a form once it is sent: nothing of theirs is left to do. */
+export const signInHeldNext = (fields: readonly SignInField[], site: SecureInputSite) =>
+  `${codeOnly(fields) ? "The code" : "The sign-in"} is with the agent: ${site.domain}'s page wasn't ready for it, so fleetd kept it sealed and woke the agent to fill it in. Nothing more to do; the agent never sees it.`;
 
 /** Why the hub withdrew an open form: its browser session ended, so nothing can be filled there any more. */
 export const SIGN_IN_SESSION_ENDED = "its browser session ended";

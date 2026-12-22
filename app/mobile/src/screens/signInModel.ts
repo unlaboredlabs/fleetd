@@ -12,9 +12,23 @@ export const codeOnly = (fields: readonly SignInField[]): boolean => fields.leng
 export const signInAsks = (fields: readonly SignInField[]): SignInField[] =>
   codeOnly(fields) ? ["otp"] : fields.includes("otp") ? ["username", "password", "otp"] : ["username", "password"];
 
-/** The line a filled form folds to. A code's form saves only the authenticator secret. */
-export const signInOutcome = (fields: readonly SignInField[], saved: boolean): string =>
-  codeOnly(fields) ? (saved ? "Code filled in, secret saved to Vault" : "Code filled in") : saved ? "Filled in, saved to Vault" : "Filled in";
+/** The line a filled form folds to. A code's form saves only the authenticator secret. `held`: given, but its page
+ * couldn't be typed in then, so fleetd keeps it sealed and its agent, woken, has it filled. */
+export const signInOutcome = (fields: readonly SignInField[], saved: boolean, held = false): string =>
+  held
+    ? codeOnly(fields)
+      ? "Code passed to the agent, sealed"
+      : "Passed to the agent, sealed"
+    : codeOnly(fields)
+      ? saved
+        ? "Code filled in, secret saved to Vault"
+        : "Code filled in"
+      : saved
+        ? "Filled in, saved to Vault"
+        : "Filled in";
+
+/** A sign-in form the workspace refused before anything reached the page: what happened, and what became of it. */
+export const SIGN_IN_NOT_TAKEN = "Not filled in: the workspace couldn't pass this on, so nothing was typed and nothing was kept. Try again, or dismiss it and the agent is told.";
 
 /** The line a withdrawn form folds to: dismissed by a person, else closed once nobody needed it. */
 export const withdrawnOutcome = (state: string, by: string | undefined): string | undefined =>

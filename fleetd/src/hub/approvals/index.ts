@@ -15,7 +15,7 @@ import type { Hub } from "../api/hub.ts";
 import { isoMs } from "../store/time.ts";
 import { AUTOMATION_CONFIRM_TOOL, PROJECT_PROPOSE_TOOL, projectOf } from "./names.ts";
 import { keyAnswers, notDeliveredLine, requestAttention, reusedEvidence, undeliveredEvidence, undeliveredWhy } from "./outcome.ts";
-import { SIGN_IN_SESSION_ENDED, signInDismissed } from "./sign_in_rules.ts";
+import { SIGN_IN_SESSION_ENDED, signInDismissed, signInHeldNext } from "./sign_in_rules.ts";
 import { answerPrompt, isDirectProposal, refusePrompt } from "./permissions.ts";
 import {
   type ApprovalEvents,
@@ -479,6 +479,8 @@ export class Approvals {
     if (sink.order !== undefined) input.projectId = r.projectRef.projectId;
     // A secure input's value fills its own field, of the several its browser session may wait for.
     if (sink.fill !== undefined) input.requestId = id;
+    // A form the node can't type in is held for its agent and answered `held`, which this hub reads (`stored`).
+    if (signIn) input.hold = true;
     // The ciphertext is never queued: the person enters it again once the node is back.
     let delivered;
     try {
@@ -506,7 +508,8 @@ export class Approvals {
       if (why !== undefined) throw refuse("failed", why, "Enter it again; the request is still open.");
       await this.deps.hooks.vaultTakeIn(m);
     }
-    if (signIn) return this.stored(caller, r, fingerprint, undefined, signIn.save());
+    // A form the node took but could not type in: it holds it sealed for the agent, which is told to have it filled.
+    if (signIn) return this.stored(caller, r, fingerprint, undefined, signIn.save(), undefined, delivered.held);
     return this.stored(caller, r, fingerprint, `Saved on ${m}; the lead hears it in its next wake.`);
   }
 
@@ -518,6 +521,7 @@ export class Approvals {
     savedNext?: string,
     signIn?: ReturnType<SignInRelay["save"]>,
     undelivered?: string,
+    held?: string,
   ): Promise<Record<string, unknown>> {
     const id = r.requestId;
     const by = `human:${caller.name}`;
@@ -539,6 +543,7 @@ export class Approvals {
             : `fingerprint ${fingerprint}`;
       if (r.secureInput) r.secureInput.filledAt = at;
       if (r.secureInput?.signIn && signIn?.saved) r.secureInput.signIn.saved = signIn.saved;
+      if (r.secureInput?.signIn && held !== undefined) r.secureInput.signIn.held = clip(held, 300);
       r.answeredAt = at;
       r.answeredBy = by;
       if (caller.person) r.answeredByPerson = caller.person;
@@ -547,6 +552,9 @@ export class Approvals {
     if (!(saved.secureInput?.signIn && (await this.deps.hooks.signInSettled(saved)))) await this.deps.hub.wakeRequest(saved);
     if (saved.secureInput?.signIn) {
       const kept = signIn?.saved ? `; saved to the vault as ${signIn.saved.label}` : signIn?.notSaved ? `; not saved to the vault: ${signIn.notSaved}` : "";
+      if (saved.secureInput.signIn.held !== undefined) {
+        return { requestId: id, fingerprint, next: signInHeldNext(saved.secureInput.signIn.fields, saved.secureInput.site) };
+      }
       return { requestId: id, fingerprint, next: `Filled on ${saved.secureInput.site.domain}${kept}. The agent never sees it.` };
     }
     if (saved.secureInput) {

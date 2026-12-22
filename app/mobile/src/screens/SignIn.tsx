@@ -18,7 +18,7 @@ import { PRESSED_OPACITY } from "../ui/motion";
 import { ListRow, ListSection } from "../ui/List";
 import { SheetRoom } from "../ui/StripRoom";
 import { errorWords } from "./manage/parts";
-import { codeOnly, type SignInDraft, signInAsks, signInOutcome, signInReady, signInSend, withdrawnOutcome } from "./signInModel";
+import { codeOnly, SIGN_IN_NOT_TAKEN, type SignInDraft, signInAsks, signInOutcome, signInReady, signInSend, withdrawnOutcome } from "./signInModel";
 import { totpKeyProblem } from "./vault/totp";
 import { sealToHub } from "./vault/api";
 
@@ -48,7 +48,7 @@ export function SignInCard({ item }: { item: SecretRequestItem }) {
   const filled = useRef<string | undefined>(undefined);
   if (input === undefined || signIn === undefined) return null;
   const code = codeOnly(signIn.fields);
-  const settled = done ?? (item.state === "stored" ? signInOutcome(signIn.fields, signIn.saved !== undefined) : withdrawnOutcome(item.state, item.by) ?? (reqState?.loaded === true && !reqState.listed ? "Answered" : undefined));
+  const settled = done ?? (item.state === "stored" ? signInOutcome(signIn.fields, signIn.saved !== undefined, signIn.held !== undefined) : withdrawnOutcome(item.state, item.by) ?? (reqState?.loaded === true && !reqState.listed ? "Answered" : undefined));
   if (settled !== undefined) {
     const filledIn = item.state === "stored" || filled.current !== undefined;
     return (
@@ -67,9 +67,10 @@ export function SignInCard({ item }: { item: SecretRequestItem }) {
     if (sealed === null) return "The workspace's encryption key didn't arrive, so nothing was sent. Try again.";
     const r = await session.call("secret_submit", { requestId: item.requestId, sealed, save });
     if (!r.ok && "onePasswordItemId" in values) return "The login was imported but couldn’t fill this form. Try another login or enter it by hand.";
-    if (!r.ok) return r.error.code === "invalid" ? "Not filled in: the sign-in page wasn't showing these fields. Try again in a moment, or tell the agent in the chat." : errorWords(r.error);
+    if (!r.ok) return r.error.code === "invalid" ? SIGN_IN_NOT_TAKEN : errorWords(r.error);
     const next = (r.output as { next?: unknown }).next;
-    filled.current = signInOutcome(signIn.fields, typeof next === "string" && next.includes("saved to the vault as"));
+    // The workspace's own words (sign_in_rules.ts): saved, or kept sealed for the agent when the page wasn't ready.
+    filled.current = signInOutcome(signIn.fields, typeof next === "string" && next.includes("saved to the vault as"), typeof next === "string" && next.includes("is with the agent"));
     // Android's Modal has no onDismiss: it folds as the sheet closes.
     if (Platform.OS !== "ios") setDone(filled.current);
     return undefined;

@@ -20,14 +20,15 @@ import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { SessionService } from "../src/node/sessions/index.ts";
 import type { SessionOutput, SessionSummary } from "../src/shared/sessions.ts";
-import { CAP_EXACT_LEAD, CAP_LAUNCH_AHEAD, CAP_PROFILE_NAMES } from "../src/shared/node_link.ts";
+import { CAP_CONFIRM_START, CAP_LAUNCH_AHEAD, CAP_PROFILE_NAMES } from "../src/shared/node_link.ts";
 import { caller, testHub } from "./hub-helpers.ts";
 import { gitRepo, hubCalls, sessionConfig, until } from "./node/session-kit.ts";
 
 const r = { machineId: "devbox", projectId: "shop" };
 const owner = caller("admin", true, { personId: "p_ada", name: "Ada" });
 
-test("saving a lead pick takes over an actual blocked session and its queued message once", async () => {
+/** A hub linked to a real node, whose lead session `previous` runs on Neon and was asked `prompt`. */
+async function linkedLead(prompt: string, runtimeMode: string) {
   const t = testHub(Date.now());
   const { hub, home } = t;
   const ex = executors(hub);
@@ -43,41 +44,172 @@ test("saving a lead pick takes over an actual blocked session and its queued mes
     baseEnv: { HOME: home, PATH: process.env.PATH ?? "/usr/bin:/bin", AGY_LOG: log },
     fleetd: [process.execPath, join(import.meta.dir, "../src/main.ts")],
   }));
-  try {
-    const { call, ok } = hubCalls(() => node);
-    const { machineId, projectId } = r;
-    await ok("project_upsert", { projectId, title: "Shop", workspaceRoot: repo });
-    hub.db.conn.run("INSERT INTO people (person_id, name, role, created_ms) VALUES ('p_ada', 'Ada', 'owner', 0)");
-    const at = new Date(t.clock.now()).toISOString();
-    store(hub).machineUpsert({ machineId, name: machineId, nodeVersion: "1", status: "online", lastSeenAt: at });
-    (link(hub) as unknown as { capabilities: Map<string, Set<string>> }).capabilities.set(machineId, new Set([CAP_PROFILE_NAMES, CAP_LAUNCH_AHEAD, CAP_EXACT_LEAD]));
-    const old = "previous";
-    const model = "gemini-4-neon";
-    await ok("launch", { sessionId: old, projectId, role: "lead", profile: "google", model, effort: "high", runtimeMode: "approval-required", workspace: { type: "root" }, prompt: "cmd echo first", runId: "first" });
-    const permission = await until("a permission prompt", () => node.store.session(old)?.summary.pendingPermission);
+  const done = async () => {
+    if (prior === undefined) delete process.env.FLEETD_AGY_BIN;
+    else process.env.FLEETD_AGY_BIN = prior;
+    writeQueue(hub).stop();
+    hub.shutdown.abort();
+    ex.detach(r.machineId);
+    await node.stopAll();
+    t.done();
+  };
+  const { call, ok } = hubCalls(() => node);
+  const { machineId, projectId } = r;
+  const old = "previous";
+  const model = "gemini-4-neon";
+  const next = "gemini-4-argon";
+  const at = new Date(t.clock.now()).toISOString();
+  /** Links the node to the hub, the session being its bot's lead there. `answers` false keeps an answer back. */
+  const attach = async (answers: (op: string) => boolean = () => true) => {
     node.attach((f) => {
       if (f.t === "machine_event" || f.t === "thread_event") ex.handleFrame(machineId, f as Parameters<typeof ex.handleFrame>[1]);
     });
     ex.attach(machineId, {
       linkId: 1,
-      send: (f) => void node.handle(f).then((out) => ex.handleFrame(machineId, { t: "session_reply", ...out })),
+      send: (f) => void node.handle(f).then((out) => answers(f.call.op) && ex.handleFrame(machineId, { t: "session_reply", ...out })),
     });
     await ex.awaitLive(machineId);
-    const thread = { machineId, threadId: old };
-    await until("the old session in the hub", () => ex.tracked(thread)?.pending);
+    await until("the old session in the hub", () => ex.tracked({ machineId, threadId: old })?.summary);
     const area = leads(hub);
     area.records.leadPut({ projectRef: r, threadId: old, startedAt: at, sessionGeneration: 4 });
     area.records.leadProfilePut(r, old, "google", JSON.stringify({ model, effort: "high", fast: false }));
     picks(hub).set(r, "leads", { model, reasoning: "high" });
     start(hub);
+    switches(hub).set(next, true);
+    return area;
+  };
+  const tools = new Registry();
+  registerAll(tools);
+  const pick = () => tools.call(hub, owner, "ai_picks_set", { ...r, part: "leads", pick: { model: next, reasoning: "high" } });
+  try {
+    await ok("project_upsert", { projectId, title: "Shop", workspaceRoot: repo });
+    hub.db.conn.run("INSERT INTO people (person_id, name, role, created_ms) VALUES ('p_ada', 'Ada', 'owner', 0)");
+    store(hub).machineUpsert({ machineId, name: machineId, nodeVersion: "1", status: "online", lastSeenAt: at });
+    (link(hub) as unknown as { capabilities: Map<string, Set<string>> }).capabilities.set(machineId, new Set([CAP_PROFILE_NAMES, CAP_LAUNCH_AHEAD, CAP_CONFIRM_START]));
+    await ok("launch", { sessionId: old, projectId, role: "lead", profile: "google", model, effort: "high", runtimeMode, workspace: { type: "root" }, prompt, runId: "first" });
+  } catch (error) {
+    await done();
+    throw error;
+  }
+  return { t, hub, ex, node, call, attach, pick, done, old, model, next, at, log, bin };
+}
+
+test("an idle lead's switch waits for nothing the old session still does, and the chat goes on with all it held", async () => {
+  const { hub, node, attach, pick, done, old, next } = await linkedLead("hello there", "full-access");
+  try {
+    await until("the old lead's turn", () => node.store.runs(old).find((run) => run.status === "completed"));
+    // The computer never says the old session stopped.
+    const area = await attach((op) => op !== "stop");
+    chat(hub).add(r, { author: "human", text: "is the shop open?" });
+    chat(hub).add(r, { author: "lead", text: "It opens at nine." });
+    await pick();
+    await until("the new model in the row", () => view(hub, r).leadRunning?.model === next);
+    const { threadId } = area.get(r)!;
+    expect(threadId).not.toBe(old);
+    expect(area.switchError(r)).toBeUndefined();
+    await until("the old session's end", () => node.store.session(old)?.local.pid === undefined);
+    expect(node.store.session(old)?.local.superseded).toBe(true);
+    // The switch itself ran no turn; the next message is the new lead's first.
+    expect(node.store.runs(threadId)).toEqual([]);
+    await send(hub, owner, { projectRef: r, clientRequestId: "next", text: "and on Sunday?" });
+    await until("the next reply", () => node.store.runs(threadId).some((run) => run.status === "completed"));
+    await mirror(hub, r, { machineId: r.machineId, threadId });
+    expect(node.store.runs(threadId)).toHaveLength(1);
+    expect(node.store.runs(old).map((run) => run.status)).toEqual(["completed"]);
+    // The first "hello" is the old lead's finished reply, which the chat didn't have yet; the second the new lead's.
+    expect(chat(hub).page(r, undefined, undefined, 50).messages.map((m) => m.text)).toEqual(["is the shop open?", "It opens at nine.", "hello", "and on Sunday?", "hello"]);
+  } finally {
+    await done();
+  }
+}, 30_000);
+
+test("a new lead whose program can't start never replaces the old one, says so, and the next try goes through", async () => {
+  const { t, hub, node, attach, pick, done, old, model, next, bin } = await linkedLead("hello there", "full-access");
+  try {
+    await until("the old lead's turn", () => node.store.runs(old).find((run) => run.status === "completed"));
+    const area = await attach();
+    const works = readFileSync(bin, "utf8");
+    writeFileSync(bin, "#!/missing-interpreter\n");
+    await pick();
+    await until("the failed switch", () => area.switchError(r));
+    t.clock.ms += 10 * 60_000;
+    expect(view(hub, r).leadRunning).toBeUndefined();
+    // Plain words: no path, system error or working directory.
+    expect(area.switchError(r)).toMatch(/^devbox couldn't start the new lead: the program that runs this model didn't start\. The lead is still on .+ and its chat is kept; new messages wait for the switch\. Check the computer and account, then select the model again\.$/);
+    expect(area.get(r)?.threadId).toBe(old);
+    expect(node.store.session(old)?.local.superseded).toBeUndefined();
+    expect(node.store.session(old)?.summary.model).toBe(model);
+    writeFileSync(bin, works);
+    await pick();
+    await until("the new model in the row", () => view(hub, r).leadRunning?.model === next);
+    expect(area.switchError(r)).toBeUndefined();
+    await until("the old session's end", () => node.store.session(old)?.local.superseded);
+  } finally {
+    await done();
+  }
+}, 30_000);
+
+test("a new lead whose program isn't up in time never replaces the old one, and is shut down when it comes up late", async () => {
+  const { hub, node, attach, pick, done, old, bin } = await linkedLead("hello there", "full-access");
+  const sleep = Bun.sleep;
+  try {
+    await until("the old lead's turn", () => node.store.runs(old).find((run) => run.status === "completed"));
+    const area = await attach();
+    // The launch's limit passes at once, before any process can start.
+    Bun.sleep = ((ms: number) => (ms === 110_000 ? Promise.resolve() : sleep(ms))) as typeof Bun.sleep;
+    await pick();
+    await until("the failed switch", () => area.switchError(r));
+    expect(area.switchError(r)).toContain("is still being set up. The lead is still on");
+    expect(area.switchError(r)).toContain("Select the model again in a few minutes.");
+    expect(view(hub, r).leadRunning).toBeUndefined();
+    expect(area.get(r)?.threadId).toBe(old);
+    expect(node.store.session(old)?.local.superseded).toBeUndefined();
+    const late = node.store.sessions().find((row) => row.summary.sessionId !== old)!;
+    expect(late.local.superseded).toBe(true);
+    await sleep(500);
+    expect(node.store.session(late.summary.sessionId)?.local.pid).toBeUndefined();
+  } finally {
+    Bun.sleep = sleep;
+    await done();
+  }
+}, 30_000);
+
+test("a computer whose fleetd can't confirm a start keeps its lead, mid-turn, and switches once it is updated", async () => {
+  const { hub, node, attach, pick, done, old, next } = await linkedLead("cmd echo first", "approval-required");
+  try {
+    await until("a permission prompt", () => node.store.session(old)?.summary.pendingPermission);
+    const area = await attach();
+    const caps = (link(hub) as unknown as { capabilities: Map<string, Set<string>> }).capabilities.get(r.machineId)!;
+    caps.delete(CAP_CONFIRM_START);
+    await pick();
+    await until("the refused switch", () => area.switchError(r));
+    expect(area.switchError(r)).toContain("Update fleetd on devbox; the switch then goes through by itself.");
+    expect(node.store.sessions()).toHaveLength(1);
+    expect(node.store.runs(old).map((run) => run.status)).toEqual(["waiting"]);
+    // What its link does once it is back, updated.
+    caps.add(CAP_CONFIRM_START);
+    await area.switchIfDue(r);
+    expect(view(hub, r).leadRunning?.model).toBe(next);
+  } finally {
+    await done();
+  }
+}, 30_000);
+
+test("saving a lead pick takes over an actual blocked session and its queued message once", async () => {
+  const { t, hub, ex, node, call, attach, pick, done, old, model, next, at, log } = await linkedLead("cmd echo first", "approval-required");
+  try {
+    const { machineId } = r;
+    const permission = await until("a permission prompt", () => node.store.session(old)?.summary.pendingPermission);
+    const area = await attach();
+    await until("the permission in the hub", () => ex.tracked({ machineId, threadId: old })?.pending);
     const card = approvals(hub).create({ projectRef: r, kind: "approval", text: "Run the example", at, atMs: t.clock.now(), permission: { ...permission, threadId: old } });
-    let lateAnswer: ReturnType<typeof call> | undefined;
+    const lateAnswers: ReturnType<typeof call>[] = [];
     const retire = node.handle.bind(node);
     node.handle = (frame) => {
       const stopped = retire(frame);
       if (frame.call.op === "stop" && frame.call.sessionId === old) {
-        // The stop has marked the session superseded but the old process has not exited yet.
-        lateAnswer = call("answer", { sessionId: old, requestId: permission.requestId, decision: { behavior: "allow" } });
+        // The old process was told to stop but has not exited yet.
+        lateAnswers.push(call("answer", { sessionId: old, requestId: permission.requestId, decision: { behavior: "allow" } }));
       }
       return stopped;
     };
@@ -86,11 +218,7 @@ test("saving a lead pick takes over an actual blocked session and its queued mes
     const input = { projectRef: r, clientRequestId: "second", text: "also check the docs" };
     await send(hub, owner, input);
     expect(node.store.runs(old).map((run) => run.status)).toContain("queued");
-    const tools = new Registry();
-    registerAll(tools);
-    const next = "gemini-4-argon";
-    switches(hub).set(next, true);
-    const saved = await tools.call(hub, owner, "ai_picks_set", { ...r, part: "leads", pick: { model: next, reasoning: "high" } });
+    const saved = await pick();
     expect(saved).toMatchObject({ output: { leadRestarting: true } });
     expect(approvals(hub).get(card.requestId)).toMatchObject({ state: "denied", answeredBy: "hub" });
     await until("the replacement session", () => {
@@ -99,8 +227,11 @@ test("saving a lead pick takes over an actual blocked session and its queued mes
       return area.get(r)?.sessionGeneration === 5;
     });
     const threadId = area.get(r)!.threadId;
-    expect(node.store.session(old)?.local.superseded).toBe(true);
-    expect((await lateAnswer)?.result).toMatchObject({ err: { code: "not_found" } });
+    await until("the old session's stop", () => node.store.session(old)?.local.superseded);
+    // One stop ends its turns, the other retires it. An answer that comes after either starts nothing there.
+    expect(lateAnswers).toHaveLength(2);
+    expect((await lateAnswers[1])?.result).toMatchObject({ err: { code: "not_found" } });
+    expect(node.store.runs(old).map((run) => run.status)).toEqual(["interrupted", "interrupted"]);
     expect(node.store.session(old)?.summary.pendingPermission).toBeUndefined();
     await until("the reply", () => {
       const run = node.store.session(threadId)?.summary.latestRun;
@@ -119,13 +250,7 @@ test("saving a lead pick takes over an actual blocked session and its queued mes
     expect(prompts[1]).toContain("check the example");
     expect(prompts[1]).not.toContain('"cmd echo first"');
   } finally {
-    if (prior === undefined) delete process.env.FLEETD_AGY_BIN;
-    else process.env.FLEETD_AGY_BIN = prior;
-    writeQueue(hub).stop();
-    hub.shutdown.abort();
-    ex.detach(r.machineId);
-    await node.stopAll();
-    t.done();
+    await done();
   }
 }, 30_000);
 
@@ -147,7 +272,7 @@ test("a refused inherited cross-provider pin stays exact and an incorrect launch
   try {
     hub.db.conn.run("INSERT INTO people (person_id, name, role, created_ms) VALUES ('p_ada', 'Ada', 'owner', 0)");
     store(hub).machineUpsert({ machineId, name: machineId, nodeVersion: "1", status: "online", lastSeenAt: at });
-    (link(hub) as unknown as { capabilities: Map<string, Set<string>> }).capabilities.set(machineId, new Set([CAP_PROFILE_NAMES, CAP_LAUNCH_AHEAD, CAP_EXACT_LEAD]));
+    (link(hub) as unknown as { capabilities: Map<string, Set<string>> }).capabilities.set(machineId, new Set([CAP_PROFILE_NAMES, CAP_LAUNCH_AHEAD, CAP_CONFIRM_START]));
     ex.attach(machineId, {
       linkId: 1,
       send: ({ id, call }) => {
@@ -182,10 +307,14 @@ test("a refused inherited cross-provider pin stays exact and an incorrect launch
     expect(view(hub, r).leadRunning).toBeUndefined();
     expect(sent).toEqual([]);
     await drop();
-    await until("the replacement turn", () => sent.length === 1);
+    // The accepted model shows at once; an idle bot's new lead runs no turn of its own.
+    await until("the replacement", () => view(hub, r).leadRunning?.model === model);
     expect(requested).toEqual([model, model]);
+    expect(area.get(r)?.threadId).toBe(actual!.sessionId);
+    expect(sent).toEqual([]);
+    await send(hub, owner, { projectRef: r, clientRequestId: "next", text: "hello" });
+    await until("the next turn", () => sent.length === 1);
     expect(sent).toEqual([actual!.sessionId]);
-    expect(view(hub, r).leadRunning).toBeUndefined();
     update({ ...actual!, leadModel: model, status: "running" });
     await until("the machine to confirm the actual model", () => view(hub, r).leadRunning?.model === model);
     const beforeFailure = events(hub).head();

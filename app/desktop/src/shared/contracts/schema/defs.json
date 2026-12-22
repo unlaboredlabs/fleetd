@@ -5110,7 +5110,7 @@
       "type": "string"
     },
     "SignInForm": {
-      "description": "A sign-in form (request_sign_in): the fields the page asks for, in the order they fill, and the vault login it\nwas saved as, once it was.",
+      "description": "A sign-in form (request_sign_in): the fields the page asks for, in the order they fill, and the vault login it\nwas saved as, once it was. `held`: the person gave it but its page couldn't be typed in then, why; fleetd keeps\nwhat they gave sealed on the session's machine and its agent, woken, has it filled there.",
       "properties": {
         "fields": {
           "items": {
@@ -5119,6 +5119,9 @@
           "maxItems": 3,
           "minItems": 1,
           "type": "array"
+        },
+        "held": {
+          "type": "string"
         },
         "saved": {
           "$ref": "#/$defs/SignInSaved"

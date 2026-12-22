@@ -73,6 +73,7 @@ export function linkNodes(hub: Hub): ApprovalNodes {
       return {
         ...(typeof result.fingerprint === "string" ? { fingerprint: result.fingerprint } : {}),
         ...(typeof result.error === "string" ? { error: result.error } : {}),
+        ...(typeof result.held === "string" ? { held: result.held } : {}),
       };
     },
     async runGated(m, input) {
