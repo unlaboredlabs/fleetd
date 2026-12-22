@@ -100,24 +100,25 @@ function useSave() {
   };
 }
 
+const rowKey = ({ scope, name }: McpServer) => `${scope.kind === "global" ? "" : `${scope.machineId}/${scope.projectId}`}:${name}`;
+
 /** Tests a saved server, its outcome kept by name for its row. */
 function useTests() {
   const hubCall = useHubCall();
   const refetch = useRefetch();
   const [tests, setTests] = useState<Readonly<Record<string, Tested | "testing">>>({});
-  const key = (s: McpServer) => `${s.scope.kind === "global" ? "" : s.scope.projectId}:${s.name}`;
   const run = async (server: McpServer): Promise<Tested> => {
-    setTests((t) => ({ ...t, [key(server)]: "testing" }));
+    setTests((t) => ({ ...t, [rowKey(server)]: "testing" }));
     const tested = await hubCall("mcp_server_test", { scope: server.scope, name: server.name }).then(
       (out): Tested => ({ machineId: out.machineId, result: out.result }),
       (e: unknown): Tested => ({ error: errorText(e) }),
     );
-    setTests((t) => ({ ...t, [key(server)]: tested }));
+    setTests((t) => ({ ...t, [rowKey(server)]: tested }));
     // The hub keeps a Test that failed, and drops it once one passes: the list reads the server as it is now.
     refetch(["mcp_servers_get"]);
     return tested;
   };
-  return { of: (s: McpServer) => tests[key(s)], run };
+  return { of: (s: McpServer) => tests[rowKey(s)], run };
 }
 
 /**
@@ -183,6 +184,10 @@ export function ConnectionsSheet({ onClose, inline = false }: { onClose: () => v
   ) : null;
   const title = view.kind === "add" ? "Custom MCP" : view.kind === "edit" ? view.server.name : opened !== null ? "Agent connector" : view.kind === "google" ? CONNECT_STEP.title : "Connections";
   const screen = form ? "form" : opened !== null ? "connector" : view.kind === "google" ? "google" : null;
+  // Stop waiting closes the dialog. The browser can still finish, so leave the hub's pending sign-in alone.
+  const waitingFor = dialog?.kind === "signin" ? rowKey(dialog.server) : null;
+  const forRow = (server: McpServer): McpServer =>
+    server.oauth?.signingIn && rowKey(server) !== waitingFor ? { ...server, oauth: { ...server.oauth, signingIn: false } } : server;
   const list = (
     <div ref={listBody} className={c.body}>
       {inline ? (
@@ -197,7 +202,7 @@ export function ConnectionsSheet({ onClose, inline = false }: { onClose: () => v
           if (accounts.length === 0) return <NamedRow key={entry.id} entry={entry} team={team} bots={bots} tests={tests} onDialog={setDialog} />;
           // The first account keeps the entry's own key: the row that ran Connect stays the same row.
           return accounts.map((server, i) => (
-            <NamedRow key={i === 0 ? entry.id : `${entry.id}:${server.name}`} entry={entry} server={server} team={team} bots={bots} tests={tests} onDialog={setDialog} />
+            <NamedRow key={i === 0 ? entry.id : `${entry.id}:${server.name}`} entry={entry} server={forRow(server)} team={team} bots={bots} tests={tests} onDialog={setDialog} />
           ));
         })}
         {tailnet.state === undefined ? null : <TailscaleRow state={tailnet.state} tailnet={tailnet} admin={admin} onDisconnect={(state) => setDialog({ kind: "tailscale-off", state })} />}
@@ -223,8 +228,8 @@ export function ConnectionsSheet({ onClose, inline = false }: { onClose: () => v
         ) : (
           custom.map((server) => (
             <CustomRow
-              key={`${server.scope.kind === "global" ? "" : server.scope.projectId}:${server.name}`}
-              server={server}
+              key={rowKey(server)}
+              server={forRow(server)}
               bots={bots}
               tests={tests}
               tailnet={tailnet.state}
