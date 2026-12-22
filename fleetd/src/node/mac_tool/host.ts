@@ -1416,6 +1416,7 @@ export class Host {
     if (this.cacheHome) {
       named.set(join(this.cacheHome, "Library/Developer/CoreSimulator/Devices"), "Xcode's simulators");
       named.set(join(this.cacheHome, "Library/Caches"), "app caches");
+      named.set(join(this.cacheHome, ".cache"), "tools' caches in ~/.cache");
     }
     for (const [path, label] of this.extraHolders ?? []) named.set(path, label);
     const paths = [...named.keys()].filter((p) => existsSync(p));
@@ -1858,8 +1859,8 @@ async function writtenAt(dir: string): Promise<number> {
  * While the disk holding `root` has less than LOW_FREE free, frees what fleetd and agents made until it has ROOM_FREE:
  * idle Xcode DerivedData builds, idle non-busy agents' DerivedData, unavailable simulators, safely rebuildable caches
  * (CoreSimulator caches/logs, CocoaPods, pnpm, npm, bun, Homebrew, SwiftPM, Xcode cache, etc.), idle agents' folders
- * (FREED), and the agents' shared cache. When still below BUILD_ROOM (where builds are refused), also frees recent
- * DerivedData for non-busy agents, Xcode's own DerivedData and `.cache`, so the Mac cannot deadlock on recent caches.
+ * (FREED), and the agents' shared cache. When still below BUILD_ROOM (where builds are refused), also frees idle
+ * tools' caches in the Mac's ~/.cache that nothing has open, recent DerivedData for non-busy agents, Xcode's own DerivedData and `.cache`, so the Mac cannot deadlock on recent caches.
  * A job running doesn't stop it (Nov 22 to Dec 22, one job always ran and builds sat refused for hours): then a shared
  * cache or build goes only when no file in it is open and nothing wrote to it for ENDED_QUIET. Task folders and
  * `busy`'s folders are never touched. What went, by name.
@@ -1887,6 +1888,10 @@ export async function relieve(
    * file in it open (an unreadable list keeps it) and nothing written to it lately. */
   const unused = async (path: string, written?: number, held = false): Promise<boolean> => {
     if (!jobsBusy && !(held && busy.size)) return true;
+    return closed(path, written);
+  };
+  /** Whether no file in `path` is open (an unreadable list keeps it) and nothing was written to it lately. */
+  const closed = async (path: string, written?: number): Promise<boolean> => {
     if (!opts.openFiles) return false;
     files ??= opts.openFiles().then((f) => f?.toLowerCase() ?? "", () => "");
     const open = await files;
@@ -1955,6 +1960,23 @@ export async function relieve(
   }
   // Below the build line builds are refused: don't wait for CACHE_IDLE while one is held.
   if (free() >= BUILD_ROOM) return gone;
+  // What tools left in the Mac's own ~/.cache, least recently written first: each entry nothing wrote to for
+  // CACHE_IDLE and nothing has open, job or not (Dec 22: an Android SDK idle for 11 days held 5.9 GB there while
+  // builds were refused). Tools fetch theirs again.
+  if (opts.cacheHome) {
+    const home = join(opts.cacheHome, ".cache");
+    const caches: { name: string; at: number }[] = [];
+    for (const name of await readdir(home).catch(() => [] as string[])) {
+      const at = await writtenAt(join(home, name));
+      if (at < idle) caches.push({ name, at });
+    }
+    for (const c of caches.sort((a, b) => a.at - b.at)) {
+      if (free() >= ROOM_FREE) return gone;
+      // Emptied, never removed: each job's HOME links its own `.cache/<tool>` to it (agent_home.ts).
+      if (!(await closed(join(home, c.name), c.at))) continue;
+      if (await emptyDirContents(join(home, c.name))) note(`~/.cache/${c.name}`);
+    }
+  }
   for (const f of allNonBusy) {
     if (free() >= ROOM_FREE) return gone;
     if (await emptyDirContents(join(root, f.name, "DerivedData"))) note(`${f.name}/DerivedData`);

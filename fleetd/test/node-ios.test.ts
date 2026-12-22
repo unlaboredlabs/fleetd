@@ -157,13 +157,17 @@ test("the clones agents hold live in the default set, where xctrace finds them; 
   expect([env.FLEETD_MAC_SIM, env.FLEETD_MAC_SIM_SET]).toEqual([udid, clonesSet]);
   expect(JSON.parse(readFileSync(heldPath(home.dir), "utf8"))[0]).toMatchObject({ udid, set: "default" });
 
-  // The sweep: a clone of the node's nobody holds goes at the second sweep; a person's booted simulator and another
-  // node's clone never do.
-  list(clonesSet, [...person, { udid, name: "x", state: "Booted" }, { udid: "MINE-STRAY", name: cloneName(home.dir, "11111111"), state: "Booted" }]);
+  // The sweep: a clone of the node's nobody holds goes at the second sweep, booted or shut down (one whose delete
+  // failed keeps its disk otherwise); a person's simulators and another node's clone never do.
+  const strays = [
+    { udid: "MINE-STRAY", name: cloneName(home.dir, "11111111"), state: "Booted" },
+    { udid: "MINE-OFF", name: cloneName(home.dir, "22222222"), state: "Shutdown" },
+  ];
+  list(clonesSet, [...person, { udid, name: "x", state: "Booted" }, ...strays]);
   expect(await sims.enforce()).toEqual([]);
-  expect(await sims.enforce()).toEqual(["MINE-STRAY"]);
+  expect(await sims.enforce()).toEqual(["MINE-STRAY", "MINE-OFF"]);
   expect(await sims.enforce()).toEqual([]);
-  expect(deleted()).toEqual([`${clonesSet} delete MINE-LEFT`, `${clonesSet} delete MINE-STRAY`]);
+  expect(deleted()).toEqual([`${clonesSet} delete MINE-LEFT`, `${clonesSet} delete MINE-STRAY`, `${clonesSet} delete MINE-OFF`]);
 });
 
 test("a recordVideo a node of the version before left is stopped only while its pid is still that recordVideo", () => {
