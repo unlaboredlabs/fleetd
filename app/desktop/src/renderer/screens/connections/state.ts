@@ -1,4 +1,4 @@
-// Whether Connections is open: one flag for the window, set by the sidebar's icon, `#/connections`, the palette and
+// Whether Connections is open: one flag for the window, set by the sidebar's button, `#/connections`, the palette and
 // the links that send people here from what it replaced (a bot's settings, Settings search).
 import { useSyncExternalStore } from "react";
 

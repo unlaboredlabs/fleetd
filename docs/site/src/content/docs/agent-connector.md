@@ -7,7 +7,7 @@ The Agent connector lets an app or agent outside fleetd send work to your bots a
 Claude Code, Grok Bot, Hermes or a script of your own. It's on fleetd cloud only; a workspace you run yourself has none
 of it (connect Claude Code to one as in [MCP clients](/docs/mcp-clients)).
 
-Open **Connections** from the plain icon at the foot of the sidebar. **Agent connector** is under **Apps that use
+Open **Connections** at the foot of the sidebar. **Agent connector** is under **Apps that use
 fleetd**, with a row for each app or key connected. On the phone it's in **Settings**.
 
 ## The address {#address}

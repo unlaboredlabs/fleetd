@@ -65,10 +65,10 @@ breaks a rule changes this page in the same PR and says why.
   hubs never fold, so folds never stack. A row is its picture, its name in `--text-body` medium and one plain
   `--quiet` line under it, whatever the line says: what waits on you is the dot alone, never a coloured line. The open
   row is a faint tint a step off the sidebar's own tone (`--row-on`), the hovered one half that (`--row-hover`), no
-  edge or shadow. The foot is your picture alone, compact; its menu holds the places (Screens, the Factory,
-  Connections), Settings and the sidebar's own view options, and a screen that needs you marks your picture. Hubs
-  switch from the switcher, a swipe across the list or ⇧⌘[ / ⇧⌘], so the foot has no marks for them. Rows that glide
-  stay transparent: on macOS the sidebar is the window's see-through material, and a solid fill shows as a black box.
+  edge or shadow. The foot is one compact line: your picture, and Connections beside it with a row's look. Your
+  picture's menu holds Screens, the Factory, Settings and the sidebar's own view options, and a screen that needs you
+  marks your picture. Hubs switch from the switcher, a swipe across the list or ⇧⌘[ / ⇧⌘], so the foot has no marks
+  for them. Rows that glide stay transparent: on macOS the sidebar is the window's see-through material, and a solid fill shows as a black box.
 - **Menus are one kind** (`Menu`, `ContextMenu`, a `Select`'s list): a hairline and a soft close shadow, compact
   rows with a muted icon, a rounded box under the pointer or the keys, a quiet label over a group, thin separators, a
   shortcut or a tick at a row's end; keys and typeahead move through them.
