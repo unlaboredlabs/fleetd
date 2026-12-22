@@ -300,6 +300,36 @@ test("a workflow known to be required stays so while the base's rules can't be r
   expect(k.clock.ms - start).toBeGreaterThanOrEqual(15 * 60_000);
 });
 
+test("a check the base requires since is waited for while it runs, though the rules can't be read again", async () => {
+  const k = kit({ ciTimeoutMs: 120_000 });
+  k.trainFile(["check"]);
+  await k.train.ciConfig(REPO, "main");
+  k.clock.ms += 20 * 60_000;
+  k.gh.required = ["integration"];
+  k.gh.unreadable = ["rules"];
+  k.gh.runs = () => [check(), check({ id: 6, name: "integration", status: "in_progress", conclusion: null })];
+  k.pr(2, "feature/doc", DOC);
+  await k.enqueue(2);
+  await k.train.step(REPO);
+  expect(merges(k)).toEqual([]);
+});
+
+test("a Code Quality rule is read past the first page of workflows: off, it holds nothing; on, it does", async () => {
+  const manual = Array.from({ length: 100 }, (_, i) => ({ name: `Manual ${i}`, path: `.github/workflows/manual${i}.yml`, state: "disabled_manually" }));
+  const state = async (...more: { name: string; path: string; state: string }[]) => {
+    const k = deployOnly({ ciTimeoutMs: 120_000 });
+    k.gh.moreRules = [{ type: "code_quality", parameters: { severity: "errors" } }];
+    k.gh.moreWorkflows = [...manual, ...more];
+    k.pr(2, "feature/doc", DOC);
+    await k.enqueue(2);
+    const at = k.clock.ms;
+    await k.train.step(REPO);
+    return [k.change(2).state, k.clock.ms - at < 60_000];
+  };
+  expect(await state()).toEqual(["merged", true]);
+  expect(await state({ name: "CodeQL", path: QUALITY_PATH, state: "active" })).toEqual(["ci_failed", false]);
+});
+
 test("the organization's workflow starting late: the PR merges once it passed, not before", async () => {
   let started = 0;
   const merged = await besideAGreenApp(orgRule, (k) => {

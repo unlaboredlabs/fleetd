@@ -1708,7 +1708,8 @@ export class Train {
 
   /** The fast set of a head into `base`; undefined while the base's rules or the repo's file can't be read. */
   async fast(repo: string, base: string): Promise<Fast | undefined> {
-    const ci = await this.ciConfigOk(repo, base);
+    // Never by rules read before: they may leave out a check the base requires by now.
+    const ci = await this.ciConfig(repo, base).catch(() => undefined);
     if (!ci) return undefined;
     const settings = await repoChecks(this, repo, base);
     return settings ? new Fast(ci.requiredChecks, settings) : undefined;

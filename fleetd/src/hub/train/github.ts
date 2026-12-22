@@ -341,9 +341,8 @@ export function gatesFromAnswers(workflows: unknown, rules: unknown): { disabled
   const runs = listed("workflows").filter((w) => typeof w.path === "string") as Gates["runs"];
   const scans = listed("code_scanning_tools").map((t) => t.tool).filter((t): t is string => typeof t === "string");
   // "If Code Quality isn't enabled on the repository, this rule has no effect" (GitHub's REST schema): enabled, its
-  // workflow is listed. A list cut short doesn't tell.
-  const listing = workflows as { total_count?: unknown; workflows?: Record<string, unknown>[] } | null;
-  const enabled = listing?.workflows?.some((w) => w.path === QUALITY_PATH && w.state === "active") || Number(listing?.total_count) > (listing?.workflows?.length ?? 0);
+  // workflow is listed.
+  const enabled = Array.isArray(rows) && rows.some((w) => w?.path === QUALITY_PATH && w.state === "active");
   const quality = !gating.some((r) => r.type === "code_quality") ? undefined : enabled ? "on" : "off";
   return { disabled, gates: { ruled: quality === "on" || gating.some((r) => r.type !== "code_quality"), runs, scans: [...new Set(scans)], quality } };
 }
@@ -1311,7 +1310,13 @@ export class TrainGitHub {
    */
   async ciConfig(repo: string, branch: string): Promise<BaseConfig> {
     const obj = (v: unknown) => (v !== null && typeof v === "object" ? v : undefined);
-    const workflows = await this.json("GET", `repos/${repo}/actions/workflows?per_page=100`, [], obj);
+    const workflows = { workflows: [] as unknown[] };
+    for (let page = 1; ; page++) {
+      const rows = ((await this.json("GET", `repos/${repo}/actions/workflows?per_page=100${page > 1 ? `&page=${page}` : ""}`, [], obj)) as { workflows?: unknown }).workflows;
+      if (!Array.isArray(rows)) break;
+      workflows.workflows.push(...rows);
+      if (rows.length < 100) break;
+    }
     const protection = await this.json("GET", `repos/${repo}/branches/${branch}`, [], obj);
     const rules = await this.branchRules(repo, branch);
     const unread: string[] = [];

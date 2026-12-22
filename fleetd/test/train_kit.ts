@@ -647,7 +647,7 @@ export class FakeGh implements GhRunner {
       return ok(
         this.noCi
           ? { total_count: 1, workflows: [{ name: "Dependabot Updates", path: "dynamic/dependabot/dependabot-updates", state: "active" }] }
-          : { total_count: 1 + this.moreWorkflows.length, workflows: [{ name: "CI", path: ".github/workflows/ci.yml", state: this.workflowState }, ...this.moreWorkflows] },
+          : { total_count: 1 + this.moreWorkflows.length, workflows: [{ name: "CI", path: ".github/workflows/ci.yml", state: this.workflowState }, ...this.moreWorkflows].slice((Number(q("page") ?? 1) - 1) * 100, Number(q("page") ?? 1) * 100) },
       );
     }
     if (a === "actions" && b === "runs" && q("head_sha") !== undefined) {
