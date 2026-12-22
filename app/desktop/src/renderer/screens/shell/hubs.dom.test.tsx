@@ -12,6 +12,7 @@ import { createHubSet } from "../../src/data/hubs";
 import { HubsProvider } from "../../src/data/react";
 import { AT, event, live, snapshot } from "../../src/data/fixtures.test-util";
 import { UiProvider } from "../../ui";
+import { closeConnections } from "../connections/state";
 import { closeAddProject } from "../projects/store";
 import { currentRoute, navigate } from "./navigation";
 import { Shell } from "./Shell";
@@ -517,4 +518,35 @@ it.each(["×", "Escape"])("opens Settings on another hub over the original chat 
   await settle();
   expect(window.location.hash).toBe("#/project/devbox/storefront?at=hub");
   expect(window.localStorage.getItem("fleetd.lastProject")).toBe(last);
+});
+
+it("opens Connections in one click from the sidebar's foot, lit while it is up, and not from the menu under your picture", async () => {
+  await mount([{ id: "hub", label: "Personal" }]);
+  act(() => {
+    hub("hub").send(live());
+    hub("hub").send(project("devbox", "storefront"));
+  });
+  await settle();
+  const button = host.querySelector<HTMLButtonElement>("nav [data-opens='connections']");
+  expect(button?.textContent).toBe("Connections");
+  expect(button?.getAttribute("aria-expanded")).toBe("false");
+  const you = host.querySelector<HTMLButtonElement>("nav [data-opens='you']");
+  await act(async () => {
+    you?.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }));
+    await Promise.resolve();
+  });
+  const items = [...document.querySelectorAll("[role='menuitem']")].map((i) => i.textContent);
+  expect(items.some((i) => i.startsWith("Factory"))).toBe(true);
+  expect(items.filter((i) => i.startsWith("Connections"))).toEqual([]);
+  act(() => void document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  await act(() => import("../connections/ConnectionsSheet"));
+  act(() => button?.click());
+  await vi.waitFor(async () => {
+    await settle();
+    expect(document.querySelector("[role='dialog'] h2")?.textContent).toBe("Connections");
+  });
+  expect(button?.getAttribute("aria-expanded")).toBe("true");
+  act(() => closeConnections());
+  await settle();
+  expect(button?.getAttribute("aria-expanded")).toBe("false");
 });

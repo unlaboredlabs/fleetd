@@ -1,8 +1,8 @@
-// The sidebar's foot (W530, W714, W1105): your picture alone, nothing beside it. It opens your menu: who you are, this
-// app's own update when there is one, the places (Screens, the Factory, Connections; they were three small icons beside
-// you, and the foot is calmer without them), Open on your phone (PhoneDialog.tsx: a QR code the phone app signs in
-// with), then Settings, Appearance, the Sidebar's own view options (they were the
-// hub row's ⋯), Keyboard shortcuts and Help; on the web, Sign out. Your name is in its tooltip and at the menu's head
+// The sidebar's foot (W530, W714, W1105): your picture, and beside it Connections, the one place opened from here in one
+// click (ConnectionsButton). Your picture opens your menu: who you are, this app's own update when there is one, the
+// other places (Screens, the Factory), Open on your phone (PhoneDialog.tsx: a QR code the phone app signs in with), then
+// Settings, Appearance, the Sidebar's own view options (they were the hub row's ⋯), Keyboard shortcuts and Help; on the
+// web, Sign out. Your name is in its tooltip and at the menu's head
 // (W870: a name beside it crowded the foot and was cut short anyway); this app's update to take, going on or not taken
 // is a small mark on your picture, its words in the tooltip after your name and its row in the menu (AppItem), and so is
 // a screen that needs you, in the warning's colour. Hubs, and what is off with them, a hub's update among it, are the hub
@@ -13,7 +13,7 @@ import { display } from "../../../shared/shortcuts";
 import { useData, useHub, useHubs, useToolQuery } from "../../src/data/react";
 import { Avatar, Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuLabel, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuSub, MenuTrigger, preloadable, preloadWhenIdle, THEME_MODES, Tooltip, useShownYet, useTheme, type ThemeMode } from "../../ui";
 import { openShortcuts } from "../palette/state";
-import { openConnections } from "../connections/state";
+import { openConnections, useConnectionsOpen } from "../connections/state";
 import { onWeb } from "../../src/web";
 import { reportProblem } from "../../src/report";
 import { REPORT_PROBLEM } from "../../../shared/support";
@@ -89,7 +89,7 @@ export const useHubsMark = (): HubMark | null => worst([...useLinkMarks(), useWo
 
 /**
  * You, at the sidebar's foot: your picture, your name in its tooltip and its label, which opens your menu (W714, W1105):
- * who you are, this app's update when there is one, the places (Screens, the Factory, Connections), then Settings,
+ * who you are, this app's update when there is one, the places (Screens, the Factory), then Settings,
  * Appearance, Sidebar, Keyboard shortcuts and Help, each shortcut at its row's end; on the web, Sign out. Hubs aren't
  * here: they are the hub row's (Sidebar.tsx HubSwitcher), with what is off with each.
  */
@@ -148,9 +148,6 @@ export const You = memo(function You({ screen, factory, go }: YouProps) {
           >
             Factory
           </MenuItem>
-          <MenuItem icon={<Blocks aria-hidden />} data-opens="connections" onSelect={openConnections}>
-            Connections
-          </MenuItem>
           <MenuSeparator />
           <MenuItem icon={<QrCode aria-hidden />} data-opens="phone" onSelect={() => setPhone(true)}>
             Open on your phone
@@ -184,6 +181,17 @@ export const You = memo(function You({ screen, factory, go }: YouProps) {
         <PhoneDialog open={phone} onClose={() => setPhone(false)} />
       </Suspense>
     </div>
+  );
+});
+
+/** Connections, beside your picture for everyone: a row's look, lit as the open row is while its sheet is up. */
+export const ConnectionsButton = memo(function ConnectionsButton() {
+  const open = useConnectionsOpen();
+  return (
+    <button type="button" className={s.place} aria-haspopup="dialog" aria-expanded={open} data-opens="connections" onClick={openConnections}>
+      <Blocks aria-hidden />
+      <span>Connections</span>
+    </button>
   );
 });
 

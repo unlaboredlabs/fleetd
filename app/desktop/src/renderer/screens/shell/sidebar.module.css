@@ -360,60 +360,9 @@
   width: 16px;
   height: 16px;
 }
-/* The places under search (You.tsx Places): a row each, its icon and word; open, the sidebar's open material. */
-.places {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  margin-bottom: var(--space-3);
-}
-.place {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  min-height: 32px;
-  padding: 0 10px;
-  border: none;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text);
-  font-size: var(--text-md);
-  font-weight: var(--weight-medium);
-  text-align: left;
-  transition: background-color var(--dur-quick) var(--ease-snap);
-}
-.place:hover {
-  background: var(--row-hover);
-}
-.place[aria-current="page"] {
-  background: var(--row-on);
-  box-shadow: var(--row-on-lift);
-}
-.place:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: -2px;
-}
-.place > svg {
-  flex: none;
-  width: 16px;
-  height: 16px;
-  color: var(--quiet);
-}
-.placeLabel {
-  flex: 1;
-  min-width: 0;
-}
-.placeAside {
-  flex: none;
-  color: var(--quiet);
-  font-size: var(--text-xs);
-  font-weight: var(--weight-regular);
-  font-variant-numeric: tabular-nums;
-}
 
-/* The foot (W1105): your picture alone, its left edge on the rows' pictures', in one slim line with no rule over it.
-   What sat beside it (Connections, Screens, the Factory, a mark per hub) is in your menu, or the hub row's. */
+/* The foot (W1105): your picture, its left edge on the rows' pictures', and Connections beside it, in one slim line
+   with no rule over it. Screens, the Factory and the hubs are in your menu, or the hub row's. */
 .foot {
   display: flex;
   flex: none;
@@ -441,6 +390,52 @@
 .me:hover,
 .me[data-state="open"] {
   background: var(--row-hover);
+}
+
+/* Connections (You.tsx), as tall as your picture's box, its end on the rows' own: a row's fill and corners. */
+.place {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  height: 34px;
+  margin-left: var(--space-1);
+  padding: 0 var(--space-2);
+  border: none;
+  border-radius: var(--row-round);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--text-md);
+  text-align: left;
+  transition: background-color var(--dur-quick) var(--ease-snap);
+}
+.place:hover {
+  background: var(--row-hover);
+}
+.place:active,
+.place[aria-expanded="true"] {
+  background: var(--row-on);
+}
+.place[aria-expanded="true"] {
+  box-shadow: var(--row-on-lift);
+}
+.place:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.place > svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--quiet);
+}
+.place > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .meAvatar {
