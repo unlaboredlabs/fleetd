@@ -22,6 +22,8 @@ import {
   XCRUN,
 } from "../src/node/mac_tool/host.ts";
 import { NodeBoxKey } from "../src/node/identity.ts";
+import { sealStep } from "../src/node/mac_tool/protocol.ts";
+import { publicKeyOf } from "../src/shared/sealed_box.ts";
 import { Desktops } from "../src/node/desktop/index.ts";
 import type { Screen } from "../src/node/desktop/screen.ts";
 import { host as macHost } from "../src/node/mac_tool/index.ts";
@@ -725,7 +727,7 @@ function worked(root: string, name: string, usedMs: number) {
     writeFileSync(join(dir, rel), text);
     return join(dir, rel);
   };
-  put("repo/.gitignore", "node_modules/\n.one/\n.env\ne2e-results/\nbuild/\n");
+  put("repo/.gitignore", "node_modules/\nios/Pods/\n.one/\n.env\ne2e-results/\nbuild/\n");
   const kept = [
     put("repo/src/app.ts"),
     put("repo/new-file.ts"),
@@ -734,14 +736,19 @@ function worked(root: string, name: string, usedMs: number) {
     put("repo/build/result.xcresult"),
     put("repo/fixtures/Pods/tracked.txt"),
     put("DerivedData/Logs/Test/run.xcresult"),
+    put("DerivedData/trial.xcresult/Info.plist"),
+    put("DerivedData/TestResults/run.json"),
+    put("DerivedData/Build/trial.xcresult/Info.plist"),
+    put("repo/node_modules/pkg/edited.js"),
+    put("repo/apps/mobile/node_modules/b.js"),
+    put("repo/ios/Pods/Pod/edited.m"),
     put("out/screen.png"),
     put("jobs/1.log"),
     put("home/notes.md"),
   ];
   const output = [
-    join(dir, "DerivedData/Build"),
-    put("repo/node_modules/.pnpm/a/index.js"),
-    put("repo/apps/mobile/node_modules/b.js"),
+    join(dir, "DerivedData/Build/app.o"),
+    put("DerivedData/Index.noindex/store"),
     put("repo/apps/mobile/.one/native/app.o"),
     put("home/.one/native/installed/sdk"),
     put("home/Library/Caches/ReactNative/hermes"),
@@ -792,7 +799,7 @@ test("a build short of room gets a quiet open task's build output, longest unuse
     return text;
   };
   const first = await logs();
-  expect(first).toContain("repo/node_modules");
+  expect(first).toContain("DerivedData/Build");
   expect(first).toContain("home/.one/native");
   expect(first).toEndWith("ran\n");
   expect(await logs()).toBe("ran\n");
@@ -816,7 +823,7 @@ test("short of room, a task with a build running, a file open, a step just now o
     host.listOpenFiles = async () => files;
     expect(await host.housekeep()).toEqual([]);
   }
-  host.listOpenFiles = async () => `p10\0n${open.dir}/repo/node_modules/b.js\0`;
+  host.listOpenFiles = async () => `p10\0n${open.dir}/repo/apps/mobile/.one/native/app.o\0`;
   expect(await host.housekeep()).toEqual(["T5's build output"]);
   expect(free.left()).toEqual([]);
   for (const task of [building, open, lately, named]) expect(task.left()).toEqual(task.output);
@@ -843,5 +850,56 @@ test("a build that finds no room mid-job asks the node, which frees what others'
   // Nothing left to free, or no node to ask: refused, as before.
   free = 21e9;
   clearInterval(node);
-  await expect(reserveBuild(home, () => free, 50)).rejects.toThrow("21.0 GB free, 7.0 GB reserved");
+  await expect(reserveBuild(home, () => free, { taken: 50, again: 50, most: 5000 })).rejects.toThrow("21.0 GB free, 7.0 GB reserved");
+});
+
+test("two builds short of room together both start: the second asks again once the first has reserved", async () => {
+  const { host, root, home } = mac();
+  host.cacheHome = home;
+  host.listOpenFiles = async () => "p10\0n/usr/bin/tool\0";
+  const tasks = ["T1", "T2", "T3"].map((name) => worked(root, name, 11 * 3600_000));
+  const free = () => 22.6e9 + 4e9 * tasks.filter((t) => !t.left().length).length;
+  host.freeBytes = free;
+  const node = setInterval(() => void answerAsk(home, () => host.makeRoom(BUILD_ROOM + reservedBytes(home))), 20);
+  cleanups.push(() => clearInterval(node));
+  const wait = { taken: 2000, again: 50, most: 4000 };
+  const releases = await Promise.all([reserveBuild(home, free, wait), reserveBuild(home, free, wait)]);
+  expect(reservedBytes(home)).toBe(14e9);
+  for (const release of releases) release();
+  // With nothing left to free it is refused once its time is up.
+  await expect(reserveBuild(home, () => 21e9, { ...wait, most: 300 })).rejects.toThrow("21.0 GB free");
+});
+
+test("a task is in use from the moment its step arrives, also while a cleanup runs", async () => {
+  const home = tempHome();
+  const secret = crypto.getRandomValues(new Uint8Array(32));
+  const host = new Host(join(home.dir, "work"), new NodeBoxKey(secret));
+  cleanups.push(home.done, () => (host.endJobs(), host.stop()));
+  host.cacheHome = home.dir;
+  host.freeBytes = () => 22.6e9;
+  const mine = worked(host.root, "T1", 11 * 3600_000);
+  const other = worked(host.root, "T2", 10 * 3600_000);
+  let nonce = 0;
+  const run = () => {
+    const step = { step: "run" as const, args: ["true"], env: [], background: false };
+    const envelope = { thread: "t-T1", nonce: `n${nonce++}`, atMs: Date.now(), answerKey: Buffer.alloc(32, 1).toString("base64"), step };
+    return host.answer({ id: "c", caller: caller("T1"), sealed: sealStep(publicKeyOf(secret), envelope) } as Parameters<Host["answer"]>[0]);
+  };
+  // Its own step starts the sweep.
+  host.listOpenFiles = async () => "p10\0n/usr/bin/tool\0";
+  await run();
+  expect(mine.left()).toEqual(mine.output);
+  expect(other.left()).toEqual([]);
+
+  // A sweep that already looks at it: its step arrives before anything of it went.
+  host.endJobs();
+  for (const { jobs } of (host as unknown as { jobs: Map<string, { jobs: Map<number, unknown> }> }).jobs.values()) jobs.clear();
+  const old = (Date.now() - 11 * 3600_000) / 1000;
+  utimesSync(join(mine.dir, ".used"), old, old);
+  let step: Promise<unknown> | undefined;
+  host.listOpenFiles = async () => ((step ??= run()), "p10\0n/usr/bin/tool\0");
+  await host.housekeep();
+  expect(step).toBeDefined();
+  await step;
+  expect(mine.left()).toEqual(mine.output);
 });

@@ -1,6 +1,6 @@
 // What a task on the agents' Mac can make again in its folder: the build output and caches `freeOutput` (host.ts) takes
-// from a quiet task while a build has no room. By name, never by size or age: its source, commits, results, logs and
-// whatever this doesn't know stay.
+// from a quiet task while a build has no room. By name, never by size or age, and only what a build made: its source,
+// commits, installed packages (an agent may have edited them), results, logs and whatever this doesn't know stay.
 import { constants } from "node:fs";
 import { lstat, open, readdir, realpath, rm, rmdir } from "node:fs/promises";
 import { basename, join, relative } from "node:path";
@@ -35,9 +35,22 @@ export const REBUILDABLE_CACHES: readonly { rel: string; label: string }[] = [
   { rel: "Library/Developer/Xcode/iOS DeviceSupport", label: "Xcode iOS DeviceSupport cache" },
 ];
 
-/** Folders in a checkout a package manager or a build makes, taken only where git ignores them. `build`, `dist` and
+/** What Xcode and SwiftPM build in a DerivedData or `.build`. Agents keep test results beside it. */
+const PRODUCTS = /^(Build|Index(\.noindex)?|ModuleCache\.noindex|CompilationCache\.noindex|SDKStatCaches\.noindex|SDKExplicitPrecompiledModules|out|.+-apple-.+)$/;
+/** Folders in a checkout a build makes, taken only where git ignores them, and what goes from each. `build`, `dist` and
  * `out` aren't here: agents keep results in them. */
-const OUTPUT = new Set(["node_modules", "Pods", "DerivedData", ".build", ".one", ".next", ".turbo", ".gradle"]);
+const OUTPUT = new Map([
+  ["DerivedData", PRODUCTS],
+  [".build", PRODUCTS],
+  [".one", /^native$/],
+  [".next", /./],
+  [".turbo", /./],
+  [".gradle", /./],
+]);
+/** Never looked into: git's own, and installed packages. */
+const SKIP = new Set([".git", "node_modules", "Pods"]);
+/** Results inside a build's own folder. */
+const RESULTS = /^ProfileData$|\.xcresult$/;
 /** In the agent's own home; a link there to the Mac's person's is never followed. */
 const HOME = [...REBUILDABLE_CACHES.map((c) => c.rel), ".cache", "Library/Caches", ".one/native"];
 
@@ -47,7 +60,7 @@ const isDir = (path: string) => lstat(path).then((s) => s.isDirectory(), () => f
 async function named(dir: string): Promise<string[]> {
   const found: string[] = [];
   for (const entry of await readdir(dir, { withFileTypes: true })) {
-    if (!entry.isDirectory() || entry.name === ".git") continue;
+    if (!entry.isDirectory() || SKIP.has(entry.name)) continue;
     const path = join(dir, entry.name);
     if (OUTPUT.has(entry.name)) found.push(path);
     else found.push(...(await named(path)));
@@ -71,8 +84,11 @@ async function ignored(repo: string, paths: string[]): Promise<string[]> {
 export async function outputOf(dir: string): Promise<string[]> {
   const real = await realpath(dir);
   const repo = join(real, "repo");
-  const found = [join(real, "DerivedData")];
-  if (await isDir(repo)) found.push(...(await ignored(repo, await named(repo))));
+  const found: string[] = [];
+  for (const path of [join(real, "DerivedData"), ...((await isDir(repo)) ? await ignored(repo, await named(repo)) : [])]) {
+    const names = await readdir(path).catch(() => []);
+    found.push(...names.filter((name) => OUTPUT.get(basename(path))!.test(name)).map((name) => join(path, name)));
+  }
   for (const rel of HOME) {
     const path = join(real, "home", rel);
     // Through a link it is the person's own, which `relieve` looks after.
@@ -83,17 +99,16 @@ export async function outputOf(dir: string): Promise<string[]> {
   return out;
 }
 
-/** What goes from output folder `path`: not a build's logs and test results (`DerivedData/Logs`), nor the home's links
- * to the person's caches. */
+/** What goes from output folder `path`: not a build's results, nor the home's links to the person's caches. */
 async function removable(dir: string, path: string): Promise<string[]> {
   const entries = await readdir(path, { withFileTypes: true });
   const home = path.startsWith(`${join(dir, "home")}/`);
-  return entries.filter((e) => !(home && e.isSymbolicLink()) && !(basename(path) === "DerivedData" && e.name === "Logs")).map((e) => join(path, e.name));
+  return entries.filter((e) => !(home && e.isSymbolicLink()) && !RESULTS.test(e.name)).map((e) => join(path, e.name));
 }
 
-/** Empties the output folders `paths` (`outputOf`) of task folder `dir`; what the Mac won't delete stays. */
-export async function clearOutput(dir: string, paths: string[]): Promise<void> {
-  for (const path of paths) for (const entry of await removable(dir, join(dir, path)).catch(() => [])) await removeEndedFolder(entry).catch(() => undefined);
+/** Empties output folder `path` (`outputOf`) of task folder `dir` while the task is `quiet`; what the Mac won't delete stays. */
+export async function clearOutput(dir: string, path: string, quiet: () => boolean): Promise<void> {
+  for (const entry of await removable(dir, join(dir, path)).catch(() => [])) if (quiet()) await removeEndedFolder(entry).catch(() => undefined);
 }
 
 /** Removes `dir` whole, its read-only folders too. */

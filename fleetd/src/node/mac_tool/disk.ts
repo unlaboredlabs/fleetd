@@ -1,4 +1,4 @@
-import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ToolError } from "../../shared/errors.ts";
 import { lock, tryLock } from "../flock.ts";
@@ -42,30 +42,36 @@ export function reservedBytes(home: string): number {
 }
 
 const askPath = (home: string) => join(home, "mac", "room-asked");
-/** How long a build waits for the node to take its ask, and then for the sweep. */
-const ASK_TAKEN = 10_000;
-const ASK_DONE = 180_000;
+/** How long a build waits for the node to take its ask, between two asks, and in all. */
+const WAIT = { taken: 10_000, again: 10_000, most: 180_000 };
 
-/** `reserveMacDisk` for a build: short of room, it asks the Mac's node to free some and tries once more, since a build
- * may come long after its job's own start made room. */
-export async function reserveBuild(home: string, free?: () => number, taken = ASK_TAKEN): Promise<() => void> {
-  try {
-    return reserveMacDisk(home, "build", free);
-  } catch (error) {
-    if (!(error instanceof ToolError)) throw error;
-  }
+/** `reserveMacDisk` for a build: short of room, it asks the Mac's node to free some, since a build may come long after
+ * its job's own start made room. Still short after that sweep it asks again: another build may have taken the room. */
+export async function reserveBuild(home: string, free?: () => number, wait = WAIT): Promise<() => void> {
   const path = askPath(home);
-  const state = () => {
+  const until = Date.now() + wait.most;
+  let asked = 0;
+  for (;;) {
     try {
-      return readFileSync(path, "utf8");
-    } catch {
-      return undefined;
+      return reserveMacDisk(home, "build", free);
+    } catch (error) {
+      if (!(error instanceof ToolError) || Date.now() >= until || untaken(path, wait.taken)) throw error;
     }
-  };
-  if (state() === undefined) writeFileSync(path, "asked");
-  const start = Date.now();
-  for (let now = state(); now !== undefined && Date.now() - start < (now === "asked" ? taken : ASK_DONE); now = state()) await Bun.sleep(200);
-  return reserveMacDisk(home, "build", free);
+    if (!existsSync(path) && Date.now() - asked >= wait.again) {
+      writeFileSync(path, "asked");
+      asked = Date.now();
+    }
+    await Bun.sleep(200);
+  }
+}
+
+/** Whether an ask has waited `ms` with no node taking it. */
+function untaken(path: string, ms: number): boolean {
+  try {
+    return readFileSync(path, "utf8") === "asked" && Date.now() - statSync(path).mtimeMs >= ms;
+  } catch {
+    return false;
+  }
 }
 
 /** On the node: a build's ask for room (`reserveBuild`) answered with a sweep. False with none waiting. */

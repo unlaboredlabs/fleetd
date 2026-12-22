@@ -716,6 +716,8 @@ export class Host {
   private stopped = false;
   /** The upkeep under way, which every caller shares (`housekeep`). */
   private keeping: Promise<{ gone: string[]; freedBytes: number }> | undefined;
+  /** The steps being answered, by their agent's folder: it is in use before the step touches it, while `room` sweeps. */
+  private readonly arrived = new Set<{ name: string | undefined }>();
   private readonly cacheTurns = new Map<string, Promise<unknown>>();
   private readonly desktops = new Set<string>();
 
@@ -756,6 +758,8 @@ export class Host {
     if (answerKey.length !== 32) return refused({ code: "invalid", message: "the step's answer key is not 32 bytes" });
     let answer: Answer;
     let out: Uint8Array = new Uint8Array();
+    const arrived = { name: safePart(frame.caller.taskId ?? frame.caller.threadId) };
+    this.arrived.add(arrived);
     try {
       // Room first: on a full disk even the agent's folder can't be made.
       if (WRITES.has(envelope.step.step)) await this.room(envelope.step);
@@ -770,6 +774,8 @@ export class Host {
       out = after;
     } catch (e) {
       answer = { error: e instanceof ToolError ? e.toJSON() : { code: "failed", message: (e as Error).message } };
+    } finally {
+      this.arrived.delete(arrived);
     }
     return { id: frame.id, sealed: sealAnswer(answerKey, answer, out) };
   }
@@ -1205,7 +1211,7 @@ export class Host {
   /**
    * Still short of the `need` a build has, quiet tasks' build output goes (output.ts), longest unused first, until a
    * build fits: a task's folder stays until its order lets it end, often hours after its last build (Dec 22: tasks'
-   * folders held 23 GB while builds were refused at 22.6 GB free). Never a task's with a job, simulator or
+   * folders held 23 GB while builds were refused at 22.6 GB free). Never a task's with a step, job, simulator or
    * phone, one a running job names, one with a file open in it, or one a step used within ENDED_QUIET.
    */
   private async freeOutput(now: number, need: number): Promise<string[]> {
@@ -1224,9 +1230,12 @@ export class Host {
         const paths = await outputOf(dir);
         if (!paths.length || !(await this.unusedDuringJobs(name, dir)) || !quiet()) continue;
         const marker = join(dir, OUTPUT_FREED);
-        const before = existsSync(marker) ? readFileSync(marker, "utf8").trim().split("\n") : [];
-        writeFileSync(marker, `${[...new Set([...before, ...paths])].join("\n")}\n`);
-        await clearOutput(dir, paths);
+        const freed = new Set(existsSync(marker) ? readFileSync(marker, "utf8").trim().split("\n") : []);
+        for (const path of paths) {
+          if (!quiet()) break;
+          writeFileSync(marker, `${[...freed.add(path)].join("\n")}\n`);
+          await clearOutput(dir, path, quiet);
+        }
         gone.push(`${name}'s build output`);
       } catch (e) {
         console.warn(`${new Date().toISOString()} WARN the Mac kept ${name}'s build output {"error":${JSON.stringify(String(e))}}`);
@@ -1236,7 +1245,7 @@ export class Host {
   }
 
   private inUse(name: string): boolean {
-    return this.removing.has(name) || this.running(name);
+    return this.removing.has(name) || this.running(name) || [...this.arrived].some((step) => step.name === name);
   }
 
   /** Whether agent `name` has a job running. */
