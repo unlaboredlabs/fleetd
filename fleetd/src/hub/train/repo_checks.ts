@@ -31,6 +31,7 @@ export async function repoChecks(t: Train, repo: string, base: string): Promise<
     t.warnHourly([`train: ${PATH} not read on ${repo} ${base}`], (error as Error).message, `train: ${PATH} not read on ${repo} ${base}: ${(error as Error).message}`);
     return undefined;
   }
+  if (settings) t.records.keepBaseConfig(repo, base, { settings });
   t.repoChecks.set(key, [now, settings]);
   return settings;
 }

@@ -128,6 +128,8 @@ export class FakeGh implements GhRunner {
   readonly labels: string[] = [];
   /** The checks main requires through a ruleset. */
   required: string[] = [];
+  /** The checks main's classic branch protection requires. */
+  classicChecks?: string[];
   /** Main's other rules, as its rulesets give them. */
   moreRules: unknown[] = [];
   /** Workflows listed beside the repo's CI, as `dynamic/…` ones of GitHub's own. */
@@ -683,6 +685,7 @@ export class FakeGh implements GhRunner {
       return ok({});
     }
     if (a === "branches" && this.unreadable.includes("contexts")) return ok({ name: "main", protected: true, protection: { enabled: true } });
+    if (a === "branches" && this.classicChecks) return ok({ name: "main", protected: true, protection: { enabled: true, required_status_checks: { contexts: this.classicChecks } } });
     if (a === "branches") return ok({ name: "main", protected: false, protection: { enabled: false, required_status_checks: { contexts: [] } } });
     if (a === "rules") {
       if (this.planless) return httpError(403, "Upgrade to GitHub Pro or make this repository public to enable this feature.");
@@ -709,6 +712,7 @@ export class FakeGh implements GhRunner {
     if (a === "contents") {
       const at = q("ref") ?? "main";
       const file = parts.slice(1).join("/");
+      if (file === ".fleetd/train.json" && this.unreadable.includes("train.json")) return httpError(502, "Bad Gateway");
       const object = `${at.match(/^[0-9a-f]{40}$/) ? at : `refs/heads/${at}`}:${file}`;
       const kind = gitOut(this.origin, ["cat-file", "-t", object]);
       if (kind === "blob") return { exitCode: 0, stdout: git(this.origin, ["show", object]), stderr: "" };

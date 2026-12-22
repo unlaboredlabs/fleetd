@@ -28,7 +28,7 @@ import { BEHIND, Lanes } from "./lanes.ts";
 import * as next from "./next.ts";
 import * as person from "./person.ts";
 import { fixYourPr, type PromptsLike, SHIPPED_PROMPTS } from "./prompts.ts";
-import { ChangeRecords, DRAFT, errorText, HEAD_STATES, isDraft, type ListFilter, parsePrUrl, TERMINAL_STATES, WAIT_BACK, WAIT_BLOCKED, WAIT_CI, WAIT_OWN_RED, WAIT_PERSON, WAIT_REGEN, WAIT_SCREENS, WAIT_UNSTARTED, WAITING } from "./records.ts";
+import { type BaseRequirements, ChangeRecords, DRAFT, errorText, HEAD_STATES, isDraft, type ListFilter, parsePrUrl, TERMINAL_STATES, WAIT_BACK, WAIT_BLOCKED, WAIT_CI, WAIT_OWN_RED, WAIT_PERSON, WAIT_REGEN, WAIT_SCREENS, WAIT_UNSTARTED, WAITING } from "./records.ts";
 import { conflicted, forgetRegens, REGEN_RUNNING, type Regenerate } from "./regen.ts";
 import { restack, waitingForBase } from "./restack.ts";
 import { type Copies, prHasWorkflow } from "./pr_workflows.ts";
@@ -315,8 +315,6 @@ export class Train {
   readonly staleHeads = new Map<string, StaleHead>();
   /** Each repo and base branch's CI config and rules, and when they were read. */
   readonly ciConfigs = new Map<string, [number, BaseConfig | Error]>();
-  /** Each base's CI config as last read, by the same key. */
-  private readonly knownConfigs = new Map<string, BaseConfig>();
   /** The workflow files at a commit (`<repo>@<sha>`), once read. */
   private readonly workflowsAt = new Map<string, [string, string][]>();
   /** Per repo, when the train last read whether CI reported on its default branch's recent commits, and whether it did. */
@@ -1730,7 +1728,7 @@ export class Train {
 
   /** `base`'s `.fleetd/train.json`; while it can't be read again, as it was last read. */
   private async knownSettings(repo: string, base: string): Promise<TrainSettings | undefined> {
-    return (await repoChecks(this, repo, base)) ?? this.repoChecks.get(`${repo}\u0000${base}`)?.[1];
+    return (await repoChecks(this, repo, base)) ?? this.records.baseConfig(repo, base).settings;
   }
 
   /** `base`'s CI config, read at most every `CI_CONFIG_TTL_MS`; one that can't be read, at most once per pass. */
@@ -1744,11 +1742,14 @@ export class Train {
     }
     try {
       const ci = await this.github.ciConfig(repo, base);
-      // What its classic protection required when last listed, before a restart too, it still does.
-      if (ci.requiredComplete) this.records.keepClassicChecks(repo, base, ci.classicChecks);
-      else ci.requiredChecks = [...new Set([...this.records.classicChecks(repo, base), ...ci.requiredChecks])];
+      // What its classic protection required when last listed, it still does.
+      if (!ci.requiredComplete) {
+        ci.classicChecks = this.records.classicChecks(repo, base);
+        ci.requiredChecks = [...new Set([...ci.classicChecks, ...ci.requiredChecks])];
+      }
+      const { requiredChecks, classicChecks, requiredComplete, workflows, gates } = ci;
+      this.records.keepBaseConfig(repo, base, { config: { requiredChecks, classicChecks, requiredComplete, workflows, gates } });
       this.ciConfigs.set(key, [now, ci]);
-      this.knownConfigs.set(key, ci);
       return ci;
     } catch (error) {
       this.ciConfigs.set(key, [now, error as Error]);
@@ -1756,12 +1757,12 @@ export class Train {
     }
   }
 
-  /** `base`'s CI config; while it can't be read again, as it was last read: what it required then it still does. */
-  private async ciConfigOk(repo: string, base: string): Promise<BaseConfig | undefined> {
+  /** A failed refresh still leaves the last known requirements in force, even after a restart. */
+  private async ciConfigOk(repo: string, base: string): Promise<BaseRequirements | undefined> {
     try {
       return await this.ciConfig(repo, base);
     } catch {
-      return this.knownConfigs.get(`${repo}\u0000${base}`);
+      return this.records.baseConfig(repo, base).config;
     }
   }
 

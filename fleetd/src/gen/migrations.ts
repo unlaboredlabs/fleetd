@@ -279,7 +279,7 @@ import m275 from "../hub/store/migrations/202612212317_time_rollup_scope.sql" wi
 import m276 from "../hub/store/migrations/202612212346_chat_filter_search.sql" with { type: "text" };
 import m277 from "../hub/store/migrations/202612220100_chat_find_one_letter.sql" with { type: "text" };
 import m278 from "../hub/store/migrations/202612221230_google_connection.sql" with { type: "text" };
-import m279 from "../hub/store/migrations/202612221319_train_classic_checks.sql" with { type: "text" };
+import m279 from "../hub/store/migrations/202612221319_train_base_configs.sql" with { type: "text" };
 
 export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "0001_initial", sql: m0 },
@@ -561,5 +561,5 @@ export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "202612212346_chat_filter_search", sql: m276 },
   { name: "202612220100_chat_find_one_letter", sql: m277 },
   { name: "202612221230_google_connection", sql: m278 },
-  { name: "202612221319_train_classic_checks", sql: m279 },
+  { name: "202612221319_train_base_configs", sql: m279 },
 ];

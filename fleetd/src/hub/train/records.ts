@@ -2,8 +2,13 @@
 // lowercased.
 import type { Change, ChangeId, ChangeState, ProjectRef, TrainState, WorkstreamId } from "../../shared/contracts.ts";
 import type { HubDb } from "../store/db.ts";
+import type { BaseConfig } from "./github.ts";
 import { waitsForPerson } from "./notes.ts";
+import type { TrainSettings } from "./settings.ts";
 import { encode, HEAD_STATES, isDraft, type ListFilter, parseState, QUEUED_STATES, TERMINAL_STATES, type TrainRow, type Wait, type Watch, type WatchCheck } from "./states.ts";
+
+export type BaseRequirements = Pick<BaseConfig, "requiredChecks" | "classicChecks" | "requiredComplete" | "workflows" | "gates">;
+type SavedRequirements = { config?: BaseRequirements; settings?: TrainSettings };
 
 export {
   ALL_STATES,
@@ -290,16 +295,20 @@ export class ChangeRecords {
     return this.db.conn.query<TrainSql, []>("SELECT * FROM trains ORDER BY repo").all().map(toTrain);
   }
 
-  /** The checks `base`'s classic protection required when GitHub last listed them. */
-  classicChecks(repo: string, base: string): string[] {
-    const row = this.db.conn.query<{ checks: string }, [string, string]>("SELECT checks FROM train_classic_checks WHERE repo = ?1 AND base = ?2").get(repo.toLowerCase(), base);
-    return row ? (JSON.parse(row.checks) as string[]) : [];
+  /** Each source as last read, even across a hub restart. */
+  baseConfig(repo: string, base: string): SavedRequirements {
+    const row = this.db.conn.query<{ config: string | null; settings: string | null }, [string, string]>("SELECT config, settings FROM train_base_configs WHERE repo = ?1 AND base = ?2").get(repo.toLowerCase(), base);
+    return { config: row?.config ? JSON.parse(row.config) : undefined, settings: row?.settings ? JSON.parse(row.settings) : undefined };
   }
 
-  keepClassicChecks(repo: string, base: string, checks: string[]): void {
-    if (JSON.stringify(checks) === JSON.stringify(this.classicChecks(repo, base))) return;
-    if (checks.length === 0) this.db.conn.query("DELETE FROM train_classic_checks WHERE repo = ?1 AND base = ?2").run(repo.toLowerCase(), base);
-    else this.db.conn.query("INSERT OR REPLACE INTO train_classic_checks (repo, base, checks) VALUES (?1, ?2, ?3)").run(repo.toLowerCase(), base, JSON.stringify(checks));
+  classicChecks(repo: string, base: string): string[] {
+    return this.baseConfig(repo, base).config?.classicChecks ?? [];
+  }
+
+  keepBaseConfig(repo: string, base: string, { config, settings }: SavedRequirements): void {
+    this.db.conn.query(`INSERT INTO train_base_configs (repo, base, config, settings) VALUES (?1, ?2, ?3, ?4)
+      ON CONFLICT(repo, base) DO UPDATE SET config = coalesce(excluded.config, config), settings = coalesce(excluded.settings, settings)`)
+      .run(repo.toLowerCase(), base, config ? JSON.stringify(config) : null, settings ? JSON.stringify(settings) : null);
   }
 
   /** Moves the repo's watch past a merge outside the train, so it is reported once. */

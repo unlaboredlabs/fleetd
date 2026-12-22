@@ -403,14 +403,17 @@ test("there, a commit status the repo's file names is the PR's CI, though a work
   expect(merges(k)).toEqual(["merge #3"]);
 });
 
+/** A restarted train can take a pass to pick up the queued PR. */
+async function runQueued(k: Kit, train: Kit["train"]): Promise<void> {
+  for (let i = 0; i < 5 && k.change(3).state === "ready"; i++) {
+    k.clock.ms += 61_000;
+    await train.step(REPO);
+  }
+}
+
 test("what the classic protection required when last read is waited for while the branch doesn't say, after a restart too; a ruleset's old check isn't", async () => {
   const k = kit({ ciTimeoutMs: 120_000 });
-  const answer = k.gh.answer.bind(k.gh);
-  let classic: string[] | undefined = ["integration"];
-  k.gh.answer = (args) =>
-    classic && args.includes(`repos/${REPO}/branches/main`)
-      ? { exitCode: 0, stdout: JSON.stringify({ name: "main", protected: true, protection: { enabled: true, required_status_checks: { contexts: classic } } }), stderr: "" }
-      : answer(args);
+  k.gh.classicChecks = ["integration"];
   let train = k.train;
   const read = async (ruleset: string) => {
     k.gh.required = [ruleset];
@@ -419,7 +422,6 @@ test("what the classic protection required when last read is waited for while th
     return [requiredChecks, requiredComplete];
   };
   expect(await read("smoke")).toEqual([["integration", "smoke"], true]);
-  classic = undefined;
   k.gh.unreadable = ["contexts"];
   expect(await read("smoke")).toEqual([["integration", "smoke"], false]);
   expect(await read("unit")).toEqual([["integration", "unit"], false]);
@@ -428,15 +430,69 @@ test("what the classic protection required when last read is waited for while th
   k.gh.runs = () => [check({ name: "unit" })];
   k.pr(3, "fleetd/T3-x", { "x.md": "x\n" });
   await k.enqueue(3);
-  for (let i = 0; i < 4; i++) {
-    k.clock.ms += 61_000;
-    await train.step(REPO);
-  }
+  await runQueued(k, train);
   expect(merges(k)).toEqual([]);
-  classic = [];
+  k.gh.unreadable = [];
+  k.gh.classicChecks = [];
   expect(await read("unit")).toEqual([["unit"], true]);
-  classic = undefined;
+  k.gh.unreadable = ["contexts"];
   expect(await read("unit")).toEqual([["unit"], false]);
+});
+
+for (const restart of [false, true]) {
+  for (const [source, unreadable] of [
+    ["classic", ["contexts"]],
+    ["classic", ["rules"]],
+    ["classic", ["contexts", "rules"]],
+    ["classic", ["workflows"]],
+    ["ruleset", ["rules"]],
+    ["organization workflow", ["rules"]],
+    ["train.json", ["train.json"]],
+  ] as const) {
+    test(`the train waits for the last known ${source} requirement with ${unreadable.join(" and ")} unavailable, ${restart ? "after a restart" : "without a restart"}`, async () => {
+      const k = kit({ ciTimeoutMs: 120_000 });
+      k.gh.required = ["smoke"];
+      if (source === "classic") k.gh.classicChecks = ["integration"];
+      if (source === "ruleset") k.gh.required.push("integration");
+      if (source === "organization workflow") k.gh.moreRules = [orgRule];
+      if (source === "train.json") k.trainFile(["integration"]);
+      k.gh.runs = () => [check({ name: "smoke" })];
+      k.pr(3, "feature/doc", DOC);
+      await k.enqueue(3);
+      if (source === "organization workflow") expect((await k.train.ciConfig(REPO, "main")).gates?.ruled).toBe(true);
+      else expect(await k.train.namedChecks(REPO, "main")).toContain("integration");
+
+      k.gh.unreadable = [...unreadable];
+      k.clock.ms += 20 * 60_000;
+      const train = restart ? k.restarted() : k.train;
+      await runQueued(k, train);
+      expect(merges(k)).toEqual([]);
+      expect(k.change(3).state).toBe("ci_failed");
+    });
+  }
+}
+
+test("a complete read replaces removed requirements even if the next read after restart fails", async () => {
+  const k = kit({ ciTimeoutMs: 120_000 });
+  k.gh.classicChecks = ["integration"];
+  k.gh.required = ["unit"];
+  k.gh.moreRules = [orgRule];
+  k.trainFile(["external"]);
+  expect(await k.train.namedChecks(REPO, "main")).toEqual(["integration", "unit", "external"]);
+  k.gh.classicChecks = [];
+  k.gh.required = ["smoke"];
+  k.gh.moreRules = [];
+  k.trainFile([]);
+  k.clock.ms += 20 * 60_000;
+  expect(await k.train.namedChecks(REPO, "main")).toEqual(["smoke"]);
+  k.gh.runs = () => [check({ name: "smoke" })];
+  k.pr(3, "feature/doc", DOC);
+  await k.enqueue(3);
+  k.gh.unreadable = ["rules", "train.json"];
+  const train = k.restarted();
+  expect(await train.namedChecks(REPO, "main")).toEqual(["smoke"]);
+  await runQueued(k, train);
+  expect(merges(k)).toEqual(["merge #3"]);
 });
 
 test("there, a check that fails on main after the merge is still re-run and gets its fix order", async () => {

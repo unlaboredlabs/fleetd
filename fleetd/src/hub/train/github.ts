@@ -385,7 +385,7 @@ export type BaseRules = {
 /**
  * A base's CI config, its rules and its gates (`gatesFromAnswers`). `requiredComplete`: whether `requiredChecks` are all
  * it requires. The names only ever add checks to wait for; whatever waits for less (a merge on the review alone, runs
- * left out) needs the whole list. `classicChecks`: those its classic protection lists in this answer.
+ * left out) needs the whole list. `classicChecks`: those its classic protection required when last listed.
  */
 export type BaseConfig = CiInfo & { requiredComplete: boolean; classicChecks: string[]; rules: BaseRules; disabled?: string[]; gates?: Gates };
 
