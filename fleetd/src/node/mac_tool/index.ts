@@ -23,13 +23,13 @@ import { cameraReader, framesDir } from "../device/ios/phone_live.ts";
 import { installNode, nodeBin } from "../agents_mac/tools.ts";
 import { agentsMac, blocksSimulators } from "../agents_mac/index.ts";
 import { SimScreens, simctlTools, type SimTools } from "../device/ios/sim_screen.ts";
-import { iosDir } from "../device/ios/wrapper.ts";
+import { iosDir, setDir } from "../device/ios/wrapper.ts";
 import { macDir } from "../desktop/mac/agent_desktop.ts";
 import { pinSelf } from "../self_exe.ts";
 import { homeDir } from "../util.ts";
 import { writeActivity, type Activity } from "./activity.ts";
 import { type MacCall, MacClient, worktreeOf } from "./client.ts";
-import { reserveMacBoot } from "./disk.ts";
+import { holdersPath, reserveMacBoot } from "./disk.ts";
 import { FLOOR, Host, LOW_FREE, pruneTaskSimulators, pruneUnavailableSims } from "./host.ts";
 import { macBuilds } from "./protocol.ts";
 import { memTotal } from "../build_slots.ts";
@@ -66,6 +66,8 @@ export const host = (node: Node, given?: Host) =>
     const h = new Host(join(homeDir(), "work"), loadOrCreateBoxKey(n.home));
     h.xcodeData = join(homeDir(), "Library", "Developer", "Xcode", "DerivedData");
     h.cacheHome = homeDir();
+    h.holdersFile = holdersPath(n.home);
+    h.extraHolders = [[setDir(n.home), "fleetd's simulators"]];
     if (process.platform === "darwin") {
       h.managedNode = join(nodeBin(n.home), "node");
       h.pruneUnavailableSims = () => pruneUnavailableSims();
