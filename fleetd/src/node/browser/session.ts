@@ -257,7 +257,10 @@ export class Session implements GuardSession {
     if (!session || !this.urls.has(target)) return;
     const before = this.page()?.[1];
     this.pages.push([target, session]);
-    if (follow && before !== this.page()?.[1]) await this.follow(before);
+    if (!follow) return;
+    // A foreground browser window hides the site even when the screencast session hasn't changed.
+    if (before && before === this.page()?.[1]) this.cdp.post(before, "Page.bringToFront");
+    else await this.follow(before);
   }
 
   /** When a step, a person's input or a change of control last touched the session: what its idle end goes by. */
@@ -764,6 +767,8 @@ export class Session implements GuardSession {
     const page = this.page();
     if (!page) return;
     const [target, now] = page;
+    // Chrome stops painting hidden tabs, including when a blank popup turns into browser UI.
+    this.cdp.post(now, "Page.bringToFront");
     this.onPage?.(this.urls.get(target) ?? "", target, now);
     if (before && before !== now) await this.cdp.call(before, "Page.stopScreencast").catch(() => {});
     await this.cdp.call(now, "Page.enable").catch(() => {});

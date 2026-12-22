@@ -4,7 +4,7 @@ import { chrome } from "./browser_rig.ts";
 import { launch } from "../src/node/browser/chrome.ts";
 import { Session } from "../src/node/browser/session.ts";
 import { Steps } from "../src/node/browser/recording.ts";
-import { Cdp, type Transport } from "../src/node/browser/cdp.ts";
+import { by, Cdp, type Transport } from "../src/node/browser/cdp.ts";
 import { AGENT_BROWSER_METHODS, COOKIE_HIDDEN, refusal, scrubCookies } from "../src/node/browser/guard.ts";
 import { Broker, start } from "../src/node/browser/index.ts";
 import { NO_SESSION } from "../src/node/browser/cdp_proxy.ts";
@@ -210,7 +210,7 @@ test("resume skips a Chromium window that opened while disconnected, but can sho
   expect(resumed.page()?.[0]).toBe("P2");
 });
 
-test.skipIf(!chrome || chrome.includes("headless-shell"))("a real Chrome sign-in target leaves the site clickable and browser sign-in disabled", async () => {
+test.skipIf(!chrome || chrome.includes("headless-shell"))("a foreground Chrome intercept over a clickable HTTP site leaves live and recorded frames updating", async () => {
   const home = tempHome();
   cleanups.push(home.done);
   const browser = await launch(chrome!, home.dir, false);
@@ -229,15 +229,70 @@ test.skipIf(!chrome || chrome.includes("headless-shell"))("a real Chrome sign-in
     await loaded.promise;
     stop();
   };
-  await navigate(page, 'data:text/html,<body onclick="document.title=123" style="height:100vh">Click here</body>');
-  const { targetId } = await cdp.call(undefined, "Target.createTarget", { url: intercept.url });
+  const site = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: () => new Response(`<body style="height:100vh;background:blue" onclick="this.style.background=this.style.background==='blue'?'red':'blue'">Click</body>`, {
+      headers: { "content-type": "text/html" },
+    }),
+  });
+  cleanups.push(() => void site.stop(true));
+  const recorded = new Set<string>();
+  session.recording = {
+    steps: new Steps(),
+    to: {
+      append() {}, filled() {}, end: async () => ({ files: [] }),
+      video: { frame: (jpeg) => recorded.add(Buffer.from(jpeg).toString("base64")), tick() {}, finish: async () => undefined },
+    },
+  };
+  // Check the actual pixels in the live frame and the recording. A hidden tab can accept clicks without painting.
+  const painted = (color: "red" | "blue") => {
+    const seen = Promise.withResolvers<string>();
+    session.setWatcher({
+      kbps: undefined,
+      send: (frame) => {
+        if (frame.url !== site.url.href || !frame.jpegB64) return;
+        const jpeg = frame.jpegB64;
+        const expression = `(async () => {
+          const image = new Image();
+          image.src = "data:image/jpeg;base64,${jpeg}";
+          await image.decode();
+          const canvas = new OffscreenCanvas(1, 1).getContext("2d");
+          canvas.drawImage(image, 0, 0);
+          const [r, , b] = canvas.getImageData(0, 0, 1, 1).data;
+          return r > b + 100 ? "red" : b > r + 100 ? "blue" : "";
+        })()`;
+        void cdp.call(page, "Runtime.evaluate", { expression, awaitPromise: true }).then(({ result }) => {
+          if ((result as { value?: string }).value === color) seen.resolve(jpeg);
+        }, seen.reject);
+      },
+    });
+    return by(seen.promise, Date.now() + 4000, `live ${color} frame`);
+  };
+  await navigate(page, site.url.href);
+  expect(recorded.has(await painted("blue"))).toBe(true);
+  // Chrome 151 crashes when the intercept loads without its sign-in controller. Use another foreground WebUI there.
+  const { product } = await cdp.call(undefined, "Browser.getVersion");
+  const url = String(product).startsWith("Chrome/151.") ? "chrome://version/" : intercept.url;
+  const { targetId } = await cdp.call(undefined, "Target.createTarget", { url });
   const popup = await cdp.attach(String(targetId));
   await cdp.call(popup, "Page.enable");
   session.setControl("human");
-  for (const action of ["pressed", "released"] as const) {
-    await session.input({ kind: "mouse", action, x: 20, y: 20, button: "left", clickCount: 1 });
-  }
-  expect(await cdp.call(page, "Runtime.evaluate", { expression: "document.title" })).toMatchObject({ result: { value: "123" } });
+  const click = async () => {
+    recorded.clear();
+    for (const action of ["pressed", "released"] as const) {
+      await session.input({ kind: "mouse", action, x: 20, y: 20, button: "left", clickCount: 1 });
+    }
+  };
+  await click();
+  expect(recorded.has(await painted("red"))).toBe(true);
+  // Chrome can also report the foreground popup as blank before its internal URL is known.
+  await navigate(popup, "about:blank");
+  expect(session.page()?.[0]).toBe(String(targetId));
+  await navigate(popup, url);
+  await click();
+  expect(recorded.has(await painted("blue"))).toBe(true);
+  session.setWatcher(undefined);
   await navigate(popup, "chrome://prefs-internals/");
   expect(await cdp.call(popup, "Runtime.evaluate", { expression: "JSON.parse(document.body.innerText).signin.allowed.value" }))
     .toMatchObject({ result: { value: false } });
