@@ -4,7 +4,7 @@
 // your reply. An archived project is in neither, unless an approval of its waits: it is under Archived. Pure, so it is
 // unit-tested.
 import { previewOf } from "./chatView";
-import { chatItems, emptyChat, hasHidden, isArchived, leadLaneId, proposal, requestWhat, rowSay, shellWord, tilde, type Chat, type ChatItem, type ChatMessage, type HumanRequest, type ProjectChatState, type ProjectSummary, type RowLine, type Waiting } from "./desktop";
+import { botStage, chatItems, emptyChat, hasHidden, isArchived, leadLaneId, requestWhat, rowSay, shellWord, tilde, type BotStage, type Chat, type ChatItem, type ChatMessage, type CommandApprovalItem, type HubError, type HumanRequest, type ProjectChatState, type ProjectSummary, type Proposal, type RowLine, type Waiting } from "./desktop";
 import { unreadCount, type Prefs } from "./prefs";
 import { keyOf, sayable, type Key, type State } from "./store";
 
@@ -431,12 +431,6 @@ export const approvalView = (r: HumanRequest, projectTitle: string | undefined):
     // The hub words it to follow "<the project> wants to": "Use create_page on docs".
     wants = `wants to ${preview.title.charAt(0).toLowerCase()}${preview.title.slice(1)}`;
     risk = preview.action === "spend" ? "money" : preview.action === "delete" ? "irreversible" : undefined;
-    // A lead's proposal for a new project: all that approving it makes, on the card's face.
-    const made = proposal(preview);
-    if (made !== undefined) {
-      add("Repo", made.repo ?? "None", made.repo === undefined ? {} : { mono: true });
-      add("Folder", made.path, { mono: true });
-    }
     add("Input", preview.input, { mono: true, more: true, lines: true });
   } else if (r.permission !== undefined) {
     wants = r.permission.site !== undefined ? `wants to visit ${r.permission.site}` : `wants to use ${r.permission.toolName}`;
@@ -488,4 +482,46 @@ export const approvalOutcome = (
     default:
       return { text: `${state.charAt(0).toUpperCase()}${state.slice(1)}`, tone: "denied", at };
   }
+};
+
+/** A proposed bot's item as its chat has it now, for a sheet over it and an answer just given: `item`, once it isn't loaded. */
+export const botItemNow = (s: Pick<State, "chats" | "windows">, chat: Key, item: CommandApprovalItem): CommandApprovalItem => {
+  for (const m of [...(s.chats[chat]?.messages ?? []), ...(s.windows[chat]?.window?.messages ?? [])]) {
+    if (m.item?.kind === "command_approval" && m.item.requestId === item.requestId) return m.item;
+  }
+  return item;
+};
+
+/**
+ * What to tell the person whose answer the workspace didn't take. Nothing for one the card itself says: it isn't theirs
+ * to answer, or it was answered already (`invalid`), which its message is about to show.
+ */
+export const answerProblem = (error: HubError | undefined): { readonly title: string; readonly text: string } | undefined => {
+  if (error === undefined || error.code === "forbidden" || error.code === "invalid") return undefined;
+  if (error.code === "timeout") return { title: "Your answer isn't confirmed", text: "The workspace hasn't answered yet. It may still have gone through." };
+  return { title: "Your answer wasn't sent", text: `${error.message} ${error.fix ?? ""}`.trim() };
+};
+
+/** What a proposed bot's card shows (screens/BotCard.tsx), from its message and what this phone knows of it. */
+export const botCard = (
+  item: CommandApprovalItem,
+  made: Proposal,
+  s: Pick<State, "projects" | "decided" | "answering" | "answerErrors" | "clones">,
+): { readonly stage: BotStage; readonly answering: boolean; readonly settled: boolean; readonly forbidden: boolean; readonly percent: number | undefined; readonly why: string | undefined; readonly key: Key | undefined } => {
+  // The message may lag the answer this phone just gave.
+  const answered = item.state === "open" ? s.decided[item.requestId] : undefined;
+  // Its bot by its id alone: with its computer gone as it was approved, another took it.
+  const bot = made.projectId === undefined ? undefined : Object.values(s.projects ?? {}).find((p) => p.projectId === made.projectId);
+  const stage = botStage({ state: answered?.state ?? item.state, by: answered?.answeredBy ?? item.by, reserved: made.projectId !== undefined, exists: bot !== undefined });
+  return {
+    stage,
+    // Till the workspace says how it went, a link dropped meanwhile included.
+    answering: s.answering[item.requestId] === true,
+    // Answered already, from elsewhere: nothing to press while its message is on its way.
+    settled: s.answerErrors[item.requestId]?.code === "invalid",
+    forbidden: s.answerErrors[item.requestId]?.code === "forbidden",
+    percent: made.projectId === undefined ? undefined : s.clones[made.projectId],
+    why: stage === "failed" ? (answered?.evidence?.split("\n", 1)[0] ?? item.note) : undefined,
+    key: bot === undefined ? undefined : keyOf(bot),
+  };
 };

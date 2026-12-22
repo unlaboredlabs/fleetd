@@ -187,7 +187,7 @@ export function ApprovalOutcomeLine({
  * One field: its label, then its value as drawn. The drawn text holds marks and isolates, so it isn't selectable; a
  * long press copies the exact text instead (fieldCopy), as the desktop's Copy does.
  */
-function Field({ field: f }: { field: ApprovalField }) {
+export function Field({ field: f }: { field: ApprovalField }) {
   const t = useTheme();
   const [copied, setCopied] = useState(false);
   useEffect(() => {
@@ -229,7 +229,7 @@ function Value({ field: f }: { field: ApprovalField }) {
 }
 
 /** `text` in its own isolate, each hidden character as its mark. Inside a <Text>. */
-function Exact({ text, lines = false, ltr = false }: { text: string; lines?: boolean; ltr?: boolean }) {
+export function Exact({ text, lines = false, ltr = false }: { text: string; lines?: boolean; ltr?: boolean }) {
   return <Runs runs={exactRuns(text, { lines, ltr })} />;
 }
 
