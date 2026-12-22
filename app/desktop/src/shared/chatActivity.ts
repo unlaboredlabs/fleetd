@@ -1,8 +1,10 @@
 // Pure chat visibility & transient activity status rules shared by desktop, web, and mobile.
 // Chat keeps only messages (human, lead, agent/relay) and items waiting on the person (open approval cards,
-// open sign-in/secret forms, open 1Password import cards, and held memory rules waiting for an admin's OK).
+// open sign-in/secret forms, open 1Password import cards, and held memory rules waiting for an admin's OK), and the
+// card a new bot was proposed on, which stays and becomes the bot.
 // Every other system line passes as a transient status under the lead's bubble and lives in Activity.
 import type { ChatActivityKind, ChatMessage, ChatWaitNotice } from "./contracts";
+import { isBotCard } from "./proposal";
 
 /** How long a quiet transient status (e.g. "Remembered: …", "Stopped the lead.") stays visible before clearing. */
 export const TRANSIENT_STATUS_MS = 4_500;
@@ -21,9 +23,9 @@ export interface TransientStatus {
   readonly receivedAtMs: number;
 }
 
-/** Whether a chat message belongs in the chat view: only messages and what currently waits on the person. */
+/** Whether a chat message belongs in the chat view: messages, what currently waits on the person, and new bots' cards. */
 export function isChatVisible(m: Pick<ChatMessage, "author" | "item" | "vaultImport" | "remembered">): boolean {
-  if (m.item !== undefined) return m.item.state === "open";
+  if (m.item !== undefined) return m.item.state === "open" || isBotCard(m.item);
   if (m.vaultImport !== undefined) return m.vaultImport.state === "open";
   if (m.author === "system") return m.remembered?.hold === "waiting";
   return true;

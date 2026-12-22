@@ -456,10 +456,9 @@ export class Slots {
 
   /** A machine's agents role: off, it runs no agents and its projects' agents wait; on again, queued ones start. */
   setRunsAgents(m: MachineId, on: boolean): SlotState {
-    this.locked((b) => {
-      b.setRunsAgents(m, on);
-      return [undefined, true];
-    });
+    // The role is committed. Mirror it before any fallible work to grant queued slots.
+    this.board.setRunsAgents(m, on);
+    this.locked(() => [undefined, true]);
     return this.state();
   }
 

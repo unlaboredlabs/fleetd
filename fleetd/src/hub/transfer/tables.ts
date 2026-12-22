@@ -144,6 +144,7 @@ export const CARRIED = [
   "time_settings",
   "time_spans",
   "time_wakes",
+  "train_base_configs",
   "train_fix_orders",
   "train_main_red",
   "train_reverts",

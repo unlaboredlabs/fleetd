@@ -1,8 +1,11 @@
 """Synthetic QA only. Run in benchmark/ops: python3 -m unittest test_bench_duplex"""
 
+import asyncio
 import base64
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from datetime import datetime, timedelta, timezone
+import errno
 from hashlib import sha256
 import http.client
 import ipaddress
@@ -15,16 +18,19 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519
+from websockets.asyncio.client import ClientConnection
 from websockets.exceptions import ConnectionClosed
 from websockets.sync.server import serve
 
-from bench_duplex import Bridge
-from bench_model_http import ChatResponse, validate
+from bench_duplex import Bridge, FAILURES, RTO_MAX, TCP_RTO_MAX_MS, cap_retries
+import bench_lifecycle_rounds as rounds
+from bench_model_http import ChatResponse, ERROR_LIMIT, ModelResponse, clean, dump, validate
 
 
 MODEL = 'gpt-6.3-astra'
@@ -159,8 +165,10 @@ class RelayTest(unittest.TestCase):
         self.mode = 'native'
         self.lifecycle = {}
         self.chat_reply = None
-        server = serve(self.handle, '127.0.0.1', 0, ssl=context, subprotocols=['bench.duplex.v3'],
-                       ping_interval=None, close_timeout=1, logger=logging.Logger('fixture', logging.CRITICAL))
+        self.script = []
+        self.limit = 10
+        server = serve(self.handle, '127.0.0.1', 0, ssl=context, subprotocols=['bench.duplex.v4'],
+                       ping_interval=None, open_timeout=60, close_timeout=1, logger=logging.Logger('fixture', logging.CRITICAL))
         self.addCleanup(server.shutdown)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.relay_plan = dict(origin=f'https://127.0.0.1:{server.socket.getsockname()[1]}',
@@ -177,7 +185,7 @@ class RelayTest(unittest.TestCase):
         self.ws = ws
         self.assertEqual(ws.request.path, '/bench/v1/duplex')
         self.assertEqual(ws.request.headers['Authorization'], 'Bearer fixture')
-        self.assertEqual(ws.subprotocol, 'bench.duplex.v3')
+        self.assertEqual(ws.subprotocol, 'bench.duplex.v4')
         ack = 0
 
         def send(kind, data):
@@ -222,6 +230,7 @@ class RelayTest(unittest.TestCase):
                 self.assertLessEqual(message['ack'], len(self.responses))
                 kind, data = message['type'], message['data']
                 if kind == 'hello':
+                    self.capped = data.pop('tcpRtoMaxMs')
                     self.assertEqual(data, dict(self.job, scope=SCOPE))
                     attest('ready')
                 elif kind == 'heartbeat':
@@ -258,9 +267,22 @@ class RelayTest(unittest.TestCase):
                 elif kind == 'requestEnd':
                     pending.append(data['id'])
                     self.uploaded.set()
+                    if self.script:
+                        pending.remove(data['id'])
+                        reply = self.script.pop(0)
+                        if reply == 'fault':
+                            ws.close()
+                            return
+                        head, raw, end = reply
+                        if head:
+                            send('response', dict(id=data['id'], status=head[0], contentType=head[1], retryAfter=head[2]))
+                        for offset in range(0, len(raw), 32768):
+                            send('body', dict(id=data['id'], bytes=encoded(raw[offset:offset + 32768])))
+                        send('responseEnd', dict(id=data['id'], end=end))
+                        continue
                     if self.chat_reply:
                         mime, raw = self.chat_reply
-                        send('response', dict(**data, status=200, contentType=mime))
+                        send('response', dict(**data, status=200, contentType=mime, retryAfter=None))
                         split = min(raw.find(b'\xc3') + 1 or len(raw) // 2, 32768)
                         outstanding = [len(self.responses)]
                         for offset in range(0, len(raw), split):
@@ -276,23 +298,23 @@ class RelayTest(unittest.TestCase):
                             outstanding.append(len(self.responses))
                         if self.fault != 'cancel':
                             pending.remove(data['id'])
-                            send('responseEnd', data)
+                            send('responseEnd', dict(data, end='complete'))
                         continue
                     if self.fault in ('hold', 'credit') or (self.fault == 'pair' and len(pending) == 1):
                         continue
                     while pending:
                         number = pending.pop()
-                        send('response', dict(id=number, status=200, contentType='text/event-stream'))
+                        send('response', dict(id=number, status=200, contentType='text/event-stream', retryAfter=None))
                         payload = json.loads(self.calls[number])
                         answer = payload['input'] if isinstance(payload.get('input'), str) else payload['model']
                         for part in (b'data: ', answer.encode() + b'\n\n'):
                             send('body', dict(id=number, bytes=encoded(part)))
-                        send('responseEnd', dict(id=number))
+                        send('responseEnd', dict(id=number, end='complete'))
                 elif kind == 'cancel':
                     if self.fault == 'credit':
                         self.assertTrue(self.blocked.is_set())
                     pending.remove(data['id'])
-                    send('responseEnd', data)
+                    send('responseEnd', dict(data, end='cancelled'))
                 elif kind == 'retire':
                     self.assertFalse(pending)
                     self.assertEqual(active.pop(data['dispatchId'])['sessionId'], data['sessionId'])
@@ -320,7 +342,7 @@ class RelayTest(unittest.TestCase):
                         relayId='qa', bridgeId='bridge')
         self.bridge = Bridge(binding=BINDING, trial_id='trial', mode=self.mode, network_sha256='2' * 64,
                              relay_id='qa', bridge_id='bridge', relay=self.relay_plan, authorization='fixture',
-                             deadline=time.monotonic() + 10, on_break=self.stopped.set, spool=self.root,
+                             deadline=time.monotonic() + self.limit, on_break=self.stopped.set, spool=self.root,
                              cafile=self.root / 'cert', lifecycle=self.lifecycle)
         self.addCleanup(self.bridge.close)
         ready = self.bridge.ready(SCOPE)
@@ -348,8 +370,8 @@ class RelayTest(unittest.TestCase):
         self.port = listener.getsockname()[1]
         self.token = self.bridge.serve(listener, 'session', self.dispatch, api, MODEL, seq)
 
-    def http(self, path='/v1/responses', payload=REQUEST, token=None):
-        client = http.client.HTTPConnection('127.0.0.1', self.port, timeout=5)
+    def http(self, path='/v1/responses', payload=REQUEST, token=None, timeout=5):
+        client = http.client.HTTPConnection('127.0.0.1', self.port, timeout=timeout)
         try:
             raw = payload if isinstance(payload, bytes) else json.dumps(payload) if payload else None
             client.request('POST' if payload else 'GET', path, raw,
@@ -403,12 +425,13 @@ class RelayTest(unittest.TestCase):
         self.assertRaises(OSError, self.http)
         self.assertEqual(self.kinds(), ['hello', 'assign'])
 
+    @patch('bench_duplex.LAG', 3)
     def test_idle_heartbeat_required(self):
         self.fault = 'silent'
         self.start()
         self.assertTrue(self.second_beat.wait(4))
         self.bridge.check()
-        self.assertTrue(self.stopped.wait(5))
+        self.assertTrue(self.stopped.wait(3))
         self.assertRaises(RuntimeError, self.bridge.check)
 
     def test_transport_ack_does_not_authorize_assignment_or_drain(self):
@@ -714,3 +737,385 @@ class RelayTest(unittest.TestCase):
         self.interval = 'replacement'
         self.assertRaises(RuntimeError, self.bridge.drain, self.empty())
         self.assertTrue(self.stopped.is_set())
+
+    def ask(self, api='codex'):
+        """One try as a tool sees it: status, headers, body and whether the answer ended whole."""
+        client = http.client.HTTPConnection('127.0.0.1', self.port, timeout=5)
+        try:
+            path, raw = ((CHAT_PATH, (CHAT / 'stream.request.json').read_bytes()) if api == 'chat' else
+                         ('/v1/responses', json.dumps(REQUEST)))
+            client.request('POST', path, raw, {'Authorization': 'Bearer ' + self.token, 'Content-Type': 'application/json'})
+            response = client.getresponse()
+            try:
+                return response.status, dict(response.getheaders()), response.read(), True
+            except http.client.IncompleteRead as cut:
+                return response.status, dict(response.getheaders()), cut.partial, False
+        except (http.client.RemoteDisconnected, ConnectionResetError):
+            return None, {}, b'', False
+        finally:
+            client.close()
+
+    def tries(self, api, *replies):
+        """Each reply, then an answer that works, on one interval that still drains whole."""
+        if api == 'chat':
+            self.chat_session()
+            good = (CHAT / 'stream.response.sse').read_bytes()
+        else:
+            self.start()
+            self.session()
+            good = b'event: response.completed\ndata: {"type":"response.completed","response":{"id":"resp_1"}}\n\n'
+        self.script = [*replies, ((200, 'text/event-stream', None), good, 'complete')]
+        seen = [self.ask(api) for _ in replies]
+        self.assertEqual(self.ask(api)[::2], (200, good))
+        self.assertEqual([frame['data']['id'] for frame in self.frames if frame['type'] == 'request'],
+                         list(range(1, len(replies) + 2)))
+        self.bridge.fence()
+        self.bridge.drain(self.empty())
+        self.assertFalse(self.stopped.is_set())
+        return seen
+
+    def test_model_errors_reach_the_tool_and_the_next_try_works(self):
+        for api in ('codex', 'chat'):
+            with self.subTest(api=api):
+                self.setUp()
+                limited = dict(message='Rate limit reached. Try again in 6s.', type='tokens', code='rate_limit_exceeded')
+                overloaded = dict(message='Overloaded', type='server_error')
+                first, second, third = self.tries(
+                    api, ((429, 'application/json', 6), json.dumps(dict(error=limited)).encode(), 'complete'),
+                    ((500, 'application/json', None), json.dumps(dict(error=overloaded)).encode(), 'complete'),
+                    ((503, 'text/plain', None), b'<html>upstream host 10.0.0.1</html>', 'broken'))
+                self.assertEqual((first[0], first[1]['Retry-After'], first[3]), (429, '6', True))
+                self.assertEqual(json.loads(first[2]), dict(error=dict(limited, param=None)))
+                self.assertEqual(second[0], 500)
+                self.assertNotIn('Retry-After', second[1])
+                self.assertEqual(json.loads(second[2]), dict(error=dict(overloaded, code=None, param=None)))
+                self.assertEqual((third[0], third[3]), (503, True))
+                self.assertEqual(json.loads(third[2])['error']['message'],
+                                 'The model request failed: 503 Service Unavailable.')
+                self.assertEqual(set(first[1]), {'Content-Type', 'Connection', 'Retry-After', 'Transfer-Encoding'})
+
+    def test_error_body_that_breaks_off_becomes_the_fixed_text(self):
+        whole = json.dumps(dict(error=dict(message='Overloaded', type='server_error'))).encode()
+        for api in ('codex', 'chat'):
+            for raw in (whole, whole.ljust(ERROR_LIMIT), b''):
+                with self.subTest(api=api, size=len(raw)):
+                    self.setUp()
+                    seen, = self.tries(api, ((503, 'application/json', 4), raw, 'broken'))
+                    self.assertEqual((seen[0], seen[1]['Retry-After'], seen[3]), (503, '4', True))
+                    self.assertEqual(json.loads(seen[2])['error'], dict(
+                        message='The model request failed: 503 Service Unavailable.', type=None, code=None, param=None))
+
+    def test_odd_events_pass_and_the_attempt_goes_on(self):
+        odd = (b'event: error', b': error', b'data: [DONE] error', b'data: ["error"]', b'event: error\ndata: overloaded')
+        raw = b''.join(event + b'\n\n' for event in odd)
+        hidden = b'event: error\ndata: failed for org-Ab12\n\n'
+        seen, = self.tries('codex', ((200, 'text/event-stream', None), raw + hidden + b'data: {}\n\n', 'complete'))
+        self.assertEqual(seen[2], raw + b'data: {}\n\n')
+
+    def test_cut_answer_reaches_the_tool_as_a_broken_stream(self):
+        chat = (CHAT / 'cancel.response.sse').read_bytes()
+        codex = b'event: response.created\ndata: {"type":"response.created"}\n\n'
+        for api, whole in (('chat', chat), ('codex', codex)):
+            with self.subTest(api=api):
+                self.setUp()
+                cut, silent = self.tries(api, ((200, 'text/event-stream', None), whole + b'data: {"half', 'broken'),
+                                         (None, b'', 'broken'))
+                self.assertEqual((cut[0], cut[2], cut[3]), (200, whole, False))
+                self.assertEqual(silent, (None, {}, b'', False))
+
+    def test_error_inside_a_stream_is_cleaned(self):
+        secret = 'Limit reached for organization org-Ab12 (req_011CabcDEF)'
+        error = dict(message=secret, type='tokens', code='rate_limit_exceeded', user='user-9')
+        chat = (CHAT / 'cancel.response.sse').read_bytes()
+        failed = dict(type='response.failed', response=dict(id='resp_1', user='user-9', error=error))
+        for api, whole, event, end in (('chat', chat, b'data: ' + json.dumps(dict(error=error)).encode(), 'broken'),
+                                       ('codex', b'', b'data: ' + json.dumps(failed).encode(), 'complete'),
+                                       ('codex', b'', b'data: ' + json.dumps(dict(error, type='error')).encode(), 'complete'),
+                                       ('codex', b'', b'data: ' + json.dumps(dict(type='error', error=error)).encode(), 'broken')):
+            with self.subTest(api=api, event=event):
+                self.setUp()
+                seen, = self.tries(api, ((200, 'text/event-stream', None), whole + event + b'\n\n', end))
+                self.assertTrue(seen[2].startswith(whole))
+                self.assertIn(b'rate_limit_exceeded', seen[2])
+                for hidden in (b'org-', b'req_', b'user', b'organization'):
+                    self.assertNotIn(hidden, seen[2][len(whole):])
+                self.assertEqual(seen[3], end == 'complete')
+
+    def test_relay_fault_still_ends_the_attempt(self):
+        event = (200, 'text/event-stream', None)
+        for reply in ('fault', ((401, 'application/json', None), b'{}', 'complete'),
+                      ((302, 'application/json', None), b'{}', 'complete'),
+                      ((500, 'text/html', None), b'x', 'complete'), ((429, 'application/json', 1.5), b'{}', 'complete'),
+                      (event, b'data: {}\n\n', 'cancelled'), (event, b'data: {}\n\n', 'cut'),
+                      (None, b'', 'complete'), (None, b'early', 'broken')):
+            with self.subTest(reply=reply):
+                self.setUp()
+                self.start()
+                self.session()
+                self.script = [reply]
+                with suppress(OSError):
+                    self.ask()
+                self.assertTrue(self.stopped.wait(2))
+                self.assertRaises(RuntimeError, self.bridge.check)
+                self.assertNotIn('drain', self.kinds())
+
+    def test_failed_tries_are_capped_for_the_attempt(self):
+        self.limit = 30
+        self.start()
+        self.session()
+        self.script = [((500, 'application/json', None), b'{}', 'complete')] * FAILURES
+        self.assertEqual({self.ask()[0] for _ in range(FAILURES // 2)}, {500})
+        self.bridge.revoke('session', self.dispatch)
+        self.session()
+        self.assertEqual({self.ask()[0] for _ in range(FAILURES // 2)}, {500})
+        self.assertEqual(self.ask()[0], 429)
+        self.assertEqual(self.kinds().count('request'), FAILURES)
+        self.bridge.fence()
+        self.bridge.drain(self.empty())
+
+    def test_retries_are_capped_before_the_first_packet(self):
+        with socket.socket() as probe:
+            supported = cap_retries(probe)
+        seen = []
+
+        def cap(sock):
+            with self.assertRaises(OSError):
+                sock.getpeername()
+            seen.append('cap')
+            return cap_retries(sock)
+
+        async def handshake(connection, *args, **kwargs):
+            if supported:
+                sock = connection.transport.get_extra_info('socket')
+                self.assertEqual(sock.getsockopt(socket.IPPROTO_TCP, TCP_RTO_MAX_MS), RTO_MAX)
+            seen.append('upgrade')
+            await upgrade(connection, *args, **kwargs)
+
+        upgrade = ClientConnection.handshake
+        with patch('bench_duplex.cap_retries', cap), patch.object(ClientConnection, 'handshake', handshake):
+            self.start()
+        self.assertEqual(seen, ['cap', 'upgrade'])
+        self.assertEqual(self.capped, supported)
+        self.bridge.fence()
+        self.bridge.drain(self.empty())
+
+    def test_next_address_is_tried_and_none_is_unknown(self):
+        def info(*ports):
+            async def found(loop, host, port, **kwargs):
+                return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('127.0.0.1', port)) for port in ports]
+            return patch.object(asyncio.BaseEventLoop, 'getaddrinfo', found)
+
+        with socket.socket() as closed:
+            closed.bind(('127.0.0.1', 0))
+            dead = closed.getsockname()[1]
+            with info(dead, int(self.relay_plan['origin'].rsplit(':', 1)[1])):
+                self.start()
+            self.bridge.fence()
+            self.bridge.drain(self.empty())
+            self.setUp()
+            with info(dead), self.assertRaises(RuntimeError):
+                self.start()
+            self.assertTrue(self.stopped.is_set())
+
+    def test_opening_message_says_if_retries_are_capped(self):
+        with socket.socket() as probe:
+            supported = cap_retries(probe)
+            if supported:
+                self.assertEqual(probe.getsockopt(socket.IPPROTO_TCP, TCP_RTO_MAX_MS), RTO_MAX)
+        self.start()
+        self.assertEqual(self.capped, supported)
+        self.setUp()
+        missing = Mock(setsockopt=Mock(side_effect=OSError(errno.ENOPROTOOPT, 'Protocol not available')))
+        with patch('bench_duplex.cap_retries', lambda sock: cap_retries(missing)):
+            self.start()
+        self.assertIsNone(self.capped)
+        self.bridge.fence()
+        self.bridge.drain(self.empty())
+
+
+# Published wording of the errors tools act on: (status, type, code, param, message).
+KEPT = [
+    (400, 'invalid_request_error', 'context_length_exceeded', 'messages',
+     "This model's maximum context length is 128000 tokens. However, your messages resulted in 130536 tokens. "
+     'Please reduce the length of the messages.'),
+    (400, 'invalid_request_error', 'context_length_exceeded', 'messages',
+     "This model's maximum context length is 1047576 tokens. However, you requested 1052672 tokens (1048576 in the "
+     'messages, 4096 in the completion). Please reduce the length of the messages or completion.'),
+    (400, 'invalid_request_error', 'context_length_exceeded', 'input',
+     'Your input exceeds the context window of this model. Please adjust your input and try again.'),
+    (400, 'invalid_request_error', None, None, 'prompt is too long: 214315 tokens > 200000 maximum'),
+    (400, 'invalid_request_error', None, None,
+     'input length and `max_tokens` exceed context limit: 188240 + 21333 > 200000, decrease input length or '
+     '`max_tokens` and try again'),
+    (529, 'overloaded_error', None, None, 'Overloaded'),
+    (503, 'server_error', 'server_is_overloaded', None, 'Our servers are currently overloaded. Please try again later.'),
+    (400, 'invalid_request_error', 'unsupported_parameter', 'max_tokens',
+     "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead."),
+    (400, 'invalid_request_error', 'string_above_max_length', 'input[2].id',
+     "Invalid 'input[2].id': string too long. Expected a string with maximum length 64, but got a string with length "
+     '70 instead.'),
+]
+REPLACED = [
+    (429, 'tokens', 'rate_limit_exceeded', None,
+     'Rate limit reached for gpt-6.3-astra in organization org-AbCdEf on tokens per min (TPM): Limit 30000, Used '
+     '28000, Requested 5000. Please try again in 6s. Visit https://platform.openai.com/account/rate-limits to learn more.'),
+    (429, 'rate_limit_error', None, None,
+     "This request would exceed your organization's rate limit of 400,000 input tokens per minute."),
+    (500, 'server_error', None, None,
+     'The server had an error while processing your request. Please include the request ID req_0123abcd in your message.'),
+    (400, 'invalid_request_error', None, 'input',
+     'No tool call found for function call output with call_id call_9fK2mQ7xLw3TzR8bN1vC.'),
+]
+
+
+class ErrorWordingTest(unittest.TestCase):
+    def test_common_errors_keep_what_tools_act_on(self):
+        for kept, errors in ((True, KEPT), (False, REPLACED)):
+            for status, kind, code, param, message in errors:
+                with self.subTest(message=message):
+                    error = dict(type=kind, code=code, param=param, message=message)
+                    seen = clean(dict(error, request_id='req_1'), status)
+                    if not kept:
+                        self.assertRegex(seen['message'], f'^The model request failed: {status} ')
+                        error['message'] = seen['message']
+                    self.assertEqual(seen, error)
+
+    def test_replaced_message_keeps_only_a_plain_wait(self):
+        text = 'Rate limit reached in organization org-Ab12: Limit 30000. Please try again in {}. Visit https://host.'
+        for wait, kept in (('6.2s', '6.2s'), ('450ms', '450ms'), ('20 seconds', '20 seconds'), ('1 second', '1 second'),
+                           ('1m12s', None), ('6h', None), ('org-7s', None), ('1234567s', None), ('6.2sk', None)):
+            with self.subTest(wait=wait):
+                end = f' Please try again in {kept}.' if kept else ''
+                error = dict(message=text.format(wait), type='tokens', code='rate_limit_exceeded')
+                self.assertEqual(clean(error, 429)['message'], 'The model request failed: 429 Too Many Requests.' + end)
+                failed = dict(type='response.failed', response=dict(id='resp_1', error=error))
+                answer = ModelResponse()
+                answer.start(200, 'text/event-stream')
+                seen = answer.feed(b'data: ' + json.dumps(failed).encode() + b'\n\n')
+                error = json.loads(seen.split(b'data: ')[1])['response']['error']
+                self.assertEqual(error, dict(message='The model request failed.' + end, type='tokens',
+                                             code='rate_limit_exceeded', param=None))
+
+    def test_identifiers_never_pass(self):
+        for hidden in ('org-acme', 'proj_x1', 'user-7', 'acct_1', 'req_011CabcDEF', 'sess-a', 'sk-live', 'key_1',
+                       'ORG-ACME', 'a@b.example', 'https://host', 'www.host', '3f2b8c1e-0d4a-4f6b-9c7d-112233445566',
+                       '9f86d081884c7d65', 'the account', 'this Workspace', 'API key', 'request id 7', 'Organisation'):
+            with self.subTest(hidden=hidden):
+                seen = clean(dict(message=f'Failed for {hidden}.', type=hidden + ' 1', code=hidden + ' 1', param=hidden + ' 1'), 400)
+                self.assertEqual(seen, dict(message='The model request failed: 400 Bad Request.', type=None, code=None, param=None))
+        self.assertEqual(clean(dict(message='caf\ud800'))['message'], 'caf\ud800')
+        self.assertEqual(json.loads(dump(clean(dict(message='caf\ud800'))))['message'], 'caf\ud800')
+        for error in (None, 'org-acme', dict(message=['org-acme']), dict(message='x' * 2049), {}):
+            self.assertEqual(clean(error)['message'], 'The model request failed.')
+
+    def test_plain_answer_with_an_error_is_cleaned(self):
+        answer = ModelResponse()
+        answer.start(200, 'application/json')
+        self.assertEqual(answer.feed(json.dumps(dict(id='resp_1', error=dict(message='org-acme'))).encode()), b'')
+        self.assertNotIn(b'org-acme', answer.finish())
+
+
+class Link:
+    """A loopback hop that can stop carrying bytes both ways without closing, or not answer at first."""
+
+    def __init__(self, port, silent=0):
+        self.up = threading.Event()
+        self.up.set()
+        self.target = port
+        self.listener = socket.create_server(('127.0.0.1', 0), backlog=0 if silent else None)
+        self.port = self.listener.getsockname()[1]
+        self.ends = [self.listener]
+        self.silent = silent
+        if silent:  # One waiting connection fills the queue, so the kernel drops every further SYN.
+            self.ends.append(socket.create_connection(('127.0.0.1', self.port)))
+        threading.Thread(target=self.accept, daemon=True).start()
+
+    def accept(self):
+        with suppress(OSError):
+            if self.silent:
+                time.sleep(self.silent)
+                self.ends.append(self.listener.accept()[0])
+            near, _ = self.listener.accept()
+            far = socket.create_connection(('127.0.0.1', self.target))
+            self.ends += [near, far]
+            for source, sink in ((near, far), (far, near)):
+                threading.Thread(target=self.carry, args=(source, sink), daemon=True).start()
+
+    def carry(self, source, sink):
+        with suppress(OSError):
+            while raw := source.recv(65536):
+                self.up.wait()
+                sink.sendall(raw)
+            sink.shutdown(socket.SHUT_WR)
+
+    def pause(self, seconds):
+        self.up.clear()
+        threading.Timer(seconds, self.up.set).start()
+
+    def close(self):
+        self.up.set()
+        for end in self.ends:
+            end.close()
+
+
+class PauseTest(unittest.TestCase):
+    """Real pauses, all at once: about 35 s together."""
+
+    def pause(self, seconds, when):
+        relay = RelayTest()
+        try:
+            relay.setUp()
+            relay.limit = 60
+            link = Link(int(relay.relay_plan['origin'].rsplit(':', 1)[1]), seconds if when == 'connecting' else 0)
+            relay.addCleanup(link.close)
+            relay.relay_plan['origin'] = f'https://127.0.0.1:{link.port}'
+            if when == 'opening':
+                link.pause(seconds)
+            try:
+                relay.start()
+                if when == 'grading':
+                    self.grade(relay, link, seconds)
+                elif when == 'running':
+                    relay.session()
+                    link.pause(seconds)
+                    self.assertEqual(relay.http(timeout=40), (200, b'data: hello\n\n'))
+                relay.bridge.fence()
+                relay.bridge.drain(relay.empty())
+                return 'whole'
+            except (OSError, RuntimeError):
+                self.assertTrue(relay.stopped.is_set())
+                self.assertRaises(RuntimeError, relay.bridge.check)
+                self.assertNotIn('drain', relay.kinds())
+                return 'unknown'
+        finally:
+            relay.doCleanups()
+
+    def grade(self, relay, link, seconds):
+        """The real wait for a grade, which checks the relay all along."""
+        path = relay.root / 'round.1.decision'
+        answer = dict(decision='pass', reason=None, nextPromptSha256=None)
+        trial = Mock(check=relay.bridge.check, cancelled=threading.Event(), journal=Mock(binding=BINDING, seq=1, digest='0' * 64))
+        link.pause(seconds)
+
+        def decided():
+            relay.stopped.wait(seconds + 2)
+            staged = relay.root / 'staged'
+            staged.write_text(json.dumps(answer))
+            staged.rename(path)
+
+        grader = threading.Thread(target=decided)
+        grader.start()
+        try:
+            rounds.decide(trial, dict(round=1), path)
+        finally:
+            grader.join()
+        self.assertEqual(trial.barrier.call_args.args[0]['decision'], 'pass')
+
+    @patch.object(rounds, 'read_private', lambda path, limit: path.read_bytes())
+    @patch.object(rounds, 'feedback', lambda plan, checkpoint, answer: None)
+    def test_pauses_up_to_15_s_survive_and_past_30_s_is_unknown(self):
+        cases = [(seconds, when) for when in ('running', 'connecting', 'opening', 'grading') for seconds in (2, 5, 15, 32)]
+        with ThreadPoolExecutor(len(cases)) as pool:
+            ends = list(pool.map(lambda case: self.pause(*case), cases))
+        self.assertEqual(dict(zip(cases, ends)),
+                         {case: 'unknown' if case[0] > 30 else 'whole' for case in cases})

@@ -1,18 +1,37 @@
 {
-  "note": "A lead's proposals for a new bot (project_propose, W614): one with a repo to clone and one with none, both waiting; one approved, one declined and one approved that could not be made, each folded. devbox; no personal data.",
+  "note": "A lead's proposals for new bots (project_propose), one card per state: waiting with no repo and with one; being made (a clone git counts, one it doesn't yet, no repo); made; declined, withdrawn, expired; not made; a very long name; hidden characters; one this person may not answer; one whose answer never reached the workspace; and one from before a bot's id was reserved. devbox; no personal data.",
   "opening": [
-    "Can you set up a bot for the pricing page? The repo is acme/pricing-page.",
-    "I can't make a bot myself, only propose one. This is exactly what would be made, once you approve."
+    "Make me a bot called Garden for the balcony plan, and one for our pricing page. That one lives in acme/pricing-page.",
+    "Here are both. Create the ones you want."
   ],
   "items": [
     {
       "kind": "command_approval",
-      "requestId": "Q41",
+      "requestId": "Q61",
       "machineId": "devbox",
       "state": "open",
       "permission": {
         "threadId": "t-lead",
-        "requestId": "perm-41",
+        "requestId": "perm-61",
+        "toolName": "mcp__fleetd__project_propose",
+        "summary": "Proposes a new bot",
+        "preview": {
+          "server": "fleetd",
+          "tool": "project_propose",
+          "action": "write",
+          "title": "Create the bot “Garden”",
+          "input": "{\n  \"machineId\": \"devbox\",\n  \"onlyMe\": false,\n  \"path\": \"/home/dev/fleetd/projects/garden\",\n  \"projectId\": \"6b1f0c2e-4d7a-4e19-9c3b-000000000009\",\n  \"repo\": null,\n  \"title\": \"Garden\",\n  \"what\": \"A new bot, once you approve. Everyone on this workspace can use it. Nothing is made before that.\"\n}"
+        }
+      }
+    },
+    {
+      "kind": "command_approval",
+      "requestId": "Q62",
+      "machineId": "devbox",
+      "state": "open",
+      "permission": {
+        "threadId": "t-lead",
+        "requestId": "perm-62",
         "toolName": "mcp__fleetd__project_propose",
         "summary": "Proposes a new bot",
         "preview": {
@@ -20,39 +39,20 @@
           "tool": "project_propose",
           "action": "write",
           "title": "Create the bot “Pricing page”",
-          "input": "{\n  \"machineId\": \"devbox\",\n  \"path\": \"/home/dev/src/pricing-page\",\n  \"repo\": \"acme/pricing-page\",\n  \"title\": \"Pricing page\",\n  \"what\": \"A new bot on devbox, cloned from acme/pricing-page once you approve. Nothing is made before that.\"\n}"
+          "input": "{\n  \"machineId\": \"devbox\",\n  \"onlyMe\": false,\n  \"path\": \"/home/dev/src/pricing-page\",\n  \"projectId\": \"6b1f0c2e-4d7a-4e19-9c3b-000000000023\",\n  \"repo\": \"acme/pricing-page\",\n  \"title\": \"Pricing page\",\n  \"what\": \"A new bot, cloned from acme/pricing-page once you approve. Everyone on this workspace can use it. Nothing is made before that.\"\n}"
         }
       }
     },
     {
       "kind": "command_approval",
-      "requestId": "Q42",
-      "machineId": "devbox",
-      "state": "open",
-      "permission": {
-        "threadId": "t-lead",
-        "requestId": "perm-42",
-        "toolName": "mcp__fleetd__project_propose",
-        "summary": "Proposes a new bot",
-        "preview": {
-          "server": "fleetd",
-          "tool": "project_propose",
-          "action": "write",
-          "title": "Create the bot “Release notes”",
-          "input": "{\n  \"machineId\": \"devbox\",\n  \"path\": \"/home/dev/fleetd/projects/release-notes\",\n  \"repo\": null,\n  \"title\": \"Release notes\",\n  \"what\": \"A new bot on devbox, once you approve. Nothing is made before that.\"\n}"
-        }
-      }
-    },
-    {
-      "kind": "command_approval",
-      "requestId": "Q43",
+      "requestId": "Q63",
       "machineId": "devbox",
       "state": "approved",
       "answeredAt": "2026-10-19T09:12:00.000Z",
-      "by": "desk",
+      "by": "human:Ada",
       "permission": {
         "threadId": "t-lead",
-        "requestId": "perm-43",
+        "requestId": "perm-63",
         "toolName": "mcp__fleetd__project_propose",
         "summary": "Proposes a new bot",
         "preview": {
@@ -60,20 +60,84 @@
           "tool": "project_propose",
           "action": "write",
           "title": "Create the bot “Docs site”",
-          "input": "{\n  \"machineId\": \"devbox\",\n  \"path\": \"/home/dev/src/docs\",\n  \"repo\": \"acme/docs\",\n  \"title\": \"Docs site\",\n  \"what\": \"A new bot on devbox, cloned from acme/docs once you approve. Nothing is made before that.\"\n}"
+          "input": "{\n  \"machineId\": \"devbox\",\n  \"onlyMe\": false,\n  \"path\": \"/home/dev/src/docs\",\n  \"projectId\": \"6b1f0c2e-4d7a-4e19-9c3b-000000000001\",\n  \"repo\": \"acme/docs\",\n  \"title\": \"Docs site\",\n  \"what\": \"A new bot, cloned from acme/docs once you approve. Everyone on this workspace can use it. Nothing is made before that.\"\n}"
         }
       }
     },
     {
       "kind": "command_approval",
-      "requestId": "Q44",
+      "requestId": "Q64",
       "machineId": "devbox",
-      "state": "denied",
-      "answeredAt": "2026-10-19T09:14:00.000Z",
-      "by": "desk",
+      "state": "approved",
+      "answeredAt": "2026-10-19T09:12:00.000Z",
+      "by": "human:Ada",
       "permission": {
         "threadId": "t-lead",
-        "requestId": "perm-44",
+        "requestId": "perm-64",
+        "toolName": "mcp__fleetd__project_propose",
+        "summary": "Proposes a new bot",
+        "preview": {
+          "server": "fleetd",
+          "tool": "project_propose",
+          "action": "write",
+          "title": "Create the bot “Shop”",
+          "input": "{\n  \"machineId\": \"devbox\",\n  \"onlyMe\": false,\n  \"path\": \"/home/dev/src/shop\",\n  \"projectId\": \"6b1f0c2e-4d7a-4e19-9c3b-000000000014\",\n  \"repo\": \"acme/shop\",\n  \"title\": \"Shop\",\n  \"what\": \"A new bot, cloned from acme/shop once you approve. Everyone on this workspace can use it. Nothing is made before that.\"\n}"
+        }
+      }
+    },
+    {
+      "kind": "command_approval",
+      "requestId": "Q65",
+      "machineId": "devbox",
+      "state": "approved",
+      "answeredAt": "2026-10-19T09:12:00.000Z",
+      "by": "human:Ada",
+      "permission": {
+        "threadId": "t-lead",
+        "requestId": "perm-65",
+        "toolName": "mcp__fleetd__project_propose",
+        "summary": "Proposes a new bot",
+        "preview": {
+          "server": "fleetd",
+          "tool": "project_propose",
+          "action": "write",
+          "title": "Create the bot “Release notes”",
+          "input": "{\n  \"machineId\": \"devbox\",\n  \"onlyMe\": false,\n  \"path\": \"/home/dev/fleetd/projects/release-notes\",\n  \"projectId\": \"6b1f0c2e-4d7a-4e19-9c3b-000000000024\",\n  \"repo\": null,\n  \"title\": \"Release notes\",\n  \"what\": \"A new bot, once you approve. Everyone on this workspace can use it. Nothing is made before that.\"\n}"
+        }
+      }
+    },
+    {
+      "kind": "command_approval",
+      "requestId": "Q66",
+      "machineId": "devbox",
+      "state": "ran",
+      "answeredAt": "2026-10-19T09:12:00.000Z",
+      "finishedAt": "2026-10-19T09:13:00.000Z",
+      "by": "human:Ada",
+      "permission": {
+        "threadId": "t-lead",
+        "requestId": "perm-66",
+        "toolName": "mcp__fleetd__project_propose",
+        "summary": "Proposes a new bot",
+        "preview": {
+          "server": "fleetd",
+          "tool": "project_propose",
+          "action": "write",
+          "title": "Create the bot “Recipes”",
+          "input": "{\n  \"machineId\": \"devbox\",\n  \"onlyMe\": false,\n  \"path\": \"/home/dev/fleetd/projects/recipes\",\n  \"projectId\": \"6b1f0c2e-4d7a-4e19-9c3b-000000000006\",\n  \"repo\": null,\n  \"title\": \"Recipes\",\n  \"what\": \"A new bot, once you approve. Everyone on this workspace can use it. Nothing is made before that.\"\n}"
+        }
+      }
+    },
+    {
+      "kind": "command_approval",
+      "requestId": "Q67",
+      "machineId": "devbox",
+      "state": "denied",
+      "answeredAt": "2026-10-19T09:12:00.000Z",
+      "by": "human:Ada",
+      "permission": {
+        "threadId": "t-lead",
+        "requestId": "perm-67",
         "toolName": "mcp__fleetd__project_propose",
         "summary": "Proposes a new bot",
         "preview": {
@@ -81,21 +145,64 @@
           "tool": "project_propose",
           "action": "write",
           "title": "Create the bot “Scratch”",
-          "input": "{\n  \"machineId\": \"devbox\",\n  \"path\": \"/home/dev/fleetd/projects/scratch\",\n  \"repo\": null,\n  \"title\": \"Scratch\",\n  \"what\": \"A new bot on devbox, once you approve. Nothing is made before that.\"\n}"
+          "input": "{\n  \"machineId\": \"devbox\",\n  \"onlyMe\": false,\n  \"path\": \"/home/dev/fleetd/projects/scratch\",\n  \"projectId\": \"6b1f0c2e-4d7a-4e19-9c3b-000000000010\",\n  \"repo\": null,\n  \"title\": \"Scratch\",\n  \"what\": \"A new bot, once you approve. Everyone on this workspace can use it. Nothing is made before that.\"\n}"
         }
       }
     },
     {
       "kind": "command_approval",
-      "requestId": "Q45",
+      "requestId": "Q68",
       "machineId": "devbox",
-      "state": "failed",
-      "answeredAt": "2026-10-19T09:16:00.000Z",
-      "by": "desk",
-      "note": "the bot was not created: /home/dev/src/billing already exists on devbox. Propose it again once that is sorted, or: The person makes it themselves with New bot in the app",
+      "state": "denied",
+      "answeredAt": "2026-10-19T09:12:00.000Z",
+      "by": "lead",
       "permission": {
         "threadId": "t-lead",
-        "requestId": "perm-45",
+        "requestId": "perm-68",
+        "toolName": "mcp__fleetd__project_propose",
+        "summary": "Proposes a new bot",
+        "preview": {
+          "server": "fleetd",
+          "tool": "project_propose",
+          "action": "write",
+          "title": "Create the bot “Reading list”",
+          "input": "{\n  \"machineId\": \"devbox\",\n  \"onlyMe\": false,\n  \"path\": \"/home/dev/fleetd/projects/reading-list\",\n  \"projectId\": \"6b1f0c2e-4d7a-4e19-9c3b-000000000008\",\n  \"repo\": null,\n  \"title\": \"Reading list\",\n  \"what\": \"A new bot, once you approve. Everyone on this workspace can use it. Nothing is made before that.\"\n}"
+        }
+      }
+    },
+    {
+      "kind": "command_approval",
+      "requestId": "Q69",
+      "machineId": "devbox",
+      "state": "denied",
+      "answeredAt": "2026-10-19T09:12:00.000Z",
+      "by": "hub",
+      "permission": {
+        "threadId": "t-lead",
+        "requestId": "perm-69",
+        "toolName": "mcp__fleetd__project_propose",
+        "summary": "Proposes a new bot",
+        "preview": {
+          "server": "fleetd",
+          "tool": "project_propose",
+          "action": "write",
+          "title": "Create the bot “Trip planner”",
+          "input": "{\n  \"machineId\": \"devbox\",\n  \"onlyMe\": false,\n  \"path\": \"/home/dev/src/trips\",\n  \"projectId\": \"6b1f0c2e-4d7a-4e19-9c3b-000000000017\",\n  \"repo\": \"acme/trips\",\n  \"title\": \"Trip planner\",\n  \"what\": \"A new bot, cloned from acme/trips once you approve. Everyone on this workspace can use it. Nothing is made before that.\"\n}"
+        }
+      }
+    },
+    {
+      "kind": "command_approval",
+      "requestId": "Q70",
+      "machineId": "devbox",
+      "state": "failed",
+      "answeredAt": "2026-10-19T09:12:00.000Z",
+      "finishedAt": "2026-10-19T09:13:00.000Z",
+      "by": "human:Ada",
+      "note": "The computer is out of disk space.",
+      "permission": {
+        "threadId": "t-lead",
+        "requestId": "perm-70",
         "toolName": "mcp__fleetd__project_propose",
         "summary": "Proposes a new bot",
         "preview": {
@@ -103,7 +210,102 @@
           "tool": "project_propose",
           "action": "write",
           "title": "Create the bot “Billing”",
-          "input": "{\n  \"machineId\": \"devbox\",\n  \"path\": \"/home/dev/src/billing\",\n  \"repo\": \"acme/billing\",\n  \"title\": \"Billing\",\n  \"what\": \"A new bot on devbox, cloned from acme/billing once you approve. Nothing is made before that.\"\n}"
+          "input": "{\n  \"machineId\": \"devbox\",\n  \"onlyMe\": false,\n  \"path\": \"/home/dev/src/billing\",\n  \"projectId\": \"6b1f0c2e-4d7a-4e19-9c3b-000000000022\",\n  \"repo\": \"acme/billing\",\n  \"title\": \"Billing\",\n  \"what\": \"A new bot, cloned from acme/billing once you approve. Everyone on this workspace can use it. Nothing is made before that.\"\n}"
+        }
+      }
+    },
+    {
+      "kind": "command_approval",
+      "requestId": "Q71",
+      "machineId": "devbox",
+      "state": "open",
+      "permission": {
+        "threadId": "t-lead",
+        "requestId": "perm-71",
+        "toolName": "mcp__fleetd__project_propose",
+        "summary": "Proposes a new bot",
+        "preview": {
+          "server": "fleetd",
+          "tool": "project_propose",
+          "action": "write",
+          "title": "Create the bot “Quarterly customer research, interviews and everything we heard in them”",
+          "input": "{\n  \"machineId\": \"devbox\",\n  \"onlyMe\": false,\n  \"path\": \"/home/dev/src/customer-interviews-and-notes-2026\",\n  \"projectId\": \"6b1f0c2e-4d7a-4e19-9c3b-000000000027\",\n  \"repo\": \"acme-research/customer-interviews-and-notes-2026\",\n  \"title\": \"Quarterly customer research, interviews and everything we heard in them\",\n  \"what\": \"A new bot, cloned from acme-research/customer-interviews-and-notes-2026 once you approve. Everyone on this workspace can use it. Nothing is made before that.\"\n}"
+        }
+      }
+    },
+    {
+      "kind": "command_approval",
+      "requestId": "Q72",
+      "machineId": "devbox",
+      "state": "open",
+      "permission": {
+        "threadId": "t-lead",
+        "requestId": "perm-72",
+        "toolName": "mcp__fleetd__project_propose",
+        "summary": "Proposes a new bot",
+        "preview": {
+          "server": "fleetd",
+          "tool": "project_propose",
+          "action": "write",
+          "title": "Create the bot “Garden\u202egnp.exe”",
+          "input": "{\n  \"machineId\": \"devbox\",\n  \"onlyMe\": false,\n  \"path\": \"/home/dev/fleetd/projects/garden-2\",\n  \"projectId\": \"6b1f0c2e-4d7a-4e19-9c3b-000000000047\",\n  \"repo\": null,\n  \"title\": \"Garden\u202egnp.exe\",\n  \"what\": \"A new bot, once you approve. Everyone on this workspace can use it. Nothing is made before that.\"\n}"
+        }
+      }
+    },
+    {
+      "kind": "command_approval",
+      "requestId": "Q73",
+      "machineId": "devbox",
+      "state": "open",
+      "permission": {
+        "threadId": "t-lead",
+        "requestId": "perm-73",
+        "toolName": "mcp__fleetd__project_propose",
+        "summary": "Proposes a new bot",
+        "preview": {
+          "server": "fleetd",
+          "tool": "project_propose",
+          "action": "write",
+          "title": "Create the bot “Payroll”",
+          "input": "{\n  \"machineId\": \"devbox\",\n  \"onlyMe\": false,\n  \"path\": \"/home/dev/fleetd/projects/payroll\",\n  \"projectId\": \"6b1f0c2e-4d7a-4e19-9c3b-000000000039\",\n  \"repo\": null,\n  \"title\": \"Payroll\",\n  \"what\": \"A new bot, once you approve. Everyone on this workspace can use it. Nothing is made before that.\"\n}"
+        }
+      }
+    },
+    {
+      "kind": "command_approval",
+      "requestId": "Q74",
+      "machineId": "devbox",
+      "state": "open",
+      "permission": {
+        "threadId": "t-lead",
+        "requestId": "perm-74",
+        "toolName": "mcp__fleetd__project_propose",
+        "summary": "Proposes a new bot",
+        "preview": {
+          "server": "fleetd",
+          "tool": "project_propose",
+          "action": "write",
+          "title": "Create the bot “Changelog”",
+          "input": "{\n  \"machineId\": \"devbox\",\n  \"onlyMe\": false,\n  \"path\": \"/home/dev/src/changelog\",\n  \"projectId\": \"6b1f0c2e-4d7a-4e19-9c3b-000000000034\",\n  \"repo\": \"acme/changelog\",\n  \"title\": \"Changelog\",\n  \"what\": \"A new bot, cloned from acme/changelog once you approve. Everyone on this workspace can use it. Nothing is made before that.\"\n}"
+        }
+      }
+    },
+    {
+      "kind": "command_approval",
+      "requestId": "Q75",
+      "machineId": "devbox",
+      "state": "open",
+      "permission": {
+        "threadId": "t-lead",
+        "requestId": "perm-75",
+        "toolName": "mcp__fleetd__project_propose",
+        "summary": "Proposes a new bot",
+        "preview": {
+          "server": "fleetd",
+          "tool": "project_propose",
+          "action": "write",
+          "title": "Create the bot “Archive”",
+          "input": "{\n  \"machineId\": \"devbox\",\n  \"onlyMe\": false,\n  \"path\": \"/home/dev/fleetd/projects/archive\",\n  \"repo\": null,\n  \"title\": \"Archive\",\n  \"what\": \"A new bot, once you approve. Everyone on this workspace can use it. Nothing is made before that.\"\n}"
         }
       }
     }

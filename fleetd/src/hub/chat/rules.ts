@@ -1,6 +1,7 @@
 // A chat message as the hub keeps and reads it, without the database (index.ts stores them): the limits, a new
 // message's shape, its row's JSON, and when a chat needs the person.
 import { overtakenIntro, questionParts } from "../../../../app/desktop/src/shared/chatQuestions.ts";
+import { isBotCard } from "../../../../app/desktop/src/shared/proposal.ts";
 import type {
   ArtifactPublished,
   AttachmentRef,
@@ -192,9 +193,9 @@ export function isWaitingChatItem(m: Pick<ChatMessage, "author" | "item" | "vaul
   return false;
 }
 
-/** Whether a stored chat row shows in the chat view: only messages and what currently waits on the person. */
+/** Whether a stored chat row shows in the chat view: messages, what currently waits on the person, and new bots' cards. */
 export function isChatVisible(m: Pick<ChatMessage, "author" | "item" | "vaultImport" | "remembered">): boolean {
-  if (m.item !== undefined) return itemOpen(m.item);
+  if (m.item !== undefined) return itemOpen(m.item) || isBotCard(m.item);
   if (m.vaultImport !== undefined) return m.vaultImport.state === "open";
   if (m.author === "system") return m.remembered?.scope === "project" && m.remembered.hold === "waiting";
   return true;
@@ -203,6 +204,8 @@ export function isChatVisible(m: Pick<ChatMessage, "author" | "item" | "vaultImp
 /** SQL predicate matching `isChatVisible` on a `chat_messages` row's JSON column `col`. */
 export const visibleChatSql = (col = "data"): string => `(
   (json_extract(${col}, '$.item') IS NOT NULL AND json_extract(${col}, '$.item.state') = 'open')
+  OR (json_extract(${col}, '$.item.permission.preview.tool') = 'project_propose' AND json_extract(${col}, '$.item.permission.preview.server') = 'fleetd'
+      AND instr(json_extract(${col}, '$.item.permission.preview.input'), '"projectId":') > 0)
   OR (json_extract(${col}, '$.vaultImport') IS NOT NULL AND json_extract(${col}, '$.vaultImport.state') = 'open')
   OR (json_extract(${col}, '$.item') IS NULL AND json_extract(${col}, '$.vaultImport') IS NULL
       AND (json_extract(${col}, '$.author') != 'system' OR (json_extract(${col}, '$.remembered.scope') = 'project' AND json_extract(${col}, '$.remembered.hold') = 'waiting')))

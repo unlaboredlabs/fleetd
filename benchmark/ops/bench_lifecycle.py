@@ -12,7 +12,7 @@ import uuid
 from bench_duplex import Bridge
 from bench_lifecycle_linux import ENTRY, launch
 from bench_model_http import NATIVE, parse
-from bench_native_linux import Parent, digest, image_digest, require, service, stop, trusted
+from bench_native_linux import Parent, boot_ms, digest, image_digest, require, service, stop, trusted
 
 
 PROFILE = 'connected-lifecycle-v1'
@@ -137,8 +137,10 @@ class Trial:
         self.check()
         launch_args = (leaf, self.parent.net, plan, self.check, started)
         code = launch(*launch_args, attempt=attempt) if attempt else launch(*launch_args)
+        gone = boot_ms()
         require('pid' in identity and type(code) is int and 0 <= code <= 255, 'missing lifecycle exec or exit')
-        self.journal.emit(dict(event='commandExited', **identity, exitCode=code, processesGone=True))
+        self.journal.emit(dict(event='commandExited', **identity, exitCode=code, processesGone=True,
+                               goneMs=gone))
         self.bridge.revoke(session, dispatch)
         return code, token
 

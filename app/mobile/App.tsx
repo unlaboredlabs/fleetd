@@ -767,6 +767,7 @@ function Root() {
               <RootStack.Screen name="Screen" getComponent={() => (require("./src/screens/Screen") as typeof import("./src/screens/Screen")).Screen} getId={({ params }) => params.sessionId} options={{ headerShown: false, presentation: "fullScreenModal", gestureEnabled: false, contentStyle: { backgroundColor: t.dark ? "#000000" : t.grouped } }} />
               <RootStack.Screen name="ScreenList" getComponent={() => (require("./src/screens/ScreenList") as typeof import("./src/screens/ScreenList")).ScreenList} layout={sheetRoom} options={{ ...sheet(t, "Screens"), headerLargeTitleEnabled: false }} />
               <RootStack.Screen name="Phone" getComponent={() => (require("./src/screens/Phone") as typeof import("./src/screens/Phone")).Phone} layout={sheetRoom} options={{ ...sheet(t, "Phone"), headerLargeTitleEnabled: false }} />
+              <RootStack.Screen name="BotDetails" getComponent={() => (require("./src/screens/BotCard") as typeof import("./src/screens/BotCard")).BotDetails} layout={sheetRoom} options={{ ...sheet(t, "Details"), presentation: "formSheet", sheetAllowedDetents: [0.55, 1], sheetGrabberVisible: true, headerLargeTitleEnabled: false }} />
               {manageScreens(RootStack, t)}
             </RootStack.Navigator>
             </PaneSide.Provider>

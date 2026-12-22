@@ -14,7 +14,8 @@ import { Exact, HiddenWarning, marks } from "./Exact";
 import { patchLocal, useLocal, type Failed } from "./local";
 import { prose } from "./prose";
 import { Media } from "../chat/blocks/Media";
-import { actionPlace, actionWarning, actionWords, answerWords, blockedWords, confirmStep, confirmWords, proposal, proposalWords, type Proposal } from "./toolPreview";
+import { actionPlace, actionWarning, actionWords, answerWords, blockedWords, confirmStep, confirmWords } from "./toolPreview";
+import { proposal } from "../../../shared/proposal";
 import {
   approvalOffline,
   approvalOutcome,
@@ -42,10 +43,13 @@ import v from "../chat/view.module.css";
 
 /** The form a sign-in card opens, a dialog: loaded once the chat has shown, or when it first opens. */
 const SignInForm = preloadable(() => import("./SignInForm").then((m) => m.SignInForm));
-preloadWhenIdle(SignInForm);
+/** A proposed bot's card: few chats have one, so its code comes after the first chat, and an empty card holds its place. */
+const BotItem = preloadable(() => import("./BotItem").then((m) => m.BotItem));
+preloadWhenIdle(SignInForm, BotItem);
+export const preloadBotItem = (): Promise<unknown> => BotItem.preload();
 
 /** Machines with the live feed's status, which is newer than the snapshot's. */
-const useMachines = (): Readonly<Record<string, Machine>> => {
+export const useMachines = (): Readonly<Record<string, Machine>> => {
   const machines = useData((d) => d.machines);
   const live = useData((d) => d.live.machines);
   return useMemo(
@@ -60,7 +64,7 @@ const useMachines = (): Readonly<Record<string, Machine>> => {
   );
 };
 
-const useLive = (): boolean => useData((d) => d.fresh && d.hub.phase === "live");
+export const useLive = (): boolean => useData((d) => d.fresh && d.hub.phase === "live");
 
 /**
  * Main gives up on a hub call after 30 s (DEFAULT_CALL_TIMEOUT_MS); this only ends a wait whose answer never comes
@@ -80,7 +84,7 @@ const settled = <T,>(work: () => Promise<Answer<T>>): Promise<Answer<T>> => {
 };
 
 /** Where this item's local state lives: per hub, since request ids count from Q1 on every hub. */
-const useKey = (requestId: string): string => useData((d) => `${d.hub.phase === "unpaired" ? "" : d.hub.hub}/${requestId}`);
+export const useKey = (requestId: string): string => useData((d) => `${d.hub.phase === "unpaired" ? "" : d.hub.hub}/${requestId}`);
 
 /**
  * What the person did (an answer the hub accepted, a failed one, an Approve waiting for its second key) bridges the
@@ -91,7 +95,7 @@ const useKey = (requestId: string): string => useData((d) => `${d.hub.phase === 
  * The controls are disabled while an answer is on its way, which drops keyboard focus; `refocus` says it was in the
  * card, so the folded line (or Retry) takes it back once the answer lands, and `focused` clears it.
  */
-const useSent = <T extends { readonly state: string }>(key: string, item: T, read: number | undefined, machine: string, section: RefObject<HTMLElement | null>) => {
+export const useSent = <T extends { readonly state: string }>(key: string, item: T, read: number | undefined, machine: string, section: RefObject<HTMLElement | null>) => {
   const { readsStarted } = useDataLayer();
   const local = useLocal(key);
   const reread = read !== undefined && local.after !== null && read > local.after;
@@ -102,10 +106,10 @@ const useSent = <T extends { readonly state: string }>(key: string, item: T, rea
   }, [stale, open, key]);
   const shown: T = local.sent !== null && !reread ? { ...item, ...(local.sent as Partial<T>) } : item;
   const run = (action: Action, work: () => Promise<Answer<T>>): void => {
-    patchLocal(key, { refocus: section.current?.contains(document.activeElement) ?? false, busy: true, failed: null, sent: null });
+    patchLocal(key, { refocus: section.current?.contains(document.activeElement) ?? false, busy: true, acting: action, failed: null, sent: null });
     void settled(work).then((out) => {
       const after = readsStarted();
-      patchLocal(key, out.ok ? { busy: false, after, sent: out.sent } : { busy: false, after, failed: { action, failure: failureLine(action, out.error, machine) } });
+      patchLocal(key, out.ok ? { busy: false, acting: null, after, sent: out.sent } : { busy: false, acting: null, after, failed: { action, code: out.error.code, failure: failureLine(action, out.error, machine) } });
     });
   };
   const setConfirming = (on: boolean): void => patchLocal(key, on ? { confirming: true, after: readsStarted() } : { confirming: false });
@@ -144,6 +148,13 @@ export function InlineChatItem({ item: posted, asker }: { item: ChatItem; asker?
   if (item.kind === "secret_request" && item.secureInput?.signIn !== undefined) {
     return <SignInItem item={item} input={item.secureInput} signIn={item.secureInput.signIn} read={listed === undefined ? undefined : read} />;
   }
+  const made = item.kind === "command_approval" && item.permission?.preview !== undefined ? proposal(item.permission.preview) : undefined;
+  if (item.kind === "command_approval" && made !== undefined)
+    return (
+      <Suspense fallback={<div className={s.botPlace} />}>
+        <BotItem item={item} made={made} read={listed === undefined ? undefined : read} />
+      </Suspense>
+    );
   return item.kind === "secret_request" ? <SecretItem item={item} read={listed === undefined ? undefined : read} asker={asker} /> : <ApprovalItem item={item} read={listed === undefined ? undefined : read} asker={asker} />;
 }
 
@@ -456,7 +467,7 @@ function SignInItem({ item, input, signIn, read }: { item: SecretRequestItem; in
 const sentence = (text: string): string => (/[.!?]$/u.test(text.trim()) ? text.trim() : `${text.trim()}.`);
 
 /** A keydown from a control inside the card does what that control does: Enter on Deny denies. */
-const fromControl = (e: KeyboardEvent<HTMLElement>): boolean =>
+export const fromControl = (e: KeyboardEvent<HTMLElement>): boolean =>
   e.target !== e.currentTarget && (e.target as HTMLElement).closest("button, input, textarea, select, a, [role=button]") !== null;
 
 /** An integration's ask, exactly as it would run: everything the tool gets, behind one disclosure. */
@@ -509,34 +520,6 @@ function CommandDetail({ argv, always = false }: { argv: readonly string[]; alwa
   );
 }
 
-/** A proposed project, as it would be made: its repo or none and its folder. The machine is the card's own line. */
-function ProposalDetail({ made }: { made: Proposal }) {
-  return (
-    <dl className={s.facts} data-proposal="">
-      <Text as="dt" size="sm" tone="quiet">
-        Repo
-      </Text>
-      <Text as="dd" size="sm">
-        {made.repo === undefined ? (
-          "None"
-        ) : (
-          <InlineCode>
-            <Exact text={made.repo} ltr />
-          </InlineCode>
-        )}
-      </Text>
-      <Text as="dt" size="sm" tone="quiet">
-        Folder
-      </Text>
-      <Text as="dd" size="sm">
-        <InlineCode>
-          <Exact text={made.path} ltr />
-        </InlineCode>
-      </Text>
-    </dl>
-  );
-}
-
 function ApprovalItem({ item, read, asker }: { item: CommandApprovalItem; read: number | undefined; asker: string | undefined }) {
   const live = useLive();
   const machines = useMachines();
@@ -555,11 +538,9 @@ function ApprovalItem({ item, read, asker }: { item: CommandApprovalItem; read: 
   const checker = permission?.checker;
   const blocked = checker?.verdict === "block";
   const warning = blocked ? { text: "Blocked by the safety check", tone: "danger" as const } : preview === undefined ? undefined : actionWarning(preview.action);
-  // A lead's proposal for a new project: the card says what approving it makes.
-  const made = preview === undefined ? undefined : proposal(preview);
   // A first visit to a site: approving it allows the site from then on.
   const site = gated === undefined && preview === undefined ? permission?.site : undefined;
-  const words = blocked ? blockedWords : site !== undefined ? siteWords : preview === undefined ? undefined : made !== undefined ? proposalWords : answerWords(preview.action);
+  const words = blocked ? blockedWords : site !== undefined ? siteWords : preview === undefined ? undefined : answerWords(preview.action);
   const confirm = useRef<HTMLDivElement>(null);
   const approveButton = useRef<HTMLButtonElement>(null);
   const canAnswer = live && !busy && shown.state === "open";
@@ -622,7 +603,7 @@ function ApprovalItem({ item, read, asker }: { item: CommandApprovalItem; read: 
     <Shell ref={section} label="Command to approve" requestId={item.requestId} outcome={outcome} about={approvalTitle(item)} refocus={refocus} onFocused={focused} open={local.open} onToggle={() => patchLocal(key, { open: !local.open })} onKeyDown={onKeyDown}>
       <div className={s.head}>
         <Text size="xs" tone="quiet" strong>
-          {made !== undefined ? "New bot" : preview !== undefined ? `${actionWords(preview.action)} · ${actionPlace(preview)}` : site !== undefined ? "First visit" : gated === undefined ? "Permission" : "Command"}
+          {preview !== undefined ? `${actionWords(preview.action)} · ${actionPlace(preview)}` : site !== undefined ? "First visit" : gated === undefined ? "Permission" : "Command"}
         </Text>
         {warning === undefined ? null : (
           <Text size="xs" tone={warning.tone} strong>
@@ -638,13 +619,6 @@ function ApprovalItem({ item, read, asker }: { item: CommandApprovalItem; read: 
       <Text as="p" strong className={cx(s.title)}>
         {gated !== undefined
             ? prose(gated.reason)
-            : made !== undefined
-              ? (
-                  <>
-                    {marks(`${who} wants to create the bot “`)}
-                    <Exact text={made.title} />”
-                  </>
-                )
             : preview?.action === "confirm"
               ? (
                   <>
@@ -702,28 +676,25 @@ function ApprovalItem({ item, read, asker }: { item: CommandApprovalItem; read: 
       )}
       {permission?.screenshot === undefined ? null : <Media media={{ attachmentId: permission.screenshot, caption: "What the page shows" }} clip={false} />}
       <div className={s.detail}>
-        {made !== undefined ? <ProposalDetail made={made} /> : null}
         {preview !== undefined ? <PreviewDetail preview={preview} /> : null}
         {gated === undefined && permission !== undefined && preview === undefined ? (
           <Code code={permission.summary} bare>
             {marks(permission.summary, true)}
           </Code>
         ) : null}
-        {made === undefined ? (
-          <Text size="xs" tone="quiet">
-            on <Exact text={machine} ltr />
-            {gated?.cwd === undefined ? null : (
-              <>
-                {" "}
-                in{" "}
-                <InlineCode>
-                  <Exact text={gated.cwd} ltr />
-                </InlineCode>
-              </>
-            )}
-            {gated === undefined ? null : ` · stops after ${String(Math.ceil(gated.timeoutSec / 60))} min`}
-          </Text>
-        ) : null}
+        <Text size="xs" tone="quiet">
+          on <Exact text={machine} ltr />
+          {gated?.cwd === undefined ? null : (
+            <>
+              {" "}
+              in{" "}
+              <InlineCode>
+                <Exact text={gated.cwd} ltr />
+              </InlineCode>
+            </>
+          )}
+          {gated === undefined ? null : ` · stops after ${String(Math.ceil(gated.timeoutSec / 60))} min`}
+        </Text>
         {gated === undefined
           ? null
           : secretEnvLines(gated).map((line) => (

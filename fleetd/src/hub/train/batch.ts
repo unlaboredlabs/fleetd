@@ -343,7 +343,7 @@ export async function ownCiRed(t: Train, repo: string, change: Change, base: str
   let runs: CheckRun[];
   try {
     runs = await t.github.checkRuns(repo, change.headSha);
-    if (runs.length === 0) runs = await t.statusRuns(repo, change.headSha, base);
+    runs = [...runs, ...(await t.statusRuns(repo, change.headSha, base, runs.length > 0))];
   } catch (error) {
     return { why: `its checks could not be read: GitHub: ${(error as Error).message}`, red: [] };
   }
@@ -363,7 +363,10 @@ export async function ownCiRed(t: Train, repo: string, change: Change, base: str
       fast.set = fast.set.filter((n) => !gone.includes(n));
     }
   }
-  const unrun = [...(fast?.set ?? []), ...batch].some((n) => !runs.some((r) => next.gatedName(n, r.name)));
+  // Not all the base requires is known: what is, and what the repo's file names, is waited for beside every check on the head.
+  const known = fast ? [] : await t.namedChecks(repo, base);
+  const must = [...batch, ...known.filter((n) => !batch.includes(n))];
+  const unrun = [...(fast?.set ?? []), ...must].some((n) => !runs.some((r) => next.gatedName(n, r.name)));
   let statuses: CommitStatus[] = [];
   if (unrun || runs.length === 0) {
     try {
@@ -372,7 +375,7 @@ export async function ownCiRed(t: Train, repo: string, change: Change, base: str
       return { why: `its statuses could not be read: GitHub: ${(error as Error).message}`, red: [] };
     }
   }
-  const verdict = ownVerdict(runs, statuses, fast, batch);
+  const verdict = ownVerdict(runs, statuses, fast, must);
   if (workflows.label.length && t.gate.collecting?.(change)) {
     const label = next.labelled(t, repo, change.prNumber, t.nextLabels.labelled.get(repo)?.has(change.prNumber) ?? false);
     if (next.unprovenSkips(runs, { label, gate: { kind: "checks", names: workflows.label } }).length) verdict.pending = true;
