@@ -29,9 +29,9 @@ export class PortError extends Error {
       ? new ToolError(
           "machine_offline",
           `Machine ${machineId} has no live node link.`,
-          "Wait for the machine to come back online (fleetd_status shows it), then retry.",
+          "Wait for the machine to come back online, then try again.",
         )
-      : new ToolError("failed", this.message, "Retry; if it keeps failing, check the machine with fleetd_status.");
+      : new ToolError("failed", this.message, "Try again. If it keeps failing, check that the computer is online and runs the latest fleetd.");
   }
 }
 

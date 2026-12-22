@@ -413,7 +413,7 @@ export class WriteQueue {
   }
 
   /** Commit the first turn with the new lead row. Even a hub exit before dispatch leaves exactly one send. */
-  activateLead(r: ProjectRef, previous: ThreadRef, target: ThreadRef, needsTurn: boolean, unanswered: string[], replacements?: ReadonlyMap<string, string>): void {
+  activateLead(r: ProjectRef, previous: ThreadRef, target: ThreadRef, needsTurn: boolean, unanswered: string[], replacements?: ReadonlyMap<string, string>): boolean {
     // Only rebind writes that definitely never reached the old node. A steer receipt is bound to the send's run id.
     const db = this.hub.db;
     // Confirmed replies have already been reconciled. Keep the remaining uncertain sends until their
@@ -461,6 +461,7 @@ export class WriteQueue {
       bindInput(this.hub, r, target, sendRunId(target, id), { kind: "unknown", unanswered });
       this.enqueue(target, "Continue from the state above. Do not repeat actions already taken. If nothing needs a reply, stay quiet.", id, undefined, {});
     }
+    return pending.length > 0 || needsTurn;
   }
 
   /** Queues a write; `handed` when it was handed to the node already (a send that got no answer). */
