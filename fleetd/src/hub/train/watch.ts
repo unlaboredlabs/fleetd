@@ -180,7 +180,7 @@ export async function watchPass(t: Train, repo: string): Promise<void> {
       continue;
     }
     const isDefault = w.base === def;
-    const fast = await t.fast(repo, w.base);
+    const fast = await t.fast(repo, w.base, true);
     if (!fast) continue;
     const wf = await workflows(t, repo, w.base);
     const batch = wf ? batchNames(wf) : [];
