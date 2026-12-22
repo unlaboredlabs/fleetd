@@ -93,6 +93,8 @@ export const fixtures = [
   "showcase-order",
   // ...and with each bot in its own colour and body: the landing page's hero (W847).
   "showcase-hero",
+  // ...and calmer, one request from send to merge: the film on the hero's laptop.
+  "showcase-story",
   "showcase-simple",
   // ...and its lead texting billing's: the landing page's Agents message each other section.
   "showcase-relay",
@@ -112,9 +114,9 @@ export const sizes = {
   // The macOS window shot: wide enough to keep the sidebar, short enough for the smallest runner's screen once the
   // menu bar and the Dock are off it (1024×768 leaves 680 px).
   window: { width: 1024, height: 640 },
-  // A 14-inch laptop's screen in points (1512x993) under its 37 pt macOS menu bar: the landing page's hero shows the
-  // app's window filling the rest.
-  hero: { width: 1512, height: 956 },
+  // The app's window filling a 14-inch laptop's screen (1344x883 points, a larger text size than its default) under
+  // the macOS menu bar: the film in the landing page's hero.
+  hero: { width: 1344, height: 840 },
 } as const;
 export type SizeName = keyof typeof sizes;
 /** What an entry without `sizes` is shot at. */

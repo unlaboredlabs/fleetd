@@ -36,6 +36,32 @@ const shopCart = (): string =>
       button(48, 480, 640, "Check out", SHOP),
   );
 
+/** A picture the lead sends in the chat (story.ts): 360×230 points as the app shows it, at 3x. */
+export const PICTURE = { width: 1080, height: 690 };
+/** The web cart in a narrow window, legible at a message's width. */
+const cartPicture = (): string =>
+  `data:image/svg+xml;utf8,${encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 460" font-family="Helvetica, Arial, sans-serif">${
+      rect(0, 0, 720, 460, "#fff") +
+      rect(0, 0, 720, 64, "#f6f4ef") +
+      text(36, 40, "Linen & Co.", 22, SHOP, 700) +
+      text(544, 39, "Shop", 16, "#333") +
+      text(684, 39, "Cart (1)", 16, "#333", 600, "end") +
+      text(36, 114, "Your cart", 30, "#1a1a1a", 700) +
+      rect(36, 138, 648, 44, "#e8efe9", 6) +
+      text(56, 166, "Saved to your account, so it follows you to any device.", 16, SHOP, 600) +
+      rect(36, 206, 104, 104, "#ddd6c6", 4) +
+      text(164, 244, "Linen shirt", 20, "#1a1a1a", 600) +
+      text(164, 274, "Size M · Qty 1", 16, "#555") +
+      text(684, 244, "$68.00", 18, "#333", 400, "end") +
+      rect(36, 332, 648, 1, "#d8d3c6") +
+      text(36, 368, "Subtotal", 18, "#1a1a1a", 600) +
+      text(684, 368, "$68.00", 18, "#1a1a1a", 600, "end") +
+      button(36, 388, 648, "Check out", SHOP)
+    }</svg>`,
+  )}`;
+export const PICTURES: Readonly<Record<string, string>> = { cartPicture: cartPicture() };
+
 // ---- the phone ----
 
 const phone = (body: string, dark = false, tap?: Point) =>

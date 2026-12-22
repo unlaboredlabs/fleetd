@@ -22,6 +22,7 @@ import { arr } from "../kit/stress.ts";
 import type { Change } from "../../src/shared/contracts";
 import { changesAnswers } from "../../src/renderer/screens/train/fixture.ts";
 import { MEMORY_REFRESHED } from "../lead/index.ts";
+import { story } from "./story.ts";
 import { answerHub } from "../admin/index.ts";
 import { CODE, PHONE_FRAME } from "./pages.ts";
 import { hubsScene, inboxScene, teamScene } from "./more.ts";
@@ -803,6 +804,6 @@ const factory = (base: (name: SharedName) => Fixture): Fixture => {
 export default defineGroup({
   fixtures: (base) => {
     const order = build(base("typical"), base("chat-empty"));
-    return [order, hero(base), simple(base), relay(base), factory(base)];
+    return [order, hero(base), story(hero(base), REQUEST), simple(base), relay(base), factory(base)];
   },
 });

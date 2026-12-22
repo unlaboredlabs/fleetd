@@ -304,19 +304,23 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
 /* One photograph in two planes. The moving crop includes the shadow on the display behind it.
    Keep the crop and still in the same coordinate system, including at fractional zoom. */
 .stage{max-width:1152px;margin-inline:auto;margin-top:clamp(36px,4.2vw,64px);container-type:inline-size}
-.floor{position:relative;aspect-ratio:2304/1248;border-radius:clamp(12px,1.5vw,20px);overflow:hidden;isolation:isolate;background:#181818;scroll-margin-top:max(50svh - 38.54167cqw,min(50svh - 27.08333cqw,100svh - 52.75cqw))}
+.floor{position:relative;aspect-ratio:2304/1312;border-radius:clamp(12px,1.5vw,20px);overflow:hidden;isolation:isolate;background:#181818;scroll-margin-top:max(50svh - 41.31944cqw,min(50svh - 28.47222cqw,100svh - 55.52778cqw))}
 [data-theme="light"] .floor{background:#ebece7}
 .floor::after{content:"";position:absolute;inset:0;border-radius:inherit;box-shadow:inset 0 0 0 1px var(--floor-ring);pointer-events:none}
 .stage :is(img,video){display:block;position:absolute;inset:0;width:100%;height:100%;object-fit:fill}
-.fold{position:absolute;bottom:0;right:0;width:42.361111%;height:60.256410%;overflow:hidden}
+.fold{position:absolute;bottom:0;right:0;width:42.361111%;height:57.317073%;overflow:hidden}
 /* The feather ends clear of the moving silhouette, masking codec rounding on the static margins. */
 .fold{mask-image:linear-gradient(to right,transparent,#000 5%),linear-gradient(to bottom,transparent,#000 5%);mask-composite:intersect}
 .unfold{visibility:hidden;pointer-events:none}
 .unfold.on{visibility:visible}
 #duo{position:absolute;inset:9% 7.6% 4.8%}
+/* The laptop's film is its screen under the menu bar. It lies under the phone's crop and ends just inside it, short
+   of the open phone and its shade in its own corner: the phone's film alone shows the phone, closed, turning or open. */
+.stage .story{inset:10.213415% auto auto 6.770833%;width:67.447917%;height:74.237805%;visibility:hidden;pointer-events:none;transform-origin:0 0;clip-path:polygon(0 0,100% 0,100% 48%,76.8% 48%,76.8% 100%,0 100%)}
+.stage .story.on{visibility:visible}
 @media (max-width:680px){
   .floor{aspect-ratio:976/752;scroll-margin-top:calc(50svh - 38.52459cqw)}
-  .stage .lap{display:none}
+  .stage :is(.lap,.story){display:none}
   #duo{inset:6.8% 7.6%}
   .fold{width:100%;height:100%;mask:none}
 }
@@ -385,12 +389,13 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
     </div>
   </div>
   <!-- The device stage: the apps as they are, on a laptop's display and a foldable phone rendered offline (site/README.md). -->
-  <div class="stage" role="img" aria-label="The fleetd desktop app on a laptop’s display: storefront’s chat, where you asked to let shoppers save their cart and pick it up on the web or the iPhone app, the lead split it between three writers and #231 is up; the panel lists the agents at work. In front of it, a foldable phone opens to the fleetd phone app: Chats beside storefront’s chat, where the lead says #231 merged and the web and iPhone parts are in review. Each bot wears its own colour and shape.">
+  <div class="stage" role="img" aria-label="The fleetd desktop app on a laptop’s display, at work: you ask storefront to let shoppers save their cart and pick it up on the web or the iPhone app; the lead splits it between three writers, who join the panel’s list of agents, and says #231 is up, then merged. In front of it, a foldable phone opens to the fleetd phone app: Chats beside storefront’s chat, where the lead says #231 merged and the web and iPhone parts are in review. Each bot wears its own colour and shape.">
     <div class="floor" id="devices" aria-hidden="true">
       <picture>
         <source media="(max-width:680px)" srcset="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=">
-        <img class="lap" src="/hero/back.webp" alt="" width="2304" height="1248" fetchpriority="high">
+        <img class="lap" src="/hero/back.webp" alt="" width="2304" height="1312" fetchpriority="high">
       </picture>
+      <video class="story" muted playsinline preload="none" disablepictureinpicture tabindex="-1" aria-hidden="true"></video>
       <div class="fold">
         <span id="duo"></span>
         <noscript><picture><source media="(max-width:680px)" srcset="/hero/fold-phone-open.webp"><img src="/hero/fold-wide-open.webp" alt=""></picture></noscript>
@@ -793,6 +798,7 @@ var fleetdMedia={};
     // Chrome rounds an image's two edges and a video layer's origin and size independently.
     // Put the common crop on whole physical pixels so both paths produce the same rectangle.
     const crop = floor.querySelector(".fold");
+    const story = floor.querySelector(".story");
     const align = () => {
       const bounds = floor.parentNode.getBoundingClientRect();
       const d = devicePixelRatio || 1;
@@ -801,8 +807,13 @@ var fleetdMedia={};
       floor.style.top = `${px(bounds.y) - bounds.y}px`;
       const r = floor.getBoundingClientRect();
       const x = px(r.right) - px(r.width * (narrow.matches ? 1 : 976/2304));
-      const y = px(r.bottom) - px(r.height * (narrow.matches ? 1 : 752/1248));
-      Object.assign(crop.style, { left: `${x-r.x}px`, top: `${y-r.y}px`, width: `${px(r.right)-x}px`, height: `${px(r.bottom)-y}px` });
+      const y = px(r.bottom) - px(r.height * (narrow.matches ? 1 : 752/1312));
+      const place = (el, l, t, w, h) => Object.assign(el.style, { left: `${l-r.x}px`, top: `${t-r.y}px`, width: `${w}px`, height: `${h}px` });
+      place(crop, x, y, px(r.right)-x, px(r.bottom)-y);
+      // The laptop's film goes exactly over its picture: browsers lay a video out on whole pixels, a transform makes up the rest.
+      const w = r.width * 1554/2304, h = r.height * 974/1312, left = r.x + r.width * 156/2304, top = r.y + r.height * 134/1312;
+      place(story, px(left), px(top), px(w), px(h));
+      story.style.transform = `translate(${left-px(left)}px,${top-px(top)}px) scale(${w/px(w)},${h/px(h)})`;
     };
     align();
     document.fonts.ready.then(align);
@@ -848,10 +859,11 @@ var fleetdMedia={};
       done = true;
       show("open");
       stop();
+      tell();
     };
     const load = () => {
       if (movie || done) return;
-      const video = floor.querySelector("video") || document.createElement("video");
+      const video = crop.querySelector("video") || document.createElement("video");
       movie = video;
       video.className = "unfold";
       video.muted = video.playsInline = video.disablePictureInPicture = true;
@@ -879,7 +891,9 @@ var fleetdMedia={};
         if (movie !== video) return;
         done = true;
         clearTimeout(watchdog);
+        tell();
       };
+      video.oncanplaythrough = tell;
       video.preload = "auto";
       video.src = source();
     };
@@ -888,16 +902,16 @@ var fleetdMedia={};
       // When both devices fit, wait for both. Otherwise require the entire sweep of the leaf,
       // or all the available height if the viewport is shorter still.
       const r = floor.getBoundingClientRect(), p = subject.getBoundingClientRect();
-      const top = narrow.matches ? p.top : r.top + r.height * .061;
+      const top = narrow.matches ? p.top : r.top + r.height * .053;
       const first = p.bottom - top <= innerHeight ? top : p.top;
       return Math.min(innerHeight, p.bottom) - Math.max(0, first) >= Math.min(innerHeight, p.bottom - first) - 1;
     };
-    const check = () => {
+    // Wait for the hero still(s) to finish before fetching a video so the MP4s never compete with LCP.
+    const ready = () => image.complete && (narrow.matches || floor.querySelector(".lap").complete);
+    const unfold = () => {
       if (done || started) return;
       const r = floor.getBoundingClientRect();
-      // Wait for the hero still(s) to finish before fetching the video so the MP4 never competes with LCP.
-      const ready = image.complete && (narrow.matches || floor.querySelector(".lap").complete);
-      if (ready && r.top < innerHeight + 120 && r.bottom > 0) load();
+      if (ready() && r.top < innerHeight + 120 && r.bottom > 0) load();
       if (!visible()) { clearTimeout(delay); delay = null; return; }
       if (delay) return;
       delay = setTimeout(() => {
@@ -910,6 +924,10 @@ var fleetdMedia={};
         active.play().catch(() => { if (active === movie && !done) fallback(); });
       }, 500);
     };
+    const check = () => {
+      unfold();
+      if (!story.hasAttribute("src")) tell();
+    };
     const refresh = () => {
       if (source() !== last || calm.matches) {
         last = source();
@@ -921,6 +939,33 @@ var fleetdMedia={};
       }
       check();
     };
+    // The laptop's film: the app at work, round after round, whatever the phone does. Fetched as soon as the stills are
+    // in, so it is ready before it is looked at. Its first frame is the still's own screen, so it takes over unseen, and
+    // its last is that screen again. It waits while it is off screen; if it can't play, the still stays. Only a phone
+    // about to unfold goes first: on a slow line its film would run dry halfway.
+    let seen = false;
+    const tell = () => {
+      if (!story.hasAttribute("src")) {
+        if (narrow.matches || calm.matches || !ready()) return;
+        if ((delay || started) && !done && movie?.readyState < 4) return;
+        story.preload = "auto";
+        story.src = fleetdMedia["showcase-hero.mp4"] || "/showcase-hero.mp4";
+      }
+      if (seen && !calm.matches) story.play().catch(() => {});
+      else story.pause();
+    };
+    // Shown as it starts, not at its first frame: WebKit may draw no frame of a hidden video.
+    story.onplaying = () => story.classList.toggle("on", !calm.matches);
+    // Played again from its end, not with `loop`: that can hang the page in WebKit on Linux.
+    story.onended = tell;
+    story.onerror = () => story.classList.remove("on");
+    calm.addEventListener("change", () => { story.classList.toggle("on", !calm.matches && story.currentTime > 0); tell(); });
+    // It starts with about a third of its screen in view, then goes on for as long as any of it is.
+    new IntersectionObserver((es) => {
+      const part = es[es.length - 1].intersectionRatio;
+      seen = part >= .3 || (part > 0 && story.currentTime > 0);
+      tell();
+    }, { threshold: [0, .3] }).observe(story);
     last = source();
     addEventListener("fleetdtheme", refresh);
     narrow.addEventListener("change", refresh);

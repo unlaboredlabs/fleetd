@@ -166,6 +166,7 @@ test("landing site and docs static asset size budgets prevent unoptimized asset 
     ["site/hero/fold-wide-light.mp4", 300_000],
     ["site/hero/fold-phone-dark.mp4", 340_000],
     ["site/hero/fold-phone-light.mp4", 360_000],
+    ["site/showcase-hero.mp4", 1_200_000],
     ["site/brand/models/gemini.svg", 8_000],
     ["docs/site/src/assets/icon.svg", 2_000],
     ["docs/site/public/img/chat.webp", 55_000],
