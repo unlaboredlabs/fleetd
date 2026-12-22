@@ -120,8 +120,11 @@ export function register(tools: Registry): void {
     return {
       redirectUri: redirect,
       scope: server.scope,
-      needsClient: { issuer: started.needsClient, boxPubKey },
-      next: "The service lets no app register itself: make an OAuth client there allowing redirectUri, then start again with client.",
+      needsClient: { issuer: started.needsClient, boxPubKey, ...(started.known !== undefined ? { known: started.known } : {}) },
+      next:
+        started.known !== undefined
+          ? "fleetd's return address changed: the person puts redirectUri in their OAuth client at the service, then start again with client (known.clientId; no secret keeps the one the workspace holds)."
+          : "The service lets no app register itself: make an OAuth client there allowing redirectUri, then start again with client.",
     };
   });
   tools.add("oauth_finish", (hub, caller, input) => finished(hub, caller, input.returned));

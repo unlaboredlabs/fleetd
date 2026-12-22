@@ -5,7 +5,7 @@ import { registerAll } from "../src/hub/serve/areas.ts";
 import { Hub } from "../src/hub/api/hub.ts";
 import { type Caller, Registry } from "../src/hub/api/registry.ts";
 import { fakeNodePort, type Link } from "../src/hub/link/node_port.ts";
-import { getRow, hubBoxKey, machinesOf, putRow, renewDue, renewNow } from "../src/hub/mcp_oauth/index.ts";
+import { getRow, hubBoxKey, hubBoxPublic, machinesOf, putRow, renewDue, renewNow } from "../src/hub/mcp_oauth/index.ts";
 import { discover, discoverIfOffered } from "../src/hub/mcp_oauth/oauth.ts";
 import { registerLeadCalls } from "../src/hub/mcp_oauth/calls.ts";
 import { leadCalls, type LeadCaller } from "../src/hub/lead_calls/index.ts";
@@ -16,7 +16,8 @@ import { store } from "../src/hub/store/hub_store.ts";
 import { HubDb } from "../src/hub/store/db.ts";
 import { openSealed, publicKeyOf, seal } from "../src/shared/sealed_box.ts";
 import type { McpServer } from "../src/shared/contracts.ts";
-import { returnFor, returnPageUrl, signIns, type ReturnProbe } from "../src/hub/mcp_oauth/sign_ins.ts";
+import { probeUrl, returnFor, returnPageUrl, signIns, type ReturnProbe } from "../src/hub/mcp_oauth/sign_ins.ts";
+import { returnPageFor, returnResponse, returnState } from "../src/shared/oauth_return.ts";
 import { hubUrlsAt } from "../src/hub/pair/urls.ts";
 import { people } from "../src/hub/people/store.ts";
 import { tinyMcp } from "./tiny_mcp.ts";
@@ -28,7 +29,7 @@ setDefaultTimeout(30_000);
 
 /** A service that signs in with OAuth as MCP's spec has it, with dynamic client registration. */
 function service() {
-  const seen = { registered: 0, tokens: [] as Record<string, string>[], revoked: [] as string[], refreshes: 0, refuseRefresh: false };
+  const seen = { registered: 0, tokens: [] as Record<string, string>[], revoked: [] as string[], refreshes: 0, refuseRefresh: false, redirects: [] as string[], basic: [] as (string | null)[] };
   let n = 0;
   let port = 0;
   const server: Bun.Server<undefined> = Bun.serve({
@@ -59,12 +60,17 @@ function service() {
       }
       if (url.pathname === "/as/register") {
         seen.registered++;
-        return Response.json({ client_id: "fleetd-client" }, { status: 201 });
+        return req.json().then((body) => {
+          seen.redirects.push(...((body as { redirect_uris?: string[] }).redirect_uris ?? []));
+          return Response.json({ client_id: "fleetd-client" }, { status: 201 });
+        });
       }
       if (url.pathname === "/as/token") {
+        const basic = req.headers.get("authorization");
         return req.text().then((body) => {
           const form = Object.fromEntries(new URLSearchParams(body));
           seen.tokens.push(form);
+          seen.basic.push(basic);
           if (form.grant_type === "refresh_token") {
             seen.refreshes++;
             if (form.refresh_token === "rt-revoked" || seen.refuseRefresh) return Response.json({ error: "invalid_grant", error_description: "revoked" }, { status: 400 });
@@ -355,7 +361,7 @@ test("a sign-in comes back only to an address the workspace has as its own", asy
   const paired = lab();
   for (const [l, hubUrl, redirect] of [
     [paired, (await hubUrlsAt(paired.hub))[0]!, "http://127.0.0.1:4795/oauth/callback"],
-    [named, "http://devbox:4795", returnPageUrl()],
+    [named, "http://devbox:4795", returnPageFor("http://devbox:4795", returnPageUrl())],
     [fronted, "https://devbox.example", "https://devbox.example/oauth/callback"],
   ] as const) {
     await docs(l);
@@ -378,6 +384,137 @@ test("a sign-in comes back only to an address the workspace has as its own", asy
   // The owner's device says where the workspace is reached.
   const owner: Caller = { ...l.person, keyId: "k-owner", person: { personId: people(l.hub).ensureOwner().personId, name: "Ada" } };
   expect((await l.call("mcp_oauth_start", { scope: team, name: "docs", hubUrl: "https://elsewhere.example", returnTo: APP }, owner)).redirectUri).toBe("https://elsewhere.example/oauth/callback");
+});
+
+/** A workspace others reach at http://devbox:4795, with no https address: its sign-ins come back through the page. */
+function plainLab(pageUp = true) {
+  const l = lab(undefined, pageUp);
+  (l.hub.config as { url?: string }).url = WORKSPACE;
+  return l;
+}
+const WORKSPACE = "http://devbox:4795";
+const PAGE_FOR = returnPageFor(WORKSPACE, returnPageUrl());
+/** fleetd's return page, as a browser the service sent back meets it: where it sends the browser, if anywhere. */
+const page = (redirect: string, st: string, code = "c-1") => {
+  const res = returnResponse(`${redirect}?code=${code}&state=${st}`, returnPageUrl());
+  return { status: res.status, to: res.headers.get("location") };
+};
+/** `st`, naming another workspace's address in place of its own. */
+const renamed = (st: string, origin: string) => returnState(st.split(".")[0]!, origin);
+const sealedToHub = (l: ReturnType<typeof lab>, value: string) =>
+  Buffer.from(seal(new Uint8Array(Buffer.from(hubBoxPublic(l.hub), "base64")), new TextEncoder().encode(value))).toString("base64");
+
+test("a sign-in through fleetd's return page comes back at the page's address for the workspace, and for no other", async () => {
+  const l = plainLab();
+  await docs(l);
+  const before = svc.seen.redirects.length;
+  // A client fleetd registers allows that address alone.
+  const started = await l.call("mcp_oauth_start", { scope: team, name: "docs", hubUrl: WORKSPACE, returnTo: APP });
+  expect(started.redirectUri).toBe(PAGE_FOR);
+  expect(svc.seen.redirects.slice(before)).toEqual([PAGE_FOR]);
+  const authorize = new URL(started.authorizeUrl as string);
+  expect(authorize.searchParams.get("redirect_uri")).toBe(PAGE_FOR);
+  const st = stateOf(started);
+  // The page sends on only a sign-in that names the workspace its address does.
+  for (const elsewhere of ["http://100.64.9.9:8080", "http://devbox:4796", "http://devbox-2:4795"]) {
+    expect(page(PAGE_FOR, renamed(st, elsewhere), "c-theirs")).toEqual({ status: 400, to: null });
+  }
+  expect(page(PAGE_FOR, st)).toEqual({ status: 302, to: `${WORKSPACE}/oauth/callback?code=c-1&state=${st}` });
+  expect(await comeBack(l, st)).toMatchObject({ ok: true, title: "Signed in to docs" });
+  expect(svc.seen.tokens.at(-1)).toMatchObject({ grant_type: "authorization_code", redirect_uri: PAGE_FOR });
+
+  // A person's own client is told the same address to allow, and comes back the same way.
+  const mine = plainLab();
+  await docs(mine);
+  const own = await mine.call("mcp_oauth_start", { scope: team, name: "docs", hubUrl: WORKSPACE, returnTo: APP, client: { clientId: "own-1", sealedSecret: sealedToHub(mine, "s3cret") } });
+  expect([own.redirectUri, new URL(own.authorizeUrl as string).searchParams.get("redirect_uri")]).toEqual([PAGE_FOR, PAGE_FOR]);
+  expect(page(PAGE_FOR, renamed(stateOf(own), "http://100.64.9.9:8080"), "c-theirs")).toEqual({ status: 400, to: null });
+  expect(page(PAGE_FOR, stateOf(own)).status).toBe(302);
+  expect(await comeBack(mine, stateOf(own))).toMatchObject({ ok: true });
+
+  // A page that doesn't answer at such an address isn't used: the sign-in comes back to the workspace's own.
+  const old = plainLab(false);
+  await docs(old);
+  expect((await old.call("mcp_oauth_start", { scope: team, name: "docs", hubUrl: WORKSPACE, returnTo: APP })).redirectUri).toBe(`${WORKSPACE}/oauth/callback`);
+  // What the workspace asks the page: a sign-in of another workspace at one's address, which the page refuses.
+  expect(returnResponse(probeUrl(returnPageUrl()), returnPageUrl()).status).toBe(400);
+});
+
+test("a client fleetd registered with the page's address from before is registered again, and its connection runs meanwhile", async () => {
+  const l = plainLab();
+  await docs(l);
+  expect(await comeBack(l, stateOf(await l.call("mcp_oauth_start", { scope: team, name: "docs", hubUrl: WORKSPACE, returnTo: APP })))).toMatchObject({ ok: true });
+  // As a workspace from before left it: registered for the page alone.
+  const row = getRow(l.hub, team, "docs")!;
+  row.record.client!.redirectUri = returnPageUrl();
+  putRow(l.hub, row);
+  const [registered, access] = [svc.seen.registered, getRow(l.hub, team, "docs")!.access];
+  const again = await l.call("mcp_oauth_start", { scope: team, name: "docs", hubUrl: WORKSPACE, returnTo: APP });
+  expect(again.redirectUri).toBe(PAGE_FOR);
+  expect([svc.seen.registered, svc.seen.redirects.at(-1)]).toEqual([registered + 1, PAGE_FOR]);
+  // Until the new sign-in is finished the connection is the one it was.
+  expect(getRow(l.hub, team, "docs")).toMatchObject({ access, record: { client: { redirectUri: returnPageUrl() } } });
+  expect(mcpServers(l.hub).get(team, "docs")!.oauth?.status).toBe("connected");
+  expect(page(PAGE_FOR, renamed(stateOf(again), "http://100.64.9.9:8080"), "c-theirs")).toEqual({ status: 400, to: null });
+  expect(await comeBack(l, stateOf(again))).toMatchObject({ ok: true });
+  expect(getRow(l.hub, team, "docs")!.record.client!.redirectUri).toBe(PAGE_FOR);
+});
+
+test("a person's own client with the page's address from before is asked for the new one once, and keeps its secret", async () => {
+  const l = plainLab();
+  await docs(l);
+  const first = await l.call("mcp_oauth_start", { scope: team, name: "docs", hubUrl: WORKSPACE, returnTo: APP, client: { clientId: "own-1", sealedSecret: sealedToHub(l, "s3cret") } });
+  expect(await comeBack(l, stateOf(first))).toMatchObject({ ok: true });
+  const basic = `Basic ${Buffer.from("own-1:s3cret").toString("base64")}`;
+  expect(svc.seen.basic.at(-1)).toBe(basic);
+  // As a workspace from before left it: the person's app allows the page alone.
+  const row = getRow(l.hub, team, "docs")!;
+  row.record.client!.redirectUri = returnPageUrl();
+  putRow(l.hub, row);
+  const kept = JSON.stringify(getRow(l.hub, team, "docs"));
+  const traded = svc.seen.tokens.length;
+
+  // Signing in again says which address the app must allow now, and what the workspace knows of the app.
+  const asked = await l.call("mcp_oauth_start", { scope: team, name: "docs", hubUrl: WORKSPACE, returnTo: APP });
+  expect(asked.authorizeUrl).toBeUndefined();
+  expect(asked).toMatchObject({ redirectUri: PAGE_FOR, needsClient: { issuer: `${svc.base}/as`, known: { clientId: "own-1", secretKept: true } } });
+  expect(JSON.stringify(asked)).not.toContain("s3cret");
+  // Left there, nothing changed: the connection runs on, and is renewed, as it was.
+  expect(JSON.stringify(getRow(l.hub, team, "docs"))).toBe(kept);
+  expect(mcpServers(l.hub).get(team, "docs")!.oauth).toMatchObject({ status: "connected" });
+  expect(mcpServers(l.hub).get(team, "docs")!.oauth?.signingIn).not.toBe(true);
+  await renewNow(l.hub, team, "docs");
+  expect([svc.seen.tokens.at(-1)?.grant_type, svc.seen.basic.at(-1)]).toEqual(["refresh_token", basic]);
+
+  // Going on with the same client and no secret keeps the one the workspace holds.
+  const on = await l.call("mcp_oauth_start", { scope: team, name: "docs", hubUrl: WORKSPACE, returnTo: APP, client: { clientId: "own-1" } });
+  const authorize = new URL(on.authorizeUrl as string);
+  expect([authorize.searchParams.get("client_id"), authorize.searchParams.get("redirect_uri")]).toEqual(["own-1", PAGE_FOR]);
+  expect(page(PAGE_FOR, renamed(stateOf(on), "http://100.64.9.9:8080"), "c-theirs")).toEqual({ status: 400, to: null });
+  expect(await comeBack(l, stateOf(on))).toMatchObject({ ok: true });
+  expect(svc.seen.tokens.length).toBe(traded + 2);
+  expect([svc.seen.tokens.at(-1)?.redirect_uri, svc.seen.basic.at(-1)]).toEqual([PAGE_FOR, basic]);
+  // It isn't asked again.
+  expect((await l.call("mcp_oauth_start", { scope: team, name: "docs", hubUrl: WORKSPACE, returnTo: APP })).authorizeUrl).toBeDefined();
+
+  // A secret the service gave anew replaces the kept one; another client's id keeps nothing.
+  const anew = await l.call("mcp_oauth_start", { scope: team, name: "docs", hubUrl: WORKSPACE, returnTo: APP, client: { clientId: "own-1", sealedSecret: sealedToHub(l, "n3w") } });
+  expect(await comeBack(l, stateOf(anew))).toMatchObject({ ok: true });
+  expect(svc.seen.basic.at(-1)).toBe(`Basic ${Buffer.from("own-1:n3w").toString("base64")}`);
+  const otherApp = await l.call("mcp_oauth_start", { scope: team, name: "docs", hubUrl: WORKSPACE, returnTo: APP, client: { clientId: "own-2" } });
+  expect(await comeBack(l, stateOf(otherApp))).toMatchObject({ ok: true });
+  expect(svc.seen.basic.at(-1)).toBeNull();
+
+  // While the page can't be used, such a client goes on at the address it has.
+  const down = plainLab(false);
+  await docs(down);
+  expect(await comeBack(down, stateOf(await down.call("mcp_oauth_start", { scope: team, name: "docs", hubUrl: WORKSPACE, returnTo: APP, client: { clientId: "own-1" } })))).toMatchObject({ ok: true });
+  const r = getRow(down.hub, team, "docs")!;
+  r.record.client!.redirectUri = returnPageUrl();
+  putRow(down.hub, r);
+  const through = await down.call("mcp_oauth_start", { scope: team, name: "docs", hubUrl: WORKSPACE, returnTo: APP });
+  expect(new URL(through.authorizeUrl as string).searchParams.get("redirect_uri")).toBe(returnPageUrl());
+  expect(page(returnPageUrl(), stateOf(through)).to).toStartWith(`${WORKSPACE}/oauth/callback?`);
 });
 
 test("two sign-ins at once each finish for their own device", async () => {

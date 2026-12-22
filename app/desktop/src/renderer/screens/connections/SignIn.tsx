@@ -2,10 +2,11 @@
 // answers with the service's own page, which opens in the browser; the dialog follows the server's sign-in as the
 // hub has it until it is done, then the server is tested. On a self-hosted workspace the browser ends at this app's
 // own address (main/signInReturn.ts), which finishes the sign-in with this device's key. A service that lets no app
-// register itself asks for the person's own OAuth app (its client secret sealed in main to the hub's key). A named
+// register itself asks for the person's own OAuth app (its client secret sealed in main to the hub's key); when the
+// address that app must allow has changed, it asks only for that, with the client ID it knows filled in. A named
 // service goes straight to its page: there is nothing to read or type first.
 import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
-import type { McpOauthStartOutput, McpScope, McpServer } from "../../../shared/contracts";
+import type { McpOauthKnownClient, McpOauthStartOutput, McpScope, McpServer } from "../../../shared/contracts";
 import { CallError } from "../../src/data/queries";
 import { useData, useDataLayer, useToolQuery } from "../../src/data/react";
 import { Button, Dialog, Field, InlineCode, Input, SecretInput, Text } from "../../ui";
@@ -21,8 +22,11 @@ const open = (returnTo: string | null, url: string): void => void window.fleetd.
 type Phase =
   | { readonly kind: "ready" }
   | { readonly kind: "starting" }
-  /** The service lets no app register itself: the person's own OAuth app, allowing `redirectUri`. */
-  | { readonly kind: "client"; readonly redirectUri: string; readonly issuer: string; readonly boxPubKey: string }
+  /**
+   * The service lets no app register itself: the person's own OAuth app, allowing `redirectUri`. With `known`, the
+   * workspace has that app already and only the address it must allow changed.
+   */
+  | { readonly kind: "client"; readonly redirectUri: string; readonly issuer: string; readonly boxPubKey: string; readonly known?: McpOauthKnownClient }
   /** Its sign-in page is open in the browser. */
   | { readonly kind: "waiting"; readonly authorizeUrl: string; readonly returnTo: string | null; readonly mark: SignInMark }
   /** The hub has the tokens: the server is tested next. */
@@ -32,7 +36,7 @@ type Phase =
  * A sign-in to a saved server, from the button to its end: mcp_oauth_start (or the person's own app, sealed in main),
  * the service's page opened in the browser, then the server's sign-in followed until the hub has the tokens.
  */
-function useSignIn(scope: McpScope, name: string, onSignedIn: () => void) {
+function useSignIn(scope: McpScope, name: string, onSignedIn: () => void, onKnown: (clientId: string) => void) {
   const { hub } = useDataLayer();
   const hubCall = useHubCall();
   const refetch = useRefetch();
@@ -59,7 +63,10 @@ function useSignIn(scope: McpScope, name: string, onSignedIn: () => void) {
         if (!o.ok) setProblem(o.message);
       });
     } else if (out.needsClient !== undefined) {
-      setPhase({ kind: "client", redirectUri: out.redirectUri, issuer: out.needsClient.issuer, boxPubKey: out.needsClient.boxPubKey });
+      const { issuer, boxPubKey, known } = out.needsClient;
+      setPhase({ kind: "client", redirectUri: out.redirectUri, issuer, boxPubKey, ...(known === undefined ? {} : { known }) });
+      // The ID is filled in for them; the secret never is, as the workspace keeps the one it has.
+      if (known !== undefined) onKnown(known.clientId);
     }
   };
   const failed = (e: unknown, back: Phase) => {
@@ -133,16 +140,23 @@ function Body({ signIn, url, label, why, client, setClient }: { signIn: SignIn; 
   }
   if (phase.kind === "client") {
     const host = hostOf(phase.issuer);
+    const { known } = phase;
+    // The secret the workspace holds goes with the ID it knows: another ID is another app, with its own.
+    const kept = known?.secretKept === true && client.id.trim() === known.clientId;
     return (
-      <div className={c.stack}>
-        <Text size="sm"><InlineCode>{host}</InlineCode> doesn't let apps sign up by themselves. Make an OAuth app there that allows this redirect URL, then enter its client ID and secret.</Text>
+      <div className={c.stack} data-signin={known === undefined ? "client" : "client-address"}>
+        {known === undefined ? (
+          <Text size="sm"><InlineCode>{host}</InlineCode> doesn't let apps sign up by themselves. Make an OAuth app there that allows this redirect URL, then enter its client ID and secret.</Text>
+        ) : (
+          <Text size="sm">fleetd's return address changed. Put this one in your app at <InlineCode>{host}</InlineCode> in place of the old one, then continue.</Text>
+        )}
         <section className={c.stack} aria-label="Redirect URL">
           <CommandLine command={phase.redirectUri} />
         </section>
         <Field label="Client ID">
           <Input mono aria-label="Client ID" value={client.id} autoComplete="off" spellCheck={false} onChange={(e) => setClient({ ...client, id: e.target.value })} />
         </Field>
-        <Field label="Client secret (optional)">
+        <Field label={kept ? "Client secret" : "Client secret (optional)"} description={kept ? <>fleetd keeps the one it has. Enter one only if <InlineCode>{host}</InlineCode> gave you a new one.</> : undefined}>
           <SecretInput mono aria-label="Client secret" value={client.secret} onChange={(e) => setClient({ ...client, secret: e.target.value })} />
         </Field>
         <Problem text={signIn.problem} />
@@ -177,7 +191,7 @@ function Footer({ signIn, client, onCancel }: { signIn: SignIn; client: { id: st
         </Button>
       ) : phase.kind === "client" ? (
         <Button variant="primary" disabled={client.id.trim() === ""} onClick={() => signIn.withClient(client.id, client.secret)}>
-          Sign in
+          {phase.known === undefined ? "Sign in" : "Continue"}
         </Button>
       ) : (
         <Button variant="primary" disabled={busy} onClick={signIn.begin}>
@@ -192,10 +206,15 @@ function Footer({ signIn, client, onCancel }: { signIn: SignIn; client: { id: st
 export function SignInDialog(props: { server: McpServer; named?: Named | undefined; label?: string | undefined; onClose: () => void; onSignedIn: () => void }) {
   const { server } = props;
   const [client, setClient] = useState({ id: "", secret: "" });
-  const signIn = useSignIn(server.scope, server.name, () => {
-    props.onSignedIn();
-    props.onClose();
-  });
+  const signIn = useSignIn(
+    server.scope,
+    server.name,
+    () => {
+      props.onSignedIn();
+      props.onClose();
+    },
+    (id) => setClient({ id, secret: "" }),
+  );
   const url = server.transport.type === "stdio" ? "" : server.transport.url;
   const again = server.oauth?.signedInAt !== undefined;
   // Once, as a dev build's effects run twice.

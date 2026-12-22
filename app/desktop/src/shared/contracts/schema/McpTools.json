@@ -10514,6 +10514,23 @@
       ],
       "type": "object"
     },
+    "McpOauthKnownClient": {
+      "description": "A person's own OAuth client the hub knows from an earlier sign-in.",
+      "properties": {
+        "clientId": {
+          "type": "string"
+        },
+        "secretKept": {
+          "description": "The hub holds its secret: a start with this id and no secret keeps it.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "clientId",
+        "secretKept"
+      ],
+      "type": "object"
+    },
     "McpOauthNeedsClient": {
       "description": "What making one's own OAuth client takes.",
       "properties": {
@@ -10524,6 +10541,10 @@
         "issuer": {
           "description": "The service's sign-in server, where the client is made.",
           "type": "string"
+        },
+        "known": {
+          "$ref": "#/$defs/McpOauthKnownClient",
+          "description": "The person's own client is known already: only the address it must allow changed, to `redirectUri`."
         }
       },
       "required": [

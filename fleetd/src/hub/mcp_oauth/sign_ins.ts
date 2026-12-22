@@ -1,12 +1,12 @@
 // Where a connection's sign-in comes back to a self-hosted workspace (decision grok.takeaways-go): its own https address
 // when it has one (its https `--url`, or a Tailscale Serve front), else fleetd's return page (shared/oauth_return.ts),
-// on by default with an admin's switch (`mcp_settings` sign_in_return), else its plain-http address, which many
-// services refuse. "Give the workspace an https address" (`https_address_add`) runs Tailscale Serve in front of the
-// workspace's port, without touching a front another site already serves.
+// at the page's address for this workspace, on by default with an admin's switch (`mcp_settings` sign_in_return), else
+// its plain-http address, which many services refuse. "Give the workspace an https address" (`https_address_add`) runs
+// Tailscale Serve in front of the workspace's port, without touching a front another site already serves.
 import { isIP } from "node:net";
 import type { SignIns } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
-import { RETURN_PAGE, returnable } from "../../shared/oauth_return.ts";
+import { RETURN_PAGE, returnable, returnPageFor, returnPageNames, returnState } from "../../shared/oauth_return.ts";
 import type { Hub } from "../api/hub.ts";
 import { isUnspecified } from "../pair/urls.ts";
 import { clearHttpsFrontCache, httpsFront, serveStatus } from "./https_front.ts";
@@ -40,15 +40,28 @@ const loopback = (host: string) => host === "localhost" || host === "::1" || (is
 
 /**
  * Where a sign-in sends the browser back, and `via`: the workspace's address as the app reaches it, which a return-page
- * state carries, whenever the client's redirect is the page (one registered earlier keeps it, whatever this call picks).
+ * state carries when the client's redirect is the page's address from before (a person's own client keeps it until
+ * they give it the new one).
  */
 export type Return = { redirect: string; via?: string };
 
-/** Whether `url` is a return page: fleetd's, or the one this workspace runs with. */
-export const isReturnPage = (url: string): boolean => url === RETURN_PAGE || url === returnPageUrl();
+/** Whether `url` is a return page's address from before, which names no workspace: fleetd's, or the one this workspace runs with. */
+export const isPageAlone = (url: string): boolean => url === RETURN_PAGE || url === returnPageUrl();
 
-/** Asks whether the return page answers: true when it does as the page does (a 400 for a sign-in with no state). */
+/** The workspace a return page's address names (`returnPageFor`): fleetd's page, or the one this workspace runs with. */
+export const pageNames = (url: string): string | undefined => returnPageNames(url, RETURN_PAGE) ?? returnPageNames(url, returnPageUrl());
+
+/** Whether `url` is a return page's address, of either kind. */
+export const isReturnPage = (url: string): boolean => isPageAlone(url) || pageNames(url) !== undefined;
+
+/**
+ * Asks whether the return page answers at an address that names a workspace: true when it refuses a sign-in of
+ * another workspace there (a 400), as a page from before, which has no such address, doesn't.
+ */
 export type ReturnProbe = (url: string) => Promise<boolean>;
+
+/** What the probe opens: the page's address for one sample workspace, with a state that names another. */
+export const probeUrl = (page: string): string => `${returnPageFor("http://127.0.0.1", page)}?state=${returnState("return-page-probe", "http://127.0.0.2")}`;
 
 const realProbe: ReturnProbe = async (url) => {
   try {
@@ -66,15 +79,15 @@ const DOWN_MS = 60_000;
 const probed = new WeakMap<Hub, { url: string; up: boolean; at: number }>();
 
 /**
- * Whether the return page answers now. Until it does (the cloud's route not out yet, or no way out to it), sign-ins
- * go to the workspace's own address as before, so nothing that signed in before stops.
+ * Whether the return page answers now, at an address that names a workspace. Until it does (a page from before, or no
+ * way out to it), sign-ins go to the workspace's own address, so nothing that signed in before stops.
  */
 async function returnPageUp(hub: Hub): Promise<boolean> {
   const url = returnPageUrl();
   const now = hub.clock.now();
   const last = probed.get(hub);
   if (last !== undefined && last.url === url && now - last.at < (last.up ? UP_MS : DOWN_MS)) return last.up;
-  const up = await hub.area<ReturnProbe>("sign_in_return_probe", () => realProbe)(url);
+  const up = await hub.area<ReturnProbe>("sign_in_return_probe", () => realProbe)(probeUrl(url));
   probed.set(hub, { url, up, at: now });
   return up;
 }
@@ -82,7 +95,8 @@ async function returnPageUp(hub: Hub): Promise<boolean> {
 /**
  * The callback for a sign-in started from an app at `base`: the workspace's https address where there is one; else,
  * from a plain-http address another device reaches (a tailnet's, a LAN's), with the switch on and the page answering,
- * fleetd's return page, which forwards to `base`; else `base` itself (this machine's loopback, which services take).
+ * fleetd's return page at its address for `base`, which forwards there and nowhere else; else `base` itself (this
+ * machine's loopback, which services take).
  */
 export async function returnFor(hub: Hub, base: URL): Promise<Return> {
   const host = base.hostname.replace(/^\[|\]$/g, "");
@@ -92,7 +106,7 @@ export async function returnFor(hub: Hub, base: URL): Promise<Return> {
   if (base.protocol === "https:") return own(base.toString().replace(/\/+$/, ""));
   const front = await httpsFront(hub, { fresh: true });
   if (front !== undefined) return own(front);
-  if (origin !== undefined && returnPageOn(hub) && (await returnPageUp(hub))) return { redirect: returnPageUrl(), ...via };
+  if (origin !== undefined && returnPageOn(hub) && (await returnPageUp(hub))) return { redirect: returnPageFor(origin, returnPageUrl()), ...via };
   return own(base.toString().replace(/\/+$/, ""));
 }
 
