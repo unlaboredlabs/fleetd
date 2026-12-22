@@ -6,6 +6,8 @@
 // beside the two devices (no hairline from the folding half, the line a person found on Nov 23), no line on the
 // stage's floor, and neither device past the stage's edge (stray(), below).
 // And the stage's two films each play in their own video when the theme changes before they start (films(), below).
+// And the laptop's film starts by itself with a third of its screen in view, before the phone moves, and never goes back
+// to its start (plays(), below).
 // And each policy page legal.js names, opened as the phone app opens it (?app=1): no site header or footer shows, and
 // no link leads anywhere but another policy page (with the flag kept), a mail address or the status page, so App
 // Review finds no way from the app to pricing or sign-up (appOnly(), below).
@@ -284,6 +286,56 @@ async function films() {
   return exceptionDetails ? [exceptionDetails.exception?.description?.split("\n")[0] ?? exceptionDetails.text] : [];
 }
 
+/** The laptop's film in a window too short for its whole screen: loaded before it is in view, playing as soon as a third
+ * of it is, though the phone hasn't moved, and carrying on from where it was after it was scrolled away. */
+const PLAYS = `(async () => {
+  const story = document.querySelector(".story"), phone = document.querySelector(".fold .unfold");
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const wait = async (what, ms, f) => {
+    for (const until = performance.now() + ms; !f(); await sleep(20)) if (performance.now() > until) throw new Error(what);
+  };
+  // So much of the screen above the window's bottom edge.
+  const share = (part) => { const r = story.getBoundingClientRect(); scrollTo({ top: scrollY + r.top + r.height * part - innerHeight, behavior: "instant" }); };
+  const shown = () => getComputedStyle(story).visibility === "visible";
+  share(-.2);
+  await wait("the laptop's film isn't loaded before its screen is in view", 10000, () => story.readyState >= 3);
+  if (story.currentTime > 0 || shown()) throw new Error("the laptop's film started out of view");
+  share(.35);
+  await wait("the laptop's film didn't start with a third of its screen in view", 2000, () => story.currentTime > .1 && shown());
+  if (phone.currentTime > 0) throw new Error("the phone unfolded first");
+  scrollTo({ top: 0, behavior: "instant" });
+  await wait("the laptop's film played on out of view", 2000, () => story.paused);
+  const at = story.currentTime;
+  await sleep(300);
+  share(.35);
+  await wait("the laptop's film didn't carry on when back in view", 2000, () => !story.paused);
+  if (story.currentTime < at) throw new Error("the laptop's film went back");
+  await wait("the laptop's film didn't carry on when back in view", 2000, () => story.currentTime > at + .1);
+  // For two shots that differ by the film alone: it stays paused, and the phone closed, as in a hidden tab.
+  Object.defineProperty(document, "hidden", { value: true });
+  story.play = () => Promise.resolve();
+  story.pause();
+  const r = document.querySelector(".fold").getBoundingClientRect();
+  return { x: r.x + scrollX, y: r.y + scrollY, width: r.width, height: r.height };
+})()`;
+
+async function plays() {
+  await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 400, deviceScaleFactor: 1, mobile: false });
+  const loaded = new Promise((resolve) => listeners.set("Page.loadEventFired", resolve));
+  await send("Page.navigate", { url: `file://${SITE}/home.html` });
+  await loaded;
+  const { result, exceptionDetails } = await send("Runtime.evaluate", { expression: PLAYS, awaitPromise: true, returnByValue: true });
+  if (exceptionDetails) return [exceptionDetails.exception?.description?.split("\n")[0] ?? exceptionDetails.text];
+  // The film's own corner holds the open phone: none of it may show around the closed one.
+  const shot = async () => decodePng(Buffer.from((await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true, clip: { ...result.value, scale: 1 } })).data, "base64"));
+  const on = await shot();
+  await send("Runtime.evaluate", { expression: `document.querySelector(".story").style.setProperty("visibility", "hidden", "important")` });
+  const off = await shot();
+  let most = 0;
+  for (let i = 0; i < on.px.length; i++) most = Math.max(most, Math.abs(on.px[i] - off.px[i]));
+  return most > 6 ? [`the laptop's film shows around the closed phone (${most} levels of 255)`] : [];
+}
+
 /** What `page` opened with ?app=1 shows that it shouldn't: the site's header or footer, or a link off the policies. */
 const APP_ONLY = `(() => {
   const shown = (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden";
@@ -330,6 +382,7 @@ try {
   }
   for (const width of STAGE_WIDTHS) problems.push(...(await stray(width)).map((p) => `home.html at ${width}px: ${p}`));
   problems.push(...(await films()).map((p) => `home.html, theme changed before the phone unfolds: ${p}`));
+  problems.push(...(await plays()).map((p) => `home.html, scrolled to in a short window: ${p}`));
   for (const name of POLICIES) problems.push(...(await appOnly(`${name}.html`)).map((p) => `${name}.html?app=1, as the phone app opens it: ${p}`));
 } finally {
   ws.close();

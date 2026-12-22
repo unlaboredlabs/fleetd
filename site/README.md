@@ -69,10 +69,13 @@ it with the open still can flash even when the two images align: the browser com
 The open still is for no script, reduced motion, playback failure and a change of layout or theme. The layout check
 verifies that the video stays visible after ending and compares it with that fallback at 2×.
 
-The laptop's film starts once the phone's has ended, plays once while half of it is in view, and holds its last frame
-too. It is the screen alone (1554×972 of the plate), shaded by the open phone and cut just inside it, one film for both
-themes and served from R2 like the other clips. Until then, with reduced motion and when it can't play, the laptop's
-still shows. A phone's width shows no laptop and loads no film of it.
+The laptop's film doesn't wait for the phone. It is fetched as soon as the hero's stills are in (after the phone's film,
+if that is about to play), starts with about a third of the screen in view, at load too, and goes on while any of it is.
+It plays once and holds its last frame; scrolled away, it pauses and later carries on. It is the screen alone (1554×972
+of the plate), one film for both themes and served from R2 like the other clips. It has the open phone in its corner, so
+the page puts it under the phone's crop and cuts it short of that corner, where nothing in the app moves: keep that
+corner still when recording again. Until it plays, with reduced motion and when it can't play, the laptop's still shows.
+A phone's width shows no laptop and loads no film of it.
 
 The Worker serves `docs/index.html` at `/docs` and `docs/<page>.html` at `/docs/<page>`.
 It serves `404.html`, with a 404, for any address it has no file for, `/docs` ones included (the docs turn off

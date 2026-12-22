@@ -314,8 +314,9 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
 .unfold{visibility:hidden;pointer-events:none}
 .unfold.on{visibility:visible}
 #duo{position:absolute;inset:9% 7.6% 4.8%}
-/* The laptop's film is its screen under the menu bar, cut a few px inside the open phone: the phone stays its own film's. */
-.stage .story{inset:10.975610% auto auto 6.770833%;width:67.447917%;height:74.085366%;visibility:hidden;pointer-events:none;transform-origin:0 0;clip-path:polygon(0 0,100% 0,100% 54.12%,84.43% 54.12%,83.22% 54.5%,82.2% 55.59%,81.51% 57.23%,81.27% 59.16%,81.27% 100%,0 100%)}
+/* The laptop's film is its screen under the menu bar. It lies under the phone's crop and ends just inside it, short
+   of the open phone and its shade in its own corner: the phone's film alone shows the phone, closed, turning or open. */
+.stage .story{inset:10.975610% auto auto 6.770833%;width:67.447917%;height:74.085366%;visibility:hidden;pointer-events:none;transform-origin:0 0;clip-path:polygon(0 0,100% 0,100% 47%,76.8% 47%,76.8% 100%,0 100%)}
 .stage .story.on{visibility:visible}
 @media (max-width:680px){
   .floor{aspect-ratio:976/752;scroll-margin-top:calc(50svh - 38.52459cqw)}
@@ -394,6 +395,7 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
         <source media="(max-width:680px)" srcset="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=">
         <img class="lap" src="/hero/back.webp" alt="" width="2304" height="1312" fetchpriority="high">
       </picture>
+      <video class="story" muted playsinline preload="none" disablepictureinpicture tabindex="-1" aria-hidden="true"></video>
       <div class="fold">
         <span id="duo"></span>
         <noscript><picture><source media="(max-width:680px)" srcset="/hero/fold-phone-open.webp"><img src="/hero/fold-wide-open.webp" alt=""></picture></noscript>
@@ -419,7 +421,6 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
         </script>
         <video class="unfold" muted playsinline preload="none" disablepictureinpicture tabindex="-1" aria-hidden="true"></video>
       </div>
-      <video class="story" muted playsinline preload="none" disablepictureinpicture tabindex="-1" aria-hidden="true"></video>
     </div>
   </div>
 </section>
@@ -892,6 +893,7 @@ var fleetdMedia={};
         clearTimeout(watchdog);
         tell();
       };
+      video.oncanplaythrough = tell;
       video.preload = "auto";
       video.src = source();
     };
@@ -904,12 +906,12 @@ var fleetdMedia={};
       const first = p.bottom - top <= innerHeight ? top : p.top;
       return Math.min(innerHeight, p.bottom) - Math.max(0, first) >= Math.min(innerHeight, p.bottom - first) - 1;
     };
-    const check = () => {
+    // Wait for the hero still(s) to finish before fetching a video so the MP4s never compete with LCP.
+    const ready = () => image.complete && (narrow.matches || floor.querySelector(".lap").complete);
+    const unfold = () => {
       if (done || started) return;
       const r = floor.getBoundingClientRect();
-      // Wait for the hero still(s) to finish before fetching the video so the MP4 never competes with LCP.
-      const ready = image.complete && (narrow.matches || floor.querySelector(".lap").complete);
-      if (ready && r.top < innerHeight + 120 && r.bottom > 0) load();
+      if (ready() && r.top < innerHeight + 120 && r.bottom > 0) load();
       if (!visible()) { clearTimeout(delay); delay = null; return; }
       if (delay) return;
       delay = setTimeout(() => {
@@ -922,6 +924,10 @@ var fleetdMedia={};
         active.play().catch(() => { if (active === movie && !done) fallback(); });
       }, 500);
     };
+    const check = () => {
+      unfold();
+      if (!story.hasAttribute("src")) tell();
+    };
     const refresh = () => {
       if (source() !== last || calm.matches) {
         last = source();
@@ -933,22 +939,31 @@ var fleetdMedia={};
       }
       check();
     };
-    // The laptop's film: the app at work, once, after the phone has settled. Its first frame is the still's own screen,
-    // so it takes over unseen, and it holds its last. It waits while it is off screen; if it can't play, the still stays.
+    // The laptop's film: the app at work, once, whatever the phone does. Fetched as soon as the stills are in, so it is
+    // ready before it is looked at. Its first frame is the still's own screen, so it takes over unseen, and it holds its
+    // last. It waits while it is off screen; if it can't play, the still stays. Only a phone about to unfold goes first:
+    // on a slow line its film would run dry halfway.
     let seen = false;
     const tell = () => {
-      if (!done || !seen || calm.matches || story.ended) { story.pause(); return; }
-      if (!story.hasAttribute("src")) story.src = fleetdMedia["showcase-hero.mp4"] || "/showcase-hero.mp4";
-      story.play().catch(() => {});
+      if (!story.hasAttribute("src")) {
+        if (narrow.matches || calm.matches || !ready()) return;
+        if ((delay || started) && !done && movie?.readyState < 4) return;
+        story.preload = "auto";
+        story.src = fleetdMedia["showcase-hero.mp4"] || "/showcase-hero.mp4";
+      }
+      if (seen && !calm.matches && !story.ended) story.play().catch(() => {});
+      else story.pause();
     };
     // Shown as it starts, not at its first frame: WebKit may draw no frame of a hidden video.
     story.onplaying = () => story.classList.toggle("on", !calm.matches);
     story.onerror = () => story.classList.remove("on");
     calm.addEventListener("change", () => { story.classList.toggle("on", !calm.matches && story.currentTime > 0); tell(); });
+    // It starts with about a third of its screen in view, then goes on for as long as any of it is.
     new IntersectionObserver((es) => {
-      seen = es[es.length - 1].isIntersecting;
+      const part = es[es.length - 1].intersectionRatio;
+      seen = part >= .3 || (part > 0 && story.currentTime > 0);
       tell();
-    }, { threshold: .5 }).observe(story);
+    }, { threshold: [0, .3] }).observe(story);
     last = source();
     addEventListener("fleetdtheme", refresh);
     narrow.addEventListener("change", refresh);
