@@ -20,6 +20,7 @@ import {
   existsSync,
   fstatSync,
   ftruncateSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readdirSync,
@@ -33,7 +34,7 @@ import {
   writeSync,
 } from "node:fs";
 import { lstat, open, readdir, rm, rmdir, stat } from "node:fs/promises";
-import { dirname, basename, isAbsolute, join } from "node:path";
+import { dirname, basename, isAbsolute, join, resolve } from "node:path";
 import type { Subprocess } from "bun";
 import { ToolError } from "../../shared/errors.ts";
 import { homeVars, prepareAgentHome } from "../agent_home.ts";
@@ -303,7 +304,7 @@ const failed = (what: string, e: unknown) => new ToolError("failed", `${what}: $
 
 /** Plain summary of the commands allowed to run via `mac run` even when disk space is below FLOOR. */
 export const CLEANUP_HINT =
-  "df, du, xcrun simctl list, xcrun simctl delete unavailable, pnpm store prune, npm cache clean, pod cache clean, bun pm cache rm, yarn cache clean, brew cleanup, or rm -rf on DerivedData/cache paths";
+  "each on its own, with nothing chained to it: df, du, xcrun simctl list, or rm -rf on anything in your own folder there; and while no Mac job runs, xcrun simctl delete unavailable, pnpm store prune, npm cache clean, pod cache clean, bun pm cache rm, yarn cache clean, brew cleanup, or rm -rf on the Mac's shared build caches";
 
 /** Splits one simple shell command into words, rejecting command chaining, pipes, redirections and subshells. */
 function splitSimpleCommand(line: string): string[] | undefined {
@@ -445,23 +446,65 @@ export function isCleanupCommand(args: string[], cacheHome?: string): boolean {
   if (cmd === "brew" && a1 === "cleanup") {
     return words.slice(2).every((w) => !w.startsWith("-") || w === "-s" || w === "--scrub" || /^--prune=/.test(w));
   }
-  if (cmd === "rm") {
-    const paths: string[] = [];
-    let endOfFlags = false;
-    for (const w of words.slice(1)) {
-      if (!endOfFlags && w === "--") {
-        endOfFlags = true;
-        continue;
-      }
-      if (!endOfFlags && w.startsWith("-")) {
-        if (!/^-[rRfv]+$/.test(w)) return false;
-        continue;
-      }
-      paths.push(w);
+  return rmPaths(words)?.every((p) => isSafeCleanupPath(p, cacheHome)) ?? false;
+}
+
+/** What an `rm` names; nothing for another command, one without paths, or flags other than -r, -f and -v. */
+function rmPaths(words: string[]): string[] | undefined {
+  if (words[0] !== "rm") return undefined;
+  const paths: string[] = [];
+  let endOfFlags = false;
+  for (const w of words.slice(1)) {
+    if (!endOfFlags && w === "--") {
+      endOfFlags = true;
+      continue;
     }
-    return paths.length > 0 && paths.every((p) => isSafeCleanupPath(p, cacheHome));
+    if (!endOfFlags && w.startsWith("-")) {
+      if (!/^-[rRfv]+$/.test(w)) return undefined;
+      continue;
+    }
+    paths.push(w);
   }
-  return false;
+  return paths.length > 0 ? paths : undefined;
+}
+
+/** Whether a job is one `rm` of things inside the agent's own folder: let through however little is free. One that sets
+ * variables isn't, as they could move what `~` names. */
+export function deletesOwn(step: { args: string[]; env?: MacEnv[] }, agent: { dir: string; repo?: string }): boolean {
+  if (step.env?.length) return false;
+  const paths = rmPaths(splitSimpleCommand(step.args.join(" ")) ?? []);
+  return paths?.every((p) => isInside(p, agent)) ?? false;
+}
+
+/** Whether `raw`, as a job's shell reads it, is inside the agent's folder with no link on the way out of it. */
+function isInside(raw: string, agent: { dir: string; repo?: string }): boolean {
+  const at: Record<string, string> = {
+    "~": join(agent.dir, "home"),
+    HOME: join(agent.dir, "home"),
+    FLEETD_MAC_DIR: agent.dir,
+    FLEETD_MAC_REPO: agent.repo ?? join(agent.dir, "repo"),
+    FLEETD_MAC_DERIVED_DATA: join(agent.dir, "DerivedData"),
+  };
+  const start = /^(~|\$(\w+)|\$\{(\w+)\})(?=\/|$)/.exec(raw);
+  const from = start && at[start[2] ?? start[3] ?? "~"];
+  const rest = start ? raw.slice(start[0].length) : raw;
+  // What else the shell could expand, and a way up.
+  if ((start && !from) || /^[~=]|[${}]/.test(rest) || rest.split("/").includes("..")) return false;
+  const repo = at.FLEETD_MAC_REPO!;
+  const path = from ? join(from, rest) : resolve(existsSync(repo) ? repo : agent.dir, rest);
+  // A pattern only as the last name: before that it could match a link.
+  const slash = rest.endsWith("/");
+  if (/[*?[\]]/.test(slash ? rest : dirname(rest))) return false;
+  const link = (p: string) => lstatSync(p, { throwIfNoEntry: false });
+  try {
+    // `link/` is what the link names.
+    if (slash && link(path)?.isSymbolicLink()) return false;
+    let parent = dirname(path);
+    while (!link(parent)) parent = dirname(parent);
+    return `${realpathSync(parent)}/`.startsWith(`${realpathSync(agent.dir)}/`);
+  } catch {
+    return false;
+  }
 }
 
 /** Runs `argv` with a timeout, killing it if it hangs. */
@@ -762,8 +805,9 @@ export class Host {
     this.arrived.add(arrived);
     try {
       // Room first: on a full disk even the agent's folder can't be made.
-      if (WRITES.has(envelope.step.step)) await this.room(envelope.step);
-      const agent = this.agent(frame.caller, this.worktree(frame.caller, envelope.worktree));
+      const repo = this.worktree(frame.caller, envelope.worktree);
+      if (WRITES.has(envelope.step.step)) await this.room(envelope.step, arrived.name ? { dir: join(this.root, arrived.name), repo } : undefined);
+      const agent = this.agent(frame.caller, repo);
       if (frame.sims !== undefined) this.setSims(frame.sims);
       if (frame.phone !== undefined) this.phone?.setOn(frame.phone);
       // Any step of the agent's keeps its simulator, and its lend of the phone.
@@ -933,14 +977,15 @@ export class Host {
 
   private start(agent: Agent, args: string[], named: MacEnv[], background: boolean): Done {
     if (args.every((a) => a.trim() === "")) throw refuse("mac run needs a command", "mac run -- <command line>");
-    const cleanup = this.checkCleanup(args);
+    const own = deletesOwn({ args, env: named }, agent);
+    const cleanup = !own && this.checkCleanup(args);
     let mine = this.jobs.get(agent.name);
     if (!mine) this.jobs.set(agent.name, (mine = { project: agent.project, next: 0, jobs: new Map() }));
     const running = [...mine.jobs.values()].filter((j) => j.exit === undefined).length;
     if (running >= RUNNING_MAX) {
       throw refuse(`you have ${running} jobs running on the Mac, the most at once`, "end some with mac kill (mac ps lists them)");
     }
-    if (!isCleanupCommand(args, this.cacheHome) && !existsSync(repoOf(agent)) && existsSync(join(agent.dir, FREED))) {
+    if (!own && !isCleanupCommand(args, this.cacheHome) && !existsSync(repoOf(agent)) && existsSync(join(agent.dir, FREED))) {
       throw refuse("Your pushed work on the Mac was freed for room after an hour unused.", "run mac push, then this command again");
     }
     mkdirSync(this.cache(), { recursive: true });
@@ -1503,10 +1548,10 @@ export class Host {
    * Room for a step that writes: short of LOW_FREE the upkeep starts; short of BUILD_ROOM (where builds are refused)
    * the step waits for it, so a build goes on once fleetd freed what it could; still under FLOOR after it, allows only
    * the cleanup command allowlist (`isCleanupCommand`) while refusing every other write plainly with what fleetd freed,
-   * what's left, what holds the disk, and what the agent may run.
+   * what's left, what holds the disk, and what the agent may run. A delete in the agent's own folder never waits.
    */
-  async room(step?: Step): Promise<void> {
-    if (step?.step === "run" && inspection(splitSimpleCommand(step.args.join(" ")))) return;
+  async room(step?: Step, agent?: { dir: string; repo?: string }): Promise<void> {
+    if (step?.step === "run" && (inspection(splitSimpleCommand(step.args.join(" "))) || (agent && deletesOwn(step, agent)))) return;
     if (this.free() >= LOW_FREE) return;
     const keeping = this.housekeepWithBytes().catch((e: unknown) => {
       console.warn(`${new Date().toISOString()} WARN the Mac's agent folders were not swept {"error":${JSON.stringify(String(e))}}`);

@@ -10,6 +10,7 @@ import {
   ENDED_QUIET,
   FLOOR,
   Host,
+  deletesOwn,
   isCleanupCommand,
   isSafeTaskDerivedData,
   matchesTaskToken,
@@ -22,7 +23,7 @@ import {
   XCRUN,
 } from "../src/node/mac_tool/host.ts";
 import { NodeBoxKey } from "../src/node/identity.ts";
-import { sealStep } from "../src/node/mac_tool/protocol.ts";
+import { openAnswer, sealStep } from "../src/node/mac_tool/protocol.ts";
 import { publicKeyOf } from "../src/shared/sealed_box.ts";
 import { Desktops } from "../src/node/desktop/index.ts";
 import type { Screen } from "../src/node/desktop/screen.ts";
@@ -502,6 +503,89 @@ test("isCleanupCommand allows safe inspection and cache cleanup and rejects chai
   ]) {
     expect(isCleanupCommand(cmd, home)).toBe(false);
   }
+});
+
+test("below the floor an agent still deletes in its own folder, also while a Mac job runs", async () => {
+  const home = tempHome();
+  const secret = crypto.getRandomValues(new Uint8Array(32));
+  const host = new Host(join(home.dir, "work"), new NodeBoxKey(secret));
+  cleanups.push(home.done, () => (host.endJobs(), host.stop()));
+  host.cacheHome = home.dir;
+  const agent = host.agent(caller("T1"));
+  const builds = ["repo/apps/mobile/.one/native", "home/.one/native", "home/builders"].map((p) => join(agent.dir, p));
+  for (const dir of builds) mkdirSync(join(dir, "ios"), { recursive: true });
+  await host.step(host.agent(caller("T2")), { step: "run", args: ["sleep 30"], env: [], background: true });
+  host.freeBytes = () => 1e9;
+  let nonce = 0;
+  const run = async (line: string) => {
+    const step = { step: "run" as const, args: [line], env: [], background: false };
+    const envelope = { thread: "t-T1", nonce: `n${nonce++}`, atMs: Date.now(), answerKey: Buffer.alloc(32, 1).toString("base64"), step };
+    const { sealed } = await host.answer({ id: "c", caller: caller("T1"), sealed: sealStep(publicKeyOf(secret), envelope) } as Parameters<Host["answer"]>[0]);
+    return openAnswer(new Uint8Array(32).fill(1), sealed!)![0];
+  };
+  for (const [i, line] of ["rm -rf apps/mobile/.one/native", "rm -rf ~/.one/native", `rm -rf ${builds[2]}`].entries()) {
+    expect(await run(line)).toMatchObject({ done: { step: "run" } });
+    while (!existsSync(join(agent.dir, "jobs", `${i + 1}.end`))) await Bun.sleep(5);
+  }
+  expect(builds.filter((dir) => existsSync(dir))).toEqual([]);
+  // Anything chained to it still meets the floor, and the refusal says what runs.
+  expect(await run("rm -rf apps/mobile/.one/native && xcodebuild")).toMatchObject({ error: { fix: expect.stringContaining("nothing chained to it") } });
+});
+
+test("only an rm inside the agent's own folder counts as its own delete", () => {
+  const { host, home } = mac();
+  const agent = host.agent(caller("T1"));
+  const other = host.agent(caller("T2"));
+  mkdirSync(join(agent.dir, "repo/ios/build"), { recursive: true });
+  mkdirSync(join(agent.dir, "home/Library"), { recursive: true });
+  symlinkSync(other.dir, join(agent.dir, "repo/link"));
+  symlinkSync(home, join(agent.dir, "home/Library/Caches"));
+  symlinkSync(join(home, "gone"), join(agent.dir, "repo/dangling"));
+  const own = (line: string, env: { name: string; value: string }[] = []) => deletesOwn({ args: [line], env }, agent);
+  for (const line of [
+    "rm -rf ios/build",
+    "rm -rf ios/build/ ios/*",
+    "rm -rf not/there/yet",
+    "rm -rf link",
+    "rm -rf ~/builders $HOME/.one/native",
+    'rm -rf "$FLEETD_MAC_DERIVED_DATA"/* ${FLEETD_MAC_REPO}/ios',
+    `rm -rf -- ${agent.dir}/out`,
+  ]) {
+    expect([line, own(line)]).toEqual([line, true]);
+  }
+  for (const line of [
+    "rm -rf",
+    "rm -rf ios/build && xcodebuild",
+    "rm -rf ios/build; xcodebuild",
+    "rm -rf ios/build | xcodebuild",
+    "rm -rf ios/build & xcodebuild",
+    "rm -rf ios/build\nxcodebuild",
+    "rm -rf $(xcodebuild)",
+    "rm -rf ios/*(e:xcodebuild:)",
+    "xcodebuild ios/build",
+    "rm -rf ../../T2",
+    "rm -rf ios/../../../T2",
+    "rm -rf link/",
+    "rm -rf link/out",
+    "rm -rf */out",
+    "rm -rf */",
+    "rm -rf dangling/x",
+    "rm -rf ~/Library/Caches/CocoaPods",
+    "rm -rf ~T2/out",
+    "rm -rf =ls",
+    "rm -rf $OTHER/x",
+    "rm -rf ios/$OTHER",
+    "rm -rf {ios,/tmp}",
+    "rm -rf $FLEETD_MAC_CACHE",
+    `rm -rf ${agent.dir}`,
+    `rm -rf ${agent.dir}0/out`,
+    `rm -rf ${other.dir}/out`,
+    `rm -rf ios/build ${other.dir}/out`,
+    "rm -rf /",
+  ]) {
+    expect([line, own(line)]).toEqual([line, false]);
+  }
+  expect(own("rm -rf ~/out", [{ name: "HOME", value: other.dir }])).toBe(false);
 });
 
 test("when a task ends, fleetd prunes that task's own DerivedData and created simulators while leaving another running task's untouched", async () => {
