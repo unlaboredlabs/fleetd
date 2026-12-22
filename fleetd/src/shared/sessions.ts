@@ -191,6 +191,9 @@ export type SessionLaunch = {
   /** Starts claude now with no run: `prompt` goes in ahead of the session's first send (a new bot's lead, started as
    * the bot is made so its first message finds it ready). Only nodes listing CAP_LAUNCH_AHEAD get it. */
   ahead?: boolean;
+  /** With `ahead`: answers once claude's process started, and refuses when it can't (a switch keeps the old lead until
+   * then). Only nodes listing CAP_CONFIRM_START get it. */
+  confirmStart?: true;
   /** The session's standing rules; only nodes listing CAP_SYSTEM_PROMPT get it. */
   systemPrompt?: string;
   /** The first run's id. */

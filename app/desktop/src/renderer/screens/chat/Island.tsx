@@ -186,7 +186,8 @@ function FitName({ name }: { name: string }) {
   );
 }
 
-function Fleet({ strip }: { strip: Strip }) {
+/** Working and waiting stay at zero too, their marks still and dim: neither moves the other as the last agent leaves it. */
+export function Fleet({ strip }: { strip: Strip }) {
   const attention = strip.lanes.filter((a) => a.group === "attention").length;
   const working = strip.lanes.filter((a) => a.group === "working").length;
   const waiting = strip.lanes.filter((a) => a.group === "waiting").length;
@@ -199,20 +200,16 @@ function Fleet({ strip }: { strip: Strip }) {
           <span className={s.word}>{attention === 1 ? "needs you" : "need you"}</span>
         </span>
       ) : null}
-      {working > 0 ? (
-        <span className={s.part}>
-          <AgentMark state="working" className={s.mark} />
-          <span className={s.count}>{working}</span>
-          <span className={s.word}>working</span>
-        </span>
-      ) : null}
-      {waiting > 0 ? (
-        <span className={cx(s.part, s.waitingPart)}>
-          <AgentMark state="waiting" className={s.mark} />
-          <span className={s.count}>{waiting}</span>
-          <span className={s.word}>waiting</span>
-        </span>
-      ) : null}
+      <span className={cx(s.part, working === 0 && s.quiet)}>
+        <AgentMark state="working" idle={working === 0} className={s.mark} />
+        <span className={s.count}>{working}</span>
+        <span className={s.word}>working</span>
+      </span>
+      <span className={cx(s.part, s.quiet)}>
+        <AgentMark state="waiting" idle={waiting === 0} className={s.mark} />
+        <span className={s.count}>{waiting}</span>
+        <span className={s.word}>waiting</span>
+      </span>
       {strip.more > 0 ? (
         <span className={s.part}>
           <span className={s.count}>{strip.more}</span>

@@ -1,12 +1,31 @@
-import { cx } from "../../ui";
+import { useCallback, useRef } from "react";
+import { cx, useBeat } from "../../ui";
+import { covered } from "../../ui/lib/covered";
+import { CELLS, markOn } from "../../../shared/glyph";
 import s from "./pixelStrip.module.css";
 
-export function AgentMark({ state, className }: { state: "working" | "waiting"; className?: string | undefined }) {
+/**
+ * Agents at work or waiting, on the state glyph's 3×3 cells and the app's beat (shared/glyph.ts markOn): each beat marks
+ * the cells whose light changes and CSS eases them. The beat is the app's, not the mark's, so a count changing or a mark
+ * mounting never restarts it. `phase`: where in the loop it starts, 0 to 3, so a list of them is out of step.
+ * `idle`: none in that state, its cells dim and still.
+ */
+export function AgentMark({ state, phase = 0, idle = false, className }: { state: "working" | "waiting"; phase?: number; idle?: boolean; className?: string | undefined }) {
+  const box = useRef<HTMLSpanElement>(null);
+  const step = useCallback(
+    (beat: number) => {
+      const cells = box.current?.children;
+      if (cells === undefined || covered(box.current)) return;
+      for (const i of CELLS) cells[i]?.toggleAttribute("data-lit", markOn(state, phase, i, beat));
+    },
+    [state, phase],
+  );
+  useBeat(!idle, step);
   return (
-    <span className={cx(s[state], className)} aria-hidden>
-      <span />
-      <span />
-      {state === "working" ? <span /> : null}
+    <span ref={box} className={cx(s.agent, className)} data-mark={state} data-idle={idle ? "" : undefined} aria-hidden>
+      {CELLS.map((i) => (
+        <span key={i} />
+      ))}
     </span>
   );
 }

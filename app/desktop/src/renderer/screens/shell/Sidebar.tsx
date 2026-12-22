@@ -12,8 +12,8 @@
 // ("Approve: Run the stock migration", a secret, a reply, a block), else "Working…" while its lead works, else the line
 // its lead last wrote on where things stand, else its newest message (shared/rowLine.ts, W950); the chats that want you
 // come first. Its bot says the same at any size: it hops while it needs you, scans while it works, and jumps once when
-// a turn lands (shared/bot.ts). A row ends in one dot, the warning's while it wants you and the accent's for a new
-// message (W1105: no colour in the line itself), else says a red main; and when its line was written. Holding ⌘ (Ctrl) shows jump numbers in place of
+// a turn lands (shared/bot.ts). A row ends with its time and at most one dot, the warning's while it wants you and
+// the accent's for a new message (W1105: no colour in the line itself). Holding ⌘ (Ctrl) shows jump numbers in place of
 // the times on the first nine rows, which ⌘1..9 open. A row's right-click menu opens it or its settings, pins or unpins
 // it, renames it, copies its path, archives it (Undo in the toast), and for an admin (D760) ends in a red Delete…, set
 // apart, whose confirm is the bot settings' own (projects/RemoveProjectDialog). An archived project is in none (the ⋯'s Archived bots, Settings › Projects,
@@ -257,14 +257,12 @@ export const whenShort = (iso: string, now = new Date()): string => {
   return whenFormat(at.getFullYear() === now.getFullYear() ? "date" : "dateYear", at);
 };
 
-/** The row's one mark: the warning's dot while it waits on you, the accent's for a new message, else a red main. What
+/** The row's one mark: the warning's dot while it waits on you, the accent's for a new message. What
  * it waits on is its line's words, plain (W1105: the dot alone says it is you it waits on); its bot hops too, and moves
  * while it works (W950). */
 const mark = (p: SidebarProject): { readonly node: ReactNode; readonly tip: string } | null => {
   if (p.want !== undefined) return { node: <span className={s.dot} data-want="you" aria-hidden />, tip: WANTS };
   if (p.unread) return { node: <span className={s.dot} aria-hidden />, tip: UNREAD };
-  // It stops nothing, so the word without the weight that asks for you.
-  if (p.warning !== undefined) return { node: <span className={s.red}>CI failed</span>, tip: p.warning };
   return null;
 };
 

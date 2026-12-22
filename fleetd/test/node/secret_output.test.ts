@@ -4,11 +4,12 @@
 // claude exits) show only the marker, and the session resumes from that file as before. Live text streamed in small
 // pieces leaks none of it either, nor a private key the session doesn't hold. Made-up values only.
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
-import { readFileSync, realpathSync } from "node:fs";
+import { appendFileSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { appendAction, Scrub, Steps } from "../../src/node/browser/record.ts";
 import { loadOrCreateBoxKey } from "../../src/node/identity.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
+import { scrubTranscript, scrubTranscriptInPieces } from "../../src/node/sessions/scrub.ts";
 import { tempHome } from "../helpers.ts";
 import { gitRepo, hubCalls, sealer, sessionConfig, until } from "./session-kit.ts";
 
@@ -95,6 +96,40 @@ test("a command printing a secret, whole and line by line, leaves only the marke
   await until("the resumed run", () => service.store.session("s1")?.summary.latestRun?.id === "r3" && service.store.session("s1")?.summary.latestRun?.status === "completed");
   const argv = JSON.parse(readFileSync(join(nodeHome, "hosts", "s1", "argv.json"), "utf8")) as string[];
   expect(argv[argv.indexOf("--resume") + 1]).toBe("s1");
+});
+
+test("a replaced lead's stop is answered before its long conversation file is masked, and the file still ends up masked and whole", async () => {
+  await ok("launch", { sessionId: "s2", projectId: "p1", role: "lead", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "print:DEPLOY_TOKEN", runId: "o1" });
+  await until("the run", () => service.store.session("s2")?.summary.latestRun?.status === "completed");
+  const file = join(home.dir, ".claude", "projects", realpathSync(repo).replace(/[^A-Za-z0-9]/g, "-"), "s2.jsonl");
+  const plain = `${JSON.stringify({ type: "user", message: { role: "user", content: "a line of a build log – ".repeat(4096) } })}\n`;
+  appendFileSync(file, plain.repeat(100) + `${JSON.stringify({ type: "user", message: { role: "user", content: `it is ${TOKEN}` } })}\n`);
+  const before = readFileSync(file, "utf8").split("\n");
+  const inode = statSync(file).ino;
+  const stopped = ok("stop", { sessionId: "s2", superseded: true });
+  // The session has ended while its file is still the one claude left.
+  while (service.store.session("s2")!.local.pid !== undefined) await new Promise((next) => setImmediate(next));
+  expect(statSync(file).ino).toBe(inode);
+  await stopped;
+  await until("the masked file", () => statSync(file).ino !== inode);
+  const after = readFileSync(file, "utf8").split("\n");
+  expect(leaks(after.join("\n"))).toEqual([]);
+  expect(after).toHaveLength(before.length);
+  expect(after.at(-2)).toContain("it is ***DEPLOY_TOKEN***");
+  expect(before.filter((line, i) => !leaks(line).length && line !== after[i])).toEqual([]);
+});
+
+test("a conversation file masked in pieces is the one masked whole", async () => {
+  const line = (text: string) => JSON.stringify({ type: "user", message: { role: "user", content: text } });
+  const lines = Array.from({ length: 60 }, (_, i) => line(i % 7 === 3 ? `${"é–".repeat(9000)}${TOKEN}\n${KEY}` : "é–".repeat(20_000)));
+  const [whole, pieces] = ["whole.jsonl", "pieces.jsonl"].map((name) => join(home.dir, name)) as [string, string];
+  for (const file of [whole, pieces]) appendFileSync(file, lines.join("\n"));
+  const secrets: [string, string][] = [["DEPLOY_TOKEN", TOKEN], ["APP_KEY", KEY]];
+  expect(scrubTranscript(whole, secrets)).toBe(true);
+  expect(await scrubTranscriptInPieces(pieces, secrets)).toBe(true);
+  expect(readFileSync(pieces).equals(readFileSync(whole))).toBe(true);
+  expect(leaks(readFileSync(pieces, "utf8"))).toEqual([]);
+  expect(await scrubTranscriptInPieces(pieces, secrets)).toBe(false);
 });
 
 test("a session running cat on env.sh, printf %q, and base64 wrap shows no line of a multi-line secret in tool output or transcript", async () => {

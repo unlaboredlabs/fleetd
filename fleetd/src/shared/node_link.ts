@@ -170,6 +170,9 @@ export const CAP_MACHINE_RUN = "machine_run";
 export const CAP_GATED_RESUME = "gated_resume";
 /** Takes `SessionLaunch.ahead`: claude starts with no run, and the launch's prompt goes in with the first send. */
 export const CAP_LAUNCH_AHEAD = "launch_ahead";
+/** Takes `SessionLaunch.confirmStart`: a launch ahead answers only once its session's process runs, else is refused. A
+ * hub switches no lead on a machine whose node doesn't list it. */
+export const CAP_CONFIRM_START = "confirm_start";
 /** Answers `session_copy`: a lead's Claude session, masked, in pieces, for the workspace to keep a copy of
  * (shared/session_copy.ts). A workspace moves no lead off a machine whose node doesn't list it. */
 export const CAP_SESSION_COPY = "session_copy";

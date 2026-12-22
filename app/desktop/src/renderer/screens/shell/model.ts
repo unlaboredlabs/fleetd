@@ -24,8 +24,6 @@ export interface SidebarProject extends ProjectRow {
   readonly want: Want | undefined;
   /** The lead's chat has a message newer than the one you last saw there. */
   readonly unread: boolean;
-  /** Status's warning, which stops nothing: a check red on main, and whether a fix is under way. */
-  readonly warning?: string | undefined;
   /** Its newest line (latest.ts): "You: ship it", "Asks for your approval"; empty while unknown or there is none. */
   readonly line: string;
   /** Its second line: what waits on you, else "Working…", else its lead's status line, else `line` (shared/rowLine.ts). */
@@ -60,8 +58,6 @@ export interface MarksIn {
   readonly requests?: ReadonlyArray<RequestIn> | undefined;
   /** Status's blocked projects (status_get rows), by "machineId/projectId", with why. */
   readonly blocked?: ReadonlyMap<string, string | undefined> | undefined;
-  /** Status's warnings (a red main), by "machineId/projectId". */
-  readonly warnings?: ReadonlyMap<string, string> | undefined;
   /** The chat seq last seen per "machineId/projectId" (data/seen.ts). */
   readonly seen?: Readonly<Record<string, number>> | undefined;
   /** The project on screen: never unread. */
@@ -129,7 +125,7 @@ export const toSidebar = (rows: ReadonlyArray<ProjectRow> | undefined, marks: Ma
     // place, empty, rather than say Idle and change as it is read.
     const newest = line !== "" ? line : r.lastSeq === 0 ? "No messages yet" : latest === undefined ? undefined : "";
     const say = rowLine({ waiting: want?.waiting, leadWorking: r.leadWorking, status: r.status, newest, running: r.running });
-    return { ...r, want, unread, warning: marks.warnings?.get(r.key), line, say, at, pinned: marks.pins?.includes(r.key) === true, section: section.get(r.key) };
+    return { ...r, want, unread, line, say, at, pinned: marks.pins?.includes(r.key) === true, section: section.get(r.key) };
   });
 };
 

@@ -124,8 +124,9 @@ FROM calls;
 A new Agents pick applies to new agents. Running agents keep their model.
 
 Changing **Leads** switches the affected leads automatically, even mid-turn. Each keeps its chat, memory,
-orders and running agents. Messages you send during the switch wait for the new lead. A bot with its own
-pick doesn't follow a change to the workspace default.
+orders and running agents. The new model takes over at once: a request the old one was still working on goes
+to it, and an idle bot's new lead waits for your next message. Messages you send during the switch wait for
+the new lead. A bot with its own pick doesn't follow a change to the workspace default.
 
 If the computer is offline, the switch resumes when it reconnects. If the selected model can't start,
 fleetd keeps your choice instead of substituting another model. Check the computer and account in Settings,

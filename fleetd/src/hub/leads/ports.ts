@@ -40,6 +40,8 @@ export type LeadPorts = {
   send(thread: ThreadRef, message: string, clientRequestId: string): Promise<boolean>;
   /** Stops the thread's turn now, as the chat's Stop does; a thread its node no longer has is nothing to stop. */
   interrupt(thread: ThreadRef): Promise<void>;
+  /** Ends the thread's process and whatever it runs; the session itself stays, and can go on later. */
+  halt(thread: ThreadRef): Promise<void>;
   /** Permanently fence just this session, including queued turns and delayed starts. */
   retire(thread: ThreadRef): Promise<void>;
   oneLeadMode(machineId: string): boolean;
@@ -98,6 +100,9 @@ export const leadWiring = (hub: Hub) =>
       },
       interrupt: async () => {
         throw unwired("Stopping a lead's turn");
+      },
+      halt: async () => {
+        throw unwired("Halting a lead thread");
       },
       retire: async () => {
         throw unwired("Retiring a lead thread");
