@@ -552,11 +552,16 @@ test("a delete let through below the floor removes nothing outside the agent's f
   // Two first jobs at once: the home they make links to the person's folders.
   const archives = "rm -rf ~/Library/Developer/Xcode/Archives";
   expect(await Promise.all([run(archives), run(archives)])).toEqual([1, 1]);
-  // A link goes, never what it names; no setup file of the agent's home is read.
-  expect(await run("rm -rf ~/.gradle/")).toBe(0);
+  // A link goes, never what it names, and with a last slash only a folder does; no setup file of the agent's home is read.
+  const source = file(join(agent.dir, "repo/source"));
+  expect(await run("rm -rf ~/.gradle/ source/")).toBe(1);
+  expect(await run("rm -rf ~/.gradle not/there/")).toBe(0);
+  expect(existsSync(join(agent.dir, "home/.gradle"))).toBe(false);
+  expect(await run("rm -rf ./")).toContain("full path");
+  expect(existsSync(source)).toBe(true);
   for (const f of [".zshenv", ".zprofile"]) writeFileSync(join(agent.dir, "home", f), `cd ${join(home, "shared")}\n`);
   const build = file(join(agent.dir, "repo/build/f"));
-  expect(await run("rm -rf build")).toBe(0);
+  expect(await run("rm -rf ./build/")).toBe(0);
   expect(existsSync(build)).toBe(false);
   for (const name of ["~", "$HOME", "link"]) symlinkSync(join(home, "shared"), join(agent.dir, "repo", name));
   for (const name of ["~", "$HOME"]) expect(await run(`rm -rf '${name}/build'`)).toContain("full path with no quotes");
@@ -586,7 +591,7 @@ test("only an rm that a shell could read one way is carried out without one", ()
   for (const line of [
     "rm", "rm -rf", "rm -rf --no-preserve-root /x", "xcodebuild a", "rm -rf a && b", "rm -rf a;b", "rm -rf a|b", "rm -rf a&b", "rm -rf a\nb",
     "rm -rf $(b)", "rm -rf `b`", "rm -rf a >b", "rm -rf 'a'", 'rm -rf "a"', "rm -rf \\~/a", "rm -rf a/*", "rm -rf a?", "rm -rf [a]", "rm -rf {a,b}",
-    "rm -rf ~", "rm -rf ~b/c", "rm -rf =ls", "rm -rf $OTHER/a", "rm -rf a/$HOME/b", "rm -rf ${HOME}/a", "rm -rf ../a", "rm -rf a/../../b", "rm -rf a/.", "rm -rf .",
+    "rm -rf ~", "rm -rf ~b/c", "rm -rf =ls", "rm -rf $OTHER/a", "rm -rf a/$HOME/b", "rm -rf ${HOME}/a", "rm -rf ../a", "rm -rf a/../../b", "rm -rf a/.", "rm -rf .", "rm -rf ./", "rm -rf .//", "rm -rf ././", "rm -rf ./.", "rm -rf ~/./", "rm -rf ~//", "rm -rf /",
   ]) {
     expect([line, paths(line)]).toEqual([line, undefined]);
   }

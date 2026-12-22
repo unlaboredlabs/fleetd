@@ -469,7 +469,7 @@ export function isCleanupCommand(args: string[], cacheHome?: string): boolean {
 export function plainRm(step: { args: string[]; env?: MacEnv[] }): Rm | undefined {
   const [cmd, ...words] = step.args.join(" ").trim().split(/ +/);
   const flags = words.splice(0, words.findIndex((w) => !/^-[rRfv]+$/.test(w))).join("");
-  const plain = (w: string) => /^(~\/|\$HOME\/|\.?\/)?[\w.@][\w.@%+,:=/-]*$/.test(w) && !/(^|\/)\.\.?(\/|$)/.test(w.replace(/^\.\//, ""));
+  const plain = (w: string) => /^(~\/|\$HOME\/|\.?\/)?[\w.@][\w.@%+,:=/-]*$/.test(w) && !/(^|\/)\.\.?(\/|$)/.test(w.replace(/^\.\/+(?=[^/])/, ""));
   if (cmd !== "rm" || step.env?.length || words.length === 0 || !words.every(plain)) return undefined;
   return { paths: words, recursive: /r/i.test(flags), force: flags.includes("f") };
 }
@@ -980,7 +980,7 @@ export class Host {
       throw failed("the job's home was not made on the Mac", e);
     }
     const cwd = existsSync(repoOf(agent)) ? repoOf(agent) : agent.dir;
-    const at = (p: string) => resolve(cwd, p.replace(/^(~|\$HOME)(?=\/)/, () => jobHome(agent)));
+    const at = (p: string) => resolve(cwd, p.replace(/^(~|\$HOME)(?=\/)/, () => jobHome(agent))) + (p.endsWith("/") ? "/" : "");
     const spec: JobSpec = {
       ...(own ? { argv: [], remove: { ...own, root: agent.dir, paths: own.paths.map(at) } } : { argv: shellLine(args) }),
       cwd,

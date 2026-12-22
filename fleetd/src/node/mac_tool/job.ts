@@ -4,7 +4,7 @@
 // sends its command line and the values to mask on stdin, never on disk. It copies what the job says into the log,
 // masked and capped, and writes the job's exit code to `end` as the job ends; the node reads both, this node or the
 // next one (host.ts `adoptJobs`). Imports only what it uses: one runs per job.
-import { closeSync, openSync, realpathSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, lstatSync, openSync, realpathSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { basename, dirname } from "node:path";
 import type { MacEnv } from "./protocol.ts";
 
@@ -21,12 +21,15 @@ export function enterOwn(root: string, path: string): string {
   return `./${basename(path)}`;
 }
 
-/** Deletes what `rm` names without a shell, a link as itself; the exit code, as `rm` gives it. */
+/** Deletes what `rm` names without a shell, a link as itself, and with a last slash only a folder; the exit code, as
+ * `rm` gives it. */
 function removeOwn({ root, paths, recursive, force }: Rm & { root: string }, say: (text: string) => void): number {
   let code = 0;
   for (const path of paths) {
     try {
-      rmSync(enterOwn(root, path), { recursive, force });
+      const name = enterOwn(root, path);
+      if (path.endsWith("/") && !lstatSync(name).isDirectory()) throw new Error("it isn't a folder, so it was left alone");
+      rmSync(name, { recursive, force });
     } catch (e) {
       if (force && (e as { code?: string }).code === "ENOENT") continue;
       say(`rm: ${path}: ${(e as Error).message}\n`);
