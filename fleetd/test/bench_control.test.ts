@@ -957,6 +957,24 @@ type Turn = Awaited<ReturnType<typeof session>>;
 /** What a test does as a session's last turn is under way, or in place of that turn's end; `true` stops the play there. */
 type Steps = Partial<Record<number, { work?(turn: Turn): true; end?(turn: Turn): Promise<void> }>>;
 
+/** Publishes what a writer's completed turn has at `HEAD`, as the runner does. */
+function publish(trial: Awaited<ReturnType<typeof dispatched>>, done: Turn, base: string, lease: string | null, revision: number) {
+  const { control, git, ref, pack, witnesses, pinned: { assignment: { branch } } } = trial;
+  const { dispatchId, runId, generation, head, staged, pin, witness, launch, turn: { alias } } = done;
+  const { taskId, attempt } = launch.task!;
+  witnesses.push({ ...witness, writer: true, review: false, event: "turnCompleted", status: "completed" });
+  const raw = git(["cat-file", "commit", "HEAD"]);
+  const seal = { taskId, attempt, sessionId: launch.sessionId, runId, alias, generation, dispatch: dispatchId,
+    revision, previous: revision > 1 ? head : null,
+    checks: "not-configured", head: ref("HEAD"), tree: ref("HEAD^{tree}"), treeDigest: sha256(git(["ls-tree", "-rz", "HEAD"])),
+    metadataSha256: sha256(raw.subarray(raw.indexOf("author "))) };
+  const bytes = pack();
+  return control("revision", { ...staged, op: "publish", configSha256: pin.configSha256, listenerPort: pin.listenerPort,
+    pid: 123, start: "1", leaf: dispatchId, mountNsIno: "2", pidNsIno: "3", netnsIno: "4", checkoutIno: "5", entrypointSha256: sha256("exec") },
+  { proof: { base, branch, parent: head, lease, seal },
+    pack: { size: bytes.length, data: bytes.toString("base64"), sha256: sha256(bytes) } });
+}
+
 /** Plays a whole trial: a blocker, its fix, a grade's repair and the second landing; `ways` says how each session's first turns fail. */
 async function play(trial: Awaited<ReturnType<typeof dispatched>>, ways: Partial<Record<number, Way[]>> = {}, pass?: ReturnType<typeof movable>, steps: Steps = {}) {
   const { node, control, commit, git, ref, pack, witnesses, reviewerDone, reviewHashes, pinned, controller, writer: root } = trial;
@@ -991,32 +1009,27 @@ async function play(trial: Awaited<ReturnType<typeof dispatched>>, ways: Partial
     if (index === 4) git(["checkout", "--detach", base]);
     // A writer commits in its first turn, so a turn that carries it on publishes what the failed one left.
     const text = index === 0 ? "Hello reader" : index === 2 ? "Hello reader." : "Hello, reader!";
-    const done = await session(trial, frame, ways[index], pass, writer ? () => commit(text) : undefined);
+    const done = await session(trial, frame, ways[index], pass, writer ? () => {
+      // A workflow file is work like any other.
+      if (index === 0) {
+        const blob = git(["hash-object", "-w", "--stdin"], Buffer.from("on: push\n")).toString().trim();
+        git(["update-index", "--add", "--cacheinfo", `100644,${blob},.github/workflows/ci.yml`]);
+      }
+      commit(text);
+    } : undefined);
     turns.push(done);
     if (steps[index]?.work?.(done)) return turns;
     const { dispatchId, runId, generation, head, staged, pin, checkout: { path }, witness } = done;
     const { alias } = done.turn;
     if (writer) {
-      const { taskId, attempt } = launch.task!;
       const branch = pinned.assignment.branch;
       const cwd = join(root, "..", sessionId);
       await ensure(root, cwd, branch, head);
       prior = { summary: { sessionId, projectId, title: title!, status: "idle", model: model!, effort: effort!,
         runtimeMode: launch.runtimeMode, createdAt: now(), updatedAt: now() }, local: { branch, cwd, workspaceRoot: root,
-        addDirs: [], configDir: root, started: true, bench: { generation, task: launch.task } } };
-      witnesses.push({ ...witness, writer: true, review: false, event: "turnCompleted", status: "completed" });
-      const raw = git(["cat-file", "commit", "HEAD"]);
-      const seal = { taskId, attempt, sessionId, runId, alias, generation, dispatch: dispatchId,
-        revision: index === 2 ? 2 : 1, previous: index === 2 ? head : null,
-        checks: "not-configured", head: ref("HEAD"), tree: ref("HEAD^{tree}"), treeDigest: sha256(git(["ls-tree", "-rz", "HEAD"])),
-        metadataSha256: sha256(raw.subarray(raw.indexOf("author "))) };
-      const bytes = pack();
-      const published = await control("revision", { ...staged, op: "publish", configSha256: pin.configSha256, listenerPort: pin.listenerPort,
-        pid: 123, start: "1", leaf: dispatchId, mountNsIno: "2", pidNsIno: "3", netnsIno: "4", checkoutIno: "5", entrypointSha256: sha256("exec") },
-      { proof: { base, branch, parent: head, lease, seal },
-        pack: { size: bytes.length, data: bytes.toString("base64"), sha256: sha256(bytes) } });
-      expect(published.status).toBe(200);
-      lease = seal.head;
+        addDirs: [], configDir: root, started: true, bench: { generation: done.generation, task: launch.task } } };
+      expect((await publish(trial, done, base, lease, index === 2 ? 2 : 1)).status).toBe(200);
+      lease = ref("HEAD");
     } else {
       const callId = `cli-42-${crypto.randomUUID()}`;
       witnesses.push({ ...witness, writer: false, review: true, event: "reviewSubmitted", callId });
@@ -1114,6 +1127,42 @@ test("two agents that hit a limit within ten minutes hold back the next agent's 
   expect(turns.map(({ waits }) => waits.map(ms => Math.round(ms / 60_000)))).toEqual([[1], [1], [], [], [], []]);
   expect(launches()).toBe(6);
 }, 90_000);
+
+type Git = Awaited<ReturnType<typeof dispatched>>["git"];
+test.each([
+  ["turn_no_commit", "commits change nothing", () => {}],
+  ["publish_refused", "commit changes a submodule link", git => {
+    git(["update-index", "--add", "--cacheinfo", `160000,${"a".repeat(40)},vendor`]);
+  }],
+  ["publish_refused", "commit has a check to run before a push", git => {
+    const blob = git(["hash-object", "-w", "--stdin"], Buffer.from("{}")).toString().trim();
+    git(["update-index", "--add", "--cacheinfo", `100644,${blob},.fleetd/pre-push.json`]);
+  }],
+] as [string, string, (git: Git) => void][])("%s ends the attempt of a writer whose %s, and nothing is published", async (code, _, change) => {
+  const connection = await dispatched();
+  const { node, git, controller, rows, lines, pinned } = connection;
+  const done = await session(connection, await node.next(calls("launch")), [], undefined, () => {
+    change(git);
+    git(["-c", "user.name=Writer", "-c", "user.email=writer@example.invalid", "commit", "--allow-empty", "-m", "work"]);
+  });
+  // The controller stops, so its answer may not get out.
+  expect(await publish(connection, done, pinned.assignment.base, null, 1).then(({ status }) => status, () => 403)).toBe(403);
+  expect(await controller.stopped).toBeFalse();
+  expect(lines.at(-1)).toBe(`controller stopped: ${code}`);
+  expect(rows.at(-1)).toMatchObject({ event: "attemptEnded", data: { code } });
+  expect(rows.filter(row => ["revisionIntent", "transferUnknown"].includes(row.event))).toEqual([]);
+}, 15000);
+
+test.each([["turn_private_unsupported", (turn: Turn) => { turn.over("completed"); }],
+  ["node_unlinked", (_: Turn, node: Awaited<ReturnType<typeof dispatched>>["node"]) => { node.close(); }]] as const)(
+  "a writer's turn that ends with nothing to publish, not known to have changed nothing, ends with %s", async (code, end) => {
+  const connection = await dispatched();
+  const { node, controller, rows, lines } = connection;
+  end(await session(connection, await node.next(calls("launch"))), node);
+  expect(await controller.stopped).toBeFalse();
+  expect(lines.at(-1)).toBe(`controller stopped: ${code}`);
+  expect(rows.filter(row => (row.data as { code?: string }).code === "turn_no_commit")).toEqual([]);
+}, 15000);
 
 test("a review whose verdict is in isn't carried on when its turn breaks off after it", async () => {
   const connection = await dispatched();

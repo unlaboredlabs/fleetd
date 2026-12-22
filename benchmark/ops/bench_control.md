@@ -166,7 +166,7 @@ UID and Codex thread (`thread/resume`), and its only input is the text below.
 | --- | --- | --- | --- | --- |
 | 503 and other overload, network, a broken stream | The node | 15 s, 30 s, 1 min, then every 2 min, each ±10%, 30 times | Same `runId`, new `alias` | `Continue where you left off.` |
 | 429 | The controller's usage part | Until the reset Codex names, else 1, 2, 5, 10, then every 15 min | New `runId`, null `alias` | `Continue where you left off; the usage limit has reset.` |
-| OpenAI at capacity: a 503 past the node's 30 retries, or "Selected model is at capacity" | The hub's own recovery | 1, 2, 4, 8, then every 15 min, each ±10%, without end | New `runId`, null `alias` | The `task.recover` note |
+| OpenAI at capacity: a 503 past the node's 30 retries, or "Selected model is at capacity" | The hub's own recovery | 1, 2, 4, 8, then every 15 min, each ±10%, without end; again from 1 min after a run of 5 min or more | New `runId`, null `alias` | The `task.recover` note |
 | The network or another overload past the node's 30 retries | The hub's own recovery | 15 min, then 60 min, each ±10% | The same | The same |
 | The content filter, once | The hub's own recovery | None | The same | The same |
 
@@ -195,6 +195,8 @@ Any other failure ends the attempt at once, with `attemptEnded {code}` in the re
 | `turn_tries_spent` | A turn failed after the runner had counted [64 failed tries](bench_duplex.md) |
 | `review_no_verdict` | A reviewer's turn completed without a verdict |
 | `turn_recoveries_spent` | The product's own recovery gives up too: a second content filter or a third network failure in a row, or no recoveries left |
+| `turn_no_commit` | A writer's turn completed and its commits change nothing: none (also when the branch was moved back to an older commit), an empty one, or a change and its revert. Nothing is published |
+| `publish_refused` | A limit of the trial: the commit changes a submodule link or `.fleetd/pre-push.json`. Nothing is published |
 | `turn_private_unsupported` | The product would go on in a way the trial can't: after Codex or the node is gone, in a new or compacted thread, or after a turn that never started |
 
 A reviewer whose verdict is in is done, so a turn that breaks off after it isn't carried on.

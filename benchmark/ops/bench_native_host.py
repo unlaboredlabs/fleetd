@@ -4,9 +4,11 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import select
 import selectors
 import socket
+import stat
 import struct
 import time
 import uuid
@@ -233,6 +235,23 @@ def exchange(trial, connection, process, server, assignment, leaf, plan, identit
         finally:
             if pending:
                 pending[0].close()
+
+
+def writer_head(work, task):
+    """The commit the writer's branch names once its dispatch is gone, loose or packed. The folder is the workload's: no
+    Git runs in it and no link in it is followed."""
+    names = ('.git', 'refs', 'heads', 'fleetd', f'{task}-bench')
+    ref = work.joinpath(*names)
+    packed = not os.path.lexists(ref)
+    if packed:
+        ref = work / '.git/packed-refs'
+    require(not any(folder.is_symlink() for folder in ref.parents if folder != work and folder.is_relative_to(work)), 'linked refs')
+    with open(os.open(ref, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as file:
+        require(stat.S_ISREG(os.fstat(file.fileno()).st_mode), 'no plain ref')
+        text = file.read(1 << 20)
+    heads = re.findall(rb'^([a-f0-9]{40})' + (b' ' + '/'.join(names[1:]).encode() if packed else b'') + b'$', text, re.M)
+    require(len(heads) == 1, 'no writer head')
+    return heads[0].decode()
 
 
 def complete(trial, assignment, identity, event, work):

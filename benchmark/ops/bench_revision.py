@@ -1,6 +1,7 @@
 """Local half of the protected offline Bench revision callback. No network or node socket."""
 
 from hashlib import sha256
+import os
 from pathlib import Path
 import re
 import shutil
@@ -54,9 +55,12 @@ def keep(work, scratch, pack, base, head, owner, group):
         return receipt(head, git(store, 'ls-tree', '-rz', head), git(store, 'ls-tree', '-rz', base))
 
 
+def links(entries):
+    return [line for line in entries.split(b'\0') if line.startswith(b'160000 ')]
+
+
 def receipt(head, entries, initial):
-    require([line for line in entries.split(b'\0') if line.startswith(b'160000 ')] ==
-            [line for line in initial.split(b'\0') if line.startswith(b'160000 ')])
+    require(links(entries) == links(initial))
     return {'ok': True, 'head': head, 'treeDigest': sha256(entries).hexdigest(), 'gitlinksUnchanged': True}
 
 
@@ -71,16 +75,31 @@ def directory(path):
     return path
 
 
+def tip(source, branch):
+    """The commit a branch names, loose or packed, without running Git."""
+    ref = source
+    for name in ('refs', *f'heads/{branch}'.split('/')):
+        ref = directory(ref) / name
+        if not os.path.lexists(ref):
+            lines = regular(source / 'packed-refs').read_bytes().splitlines()
+            ends = f' refs/heads/{branch}'.encode()
+            raw = b''.join(line.removesuffix(ends) + b'\n' for line in lines if line.endswith(ends))
+            break
+    else:
+        raw = regular(ref).read_bytes()
+    require(re.fullmatch(b'[a-f0-9]{40}\n', raw))
+    return raw[:-1].decode()
+
+
 def seal(work, scratch, branch, base, parent):
-    """Only under verified quiescence. Never invoke Git in the workload's repository."""
+    """Only under verified quiescence. What the writer committed, as one commit on `parent`: its own commit when it is
+    that already, else a new one of its last commit's tree, author and message. Reads the branch and the objects, never
+    HEAD, the index or the writer's files, and never runs Git in its repository. A changed submodule link is reported,
+    for the controller to refuse."""
     require(re.fullmatch('fleetd/T[1-9][0-9]*-bench', branch))
     require(all(re.fullmatch('[a-f0-9]{40}', value) for value in (base, parent)))
     source = directory(directory(work) / '.git')
-    require(regular(source / 'HEAD').read_bytes() == f'ref: refs/heads/{branch}\n'.encode())
-    refs = directory(directory(directory(source / 'refs') / 'heads') / 'fleetd')
-    raw = regular(refs / branch.split('/')[1]).read_bytes()
-    require(re.fullmatch(b'[a-f0-9]{40}\n', raw))
-    head = raw[:-1].decode()
+    head = tip(source, branch)
     with tempfile.TemporaryDirectory(dir=scratch) as root:
         store = Path(root)
         git(store, 'init', '--bare', '--template=', '.')
@@ -93,18 +112,20 @@ def seal(work, scratch, branch, base, parent):
             for item in directory(folder).iterdir():
                 if re.fullmatch(pattern, item.name):
                     shutil.copyfile(regular(item), target / item.name)
+        # A branch moved back to an older commit has nothing of the writer's: it changes nothing, rather than undo `parent`.
+        if not git(store, 'rev-list', '--max-count=1', head, f'^{parent}'):
+            head = parent
         commit = git(store, 'cat-file', 'commit', head)
         tree = git(store, 'rev-parse', head + '^{tree}').decode().strip()
         prefix = f'tree {tree}\nparent {parent}\n'.encode()
-        require(commit.startswith(prefix + b'author '))
+        if not commit.startswith(prefix + b'author '):
+            header, message = commit.split(b'\n\n', 1)
+            kept = [line for line in header.split(b'\n') if line.startswith((b'author ', b'committer ', b'encoding '))]
+            commit = prefix + b'\n'.join(kept) + b'\n\n' + message
+            head = git(store, 'hash-object', '-t', 'commit', '-w', '--stdin', data=commit).decode().strip()
         entries = git(store, 'ls-tree', '-rz', head)
         initial = git(store, 'ls-tree', '-rz', base)
-        shutil.copyfile(regular(source / 'index'), store / 'index')
-        checkout = f'--work-tree={work}'
-        git(store, checkout, 'diff-index', '--cached', '--quiet', '--no-ext-diff', head, '--')
-        (store / 'index').unlink()
-        git(store, checkout, 'read-tree', head)
-        git(store, checkout, 'diff', '--quiet', '--no-ext-diff', '--ignore-submodules=all', head, '--')
-        require(not git(store, checkout, 'ls-files', '--others', '--exclude-standard', '-z'))
-        pack = git(store, 'pack-objects', '--stdout', '--revs', data=raw)
-        return {**receipt(head, entries, initial), 'tree': tree, 'metadataSha256': sha256(commit[len(prefix):]).hexdigest()}, pack
+        pack = git(store, 'pack-objects', '--stdout', '--revs', data=f'{head}\n'.encode())
+        return {'ok': True, 'head': head, 'treeDigest': sha256(entries).hexdigest(), 'tree': tree,
+                'gitlinksUnchanged': links(entries) == links(initial),
+                'metadataSha256': sha256(commit[len(prefix):]).hexdigest()}, pack
