@@ -51,8 +51,7 @@ import { orderRefusal as modelOrderRefusal, providerOf, taskKey as modelTaskKey 
 import { forTask as onepasswordForTask } from "../onepassword/index.ts";
 import { workstreamGet } from "../orders/workstreams.ts";
 import { defaultEffortOf, pinned, servedWithCustom, speedHere, speedOf, unservedReason } from "../../shared/ai_models.ts";
-import { switches } from "../projects/models.ts";
-import { offered, pickProfile, profileFor, runsOn } from "../projects/picks.ts";
+import { offered, offering, pickProfile, profileFor, runsOn } from "../projects/picks.ts";
 import { cachedServed, refreshServed, SERVED_SPAWN_WAIT_MS } from "../projects/served.ts";
 import { profiles } from "../projects/profiles.ts";
 import { cheapHelpersOn } from "../project_lead/store.ts";
@@ -623,9 +622,10 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
  */
 export function spawnProfile(hub: Hub, r: ProjectRef, ask: SpawnAsk): string {
   const listed = cachedServed(hub);
-  const models = offered(hub, listed);
+  const workspace = offering(hub, listed);
+  const { models, on } = workspace;
   // A model ID added in Settings › AI runs though the endpoint's list leaves it out: it worked on a call when added.
-  const served = servedWithCustom(listed, switches(hub).custom());
+  const served = servedWithCustom(listed, on.custom);
   const offersSuffix = () => {
     const names = models.filter((m) => m.refused === undefined && m.fast !== true).map((m) => `\`${m.id}\``);
     return names.length > 0 ? `; it offers ${names.join(", ")}` : "";
@@ -648,8 +648,8 @@ export function spawnProfile(hub: Hub, r: ProjectRef, ask: SpawnAsk): string {
     if (why !== undefined) throw new Error(`${why}${offersSuffix()}`);
     return legacyProfile.name;
   }
-  const on = resolveRunsOn(ask, runsOn(hub, r, "agents", listed), models, served);
-  return profileFor(hub.db.conn, on, isoMs(hub.clock.now()));
+  const runs = resolveRunsOn(ask, runsOn(hub, r, "agents", listed), models, served, workspace);
+  return profileFor(hub.db.conn, runs, isoMs(hub.clock.now()));
 }
 
 /** The model a task on `profile` runs (the bot's Agents pick's for none); undefined when the profiles can't be read. */

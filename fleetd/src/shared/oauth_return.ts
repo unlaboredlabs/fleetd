@@ -99,6 +99,12 @@ function namedOrigin(part: string): string | undefined {
   return to !== undefined && `${to}/` === decoded ? to : undefined;
 }
 
+/** The workspace `address` names, when it is `page`'s address for one (`returnPageFor`). */
+export function returnPageNames(address: string, page: string = RETURN_PAGE): string | undefined {
+  const base = `${page.replace(/\/+$/, "")}/`;
+  return address.startsWith(base) ? namedOrigin(address.slice(base.length)) : undefined;
+}
+
 const HEADERS = {
   "cache-control": "no-store",
   "referrer-policy": "no-referrer",
