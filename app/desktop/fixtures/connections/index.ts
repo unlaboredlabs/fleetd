@@ -21,6 +21,10 @@ const signedIn = (issuer: string): JsonObject => ({ status: "connected", issuer,
 
 const paper = server("paper", { type: "http", url: "https://mcp.paper.design" }, { oauth: signedIn("https://app.paper.design") });
 
+const google = (oauth: JsonObject, more: JsonObject = {}): JsonObject =>
+  server("google", { type: "http", url: "https://workspace.google.com/" }, { provider: "composio", oauth: { status: "connected", issuer: "https://accounts.google.com", signedInAt: AT, account: "sam@example.com", ...oauth }, ...more });
+const OFFERED = { available: true, needsKey: false };
+
 function id(n: number): string {
   return `V${n.toString(16).padStart(32, "0")}`;
 }
@@ -38,11 +42,11 @@ const items = (f: Fixture): JsonObject[] => {
   ];
 };
 
-const connections = (base: Fixture, name: string, note: string, opts: { team: JsonObject[]; tailnet: JsonObject; me?: JsonObject; returnPage?: boolean }): Fixture => {
+const connections = (base: Fixture, name: string, note: string, opts: { team: JsonObject[]; tailnet: JsonObject; me?: JsonObject; returnPage?: boolean; google?: JsonObject }): Fixture => {
   const f = Fixture.from(base, name, note);
   const admin = (opts.me ?? sam) === sam;
   answerHub(f, opts.me ?? sam, admin);
-  f.answer("mcp_servers_get", undefined, { global: opts.team, project: [], projects: [] });
+  f.answer("mcp_servers_get", undefined, { global: opts.team, project: [], projects: [], ...(opts.google === undefined ? {} : { google: opts.google }) });
   f.answer("tailnet_get", undefined, opts.tailnet);
   f.answer("sign_ins_get", undefined, { returnPage: opts.returnPage ?? true, returnPageUrl: RETURN_PAGE });
   f.answer("vault_list", {}, { items: items(f) });
@@ -88,7 +92,17 @@ const onCloud = (f: Fixture): Fixture => {
 export default defineGroup({
   fixtures: (base) => {
     const typical = base("typical");
+    const withGoogle = (name: string, note: string, team: JsonObject[], offered: JsonObject = OFFERED): Fixture => connections(typical, name, note, { team: [paper, ...team], tailnet: TAILNET_ON, google: offered });
+    const first = withGoogle("connections-google", "Google can be connected and isn't yet; its sign-in page opens.", []);
+    first.answer("google_connect", undefined, { url: "https://accounts.google.com/o/oauth2/v2/auth" });
+    const key = withGoogle("connections-google-key", "A self-hosted workspace with no Composio key: Connect asks for one, which the hub refuses.", [], { available: true, needsKey: true });
+    key.fail("google_key_set", undefined, { code: "invalid", message: "Composio didn't take that key.", fix: "Copy the key again from your Composio project's settings." });
     return [
+      first,
+      key,
+      withGoogle("connections-google-on", "Google connected, for every bot.", [google({})]),
+      withGoogle("connections-google-partly", "Google connected with two of its boxes left unticked.", [google({ missing: ["Calendar", "Drive"] })]),
+      withGoogle("connections-google-expired", "Google's sign-in ended: it wants a new one.", [google({ status: "signed_out", problem: "Google ended this sign-in. Connect it again." })]),
       onCloud(connections(typical, "connections-connector", "On a fleetd cloud workspace: the Agent connector with two apps signed in and a key.", { team: [paper], tailnet: TAILNET_ON })),
     ];
   },
