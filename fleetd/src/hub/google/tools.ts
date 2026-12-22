@@ -42,6 +42,21 @@ const str = (v: unknown): string | undefined => (typeof v === "string" && v !== 
 const some = (o: Args): Args => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && v !== null && !(Array.isArray(v) && v.length === 0)));
 const cut = (text: string, max: number) => (text.length <= max ? text : `${text.slice(0, max)}\n[Cut here: ${text.length - max} more characters]`);
 
+const MAIL_DIV = '<div style="white-space:pre-wrap">';
+/** Composio returns HTML in messageText for replies, even in plain text mode. Only undo our own
+ * formatting or a reply with its trailing Gmail quote. Plain text can itself discuss HTML. */
+function mailText(message: string): string {
+  const text = message.trim();
+  const quote = text.search(/<div class="gmail_quote">\s*<div class="gmail_attr">/i);
+  const quoted = quote > 0 && /<\/blockquote>\s*<\/div>$/i.test(text);
+  let body = quoted ? text.slice(0, quote).trimEnd() : text;
+  if (body.startsWith(MAIL_DIV) && body.endsWith("</div>")) body = body.slice(MAIL_DIV.length, -6);
+  else if (!quoted) return text;
+  // Decode once, breaks first, so literal &lt;br&gt; stays text.
+  return body.replace(/<br\s*\/?>/gi, "\n").replaceAll("&lt;", "<").replaceAll("&gt;", ">")
+    .replaceAll("&quot;", '"').replace(/&#(?:39|x27);/gi, "'").replaceAll("&amp;", "&");
+}
+
 const mail = (max: number) => (m: Args) =>
   some({
     thread_id: str(m.threadId),
@@ -52,7 +67,7 @@ const mail = (max: number) => (m: Args) =>
     subject: str(m.subject),
     labels: Array.isArray(m.labelIds) ? m.labelIds : undefined,
     attachments: list(m.attachmentList).map((a) => str(a.filename)).filter((n) => n !== undefined),
-    text: typeof m.messageText === "string" ? cut(m.messageText.trim(), max) : undefined,
+    text: typeof m.messageText === "string" ? cut(mailText(m.messageText), max) : undefined,
   });
 const at = (v: unknown) => str(obj(v).dateTime) ?? str(obj(v).date);
 const event = (e: Args) =>
@@ -88,6 +103,13 @@ const strings = (v: unknown) => (Array.isArray(v) ? (v as string[]) : []);
 const guests = (a: Args) => strings(a.guests).length > 0;
 /** Who a mail goes to, as the service takes it: one first, the rest beside it. */
 const to = (a: Args) => some({ recipient_email: strings(a.to)[0], extra_recipients: strings(a.to).slice(1), cc: strings(a.cc), bcc: strings(a.bcc) });
+/** Composio refuses tag-like plain text in replies and can interpret entities when it builds HTML. */
+function mailBody(a: Args, field: "body" | "message_body" = "body") {
+  const text = String(a.body);
+  if (!/[<&]/.test(text)) return { [field]: text, is_html: false };
+  const html = Bun.escapeHTML(text).replace(/\r\n?|\n/g, "<br>");
+  return { [field]: `${MAIL_DIV}${html}</div>`, is_html: true };
+}
 /** A file's id, also out of the link a person pastes. */
 const idOf = (v: unknown) => /\/(?:d|folders)\/([A-Za-z0-9_-]+)/.exec(String(v))?.[1] ?? String(v);
 
@@ -138,7 +160,7 @@ const TOOLS: Record<string, Tool> = {
     description: "Save a draft in Gmail for the person to look at and send. With thread_id, a reply in that thread.",
     fields: { to: { ...TO }, cc: CC, bcc: BCC, subject: { type: "string", description: "Leave out for a reply" }, body: BODY, thread_id: { type: "string", description: "The thread it replies to" } },
     slug: "GOOGLESUPER_CREATE_EMAIL_DRAFT",
-    map: (a) => some({ ...to(a), subject: a.subject, body: a.body, is_html: false, thread_id: a.thread_id }),
+    map: (a) => some({ ...to(a), subject: a.thread_id ? undefined : a.subject, ...mailBody(a), thread_id: a.thread_id }),
     shape: (d) => some({ draft_id: str(d.id), thread_id: str(obj(d.message).threadId), link: str(d.display_url) }),
   },
   gmail_send: {
@@ -147,7 +169,7 @@ const TOOLS: Record<string, Tool> = {
     description: "Send a new mail as the person.",
     fields: { to: TO, cc: CC, bcc: BCC, subject: { type: "string", description: "Its subject", required: true }, body: BODY },
     slug: "GOOGLESUPER_SEND_EMAIL",
-    map: (a) => some({ ...to(a), subject: a.subject, body: a.body, is_html: false }),
+    map: (a) => some({ ...to(a), subject: a.subject, ...mailBody(a) }),
     shape: (d) => some({ sent: true, message_id: str(d.id), thread_id: str(d.threadId) }),
   },
   gmail_reply: {
@@ -156,7 +178,7 @@ const TOOLS: Record<string, Tool> = {
     description: "Send a reply in a mail thread as the person.",
     fields: { thread_id: { type: "string", description: "From gmail_search", required: true }, to: TO, cc: CC, bcc: BCC, body: BODY },
     slug: "GOOGLESUPER_REPLY_TO_THREAD",
-    map: (a) => some({ thread_id: a.thread_id, ...to(a), message_body: a.body, is_html: false }),
+    map: (a) => some({ thread_id: a.thread_id, ...to(a), ...mailBody(a, "message_body") }),
     shape: (d) => some({ sent: true, message_id: str(d.id), thread_id: str(d.threadId) }),
   },
   calendar_events: {
