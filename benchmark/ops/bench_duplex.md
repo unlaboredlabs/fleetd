@@ -134,7 +134,11 @@ Successful answers pass unchanged, with the answer's own ID.
 Each forwarded request has the next `id`, from 1, and exactly one `responseEnd`,
 so the referee's log proves every try. After 64 tries of the attempt that had an
 error status or ended `broken`, the bridge answers 429 itself and forwards
-nothing. An error inside a stream that ended `complete` isn't one of the 64;
+nothing. A turn still running then may finish. For a turn that failed, the native
+host reads the count once, after the turn's process is gone and all its calls have
+ended and been counted; if the tries are spent, the turn isn't carried on and the
+attempt ends (`turn_tries_spent`).
+An error inside a stream that ended `complete` isn't one of the 64;
 only the job's deadline and its signed compute cost bound those. No token count
 ends an attempt. Tokens are the referee's to count: a try without usage is
 unknown, never zero.

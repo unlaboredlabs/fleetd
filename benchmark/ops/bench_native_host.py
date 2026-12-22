@@ -17,6 +17,8 @@ from bench_native_linux import boot_ms, group, launch, observe, require, stop
 MODEL = 'gpt-6.3-astra'
 EFFORT = 'medium'
 MAX_FRAME = 16 << 20
+RESUME = {'threadId', 'excludeTurns', 'model', 'modelProvider', 'cwd', 'serviceTier', 'approvalPolicy',
+          'approvalsReviewer', 'sandbox', 'config'}
 MAX_REVIEW = 256 << 10
 
 
@@ -82,20 +84,29 @@ def broker_call(peer, assignment, uid, leaf):
         os.close(handle)
 
 
+def failure(error):
+    """What Codex says a turn failed of: its kind of error, and the HTTP status where it has one."""
+    info = error.get('codexErrorInfo') if type(error) is dict else None
+    kind, detail = next(iter(info.items())) if type(info) is dict and len(info) == 1 else (info, None)
+    status = detail.get('httpStatusCode') if type(detail) is dict else None
+    return dict(kind=kind if text(kind, 64) else None, status=status if type(status) is int else None)
+
+
 class Witness:
-    def __init__(self, assignment):
+    def __init__(self, assignment, resumes=None):
         self.assignment = assignment
+        self.resumes = resumes
         self.request = self.thread = self.turn = None
 
     def sending(self, message):
         method = message.get('method')
-        require(method in (None, 'initialize', 'initialized', 'thread/start', 'turn/start', 'turn/interrupt'),
+        require(method in (None, 'initialize', 'initialized', 'thread/resume' if self.resumes else 'thread/start', 'turn/start', 'turn/interrupt'),
                 'unsupported Codex method')
         if method == 'turn/start':
             params = message['params']
             require(self.request is None and type(message['id']) is int and text(params['threadId'], 256) and
                     params['clientUserMessageId'] == (self.assignment['alias'] or self.assignment['runId']) and
-                    params['effort'] == EFFORT and params['input'], 'unbound turn')
+                    self.resumes in (None, params['threadId']) and params['effort'] == EFFORT and params['input'], 'unbound turn')
             self.thread = params['threadId']
             self.request = message['id']
             self.input = params['input']
@@ -113,12 +124,15 @@ class Witness:
             params = message['params']
             require(self.turn and params['threadId'] == self.thread and params['turn']['id'] == self.turn,
                     'unwitnessed completion')
-            return dict(event='turnCompleted', turnId=self.turn, status=params['turn']['status'])
+            status = params['turn']['status']
+            return dict(event='turnCompleted', turnId=self.turn, status=status,
+                        **(dict(error=failure(params['turn'].get('error'))) if status == 'failed' else {}))
 
 
 def exchange(trial, connection, process, server, assignment, leaf, plan, identity, recheck, provider):
     dispatch = assignment['dispatchId']
-    witness = Witness(assignment)
+    resumes = trial.turns[dispatch].get('resumes')
+    witness = Witness(assignment, resumes)
     planned = configured = None
     pending = None
     buffers = {connection: b'', process.stdout: b''}
@@ -173,13 +187,18 @@ def exchange(trial, connection, process, server, assignment, leaf, plan, identit
                                 pending = None
                                 continue
                             message = packet['rpc']
-                            if message.get('method') == 'thread/start':
+                            if message.get('method') in ('thread/start', 'thread/resume'):
                                 params = message['params']
+                                if resumes:
+                                    require(params.keys() == RESUME and params['threadId'] == resumes and
+                                            params['excludeTurns'] is True, 'different Codex thread')
+                                else:
+                                    require(params['allowProviderModelFallback'] is False, 'wrong Codex assignment')
                                 require(configured is None and params['config'] == assignment['config'] and
                                         params['model'] == MODEL and params['modelProvider'] == 'fleetd' and
                                         params['cwd'] == '/work' and params['approvalPolicy'] == 'untrusted' and
                                         params['approvalsReviewer'] == 'user' and params['config']['web_search'] == 'disabled'
-                                        and params['allowProviderModelFallback'] is False and params['serviceTier'] is None
+                                        and params['serviceTier'] is None
                                         and params['config']['mcp_servers'] == assignment['config']['mcp_servers']
                                         and params['config']['shell_environment_policy'] == dict(inherit='all', exclude=['BENCH_MODEL'])
                                         and params['config']['agents'] == dict(enabled=False)
@@ -207,6 +226,7 @@ def exchange(trial, connection, process, server, assignment, leaf, plan, identit
                                 if event['event'] == 'turnCompleted':
                                     require(not pending, 'unsettled broker call')
                                     return packet, event, read
+                                trial.turns[dispatch]['thread'] = event['threadId']
                                 trial.emit({**identity, **event}, accepted=witness.input)
                                 witness.input = None
                             send(rpc=packet, **({'turnId': witness.turn} if event else {}))
@@ -221,12 +241,15 @@ def complete(trial, assignment, identity, event, work):
         trial.emit({**identity, **event}, durable=assignment['writer'] or assignment['review'])
         if assignment['writer'] and event['status'] == 'completed':
             trial.revision('publish', identity, work)
+    trial.turns[identity['dispatchId']]['status'] = event['status']
     trial.completed.add(identity['dispatchId'])
 
 
 def host(trial, connection, assignment, identity, work, user):
     dispatch = identity['dispatchId']
     session = identity['sessionId']
+    generation = identity['generation']
+    continues = trial.turns[dispatch].get('continues')
     leaf = trial.parent.path / 'work' / dispatch
     broker = trial.runtime / f'{dispatch}.sock'
     require(assignment['model'] == MODEL and assignment['effort'] == EFFORT and
@@ -239,6 +262,7 @@ def host(trial, connection, assignment, identity, work, user):
             servers['fleetd']['args'] == ['agent-mcp', '--role', 'worker' if assignment['role'] == 'worker' else 'lead'] and
             servers['fleetd']['command'] == '/bin/fleetd' and servers['fleetd']['env'] ==
             dict(FLEETD_THREAD_ID=session, FLEETD_NODE_SOCK='/run/broker.sock'), 'unapproved Codex command')
+    plan['store'] = str(trial.store(generation, user, kept=continues is not None))
     with socket.socket(socket.AF_UNIX) as server:
         server.bind(str(broker))
         os.chown(broker, user, user)
@@ -263,7 +287,8 @@ def host(trial, connection, assignment, identity, work, user):
             config = dict(assignment['config'], model_providers={'fleetd': provider})
             identity = dict(identity, configSha256=sha(config), listenerPort=port)
             trial.pin('launchIntent', identity, argsSha256=sha(plan['args']), configSha256=identity['configSha256'],
-                      nodeConfigSha256=sha(assignment['config']), listenerPort=port)
+                      nodeConfigSha256=sha(assignment['config']), listenerPort=port,
+                      **(dict(continues=continues) if continues else {}))
             with trial.admission:
                 trial.check()
                 process, pidfd, observed = launch(leaf, trial.parent.net, plan, trial.check)
@@ -293,4 +318,8 @@ def host(trial, connection, assignment, identity, work, user):
                     if not trial.parent.fenced:
                         trial.bridge.revoke(session, dispatch)
         complete(trial, assignment, identity, event, work)
-        return dict(dispatchId=dispatch, rpc=packet)
+        failed = event['status'] == 'failed'
+        if not failed:
+            trial.release(generation)
+        # Every call of this dispatch is over and counted, so no turn that may still finish is cut short.
+        return dict(dispatchId=dispatch, rpc=packet, **(dict(spent=True) if failed and trial.bridge and trial.bridge.spent else {}))

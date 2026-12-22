@@ -40,6 +40,20 @@ def stage(work, pack, base, head, tags, branch=None):
     return receipt(head, git(work, 'ls-tree', '-rz', head), git(work, 'ls-tree', '-rz', base))
 
 
+def keep(work, scratch, pack, base, head, owner, group):
+    """The approved receipt again, for a turn that carries a failed one on in the work folder `stage` made. The folder is
+    the workload's by now: it is neither changed nor trusted, so no Git runs in it and the receipt is the pack's alone."""
+    require(all(re.fullmatch('[a-f0-9]{40}', value) for value in (base, head)))
+    info = directory(work).lstat()
+    require((info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) == (owner, group, 0o2770))
+    with tempfile.TemporaryDirectory(dir=scratch) as root:
+        store = Path(root)
+        git(store, 'init', '--bare', '--template=', '.')
+        git(store, 'index-pack', '--stdin', '--strict', data=pack)
+        git(store, 'merge-base', '--is-ancestor', base, head)
+        return receipt(head, git(store, 'ls-tree', '-rz', head), git(store, 'ls-tree', '-rz', base))
+
+
 def receipt(head, entries, initial):
     require([line for line in entries.split(b'\0') if line.startswith(b'160000 ')] ==
             [line for line in initial.split(b'\0') if line.startswith(b'160000 ')])

@@ -29,7 +29,8 @@ export async function offlineHost(path: string, turn: BenchTurn, row: SessionRow
     ask: allowedOnly ? [] : claude.roleAsk(role, runtimeMode), mcpConfig: JSON.stringify({ mcpServers: { fleetd } }),
   });
   spec.config.shell_environment_policy = { inherit: "all", exclude: ["BENCH_MODEL"] };
-  const driver = new CodexDriver(spec, undefined, () => {}, sessionId);
+  const driver = new CodexDriver(spec, turn.carry?.threadId, threadId => { turn.threadId = threadId; }, sessionId);
+  turn.threadId = turn.carry?.threadId;
   const socket = createConnection(path);
   const lines = createInterface({ input: socket, crlfDelay: Infinity });
   const write = (value: unknown) => socket.write(`${JSON.stringify(value)}\n`);
@@ -49,7 +50,7 @@ export async function offlineHost(path: string, turn: BenchTurn, row: SessionRow
   function emit(event: RunnerEvent) {
     host?.data(null, Buffer.from(`${JSON.stringify({ seq: ++seq, event })}\n`));
   }
-  function output(out?: AcpOut) {
+  function output(out?: AcpOut, spent = false) {
     if (!out) return;
     for (const reply of out.replies) {
       const request = reply as { method?: string; id?: number };
@@ -57,6 +58,10 @@ export async function offlineHost(path: string, turn: BenchTurn, row: SessionRow
       write({ rpc: reply });
     }
     for (const event of out.events) {
+      if (spent && typeof event === "object" && "RunEnded" in event && typeof event.RunEnded.outcome === "object" && "Failed" in event.RunEnded.outcome) {
+        const { resetAt: _, ...failure } = event.RunEnded.outcome.Failed;
+        event.RunEnded.outcome = { Failed: { ...failure, class: "tries_spent" } };
+      }
       if (witnessed) emit(event);
       else pending.push(event);
     }
@@ -90,7 +95,7 @@ export async function offlineHost(path: string, turn: BenchTurn, row: SessionRow
         for (const event of pending.splice(0)) emit(event);
         return accepted.resolve();
       }
-      if (frame.rpc) return output(driver.line(JSON.stringify(frame.rpc), systemNow()));
+      if (frame.rpc) return output(driver.line(JSON.stringify(frame.rpc), systemNow()), frame.spent === true);
       if (witnessed && exactReview && hooks && frame.broker?.t === "lead_call" && frame.broker.threadId === sessionId &&
         frame.broker.call?.op === "review_verdict") {
         void answerLine(JSON.stringify({ ...frame.broker, cwd: identity.path }), { box: sessionId }, hooks)

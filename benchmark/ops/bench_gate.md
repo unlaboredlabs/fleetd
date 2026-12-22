@@ -89,7 +89,9 @@ path, common Git directory, generation and HEAD against QA policy before any
 writes. Preserve prior edits or refuse. Require unchanged gitlinks and measure
 actual root and dependency manifests. Only exit zero and one JSON object
 `{"ok":true,"head":"<same OID>","gitlinksUnchanged":true,"treeDigest":"<64 lowercase hex SHA-256>"}`
-approve. The node re-reads HEAD. Setup follows initial approval; `handoff`
+approve. For a private benchmark the supervisor adds `dispatchId`; a dispatch that
+carries a failed one on is checked as `reuse`, then `handoff`. The node re-reads
+HEAD. Setup follows initial approval; `handoff`
 checks again after setup, including reuse of an idle host. A busy checkout is
 refused, not verified while an agent is working. Speculative starts wait for
 the first send.

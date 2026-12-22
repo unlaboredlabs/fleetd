@@ -6,9 +6,11 @@ import { privateHash, privatePolicy, type PrivateAssignment } from "../../src/be
 import { startPrivateTrial, type TrialOptions } from "../../src/bench_witness/index.ts";
 import { sha256, type Payload } from "../../src/bench_witness/store.ts";
 import type { Change } from "../../src/shared/contracts.ts";
+import { RETRY_MESSAGE } from "../../src/shared/sessions.ts";
 import { privateCertificate } from "../bench_git/fixture.ts";
 import { fixtureControlsSha256, witnessOptions } from "./fixture.ts";
 
+const said = (text: string) => privateHash([{ type: "text", text, text_elements: [] }]);
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const action of cleanup.splice(0).reverse()) await action(); });
 
@@ -42,10 +44,11 @@ async function setup(configure?: (options: TrialOptions) => void, rounds = 1) {
   };
   const cancel = new AbortController();
   const prompt = "Fix it.\nRepair this submission. Failed gates: judge\nCheck Ω.\nAgain.";
+  const continued = new Set<string>();
   const options = await witnessOptions(root, { ...certificate, identity, rootPack: pack(base) }, {
     scratch, signal: cancel.signal, verify: async () => true, record: async () => true, witness: async () => [], reviewFile: async () => null,
   }, {
-    originalPrompt: "Fix it.", delivered: () => prompt,
+    originalPrompt: "Fix it.", delivered: id => continued.has(id) ? RETRY_MESSAGE : prompt,
     grade: submission => submission < rounds ? { passed: false, failedGates: ["judge"], blockers: ["Check Ω.\nAgain."] } :
       { passed: true, failedGates: [], blockers: [] },
   });
@@ -62,21 +65,23 @@ async function setup(configure?: (options: TrialOptions) => void, rounds = 1) {
     git(["index-pack", "--strict", "--stdin"], await publisher.fetch(refs));
     const dispatch = `dispatch-${number}`;
     const writerGeneration = crypto.randomUUID();
-    async function pin(dispatchId: string, writer: boolean, head: string) {
+    const run = crypto.randomUUID();
+    async function pin(dispatchId: string, writer: boolean, head: string, continues?: string) {
       const generation = writer ? writerGeneration : crypto.randomUUID();
       const treeDigest = privateHash(head);
-      const dispatch = { trialId: identity.trialId, projectId: project.projectId, dispatchId, generation, head, treeDigest, writer, review: !writer };
-      const inputSha256 = number > 1 && writer ? privateHash([{ type: "text",
-        text: fault === "input" || fault === "retry-input" && dispatchId !== "first-send" ? prompt + " diagnostics" : prompt,
-        text_elements: [] }]) : privateHash(dispatch);
+      const dispatch = { trialId: identity.trialId, projectId: project.projectId, dispatchId, generation, head, treeDigest, writer, review: !writer,
+        runId: writer ? run : crypto.randomUUID(), alias: continues ? crypto.randomUUID() : null };
+      if (continues) continued.add(dispatchId);
+      const inputSha256 = continues ? said(fault === "retry-input" ? prompt : RETRY_MESSAGE) :
+        number > 1 && writer ? said(fault === "input" ? prompt + " diagnostics" : prompt) : privateHash(dispatch);
       await record(number, "launchIntent", { dispatch, argsSha256: privateHash("args"), configSha256: privateHash("config"),
-        nodeConfigSha256: privateHash("node"), listenerPort: 0 });
+        nodeConfigSha256: privateHash("node"), listenerPort: 0, ...(continues ? { continues } : {}) });
       await record(number, "sendIntent", { dispatch, inputSha256 });
-      await supervisor.reconcile(dispatchId, [{ reason: "fresh", head, treeDigest }, { reason: "handoff", head, treeDigest }]);
+      await supervisor.reconcile(dispatchId, [{ reason: continues ? "reuse" : "fresh", head, treeDigest }, { reason: "handoff", head, treeDigest }]);
       return { dispatchId, generation, inputSha256 };
     }
-    if (fault === "retry" || fault === "retry-input") await pin("first-send", true, main);
-    const turn = await pin(dispatch, true, main);
+    const failed = fault === "retry" || fault === "retry-input" ? await pin("first-send", true, main) : undefined;
+    const turn = await pin(dispatch, true, main, failed?.dispatchId);
     const blob = text(["hash-object", "-w", "--stdin"], `change ${number}`);
     const tree = text(["mktree"], `100644 blob ${blob}\tfile\n`);
     const head = text(["commit-tree", tree, "-p", main, "-m", `round ${number}`]);
@@ -254,6 +259,85 @@ test.each(["input", "delivery", "valid"])("check the publishing repair retry: %s
   expect(measured).toEqual(fault === "input" ? ["first-send"] : ["first-send", "dispatch-2"]);
   if (fault === "input") expect(rows.filter(row => row.event === "sendIntent")).toHaveLength(1);
   if (fault !== "valid") expect(rows.some(row => row.event === "intent")).toBeFalse();
+});
+
+/** A writer's first dispatch, sent, and a second that carries it on unless `change` or `turn` says otherwise. */
+async function carriedOn() {
+  const { trial, options, record } = await setup();
+  const { identity } = options;
+  await trial.supervisor.verify(identity);
+  await record(1, "mirrorVerified");
+  const pins = { argsSha256: privateHash("args"), configSha256: privateHash("config"), nodeConfigSha256: privateHash("node"), listenerPort: 1234 };
+  const checks = (reason: "fresh" | "reuse") => [reason, "handoff" as const].map(reason => ({ reason, head: identity.base, treeDigest: privateHash("tree") }));
+  const turn = (change: Payload = {}) => ({ trialId: identity.trialId, projectId: identity.project.projectId, dispatchId: crypto.randomUUID(),
+    generation, sessionId: "writer", taskId: "T1", attempt: 1, runId, alias: null, head: identity.base, treeDigest: privateHash("tree"),
+    writer: true, review: false, ...change });
+  const generation = crypto.randomUUID();
+  const runId = crypto.randomUUID();
+  const launch = (dispatch: Payload, continues?: string) => record(1, "launchIntent", { dispatch, ...pins, ...(continues ? { continues } : {}) });
+  const send = (dispatch: Payload, text: string) => record(1, "sendIntent", { dispatch, inputSha256: said(text) });
+  const first = turn();
+  await launch(first);
+  await send(first, "Fix it.");
+  const over = (dispatch: Payload, reason: "fresh" | "reuse" = "fresh") => trial.supervisor.reconcile(String(dispatch.dispatchId), checks(reason));
+  return { trial, options, first, turn, launch, send, over };
+}
+
+test.each(["its own run", "a new run after a limit"])("a failed dispatch is carried on once, by %s, and that one may be carried on again", async how => {
+  const { trial, options, first, turn, launch, send, over } = await carriedOn();
+  await over(first);
+  const next = () => turn(how === "its own run" ? { alias: crypto.randomUUID() } : { runId: crypto.randomUUID() });
+  const second = next();
+  const third = next();
+  const text = how === "its own run" ? "Continue where you left off." : "Continue where you left off; the usage limit has reset.";
+  await launch(second, first.dispatchId);
+  await send(second, text);
+  await over(second, "reuse");
+  await launch(third, second.dispatchId);
+  await send(third, text);
+  await over(third, "reuse");
+  expect(trial.status()).toBe("active");
+  const rows = await options.sink.read();
+  expect(rows.filter(row => row.event === "launchIntent").map(row => row.data.continues)).toEqual([undefined, first.dispatchId, second.dispatchId]);
+});
+
+test.each(["another session's", "another generation's", "an already continued", "an unknown", "a dispatch not yet over", "another head's",
+  "another run's with an alias", "the same run without an alias", "no"])("the owner refuses a dispatch in a used checkout that names %s dispatch", async fault => {
+  const { trial, first, turn, launch, send, over } = await carriedOn();
+  if (fault !== "a dispatch not yet over") await over(first);
+  const alias = crypto.randomUUID();
+  if (fault === "an already continued") {
+    const second = turn({ alias: crypto.randomUUID() });
+    await launch(second, first.dispatchId);
+    await send(second, "Continue where you left off.");
+    await over(second, "reuse");
+  }
+  const change = ({ "another session's": { alias, sessionId: "other" }, "another generation's": { alias, generation: crypto.randomUUID() },
+    "another head's": { alias, head: "c".repeat(40) }, "another run's with an alias": { alias, runId: crypto.randomUUID() },
+    "the same run without an alias": {} } as Record<string, Payload>)[fault] ?? { alias };
+  const named = fault === "no" ? undefined : fault === "an unknown" ? crypto.randomUUID() : first.dispatchId;
+  await expect(launch(turn(change), named)).rejects.toThrow();
+  expect(trial.status()).toBe("held");
+});
+
+test.each([["carried on", "Fix it."], ["carried on", "Continue where you left off"], ["first", "Continue where you left off."],
+  ["first", "Continue where you left off; the usage limit has reset."]])("a %s dispatch may not be sent %p", async (which, text) => {
+  const { trial, first, turn, launch, send, over } = await carriedOn();
+  await over(first);
+  const next = which === "first" ? turn({ generation: crypto.randomUUID(), sessionId: "next" }) : turn({ alias: crypto.randomUUID() });
+  await launch(next, which === "first" ? undefined : first.dispatchId);
+  await expect(send(next, text)).rejects.toThrow();
+  expect(trial.status()).toBe("held");
+});
+
+test("the owner reconciles a carried-on dispatch only by a check of the kept checkout", async () => {
+  const { trial, first, turn, launch, send, over } = await carriedOn();
+  await over(first);
+  const next = turn({ alias: crypto.randomUUID() });
+  await launch(next, first.dispatchId);
+  await send(next, "Continue where you left off.");
+  await expect(over(next, "fresh")).rejects.toThrow();
+  expect(trial.status()).toBe("held");
 });
 
 test("cancellation hands off isolation and reconciliation without destructive retirement", async () => {
