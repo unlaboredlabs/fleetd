@@ -472,6 +472,44 @@ for (const restart of [false, true]) {
   }
 }
 
+// What a restarted train merges is what one that kept running does, however the requirements were read before and now.
+// `integration` is the classic protection's: once GitHub listed it, no merge without it.
+for (const [before, saved] of [["nothing", undefined], ["an incomplete set", ["contexts"]], ["a complete set", []]] as const) {
+  for (const [now, unreadable] of [
+    ["everything", []],
+    ["all but the classic contexts", ["contexts"]],
+    ["all but the rules", ["rules"]],
+    ["all but train.json", ["train.json"]],
+    ["nothing", ["contexts", "rules", "workflows", "train.json"]],
+  ] as const) {
+    for (const reports of ["a commit status", "a check run"]) {
+      test(`${before} read before, ${now} now, another required check green as ${reports}: a restarted train merges what a running one does`, async () => {
+        const merged: string[][] = [];
+        for (const restart of [false, true]) {
+          const k = kit({ ciTimeoutMs: 120_000 });
+          k.gh.required = ["smoke"];
+          k.gh.classicChecks = ["integration"];
+          if (saved) {
+            k.gh.unreadable = [...saved];
+            await k.train.namedChecks(REPO, "main");
+            k.clock.ms += 20 * 60_000;
+          }
+          k.gh.unreadable = [...unreadable];
+          k.gh.runs = () => (reports === "a check run" ? [check({ name: "smoke" })] : []);
+          if (reports === "a commit status") k.gh.provider = () => [["smoke", "success"]];
+          k.pr(3, "feature/doc", DOC);
+          await k.enqueue(3);
+          await runQueued(k, restart ? k.restarted() : k.train);
+          merged.push(merges(k));
+        }
+        expect(merged[1]).toEqual(merged[0]!);
+        const listed = saved?.length === 0 || !(unreadable as readonly string[]).includes("contexts");
+        if (listed) expect(merged[0]).toEqual([]);
+      });
+    }
+  }
+}
+
 test("a complete read replaces removed requirements even if the next read after restart fails", async () => {
   const k = kit({ ciTimeoutMs: 120_000 });
   k.gh.classicChecks = ["integration"];

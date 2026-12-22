@@ -28,7 +28,7 @@ import { BEHIND, Lanes } from "./lanes.ts";
 import * as next from "./next.ts";
 import * as person from "./person.ts";
 import { fixYourPr, type PromptsLike, SHIPPED_PROMPTS } from "./prompts.ts";
-import { type BaseRequirements, ChangeRecords, DRAFT, errorText, HEAD_STATES, isDraft, type ListFilter, parsePrUrl, TERMINAL_STATES, WAIT_BACK, WAIT_BLOCKED, WAIT_CI, WAIT_OWN_RED, WAIT_PERSON, WAIT_REGEN, WAIT_SCREENS, WAIT_UNSTARTED, WAITING } from "./records.ts";
+import { ChangeRecords, DRAFT, errorText, HEAD_STATES, isDraft, type ListFilter, parsePrUrl, TERMINAL_STATES, WAIT_BACK, WAIT_BLOCKED, WAIT_CI, WAIT_OWN_RED, WAIT_PERSON, WAIT_REGEN, WAIT_SCREENS, WAIT_UNSTARTED, WAITING } from "./records.ts";
 import { conflicted, forgetRegens, REGEN_RUNNING, type Regenerate } from "./regen.ts";
 import { restack, waitingForBase } from "./restack.ts";
 import { type Copies, prHasWorkflow } from "./pr_workflows.ts";
@@ -227,6 +227,9 @@ const REBASE_FIRST_WAIT_MS = 1000;
 
 /** How the wait for a re-review alongside CI ended. */
 export type ReviewWait = { kind: "clean"; reviews: ChangeReview[] } | { kind: "blocked" } | { kind: "waiting" };
+
+/** What a base requires, as far as it is known (`BaseConfig` without what only a full read gives). */
+type Requirements = Pick<BaseConfig, "requiredChecks" | "requiredComplete" | "workflows" | "gates">;
 
 /**
  * How a wait on CI ended. `none`: nothing reported and nothing will, as no CI runs on the PR (`withoutCi`); `held`: the
@@ -1669,11 +1672,12 @@ export class Train {
   /**
    * The commit statuses on `sha` as check runs, for a head no check run reports on: CI another provider reports. The
    * fast set's where there is one; else every status, in a repo with no workflow, whose check runs would still be to
-   * come. None while the base's rules can't be read. While they don't name every check the base requires, any status
-   * may be one: every status, `beside` check runs too.
+   * come. None while the base's rules can't be read: known ones never make a status enough. While they don't name every
+   * check the base requires, any status may be one: every status, `beside` check runs too, where known rules do as each
+   * status is one more to wait for.
    */
   async statusRuns(repo: string, sha: string, base: string, beside = false): Promise<CheckRun[]> {
-    const ci = await this.ciConfigOk(repo, base);
+    const ci = beside ? await this.ciConfigOk(repo, base) : await this.ciConfig(repo, base).catch(() => undefined);
     if (ci && !ci.requiredComplete && (beside || ci.workflows.length === 0 || (await this.namedChecks(repo, base)).length > 0)) return statusRuns(await this.github.statuses(repo, sha), new Fast([], { fastChecks: [], afterMerge: [] }));
     if (beside) return [];
     const fast = await this.fast(repo, base);
@@ -1741,14 +1745,8 @@ export class Train {
       return cached[1];
     }
     try {
-      const ci = await this.github.ciConfig(repo, base);
-      // What its classic protection required when last listed, it still does.
-      if (!ci.requiredComplete) {
-        ci.classicChecks = this.records.classicChecks(repo, base);
-        ci.requiredChecks = [...new Set([...ci.classicChecks, ...ci.requiredChecks])];
-      }
-      const { requiredChecks, classicChecks, requiredComplete, workflows, gates } = ci;
-      this.records.keepBaseConfig(repo, base, { config: { requiredChecks, classicChecks, requiredComplete, workflows, gates } });
+      const read = await this.github.ciConfig(repo, base, (config) => this.records.keepBaseConfig(repo, base, { config }));
+      const ci = { ...read, ...this.requirements(repo, base) };
       this.ciConfigs.set(key, [now, ci]);
       return ci;
     } catch (error) {
@@ -1757,12 +1755,20 @@ export class Train {
     }
   }
 
-  /** A failed refresh still leaves the last known requirements in force, even after a restart. */
-  private async ciConfigOk(repo: string, base: string): Promise<BaseRequirements | undefined> {
+  /** What `base` requires, each source as last read: what one said then, it still does while it can't be read. */
+  private requirements(repo: string, base: string): Requirements | undefined {
+    const known = this.records.baseConfig(repo, base).config;
+    if (!known) return undefined;
+    const { workflows = [], classicChecks = [], ruleChecks, gates } = known;
+    return { workflows, requiredChecks: [...new Set([...classicChecks, ...(ruleChecks ?? [])])], requiredComplete: known.classicListed === true && ruleChecks !== undefined, gates };
+  }
+
+  /** `base`'s CI config; while it can't be read in full, what is known of it, the same after a restart. */
+  private async ciConfigOk(repo: string, base: string): Promise<Requirements | undefined> {
     try {
       return await this.ciConfig(repo, base);
     } catch {
-      return this.records.baseConfig(repo, base).config;
+      return this.requirements(repo, base);
     }
   }
 
