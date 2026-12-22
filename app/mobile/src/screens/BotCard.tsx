@@ -93,7 +93,7 @@ export function BotCard({
   };
   const details = () => {
     haptics.select();
-    navigation.navigate("BotDetails", { made, ...(why === undefined ? {} : { why }) });
+    navigation.navigate("BotDetails", { made, stage: now, ...(why === undefined ? {} : { why }) });
   };
   return (
     <View style={[styles.card, over && styles.cardOver, { backgroundColor: t.surface }]}>
@@ -183,9 +183,9 @@ function Quiet({ label, end = false, flush = false, disabled = false, onPress }:
 export function BotDetails({ navigation, route }: NativeStackScreenProps<RootParams, "BotDetails">) {
   const t = useTheme();
   const { paired, state } = useHub();
-  const { made, why } = route.params;
+  const { made, stage, why } = route.params;
   useLayoutEffect(() => navigation.setOptions(sheetOptions(t, () => navigation.goBack(), undefined)), [navigation, t]);
-  const rows = botDetails(made, machineName(state.machines, made.machineId, paired.cloud === true), why);
+  const rows = botDetails(made, machineName(state.machines, made.machineId, paired.cloud === true), stage, why);
   return (
     <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: t.grouped }} contentContainerStyle={styles.page}>
       {rows.some((r) => hasHidden(r.value)) ? (
