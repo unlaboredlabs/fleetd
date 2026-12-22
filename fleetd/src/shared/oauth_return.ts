@@ -3,10 +3,14 @@
 // (on a tailnet or a LAN) and the service takes only https or loopback callbacks. The page forwards the browser to the
 // workspace's own `/oauth/callback` with the service's query as it came: the browser reaches the workspace, fleetd
 // never does. The workspace's address travels in the OAuth `state` (`<random>.<base64url(origin)>`), which the
-// workspace made and knows again when the sign-in is finished there. The page only forwards and checks nothing else:
-// whose sign-in it is, is the workspace's to check. It forwards only to a private plain-http origin (loopback, LAN,
-// tailnet, `.ts.net`, `.local`, a one-label name), always to its `/oauth/callback`, keeps nothing and must log
-// nothing: the cloud mounts `returnResponse` as it is.
+// workspace made and knows again when the sign-in is finished there.
+//
+// The page has two addresses. `<page>/<base64url(origin + "/")>` (`returnPageFor`) names the workspace in the redirect
+// itself, which the service holds a sign-in to: the page forwards only when its address and the state name the same
+// workspace. `<page>` alone, the address from before, forwards by the state. Either way the page only forwards: whose
+// sign-in it is, is the workspace's to check. It forwards only to a private plain-http origin (loopback, LAN, tailnet,
+// `.ts.net`, `.local`, a one-label name), always to its `/oauth/callback`, keeps nothing and must log nothing: the
+// cloud mounts `returnResponse` as it is, on both addresses.
 
 /** fleetd's return page: the redirect a self-hosted workspace registers with a service when it has no https address. */
 export const RETURN_PAGE = "https://accounts.fleetd.dev/oauth/return";
@@ -76,6 +80,25 @@ export function returnOrigin(state: string): string | undefined {
   return to !== undefined && to === decoded ? to : undefined;
 }
 
+/**
+ * The page's address for the workspace at `origin`: the redirect a workspace gives a service, so the sign-in comes
+ * back for that workspace alone. The origin is written with its closing slash, so no longer address reads as another.
+ */
+export function returnPageFor(origin: string, page: string = RETURN_PAGE): string {
+  const to = returnable(origin);
+  if (to === undefined) throw new Error(`${origin} isn't an address the return page forwards to`);
+  return `${page.replace(/\/+$/, "")}/${Buffer.from(`${to}/`, "utf8").toString("base64url")}`;
+}
+
+/** The origin `part`, the last part of such an address, names: only as `returnPageFor` writes it. */
+function namedOrigin(part: string): string | undefined {
+  if (part.length > STATE_MAX || !/^[A-Za-z0-9_-]+$/.test(part)) return undefined;
+  const decoded = Buffer.from(part, "base64url").toString("utf8");
+  if (!decoded.endsWith("/") || Buffer.from(decoded, "utf8").toString("base64url") !== part) return undefined;
+  const to = returnable(decoded.slice(0, -1));
+  return to !== undefined && `${to}/` === decoded ? to : undefined;
+}
+
 const HEADERS = {
   "cache-control": "no-store",
   "referrer-policy": "no-referrer",
@@ -101,11 +124,21 @@ function refused(title: string, text: string): Response {
 }
 
 /**
- * The return page's whole answer to `GET <RETURN_PAGE>?…`: a redirect to the workspace's `/oauth/callback` with the
- * query as the service sent it, or a short page saying why not. It reads only the state; the code passes through.
+ * The return page's whole answer to `GET <page>?…` and `GET <page>/<workspace>?…` (`page`, where it is mounted: only
+ * its path is read): a redirect to the workspace's `/oauth/callback` with the query as the service sent it, or a short
+ * page saying why not. It reads only its own address and the state; the code passes through.
  */
-export function returnResponse(url: string | URL): Response {
+export function returnResponse(url: string | URL, page: string = RETURN_PAGE): Response {
   const u = typeof url === "string" ? new URL(url) : url;
+  // The page's own path as it is mounted, a closing slash and all; a workspace's part follows one slash.
+  const own = new URL(page).pathname;
+  const at = own.replace(/\/+$/, "");
+  // The workspace the address names; none at the address from before.
+  let named: string | undefined;
+  if (u.pathname !== own) {
+    named = u.pathname.startsWith(`${at}/`) ? namedOrigin(u.pathname.slice(at.length + 1)) : undefined;
+    if (named === undefined) return refused("Sign-in failed", "This isn't an address a sign-in comes back to. Start the sign-in again from fleetd.");
+  }
   const state = u.searchParams.get("state");
   if (state === null || state === "") {
     return refused("Sign-in failed", "The service sent the browser back without its sign-in state. Start the sign-in again from fleetd.");
@@ -113,6 +146,9 @@ export function returnResponse(url: string | URL): Response {
   const origin = returnOrigin(state);
   if (origin === undefined) {
     return refused("Sign-in failed", "This sign-in didn't start from a fleetd workspace this page can return to. Start it again from fleetd.");
+  }
+  if (named !== undefined && named !== origin) {
+    return refused("Sign-in failed", "This sign-in came back for another workspace than the one it started from. Start it again from fleetd.");
   }
   return new Response(null, { status: 302, headers: { ...HEADERS, location: `${origin}${CALLBACK_PATH}${u.search}` } });
 }

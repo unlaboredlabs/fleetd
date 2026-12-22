@@ -57,11 +57,11 @@ export type UnpushedResult =
       prePush?: PrePushConfig;
     };
 
-function gitSync(cwd: string, args: string[]): string | undefined {
+function gitSync(cwd: string, args: string[], input?: string): string | undefined {
   try {
     const out = Bun.spawnSync(["git", "-C", cwd, ...args], {
-      env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" },
-      stdin: "ignore",
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", GIT_ALLOW_PROTOCOL: "" },
+      stdin: input ? Buffer.from(input) : "ignore",
       stdout: "pipe",
       stderr: "pipe",
       timeout: GIT_TIMEOUT_MS,
@@ -263,6 +263,27 @@ function revListCount(cwd: string, args: string[]): number {
   return Number.isFinite(n) && n > 0 ? n : 0;
 }
 
+// A rebase can change patch context and a squash can combine several commits. Find the newest
+// local commit whose changes are already present, leaving any later work in the reminder.
+function countAfterRebase(cwd: string, head: string, remoteHead: string, ahead: number): number {
+  const base = gitSync(cwd, ["merge-base", remoteHead, head]);
+  if (!base || base === remoteHead) return ahead;
+  const [remoteTree, baseTree] = gitSync(cwd, ["rev-parse", `${remoteHead}^{tree}`, `${base}^{tree}`])?.split("\n") ?? [];
+  const local = gitSync(cwd, ["log", "--no-merges", "--format=%H %T", `${remoteHead}..${head}`])
+    ?.split("\n").map((line) => line.split(" "));
+  if (!remoteTree || !baseTree || local?.length !== ahead) return ahead;
+
+  // Check both the cumulative changes and the commit's own change relative to its parent.
+  // A partial revert can look unchanged from the common base while deleting a landed file.
+  const input = local.map(([commit]) => `${remoteHead} ${commit}\n${commit}^ -- ${remoteHead} ${commit}\n`).join("");
+  const merges = gitSync(cwd, ["merge-tree", "--write-tree", "--stdin", "--no-messages"], input)?.split("\0\0");
+  if (merges?.length !== 2 * ahead + 1) return ahead;
+  const unchanged = `1\0${remoteTree}`;
+  const matched = local.findIndex(([, tree], i) =>
+    tree !== baseTree && merges[2 * i] === unchanged && merges[2 * i + 1] === unchanged);
+  return matched < 0 ? ahead : matched;
+}
+
 function remoteBase(cwd: string, remote: string): { sha: string; name: string } | undefined {
   const sym = gitSync(cwd, ["symbolic-ref", "--short", `refs/remotes/${remote}/HEAD`]);
   if (sym) {
@@ -306,14 +327,16 @@ export function inspectUnpushed(input: InspectInput): UnpushedResult | undefined
     const remoteSha = gitSync(cwd, ["rev-parse", "--verify", "-q", `refs/remotes/${remote}/${branch}^{commit}`]);
     if (remoteSha) {
       compareTarget = `${remote}/${branch}`;
-      ahead = headSha === remoteSha ? 0 : revListCount(cwd, ["HEAD", "--not", `--remotes=${remote}`]);
+      ahead = headSha === remoteSha ? 0 : revListCount(cwd, [headSha, "--not", `--remotes=${remote}`]);
+      if (ahead > 0) ahead = countAfterRebase(cwd, headSha, remoteSha, ahead);
     } else if (headSha !== sessionStartHead || runningCheck !== undefined) {
       const base = remoteBase(cwd, remote);
       if (base) {
         compareTarget = base.name;
         // Count only commits not held by any remote-tracking ref on `remote`, so a takeover writer that pushed
         // `HEAD:<other PR branch>` is not treated as unpushed.
-        ahead = headSha === base.sha ? 0 : revListCount(cwd, ["HEAD", "--not", `--remotes=${remote}`]);
+        ahead = headSha === base.sha ? 0 : revListCount(cwd, [headSha, "--not", `--remotes=${remote}`]);
+        if (ahead > 0) ahead = countAfterRebase(cwd, headSha, base.sha, ahead);
       }
     }
   }
