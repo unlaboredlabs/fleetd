@@ -1,6 +1,7 @@
 """Root-only, opt-in trial entry point for a trusted job runner. No production admission."""
 
 from concurrent.futures import ThreadPoolExecutor, wait
+from contextlib import suppress
 import hashlib
 import json
 import os
@@ -10,11 +11,12 @@ import re
 import signal
 import socket
 import struct
+import subprocess
 import threading
 import time
 import uuid
 
-from bench_native_host import encoded, host, sha
+from bench_native_host import boot_ms, encoded, host, sha
 from bench_native_linux import Parent, digest, group, image_digest, private_runtime, require, service, stop, trusted
 
 
@@ -63,6 +65,8 @@ class Trial:
         self.admission, self.transport, self.records = threading.RLock(), threading.Lock(), threading.RLock()
         self.failed = threading.Event()
         self.phase = 'setup'
+        self.node = None
+        self.stop_sent = self.node_ended = False
         self.turns, self.active, self.generations = {}, {}, {}
         self.ready, self.completed = set(), set()
         self.accounts = {name: pwd.getpwnam(f'fleetd-{name}') for name in ('bench', 'qa', 'driver')}
@@ -117,6 +121,30 @@ class Trial:
                 self.journal.wait(self.deadline, self.budget)
                 self.evidence('ack', seq=self.journal.seq, digest=self.journal.digest)
             return self.journal.seq
+
+    def last(self, record):
+        """An attempt that is ending goes on ending, with this line or without it."""
+        if self.records.acquire(timeout=.2):
+            try:
+                self.journal.emit(record)
+            except Exception:
+                pass
+            finally:
+                self.records.release()
+
+    def watch_node(self, emit, stopping=None):
+        """Journal which came first: the node's own end, or the signal the caller sends next."""
+        if self.node is None or self.node_ended:
+            return
+        if stopping and self.node.poll() is None:
+            emit(dict(event='nodeStopping', signal=int(stopping), atMs=boot_ms()))
+            if self.node.poll() is None:
+                self.stop_sent = True
+        code = self.node.poll()
+        if code is not None:
+            self.node_ended = True
+            emit(dict(event='nodeExited', exitCode=code if code >= 0 else None, signal=-code if code < 0 else None,
+                      stopSent=self.stop_sent, atMs=boot_ms()))
 
     def service(self, leaf, account, executable, *args, pipe=False):
         user = self.accounts[account]
@@ -343,6 +371,7 @@ class Trial:
                 for leaf in ('work', 'driver'):
                     stop(self.parent.path / leaf, self.deadline)
                 self.emit(dict(event='commandExited', exitCode=driver.returncode, processesGone=True))
+                self.watch_node(self.emit, signal.SIGTERM)
                 self.node.send_signal(signal.SIGTERM)
                 while self.node.poll() is None:
                     self.budget()
@@ -351,6 +380,7 @@ class Trial:
                     except TimeoutError:
                         continue
                     pending.add(workers.submit(self.serve, connection))
+                self.watch_node(self.emit)
             require(not wait(pending, timeout=max(0, self.deadline - time.monotonic())).not_done, 'gate not drained')
             self.budget()
             for leaf in ('node', 'gate', 'bridge'):
@@ -365,7 +395,12 @@ class Trial:
                 self.parent.fenced = True
             workers.shutdown(wait=False, cancel_futures=True)
             self.parent.confirm()
+            self.watch_node(self.last, signal.SIGKILL)
             (self.parent.path / 'cgroup.kill').write_text('1')
+            if self.node and not self.node_ended:
+                with suppress(subprocess.TimeoutExpired):
+                    self.node.wait(timeout=1)
+                self.watch_node(self.last)
             for process in processes:
                 process.poll()
 

@@ -116,6 +116,11 @@ class Witness:
             return dict(event='turnCompleted', turnId=self.turn, status=params['turn']['status'])
 
 
+def boot_ms():
+    """The clock of a process's start ticks, rounded up so that no end looks early."""
+    return -(-time.clock_gettime_ns(time.CLOCK_BOOTTIME) // 1_000_000)
+
+
 def exchange(trial, connection, process, server, assignment, leaf, plan, identity, recheck, provider):
     dispatch = assignment['dispatchId']
     witness = Witness(assignment)
@@ -150,6 +155,7 @@ def exchange(trial, connection, process, server, assignment, leaf, plan, identit
                         pending = (peer, original, message['id'])
                         continue
                     part = os.read(source.fileno(), 65536)
+                    read = boot_ms()
                     require(part, 'protected dispatch interrupted')
                     buffers[source] += part
                     require(len(buffers[source]) <= MAX_FRAME, 'oversized protocol frame')
@@ -205,7 +211,7 @@ def exchange(trial, connection, process, server, assignment, leaf, plan, identit
                                 recheck()
                                 if event['event'] == 'turnCompleted':
                                     require(not pending, 'unsettled broker call')
-                                    return packet, event
+                                    return packet, event, read
                                 trial.emit({**identity, **event}, accepted=witness.input)
                                 witness.input = None
                             send(rpc=packet, **({'turnId': witness.turn} if event else {}))
@@ -247,7 +253,7 @@ def host(trial, connection, assignment, identity, work, user):
         provider = dict(name='fleetd', wire_api='responses', supports_websockets=False,
                         request_max_retries=0, stream_max_retries=0,
                         base_url='http://127.0.0.1:0/v1')
-        process = None
+        process = event = None
         port = 0
         try:
             if trial.bridge:
@@ -273,8 +279,8 @@ def host(trial, connection, assignment, identity, work, user):
                 identity = {**identity, **observed, 'entrypointSha256': plan['sha256']}
                 trial.emit(dict(identity, event='harnessExec', argsSha256=sha(plan['args'])))
                 trial.turns[dispatch]['state'] = 'exec'
-                packet, event = exchange(trial, connection, process, server, assignment, leaf, plan, identity,
-                                         recheck, provider)
+                packet, event, read = exchange(trial, connection, process, server, assignment, leaf, plan, identity,
+                                               recheck, provider)
             finally:
                 os.close(pidfd)
                 process.stdin.close()
@@ -284,6 +290,9 @@ def host(trial, connection, assignment, identity, work, user):
             stop(leaf, trial.deadline)
             if process:
                 process.wait(timeout=1)
+            if event:
+                trial.emit(dict(identity, event='turnEnded', turnId=event['turnId'], status=event['status'],
+                                completedMs=read, goneMs=boot_ms()))
             if trial.bridge:
                 with trial.transport:
                     if not trial.parent.fenced:

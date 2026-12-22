@@ -279,6 +279,8 @@ class RoundTest(unittest.TestCase):
             self.refused(TimeoutError)
         self.assertEqual((self.root / 'gate/cgroup.kill').read_text(), '1')
         self.assertEqual(self.journal.seq, 5)
+        self.assertEqual([json.loads((self.root / f'bench.{seq}').read_bytes())['record']['event'] for seq in (4, 5)],
+                         ['commandStarted', 'commandExited'])
 
     def test_mismatched_submission_refuses(self):
         self.private[0]['decision']['digest'] = '0' * 64

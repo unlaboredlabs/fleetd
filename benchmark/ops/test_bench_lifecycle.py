@@ -251,6 +251,8 @@ class LifecycleTest(unittest.TestCase):
         self.bridge.revoke.side_effect = RuntimeError('lost retired')
         self.assert_unknown()
         self.assertEqual(self.launch.call_count, 1)
+        self.assertEqual([json.loads(self.remote[seq])['record']['event'] for seq in sorted(self.remote)][-2:],
+                         ['commandStarted', 'commandExited'])
 
     def test_wrong_assignment_ack_blocks_serve(self):
         def wrong_ack(record):
