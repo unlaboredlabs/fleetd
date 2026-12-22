@@ -6,14 +6,34 @@ import { CELLS, GRAIN_BEATS, markOn } from "../../../shared/glyph";
 import { BEAT_MS } from "../../ui/lib/beat";
 import { domRoot } from "../dom.test-util";
 import { Fleet } from "../chat/Island";
-import { AgentMark } from "./PixelStrip";
+import { AgentMark, markOpacity } from "./PixelStrip";
 import type { Strip } from "./strip";
 
 const beats = Array.from({ length: GRAIN_BEATS }, (_, b) => b);
 const litCells = (state: "working" | "waiting", beat: number, phase = 0) => CELLS.filter((c) => markOn(state, phase, c, beat));
-const litIn = (mark: Element | null) => [...(mark?.children ?? [])].flatMap((c, i) => (c.hasAttribute("data-lit") ? [i] : []));
+const frames = new WeakMap<HTMLCanvasElement, number[]>();
+const litIn = (mark: Element | null) => {
+  const canvas = mark?.querySelector("canvas");
+  return canvas ? frames.get(canvas) : undefined;
+};
 
-const dom = domRoot({ before: () => void vi.useFakeTimers(), after: () => void vi.useRealTimers() });
+const dom = domRoot({
+  before: () => {
+    vi.useFakeTimers();
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(function (this: HTMLCanvasElement) {
+      const ctx = {
+        globalAlpha: 1,
+        clearRect: () => frames.set(this, []),
+        fillRect: () => frames.get(this)?.push(ctx.globalAlpha),
+      };
+      return ctx as unknown as CanvasRenderingContext2D;
+    });
+  },
+  after: () => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  },
+});
 const render = (el: ReactNode) => act(() => dom.root.render(el));
 
 it("sweeps a band of light from the bottom-left cell to the top-right one, never dark, and loops without a jump", () => {
@@ -25,6 +45,31 @@ it("holds waiting's two bars, dipping one row at a time and resting for most of 
   const bars = [0, 2, 3, 5, 6, 8];
   expect(beats.slice(0, 4).map((b) => litCells("waiting", b))).toEqual([[3, 5, 6, 8], [0, 2, 6, 8], [0, 2, 3, 5], bars]);
   expect(beats.filter((b) => litCells("waiting", b).length === bars.length)).toHaveLength(GRAIN_BEATS - 3);
+});
+
+it("eases the sweep and the dip continuously across every beat, including the wrap", () => {
+  for (const state of ["working", "waiting"] as const) {
+    for (const b of beats) {
+      for (const i of CELLS) {
+        if (state === "waiting" && i % 3 === 1) continue;
+        expect(markOpacity(state, 0, i, b, 1)).toBeCloseTo(markOpacity(state, 0, i, b + 1, 0));
+      }
+    }
+  }
+  expect(beats.slice(0, 6).map((b) => markOpacity("working", 0, 6, b, 0.5))).toEqual([0.59, 1, 0.795, 0.385, 0.18, 0.18]);
+  expect(beats.slice(0, 3).map((b) => markOpacity("waiting", 0, 0, b, 0.5))).toEqual([0.9, 0.9, 1]);
+});
+
+it("draws the fade on one surface without restyling cells between or on beats", () => {
+  render(<AgentMark state="working" />);
+  const mark = dom.host.querySelector("[data-mark]");
+  const before = litIn(mark);
+  const html = mark?.innerHTML;
+  act(() => void vi.advanceTimersByTime(BEAT_MS / 2));
+  expect(litIn(mark)).toHaveLength(9);
+  expect(litIn(mark)).not.toEqual(before);
+  act(() => void vi.advanceTimersByTime(BEAT_MS));
+  expect(mark?.innerHTML).toBe(html);
 });
 
 it("keeps its elements and its place in the loop while the count beside it changes, and a mark that mounts joins it", () => {
