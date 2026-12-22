@@ -21,7 +21,7 @@ import bench_gate
 import bench_lifecycle as lifecycle
 import bench_native
 from bench_lifecycle_linux import PTRACE_TRACEME, trace, verify_exec, witness
-from bench_native_linux import Parent, digest
+from bench_native_linux import Parent, boot_ms, digest
 import test_bench_duplex as duplex
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'fleetd/src/node/jobs'))
@@ -93,6 +93,8 @@ class LifecycleTest(unittest.TestCase):
             method.return_value = {key: record[key] for key in ('relayId', 'bridgeId', 'intervalId', 'attestation')}
         self.launch = self.enterContext(patch.object(lifecycle, 'launch', side_effect=self.exec_tool))
         self.enterContext(patch.object(lifecycle, 'stop'))
+        self.clock = self.enterContext(patch.object(lifecycle, 'boot_ms', side_effect=lambda:
+                                                    self.records[self.journal.seq].get('goneMs')))
         self.deadline = time.monotonic() + 10
         self.cancelled = threading.Event()
 
@@ -237,6 +239,25 @@ class LifecycleTest(unittest.TestCase):
         self.assertFalse(self.journal.sealed)
         self.assertEqual(self.journal.checkpoint()['coverage'], 'unknown')
         self.bridge.drain.assert_not_called()
+
+    def test_every_exit_says_when_its_processes_were_gone(self):
+        self.clock.side_effect = boot_ms
+        gone = []
+
+        def finish(*args):
+            code = self.exec_tool(*args)
+            gone.append(boot_ms())
+            return code
+
+        self.launch.side_effect = finish
+        revoked = []
+        self.bridge.revoke.side_effect = lambda *_: revoked.append(boot_ms())
+        self.run_trial()
+        exits = [json.loads(self.remote[seq])['record'] for seq in (5, 8)]
+        self.assertEqual([record['kind'] for record in exits], ['first', 'repair'])
+        for record, earliest, latest in zip(exits, gone, revoked, strict=True):
+            self.assertTrue(earliest <= record['goneMs'] <= latest)
+            self.assertTrue(record['startTicks'].isdigit())
 
     def test_missing_exec(self):
         self.launch.side_effect = None

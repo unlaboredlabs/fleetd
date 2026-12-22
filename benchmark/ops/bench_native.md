@@ -188,7 +188,8 @@ which counts 1/100 s.
 
 The node lines never hold up ending an attempt, so on a broken journal they are
 missing, and missing means unknown. Lifecycle journals have none of the three:
-there, a round's last two lines stay `commandStarted` and `commandExited`.
+there, a round's last two lines stay `commandStarted` and `commandExited`, which
+carry the same start (`startTicks`) and end (`goneMs`).
 
 Focused tests: `python3 -B -m unittest -v test_bench_native` here and
 `bun test test/node/bench_gate.test.ts` in `fleetd/`. To also exercise local

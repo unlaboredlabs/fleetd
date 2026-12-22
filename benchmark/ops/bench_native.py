@@ -16,8 +16,8 @@ import threading
 import time
 import uuid
 
-from bench_native_host import boot_ms, encoded, host, sha
-from bench_native_linux import Parent, digest, group, image_digest, private_runtime, require, service, stop, trusted
+from bench_native_host import encoded, host, sha
+from bench_native_linux import Parent, boot_ms, digest, group, image_digest, private_runtime, require, service, stop, trusted
 
 
 PROFILE = 'offline-native-train-v1'

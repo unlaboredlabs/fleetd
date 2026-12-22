@@ -155,6 +155,7 @@ class RoundTest(unittest.TestCase):
         self.enterContext(patch.object(lifecycle.Trial, 'stage', side_effect=lambda account:
                                        self.journal.emit(dict(event='setup', outcome='succeeded'))))
         self.enterContext(patch.object(lifecycle, 'stop'))
+        self.enterContext(patch.object(lifecycle, 'boot_ms', side_effect=lambda: self.records[self.journal.seq]['goneMs']))
         self.launch = self.enterContext(patch.object(lifecycle, 'launch', side_effect=self.execute))
         self.revision = self.enterContext(patch.object(rounds, 'revision', wraps=rounds.revision, side_effect=self.collect))
         self.submissions = []

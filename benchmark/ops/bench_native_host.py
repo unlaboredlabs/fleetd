@@ -11,7 +11,7 @@ import struct
 import time
 import uuid
 
-from bench_native_linux import group, launch, observe, require, stop
+from bench_native_linux import boot_ms, group, launch, observe, require, stop
 
 
 MODEL = 'gpt-6.3-astra'
@@ -114,11 +114,6 @@ class Witness:
             require(self.turn and params['threadId'] == self.thread and params['turn']['id'] == self.turn,
                     'unwitnessed completion')
             return dict(event='turnCompleted', turnId=self.turn, status=params['turn']['status'])
-
-
-def boot_ms():
-    """The clock of a process's start ticks, rounded up so that no end looks early."""
-    return -(-time.clock_gettime_ns(time.CLOCK_BOOTTIME) // 1_000_000)
 
 
 def exchange(trial, connection, process, server, assignment, leaf, plan, identity, recheck, provider):

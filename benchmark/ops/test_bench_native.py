@@ -17,9 +17,9 @@ if sys.platform != 'linux' or sys.version_info < (3, 12):
     raise unittest.SkipTest('Linux with Python 3.12 required')
 
 from bench_native import IDENTITY, PRIVATE_PROFILE, PROFILE, Trial, measured_network, native_profile
-from bench_native_host import Witness, boot_ms, broker_call, complete, encoded, exchange, host, review, sha
+from bench_native_host import Witness, broker_call, complete, encoded, exchange, host, review, sha
 from bench_native_image import build
-from bench_native_linux import Parent, group, harness_env, private_runtime
+from bench_native_linux import Parent, boot_ms, group, harness_env, private_runtime
 
 
 INITIALIZE = dict(jsonrpc='2.0', id=1, method='initialize', params=dict(protocolVersion='2025-03-26',
@@ -116,6 +116,14 @@ test -z "$(git ls-files --others)"
             subprocess.run([sys.executable, '-c', 'from answer import answer; assert answer == 42'],
                            env=harness_env(root), cwd=work, check=True)
             self.assertEqual(list(work.iterdir()), [work / 'answer.py'])
+
+    def test_an_end_and_a_process_start_share_one_clock(self):
+        before = boot_ms()
+        with subprocess.Popen([sys.executable, '-I', '-c', 'input()'], stdin=subprocess.PIPE) as child:
+            ticks = int(Path(f'/proc/{child.pid}/stat').read_text().rsplit(')', 1)[1].split()[19])
+            child.communicate(b'\n')
+        self.assertEqual(os.sysconf('SC_CLK_TCK'), 100)
+        self.assertTrue(before - 10 <= 10 * ticks <= boot_ms())
 
     def test_only_the_response_to_this_actual_send_witnesses_acceptance(self):
         request = assignment(alias='retry')
