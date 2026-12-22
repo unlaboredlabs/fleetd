@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import select
+import shutil
 import socket
 import stat
 import subprocess
@@ -189,18 +190,46 @@ def mount(*args):
     subprocess.run(['mount', *args], env=ENV, stdin=subprocess.DEVNULL, check=True)
 
 
-def session_mounts(root, uid, gid):
+def session_store(store, uid, gid):
+    """A session's home and /tmp, which outlive its process: a turn that carries a failed one on finds them again."""
+    store.mkdir(mode=0o700)
+    for name, mode in (('home', f'0700,uid={uid},gid={gid}'), ('tmp', '1777')):
+        (store / name).mkdir()
+        mount('-t', 'tmpfs', '-o', f'mode={mode},nosuid,nodev', 'tmpfs', store / name)
+
+
+def drop_store(store):
+    for name in ('home', 'tmp'):
+        subprocess.run(['umount', '--lazy', store / name], env=ENV, stdin=subprocess.DEVNULL, check=True)
+        (store / name).rmdir()
+    store.rmdir()
+
+
+def session_mounts(root, uid, gid, store=None):
     require(os.getpid() == 1, 'private PID namespace required')
     mount('-t', 'proc', '-o', 'ro,nosuid,nodev,noexec,hidepid=2,subset=pid', 'proc', root / 'proc')
     mount('-t', 'devpts', '-o', 'newinstance,ptmxmode=0666,mode=0600,nosuid,noexec', 'devpts', root / 'dev/pts')
     mount('--bind', root / 'dev/pts/ptmx', root / 'dev/ptmx')
+    if store:
+        for name in ('home', 'tmp'):
+            mount('--bind', Path(store) / name, root / name)
+        return
     mount('-t', 'tmpfs', '-o', f'mode=0700,uid={uid},gid={gid},nosuid,nodev', 'tmpfs', root / 'home')
     mount('-t', 'tmpfs', '-o', 'mode=1777,nosuid,nodev', 'tmpfs', root / 'tmp')
 
 
 def harness_env(root=Path('/')):
     home = root / 'home'
-    (home / '.codex').mkdir(mode=0o700)
+    codex = home / '.codex'
+    codex.mkdir(mode=0o700, exist_ok=True)
+    require(not codex.is_symlink(), 'moved Codex home')
+    # A thread needs only its own record to go on. Settings a failed turn left here would change the approved ones.
+    for item in codex.iterdir():
+        if item.is_dir() and not item.is_symlink():
+            if item.name != 'sessions':
+                shutil.rmtree(item)
+        else:
+            item.unlink()
     return {**ENV, 'HOME': str(home), 'CODEX_HOME': str(home / '.codex'), 'SHELL': '/bin/bash',
             'TMPDIR': str(root / 'tmp'), 'PYTHONDONTWRITEBYTECODE': '1', 'TZ': 'UTC'}
 
@@ -211,7 +240,7 @@ def mount_image(root, plan):
     mount('-o', 'remount,bind,ro,nosuid,nodev', root)
     mount('--bind', plan['checkout'], root / 'work')
     mount('-o', 'remount,bind,nosuid,nodev', root / 'work')
-    session_mounts(root, plan['uid'], plan['gid'])
+    session_mounts(root, plan['uid'], plan['gid'], plan.get('store'))
     mount('--bind', plan['broker'], root / 'run/broker.sock')
     for name in ('null', 'zero', 'random', 'urandom'):
         mount('--bind', '/dev/' + name, root / 'dev' / name)
