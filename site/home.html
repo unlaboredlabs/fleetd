@@ -862,7 +862,7 @@ var fleetdMedia={};
     };
     const load = () => {
       if (movie || done) return;
-      const video = floor.querySelector("video") || document.createElement("video");
+      const video = crop.querySelector("video") || document.createElement("video");
       movie = video;
       video.className = "unfold";
       video.muted = video.playsInline = video.disablePictureInPicture = true;
@@ -941,11 +941,8 @@ var fleetdMedia={};
       if (!story.hasAttribute("src")) story.src = fleetdMedia["showcase-hero.mp4"] || "/showcase-hero.mp4";
       story.play().catch(() => {});
     };
-    story.onplaying = () => {
-      const on = () => story.classList.toggle("on", !calm.matches);
-      if (story.requestVideoFrameCallback) story.requestVideoFrameCallback(on);
-      else requestAnimationFrame(on);
-    };
+    // Shown as it starts, not at its first frame: WebKit may draw no frame of a hidden video.
+    story.onplaying = () => story.classList.toggle("on", !calm.matches);
     story.onerror = () => story.classList.remove("on");
     calm.addEventListener("change", () => { story.classList.toggle("on", !calm.matches && story.currentTime > 0); tell(); });
     new IntersectionObserver((es) => {

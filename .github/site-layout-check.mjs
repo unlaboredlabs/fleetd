@@ -5,6 +5,7 @@
 // It also checks the landing page's device stage once its foldable has opened (STAGE_WIDTHS, at 2x): nothing drawn
 // beside the two devices (no hairline from the folding half, the line a person found on Nov 23), no line on the
 // stage's floor, and neither device past the stage's edge (stray(), below).
+// And the stage's two films each play in their own video when the theme changes before they start (films(), below).
 // And each policy page legal.js names, opened as the phone app opens it (?app=1): no site header or footer shows, and
 // no link leads anywhere but another policy page (with the flag kept), a mail address or the status page, so App
 // Review finds no way from the app to pricing or sign-up (appOnly(), below).
@@ -252,6 +253,37 @@ async function stray(width, resize = width === STAGE_WIDTHS[0]) {
   return found;
 }
 
+/** The phone's film and the laptop's, after the theme changes between the phone's film loading and its start: each keeps
+ * its own video, and the laptop's plays. Hidden videos get no frame callback here, as in some WebKit builds. */
+const FILMS = `(async () => {
+  const wait = async (what, f) => {
+    for (const until = performance.now() + 10000; !f(); await new Promise((r) => setTimeout(r, 50))) if (performance.now() > until) throw new Error(what);
+  };
+  const native = HTMLVideoElement.prototype.requestVideoFrameCallback;
+  HTMLVideoElement.prototype.requestVideoFrameCallback = function (cb) {
+    const ask = () => { if (getComputedStyle(this).visibility === "visible") native.call(this, cb); else setTimeout(ask, 50); };
+    ask();
+    return 0;
+  };
+  const floor = document.querySelector(".floor"), story = document.querySelector(".story");
+  scrollTo({ top: floor.getBoundingClientRect().top + scrollY - innerHeight - 40, behavior: "instant" });
+  await wait("the phone's film didn't load near the stage", () => document.querySelector(".unfold[src]"));
+  document.getElementById("theme").click();
+  document.querySelector(".stage").scrollIntoView({ block: "center", behavior: "instant" });
+  await wait("the phone's film didn't play", () => document.querySelector(".fold .unfold")?.ended);
+  if (floor.querySelectorAll("video").length !== 2 || story.parentNode !== floor || !story.matches(".story")) throw new Error("the phone took the laptop's video");
+  await wait("the laptop's film didn't play in view", () => story.currentTime > 0.2 && getComputedStyle(story).visibility === "visible");
+})()`;
+
+async function films() {
+  await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 800, deviceScaleFactor: 1, mobile: false });
+  const loaded = new Promise((resolve) => listeners.set("Page.loadEventFired", resolve));
+  await send("Page.navigate", { url: `file://${SITE}/home.html` });
+  await loaded;
+  const { exceptionDetails } = await send("Runtime.evaluate", { expression: FILMS, awaitPromise: true });
+  return exceptionDetails ? [exceptionDetails.exception?.description?.split("\n")[0] ?? exceptionDetails.text] : [];
+}
+
 /** What `page` opened with ?app=1 shows that it shouldn't: the site's header or footer, or a link off the policies. */
 const APP_ONLY = `(() => {
   const shown = (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden";
@@ -297,6 +329,7 @@ try {
     if (scroll > viewport) problems.push(`${page} at ${width}px: the page is ${scroll}px wide, wider than the ${viewport}px viewport; first past the edge: ${wide.join(", ")}`);
   }
   for (const width of STAGE_WIDTHS) problems.push(...(await stray(width)).map((p) => `home.html at ${width}px: ${p}`));
+  problems.push(...(await films()).map((p) => `home.html, theme changed before the phone unfolds: ${p}`));
   for (const name of POLICIES) problems.push(...(await appOnly(`${name}.html`)).map((p) => `${name}.html?app=1, as the phone app opens it: ${p}`));
 } finally {
   ws.close();
