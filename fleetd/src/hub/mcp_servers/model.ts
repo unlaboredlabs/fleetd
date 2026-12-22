@@ -165,7 +165,7 @@ export const parse = (data: string): McpServer | undefined => {
 /** The Rust struct's key order, so a row reads the same whichever hub wrote it. */
 export function canonical(s: McpServer): McpServer {
   const out: Record<string, unknown> = {};
-  for (const k of ["scope", "name", "enabled", "roles", "transport", "env", "headers", "integration", "oauth", "connectedBy", "projects", "updatedAt"] as const) {
+  for (const k of ["scope", "name", "enabled", "roles", "transport", "env", "headers", "integration", "provider", "oauth", "connectedBy", "projects", "updatedAt"] as const) {
     if (s[k] !== undefined && s[k] !== null) out[k] = s[k];
   }
   out.transport = transportOf(s.transport);

@@ -1,0 +1,140 @@
+import { expect, test } from "bun:test";
+import { composio, ComposioError, composioUser, GOOGLE_SCOPES, missingApps } from "../../src/hub/google/composio.ts";
+
+const KEY = "ak_secret_value";
+type Call = { method: string; path: string; body?: Record<string, unknown>; key: string | null };
+type Reply = { status?: number; body?: unknown; headers?: Record<string, string>; text?: string };
+
+/** The client over a stand-in service that gives `replies` in turn (the last one again and again). */
+function service(...replies: Reply[]) {
+  const calls: Call[] = [];
+  const http = async (url: string, init?: RequestInit) => {
+    calls.push({
+      method: init?.method ?? "GET",
+      path: url.replace("https://service.example/api", ""),
+      ...(typeof init?.body === "string" ? { body: JSON.parse(init.body) as Record<string, unknown> } : {}),
+      key: new Headers(init?.headers).get("x-api-key"),
+    });
+    const r = replies.length > 1 ? replies.shift() : replies[0];
+    return new Response(r?.text ?? JSON.stringify(r?.body ?? {}), { status: r?.status ?? 200, headers: r?.headers });
+  };
+  return { api: composio({ key: KEY, http, baseUrl: "https://service.example/api/" }), calls };
+}
+const failure = async (p: Promise<unknown>): Promise<ComposioError> => {
+  const e = await p.then(() => undefined, (x: unknown) => x);
+  if (!(e instanceof ComposioError)) throw new Error("it didn't fail");
+  return e;
+};
+const RUN = { authConfigId: "ac_1", userId: "u1", accountId: "ca_1", tool: "docs_read", arguments: { document: "d1" } };
+const session = { status: 201, body: { session_id: "s1" } };
+const done = { body: { result_type: "completed", data: { title: "T", plain_text: "Hello" }, error: null } };
+
+test("the apps left unticked are named; Drive's access covers Docs and Sheets", () => {
+  expect(missingApps(GOOGLE_SCOPES.join(" "))).toEqual([]);
+  expect(missingApps("https://mail.google.com/ openid")).toEqual(["Calendar", "Drive", "Docs", "Sheets"]);
+  expect(missingApps("https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/calendar.events")).toEqual(["Gmail"]);
+  expect(missingApps("https://www.googleapis.com/auth/drive.file")).toEqual(["Gmail", "Calendar", "Drive", "Docs", "Sheets"]);
+});
+
+test("a person's id at the service says nothing about them and differs by workspace", () => {
+  expect(composioUser("w1", "ann@example.com")).toMatch(/^fleetd-[0-9a-f]{40}$/);
+  expect(composioUser("w1", "p1")).not.toBe(composioUser("w2", "p1"));
+  expect(composioUser("w1", "p1")).not.toBe(composioUser("w1", "p2"));
+});
+
+test("the auth config with exactly our access is used again, any other isn't", async () => {
+  const managed = { is_composio_managed: true, status: "ENABLED" };
+  const found = service({ body: { items: [{ id: "ac_wide", ...managed, credentials: { scopes: [...GOOGLE_SCOPES, "x"] } }, { id: "ac_ours", ...managed, credentials: { scopes: [...GOOGLE_SCOPES].reverse() } }] } });
+  expect(await found.api.authConfig()).toBe("ac_ours");
+  const none = service({ body: { items: [{ id: "ac_wide", ...managed, credentials: {} }] } }, { status: 201, body: { auth_config: { id: "ac_new" } } });
+  expect(await none.api.authConfig()).toBe("ac_new");
+  expect(none.calls[1]?.body?.auth_config).toMatchObject({ type: "use_composio_managed_auth", credentials: { scopes: GOOGLE_SCOPES.join(",") } });
+});
+
+test("a tool runs in a session pinned to one person's one account and the fixed list, kept for the next call", async () => {
+  const s = service(session, done, done);
+  const first = await s.api.execute(RUN);
+  expect(JSON.parse(first.text)).toEqual({ title: "T", text: "Hello" });
+  expect(s.calls[0]?.body).toMatchObject({ user_id: "u1", toolkits: { enable: ["googlesuper"] }, connected_accounts: { googlesuper: ["ca_1"] }, manage_connections: { enable: false }, workbench: { enable: false }, search: { enable: false } });
+  const enabled = (s.calls[0]?.body?.tools as { googlesuper: { enable: string[] } }).googlesuper.enable;
+  expect(enabled).toContain("GOOGLESUPER_SEND_EMAIL");
+  expect(enabled.some((t) => /DELETE_(MESSAGE|THREAD|FILE)/.test(t))).toBe(false);
+  await s.api.execute({ ...RUN, session: first.session });
+  expect(s.calls.map((c) => c.path)).toEqual(["/tool_router/session", "/tool_router/session/s1/execute", "/tool_router/session/s1/execute"]);
+});
+
+test("a kept session made for another list, or gone at the service, is made again", async () => {
+  const other = service(session, done);
+  await other.api.execute({ ...RUN, session: "000000000000:old" });
+  expect(other.calls[1]?.path).toBe("/tool_router/session/s1/execute");
+  const { session: kept } = await service(session, done).api.execute(RUN);
+  const gone = service({ status: 404, body: { error: { message: "no session", code: 606 } } }, { status: 201, body: { session_id: "s2" } }, done);
+  expect((await gone.api.execute({ ...RUN, session: kept })).session).toEndWith(":s2");
+});
+
+test("a tool off the list never reaches the service", async () => {
+  const s = service(session, done);
+  for (const tool of ["gmail_delete", "GOOGLESUPER_DELETE_MESSAGE"]) expect((await failure(s.api.execute({ ...RUN, tool }))).kind).toBe("refused");
+  expect(s.calls).toEqual([]);
+});
+
+test("each failure says what helps, and none carries the key", async () => {
+  const cases: [Reply, ComposioError["kind"]][] = [
+    [{ status: 401, body: { error: { message: `Invalid API key: ${KEY}`, code: 801 } } }, "bad_key"],
+    [{ status: 403, body: { error: { message: `no ${KEY}`, code: 812 } } }, "bad_key"],
+    [{ status: 402, body: { error: { message: `Quota ${KEY}` } } }, "quota"],
+    [{ status: 429, headers: { "retry-after": "7" }, body: { error: { code: 7800 } } }, "rate"],
+    [{ status: 400, body: { error: { code: 4302, message: "no active connection" } } }, "expired"],
+    [{ status: 400, body: { error: { code: 1, message: `bad ${KEY}` } } }, "refused"],
+    [{ status: 502, text: `<html>${KEY}` }, "failed"],
+    [{ body: { result_type: "failed", error: "Request had insufficient authentication scopes.", data: { status_code: 403 } } }, "scope"],
+    [{ body: { result_type: "failed", error: "Invalid Credentials", data: { status_code: 401 } } }, "expired"],
+    [{ body: { result_type: "failed", error: `Not found ${KEY}`, data: { status_code: 404 } } }, "gone"],
+    [{ body: { result_type: "failed", error: "The user does not have permission", data: { status_code: 403 } } }, "refused"],
+    [{ body: { result_type: "input_required", data: {} } }, "refused"],
+  ];
+  for (const [reply, kind] of cases) {
+    const e = await failure(service(session, reply).api.execute(RUN));
+    expect([kind, e.kind]).toEqual([kind, kind]);
+    expect(JSON.stringify([e.message, e.stack])).not.toContain(KEY);
+  }
+  expect((await failure(service(session, cases[3]?.[0] ?? {}).api.execute(RUN))).retryAfterSec).toBe(7);
+  const down = composio({ key: KEY, http: () => Promise.reject(new Error(`connect ${KEY}`)) });
+  expect((await failure(down.execute(RUN))).message).not.toContain(KEY);
+});
+
+test("a file's link is fetched here without the key, and never reaches the agent", async () => {
+  const s = service(session, { body: { result_type: "completed", data: { downloaded_file_content: { s3url: "https://files.example/a?sig=1" } } } }, { text: "﻿Hello" });
+  const r = await s.api.execute({ ...RUN, tool: "drive_read", arguments: { file_id: "f1", type: "text/plain" } });
+  expect(r.text).toBe("Hello");
+  expect(s.calls[2]).toEqual({ method: "GET", path: "https://files.example/a?sig=1", key: null });
+  const plain = service(session, { body: { result_type: "completed", data: { downloaded_file_content: { s3url: "http://10.0.0.1/a" } } } });
+  expect((await failure(plain.api.execute({ ...RUN, tool: "drive_read", arguments: { file_id: "f1", type: "text/plain" } }))).kind).toBe("failed");
+  expect(plain.calls.length).toBe(2);
+});
+
+test("whose account it is comes from Google, in a session deleted whatever happens", async () => {
+  const s = service(session, { body: { status: 200, data: { sub: "g1", email: "ann@example.com" } } }, {});
+  expect(await s.api.who({ userId: "u1", accountId: "ca_1" })).toEqual({ id: "g1", email: "ann@example.com" });
+  expect(s.calls[0]?.body?.tools).toBeUndefined();
+  expect(s.calls[2]).toMatchObject({ method: "DELETE", path: "/tool_router/session/s1" });
+  const no = service(session, { body: { status: 403, data: {} } }, {});
+  expect((await failure(no.api.who({ userId: "u1", accountId: "ca_1" }))).kind).toBe("failed");
+  expect(no.calls[2]?.method).toBe("DELETE");
+});
+
+test("ending access: nothing left to end isn't a failure, a refused key is", async () => {
+  expect(await service({ body: {} }).api.revoke("ca_1")).toBe(true);
+  for (const status of [400, 404, 409]) expect(await service({ status }).api.revoke("ca_1")).toBe(false);
+  for (const status of [401, 403, 429, 500]) await failure(service({ status }).api.revoke("ca_1"));
+  await service({ status: 404 }).api.remove("ca_1");
+  await failure(service({ status: 500 }).api.remove("ca_1"));
+});
+
+test("a sign-in opens only an https address, and an account is read as the service has it", async () => {
+  const link = service({ status: 201, body: { redirect_url: "https://sign.example/1", connected_account_id: "ca_1" } });
+  expect(await link.api.link({ authConfigId: "ac_1", userId: "u1", callbackUrl: "https://hub.example/cb" })).toEqual({ url: "https://sign.example/1", accountId: "ca_1" });
+  await failure(service({ body: { redirect_url: "javascript:alert(1)", connected_account_id: "ca_1" } }).api.link({ authConfigId: "a", userId: "u", callbackUrl: "https://x" }));
+  expect(await service({ body: { user_id: "u1", status: "ACTIVE", data: { scope: "https://mail.google.com/" } } }).api.account("ca_1")).toEqual({ userId: "u1", active: true, missing: ["Calendar", "Drive", "Docs", "Sheets"] });
+  expect((await service({ body: { user_id: "u1", status: "FAILED" } }).api.account("ca_1")).active).toBe(false);
+});

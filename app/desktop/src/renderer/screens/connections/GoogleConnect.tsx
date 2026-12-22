@@ -9,15 +9,9 @@ import { useData, useDataLayer } from "../../src/data/react";
 import { Button, Field, Input, SecretInput, Text } from "../../ui";
 import { errorText, useHubCall, useRefetch } from "../settings/hub";
 import { CONNECT_STEP, KEYS_URL } from "./google";
-import googlePng from "./google.png";
 import { Problem } from "./SignIn";
 import { markOf, signInOutcome, type SignInMark } from "./signInModel";
 import c from "./connections.module.css";
-
-/** `large`: beside a title. */
-export function GoogleMark({ large = false }: { large?: boolean }) {
-  return <img src={googlePng} alt="" className={large ? c.titleMark : c.mark} data-mark="google" draggable={false} />;
-}
 
 /** A page outside the app, in the middle of a sentence. */
 function Out({ href, children }: { href: string; children: ReactNode }) {

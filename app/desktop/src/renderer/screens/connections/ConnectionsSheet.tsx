@@ -24,9 +24,9 @@ import { canConnect, lineOf, MACHINES_URL, waiting, wordOf } from "../settings/t
 import { ConnectorGroup, ConnectorView, connectorShown, useConnector } from "./AgentConnector";
 import { CustomForm } from "./CustomForm";
 import { CONNECT_STEP, GOOGLE_APPS, googleOf, googleRow, googleTestLine, googleWord, listed } from "./google";
-import { GoogleConnect, GoogleMark } from "./GoogleConnect";
+import { GoogleConnect } from "./GoogleConnect";
 import { hostOfHttps, useSignIns } from "./SignInAddress";
-import { Mark, Monogram, TailscaleMark } from "./marks";
+import { GoogleMark, Mark, Monogram, TailscaleMark } from "./marks";
 import {
   botsText,
   connectedOf,

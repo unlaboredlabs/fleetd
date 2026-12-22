@@ -91,6 +91,8 @@ export function tidy(o: McpOauth): McpOauth {
     ...(o.signedInAt != null ? { signedInAt: o.signedInAt } : {}),
     ...(o.expiresAt != null ? { expiresAt: o.expiresAt } : {}),
     ...(o.problem != null ? { problem: o.problem } : {}),
+    ...(o.account != null ? { account: o.account } : {}),
+    ...(o.missing != null && o.missing.length > 0 ? { missing: o.missing } : {}),
   };
 }
 
