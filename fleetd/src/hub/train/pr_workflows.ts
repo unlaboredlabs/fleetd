@@ -101,7 +101,7 @@ function leavesOutBranch(filter: Record<string, unknown>, branch: string): boole
 
 /**
  * Whether an event's `paths` or `paths-ignore` leaves the files out for sure; undefined when they decide and aren't
- * read. GitHub looks at the first 300 only: when none of them all passes, none of those does.
+ * read. No file at all starts nothing. GitHub looks at the first 300 only: when none of them all passes, none of those does.
  */
 function leavesOutPaths(filter: Record<string, unknown>, paths: string[] | undefined): boolean | undefined {
   const key = "paths" in filter ? "paths" : "paths-ignore";
@@ -109,7 +109,7 @@ function leavesOutPaths(filter: Record<string, unknown>, paths: string[] | undef
   const list = globs(filter[key]);
   if (list === undefined) return false;
   if (paths === undefined) return undefined;
-  return paths.length > 0 && paths.every((p) => passes(p, list) === (key === "paths-ignore"));
+  return paths.every((p) => passes(p, list) === (key === "paths-ignore"));
 }
 
 /** Whether the event `name`, with its filters, starts a run for the PR's commits; the fact that decides it when it isn't read. */

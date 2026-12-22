@@ -13,7 +13,7 @@ import * as back from "./back.ts";
 import * as batch from "./batch.ts";
 import { noCiMerged, prGaveUp, prLeft, prMerged, prNote, prRefused } from "./events.ts";
 import { type Flaky, flakyNote, type Mine, ownTests, ownText, rerunFailed } from "./flaky.ts";
-import { type BaseConfig, type BaseRules, type CheckRun, GhError, githubWhy, limitReset, type OpenPull, type Pull, READ_TRIES, type ShaRun, TRAIN_CONTEXT, TrainGitHub, batchHeads, conflicts, held as isHeld, latest, NEXT_LABEL, labelled as hasLabel, workflowRun } from "./github.ts";
+import { type BaseConfig, type BaseRules, type CheckRun, GhError, githubWhy, limitReset, type OpenPull, type Pull, QUALITY_CHECK, QUALITY_PATH, READ_TRIES, type ShaRun, TRAIN_CONTEXT, TrainGitHub, batchHeads, conflicts, held as isHeld, latest, NEXT_LABEL, labelled as hasLabel, workflowRun } from "./github.ts";
 import { limitNote, limitText } from "./budget.ts";
 import type { GhRunner } from "./gh.ts";
 import type { BenchTrain } from "./bench.ts";
@@ -315,6 +315,8 @@ export class Train {
   readonly staleHeads = new Map<string, StaleHead>();
   /** Each repo and base branch's CI config and rules, and when they were read. */
   readonly ciConfigs = new Map<string, [number, BaseConfig | Error]>();
+  /** Each base's CI config as last read, by the same key. */
+  private readonly knownConfigs = new Map<string, BaseConfig>();
   /** The workflow files at a commit (`<repo>@<sha>`), once read. */
   private readonly workflowsAt = new Map<string, [string, string][]>();
   /** Per repo, when the train last read whether CI reported on its default branch's recent commits, and whether it did. */
@@ -1434,7 +1436,8 @@ export class Train {
 
   /**
    * What `base`'s rules wait for on `sha` beyond its required checks (`Gates`): the checks among `runs` they come with,
-   * and the workflows and scans not passed there yet. A workflow passed when its newest run succeeded or was skipped.
+   * and the workflows and scans not passed there yet. A workflow passed when its newest run for each event succeeded or
+   * was skipped.
    */
   private async ruledRuns(repo: string, base: string, sha: string, runs: CheckRun[]): Promise<{ checks: CheckRun[]; missing: string[] }> {
     const gates = (await this.ciConfigOk(repo, base))?.gates;
@@ -1446,20 +1449,28 @@ export class Train {
       checks.push(...scan);
       if (scan.length === 0 || !scan.every(passed)) missing.push(`${tool} (a required scan)`);
     }
-    if (!gates || gates.runs.length === 0) return { checks, missing };
+    const quality = gates?.quality ? runs.filter((r) => r.name.startsWith(QUALITY_CHECK)) : [];
+    checks.push(...quality);
+    if (!quality.every(passed)) missing.push(QUALITY_CHECK);
+    if (!gates || (gates.runs.length === 0 && gates.quality !== "on")) return { checks, missing };
     let started: ShaRun[] = [];
     try {
       started = await this.github.shaRuns(repo, sha);
     } catch (error) {
       this.warnHourly([`train: workflow runs of ${repo}@${short(sha)} not read`], ghMessage(error), `train: workflow runs of ${repo}@${short(sha)} not read: ${ghMessage(error)}`);
     }
-    for (const { path, repository_id } of gates.runs) {
-      // The repo's own workflow file of the same path isn't the one another repo's rule asks for.
-      const its = started.filter((r) => r.path === path && (r.workflow_url?.includes("/required_workflows/") || (repository_id !== undefined && r.repository?.id === repository_id)));
-      const newest = its.filter((r) => !its.some((o) => o.workflow_id === r.workflow_id && o.id > r.id));
+    const wait = (its: ShaRun[], workflows: number, name: string) => {
+      const newest = its.filter((r) => !its.some((o) => o.workflow_id === r.workflow_id && o.event === r.event && o.id > r.id));
       checks.push(...runs.filter((r) => newest.some((n) => n.id === workflowRun(r))));
-      if (newest.length === 0 || !newest.every(passed)) missing.push(`${path} (a required workflow)`);
+      if (new Set(newest.map((r) => r.workflow_id)).size < workflows || !newest.every(passed)) missing.push(name);
+    };
+    for (const path of new Set(gates.runs.map((w) => w.path))) {
+      // GitHub starts a rule's workflow as one of its own, apart from the repo's of that path, even in the repo that
+      // has the file. A run doesn't name the repo its file is from: two repos' workflows of one path are two to wait for.
+      const its = started.filter((r) => r.path === path && r.workflow_url?.includes("/required_workflows/"));
+      wait(its, new Set(gates.runs.filter((w) => w.path === path).map((w) => w.repository_id)).size, `${path} (a required workflow)`);
     }
+    if (gates.quality === "on") wait(started.filter((r) => r.path === QUALITY_PATH), 1, "Code Quality (a required analysis)");
     return { checks, missing };
   }
 
@@ -1715,6 +1726,7 @@ export class Train {
     try {
       const ci = await this.github.ciConfig(repo, base);
       this.ciConfigs.set(key, [now, ci]);
+      this.knownConfigs.set(key, ci);
       return ci;
     } catch (error) {
       this.ciConfigs.set(key, [now, error as Error]);
@@ -1722,11 +1734,12 @@ export class Train {
     }
   }
 
+  /** `base`'s CI config; while it can't be read again, as it was last read: what it required then it still does. */
   private async ciConfigOk(repo: string, base: string): Promise<BaseConfig | undefined> {
     try {
       return await this.ciConfig(repo, base);
     } catch {
-      return undefined;
+      return this.knownConfigs.get(`${repo}\u0000${base}`);
     }
   }
 

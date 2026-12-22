@@ -1,6 +1,7 @@
 // The train never sits on a PR: one no CI runs on merges on its review alone, judged from the repo's own workflows and
 // rules, and one that gets the `hold` label gives its place to the next at once.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { QUALITY_PATH } from "../src/hub/train/github.ts";
 import { GAINED_CI, HELD } from "../src/hub/train/notes.ts";
 import { type PrFacts, prHasWorkflow, type Reads, runsOnPr } from "../src/hub/train/pr_workflows.ts";
 import { httpError, Kit, REPO } from "./train_kit.ts";
@@ -212,7 +213,7 @@ test("a workflow the organization requires is CI, though nothing reported yet an
 const ORG = ".github/workflows/org.yml";
 const orgRule = { type: "workflows", parameters: { workflows: [{ repository_id: 123, path: ORG, ref: "refs/heads/main" }] } };
 /** Workflow run `id` of the organization's required workflow, as GitHub lists it on a commit. */
-const orgRun = (id: number, more: object = {}) => ({ id, event: "pull_request", workflow_id: 7, path: ORG, workflow_url: `https://api.github.com/repos/${REPO}/actions/required_workflows/7`, status: "completed", conclusion: "success", repository: { id: 1 }, ...more });
+const orgRun = (id: number, more: object = {}) => ({ id, event: "pull_request", workflow_id: 7, path: ORG, workflow_url: `https://api.github.com/repos/${REPO}/actions/required_workflows/7`, status: "completed", conclusion: "success", ...more });
 
 /** PR 2 through one pass, another app's check green on it, in a repo whose base has `rule`: what merged. */
 async function besideAGreenApp(rule: object, more: (k: Kit) => void): Promise<string[]> {
@@ -236,6 +237,67 @@ test("a workflow the organization requires must pass itself: another app's green
   expect(await merged(orgRun(5), orgRun(6, { conclusion: "failure" }))).toBe(false);
   expect(await merged(orgRun(5, { conclusion: "failure" }), orgRun(6))).toBe(true);
   expect(await merged(orgRun(5, { conclusion: "skipped" }))).toBe(true);
+});
+
+test("a required workflow is told from the repo's own run of that file, and from another repo's of the same path", async () => {
+  const ordinary = { workflow_id: 8, workflow_url: `https://api.github.com/repos/${REPO}/actions/workflows/8` };
+  const from = (...ids: number[]) => ({ type: "workflows", parameters: { workflows: ids.map((repository_id) => ({ repository_id, path: ORG })) } });
+  const merged = async (rule: object, ...runs: object[]) => (await besideAGreenApp(rule, (k) => (k.gh.shaRuns = () => runs))).length === 1;
+  expect(await merged(from(1), orgRun(5, { ...ordinary, event: "push" }))).toBe(false);
+  expect(await merged(from(1), orgRun(5, { ...ordinary, event: "push" }), orgRun(6))).toBe(true);
+  expect(await merged(from(123, 456), orgRun(5))).toBe(false);
+  expect(await merged(from(123, 456), orgRun(5), orgRun(6, { workflow_id: 9 }))).toBe(true);
+  // A rule listed twice, by two rulesets, is one workflow; its run for each event counts.
+  expect(await merged(from(123, 123), orgRun(5))).toBe(true);
+  expect(await merged(from(123), orgRun(5, { status: "in_progress", conclusion: null }), orgRun(6, { event: "pull_request_target" }))).toBe(false);
+});
+
+test("Code Quality, where the repo has it on and a rule requires it, must have finished on the head; off, the rule asks nothing", async () => {
+  const rule = { type: "code_quality", parameters: { severity: "errors" } };
+  const run = (more: object = {}) => ({ id: 9, event: "dynamic", workflow_id: 3, path: QUALITY_PATH, status: "completed", conclusion: "success", ...more });
+  const merged = async (state: string | undefined, ...runs: object[]) => {
+    const out = await besideAGreenApp(rule, (k) => {
+      k.trainFile(["unrelated"]);
+      if (state) k.gh.moreWorkflows = [{ name: "CodeQL", path: QUALITY_PATH, state }];
+      k.gh.shaRuns = () => runs;
+    });
+    return out.length === 1;
+  };
+  expect([await merged("active"), await merged("active", run({ status: "in_progress", conclusion: null })), await merged("active", run())]).toEqual([false, false, true]);
+  expect([await merged(undefined), await merged("disabled_manually")]).toEqual([true, true]);
+  // The check GitHub's docs name, should it show.
+  const shown = (over: object) => besideAGreenApp(rule, (k) => {
+    k.trainFile(["unrelated"]);
+    k.gh.runs = () => [check({ name: "unrelated" }), check({ id: 2, name: "CodeQL - Code Quality", app: { slug: "github-advanced-security" }, ...over })];
+  });
+  expect([await shown({ status: "in_progress", conclusion: null }), await shown({})]).toEqual([[], ["merge #2"]]);
+});
+
+test("a Code Quality rule in a repo with it off isn't CI: a PR no workflow runs on merges on its review", async () => {
+  const k = deployOnly();
+  k.gh.moreRules = [{ type: "code_quality", parameters: { severity: "all" } }];
+  k.pr(2, "feature/doc", DOC);
+  await k.enqueue(2);
+  const at = k.clock.ms;
+  await k.train.step(REPO);
+  expect(merges(k)).toEqual(["merge #2"]);
+  expect(k.clock.ms - at).toBeLessThan(60_000);
+});
+
+test("a workflow known to be required stays so while the base's rules can't be read again", async () => {
+  const k = deployOnly({ ciTimeoutMs: 20 * 60_000, pollIntervalMs: 15_000 });
+  k.gh.moreRules = [orgRule];
+  k.gh.runs = () => [check({ name: "unrelated", app: { slug: "other-app" } })];
+  k.pr(2, "feature/doc", DOC);
+  await k.enqueue(2);
+  const start = k.clock.ms;
+  k.gh.shaRuns = () => {
+    k.gh.unreadable = ["rules"];
+    return k.clock.ms - start < 15 * 60_000 ? [] : [orgRun(5)];
+  };
+  await k.train.step(REPO);
+  expect(merges(k)).toEqual(["merge #2"]);
+  expect(k.clock.ms - start).toBeGreaterThanOrEqual(15 * 60_000);
 });
 
 test("the organization's workflow starting late: the PR merges once it passed, not before", async () => {
@@ -262,6 +324,16 @@ test("a scan the base's rules require must have reported", async () => {
 test("a rebase over a docs change pushes only the docs: a workflow on pushes to src doesn't start for the PR's own file", async () => {
   const k = kit();
   await onReviewAlone(k, "{push: {paths: ['src/**']}}", { "src/a.ts": "a\n" }, () => k.commitMain({ "docs/latest.md": "latest\n" }));
+  expect(k.gh.log).toContain("rebase #2");
+});
+
+test("a rebase over a change and its revert pushes no file: a workflow on pushes to some paths doesn't start", async () => {
+  const k = kit();
+  k.commitMain({ "docs/base.md": "old\n" });
+  await onReviewAlone(k, "{push: {paths: ['src/**']}}", DOC, () => {
+    k.commitMain({ "docs/base.md": "new\n" });
+    k.commitMain({ "docs/base.md": "old\n" });
+  });
   expect(k.gh.log).toContain("rebase #2");
 });
 

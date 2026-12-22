@@ -130,6 +130,8 @@ export class FakeGh implements GhRunner {
   required: string[] = [];
   /** Main's other rules, as its rulesets give them. */
   moreRules: unknown[] = [];
+  /** Workflows listed beside the repo's CI, as `dynamic/…` ones of GitHub's own. */
+  moreWorkflows: { name: string; path: string; state: string }[] = [];
   /** The workflow runs GitHub lists on a commit, beside `runEvents`. */
   shaRuns: (sha: string) => unknown[] = () => [];
   /** The state of the workflow `.github/workflows/ci.yml` in the repo's Actions settings. */
@@ -645,7 +647,7 @@ export class FakeGh implements GhRunner {
       return ok(
         this.noCi
           ? { total_count: 1, workflows: [{ name: "Dependabot Updates", path: "dynamic/dependabot/dependabot-updates", state: "active" }] }
-          : { total_count: 1, workflows: [{ name: "CI", path: ".github/workflows/ci.yml", state: this.workflowState }] },
+          : { total_count: 1 + this.moreWorkflows.length, workflows: [{ name: "CI", path: ".github/workflows/ci.yml", state: this.workflowState }, ...this.moreWorkflows] },
       );
     }
     if (a === "actions" && b === "runs" && q("head_sha") !== undefined) {

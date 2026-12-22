@@ -323,8 +323,14 @@ export function ciFromAnswers(workflows: unknown, branch: unknown, rules: unknow
 /** The rules that hold a merge until something no `required_status_checks` names has run on its head: an organization's required workflow, a scan. */
 const RUN_RULES = ["workflows", "code_scanning", "code_quality"];
 
-/** What a base's `RUN_RULES` wait for: the workflow files, each with its own repo's id, and the scanning tools; `ruled`: there is such a rule. */
-export type Gates = { ruled: boolean; runs: { path: string; repository_id?: number }[]; scans: string[] };
+/** GitHub's own workflow that analyses a PR for Code Quality, listed among a repo's once that is enabled there. */
+export const QUALITY_PATH = "dynamic/github-code-quality/codeql";
+
+/** The check it shows on a PR, by GitHub's docs, alone or before ` / <its job>`; on PRs seen, only its workflow run tells. */
+export const QUALITY_CHECK = "CodeQL - Code Quality";
+
+/** What a base's `RUN_RULES` wait for: the workflow files, each with its own repo's id, the scanning tools and Code Quality's analysis, `off` where the repo hasn't enabled it; `ruled`: any it waits for. */
+export type Gates = { ruled: boolean; runs: { path: string; repository_id?: number }[]; scans: string[]; quality?: "on" | "off" };
 
 /** The workflow files switched off in the repo's Actions settings, by path, and what the base's rules wait for that they don't name as checks. */
 export function gatesFromAnswers(workflows: unknown, rules: unknown): { disabled: string[]; gates: Gates } {
@@ -334,7 +340,12 @@ export function gatesFromAnswers(workflows: unknown, rules: unknown): { disabled
   const listed = (key: string) => gating.flatMap((r) => (Array.isArray(r.parameters?.[key]) ? (r.parameters[key] as Record<string, any>[]) : []));
   const runs = listed("workflows").filter((w) => typeof w.path === "string") as Gates["runs"];
   const scans = listed("code_scanning_tools").map((t) => t.tool).filter((t): t is string => typeof t === "string");
-  return { disabled, gates: { ruled: gating.length > 0, runs, scans: [...new Set(scans)] } };
+  // "If Code Quality isn't enabled on the repository, this rule has no effect" (GitHub's REST schema): enabled, its
+  // workflow is listed. A list cut short doesn't tell.
+  const listing = workflows as { total_count?: unknown; workflows?: Record<string, unknown>[] } | null;
+  const enabled = listing?.workflows?.some((w) => w.path === QUALITY_PATH && w.state === "active") || Number(listing?.total_count) > (listing?.workflows?.length ?? 0);
+  const quality = !gating.some((r) => r.type === "code_quality") ? undefined : enabled ? "on" : "off";
+  return { disabled, gates: { ruled: quality === "on" || gating.some((r) => r.type !== "code_quality"), runs, scans: [...new Set(scans)], quality } };
 }
 
 /** A workflow run on a commit; one that a rule of the organization requires has `required_workflows` in its `workflow_url`. */
@@ -347,7 +358,6 @@ export type ShaRun = {
   workflow_url?: string;
   status?: string;
   conclusion?: string | null;
-  repository?: { id?: number };
 };
 
 /** How GitHub merges a PR. */
