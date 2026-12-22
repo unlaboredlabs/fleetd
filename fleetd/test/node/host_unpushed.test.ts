@@ -43,7 +43,7 @@ function git(cwd: string, ...args: string[]): string {
 }
 
 /** Creates a bare origin and a writer worktree on `branch` already pushed once (simulating an open PR). */
-function makeWriterRepo(branch = "fleetd/T10581-fix") {
+function makeWriterRepo(branch = "fleetd/T10581-fix", tail = "") {
   const root = tempDir();
   const bare = join(root, "origin.git");
   const mainRepo = join(root, "repo");
@@ -91,13 +91,13 @@ echo "check.sh: pushable $tree"
 `,
   );
   chmodSync(join(mainRepo, "scripts", "check.sh"), 0o755);
-  writeFileSync(join(mainRepo, "file.txt"), "initial\n");
+  writeFileSync(join(mainRepo, "file.txt"), "initial\n" + tail);
   git(mainRepo, "add", "-A");
   git(mainRepo, "commit", "-m", "initial");
   git(mainRepo, "push", "-u", "origin", "main");
 
   git(mainRepo, "worktree", "add", "--no-track", "-b", branch, wt, "origin/main");
-  writeFileSync(join(wt, "file.txt"), "pr-round-1\n");
+  writeFileSync(join(wt, "file.txt"), "pr-round-1\n" + tail);
   git(wt, "add", "file.txt");
   git(wt, "commit", "-m", "PR commit 1");
   git(wt, "push", "-u", "origin", branch);
@@ -222,6 +222,61 @@ rl.on("line", (line) => {
     );
     expect(git(wtPath, "rev-parse", "HEAD")).toBe(git(wtPath, "rev-parse", `origin/${repo.branch}`));
   }, 25_000);
+
+  test.each([
+    "one commit", "two commits", "same file", "nearby edits", "pruned branch", "pruned squash",
+    "partial revert", "pruned partial revert",
+  ])("only new work needs a push after a train merge (%s)", (scenario) => {
+    const sameFile = scenario === "same file" || scenario === "nearby edits";
+    const { root, bare, wt, branch } = makeWriterRepo(undefined, sameFile ? "2\n3\n4\n5\n6\nend\n" : "");
+    const partialRevert = scenario.endsWith("partial revert");
+    const count = scenario === "two commits" || scenario === "pruned squash" || partialRevert ? 2 : 1;
+    const input = { cwd: wt, sessionStartHead: git(wt, "rev-parse", "origin/main"), sessionPid: process.pid, marker: "m" };
+    if (count === 2) {
+      writeFileSync(join(wt, partialRevert ? "second.txt" : "file.txt"), "pr-round-2\n");
+      git(wt, "add", "-A");
+      git(wt, "commit", "-m", "PR commit 2");
+      git(wt, "push", "origin", branch);
+    }
+
+    const train = join(root, "train");
+    git(root, "clone", bare, train);
+    if (scenario === "nearby edits") writeFileSync(join(train, "file.txt"), "initial\n2\nanother PR\n4\n5\n6\nend\n");
+    else if (sameFile) writeFileSync(join(train, "file.txt"), "initial\n2\n3\n4\n5\n6\nanother PR\n");
+    else writeFileSync(join(train, "other.txt"), "another PR\n");
+    git(train, "add", "-A");
+    git(train, "commit", "-m", "Advance main");
+    git(train, "switch", branch);
+    git(train, "rebase", "main");
+    git(train, "push", "--force-with-lease", "origin", branch);
+    git(train, "switch", "main");
+    git(train, "merge", "--squash", branch);
+    git(train, "commit", "-m", "Land PR");
+    git(train, "push", "origin", "main");
+
+    // The writer still has the original commit. Its tracking refs now see the rebase and the squash.
+    if (scenario.startsWith("pruned")) git(train, "push", "origin", "--delete", branch);
+    git(wt, "fetch", "--prune", "origin");
+    expect(git(wt, "rev-list", "--count", "HEAD", "--not", "--remotes=origin")).toBe(String(count));
+    expect(inspectUnpushed(input)).toBeUndefined();
+
+    if (partialRevert) {
+      git(wt, "revert", "--no-edit", "HEAD");
+      expect(git(wt, "diff", "--name-status", "origin/main", "HEAD", "--", "second.txt")).toBe("D\tsecond.txt");
+    } else {
+      // Reverting the landed edit is also new work, even though it restores the common base.
+      writeFileSync(join(wt, "file.txt"), scenario === "pruned squash" ? "initial\n" : "follow-up\n");
+      git(wt, "commit", "-am", "Work after merge");
+    }
+    expect(inspectUnpushed(input)).toMatchObject({ kind: "unpushed", ahead: 1 });
+  });
+
+  test("a never-pushed edit to the whitespace in a pushed commit still needs a push", () => {
+    const { wt } = makeWriterRepo();
+    writeFileSync(join(wt, "file.txt"), "  pr-round-1\n");
+    git(wt, "commit", "-a", "--amend", "--no-edit");
+    expect(inspectUnpushed({ cwd: wt, sessionPid: process.pid, marker: "m" })).toMatchObject({ kind: "unpushed", ahead: 1 });
+  });
 
   test("takeover writer pushing HEAD to a differently-named PR branch is not treated as unpushed", () => {
     const repo = makeWriterRepo("fleetd/T100-original");
