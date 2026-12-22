@@ -60,7 +60,7 @@ export function mayConnect(caller: AgentKeyInfo, server: McpServer | undefined):
   throw new ToolError(
     "forbidden",
     `${server.name} was connected for the team by someone else: only they or an admin change or disconnect it.`,
-    "Ask them or an admin. You can still sign in to it again with Sign in.",
+    server.provider !== undefined ? "Ask them or an admin." : "Ask them or an admin. You can still sign in to it again with Sign in.",
   );
 }
 

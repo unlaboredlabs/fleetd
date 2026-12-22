@@ -50,7 +50,7 @@ export type Row = {
   refresh?: Uint8Array;
 };
 
-export const projectOfRow = (row: Row): ProjectRef | undefined =>
+export const projectOfRow = (row: Pick<Row, "scope">): ProjectRef | undefined =>
   row.scope.kind === "project" ? { machineId: row.scope.machineId, projectId: row.scope.projectId } : undefined;
 
 export const clientText = (c: Client) => ({

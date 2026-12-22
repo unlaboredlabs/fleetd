@@ -23,6 +23,7 @@ import { register as r15 } from "../leads/tools.ts";
 import { register as r16 } from "../ledger/tools.ts";
 import { register as r17 } from "../machine_roles/tools.ts";
 import { register as r18 } from "../machine_setup/tools.ts";
+import { register as rGoogle } from "../google/calls.ts";
 import { register as r19 } from "../mcp_oauth/tools.ts";
 import { register as r20 } from "../mcp_servers/tools.ts";
 import { register as rTailnet } from "../tailnet/tools.ts";
@@ -83,6 +84,7 @@ export function registerAll(tools: Registry): void {
   r16(tools); // hub/ledger
   r17(tools); // hub/machine_roles
   r18(tools); // hub/machine_setup
+  rGoogle(tools); // hub/google
   r19(tools); // hub/mcp_oauth
   r20(tools); // hub/mcp_servers
   rTailnet(tools); // hub/tailnet

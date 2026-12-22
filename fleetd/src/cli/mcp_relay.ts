@@ -7,11 +7,12 @@
 // call is answered in words the agent can act on, and the server stays connected for the next one. The token is
 // never written anywhere: not to the config, stdout, stderr or a log.
 import { Masker } from "../node/mask.ts";
+import { GOOGLE_TOOLS } from "../hub/google/tools.ts";
 import { VERSION } from "../shared/version.ts";
 import { sendToNode } from "./agent_mcp/socket.ts";
 
 type Json = Record<string, unknown>;
-type Headers_ = { transport: { type: string; url?: string }; headers: Record<string, string>; fingerprint: string; signsIn?: boolean; viaHub?: boolean };
+type Headers_ = { transport: { type: string; url?: string }; headers: Record<string, string>; fingerprint: string; signsIn?: boolean; provider?: string; viaHub?: boolean };
 /** The node's answer to `mcp_header` and `mcp_renew`. */
 type NodeAnswer = Headers_ | { refused: string; signedOut: boolean };
 /** The node's answer to `mcp_fetch`: a tailnet server's answer through the hub's Tailscale route, read to its end. */
@@ -23,6 +24,8 @@ class Failed extends Error {}
 /** How long one request may take, through to its answer's end. */
 export const REQUEST_TIMEOUT_MS = 10 * 60_000;
 const NODE_TIMEOUT_MS = 70_000;
+/** Past the node's own wait for the hub (node/actions/mcp_relay.ts GOOGLE_WAIT_MS). */
+const GOOGLE_TIMEOUT_MS = 250_000;
 const PROTOCOL_VERSION = "2025-06-18";
 /** The id of an `initialize` the relay sends again itself, for a session the server forgot: its answer isn't claude's. */
 const REPLAY_ID = "fleetd-relay-initialize";
@@ -30,7 +33,7 @@ const USAGE = "usage: fleetd mcp-relay --server <name>";
 
 export type RelayDeps = {
   /** One `browser_call` to the node for this session: the call's result, or (thrown) why the node couldn't be asked. */
-  node: (call: Json) => Promise<Json>;
+  node: (call: Json, timeoutMs?: number) => Promise<Json>;
   fetch: (url: string, init: RequestInit) => Promise<Response>;
   /** One line to claude. */
   write: (line: string) => Promise<void>;
@@ -208,6 +211,7 @@ export class Relay {
 
   async #deliver(m: Json): Promise<void> {
     const h = await this.#current();
+    if (h.provider !== undefined) return this.#provided(m);
     const url = h.transport.url ?? "";
     if (h.transport.type === "sse") return this.#viaSse(url, m);
     for (let replayed = false; ; replayed = true) {
@@ -221,6 +225,30 @@ export class Relay {
       }
       return this.#take(response);
     }
+  }
+
+  /** A message to a connection the hub reaches: the relay is its server, with fleetd's fixed tools, and hands each
+   * call to the hub, which decides whether it may run. */
+  async #provided(m: Json): Promise<void> {
+    if (!isRequest(m)) return;
+    const params = (m.params ?? {}) as Json;
+    const result = (r: Json) => this.#emit({ jsonrpc: "2.0", id: m.id, result: r });
+    if (m.method === "initialize") {
+      return result({ protocolVersion: params.protocolVersion ?? PROTOCOL_VERSION, capabilities: { tools: {} }, serverInfo: { name: this.name, version: VERSION } });
+    }
+    if (m.method === "ping") return result({});
+    if (m.method === "tools/list") return result({ tools: GOOGLE_TOOLS });
+    if (m.method !== "tools/call") return this.#emit({ jsonrpc: "2.0", id: m.id, error: { code: -32601, message: `${this.name} has no ${String(m.method)}` } });
+    const tool = String(params.name);
+    let answer: Json;
+    try {
+      answer = await this.deps.node({ op: "google_tool", server: this.name, tool, arguments: params.arguments ?? {} }, GOOGLE_TIMEOUT_MS);
+    } catch (why) {
+      // Cut before its answer: a read is safe to make again, anything else may have gone through.
+      const unsure = GOOGLE_TOOLS.find((t) => t.name === tool)?.annotations.readOnlyHint === true ? "Try again in a minute." : "This may or may not have been done. Look in Google before you try it again.";
+      throw new Failed(`${this.name} didn't answer (${trim(String(why))}). ${unsure}`);
+    }
+    return result({ content: answer.content, ...(answer.isError === true ? { isError: true } : {}) });
   }
 
   async #reinitialize(url: string): Promise<void> {
@@ -412,9 +440,9 @@ export async function mcpRelay(argv: string[]): Promise<number> {
   const thread = process.env.FLEETD_THREAD_ID;
   const out = Bun.stdout.writer();
   const relay = new Relay(name, {
-    node: async (call) => {
+    node: async (call, timeoutMs = NODE_TIMEOUT_MS) => {
       const frame = { t: "browser_call", id: `relay-${process.pid}`, cwd: process.cwd(), call, ...(thread ? { threadId: thread } : {}) };
-      const answer = await sendToNode(sock, frame, NODE_TIMEOUT_MS);
+      const answer = await sendToNode(sock, frame, timeoutMs);
       if (answer.error) throw String((answer.error as Json).message ?? "the node refused");
       return answer.result as Json;
     },

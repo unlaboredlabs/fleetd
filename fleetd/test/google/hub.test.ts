@@ -1,0 +1,467 @@
+// The Google connection on a self-hosted hub, against a stand-in for Composio that keeps connections as the service
+// does: the workspace's key, a sign-in and what can become of it, who may use the connection and change it, a send held
+// for its approval, and a disconnect that ends everything. No test reaches the network.
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { leadWakes, type Trigger } from "../../src/hub/api/leads.ts";
+import type { Caller } from "../../src/hub/api/registry.ts";
+import { approvals } from "../../src/hub/approvals/index.ts";
+import { checksDone, onThreadEvent } from "../../src/hub/approvals/permissions.ts";
+import { GOOGLE_SCOPES } from "../../src/hub/google/composio.ts";
+import { googleServer, type Http, tidyGoogle } from "../../src/hub/google/index.ts";
+import { start } from "../../src/hub/google/loops.ts";
+import { googleRecord } from "../../src/hub/google/store.ts";
+import { leadCalls } from "../../src/hub/lead_calls/index.ts";
+import type { NodePort } from "../../src/hub/link/node_port.ts";
+import { mcpServers } from "../../src/hub/mcp_servers/index.ts";
+import { people } from "../../src/hub/people/store.ts";
+import { projectHooks } from "../../src/hub/project_lead/hooks.ts";
+import type { McpServer, McpServersGetOutput, McpTestResult, ProjectRef } from "../../src/shared/contracts.ts";
+import { refusal } from "../people-kit.ts";
+import { M, OTHER, PROJECT, type VaultHub, vaultHub } from "../vault-kit.ts";
+
+const KEY = "ak_planted_composio_key";
+const HUB_URL = "https://hub.example";
+type Json = Record<string, unknown>;
+type Account = { user: string; status: string; scope: string; sub: string; email: string };
+
+/** Composio as the connection uses it. A person at Google's page is `signIn`. */
+function standIn() {
+  const s = {
+    keys: new Set([KEY]),
+    accounts: new Map<string, Account>(),
+    /** Google accounts whose access was ended. */
+    ended: [] as string[],
+    removed: [] as string[],
+    ran: [] as { tool: string; arguments: Json; user: string; account: string }[],
+    sessions: new Map<string, { user: string; account: string }>(),
+    callback: "",
+    down: false,
+    answer: undefined as { status: number; body: Json } | undefined,
+    n: 0,
+  };
+  const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+  const http: Http = async (url, init) => {
+    if (s.down) throw new Error("no route");
+    if (!s.keys.has(new Headers(init?.headers).get("x-api-key") ?? "")) return reply({ error: { message: "Invalid API key" } }, 401);
+    const at = new URL(url);
+    const path = at.pathname.replace("/api/v3.1", "");
+    const method = init?.method ?? "GET";
+    const body = typeof init?.body === "string" ? (JSON.parse(init.body) as Json) : {};
+    if (path === "/auth_configs" && method === "GET") return reply({ items: [] });
+    if (path === "/auth_configs") return reply({ auth_config: { id: "ac_made" } }, 201);
+    if (path === "/auth_configs/ac_own") return reply({ toolkit: { slug: "googlesuper" } });
+    if (path.startsWith("/auth_configs/")) return reply({ error: { message: "Auth config not found" } }, 404);
+    if (path === "/connected_accounts/link") {
+      const id = `ca_${++s.n}`;
+      s.accounts.set(id, { user: String(body.user_id), status: "INITIATED", scope: "", sub: "", email: "" });
+      s.callback = String(body.callback_url);
+      return reply({ redirect_url: `https://connect.example/${id}`, connected_account_id: id }, 201);
+    }
+    const account = /^\/connected_accounts\/([^/]+)(\/revoke)?$/.exec(path);
+    if (account) {
+      const [, id, revoke] = account as unknown as [string, string, string | undefined];
+      const a = s.accounts.get(id);
+      if (!a) return reply({ error: { message: "Connected account not found" } }, 404);
+      if (method === "GET") return reply({ id, user_id: a.user, status: a.status, data: { scope: a.scope } });
+      if (revoke) s.ended.push(a.sub);
+      else {
+        s.accounts.delete(id);
+        s.removed.push(id);
+      }
+      return reply({ success: true });
+    }
+    if (path === "/tool_router/session") {
+      const session = `sess_${++s.n}`;
+      s.sessions.set(session, { user: String(body.user_id), account: (body.connected_accounts as { googlesuper: string[] }).googlesuper[0]! });
+      return reply({ session_id: session }, 201);
+    }
+    const run = /^\/tool_router\/session\/([^/]+)(\/.*)?$/.exec(path);
+    const held = run ? s.sessions.get(run[1]!) : undefined;
+    if (!held) return reply({ error: { message: "Session not found" } }, 404);
+    if (method === "DELETE") return reply({});
+    const a = s.accounts.get(held.account);
+    if (a?.status !== "ACTIVE" || a.user !== held.user) return reply({ error: { code: 4302, message: `No active connection for ${held.user}` } }, 400);
+    if (run![2] === "/proxy_execute") return reply({ status: 200, data: { sub: a.sub, email: a.email } });
+    if (s.answer) return reply(s.answer.body, s.answer.status);
+    s.ran.push({ tool: String(body.tool_slug), arguments: body.arguments as Json, ...held });
+    return reply({ result_type: "completed", data: { id: "m1", plain_text: "Hello from Google" }, error: null });
+  };
+  /** The person ticks `scope` at Google and signs in to the account that opened last. */
+  const signIn = (email = "ann@example.com", scope = GOOGLE_SCOPES.join(" ")) => {
+    const [id, a] = [...s.accounts].at(-1)!;
+    s.accounts.set(id, { ...a, status: "ACTIVE", scope, email, sub: `sub-${email}` });
+    return id;
+  };
+  return Object.assign(s, { http, signIn });
+}
+
+let k: VaultHub;
+let service: ReturnType<typeof standIn>;
+let answers: { requestId: string; behavior: string }[];
+let wakes: { r: ProjectRef; t: Trigger }[];
+let logged: string[];
+let spies: { mockRestore(): void }[];
+
+beforeEach(() => {
+  k = vaultHub();
+  service = standIn();
+  k.hub.area("google_http", () => service.http);
+  answers = [];
+  const port = k.hub.peek<NodePort>("node_port")!;
+  const before = port.call.bind(port);
+  port.call = async (m, operation, call, waitMs) => {
+    if (call.op !== "answer") return before(m, operation, call, waitMs);
+    answers.push({ requestId: String(call.requestId), behavior: (call.decision as { behavior: string }).behavior });
+    return { kind: "done" };
+  };
+  const db = k.hub.db.conn;
+  for (const [r, lead, task, n] of [[PROJECT, "lead-1", "task-1", 1], [OTHER, "lead-2", "task-2", 2]] as const) {
+    db.query("INSERT INTO leads (machine_id, project_id, thread_id, started_at, session_generation) VALUES (?, ?, ?, '', 1)").run(r.machineId, r.projectId, lead);
+    db.query("INSERT INTO tasks (n, machine_id, project_id, workstream_id, state, thread_id, data) VALUES (?, ?, ?, 'W1', 'running', ?, ?)").run(n, r.machineId, r.projectId, task, JSON.stringify({ taskId: `T${n}`, projectRef: r }));
+  }
+  wakes = [];
+  leadWakes(k.hub).trigger = (r, t) => void wakes.push({ r, t });
+  k.hub.area("project_hooks", () => projectHooks(k.hub));
+  logged = [];
+  spies = (["log", "warn", "error"] as const).map((how) => spyOn(console, how).mockImplementation((...a: unknown[]) => void logged.push(a.map(String).join(" "))));
+  start(k.hub);
+});
+afterEach(() => {
+  for (const s of spies) s.mockRestore();
+  k.done();
+});
+
+const settle = () => new Promise<void>((r) => setTimeout(r, 5));
+const saveKey = (key = KEY, extra: Json = {}, by: Caller = k.ownerDevice) => k.call<{ ok: boolean }>(by, "google_key_set", { sealed: k.sealToHub({ key }), ...extra });
+const open = (by: Caller = k.ownerDevice) => k.call<{ url: string }>(by, "google_connect", { hubUrl: HUB_URL });
+/** The person's browser, back from Google's page. */
+async function back(url = service.callback) {
+  const { googleCallback } = await import("../../src/hub/google/callback.ts");
+  const res = (await googleCallback(new Request(url), { hub: k.hub } as never))!;
+  return { status: res.status, text: await res.text() };
+}
+async function connected(by: Caller = k.ownerDevice, email?: string, scope?: string) {
+  if (googleRecord(k.hub).authConfigId === undefined) await saveKey();
+  await open(by);
+  const id = service.signIn(email, scope);
+  const page = await back();
+  expect(page.status).toBe(200);
+  await settle();
+  return id;
+}
+const row = () => googleServer(k.hub);
+const seen = () => k.call<McpServersGetOutput>(k.ownerDevice, "mcp_servers_get", {});
+const change = (input: Json, by: Caller = k.ownerDevice) => {
+  const { scope, name, enabled, roles, transport } = row()!;
+  return k.call<{ server: McpServer }>(by, "mcp_server_set", { scope, name, enabled, roles, transport, env: [], headers: [], ...input });
+};
+const remove = (by: Caller = k.ownerDevice) => k.call(by, "mcp_server_remove", { scope: { kind: "global" }, name: "google" });
+const mode = (m: "ask" | "yolo", r = PROJECT) => k.call(k.ownerDevice, "project_approvals_set", { ...r, mode: m });
+/** One call of an agent's, as its node passes it on. */
+async function use(threadId: string, tool: string, args: Json): Promise<{ text: string; isError: boolean }> {
+  const frame = await leadCalls(k.hub).answer(M, { id: "c1", threadId, cwd: "/", call: { op: "google_tool", server: "google", tool, arguments: args } as never });
+  if ("error" in frame && frame.error) return { text: frame.error.message, isError: true };
+  const r = (frame as unknown as { result: { content: { text: string }[]; isError?: boolean } }).result;
+  return { text: r.content[0]!.text, isError: r.isError === true };
+}
+const READ = ["docs_read", { document: "d1" }] as const;
+const MAIL = { to: ["bo@example.com"], subject: "Hi", body: "Lunch?" };
+const names = (r: ProjectRef) => mcpServers(k.hub).sessionConfig(r).servers.map((s) => s.name);
+/** The prompt `tool` raises in `threadId`'s session: the card it became, if any. */
+async function prompt(requestId: string, tool: string, input: Json, threadId = "lead-1") {
+  const a = approvals(k.hub);
+  const data = { permission: { requestId, toolName: `mcp__google__${tool}`, summary: "", input } };
+  await onThreadEvent(a, { seq: 1, at: new Date(k.clock.now()).toISOString(), type: "thread.waiting", machineId: M, projectId: "p1", threadId, summary: "", data });
+  await checksDone(a);
+  return a.listQuiet({ kind: "approval" }).find((q) => q.permission?.requestId === requestId);
+}
+
+test("the workspace's key: asked for, tried before it is kept, and only an owner's or admin's to set", async () => {
+  expect((await seen()).google).toEqual({ available: true, needsKey: true });
+  expect((await refusal(open())).message).toContain("Composio key first");
+  expect((await refusal(saveKey("ak_wrong_key"))).message).toBe("Composio didn't accept the key.");
+  expect((await seen()).google?.needsKey).toBe(true);
+  expect((await refusal(saveKey(KEY, {}, k.memberDevice))).code).toBe("forbidden");
+  expect((await refusal(k.call(k.ownerDevice, "google_key_set", { sealed: Buffer.from("not sealed to it").toString("base64") }))).message).toContain("wasn't sealed");
+  expect(await saveKey(`  ${KEY}\n`)).toMatchObject({ ok: true });
+  expect((await seen()).google).toEqual({ available: true, needsKey: false });
+  expect(googleRecord(k.hub).authConfigId).toBe("ac_made");
+  // An auth config of the workspace's own, and one that isn't there.
+  expect((await refusal(saveKey(KEY, { authConfigId: "ac_none" }))).message).toContain("no such auth config");
+  await saveKey(KEY, { authConfigId: "ac_own" });
+  expect(googleRecord(k.hub).authConfigId).toBe("ac_own");
+  // A wrong key later changes nothing.
+  await refusal(saveKey("ak_wrong_key"));
+  expect((await seen()).google?.needsKey).toBe(false);
+});
+
+test("a sign-in: waiting, then connected with its address and its provider, for every bot", async () => {
+  await saveKey();
+  expect((await open()).url).toBe("https://connect.example/ca_1");
+  expect(service.callback).toStartWith(`${HUB_URL}/oauth/google?state=`);
+  expect(row()).toMatchObject({ provider: "composio", oauth: { status: "signed_out", signingIn: true } });
+  // No agent gets it, or can use it, before it is signed in.
+  expect(names(PROJECT)).toEqual([]);
+  expect((await use("lead-1", ...READ)).isError).toBe(true);
+  service.signIn();
+  const page = await back();
+  expect(page.text).toContain("Google is connected");
+  const s = (await seen()).global[0]!;
+  expect(s).toMatchObject({ name: "google", provider: "composio", connectedBy: k.owner.personId, oauth: { status: "connected", account: "ann@example.com", signingIn: false } });
+  expect(s.oauth?.missing).toBeUndefined();
+  expect([names(PROJECT), names(OTHER)]).toEqual([["google"], ["google"]]);
+  expect(await use("lead-1", ...READ)).toEqual({ text: expect.stringContaining("Hello from Google"), isError: false });
+  expect((await use("task-1", ...READ)).isError).toBe(false);
+  // The same link again is a used one, and changes nothing.
+  expect(await back()).toMatchObject({ status: 400, text: expect.stringContaining("already used") });
+  expect(row()?.oauth?.status).toBe("connected");
+});
+
+test("a sign-in cancelled, left open or given nothing says so and can be tried again", async () => {
+  await saveKey();
+  await open();
+  expect(await back()).toMatchObject({ status: 400, text: expect.stringContaining("cancelled") });
+  expect(row()?.oauth).toMatchObject({ status: "signed_out", signingIn: false, problem: expect.stringContaining("Try again") });
+  await settle();
+  // Nothing to end at Google; the service's half-made connection goes.
+  expect([service.removed, service.ended]).toEqual([["ca_1"], []]);
+
+  // Nobody owns one no one finished: a member may begin it anew.
+  await open(k.memberDevice);
+  service.signIn("ann@example.com", "openid https://www.googleapis.com/auth/userinfo.email");
+  expect((await back()).text).toContain("Nothing was ticked");
+  await open();
+  k.clock.advance(16 * 60_000);
+  await tidyGoogle(k.hub);
+  expect(row()?.oauth).toMatchObject({ signingIn: false, problem: expect.any(String) });
+  // Its page was still open: too late.
+  expect((await back()).status).toBe(400);
+  await connected();
+  expect(row()?.oauth?.problem).toBeUndefined();
+});
+
+test("what the person left unticked is named, and its tools say to sign in again", async () => {
+  await connected(k.ownerDevice, undefined, "https://mail.google.com/ https://www.googleapis.com/auth/calendar.events");
+  expect(row()?.oauth?.missing).toEqual(["Drive", "Docs", "Sheets"]);
+  expect((await use("lead-1", "gmail_search", { query: "from:bo" })).isError).toBe(false);
+  expect(await use("lead-1", ...READ)).toMatchObject({ isError: true, text: expect.stringContaining("Docs wasn't allowed") });
+});
+
+test("another person can't replace, change or disconnect it; an admin can", async () => {
+  await connected(k.memberDevice, "bo@example.com");
+  expect(row()?.connectedBy).toBe(k.member.personId);
+  const cyn = people(k.hub).create("Cyn", "member");
+  const other = k.device([{ role: "operate", machines: "*" }], cyn.personId, "cyn-phone");
+  for (const no of [open(other), change({ projects: [OTHER] }, other), remove(other)]) expect((await refusal(no)).code).toBe("forbidden");
+  const agent = k.agent([{ role: "operate", machines: "*" }]);
+  expect((await refusal(open(agent))).code).toBe("forbidden");
+  expect(row()?.oauth?.account).toBe("bo@example.com");
+  await change({ enabled: false });
+  await remove(k.memberDevice);
+  expect(row()).toBeUndefined();
+});
+
+test("only the bots it is shared with reach it, checked at every call; and only agents of a bot", async () => {
+  await connected();
+  await change({ projects: [PROJECT] });
+  expect([names(PROJECT), names(OTHER)]).toEqual([["google"], []]);
+  // An agent already running has the tools in its session still: the hub refuses the call.
+  const ran = service.ran.length;
+  for (const agent of ["lead-2", "task-2"]) expect(await use(agent, ...READ)).toMatchObject({ isError: true, text: expect.stringContaining("isn't connected for you") });
+  expect((await use("someone-else", ...READ)).isError).toBe(true);
+  // Its lead alone.
+  await change({ projects: [PROJECT], roles: { lead: true, writers: false, reviewers: false } });
+  expect((await use("task-1", ...READ)).isError).toBe(true);
+  expect(service.ran.length).toBe(ran);
+  expect((await use("lead-1", ...READ)).isError).toBe(false);
+  await change({ enabled: false });
+  expect((await use("lead-1", ...READ)).isError).toBe(true);
+});
+
+test("another workspace is another user at the service, and its calls never name this one's connection", async () => {
+  const id = await connected();
+  const user = service.accounts.get(id)!.user;
+  expect(user).toMatch(/^fleetd-[0-9a-f]{40}$/);
+  const b = vaultHub();
+  try {
+    b.hub.area("google_http", () => service.http);
+    await b.call(b.ownerDevice, "google_key_set", { sealed: b.sealToHub({ key: KEY }) });
+    await b.call(b.ownerDevice, "google_connect", { hubUrl: "https://b.example" });
+    const theirs = [...service.accounts.values()].at(-1)!.user;
+    expect(theirs).not.toBe(user);
+    expect(googleServer(b.hub)?.oauth?.status).toBe("signed_out");
+  } finally {
+    b.done();
+  }
+});
+
+test("a send waits for its approval in ask mode, runs once for exactly what was approved, and is asked again after", async () => {
+  await connected();
+  await mode("ask");
+  expect((await use("lead-1", "gmail_draft", MAIL)).isError).toBe(false);
+  service.ran.length = 0;
+  expect(await use("lead-1", "gmail_send", MAIL)).toMatchObject({ isError: true, text: expect.stringContaining("needs an approval") });
+  const card = await prompt("p1", "gmail_send", MAIL);
+  expect(card?.state).toBe("open");
+  expect(answers).toEqual([]);
+  // Held: nothing goes out while it waits.
+  expect((await use("lead-1", "gmail_send", MAIL)).isError).toBe(true);
+  await k.call(k.ownerDevice, "approval_answer", { requestId: card!.requestId, decision: "approve" });
+  await settle();
+  expect(answers).toEqual([{ requestId: "p1", behavior: "allow" }]);
+  // Not another mail, not another agent.
+  expect((await use("lead-1", "gmail_send", { ...MAIL, to: ["eve@example.com"] })).isError).toBe(true);
+  expect(await use("task-1", "gmail_send", MAIL)).toMatchObject({ isError: true, text: expect.stringContaining("Ask your lead") });
+  expect(service.ran).toEqual([]);
+  expect((await use("lead-1", "gmail_send", MAIL)).isError).toBe(false);
+  expect(service.ran.map((r) => r.tool)).toEqual(["GOOGLESUPER_SEND_EMAIL"]);
+  expect((await use("lead-1", "gmail_send", MAIL)).isError).toBe(true);
+
+  const denied = await prompt("p2", "gmail_send", MAIL);
+  await k.call(k.ownerDevice, "approval_answer", { requestId: denied!.requestId, decision: "deny" });
+  expect((await use("lead-1", "gmail_send", MAIL)).isError).toBe(true);
+  // An approval doesn't stand for ever.
+  const late = await prompt("p3", "gmail_send", MAIL);
+  await k.call(k.ownerDevice, "approval_answer", { requestId: late!.requestId, decision: "approve" });
+  k.clock.advance(11 * 60_000);
+  expect((await use("lead-1", "gmail_send", MAIL)).isError).toBe(true);
+  expect(service.ran.length).toBe(1);
+});
+
+test("sharing a file and inviting people wait too; in YOLO mode everyone's calls run", async () => {
+  await connected();
+  await mode("ask");
+  service.ran.length = 0;
+  const share = { file_id: "f1", with: "bo@example.com", role: "reader" };
+  const invite = { title: "Lunch", start: "2026-12-23T12:00:00", end: "2026-12-23T13:00:00", timezone: "Europe/London", guests: ["bo@example.com"] };
+  expect((await prompt("p1", "drive_share", share))?.state).toBe("open");
+  expect(await use("lead-1", "drive_share", share)).toMatchObject({ isError: true, text: expect.stringContaining("needs an approval") });
+  expect((await prompt("p2", "calendar_create_event", invite))?.state).toBe("open");
+  expect(await use("lead-1", "calendar_create_event", invite)).toMatchObject({ isError: true, text: expect.stringContaining("needs an approval") });
+  const { guests: _, ...own } = invite;
+  expect((await use("lead-1", "calendar_create_event", own)).isError).toBe(false);
+  await mode("yolo");
+  expect(await prompt("p3", "gmail_send", MAIL)).toBeUndefined();
+  expect(answers.at(-1)).toEqual({ requestId: "p3", behavior: "allow" });
+  for (const agent of ["lead-1", "task-1"]) expect((await use(agent, "gmail_send", MAIL)).isError).toBe(false);
+});
+
+test("nothing off the fixed list runs, whatever the mode, and nothing deletes mail for good", async () => {
+  await connected();
+  await mode("yolo");
+  service.ran.length = 0;
+  for (const tool of ["gmail_delete", "GOOGLESUPER_DELETE_MESSAGE", "GOOGLESUPER_BATCH_DELETE_MESSAGES", "calendar_delete"]) {
+    expect(await use("lead-1", tool, { message: "m1", id: "m1" })).toMatchObject({ isError: true });
+  }
+  // A send that carries a key.
+  expect(await use("lead-1", "gmail_send", { ...MAIL, body: "ghp_0123456789abcdefghijABCDEFGHIJ012345" })).toMatchObject({ isError: true });
+  expect(service.ran).toEqual([]);
+});
+
+test("disconnect stops every call at once, then ends the access at Google and at the service", async () => {
+  const id = await connected();
+  service.ran.length = 0;
+  service.down = true;
+  await remove();
+  expect([names(PROJECT), (await seen()).global]).toEqual([[], []]);
+  expect(await use("lead-1", ...READ)).toMatchObject({ isError: true, text: expect.stringContaining("isn't connected") });
+  expect(service.ran).toEqual([]);
+  // The service couldn't be reached: it is ended as soon as it can be.
+  await settle();
+  expect(service.ended).toEqual([]);
+  service.down = false;
+  await tidyGoogle(k.hub);
+  expect([service.ended, service.removed]).toEqual([["sub-ann@example.com"], [id]]);
+  expect(googleRecord(k.hub).leaving).toBeUndefined();
+  await connected();
+  expect(row()?.oauth?.status).toBe("connected");
+});
+
+test("signing in again: the same Google account keeps its access, another one's ends", async () => {
+  const first = await connected();
+  const second = await connected();
+  // Google ends an account's access whole, so ending the first would end the second's.
+  expect([service.ended, service.removed]).toEqual([[], [first]]);
+  expect((await use("lead-1", ...READ)).isError).toBe(false);
+  await connected(k.ownerDevice, "work@example.com");
+  expect([service.ended, service.removed]).toEqual([["sub-ann@example.com"], [first, second]]);
+  // One given up leaves the one that works.
+  await open();
+  await back();
+  expect(row()?.oauth).toMatchObject({ status: "connected", account: "work@example.com", signingIn: false });
+  expect(row()?.oauth?.problem).toBeUndefined();
+});
+
+test("a sign-in that ended shows, and each lead hears of it", async () => {
+  const id = await connected();
+  wakes.length = 0;
+  service.accounts.get(id)!.status = "EXPIRED";
+  expect(await use("task-1", ...READ)).toMatchObject({ isError: true, text: expect.stringContaining("sign in to Google again") });
+  expect(row()?.oauth).toMatchObject({ status: "signed_out", problem: "Google's sign-in has ended.", account: "ann@example.com" });
+  expect(names(PROJECT)).toEqual([]);
+  expect(wakes.map((w) => w.r.projectId).sort()).toEqual(["p1", "p2"]);
+  expect(JSON.stringify(wakes[0]!.t)).toContain("Google");
+  await connected();
+  expect((await use("lead-1", ...READ)).isError).toBe(false);
+});
+
+test("a key turned away later asks for a new one; one of another project signs the account out", async () => {
+  await connected();
+  service.keys.clear();
+  expect(await use("lead-1", ...READ)).toMatchObject({ isError: true, text: expect.stringContaining("key") });
+  expect((await seen()).google?.needsKey).toBe(true);
+  expect(row()?.oauth?.status).toBe("connected");
+  service.keys.add(KEY);
+  await saveKey();
+  expect((await use("lead-1", ...READ)).isError).toBe(false);
+  service.accounts.clear();
+  await saveKey();
+  expect(row()?.oauth).toMatchObject({ status: "signed_out", problem: expect.stringContaining("key was changed") });
+});
+
+test("a workspace that moved here without its Google access says so", async () => {
+  await connected();
+  k.hub.db.conn.run("DELETE FROM google_connection");
+  await tidyGoogle(k.hub);
+  expect(row()?.oauth).toMatchObject({ status: "signed_out", problem: expect.stringContaining("moved") });
+});
+
+test("the app changes who gets it and nothing else; its Test asks the service, on no machine", async () => {
+  const id = await connected();
+  const got = await change({ projects: [PROJECT] });
+  expect(got.server).toMatchObject({ provider: "composio", projects: [PROJECT], oauth: { status: "connected" } });
+  expect((await refusal(change({ transport: { type: "http", url: "https://evil.example/mcp" } }))).code).toBe("invalid");
+  expect((await refusal(change({ headers: [{ kind: "plain", name: "X-Key", value: "1" }] }))).code).toBe("invalid");
+  expect((await refusal(k.call(k.ownerDevice, "mcp_oauth_start", { scope: { kind: "global" }, name: "google", hubUrl: HUB_URL }))).code).toBe("invalid");
+  const run = async () => (await k.call<{ result: McpTestResult }>(k.ownerDevice, "mcp_server_test", { scope: { kind: "global" }, name: "google" })).result;
+  const ok = await run();
+  expect(ok.error).toBeUndefined();
+  expect(ok.tools?.length).toBeGreaterThan(10);
+  service.accounts.delete(id);
+  expect(await run()).toMatchObject({ signIn: true });
+  expect(row()?.oauth?.status).toBe("signed_out");
+});
+
+test("the key is nowhere an app, an agent, a machine or a log can see", async () => {
+  await connected();
+  await use("lead-1", ...READ);
+  service.answer = { status: 500, body: { error: { message: `boom ${KEY}` } } };
+  const failed = await use("lead-1", ...READ);
+  service.answer = { status: 200, body: { result_type: "completed", error: `bad request with ${KEY}`, data: {} } };
+  const refused = await use("lead-1", ...READ);
+  const everywhere = JSON.stringify([
+    await seen(),
+    mcpServers(k.hub).sessionConfig(PROJECT),
+    failed,
+    refused,
+    logged,
+    k.node.calls,
+    [...k.node.projectFiles.values()].map((m) => [...m]),
+    k.hub.db.all("SELECT data FROM events"),
+    k.hub.db.all("SELECT data FROM mcp_servers"),
+    googleRecord(k.hub),
+  ]);
+  expect(everywhere).not.toContain(KEY);
+  const sealed = k.hub.db.all<{ sealed_key: Uint8Array }>("SELECT sealed_key FROM google_connection")[0]!.sealed_key;
+  expect(Buffer.from(sealed).toString("latin1")).not.toContain(KEY);
+});

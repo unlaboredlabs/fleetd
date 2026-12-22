@@ -5,6 +5,7 @@
 // An asking tool whose input looks like it holds a credential is blocked too.
 import type { McpServer, ToolAction, ToolPolicy, ToolPreview } from "../../shared/contracts.ts";
 import { redact } from "../../shared/redact.ts";
+import { GOOGLE_TOOLS, googleAction, googleAsks, googlePolicy } from "../google/tools.ts";
 
 export type Never = "money" | "trading" | "accounts" | "credential";
 export type Rule = { read: true } | { ask: ToolAction } | { blocked: Never };
@@ -254,6 +255,7 @@ export function rule(readTools: string[], tool: string, input: unknown): Rule {
 
 /** A tool's policy by its name alone, as the connect screen lists it. */
 export function toolPolicy(server: McpServer, tool: string): ToolPolicy {
+  if (server.provider !== undefined) return googlePolicy(tool) ?? "blocked";
   const r = evalRule(readsOf(server), tool, null).rule;
   return "read" in r ? "read" : "ask" in r ? "ask" : "blocked";
 }
@@ -310,6 +312,7 @@ export function verdict(toolName: string, input: unknown, servers: McpServer[]):
   const [serverName, tool] = parts;
   if (serverName.toLowerCase() === FLEETD_SERVER) return undefined;
   const server = servers.find((s) => s.name === serverName);
+  if (server?.provider !== undefined) return providedVerdict(serverName, tool, input);
   if (server && !server.integration) return { allow: true };
   const outcome = evalRule(readsOf(server), tool, input);
   const r = outcome.rule;
@@ -320,6 +323,18 @@ export function verdict(toolName: string, input: unknown, servers: McpServer[]):
   if (!outcome.credChecked && holdsCredentialWithText(input, prettyText)) return { block: WHY.credential };
   if (prettyText.length > PREVIEW_INPUT_MAX) return { block: TOO_LARGE };
   const p = previewWithText(serverName, tool, r.ask, prettyText);
+  return p ? { ask: p } : { block: "Blocked by fleetd: this tool's name can't be shown on an approval card." };
+}
+
+/** A call of a connection with fleetd's own fixed tools: each says itself what it does, so no name is guessed at. */
+function providedVerdict(server: string, tool: string, input: unknown): Verdict {
+  const action = googleAction(tool, input);
+  if (action === undefined) return { block: "Blocked by fleetd: this connection has no such tool." };
+  if (!googleAsks(action)) return { allow: true };
+  const text = pretty(input);
+  if (holdsCredentialWithText(input, text)) return { block: WHY.credential };
+  if (text.length > PREVIEW_INPUT_MAX) return { block: TOO_LARGE };
+  const p = previewWithText(server, tool, action, text);
   return p ? { ask: p } : { block: "Blocked by fleetd: this tool's name can't be shown on an approval card." };
 }
 
@@ -355,6 +370,10 @@ export function launchRules(servers: McpServer[]): { allowed: string[]; disallow
   const out = { allowed: [] as string[], disallowed: [] as string[] };
   for (const s of servers) {
     if (!s.enabled || !s.roles.lead) continue;
+    if (s.provider !== undefined) {
+      for (const t of GOOGLE_TOOLS) if (googlePolicy(t.name) === "read") out.allowed.push(`mcp__${s.name}__${t.name}`);
+      continue;
+    }
     if (!s.integration) {
       out.allowed.push(`mcp__${s.name}`);
       continue;

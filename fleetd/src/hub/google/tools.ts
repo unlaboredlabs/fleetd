@@ -437,6 +437,13 @@ export function googleAction(name: string, args: unknown): GoogleAction | undefi
   return typeof t.action === "string" ? t.action : t.action(given(args));
 }
 
+/** What a tool may do at all; `ask` when that is up to the call. Undefined off the list. */
+export function googlePolicy(name: string): "read" | "ask" | undefined {
+  const action = tool(name)?.action;
+  if (action === undefined) return undefined;
+  return action === "read" || action === "write" ? "read" : "ask";
+}
+
 /** Whether a call follows the bot's approval mode rather than just running. */
 export const googleAsks = (action: GoogleAction): action is "send" | "share" | "delete" => action !== "read" && action !== "write";
 

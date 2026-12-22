@@ -341,6 +341,8 @@ export type RelayHeaders = {
   fingerprint: string;
   /** The hub renews its token on a 401; a server without a sign-in's 401 is its answer. */
   signsIn: boolean;
+  /** The hub reaches it: the relay answers from fleetd's fixed tools for it. */
+  provider?: string;
   /** Its requests go through the node (`mcp_fetch`) and the hub's Tailscale route. */
   viaHub?: true;
 };
@@ -374,6 +376,7 @@ export function relayHeaders(home: string, dir: string, name: string): RelayHead
     headers,
     fingerprint: fingerprintOf(token),
     signsIn: server.oauth === true,
+    ...(server.provider !== undefined ? { provider: server.provider } : {}),
     ...(server.tailnet === true && viaHub() ? { viaHub: true as const } : {}),
   };
 }

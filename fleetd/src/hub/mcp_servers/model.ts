@@ -16,6 +16,8 @@ export type McpSessionServer = {
   headers: McpSessionValue[];
   /** It signs in with OAuth: the node relays it (`fleetd mcp-relay`) with the token it holds now. */
   oauth?: true;
+  /** The hub reaches it, not the machine: the relay answers from its fixed tools and hands each call to the hub. */
+  provider?: string;
   /** Its URL is on the team's tailnet: a node not on it relays it through the hub's Tailscale route. */
   tailnet?: true;
 };
@@ -128,11 +130,11 @@ export function oneSwitch(roles: McpRoles, enabled: boolean): { roles: McpRoles;
 
 /**
  * A server as a session on `machineId` gets it: plain values as they are, a secret by name. Undefined when that
- * machine's node doesn't hold all of its secrets, or when it signs in with OAuth and is signed out or tokenless. An
- * integration reaches the lead alone.
+ * machine's node doesn't hold all of its secrets, or when it signs in with OAuth and is signed out or tokenless
+ * (one the hub reaches itself has no token to give). An integration reaches the lead alone.
  */
 export function forSession(s: McpServer, machineId: string, suffix?: string): McpSessionServer | undefined {
-  const tokenless = s.oauth !== undefined && !valuesOf(s).some(([f, v]) => isOauthToken(s, f, v));
+  const tokenless = s.oauth !== undefined && s.provider === undefined && !valuesOf(s).some(([f, v]) => isOauthToken(s, f, v));
   // One a person connected for the team reaches agents only once signed in: no one adds a keyless server for every bot.
   const unsigned = s.connectedBy !== undefined && s.oauth?.status !== "connected";
   if (secretsMissingOn(s, machineId).length > 0 || !signedIn(s) || tokenless || unsigned) return undefined;
@@ -148,6 +150,7 @@ export function forSession(s: McpServer, machineId: string, suffix?: string): Mc
     env: values(s.env),
     headers: values(s.headers),
     ...(s.oauth !== undefined ? { oauth: true as const } : {}),
+    ...(s.provider !== undefined ? { provider: s.provider } : {}),
     // A team server only: the hub's Tailscale route lends the tailnet to those alone (`tailnetTargets`), so a bot's own
     // is reached directly, from a machine on the tailnet.
     ...(s.scope.kind === "global" && onTailnet(s, suffix) ? { tailnet: true as const } : {}),

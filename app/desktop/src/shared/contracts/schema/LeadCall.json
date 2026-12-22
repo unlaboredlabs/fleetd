@@ -3127,6 +3127,7 @@
       "description": "`google_tool`: an agent called one of the Google connection's tools. The hub finds the connection its bot\ngets, checks the tool and the bot's approval mode, and makes the call: the agent never holds a key or a token.",
       "properties": {
         "arguments": {
+          "additionalProperties": {},
           "type": "object"
         },
         "server": {
