@@ -229,20 +229,14 @@
   font-weight: var(--weight-medium);
 }
 
-/* Every row's mark sits in one column at the row's far end, on the line's centre, 18 px tall: a dot alone, or a small
-   badge with its word or figure. One language for all of them. */
+/* Every row's dot sits in one column at the row's far end, on the line's centre. */
 .mark {
   display: inline-flex;
   flex: none;
   align-items: center;
   justify-content: flex-end;
-  gap: var(--space-1);
   min-width: 18px;
   height: 18px;
-  color: var(--quiet);
-  font-size: 11px;
-  line-height: 18px;
-  font-variant-numeric: tabular-nums;
 }
 
 /* A collapsed hub's group: how many want you, in the warning's colour and weight. */
@@ -254,18 +248,6 @@
   font-size: var(--text-xs);
   font-weight: var(--weight-strong);
   line-height: var(--leading-xs);
-}
-
-.red {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  height: 18px;
-  padding: 0 6px;
-  border-radius: var(--radius-pill, 999px);
-  font-weight: var(--weight-medium);
-  background: color-mix(in srgb, var(--danger) 12%, transparent);
-  color: var(--danger);
 }
 
 .dot {
