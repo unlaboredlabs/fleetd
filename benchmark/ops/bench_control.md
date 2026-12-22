@@ -62,11 +62,12 @@ VMs while staying short relative to a 60-second lease. It moves an outlying
 observation time only to the nearest request boundary, keeps the granted
 duration, and never moves the absolute deadline or TLS validity bounds.
 
-**Set `notBefore` five minutes back on every leaf QA makes.** Neither the
+**Set `notBefore` five minutes back on the CA and every leaf QA makes.** Neither the
 controller nor Bun's TLS handshake allows any skew there. Measured on Bun 1.4.3:
 a leaf starting 0.6 to 4.4 s ahead of the checking computer's clock is refused with
 `CERT_NOT_YET_VALID`, both as the server's leaf (checked by `tls.connect` and
 `https.request`) and as the client's (checked by `tls.createServer` and `Bun.serve`).
+A CA starting ahead is refused the same way.
 
 Send **one private JSON object on stdin, then EOF**. Do not pass keys in files,
 arguments, environment variables or logs. QA issues a new bootstrap secret and
