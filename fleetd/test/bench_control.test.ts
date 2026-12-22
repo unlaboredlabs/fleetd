@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { chmodSync, mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { join } from "node:path";
@@ -7,8 +7,9 @@ import { fixedHub, startGuest } from "../src/bench_control/guest.ts";
 import { Authority, type Approval, type Enrollment, type Observation, type Observer, type Scope, token } from "../src/bench_control/authority.ts";
 import { encodePack, unpack } from "../src/bench_control/gate.ts";
 import { benchScopeTLS, openBenchScope, serveBenchScope, serveBenchScopeTLS, type Open } from "../src/bench_control/scope.ts";
+import { certificateRefused } from "../src/bench_control/refusal.ts";
 import { privateLink } from "../src/bench_control/tls.ts";
-import { privateHash, privatePolicy, sha256, type PrivateAssignment } from "../src/bench_git/contract.ts";
+import { assertPrivateAssignment, BENCH_MACHINE_ID, privateHash, privatePolicy, sha256, type PrivateAssignment } from "../src/bench_git/contract.ts";
 import { startPrivateTrial } from "../src/bench_witness/index.ts";
 import { Hub } from "../src/hub/api/hub.ts";
 import { link } from "../src/hub/link/index.ts";
@@ -22,7 +23,7 @@ import type { SessionLaunch } from "../src/shared/sessions.ts";
 import { privateCertificate } from "./bench_git/fixture.ts";
 import { certificates, loopback, origins } from "./bench_tls.ts";
 import { fixtureControlsSha256, witnessOptions } from "./bench_witness/fixture.ts";
-import { FakeNode } from "./fake-node.ts";
+import { FakeNode, type FakeNodeOptions, nodeKey } from "./fake-node.ts";
 import { memoryHubDb, tempHome } from "./helpers.ts";
 import { GIT_ENV, PROJECT } from "./train_kit.ts";
 
@@ -58,7 +59,8 @@ function fixture(open?: Open, observer = observe, pinned = approval) {
       reconcile: unexpected, canRepair: unexpected, requestRetirement: unexpected,
     },
   });
-  const controller = new Controller(hub, pinned, bootstrap, open ?? scope, observer);
+  const lines: string[] = [];
+  const controller = new Controller(hub, pinned, bootstrap, open ?? scope, observer, line => lines.push(line));
   cleanup.push(async () => { controller.cancel(); await link(hub).stop(0); hub.db.close(); home.done(); });
   const post = (name: string, value: object, bearer: string) => {
     const body = JSON.stringify(value);
@@ -67,11 +69,13 @@ function fixture(open?: Open, observer = observe, pinned = approval) {
     return controller.request(new Request(`https://hub.bench.invalid${path}`, { method: "POST", body, headers }), path);
   };
   const enroll = (target = enrollment, bearer = bootstrap) => post("enroll", target, bearer);
-  return { hub, controller, post, enroll, revoked, scope };
+  return { hub, controller, post, enroll, revoked, scope, lines };
 }
 
-test.each(["wrong trial", "expired", "no scope", "wrong job", "stale", "nonce", "already running", "sealed"])("enrollment refuses %s", async fault => {
-  const { hub, enroll } = fixture(undefined, async query => {
+test.each([["wrong trial", "assignment_mismatch"], ["expired", "deadline_too_close"], ["no scope", ""], ["wrong job", "observe_receipt"],
+  ["stale", "observe_receipt"], ["nonce", "observe_receipt"], ["already running", "observe_receipt"], ["sealed", "observe_receipt"],
+])("enrollment refuses %s", async (fault, code) => {
+  const { hub, enroll, lines } = fixture(undefined, async query => {
     const receipt = await observe(query, hub.shutdown.signal);
     if (fault === "nonce") receipt.nonce = crypto.randomUUID();
     if (fault === "stale") receipt.expiresMs = Date.now();
@@ -85,19 +89,24 @@ test.each(["wrong trial", "expired", "no scope", "wrong job", "stale", "nonce", 
   if (fault === "expired") target.target.deadlineMs = Date.now() - 1;
   const result = await enroll(target, fault === "no scope" ? token() : bootstrap);
   expect(result.status).toBe(403);
-  expect(await result.text()).toBe("");
+  expect(await result.text()).toBe(code ? JSON.stringify({ refused: code }) : "");
+  expect(lines).toHaveLength(code ? 2 : 0);
   expect(hub.auth.nodes.openEnrollTokens()).toHaveLength(0);
 });
 
 test.each([-2001, -2000, -1000, -23, 23, 1000, 2000, 2001])("observer clock offset %d ms at enrollment", async offset => {
   let now = Date.now();
   const observedAtMs = now + offset;
-  const { hub, enroll, controller } = fixture(undefined, async query => ({ ...query, state: "starting", seq: 0, digest: null,
+  const { hub, enroll, controller, lines } = fixture(undefined, async query => ({ ...query, state: "starting", seq: 0, digest: null,
     observedAtMs, expiresMs: observedAtMs + 1000 }));
   hub.clock.now = () => now;
   const response = await enroll();
   if (Math.abs(offset) > 2000) {
     expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ refused: "receipt_clock", differenceMs: offset, allowedMs: 2000 });
+    const at = new Date(now).toISOString();
+    expect(lines).toEqual([`${at} enrollment received`,
+      `${at} enrollment refused: receipt_clock differenceMs=${offset} allowedMs=2000`]);
     expect(hub.auth.nodes.openEnrollTokens()).toHaveLength(0);
     return;
   }
@@ -113,7 +122,49 @@ test.each([2000, 2001])("cloud start %d ms ahead of the controller", async offse
   const { hub, enroll } = fixture(undefined, async query => ({ ...query, state: "starting", seq: 0, digest: null,
     observedAtMs: now, expiresMs: now + 30000 }));
   hub.clock.now = () => now;
-  expect((await enroll()).status).toBe(offset === 2000 ? 200 : 403);
+  const response = await enroll();
+  expect(response.status).toBe(offset === 2000 ? 200 : 403);
+  if (offset > 2000) expect(await response.json()).toEqual({ refused: "assignment_mismatch", differenceMs: offset, allowedMs: 2000 });
+});
+
+test.each(["body", "assignment_mismatch", "deadline_too_close", "scope_connection", "observe_receipt", "receipt_clock",
+  "supervisor_verification", "record_acknowledgement", "already_used"])("a refusal at %s names only that check and cancels the attempt", async code => {
+  const secret = `planted-${token()}`;
+  const fail = async (): Promise<never> => { throw new Error(secret); };
+  const { hub, enroll, post, revoked, scope, lines } = fixture(async identity => {
+    if (code === "scope_connection") return fail();
+    const granted = await scope(identity);
+    if (code === "supervisor_verification") granted.supervisor.verify = fail;
+    if (code === "record_acknowledgement") granted.supervisor.acknowledge = fail;
+    return granted;
+  }, async query => {
+    if (code === "observe_receipt") return fail();
+    const receipt = await observe(query, hub.shutdown.signal);
+    if (code === "receipt_clock") receipt.observedAtMs += 60000;
+    return receipt;
+  });
+  const now = Date.now();
+  hub.clock.now = () => now;
+  if (code === "already_used") hub.db.conn.query("INSERT INTO bench_consumed(id) VALUES ('bootstrap')").run();
+  const target = structuredClone(enrollment);
+  if (code === "deadline_too_close") target.target.deadlineMs = now;
+  const response = await (code === "body" ? post("enroll", { secret: secret.repeat(2000) }, bootstrap) :
+    enroll(code === "assignment_mismatch" ? { ...target, repoId: secret } : target));
+  expect(response.status).toBe(403);
+  const answer = await response.text();
+  expect(JSON.parse(answer).refused).toBe(code);
+  expect(lines).toHaveLength(2);
+  const at = new Date(now).toISOString();
+  expect(lines[0]).toBe(`${at} enrollment received`);
+  expect(lines[1]).toStartWith(`${at} enrollment refused: ${code}`);
+  for (const value of [secret, bootstrap, sha256(bootstrap)]) expect(answer + lines.join("\n")).not.toContain(value);
+  expect(hub.shutdown.signal.aborted).toBeTrue();
+  if (["observe_receipt", "receipt_clock", "supervisor_verification", "record_acknowledgement"].includes(code)) {
+    expect(revoked.signal.aborted).toBeTrue();
+  }
+  expect(hub.auth.nodes.openEnrollTokens()).toHaveLength(0);
+  expect(await (await enroll()).text()).toBe("");
+  expect(lines).toHaveLength(2);
 });
 
 test("clock skew never permits a replay, sequence rollback or changed digest", async () => {
@@ -182,12 +233,18 @@ test("enrollment cannot issue a ticket without the full independent supervisor s
 });
 
 test("bootstrap is consumed once and revocation immediately closes the callback and join scopes", async () => {
-  const { enroll, post, hub, revoked, controller } = fixture();
+  const { enroll, post, hub, revoked, controller, lines } = fixture();
   const result = await enroll();
   expect(result.status).toBe(200);
-  const { expiresMs, controlToken } = await result.json() as Grant;
+  const { expiresMs, controlToken, ticket } = await result.json() as Grant;
   expect(expiresMs).toBeLessThanOrEqual(Date.now() + 60000);
-  expect((await enroll()).status).toBe(403);
+  expect(await (await enroll(enrollment, token())).text()).toBe("");
+  const again = await enroll();
+  expect(again.status).toBe(403);
+  expect(await again.json()).toEqual({ refused: "already_used" });
+  expect(lines.map(line => line.slice(25))).toEqual(["enrollment received", "enrollment issued", "enrollment received",
+    "enrollment refused: already_used"]);
+  for (const value of [bootstrap, controlToken, ticket]) expect(lines.join("\n")).not.toContain(value);
   expect(controller.canLink()).toBeTrue();
   expect((await post("control", {}, bootstrap)).status).toBe(403);
   revoked.abort("sealed");
@@ -278,6 +335,11 @@ test("one bundled stdin-only entry starts clean twice, rejects private routes an
     } finally { if (child.exitCode === null) child.kill(); }
   }
   expect(used.size).toBe(2);
+  const { guest, owner } = certificates(tlsDeadline);
+  const refused = Bun.spawnSync([process.execPath, bundle], { cwd: home.dir, env: { TMPDIR: home.dir },
+    stdin: Buffer.from(JSON.stringify({ ...guest, approval: pinned, bootstrap: token(), tls: { ...guest.tls, key: owner.key } })) });
+  expect(refused.stdout.toString()).toMatch(/^\d{4}-\d\d-\d\dT[\d:.]{12}Z start refused: certificate\n$/);
+  expect([refused.exitCode, refused.stderr.toString()]).toEqual([1, "Bench controller unavailable\n"]);
 }, 15000);
 
 test("scope mTLS carries a 32 MiB pack once and fences both ends when the owner disconnects", async () => {
@@ -317,6 +379,145 @@ test.each(["client", "server"])("scope mTLS refuses a wrong %s pin before open",
   const connect = benchScopeTLS({ ...guest.observation, address: guest.scope.address }, guest.scope.serverSha256, tlsDeadline);
   await expect(connect({ ...assignment, deadlineMs: tlsDeadline }, new AbortController().signal)).rejects.toThrow();
   expect(opened).toBeFalse();
+});
+
+/** The real guest with its scope and observer, reached over the network as QA's edge would. */
+async function served(fault?: string) {
+  const { guest, owner, observer } = certificates(tlsDeadline);
+  const links = loopback();
+  cleanup.push(links.close);
+  const other = fault?.endsWith("_certificate") ? certificates(tlsDeadline) : undefined;
+  const granted = await fixture().scope({ ...assignment, deadlineMs: tlsDeadline });
+  if (fault !== "scope_connection") {
+    const server = await serveBenchScopeTLS(fault === "scope_certificate" ? { ...other!.owner, address: owner.address } : owner, async () => granted);
+    cleanup.push(server.close);
+  }
+  if (fault !== "observe_receipt") {
+    const observation = Bun.serve({ hostname: "127.0.0.1", port: links.observer, tls: fault === "observe_certificate" ? other!.observer : observer,
+      fetch: async request => Response.json(await observe(await request.json() as Observation, request.signal)) });
+    cleanup.push(async () => { await observation.stop(true); });
+  }
+  const pinned = { ...approval, expectation: { ...expectation, expiresMs: tlsDeadline, timeoutSec: 87000 } };
+  const lines: string[] = [];
+  const controller = startGuest({ ...guest, approval: pinned, bootstrap }, line => lines.push(line));
+  cleanup.push(async () => { controller.cancel(); await controller.stopped; });
+  const address = `127.0.0.1:${guest.listen.port}`;
+  const tls = { ca: guest.observation.ca };
+  const headers = { host: "hub.bench.invalid" };
+  // The guest's certificates last a day: a deadline before they end is too close.
+  const end = fault === "deadline_too_close" ? deadlineMs : tlsDeadline;
+  const enroll = () => fetch(`https://${address}/bench/v1/enroll`, { method: "POST",
+    body: JSON.stringify({ ...enrollment, target: { expectation: pinned.expectation, binding, deadlineMs: end } }),
+    headers: { ...headers, authorization: `Bearer ${bootstrap}`, "content-type": "application/json" },
+    tls, proxy: false, redirect: "error", keepalive: false });
+  const dial = () => new WebSocket(`wss://${address}/node/link`, { tls, headers });
+  const plain = (host = headers.host, query = "") => fetch(`https://${address}/node/link${query}`, { headers: { host }, tls, proxy: false, keepalive: false });
+  const events = () => lines.map(line => {
+    expect(new Date(line.slice(0, 24)).toISOString()).toBe(line.slice(0, 24));
+    return line.slice(25);
+  });
+  return { controller, enroll, dial, plain, events, granted };
+}
+
+test.each(["scope_connection", "scope_certificate", "observe_receipt", "observe_certificate", "deadline_too_close",
+])("the real guest delivers the %s refusal before it closes", async code => {
+  const { controller, enroll, events } = await served(code);
+  const response = await enroll();
+  expect(response.status).toBe(403);
+  expect(await response.json()).toEqual({ refused: code });
+  expect(await controller.stopped).toBeFalse();
+  expect(events()).toEqual(["enrollment received", `enrollment refused: ${code}`]);
+});
+
+test("a certificate from the future is a refused certificate", () => {
+  expect(certificateRefused({ code: "CERT_NOT_YET_VALID" })).toBeTrue();
+  expect(certificateRefused({ code: "ECONNREFUSED" })).toBeFalse();
+  expect(certificateRefused()).toBeFalse();
+});
+
+test.each(["hello", "protocol", "signature", "ticket_unknown", "ticket_expired", "machine_mismatch", "reserved_id", "no_ticket", "not_open",
+  "not_websocket", "trial_ended", "record_acknowledgement"])("a node's join refused at %s is journaled without its secrets", async code => {
+  const { enroll, dial, plain, events, granted, controller } = await served();
+  if (code === "not_open") {
+    const early = await plain();
+    expect([early.status, await early.text()]).toEqual([403, ""]);
+    expect(events()).toEqual(["node join received", "node join refused: not_open"]);
+    return;
+  }
+  const issued = await enroll();
+  expect(issued.status).toBe(200);
+  const { ticket } = await issued.json() as Grant;
+  const later = () => {
+    const at = Date.now() + 61000;
+    const clock = spyOn(Date, "now").mockImplementation(() => at);
+    cleanup.push(() => clock.mockRestore());
+  };
+  if (code === "record_acknowledgement") granted.supervisor.acknowledge = async () => { throw new Error(ticket); };
+  if (code === "trial_ended") later();
+  if (code === "trial_ended" || code === "not_websocket") {
+    const response = await plain();
+    expect([response.status, await response.text()]).toEqual([403, ""]);
+  } else {
+    const key = nodeKey();
+    const wrong = `fle_${"a".repeat(52)}`;
+    const options: FakeNodeOptions = { key, enrollToken: ticket,
+      ...(code === "protocol" ? { protocol: 9999 } : {}), ...(code === "machine_mismatch" ? { machineId: "other" } : {}),
+      ...(code === "reserved_id" ? { machineId: "hosted" } : {}),
+      ...(code === "ticket_unknown" ? { enrollToken: wrong } : {}), ...(code === "no_ticket" ? { enrollToken: undefined } : {}),
+      ...(code === "signature" ? { key: { ...key, sign: nodeKey().sign } } : {}),
+      // The link opens in time; the ticket runs out before its hello.
+      ...(code === "ticket_expired" ? { key: { ...key, sign: (nonce: string) => { later(); return key.sign(nonce); } } } : {}) };
+    if (code === "hello") {
+      const socket = dial();
+      const closed = new Promise(resolve => socket.addEventListener("close", resolve));
+      socket.addEventListener("message", () => socket.send(ticket));
+      await closed;
+    } else await new FakeNode(dial(), options).closed;
+    for (const value of [key.pubKey, wrong]) expect(events().join("\n")).not.toContain(value);
+  }
+  if (code === "record_acknowledgement") expect(await controller.stopped).toBeFalse();
+  expect(events()).toEqual(["enrollment received", "enrollment issued", "node join received", `node join refused: ${code}`]);
+  expect(events().join("\n")).not.toContain(ticket);
+});
+
+test("a join at another Host or URL is refused and journaled", async () => {
+  const { plain, events } = await served();
+  for (const response of [await plain("issuer.bench.invalid"), await plain(undefined, "?planted-secret")]) {
+    expect([response.status, await response.text()]).toEqual([403, ""]);
+  }
+  expect(events()).toEqual(["node join received", "node join refused: wrong_address", "node join received", "node join refused: wrong_address"]);
+});
+
+test("an enrolled node is journaled, and its later links are not joins", async () => {
+  const { enroll, dial, plain, events } = await served();
+  const { ticket } = await (await enroll()).json() as Grant;
+  const node = new FakeNode(dial(), { enrollToken: ticket });
+  await node.tag("welcome");
+  node.close();
+  await node.closed;
+  expect((await plain()).status).toBe(403);
+  expect(events()).toEqual(["enrollment received", "enrollment issued", "node join received", "node enrolled"]);
+});
+
+test.each(["expired", "closed"])("a ticket left unused is journaled as %s", async why => {
+  let now = Date.now();
+  const { hub, enroll, lines, controller } = fixture(async identity => {
+    const granted = await fixture().scope(identity);
+    // Issuing takes all but 50 ms of the ticket's minute.
+    granted.supervisor.acknowledge = async row => { if (row.event === "enrollmentIssued") now += 59950; return privateHash(row); };
+    return granted;
+  }, async query => ({ ...query, state: "starting", seq: 0, digest: null, observedAtMs: now, expiresMs: now + 60000 }));
+  hub.clock.now = () => now;
+  expect((await enroll()).status).toBe(200);
+  if (why === "expired") await Bun.sleep(100);
+  controller.cancel();
+  expect(lines.map(line => line.slice(25))).toEqual(["enrollment received", "enrollment issued", `ticket unused: ${why}`]);
+});
+
+test("strangers' dials cannot fill the journal", async () => {
+  const { controller, lines } = fixture();
+  for (let dial = 0; dial < 200; dial++) controller.dialed(true, () => true);
+  expect(lines).toHaveLength(100);
 });
 
 async function owner() {
@@ -422,7 +623,9 @@ test("a separate controller can exit after retirement acceptance without cancell
   expect(revoked.signal.aborted).toBeFalse();
 });
 
-async function connected() {
+async function connected(project = PROJECT, bot = [project.machineId, project.projectId]) {
+  const { machineId } = project;
+  const bound = { ...binding, botId: JSON.stringify(bot) };
   const home = tempHome();
   const writer = join(home.dir, "writer");
   const scratch = join(home.dir, "scratch");
@@ -443,7 +646,8 @@ async function connected() {
   git(["init", "-b", "main"]);
   commit("Hello");
   const pinned = structuredClone(approval);
-  pinned.expectation = { ...expectation, expiresMs: tlsDeadline, timeoutSec: 87000 };
+  pinned.expectation = { ...expectation, botId: bound.botId, expiresMs: tlsDeadline, timeoutSec: 87000 };
+  pinned.assignment.project = project;
   pinned.assignment.base = ref("HEAD");
   pinned.assignment.baseTree = ref("HEAD^{tree}");
   const witnesses: BenchWitness[] = [];
@@ -496,23 +700,24 @@ async function connected() {
     method: "POST", body: JSON.stringify(value), headers: { host, authorization: `Bearer ${bearer}`, "content-type": "application/json" },
     tls: { ca }, signal, proxy: false, keepalive: false, redirect: "error", timeout: false,
   });
-  const receipt = await post("enroll", { ...enrollment, target: { expectation: pinned.expectation, binding, deadlineMs: tlsDeadline } }, bootstrap);
+  const receipt = await post("enroll", { ...enrollment, project,
+    target: { expectation: pinned.expectation, binding: bound, deadlineMs: tlsDeadline } }, bootstrap);
   expect(receipt.status).toBe(200);
   const { ticket, controlToken } = await receipt.json() as Grant;
   const socket = () => new WebSocket(`wss://${address}/node/link`, { tls: { ca }, headers: { host } });
-  const joining = new FakeNode(socket(), { enrollToken: ticket });
+  const joining = new FakeNode(socket(), { machineId, enrollToken: ticket });
   await joining.tag("welcome");
   joining.close();
   await joining.closed;
   const control = (op: string, request = {}, extra = {}, signal?: AbortSignal) => post("control", { op, request, requestId: crypto.randomUUID(),
-    binding, deadlineMs: tlsDeadline, trialId: enrollment.trialId, ...extra }, controlToken, signal);
+    binding: bound, deadlineMs: tlsDeadline, trialId: enrollment.trialId, ...extra }, controlToken, signal);
   const stageId = crypto.randomUUID();
   const staged = await control("stage", {}, { requestId: stageId });
   expect(staged.status).toBe(200);
   expect(await reply(staged)).toMatchObject({ enrolled: true, base: pinned.assignment.base, lease: null });
   running = true;
   return { control, stageId, controller, owner, trial: trial!, witnesses, accepted, reviewerDone, reviewHashes,
-    commit, git, ref, pack, pinned, socket, key: joining.key, writer };
+    commit, git, ref, pack, pinned, machineId, socket, key: joining.key, writer };
 }
 
 function sameIdentity(actual: PrivateAssignment, expected: PrivateAssignment) {
@@ -540,10 +745,10 @@ test("HTTPS accepts the full 32 MiB base64 envelope before the phase gate refuse
   expect(await controller.stopped).toBeFalse();
 }, 15000);
 
-async function dispatched() {
-  const connection = await connected();
-  const { socket, key, control } = connection;
-  const node = new FakeNode(socket(), { key, capabilities: [CAP_EXACT_REVIEW] });
+async function dispatched(...bot: Parameters<typeof connected>) {
+  const connection = await connected(...bot);
+  const { machineId, socket, key, control } = connection;
+  const node = new FakeNode(socket(), { machineId, key, capabilities: [CAP_EXACT_REVIEW] });
   await node.tag("welcome");
   const dispatching = control("dispatch");
   const upsert = await node.next(frame => frame.t === "session_call" && (frame.call as { op: string }).op === "project_upsert");
@@ -551,6 +756,25 @@ async function dispatched() {
   expect((await dispatching).status).toBe(200);
   return { ...connection, node };
 }
+
+test("a hosted bot's trial joins, stages and launches its writer as bench-runner", async () => {
+  const { node } = await dispatched({ machineId: BENCH_MACHINE_ID, projectId: "bench-only" }, ["hosted", "bench-only"]);
+  const { call } = await node.next(frame => frame.t === "session_call" && (frame.call as { op: string }).op === "launch");
+  expect(call).toMatchObject({ projectId: "bench-only", prompt: expect.stringContaining(approval.originalPrompt) });
+});
+
+test("only the bench-runner machine id may stand in for a hosted bot, and only in bench-only", () => {
+  const assigned = (machineId: string, bot: string[], projectId = "bench-only") =>
+    ({ ...assignment, project: { machineId, projectId }, binding: { ...binding, botId: JSON.stringify(bot) } });
+  for (const [machineId, bot] of [["devbox", "devbox"], ["bench-runner", "bench-runner"], ["bench-runner", "hosted"]] as const) {
+    expect(() => assertPrivateAssignment(assigned(machineId, [bot, "bench-only"]))).not.toThrow();
+    expect(() => assertPrivateAssignment(assigned(machineId, [bot, "other"]))).toThrow();
+  }
+  for (const [machineId, bot] of [["devbox", "hosted"], ["bench-runner-2", "hosted"], ["bench-runner", "devbox"], ["hosted", "bench-runner"]] as const) {
+    expect(() => assertPrivateAssignment(assigned(machineId, [bot, "bench-only"]))).toThrow();
+  }
+  expect(() => assertPrivateAssignment(assigned("bench-runner", ["hosted", "storefront"], "storefront"))).toThrow();
+});
 
 test("bridge disconnect fences a running trial and closes the signed WSS link", async () => {
   const { controller, node, owner, trial } = await dispatched();
