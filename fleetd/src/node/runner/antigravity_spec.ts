@@ -116,6 +116,20 @@ export function compactEnv(role: SessionRole, env: Env): Env {
 /** The MCP server an Antigravity session reaches the bot's own servers through (`fleetd mcp-gateway`,
  * cli/mcp_gateway.ts): its `search` and `call` tools in place of every tool of theirs. */
 export const GATEWAY = "servers";
+/**
+ * A gateway `call` unwrapped, once, as the gateway itself reads it (cli/mcp_gateway.ts `call`): the server it names,
+ * that server's tool, and the arguments passed on. The rules, the approval card, what an approval is kept for and what
+ * is later looked up all go by these three, never by the wrapper or a field the harness adds to it. Undefined for one
+ * that names no server or tool, or whose arguments aren't an object: the gateway runs nothing for it and answers with
+ * how to call it, so a session's host passes it on unasked, and never asks about it by the wrapper's own name.
+ */
+export function gatewayCall(input: unknown): { server: string; tool: string; args: Record<string, unknown> } | undefined {
+  if (input === null || typeof input !== "object" || Array.isArray(input)) return undefined;
+  const { server, tool, arguments: args = {} } = input as Record<string, unknown>;
+  if (typeof server !== "string" || !server || typeof tool !== "string" || !tool) return undefined;
+  if (args !== null && (typeof args !== "object" || Array.isArray(args))) return undefined;
+  return { server, tool, args: (args ?? {}) as Record<string, unknown> };
+}
 /** The gateway's variable: the bot's servers, as `{"mcpServers": {...}}` in Claude's `--mcp-config` words. */
 export const GATEWAY_ENV = "FLEETD_MCP_GATEWAY";
 /** fleetd's own server's name in a session's `--mcp-config`. */

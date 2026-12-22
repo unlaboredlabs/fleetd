@@ -106,8 +106,9 @@ The workspace decides each tool call, not the lead. What asks depends on the bot
 
 ### Paper, Notion and Custom MCP servers {#policy-custom}
 
-fleetd knows these servers' tools only by name. A tool asks when its name says it sends, shares, deletes or spends,
-such as `send_message`, `share_document`, `delete_contact` or `create_payment`.
+fleetd knows these servers' tools only by name. A tool asks when the verb in its name says it sends, shares, deletes
+or spends, such as `send_message`, `message_user`, `share_document`, `delete_contact`, `buy_ticket` or
+`create_payment`.
 
 | Ask me before it acts | A tool named for a send, share, delete or spend | Every other tool |
 |---|---|---|
@@ -117,6 +118,10 @@ such as `send_message`, `share_document`, `delete_contact` or `create_payment`.
 
 - Every other tool means reads (`get_message`, `list_pages`), plain writes (`update_contact`, `create_page`) and any
   name that says none of the four.
+- A thing the name only mentions doesn't count: `message_history`, `list_payments`, `create_ticket`,
+  `create_payment_link` and `update_email_template` run without asking.
+- fleetd judges the name and nothing else: a tool whose name doesn't plainly say one of the four runs without
+  asking, whatever it does.
 - Spending (pay, buy, book, subscribe) shows a card marked **Costs money** that only you can answer.
 - A call that asks is refused when what it sends looks like a password or key, or is too large to show on a card.
 - On **Never** fleetd checks none of these servers' calls: nothing asks and nothing is refused, including what
