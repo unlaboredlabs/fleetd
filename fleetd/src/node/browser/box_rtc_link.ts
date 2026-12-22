@@ -7,6 +7,7 @@ import type { BrowserRtcFrame, BrowserRtcReport, BrowserWatchFrame } from "../..
 import type { ScreenBox } from "../place/box_chrome.ts";
 import { BOX_DIR } from "../sandbox/remote/bootstrap.ts";
 import type { Transport } from "./cdp.ts";
+import type { DriverPage } from "./guard.ts";
 
 export type BrowserRtcEvents = {
   rtc(report: BrowserRtcReport): void;
@@ -17,7 +18,7 @@ export type BrowserRtcEvents = {
 
 /** The in-box driver's word to the holder: the session was used, the agent took control back, which target each of
  * the driver's sessions is on (null: detached). */
-export type DriverReport = { used?: boolean; take?: boolean; driverTargets?: [string, string | null][]; sealed?: boolean };
+export type DriverReport = { used?: boolean; take?: boolean; driverTargets?: [string, string | null][]; driverPage?: DriverPage; sealed?: boolean };
 
 /** What the holder tells the in-box driver as it starts (./box_driver.ts `DriverOptions`). */
 export type DriverStart = {
@@ -49,7 +50,7 @@ export type BrowserRtcLink = {
   record(on: boolean): void;
   recordPort(port: number | null, continued?: boolean, offsetMs?: number): void;
   sealed(on: boolean): void;
-  url(u: string): void;
+  url(url: string, target: string, via: string): void;
   /** Starts the agent's driver in the box: its port on the box's loopback, or undefined when the bridge can't. */
   driver(start: DriverStart): Promise<number | undefined>;
   /** The guest's port in the box that goes to the holder's proxy, for what the driver doesn't run itself. */
@@ -148,11 +149,12 @@ export async function startAndDialBrowserRtc(
           if (msg.rtc) events.rtc(msg.rtc);
           if (msg.input) events.input(msg.input);
           if (msg.driver) driverAnswer?.(msg.driver);
-          if (msg.used || msg.take || msg.driverTargets || msg.driverSealed) {
+          if (msg.used || msg.take || msg.driverTargets || msg.driverPage || msg.driverSealed) {
             events.driver?.({
               ...(msg.driverSealed ? { sealed: true } : {}),
               ...(msg.used ? { used: true } : {}),
               ...(msg.take ? { take: true } : {}),
+              ...(msg.driverPage ? { driverPage: msg.driverPage } : {}),
               ...(Array.isArray(msg.driverTargets) ? { driverTargets: msg.driverTargets } : {}),
             });
           }
@@ -243,7 +245,7 @@ export async function startAndDialBrowserRtc(
         ...(offsetMs !== undefined ? { recordOffsetMs: offsetMs } : {}),
       }),
     sealed: (on) => sendJson({ sealed: on }),
-    url: (u) => sendJson({ url: u }),
+    url: (url, target, via) => sendJson({ url, target, via }),
     driver: (start) => ask({ driver: start }).then((m) => (typeof m?.port === "number" && m.port > 0 ? m.port : undefined)),
     driverUpstream: (port) => sendJson({ driverUpstream: port }),
     driverOff: () => sendJson({ driverOff: true }),

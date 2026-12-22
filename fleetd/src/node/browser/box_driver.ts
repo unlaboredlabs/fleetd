@@ -15,7 +15,7 @@
 // What the broker needs to know of the driver goes to it in the background, on the bridge's own stream: that the
 // session is in use (its idle end), which target each of the driver's sessions is on (for a sealed session's checks
 // later, and its snapshot), the agent taking control back after a person handed it, and counts for its timing.
-import { refusal, refused, scrubCookies } from "./guard.ts";
+import { driverPage, refusal, refused, scrubCookies } from "./guard.ts";
 import { PAUSED } from "./session.ts";
 import type { BrowserControl } from "../../shared/contracts.ts";
 
@@ -231,7 +231,10 @@ export class BoxDriver {
     for (const e of held) {
       try {
         const sid = (JSON.parse(e.toString("utf8")) as { params?: { sessionId?: unknown } }).params?.sessionId;
-        if (sid !== mine && (typeof sid !== "string" || !this.ownSessions.has(sid))) this.toDriver(e);
+        if (sid !== mine && (typeof sid !== "string" || !this.ownSessions.has(sid))) {
+          if (typeof sid === "string") this.noteTarget(sid, target);
+          this.toDriver(e);
+        }
       } catch {}
     }
   }
@@ -339,6 +342,11 @@ export class BoxDriver {
       return;
     }
     this.counts.localCommands += 1;
+    const page = driverPage(command);
+    if (page) {
+      this.flushTargets();
+      this.o.holder({ driverPage: page });
+    }
   }
 
   /** Why the command is refused here, as the holder's proxy would (session.ts `refusal`). */
