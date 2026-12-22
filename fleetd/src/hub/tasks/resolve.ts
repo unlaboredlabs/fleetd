@@ -28,7 +28,11 @@ export function resolveRunsOn(
   agents: RunsOn,
   offered: readonly AiModel[],
   served?: ServedModels,
-  workspace?: { companies: readonly AiCompany[]; on: { keys: ReadonlySet<string>; enabled: ReadonlySet<string> } },
+  workspace?: {
+    companies: readonly AiCompany[];
+    on: { keys: ReadonlySet<string>; enabled: ReadonlySet<string> };
+    refused: ReadonlyMap<string, string>;
+  },
 ): RunsOn {
   const choices = offered.filter((m) => m.refused === undefined && m.fast !== true);
   const names = choices.map((m) => `\`${m.id}\``);
@@ -66,13 +70,17 @@ export function resolveRunsOn(
       // Older models fleetd still knows may have no switch in Settings.
       const key = modelKey(name);
       if (workspace.on.keys.has(key) && !workspace.on.enabled.has(key)) {
+        const refused = workspace.refused.get(name);
+        if (refused !== undefined) throw modelRefusal(company, shortName(name), refused);
         throw new Error(`${shortName(name)} is switched off. Ask an admin to turn it on in Settings › AI & models › Available models › ${provider}${alternatives}`);
       }
     }
     throw new Error(`${shortName(name)} is not among the models this workspace offers${offersSuffix}`);
   }
-  if (model?.refused !== undefined) {
-    throw new Error(model.company === "claude" ? `Claude refused ${model.name}: ${model.refused}` : `${model.name} is unavailable: ${model.refused}`);
-  }
+  if (model?.refused !== undefined) throw modelRefusal(model.company, model.name, model.refused);
   return pinned({ model: name, reasoning: ask.reasoning ?? model?.defaultEffort ?? "high", ...speedFlags(ask.speed) }, true);
+}
+
+function modelRefusal(company: AiCompany, name: string, reason: string): Error {
+  return new Error(company === "claude" ? `Claude refused ${name}: ${reason}` : `${name} is unavailable: ${reason}`);
 }

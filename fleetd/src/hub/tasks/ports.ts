@@ -622,7 +622,8 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
  */
 export function spawnProfile(hub: Hub, r: ProjectRef, ask: SpawnAsk): string {
   const listed = cachedServed(hub);
-  const { models, companies, on } = offering(hub, listed);
+  const workspace = offering(hub, listed);
+  const { models, on } = workspace;
   // A model ID added in Settings › AI runs though the endpoint's list leaves it out: it worked on a call when added.
   const served = servedWithCustom(listed, on.custom);
   const offersSuffix = () => {
@@ -647,7 +648,7 @@ export function spawnProfile(hub: Hub, r: ProjectRef, ask: SpawnAsk): string {
     if (why !== undefined) throw new Error(`${why}${offersSuffix()}`);
     return legacyProfile.name;
   }
-  const runs = resolveRunsOn(ask, runsOn(hub, r, "agents", listed), models, served, { companies, on });
+  const runs = resolveRunsOn(ask, runsOn(hub, r, "agents", listed), models, served, workspace);
   return profileFor(hub.db.conn, runs, isoMs(hub.clock.now()));
 }
 

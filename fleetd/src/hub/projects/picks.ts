@@ -208,12 +208,13 @@ export function offered(hub: Hub, served: ServedModels = cachedServed(hub)): AiM
   return offering(hub, served).models;
 }
 
-/** Keep the connections and switches that explain why a spawn can't pick a model. */
+/** Keep the connections, switches and saved refusals that explain why a spawn can't pick a model. */
 export function offering(hub: Hub, served: ServedModels) {
   const companies = connectedCompanies(hub);
   const on = modelsOn(hub, served);
-  const models = listModels(companies, refusedModels(hub.db.conn), served, on.enabled, on.custom, ultrafastRuns(hub));
-  return { models, companies, on };
+  const refused = refusedModels(hub.db.conn);
+  const models = listModels(companies, refused, served, on.enabled, on.custom, ultrafastRuns(hub));
+  return { models, companies, on, refused };
 }
 
 /**
