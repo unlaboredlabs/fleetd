@@ -316,7 +316,7 @@ export class Train {
   private readonly lateReruns = new Map<string, next.Reruns>();
   /** Per head, what the train read and re-ran of checks GitHub left pending under a finished run (`rerunStale`). */
   readonly staleHeads = new Map<string, StaleHead>();
-  /** Each repo and base branch's CI config and rules, and when they were read. */
+  /** Each repo and base branch's CI config and rules, and when the cached answer expires. */
   readonly ciConfigs = new Map<string, [number, BaseConfig | Error]>();
   /** The workflow files at a commit (`<repo>@<sha>`), once read. */
   private readonly workflowsAt = new Map<string, [string, string][]>();
@@ -1740,7 +1740,7 @@ export class Train {
     const key = `${repo}\u0000${base}`;
     const now = this.nowMs();
     const cached = this.ciConfigs.get(key);
-    if (cached && now - cached[0] < (cached[1] instanceof Error ? this.options.pollIntervalMs : CI_CONFIG_TTL_MS)) {
+    if (cached && now < cached[0]) {
       if (cached[1] instanceof Error) throw cached[1];
       return cached[1];
     }
@@ -1748,14 +1748,18 @@ export class Train {
       const read = await this.github.ciConfig(repo, base, (config) => this.records.keepBaseConfig(repo, base, { config }));
       // Saved answers can add names, but only this refresh can establish that we have every requirement.
       const ci = read.requiredComplete ? read : { ...read, ...this.requirements(repo, base) };
+      let ttl = CI_CONFIG_TTL_MS;
       if (ci.requiredComplete) {
         this.repoChecks.delete(key);
-        if (!(await repoChecks(this, repo, base))) ci.requiredComplete = false;
+        if (!(await repoChecks(this, repo, base))) {
+          ci.requiredComplete = false;
+          ttl = this.options.pollIntervalMs;
+        }
       }
-      this.ciConfigs.set(key, [now, ci]);
+      this.ciConfigs.set(key, [now + ttl, ci]);
       return ci;
     } catch (error) {
-      this.ciConfigs.set(key, [now, error as Error]);
+      this.ciConfigs.set(key, [now + this.options.pollIntervalMs, error as Error]);
       throw error;
     }
   }

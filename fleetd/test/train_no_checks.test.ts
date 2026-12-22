@@ -133,6 +133,33 @@ test("workflows GitHub couldn't show at first: the PR merges once they are read,
   expect(took).toBeLessThan(5 * 60_000);
 });
 
+for (const source of ["workflows", "branch", "rules", "train.json"]) {
+  test(`a PR with no CI merges on the first recheck after GitHub can read ${source} again`, async () => {
+    const k = kit({ pollIntervalMs: 15_000 });
+    k.gh.runs = () => [];
+    k.pr(3, "feature/doc", DOC);
+    await k.enqueue(3);
+    k.gh.unreadable = [source];
+    const took = await duringCi(k, 3, () => (k.gh.unreadable = []));
+    expect(merges(k)).toEqual(["merge #3"]);
+    expect(took).toBeLessThan(90_000);
+  });
+}
+
+test("a branch that omits classic contexts keeps its incomplete answer for ten minutes", async () => {
+  const k = kit({ pollIntervalMs: 15_000 });
+  k.gh.unreadable = ["contexts"];
+  const read = () => k.train.ciConfig(REPO, "main");
+  expect((await read()).requiredComplete).toBe(false);
+  const calls = k.gh.calls.length;
+  k.clock.ms += 10 * 60_000 - 1;
+  expect((await read()).requiredComplete).toBe(false);
+  expect(k.gh.calls.length).toBe(calls);
+  k.clock.ms++;
+  expect((await read()).requiredComplete).toBe(false);
+  expect(k.gh.calls.length).toBeGreaterThan(calls);
+});
+
 test("no author is asked to push for checks no workflow would start", async () => {
   const k = deployOnly({ checksStartWaitMs: 0 });
   k.pr(3, "fleetd/T3-x", { "x.md": "x\n" }, { labels: ["hold"] });
