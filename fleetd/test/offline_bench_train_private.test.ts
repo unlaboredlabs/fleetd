@@ -233,6 +233,9 @@ for (const submissions of [1, 2, 4]) test(`private Git: real train blocker, same
     await publish(number === 3 ? dir => {
       writeFileSync(join(dir, "greeting"), "Hello.\n");
       writeFileSync(join(dir, "other"), "fixed\n");
+    } : number === 2 ? dir => {
+      mkdirSync(join(dir, ".github/workflows"), { recursive: true });
+      writeFileSync(join(dir, ".github/workflows/ci.yml"), "on: push\n");
     } : `Hello, reader ${number}.\n`);
     await train.step(slug);
     expect(spawned.at(-1)?.pr).toBe(`${endpoint}/${slug}/pull/${number}`);
