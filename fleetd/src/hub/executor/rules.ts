@@ -54,6 +54,6 @@ export function fromExecutor(error: unknown): ToolError {
       return unknownThread({ machineId: error.machineId, threadId: error.extra.threadId ?? "" });
     case "node_failed":
       console.warn(`executor: node request failed: ${error.message}`);
-      return new ToolError("failed", error.message, error.extra.fix ?? "Retry; if it keeps failing, check the machine with fleetd_status.");
+      return new ToolError("failed", error.message, error.extra.fix ?? "Try again. If it keeps failing, check that the computer is online and runs the latest fleetd.");
   }
 }

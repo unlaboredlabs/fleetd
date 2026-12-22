@@ -44,7 +44,7 @@ export function nodePolicySource(hub: Hub, waitMs = READ_TIMEOUT_MS): PolicySour
       const error =
         e instanceof ExecutorError && e.kind === "not_connected"
           ? new ToolError("machine_offline", `Machine ${r.machineId} is offline.`, `Start fleetd on ${r.machineId} or check its network, then try again.`)
-          : new ToolError("failed", e instanceof Error ? e.message : String(e), "Retry; if it keeps failing, check the machine with fleetd_status.");
+          : new ToolError("failed", e instanceof Error ? e.message : String(e), "Try again. If it keeps failing, check that the computer is online and runs the latest fleetd.");
       throw new ReadFailure(noProject, error);
     }
   };

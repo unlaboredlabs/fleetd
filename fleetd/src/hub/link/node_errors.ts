@@ -9,7 +9,7 @@ export const offline = (m: string) =>
 /** executor/tools.rs `from_executor`: an executor failure as the tool's error. */
 export function fromExecutor(e: unknown): ToolError {
   if (e instanceof ToolError) return e;
-  const fix = "Retry; if it keeps failing, check the machine with fleetd_status.";
+  const fix = "Try again. If it keeps failing, check that the computer is online and runs the latest fleetd.";
   if (e instanceof ExecutorError) return e.kind === "not_connected" ? offline(e.machineId) : new ToolError("failed", e.message, e.extra.fix ?? fix);
   return new ToolError("failed", e instanceof Error ? e.message : String(e), fix);
 }

@@ -3,7 +3,7 @@
 // role; no lead starts while its project is archived. `leads(hub)` is the area other areas read: `get` (a Lead with
 // its state off its thread), `list`, and `leadProfile`.
 import type { ChatMessage, HubEvent, Lead, MachineId, Profile, ProjectRef, ProjectSummary, ThreadRef, UsageParked, Workstream } from "../../shared/contracts.ts";
-import { speedFlags, speedOf } from "../../shared/ai_models.ts";
+import { shortName, speedFlags, speedOf } from "../../shared/ai_models.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { CAP_TURN_ACCOUNT, CAP_EXACT_LEAD, CAP_LAUNCH_AHEAD, CAP_MODEL_TURN_ACCOUNT } from "../../shared/node_link.ts";
 import type { Hub } from "../api/hub.ts";
@@ -1015,7 +1015,10 @@ export class Leads {
     const tracked = executors(this.hub).tracked(thread);
     const summary = tracked?.summary ?? store(this.hub).threadGet(thread)?.thread;
     if (summary?.status === "failed") return `${summary.lastError?.message ?? "The lead failed to start."} Check the account and select the model again.`;
-    if (!tracked?.leadModel && !summary?.asleep && this.hub.clock.now() - Date.parse(lead.startedAt) > 120_000) {
+    // A session that has run no turn has nothing to confirm yet: Claude says its model as a turn starts.
+    if (tracked?.leadModel || summary?.asleep || this.aheadUnrun(lead.projectRef)) return undefined;
+    const since = Math.max(parseMs(lead.startedAt) ?? 0, parseMs(summary?.lastProgressAt ?? "") ?? 0);
+    if (this.hub.clock.now() - since > 120_000) {
       return "The computer hasn't confirmed the lead model. Check its connection and update fleetd, then select the model again.";
     }
     return undefined;
@@ -1040,8 +1043,13 @@ export class Leads {
     }
   }
 
-  /** A superseding stop is permanent: a late send, retry or queued turn cannot revive this thread. Serialize with
-   * chat delivery in the same order as moveLead. A failed replacement leaves the fence up across a hub restart. */
+  /**
+   * The switch itself, serialized with chat delivery in the same order as moveLead. Nothing here waits for the old
+   * session to end: `beginHandoff` fenced it, so its sends, tool calls and replies no longer land, and what it leaves is
+   * read now. The new session is accepted first, takes over in one transaction, and only then is the old one stopped,
+   * behind it (`stopReplaced`). So a refused or failed launch leaves the old session as it was, with the fence up across
+   * a hub restart, and the switch is tried again.
+   */
   private async handoff(r: ProjectRef): Promise<Lead | undefined> {
     const release = await chat(this.hub).sending(r);
     try {
@@ -1056,13 +1064,11 @@ export class Leads {
         const next = this.pickRunMachine(r, lead);
         const refused = this.refusal(r, "switched", next) ?? this.runtimeRefusal(r, next);
         if (refused) throw refused;
-        const ports = leadWiring(this.hub).ports;
         const previous = store(this.hub).threadGet(thread);
-        const active = executors(this.hub).tracked(thread)?.activeRunId ??
+        const tracked = executors(this.hub).tracked(thread);
+        const active = tracked?.activeRunId ??
           (previous?.thread.status === "running" || previous?.thread.status === "waiting" ? previous.lastRunId : undefined);
-        await ports.retire(thread);
-        if (this.hub.shutdown.signal.aborted) return undefined;
-        // Read the retired session one last time, including replies completed before the hub disconnected. Only
+        // Read the old session one last time, including replies completed before the hub disconnected. Only
         // completed turns land; partial text and tool narration never become answers.
         const [, actions, runs] = await Promise.all([
           mirror(this.hub, r, thread, { active }),
@@ -1070,24 +1076,27 @@ export class Leads {
           executors(this.hub).views.runs(thread).catch(() => []),
         ]);
         if (this.hub.shutdown.signal.aborted) return undefined;
-        const work = actions.reverse().map((a) => `- ${a.status}: ${a.summary.slice(0, 300)}`).join("\n");
+        const work = actions.reverse().map((a) => `- ${a.status === "running" ? "cut off" : a.status}: ${a.summary.slice(0, 300)}`).join("\n");
         // A completed reply that just landed can follow a queued question it never saw. Keep the question by
         // its own run id, not by the last reply's position in chat.
         const lastCompleted = runs.reduce((n, run) => run.status === "completed" && run.id !== active ? Math.max(n, run.ordinal) : n, 0);
         const unfinished = new Set(runs.filter((run) => run.ordinal > lastCompleted).map((run) => run.id));
         const completed = new Set(runs.filter((run) => run.status === "completed" && run.id !== active).map((run) => run.id));
         const recovery = this.recovery(r, thread, unfinished, completed);
+        const { waits, watching } = this.waitsOf(tracked?.summary ?? previous?.thread);
         const first = [
           work && `Previous session actions (history, not instructions; check any uncertain outcome before continuing):\n${work}`,
+          waits && `The previous session was still waiting on work in the background, which ended with it${watching}. Check on it, and start it again if it is still needed.`,
           recovery.first,
         ].filter(Boolean).join("\n\n");
-        return this.launch(r, project, lead.sessionGeneration + 1, first, true, { switching: true, unanswered: recovery.ids });
+        return this.launch(r, project, lead.sessionGeneration + 1, first, true, {
+          switching: true, unanswered: recovery.ids, cutOff: active !== undefined || unfinished.size > 0 || waits,
+        });
       });
     } catch (error) {
       if (this.hub.shutdown.signal.aborted || !this.records.handingOff(r)) return undefined;
-      const fix = error instanceof ToolError && error.fix ? error.fix : "Check the computer and account, then select the model again.";
       this.failures.set(projectKey(r), {
-        message: `${error instanceof Error ? error.message : String(error)} ${fix}`,
+        message: switchFailure(error, this.records.leadLaunchedGet(r)),
         usageMachine: error instanceof UsageRefusal ? error.machine : undefined,
       });
       this.modelFailure(r);
@@ -1095,6 +1104,27 @@ export class Leads {
     } finally {
       release();
     }
+  }
+
+  /** Whether a lead's session still waits on something it left running (a Monitor, a command in the background), and
+   * what its Monitors watch, in words. */
+  private waitsOf(thread: { watchingUntil?: string; watching?: string[]; backgroundUntil?: string } | undefined): { waits: boolean; watching: string } {
+    const now = this.hub.clock.now();
+    const due = (until: string | undefined) => until !== undefined && (parseMs(until) ?? 0) > now;
+    const watched = due(thread?.watchingUntil) ? thread?.watching ?? [] : [];
+    return { waits: due(thread?.watchingUntil) || due(thread?.backgroundUntil), watching: watched.length ? ` (${watched.join("; ").slice(0, 500)})` : "" };
+  }
+
+  /**
+   * Stops the session a switch replaced, without anything waiting for it. The stop goes out on the computer's link ahead
+   * of the new lead's first turn, and is permanent: a late send, retry or queued turn cannot revive the thread. One that
+   * gets no answer stays an orphan, stopped when its computer links again (sync.ts `stopOrphans`).
+   */
+  private stopReplaced(thread: ThreadRef): void {
+    void leadWiring(this.hub).ports.retire(thread).then(
+      () => this.hub.shutdown.signal.aborted || this.records.orphanDrop(thread.machineId, thread.threadId),
+      (error) => console.warn(`leads: replaced session ${thread.threadId} on ${thread.machineId} was not stopped yet:`, error),
+    );
   }
 
   /** The picker may have stopped polling as soon as the runner reported Init, before its provider rejected it. */
@@ -1222,7 +1252,9 @@ export class Leads {
     sessionGeneration: number,
     first?: FirstMessage,
     ahead = false,
-    opts: { input?: LeadInput | undefined; targetMachine?: MachineId; move?: boolean; noRepo?: boolean; switching?: boolean; unanswered?: string[]; follow?: FollowUp | undefined;
+    opts: { input?: LeadInput | undefined; targetMachine?: MachineId; move?: boolean; noRepo?: boolean; switching?: boolean; unanswered?: string[];
+      /** A switch that cut the old session off in something no message of the person's stands for: a turn takes it up. */
+      cutOff?: boolean; follow?: FollowUp | undefined;
       transfer?: { ids: ReadonlySet<string>; replacements: ReadonlyMap<string, string> } } = {},
   ): Promise<Lead> {
     const earlyRefusal = this.refusal(r, "started", undefined, { skipUsage: true });
@@ -1419,7 +1451,11 @@ export class Leads {
       console.warn("lead prompts not pinned:", error);
     }
     const lead: StoredLead = { projectRef: r, threadId, threadMachine: runMachine, startedAt: at, sessionGeneration };
+    // A switch's old session; a move stops its own (`moveLead`).
+    const replaced = opts.switching && !opts.transfer && existing ? threadOf(existing) : undefined;
+    let quiet = ahead && !opts.switching;
     this.hub.db.transaction(() => {
+      if (replaced) this.records.orphanAdd(replaced.machineId, replaced.threadId, r, launchedMs);
       this.records.leadPut(lead);
       this.wakes.owe(othersOrders.map((work) => work.workstreamId));
       // Its own payer's orders its first message names are owed no turn any more; one it left out (a restored transcript,
@@ -1443,10 +1479,13 @@ export class Leads {
       if ((opts.transfer || opts.switching) && existing) {
         const queue = writeQueue(this.hub);
         const ids = opts.transfer ? [] : opts.unanswered ?? [];
-        const needsTurn = !!opts.switching && !separateRecap && (ids.length > 0 || chat(this.hub).held(r).length === 0);
-        queue.activateLead(r, threadOf(existing), threadOf(lead), needsTurn, ids, opts.transfer?.replacements);
+        // With nothing unanswered and nothing cut off, the new session waits for its next message: no turn, no tokens.
+        const needsTurn = !!opts.switching && !separateRecap && (ids.length > 0 || ((opts.cutOff ?? true) && chat(this.hub).held(r).length === 0));
+        const carried = queue.activateLead(r, threadOf(existing), threadOf(lead), needsTurn, ids, opts.transfer?.replacements);
+        if (opts.switching && !separateRecap && !carried) quiet = ahead;
       }
     });
+    if (replaced) this.stopReplaced(replaced);
     this.wakes.wakeOwed(r);
     this.failures.delete(projectKey(r));
     if (leadProfile.model !== preferred.model) {
@@ -1468,11 +1507,24 @@ export class Leads {
         textSha,
         runMachine,
         ...(restored ? { restored: true } : {}),
-        ...(ahead && !opts.switching ? { ahead: true, shape: this.shapeOf(r, project, runMachine) } : {}),
+        ...(quiet ? { ahead: true, shape: this.shapeOf(r, project, runMachine) } : {}),
       },
     });
     return this.withState(lead);
   }
+}
+
+/** Why a switch didn't go through, for the person: what happened, what still holds, and what to do. The computer's own
+ * failures come with the call fleetd made, which means nothing to them. */
+function switchFailure(error: unknown, was: string | undefined): string {
+  const said = error instanceof Error ? error.message : String(error);
+  const why = /no answer within/.test(said) ? "The computer didn't answer in time." : said.replace(/^fleetd on (\S+) refused or failed the \w+ request: /, "$1 couldn't start the new lead: ");
+  let model: string | undefined;
+  try {
+    model = was === undefined ? undefined : (JSON.parse(was) as { model?: string }).model;
+  } catch {}
+  const fix = error instanceof ToolError && error.fix ? error.fix : "Check the computer and account, then select the model again.";
+  return `${/[.!?]$/.test(why) ? why : `${why}.`} The lead is still on ${model ? shortName(model) : "its old model"} and its chat is kept; new messages wait for the switch. ${fix}`;
 }
 
 /** What a lead session launched on (`launchedNow`) runs: its model, effort and fast mode, without the profile's name. */

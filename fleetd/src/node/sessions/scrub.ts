@@ -5,6 +5,8 @@
 // resumes from it as before. The model itself saw what a command printed: that can't be taken back.
 import { Database } from "bun:sqlite";
 import { readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { open, readFile, rename, rm, stat } from "node:fs/promises";
+import { setImmediate as yieldTurn } from "node:timers/promises";
 import { Masker } from "../mask.ts";
 
 /** Scrubs secrets in-place from every text and BLOB column of a SQLite database (e.g. Antigravity's `conversations/<conv>.db`),
@@ -78,15 +80,61 @@ export function scrubTranscript(file: string, secrets: [name: string, value: str
   return true;
 }
 
+const PIECE_BYTES = 1024 * 1024;
+
+/** `scrubTranscript` for a session nothing resumes: whole lines about 1 MB at a time, the node's other work in between,
+ * as a long conversation's file (hundreds of MB) otherwise holds up every session of the node for a second or more. */
+export async function scrubTranscriptInPieces(file: string, secrets: [name: string, value: string][], filled: [name: string, value: string][] = []): Promise<boolean> {
+  const whole = await readFile(file).catch(() => undefined);
+  if (!whole) return false;
+  const mask = transcriptMasker(secrets, filled);
+  const pieces: Buffer[] = [];
+  let changed = false;
+  for (let from = 0; from < whole.length; ) {
+    const newline = whole.indexOf(10, from + PIECE_BYTES);
+    const to = newline < 0 ? whole.length : newline + 1;
+    const piece = whole.subarray(from, to);
+    const text = piece.toString("utf8");
+    const next = mask(text);
+    if (next !== text) changed = true;
+    pieces.push(next === text ? piece : Buffer.from(next));
+    from = to;
+    await yieldTurn();
+  }
+  if (!changed) return false;
+  const tmp = `${file}.scrub`;
+  try {
+    const out = await open(tmp, "w", (await stat(file)).mode & 0o777);
+    try {
+      for (const piece of pieces) await out.appendFile(piece);
+    } finally {
+      await out.close();
+    }
+    await rename(tmp, file);
+  } catch (error) {
+    await rm(tmp, { force: true });
+    throw error;
+  }
+  return true;
+}
+
 /** `text` (a transcript's lines) with each line that holds one of `secrets` or `filled` (in any form claude's JSON may
  * write it) or a private key masked: its JSON's strings, or its text when it isn't JSON. Every other line stays byte
  * for byte; `text` itself when none changed. */
 export function maskTranscript(text: string, secrets: [name: string, value: string][], filled: [name: string, value: string][] = []): string {
+  return transcriptMasker(secrets, filled)(text);
+}
+
+/** `maskTranscript` for these secrets, for a transcript taken in pieces of whole lines. */
+function transcriptMasker(secrets: [name: string, value: string][], filled: [name: string, value: string][]): (text: string) => string {
   // The thorough masker's forms include each value JSON-escaped: they find a line, the plain masker masks its strings.
   const finder = Masker.thorough([...secrets, ...filled]);
   const hit = (s: string) => finder.finds(s);
-  if (!hit(text)) return text;
   const masker = filled.length ? new Masker(secrets).and(Masker.thorough(filled)) : new Masker(secrets);
+  return (text) => (hit(text) ? maskLines(text, hit, masker) : text);
+}
+
+function maskLines(text: string, hit: (s: string) => boolean, masker: Masker): string {
   const lines = text.split("\n");
   let changed = false;
   for (const [i, line] of lines.entries()) {

@@ -18,6 +18,7 @@ import { leads } from "../src/hub/leads/index.ts";
 import { start } from "../src/hub/leads/loops.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
 import { queuePorts } from "../src/hub/leads/seams.ts";
+import { stopOrphans } from "../src/hub/leads/sync.ts";
 import { signedInAgain } from "../src/hub/leads/signed_in.ts";
 import { link } from "../src/hub/link/server.ts";
 import { ModelAccountStore, providerFor } from "../src/hub/model_accounts/index.ts";
@@ -354,7 +355,7 @@ test("a failed switch survives a hub restart and reconnect; the old offline writ
   const previous = { machineId: PROJECT.machineId, threadId: old.threadId };
   bindInput(t.hub, PROJECT, previous, sendRunId(previous, "fleetd-wake:old"), { kind: "background" });
   await writeQueue(t.hub).send(previous, "the waiting agent finished", "fleetd-wake:old");
-  leadWiring(t.hub).ports.retire = async () => { throw new Error("computer offline"); };
+  leadWiring(t.hub).ports.launch = async () => { throw new Error("computer offline"); };
   await set(t, "claude-sonnet-5-5");
   await until(() => !!leads(t.hub).switchError(PROJECT));
   expect((await picksView(t)).leadSwitchError).toContain("computer offline");
@@ -367,7 +368,7 @@ test("a failed switch survives a hub restart and reconnect; the old offline writ
   start(hub);
   const area = leads(hub);
   const ports = leadWiring(hub).ports;
-  ports.retire = async () => { throw new Error("still offline"); };
+  ports.launch = async () => { throw new Error("still offline"); };
   await until(() => !!area.switchError(PROJECT));
   const starts: string[] = [];
   ports.retire = async (thread) => { expect(thread.threadId).toBe(old.threadId); };
@@ -387,6 +388,125 @@ test("a failed switch survives a hub restart and reconnect; the old offline writ
   expect(leadOrigin(hub, PROJECT)).toMatchObject({ kind: "person", person: { personId: "p_ada" } });
   expect(hub.db.all("SELECT thread_id FROM queued_writes WHERE client_request_id = 'fleetd-wake:old'")).toEqual([{ thread_id: "after-reconnect" }]);
   expect(hub.db.all("SELECT thread_id FROM queued_writes WHERE client_request_id LIKE 'chat:%'")).toEqual([{ thread_id: "after-reconnect" }]);
+});
+
+test("an idle bot's switch waits for no stop, shows the new model at once and costs no turn", async () => {
+  const t = hubWithTools();
+  const area = leads(t.hub);
+  const old = await area.start(PROJECT);
+  threadIs(t.hub, "idle");
+  // A computer busy with the old session's leftovers answers its stop late, or never.
+  leadWiring(t.hub).ports.retire = async (thread) => { t.interrupted.push(thread.threadId); return new Promise(() => {}); };
+  await set(t, "claude-sonnet-5-5");
+  await until(() => area.get(PROJECT)?.threadId !== old.threadId);
+  const now = await picksView(t);
+  expect(now.leadRunning).toMatchObject({ model: "claude-sonnet-5-5" });
+  expect(now.leadRestarting).toBeUndefined();
+  expect(t.interrupted).toEqual([old.threadId]);
+  expect(area.records.handingOff(PROJECT)).toBe(false);
+  expect(t.hub.db.all("SELECT * FROM queued_writes")).toEqual([]);
+  // A bot nobody writes to for a while has nothing to confirm: no error comes of the wait.
+  t.clock.ms += 10 * 60_000;
+  const later = await picksView(t);
+  expect(later.leadSwitchError).toBeUndefined();
+  expect(later.leadRunning).toMatchObject({ model: "claude-sonnet-5-5" });
+});
+
+test("a busy bot's switch goes through while its old session is still stopping, and carries the question once", async () => {
+  const t = hubWithTools();
+  const area = leads(t.hub);
+  const old = await area.start(PROJECT);
+  const previous = { machineId: PROJECT.machineId, threadId: old.threadId };
+  const c = chat(t.hub);
+  await c.readHistory(PROJECT, () => []);
+  const answered = c.add(PROJECT, { author: "human", text: "Where is Paris?" }).message;
+  c.add(PROJECT, { author: "lead", text: `[${answered.messageId}] Paris is in France` });
+  const asked = c.add(PROJECT, { author: "human", text: "Check the whole build" }).message;
+  threadIs(t.hub, "running");
+  const run = sendRunId(previous, `chat:${asked.messageId}`);
+  const views = executors(t.hub).views;
+  views.runs = async (thread) => thread.threadId === old.threadId ? [{ id: run, ordinal: 1, status: "running" }] : [];
+  views.messages = async () => [];
+  leadWiring(t.hub).ports.retire = () => new Promise(() => {});
+  await set(t, "claude-sonnet-5-5");
+  const { message } = await send(t.hub, PERSON, { projectRef: PROJECT, text: "and the docs", clientRequestId: "during" });
+  await until(() => area.get(PROJECT)?.threadId !== old.threadId);
+  await sendHeld(t.hub, PROJECT);
+  expect((await picksView(t)).leadRunning).toMatchObject({ model: "claude-sonnet-5-5" });
+  // What it was asked goes over once, what came meanwhile is sent once, and nothing said is gone from the chat.
+  const prompt = t.prompts.at(-1)!;
+  const writes = t.hub.db.all<{ thread_id: string; message: string }>("SELECT * FROM queued_writes");
+  expect(prompt.match(/Check the whole build/g)).toHaveLength(1);
+  expect(prompt).toContain(`${asked.messageId}; unanswered)`);
+  expect(writes.every((w) => w.thread_id === area.get(PROJECT)!.threadId)).toBe(true);
+  expect([prompt, ...writes.map((w) => w.message)].join("\n").match(/and the docs/g)).toHaveLength(1);
+  expect(chat(t.hub).page(PROJECT, undefined, undefined, 50).messages.map((m) => m.text)).toEqual(
+    expect.arrayContaining(["Where is Paris?", `Paris is in France`, "Check the whole build", message.text]));
+  // The old session, still ending, can say and do nothing more.
+  views.runs = async () => [{ id: run, ordinal: 1, status: "completed" }];
+  views.messages = async () => [{ id: "late", role: "assistant", text: "obsolete", runId: run, createdAt: isoMs(t.clock.now()) }];
+  expect(await mirror(t.hub, PROJECT, previous)).toBe(false);
+  expect(() => leadCalls(t.hub).agentOf(previous, PROJECT)).toThrow(/neither a bot's lead/);
+  expect(chat(t.hub).sinceHuman(PROJECT)).toEqual([]);
+});
+
+test("a switch the computer refuses leaves the old session running, says so plainly, and goes through on the next try", async () => {
+  const t = hubWithTools();
+  const area = leads(t.hub);
+  const old = await area.start(PROJECT);
+  threadIs(t.hub, "running");
+  const { ports } = leadWiring(t.hub);
+  const { launch } = ports;
+  ports.launch = async () => { throw new Error("fleetd on lab-a refused or failed the launch request: no answer within 40 s"); };
+  await set(t, "claude-sonnet-5-5");
+  await until(() => !!area.switchError(PROJECT));
+  expect(t.interrupted).toEqual([]);
+  expect(area.get(PROJECT)?.threadId).toBe(old.threadId);
+  const error = (await picksView(t)).leadSwitchError!;
+  expect(error).toBe("The computer didn't answer in time. The lead is still on Opus 5.6 and its chat is kept; new messages wait for the switch. Check the computer and account, then select the model again.");
+  const { message } = await send(t.hub, PERSON, { projectRef: PROJECT, text: "meanwhile", clientRequestId: "m" });
+  ports.launch = launch;
+  await set(t, "claude-sonnet-5-5");
+  await until(() => area.get(PROJECT)?.threadId !== old.threadId);
+  await sendHeld(t.hub, PROJECT);
+  expect(t.interrupted).toEqual([old.threadId]);
+  expect(chat(t.hub).held(PROJECT)).toEqual([]);
+  const { threadId } = area.get(PROJECT)!;
+  expect(t.hub.db.all("SELECT thread_id FROM queued_writes WHERE client_request_id = ?", [`chat:${message.messageId}`])).toEqual([{ thread_id: threadId }]);
+});
+
+test("a replaced session whose stop fails is stopped when its computer links again", async () => {
+  const t = hubWithTools();
+  const area = leads(t.hub);
+  const old = await area.start(PROJECT);
+  threadIs(t.hub, "idle");
+  const orphans = () => area.records.orphansOn(PROJECT.machineId).map((o) => o.threadId);
+  leadWiring(t.hub).ports.retire = async () => { throw new Error("link dropped"); };
+  await set(t, "claude-sonnet-5-5");
+  await until(() => area.get(PROJECT)?.threadId !== old.threadId);
+  await settle();
+  expect(area.switchError(PROJECT)).toBeUndefined();
+  expect(orphans()).toEqual([old.threadId]);
+  const ex = executors(t.hub);
+  const stops: unknown[] = [];
+  ex.isConnected = () => true;
+  ex.call = (async (_machine: string, _op: string, call: unknown) => { stops.push(call); return { kind: "done" }; }) as never;
+  await stopOrphans(t.hub, PROJECT.machineId);
+  expect(stops).toEqual([expect.objectContaining({ op: "stop", sessionId: old.threadId, superseded: true })]);
+  expect(orphans()).toEqual([]);
+});
+
+test("a switch tells the new lead what the old one was waiting on in the background, and starts a turn for it", async () => {
+  const t = hubWithTools();
+  const area = leads(t.hub);
+  const old = await area.start(PROJECT);
+  const at = isoMs(t.clock.now());
+  store(t.hub).threadUpsert({ thread: { ...PROJECT, threadId: old.threadId, title: "lead", status: "idle", headline: "", latestMessageTail: "", lastProgressAt: at, stale: false, asOf: at,
+    watchingUntil: isoMs(t.clock.now() + 600_000), watching: ["the nightly build"] } as never });
+  await set(t, "claude-sonnet-5-5");
+  await until(() => area.get(PROJECT)?.threadId !== old.threadId);
+  expect(t.prompts.at(-1)).toContain("which ended with it (the nightly build)");
+  expect(t.hub.db.all("SELECT thread_id FROM queued_writes")).toEqual([{ thread_id: area.get(PROJECT)!.threadId }]);
 });
 
 test("a switch after a lost send acknowledgment recovers the completed reply without resending the request", async () => {
@@ -456,9 +576,11 @@ test("a model handoff that fails over to another machine keeps the entire unansw
   const area = leads(t.hub);
   const text = "Refactor\n" + "a".repeat(4200) + "\nPreserve the public API";
   await send(t.hub, PERSON, { projectRef: PROJECT, text, clientRequestId: "one" });
-  leadWiring(t.hub).ports.retire = async () => { throw new Error("offline"); };
+  const { launch } = leadWiring(t.hub).ports;
+  leadWiring(t.hub).ports.launch = async () => { throw new Error("offline"); };
   await set(t, "claude-sonnet-5-5");
   await until(() => !!area.switchError(PROJECT));
+  leadWiring(t.hub).ports.launch = launch;
   const queue = writeQueue(t.hub);
   const turns: string[] = [];
   queue.writer.isConnected = () => true;

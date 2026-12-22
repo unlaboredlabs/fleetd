@@ -27,7 +27,7 @@ import { type LeadRelay, leadSocketPath } from "../lead/index.ts";
 import { dispatchMonitor } from "../monitor_wake.ts";
 import { parentOf, peerSession, type PeerSession } from "../lead/peer.ts";
 import { Masker } from "../mask.ts";
-import { scrubSqliteDb, scrubTranscript } from "./scrub.ts";
+import { scrubSqliteDb, scrubTranscript, scrubTranscriptInPieces } from "./scrub.ts";
 import { COPIED_ROLES, copyOf, dropStaged, placeRestored, readTranscript, stagePiece, staged } from "./copy.ts";
 import { folderCopyOf, restoreFolderPiece } from "./folder_copy.ts";
 import { savedRequestMissing, takeSavedRequest } from "./saved_request.ts";
@@ -572,6 +572,8 @@ export class SessionService {
   #mcpSkipped = new Map<string, string>();
   /** Sessions launched ahead (`SessionLaunch.ahead`) whose claude is still starting: a send meanwhile joins that start. */
   #ahead = new Set<string>();
+  /** Replaced sessions' transcripts being masked (`#scrubBeside`). */
+  readonly #scrubs = new Set<Promise<unknown>>();
   /** Launches under way, by session: a retry that comes while one fetches or makes its worktree shares its outcome. */
   #launching = new Map<string, { result: Promise<SessionOutput>; assignment?: string; from?: string }>();
   #files = new Map<string, { at: number; paths: string[] }>();
@@ -3556,8 +3558,10 @@ exec /bin/sh "$@"
     if (this.#live.get(id) !== live) return;
     this.#live.delete(id);
     // Claude has let go of its conversation's file: what its commands printed of a secret goes from it too, before
-    // a next start resumes it.
-    this.#scrubTranscript(id, this.screens?.filledSince(id, 0) ?? []);
+    // a next start resumes it. Nothing resumes a replaced lead's: its file is masked beside the node's other work, so a
+    // long one holds up neither the stop's answer nor the lead that took over.
+    const filled = this.screens?.filledSince(id, 0) ?? [];
+    if (!this.#scrubBeside(id, filled)) this.#scrubTranscript(id, filled);
     // Its agent-browser and its tools went with the process: so do its screens, here or elsewhere.
     this.launch?.ended(id);
     const cause: state.EndCause = live.ending ?? (this.#stopping ? { kind: "node_stopping" } : { kind: "exited", exit });
@@ -3624,6 +3628,20 @@ exec /bin/sh "$@"
       held,
     );
     return { kind: "session_copy", ...copy };
+  }
+
+  /** `#scrubTranscript` beside the node's other work, for a replaced Claude session; false when it isn't one. A node
+   * that stops waits for it (`stopAll`). */
+  #scrubBeside(id: string, filled: [string, string][]): boolean {
+    const row = this.store.session(id);
+    if (!row?.local.superseded || this.#stopping || offClaudeModel(row.summary.model)) return false;
+    const file = claude.sessionFile(row.local.configDir, row.local.cwd, id);
+    if (!file) return true;
+    const scrub: Promise<unknown> = scrubTranscriptInPieces(file, this.#secrets(row), filled)
+      .catch((error) => console.warn(`a transcript was not masked: ${id}:`, error))
+      .finally(() => this.#scrubs.delete(scrub));
+    this.#scrubs.add(scrub);
+    return true;
   }
 
   /** Masks the session's secrets (and the values filled into its browsers) in the harness's own transcript file(s),
@@ -5070,6 +5088,7 @@ exec /bin/sh "$@"
       const dir = hostDir(this.home, id);
       await placeAt(dir).stop(dir);
     }
+    await Promise.all(this.#scrubs);
     await this.storage.close();
   }
 }

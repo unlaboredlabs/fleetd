@@ -71,7 +71,7 @@ export function wire(hub: Hub): void {
           throw new ToolError(
             "machine_offline",
             `Machine ${thread.machineId} has no live node link.`,
-            "Wait for the machine to come back online (fleetd_status shows it), then retry.",
+            "Wait for the machine to come back online, then try again.",
           );
         }
         // The node's own words and fix, e.g. claude not logged in and how to log it in.
