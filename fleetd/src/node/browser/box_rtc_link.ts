@@ -49,7 +49,7 @@ export type BrowserRtcLink = {
   record(on: boolean): void;
   recordPort(port: number | null, continued?: boolean, offsetMs?: number): void;
   sealed(on: boolean): void;
-  url(u: string): void;
+  url(url: string, target: string, via: string): void;
   /** Starts the agent's driver in the box: its port on the box's loopback, or undefined when the bridge can't. */
   driver(start: DriverStart): Promise<number | undefined>;
   /** The guest's port in the box that goes to the holder's proxy, for what the driver doesn't run itself. */
@@ -243,7 +243,7 @@ export async function startAndDialBrowserRtc(
         ...(offsetMs !== undefined ? { recordOffsetMs: offsetMs } : {}),
       }),
     sealed: (on) => sendJson({ sealed: on }),
-    url: (u) => sendJson({ url: u }),
+    url: (url, target, via) => sendJson({ url, target, via }),
     driver: (start) => ask({ driver: start }).then((m) => (typeof m?.port === "number" && m.port > 0 ? m.port : undefined)),
     driverUpstream: (port) => sendJson({ driverUpstream: port }),
     driverOff: () => sendJson({ driverOff: true }),

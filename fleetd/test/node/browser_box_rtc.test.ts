@@ -1,6 +1,7 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { connect, createServer, type Socket } from "node:net";
 import { RTCPeerConnection } from "werift";
+import { Peers } from "../../src/node/rtc/index.ts";
 import { serveBrowserRtc } from "../../src/node/browser/box_rtc.ts";
 
 function pack(type: number, body: Buffer | Uint8Array): Buffer {
@@ -13,7 +14,7 @@ function pack(type: number, body: Buffer | Uint8Array): Buffer {
 
 describe("box-browser-rtc", () => {
 
-  test("goes on with the holder's paused page requests next to Chrome, and leaves auth and failed loads to the holder", async () => {
+  async function bridge() {
     const chromeReceived: { id?: number; method?: string; sessionId?: string; params?: Record<string, unknown> }[] = [];
     let chrome: Socket | undefined;
     const chromeServer = createServer((s) => {
@@ -71,10 +72,45 @@ describe("box-browser-rtc", () => {
       control({ driverCounts: true });
       return ((await envelope((m) => "driver" in m)).driver as { counts: Record<string, number> }).counts;
     };
+    holder.write("c\n");
+    await envelope((m) => m.ready === true);
+    await until(() => chrome);
+    const close = async () => {
+      holder.destroy();
+      srv.stop();
+      await srv.closed;
+      chromeServer.close();
+    };
+    return { chromeReceived, holderCdp, until, control, event, counts, close };
+  }
+
+  test("direct video follows the holder's page even when another tab changes URL or a blank tab becomes Chrome UI", async () => {
+    const { control, event, counts, until, holderCdp, close } = await bridge();
+    const frames = spyOn(Peers.prototype, "frame");
     try {
-      holder.write("c\n");
-      await envelope((m) => m.ready === true);
-      await until(() => chrome);
+      const data = Buffer.from([255, 216, 255, 192, 0, 11, 8, 0, 80, 0, 80, 1, 0]).toString("base64");
+      const changed = (targetId: string) => event("", "Target.targetInfoChanged", { targetInfo: { targetId, type: "page", url: "chrome://version/" } });
+      control({ target: "popup", via: "P", url: "about:blank" });
+      await counts(); // The bridge has processed the control message.
+      changed("popup");
+      event("P", "Page.screencastFrame", { data });
+      await until(() => holderCdp.find((m) => m.method === "Page.screencastFrame"));
+      control({ target: "site", via: "S", url: "https://shop.test/" });
+      await counts();
+      changed("popup");
+      event("P", "Page.screencastFrame", { data });
+      event("S", "Page.screencastFrame", { data });
+      await until(() => holderCdp.find((m) => m.sessionId === "S"));
+      expect(frames.mock.calls.map(([frame]) => frame.url)).toEqual(["https://shop.test/"]);
+    } finally {
+      frames.mockRestore();
+      await close();
+    }
+  });
+
+  test("goes on with the holder's paused page requests next to Chrome, and leaves auth and failed loads to the holder", async () => {
+    const { chromeReceived, holderCdp, until, control, event, counts, close } = await bridge();
+    try {
       // Before the holder's word, every paused request goes to it, as from a bridge before this.
       event("E", "Fetch.requestPaused", { requestId: "r0", resourceType: "Script", request: { url: "https://a.test/x.js", headers: {} } });
       await until(() => holderCdp.find((m) => (m.params as { requestId?: string }).requestId === "r0"));
@@ -113,10 +149,7 @@ describe("box-browser-rtc", () => {
       ]);
       expect(await counts()).toEqual({ pageRequests: 5 });
     } finally {
-      holder.destroy();
-      srv.stop();
-      await srv.closed;
-      chromeServer.close();
+      await close();
     }
   });
 });

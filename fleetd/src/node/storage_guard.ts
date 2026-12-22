@@ -106,9 +106,13 @@ async function dockerBinds(): Promise<string[]> {
   const ids = listing.stdout.trim().split(/\s+/).filter(Boolean);
   const paths = new Set<string>();
   if (ids.length) {
-    const lines = await output(["docker", "inspect", "--format", "{{json .Mounts}}", ...ids]);
-    const rows = lines.trim().split("\n");
-    if (rows.length !== ids.length) throw new Error("Incomplete Docker mount inventory");
+    const inspected = await exec(["docker", "inspect", "--format", "{{json .Mounts}}", ...ids], 30_000);
+    // A container gone since the listing mounts nothing any more; any other failure may hide one that does.
+    const why = inspected.error?.split("\n").slice(1).filter((line) => line.trim()) ?? [];
+    const gone = new Set(why.map((line) => /^error(?: response from daemon)?: no such (?:object|container): (\S+)\s*$/i.exec(line)?.[1]));
+    if (inspected.error && (!gone.size || [...gone].some((id) => !id || !ids.includes(id)))) throw new Error("Could not verify storage with docker");
+    const rows = inspected.stdout.split("\n").filter((line) => line.trim());
+    if (rows.length + gone.size !== ids.length) throw new Error("Incomplete Docker mount inventory");
     for (const line of rows) {
       for (const mount of JSON.parse(line) ?? []) if (mount.Type === "bind" && mount.Source) paths.add(mount.Source);
     }
