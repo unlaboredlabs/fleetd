@@ -25,8 +25,8 @@ export { HELD, LEFT_OUT, PEOPLE } from "./notes.ts";
 
 /** How hubs before D642 held a ready PR in a repo with no CI: a note of theirs still shown clears. */
 const NO_CI_HELD = "held: this repo has no CI";
-/** Why the PRs of a repo with no CI at all go one at a time: each merges on its own review (D642). */
-export const NO_CI_ALONE = "this repo has no CI, so each PR merges alone once its review approves it";
+/** Why a PR no CI runs on goes on its own: it merges on its review (D642), and a batch would have no checks to land on. */
+export const NO_CI_ALONE = "no CI runs on it, so it merges alone once its review approves it";
 /** Why the others wait for a red base's fix (red_fix.ts): it goes first, alone, so no other PR's failure holds it. */
 export const RED_FIX_ALONE = "it fixes the red base, so it merges first, on its own";
 const MEMBER_LEFT = "a PR left the batch while it formed; the next pass forms it again";
@@ -97,10 +97,9 @@ export type Stage = { pr: number; sha: string; title: string; members: Candidate
 const own = (s: Stage) => s.members.slice(s.members.length - s.added);
 const stageName = (s: Stage) => (s.lone ? `#${s.pr}` : `batch #${s.pr}`);
 
-/** How a batch in CI failed to pass: its CI, or still in CI this long after the one ahead passed. */
-type Failed = { kind: "ci"; what: string } | { kind: "late"; waitMs: number };
-const failedCi = (f: Failed) => (f.kind === "ci" ? f.what : "ran late");
-const failedWhat = (f: Failed) => (f.kind === "ci" ? `didn't pass: its CI ${f.what}` : `was still in CI ${Math.floor(f.waitMs / 1000)} s after the one ahead passed`);
+/** How a batch in CI failed to pass: its CI, still in CI this long after the one ahead passed, or the `hold` label on some of its PRs. */
+type Failed = { kind: "ci"; what: string } | { kind: "late"; waitMs: number } | { kind: "held"; ids: string[] };
+const failedWhat = (f: Failed) => (f.kind === "held" ? "had a PR that got the `hold` label" : f.kind === "ci" ? `didn't pass: its CI ${f.what}` : `was still in CI ${Math.floor(f.waitMs / 1000)} s after the one ahead passed`);
 
 /** Why a batch whose CI passed didn't land. */
 type Unlanded =
@@ -464,6 +463,14 @@ function release(t: Train, members: Candidate[], why: string): void {
   }
 }
 
+/** The `members` of `stage` back in place at once, those that got the `hold` label (`ids`) held: the next pass goes without them. */
+function releaseHeld(t: Train, stage: Stage, members: Candidate[], ids: string[]): void {
+  const isIn = (m: Candidate) => ids.includes(m.change.changeId);
+  for (const m of members.filter(isIn)) t.stepAside(m.change);
+  const named = stage.members.filter(isIn).map((m) => `#${m.change.prNumber}`).join(", ");
+  release(t, members.filter((m) => !isIn(m)), `${named} got the \`hold\` label while ${stageName(stage)} was in CI; it forms again without it`);
+}
+
 /** Moves each member from `from` to `to`; the ones that were not in it any more are left out. */
 function advance(t: Train, members: Candidate[], from: ChangeState, to: ChangeState): Candidate[] {
   return members.flatMap((m) => {
@@ -638,7 +645,8 @@ async function ride(t: Train, repo: string, base: string, lead: Stage): Promise<
   const failed = await stageCi(t, repo, base, lead, undefined, stacker(t, repo, base, chain));
   if (failed) {
     dropBehind(t, chain, failedWhat(failed), base);
-    return failAlone(t, lead, failed);
+    if (failed.kind === "held") return releaseHeld(t, lead, lead.members, failed.ids);
+    if (failed.kind === "ci") return failAlone(t, lead, failed.what);
   }
   await landChain(t, repo, base, chain, started);
 }
@@ -685,6 +693,7 @@ export async function landChain(t: Train, repo: string, base: string, chain: Sta
         `batch #${stage.pr} was still in CI ${Math.floor(waitMs / 1000)} s after ${stageName(lands)} ahead of it passed, which landed without it; it forms again on ${base}`,
       );
     }
+    if (f.kind === "held") releaseHeld(t, stage, own(stage), f.ids);
     const why = `batch #${stage.pr} ahead of it ${failedWhat(f)}; it forms again on ${base}`;
     for (const behind of chain.slice(at + 1)) release(t, own(behind), why);
   }
@@ -722,7 +731,7 @@ export async function landChain(t: Train, repo: string, base: string, chain: Sta
     at = ahead;
   }
   if (landed.ok) {
-    if (failed && failed[1].kind !== "late") await failAlone(t, chain[failed[0]]!, failed[1]);
+    if (failed?.[1].kind === "ci") await failAlone(t, chain[failed[0]]!, failed[1].what);
   } else {
     // Nothing landed ahead of the red batch: its own PRs form again with the rest.
     if (failed) release(t, own(chain[failed[0]]!), landed.unlanded.why);
@@ -760,18 +769,19 @@ async function mergeAloneStage(t: Train, stage: Stage, base: string): Promise<vo
 async function stageCi(t: Train, repo: string, base: string, stage: Stage, late?: [number, number], between?: Between): Promise<Failed | undefined> {
   console.info(`train: batch #${stage.pr} of ${repo} in CI at ${stage.sha}: ${stage.members.map((m) => `#${m.change.prNumber}`).join(", ")}`);
   const noted = own(stage).map((m) => m.change.changeId);
-  const outcome = await t.watchCi(own(stage)[0]!.change, repo, stage.sha, base, undefined, noted, late?.[0], between);
+  const outcome = await t.watchCi(own(stage)[0]!.change, repo, stage.sha, base, undefined, noted, late?.[0], between, stage.members.map((m) => m.change));
   if (!outcome) return { kind: "late", waitMs: late?.[1] ?? 0 };
   if (outcome.kind === "green") return undefined;
   if (outcome.kind === "red") return { kind: "ci", what: "red" };
   if (outcome.kind === "timeout") return { kind: "ci", what: "timed out" };
+  if (outcome.kind === "held") return outcome;
   return { kind: "ci", what: "superseded" };
 }
 
 /** A batch whose CI failed: each of its own PRs goes alone. */
-async function failAlone(t: Train, stage: Stage, failed: Failed): Promise<void> {
+async function failAlone(t: Train, stage: Stage, what: string): Promise<void> {
   console.info(`train: batch #${stage.pr} red at ${stage.sha}, each member goes alone`);
-  await alone(t, own(stage), `batch #${stage.pr}'s CI ${failedCi(failed)}; each of its PRs goes alone`);
+  await alone(t, own(stage), `batch #${stage.pr}'s CI ${what}; each of its PRs goes alone`);
 }
 
 /** The batch PR `stage`, whose CI passed, to merged; when it can't, why, its members back in `ci`. */
@@ -782,7 +792,8 @@ async function land(t: Train, repo: string, base: string, stage: Stage): Promise
   // CI passed: the merge also waits for the re-reviews still at work.
   const pending = inCi.map((m) => t.records.get(m.change.changeId)).filter((c): c is Change => c !== undefined && !reviewed(c));
   if (pending.length > 0) {
-    const waits = await t.awaitReviews(pending);
+    const waits = await t.awaitReviews(pending, inCi.map((m) => m.change));
+    if ("held" in waits) return { kind: "members", ids: waits.held, why: `a PR got the \`hold\` label while batch #${pr} waited for its re-reviews; it forms again without it` };
     const dropped: string[] = [];
     const ids: string[] = [];
     pending.forEach((change, i) => {

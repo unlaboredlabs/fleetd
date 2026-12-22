@@ -30,8 +30,12 @@ export const RESOLVED =
 export const RESTARTED =
   "enqueued again after its reviewers ended without a verdict: the reviewers recheck all open claims";
 export const CI_FINISHED_LATE = "CI finished after the timeout; back in the queue";
-/** A head whose CI timed out, found to be in a repo with no CI (D642): nothing was ever going to report. */
-export const NO_CI_REQUEUED = "its repo has no CI, so nothing was ever going to report: back in the queue, it merges on its review alone";
+/** A head whose CI timed out, found to be one no CI runs on (D642): nothing was ever going to report. */
+export const NO_CI_REQUEUED = "no CI runs on it, so nothing was ever going to report: back in the queue, it merges on its review alone";
+/** A PR no CI ran on, whose repo gained some before it merged on its review alone. */
+export const GAINED_CI = "its repo now has CI that runs on it, so it goes again and waits for those checks";
+/** What a PR in CI did, to the batches stacked behind it, when it got the `hold` label. */
+export const GOT_HOLD = "got the `hold` label";
 /** The reviews' note on a Change its findings block (reviews/service.rs `BLOCKED`). */
 export const BLOCKED_PREFIX = "waiting for a new head: ";
 

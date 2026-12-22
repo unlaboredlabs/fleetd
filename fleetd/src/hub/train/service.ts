@@ -31,6 +31,7 @@ import { fixYourPr, type PromptsLike, SHIPPED_PROMPTS } from "./prompts.ts";
 import { ChangeRecords, DRAFT, errorText, HEAD_STATES, isDraft, type ListFilter, parsePrUrl, TERMINAL_STATES, WAIT_BACK, WAIT_BLOCKED, WAIT_CI, WAIT_OWN_RED, WAIT_PERSON, WAIT_REGEN, WAIT_SCREENS, WAIT_UNSTARTED, WAITING } from "./records.ts";
 import { conflicted, forgetRegens, REGEN_RUNNING, type Regenerate } from "./regen.ts";
 import { restack, waitingForBase } from "./restack.ts";
+import { prHasWorkflow } from "./pr_workflows.ts";
 import { repoChecks, type Cached as RepoChecksCached } from "./repo_checks.ts";
 import * as reverts from "./reverts.ts";
 import {
@@ -81,6 +82,8 @@ import {
   CI_TIMED_OUT,
   CI_WATCHED,
   CLOSED,
+  GAINED_CI,
+  GOT_HOLD,
   NEVER_RAN_WAIT_MS,
   NO_CI_REQUEUED,
   BASE_MOVED,
@@ -208,10 +211,12 @@ const CI_HISTORY = 10;
 /** The error code of a task result's PR that already merged: nothing to enqueue, and nothing to tell the lead. */
 const MERGED = "merged";
 /** What `baseSinceCi` answers for a base that moved past the head since its CI, and for one it doesn't check ("Merge,
- * then verify", or a repo with no CI): never a sha. */
+ * then verify", or a PR no CI runs on): never a sha. */
 const MOVED = "moved";
 const NOT_CHECKED = "";
 const CI_FIRST_WAIT_MS = 2000;
+/** How often a wait on a head nothing reported on asks again whether any CI runs on it. */
+const NO_CI_RECHECK_MS = 60_000;
 const MERGE_RETRY_FIRST_MS = 15_000;
 const MERGE_RETRY_MAX_MS = 5 * 60_000;
 const REBASE_FIRST_WAIT_MS = 1000;
@@ -219,7 +224,17 @@ const REBASE_FIRST_WAIT_MS = 1000;
 /** How the wait for a re-review alongside CI ended. */
 export type ReviewWait = { kind: "clean"; reviews: ChangeReview[] } | { kind: "blocked" } | { kind: "waiting" };
 
-export type CiOutcome = { kind: "green" } | { kind: "red"; runs: CheckRun[]; own?: Flaky[] } | { kind: "timeout"; stall: Stall } | { kind: "moved"; closed?: true };
+/**
+ * How a wait on CI ended. `none`: nothing reported and nothing will, as no CI runs on the PR (`withoutCi`); `held`: the
+ * PRs in it (`ids`) that got the `hold` label meanwhile.
+ */
+export type CiOutcome =
+  | { kind: "green" }
+  | { kind: "none" }
+  | { kind: "red"; runs: CheckRun[]; own?: Flaky[] }
+  | { kind: "timeout"; stall: Stall }
+  | { kind: "moved"; closed?: true }
+  | { kind: "held"; ids: string[] };
 
 /** What a wait on CI does between its reads of the checks. */
 export type Between = () => Promise<void>;
@@ -1052,7 +1067,10 @@ export class Train {
     return (await this.watchCi(change, repo, sha, base, lone, noted)) ?? { kind: "timeout", stall: { kind: "running" } };
   }
 
-  /** `waitCi`, given up once `until` passes with its checks not finished (undefined then), running `between`. */
+  /**
+   * `waitCi`, given up once `until` passes with its checks not finished (undefined then), running `between`. `riding`:
+   * every Change whose PR is in the head at `sha`; one that gets the `hold` label ends the wait.
+   */
   async watchCi(
     change: Change,
     repo: string,
@@ -1062,11 +1080,12 @@ export class Train {
     noted: string[],
     until?: number,
     between?: Between,
+    riding: Change[] = [change],
   ): Promise<CiOutcome | undefined> {
     const earlier = new Map<string, string | undefined>();
     let outcome: CiOutcome | undefined;
     try {
-      outcome = await this.pollCi(change, repo, sha, base, lone, noted, earlier, until, between);
+      outcome = await this.pollCi(change, repo, sha, base, lone, noted, earlier, until, between, riding);
     } catch (error) {
       if (!this.stopped.signal.aborted) this.records.endWait(change.changeId, WAIT_CI);
       throw error;
@@ -1087,6 +1106,7 @@ export class Train {
     earlier: Map<string, string | undefined>,
     until: number | undefined,
     between: Between | undefined,
+    riding: Change[],
   ): Promise<CiOutcome | undefined> {
     const lone = loneIn ? { ...loneIn } : undefined;
     // CI's time on this head goes on from where it was before a workspace restart: restarts come often (each update),
@@ -1144,6 +1164,7 @@ export class Train {
     // A PR's own head, not a batch's: it merges alone, so the checks a batch skips are decided here (D204).
     const alone = change.headSha === sha;
     let refreshed = start;
+    let asked = this.nowMs();
     for (;;) {
       let all: CheckRun[] = [];
       let unreported: string[] = [];
@@ -1301,7 +1322,15 @@ export class Train {
       if (now - refreshed >= this.github.spread(this.options.pollIntervalMs, repo)) {
         refreshed = now;
         const moved = alone ? await this.headMoved(change, repo, sha) : false;
-        if (moved) return moved === "closed" ? { kind: "moved", closed: true } : { kind: "moved" };
+        if (moved === "head" || moved === "closed") return moved === "closed" ? { kind: "moved", closed: true } : { kind: "moved" };
+        // A `hold` put on now gives the line to the next PR at once, not when this CI ends or times out.
+        const ids = moved === "held" ? [change.changeId] : alone ? [] : await this.heldNow(riding);
+        if (ids.length > 0) return { kind: "held", ids };
+        // Nothing reported yet: a workflow still to start, or none that runs on it (GitHub didn't answer before).
+        if (alone && last.length === 0 && now - asked >= NO_CI_RECHECK_MS) {
+          asked = now;
+          if (await this.withoutCi(change, base, true)) return { kind: "none" };
+        }
         await this.refresh(repo);
       }
       // A pass waiting on CI is the train running: keep its source live and main CI read.
@@ -1320,6 +1349,26 @@ export class Train {
       if (between) await between();
       await this.options.sleep(this.busyWait(start, CI_FIRST_WAIT_MS));
     }
+  }
+
+  /** Those of `changes` whose PR has the `hold` label now; one that can't be read is asked about at the next look. */
+  private async heldNow(changes: Change[]): Promise<string[]> {
+    const ids: string[] = [];
+    for (const c of changes) {
+      try {
+        const pull = await this.github.pull(c.repo, c.prNumber);
+        if (pull.state === "open" && !pull.merged && isHeld(pull)) ids.push(c.changeId);
+      } catch (error) {
+        this.warnHourly([`train: PR of ${c.changeId} not read`], ghMessage(error), `train: PR of ${c.changeId} not read: ${ghMessage(error)}`);
+      }
+    }
+    return ids;
+  }
+
+  /** A Change that got the `hold` label while the train had it: back in line, held, and the next PR goes. */
+  stepAside(change: Change): void {
+    console.info(`train: ${change.changeId} got the \`hold\` label while the train had it; it waits in line, held`);
+    this.update(change.changeId, ["rebasing", "ci", "merging"], (c) => ({ ...c, state: batch.reviewed(c) ? "ready" : "reviewing", lastError: HELD }));
   }
 
   /** Sets or clears a person's urgent priority on an open PR in the merge train. */
@@ -1368,18 +1417,18 @@ export class Train {
     const newest = cancelled.reduce((m, r) => Math.max(m, r.id), 0);
     if (change.headSha !== sha || newest <= read.n) return false;
     read.n = newest;
-    return (await this.headMoved(change, repo, sha)) !== false;
+    return ["head", "closed"].includes((await this.headMoved(change, repo, sha)) || "");
   }
 
   /**
    * Whether the Change's PR has a head other than `sha` now, or is no longer open ("closed": closed or merged on GitHub
-   * while the train waited on its CI). False when it can't be read.
+   * while the train waited on its CI), or has the `hold` label ("held"). False when it can't be read.
    */
-  private async headMoved(change: Change, repo: string, sha: string): Promise<false | "head" | "closed"> {
+  private async headMoved(change: Change, repo: string, sha: string): Promise<false | "head" | "closed" | "held"> {
     try {
       const pull = await this.github.pull(repo, change.prNumber);
       if (pull.merged || pull.state !== "open") return "closed";
-      return pull.head.sha.toLowerCase() !== sha ? "head" : false;
+      return pull.head.sha.toLowerCase() !== sha ? "head" : isHeld(pull) ? "held" : false;
     } catch (error) {
       this.warnHourly([`train: PR of ${change.changeId} not read`], ghMessage(error), `train: PR of ${change.changeId} not read: ${ghMessage(error)}`);
       return false;
@@ -1426,17 +1475,26 @@ export class Train {
   }
 
   /**
-   * Whether PRs into `base` get CI: `base` requires a check other than the train's own, its workflow files or those of
-   * `heads[0]` (the PR's head) have a job, or some CI reports, a check run (not GitHub Actions') or a commit status of
-   * any provider but the train, on one of `heads` (a PR's, earlier ones too) or on one of the default branch's last
-   * `CI_HISTORY` commits (the cloud's rule too). Throws while one of those can't be read.
+   * Whether `change`'s PR into `base` gets CI: `base` requires a check other than the train's own or its
+   * `.fleetd/train.json` waits for one, a workflow file of `base` or of the PR's head (`heads[0]`) runs on it
+   * (`runsOnPr`: one that only deploys on pushes to main doesn't), or some CI reports, a check run (not GitHub Actions')
+   * or a commit status of any provider but the train, on one of `heads` (the PR's, earlier ones too) or on one of the
+   * default branch's last `CI_HISTORY` commits (the cloud's rule too). Throws while one of those can't be read.
    */
-  async hasCi(repo: string, base: string, heads: string[] = []): Promise<boolean> {
+  async hasCi(change: Change, base: string, heads: string[]): Promise<boolean> {
+    const repo = change.repo;
     const ci = await this.ciConfig(repo, base);
     if (ci.requiredChecks.some((c) => c !== TRAIN_CONTEXT)) return true;
-    // A job in `base`'s own workflow files, not the repo's list of workflows, which has GitHub's Pages and Dependabot;
-    // or in the PR's own (`heads[0]`), as a PR that adds the repo's first workflow is tested by it.
-    for (const at of [base, ...heads.slice(0, 1)]) if (next.jobChecks(await this.github.workflowFiles(repo, at)).length > 0) return true;
+    const settings = await repoChecks(this, repo, base);
+    if (!settings || settings.fastChecks.length > 0) return true;
+    // `base`'s own workflow files, not the repo's list of workflows, which has GitHub's Pages and Dependabot; and the
+    // PR's own, as a PR that adds the repo's first workflow is tested by it.
+    for (const at of [base, ...heads.slice(0, 1)]) {
+      const files = await this.github.workflowFiles(repo, at);
+      if (files.length === 0) continue;
+      const head = (await this.github.pull(repo, change.prNumber)).head.ref;
+      if (await prHasWorkflow(files, { base, head }, () => this.changeFiles(change))) return true;
+    }
     for (const head of heads) if (await this.reported(repo, head)) return true;
     const known = this.ciHistory.get(repo);
     if (known && this.nowMs() - known[0] < CI_CONFIG_TTL_MS) return known[1];
@@ -1455,21 +1513,24 @@ export class Train {
   }
 
   /**
-   * Whether PRs into `base` get no CI at all (`hasCi` turned over, with what reports on the Change's head and on each
+   * Whether no CI runs on the Change's PR into `base` (`hasCi` turned over, with what reports on the Change's head and on each
    * head it was reviewed at: CI that reports only on PRs, not yet on a fresh rebase, still counts): nothing will ever
-   * report on them, so each merges once its review approves it (D642). False while that can't be read: an unread repo
+   * report on it, so it merges once its review approves it (D642). False while that can't be read: an unread repo
    * is never taken for one with no CI. `fresh`: never on the base's rules as read up to `CI_CONFIG_TTL_MS` ago, for a
-   * merge with no CI, as the repo may just have gained some.
+   * merge with no CI, as the repo may just have gained some; nor while a run of GitHub Actions is on the PR's head all
+   * the same, which its CI wait judges.
    */
   async withoutCi(change: Change, base: string, fresh = false): Promise<boolean> {
     const repo = change.repo;
     const heads = [...new Set([change.headSha, ...change.reviews.map((r) => r.prHeadSha)].map((s) => s.toLowerCase()))];
     try {
-      if (await this.hasCi(repo, base, heads)) return false;
+      if (await this.hasCi(change, base, heads)) return false;
       if (!fresh) return true;
       this.ciConfigs.delete(`${repo}\u0000${base}`);
       this.ciHistory.delete(repo);
-      return !(await this.hasCi(repo, base, heads));
+      this.repoChecks.delete(`${repo}\u0000${base}`);
+      if (await this.hasCi(change, base, heads)) return false;
+      return (await this.prOwn(repo, heads[0]!, await this.github.allCheckRuns(repo, heads[0]!), new Map())).every((r) => r.name === TRAIN_CONTEXT);
     } catch {
       return false;
     }
@@ -1630,9 +1691,13 @@ export class Train {
     return change.patchId !== undefined && this.overdue.has(`${change.changeId}\u0000${change.patchId}`);
   }
 
-  /** Waits for the re-reviews of `changes`, at most `reviewWait`: each one's outcome; stops at the first blocked. */
-  async awaitReviews(changes: Change[]): Promise<ReviewWait[]> {
+  /**
+   * Waits for the re-reviews of `changes`, at most `reviewWait`: each one's outcome; stops at the first blocked, and at
+   * once with the Changes `held` when one of `riding` (every PR that merges with them) gets the `hold` label.
+   */
+  async awaitReviews(changes: Change[], riding: Change[] = changes): Promise<ReviewWait[] | { held: string[] }> {
     const since = this.nowMs();
+    let looked = since;
     const out: (ReviewWait | undefined)[] = changes.map(() => undefined);
     const done = () => out.map((o) => o ?? ({ kind: "waiting" } as ReviewWait));
     for (;;) {
@@ -1651,6 +1716,10 @@ export class Train {
       if (out.every((o) => o !== undefined) || left <= 0) return done();
       this.options.fresh.touch(freshTrain(changes[0]!.repo), this.nowMs());
       await Promise.race([this.options.sleep(Math.min(this.options.pollIntervalMs, left)), recorded]);
+      if (this.nowMs() - looked < this.options.pollIntervalMs) continue;
+      looked = this.nowMs();
+      const held = await this.heldNow(riding);
+      if (held.length > 0) return { held };
     }
   }
 
@@ -1718,6 +1787,10 @@ export class Train {
     if (pull.merged) return this.mergedOnGitHub(change, pull);
     if (pull.state !== "open") return this.closed(change);
     if (pull.head.sha.toLowerCase() !== change.headSha) return this.readyMoved(change, pull);
+    if (isHeld(pull)) {
+      this.update(change.changeId, ["ready"], (c) => ({ ...c, lastError: HELD }));
+      return;
+    }
     if (await restack(this, change, pull, "merge")) {
       this.invalidatePull(repo, change.prNumber);
       return;
@@ -1791,39 +1864,53 @@ export class Train {
     const chain: batch.Stage[] = [{ pr: inCi.prNumber, sha: headSha, title: rebased.title, members: [{ change: inCi, pull: rebased }], added: 1, lone: true }];
     // No batch stacks behind it where each PR merges as itself, or when it is urgent.
     const stack = inCi.urgent !== true && (await this.oneAtATime(repo, base)) === undefined && !repoVerifying(this, repo, inCi.projectRef) ? batch.stacker(this, repo, base, chain) : undefined;
-    // A repo with no CI at all goes on its review alone. One whose checks exist but haven't started waits for them, its
+    // A PR no CI runs on goes on its review alone. One whose checks exist but haven't started waits for them, its
     // author and the lead told after `checksStartWaitMs` (`unstartedChecks`).
-    const noCi = await this.withoutCi(inCi, base, true);
-    if (this.options.bench?.privateGit && !noCi) throw new Error("Private Bench requires verified absence of CI");
-    const outcome: CiOutcome = noCi
-      ? { kind: "green" }
+    const without = await this.withoutCi(inCi, base, true);
+    if (this.options.bench?.privateGit && !without) throw new Error("Private Bench requires verified absence of CI");
+    const outcome: CiOutcome = without
+      ? { kind: "none" }
       : ((await this.watchCi(inCi, repo, headSha, base, lone, noted, undefined, stack)) ?? { kind: "timeout", stall: { kind: "running" } });
+    const noCi = outcome.kind === "none";
     const failed =
-      outcome.kind === "green"
+      outcome.kind === "green" || noCi
         ? undefined
         : outcome.kind === "red"
           ? "didn't pass: its CI red"
           : outcome.kind === "timeout"
             ? "didn't pass: its CI timed out"
-            : "was pushed to during its CI";
+            : outcome.kind === "held"
+              ? GOT_HOLD
+              : "was pushed to during its CI";
     if (failed) batch.dropBehind(this, chain, failed, base);
     if (outcome.kind === "red") return this.ciFailed(inCi, outcome.runs, undefined, outcome.own);
     if (outcome.kind === "timeout") return this.ciFailed(inCi, [], outcome.stall);
     if (outcome.kind === "moved") return this.leftCi(inCi, outcome);
+    if (outcome.kind === "held") return this.stepAside(inCi);
     // CI passed: the merge also waits for a re-review still at work.
     const current = this.records.get(inCi.changeId);
     if (current && !batch.reviewed(current)) {
-      const wait = (await this.awaitReviews([current]))[0]!;
+      const waits = await this.awaitReviews([current]);
+      if ("held" in waits) {
+        batch.dropBehind(this, chain, GOT_HOLD, base);
+        return this.stepAside(current);
+      }
+      const wait = waits[0]!;
       if (wait.kind !== "clean") batch.dropBehind(this, chain, "was sent back to review", base);
       if (wait.kind === "clean") this.addReviews(current, wait.reviews);
       else if (wait.kind === "blocked") return this.toReview(current);
       else return this.toReview(current, this.reviewOverdue(current));
+      if (noCi && !(await this.withoutCi(current, base, true))) {
+        batch.dropBehind(this, chain, "goes again", base);
+        this.update(current.changeId, ["ci"], (c) => ({ ...c, state: "ready", lastError: GAINED_CI }));
+        return;
+      }
     }
     if (chain.length > 1) return batch.landChain(this, repo, base, chain, started);
     await this.mergeAlone(this.records.get(inCi.changeId) ?? inCi, rebased, base, noCi);
   }
 
-  /** A Change in `ci` whose CI passed, reviewed clean, to merged alone; `noCi`: in a repo with no CI, on its review alone. */
+  /** A Change in `ci` whose CI passed, reviewed clean, to merged alone; `noCi`: no CI runs on it, so on its review alone. */
   async mergeAlone(inCi: Change, rebased: Pull, base: string, noCi = false): Promise<void> {
     const repo = inCi.repo;
     const headSha = inCi.headSha;
@@ -1843,7 +1930,7 @@ export class Train {
       if (merging.patchId !== undefined) this.pullBackToReview(merging.changeId, merging.patchId);
       return;
     }
-    if (!this.options.bench) await this.github.postTrainStatus(repo, headSha, `${inCi.changeId}: rebased onto ${base}, ${noCi ? "reviewed; the repo has no CI" : "CI green"}`);
+    if (!this.options.bench) await this.github.postTrainStatus(repo, headSha, `${inCi.changeId}: rebased onto ${base}, ${noCi ? "reviewed; no CI runs on it" : "CI green"}`);
     const method = (await this.rules(repo, base)).method;
     // The squash message GitHub would write by the repo's settings, with the Change's trailer added. A merge commit
     // carries the PR's title and the trailer; a rebase lands the PR's own commits as they are.
@@ -1906,6 +1993,7 @@ export class Train {
       if (o.kind === "red") return this.ciFailed(backInCi, o.runs, undefined, o.own);
       if (o.kind === "timeout") return this.ciFailed(backInCi, [], o.stall);
       if (o.kind === "moved") return this.leftCi(backInCi, o);
+      if (o.kind === "held") return this.stepAside(backInCi);
       if (!this.update(inCi.changeId, ["ci"], (c) => ({ ...c, state: "merging" }))) return;
     }
     // The rules may have changed since they were read: the next try reads them again.
@@ -1958,8 +2046,7 @@ export class Train {
       console.info(`train: ${change.changeId} was turned back into a draft during its CI; it waits until it is marked ready`);
       this.update(change.changeId, ["merging"], (c) => ({ ...c, state: "ready", lastError: DRAFT }));
     } else if (isHeld(pull)) {
-      console.info(`train: ${change.changeId} got the \`hold\` label during its CI; it waits in line, held`);
-      this.update(change.changeId, ["merging"], (c) => ({ ...c, state: "ready", lastError: HELD }));
+      this.stepAside(change);
     } else {
       const main = await next.defaultBase(this, change.repo, pull);
       if (pull.base.ref === main && base === main) return false;
@@ -2108,6 +2195,8 @@ export class Train {
     if (!ci) return;
     const required = ci.requiredChecks.filter((c) => c !== TRAIN_CONTEXT);
     if (ci.workflows.length === 0 && required.length === 0) return;
+    // Workflows, but none that runs on it: nothing to start.
+    if (await this.withoutCi(change, base)) return;
     const counts = (name: string) => name !== TRAIN_CONTEXT && (required.length === 0 || required.includes(name));
     let started: boolean;
     try {
@@ -2204,7 +2293,7 @@ export class Train {
     } catch (error) {
       return this.warnHourly([`train: check runs of ${change.changeId} not read`], ghMessage(error), `train: check runs of ${change.changeId} not read: ${ghMessage(error)}`);
     }
-    // Nothing reports because the repo has no CI at all (it timed out before the train knew): back in the queue,
+    // Nothing reports because no CI runs on it (it timed out before the train knew): back in the queue,
     // where it merges on its review alone (D642).
     if (runs.length === 0 && (await this.withoutCi(change, base, true))) {
       if (this.setReady(change, [])) await this.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, NO_CI_REQUEUED), change.workstreamId);

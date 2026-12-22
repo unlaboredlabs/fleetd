@@ -150,19 +150,19 @@ export function gatedName(pattern: string, name: string): boolean {
 }
 
 type Yaml = unknown;
-const parseYaml = (text: string): Yaml | undefined => {
+export const parseYaml = (text: string): Yaml | undefined => {
   try {
     return Bun.YAML.parse(text);
   } catch {
     return undefined;
   }
 };
-const obj = (v: unknown): Record<string, unknown> | undefined =>
+export const obj = (v: unknown): Record<string, unknown> | undefined =>
   v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
 const str = (v: unknown) => (typeof v === "string" ? v : undefined);
 
 /** A workflow's `on:` (YAML 1.1 reads the bare key as `true`). */
-function on(doc: Yaml): unknown {
+export function on(doc: Yaml): unknown {
   const map = obj(doc);
   if (!map) return undefined;
   return "on" in map ? map.on : map.true;

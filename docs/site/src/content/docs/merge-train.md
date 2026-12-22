@@ -54,7 +54,7 @@ Empty both lists and every PR waits for you. A PR whose files GitHub can't list 
 
 ## Hold a PR {#hold}
 
-Add the `hold` label to a PR to keep it out of the train. Remove the label and it merges in its turn.
+Add the `hold` label to a PR to keep it out of the train. A PR already in CI gives its place to the next one at once. Remove the label and it merges in its turn.
 
 Use it for a one-off. To hold every PR of a bot, set **Who merges** to **You**.
 
@@ -116,7 +116,7 @@ until it targets the default branch. For a stack, the train retargets each PR on
 
 Conflicts and red CI go back to the agent that wrote the PR. A pushed fix goes back in line by itself.
 
-A repo with no CI at all merges on review alone.
+A PR no CI runs on (no check is required, and no workflow starts on it) merges on review alone.
 
 ## Review {#review}
 
