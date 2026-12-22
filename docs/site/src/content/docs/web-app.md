@@ -14,14 +14,14 @@ The web app is for fleetd cloud only. A workspace you run yourself uses the [des
 Sign in with Google, GitHub or a code sent by email. A new workspace opens on **Get started**, three steps:
 
 1. **Pick a repo**: connect GitHub and pick a repo fleetd may work on, or start without one.
-2. **Connect a model**: the same providers as Settings › AI: **Claude**, **Google Antigravity**, **OpenAI** and
+2. **Connect a model**: the same providers as Settings › AI & models: **Claude**, **Google Antigravity**, **OpenAI** and
    [**Grok Build**](/docs/models#grok-build). Owners and admins can add a workspace API key for any of them.
    For the first three, **Sign in** uses your own plan. Before
    you subscribe, **Sign in** takes you to the checkout first: the sign-in runs on fleetd's computers, so you sign in
    once it's done. A key is tested before the step ticks. A new workspace's **Leads** and **Agents** picks are
    on **Auto**, so the lead, its agents and reviews run on what you connect (Claude first, if you connect more than
    one). If the workspace's picks run on another company's model, only this bot's lead is pinned to the one you
-   connect. Change either later in Settings › AI ([Models](/docs/models#picks)).
+   connect. Change either later in Settings › AI & models ([Models](/docs/models#picks)).
 3. **Start**: says who merges the bot's PRs (you, by default) and how to switch, and where it runs: fleetd's computers
    on a plan (see [Billing](/docs/billing)), or **Use my own computer, free**. Buying for a business? Add your VAT
    number there, and Stripe asks for it with your address.
@@ -52,6 +52,6 @@ You can also sign a browser out from another device, in [Devices](/docs/mobile#d
 
 ## Delete a workspace {#delete-workspace}
 
-The workspace's owner deletes it at the bottom of Settings › Workspace: **Delete workspace**, then type the
-workspace's name. Its bots, chats, memory and vault are gone for good, for everyone. Stop running agents and cancel a
+As the owner, open **Settings › Administration › Billing** (or **Usage** if there’s no Billing page).
+Click **Delete workspace** at the bottom and type the workspace's name. Its bots, chats, memory and vault are gone for good, for everyone. Stop running agents and cancel a
 paid plan first.

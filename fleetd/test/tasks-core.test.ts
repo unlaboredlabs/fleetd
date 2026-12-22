@@ -238,6 +238,38 @@ test("cancelling a mid-turn CI wake stops the live turn before freeing its slot"
   kit.hub.shutdown.abort();
 });
 
+test("screens only lets running agents finish and keeps queued and new agents waiting until enabled", async () => {
+  const k = tasksKit();
+  const machineId = P.machineId;
+  store(k.hub).machineUpsert({ machineId, name: "devbox", status: "online", nodeVersion: "1", lastSeenAt: new Date(k.clock.ms).toISOString() });
+  const set = (roles: string[]) => k.ok(key("admin"), "machine_roles_set", { machineId, roles });
+  slots(k.hub).setCap({ machine: { machineId, maxAgents: 1 } });
+  void k.t.run();
+  try {
+    const running = await k.spawn("Running", "read");
+    const waiting = await k.spawn("Waiting", "read");
+    expect(waiting.state).toBe("queued");
+    await set(["sessions"]);
+    expect(k.t.get(running.taskId)?.state).toBe("running");
+    expect(k.ports.stops).toHaveLength(0);
+
+    k.thread("thread.completed", running.threadRef!.threadId);
+    await k.t.sweep();
+    await k.t.startsRecorded();
+    expect(k.t.get(running.taskId)?.state).toBe("done");
+    expect(k.t.get(waiting.taskId)?.state).toBe("queued");
+    expect((await k.spawn("New", "read")).queuedReason).toContain("screens only");
+    expect(k.ports.launches).toHaveLength(1);
+
+    await set(["agents", "sessions"]);
+    await k.t.startsRecorded();
+    expect(k.t.get(waiting.taskId)?.state).toBe("running");
+    expect(k.ports.launches).toHaveLength(2);
+  } finally {
+    k.hub.shutdown.abort();
+  }
+});
+
 test.each([false, true])("lowering the cap stops nobody and waits for turns to end (ask extras to finish: %s)", async (pauseExtras) => {
   const kit = tasksKit();
   const board = slots(kit.hub);
@@ -482,7 +514,7 @@ test("a provider's Request blocked restarts the writer once in a fresh thread wi
 test("a new writer refused at its first start for want of the Gemini key waits for it once, never launching in a loop", async () => {
   const k = tasksKit();
   void k.t.run();
-  const gone = `this machine ${KEY_GONE_MARK}: an admin saves the workspace's Gemini key again in Settings › AI while it is online, and the agent then goes on by itself.`;
+  const gone = `this machine ${KEY_GONE_MARK}: an admin saves the workspace's Gemini key again in Settings › AI & models on desktop or web while it is online, and the agent then goes on by itself.`;
   let launches = 0;
   k.ports.launch = async () => {
     launches++;

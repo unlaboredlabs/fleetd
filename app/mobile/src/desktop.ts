@@ -110,6 +110,7 @@ export type {
   SkillOrigin,
   SkillSummary,
   Activity,
+  CloneProgressData,
   LiveFrame,
   BrowserFrame,
   ScreenThumb,
@@ -142,6 +143,7 @@ export {
   type AccountsHandoffInput,
   type AccountsSignInInput,
   type AccountsTeam,
+  botLookOf,
 } from "../../desktop/src/shared/contracts";
 export { cloudDomain, madeTeam, invitationLine, invitationTitle, readAccepted, readHandoff, readSignIn, teamOrigin, type SignedIn } from "../../desktop/src/shared/accounts";
 export { appPhoneLink, isPhoneLink, MOBILE_APP_PAGE, parsePhoneLink, phoneLink } from "../../desktop/src/shared/phoneLink";
@@ -214,7 +216,7 @@ export { addPage as addApprovedPage, FIRST_PAGE as APPROVED_FIRST_PAGE, fold as 
 export { diffLines, type DiffLine, type Piece as DiffPiece } from "../../desktop/src/renderer/screens/settings/diff";
 export { versionLabel, type UpdatesState } from "../../desktop/src/shared/updates";
 export { HIDDEN_WARNING, hasHidden, marked, pieces, shellWord } from "../../desktop/src/shared/hidden";
-export { proposal, type Proposal } from "../../desktop/src/shared/proposal";
+export { botCardWords, botDetails, botLine, botStage, botStageWords, clonePercent, proposal, type BotStage, type Proposal } from "../../desktop/src/shared/proposal";
 export { clockAt, updateStatus, type Row as UpdateRow, type Status } from "../../desktop/src/renderer/screens/updates/model";
 export { loadRun, resetFlow, startUpdate, useAuto, useFlow, useReady, useRun, type Auto, type Flow, type FlowDeps } from "../../desktop/src/renderer/screens/updates/flow";
 export { cellFrames, CELLS, GRAIN_BEATS, phaseOf, SHAPES, stillOf, type GlyphState } from "../../desktop/src/shared/glyph";
@@ -259,6 +261,7 @@ export {
 export {
   activeTransientStatus,
   isChatVisible,
+  isPendingRequest,
   latestLeadAt,
   noticeStatusOf,
   pickTransientStatus,

@@ -1,6 +1,5 @@
 // Every command's usage, in one module so `fleetd help` and `--help` load no command. test/cli/fixtures hold the whole
 // texts; docs/site's CLI reference is generated from `fleetd help`.
-import { settingsPath } from "../shared/settings_path.ts";
 
 export const UPDATE_USAGE = `  update [--check] [--speed fast|steady] [--now]
              install the newest fleetd this machine should have, then restart it: the workspace
@@ -34,7 +33,7 @@ export const SETUP_USAGE = `  init [--yes] [--listen <host:port>] [--url <url>]
              running fleetd to you, and prints how
   init --step <address|machines|claude|github|onepassword|people|mac>
              open one of the workspace's setup steps: why it matters, the values to paste and the
-             pages to open, then test it or put it off for later. The app's ${settingsPath()} › Setup guide
+             pages to open, then test it or put it off for later. The app's Settings › Setup guide
              has the same steps
   doctor
              run every setup check on the workspace now: the setup steps first, then any other
@@ -157,7 +156,7 @@ export const PROJECT_USAGE = `  project add [<path|github-url>] [--title <t>] [-
   project models [<bot>] [--leads auto|workspace|<model>]
          [--agents auto|workspace|<model>] [--reasoning <level>] [--key-file <human key>]
          [--workspace <url>]
-             the models leads and agents run on (Settings › AI), the bot's own or the workspace's,
+             the models leads and agents run on (Settings › AI & models), the bot's own or the workspace's,
              and the models a pick may name. auto: leads run on the strongest connected model and
              each lead picks one for each agent; a model (its short name or id) pins it at
              --reasoning or the level it starts at (owner or admin for the workspace's). On a bot,

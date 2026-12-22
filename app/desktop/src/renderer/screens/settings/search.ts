@@ -1,7 +1,8 @@
 // Settings search: every page and option by its own name, plus the words people use for it ("dark", "theme"), so
 // typing in the sidebar's field narrows to the option and opening one lands on it. Matching is pure and tested; the
 // reveal is a one-shot "focus this option" that the page showing it takes up when it renders.
-import { BOT_DEFAULTS, MOVE_TO_CLOUD } from "../../../shared/settingsPages";
+import { PAGE_LABEL } from "./sidebar";
+import { MOVE_TO_CLOUD } from "../../../shared/settingsPages";
 import { openMove } from "../admin/moveOpen";
 import { openConnections } from "../connections/state";
 import { openItem, revealNext } from "./reveal";
@@ -23,40 +24,7 @@ export interface SettingsOption {
   readonly opens?: "connections" | "move";
 }
 
-export const PAGE_LABEL: Readonly<Record<Tab, string>> = {
-  general: "General",
-  accounts: "Account",
-  ai: "AI & models",
-  vault: "Vault",
-  "your-memory": "Memory",
-  devices: "Your devices",
-  hubs: "Workspaces",
-  projects: "Bots",
-  rules: "Rules & access",
-  agents: "Agents",
-  "bot-memory": "Memory",
-  automations: "Automations",
-  prompts: "Built-in prompts",
-  "project-vault": "Vault",
-  "hub.people": "People",
-  "hub.usage": "Usage",
-  "hub.machines": "Machines",
-  "hub.providers": "AI",
-  "hub.github": "Connections",
-  "hub.billing": "Billing",
-  "hub.signin": "Sign-in",
-  "hub.browser": "Route browser traffic",
-  "hub.audit": "Audit log",
-  "hub.share": "Share links",
-  "hub.updates": "Updates",
-  "hub.agents": BOT_DEFAULTS,
-  "hub.profiles": "Models",
-  "hub.tools": "Workspace-wide skills",
-  "hub.prompts": "Built-in prompts",
-  "hub.accounts": "Workspace accounts",
-  "hub.vault": "Vault",
-  "hub.setup": "Setup guide",
-};
+export { PAGE_LABEL };
 
 export const pagePath = (tab: Tab): string => {
   const on = pageOf(tab);

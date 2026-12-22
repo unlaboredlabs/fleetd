@@ -24,12 +24,12 @@ const LEAD_NOTE = "The lead works best on Opus 5.6 right now. Big models like Fa
 const HINT: Record<AiPickPart, { workspace: string; bot: string }> = {
   leads: {
     workspace: "What every bot's lead thinks with. Auto runs them on the strongest model switched on below. A running lead switches at once and keeps its chat.",
-    bot: "What this bot's lead thinks with. Workspace's follows Leads in Settings › AI. A running lead switches at once and keeps its chat.",
+    bot: "What this bot's lead thinks with. Workspace's follows Leads in Settings › AI & models. A running lead switches at once and keeps its chat.",
   },
   agents: {
     workspace:
       "What the agents a lead starts think with. Auto lets the lead pick per task from the models switched on below: the strongest for design and subtle work, a faster one for small, clear changes. Running agents keep theirs.",
-    bot: "What the agents this bot's lead starts think with. Workspace's follows Agents in Settings › AI. Tell the lead in chat which kind of work wants which; it keeps that in memory.",
+    bot: "What the agents this bot's lead starts think with. Workspace's follows Agents in Settings › AI & models. Tell the lead in chat which kind of work wants which; it keeps that in memory.",
   },
 };
 

@@ -2,7 +2,7 @@
 // are cards (a pull request, a checklist, a table, an ask with its buttons, a file, a share link's preview; a chart, diff or clip is for the desktop,
 // said in words). Messages from one side in a burst group, tight; a time line goes over a group once time passed;
 // and the desktop's turn line shows while the lead works. Pure, so it is unit-tested.
-import { emptyChat, holds, openWindow, pageWindow, windowJoins, workedFor, type Chat, type ChatHistoryOutput, type ChatItem, type ChatMessage, type ChatWindow, type HubError } from "./desktop";
+import { botLine, emptyChat, holds, openWindow, pageWindow, proposal, windowJoins, workedFor, type Chat, type ChatHistoryOutput, type ChatItem, type ChatMessage, type ChatWindow, type HubError } from "./desktop";
 import { fenceView, parseMarkdown, previewText, UNSHOWN } from "./markdown";
 import { keyOf } from "./projectKey";
 
@@ -318,7 +318,11 @@ export const viaNote = (item: Pick<ChatItem, "author" | "message">): string | un
 /** A message as the chats list's one line: its text without markdown, or what its card is. */
 export const previewOf = (item: Pick<ChatItem, "text" | "message" | "author"> & Partial<Pick<ChatItem, "attachments">>): string => {
   const inline = item.message?.item;
-  if (inline?.kind === "command_approval") return "Asks for your approval";
+  if (inline?.kind === "command_approval") {
+    // A proposed bot's card stays in the chat once it is answered, and the line says how it went, as the card does.
+    const made = inline.permission?.preview === undefined ? undefined : proposal(inline.permission.preview);
+    return made === undefined ? "Asks for your approval" : botLine(made, inline);
+  }
   if (inline?.kind === "secret_request") return "Asks for a secret";
   const reply = item.author === "human" ? replyOf(item.text) : undefined;
   const shown = reply === undefined ? item : { ...item, text: reply.body };

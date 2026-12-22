@@ -3,8 +3,10 @@ import { Fixture } from "../kit/fixture.ts";
 import { defineGroup } from "../kit/group.ts";
 import type { JsonObject, JsonValue } from "../kit/json.ts";
 import { arr } from "../kit/stress.ts";
+import { botLookOf } from "../../src/shared/contracts/contracts.ts";
 import data from "./items.json" with { type: "json" };
 import hidden from "./hidden.json" with { type: "json" };
+import propose from "./propose.json" with { type: "json" };
 
 /** A real X25519 public key (the Rust seal sample's), so sealing works in a fixture run. */
 const BOX_PUB_KEY = "Az+6kf/abi0V7SO+sn4h++sIgyPoNDAneLBDFaJf3TA=";
@@ -77,6 +79,7 @@ const inlineItems = (
           }
         : { ...opt("gated", item["gated"]), ...opt("permission", item["permission"]), ...opt("purchase", item["purchase"]), ...opt("secureInput", item["secureInput"]), ...opt("exitCode", item["exitCode"]), ...opt("outputTail", item["outputTail"]) }),
       ...opt("answeredAt", item["answeredAt"]),
+      ...opt("answeredBy", item["by"]),
       ...opt("finishedAt", item["finishedAt"]),
     };
   }
@@ -110,10 +113,50 @@ const inlineFailures = (base: Fixture): Fixture => {
   return f;
 };
 
+/** A proposed bot's id, as its card reserves it. */
+const reserved = (item: JsonObject): string =>
+  (JSON.parse(((item["permission"] as JsonObject)["preview"] as JsonObject)["input"] as string) as { projectId?: string }).projectId ?? "";
+
+/**
+ * A lead's proposals for new bots, one card per state (propose.json): Recipes is there, Docs site's clone is counted,
+ * Payroll isn't this person's to answer, Changelog's answer never arrives, and any other Create makes its bot's card wait.
+ */
+const inlineBots = (base: Fixture): Fixture => {
+  const f = inlineItems(base, "inline-bots", propose.note, propose.items, propose.opening);
+  const card = (title: string) => {
+    const item = (propose.items as unknown as JsonObject[]).find((i) => ((i["permission"] as JsonObject)["preview"] as JsonObject)["title"] === `Create the bot “${title}”`);
+    if (item === undefined) throw new Error(`no card for ${title}`);
+    return item;
+  };
+  const projects = arr(f.snapshot?.["projects"]) as JsonObject[];
+  const recipes = reserved(card("Recipes"));
+  const look = botLookOf(recipes);
+  if (f.snapshot !== undefined && projects[0] !== undefined) f.snapshot["projects"] = [...projects, { ...projects[0], projectId: recipes, title: "Recipes", avatarColor: look.color, avatarShape: look.shape }];
+  // Past every event the fixture already plays: the store drops an event older than the last it applied.
+  const seqs = [f.snapshot?.["cursor"], ...f.events.map((e) => e["seq"]), ...f.timeline.map((t) => t.payload["seq"])].filter((n) => typeof n === "number");
+  f.events.push({
+    seq: Math.max(0, ...seqs) + 1,
+    at: f.now,
+    type: "project.clone_progress",
+    machineId: "devbox",
+    summary: "cloning acme/docs on devbox: receiving 52%",
+    data: { addId: reserved(card("Docs site")), repo: "acme/docs", path: "/home/dev/src/docs", phase: "receiving", percent: 52 },
+  });
+  for (const decision of ["approve", "deny"]) {
+    const refused = { requestId: card("Payroll")["requestId"] ?? "", decision };
+    const unheard = { requestId: card("Changelog")["requestId"] ?? "", decision };
+    f.drop("approval_answer", refused);
+    f.drop("approval_answer", unheard);
+    f.fail("approval_answer", refused, { code: "forbidden", message: "This key can't add a bot." });
+    f.fail("approval_answer", unheard, { code: "timeout", message: "The workspace didn't answer approval_answer within 30 s." });
+  }
+  return f;
+};
+
 export default defineGroup({
   fixtures: (base) => {
     const items = inlineItems(base("typical"));
     const marked = inlineItems(base("typical"), "inline-hidden", "A chat with approvals whose fields hide or reorder text, each shown as its mark, and an email in several languages shown as written.", hidden.items);
-    return [items, inlineFailures(base("typical")), marked];
+    return [items, inlineFailures(base("typical")), marked, inlineBots(base("typical"))];
   },
 });

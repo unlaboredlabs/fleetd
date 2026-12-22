@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ToolPreview } from "../../../shared/contracts";
-import { previewNeedsConfirm, proposal } from "./toolPreview";
+import { proposal } from "../../../shared/proposal";
+import { previewNeedsConfirm } from "./toolPreview";
 
 const send: ToolPreview = {
   server: "crm",

@@ -48,6 +48,8 @@ import {
   type BrowserSessionEventData,
   workedToward,
   type TurnSpan,
+  type CloneProgressData,
+  clonePercent,
 } from "./desktop";
 
 
@@ -134,6 +136,8 @@ export interface State {
   readonly answerErrors: Readonly<Record<string, HubError>>;
   /** Requests answered from here, as the hub answered them: the chat says how each went before its message catches up. */
   readonly decided: Readonly<Record<string, HumanRequest>>;
+  /** How far each clone running now is, in percent, by its add id: a proposed bot's is the id the bot will have. */
+  readonly clones: Readonly<Record<string, number>>;
   /** What a lead does this moment, by live lane id: the open chat's, which the turn line says (turn.ts). */
   readonly leadActivity: Readonly<Record<string, Activity>>;
   /** Since when each lead lane does that (hub epoch ms): a run of Claude's retries from the first (W791). */
@@ -204,6 +208,7 @@ export const initial = (hub: HubState): State => ({
   cut: {},
   answerErrors: {},
   decided: {},
+  clones: {},
   leadActivity: {},
   turnSince: {},
   turnWorked: {},
@@ -223,6 +228,8 @@ export type Action =
   | { readonly t: "loading_older"; readonly key: Key }
   | { readonly t: "latest"; readonly key: Key; readonly messages: readonly ChatMessage[] }
   | { readonly t: "latest_batch"; readonly entries: Readonly<Record<Key, readonly ChatMessage[]>> }
+  /** Requests the hub no longer has among a chat's newest: answered while this phone was away. */
+  | { readonly t: "requests_gone"; readonly key: Key; readonly messageIds: readonly string[] }
   | { readonly t: "missing_read"; readonly key: Key; readonly message: ChatMessage }
   | { readonly t: "corpus"; readonly key: Key; readonly messages: readonly ChatMessage[] }
   | { readonly t: "corpus_batch"; readonly entries: Readonly<Record<Key, readonly ChatMessage[]>> }
@@ -399,11 +406,16 @@ export const sameJson = (a: unknown, b: unknown): boolean => {
   return aCount === bCount;
 };
 
+/** Whether `a`, a copy of the same message as `b`, changed later. */
+export const newerCopy = (a: ChatMessage | undefined, b: ChatMessage): boolean => a !== undefined && (a.updatedAt ?? a.createdAt) > (b.updatedAt ?? b.createdAt);
+
 const mergeLatestEntry = (was: readonly ChatMessage[] | undefined, messages: readonly ChatMessage[], page = false): readonly ChatMessage[] => {
   const prev = was ?? [];
   const newest = prev.reduce((n, m) => Math.max(n, m.seq), 0);
   const known = page && messages.length > 0 && messages.every((m) => m.seq > newest) ? [] : prev;
-  const merged = new Map([...known, ...messages].map((m) => [m.messageId, m]));
+  const merged = new Map(known.map((m) => [m.messageId, m]));
+  // An older copy, read before the news of it and here after, is left.
+  for (const m of messages) if (!newerCopy(merged.get(m.messageId), m)) merged.set(m.messageId, m);
   const most = prev.length > LATEST || messages.length > LATEST ? WARM : LATEST;
   return keptLatest([...merged.values()], most);
 };
@@ -470,8 +482,14 @@ export const reduce = (s: State, a: Action): State => {
       return withLatest(s, a.key, a.messages, true);
     case "latest_batch":
       return withLatestBatch(s, a.entries);
+    case "requests_gone": {
+      const left = (messages: readonly ChatMessage[]) => messages.filter((m) => !a.messageIds.includes(m.messageId));
+      const chat = s.chats[a.key];
+      const out = { ...s, latest: { ...s.latest, [a.key]: left(s.latest[a.key] ?? []) } };
+      return chat === undefined ? out : withChat(out, a.key, { ...chat, messages: left(chat.messages) });
+    }
     case "missing_read":
-      return withChatMessage(s, a.key, a.message);
+      return withChatMessage(withLatest(s, a.key, [a.message]), a.key, a.message);
     case "corpus":
       return { ...s, corpus: { ...s.corpus, [a.key]: a.messages } };
     case "corpus_batch":
@@ -769,6 +787,16 @@ const applyEvent = (s: State, event: HubEvent, replayed: boolean, nowMs: number)
     };
     return { ...s, chatActivity: { ...s.chatActivity, [key]: status }, ...(waitEnded === s.waitEnded ? {} : { waitEnded }) };
   }
+  if (event.type === "project.clone_progress") {
+    const at = event.data as CloneProgressData | undefined;
+    if (at?.addId === undefined) return s;
+    const percent = clonePercent(at, s.clones[at.addId]);
+    return percent === undefined || percent === s.clones[at.addId] ? s : { ...s, clones: { ...s.clones, [at.addId]: percent } };
+  }
+  if (event.type === "project.added" || event.type === "project.add_failed") {
+    const addId = (event.data as { addId?: string } | undefined)?.addId;
+    return addId === undefined || s.clones[addId] === undefined ? s : { ...s, clones: without(s.clones, addId) };
+  }
   if (event.type !== "chat.message") return s;
   const data = event.data as ChatMessageEventData | undefined;
   if (data?.projectRef === undefined) return s;
@@ -798,12 +826,14 @@ const applyEvent = (s: State, event: HubEvent, replayed: boolean, nowMs: number)
 /**
  * What an event asks the session to read again: the open requests, the orders board when its agents moved, a whole snapshot when the projects changed (a
  * machine removed too), the pinned chats or the sections when this person changed them on another device, who the person is when the
- * hub's people changed (a new picture), a chat's screens when one of them started, changed hands or ended, or a
- * chat's pinned messages when someone pinned or unpinned one (`messagePins`, its chat).
+ * hub's people changed (a new picture), a chat's screens when one of them started, changed hands or ended, a
+ * chat's pinned messages when someone pinned or unpinned one (`messagePins`, its chat), or a chat's newest messages
+ * when one was too big for its event (`latest`, its chat).
  */
-export const effectsOf = (event: HubEvent): { readonly requests: boolean; readonly board: boolean; readonly status: boolean; readonly snapshot: boolean; readonly pins: boolean; readonly sections: boolean; readonly info: boolean; readonly screens?: Key; readonly messagePins?: Key } => {
+export const effectsOf = (event: HubEvent): { readonly requests: boolean; readonly board: boolean; readonly status: boolean; readonly snapshot: boolean; readonly pins: boolean; readonly sections: boolean; readonly info: boolean; readonly screens?: Key; readonly messagePins?: Key; readonly latest?: Key } => {
   const screen = event.type === "browser.session" ? (event.data as BrowserSessionEventData | undefined)?.projectRef : undefined;
   const pinned = event.type === "chat.message_pins" ? (event.data as ChatMessagePinsEventData | undefined)?.projectRef : undefined;
+  const said = event.type === "chat.message" ? (event.data as ChatMessageEventData | undefined) : undefined;
   return {
     requests: event.type.startsWith("request."),
     // An agent started, ended or changed its order: who works where (the bots).
@@ -819,5 +849,6 @@ export const effectsOf = (event: HubEvent): { readonly requests: boolean; readon
     info: event.type === "people.changed",
     ...(screen === undefined ? {} : { screens: keyOf(screen) }),
     ...(pinned === undefined ? {} : { messagePins: keyOf(pinned) }),
+    ...(said?.projectRef === undefined || said.message !== undefined || said.state === "streaming" ? {} : { latest: keyOf(said.projectRef) }),
   };
 };

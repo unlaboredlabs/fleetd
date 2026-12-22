@@ -117,7 +117,7 @@ async function answer(hub: Hub, caller: LeadCaller, call: Record<string, unknown
         throw new ToolError(
           "invalid",
           "You have no card to pay with.",
-          `ask the person to pick one: ${botSettingsPath(undefined, "Payments")}, from a Credit Card item in their 1Password; then ask again`,
+          `ask the person to pick one: ${botSettingsPath(undefined, "Rules & access", "Payments")}, from a Credit Card item in their 1Password; then ask again`,
         );
       }
       const opened = openPurchase(a, r, open, card, noAsk);

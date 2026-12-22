@@ -2,6 +2,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -18,7 +19,7 @@ if sys.platform != 'linux' or sys.version_info < (3, 12):
 from bench_native import IDENTITY, PRIVATE_PROFILE, PROFILE, Trial, measured_network, native_profile
 from bench_native_host import Witness, broker_call, complete, encoded, exchange, host, review, sha
 from bench_native_image import build
-from bench_native_linux import Parent, group, harness_env, private_runtime
+from bench_native_linux import Parent, boot_ms, group, harness_env, private_runtime
 
 
 INITIALIZE = dict(jsonrpc='2.0', id=1, method='initialize', params=dict(protocolVersion='2025-03-26',
@@ -116,6 +117,14 @@ test -z "$(git ls-files --others)"
                            env=harness_env(root), cwd=work, check=True)
             self.assertEqual(list(work.iterdir()), [work / 'answer.py'])
 
+    def test_an_end_and_a_process_start_share_one_clock(self):
+        before = boot_ms()
+        with subprocess.Popen([sys.executable, '-I', '-c', 'input()'], stdin=subprocess.PIPE) as child:
+            ticks = int(Path(f'/proc/{child.pid}/stat').read_text().rsplit(')', 1)[1].split()[19])
+            child.communicate(b'\n')
+        self.assertEqual(os.sysconf('SC_CLK_TCK'), 100)
+        self.assertTrue(before - 10 <= 10 * ticks <= boot_ms())
+
     def test_only_the_response_to_this_actual_send_witnesses_acceptance(self):
         request = assignment(alias='retry')
         witness = Witness(request)
@@ -166,8 +175,10 @@ sys.stdin.readline()
                 node.sendall(encoded(dict(rpc=dict(method='thread/start', params=params))))
                 node.sendall(encoded(dict(rpc=start())))
                 check = Mock()
-                _, event = exchange(trial, host, process, server, request, None, {}, request, check, {})
+                began = boot_ms()
+                _, event, read = exchange(trial, host, process, server, request, None, {}, request, check, {})
                 self.assertEqual(event['turnId'], 'real-turn')
+                self.assertTrue(began <= read <= boot_ms())
                 self.assertEqual(check.call_count, 3)
                 trial.pin.assert_called_once_with('sendIntent', request, inputSha256=sha(start()['params']['input']))
                 self.assertEqual(trial.emit.call_args_list[0].args[0]['event'], 'threadConfig')
@@ -552,6 +563,10 @@ class Closure(unittest.TestCase):
             return dict(ok=True, **{key: request[key] for key in ('op', 'dispatchId', 'argsSha256', 'listenerPort',
                                                                   'nodeConfigSha256', 'configSha256')})
         trial.request = Mock(side_effect=acknowledge)
+        def retire(session, dispatch):
+            self.assertEqual((self.records[-1]['event'], self.records[-1]['dispatchId']), ('turnEnded', dispatch))
+        bridge.revoke.side_effect = retire
+
         def publish(op, identity, work):
             self.assertEqual(op, 'publish')
             self.assertEqual(self.records[-1]['event'], 'turnCompleted')
@@ -564,10 +579,20 @@ class Closure(unittest.TestCase):
             trial.turns[dispatch] = dict(identity=event)
             index = len(self.records)
             ack = self.journal.wait.call_count
-            with patch('bench_native_host.launch', return_value=(Mock(), os.open(trial.runtime, os.O_DIRECTORY), {})), \
-                    patch('bench_native_host.exchange', return_value=({}, dict(event='turnCompleted', status='completed'))), \
+            completed = dict(event='turnCompleted', turnId='turn', status='completed')
+            process = Mock()
+            process.wait.side_effect = lambda timeout: gone.append(boot_ms())
+            gone, read = [], boot_ms()
+            with patch('bench_native_host.launch', return_value=(process, os.open(trial.runtime, os.O_DIRECTORY), dict(pid=42))), \
+                    patch('bench_native_host.exchange', return_value=({}, completed, read)), \
                     patch('bench_native_host.stop') as stop, patch('bench_native_host.os.chown'):
                 host(trial, Mock(), event, event, trial.runtime, os.getuid())
+            launched, ended = (next(dict(record) for record in self.records[index:] if record['event'] == name)
+                               for name in ('harnessExec', 'turnEnded'))
+            del launched['argsSha256']
+            after = ended.pop('goneMs')
+            self.assertTrue(gone[0] <= after <= boot_ms())
+            self.assertEqual(ended, dict(launched, event='turnEnded', turnId='turn', status='completed', completedMs=read))
             self.assertEqual(self.journal.wait.call_count, ack + 2)
             self.assertEqual(self.records[index + 1]['configSha256'], trial.request.call_args.args[1]['configSha256'])
             self.assertEqual(self.records[index], dict(event='modelAssigned', sessionId='review', dispatchId=dispatch,
@@ -580,6 +605,177 @@ class Closure(unittest.TestCase):
         self.assertEqual(self.records[-1]['event'], 'fence')
         self.assertEqual(bridge.revoke.call_count, 2)
         self.assertEqual(trial.revision.call_count, 2)
+
+    def test_a_turn_that_breaks_off_has_no_end_line(self):
+        trial = self.trial()
+        trial.runtime = self.parent.path
+        trial.policy['args'] = ['app-server']
+        trial.manifest['integrity']['entrypointSha256'] = 'a' * 64
+        self.parent.net = Mock()
+        (trial.runtime / 'work').mkdir()
+        trial.phase = 'running'
+        trial.pin = Mock()
+        server = dict(command='/bin/fleetd', args=['agent-mcp', '--role', 'worker'],
+                      env=dict(FLEETD_THREAD_ID='review', FLEETD_NODE_SOCK='/run/broker.sock'))
+        event = assignment(writer=False, model='gpt-6.3-astra', effort='medium', args=['app-server'],
+                           config=dict(mcp_servers=dict(fleetd=server)))
+        trial.turns[event['dispatchId']] = dict(identity=event)
+        with patch('bench_native_host.launch', return_value=(Mock(), os.open(trial.runtime, os.O_DIRECTORY), dict(pid=42))), \
+                patch('bench_native_host.exchange', side_effect=ValueError('protected dispatch interrupted')), \
+                patch('bench_native_host.stop'), patch('bench_native_host.os.chown'):
+            with self.assertRaisesRegex(ValueError, 'interrupted'):
+                host(trial, Mock(), event, event, trial.runtime, os.getuid())
+        self.assertEqual([record['event'] for record in self.records], ['harnessExec'])
+
+    def supervise(self, node='signal.pause()', driver='input()', on=None):
+        """The real supervisor loop around two real processes. Returns the journal from the command's start."""
+        trial = self.trial()
+        trial.runtime = self.parent.path / str(uuid.uuid4())
+        trial.accounts['bench'] = Mock(pw_dir='/home/bench', pw_gid=os.getgid())
+        kill = self.parent.path / 'cgroup.kill'
+        kill.unlink(missing_ok=True)
+        os.mkfifo(kill)
+        programs = dict(stage='', node='import signal; signal.signal(15, lambda *_: exit(0)); print(flush=True); ' + node,
+                        driver=driver)
+        self.children = {}
+
+        def service(leaf, *_):
+            child = subprocess.Popen([sys.executable, '-I', '-c', programs[leaf]], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            self.children[leaf] = child
+            self.addCleanup(child.stdout.close)
+            self.addCleanup(child.stdin.close)
+            self.addCleanup(child.wait)
+            self.addCleanup(child.kill)
+            if leaf == 'node':
+                child.stdout.readline()
+            return child
+        trial.service = service
+
+        def killed():
+            kill.read_text()
+            for child in self.children.values():
+                child.kill()
+        killer = threading.Thread(target=killed)
+        killer.start()
+        append = self.journal.emit.side_effect
+
+        def emit(record):
+            if on:
+                on(trial, record)
+            append(record)
+        self.journal.emit.side_effect = emit
+        with patch('bench_native.stop'), patch('bench_native.os.chown'):
+            try:
+                trial.run()
+                self.ended = None
+            except (ValueError, OSError) as error:
+                self.ended = str(error)
+        killer.join(timeout=5)
+        self.assertIsNotNone(self.children['node'].wait(timeout=5))
+        for record in self.records:
+            if record['event'].startswith('node'):
+                self.assertTrue(0 < record.pop('atMs') <= boot_ms())
+        names = [record['event'] for record in self.records]
+        return self.records[names.index('commandStarted') + 1:]
+
+    def die(self, code=signal.SIGKILL):
+        self.children['node'].send_signal(code)
+        os.waitid(os.P_PID, self.children['node'].pid, os.WEXITED | os.WNOWAIT)
+
+    def test_normal_stop_is_recorded_before_the_node_exits(self):
+        records = self.supervise(driver='')
+        self.assertIsNone(self.ended)
+        self.assertEqual([record['event'] for record in records],
+                         ['fence', 'commandExited', 'nodeStopping', 'nodeExited', 'serviceStopped', 'stop', 'empty',
+                          'networkDrained'])
+        self.assertEqual(records[2:4], [dict(event='nodeStopping', signal=15),
+                                        dict(event='nodeExited', exitCode=0, signal=None, stopSent=True)])
+
+    def test_node_that_dies_first_was_not_stopped(self):
+        for node, code, number in (('raise SystemExit(3)', 3, None), ('signal.raise_signal(9)', None, 9)):
+            with self.subTest(node=node):
+                self.assertEqual(self.supervise(node),
+                                 [dict(event='nodeExited', exitCode=code, signal=number, stopSent=False)])
+                self.assertEqual(self.ended, 'node lost')
+
+    def test_runner_that_ends_first_says_so_before_it_kills(self):
+        def cancel(trial, record):
+            if record['event'] == 'commandStarted':
+                trial.cancelled.set()
+            if record['event'] == 'nodeStopping':
+                self.assertIsNone(self.children['node'].poll())
+        self.assertEqual(self.supervise(on=cancel),
+                         [dict(event='nodeStopping', signal=9),
+                          dict(event='nodeExited', exitCode=None, signal=9, stopSent=True)])
+
+    def test_node_that_dies_just_before_the_signal_was_not_stopped(self):
+        for at, stopping in (('commandExited', []), ('nodeStopping', [dict(event='nodeStopping', signal=15)])):
+            with self.subTest(at=at):
+                records = self.supervise(driver='', on=lambda trial, record: record['event'] == at and self.die())
+                self.assertEqual([record for record in records if record['event'].startswith('node')],
+                                 [*stopping, dict(event='nodeExited', exitCode=None, signal=9, stopSent=False)])
+                self.assertEqual(self.ended, 'incomplete trial')
+
+    def test_the_last_look_before_the_kill_decides_who_stopped_the_node(self):
+        looks, seen = [], []
+
+        def on(trial, record):
+            if record['event'] == 'commandStarted':
+                trial.cancelled.set()
+            if record['event'] == 'nodeStopping':
+                poll = trial.node.poll
+
+                def look():
+                    looks.append(poll())
+                    if len(looks) == 1:
+                        self.die()
+                    return looks[-1]
+                trial.node.poll = look
+        write = Path.write_text
+
+        def kill(path, text):
+            if path.name == 'cgroup.kill':
+                seen.append(looks[-1])
+            return write(path, text)
+        with patch.object(Path, 'write_text', autospec=True, side_effect=kill):
+            stopping, exited = self.supervise(on=on)
+        self.assertEqual(stopping, dict(event='nodeStopping', signal=9))
+        self.assertEqual(exited, dict(event='nodeExited', exitCode=None, signal=9, stopSent=seen == [None]))
+
+    def test_a_cancel_as_the_node_exits_keeps_its_exit(self):
+        def on(trial, record):
+            if record['event'] == 'nodeStopping':
+                poll = trial.node.poll
+
+                def look():
+                    code = poll()
+                    if code is not None:
+                        trial.cancelled.set()
+                    return code
+                trial.node.poll = look
+        records = self.supervise(driver='', on=on)
+        self.assertEqual([record for record in records if record['event'].startswith('node')],
+                         [dict(event='nodeStopping', signal=15),
+                          dict(event='nodeExited', exitCode=0, signal=None, stopSent=True)])
+        self.assertIn('cancelled', self.ended)
+
+    def test_a_lost_line_never_holds_up_the_kill(self):
+        def broken(trial, record):
+            if record['event'] == 'commandStarted':
+                self.journal.emit.side_effect = ValueError('closed Bench journal')
+                trial.cancelled.set()
+
+        def busy(trial, record):
+            if record['event'] == 'commandStarted':
+                trial.cancelled.set()
+                trial.records = threading.Lock()
+                trial.records.acquire()
+        for on in (broken, busy):
+            with self.subTest(on=on.__name__):
+                began = time.monotonic()
+                self.assertEqual(self.supervise(on=on), [])
+                self.assertLess(time.monotonic() - began, 3)
+                self.assertEqual(self.children['node'].returncode, -9)
 
     def test_null_relay_no_attachment_and_no_implicit_turn_credit(self):
         trial = self.trial()

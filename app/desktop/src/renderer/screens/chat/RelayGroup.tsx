@@ -4,8 +4,8 @@
 import { useState, type KeyboardEvent, type ReactNode } from "react";
 import { cx } from "../../ui";
 import { useBubbleActions } from "./actions";
-import { BotRelayLabel, openRelays, relayWords, useRelayBot } from "./BotRelay";
 import type { Row } from "./model";
+import { BotRelayLabel, openRelays, relayWords, useRelayBot } from "./RelayLabel";
 import s from "./view.module.css";
 
 type Text = Extract<Row, { kind: "message" }>;

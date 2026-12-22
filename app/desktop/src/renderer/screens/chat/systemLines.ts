@@ -7,6 +7,7 @@
 import type { ChatMessage } from "../../src/data/chat-contract";
 import type { ChatItem as InlineItem } from "../../../shared/contracts";
 import { approvalOutcome, secretOutcome } from "../inline/request";
+import { proposal } from "../../../shared/proposal";
 import { isBotRelay, type Row } from "./model";
 
 export type SystemKind = "request" | "remembered" | "forgot" | "held" | "setup" | "skill" | "memory" | "kept";
@@ -52,6 +53,8 @@ export function eventLabel(m: ChatMessage | undefined): SystemLabel | undefined 
 export function requestLabel(m: ChatMessage | undefined): SystemLabel | undefined {
   const item = (m as { readonly item?: InlineItem } | undefined)?.item;
   if (item === undefined) return undefined;
+  // A proposed bot's card stays a card once answered: it becomes the bot (BotCard.tsx).
+  if (item.kind === "command_approval" && item.permission?.preview !== undefined && proposal(item.permission.preview) !== undefined) return undefined;
   const outcome = item.kind === "secret_request" ? secretOutcome(item) : approvalOutcome(item);
   return outcome === undefined ? undefined : { kind: "request", label: outcome.text };
 }

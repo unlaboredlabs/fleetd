@@ -6,7 +6,8 @@
 import { useSyncExternalStore } from "react";
 import type { Action, Failure } from "./request";
 
-export type Failed = { readonly action: Action; readonly failure: Failure };
+/** `code`: the hub's own, for a card with words of its own for it (BotCard.tsx). */
+export type Failed = { readonly action: Action; readonly code: string; readonly failure: Failure };
 
 export interface Local {
   /** The answer the hub accepted, shown until a requests read that went out after it lands (see `after`). */
@@ -17,6 +18,8 @@ export interface Local {
    */
   readonly after: number | null;
   readonly busy: boolean;
+  /** The answer on its way while `busy`, for a card that shows it as done meanwhile. */
+  readonly acting: Action | null;
   readonly failed: Failed | null;
   /** A command that can't be undone, waiting for "Yes, run it". */
   readonly confirming: boolean;
@@ -28,7 +31,7 @@ export interface Local {
   readonly draft: string;
 }
 
-const EMPTY: Local = { sent: null, after: null, busy: false, failed: null, confirming: false, open: false, refocus: false, draft: "" };
+const EMPTY: Local = { sent: null, after: null, busy: false, acting: null, failed: null, confirming: false, open: false, refocus: false, draft: "" };
 const states = new Map<string, Local>();
 const listeners = new Map<string, Set<() => void>>();
 

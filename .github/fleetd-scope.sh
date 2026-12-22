@@ -52,6 +52,8 @@ paths=(
   app/desktop/src/shared/githubTrip.ts
   # The steps the apps show an agent's work as, which an OpenAI agent's recorded calls are read through end to end.
   app/desktop/src/shared/steps.ts
+  # The card a new bot is proposed on, and which lines the chat shows: the hub keeps and searches what the apps draw.
+  app/desktop/src/shared/proposal.ts app/desktop/src/shared/chatActivity.ts
 )
 
 run=true

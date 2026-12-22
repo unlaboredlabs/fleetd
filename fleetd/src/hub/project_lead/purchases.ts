@@ -94,7 +94,7 @@ export async function answer(hub: Hub, caller: LeadCaller, call: LeadCall): Prom
         throw new ToolError(
           "invalid",
           "You have no card to pay with.",
-          `ask the person to pick one: ${botSettingsPath(undefined, "Payments")}, from a card in fleetd's vault; then ask again`,
+          `ask the person to pick one: ${botSettingsPath(undefined, "Rules & access", "Payments")}, from a card in fleetd's vault; then ask again`,
         );
       }
       const opened = openPurchase(a, r, open, paysWith, noAsk);
@@ -173,7 +173,7 @@ export function register(tools: Registry): void {
         : [],
     );
     const next = !paysWith
-      ? `No card yet: pick a card from the vault (${botSettingsPath(undefined, "Payments")}, then project_card_set) so the bot can ` +
+      ? `No card yet: pick a card from the vault (${botSettingsPath(undefined, "Rules & access", "Payments")}, then project_card_set) so the bot can ` +
         "pay; each purchase is recorded, with no ask."
       : list.length === 0
         ? "No purchases yet."
@@ -183,7 +183,7 @@ export function register(tools: Registry): void {
   tools.add("project_card_set", (hub, caller, input) => {
     requireRole(caller, "operate", input.machineId);
     if (!isHuman(caller)) {
-      throw new ToolError("forbidden", "Only a person picks the card a bot pays with.", `Pick it in the app: ${botSettingsPath(undefined, "Payments")}.`);
+      throw new ToolError("forbidden", "Only a person picks the card a bot pays with.", `Pick it in the app: ${botSettingsPath(undefined, "Rules & access", "Payments")}.`);
     }
     const r = projectRefOf(hub, input);
     requireBotAdmin(hub, caller, r, "card");
