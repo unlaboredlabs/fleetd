@@ -1,5 +1,6 @@
 // The OpenAI launch shared by a linked node and a hosted box (fleetd/box/codex). One isolated app-server home
 // per session. Its provider exists only in thread/start and thread/resume; only the session host holds credentials.
+import { AI_SETTINGS } from "../../shared/settings_path.ts";
 import type { Effort } from "../../shared/contracts.ts";
 import type { RunFailure } from "../../shared/sessions.ts";
 import { mcpServers } from "./antigravity_spec.ts";
@@ -144,11 +145,11 @@ const MODEL_UNKNOWN = /model_not_found|does not exist or you do not have access|
 
 export const PLAN_LIMIT_TEXT = "Your ChatGPT plan's usage limit is reached.";
 export const KEY_RATE_TEXT = "OpenAI is limiting how fast requests go on the API key this runs on; it runs again shortly.";
-export const SIGNIN_TEXT = "The ChatGPT sign-in this runs on has expired or was removed. Sign in to ChatGPT again in Settings › AI.";
-export const KEY_TEXT = `OpenAI refused the API key this runs on. Check the workspace's OpenAI key in Settings › AI.`;
-export const RENEW_TEXT = "The ChatGPT sign-in this runs on couldn't be renewed. Sign in to ChatGPT again in Settings › AI, or, if OpenAI was only briefly down, send the message again.";
-export const SIGNIN_MISSING_TEXT = "This machine doesn't hold the ChatGPT sign-in this runs on. Sign in to ChatGPT again in Settings › AI while it is online.";
-export const KEY_MISSING_TEXT = `This machine doesn't hold the workspace's OpenAI key. Save it again in Settings › AI while the machine is online.`;
+export const SIGNIN_TEXT = `The ChatGPT sign-in this runs on has expired or was removed. Sign in to ChatGPT again in ${AI_SETTINGS}.`;
+export const KEY_TEXT = `OpenAI refused the API key this runs on. Check the workspace's OpenAI key in ${AI_SETTINGS}.`;
+export const RENEW_TEXT = `The ChatGPT sign-in this runs on couldn't be renewed. Sign in to ChatGPT again in ${AI_SETTINGS}, or, if OpenAI was only briefly down, send the message again.`;
+export const SIGNIN_MISSING_TEXT = `This machine doesn't hold the ChatGPT sign-in this runs on. Sign in to ChatGPT again in ${AI_SETTINGS} while it is online.`;
+export const KEY_MISSING_TEXT = `This machine doesn't hold the workspace's OpenAI key. Save it again in ${AI_SETTINGS} while the machine is online.`;
 export const CREDIT_TEXT = "The OpenAI API key this runs on is out of credit: add credit in OpenAI's platform (Settings › Billing).";
 export const SPEND_TEXT = "The OpenAI API key this runs on has reached its spending limit: raise it in OpenAI's platform (the key's project › Limits).";
 

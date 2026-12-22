@@ -7,6 +7,7 @@
 // fingerprint it answers. The boxes are never stored, logged or returned, and no agent key reaches these tools. Sign in
 // with Claude (claude_signin) makes the person's token on one agent machine instead (node/actions/claude_signin.ts):
 // the hub records that machine's fingerprint and spreads it to the others, as it does a pasted one.
+import { AI_SETTINGS } from "../../shared/settings_path.ts";
 import type { ClaudeAccount, ClaudeSeal, ClaudeSealedOn, ClaudeSubscription, ClaudeTest, Person } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { requireRole } from "../api/grants.ts";
@@ -51,7 +52,7 @@ function named(p: Person, input: Record<string, unknown>, store?: ClaudeAccountS
   const id = input.accountId;
   if (id === undefined) return store?.setup().accountsOf(p.personId)[0] ?? first;
   if (id === p.personId) return first;
-  if (typeof id !== "string" || !accountOf(p.personId, id)) throw new ToolError("invalid", `${String(id)} isn't one of your Claude accounts.`, "Open Settings › AI to see your accounts.");
+  if (typeof id !== "string" || !accountOf(p.personId, id)) throw new ToolError("invalid", `${String(id)} isn't one of your Claude accounts.`, `Open ${AI_SETTINGS} to see your accounts.`);
   return { ...first, accountId: id };
 }
 const SIGN_IN_AGAIN = "Press Sign in with Claude again.";
@@ -61,7 +62,7 @@ const SIGN_IN_AGAIN = "Press Sign in with Claude again.";
 function signinMachine(hub: Hub, account: ClaudeAccount, held: ClaudeSealedOn[], asked: unknown): string {
   const machines = store(hub).machinesList().filter((x) => x.agentsMac !== true);
   const tooOld = (m: string) =>
-    new ToolError("invalid", `fleetd on ${m} is too old to sign in with Claude.`, `Update fleetd on ${m}, or paste a token instead (Claude's menu in Settings › AI).`);
+    new ToolError("invalid", `fleetd on ${m} is too old to sign in with Claude.`, `Update fleetd on ${m}, or paste a token instead (Claude's menu in ${AI_SETTINGS}).`);
   if (asked !== undefined) {
     const m = typeof asked === "string" ? machines.find((x) => x.machineId === asked)?.machineId : undefined;
     if (m === undefined) throw new ToolError("invalid", `${String(asked)} isn't a machine agents run on in this workspace.`);
@@ -267,7 +268,7 @@ export function register(tools: Registry): void {
       const mine = input.accountId === undefined ? s.setup().accountsOf(p.personId)[0] : named(p, input);
       const subscription = mine && s.subscription(accountKey(mine));
       if (!mine || !subscription) {
-        throw new ToolError("not_found", "You have no subscription connected.", "Sign in with Claude in Settings › AI, then test it.");
+        throw new ToolError("not_found", "You have no subscription connected.", `Sign in with Claude in ${AI_SETTINGS}, then test it.`);
       }
       [account, held] = [mine, subscription.sealedOn];
     } else {
@@ -281,7 +282,7 @@ export function register(tools: Registry): void {
             next:
               account.kind === "hub"
                 ? "Check the key and endpoint, then save them again."
-                : "Sign in with Claude again in Settings › AI, or paste a new token from its menu.",
+                : `Sign in with Claude again in ${AI_SETTINGS}, or paste a new token from its menu.`,
           }
         : {}),
     };
@@ -385,7 +386,7 @@ const me = (hub: Hub, caller: Caller) =>
     new ToolError(
       "forbidden",
       "Only a person connects their own Claude, from one of their own devices.",
-      "Open Settings › AI in the desktop app.",
+      "Open Settings › AI & models in the desktop app.",
     ),
   );
 
@@ -535,4 +536,4 @@ export async function forgetPerson(hub: Hub, personId: string): Promise<void> {
   );
 }
 
-const notYours = (id: string) => new ToolError("not_found", `${id} isn't one of your Claude accounts.`, "Open Settings › AI to see your accounts.");
+const notYours = (id: string) => new ToolError("not_found", `${id} isn't one of your Claude accounts.`, `Open ${AI_SETTINGS} to see your accounts.`);

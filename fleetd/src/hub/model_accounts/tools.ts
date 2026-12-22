@@ -158,7 +158,7 @@ const me = (hub: Hub, caller: Caller, provider: Provider) =>
   person(
     hub,
     caller,
-    new ToolError("forbidden", `Only a person connects their own ${provider.title}, from one of their own devices.`, `Open ${provider.words.place} in the desktop app.`),
+    new ToolError("forbidden", `Only a person connects their own ${provider.title}, from one of their own devices.`, `Open ${provider.words.place}.`),
   );
 
 const ready = (hub: Hub, m: string) => linked(hub, m) && nodeCan(hub, m, CAP_MODEL_ACCOUNTS);

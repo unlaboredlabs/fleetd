@@ -180,10 +180,10 @@ describe("a proposed bot's card", () => {
     expect(now(item("approved"), heard(s, "project.added", { addId: ID })).percent).toBeUndefined();
   });
 
-  it("previews in the chats list as an ask while it waits, then as the new bot", () => {
+  it("previews in the chats list as an ask while it waits, then as how it went", () => {
     const line = (state: string) => previewOf({ text: "", author: "lead", message: { item: { kind: "command_approval", ...item(state) } } as unknown as ChatMessage });
     expect(line("open")).toBe("Asks for your approval");
-    expect(line("denied")).toBe("New bot: Garden");
+    expect([line("approved"), line("ran"), line("failed"), line("denied")]).toEqual(["Cloning: Garden", "Created: Garden", "Not created: Garden", "Declined: Garden"]);
   });
 });
 

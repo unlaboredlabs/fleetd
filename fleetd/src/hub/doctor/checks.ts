@@ -598,7 +598,7 @@ function accountEntry(
 export function claudeKey(setup: ClaudeSetupView): DoctorCheck {
   const api = setup.hubApi;
   if (!api) {
-    return hubEntry("claude_key", "unknown", "The workspace has no Claude API key.", manual("Add one in Settings › AI"));
+    return hubEntry("claude_key", "unknown", "The workspace has no Claude API key.", manual("Add one in Settings › AI & models"));
   }
   const what = api.endpoint ? `The workspace's Claude API key (through ${api.endpoint})` : "The workspace's Claude API key";
   return accountEntry(
@@ -607,7 +607,7 @@ export function claudeKey(setup: ClaudeSetupView): DoctorCheck {
     api.sealedOn,
     api.lastTest ?? undefined,
     setup.machines,
-    "Check the key and endpoint in Settings › AI, then save them again",
+    "Check the key and endpoint in Settings › AI & models, then save them again",
   );
 }
 
@@ -620,7 +620,7 @@ export function claudeOwner(setup: ClaudeSetupView): DoctorCheck {
       "claude_owner",
       "unknown",
       `${name}, the workspace's owner, has no Claude subscription connected.`,
-      manual(`${name} connects it in Settings › AI`),
+      manual(`${name} connects it in Settings › AI & models`),
     );
   }
   return accountEntry(
@@ -629,16 +629,16 @@ export function claudeOwner(setup: ClaudeSetupView): DoctorCheck {
     sub.sealedOn,
     sub.lastTest ?? undefined,
     setup.machines,
-    `${name} signs in with Claude again in Settings › AI`,
+    `${name} signs in with Claude again in Settings › AI & models`,
   );
 }
 
 /** `hub/openai_key`, `hub/google_key`: the workspace's key for a company beside Claude, as Claude's is read. */
 export function modelKey(setup: ClaudeSetupView, m: ModelSetupView): DoctorCheck {
   const name = `${m.id}_key`;
-  if (!m.key) return hubEntry(name, "unknown", `The workspace has no ${m.title} API key.`, manual("Add one in Settings › AI"));
+  if (!m.key) return hubEntry(name, "unknown", `The workspace has no ${m.title} API key.`, manual("Add one in Settings › AI & models"));
   const what = m.key.endpoint ? `The workspace's ${m.title} API key (through ${m.key.endpoint})` : `The workspace's ${m.title} API key`;
-  return accountEntry(name, what, m.key.sealedOn, m.key.lastTest ?? undefined, setup.machines, `Copy the key again from ${m.keysAt} and save it in Settings › AI`);
+  return accountEntry(name, what, m.key.sealedOn, m.key.lastTest ?? undefined, setup.machines, `Copy the key again from ${m.keysAt} and save it in Settings › AI & models`);
 }
 
 /**
@@ -650,9 +650,9 @@ export function modelOwner(setup: ClaudeSetupView, m: ModelSetupView): DoctorChe
   if (!setup.owner) return hubEntry(name, "unknown", "The workspace has no owner to sign in.");
   const [who] = setup.owner;
   const sub = m.owner?.[1];
-  if (!sub) return hubEntry(name, "unknown", `${who}, the workspace's owner, isn't signed in to ${m.title}.`, manual(`${who} signs in in Settings › AI`));
+  if (!sub) return hubEntry(name, "unknown", `${who}, the workspace's owner, isn't signed in to ${m.title}.`, manual(`${who} signs in in Settings › AI & models`));
   const what = `${who}'s ${m.title} sign-in`;
-  const fix = `${who} signs in to ${m.title} again in Settings › AI`;
+  const fix = `${who} signs in to ${m.title} again in Settings › AI & models`;
   if (sub.lastTest && !sub.lastTest.ok) return accountEntry(name, what, sub.sealedOn, sub.lastTest, setup.machines, fix);
   const missing = setup.machines.filter((x) => !sub.sealedOn.some((s) => s.machineId === x));
   if (missing.length > 0 && missing.length === setup.machines.length) return accountEntry(name, what, sub.sealedOn, undefined, setup.machines, fix);

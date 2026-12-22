@@ -81,17 +81,17 @@ you invite.
 
 ## Your name and devices {#you}
 
-- **Change your name:** Settings › You › **General**.
-- **Sign out a lost device:** Settings › You › **Account**, then **Sign out** on its row.
+- **Change your name:** Settings › Account › **Name**.
+- **Sign out a lost device:** Settings › Account › **Your devices**, then **Sign out** on its row.
 
 ## Claude accounts {#claude}
 
 A person's work runs on their own Claude plan first. When the plan hits its limit, it moves to the workspace's API key,
-if members may use it. Both are connected in **Settings › AI**.
+if members may use it. Both are connected in **Settings › AI & models**.
 
 ### Connect your subscription {#subscription}
 
-1. Open **Settings › AI** and press **Sign in** on the Claude row.
+1. Open **Settings › AI & models** and press **Sign in** on the Claude row.
 2. Open the page it shows, sign in with the Claude account you want your work to use, and paste the code that page
    shows back into the row.
 
@@ -103,7 +103,7 @@ If the sign-in fails (a machine's fleetd too old for it, say), the row offers **
 
 ### The workspace's API key {#workspace-key}
 
-Owners and admins add it in **Settings › AI**: **Use an API key** on the Claude row (in its **⋯** menu once you're signed in). It can point at another API address of yours (a custom endpoint).
+Owners and admins add it in **Settings › AI & models**: **Use an API key** on the Claude row (in its **⋯** menu once you're signed in). It can point at another API address of yours (a custom endpoint).
 
 **Members can use workspace keys** is on by default. It is in the row's **⋯** menu and covers every company's key. Turn it off to make each member connect their own plan.
 

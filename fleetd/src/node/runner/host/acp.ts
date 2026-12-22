@@ -11,6 +11,7 @@
 // mode-`boundary` send steers it: its prompt goes at once, agy answers the running prompt (`end_turn`) and carries the
 // turn on as the new one, so the running run ends superseded by it, as Claude's turn does at its next
 // tool call. A mode-`now` send cancels the turn, which ends superseded by it too.
+import { GROK_SETTINGS } from "../../../shared/settings_path.ts";
 import { createHash } from "node:crypto";
 import type { SpanStatus } from "../../../shared/contracts.ts";
 import type { ItemKind, ItemStatus, PermissionDecision, RunFailure, RunUsage, SendMode, ThreadItem, ToolClass } from "../../../shared/sessions.ts";
@@ -1024,7 +1025,7 @@ export class AcpDriver {
         return { class: "usage_limit", message: "Your Grok subscription is out of usage. Wait for the limit to reset or check your plan in Grok Build.", retries: 0 };
       }
       if (/authentication required|\b401\b|couldn't use your subscription|not authenticated/iu.test(e.text)) {
-        return { class: "auth", message: "Grok Build couldn't refresh your sign-in. Sign in again in Settings › Providers › Grok Build.", retries: 0 };
+        return { class: "auth", message: `Grok Build couldn't refresh your sign-in. Sign in again in ${GROK_SETTINGS}.`, retries: 0 };
       }
     }
     const status = grok && /API error \(status (\d{3})\b/u.exec(e.text)?.[1];

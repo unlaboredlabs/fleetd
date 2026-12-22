@@ -3,6 +3,7 @@
 // held here (the hub sends one when the workspace has no OpenAI key it can use: codex_auth.ts `signinTry`); else on the
 // workspace's key for its company when this machine holds one (one token out, through the key's endpoint); for Claude
 // without one, `claude -p` on the machine's own login. What fails says the provider's own words, never the key or token.
+import { AI_SETTINGS } from "../../shared/settings_path.ts";
 import type { AiCompany } from "../../shared/contracts.ts";
 import { signinTry } from "../runner/codex_auth.ts";
 import type { Fetcher } from "../sandbox/tailnet_fetch.ts";
@@ -63,7 +64,7 @@ export async function testModel(
 ): Promise<void> {
   if (company === "openai" && personId !== undefined) {
     const signin = signinOf(home, "openai", personId);
-    if (signin === undefined) throw new Error("this machine doesn't hold that ChatGPT sign-in any more: sign in with ChatGPT again in Settings › AI");
+    if (signin === undefined) throw new Error(`this machine doesn't hold that ChatGPT sign-in any more: sign in with ChatGPT again in ${AI_SETTINGS}`);
     const refused = await signinTry(signin, model, fetcher);
     if (refused !== undefined) throw new Error(refused);
     return;

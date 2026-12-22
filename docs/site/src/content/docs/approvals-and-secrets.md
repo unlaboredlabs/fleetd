@@ -9,7 +9,7 @@ Both show as cards in the bot's chat. Only you can answer them: no agent can app
 
 ## Approval modes {#modes}
 
-Each bot has an approval mode, under **Settings › Bots** › *your bot* › Bot › Rules › **Ask me before it acts**. It decides what happens when the lead wants to:
+Each bot has an approval mode, under **Settings › Bots** › *your bot* › Rules & access › **Ask me before it acts**. It decides what happens when the lead wants to:
 
 - send, reply, share or invite through a [connection](/docs/connections);
 - open a site for the first time;
@@ -22,7 +22,7 @@ Each bot has an approval mode, under **Settings › Bots** › *your bot* › Bo
 | Always | Every such action waits for you. |
 
 Hover the row to see what each answer does. Shell commands never ask in any mode. A browser command that opens a site counts as opening it, even inside a longer
-command: the card names the site once, and **Allow this site** lets the lead open it from then on. **Ran without asking**, in **Settings › Workspace › Audit log**, lists every action of a bot that ran without a card.
+command: the card names the site once, and **Allow this site** lets the lead open it from then on. **Ran without asking**, in **Settings › Administration › Audit log**, lists every action of a bot that ran without a card.
 
 The lead can make the mode stricter when you ask in the chat ("ask me before every send"), never looser. See [Ask the lead to change it](/docs/bots#lead-changes).
 

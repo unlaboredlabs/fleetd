@@ -36,13 +36,13 @@ In **Settings › Administration › Billing › Manage billing**, on Stripe's p
 
 ### Where do I get an API key? {#api-key}
 
-In Anthropic's Console, under **API keys**. Then an owner or admin adds it in **Settings › AI**: **Use an API key** on
+In Anthropic's Console, under **API keys**. Then an owner or admin adds it in **Settings › AI & models**: **Use an API key** on
 the Claude row. Make a key for fleetd alone, and set a spend limit on it at Anthropic. See
 [Claude accounts](/docs/people#claude).
 
 ### Can I use my Claude subscription instead? {#subscription}
 
-Yes, for your own work. In **Settings › AI**, press **Sign in** on the Claude row and paste back the code
+Yes, for your own work. In **Settings › AI & models**, press **Sign in** on the Claude row and paste back the code
 Claude's page shows. Your subscription runs only the work you start, never a teammate's. See
 [Connect your subscription](/docs/people#subscription).
 
@@ -97,7 +97,7 @@ workspace you run yourself, you send them the link. See [People](/docs/people#in
 
 ### How do I delete my account? {#delete-account}
 
-On fleetd cloud: **Settings › You › Account › fleetd account › Delete account**. It deletes the
+On fleetd cloud: **Settings › Account › fleetd account › Delete account**. It deletes the
 workspaces you own, with their bots, chats and vault. Cancel a paid plan first. See the
 [Privacy Policy](https://fleetd.sh/privacy#retention) for what's kept.
 

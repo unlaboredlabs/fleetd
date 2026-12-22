@@ -4,6 +4,7 @@ import { Button, cx, tabPlace, underModal } from "../../ui";
 import type { HubView } from "../../src/data/hubs";
 import { HubScope, useHub, useToolQuery } from "../../src/data/react";
 import { ALL_BOTS, HUB_PAGES } from "../../../shared/settingsPages";
+import { botPageLabel } from "./sidebar";
 import { sectionTab, useSections } from "./Frames";
 import { useMoveShown } from "../admin/MoveToCloud";
 import { guideBadge, guideScreen } from "../setup/reopen";
@@ -177,7 +178,7 @@ function BotIndex({ project }: { project: string }) {
         {PROJECT_TABS.map((key) => (
           <Item key={key} entry={{
             key,
-            label: key === "projects" ? "General" : PAGE_LABEL[key],
+            label: botPageLabel(key),
             current: current === key,
             go: () => navigate({ id: "settings", tab: key, for: project }),
           }} />

@@ -25,7 +25,6 @@ import { CLAUDE_INSTALL, CLAUDE_TESTED, loginCommand, loginStatusCommand } from 
 import { capture, localDirs, release } from "./shared.ts";
 import { attachedArgv, runSsh } from "./ssh.ts";
 import { q } from "./units.ts";
-import { settingsPath } from "../../shared/settings_path.ts";
 
 const AGAIN = "Run fleetd init to continue; it keeps what's done.";
 /** A join that stopped before it enrolled: a plain `fleetd init` would ask what this machine is, as on a new one. */
@@ -747,7 +746,7 @@ export async function openStep(opts: InitOptions, id: string, interactive: boole
       return status === "done" || status === "later" ? 0 : 1;
     }
     if (status === "done") {
-      list.outro([], `Next: fleetd init lists what's left; the app's ${settingsPath()} › Setup guide has the same steps.`);
+      list.outro([], `Next: fleetd init lists what's left; the app's Settings › Setup guide has the same steps.`);
       return 0;
     }
     list.outro([], `Run fleetd init --step ${id} again when you've done it; it keeps what's done.`);

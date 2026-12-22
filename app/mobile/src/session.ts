@@ -4,7 +4,7 @@
 // person's pinned chats and their sections sync with the hub on each snapshot (pins.ts, sections.ts). A project's or
 // agent's live screen is watched one at a time: its frames go to the live view's listener alone (onFrame), never
 // through the state, which would draw the whole app again with each.
-import { loadRun, serves, PREVIEW_SIDE, readFile, readPreview, resetFlow, toResend, type ApprovalDecision, type AttachmentGetOutput, type AttachmentRef, type BrowserFrame, type BrowserInput, type ChatMention, type ChatMentionInput, type ChatReplyTo, type ChatSend, type ScreenThumb, type FlowDeps, type HubError, type HubEvent, type HubState, type ProjectRef, type Read, type ToolInput, type ToolName, type TransferCall } from "./desktop";
+import { isPendingRequest, loadRun, serves, PREVIEW_SIDE, readFile, readPreview, resetFlow, toResend, type ApprovalDecision, type AttachmentGetOutput, type AttachmentRef, type BrowserFrame, type BrowserInput, type ChatHistoryOutput, type ChatMention, type ChatMentionInput, type ChatMessage, type ChatReplyTo, type ChatSend, type ScreenThumb, type FlowDeps, type HubError, type HubEvent, type HubState, type ProjectRef, type Read, type ToolInput, type ToolName, type TransferCall } from "./desktop";
 import { screensOfAgents, type Navigation } from "./screen";
 import { HubClient, type HubFrame, type Transport, type Typed } from "./hub/client";
 import type { ChatChip } from "./desktop";
@@ -955,6 +955,7 @@ export class Session {
     this.#loadingLatest.set(key, gen);
     try {
       const asked = perfOn ? Date.now() : 0;
+      const kept = this.#state.latest[key];
       const call = this.#client.call("chat_history", { projectRef: refOf(key), limit: CHAT_PAGE });
       // Send chat_history before status_get on the wire; on cold snapshot, status_get runs after chat_history returns.
       if (!deferStatus) void this.#readStatus();
@@ -963,6 +964,7 @@ export class Session {
       if (this.#stopped || gen !== this.#snapshotGen) return;
       if (r.ok) {
         this.#loadedGen.set(key, gen);
+        this.#dropAnswered(key, kept, r.output);
         this.#dispatch({ t: "history", key, page: r.output, direction: "latest" });
         if ((this.#state.chats[key]?.missing.length ?? 0) > 0) void this.#readMissing(key);
       } else if (r.error.code !== "offline") {
@@ -977,15 +979,16 @@ export class Session {
    * Each chat's newest messages, for the chats list, a few chats at a time: what spoke last first. The open chat's
    * latest page is read whole (loadLatest); a chat opened earlier is read too, as it's held and may have moved on.
    * Coalesces completions into `latest_batch` dispatches so 48-bot cold boot/resume doesn't trigger 48 full-list renders.
+   * `only`: that chat alone, stale or not.
    */
-  async #readLatest(): Promise<void> {
+  async #readLatest(only?: Key): Promise<void> {
     const keys = Object.entries(this.#state.projects ?? {})
-      .filter(([key]) => key !== this.#open && this.#stale(key))
+      .filter(([key]) => key !== this.#open && (only === undefined ? this.#stale(key) : key === only))
       .sort(([, a], [, b]) => b.lastActivityAt.localeCompare(a.lastActivityAt))
       .map(([key]) => key);
     if (keys.length === 0) return;
     let failed = false;
-    let pending: Record<Key, readonly import("./desktop").ChatMessage[]> = {};
+    let pending: Record<Key, readonly ChatMessage[]> = {};
     let pendingCount = 0;
     let flushTimer: ReturnType<typeof setTimeout> | null = null;
     const flush = () => {
@@ -1006,6 +1009,7 @@ export class Session {
     const next = async (): Promise<void> => {
       const key = keys.shift();
       if (key === undefined || failed || this.#stopped) return;
+      const kept = this.#state.latest[key];
       // A warm chat is read as deep, so it stays a screenful (store.ts withLatest).
       let r = await this.#client.call("chat_history", { projectRef: refOf(key), limit: (this.#state.latest[key]?.length ?? 0) > LATEST ? WARM : LATEST });
       // None of them one to show (fleetd's own lines): a few more, so its row has a line (store.ts keptLatest).
@@ -1015,6 +1019,7 @@ export class Session {
         return;
       }
       this.#lookedBack.add(key);
+      this.#dropAnswered(key, kept, r.output);
       pending[key] = r.output.messages;
       pendingCount += 1;
       if (pendingCount >= LATEST_AT_ONCE * 2) flush();
@@ -1083,14 +1088,25 @@ export class Session {
   }
 
   /**
-   * A chat's newest few that the snapshot says moved on: none read yet, a newer seq than the newest kept, or one still
-   * streaming. Events keep them current while live, and the cache across launches.
+   * Requests among `kept` (a chat's newest as its page was asked for) that the page should hold and doesn't: the hub
+   * leaves an answered one out of what it reads, so nothing else says it ended while this phone was away.
+   */
+  #dropAnswered(key: Key, kept: readonly ChatMessage[] | undefined, page: ChatHistoryOutput): void {
+    const from = page.moreBefore ? (page.messages[0]?.seq ?? Infinity) : 0;
+    const messageIds = (kept ?? []).filter((m) => isPendingRequest(m) && m.seq >= from && !page.messages.some((x) => x.messageId === m.messageId)).map((m) => m.messageId);
+    if (messageIds.length > 0 && !this.#stopped) this.#dispatch({ t: "requests_gone", key, messageIds });
+  }
+
+  /**
+   * A chat's newest few that the snapshot says moved on: none read yet, a newer seq than the newest kept, one still
+   * streaming, or a request that had not ended (its answer keeps its seq). Events keep them
+   * current while live, and the cache across launches.
    */
   #stale(key: Key): boolean {
     const latest = this.#state.latest[key];
     if (latest === undefined) return true;
     const lastSeq = this.#state.chatStates[key]?.lastSeq;
-    if (lastSeq === undefined || lastSeq > (latest.at(-1)?.seq ?? 0) || latest.some((m) => m.state === "streaming")) return true;
+    if (lastSeq === undefined || lastSeq > (latest.at(-1)?.seq ?? 0) || latest.some((m) => m.state === "streaming" || isPendingRequest(m))) return true;
     // Kept from a build that looked no further than its newest few: only fleetd's own lines, with older ones before them.
     // Read once a launch: one with nothing to say as far as LOOK keeps the same few, and would be read at every snapshot.
     return !this.#lookedBack.has(key) && !latest.some(sayable) && (latest[0]?.seq ?? 0) > 1;
@@ -1266,6 +1282,8 @@ export class Session {
       if (effects.pins) void this.#pins.read();
       if (effects.sections) void this.#sections.read();
       if (effects.info) void this.#readInfo();
+      // The open chat reads it by seq, below.
+      if (effects.latest !== undefined && effects.latest !== this.#open) void this.#readLatest(effects.latest);
       if (effects.messagePins !== undefined && (effects.messagePins === this.#open || this.#state.messagePins[effects.messagePins] !== undefined)) {
         this.#pinsGen.delete(effects.messagePins);
         void this.readMessagePins(effects.messagePins);

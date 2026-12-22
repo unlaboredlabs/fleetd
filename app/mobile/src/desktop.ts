@@ -261,6 +261,7 @@ export {
 export {
   activeTransientStatus,
   isChatVisible,
+  isPendingRequest,
   latestLeadAt,
   noticeStatusOf,
   pickTransientStatus,

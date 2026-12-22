@@ -226,6 +226,7 @@ jobs:
           bun install --frozen-lockfile
           bun src/main.ts help > "$RUNNER_TEMP/fleetd-help.txt"
       - run: node .github/site-check.mjs "$RUNNER_TEMP/fleetd-help.txt"
+      - run: bun test ./scripts/settings-paths.test.ts
       - name: No personal identifiers
         run: node .github/personal-check.mjs
       - name: No supplier name where a person reads it
