@@ -355,7 +355,8 @@ Each Xcode build reserves 7 GB and each simulator boot reserves 4 GB until it fi
 would leave less than 20 GB free, a build first waits up to 3 minutes for that cleanup. fleetd refuses it only if there
 is still no room, and refuses a boot right away. Retry after the others finish. Below 20 GB,
 fleetd refuses new jobs, pushes and simulators except for disk inspection and cleanup. An `rm -rf` in the agent's own
-folder always runs, if nothing is chained to it; the Mac's shared caches can be cleaned only while no Mac job runs.
+folder always runs, if it gives plain full paths and nothing is chained to it; the Mac's shared caches can be cleaned
+only while no Mac job runs.
 
 fleetd deletes only its own folders and the simulators it made. Free anything else yourself. Simulators no installed
 Xcode can run take the most room:
