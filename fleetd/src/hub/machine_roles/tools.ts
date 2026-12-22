@@ -9,6 +9,7 @@ import { readable, requireRole } from "../api/grants.ts";
 import type { Caller, Registry } from "../api/registry.ts";
 import { allows } from "../auth/index.ts";
 import { bestWorker } from "../projects/discover.ts";
+import { slots } from "../slots/index.ts";
 import { store } from "../store/hub_store.ts";
 import { retentionOn } from "../browser/store.ts";
 import { isAgentsMac, tool } from "./mac.ts";
@@ -105,9 +106,10 @@ function machineRolesSet(
     setRoles(c, m, next);
     return [was, next] as const;
   });
+  // Reapplying the same roles also retries a queue wake that failed after the role committed.
+  if (input.roles) slots(hub).setRunsAgents(m, after.agents);
   // The Mac hears a new number of simulators at once now, not at its next `mac` call.
   if (input.maxSims !== undefined || input.autoSims === true || input.phone !== undefined) tellSims(hub, m);
-  // TODO(bun): hub/slots `set_runs_agents` once the slots area has it; it reads machine_roles itself meanwhile.
   const row = runnerOn(hub, m);
   if (!row) throw new ToolError("not_found", `No machine ${m}.`);
   let next: string | undefined;
