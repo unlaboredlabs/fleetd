@@ -36,6 +36,13 @@ const ASSIGNED = new RegExp(
   "gi",
 );
 
+/**
+ * Whether `text` holds a credential in one of SHAPES' formats: a literal value, whatever stands beside it. The named
+ * values `redact` also hides (`Bearer …`, `user:pass@`, `SOME_TOKEN=value`) go by the words around them, and aren't
+ * counted here: `export API_KEY=$(cat key.txt)` holds none.
+ */
+export const holdsToken = (text: string): boolean => new RegExp(TOKENS.source).test(text);
+
 /** `text` with every credential it recognises replaced by `[secret]`. */
 export function redact(text: string): string {
   const tokens = text.replace(TOKENS, SECRET);

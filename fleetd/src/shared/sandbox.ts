@@ -24,6 +24,14 @@ export const CAP_RUNNER = "hosted_runner";
 export const RUNNER_ID = "hosted";
 export const RUNNER_NAME = "Hosted sandboxes";
 /**
+ * A machine as a line about one bot names it to a person: the runner's id is the bot's computer (each bot has its own
+ * on fleetd's computers), never the id itself; one of the team's own machines keeps its name.
+ */
+export const machineWords = (machineId: string): string => (machineId === RUNNER_ID ? "the bot's computer" : machineId);
+/** An error from a machine, which names it by its id, in the same words: `hosted isn't connected` is the bot's computer's. */
+export const inMachineWords = (machineId: string, text: string): string =>
+  machineId === RUNNER_ID ? text.replace(new RegExp(`(?<![\\w-])${RUNNER_ID}(?![\\w-])`, "g"), machineWords(machineId)) : text;
+/**
  * Why the runner's id takes no join code, no roles and no max of its own (W743), as machine_remove already refuses
  * it: it is the hub's, not a computer, and its provider's limit is how many run at once. `what` ends the sentence.
  */
