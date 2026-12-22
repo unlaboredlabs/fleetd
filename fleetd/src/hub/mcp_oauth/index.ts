@@ -96,7 +96,7 @@ function removeRow(hub: Hub, scope: McpScope, name: string): void {
 export const hubBoxKey = (hub: Hub) => hub.area("mcp_oauth_box_key", (h) => loadOrCreateBoxKey(h.config.home));
 export const hubBoxPublic = (hub: Hub) => Buffer.from(publicKeyOf(hubBoxKey(hub))).toString("base64");
 
-function sealOwn(hub: Hub, plain: string): Uint8Array {
+export function sealOwn(hub: Hub, plain: string): Uint8Array {
   let key: Uint8Array;
   try {
     key = hubBoxKey(hub);
@@ -147,7 +147,7 @@ function updateServer(hub: Hub, scope: McpScope, name: string, change: (s: McpSe
 }
 
 /** Sets the server's sign-in as the app sees it, and tells the app. */
-function show(hub: Hub, row: Row, change: (o: McpOauth) => void): void {
+export function show(hub: Hub, row: Pick<Row, "scope" | "name" | "record">, change: (o: McpOauth) => void): void {
   const issuer = (row.record.pending?.client ?? row.record.client)?.issuer ?? "";
   const server = updateServer(hub, row.scope, row.name, (s) => {
     const o: McpOauth = s.oauth ?? { status: "signed_out", issuer, signingIn: false };
@@ -178,7 +178,7 @@ export function removed(hub: Hub, scope: McpScope, name: string): void {
 }
 
 /** Activity status (and a lead wake when broken) for the server's bot, or every bot for the team's (D592). */
-function say(hub: Hub, row: Row, label: string, detail?: string, broken?: string): void {
+export function say(hub: Hub, row: Pick<Row, "scope" | "name">, label: string, detail?: string, broken?: string): void {
   const own = projectOfRow(row);
   const bots = own ? [own] : store(hub).projectsList().map((p) => ({ machineId: p.machineId, projectId: p.projectId }));
   for (const r of bots) {
@@ -199,7 +199,7 @@ function say(hub: Hub, row: Row, label: string, detail?: string, broken?: string
 }
 
 /** Where a person signs the server in again. */
-const reconnectAt = (_row: Row) => "Connections";
+const reconnectAt = (_row: Pick<Row, "scope" | "name">) => "Connections";
 
 /** Every machine that runs at least one bot, sorted ascending (same order as `projectsList()`). */
 function distinctProjectMachines(hub: Hub): string[] {
@@ -255,7 +255,7 @@ export function urlOf(s: McpServer): [string, boolean] | undefined {
 
 /** One token change at a time per server name: a renewal, sign-in or carry-over for one server serialize, while distinct servers proceed concurrently. */
 const locks = new WeakMap<Hub, Map<string, Promise<unknown>>>();
-async function oneFor<T>(hub: Hub, name: string, f: () => Promise<T>): Promise<T> {
+export async function oneFor<T>(hub: Hub, name: string, f: () => Promise<T>): Promise<T> {
   let map = locks.get(hub);
   if (!map) {
     map = new Map();

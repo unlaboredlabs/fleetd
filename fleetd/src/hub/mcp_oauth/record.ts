@@ -50,7 +50,7 @@ export type Row = {
   refresh?: Uint8Array;
 };
 
-export const projectOfRow = (row: Row): ProjectRef | undefined =>
+export const projectOfRow = (row: Pick<Row, "scope">): ProjectRef | undefined =>
   row.scope.kind === "project" ? { machineId: row.scope.machineId, projectId: row.scope.projectId } : undefined;
 
 export const clientText = (c: Client) => ({
@@ -91,6 +91,8 @@ export function tidy(o: McpOauth): McpOauth {
     ...(o.signedInAt != null ? { signedInAt: o.signedInAt } : {}),
     ...(o.expiresAt != null ? { expiresAt: o.expiresAt } : {}),
     ...(o.problem != null ? { problem: o.problem } : {}),
+    ...(o.account != null ? { account: o.account } : {}),
+    ...(o.missing != null && o.missing.length > 0 ? { missing: o.missing } : {}),
   };
 }
 

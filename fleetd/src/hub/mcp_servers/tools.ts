@@ -7,6 +7,7 @@ import { readable, requireRole } from "../api/grants.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Caller, Registry } from "../api/registry.ts";
 import { linked, nodeCan, offline, sessionCall } from "../link/node_port.ts";
+import { disconnect, googleState, testGoogle } from "../google/index.ts";
 import { toolPolicy } from "../integrations/policy.ts";
 import * as oauth from "../mcp_oauth/index.ts";
 import { discoverIfOffered, offersSignIn } from "../mcp_oauth/oauth.ts";
@@ -69,7 +70,7 @@ export function register(tools: Registry): void {
       project = s.withTests(s.list(scope));
     }
     // Each with its last Test's failure while it stands: the apps show it as not working.
-    return { global: s.withTests(s.list({ kind: "global" })), project, ...(projects !== undefined ? { projects } : {}) };
+    return { global: s.withTests(s.list({ kind: "global" })), project, ...(projects !== undefined ? { projects } : {}), google: googleState(hub) };
   });
   tools.add("mcp_server_set", (hub, caller, input) => set(hub, caller, input));
   tools.add("mcp_server_remove", async (hub, caller, input) => {
@@ -82,7 +83,8 @@ export function register(tools: Registry): void {
     if (!before) throw notFound(scope, input.name);
     s.remove(scope, input.name);
     s.untested(scope, input.name);
-    if (before.oauth) await oauth.forget(hub, scope, input.name);
+    if (before.provider !== undefined) disconnect(hub);
+    else if (before.oauth) await oauth.forget(hub, scope, input.name);
     oauth.removed(hub, scope, input.name);
     // Each node holding its secrets forgets them; one offline keeps them unused until the server is saved again.
     const holders = [...new Set(valuesOf(before).flatMap(([, v]) => (v.sealedOn ?? []).map((x) => x.machineId)))].sort();
@@ -149,11 +151,27 @@ const ready = (hub: Hub, m: string) => linked(hub, m) && nodeCan(hub, m, CAP_MCP
 
 const byMachine = (a: { machineId: string }, b: { machineId: string }) => (a.machineId < b.machineId ? -1 : a.machineId > b.machineId ? 1 : 0);
 
+/** A save of a connection the hub reaches itself: who gets it. The rest isn't the app's to say. */
+function setProvided(hub: Hub, caller: Caller, before: McpServer, input: McpServerSetInput) {
+  mayConnect(caller, before);
+  checkInput(input);
+  if (!sameTransport(before.transport, input.transport) || hasKey(input) || input.integration) {
+    throw new ToolError("invalid", `${before.name}'s address, headers and tools are fleetd's own.`, "Change only whether it is on and which bots get it.");
+  }
+  const { projects: _, ...rest } = before;
+  const server: McpServer = { ...rest, ...oneSwitch(input.roles, input.enabled), ...(input.projects !== undefined ? { projects: input.projects } : {}), updatedAt: isoMs(hub.clock.now()) };
+  const s = mcpServers(hub);
+  s.put(server);
+  s.untested(before.scope, before.name);
+  return { server: s.get(before.scope, before.name) ?? server, next: "It holds at once for tool calls; agents started from now on see its tools." };
+}
+
 async function set(hub: Hub, caller: Caller, given: McpServerSetInput) {
   let input = toTeamsOwn(hub, given);
   const scope = checkScope(input.scope);
   const s = mcpServers(hub);
   const before = s.get(scope, input.name);
+  if (before?.provider !== undefined) return setProvided(hub, caller, before, input);
   // A server signed in with OAuth keeps its sign-in through a save that leaves its URL and its Authorization header
   // alone; a new URL, or a typed Authorization, ends it.
   const typedToken = (input.headers ?? []).some((v) => v.name.toLowerCase() === OAUTH_HEADER.toLowerCase());
@@ -406,6 +424,11 @@ async function test(hub: Hub, caller: Caller, scopeIn: McpScope, name: string, a
   const server = teamOr(hub, given, name);
   if (!server) throw notFound(given, name);
   const scope = server.scope;
+  if (server.provider !== undefined) {
+    // Asked by the hub itself, on no machine.
+    requireRole(caller, "operate");
+    return { server, machineId: asked ?? "hosted", result: await testGoogle(hub, server) };
+  }
   const project = projectOf(hub, scope);
   let machineId: string;
   if (project) machineId = project.machineId;

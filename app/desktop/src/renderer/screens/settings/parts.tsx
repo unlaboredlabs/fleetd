@@ -71,10 +71,11 @@ export function PageLoading({ title }: { title: string }) {
  * machine from Machines, a bot's built-in prompts from its Memory) has a back arrow before its title (`back`), as
  * the Connections sheet's Custom MCP has.
  */
-export function PageHead(props: { title: string; back?: Back | undefined; children?: ReactNode; aside?: ReactNode }) {
+export function PageHead(props: { title: string; icon?: ReactNode; back?: Back | undefined; children?: ReactNode; aside?: ReactNode }) {
   const frame = useContext(PageFrame);
   const slot = useContext(HeadSlot);
   const back = frame?.back ?? props.back;
+  const icon = frame?.icon ?? props.icon;
   // The page's head: the way back to what opened it before its title, the set's picture beside the title (a bot's),
   // the control for the whole page at the title's line's end, with a way back when needed. In the sheet it
   // stands in the header zone, over the page that scrolls.
@@ -88,7 +89,7 @@ export function PageHead(props: { title: string; back?: Back | undefined; childr
             </Button>
           )}
           <h1 className={s.pageTitle}>
-            {frame?.icon === undefined ? null : <span className={s.pageIcon}>{frame.icon}</span>}
+            {icon === undefined ? null : <span className={s.pageIcon}>{icon}</span>}
             {frame?.title ?? props.title}
           </h1>
         </div>

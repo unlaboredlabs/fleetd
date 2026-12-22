@@ -3,8 +3,8 @@
 // builds land in the agent's own DerivedData, caches and idle sessions go while the disk is short, a step that writes
 // makes room first and is refused plainly under the floor, job logs are capped, and the doctor warns.
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import {
   ENDED_JOBS_QUIET,
   ENDED_QUIET,
@@ -22,10 +22,12 @@ import {
   XCRUN,
 } from "../src/node/mac_tool/host.ts";
 import { NodeBoxKey } from "../src/node/identity.ts";
+import { sealStep } from "../src/node/mac_tool/protocol.ts";
+import { publicKeyOf } from "../src/shared/sealed_box.ts";
 import { Desktops } from "../src/node/desktop/index.ts";
 import type { Screen } from "../src/node/desktop/screen.ts";
 import { host as macHost } from "../src/node/mac_tool/index.ts";
-import { holdersPath, reserveMacBoot, reserveMacDisk } from "../src/node/mac_tool/disk.ts";
+import { answerAsk, BUILD_ROOM, holdersPath, reserveBuild, reservedBytes, reserveMacBoot, reserveMacDisk } from "../src/node/mac_tool/disk.ts";
 import { tempHome } from "./helpers.ts";
 import { testNode } from "./node_helpers.ts";
 
@@ -715,4 +717,217 @@ test("an ended task's leftover background job is stopped and its folder removed 
   utimesSync(join(dir, ".used"), quiet, quiet);
   expect(await confirmEnded(host, ["T1"])).toEqual(["T1"]);
   expect(existsSync(dir)).toBe(false);
+});
+
+/** A task's folder as hours of app work leave it: a checkout whose build output git ignores, a home with caches. */
+function worked(root: string, name: string, usedMs: number) {
+  const dir = folder(root, name, usedMs);
+  const put = (rel: string, text = "x") => {
+    mkdirSync(dirname(join(dir, rel)), { recursive: true });
+    writeFileSync(join(dir, rel), text);
+    return join(dir, rel);
+  };
+  put("repo/.gitignore", "node_modules/\nios/Pods/\n.one/\n.env\ne2e-results/\nbuild/\n");
+  const kept = [
+    put("repo/src/app.ts"),
+    put("repo/new-file.ts"),
+    put("repo/.env"),
+    put("repo/e2e-results/shot.png"),
+    put("repo/build/result.xcresult"),
+    put("repo/fixtures/Pods/tracked.txt"),
+    put("DerivedData/Logs/Test/run.xcresult"),
+    put("DerivedData/trial.xcresult/Info.plist"),
+    put("DerivedData/TestResults/run.json"),
+    put("DerivedData/Build/ProfileData/run.profdata"),
+    put("repo/node_modules/pkg/edited.js"),
+    put("repo/apps/mobile/node_modules/b.js"),
+    put("repo/ios/Pods/Pod/edited.m"),
+    put("out/screen.png"),
+    put("jobs/1.log"),
+    put("home/notes.md"),
+  ];
+  const output = [
+    join(dir, "DerivedData/Build/app.o"),
+    put("DerivedData/Index.noindex/store"),
+    put("repo/apps/mobile/.one/native/app.o"),
+    put("home/.one/native/installed/sdk"),
+    put("home/Library/Caches/ReactNative/hermes"),
+  ];
+  for (const args of [["init", "-q"], ["add", ".gitignore", "src", "fixtures"]]) expect(Bun.spawnSync(["git", "-C", join(dir, "repo"), ...args]).exitCode).toBe(0);
+  const at = (Date.now() - usedMs) / 1000;
+  utimesSync(join(dir, ".used"), at, at);
+  return { dir, kept, output, left: () => output.filter((path) => existsSync(path)) };
+}
+
+test("a build short of room gets a quiet open task's build output, longest unused first, never its work or results", async () => {
+  const { host, root, home } = mac();
+  host.cacheHome = home;
+  const oldest = worked(root, "T1", 11 * 3600_000);
+  const quiet = worked(root, "T2", 2 * ENDED_QUIET);
+  const spare = worked(root, "T3", 1.5 * ENDED_QUIET);
+  const persons = join(home, "person/caches/tool");
+  mkdirSync(persons, { recursive: true });
+  symlinkSync(join(home, "person/caches"), join(oldest.dir, "home/.npm"));
+  mkdirSync(join(home, "person/caches/_cacache"));
+  symlinkSync(persons, join(oldest.dir, "home/Library/Caches/pnpm"));
+  // Dec 22: 22.6 GB free, builds refused, and all the room in the folders of tasks whose orders were still open.
+  host.freeBytes = () => 22.6e9 + [oldest, quiet, spare].reduce((sum, t) => sum + (t.left().length ? 0 : 4e9), 0);
+  host.listOpenFiles = async () => "p10\0n/usr/bin/tool\0";
+  const builder = host.agent(caller("T9"));
+  await host.step(builder, { step: "run", args: ["sleep 30"], env: [], background: true });
+  await host.room({ step: "run", args: ["xcodebuild"], env: [], background: false });
+  reserveMacDisk(home, "build", () => host.free())();
+  expect(oldest.left()).toEqual([]);
+  expect(quiet.left()).toEqual([]);
+  // 30.6 GB is enough: the task used last keeps its output.
+  expect(spare.left()).toEqual(spare.output);
+  for (const task of [oldest, quiet, spare]) expect(task.kept.filter((path) => !existsSync(path))).toEqual([]);
+  expect(existsSync(join(home, "person/caches/_cacache"))).toBe(true);
+  expect(existsSync(join(oldest.dir, "home/Library/Caches/pnpm"))).toBe(true);
+
+  // Its agent is told once, in the next job's log.
+  const logs = async () => {
+    const agent = host.agent(caller("T1"));
+    const [run] = await host.step(agent, { step: "run", args: ["echo ran"], env: [], background: false });
+    const job = (run as { job: number }).job;
+    let text = "";
+    for (let done = false; !done; ) {
+      const [log] = await host.step(agent, { step: "logs", job, offset: text.length });
+      text += Buffer.from((log as { dataB64: string }).dataB64, "base64").toString();
+      done = (log as { done: boolean }).done;
+    }
+    return text;
+  };
+  const first = await logs();
+  expect(first).toContain("DerivedData/Build");
+  expect(first).toContain("home/.one/native");
+  expect(first).toEndWith("ran\n");
+  expect(await logs()).toBe("ran\n");
+});
+
+test("short of room, a task with a build running, a file open, a step just now or a job naming it keeps its output", async () => {
+  const { host, root, home } = mac();
+  host.cacheHome = home;
+  const building = worked(root, "T1", 0);
+  await host.step(host.agent(caller("T1")), { step: "run", args: ["sleep 30"], env: [], background: true });
+  await host.step(host.agent(caller("T9")), { step: "run", args: ["sleep 30 && ls ../../T4/repo"], env: [], background: true });
+  const old = (Date.now() - 11 * 3600_000) / 1000;
+  utimesSync(join(building.dir, ".used"), old, old);
+  const open = worked(root, "T2", 11 * 3600_000);
+  const lately = worked(root, "T3", ENDED_QUIET / 2);
+  const named = worked(root, "T4", 11 * 3600_000);
+  const free = worked(root, "T5", 11 * 3600_000);
+  host.freeBytes = () => 21e9;
+  for (const files of [undefined, ""]) {
+    // Without a list of open files nothing goes.
+    host.listOpenFiles = async () => files;
+    expect(await host.housekeep()).toEqual([]);
+  }
+  host.listOpenFiles = async () => `p10\0n${open.dir}/repo/apps/mobile/.one/native/app.o\0`;
+  expect(await host.housekeep()).toEqual(["T5's build output"]);
+  expect(free.left()).toEqual([]);
+  for (const task of [building, open, lately, named]) expect(task.left()).toEqual(task.output);
+  // With room for a build nothing goes at all.
+  utimesSync(join(lately.dir, ".used"), old, old);
+  host.freeBytes = () => 27e9;
+  expect(await host.housekeep()).toEqual([]);
+  expect(lately.left()).toEqual(lately.output);
+});
+
+test("a build that finds no room mid-job asks the node, which frees what others' reservations need too", async () => {
+  const { home } = mac();
+  let free = 28e9;
+  const other = reserveMacDisk(home, "build", () => 40e9);
+  cleanups.push(other);
+  const asked: number[] = [];
+  const node = setInterval(() => void answerAsk(home, async () => {
+    asked.push(BUILD_ROOM + reservedBytes(home));
+    free = 35e9;
+  }), 20);
+  cleanups.push(() => clearInterval(node));
+  (await reserveBuild(home, () => free))();
+  expect(asked).toEqual([34e9]);
+  // Nothing left to free, or no node to ask: refused, as before.
+  free = 21e9;
+  clearInterval(node);
+  await expect(reserveBuild(home, () => free, { taken: 50, again: 50, most: 5000 })).rejects.toThrow("21.0 GB free, 7.0 GB reserved");
+});
+
+test("a build folder holding test results at any depth stays whole, and one behind a link is never touched", async () => {
+  const { host, root, home } = mac();
+  host.cacheHome = home;
+  const put = (path: string) => (mkdirSync(dirname(path), { recursive: true }), writeFileSync(path, "x"), path);
+  const tested = worked(root, "T1", 11 * 3600_000);
+  const linked = folder(root, "T2", 10 * 3600_000);
+  const building = folder(root, "T3");
+  const results = [
+    put(join(tested.dir, "DerivedData/Build/Products/trial.xcresult/Info.plist")),
+    put(join(tested.dir, "DerivedData/arm64-apple-ios-simulator.xcresult/Info.plist")),
+  ];
+  // A quiet task building into another's DerivedData, which that one has just used and has a file open in.
+  const app = put(join(building, "DerivedData/Build/Products/App.app/Info.plist"));
+  rmSync(join(linked, "DerivedData"), { recursive: true });
+  symlinkSync(join(building, "DerivedData"), join(linked, "DerivedData"));
+  // One link further in, to a folder outside every task's.
+  const outside = put(join(home, "shared/Build/app.o"));
+  const inner = folder(root, "T4", 9 * 3600_000);
+  rmSync(join(inner, "DerivedData/Build"), { recursive: true });
+  symlinkSync(join(home, "shared/Build"), join(inner, "DerivedData/Build"));
+  host.freeBytes = () => 22.6e9;
+  host.listOpenFiles = async () => `p10\0n${app}\0`;
+  expect(await host.housekeep()).toEqual(["T1's build output"]);
+  // Build holds results, so the app beside them stays too; the rest of the task's output goes.
+  expect(tested.left()).toEqual([join(tested.dir, "DerivedData/Build/app.o")]);
+  expect([...results, ...tested.kept, app, outside].filter((path) => !existsSync(path))).toEqual([]);
+});
+
+test("two builds short of room together both start: the second asks again once the first has reserved", async () => {
+  const { host, root, home } = mac();
+  host.cacheHome = home;
+  host.listOpenFiles = async () => "p10\0n/usr/bin/tool\0";
+  const tasks = ["T1", "T2", "T3"].map((name) => worked(root, name, 11 * 3600_000));
+  const free = () => 22.6e9 + 4e9 * tasks.filter((t) => !t.left().length).length;
+  host.freeBytes = free;
+  const node = setInterval(() => void answerAsk(home, () => host.makeRoom(BUILD_ROOM + reservedBytes(home))), 20);
+  cleanups.push(() => clearInterval(node));
+  const wait = { taken: 2000, again: 50, most: 4000 };
+  const releases = await Promise.all([reserveBuild(home, free, wait), reserveBuild(home, free, wait)]);
+  expect(reservedBytes(home)).toBe(14e9);
+  for (const release of releases) release();
+  // With nothing left to free it is refused once its time is up.
+  await expect(reserveBuild(home, () => 21e9, { ...wait, most: 300 })).rejects.toThrow("21.0 GB free");
+});
+
+test("a task is in use from the moment its step arrives, also while a cleanup runs", async () => {
+  const home = tempHome();
+  const secret = crypto.getRandomValues(new Uint8Array(32));
+  const host = new Host(join(home.dir, "work"), new NodeBoxKey(secret));
+  cleanups.push(home.done, () => (host.endJobs(), host.stop()));
+  host.cacheHome = home.dir;
+  host.freeBytes = () => 22.6e9;
+  const mine = worked(host.root, "T1", 11 * 3600_000);
+  const other = worked(host.root, "T2", 10 * 3600_000);
+  let nonce = 0;
+  const run = () => {
+    const step = { step: "run" as const, args: ["true"], env: [], background: false };
+    const envelope = { thread: "t-T1", nonce: `n${nonce++}`, atMs: Date.now(), answerKey: Buffer.alloc(32, 1).toString("base64"), step };
+    return host.answer({ id: "c", caller: caller("T1"), sealed: sealStep(publicKeyOf(secret), envelope) } as Parameters<Host["answer"]>[0]);
+  };
+  // Its own step starts the sweep.
+  host.listOpenFiles = async () => "p10\0n/usr/bin/tool\0";
+  await run();
+  expect(mine.left()).toEqual(mine.output);
+  expect(other.left()).toEqual([]);
+
+  // A sweep that already looks at it: its step arrives before anything of it went.
+  host.endJobs();
+  for (const { jobs } of (host as unknown as { jobs: Map<string, { jobs: Map<number, unknown> }> }).jobs.values()) jobs.clear();
+  const old = (Date.now() - 11 * 3600_000) / 1000;
+  utimesSync(join(mine.dir, ".used"), old, old);
+  let step: Promise<unknown> | undefined;
+  host.listOpenFiles = async () => ((step ??= run()), "p10\0n/usr/bin/tool\0");
+  await host.housekeep();
+  expect(step).toBeDefined();
+  await step;
+  expect(mine.left()).toEqual(mine.output);
 });

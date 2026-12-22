@@ -1,16 +1,25 @@
 import type { Named } from "../settings/namedServers";
-import { TAILSCALE_MARK } from "./logos";
+import { GOOGLE_MARK, TAILSCALE_MARK } from "./logos";
 import { initialOf } from "./model";
 import c from "./connections.module.css";
 
-export function Mark({ entry }: { entry: Named }) {
+function Logo({ id, mark, className }: { id: string; mark: Named["mark"]; className: string | undefined }) {
   return (
-    <svg viewBox={entry.mark.viewBox} className={c.mark} data-mark={entry.id} aria-hidden>
-      {entry.mark.paths.map(({ d, fill }) => (
+    <svg viewBox={mark.viewBox} className={className} data-mark={id} aria-hidden>
+      {mark.paths.map(({ d, fill }) => (
         <path key={d} d={d} fill={fill} />
       ))}
     </svg>
   );
+}
+
+export function Mark({ entry }: { entry: Named }) {
+  return <Logo id={entry.id} mark={entry.mark} className={c.mark} />;
+}
+
+/** `large`: beside a title. */
+export function GoogleMark({ large = false }: { large?: boolean }) {
+  return <Logo id="google" mark={GOOGLE_MARK} className={large ? c.titleMark : c.mark} />;
 }
 
 export function TailscaleMark() {

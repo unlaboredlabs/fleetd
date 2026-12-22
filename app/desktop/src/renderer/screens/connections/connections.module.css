@@ -77,6 +77,14 @@
 .close {
   flex: none;
 }
+/* A service's mark beside the title it leads. */
+.titleMark {
+  display: block;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin-right: -2px;
+}
 
 .strip {
   display: flex;
@@ -260,6 +268,24 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* Words, not a host: an account's address, the apps it covers. */
+.plain {
+  font-family: var(--font-sans);
+}
+/* A page outside the app, named inside a sentence. */
+.out {
+  color: var(--link);
+  text-decoration: none;
+  border-radius: var(--radius-xs);
+}
+.out:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.out:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
 .via {
   display: inline-grid;
   flex: none;
@@ -336,6 +362,29 @@
 
 .menu {
   min-width: 200px;
+}
+
+/* Connecting Google, in the sheet's place (GoogleConnect.tsx): the words, what it asks for, its buttons at the foot. */
+.step {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+/* It never scrolls at rest, so its field ends where its buttons do. */
+.step .body {
+  scrollbar-gutter: auto;
+}
+.words {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.fields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin-top: var(--space-5);
 }
 
 /* The custom MCP form, in the sheet's place. */

@@ -28,7 +28,7 @@ import * as buildSlots from "./build_slots.ts";
 import { runInherited, take, writeWrapper } from "./build_slots.ts";
 import { readConfig } from "./config.ts";
 import { buildJobsHere } from "./load/index.ts";
-import { reserveMacBoot, reserveMacDisk } from "./mac_tool/disk.ts";
+import { reserveBuild, reserveMacBoot } from "./mac_tool/disk.ts";
 import { noteFile, watchMemory } from "./runner/host/memory.ts";
 import { agentsSlice, sliceCgroupPath } from "./runner/scope.ts";
 import { testWorkers } from "./sessions/share.ts";
@@ -371,7 +371,7 @@ export async function main(argv: string[], free?: () => number): Promise<number>
   try {
     if (sized !== undefined && (bin === "/usr/bin/xcodebuild" || bin === "/usr/bin/xcrun")) {
       try {
-        release = reserveMacDisk(home, "build", free);
+        release = await reserveBuild(home, free);
       } catch (error) {
         process.stderr.write(`fleetd: ${(error as Error).message}\n`);
         return 1;

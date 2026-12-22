@@ -29,6 +29,8 @@ export const AUDITED_TOOLS = [
   "sign_in_dismiss",
   "mcp_server_set",
   "mcp_server_remove",
+  "google_connect",
+  "google_key_set",
   "github_connect",
   "github_disconnect",
   "github_app_create",
