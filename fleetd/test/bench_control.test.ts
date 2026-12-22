@@ -9,7 +9,7 @@ import { encodePack, unpack } from "../src/bench_control/gate.ts";
 import { benchScopeTLS, openBenchScope, serveBenchScope, serveBenchScopeTLS, type Open } from "../src/bench_control/scope.ts";
 import { certificateRefused } from "../src/bench_control/refusal.ts";
 import { privateLink } from "../src/bench_control/tls.ts";
-import { privateHash, privatePolicy, sha256, type PrivateAssignment } from "../src/bench_git/contract.ts";
+import { assertPrivateAssignment, BENCH_MACHINE_ID, privateHash, privatePolicy, sha256, type PrivateAssignment } from "../src/bench_git/contract.ts";
 import { startPrivateTrial } from "../src/bench_witness/index.ts";
 import { Hub } from "../src/hub/api/hub.ts";
 import { link } from "../src/hub/link/index.ts";
@@ -622,7 +622,9 @@ test("a separate controller can exit after retirement acceptance without cancell
   expect(revoked.signal.aborted).toBeFalse();
 });
 
-async function connected() {
+async function connected(machineId = PROJECT.machineId) {
+  const project = { ...PROJECT, machineId };
+  const bound = machineId === PROJECT.machineId ? binding : { ...binding, botId: JSON.stringify(["hosted", PROJECT.projectId]) };
   const home = tempHome();
   const writer = join(home.dir, "writer");
   const scratch = join(home.dir, "scratch");
@@ -643,7 +645,8 @@ async function connected() {
   git(["init", "-b", "main"]);
   commit("Hello");
   const pinned = structuredClone(approval);
-  pinned.expectation = { ...expectation, expiresMs: tlsDeadline, timeoutSec: 87000 };
+  pinned.expectation = { ...expectation, botId: bound.botId, expiresMs: tlsDeadline, timeoutSec: 87000 };
+  pinned.assignment.project = project;
   pinned.assignment.base = ref("HEAD");
   pinned.assignment.baseTree = ref("HEAD^{tree}");
   const witnesses: BenchWitness[] = [];
@@ -696,16 +699,17 @@ async function connected() {
     method: "POST", body: JSON.stringify(value), headers: { host, authorization: `Bearer ${bearer}`, "content-type": "application/json" },
     tls: { ca }, signal, proxy: false, keepalive: false, redirect: "error", timeout: false,
   });
-  const receipt = await post("enroll", { ...enrollment, target: { expectation: pinned.expectation, binding, deadlineMs: tlsDeadline } }, bootstrap);
+  const receipt = await post("enroll", { ...enrollment, project,
+    target: { expectation: pinned.expectation, binding: bound, deadlineMs: tlsDeadline } }, bootstrap);
   expect(receipt.status).toBe(200);
   const { ticket, controlToken } = await receipt.json() as Grant;
   const socket = () => new WebSocket(`wss://${address}/node/link`, { tls: { ca }, headers: { host } });
-  const joining = new FakeNode(socket(), { enrollToken: ticket });
+  const joining = new FakeNode(socket(), { machineId, enrollToken: ticket });
   await joining.tag("welcome");
   joining.close();
   await joining.closed;
   const control = (op: string, request = {}, extra = {}, signal?: AbortSignal) => post("control", { op, request, requestId: crypto.randomUUID(),
-    binding, deadlineMs: tlsDeadline, trialId: enrollment.trialId, ...extra }, controlToken, signal);
+    binding: bound, deadlineMs: tlsDeadline, trialId: enrollment.trialId, ...extra }, controlToken, signal);
   const stageId = crypto.randomUUID();
   const staged = await control("stage", {}, { requestId: stageId });
   expect(staged.status).toBe(200);
@@ -740,10 +744,10 @@ test("HTTPS accepts the full 32 MiB base64 envelope before the phase gate refuse
   expect(await controller.stopped).toBeFalse();
 }, 15000);
 
-async function dispatched() {
-  const connection = await connected();
+async function dispatched(machineId?: string) {
+  const connection = await connected(machineId);
   const { socket, key, control } = connection;
-  const node = new FakeNode(socket(), { key, capabilities: [CAP_EXACT_REVIEW] });
+  const node = new FakeNode(socket(), { machineId, key, capabilities: [CAP_EXACT_REVIEW] });
   await node.tag("welcome");
   const dispatching = control("dispatch");
   const upsert = await node.next(frame => frame.t === "session_call" && (frame.call as { op: string }).op === "project_upsert");
@@ -751,6 +755,25 @@ async function dispatched() {
   expect((await dispatching).status).toBe(200);
   return { ...connection, node };
 }
+
+test("a hosted bot's trial joins, stages and launches its writer as bench-runner", async () => {
+  const { node } = await dispatched(BENCH_MACHINE_ID);
+  const { call } = await node.next(frame => frame.t === "session_call" && (frame.call as { op: string }).op === "launch");
+  expect(call).toMatchObject({ projectId: PROJECT.projectId, prompt: expect.stringContaining(approval.originalPrompt) });
+});
+
+test("only the bench-runner machine id may stand in for a hosted bot, and only in its own project", () => {
+  const { projectId } = PROJECT;
+  const assigned = (machineId: string, bot: string[]) =>
+    ({ ...assignment, project: { machineId, projectId }, binding: { ...binding, botId: JSON.stringify(bot) } });
+  for (const [machineId, bot] of [["devbox", "devbox"], ["bench-runner", "bench-runner"], ["bench-runner", "hosted"]] as const) {
+    expect(() => assertPrivateAssignment(assigned(machineId, [bot, projectId]))).not.toThrow();
+    expect(() => assertPrivateAssignment(assigned(machineId, [bot, "other"]))).toThrow();
+  }
+  for (const [machineId, bot] of [["devbox", "hosted"], ["bench-runner-2", "hosted"], ["bench-runner", "devbox"], ["hosted", "bench-runner"]] as const) {
+    expect(() => assertPrivateAssignment(assigned(machineId, [bot, projectId]))).toThrow();
+  }
+});
 
 test("bridge disconnect fences a running trial and closes the signed WSS link", async () => {
   const { controller, node, owner, trial } = await dispatched();

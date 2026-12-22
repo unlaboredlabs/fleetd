@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { HOSTED_ID } from "../hub/hosted_gone/rules.ts";
 import type { BenchRevision } from "../hub/train/bench_store.ts";
 
 export type PrivateAssignment = {
@@ -96,6 +97,13 @@ export function exact(value: object, fields: string) {
   check(canonical(Object.keys(value).sort()) === canonical(fields.split(" ").sort()));
 }
 
+/** The machine id a private trial's node joins as when its bot is hosted: no node may join as HOSTED_ID itself. */
+export const BENCH_MACHINE_ID = "bench-runner";
+
+export const privateBot = ({ binding, project }: Pick<PrivateAssignment, "binding" | "project">) =>
+  binding.botId === JSON.stringify([project.machineId, project.projectId]) ||
+  project.machineId === BENCH_MACHINE_ID && binding.botId === JSON.stringify([HOSTED_ID, project.projectId]);
+
 export function assertPrivateAssignment(identity: PrivateAssignment): void {
   exact(identity, "profile trialId binding project order deadlineMs endpoint serviceSha256 policySha256 repositoryId slug base baseTree snapshotTags branch");
   const { project, binding, endpoint, snapshotTags, slug } = identity;
@@ -106,7 +114,7 @@ export function assertPrivateAssignment(identity: PrivateAssignment): void {
     Number.isSafeInteger(identity.repositoryId) && identity.repositoryId > 0 &&
     [identity.order, identity.trialId, ...Object.values(binding), ...Object.values(project)].every(value =>
       typeof value === "string" && value.trim() && /^[ -~]*$/.test(value)) &&
-    binding.botId === JSON.stringify([project.machineId, project.projectId]) &&
+    privateBot(identity) &&
     [binding.manifestSha256, identity.serviceSha256, identity.policySha256].every(digest) &&
     /^https:\/\/(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]+$/.test(endpoint) && new URL(endpoint).origin === endpoint &&
     slug.split("/").length === 2 && slug.split("/").every(part => /^[a-z0-9]+(?:[._-][a-z0-9]+)*$/.test(part)) &&
