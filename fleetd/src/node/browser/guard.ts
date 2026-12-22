@@ -194,6 +194,40 @@ export type GuardSession = {
 
 type Command = { id?: unknown; method?: unknown; params?: Record<string, unknown>; sessionId?: unknown };
 
+/** Only the destination goes to the holder from a box, never the command or its contents. */
+export type DriverPage = { targetId: string } | { sessionId: string };
+
+/** agent-browser selects with bringToFront. Ignore setup, tab and title reads, and the post-click
+ * scroll check in an isolated context, which may still be on the opener after a popup appears. */
+export function driverPage({ method, params, sessionId }: Command): DriverPage | undefined {
+  if (method === "Target.activateTarget" && typeof params?.targetId === "string") return { targetId: params.targetId };
+  if (typeof sessionId !== "string") return;
+  // A press can open a popup before the matching release arrives on its opener.
+  if (method === "Input.dispatchMouseEvent" && params?.type === "mouseReleased") return;
+  if (method === "Input.dispatchKeyEvent" && params?.type === "keyUp") return;
+  if (method === "Input.dispatchTouchEvent" && params?.type === "touchEnd") return;
+  switch (method) {
+    case "Page.bringToFront":
+    case "Page.navigate":
+    case "Page.reload":
+    case "Page.setDocumentContent":
+    case "Page.handleJavaScriptDialog":
+    case "Page.captureScreenshot":
+    case "Page.printToPDF":
+    case "Accessibility.getFullAXTree":
+    case "DOM.setFileInputFiles":
+    case "DOM.scrollIntoViewIfNeeded":
+    case "Input.insertText":
+    case "Input.dispatchKeyEvent":
+    case "Input.dispatchMouseEvent":
+    case "Input.dispatchTouchEvent":
+      return { sessionId };
+    case "Runtime.callFunctionOn":
+      // Element actions such as focus and scroll have an object, unlike the context-wide check.
+      if (typeof params?.objectId === "string") return { sessionId };
+  }
+}
+
 /** Why the proxy refuses `command` itself; undefined lets it through to the browser. */
 export function refusal(session: GuardSession, command: Command): string | undefined {
   const method = typeof command.method === "string" ? command.method : "";
