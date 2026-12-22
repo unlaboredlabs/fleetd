@@ -262,7 +262,7 @@ export const read = (c: Database, f: Filter, limit: number): Row[] => readMeta(c
 const opt = <T>(v: T | null): T | undefined => (v === null ? undefined : v);
 
 /** Spans overlapping `[since, until)` that match, by id after `afterId`, at most `limit`. Open spans are cut at `until`. */
-export function readMeta(c: Database, f: Filter, limit: number, seek?: "end" | "kind"): [Row, Meta][] {
+export function readMeta(c: Database, f: Filter, limit: number, seek?: "end" | "kind" | "first"): [Row, Meta][] {
   const args: SQLQueryBindings[] = [f.untilMs, f.sinceMs];
   let from = "time_spans";
   if (f.workstreamId !== undefined) {
@@ -276,6 +276,9 @@ export function readMeta(c: Database, f: Filter, limit: number, seek?: "end" | "
      FROM ${from} s${index} LEFT JOIN time_labels l ON l.id = s.label_id
      WHERE s.start_ms < ?1 AND COALESCE(s.end_ms, ?1) >= ?2`;
   if (seek === "end") sql += ` AND s.id IN (SELECT id FROM time_spans WHERE end_ms >= ?2 UNION ALL SELECT id FROM time_spans WHERE end_ms IS NULL)`;
+  if (seek === "first") sql += ` AND s.id >= (SELECT MIN(id) FROM (
+    SELECT MIN(id) AS id FROM time_spans INDEXED BY time_spans_by_end WHERE end_ms >= ?2
+    UNION ALL SELECT MIN(id) FROM time_spans WHERE end_ms IS NULL))`;
   if (seek === "kind") sql += ` AND s.kind >= 20`;
   // Each `?` in a clause numbered after the parameters bound so far.
   const add = (clause: string, values: SQLQueryBindings[]) => {

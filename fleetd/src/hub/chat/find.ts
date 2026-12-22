@@ -182,6 +182,14 @@ export function timeTags(sinceMs: number | undefined, untilMs: number | undefine
   return Array.from({ length: m1 - m0 + 1 }, (_, i) => `u${String(Math.floor((m0 + i) / 12))}${String(((m0 + i) % 12) + 1).padStart(2, "0")}`);
 }
 
+function seekPins(conn: Database, r: ProjectRef, q: FindQuery): boolean {
+  if (!q.has?.includes("pinned")) return false;
+  if (!q.terms.length) return true;
+  const [term] = q.terms;
+  if (q.terms.length === 1 && term?.prefix && term.tokens.length === 1 && [2, 3].includes(term.tokens[0]!.length)) return true;
+  return !conn.query("SELECT 1 FROM chat_message_pins WHERE machine_id = ?1 AND project_id = ?2 LIMIT 1 OFFSET 7").get(r.machineId, r.projectId);
+}
+
 /** The messages of `r`'s chat that `q` finds, newest first, and whether more are past them. */
 export function find(conn: Database, r: ProjectRef, asked: FindQuery): Found {
   const q = bounded(conn, r, asked);
@@ -196,18 +204,29 @@ export function find(conn: Database, r: ProjectRef, asked: FindQuery): Found {
     args.push(q.untilMs);
     where += ` AND m.created_ms < ?${args.length}`;
   }
-  if (q.has?.includes("pinned")) {
-    where += " AND f.rowid IN (SELECT message_n FROM chat_message_pins p WHERE p.machine_id = ?3 AND p.project_id = ?4)";
-  }
-  // The index first, always: a time filter would otherwise lead the planner to walk the messages and ask the index of each.
-  const from = `FROM chat_find f CROSS JOIN chat_messages m INDEXED BY chat_search_visible ON m.n = CAST(f.rowid AS INTEGER) WHERE ${where}`;
-  const hits = `SELECT f.rowid AS id ${from} ORDER BY f.rowid DESC LIMIT ?${args.length + 1}`;
-  const sql = q.count
-    ? `WITH hits AS MATERIALIZED (${hits})
+  const pinsFirst = seekPins(conn, r, q);
+  if (pinsFirst) where += " AND p.machine_id = ?3 AND p.project_id = ?4 AND p.message_n = f.rowid";
+  else if (q.has?.includes("pinned")) where += " AND +f.rowid IN (SELECT message_n FROM chat_message_pins p WHERE p.machine_id = ?3 AND p.project_id = ?4)";
+  const source = pinsFirst ? "chat_message_pins p CROSS JOIN chat_find f" : "chat_find f";
+  const from = `FROM ${source} CROSS JOIN chat_messages m INDEXED BY chat_search_visible ON m.n = CAST(f.rowid AS INTEGER) WHERE ${where}`;
+  const hits = `SELECT f.rowid AS id ${from} ORDER BY ${pinsFirst ? "p.message_n" : "f.rowid"} DESC LIMIT ?${args.length + 1}`;
+  let sql: string;
+  if (!q.count) {
+    sql = `SELECT data FROM chat_messages WHERE n IN (${hits}) ORDER BY n DESC`;
+  } else if (!indexing.indexing && !q.terms.length && !q.has?.length && q.author === undefined && q.personId === undefined &&
+             q.sinceMs !== undefined && q.untilMs !== undefined) {
+    sql = `SELECT data, (SELECT COUNT(*) FROM (
+         SELECT 1 FROM chat_messages INDEXED BY chat_search_date
+         WHERE machine_id = ?3 AND project_id = ?4 AND created_ms >= ?5 AND created_ms < ?6 AND n < ?2
+           AND json_extract(data, '$.messageId') IS NOT NULL AND COALESCE(json_extract(data, '$.state'), '') <> 'streaming'
+           AND ${visibleChatSql()} LIMIT ${FIND_COUNT_CAP + 1}
+       )) AS total FROM chat_messages WHERE n IN (${hits}) ORDER BY n DESC`;
+  } else {
+    sql = `WITH hits AS MATERIALIZED (${hits})
        SELECT data, (SELECT COUNT(*) FROM hits) AS total FROM chat_messages
-       WHERE n IN (SELECT id FROM hits ORDER BY id DESC LIMIT ?${args.length + 2}) ORDER BY n DESC`
-    : `SELECT data FROM chat_messages WHERE n IN (${hits}) ORDER BY n DESC`;
-  if (q.count) args.push(Math.max(FIND_COUNT_CAP, q.limit) + 1);
+       WHERE n IN (SELECT id FROM hits ORDER BY id DESC LIMIT ?${args.length + 2}) ORDER BY n DESC`;
+    args.push(Math.max(FIND_COUNT_CAP, q.limit) + 1);
+  }
   const rows = conn.query<{ data: string; total?: number }, (string | number)[]>(sql).all(...args, q.limit + 1);
   const more = rows.length > q.limit;
   const out: Found = { messages: rows.slice(0, q.limit).map((row) => readStored(conn, row.data)), more, ...indexing };
