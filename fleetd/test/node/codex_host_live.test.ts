@@ -110,7 +110,9 @@ async function exercise(race: boolean) {
       take(driver.send(prompt, "check this", "plain", steer ? [png] : []));
       const lines = createInterface({ input: Readable.fromWeb(child.stdout) });
       for await (const line of lines) {
-        frames.push(JSON.parse(line).method);
+        const frame = JSON.parse(line);
+        if (frame.method === "warning") expect(frame.params.message).not.toContain("Code Mode is unavailable");
+        frames.push(frame.method);
         take(driver.line(line, systemNow()));
         if (race && frames.at(-1) === "turn/completed") release.resolve();
         if (delay) {
@@ -144,7 +146,9 @@ async function exercise(race: boolean) {
     expect(ends().map((r) => r.outcome)).toEqual([{ Superseded: { by: "second" } }, { Completed: { text: "Done" } }]);
     expect(seen).toHaveLength(2);
     expect(seen[0]?.reasoning.effort).toBe("high");
-    expect(JSON.stringify(seen[0]?.tools)).not.toMatch(/spawn_agent|web_search|spawn_agents_on_csv/);
+    const tools = seen[0]?.input.find((item: Wire) => item.type === "additional_tools").tools;
+    expect(tools.length).toBeGreaterThan(0);
+    expect(JSON.stringify(tools)).not.toMatch(/spawn_agent|web_search|spawn_agents_on_csv/);
     expect(JSON.stringify(seen[0]?.input)).toContain("input_image");
     expect(JSON.stringify(seen[1]?.input)).toContain("follow up");
     expect(JSON.stringify(seen[1]?.input)).toContain("Recorded");
@@ -165,7 +169,7 @@ async function exercise(race: boolean) {
     // Inspect the actual Responses request, not the thread settings echoed by app-server.
     for (const [i, name] of [[0, "GPT-6.3 Astra"], [2, "GPT-6.2 Sol"]] as const) {
       const request = seen[i]!;
-      const latest = request.input.filter((m: Wire) => m.role === "developer").flatMap((m: Wire) => m.content).findLast((c: Wire) => c.text.includes("The lead runs on Opus."));
+      const latest = request.input.filter((m: Wire) => m.role === "developer" && m.type === "message").flatMap((m: Wire) => m.content).findLast((c: Wire) => c.text.includes("The lead runs on Opus."));
       const identity = latest.text.split("The lead runs on Opus.").at(-1);
       expect(identity).toContain(name);
       expect(identity).toContain(request.model);

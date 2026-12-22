@@ -53,7 +53,7 @@ export const FILE_STORAGE: [string, string] = ["AGY_ACP_FORCE_FILE_STORAGE", "1"
 
 export const RUNNER = "antigravity";
 /** The agy fleetd was tested with (what a box pins). */
-export const TESTED = "1.5.14";
+export const TESTED = "1.6.2";
 
 /** A profile's model that runs any model Antigravity offers (hub/projects/profiles.ts ANTIGRAVITY_MODELS lists the
  * Gemini ones): `antigravity/claude-opus-5-5`. */

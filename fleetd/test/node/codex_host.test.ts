@@ -200,6 +200,21 @@ test("command and each patch path are fenced, including shell quoting, with no p
   expect(s.events.at(-1)?.Item).toMatchObject({ status: "completed", kind: { type: "command", exitCode: 2, output: "denied" } });
 });
 
+test("Codex 0.179.0 reports the Code Mode MCP call, permission and result", async () => {
+  const agent = session();
+  agent.start();
+  const fixture = await Bun.file(new URL("../fixtures/codex-0.179.0-mcp.jsonl", import.meta.url)).text();
+  const [start, ask, finish] = fixture.trim().split("\n").map((line) => JSON.parse(line));
+  agent.line(start);
+  agent.line(ask);
+  const request = agent.events.at(-1)?.PermissionRequest;
+  expect(request.tool_name).toBe("mcp__fruit__pick_fruit");
+  agent.take(agent.driver.answer(request.request_id, { behavior: "allow" }, "human", systemNow()));
+  expect(agent.requests.at(-1)).toMatchObject({ id: 0, result: { action: "accept" } });
+  agent.line(finish);
+  expect(agent.events.at(-1)?.Item).toMatchObject({ status: "completed", kind: { toolName: "mcp__fruit__pick_fruit", output: "kiwi" } });
+});
+
 test("the lead's gated MCP tools reach fleetd and a resource registration waits for the bot's decision", () => {
   const lead = session({ ask: roleAsk("lead", "approval-required"), allow: roleAllowed("lead", "approval-required") });
   lead.start();

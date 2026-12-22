@@ -1,4 +1,4 @@
-// Replays the recorded claude 2.1.302 transcripts (test/fixtures/runner) through the session host's stream mapper.
+// Replays recorded Claude Code transcripts (test/fixtures/runner) through the session host's stream mapper.
 // "in" lines drive fleetd's side (send, answer, interrupt) and
 // must come out as recorded; "out" and "stderr" lines are fed; the "meta" exit ends the process. The classifier is a
 // recorder, so these tests pin the evidence the real classifier receives.
@@ -173,6 +173,13 @@ const items = (events: RunnerEvent[]): ThreadItem[] => events.flatMap((e) => (ty
 const texts = (events: RunnerEvent[]): string[] => events.flatMap((e) => (typeof e === "object" && "AssistantText" in e ? [e.AssistantText.text] : []));
 const line = (v: unknown): Line => decode(v)!;
 const none: Classify = () => undefined;
+
+test("Claude Code 2.1.355 runs Bash and remembers its answer across a cold resume", () => {
+  const first = replay("claude-2.1.355-allowlisted-tool.jsonl");
+  const resumed = replay("claude-2.1.355-resume.jsonl");
+  expect(items(first.events)).toContainEqual(expect.objectContaining({ status: "completed", kind: expect.objectContaining({ type: "command" }) }));
+  for (const turn of [first, resumed]) expect(runEnds(turn.events).map(([, outcome]) => outcome)).toEqual([{ Completed: { text: "apricot" } }]);
+});
 
 test("the stdin writer reproduces every recorded input line", () => {
   let checked = 0;

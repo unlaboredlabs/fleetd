@@ -147,15 +147,15 @@ test("agy's run_workflow is refused when it asks, even where the hub allows ever
 });
 
 test("an install takes Google's manifest, checks the payload's sha512 and refuses one that doesn't match", async () => {
-  const payload = new TextEncoder().encode("#!/bin/sh\necho 1.5.14\n");
+  const payload = new TextEncoder().encode("#!/bin/sh\necho 1.6.2\n");
   const sha512 = new Bun.CryptoHasher("sha512").update(payload).digest("hex");
   const target = join(root, "bin", "agy");
   const get = (bad: boolean) => async (url: string) =>
-    url.endsWith(".json") ? new TextEncoder().encode(JSON.stringify({ version: "1.5.14", url: "https://dl.devbox.example/agy", sha512: bad ? "0" : sha512 })) : payload;
+    url.endsWith(".json") ? new TextEncoder().encode(JSON.stringify({ version: "1.6.2", url: "https://dl.devbox.example/agy", sha512: bad ? "0" : sha512 })) : payload;
   await expect(agy.install(get(true), target)).rejects.toThrow("doesn't match its checksum");
   expect(existsSync(target)).toBe(false);
   expect(await agy.install(get(false), target)).toBe(target);
-  expect(await agy.version(target)).toBe("1.5.14");
-  expect(agy.versionOk("1.5.14")).toBe(true);
+  expect(await agy.version(target)).toBe("1.6.2");
+  expect(agy.versionOk("1.6.2")).toBe(true);
   expect(agy.versionOk("1.4.9")).toBe(false);
 });

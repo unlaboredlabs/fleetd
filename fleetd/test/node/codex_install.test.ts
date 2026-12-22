@@ -20,11 +20,9 @@ const fresh = (name: string) => {
 const sha = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
 const triple = platform(process.platform, process.arch)!;
 
-/** A release of one script, `codex-<triple>`, printing `printed` for `--version`. */
-function fakeRelease(printed = VERSION_LINE): { release: Release; archive: Uint8Array; binary: string } {
+function artifact(name: string, binary: string) {
   const dir = fresh("release");
-  const member = `codex-${triple}`;
-  const binary = `#!/bin/sh\necho '${printed}'\n`;
+  const member = `${name}-${triple}`;
   writeFileSync(join(dir, member), binary);
   chmodSync(join(dir, member), 0o755);
   const tar = Bun.spawnSync(["tar", "-czf", join(dir, "a.tar.gz"), "-C", dir, member]);
@@ -34,22 +32,25 @@ function fakeRelease(printed = VERSION_LINE): { release: Release; archive: Uint8
     archive,
     binary,
     release: {
-      url: (t) => `https://example.test/${t}.tar.gz`,
-      member: (t) => `codex-${t}`,
+      url: (target: string) => `https://example.test/${name}-${target}.tar.gz`,
+      member: (target: string) => `${name}-${target}`,
       sha256: { [triple]: sha(archive) },
       binarySha256: { [triple]: sha(binary) },
     },
   };
 }
 
-/** A fetch answering `archive`, counting its calls. */
-function serving(archive: Uint8Array) {
+function fakeRelease(printed = VERSION_LINE) {
+  const cli = artifact("codex", `#!/bin/sh\necho '${printed}'\n`);
+  const host = artifact("codex-code-mode-host", "#!/bin/sh\necho host\n");
+  const release: Release = { ...cli.release, codeModeHost: host.release };
   const got: string[] = [];
   return {
+    ...cli, host, release,
     got,
     get: async (url: string) => {
       got.push(url);
-      return archive;
+      return url === release.codeModeHost.url(triple) ? host.archive : cli.archive;
     },
   };
 }
@@ -61,18 +62,23 @@ test("an archive, a binary or a version off the pin never lands, and what was th
 
   const tampered = new Uint8Array(good.archive);
   tampered[tampered.length - 1] = tampered[tampered.length - 1]! ^ 1;
-  await expect(installCodex(serving(tampered).get, root, good.release, triple)).rejects.toThrow("doesn't match its checksum");
+  await expect(installCodex(async () => tampered, root, good.release, triple)).rejects.toThrow("doesn't match its checksum");
   expect(existsSync(target)).toBe(false);
 
   const wrongBinary = { ...good.release, binarySha256: { [triple]: "0".repeat(64) } };
-  await expect(installCodex(serving(good.archive).get, root, wrongBinary, triple)).rejects.toThrow("binary in the download doesn't match");
+  await expect(installCodex(good.get, root, wrongBinary, triple)).rejects.toThrow("binary in the download doesn't match");
+  expect(existsSync(target)).toBe(false);
+
+  const wrongHost = { ...good.release, codeModeHost: { ...good.release.codeModeHost, binarySha256: { [triple]: "0".repeat(64) } } };
+  await expect(installCodex(good.get, root, wrongHost, triple)).rejects.toThrow("binary in the download doesn't match");
+  await expect(installCodex(async () => good.archive, root, good.release, triple)).rejects.toThrow("doesn't match its checksum");
   expect(existsSync(target)).toBe(false);
 
   const old = fakeRelease("codex-cli 0.1.0");
-  await expect(installCodex(serving(old.archive).get, root, old.release, triple)).rejects.toThrow("says codex-cli 0.1.0");
+  await expect(installCodex(old.get, root, old.release, triple)).rejects.toThrow("says codex-cli 0.1.0");
   expect(existsSync(target)).toBe(false);
 
-  await expect(installCodex(serving(good.archive).get, root, good.release, "sparc-unknown-linux-musl")).rejects.toThrow("has no release for sparc");
+  await expect(installCodex(good.get, root, good.release, "sparc-unknown-linux-musl")).rejects.toThrow("has no release for sparc");
   await expect(
     installCodex(
       async () => {
@@ -87,13 +93,29 @@ test("an archive, a binary or a version off the pin never lands, and what was th
   expect(readdirSync(root).filter((name) => name.startsWith(".staging-"))).toEqual([]);
 });
 
+test("a missing or damaged Code Mode host is repaired even when the CLI is intact", async () => {
+  const root = fresh("root");
+  const { get, release, host, got } = fakeRelease();
+  const cli = await ensureCodex(get, root, release);
+  const sibling = join(cli, "..", "codex-code-mode-host");
+  expect(readFileSync(sibling, "utf8")).toBe(host.binary);
+  await ensureCodex(get, root, release);
+  expect(got).toHaveLength(2);
+  rmSync(sibling);
+  expect(foundCodex(root)).toBeUndefined();
+  await ensureCodex(get, root, release);
+  expect(readFileSync(sibling, "utf8")).toBe(host.binary);
+  writeFileSync(sibling, "damaged");
+  await ensureCodex(get, root, release);
+  expect(readFileSync(sibling, "utf8")).toBe(host.binary);
+});
+
 test("sessions starting together share one install; installs racing from two processes both end on the verified file", async () => {
   const root = fresh("root");
-  const { release, archive, binary } = fakeRelease();
-  const { get, got } = serving(archive);
+  const { release, binary, get, got } = fakeRelease();
   const paths = await Promise.all([ensureCodex(get, root, release), ensureCodex(get, root, release), ensureCodex(get, root, release)]);
   expect(new Set(paths)).toEqual(new Set([pinnedPath(root)]));
-  expect(got.length).toBe(1);
+  expect(got).toEqual([release.url(triple), release.codeModeHost.url(triple)]);
 
   const racing = fresh("root");
   const both = await Promise.all([installCodex(get, racing, release, triple), installCodex(get, racing, release, triple)]);
@@ -111,8 +133,8 @@ test("an install sweeps a dead install's staging but not one still under way", a
   writeFileSync(join(dead, "codex.tar.gz"), "partial");
   const old = (Date.now() - STALE_STAGING_MS - 60_000) / 1000;
   utimesSync(dead, old, old);
-  const { release, archive } = fakeRelease();
-  await installCodex(serving(archive).get, root, release, triple);
+  const { release, get } = fakeRelease();
+  await installCodex(get, root, release, triple);
   expect(existsSync(dead)).toBe(false);
   expect(existsSync(live)).toBe(true);
 });
@@ -126,8 +148,8 @@ test("a codex on PATH or a person's own is never chosen, and nothing is found un
   process.env.PATH = `${bin}:${saved ?? ""}`;
   try {
     expect(foundCodex(root)).toBeUndefined();
-    const { release, archive } = fakeRelease();
-    const path = await ensureCodex(serving(archive).get, root, release);
+    const { release, get } = fakeRelease();
+    const path = await ensureCodex(get, root, release);
     expect(path).toBe(pinnedPath(root));
     expect(foundCodex(root)).toBe(pinnedPath(root));
     expect(readFileSync(join(bin, "codex"), "utf8")).toContain(VERSION_LINE);

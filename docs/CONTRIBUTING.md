@@ -18,8 +18,9 @@ fleetd is TypeScript on Bun, and the desktop and phone apps. The shipped `fleetd
   re-recording the fixtures in the same PR. Antigravity and Grok Build speak ACP. For Grok Build, update the version
   and platform hashes together in `grok_spec.ts` and check `grok agent stdio` with `--no-subagents` and the xAI
   API key relay. OpenAI sessions use the official Codex
-  app-server over stdio. The node installs the checksum-pinned binary in its own directory, never on the user's
-  PATH. Update the version and hashes in `codex_release.ts` together and inspect `codex app-server generate-ts
+  app-server over stdio. The node installs `codex` and its sibling `codex-code-mode-host` in its own directory,
+  never on the user's PATH. GPT-6 tool calls need both. Update the version and both sets of archive and binary
+  hashes in `codex_release.ts` together and inspect `codex app-server generate-ts
   --experimental`. To exercise a pin against a local provider with synthetic credentials, from `fleetd/` run
   `CODEX_TEST_BIN=/absolute/path/to/codex bun test --parallel=3 test/node/{codex_host_live,codex_late_steer_live,sessions_codex,model_signin_codex}.test.ts`.
   Upgrade linked nodes before starting new OpenAI work: active hosts finish their turns, and a session's first

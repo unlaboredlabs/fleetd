@@ -7,7 +7,7 @@
 // binary as `bin/codex` in npm's `@openai/codex@<TESTED>-<platform>`). Moving the pin moves all of them together.
 
 /** The Codex fleetd was tested with, and installs (what a box pins). `codex --version` prints `codex-cli <TESTED>`. */
-export const TESTED = "0.177.1";
+export const TESTED = "0.179.0";
 /** Its release's tag on github.com/openai/codex. */
 export const TAG = `rust-v${TESTED}`;
 
@@ -21,7 +21,7 @@ export function platform(os: string, arch: string): string | undefined {
   return undefined;
 }
 
-/** The release fleetd installs: `codex-<triple>.tar.gz`, holding the single binary `codex-<triple>`. */
+/** The two archives fleetd installs side by side: Codex and its Code Mode tool host. */
 export const RELEASE = {
   version: TESTED,
   tag: TAG,
@@ -30,18 +30,34 @@ export const RELEASE = {
   member: (triple: string) => `codex-${triple}`,
   /** sha256 of each archive. */
   sha256: {
-    "x86_64-unknown-linux-musl": "0304e5c3ff83b47a2aa6ba64799b9c5fcbb94ade19c6129afa10b64900e154d5",
-    "aarch64-unknown-linux-musl": "e62e2d1610d6d98aed7885e88f7042f9d77f94dcd4dbf44f6fde35b9ebd58186",
-    "x86_64-apple-darwin": "322e7f28d9578c0157a680584d4b0b0d6d53985159e85126a901121d2878f3ff",
-    "aarch64-apple-darwin": "fa0640e9c260af6d9165c773e521c1644d62b9a922eed4c3d4604ba97b9dbc7c",
+    "x86_64-unknown-linux-musl": "8b465d21c85547983e2b4c789f5c05075b746fcff7cd67455b65481c78c93e74",
+    "aarch64-unknown-linux-musl": "822d7addc8c196cb61a6e34a6f5f95bbd8a60932c348784e70d6535582097a04",
+    "x86_64-apple-darwin": "f5fc19594f8154963cb3f38eb9fd1f98c2f5288a6c7f2b3a6ae5b76aab0011ff",
+    "aarch64-apple-darwin": "284f2bc9c57035c21502ccbec64ffee0f3b10f869f84c639b2cfaf636c9bfb60",
   } as Readonly<Record<string, string>>,
   /** sha256 of the binary each archive unpacks: what an installed copy is checked against. */
   binarySha256: {
-    "x86_64-unknown-linux-musl": "601d7a778446c76f8d1df3521d5a72b4a302fd758785f07d533e6ae185230b40",
-    "aarch64-unknown-linux-musl": "c8d97fa26b48408d81bf4ec6b942010de8e0eedd6f6827426ad42d28d334cafb",
-    "x86_64-apple-darwin": "e0729dcbe244195fe7d6152db5276f3397a918e3879f775ca8fc1a40fb9d7883",
-    "aarch64-apple-darwin": "fc5f968354111f6318ab7efacac8562c464e9bbf0ea5610a10a88b71a56b2989",
+    "x86_64-unknown-linux-musl": "edfc602904a8b44824d8741ee1c38574ba880734157e17181de72aa56deac316",
+    "aarch64-unknown-linux-musl": "ee3d5dc0b4aa3dd3ad758d580b91dac0e88a464d24e49c4e506d965969bbf6ac",
+    "x86_64-apple-darwin": "0dc1100426aba1eaa168a979a71940ee48cdae25e7faa22d1ab2513b70eefc7b",
+    "aarch64-apple-darwin": "dff4bebb18d09865a49a8175b4872cbeebeef752e60cdce0d061fa94ad5ab7bf",
   } as Readonly<Record<string, string>>,
+  codeModeHost: {
+    url: (triple: string) => `https://github.com/openai/codex/releases/download/${TAG}/codex-code-mode-host-${triple}.tar.gz`,
+    member: (triple: string) => `codex-code-mode-host-${triple}`,
+    sha256: {
+      "x86_64-unknown-linux-musl": "38d6eed0a9bd7c7aad9d038c9a9c3bad36edf669b9523aec4723abef11b3763a",
+      "aarch64-unknown-linux-musl": "7dd644f82480a0b45ea7e0591b2a5153d3052d8493d952ef2dbd4d8562b20d35",
+      "x86_64-apple-darwin": "3efffce96a5bfdea532ded936b0d626e82b999a6f51a9dd13e6cc7d8a5b6763d",
+      "aarch64-apple-darwin": "46ae079ac2362fe08aa1d9b54fc14e72c90f7986a7933665a67f1b1f963b7839",
+    } as Readonly<Record<string, string>>,
+    binarySha256: {
+      "x86_64-unknown-linux-musl": "f7d8d2508f4c757b712ba736579b95d3249b602245136760cd95770cd21d9fec",
+      "aarch64-unknown-linux-musl": "daaa67b565c1e8480b94f6f23565c1d7e4cb349f11cb8f63fff37f8cee8e6e84",
+      "x86_64-apple-darwin": "f8f8c538e8313af9db7c3957c24e0944ba393f961e011e61db2f7f8338d9bf0e",
+      "aarch64-apple-darwin": "688664cd7a94fd10e14f5620356fef2114141ddd419e0da50c7d6aacffd332cf",
+    } as Readonly<Record<string, string>>,
+  },
 } as const;
 
 /** What `codex --version` prints for the pinned release. */

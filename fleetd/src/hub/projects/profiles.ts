@@ -32,6 +32,7 @@ export const PROFILES_MAX = 50;
 export const BUILTIN_MODELS: [string, string][] = [
   ["claude-opus-5-6", "Claude Opus 5.6"],
   ["claude-opus-5-5", "Claude Opus 5.5"],
+  ["claude-mythos-5-2", "Claude Mythos 5.2"],
   ["claude-fable-5-1", "Claude Fable 5.1"],
   ["claude-sonnet-5-6", "Claude Sonnet 5.6"],
   ["claude-sonnet-5-5", "Claude Sonnet 5.5"],
