@@ -76,7 +76,7 @@ export class Gate {
   private retries = 0;
   private sealed = false;
   /** The turn did what it was for, so nothing carries it on. */
-  private settled = false;
+  settled = false;
   readonly published = Promise.withResolvers<void>();
   constructor(private bench: BenchTrain, private authority: Authority, private planned: SessionLaunch,
     private copy: Awaited<ReturnType<typeof snapshot>>, private scratch: string, private uid: number, private revision: number,
@@ -146,12 +146,17 @@ export class Gate {
   /** The owner confirms from the protected journal that the last dispatch is over before another may follow it. */
   private async failed(last: Dispatched) {
     if (!this.parked) {
-      const failure = await this.retrying(last.runId, this.retries + 1);
+      const failure = await this.kept();
       allow(failure);
       this.retries++;
       await this.ended(failure, "retry");
     }
     await this.settle(last);
+  }
+
+  /** Why the last turn failed, when the node keeps it to try again. */
+  kept() {
+    return this.retrying(this.last!.runId, this.retries + 1);
   }
 
   private async settle({ id, checks }: Dispatched) {
@@ -242,7 +247,7 @@ export class Gate {
     if (this.sealed) this.published.resolve();
   }
 
-  /** The planned turn is done: its last dispatch is confirmed over, and no other may follow it. */
+  /** The planned turn is done and has ended: the owner confirms its last dispatch is over, and no other may follow it. */
   async reconcile() {
     this.settled = true;
     check(this.last?.sent);

@@ -653,9 +653,9 @@ async function connected(project = PROJECT, bot = [project.machineId, project.pr
   pinned.assignment.baseTree = ref("HEAD^{tree}");
   const witnesses: BenchWitness[] = [];
   const reviewHashes: unknown[] = [];
-  const reviewerDone = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>();
+  /** The dispatches whose turn is over: the owner is asked about no other. */
+  const ended = new Set<string>();
   const accepted = new Map<string, string>();
-  const failedTurns = new Set<string>();
   const continued = new Set<string>();
   const rows: { event: string; data: Record<string, unknown> }[] = [];
   const lines: string[] = [];
@@ -690,7 +690,7 @@ async function connected(project = PROJECT, bot = [project.machineId, project.pr
       grade: number => ({ passed: number === 2, failedGates: number === 1 ? ["hidden"] : [], blockers: [] }),
     });
     options.reconcile = async (id, checks) => {
-      if (!failedTurns.has(id) && !witnesses.some(turn => turn.dispatchId === id && turn.writer)) await reviewerDone.get(id)!.promise;
+      expect(ended.has(id)).toBeTrue();
       expect(checks.map(check => check.reason)).toEqual([continued.has(id) ? "reuse" : "fresh", "handoff"]);
       return true;
     };
@@ -728,8 +728,8 @@ async function connected(project = PROJECT, bot = [project.machineId, project.pr
   expect(staged.status).toBe(200);
   expect(await reply(staged)).toMatchObject({ enrolled: true, base: pinned.assignment.base, lease: null });
   running = true;
-  return { control, stageId, controller, owner, trial: trial!, witnesses, accepted, reviewerDone, reviewHashes,
-    failedTurns, continued, rows, lines, commit, git, ref, pack, pinned, machineId, socket, key: joining.key, writer };
+  return { control, stageId, controller, owner, trial: trial!, witnesses, accepted, ended, reviewHashes,
+    continued, rows, lines, commit, git, ref, pack, pinned, machineId, socket, key: joining.key, writer };
 }
 
 function sameIdentity(actual: PrivateAssignment, expected: PrivateAssignment) {
@@ -879,7 +879,7 @@ type Way = keyof typeof failures;
 /** Plays the node and its supervisor through one session: `ways` says how its first turns fail, and the next one is up to the caller. */
 async function session(trial: Awaited<ReturnType<typeof dispatched>>, frame: Frame, ways: Way[] = [],
   pass?: ReturnType<typeof movable>, work?: () => void) {
-  const { node, tell, control, git, ref, accepted, reviewerDone, failedTurns, continued, pinned } = trial;
+  const { node, tell, control, git, ref, accepted, ended, continued, pinned } = trial;
   const launch = frame.call as SessionLaunch;
   const { task, projectId, sessionId, model, effort, prompt, title, exactReview } = launch;
   const writer = !exactReview;
@@ -905,7 +905,6 @@ async function session(trial: Awaited<ReturnType<typeof dispatched>>, frame: Fra
     const staged = { ...dispatch, ...checkout, gitlinksUnchanged: true, uid, workPath: `/usr/lib/fleetd-bench/sessions/${uid}/work` };
     const carried = continues ? { continues } : {};
     if (continues) continued.add(dispatchId);
-    if (!writer) reviewerDone.set(dispatchId, Promise.withResolvers<void>());
     for (const reason of [continues ? "reuse" : "fresh", "handoff"]) {
       const verified = await control("verify", { ...common, ...checkout, dispatchId, reason });
       expect(verified.status).toBe(200);
@@ -927,8 +926,8 @@ async function session(trial: Awaited<ReturnType<typeof dispatched>>, frame: Fra
     const way = ways[n];
     if (!way) return { launch, dispatchId, runId, generation, head, staged, pin, checkout, waits, sent, turn,
       witness: { ...dispatch, ...pin, profile: pinned.assignment.profile, binding, inputSha256, requestId: 3, threadId: crypto.randomUUID(), turnId: crypto.randomUUID() },
-      over: (status: "completed" | "failed", failure?: RunFailure) => tell({ type: "session_updated", ...summary(runId, status, failure) }) };
-    failedTurns.add(dispatchId);
+      over: (status: "completed" | "failed", failure?: RunFailure) => { ended.add(dispatchId); tell({ type: "session_updated", ...summary(runId, status, failure) }); } };
+    ended.add(dispatchId);
     const failure = failures[way];
     if (way !== "503" && way !== "broken stream") {
       const before = new Set(node.frames);
@@ -957,12 +956,23 @@ type Turn = Awaited<ReturnType<typeof session>>;
 /** What a test does as a session's last turn is under way, or in place of that turn's end; `true` stops the play there. */
 type Steps = Partial<Record<number, { work?(turn: Turn): true; end?(turn: Turn): Promise<void> }>>;
 
+/** Plays a node that keeps a turn which failed after its verdict, and is told to let it go. */
+async function letGo({ node, ended }: Awaited<ReturnType<typeof dispatched>>, { launch: { sessionId }, dispatchId, runId }: Turn) {
+  ended.add(dispatchId);
+  const interrupt = node.next(calls("interrupt", call => call.sessionId === sessionId), 3_600_000);
+  const { id, call } = await node.next(calls("read_item", call => call.sessionId === sessionId && String(call.itemId).startsWith(`node-retry-${runId}-`)), 3_600_000);
+  node.send({ t: "session_reply", id, result: { ok: { kind: "item", item: { id: String((call as { itemId: string }).itemId), runId, createdAt: now(),
+    kind: { type: "node_retry", attempt: 1, of: 30, delayMs: 15000, reason: failures["503"] } } } } });
+  node.send({ t: "session_reply", id: (await interrupt).id, result: { ok: { kind: "done" } } });
+}
+
 /** Publishes what a writer's completed turn has at `HEAD`, as the runner does. */
 function publish(trial: Awaited<ReturnType<typeof dispatched>>, done: Turn, base: string, lease: string | null, revision: number) {
-  const { control, git, ref, pack, witnesses, pinned: { assignment: { branch } } } = trial;
+  const { control, git, ref, pack, witnesses, ended, pinned: { assignment: { branch } } } = trial;
   const { dispatchId, runId, generation, head, staged, pin, witness, launch, turn: { alias } } = done;
   const { taskId, attempt } = launch.task!;
   witnesses.push({ ...witness, writer: true, review: false, event: "turnCompleted", status: "completed" });
+  ended.add(dispatchId);
   const raw = git(["cat-file", "commit", "HEAD"]);
   const seal = { taskId, attempt, sessionId: launch.sessionId, runId, alias, generation, dispatch: dispatchId,
     revision, previous: revision > 1 ? head : null,
@@ -977,7 +987,7 @@ function publish(trial: Awaited<ReturnType<typeof dispatched>>, done: Turn, base
 
 /** Plays a whole trial: a blocker, its fix, a grade's repair and the second landing; `ways` says how each session's first turns fail. */
 async function play(trial: Awaited<ReturnType<typeof dispatched>>, ways: Partial<Record<number, Way[]>> = {}, pass?: ReturnType<typeof movable>, steps: Steps = {}) {
-  const { node, control, commit, git, ref, pack, witnesses, reviewerDone, reviewHashes, pinned, controller, writer: root } = trial;
+  const { node, control, commit, git, ref, pack, witnesses, reviewHashes, pinned, controller, writer: root } = trial;
   const expectedHashes: string[] = [];
   const waiting = control("wait");
   waiting.catch(() => {});
@@ -1041,7 +1051,6 @@ async function play(trial: Awaited<ReturnType<typeof dispatched>>, ways: Partial
       node.send({ t: "lead_call", id: callId, callId, threadId: sessionId, cwd: path,
         call: { op: "review_verdict", ...args } });
       expect(await node.next(frame => frame.t === "lead_result" && frame.id === callId, STEP_MS)).toHaveProperty("result");
-      reviewerDone.get(dispatchId)!.resolve();
     }
     if (steps[index]?.end) await steps[index].end(done);
     else done.over("completed");
@@ -1116,10 +1125,9 @@ test("two agents that hit a limit within ten minutes hold back the next agent's 
   const { node } = connection;
   const pass = movable(connection.rows);
   const launches = () => node.frames.filter(calls("launch")).length;
-  const turns = await play(connection, { 0: ["429"], 1: ["429"] }, pass, { 1: { async end({ launch, over }) {
-    const interrupt = node.next(calls("interrupt", call => call.sessionId === launch.sessionId), 3_600_000);
-    await pass(node, interrupt);
-    node.send({ t: "session_reply", id: (await interrupt).id, result: { ok: { kind: "done" } } });
+  const turns = await play(connection, { 0: ["429"], 1: ["429"] }, pass, { 1: { async end(turn) {
+    const { over } = turn;
+    await pass(node, letGo(connection, turn));
     await pass(node, Bun.sleep(500));
     expect(launches()).toBe(2);
     over("completed");
@@ -1163,6 +1171,38 @@ test.each([["turn_private_unsupported", (turn: Turn) => { turn.over("completed")
   expect(lines.at(-1)).toBe(`controller stopped: ${code}`);
   expect(rows.filter(row => (row.data as { code?: string }).code === "turn_no_commit")).toEqual([]);
 }, 15000);
+
+test("a reviewer whose verdict is in goes on to its turn's end, and only then is the owner asked", async () => {
+  const connection = await dispatched();
+  const { node, rows } = connection;
+  const pass = movable(rows);
+  const reconciled = () => rows.filter(row => row.event === "dispatchReconciled").length;
+  const turns = await play(connection, {}, pass, { 1: { async end({ launch, over }) {
+    // Its closing words take a minute, well past any wait for a turn the node kept.
+    const asked = new Set<unknown>();
+    const running = setInterval(() => {
+      for (const { id } of node.frames.filter(calls("read_item"))) if (!asked.has(id)) {
+        asked.add(id);
+        node.send({ t: "session_reply", id, result: { err: { code: "not_found", message: "No such item" } } });
+      }
+    }, 5);
+    await pass(node, new Promise(resolve => setTimeout(resolve, 60_000)));
+    clearInterval(running);
+    expect(asked.size).toBeGreaterThan(2);
+    expect(node.frames.filter(calls("interrupt", call => call.sessionId === launch.sessionId))).toEqual([]);
+    expect(reconciled()).toBe(1);
+    over("completed");
+  } } });
+  expect(turns).toHaveLength(6);
+  expect(reconciled()).toBe(6);
+}, 90_000);
+
+test("a review the node keeps to try again after its verdict is let go, and the attempt finishes", async () => {
+  const connection = await dispatched();
+  const turns = await play(connection, {}, undefined, { 1: { end: turn => letGo(connection, turn) } });
+  expect(turns).toHaveLength(6);
+  expect(connection.rows.filter(row => row.event === "dispatchFailed")).toEqual([]);
+}, 90_000);
 
 test("a review whose verdict is in isn't carried on when its turn breaks off after it", async () => {
   const connection = await dispatched();
@@ -1218,7 +1258,7 @@ test("a dispatch that follows one still running is refused, and the attempt goes
   expect(lines.filter(line => line === "verify refused")).toHaveLength(6);
   expect(rows.filter(row => row.event === "callbackRefused")).toHaveLength(6);
   expect(rows.filter(row => row.event === "dispatchFailed")).toEqual([]);
-  connection.failedTurns.add(dispatchId);
+  connection.ended.add(dispatchId);
   const before = new Set(node.frames);
   const next = verify({});
   const { id } = await node.next(frame => !before.has(frame) && calls("read_item", call => call.itemId === `node-retry-${runId}-1`)(frame));
