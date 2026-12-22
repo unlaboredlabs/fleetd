@@ -3,7 +3,7 @@
 // chat's Stop stops it, and the node's hello says whether it runs one lead per machine.
 import type { ProjectRef } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
-import { CAP_ASSISTANT, CAP_EXACT_LEAD, CAP_LAUNCH_AHEAD, CAP_ONE_LEAD_MODE, CAP_SESSION_RESTORE } from "../../shared/node_link.ts";
+import { CAP_ASSISTANT, CAP_CONFIRM_START, CAP_LAUNCH_AHEAD, CAP_ONE_LEAD_MODE, CAP_SESSION_RESTORE } from "../../shared/node_link.ts";
 import type { Hub } from "../api/hub.ts";
 import { forLead as accountForLead, isRefusal, type NodeAccounts } from "../claude_accounts/index.ts";
 import { CAP_CLAUDE_ACCOUNTS } from "../claude_accounts/tools.ts";
@@ -34,7 +34,7 @@ export function wire(hub: Hub): void {
   };
   Object.assign(leadWiring(hub).ports, {
     launch: async (machineId: string, input: LaunchInput, role: "lead" | "assistant", projectRef?: ProjectRef) => {
-      if (input.switching && !link(hub).can(machineId, CAP_EXACT_LEAD)) {
+      if (input.switching && !link(hub).can(machineId, CAP_CONFIRM_START)) {
         throw new ToolError("invalid", `The computer ${machineId} cannot confirm the selected lead model.`, `Update fleetd on ${machineId} and reconnect it.`);
       }
       // An older node can't decode the assistant role and would drop its link on the launch.

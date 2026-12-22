@@ -5,7 +5,7 @@
 import type { ChatMessage, HubEvent, Lead, MachineId, Profile, ProjectRef, ProjectSummary, ThreadRef, UsageParked, Workstream } from "../../shared/contracts.ts";
 import { shortName, speedFlags, speedOf } from "../../shared/ai_models.ts";
 import { ToolError } from "../../shared/errors.ts";
-import { CAP_TURN_ACCOUNT, CAP_EXACT_LEAD, CAP_LAUNCH_AHEAD, CAP_MODEL_TURN_ACCOUNT } from "../../shared/node_link.ts";
+import { CAP_TURN_ACCOUNT, CAP_CONFIRM_START, CAP_LAUNCH_AHEAD, CAP_MODEL_TURN_ACCOUNT } from "../../shared/node_link.ts";
 import type { Hub } from "../api/hub.ts";
 import { approvals } from "../approvals/index.ts";
 import { answering, turnDismissed } from "../chat/answers.ts";
@@ -1001,7 +1001,7 @@ export class Leads {
     const r = lead.projectRef;
     const thread = threadOf(lead);
     const machine = thread.machineId;
-    if (link(this.hub).lacks(machine, CAP_EXACT_LEAD) || link(this.hub).lacks(machine, CAP_LAUNCH_AHEAD)) return false;
+    if (link(this.hub).lacks(machine, CAP_CONFIRM_START) || link(this.hub).lacks(machine, CAP_LAUNCH_AHEAD)) return false;
     await usage(this.hub).drain();
     const latest = latestRun(this.hub, thread);
     const run = (event.data as { runId?: string } | undefined)?.runId;
@@ -1069,6 +1069,10 @@ export class Leads {
         const next = this.pickRunMachine(r, lead);
         const refused = this.refusal(r, "switched", next) ?? this.runtimeRefusal(r, next);
         if (refused) throw refused;
+        // Before anything is stopped: such a computer would answer for a new lead that may never start.
+        if (link(this.hub).lacks(next, CAP_CONFIRM_START)) {
+          throw new ToolError("invalid", `The computer ${next} runs an older fleetd that can't switch a lead safely.`, `Update fleetd on ${next}; the switch then goes through by itself.`);
+        }
         const previous = store(this.hub).threadGet(thread);
         const tracked = executors(this.hub).tracked(thread);
         const working = previous?.thread.status === "running" || previous?.thread.status === "waiting";

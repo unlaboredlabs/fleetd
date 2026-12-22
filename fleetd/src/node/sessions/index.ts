@@ -139,8 +139,9 @@ const FILES_FOR_MS = 30_000;
 const INTERRUPT_GRACE_MS = 5_000;
 const STOP_GRACE_MS = 5_000;
 const EXIT_WAIT_MS = 20_000;
-/** How long a launch waits for its session's process to start (`SessionLaunch.confirmStart`), within the hub's 60 s. */
-const START_CONFIRM_MS = 45_000;
+/** How long a launch waits for its session's process to start (`SessionLaunch.confirmStart`), a first install of its
+ * program included: within the 120 s the hub waits for a launch's answer (executor/rules.ts PATIENCE_MS). */
+const START_CONFIRM_MS = 110_000;
 const PROGRESS_EVERY_MS = 10_000;
 const SPANS_PER_FRAME = 256;
 const WITHDRAW_WAIT_MS = 3_000;
@@ -2098,15 +2099,18 @@ export class SessionService {
     return { kind: "launched", summary: this.#session(id).summary, ...(reported ? { base: reported } : {}) };
   }
 
-  /** Refuses the launch whose session's process can't start, and leaves that session nothing to come back for. A start
-   * still installing its agent program goes on past START_CONFIRM_MS: the first send joins it. */
+  /** Refuses the launch whose session's process didn't start in time, in words for the person who asked for it (the log
+   * has the error), and leaves that session nothing to come back for: a start that ends later is shut down (`#attach`). */
   async #confirmStart(id: string, start: Promise<unknown>): Promise<void> {
-    try {
-      await Promise.race([start, Bun.sleep(START_CONFIRM_MS)]);
-    } catch (error) {
-      this.update(id, (c) => void (c.row.local.superseded = true));
-      throw error;
-    }
+    const outcome = await Promise.race([
+      start.then(() => "started" as const, () => "failed" as const),
+      Bun.sleep(START_CONFIRM_MS).then(() => "late" as const),
+    ]);
+    if (outcome === "started") return;
+    this.update(id, (c) => void (c.row.local.superseded = true));
+    throw outcome === "late"
+      ? new Refusal("runner_unavailable", "the program that runs this model is still being set up", "Select the model again in a few minutes.")
+      : new Refusal("runner_unavailable", "the program that runs this model didn't start", "Check the computer and account, then select the model again.");
   }
 
   /** Records a run and its user message, then hands it to the session's process. Whether it waits behind an active

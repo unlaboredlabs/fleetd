@@ -20,7 +20,7 @@ import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { SessionService } from "../src/node/sessions/index.ts";
 import type { SessionOutput, SessionSummary } from "../src/shared/sessions.ts";
-import { CAP_EXACT_LEAD, CAP_LAUNCH_AHEAD, CAP_PROFILE_NAMES } from "../src/shared/node_link.ts";
+import { CAP_CONFIRM_START, CAP_LAUNCH_AHEAD, CAP_PROFILE_NAMES } from "../src/shared/node_link.ts";
 import { caller, testHub } from "./hub-helpers.ts";
 import { gitRepo, hubCalls, sessionConfig, until } from "./node/session-kit.ts";
 
@@ -85,7 +85,7 @@ async function linkedLead(prompt: string, runtimeMode: string) {
     await ok("project_upsert", { projectId, title: "Shop", workspaceRoot: repo });
     hub.db.conn.run("INSERT INTO people (person_id, name, role, created_ms) VALUES ('p_ada', 'Ada', 'owner', 0)");
     store(hub).machineUpsert({ machineId, name: machineId, nodeVersion: "1", status: "online", lastSeenAt: at });
-    (link(hub) as unknown as { capabilities: Map<string, Set<string>> }).capabilities.set(machineId, new Set([CAP_PROFILE_NAMES, CAP_LAUNCH_AHEAD, CAP_EXACT_LEAD]));
+    (link(hub) as unknown as { capabilities: Map<string, Set<string>> }).capabilities.set(machineId, new Set([CAP_PROFILE_NAMES, CAP_LAUNCH_AHEAD, CAP_CONFIRM_START]));
     await ok("launch", { sessionId: old, projectId, role: "lead", profile: "google", model, effort: "high", runtimeMode, workspace: { type: "root" }, prompt, runId: "first" });
   } catch (error) {
     await done();
@@ -134,7 +134,8 @@ test("a new lead whose program can't start never replaces the old one, says so, 
     await until("the failed switch", () => area.switchError(r));
     t.clock.ms += 10 * 60_000;
     expect(view(hub, r).leadRunning).toBeUndefined();
-    expect(area.switchError(r)).toContain("The lead is still on");
+    // Plain words: no path, system error or working directory.
+    expect(area.switchError(r)).toMatch(/^devbox couldn't start the new lead: the program that runs this model didn't start\. The lead is still on .+ and its chat is kept; new messages wait for the switch\. Check the computer and account, then select the model again\.$/);
     expect(area.get(r)?.threadId).toBe(old);
     expect(node.store.session(old)?.local.superseded).toBeUndefined();
     expect(node.store.session(old)?.summary.model).toBe(model);
@@ -143,6 +144,52 @@ test("a new lead whose program can't start never replaces the old one, says so, 
     await until("the new model in the row", () => view(hub, r).leadRunning?.model === next);
     expect(area.switchError(r)).toBeUndefined();
     await until("the old session's end", () => node.store.session(old)?.local.superseded);
+  } finally {
+    await done();
+  }
+}, 30_000);
+
+test("a new lead whose program isn't up in time never replaces the old one, and is shut down when it comes up late", async () => {
+  const { hub, node, attach, pick, done, old, bin } = await linkedLead("hello there", "full-access");
+  const sleep = Bun.sleep;
+  try {
+    await until("the old lead's turn", () => node.store.runs(old).find((run) => run.status === "completed"));
+    const area = await attach();
+    // The launch's limit passes at once, before any process can start.
+    Bun.sleep = ((ms: number) => (ms === 110_000 ? Promise.resolve() : sleep(ms))) as typeof Bun.sleep;
+    await pick();
+    await until("the failed switch", () => area.switchError(r));
+    expect(area.switchError(r)).toContain("is still being set up. The lead is still on");
+    expect(area.switchError(r)).toContain("Select the model again in a few minutes.");
+    expect(view(hub, r).leadRunning).toBeUndefined();
+    expect(area.get(r)?.threadId).toBe(old);
+    expect(node.store.session(old)?.local.superseded).toBeUndefined();
+    const late = node.store.sessions().find((row) => row.summary.sessionId !== old)!;
+    expect(late.local.superseded).toBe(true);
+    await sleep(500);
+    expect(node.store.session(late.summary.sessionId)?.local.pid).toBeUndefined();
+  } finally {
+    Bun.sleep = sleep;
+    await done();
+  }
+}, 30_000);
+
+test("a computer whose fleetd can't confirm a start keeps its lead, mid-turn, and switches once it is updated", async () => {
+  const { hub, node, attach, pick, done, old, next } = await linkedLead("cmd echo first", "approval-required");
+  try {
+    await until("a permission prompt", () => node.store.session(old)?.summary.pendingPermission);
+    const area = await attach();
+    const caps = (link(hub) as unknown as { capabilities: Map<string, Set<string>> }).capabilities.get(r.machineId)!;
+    caps.delete(CAP_CONFIRM_START);
+    await pick();
+    await until("the refused switch", () => area.switchError(r));
+    expect(area.switchError(r)).toContain("Update fleetd on devbox; the switch then goes through by itself.");
+    expect(node.store.sessions()).toHaveLength(1);
+    expect(node.store.runs(old).map((run) => run.status)).toEqual(["waiting"]);
+    // What its link does once it is back, updated.
+    caps.add(CAP_CONFIRM_START);
+    await area.switchIfDue(r);
+    expect(view(hub, r).leadRunning?.model).toBe(next);
   } finally {
     await done();
   }
@@ -225,7 +272,7 @@ test("a refused inherited cross-provider pin stays exact and an incorrect launch
   try {
     hub.db.conn.run("INSERT INTO people (person_id, name, role, created_ms) VALUES ('p_ada', 'Ada', 'owner', 0)");
     store(hub).machineUpsert({ machineId, name: machineId, nodeVersion: "1", status: "online", lastSeenAt: at });
-    (link(hub) as unknown as { capabilities: Map<string, Set<string>> }).capabilities.set(machineId, new Set([CAP_PROFILE_NAMES, CAP_LAUNCH_AHEAD, CAP_EXACT_LEAD]));
+    (link(hub) as unknown as { capabilities: Map<string, Set<string>> }).capabilities.set(machineId, new Set([CAP_PROFILE_NAMES, CAP_LAUNCH_AHEAD, CAP_CONFIRM_START]));
     ex.attach(machineId, {
       linkId: 1,
       send: ({ id, call }) => {

@@ -19,7 +19,7 @@ import { registerAll } from "../src/hub/serve/areas.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { sessionFile } from "../src/node/runner/claude.ts";
 import { SessionService } from "../src/node/sessions/index.ts";
-import { CAP_EXACT_LEAD, CAP_LAUNCH_AHEAD, CAP_PROFILE_NAMES } from "../src/shared/node_link.ts";
+import { CAP_CONFIRM_START, CAP_LAUNCH_AHEAD, CAP_PROFILE_NAMES } from "../src/shared/node_link.ts";
 import { caller, testHub } from "../test/hub-helpers.ts";
 import { gitRepo, hubCalls, sessionConfig, until } from "../test/node/session-kit.ts";
 
@@ -59,7 +59,7 @@ async function round(busy: boolean): Promise<Record<string, number>> {
     hub.db.conn.run("INSERT INTO people (person_id, name, role, created_ms) VALUES ('p_ada', 'Ada', 'owner', 0)");
     const at = new Date(t.clock.now()).toISOString();
     store(hub).machineUpsert({ machineId, name: machineId, nodeVersion: "1", status: "online", lastSeenAt: at });
-    (link(hub) as unknown as { capabilities: Map<string, Set<string>> }).capabilities.set(machineId, new Set([CAP_PROFILE_NAMES, CAP_LAUNCH_AHEAD, CAP_EXACT_LEAD]));
+    (link(hub) as unknown as { capabilities: Map<string, Set<string>> }).capabilities.set(machineId, new Set([CAP_PROFILE_NAMES, CAP_LAUNCH_AHEAD, CAP_CONFIRM_START]));
     const old = crypto.randomUUID();
     await ok("launch", { sessionId: old, projectId, role: "lead", profile: "claude", model: FROM, effort: "high", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "hello", runId: "first" });
     await until("the old lead's first turn", () => node.store.runs(old).find((run) => run.status === "completed"));
