@@ -11,7 +11,7 @@
 import type { CheckerNote, HubEvent, HumanRequest, ProjectRef, ToolPermission, ToolPreview } from "../../shared/contracts.ts";
 import { inMachineWords, machineWords } from "../../shared/sandbox.ts";
 import { isoMs } from "../store/time.ts";
-import { verdict as policyVerdict } from "../integrations/policy.ts";
+import { custom, verdict as policyVerdict } from "../integrations/policy.ts";
 import { AUTOMATION_CONFIRM_TOOL, PROJECT_PROPOSE_TOOL, projectOf } from "./names.ts";
 import { personOnly } from "./person_only.ts";
 import type { Action, Checked, PendingPermission, PermissionDecision, PromptApprovals as Approvals, PromptVerdict } from "./ports.ts";
@@ -175,7 +175,11 @@ async function raise(a: Approvals, project: ProjectRef, machine: string, threadI
   }
   // The integrations policy first, for an MCP server's tool; then the project's own rules (its confirm step, its bridge,
   // automation confirm), which the project-lead area sets.
-  const policy = proposing ? undefined : policyVerdict(tool, input, servers);
+  // A custom connection's send, share, delete or spend asks only on a bot whose setting asks (D2044). The setting is
+  // read here just for such a call, and once: every other call of the connection is answered without it, as before.
+  const asking = proposing ? undefined : policyVerdict(tool, input, servers, true);
+  const early = asking && !("allow" in asking) && custom(tool, servers) ? await hooks.approvalSettings(project) : undefined;
+  const policy = early?.mode === "yolo" ? policyVerdict(tool, input, servers) : asking;
   const verdict: PromptVerdict | undefined = proposing
     ? unshown
       ? undefined
@@ -245,7 +249,7 @@ async function raise(a: Approvals, project: ProjectRef, machine: string, threadI
     await answerByRule(a, project, machine, threadId, prompt, refused !== undefined ? deny(refused) : ALLOW);
     return;
   }
-  const settings = unshown ? undefined : await hooks.approvalSettings(project);
+  const settings = unshown ? undefined : (early ?? (await hooks.approvalSettings(project)));
   if (a.deps.hub.promptCurrent?.(project, threadId) === false) return;
   if (!alone && settings?.mode === "yolo") {
     // YOLO skips the checker and every ask, never the floors.

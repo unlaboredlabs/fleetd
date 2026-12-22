@@ -3,6 +3,10 @@
 // server's tools the person marked as reading; then a tool whose name says it only reads and whose input links
 // nowhere; anything else asks, with an action guessed from its name. A gateway's call is judged by the tool it calls.
 // An asking tool whose input looks like it holds a credential is blocked too.
+//
+// A custom connection (a server saved without `integration`, as the Custom MCP form saves every one) has no list of
+// reads and none of these rules: for a bot whose "Ask me before it acts" is Never all its tools run unasked, and for
+// one on Always or When unsure only a tool whose name says it sends, shares, deletes or spends asks (D2044).
 import type { McpServer, ToolAction, ToolPolicy, ToolPreview } from "../../shared/contracts.ts";
 import { redact } from "../../shared/redact.ts";
 import { GOOGLE_TOOLS, googleAction, googleAsks, googlePolicy } from "../google/tools.ts";
@@ -361,19 +365,44 @@ export function sortedValue(v: unknown): unknown {
 const prettySorted = (sorted: unknown) => JSON.stringify(sorted, null, 2) ?? "null";
 const pretty = (input: unknown) => prettySorted(sortedValue(input));
 
+/** A custom connection: a configured server saved without `integration`, which isn't one of fleetd's own either. */
+export const isCustom = (server: McpServer | undefined): server is McpServer => server !== undefined && server.provider === undefined && !server.integration;
+
+/** Whether `toolName` is a tool of a custom connection among `servers`: the one kind whose `verdict` hangs on the bot's setting. */
+export function custom(toolName: string, servers: McpServer[]): boolean {
+  const parts = split(toolName, servers);
+  return parts !== undefined && isCustom(servers.find((s) => s.name === parts[0]));
+}
+
+/**
+ * What a custom connection's call asks for, on a bot whose setting asks: its name's send, share, delete or spend, a
+ * gateway's by the tool it runs. Undefined for every other name, a read's and an unknown one's alike, which runs.
+ */
+function customAsks(tool: string, input: unknown): ToolAction | undefined {
+  if (namedReads(tool, input)) return undefined;
+  const inner = called(tool, input);
+  const innerAct = inner !== undefined ? guess(inner) : "write";
+  const act = innerAct !== "write" ? innerAct : guess(tool);
+  return act === "write" ? undefined : act;
+}
+
 /**
  * The hub's answer to a permission prompt for `toolName` with `input`, given the session's MCP servers. Undefined for
- * anything but a configured or the person's own MCP server's tool. A server saved without `integration` runs all its
- * tools unasked (D310).
+ * anything but a configured or the person's own MCP server's tool. `asks`: the bot's "Ask me before it acts" is Always
+ * or When unsure, which only a custom connection's tool hangs on (`custom`): with it, a call whose name says it sends,
+ * shares, deletes or spends asks as any connection's does; without it, and for every other name, the call runs (D2044).
  */
-export function verdict(toolName: string, input: unknown, servers: McpServer[]): Verdict | undefined {
+export function verdict(toolName: string, input: unknown, servers: McpServer[], asks = false): Verdict | undefined {
   const parts = split(toolName, servers);
   if (!parts) return undefined;
   const [serverName, tool] = parts;
   if (serverName.toLowerCase() === FLEETD_SERVER) return undefined;
   const server = servers.find((s) => s.name === serverName);
   if (server?.provider !== undefined) return providedVerdict(serverName, tool, input);
-  if (server && !server.integration) return { allow: true };
+  if (isCustom(server)) {
+    const act = asks ? customAsks(tool, input) : undefined;
+    return act === undefined ? { allow: true } : asked(serverName, tool, act, input, pretty(input));
+  }
   const outcome = evalRule(readsOf(server), tool, input);
   const r = outcome.rule;
   if ("read" in r) return { allow: true };
@@ -386,16 +415,20 @@ export function verdict(toolName: string, input: unknown, servers: McpServer[]):
   return p ? { ask: p } : { block: "Blocked by fleetd: this tool's name can't be shown on an approval card." };
 }
 
+/** An asking call's card, or why it gets none: a credential in what it sends, or more than a card shows. */
+function asked(server: string, tool: string, action: ToolAction, input: unknown, text: string): Verdict {
+  if (holdsCredentialWithText(input, text)) return { block: WHY.credential };
+  if (text.length > PREVIEW_INPUT_MAX) return { block: TOO_LARGE };
+  const p = previewWithText(server, tool, action, text);
+  return p ? { ask: p } : { block: "Blocked by fleetd: this tool's name can't be shown on an approval card." };
+}
+
 /** A call of a connection with fleetd's own fixed tools: each says itself what it does, so no name is guessed at. */
 function providedVerdict(server: string, tool: string, input: unknown): Verdict {
   const action = googleAction(tool, input);
   if (action === undefined) return { block: "Blocked by fleetd: this connection has no such tool." };
   if (!googleAsks(action)) return { allow: true };
-  const text = pretty(input);
-  if (holdsCredentialWithText(input, text)) return { block: WHY.credential };
-  if (text.length > PREVIEW_INPUT_MAX) return { block: TOO_LARGE };
-  const p = previewWithText(server, tool, action, text);
-  return p ? { ask: p } : { block: "Blocked by fleetd: this tool's name can't be shown on an approval card." };
+  return asked(server, tool, action, input, pretty(input));
 }
 
 /** Characters that `JSON.stringify` escapes, so their raw string form differs from how they appear in JSON text. */
@@ -425,8 +458,12 @@ function holdsCredentialWithText(input: unknown, jsonText: string): boolean {
   return hasEscapedSecretString(input);
 }
 
-/** What a session's claude gets at launch: the read tools in `--allowedTools`, refused ones in `--disallowedTools`. */
-export function launchRules(servers: McpServer[]): { allowed: string[]; disallowed: string[] } {
+/**
+ * What a session's claude gets at launch: the read tools in `--allowedTools`, refused ones in `--disallowedTools`.
+ * A custom connection is allowed whole, so none of its calls reaches the workspace, unless the bot's setting `asks`
+ * (Always or When unsure): then it gets no rule, and each call is answered by `verdict` as it is made.
+ */
+export function launchRules(servers: McpServer[], asks = false): { allowed: string[]; disallowed: string[] } {
   const out = { allowed: [] as string[], disallowed: [] as string[] };
   for (const s of servers) {
     if (!s.enabled || !s.roles.lead) continue;
@@ -435,7 +472,7 @@ export function launchRules(servers: McpServer[]): { allowed: string[]; disallow
       continue;
     }
     if (!s.integration) {
-      out.allowed.push(`mcp__${s.name}`);
+      if (!asks) out.allowed.push(`mcp__${s.name}`);
       continue;
     }
     for (const tool of readsOf(s)) {

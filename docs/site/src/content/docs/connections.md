@@ -101,18 +101,41 @@ A workspace with an https address never uses the return page.
 
 ## What agents may do without asking {#policy}
 
-The workspace decides each tool call, not the lead.
+The workspace decides each tool call, not the lead. What asks depends on the bot's
+[Ask me before it acts](/docs/approvals-and-secrets#modes) setting. New bots start at **Never**.
 
-- **Reads** run without asking: tools whose names only read, such as `get_page` or `list_events`, and tools you
-  marked as reading. A read whose input holds a link goes by the approval mode instead.
-- **Writes, sends, deletes and shares** follow the bot's [approval mode](/docs/approvals-and-secrets#modes). New bots start
-  at **Never**, where nothing asks.
-- **Spending** (pay, buy, book, subscribe) always asks you, marked **Costs money**, in every mode.
-- **Never**: moving money between accounts, trading, creating accounts in your name, or sending something that looks
-  like a password or key. These are refused even if you'd approve.
+### Paper, Notion and Custom MCP servers {#policy-custom}
 
-The same rules apply to MCP servers from your own Claude Code setup. Google saves drafts and edits documents
-without asking: see [what bots can do in Google](/docs/google#tools).
+fleetd knows these servers' tools only by name. A tool asks when its name says it sends, shares, deletes or spends,
+such as `send_message`, `share_document`, `delete_contact` or `create_payment`.
+
+| Ask me before it acts | A tool named for a send, share, delete or spend | Every other tool |
+|---|---|---|
+| Never | Runs without asking. | Runs without asking. |
+| When unsure | A separate model checks it, and asks you when unsure. Spending always asks you. | Runs without asking. |
+| Always | Waits for you. | Runs without asking. |
+
+- Every other tool means reads (`get_message`, `list_pages`), plain writes (`update_contact`, `create_page`) and any
+  name that says none of the four.
+- Spending (pay, buy, book, subscribe) shows a card marked **Costs money** that only you can answer.
+- A call that asks is refused when what it sends looks like a password or key, or is too large to show on a card.
+- On **Never** fleetd checks none of these servers' calls: nothing asks and nothing is refused, including what
+  [every mode refuses](/docs/approvals-and-secrets#floors) elsewhere.
+
+A change of the setting holds from the lead's next turn at the latest.
+
+### Google and your own Claude Code servers {#policy-other}
+
+MCP servers from your own Claude Code setup follow stricter rules:
+
+- **Reads** run without asking: tools whose names only read, such as `get_page` or `list_events`. A read whose input
+  holds a link goes by the setting instead.
+- **Writes, sends, deletes and shares** follow the setting. At **Never** none of them asks.
+- **Spending** (pay, buy, book, subscribe) always asks you, marked **Costs money**, in every setting.
+- **Refused in every setting**: moving money between accounts, trading, creating accounts in your name, or sending
+  something that looks like a password or key. These are refused even if you'd approve.
+
+Google saves drafts and edits documents without asking: see [what bots can do in Google](/docs/google#tools).
 
 ## Approval cards {#card}
 

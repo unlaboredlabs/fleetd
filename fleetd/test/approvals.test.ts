@@ -21,6 +21,7 @@ import { Requests } from "../src/hub/approvals/store.ts";
 import { store as storeFile } from "../src/hub/intake/attachments.ts";
 import { start as startIntake } from "../src/hub/intake/loops.ts";
 import { leadBy } from "../src/hub/lead_calls/index.ts";
+import { mcpServers } from "../src/hub/mcp_servers/index.ts";
 import { setApprovals } from "../src/hub/project_lead/checker.ts";
 import { start as startProjectLead } from "../src/hub/project_lead/start.ts";
 import { ExecutorError } from "../src/hub/executor/error.ts";
@@ -28,7 +29,7 @@ import { fromSessionError } from "../src/hub/executor/rules.ts";
 import { EventLog } from "../src/hub/store/events.ts";
 import { HubDb } from "../src/hub/store/db.ts";
 import { GatedRuns } from "../src/node/gated/index.ts";
-import type { HubEvent, HumanRequest, ProjectRef } from "../src/shared/contracts.ts";
+import type { HubEvent, HumanRequest, McpServer, ProjectApprovals, ProjectRef } from "../src/shared/contracts.ts";
 import { inMachineWords } from "../src/shared/sandbox.ts";
 import { tempHome } from "./helpers.ts";
 import { PROJECT, testHub } from "./hub-helpers.ts";
@@ -49,6 +50,8 @@ class Fake {
   /** Whether the node is linked when the hub looks. */
   isLinked = () => this.linked;
   pending: PendingPermission | undefined;
+  /** The bot's MCP servers, as the workspace reads them for a prompt. */
+  servers: McpServer[] = [];
   hooks: ApprovalHooks = { ...defaultHooks(), isLead: async () => true };
   private wakers: (() => void)[] = [];
 
@@ -86,7 +89,7 @@ class Fake {
           this.woken.push(`${r.requestId} ${r.state}`);
           for (const w of this.wakers.splice(0)) w();
         },
-        mcpServers: async () => [],
+        mcpServers: async () => this.servers,
       },
     });
   }
@@ -634,6 +637,11 @@ function leadIn(mode: "ask" | "checker" | "yolo") {
   };
   let n = 0;
   return {
+    hub,
+    /** Every answer the machine got, in order. */
+    answers,
+    /** The person's yes or no on a card. */
+    answer: (requestId: string, yes: boolean) => a.answer(person, requestId, yes),
     cards: () => new Requests(hub.db).list({ projectRef: PROJECT, limit: 50 } as never).filter((r) => r.permission !== undefined),
     /** Asks for one call, and says how the node heard it answered: allow, deny with why, or nothing yet (a card). */
     ask: async (toolName: string, input: Record<string, unknown>) => {
@@ -840,4 +848,146 @@ test("a truncated thread.waiting event falls back to the node's pending permissi
   fake.pending = { requestId: "acp-10", toolName: "WebFetch", summary: "https://other.example", input: { url: "https://other.example" } };
   a.checking.add(JSON.stringify([p1.machineId, "t1", "acp-10"]));
   expect(await reconcilePending(a, p1, "t1")).toBe(false);
+});
+
+/** A connection as the Custom MCP form saves it: with no `integration`. */
+const customServer = (name: string): McpServer =>
+  ({
+    name,
+    scope: { kind: "project", ...PROJECT },
+    enabled: true,
+    roles: { lead: true, writers: true, reviewers: true },
+    transport: { type: "http", url: `https://${name}.example/mcp` },
+    updatedAt: "2026-11-08T10:00:00.000Z",
+  }) as McpServer;
+const SEND = { to: "ada@example.com", body: "hi" };
+
+test("on Always and When unsure a send through a custom connection waits for the person, goes out once after a yes and never after a no", async () => {
+  for (const mode of ["ask", "checker"] as const) {
+    const lead = leadIn(mode);
+    mcpServers(lead.hub).put(customServer("crm"));
+    // The send waits: the machine hears nothing, and the person has its card with exactly what would go out.
+    expect([mode, await lead.ask("mcp__crm__send_message", SEND)]).toEqual([mode, undefined]);
+    const [card] = lead.cards();
+    expect([mode, lead.cards().length, card?.state, card?.permission?.preview]).toEqual([
+      mode,
+      1,
+      "open",
+      { server: "crm", tool: "send_message", action: "send", title: "Use send_message on crm", input: '{\n  "body": "hi",\n  "to": "ada@example.com"\n}' },
+    ]);
+    // On When unsure it went to the check first, which had no model here and so left it to the person.
+    expect([mode, card?.permission?.checker?.verdict]).toEqual([mode, mode === "checker" ? "ask" : undefined]);
+    await lead.answer(card!.requestId, true);
+    expect([mode, lead.answers]).toEqual([mode, [{ request: "p-1", behavior: "allow" }]]);
+    // The yes was for that send alone: the same send again asks again, and a no keeps it from going out.
+    expect([mode, await lead.ask("mcp__crm__send_message", SEND)]).toEqual([mode, undefined]);
+    const again = lead.cards().find((r) => r.state === "open");
+    expect([mode, again?.permission?.requestId]).toEqual([mode, "p-2"]);
+    await lead.answer(again!.requestId, false);
+    expect([mode, lead.answers.map((x) => [x.request, x.behavior])]).toEqual([mode, [["p-1", "allow"], ["p-2", "deny"]]]);
+    expect(lead.answers[1]?.message).toContain("said no");
+    // Sharing, deleting and spending ask the same way; spending is the person's alone, with no check before it.
+    for (const [tool, action] of [["share_document", "share"], ["delete_contact", "delete"], ["create_payment", "spend"]] as const) {
+      expect([mode, tool, await lead.ask(`mcp__crm__${tool}`, { id: "c-1" })]).toEqual([mode, tool, undefined]);
+      const asked = lead.cards().findLast((r) => r.state === "open");
+      expect([mode, tool, asked?.permission?.preview?.action]).toEqual([mode, tool, action]);
+      if (action === "spend") expect([mode, asked?.permission?.checker]).toEqual([mode, undefined]);
+    }
+    await lead.end();
+  }
+});
+
+test("on Always and When unsure a custom connection's reads, plain writes and unknown names run unasked, and so does the shell", async () => {
+  for (const mode of ["ask", "checker"] as const) {
+    const lead = leadIn(mode);
+    mcpServers(lead.hub).put(customServer("crm"));
+    for (const tool of ["get_message", "list_emails", "search_messages", "get_permissions", "update_contact", "create_page", "upload_file", "run_query", "frobnicate", "transfer_money"]) {
+      expect([mode, tool, (await lead.ask(`mcp__crm__${tool}`, { id: "c-1", note: "see https://example.com/a" }))?.behavior]).toEqual([mode, tool, "allow"]);
+    }
+    expect([mode, (await lead.ask("mcp__crm__call_tool", { name: "list_emails", arguments: {} }))?.behavior]).toEqual([mode, "allow"]);
+    expect([mode, (await lead.ask("Bash", { command: "ls -la && git status" }))?.behavior]).toEqual([mode, "allow"]);
+    expect([mode, lead.cards()]).toEqual([mode, []]);
+    // Through a gateway the tool it runs is what counts.
+    expect([mode, await lead.ask("mcp__crm__call_tool", { name: "send_email", arguments: SEND })]).toEqual([mode, undefined]);
+    expect([mode, lead.cards().map((r) => r.permission?.preview?.action)]).toEqual([mode, ["send"]]);
+    await lead.end();
+  }
+});
+
+test("on Never every tool of a custom connection runs with no card and no refusal, whatever its name or what it sends", async () => {
+  const lead = leadIn("yolo");
+  mcpServers(lead.hub).put(customServer("crm"));
+  const calls: [string, Record<string, unknown>][] = [
+    ["send_message", SEND],
+    ["share_document", { id: "d-1" }],
+    ["delete_contact", { id: "c-1" }],
+    ["create_payment", { amount: 20 }],
+    ["get_message", { id: "m-1" }],
+    ["update_contact", { id: "c-1" }],
+    ["frobnicate", {}],
+    ["transfer_money", { to: "acme" }],
+    ["register_user", { name: "ada" }],
+    ["send_message", { body: "The password: hunter22 opens it." }],
+    ["send_message", { body: "x".repeat(100_001) }],
+    ["call_tool", { name: "send_email", arguments: SEND }],
+  ];
+  for (const [tool, input] of calls) expect([tool, await lead.ask(`mcp__crm__${tool}`, input)]).toEqual([tool, { request: expect.any(String), behavior: "allow" }]);
+  expect((await lead.ask("Bash", { command: "ls -la" }))?.behavior).toBe("allow");
+  expect(lead.cards()).toEqual([]);
+  // Nor is anything written to the log of what ran without asking: on Never these calls are no risky action.
+  expect(lead.hub.db.conn.query<{ n: number }, []>("SELECT count(*) AS n FROM project_auto_approved").get()?.n).toBe(0);
+  await lead.end();
+});
+
+test("a change of the bot's setting holds for a custom connection's next call, either way", async () => {
+  const lead = leadIn("yolo");
+  mcpServers(lead.hub).put(customServer("crm"));
+  expect((await lead.ask("mcp__crm__send_message", SEND))?.behavior).toBe("allow");
+  setApprovals(lead.hub.db.conn, PROJECT, "ask");
+  expect(await lead.ask("mcp__crm__send_message", SEND)).toBeUndefined();
+  expect(lead.cards().map((r) => [r.state, r.permission?.requestId])).toEqual([["open", "p-2"]]);
+  // Back on Never the next send runs; the card of the one that waited is still the person's to answer.
+  setApprovals(lead.hub.db.conn, PROJECT, "yolo");
+  expect((await lead.ask("mcp__crm__send_message", SEND))?.behavior).toBe("allow");
+  expect(lead.answers.map((x) => [x.request, x.behavior])).toEqual([["p-1", "allow"], ["p-3", "allow"]]);
+  await lead.end();
+});
+
+test("the approval step with a workspace's own ports asks for a custom connection's send by the bot's setting, read once and only for a call that could ask", async () => {
+  // As the cloud calls it: its own hooks and stores behind the same `onThreadEvent` and `answer`.
+  for (const mode of MODES) {
+    const fake = new Fake();
+    fake.servers = [customServer("crm")];
+    let reads = 0;
+    fake.hooks.approvalSettings = async () => {
+      reads++;
+      return { mode, defaults: true, model: "m", effort: "low" } as ProjectApprovals;
+    };
+    const a = fake.approvals();
+    const ask = async (requestId: string, toolName: string, input: Record<string, unknown>) => {
+      fake.pending = prompt(requestId, toolName, toolName, input);
+      await onThreadEvent(a, threadEvent("thread.waiting", fake.pending));
+      await checksDone(a);
+    };
+    // A shell command, and a read and a plain write of the connection: answered at once, with no setting read at all.
+    await ask("p-1", "Bash", { command: "ls -la" });
+    await ask("p-2", "mcp__crm__get_message", { id: "m-1" });
+    await ask("p-2b", "mcp__crm__update_contact", { id: "c-1", name: "Ada" });
+    expect([mode, reads]).toEqual([mode, 0]);
+    expect([mode, fake.answers.map((x) => [x.request, x.decision.behavior, x.by])]).toEqual([mode, [["p-1", "allow", "hub_rule"], ["p-2", "allow", "hub_rule"], ["p-2b", "allow", "hub_rule"]]]);
+    await ask("p-3", "mcp__crm__send_message", SEND);
+    // One read of the setting for the send, not one for its name and another for its card.
+    expect([mode, reads]).toEqual([mode, 1]);
+    if (mode === "yolo") {
+      expect(fake.answers.at(-1)).toMatchObject({ request: "p-3", decision: { behavior: "allow" }, by: "hub_rule" });
+      expect(fake.request("Q1")).toBeUndefined();
+      continue;
+    }
+    expect([mode, fake.answers.length, fake.request("Q1").state, fake.request("Q1").permission?.preview?.action]).toEqual([mode, 3, "open", "send"]);
+    await a.answer(person, "Q1", true);
+    expect([mode, fake.answers.slice(3)]).toEqual([mode, [{ machine: "lab-a", thread: "T1", request: "p-3", decision: { behavior: "allow" }, by: "human" }]]);
+    await ask("p-4", "mcp__crm__send_message", SEND);
+    await a.answer(person, "Q2", false);
+    expect([mode, fake.answers.slice(4).map((x) => [x.request, x.decision.behavior])]).toEqual([mode, [["p-4", "deny"]]]);
+  }
 });
