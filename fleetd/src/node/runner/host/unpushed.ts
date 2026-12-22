@@ -273,12 +273,14 @@ function countAfterRebase(cwd: string, head: string, remoteHead: string, ahead: 
     ?.split("\n").map((line) => line.split(" "));
   if (!remoteTree || !baseTree || local?.length !== ahead) return ahead;
 
-  // Batch the trial merges under one timeout. Each clean result is 1, NUL, tree ID, then two NULs.
-  const input = local.map(([commit]) => `${remoteHead} ${commit}\n`).join("");
+  // Check both the cumulative changes and the commit's own change relative to its parent.
+  // A partial revert can look unchanged from the common base while deleting a landed file.
+  const input = local.map(([commit]) => `${remoteHead} ${commit}\n${commit}^ -- ${remoteHead} ${commit}\n`).join("");
   const merges = gitSync(cwd, ["merge-tree", "--write-tree", "--stdin", "--no-messages"], input)?.split("\0\0");
-  if (merges?.length !== ahead + 1) return ahead;
-  // A local revert back to the common base would also merge cleanly without changing the remote.
-  const matched = local.findIndex(([, tree], i) => tree !== baseTree && merges[i] === `1\0${remoteTree}`);
+  if (merges?.length !== 2 * ahead + 1) return ahead;
+  const unchanged = `1\0${remoteTree}`;
+  const matched = local.findIndex(([, tree], i) =>
+    tree !== baseTree && merges[2 * i] === unchanged && merges[2 * i + 1] === unchanged);
   return matched < 0 ? ahead : matched;
 }
 

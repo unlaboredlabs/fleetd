@@ -225,14 +225,17 @@ rl.on("line", (line) => {
 
   test.each([
     "one commit", "two commits", "same file", "nearby edits", "pruned branch", "pruned squash",
+    "partial revert", "pruned partial revert",
   ])("only new work needs a push after a train merge (%s)", (scenario) => {
     const sameFile = scenario === "same file" || scenario === "nearby edits";
     const { root, bare, wt, branch } = makeWriterRepo(undefined, sameFile ? "2\n3\n4\n5\n6\nend\n" : "");
-    const count = scenario === "two commits" || scenario === "pruned squash" ? 2 : 1;
+    const partialRevert = scenario.endsWith("partial revert");
+    const count = scenario === "two commits" || scenario === "pruned squash" || partialRevert ? 2 : 1;
     const input = { cwd: wt, sessionStartHead: git(wt, "rev-parse", "origin/main"), sessionPid: process.pid, marker: "m" };
     if (count === 2) {
-      writeFileSync(join(wt, "file.txt"), "pr-round-2\n");
-      git(wt, "commit", "-am", "PR commit 2");
+      writeFileSync(join(wt, partialRevert ? "second.txt" : "file.txt"), "pr-round-2\n");
+      git(wt, "add", "-A");
+      git(wt, "commit", "-m", "PR commit 2");
       git(wt, "push", "origin", branch);
     }
 
@@ -257,9 +260,14 @@ rl.on("line", (line) => {
     expect(git(wt, "rev-list", "--count", "HEAD", "--not", "--remotes=origin")).toBe(String(count));
     expect(inspectUnpushed(input)).toBeUndefined();
 
-    // Reverting the landed edit is also new work, even though it restores the common base.
-    writeFileSync(join(wt, "file.txt"), scenario === "pruned squash" ? "initial\n" : "follow-up\n");
-    git(wt, "commit", "-am", "Work after merge");
+    if (partialRevert) {
+      git(wt, "revert", "--no-edit", "HEAD");
+      expect(git(wt, "diff", "--name-status", "origin/main", "HEAD", "--", "second.txt")).toBe("D\tsecond.txt");
+    } else {
+      // Reverting the landed edit is also new work, even though it restores the common base.
+      writeFileSync(join(wt, "file.txt"), scenario === "pruned squash" ? "initial\n" : "follow-up\n");
+      git(wt, "commit", "-am", "Work after merge");
+    }
     expect(inspectUnpushed(input)).toMatchObject({ kind: "unpushed", ahead: 1 });
   });
 
