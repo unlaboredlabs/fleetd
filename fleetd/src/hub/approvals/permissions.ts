@@ -11,7 +11,7 @@
 import type { CheckerNote, HubEvent, HumanRequest, ProjectRef, ToolPermission, ToolPreview } from "../../shared/contracts.ts";
 import { inMachineWords, machineWords } from "../../shared/sandbox.ts";
 import { isoMs } from "../store/time.ts";
-import { verdict as policyVerdict } from "../integrations/policy.ts";
+import { custom, customGateway, verdict as policyVerdict } from "../integrations/policy.ts";
 import { AUTOMATION_CONFIRM_TOOL, PROJECT_PROPOSE_TOOL, projectOf } from "./names.ts";
 import { personOnly } from "./person_only.ts";
 import type { Action, Checked, PendingPermission, PermissionDecision, PromptApprovals as Approvals, PromptVerdict } from "./ports.ts";
@@ -175,7 +175,15 @@ async function raise(a: Approvals, project: ProjectRef, machine: string, threadI
   }
   // The integrations policy first, for an MCP server's tool; then the project's own rules (its confirm step, its bridge,
   // automation confirm), which the project-lead area sets.
-  const policy = proposing ? undefined : policyVerdict(tool, input, servers);
+  // A custom connection's send, share, delete or spend asks only on a bot whose setting asks (D2044). The setting is
+  // read here just for such a call, and once: every other call of the connection is answered without it, as before.
+  const asking = proposing ? undefined : policyVerdict(tool, input, servers, true);
+  // A gateway's call is the tool its input names: one whose input the node didn't send could be a send, so on a bot
+  // that asks it is refused as any call too large to show is, never run by the gateway's own name.
+  const hidden = !proposing && unshown && customGateway(tool, servers);
+  const hangs = hidden || (asking !== undefined && !("allow" in asking) && custom(tool, servers));
+  const early = hangs ? await hooks.approvalSettings(project) : undefined;
+  const policy = hangs && early?.mode === "yolo" ? policyVerdict(tool, input, servers) : hidden ? { block: UNSHOWN } : asking;
   const verdict: PromptVerdict | undefined = proposing
     ? unshown
       ? undefined
@@ -245,7 +253,7 @@ async function raise(a: Approvals, project: ProjectRef, machine: string, threadI
     await answerByRule(a, project, machine, threadId, prompt, refused !== undefined ? deny(refused) : ALLOW);
     return;
   }
-  const settings = unshown ? undefined : await hooks.approvalSettings(project);
+  const settings = unshown ? undefined : (early ?? (await hooks.approvalSettings(project)));
   if (a.deps.hub.promptCurrent?.(project, threadId) === false) return;
   if (!alone && settings?.mode === "yolo") {
     // YOLO skips the checker and every ask, never the floors.
