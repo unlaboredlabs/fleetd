@@ -5,7 +5,7 @@
 // head and squash-merges the batch PR pinned to it; each member is then closed with a link and the `merged` label. Red, timed out or refused,
 // every member goes alone. The next pass's sweep deletes the scratch branch, which closes a batch PR left open.
 import type { Change, ChangeState } from "../../shared/contracts.ts";
-import { BATCH_MARKER, batchHeads, type CheckRun, type CommitStatus, GhError, githubWhy, held, labelled, MERGED_LABEL, NEXT_LABEL, type Pull, TRAIN_CONTEXT } from "./github.ts";
+import { BATCH_MARKER, batchHeads, type CheckRun, type CommitStatus, GhError, githubWhy, held, labelled, MERGED_LABEL, NEXT_LABEL, type Pull } from "./github.ts";
 import * as next from "./next.ts";
 import * as person from "./person.ts";
 import { fixesFirst, fixesRed } from "./red_fix.ts";
@@ -363,8 +363,8 @@ export async function ownCiRed(t: Train, repo: string, change: Change, base: str
       fast.set = fast.set.filter((n) => !gone.includes(n));
     }
   }
-  // Not all the base requires is known: what is, is waited for beside every check on the head.
-  const known = fast ? [] : ((await t.ciConfigOk(repo, base))?.requiredChecks ?? []).filter((n) => n !== TRAIN_CONTEXT);
+  // Not all the base requires is known: what is, and what the repo's file names, is waited for beside every check on the head.
+  const known = fast ? [] : await t.namedChecks(repo, base);
   const must = [...batch, ...known.filter((n) => !batch.includes(n))];
   const unrun = [...(fast?.set ?? []), ...must].some((n) => !runs.some((r) => next.gatedName(n, r.name)));
   let statuses: CommitStatus[] = [];

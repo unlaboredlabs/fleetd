@@ -380,6 +380,78 @@ test("there, a green check beside the ruleset's isn't it: alone or for a batch, 
   expect(merges(k)).toEqual([]);
 });
 
+test("there, a green commit status isn't the PR's CI while its workflow is still to start", async () => {
+  const k = deployOnly({ ciTimeoutMs: 120_000 });
+  k.commitMain({ ".github/workflows/ci.yml": `on: pull_request\n${job}` });
+  k.gh.required = ["fleetd/train"];
+  k.gh.unreadable = ["contexts"];
+  k.gh.provider = () => [["preview", "success"]];
+  k.pr(3, "fleetd/T3-x", { "x.md": "x\n" });
+  await k.enqueue(3);
+  await k.settle();
+  expect(merges(k)).toEqual([]);
+});
+
+test("there, a commit status the repo's file names is the PR's CI, though a workflow deploys main", async () => {
+  const k = deployOnly({ ciTimeoutMs: 120_000 });
+  k.gh.unreadable = ["contexts"];
+  k.trainFile(["external-ci"]);
+  k.gh.provider = () => [["external-ci", "success"]];
+  k.pr(3, "fleetd/T3-x", { "x.md": "x\n" });
+  await k.enqueue(3);
+  await k.settle();
+  expect(merges(k)).toEqual(["merge #3"]);
+});
+
+test("what the classic protection required when last read is waited for while the branch doesn't say; a ruleset's old check isn't", async () => {
+  const k = kit({ ciTimeoutMs: 120_000 });
+  const answer = k.gh.answer.bind(k.gh);
+  let classic: string[] | undefined = ["integration"];
+  k.gh.answer = (args) =>
+    classic && args.includes(`repos/${REPO}/branches/main`)
+      ? { exitCode: 0, stdout: JSON.stringify({ name: "main", protected: true, protection: { enabled: true, required_status_checks: { contexts: classic } } }), stderr: "" }
+      : answer(args);
+  const read = async (ruleset: string) => {
+    k.gh.required = [ruleset];
+    k.clock.ms += 20 * 60_000;
+    const { requiredChecks, requiredComplete } = await k.train.ciConfig(REPO, "main");
+    return [requiredChecks, requiredComplete];
+  };
+  expect(await read("smoke")).toEqual([["integration", "smoke"], true]);
+  classic = undefined;
+  k.gh.unreadable = ["contexts"];
+  expect(await read("smoke")).toEqual([["integration", "smoke"], false]);
+  expect(await read("unit")).toEqual([["integration", "unit"], false]);
+  k.gh.runs = () => [check({ name: "unit" })];
+  k.pr(3, "fleetd/T3-x", { "x.md": "x\n" });
+  await k.enqueue(3);
+  await k.settle();
+  expect(merges(k)).toEqual([]);
+  classic = [];
+  expect(await read("unit")).toEqual([["unit"], true]);
+});
+
+test("there, a check that fails on main after the merge is still re-run and gets its fix order", async () => {
+  const k = kit({ ciTimeoutMs: 120_000 });
+  const ran = (name: string, id: number, conclusion = "success") => check({ name, id, conclusion, html_url: `https://github.com/${REPO}/actions/runs/${id}/job/${id}` });
+  k.gh.required = ["unit"];
+  k.gh.unreadable = ["contexts"];
+  k.trainFile([]);
+  k.pr(3, "fleetd/T3-x", { "x.md": "x\n" });
+  await k.enqueue(3);
+  k.gh.runs = () => [ran("unit", 1)];
+  const step = async () => {
+    k.clock.ms += 61_000;
+    await k.train.step(REPO);
+  };
+  await step();
+  expect(merges(k)).toEqual(["merge #3"]);
+  k.gh.runs = () => [ran("unit", 1), ran("deploy", 40, "failure")];
+  for (let i = 0; i < 4; i++) await step();
+  expect(k.gh.failedReruns).toEqual([40]);
+  expect(k.host.orders).toHaveLength(1);
+});
+
 test("a Code Quality rule is read past the first page of workflows: off, it holds nothing; on, it does", async () => {
   const manual = Array.from({ length: 100 }, (_, i) => ({ name: `Manual ${i}`, path: `.github/workflows/manual${i}.yml`, state: "disabled_manually" }));
   const state = async (...more: { name: string; path: string; state: string }[]) => {

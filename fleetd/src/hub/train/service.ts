@@ -1676,7 +1676,7 @@ export class Train {
    */
   async statusRuns(repo: string, sha: string, base: string, beside = false): Promise<CheckRun[]> {
     const ci = await this.ciConfigOk(repo, base);
-    if (ci && !ci.requiredComplete && (beside || ci.requiredChecks.length > 0 || ci.workflows.length === 0)) return statusRuns(await this.github.statuses(repo, sha), new Fast([], { fastChecks: [], afterMerge: [] }));
+    if (ci && !ci.requiredComplete && (beside || ci.workflows.length === 0 || (await this.namedChecks(repo, base)).length > 0)) return statusRuns(await this.github.statuses(repo, sha), new Fast([], { fastChecks: [], afterMerge: [] }));
     if (beside) return [];
     const fast = await this.fast(repo, base);
     if (!fast || !ci || (fast.set.length === 0 && ci.workflows.length > 0)) return [];
@@ -1710,11 +1710,20 @@ export class Train {
     return undefined;
   }
 
-  /** The fast set of a head into `base`; undefined while the base's rules or the repo's file can't be read in full. */
-  async fast(repo: string, base: string): Promise<Fast | undefined> {
+  /** The checks known to be waited for on a head into `base` while its fast set can't be told: those it is known to require and those the repo's file names. */
+  async namedChecks(repo: string, base: string): Promise<string[]> {
+    const names = mustReport(undefined, (await this.ciConfigOk(repo, base))?.requiredChecks, await this.knownSettings(repo, base));
+    return (names ?? []).filter((n) => n !== TRAIN_CONTEXT);
+  }
+
+  /**
+   * The fast set of a head into `base`; undefined while the base's rules or the repo's file can't be read in full.
+   * `partial`: of the required checks it is known to have, for a look that lets nothing merge (the watch after a merge).
+   */
+  async fast(repo: string, base: string, partial = false): Promise<Fast | undefined> {
     // Never by rules read before: they may leave out a check the base requires by now.
     const ci = await this.ciConfig(repo, base).catch(() => undefined);
-    if (!ci?.requiredComplete) return undefined;
+    if (!ci || !(ci.requiredComplete || partial)) return undefined;
     const settings = await repoChecks(this, repo, base);
     return settings ? new Fast(ci.requiredChecks, settings) : undefined;
   }
@@ -1735,6 +1744,11 @@ export class Train {
     }
     try {
       const ci = await this.github.ciConfig(repo, base);
+      if (!ci.requiredComplete) {
+        // What its classic protection required when last read, it still does.
+        ci.classicChecks = this.knownConfigs.get(key)?.classicChecks ?? [];
+        ci.requiredChecks = [...new Set([...ci.classicChecks, ...ci.requiredChecks])];
+      }
       this.ciConfigs.set(key, [now, ci]);
       this.knownConfigs.set(key, ci);
       return ci;
@@ -1745,7 +1759,7 @@ export class Train {
   }
 
   /** `base`'s CI config; while it can't be read again, as it was last read: what it required then it still does. */
-  async ciConfigOk(repo: string, base: string): Promise<BaseConfig | undefined> {
+  private async ciConfigOk(repo: string, base: string): Promise<BaseConfig | undefined> {
     try {
       return await this.ciConfig(repo, base);
     } catch {
