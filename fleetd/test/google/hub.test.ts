@@ -35,6 +35,10 @@ function standIn() {
     ran: [] as { tool: string; arguments: Json; user: string; account: string }[],
     sessions: new Map<string, { user: string; account: string }>(),
     callback: "",
+    /** The address a browser comes back on once its person allowed the access: the callback, and what the service adds. */
+    back: "",
+    /** The sessions handed back to the service, when its project holds a sign-in until then. */
+    completed: [] as Json[],
     down: false,
     answer: undefined as { status: number; body: Json } | undefined,
     n: 0,
@@ -55,7 +59,14 @@ function standIn() {
       const id = `ca_${++s.n}`;
       s.accounts.set(id, { user: String(body.user_id), status: "INITIATED", scope: "", sub: "", email: "" });
       s.callback = String(body.callback_url);
+      s.back = `${s.callback}&status=success&connected_account_id=${id}`;
       return reply({ redirect_url: `https://connect.example/${id}`, connected_account_id: id }, 201);
+    }
+    if (path === "/connected_accounts/complete_auth") {
+      s.completed.push(body);
+      const id = String(body.session_uri).replace("https://connect.example/session/", "");
+      if (s.accounts.get(id)?.user !== body.user_id) return reply({ error: { message: "No such session" } }, 400);
+      return reply({ connected_account_id: id });
     }
     const account = /^\/connected_accounts\/([^/]+)(\/revoke)?$/.exec(path);
     if (account) {
@@ -148,14 +159,14 @@ async function open(by: Caller = k.ownerDevice, returnTo = APP) {
   return out;
 }
 /** A browser, back from Google's page at the hub's: where the page sends it on, or the page it shows. */
-async function sentBack(url = service.callback) {
+async function sentBack(url = service.back) {
   const { googleCallback } = await import("../../src/hub/google/callback.ts");
   const res = (await googleCallback(new Request(url), { hub: k.hub } as never))!;
   return { status: res.status, text: await res.text(), to: res.status === 302 ? new URL(res.headers.get("location")!) : undefined };
 }
 const finishAs = (by: Caller, returned: string) => k.call<{ ok: boolean; title: string; text: string }>(by, "oauth_finish", { returned });
 /** The starter's own browser, back from Google's page: the hub's page sends it on to their app, which finishes. */
-async function back(url = service.callback, by: Caller = opener) {
+async function back(url = service.back, by: Caller = opener) {
   const sent = await sentBack(url);
   if (sent.to === undefined) return sent;
   expect(sent.to.origin + sent.to.pathname).toBe(APP);
@@ -287,17 +298,51 @@ test("Google's sign-in finishes only on the device that started it", async () =>
   expect((await sentBack()).status).toBe(400);
 });
 
+test("Google's sign-in is the starter's only when their own browser's trip ended well for it", async () => {
+  await saveKey();
+  // The starter's browser comes back cancelled, for another account, or with nothing said: nothing is attached, and
+  // what was allowed at Google ends.
+  for (const [n, came] of ["&status=failed&error=access_denied&connected_account_id=ca_1", "&status=success&connected_account_id=ca_9", ""].entries()) {
+    await open(k.memberDevice);
+    const id = service.signIn("someone@example.com");
+    expect(await back(`${service.callback}${came.replace("ca_1", id)}`, k.memberDevice)).toMatchObject({ status: 400, text: expect.stringContaining("cancelled") });
+    await settle();
+    expect(googleRecord(k.hub).account).toBeUndefined();
+    expect(row()?.oauth).toMatchObject({ status: "signed_out", signingIn: false });
+    expect([service.ended.length, service.removed.at(-1)]).toEqual([n + 1, id]);
+  }
+  // A project that holds a sign-in until its browser's session is handed back: handed back for the starter, once, and
+  // one that isn't this sign-in's attaches nothing.
+  await open(k.memberDevice);
+  service.signIn("someone@example.com");
+  expect((await back(`${service.back}&session_uri=${encodeURIComponent("https://connect.example/session/ca_0")}`, k.memberDevice)).status).toBe(400);
+  expect(googleRecord(k.hub).account).toBeUndefined();
+  await open(k.memberDevice);
+  const id = service.signIn("bo@example.com");
+  const uri = `https://connect.example/session/${id}`;
+  expect((await back(`${service.back}&session_uri=${encodeURIComponent(uri)}`, k.memberDevice)).status).toBe(200);
+  expect(service.completed.at(-1)).toEqual({ user_id: googleRecord(k.hub).account!.userId, session_uri: uri });
+  expect(service.completed.length).toBe(2);
+  expect(row()?.oauth).toMatchObject({ status: "connected", account: "bo@example.com" });
+});
+
 test("Google's sign-in comes back only to an address the workspace has as its own", async () => {
   await saveKey();
-  // One the workspace never gave out, from a member's device: nothing is begun.
-  expect(await refusal(k.call(k.memberDevice, "google_connect", { hubUrl: "http://elsewhere.example", returnTo: APP }))).toMatchObject({ code: "forbidden", message: expect.stringContaining("elsewhere.example") });
+  // One the workspace never gave out, from a member's device or an admin's: nothing is begun.
+  const admin = k.device([{ role: "admin", machines: "*" }], people(k.hub).create("Cy", "admin").personId, "cy-laptop");
+  for (const by of [k.memberDevice, admin]) {
+    expect(await refusal(k.call(by, "google_connect", { hubUrl: "http://elsewhere.example", returnTo: APP }))).toMatchObject({ code: "forbidden", message: expect.stringContaining("elsewhere.example") });
+  }
   expect(service.callback).toBe("");
   expect(row()?.oauth?.signingIn).not.toBe(true);
   expect(googleRecord(k.hub).pending).toBeUndefined();
+  // The owner's device says where the workspace is reached.
+  await k.call(k.ownerDevice, "google_connect", { hubUrl: "http://elsewhere.example", returnTo: APP });
+  expect(service.callback).toStartWith("http://elsewhere.example/oauth/google?state=");
   // At its own address a member signs in as ever.
   await open(k.memberDevice);
   service.signIn("bo@example.com");
-  expect((await back(service.callback, k.memberDevice)).text).toContain("Go back to fleetd");
+  expect((await back(service.back, k.memberDevice)).text).toContain("Go back to fleetd");
   expect(row()?.oauth).toMatchObject({ status: "connected", account: "bo@example.com" });
 });
 

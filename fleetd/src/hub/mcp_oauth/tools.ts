@@ -155,7 +155,7 @@ async function finished(hub: Hub, caller: Caller, returned: string): Promise<{ o
   if (!googleSigningIn(hub, state)) {
     return { ok: false, title: "Sign-in failed", text: "This sign-in link was already used, or replaced by a newer one. Start the sign-in again from fleetd." };
   }
-  const google = await finishGoogle(hub, state, caller.keyId);
+  const google = await finishGoogle(hub, state, caller.keyId, query);
   if ("notYours" in google) throw NOT_YOURS;
   if ("account" in google) return { ok: true, title: "Google is connected", text: "Go back to fleetd. You can close this tab." };
   return { ok: false, title: "Google isn't connected", text: google.failed };
@@ -197,18 +197,18 @@ const originOf = (url: string): string | undefined => {
 
 /**
  * The workspace's address for `caller`'s sign-in to come back to, as its app reaches it: one the workspace has as its
- * own (its `--url`, those its pair links carry, its https front), or any that an owner's or admin's device names, as
- * where sign-ins come back is theirs to say. Any other is refused: it could be anyone's.
+ * own (its `--url`, those its pair links carry, its https front), or any that an owner's device names, as where the
+ * workspace is reached is theirs to say. Any other is refused: it could be anyone's.
  */
 export async function returnAddress(hub: Hub, caller: Caller, appUrl: string | undefined): Promise<URL> {
   const at = workspaceAddress(hub, appUrl);
-  if (appUrl === undefined || administrator(hub, caller) !== undefined) return at;
+  if (appUrl === undefined || administrator(hub, caller)?.role === "owner") return at;
   const own = [hub.url(), ...(await hubUrlsAt(hub)), await httpsFront(hub)];
   if (own.some((url) => url !== undefined && originOf(url) === at.origin)) return at;
   throw new ToolError(
     "forbidden",
     `The workspace doesn't have ${at.host} as an address of its own, so a sign-in can't come back there.`,
-    "Ask an owner or admin of the workspace to sign in to this service, or to start the workspace with --url set to the address you reach it at.",
+    "Ask an owner of the workspace to sign in to this service, or to start the workspace with --url set to the address you reach it at.",
   );
 }
 

@@ -371,7 +371,11 @@ test("a sign-in comes back only to an address the workspace has as its own", asy
   }
   expect(getRow(l.hub, team, "docs")?.state).toBeUndefined();
   expect(mcpServers(l.hub).get(team, "docs")!.oauth?.signingIn).not.toBe(true);
-  // An owner's device says where the workspace is reached, as it does for its other sign-in settings.
+  // An admin's device is held to the same.
+  const admin: Caller = { ...l.person, keyId: "k-admin", person: { personId: people(l.hub).create("Cy", "admin").personId, name: "Cy" } };
+  await expect(l.call("mcp_oauth_start", { scope: team, name: "docs", hubUrl: "https://elsewhere.example", returnTo: APP }, admin)).rejects.toMatchObject({ code: "forbidden" });
+  expect(getRow(l.hub, team, "docs")?.state).toBeUndefined();
+  // The owner's device says where the workspace is reached.
   const owner: Caller = { ...l.person, keyId: "k-owner", person: { personId: people(l.hub).ensureOwner().personId, name: "Ada" } };
   expect((await l.call("mcp_oauth_start", { scope: team, name: "docs", hubUrl: "https://elsewhere.example", returnTo: APP }, owner)).redirectUri).toBe("https://elsewhere.example/oauth/callback");
 });
