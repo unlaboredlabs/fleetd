@@ -103,7 +103,7 @@ export function gatewayLead(model: GatewayLead) {
       },
       answer: (requestId, allow) => take(driver.answer(requestId, allow ? { behavior: "allow" } : { behavior: "deny", message: "no" }, "human", systemNow())),
       end(id, input, text, failed) {
-        event("item/completed", { item: { ...frame(id, input), ...(failed ? { status: "declined", error: { message: text } } : { result: { content: [{ type: "text", text }] } }) } });
+        event("item/completed", { item: { ...frame(id, input), status: failed ? "failed" : "completed", result: { content: [{ type: "text", text }], isError: failed } } });
       },
     };
   }
@@ -136,7 +136,7 @@ export function gatewayLead(model: GatewayLead) {
       session.answer(call.asked!.requestId, allow);
       return session.answered(rpcs.get(call.id)!);
     },
-    /** The call ends as the harness reports it (`text` its output, or its own words for a refusal): what the thread shows. */
+    /** The call ends as the harness reports it (`text` what the tool answered, `failed` when that is an error): what the thread shows. */
     ends(call: { id: string }, wrapped: unknown, text: string, failed = false): Ended | undefined {
       const from = events.length;
       session.end(call.id, wrapped, text, failed);

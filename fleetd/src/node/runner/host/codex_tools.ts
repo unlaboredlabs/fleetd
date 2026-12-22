@@ -4,7 +4,7 @@ import type { ItemKind, PermissionDecision, ThreadItem } from "../../../shared/s
 import { plainCommands } from "../../../hub/project_lead/site_visit.ts";
 import { keyLike, type KeyLike } from "../../../shared/redact.ts";
 import { headUtf16, tailUtf16 } from "../../util.ts";
-import { GATEWAY, GATEWAY_UNREAD, gatewayCall } from "../antigravity_spec.ts";
+import { GATEWAY, gatewayCall } from "../antigravity_spec.ts";
 import { BACKGROUND_OUTPUT, commandExit, matchesRule, type AcpOut } from "./acp.ts";
 import type { DecidedBy } from "./events.ts";
 import type { Now } from "./mapper.ts";
@@ -140,8 +140,6 @@ export function lastRequestLine(results: SentResult[]): string {
 export class CodexTools {
   readonly #open = new Map<string, Open>();
   readonly #asks = new Map<string, Ask>();
-  /** Gateway calls declined because they couldn't be unwrapped: each shows why as its output. */
-  readonly #unread = new Set<string>();
   calls = 0;
   /** The results its next request sends: diagnostics for a request the provider refuses. */
   pending: SentResult[] = [];
@@ -180,11 +178,9 @@ export class CodexTools {
     this.#open.delete(id);
     const exit = typeof wire.exitCode === "number" ? wire.exitCode : undefined;
     const failed = wire.status === "declined" || (wire.status === "failed" && exit === undefined) || wire.error != null || wire.result?.isError === true;
-    let text = output(wire);
+    const text = output(wire);
     const half = SCANNED / 2;
     this.pending.push({ tool: open.name, chars: text.length, head: headUtf16(text, text.length > SCANNED ? half : SCANNED), tail: text.length > SCANNED ? tailUtf16(text, half) : "", reply: open.reply });
-    // The model's next request carries Codex's own words for the decline; the thread says why fleetd declined it.
-    if (this.#unread.delete(id)) text = GATEWAY_UNREAD;
     const result = { output: headUtf16(text, MAX), outputOmitted: text.length > MAX };
     if (result.outputOmitted) this.policy.record?.beforeTruncate(id, text);
     let kind = open.item.kind;
@@ -221,9 +217,13 @@ export class CodexTools {
           if (match) {
             itemId = match.item.id;
             const call = mcp(p.serverName, meta.tool_name, meta.tool_params ?? match.wire.arguments);
-            // A gateway call that can't be unwrapped is never allowed or asked for as the gateway's own: declined below.
-            if (call.unread) this.#unread.add(itemId);
-            else calls = [call];
+            // A gateway call that can't be unwrapped is never asked about as the gateway's own: the gateway reads it
+            // the same way, runs nothing and tells the model how to call it.
+            if (call.unread) {
+              out.replies.push({ id, result: result(true) });
+              return;
+            }
+            calls = [call];
           }
         }
         break;
