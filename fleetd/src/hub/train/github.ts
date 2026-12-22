@@ -61,6 +61,7 @@ export type Pull = {
   /** Absent from a PR list, which has `merged_at` only. */
   merged: boolean;
   merged_at?: string | null;
+  created_at?: string | null;
   merge_commit_sha?: string | null;
   body?: string | null;
   head: PullHead;
@@ -288,6 +289,10 @@ function lastLine(stderr: string): string {
 }
 
 const short = (sha: string) => sha.slice(0, 12);
+/** The most files GitHub lists for a commit or a comparison: a list this long may be cut. */
+const LISTED_FILES = 300;
+/** The most commits of a new branch read for its files. */
+const PUSHED_COMMITS = 20;
 
 /** The repo's workflows and branch rules as adding a project reads them (projects/inspect.rs, its CI part). */
 export function ciFromAnswers(workflows: unknown, branch: unknown, rules: unknown): CiInfo {
@@ -315,6 +320,45 @@ export function ciFromAnswers(workflows: unknown, branch: unknown, rules: unknow
   return ci;
 }
 
+/** The rules that hold a merge until something no `required_status_checks` names has run on its head: an organization's required workflow, a scan. */
+const RUN_RULES = ["workflows", "code_scanning", "code_quality"];
+
+/** GitHub's own workflow that analyses a PR for Code Quality, listed among a repo's once that is enabled there. */
+export const QUALITY_PATH = "dynamic/github-code-quality/codeql";
+
+/** The check it shows on a PR, by GitHub's docs, alone or before ` / <its job>`; on PRs seen, only its workflow run tells. */
+export const QUALITY_CHECK = "CodeQL - Code Quality";
+
+/** What a base's `RUN_RULES` wait for: the workflow files, each with its own repo's id, the scanning tools and Code Quality's analysis, `off` where the repo hasn't enabled it; `ruled`: any it waits for. */
+export type Gates = { ruled: boolean; runs: { path: string; repository_id?: number }[]; scans: string[]; quality?: "on" | "off" };
+
+/** The workflow files switched off in the repo's Actions settings, by path, and what the base's rules wait for that they don't name as checks. */
+export function gatesFromAnswers(workflows: unknown, rules: unknown): { disabled: string[]; gates: Gates } {
+  const rows = (workflows as { workflows?: unknown } | null)?.workflows;
+  const disabled = (Array.isArray(rows) ? (rows as Record<string, unknown>[]) : []).filter((w) => typeof w.state === "string" && w.state.startsWith("disabled") && typeof w.path === "string").map((w) => w.path as string);
+  const gating = (Array.isArray(rules) ? (rules as Record<string, any>[]) : []).filter((r) => RUN_RULES.includes(r?.type));
+  const listed = (key: string) => gating.flatMap((r) => (Array.isArray(r.parameters?.[key]) ? (r.parameters[key] as Record<string, any>[]) : []));
+  const runs = listed("workflows").filter((w) => typeof w.path === "string") as Gates["runs"];
+  const scans = listed("code_scanning_tools").map((t) => t.tool).filter((t): t is string => typeof t === "string");
+  // "If Code Quality isn't enabled on the repository, this rule has no effect" (GitHub's REST schema): enabled, its
+  // workflow is listed.
+  const enabled = Array.isArray(rows) && rows.some((w) => w?.path === QUALITY_PATH && w.state === "active");
+  const quality = !gating.some((r) => r.type === "code_quality") ? undefined : enabled ? "on" : "off";
+  return { disabled, gates: { ruled: quality === "on" || gating.some((r) => r.type !== "code_quality"), runs, scans: [...new Set(scans)], quality } };
+}
+
+/** A workflow run on a commit; one that a rule of the organization requires has `required_workflows` in its `workflow_url`. */
+export type ShaRun = {
+  id: number;
+  event: string;
+  workflow_id?: number;
+  head_branch?: string;
+  path?: string;
+  workflow_url?: string;
+  status?: string;
+  conclusion?: string | null;
+};
+
 /** How GitHub merges a PR. */
 export type MergeMethod = "squash" | "rebase" | "merge";
 const METHODS: MergeMethod[] = ["squash", "rebase", "merge"];
@@ -335,8 +379,8 @@ export type BaseRules = {
   admin?: boolean;
 };
 
-/** A base's CI config and its rules. */
-export type BaseConfig = CiInfo & { rules: BaseRules };
+/** A base's CI config, its rules and its gates (`gatesFromAnswers`). */
+export type BaseConfig = CiInfo & { rules: BaseRules; disabled?: string[]; gates?: Gates };
 
 /**
  * A base's rules from its rulesets (`rules/branches/<base>`), its classic protection (GraphQL's `branchProtectionRule`,
@@ -621,9 +665,9 @@ export class TrainGitHub {
   }
 
   /** The workflow runs on commit `sha`, each its id, its event and its workflow's id: one page of 100. */
-  shaRuns(repo: string, sha: string): Promise<{ id: number; event: string; workflow_id?: number; head_branch?: string }[]> {
+  shaRuns(repo: string, sha: string): Promise<ShaRun[]> {
     return this.json("GET", `repos/${repo}/actions/runs?head_sha=${sha}&per_page=100`, [], (v) =>
-      Array.isArray((v as any)?.workflow_runs) ? ((v as any).workflow_runs as { id: number; event: string; workflow_id?: number }[]) : undefined,
+      Array.isArray((v as any)?.workflow_runs) ? ((v as any).workflow_runs as ShaRun[]) : undefined,
     );
   }
 
@@ -1111,6 +1155,56 @@ export class TrainGitHub {
     return undefined;
   }
 
+  /** The push that made `sha` the head of `branch`: when, and the head before it (undefined: it made the branch); undefined when GitHub doesn't list it. */
+  async headPush(repo: string, branch: string, sha: string): Promise<{ at: number; before?: string } | undefined> {
+    const list = await this.json<{ before?: string; after?: string; timestamp?: string }[]>("GET", `repos/${repo}/activity?ref=${encodeUrl(`refs/heads/${branch}`, false)}&per_page=100`, [], (v) => (Array.isArray(v) ? v : undefined));
+    const push = list.find((a) => String(a.after).toLowerCase() === sha);
+    const at = Date.parse(String(push?.timestamp));
+    if (!push?.before || Number.isNaN(at) || !isSha(push.before.toLowerCase())) return undefined;
+    return /^0+$/.test(push.before) ? { at } : { at, before: push.before.toLowerCase() };
+  }
+
+  /**
+   * The files that differ between `before` and `sha`, by the blobs each has changed from their merge base; with no
+   * `before` (`sha` made its branch), from the parent of its first commit over `base`. Undefined when GitHub may not
+   * list them all.
+   */
+  async pushedFiles(repo: string, base: string, sha: string, before?: string): Promise<string[] | undefined> {
+    const compared = [`${before}...${sha}`, `${sha}...${before}`];
+    if (before === undefined) {
+      const made = await this.range(repo, base, sha);
+      if (!made || made.commits.length > PUSHED_COMMITS) return undefined;
+      const parents: string[][] = [];
+      for (const c of made.commits) parents.push((await this.commit(repo, c)).parents);
+      // With a merge among them, which commit is the first isn't told.
+      if (parents.length === 0 || parents.some((p) => p.length !== 1)) return undefined;
+      compared.splice(0, 2, `${parents[0]![0]}...${sha}`);
+    }
+    // Each side's files that aren't as in the merge base: their blobs there, "" for one it has no more.
+    const sides: Map<string, string>[] = [];
+    for (const range of compared) {
+      const files = await this.json<{ filename: string; previous_filename?: string; status?: string; sha?: string | null }[]>("GET", `repos/${repo}/compare/${range}`, [], (v) => (Array.isArray((v as any)?.files) ? (v as any).files : undefined));
+      if (files.length >= LISTED_FILES) return undefined;
+      const side = new Map<string, string>();
+      for (const f of files) if (f.status === "renamed" && f.previous_filename !== undefined) side.set(f.previous_filename, "");
+      for (const f of files) side.set(f.filename, f.status === "removed" ? "" : (f.sha ?? `unknown at ${range}`));
+      sides.push(side);
+    }
+    const all = new Set(sides.flatMap((s) => [...s.keys()]));
+    return [...all].filter((p) => sides.length === 1 || sides[0]!.get(p) !== sides[1]!.get(p));
+  }
+
+  /** What happened to PR `n` since `sinceMs`, by GitHub's names of its events (`labeled`, `reopened`…); undefined past 3,000 of them. */
+  async pullEvents(repo: string, n: number, sinceMs: number): Promise<string[] | undefined> {
+    const out: string[] = [];
+    for (let page = 1; page <= 30; page++) {
+      const list = await this.json<{ event?: unknown; created_at?: unknown }[]>("GET", `repos/${repo}/issues/${n}/events?per_page=100&page=${page}`, [], (v) => (Array.isArray(v) ? v : undefined));
+      for (const e of list) if (!(Date.parse(String(e.created_at)) < sinceMs)) out.push(String(e.event));
+      if (list.length < 100) return out;
+    }
+    return undefined;
+  }
+
   /** The repo's open PRs that carry the label `name` (one page). */
   async labelledPulls(repo: string, name: string): Promise<number[]> {
     const issues = await this.json<{ number: number; pull_request?: unknown }[]>(
@@ -1216,7 +1310,13 @@ export class TrainGitHub {
    */
   async ciConfig(repo: string, branch: string): Promise<BaseConfig> {
     const obj = (v: unknown) => (v !== null && typeof v === "object" ? v : undefined);
-    const workflows = await this.json("GET", `repos/${repo}/actions/workflows?per_page=100`, [], obj);
+    const workflows = { workflows: [] as unknown[] };
+    for (let page = 1; ; page++) {
+      const rows = ((await this.json("GET", `repos/${repo}/actions/workflows?per_page=100${page > 1 ? `&page=${page}` : ""}`, [], obj)) as { workflows?: unknown }).workflows;
+      if (!Array.isArray(rows)) break;
+      workflows.workflows.push(...rows);
+      if (rows.length < 100) break;
+    }
     const protection = await this.json("GET", `repos/${repo}/branches/${branch}`, [], obj);
     const rules = await this.branchRules(repo, branch);
     const unread: string[] = [];
@@ -1235,6 +1335,6 @@ export class TrainGitHub {
     });
     const settings = await soft("the repo's merge methods", () => this.json("GET", `repos/${repo}`, [], obj));
     const admin = (settings as { permissions?: { admin?: unknown } } | undefined)?.permissions?.admin === true;
-    return { ...ciFromAnswers(workflows, protection, rules), rules: { ...rulesFromAnswers(rules, classic, settings), unread, upToDate: upToDateFrom(rules, classic), admin } };
+    return { ...ciFromAnswers(workflows, protection, rules), ...gatesFromAnswers(workflows, rules), rules: { ...rulesFromAnswers(rules, classic, settings), unread, upToDate: upToDateFrom(rules, classic), admin } };
   }
 }

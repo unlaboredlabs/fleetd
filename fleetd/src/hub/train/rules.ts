@@ -56,9 +56,13 @@ export function gated(runs: CheckRun[], fast: Fast | undefined): CheckRun[] {
   );
 }
 
-/** The checks that must report on a head before it counts as green: its fast set, else the base's required checks. */
-export function mustReport(fast: Fast | undefined, required: string[] | undefined): string[] | undefined {
-  return fast ? [...fast.set] : required ? [...required] : undefined;
+/**
+ * The checks that must report on a head before it counts as green: its fast set; while that can't be told, those the
+ * base is known to require and those the repo's `settings` name.
+ */
+export function mustReport(fast: Fast | undefined, required: string[] | undefined, settings: TrainSettings | undefined): string[] | undefined {
+  if (fast) return [...fast.set];
+  return settings ? fastSet(settings, required ?? []) : required ? [...required] : undefined;
 }
 
 /**

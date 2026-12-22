@@ -2,7 +2,7 @@
 // it rebases a PR's branch, merges heads into a batch branch, serves diffs, and
 // runs CI (red iff the head has a file FAIL). An author's clone pushes to it, and a fake host stands in for tasks,
 // workstreams, events and wakes. Never GitHub itself.
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { HubDb } from "../src/hub/store/db.ts";
 import type { GhOut, GhRunner } from "../src/hub/train/gh.ts";
@@ -128,6 +128,16 @@ export class FakeGh implements GhRunner {
   readonly labels: string[] = [];
   /** The checks main requires through a ruleset. */
   required: string[] = [];
+  /** Main's other rules, as its rulesets give them. */
+  moreRules: unknown[] = [];
+  /** Workflows listed beside the repo's CI, as `dynamic/…` ones of GitHub's own. */
+  moreWorkflows: { name: string; path: string; state: string }[] = [];
+  /** The workflow runs GitHub lists on a commit, beside `runEvents`. */
+  shaRuns: (sha: string) => unknown[] = () => [];
+  /** The state of the workflow `.github/workflows/ci.yml` in the repo's Actions settings. */
+  workflowState = "active";
+  /** What people did to PRs, [PR, event, when]. */
+  readonly pullEvents: [number, string, string][] = [];
   /** No workflows: the repo has no CI. */
   noCi = false;
   /** Main requires an approving review: through a ruleset, or classic branch protection. */
@@ -220,6 +230,28 @@ export class FakeGh implements GhRunner {
     const head = this.headOf("main") ?? "";
     if (this.mainLog?.head !== head) this.mainLog = { head, shas: new Set(git(this.origin, ["log", "--format=%H", "main"]).split("\n")) };
     return this.mainLog.shas;
+  }
+
+  /** The files that differ from `from` to `to`, as a comparison or a commit lists them. */
+  private changed(from: string, to: string): { filename: string; status: string; sha: string }[] {
+    const status: Record<string, string> = { A: "added", D: "removed" };
+    return git(this.origin, ["diff", "--raw", "--no-abbrev", "--no-renames", from, to]).split("\n").filter(Boolean).map((line) => {
+      const [meta, filename] = line.split("\t") as [string, string];
+      const [, , old, now, how] = meta.split(" ") as [string, string, string, string, string];
+      return { filename, status: status[how] ?? "modified", sha: how === "D" ? old : now };
+    });
+  }
+
+  /** The pushes to `ref`, newest first: the first as its PR opened (`created_at`), each other an hour after the one before. */
+  private activity(ref: string): unknown[] {
+    let log: string;
+    try {
+      log = readFileSync(join(this.origin, "logs", ref), "utf8");
+    } catch {
+      return [];
+    }
+    const opened = Date.parse("2026-10-16T09:00:00Z");
+    return log.trim().split("\n").map((l, i) => ({ ref, before: l.slice(0, 40), after: l.slice(41, 81), timestamp: new Date(opened + i * 3_600_000).toISOString() })).reverse();
   }
 
   private red(sha: string): boolean {
@@ -570,7 +602,7 @@ export class FakeGh implements GhRunner {
         .filter(Boolean)
         .map((sha) => ({ sha, commit: { message: git(this.origin, ["log", "-1", "--format=%B", sha]) } }));
       const committed = (sha: string) => ({ sha: git(this.origin, ["rev-parse", sha]), commit: { committer: { date: git(this.origin, ["log", "-1", "--format=%cI", sha]) } } });
-      return ok({ base_commit: committed(from), merge_base_commit: { ...committed(base), sha: base }, total_commits: list.length, commits: list, files: [] });
+      return ok({ base_commit: committed(from), merge_base_commit: { ...committed(base), sha: base }, total_commits: list.length, commits: list, files: this.changed(base, head) });
     }
     if (a === "commits" && parts.length === 1 && method === "GET") {
       const shas = git(this.origin, ["log", "--format=%H", `-${q("per_page") ?? "30"}`, q("sha") ?? "main"]).split("\n");
@@ -602,7 +634,9 @@ export class FakeGh implements GhRunner {
       return ok({ statuses: [...own, ...theirs] });
     }
     if (a === "commits" && parts.length === 2 && diff) return { exitCode: 0, stdout: `${git(this.origin, ["diff", `${b}^`, b!])}\n`, stderr: "" };
-    if (a === "commits" && parts.length === 2) return ok({ files: [] });
+    if (a === "commits" && parts.length === 2) return ok({ files: gitOut(this.origin, ["rev-parse", "--verify", "-q", `${b}^`]) === undefined ? [] : this.changed(`${b}^`, b!) });
+    if (a === "activity") return ok(this.activity(decodeURIComponent(q("ref") ?? "")));
+    if (a === "issues" && c === "events") return ok(q("page") === "1" ? this.pullEvents.filter(([n]) => n === Number(b)).map(([, event, at]) => ({ event, created_at: at })) : []);
     if (a === "statuses" && method === "POST") {
       this.statuses.push([b!, fields.get("context") ?? "", fields.get("state") ?? ""]);
       this.log.push(`status ${fields.get("context")} ${fields.get("state")} ${b}`);
@@ -613,11 +647,11 @@ export class FakeGh implements GhRunner {
       return ok(
         this.noCi
           ? { total_count: 1, workflows: [{ name: "Dependabot Updates", path: "dynamic/dependabot/dependabot-updates", state: "active" }] }
-          : { total_count: 1, workflows: [{ name: "CI", path: ".github/workflows/ci.yml", state: "active" }] },
+          : { total_count: 1 + this.moreWorkflows.length, workflows: [{ name: "CI", path: ".github/workflows/ci.yml", state: this.workflowState }, ...this.moreWorkflows].slice((Number(q("page") ?? 1) - 1) * 100, Number(q("page") ?? 1) * 100) },
       );
     }
     if (a === "actions" && b === "runs" && q("head_sha") !== undefined) {
-      return ok({ workflow_runs: this.runEvents.map(([id, event, workflow_id]) => ({ id, event, workflow_id })) });
+      return ok({ workflow_runs: [...this.runEvents.map(([id, event, workflow_id]) => ({ id, event, workflow_id })), ...this.shaRuns(q("head_sha")!)] });
     }
     if (a === "actions" && b === "runs" && parts.length === 3) {
       const run = this.workflowRuns.get(Number(c));
@@ -652,7 +686,7 @@ export class FakeGh implements GhRunner {
     if (a === "rules") {
       if (this.planless) return httpError(403, "Upgrade to GitHub Pro or make this repository public to enable this feature.");
       if (this.unreadable.includes("rules")) return httpError(403, "Resource not accessible by integration");
-      const rules: unknown[] = [];
+      const rules: unknown[] = [...this.moreRules];
       if (this.required.length > 0) {
         rules.push({ type: "required_status_checks", ruleset_id: 1, parameters: { required_status_checks: this.required.map((context) => ({ context })) } });
       }
@@ -945,6 +979,8 @@ export class Kit {
     this.origin = join(this.dir, "origin.git");
     this.clone = join(this.dir, "clone");
     git(this.dir, ["init", "-q", "--bare", "-b", "main", this.origin]);
+    // Each branch's pushes, as GitHub's activity lists them.
+    appendFileSync(join(this.origin, "config"), "[core]\n\tlogAllRefUpdates = true\n");
     git(this.dir, ["clone", "-q", this.origin, this.clone]);
     writeFileSync(join(this.clone, "README.md"), "storefront\n");
     git(this.clone, ["add", "-A"]);
