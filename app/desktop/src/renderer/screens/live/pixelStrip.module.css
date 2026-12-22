@@ -1,43 +1,40 @@
-.working,
-.waiting {
+/* An agent at work or waiting (AgentMark): the state glyph's 3×3 cells. A cell lights over one beat (120 ms) and fades
+   over two, so the light glides from cell to cell and leaves a tail. Without a beat (the window hidden or not focused,
+   reduced motion) both hold still: working the glyph's diamond on a dim field, waiting two whole bars. */
+.agent {
+  --cell: 3px;
+  --gap: 1px;
+  --dim: 0.18;
+  --rise: 120ms;
+  --fall: 240ms;
   flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 13px;
-  height: 14px;
-  gap: 2px;
+  display: inline-grid;
+  grid-template-columns: repeat(3, var(--cell));
+  grid-auto-rows: var(--cell);
+  gap: var(--gap);
   color: var(--text);
 }
-.waiting {
-  gap: 3px;
+/* Two bars, a row of them dipping now and then: slower both ways, so it stays calm beside the working one. */
+.agent[data-mark="waiting"] {
+  --dim: 0.4;
+  --rise: 360ms;
+  --fall: 360ms;
   color: var(--quiet);
 }
-.working > span,
-.waiting > span {
-  width: 3px;
-  height: 10px;
-  border-radius: 0.5px;
+.agent > span {
   background: currentColor;
+  opacity: var(--dim);
+  isolation: isolate;
+  transition: opacity var(--fall) linear;
 }
-.working > span {
-  height: 12px;
-  animation: wave 1.2s ease-in-out -0.6s infinite;
+.agent[data-mark="waiting"] > :nth-child(3n + 2) {
+  visibility: hidden;
 }
-.working > :first-child {
-  animation-delay: -1s;
-}
-.working > :last-child {
-  animation-delay: -0.2s;
-}
-@keyframes wave {
-  0%,
-  100% {
-    transform: scaleY(0.25);
-  }
-  50% {
-    transform: scaleY(1);
-  }
+:root[data-beat] .agent > [data-lit],
+:root:not([data-beat]) .agent[data-mark="working"] > :nth-child(2n),
+:root:not([data-beat]) .agent[data-mark="waiting"] > span {
+  opacity: 1;
+  transition: opacity var(--rise) linear;
 }
 
 .strip {
@@ -64,16 +61,8 @@
   opacity: 0.85;
 }
 @media (prefers-reduced-motion: reduce) {
-  .working > span {
-    animation: none;
-  }
-  .working > :first-child {
-    transform: scaleY(0.5);
-  }
-  .working > :last-child {
-    transform: scaleY(0.75);
-  }
+  .agent > span,
   .cell {
-    transition: none;
+    transition: none !important;
   }
 }

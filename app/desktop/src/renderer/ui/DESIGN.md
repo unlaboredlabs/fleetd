@@ -121,8 +121,8 @@ breaks a rule changes this page in the same PR and says why.
   A count of agents is the agents at work, the same number on the sidebar's row and the panel's tab; the list under the
   tab has every agent. The chat's band says its agents in words, at work and waiting apart ("5 working 6 waiting"), and
   its card lists every agent still in play, waiting ones too, each with what it does or waits on in a few grey words
-  and its live mark (`live/PixelStrip.tsx`): the same three moving bars for work and two still pause bars for a wait
-  as in the band, replaced by the agent's recent activity or checks progress when there's data to show.
+  and its live mark (`live/PixelStrip.tsx`): the same two 3×3 marks as in the band, a sweep of light for work and
+  two calm bars for a wait, replaced by the agent's recent activity or checks progress when there's data to show.
 - **One clock:** a time of day is said as the person's own locale says it (`shared/clock.ts`), "9:02 AM" on a US Mac
   and "09:02" on a British one, the same in the sidebar, the chat and every panel.
 - **Keys:** a list as long as a conversation is one Tab stop: ↑/↓ move through it, → reaches a row's own actions (a
@@ -145,7 +145,7 @@ breaks a rule changes this page in the same PR and says why.
       window's edge. The island growing with your words doesn't glide: the last message moves up with the pill in
       the same frame. Scrolled up, nothing glides.
   - Never scale text.
-- **Loops step on one beat, except for the working mark and bot below.** While something live is on screen, `ui/lib/beat` advances
+- **Loops step on one beat, except for the bot below.** While something live is on screen, `ui/lib/beat` advances
   every 120 ms (24 beats) and hands each loop the beat to write onto its own elements, so every loop steps together
   and the page draws only on a beat. A running CSS animation would draw a frame every vsync, which keeps a key press
   waiting for the next one.
@@ -154,6 +154,10 @@ breaks a rule changes this page in the same PR and says why.
     beat's frame with 20 agents at work is about 1 ms of main thread, not 5.
   - Grain (working): each cell of the glyph flicks on a beat or two at a time, in one of four phases.
   - Walk (thinking): one cell steps round the ring, a beat a step (960 ms round).
+  - Sweep (the agents pill's working mark, `live/PixelStrip.tsx` `AgentMark`): a band of light two diagonals wide
+    crosses the glyph's cells, a diagonal a beat (720 ms). This mark alone eases between beats: a cell lights over one
+    beat and fades over two, on the compositor, so the light glides. Its waiting twin is paused's two bars, one row of
+    them dipping top to bottom once a loop (2.9 s). Neither restarts when a count changes.
   - Scan (words being made, `[data-sweep]` in `base.css`): a narrow band of 2 px dither steps across the words, then
     rests. The train's CI band is the same.
   - Dots (the lead writing): three square cells lit in turn, two beats each.
@@ -162,8 +166,6 @@ breaks a rule changes this page in the same PR and says why.
     before or after, takes the step onto its own frame: while you type, the beat draws no frame of its own for a key to wait out.
   - A new loop is CSS keyed on `data-step` plus `useBeatRef(live)` on its element, or `useBeat(live, step)` writing
     only what changes; never `animation: … infinite`.
-- **The agents' working mark** is a continuous wave so it reads even between updates. CSS scales three bars on the
-  compositor without React renders. Reduced motion holds them still at three different heights.
 - **The bot also moves off the beat** (D377, `primitives/Bot`, `lib/botLife`): one character for every
   project without a picture, whose motion says its state (idle, thinking, working, needs you, done, an error). Its
   channels are springs at the display's rate, so a state change blends from wherever it is. It draws frames only while
@@ -180,7 +182,7 @@ breaks a rule changes this page in the same PR and says why.
   only a major GC frees, 60 MB of the renderer for three moving bots.
 - **Only what is live moves, and only while it is live:** an agent at work, the lead thinking, a PR in CI, the lead
   writing.
-  - Waiting, queued, paused, done and failed are still.
+  - Waiting, queued, paused, done and failed are still (but for the slow dip of the agents pill's waiting mark).
   - An ending wipes its shape in once, cell by cell, and only when it happens while you look (`lib/arrival`): not on
     first showing, and not when a virtual list mounts a row on scroll.
   - A glyph morphs, cell by cell, when its state changes.
