@@ -49,12 +49,23 @@ const OUTPUT = new Map([
 ]);
 /** Never looked into: git's own, and installed packages. */
 const SKIP = new Set([".git", "node_modules", "Pods"]);
-/** Results inside a build's own folder. */
-const RESULTS = /^ProfileData$|\.xcresult$/;
+/** A test run's results. A folder holding any, however deep, stays whole. */
+const RESULTS = /\.xcresult$/i;
+/** The coverage of a test run, beside Xcode's products. */
+const COVERAGE = "ProfileData";
 /** In the agent's own home; a link there to the Mac's person's is never followed. */
 const HOME = [...REBUILDABLE_CACHES.map((c) => c.rel), ".cache", "Library/Caches", ".one/native"];
 
 const isDir = (path: string) => lstat(path).then((s) => s.isDirectory(), () => false);
+
+/** Whether `dir` is or holds a test run's results; also true where it can't be read. */
+async function holdsResults(dir: string): Promise<boolean> {
+  if (RESULTS.test(basename(dir))) return true;
+  const entries = await readdir(dir, { withFileTypes: true }).catch(() => undefined);
+  if (!entries || entries.some((e) => RESULTS.test(e.name))) return true;
+  for (const e of entries) if (e.isDirectory() && (await holdsResults(join(dir, e.name)))) return true;
+  return false;
+}
 
 /** The folders under `dir` named in OUTPUT, not looking inside them. */
 async function named(dir: string): Promise<string[]> {
@@ -89,26 +100,25 @@ export async function outputOf(dir: string): Promise<string[]> {
     const names = await readdir(path).catch(() => []);
     found.push(...names.filter((name) => OUTPUT.get(basename(path))!.test(name)).map((name) => join(path, name)));
   }
-  for (const rel of HOME) {
-    const path = join(real, "home", rel);
-    // Through a link it is the person's own, which `relieve` looks after.
-    if ((await realpath(path).catch(() => "")) === path) found.push(path);
-  }
+  found.push(...HOME.map((rel) => join(real, "home", rel)));
   const out: string[] = [];
-  for (const path of found) if ((await isDir(path)) && (await removable(real, path)).length) out.push(relative(real, path));
+  for (const path of found) if ((await removable(real, path)).length) out.push(relative(real, path));
   return out;
 }
 
-/** What goes from output folder `path`: not a build's results, nor the home's links to the person's caches. */
+/** What goes from output folder `path` of `dir`, a real path: nothing where `path` is a link or lies behind one (another
+ * task's build, the person's own cache) or holds results; never coverage, nor the home's links to the person's caches. */
 async function removable(dir: string, path: string): Promise<string[]> {
+  if ((await realpath(path).catch(() => "")) !== path || !(await isDir(path)) || (await holdsResults(path))) return [];
   const entries = await readdir(path, { withFileTypes: true });
   const home = path.startsWith(`${join(dir, "home")}/`);
-  return entries.filter((e) => !(home && e.isSymbolicLink()) && !RESULTS.test(e.name)).map((e) => join(path, e.name));
+  return entries.filter((e) => !(home && e.isSymbolicLink()) && e.name !== COVERAGE).map((e) => join(path, e.name));
 }
 
 /** Empties output folder `path` (`outputOf`) of task folder `dir` while the task is `quiet`; what the Mac won't delete stays. */
 export async function clearOutput(dir: string, path: string, quiet: () => boolean): Promise<void> {
-  for (const entry of await removable(dir, join(dir, path)).catch(() => [])) if (quiet()) await removeEndedFolder(entry).catch(() => undefined);
+  const real = await realpath(dir);
+  for (const entry of await removable(real, join(real, path)).catch(() => [])) if (quiet()) await removeEndedFolder(entry).catch(() => undefined);
 }
 
 /** Removes `dir` whole, its read-only folders too. */

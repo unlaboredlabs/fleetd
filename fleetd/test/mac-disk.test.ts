@@ -3,7 +3,7 @@
 // builds land in the agent's own DerivedData, caches and idle sessions go while the disk is short, a step that writes
 // makes room first and is refused plainly under the floor, job logs are capped, and the doctor warns.
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
   ENDED_JOBS_QUIET,
@@ -738,7 +738,7 @@ function worked(root: string, name: string, usedMs: number) {
     put("DerivedData/Logs/Test/run.xcresult"),
     put("DerivedData/trial.xcresult/Info.plist"),
     put("DerivedData/TestResults/run.json"),
-    put("DerivedData/Build/trial.xcresult/Info.plist"),
+    put("DerivedData/Build/ProfileData/run.profdata"),
     put("repo/node_modules/pkg/edited.js"),
     put("repo/apps/mobile/node_modules/b.js"),
     put("repo/ios/Pods/Pod/edited.m"),
@@ -851,6 +851,34 @@ test("a build that finds no room mid-job asks the node, which frees what others'
   free = 21e9;
   clearInterval(node);
   await expect(reserveBuild(home, () => free, { taken: 50, again: 50, most: 5000 })).rejects.toThrow("21.0 GB free, 7.0 GB reserved");
+});
+
+test("a build folder holding test results at any depth stays whole, and one behind a link is never touched", async () => {
+  const { host, root, home } = mac();
+  host.cacheHome = home;
+  const put = (path: string) => (mkdirSync(dirname(path), { recursive: true }), writeFileSync(path, "x"), path);
+  const tested = worked(root, "T1", 11 * 3600_000);
+  const linked = folder(root, "T2", 10 * 3600_000);
+  const building = folder(root, "T3");
+  const results = [
+    put(join(tested.dir, "DerivedData/Build/Products/trial.xcresult/Info.plist")),
+    put(join(tested.dir, "DerivedData/arm64-apple-ios-simulator.xcresult/Info.plist")),
+  ];
+  // A quiet task building into another's DerivedData, which that one has just used and has a file open in.
+  const app = put(join(building, "DerivedData/Build/Products/App.app/Info.plist"));
+  rmSync(join(linked, "DerivedData"), { recursive: true });
+  symlinkSync(join(building, "DerivedData"), join(linked, "DerivedData"));
+  // One link further in, to a folder outside every task's.
+  const outside = put(join(home, "shared/Build/app.o"));
+  const inner = folder(root, "T4", 9 * 3600_000);
+  rmSync(join(inner, "DerivedData/Build"), { recursive: true });
+  symlinkSync(join(home, "shared/Build"), join(inner, "DerivedData/Build"));
+  host.freeBytes = () => 22.6e9;
+  host.listOpenFiles = async () => `p10\0n${app}\0`;
+  expect(await host.housekeep()).toEqual(["T1's build output"]);
+  // Build holds results, so the app beside them stays too; the rest of the task's output goes.
+  expect(tested.left()).toEqual([join(tested.dir, "DerivedData/Build/app.o")]);
+  expect([...results, ...tested.kept, app, outside].filter((path) => !existsSync(path))).toEqual([]);
 });
 
 test("two builds short of room together both start: the second asks again once the first has reserved", async () => {
