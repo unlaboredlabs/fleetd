@@ -552,6 +552,34 @@ test("a person's own client follows the workspace to another address", async () 
   expect((await l.call("mcp_oauth_start", { scope: team, name: "docs", hubUrl: b, returnTo: APP })).authorizeUrl).toBeDefined();
 });
 
+test("a person's own client moved to a plain address is asked again when the sign-in comes back elsewhere", async () => {
+  const [LAN, LOOP, B] = ["http://192.168.1.10:4795", "http://127.0.0.1:4795", "http://192.168.1.77:4795"];
+  const setUp = async () => {
+    const l = plainLab();
+    (l.hub.config as { url?: string }).url = LAN;
+    await docs(l);
+    expect(await comeBack(l, stateOf(await l.call("mcp_oauth_start", { scope: team, name: "docs", hubUrl: LAN, returnTo: APP, client: { clientId: "own-1" } })))).toMatchObject({ ok: true });
+    return l;
+  };
+  // From the workspace's own computer, then from a LAN device.
+  const l = await setUp();
+  const owner: Caller = { ...l.person, keyId: "k-owner", person: { personId: people(l.hub).ensureOwner().personId, name: "Ada" } };
+  const on = await l.call("mcp_oauth_start", { scope: team, name: "docs", hubUrl: LOOP, returnTo: APP, client: { clientId: "own-1" } }, owner);
+  expect(await comeBack(l, stateOf(on), owner)).toMatchObject({ ok: true });
+  const lan = await l.call("mcp_oauth_start", { scope: team, name: "docs", hubUrl: LAN, returnTo: APP });
+  expect(lan.authorizeUrl).toBeUndefined();
+  expect(lan).toMatchObject({ redirectUri: returnPageFor(LAN, returnPageUrl()), needsClient: { known: { clientId: "own-1" } } });
+
+  // With the page off, then the workspace moves.
+  const m = await setUp();
+  await setSignIns(m.hub, { returnPage: false });
+  expect(await comeBack(m, stateOf(await m.call("mcp_oauth_start", { scope: team, name: "docs", hubUrl: LAN, returnTo: APP, client: { clientId: "own-1" } })))).toMatchObject({ ok: true });
+  (m.hub.config as { url?: string }).url = B;
+  const moved = await m.call("mcp_oauth_start", { scope: team, name: "docs", hubUrl: B, returnTo: APP });
+  expect(moved.authorizeUrl).toBeUndefined();
+  expect(moved).toMatchObject({ redirectUri: `${B}/oauth/callback`, needsClient: { known: { clientId: "own-1" } } });
+});
+
 test("two sign-ins at once each finish for their own device", async () => {
   const l = lab();
   await docs(l, "one");

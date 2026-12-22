@@ -319,8 +319,8 @@ export type Starter = { by: string; returnTo: string };
  * Opens a sign-in for a saved HTTP or SSE server of a project: where it signs in, which client (the one it signed in
  * with before, the person's own, or one fleetd registers now for `redirect`), and the sign-in page to open;
  * `starter`, the device that opens it and where its app listens, as only that device finishes it (`finish`). A
- * person's own client that allows a return page's address other than `redirect` (the page's address from before, or
- * its address for the workspace where it was) is asked for again, with the address to allow now: nothing is changed
+ * person's own client that allows another address than `redirect` (the page's address from before, or the workspace
+ * where it was or as another device reaches it) is asked for again, with the address to allow now: nothing is changed
  * until they give it. Errors are for the person.
  */
 export async function start(hub: Hub, server: McpServer, redirect: string, own?: { id: string; secret?: string }, starter?: Starter): Promise<Started> {
@@ -331,10 +331,10 @@ export async function start(hub: Hub, server: McpServer, redirect: string, own?:
   const earlierAny = before?.record.pending?.client ?? before?.record.client;
   const earlier = earlierAny && earlierAny.issuer === found.issuer ? earlierAny : undefined;
   const ownBefore = earlier && !earlier.registered ? earlier : undefined;
-  // A return page's address names the workspace where the sign-in comes back: a client of the person's own that has
-  // the page's address from before, or its address for the workspace elsewhere, allows this one before it signs in
-  // again, also while sign-ins come back to the workspace's own address.
-  if (!own && ownBefore && isReturnPage(ownBefore.redirectUri) && redirect !== ownBefore.redirectUri) {
+  // The service sends the browser only to an address the client allows: a client of the person's own that has another
+  // one than this sign-in comes back to (the page's from before, the workspace where it was or as another device
+  // reaches it) allows this one before it signs in again.
+  if (!own && ownBefore && redirect !== ownBefore.redirectUri) {
     return { needsClient: found.issuer, known: { clientId: ownBefore.clientId, secretKept: ownBefore.sealedSecret !== undefined } };
   }
   let client: Client;
