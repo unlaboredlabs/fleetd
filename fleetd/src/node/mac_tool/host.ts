@@ -491,9 +491,10 @@ function isInside(raw: string, agent: { dir: string; repo?: string }): boolean {
   // What else the shell could expand, and a way up.
   if ((start && !from) || /^[~=]|[${}]/.test(rest) || rest.split("/").includes("..")) return false;
   const repo = at.FLEETD_MAC_REPO!;
-  const path = from ? join(from, rest) : resolve(existsSync(repo) ? repo : agent.dir, rest);
+  // Without its last slash, which `lstat` would follow a link by.
+  const path = resolve(from ?? (existsSync(repo) ? repo : agent.dir), from ? `.${rest}` : rest);
   // A pattern only as the last name: before that it could match a link.
-  const slash = rest.endsWith("/");
+  const slash = /\/\.?$/.test(rest);
   if (/[*?[\]]/.test(slash ? rest : dirname(rest))) return false;
   const link = (p: string) => lstatSync(p, { throwIfNoEntry: false });
   try {
@@ -672,6 +673,10 @@ export function shellLine(args: string[]): string[] {
     ? ["/bin/zsh", "-lc", `PATH="$FLEETD_MAC_PATH:$PATH"; function ${TAILSCALE_APP} { "$FLEETD_MAC_DIR/bin/tailscale" "$@"; }; ${line}`]
     : ["/bin/sh", "-c", line];
 }
+
+/** The shell of a delete in the agent's own folder (`deletesOwn`): no setup file of the agent's home, which could change
+ * the folder it runs in, and the system's `rm`. */
+const deleteLine = (args: string[]): string[] => [...(existsSync("/bin/zsh") ? ["/bin/zsh", "-fc"] : ["/bin/sh", "-c"]), `PATH=/bin:/usr/bin; ${args.join(" ")}`];
 
 /** The home an agent's jobs run with: in its folder, and gone with it. */
 export const jobHome = (agent: Agent) => join(agent.dir, "home");
@@ -978,6 +983,16 @@ export class Host {
   private start(agent: Agent, args: string[], named: MacEnv[], background: boolean): Done {
     if (args.every((a) => a.trim() === "")) throw refuse("mac run needs a command", "mac run -- <command line>");
     const own = deletesOwn({ args, env: named }, agent);
+    try {
+      // The job's home, with the person's developer tools' folders linked into it (../agent_home.ts).
+      prepareAgentHome(jobHome(agent), homeDir());
+    } catch (e) {
+      throw failed("the job's home was not made on the Mac", e);
+    }
+    // The links just made can lead what `room` let through out of the agent's folder.
+    if (own && !deletesOwn({ args, env: named }, agent)) {
+      throw refuse("that rm reaches the Mac's shared folders, which your home there links to", "delete only what is in your own folder there");
+    }
     const cleanup = !own && this.checkCleanup(args);
     let mine = this.jobs.get(agent.name);
     if (!mine) this.jobs.set(agent.name, (mine = { project: agent.project, next: 0, jobs: new Map() }));
@@ -1004,14 +1019,8 @@ export class Host {
     } catch (e) {
       throw failed("the job's log was not made on the Mac", e);
     }
-    try {
-      // The job's home, with the person's developer tools' folders linked into it (../agent_home.ts).
-      prepareAgentHome(jobHome(agent), homeDir());
-    } catch (e) {
-      throw failed("the job's home was not made on the Mac", e);
-    }
     const cwd = existsSync(repoOf(agent)) ? repoOf(agent) : agent.dir;
-    const spec: JobSpec = { argv: shellLine(args), cwd, named, logMax: this.logMax };
+    const spec: JobSpec = { argv: own ? deleteLine(args) : shellLine(args), cwd, named, logMax: this.logMax };
     let child: Subprocess<"pipe", "ignore", "ignore">;
     const storage = storageAt(cwd);
     const line = args.join(" ");

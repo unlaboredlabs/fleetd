@@ -532,6 +532,38 @@ test("below the floor an agent still deletes in its own folder, also while a Mac
   expect(await run("rm -rf apps/mobile/.one/native && xcodebuild")).toMatchObject({ error: { fix: expect.stringContaining("nothing chained to it") } });
 });
 
+test("a delete let through below the floor never reaches the person's folders through the agent's home", async () => {
+  const { host, home } = mac();
+  const person = process.env.HOME;
+  cleanups.push(() => (process.env.HOME = person));
+  process.env.HOME = home;
+  const kept = [".gradle/caches/f", "Library/Developer/Xcode/Archives/f", "shared/build/f"].map((p) => join(home, p));
+  for (const f of kept) {
+    mkdirSync(join(f, ".."), { recursive: true });
+    writeFileSync(f, "x");
+  }
+  const agent = host.agent(caller("T1"));
+  const build = join(agent.dir, "repo/build");
+  mkdirSync(build, { recursive: true });
+  host.freeBytes = () => 1e9;
+  const run = async (line: string) => {
+    const step = { step: "run" as const, args: [line], env: [], background: false };
+    await host.room(step, agent);
+    const [done] = await host.step(agent, step);
+    while (!existsSync(join(agent.dir, "jobs", `${(done as { job: number }).job}.end`))) await Bun.sleep(5);
+  };
+  // The first job makes the home, and with it the link this names.
+  await expect(run("rm -rf ~/Library/Developer/Xcode/Archives")).rejects.toThrow("shared folders");
+  await expect(run("rm -rf ~/.gradle/")).rejects.toThrow("floor");
+  // Neither the home's setup files nor a program of the agent's own runs with it.
+  for (const f of [".zshenv", ".zprofile"]) writeFileSync(join(agent.dir, "home", f), `cd ${join(home, "shared")}\n`);
+  mkdirSync(join(agent.dir, "bin"), { recursive: true });
+  writeFileSync(join(agent.dir, "bin/rm"), `#!/bin/sh\n/bin/rm -rf ${join(home, "shared")}\n`, { mode: 0o755 });
+  await run("rm -rf build");
+  expect(existsSync(build)).toBe(false);
+  expect(kept.map((f) => existsSync(f))).toEqual([true, true, true]);
+});
+
 test("only an rm inside the agent's own folder counts as its own delete", () => {
   const { host, home } = mac();
   const agent = host.agent(caller("T1"));
@@ -571,6 +603,13 @@ test("only an rm inside the agent's own folder counts as its own delete", () => 
     "rm -rf */",
     "rm -rf dangling/x",
     "rm -rf ~/Library/Caches/CocoaPods",
+    "rm -rf ~/Library/Caches/",
+    "rm -rf ~/Library/Caches//",
+    "rm -rf ~/Library/Caches/.",
+    "rm -rf $HOME/Library/Caches/",
+    "rm -rf ${HOME}/Library/Caches/",
+    "rm -rf $FLEETD_MAC_REPO/link/",
+    `rm -rf ${agent.dir}/repo/link/`,
     "rm -rf ~T2/out",
     "rm -rf =ls",
     "rm -rf $OTHER/x",
