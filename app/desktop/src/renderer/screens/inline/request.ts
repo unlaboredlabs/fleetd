@@ -152,11 +152,16 @@ export const approvalOutcome = (item: CommandApprovalItem): Outcome | undefined 
   }
 };
 
+/** A sign-in form the workspace refused before anything reached the page: what happened, and what became of it. */
+export const SIGN_IN_NOT_TAKEN = "Not filled in: the workspace couldn't pass this on, so nothing was typed and nothing was kept. Try again, or dismiss it and the agent is told.";
+
 /** The one line an answered secret folds to, or undefined while it waits. */
 export const secretOutcome = (item: SecretRequestItem): Outcome | undefined => {
   // The fingerprint stays in the data: a raw hash is never UI text.
   const signIn = item.secureInput?.signIn;
   if (item.state === "stored" && signIn !== undefined) {
+    // Given, but its page couldn't be typed in then: fleetd keeps it sealed and its agent, woken, has it filled.
+    if (signIn.held !== undefined) return { tone: "success", text: codeOnly(signIn.fields) ? "Code passed to the agent, sealed" : "Passed to the agent, sealed" };
     // A code's form saves only the authenticator secret.
     if (codeOnly(signIn.fields)) return { tone: "success", text: signIn.saved === undefined ? "Code filled in" : "Code filled in, secret saved to Vault" };
     return { tone: "success", text: signIn.saved === undefined ? "Filled in" : "Filled in, saved to Vault" };
@@ -284,7 +289,8 @@ export const failureLine = (action: Action, error: Pick<HubError, "code">, machi
     case "not_found":
       return { text: `${not}: it's no longer open.`, retry: false };
     case "invalid":
-      if (action === "fill") return { text: "Not filled in: the sign-in page wasn't showing these fields. Try again in a moment, or tell the agent in the chat.", retry: true };
+      // A page that isn't showing the field no longer ends here: that one is kept for the agent (`signIn.held`).
+      if (action === "fill") return { text: SIGN_IN_NOT_TAKEN, retry: true };
       return action === "save" ? { text: "Not saved: check the value and try again.", retry: true } : { text: `${not}: it was already answered.`, retry: false };
     default:
       return { text: `${not}: something went wrong.`, retry: true };

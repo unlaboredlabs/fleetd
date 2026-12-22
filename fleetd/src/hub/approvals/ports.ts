@@ -28,7 +28,9 @@ export class NodeCommandError extends Error {
   }
 }
 
-export type SecretOutcome = { fingerprint?: string; error?: string };
+/** What a node answered a `secret_deliver`. `held`, beside a fingerprint: a sign-in form's fields it took but could not
+ * type in, why; it keeps them sealed for the agent's next request_sign_in there. */
+export type SecretOutcome = { fingerprint?: string; error?: string; held?: string };
 
 export type GatedOutcome = {
   exitCode?: number;
@@ -49,7 +51,7 @@ export type PendingPermission = { requestId: string; toolName: string; summary: 
 /** The node link's request/reply commands approvals sends. Every failure is a `NodeCommandError`. */
 export interface ApprovalNodes {
   checkSecretSink(machineId: string, sink: string): Promise<string | undefined>;
-  /** `secret_deliver`: `{ sink, sealed, secretKey, envName?, projectId?, requestId? }`. */
+  /** `secret_deliver`: `{ sink, sealed, secretKey, envName?, projectId?, requestId?, hold? }`. */
   deliverSecret(machineId: string, input: Record<string, unknown>): Promise<SecretOutcome>;
   /** `gated_run`: `{ argv, cwd, timeoutSec, secretEnv?, requestId }`. */
   runGated(machineId: string, input: Record<string, unknown>): Promise<GatedOutcome>;

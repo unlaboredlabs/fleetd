@@ -37,6 +37,7 @@ async function standInChrome() {
   const unread: string[] = [];
   const typed: string[] = [];
   let conns = 0;
+  let shown = true;
   let buffered = Buffer.alloc(0);
   const server: Server = createServer((socket) => {
     current?.destroy();
@@ -63,10 +64,15 @@ async function standInChrome() {
           "Target.getTargetInfo": { targetInfo: m.sessionId || m.params?.targetId ? { targetId: "P1", type: "page", url: page } : { targetId: "B1", type: "browser" } },
           "Page.getFrameTree": { frameTree: { frame: { id: "F1", url: page } } },
           "Page.createIsolatedWorld": { executionContextId: 3 },
-          "Runtime.evaluate": { result: { type: "object", objectId: "O1" } },
-          "Runtime.callFunctionOn": String(m.params?.functionDeclaration).includes("data-fleetd-filled")
+          "Runtime.evaluate": shown ? { result: { type: "object", objectId: "O1" } } : { result: { type: "object", subtype: "null", value: null } },
+          // A sign-in form's fields are found as an array of them: here the one field.
+          "Runtime.getProperties": { result: [{ name: "0", value: { objectId: "O1" } }] },
+          // The field masked and focused, and its form submitted: true; the address its form sends to: its own page.
+          "Runtime.callFunctionOn": ["data-fleetd-filled", "requestSubmit"].some((part) => String(m.params?.functionDeclaration).includes(part))
             ? { result: { type: "boolean", value: true } }
-            : { result: { type: "object", value: { field: true, url: page } } },
+            : String(m.params?.functionDeclaration).includes("return sendsTo")
+              ? { result: { type: "string", value: "" } }
+              : { result: { type: "object", value: { field: true, url: page } } },
           "DOM.describeNode": { node: { backendNodeId: 42 } },
         };
         const result =
@@ -97,6 +103,8 @@ async function standInChrome() {
     port,
     seen,
     unread,
+    /** Whether the page shows its field from now on. */
+    fields: (on: boolean) => void (shown = on),
     /** What the broker typed into the page (Input.insertText). */
     typed,
     connections: () => conns,
@@ -391,6 +399,64 @@ test("a hosted browser starts a new video even after setup takes time, and only 
   expect(await second.adopt(THREAD, snapshot)).toMatchObject({ adopted: true });
   expect(recordPort).toHaveBeenCalledWith(23000, true, 103);
 });
+
+test("a sign-in form asked before a takeover still fills as a form: the code alone is typed, never the form's box", async () => {
+  const CODE = "730214";
+  const chrome = await standInChrome();
+  const box = standInBox();
+  const asked = { sign_in_open: { requestId: "R1", state: "open" } };
+  const first = cloudBroker(box, chrome.port, memoryStore().store, KEY, asked);
+  const started = (await first.broker.call(THREAD, { id: "1", cwd: "/", call: { op: "session_start" } as never })) as unknown as { sessionId: string };
+  await first.broker.call(THREAD, { id: "2", cwd: "/", call: { op: "request_sign_in", site: { domain: "shop.test", name: "Shop" }, otp: "#pw", why: "the release" } as never });
+  // The agent ended its turn, and its browser went to the next holder (the node updated) before the person's code came.
+  const waiting = JSON.parse(JSON.stringify(first.broker.snapshot(THREAD))) as BrowserSnapshot;
+  expect(waiting.waiting).toEqual([{ requestId: "R1", domain: "shop.test", target: "#pw", label: "the sign-in for shop.test", signIn: { otp: "#pw" } }]);
+  first.broker.letGo();
+
+  const second = cloudBroker(box, chrome.port, memoryStore().store, KEY, asked);
+  expect(await second.broker.adopt(THREAD, waiting)).toMatchObject({ adopted: true });
+  const frame = { id: "d1", sink: `fill:devbox:${started.sessionId}`, sealed: Buffer.from("sealed").toString("base64"), requestId: "R1" } as never;
+  // The form's box as the workspace seals it: its fields by name.
+  const key = { open: () => new TextEncoder().encode(JSON.stringify({ otp: CODE })) };
+  const filled = await second.broker.deliver(frame, key, "devbox");
+  expect(filled).toMatchObject({ id: "d1", fingerprint: expect.stringMatching(/^[0-9a-f]{8}$/) });
+  expect(filled).not.toHaveProperty("held");
+  expect(chrome.typed).toEqual([CODE]);
+  expect(second.broker.snapshot(THREAD)!.waiting).toEqual([]);
+});
+
+test("a code held for its agent goes with the browser to the next holder, which fills it at the agent's next ask", async () => {
+  const CODE = "730214";
+  const chrome = await standInChrome();
+  const box = standInBox();
+  const asked = { sign_in_open: { requestId: "R1", state: "open" } };
+  const first = cloudBroker(box, chrome.port, memoryStore().store, KEY, asked);
+  const started = (await first.broker.call(THREAD, { id: "1", cwd: "/", call: { op: "session_start" } as never })) as unknown as { sessionId: string };
+  const ask = { op: "request_sign_in", site: { domain: "shop.test", name: "Shop" }, otp: "#pw", why: "the release" } as never;
+  await first.broker.call(THREAD, { id: "2", cwd: "/", call: ask });
+  // The page shows no field as the code comes: nothing is typed, and the node holds it.
+  chrome.fields(false);
+  const frame = { id: "d1", sink: `fill:devbox:${started.sessionId}`, sealed: Buffer.from("sealed").toString("base64"), requestId: "R1", hold: true } as never;
+  const key = { open: () => new TextEncoder().encode(JSON.stringify({ otp: CODE })) };
+  const kept = await first.broker.deliver(frame, key, "devbox");
+  expect(kept).toMatchObject({ id: "d1", fingerprint: expect.stringMatching(/^[0-9a-f]{8}$/), held: "the page shows no field for the one-time code" });
+  expect(chrome.typed).toEqual([]);
+  const snapshot = JSON.parse(JSON.stringify(first.broker.snapshot(THREAD))) as BrowserSnapshot;
+  first.broker.letGo();
+
+  const second = cloudBroker(box, chrome.port, memoryStore().store, KEY, asked);
+  expect(await second.broker.adopt(THREAD, snapshot)).toMatchObject({ adopted: true });
+  chrome.fields(true);
+  const again = (await second.broker.call(THREAD, { id: "3", cwd: "/", call: ask })) as unknown as { requestId?: string; message: string };
+  expect(again.requestId).toBeUndefined();
+  expect(again.message).toStartWith("Filled the one-time code from the person (they gave it for R1");
+  expect(again.message).not.toContain(CODE);
+  expect(chrome.typed).toEqual([CODE]);
+  // Asked the workspace once, for the form: the held code opened no second card.
+  expect([...first.calls, ...second.calls].filter((c) => c.op === "sign_in_open").length).toBe(1);
+  expect(second.broker.snapshot(THREAD)!.waiting).toEqual([]);
+  // The node waits a few seconds for the field to show before it holds the code.
+}, 20_000);
 
 test("a secure input a person was asked for survives a takeover: the new holder types it in once, and nobody sees it", async () => {
   const chrome = await standInChrome();
