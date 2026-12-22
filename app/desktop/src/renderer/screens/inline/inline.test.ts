@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { SecretRequestItem } from "../../../shared/contracts";
+import type { SecretRequestItem, SignInForm } from "../../../shared/contracts";
 import { authenticatorProblem, failureLine, secretOutcome, signInReady, signInSend } from "./request";
 
 describe("sign-in forms", () => {
@@ -25,8 +25,14 @@ describe("sign-in forms", () => {
     expect(signInSend(["username", "password"], { username: "a", password: "b", totp: KEY }, false, false)).toEqual({ values: { username: "a", password: "b", totp: KEY }, save: false });
   });
   it("says a code kept for the agent went to the agent, and never sends the person to the chat with one", () => {
-    const item = (signIn: object): SecretRequestItem =>
-      ({ kind: "secret_request", requestId: "Q1", name: "browser.sign_in", state: "stored", secureInput: { label: "Code for Shop", site: { domain: "shop.example", name: "Shop" }, target: "#code", signIn } }) as SecretRequestItem;
+    const item = (signIn: SignInForm): SecretRequestItem => ({
+      requestId: "Q1",
+      name: "browser.sign_in",
+      text: "Code for Shop (shop.example): the release",
+      sink: "fill:devbox:B1",
+      state: "stored",
+      secureInput: { label: "Code for Shop", site: { domain: "shop.example", name: "Shop" }, target: "#code", sessionId: "B1", why: "the release", signIn },
+    });
     expect(secretOutcome(item({ fields: ["otp"] }))?.text).toBe("Code filled in");
     expect(secretOutcome(item({ fields: ["otp"], held: "the page shows no field for the one-time code" }))).toEqual({ tone: "success", text: "Code passed to the agent, sealed" });
     expect(secretOutcome(item({ fields: ["username", "password"], held: "the page left shop.example" }))?.text).toBe("Passed to the agent, sealed");
