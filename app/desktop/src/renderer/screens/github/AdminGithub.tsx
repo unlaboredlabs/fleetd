@@ -27,8 +27,7 @@ import { when } from "../live/when";
 import { listWords } from "./words";
 import s from "./github.module.css";
 import { onWeb } from "../../src/web";
-import { sawSetupReturn, setupGithubReturn, writeKept } from "../start/kept";
-import type { GithubReturn } from "../start/model";
+import { sawSetupReturn, setupGithubReturn, writeKept, type GithubReturn } from "../start/kept";
 
 const noInput = {};
 

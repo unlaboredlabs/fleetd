@@ -4,7 +4,6 @@ import { useEffect, useState } from "react";
 import { onWeb } from "../../src/web";
 import { parseHash, type Screen } from "../shell/routes";
 import { billingReturnOf, withoutBillingReturn } from "../../../shared/billing";
-import { githubReturnOf, withoutGithubReturn, type GithubReturn } from "./model";
 
 /** What this browser keeps for a team: GitHub skipped (or asked of an owner), and Skip for now pressed. */
 export interface Kept {
@@ -116,6 +115,38 @@ export const startScreen = (hub: string, again = false): Screen => ({
   ...(again ? { again: true as const } : {}),
   at: hub,
 });
+
+/** What GitHub's trip ended on, from the `?github=` it came back with; null when this page wasn't its end. */
+export type GithubReturn = { readonly at: "connected" | "installed" | "requested" } | { readonly at: "failed"; readonly why: string };
+
+const githubReturnOf = (search: string): GithubReturn | null => {
+  const query = new URLSearchParams(search);
+  const said = query.get("github");
+  if (said === "connected" || said === "installed" || said === "requested") return { at: said };
+  if (said === "failed")
+    return {
+      at: "failed",
+      // Words only: an address in them (GitHub's own, say) is never shown raw.
+      why:
+        (query.get("why") ?? "")
+          .replace(/\s*\((?:https?:\/\/|www\.)[^)]*\)/giu, "")
+          .replace(/\b(?:https?:\/\/|www\.)\S*?(?=[.,;:!?)]?(?:\s|$))/giu, "")
+          .replace(/\s+([.,:;])/gu, "$1")
+          .replace(/\s+/gu, " ")
+          .trim()
+          .slice(0, 300) || "GitHub didn't finish connecting.",
+    };
+  return null;
+};
+
+/** The same address without GitHub's words, for history.replaceState once they are read. */
+const withoutGithubReturn = (search: string): string => {
+  const query = new URLSearchParams(search);
+  query.delete("github");
+  query.delete("why");
+  const left = query.toString();
+  return left === "" ? "" : `?${left}`;
+};
 
 let returned: { readonly said: GithubReturn; readonly to: Screen } | null | undefined;
 let setupSeen = false;
