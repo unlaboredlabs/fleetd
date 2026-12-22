@@ -18,10 +18,12 @@ describe("a proposed bot's card in the chat", () => {
     expect(requestLabel(command)?.kind).toBe("request");
   });
 
-  it("asks in the chats list while it waits, and is named after", () => {
+  it("asks in the chats list while it waits, and says how it went after", () => {
     expect(lineOf(message("Q61"))).toBe("Asks for your approval");
-    expect(lineOf(message("Q61", "approved"))).toBe("New bot: Garden");
-    expect(lineOf(message("Q67"))).toBe("New bot: Scratch");
+    expect(lineOf(message("Q61", "approved"))).toBe("Creating: Garden");
+    expect(lineOf(message("Q61", "ran"))).toBe("Created: Garden");
+    expect(lineOf(message("Q61", "failed"))).toBe("Not created: Garden");
+    expect(lineOf(message("Q67"))).toBe("Declined: Scratch");
     expect(lineOf(command)).toBe("Asks for your approval");
   });
 });
