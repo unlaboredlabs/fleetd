@@ -28,6 +28,5 @@ export function blockedLine(order: string, name: string, why: Block): string {
       "at their next command."
     : `${order}: its agents' GitHub token ended and the workspace couldn't renew it (${why.why}), so their gh fails (GitHub says bad ` +
       "credentials) rather than use the machine's own login. The workspace tries again every 5 minutes and the agents " +
-      `get the new token at their next command; if it keeps failing, an admin runs Test in ${settingsPath()} ` +
-      "accounts › GitHub.";
+      `get the new token at their next command; if it keeps failing, an admin runs Test in ${settingsPath("Connections", "GitHub")}.`;
 }

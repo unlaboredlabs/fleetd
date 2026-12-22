@@ -1,3 +1,4 @@
+import { GROK_SETTINGS } from "../../../shared/settings_path.ts";
 import { effortsOf } from "../../../shared/efforts.ts";
 import type { Masker } from "../../mask.ts";
 import type { AcpSpec } from "../antigravity_spec.ts";
@@ -49,7 +50,7 @@ export function grokRelay(
       try {
         const saved = current?.();
         const key = saved?.endpoint === endpoint ? saved.value : hosted;
-        if (!key) return new Response("Reconnect Grok Build in Settings › Providers.", { status: 401 });
+        if (!key) return new Response(`Reconnect Grok Build in ${GROK_SETTINGS}.`, { status: 401 });
         headers.set("authorization", `Bearer ${key}`);
         const response = await fetch(`${endpoint}${pathname.slice(3)}${search}`, { method: request.method, headers, body, redirect: "error", signal: request.signal });
         const back = new Headers(response.headers);

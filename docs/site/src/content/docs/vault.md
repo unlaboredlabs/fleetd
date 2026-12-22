@@ -7,14 +7,14 @@ The vault keeps the logins, cards, addresses and environment variables your agen
 them in their environment, but never read the values. Every use is logged.
 
 - **Workspace vault** (Settings › Vault): logins, tokens, cards and addresses. Every bot's agents may use them.
-- **Bot variables** (Settings › Bot › Vault): environment variables for one bot's agents, or for the other bots you
+- **Bot variables** (Settings › Bots › *your bot* › General › Environment variables): environment variables for one bot's agents, or for the other bots you
   [share them with](#used-by).
 
 The phone app has the same lists, under Settings › Vault and a bot's Info › Vault.
 
 ## Add an item {#add}
 
-1. Open Settings › Vault, or for a variable a bot's Vault, from its **Environment variables** on its Bot page.
+1. Open Settings › Vault, or for a variable a bot's Vault, from its **Environment variables** on its General page.
 2. Click **+** and pick a login, token, card, address or variable. A bot's Vault also takes a pasted `.env` file.
 3. Fill it in and save.
 

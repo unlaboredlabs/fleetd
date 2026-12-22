@@ -27,7 +27,7 @@ import { sendKept } from "./kept.ts";
 import { codes, cut } from "./serve.ts";
 import { type Held, isOpen, shareLinks, shown } from "./store.ts";
 
-const PAGE = settingsPath("Share links");
+const PAGE = settingsPath("Machines", "Share links");
 
 const off = () =>
   new ToolError("forbidden", "Share links are off in this workspace.", `An owner or admin turns them on in ${PAGE}.`);

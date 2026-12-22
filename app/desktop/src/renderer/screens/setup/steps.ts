@@ -61,9 +61,9 @@ const admin = (place: string, cloud: boolean): Place | undefined => {
   const open = (...parts: string[]) => `Open ${[adminGroup(cloud), ...parts].join(" › ")}`;
   switch (place) {
     case "claude":
-      return { label: "Open Settings › AI", screen: { id: "settings", tab: "ai" }, reveal: "ai" };
+      return { label: "Open Settings › AI & models", screen: { id: "settings", tab: "ai" }, reveal: "ai" };
     case "github":
-      return { label: open("GitHub"), screen: { id: "settings", tab: "hub.github" }, reveal: "admin.github" };
+      return { label: open("Connections", "GitHub"), screen: { id: "settings", tab: "hub.github" }, reveal: "admin.github" };
     case "machines":
       return { label: open("Machines"), screen: { id: "settings", tab: "hub.machines" } };
     case "invites":
@@ -77,9 +77,9 @@ const admin = (place: string, cloud: boolean): Place | undefined => {
 
 /** Beside the Workspace page, each person's own side of a step; 1Password is only a person's own. */
 const OWN: Readonly<Record<string, Place>> = {
-  claude: { label: "Open Accounts", screen: { id: "settings", tab: "accounts" }, reveal: "claude" },
-  github: { label: "Open Accounts", screen: { id: "settings", tab: "accounts" }, reveal: "github" },
-  onepassword: { label: "Open Accounts › 1Password", screen: { id: "settings", tab: "accounts" }, reveal: "onepassword" },
+  claude: { label: "Open Account", screen: { id: "settings", tab: "accounts" }, reveal: "claude" },
+  github: { label: "Open Account", screen: { id: "settings", tab: "accounts" }, reveal: "github" },
+  onepassword: { label: "Open Account › 1Password", screen: { id: "settings", tab: "accounts" }, reveal: "onepassword" },
 };
 
 /**

@@ -65,7 +65,7 @@ test("an OpenAI model ID tested on a person's ChatGPT sign-in: Codex Responses, 
   // The workspace's key is here too: the sign-in is what the hub asked for.
   writeFileSync(join(home, "openai-key.json"), JSON.stringify({ value: "sk-spent", endpoint: "https://api.openai.com/v1" }));
   await expect(testModel(home, "openai", "gpt-6.3-astra", undefined, fetch, PERSON)).rejects.toThrow(
-    "this machine doesn't hold that ChatGPT sign-in any more: sign in with ChatGPT again in Settings › AI",
+    "this machine doesn't hold that ChatGPT sign-in any more: sign in with ChatGPT again in Settings › AI & models on desktop or web",
   );
   const text = signin();
   keep(home, text);

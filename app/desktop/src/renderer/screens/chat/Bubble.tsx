@@ -31,7 +31,7 @@ import { toHash } from "../shell/routes";
 import { useBubbleActions } from "./actions";
 import { fmtBytes, imageFit, pngDensity } from "./attachments";
 import { FileCard } from "./blocks/FileCard";
-import { DirectSource, SenderHeader } from "./FromLabel";
+import { DirectSource, fromOf, SenderHeader } from "./FromLabel";
 import { ImageViewerContext, useOpenImage } from "./viewing";
 import { Block } from "./blocks/Block";
 import { answersOf, bubblesOf, isWide, quoteOf, unshownOnly, type Bubble } from "./bubbles";
@@ -42,6 +42,7 @@ import { Picture } from "./picture";
 import { plainText } from "./plain";
 import { useLooked } from "./looked";
 import { foldImages, sentStrip, STRIP_BOX, type Shot } from "./shots";
+import { BotRelayWaiting } from "./RelayLabel";
 import { markOf, useShown } from "./shown";
 import type { ProjectRef } from "./slots";
 import { Message } from "./text";
@@ -402,7 +403,7 @@ export const MessageView = memo(function MessageView({ row: r, project, mineLate
           data-author={i.author}
           data-glide="row"
         >
-          <Suspense fallback={null}>
+          <Suspense fallback={<BotRelayWaiting {...fromOf(i.message)} />}>
             <BotRelayView row={r} project={projectRef} enter={quote} copyText={fullText}>
               {lines.map(({ bubble: b, strip }) => (
                 <div key={b.key} className={s.relayPart}>

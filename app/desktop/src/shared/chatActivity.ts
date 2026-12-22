@@ -31,6 +31,11 @@ export function isChatVisible(m: Pick<ChatMessage, "author" | "item" | "vaultImp
   return true;
 }
 
+/** Whether a message asks the person something that has not ended: it waits on them, or runs what they approved. */
+export function isPendingRequest(m: Pick<ChatMessage, "item" | "vaultImport">): boolean {
+  return m.item?.state === "open" || m.item?.state === "approved" || m.vaultImport?.state === "open";
+}
+
 const ms = (at: string | undefined): number | undefined => {
   if (at === undefined) return undefined;
   const t = Date.parse(at);

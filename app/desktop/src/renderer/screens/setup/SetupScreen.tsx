@@ -12,8 +12,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import type { SetupListOutput, SetupNeed, SetupStatus } from "../../../shared/contracts";
 import { lacksTool } from "../../src/data/errors";
 import { CallError, callKey } from "../../src/data/queries";
-import { settingsPath } from "../../../shared/settingsPages";
-import { useCloudTeam, useDataLayer, useHub, useToolQuery } from "../../src/data/react";
+import { useDataLayer, useHub, useToolQuery } from "../../src/data/react";
 import { Button, Text, cx } from "../../ui";
 import { useHubRole, useServes } from "../admin/role";
 import { errorText, useRefetch } from "../settings/hub";
@@ -455,7 +454,6 @@ function StepSummary({ title, items }: { title?: string; items: ReadonlyArray<It
 
 /** The end: the guide's steps and where they stand; what waits for later stays under the guide's More. */
 function Done({ steps }: { steps: ReadonlyArray<SetupStep> }) {
-  const cloud = useCloudTeam();
   const { main } = useItems(steps);
   const left = requiredLeft(steps);
   const bot = main.find((it) => it.id === REPO)?.status === "done";
@@ -467,7 +465,7 @@ function Done({ steps }: { steps: ReadonlyArray<SetupStep> }) {
         </Text>
         <Text as="p" tone="quiet">
           {left === 0
-            ? `${bot ? "Say hi to your bot." : "Add a bot and say hi."} The rest waits under More in ${settingsPath(cloud, "Setup guide")}.`
+            ? `${bot ? "Say hi to your bot." : "Add a bot and say hi."} The rest waits under More in Settings › Setup guide.`
             : leftLine(left)}
         </Text>
         <StepSummary items={main} />
