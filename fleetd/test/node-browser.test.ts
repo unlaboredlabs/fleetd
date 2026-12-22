@@ -205,33 +205,29 @@ test("the agent selects an older tab and takeover shows, records and clicks that
   expect(session.page()?.[0]).toBe("P1");
 });
 
-test("during takeover an idle popup stays behind the person's tab", async () => {
+test("takeover follows a timed popup from the viewed page but leaves unrelated tabs behind", async () => {
   const browser = fakeBrowser([site]);
   const session = new Session("screen", "thread", new Cdp(browser));
   cleanups.push(() => session.end());
   await session.start();
   session.setControl("human");
-  browser.emit("Page.frameStartedLoading", { frameId: "P1" }, "broker-s");
-  browser.emit("Page.frameStoppedLoading", { frameId: "P1" }, "broker-s");
-  browser.emit("Page.windowOpen", { userGesture: false }, "broker-s");
-  browser.emit("Target.targetCreated", { targetInfo: { ...second, openerId: "P1" } });
+  browser.emit("Target.targetCreated", { targetInfo: second });
   await Bun.sleep(0);
   expect(session.page()?.[0]).toBe("P1");
   browser.emit("Target.targetInfoChanged", { targetInfo: intercept });
   browser.emit("Target.targetInfoChanged", { targetInfo: second });
   expect(session.page()?.[0]).toBe("P1");
-  browser.emit("Page.windowOpen", { userGesture: true }, "broker-s");
-  browser.emit("Target.targetCreated", { targetInfo: { ...second, targetId: "clicked", openerId: "P1" } });
+  browser.emit("Target.targetCreated", { targetInfo: { ...second, targetId: "timed", openerId: "P1" } });
   await Bun.sleep(0);
-  expect(session.page()?.[0]).toBe("clicked");
-  browser.emit("Target.targetDestroyed", { targetId: "clicked" });
+  expect(session.page()?.[0]).toBe("timed");
+  browser.emit("Target.targetDestroyed", { targetId: "timed" });
   expect(session.page()?.[0]).toBe("P1");
   browser.emit("Target.targetDestroyed", { targetId: "P1" });
   expect(session.page()?.[0]).toBe("P2");
 });
 
 const fullChrome = chrome ?? Bun.which("google-chrome");
-test.skipIf(!fullChrome || fullChrome.includes("headless-shell"))("takeover follows sign-in tabs and popups from the page, an embedded button and a login page loading", async () => {
+test.skipIf(!fullChrome || fullChrome.includes("headless-shell"))("takeover follows sign-in popups from the viewed tab and returns to each opener", async () => {
   const home = tempHome();
   cleanups.push(home.done);
   const browser = await launch(fullChrome!, home.dir, false, undefined, ["--host-resolver-rules=MAP *.test 127.0.0.1", "--no-proxy-server"]);
@@ -243,22 +239,26 @@ test.skipIf(!fullChrome || fullChrome.includes("headless-shell"))("takeover foll
     port: 0,
     fetch(req) {
       const { pathname, port } = new URL(req.url);
+      // Let Chrome acknowledge the click before closing its DevTools session.
+      const finish = `<button onclick="requestAnimationFrame(() => window.close())">Finish sign-in</button>`;
       const signIn = `<button onclick="window.open('/popup','signin','popup,width=410,height=480')">Sign in in a window</button>`;
       const body = pathname === "/"
-        ? `<a href="/tab" target="_blank">Sign in in a tab</a>
+        ? `<a href="/tab" target="_blank" rel="noopener">Sign in in a tab</a>
            ${signIn}
            <iframe style="display:block;height:100px" src="http://widget.test:${port}/button"></iframe>
+           <a href="/login" target="_blank">Sign in in another tab</a>
+           <button onclick="const w=window.open('about:blank'); w.document.body.innerHTML='<a href=/popup>Continue</a>'">Open blank</button>
            <a href="/login">Continue</a>`
         : pathname === "/button" ? signIn
-        : pathname === "/login" ? `<body onload="window.open('/oauth')">Authorizing</body>`
-        : `<button onclick="window.close()">Finish sign-in</button>`;
+        : pathname === "/login" ? `<body onload="window.open('/oauth')">${finish}</body>`
+        : finish;
       return new Response(`<style>button,a { display:block; width:100%; height:100px }</style>${body}`, { headers: { "content-type": "text/html" } });
     },
   });
   cleanups.push(() => void site.stop(true));
   await session.start();
   session.setControl("human");
-  const opener = session.page()![0];
+  const [opener, original] = session.page()!;
   const windowOf = async (targetId: string) => (await browser.cdp.call(undefined, "Browser.getWindowForTarget", { targetId })).windowId;
   const parentWindow = await windowOf(opener);
   const shop = `http://shop.test:${site.port}/`;
@@ -289,8 +289,31 @@ test.skipIf(!fullChrome || fullChrome.includes("headless-shell"))("takeover foll
     await clickTo(20, "/");
     expect(session.page()?.[0]).toBe(opener);
   }
-  // This navigation opens authorization on load, after the click's user gesture is gone.
+  // The new tab may already be loading when the broker attaches to it.
   await clickTo(350, "/oauth");
+  await clickTo(20, "/login");
+  expect(session.page()?.[0]).not.toBe(opener);
+  await clickTo(20, "/");
+  expect(session.page()?.[0]).toBe(opener);
+  await clickTo(450, "about:blank");
+  const blank = session.page()![0];
+  await clickTo(15, "/popup");
+  expect(session.page()?.[0]).toBe(blank);
+  // The original tab can still open windows while the person is in the new tab.
+  const opened = Promise.withResolvers<string>();
+  const off = browser.cdp.events((e) => {
+    if (e.method !== "Target.targetInfoChanged") return;
+    const info = e.params.targetInfo as { url: string; openerId: string };
+    if (info.url === shop + "background") opened.resolve(info.openerId);
+  });
+  await browser.cdp.call(original, "Runtime.evaluate", { expression: "window.open('/background')" });
+  expect(await by(opened.promise, Date.now() + 5000, "background popup")).toBe(opener);
+  off();
+  expect(session.ownPages().some(([, url]) => url === shop + "background")).toBe(true);
+  expect(session.page()?.[0]).toBe(blank);
+  await clickTo(20, "/");
+  // The same login page can also open authorization in the original tab.
+  await clickTo(550, "/oauth");
   expect(session.page()?.[0]).not.toBe(opener);
   await clickTo(20, "/login");
   expect(session.page()?.[0]).toBe(opener);

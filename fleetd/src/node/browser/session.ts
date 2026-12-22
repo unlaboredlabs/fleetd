@@ -80,9 +80,6 @@ export class Session implements GuardSession {
   /** Pages open, most recently used last: the target and the broker's own session on it. Keep even browser windows, which can navigate to a site. */
   private readonly pages: [target: string, session: string][] = [];
   private readonly urls = new Map<string, string>();
-  /** A sign-in popup can come from a click inside a frame or from the login page as it loads. */
-  private gestureOpener: string | undefined;
-  private loadingPage: string | undefined;
   private pageChoice = 0;
   private watcher: Watcher | undefined;
   private seq = 0;
@@ -262,7 +259,8 @@ export class Session implements GuardSession {
     if (!session || !this.urls.has(target)) return;
     const current = this.page();
     const before = current?.[1];
-    // An attach may finish after the agent has switched back, or after a person took control.
+    // During takeover follow only windows opened by the viewed page, including sign-in popups opened on load.
+    // An agent may also have selected a different tab while this one was attaching.
     if (current && (choice !== this.pageChoice || (this.controlNow === "human" && current[0] !== opener))) {
       this.pages.unshift([target, session]);
     } else this.pages.push([target, session]);
@@ -501,7 +499,6 @@ export class Session implements GuardSession {
   setControl(control: BrowserControl): void {
     this.touched = Date.now();
     this.controlNow = control;
-    this.gestureOpener = undefined;
   }
 
   sealed(): boolean {
@@ -739,18 +736,6 @@ export class Session implements GuardSession {
       case "Browser.downloadProgress":
         if (this.downloads?.progress(e.params)) this.onDownload?.();
         return;
-      case "Page.frameStartedLoading": {
-        const current = this.page();
-        if (current && e.sessionId === current[1] && e.params.frameId === current[0]) this.loadingPage = current[0];
-        return;
-      }
-      case "Page.frameStoppedLoading":
-        if (e.params.frameId === this.loadingPage) this.loadingPage = undefined;
-        return;
-      case "Page.windowOpen":
-        // Cross-site frames report the gesture on their own session. Chrome names the top-level opener on creation.
-        if (this.controlNow === "human") this.gestureOpener = e.params.userGesture === true ? this.page()?.[0] : undefined;
-        return;
       case "Target.targetInfoChanged": {
         const info = e.params.targetInfo as { targetId?: string; url?: string };
         if (info.targetId && info.url !== undefined) {
@@ -776,10 +761,8 @@ export class Session implements GuardSession {
       case "Target.targetCreated": {
         const info = e.params.targetInfo as { targetId: string; type: string; url?: string; openerId?: string };
         if (info.type !== "page") return;
-        const opener = info.openerId === this.gestureOpener || info.openerId === this.loadingPage ? info.openerId : undefined;
-        this.gestureOpener = undefined;
         this.urls.set(info.targetId, info.url ?? "");
-        await this.attachPage(info.targetId, true, opener);
+        await this.attachPage(info.targetId, true, info.openerId);
         return;
       }
       case "Target.targetDestroyed":
