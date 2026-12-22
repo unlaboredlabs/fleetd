@@ -629,12 +629,12 @@ type Job = { cwd?: string; command: string; taskRefs?: string[]; cleanup?: boole
 /** What a job's `<n>.json` beside its log keeps for the next node (`adoptJobs`). */
 type JobRecord = { cwd?: string; command: string; taskRefs?: string[]; cleanup?: boolean; background: boolean; startedMs: number; pid: number; project: string; waits?: boolean };
 
-/** What a running job's build noted since it started (disk.ts `noteWaiting`). */
-function noted(entry: Job): Partial<JobRecord> {
+/** Whether a build in this job waits for its turn or for room (disk.ts `noteWaiting`). */
+function waits(entry: Job): boolean {
   try {
-    return JSON.parse(readFileSync(`${entry.log.slice(0, -4)}.json`, "utf8")) as JobRecord;
+    return (JSON.parse(readFileSync(`${entry.log.slice(0, -4)}.json`, "utf8")) as JobRecord).waits === true;
   } catch {
-    return {};
+    return false;
   }
 }
 
@@ -1066,16 +1066,15 @@ export class Host {
     if (!this.stopped) this.finish(agent, entry);
   }
 
-  /** A foreground job its agent stopped following ends, unless a build in it had to wait: its agent's command may have
-   * ended first. While the Mac's link is down no one can follow it: that time doesn't count. */
+  /** A foreground job its agent stopped following ends. While the Mac's link is down no one can follow it, and while its
+   * build waits its agent's command may have ended: that time doesn't count. */
   private async endUnfollowed(agent: string, job: number): Promise<void> {
     for (;;) {
       const j = this.jobs.get(agent)?.jobs.get(job);
       if (this.stopped || !j || j.exit !== undefined) return;
-      if (!this.linked()) j.followed = Date.now();
+      if (!this.linked() || waits(j)) j.followed = Date.now();
       const left = this.foregroundIdle - (Date.now() - j.followed);
       if (left <= 0) {
-        if ((j.background = noted(j).background === true)) return;
         this.kill(agent, job);
         return;
       }
@@ -1246,10 +1245,9 @@ export class Host {
    * Still short of the `need` a build has, quiet tasks' build output goes (output.ts), longest unused first, until a
    * build fits: a task's folder stays until its order lets it end, often hours after its last build (Dec 22: tasks'
    * folders held 23 GB while builds were refused at 22.6 GB free). Never a task's with a step, job, simulator or
-   * phone, one a running job names, one with a file open in it, or one a step used within ENDED_QUIET: that output is
-   * `kept`, but for a task whose own build only waits for room, which can't free its output meanwhile.
+   * phone, one a running job names, one with a file open in it, or one a step used within ENDED_QUIET.
    */
-  private async freeOutput(now: number, need: number, kept?: string[]): Promise<string[]> {
+  private async freeOutput(now: number, need: number): Promise<string[]> {
     if (!this.cacheHome || this.free() >= need || !existsSync(this.root)) return [];
     const tasks = readdirSync(this.root)
       .filter((name) => TASK_ID.test(name))
@@ -1261,14 +1259,9 @@ export class Host {
       const dir = join(this.root, name);
       const quiet = () => (usedAt(dir) ?? now) <= now - ENDED_QUIET && !this.inUse(name);
       try {
-        const mayGo = quiet() && ![...this.protectedDerivedData(new Set([name]))].some((path) => path.startsWith(`${dir}/`));
-        if (!mayGo && (!kept || this.waiting(name))) continue;
+        if (!quiet() || [...this.protectedDerivedData(new Set([name]))].some((path) => path.startsWith(`${dir}/`))) continue;
         const paths = await outputOf(dir);
-        if (!paths.length) continue;
-        if (!mayGo || !(await this.unusedDuringJobs(name, dir)) || !quiet()) {
-          kept?.push(...paths.map((path) => join(dir, path)));
-          continue;
-        }
+        if (!paths.length || !(await this.unusedDuringJobs(name, dir)) || !quiet()) continue;
         const marker = join(dir, OUTPUT_FREED);
         const freed = new Set(existsSync(marker) ? readFileSync(marker, "utf8").trim().split("\n") : []);
         for (const path of paths) {
@@ -1291,12 +1284,6 @@ export class Host {
   /** Whether agent `name` has a job running. */
   private running(name: string): boolean {
     return [...(this.jobs.get(name)?.jobs.values() ?? [])].some((job) => job.exit === undefined);
-  }
-
-  /** Whether all agent `name` runs is a build waiting for its turn or for room. */
-  private waiting(name: string): boolean {
-    const running = [...(this.jobs.get(name)?.jobs.values() ?? [])].filter((job) => job.exit === undefined);
-    return running.length > 0 && running.every((job) => noted(job).waits === true);
   }
 
   /** Ends an ended task's leftover jobs (a server it started and never stopped) and waits for them; false if one
@@ -1418,8 +1405,8 @@ export class Host {
 
   /** The Mac's upkeep: old non-task sessions and builds in Xcode's own DerivedData go, then rebuildable caches
    * and idle non-task sessions while the disk is short of LOW_FREE. What went, by name. One runs at a time:
-   * a caller while it runs gets its answer. `kept` collects what could go but is in use or was lately. */
-  private housekeepWithBytes(now = Date.now(), need = BUILD_ROOM, kept?: string[]): Promise<{ gone: string[]; freedBytes: number }> {
+   * a caller while it runs gets its answer. */
+  private housekeepWithBytes(now = Date.now(), need = BUILD_ROOM): Promise<{ gone: string[]; freedBytes: number }> {
     this.keeping ??= inTurn(this.cacheTurns, "shared", async () => {
       const before = this.free();
       const busy = this.busy();
@@ -1442,9 +1429,8 @@ export class Host {
           busyJobs,
           openFiles: () => this.listOpenFiles(),
           buildRoom: need,
-          kept,
         })),
-        ...(await this.freeOutput(now, need, kept)),
+        ...(await this.freeOutput(now, need)),
       );
       const after = this.free();
       // Measuring takes a while on a full disk: the steps waiting on this sweep don't wait for it too.
@@ -1496,7 +1482,16 @@ export class Host {
     for (const [path, label] of this.extraHolders ?? []) named.set(path, label);
     const paths = [...named.keys()].filter((p) => existsSync(p));
     if (!paths.length) return undefined;
-    const sizes = [...(await diskUse(paths))].map(([path, bytes]) => ({ label: named.get(path)!, bytes }));
+    // Some files du can't read (a simulator's own) only make it complain: what it could count still counts.
+    const child = Bun.spawn(["du", "-sk", ...paths], { stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout: 120_000 });
+    const out = await new Response(child.stdout).text().catch(() => "");
+    await child.exited;
+    const sizes: { label: string; bytes: number }[] = [];
+    for (const row of out.split("\n")) {
+      const m = /^(\d+)\t(.+)$/.exec(row);
+      const label = m && named.get(m[2]!);
+      if (m && label) sizes.push({ label, bytes: Number(m[1]) * 1024 });
+    }
     const top = sizes.filter((s) => s.bytes >= this.holderMin).sort((a, b) => b.bytes - a.bytes).slice(0, 6);
     if (!top.length) return undefined;
     return `What holds the space: ${top.map((s) => `${s.label} ${gb(s.bytes)}`).join(", ")}.`;
@@ -1512,17 +1507,10 @@ export class Host {
     return this.housekeepWithBytes(now).then((r) => r.gone);
   }
 
-  /** A sweep of its own for a build that needs `need` bytes free, not one already under way for less. Whether room may
-   * still come: what it kept because it is in use, or was lately, is enough. */
-  async makeRoom(need: number): Promise<boolean> {
-    while (this.keeping) await this.keeping.catch(() => undefined);
-    const kept: string[] = [];
-    await this.housekeepWithBytes(Date.now(), need, kept);
-    const missing = need - this.free();
-    if (missing <= 0 || this.ready.size || this.desktops.size) return true;
-    if (!kept.length) return false;
-    const sizes = await diskUse(kept);
-    return sizes.size === 0 || [...sizes.values()].reduce((sum, bytes) => sum + bytes, 0) >= missing;
+  /** A sweep of its own for a build that needs `need` bytes free, not one already under way for less. */
+  async makeRoom(need: number): Promise<void> {
+    await this.keeping?.catch(() => undefined);
+    await this.housekeepWithBytes(Date.now(), need);
   }
 
   holdDesktop(id: string): Promise<void> {
@@ -1897,23 +1885,7 @@ export type RelieveOptions = {
   openFiles?: () => Promise<string | undefined>;
   /** Free space the next build needs, what others reserved included (BUILD_ROOM with none). */
   buildRoom?: number;
-  /** Gets each shared cache or build kept only because it is in use, or was lately. */
-  kept?: string[];
 };
-
-/** The bytes `paths` hold; what `du` can't say is left out. */
-async function diskUse(paths: string[]): Promise<Map<string, number>> {
-  // Some files du can't read (a simulator's own) only make it complain: what it could count still counts.
-  const child = Bun.spawn(["du", "-sk", ...paths], { stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout: 120_000 });
-  const out = await new Response(child.stdout).text().catch(() => "");
-  await child.exited;
-  const sizes = new Map<string, number>();
-  for (const row of out.split("\n")) {
-    const m = /^(\d+)\t(.+)$/.exec(row);
-    if (m) sizes.set(m[2]!, Number(m[1]) * 1024);
-  }
-  return sizes;
-}
 
 /** When anything was last written in `dir` or its direct entries; 0 when it can't be read. */
 async function writtenAt(dir: string): Promise<number> {
@@ -1958,9 +1930,8 @@ export async function relieve(
   /** Whether shared `path` may go now: always with no job running (`held`: and no simulator held); else only with no
    * file in it open (an unreadable list keeps it) and nothing written to it lately. */
   const unused = async (path: string, written?: number, held = false): Promise<boolean> => {
-    if ((!jobsBusy && !(held && busy.size)) || (await closed(path, written))) return true;
-    if (opts.kept && !opts.kept.includes(path)) opts.kept.push(path);
-    return false;
+    if (!jobsBusy && !(held && busy.size)) return true;
+    return closed(path, written);
   };
   /** Whether no file in `path` is open (an unreadable list keeps it) and nothing was written to it lately. */
   const closed = async (path: string, written?: number): Promise<boolean> => {

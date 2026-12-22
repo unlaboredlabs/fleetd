@@ -29,7 +29,7 @@ import { pinSelf } from "../self_exe.ts";
 import { homeDir } from "../util.ts";
 import { writeActivity, type Activity } from "./activity.ts";
 import { type MacCall, MacClient, worktreeOf } from "./client.ts";
-import { answerAsk, BUILD_ROOM, forgetAsk, holdersPath, reservedBytes, reserveMacBoot } from "./disk.ts";
+import { answerAsk, BUILD_ROOM, holdersPath, reservedBytes, reserveMacBoot } from "./disk.ts";
 import { FLOOR, Host, LOW_FREE, pruneTaskSimulators, pruneUnavailableSims } from "./host.ts";
 import { macBuilds } from "./protocol.ts";
 import { memTotal } from "../build_slots.ts";
@@ -379,7 +379,8 @@ function startHousekeeping(node: Node, h: Host, macScreen = true): void {
   };
   const ask = () =>
     void answerAsk(node.home, () => h.makeRoom(BUILD_ROOM + reservedBytes(node.home))).catch((e: unknown) => console.warn(`${new Date().toISOString()} WARN the Mac made no room for a build {"error":${JSON.stringify(String(e))}}`));
-  forgetAsk(node.home);
+  // A node that stopped mid-sweep left its answer unfinished.
+  rmSync(join(node.home, "mac", "room-asked"), { force: true });
   let last: Activity | undefined;
   const write = () => (last = writeActivity(node.home, h.activity(), last));
   clean();
