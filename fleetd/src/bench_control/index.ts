@@ -12,9 +12,9 @@ import { systemClock } from "../shared/clock.ts";
 import type { Change } from "../shared/contracts.ts";
 import { assignment, authentic, Authority, clockSkewMs, privateObserver, type Approval, type Enrollment, type ObservationTLS,
   type Observer } from "./authority.ts";
-import { snapshot, uuid, type Callback } from "./gate.ts";
+import { Refused, snapshot, uuid, type Callback } from "./gate.ts";
 import { checking, Refusal } from "./refusal.ts";
-import { Scheduler } from "./scheduler.ts";
+import { Ended, Scheduler } from "./scheduler.ts";
 import { assertScope, type Open } from "./scope.ts";
 
 type Config = {
@@ -88,10 +88,10 @@ export class Controller {
     this.scratch = join(hub.config.home, "scratch");
     mkdirSync(this.scratch, { mode: 0o700 });
     hub.db.conn.exec("PRAGMA synchronous=FULL; CREATE TABLE bench_consumed (id TEXT PRIMARY KEY) STRICT");
-    this.deadline = setTimeout(this.cancel, Math.min(2147483647, expires - hub.clock.now()));
+    this.deadline = setTimeout(() => this.stop("deadline"), Math.min(2147483647, expires - hub.clock.now()));
     const node = link(hub);
-    node.onLinked(connection => void this.connected(connection).catch(this.cancel));
-    node.onUnlinked((_, id) => { if (id === this.runLink && this.phase !== "closed") this.cancel(); });
+    node.onLinked(connection => void this.connected(connection).catch(() => this.stop("node_refused")));
+    node.onUnlinked((_, id) => { if (id === this.runLink) this.stop("node_unlinked"); });
   }
 
   private consume = (id: string) => {
@@ -108,18 +108,21 @@ export class Controller {
     this.hub.shutdown.abort();
     this.joined.resolve();
     this.linked.resolve();
-    this.scheduler?.gate?.finished.resolve();
     this.done.resolve(undefined);
     void link(this.hub).stop(0);
   }
 
   get successful() { return this.released !== undefined; }
 
-  cancel = () => {
+  cancel = () => this.stop("cancelled");
+
+  /** Ends the attempt. `code` says why in the log, once there is an attempt to end. */
+  private stop(code: string) {
     if (this.phase === "closed") return;
+    if (this.scheduler) this.log(`controller stopped: ${code}`);
     this.close();
     this.authority?.scope.supervisor.cancel?.();
-  };
+  }
 
   private async connected({ machineId, linkId, hello }: Linked) {
     const authority = this.authority!;
@@ -201,11 +204,11 @@ export class Controller {
     if (!(remaining > 0 && remaining < 2147483647)) throw new Refusal("deadline_too_close");
     await checking("already_used", () => this.consume("bootstrap"));
     clearTimeout(this.deadline);
-    this.deadline = setTimeout(this.cancel, remaining);
+    this.deadline = setTimeout(() => this.stop("deadline"), remaining);
     const authority = await checking("scope_connection", async () => {
       const scope = await this.open(structuredClone(identity), this.hub.shutdown.signal);
       if (this.hub.shutdown.signal.aborted) { scope.supervisor.cancel(); throw new Error("Expired trial"); }
-      this.authority = new Authority(this.hub, enrollment, scope, this.observe, this.cancel);
+      this.authority = new Authority(this.hub, enrollment, scope, this.observe, () => this.stop("scope_lost"));
       assertScope(scope, identity);
       return this.authority;
     });
@@ -277,7 +280,13 @@ export class Controller {
       check(op === "stage" || state === "running");
       const intent = await authority.record("callbackIntent", { op, requestId, requestSha256: privateHash(callback.request),
         ...(callback.proof ? { proofSha256: privateHash(callback.proof), packSha256: callback.pack?.sha256 } : {}) });
-      const output = await this.execute(op, callback);
+      const output = await this.execute(op, callback).catch(async error => {
+        if (error instanceof Refused) {
+          this.log(`${op} refused`);
+          await authority.record("callbackRefused", { intent });
+        }
+        throw error;
+      });
       await authority.record("callbackResult", { intent, resultSha256: privateHash(output.result),
         ...("pack" in output && output.pack ? { packSha256: output.pack.sha256 } : {}) });
       if (op === "revision") this.scheduler!.gate!.acknowledged();
@@ -286,7 +295,7 @@ export class Controller {
           authority.live();
           this.phase = "fenced";
           this.done.resolve(change);
-        }).catch(this.cancel);
+        }).catch(error => this.stop(error instanceof Ended ? error.code : "trial_failed"));
       }
       return response({ ...echo, ...output });
     } finally { this.busy = false; }
@@ -303,7 +312,8 @@ export class Controller {
       this.phase = "opening";
       this.enrolling = true;
     }
-    request.signal.addEventListener("abort", this.cancel, { once: true });
+    const left = () => this.stop("client_disconnected");
+    request.signal.addEventListener("abort", left, { once: true });
     try {
       const input = await checking("body", () => { request.signal.throwIfAborted(); return body(request); });
       if (!enrolling) return await this.controlRequest(input);
@@ -311,9 +321,10 @@ export class Controller {
       this.enrolling = false;
       return issued;
     } catch (error) {
-      this.cancel();
+      if (error instanceof Refused && !enrolling) return denied();
+      this.stop("request_refused");
       return enrolling && error instanceof Refusal ? this.refused(error) : denied();
-    } finally { request.signal.removeEventListener("abort", this.cancel); }
+    } finally { request.signal.removeEventListener("abort", left); }
   }
 
   async retired() {

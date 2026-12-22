@@ -41,6 +41,9 @@ test("sending, inviting, sharing and deleting ask; reading and the person's own 
 });
 
 test("a mail goes out with only the fields named, one line each where Gmail takes one", () => {
+  expect(sent("gmail_draft", { thread_id: "t1", to: ["a@example.com"], body: "One\nTwo" })).toEqual({
+    slug: "CREATE_EMAIL_DRAFT", thread_id: "t1", recipient_email: "a@example.com", body: "One\nTwo", is_html: false,
+  });
   expect(sent("gmail_send", { to: ["a@example.com", "b@example.com"], cc: null, subject: "Hi", body: "One\nTwo" })).toEqual({
     slug: "SEND_EMAIL", recipient_email: "a@example.com", extra_recipients: ["b@example.com"], subject: "Hi", body: "One\nTwo", is_html: false,
   });
@@ -50,6 +53,44 @@ test("a mail goes out with only the fields named, one line each where Gmail take
   expect(refused("gmail_send", { to: [], subject: "Hi", body: "x" })).toBe("to is empty.");
   expect(refused("gmail_send", { to: ["a@example.com"], body: "x" })).toBe("subject is missing: Its subject.");
   expect(refused("gmail_send", { to: ["a@example.com"], subject: "Hi", body: "x", from_email: "z@example.com" })).toBe('There is no argument "from_email".');
+});
+
+test("thread and search read Composio's HTML draft and sent reply without the trailing quote", () => {
+  const quote = '<div class="gmail_quote">\n<div class="gmail_attr">On Tuesday, Ann &lt;<a href="mailto:a@example.com">Ann</a>&gt; wrote:<br></div>\n'
+    + '<blockquote class="gmail_quote" style="margin:0"><div dir="ltr">Earlier mail<br/></div></blockquote>\n</div>';
+  const plain = 'Keep <br> &lt; and <div class="gmail_quote">example</div>';
+  const below = "See below" + quote + "\nMy answer is below.";
+  const messages = [
+    { labelIds: ["DRAFT"], messageText: "One<br/>1 &lt; 2 &amp; &lt;b&gt;not bold&lt;/b&gt;.<br/><br/>Four.\n" + quote },
+    { labelIds: ["SENT"], messageText: "One<br>1 < 2 & 3 > 2.<br><br>Four.\n" + quote.replaceAll("\n", "") },
+    { messageText: "Answers below:" + quote + "Friday at noon." + quote },
+    { messageText: plain }, { messageText: below },
+  ];
+  for (const name of ["gmail_thread", "gmail_search"]) {
+    expect(JSON.parse(googleResult(name, { messages })).mails).toEqual([
+      { labels: ["DRAFT"], text: "One\n1 < 2 & <b>not bold</b>.\n\nFour." },
+      { labels: ["SENT"], text: "One\n1 < 2 & 3 > 2.\n\nFour." },
+      { text: "Answers below:\nFriday at noon." },
+      { text: plain }, { text: below },
+    ]);
+  }
+});
+
+test("literal tags and entities in new mail and replies are escaped once, with line breaks kept", () => {
+  const mail = { to: ["a@example.com"], body: "1 < 2 & 3\r\n\n  <b>Hi</b> &lt;\rIt's \"<br>\"" };
+  const html = '<div style="white-space:pre-wrap">1 &lt; 2 &amp; 3<br><br>  &lt;b&gt;Hi&lt;/b&gt; &amp;lt;<br>It&#x27;s &quot;&lt;br&gt;&quot;</div>';
+  const args = { recipient_email: "a@example.com", is_html: true };
+  const reply = { ...mail, thread_id: "t1" };
+  const draft = { slug: "CREATE_EMAIL_DRAFT", ...args, thread_id: "t1", body: html };
+  expect(sent("gmail_draft", reply)).toEqual(draft);
+  // A subject would start a new thread even with thread_id.
+  expect(sent("gmail_draft", { ...reply, subject: "Re: Hi" })).toEqual(draft);
+  expect(sent("gmail_reply", reply)).toEqual({ slug: "REPLY_TO_THREAD", ...args, thread_id: "t1", message_body: html });
+  expect(sent("gmail_draft", { ...mail, subject: "Hi" })).toEqual({ slug: "CREATE_EMAIL_DRAFT", ...args, subject: "Hi", body: html });
+  expect(sent("gmail_send", { ...mail, subject: "Hi" })).toEqual({ slug: "SEND_EMAIL", ...args, subject: "Hi", body: html });
+  expect(JSON.parse(googleResult("gmail_thread", { messages: [{ messageText: html }] })).mails).toEqual([
+    { text: "1 < 2 & 3\n\n  <b>Hi</b> &lt;\nIt's \"<br>\"" },
+  ]);
 });
 
 test("an event keeps its own time zone, whole days, and mails only guests", () => {

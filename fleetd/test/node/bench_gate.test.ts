@@ -3,9 +3,10 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { createServer } from "node:net";
 import { createInterface } from "node:readline";
 import { join } from "node:path";
+import * as installation from "../../src/node/runner/codex_install.ts";
 import { processPlace } from "../../src/node/place/process.ts";
 import { exchange, OFFLINE, PRIVATE_GIT, type BenchConfig } from "../../src/node/sessions/bench.ts";
-import { SessionService } from "../../src/node/sessions/index.ts";
+import { type SessionConfig, SessionService } from "../../src/node/sessions/index.ts";
 import { git } from "../../src/node/worktree/index.ts";
 import { tempHome } from "../helpers.ts";
 import { gitRepo, hubCalls, sessionConfig, until } from "./session-kit.ts";
@@ -20,7 +21,7 @@ const setup = { commands: ["touch setup-ran"] };
 let clean: () => Promise<void>;
 afterEach(async () => { await clean(); });
 
-async function fixture(offline = false) {
+async function fixture(offline = false, more: Partial<SessionConfig> = {}) {
   const home = tempHome();
   const root = join(home.dir, "repo");
   gitRepo(root);
@@ -34,7 +35,7 @@ async function fixture(offline = false) {
       return event.request ? qa.verify(event) : { ok: true };
     },
   };
-  const service = await SessionService.start(sessionConfig(home.dir, { bench }));
+  const service = await SessionService.start(sessionConfig(home.dir, { bench, ...more }));
   clean = async () => { await service.stopAll(); home.done(); };
   const { ok, call } = hubCalls(() => service);
   await ok("project_upsert", { projectId: "demo", workspaceRoot: root, title: "demo" });
@@ -45,12 +46,17 @@ async function fixture(offline = false) {
 
 const protectedLaunch = { ...launch, model: "openai/gpt-6.3-astra", effort: "medium", exactModel: true };
 
-async function protectedFixture(accept: boolean) {
-  const setup = await fixture(true);
+/** Codex's note that it took a turn's input in, which it sends before it asks the model. */
+const taken = ({ clientUserMessageId }: any) => ({ type: "userMessage", id: "input", clientId: clientUserMessageId });
+
+/** `errors` are Codex's for the first turns; the turns after them complete. */
+async function protectedFixture(accept: boolean, errors: unknown[] = [], more: Partial<SessionConfig> = {}, spent = false) {
+  const setup = await fixture(true, more);
   const path = setup.bench.offlineSocket!;
   const hosts: any[] = [];
   const requests: any[] = [];
   const plans: any[] = [];
+  const threads: any[] = [];
   const server = createServer(client => {
     let dispatchId: string;
     const send = (packet: unknown) => client.write(`${JSON.stringify({ dispatchId, ...packet as object })}\n`);
@@ -65,23 +71,26 @@ async function protectedFixture(accept: boolean) {
       if (frame.plannedInput) return plans.push(frame.plannedInput);
       const { id, method, params } = frame.rpc;
       if (method === "initialize") send({ rpc: { id, result: {} } });
-      if (method === "thread/start") {
+      if (method === "thread/start" || method === "thread/resume") {
+        threads.push([method, params.threadId]);
         expect(params.config).toEqual(hosts.at(-1).config);
         send({ rpc: { id, result: { ...params, thread: { id: "thread" } } } });
       }
       if (method !== "turn/start") return;
       expect(plans[requests.length]).toEqual(params.input);
       requests.push(params);
-      const turn = { id: `turn-${requests.length}`, status: "completed", items: [{ type: "agentMessage", id: "msg", text: "settled", phase: "final_answer" }] };
+      const error = errors[requests.length - 1];
+      const turn = { id: `turn-${requests.length}`, ...(error ? { status: "failed", error } : { status: "completed" }), items: [{ type: "agentMessage", id: "msg", text: "settled", phase: "final_answer" }] };
       send({ rpc: { id, result: { turn } }, ...(accept ? { turnId: turn.id } : {}) });
-      send({ rpc: { method: "turn/completed", params: { threadId: "thread", turn } } });
+      send({ rpc: { method: "item/completed", params: { threadId: "thread", turnId: turn.id, item: taken(params) } } });
+      send({ rpc: { method: "turn/completed", params: { threadId: "thread", turn } }, ...(error && spent ? { spent } : {}) });
       client.end();
     });
   });
   await new Promise<void>(resolve => server.listen(path, resolve));
   const teardown = clean;
   clean = async () => { server.close(); await teardown(); };
-  return { ...setup, hosts, requests };
+  return { ...setup, hosts, requests, threads };
 }
 
 test("offline Bench isolates reviews and starts a fresh protected host per wake and repair with settled context", async () => {
@@ -120,6 +129,150 @@ test("offline Bench isolates reviews and starts a fresh protected host per wake 
   expect(events.filter(event => event.event === "retained")).toMatchObject([
     { runId: "repair", sessionId: "writer", dispatchId: hosts[3].dispatchId }, { runId: "check", sessionId: "review", dispatchId: hosts[2].dispatchId },
   ]);
+});
+
+/** What Codex 0.179.0 says of a turn that failed, by what the model API did. */
+const failed = {
+  "429": { message: "exceeded retry limit, last status: 429 Too Many Requests. Try again at 2026-12-22 17:18:37 UTC.",
+    codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 429 } } },
+  "503": { message: "unexpected status 503 Service Unavailable: The server is overloaded, url: http://127.0.0.1:1/v1/responses",
+    codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 503 } } },
+  "broken stream": { message: "stream disconnected before completion: stream closed before response.completed", codexErrorInfo: "other" },
+  "400": { message: JSON.stringify({ error: { message: "Invalid value: input", type: "invalid_request_error", code: "invalid_value" } }), codexErrorInfo: "other" },
+};
+type Way = keyof typeof failed;
+const latest = (service: SessionService) => service.store.session("writer")?.summary.latestRun;
+const retryItem = (service: SessionService, n: number) => service.store.item("writer", `node-retry-first-${n}`)?.kind as
+  { delayMs: number; reason: { class: string } } | undefined;
+
+/** An ordinary Codex session, its app-server a stand-in that fails its first turns with `errors`. */
+async function ordinary(errors: unknown[], more: Partial<SessionConfig> = {}) {
+  const home = tempHome();
+  const binary = join(home.dir, "codex");
+  const log = join(home.dir, "turns");
+  writeFileSync(binary, `#!${process.execPath}
+const { appendFileSync, readFileSync } = require("node:fs");
+const send = message => console.log(JSON.stringify(message));
+let text = "";
+process.stdin.on("data", chunk => {
+  text += chunk;
+  for (let end; (end = text.indexOf("\\n")) >= 0; text = text.slice(end + 1)) {
+    const { id, method, params } = JSON.parse(text.slice(0, end));
+    if (method === "initialize") send({ id, result: {} });
+    if (method === "thread/start" || method === "thread/resume") send({ id, result: { ...params, thread: { id: "thread" } } });
+    if (method !== "turn/start") continue;
+    appendFileSync(${JSON.stringify(log)}, JSON.stringify(params.input) + "\\n");
+    const n = readFileSync(${JSON.stringify(log)}, "utf8").trim().split("\\n").length;
+    const error = ${JSON.stringify(errors)}[n - 1];
+    const turn = { id: "turn-" + n, items: [{ type: "agentMessage", id: "msg", text: "settled", phase: "final_answer" }], ...(error ? { status: "failed", error } : { status: "completed" }) };
+    send({ id, result: { turn } });
+    send({ method: "item/completed", params: { threadId: "thread", turnId: turn.id, item: { type: "userMessage", id: "input", clientId: params.clientUserMessageId } } });
+    send({ method: "turn/completed", params: { threadId: "thread", turn } });
+  }
+});
+`, { mode: 0o700 });
+  const spies = [spyOn(installation, "ensureCodex").mockResolvedValue(binary), spyOn(installation, "foundCodex").mockReturnValue(binary)];
+  const root = join(home.dir, "repo");
+  gitRepo(root);
+  mkdirSync(join(home.dir, "node"), { recursive: true });
+  writeFileSync(join(home.dir, "node/openai-key.json"), JSON.stringify({ value: "dummy-workspace-key", endpoint: "http://127.0.0.1:1/v1" }), { mode: 0o600 });
+  const service = await SessionService.start(sessionConfig(home.dir, {
+    baseEnv: { HOME: home.dir, PATH: process.env.PATH ?? "/usr/bin:/bin" },
+    fleetd: [process.execPath, join(import.meta.dir, "../../src/main.ts")], ...more,
+  }));
+  clean = async () => { await service.stopAll(); for (const spy of spies) spy.mockRestore(); home.done(); };
+  service.attach(() => {});
+  const { ok } = hubCalls(() => service);
+  await ok("project_upsert", { projectId: "demo", workspaceRoot: root, title: "demo" });
+  const texts = () => existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line).at(-1).text as string) : [];
+  return { service, ok, texts, launch: { ...protectedLaunch, model: "gpt-6.3-astra", workspace: { type: "root" }, task: undefined,
+    modelAccount: { provider: "openai", account: { kind: "hub" } } } };
+}
+
+async function session(kind: string, errors: unknown[], more?: Partial<SessionConfig>) {
+  if (kind === "an ordinary") return ordinary(errors, more);
+  const { service, ok, requests } = await protectedFixture(true, errors, more);
+  return { service, ok, launch: protectedLaunch, texts: () => requests.map(request => request.input.at(-1).text as string) };
+}
+
+for (const kind of ["a private", "an ordinary"]) {
+  test.each(["503", "broken stream"] as const)(`${kind} turn that fails of a %s goes on after the node's own waits, in its words`, async way => {
+    const { service, ok, texts, launch } = await session(kind, [failed[way], failed[way]]);
+    await ok("launch", launch);
+    await until("run complete", () => latest(service)?.status === "completed");
+    expect(texts()).toEqual(["hello", "Continue where you left off.", "Continue where you left off."]);
+    expect(latest(service)?.id).toBe("first");
+    const reason = { class: way === "503" ? "overloaded" : "network" };
+    expect([1, 2].map(n => retryItem(service, n))).toMatchObject([{ delayMs: 50, reason }, { delayMs: 50, reason }]);
+  });
+
+  test(`${kind} turn that fails of a 503 first waits about 15 s`, async () => {
+    const { service, ok, launch } = await session(kind, [failed["503"]], { retryScheduleMs: undefined });
+    await ok("launch", launch);
+    const { delayMs } = await until("the node's retry", () => retryItem(service, 1));
+    expect(delayMs).toBeGreaterThanOrEqual(13_000);
+    expect(delayMs).toBeLessThanOrEqual(17_000);
+  });
+
+  test.each([["429", "rate_limit"], ["400", "other"]] as [Way, string][])(`${kind} turn that fails of a %s ends its run at once, with no reset named`, async (way, cls) => {
+    const { service, ok, texts, launch } = await session(kind, [failed[way]]);
+    await ok("launch", launch);
+    await until("run failed", () => latest(service)?.status === "failed");
+    expect(latest(service)?.failure).toMatchObject({ class: cls });
+    expect(latest(service)?.failure?.resetAt).toBeUndefined();
+    expect(retryItem(service, 1)).toBeUndefined();
+    expect(texts()).toEqual(["hello"]);
+  });
+}
+
+test("a carried-on private turn keeps its run, checkout and Codex thread, and its next wake starts afresh", async () => {
+  const { ok, done, events, hosts, requests, threads, reasons, path } = await protectedFixture(true, [failed["503"]]);
+  await ok("launch", protectedLaunch);
+  writeFileSync(join(path, "left.txt"), "by the failed turn");
+  await done();
+  const [first, second] = hosts;
+  expect(second).toMatchObject({ runId: "first", sessionId: "writer", generation: first.generation, attempt: 1 });
+  expect(second.dispatchId).not.toBe(first.dispatchId);
+  expect([first.alias, second.alias]).toEqual([null, expect.stringMatching(/^[0-9a-f-]{36}$/)]);
+  expect(threads).toEqual([["thread/start", undefined], ["thread/resume", "thread"]]);
+  expect(requests[1].input).toEqual([{ type: "text", text: "Continue where you left off.", text_elements: [] }]);
+  expect(reasons()).toEqual(["fresh", "handoff", "reuse", "handoff"]);
+  expect(readFileSync(join(path, "left.txt"), "utf8")).toBe("by the failed turn");
+  await ok("send", { sessionId: "writer", runId: "wake", text: "and now this" });
+  await until("the wake", () => requests.length === 3);
+  expect(events.filter(event => event.event === "intent").map(event => "continues" in event ? event.continues : null)).toEqual([null, first.dispatchId, null]);
+  expect(threads[2]).toEqual(["thread/start", undefined]);
+  expect(requests[2].input[0].text).toContain("hello");
+});
+
+test("a private turn that hit a limit goes on in its Codex thread once the hub sends for it", async () => {
+  const { service, ok, done, events, hosts, requests, threads } = await protectedFixture(true, [failed["429"]]);
+  await ok("launch", protectedLaunch);
+  await until("run failed", () => latest(service)?.status === "failed");
+  const text = "Continue where you left off; the usage limit has reset.";
+  await ok("send", { sessionId: "writer", runId: "second", taskAttempt: 1, text });
+  await done();
+  expect(hosts[1]).toMatchObject({ runId: "second", alias: null, generation: hosts[0].generation, attempt: 1 });
+  expect(threads[1]).toEqual(["thread/resume", "thread"]);
+  expect(requests[1].input).toEqual([{ type: "text", text, text_elements: [] }]);
+  expect(events.filter(event => event.event === "intent")[1]).toMatchObject({ continues: hosts[0].dispatchId, runId: "second" });
+});
+
+test("a private turn isn't carried on once the supervisor says the attempt's tries are spent", async () => {
+  const { service, ok, requests } = await protectedFixture(true, [failed["503"]], {}, true);
+  await ok("launch", protectedLaunch);
+  await until("run failed", () => latest(service)?.status === "failed");
+  expect(latest(service)?.failure).toMatchObject({ class: "tries_spent", apiStatus: 503 });
+  expect(requests).toHaveLength(1);
+});
+
+test("a private turn stopped while it waits to go on has no dispatch to abort", async () => {
+  const { service, ok, events } = await protectedFixture(true, [failed["503"]], { retryScheduleMs: undefined });
+  await ok("launch", protectedLaunch);
+  await until("the node's retry", () => retryItem(service, 1));
+  await ok("interrupt", { sessionId: "writer" });
+  await until("run stopped", () => latest(service)?.status === "interrupted");
+  expect(events.map(event => event.event)).not.toContain("aborted");
 });
 
 test("offline Bench disposes a kept checkout exactly once, including at shutdown", async () => {

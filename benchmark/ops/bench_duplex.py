@@ -387,7 +387,7 @@ class Bridge:
         await self._wait(lambda: len(self.window) < WINDOW)
         if not self._admitted(client):
             return
-        if len(self.streams) >= 8 or self.failures >= FAILURES:
+        if len(self.streams) >= 8 or self.spent:
             client.respond(429, 'application/json')
             client.write(h11.EndOfMessage())
             return
@@ -436,6 +436,11 @@ class Bridge:
             client.finish(data['end'])
             self.failures += client.failed or data['end'] == 'broken'
             del self.streams[number]
+
+    @property
+    def spent(self):
+        """The attempt has used up its failed tries, so no other call gets an answer."""
+        return self.failures >= FAILURES
 
     def revoke(self, session_id, dispatch_id):
         self._call(self._retire, (session_id, dispatch_id))

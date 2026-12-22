@@ -21,7 +21,7 @@ export type BenchDispatch = {
   generation: string; dispatchId: string; sessionId: string; runId: string; alias: string | null;
 };
 type Launch = { argsSha256: string; nodeConfigSha256: string; configSha256: string; listenerPort: number };
-export type BenchPin = ({ op: "launchIntent" } & Launch) | { op: "sendIntent"; inputSha256: string };
+export type BenchPin = ({ op: "launchIntent"; continues?: string } & Launch) | { op: "sendIntent"; inputSha256: string };
 export type BenchWitness = Turn & BenchDispatch & Launch & Pick<BenchAssignment, "binding" | "profile"> &
   ({ event: "turnCompleted"; writer: true; review: false; status: "completed" } |
   { event: "reviewSubmitted"; writer: false; review: true; callId: string });
@@ -51,16 +51,16 @@ export class BenchEvidence {
     const dispatch = { trialId, projectId, repoId, role, writer, review, head, treeDigest, taskId, attempt, generation, dispatchId, sessionId, runId, alias };
     const plan = this.plans.get(dispatchId);
     if (pin.op === "launchIntent") {
-      const { argsSha256, nodeConfigSha256, configSha256, listenerPort } = pin;
+      const { argsSha256, nodeConfigSha256, configSha256, listenerPort, continues } = pin;
       requireBench(!plan && trialId === this.assignment.trialId && projectId === this.assignment.project.projectId &&
         [repoId, generation, dispatchId, sessionId, runId].every(text) && (alias === null || text(alias)) &&
         ["worker", "lead", "assistant"].includes(role) && typeof writer === "boolean" && typeof review === "boolean" && !(writer && review) &&
         (taskId === null ? !writer && !review && attempt === null : text(taskId) && attempt && Number.isSafeInteger(attempt) && attempt > 0) &&
         oid(head) && [treeDigest, argsSha256, nodeConfigSha256, configSha256].every(sha) &&
-        Number.isSafeInteger(listenerPort) && listenerPort >= 0 && listenerPort <= 65535);
+        Number.isSafeInteger(listenerPort) && listenerPort >= 0 && listenerPort <= 65535 && (continues === undefined || this.plans.has(continues)));
       const launch = { argsSha256, nodeConfigSha256, configSha256, listenerPort };
       this.plans.set(dispatchId, { dispatch, launch });
-      return { dispatch, ...launch };
+      return { dispatch, ...launch, ...(continues !== undefined ? { continues } : {}) };
     }
     requireBench(pin.op === "sendIntent" && plan && !plan.joined && !plan.inputSha256 && isDeepStrictEqual(plan.dispatch, dispatch) && sha(pin.inputSha256));
     plan.inputSha256 = pin.inputSha256;

@@ -681,7 +681,12 @@ export type FailureClass =
   /** The person's own sign-in the session ran on is no longer on its machine, and the workspace's key isn't theirs to
    * go on on there (SessionLaunch.keyFallback): it goes on once a sign-in or the key is back. */
   | "signed_out"
+  /** The benchmark's runner answers no more model calls: this attempt used up its failed tries. */
+  | "tries_spent"
   | "other";
+
+/** What a node retry sends, with `--resume`, so the agent picks the turn back up. */
+export const RETRY_MESSAGE = "Continue where you left off.";
 
 export type RunFailure = {
   /** Codex retained this flagged input; a recovery note must not repeat the user's message. */
