@@ -2,8 +2,24 @@
 // on pushes to main has no CI for its PRs, and one whose files can't be told for sure is taken to have some.
 import { obj, on, parseYaml } from "./next_rules.ts";
 
-/** A PR as its workflows' triggers see it: `head` its branch, `paths` the files it changes (undefined: not read). */
-export type PrShape = { base: string; head: string; paths?: string[] };
+/** What of a PR decides whether a workflow runs on it, read from GitHub only when it does (`Reads`). */
+export type PrFacts = {
+  /** The files the PR changes. */
+  paths?: string[];
+  /** Every file that the push of its head may have changed (`headPush`): the base's too, where a rebase brought them. */
+  pushed?: string[];
+  /** The `pull_request` activities it had at this head: `opened` or `synchronize`, and what people did to it since. */
+  acts?: Set<string>;
+};
+/** A PR as its workflows' triggers see it: `head` its branch; a fact left out isn't read. */
+export type PrShape = { base: string; head: string } & PrFacts;
+/** Reads one fact of the PR; undefined when GitHub doesn't tell it for sure. */
+export type Reads = { [K in keyof PrFacts]-?: () => Promise<PrFacts[K]> };
+/**
+ * The repo's workflow files (path, text) on the PR's head and on its base; `current`: whether the head has all of the
+ * base in it, so its files are the ones GitHub reads for `pull_request`.
+ */
+export type Copies = { head: [string, string][]; base: [string, string][]; current: () => Promise<boolean> };
 
 /** Events that never start a run for a PR's commits: a schedule, a person's own act, a release, another run's end. */
 const NOT_ON_PRS = new Set([
@@ -11,10 +27,16 @@ const NOT_ON_PRS = new Set([
   "merge_group", "milestone", "page_build", "public", "pull_request_review", "pull_request_review_comment", "registry_package", "release",
   "repository_dispatch", "schedule", "status", "watch", "workflow_call", "workflow_dispatch", "workflow_run",
 ]);
+const PR_EVENTS = ["pull_request", "pull_request_target"];
 /** What happens to a PR only as it leaves the train. */
 const PR_LEAVES = ["closed", "converted_to_draft"];
-/** GitHub filters by path on a diff's first files only, so a longer one is never taken as filtered out. */
-const PATHS_MAX = 300;
+/** The activities a `pull_request` trigger with no `types` starts on. */
+const DEFAULT_TYPES = ["opened", "synchronize", "reopened"];
+/** The activities `acts` tells of: those of a new head, and those GitHub lists as the PR's events by the same name. */
+export const PR_ACTS = new Set([
+  "opened", "synchronize", "reopened", "ready_for_review", "labeled", "unlabeled", "assigned", "unassigned", "milestoned", "demilestoned",
+  "review_requested", "review_request_removed", "locked", "unlocked",
+]);
 
 /** A GitHub filter pattern (`*`, `**`, `?`, `+`, `[…]`) as a RegExp; undefined when it isn't one. */
 function pattern(glob: string): RegExp | undefined {
@@ -77,40 +99,51 @@ function leavesOutBranch(filter: Record<string, unknown>, branch: string): boole
   return list !== undefined && passes(branch, list) === true;
 }
 
-/** Whether a PR event's `paths` or `paths-ignore` leaves the PR's files out for sure; "paths" when they decide and aren't read. */
-function leavesOutPaths(filter: Record<string, unknown>, paths: string[] | undefined): boolean | "paths" {
+/**
+ * Whether an event's `paths` or `paths-ignore` leaves the files out for sure; undefined when they decide and aren't
+ * read. GitHub looks at the first 300 only: when none of them all passes, none of those does.
+ */
+function leavesOutPaths(filter: Record<string, unknown>, paths: string[] | undefined): boolean | undefined {
   const key = "paths" in filter ? "paths" : "paths-ignore";
   if (!(key in filter)) return false;
   const list = globs(filter[key]);
   if (list === undefined) return false;
-  if (paths === undefined) return "paths";
-  if (paths.length === 0 || paths.length > PATHS_MAX) return false;
-  return paths.every((p) => passes(p, list) === (key === "paths-ignore"));
+  if (paths === undefined) return undefined;
+  return paths.length > 0 && paths.every((p) => passes(p, list) === (key === "paths-ignore"));
 }
 
-/** Whether the event `name`, with its filters, starts a run for the PR's commits. */
-function starts(name: string, raw: unknown, pr: PrShape): boolean | "paths" {
+/** Whether the event `name`, with its filters, starts a run for the PR's commits; the fact that decides it when it isn't read. */
+function starts(name: string, raw: unknown, pr: PrShape): boolean | keyof PrFacts {
   if (NOT_ON_PRS.has(name)) return false;
   const filter = obj(raw) ?? {};
   if (name === "push") {
     // A push of tags alone, or of branches the PR's own isn't one of.
     const tagsOnly = ["tags", "tags-ignore"].some((k) => k in filter) && !["branches", "branches-ignore"].some((k) => k in filter);
-    return !tagsOnly && !leavesOutBranch(filter, pr.head);
+    if (tagsOnly || leavesOutBranch(filter, pr.head)) return false;
+    const out = leavesOutPaths(filter, pr.pushed);
+    return out === undefined ? "pushed" : !out;
   }
-  if (name !== "pull_request" && name !== "pull_request_target") return true;
-  const types = globs(filter.types);
-  if (types?.every((t) => PR_LEAVES.includes(t)) || leavesOutBranch(filter, pr.base)) return false;
+  if (!PR_EVENTS.includes(name)) return true;
+  if (leavesOutBranch(filter, pr.base)) return false;
+  const types = (globs(filter.types) ?? DEFAULT_TYPES).filter((t) => !PR_LEAVES.includes(t));
+  if (types.length === 0) return false;
+  // Each head comes with one of the two; another activity alone is asked about.
+  const everyHead = types.includes("opened") && types.includes("synchronize");
+  if (!everyHead && types.every((t) => PR_ACTS.has(t))) {
+    if (pr.acts === undefined) return "acts";
+    if (!types.some((t) => pr.acts!.has(t))) return false;
+  }
   const out = leavesOutPaths(filter, pr.paths);
-  return out === "paths" ? out : !out;
+  return out === undefined ? "paths" : !out;
 }
 
 /**
- * Whether any of a repo's workflow files (path, text) runs on the PR `pr`; "paths" when only the files the PR changes
- * decide it and `pr.paths` has none. No is certain: a file that doesn't parse, an event or a filter fleetd doesn't
- * know counts as one that runs.
+ * Whether any of a repo's workflow files (path, text) runs on the PR `pr`, for the events `reads` takes; the fact that
+ * decides it when `pr` has none. No is certain: a file that doesn't parse, an event or a filter fleetd doesn't know
+ * counts as one that runs.
  */
-export function runsOnPr(files: [string, string][], pr: PrShape): boolean | "paths" {
-  let out: false | "paths" = false;
+export function runsOnPr(files: [string, string][], pr: PrShape, reads: (event: string) => boolean = () => true): boolean | keyof PrFacts {
+  let out: false | keyof PrFacts = false;
   for (const [, text] of files) {
     const yaml = parseYaml(text);
     if (yaml === null) continue;
@@ -123,18 +156,32 @@ export function runsOnPr(files: [string, string][], pr: PrShape): boolean | "pat
       typeof events === "string" ? [[events, undefined]] : Array.isArray(events) ? events.map((e) => [String(e), undefined]) : obj(events) && Object.entries(obj(events)!);
     if (!list) return true;
     for (const [name, filter] of list) {
+      if (!reads(name)) continue;
       const s = starts(name, filter, pr);
       if (s === true) return true;
-      if (s === "paths") out = "paths";
+      if (s !== false) out = s;
     }
   }
   return out;
 }
 
-/** `runsOnPr`, reading the files the PR changes (`changed`) only when they decide it. */
-export async function prHasWorkflow(files: [string, string][], pr: PrShape, changed: () => Promise<{ path: string; previousPath?: string }[] | undefined>): Promise<boolean> {
-  const runs = runsOnPr(files, pr);
-  if (runs !== "paths") return runs;
-  const list = await changed();
-  return !list || runsOnPr(files, { ...pr, paths: list.flatMap((f) => (f.previousPath ? [f.path, f.previousPath] : [f.path])) }) !== false;
+/**
+ * Whether a workflow of `copies` runs on `pr`, each event by the copy GitHub reads for it: a push by the head's, a
+ * `pull_request` by the head merged into the base, a `pull_request_target` by the base's, and any other by either. Reads
+ * a fact only when it decides; one GitHub doesn't tell for sure counts as a run.
+ */
+export async function prHasWorkflow(copies: Copies, pr: PrShape, read: Reads): Promise<boolean> {
+  const shape = { ...pr };
+  const runs = async (files: [string, string][], events: (event: string) => boolean): Promise<boolean> => {
+    for (;;) {
+      const r = runsOnPr(files, shape, events);
+      if (typeof r === "boolean") return r;
+      const fact = await read[r]();
+      if (fact === undefined) return true;
+      Object.assign(shape, { [r]: fact });
+    }
+  };
+  if (await runs(copies.head, (e) => e !== "pull_request_target")) return true;
+  if (await runs(copies.base, (e) => e !== "push" && e !== "pull_request")) return true;
+  return (await runs(copies.base, (e) => e === "pull_request")) && !(await copies.current());
 }

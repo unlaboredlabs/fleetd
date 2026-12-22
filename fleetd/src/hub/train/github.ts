@@ -61,6 +61,7 @@ export type Pull = {
   /** Absent from a PR list, which has `merged_at` only. */
   merged: boolean;
   merged_at?: string | null;
+  created_at?: string | null;
   merge_commit_sha?: string | null;
   body?: string | null;
   head: PullHead;
@@ -288,6 +289,10 @@ function lastLine(stderr: string): string {
 }
 
 const short = (sha: string) => sha.slice(0, 12);
+/** The most files GitHub lists for a commit or a comparison: a list this long may be cut. */
+const LISTED_FILES = 300;
+/** The most commits of a new branch read for its files. */
+const PUSHED_COMMITS = 20;
 
 /** The repo's workflows and branch rules as adding a project reads them (projects/inspect.rs, its CI part). */
 export function ciFromAnswers(workflows: unknown, branch: unknown, rules: unknown): CiInfo {
@@ -315,6 +320,16 @@ export function ciFromAnswers(workflows: unknown, branch: unknown, rules: unknow
   return ci;
 }
 
+/** The rules that hold a merge until something no `required_status_checks` names has run on its head: an organization's required workflow, a scan. */
+const RUN_RULES = ["workflows", "code_scanning", "code_quality"];
+
+/** The workflow files switched off in the repo's Actions settings, by path, and whether a rule of the base waits for runs it doesn't name as checks. */
+export function gatesFromAnswers(workflows: unknown, rules: unknown): { disabled: string[]; ruled: boolean } {
+  const rows = (workflows as { workflows?: unknown } | null)?.workflows;
+  const disabled = (Array.isArray(rows) ? (rows as Record<string, unknown>[]) : []).filter((w) => typeof w.state === "string" && w.state.startsWith("disabled") && typeof w.path === "string").map((w) => w.path as string);
+  return { disabled, ruled: Array.isArray(rules) && rules.some((r) => RUN_RULES.includes(r?.type)) };
+}
+
 /** How GitHub merges a PR. */
 export type MergeMethod = "squash" | "rebase" | "merge";
 const METHODS: MergeMethod[] = ["squash", "rebase", "merge"];
@@ -335,8 +350,8 @@ export type BaseRules = {
   admin?: boolean;
 };
 
-/** A base's CI config and its rules. */
-export type BaseConfig = CiInfo & { rules: BaseRules };
+/** A base's CI config, its rules and its gates (`gatesFromAnswers`). */
+export type BaseConfig = CiInfo & { rules: BaseRules; disabled?: string[]; ruled?: boolean };
 
 /**
  * A base's rules from its rulesets (`rules/branches/<base>`), its classic protection (GraphQL's `branchProtectionRule`,
@@ -1111,6 +1126,48 @@ export class TrainGitHub {
     return undefined;
   }
 
+  /** The push that made `sha` the head of `branch`: when, and the head before it (undefined: it made the branch); undefined when GitHub doesn't list it. */
+  async headPush(repo: string, branch: string, sha: string): Promise<{ at: number; before?: string } | undefined> {
+    const list = await this.json<{ before?: string; after?: string; timestamp?: string }[]>("GET", `repos/${repo}/activity?ref=${encodeUrl(`refs/heads/${branch}`, false)}&per_page=100`, [], (v) => (Array.isArray(v) ? v : undefined));
+    const push = list.find((a) => String(a.after).toLowerCase() === sha);
+    const at = Date.parse(String(push?.timestamp));
+    if (!push?.before || Number.isNaN(at) || !isSha(push.before.toLowerCase())) return undefined;
+    return /^0+$/.test(push.before) ? { at } : { at, before: push.before.toLowerCase() };
+  }
+
+  /**
+   * Every file that may differ between `before` and `sha`, by what each changes from their merge base; with no `before`
+   * (`sha` made its branch), by what each commit it has over `base` changes. Undefined when GitHub may not list them all.
+   */
+  async pushedFiles(repo: string, base: string, sha: string, before?: string): Promise<string[] | undefined> {
+    const paths = [`compare/${before}...${sha}`, `compare/${sha}...${before}`];
+    if (before === undefined) {
+      const made = await this.range(repo, base, sha);
+      if (!made || made.commits.length > PUSHED_COMMITS) return undefined;
+      // A merge's own files are its first parent's side alone.
+      for (const c of made.commits) if ((await this.commit(repo, c)).parents.length !== 1) return undefined;
+      paths.splice(0, 2, ...made.commits.map((c) => `commits/${c}`));
+    }
+    const out = new Set<string>();
+    for (const path of paths) {
+      const files = await this.json<{ filename: string; previous_filename?: string }[]>("GET", `repos/${repo}/${path}`, [], (v) => (Array.isArray((v as any)?.files) ? (v as any).files : undefined));
+      if (files.length >= LISTED_FILES) return undefined;
+      for (const f of files) for (const p of [f.filename, f.previous_filename]) if (p !== undefined) out.add(p);
+    }
+    return [...out];
+  }
+
+  /** What happened to PR `n` since `sinceMs`, by GitHub's names of its events (`labeled`, `reopened`…); undefined past 3,000 of them. */
+  async pullEvents(repo: string, n: number, sinceMs: number): Promise<string[] | undefined> {
+    const out: string[] = [];
+    for (let page = 1; page <= 30; page++) {
+      const list = await this.json<{ event?: unknown; created_at?: unknown }[]>("GET", `repos/${repo}/issues/${n}/events?per_page=100&page=${page}`, [], (v) => (Array.isArray(v) ? v : undefined));
+      for (const e of list) if (!(Date.parse(String(e.created_at)) < sinceMs)) out.push(String(e.event));
+      if (list.length < 100) return out;
+    }
+    return undefined;
+  }
+
   /** The repo's open PRs that carry the label `name` (one page). */
   async labelledPulls(repo: string, name: string): Promise<number[]> {
     const issues = await this.json<{ number: number; pull_request?: unknown }[]>(
@@ -1235,6 +1292,6 @@ export class TrainGitHub {
     });
     const settings = await soft("the repo's merge methods", () => this.json("GET", `repos/${repo}`, [], obj));
     const admin = (settings as { permissions?: { admin?: unknown } } | undefined)?.permissions?.admin === true;
-    return { ...ciFromAnswers(workflows, protection, rules), rules: { ...rulesFromAnswers(rules, classic, settings), unread, upToDate: upToDateFrom(rules, classic), admin } };
+    return { ...ciFromAnswers(workflows, protection, rules), ...gatesFromAnswers(workflows, rules), rules: { ...rulesFromAnswers(rules, classic, settings), unread, upToDate: upToDateFrom(rules, classic), admin } };
   }
 }

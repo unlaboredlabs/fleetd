@@ -31,7 +31,7 @@ import { fixYourPr, type PromptsLike, SHIPPED_PROMPTS } from "./prompts.ts";
 import { ChangeRecords, DRAFT, errorText, HEAD_STATES, isDraft, type ListFilter, parsePrUrl, TERMINAL_STATES, WAIT_BACK, WAIT_BLOCKED, WAIT_CI, WAIT_OWN_RED, WAIT_PERSON, WAIT_REGEN, WAIT_SCREENS, WAIT_UNSTARTED, WAITING } from "./records.ts";
 import { conflicted, forgetRegens, REGEN_RUNNING, type Regenerate } from "./regen.ts";
 import { restack, waitingForBase } from "./restack.ts";
-import { prHasWorkflow } from "./pr_workflows.ts";
+import { type Copies, prHasWorkflow } from "./pr_workflows.ts";
 import { repoChecks, type Cached as RepoChecksCached } from "./repo_checks.ts";
 import * as reverts from "./reverts.ts";
 import {
@@ -215,6 +215,8 @@ const MERGED = "merged";
 const MOVED = "moved";
 const NOT_CHECKED = "";
 const CI_FIRST_WAIT_MS = 2000;
+/** How far GitHub's times of a push and of what happens to its PR may lie apart: within it, either may have come first. */
+const PUSH_SLACK_MS = 5000;
 /** How often a wait on a head nothing reported on asks again whether any CI runs on it. */
 const NO_CI_RECHECK_MS = 60_000;
 const MERGE_RETRY_FIRST_MS = 15_000;
@@ -1476,8 +1478,9 @@ export class Train {
 
   /**
    * Whether `change`'s PR into `base` gets CI: `base` requires a check other than the train's own or its
-   * `.fleetd/train.json` waits for one, a workflow file of `base` or of the PR's head (`heads[0]`) runs on it
-   * (`runsOnPr`: one that only deploys on pushes to main doesn't), or some CI reports, a check run (not GitHub Actions')
+   * `.fleetd/train.json` waits for one, a rule of it waits for a run (an organization's required workflow), a workflow
+   * file of `base` or of the PR's head (`heads[0]`) runs on it (`prHasWorkflow`: one that only deploys on pushes to main
+   * doesn't), or some CI reports, a check run (not GitHub Actions')
    * or a commit status of any provider but the train, on one of `heads` (the PR's, earlier ones too) or on one of the
    * default branch's last `CI_HISTORY` commits (the cloud's rule too). Throws while one of those can't be read.
    */
@@ -1487,14 +1490,65 @@ export class Train {
     if (ci.requiredChecks.some((c) => c !== TRAIN_CONTEXT)) return true;
     const settings = await repoChecks(this, repo, base);
     if (!settings || settings.fastChecks.length > 0) return true;
-    // `base`'s own workflow files, not the repo's list of workflows, which has GitHub's Pages and Dependabot; and the
-    // PR's own, as a PR that adds the repo's first workflow is tested by it.
-    for (const at of [base, ...heads.slice(0, 1)]) {
-      const files = await this.github.workflowFiles(repo, at);
-      if (files.length === 0) continue;
-      const head = (await this.github.pull(repo, change.prNumber)).head.ref;
-      if (await prHasWorkflow(files, { base, head }, () => this.changeFiles(change))) return true;
+    return ci.ruled === true || (await this.runsWorkflow(change, base, heads[0]!, ci)) || (await this.otherCi(repo, heads));
+  }
+
+  /** Whether a workflow file of `base` or of the PR's head `sha` that isn't switched off runs on the Change's PR (`prHasWorkflow`). */
+  private async runsWorkflow(change: Change, base: string, sha: string, ci: BaseConfig): Promise<boolean> {
+    const repo = change.repo;
+    const copies = await this.workflowCopies(repo, base, sha, ci);
+    if (copies.head.length + copies.base.length === 0) return false;
+    const pull = await this.github.pull(repo, change.prNumber);
+    // A fork's pushes are its own repo's: not told here.
+    const fork = pull.head.repo?.full_name?.toLowerCase() !== repo.toLowerCase();
+    const push = async () => (fork ? undefined : await this.github.headPush(repo, pull.head.ref, sha));
+    return prHasWorkflow(copies, { base, head: pull.head.ref }, {
+      paths: async () => (await this.changeFiles(change))?.flatMap((f) => (f.previousPath ? [f.path, f.previousPath] : [f.path])),
+      pushed: async () => {
+        const made = await push();
+        return made && this.github.pushedFiles(repo, base, sha, made.before);
+      },
+      acts: async () => {
+        const made = await push();
+        const opened = Date.parse(String(pull.created_at));
+        const since = made && (await this.github.pullEvents(repo, change.prNumber, made.at - PUSH_SLACK_MS));
+        if (!made || !since || Number.isNaN(opened)) return undefined;
+        return new Set([...since, ...(made.at <= opened + PUSH_SLACK_MS ? ["opened"] : []), ...(made.at >= opened - PUSH_SLACK_MS ? ["synchronize"] : [])]);
+      },
+    });
+  }
+
+  /**
+   * `base`'s own workflow files, not the repo's list of workflows, which has GitHub's Pages and Dependabot; and those at
+   * `sha`, as a PR that adds the repo's first workflow is tested by it. None that is switched off.
+   */
+  private async workflowCopies(repo: string, base: string, sha: string, ci: BaseConfig): Promise<Copies> {
+    const at = async (ref: string) => (await this.github.workflowFiles(repo, ref)).filter(([path]) => !ci.disabled?.includes(path));
+    return { base: await at(base), head: await at(sha), current: async () => this.github.contains(repo, await this.github.branchSha(repo, base), sha) };
+  }
+
+  /**
+   * Whether CI runs on a batch PR into `base` that starts with `change`: a workflow file takes its branch, a rule waits
+   * for a run, or another provider reports. A check the base requires, which only the PRs' own branches start, isn't
+   * CI for the batch. Unread counts as CI.
+   */
+  async batchHasCi(change: Change, base: string): Promise<boolean> {
+    try {
+      const ci = await this.ciConfig(change.repo, base);
+      const branch = await batch.scratchBranch(this, change, "batch");
+      if (ci.ruled || branch === undefined) return true;
+      const copies = await this.workflowCopies(change.repo, base, change.headSha, ci);
+      const unread = async () => undefined;
+      // Its files are its PRs' together: a path filter never rules it out here.
+      if (await prHasWorkflow(copies, { base, head: branch, acts: new Set(["opened"]) }, { paths: unread, pushed: unread, acts: unread })) return true;
+      return await this.otherCi(change.repo, [change.headSha, ...change.reviews.map((r) => r.prHeadSha)]);
+    } catch {
+      return true;
     }
+  }
+
+  /** Whether CI other than workflow files reports on one of `heads` or of the default branch's last `CI_HISTORY` commits. */
+  private async otherCi(repo: string, heads: string[]): Promise<boolean> {
     for (const head of heads) if (await this.reported(repo, head)) return true;
     const known = this.ciHistory.get(repo);
     if (known && this.nowMs() - known[0] < CI_CONFIG_TTL_MS) return known[1];
@@ -1863,7 +1917,7 @@ export class Train {
     const started = this.nowMs();
     const chain: batch.Stage[] = [{ pr: inCi.prNumber, sha: headSha, title: rebased.title, members: [{ change: inCi, pull: rebased }], added: 1, lone: true }];
     // No batch stacks behind it where each PR merges as itself, or when it is urgent.
-    const stack = inCi.urgent !== true && (await this.oneAtATime(repo, base)) === undefined && !repoVerifying(this, repo, inCi.projectRef) ? batch.stacker(this, repo, base, chain) : undefined;
+    const stack = inCi.urgent !== true && (await this.oneAtATime(repo, base)) === undefined && !repoVerifying(this, repo, inCi.projectRef) && (await this.batchHasCi(inCi, base)) ? batch.stacker(this, repo, base, chain) : undefined;
     // A PR no CI runs on goes on its review alone. One whose checks exist but haven't started waits for them, its
     // author and the lead told after `checksStartWaitMs` (`unstartedChecks`).
     const without = await this.withoutCi(inCi, base, true);
@@ -1985,7 +2039,13 @@ export class Train {
       const why = `GitHub refused the merge (HTTP ${status}): ${message}; the train waits for those checks`;
       const backInCi = this.update(inCi.changeId, ["merging"], (c) => ({ ...c, state: "ci", lastError: errorText(why) }));
       if (!backInCi) return;
-      await this.options.sleep(retryWait);
+      // Its `hold` label still counts between two tries, however far apart they are.
+      for (let left = retryWait; left > 0; ) {
+        const wait = Math.min(left, this.github.spread(this.options.pollIntervalMs, repo));
+        await this.options.sleep(wait);
+        left -= wait;
+        if ((await this.heldNow([backInCi])).length > 0) return this.stepAside(backInCi);
+      }
       retryWait = Math.min(retryWait * 2, MERGE_RETRY_MAX_MS);
       // GitHub may require a check the cached config doesn't name yet: read the base's rules again.
       this.ciConfigs.delete(`${repo}\u0000${base}`);

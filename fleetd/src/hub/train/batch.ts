@@ -27,6 +27,8 @@ export { HELD, LEFT_OUT, PEOPLE } from "./notes.ts";
 const NO_CI_HELD = "held: this repo has no CI";
 /** Why a PR no CI runs on goes on its own: it merges on its review (D642), and a batch would have no checks to land on. */
 export const NO_CI_ALONE = "no CI runs on it, so it merges alone once its review approves it";
+/** Why PRs go one at a time where CI runs on their own branches and not on a batch's: a batch would wait for nothing. */
+export const NO_BATCH_CI = "no CI runs on a batch in this repo, so each PR merges alone on its own checks";
 /** Why the others wait for a red base's fix (red_fix.ts): it goes first, alone, so no other PR's failure holds it. */
 export const RED_FIX_ALONE = "it fixes the red base, so it merges first, on its own";
 const MEMBER_LEFT = "a PR left the batch while it formed; the next pass forms it again";
@@ -200,7 +202,7 @@ export async function next_(t: Train, repo: string): Promise<boolean> {
   const members: Candidate[] = [];
   const left: [Candidate, string][] = [];
   const reds = new Map<string, Red[]>();
-  const single = head.change.urgent === true ? "it is marked urgent" : fixesRed(t, head.change) ? RED_FIX_ALONE : (await t.withoutCi(head.change, base)) ? NO_CI_ALONE : await t.oneAtATime(repo, base);
+  const single = head.change.urgent === true ? "it is marked urgent" : fixesRed(t, head.change) ? RED_FIX_ALONE : (await t.withoutCi(head.change, base)) ? NO_CI_ALONE : ((await t.oneAtATime(repo, base)) ?? (cands.length < 2 || (await t.batchHasCi(head.change, base)) ? undefined : NO_BATCH_CI));
   if (single !== undefined) {
     // No batch: each PR merges as itself.
     for (const c of cands.slice(1)) left.push([c, `${head.change.changeId} goes first: ${single}`]);

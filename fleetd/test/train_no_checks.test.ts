@@ -2,8 +2,8 @@
 // rules, and one that gets the `hold` label gives its place to the next at once.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { GAINED_CI, HELD } from "../src/hub/train/notes.ts";
-import { prHasWorkflow, runsOnPr } from "../src/hub/train/pr_workflows.ts";
-import { Kit, REPO } from "./train_kit.ts";
+import { type PrFacts, prHasWorkflow, type Reads, runsOnPr } from "../src/hub/train/pr_workflows.ts";
+import { httpError, Kit, REPO } from "./train_kit.ts";
 
 let kits: Kit[] = [];
 afterEach(() => {
@@ -142,7 +142,112 @@ test("no author is asked to push for checks no workflow would start", async () =
   expect(k.host.sends.filter(([, text]) => text.includes("no check started"))).toEqual([]);
 });
 
+// Each case the train once waited out CI's timeout for, with nothing ever to report.
+
+/** PR 2 with `files`, in a repo whose one workflow has `on`, through one pass: on its review alone, with no wait. */
+async function onReviewAlone(k: Kit, on: string, files: Record<string, string>, before: () => void = () => {}): Promise<void> {
+  k.gh.runs = () => [];
+  k.commitMain({ [CI]: `on: ${on}\n${job}` });
+  k.pr(2, "feature/doc", files);
+  await k.enqueue(2);
+  before();
+  const at = k.clock.ms;
+  await k.train.step(REPO);
+  expect(merges(k)).toEqual(["merge #2"]);
+  expect(k.clock.ms - at).toBeLessThan(60_000);
+}
+const CI = ".github/workflows/ci.yml";
+const DOC = { "docs/a.md": "doc\n" };
+
+test("a workflow on pushes to some paths: a PR whose push has none of them merges on its review", () => onReviewAlone(kit(), "{push: {paths: ['src/**']}}", DOC));
+
+test("such a push that brings the base's files of those paths waits for its run", async () => {
+  const k = kit();
+  k.gh.runs = () => [];
+  k.commitMain({ [CI]: `on: {push: {paths: ['src/**']}}\n${job}` });
+  k.pr(2, "feature/doc", DOC);
+  await k.enqueue(2);
+  k.commitMain({ "src/a.ts": "a\n" });
+  await k.train.step(REPO);
+  expect(k.gh.log).toContain("rebase #2");
+  expect(merges(k)).toEqual([]);
+});
+
+test("a workflow only as a PR opens: the head the train rebased it to merges on its review", async () => {
+  const k = kit();
+  await onReviewAlone(k, "{pull_request: {types: [opened]}}", DOC, () => k.commitMain({ "later.txt": "later\n" }));
+  expect(k.gh.log).toContain("rebase #2");
+});
+
+test("a workflow only as a PR opens waits for its run on the head the PR opened with", async () => {
+  const k = kit();
+  k.gh.runs = () => [];
+  k.commitMain({ [CI]: `on: {pull_request: {types: [opened]}}\n${job}` });
+  k.pr(2, "feature/doc", DOC);
+  await k.enqueue(2);
+  await k.train.step(REPO);
+  expect(merges(k)).toEqual([]);
+});
+
+test("a workflow switched off in the repo's settings starts nothing", () => {
+  const k = kit();
+  k.gh.workflowState = "disabled_manually";
+  return onReviewAlone(k, "pull_request", DOC);
+});
+
+test("a PR that turns the only PR workflow into a deploy of main has none", () => onReviewAlone(kit(), "pull_request", { ...DOC, [CI]: DEPLOY }));
+
+test("301 files, all outside the workflow's paths", () => onReviewAlone(kit(), "{pull_request: {paths: ['src/**']}}", Object.fromEntries(Array.from({ length: 301 }, (_, i) => [`docs/${i}.md`, "doc\n"]))));
+
+test("a workflow the organization requires is CI, though nothing reported yet and GitHub would let the train merge", async () => {
+  const k = deployOnly();
+  k.gh.moreRules = [{ type: "workflows", parameters: { workflows: [{ repository_id: 123, path: ".github/workflows/org.yml", ref: "refs/heads/main" }] } }];
+  k.pr(2, "feature/doc", DOC);
+  await k.enqueue(2);
+  await k.settle();
+  expect(merges(k)).toEqual([]);
+  expect(k.change(2).state).toBe("ci_failed");
+});
+
+test("PRs whose CI runs on their own branches and not on a batch's merge one at a time, at once", async () => {
+  const k = kit();
+  k.commitMain({ [CI]: `on: {push: {branches: ["feature/**"]}}\n${job}` });
+  k.pr(2, "feature/doc", DOC);
+  k.pr(8, "feature/guide", { "docs/b.md": "b\n" });
+  k.gh.runs = (sha) => (["feature/doc", "feature/guide"].some((b) => k.gh.headOf(b) === sha) ? [check()] : []);
+  await k.enqueue(2);
+  await k.enqueue(8);
+  const at = k.clock.ms;
+  await k.train.step(REPO);
+  await k.train.step(REPO);
+  expect(merges(k)).toEqual(["merge #2", "merge #8"]);
+  expect(k.clock.ms - at).toBeLessThan(60_000);
+  expect([...k.gh.pulls.values()].some((p) => p.branch.startsWith("fleetd/train/"))).toBe(false);
+});
+
 // The `hold` label on what the train has.
+
+test("`hold` while GitHub refuses the merge for a check it expects: it steps aside at the next look, not after the wait", async () => {
+  let held: number | undefined;
+  const k: Kit = kit({
+    pollIntervalMs: 15_000,
+    sleep: async (ms) => {
+      if (held === undefined && k.gh.log.filter((l) => l.startsWith("refused")).length === 3) {
+        held = k.clock.ms;
+        k.gh.pulls.get(2)!.labels.push("hold");
+      }
+      k.clock.ms += ms;
+    },
+  });
+  k.commitMain({ [CI]: `on: pull_request\n${job}` });
+  k.gh.runs = () => [check()];
+  k.gh.mergeReplies = Array.from({ length: 3 }, () => httpError(405, 'Required status check "other" is expected.'));
+  k.pr(2, "feature/doc", DOC);
+  await k.enqueue(2);
+  await k.train.step(REPO);
+  expect(k.change(2)).toMatchObject({ state: "ready", lastError: HELD });
+  expect(k.clock.ms - held!).toBeLessThanOrEqual(15_000);
+});
 
 const PENDING = () => [check({ status: "in_progress", conclusion: null })];
 
@@ -251,7 +356,7 @@ test("runsOnPr: what never starts on a PR's commits", () => {
 });
 
 test("runsOnPr: what runs, and what fleetd can't be sure of", () => {
-  for (const on of ["push", "pull_request", "[push, workflow_dispatch]", "{pull_request: {types: [opened, closed]}}", "{pull_request: {branches: ['ma*']}}", "{push: {branches: ['fleetd/**']}}", "{push: {branches: ['fleetd/*'], tags: ['v*']}}", "{push: {paths: ['src/**']}}", "{pull_request: {branches: ['[main']}}", "{pull_request: {branches: 3}}", "deployment_status", "some_new_event", "3"]) expect([on, runsOnPr(yaml(on), pr)]).toEqual([on, true]);
+  for (const on of ["push", "pull_request", "[push, workflow_dispatch]", "{pull_request: {branches: ['ma*']}}", "{push: {branches: ['fleetd/**']}}", "{push: {branches: ['fleetd/*'], tags: ['v*']}}", "{pull_request: {types: [opened, synchronize]}}", "{pull_request: {branches: ['[main']}}", "{pull_request: {branches: 3}}", "deployment_status", "some_new_event", "3"]) expect([on, runsOnPr(yaml(on), pr)]).toEqual([on, true]);
   expect(runsOnPr([["bad.yml", "on: [push\njobs: {"]], pr)).toBe(true);
   expect(runsOnPr([...yaml("workflow_dispatch"), ...yaml("pull_request")], pr)).toBe(true);
 });
@@ -263,8 +368,30 @@ test("runsOnPr: path filters go by the PR's files, a renamed one's old name too"
   expect(runsOnPr(src, pr)).toBe("paths");
   expect([of(src, "docs/a.md"), of(src, "src/deep/a.md"), of(src, "a.ts", "src/a.ts"), of(src, "go.mod")]).toEqual([false, false, true, true]);
   expect([of(notDocs, "docs/a/b.ts", "README.md"), of(notDocs, "docs/a.md", "sub/README.md")]).toEqual([false, true]);
-  expect(of(src, ...Array.from({ length: 301 }, (_, i) => `docs/${i}.md`))).toBe(true);
-  expect(await prHasWorkflow(src, pr, async () => [{ path: "lib/a.ts", previousPath: "src/a.ts" }])).toBe(true);
-  expect(await prHasWorkflow(src, pr, async () => [{ path: "lib/a.ts" }])).toBe(false);
-  expect(await prHasWorkflow(src, pr, async () => undefined)).toBe(true);
+  const many = Array.from({ length: 301 }, (_, i) => `docs/${i}.md`);
+  expect([of(src, ...many), of(src, ...many, "src/a.ts")]).toEqual([false, true]);
+  const has = (paths: string[] | undefined) => prHasWorkflow(copies(src), pr, reads({ paths }));
+  expect([await has(["lib/a.ts", "src/a.ts"]), await has(["lib/a.ts"]), await has(undefined)]).toEqual([true, false, true]);
+});
+
+const copies = (head: [string, string][], base = head, current = true) => ({ head, base, current: async () => current });
+const reads = (f: PrFacts = {}): Reads => ({ paths: async () => f.paths, pushed: async () => f.pushed, acts: async () => f.acts });
+
+test("runsOnPr: a push's paths go by what was pushed, a PR's activities by what happened at its head", async () => {
+  const push = yaml("{push: {paths: ['src/**']}}");
+  expect([runsOnPr(push, pr), runsOnPr(push, { ...pr, pushed: ["docs/a.md"] }), runsOnPr(push, { ...pr, pushed: ["docs/a.md", "src/a.ts"] })]).toEqual(["pushed", false, true]);
+  const acts = (types: string, ...a: string[]) => runsOnPr(yaml(`{pull_request: {types: ${types}}}`), { ...pr, acts: new Set(a) });
+  expect([acts("[opened]", "synchronize"), acts("[opened]", "opened"), acts("[labeled]", "synchronize"), acts("[labeled]", "synchronize", "labeled"), acts("[synchronize]", "opened")]).toEqual([false, true, false, true, false]);
+  // `edited` isn't among the events GitHub lists.
+  expect(acts("[edited]", "synchronize")).toBe(true);
+  for (const on of ["{push: {paths: ['src/**']}}", "{pull_request: {types: [opened]}}"]) expect(await prHasWorkflow(copies(yaml(on)), pr, reads())).toBe(true);
+});
+
+test("prHasWorkflow: each event by the copy of the workflow GitHub reads for it", async () => {
+  const none = yaml("{push: {branches: [main]}}");
+  const has = (head: string, base: string, current = true) => prHasWorkflow(copies(yaml(head), yaml(base), current), pr, reads());
+  const off = "{push: {branches: [main]}}";
+  expect([await has(off, "pull_request"), await has(off, "pull_request", false), await has(off, "push")]).toEqual([false, true, false]);
+  expect([await has(off, "pull_request_target"), await has("pull_request_target", off), await has("pull_request", off)]).toEqual([true, false, true]);
+  expect(await prHasWorkflow(copies([], none), pr, reads())).toBe(false);
 });
