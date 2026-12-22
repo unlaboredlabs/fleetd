@@ -250,7 +250,7 @@ export class BenchTrain {
         ["passed", "not-configured"].includes(seal.checks) && previous === (this.current?.head ?? null) && revision === this.revision + 1);
       requireBench(await this.supervisor.verify(this.assignment, seal) === true);
       const output = { branch, head, tree, treeDigest, metadataSha256, number: this.current?.number ?? 0 };
-      await withBenchStore(this.supervisor.scratch, this.live(), pack, this.assignment, previous ?? this.base, seal, async store => {
+      await withBenchStore(this.supervisor.scratch, this.live(), pack, this.assignment, previous ?? this.base, seal, !!this.remote, async store => {
         await this.mirror.inspect(this.current);
         const turn = await this.evidence.writer(train, seal, this.current, this.base);
         await this.record("revisionIntent", { seal, turn, branch, number: output.number });

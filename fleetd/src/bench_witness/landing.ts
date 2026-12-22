@@ -11,7 +11,6 @@ export type Submission = { merged: string; seals: BenchSeal[] };
 
 function links(tree: Buffer, protectedFile = false) {
   const entries = tree.toString("latin1").split("\0");
-  requireBench(!entries.some(entry => /^[^\t]+\t\.github\/workflows(?:\/|$)/i.test(entry)));
   return Buffer.from(entries.filter(entry => protectedFile ? entry.endsWith("\t.fleetd/pre-push.json") : entry.startsWith("160000 "))
     .map(entry => entry + "\0").join(""), "latin1");
 }
@@ -44,6 +43,7 @@ export async function inspectLanding(scratch: string, pack: Uint8Array, identity
     const { base, baseTree } = identity;
     await commit(base, baseTree);
     const root = await git(["ls-tree", "-rz", base]);
+    requireBench(!/\t\.github\/workflows(?:\/|\0)/i.test(root.toString("latin1")));
     const gitlinks = links(root);
     const actor = "Offline Bench <bench@example.invalid> 946684800 +0000";
     const metadata = `author ${actor}\ncommitter ${actor}\n\n${TITLE}\n\n${BODY}\n`;
