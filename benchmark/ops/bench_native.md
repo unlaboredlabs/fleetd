@@ -84,7 +84,7 @@ fixtures, not a way to run model work.
   Without it, an existing folder is a second writer: refuse. The supervisor adds
   `dispatchId` to every `verify` request, and takes both from its own record,
   never from the guest. Publish only after dispatch quiescence;
-  the controller must verify protected Git metadata, assignment, clean commit,
+  the controller must verify protected Git metadata, assignment, the one sealed commit,
   lineage, checks, tree and immutable transfer, and reconcile the trusted
   snapshot for the next turn. Never run workload code in these callbacks.
   **Controller transport and preflight are external prerequisites**, not a
