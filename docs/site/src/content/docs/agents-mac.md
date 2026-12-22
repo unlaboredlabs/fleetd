@@ -352,8 +352,10 @@ commits, `node_modules`, Pods, results and logs always stay, and a build folder 
 left alone. The task's next job's log says what went.
 
 Each Xcode build reserves 7 GB and each simulator boot reserves 4 GB until it finishes. If those reservations together
-would leave less than 20 GB free, a build first waits up to 3 minutes for that cleanup. fleetd refuses it only if there
-is still no room, and refuses a boot right away. Retry after the others finish. Below 20 GB,
+would leave less than 20 GB free, a build waits up to 15 minutes. It says how much is missing and until when it waits,
+and starts as soon as other builds or that cleanup leave enough room. The wait goes on if the agent's own command ends
+or fleetd restarts: `mac logs <job> -f` follows it. A build is refused at once when no other build or boot runs and
+nothing that could still be freed would be enough. A boot never waits. Below 20 GB,
 fleetd refuses new jobs, pushes and simulators except for disk inspection and cleanup. An `rm -rf` in the agent's own
 folder always runs, if it gives plain full paths and nothing is chained to it; the Mac's shared caches can be cleaned
 only while no Mac job runs.

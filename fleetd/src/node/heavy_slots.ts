@@ -28,7 +28,7 @@ import * as buildSlots from "./build_slots.ts";
 import { runInherited, take, writeWrapper } from "./build_slots.ts";
 import { readConfig } from "./config.ts";
 import { buildJobsHere } from "./load/index.ts";
-import { reserveBuild, reserveMacBoot } from "./mac_tool/disk.ts";
+import { KEEPS_ON, noteWaiting, reserveBuild, reserveMacBoot } from "./mac_tool/disk.ts";
 import { noteFile, watchMemory } from "./runner/host/memory.ts";
 import { agentsSlice, sliceCgroupPath } from "./runner/scope.ts";
 import { testWorkers } from "./sessions/share.ts";
@@ -359,7 +359,10 @@ export async function main(argv: string[], free?: () => number): Promise<number>
   if (slots === undefined) return runInherited(bin, args, process.env);
   let slot: number[] | undefined;
   try {
-    slot = await take(dir(home), slots, 1, POLL_MS, (n) => process.stderr.write(`${waitingLine(slots, n)}\n`));
+    slot = await take(dir(home), slots, 1, POLL_MS, (n) => {
+      process.stderr.write(`${waitingLine(slots, n)}${sized === undefined ? "" : `. ${KEEPS_ON}`}\n`);
+      if (sized !== undefined) noteWaiting(true);
+    });
   } catch (error) {
     process.stderr.write(`fleetd: heavy-run slots unavailable (${(error as Error).message}): running without waiting\n`);
   }
@@ -371,10 +374,15 @@ export async function main(argv: string[], free?: () => number): Promise<number>
   try {
     if (sized !== undefined && (bin === "/usr/bin/xcodebuild" || bin === "/usr/bin/xcrun")) {
       try {
-        release = await reserveBuild(home, free);
+        release = await reserveBuild(home, free, (line) => {
+          process.stderr.write(`${line}\n`);
+          noteWaiting(true);
+        });
       } catch (error) {
         process.stderr.write(`fleetd: ${(error as Error).message}\n`);
         return 1;
+      } finally {
+        noteWaiting(false);
       }
     }
     return cap
