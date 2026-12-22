@@ -28,15 +28,16 @@
   display: none;
   image-rendering: pixelated;
 }
-:root[data-beat] .agent > canvas {
+/* A mark activated in a hidden tab still needs its first beat after the tab returns. */
+:root[data-beat] .agent > canvas[data-painted] {
   display: block;
   grid-area: 1 / 1 / 4 / 4;
 }
-:root[data-beat] .agent:not([data-idle]) > span {
+:root[data-beat] .agent:has(> canvas[data-painted]) > span {
   display: none;
 }
-:root:not([data-beat]) .agent[data-mark="working"]:not([data-idle]) > :nth-child(2n),
-:root:not([data-beat]) .agent[data-mark="waiting"]:not([data-idle]) > span {
+.agent[data-mark="working"]:not([data-idle]) > span:nth-child(2n),
+.agent[data-mark="waiting"]:not([data-idle]) > span {
   opacity: 1;
 }
 

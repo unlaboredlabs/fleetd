@@ -69,6 +69,7 @@ export function AgentMark({ state, phase = 0, idle = false, className }: { state
       };
       if (frame.current !== undefined) cancelAnimationFrame(frame.current);
       draw(start);
+      surface.toggleAttribute("data-painted", true);
     },
     [state, phase],
   );

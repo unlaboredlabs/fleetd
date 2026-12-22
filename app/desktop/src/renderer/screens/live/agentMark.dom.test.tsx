@@ -125,6 +125,23 @@ it("stops an in-flight fade while covered, then rejoins the beat", async () => {
   expect(litIn(mark)).toHaveLength(9);
 });
 
+it("keeps the still mark until a canvas activated in a hidden tab has painted", () => {
+  render(<AgentMark state="waiting" idle />);
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  document.dispatchEvent(new Event("visibilitychange"));
+  render(<AgentMark state="waiting" />);
+  const mark = dom.host.querySelector("[data-mark]");
+  const canvas = mark?.querySelector("canvas");
+  hidden.mockRestore();
+  document.dispatchEvent(new Event("visibilitychange"));
+  expect(document.documentElement.hasAttribute("data-beat")).toBe(true);
+  expect(canvas?.hasAttribute("data-painted")).toBe(false);
+  expect(litIn(mark)).toBeUndefined();
+  act(() => void vi.advanceTimersByTime(BEAT_MS));
+  expect(litIn(mark)).toHaveLength(6);
+  expect(canvas?.hasAttribute("data-painted")).toBe(true);
+});
+
 it("holds still while the window is hidden", () => {
   render(<AgentMark state="working" />);
   const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
