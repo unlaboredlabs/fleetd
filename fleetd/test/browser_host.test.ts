@@ -7,6 +7,7 @@ import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { connect, createServer, type Server, type Socket } from "node:net";
 import type { Duplex } from "node:stream";
 import { createHmac } from "node:crypto";
+import { policy } from "../src/node/browser/agent_browser_policy.ts";
 import { type BrokerHost, BrowserBroker, type BrowserSnapshot } from "../src/node/browser/broker.ts";
 import type { BrowserRtcLink } from "../src/node/browser/box_rtc_link.ts";
 import { Proxy } from "../src/node/browser/cdp_proxy.ts";
@@ -294,6 +295,23 @@ test.each(["old snapshot", "changed key"])("a routed browser that cannot keep it
   expect(recordings.at(-1)?.ended?.note).toContain("reopen");
   expect(next.broker.noSession(THREAD).message).toContain("reopen");
   expect(next.broker.live(THREAD)).toBeUndefined();
+});
+
+test("a slow policy clear cannot overwrite a replacement browser's policy", async () => {
+  const chrome = await standInChrome();
+  const { host, broker, policies } = cloudBroker(standInBox(), chrome.port, memoryStore().store);
+  const write = host.policy;
+  const clear = Promise.withResolvers<void>();
+  host.policy = async (thread, text) => {
+    if (!text) await clear.promise;
+    await write(thread, text);
+  };
+  await broker.open(THREAD, "first");
+  const ending = broker.end(THREAD);
+  const replacement = broker.open(THREAD, "replacement");
+  clear.resolve();
+  await Promise.all([ending, replacement]);
+  expect(policies.map(([, text]) => text)).toEqual([policy(false), "", policy(false)]);
 });
 
 test("the gate rejects an ended browser's credentials, including when a new browser uses the same thread", async () => {

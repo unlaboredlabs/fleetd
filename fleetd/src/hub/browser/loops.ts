@@ -12,7 +12,7 @@ import { registerLeadCalls as registerSignins } from "./signins.ts";
 import { live } from "./live.ts";
 import { events } from "../store/events.ts";
 import { link } from "../link/index.ts";
-import { endOutlived, prune, sweepLost, tellNodes, type Told } from "./store.ts";
+import { endOutlived, prune, relinkBrowserPolicies, sweepLost, tellNodes, type Told } from "./store.ts";
 import { run as runThumbs, sleep } from "./thumbs.ts";
 
 export function start(hub: Hub): void {
@@ -28,6 +28,7 @@ export function start(hub: Hub): void {
   nodes.on("browser_gone", (machine, frame) => gone(hub, machine, String(frame.sessionId)));
   nodes.onUnlinked((machine) => live(hub).unlinked(machine));
   nodes.onLinked((linked) => {
+    relinkBrowserPolicies(hub, linked.machineId);
     rtcRelinked(hub, linked.machineId);
     live(hub).rewatch(linked.machineId);
   });
