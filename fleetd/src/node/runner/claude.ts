@@ -2,6 +2,7 @@
 // fleetd keeps from agents, claude's argv for a session, the environment it starts with (./claude_spec.ts, box side),
 // and on this machine the installed claude, its config dir and the zero-cost probe of it. The stream-json mapping itself
 // runs in each session's host (./host/mapper.ts).
+import { AI_SETTINGS } from "../../shared/settings_path.ts";
 import { existsSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -137,7 +138,7 @@ export async function probe(binary: string, env: Env): Promise<RunnerInfo> {
     const label = loginLabel(account);
     if (label) info.loginLabel = label;
     if (login === "logged_out")
-      problems.push(`claude is not logged in. Fix: ${info.proxy ? "log in with your proxy as you normally do" : `run \`claude\` on this machine and log in, or add the workspace's API key in Settings › AI`}`);
+      problems.push(`claude is not logged in. Fix: ${info.proxy ? "log in with your proxy as you normally do" : `run \`claude\` on this machine and log in, or add the workspace's API key in ${AI_SETTINGS}`}`);
   } catch (error) {
     info.conformanceOk = false;
     problems.push(`${(error as Error).message} This claude's stream-json differs from the one fleetd was tested with. Fix: claude install ${TESTED}`);

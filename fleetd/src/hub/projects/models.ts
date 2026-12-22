@@ -101,7 +101,7 @@ const now = (hub: Hub) => isoMs(hub.clock.now());
 
 export const switches = (hub: Hub) =>
   new ModelSwitches(hub.db.conn, (model) =>
-    events(hub).append({ at: now(hub), type: "ai_models.changed", summary: `Settings › AI's models changed (${shortName(model)})`, data: { model } }),
+    events(hub).append({ at: now(hub), type: "ai_models.changed", summary: `Models changed in Settings › AI & models (${shortName(model)})`, data: { model } }),
   );
 
 /** Every company's whole list now: what its live list serves, else fleetd's own, and the IDs a person added. */

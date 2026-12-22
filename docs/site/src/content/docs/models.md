@@ -8,7 +8,7 @@ Each bot runs as many agents at once as you allow, each on a model you choose. T
 ## How many agents at once {#max-agents}
 
 1. Open **Settings › Bots** and pick the bot.
-2. Under **AI**, find **Agents at once**.
+2. On **General**, under **Models & limits**, find **Agents at once**.
 3. Drag the slider. It applies when you let go, with Undo.
 
 **Use the default** goes back to the machine's limit. The lead never counts toward it.
@@ -33,7 +33,7 @@ fleetd project set devbox/storefront --max-agents default
 ## Which model they run on {#picks}
 
 Every lead and agent runs on a model at a reasoning level: a higher level thinks longer, slower and more thoroughly.
-Two picks decide which, both in **Settings › AI**:
+Two picks decide which, both in **Settings › AI & models**:
 
 - **Leads**: what each bot's lead runs on.
 - **Agents**: what the agents it starts run on, reviews included.
@@ -53,7 +53,7 @@ Enter picks. A model Claude refused for your account says so until you pick it a
 
 ### Which models are on {#models-on}
 
-**Settings › AI › Models to pick from** has a row for each company you've connected. Open one to see its current models
+**Settings › AI & models › Available models** has a row for each company you've connected. Open one to see its current models
 from fleetd's own list, only those the workspace's key can use where the company lists them. Older models, aliases and
 routing variants aren't listed; add any of them by ID (below). Each model has a switch. Only
 models that are on show in the menus, in the lead's list of models, and under Auto. The newest Opus, Fable and Gemini
@@ -77,7 +77,7 @@ connected says that instead.
 
 ### One bot's own {#bot-models}
 
-A bot can override either pick: **Settings › Bots** › *your bot* › Bot, under **AI**. Its pickers start on
+A bot can override either pick: **Settings › Bots** › *your bot* › General, under **Models & limits**. Its pickers start on
 **Workspace's**, which follows the workspace's pick; picked again, the bot follows the workspace's once more.
 
 Tell the lead in chat which model suits which work, for example “Use Sonnet for doc fixes.” The lead saves this in
@@ -134,7 +134,7 @@ then select the model again or choose another one.
 
 ### From profiles {#from-profiles}
 
-Workspaces from before Settings › AI had profiles. Nothing you set is lost:
+Workspaces from before Settings › AI & models had profiles. Nothing you set is lost:
 
 - The lead's profile, the workspace's and each bot's own, became its **Leads** pick.
 - A default profile you changed became the **Agents** pick; the shipped one became Auto.
@@ -169,7 +169,7 @@ unlimited X API access.
 
 Leads and agents can run on Google's Gemini models through Antigravity, Google's coding agent.
 
-1. Open **Settings › AI** and find **Google Antigravity**.
+1. Open **Settings › AI & models** and find **Google Antigravity**.
 2. Sign in with your Google plan, or add a **Gemini API key** for the whole workspace.
 3. Pick a Gemini model for **Leads** or **Agents**, or leave them on Auto: on Auto, a lead may pick Gemini for a
    piece of work.

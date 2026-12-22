@@ -132,7 +132,7 @@ export function register(tools: Registry): void {
         throw new ToolError(
           "invalid",
           "A bot pays only with a 1Password token of its own: your own token's cards can't fill at its checkout.",
-          `Add OP_SERVICE_ACCOUNT_TOKEN as a secret in ${botSettingsPath(undefined, "Environment variables")}, then pick a card.`,
+          `Add OP_SERVICE_ACCOUNT_TOKEN as a secret in ${botSettingsPath(undefined, "General", "Environment variables")}, then pick a card.`,
         );
       }
       nodeReady(hub, project.machineId);

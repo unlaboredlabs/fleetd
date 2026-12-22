@@ -1,6 +1,4 @@
-// The pages of Settings by the names its index shows them (renderer/screens/settings/SettingsSheet.tsx takes its
-// labels from here), and the admins' group. The tests' check of every "Settings › …" path a
-// person reads is settingsPathCheck.ts, apart, so the app's first load carries none of it.
+// Shared Settings labels and paths. scripts/settings-paths.test.ts checks directions against the sidebar.
 
 /** You: each person's own pages. */
 export const YOU_PAGES = { general: "General", accounts: "Account", ai: "AI", memory: "Memory", vault: "Vault" } as const;
@@ -21,6 +19,7 @@ export const HUB_PAGES = {
   audit: "Audit log",
 } as const;
 
+export const PROJECT_TABS = ["projects", "bot-memory", "automations", "rules"] as const;
 export const ALL_BOTS = "All bots";
 export const BOT_DEFAULTS = "Bot defaults";
 
