@@ -35,6 +35,8 @@ const SUNK = 0.19;
 const NARROW = 390;
 /** From this text size on, the bot stands over the words, which take the card's whole width. */
 const OVER_SCALE = 1.3;
+/** From this text size on, its buttons no longer fit side by side: each takes a line of its own. */
+const STACK_SCALE = 1.8;
 /** The stage: the bot's own color at 18% over the card's, as its paint is one flat "#rrggbb". */
 const TINT = "2E";
 
@@ -62,7 +64,11 @@ export function BotCard({
 }) {
   const t = useTheme();
   const navigation = useNavigation<NavigationProp<RootParams>>();
-  const over = useWindowDimensions().fontScale >= OVER_SCALE;
+  const { fontScale } = useWindowDimensions();
+  const over = fontScale >= OVER_SCALE;
+  const stacked = fontScale >= STACK_SCALE;
+  // The stacked buttons' height, kept once they are answered: one line in their place would shorten the card.
+  const [kept, setKept] = useState(0);
   const narrow = usePaneWidth() < NARROW;
   // What this person just pressed, till the hub answers: the card says it at once.
   const [pressed, setPressed] = useState<"approve" | "deny" | undefined>(undefined);
@@ -100,11 +106,11 @@ export function BotCard({
             {made.repo === undefined ? null : <Repo repo={made.repo} />}
           </View>
         </View>
-        <View style={styles.acts}>
+        <View style={[styles.acts, stacked && styles.actsStacked, stacked && { minHeight: kept }]} onLayout={stacked && now === "waiting" && !forbidden ? (e) => setKept(e.nativeEvent.layout.height) : undefined}>
           {now === "waiting" && !forbidden ? (
             <>
               <Button label={botCardWords.yes} size="small" disabled={pressed !== undefined} onPress={() => answer("approve")} />
-              <Quiet label={botCardWords.no} disabled={pressed !== undefined} onPress={() => answer("deny")} />
+              <Quiet label={botCardWords.no} flush={stacked} disabled={pressed !== undefined} onPress={() => answer("deny")} />
             </>
           ) : now === "created" && onOpen !== undefined ? (
             <Button label={botCardWords.open} size="small" onPress={onOpen} />
@@ -116,8 +122,8 @@ export function BotCard({
               </Text>
             </View>
           )}
-          <View style={styles.push} />
-          <Quiet label={botCardWords.details} end onPress={details} />
+          {stacked ? null : <View style={styles.push} />}
+          <Quiet label={botCardWords.details} flush={stacked} end={!stacked} onPress={details} />
         </View>
       </View>
     </View>
@@ -147,10 +153,11 @@ function Stage({ made, stage, size, style }: { made: Proposal; stage: BotStage; 
 
 const Repo = ({ repo }: { repo: string }) => {
   const t = useTheme();
+  const { fontScale } = useWindowDimensions();
   return (
     <View style={styles.repo}>
-      <View style={styles.mark}>
-        <GithubMark size={14} color={t.label} />
+      <View style={{ height: type.subhead.lineHeight * fontScale, justifyContent: "center" }}>
+        <GithubMark size={14 * fontScale} color={t.label} />
       </View>
       <Text style={[type.subhead, styles.repoName, { color: t.label }]}>
         <Exact text={repo} ltr />
@@ -159,11 +166,11 @@ const Repo = ({ repo }: { repo: string }) => {
   );
 };
 
-/** A quiet word to press, its target the row's whole height. */
-function Quiet({ label, end = false, disabled = false, onPress }: { label: string; end?: boolean; disabled?: boolean; onPress: () => void }) {
+/** A quiet word to press, its target the row's whole height; flush on a line of its own. */
+function Quiet({ label, end = false, flush = false, disabled = false, onPress }: { label: string; end?: boolean; flush?: boolean; disabled?: boolean; onPress: () => void }) {
   const t = useTheme();
   return (
-    <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled }} disabled={disabled} onPress={onPress} style={({ pressed }) => [styles.quiet, end && styles.quietEnd, pressed && { opacity: PRESSED_OPACITY }]}>
+    <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled }} disabled={disabled} onPress={onPress} style={({ pressed }) => [styles.quiet, end && styles.quietEnd, flush && styles.quietFlush, pressed && { opacity: PRESSED_OPACITY }]}>
       <Text style={[type.subhead, { color: disabled ? t.tertiary : t.secondary }]} numberOfLines={1}>
         {label}
       </Text>
@@ -204,14 +211,15 @@ const styles = StyleSheet.create({
   sideOver: { flex: 0 },
   kind: { flexDirection: "row", flexWrap: "wrap", alignItems: "flex-start", columnGap: 5, marginTop: 1 },
   repo: { flexDirection: "row", alignItems: "flex-start", gap: 5, maxWidth: "100%" },
-  mark: { height: 20, justifyContent: "center" },
   repoName: { flexShrink: 1, fontWeight: "500" },
   acts: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", minHeight: TOUCH, columnGap: space.xs },
+  actsStacked: { flexDirection: "column", flexWrap: "nowrap", alignItems: "flex-start" },
   push: { flex: 1 },
   said: { flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1 },
   saidText: { flexShrink: 1 },
   quiet: { minHeight: TOUCH, minWidth: TOUCH, justifyContent: "center", paddingHorizontal: 10 },
   quietEnd: { alignItems: "flex-end", paddingRight: 0 },
+  quietFlush: { paddingHorizontal: 0 },
   page: { padding: space.lg, gap: space.lg },
   rows: { borderRadius: shape.group, borderCurve: "continuous", padding: space.lg, gap: space.lg },
   hidden: { flexDirection: "row", alignItems: "center", gap: space.sm },
