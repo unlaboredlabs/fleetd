@@ -71,7 +71,9 @@ interval for good. A pause never extends the job's deadline.
 After a pause TCP waits up to about as long again before it retries, so 15 s
 without a network can cost close to 30 s of silence. The bridge therefore caps
 its retry wait at 2 s with `TCP_RTO_MAX_MS` (option 44, Linux 6.15 or later),
-before the socket connects, so the TLS and WebSocket opening is covered too.
+before the socket connects, so the TLS and WebSocket opening is covered too. It
+also allows 20 connection tries (`TCP_SYNCNT`): at 2 s apart, the usual 6 would
+give up after 13 s.
 The referee sets the same cap wherever the public connection ends, since each
 side retries its own data. On an older kernel the bridge goes on without it; a
 15 s pause then usually survives but isn't guaranteed. `hello` says which it

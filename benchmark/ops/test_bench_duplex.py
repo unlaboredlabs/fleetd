@@ -1016,19 +1016,25 @@ class ErrorWordingTest(unittest.TestCase):
 
 
 class Link:
-    """A loopback hop that can stop carrying bytes both ways without closing."""
+    """A loopback hop that can stop carrying bytes both ways without closing, or not answer at first."""
 
-    def __init__(self, port):
+    def __init__(self, port, silent=0):
         self.up = threading.Event()
         self.up.set()
         self.target = port
-        self.listener = socket.create_server(('127.0.0.1', 0))
+        self.listener = socket.create_server(('127.0.0.1', 0), backlog=0 if silent else None)
         self.port = self.listener.getsockname()[1]
         self.ends = [self.listener]
+        self.silent = silent
+        if silent:  # One waiting connection fills the queue, so the kernel drops every further SYN.
+            self.ends.append(socket.create_connection(('127.0.0.1', self.port)))
         threading.Thread(target=self.accept, daemon=True).start()
 
     def accept(self):
         with suppress(OSError):
+            if self.silent:
+                time.sleep(self.silent)
+                self.ends.append(self.listener.accept()[0])
             near, _ = self.listener.accept()
             far = socket.create_connection(('127.0.0.1', self.target))
             self.ends += [near, far]
@@ -1060,7 +1066,7 @@ class PauseTest(unittest.TestCase):
         try:
             relay.setUp()
             relay.limit = 60
-            link = Link(int(relay.relay_plan['origin'].rsplit(':', 1)[1]))
+            link = Link(int(relay.relay_plan['origin'].rsplit(':', 1)[1]), seconds if when == 'connecting' else 0)
             relay.addCleanup(link.close)
             relay.relay_plan['origin'] = f'https://127.0.0.1:{link.port}'
             if when == 'opening':
@@ -1108,7 +1114,7 @@ class PauseTest(unittest.TestCase):
     @patch.object(rounds, 'read_private', lambda path, limit: path.read_bytes())
     @patch.object(rounds, 'feedback', lambda plan, checkpoint, answer: None)
     def test_pauses_up_to_15_s_survive_and_past_30_s_is_unknown(self):
-        cases = [(seconds, when) for when in ('running', 'opening', 'grading') for seconds in (2, 5, 15, 32)]
+        cases = [(seconds, when) for when in ('running', 'connecting', 'opening', 'grading') for seconds in (2, 5, 15, 32)]
         with ThreadPoolExecutor(len(cases)) as pool:
             ends = list(pool.map(lambda case: self.pause(*case), cases))
         self.assertEqual(dict(zip(cases, ends)),
