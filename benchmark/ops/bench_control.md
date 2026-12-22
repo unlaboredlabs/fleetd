@@ -92,7 +92,7 @@ The input fields are:
   the signed reservation covered by the series commitment,
   manifest `repoId`, `originalPrompt`, and the ordered, unique `sessionUids` from
   native policy. Pin a workstream such as `W1`, writer branch `fleetd/T1-bench`,
-  and the single Astra medium reviewer roster. Each dispatch needs a fresh UID.
+  and the single Astra medium reviewer roster. Each launch needs a fresh UID.
 - `bootstrap`: fresh high-entropy single-trial bearer (32–256 base64url characters),
   never shared with the model issuer, guest evidence broker or any other trial.
   Deliver all private inputs out of band, not in command lines or logs.
@@ -166,17 +166,25 @@ UID and Codex thread (`thread/resume`), and its only input is the text below.
 | --- | --- | --- | --- | --- |
 | 503 and other overload, network, a broken stream | The node | 15 s, 30 s, 1 min, then every 2 min, each ±10%, 30 times | Same `runId`, new `alias` | `Continue where you left off.` |
 | 429 | The controller's usage part | Until the reset Codex names, else 1, 2, 5, 10, then every 15 min | New `runId`, null `alias` | `Continue where you left off; the usage limit has reset.` |
+| OpenAI at capacity: a 503 past the node's 30 retries, or "Selected model is at capacity" | The hub's own recovery | 1, 2, 4, 8, then every 15 min, each ±10%, without end | New `runId`, null `alias` | The `task.recover` note |
+| The network or another overload past the node's 30 retries | The hub's own recovery | 15 min, then 60 min, each ±10% | The same | The same |
+| The content filter, once | The hub's own recovery | None | The same | The same |
 
 Codex 0.179.0 passes a `Retry-After` header on in words only, so it isn't a reset it names.
 One 429 parks its own session. Two sessions that hit a limit within ten minutes hold back
 every new turn until one that started afterwards completes, as in the product. The wait
 starts once the failed dispatch is retired at the relay.
 
+The hub's own recovery is the one that ordinary tasks use (`hub/tasks/recovery.ts`), with its
+three recoveries per writer or reviewer; an outage at capacity uses none. Its note is
+`task.recover` in the product's default words, around a `cause`, what the turn was `doing`
+last and the recoveries `used`. The owner accepts exactly the text those three make.
+
 The gate lets a dispatch follow only one that was sent, ended failed, published nothing and
 is confirmed over by the owner's `reconcile`. Its first check is `reuse`; head, tree, uid and
 generation must be the same. The record gets `dispatchFailed {dispatchId,runId,class,
-apiStatus,next,tries}` for every failed turn: `next` is `retry`, `limit` or `end`, `tries` the
-dispatches so far. A carried-on dispatch's `stage` and `launchIntent` name the failed one in
+apiStatus,next,tries}` for every failed turn: `next` is `retry`, `limit`, `recover` or `end`, `tries` the
+dispatches so far. With `recover` it also has `note {cause,doing,used}`. A carried-on dispatch's `stage` and `launchIntent` name the failed one in
 `continues`.
 
 Any other failure ends the attempt at once, with `attemptEnded {code}` in the record:
@@ -186,8 +194,8 @@ Any other failure ends the attempt at once, with `attemptEnded {code}` in the re
 | `turn_auth`, `turn_invalid_request`, `turn_refused`, `turn_other` | The product doesn't carry it on either. Codex names no kind for a plain 400, so that is `turn_other` |
 | `turn_tries_spent` | A turn failed after the runner had counted [64 failed tries](bench_duplex.md) |
 | `review_no_verdict` | A reviewer's turn completed without a verdict |
-| `turn_private_content_filter` | The product tries once more with a text that varies. The trial doesn't |
-| `turn_private_unsupported` | The product would go on in a way the trial can't: past the node's 30 retries, in a new or compacted thread, or after a turn that never started |
+| `turn_recoveries_spent` | The product's own recovery gives up too: a second content filter or a third network failure in a row, or no recoveries left |
+| `turn_private_unsupported` | The product would go on in a way the trial can't: after Codex or the node is gone, in a new or compacted thread, or after a turn that never started |
 
 A reviewer whose verdict is in is done, so a turn that breaks off after it isn't carried on.
 

@@ -287,6 +287,8 @@ export async function startPrivateTrial(options: TrialOptions) {
         requireBench(!retiring && row.identitySha256 === journal.identitySha256 && Number.isSafeInteger(row.atMs) &&
           typeof row.event === "string" && row.data && typeof row.data === "object");
         requireBench(same(controls, await custody.measure()));
+        const { dispatchId, note } = row.data as Payload;
+        if (row.event === "dispatchFailed" && note) current.recovers(dispatchId, note);
         return journal.retain(`access-${++accesses}`, structuredClone(row));
       });
     },

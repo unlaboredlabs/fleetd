@@ -9,13 +9,16 @@ import { localUsageKey } from "../hub/model_accounts/index.ts";
 import { prompts } from "../hub/prompts/store.ts";
 import { events } from "../hub/store/events.ts";
 import { store } from "../hub/store/hub_store.ts";
-import { death } from "../hub/tasks/recovery.ts";
+import { isoMs, parseMs } from "../hub/store/time.ts";
+import { hubTaskPorts } from "../hub/tasks/ports.ts";
+import { doing, recoverFields, recoverNote } from "../hub/tasks/recover_note.ts";
+import { type Action, death, decide, type Kind, RECOVERY_MAX } from "../hub/tasks/recovery.ts";
 import type { BenchTrain } from "../hub/train/bench.ts";
 import type { TasksPort } from "../hub/train/hub_host.ts";
 import { trainArea } from "../hub/train/index.ts";
 import { start } from "../hub/train/loops.ts";
 import { usage } from "../hub/usage/wire.ts";
-import type { Change, HubEvent, HubEventType, Task } from "../shared/contracts.ts";
+import type { Change, HubEvent, HubEventType, Task, TaskRecovery } from "../shared/contracts.ts";
 import { CAP_EXACT_REVIEW } from "../shared/node_link.ts";
 import type { FailureClass, SessionCall, SessionLaunch, SessionOutput } from "../shared/sessions.ts";
 import type { Approval, Authority } from "./authority.ts";
@@ -38,13 +41,14 @@ export class Ended extends Error {
   constructor(readonly code: string) { super(code); }
 }
 
+/** The failures of a turn the hub's own recovery carries on in its thread. After any other the harness itself is gone. */
+const recovers: Kind[] = ["Overloaded", "Unreachable", "Flagged"];
+
 /** How a turn that isn't carried on ends the attempt. */
-function endCode(event: HubEvent, apiStatus: number | undefined) {
-  const { kind } = death(event.type, dataOf(event), event.machineId!, undefined);
-  const { class: cls } = failureOf(event);
+function endCode(kind: Kind, action: Action["kind"] | undefined, cls: FailureClass | undefined, apiStatus: number | undefined) {
   if (cls === "tries_spent") return "turn_tries_spent";
-  if (kind === "Flagged") return "turn_private_content_filter";
   if (kind === "Declined") return "turn_refused";
+  if (recovers.includes(kind) && action === "escalate") return "turn_recoveries_spent";
   // Here the product goes on in some way this attempt can't, such as a new thread.
   if (kind !== "Fatal") return "turn_private_unsupported";
   if (cls === "auth") return "turn_auth";
@@ -121,7 +125,9 @@ export class Scheduler {
 
   private resume(prompt: string) {
     this.prior = this.writer.threadRef!.threadId;
-    this.writer = this.queue({ ...this.writer, prompt, attempt: this.writer.attempt + 1 });
+    // As in the product, a message keeps the count of recoveries used, and forgets the last failure.
+    const { signature: _s, resumedAt: _r, ...kept } = this.writer.recovery ?? {};
+    this.writer = this.queue({ ...this.writer, ...(this.writer.recovery ? { recovery: kept as TaskRecovery } : {}), prompt, attempt: this.writer.attempt + 1 });
     return this.writer;
   }
 
@@ -241,7 +247,7 @@ export class Scheduler {
     }
   }
 
-  /** Follows a turn until it has done its work, carrying it on after a limit as the product does. */
+  /** Follows a turn until it has done its work, carrying it on after a limit or by the hub's own recovery as the product does. */
   private async follow(gate: Gate, task: Task, runId: string, cursor: number) {
     const { hub } = this;
     const thread = task.threadRef!;
@@ -265,13 +271,34 @@ export class Scheduler {
       const { class: cls = "other" } = failureOf(event);
       const apiStatus = executors(hub).tracked(thread)?.apiStatus;
       const limited = event.type === "thread.usage_limited";
-      await gate.ended({ class: cls, apiStatus }, limited ? "limit" : "end");
-      if (!limited) await this.end(endCode(event, apiStatus));
-      const resumed = await this.next(event.seq, ["usage.resumed"], resume =>
-        ((dataOf(resume).threads ?? []) as { threadId: string; limitSeq: number }[]).some(item => item.threadId === sessionId && item.limitSeq === event.seq));
-      cursor = resumed!.seq;
+      let text: string;
+      cursor = event.seq;
+      if (limited) {
+        await gate.ended({ class: cls, apiStatus }, "limit");
+        const resumed = await this.next(cursor, ["usage.resumed"], resume =>
+          ((dataOf(resume).threads ?? []) as { threadId: string; limitSeq: number }[]).some(item => item.threadId === sessionId && item.limitSeq === event.seq));
+        cursor = resumed!.seq;
+        text = prompts(hub.db).forThread(machineId, sessionId).render("usage.continue", {});
+      } else {
+        const died = (last?: string) => death(event.type, dataOf(event), machineId, last);
+        const { kind } = died();
+        const stop = async (action?: Action) => {
+          await gate.ended({ class: cls, apiStatus }, "end");
+          return this.end(endCode(kind, action?.kind, cls, apiStatus));
+        };
+        if (!recovers.includes(kind) || !gate.sent) return stop();
+        const last = (await hubTaskPorts(hub).actionTexts(thread, 1))[0]?.[0];
+        const action = decide(died(last), task.recovery, false, hub.clock.now(), Math.random(), RECOVERY_MAX);
+        if (action.kind !== "resume" || action.recovery.mode !== "resume") return stop(action);
+        const { nextAt, ...recovery } = action.recovery;
+        const note = recoverFields(recovery, doing(hub, thread, last));
+        await gate.ended({ class: cls, apiStatus }, "recover", note);
+        await this.next(cursor, over, () => false, parseMs(nextAt!)! - hub.clock.now());
+        await this.clear(machineId, hub.shutdown.signal);
+        task.recovery = { ...recovery, resumedAt: isoMs(hub.clock.now()) };
+        text = recoverNote(hub, thread, note);
+      }
       runId = crypto.randomUUID();
-      const text = prompts(hub.db).forThread(machineId, sessionId).render("usage.continue", {});
       gate.resume(runId, text);
       const sent = await this.turnCall({ op: "send", sessionId, runId, text, taskAttempt: attempt });
       check(sent.kind === "sent");

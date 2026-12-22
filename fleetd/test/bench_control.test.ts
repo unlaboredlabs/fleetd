@@ -23,6 +23,7 @@ import { RETRY_MESSAGE, type MachineEvent, type RunFailure, type SessionLaunch }
 import { privateCertificate } from "./bench_git/fixture.ts";
 import { certificates, loopback, origins } from "./bench_tls.ts";
 import { fixtureControlsSha256, witnessOptions } from "./bench_witness/fixture.ts";
+import { LAST, limited, recovered, waited } from "./carried_on.ts";
 import { FakeNode, type FakeNodeOptions, type Frame, nodeKey } from "./fake-node.ts";
 import { memoryHubDb, tempHome } from "./helpers.ts";
 import { GIT_ENV, PROJECT } from "./train_kit.ts";
@@ -817,8 +818,8 @@ test("driver wait survives the default HTTP idle timeout; client cancellation fe
   expect(trial.status()).toBe("held");
 }, 25000);
 
-/** Time a test moves on: each step takes with it every timer due by then. */
-function movable() {
+/** Time a test moves on, by `step` ms at a time: each step takes with it every timer due by then. */
+function movable(step = 1000) {
   const real = { now: Date.now, setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout };
   const timers = new Map<Timer, { due: number; run: () => void }>();
   let ahead = 0;
@@ -831,13 +832,13 @@ function movable() {
   }) as typeof setTimeout;
   globalThis.clearTimeout = ((timer: Timer) => { timers.delete(timer); real.clearTimeout(timer); }) as typeof clearTimeout;
   cleanup.unshift(() => { Object.assign(globalThis, { setTimeout: real.setTimeout, clearTimeout: real.clearTimeout }); Date.now = real.now; });
-  /** Moves on a second at a time, a sign of life from `node` with each, until `done`; answers how long that was. */
+  /** Moves on step by step, a sign of life from `node` with each, until `done`; answers how long that was. */
   return async (node: FakeNode, done: Promise<unknown>) => {
     const from = Date.now();
     let over = false;
     void done.finally(() => { over = true; }).catch(() => {});
     while (!over) {
-      ahead += 1000;
+      ahead += step;
       node.send({ t: "hb", at: now() });
       for (const [timer, { due, run }] of [...timers]) {
         if (due > Date.now() || !timers.has(timer)) continue;
@@ -853,6 +854,10 @@ function movable() {
 const failures = {
   "503": { class: "overloaded", message: "unexpected status 503 Service Unavailable", apiStatus: 503 },
   "broken stream": { class: "network", message: "stream disconnected before completion: stream closed before response.completed" },
+  "503 past the node's tries": recovered["503 past the node's tries"].failure,
+  "model at capacity": recovered["model at capacity"].failure,
+  "network failure past the node's tries": recovered["network failure past the node's tries"].failure,
+  "content filter": recovered["content filter"].failure,
   "429": { class: "rate_limit", message: "exceeded retry limit, last status: 429 Too Many Requests. Try again at 2026-12-22 17:18:37 UTC.", apiStatus: 429 },
 } satisfies Record<string, RunFailure>;
 type Way = keyof typeof failures;
@@ -874,6 +879,7 @@ async function session(trial: Awaited<ReturnType<typeof dispatched>>, frame: Fra
     runtimeMode: launch.runtimeMode, worktreePath: path, status: status === "running" ? "running" as const : "idle" as const, createdAt: now(), updatedAt: now(),
     ...(status === "running" ? { activeRunId: id } : {}), latestRun: { id, status, ordinal: 1, ...(failure ? { failure } : {}) } });
   const waits: number[] = [];
+  const sent: string[] = [];
   const head = ref("HEAD");
   const treeDigest = sha256(git(["ls-tree", "-rz", head]));
   let turn = { runId: launch.runId, alias: null as string | null, text: prompt, continues: undefined as string | undefined };
@@ -905,19 +911,24 @@ async function session(trial: Awaited<ReturnType<typeof dispatched>>, frame: Fra
     if (!alias) tell({ type: "session_updated", ...summary(runId, "running") });
     if (!n) work?.();
     const way = ways[n];
-    if (!way) return { launch, dispatchId, runId, generation, head, staged, pin, checkout, waits, turn,
+    if (!way) return { launch, dispatchId, runId, generation, head, staged, pin, checkout, waits, sent, turn,
       witness: { ...dispatch, ...pin, profile: pinned.assignment.profile, binding, inputSha256, requestId: 3, threadId: crypto.randomUUID(), turnId: crypto.randomUUID() },
       over: (status: "completed" | "failed", failure?: RunFailure) => tell({ type: "session_updated", ...summary(runId, status, failure) }) };
     failedTurns.add(dispatchId);
     const failure = failures[way];
-    if (way === "429") {
+    if (way !== "503" && way !== "broken stream") {
       const before = new Set(node.frames);
-      const sent = node.next(frame => !before.has(frame) && calls("send", call => call.sessionId === sessionId)(frame), 3_600_000);
+      const next = node.next(frame => !before.has(frame) && calls("send", call => call.sessionId === sessionId)(frame), 5_400_000);
+      // What the hub's own recovery reads to say what the turn did last.
+      if (way !== "429") void node.next(calls("follow", call => call.sessionId === sessionId), 5_400_000).then(({ id }) => node.send({ t: "session_reply", id, result: { ok: {
+        kind: "snapshot", summary: summary(runId, "failed", failure), messages: [], runs: [], truncated: false,
+        items: [{ id: "a1", runId, createdAt: now(), kind: { type: "command", command: LAST } }] } } }), () => {});
       tell({ type: "session_updated", ...summary(runId, "failed", failure) });
-      waits.push(await pass!(node, sent));
-      const { id, call } = await sent as { id: string; call: { runId: string; text: string; taskAttempt: number } } & Frame;
+      waits.push(await pass!(node, next));
+      const { id, call } = await next as { id: string; call: { runId: string; text: string; taskAttempt: number } } & Frame;
       expect(call.taskAttempt).toBe(attempt);
       node.send({ t: "session_reply", id, result: { ok: { kind: "sent", runId: call.runId } } });
+      sent.push(call.text);
       turn = { runId: call.runId, alias: null, text: call.text, continues: dispatchId };
     } else {
       const itemId = `node-retry-${runId}-${n + 1}`;
@@ -1041,11 +1052,36 @@ test("an attempt whose turns fail of a 429 waits as a parked thread does, goes o
   const pass = movable();
   const turns = await play(connection, { 0: ["429", "429"], 4: ["429"] }, pass);
   const minutes = turns.map(({ waits }) => waits.map(ms => Math.round(ms / 60_000)));
-  expect(minutes).toEqual([[1, 2], [], [], [], [1], []]);
-  expect(turns[0]!.turn).toMatchObject({ alias: null, text: "Continue where you left off; the usage limit has reset." });
+  expect(minutes).toEqual([limited.minutes, [], [], [], limited.minutes.slice(0, 1), []]);
+  expect(turns[0]!.turn).toMatchObject({ alias: null, text: limited.text });
   expect(turns[0]!.turn.runId).not.toBe(turns[0]!.launch.runId);
   expect(connection.rows.filter(row => row.event === "dispatchFailed").map(({ data }) => data)).toMatchObject([1, 2, 1].map(tries =>
     ({ class: "rate_limit", apiStatus: 429, next: "limit", tries })));
+}, 40000);
+
+test.each(Object.keys(recovered) as (keyof typeof recovered)[])("a turn that ends on a %s goes on as the hub's own recovery has it, and the attempt finishes", async way => {
+  const connection = await dispatched();
+  const { minutes, texts, failure } = recovered[way];
+  const turns = await play(connection, { 0: minutes.map(() => way) }, movable(minutes[0]! > 2 ? 10_000 : 1000));
+  const { launch, waits, turn, sent } = turns[0]!;
+  expect(sent).toEqual(texts);
+  expect(waits.map((ms, n) => waited(ms, minutes[n]!))).toEqual(minutes.map(() => true));
+  expect(turn.alias).toBeNull();
+  expect(turn.runId).not.toBe(launch.runId);
+  const apiStatus = "apiStatus" in failure ? failure.apiStatus : null;
+  expect(connection.rows.filter(row => row.event === "dispatchFailed").map(({ data }) => data)).toMatchObject(texts.map((_, n) =>
+    ({ class: failure.class, apiStatus, next: "recover", tries: n + 1, note: { doing: LAST } })));
+  expect(connection.lines.filter(line => /stopped|refused/.test(line))).toEqual([]);
+}, 40000);
+
+test.each([["a second content filter", "content filter", 1], ["a third network failure past the node's tries", "network failure past the node's tries", 2]] as const)(
+  "%s in a row ends the attempt", async (_name, way, tries) => {
+  const connection = await dispatched();
+  const { over } = await session(connection, await connection.node.next(calls("launch")), Array(tries).fill(way), movable(tries > 1 ? 10_000 : 1000));
+  over("failed", recovered[way].failure);
+  expect(await connection.controller.stopped).toBeFalse();
+  expect(connection.lines.at(-1)).toBe("controller stopped: turn_recoveries_spent");
+  expect(connection.rows.at(-1)).toMatchObject({ event: "attemptEnded", data: { code: "turn_recoveries_spent" } });
 }, 40000);
 
 test("two agents that hit a limit within ten minutes hold back the next agent's turn until one gets through", async () => {
@@ -1085,9 +1121,8 @@ const ends: [string, RunFailure][] = [
   ["turn_invalid_request", { class: "invalid_request", message: "The model's context window is full." }],
   ["turn_auth", { class: "auth", message: "OpenAI refused the API key this runs on.", apiStatus: 401 }],
   ["turn_refused", { class: "refused", message: "Codex ended the turn without a final answer. The model may have refused the request." }],
-  ["turn_private_content_filter", { class: "content_safety", message: "The provider's content filter blocked the turn." }],
   ["turn_tries_spent", { class: "tries_spent", message: "exceeded retry limit, last status: 429 Too Many Requests", apiStatus: 429 }],
-  ["turn_private_unsupported", { ...failures["503"], retries: 30 }],
+  ["turn_private_unsupported", { class: "process_exited", message: "Codex exited with code 1 before the run finished" }],
 ];
 test.each(ends)("an attempt ends at once with %s", async (code, failure) => {
   const connection = await dispatched();

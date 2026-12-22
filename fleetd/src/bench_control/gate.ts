@@ -2,6 +2,7 @@ import { isDeepStrictEqual as same } from "node:util";
 import { check, digest, exact, privateHash, sha256 } from "../bench_git/contract.ts";
 import { textInput } from "../bench_witness/approval.ts";
 import type { CheckoutCheck } from "../bench_witness/index.ts";
+import type { recoverFields } from "../hub/tasks/recover_note.ts";
 import type { BenchSeal, BenchTrain } from "../hub/train/bench.ts";
 import type { BenchDispatch, BenchPin } from "../hub/train/bench_evidence.ts";
 import { withBenchPack } from "../hub/train/bench_store.ts";
@@ -73,6 +74,8 @@ export class Gate {
     private retrying: (runId: string, n: number) => Promise<Failure | undefined>) {}
 
   private get last(): Dispatched | undefined { return this.dispatches.at(-1); }
+  /** Whether the last dispatch's turn was sent, so that another may follow it. */
+  get sent() { return !!this.last?.sent; }
 
   async handle(op: string, callback: Callback) {
     const { request } = callback;
@@ -146,14 +149,14 @@ export class Gate {
     this.authority.live();
   }
 
-  /** Records how the last dispatch failed and what follows it. */
-  async ended(failure: Failure, next: "retry" | "limit" | "end") {
+  /** Records how the last dispatch failed and what follows it: for the hub's own recovery, with what its note says. */
+  async ended(failure: Failure, next: "retry" | "limit" | "recover" | "end", note?: ReturnType<typeof recoverFields>) {
     const last = this.last;
     await this.authority.record("dispatchFailed", { dispatchId: last?.id ?? null, runId: last?.runId ?? this.planned.runId,
-      class: failure.class, apiStatus: failure.apiStatus ?? null, next, tries: this.dispatches.length });
+      class: failure.class, apiStatus: failure.apiStatus ?? null, next, tries: this.dispatches.length, ...(note ? { note } : {}) });
   }
 
-  /** The usage limit the last run ended on is over: `runId` goes on with `text`. */
+  /** The wait the last run ended on is over: `runId` goes on with `text`. */
   resume(runId: string, text: string) {
     check(this.last?.sent && !this.sealed && !this.settled && !this.parked);
     this.parked = { runId, text };

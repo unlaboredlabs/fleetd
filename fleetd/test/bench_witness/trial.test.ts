@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { privateHash, privatePolicy, type PrivateAssignment } from "../../src/bench_git/index.ts";
 import { startPrivateTrial, type TrialOptions } from "../../src/bench_witness/index.ts";
 import { sha256, type Payload } from "../../src/bench_witness/store.ts";
+import { PromptSet } from "../../src/hub/prompts/set.ts";
 import type { Change } from "../../src/shared/contracts.ts";
 import { RETRY_MESSAGE } from "../../src/shared/sessions.ts";
 import { privateCertificate } from "../bench_git/fixture.ts";
@@ -299,6 +300,35 @@ test.each(["its own run", "a new run after a limit"])("a failed dispatch is carr
   expect(trial.status()).toBe("active");
   const rows = await options.sink.read();
   expect(rows.filter(row => row.event === "launchIntent").map(row => row.data.continues)).toEqual([undefined, first.dispatchId, second.dispatchId]);
+});
+
+const note = { cause: "OpenAI was overloaded", doing: "bun test greeting", used: "0 of 3 recoveries used" };
+const failed = ({ trial, options: { identity } }: Awaited<ReturnType<typeof carriedOn>>, dispatchId: unknown) => trial.supervisor.acknowledge({
+  identitySha256: privateHash(identity), event: "dispatchFailed", atMs: Date.now(), data: { dispatchId, next: "recover", note } });
+
+test.each([["the note its failure was recorded with", 0], ["a note with another word", 1], ["a limit's words", 2]])("a dispatch the hub's own recovery carries on is sent %s", async (_name, which) => {
+  const carried = await carriedOn();
+  const { trial, first, turn, launch, send, over } = carried;
+  const said = PromptSet.defaults().render("task.recover", note);
+  await failed(carried, first.dispatchId);
+  await over(first);
+  const second = turn({ runId: crypto.randomUUID() });
+  await launch(second, first.dispatchId);
+  const sending = send(second, [said, said.replace("cut off", "ended"), "Continue where you left off; the usage limit has reset."][which]!);
+  if (which) await expect(sending).rejects.toThrow();
+  else await sending;
+  expect(trial.status()).toBe(which ? "held" : "active");
+});
+
+test("a recovery note without its recorded failure, or for an unknown dispatch, is refused", async () => {
+  const { trial, first, turn, launch, send, over } = await carriedOn();
+  await over(first);
+  const second = turn({ runId: crypto.randomUUID() });
+  await launch(second, first.dispatchId);
+  await expect(send(second, PromptSet.defaults().render("task.recover", note))).rejects.toThrow();
+  const other = await carriedOn();
+  await expect(failed(other, crypto.randomUUID())).rejects.toThrow();
+  expect([trial.status(), other.trial.status()]).toEqual(["held", "held"]);
 });
 
 test.each(["another session's", "another generation's", "an already continued", "an unknown", "a dispatch not yet over", "another head's",
