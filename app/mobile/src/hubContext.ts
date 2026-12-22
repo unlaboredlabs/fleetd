@@ -150,7 +150,7 @@ export type RootParams = {
   /** The Mac's real iPhone that agents borrow, a sheet from a chat's Info (screens/Phone.tsx). */
   Phone: { key: Key };
   /** All that creating a proposed bot makes, a sheet from its card (screens/BotCard.tsx). */
-  BotDetails: { made: Proposal };
+  BotDetails: { made: Proposal; why?: string };
 } & ManageParams;
 /** The chats list's own stack: `filter` picks one, each time `at` changes (a link opened again). */
 export type ChatsParams = {

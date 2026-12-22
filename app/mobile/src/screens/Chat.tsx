@@ -50,13 +50,12 @@ import { chatScreens } from "../screen";
 import { openingChat, keyOf, refOf, type Key, type TurnWorked } from "../store";
 import { bubbleMentionsOf, mentionedBotsOf, mentionOptionsOf, mentionsMe, mentionsSupported, toMentionInputs, toOptimisticMentions, type BubbleMention, type DraftMention, type MentionOption } from "../mentions";
 import { chipRanges, shiftSpans, type DraftChip } from "../modelChips";
-import { waitsOnMe } from "../lists";
+import { botCard, waitsOnMe } from "../lists";
 import { parseInline } from "../markdown";
 import { space, type, useTheme, type Palette } from "../theme";
 import { upload } from "../upload";
 import { Avatar, type Pictured } from "../ui/Avatar";
 import { useBot, useJustDone } from "../ui/botState";
-import { botStage } from "../botCard";
 import { bubble as metrics, jumbo } from "../bubble";
 import { Bubble, Jumbo } from "../ui/Bubble";
 import { Button } from "../ui/Button";
@@ -1427,29 +1426,17 @@ function placeOf(row: HostInstance): { y: number; length: number; visible: numbe
 /** A bot this one proposes: its card, which stays the same card however it went. */
 function InlineBot({ item, made, onOpen }: { item: CommandApprovalItem; made: Proposal; onOpen: ThreadActions["openBot"] }) {
   const session = useSession();
-  const slice = useHubSelect(
-    (s) => ({
-      decided: s.decided[item.requestId],
-      refused: s.answerErrors[item.requestId]?.code === "forbidden",
-      // By its id alone: its computer went offline as it was approved, and another took it.
-      bot: made.projectId === undefined ? undefined : Object.values(s.projects ?? {}).find((p) => p.projectId === made.projectId),
-    }),
-    shallowEqual,
-  );
-  // The message may lag the answer this phone just gave.
-  const decided = item.state === "open" ? slice?.decided : undefined;
-  const key = slice?.bot === undefined ? undefined : keyOf(slice.bot);
+  const now = useHubSelect((s) => botCard(item, made, s), shallowEqual);
+  if (now === undefined) return null;
+  const { stage, forbidden, percent, why, key } = now;
   return (
     <View style={[styles.card, styles.groupGap]}>
       <BotCard
         made={made}
-        stage={botStage({
-          state: decided?.state ?? item.state,
-          by: decided?.answeredBy ?? item.by,
-          exists: key !== undefined,
-          tracked: made.projectId !== undefined,
-          refused: slice?.refused === true,
-        })}
+        stage={stage}
+        forbidden={forbidden}
+        percent={percent}
+        why={why}
         onAnswer={async (d) => {
           const ok = await session.answer(item.requestId, d);
           return { ok, error: session.state.answerErrors[item.requestId] };

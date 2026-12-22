@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
-import type { ChatMessage, HumanRequest, ProjectSummary } from "./desktop";
-import { approvals, approvalView, chatList } from "./lists";
+import { previewOf } from "./chatView";
+import { proposal, type ChatMessage, type CommandApprovalItem, type HubEvent, type HumanRequest, type ProjectSummary, type ToolPreview } from "./desktop";
+import { approvals, approvalView, botCard, chatList } from "./lists";
 import { noPrefs } from "./prefs";
-import { initial } from "./store";
+import { initial, reduce } from "./store";
 import { exactRuns } from "./exact";
 
 const AT = "2026-10-28T10:00:00Z";
@@ -78,6 +79,75 @@ describe("a lead's proposal for a new bot", () => {
   it("shows a card it can't read as any change, with everything it sends", () => {
     const view = approvalView(card({ title: "Pricing page" }), "storefront");
     expect(view.fields.map((f) => f.label)).toEqual(["Input", "Asked"]);
+  });
+});
+
+describe("a proposed bot's card", () => {
+  const ID = "6b1f0c2e-4d7a-4e19-9c3b-000000000009";
+  const shown = (more: Record<string, unknown> = {}): ToolPreview => ({
+    title: "Create the bot “Garden”",
+    input: JSON.stringify({ title: "Garden", repo: "acme/garden", machineId: "m1", path: "/home/devbox/garden", projectId: ID, ...more }),
+    server: "fleetd",
+    tool: "project_propose",
+    action: "write",
+  });
+  const item = (state: string, more: Partial<CommandApprovalItem> = {}, preview = shown()): CommandApprovalItem => ({
+    requestId: "r1",
+    machineId: "m1",
+    state,
+    permission: { requestId: "p1", threadId: "t1", toolName: "mcp__fleetd__project_propose", summary: "", preview },
+    ...more,
+  });
+  const now = (it: CommandApprovalItem, s: Partial<Parameters<typeof botCard>[2]> = {}) => {
+    const made = proposal(it.permission?.preview as ToolPreview);
+    if (made === undefined) throw new Error("not a proposal");
+    return botCard(it, made, { ...initial({ phase: "live", hub: "http://devbox:4790", protocol: 1 }), ...s });
+  };
+  const garden = { machineId: "m2", projectId: ID, title: "Garden" } as ProjectSummary;
+
+  it("is created, and opens its bot, as soon as the workspace has it, whichever computer took it", () => {
+    expect(now(item("approved"))).toMatchObject({ stage: "creating", key: undefined });
+    expect(now(item("approved"), { projects: { "m2/x": garden } })).toMatchObject({ stage: "created", key: `m2/${ID}` });
+    // Deleted since: created, with nothing to open.
+    expect(now(item("ran"))).toMatchObject({ stage: "created", key: undefined });
+  });
+
+  it("shows the answer this phone just gave before the message says it", () => {
+    const decided = { r1: { ...asked("r1"), state: "denied", answeredBy: "human:ada" } as HumanRequest };
+    expect(now(item("open")).stage).toBe("waiting");
+    expect(now(item("open"), { decided }).stage).toBe("declined");
+    expect(now(item("denied", { by: "hub" }), { decided }).stage).toBe("expired");
+  });
+
+  it("says why it wasn't made, in the reason's first line, and nothing for one that was", () => {
+    expect(now(item("failed", { note: "GitHub says acme/garden isn't there." })).why).toBe("GitHub says acme/garden isn't there.");
+    const decided = { r1: { ...asked("r1"), state: "failed", evidence: "The folder is taken.\nTell the person." } as HumanRequest };
+    expect(now(item("open"), { decided })).toMatchObject({ stage: "failed", why: "The folder is taken." });
+    expect(now(item("denied", { note: "withdrawn by the lead" })).why).toBeUndefined();
+  });
+
+  it("says so once the hub refused this person's answer", () => {
+    const answerErrors = { r1: { code: "forbidden", message: "This key may not answer it." } } as Parameters<typeof botCard>[2]["answerErrors"];
+    expect(now(item("open"), { answerErrors }).forbidden).toBe(true);
+    expect(now(item("open")).forbidden).toBe(false);
+  });
+
+  it("counts its clone up, never back as git begins its next phase, till it is done", () => {
+    let seq = 0;
+    const heard = (s: ReturnType<typeof initial>, type: string, data: unknown) =>
+      reduce(s, { t: "frame", frame: { t: "event", event: { seq: (seq += 1), type, at: AT, text: "", data } as unknown as HubEvent } } as unknown as Parameters<typeof reduce>[1]);
+    const at = (s: ReturnType<typeof initial>, percent: number, phase: string) => heard(s, "project.clone_progress", { addId: ID, path: "/p", phase, percent });
+    let s = at(at(initial({ phase: "live", hub: "http://devbox:4790", protocol: 1 }), 40, "receiving"), 90, "receiving");
+    expect(now(item("approved"), s).percent).toBe(90);
+    s = at(s, 5, "resolving");
+    expect(now(item("approved"), s).percent).toBe(90);
+    expect(now(item("approved"), heard(s, "project.added", { addId: ID })).percent).toBeUndefined();
+  });
+
+  it("previews in the chats list as an ask while it waits, then as the new bot", () => {
+    const line = (state: string) => previewOf({ text: "", author: "lead", message: { item: { kind: "command_approval", ...item(state) } } as unknown as ChatMessage });
+    expect(line("open")).toBe("Asks for your approval");
+    expect(line("denied")).toBe("New bot: Garden");
   });
 });
 

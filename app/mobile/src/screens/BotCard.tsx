@@ -9,8 +9,7 @@ import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { useLayoutEffect, useState } from "react";
 import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import Svg, { Path } from "react-native-svg";
-import { botCardWords, botDetails, type BotStage } from "../botCard";
-import { BODY, botLookOf, CROP, HIDDEN_WARNING, hasHidden, marked, paintOf, type HubError, type Proposal } from "../desktop";
+import { BODY, botCardWords, botDetails, botLookOf, botStageWords, CROP, HIDDEN_WARNING, hasHidden, marked, paintOf, type BotStage, type HubError, type Proposal } from "../desktop";
 import { useHub, type RootParams } from "../hubContext";
 import { COLUMN, shape, space, TOUCH, type, useTheme } from "../theme";
 import { useAnnounceChange } from "../ui/announce";
@@ -42,14 +41,20 @@ const TINT = "2E";
 export function BotCard({
   made,
   stage,
+  forbidden,
   percent,
+  why,
   onAnswer,
   onOpen,
 }: {
   made: Proposal;
   stage: BotStage;
+  /** This person may not answer it, as the hub said when they tried. */
+  forbidden: boolean;
   /** How far its repo's clone is, when known. */
-  percent?: number | undefined;
+  percent: number | undefined;
+  /** Why it wasn't made, in Details. */
+  why: string | undefined;
   /** Whether the hub took it, and why not. */
   onAnswer: (decision: "approve" | "deny") => Promise<{ readonly ok: boolean; readonly error?: HubError | undefined }>;
   /** Opens the bot it made; undefined while there is none here (it was deleted since). */
@@ -62,8 +67,10 @@ export function BotCard({
   // What this person just pressed, till the hub answers: the card says it at once.
   const [pressed, setPressed] = useState<"approve" | "deny" | undefined>(undefined);
   const now: BotStage = pressed === "approve" && stage === "waiting" ? "creating" : stage;
-  const words = botCardWords(now, percent);
-  useAnnounceChange(now === "waiting" ? undefined : now === "created" ? "Created" : botCardWords(now, undefined));
+  const words = now === "waiting" ? (forbidden ? botCardWords.forbidden : "") : botStageWords(now, made.repo, percent);
+  // Its stage alone, never each percent.
+  const said = now === "waiting" ? words : botStageWords(now, made.repo);
+  useAnnounceChange(said === "" ? undefined : said);
   const answer = (decision: "approve" | "deny") => {
     haptics.tap();
     setPressed(decision);
@@ -77,7 +84,7 @@ export function BotCard({
   };
   const details = () => {
     haptics.select();
-    navigation.navigate("BotDetails", { made });
+    navigation.navigate("BotDetails", { made, ...(why === undefined ? {} : { why }) });
   };
   const width = narrow ? STAGE_NARROW : STAGE;
   return (
@@ -94,13 +101,13 @@ export function BotCard({
           </View>
         </View>
         <View style={styles.acts}>
-          {now === "waiting" ? (
+          {now === "waiting" && !forbidden ? (
             <>
-              <Button label="Create" size="small" disabled={pressed !== undefined} onPress={() => answer("approve")} />
-              <Quiet label="Not now" disabled={pressed !== undefined} onPress={() => answer("deny")} />
+              <Button label={botCardWords.yes} size="small" disabled={pressed !== undefined} onPress={() => answer("approve")} />
+              <Quiet label={botCardWords.no} disabled={pressed !== undefined} onPress={() => answer("deny")} />
             </>
           ) : now === "created" && onOpen !== undefined ? (
-            <Button label="Open" size="small" onPress={onOpen} />
+            <Button label={botCardWords.open} size="small" onPress={onOpen} />
           ) : (
             <View style={styles.said} accessible accessibilityLabel={words}>
               {now === "creating" ? <ActivityIndicator size="small" color={t.secondary} /> : null}
@@ -110,7 +117,7 @@ export function BotCard({
             </View>
           )}
           <View style={styles.push} />
-          <Quiet label="Details" end onPress={details} />
+          <Quiet label={botCardWords.details} end onPress={details} />
         </View>
       </View>
     </View>
@@ -168,9 +175,9 @@ function Quiet({ label, end = false, disabled = false, onPress }: { label: strin
 export function BotDetails({ navigation, route }: NativeStackScreenProps<RootParams, "BotDetails">) {
   const t = useTheme();
   const { paired, state } = useHub();
-  const { made } = route.params;
+  const { made, why } = route.params;
   useLayoutEffect(() => navigation.setOptions(sheetOptions(t, () => navigation.goBack(), undefined)), [navigation, t]);
-  const rows = botDetails(made, machineName(state.machines, made.machineId, paired.cloud === true));
+  const rows = botDetails(made, machineName(state.machines, made.machineId, paired.cloud === true), why);
   return (
     <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: t.grouped }} contentContainerStyle={styles.page}>
       {rows.some((r) => hasHidden(r.value)) ? (
@@ -181,7 +188,7 @@ export function BotDetails({ navigation, route }: NativeStackScreenProps<RootPar
       ) : null}
       <View style={[styles.rows, { backgroundColor: t.cell }]}>
         {rows.map((r) => (
-          <Field key={r.label} field={r} />
+          <Field key={r.label} field={{ label: r.label, value: r.value, mono: r.code === true }} />
         ))}
       </View>
     </ScrollView>
