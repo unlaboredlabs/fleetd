@@ -2,8 +2,12 @@
 // lowercased.
 import type { Change, ChangeId, ChangeState, ProjectRef, TrainState, WorkstreamId } from "../../shared/contracts.ts";
 import type { HubDb } from "../store/db.ts";
+import type { ReadRequirements } from "./github.ts";
 import { waitsForPerson } from "./notes.ts";
+import type { TrainSettings } from "./settings.ts";
 import { encode, HEAD_STATES, isDraft, type ListFilter, parseState, QUEUED_STATES, TERMINAL_STATES, type TrainRow, type Wait, type Watch, type WatchCheck } from "./states.ts";
+
+type SavedRequirements = { config?: ReadRequirements; settings?: TrainSettings };
 
 export {
   ALL_STATES,
@@ -288,6 +292,20 @@ export class ChangeRecords {
 
   trains(): TrainRow[] {
     return this.db.conn.query<TrainSql, []>("SELECT * FROM trains ORDER BY repo").all().map(toTrain);
+  }
+
+  /** Each source as last read, even across a hub restart. */
+  baseConfig(repo: string, base: string): SavedRequirements {
+    const row = this.db.conn.query<{ config: string | null; settings: string | null }, [string, string]>("SELECT config, settings FROM train_base_configs WHERE repo = ?1 AND base = ?2").get(repo.toLowerCase(), base);
+    return { config: row?.config ? JSON.parse(row.config) : undefined, settings: row?.settings ? JSON.parse(row.settings) : undefined };
+  }
+
+  /** Keeps what was read; a part of `config` left out stays as it was. */
+  keepBaseConfig(repo: string, base: string, { config: read, settings }: SavedRequirements): void {
+    const config = read && { ...this.baseConfig(repo, base).config, ...read };
+    this.db.conn.query(`INSERT INTO train_base_configs (repo, base, config, settings) VALUES (?1, ?2, ?3, ?4)
+      ON CONFLICT(repo, base) DO UPDATE SET config = coalesce(excluded.config, config), settings = coalesce(excluded.settings, settings)`)
+      .run(repo.toLowerCase(), base, config ? JSON.stringify(config) : null, settings ? JSON.stringify(settings) : null);
   }
 
   /** Moves the repo's watch past a merge outside the train, so it is reported once. */

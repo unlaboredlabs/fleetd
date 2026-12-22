@@ -295,8 +295,8 @@ const LISTED_FILES = 300;
 const PUSHED_COMMITS = 20;
 
 /** The repo's workflows and branch rules as adding a project reads them (projects/inspect.rs, its CI part). */
-export function ciFromAnswers(workflows: unknown, branch: unknown, rules: unknown): CiInfo {
-  const ci: CiInfo = { requiredChecks: [], workflows: [] };
+export function ciFromAnswers(workflows: unknown, branch: unknown, rules: unknown): CiInfo & { requiredComplete: boolean } {
+  const ci = { requiredChecks: [] as string[], requiredComplete: true, workflows: [] as string[] };
   const push = (list: string[], v: string) => {
     if (!list.includes(v)) list.push(v);
   };
@@ -310,6 +310,8 @@ export function ciFromAnswers(workflows: unknown, branch: unknown, rules: unknow
   }
   const contexts = (branch as any)?.protection?.required_status_checks?.contexts;
   if (Array.isArray(contexts)) for (const c of contexts) if (typeof c === "string") push(ci.requiredChecks, c);
+  // A protected branch that doesn't say which checks its classic protection requires: its rulesets' are not all.
+  if (!Array.isArray(contexts) && (branch as any)?.protected !== false) ci.requiredComplete = false;
   if (Array.isArray(rules)) {
     for (const rule of rules as Record<string, any>[]) {
       if (rule.type !== "required_status_checks") continue;
@@ -379,8 +381,18 @@ export type BaseRules = {
   admin?: boolean;
 };
 
-/** A base's CI config, its rules and its gates (`gatesFromAnswers`). */
-export type BaseConfig = CiInfo & { rules: BaseRules; disabled?: string[]; gates?: Gates };
+/**
+ * A base's CI config, its rules and its gates (`gatesFromAnswers`). `requiredComplete`: whether `requiredChecks` are all
+ * it requires. The names only ever add checks to wait for; whatever waits for less (a merge on the review alone, runs
+ * left out) needs the whole list.
+ */
+export type BaseConfig = CiInfo & { requiredComplete: boolean; rules: BaseRules; disabled?: string[]; gates?: Gates };
+
+/**
+ * What a base requires, each source by its own last good read, one never read left out: the repo's workflows, the
+ * checks its classic protection names and what its rulesets wait for.
+ */
+export type ReadRequirements = { workflows?: string[]; classicChecks?: string[]; ruleChecks?: string[]; gates?: Gates };
 
 /**
  * A base's rules from its rulesets (`rules/branches/<base>`), its classic protection (GraphQL's `branchProtectionRule`,
@@ -1298,7 +1310,7 @@ export class TrainGitHub {
   private async branchRules(repo: string, branch: string): Promise<unknown> {
     const path = `repos/${repo}/rules/branches/${branch}`;
     const r = await this.call("GET", path);
-    if (r.ok && r.value !== null && typeof r.value === "object") return r.value;
+    if (r.ok && Array.isArray(r.value)) return r.value;
     if (r.ok) throw GhError.failed(`gh api ${path} returned an unexpected shape`);
     if (noRulesOnPlan(r.status, r.message)) return [];
     throw TrainGitHub.failed(path, r.status, r.message);
@@ -1306,19 +1318,34 @@ export class TrainGitHub {
 
   /**
    * The repo's workflows, the checks `branch` requires and its rules. A read of the workflows or the required checks
-   * failing is an error, never "no CI"; one of the rules' own reads failing is named in `rules.unread`.
+   * failing is an error, never "no CI", once the others are read and `keep` has what they say; one of the rules' own
+   * reads failing is named in `rules.unread`.
    */
-  async ciConfig(repo: string, branch: string): Promise<BaseConfig> {
+  async ciConfig(repo: string, branch: string, keep?: (read: ReadRequirements) => void): Promise<BaseConfig> {
     const obj = (v: unknown) => (v !== null && typeof v === "object" ? v : undefined);
-    const workflows = { workflows: [] as unknown[] };
-    for (let page = 1; ; page++) {
-      const rows = ((await this.json("GET", `repos/${repo}/actions/workflows?per_page=100${page > 1 ? `&page=${page}` : ""}`, [], obj)) as { workflows?: unknown }).workflows;
-      if (!Array.isArray(rows)) break;
-      workflows.workflows.push(...rows);
-      if (rows.length < 100) break;
-    }
-    const protection = await this.json("GET", `repos/${repo}/branches/${branch}`, [], obj);
-    const rules = await this.branchRules(repo, branch);
+    const failed: unknown[] = [];
+    const part = <T>(read: Promise<T>): Promise<T | undefined> => read.catch((error) => void failed.push(error));
+    const listWorkflows = async () => {
+      const workflows: unknown[] = [];
+      for (let page = 1; ; page++) {
+        const rows = ((await this.json("GET", `repos/${repo}/actions/workflows?per_page=100${page > 1 ? `&page=${page}` : ""}`, [], obj)) as { workflows?: unknown }).workflows;
+        if (!Array.isArray(rows)) throw GhError.failed("GitHub omitted the workflow list");
+        workflows.push(...rows);
+        if (rows.length < 100) break;
+      }
+      return { workflows };
+    };
+    const workflows = await part(listWorkflows());
+    const protection = await part(this.json("GET", `repos/${repo}/branches/${branch}`, [], obj));
+    const rules = await part(this.branchRules(repo, branch));
+    const classicRead = ciFromAnswers(undefined, protection, undefined);
+    keep?.({
+      ...(workflows && { workflows: ciFromAnswers(workflows, undefined, undefined).workflows }),
+      ...(classicRead.requiredComplete && { classicChecks: classicRead.requiredChecks }),
+      // Whether Code Quality is on is told by the workflows: with those unread, a rule for it counts.
+      ...(rules !== undefined && { ruleChecks: ciFromAnswers(undefined, undefined, rules).requiredChecks, gates: gatesFromAnswers(workflows ?? { workflows: [{ path: QUALITY_PATH, state: "active" }] }, rules).gates }),
+    });
+    if (failed.length > 0) throw failed[0];
     const unread: string[] = [];
     const soft = async <T>(what: string, read: () => Promise<T>): Promise<T | undefined> => {
       try {

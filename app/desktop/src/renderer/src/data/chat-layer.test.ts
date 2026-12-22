@@ -97,6 +97,22 @@ describe("chat history", () => {
     expect(fake.chats).toEqual([ref, null]);
   });
 
+  it("reads a waiting card again when its answer is too big for the event, so nothing waits any more", async () => {
+    const proposal = (state: string): Partial<ChatMessage> => ({
+      author: "system",
+      item: { requestId: "Q61", kind: "command_approval", state } as unknown as NonNullable<ChatMessage["item"]>,
+    });
+    const { fake, layer } = await connected(undefined, [msg(1), msg(2, proposal("open"))]);
+    const shown = () => layer.store.getState().chats[KEY]?.messages.at(-1)?.item?.state;
+    expect(shown()).toBe("open");
+    fake.send(messageEvent(2, msg(2, proposal("denied")), false));
+    await vi.waitFor(() => expect(fake.of("chat_history")).toHaveLength(2));
+    expect(fake.of("chat_history")[1]?.input).toMatchObject({ after: 1, limit: 1 });
+    fake.of("chat_history")[1]?.answer(page([msg(2, { ...proposal("denied"), updatedAt: "2026-10-19T10:01:00.000Z" })]));
+    await vi.waitFor(() => expect(shown()).toBe("denied"));
+    expect(layer.store.getState().chats[KEY]?.missing).toEqual([]);
+  });
+
   it("a held chat read again after a drop keeps a reply that lands final meanwhile, over the page's older copy", async () => {
     const { fake, layer } = await connected();
     fake.send(messageEvent(2, msg(3, { state: "streaming", text: "" })));

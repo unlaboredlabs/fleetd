@@ -43,6 +43,7 @@ preloadWhenIdle(ScreenCard);
 import type { ChatBlock, ChatItem as InlineItem } from "../../../shared/contracts";
 import { imageFit } from "./attachments";
 import { TOP_BAR } from "../../../shared/frame";
+import { isBotCard } from "../../../shared/proposal";
 import { ArtifactCard } from "../artifacts/ArtifactCard";
 import { InlineChatItem } from "../inline";
 import type { ProjectRef } from "./slots";
@@ -319,8 +320,11 @@ const estimateRowSize = (r: Row): number => {
       return 44;
     case "screen":
       return 260;
-    case "inline":
-      return 116;
+    case "inline": {
+      const card = (r.item.message as { readonly item?: InlineItem } | undefined)?.item;
+      // A proposed bot's card is one size in every state (inline/BotCard.module.css).
+      return card !== undefined && isBotCard(card) ? 147 : 116;
+    }
     case "message": {
       const item = r.item;
       let h = r.reply !== undefined ? 44 : 16;

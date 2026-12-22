@@ -407,9 +407,10 @@ const applyChatEvent = (s: DataState, event: HubEvent, nowMs: number): DataState
       const base = states === s.chatStates ? s : { ...s, chatStates: states };
       const chat = base.chats[key];
       if (message === undefined) {
-        // Too big for the event: read it by seq, unless the chat already has this copy or a newer one.
+        // Too big for the event: read it by seq, unless the chat already has this copy or a newer one. A card is always
+        // read: its answer changes the card, not the message's state.
         const held = chat?.messages.find((m) => m.messageId === data.messageId);
-        if (chat === undefined || (held !== undefined && held.state === data.state && !held.parts?.some((part) => part.block?.kind === "ask" && !part.dismissed))) return base;
+        if (chat === undefined || (held !== undefined && held.state === data.state && held.item === undefined && !held.parts?.some((part) => part.block?.kind === "ask" && !part.dismissed))) return base;
         return chat.missing.includes(data.seq) ? base : { ...base, chats: { ...base.chats, [key]: { ...chat, missing: [...chat.missing, data.seq] } } };
       }
       return withChatMessage(base, key, message);

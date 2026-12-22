@@ -5,8 +5,6 @@
   --cell: 3px;
   --gap: 1px;
   --dim: 0.18;
-  --rise: 120ms;
-  --fall: 240ms;
   flex: none;
   display: inline-grid;
   grid-template-columns: repeat(3, var(--cell));
@@ -17,24 +15,30 @@
 /* Two bars, a row of them dipping now and then: slower both ways, so it stays calm beside the working one. */
 .agent[data-mark="waiting"] {
   --dim: 0.4;
-  --rise: 360ms;
-  --fall: 360ms;
   color: var(--quiet);
 }
 .agent > span {
   background: currentColor;
   opacity: var(--dim);
-  isolation: isolate;
-  transition: opacity var(--fall) linear;
 }
 .agent[data-mark="waiting"] > :nth-child(3n + 2) {
   visibility: hidden;
 }
-:root[data-beat] .agent:not([data-idle]) > [data-lit],
-:root:not([data-beat]) .agent[data-mark="working"]:not([data-idle]) > :nth-child(2n),
-:root:not([data-beat]) .agent[data-mark="waiting"]:not([data-idle]) > span {
+.agent > canvas {
+  display: none;
+  image-rendering: pixelated;
+}
+/* A mark activated in a hidden tab still needs its first beat after the tab returns. */
+:root[data-beat] .agent > canvas[data-painted] {
+  display: block;
+  grid-area: 1 / 1 / 4 / 4;
+}
+:root[data-beat] .agent:has(> canvas[data-painted]) > span {
+  display: none;
+}
+.agent[data-mark="working"]:not([data-idle]) > span:nth-child(2n),
+.agent[data-mark="waiting"]:not([data-idle]) > span {
   opacity: 1;
-  transition: opacity var(--rise) linear;
 }
 
 .strip {
@@ -61,7 +65,6 @@
   opacity: 0.85;
 }
 @media (prefers-reduced-motion: reduce) {
-  .agent > span,
   .cell {
     transition: none !important;
   }

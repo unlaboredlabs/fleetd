@@ -7,6 +7,7 @@ import type { BrowserRtcFrame, BrowserRtcReport, BrowserWatchFrame } from "../..
 import type { ScreenBox } from "../place/box_chrome.ts";
 import { BOX_DIR } from "../sandbox/remote/bootstrap.ts";
 import type { Transport } from "./cdp.ts";
+import type { DriverPage } from "./guard.ts";
 
 export type BrowserRtcEvents = {
   rtc(report: BrowserRtcReport): void;
@@ -17,7 +18,7 @@ export type BrowserRtcEvents = {
 
 /** The in-box driver's word to the holder: the session was used, the agent took control back, which target each of
  * the driver's sessions is on (null: detached). */
-export type DriverReport = { used?: boolean; take?: boolean; driverTargets?: [string, string | null][]; sealed?: boolean };
+export type DriverReport = { used?: boolean; take?: boolean; driverTargets?: [string, string | null][]; driverPage?: DriverPage; sealed?: boolean };
 
 /** What the holder tells the in-box driver as it starts (./box_driver.ts `DriverOptions`). */
 export type DriverStart = {
@@ -148,11 +149,12 @@ export async function startAndDialBrowserRtc(
           if (msg.rtc) events.rtc(msg.rtc);
           if (msg.input) events.input(msg.input);
           if (msg.driver) driverAnswer?.(msg.driver);
-          if (msg.used || msg.take || msg.driverTargets || msg.driverSealed) {
+          if (msg.used || msg.take || msg.driverTargets || msg.driverPage || msg.driverSealed) {
             events.driver?.({
               ...(msg.driverSealed ? { sealed: true } : {}),
               ...(msg.used ? { used: true } : {}),
               ...(msg.take ? { take: true } : {}),
+              ...(msg.driverPage ? { driverPage: msg.driverPage } : {}),
               ...(Array.isArray(msg.driverTargets) ? { driverTargets: msg.driverTargets } : {}),
             });
           }

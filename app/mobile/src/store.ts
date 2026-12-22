@@ -48,6 +48,8 @@ import {
   type BrowserSessionEventData,
   workedToward,
   type TurnSpan,
+  type CloneProgressData,
+  clonePercent,
 } from "./desktop";
 
 
@@ -134,6 +136,8 @@ export interface State {
   readonly answerErrors: Readonly<Record<string, HubError>>;
   /** Requests answered from here, as the hub answered them: the chat says how each went before its message catches up. */
   readonly decided: Readonly<Record<string, HumanRequest>>;
+  /** How far each clone running now is, in percent, by its add id: a proposed bot's is the id the bot will have. */
+  readonly clones: Readonly<Record<string, number>>;
   /** What a lead does this moment, by live lane id: the open chat's, which the turn line says (turn.ts). */
   readonly leadActivity: Readonly<Record<string, Activity>>;
   /** Since when each lead lane does that (hub epoch ms): a run of Claude's retries from the first (W791). */
@@ -204,6 +208,7 @@ export const initial = (hub: HubState): State => ({
   cut: {},
   answerErrors: {},
   decided: {},
+  clones: {},
   leadActivity: {},
   turnSince: {},
   turnWorked: {},
@@ -768,6 +773,16 @@ const applyEvent = (s: State, event: HubEvent, replayed: boolean, nowMs: number)
       receivedAtMs: nowMs,
     };
     return { ...s, chatActivity: { ...s.chatActivity, [key]: status }, ...(waitEnded === s.waitEnded ? {} : { waitEnded }) };
+  }
+  if (event.type === "project.clone_progress") {
+    const at = event.data as CloneProgressData | undefined;
+    if (at?.addId === undefined) return s;
+    const percent = clonePercent(at, s.clones[at.addId]);
+    return percent === undefined || percent === s.clones[at.addId] ? s : { ...s, clones: { ...s.clones, [at.addId]: percent } };
+  }
+  if (event.type === "project.added" || event.type === "project.add_failed") {
+    const addId = (event.data as { addId?: string } | undefined)?.addId;
+    return addId === undefined || s.clones[addId] === undefined ? s : { ...s, clones: without(s.clones, addId) };
   }
   if (event.type !== "chat.message") return s;
   const data = event.data as ChatMessageEventData | undefined;

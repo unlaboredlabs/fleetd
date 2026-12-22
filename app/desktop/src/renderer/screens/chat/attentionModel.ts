@@ -4,6 +4,7 @@
 // you about (a showcase, something to try, a risk), until seen. Pure.
 import { overtakenIntro, questionParts } from "../../../shared/chatQuestions";
 import type { ChatOpenItem, ChatOpenNudge } from "../../../shared/contracts";
+import { approvalNoun, toApprove } from "../../../shared/rowLine";
 import type { ChatItem } from "../../src/data/chat";
 import { bubblesOf } from "./bubbles";
 import { plural, shortClock } from "./format";
@@ -17,7 +18,7 @@ export interface WaitTarget {
 }
 
 export interface Waiting {
-  /** "2 questions, asked at 09:02", "1 command to approve". */
+  /** "2 questions, asked at 09:02", "1 new bot to approve". */
   readonly what: string;
   /** Where Show goes, a press each, in the chat's order; none when it isn't loaded (paged away). */
   readonly targets: readonly WaitTarget[];
@@ -67,9 +68,15 @@ export function waitingOn(items: readonly ChatItem[], { older, open: away = [] }
   ];
   if (open.length > 0) {
     const count = (kind: string) => open.filter((i) => i.kind === kind).length;
-    const [approvals, signIns, inputs, secrets, memory] = [count("command"), count("signIn"), count("input"), count("secret"), count("memory")];
+    const loadedItem = new Map(items.map((i) => [i.id, i.message?.item]));
+    const approvals = open.flatMap((i) => {
+      if (i.kind !== "command") return [];
+      const item = loadedItem.get(i.id);
+      return [approvalNoun(item?.kind === "command_approval" ? item : undefined)];
+    });
+    const [signIns, inputs, secrets, memory] = [count("signIn"), count("input"), count("secret"), count("memory")];
     const parts = [
-      approvals > 0 ? `${plural(approvals, "command")} to approve` : "",
+      approvals.length > 0 ? toApprove(approvals) : "",
       memory > 0 ? `${plural(memory, "memory line")} to keep or not` : "",
       signIns > 0 ? `${plural(signIns, "sign-in")} to fill in` : "",
       inputs > 0 ? `${plural(inputs, "secure input")} to enter` : "",

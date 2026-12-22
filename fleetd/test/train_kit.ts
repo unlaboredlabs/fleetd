@@ -128,6 +128,8 @@ export class FakeGh implements GhRunner {
   readonly labels: string[] = [];
   /** The checks main requires through a ruleset. */
   required: string[] = [];
+  /** The checks main's classic branch protection requires. */
+  classicChecks?: string[];
   /** Main's other rules, as its rulesets give them. */
   moreRules: unknown[] = [];
   /** Workflows listed beside the repo's CI, as `dynamic/…` ones of GitHub's own. */
@@ -146,7 +148,7 @@ export class FakeGh implements GhRunner {
   methods: string[] = ["squash", "rebase", "merge"];
   /** The merge methods main's ruleset allows, when it names them. */
   ruleMethods?: string[];
-  /** What GitHub doesn't show the train: `classic` (branch protection), `decision` (a PR's reviews) and `rules` (the base's), refused; `methods`, the repo's merge methods, left out of its answer. */
+  /** What GitHub doesn't show the train: `classic` (branch protection), `decision` (a PR's reviews) and `rules` (the base's), refused; `methods` (the repo's merge methods) and `contexts` (the checks the protected base's classic protection requires), left out of its answer. */
   unreadable: string[] = [];
   /** A private repo of a free account: GitHub refuses its rules with a 403 that says to upgrade. */
   planless = false;
@@ -643,6 +645,8 @@ export class FakeGh implements GhRunner {
       return ok({ state: fields.get("state") });
     }
     if (a === "actions" && b === "workflows") {
+      if (this.unreadable.includes("deny-workflows")) return httpError(403, "Forbidden");
+      if (this.unreadable.includes("omit-workflows")) return ok({});
       if (this.unreadable.includes("workflows")) return httpError(502, "Bad Gateway");
       return ok(
         this.noCi
@@ -682,9 +686,13 @@ export class FakeGh implements GhRunner {
       this.log.push(`rerun ${c}`);
       return ok({});
     }
+    if (a === "branches" && this.unreadable.includes("branch")) return httpError(403, "Forbidden");
+    if (a === "branches" && this.unreadable.includes("contexts")) return ok({ name: "main", protected: true, protection: { enabled: true } });
+    if (a === "branches" && this.classicChecks) return ok({ name: "main", protected: true, protection: { enabled: true, required_status_checks: { contexts: this.classicChecks } } });
     if (a === "branches") return ok({ name: "main", protected: false, protection: { enabled: false, required_status_checks: { contexts: [] } } });
     if (a === "rules") {
       if (this.planless) return httpError(403, "Upgrade to GitHub Pro or make this repository public to enable this feature.");
+      if (this.unreadable.includes("omit-rules")) return ok({});
       if (this.unreadable.includes("rules")) return httpError(403, "Resource not accessible by integration");
       const rules: unknown[] = [...this.moreRules];
       if (this.required.length > 0) {
@@ -708,6 +716,9 @@ export class FakeGh implements GhRunner {
     if (a === "contents") {
       const at = q("ref") ?? "main";
       const file = parts.slice(1).join("/");
+      if (file === ".fleetd/train.json" && this.unreadable.includes("deny-settings")) return httpError(403, "Forbidden");
+      if (file === ".fleetd/train.json" && this.unreadable.includes("empty-settings")) return ok({ fastChecks: [] });
+      if (file === ".fleetd/train.json" && this.unreadable.includes("train.json")) return httpError(502, "Bad Gateway");
       const object = `${at.match(/^[0-9a-f]{40}$/) ? at : `refs/heads/${at}`}:${file}`;
       const kind = gitOut(this.origin, ["cat-file", "-t", object]);
       if (kind === "blob") return { exitCode: 0, stdout: git(this.origin, ["show", object]), stderr: "" };

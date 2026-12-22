@@ -346,6 +346,7 @@ export class BrowserBroker {
         if (r.used) session.used();
         if (r.take) session.takeBack();
         if (r.driverTargets) session.driverTargetsSeen(r.driverTargets);
+        if (r.driverPage) session.driverActed(r.driverPage);
       },
     };
   }
