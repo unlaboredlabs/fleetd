@@ -7,7 +7,7 @@
 import { useNavigation, type NavigationProp } from "@react-navigation/native";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { useLayoutEffect, useState } from "react";
-import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
+import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import Svg, { Path } from "react-native-svg";
 import { BODY, botCardWords, botDetails, botLookOf, botStageWords, CROP, HIDDEN_WARNING, hasHidden, marked, paintOf, type BotStage, type HubError, type Proposal } from "../desktop";
 import { useHub, type RootParams } from "../hubContext";
@@ -19,24 +19,23 @@ import { GithubMark } from "../ui/GithubMark";
 import { haptics } from "../ui/haptics";
 import { Icon } from "../ui/Icon";
 import { PRESSED_OPACITY } from "../ui/motion";
-import { usePaneWidth } from "../ui/pane";
+import { useFontScale, usePaneWidth } from "../ui/pane";
 import { Exact, Field } from "./ApprovalCard";
 import { machineName } from "./manage/model";
 import { sheetOptions } from "./manage/parts";
 
-/** The bot's own side, beside the words; and, over them at the accessibility text sizes, its height. */
+/** The bot's own side, beside the words, less where the room is short; and, over the words at large text, its height. */
 const STAGE = 118;
 const STAGE_NARROW = 100;
 const STAGE_OVER = 136;
 /** The bot, larger than its stage shows: it stands behind the stage's lower edge, as in a portrait. */
 const BOT = 0.94;
 const SUNK = 0.19;
-/** At a pane narrower than this (a small phone), the stage gives the words room. */
-const NARROW = 390;
-/** From this text size on, the bot stands over the words, which take the card's whole width. */
-const OVER_SCALE = 1.3;
-/** From this text size on, its buttons no longer fit side by side: each takes a line of its own. */
-const STACK_SCALE = 1.6;
+/** The room its three buttons take side by side: their padding and gaps, and their words, which grow with the text. */
+const ACTS = 62;
+const ACTS_WORDS = 152;
+/** The words' own padding, each side. */
+const PAD = 14;
 /** The stage: the bot's own color at 18% over the card's, as its paint is one flat "#rrggbb". */
 const TINT = "2E";
 
@@ -64,12 +63,15 @@ export function BotCard({
 }) {
   const t = useTheme();
   const navigation = useNavigation<NavigationProp<RootParams>>();
-  const { fontScale } = useWindowDimensions();
-  const over = fontScale >= OVER_SCALE;
-  const stacked = fontScale >= STACK_SCALE;
+  const fontScale = useFontScale();
+  // Once its buttons don't fit beside the bot, it stands over the words, which take the card's whole width; once they
+  // don't fit there either, each takes a line of its own.
+  const spare = Math.min(usePaneWidth() - 2 * PAD, COLUMN) - 2 * PAD - ACTS - ACTS_WORDS * fontScale;
+  const width = spare < STAGE ? STAGE_NARROW : STAGE;
+  const over = spare < width;
+  const stacked = spare < 0;
   // The stacked buttons' height, kept once they are answered: one line in their place would shorten the card.
   const [kept, setKept] = useState(0);
-  const narrow = usePaneWidth() < NARROW;
   // What this person just pressed, till the hub answers: the card says it at once.
   const [pressed, setPressed] = useState<"approve" | "deny" | undefined>(undefined);
   const now: BotStage = pressed === "approve" && stage === "waiting" ? "creating" : stage;
@@ -93,7 +95,6 @@ export function BotCard({
     haptics.select();
     navigation.navigate("BotDetails", { made, ...(why === undefined ? {} : { why }) });
   };
-  const width = narrow ? STAGE_NARROW : STAGE;
   return (
     <View style={[styles.card, over && styles.cardOver, { backgroundColor: t.surface }]}>
       <Stage made={made} stage={now} size={(over ? STAGE_OVER : width) * BOT} style={over ? styles.stageOver : { width }} />
@@ -123,7 +124,6 @@ export function BotCard({
               </Text>
             </View>
           )}
-          {stacked ? null : <View style={styles.push} />}
           <Quiet label={botCardWords.details} flush={stacked} end={!stacked} onPress={details} />
         </View>
       </View>
@@ -154,7 +154,7 @@ function Stage({ made, stage, size, style }: { made: Proposal; stage: BotStage; 
 
 const Repo = ({ repo }: { repo: string }) => {
   const t = useTheme();
-  const { fontScale } = useWindowDimensions();
+  const fontScale = useFontScale();
   return (
     <View style={styles.repo}>
       <View style={{ height: type.subhead.lineHeight * fontScale, justifyContent: "center" }}>
@@ -208,18 +208,17 @@ const styles = StyleSheet.create({
   cardOver: { flexDirection: "column" },
   stage: { alignItems: "center", justifyContent: "flex-end", overflow: "hidden" },
   stageOver: { height: STAGE_OVER },
-  side: { flex: 1, minWidth: 0, paddingTop: 14, paddingLeft: 14, paddingRight: 14, paddingBottom: space.xs, gap: space.sm, justifyContent: "space-between" },
+  side: { flex: 1, minWidth: 0, paddingTop: PAD, paddingHorizontal: PAD, paddingBottom: space.xs, gap: space.sm, justifyContent: "space-between" },
   sideOver: { flex: 0 },
   kind: { flexDirection: "row", flexWrap: "wrap", alignItems: "flex-start", columnGap: 5, marginTop: 1 },
   repo: { flexDirection: "row", alignItems: "flex-start", gap: 5, maxWidth: "100%" },
   repoName: { flexShrink: 1, fontWeight: "500" },
   acts: { flexDirection: "row", alignItems: "center", minHeight: TOUCH, columnGap: space.xs },
   actsStacked: { flexDirection: "column", alignItems: "flex-start" },
-  push: { flex: 1 },
   said: { flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1 },
   saidText: { flexShrink: 1 },
   quiet: { minHeight: TOUCH, minWidth: TOUCH, justifyContent: "center", paddingHorizontal: 10 },
-  quietEnd: { alignItems: "flex-end", paddingRight: 0 },
+  quietEnd: { alignItems: "flex-end", marginLeft: "auto", paddingLeft: 6, paddingRight: 0 },
   quietFlush: { paddingHorizontal: 0 },
   page: { padding: space.lg, gap: space.lg },
   rows: { borderRadius: shape.group, borderCurve: "continuous", padding: space.lg, gap: space.lg },
