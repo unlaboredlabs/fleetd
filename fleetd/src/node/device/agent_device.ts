@@ -7,7 +7,7 @@
 // The wrapper refuses while a person has control of the device (the node keeps a file saying so): adb is the agent's
 // to reach, so this keeps an honest agent from fighting the person, as the browser's proxy does.
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { mkdirPrivate } from "../config.ts";
 import { writeAtomic } from "../secrets/files.ts";
@@ -89,12 +89,17 @@ export async function install(home: string): Promise<string> {
   const digest = createHash("sha256").update(skill).digest("hex");
   if (digest !== SKILL_SHA256) throw new Error(`agent-device's skill is not the pinned one (digest ${digest})`);
   makePlugin(new TextDecoder().decode(skill), pluginDir(home));
+  const wrapper = writeWrapper(home);
+  writeFileSync(join(dir, "VERSION"), VERSION);
+  return wrapper;
+}
+
+/** The package can stay pinned across a change to fleetd's wrapper. Refresh it without a download. */
+export function writeWrapper(home: string): string {
   const bin = binDir(home);
   mkdirSync(bin, { recursive: true });
   const wrapper = join(bin, "agent-device");
-  writeAtomic(wrapper, wrapperScript(entry(home), sdkAt(home)));
-  chmodSync(wrapper, 0o755);
-  writeFileSync(join(dir, "VERSION"), VERSION);
+  writeAtomic(wrapper, wrapperScript(entry(home), sdkAt(home)), 0o755);
   return wrapper;
 }
 
@@ -144,6 +149,20 @@ export function daemonPid(state: string): number | undefined {
 
 /** The file whose presence tells the wrapper a person has control. */
 export const controlPath = (home: string, thread: string) => join(home, "sessions", thread, "device-control");
+
+/** A new local pool takes over no emulators. A crash can leave a session pointing at a port the pool will
+ * reuse. Drop those assignments before any boot, leaving in-box configs on their own machines untouched. */
+export function clearLocalAssignments(home: string): void {
+  const sessions = join(home, "sessions");
+  if (!existsSync(sessions)) return;
+  for (const entry of readdirSync(sessions, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const config = join(sessionDir(home, entry.name), "config.json");
+    if (!existsSync(config)) continue;
+    rmSync(config, { force: true });
+    rmSync(controlPath(home, entry.name), { force: true });
+  }
+}
 
 /** Points the session's agent-device at its emulator. */
 export function writeConfig(home: string, thread: string, serial: string): void {

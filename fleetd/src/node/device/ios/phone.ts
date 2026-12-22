@@ -20,7 +20,7 @@
 // screenshots through the holder's agent-device over Wi-Fi), it is taken over and recorded as a simulator's screen is,
 // and it ends with the lend. The stream needs macOS's Camera permission (macOS counts the phone's screen as a camera):
 // the checklist's last step, which never holds a lend back.
-import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync, chmodSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { ToolError } from "../../../shared/errors.ts";
@@ -30,6 +30,7 @@ import type { SimScreen as SimScreenKey } from "../../../shared/screens_wire.ts"
 import { writeAtomic } from "../../secrets/files.ts";
 import { Queue } from "../../mac_tool/queue.ts";
 import { agentEnv, binDir as androidBin, controlPath, entry, PAUSED, release, sessionDir, VERSION } from "../agent_device.ts";
+import { iosSessionTarget } from "../pins.ts";
 import { locked as readLocked, type Run, run as runDefault, seenPhones, type SeenPhone, signingTeams, type Team, xcodePrefs } from "./devicectl.ts";
 import { type CameraAccess, cameraCheck, phoneLive, type PhoneSeen } from "./phone_live.ts";
 import { runCommand, type Runner } from "./screen.ts";
@@ -72,6 +73,7 @@ export function phoneWrapperScript(entryPath: string, home: string, team: string
     `# fleetd's: agent-device ${VERSION}, pointed at the iPhone plugged into this Mac while this agent holds it.\n` +
     'if [ -n "$FLEETD_DEVICE_CONTROL" ] && [ -e "$FLEETD_DEVICE_CONTROL" ]; then\n' +
     `  echo '${quote(PAUSED)}' >&2\n  exit 75\nfi\n` +
+    iosSessionTarget +
     'if [ -n "$FLEETD_PHONE_NOT_READY" ] && [ -s "$FLEETD_PHONE_NOT_READY" ]; then\n  cat "$FLEETD_PHONE_NOT_READY" >&2\n  exit 69\nfi\n' +
     signing +
     `AGENT_DEVICE_IOS_RUNNER_DERIVED_PATH='${quote(phoneRunner(home))}'\n` +
@@ -243,8 +245,7 @@ export class MacPhone {
       mkdirSync(phoneBin(this.home), { recursive: true });
       const script = phoneWrapperScript(entry(this.home), this.home, this.seen.teams[0]?.id);
       if (this.wrote !== script) {
-        writeAtomic(join(phoneBin(this.home), "agent-device"), script);
-        chmodSync(join(phoneBin(this.home), "agent-device"), 0o755);
+        writeAtomic(join(phoneBin(this.home), "agent-device"), script, 0o755);
         this.wrote = script;
       }
       const problem = problemOf(this.seen);

@@ -3,12 +3,13 @@
 // the set the clones agents hold live in (CoreSimulator's default set) and the runner the golden built. Those are set in the wrapper only: an agent's own
 // `xcrun simctl` and Xcode stay as they were. Each agent keeps its own agent-device home and state, and its config
 // names its simulator by udid.
-import { chmodSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { mkdirPrivate } from "../../config.ts";
 import { writeAtomic } from "../../secrets/files.ts";
 import { agentEnv, binDir as androidBin, entry, LENT, packageDir, PAUSED, sessionDir, VERSION } from "../agent_device.ts";
 import { deviceDir } from "../sdk.ts";
+import { iosSessionTarget } from "../pins.ts";
 import { defaultSet } from "./simctl.ts";
 
 export const iosDir = (home: string) => join(deviceDir(home), "ios");
@@ -76,6 +77,7 @@ export function wrapperScript(entryPath: string, home: string, xctestrun?: strin
     `# fleetd's: agent-device ${VERSION}, pointed at this session's iOS simulator.\n` +
     'if [ -n "$FLEETD_DEVICE_CONTROL" ] && [ -e "$FLEETD_DEVICE_CONTROL" ]; then\n' +
     `  echo '${quote(PAUSED)}' >&2\n  exit 75\nfi\n` +
+    iosSessionTarget +
     'if [ -n "$FLEETD_RUNNER_STARTING" ]; then\n' +
     '  while pid=$(cat "$FLEETD_RUNNER_STARTING" 2>/dev/null) && [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; do sleep 0.2; done\n' +
     "fi\n" +
@@ -108,8 +110,7 @@ export function installWrapper(home: string, xctestrun?: string): string {
   const bin = binDir(home);
   mkdirSync(bin, { recursive: true });
   const wrapper = join(bin, "agent-device");
-  writeAtomic(wrapper, wrapperScript(entry(home), home, xctestrun));
-  chmodSync(wrapper, 0o755);
+  writeAtomic(wrapper, wrapperScript(entry(home), home, xctestrun), 0o755);
   // Where an older node built the runner, before it moved into the package.
   rmSync(join(iosDir(home), "runner"), { recursive: true, force: true });
   return wrapper;

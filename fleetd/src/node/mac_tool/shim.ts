@@ -3,7 +3,7 @@
 // `fleetd mac`; while the session holds a simulator on the Mac, a forwarding `agent-device` in
 // `<home>/sessions/<thread>/device-remote` runs each command there (`fleetd mac agent-device`). Both folders go first
 // on the session's PATH, the forwarder's before `mac`'s, ahead of the Android wrapper's agent-device (node/device).
-import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { mkdirPrivate } from "../config.ts";
 import { writeAtomic } from "../secrets/files.ts";
@@ -16,8 +16,7 @@ export function installShim(home: string, self: string[]): void {
   const dir = binDir(home);
   mkdirSync(dir, { recursive: true });
   const bin = join(dir, "mac");
-  writeAtomic(bin, shim(self));
-  chmodSync(bin, 0o755);
+  writeAtomic(bin, shim(self), 0o755);
 }
 
 /** Puts the forwarder first on the session's PATH (`mac sim start`). */
@@ -25,8 +24,7 @@ export function installForwarder(home: string, thread: string, self: string[]): 
   const dir = forwarderDir(home, thread);
   mkdirPrivate(dir);
   const bin = join(dir, "agent-device");
-  writeAtomic(bin, forwarder(self));
-  chmodSync(bin, 0o700);
+  writeAtomic(bin, forwarder(self), 0o700);
 }
 
 /** At the node's start, every forwarder a session kept across the restart (sessions outlive the node) runs `self`, this
