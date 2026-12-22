@@ -2,7 +2,6 @@
 // (Settings › Workspace › Audit log, `fleetd audit`). A member's device and every other key are refused. Also adds the
 // registry's observer that writes the rows of tool calls (record.ts).
 import { ToolError } from "../../shared/errors.ts";
-import { settingsPath } from "../../shared/settings_path.ts";
 import type { Registry } from "../api/registry.ts";
 import { administrator } from "../people/tools.ts";
 import { observeCall } from "./record.ts";
@@ -15,7 +14,7 @@ export function register(tools: Registry): void {
       throw new ToolError(
         "forbidden",
         "Only the workspace's owners and admins see its audit log.",
-        `Ask an owner or admin of the workspace: it is in the app's ${settingsPath("Audit log")}, and \`fleetd audit\` on the workspace's machine.`,
+        `Ask an owner or admin of the workspace: it is in Settings › Administration › Audit log on desktop or web, and \`fleetd audit\` on the workspace's machine.`,
       );
     }
     for (const [name, at] of [

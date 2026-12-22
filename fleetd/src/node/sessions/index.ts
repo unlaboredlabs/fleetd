@@ -10,6 +10,7 @@
 // account and 1Password token (../actions/). The calls outside sessions are ../actions/calls.ts's. Not ported (each
 // answers with a plain refusal, PORT_MAP.md): worktree setup commands, warm builds, steer receipts, the node's own run
 // retries and model fallback.
+import { AI_SETTINGS, GROK_SETTINGS } from "../../shared/settings_path.ts";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { access, rm } from "node:fs/promises";
@@ -275,19 +276,19 @@ const providerOfModel = (model: string): "claude" | "google" | "openai" | "xai" 
 const SIGNED_OUT_WORDS: Record<ReturnType<typeof providerOfModel>, { gone: string; fix: string }> = {
   xai: {
     gone: `The Grok ${SIGNED_OUT_MARK}.`,
-    fix: "Sign in with your Grok subscription again in Settings › Providers › Grok Build.",
+    fix: `Sign in with your Grok subscription again in ${GROK_SETTINGS}.`,
   },
   claude: {
     gone: `The Claude ${SIGNED_OUT_MARK}, and the workspace's API key isn't one it may go on on here.`,
-    fix: "Sign in with Claude again in Settings › AI, or an admin saves the workspace's API key and lets members use it: the agent then goes on by itself.",
+    fix: `Sign in with Claude again in ${AI_SETTINGS}, or an admin saves the workspace's API key and lets members use it: the agent then goes on by itself.`,
   },
   google: {
     gone: `The Google ${SIGNED_OUT_MARK}, and the workspace's Gemini key isn't one it may go on on here.`,
-    fix: "Sign in with Google again in Settings › AI, or an admin saves the workspace's Gemini key and lets members use it: the agent then goes on by itself.",
+    fix: `Sign in with Google again in ${AI_SETTINGS}, or an admin saves the workspace's Gemini key and lets members use it: the agent then goes on by itself.`,
   },
   openai: {
     gone: `The ChatGPT ${SIGNED_OUT_MARK}, and the workspace's OpenAI key isn't one it may go on on here.`,
-    fix: "Sign in with ChatGPT again in Settings › AI, or an admin saves the workspace's OpenAI key and lets members use it: the agent then goes on by itself.",
+    fix: `Sign in with ChatGPT again in ${AI_SETTINGS}, or an admin saves the workspace's OpenAI key and lets members use it: the agent then goes on by itself.`,
   },
 };
 
@@ -2833,7 +2834,7 @@ export class SessionService {
         // Signed out, as a removed sign-in is: the hub waits for the key on this machine, then starts the work afresh.
         throw new Refusal(
           "runner_unavailable",
-          `this machine ${KEY_GONE_MARK}: an admin saves the workspace's Gemini key again in Settings › AI while it is online, and the agent then goes on by itself.`,
+          `this machine ${KEY_GONE_MARK}: an admin saves the workspace's Gemini key again in ${AI_SETTINGS} while it is online, and the agent then goes on by itself.`,
           undefined,
           "signed_out",
         );
@@ -2845,7 +2846,7 @@ export class SessionService {
       if (signinDir) xai = { kind: "signin", path: join(signinDir, grok.ACCESS_FILE) };
       else {
         const saved = keyFileOf(this.home, "xai");
-        if (!saved) throw new Refusal("runner_unavailable", `This machine ${KEY_GONE_MARK}: reconnect Grok Build in Settings › Providers.`, undefined, "signed_out");
+        if (!saved) throw new Refusal("runner_unavailable`, `This machine ${KEY_GONE_MARK}: reconnect Grok Build in ${GROK_SETTINGS}.`, undefined, `signed_out");
         xai = { kind: "key", key: "linked", endpoint: saved.endpoint };
       }
     }

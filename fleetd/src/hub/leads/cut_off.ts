@@ -12,7 +12,7 @@ import type { ClaudeAccount, HubEvent, HubEventType, ProjectRef } from "../../sh
 import { ASIDE_MS, providerName, RATE_MS, RATE_WORDS, RUNNER_ID } from "../../shared/sandbox.ts";
 import { oneLine } from "./text.ts";
 import { type StoredLead, threadMachineOf } from "./stored.ts";
-import { settingsPath } from "../../shared/settings_path.ts";
+import { AI_SETTINGS, settingsPath } from "../../shared/settings_path.ts";
 
 /** How a run died (tasks/recovery.rs `Kind`), the kinds the lead's wake reads. */
 export type DeathKind = "node_lost" | "stalled" | "exited" | "unreachable" | "no_sandbox" | "signed_out" | "declined" | "context_full" | "cut" | "not_dead" | "fatal";
@@ -130,11 +130,11 @@ export type LeadModel = { name: string; chosen: "bot" | "workspace" | "auto" };
  * key, which an admin replaces in Settings.
  */
 export function failedLine(message: string, workspaceKey: boolean, model?: LeadModel): string {
-  const where = model?.chosen === "bot" ? "this bot's settings › AI" : "Settings › AI › Models";
+  const where = model?.chosen === "bot" ? "this bot's General › Models & limits on desktop or web" : "Settings › AI & models › Default models on desktop or web";
   const retry = `pick another model in ${where}`;
   if (CREDIT_REFUSED.test(message)) {
     const key = workspaceKey ? "the workspace’s Anthropic API key" : "the Anthropic API key it runs on";
-    const swap = workspaceKey ? `, put in another key in Settings › AI, or ${retry}` : ` or ${retry}`;
+    const swap = workspaceKey ? `, put in another key in ${AI_SETTINGS}, or ${retry}` : ` or ${retry}`;
     return `The lead couldn’t answer: ${key} is out of credit (Anthropic said “Credit balance is too low”). Buy credits or turn on auto-reload in that key’s Anthropic Console (Billing)${swap}, then send your message again.`;
   }
   const said = oneLine(message, 300);
@@ -143,8 +143,8 @@ export function failedLine(message: string, workspaceKey: boolean, model?: LeadM
 }
 
 const CHOSEN: Record<LeadModel["chosen"], string> = {
-  bot: "pinned in this bot's settings, which win over Settings › AI",
-  workspace: "pinned in Settings › AI",
+  bot: "pinned in this bot's settings",
+  workspace: "pinned in the workspace settings",
   auto: "Auto's pick",
 };
 
@@ -154,10 +154,10 @@ const CHOSEN: Record<LeadModel["chosen"], string> = {
  * account it is told where an admin adds the key, which its next turn then runs on (leads/index.ts `accountMoved`). A
  * machine whose key is set in a file (`loginFile`, its runner says: `~/.fleetd/claude.env`) is told to replace it there. */
 export function signedOutLine(account: ClaudeAccount | undefined, machineId?: string, loginFile?: string): string {
-  if (account?.kind === "hub") return `The workspace's Claude API key stopped working for this bot: an admin replaces it in Settings › AI. The lead carries on by itself once it is.`;
-  if (account) return "Your Claude sign-in for this bot stopped working: reconnect it in Settings › AI. The lead carries on by itself once it is.";
+  if (account?.kind === "hub") return `The workspace's Claude API key stopped working for this bot: an admin replaces it in ${AI_SETTINGS}. The lead carries on by itself once it is.`;
+  if (account) return `Your Claude sign-in for this bot stopped working: reconnect it in ${AI_SETTINGS}. The lead carries on by itself once it is.`;
   if (machineId === RUNNER_ID) {
-    return `This bot has no Claude account to run on yet: an admin adds a Claude API key in Settings › AI. The lead carries on by itself once it is.`;
+    return `This bot has no Claude account to run on yet: an admin adds a Claude API key in ${AI_SETTINGS}. The lead carries on by itself once it is.`;
   }
   // A key set in a file there (claude.env) wins over any `claude auth login`: it is replaced where it is set.
   if (loginFile !== undefined) return `Claude refused the key on this bot's machine: replace it in \`${loginFile}\` there, then send a message.`;
@@ -178,7 +178,7 @@ export function modelSignedOutLine(words: { account: (a: ClaudeAccount) => strin
  * the node's words, else that it stopped working, and where a person connects their own instead. */
 export function machineSignedOutLine(title: string, why?: string): string {
   const said = why?.trim() ? why.trim().replace(/([^.!?])$/, "$1.") : `${title}'s sign-in on this bot's machine stopped working.`;
-  const fix = said.includes("Settings") ? "" : ` Connect yours in Settings › AI › ${title}.`;
+  const fix = said.includes("Settings") ? "" : ` Connect yours in Settings › AI & models › Providers › ${title} on desktop or web.`;
   return `${said}${fix} The lead carries on by itself once that's done.`;
 }
 
@@ -222,7 +222,7 @@ export function notStartedLine(message: string, n: number): string {
       : `It tries again by itself in about ${minutes === 1 ? "a minute" : `${minutes} minutes`}, and your message is kept for it.`;
   const sent = /no hosted sandbox came up at ([^:]+?):/.exec(message)?.[1];
   const at = sent === undefined ? undefined : providerName(sent);
-  if (at) return `The lead couldn't start: no sandbox came up for it at ${at}. ${again} If it keeps failing, check ${at} in ${settingsPath()} › Machines.`;
+  if (at) return `The lead couldn't start: no sandbox came up for it at ${at}. ${again} If it keeps failing, check ${at} in ${settingsPath()} › Machines on desktop or web.`;
   const own = (/^could not start \S+: ([\s\S]*?)(?: \(cwd [^)]*\))?$/.exec(message.trim())?.[1] ?? message)
     // A path the node names (its settings file's) is for the log, not the person.
     .replace(/\s*\([^()]*\/[^()]*\)/g, "")

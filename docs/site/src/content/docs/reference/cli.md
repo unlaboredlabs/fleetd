@@ -384,7 +384,7 @@ fleetd project set <bot> --merge-mode test|verify [--key-file <human key>] [--wo
 
 ### fleetd project models {#project-models}
 
-The models leads and agents run on (Settings › AI), the bot's own or the workspace's, and the models a pick may name.
+The models leads and agents run on (Settings › AI & models), the bot's own or the workspace's, and the models a pick may name.
 
 ```text
 fleetd project models [<bot>] [--leads auto|workspace|<model>]

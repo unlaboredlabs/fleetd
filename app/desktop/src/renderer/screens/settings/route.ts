@@ -2,6 +2,7 @@
 // and the Hub group's #/settings/hub/<page>. They make a built-in prompt and a project's texts linkable, from the
 // palette or the screenshot suite. A tab is a page, or a part of one that was a page once (PART_OF): a link to it opens
 // the page that holds it, at that part.
+import { PROJECT_TABS } from "./sidebar";
 import { useRoute } from "../shell/navigation";
 import { isHubTab, parseHash, toHash, type Screen, type SettingsTab } from "../shell/routes";
 
@@ -29,7 +30,7 @@ type RouteParts = { tab: Tab; prompt?: string | null; for?: string | null };
 
 export const formatRoute = (r: RouteParts): string => toHash({ id: "settings", tab: r.tab, ...(r.prompt ? { prompt: r.prompt } : {}), ...(r.for ? { for: r.for } : {}) });
 
-export const PROJECT_TABS = ["projects", "bot-memory", "automations", "rules"] as const;
+export { PROJECT_TABS };
 /**
  * A bot's page: one of its tabs (or a part of one), its built-in prompts, which open from the foot of Memory, or
  * its vault, which opens from its Environment variables (a tab of its own once).

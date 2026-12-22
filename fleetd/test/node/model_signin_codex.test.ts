@@ -116,7 +116,7 @@ test("logout or a new sign-in during renewal wins, and provider refusals never e
   const prior = signin(5);
   const c = node("removed", prior);
   const renew = (reply: () => Promise<Response>) => renewSignin(c.home, {}, "openai", person, true, reply);
-  await expect(renew(async () => new Response(prior, { status: 401 }))).rejects.toThrow(/^ChatGPT refused the renewal \(HTTP 401\). Sign in again in Settings › AI\.$/);
+  await expect(renew(async () => new Response(prior, { status: 401 }))).rejects.toThrow(/^ChatGPT refused the renewal \(HTTP 401\). Sign in again in Settings › AI & models on desktop or web\.$/);
   await expect(renew(async () => Response.json(grant(6, "wrong")))).rejects.toThrow("another account");
   expect(c.held()).toBe(prior);
   const changed = renew(async () => Response.json(grant(7)));

@@ -2,6 +2,7 @@
 // agents go to them, the limit's bounds, and what a node's check of a key found. The hub keeps the keys (hub/sandbox)
 // and its slot board places agents by count (hub/slots/board.ts); a node checks a key with the provider's client and
 // makes one box per agent there (node/sandbox, node/place/hosted.ts).
+import { AI_SETTINGS } from "./settings_path.ts";
 import type { KnownSandboxCheckReason, KnownSandboxProvider, ProviderTrouble, Task } from "./contracts.ts";
 import type { Size } from "../sandbox/providers/common.ts";
 import { FLEETD_COMPUTERS } from "../../../app/desktop/src/shared/providers.ts";
@@ -168,4 +169,4 @@ export function computerSize(size: Task["size"] = "2/4"): Size {
 }
 
 /** Why a bot's agents can't have a hosted sandbox: they'd run on their machine's own Claude login, which never leaves it. */
-export const NO_ACCOUNT_HOSTED = `hosted sandboxes take only agents on a Claude account, and this bot's run on its machine's own login: connect one in Settings › AI`;
+export const NO_ACCOUNT_HOSTED = `hosted sandboxes take only agents on a Claude account, and this bot's run on its machine's own login: connect one in ${AI_SETTINGS}`;

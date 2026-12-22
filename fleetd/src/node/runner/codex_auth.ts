@@ -1,6 +1,7 @@
 // Codex credentials, shared by linked and hosted machines. The sign-in belongs to fleetd, not a
 // session or the user's Codex installation. Keep the existing file/wire format and rotate it in place:
 // only the workspace's elected holder uses the refresh grant. No CODEX_HOME ever needs a copy.
+import { AI_SETTINGS } from "../../shared/settings_path.ts";
 import { createHash, randomBytes } from "node:crypto";
 
 export const KEY_ENV = "OPENAI_API_KEY";
@@ -120,7 +121,7 @@ export async function refreshChatgpt(text: string, fetcher: Request = fetch): Pr
  * which may contain a code, verifier or refresh token. Transport failures are not refusals. */
 export class ChatgptGrantError extends Error {
   constructor(readonly status: number, readonly invalidGrant: boolean, renewal: boolean) {
-    const next = invalidGrant || status === 400 || status === 401 ? "Sign in again in Settings › AI." : "Try again shortly.";
+    const next = invalidGrant || status === 400 || status === 401 ? `Sign in again in ${AI_SETTINGS}.` : "Try again shortly.";
     super(`ChatGPT refused the ${renewal ? "renewal" : "sign-in"} (HTTP ${status}). ${next}`);
   }
 }

@@ -180,7 +180,7 @@ export function guides(hub: string, version = VERSION): HubSetupStep[] {
         ),
         part(
           "Or use an API key",
-          "Press Use an API key beside the company in Settings › AI: the app encrypts it on your device. Leads and work " +
+          "Press Use an API key beside the company in Settings › AI & models: the app encrypts it on your device. Leads and work " +
             "nobody started run on it, and machines need no sign-in of their own.",
           [
             link("Claude Console › API keys", "https://console.anthropic.com/settings/keys"),

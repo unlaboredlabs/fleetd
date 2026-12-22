@@ -17,6 +17,7 @@ export const OLD_ANCHORS = {
     "lead-model": "/docs/models#pick-changes",
   },
   "/docs/bots": {
+    "only-me": "/docs/bots#who-sees",
     "max-agents": "/docs/models#max-agents",
     models: "/docs/models#picks",
     antigravity: "/docs/models#gemini",
