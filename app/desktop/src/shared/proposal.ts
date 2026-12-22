@@ -67,16 +67,17 @@ export const clonePercent = (at: Pick<CloneProgressData, "phase" | "percent">, s
 };
 
 /**
- * What the card's Details list: all that Create makes, and why it wasn't made. `computer`: its name, for its id. While
- * it waits that is where it would start now; Create takes another when that one is offline, and the card then has it.
+ * What the card's Details list: why the bot wasn't made, if it wasn't, then all that Create makes. `computer`: its name,
+ * for its id. While it waits that is where it would start now; Create takes another when that one is offline, and the
+ * card then has it.
  */
 export const botDetails = (made: Proposal, computer: string, stage: BotStage, why?: string): readonly { readonly label: string; readonly value: string; readonly code?: true }[] => [
+  ...(why === undefined || why === "" ? [] : [{ label: "Problem", value: why }]),
   { label: "Name", value: made.title },
   ...(made.repo === undefined ? [] : [{ label: "Repository", value: made.repo }]),
   { label: "Folder", value: made.path, code: true as const },
   { label: stage === "waiting" ? "Starts on" : "Computer", value: computer },
   { label: "Open to", value: "Everyone in this workspace" },
-  ...(why === undefined || why === "" ? [] : [{ label: "Problem", value: why }]),
 ];
 
 /** The chats list's line for a chat whose newest message is the card: "New bot: Garden", once it is answered. */

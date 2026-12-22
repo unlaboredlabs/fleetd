@@ -67,6 +67,6 @@ describe("a proposed bot's card", () => {
   it("lists all that will be made, with no empty facts", () => {
     const made = read({ ...garden, projectId: ID });
     expect(botDetails(made, "Devbox", "waiting").map((r) => [r.label, r.value])).toEqual([["Name", "Garden"], ["Folder", garden.path], ["Starts on", "Devbox"], ["Open to", "Everyone in this workspace"]]);
-    expect(botDetails({ ...made, repo: "acme/shop" }, "Devbox", "failed", "No space.").map((r) => r.label)).toEqual(["Name", "Repository", "Folder", "Computer", "Open to", "Problem"]);
+    expect(botDetails({ ...made, repo: "acme/shop" }, "Devbox", "failed", "No space.").map((r) => r.label)).toEqual(["Problem", "Name", "Repository", "Folder", "Computer", "Open to"]);
   });
 });
