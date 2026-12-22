@@ -290,6 +290,8 @@ exit 127
 `;
 /** The wrappers in each agent's `bin/`, first on its jobs' PATH. */
 const WRAPPERS: [string, string][] = [
+  // A held simulator or iPhone puts its own wrapper ahead of this one. Never fall through to a Mac-wide install.
+  ["agent-device", '#!/bin/sh\necho "You hold no device on this Mac. Run mac sim start first." >&2\nexit 69\n'],
   ["xcodebuild", XCODEBUILD],
   ["xcrun", XCRUN],
   ["tailscale", TAILSCALE],

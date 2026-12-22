@@ -2,13 +2,16 @@ import { afterEach, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { start as startBrowser } from "../src/node/browser/index.ts";
-import { binDir, entry, sessionDir, VERSION as AGENT_DEVICE_VERSION } from "../src/node/device/agent_device.ts";
+import { agentEnv, binDir, entry, sessionDir, VERSION as AGENT_DEVICE_VERSION, writeConfig } from "../src/node/device/agent_device.ts";
 import { type Lent } from "../src/node/device/emulator.ts";
 import { Devices, start as startDevices } from "../src/node/device/index.ts";
+import { CLIENT_PACKAGES } from "../src/node/device/pins.ts";
 import { router } from "../src/node/device/router.ts";
 import { markers, PINS, sdkAt } from "../src/node/device/sdk.ts";
+import { startupCleanups } from "../src/node/index.ts";
 import { forwarderDir, installForwarder, launchEnv } from "../src/node/mac_tool/shim.ts";
 import { NodeBoxKey } from "../src/node/identity.ts";
+import { BOX_ROOT, boxAgentEnv, boxSessionDir, SERIAL, toolsScript } from "../src/node/place/box_emulator.ts";
 import { Router, start as startRoute } from "../src/node/session_route/index.ts";
 import { testNode } from "./node_helpers.ts";
 
@@ -51,6 +54,83 @@ const fakeStream = async () => ({
   key: () => {},
   still: () => {},
   jpegs: () => {},
+});
+
+// A cached install with the previous wrapper. Stand in for the CLI: with no configuration it picks the only
+// visible emulator. With one it sees only the serial on the allowlist.
+function androidCommands(home: string) {
+  fakeInstall(home);
+  script(join(dirname(sdkAt(home).adb), "node"), 'echo "${AGENT_DEVICE_ANDROID_DEVICE_ALLOWLIST:-auto-selected}"\n');
+  startupCleanups(home);
+  return (thread: string, ...args: string[]) => Bun.spawnSync([join(binDir(home), "agent-device"), "snapshot", ...args], {
+    env: Object.fromEntries(agentEnv(home, thread, "/usr/bin:/bin")),
+  });
+}
+
+test("local agent-device only drives the emulator its own session started, including across restart cleanup", async () => {
+  if (process.platform !== "linux") return;
+  const t = testNode("devbox");
+  cleanups.push(t.done);
+  const home = t.node.home;
+  const run = androidCommands(home);
+  const devices = startDevices(t.node, { kvm: () => ({ ok: "direct" as const }), warm: 0, stream: fakeStream })!;
+  const b = startBrowser(t.node);
+  startRoute(t.node, new Router(t.node, b, new NodeBoxKey(crypto.getRandomValues(new Uint8Array(32)))));
+  cleanups.push(async () => {
+    await devices.shutdown();
+    await b.shutdown();
+  });
+  const started = await router(t.node).handle("owner", { id: "1", cwd: "/w", call: { op: "session_start", purpose: "test", kind: "android" } });
+  const other = run("other");
+  expect(other.exitCode).not.toBe(0);
+  expect(other.stderr.toString()).toContain("session_start");
+  expect(other.stdout.toString()).toBe("");
+  startupCleanups(home);
+  expect(started.serial).toBe(run("owner").stdout.toString().trim());
+  expect(run("owner", "--serial", "emulator-5584", "--android-device-allowlist=emulator-5584").exitCode).not.toBe(0);
+  devices.ended("owner");
+  expect(run("owner").stderr.toString()).toContain("session_start");
+});
+
+test("a hosted emulator's assignment survives a wrapper refresh on an already provisioned computer", () => {
+  const t = testNode("devbox");
+  cleanups.push(t.done);
+  const root = t.node.home;
+  const local = (path: string) => path.replaceAll(BOX_ROOT, root);
+  for (const p of CLIENT_PACKAGES()) writeFileSync(join(root, `.${p.url.split("/").at(-1)}.done`), "");
+  mkdirSync(join(root, "agent-device/bin"), { recursive: true });
+  writeFileSync(join(root, "agent-device/.done"), "");
+  script(join(root, "agent-device/bin/agent-device"), "echo old");
+  script(join(root, "node"), 'echo "${AGENT_DEVICE_ANDROID_DEVICE_ALLOWLIST:-auto-selected}"');
+  const dir = local(boxSessionDir("owner"));
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "config.json"), JSON.stringify({ platform: "android", serial: SERIAL }));
+  expect(Bun.spawnSync(["/bin/sh", "-c", local(toolsScript())]).exitCode).toBe(0);
+  const run = (thread: string) => Bun.spawnSync(["/bin/sh", "-c", "agent-device snapshot"], {
+    env: Object.fromEntries(boxAgentEnv(thread, `${root}:/usr/bin:/bin`).map(([key, value]) => [key, local(value)])),
+  });
+  expect(run("owner").stdout.toString().trim()).toBe(SERIAL);
+  expect(run("other").stderr.toString()).toContain("session_start");
+});
+
+test("a closed local emulator's port reused by another session after restart gives the old session no access", async () => {
+  if (process.platform !== "linux") return;
+  const t = testNode("devbox");
+  cleanups.push(t.done);
+  const home = t.node.home;
+  const run = androidCommands(home);
+  // An unclean stop left a serial on disk. A fresh Devices kills leftovers and starts with an empty pool.
+  writeConfig(home, "previous", "emulator-5554");
+  expect(run("previous").stdout.toString().trim()).toBe("emulator-5554");
+  startupCleanups(home);
+  const next = new Devices(t.node, { kvm: () => ({ ok: "direct" as const }), warm: 0 });
+  cleanups.push(() => next.shutdown());
+  writeConfig(home, "replacement", "emulator-5554");
+  expect(run("replacement").stdout.toString().trim()).toBe("emulator-5554");
+  const stale = run("previous");
+  expect(stale.exitCode).not.toBe(0);
+  expect(stale.stderr.toString()).toContain("session_start");
+  expect(stale.stdout.toString()).toBe("");
 });
 
 test("session_start kind android takes agent-device over from a held Mac sim forwarder", async () => {

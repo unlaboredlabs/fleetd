@@ -30,7 +30,7 @@ import { GIVE_UP_MS, giveUp, readMeta, report, Steps, upload, waitingIn } from "
 import { hubCall, type Node, toHub } from "../browser/node.ts";
 import { router as sessionRoute } from "../session_route/index.ts";
 import { writeAtomic } from "../secrets/files.ts";
-import { agentEnv, binDir, findAgentDevice, install as installAgentDevice, pluginDir, release, writeConfig, VERSION as AGENT_DEVICE_VERSION } from "./agent_device.ts";
+import { agentEnv, binDir, clearLocalAssignments, findAgentDevice, install as installAgentDevice, pluginDir, release, writeConfig, VERSION as AGENT_DEVICE_VERSION } from "./agent_device.ts";
 import { removeForwarder } from "../mac_tool/shim.ts";
 import { killLeftovers, type Lent, Pool } from "./emulator.ts";
 import { sweepRuns } from "./runs.ts";
@@ -148,6 +148,7 @@ export class Devices implements Screens {
     private readonly options: DevicesOptions = {},
   ) {
     this.kvm = options.kvm ?? kvm;
+    clearLocalAssignments(node.home);
     const killed = existsSync(deviceDir(node.home)) ? killLeftovers(sdkAt(node.home)) : 0;
     if (killed > 0) console.info(`${killed} emulators a stopped node left running were killed`);
     const swept = sweepRuns(sdkAt(node.home));
@@ -338,6 +339,7 @@ export class Devices implements Screens {
       removeForwarder(this.home, thread);
     } catch (e) {
       lent.release();
+      release(this.home, thread);
       throw new ToolError("failed", `The node could not point agent-device at the emulator: ${(e as Error).message}.`, "try session_start again");
     }
     const id = newId();

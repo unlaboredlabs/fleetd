@@ -45,6 +45,7 @@ import { notRestarted, run as runUpdate, runFetch } from "./update/index.ts";
 import { emptyHeld } from "./hold.ts";
 import { broker, screenHooks } from "./browser/index.ts";
 import { router as screens } from "./device/router.ts";
+import { findAgentDevice, writeWrapper } from "./device/agent_device.ts";
 import { sandboxesOf } from "./sandbox/hosted.ts";
 import { keepTokens, useGithubTokens } from "./repos/github.ts";
 import { CAP_AGENTS_MAC, JOIN_USES_FILE } from "../shared/node_link.ts";
@@ -101,17 +102,18 @@ export function clearHold(home: string): void {
   emptyHeld(home);
 }
 
-/** What a stopped node left that nothing uses now: the remote-screen forwarders and folders of its sessions (their
- * screens went with it) and the Telegram state of an older node (D339); and kept browser profiles still where they
+/** What a stopped node left that nothing uses now: its remote-screen work folders and the Telegram state of an
+ * older node (D339). Mac forwarders belong to the surviving sessions. Kept browser profiles still where they
  * were before D310 move to where every project's are (own_homes.ts). Stale pins are self_exe.ts's. */
 export function startupCleanups(home: string): void {
+  if (findAgentDevice(home)) writeWrapper(home);
   let sessions: Dirent[] = [];
   try {
     sessions = readdirSync(join(home, "sessions"), { withFileTypes: true });
   } catch {}
   for (const entry of sessions) {
     if (!entry.isDirectory()) continue;
-    for (const dir of ["device-remote", "device-work"]) rmSync(join(home, "sessions", entry.name, dir), { recursive: true, force: true });
+    rmSync(join(home, "sessions", entry.name, "device-work"), { recursive: true, force: true });
   }
   rmSync(join(home, "telegram"), { recursive: true, force: true });
   moveKeptProfiles(home);
