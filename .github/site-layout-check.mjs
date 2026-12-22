@@ -5,6 +5,9 @@
 // It also checks the landing page's device stage once its foldable has opened (STAGE_WIDTHS, at 2x): nothing drawn
 // beside the two devices (no hairline from the folding half, the line a person found on Nov 23), no line on the
 // stage's floor, and neither device past the stage's edge (stray(), below).
+// And the stage's two films each play in their own video when the theme changes before they start (films(), below).
+// And the laptop's film starts by itself with a third of its screen in view, before the phone moves, waits out of view,
+// and goes round without a seam: it plays on past its end, whose picture is the one it starts with (plays(), below).
 // And each policy page legal.js names, opened as the phone app opens it (?app=1): no site header or footer shows, and
 // no link leads anywhere but another policy page (with the flag kept), a mail address or the status page, so App
 // Review finds no way from the app to pricing or sign-up (appOnly(), below).
@@ -178,7 +181,7 @@ const STAGE = `(async () => {
   return {
     floor: { x: floor.left + scrollX, y: floor.top + scrollY, w: floor.width, h: floor.height }, at: [scrollX, scrollY],
     body: rect(film, 84, wide ? 103 : 87, 808, 578, film.width / 976),
-    lap: wide ? rect(floor, 66, 76, 1690, 1052, floor.width / 2304) : null,
+    lap: wide ? rect(floor, 24, 70, 1818, 1149, floor.width / 2304) : null,
   };
 })()`;
 
@@ -211,8 +214,9 @@ async function stray(width, resize = width === STAGE_WIDTHS[0]) {
     const { data } = await send("Page.captureScreenshot", { format: "png", clip: { x: g.floor.x, y: g.floor.y, width: g.floor.w, height: g.floor.h, scale: 1 } });
     return decodePng(Buffer.from(data, "base64"));
   };
-  const full = await shot("");
-  const still = await shot(".unfold{visibility:hidden!important}");
+  // The laptop's own film starts now: without it, the two shots differ by the phone's film alone.
+  const full = await shot(".story{visibility:hidden!important}");
+  const still = await shot(":is(.story,.unfold){visibility:hidden!important}");
   const { width: W, height: H } = full;
   // The devices' boxes are the window's coordinates, the floor's the page's.
   const fx = g.floor.x - g.at[0], fy = g.floor.y - g.at[1];
@@ -249,6 +253,101 @@ async function stray(width, resize = width === STAGE_WIDTHS[0]) {
     if (r && (r.x < fx - 0.5 || r.y < fy - 0.5 || r.x + r.w > fx + g.floor.w + 0.5 || r.y + r.h > fy + g.floor.h + 0.5)) found.push(`${name} runs past the stage's edge`);
   }
   return found;
+}
+
+/** The phone's film and the laptop's, after the theme changes between the phone's film loading and its start: each keeps
+ * its own video, and the laptop's plays. Hidden videos get no frame callback here, as in some WebKit builds. */
+const FILMS = `(async () => {
+  const wait = async (what, f) => {
+    for (const until = performance.now() + 10000; !f(); await new Promise((r) => setTimeout(r, 50))) if (performance.now() > until) throw new Error(what);
+  };
+  const native = HTMLVideoElement.prototype.requestVideoFrameCallback;
+  HTMLVideoElement.prototype.requestVideoFrameCallback = function (cb) {
+    const ask = () => { if (getComputedStyle(this).visibility === "visible") native.call(this, cb); else setTimeout(ask, 50); };
+    ask();
+    return 0;
+  };
+  const floor = document.querySelector(".floor"), story = document.querySelector(".story");
+  scrollTo({ top: floor.getBoundingClientRect().top + scrollY - innerHeight - 40, behavior: "instant" });
+  await wait("the phone's film didn't load near the stage", () => document.querySelector(".unfold[src]"));
+  document.getElementById("theme").click();
+  document.querySelector(".stage").scrollIntoView({ block: "center", behavior: "instant" });
+  await wait("the phone's film didn't play", () => document.querySelector(".fold .unfold")?.ended);
+  if (floor.querySelectorAll("video").length !== 2 || story.parentNode !== floor || !story.matches(".story")) throw new Error("the phone took the laptop's video");
+  await wait("the laptop's film didn't play in view", () => story.currentTime > 0.2 && getComputedStyle(story).visibility === "visible");
+})()`;
+
+async function films() {
+  await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 800, deviceScaleFactor: 1, mobile: false });
+  const loaded = new Promise((resolve) => listeners.set("Page.loadEventFired", resolve));
+  await send("Page.navigate", { url: `file://${SITE}/home.html` });
+  await loaded;
+  const { exceptionDetails } = await send("Runtime.evaluate", { expression: FILMS, awaitPromise: true });
+  return exceptionDetails ? [exceptionDetails.exception?.description?.split("\n")[0] ?? exceptionDetails.text] : [];
+}
+
+/** The laptop's film in a window too short for its whole screen: loaded before it is in view, playing as soon as a third
+ * of it is, though the phone hasn't moved, carrying on from where it was after it was scrolled away, and going round. */
+const PLAYS = `(async () => {
+  const story = document.querySelector(".story"), phone = document.querySelector(".fold .unfold");
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const wait = async (what, ms, f) => {
+    for (const until = performance.now() + ms; !f(); await sleep(20)) if (performance.now() > until) throw new Error(what);
+  };
+  // So much of the screen above the window's bottom edge.
+  const share = (part) => { const r = story.getBoundingClientRect(); scrollTo({ top: scrollY + r.top + r.height * part - innerHeight, behavior: "instant" }); };
+  const shown = () => getComputedStyle(story).visibility === "visible";
+  share(-.2);
+  await wait("the laptop's film isn't loaded before its screen is in view", 10000, () => story.readyState >= 3);
+  if (story.currentTime > 0 || shown()) throw new Error("the laptop's film started out of view");
+  share(.35);
+  await wait("the laptop's film didn't start with a third of its screen in view", 2000, () => story.currentTime > .1 && shown());
+  if (phone.currentTime > 0) throw new Error("the phone unfolded first");
+  scrollTo({ top: 0, behavior: "instant" });
+  await wait("the laptop's film played on out of view", 2000, () => story.paused);
+  const at = story.currentTime;
+  await sleep(300);
+  share(.35);
+  await wait("the laptop's film didn't carry on when back in view", 2000, () => !story.paused);
+  if (story.currentTime < at) throw new Error("the laptop's film went back");
+  await wait("the laptop's film didn't carry on when back in view", 2000, () => story.currentTime > at + .1);
+  story.currentTime = story.duration - .4;
+  await wait("the laptop's film didn't get near its end", 5000, () => !story.seeking && story.currentTime > story.duration - .4);
+  await wait("the laptop's film didn't go round", 5000, () => story.currentTime < 5);
+  await wait("the laptop's film stopped at its end", 2000, () => story.currentTime > .1 && !story.paused && shown());
+  // For two shots that differ by the film alone: it stays paused, and the phone closed, as in a hidden tab.
+  Object.defineProperty(document, "hidden", { value: true });
+  story.play = () => Promise.resolve();
+  story.pause();
+  const box = (r) => ({ x: r.x + scrollX, y: r.y + scrollY, width: r.width, height: r.height });
+  return { fold: box(document.querySelector(".fold").getBoundingClientRect()), screen: box(story.getBoundingClientRect()) };
+})()`;
+
+async function plays() {
+  await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 400, deviceScaleFactor: 1, mobile: false });
+  const loaded = new Promise((resolve) => listeners.set("Page.loadEventFired", resolve));
+  await send("Page.navigate", { url: `file://${SITE}/home.html` });
+  await loaded;
+  const { result, exceptionDetails } = await send("Runtime.evaluate", { expression: PLAYS, awaitPromise: true, returnByValue: true });
+  if (exceptionDetails) return [exceptionDetails.exception?.description?.split("\n")[0] ?? exceptionDetails.text];
+  // The film's own corner holds the open phone: none of it may show around the closed one.
+  const shot = async (clip = result.value.fold) => decodePng(Buffer.from((await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true, clip: { ...clip, scale: 1 } })).data, "base64"));
+  // Round after round without a seam: the picture it ends on is the one it starts with, but for the codec's rounding.
+  const still = async (t) => {
+    const expression = `new Promise((r) => { const v = document.querySelector(".story"); v.onseeked = () => setTimeout(r, 200); v.currentTime = ${t}; })`;
+    await send("Runtime.evaluate", { expression, awaitPromise: true });
+    return shot(result.value.screen);
+  };
+  const end = await still(`v.duration - .02`), start = await still("0");
+  let seam = 0;
+  for (let i = 0; i < start.px.length; i++) if (Math.abs(start.px[i] - end.px[i]) > 40) seam++;
+  if (seam > 30) return [`the laptop's film doesn't end on the picture it starts with (${seam} samples differ)`];
+  const on = await shot();
+  await send("Runtime.evaluate", { expression: `document.querySelector(".story").style.setProperty("visibility", "hidden", "important")` });
+  const off = await shot();
+  let most = 0;
+  for (let i = 0; i < on.px.length; i++) most = Math.max(most, Math.abs(on.px[i] - off.px[i]));
+  return most > 6 ? [`the laptop's film shows around the closed phone (${most} levels of 255)`] : [];
 }
 
 /** What `page` opened with ?app=1 shows that it shouldn't: the site's header or footer, or a link off the policies. */
@@ -296,6 +395,8 @@ try {
     if (scroll > viewport) problems.push(`${page} at ${width}px: the page is ${scroll}px wide, wider than the ${viewport}px viewport; first past the edge: ${wide.join(", ")}`);
   }
   for (const width of STAGE_WIDTHS) problems.push(...(await stray(width)).map((p) => `home.html at ${width}px: ${p}`));
+  problems.push(...(await films()).map((p) => `home.html, theme changed before the phone unfolds: ${p}`));
+  problems.push(...(await plays()).map((p) => `home.html, scrolled to in a short window: ${p}`));
   for (const name of POLICIES) problems.push(...(await appOnly(`${name}.html`)).map((p) => `${name}.html?app=1, as the phone app opens it: ${p}`));
 } finally {
   ws.close();

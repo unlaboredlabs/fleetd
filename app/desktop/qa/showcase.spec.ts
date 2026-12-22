@@ -32,6 +32,7 @@ import path from "node:path";
 import { type ElectronApplication, type Locator, type Page, test } from "@playwright/test";
 import { CODE } from "../fixtures/showcase/pages.ts";
 import { DIGIT_MS, FACTORY_LATER, REQUEST, STEPS } from "../fixtures/showcase/index.ts";
+import { LOOP, SECOND, STORY } from "../fixtures/showcase/story.ts";
 import { TEAM_REQUEST, TEAM_STEPS } from "../fixtures/showcase/more.ts";
 import { type Box, type Direction, direct, type Step } from "./camera.ts";
 import { appMain, desktopDir, fixtureMeta, fixturesDir, launch, scale, settle, setView, show } from "./harness.ts";
@@ -747,61 +748,180 @@ for (const theme of ["light", "dark"] as const) {
   });
 }
 
-// The landing page's hero (site/home.html, W847): the app's window as on a Mac, filling a 14-inch laptop's screen
-// under its menu bar (1512x956 points at 2x), on storefront with each bot in its own colour and body and more agents
-// at work: you ask to save carts, and the lead's work on it plays through to the batch merging. The page's own picture
-// is made from this PNG (site/README.md).
-for (const theme of ["light", "dark"] as const) {
-  test(`showcase hero ${theme}`, async () => {
-    test.setTimeout(120_000);
-    const { app, page, settled, close } = await launch("showcase-hero", appMain, { realClock: true });
-    try {
-      // As record() does for the lead clip: a running clock from the fixture's now, storefront's chat and its agents.
-      const { now } = fixtureMeta(path.join(fixturesDir, "showcase-hero.json"));
-      await page.clock.install({ time: new Date(now ?? Date.now()) });
-      await page.reload();
-      await setView(app, page, "hero", theme);
-      await show(page, "chat", `${CHAT}/agents`);
-      await settled();
-      await hideByClass(page, '[role="status"]', "Sample data, not connected", "display: none");
-      // Not the island over the composer: at the hero's size its agents' tiny glyphs read as broken letters.
-      await page.addStyleTag({ content: "[data-island] { visibility: hidden !important; }" });
-      await page.emulateMedia({ colorScheme: theme, reducedMotion: "no-preference" });
-      // As on a Mac: the sidebar's first row left to the traffic lights (tokens.css), and the lights where hiddenInset
-      // puts them (shared/frame.ts's TRAFFIC_LIGHTS, macOS 26's size and pitch, recordConfig.ts's trafficLights).
-      await page.evaluate(() => {
-        document.documentElement.dataset["platform"] = "darwin";
-        const top = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--top-bar-height")) || 52;
-        const lights = document.createElement("div");
-        lights.setAttribute("aria-hidden", "true");
-        lights.style.cssText = `position:fixed;z-index:2147483647;left:21px;top:${(top - 16) / 2 + 1}px;display:flex;gap:9px;pointer-events:none`;
-        for (const [fill, edge] of [["#ff5f57", "#e0443e"], ["#febc2e", "#dea123"], ["#28c840", "#1aab29"]]) {
-          const dot = document.createElement("span");
-          dot.style.cssText = `width:14px;height:14px;border-radius:50%;background:${fill};box-shadow:inset 0 0 0 .5px ${edge}`;
-          lights.append(dot);
-        }
-        document.body.append(lights);
-      });
-      await settle(page);
-      // The busiest moment that tells the story: the batch merged, eleven agents at work, eight messages in the chat.
-      // HERO_AT (ms after the send, comma separated) shoots other moments to pick from.
-      const { sent } = await ask(page, REQUEST, []);
-      for (const at of (process.env["HERO_AT"] ?? "25500").split(",").map(Number)) {
-        await sleepUntil(sent + at);
-        // A Mac's shortcuts: the app names them by the platform it runs on, Linux here.
-        await page.evaluate(() => {
-          const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-          for (let n = walk.nextNode(); n; n = walk.nextNode()) if (n.textContent?.includes("Ctrl+")) n.textContent = n.textContent.replaceAll("Ctrl+", "⌘");
-        });
-        await settle(page);
-        const out = test.info().outputPath(`hero-mac-${theme}${process.env["HERO_AT"] ? `-${String(at)}` : ""}.png`);
-        await page.screenshot({ path: out, type: "png", caret: "hide" });
-        console.log(`hero: ${out}`);
+// The landing page's hero film (site/home.html): the app's window as on a Mac, filling a 14-inch laptop's screen under
+// its menu bar (1344x840 points: the laptop's next larger text size, so it reads on the page), on the showcase-story
+// fixture: you type a request and send it, the lead answers, its agents start and work in the panel, their PRs open and
+// merge, and a second request goes the same way, which leaves the window as it was at the start: the film goes round. The app draws every frame itself: as in "showcase simple" below, the page's clock and animations, and the
+// fixture's own timers in main, all move one 60th of a second at a time, so the film is even whatever this machine's
+// speed. The frames are PNGs at just over 2x (QA_SCALE=2.3125, twice the pixels the page shows them at), which
+// scripts/hero/render.py makes the film and its still from (site/README.md).
+const HERO_SCALE = 2.3125;
+/** The film's beats, in ms: the window at rest, a character each `key` ms, a breath before the send, then STORY; the
+ * bots come to rest for the last `still` ms. */
+const HERO_MS = { open: 500, key: 26, think: 380, still: 700 } as const;
+const HERO_SEED = Number(process.env["HERO_SEED"] ?? 7);
+/** HERO_EVERY=30 shoots two frames a second, to judge the pace before the whole film. */
+const EVERY = Number(process.env["HERO_EVERY"] ?? 1);
+test("showcase hero", async () => {
+  test.setTimeout(1_800_000);
+  if (scale !== HERO_SCALE) throw new Error(`record the hero's film at QA_SCALE=${String(HERO_SCALE)}: twice the pixels the page shows it at`);
+  const { app, page, settled, close } = await launch("showcase-story", appMain, { realClock: true });
+  try {
+    const { now } = fixtureMeta(path.join(fixturesDir, "showcase-story.json"));
+    await page.clock.install({ time: new Date(now ?? Date.now()) });
+    // The bots' blinks and glances fall alike in every take.
+    await page.addInitScript((seed) => {
+      let n = seed;
+      Math.random = () => (n = (n * 48_271) % 2_147_483_647) / 2_147_483_647;
+    }, HERO_SEED);
+    await page.reload();
+    await setView(app, page, "hero", "light");
+    await show(page, "chat", `${CHAT}/agents`);
+    await settled();
+    await asOnAMac(page);
+    await page.emulateMedia({ colorScheme: "light", reducedMotion: "no-preference" });
+    // The window rests at the start as it does at the end, the caret in the empty composer: the film loops there. It
+    // stays lit instead of blinking on the machine's clock, which the film's isn't.
+    await page.addStyleTag({ content: "* { caret-animation: manual; }" });
+    await page.mouse.move(2, 2);
+    await page.locator("[data-composer] textarea").focus();
+    await botsStill(page, true);
+    await settle(page);
+    // Their springs have settled within 0.6 s.
+    await page.waitForTimeout(800);
+
+    const dir = test.info().outputPath("frames");
+    mkdirSync(dir, { recursive: true });
+    const stage = await stepped(page);
+    await botsStill(page, false);
+    let frames = 0;
+    const film = async (ms: number, each: () => Promise<void> = async () => {}) => {
+      for (const end = stage.clock() + ms; stage.clock() < end - 0.5; ) {
+        await stage.tick();
+        await each();
+        if (frames++ % EVERY === 0) await page.screenshot({ type: "png", caret: "initial", path: path.join(dir, `${String(frames - 1).padStart(4, "0")}.png`) });
       }
-    } finally {
-      await close();
+    };
+    const asks = [
+      { text: REQUEST, rest: HERO_MS.open, until: STORY.second - SECOND.length * HERO_MS.key - HERO_MS.think - HERO_MS.open },
+      { text: SECOND, rest: HERO_MS.open, until: Infinity },
+    ];
+    for (const ask of asks) {
+      await film(ask.rest);
+      let typed = 0;
+      const from = stage.clock();
+      await film(ask.text.length * HERO_MS.key, async () => {
+        for (; typed < ask.text.length && typed * HERO_MS.key <= stage.clock() - from; typed++) await page.keyboard.insertText(ask.text[typed] ?? "");
+      });
+      await film(HERO_MS.think);
+      // The send: main's answer sets a timer for each beat of the story. They are held, and fire on the film's clock.
+      await app.evaluate(() => {
+        const main = globalThis as unknown as { __held: Array<{ ms: number; run: () => void }>; __set: typeof setTimeout };
+        main.__held = [];
+        main.__set = globalThis.setTimeout;
+        globalThis.setTimeout = ((run: () => void, ms = 0) => main.__held.push({ ms, run })) as unknown as typeof setTimeout;
+      });
+      await page.keyboard.press("Enter");
+      const sent = stage.clock();
+      // The app asks main over IPC, on the machine's clock.
+      const held = () => app.evaluate(() => (globalThis as unknown as { __held: Array<{ ms: number }> }).__held.map((h) => h.ms));
+      for (const until = Date.now() + 5000; (await held()).filter((ms) => ms > 1000).length < 6; await film(1)) {
+        if (Date.now() > until) throw new Error("the send set none of the story's timers");
+      }
+      const beats = await app.evaluate(() => {
+        const main = globalThis as unknown as { __held: Array<{ ms: number }>; __set: typeof setTimeout };
+        globalThis.setTimeout = main.__set;
+        return main.__held.map((h) => h.ms);
+      });
+      console.log(`hero: sent at ${String(Math.round(sent))} ms, ${String(beats.length)} timers held`);
+      let played = -1;
+      let still = false;
+      await film(Math.min(ask.until - (stage.clock() - sent), LOOP - stage.clock()), async () => {
+        if (!still && stage.clock() >= LOOP - HERO_MS.still) await botsStill(page, (still = true));
+        const at = stage.clock() - sent;
+        if (!beats.some((ms) => ms > played && ms <= at)) return;
+        await app.evaluate(
+          (_, { played, at }) => {
+            for (const h of (globalThis as unknown as { __held: Array<{ ms: number; run: () => void }> }).__held) if (h.ms > played && h.ms <= at) h.run();
+          },
+          { played, at },
+        );
+        played = at;
+        // What main sent, and what the app reads because of it, come over IPC: on the machine's clock, not the film's.
+        await new Promise((done) => setTimeout(done, 120));
+      });
     }
+    // One more, the next round's first: render.py checks it is the film's first, and leaves it out.
+    await stage.tick();
+    await page.screenshot({ type: "png", caret: "initial", path: path.join(dir, `${String(frames).padStart(4, "0")}.png`) });
+    console.log(`hero: ${String(frames)} frames in ${dir}, and the next round's first`);
+  } finally {
+    await close();
+  }
+});
+
+/** Every bot settles into its still pose and stays there, as the app has them do in a window without the focus
+ * (botLife.ts), or comes back to life: the round begins and ends on that one pose. Only the bots ask hasFocus on a focus
+ * event; the app's beat goes on, as the focus never left. */
+async function botsStill(page: Page, still: boolean) {
+  await page.evaluate((focused) => {
+    document.hasFocus = () => focused;
+    window.dispatchEvent(new Event("focus"));
+  }, !still);
+}
+
+/** The window as on a Mac: its traffic lights where hiddenInset puts them (shared/frame.ts's TRAFFIC_LIGHTS, macOS 26's
+ * size and pitch, recordConfig.ts's trafficLights), the sidebar's first row left to them (tokens.css), a Mac's shortcuts,
+ * and no scroll bar (a Mac's hide while nothing scrolls). And no sample-data banner, nor the glass it leaves. */
+async function asOnAMac(page: Page) {
+  await hideByClass(page, '[role="status"]', "Sample data, not connected", "display: none");
+  await page.evaluate(() => {
+    document.documentElement.dataset["platform"] = "darwin";
+    const top = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--top-bar-height")) || 52;
+    const lights = document.createElement("div");
+    lights.setAttribute("aria-hidden", "true");
+    lights.style.cssText = `position:fixed;z-index:2147483647;left:21px;top:${(top - 16) / 2 + 1}px;display:flex;gap:9px;pointer-events:none`;
+    for (const [fill, edge] of [["#ff5f57", "#e0443e"], ["#febc2e", "#dea123"], ["#28c840", "#1aab29"]]) {
+      const dot = document.createElement("span");
+      dot.style.cssText = `width:14px;height:14px;border-radius:50%;background:${fill};box-shadow:inset 0 0 0 .5px ${edge}`;
+      lights.append(dot);
+    }
+    document.body.append(lights);
+    const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) if (n.textContent?.includes("Ctrl+")) n.textContent = n.textContent.replaceAll("Ctrl+", "⌘");
+    // The top row's glass sheet for the banner (layout.module.css .bannered): a lighter band across the window's top.
+    const row = document.querySelector("main ~ header[data-floats]");
+    const glass = [...(row?.classList ?? [])].map((c) => `.${CSS.escape(c)}`).join("");
+    if (glass === "") throw new Error("no top row to take the banner's glass from");
+    const style = document.createElement("style");
+    style.textContent = `${glass}::before { display: none !important; } *::-webkit-scrollbar { display: none !important; } * { scrollbar-width: none !important; }`;
+    document.head.append(style);
   });
+}
+
+/** One clock for a film: the page's timeline held still and its timers paused, both moved a frame at a time by `tick`. */
+async function stepped(page: Page) {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Animation.enable");
+  await cdp.send("Animation.setPlaybackRate", { playbackRate: 0 });
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 50);
+  let clock = 0;
+  let ran = 0;
+  const tick = async () => {
+    clock += 1000 / FPS;
+    const due = Math.round(clock) - ran;
+    if (due > 0) await page.clock.runFor(due);
+    ran += due;
+    await page.evaluate((t) => {
+      const w = window as unknown as { __born?: Map<Animation, number> };
+      const born = (w.__born ??= new Map());
+      for (const a of document.getAnimations()) {
+        if (!born.has(a)) born.set(a, t - Number(a.currentTime ?? 0));
+        a.currentTime = Math.max(0, t - (born.get(a) ?? t));
+      }
+    }, clock);
+  };
+  return { tick, clock: () => clock };
 }
 
 // The landing page's "What is a software factory?" (site/home.html): the loop drawn with the app's own pieces, each cut
@@ -915,37 +1035,8 @@ for (const theme of ["light", "dark"] as const) {
       await setView(app, page, "window", theme);
       await show(page, "chat", `${CHAT}/agents`);
       await settled();
-      await hideByClass(page, '[role="status"]', "Sample data, not connected", "display: none");
+      await asOnAMac(page);
       await page.emulateMedia({ colorScheme: theme, reducedMotion: "no-preference" });
-      // As the hero's shot does: a Mac's frame, its traffic lights where hiddenInset puts them, and its shortcuts.
-      await page.evaluate(() => {
-        document.documentElement.dataset["platform"] = "darwin";
-        const top = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--top-bar-height")) || 52;
-        const lights = document.createElement("div");
-        lights.setAttribute("aria-hidden", "true");
-        lights.style.cssText = `position:fixed;z-index:2147483647;left:21px;top:${(top - 16) / 2 + 1}px;display:flex;gap:9px;pointer-events:none`;
-        for (const [fill, edge] of [["#ff5f57", "#e0443e"], ["#febc2e", "#dea123"], ["#28c840", "#1aab29"]]) {
-          const dot = document.createElement("span");
-          dot.style.cssText = `width:14px;height:14px;border-radius:50%;background:${fill};box-shadow:inset 0 0 0 .5px ${edge}`;
-          lights.append(dot);
-        }
-        document.body.append(lights);
-        const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-        for (let n = walk.nextNode(); n; n = walk.nextNode()) if (n.textContent?.includes("Ctrl+")) n.textContent = n.textContent.replaceAll("Ctrl+", "⌘");
-      });
-      // No scroll bar: the chat's shows for a moment as the panel's leaving rewraps it, a stray line in a clip; a Mac's
-      // overlay scroll bars hide while nothing scrolls.
-      await page.addStyleTag({ content: "*::-webkit-scrollbar { display: none !important; } * { scrollbar-width: none !important; }" });
-      // The sample-data banner is hidden, but the frame still has the top row's glass sheet for it (layout.module.css
-      // .bannered): a band in a lighter tone across the window's top. Without a banner the app has none.
-      await page.evaluate(() => {
-        const row = document.querySelector("main ~ header[data-floats]");
-        const glass = [...(row?.classList ?? [])].map((c) => `.${CSS.escape(c)}`).join("");
-        if (glass === "") throw new Error("no top row to take the banner's glass from");
-        const style = document.createElement("style");
-        style.textContent = `${glass}::before { display: none !important; }`;
-        document.head.append(style);
-      });
       const rest = async () => {
         await page.mouse.move(2, 2);
         await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
@@ -954,29 +1045,9 @@ for (const theme of ["light", "dark"] as const) {
       await rest();
       const shoot = () => page.screenshot({ type: "jpeg", quality: 95, caret: "hide" });
       const frames: Buffer[] = [];
-      // One clock from here on: the page's timeline held, its timers paused, both moved a frame at a time by `tick`.
-      const cdp = await page.context().newCDPSession(page);
-      await cdp.send("Animation.enable");
-      await cdp.send("Animation.setPlaybackRate", { playbackRate: 0 });
-      await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 50);
-      let clock = 0;
-      let ran = 0;
-      const tick = async () => {
-        clock += 1000 / FPS;
-        const due = Math.round(clock) - ran;
-        if (due > 0) await page.clock.runFor(due);
-        ran += due;
-        await page.evaluate((t) => {
-          const w = window as unknown as { __born?: Map<Animation, number> };
-          const born = (w.__born ??= new Map());
-          for (const a of document.getAnimations()) {
-            if (!born.has(a)) born.set(a, t - Number(a.currentTime ?? 0));
-            a.currentTime = Math.max(0, t - (born.get(a) ?? t));
-          }
-        }, clock);
-      };
+      const { tick, clock } = await stepped(page);
       const film = async (ms: number) => {
-        for (const end = clock + ms; clock < end - 0.5; ) {
+        for (const end = clock() + ms; clock() < end - 0.5; ) {
           await tick();
           frames.push(await shoot());
         }

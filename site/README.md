@@ -26,16 +26,21 @@ a second of load, then every 2.4 s or so, through the bots' colours, their five 
 working, needs you, done, a glance); a new colour or body pops in on the rig's own springs. It waits off screen or in a
 hidden tab, and stays still, grey and idle, with reduced motion. The bots beside the sections are still poses.
 
-Under the hero, the stage shows the desktop app on a MacBook Pro with an iPhone Duo in front of it. The screens
-are the actual apps: `hero/desk-1440.webp`, `hero/duo-open-1376.webp` and `hero/duo-closed-672.webp`. The Mac menu
-bar above the desktop app is `scripts/hero/menu.png`, from the original page. To update the captures:
+Under the hero, the stage shows the desktop app at work on a MacBook Pro with an iPhone Duo in front of it. The
+screens are the actual apps: a film of the desktop app (`showcase-hero.mp4`), and `hero/duo-open-1376.webp` and
+`hero/duo-closed-672.webp`. The Mac's menu bar above the desktop app is `scripts/hero/menu.png`, drawn with the Mac's
+own font and symbols by `swift scripts/hero/menu.swift <file>`. To update the captures:
 
-- The desktop app: `QA_SCALE=2 pnpm exec playwright test -c qa/playwright.config.ts --project=showcase -g "showcase
-  hero"` in `app/desktop` (after `pnpm fixtures && pnpm qa:build`) shoots the app's window as on a Mac (traffic lights,
-  ⌘ shortcuts) at 1512x956 points at 2x, the screen under the menu bar, on the `showcase-hero` fixture: the showcase
-  with each bot in its own colour and body and five more agents at work, its clock at 9:40 (every device on the stage
-  tells 9:41), 25.5 s into the request (`HERO_AT` picks another moment), without the island over the composer (at the
-  laptop's size its agents' glyphs read as broken letters).
+- The desktop app: `QA_SCALE=2.3125 pnpm exec playwright test -c qa/playwright.config.ts --project=showcase -g
+  "showcase hero"` in `app/desktop` (after `pnpm fixtures && pnpm qa:build`) records the app's window as on a Mac
+  (traffic lights, ⌘ shortcuts) at 1344x840 points: the screen under the menu bar, at twice the pixels the page shows
+  it at. The `showcase-story` fixture (`fixtures/showcase/story.ts`, its clock at 9:41 as on every device of the stage)
+  plays two requests of one long conversation: each is typed and sent, the lead answers, writers join the panel, their
+  PRs go up, a reviewer reads them and they merge. The chat already holds the same two from the round before, so once
+  the second is done the window looks exactly as it did at the start, and the film goes round with no cut: `STORY` has
+  the beats, `LOOP` a round's length. Its timers, the app's clock and its animations all step 1/60 s a frame, so the
+  film is even however slow the recorder is. The frames, 26 s of PNGs and the next round's first, are in the test's
+  output directory. `HERO_EVERY=30` shoots two a second instead, to judge the pace first.
 - The phone app: on an iPhone Duo simulator on the agents' Mac (`mac sim start --device "iPhone Duo"`), paired with
   `node tests/lab/heroLab.ts <dir> <tailnet address>` run under libfaketime with its clock at 08:40 UTC (09:40 on the
   Mac, in Amsterdam: `FAKETIME_TIMESTAMP_FILE=<file holding -<seconds>s> LD_PRELOAD=<libfaketime.so.1>`, the file set
@@ -47,24 +52,38 @@ bar above the desktop app is `scripts/hero/menu.png`, from the original page. To
 
 Render the hardware and motion offline from the repo root, after replacing the captures at their original sizes.
 This needs Python 3 with NumPy, Pillow and opencv-python-headless, g++ with OpenMP (`CXX`), and FFmpeg with
-libx264 (`FFMPEG`). The site build doesn't need any of them. Inspect the result, then copy the nine files into
-`site/hero/` together:
+libx264 (`FFMPEG`). The site build doesn't need any of them. Inspect the result, then copy `showcase-hero.mp4` into
+`site/` and the other nine files into `site/hero/`, together:
 
 ```sh
-python3 scripts/hero/render.py "$TMPDIR/devices"
+python3 scripts/hero/render.py "$TMPDIR/devices" app/desktop/test-results/showcase-showcase-hero-showcase/frames
 ```
 
-`back.webp` holds the laptop. The `fold-{wide,phone}-{closed,open}.webp` stills and the four
-`fold-{wide,phone}-{dark,light}.mp4` films share the same camera. The right half stays still; the other turns
-around the spine, showing its edge before the inner screen wakes. The film includes the shadow on the laptop.
-Only this crop changes: 976×752 on desktop, 1220×940 on a phone where the Duo stands alone. The 58 frames at
-60 fps are H.264 with sRGB transfer, BT.709 primaries and matrix, and limited range.
+The renderer refuses a recording whose round doesn't end as it began, but for the bots, who come to rest a fraction
+of a pixel off, and the working mark: those take their first look again as the round ends. It draws the laptop after
+Apple's pictures of the 14-inch MacBook Pro, in proportion to its 3024x1964 screen: the notch, 185x32 of its
+1512x982 points and one piece with the bezel, the menu bar a little taller, the lid's lit edge, the base and its
+feet.
+
+`back.webp` holds the laptop, the film's first frame on its screen. The `fold-{wide,phone}-{closed,open}.webp`
+stills and the four `fold-{wide,phone}-{dark,light}.mp4` films share the same camera. The right half stays still;
+the other turns around the spine, showing its edge before the inner screen wakes. The film includes the shadow on
+the laptop. Only this crop changes: 976×752 on desktop, 1220×940 on a phone where the Duo stands alone. The 58
+frames at 60 fps are H.264 with sRGB transfer, BT.709 primaries and matrix, and limited range.
 
 The page loads only the film for the current width and theme as the devices approach. It plays once after 500 ms
 in view, measuring the phone alone if the pair won't fit vertically. **Leave the ended video in place.** Replacing
 it with the open still can flash even when the two images align: the browser composites video and stills differently.
 The open still is for no script, reduced motion, playback failure and a change of layout or theme. The layout check
 verifies that the video stays visible after ending and compares it with that fallback at 2×.
+
+The laptop's film doesn't wait for the phone. It is fetched as soon as the hero's stills are in (after the phone's film,
+if that is about to play), starts with about a third of the screen in view, at load too, and goes on while any of it is.
+It plays round after round, its last frame the same picture as its first; scrolled away, it pauses and later
+carries on. It is the screen alone (1554×974 of the plate), one film for both themes and served from R2 like the other
+clips. It has the open phone in its corner, so the page puts it under the phone's crop and cuts it short of that corner,
+where nothing in the app moves: keep that corner still when recording again. Until it plays, with reduced motion and
+when it can't play, the laptop's still shows. A phone's width shows no laptop and loads no film of it.
 
 The Worker serves `docs/index.html` at `/docs` and `docs/<page>.html` at `/docs/<page>`.
 It serves `404.html`, with a 404, for any address it has no file for, `/docs` ones included (the docs turn off
