@@ -272,7 +272,11 @@ export function seal(broker: Broker, session: Session, name: string, value: stri
   session.addSecret(name, value);
   broker.credentials.filled(session.threadId, name, value);
   session.credentialsFilled += 1;
+  // The vault read may have outlived this browser, even into another one on the same thread.
+  if (broker.live(session.threadId) !== session) return;
   broker.sealRtc?.(session);
+  // The agent's machine needs the sealed policy too, including for fills delivered outside a tool call.
+  if (isHostKey(session.threadId) && session.credentialsFilled === 1) void broker.report(session, "live");
   void broker.policy(session.threadId, true).catch((e: Error) => console.warn(`browser ${session.id}: agent-browser's sealed policy not written: ${e.message}`));
 }
 

@@ -225,6 +225,8 @@ export const McpOauthClientRequest = z.strictObject({
   ]),
   name: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/u),
   hubUrl: z.string().trim().min(1).max(2048).optional(),
+  // This app's own address for the sign-in's browser to end on (main/signInReturn.ts).
+  returnTo: z.string().min(1).max(200).optional(),
   boxPubKey: z.string().regex(/^[A-Za-z0-9+/]{43}=$/u),
   clientId: z.string().trim().min(1).max(512),
   clientSecret: z.string().max(4096),
@@ -518,6 +520,8 @@ export const REQUESTS = {
   [IPC.githubAppCreate]: z.tuple([HubId, GithubAppRequest]),
   [IPC.githubAppCancel]: none,
   [IPC.githubConnect]: z.tuple([HubId]),
+  [IPC.signInReturn]: z.tuple([HubId]),
+  [IPC.signInOpen]: z.tuple([z.string().min(1).max(200).nullable(), z.string().max(8192)]),
   [IPC.claudeAccountSubmit]: z.tuple([HubId, ClaudeAccountRequest]),
   [IPC.onePasswordSubmit]: z.tuple([HubId, OnePasswordRequest]),
   [IPC.vaultSave]: z.tuple([HubId, VaultSaveRequest]),

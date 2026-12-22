@@ -23,6 +23,7 @@
 import { seal } from "../../shared/sealed_box.ts";
 import { ToolError } from "../../shared/errors.ts";
 import {
+  CAP_BROWSER_POLICY,
   type BrowserCallFrame,
   type BrowserResultFrame,
   type RelayDialFrame,
@@ -174,8 +175,9 @@ export class Router {
       // screen is driven by its desktop actions alone.
       if (routed.relay && host !== "mac") this.remotes.set(thread, { url: relayUrl(this.hubUrl(), routed.relay), key: relayKey, ...placed });
     }
+    const ended = op === "session_end" && (routed.answer?.result || routed.answer?.error?.code === "not_found");
+    if (remote && this.remotes.get(thread) === remote && (routed.here || ended)) await this.forgetRemote(thread);
     if (routed.here) return this.here(thread, frame);
-    if (op === "session_end") this.remotes.delete(thread);
     const answer = routed.answer;
     if (!answer) throw new ToolError("failed", "the workspace placed the session but sent no answer", "try again");
     if (host === "android" && op === "session_start") {
@@ -189,8 +191,21 @@ export class Router {
     if (answer.error) throw new ToolError(answer.error.code, answer.error.message, answer.error.fix, (answer.error as { reason?: string }).reason);
     const result = { ...(answer.result ?? {}) };
     // The agent's own address for it, as its AGENT_BROWSER_CDP names it: never the runner's.
-    if (op === "session_start" && this.remotes.has(thread)) result.cdp = this.broker.proxy.url(thread);
+    const started = this.remotes.get(thread);
+    if (op === "session_start" && started) {
+      result.cdp = this.broker.proxy.url(thread);
+      if (host === "browser") {
+        started.sessionId = String(result.sessionId);
+        await this.broker.policy(thread, false);
+      }
+    }
     return result;
+  }
+
+  async forgetRemote(thread: string): Promise<void> {
+    const remote = this.remotes.get(thread);
+    this.remotes.delete(thread);
+    if (remote?.sessionId) await this.broker.clearPolicy(thread);
   }
 
   /** The agent's claude exited: its screens end now, not at their idle timeout, here or on the machine hosting one
@@ -423,7 +438,24 @@ export function start(node: Node, given?: Router): Router {
   node.area("launch").contribute({ ended: (thread) => r.ended(thread) });
   const b = brokerOf(node);
   b.remote = (thread) => r.remotes.get(thread);
-  b.gone = (thread) => void r.remotes.delete(thread);
+  b.gone = (thread) => void r.forgetRemote(thread);
+  node.area("caps").contribute(() => [CAP_BROWSER_POLICY]);
+  const updatePolicy = (threadId: string, state: unknown) => {
+    if (state === "closed") void r.forgetRemote(threadId);
+    if (state === "sealed") void b.policy(threadId, true).catch((e) => console.warn("Could not seal the remote browser policy", e));
+  };
+  onHub(node, "browser_policy", ({ threadId, sessionId, state, active }) => {
+    if (Array.isArray(active)) {
+      const live = new Map(active.map((s) => [s.sessionId, s.sealed]));
+      for (const [thread, remote] of r.remotes) {
+        if (!remote.sessionId) continue;
+        if (!live.has(remote.sessionId)) updatePolicy(thread, "closed");
+        else if (live.get(remote.sessionId)) updatePolicy(thread, "sealed");
+      }
+    } else if (typeof threadId === "string" && sessionId && r.remotes.get(threadId)?.sessionId === sessionId) {
+      updatePolicy(threadId, state);
+    }
+  });
   // However a hosted session ends here, its report of it makes this node forget what was sealed to it for it.
   const link = node.area("link");
   const leadCall = link.leadCall.bind(link);

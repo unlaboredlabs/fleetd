@@ -31,7 +31,7 @@ type Phase =
   | { readonly kind: "saving" }
   | { readonly kind: "ready" }
   | { readonly kind: "starting" }
-  | { readonly kind: "waiting"; readonly url: string; readonly mark: SignInMark }
+  | { readonly kind: "waiting"; readonly url: string; readonly returnTo: string | null; readonly mark: SignInMark }
   | { readonly kind: "connected" };
 
 /** The steps in the sheet's place (its head says "Connect Google"). `server`: the row as the hub has it now, none before the first sign-in. */
@@ -77,12 +77,16 @@ export function GoogleConnect({ server, needsKey, admin, onClose }: { server: Mc
     setPhase({ kind: "starting" });
     setProblem(null);
     const hubUrl = appUrl === undefined ? {} : { hubUrl: appUrl.includes("://") ? appUrl : `http://${appUrl}` };
-    call("google_connect", hubUrl).then(
-      ({ url }) => {
+    void window.fleetd
+      .signInReturn(hub)
+      .then((to) => call("google_connect", { ...hubUrl, ...(to === null ? {} : { returnTo: to }) }).then((out) => ({ url: out.url, to })))
+      .then(
+      ({ url, to }) => {
         if (!here.current) return;
-        setPhase({ kind: "waiting", url, mark: markOf(oauth) });
+        setPhase({ kind: "waiting", url, returnTo: to, mark: markOf(oauth) });
         refetch(["mcp_servers_get"]);
-        void window.fleetd.openExternal(url).then((o) => {
+        // Through the app's own address, so that only the browser opened here finishes it.
+        void window.fleetd.signInOpen(to, url).then((o) => {
           if (!o.ok) setProblem(o.message);
         });
       },
@@ -162,7 +166,7 @@ export function GoogleConnect({ server, needsKey, admin, onClose }: { server: Mc
     return (
       <Step on="waiting" text="Finish signing in to Google in your browser. Press Select all where Google lists what to allow." problem={problem}>
         <Button onClick={onClose}>Cancel</Button>
-        <Button onClick={() => void window.fleetd.openExternal(phase.url)}>Open Google again</Button>
+        <Button onClick={() => void window.fleetd.signInOpen(phase.returnTo, phase.url)}>Open Google again</Button>
       </Step>
     );
   return (

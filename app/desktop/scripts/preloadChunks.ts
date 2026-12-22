@@ -31,6 +31,15 @@ export interface SessionSet {
   readonly fonts?: RegExp;
 }
 
+// A static import can fold one of these into main.js and hide it from web-check's filename checks.
+// Check the modules in the web's actual first chunks, including the ones shared with sign-in.
+const AFTER_CHAT = [
+  "chat/EventBody", "chat/Remembered", "chat/KeptWorktrees", "chat/SetupChanged", "chat/SkillSaved",
+  "chat/RecentSteps", "chat/turnSteps",
+  "live/AgentRows", "live/parts", "live/Steer", "live/steerModel",
+  "shell/HubStatus", "shell/WorkspacePicker", "updates/hooks", "updates/model", "updates/flow", "start/model",
+];
+
 /** The ids of the <template>s, as src/web/first.ts finds them. */
 export const SESSION_TEMPLATES = { signedIn: "fleetd-signed-in", signedOut: "fleetd-signed-out" } as const;
 
@@ -110,6 +119,15 @@ export const preloadChunks = ({ entries, later = [], fonts, bySession }: Preload
         if (bySession === undefined) return always;
         const inSet = closure(bySession.signedIn.entries, new Set(seen));
         const outSet = closure(bySession.signedOut.entries, new Set(seen));
+        const initial = new Set([...seen, ...inSet.files, ...outSet.files]);
+        for (const chunk of chunks) {
+          if (!initial.has(chunk.fileName)) continue;
+          for (const id of chunk.moduleIds) {
+            const screen = id.replaceAll("\\", "/").split("/src/renderer/screens/")[1]?.replace(/\.tsx?$/u, "");
+            if (screen !== undefined && AFTER_CHAT.includes(screen))
+              throw new Error(`The web's first load includes ${screen} in ${chunk.fileName}. Keep it behind its later import.`);
+          }
+        }
         // Files both signed-in and signed-out always need (React, runtime, shared UI CSS) load immediately alongside
         // HTML and /web/session rather than waiting a round trip on the session check.
         const outFiles = new Set(outSet.files);

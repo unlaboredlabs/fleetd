@@ -6,11 +6,10 @@
 // useWorkMark).
 import { ArrowUp } from "lucide-react";
 import { Suspense } from "react";
-import { useData, useDataLayer, useHub, useSeveralHubs, useToolQuery } from "../../src/data/react";
-import { selectMachines } from "../../src/data/selectors";
-import { Dot, MenuItem, useShownYet } from "../../ui";
+import { useDataLayer, useHub } from "../../src/data/react";
+import { useWork } from "./workMark";
+import { Dot, MenuItem } from "../../ui";
 import { useHubState } from "./hubFeed";
-import { useServes, useSettledAdministers } from "../admin/role";
 import { revealNext } from "../settings/reveal";
 import { tabHref } from "../settings/route";
 import { useQuiet, useUpdateAct, useUpdateStatus } from "../updates/hooks";
@@ -19,10 +18,11 @@ import { navigate } from "./navigation";
 import { startScreen } from "../start/kept";
 import { StartLeft } from "../start/startLeft";
 import { guideScreen } from "../setup/reopen";
-import { appLine, hostedLine, machinesLine, menuLines, setupLine, updateLine, updateToLine, workMark, type HubMark, type LineDoes, type LineMark, type MenuLine, type MenuMachine } from "./youMenu";
+import { versionNumber, type UpdatesState } from "../../../shared/updates";
+import { appStatus, type Status } from "../updates/model";
+import { menuLines, updateLine, type LineDoes, type LineMark, type MenuLine } from "./youMenu";
 import h from "./hubStatus.module.css";
 import { onWeb } from "../../src/web";
-import type { SlotHosted } from "../../../shared/contracts";
 import { RUNNER_ID } from "../../../shared/providers";
 
 const TONE: Record<Exclude<LineMark, "ring" | "update">, string> = {
@@ -42,8 +42,6 @@ const openHubRow = (key: string): void => {
   revealNext(key);
   window.location.hash = tabHref("hubs");
 };
-
-const noInput = {};
 
 /** Pairing has no screen of the frame's: its own route. */
 const pair = (hash: string): void => {
@@ -95,12 +93,37 @@ function LineItem({ line, act }: { line: MenuLine; act: (does: LineDoes) => void
 }
 
 /**
+ * This app's own update, the menu's one row of it whatever hubs it is paired with: one to take or one that didn't go
+ * in, in the status's own title with its one button, and one going on in its title alone. One to take waits while a
+ * hub offers its `whole` update, which takes this app's too. Null on the web, which has none.
+ */
+const appLine = (state: UpdatesState | null, whole = false): MenuLine | null => {
+  const said = state === null ? null : appStatus(state);
+  if (said === null || (said.kind !== "available" && said.kind !== "updating" && said.kind !== "failed")) return null;
+  if (whole && said.kind === "available") return null;
+  const line = { key: "app", mark: said.kind === "failed" ? "danger" : "update", text: said.title } as const;
+  return said.action === undefined ? line : { ...line, action: said.action.label, does: { to: "update", act: said.action.act } };
+};
+
+/**
+ * An update this person can take now, as the Updates page offers it (the hub's whole update for an owner or admin,
+ * else this app's own): one row naming the version it brings, "Update to 0.9.4", whose press is the page's button.
+ * Null while there is none to take.
+ */
+const updateToLine = (status: Status | null): MenuLine | null => {
+  if (status?.kind !== "available" || status.action === undefined || status.to === undefined) return null;
+  return { key: "app", mark: "accent", text: `Update to ${versionNumber(status.to)}`, does: { to: "update", act: status.action.act } };
+};
+
+export const useAppLine = (): MenuLine | null => appLine(useAppUpdate());
+
+/**
  * The update row in the menu under your name: "Update to 0.9.4" while one is there to take (the Updates page's, which
  * its press starts), else this app's own update going on or not taken; nothing while there is none to say.
  */
 export function AppItem() {
   const offer = updateToLine(useUpdateStatus());
-  const own = appLine(useAppUpdate());
+  const own = useAppLine();
   const line = offer ?? own;
   const update = useUpdateAct();
   // Its one action is the update's own, which changes the row where it is.
@@ -115,37 +138,6 @@ export function AppItem() {
  * updateLine): the hub switcher's dot, its words in the tooltip; null while there is none.
  */
 export const useHubUpdate = (): string | null => updateLine(useQuiet(useHubState(), false))?.text ?? null;
-
-/** This hub's machines as the menu reads them; undefined until they are known. */
-const useMenuMachines = (): readonly MenuMachine[] | undefined => useData(selectMachines)?.map((m) => m.machine);
-
-/** The connected hosted providers as the slot board pushes them: their live count and trouble. */
-const useHosted = (): readonly SlotHosted[] | undefined => useData((s) => (s.live.slots ?? s.slots)?.hosted);
-
-/** How many of the hub's required setup steps are left, for an admin; 0 for anyone else and a hub before setup steps. */
-const useSetupLeft = (admin: boolean): number => {
-  const served = useServes("setup_list");
-  const shown = useShownYet(5_000);
-  const steps = admin && served;
-  const setup = useToolQuery("setup_list", noInput, { enabled: steps && shown });
-  return steps ? (setup.data?.requiredLeft ?? 0) : 0;
-};
-
-/** What the hub in scope says of its machines and setup, and to whom. */
-const useWork = () => {
-  const self = useHub();
-  const several = useSeveralHubs();
-  const admin = useSettledAdministers();
-  // A team on the web is named by its label even alone: its address is fleetd cloud's, not a host of yours.
-  return { label: several || onWeb() ? self.label : null, admin, machines: useMenuMachines(), hosted: useHosted(), setupLeft: useSetupLeft(admin) };
-};
-
-/** What else marks your avatar for the hub in scope, while it answers: a machine that needs someone, then setup steps left. */
-export const useWorkMark = (): HubMark | null => {
-  const { label, admin, machines, hosted, setupLeft } = useWork();
-  const live = useData((s) => s.hub.phase === "live");
-  return live ? workMark([hostedLine(machines, hosted, admin), machinesLine(machines, admin), setupLine(setupLeft, admin)], label) : null;
-};
 
 /**
  * The hub in scope's lines under its name in the hub switcher: what is off with it, each with the one thing to do. The

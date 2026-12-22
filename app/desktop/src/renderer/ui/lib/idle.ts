@@ -107,3 +107,15 @@ export const afterShown = (fn: () => void): void =>
   void Promise.race([shownOnce, new Promise((resolve) => setTimeout(resolve, SHOWN_WAIT_MS))])
     .then(nextIdle)
     .then(fn);
+
+// Vite wraps import().then(...) in its preload handler. Retry inside that promise, before a preload
+// error triggers the web app's fresh-build reload. A browser remembers failed module URLs, so use
+// the same local build's modulepreload link with a fresh query for this one attempt.
+export const retryChunk = <T>(chunk: string, name = chunk) => async (error: unknown): Promise<T> => {
+  const link = document.head.querySelector<HTMLLinkElement>(`link[rel="modulepreload"][href^="${location.origin}/assets/${chunk}-"][href$=".js"]`);
+  if (!link) throw error;
+  const module = await import(/* @vite-ignore */ `${link.href}?retry`) as Record<string, T>;
+  const component = module[name];
+  if (!component) throw error;
+  return component;
+};

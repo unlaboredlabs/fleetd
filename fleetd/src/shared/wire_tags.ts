@@ -48,6 +48,7 @@ export const HUB_TO_NODE = [
   "browser_control",
   "browser_rtc",
   "session_host",
+  "browser_policy",
   "mac_call",
   "screen_control",
   "relay_dial",

@@ -374,38 +374,6 @@ export const pushedWords = (iso: string, now: number, timeZone?: string): string
   });
 };
 
-/** What GitHub's trip ended on, from the `?github=` it came back with; null when this page wasn't its end. */
-export type GithubReturn = { readonly at: "connected" | "installed" | "requested" } | { readonly at: "failed"; readonly why: string };
-
-export const githubReturnOf = (search: string): GithubReturn | null => {
-  const query = new URLSearchParams(search);
-  const said = query.get("github");
-  if (said === "connected" || said === "installed" || said === "requested") return { at: said };
-  if (said === "failed")
-    return {
-      at: "failed",
-      // Words only: an address in them (GitHub's own, say) is never shown raw.
-      why:
-        (query.get("why") ?? "")
-          .replace(/\s*\((?:https?:\/\/|www\.)[^)]*\)/giu, "")
-          .replace(/\b(?:https?:\/\/|www\.)\S*?(?=[.,;:!?)]?(?:\s|$))/giu, "")
-          .replace(/\s+([.,:;])/gu, "$1")
-          .replace(/\s+/gu, " ")
-          .trim()
-          .slice(0, 300) || "GitHub didn't finish connecting.",
-    };
-  return null;
-};
-
-/** The same address without GitHub's words, for history.replaceState once they are read. */
-export const withoutGithubReturn = (search: string): string => {
-  const query = new URLSearchParams(search);
-  query.delete("github");
-  query.delete("why");
-  const left = query.toString();
-  return left === "" ? "" : `?${left}`;
-};
-
 /**
  * The join line with the person's commit identity on it (`--git-identity`), once their GitHub is connected: their name
  * and GitHub's noreply address, so their agents' commits are theirs. Without one the machine's own git user, else the

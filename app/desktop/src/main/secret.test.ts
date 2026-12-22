@@ -308,7 +308,8 @@ describe("a person's own OAuth client for an MCP server's sign-in", () => {
       return Promise.resolve({ ok: true as const, output: { redirectUri: "http://devbox:4790/oauth/callback" } });
     };
     const scope = { kind: "project" as const, machineId: "devbox", projectId: "ada" };
-    const request = { scope, name: "mail", hubUrl: "http://devbox:4790", boxPubKey: rust.publicKey, clientId: " my-client ", clientSecret: "s3cret-devbox\n" };
+    const returnTo = "http://127.0.0.1:53111/r/one";
+    const request = { scope, name: "mail", hubUrl: "http://devbox:4790", returnTo, boxPubKey: rust.publicKey, clientId: " my-client ", clientSecret: "s3cret-devbox\n" };
     expect(parseRequest(IPC.mcpOauthClientSubmit, ["hub", request]).ok).toBe(true);
     // The team's sign-in too (D592); anything else no.
     expect(parseRequest(IPC.mcpOauthClientSubmit, ["hub", { ...request, scope: { kind: "global" } }]).ok).toBe(true);
@@ -317,7 +318,7 @@ describe("a person's own OAuth client for an MCP server's sign-in", () => {
     expect(sent[0]).toBe("mcp_oauth_start");
     const input = sent[1] as { client: { clientId: string; sealedSecret: string } };
     expect(JSON.stringify(input)).not.toContain("s3cret");
-    expect(input).toMatchObject({ scope, name: "mail", hubUrl: "http://devbox:4790", client: { clientId: "my-client" } });
+    expect(input).toMatchObject({ scope, name: "mail", hubUrl: "http://devbox:4790", returnTo, client: { clientId: "my-client" } });
     expect(sodium.to_string(sodium.crypto_box_seal_open(bytes(input.client.sealedSecret), pk, sk))).toBe("s3cret-devbox");
 
     sent.length = 0;
