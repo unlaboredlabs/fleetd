@@ -13,7 +13,7 @@ the packages in `requirements-duplex.txt` installed in an isolated environment:
 python3 -m unittest -v test_bench_duplex
 ```
 
-`PauseTest` makes real pauses of up to 32 s, all at once, and takes about 30 s.
+`PauseTest` makes real pauses and packet losses of up to 32 s and takes about a minute.
 
 ## Protected caller contract
 
@@ -81,6 +81,16 @@ was, in `tcpRtoMaxMs`: `2000`, or `null` where the kernel has no such option.
 The referee keeps it with its record of `hello`. It is evidence about the
 connection, not a proof: no journal record or signed body carries it.
 
+Retries 2 s apart would use up the kernel's usual 15 in about 28 s, so the
+kernel would end a connection before the 30 s limit does. The bridge sets
+`TCP_USER_TIMEOUT` to 60 s, which replaces that count. The referee must do the
+same at its end, or raise `tcp_retries2`, since either end can give up. Nothing
+else changes: the socket has no keepalive, and a message still unacknowledged
+after 30 s has already broken the interval.
+A total loss of packets surely survives only up to just under 27 s: 30 s less a
+heartbeat (1 s), as the silence starts before the loss, and a retry gap (2 s),
+as it ends after it. A longer one may survive or not; 30 s never does.
+
 ## Model errors and broken answers
 
 Every API and both arms follow the same rules. The attempt goes on after any
@@ -124,9 +134,10 @@ Successful answers pass unchanged, with the answer's own ID.
 Each forwarded request has the next `id`, from 1, and exactly one `responseEnd`,
 so the referee's log proves every try. After 64 tries of the attempt that had an
 error status or ended `broken`, the bridge answers 429 itself and forwards
-nothing. An error inside a stream that ended `complete` isn't one of the 64; the
-referee's token cap bounds those. Tokens are the referee's to count: a try without usage is unknown,
-never zero.
+nothing. An error inside a stream that ended `complete` isn't one of the 64;
+only the job's deadline and its signed compute cost bound those. No token count
+ends an attempt. Tokens are the referee's to count: a try without usage is
+unknown, never zero.
 
 ## Connected lifecycle chat fixture
 
