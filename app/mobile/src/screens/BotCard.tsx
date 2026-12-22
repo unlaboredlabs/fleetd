@@ -77,6 +77,7 @@ export function BotCard({
   // Its stage alone, never each percent.
   const said = now === "waiting" ? words : botStageWords(now, made.repo);
   useAnnounceChange(said === "" ? undefined : said);
+  const asks = now === "waiting" && !forbidden;
   const answer = (decision: "approve" | "deny") => {
     haptics.tap();
     setPressed(decision);
@@ -106,8 +107,8 @@ export function BotCard({
             {made.repo === undefined ? null : <Repo repo={made.repo} />}
           </View>
         </View>
-        <View style={[styles.acts, stacked && styles.actsStacked, stacked && { minHeight: kept }]} onLayout={stacked && now === "waiting" && !forbidden ? (e) => setKept(e.nativeEvent.layout.height) : undefined}>
-          {now === "waiting" && !forbidden ? (
+        <View style={[styles.acts, stacked && styles.actsStacked, stacked && !asks && { minHeight: kept }]} onLayout={stacked && asks ? (e) => setKept(e.nativeEvent.layout.height) : undefined}>
+          {asks ? (
             <>
               <Button label={botCardWords.yes} size="small" disabled={pressed !== undefined} onPress={() => answer("approve")} />
               <Quiet label={botCardWords.no} flush={stacked} disabled={pressed !== undefined} onPress={() => answer("deny")} />
