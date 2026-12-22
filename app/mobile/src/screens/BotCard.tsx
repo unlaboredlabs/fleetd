@@ -4,13 +4,13 @@
 // made exactly (its folder and computer too) is in Details, a sheet. The bot is drawn from the id it will have
 // (botLookOf), so the one you meet here is the one you get; a card from an older workspace has none, and shows a plain
 // silhouette rather than a face that would change. A press taps; the success buzz waits for the hub's yes.
-import { useNavigation, type NavigationProp } from "@react-navigation/native";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
-import { useLayoutEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import Svg, { Path } from "react-native-svg";
-import { BODY, botCardWords, botDetails, botLookOf, botStageWords, CROP, HIDDEN_WARNING, hasHidden, marked, paintOf, type BotStage, type HubError, type Proposal } from "../desktop";
+import { BODY, botCardWords, botDetails, botLookOf, botStageWords, CROP, HIDDEN_WARNING, hasHidden, marked, paintOf, proposal, type BotStage, type Proposal } from "../desktop";
 import { useHub, type RootParams } from "../hubContext";
+import { botCard, botItemNow } from "../lists";
 import { COLUMN, shape, space, TOUCH, type, useTheme } from "../theme";
 import { useAnnounceChange } from "../ui/announce";
 import { Being } from "../ui/Being";
@@ -42,27 +42,31 @@ const TINT = "2E";
 export function BotCard({
   made,
   stage,
+  answering,
+  settled,
   forbidden,
   percent,
-  why,
   onAnswer,
+  onDetails,
   onOpen,
 }: {
   made: Proposal;
   stage: BotStage;
+  /** Their answer is on its way, or the link dropped before the hub said it came. */
+  answering: boolean;
+  /** Answered from elsewhere, which its message is about to say. */
+  settled: boolean;
   /** This person may not answer it, as the hub said when they tried. */
   forbidden: boolean;
   /** How far its repo's clone is, when known. */
   percent: number | undefined;
-  /** Why it wasn't made, in Details. */
-  why: string | undefined;
-  /** Whether the hub took it, and why not. */
-  onAnswer: (decision: "approve" | "deny") => Promise<{ readonly ok: boolean; readonly error?: HubError | undefined }>;
+  /** Whether the hub took it, and what to say if not. */
+  onAnswer: (decision: "approve" | "deny") => Promise<{ readonly ok: boolean; readonly problem: { readonly title: string; readonly text: string } | undefined }>;
+  onDetails: () => void;
   /** Opens the bot it made; undefined while there is none here (it was deleted since). */
   onOpen: (() => void) | undefined;
 }) {
   const t = useTheme();
-  const navigation = useNavigation<NavigationProp<RootParams>>();
   const fontScale = useFontScale();
   // Once its buttons don't fit beside the bot, it stands over the words, which take the card's whole width; once they
   // don't fit there either, each takes a line of its own.
@@ -74,7 +78,11 @@ export function BotCard({
   const [kept, setKept] = useState(0);
   // What this person just pressed, till the hub answers: the card says it at once.
   const [pressed, setPressed] = useState<"approve" | "deny" | undefined>(undefined);
-  const now: BotStage = pressed === "approve" && stage === "waiting" ? "creating" : stage;
+  useEffect(() => {
+    if (!answering) setPressed(undefined);
+  }, [answering]);
+  const held = answering || settled;
+  const now: BotStage = answering && pressed === "approve" && stage === "waiting" ? "creating" : stage;
   const words = now === "waiting" ? (forbidden ? botCardWords.forbidden : "") : botStageWords(now, made.repo, percent);
   // Its stage alone, never each percent.
   const said = now === "waiting" ? words : botStageWords(now, made.repo);
@@ -83,17 +91,15 @@ export function BotCard({
   const answer = (decision: "approve" | "deny") => {
     haptics.tap();
     setPressed(decision);
-    void onAnswer(decision).then(({ ok, error }) => {
-      setPressed(undefined);
+    void onAnswer(decision).then(({ ok, problem }) => {
       if (ok) return decision === "approve" ? haptics.success() : haptics.firm();
       haptics.warning();
-      // Someone who may not: the card says so itself, in its buttons' place.
-      if (error !== undefined && error.code !== "forbidden") Alert.alert(decision === "approve" ? `${marked(made.title)} wasn't created` : "Your answer wasn't sent", `${error.message} ${error.fix ?? ""}`.trim());
+      if (problem !== undefined) Alert.alert(problem.title, problem.text);
     });
   };
   const details = () => {
     haptics.select();
-    navigation.navigate("BotDetails", { made, stage: now, ...(why === undefined ? {} : { why }) });
+    onDetails();
   };
   return (
     // Made anew when it turns: the native layout keeps the other way's width after a text size changes, and Details ran off the edge.
@@ -112,8 +118,8 @@ export function BotCard({
         <View style={[styles.acts, stacked && styles.actsStacked, stacked && !asks && { minHeight: kept }]} onLayout={stacked && asks ? (e) => setKept(e.nativeEvent.layout.height) : undefined}>
           {asks ? (
             <>
-              <Button label={botCardWords.yes} size="small" disabled={pressed !== undefined} onPress={() => answer("approve")} />
-              <Quiet label={botCardWords.no} flush={stacked} disabled={pressed !== undefined} onPress={() => answer("deny")} />
+              <Button label={botCardWords.yes} size="small" disabled={held} onPress={() => answer("approve")} />
+              <Quiet label={botCardWords.no} flush={stacked} disabled={held} onPress={() => answer("deny")} />
             </>
           ) : now === "created" && onOpen !== undefined ? (
             <Button label={botCardWords.open} size="small" onPress={onOpen} />
@@ -180,13 +186,18 @@ function Quiet({ label, end = false, flush = false, disabled = false, onPress }:
   );
 }
 
-/** All that creating it makes, word for word: its whole name, its repo, its folder, its computer and who can open it. */
+/** All that creating it makes, word for word: its whole name, its repo, its folder, its computer and who can open it, as it is now. */
 export function BotDetails({ navigation, route }: NativeStackScreenProps<RootParams, "BotDetails">) {
   const t = useTheme();
   const { paired, state } = useHub();
-  const { made, stage, why } = route.params;
+  // As its chat has it now: placed on another computer, or failed, while this is open.
+  const item = botItemNow(state, route.params.key, route.params.item);
+  const preview = item.permission?.preview;
+  const made = useMemo(() => (preview === undefined ? undefined : proposal(preview)), [preview]);
+  const now = made === undefined ? undefined : botCard(item, made, state);
   useLayoutEffect(() => navigation.setOptions(sheetOptions(t, () => navigation.goBack(), undefined)), [navigation, t]);
-  const rows = botDetails(made, machineName(state.machines, made.machineId, paired.cloud === true), stage, why);
+  if (made === undefined || now === undefined) return null;
+  const rows = botDetails(made, machineName(state.machines, made.machineId, paired.cloud === true), now.stage, now.why);
   return (
     <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: t.grouped }} contentContainerStyle={styles.page}>
       {rows.some((r) => hasHidden(r.value)) ? (

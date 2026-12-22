@@ -20,7 +20,7 @@
 // thread (react-native-keyboard-controller), following a finger that drags the keyboard down.
 import * as Clipboard from "expo-clipboard";
 import { LinearGradient } from "expo-linear-gradient";
-import { useIsFocused } from "@react-navigation/native";
+import { useIsFocused, useNavigation, type NavigationProp } from "@react-navigation/native";
 import type { NativeStackNavigationOptions, NativeStackScreenProps } from "@react-navigation/native-stack";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ActionSheetIOS, ActivityIndicator, Alert, AppState, FlatList, Linking, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View, type HostInstance, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent, type ListViewToken } from "react-native";
@@ -50,7 +50,7 @@ import { chatScreens } from "../screen";
 import { openingChat, keyOf, refOf, type Key, type TurnWorked } from "../store";
 import { bubbleMentionsOf, mentionedBotsOf, mentionOptionsOf, mentionsMe, mentionsSupported, toMentionInputs, toOptimisticMentions, type BubbleMention, type DraftMention, type MentionOption } from "../mentions";
 import { chipRanges, shiftSpans, type DraftChip } from "../modelChips";
-import { botCard, waitsOnMe } from "../lists";
+import { answerProblem, botCard, botItemNow, waitsOnMe } from "../lists";
 import { parseInline } from "../markdown";
 import { space, type, useTheme, type Palette } from "../theme";
 import { upload } from "../upload";
@@ -1424,23 +1424,28 @@ function placeOf(row: HostInstance): { y: number; length: number; visible: numbe
 }
 
 /** A bot this one proposes: its card, which stays the same card however it went. */
-function InlineBot({ item, made, onOpen }: { item: CommandApprovalItem; made: Proposal; onOpen: ThreadActions["openBot"] }) {
+function InlineBot({ chatKey, item, made, onOpen }: { chatKey: Key; item: CommandApprovalItem; made: Proposal; onOpen: ThreadActions["openBot"] }) {
   const session = useSession();
+  const navigation = useNavigation<NavigationProp<RootParams>>();
   const now = useHubSelect((s) => botCard(item, made, s), shallowEqual);
   if (now === undefined) return null;
-  const { stage, forbidden, percent, why, key } = now;
+  const { stage, answering, settled, forbidden, percent, key } = now;
   return (
     <View style={[styles.card, styles.groupGap]}>
       <BotCard
         made={made}
         stage={stage}
+        answering={answering}
+        settled={settled}
         forbidden={forbidden}
         percent={percent}
-        why={why}
         onAnswer={async (d) => {
           const ok = await session.answer(item.requestId, d);
-          return { ok, error: session.state.answerErrors[item.requestId] };
+          // Answered after all, as its card already shows: nothing to say.
+          const waits = botCard(botItemNow(session.state, chatKey, item), made, session.state).stage === "waiting";
+          return { ok, problem: waits ? answerProblem(session.state.answerErrors[item.requestId]) : undefined };
         }}
+        onDetails={() => navigation.navigate("BotDetails", { key: chatKey, item })}
         onOpen={key === undefined ? undefined : () => onOpen(key)}
       />
     </View>
@@ -1451,7 +1456,7 @@ function InlineBot({ item, made, onOpen }: { item: CommandApprovalItem; made: Pr
 function InlineApproval({ chatKey, item, onOpen }: { chatKey: Key; item: CommandApprovalItem; onOpen: ThreadActions["openBot"] }) {
   const preview = item.permission?.preview;
   const made = useMemo(() => (preview === undefined ? undefined : proposal(preview)), [preview]);
-  return made === undefined ? <InlineAsk chatKey={chatKey} item={item} /> : <InlineBot item={item} made={made} onOpen={onOpen} />;
+  return made === undefined ? <InlineAsk chatKey={chatKey} item={item} /> : <InlineBot chatKey={chatKey} item={item} made={made} onOpen={onOpen} />;
 }
 
 function InlineAsk({ chatKey, item }: { chatKey: Key; item: CommandApprovalItem }) {

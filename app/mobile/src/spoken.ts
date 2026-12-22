@@ -3,7 +3,7 @@
 // blocks, which a finger taps inside it, are actions too. Pure, so it is unit-tested.
 import { rowKeyOf, type Arrival } from "./arrivals";
 import { agentName } from "./chatView";
-import type { ChatItem } from "./desktop";
+import { marked, proposal, type ChatItem } from "./desktop";
 import { parseMarkdown, plainText, type Block, type Inline } from "./markdown";
 
 const SPOKEN_CACHE_MAX = 256;
@@ -122,6 +122,13 @@ export const arrivedReplies = (heard: Set<Arrival>, entering: ReadonlyMap<string
     if (came === undefined || heard.has(came)) continue;
     if (item.author === "human" || item.kind === "event" || item.state === "streaming") continue;
     heard.add(came);
+    // A bot it proposes has no words of its own: its card's.
+    const asked = item.message?.item;
+    const made = asked?.kind === "command_approval" && asked.permission?.preview !== undefined ? proposal(asked.permission.preview) : undefined;
+    if (made !== undefined) {
+      said.push(`${title}: ${marked(made.title)}, ${made.repo === undefined ? "new bot" : `new bot on ${marked(made.repo)}`}`);
+      continue;
+    }
     const first = spokenText(item.text).split("\n")[0]?.trim() ?? "";
     const words = first.length > 200 ? `${first.slice(0, 199)}…` : first;
     const who = item.author === "agent" ? agentName(item.message) : title;

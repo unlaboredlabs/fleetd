@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { previewOf } from "./chatView";
 import { proposal, type ChatMessage, type CommandApprovalItem, type HubEvent, type HumanRequest, type ProjectSummary, type ToolPreview } from "./desktop";
-import { approvals, approvalView, botCard, chatList } from "./lists";
+import { answerProblem, approvals, approvalView, botCard, botItemNow, chatList } from "./lists";
 import { noPrefs } from "./prefs";
 import { initial, reduce } from "./store";
 import { exactRuns } from "./exact";
@@ -130,6 +130,42 @@ describe("a proposed bot's card", () => {
     const answerErrors = { r1: { code: "forbidden", message: "This key may not answer it." } } as Parameters<typeof botCard>[2]["answerErrors"];
     expect(now(item("open"), { answerErrors }).forbidden).toBe(true);
     expect(now(item("open")).forbidden).toBe(false);
+  });
+
+  it("holds its buttons while an answer is on its way, a dropped link included, and once it was answered elsewhere", () => {
+    expect(now(item("open"))).toMatchObject({ stage: "waiting", answering: false, settled: false });
+    const live = initial({ phase: "live", hub: "http://devbox:4790", protocol: 1 });
+    const cut = reduce(reduce(live, { t: "answer", requestId: "r1" }), { t: "answered", requestId: "r1", result: { ok: false, error: { code: "disconnected", message: "The link dropped." } } });
+    expect(now(item("open"), cut)).toMatchObject({ stage: "waiting", answering: true });
+    const late = reduce(reduce(live, { t: "answer", requestId: "r1" }), { t: "answered", requestId: "r1", result: { ok: false, error: { code: "invalid", message: "r1 already ran." } } });
+    expect(now(item("open"), late)).toMatchObject({ stage: "waiting", answering: false, settled: true });
+  });
+
+  it("never says a bot wasn't created when only the answer went wrong, nor names a request or a tool", () => {
+    expect(answerProblem(undefined)).toBeUndefined();
+    expect(answerProblem({ code: "invalid", message: "Q1 already ran.", fix: "Nothing to answer: it is settled." })).toBeUndefined();
+    expect(answerProblem({ code: "forbidden", message: "No Operate access." })).toBeUndefined();
+    expect(answerProblem({ code: "timeout", message: "The workspace didn't answer approval_answer within 30 s." })).toEqual({
+      title: "Your answer isn't confirmed",
+      text: "The workspace hasn't answered yet. It may still have gone through.",
+    });
+    expect(answerProblem({ code: "offline", message: "Not connected.", fix: "Try again." })).toEqual({ title: "Your answer wasn't sent", text: "Not connected. Try again." });
+  });
+
+  it("follows its message while Details is open: moved to another computer, then not created", () => {
+    const messages = (it: CommandApprovalItem) => [{ messageId: "m", item: { kind: "command_approval", ...it } }] as unknown as ChatMessage[];
+    const s = initial({ phase: "live", hub: "http://devbox:4790", protocol: 1 });
+    type Chat = NonNullable<(typeof s)["chats"][string]>;
+    const at = (it: CommandApprovalItem) => ({ ...s, chats: { "m1/shop": { messages: messages(it) } as unknown as Chat } });
+    const opened = item("open");
+    expect(botItemNow(s, "m1/shop", opened)).toBe(opened);
+    const moved = item("failed", { note: "GitHub says acme/garden isn't there." }, shown({ machineId: "m2", path: "/home/devbox/fleetd/garden" }));
+    const found = botItemNow(at(moved), "m1/shop", opened);
+    expect(proposal(found.permission?.preview as ToolPreview)).toMatchObject({ machineId: "m2", path: "/home/devbox/fleetd/garden" });
+    expect(now(found)).toMatchObject({ stage: "failed", why: "GitHub says acme/garden isn't there." });
+    // Read back through older messages: they are in the window instead.
+    const windowed = { ...s, windows: { "m1/shop": { window: { messages: messages(moved) } } } } as unknown as typeof s;
+    expect(now(botItemNow(windowed, "m1/shop", opened)).stage).toBe("failed");
   });
 
   it("counts its clone up as one number, never back, till it is done", () => {
