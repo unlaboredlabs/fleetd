@@ -12,7 +12,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { Message } from "./cdp.ts";
 import { filledFieldRefusal, unplacedWrite, writesNode } from "./credentials.ts";
-import { refused } from "./guard.ts";
+import { driverPage, refused } from "./guard.ts";
 import type { Session } from "./session.ts";
 
 /** A full-page screenshot or a large DOM is several MB. */
@@ -169,7 +169,9 @@ function handlers(sessions: Sessions, proxy: () => Proxy) {
             ws.send(JSON.stringify(refused(command.id ?? null, why)));
             return;
           }
-          if (!session.cdp.forward(command)) ws.send(JSON.stringify(refused(command.id ?? null, "the browser closed")));
+          if (!session.cdp.forward(command)) return void ws.send(JSON.stringify(refused(command.id ?? null, "the browser closed")));
+          const page = driverPage(command);
+          if (page) session.driverActed(page);
         };
         // A write to a field the session filled: the browser says which node it names first. The driver's commands
         // keep their order meanwhile.

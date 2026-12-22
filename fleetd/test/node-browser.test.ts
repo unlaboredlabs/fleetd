@@ -1,6 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
 import { join } from "node:path";
-import { Cdp, type Transport } from "../src/node/browser/cdp.ts";
+import { chrome, driver as connectDriver } from "./browser_rig.ts";
+import { launch } from "../src/node/browser/chrome.ts";
+import { Session } from "../src/node/browser/session.ts";
+import { Steps } from "../src/node/browser/recording.ts";
+import { by, Cdp, type Transport } from "../src/node/browser/cdp.ts";
 import { AGENT_BROWSER_METHODS, COOKIE_HIDDEN, refusal, scrubCookies } from "../src/node/browser/guard.ts";
 import { Broker, start } from "../src/node/browser/index.ts";
 import { NO_SESSION } from "../src/node/browser/cdp_proxy.ts";
@@ -94,19 +98,22 @@ test("the proxy's URL is signed and survives a node restart on the same port", a
   expect((await Bun.file(join(home.dir, "browser", "proxy.json")).stat()).mode & 0o777).toBe(0o600);
 });
 
-/** A browser that answers every command with its method, and has one page. */
-function fakeBrowser(): Transport & { got: Record<string, unknown>[]; emit: (method: string, params: Record<string, unknown>) => void } {
+/** A browser that answers every command with its method, with one blank page by default. */
+function fakeBrowser(targetInfos = [{ targetId: "P1", type: "page", url: "about:blank" }]): Transport & {
+  got: Record<string, unknown>[];
+  emit: (method: string, params: Record<string, unknown>, sessionId?: string) => void;
+} {
   let deliver: (text: string) => void = () => {};
   const got: Record<string, unknown>[] = [];
   return {
     got,
-    emit: (method, params) => deliver(JSON.stringify({ method, params })),
+    emit: (method, params, sessionId) => deliver(JSON.stringify({ method, params, sessionId })),
     send(text) {
       const m = JSON.parse(text) as { id: number; method: string; params: { targetId?: string } };
       got.push(m);
       const result =
         m.method === "Target.getTargets"
-          ? { targetInfos: [{ targetId: "P1", type: "page", url: "about:blank" }] }
+          ? { targetInfos }
           : m.method === "Target.createTarget"
             ? { targetId: "C1" }
             : m.method === "Target.attachToTarget"
@@ -127,6 +134,341 @@ function fakeBrowser(): Transport & { got: Record<string, unknown>[]; emit: (met
     close: () => {},
   };
 }
+
+const site = { targetId: "P1", type: "page", url: "https://shop.test/" };
+const intercept = { targetId: "P2", type: "page", url: "chrome://signin-dice-web-intercept.top-chrome/chrome-signin" };
+
+async function expectTakeoverOnSite(session: Session, browser: ReturnType<typeof fakeBrowser>) {
+  const live: string[] = [];
+  const video: number[] = [];
+  session.setWatcher({ kbps: undefined, send: (frame) => live.push(frame.url!) });
+  session.recording = {
+    steps: new Steps(),
+    to: {
+      append() {}, filled() {}, end: async () => ({ files: [] }),
+      video: { frame: (jpeg) => video.push(jpeg.at(-1)!), tick() {}, finish: async () => undefined },
+    },
+  };
+  // A frame from each renderer, identified by its last byte.
+  const frame = (id: number) => ({ data: Buffer.from([255, 216, 255, 192, 0, 11, 8, 0, 80, 0, 80, 1, id]).toString("base64") });
+  browser.emit("Page.screencastFrame", frame(1), "broker-s");
+  browser.emit("Page.screencastFrame", frame(2), "driver-s");
+  session.setControl("human");
+  await session.input({ kind: "mouse", action: "pressed", x: 10, y: 10, button: "left", clickCount: 1 });
+  const click = browser.got.findLast((m) => m.method === "Input.dispatchMouseEvent");
+  expect({ live, video, click: click?.sessionId }).toEqual({ live: [site.url], video: [1], click: "broker-s" });
+}
+
+test("Chromium's sign-in window cannot take the live view, recording or a person's click", async () => {
+  const browser = fakeBrowser([site]);
+  const session = new Session("screen", "thread", new Cdp(browser));
+  cleanups.push(() => session.end());
+  await session.start();
+  browser.emit("Target.targetCreated", { targetInfo: intercept });
+  await Bun.sleep(0);
+  await expectTakeoverOnSite(session, browser);
+});
+
+const second = { targetId: "P2", type: "page", url: "https://login.test/" };
+
+test("the agent selects an older tab and takeover shows, records and clicks that tab", async () => {
+  const browser = fakeBrowser([site, second]);
+  const session = new Session("screen", "thread", new Cdp(browser));
+  cleanups.push(() => session.end());
+  await session.start();
+  const proxy = Proxy.serve("a".repeat(64), { live: () => session });
+  cleanups.push(() => proxy.stop());
+  const agent = await connectDriver(proxy.url("thread"));
+  cleanups.push(agent.close);
+  browser.emit("Target.attachedToTarget", { targetInfo: site, sessionId: "old" });
+  browser.emit("Target.attachedToTarget", { targetInfo: second, sessionId: "new" });
+  expect(session.page()?.[0]).toBe("P2");
+  await agent.ok("Page.bringToFront", {}, "old");
+  await agent.ok("Target.getTargets");
+  await agent.ok("Page.enable", {}, "new");
+  await agent.evaluate("new", "document.title");
+  await agent.ok("Runtime.callFunctionOn", { executionContextId: 7 }, "new");
+  expect(browser.got.filter((m) => m.method === "Page.startScreencast")).toHaveLength(2);
+  await expectTakeoverOnSite(session, browser);
+  expect((await agent.send("Target.activateTarget", { targetId: "P2" })).error).toBeDefined();
+  expect(session.page()?.[0]).toBe("P1");
+  session.setControl("handing_back");
+  await agent.ok("Target.activateTarget", { targetId: "P2" });
+  expect(session.page()?.[0]).toBe("P2");
+  await agent.ok("Input.dispatchMouseEvent", { type: "mousePressed", x: 10, y: 10 }, "old");
+  expect(session.page()?.[0]).toBe("P1");
+  browser.emit("Target.targetCreated", { targetInfo: { ...second, targetId: "oauth" } });
+  await Bun.sleep(0);
+  await agent.ok("Input.dispatchMouseEvent", { type: "mouseReleased", x: 10, y: 10 }, "old");
+  expect(session.page()?.[0]).toBe("oauth");
+  browser.emit("Target.targetDestroyed", { targetId: "oauth" });
+  expect(session.page()?.[0]).toBe("P1");
+});
+
+test("takeover follows a timed popup from the viewed page but leaves unrelated tabs behind", async () => {
+  const browser = fakeBrowser([site]);
+  const session = new Session("screen", "thread", new Cdp(browser));
+  cleanups.push(() => session.end());
+  await session.start();
+  session.setControl("human");
+  browser.emit("Target.targetCreated", { targetInfo: second });
+  await Bun.sleep(0);
+  expect(session.page()?.[0]).toBe("P1");
+  browser.emit("Target.targetInfoChanged", { targetInfo: intercept });
+  browser.emit("Target.targetInfoChanged", { targetInfo: second });
+  expect(session.page()?.[0]).toBe("P1");
+  browser.emit("Target.targetCreated", { targetInfo: { ...second, targetId: "timed", openerId: "P1" } });
+  await Bun.sleep(0);
+  expect(session.page()?.[0]).toBe("timed");
+  browser.emit("Target.targetDestroyed", { targetId: "timed" });
+  expect(session.page()?.[0]).toBe("P1");
+  browser.emit("Target.targetDestroyed", { targetId: "P1" });
+  expect(session.page()?.[0]).toBe("P2");
+});
+
+const fullChrome = chrome ?? Bun.which("google-chrome");
+test.skipIf(!fullChrome || fullChrome.includes("headless-shell"))("takeover follows sign-in popups from the viewed tab and returns to each opener", async () => {
+  const home = tempHome();
+  cleanups.push(home.done);
+  const browser = await launch(fullChrome!, home.dir, false, undefined, ["--host-resolver-rules=MAP *.test 127.0.0.1", "--no-proxy-server"]);
+  cleanups.push(() => browser.close());
+  const session = new Session("screen", "thread", browser.cdp);
+  cleanups.push(() => session.end());
+  const site = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req) {
+      const { pathname, port } = new URL(req.url);
+      // Let Chrome acknowledge the click before closing its DevTools session.
+      const finish = `<button onclick="requestAnimationFrame(() => window.close())">Finish sign-in</button>`;
+      const signIn = `<button onclick="window.open('/popup','signin','popup,width=410,height=480')">Sign in in a window</button>`;
+      const body = pathname === "/"
+        ? `<a href="/tab" target="_blank" rel="noopener">Sign in in a tab</a>
+           ${signIn}
+           <iframe style="display:block;height:100px" src="http://widget.test:${port}/button"></iframe>
+           <a href="/login" target="_blank">Sign in in another tab</a>
+           <button onclick="const w=window.open('about:blank'); w.document.body.innerHTML='<a href=/popup>Continue</a>'">Open blank</button>
+           <a href="/login">Continue</a>`
+        : pathname === "/button" ? signIn
+        : pathname === "/login" ? `<body onload="window.open('/oauth')">${finish}</body>`
+        : finish;
+      return new Response(`<style>button,a { display:block; width:100%; height:100px }</style>${body}`, { headers: { "content-type": "text/html" } });
+    },
+  });
+  cleanups.push(() => void site.stop(true));
+  await session.start();
+  session.setControl("human");
+  const [opener, original] = session.page()!;
+  const windowOf = async (targetId: string) => (await browser.cdp.call(undefined, "Browser.getWindowForTarget", { targetId })).windowId;
+  const parentWindow = await windowOf(opener);
+  const shop = `http://shop.test:${site.port}/`;
+  let shown = Promise.withResolvers<void>();
+  let expected = shop;
+  session.setWatcher({
+    kbps: undefined,
+    send: (f) => {
+      if (f.url === expected && f.jpegB64 && f.control === "human") shown.resolve();
+    },
+  });
+  const clickTo = async (y: number, path: string) => {
+    expected = new URL(path, shop).href;
+    shown = Promise.withResolvers<void>();
+    for (const action of ["pressed", "released"] as const) {
+      await session.input({ kind: "mouse", action, x: 20, y, button: "left", clickCount: 1 });
+    }
+    await by(shown.promise, Date.now() + 5000, `live frame for ${path}`);
+  };
+  await session.input({ kind: "navigate", url: shop });
+  await by(shown.promise, Date.now() + 5000, "opener");
+  for (const [path, y] of [["/tab", 20], ["/popup", 140], [`http://widget.test:${site.port}/popup`, 250]] as const) {
+    await clickTo(y, path);
+    const child = session.page()![0];
+    expect(child).not.toBe(opener);
+    expect((await windowOf(child)) === parentWindow).toBe(path === "/tab");
+    // Only the child's button can close it. The next click must work on the original page again.
+    await clickTo(20, "/");
+    expect(session.page()?.[0]).toBe(opener);
+  }
+  // The new tab may already be loading when the broker attaches to it.
+  await clickTo(350, "/oauth");
+  await clickTo(20, "/login");
+  expect(session.page()?.[0]).not.toBe(opener);
+  await clickTo(20, "/");
+  expect(session.page()?.[0]).toBe(opener);
+  await clickTo(450, "about:blank");
+  const blank = session.page()![0];
+  await clickTo(15, "/popup");
+  expect(session.page()?.[0]).toBe(blank);
+  // The original tab can still open windows while the person is in the new tab.
+  const opened = Promise.withResolvers<string>();
+  const off = browser.cdp.events((e) => {
+    if (e.method !== "Target.targetInfoChanged") return;
+    const info = e.params.targetInfo as { url: string; openerId: string };
+    if (info.url === shop + "background") opened.resolve(info.openerId);
+  });
+  await browser.cdp.call(original, "Runtime.evaluate", { expression: "window.open('/background')" });
+  expect(await by(opened.promise, Date.now() + 5000, "background popup")).toBe(opener);
+  off();
+  expect(session.ownPages().some(([, url]) => url === shop + "background")).toBe(true);
+  expect(session.page()?.[0]).toBe(blank);
+  await clickTo(20, "/");
+  // The same login page can also open authorization in the original tab.
+  await clickTo(550, "/oauth");
+  expect(session.page()?.[0]).not.toBe(opener);
+  await clickTo(20, "/login");
+  expect(session.page()?.[0]).toBe(opener);
+}, 30_000);
+
+test("a blank popup can become browser UI, then a site again, and closing it returns to the opener", async () => {
+  const browser = fakeBrowser([site]);
+  const session = new Session("screen", "thread", new Cdp(browser));
+  cleanups.push(() => session.end());
+  await session.start();
+  browser.emit("Target.targetCreated", { targetInfo: { ...intercept, url: "about:blank" } });
+  await Bun.sleep(0);
+  expect(session.page()?.[0]).toBe("P2");
+  for (const url of [intercept.url, "devtools://devtools/", "chrome-untrusted://new-tab-page/"]) {
+    browser.emit("Target.targetInfoChanged", { targetInfo: { ...intercept, url } });
+    expect(session.page()?.[0]).toBe("P1");
+  }
+  for (const url of ["https://login.test/", "", "chrome-error://chromewebdata/", "file:///a", "data:,ok", "blob:https://shop.test/id"]) {
+    browser.emit("Target.targetInfoChanged", { targetInfo: { ...intercept, url } });
+    expect(session.page()?.[0]).toBe("P2");
+  }
+  browser.emit("Target.targetDestroyed", { targetId: "P2" });
+  expect(session.page()?.[0]).toBe("P1");
+});
+
+test("start prefers the site even when Chromium's window is first", async () => {
+  const browser = fakeBrowser([intercept, site]);
+  const session = new Session("screen", "thread", new Cdp(browser));
+  cleanups.push(() => session.end());
+  await session.start();
+  expect(session.page()?.[0]).toBe("P1");
+  browser.emit("Target.targetInfoChanged", { targetInfo: { ...intercept, url: "https://login.test/" } });
+  expect(session.page()?.[0]).toBe("P2");
+});
+
+test("resume skips a Chromium window that opened while disconnected, but can show it alone", async () => {
+  const targets = [site];
+  const browser = fakeBrowser(targets);
+  const session = new Session("screen", "thread", new Cdp(browser));
+  await session.start();
+  session.end();
+  targets.push(intercept);
+  const resumed = Session.restore(session.state(), session.cdp);
+  cleanups.push(() => resumed.end());
+  await resumed.resume();
+  expect(resumed.page()?.[0]).toBe("P1");
+  browser.emit("Target.targetDestroyed", { targetId: "P1" });
+  expect(resumed.page()?.[0]).toBe("P2");
+});
+
+test.skipIf(!chrome || chrome.includes("headless-shell"))("a foreground Chrome intercept over a clickable HTTP site leaves live and recorded frames updating", async () => {
+  const home = tempHome();
+  cleanups.push(home.done);
+  const browser = await launch(chrome!, home.dir, false);
+  cleanups.push(() => browser.close());
+  const { cdp } = browser;
+  const session = new Session("screen", "thread", cdp);
+  cleanups.push(() => session.end());
+  await session.start();
+  const [, page] = session.page()!;
+  const navigate = async (via: string, url: string) => {
+    const loaded = Promise.withResolvers<void>();
+    const stop = cdp.events((e) => {
+      if (e.sessionId === via && e.method === "Page.loadEventFired") loaded.resolve();
+    });
+    await cdp.call(via, "Page.navigate", { url });
+    await loaded.promise;
+    stop();
+  };
+  const site = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: () => new Response(`<body style="height:100vh;background:blue" onclick="this.style.background=this.style.background==='blue'?'red':'blue'">Click</body>`, {
+      headers: { "content-type": "text/html" },
+    }),
+  });
+  cleanups.push(() => void site.stop(true));
+  const recorded = new Set<string>();
+  session.recording = {
+    steps: new Steps(),
+    to: {
+      append() {}, filled() {}, end: async () => ({ files: [] }),
+      video: { frame: (jpeg) => recorded.add(Buffer.from(jpeg).toString("base64")), tick() {}, finish: async () => undefined },
+    },
+  };
+  // Check the actual pixels in the live frame and the recording. A hidden tab can accept clicks without painting.
+  const painted = (color: "red" | "blue") => {
+    const seen = Promise.withResolvers<string>();
+    session.setWatcher({
+      kbps: undefined,
+      send: (frame) => {
+        if (frame.url !== site.url.href || !frame.jpegB64) return;
+        const jpeg = frame.jpegB64;
+        const expression = `(async () => {
+          const image = new Image();
+          image.src = "data:image/jpeg;base64,${jpeg}";
+          await image.decode();
+          const canvas = new OffscreenCanvas(1, 1).getContext("2d");
+          canvas.drawImage(image, 0, 0);
+          const [r, , b] = canvas.getImageData(0, 0, 1, 1).data;
+          return r > b + 100 ? "red" : b > r + 100 ? "blue" : "";
+        })()`;
+        void cdp.call(page, "Runtime.evaluate", { expression, awaitPromise: true }).then(({ result }) => {
+          if ((result as { value?: string }).value === color) seen.resolve(jpeg);
+        }, seen.reject);
+      },
+    });
+    return by(seen.promise, Date.now() + 4000, `live ${color} frame`);
+  };
+  await navigate(page, site.url.href);
+  expect(recorded.has(await painted("blue"))).toBe(true);
+  // Chrome 151 crashes when the intercept loads without its sign-in controller. Use another foreground WebUI there.
+  const { product } = await cdp.call(undefined, "Browser.getVersion");
+  const url = String(product).startsWith("Chrome/151.") ? "chrome://version/" : intercept.url;
+  const { targetId } = await cdp.call(undefined, "Target.createTarget", { url });
+  const popup = await cdp.attach(String(targetId));
+  await cdp.call(popup, "Page.enable");
+  session.setControl("human");
+  const click = async () => {
+    recorded.clear();
+    for (const action of ["pressed", "released"] as const) {
+      await session.input({ kind: "mouse", action, x: 20, y: 20, button: "left", clickCount: 1 });
+    }
+  };
+  await click();
+  expect(recorded.has(await painted("red"))).toBe(true);
+  // Chrome can also report the foreground popup as blank before its internal URL is known.
+  session.setControl("agent");
+  await navigate(popup, "about:blank");
+  expect(session.page()?.[0]).toBe(String(targetId));
+  await navigate(popup, url);
+  session.setControl("human");
+  await click();
+  expect(recorded.has(await painted("blue"))).toBe(true);
+  session.setWatcher(undefined);
+  await navigate(popup, "chrome://prefs-internals/");
+  expect(await cdp.call(popup, "Runtime.evaluate", { expression: "JSON.parse(document.body.innerText).signin.allowed.value" }))
+    .toMatchObject({ result: { value: false } });
+  const shown = (id: string) => new Promise<void>((resolve) => {
+    const stop = cdp.events((e) => {
+      if (e.method === "Page.screencastFrame" && e.sessionId === session.page()?.[1] && session.page()?.[0] === id) {
+        stop();
+        resolve();
+      }
+    });
+  });
+  const opener = session.page()![0];
+  session.setControl("agent");
+  const opened = shown(String(targetId));
+  await navigate(popup, "data:text/html,Site popup");
+  await opened;
+  const returned = shown(opener);
+  await cdp.call(undefined, "Target.closeTarget", { targetId });
+  await returned;
+}, 15_000);
 
 function nodeWith(launcher: () => Promise<{ cdp: Cdp }>) {
   const t = testNode();

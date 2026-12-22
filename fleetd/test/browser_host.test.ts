@@ -385,12 +385,14 @@ test("a hosted browser starts a new video even after setup takes time, and only 
   const { store } = memoryStore();
   const recordings: RecordingStore = { open: async (meta) => ({ ...(await store.open(meta)), boxVideoPort: 23000 }) };
   const recordPort = mock(() => {});
-  const rtcLink = { recordPort, controlTo: () => {} } as unknown as BrowserRtcLink;
+  const url = mock(() => {});
+  const rtcLink = { recordPort, url, controlTo: () => {} } as unknown as BrowserRtcLink;
   const first = cloudBroker(box, chrome.port, recordings).broker;
   const launch = first.inBox;
   first.inBox = async (...args) => ({ ...(await launch(...args)), rtcLink });
   await first.call(THREAD, { id: "1", cwd: "/", call: { op: "session_start" } as never });
   expect(recordPort).toHaveBeenCalledWith(23000, false, 103);
+  expect(url).toHaveBeenCalledWith("https://shop.test/login", "P1", expect.stringMatching(/^S[0-9]+$/));
   const snapshot = first.snapshot(THREAD)!;
   first.letGo();
 
@@ -398,6 +400,7 @@ test("a hosted browser starts a new video even after setup takes time, and only 
   second.reattach = async (...args) => ({ ...(await reattachChrome(...args)), rtcLink });
   expect(await second.adopt(THREAD, snapshot)).toMatchObject({ adopted: true });
   expect(recordPort).toHaveBeenCalledWith(23000, true, 103);
+  expect(url).toHaveBeenCalledTimes(2);
 });
 
 test("a sign-in form asked before a takeover still fills as a form: the code alone is typed, never the form's box", async () => {

@@ -20,6 +20,8 @@ export function args(chrome: string, profile: string, sandboxed: boolean, extra:
     "--disable-default-apps",
     "--disable-extensions",
     "--disable-sync",
+    // Disable Chrome's DICE sign-in intercept. Google websites still sign in through their own cookies.
+    "--allow-browser-signin=false",
     "--disable-popup-blocking",
     "--disable-blink-features=AutomationControlled",
     "--disable-features=Translate,AutofillServerCommunication,PasswordManagerOnboarding",
