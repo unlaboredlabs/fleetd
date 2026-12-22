@@ -768,6 +768,7 @@ export class BrowserBroker {
       session.stepAt("agent_resumed", {}, true, undefined, 0);
       void this.report(session, "live");
     };
+    session.onPage = (url, target, via) => entry.browser.rtcLink?.url(url, target, via);
     session.outgoingHook = outgoing;
     const localVideo = Boolean(entry.browser.rtcLink && recording.boxVideoPort);
     session.recording = {

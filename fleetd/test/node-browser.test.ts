@@ -1,5 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
 import { join } from "node:path";
+import { chrome } from "./browser_rig.ts";
+import { launch } from "../src/node/browser/chrome.ts";
+import { Session } from "../src/node/browser/session.ts";
+import { Steps } from "../src/node/browser/recording.ts";
 import { Cdp, type Transport } from "../src/node/browser/cdp.ts";
 import { AGENT_BROWSER_METHODS, COOKIE_HIDDEN, refusal, scrubCookies } from "../src/node/browser/guard.ts";
 import { Broker, start } from "../src/node/browser/index.ts";
@@ -94,19 +98,22 @@ test("the proxy's URL is signed and survives a node restart on the same port", a
   expect((await Bun.file(join(home.dir, "browser", "proxy.json")).stat()).mode & 0o777).toBe(0o600);
 });
 
-/** A browser that answers every command with its method, and has one page. */
-function fakeBrowser(): Transport & { got: Record<string, unknown>[]; emit: (method: string, params: Record<string, unknown>) => void } {
+/** A browser that answers every command with its method, with one blank page by default. */
+function fakeBrowser(targetInfos = [{ targetId: "P1", type: "page", url: "about:blank" }]): Transport & {
+  got: Record<string, unknown>[];
+  emit: (method: string, params: Record<string, unknown>, sessionId?: string) => void;
+} {
   let deliver: (text: string) => void = () => {};
   const got: Record<string, unknown>[] = [];
   return {
     got,
-    emit: (method, params) => deliver(JSON.stringify({ method, params })),
+    emit: (method, params, sessionId) => deliver(JSON.stringify({ method, params, sessionId })),
     send(text) {
       const m = JSON.parse(text) as { id: number; method: string; params: { targetId?: string } };
       got.push(m);
       const result =
         m.method === "Target.getTargets"
-          ? { targetInfos: [{ targetId: "P1", type: "page", url: "about:blank" }] }
+          ? { targetInfos }
           : m.method === "Target.createTarget"
             ? { targetId: "C1" }
             : m.method === "Target.attachToTarget"
@@ -127,6 +134,129 @@ function fakeBrowser(): Transport & { got: Record<string, unknown>[]; emit: (met
     close: () => {},
   };
 }
+
+const site = { targetId: "P1", type: "page", url: "https://shop.test/" };
+const intercept = { targetId: "P2", type: "page", url: "chrome://signin-dice-web-intercept.top-chrome/chrome-signin" };
+
+test("Chromium's sign-in window cannot take the live view, recording or a person's click", async () => {
+  const browser = fakeBrowser([site]);
+  const session = new Session("screen", "thread", new Cdp(browser));
+  cleanups.push(() => session.end());
+  await session.start();
+  const live: string[] = [];
+  const video: number[] = [];
+  session.setWatcher({ kbps: undefined, send: (frame) => live.push(frame.url!) });
+  session.recording = {
+    steps: new Steps(),
+    to: {
+      append() {}, filled() {}, end: async () => ({ files: [] }),
+      video: { frame: (jpeg) => video.push(jpeg.at(-1)!), tick() {}, finish: async () => undefined },
+    },
+  };
+  browser.emit("Target.targetCreated", { targetInfo: intercept });
+  await Bun.sleep(0);
+  // A frame from each renderer, identified by its last byte.
+  const frame = (id: number) => ({ data: Buffer.from([255, 216, 255, 192, 0, 11, 8, 0, 80, 0, 80, 1, id]).toString("base64") });
+  browser.emit("Page.screencastFrame", frame(1), "broker-s");
+  browser.emit("Page.screencastFrame", frame(2), "driver-s");
+  session.setControl("human");
+  await session.input({ kind: "mouse", action: "pressed", x: 10, y: 10, button: "left", clickCount: 1 });
+  const click = browser.got.find((m) => m.method === "Input.dispatchMouseEvent");
+  expect({ live, video, click: click?.sessionId }).toEqual({ live: [site.url], video: [1], click: "broker-s" });
+});
+
+test("a blank popup can become browser UI, then a site again, and closing it returns to the opener", async () => {
+  const browser = fakeBrowser([site]);
+  const session = new Session("screen", "thread", new Cdp(browser));
+  cleanups.push(() => session.end());
+  await session.start();
+  browser.emit("Target.targetCreated", { targetInfo: { ...intercept, url: "about:blank" } });
+  await Bun.sleep(0);
+  expect(session.page()?.[0]).toBe("P2");
+  for (const url of [intercept.url, "devtools://devtools/", "chrome-untrusted://new-tab-page/"]) {
+    browser.emit("Target.targetInfoChanged", { targetInfo: { ...intercept, url } });
+    expect(session.page()?.[0]).toBe("P1");
+  }
+  for (const url of ["https://login.test/", "", "chrome-error://chromewebdata/", "file:///a", "data:,ok", "blob:https://shop.test/id"]) {
+    browser.emit("Target.targetInfoChanged", { targetInfo: { ...intercept, url } });
+    expect(session.page()?.[0]).toBe("P2");
+  }
+  browser.emit("Target.targetDestroyed", { targetId: "P2" });
+  expect(session.page()?.[0]).toBe("P1");
+});
+
+test("start prefers the site even when Chromium's window is first", async () => {
+  const browser = fakeBrowser([intercept, site]);
+  const session = new Session("screen", "thread", new Cdp(browser));
+  cleanups.push(() => session.end());
+  await session.start();
+  expect(session.page()?.[0]).toBe("P1");
+  browser.emit("Target.targetInfoChanged", { targetInfo: { ...intercept, url: "https://login.test/" } });
+  expect(session.page()?.[0]).toBe("P2");
+});
+
+test("resume skips a Chromium window that opened while disconnected, but can show it alone", async () => {
+  const targets = [site];
+  const browser = fakeBrowser(targets);
+  const session = new Session("screen", "thread", new Cdp(browser));
+  await session.start();
+  session.end();
+  targets.push(intercept);
+  const resumed = Session.restore(session.state(), session.cdp);
+  cleanups.push(() => resumed.end());
+  await resumed.resume();
+  expect(resumed.page()?.[0]).toBe("P1");
+  browser.emit("Target.targetDestroyed", { targetId: "P1" });
+  expect(resumed.page()?.[0]).toBe("P2");
+});
+
+test.skipIf(!chrome || chrome.includes("headless-shell"))("a real Chrome sign-in target leaves the site clickable and browser sign-in disabled", async () => {
+  const home = tempHome();
+  cleanups.push(home.done);
+  const browser = await launch(chrome!, home.dir, false);
+  cleanups.push(() => browser.close());
+  const { cdp } = browser;
+  const session = new Session("screen", "thread", cdp);
+  cleanups.push(() => session.end());
+  await session.start();
+  const [, page] = session.page()!;
+  const navigate = async (via: string, url: string) => {
+    const loaded = Promise.withResolvers<void>();
+    const stop = cdp.events((e) => {
+      if (e.sessionId === via && e.method === "Page.loadEventFired") loaded.resolve();
+    });
+    await cdp.call(via, "Page.navigate", { url });
+    await loaded.promise;
+    stop();
+  };
+  await navigate(page, 'data:text/html,<body onclick="document.title=123" style="height:100vh">Click here</body>');
+  const { targetId } = await cdp.call(undefined, "Target.createTarget", { url: intercept.url });
+  const popup = await cdp.attach(String(targetId));
+  await cdp.call(popup, "Page.enable");
+  session.setControl("human");
+  for (const action of ["pressed", "released"] as const) {
+    await session.input({ kind: "mouse", action, x: 20, y: 20, button: "left", clickCount: 1 });
+  }
+  expect(await cdp.call(page, "Runtime.evaluate", { expression: "document.title" })).toMatchObject({ result: { value: "123" } });
+  await navigate(popup, "chrome://prefs-internals/");
+  expect(await cdp.call(popup, "Runtime.evaluate", { expression: "JSON.parse(document.body.innerText).signin.allowed.value" }))
+    .toMatchObject({ result: { value: false } });
+  const shown = (id: string) => new Promise<void>((resolve) => {
+    const stop = cdp.events((e) => {
+      if (e.method === "Page.screencastFrame" && e.sessionId === session.page()?.[1] && session.page()?.[0] === id) {
+        stop();
+        resolve();
+      }
+    });
+  });
+  const opener = session.page()![0];
+  const opened = shown(String(targetId));
+  await navigate(popup, "data:text/html,Site popup");
+  await opened;
+  const returned = shown(opener);
+  await cdp.call(undefined, "Target.closeTarget", { targetId });
+  await returned;
+}, 15_000);
 
 function nodeWith(launcher: () => Promise<{ cdp: Cdp }>) {
   const t = testNode();
