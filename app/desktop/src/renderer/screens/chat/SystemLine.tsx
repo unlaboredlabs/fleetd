@@ -2,8 +2,9 @@
 // its content and no chevron. Pressed, it opens to its content right under it; pressed again, it folds. Whether it is
 // open outlives the row (the list unmounts rows scrolled away), so a line read stays open until folded.
 import { Suspense, useState, type ReactNode } from "react";
+import type { EventBody as EventBodyView } from "./EventBody";
 import type { ChatMessage } from "../../../shared/contracts";
-import { cx, preloadable, preloadWhenIdle, Text } from "../../ui";
+import { cx, preloadable, preloadWhenIdle, retryChunk, Text } from "../../ui";
 import type { Row } from "./model";
 import { shortClock } from "./format";
 import type { ProjectRef } from "./slots";
@@ -12,12 +13,14 @@ import { OpenedFromLabel } from "../inline/InlineChatItem";
 import s from "./view.module.css";
 
 // Single lines and runs both draw their labels immediately. Only an opened line needs its details.
-const Details = preloadable(() => import("./EventBody").then((m) => m.EventBody));
+const Details = preloadable(() =>
+  import("./EventBody").then((m) => m.EventBody, retryChunk<typeof EventBodyView>("EventBody")),
+);
 preloadWhenIdle(Details);
 
 export function EventBody(props: { project: ProjectRef; message: ChatMessage }) {
   return (
-    <Suspense fallback={null}>
+    <Suspense fallback={<span role="status"><Text size="sm" tone="quiet">Loading details…</Text></span>}>
       <Details {...props} />
     </Suspense>
   );

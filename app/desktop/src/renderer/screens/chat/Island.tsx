@@ -6,8 +6,9 @@
 // reason in full, a row per agent (live/Lanes), and the count of the agents' DMs, a way to Activity's log of them; a
 // second click, a press outside or Escape closes it. With none of those (the lead's step alone), it is no button. A file name too long for the room is cut once, in the middle.
 import { Suspense, useId, useLayoutEffect, useRef, useState, useEffect } from "react";
+import type { Lanes as LanesView } from "../live/AgentRows";
 import { useSteady } from "../../../shared/steady";
-import { cx, InlineCode, preloadable, preloadWhenIdle, StateGlyph, Text } from "../../ui";
+import { cx, InlineCode, preloadable, preloadWhenIdle, retryChunk, StateGlyph, Text } from "../../ui";
 import { useData, useToolQuery } from "../../src/data/react";
 import { leadLaneId, selectLeadAtWork } from "../../src/data/selectors";
 import { projectKey } from "../../src/data/store";
@@ -23,7 +24,9 @@ import { wakeShown } from "../../../shared/wake";
 import { useOwnTurnIn, useWake } from "./wake";
 
 // Only the opened card draws the agents' rows. Keep the counts and their marks in the first chat.
-const Lanes = preloadable(() => import("../live/AgentRows").then((m) => m.Lanes));
+const Lanes = preloadable(() =>
+  import("../live/AgentRows").then((m) => m.Lanes, retryChunk<typeof LanesView>("AgentRows", "Lanes")),
+);
 preloadWhenIdle(Lanes);
 
 /** Steps the lead's avatar already says by its motion: the island says nothing for them. */
@@ -111,11 +114,7 @@ export function Island({ project, warning }: { project: ProjectRef; warning: str
           {says}
         </span>
       )}
-      {open && opens ? (
-        <Suspense fallback={null}>
-          <Card id={cardId} strip={strip} warning={warning} dms={dms} project={project} onClose={close} />
-        </Suspense>
-      ) : null}
+      {open && opens ? <Card id={cardId} strip={strip} warning={warning} dms={dms} project={project} onClose={close} /> : null}
     </div>
   );
 }
@@ -253,7 +252,11 @@ function Card({ id, project, strip, warning, dms, onClose }: { id: string; proje
           </Text>
         </p>
       )}
-      {strip === undefined ? null : <Lanes id={`${id}-lanes`} project={project} strip={strip} onOpened={onClose} />}
+      {strip === undefined ? null : (
+        <Suspense fallback={<div className={s.reason} role="status"><Text size="xs" tone="quiet">Loading agents…</Text></div>}>
+          <Lanes id={`${id}-lanes`} project={project} strip={strip} onOpened={onClose} />
+        </Suspense>
+      )}
       {dms === undefined ? null : (
         <a className={s.dms} href={toHash(panelRoute(project, { tab: "activity", dms: true }))} onClick={onClose}>
           {dms}

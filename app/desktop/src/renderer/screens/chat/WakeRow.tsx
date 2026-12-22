@@ -10,6 +10,7 @@
 // out as the next rises in. A failed try slumps, with one plain reason and a Try again that counts down to the start's
 // own retry and goes at once when pressed; a press that starts nothing says why beside it.
 import { Suspense, useEffect, useState, type ReactNode } from "react";
+import type { RecentSteps as RecentStepsView } from "./RecentSteps";
 import type { TransientStatus } from "../../../shared/chatActivity";
 import { plainWords, StepText } from "../agents/StepText";
 import { useSteady } from "../../../shared/steady";
@@ -17,7 +18,7 @@ import { leadLaneId } from "../../../shared/turnWords";
 import { accountAtLimit, askedAt, atWork, endedAt, lineKey, needsModel, restartNote, STIR_MS, tryAgainLabel, tryAgainNow, waitingFor, wakePose, wakeWords, workingLine, type Wake } from "../../../shared/wake";
 import { useData, useDataLayer } from "../../src/data/react";
 import { projectKey, type DataState, type ProjectKey } from "../../src/data/store";
-import { Avatar, Popover, PopoverContent, PopoverTrigger, preloadable, preloadWhenIdle } from "../../ui";
+import { Avatar, Popover, PopoverContent, PopoverTrigger, preloadable, preloadWhenIdle, retryChunk } from "../../ui";
 import { usePicture } from "../projects/ProjectAvatar";
 import { navigate } from "../shell/navigation";
 import { activityWords, useStepWords } from "../../src/stepWords";
@@ -158,7 +159,9 @@ function useLeadStep(key: ProjectKey): string | undefined {
   return useSteady(now, now ?? "", now === undefined);
 }
 
-const RecentSteps = preloadable(() => import("./RecentSteps").then((m) => m.RecentSteps));
+const RecentSteps = preloadable(() =>
+  import("./RecentSteps").then((m) => m.RecentSteps, retryChunk<typeof RecentStepsView>("RecentSteps")),
+);
 preloadWhenIdle(RecentSteps);
 export const preloadRecentSteps = () => RecentSteps.preload();
 
