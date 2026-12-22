@@ -18,9 +18,8 @@ import { onWeb } from "../../src/web";
 import { reportProblem } from "../../src/report";
 import { REPORT_PROBLEM } from "../../../shared/support";
 import { useHubRole } from "../admin/role";
-import { useAppUpdate } from "../updates/state";
-import { appLine } from "./youMenu";
-import { AppItem, useWorkMark } from "./HubStatus";
+import { AppItem, useAppLine } from "./sidebarPlatform";
+import { useWorkMark } from "./workMark";
 import { useHubState } from "./hubFeed";
 import { useHubRows } from "./hubRows";
 import type { Screen } from "./routes";
@@ -100,7 +99,7 @@ export const You = memo(function You({ screen, factory, go }: YouProps) {
   const me = role.me;
   const picture = usePersonPicture(me?.personId, me?.avatar);
   // This app's own update, the one thing the menu under your name acts on: a hub's is the hub switcher's.
-  const app = appLine(useAppUpdate());
+  const app = useAppLine();
   const name = me?.name ?? "You";
   const said = [name, app?.text, screens.needs].filter((x) => x != null).join(", ");
   const roleWord = me === undefined ? "" : me.role.charAt(0).toUpperCase() + me.role.slice(1);

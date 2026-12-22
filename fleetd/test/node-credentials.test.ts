@@ -4,6 +4,7 @@
 // them. The site checks it got them.
 import { afterEach, expect, test } from "bun:test";
 import { join } from "node:path";
+import { policyPath } from "../src/node/browser/agent_browser.ts";
 import { sealedRefusal } from "../src/node/browser/guard.ts";
 import { Scrub } from "../src/node/browser/record.ts";
 import { Masker } from "../src/node/mask.ts";
@@ -106,6 +107,33 @@ function shop() {
   cleanups.push(() => void server.stop(true));
   return { site: `https://127.0.0.1:${port}`, bodies };
 }
+
+test.skipIf(!chrome)("a fill that finishes after session_end cannot restore the browser policy", async () => {
+  const r = await rig();
+  cleanups.push(r.done);
+  const { site } = shop();
+  const reading = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  r.broker.credentials.vaultFor = fakeVault({}, [], {
+    async resolve() {
+      reading.resolve();
+      await release.promise;
+      return { value: USER, urls: [site] };
+    },
+  }).vaultFor;
+  const started = await r.call("session_start");
+  const d = await driver(String(started.result!.cdp));
+  cleanups.push(d.close);
+  const page = await d.page();
+  await d.ok("Page.navigate", { url: site }, page);
+  await d.until(page, "document.title", "Sign in");
+  const fill = r.call("fill_credential", { ref: USER_REF, target: "#user", submit: false });
+  await reading.promise;
+  expect((await r.call("session_end")).error).toBeUndefined();
+  release.resolve();
+  expect((await fill).error).toBeDefined();
+  expect(await Bun.file(policyPath(r.home, THREAD)).text()).toBe("");
+});
 
 test.skipIf(!chrome)("a login filled from 1Password never reaches the agent, the recording or what the node reports", async () => {
   const r = await rig();

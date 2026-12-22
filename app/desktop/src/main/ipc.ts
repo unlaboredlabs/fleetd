@@ -13,6 +13,7 @@ import type { Cloud } from "./cloud";
 import type { PresenceSetting } from "./presence";
 import { cancelGithubApp, createGithubApp } from "./github";
 import { cancelGithubConnect, connectGithub } from "./githubConnect";
+import { signInReturn, signInStart } from "./signInReturn";
 import { submitClaudeAccount, submitGoogleKey, submitMcpOauthClient, submitMcpServer, submitOnePassword, submitProjectEnv, submitSandboxKey, submitSecret, submitBrowserProxy } from "./secret";
 import { applyMenuState } from "./menuState";
 import { authorizer, copyVaultField, revealVaultItem, saveVaultItem, unlockVault } from "./vault";
@@ -128,6 +129,7 @@ export const registerIpc = (
     cancelGithubApp();
     cancelGithubConnect();
   });
+  handle(IPC.signInReturn, (_event, id) => signInReturn(call(id)));
   handle(IPC.githubConnect, (_event, id) =>
     connectGithub(call(id), async (url) => {
       const checked = externalUrl(url);
@@ -301,16 +303,18 @@ export const registerIpc = (
   handle(IPC.cloudSigninDomain, (_event, id) => cloud.signinDomain(id));
   handle(IPC.cloudConnector, (_event, id, request) => cloud.connector(id, request));
   handle(IPC.appSessionWindow, (_event, request) => frame.sessionWindows.show(request));
-  handle(IPC.openExternal, async (_event, url): Promise<OpenOutcome> => {
+  const openExternal = async (url: string, via?: (checked: string) => string | null): Promise<OpenOutcome> => {
     const checked = externalUrl(url);
     if (!checked.ok) return checked;
     try {
-      await shell.openExternal(checked.url);
+      await shell.openExternal(via?.(checked.url) ?? checked.url);
       return { ok: true };
     } catch (error) {
       return { ok: false, message: `The browser didn't open: ${String(error)}` };
     }
-  });
+  };
+  handle(IPC.openExternal, (_event, url) => openExternal(url));
+  handle(IPC.signInOpen, (_event, returnTo, url) => openExternal(url, (checked) => (returnTo === null ? null : signInStart(returnTo, checked))));
   // A file's transfer: its hub's calls and /app address, its progress to the window that asked (a few times a second,
   // and its last), and its cancel, under the page's name for it.
   const transfers = new Map<string, AbortController>();

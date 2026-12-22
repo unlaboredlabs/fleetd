@@ -6,11 +6,9 @@ import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "re
 import type { AttachmentId, Steer, SteerMode, SteerTarget } from "../../../shared/contracts";
 import { useDataLayer, useToolQuery } from "../../src/data/react";
 import { Button, cx, IdChip, Text, Tooltip, Truncate } from "../../ui";
-import { receiptsToShow, steerFailed, steerModeOn, steerReceipt, steersFor, steerTooLong } from "./steerModel";
+import { receiptsToShow, steerFailed, steerReceipt, steersFor, steerTooLong } from "./steerModel";
+import { nowKeys, steerModeOn } from "../chat/composerModel";
 import s from "./steer.module.css";
-
-/** ⌘Enter, as this platform writes it. */
-export const nowKeys = (): string => (window.fleetd.platform === "darwin" ? "⌘↩" : "Ctrl+↩");
 
 /** The steers this box sent, kept as the hub answered until its order lists them. */
 function useSteerSends() {
