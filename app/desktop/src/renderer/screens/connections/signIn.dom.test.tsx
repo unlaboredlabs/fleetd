@@ -79,7 +79,7 @@ afterEach(() => {
 });
 
 const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
-const render = async (view: "signin" | "connections" = "signin") => {
+const render = async (view: "signin" | "connections" | "settings" = "signin") => {
   server = view === "signin" ? docs : undefined;
   const hub: HubApi = {
     call: (tool, input) => {
@@ -100,7 +100,7 @@ const render = async (view: "signin" | "connections" = "signin") => {
     root.render(
       <UiProvider>
         <DataProvider layer={createDataLayer(hub)}>
-          {view === "connections" ? <ConnectionsSheet onClose={() => (closed += 1)} /> : <SignInDialog server={docs} onClose={() => (closed += 1)} onSignedIn={() => undefined} />}
+          {view !== "signin" ? <ConnectionsSheet inline={view === "settings"} onClose={() => (closed += 1)} /> : <SignInDialog server={docs} onClose={() => (closed += 1)} onSignedIn={() => undefined} />}
         </DataProvider>
       </UiProvider>,
     );
@@ -115,7 +115,7 @@ const render = async (view: "signin" | "connections" = "signin") => {
 };
 
 const button = (name: string) => {
-  const found = [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent.trim() === name || b.getAttribute("aria-label") === name);
+  const found = [...document.querySelectorAll<HTMLButtonElement>("button")].findLast((b) => b.textContent.trim() === name || b.getAttribute("aria-label") === name);
   if (found === undefined) throw new Error(`no button ${name}`);
   return found;
 };
@@ -197,13 +197,17 @@ it("asks for the secret as before when the workspace holds none for the app", as
   expect(step()?.textContent).not.toContain("fleetd keeps the one it has.");
 });
 
-const startCustom = async () => {
+const addCustom = async (view: "connections" | "settings") => {
   asked = { redirectUri: ADDRESS, authorizeUrl: AUTHORIZE };
-  await render("connections");
+  await render(view);
   await click(button("Add a custom MCP"));
   await type(field("URL"), "https://mcp.github.example.com/");
   await type(field("Name"), "docs");
   await click(button("Add and test"));
+};
+
+const startCustom = async () => {
+  await addCustom("connections");
   // Return to the form, then start sign-in from its prompt.
   await click(button("Not now"));
   expect(document.body.textContent).toContain("docs asks you to sign in.");
@@ -239,4 +243,23 @@ it("keeps the service's refusal in the sign-in dialog", async () => {
   expect(document.querySelector('[role="alert"]')?.textContent).toContain("Access was denied.");
   expect(button("Sign in").disabled).toBe(false);
   expect(document.querySelector("[data-result='works']")).toBeNull();
+});
+
+it.each(["settings", "connections"] as const)("follows a completed sign-in after the waiting dialog closes in %s", async (view) => {
+  await addCustom(view);
+  await click(button("Sign in"));
+  await heard(2, { ...docs, oauth: { ...signedOut, signingIn: true } });
+  expect(step()?.getAttribute("data-signin")).toBe("waiting");
+  if (view === "settings") {
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    await settle();
+  } else await click(button("Stop waiting"));
+  expect(step()).toBeNull();
+  expect(document.body.textContent).toContain("docs asks you to sign in.");
+  await heard(3, docs);
+  expect(document.body.textContent).not.toContain("asks you to sign in");
+  expect(document.body.textContent).toContain("Works on devbox: 1 tool.");
+  expect([...document.querySelectorAll("button")].some((b) => b.textContent.trim() === "Sign in")).toBe(false);
 });

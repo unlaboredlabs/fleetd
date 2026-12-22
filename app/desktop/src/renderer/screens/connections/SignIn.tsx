@@ -203,7 +203,7 @@ function Footer({ signIn, client, onCancel }: { signIn: SignIn; client: { id: st
 }
 
 /** Signs in to `server`, then calls `onSignedIn` (which tests it). A named service opens its page at once. */
-export function SignInDialog(props: { server: McpServer; named?: Named | undefined; label?: string | undefined; onClose: () => void; onSignedIn: () => void }) {
+export function SignInDialog(props: { server: McpServer; open?: boolean; named?: Named | undefined; label?: string | undefined; onClose: (waiting: boolean) => void; onSignedIn: () => void }) {
   const { server } = props;
   const [client, setClient] = useState({ id: "", secret: "" });
   const signIn = useSignIn(
@@ -211,7 +211,7 @@ export function SignInDialog(props: { server: McpServer; named?: Named | undefin
     server.name,
     () => {
       props.onSignedIn();
-      props.onClose();
+      props.onClose(false);
     },
     (id) => setClient({ id, secret: "" }),
   );
@@ -226,14 +226,16 @@ export function SignInDialog(props: { server: McpServer; named?: Named | undefin
     began.current = true;
     begin();
   }, [auto, begin]);
+  if (props.open === false) return null;
+  const close = () => props.onClose(signIn.phase.kind === "waiting");
   // One of several accounts of a service by its own name (notion-work), else the service's.
   const label = props.label ?? props.named?.label ?? server.name;
   return (
     <Dialog
       open
-      onOpenChange={(o) => !o && signIn.phase.kind !== "starting" && props.onClose()}
+      onOpenChange={(o) => !o && signIn.phase.kind !== "starting" && close()}
       title={again && props.named === undefined ? `Sign in to ${label} again` : `Sign in to ${label}`}
-      footer={<Footer signIn={signIn} client={client} onCancel={props.onClose} />}
+      footer={<Footer signIn={signIn} client={client} onCancel={close} />}
     >
       <Body signIn={signIn} url={url} label={label} why={server.oauth?.problem} client={client} setClient={setClient} />
     </Dialog>

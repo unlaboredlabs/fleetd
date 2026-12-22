@@ -44,7 +44,7 @@ interface Bot {
   readonly title: string;
 }
 
-type Phase = { kind: "edit" } | { kind: "saving" } | { kind: "testing"; server: McpServer } | { kind: "tested"; server: McpServer; tested: Tested } | { kind: "signin"; server: McpServer };
+type Phase = { kind: "edit" } | { kind: "saving" } | { kind: "testing"; server: McpServer } | { kind: "tested"; server: McpServer; tested: Tested; waiting?: boolean } | { kind: "signin"; server: McpServer };
 
 const KINDS = [
   { value: "url", label: "URL" },
@@ -267,10 +267,12 @@ export function CustomForm(props: { editing: McpServer | null; taken: ReadonlyAr
           </Button>
         )}
       </footer>
-      {phase.kind === "signin" ? (
+      {/* Closing the waiting dialog leaves the browser sign-in running. Keep following it until the form moves on. */}
+      {phase.kind === "signin" || (phase.kind === "tested" && phase.waiting) ? (
         <SignInDialog
+          open={phase.kind === "signin"}
           server={phase.server}
-          onClose={() => setPhase((p) => (p.kind === "signin" ? { kind: "tested", server: p.server, tested: { machineId: "", result: { signIn: true } } } : p))}
+          onClose={(waiting) => setPhase((p) => (p.kind === "signin" ? { kind: "tested", server: p.server, waiting, tested: { machineId: "", result: { signIn: true } } } : p))}
           onSignedIn={() => test(phase.server)}
         />
       ) : null}
