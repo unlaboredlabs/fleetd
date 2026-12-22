@@ -120,6 +120,8 @@ or spends, such as `send_message`, `message_user`, `share_document`, `delete_con
   name that says none of the four.
 - A thing the name only mentions doesn't count: `message_history`, `list_payments`, `create_ticket`,
   `create_payment_link` and `update_email_template` run without asking.
+- fleetd judges the name and nothing else: a tool whose name doesn't plainly say one of the four runs without
+  asking, whatever it does.
 - Spending (pay, buy, book, subscribe) shows a card marked **Costs money** that only you can answer.
 - A call that asks is refused when what it sends looks like a password or key, or is too large to show on a card.
 - On **Never** fleetd checks none of these servers' calls: nothing asks and nothing is refused, including what
