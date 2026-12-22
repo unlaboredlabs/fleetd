@@ -10,7 +10,7 @@ import { leadCalls } from "../lead_calls/index.ts";
 import type { LeadCaller } from "../lead_calls/types.ts";
 import { verdict } from "../integrations/policy.ts";
 import { hubBoxKey } from "../mcp_oauth/index.ts";
-import { appReturn, workspaceAddress } from "../mcp_oauth/tools.ts";
+import { appReturn, returnAddress } from "../mcp_oauth/tools.ts";
 import { forBot, mcpServers } from "../mcp_servers/index.ts";
 import { administrator } from "../people/tools.ts";
 import { TaskRecords } from "../tasks/records.ts";
@@ -21,7 +21,7 @@ import { googleAction, googleAsks, googleCall, grantKey } from "./tools.ts";
 
 export function register(tools: Registry): void {
   tools.add("google_connect", async (hub, caller, input) => ({
-    url: await connect(hub, caller, workspaceAddress(hub, input.hubUrl), appReturn(input.returnTo)),
+    url: await connect(hub, caller, await returnAddress(hub, caller, input.hubUrl), appReturn(input.returnTo)),
     next: "Open url in the person's browser. Once they come back, the team's google server shows connected (event mcp.oauth).",
   }));
   tools.add("google_key_set", async (hub, caller, input) => {

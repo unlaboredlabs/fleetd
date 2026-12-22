@@ -16,7 +16,7 @@ import { HttpsFix, needsHttps } from "./SignInAddress";
 import { hostOf, markOf, signInOutcome, type SignInMark } from "./signInModel";
 import c from "./connections.module.css";
 
-const open = (url: string): void => void window.fleetd.openExternal(url);
+const open = (returnTo: string | null, url: string): void => void window.fleetd.signInOpen(returnTo, url);
 
 type Phase =
   | { readonly kind: "ready" }
@@ -24,7 +24,7 @@ type Phase =
   /** The service lets no app register itself: the person's own OAuth app, allowing `redirectUri`. */
   | { readonly kind: "client"; readonly redirectUri: string; readonly issuer: string; readonly boxPubKey: string }
   /** Its sign-in page is open in the browser. */
-  | { readonly kind: "waiting"; readonly authorizeUrl: string; readonly mark: SignInMark }
+  | { readonly kind: "waiting"; readonly authorizeUrl: string; readonly returnTo: string | null; readonly mark: SignInMark }
   /** The hub has the tokens: the server is tested next. */
   | { readonly kind: "connected" };
 
@@ -49,12 +49,13 @@ function useSignIn(scope: McpScope, name: string, onSignedIn: () => void) {
   const hubUrl = appUrl === undefined ? {} : { hubUrl: appUrl.includes("://") ? appUrl : `http://${appUrl}` };
   // Where the browser ends once the service sends it back: this app's own address, so only this device finishes it.
   const returnTo = () => window.fleetd.signInReturn(hub).then((to) => (to === null ? {} : { returnTo: to }));
-  const opened = (out: McpOauthStartOutput) => {
+  const opened = (out: McpOauthStartOutput, to: string | null) => {
     if (out.authorizeUrl !== undefined) {
       const url = out.authorizeUrl;
-      setPhase({ kind: "waiting", authorizeUrl: url, mark: markOf(oauth) });
+      setPhase({ kind: "waiting", authorizeUrl: url, returnTo: to, mark: markOf(oauth) });
       refetch(["mcp_servers_get"]);
-      void window.fleetd.openExternal(url).then((o) => {
+      // Through the app's own address, so that only the browser opened here finishes it.
+      void window.fleetd.signInOpen(to, url).then((o) => {
         if (!o.ok) setProblem(o.message);
       });
     } else if (out.needsClient !== undefined) {
@@ -71,8 +72,8 @@ function useSignIn(scope: McpScope, name: string, onSignedIn: () => void) {
     setProblem(null);
     setHttps(false);
     returnTo()
-      .then((to) => hubCall("mcp_oauth_start", { scope, name, ...hubUrl, ...to }))
-      .then(opened, (e: unknown) => failed(e, { kind: "ready" }));
+      .then((to) => hubCall("mcp_oauth_start", { scope, name, ...hubUrl, ...to }).then((out) => opened(out, to.returnTo ?? null)))
+      .catch((e: unknown) => failed(e, { kind: "ready" }));
   };
   const withClient = (clientId: string, clientSecret: string) => {
     if (phase.kind !== "client") return;
@@ -80,8 +81,12 @@ function useSignIn(scope: McpScope, name: string, onSignedIn: () => void) {
     setPhase({ kind: "starting" });
     setProblem(null);
     void returnTo()
-      .then((to) => window.fleetd.secret.mcpOauthClient(hub, { scope, name, ...hubUrl, ...to, boxPubKey: back.boxPubKey, clientId, clientSecret }))
-      .then((out) => (out.ok ? opened(out.output as McpOauthStartOutput) : failed(new CallError(out.error), back)), (e: unknown) => failed(e, back));
+      .then((to) =>
+        window.fleetd.secret
+          .mcpOauthClient(hub, { scope, name, ...hubUrl, ...to, boxPubKey: back.boxPubKey, clientId, clientSecret })
+          .then((out) => (out.ok ? opened(out.output as McpOauthStartOutput, to.returnTo ?? null) : failed(new CallError(out.error), back))),
+      )
+      .catch((e: unknown) => failed(e, back));
   };
   // The server's sign-in as the hub has it moves this one on, while rendering.
   if (phase.kind === "waiting") {
@@ -118,7 +123,7 @@ function Body({ signIn, url, label, why, client, setClient }: { signIn: SignIn; 
           <Text size="sm">Finish signing in on <InlineCode>{hostOf(signIn.oauth?.issuer ?? url)}</InlineCode> in your browser. This moves on by itself.</Text>
         </div>
         <div>
-          <Button size="sm" variant="ghost" onClick={() => open(phase.authorizeUrl)}>
+          <Button size="sm" variant="ghost" onClick={() => open(phase.returnTo, phase.authorizeUrl)}>
             Open the sign-in page again
           </Button>
         </div>

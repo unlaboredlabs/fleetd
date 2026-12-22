@@ -347,6 +347,7 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
     },
     // The cloud knows the browser that comes back by its own sign-in: nothing listens here.
     signInReturn: () => Promise.resolve(null),
+    signInOpen: (_returnTo, url) => api.openExternal(url),
     openExternal: (url) => {
       const checked = externalUrl(url);
       if (!checked.ok) return Promise.resolve(checked);

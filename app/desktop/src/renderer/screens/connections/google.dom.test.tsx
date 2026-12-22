@@ -48,12 +48,14 @@ const google = (oauth: Partial<NonNullable<McpServer["oauth"]>>, more: Partial<M
 const signedIn = { signedInAt: AT, account: "sam@example.com" };
 const APP = "http://127.0.0.1:53111/r/one";
 let connectInput: unknown;
+const openedFor: (string | null)[] = [];
 
 beforeEach(() => {
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
   [opened, calls, keys, team] = [[], [], [], []];
+  openedFor.length = 0;
   [needsKey, admin, closed] = [false, true, 0];
   (globalThis as { fleetd?: unknown }).fleetd = {
     platform: "linux",
@@ -62,6 +64,11 @@ beforeEach(() => {
       return Promise.resolve({ ok: true });
     },
     signInReturn: () => Promise.resolve(APP),
+    signInOpen: (returnTo: string | null, url: string) => {
+      opened.push(url);
+      openedFor.push(returnTo);
+      return Promise.resolve({ ok: true });
+    },
     secret: {
       googleKey: (_hub: string, request: { key: string }) => {
         keys.push(request);
@@ -155,7 +162,9 @@ it("opens Google only from the step that says what bots get and who the connecti
   expect(calls).toContain("google_connect");
   // The app's own address goes with it: the browser ends there, and only this device finishes the sign-in.
   expect(connectInput).toMatchObject({ returnTo: APP });
+  // And its page opens through the app, for the sign-in that ends there.
   expect(opened).toEqual([GOOGLE_URL]);
+  expect(openedFor).toEqual([APP]);
   expect(step()).toBe("waiting");
 });
 

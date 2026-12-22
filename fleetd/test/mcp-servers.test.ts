@@ -16,7 +16,9 @@ import { store } from "../src/hub/store/hub_store.ts";
 import { HubDb } from "../src/hub/store/db.ts";
 import { openSealed, publicKeyOf, seal } from "../src/shared/sealed_box.ts";
 import type { McpServer } from "../src/shared/contracts.ts";
-import { returnFor, signIns, type ReturnProbe } from "../src/hub/mcp_oauth/sign_ins.ts";
+import { returnFor, returnPageUrl, signIns, type ReturnProbe } from "../src/hub/mcp_oauth/sign_ins.ts";
+import { hubUrlsAt } from "../src/hub/pair/urls.ts";
+import { people } from "../src/hub/people/store.ts";
 import { tinyMcp } from "./tiny_mcp.ts";
 import { tempHome } from "./helpers.ts";
 
@@ -342,6 +344,36 @@ test("a sign-in to a service finishes only on the device that started it", async
   expect(await l.call("oauth_finish", { returned: `?state=${st}&code=c-1` })).toMatchObject({ ok: false, text: expect.stringContaining("already used") });
   expect((await sentBack(l, st)).res.status).toBe(400);
   expect(svc.seen.tokens.length).toBe(traded + 1);
+});
+
+test("a sign-in comes back only to an address the workspace has as its own", async () => {
+  // A member who joined the ordinary way reaches the workspace at an address it gave out, and notices nothing: the one
+  // in its pair link, its --url, its https front.
+  const fronted = lab(async () => JSON.stringify({ Web: { "devbox.example:443": { Handlers: { "/": { Proxy: "http://127.0.0.1:4795" } } } } }));
+  const named = lab();
+  (named.hub.config as { url?: string }).url = "http://devbox:4795";
+  const paired = lab();
+  for (const [l, hubUrl, redirect] of [
+    [paired, (await hubUrlsAt(paired.hub))[0]!, "http://127.0.0.1:4795/oauth/callback"],
+    [named, "http://devbox:4795", returnPageUrl()],
+    [fronted, "https://devbox.example", "https://devbox.example/oauth/callback"],
+  ] as const) {
+    await docs(l);
+    const started = await l.call("mcp_oauth_start", { scope: team, name: "docs", hubUrl, returnTo: APP });
+    expect(started.redirectUri).toBe(redirect);
+    expect(await comeBack(l, stateOf(started))).toMatchObject({ ok: true, title: "Signed in to docs" });
+  }
+  // One the workspace never gave out could be anyone's: nothing is begun.
+  const l = lab();
+  await docs(l);
+  for (const hubUrl of ["https://elsewhere.example", "http://elsewhere.example:4795", "http://127.0.0.1:4796"]) {
+    await expect(l.call("mcp_oauth_start", { scope: team, name: "docs", hubUrl, returnTo: APP })).rejects.toMatchObject({ code: "forbidden", message: expect.stringContaining("address of its own") });
+  }
+  expect(getRow(l.hub, team, "docs")?.state).toBeUndefined();
+  expect(mcpServers(l.hub).get(team, "docs")!.oauth?.signingIn).not.toBe(true);
+  // An owner's device says where the workspace is reached, as it does for its other sign-in settings.
+  const owner: Caller = { ...l.person, keyId: "k-owner", person: { personId: people(l.hub).ensureOwner().personId, name: "Ada" } };
+  expect((await l.call("mcp_oauth_start", { scope: team, name: "docs", hubUrl: "https://elsewhere.example", returnTo: APP }, owner)).redirectUri).toBe("https://elsewhere.example/oauth/callback");
 });
 
 test("two sign-ins at once each finish for their own device", async () => {

@@ -106,6 +106,8 @@ let spies: { mockRestore(): void }[];
 
 beforeEach(() => {
   k = vaultHub();
+  // The workspace's own address, as it was started with (`--url`): where its people reach it.
+  (k.hub.config as { url?: string }).url = HUB_URL;
   service = standIn();
   k.hub.area("google_http", () => service.http);
   answers = [];
@@ -283,6 +285,20 @@ test("Google's sign-in finishes only on the device that started it", async () =>
   expect(row()).toMatchObject({ connectedBy: k.member.personId, oauth: { status: "connected", account: "someone@example.com" } });
   expect(await finishAs(k.memberDevice, sent.to!.search)).toMatchObject({ ok: false, text: expect.stringContaining("already used") });
   expect((await sentBack()).status).toBe(400);
+});
+
+test("Google's sign-in comes back only to an address the workspace has as its own", async () => {
+  await saveKey();
+  // One the workspace never gave out, from a member's device: nothing is begun.
+  expect(await refusal(k.call(k.memberDevice, "google_connect", { hubUrl: "http://elsewhere.example", returnTo: APP }))).toMatchObject({ code: "forbidden", message: expect.stringContaining("elsewhere.example") });
+  expect(service.callback).toBe("");
+  expect(row()?.oauth?.signingIn).not.toBe(true);
+  expect(googleRecord(k.hub).pending).toBeUndefined();
+  // At its own address a member signs in as ever.
+  await open(k.memberDevice);
+  service.signIn("bo@example.com");
+  expect((await back(service.callback, k.memberDevice)).text).toContain("Go back to fleetd");
+  expect(row()?.oauth).toMatchObject({ status: "connected", account: "bo@example.com" });
 });
 
 test("Google's sign-in from an app that names no address of its own is told to update; one left in a browser elsewhere ends", async () => {

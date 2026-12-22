@@ -521,6 +521,7 @@ export const REQUESTS = {
   [IPC.githubAppCancel]: none,
   [IPC.githubConnect]: z.tuple([HubId]),
   [IPC.signInReturn]: z.tuple([HubId]),
+  [IPC.signInOpen]: z.tuple([z.string().min(1).max(200).nullable(), z.string().max(8192)]),
   [IPC.claudeAccountSubmit]: z.tuple([HubId, ClaudeAccountRequest]),
   [IPC.onePasswordSubmit]: z.tuple([HubId, OnePasswordRequest]),
   [IPC.vaultSave]: z.tuple([HubId, VaultSaveRequest]),

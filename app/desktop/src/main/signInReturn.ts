@@ -2,8 +2,10 @@
 // an address of its own on 127.0.0.1 when it starts the sign-in (mcp_oauth_start, google_connect: returnTo); the
 // workspace's return page sends the browser on to it with what the service gave, and main tells the workspace so with
 // this device's key (oauth_finish). The workspace finishes a sign-in only for the device that started it, so a
-// browser on any other computer ends nowhere. One port for every sign-in under way, each with a path of its own, good
-// once; it closes with the last of them.
+// browser on any other computer ends nowhere. And the browser itself opens the sign-in through an address of the
+// app's, good once, which marks it with a cookie for this sign-in alone and goes on to the service: only a browser so
+// marked finishes it, so another one on this computer doesn't. One port for every sign-in under way, each with a path of
+// its own, good once; it closes with the last of them.
 import { randomBytes } from "node:crypto";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -16,7 +18,12 @@ export const WAIT_MS = 16 * 60_000;
 
 type Call = (tool: "oauth_finish", input: ToolInput<"oauth_finish">) => Promise<CallOutcome>;
 
-const waiting = new Map<string, { readonly call: Call; readonly timer: ReturnType<typeof setTimeout> }>();
+const COOKIE = "fleetd_sign_in";
+
+/** By the path its browser ends on; `mark` is its cookie's value, which the browser that opened it holds. */
+const waiting = new Map<string, { readonly call: Call; readonly timer: ReturnType<typeof setTimeout>; readonly mark: string; readonly waitMs: number }>();
+/** By the path the browser opens first, good once: the sign-in it is for, and the service's page it goes on to. */
+const starts = new Map<string, { readonly path: string; readonly url: string }>();
 let listening: Promise<{ server: Server; port: number } | undefined> | undefined;
 
 const send = (res: ServerResponse, status: number, html: string): void => {
@@ -40,13 +47,29 @@ const forget = (path: string): void => {
   if (w === undefined) return;
   clearTimeout(w.timer);
   waiting.delete(path);
+  for (const [start, s] of starts) if (s.path === path) starts.delete(start);
 };
 
 const answer = (req: IncomingMessage, res: ServerResponse): void => {
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
+  const start = req.method === "GET" ? starts.get(url.pathname) : undefined;
+  const opening = start === undefined ? undefined : waiting.get(start.path);
+  if (start !== undefined && opening !== undefined) {
+    starts.delete(url.pathname);
+    const cookie = `${COOKIE}=${opening.mark}; Path=${start.path}; Max-Age=${String(Math.ceil(opening.waitMs / 1000))}; HttpOnly; SameSite=Lax`;
+    res.writeHead(302, { location: start.url, "set-cookie": cookie, "cache-control": "no-store", "referrer-policy": "no-referrer" });
+    res.end();
+    return;
+  }
   const w = req.method === "GET" && url.searchParams.has("state") ? waiting.get(url.pathname) : undefined;
   if (w === undefined) {
     send(res, 404, landing("Nothing here", "This address is fleetd's, for a sign-in it started. Go back to fleetd and sign in again."));
+    return;
+  }
+  // Not the browser that opened it: nothing is finished, and the one that did still can.
+  const marks = (req.headers.cookie ?? "").split(";").map((c) => c.trim());
+  if (!marks.includes(`${COOKIE}=${w.mark}`)) {
+    send(res, 403, landing("Not signed in", "This sign-in was started in another browser. Start it again from fleetd."));
     return;
   }
   forget(url.pathname);
@@ -96,8 +119,20 @@ export const signInReturn = async (call: Call, waitMs: number = WAIT_MS): Promis
     rest();
   }, waitMs);
   timer.unref();
-  waiting.set(path, { call, timer });
+  waiting.set(path, { call, timer, mark: randomBytes(16).toString("base64url"), waitMs });
   return `http://127.0.0.1:${String(l.port)}${path}`;
+};
+
+/**
+ * The address to open in the browser for the sign-in that ends on `returnTo`: this app's, good once, which marks that
+ * browser as the sign-in's and goes on to `url`, the service's page. None once the sign-in is over.
+ */
+export const signInStart = (returnTo: string, url: string): string | null => {
+  const at = URL.canParse(returnTo) ? new URL(returnTo) : undefined;
+  if (at === undefined || !waiting.has(at.pathname)) return null;
+  const start = `/s/${randomBytes(16).toString("base64url")}`;
+  starts.set(start, { path: at.pathname, url });
+  return `${at.origin}${start}`;
 };
 
 /** Stops every sign-in's wait and closes the port. */

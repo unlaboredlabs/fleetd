@@ -121,6 +121,11 @@ export interface FleetdApi {
    */
   signInReturn(hub: HubId): Promise<string | null>;
   /**
+   * Opens a sign-in's page `url` in the browser. With `returnTo` (signInReturn's), it opens through this app's own
+   * address, good once, so that only the browser opened here finishes the sign-in; with null, `url` itself.
+   */
+  signInOpen(returnTo: string | null, url: string): Promise<OpenOutcome>;
+  /**
    * Opens an https link to github.com (or a subdomain) or fleetd.sh in the user's browser. Anything else comes back
    * as `{ ok: false, message }` saying why; it never rejects.
    */
