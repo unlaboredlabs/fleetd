@@ -73,6 +73,11 @@ def group(pid):
     return CGROUP / line[4:]
 
 
+def boot_ms():
+    """The clock of a process's start ticks, rounded up so that no end looks early."""
+    return -(-time.clock_gettime_ns(time.CLOCK_BOOTTIME) // 1_000_000)
+
+
 def empty(path):
     return [line for line in (path / 'cgroup.events').read_text().splitlines()
             if line.startswith('populated ')] == ['populated 0']

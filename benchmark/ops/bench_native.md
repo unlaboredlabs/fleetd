@@ -168,6 +168,29 @@ outlives workload processes for that proof. A local seal does not prove remote
 cleanup or replace independent QA reconciliation of expected dispatches,
 interval, usage, timing, revisions, final checkpoint and exact merged tree.
 
+Three journal lines say when things ended. Their `…Ms` fields are whole
+milliseconds since boot, rounded up: the clock of `start` in `harnessExec`,
+which counts 1/100 s.
+
+* `turnEnded`: the identity fields of `harnessExec`, plus `turnId`, `status`,
+  `completedMs` and `goneMs`. `completedMs` is when the runner read Codex's
+  "turn completed", its last message. `goneMs` is when every process of the
+  turn was gone, the moment a lifecycle `commandExited` marks for another tool.
+  Both are upper bounds on the real end. The line precedes the turn's
+  retirement at the relay. A turn that breaks off has none.
+* `nodeStopping`: `{signal, atMs}`, written before the runner sends the node
+  that signal: 15 for a normal stop, 9 when the attempt is being ended.
+* `nodeExited`: `{exitCode, signal, stopSent, atMs}`, once, when the runner
+  sees the exit; one of `exitCode` and `signal` is null. `stopSent` is false if
+  the node was already gone when the runner last looked before signalling. The
+  instant between that look and the signal stays open; after `nodeStopping` 9,
+  anything but `signal: 9` still means the node ended by itself.
+
+The node lines never hold up ending an attempt, so on a broken journal they are
+missing, and missing means unknown. Lifecycle journals have none of the three:
+there, a round's last two lines stay `commandStarted` and `commandExited`, which
+carry the same start (`startTicks`) and end (`goneMs`).
+
 Focused tests: `python3 -B -m unittest -v test_bench_native` here and
 `bun test test/node/bench_gate.test.ts` in `fleetd/`. To also exercise local
 initialization, set `BENCH_TEST_CODEX` and `BENCH_TEST_FLEETD` to absolute

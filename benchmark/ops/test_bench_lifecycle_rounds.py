@@ -155,6 +155,7 @@ class RoundTest(unittest.TestCase):
         self.enterContext(patch.object(lifecycle.Trial, 'stage', side_effect=lambda account:
                                        self.journal.emit(dict(event='setup', outcome='succeeded'))))
         self.enterContext(patch.object(lifecycle, 'stop'))
+        self.enterContext(patch.object(lifecycle, 'boot_ms', side_effect=lambda: self.records[self.journal.seq]['goneMs']))
         self.launch = self.enterContext(patch.object(lifecycle, 'launch', side_effect=self.execute))
         self.revision = self.enterContext(patch.object(rounds, 'revision', wraps=rounds.revision, side_effect=self.collect))
         self.submissions = []
@@ -279,6 +280,8 @@ class RoundTest(unittest.TestCase):
             self.refused(TimeoutError)
         self.assertEqual((self.root / 'gate/cgroup.kill').read_text(), '1')
         self.assertEqual(self.journal.seq, 5)
+        self.assertEqual([json.loads((self.root / f'bench.{seq}').read_bytes())['record']['event'] for seq in (4, 5)],
+                         ['commandStarted', 'commandExited'])
 
     def test_mismatched_submission_refuses(self):
         self.private[0]['decision']['digest'] = '0' * 64
