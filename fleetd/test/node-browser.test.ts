@@ -205,12 +205,14 @@ test("the agent selects an older tab and takeover shows, records and clicks that
   expect(session.page()?.[0]).toBe("P1");
 });
 
-test("during takeover only a popup from the person's gesture can replace their open tab", async () => {
+test("during takeover an idle popup stays behind the person's tab", async () => {
   const browser = fakeBrowser([site]);
   const session = new Session("screen", "thread", new Cdp(browser));
   cleanups.push(() => session.end());
   await session.start();
   session.setControl("human");
+  browser.emit("Page.frameStartedLoading", { frameId: "P1" }, "broker-s");
+  browser.emit("Page.frameStoppedLoading", { frameId: "P1" }, "broker-s");
   browser.emit("Page.windowOpen", { userGesture: false }, "broker-s");
   browser.emit("Target.targetCreated", { targetInfo: { ...second, openerId: "P1" } });
   await Bun.sleep(0);
@@ -229,10 +231,10 @@ test("during takeover only a popup from the person's gesture can replace their o
 });
 
 const fullChrome = chrome ?? Bun.which("google-chrome");
-test.skipIf(!fullChrome || fullChrome.includes("headless-shell"))("takeover follows a clicked sign-in link into a tab or popup window and back", async () => {
+test.skipIf(!fullChrome || fullChrome.includes("headless-shell"))("takeover follows sign-in tabs and popups from the page, an embedded button and a login page loading", async () => {
   const home = tempHome();
   cleanups.push(home.done);
-  const browser = await launch(fullChrome!, home.dir, false);
+  const browser = await launch(fullChrome!, home.dir, false, undefined, ["--host-resolver-rules=MAP *.test 127.0.0.1", "--no-proxy-server"]);
   cleanups.push(() => browser.close());
   const session = new Session("screen", "thread", browser.cdp);
   cleanups.push(() => session.end());
@@ -240,10 +242,15 @@ test.skipIf(!fullChrome || fullChrome.includes("headless-shell"))("takeover foll
     hostname: "127.0.0.1",
     port: 0,
     fetch(req) {
-      const body = new URL(req.url).pathname === "/"
+      const { pathname, port } = new URL(req.url);
+      const signIn = `<button onclick="window.open('/popup','signin','popup,width=410,height=480')">Sign in in a window</button>`;
+      const body = pathname === "/"
         ? `<a href="/tab" target="_blank">Sign in in a tab</a>
-           <button onclick="window.open('/popup','signin','popup,width=410,height=480')">Sign in in a window</button>
-           <a href="/done">Continue</a>`
+           ${signIn}
+           <iframe style="display:block;height:100px" src="http://widget.test:${port}/button"></iframe>
+           <a href="/login">Continue</a>`
+        : pathname === "/button" ? signIn
+        : pathname === "/login" ? `<body onload="window.open('/oauth')">Authorizing</body>`
         : `<button onclick="window.close()">Finish sign-in</button>`;
       return new Response(`<style>button,a { display:block; width:100%; height:100px }</style>${body}`, { headers: { "content-type": "text/html" } });
     },
@@ -254,8 +261,9 @@ test.skipIf(!fullChrome || fullChrome.includes("headless-shell"))("takeover foll
   const opener = session.page()![0];
   const windowOf = async (targetId: string) => (await browser.cdp.call(undefined, "Browser.getWindowForTarget", { targetId })).windowId;
   const parentWindow = await windowOf(opener);
+  const shop = `http://shop.test:${site.port}/`;
   let shown = Promise.withResolvers<void>();
-  let expected = site.url.href;
+  let expected = shop;
   session.setWatcher({
     kbps: undefined,
     send: (f) => {
@@ -263,16 +271,16 @@ test.skipIf(!fullChrome || fullChrome.includes("headless-shell"))("takeover foll
     },
   });
   const clickTo = async (y: number, path: string) => {
-    expected = new URL(path, site.url).href;
+    expected = new URL(path, shop).href;
     shown = Promise.withResolvers<void>();
     for (const action of ["pressed", "released"] as const) {
       await session.input({ kind: "mouse", action, x: 20, y, button: "left", clickCount: 1 });
     }
     await by(shown.promise, Date.now() + 5000, `live frame for ${path}`);
   };
-  await session.input({ kind: "navigate", url: site.url.href });
+  await session.input({ kind: "navigate", url: shop });
   await by(shown.promise, Date.now() + 5000, "opener");
-  for (const [path, y] of [["/tab", 20], ["/popup", 140]] as const) {
+  for (const [path, y] of [["/tab", 20], ["/popup", 140], [`http://widget.test:${site.port}/popup`, 250]] as const) {
     await clickTo(y, path);
     const child = session.page()![0];
     expect(child).not.toBe(opener);
@@ -281,7 +289,10 @@ test.skipIf(!fullChrome || fullChrome.includes("headless-shell"))("takeover foll
     await clickTo(20, "/");
     expect(session.page()?.[0]).toBe(opener);
   }
-  await clickTo(240, "/done");
+  // This navigation opens authorization on load, after the click's user gesture is gone.
+  await clickTo(350, "/oauth");
+  expect(session.page()?.[0]).not.toBe(opener);
+  await clickTo(20, "/login");
   expect(session.page()?.[0]).toBe(opener);
 }, 30_000);
 
