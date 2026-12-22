@@ -205,8 +205,15 @@ export const pickProfile = (hub: Hub, r: ProjectRef | undefined, part: AiPickPar
 
 /** The models the workspace offers now, for the pickers: those switched on in Settings › AI. */
 export function offered(hub: Hub, served: ServedModels = cachedServed(hub)): AiModel[] {
+  return offering(hub, served).models;
+}
+
+/** Keep the connections and switches that explain why a spawn can't pick a model. */
+export function offering(hub: Hub, served: ServedModels) {
+  const companies = connectedCompanies(hub);
   const on = modelsOn(hub, served);
-  return listModels(connectedCompanies(hub), refusedModels(hub.db.conn), served, on.enabled, on.custom, ultrafastRuns(hub));
+  const models = listModels(companies, refusedModels(hub.db.conn), served, on.enabled, on.custom, ultrafastRuns(hub));
+  return { models, companies, on };
 }
 
 /**
