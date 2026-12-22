@@ -139,7 +139,7 @@ const PICTURED = set("photo photos image images video videos footage");
  * Words of the lists above that a tool's name also uses for ordinary work, each with the objects that show it: a
  * repository is transferred, a webhook registered and a stock photo searched with no money moved, no account made and
  * nothing traded. Only these objects clear the word; alone, or before anything else (`transfer_asset`,
- * `register_user`), it refuses as ever.
+ * `register_user`, `transfer_project_balance`), it refuses as ever.
  */
 const PLAIN = new Map([
   ["transfer", MOVED],
@@ -149,34 +149,46 @@ const PLAIN = new Map([
 ]);
 
 /**
- * A tool name's words without those its own object clears (PLAIN). The object is the very next word of the same part
- * of the name, so a server called `transfer` clears nothing for its tool `issue`; and a name with an account in it
- * keeps its `register`.
+ * A tool name's words without the one its own object clears (PLAIN), and whether one was cleared. The object is the
+ * next word and the last of the same part of the name: a server called `transfer` clears nothing for its tool `issue`,
+ * a word after the object may be what is really moved or made (`transfer_project_balance`, `register_device_user`),
+ * and a name with an account in it keeps its `register`.
  */
-function namedWords(tool: string): string[] {
+function namedWords(tool: string): { w: string[]; cleared: boolean } {
   const out: string[] = [];
+  let cleared = false;
   for (const part of tool.split("__")) {
     const w = words(part);
     const account = hasAny(w, ACCOUNT_NOUNS);
     for (let i = 0; i < w.length; i++) {
       const x = w[i] as string;
-      const two = x === "sign" && w[i + 1] === "up";
-      const objects = PLAIN.get(two ? "signup" : x);
-      const cleared = objects?.has(w[i + (two ? 2 : 1)] ?? "") === true && !(account && objects === ENROLLED);
-      if (!cleared) out.push(x);
-      else if (two) i++;
+      const objects = PLAIN.get(x === "sign" && w[i + 1] === "up" ? "signup" : x);
+      const last = w[w.length - 1] as string;
+      const at = i + (x === "sign" ? 2 : 1);
+      if (at === w.length - 1 && objects?.has(last) === true && !(account && objects === ENROLLED)) {
+        out.push(last);
+        cleared = true;
+        break;
+      }
+      out.push(x);
     }
   }
-  return out;
+  return { w: out, cleared };
 }
 
 /**
- * What a tool's name alone refuses, on any server: `never` of its words, less those its own object clears. `beside`
+ * What a tool's name alone refuses, on any server: `never` of its words, less the one its own object clears. `beside`
  * is free text that stands with the name (an action's kind) and is read whole.
  */
 export function neverNamed(tool: string, beside = ""): Never | undefined {
-  return neverWords([...namedWords(tool), ...words(beside)]);
+  return neverWords([...namedWords(tool).w, ...words(beside)]);
 }
+
+/**
+ * Whether a tool's name passes only because its object cleared a word. Such a call is never a read, whatever its name
+ * or the server's list of reads says: it asks as a write, so the floor reads what it sends for a credential.
+ */
+const cleared = (tool: string) => namedWords(tool).cleared;
 
 function guessWords(w: string[]): ToolAction {
   if (hasAny(w, SPEND) || (hasAny(w, SPENT) && !hasAny(w, READS))) return "spend";
@@ -282,8 +294,9 @@ function evalRule(readTools: string[], tool: string, input: unknown): RuleOutcom
   const innerW = inner !== undefined ? words(inner) : undefined;
   const n = neverNamed(tool) ?? (inner !== undefined ? neverNamed(inner) : undefined);
   if (n) return { rule: { blocked: n } };
-  if (readTools.includes(tool)) return { rule: { read: true } };
-  const isNamedRead = isGw ? innerW !== undefined && readsWords(innerW) && !hasAny(w, ACTS) : readsWords(w);
+  const plain = cleared(tool) || (inner !== undefined && cleared(inner));
+  if (!plain && readTools.includes(tool)) return { rule: { read: true } };
+  const isNamedRead = !plain && (isGw ? innerW !== undefined && readsWords(innerW) && !hasAny(w, ACTS) : readsWords(w));
   if (isNamedRead) {
     if (links(input)) return { rule: { ask: "write" } };
     const hasCred = holdsCredentialWithText(input, JSON.stringify(input, null, 2) ?? "null");
@@ -425,7 +438,10 @@ export function launchRules(servers: McpServer[]): { allowed: string[]; disallow
       out.allowed.push(`mcp__${s.name}`);
       continue;
     }
-    for (const tool of readsOf(s)) (neverNamed(tool) ? out.disallowed : out.allowed).push(`mcp__${s.name}__${tool}`);
+    for (const tool of readsOf(s)) {
+      if (neverNamed(tool)) out.disallowed.push(`mcp__${s.name}__${tool}`);
+      else if (!cleared(tool)) out.allowed.push(`mcp__${s.name}__${tool}`);
+    }
   }
   return out;
 }

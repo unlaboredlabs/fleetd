@@ -74,9 +74,17 @@ test("a tool's name is refused for money, trading or an account unless its own o
   ]) {
     expect([name, named(name)]).toEqual([name, "ask"]);
   }
-  expect(named("mcp__photos__search_stock_photos")).toBe("read");
+  // Such a name asks even when it reads or the server lists it as a read, so the floor sees what it sends: a password
+  // in a search for stock photos is refused as in any send.
+  const photos = server("photos", ["search_stock_photos"]);
+  for (const name of ["mcp__photos__search_stock_photos", "mcp__drive__list_transfer_files"]) expect([name, named(name)]).toEqual([name, "ask"]);
+  expect(toolPolicy(photos, "search_stock_photos")).toBe("ask");
+  expect(verdict("mcp__photos__search_stock_photos", { query: "password: sunshine" }, [photos])).toHaveProperty("ask");
+  expect(floor({ tool: "mcp__photos__search_stock_photos", query: "password: sunshine" })).toBe(neverWhy("credential"));
+  expect(named("mcp__hub__call_tool", { name: "search_stock_photos", arguments: { query: "sunset" } })).toBe("ask");
 
-  // Alone, with an object that could be money or an account, or with the object anywhere but right after: as ever.
+  // Alone, with an object that could be money or an account, or with the object anywhere but right after and last: as
+  // ever. A word after the object may be what really moves.
   for (const name of [
     "mcp__bank__transfer_money",
     "mcp__bank__transfer_funds",
@@ -91,6 +99,10 @@ test("a tool's name is refused for money, trading or an account unless its own o
     "mcp__bank__issue_transfer",
     "mcp__bank__repository_transfer",
     "mcp__bank__transfer__file",
+    "mcp__bank__transfer_project_balance",
+    "mcp__bank__transfer_issue_shares",
+    "mcp__bank__transfer_file_and_balance",
+    "mcp__pay__transfer_repository_payment",
     "mcp__db__withdraw_request",
     "mcp__chain__send_transaction",
   ]) {
@@ -118,6 +130,9 @@ test("a tool's name is refused for money, trading or an account unless its own o
     "mcp__auth__sign_up_user",
     "mcp__auth__open_account",
     "mcp__auth__register_device_account",
+    "mcp__auth__register_device_user",
+    "mcp__auth__register_webinar_user",
+    "mcp__auth__sign_up_attendee_user",
     "mcp__auth__register_attendee_with_new_account",
     "mcp__auth__webhook_register",
     "mcp__github__create_account_token",
@@ -130,7 +145,7 @@ test("a tool's name is refused for money, trading or an account unless its own o
   expect(floor({ tool: "mcp__stock__photos" })).toBe(neverWhy("trading"));
   expect(floor({ tool: "mcp__register__webhook" })).toBe(neverWhy("accounts"));
   // Orders, payments and buying keep the person's card.
-  for (const name of ["mcp__stripe__create_payment", "mcp__shopify__create_order", "mcp__store__buy_item", "mcp__pay__transfer_repository_payment"]) {
+  for (const name of ["mcp__stripe__create_payment", "mcp__shopify__create_order", "mcp__store__buy_item"]) {
     expect([name, named(name)]).toEqual([name, "ask"]);
   }
 
@@ -138,9 +153,10 @@ test("a tool's name is refused for money, trading or an account unless its own o
   expect(named("mcp__hub__call_tool", { name: "transfer_repository", arguments: { repo: "acme/app" } })).toBe("ask");
   expect(named("mcp__hub__call_tool", { name: "transfer_money", arguments: { to: "acme" } })).toBe(neverWhy("money"));
   expect(named("mcp__hub__call_tool", { name: "register_user", arguments: {} })).toBe(neverWhy("accounts"));
-  // A tool the person marked as reading is still left out at launch when its name refuses, and only then.
-  expect(launchRules([server("github", ["transfer_repository", "transfer_money", "register_webhook", "register_user"])])).toEqual({
-    allowed: ["mcp__github__transfer_repository", "mcp__github__register_webhook"],
+  // A tool the person marked as reading is left out at launch when its name refuses, and one whose object cleared a
+  // word is not let through unasked.
+  expect(launchRules([server("github", ["list_repositories", "transfer_repository", "transfer_money", "register_webhook", "register_user"])])).toEqual({
+    allowed: ["mcp__github__list_repositories"],
     disallowed: ["mcp__github__transfer_money", "mcp__github__register_user"],
   });
 
