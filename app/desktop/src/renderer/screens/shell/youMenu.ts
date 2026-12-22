@@ -10,8 +10,8 @@ import type { DegradedCause, MachineStatus, SlotHosted } from "../../../shared/c
 import { hostedRow } from "../../../shared/hostedRow";
 import { specOf } from "../../../shared/providers";
 import { WORKSPACE_DELETED, type HubState } from "../../../shared/hub";
-import { versionNumber, type UpdatesState } from "../../../shared/updates";
-import { appStatus, clockAt, type Act, type Status } from "../updates/model";
+import { clock } from "../../../shared/clock";
+import type { Act } from "../updates/model";
 import type { Quiet } from "../updates/quiet";
 import { hubName, restartOf, wakeQuiet } from "./model";
 import { onWeb } from "../../src/web";
@@ -103,7 +103,7 @@ export const hubLine = (hub: HubState, label: string | null, quiet: Quiet | null
   if (hub.phase === "live") {
     // An update going on or just in is a quiet word here, never a line of its own.
     const at = quiet?.note?.at;
-    const aside = quiet?.kind === "updating" ? "Updating…" : quiet?.kind === "updated" ? (at === undefined ? "Updated" : `Updated ${clockAt(at, timeZone)}`) : undefined;
+    const aside = quiet?.kind === "updating" ? "Updating…" : quiet?.kind === "updated" ? (at === undefined ? "Updated" : `Updated ${clock(at, timeZone)}`) : undefined;
     return { ...named, mark: "success", text: name, ...(aside === undefined ? {} : { aside }), ...hubs };
   }
   // A restart isn't an outage while it is short (an update's for 2 minutes): the dot opens to a ring.
@@ -137,29 +137,6 @@ export const updateLine = (quiet: Quiet | null): MenuLine | null => {
 
 /** Whether a hub's lines offer its whole update (Update, Try again), which ends in this app's own restart. */
 export const offersWhole = (lines: readonly MenuLine[]): boolean => lines.some((l) => l.does?.to === "update" && l.does.act === "update");
-
-/**
- * This app's own update, the menu's one row of it whatever hubs it is paired with: one to take or one that didn't go
- * in, in the status's own title with its one button, and one going on in its title alone. One to take waits while a
- * hub offers its `whole` update, which takes this app's too. Null on the web, which has none.
- */
-export const appLine = (state: UpdatesState | null, whole = false): MenuLine | null => {
-  const said = state === null ? null : appStatus(state);
-  if (said === null || (said.kind !== "available" && said.kind !== "updating" && said.kind !== "failed")) return null;
-  if (whole && said.kind === "available") return null;
-  const line = { key: "app", mark: said.kind === "failed" ? "danger" : "update", text: said.title } as const;
-  return said.action === undefined ? line : { ...line, action: said.action.label, does: { to: "update", act: said.action.act } };
-};
-
-/**
- * An update this person can take now, as the Updates page offers it (the hub's whole update for an owner or admin,
- * else this app's own): one row naming the version it brings, "Update to 0.9.4", whose press is the page's button.
- * Null while there is none to take.
- */
-export const updateToLine = (status: Status | null): MenuLine | null => {
-  if (status?.kind !== "available" || status.action === undefined || status.to === undefined) return null;
-  return { key: "app", mark: "accent", text: `Update to ${versionNumber(status.to)}`, does: { to: "update", act: status.action.act } };
-};
 
 /**
  * Machines that need someone, for an admin: the one by name, opening its page, or how many. A member reads of them

@@ -63,7 +63,7 @@ import { addSection, changeSections, hideChat, isHidden, moveChat, moveSection, 
 import type { Placed } from "./Shell";
 import { holdRows, useHeldRows } from "./sidebarState";
 import { HIDDEN_SECTION, isFolded, openHub, shownRows, sortRows, toggleFold, useFolded, useSidebarView, viewedHub, type SidebarView } from "./sidebarLayout";
-import { HubLines, useHubUpdate } from "./HubStatus";
+import { HubLines, useHubUpdate } from "./sidebarPlatform";
 import { onWeb } from "../../src/web";
 import { useCloud } from "../onboarding/cloud";
 import { askedOn } from "./workspaceAsk";
