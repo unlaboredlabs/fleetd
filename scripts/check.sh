@@ -198,15 +198,29 @@ if [ -n "$run_fleetd" ]; then
       echo "==> FAILED fleetd: ${par_labels[$i]}"
     fi
   done
-  # SQLite's temp files (a big sort's spill) in /var/tmp, on the machine's disk: never /tmp, which may be held in memory.
+  # These trials start hundreds of Git processes. On four cores the controller misses its three-second
+  # frame wait when other files keep filling the pool during its last test. Run the trials together, then
+  # refill all four workers for the rest. Keep Bun's own file discovery for a full run.
+  trial_files=(./test/bench_control.test.ts ./test/bench_witness/trial.test.ts ./test/offline_bench_train_private.test.ts)
+  trials=()
+  rest=()
   if [ "${fleetd_tests[*]}" = all ]; then
-    SQLITE_TMPDIR=${SQLITE_TMPDIR:-/var/tmp} step fleetd in_fleetd bun test --parallel=4
+    trials=("${trial_files[@]}")
+    for file in "${trials[@]}"; do rest+=("--path-ignore-patterns=${file#./}"); done
   elif [ ${#fleetd_tests[@]} -eq 0 ]; then
     echo "==> fleetd: no test reaches the change (scripts/check.sh fleetd runs them all)"
   else
     echo "==> fleetd: the ${#fleetd_tests[@]} test files that reach the change (scripts/check.sh fleetd runs them all)"
-    # The files, too many to name in its line: bun test --parallel=4 <each>.
-    picked_tests() { in_fleetd bun test --parallel=4 "${fleetd_tests[@]}"; }
+    for file in "${fleetd_tests[@]}"; do
+      if [[ " ${trial_files[*]} " == *" $file "* ]]; then trials+=("$file"); else rest+=("$file"); fi
+    done
+  fi
+  # SQLite's temp files (a big sort's spill) in /var/tmp, on the machine's disk: never /tmp, which may be held in memory.
+  if [ ${#trials[@]} -gt 0 ]; then
+    SQLITE_TMPDIR=${SQLITE_TMPDIR:-/var/tmp} step fleetd in_fleetd bun test --parallel=4 "${trials[@]}"
+  fi
+  if [ ${#rest[@]} -gt 0 ]; then
+    picked_tests() { in_fleetd bun test --parallel=4 "${rest[@]}"; }
     SQLITE_TMPDIR=${SQLITE_TMPDIR:-/var/tmp} step fleetd picked_tests
   fi
 fi

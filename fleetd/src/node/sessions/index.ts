@@ -22,7 +22,7 @@ import type { ClaudeAccount, ComputerImage } from "../../shared/contracts.ts";
 import { modelAccountKey } from "../../shared/account_key.ts";
 import { CODE_CHECKOUT, writerBase } from "../../shared/lean_writer.ts";
 import type { LoginLimit } from "../../shared/node_link.ts";
-import type { MachineEvent, McpSessionConfig, ModelAccount, SkillBundle } from "../../shared/sessions.ts";
+import { RETRY_MESSAGE, type MachineEvent, type McpSessionConfig, type ModelAccount, type SkillBundle } from "../../shared/sessions.ts";
 import type { NodeBoxKey } from "../identity.ts";
 import { type LeadRelay, leadSocketPath } from "../lead/index.ts";
 import { dispatchMonitor } from "../monitor_wake.ts";
@@ -265,8 +265,7 @@ export type SessionConfig = {
 /** A refused login is tried again a minute after the refusal, then every three minutes, until it passes. */
 export const AUTH_CHECK_MS: [number, number] = [60_000, 180_000];
 
-/** What a node retry sends, with `--resume`, so claude picks the turn back up. */
-export const RETRY_MESSAGE = "Continue where you left off.";
+export { RETRY_MESSAGE };
 
 /** The provider a session's model runs on, as SessionSummary.keyFallback names it. */
 const providerOfModel = (model: string): "claude" | "google" | "openai" | "xai" =>
@@ -1784,7 +1783,7 @@ export class SessionService {
     this.#verifying.set(sessionId, turn);
     const previous = this.#live.get(sessionId);
     try {
-      await turn.record("intent");
+      await turn.record("intent", turn.carry ? { continues: turn.carry.dispatchId } : {});
       if (this.offlineBench) this.#offlinePending.set(sessionId, turn);
       turn.abort.signal.throwIfAborted();
       for (const row of this.store.sessions()) {
@@ -2615,7 +2614,7 @@ export class SessionService {
       const row = this.#session(id);
       await turn.check("handoff");
       turn.startingHost = true;
-      const link = await offlineHost(this.#bench.offlineSocket, turn, row, this.#conversation(id), this.config.benchHooks);
+      const link = await offlineHost(this.#bench.offlineSocket, turn, row, turn.carry ? undefined : this.#conversation(id), this.config.benchHooks);
       if (turn.abort.signal.aborted || this.#stopping) {
         link.send(shutdown(0));
         throw invalid("Offline Bench dispatch interrupted");
@@ -3458,6 +3457,8 @@ exec /bin/sh "$@"
     let retries = 0;
     if (typeof outcome === "object" && "Failed" in outcome) {
       const failure = outcome.Failed;
+      const { dispatchId, threadId } = this.offlineBench ? this.#offlinePending.get(id) ?? {} : {};
+      if (dispatchId && threadId) this.update(id, (c) => { if (c.row.local.bench) c.row.local.bench.carry = { dispatchId, threadId }; });
       // claude never said `started` and no API call answered: it never took the message in, so a retry sends the
       // message itself.
       const unread = failure.apiStatus === undefined && ended?.status === "starting";
@@ -4411,7 +4412,8 @@ exec /bin/sh "$@"
     if (!active && !preservesQueued(cause)) this.#withdrawLegacy(id, runId);
     if (!active || (runId && runId !== active.id)) return { kind: "done" };
     const row = this.#session(id);
-    if (!turn) this.#abortEvidence(row, active.id);
+    // Between a failed dispatch and its retry there is none to abort.
+    if (!turn && !(this.offlineBench && retryWaits?.length)) this.#abortEvidence(row, active.id);
     if (retryWaits?.length && !runId && !preservesQueued(cause)) {
       this.#withdrawLegacy(id);
       const pending = new Set(retryWaits.map((wait) => wait.runId));

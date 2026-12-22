@@ -1,11 +1,20 @@
 import { isDeepStrictEqual as same } from "node:util";
 import type { PrivateAssignment, PrivateWrite } from "../bench_git/index.ts";
 import type { BenchSeal } from "../hub/train/bench.ts";
+import { privateHash } from "../bench_git/contract.ts";
+import { PromptSet } from "../hub/prompts/set.ts";
 import { requireBench } from "../hub/train/bench_store.ts";
 import type { Change } from "../shared/contracts.ts";
+import { RETRY_MESSAGE } from "../shared/sessions.ts";
 import type { Ledger } from "./ledger.ts";
 import type { Payload } from "./store.ts";
 
+/** The digest of a turn's input that is just `text`. */
+export const textInput = (text: string) => privateHash([{ type: "text", text, text_elements: [] }]);
+/** What a turn that carries a failed one on is sent: the node's own words, or the hub's once a usage limit is over.
+ * A recovery's note (`recovers`) is the hub's too, but says what happened. */
+const goingOn = [RETRY_MESSAGE, PromptSet.defaults().render("usage.continue", {})].map(textInput);
+type Pin = { dispatch: Payload; input?: string; note?: string; joined?: boolean; continues?: string; over?: boolean; continued?: boolean };
 type Link = { revision: number; head: string; dispatch: string; reportIds: number[] };
 const digest = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
 const uuid = (value: unknown) => typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value);
@@ -13,7 +22,7 @@ const uuid = (value: unknown) => typeof value === "string" && /^[0-9a-f]{8}-[0-9
 export class Approval {
   private phase: "initial" | "ready" | "push" | "open" | "merge" | "landed" = "initial";
   private readonly chain: Link[] = [];
-  private readonly pins = new Map<string, { dispatch: Payload; input?: string; joined?: boolean }>();
+  private readonly pins = new Map<string, Pin>();
   private patchId?: string;
   private blocked = false;
   private grant?: Payload;
@@ -39,6 +48,35 @@ export class Approval {
     pin.joined = true;
   }
 
+  /** Only a dispatch that was sent and is over goes on, once, as the same turn: in its session, on its head. */
+  private carryOn(id: string, dispatch: Payload) {
+    const prior = this.pins.get(id);
+    requireBench(prior?.over && !prior.joined && !prior.continued);
+    const { dispatchId, runId, alias, ...turn } = dispatch;
+    const { dispatchId: _, runId: priorRun, alias: priorAlias, ...failed } = prior.dispatch;
+    requireBench(same(turn, failed) && (runId === priorRun ? uuid(alias) && alias !== priorAlias : uuid(runId) && alias === null));
+    prior.continued = true;
+  }
+
+  /** The failed dispatch that `dispatchId` carries on. */
+  continues(dispatchId: string) {
+    return this.pins.get(dispatchId)?.continues;
+  }
+
+  /** The failed `dispatchId` goes on with the hub's recovery note, in the product's words around `fields`. */
+  recovers(dispatchId: unknown, fields: unknown) {
+    const pin = this.pins.get(String(dispatchId));
+    const { cause, doing, used, ...rest } = fields as Record<string, string>;
+    requireBench(pin?.input && !pin.joined && !pin.continued && !pin.note && same(rest, {}) &&
+      [cause, doing, used].every(value => typeof value === "string" && value && value.length <= 201));
+    pin.note = textInput(PromptSet.defaults().render("task.recover", { cause: cause!, doing: doing!, used: used! }));
+  }
+
+  reconciled(dispatchId: string) {
+    const pin = this.pins.get(dispatchId);
+    if (pin) pin.over = true;
+  }
+
   accept(event: string, data: Payload) {
     requireBench(!this.grant && this.phase !== "landed");
     const { branch } = this.identity;
@@ -56,10 +94,20 @@ export class Approval {
         dispatch.projectId === this.identity.project.projectId && uuid(dispatch.generation));
       const pin = this.pins.get(id);
       if (event === "launchIntent") {
+        const { continues } = data;
         requireBench(!pin && [data.argsSha256, data.configSha256, data.nodeConfigSha256].every(digest) && Number.isSafeInteger(data.listenerPort));
-        this.pins.set(id, { dispatch });
+        if (continues === undefined) {
+          requireBench([...this.pins.values()].every(({ dispatch: other }) => other.generation !== dispatch.generation));
+          this.pins.set(id, { dispatch });
+        } else {
+          this.carryOn(String(continues), dispatch);
+          this.pins.set(id, { dispatch, continues: String(continues) });
+        }
       } else {
-        requireBench(pin && !pin.input && same(dispatch, pin.dispatch) && digest(data.inputSha256));
+        const { continues } = pin ?? {};
+        const note = continues && this.pins.get(continues)?.note;
+        requireBench(pin && !pin.input && same(dispatch, pin.dispatch) && digest(data.inputSha256) &&
+          (note ? data.inputSha256 === note : goingOn.includes(data.inputSha256) === (continues !== undefined)));
         pin.input = data.inputSha256;
       }
       return;
