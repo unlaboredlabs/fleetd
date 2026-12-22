@@ -142,9 +142,10 @@ Clock refusals add `differenceMs` (the other clock minus the controller's) and
 controller sees only a closed connection: `scope_connection` or `observe_receipt`.
 
 Join codes are `wrong_address` (Host or URL), `not_open`, `not_websocket`, `trial_ended`, `hello`, `protocol`,
-`signature`, `ticket_unknown`, `ticket_expired`, `machine_mismatch`, `no_ticket`,
-`node_identity`, `record_acknowledgement` and `other`. Anyone can dial the link, so
-join lines stop at 100 per trial.
+`signature`, `ticket_unknown`, `ticket_expired`, `machine_mismatch`,
+`reserved_id` (the node asked to join as `hosted`), `no_ticket`, `node_identity`,
+`record_acknowledgement` and `other`. Anyone can dial the link, so join lines stop at
+100 per trial.
 
 Only `POST /bench/v1/enroll`, `POST /bench/v1/control` and the signed node link
 `/node/link` are exposed. A nonce-bound pristine QA read and active custody precede

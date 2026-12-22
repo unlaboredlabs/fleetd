@@ -435,7 +435,7 @@ test("a certificate from the future is a refused certificate", () => {
   expect(certificateRefused()).toBeFalse();
 });
 
-test.each(["hello", "protocol", "signature", "ticket_unknown", "ticket_expired", "machine_mismatch", "no_ticket", "not_open",
+test.each(["hello", "protocol", "signature", "ticket_unknown", "ticket_expired", "machine_mismatch", "reserved_id", "no_ticket", "not_open",
   "not_websocket", "trial_ended", "record_acknowledgement"])("a node's join refused at %s is journaled without its secrets", async code => {
   const { enroll, dial, plain, events, granted, controller } = await served();
   if (code === "not_open") {
@@ -462,6 +462,7 @@ test.each(["hello", "protocol", "signature", "ticket_unknown", "ticket_expired",
     const wrong = `fle_${"a".repeat(52)}`;
     const options: FakeNodeOptions = { key, enrollToken: ticket,
       ...(code === "protocol" ? { protocol: 9999 } : {}), ...(code === "machine_mismatch" ? { machineId: "other" } : {}),
+      ...(code === "reserved_id" ? { machineId: "hosted" } : {}),
       ...(code === "ticket_unknown" ? { enrollToken: wrong } : {}), ...(code === "no_ticket" ? { enrollToken: undefined } : {}),
       ...(code === "signature" ? { key: { ...key, sign: nodeKey().sign } } : {}),
       // The link opens in time; the ticket runs out before its hello.
@@ -622,9 +623,9 @@ test("a separate controller can exit after retirement acceptance without cancell
   expect(revoked.signal.aborted).toBeFalse();
 });
 
-async function connected(machineId = PROJECT.machineId) {
-  const project = { ...PROJECT, machineId };
-  const bound = machineId === PROJECT.machineId ? binding : { ...binding, botId: JSON.stringify(["hosted", PROJECT.projectId]) };
+async function connected(project = PROJECT, bot = [project.machineId, project.projectId]) {
+  const { machineId } = project;
+  const bound = { ...binding, botId: JSON.stringify(bot) };
   const home = tempHome();
   const writer = join(home.dir, "writer");
   const scratch = join(home.dir, "scratch");
@@ -716,7 +717,7 @@ async function connected(machineId = PROJECT.machineId) {
   expect(await reply(staged)).toMatchObject({ enrolled: true, base: pinned.assignment.base, lease: null });
   running = true;
   return { control, stageId, controller, owner, trial: trial!, witnesses, accepted, reviewerDone, reviewHashes,
-    commit, git, ref, pack, pinned, socket, key: joining.key, writer };
+    commit, git, ref, pack, pinned, machineId, socket, key: joining.key, writer };
 }
 
 function sameIdentity(actual: PrivateAssignment, expected: PrivateAssignment) {
@@ -744,9 +745,9 @@ test("HTTPS accepts the full 32 MiB base64 envelope before the phase gate refuse
   expect(await controller.stopped).toBeFalse();
 }, 15000);
 
-async function dispatched(machineId?: string) {
-  const connection = await connected(machineId);
-  const { socket, key, control } = connection;
+async function dispatched(...bot: Parameters<typeof connected>) {
+  const connection = await connected(...bot);
+  const { machineId, socket, key, control } = connection;
   const node = new FakeNode(socket(), { machineId, key, capabilities: [CAP_EXACT_REVIEW] });
   await node.tag("welcome");
   const dispatching = control("dispatch");
@@ -757,22 +758,22 @@ async function dispatched(machineId?: string) {
 }
 
 test("a hosted bot's trial joins, stages and launches its writer as bench-runner", async () => {
-  const { node } = await dispatched(BENCH_MACHINE_ID);
+  const { node } = await dispatched({ machineId: BENCH_MACHINE_ID, projectId: "bench-only" }, ["hosted", "bench-only"]);
   const { call } = await node.next(frame => frame.t === "session_call" && (frame.call as { op: string }).op === "launch");
-  expect(call).toMatchObject({ projectId: PROJECT.projectId, prompt: expect.stringContaining(approval.originalPrompt) });
+  expect(call).toMatchObject({ projectId: "bench-only", prompt: expect.stringContaining(approval.originalPrompt) });
 });
 
-test("only the bench-runner machine id may stand in for a hosted bot, and only in its own project", () => {
-  const { projectId } = PROJECT;
-  const assigned = (machineId: string, bot: string[]) =>
+test("only the bench-runner machine id may stand in for a hosted bot, and only in bench-only", () => {
+  const assigned = (machineId: string, bot: string[], projectId = "bench-only") =>
     ({ ...assignment, project: { machineId, projectId }, binding: { ...binding, botId: JSON.stringify(bot) } });
   for (const [machineId, bot] of [["devbox", "devbox"], ["bench-runner", "bench-runner"], ["bench-runner", "hosted"]] as const) {
-    expect(() => assertPrivateAssignment(assigned(machineId, [bot, projectId]))).not.toThrow();
+    expect(() => assertPrivateAssignment(assigned(machineId, [bot, "bench-only"]))).not.toThrow();
     expect(() => assertPrivateAssignment(assigned(machineId, [bot, "other"]))).toThrow();
   }
   for (const [machineId, bot] of [["devbox", "hosted"], ["bench-runner-2", "hosted"], ["bench-runner", "devbox"], ["hosted", "bench-runner"]] as const) {
-    expect(() => assertPrivateAssignment(assigned(machineId, [bot, projectId]))).toThrow();
+    expect(() => assertPrivateAssignment(assigned(machineId, [bot, "bench-only"]))).toThrow();
   }
+  expect(() => assertPrivateAssignment(assigned("bench-runner", ["hosted", "storefront"], "storefront"))).toThrow();
 });
 
 test("bridge disconnect fences a running trial and closes the signed WSS link", async () => {

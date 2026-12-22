@@ -97,12 +97,13 @@ export function exact(value: object, fields: string) {
   check(canonical(Object.keys(value).sort()) === canonical(fields.split(" ").sort()));
 }
 
-/** The machine id a private trial's node joins as when its bot is hosted: no node may join as HOSTED_ID itself. */
+/** The machine id the hosted bench-only bot's node joins as: no node may join as HOSTED_ID itself. */
 export const BENCH_MACHINE_ID = "bench-runner";
 
 export const privateBot = ({ binding, project }: Pick<PrivateAssignment, "binding" | "project">) =>
   binding.botId === JSON.stringify([project.machineId, project.projectId]) ||
-  project.machineId === BENCH_MACHINE_ID && binding.botId === JSON.stringify([HOSTED_ID, project.projectId]);
+  project.machineId === BENCH_MACHINE_ID && project.projectId === "bench-only" &&
+    binding.botId === JSON.stringify([HOSTED_ID, project.projectId]);
 
 export function assertPrivateAssignment(identity: PrivateAssignment): void {
   exact(identity, "profile trialId binding project order deadlineMs endpoint serviceSha256 policySha256 repositoryId slug base baseTree snapshotTags branch");

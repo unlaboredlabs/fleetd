@@ -3,6 +3,7 @@ import { isAbsolute, join } from "node:path";
 import { isDeepStrictEqual as same } from "node:util";
 import { check, exact, privateHash, sha256, type PrivateAssignment } from "../bench_git/contract.ts";
 import { Hub, type Listen } from "../hub/api/hub.ts";
+import { HOSTED_ID } from "../hub/hosted_gone/rules.ts";
 import type { SocketData } from "../hub/http/route.ts";
 import { CLOSE, link, NOT_ENROLLED, type Linked } from "../hub/link/index.ts";
 import { HubDb } from "../hub/store/db.ts";
@@ -48,6 +49,7 @@ function joinRefusal(code: number, reason: string) {
   if (code === CLOSE.PROTOCOL_MISMATCH) return "protocol";
   if (code !== CLOSE.UNAUTHORIZED) return;
   if (reason.startsWith("signature ")) return "signature";
+  if (reason.startsWith(`${HOSTED_ID} `)) return "reserved_id";
   if (reason.startsWith("this code is unknown")) return "ticket_unknown";
   if (reason.startsWith("this code expired")) return "ticket_expired";
   if (/^th(is|e) code is for /.test(reason)) return "machine_mismatch";
