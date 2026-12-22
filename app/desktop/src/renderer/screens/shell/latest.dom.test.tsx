@@ -97,11 +97,11 @@ describe("the sidebar's line for a proposed bot", () => {
     expect(line()).toBe("Created: Garden");
   });
 
-  it("does so for a line kept by an earlier build", async () => {
-    window.localStorage.setItem("fleetd.sidebarLatest", JSON.stringify({ old: { [KEY]: { text: "Asks for your approval", at: card("open").createdAt, seq: 2 } } }));
+  it.each(["Asks for your approval", "New bot: Garden"])("does so for a line kept by an earlier build: %s", async (words) => {
+    window.localStorage.setItem("fleetd.sidebarLatest", JSON.stringify({ old: { [KEY]: { text: words, at: card("open").createdAt, seq: 2 } } }));
     vi.resetModules();
     const kept = await import("./latest");
-    const fake = fakeHub((tool) => Promise.resolve({ ok: true, output: tool === "chat_history" ? { messages: [card("denied", "human:Ada")] } : {} }));
+    const fake = fakeHub((tool) => Promise.resolve({ ok: true, output: tool === "chat_history" ? { messages: [card("failed", "human:Ada")] } : {} }));
     const layer = createDataLayer(fake.hub, Date.now, "old");
     layer.store.setState({ chatStates: { [KEY]: { projectRef, needsYou: false, leadWorking: false, lastSeq: 2 } } });
     (await import("../../ui/lib/idle")).markShown();
@@ -111,7 +111,7 @@ describe("the sidebar's line for a proposed bot", () => {
     }
     await render(<Kept />);
     await settle();
-    expect(kept.linesOf("old")[KEY]?.text).toBe("Declined: Garden");
+    expect(kept.linesOf("old")[KEY]?.text).toBe("Not created: Garden");
   });
 
   it("never goes back to an older copy that a slow read brings after the news", async () => {

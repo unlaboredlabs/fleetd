@@ -279,11 +279,12 @@ export const useFollowLatest = (layer: DataLayer, rows: ReadonlyArray<ProjectRow
   const want = stale.join("\n");
   const ready = live && shown && rows !== undefined;
   // A request answered while this computer was away keeps its place in the chat, so no newer seq tells: its line is read
-  // again as the link comes up. A line kept by a build from before `pending` has only its words to know it by.
+  // again as the link comes up. A line kept by a build from before `pending` has only its words to know it by, which
+  // were "New bot: Garden" once answered, made or not.
   useEffect(() => {
     if (!ready) return;
     const { chatStates } = layer.store.getState();
-    const waiting = Object.entries(lines.get(layer.hub) ?? none).filter(([key, l]) => chatStates[key] !== undefined && (l.pending === true || (l.rev === undefined && l.text === "Asks for your approval")));
+    const waiting = Object.entries(lines.get(layer.hub) ?? none).filter(([key, l]) => chatStates[key] !== undefined && (l.pending === true || (l.rev === undefined && /^(?:Asks for your approval$|New bot: )/u.test(l.text))));
     if (waiting.length > 0) void readAll(layer, waiting.map(([key]) => key), true);
   }, [layer, ready]);
   useEffect(() => {
