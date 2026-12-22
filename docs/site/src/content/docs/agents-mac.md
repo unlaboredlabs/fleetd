@@ -345,8 +345,14 @@ Below 30 GB free, fleetd frees old builds and stops keeping spare simulators war
 at least 30 GB would remain after all reservations, including the spare's own 4 GB. If a task on another computer
 only waits on GitHub checks or a merge, fleetd can free its idle Mac DerivedData without removing its checkout.
 
+When a build has no room, fleetd also frees what other tasks can make again, longest unused first: `node_modules`,
+Pods, DerivedData, other build output git ignores, and caches in the agent's own home. A task keeps all of it while it
+has a job, a simulator or an open file on the Mac, and for 10 minutes after its last step. Its source, commits, results
+and logs always stay, and its next job's log says what went.
+
 Each Xcode build reserves 7 GB and each simulator boot reserves 4 GB until it finishes. If those reservations together
-would leave less than 20 GB free, fleetd refuses the new build or boot. Retry after the others finish. Below 20 GB,
+would leave less than 20 GB free, a build first waits up to 3 minutes for that cleanup. fleetd refuses it only if there
+is still no room, and refuses a boot right away. Retry after the others finish. Below 20 GB,
 fleetd refuses new jobs, pushes and simulators except for disk inspection and cleanup.
 
 fleetd deletes only its own folders and the simulators it made. Free anything else yourself. Simulators no installed

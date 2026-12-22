@@ -4,7 +4,7 @@
 // makes room first and is refused plainly under the floor, job logs are capped, and the doctor warns.
 import { afterEach, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   ENDED_JOBS_QUIET,
   ENDED_QUIET,
@@ -25,7 +25,7 @@ import { NodeBoxKey } from "../src/node/identity.ts";
 import { Desktops } from "../src/node/desktop/index.ts";
 import type { Screen } from "../src/node/desktop/screen.ts";
 import { host as macHost } from "../src/node/mac_tool/index.ts";
-import { holdersPath, reserveMacBoot, reserveMacDisk } from "../src/node/mac_tool/disk.ts";
+import { answerAsk, BUILD_ROOM, holdersPath, reserveBuild, reservedBytes, reserveMacBoot, reserveMacDisk } from "../src/node/mac_tool/disk.ts";
 import { tempHome } from "./helpers.ts";
 import { testNode } from "./node_helpers.ts";
 
@@ -715,4 +715,133 @@ test("an ended task's leftover background job is stopped and its folder removed 
   utimesSync(join(dir, ".used"), quiet, quiet);
   expect(await confirmEnded(host, ["T1"])).toEqual(["T1"]);
   expect(existsSync(dir)).toBe(false);
+});
+
+/** A task's folder as hours of app work leave it: a checkout whose build output git ignores, a home with caches. */
+function worked(root: string, name: string, usedMs: number) {
+  const dir = folder(root, name, usedMs);
+  const put = (rel: string, text = "x") => {
+    mkdirSync(dirname(join(dir, rel)), { recursive: true });
+    writeFileSync(join(dir, rel), text);
+    return join(dir, rel);
+  };
+  put("repo/.gitignore", "node_modules/\n.one/\n.env\ne2e-results/\nbuild/\n");
+  const kept = [
+    put("repo/src/app.ts"),
+    put("repo/new-file.ts"),
+    put("repo/.env"),
+    put("repo/e2e-results/shot.png"),
+    put("repo/build/result.xcresult"),
+    put("repo/fixtures/Pods/tracked.txt"),
+    put("DerivedData/Logs/Test/run.xcresult"),
+    put("out/screen.png"),
+    put("jobs/1.log"),
+    put("home/notes.md"),
+  ];
+  const output = [
+    join(dir, "DerivedData/Build"),
+    put("repo/node_modules/.pnpm/a/index.js"),
+    put("repo/apps/mobile/node_modules/b.js"),
+    put("repo/apps/mobile/.one/native/app.o"),
+    put("home/.one/native/installed/sdk"),
+    put("home/Library/Caches/ReactNative/hermes"),
+  ];
+  for (const args of [["init", "-q"], ["add", ".gitignore", "src", "fixtures"]]) expect(Bun.spawnSync(["git", "-C", join(dir, "repo"), ...args]).exitCode).toBe(0);
+  const at = (Date.now() - usedMs) / 1000;
+  utimesSync(join(dir, ".used"), at, at);
+  return { dir, kept, output, left: () => output.filter((path) => existsSync(path)) };
+}
+
+test("a build short of room gets a quiet open task's build output, longest unused first, never its work or results", async () => {
+  const { host, root, home } = mac();
+  host.cacheHome = home;
+  const oldest = worked(root, "T1", 11 * 3600_000);
+  const quiet = worked(root, "T2", 2 * ENDED_QUIET);
+  const spare = worked(root, "T3", 1.5 * ENDED_QUIET);
+  const persons = join(home, "person/caches/tool");
+  mkdirSync(persons, { recursive: true });
+  symlinkSync(join(home, "person/caches"), join(oldest.dir, "home/.npm"));
+  mkdirSync(join(home, "person/caches/_cacache"));
+  symlinkSync(persons, join(oldest.dir, "home/Library/Caches/pnpm"));
+  // Dec 22: 22.6 GB free, builds refused, and all the room in the folders of tasks whose orders were still open.
+  host.freeBytes = () => 22.6e9 + [oldest, quiet, spare].reduce((sum, t) => sum + (t.left().length ? 0 : 4e9), 0);
+  host.listOpenFiles = async () => "p10\0n/usr/bin/tool\0";
+  const builder = host.agent(caller("T9"));
+  await host.step(builder, { step: "run", args: ["sleep 30"], env: [], background: true });
+  await host.room({ step: "run", args: ["xcodebuild"], env: [], background: false });
+  reserveMacDisk(home, "build", () => host.free())();
+  expect(oldest.left()).toEqual([]);
+  expect(quiet.left()).toEqual([]);
+  // 30.6 GB is enough: the task used last keeps its output.
+  expect(spare.left()).toEqual(spare.output);
+  for (const task of [oldest, quiet, spare]) expect(task.kept.filter((path) => !existsSync(path))).toEqual([]);
+  expect(existsSync(join(home, "person/caches/_cacache"))).toBe(true);
+  expect(existsSync(join(oldest.dir, "home/Library/Caches/pnpm"))).toBe(true);
+
+  // Its agent is told once, in the next job's log.
+  const logs = async () => {
+    const agent = host.agent(caller("T1"));
+    const [run] = await host.step(agent, { step: "run", args: ["echo ran"], env: [], background: false });
+    const job = (run as { job: number }).job;
+    let text = "";
+    for (let done = false; !done; ) {
+      const [log] = await host.step(agent, { step: "logs", job, offset: text.length });
+      text += Buffer.from((log as { dataB64: string }).dataB64, "base64").toString();
+      done = (log as { done: boolean }).done;
+    }
+    return text;
+  };
+  const first = await logs();
+  expect(first).toContain("repo/node_modules");
+  expect(first).toContain("home/.one/native");
+  expect(first).toEndWith("ran\n");
+  expect(await logs()).toBe("ran\n");
+});
+
+test("short of room, a task with a build running, a file open, a step just now or a job naming it keeps its output", async () => {
+  const { host, root, home } = mac();
+  host.cacheHome = home;
+  const building = worked(root, "T1", 0);
+  await host.step(host.agent(caller("T1")), { step: "run", args: ["sleep 30"], env: [], background: true });
+  await host.step(host.agent(caller("T9")), { step: "run", args: ["sleep 30 && ls ../../T4/repo"], env: [], background: true });
+  const old = (Date.now() - 11 * 3600_000) / 1000;
+  utimesSync(join(building.dir, ".used"), old, old);
+  const open = worked(root, "T2", 11 * 3600_000);
+  const lately = worked(root, "T3", ENDED_QUIET / 2);
+  const named = worked(root, "T4", 11 * 3600_000);
+  const free = worked(root, "T5", 11 * 3600_000);
+  host.freeBytes = () => 21e9;
+  for (const files of [undefined, ""]) {
+    // Without a list of open files nothing goes.
+    host.listOpenFiles = async () => files;
+    expect(await host.housekeep()).toEqual([]);
+  }
+  host.listOpenFiles = async () => `p10\0n${open.dir}/repo/node_modules/b.js\0`;
+  expect(await host.housekeep()).toEqual(["T5's build output"]);
+  expect(free.left()).toEqual([]);
+  for (const task of [building, open, lately, named]) expect(task.left()).toEqual(task.output);
+  // With room for a build nothing goes at all.
+  utimesSync(join(lately.dir, ".used"), old, old);
+  host.freeBytes = () => 27e9;
+  expect(await host.housekeep()).toEqual([]);
+  expect(lately.left()).toEqual(lately.output);
+});
+
+test("a build that finds no room mid-job asks the node, which frees what others' reservations need too", async () => {
+  const { home } = mac();
+  let free = 28e9;
+  const other = reserveMacDisk(home, "build", () => 40e9);
+  cleanups.push(other);
+  const asked: number[] = [];
+  const node = setInterval(() => void answerAsk(home, async () => {
+    asked.push(BUILD_ROOM + reservedBytes(home));
+    free = 35e9;
+  }), 20);
+  cleanups.push(() => clearInterval(node));
+  (await reserveBuild(home, () => free))();
+  expect(asked).toEqual([34e9]);
+  // Nothing left to free, or no node to ask: refused, as before.
+  free = 21e9;
+  clearInterval(node);
+  await expect(reserveBuild(home, () => free, 50)).rejects.toThrow("21.0 GB free, 7.0 GB reserved");
 });
