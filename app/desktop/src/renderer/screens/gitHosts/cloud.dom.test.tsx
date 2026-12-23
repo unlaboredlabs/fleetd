@@ -87,7 +87,12 @@ async function render(query = "", member = false, leftOut = ["hub_update"]) {
     listener({ t: "snapshot", snapshot: { cursor: 1, attention: [], machines: [], projects: [], chats: [] } } as never);
   });
   await settle();
-  await settle();
+  // host_app_get starts only after hub_info renders. Two timer ticks don't guarantee both reads have painted.
+  const expected = member || leftOut.includes("host_app_get") ? 0 : (apps?.length ?? 0);
+  await vi.waitFor(async () => {
+    await settle();
+    expect(el.querySelectorAll("[data-git-host]")).toHaveLength(expected);
+  });
 }
 
 const card = (host: string) => el.querySelector(`[data-git-host="${host}"]`);
