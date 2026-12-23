@@ -61,8 +61,10 @@ const connections = (base: Fixture, name: string, note: string, opts: { team: Js
   return f;
 };
 
+type ConnectionRow = (id: string, name: string, via: "oauth" | "key", usedMinutesAgo: number | null, more?: JsonObject) => JsonObject;
+
 /** On the cloud workspace acme: the Agent connector, as `GET /accounts/v1/connections` answers it. */
-const onCloud = (f: Fixture): Fixture => {
+const onCloud = (f: Fixture, connections?: (row: ConnectionRow) => JsonObject[]): Fixture => {
   f.state = { phase: "live", hub: "https://acme.fleetd.dev", protocol: PROTOCOL };
   f.label = "acme";
   const at = (minutes: number) => new Date(Date.parse(f.now) - minutes * 60_000).toISOString();
@@ -83,7 +85,7 @@ const onCloud = (f: Fixture): Fixture => {
     connector: {
       address: "https://acme.fleetd.dev/mcp",
       canManage: true,
-      connections: [
+      connections: connections?.(row) ?? [
         row("con_claude01", "Claude", "oauth", 3),
         row("con_chatgpt1", "ChatGPT", "oauth", 26 * 60, { access: "read" }),
         row("con_script01", "deploy-script", "key", 4 * 24 * 60, { webhook: { url: "https://ci.example.com/hooks/fleetd", lastError: "Your receiver answered 503." } }),
@@ -121,6 +123,35 @@ const onHosts = (f: Fixture, cafe: JsonObject | undefined): Fixture => {
   });
   return f;
 };
+/** Fifteen connections at once: two accounts of Google and of Notion, custom MCPs in each state, apps and keys. */
+const FIFTEEN: JsonObject[] = [
+  google({}),
+  google({ account: "rivera@example.com" }, { name: "google-2", projects: [STOREFRONT] }),
+  paper,
+  server("notion", { type: "http", url: "https://mcp.notion.com/mcp" }, { oauth: signedIn("https://api.notion.com") }),
+  server("notion-work", { type: "http", url: "https://mcp.notion.com/mcp" }, { oauth: signedIn("https://api.notion.com"), enabled: false }),
+  server("crm", { type: "http", url: "https://crm.example.com/mcp" }, { headers: [{ kind: "vault", name: "Authorization", itemId: id(10), prefix: "Bearer ", label: "crm Authorization" }] }),
+  server("docs", { type: "http", url: "http://docs.internal.example.com:8080/mcp" }),
+  server("files", { type: "stdio", command: "npx", args: ["-y", "@acme/files-mcp", "--root", "/srv/docs"] }, { enabled: false }),
+  server("sentry", { type: "http", url: "https://mcp.sentry.example.com/mcp" }, { testFailed: { at: AT, machineId: "devbox", error: "The server answered 502" } }),
+  tracker,
+];
+/** Forty at once: services at their own addresses, custom MCPs, one that fails, a few off or for some bots alone. */
+const FORTY: JsonObject[] = [
+  ...FIFTEEN.filter((s) => !["crm", "docs", "files", "sentry", "tracker"].some((n) => n === s["name"])),
+  ...[
+    ["airtable", "airtable.com"], ["asana", "asana.com"], ["cloudflare", "cloudflare.com"], ["confluence", "atlassian.com"], ["databricks", "databricks.com"],
+    ["dropbox", "dropbox.com"], ["figma", "figma.com"], ["github", "github.com"], ["grafana", "grafana.com"], ["hubspot", "hubspot.com"],
+    ["intercom", "intercom.com"], ["linear", "linear.app"], ["miro", "miro.com"], ["posthog", "posthog.com"], ["sentry", "sentry.io"],
+    ["shopify", "shopify.com"], ["snowflake", "snowflake.com"], ["stripe", "stripe.com"], ["supabase", "supabase.com"], ["zendesk", "zendesk.com"],
+  ].map(([name = "", site = ""], i) =>
+    server(name, { type: "http", url: `https://mcp.${site}/${name}` }, { oauth: signedIn(`https://${site}`), ...(i % 7 === 3 ? { projects: [STOREFRONT] } : {}), ...(i === 8 ? { enabled: false } : {}), ...(name === "sentry" ? { testFailed: { at: AT, machineId: "devbox", error: "The server answered 502" } } : {}) }),
+  ),
+  ...["billing", "crm", "docs", "files", "metrics", "payroll", "runbooks", "warehouse"].map((name, i) => server(name, { type: "http", url: `http://${name}.internal.example.com:8080/mcp` }, i === 3 ? { enabled: false } : {})),
+  tracker,
+];
+const LONG = "devbox-build-and-preview-server.internal.acme.example.com";
+
 const CAFE: JsonObject = { host: "gitcafe", name: "GitCafe", appId: "app_19cd", keyId: "fleetd-1", slug: "fleetd-acme", createdAt: AT };
 
 export default defineGroup({
@@ -158,6 +189,41 @@ export default defineGroup({
         uninstallUrl: "https://git.cafe/orgs/acme/settings/apps",
         disconnect: { startedAt: AT, stillInstalled: true, machinesHolding: ["laptop"], said: "Uninstall fleetd on GitCafe to finish. laptop is offline and still holds a token, which ends by itself within 15 minutes and is taken out when it returns." },
       }),
+      onCloud(onHosts(connections(typical, "connections-hosts-cloud", "On a fleetd cloud workspace: Origin connected in one click, and GitCafe can be.", { team: [google({})], tailnet: TAILNET_ON, google: OFFERED }), { host: "gitcafe", name: "GitCafe", appId: "gitcafe", state: "setup", createdAt: AT })),
+      onCloud(connections(typical, "connections-none", "A new cloud workspace with nothing connected.", { team: [], tailnet: { status: "off" }, google: OFFERED }), () => []),
+      withGoogle("connections-one", "One connection: Google.", [google({})]).answer("mcp_servers_get", undefined, { global: [google({})], project: [], projects: [], google: OFFERED }).answer("tailnet_get", undefined, { status: "off" }),
+      onCloud(connections(typical, "connections-failed", "A cloud workspace where one key's webhook is refused, beside connections that work.", {
+        team: [google({}), server("cliproxyui", { type: "http", url: `http://${LONG}:8318/v1/mcp` })],
+        tailnet: TAILNET_ON,
+        google: OFFERED,
+      }), (row) => [
+        row("con_script01", "Deploy script", "key", 7 * 24 * 60),
+        row("con_grokbot1", "Grok bot", "key", 5 * 60, { webhook: { url: "https://bots.example.com/fleetd", lastError: "Your receiver answered 401." } }),
+      ]),
+      onCloud(connections(typical, "connections-fifteen", "Fifteen connections, in every state a row has.", { team: FIFTEEN, tailnet: TAILNET_ON, google: OFFERED }), (row) => [
+        row("con_claude01", "Claude", "oauth", 3),
+        row("con_chatgpt1", "ChatGPT", "oauth", 26 * 60, { access: "read" }),
+        row("con_script01", "Deploy script", "key", 4 * 24 * 60),
+        row("con_hermes01", "Hermes", "key", 5 * 60, { webhook: { url: "https://hermes.example.com/fleetd", lastError: "Your receiver answered 401." } }),
+      ]),
+      onCloud(connections(typical, "connections-three", "Three connections: Google, Notion and Claude.", { team: [google({}), server("notion", { type: "http", url: "https://mcp.notion.com/mcp" }, { oauth: signedIn("https://api.notion.com") })], tailnet: { status: "off" }, google: OFFERED }), (row) => [row("con_claude01", "Claude", "oauth", 3)]),
+      onCloud(connections(typical, "connections-forty", "Forty connections.", { team: FORTY, tailnet: TAILNET_ON, google: OFFERED }), (row) => [
+        row("con_claude01", "Claude", "oauth", 3),
+        row("con_chatgpt1", "ChatGPT", "oauth", 26 * 60, { access: "read" }),
+        row("con_script01", "Deploy script", "key", 4 * 24 * 60),
+        row("con_hermes01", "Hermes", "key", 5 * 60, { webhook: { url: "https://hermes.example.com/fleetd", lastError: "Your receiver answered 401." } }),
+        row("con_nightly1", "Nightly report", "key", 9 * 60),
+      ]),
+      onCloud(connections(typical, "connections-long", "Long names and addresses.", {
+        team: [
+          google({ account: "alexandria.montgomery-fitzgerald.engineering.northamerica@example.com" }),
+          google({ account: "alexandria.montgomery-fitzgerald.operations.northamerica@example.com", status: "signed_out", problem: "Google ended this sign-in. Connect it again." }, { name: "google-2" }),
+          server("notion", { type: "http", url: "https://mcp.notion.com/mcp" }, { oauth: signedIn("https://api.notion.com"), projects: [STOREFRONT] }),
+          server("internal-documentation-and-runbooks-search-production", { type: "http", url: `http://${LONG}:8318/v1/organizations/acme/mcp` }, { testFailed: { at: AT, machineId: "devbox", error: "connect ECONNREFUSED 10.0.12.103:8318 after 3 tries, the last one 30 seconds after the first" } }),
+        ],
+        tailnet: TAILNET_ON,
+        google: OFFERED,
+      }), (row) => [row("con_long0001", "Nightly release and changelog publisher for the storefront", "key", 12, { access: "read", webhook: { url: `https://${LONG}/hooks/fleetd`, lastError: "Your receiver answered 401." } })]),
       onCloud(connections(typical, "connections-connector", "On a fleetd cloud workspace: the Agent connector with two apps signed in and a key.", { team: [paper], tailnet: TAILNET_ON })),
     ];
   },

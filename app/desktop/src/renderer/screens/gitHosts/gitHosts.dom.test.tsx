@@ -232,8 +232,8 @@ it("shows everyone the state in the Connections sheet, with nothing to press", a
   apps = [app({ missing: ["repo:contents:write"] }), ORIGIN];
   await render(<ConnectionsSheet onClose={() => undefined} />);
   const row = (id: string) => document.querySelector<HTMLElement>(`[data-git-host='${id}']`);
-  expect(row("gitcafe")?.textContent).toContain("Needs attention");
-  expect(row("origin")?.textContent).toContain("Connected");
+  expect(row("gitcafe")?.querySelector("[role='status']")?.textContent).toContain("GitCafe didn't give fleetd");
+  expect(row("origin")?.querySelector("[role='status']")).toBeNull();
   expect(row("gitcafe")?.querySelector("button")).toBeNull();
 });
 

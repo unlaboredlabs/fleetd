@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
-// The Agent connector in Connections: on a self-hosted workspace the sheet neither shows it nor asks the cloud; on a
-// cloud workspace it shows with its connections, a key made is shown once in its dialog and gone once that closes,
+// What messages the bots, in Connections: on a self-hosted workspace the sheet neither shows it nor asks the cloud; on
+// a cloud workspace it shows each app and key, a key made is shown once in its dialog and gone once that closes,
 // and a member sees the list without the controls.
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -101,7 +101,7 @@ const render = async (cloud: boolean) => {
 };
 
 const button = (name: string) => {
-  const found = [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent.trim() === name);
+  const found = [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent.trim() === name || b.getAttribute("aria-label") === name);
   if (found === undefined) throw new Error(`no button ${name}`);
   return found;
 };
@@ -120,11 +120,11 @@ const type = async (input: HTMLInputElement, text: string) => {
   });
 };
 
-it("shows the Agent connector on a cloud workspace, and a key made only until its dialog closes", async () => {
+it("shows what messages the bots on a cloud workspace, and a key made only until its dialog closes", async () => {
   await render(true);
-  expect(document.querySelector("[aria-label='Agent connector']")).not.toBeNull();
+  expect(document.querySelector("[aria-label='Can message your bots']")).not.toBeNull();
   expect(document.querySelector("[data-connection='con_aaaaaaaa']")?.textContent).toContain("Claude");
-  await click(button("Add"));
+  await click(button("Connect your own agent"));
   expect(document.querySelector("[data-screen='connections.connector']")).not.toBeNull();
   expect(document.querySelector<HTMLInputElement>("input[aria-label='Address']")?.value).toBe("https://acme.fleetd.dev/mcp");
   await click(button("Make a key"));
@@ -144,9 +144,36 @@ it("gives a member the list and the address, without making keys or changing row
   list = { ...list, canManage: false };
   await render(true);
   expect(document.querySelector("button[aria-label='Claude: more']")).toBeNull();
-  await click(button("Open"));
+  await click(button("Connect Claude or ChatGPT"));
   expect(document.querySelector<HTMLInputElement>("input[aria-label='Address']")?.value).toBe("https://acme.fleetd.dev/mcp");
   expect([...document.querySelectorAll("button")].some((b) => b.textContent.trim() === "Make a key")).toBe(false);
+});
+
+it("says what is wrong with a key on its own row, in its place, with the fix one press away and nothing over the list", async () => {
+  const hook = { url: "https://bots.example.com/fleetd", lastDeliveredAt: AT, lastError: "Your receiver answered 401." };
+  const made = (id: string, name: string, webhook: Connection["webhook"]): Connection => ({ id, name, via: "key", access: "send", bots: null, createdAt: AT, lastUsedAt: AT, webhook });
+  list = { ...list, connections: [...list.connections, made("con_bbbbbbbb", "deploy-script", hook), made("con_cccccccc", "nightly", null)] };
+  await render(true);
+  const rows = [...document.querySelectorAll<HTMLElement>("[data-connection]")];
+  expect(rows.map((r) => r.dataset.connection)).toEqual(["con_aaaaaaaa", "con_bbbbbbbb", "con_cccccccc"]);
+  expect(rows.map((r) => r.querySelector("[role='status']")?.textContent ?? null)).toEqual([null, "It isn't getting your bots' replies. Your receiver answered 401.", null]);
+  // The window begins with its title and the list; the trouble is said once, on its row.
+  expect(document.querySelector("[role='alert']")).toBeNull();
+  expect(document.querySelector("[data-screen='connections'] h3")?.textContent).toBe("Can message your bots");
+  expect(document.body.textContent.split("401").length).toBe(2);
+  await click([...(rows[1]?.querySelectorAll("button") ?? [])].find((b) => b.textContent === "Fix") as HTMLButtonElement);
+  expect(document.querySelector<HTMLInputElement>("input[aria-label='Webhook address']")?.value).toBe(hook.url);
+  expect(button("Test")).toBeDefined();
+});
+
+it("goes back from an MCP not saved to the list as it was, on the tile that opened it", async () => {
+  await render(true);
+  const before = document.querySelector("[role='dialog']")?.textContent;
+  await click(button("Add a custom MCP"));
+  await type(document.querySelector<HTMLInputElement>("input[aria-label='Name']") as HTMLInputElement, "docs");
+  await click(button("Back to Connections"));
+  expect(document.querySelector("[role='dialog']")?.textContent).toBe(before);
+  expect(document.activeElement).toBe(button("Add a custom MCP"));
 });
 
 it("batches per-bot MCP server reads into one call on new hubs and falls back on older hubs", async () => {
@@ -217,7 +244,7 @@ it("batches per-bot MCP server reads into one call on new hubs and falls back on
   expect(document.body.textContent).toContain("alpha-tool");
   expect(document.body.textContent).not.toContain("hidden-tool");
   expect(document.body.textContent).not.toContain("Only hidden-bot");
-  expect(document.querySelectorAll("ul[aria-label='Custom MCP'] > li")).toHaveLength(1);
+  expect(document.querySelectorAll("ul[aria-label='Your bots can use'] > li")).toHaveLength(1);
 
   const legacyCalls = await runWith("legacy", true);
   expect(legacyCalls).toEqual([

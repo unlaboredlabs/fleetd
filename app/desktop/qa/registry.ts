@@ -109,8 +109,13 @@ export const fixtures = [
   "showcase-relay",
   // A PR reviewed as one verdict, for the PR page and the chat card (fixtures/reviews).
   "reviews-council",
-  // Connections with two Google accounts, a row each (fixtures/connections).
+  // Connections: two Google accounts, nothing connected, a failure on its row, and many (fixtures/connections).
   "connections-google-two",
+  "connections-none",
+  "connections-failed",
+  "connections-fifteen",
+  // On cloud: Origin connected in one click, GitCafe still to connect in Settings.
+  "connections-hosts-cloud",
 ] as const;
 export type FixtureName = (typeof fixtures)[number];
 
@@ -384,7 +389,7 @@ export const screens: readonly Screen[] = [
       await expect(page.getByRole("combobox", { name: "Workspace" })).toBeFocused();
     },
   },
-  { id: "connections", route: "#/connections", fixtures: ["connections-google-two"] },
+  { id: "connections", route: "#/connections", fixtures: ["connections-google-two", "connections-none", "connections-failed", "connections-fifteen", "connections-hosts-cloud"] },
   { id: "settings.hub.denied", route: "#/settings/hub/people", fixtures: ["admin-member", "cloud-people-member"] },
   // GitCafe and Origin: the guide to connect one, one connected, and one on its way out.
   { id: "settings.hub.gitcafe", route: "#/settings/hub/github", fixtures: ["connections-hosts"], open: async (page) => page.getByRole("button", { name: "Connect GitCafe" }).click() },

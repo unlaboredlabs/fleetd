@@ -1,81 +1,86 @@
-// Connections (D653): one sheet over the app, opened from its button at the sidebar's foot (ConnectionsHost). Its
-// head is the title and what is connected (each one's mark and a count). Then the few named connections, one line
-// each: Paper and Notion (hosted MCP servers the team signs in to once: Connect saves it and opens the service's own
-// sign-in; Add another account saves one more under a name of its own and signs it in, a line per account) and Tailscale (the hub's route to the team's tailnet), and GitCafe and Origin where the workspace has an app there. Then Custom MCP: every other server, the team's and
-// a bot's own, each with its state, Sign in when it wants one, and a menu: Test, Edit, Bots, Disconnect. Add opens the
-// form in the sheet's place (CustomForm.tsx). A custom MCP on the tailnet is reached through Tailscale with nothing
-// else to set. Agents also get their machine's own Claude MCP servers, with no switch for it (W817). What replaced
-// Settings' Integrations, MCP servers and Machines' Network.
+// Connections (D653): one window over the app, opened from its button at the sidebar's foot (ConnectionsHost). The
+// window is the list of what is connected, at its full height, under what it is for: what the bots can use (Google's
+// accounts, Paper, Notion, Tailscale, GitCafe and Origin where the workspace has an app there, any other MCP server,
+// the team's and a bot's own) and what can message them (AgentConnector.tsx, a cloud workspace's). A row that works
+// says nothing; one that doesn't says why in its place, with the fix beside it (stand.ts). Once the list is long it has
+// a search field, which finds what there is to add too. Add, beside the title, opens everything there is to connect as
+// its own page (Add.tsx), which is the window itself while nothing is connected. A row opens its own page in the list's
+// place, Back returning to the row, the search and the scroll; so do the forms. Agents also get their machine's own
+// Claude MCP servers, with no switch for it (W817).
 import { Dialog as D } from "radix-ui";
-import { ArrowLeft, Ellipsis, LockKeyhole, Plus, X } from "lucide-react";
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import type { HostApp, McpServer, McpServerSetOutput, ProjectRef, TailnetState } from "../../../shared/contracts";
-import type { McpServerRequest } from "../../../shared/ipc";
-import { CallError } from "../../src/data/queries";
-import { useData, useDataLayer, useHub, useToolQueries, useToolQuery } from "../../src/data/react";
-import { Button, cx, Dialog, Field, Input, Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuSeparator, MenuSub, MenuTrigger, Switch, Toggle, Tooltip } from "../../ui";
+import { ArrowLeft, LockKeyhole, Plus, X } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import type { McpServer } from "../../../shared/contracts";
+import { useHub, useToolQueries, useToolQuery } from "../../src/data/react";
+import { Button } from "../../ui";
 import { useSettledAdministers } from "../admin/role";
-import { cardOf, wordOfCard } from "../gitHosts/model";
 import { useHostApps } from "../gitHosts/useHostApps";
-import { errorText, useHubCall, useLive, useRefetch } from "../settings/hub";
-import { accountLabel, accountsOf, accountState, NAMED, nameFor, namedInput, turnOnInput, type Named } from "../settings/namedServers";
+import { errorText, useLive } from "../settings/hub";
 import { ListDetail } from "../settings/ListDetail";
-import { SettingsSection, useProjects } from "../settings/parts";
-import { useTailnet, type Tailnet } from "../settings/Tailscale";
-import { canConnect, lineOf, MACHINES_URL, waiting, wordOf } from "../settings/tailscaleModel";
-import { ConnectorGroup, ConnectorView, connectorShown, useConnector } from "./AgentConnector";
+import { accountsOf, NAMED, namedOf, type Named } from "../settings/namedServers";
+import { SettingsSection } from "../settings/parts";
+import { useTailnet } from "../settings/Tailscale";
+import { AddPage, MESSAGES, More, USES, useAddables } from "./Add";
+import { AgentStep, AppDialogs, appMark, AppPage, AppRow, AppsStep, connectorShown, useConnector, type AppDialog } from "./AgentConnector";
 import { CustomForm } from "./CustomForm";
-import { CONNECT_STEP, GOOGLE_APPS, googleRow, googleTestLine, googleWord, listed } from "./google";
+import { AnotherAccount, Disconnect, TailscaleOff } from "./dialogs";
+import { found, nextAt, type Findable } from "./find";
+import { CONNECT_STEP, GOOGLE_APPS } from "./google";
 import { GoogleConnect } from "./GoogleConnect";
+import { GoogleMark, TailscaleMark } from "./marks";
+import { customOf, googleRows, googlesOf } from "./model";
+import { Find, Row, type Act } from "./rows";
+import { HostAppRow, nameOfServer, ServerPage, ServerRow, TailscalePage, TailscaleRow, type ServersAt } from "./servers";
+import { SignInDialog } from "./SignIn";
 import { hostOfHttps, useSignIns } from "./SignInAddress";
-import { GoogleMark, Mark, Monogram, TailscaleMark } from "./marks";
-import {
-  botsText,
-  connectedOf,
-  countText,
-  customOf,
-  failedLine,
-  googleLabel,
-  googleRows,
-  googlesOf,
-  isTailnetHost,
-  serverNameProblem,
-  needsSignIn,
-  onForBots,
-  onlyText,
-  stateOf,
-  testLine,
-  toggleBot,
-  urlOf,
-  whereOf,
-  withBots,
-  withEnabled,
-  type StripItem,
-  type Tested,
-} from "./model";
-import { Problem, SignInDialog, words } from "./SignIn";
-import { requestOf } from "./signInModel";
+import { rowKey, useBots, useTests, type Bot } from "./work";
 import c from "./connections.module.css";
 
-const noInput = {};
 const allProjectsInput = { allProjects: true };
-const open = (url: string): void => void window.fleetd.openExternal(url);
+/** The list shows whole, once every read of it is in, so no row arrives over another; one that hangs is not waited on. */
+const WHOLE_MS = 1_500;
 
-type View = { kind: "list" } | { kind: "add" } | { kind: "edit"; server: McpServer } | { kind: "connector" } | { kind: "google"; server: string | undefined };
-type Dialogs =
-  | { kind: "signin"; server: McpServer; named?: Named | undefined; label?: string }
-  | { kind: "another"; entry: Named }
-  | { kind: "disconnect"; server: McpServer; label: string }
-  | { kind: "tailscale-off"; state: TailnetState };
+type View =
+  | { readonly kind: "list" }
+  | { readonly kind: "add" }
+  | { readonly kind: "custom"; readonly from: View }
+  | { readonly kind: "server"; readonly key: string }
+  | { readonly kind: "tailscale" }
+  | { readonly kind: "app"; readonly id: string }
+  | { readonly kind: "apps" | "agent"; readonly from: View }
+  /** Google's step: the account it signs in again, or none to add one; `from`: where it was opened. */
+  | { readonly kind: "google"; readonly server: string | undefined; readonly from: View };
+const LIST: View = { kind: "list" };
+/** From this many rows on, the list has a search field. */
+const LONG = 9;
+/** Up to this many, what else there is to connect fills the window under it. */
+const SHORT = 2;
 
-interface Bot extends ProjectRef {
-  readonly title: string;
+/** Where a list was left: its scroll, and the control that was pressed. */
+interface Spot {
+  readonly top: number;
+  readonly key: string;
+  readonly act: Act;
 }
 
-/** The bots a server may be given: every bot on the hub that isn't archived, by name. */
-function useBots(): Bot[] {
-  const projects = useProjects();
-  return (projects ?? []).filter((p) => p.archivedAt === undefined).map((p) => ({ machineId: p.machineId, projectId: p.projectId, title: p.title }));
+/** A row of the list, and what a search finds it by. */
+interface Entry extends Findable {
+  readonly group: typeof USES | typeof MESSAGES;
+  readonly node: ReactNode;
+}
+
+type Dialogs =
+  | { readonly kind: "signin"; readonly server: McpServer; readonly named?: Named | undefined; readonly label?: string }
+  | { readonly kind: "another"; readonly entry: Named }
+  | { readonly kind: "disconnect"; readonly server: McpServer; readonly label: string }
+  | { readonly kind: "tailscale-off" };
+
+/** A page in the list's place. */
+interface Page {
+  readonly title: string;
+  readonly mark?: ReactNode;
+  readonly screen: string;
+  readonly body: ReactNode;
 }
 
 /** Fallback for hubs that predate `allProjects`: read each bot's own servers individually. */
@@ -87,48 +92,20 @@ function useFallbackOwn(bots: ReadonlyArray<Bot>, needed: boolean): McpServer[] 
   return reads.flatMap((r) => r.data?.project ?? []);
 }
 
-/** A machine's name, for where a Test ran. */
-const useMachineName = () => {
-  const machines = useData((d) => d.machines);
-  return (id: string) => machines[id]?.name ?? id;
-};
-
-/** Saves through main (which seals nothing here: values are plain, kept or vault items) and reads again. */
-function useSave() {
-  const { hub } = useDataLayer();
-  const refetch = useRefetch();
-  return async (request: McpServerRequest): Promise<McpServer> => {
-    const out = await window.fleetd.secret.mcpServer(hub, request);
-    if (!out.ok) throw new CallError(out.error);
-    refetch(["mcp_servers_get", "setup_list"]);
-    return (out.output as McpServerSetOutput).server;
-  };
-}
-
-const rowKey = ({ scope, name }: McpServer) => `${scope.kind === "global" ? "" : `${scope.machineId}/${scope.projectId}`}:${name}`;
-
-/** Tests a saved server, its outcome kept by name for its row. */
-function useTests() {
-  const hubCall = useHubCall();
-  const refetch = useRefetch();
-  const [tests, setTests] = useState<Readonly<Record<string, Tested | "testing">>>({});
-  const run = async (server: McpServer): Promise<Tested> => {
-    setTests((t) => ({ ...t, [rowKey(server)]: "testing" }));
-    const tested = await hubCall("mcp_server_test", { scope: server.scope, name: server.name }).then(
-      (out): Tested => ({ machineId: out.machineId, result: out.result }),
-      (e: unknown): Tested => ({ error: errorText(e) }),
-    );
-    setTests((t) => ({ ...t, [rowKey(server)]: tested }));
-    // The hub keeps a Test that failed, and drops it once one passes: the list reads the server as it is now.
-    refetch(["mcp_servers_get"]);
-    return tested;
-  };
-  return { of: (s: McpServer) => tests[rowKey(s)], run };
+/** Whether everything the list holds has been read, or has had its time. */
+function useWhole(read: boolean): boolean {
+  const [late, setLate] = useState(false);
+  useEffect(() => {
+    if (read) return;
+    const t = setTimeout(() => setLate(true), WHOLE_MS);
+    return () => clearTimeout(t);
+  }, [read]);
+  return read || late;
 }
 
 /**
  * `inline`: the same list as a page's part (Settings › Workspace › Connections), in the page's column under its own
- * head, a form or the Agent connector opening in the list's place with the way back above it; else the sheet over the app.
+ * head, a page opening in the list's place with the way back above it; else the window over the app.
  */
 export function ConnectionsSheet({ onClose, inline = false }: { onClose: () => void; inline?: boolean }) {
   const live = useLive();
@@ -146,133 +123,279 @@ export function ConnectionsSheet({ onClose, inline = false }: { onClose: () => v
   const tailnet = useTailnet();
   const signIns = useSignIns();
   const hostApps = useHostApps() ?? [];
-  const [view, setView] = useState<View>({ kind: "list" });
+  const connector = useConnector(live);
+  const tests = useTests();
+  const [view, setView] = useState<View>(LIST);
   const [dialog, setDialog] = useState<Dialogs | null>(null);
-  // Google's step takes the list's place: back from it, the list is where it was, on the button of the row left.
-  const listBody = useRef<HTMLDivElement>(null);
-  const leftAt = useRef<{ top: number; row: string | undefined } | null>(null);
-  const toList = () => setView({ kind: "list" });
-  const toGoogle = (row: McpServer | undefined, server: string | undefined) => {
-    leftAt.current = { top: listBody.current?.scrollTop ?? 0, row: row?.name };
-    setView({ kind: "google", server });
+  const [appDialog, setAppDialog] = useState<AppDialog | null>(null);
+  const sheet = useRef<HTMLDivElement>(null);
+  const [query, setQuery] = useState("");
+  const [adding, setAdding] = useState("");
+  // A page takes the list's place at the list's own height; back from it, the list (or Add's page) is where it was, on
+  // what was pressed, its search kept.
+  const spots = useRef<{ list?: Spot | undefined; add?: Spot | undefined }>({});
+  const [height, setHeight] = useState<number>();
+  const bodyOf = () => sheet.current?.querySelector<HTMLElement>("[data-body]") ?? null;
+  const leave = (spot: Omit<Spot, "top">) => {
+    if (view.kind === "list" || view.kind === "add") spots.current[view.kind] = { top: bodyOf()?.scrollTop ?? 0, ...spot };
+    if (view.kind === "list") setHeight(sheet.current?.offsetHeight);
+  };
+  const go = (to: View, key: string, act: Act) => {
+    leave({ key, act });
+    setView(to);
   };
   useLayoutEffect(() => {
-    const el = listBody.current;
-    if (view.kind !== "list" || leftAt.current === null || el === null) return;
-    const { top, row } = leftAt.current;
-    el.scrollTop = top;
-    leftAt.current = null;
-    const rows = [...el.querySelectorAll<HTMLElement>('[data-named="google"]')];
-    (rows.find((r) => r.dataset["account"] === row) ?? rows[0])?.querySelector("button")?.focus({ preventScroll: true });
-  }, [view.kind]);
-  const tests = useTests();
-  const connector = useConnector(live);
+    if (inline) return;
+    const root = sheet.current;
+    const from = view.kind === "list" || view.kind === "add" ? spots.current[view.kind] : undefined;
+    if (root === null) return;
+    if (from === undefined) {
+      // The window has the keys, unless a field of it took them.
+      if (!root.contains(document.activeElement)) root.focus({ preventScroll: true });
+      return;
+    }
+    if (view.kind === "list") spots.current = {};
+    else if (view.kind === "add") spots.current = { ...spots.current, add: undefined };
+    const body = bodyOf();
+    if (body !== null) body.scrollTop = from.top;
+    const at = root.querySelector(`[data-key="${CSS.escape(from.key)}"]`) ?? root.querySelector("[data-key]");
+    (at?.querySelector<HTMLElement>(`[data-act="${from.act}"]`) ?? at?.querySelector<HTMLElement>("[data-act]"))?.focus({ preventScroll: true });
+  }, [view.kind, inline]);
+
+  const arrived = useRef<string | null>(null);
+  useEffect(() => {
+    if (arrived.current === null || view.kind !== "list") return;
+    const row = sheet.current?.querySelector(`li[data-key="${CSS.escape(arrived.current)}"]`);
+    if (row == null) return;
+    arrived.current = null;
+    row.scrollIntoView({ block: "nearest" });
+  }, [read.data, tailnet.state, view.kind]);
+
   const team = read.data?.global ?? [];
   const google = read.data?.google;
-  const googles = googleRows(team);
-  const strip = connectedOf(team, own, tailnet.state);
-  const custom = customOf(team, own);
-  const taken = [...team, ...own].map((s) => s.name);
-  const form = view.kind === "add" || view.kind === "edit";
-  // The Agent connector opened in the sheet's place, while the workspace answers it (a cloud workspace's only).
-  const opened = view.kind === "connector" ? (connector.data ?? null) : null;
-  const detail = form ? (
-    <CustomForm
-      key={view.kind === "edit" ? view.server.name : "add"}
-      editing={view.kind === "edit" ? view.server : null}
-      taken={taken}
-      bots={bots}
-      tailnet={tailnet}
-      admin={admin}
-      onDone={() => setView({ kind: "list" })}
-    />
-  ) : opened !== null ? (
-    <ConnectorView list={opened} />
-  ) : view.kind === "google" ? (
-    <GoogleConnect rows={googlesOf(team)} server={view.server} several={google?.several} needsKey={google?.needsKey === true} admin={admin} onClose={toList} />
-  ) : null;
-  const title = view.kind === "add" ? "Custom MCP" : view.kind === "edit" ? view.server.name : opened !== null ? "Agent connector" : view.kind === "google" ? CONNECT_STEP.title : "Connections";
-  const screen = form ? "form" : opened !== null ? "connector" : view.kind === "google" ? "google" : null;
   // Stop waiting closes the dialog. The browser can still finish, so leave the hub's pending sign-in alone.
   const waitingFor = dialog?.kind === "signin" ? rowKey(dialog.server) : null;
   const forRow = (server: McpServer): McpServer =>
-    server.oauth?.signingIn && rowKey(server) !== waitingFor ? { ...server, oauth: { ...server.oauth, signingIn: false } } : server;
-  const list = (
-    <div ref={listBody} className={c.body}>
-      {inline ? (
-        <div className={c.label}>
-          <h3 className={c.labelText}>Apps</h3>
-        </div>
-      ) : null}
-      <ul className={c.group} aria-label="Connections">
-        {(googles.length === 0 && google?.available === true ? [undefined] : googles).map((server, i) => (
-          <GoogleRow
-            key={i === 0 ? "google" : `google:${server?.name ?? ""}`}
-            server={server && view.kind !== "google" ? forRow(server) : server}
-            label={server === undefined ? "Google" : googleLabel(server, team)}
-            several={google?.several === true}
-            bots={bots}
-            tests={tests}
-            onConnect={toGoogle}
-            onDialog={setDialog}
-          />
-        ))}
-        {NAMED.map((entry) => {
-          const accounts = accountsOf(entry, team);
-          if (accounts.length === 0) return <NamedRow key={entry.id} entry={entry} team={team} bots={bots} tests={tests} onDialog={setDialog} />;
-          // The first account keeps the entry's own key: the row that ran Connect stays the same row.
-          return accounts.map((server, i) => (
-            <NamedRow key={i === 0 ? entry.id : `${entry.id}:${server.name}`} entry={entry} server={forRow(server)} team={team} bots={bots} tests={tests} onDialog={setDialog} />
-          ));
-        })}
-        {tailnet.state === undefined ? null : <TailscaleRow state={tailnet.state} tailnet={tailnet} admin={admin} onDisconnect={(state) => setDialog({ kind: "tailscale-off", state })} />}
-        {inline ? null : hostApps.map((app) => <HostAppRow key={app.host} app={app} />)}
-      </ul>
-      <div className={c.label}>
-        <h3 className={c.labelText}>Custom MCP</h3>
-        {custom.length === 0 ? null : (
-          <Button variant="ghost" iconOnly aria-label="Add a custom MCP" title="Add a custom MCP" className={c.add} onClick={() => setView({ kind: "add" })}>
-            <Plus aria-hidden />
-          </Button>
-        )}
-      </div>
-      <ul className={c.group} aria-label="Custom MCP">
-        {custom.length === 0 ? (
-          <li className={c.row}>
-            <button type="button" className={c.addRow} onClick={() => setView({ kind: "add" })}>
-              <span className={cx(c.tile, c.tileAdd)} aria-hidden>
-                <Plus />
-              </span>
-              <span className={c.name}>Add a custom MCP</span>
-            </button>
-          </li>
-        ) : (
-          custom.map((server) => (
-            <CustomRow
-              key={rowKey(server)}
-              server={forRow(server)}
-              bots={bots}
-              tests={tests}
-              tailnet={tailnet.state}
-              onEdit={() => setView({ kind: "edit", server })}
-              onDialog={setDialog}
-            />
-          ))
-        )}
-      </ul>
-      {connectorShown(hub) ? <ConnectorGroup inline={inline} read={connector} bots={bots} onOpen={() => setView({ kind: "connector" })} /> : null}
-      {admin && signIns.state !== undefined ? (
-        <>
-          <div className={c.label}>
-            <h3 className={c.labelText}>Signing in</h3>
-          </div>
-          <ul className={c.group} aria-label="Signing in">
-            <SignInRow inline={inline} signIns={signIns} />
-          </ul>
-        </>
-      ) : null}
-    </div>
+    server.oauth?.signingIn === true && rowKey(server) !== waitingFor && view.kind !== "google" ? { ...server, oauth: { ...server.oauth, signingIn: false } } : server;
+  const googles = googleRows(team).filter((s) => s.oauth?.signedInAt !== undefined);
+  const custom = customOf(team, own);
+  const taken = [...team, ...own].map((s) => s.name);
+  const state = tailnet.state;
+  const tailscaleOn = state !== undefined && state.status !== "off";
+  const apps = connector.data?.connections ?? [];
+  const manage = connector.data?.canManage === true;
+
+  const at: ServersAt = {
+    team,
+    bots,
+    tests,
+    tailnet,
+    admin,
+    several: google?.several === true,
+    onOpen: (server, act) => go({ kind: "server", key: rowKey(server) }, rowKey(server), act),
+    onSignIn: (server, act) => {
+      if (server.provider !== undefined) return go({ kind: "google", server: server.oauth?.signedInAt === undefined ? undefined : server.name, from: view }, rowKey(server), act);
+      const named = server.scope.kind === "global" ? namedOf(server) : undefined;
+      setDialog({ kind: "signin", server, named, ...(named === undefined ? {} : { label: nameOfServer(server, team).label }) });
+    },
+    onAnother: (server, act) => {
+      const entry = namedOf(server);
+      if (server.provider !== undefined) go({ kind: "google", server: google?.several === true ? undefined : server.name, from: view }, rowKey(server), act);
+      else if (entry !== undefined) setDialog({ kind: "another", entry });
+    },
+    onDisconnect: (server, label) => setDialog({ kind: "disconnect", server, label }),
+  };
+
+  const back = () => setView((v) => (v.kind === "google" || v.kind === "custom" || v.kind === "apps" || v.kind === "agent" ? v.from : LIST));
+  // Something new is in the list: there, its row in sight once it is read.
+  const added = (key: string) => {
+    arrived.current = key;
+    if (view.kind === "add") spots.current.list = { top: spots.current.list?.top ?? 0, key, act: "open" };
+    setView(LIST);
+  };
+  const pageOf = (): Page | null => {
+    switch (view.kind) {
+      case "list":
+        return null;
+      case "add":
+        return { title: "Add a connection", screen: "add", body: <AddPage items={addables.items} problem={addables.problem} query={adding} alone={false} /> };
+      case "custom":
+        return { title: "Add a custom MCP", screen: "form", body: form(null, taken, bots) };
+      case "google":
+        return {
+          title: CONNECT_STEP.title,
+          mark: <GoogleMark />,
+          screen: "google",
+          body: <GoogleConnect rows={googlesOf(team)} server={view.server} several={google?.several} needsKey={google?.needsKey === true} admin={admin} onClose={back} />,
+        };
+      case "apps":
+      case "agent":
+        if (connector.data === undefined) return null;
+        return view.kind === "apps"
+          ? { title: "Connect Claude or ChatGPT", screen: "connector", body: <AppsStep list={connector.data} /> }
+          : { title: "Connect your own agent", screen: "connector", body: <AgentStep list={connector.data} /> };
+      case "app": {
+        const connection = apps.find((x) => x.id === view.id);
+        if (connection === undefined) return null;
+        return { title: connection.name, mark: appMark(connection), screen: "item", body: <AppPage connection={connection} bots={bots} manage={manage} onDialog={setAppDialog} /> };
+      }
+      case "tailscale":
+        return state?.status !== "connected"
+          ? null
+          : { title: "Tailscale", mark: <TailscaleMark />, screen: "item", body: <TailscalePage state={state} tailnet={tailnet} admin={admin} onDisconnect={() => setDialog({ kind: "tailscale-off" })} /> };
+      case "server": {
+        const server = [...team, ...own].find((s) => rowKey(s) === view.key);
+        if (server === undefined) return null;
+        const { name, mark } = nameOfServer(server, team);
+        const plain = server.provider === undefined && (server.scope.kind === "project" || namedOf(server) === undefined);
+        return plain ? { title: name, mark, screen: "form", body: form(server, taken, bots) } : { title: name, mark, screen: "item", body: <ServerPage server={forRow(server)} at={at} /> };
+      }
+    }
+  };
+  const form = (editing: McpServer | null, names: ReadonlyArray<string>, to: ReadonlyArray<Bot>) => (
+    <CustomForm key={editing === null ? "add" : rowKey(editing)} editing={editing} taken={names} bots={to} tailnet={tailnet} admin={admin} onDone={back} />
   );
+  const reading = live && (read.isPending || !tailnet.settled || (connectorShown(hub) && connector.isPending && connector.failureCount === 0));
+  const whole = useWhole(!reading);
+  const addables = useAddables({
+    team,
+    google: google?.available !== true ? "no" : googles.length === 0 ? "first" : google.several === true ? "another" : "no",
+    tailnet,
+    admin,
+    connector: connector.data === undefined ? null : { manage },
+    onGoogle: () => go({ kind: "google", server: undefined, from: view }, "add:google", "add"),
+    onSaved: (server, named) => {
+      added(rowKey(server));
+      setDialog({ kind: "signin", server, named });
+    },
+    onAnother: (entry) => setDialog({ kind: "another", entry }),
+    onTailscale: () => added("tailscale"),
+    onCustom: () => go({ kind: "custom", from: view }, "add:custom", "add"),
+    onApps: () => go({ kind: "apps", from: view }, "add:apps", "add"),
+    onAgent: () => go({ kind: "agent", from: view }, "add:agent", "add"),
+  });
+  const page = pageOf();
+  // What it showed is gone (disconnected here or elsewhere): back to the list.
+  if (view.kind !== "list" && page === null) setView(LIST);
+
+  const serverEntry = (server: McpServer): Entry => {
+    const { name, account } = nameOfServer(server, team);
+    return { group: USES, words: [name, account, server.name, server.provider === undefined ? undefined : GOOGLE_APPS], node: <ServerRow key={rowKey(server)} server={forRow(server)} at={at} /> };
+  };
+  const entries: Entry[] = [
+    ...googles.map(serverEntry),
+    ...NAMED.flatMap((entry) => accountsOf(entry, team)).map(serverEntry),
+    ...(state === undefined || !tailscaleOn
+      ? []
+      : [
+          {
+            group: USES,
+            words: ["Tailscale", state.tailnet],
+            node: <TailscaleRow key="tailscale" state={state} tailnet={tailnet} admin={admin} onOpen={() => go({ kind: "tailscale" }, "tailscale", "open")} onDisconnect={() => setDialog({ kind: "tailscale-off" })} />,
+          } as const,
+        ]),
+    ...(inline ? [] : hostApps.map((app): Entry => ({ group: USES, words: [app.name, app.account], node: <HostAppRow key={app.host} app={app} /> }))),
+    ...custom.map(serverEntry),
+    ...(connector.error !== null && connectorShown(hub)
+      ? [
+          {
+            group: MESSAGES,
+            words: [],
+            node: <Row key="connector" id="connector" mark={null} name="Couldn't read this list" trouble={{ text: connector.error.message, tone: "danger" }} fix={{ label: "Try again", busy: connector.isFetching, onClick: () => void connector.refetch() }} />,
+          } as const,
+        ]
+      : apps.map(
+          (connection): Entry => ({
+            group: MESSAGES,
+            words: [connection.name],
+            node: <AppRow key={connection.id} connection={connection} bots={bots} manage={manage} onOpen={() => go({ kind: "app", id: connection.id }, connection.id, "open")} onDialog={setAppDialog} />,
+          }),
+        )),
+  ];
+  const ready = read.data !== undefined && whole;
+  const alone = ready && entries.length === 0;
+  const searches = entries.length >= LONG;
+  const typed = searches ? query.trim() : "";
+  const shown = found(entries, typed);
+  // A search of the list goes on in what there is to add; what is in neither is added by its address.
+  const hits = found(addables.items, typed);
+  const toAdd = hits.length > 0 || shown.length > 0 ? hits : addables.items.filter((i) => i.id === "custom");
+  // Settings' own page alone says where services send a sign-in back.
+  const returns =
+    inline && admin && signIns.state !== undefined ? (
+      <Section title="When a service asks you to sign in">
+        <SignInRow signIns={signIns} />
+      </Section>
+    ) : null;
+  const openAdd = () => {
+    setAdding("");
+    go({ kind: "add" }, "add", "add");
+  };
+  // The window keeps its height while a search shortens what it shows.
+  const search = (to: string, was: string, set: (query: string) => void) => {
+    if (was === "" && view.kind !== "add") setHeight(sheet.current?.offsetHeight);
+    set(to);
+  };
+  // The one field of the window's head: the list's, or what there is to add's.
+  const adds = view.kind === "add" || (alone && addables.items.length > LONG);
+  const field =
+    adds ? (
+      <Find key="add" label="Search services" value={adding} onChange={(q) => search(q, adding, setAdding)} focus={view.kind === "add"} inline={inline} />
+    ) : ready && searches && view.kind === "list" ? (
+      <Find key="list" label="Search connections" value={query} onChange={(q) => search(q, query, setQuery)} focus={!inline} inline={inline} />
+    ) : null;
+  const addButton =
+    ready && !alone && view.kind === "list" ? (
+      <span className={c.addButton} data-key="add">
+        <Button data-act="add" icon={<Plus aria-hidden />} onClick={openAdd}>
+          Add
+        </Button>
+      </span>
+    ) : null;
+  const list =
+    read.data === undefined ? (
+      <Unread error={read.error} live={live} onRetry={() => void read.refetch()} />
+    ) : !whole ? (
+      <div className={c.body} />
+    ) : alone ? (
+      <>
+        <AddPage items={addables.items} problem={addables.problem} query={adds ? adding : ""} alone />
+        {returns}
+      </>
+    ) : (
+      <div className={`${c.body} ${c.list}`} data-body="">
+        {shown.length > 0 ? null : (
+          <p className={c.nothing} role="status">
+            Nothing connected is called “{typed}”.
+          </p>
+        )}
+        {[USES, MESSAGES].map((group) => {
+          const rows = shown.filter((e) => e.group === group);
+          return rows.length === 0 ? null : (
+            <Section key={group} title={group} aside={inline && rows[0] === shown[0] ? addButton : null}>
+              {rows.map((e) => e.node)}
+            </Section>
+          );
+        })}
+        {typed !== "" ? <More title="Add" items={toAdd} /> : entries.length > SHORT ? null : <More title="More to connect" items={addables.items.filter((i) => i.again !== true).slice(0, 6)} />}
+        {returns}
+      </div>
+    );
+  // From the search field or a row, ↑ and ↓ go to the nearest row; Enter in the field presses the first.
+  const onKeys = (e: KeyboardEvent<HTMLElement>) => {
+    const target = e.target as HTMLElement;
+    const typing = target.matches("input[type='search']");
+    const root = e.currentTarget;
+    if (!typing && !target.matches("[data-act='open'], [data-act='add']")) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const next = nextAt(root, target.closest("li") ?? target, e.key === "ArrowDown");
+      (next ?? (e.key === "ArrowUp" ? root.querySelector<HTMLElement>("input[type='search']") : null))?.focus();
+    } else if (e.key === "Enter" && typing && (target as HTMLInputElement).value.trim() !== "") {
+      e.preventDefault();
+      root.querySelector<HTMLElement>("[data-body] :is([data-act='open'], [data-act='add'])")?.click();
+    }
+  };
   const dialogs = (
     <>
       {dialog?.kind === "signin" ? (
@@ -282,54 +405,83 @@ export function ConnectionsSheet({ onClose, inline = false }: { onClose: () => v
         <AnotherAccount entry={dialog.entry} taken={taken} onClose={() => setDialog(null)} onSaved={(server) => setDialog({ kind: "signin", server, named: dialog.entry, label: server.name })} />
       ) : null}
       {dialog?.kind === "disconnect" ? <Disconnect server={dialog.server} label={dialog.label} onClose={() => setDialog(null)} /> : null}
-      {dialog?.kind === "tailscale-off" ? <TailscaleOff state={dialog.state} tailnet={tailnet} onClose={() => setDialog(null)} /> : null}
+      {dialog?.kind === "tailscale-off" && state !== undefined ? <TailscaleOff state={state} tailnet={tailnet} onClose={() => setDialog(null)} /> : null}
+      <AppDialogs dialog={appDialog} onClose={() => setAppDialog(null)} />
     </>
   );
-  // On the page, a form or the Agent connector is its own page in the list's place (ListDetail.tsx), with the way back.
+  // On Settings' page, an item or a form is its own page in the list's place (ListDetail.tsx), with the way back.
   if (inline)
     return (
       <div className={c.inline} data-screen="settings.hub.connections">
+        {view.kind === "list" ? field : null}
         {list}
         <ListDetail
           back="Connections"
-          onBack={() => setView({ kind: "list" })}
-          detail={detail === null ? null : { title, ...(view.kind === "google" ? { icon: <GoogleMark large /> } : {}), screen: `settings.hub.connections.${screen ?? "form"}`, children: <SettingsSection title={form ? "Server" : view.kind === "google" ? undefined : "Connections"} bare><div className={c.inline}>{detail}</div></SettingsSection> }}
+          onBack={back}
+          detail={
+            page === null
+              ? null
+              : {
+                  title: page.title,
+                  ...(page.mark === undefined ? {} : { icon: page.mark }),
+                  screen: `settings.hub.connections.${page.screen}`,
+                  children: (
+                    <SettingsSection bare>
+                      <div className={c.inline}>
+                        {view.kind === "add" ? field : null}
+                        {page.body}
+                      </div>
+                    </SettingsSection>
+                  ),
+                }
+          }
         />
         {dialogs}
       </div>
     );
   return (
-    <D.Root open onOpenChange={(o) => !o && dialog === null && onClose()}>
+    <D.Root open onOpenChange={(o) => !o && dialog === null && appDialog === null && onClose()}>
       <D.Portal>
         <D.Overlay className={c.scrim} />
-        <D.Content className={c.sheet} {...(screen !== null ? { "data-screen": `connections.${screen}` } : read.data === undefined ? {} : { "data-screen": "connections" })} aria-describedby={undefined}
-          // The sheet itself takes focus as it opens, not its × (a ring on it at rest): Tab goes on from there.
+        <D.Content
+          ref={sheet}
+          className={c.sheet}
+          style={page === null && (adds ? adding : query) === "" ? undefined : { minHeight: height }}
+          {...(page !== null ? { "data-screen": `connections.${page.screen}` } : read.data === undefined || !whole ? {} : { "data-screen": "connections" })}
+          aria-describedby={undefined}
+          // The window itself takes focus as it opens, not its × (a ring on it at rest): Tab goes on from there.
           onOpenAutoFocus={(e) => {
             e.preventDefault();
             (e.currentTarget as HTMLElement).focus();
           }}
+          onKeyDown={onKeys}
           onEscapeKeyDown={(e) => {
-            if (view.kind !== "google") return;
+            if (field !== null && document.activeElement?.matches("input[type='search']") === true && (adds ? adding : query) !== "") {
+              e.preventDefault();
+              return adds ? setAdding("") : setQuery("");
+            }
+            if (page === null) return;
             e.preventDefault();
-            toList();
+            back();
           }}
         >
           <header className={c.head}>
-            {detail !== null ? (
-              <Button variant="quiet" iconOnly aria-label="Back to Connections" className={c.back} onClick={() => setView({ kind: "list" })}>
+            {page === null ? null : (
+              <Button variant="quiet" iconOnly aria-label={"from" in view && view.from.kind === "add" ? "Back to what you can add" : "Back to Connections"} title="Back" className={c.back} onClick={back}>
                 <ArrowLeft aria-hidden />
               </Button>
-            ) : null}
-            {view.kind === "google" ? <GoogleMark large /> : null}
-            <D.Title className={c.title}>{title}</D.Title>
-            {detail !== null ? null : <Strip items={strip} />}
+            )}
+            {page?.mark === undefined ? null : <span className={c.lead}>{page.mark}</span>}
+            <D.Title className={c.title}>{page?.title ?? "Connections"}</D.Title>
+            {field}
+            {addButton}
             <D.Close asChild>
-              <Button variant="quiet" iconOnly aria-label="Close" className={c.close}>
+              <Button variant="quiet" iconOnly aria-label="Close" title="Close" className={c.close}>
                 <X aria-hidden />
               </Button>
             </D.Close>
           </header>
-          {detail ?? list}
+          {page?.body ?? list}
           {dialogs}
         </D.Content>
       </D.Portal>
@@ -337,611 +489,59 @@ export function ConnectionsSheet({ onClose, inline = false }: { onClose: () => v
   );
 }
 
-/** What is connected, at the head's end: each one's mark, overlapping, and how many. Nothing while nothing is. */
-function Strip({ items }: { items: ReadonlyArray<StripItem> }) {
-  const text = countText(items.length);
-  if (text === null) return null;
-  const shown = items.slice(0, 4);
+function Section({ title, aside = null, children }: { title: string; aside?: ReactNode; children: ReactNode }) {
   return (
-    <Tooltip content={items.map((i) => i.label).join(", ")}>
-      <div className={c.strip} role="status" aria-label={`${text}: ${items.map((i) => i.label).join(", ")}`} data-connected={items.length}>
-        <span className={c.stack3}>
-          {shown.map((i) => (
-            <span key={i.key} className={c.chip}>
-              {i.google === true ? <GoogleMark /> : i.named !== undefined ? <Mark entry={i.named} /> : i.tailscale === true ? <TailscaleMark /> : <Monogram name={i.label} />}
-            </span>
-          ))}
-        </span>
-        <span className={c.count}>{text}</span>
-      </div>
-    </Tooltip>
+    <section className={c.group}>
+      {aside}
+      <h3 className={c.section}>{title}</h3>
+      <ul className={c.rows} aria-label={title}>
+        {children}
+      </ul>
+    </section>
   );
 }
 
-/** A row's frame: its tile, its name, a line under for what the person needs now, and at its end its state with its
- * controls. Tile, words and end are each centred on the row, so a row of one line and one of two line up alike. */
-function Row(props: {
-  tile: ReactNode;
-  name: string;
-  hint?: string | undefined;
-  where?: ReactNode;
-  word?: { text: string; tone: "quiet" | "success" | "warning" | "danger"; hint?: string } | null | undefined;
-  line?: { text: string; tone: "quiet" | "success" | "warning" | "danger" } | null | undefined;
-  children?: ReactNode;
-  controls?: ReactNode;
-  data?: Record<`data-${string}`, string>;
-}) {
+/** Before the first read is in: nothing, or why there is none. */
+function Unread({ error, live, onRetry }: { error: unknown; live: boolean; onRetry: () => void }) {
   return (
-    <li className={c.row} aria-label={props.name} {...props.data}>
-      <span className={c.tile} aria-hidden>
-        {props.tile}
-      </span>
-      <div className={c.main}>
-        <div className={c.top}>
-          <Tooltip content={props.hint ?? null} prose>
-            <span className={c.name} tabIndex={props.hint ? 0 : undefined}>{props.name}</span>
-          </Tooltip>
-          {props.where === undefined ? null : <span className={c.where}>{props.where}</span>}
-        </div>
-        {props.line == null ? null : (
-          <span className={c.line} data-tone={props.line.tone} role={props.line.tone === "danger" ? "alert" : "status"}>
-            {words(props.line.text)}
-          </span>
-        )}
-        {props.children}
-      </div>
-      <div className={c.controls}>
-        {props.word == null ? null : props.word.hint === undefined ? (
-          <span className={c.word} data-tone={props.word.tone}>
-            {props.word.text}
-          </span>
-        ) : (
-          <Tooltip content={props.word.hint}>
-            <span className={c.word} data-tone={props.word.tone} tabIndex={0}>
-              {props.word.text}
-            </span>
-          </Tooltip>
-        )}
-        {props.controls}
-      </div>
-    </li>
-  );
-}
-
-/** A row's "…": its actions past the first, Bots as a list to tick, Disconnect last. */
-function RowMenu(props: { label: string; items: ReadonlyArray<{ label: string; onSelect: () => void }>; bots?: ReactNode; onDisconnect: () => void }) {
-  return (
-    <Menu>
-      <MenuTrigger asChild>
-        <Button size="sm" variant="ghost" iconOnly aria-label={`${props.label}: more`}>
-          <Ellipsis aria-hidden />
-        </Button>
-      </MenuTrigger>
-      <MenuContent align="end" className={c.menu}>
-        {props.items.map((i) => (
-          <MenuItem key={i.label} onSelect={i.onSelect}>
-            {i.label}
-          </MenuItem>
-        ))}
-        {props.bots}
-        <MenuSeparator />
-        <MenuItem danger onSelect={props.onDisconnect}>
-          Disconnect
-        </MenuItem>
-      </MenuContent>
-    </Menu>
-  );
-}
-
-/** Bots, a list to tick: Every bot, then each by name. Each tick saves at once. */
-function BotsSub({ server, bots, onPick }: { server: McpServer; bots: ReadonlyArray<Bot>; onPick: (next: ProjectRef[] | undefined) => void }) {
-  if (server.scope.kind !== "global" || bots.length === 0) return null;
-  const every = server.projects === undefined;
-  return (
-    <MenuSub label="Bots" hint={botsText(server, bots)}>
-      <MenuCheckboxItem checked={every} onSelect={(e) => e.preventDefault()} onCheckedChange={() => onPick(every ? [] : undefined)}>
-        Every bot
-      </MenuCheckboxItem>
-      <MenuSeparator />
-      {bots.map((b) => (
-        <MenuCheckboxItem
-          key={`${b.machineId}/${b.projectId}`}
-          checked={every || (server.projects ?? []).some((p) => p.machineId === b.machineId && p.projectId === b.projectId)}
-          onSelect={(e) => e.preventDefault()}
-          onCheckedChange={() => onPick(toggleBot(server.projects, b, bots))}
-        >
-          {b.title}
-        </MenuCheckboxItem>
-      ))}
-    </MenuSub>
-  );
-}
-
-/** A named service not added yet (Connect), or one of its accounts: each signs in, takes bots and disconnects on its
- * own. With several, or one named otherwise (notion-work), each says its name beside the service's. */
-function NamedRow(props: {
-  entry: Named;
-  server?: McpServer;
-  team: ReadonlyArray<McpServer>;
-  bots: ReadonlyArray<Bot>;
-  tests: ReturnType<typeof useTests>;
-  onDialog: (d: Dialogs) => void;
-}) {
-  const { entry, server } = props;
-  const save = useSave();
-  const machine = useMachineName();
-  const [busy, setBusy] = useState<"connect" | "on" | "bots" | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
-  const state = server === undefined ? ({ kind: "add" } as const) : accountState(server);
-  const label = server === undefined ? entry.label : accountLabel(entry, server, props.team);
-  const tested = server === undefined ? undefined : props.tests.of(server);
-  const result = tested === undefined || tested === "testing" ? undefined : tested;
-  const signIn = server !== undefined && (state.kind === "signin" || (state.kind === "connected" && needsSignIn(server, result)));
-  const run = (what: "connect" | "on" | "bots", request: McpServerRequest, then: (saved: McpServer) => void = () => undefined) => {
-    setBusy(what);
-    setProblem(null);
-    save(request).then(
-      (saved) => {
-        setBusy(null);
-        then(saved);
-      },
-      (e: unknown) => {
-        setBusy(null);
-        setProblem(errorText(e));
-      },
-    );
-  };
-  const connect = () =>
-    run("connect", requestOf(namedInput(entry, { kind: "global" }, props.team.map((x) => x.name))), (saved) => props.onDialog({ kind: "signin", server: saved, named: entry }));
-  const word =
-    state.kind === "connected" && !signIn
-      ? { text: (server === undefined ? null : onlyText(server, props.bots)) ?? "Connected", tone: "quiet" as const }
-      : state.kind === "signing"
-        ? { text: "Signing in…", tone: "quiet" as const }
-        : state.kind === "off"
-          ? { text: "Off", tone: "quiet" as const }
-          : signIn
-            ? { text: "Sign in needed", tone: "warning" as const }
-            : null;
-  const why = problem ?? (state.kind === "signin" ? (state.problem ?? null) : null);
-  const line = why !== null ? { text: why, tone: "danger" as const } : tested === "testing" ? { text: "Testing…", tone: "quiet" as const } : result !== undefined && !signIn ? testLine(result, machine("machineId" in result ? result.machineId : "")) : null;
-  return (
-    <Row
-      tile={<Mark entry={entry} />}
-      name={entry.label}
-      where={label === entry.label ? undefined : label}
-      word={word}
-      line={line}
-      data={{ "data-named": entry.id, "data-state": state.kind, ...(server === undefined ? {} : { "data-account": server.name }) }}
-      controls={
-        server === undefined ? (
-          <Button size="sm" disabled={busy !== null} onClick={connect}>
-            {busy === "connect" ? "Connecting…" : "Connect"}
-          </Button>
-        ) : (
-          <>
-            {signIn ? (
-              <Button size="sm" onClick={() => props.onDialog({ kind: "signin", server, named: entry, label })}>
-                Sign in
-              </Button>
-            ) : null}
-            {state.kind === "off" ? (
-              <Button size="sm" disabled={busy !== null} onClick={() => run("on", requestOf(turnOnInput(server)))}>
-                {busy === "on" ? "Turning on…" : "Turn on"}
-              </Button>
-            ) : null}
-            <RowMenu
-              label={label}
-              items={[
-                { label: "Test", onSelect: () => void props.tests.run(server) },
-                ...(state.kind === "off" ? [] : [{ label: "Turn off", onSelect: () => run("on", requestOf(withEnabled(server, false))) }]),
-                { label: "Add another account", onSelect: () => props.onDialog({ kind: "another", entry }) },
-              ]}
-              bots={<BotsSub server={server} bots={props.bots} onPick={(next) => run("bots", requestOf(withBots(server, next)))} />}
-              onDisconnect={() => props.onDialog({ kind: "disconnect", server, label })}
-            />
-          </>
-        )
-      }
-    />
-  );
-}
-
-/** Google, a row per account: what it covers until one is connected, then whose account it is, in the same place, so
- * the row keeps its shape. `onConnect`: from this row, the connection to sign in again, or none to add an account. */
-function GoogleRow(props: {
-  server: McpServer | undefined;
-  label: string;
-  several: boolean;
-  bots: ReadonlyArray<Bot>;
-  tests: ReturnType<typeof useTests>;
-  onConnect: (row: McpServer | undefined, server: string | undefined) => void;
-  onDialog: (d: Dialogs) => void;
-}) {
-  const { server } = props;
-  const save = useSave();
-  const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
-  const state = googleRow(server);
-  const tested = server === undefined ? undefined : props.tests.of(server);
-  const run = (request: McpServerRequest) => {
-    setBusy(true);
-    setProblem(null);
-    save(request).then(
-      () => setBusy(false),
-      (e: unknown) => {
-        setBusy(false);
-        setProblem(errorText(e));
-      },
-    );
-  };
-  const connect = () => props.onConnect(server, server?.oauth?.signedInAt === undefined ? undefined : server.name);
-  const missing = state.kind === "connected" ? (server?.oauth?.missing ?? []) : [];
-  const line =
-    problem !== null
-      ? { text: problem, tone: "danger" as const }
-      : tested === "testing"
-        ? { text: "Testing…", tone: "quiet" as const }
-        : missing.length > 0
-          ? { text: `${listed(missing)} not allowed`, tone: "warning" as const }
-          : tested === undefined || state.kind !== "connected"
-            ? null
-            : googleTestLine(tested);
-  return (
-    <Row
-      tile={<GoogleMark />}
-      name="Google"
-      where={<span className={cx(c.whereText, c.plain)}>{(state.kind === "add" ? undefined : server?.oauth?.account) ?? GOOGLE_APPS}</span>}
-      word={googleWord(state, server, props.bots)}
-      line={line}
-      data={{ "data-named": "google", "data-state": state.kind, ...(server === undefined ? {} : { "data-account": server.name }) }}
-      controls={
-        server === undefined || state.kind === "add" ? (
-          <Button size="sm" onClick={connect}>
-            Connect
-          </Button>
-        ) : (
-          <>
-            {state.kind === "reconnect" || state.kind === "signing" || missing.length > 0 ? (
-              <Button size="sm" onClick={connect}>
-                {server.oauth?.signedInAt === undefined ? "Connect" : missing.length > 0 ? "Sign in again" : "Reconnect"}
-              </Button>
-            ) : null}
-            {state.kind === "off" ? (
-              <Button size="sm" disabled={busy} onClick={() => run(requestOf(turnOnInput(server)))}>
-                {busy ? "Turning on…" : "Turn on"}
-              </Button>
-            ) : null}
-            <RowMenu
-              label={props.label}
-              items={[
-                ...(state.kind === "off"
-                  ? []
-                  : [
-                      { label: "Test", onSelect: () => void props.tests.run(server) },
-                      // A hub that keeps one account takes the new one in its place.
-                      ...(props.several ? [] : [{ label: "Use another account", onSelect: connect }]),
-                      { label: "Turn off", onSelect: () => run(requestOf(withEnabled(server, false))) },
-                    ]),
-                ...(props.several ? [{ label: "Add another account", onSelect: () => props.onConnect(server, undefined) }] : []),
-              ]}
-              bots={<BotsSub server={server} bots={props.bots} onPick={(next) => run(requestOf(withBots(server, next)))} />}
-              onDisconnect={() => props.onDialog({ kind: "disconnect", server, label: props.label })}
-            />
-          </>
-        )
-      }
-    />
-  );
-}
-
-function CustomRow(props: { server: McpServer; bots: ReadonlyArray<Bot>; tests: ReturnType<typeof useTests>; tailnet: TailnetState | undefined; onEdit: () => void; onDialog: (d: Dialogs) => void }) {
-  const { server } = props;
-  const save = useSave();
-  const machine = useMachineName();
-  const [problem, setProblem] = useState<string | null>(null);
-  const tested = props.tests.of(server);
-  const result = tested === undefined || tested === "testing" ? undefined : tested;
-  const signIn = needsSignIn(server, result);
-  const url = urlOf(server);
-  // By its host, or by a Test that reached it through Tailscale (a MagicDNS name under the tailnet's own domain).
-  const onTailnet = (url !== null && isTailnetHost(url)) || (result !== undefined && !("error" in result) && result.result.via === "tailnet");
-  // Off is the switch's to say.
-  const said = stateOf(server);
-  const state = said?.text === "Off" ? null : said;
-  const only = onlyText(server, props.bots);
-  const word = state ?? (only === null ? null : { text: only, tone: "quiet" as const });
-  // On the tailnet while Tailscale isn't connected: the one thing to do, said where it shows.
-  const unreached = onTailnet && props.tailnet !== undefined && props.tailnet.status !== "connected";
-  const line =
-    problem !== null
-      ? { text: problem, tone: "danger" as const }
-      : tested === "testing"
-        ? { text: "Testing…", tone: "quiet" as const }
-        : result !== undefined && !signIn
-          ? testLine(result, machine("machineId" in result ? result.machineId : ""), server)
-          : signIn && server.oauth?.problem !== undefined
-            ? { text: server.oauth.problem, tone: "danger" as const }
-            : !signIn && server.testFailed !== undefined
-            ? failedLine(server, machine(server.testFailed.machineId))
-            : signIn && server.enabled
-            ? { text: "Off for bots until you sign in.", tone: "quiet" as const }
-            : unreached
-            ? { text: "On your Tailscale network: connect Tailscale above so agents can reach it.", tone: "warning" as const }
-            : null;
-  const where = (
-    <>
-      {onTailnet ? (
-        <Tooltip content="On your Tailscale network: agents reach it through Tailscale">
-          <span className={c.via} aria-label="through Tailscale">
-            <TailscaleMark />
-          </span>
-        </Tooltip>
-      ) : null}
-      <span className={c.whereText}>{whereOf(server)}</span>
-    </>
-  );
-  return (
-    <Row
-      tile={<Monogram name={server.name} />}
-      name={server.name}
-      where={where}
-      word={word}
-      line={line}
-      data={{ "data-custom": server.name, ...(onTailnet ? { "data-tailnet": "" } : {}) }}
-      controls={
+    <div className={`${c.body} ${c.unread}`}>
+      {!live ? (
+        <span role="status">Waiting for the workspace…</span>
+      ) : error === null ? null : (
         <>
-          {signIn ? (
-            <Button size="sm" onClick={() => props.onDialog({ kind: "signin", server })}>
-              Sign in
-            </Button>
-          ) : server.testFailed !== undefined && tested !== "testing" ? (
-            <Button size="sm" onClick={() => void props.tests.run(server)}>
-              Test again
-            </Button>
-          ) : null}
-          <Switch
-            label=""
-            aria-label={`${server.name} on`}
-            // Off and fixed while it waits on a sign-in: no bot gets it until then, whatever the saved switch says.
-            checked={onForBots(server, result)}
-            disabled={signIn}
-            onCheckedChange={(on) => {
-              setProblem(null);
-              save(requestOf(withEnabled(server, on))).catch((e: unknown) => setProblem(errorText(e)));
-            }}
-          />
-          <RowMenu
-            label={server.name}
-            items={[
-              { label: "Test", onSelect: () => void props.tests.run(server) },
-              { label: "Edit", onSelect: props.onEdit },
-            ]}
-            bots={
-              <BotsSub
-                server={server}
-                bots={props.bots}
-                onPick={(next) => {
-                  setProblem(null);
-                  save(requestOf(withBots(server, next))).catch((e: unknown) => setProblem(errorText(e)));
-                }}
-              />
-            }
-            onDisconnect={() => props.onDialog({ kind: "disconnect", server, label: server.name })}
-          />
+          <span role="alert">{errorText(error)}</span>
+          <Button size="sm" onClick={onRetry}>
+            Try again
+          </Button>
         </>
-      }
-    />
+      )}
+    </div>
   );
 }
 
 /**
  * Where services send a sign-in back, an admin's: the workspace's https address once it has one; else fleetd's return
- * page with its switch, and the one-click https address beside it (SignInAddress.tsx).
+ * page with its switch, and the one-click https address (SignInAddress.tsx).
  */
-function SignInRow({ signIns, inline }: { inline: boolean; signIns: ReturnType<typeof useSignIns> }) {
+function SignInRow({ signIns }: { signIns: ReturnType<typeof useSignIns> }) {
   const { state, busy, problem } = signIns;
   if (state === undefined) return null;
-  if (state.https !== undefined) {
-    return (
-      <Row tile={<LockKeyhole aria-hidden className={c.mark} />} name="Sign-in address" line={{ text: `Services send you back to \`${hostOfHttps(state.https)}\`.`, tone: "quiet" }} data={{ "data-sign-ins": "https" }} />
-    );
-  }
-  const line = problem !== null ? { text: problem, tone: "danger" as const } : state.returnPage ? { text: "Sign-ins that need https come back through fleetd.dev.", tone: "quiet" as const } : { text: "Off: services that need https can't sign in.", tone: "warning" as const };
+  const mark = <LockKeyhole aria-hidden />;
+  if (state.https !== undefined) return <Row id="sign-ins" mark={mark} name={`Come back through ${hostOfHttps(state.https)}`} data={{ "data-sign-ins": "https" }} />;
+  const https = { label: "Give the workspace an https address", onSelect: () => void signIns.addHttps() };
+  const trouble = problem !== null ? ({ text: problem, tone: "danger" } as const) : state.returnPage ? null : ({ text: "Services that need https can't sign in.", tone: "warning" } as const);
   return (
     <Row
-      tile={<LockKeyhole aria-hidden className={c.mark} />}
-      name="Sign-in return page"
-      hint={inline && line.tone === "quiet" ? line.text : undefined}
-      line={inline && line.tone === "quiet" ? null : line}
+      id="sign-ins"
+      mark={mark}
+      name="Come back through fleetd.dev"
+      about="Services like Notion send you back only to an https address. This page at fleetd.dev passes you on to your workspace."
+      word={busy === "https" ? "Getting an https address…" : null}
+      busy={busy === "https"}
+      trouble={trouble}
+      toggle={{ on: state.returnPage, busy: busy !== null, onChange: signIns.setReturnPage }}
+      menu={{ label: "Sign-in return page", groups: [[https]] }}
       data={{ "data-sign-ins": state.returnPage ? "return-page" : "off" }}
-      controls={<Toggle aria-label="Sign-in return page" checked={state.returnPage} disabled={busy !== null} onCheckedChange={signIns.setReturnPage} />}
-    >
-      <Button variant="link" className={c.inlineAction} disabled={busy !== null} onClick={() => void signIns.addHttps()}>
-        {busy === "https" ? "Giving it one…" : "Give the workspace an https address"}
-      </Button>
-    </Row>
-  );
-}
-
-/** Tailscale's row: Connect, the sign-in or approval it waits on, then the tailnet's name with Disconnect. An admin's to change. */
-function TailscaleRow({ state, tailnet, admin, onDisconnect }: { state: TailnetState; tailnet: Tailnet; admin: boolean; onDisconnect: (s: TailnetState) => void }) {
-  const { connect, busy, problem } = tailnet;
-  const pending = waiting(state);
-  const said = lineOf(state, admin);
-  const line = problem !== null ? { text: problem, tone: "danger" as const } : said;
-  return (
-    <Row tile={<TailscaleMark />} name="Tailscale" word={wordOf(state)} line={line} data={{ "data-tailscale": state.status }}
-      controls={
-        !admin ? null : state.status === "connected" ? (
-          <Menu>
-            <MenuTrigger asChild>
-              <Button size="sm" variant="ghost" iconOnly aria-label="Tailscale: more">
-                <Ellipsis aria-hidden />
-              </Button>
-            </MenuTrigger>
-            <MenuContent align="end" className={c.menu}>
-              <MenuItem danger onSelect={() => onDisconnect(state)}>
-                Disconnect
-              </MenuItem>
-            </MenuContent>
-          </Menu>
-        ) : state.status === "login" && state.loginUrl !== undefined ? (
-          <Button size="sm" onClick={() => open(state.loginUrl ?? "")}>
-            Open sign-in
-          </Button>
-        ) : state.status === "approve" ? (
-          <Button size="sm" onClick={() => open(MACHINES_URL)}>
-            Open Tailscale
-          </Button>
-        ) : pending ? null : (
-          <Button size="sm" disabled={busy || !canConnect(state)} onClick={connect}>
-            {busy ? "Connecting…" : state.status === "failed" ? "Connect again" : "Connect"}
-          </Button>
-        )
-      }
     />
   );
 }
-
-/** GitCafe or Origin, once the workspace has an app there: its state, for everyone. Admins change it on its page in Settings. */
-function HostAppRow({ app }: { app: HostApp }) {
-  const card = cardOf(app.host, app);
-  const word = wordOfCard(card);
-  return <Row tile={<Monogram name={app.name} />} name={app.name} word={word} line={{ text: card.line, tone: word.tone }} data={{ "data-git-host": app.host }} />;
-}
-
-/** Another account of a named service: its name (the first free one, or the person's), saved, then signed in. */
-function AnotherAccount({ entry, taken, onClose, onSaved }: { entry: Named; taken: ReadonlyArray<string>; onClose: () => void; onSaved: (server: McpServer) => void }) {
-  const save = useSave();
-  const [name, setName] = useState(() => nameFor(entry, taken));
-  const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
-  const add = () => {
-    const wrong = serverNameProblem(name.trim(), taken);
-    if (wrong !== null) return setProblem(wrong);
-    setBusy(true);
-    setProblem(null);
-    save(requestOf(namedInput(entry, { kind: "global" }, taken, name.trim()))).then(onSaved, (e: unknown) => {
-      setBusy(false);
-      setProblem(errorText(e));
-    });
-  };
-  return (
-    <Dialog
-      open
-      onOpenChange={(o) => !o && !busy && onClose()}
-      title={`Add another ${entry.label} account`}
-      description={`It signs in on its own: on ${entry.label}'s page, pick the other account. Agents tell the two apart by name.`}
-      footer={
-        <>
-          <Button onClick={onClose} disabled={busy}>
-            Cancel
-          </Button>
-          <Button variant="primary" disabled={busy} onClick={add}>
-            {busy ? "Connecting…" : "Connect"}
-          </Button>
-        </>
-      }
-    >
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          add();
-        }}
-      >
-        <Field label="Name" error={problem ?? undefined}>
-          <Input mono aria-label="Name" value={name} autoFocus onChange={(e) => setName(e.target.value)} />
-        </Field>
-      </form>
-    </Dialog>
-  );
-}
-
-function Disconnect({ server, label, onClose }: { server: McpServer; label: string; onClose: () => void }) {
-  const call = useHubCall();
-  const refetch = useRefetch();
-  const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
-  const team = server.scope.kind === "global";
-  return (
-    <Dialog
-      open
-      onOpenChange={(o) => !o && !busy && onClose()}
-      title={`Disconnect ${label}?`}
-      description={team ? "Every bot's agents lose it now, and its sign-in and keys are removed from every machine." : "This bot's agents lose it now, and its keys are removed from the machine."}
-      footer={
-        <>
-          <Button onClick={onClose} disabled={busy}>
-            Cancel
-          </Button>
-          <Button
-            variant="danger"
-            disabled={busy}
-            onClick={() => {
-              setBusy(true);
-              setProblem(null);
-              call("mcp_server_remove", { scope: server.scope, name: server.name }).then(
-                () => {
-                  refetch(["mcp_servers_get", "setup_list"]);
-                  onClose();
-                },
-                (e: unknown) => {
-                  setBusy(false);
-                  setProblem(errorText(e));
-                },
-              );
-            }}
-          >
-            {busy ? "Disconnecting…" : "Disconnect"}
-          </Button>
-        </>
-      }
-    >
-      <Problem text={problem} />
-    </Dialog>
-  );
-}
-
-function TailscaleOff({ state, tailnet, onClose }: { state: TailnetState; tailnet: Tailnet; onClose: () => void }) {
-  const call = useHubCall();
-  const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
-  return (
-    <Dialog
-      open
-      onOpenChange={(o) => !o && !busy && onClose()}
-      title={state.status === "connected" ? "Disconnect Tailscale?" : "Stop connecting Tailscale?"}
-      description="Agents lose your Tailscale network at once, and so do the custom MCP servers on it."
-      footer={
-        <>
-          <Button onClick={onClose} disabled={busy}>
-            Cancel
-          </Button>
-          <Button
-            variant="danger"
-            disabled={busy}
-            onClick={() => {
-              setBusy(true);
-              call("tailnet_disconnect", noInput).then(
-                () => {
-                  void tailnet.reread();
-                  onClose();
-                },
-                (e: unknown) => {
-                  setBusy(false);
-                  setProblem(errorText(e));
-                },
-              );
-            }}
-          >
-            {busy ? "Disconnecting…" : "Disconnect"}
-          </Button>
-        </>
-      }
-    >
-      <Problem text={problem} />
-    </Dialog>
-  );
-}
-

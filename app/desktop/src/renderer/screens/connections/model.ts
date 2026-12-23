@@ -134,15 +134,30 @@ export const toggleBot = (list: ReadonlyArray<ProjectRef> | undefined, bot: Proj
 
 const count = (n: number, one: string, many: string): string => `${String(n)} ${n === 1 ? one : many}`;
 
+/** A connection that never got an answer, in plain words instead of the socket's ("getaddrinfo ENOTFOUND host"); anything
+ * else is the server's own words, kept as they came. */
+const whyFailed = (error: string): string => {
+  const said = /\b(ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH)\b(?: ([^\s,;]+))?/u.exec(error);
+  const at = said?.[2]?.replace(/\.$/u, "") ?? "its address";
+  const plain =
+    said === null
+      ? error
+      : said[1] === "ENOTFOUND" || said[1] === "EAI_AGAIN"
+        ? `${at} can't be found`
+        : said[1] === "ECONNREFUSED"
+          ? `nothing is running at ${at}`
+          : said[1] === "ECONNRESET"
+            ? "the server cut the connection"
+            : `${at} can't be reached`;
+  return /[.!?]$/u.test(plain) ? plain : `${plain}.`;
+};
+
 /** A Test in one plain line: it works (with how many tools, and through Tailscale), wants a sign-in, or why it failed. */
 export const testLine = (t: Tested, machine: string, server?: McpServer): { text: string; tone: "success" | "warning" | "danger" } => {
   if ("error" in t) return { text: `Test failed: ${t.error}`, tone: "danger" };
   const r = t.result;
   if (r.signIn === true) return { text: "Asks you to sign in.", tone: "warning" };
-  if (r.error !== undefined) {
-    const stop = /[.!?]$/u.test(r.error) ? "" : ".";
-    return { text: `Failed on ${machine}: ${r.error}${stop}`, tone: "danger" };
-  }
+  if (r.error !== undefined) return { text: `Failed on ${machine}: ${whyFailed(r.error)}`, tone: "danger" };
   const tools = (r.tools ?? []).length;
   const via = r.via === "tailnet" ? " through Tailscale" : "";
   // A URL with no key and no sign-in that answered: it asks no one to sign in.
@@ -169,9 +184,7 @@ export const stateOf = (server: McpServer): { text: string; tone: "quiet" | "war
 /** A server's last Test that failed, as the hub keeps it, in one plain line: where and why. Null while none stands. */
 export const failedLine = (server: McpServer, machine: string): { text: string; tone: "danger" } | null => {
   const f = server.testFailed;
-  if (f === undefined) return null;
-  const stop = /[.!?]$/u.test(f.error) ? "" : ".";
-  return { text: `Last Test failed on ${machine}: ${f.error}${stop}`, tone: "danger" };
+  return f === undefined ? null : { text: `Last Test failed on ${machine}: ${whyFailed(f.error)}`, tone: "danger" };
 };
 
 /** Whether a server signs in with OAuth and needs it now (first time, or again). */
