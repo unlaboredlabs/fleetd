@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { ToolError } from "../../shared/errors.ts";
 import type { Node } from "../api.ts";
 import { hubCall, onLocal } from "../browser/node.ts";
-import { type RelayHeaders, RelayRefused, relayHeaders } from "./mcp.ts";
+import { hubReached, type RelayHeaders, RelayRefused, relayHeaders } from "./mcp.ts";
 import { routeFetch } from "./mcp_tailnet.ts";
 
 /** How long a renewal waits for the hub: it trades the refresh token with the service and hands the new token here. */
@@ -118,10 +118,19 @@ export async function viaRoute(
 /** How long an agent's Google call waits for the hub: a large file takes the service a while. */
 const GOOGLE_WAIT_MS = 4 * 60_000;
 
+/** A session's call to a connection the hub reaches (Google), sent on as the session's: only for one it was started
+ * with, by the servers kept for it. A session kept to a few tools has none its list doesn't name (./mcp.ts `keptTo`),
+ * whoever writes the frame; the hub knows a caller's role, not its list. */
+export async function googleTool(node: Pick<Node, "home" | "area">, session: string, call: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const { server, tool, arguments: args } = call;
+  if (!hubReached(join(node.home, "sessions", session), server)) {
+    return { content: [{ type: "text", text: `${String(server)} isn't one of this session's connections. Carry on without it and say so in your result.` }], isError: true };
+  }
+  return hubCall(node as Node, "google_tool", { server, tool, arguments: args }, { threadId: session, cwd: "/", waitMs: GOOGLE_WAIT_MS });
+}
+
 export function start(node: Node): void {
-  onLocal(node, "google_tool", (session, { server, tool, arguments: args }) =>
-    hubCall(node, "google_tool", { server, tool, arguments: args }, { threadId: session, cwd: "/", waitMs: GOOGLE_WAIT_MS }),
-  );
+  onLocal(node, "google_tool", (session, call) => googleTool(node, session, call));
   onLocal(node, "mcp_fetch", (session, call) => relayCall(node.home, session, { ...call, op: "mcp_fetch" }, async () => ({})));
   for (const op of ["mcp_header", "mcp_renew"]) {
     onLocal(node, op, (session, call) =>

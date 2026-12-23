@@ -143,6 +143,10 @@ export function spec(o: Omit<CodexSpec, "config" | "effort" | "serviceTier"> & {
       shell_environment_policy: { inherit: "all", ignore_default_excludes: true, ...(shellEnv ? { set: shellEnv } : {}) },
       features: Object.fromEntries(disabled.map((name) => [name, false])),
       mcp_servers: servers(mcpConfig, o.ask, leadOnly),
+      // A session kept to a few tools works in a folder that isn't its own (a pull request's, for a screen check). Codex
+      // merges a trusted folder's `.codex/config.toml` into this one, servers of its own with their tools approved
+      // among them, and those never come by fleetd. Told the folder isn't trusted, it reads none of that file.
+      ...(o.allowedOnly ? { projects: { [o.cwd]: { trust_level: "untrusted" } } } : {}),
     },
   };
 }
