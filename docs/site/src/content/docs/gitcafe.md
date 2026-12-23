@@ -89,7 +89,8 @@ reaches only the bot's own repos. The app has no webhooks: the workspace checks 
 1. Press **Disconnect** at the foot of GitCafe's page. It lists the bots that stop and their waiting PRs first.
 2. Confirm. Bots lose access at once. fleetd can't remove its own app from GitCafe, so the page says
    **Uninstall fleetd on GitCafe to finish** and links to the place.
-3. Uninstall it there. fleetd looks every minute and finishes by itself, or press **Check again**.
+3. Uninstall it there, then press **Check again**. GitCafe answers the same for an app that was uninstalled and for a
+   key that was revoked, so fleetd leaves this step to you. It can take up to 15 minutes, until every earlier token has ended.
 
 fleetd takes its tokens off every machine. One that is offline is named: its token ends by itself within 15 minutes.
 Open PRs stay on GitCafe. The app itself stays too: GitCafe has no way to delete one.

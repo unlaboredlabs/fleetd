@@ -19,7 +19,7 @@ import { trainArea } from "../src/hub/train/index.ts";
 import { isoMs } from "../src/hub/train/seams.ts";
 import { watchers } from "../src/hub/watchers/index.ts";
 import { hubLandingPorts } from "../src/hub/work/landings.ts";
-import type { Grant } from "../src/shared/contracts.ts";
+import type { Automation, Grant } from "../src/shared/contracts.ts";
 import { LOGINS } from "../src/shared/git_login.ts";
 import { CAP_GIT_HOSTS } from "../src/shared/node_link.ts";
 import { openSealed, publicKeyOf, seal } from "../src/shared/sealed_box.ts";
@@ -100,6 +100,8 @@ type Fake = {
   down?: number;
   /** Answers for an installation whoever asks: a host that got it wrong. */
   lies?: boolean;
+  /** Refuses to revoke a token, which goes on working. */
+  keepsTokens?: boolean;
   /** The repo names GitCafe says a new token reaches, where it isn't what was asked. */
   reaches?: string[];
   /** What the read of a branch's rules answers. */
@@ -259,6 +261,7 @@ function standIn(host: AppHost, clock: ManualClock): Fake {
           );
         }
         if (p === "/api/apps/installation/token" && req.method === "DELETE") {
+          if (fake.keepsTokens) return refused(503, "try again");
           if (!fake.live.delete(bearer)) return refused(401, "token expired");
           fake.revoked.push(bearer);
           return new Response(null, { status: 204 });
@@ -763,6 +766,19 @@ for (const host of BOTH) {
     expect([await ports.mergedPulls(shop(host)), await ports.mergedPullsOf(shop(host), "a".repeat(40))]).toEqual([[], []]);
   });
 
+  test(`${name}: a bot whose first repo is there watches that repo's main CI, not a GitHub repo it also holds`, async () => {
+    const l = lab();
+    await connect(l, host);
+    const { r } = order(l, "devbox", "p1", [shop(host), "github.com/acme/site"]);
+    const watcher = watchers(l.hub);
+    expect(watcher.repoOf(r)?.repo).toBe(shop(host));
+    expect(await watcher.watchable(r)).toContain("main_ci");
+    const read: string[] = [];
+    appHosts(l.hub)[host]!.baseState = async (repo) => (read.push(repo), { branch: "main", head: { sha: "a".repeat(40) }, checks: [], statuses: [] });
+    expect(await watcher.evidence({ projectRef: r, watch: { kind: "main_ci", every: "hour" } } as Automation)).toMatchObject({ text: expect.stringContaining(shop(host)) });
+    expect(read).toEqual([shop(host)]);
+  });
+
   test(`${name}: the hub's own calls share one token, and get a new one when the host says it has ended`, async () => {
     const l = lab();
     const fake = l.fakes[host];
@@ -886,9 +902,9 @@ for (const host of BOTH) {
       expect((await refusedWith(l, admin(l.hub), "host_app_key_set", { host, appId: f.appId, keyId: "fleetd-1", sealed: await sealed(l, KEYS[host].pem) })).message).toContain("still disconnecting");
       // Asked again, the host's own read still shows it.
       expect((await call(l, admin(l.hub), "host_app_disconnect", { host })).done).toBe(false);
-      // The admin uninstalls it there; the next look finds it gone.
+      // The admin uninstalls it there, and checks again: every token was revoked, so nothing is waited for.
       fake.installations.get(f.installation)!.uninstalled = true;
-      await l.apps.continueDisconnects();
+      expect((await call(l, admin(l.hub), "host_app_disconnect", { host })).done).toBe(true);
     }
     expect(await apps(l)).toEqual([]);
     expect(l.hub.db.conn.query<{ n: number }, []>("SELECT count(*) AS n FROM host_apps").get()!.n).toBe(0);
@@ -965,7 +981,8 @@ for (const host of BOTH) {
       const test = (await call(three, admin(three.hub), "host_app_test", { host })).app;
       expect(test).toMatchObject({ state: "disconnecting", disconnect: { stillInstalled: true, said: "Uninstall fleetd on GitCafe to finish." } });
       fake.installations.get(f.installation)!.uninstalled = true;
-      await three.apps.continueDisconnects();
+      three.clock.advance(15 * MIN);
+      expect((await call(three, admin(three.hub), "host_app_disconnect", { host })).done).toBe(true);
     }
     expect(await apps(three)).toEqual([]);
     expect(three.hub.db.conn.query<{ n: number }, []>("SELECT count(*) AS n FROM host_apps").get()!.n).toBe(0);
@@ -1149,32 +1166,75 @@ test("only an admin's own disconnect ends on a key the host no longer takes: the
   }
 });
 
-test("GitCafe's one refusal ends a disconnect at once, for an app uninstalled and for a key revoked alike, and says it is one of the two", async () => {
-  const said =
-    "This workspace has forgotten its GitCafe app and its key, and GitCafe takes no more calls from it: it was uninstalled there, or its key was revoked. If GitCafe still lists it, uninstall it there.";
-  for (const how of ["uninstalled", "revoked"] as const) {
-    for (const by of ["asked", "the minute's check"] as const) {
-      const l = lab();
-      const fake = l.fakes.gitcafe;
-      await connect(l, "gitcafe");
-      const real = KEYS.gitcafe.publicKey;
-      try {
-        expect((await call(l, admin(l.hub), "host_app_disconnect", { host: "gitcafe" })).said).toBe("Uninstall fleetd on GitCafe to finish.");
-        // A 403 that isn't GitCafe's own refusal can pass, and ends nothing.
-        fake.down = 403;
-        await l.apps.continueDisconnects();
-        expect((await apps(l))[0]?.state).toBe("disconnecting");
+const SHUT_LEFT =
+  "GitCafe takes no more calls from fleetd's app: it was uninstalled there, or its key was revoked. If GitCafe still lists it, uninstall it there. Then check again to finish.";
+const SHUT_DONE =
+  "This workspace has forgotten its GitCafe app and its key, and GitCafe takes no more calls from it: it was uninstalled there, or its key was revoked. If GitCafe still lists it, uninstall it there.";
+
+for (const how of ["uninstalled", "revoked"] as const) {
+  test(`GitCafe's one refusal, its app ${how}: the minute's check puts what to do on the card, and the admin's own check ends it with the link`, async () => {
+    const l = lab();
+    const fake = l.fakes.gitcafe;
+    await connect(l, "gitcafe");
+    const uninstallUrl = `${fake.base}/orgs/acme/settings/apps`;
+    const real = KEYS.gitcafe.publicKey;
+    try {
+      expect((await call(l, admin(l.hub), "host_app_disconnect", { host: "gitcafe" })).said).toBe("Uninstall fleetd on GitCafe to finish.");
+      // A 403 that isn't GitCafe's own refusal can pass, and says nothing of the app.
+      fake.down = 403;
+      await l.apps.continueDisconnects();
+      expect((await apps(l))[0]?.disconnect?.said).toBe("Uninstall fleetd on GitCafe to finish.");
+      fake.down = undefined;
+      if (how === "uninstalled") fake.installations.get(FACTS.gitcafe.installation)!.uninstalled = true;
+      else KEYS.gitcafe.publicKey = STRANGER.gitcafe.publicKey;
+      await l.apps.continueDisconnects();
+      expect(await apps(l)).toMatchObject([{ state: "disconnecting", uninstallUrl, disconnect: { said: SHUT_LEFT } }]);
+      // Check again pressed during the minute's own read: the admin still gets the warning, never "gone".
+      const check = l.apps.continueDisconnects();
+      const asked = call(l, admin(l.hub), "host_app_disconnect", { host: "gitcafe" });
+      await check;
+      expect(await asked).toEqual({ done: true, machinesHolding: [], said: SHUT_DONE, uninstallUrl });
+      expect(await apps(l)).toEqual([]);
+      expect(fake.live.size).toBe(0);
+    } finally {
+      KEYS.gitcafe.publicKey = real;
+    }
+  });
+}
+
+test("GitCafe: with its key retired, a disconnect waits until no token made earlier can still work", async () => {
+  const real = KEYS.gitcafe.publicKey;
+  // A token the hub can't end: made before it restarted, or one whose revoke GitCafe didn't answer.
+  for (const how of ["restarted", "not revoked"] as const) {
+    const w = world(["laptop"]);
+    const one = boot(w);
+    const fake = w.fakes.gitcafe;
+    try {
+      await connect(one, "gitcafe");
+      const { r, w: order1 } = order(one, "laptop", "p", [shop("gitcafe")]);
+      await deliverAtLaunch(one.hub, r, order1, undefined, r);
+      w.online.delete("laptop");
+      const l = how === "restarted" ? boot(w) : one;
+      if (how === "not revoked") {
+        fake.down = 503;
+        expect((await call(l, admin(l.hub), "host_app_disconnect", { host: "gitcafe" })).done).toBe(false);
+        // And GitCafe doesn't answer the next tries to revoke it either.
         fake.down = undefined;
-        if (how === "uninstalled") fake.installations.get(FACTS.gitcafe.installation)!.uninstalled = true;
-        else KEYS.gitcafe.publicKey = STRANGER.gitcafe.publicKey;
-        if (by === "asked") {
-          expect(await call(l, admin(l.hub), "host_app_disconnect", { host: "gitcafe" })).toEqual({ done: true, machinesHolding: [], said, uninstallUrl: `${fake.base}/orgs/acme/settings/apps` });
-        } else await l.apps.continueDisconnects();
-        expect(await apps(l)).toEqual([]);
-        expect(fake.live.size).toBe(0);
-      } finally {
-        KEYS.gitcafe.publicKey = real;
+        fake.keepsTokens = true;
       }
+      KEYS.gitcafe.publicKey = STRANGER.gitcafe.publicKey;
+      const works = () => (fake.live.get(w.holds.get("laptop/W1")!)?.ends ?? 0) > w.clock.now();
+      const out = await call(l, admin(l.hub), "host_app_disconnect", { host: "gitcafe" });
+      expect(works()).toBe(true);
+      expect(out).toMatchObject({ done: false, machinesHolding: ["laptop"], uninstallUrl: `${fake.base}/orgs/acme/settings/apps` });
+      expect(out.said).toContain("If GitCafe still lists it, uninstall it there.");
+      expect(out.said).toContain("A token made earlier may still work there, for 15 minutes at most: it can finish after that.");
+      w.clock.advance(15 * MIN);
+      expect(works()).toBe(false);
+      expect(await call(l, admin(l.hub), "host_app_disconnect", { host: "gitcafe" })).toMatchObject({ done: true, said: expect.stringContaining(SHUT_DONE) });
+    } finally {
+      KEYS.gitcafe.publicKey = real;
+      fake.keepsTokens = false;
     }
   }
 });

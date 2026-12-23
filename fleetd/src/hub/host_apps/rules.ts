@@ -38,6 +38,8 @@ export type AppFacts = {
   /** While disconnecting: when it began, and whether the host's own read last showed the installation. */
   disconnectAt?: string;
   stillInstalled?: boolean;
+  /** While disconnecting: the host last gave the answer that is alike for an app uninstalled and a key not taken (`Kit.shut`). */
+  shut?: boolean;
 };
 
 export type AppRow = { host: AppHost; appId: string; installationId?: string; account?: string; facts: AppFacts };
@@ -205,6 +207,14 @@ export function leftLine(host: AppHost, machines: readonly string[], stillInstal
   if (stillInstalled) return `Uninstall fleetd on ${name} to finish.${heldLine(machines)}`;
   return `fleetd's app is gone from ${name}.${heldLine(machines)}`;
 }
+
+/** What is left once the host gives that one answer (`Kit.shut`): only an admin can see which it is. */
+export function shutLeftLine(host: AppHost, machines: readonly string[]): string {
+  const name = hostName(host);
+  return `${name} takes no more calls from fleetd's app: it was uninstalled there, or its key was revoked. If ${name} still lists it, uninstall it there. Then check again to finish.${heldLine(machines)}`;
+}
+/** Why it can't finish yet: a key can be retired with the tokens it made still good. */
+export const SHUT_WAIT = "A token made earlier may still work there, for 15 minutes at most: it can finish after that.";
 
 /** A disconnect that ended on a host's answer that is the same for an app uninstalled and for a key it no longer takes. */
 export function shutLine(host: AppHost, machines: readonly string[]): string {

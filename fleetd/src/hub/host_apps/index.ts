@@ -14,9 +14,9 @@
 // restart (`continueDisconnects`, every minute): the source answers nothing at once, tokens handed to orders are taken
 // out of each machine, the trains of that host wait, Origin's installation is deleted (which ends its tokens) and
 // GitCafe's tokens are revoked one by one. GitCafe has no call that uninstalls, so its row stays, saying "still
-// installed", until the admin has uninstalled the app there. Only a key the host answers 401 to ends it without that
-// read, once every token has ended by itself, and only in answer to an admin's own disconnect, which says that the app
-// may still be installed: the minute's check and a Test keep the row, its line and its link. Each host's addresses and
+// installed", until the admin has uninstalled the app there. Only a key the host no longer takes ends it without that
+// read, once no token made before can still work, and only in answer to an admin's own disconnect, which says that the
+// app may still be installed: the minute's check and a Test keep the row, its line and its link. Each host's addresses and
 // field names are in its own file (gitcafe.ts, origin.ts); nothing here names one.
 import type { KeyObject } from "node:crypto";
 import type { HostApp, HostAppDisconnect, HostAppRefused, HostAppRepo } from "../../shared/contracts.ts";
@@ -48,6 +48,8 @@ import {
   leftLine,
   missingOf,
   ON_GITHUB,
+  SHUT_WAIT,
+  shutLeftLine,
   shutLine,
   testSaid,
   unreadLine,
@@ -162,6 +164,8 @@ type Live = {
   budget: Budget;
   /** Every token made and not yet ended, to when it ends: what a disconnect revokes where the host revokes one by one. */
   minted: Map<string, number>;
+  /** Until when a token made before this hub started may still work: it isn't in `minted`, so nothing can revoke it. */
+  unknownUntil: number;
   /** The installation's repos by lowercase name, and when they were read. */
   directory?: { readMs: number; repos: Map<string, DirRepo> };
   reading?: Promise<Map<string, DirRepo>>;
@@ -195,7 +199,7 @@ export class HostApps {
   sleep: (ms: number) => Promise<void> = (ms) => Bun.sleep(ms);
 
   constructor(readonly hub: Hub) {
-    const fresh = (kit: Kit): Live => ({ epoch: 0, budget: new Budget(kit.mintsAnHour), minted: new Map(), own: new Shared(), mirrors: new Map() });
+    const fresh = (kit: Kit): Live => ({ epoch: 0, budget: new Budget(kit.mintsAnHour), minted: new Map(), unknownUntil: this.get(kit.host) ? this.nowMs() + HOSTS[kit.host].tokenMs : 0, own: new Shared(), mirrors: new Map() });
     this.live = { gitcafe: fresh(GITCAFE), origin: fresh(ORIGIN) };
   }
 
@@ -277,7 +281,7 @@ export class HostApps {
   private left(row: AppRow): HostAppDisconnect {
     const still = row.facts.stillInstalled !== false;
     const machines = this.holding(row.host);
-    return { startedAt: row.facts.disconnectAt ?? row.facts.createdAt, stillInstalled: still, machinesHolding: machines, said: leftLine(row.host, machines, still) };
+    return { startedAt: row.facts.disconnectAt ?? row.facts.createdAt, stillInstalled: still, machinesHolding: machines, said: row.facts.shut ? shutLeftLine(row.host, machines) : leftLine(row.host, machines, still) };
   }
 
   guide(host: AppHost, ask: GuideAsk) {
@@ -464,6 +468,7 @@ export class HostApps {
     next.facts.missing = missingOf(kit.scopes.app, inst.scopes);
     delete next.facts.disconnectAt;
     delete next.facts.stillInstalled;
+    delete next.facts.shut;
     this.save(next);
     if (moved || before === undefined) this.changed(host);
     return this.test(host);
@@ -573,26 +578,31 @@ export class HostApps {
       return fail(scrubbed((error as Error).message));
     }
     if (hostOfToken(token.token) !== host) return fail(`${name} gave something that isn't one of its installation tokens`);
+    const nowMs = this.nowMs();
+    for (const [t, ends] of live.minted) if (ends <= nowMs) live.minted.delete(t);
+    live.minted.set(token.token, token.expiresMs);
     if (live.epoch !== epoch) {
       await this.revoke(host, token.token);
       return fail(CUT);
     }
-    const nowMs = this.nowMs();
-    for (const [t, ends] of live.minted) if (ends <= nowMs) live.minted.delete(t);
-    live.minted.set(token.token, token.expiresMs);
     return token;
   }
 
-  /** Ends one token at the host, where it revokes them one by one; quietly, since it ends by itself within minutes. */
-  private async revoke(host: AppHost, token: string): Promise<boolean> {
+  /** Ends one token at the host, where it revokes them one by one; one it didn't end stays in `minted`, to try again. */
+  private async revoke(host: AppHost, token: string): Promise<void> {
     const end = KITS[host].end;
-    if (end.kind !== "revoke") return false;
+    if (end.kind !== "revoke") return;
     try {
       const got = await this.send(host, "DELETE", end.path, { bearer: token });
-      return got.status === 204 || got.status === 200 || got.status === 401;
-    } catch {
-      return false;
-    }
+      if (got.status === 204 || got.status === 200 || got.status === 401) this.live[host].minted.delete(token);
+    } catch {}
+  }
+
+  /** Whether a token made before may still work at the host: one not revoked, or not known to this hub, and not yet ended. */
+  private outstanding(host: AppHost): boolean {
+    const live = this.live[host];
+    const nowMs = this.nowMs();
+    return live.unknownUntil > nowMs || [...live.minted.values()].some((ends) => ends > nowMs);
   }
 
   /** Forgets every token in hand and ends each at the host where it can be: nothing made before is used again. */
@@ -606,7 +616,6 @@ export class HostApps {
     live.mirrors.clear();
     const nowMs = this.nowMs();
     const mine = [...live.minted].filter(([, ends]) => ends > nowMs).map(([t]) => t);
-    live.minted.clear();
     await Promise.all(mine.map((t) => this.revoke(host, t)));
   }
 
@@ -901,16 +910,16 @@ export class HostApps {
       this.changed(host);
       return gone();
     }
-    // The host answers alike for an app uninstalled and for a key it no longer takes (`Kit.shut`). The app's own key read
-    // this installation when it was connected, so it is one of the two, and either way the workspace can do nothing more
-    // there. The usual one is that the admin has just uninstalled it, so the minute's check ends here too.
-    // Any other key the host no longer takes (a 401, never a 403, which can pass) reads nothing and deletes nothing, now or
+    // A key the host no longer takes (a 401, never a 403, which can pass) reads nothing and deletes nothing, now or
     // later: once every token made before has ended by itself, the workspace has no access left and nothing more to
     // try, so it forgets the app. Whether the host still shows it installed, it never learnt: the answer says so, with
     // the page where an admin sees and uninstalls it. Only an admin's own disconnect gets that answer, so only it ends
     // here: the minute's check and a Test would forget the row with no one reading the line, and keep it instead.
+    // The same for the one answer that is alike for such a key and for an app uninstalled (`Kit.shut`): a key can be
+    // retired with its tokens still good, so it ends here once none can still work, which is at once where each was revoked.
     const shut = read?.kind === "refused" && read.shut;
-    if (shut || (asked && read?.kind === "refused" && read.status === 401 && this.nowMs() - started >= HOSTS[host].tokenMs)) {
+    const spent = shut ? !this.outstanding(host) : read?.kind === "refused" && read.status === 401 && this.nowMs() - started >= HOSTS[host].tokenMs;
+    if (asked && spent) {
       const machines = this.holding(host);
       const out: DisconnectResult = { done: true, machinesHolding: machines, said: shut ? shutLine(host, machines) : unreadLine(host, machines) };
       if (row.account !== undefined) out.uninstallUrl = kit.uninstallUrl(this.eps[host], row.account);
@@ -920,10 +929,10 @@ export class HostApps {
     }
     const now = this.get(host);
     if (!now || now.facts.state !== "disconnecting") return gone();
-    if (read?.kind === "ok" && now.facts.stillInstalled !== true) this.save({ ...now, facts: { ...now.facts, stillInstalled: true } });
+    if (read !== undefined && (now.facts.stillInstalled !== true || (now.facts.shut ?? false) !== shut)) this.save({ ...now, facts: { ...now.facts, stillInstalled: true, shut } });
     const app = this.view(this.get(host) ?? now);
     const left = app.disconnect!;
-    const why = unreachable ?? (read?.kind === "refused" ? read.why : undefined);
+    const why = unreachable ?? (shut ? (this.outstanding(host) ? SHUT_WAIT : undefined) : read?.kind === "refused" ? read.why : undefined);
     const out: DisconnectResult = { app, done: false, machinesHolding: left.machinesHolding, said: why === undefined ? left.said : `${left.said} ${why}` };
     if (app.uninstallUrl !== undefined) out.uninstallUrl = app.uninstallUrl;
     return out;
