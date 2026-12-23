@@ -920,7 +920,7 @@ async function stepped(page: Page) {
   return { tick, clock: () => clock };
 }
 
-// The landing page's section "Others chase complexity" (site/home.html): the app in a small window, as on a Mac (traffic
+// The landing page's section "Here, you just chat" (site/home.html): the app in a small window, as on a Mac (traffic
 // lights, ⌘ shortcuts), on storefront's chat (the showcase-simple fixture: a morning of short asks, no screens). The
 // sidebar closes with the app's own slide (⌘B), then the panel with its own (⌥⌘B), the chat gliding to the middle,
 // leaving the conversation alone. Every frame is the app drawn at that frame's time on one clock: the page's own
