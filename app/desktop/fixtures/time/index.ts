@@ -59,7 +59,7 @@ const addOrder = (f: Fixture, opts: FixtureOptions) => {
     state: "done",
     phase: "done",
     createdAt: "2026-10-18T08:10:00.000Z",
-    updatedAt: "2026-10-18T09:52:00.000Z",
+    updatedAt: "2026-10-18T10:54:00.000Z",
     projectRef,
     lanes: [],
     prs: pr === undefined ? [] : [{ ...clone(pr), changeId: "X7", number: 205, url: "https://github.com/acme/storefront/pull/205" }],

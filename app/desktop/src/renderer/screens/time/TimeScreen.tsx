@@ -17,7 +17,8 @@ import { linkedKeeps, openSpansTo, useLinked, useNames, useTimeData, useWindow, 
 import { loadFilters, queryOf, saveFilters, type Filters } from "./filters";
 import { ROLE_WORD, agentName, fmtDur, isMissingEmpty, missing, missingSentence } from "./format";
 import { barsFor, buildModel } from "./model";
-import type { Category, Span } from "./types";
+import type { TimePart } from "../../../shared/timeParts";
+import type { Span } from "./types";
 import s from "./Time.module.css";
 
 type TabId = "timeline" | "breakdown" | "insights";
@@ -115,11 +116,11 @@ export function TimeScreen(props: TimeScreenProps) {
 
   const pathIds = useMemo(() => {
     if (model === undefined) return undefined;
-    const out = new Map<Category, number[]>();
+    const out = new Map<TimePart, number[]>();
     for (const seg of model.path) {
       const span = seg.span === undefined ? undefined : model.spans[seg.span];
-      if (span === undefined) continue;
-      out.set(seg.cat, [...(out.get(seg.cat) ?? []), span.id]);
+      if (span === undefined || seg.part === undefined) continue;
+      out.set(seg.part, [...(out.get(seg.part) ?? []), span.id]);
     }
     return out;
   }, [model]);
@@ -143,10 +144,10 @@ export function TimeScreen(props: TimeScreenProps) {
   /** "Show spans": on an order, its own timeline lit up; elsewhere the hub lists them in a sheet. */
   const showLinked = (l: Linked, ids?: readonly number[]) => {
     if (order !== undefined && model !== undefined) {
-      // Matched spans become the bars that show them (a parallel call lights its group), and the list later lists
-      // exactly these: one set for both.
+      // Matched spans become the bars that show them (a finding's parallel call lights its group; a part lights only the
+      // time it counts), and the list later lists exactly these: one set for both.
       const matched = ids !== undefined && ids.length > 0 ? ids : model.spans.filter((x) => linkedKeeps(l, x)).map((x) => x.id);
-      const set = barsFor(model, matched);
+      const set = barsFor(model, matched, l.rule === undefined);
       setHighlight({ ids: set, title: l.title, linked: l });
       setTab("timeline");
       return;
@@ -368,6 +369,7 @@ export function TimeScreen(props: TimeScreenProps) {
         answer={linkedList.answer}
         names={names}
         nowMs={nowMs}
+        own={linked?.rule === undefined}
         asOfMs={linkedList.answer?.ok === true ? openSpansTo(query, linkedList.readMs, nowMs) : undefined}
         onClose={() => setLinked(undefined)}
         onSpan={(x) => {

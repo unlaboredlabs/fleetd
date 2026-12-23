@@ -34,7 +34,7 @@ export function what(action: Action): string {
   };
   let text: string;
   if (action.preview?.action === "confirm") text = `Click "${field("button")}" on \`${field("site")}\``;
-  else if (action.preview) text = `\`${action.preview.tool}\` on \`${action.preview.server}\`${toText}`;
+  else if (action.preview) text = `\`${action.preview.tool}\` ${action.preview.account === undefined ? `on \`${action.preview.server}\`` : `as ${action.preview.account.replaceAll("`", "'")}`}${toText}`;
   else if (action.site !== undefined) text = action.tool === "WebFetch" ? `Fetch \`${action.site}\`` : `Open \`${action.site}\``;
   else text = `\`${action.tool}\`: ${action.summary.replaceAll("`", "'")}`;
   return clip(oneLine(text), 300);
@@ -128,6 +128,8 @@ export function reviewOf(action: Action, context: Context): review.Review {
     for (const [k, v] of Object.entries(o)) if (k !== "tool" && k !== "kind") shown[k] = v;
   } else shown.input = action.input;
   if (url !== undefined) shown.url = url;
+  // The address it goes out from, by the hub's word: whether that's the one the person meant is the checker's to judge.
+  if (p?.account !== undefined) shown.account = p.account;
   const [mine, contacts] = review.known(context.personMessages, context.reads);
   let person = context.person;
   const po = field(person);

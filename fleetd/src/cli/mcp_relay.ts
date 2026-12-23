@@ -7,12 +7,12 @@
 // call is answered in words the agent can act on, and the server stays connected for the next one. The token is
 // never written anywhere: not to the config, stdout, stderr or a log.
 import { Masker } from "../node/mask.ts";
-import { GOOGLE_TOOLS } from "../hub/google/tools.ts";
+import { GOOGLE_TOOLS, googleSays, googleToolsAs } from "../hub/google/tools.ts";
 import { VERSION } from "../shared/version.ts";
 import { sendToNode } from "./agent_mcp/socket.ts";
 
 type Json = Record<string, unknown>;
-type Headers_ = { transport: { type: string; url?: string }; headers: Record<string, string>; fingerprint: string; signsIn?: boolean; provider?: string; viaHub?: boolean };
+type Headers_ = { transport: { type: string; url?: string }; headers: Record<string, string>; fingerprint: string; signsIn?: boolean; provider?: string; account?: string; viaHub?: boolean };
 /** The node's answer to `mcp_header` and `mcp_renew`. */
 type NodeAnswer = Headers_ | { refused: string; signedOut: boolean };
 /** The node's answer to `mcp_fetch`: a tailnet server's answer through the hub's Tailscale route, read to its end. */
@@ -211,7 +211,7 @@ export class Relay {
 
   async #deliver(m: Json): Promise<void> {
     const h = await this.#current();
-    if (h.provider !== undefined) return this.#provided(m);
+    if (h.provider !== undefined) return this.#provided(m, h.account);
     const url = h.transport.url ?? "";
     if (h.transport.type === "sse") return this.#viaSse(url, m);
     for (let replayed = false; ; replayed = true) {
@@ -228,16 +228,16 @@ export class Relay {
   }
 
   /** A message to a connection the hub reaches: the relay is its server, with fleetd's fixed tools, and hands each
-   * call to the hub, which decides whether it may run. */
-  async #provided(m: Json): Promise<void> {
+   * call to the hub, which decides whether it may run. `account`: whose it is, which its tools say. */
+  async #provided(m: Json, account: string | undefined): Promise<void> {
     if (!isRequest(m)) return;
     const params = (m.params ?? {}) as Json;
     const result = (r: Json) => this.#emit({ jsonrpc: "2.0", id: m.id, result: r });
     if (m.method === "initialize") {
-      return result({ protocolVersion: params.protocolVersion ?? PROTOCOL_VERSION, capabilities: { tools: {} }, serverInfo: { name: this.name, version: VERSION } });
+      return result({ protocolVersion: params.protocolVersion ?? PROTOCOL_VERSION, capabilities: { tools: {} }, serverInfo: { name: this.name, version: VERSION }, ...(account === undefined ? {} : { instructions: googleSays(account) }) });
     }
     if (m.method === "ping") return result({});
-    if (m.method === "tools/list") return result({ tools: GOOGLE_TOOLS });
+    if (m.method === "tools/list") return result({ tools: googleToolsAs(account) });
     if (m.method !== "tools/call") return this.#emit({ jsonrpc: "2.0", id: m.id, error: { code: -32601, message: `${this.name} has no ${String(m.method)}` } });
     const tool = String(params.name);
     let answer: Json;

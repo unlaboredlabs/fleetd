@@ -1,5 +1,5 @@
 // The time_* tools' shapes are the generated contracts (crates/fleetd-contracts time.rs, mcp.rs). What is added
-// here is only what the screens need at run time: the category order and each kind's category.
+// here is only what the screens need at run time: each kind's category.
 import type { Category, SpanKind } from "../../../shared/contracts";
 
 export type {
@@ -41,9 +41,6 @@ export type {
   TimeSpansInput,
   TimeSpansOutput,
 } from "../../../shared/contracts";
-
-/** Category codes index typed arrays in the model, so the order is fixed here. */
-export const CATEGORIES: readonly Category[] = ["model", "tools", "machine", "queue", "human", "pipeline", "idle"];
 
 /** Every span kind and its category (contracts `span_kinds!`). */
 export const KIND_CATEGORY = {
@@ -87,5 +84,4 @@ export const KIND_CATEGORY = {
   idle: "idle",
   gap: "idle",
 } as const satisfies Record<SpanKind, Category>;
-export const SPAN_KINDS = Object.keys(KIND_CATEGORY) as SpanKind[];
 
