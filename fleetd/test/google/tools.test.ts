@@ -22,7 +22,7 @@ test("the list covers the five apps, stays small and holds nothing that deletes 
   // About 4,000 tokens in an agent's context, all of it.
   expect(JSON.stringify(GOOGLE_TOOLS).length).toBeLessThan(16_000);
   expect(GOOGLE_SLUGS.filter((s) => /DELETE|TRASH|REMOVE/.test(s))).toEqual(["GOOGLESUPER_DELETE_EVENT"]);
-  expect(GOOGLE_SLUGS.length).toBe(20);
+  expect(GOOGLE_SLUGS.length).toBe(22);
 });
 
 test("a tool that isn't on the list is refused, the service's own names and object keys included", () => {

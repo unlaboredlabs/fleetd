@@ -878,6 +878,121 @@ export type AiPicksSetInput = {
 
 export type AiPicksSetOutput = AiPicksGetOutput;
 
+/** One of fleetd's recommended model setups (Settings › AI & models): who leads, who works, who reviews. */
+export type AiSetup = {
+  agents: AiSetupModel[];
+  /** Every provider it needs connected. */
+  companies: AiCompany[];
+  id: string;
+  /** The model it pins the workspace's Leads to, at high. */
+  lead: AiSetupModel;
+  /** How changes are reviewed, in a few words: a line or two. */
+  reviewed: string;
+  reviews: AiSetupModel[];
+  /** The lines it adds to memory, word for word. */
+  rules: string[];
+};
+
+/** A pick as it is and as it would be, in words: "Opus 5.6, high", "Auto". */
+export type AiSetupChange = {
+  from: string;
+  to: string;
+};
+
+/** A line memory already has that says which model or reasoning level work runs at. */
+export type AiSetupConflict = {
+  /** Names the line and where it is; `ai_setup_set` takes it in `replace`. */
+  id: string;
+  /** The line, word for word. */
+  text: string;
+  /** The memories it is in: "Your memory", a bot's name, either with its topic. */
+  where: string[];
+};
+
+/** The lines a setup adds to or takes out of one memory, or the same few memories. */
+export type AiSetupLines = {
+  /** How many lines of another person's own memory this is, whose words aren't shown; `lines` is empty then. */
+  hidden?: number;
+  lines: string[];
+  /** The memory, as it reads in a sentence: "your memory", "each bot's memory", "Shop's memory". */
+  where: string;
+};
+
+/** A model a setup names. */
+export type AiSetupModel = {
+  company: AiCompany;
+  model: ModelName;
+  /** Its short name: "Opus 5.6". */
+  name: string;
+};
+
+/** The setup that is on, with its words from when it was turned on. */
+export type AiSetupOn = {
+  /** What no longer matches it, each a short line; empty while everything does. */
+  drift: string[];
+  /** fleetd words this setup differently now; turning it on again takes the new words. */
+  newer?: true;
+  setup: AiSetup;
+};
+
+/** A bot whose own picks win over the workspace's. */
+export type AiSetupOwnPick = {
+  /** Its name. */
+  bot: string;
+  parts: AiPickPart[];
+};
+
+/** What turning a recommended setup on or off would change, changing nothing. */
+export type AiSetupPreviewInput = {
+  /** Its id; null: turning the one that is on off. */
+  setup: string | null;
+};
+
+export type AiSetupPreviewOutput = {
+  /** The lines it adds to memory, by the memory they go to. */
+  adds: AiSetupLines[];
+  /** The workspace's Agents pick, when it changes. */
+  agents?: AiSetupChange;
+  /** Lines a person may let it replace; each stays unless `ai_setup_set` names it. */
+  conflicts: AiSetupConflict[];
+  /** Why it can't be applied: a memory with no room for the rules. */
+  full?: string;
+  /** The workspace's Leads pick, when it changes. */
+  leads?: AiSetupChange;
+  next?: string;
+  /** The bots the workspace's picks don't reach. */
+  ownPicks: AiSetupOwnPick[];
+  /** The lines it takes out of memory, those an earlier setup added, by the memory they are in. */
+  removes: AiSetupLines[];
+  /** The setup previewed; absent when turning off. */
+  setup?: AiSetup;
+  /** The models it switches on, off until now. */
+  switchedOn: AiSetupModel[];
+  truncated?: boolean;
+};
+
+/** Turn a recommended setup on or off, for owners and admins. */
+export type AiSetupSetInput = {
+  /** The conflicts, by id, to take out of memory; the others stay. */
+  replace?: string[];
+  /** Its id; null: off. */
+  setup: string | null;
+};
+
+export type AiSetupSetOutput = AiSetupsGetOutput;
+
+export type AiSetupsGetInput = { [key: string]: unknown };
+
+export type AiSetupsGetOutput = {
+  /** The caller may turn a setup on or off: an owner or admin. */
+  canEdit: boolean;
+  next?: string;
+  on?: AiSetupOn;
+  /** The setups that fit the connected providers, the recommended one first; empty with neither Claude nor OpenAI. */
+  setups: AiSetup[];
+  truncated?: boolean;
+};
+
 export type Amount = string;
 
 export type AndroidHealth = {
@@ -12369,17 +12484,46 @@ export type ToolPermission = {
 /** The hub's policy for one tool. */
 export type ToolPolicy = "read" | "ask" | "blocked";
 
+/** A thing an asking tool's input names by its id alone, looked up beside it: a mail thread, an event or a file. */
+export type ToolAbout = {
+  /** When an event ends as it stands: a local time in `timezone`, or a day. */
+  end?: string;
+  /** A folder, not a file. */
+  folder?: boolean;
+  /** Who wrote the mail a reply answers. */
+  from?: string;
+  /** An event's guests as it stands, by address; empty when it lists none. Absent: the answer doesn't say who they are. */
+  guests?: string[];
+  /** Where an event is as it stands. */
+  location?: string;
+  /** The event has guests beside `guests`. */
+  moreGuests?: boolean;
+  /** When an event starts as it stands: a local time in `timezone`, or a day. */
+  start?: string;
+  /** The clock `start` and `end` are read on: the change's own, else the event's. */
+  timezone?: string;
+  /** The thread's subject or the event's title, empty when it has none, or the file's name. */
+  title: string;
+};
+
 /**
  * What an approval card shows for an asking tool: what it does and everything it gets. The input is the exact one
  * the tool runs with once approved; nothing is a summary the agent wrote.
  */
 export type ToolPreview = {
+  /** What the input names by its id alone, as the connection has it. Absent: not looked up in time, or nothing found. */
+  about?: ToolAbout;
   /** The address the call is made as, for a connection that is one person's account (Google). Approved, it runs on that
    * account alone. */
   account?: string;
   action: ToolAction;
   /** Everything the tool gets, as JSON. */
   input: string;
+  /**
+   * Who makes the call, for one of fleetd's own fixed tools on a connection this bot has: the server's `provider`. Absent
+   * for any other connection, whatever its name.
+   */
+  provider?: string;
   /** The configured server's name, as claude prefixes its tools (`mcp__<server>__<tool>`). */
   server: McpServerName;
   /** What it does, as a verb phrase the app puts after "<the project> wants to": "Use create_page on docs". */
@@ -13934,6 +14078,9 @@ export interface ToolMap {
   ai_preset_delete: { input: AiPresetDeleteInput; output: AiPresetDeleteOutput };
   ai_preset_rename: { input: AiPresetRenameInput; output: AiPresetRenameOutput };
   ai_presets_get: { input: AiPresetsGetInput; output: AiPresetsGetOutput };
+  ai_setup_preview: { input: AiSetupPreviewInput; output: AiSetupPreviewOutput };
+  ai_setup_set: { input: AiSetupSetInput; output: AiSetupSetOutput };
+  ai_setups_get: { input: AiSetupsGetInput; output: AiSetupsGetOutput };
   antigravity_status: { input: AntigravityStatusInput; output: AntigravityStatusOutput };
   app_build_report: { input: AppBuildReportInput; output: AppBuildReportOutput };
   app_error_report: { input: AppErrorReportInput; output: AppErrorReportOutput };

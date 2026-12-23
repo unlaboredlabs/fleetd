@@ -156,6 +156,10 @@ test("a refusal blames an unticked box only when it was unticked, and else names
     // The tool and the code, never the arguments, Google's words or the account.
     const code = (reason: string) => [`google: calendar_events was refused by Google (403 ${reason})`];
     expect(warned.mock.calls).toEqual([...Array.from({ length: 3 }, () => code("insufficientPermissions")), code("forbiddenForNonOrganizer"), code("no reason")]);
+    // A card's look-up that is refused says so of itself, never of the mail that waits for its answer.
+    const reply = { ...RUN, tool: "gmail_reply", arguments: { thread_id: "t1", to: ["a@example.com"], body: "B" } };
+    expect((await failure(service(session, forbidden("no")).api.about(reply))).kind).toBe("refused");
+    expect(warned.mock.calls.at(-1)).toEqual(["google: GOOGLESUPER_FETCH_MESSAGE_BY_THREAD_ID was refused by Google (403 no reason)"]);
   } finally {
     warned.mockRestore();
   }
@@ -211,4 +215,81 @@ test("a sign-in opens only an https address, and an account is read as the servi
   await failure(service({ body: { redirect_url: "javascript:alert(1)", connected_account_id: "ca_1" } }).api.link({ authConfigId: "a", userId: "u", callbackUrl: "https://x" }));
   expect(await service({ body: { user_id: "u1", status: "ACTIVE", data: { scope: "https://mail.google.com/" } } }).api.account("ca_1")).toEqual({ userId: "u1", active: true, missing: ["Calendar", "Drive", "Docs", "Sheets"] });
   expect((await service({ body: { user_id: "u1", status: "FAILED" } }).api.account("ca_1")).active).toBe(false);
+});
+
+test("what a card names is looked up: the mail a reply answers, a changed event and a shared file, and nothing for any other call", async () => {
+  const mail = (labelIds: string[], at: string, sender: string, subject = "Lunch") => ({ labelIds, messageTimestamp: at, sender, subject });
+  const got = (data: unknown) => ({ body: { result_type: "completed", data, error: null } });
+  const about = async (tool: string, args: Record<string, unknown>, data: unknown) => {
+    const s = service(session, got(data));
+    const out = await s.api.about({ ...RUN, tool, arguments: args });
+    return { about: out.about, sent: s.calls[1]?.body };
+  };
+  const reply = { thread_id: "19aa", to: ["ana@example.com"], body: "Yes" };
+  const thread = [
+    mail(["SENT"], "2026-12-03T10:00:00Z", "me@example.com"),
+    mail(["INBOX"], "2026-12-02T10:00:00Z", "Ana <ana@example.com>", "Re: Lunch"),
+    mail(["INBOX"], "2026-12-01T10:00:00Z", "Bo <bo@example.com>"),
+    mail(["DRAFT"], "2026-12-04T10:00:00Z", "me@example.com", "Not this"),
+  ];
+  // The latest delivered mail, even our own, whatever order they come in.
+  for (const messages of [thread, [...thread].reverse()]) {
+    expect(await about("gmail_reply", reply, { messages })).toEqual({
+      about: { title: "Lunch", from: "me@example.com" },
+      sent: { tool_slug: "GOOGLESUPER_FETCH_MESSAGE_BY_THREAD_ID", arguments: { thread_id: "19aa" } },
+    });
+  }
+  expect((await about("gmail_reply", reply, { messages: thread.slice(1) })).about).toEqual({ title: "Re: Lunch", from: "Ana <ana@example.com>" });
+  expect((await about("gmail_reply", reply, { messages: thread.slice(-1) })).about).toBeUndefined();
+  // With more pages the newest may not be here: its subject alone, never a wrong name.
+  expect((await about("gmail_reply", reply, { messages: thread.slice(1), nextPageToken: "2" })).about).toEqual({ title: "Re: Lunch" });
+  expect((await about("gmail_reply", reply, { messages: [] })).about).toBeUndefined();
+  expect((await about("gmail_reply", reply, { messages: [mail(["INBOX"], "2026-12-01T10:00:00Z", "a", "s".repeat(900))] })).about?.title).toHaveLength(499);
+
+  const share = { file_id: "https://drive.google.com/file/d/1Bxi/view", with: "ana@example.com", role: "reader" };
+  expect(await about("drive_share", share, { id: "1Bxi", name: "Q3 plan", mimeType: "text/plain" })).toEqual({
+    about: { title: "Q3 plan" },
+    sent: { tool_slug: "GOOGLESUPER_GET_FILE_METADATA", arguments: { fileId: "1Bxi", fields: "id,name,mimeType", supportsAllDrives: true } },
+  });
+  expect((await about("drive_share", share, { name: "Plans", mimeType: "application/vnd.google-apps.folder" })).about).toEqual({ title: "Plans", folder: true });
+  expect((await about("drive_share", share, {})).about).toBeUndefined();
+
+  const change = { event_id: "e1", title: "Late lunch" };
+  const sent = { tool_slug: "GOOGLESUPER_EVENTS_GET", arguments: { calendar_id: "primary", event_id: "e1" } };
+  for (const data of [{ id: "e1", summary: "Lunch" }, { response_data: { id: "e1", summary: "Lunch" } }]) expect(await about("calendar_update_event", change, data)).toEqual({ about: { title: "Lunch", guests: [] }, sent });
+  expect((await about("calendar_update_event", { ...change, calendar: "team@example.com" }, {})).sent).toMatchObject({ arguments: { calendar_id: "team@example.com" } });
+  // An event with no title has none; an answer without an event says nothing.
+  expect((await about("calendar_update_event", change, { id: "e1" })).about).toEqual({ title: "", guests: [] });
+  expect((await about("calendar_update_event", change, {})).about).toBeUndefined();
+
+  // Its guests, whom Google tells of the change: all of them, or marked when some are missing.
+  const invited = async (event: object) => (await about("calendar_update_event", change, { id: "e1", summary: "Lunch", ...event })).about;
+  const attendees = [{ email: "ana@example.com", responseStatus: "accepted" }, { email: "bo@example.com" }];
+  const guests = ["ana@example.com", "bo@example.com"];
+  expect(await invited({ attendees })).toEqual({ title: "Lunch", guests });
+  expect(await invited({ attendees, guestsCanSeeOtherGuests: false, organizer: { self: true } })).toEqual({ title: "Lunch", guests });
+  for (const some of [{ attendees, attendeesOmitted: true }, { attendees: [...attendees, { displayName: "Cy" }] }, { attendees, guestsCanSeeOtherGuests: false }]) {
+    expect(await invited(some)).toEqual({ title: "Lunch", guests, moreGuests: true });
+  }
+  expect(await invited({ attendeesOmitted: true })).toEqual({ title: "Lunch", moreGuests: true });
+  const crowd = await invited({ attendees: Array.from({ length: 201 }, (_, i) => ({ email: `g${String(i)}@example.com` })) });
+  expect([crowd?.guests?.length, crowd?.moreGuests]).toEqual([200, true]);
+
+  // Its time and place now, on the clock the change is given on.
+  const now = async (event: object, more: object = {}) => (await about("calendar_update_event", { ...change, ...more }, { id: "e1", summary: "Lunch", ...event })).about;
+  const at = (start: string, end: string) => ({ start: { dateTime: start, timeZone: "Europe/London" }, end: { dateTime: end, timeZone: "Europe/London" } });
+  const summer = at("2026-07-03T12:30:00+01:00", "2026-07-03T13:30:00+01:00");
+  expect(await now({ ...summer, location: "Dishoom" })).toEqual({ title: "Lunch", guests: [], start: "2026-07-03T12:30:00", end: "2026-07-03T13:30:00", timezone: "Europe/London", location: "Dishoom" });
+  expect(await now(summer, { timezone: "Asia/Tokyo" })).toMatchObject({ start: "2026-07-03T20:30:00", end: "2026-07-03T21:30:00", timezone: "Asia/Tokyo" });
+  expect(await now({ start: { date: "2026-07-03" }, end: { date: "2026-07-05" } })).toEqual({ title: "Lunch", guests: [], start: "2026-07-03", end: "2026-07-05" });
+  // Half a time, or one on no clock there is, isn't said.
+  for (const odd of [{ start: summer.start }, at("tomorrow", "2026-07-03T13:30:00+01:00")]) expect(await now(odd)).toEqual({ title: "Lunch", guests: [] });
+  expect(await now(summer, { timezone: "Mars/Base" })).toEqual({ title: "Lunch", guests: [] });
+
+  // A call that names all itself, or that wouldn't run: nothing is asked.
+  for (const [tool, args] of [["gmail_send", { to: ["a@example.com"], subject: "S", body: "B" }], ["gmail_reply", { to: ["a@example.com"] }]] as const) {
+    const s = service(session, done);
+    expect(await s.api.about({ ...RUN, tool, arguments: args })).toEqual({});
+    expect(s.calls).toEqual([]);
+  }
 });

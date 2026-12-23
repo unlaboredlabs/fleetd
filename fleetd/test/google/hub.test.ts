@@ -6,7 +6,8 @@ import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { leadWakes, type Trigger } from "../../src/hub/api/leads.ts";
 import type { Caller } from "../../src/hub/api/registry.ts";
 import { approvals } from "../../src/hub/approvals/index.ts";
-import { checksDone, onThreadEvent } from "../../src/hub/approvals/permissions.ts";
+import type { PendingPermission } from "../../src/hub/approvals/ports.ts";
+import { checksDone, LOOK_UP_MS, onThreadEvent } from "../../src/hub/approvals/permissions.ts";
 import { GOOGLE_SCOPES } from "../../src/hub/google/composio.ts";
 import { googleServer, type Http, tidyGoogle } from "../../src/hub/google/index.ts";
 import { start } from "../../src/hub/google/loops.ts";
@@ -43,6 +44,8 @@ function standIn() {
     completed: [] as Json[],
     down: false,
     answer: undefined as { status: number; body: Json } | undefined,
+    /** What one tool answers, when it isn't the usual; a promise that never comes is one the service never answers. */
+    data: {} as Record<string, unknown>,
     n: 0,
   };
   const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
@@ -99,6 +102,7 @@ function standIn() {
     if (run![2] === "/proxy_execute") return reply({ status: 200, data: { sub: a.sub, email: a.email } });
     if (s.answer) return reply(s.answer.body, s.answer.status);
     s.ran.push({ tool: String(body.tool_slug), arguments: body.arguments as Json, ...held });
+    if (s.data[String(body.tool_slug)] !== undefined) return reply({ result_type: "completed", data: await s.data[String(body.tool_slug)], error: null });
     return reply({ result_type: "completed", data: { id: "m1", plain_text: "Hello from Google" }, error: null });
   };
   /** The person ticks `scope` at Google and signs in to the account that opened last. */
@@ -113,6 +117,8 @@ function standIn() {
 let k: VaultHub;
 let service: ReturnType<typeof standIn>;
 let answers: { requestId: string; behavior: string }[];
+/** The prompt each session waits on, as its node tells it. */
+let waits: Map<string, PendingPermission>;
 let wakes: { r: ProjectRef; t: Trigger }[];
 let logged: string[];
 let spies: { mockRestore(): void }[];
@@ -125,6 +131,8 @@ beforeEach(() => {
   k.hub.area("google_http", () => service.http);
   answers = [];
   const port = k.hub.peek<NodePort>("node_port")!;
+  waits = new Map();
+  port.pending = (_m, threadId) => waits.get(threadId);
   const before = port.call.bind(port);
   port.call = async (m, operation, call, waitMs) => {
     if (call.op !== "answer") return before(m, operation, call, waitMs);
@@ -212,11 +220,17 @@ async function use(threadId: string, tool: string, args: Json, server = "google"
 const READ = ["docs_read", { document: "d1" }] as const;
 const MAIL = { to: ["bo@example.com"], subject: "Hi", body: "Lunch?" };
 const names = (r: ProjectRef) => mcpServers(k.hub).sessionConfig(r).servers.map((s) => s.name);
-/** The prompt `tool` raises in `threadId`'s session: the card it became, if any. */
+/** The prompt `tool` raises in `threadId`'s session, as the hub's follower passes it on. */
+async function waiting(requestId: string, tool: string, input: Json, threadId = "lead-1", server = "google") {
+  const permission = { requestId, toolName: `mcp__${server}__${tool}`, summary: "", input };
+  waits.set(threadId, permission);
+  const { projectId } = threadId === "lead-2" ? OTHER : PROJECT;
+  await onThreadEvent(approvals(k.hub), { seq: 1, at: new Date(k.clock.now()).toISOString(), type: "thread.waiting", machineId: M, projectId, threadId, summary: "", data: { permission } });
+}
+/** The card such a prompt became, if any. */
 async function prompt(requestId: string, tool: string, input: Json, threadId = "lead-1", server = "google") {
   const a = approvals(k.hub);
-  const data = { permission: { requestId, toolName: `mcp__${server}__${tool}`, summary: "", input } };
-  await onThreadEvent(a, { seq: 1, at: new Date(k.clock.now()).toISOString(), type: "thread.waiting", machineId: M, projectId: "p1", threadId, summary: "", data });
+  await waiting(requestId, tool, input, threadId, server);
   await checksDone(a);
   return a.listQuiet({ kind: "approval" }).find((q) => q.permission?.requestId === requestId);
 }
@@ -474,6 +488,92 @@ test("a send waits for its approval in ask mode, runs once for exactly what was 
   expect(service.ran.length).toBe(1);
 });
 
+test("a reply's card names the mail it answers, looked up as the card is made; the input stays the call's own", async () => {
+  await connected();
+  const REPLY = { thread_id: "19aa", to: ["ana@example.com"], body: "Yes" };
+  const LOOK_UP = "GOOGLESUPER_FETCH_MESSAGE_BY_THREAD_ID";
+  service.data[LOOK_UP] = { messages: [{ labelIds: ["INBOX"], messageTimestamp: "2026-12-01T10:00:00Z", sender: "Ana <ana@example.com>", subject: "Lunch" }] };
+  await mode("ask");
+  const card = await prompt("p1", "gmail_reply", REPLY);
+  expect(card?.permission?.preview?.about).toEqual({ title: "Lunch", from: "Ana <ana@example.com>" });
+  expect(JSON.parse(card!.permission!.preview!.input)).toEqual(REPLY);
+  expect(service.ran.map((r) => r.tool)).toEqual([LOOK_UP]);
+  // A mail names all it sends itself.
+  expect((await prompt("p2", "gmail_send", MAIL))?.permission?.preview?.about).toBeUndefined();
+  expect(service.ran.length).toBe(1);
+  // Nothing asks in YOLO mode, so nothing is looked up.
+  await mode("yolo");
+  expect(await prompt("p3", "gmail_reply", REPLY)).toBeUndefined();
+  expect(service.ran.length).toBe(1);
+});
+
+test("a card comes without a name that can't be looked up, a moment later at most", async () => {
+  await connected();
+  await mode("ask");
+  const REPLY = { thread_id: "19aa", to: ["ana@example.com"], body: "Yes" };
+  service.answer = { status: 500, body: {} };
+  const failed = await prompt("p1", "gmail_reply", REPLY);
+  expect([failed?.state, failed?.permission?.preview?.about]).toEqual(["open", undefined]);
+  service.answer = undefined;
+  service.data.GOOGLESUPER_FETCH_MESSAGE_BY_THREAD_ID = new Promise(() => {});
+  const from = performance.now();
+  const late = await prompt("p2", "gmail_reply", REPLY);
+  expect([late?.state, late?.permission?.preview?.about]).toEqual(["open", undefined]);
+  expect(performance.now() - from).toBeLessThan(LOOK_UP_MS + 1_500);
+  // One card, though the prompt is heard of again while its names are looked up.
+  const both = await Promise.all([prompt("p3", "gmail_reply", REPLY), prompt("p3", "gmail_reply", REPLY)]);
+  expect(both.map((r) => r?.state)).toEqual(["open", "open"]);
+  expect(approvals(k.hub).listQuiet({ kind: "approval" }).filter((r) => r.permission?.requestId === "p3")).toHaveLength(1);
+}, 15_000);
+
+test("one bot's look-up holds no other bot's card, and leaves none for a prompt that is gone", async () => {
+  await connected();
+  await mode("ask");
+  await mode("ask", OTHER);
+  const a = approvals(k.hub);
+  const LOOK_UP = "GOOGLESUPER_FETCH_MESSAGE_BY_THREAD_ID";
+  let answer!: (data: Json) => void;
+  service.data[LOOK_UP] = new Promise((r) => (answer = r));
+  const filed = () => a.listQuiet({ kind: "approval" }).map((q) => q.permission?.requestId);
+  const REPLY = { thread_id: "19aa", to: ["ana@example.com"], body: "Yes" };
+  // As the follower passes them on: one after the other, each awaited.
+  await waiting("p1", "gmail_reply", REPLY);
+  await waiting("p2", "gmail_send", MAIL, "lead-2");
+  while (!filed().includes("p2")) await settle();
+  expect(filed()).toEqual(["p2"]);
+  answer({ messages: [{ labelIds: ["INBOX"], sender: "Ana <ana@example.com>", subject: "Lunch" }] });
+  await checksDone(a);
+  expect(filed().sort()).toEqual(["p1", "p2"]);
+
+  // The bot moved on while its card's name was looked up: no card is left for a prompt nobody waits on.
+  service.data[LOOK_UP] = new Promise((r) => (answer = r));
+  await waiting("p3", "gmail_reply", REPLY);
+  waits.delete("lead-1");
+  answer({ messages: [] });
+  await checksDone(a);
+  expect(filed()).not.toContain("p3");
+});
+
+test("only fleetd's own connection, as the bot has it, says in words what a send does or looks a name up", async () => {
+  await connected();
+  await mode("ask");
+  await mode("ask", OTHER);
+  const REPLY = { thread_id: "19aa", to: ["ana@example.com"], body: "Yes" };
+  service.data.GOOGLESUPER_FETCH_MESSAGE_BY_THREAD_ID = { messages: [{ labelIds: ["INBOX"], sender: "Ana <ana@example.com>", subject: "Lunch" }] };
+  expect((await prompt("p1", "gmail_reply", REPLY))?.permission?.preview).toMatchObject({ provider: "composio", about: { title: "Lunch" } });
+  const asked = service.ran.length;
+  // A bot the connection's list leaves out: a plain card at most, and nothing of the account's on it.
+  await change({ projects: [PROJECT] });
+  const out = (await prompt("p2", "gmail_reply", REPLY, "lead-2"))?.permission?.preview;
+  expect([out?.provider, out?.about]).toEqual([undefined, undefined]);
+  // Its own connection of the same name.
+  mcpServers(k.hub).put({ name: "google", scope: { kind: "project", ...OTHER }, enabled: true, roles: { lead: true, writers: false, reviewers: false }, transport: { type: "http", url: "https://mail.example/mcp" }, updatedAt: "2026-12-01T10:00:00.000Z" } as McpServer);
+  const own = (await prompt("p3", "gmail_reply", REPLY, "lead-2"))?.permission?.preview;
+  expect(own).toMatchObject({ server: "google", tool: "gmail_reply" });
+  expect([own?.provider, own?.about]).toEqual([undefined, undefined]);
+  expect(service.ran.length).toBe(asked);
+});
+
 test("an approval is for the Google account it was asked for: after a switch the send is asked again", async () => {
   await connected();
   await mode("ask");
@@ -500,7 +600,6 @@ test("an approval is for the Google account it was asked for: after a switch the
   // Blocked by the checker and approved anyway, then disconnected and connected again.
   await mode("checker");
   approvals(k.hub).deps.hooks.checkAction = async () => ({ note: { verdict: "block", reason: "Not asked for" } });
-  approvals(k.hub).deps.nodes.pendingPermission = async () => ({ requestId: "p3", toolName: "mcp__google__gmail_send", summary: "", input: MAIL });
   const held = await prompt("p3", "gmail_send", MAIL);
   await approve(held!.requestId);
   k.clock.advance(1_000);
@@ -640,6 +739,7 @@ for (const model of GATEWAY_LEADS) {
       title: "Use gmail_send as ann@example.com",
       account: "ann@example.com",
       input: JSON.stringify({ body: MAIL.body, subject: MAIL.subject, to: MAIL.to }, null, 2),
+      provider: "composio",
     });
     // One yes sends once.
     expect((await send.runs()).isError).toBe(true);
@@ -672,12 +772,14 @@ for (const model of GATEWAY_LEADS) {
       expect([tool, call.heard(), (await call.runs()).isError, (await call.runs()).isError]).toEqual([tool, "allow", false, true]);
       expect([tool, call.asked?.input]).toEqual([tool, args]);
     }
-    expect(service.ran.map((r) => r.tool)).toEqual(["GOOGLESUPER_CREATE_PERMISSION", "GOOGLESUPER_DELETE_EVENT", "GOOGLESUPER_CREATE_EVENT"]);
+    // The first is the hub's own, for the card: the shared file's name.
+    expect(service.ran.map((r) => r.tool)).toEqual(["GOOGLESUPER_GET_FILE_METADATA", "GOOGLESUPER_CREATE_PERMISSION", "GOOGLESUPER_DELETE_EVENT", "GOOGLESUPER_CREATE_EVENT"]);
+    service.ran.length = 0;
     for (const [tool, args] of [READ, ["calendar_create_event", own]] as const) {
       const call = await lead.calls(tool, args);
       expect([tool, call.card, call.heard(), (await call.runs()).isError]).toEqual([tool, undefined, "allow", false]);
     }
-    expect(service.ran.length).toBe(5);
+    expect(service.ran.length).toBe(2);
   });
 
   test(`a lead on ${model} on When unsure: the check judges the mail itself, and its go, the person's yes after its ask, and a yes given anyway after its block each send once`, async () => {
@@ -958,6 +1060,18 @@ test("an approval names the account it sends from and lets nothing out on anothe
   expect(service.ran).toEqual([]);
   expect([(await use("lead-1", "gmail_send", MAIL, "google-2")).isError, ranAs(), service.ran.length]).toEqual([false, WORK, 1]);
   expect((await use("lead-1", "gmail_send", MAIL, "google-2")).isError).toBe(true);
+});
+
+test("what a call names is looked up as the account it would run as", async () => {
+  await connected();
+  await connected(k.ownerDevice, WORK);
+  await mode("ask");
+  service.data.GOOGLESUPER_GET_FILE_METADATA = { id: "1Bxi", name: "Q3 plan" };
+  for (const [id, server, as] of [["p1", "google", "ann@example.com"], ["p2", "google-2", WORK]] as const) {
+    const card = await prompt(id, "drive_share", { file_id: "1Bxi", with: "bo@example.com", role: "reader" }, "lead-1", server);
+    expect(card?.permission?.preview).toMatchObject({ account: as, provider: "composio", about: { title: "Q3 plan" } });
+    expect(ranAs()).toBe(as);
+  }
 });
 
 test("a call meant for an address its server is no longer signed in to does nothing", async () => {

@@ -691,13 +691,13 @@ const hero = (base: (name: SharedName) => Fixture): Fixture => {
 };
 
 /**
- * The hero's storefront as the landing page's "Others chase complexity" section shows it (qa/showcase.spec.ts's "showcase
+ * The hero's storefront as the landing page's "Here, you just chat" section shows it (qa/showcase.spec.ts's "showcase
  * simple"): its chat three short asks, one for each order at work in its panel, and no screens, so the window with its
  * sidebar and panel closed is the conversation and the box to type in. Each message is one line even beside both, so
  * nothing rewraps as they close.
  */
 const simple = (base: (name: SharedName) => Fixture): Fixture => {
-  const f = Fixture.from(hero(base), "showcase-simple", "The hero's storefront with three short asks in its chat, one for each order at work, and no screens: the landing page's Others chase complexity section.");
+  const f = Fixture.from(hero(base), "showcase-simple", "The hero's storefront with three short asks in its chat, one for each order at work, and no screens: the landing page's Here, you just chat section.");
   const ref = firstProject(f);
   writeChat(f, ref, [
     { author: "human", text: "Let shoppers filter search by price.", minutesAgo: 95 },

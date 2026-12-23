@@ -43,6 +43,7 @@
   gap: var(--space-2);
   min-width: 0;
 }
+/* What a call through Google sends: its fields in two columns, then the text as it will read. */
 /* Where a proposed bot's card comes, as big as it is (BotCard.module.css). */
 .botPlace {
   box-sizing: border-box;
@@ -56,6 +57,9 @@
 .everything summary {
   cursor: pointer;
   list-style-position: inside;
+}
+.everything summary::marker {
+  color: var(--quiet);
 }
 .everything[open] summary {
   margin-bottom: var(--space-1);
