@@ -158,14 +158,14 @@ const tile = (text: string): AskDay | undefined => {
 };
 
 /** The same time for a tile and the words beside it. One end alone says which it is. */
-const timeOf = (start: string | undefined, end: string | undefined): AskTime | undefined => {
+const timeOf = (start: string | undefined, end: string | undefined, withTile = true): AskTime | undefined => {
   if (start === undefined && end === undefined) return undefined;
   if (start === undefined || end === undefined) {
     const words = moment(start ?? end ?? "", start === undefined);
     return { words: start === undefined ? `Ends ${words}` : `Starts ${words}` };
   }
   const words = when(start, end);
-  const day = tile(start);
+  const day = withTile ? tile(start) : undefined;
   if (day === undefined || words.startsWith(start)) return { words };
   const whole = `${at(start)?.day ?? ""}, `;
   const rest = words.startsWith(whole) ? words.slice(whole.length) : words;
@@ -261,7 +261,8 @@ export const googleAsk = (p: ToolPreview): GoogleAsk | undefined => {
       const from = typeof start === "string" ? start : about?.start;
       const to = typeof end === "string" ? end : typeof start === "string" ? movedEnd(about, start, zoned) : undefined;
       const moved = start === undefined && end === undefined ? undefined : timeOf(from, to);
-      const before = about === undefined ? undefined : timeOf(about.start, about.end);
+      // Without a new day tile there's nowhere above it for the old date. Keep it in the struck text.
+      const before = about === undefined ? undefined : timeOf(about.start, about.end, moved === undefined || moved.day !== undefined);
       return {
         kind: "change",
         wants: "change a calendar event",

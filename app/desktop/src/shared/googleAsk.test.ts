@@ -238,6 +238,8 @@ describe("what its card says", () => {
     expect(change({ start: "2026-02-03T10:30", timezone }, { ...about, start: "2026-03-29T00:30:00", end: "2026-03-29T02:30:00" }).lines[0]).toBe("~~00:30–02:30~~ 10:30–11:30 Europe/London");
     // The local time occurs twice on this day.
     expect(change({ start: "2026-10-25T01:30", timezone }).lines[0]).toContain("Starts Sun 25 Oct 2026, 01:30 Europe/London");
+    const handover = { ...about, start: "2027-10-31T01:30:00", end: "2027-10-31T02:30:00" };
+    expect(change({ start: "2027-10-29T10:00", timezone }, handover).lines[0]).toBe("~~Sun 31 Oct 2027, 01:30–02:30~~ Starts Fri 29 Oct 2027, 10:00 Europe/London");
     expect(card("calendar_update_event", { event_id: "e1", start: "2026-02-03T10:30", timezone }, { about: { title: "Lunch" } }).lines[0]).toBe("Starts Tue 3 Feb 2026, 10:30 Europe/London");
   });
 
