@@ -19,6 +19,10 @@
   font-size: var(--text-md);
   line-height: 20px;
 }
+/* The picture's middle on the words' middle. */
+.head > :first-child:not(p) {
+  margin-top: 1.5px;
+}
 .head p {
   flex: 1;
   min-width: 0;

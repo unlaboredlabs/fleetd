@@ -4,9 +4,10 @@
 import { useState } from "react";
 import { Image, Pressable, StyleSheet, Text, useWindowDimensions, View, type ImageSourcePropType } from "react-native";
 import { askSheet, firstOf, person, textStart, type AskLine, type AskPiece, type AskSheet, type GoogleAsk } from "../desktop";
+import { exactRuns } from "../exact";
 import { mono, shape, space, type, useTheme } from "../theme";
 import { Avatar, type Pictured } from "../ui/Avatar";
-import { Exact, useCopy } from "../ui/Exact";
+import { Exact, Runs, useCopy } from "../ui/Exact";
 import { haptics } from "../ui/haptics";
 
 // Google's own marks as pictures of shared/googleMarks.ts: Calendar's has masks and a blur react-native-svg draws
@@ -52,6 +53,9 @@ export function GoogleAskSheet({ ask }: { ask: GoogleAsk }) {
   const mail = ask.kind === "mail" || ask.kind === "reply";
   const sheet = askSheet(ask);
   const title = sheet.title === undefined ? null : <Title title={sheet.title} />;
+  // Only what is beside the mark is narrower for it.
+  const first = mail ? sheet.above.slice(0, 1) : sheet.above;
+  const rest = mail ? sheet.above.slice(1) : sheet.lines;
   return (
     <View style={[styles.sheet, !wide && styles.row, { backgroundColor: t.surface }]}>
       {mail ? null : (
@@ -60,13 +64,15 @@ export function GoogleAskSheet({ ask }: { ask: GoogleAsk }) {
         </View>
       )}
       <View style={[styles.content, !wide && styles.fill]}>
-        <View style={styles.top}>
-          <View style={[styles.lines, styles.fill]}>
-            <Lines lines={sheet.above} />
-            {mail ? null : title}
-            {mail ? null : <Lines lines={sheet.lines} />}
+        <View style={styles.lines}>
+          <View style={styles.top}>
+            <View style={[styles.lines, styles.fill]}>
+              <Lines lines={first} />
+              {mail ? null : title}
+            </View>
+            {mail || sheet.day !== undefined ? <Mark app={ask.app} size={22} /> : null}
           </View>
-          {mail || sheet.day !== undefined ? <Mark app={ask.app} size={22} /> : null}
+          <Lines lines={rest} />
         </View>
         {mail ? title : null}
         {ask.text === undefined ? null : <Words label={ask.text.label} text={ask.text.value} />}
@@ -162,11 +168,12 @@ function Line({ line: l }: { line: AskLine }) {
   );
 }
 
+const ZONE = /([A-Za-z])\/([A-Za-z])/gu; // iOS breaks a line after a slash: "Europe/London" goes to the next line whole.
 function Start({ text, all }: { text: string; all: boolean }) {
   const start = all ? undefined : textStart(text);
   return (
     <>
-      <Exact text={start ?? text} />
+      <Runs runs={exactRuns(start ?? text).map((r) => (r.mark ? r : { ...r, text: r.text.replace(ZONE, "$1/\u2060$2") }))} />
       {start === undefined ? null : ELLIPSIS}
     </>
   );
@@ -237,7 +244,7 @@ function More({ all, more, onPress }: { all: boolean; more: string; onPress: () 
 }
 
 const styles = StyleSheet.create({
-  head: { flexDirection: "row", alignItems: "flex-start", gap: space.sm, paddingHorizontal: space.xs },
+  head: { flexDirection: "row", alignItems: "flex-start", gap: space.sm },
   // On the first line's middle.
   at: { lineHeight: 20 },
   fill: { flex: 1 },

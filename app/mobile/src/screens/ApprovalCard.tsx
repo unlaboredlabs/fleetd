@@ -257,7 +257,8 @@ const styles = StyleSheet.create({
   riskText: { fontWeight: "600" },
   fields: { gap: space.md },
   field: { gap: 2 },
-  ask: { gap: space.sm },
+  // No edge holds its answers to it, so space does: the next one's asker never reads as this one's.
+  ask: { gap: space.sm, paddingVertical: space.md },
   mono: { fontFamily: mono, fontSize: 14, lineHeight: 19 },
   inlineCode: { fontFamily: mono, fontSize: 14 },
   details: { flexDirection: "row", alignItems: "center", gap: 4, alignSelf: "flex-start", minHeight: 28 },
