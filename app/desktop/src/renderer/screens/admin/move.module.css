@@ -8,7 +8,7 @@
 
 .bar {
   height: 4px;
-  border-radius: 2px;
+  border-radius: var(--radius-bar);
   background: var(--hairline);
   overflow: hidden;
 }

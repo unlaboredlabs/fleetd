@@ -14,7 +14,7 @@ import { sentenceCase, useSteady, wakeShown, workedFor } from "../desktop";
 import { LOOP_BEATS } from "../glyph";
 import { shallowEqual, useHubSelect } from "../hubContext";
 import type { Key } from "../store";
-import { mono, space, type, useTheme } from "../theme";
+import { mono, shape, space, type, useTheme } from "../theme";
 import { codeRuns, leadActivityOf, SWEEP, SWEEP_WIDTH, turnView } from "../turn";
 import { useAnnounceChange } from "../ui/announce";
 import { chatWakeIn, wakeIn } from "../wake";
@@ -171,7 +171,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: space.sm,
-    borderRadius: 6,
+    borderRadius: shape.tag,
     shadowOpacity: 1,
     shadowRadius: 6,
     shadowOffset: { width: 0, height: 0 },

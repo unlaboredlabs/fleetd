@@ -176,7 +176,7 @@ function UprightMarks({ chart, g, labels, at }: { chart: ReportChart; g: Vertica
           {labels[i]}
         </text>
       ))}
-      {bar && at !== undefined ? <rect className={r.band} x={g.left + g.band * at} y={g.top} width={g.band} height={g.bottom - g.top} rx={4} /> : null}
+      {bar && at !== undefined ? <rect className={r.band} x={g.left + g.band * at} y={g.top} width={g.band} height={g.bottom - g.top} /> : null}
       {!bar && at !== undefined ? (
         <line className={r.cross} x1={Math.round(g.xs[at] ?? 0) + 0.5} x2={Math.round(g.xs[at] ?? 0) + 0.5} y1={g.top} y2={g.bottom} />
       ) : null}
@@ -293,7 +293,7 @@ function Sideways({ chart }: { chart: ReportChart }) {
     >
       {geo === undefined ? null : (
         <svg width={width} height={geo.height} aria-hidden>
-          {at !== undefined ? <rect className={r.band} x={0} y={at * geo.pitch + 1} width={width} height={geo.pitch - 2} rx={4} /> : null}
+          {at !== undefined ? <rect className={r.band} x={0} y={at * geo.pitch + 1} width={width} height={geo.pitch - 2} /> : null}
           <line className={r.axis} x1={Math.round(geo.sx(0)) + 0.5} x2={Math.round(geo.sx(0)) + 0.5} y1={2} y2={geo.height - 2} />
           {chart.x.map((x, i) => {
             const mid = i * geo.pitch + geo.pitch / 2;

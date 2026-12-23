@@ -1,7 +1,7 @@
 // A report block's small switch (Chart | Table, 4W | 8W | 12W): the desktop's segmented pill, a quiet track with the
 // picked one lifted onto the card's own ground (in the dark, a step lighter). Each option is a 44 pt touch target, wider than it draws.
 import { Pressable, StyleSheet, Text, View } from "react-native";
-import { space, type, useTheme } from "../../theme";
+import { shape, space, type, useTheme } from "../../theme";
 import { haptics } from "../haptics";
 
 /** In the dark a lifted pill reads lighter than its track, as iOS's own segmented control does, never darker. */
@@ -36,8 +36,8 @@ export function Segmented<T extends string>({ options, value, onChange, label, g
 }
 
 const styles = StyleSheet.create({
-  track: { flexDirection: "row", borderRadius: 9, padding: 2, alignSelf: "flex-start" },
-  option: { paddingHorizontal: space.sm + 2, paddingVertical: 4, borderRadius: 7, borderCurve: "continuous" },
+  track: { flexDirection: "row", borderRadius: shape.field, borderCurve: "continuous", padding: 2, alignSelf: "flex-start" },
+  option: { paddingHorizontal: space.sm + 2, paddingVertical: 4, borderRadius: shape.field - 2, borderCurve: "continuous" },
   on: { shadowOpacity: 0.12, shadowRadius: 2, shadowOffset: { width: 0, height: 1 } },
   word: { fontWeight: "500", fontVariant: ["tabular-nums"] },
 });

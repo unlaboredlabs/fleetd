@@ -7,7 +7,7 @@ import { ActivityIndicator, Alert, FlatList, Pressable, ScrollView, StyleSheet, 
 import { fullTime } from "../../chatView";
 import type { DiffLine, DiffPiece } from "../../desktop";
 import { shallowEqual, useHubSelect, useSession, type ChatInfoProps } from "../../hubContext";
-import { mono, space, type, useTheme, type Palette } from "../../theme";
+import { mono, type Palette, shape, space, type, useTheme } from "../../theme";
 import { Button } from "../../ui/Button";
 import { haptics } from "../../ui/haptics";
 import { groupRowStyle } from "../../ui/List";
@@ -182,7 +182,7 @@ const Line = memo(function Line({ line, tones: c }: { line: DiffLine; tones: Dif
 const styles = StyleSheet.create({
   loading: { marginTop: 64 },
   head: { paddingHorizontal: space.lg * 2, paddingTop: space.lg, gap: space.xs },
-  pill: { alignSelf: "flex-start", marginTop: space.sm, paddingHorizontal: 10, paddingVertical: 3, borderRadius: 100 },
+  pill: { alignSelf: "flex-start", marginTop: space.sm, paddingHorizontal: 10, paddingVertical: 3, borderRadius: shape.pill },
   pillText: { fontWeight: "600" },
   summary: { marginHorizontal: space.lg * 2, marginTop: space.xl, paddingBottom: 7 },
   firstChunk: { paddingTop: space.sm },
@@ -190,6 +190,6 @@ const styles = StyleSheet.create({
   line: { flexDirection: "row", paddingRight: space.lg, paddingVertical: 2 },
   gutter: { width: 28, textAlign: "center", fontFamily: mono, fontSize: 14, lineHeight: 20 },
   text: { flex: 1 },
-  fold: { marginHorizontal: space.sm, marginVertical: space.xs, borderRadius: 10, borderCurve: "continuous", alignItems: "center", paddingVertical: 7 },
+  fold: { marginHorizontal: space.sm, marginVertical: space.xs, borderRadius: shape.field, borderCurve: "continuous", alignItems: "center", paddingVertical: 7 },
   actions: { marginHorizontal: space.lg, marginTop: space.xl },
 });

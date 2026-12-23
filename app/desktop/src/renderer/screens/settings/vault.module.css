@@ -55,7 +55,7 @@
   max-width: 30rem;
   padding: var(--space-4);
   border: 1px solid var(--hairline);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-card);
   background: var(--raised);
 }
 .cardHead {

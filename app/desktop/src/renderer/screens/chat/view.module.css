@@ -74,7 +74,7 @@
 .latestSlot > button {
   height: var(--island-capsule-h);
   border-color: transparent;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--glass);
   backdrop-filter: var(--glass-blur);
   box-shadow:
@@ -314,7 +314,6 @@ a.head:hover .fromName {
  * card's. Its code blocks keep their own 13 px (--code-size).
  */
 .bubble {
-  --tight: 6px;
   --prose-size: var(--text-body);
   --prose-leading: var(--leading-body);
   --prose-gap: 10px;
@@ -340,16 +339,16 @@ a.head:hover .fromName {
 }
 /* A run reads as one stack: its inner corners tighten; its outer ones keep the bubble's radius. */
 .theirs:not(.first) {
-  border-top-left-radius: var(--tight);
+  border-top-left-radius: var(--radius-bubble-run);
 }
 .theirs:not(.last) {
-  border-bottom-left-radius: var(--tight);
+  border-bottom-left-radius: var(--radius-bubble-run);
 }
 .mineBubble:not(.first) {
-  border-top-right-radius: var(--tight);
+  border-top-right-radius: var(--radius-bubble-run);
 }
 .mineBubble:not(.last) {
-  border-bottom-right-radius: var(--tight);
+  border-bottom-right-radius: var(--radius-bubble-run);
 }
 /* A bubble that mentions you: subtly marked with a hairline ring and a gentle neutral step (never a coloured edge). */
 .theirs.mentioned {
@@ -426,11 +425,11 @@ a.head:hover .fromName {
 }
 /* The ring follows what it rings: a block's card, emoji without a bubble, an approval's card. */
 .blockBubble.waited {
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-card);
 }
 .jumbo.waited,
 .waitedBox {
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-card);
 }
 /* An approval's card sits in the column at its own width, as it did before the ring had a box. */
 .waitedBox {
@@ -792,14 +791,14 @@ a.sentToBot:focus-visible {
   align-items: center;
   max-width: 100%;
   min-width: 0;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-card);
 }
 .relay:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
 .relay.waited {
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-card);
 }
 .relayToggle {
   all: unset;
@@ -852,7 +851,7 @@ a.sentToBot:focus-visible {
   --code-leading: 18px;
   --code-pad-y: 8px;
   --code-pad-x: 11px;
-  --code-radius: var(--radius-sm);
+  --code-radius: var(--radius-md);
   --code-inline-size: 0.88em;
   --code-inline-pad: 1px 4px;
   box-sizing: border-box;
@@ -1110,7 +1109,7 @@ a.sentToBot:focus-visible {
   min-height: 44px;
   padding: var(--space-2) var(--space-4);
   border: none;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-row);
   background: transparent;
   box-shadow: inset 0 0 0 1px var(--hairline);
   color: var(--text);
@@ -1332,7 +1331,7 @@ a.sentToBot:focus-visible {
 .runEntry > .sysText {
   max-width: min(100%, 560px);
   padding: 10px 14px;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-card);
   background: var(--hover);
 }
 .runEntry > .message {

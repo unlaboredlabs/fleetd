@@ -20,7 +20,7 @@
   height: 24px;
   padding: 0 var(--space-2);
   border: 1px solid var(--hairline);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-xs);
   white-space: nowrap;
 }
 .laneMark {
@@ -157,7 +157,7 @@
 .path {
   font-family: var(--font-mono);
   font-size: 0.95em;
-  border-radius: 2px;
+  border-radius: var(--radius-bar);
 }
 .path:focus-visible {
   outline: 2px solid var(--focus);
@@ -176,7 +176,7 @@
   gap: 3px;
   cursor: pointer;
   color: var(--link);
-  border-radius: 2px;
+  border-radius: var(--radius-bar);
 }
 .link:hover {
   text-decoration: underline;

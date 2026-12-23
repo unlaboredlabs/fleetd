@@ -105,7 +105,7 @@
   overflow-x: auto;
   overscroll-behavior-x: contain;
   scrollbar-width: thin;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-menu);
   background: color-mix(in srgb, var(--glass) 70%, var(--raised));
   backdrop-filter: var(--glass-blur);
   box-shadow:

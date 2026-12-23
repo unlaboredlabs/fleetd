@@ -332,7 +332,7 @@ const styles = StyleSheet.create({
   strong: { fontWeight: "600" },
   list: { paddingBottom: space.xxl },
   tokens: { gap: space.sm, paddingHorizontal: space.lg, paddingTop: space.sm, paddingBottom: space.xs },
-  token: { flexDirection: "row", alignItems: "center", gap: 6, height: 32, borderRadius: 16, borderCurve: "continuous", paddingLeft: 12, paddingRight: 10 },
+  token: { flexDirection: "row", alignItems: "center", gap: 6, height: 32, borderRadius: 32 / 2, borderCurve: "continuous", paddingLeft: 12, paddingRight: 10 },
   group: { marginHorizontal: space.lg, marginTop: space.md, borderRadius: shape.group, borderCurve: "continuous", overflow: "hidden" },
   suggestion: { flexDirection: "row", alignItems: "center", gap: space.md, minHeight: shape.row, paddingHorizontal: space.lg },
   count: { paddingHorizontal: space.lg + space.lg, paddingTop: space.md, paddingBottom: 7 },

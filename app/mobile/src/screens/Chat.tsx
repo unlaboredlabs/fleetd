@@ -52,7 +52,7 @@ import { bubbleMentionsOf, mentionedBotsOf, mentionOptionsOf, mentionsMe, mentio
 import { chipRanges, shiftSpans, type DraftChip } from "../modelChips";
 import { answerProblem, botCard, botItemNow, waitsOnMe } from "../lists";
 import { parseInline } from "../markdown";
-import { space, type, useTheme, type Palette } from "../theme";
+import { type Palette, shape, space, type, useTheme } from "../theme";
 import { upload } from "../upload";
 import { Avatar, type Pictured } from "../ui/Avatar";
 import { useBot, useJustDone } from "../ui/botState";
@@ -1250,7 +1250,7 @@ function ChatTitle({
   const capsule = (
     // The glass gives the press its own response: no dimming, which glass doesn't draw under. With nothing to stop, a
     // hold opens no menu.
-    <HoldMenu items={items} radius={22} onPress={onPress} accessibilityRole="button" accessibilityLabel={status === undefined ? title : `${title}, ${status}`} accessibilityHint="Shows the chat's info" style={styles.titleShrink}>
+    <HoldMenu items={items} radius={shape.float} onPress={onPress} accessibilityRole="button" accessibilityLabel={status === undefined ? title : `${title}, ${status}`} accessibilityHint="Shows the chat's info" style={styles.titleShrink}>
       <Glass interactive style={styles.titleGlass}>
         <View style={styles.title}>
           <Avatar name={title} size={30} picture={picture} bot={bot} />
@@ -2401,7 +2401,7 @@ const styles = StyleSheet.create({
   emptyThread: { flex: 1, alignItems: "center", justifyContent: "center", gap: space.sm, paddingHorizontal: space.xl, transform: [{ scaleY: -1 }] },
   center: { textAlign: "center" },
   starters: { alignSelf: "stretch", gap: space.sm, marginTop: space.lg },
-  starter: { borderRadius: 18, borderCurve: "continuous", paddingHorizontal: space.lg, paddingVertical: 12 },
+  starter: { borderRadius: shape.highlight, borderCurve: "continuous", paddingHorizontal: space.lg, paddingVertical: 12 },
   older: { paddingVertical: space.md },
   olderError: { paddingHorizontal: space.lg, textAlign: "center" },
   error: { position: "absolute", left: 0, right: 0, paddingHorizontal: space.lg, paddingVertical: space.xs, textAlign: "center" },
@@ -2410,7 +2410,7 @@ const styles = StyleSheet.create({
   barHit: { flex: 1, alignItems: "center", justifyContent: "center" },
   titleRow: { flexDirection: "row", alignItems: "stretch", gap: 6, flexShrink: 1 },
   titleShrink: { flexShrink: 1 },
-  titleGlass: { borderRadius: 22, borderCurve: "continuous" },
+  titleGlass: { borderRadius: shape.float, borderCurve: "continuous" },
   title: { flexDirection: "row", alignItems: "center", gap: space.sm, maxWidth: 240, paddingLeft: 6, paddingRight: space.lg, paddingVertical: 5 },
   titleText: { flexShrink: 1 },
   titleName: { flexDirection: "row", alignItems: "center", gap: 3 },
@@ -2421,7 +2421,7 @@ const styles = StyleSheet.create({
   strong: { fontWeight: "600" },
   groupGap: { marginTop: metrics.burstGap },
   tightGap: { marginTop: metrics.gap },
-  litRow: { borderRadius: 20 },
+  litRow: { borderRadius: shape.group },
   me: { alignItems: "flex-end", paddingLeft: 56, gap: metrics.gap },
   mineRow: { flexDirection: "row", alignItems: "center", gap: space.sm, maxWidth: "100%" },
   mineBubble: { flexShrink: 1 },
@@ -2440,7 +2440,7 @@ const styles = StyleSheet.create({
   mentionMetaRight: { justifyContent: "flex-end", marginRight: 4 },
   mentionMetaLeft: { justifyContent: "flex-start", marginLeft: 4 },
   mentionMetaTarget: { flexDirection: "row", alignItems: "center", gap: 4 },
-  quote: { flexDirection: "row", gap: space.sm, borderRadius: 8, paddingVertical: 4, paddingRight: space.sm, marginBottom: 6, marginTop: 2, overflow: "hidden" },
+  quote: { flexDirection: "row", gap: space.sm, borderRadius: shape.quote, borderCurve: "continuous", paddingVertical: 4, paddingRight: space.sm, marginBottom: 6, marginTop: 2, overflow: "hidden" },
   quoteRule: { width: 3 },
   quoteText: { flexShrink: 1 },
   ask: { gap: space.sm, alignItems: "flex-start" },
@@ -2448,14 +2448,14 @@ const styles = StyleSheet.create({
   card: { marginHorizontal: -2 },
   blockCard: { alignSelf: "stretch", marginVertical: 2 },
   pr: { flexDirection: "row", alignItems: "center", gap: space.md, paddingVertical: space.md },
-  prIcon: { width: 32, height: 32, borderRadius: 8, alignItems: "center", justifyContent: "center" },
+  prIcon: { width: 32, height: 32, borderRadius: shape.tile, borderCurve: "continuous", alignItems: "center", justifyContent: "center" },
   previewCard: { paddingVertical: space.md, gap: space.sm },
   previewRow: { flexDirection: "row", alignItems: "center", gap: space.md },
   grow: { flex: 1 },
   pressed: { opacity: 0.7 },
   cardHead: { flexDirection: "row", alignItems: "baseline" },
-  progressTrack: { height: 4, borderRadius: 2, overflow: "hidden" },
-  progressFill: { height: 4, borderRadius: 2 },
+  progressTrack: { height: 4, borderRadius: shape.bar, overflow: "hidden" },
+  progressFill: { height: 4, borderRadius: shape.bar },
   checklist: { gap: space.sm },
   check: { flexDirection: "row", alignItems: "center", gap: space.sm },
   event: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 5, marginVertical: space.sm, paddingHorizontal: space.xl },
@@ -2470,12 +2470,12 @@ const styles = StyleSheet.create({
   // Clear of the scroll-down button on the right.
   turnBand: { position: "absolute", left: space.md, right: space.md + 44 + space.sm },
   down: { position: "absolute", right: space.md },
-  downButton: { minWidth: 44, height: 44, borderRadius: 22 },
+  downButton: { minWidth: 44, height: 44, borderRadius: 44 / 2 },
   downHit: { flex: 1, minWidth: 44, alignItems: "center", justifyContent: "center" },
   // Sent: a pill, its word before the arrow.
   downSent: { flexDirection: "row", gap: space.xs, paddingHorizontal: space.md },
   downSentText: { fontWeight: "600" },
-  downCount: { position: "absolute", top: -6, alignSelf: "center", minWidth: 20, height: 20, borderRadius: 10, paddingHorizontal: 5, alignItems: "center", justifyContent: "center" },
+  downCount: { position: "absolute", top: -6, alignSelf: "center", minWidth: 20, height: 20, borderRadius: 20 / 2, paddingHorizontal: 5, alignItems: "center", justifyContent: "center" },
   downCountText: { fontWeight: "600" },
   sheetHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingLeft: space.lg, paddingRight: space.sm, paddingVertical: space.sm },
   selectable: { flex: 1, paddingHorizontal: space.lg, paddingTop: space.sm },

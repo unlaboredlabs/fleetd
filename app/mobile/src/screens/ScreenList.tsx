@@ -9,7 +9,7 @@ import { bubbleTime, listTime } from "../chatView";
 import { shallowEqual, useHubSelect, useSession, type RootParams } from "../hubContext";
 import { notPhone } from "../phone";
 import { cardOf, cardTitle, endedSessions, finishedCards, screenCards, thumbColumns, type ScreenCard } from "../screen";
-import { space, type, useTheme } from "../theme";
+import { shape, space, type, useTheme } from "../theme";
 import { haptics } from "../ui/haptics";
 import { Icon } from "../ui/Icon";
 import { ListRow, ListSection } from "../ui/List";
@@ -169,10 +169,10 @@ const styles = StyleSheet.create({
   grid: { marginHorizontal: space.lg, marginTop: space.lg },
   header: { paddingHorizontal: space.lg, paddingBottom: 7 },
   tiles: { flexDirection: "row", flexWrap: "wrap", rowGap: space.lg, marginBottom: space.lg },
-  picture: { borderRadius: 12, borderCurve: "continuous", borderWidth: StyleSheet.hairlineWidth, overflow: "hidden", alignItems: "center", justifyContent: "center" },
+  picture: { borderRadius: shape.mark, borderCurve: "continuous", borderWidth: StyleSheet.hairlineWidth, overflow: "hidden", alignItems: "center", justifyContent: "center" },
   asking: { borderWidth: 2 },
   tileTitle: { flexDirection: "row", alignItems: "center", gap: 6, marginTop: space.sm, marginBottom: 2 },
-  dot: { width: 6, height: 6, borderRadius: 3 },
+  dot: { width: 6, height: 6, borderRadius: 6 / 2 },
   strong: { fontWeight: "600", flexShrink: 1 },
   none: { textAlign: "center", marginTop: space.xl },
   pressed: { opacity: PRESSED_OPACITY },

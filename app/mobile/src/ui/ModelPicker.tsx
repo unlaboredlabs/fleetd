@@ -3,7 +3,7 @@ import { Fragment, useEffect, useRef, useState, type ComponentRef, type Componen
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View, type NativeSyntheticEvent } from "react-native";
 import { useSession } from "../hubContext";
 import { choices, opensPicker, type Catalog, type Choice, type DraftChip, type Step } from "../modelChips";
-import { space, TOUCH, type, useTheme } from "../theme";
+import { shape, space, TOUCH, type, useTheme } from "../theme";
 import { Glass } from "./Glass";
 import { haptics } from "./haptics";
 import { Icon } from "./Icon";
@@ -119,11 +119,11 @@ export const NativeInput: ComponentType<InputProps> | null = Platform.OS !== "we
   ? requireNativeView<InputProps>("FleetdComposerInput") : null;
 
 const styles = StyleSheet.create({
-  sheet: { borderRadius: 18, borderCurve: "continuous", borderWidth: StyleSheet.hairlineWidth, overflow: "hidden", paddingBottom: space.sm },
+  sheet: { borderRadius: shape.float, borderCurve: "continuous", borderWidth: StyleSheet.hairlineWidth, overflow: "hidden", paddingBottom: space.sm },
   header: { flexDirection: "row", alignItems: "center", paddingHorizontal: space.md, paddingVertical: space.sm },
   title: { flex: 1, fontWeight: "600" },
   list: { maxHeight: 208 },
-  row: { flexDirection: "row", alignItems: "center", marginHorizontal: space.sm, paddingHorizontal: space.sm, minHeight: TOUCH, gap: space.sm, borderRadius: 10 },
+  row: { flexDirection: "row", alignItems: "center", marginHorizontal: space.sm, paddingHorizontal: space.sm, minHeight: TOUCH, gap: space.sm, borderRadius: shape.pickerRow, borderCurve: "continuous" },
   label: { flexGrow: 1, flexShrink: 1, fontWeight: "500" },
   detail: { flexShrink: 1 },
 });

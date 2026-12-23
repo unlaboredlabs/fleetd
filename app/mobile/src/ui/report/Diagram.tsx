@@ -7,7 +7,7 @@ import { useMemo, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import Svg, { Path } from "react-native-svg";
 import { layoutDiagram, seriesColor, textWidth, tint, type DiagramLayout, type DiagramNode, type ReportDiagram } from "../../report";
-import { space } from "../../theme";
+import { shape, space } from "../../theme";
 import { haptics } from "../haptics";
 import { Heading, useLook } from "./parts";
 
@@ -133,7 +133,7 @@ const styles = StyleSheet.create({
   block: { gap: space.md },
   canvas: { position: "absolute", top: 0, transformOrigin: "top left" },
   band: { position: "absolute", fontSize: 11, lineHeight: 14, fontWeight: "600", letterSpacing: 0.8 },
-  node: { position: "absolute", borderRadius: 8, borderCurve: "continuous", alignItems: "center", justifyContent: "center", paddingHorizontal: PAD_X - 2 },
+  node: { position: "absolute", borderRadius: shape.quote, borderCurve: "continuous", alignItems: "center", justifyContent: "center", paddingHorizontal: PAD_X - 2 },
   name: { fontSize: NAME, lineHeight: 17, fontWeight: "600" },
   sub: { fontSize: SUB, lineHeight: 15 },
   edgeLabel: { position: "absolute", fontSize: SUB, lineHeight: 16, textAlign: "center" },

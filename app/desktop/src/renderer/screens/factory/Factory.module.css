@@ -89,7 +89,7 @@
   width: 12px;
   height: 10px;
   background: var(--control-border);
-  border-radius: 2px;
+  border-radius: var(--radius-bar);
 }
 .volume { fill: var(--control-border); }
 .selectedBar { fill: var(--series-1); }
@@ -140,7 +140,7 @@
   flex: 1;
   background: var(--inset);
   height: 6px;
-  border-radius: 3px;
+  border-radius: var(--radius-pill);
 }
 .track > span {
   display: block;
@@ -324,7 +324,7 @@
   width: 10px;
   height: 10px;
   flex: none;
-  border-radius: 2px;
+  border-radius: var(--radius-bar);
 }
 .swatchDotSoft {
   width: 8px;
@@ -338,7 +338,7 @@
   width: 12px;
   height: 2px;
   flex: none;
-  border-radius: 1px;
+  border-radius: var(--radius-bar);
   background: var(--series-1);
 }
 .plot {
@@ -456,7 +456,7 @@
   left: 0;
   top: 0;
   height: 100%;
-  border-radius: 2px;
+  border-radius: var(--radius-bar);
   background: var(--series-1);
 }
 .jobP90 {
@@ -505,7 +505,7 @@
   flex-direction: column;
   gap: 2px;
   padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-menu);
   background: var(--raised);
   box-shadow: var(--float-shadow);
   /* The card never takes the pointer, so it can't steal hover from the marks under it. */
@@ -521,7 +521,7 @@
   width: 10px;
   height: 2px;
   flex: none;
-  border-radius: 1px;
+  border-radius: var(--radius-bar);
 }
 
 /* ---- tables ------------------------------------------------------------------------------------------------- */

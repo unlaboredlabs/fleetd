@@ -45,7 +45,7 @@
   gap: var(--space-3);
   padding: var(--space-2);
   margin-inline: calc(-1 * var(--space-2));
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-row);
   list-style: none;
 }
 .row > svg {
@@ -98,7 +98,7 @@
   min-height: 34px;
   height: auto;
   padding-block: var(--space-2);
-  border-radius: 18px;
+  border-radius: var(--radius-bubble);
   letter-spacing: 0;
   white-space: normal;
   overflow-wrap: anywhere;

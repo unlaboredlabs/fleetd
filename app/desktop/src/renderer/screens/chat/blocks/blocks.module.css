@@ -12,7 +12,7 @@
   min-width: 0;
   padding: var(--space-3);
   border: 1px solid var(--hairline);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-card);
   background: var(--raised);
   color: var(--text);
 }
@@ -71,7 +71,7 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-card);
   box-shadow: inset 0 0 0 1px var(--hairline);
 }
 .files > .file + .file {
@@ -205,7 +205,7 @@
   display: block;
   max-width: 100%;
   max-height: 320px;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-card);
   object-fit: contain;
 }
 /* An image you can open large: the image itself is the button. */
@@ -214,7 +214,7 @@
   max-width: 100%;
   padding: 0;
   border: 0;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-card);
   background: none;
   cursor: zoom-in;
 }
@@ -224,7 +224,7 @@
   place-items: center;
   width: 240px;
   height: 140px;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-card);
   background: var(--bubble);
 }
 .mediaWait[aria-busy="true"] {
@@ -257,7 +257,7 @@
   min-width: 0;
   padding: var(--space-2);
   border: 1px solid var(--hairline);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-card);
   background: var(--raised);
 }
 .fileGlyph {
@@ -266,7 +266,7 @@
   place-items: center;
   width: 40px;
   height: 40px;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-field);
   background: color-mix(in oklab, var(--glyph-tint) 14%, transparent);
   color: var(--glyph-tint);
   --glyph-tint: var(--quiet);
@@ -313,7 +313,7 @@
 .fileTrack {
   position: absolute;
   inset: 0;
-  border-radius: calc(var(--radius-md) - 1px);
+  border-radius: calc(var(--radius-card) - 1px);
   overflow: hidden;
   pointer-events: none;
 }

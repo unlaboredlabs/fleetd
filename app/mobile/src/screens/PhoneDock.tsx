@@ -69,9 +69,9 @@ export function PhoneDock({ three, driving, typing, onFront, onMode, onInspect, 
 
 const styles = StyleSheet.create({
   row: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 10, width: "100%", maxWidth: 350, paddingHorizontal: 10 },
-  tools: { flexDirection: "row", alignItems: "center", height: 48, borderRadius: 24, width: "48%" },
+  tools: { flexDirection: "row", alignItems: "center", height: 48, borderRadius: 48 / 2, width: "48%" },
   divider: { height: 21, width: StyleSheet.hairlineWidth },
-  action: { flex: 1, height: 48, borderRadius: 24 },
+  action: { flex: 1, height: 48, borderRadius: 48 / 2 },
   hit: { flex: 1, height: 48, alignItems: "center", justifyContent: "center", paddingHorizontal: 4 },
   label: { fontWeight: "600" },
   pressed: { opacity: PRESSED_OPACITY },

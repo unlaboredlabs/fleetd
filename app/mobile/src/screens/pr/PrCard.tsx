@@ -6,7 +6,7 @@ import { memo, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { repoText, choiceWords, type PrGetOutput } from "../../desktop";
 import { useHubSelect, useSession } from "../../hubContext";
-import { space, type, useTheme } from "../../theme";
+import { shape, space, type, useTheme } from "../../theme";
 import { Button } from "../../ui/Button";
 import { Card } from "../../ui/Card";
 import { haptics } from "../../ui/haptics";
@@ -80,7 +80,7 @@ const styles = StyleSheet.create({
   blockCard: { alignSelf: "stretch", marginVertical: 2 },
   card: { paddingVertical: space.md, gap: space.sm },
   top: { flexDirection: "row", alignItems: "center", gap: space.md },
-  tile: { width: 32, height: 32, borderRadius: 8, alignItems: "center", justifyContent: "center" },
+  tile: { width: 32, height: 32, borderRadius: shape.tile, borderCurve: "continuous", alignItems: "center", justifyContent: "center" },
   grow: { flex: 1 },
   strong: { fontWeight: "600" },
   pressed: { opacity: 0.7 },

@@ -28,7 +28,7 @@ import {
 } from "../mentions";
 import { typed as noteTyped } from "../shimmer";
 import type { Key } from "../store";
-import { space, type, useTheme } from "../theme";
+import { shape, space, type, useTheme } from "../theme";
 import { fitPhoto, jpegName, libraryPick, refits } from "../photo";
 import { manipulator } from "../photoNative";
 import { mimeOf, pickedName, refusal, type Uploaded } from "../upload";
@@ -605,7 +605,7 @@ const styles = StyleSheet.create({
   bar: { paddingHorizontal: space.md, paddingTop: space.sm, gap: space.sm },
   row: { flexDirection: "row", alignItems: "flex-end", gap: space.sm },
   grow: { flex: 1 },
-  field: { borderRadius: 22, borderCurve: "continuous", minHeight: 44, justifyContent: "center" },
+  field: { borderRadius: 44 / 2, borderCurve: "continuous", minHeight: 44, justifyContent: "center" },
   chipTray: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: space.md, paddingTop: space.sm },
   mentionChip: {
     flexDirection: "row",
@@ -614,24 +614,24 @@ const styles = StyleSheet.create({
     paddingLeft: 4,
     paddingRight: 8,
     paddingVertical: 3,
-    borderRadius: 12,
+    borderRadius: shape.mark,
     borderCurve: "continuous",
     borderWidth: StyleSheet.hairlineWidth,
   },
   inputRow: { flexDirection: "row", alignItems: "flex-end", paddingLeft: space.lg, paddingRight: 6 },
   input: { maxHeight: 140, paddingTop: 11, paddingBottom: 11, paddingHorizontal: 3, marginLeft: -3, marginRight: space.xs - 3 },
   sendSlot: { marginBottom: 6 },
-  send: { width: 32, height: 32, borderRadius: 16, alignItems: "center", justifyContent: "center" },
-  stopMark: { width: 11, height: 11, borderRadius: 2.5 },
+  send: { width: 32, height: 32, borderRadius: 32 / 2, alignItems: "center", justifyContent: "center" },
+  stopMark: { width: 11, height: 11, borderRadius: shape.bar },
   pressed: { opacity: 0.6 },
   strong: { fontWeight: "600" },
-  reply: { flexDirection: "row", alignItems: "center", gap: space.md, borderRadius: 18, borderCurve: "continuous", paddingVertical: space.sm, paddingLeft: space.md, paddingRight: space.lg },
-  replyRule: { width: 3, alignSelf: "stretch", borderRadius: 2 },
+  reply: { flexDirection: "row", alignItems: "center", gap: space.md, borderRadius: shape.card, borderCurve: "continuous", paddingVertical: space.sm, paddingLeft: space.md, paddingRight: space.lg },
+  replyRule: { width: 3, alignSelf: "stretch", borderRadius: shape.bar },
   tray: { gap: space.sm, paddingHorizontal: space.sm, paddingTop: space.sm },
-  thumb: { width: 64, height: 64, borderRadius: 14, borderCurve: "continuous", overflow: "hidden" },
+  thumb: { width: 64, height: 64, borderRadius: shape.block, borderCurve: "continuous", overflow: "hidden" },
   fileThumb: { width: 132, flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: space.sm },
-  progressTrack: { position: "absolute", left: 6, right: 6, bottom: 6, height: 4, borderRadius: 2, overflow: "hidden" },
-  progress: { height: 4, borderRadius: 2 },
+  progressTrack: { position: "absolute", left: 6, right: 6, bottom: 6, height: 4, borderRadius: shape.bar, overflow: "hidden" },
+  progress: { height: 4, borderRadius: shape.bar },
   failed: { alignItems: "center", justifyContent: "center" },
-  remove: { position: "absolute", top: 4, right: 4, width: 18, height: 18, borderRadius: 9, backgroundColor: "rgba(0,0,0,0.55)", alignItems: "center", justifyContent: "center" },
+  remove: { position: "absolute", top: 4, right: 4, width: 18, height: 18, borderRadius: 18 / 2, backgroundColor: "rgba(0,0,0,0.55)", alignItems: "center", justifyContent: "center" },
 });

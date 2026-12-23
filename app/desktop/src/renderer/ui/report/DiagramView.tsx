@@ -71,7 +71,7 @@ export const DiagramView = memo(function DiagramView({ diagram }: { diagram: Rep
               const room = w - PAD * 2 + 8;
               return (
                 <g key={node.id}>
-                  <rect className={node.highlight ? r.nodeHot : r.node} x={x + 0.5} y={y + 0.5} width={w - 1} height={h - 1} rx={8} />
+                  <rect className={node.highlight ? r.nodeHot : r.node} x={x + 0.5} y={y + 0.5} width={w - 1} height={h - 1} />
                   <text
                     className={r.nodeTitle}
                     x={cx}

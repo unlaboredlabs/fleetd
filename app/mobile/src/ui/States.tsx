@@ -37,7 +37,7 @@ export function Badge({ muted = false, label, tone = "accent" }: { muted?: boole
 
 const styles = StyleSheet.create({
   empty: { alignItems: "center", gap: space.sm, paddingHorizontal: space.xxl, paddingBottom: space.xl },
-  disc: { width: 76, height: 76, borderRadius: 38, alignItems: "center", justifyContent: "center", marginBottom: space.sm },
+  disc: { width: 76, height: 76, borderRadius: 76 / 2, alignItems: "center", justifyContent: "center", marginBottom: space.sm },
   center: { textAlign: "center" },
-  dot: { width: 10, height: 10, borderRadius: 5 },
+  dot: { width: 10, height: 10, borderRadius: 10 / 2 },
 });

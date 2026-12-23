@@ -242,8 +242,30 @@ export const COLUMN = 440;
 /** iOS 26 and later: rounder grouped lists and cards, taller rows, and capsule buttons, as its own apps draw them. */
 const ios26 = Platform.OS === "ios" && Number.parseInt(String(Platform.Version), 10) >= 26;
 
-/** A grouped list's (and a card's) corner, a row's height, and whether a big button is a capsule. */
-export const shape = { group: 12, card: 14, row: ios26 ? 52 : TOUCH, capsule: ios26 } as const;
+/**
+ * Corners by what a thing is and so how big, on iOS's continuous curve: the phone's half of the desktop's scale
+ * (ui/tokens.css), a step up for the bigger screen parts. corners.test.ts refuses any other number; a circle or a
+ * capsule is half its own height, written `44 / 2`, and a bubble has its own (bubble.ts).
+ */
+const corner = {
+  bar: 2, // a progress bar, a chart's key
+  tag: 7, // a mark inside text
+  tile: 8, // the small square behind an icon
+  quote: 10, // a quote, a readout: a block inside a bubble or a card
+  field: 12, // a text field, what segments sit in
+  mark: 12, // a bigger tile, a chip
+  block: 14, // code, a picture among words, a big button before iOS 26
+  pickerRow: 14, // a picker's row: the picker less its 8 in
+  highlight: 18, // the open row, a suggestion, a note over the page
+  group: 20, // a grouped list
+  card: 21, // a card in the chat, as round as the bubbles beside it
+  float: 22, // glass over the page, a picker's sheet
+  menu: 24, // a menu
+  pill: 999, // a capsule whose height its words set
+} as const;
+
+/** Every corner, a row's height, and whether a big button is a capsule. */
+export const shape = { ...corner, row: ios26 ? 52 : TOUCH, capsule: ios26 } as const;
 
 export const mono = Platform.select({ ios: "Menlo", default: "monospace" });
 

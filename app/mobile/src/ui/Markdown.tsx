@@ -11,7 +11,7 @@ import { chipRuns, type DraftChip } from "../modelChips";
 import { splitMentions, type BubbleMention } from "../mentions";
 import { bubble, fitKey, fitWidth, wordsMax } from "../bubble";
 import { columnWidths, isNumeric, longestWord, type Measured } from "../table";
-import { mono, space, type, useTheme, type Palette } from "../theme";
+import { mono, type Palette, shape, space, type, useTheme } from "../theme";
 import { refContexts, refOf, type RefContext } from "../../../desktop/src/shared/refs";
 import { blockText } from "../../../desktop/src/shared/blockText";
 import { isReportBlockKind, type ReportBlockKind } from "../../../desktop/src/shared/reportBlocks/spec";
@@ -129,7 +129,7 @@ const BlockView = memo(function BlockView({ block, t, ink, onAccent, streaming =
     case "code":
       switch (fenceView(block, { streaming, blocks: holdsBlocks })) {
         case "pending":
-          return <SkeletonBlock width={220} height={96} radius={12} />;
+          return <SkeletonBlock width={220} height={96} radius={shape.block} />;
         case "words":
           return (
             <Text style={base} onTextLayout={onLines}>
@@ -543,7 +543,7 @@ function Inlines({ nodes, context, t, ink, onAccent, small = false }: { nodes: r
 const styles = StyleSheet.create({
   blocks: { gap: 10 },
   code: { fontFamily: mono, fontSize: 14, lineHeight: 20 },
-  codeBlock: { borderRadius: 12, borderCurve: "continuous", paddingHorizontal: 12, paddingTop: 8, paddingBottom: 10, gap: 6 },
+  codeBlock: { borderRadius: shape.block, borderCurve: "continuous", paddingHorizontal: 12, paddingTop: 8, paddingBottom: 10, gap: 6 },
   unshown: { flexDirection: "row", alignItems: "center", gap: 6, opacity: 0.7 },
   codePressed: { opacity: 0.7 },
   codeHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: space.sm },
@@ -561,7 +561,7 @@ const styles = StyleSheet.create({
   rule: { height: StyleSheet.hairlineWidth, marginVertical: space.xs },
   strong: { fontWeight: "600" },
   mentionChip: {
-    borderRadius: 6,
+    borderRadius: shape.tag,
     borderCurve: "continuous",
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 5,
@@ -569,7 +569,7 @@ const styles = StyleSheet.create({
     transform: [{ translateY: 3.5 }],
   },
   mentionChipSmall: {
-    borderRadius: 5,
+    borderRadius: shape.tag,
     borderCurve: "continuous",
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 4,
