@@ -265,6 +265,8 @@ export const createDataLayer = (
   queryClient.setQueryDefaults(["call", "workspace_usage"], { gcTime: SCREEN_GC_MS, refetchOnMount: "always" });
   queryClient.setQueryDefaults(["call", "ai_presets_get"], { staleTime: 0 });
   queryClient.setQueryDefaults(["call", "ai_chip_catalog"], { staleTime: 0 });
+  // Another admin connecting or disconnecting GitCafe or Origin sends no event.
+  queryClient.setQueryDefaults(["call", "host_app_get"], { staleTime: 0 });
   queryClient.setQueryDefaults<ToolOutput<"checklist_get">>(["call", "checklist_get"], {
     refetchOnMount: (query) => query.state.data?.items.some(({ state, link, person }) =>
       state === "doing" && !person && link?.workstreamId && !link.taskId && !link.pr,

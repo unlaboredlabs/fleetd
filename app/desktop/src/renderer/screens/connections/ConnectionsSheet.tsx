@@ -1,7 +1,7 @@
 // Connections (D653): one sheet over the app, opened from its button at the sidebar's foot (ConnectionsHost). Its
 // head is the title and what is connected (each one's mark and a count). Then the few named connections, one line
 // each: Paper and Notion (hosted MCP servers the team signs in to once: Connect saves it and opens the service's own
-// sign-in; Add another account saves one more under a name of its own and signs it in, a line per account) and Tailscale (the hub's route to the team's tailnet). Then Custom MCP: every other server, the team's and
+// sign-in; Add another account saves one more under a name of its own and signs it in, a line per account) and Tailscale (the hub's route to the team's tailnet), and GitCafe and Origin where the workspace has an app there. Then Custom MCP: every other server, the team's and
 // a bot's own, each with its state, Sign in when it wants one, and a menu: Test, Edit, Bots, Disconnect. Add opens the
 // form in the sheet's place (CustomForm.tsx). A custom MCP on the tailnet is reached through Tailscale with nothing
 // else to set. Agents also get their machine's own Claude MCP servers, with no switch for it (W817). What replaced
@@ -9,12 +9,14 @@
 import { Dialog as D } from "radix-ui";
 import { ArrowLeft, Ellipsis, LockKeyhole, Plus, X } from "lucide-react";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import type { McpServer, McpServerSetOutput, ProjectRef, TailnetState } from "../../../shared/contracts";
+import type { HostApp, McpServer, McpServerSetOutput, ProjectRef, TailnetState } from "../../../shared/contracts";
 import type { McpServerRequest } from "../../../shared/ipc";
 import { CallError } from "../../src/data/queries";
 import { useData, useDataLayer, useHub, useToolQueries, useToolQuery } from "../../src/data/react";
 import { Button, cx, Dialog, Field, Input, Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuSeparator, MenuSub, MenuTrigger, Switch, Toggle, Tooltip } from "../../ui";
 import { useSettledAdministers } from "../admin/role";
+import { cardOf, wordOfCard } from "../gitHosts/model";
+import { useHostApps } from "../gitHosts/useHostApps";
 import { errorText, useHubCall, useLive, useRefetch } from "../settings/hub";
 import { accountLabel, accountsOf, accountState, NAMED, nameFor, namedInput, turnOnInput, type Named } from "../settings/namedServers";
 import { ListDetail } from "../settings/ListDetail";
@@ -140,6 +142,7 @@ export function ConnectionsSheet({ onClose, inline = false }: { onClose: () => v
       : fallbackOwn;
   const tailnet = useTailnet();
   const signIns = useSignIns();
+  const hostApps = useHostApps() ?? [];
   const [view, setView] = useState<View>({ kind: "list" });
   const [dialog, setDialog] = useState<Dialogs | null>(null);
   // Google's step takes the list's place: back from it, the list is where it was, on Google's own button.
@@ -208,6 +211,7 @@ export function ConnectionsSheet({ onClose, inline = false }: { onClose: () => v
           ));
         })}
         {tailnet.state === undefined ? null : <TailscaleRow state={tailnet.state} tailnet={tailnet} admin={admin} onDisconnect={(state) => setDialog({ kind: "tailscale-off", state })} />}
+        {inline ? null : hostApps.map((app) => <HostAppRow key={app.host} app={app} />)}
       </ul>
       <div className={c.label}>
         <h3 className={c.labelText}>Custom MCP</h3>
@@ -773,6 +777,13 @@ function TailscaleRow({ state, tailnet, admin, onDisconnect }: { state: TailnetS
       }
     />
   );
+}
+
+/** GitCafe or Origin, once the workspace has an app there: its state, for everyone. Admins change it on its page in Settings. */
+function HostAppRow({ app }: { app: HostApp }) {
+  const card = cardOf(app.host, app);
+  const word = wordOfCard(card);
+  return <Row tile={<Monogram name={app.name} />} name={app.name} word={word} line={{ text: card.line, tone: word.tone }} data={{ "data-git-host": app.host }} />;
 }
 
 /** Another account of a named service: its name (the first free one, or the person's), saved, then signed in. */

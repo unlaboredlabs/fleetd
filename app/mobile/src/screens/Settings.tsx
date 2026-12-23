@@ -7,6 +7,7 @@
 //   Send a test; until iOS allows them, the one row that asks, or opens iOS Settings once refused there.
 // - Appearance: System, Light or Dark (appearance.ts).
 // - The Vault on a workspace that has one, the Agent connector on a fleetd cloud team (AgentConnector.tsx).
+// - GitCafe and Origin on a self-hosted workspace that has an app there: their state, changed on the desktop app only.
 // - Update fleetd, for an admin while an update waits, runs or just ended (UpdateFleetd.tsx), the workspace's version in it.
 // - A foot line: this app's version (a newer build waiting, in blue: TestFlight, appBuild.ts) and About (fleetd.sh's
 //   Privacy Policy, Terms of Service and Support, App Store 5.1.1(i), and the Open Source Licences).
@@ -20,7 +21,7 @@ import { LOOKS, setLook, useLook } from "../appearance";
 import { newBuildWords } from "../appBuild";
 import { openNewBuild, useNewBuild } from "../appBuildDevice";
 import { linkTone, linkWords as statusOf } from "../chatsBar";
-import type { HubRole } from "../desktop";
+import { cardOf, hostName, type HubRole } from "../desktop";
 import { DEVICE } from "../device";
 import { pairAgainTitle } from "../hub/pairLink";
 import { shallowEqual, useHubMeta, useHubSelect, useSession, type RootParams, type SettingsParams } from "../hubContext";
@@ -35,8 +36,8 @@ import { haptics } from "../ui/haptics";
 import { ListRow, ListSection } from "../ui/List";
 import { loadPushDevice } from "../vault";
 import { cloud, CloudSettings } from "./Cloud";
-import { removeMyPicture, setMyName } from "./manage/api";
-import { errorWords } from "./manage/parts";
+import { hostApps, removeMyPicture, setMyName } from "./manage/api";
+import { errorWords, useRead } from "./manage/parts";
 import { fromLibrary } from "./manage/pick";
 import { UpdateFleetd } from "./UpdateFleetd";
 import { vaultShown } from "./vault/model";
@@ -240,6 +241,7 @@ export function Settings() {
           {paired.cloud === true ? <ListRow title="Agent connector" onPress={() => navigation.navigate("AgentConnector")} /> : null}
         </ListSection>
       ) : null}
+      {paired.cloud === true ? null : <GitHosts />}
       <UpdateFleetd version={version} />
       <View style={styles.foot}>
         {buildLine === undefined ? null : (
@@ -263,6 +265,21 @@ export function Settings() {
         </Text>
       </View>
     </ScrollView>
+  );
+}
+
+/** Where the workspace stands with GitCafe and Origin, once it has an app there. Setting up takes a key's file and the host's own pages. */
+function GitHosts() {
+  const session = useSession();
+  const apps = useRead(() => hostApps(session), [session]).value ?? [];
+  if (apps.length === 0) return null;
+  return (
+    <ListSection header="Code hosts" plain footer="Set up, test or disconnect them in fleetd's desktop app.">
+      {apps.map((app) => {
+        const card = cardOf(app.host, app);
+        return <ListRow key={app.host} title={hostName(app.host)} detail={card.line} issue={card.needs === undefined ? undefined : "warning"} />;
+      })}
+    </ListSection>
   );
 }
 

@@ -244,6 +244,20 @@ export const GoogleKeyRequest = z.strictObject({
 export type GoogleKeyRequest = z.infer<typeof GoogleKeyRequest>;
 
 /**
+ * The private key of a self-hosted workspace's own app on GitCafe or Origin (Connections): main seals `key`, the whole
+ * PEM file, to the hub's own key (vault_status) and calls host_app_key_set with the app's ids. Nothing returns the key.
+ */
+export const HostAppKeyRequest = z.strictObject({
+  host: z.enum(["gitcafe", "origin"]),
+  appId: z.string().trim().min(1).max(128),
+  keyId: z.string().trim().min(1).max(64).optional(),
+  slug: z.string().trim().min(1).max(63).optional(),
+  redirect: z.string().min(1).max(2048).optional(),
+  key: z.string().min(1).max(16_384),
+});
+export type HostAppKeyRequest = z.infer<typeof HostAppKeyRequest>;
+
+/**
  * The team's own key at a hosted sandbox provider (Settings › Hub › Machines › Providers): main seals `key` to
  * `boxPubKey`, the hub's own key from sandbox_get, and calls sandbox_connect with `provider`.
  * The hub gets the box, never the key, and nothing returns it.
@@ -517,6 +531,7 @@ export const REQUESTS = {
   [IPC.browserProxySubmit]: z.tuple([HubId, BrowserProxyRequest]),
   [IPC.mcpOauthClientSubmit]: z.tuple([HubId, McpOauthClientRequest]),
   [IPC.googleKeySubmit]: z.tuple([HubId, GoogleKeyRequest]),
+  [IPC.hostAppKeySubmit]: z.tuple([HubId, HostAppKeyRequest]),
   [IPC.githubAppCreate]: z.tuple([HubId, GithubAppRequest]),
   [IPC.githubAppCancel]: none,
   [IPC.githubConnect]: z.tuple([HubId]),

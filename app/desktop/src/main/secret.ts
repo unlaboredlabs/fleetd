@@ -6,7 +6,7 @@ import { SECRET_MAX_BYTES, type EnvVarSet, type McpValueSet, type ToolInput } fr
 import type { CallOutcome, HubError, SecretOutcome } from "../shared/hub";
 import { proxyUrlProblem } from "../shared/browserAddress";
 import { claudeTokenProblem } from "../shared/claudeToken";
-import type { BrowserProxyRequest, ClaudeAccountRequest, GoogleKeyRequest, McpOauthClientRequest, McpServerRequest, OnePasswordRequest, ProjectEnvRequest, SandboxKeyRequest, SecretRequest } from "../shared/ipc";
+import type { BrowserProxyRequest, ClaudeAccountRequest, GoogleKeyRequest, HostAppKeyRequest, McpOauthClientRequest, McpServerRequest, OnePasswordRequest, ProjectEnvRequest, SandboxKeyRequest, SecretRequest } from "../shared/ipc";
 import { settingsPath } from "../shared/settingsPages";
 
 
@@ -135,6 +135,38 @@ export const submitGoogleKey = async (
   if (!sealed.ok) return sealed;
   const authConfigId = request.authConfigId?.trim() ?? "";
   return call("google_key_set", { sealed: sealed.sealed, ...(authConfigId === "" ? {} : { authConfigId }) }, GOOGLE_KEY_TIMEOUT_MS);
+};
+
+/** How long host_app_key_set may take: the hub proves Origin's key at the host, which has 30 s to answer. */
+export const HOST_APP_KEY_TIMEOUT_MS = 60_000;
+
+/**
+ * The private key of a self-hosted workspace's own app on GitCafe or Origin, with the ids of the app: the whole PEM
+ * file, sealed as `{"key":…}` to the hub's own key, then host_app_key_set. The answer never has the key.
+ */
+export const submitHostAppKey = async (
+  request: HostAppKeyRequest,
+  call: <T extends "host_app_key_set" | "vault_status">(tool: T, input: ToolInput<T>, timeoutMs?: number) => Promise<CallOutcome>,
+): Promise<CallOutcome> => {
+  const { key: typed, ...app } = request;
+  const key = typed.trim();
+  if (!/^-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*-----END [A-Z ]*PRIVATE KEY-----$/u.test(key) || key.includes("\0")) {
+    const publicHalf = key.includes("PUBLIC KEY");
+    return refused(publicHalf ? "That is the public key." : "That isn't a private key file.", "Paste the whole private key file, from -----BEGIN to -----END.");
+  }
+  const hub = await hubBoxKey(call);
+  if (!hub.ok) return hub;
+  const sealed = await seal(hub.key, JSON.stringify({ key: `${key}\n` }));
+  if (!sealed.ok) return sealed;
+  const input: ToolInput<"host_app_key_set"> = {
+    host: app.host,
+    appId: app.appId,
+    ...(app.keyId === undefined ? {} : { keyId: app.keyId }),
+    ...(app.slug === undefined ? {} : { slug: app.slug }),
+    ...(app.redirect === undefined ? {} : { redirect: app.redirect }),
+    sealed: sealed.sealed,
+  };
+  return call("host_app_key_set", input, HOST_APP_KEY_TIMEOUT_MS);
 };
 
 /**
