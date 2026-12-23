@@ -636,15 +636,16 @@ export function estimateReviewCostUsd(
   return { costUsd: roundUsd(cost), totalInputTokens };
 }
 
-/** A run on an added endpoint's model at the price it publishes; its `inputTokens` leave out cached ones, as Claude's. */
-function endpointCostUsd(price: AiConnectionPrice | undefined, t: Parameters<typeof estimateReviewCostUsd>[1]): { costUsd: number; totalInputTokens: number } {
+/** A run on an added endpoint's model at the price it publishes (fleetd cloud reads it too); its `inputTokens` leave out cached ones, as Claude's. */
+export function endpointCostUsd(price: AiConnectionPrice | undefined, t: Parameters<typeof estimateReviewCostUsd>[1]): { costUsd: number; totalInputTokens: number } {
   const totalInputTokens = t.inputTokens + t.cacheReadTokens + t.cacheWriteTokens;
   if (price === undefined) return { costUsd: 0, totalInputTokens };
   const cached = t.cacheReadTokens * (price.cacheRead ?? price.input) + t.cacheWriteTokens * (price.cacheWrite ?? price.input);
   return { costUsd: roundUsd((t.inputTokens * price.input + cached + t.outputTokens * price.output) / 1_000_000), totalInputTokens };
 }
 
-const unknownEndpointModel = (model: string): EndpointModel => ({ company: companyOf(model), companyName: "A removed endpoint", modelName: shortName(model) });
+/** How a review lane names a model whose endpoint is gone. */
+export const unknownEndpointModel = (model: string): EndpointModel => ({ company: companyOf(model), companyName: "A removed endpoint", modelName: shortName(model) });
 
 /** Aggregates review run spans per `(company, model)` lane for Settings › Workspace › Usage › Review. */
 export function reviewUsage(rows: readonly ReviewSpanRow[], endpointModel?: EndpointModelOf): WorkspaceUsageReview | undefined {
