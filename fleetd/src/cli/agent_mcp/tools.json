@@ -538,7 +538,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Ask approval for exact argv on the bot's own computer (prod writes, spending, deletion, key use). cwd never selects a computer. secretEnv reads local sinks or workstreamId variables (stripe.key → STRIPE_KEY; envName overrides). Exit and output follow.",
+   "description": "Ask approval for exact argv on the bot's computer (prod writes, spending, deletion, key use). cwd can't switch computers. secretEnv reads local sinks or workstreamId variables (stripe.key → STRIPE_KEY unless envName overrides). For this bot's Vault on a linked machine use secretEnv [{\"name\": \"HF_TOKEN\", \"secretKey\": \"vault.env\", \"envName\": \"HF_TOKEN\"}]. name is the command's variable, envName the Vault name. Exit and output follow.",
    "inputSchema": {
     "properties": {
      "argv": {
@@ -616,7 +616,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Ask approval for exact argv in a running or finished writer's linked folder in this open order. IDs from agents. No cwd or secretEnv. Never fall back to gated_run.",
+   "description": "Ask approval for exact argv in a running or finished writer's linked folder in this open order. IDs from agents. No cwd, secretEnv or Vault variables. For Vault, use gated_run from a separate checkout on the bot's linked machine. Never switch computers on failure.",
    "inputSchema": {
     "properties": {
      "argv": {

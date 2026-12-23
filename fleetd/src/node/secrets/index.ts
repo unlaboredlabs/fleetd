@@ -274,6 +274,15 @@ export async function runGated(frame: GatedRun, ctx: SecretsContext): Promise<Ga
       env[entry.name] = value;
       values.push(value);
     } catch (error) {
+      // Suggest a new entry for approval, never substitute a value into this command.
+      if (frame.projectId) {
+        for (const envName of [entry.envName, entry.name]) {
+          if (!envName || projectVar(ctx.home, frame.projectId, envName, ctx.boxKey) === undefined) continue;
+          if (entry.secretKey === "vault.env" && entry.envName === envName) break;
+          const hint = { name: entry.name, secretKey: "vault.env", envName };
+          return notRun(`Could not read ${entry.secretKey}. To use this bot's Vault variable, replace that secretEnv entry with ${JSON.stringify(hint)}`);
+        }
+      }
       return notRun((error as Error).message);
     }
   }
