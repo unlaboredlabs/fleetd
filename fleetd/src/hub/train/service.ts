@@ -9,7 +9,7 @@
 // (person.ts) and PRs merge one at a time, updated by a merge of the base where a push would drop the approval; where
 // the repo allows no squash, the train merges by rebase or with a merge commit. Rules it can't read change nothing.
 import { githubPrExample, type HostId, hostOf, parsePrUrl as parseAnyPr, prUrl as buildPrUrl } from "../../shared/git_host.ts";
-import type { Change, ChangeReview, ChangeState, Merger, ProjectRef, RiskRules } from "../../shared/contracts.ts";
+import type { Change, ChangeReview, ChangeState, KnownHubEventType, Merger, ProjectRef, RiskRules } from "../../shared/contracts.ts";
 import * as back from "./back.ts";
 import * as batch from "./batch.ts";
 import { noCiMerged, prGaveUp, prLeft, prMerged, prNote, prRefused } from "./events.ts";
@@ -443,7 +443,7 @@ export class Train {
     return isoMs(this.nowMs());
   }
 
-  emit(projectRef: ProjectRef, type: string, summary: string, data: unknown): void {
+  emit(projectRef: ProjectRef, type: KnownHubEventType, summary: string, data: unknown): void {
     this.host.appendEvent(projectRef, type, summary, data);
   }
 

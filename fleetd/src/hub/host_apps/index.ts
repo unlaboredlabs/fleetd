@@ -556,8 +556,10 @@ export class HostApps {
     live.budget.spend(this.nowMs());
     const got = await this.send(host, "POST", path, request);
     if (got.status !== kit.mintStatus) {
-      if (got.status === 401 || got.status === 403) return fail(this.refusedKey(host, got.status, got.body));
-      if (got.status === 404) return fail(`fleetd's app is no longer installed on ${row.account} at ${name}`);
+      // Origin answers for an app that was uninstalled as it does for a wrong key: reading the installation tells them apart.
+      const gone = got.status === 404 || (got.status === 401 && (await this.readInstallation(row, row.installationId)).kind === "gone");
+      if (!gone && (got.status === 401 || got.status === 403)) return fail(this.refusedKey(host, got.status, got.body));
+      if (gone) return fail(`fleetd's app is no longer installed on ${row.account} at ${name}`);
       if (got.status === 429) return fail(`${name} makes no more tokens for this installation for now: it tries again soon`);
       // Never the answer itself: a host that made a token and said so oddly would put it in a log.
       return fail(`${name} made no token (${got.status === 200 || got.status === 201 ? `HTTP ${got.status}` : said(got.status, got.body)})`);

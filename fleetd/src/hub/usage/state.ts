@@ -3,7 +3,7 @@
 import type { ClaudeAccount, HubEvent } from "../../shared/contracts.ts";
 import type { LoginLimit } from "../../shared/node_link.ts";
 import { accountFromKey, accountKey } from "../../shared/account_key.ts";
-import { MAX_DATA_BYTES, type NewEvent } from "../store/new_event.ts";
+import { MAX_DATA_BYTES, type KnownEvent } from "../store/new_event.ts";
 import { isoMs, parseMs } from "../store/time.ts";
 import { capacityLost, creditsGone, limitOfEvent, parkedOf, type UsageClass, type UsageParked } from "./classify.ts";
 
@@ -136,10 +136,14 @@ export function splitLogin(login: string): [string, string | undefined] {
   return at < 0 ? [login, undefined] : [login.slice(0, at), login.slice(at + 1)];
 }
 
-/** Where a login's limit was hit: "devbox", "the hub's API key on devbox". */
-function place(login: string): string {
+/** An added endpoint's name by its usage key (`@k3f9x2ab:local`). */
+export type EndpointNames = (account: string) => string | undefined;
+
+/** Where a login's limit was hit: "devbox", "the hub's API key on devbox", "Acme on devbox". */
+function place(login: string, names?: EndpointNames): string {
   const [machine, account] = splitLogin(login);
   if (account === undefined) return machine;
+  if (account.startsWith("@")) return `${names?.(account) ?? "an added endpoint"} on ${machine}`;
   if (account === "hub") return `the workspace's API key on ${machine}`;
   if (account === "google:local") return `${machine}'s Google sign-in`;
   if (account === "openai:local") return `${machine}'s OpenAI sign-in`;
@@ -154,9 +158,9 @@ function place(login: string): string {
 }
 
 /** The login itself: "devbox's login", or an account's `place`. */
-function loginText(login: string): string {
+function loginText(login: string, names?: EndpointNames): string {
   const [machine, account] = splitLogin(login);
-  return account === undefined ? `${machine}'s login` : place(login);
+  return account === undefined ? `${machine}'s login` : place(login, names);
 }
 
 /** The account an event's data names, by its key. */
@@ -223,28 +227,29 @@ export function breakerMessage(
   model: string | undefined,
   proxy: boolean,
   counts: ParkedCounts,
+  names?: EndpointNames,
 ): string {
   if (cls === "pool_exhausted") {
     const reset = until !== undefined ? `; it says it resets ${resetText(until)}` : "";
-    return `your proxy has no account available for ${model ?? "the model"}; fleetd paused work on ${place(machineId)}${reset}; checking again shortly; ${parkedText(counts)}`;
+    return `your proxy has no account available for ${model ?? "the model"}; fleetd paused work on ${place(machineId, names)}${reset}; checking again shortly; ${parkedText(counts)}`;
   }
   if (until !== undefined && proxy) {
-    return `${unknownResetText(machineId, cls, proxy)}; it says it resets ${resetText(until)}; checking again shortly; ${parkedText(counts)}`;
+    return `${unknownResetText(machineId, cls, proxy, names)}; it says it resets ${resetText(until)}; checking again shortly; ${parkedText(counts)}`;
   }
   if (until !== undefined) {
-    return `The ${limitWord(cls)} was reached on ${loginText(machineId)}; resets ${resetText(until)}; ${parkedText(counts)}`;
+    return `The ${limitWord(cls)} was reached on ${loginText(machineId, names)}; resets ${resetText(until)}; ${parkedText(counts)}`;
   }
-  return `${unknownResetText(machineId, cls, proxy)}; checking again shortly; ${parkedText(counts)}`;
+  return `${unknownResetText(machineId, cls, proxy, names)}; checking again shortly; ${parkedText(counts)}`;
 }
 
-function unknownResetText(machineId: string, cls: UsageClass, proxy: boolean): string {
+function unknownResetText(machineId: string, cls: UsageClass, proxy: boolean, names?: EndpointNames): string {
   return proxy
-    ? `Your proxy is limiting how fast ${place(machineId)} may call Claude`
-    : `The ${limitWord(cls)} was reached on ${loginText(machineId)}`;
+    ? `Your proxy is limiting how fast ${place(machineId, names)} may call Claude`
+    : `The ${limitWord(cls)} was reached on ${loginText(machineId, names)}`;
 }
 
-function gateText(machineId: string, b: Breaker): string {
-  const [where, login] = [place(machineId), loginText(machineId)];
+function gateText(machineId: string, b: Breaker, names?: EndpointNames): string {
+  const [where, login] = [place(machineId, names), loginText(machineId, names)];
   if (b.class === "pool_exhausted") {
     const what = `your proxy has no account for ${b.model ?? "the model"}`;
     const checking = b.checkAt !== undefined ? ", checking again shortly" : "";
@@ -266,6 +271,8 @@ const str = (v: unknown) => (typeof v === "string" ? v : undefined);
 const cmpStr = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
 export class UsageState {
+  constructor(private readonly names?: EndpointNames) {}
+
   outOfCapacity(login: string, model: string, now: number, knownResetOnly = false): boolean {
     const machine = this.machines.get(login);
     if (!machine) return false;
@@ -534,7 +541,7 @@ export class UsageState {
    * checked) and the reset the limits named. It is checked for pool_exhausted, when no limit named a reset, or when
    * only a proxy did.
    */
-  trip(login: string, at: string): [NewEvent, string | undefined] | undefined {
+  trip(login: string, at: string): [KnownEvent, string | undefined] | undefined {
     const m = this.machines.get(login);
     const last = m?.recent.at(-1);
     if (!m || !last || m.breaker) return undefined;
@@ -554,11 +561,11 @@ export class UsageState {
     if (checkAt !== undefined) data.checkAt = checkAt;
     if (last.model !== undefined) data.model = last.model;
     if (last.proxy) data.proxy = true;
-    const event: NewEvent = {
+    const event: KnownEvent = {
       at,
       type: "usage.breaker",
       machineId: splitLogin(login)[0],
-      summary: breakerMessage(login, last.class, until, last.model, checked && last.proxy, counts),
+      summary: breakerMessage(login, last.class, until, last.model, checked && last.proxy, counts, this.names),
       data: withAccount(data, login),
       attention: "loud",
     };
@@ -643,7 +650,7 @@ export class UsageState {
     if (!b) return undefined;
     const until = b.until === undefined ? undefined : parseMs(b.until);
     if (until !== undefined && until <= nowMs) return undefined;
-    return [...gateText(login, b)].slice(0, 200).join("");
+    return [...gateText(login, b, this.names)].slice(0, 200).join("");
   }
 
   /** `gate` of the thread's login (its machine's own, or its `account`'s there), or why this thread is parked. */
@@ -685,17 +692,17 @@ function resumedWhy(by: string): string {
   }
 }
 
-export function* resumedEvents(login: string, at: string, sent: Resumed[], breakerCleared: boolean, by: string): Generator<NewEvent> {
+export function* resumedEvents(login: string, at: string, sent: Resumed[], breakerCleared: boolean, by: string, names?: EndpointNames): Generator<KnownEvent> {
   let offset = 0;
   do {
     const batch = sent.slice(offset, offset + RESUMED_LISTED);
-    const event = resumedEvent(login, at, batch, breakerCleared, by);
+    const event = resumedEvent(login, at, batch, breakerCleared, by, names);
     if (!event) return;
     const listed = (event.data as { threads: Resumed[] }).threads.length;
     if (listed === batch.length) yield event;
     else {
       if (!listed) throw new Error("a single usage resume exceeds the event data limit");
-      yield resumedEvent(login, at, batch.slice(0, listed), breakerCleared, by)!;
+      yield resumedEvent(login, at, batch.slice(0, listed), breakerCleared, by, names)!;
     }
     offset += listed;
   } while (offset < sent.length);
@@ -708,10 +715,11 @@ export function resumedEvent(
   sent: Resumed[],
   breakerCleared: boolean,
   by: string,
-): NewEvent | undefined {
+  names?: EndpointNames,
+): KnownEvent | undefined {
   if (!breakerCleared && sent.length === 0) return undefined;
   const what = `${sent.some((item) => item.queued) ? "queued" : "sent"} "continue" to ${plural(sent.length, "parked thread")}`;
-  const [where, loginName] = [place(login), loginText(login)];
+  const [where, loginName] = [place(login, names), loginText(login, names)];
   let summary: string;
   if (breakerCleared && sent.length === 0) summary = `Usage pause on ${where} lifted (${resumedWhy(by)})`;
   else if (breakerCleared) summary = `Usage pause on ${where} lifted (${resumedWhy(by)}); ${what}`;

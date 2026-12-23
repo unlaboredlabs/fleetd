@@ -4,7 +4,7 @@
 // the leads area's), the project policy's branch prefix (`policy`), the work ledger's landings (`work`) and machine
 // roles (`machine_roles`).
 import { repoKeyOf, repoOfKey } from "../../shared/git_host.ts";
-import type { AiModel, Brief, Change, Merger, MergeMode, ProjectRef, RiskRules, Task, UserStep } from "../../shared/contracts.ts";
+import type { AiModel, Brief, Change, KnownHubEventType, Merger, MergeMode, ProjectRef, RiskRules, Task, UserStep } from "../../shared/contracts.ts";
 import { CAP_COMMIT_DIFF } from "../../shared/node_link.ts";
 import type { Hub } from "../api/hub.ts";
 import { offlineBench } from "./bench.ts";
@@ -17,7 +17,9 @@ import { leads } from "../leads/index.ts";
 import { reviewChips } from "../leads/chips.ts";
 import { busy } from "../leads/stalled.ts";
 import { link as nodeLink } from "../link/index.ts";
-import { orderRefusal, providerOf, taskKey } from "../model_accounts/index.ts";
+import { isConnectionModel } from "../../shared/connections.ts";
+import { launchConnection } from "../connections/index.ts";
+import { localUsageKey, orderRefusal, providerOf, taskKey } from "../model_accounts/index.ts";
 import { orderRefusal as claudeRefusal, taskAccountKey } from "../claude_accounts/index.ts";
 import { usage } from "../usage/wire.ts";
 import { workstreamGet } from "../orders/workstreams.ts";
@@ -309,7 +311,7 @@ export class HubHost implements TrainHost {
     return busy(this.hub.db, projectRef, workstreamId, isoMs(this.hub.clock.now()));
   }
 
-  appendEvent(r: ProjectRef, eventType: string, summary: string, data: unknown): void {
+  appendEvent(r: ProjectRef, eventType: KnownHubEventType, summary: string, data: unknown): void {
     try {
       seams.emit(this.hub, r, eventType, summary, data);
     } catch (error) {
@@ -361,6 +363,10 @@ export class HubHost implements TrainHost {
     const picks = [runsOn(this.hub, projectRef, "agents").model, runsOn(this.hub, projectRef, "leads").model];
     const models = this.offeredModels(projectRef, workstreamId).filter(({ id }) => {
       const provider = providerOf(id);
+      if (isConnectionModel(id)) {
+        const on = launchConnection(this.hub, id, machine);
+        return on !== undefined && !("message" in on) && usage(this.hub).gateFor(machine, localUsageKey(id)) === undefined;
+      }
       if (provider ? orderRefusal(db, id, workstreamId, machine) : claudeRefusal(db, projectRef, workstreamId, machine)) return false;
       const account = provider ? taskKey(db, id, workstreamId, machine) : taskAccountKey(db, projectRef, workstreamId, machine);
       return usage(this.hub).gateFor(machine, account) === undefined;

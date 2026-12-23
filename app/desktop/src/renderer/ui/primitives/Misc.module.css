@@ -33,7 +33,7 @@
   bottom: -1px;
   height: 2px;
   background: var(--text);
-  border-radius: 1px;
+  border-radius: var(--radius-bar);
 }
 .tab:disabled {
   color: var(--faint);
@@ -74,7 +74,7 @@
   align-items: flex-start;
   gap: var(--space-3);
   padding: var(--space-3);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-menu);
   background: var(--raised);
   box-shadow: var(--float-shadow);
   animation: toastIn var(--dur-base) var(--ease-out);
@@ -101,7 +101,7 @@
   width: 6px;
   height: 6px;
   margin-top: 7px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--quiet);
 }
 .toastDot[data-tone="success"] {
@@ -142,7 +142,7 @@
   display: inline-block;
   width: 6px;
   height: 6px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: currentColor;
 }
 .chip {

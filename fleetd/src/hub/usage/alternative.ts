@@ -1,8 +1,10 @@
 import { capacityAlternatives, shortName, type RunsOn } from "../../shared/ai_models.ts";
+import { isConnectionModel } from "../../shared/connections.ts";
 import type { Profile, ProjectRef, Task } from "../../shared/contracts.ts";
 import { CAP_CLAUDE_ACCOUNTS, CAP_MODEL_ACCOUNTS } from "../../shared/node_link.ts";
 import type { Hub } from "../api/hub.ts";
 import { accountKey, forLead, forTask, isRefusal } from "../claude_accounts/index.ts";
+import { launchConnection } from "../connections/index.ts";
 import { executors } from "../executor/index.ts";
 import { missingRuntime, runnerRefusal } from "../executor/sessions.ts";
 import { link } from "../link/server.ts";
@@ -16,7 +18,11 @@ export function usable(hub: Hub, project: ProjectRef, machine: string, model: st
   if (missingRuntime(hub, machine, model)) return false;
   const node = (cap: string) => link(hub).lacks(machine, cap) ? "too_old" : "runs";
   let account: string | undefined;
-  if (providerOf(model)) {
+  if (isConnectionModel(model)) {
+    const on = launchConnection(hub, model, machine);
+    if (on === undefined || "message" in on) return false;
+    account = localUsageKey(model);
+  } else if (providerOf(model)) {
     const on = forLaunch(hub.db, model, task?.workstreamId, machine, () => node(CAP_MODEL_ACCOUNTS));
     if (on && "message" in on) return false;
     account = on ? threadKey(on) : localUsageKey(model);

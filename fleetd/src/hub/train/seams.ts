@@ -5,7 +5,7 @@
 import type { Database } from "bun:sqlite";
 import type {
   HubEvent,
-  HubEventType,
+  KnownHubEventType,
   Machine,
   MachineId,
   Person,
@@ -44,16 +44,15 @@ export const sleep = (ms: number, signal?: AbortSignal) =>
 export { events, type NewEvent } from "../store/events.ts";
 
 /** EventLog.append at now, on a project: the Rust hosts' `append_event`. */
-export function emit(hub: Hub, r: ProjectRef | undefined, type: string, summary: string, data?: unknown, threadId?: string): void {
-  const event: Record<string, unknown> = { at: isoMs(hub.clock.now()), type };
+export function emit(hub: Hub, r: ProjectRef | undefined, type: KnownHubEventType, summary: string, data?: unknown, threadId?: string): void {
+  const event: NewEvent = { at: isoMs(hub.clock.now()), type, summary };
   if (r) {
     event.machineId = r.machineId;
     event.projectId = r.projectId;
   }
   if (threadId !== undefined) event.threadId = threadId;
-  event.summary = summary;
   if (data !== undefined && data !== null) event.data = data;
-  events(hub).append(event as NewEvent);
+  events(hub).append(event);
 }
 
 // --- lead wakes (src/hub/api/leads.ts, D348) ---

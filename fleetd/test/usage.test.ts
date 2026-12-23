@@ -254,6 +254,29 @@ describe("the service", () => {
     expect(fake.sent).toEqual([]);
   });
 
+  test("an added endpoint's limit pauses that endpoint's work alone, by its name", async () => {
+    const fake = new Fake();
+    const [acme, bolt] = ["@aaaaaaaa:local", "@bbbbbbbb:local"];
+    const meter = new Usage({
+      events: fake,
+      clock: { now: () => fake.ms },
+      sleep: (ms) => fake.sleep(ms),
+      ownerOf: (t) => OWNERS[t.threadId],
+      stillParked: () => true,
+      accountOf: () => acme,
+      endpointName: (account) => (account === acme ? "Acme" : undefined),
+      sendContinue: async (thread) => void fake.sent.push(thread.threadId),
+    });
+    for (const id of ["w1", "w2"]) fake.push(T0, "thread.usage_limited", id, { usageAccount: acme, usageClass: "rate_limit", resumeAt: isoMs(T0 + HOUR) });
+    await meter.drain();
+    expect(meter.gateFor("devbox", acme)).toContain("Acme on devbox");
+    for (const other of [bolt, undefined, "openai:local"]) expect(meter.gateFor("devbox", other)).toBeUndefined();
+    await meter.reconnected(acme);
+    await meter.drain();
+    expect(meter.gateFor("devbox", acme)).toBeUndefined();
+    expect(fake.sent.sort()).toEqual(["w1", "w2"]);
+  });
+
   test("a parked turn uses the first account to reset after restart", async () => {
     const fake = new Fake();
     const first = "p_aaaaaaaa";

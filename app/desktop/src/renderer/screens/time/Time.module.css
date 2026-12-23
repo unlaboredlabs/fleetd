@@ -267,7 +267,7 @@
   width: 14px;
   height: 8px;
   flex: none;
-  border-radius: 1px;
+  border-radius: var(--radius-bar);
   display: inline-block;
 }
 .sw_failed {
@@ -288,7 +288,7 @@
   flex-direction: column;
   gap: 2px;
   padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-menu);
   background: var(--raised);
   box-shadow: var(--float-shadow);
   /* The card never takes the pointer, so it can't steal hover from the bars under it. */
@@ -416,7 +416,7 @@
 .meter > span {
   display: block;
   height: 100%;
-  border-radius: 1px;
+  border-radius: var(--radius-bar);
 }
 .notes {
   display: flex;

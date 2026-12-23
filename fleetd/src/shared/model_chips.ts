@@ -1,16 +1,18 @@
 import type { AiChipModel, AiModel, ModelChip } from "./contracts.ts";
 import { defaultEffortOf, SPEEDS } from "./ai_models.ts";
+import { connectionModel } from "./connections.ts";
 import { effortsOf } from "./efforts.ts";
 
 export function chipCatalog(models: readonly AiModel[]): AiChipModel[] {
   return models.filter(model => !model.off && !model.fast && model.refused === undefined).map(model => ({
     model: model.id, name: model.name, efforts: model.efforts, speeds: SPEEDS.filter(speed => model.speeds?.includes(speed)),
+    ...(model.connection === undefined ? {} : { connection: model.connection }),
   }));
 }
 
 export function chipError(chip: ModelChip, models: readonly AiChipModel[]): string | undefined {
   const model = models.find(entry => entry.model === chip.model);
-  if (!model) return `${chip.model} isn't available in this workspace.`;
+  if (!model) return `${connectionModel(chip.model)?.model ?? chip.model} isn't available in this workspace.`;
   if (chip.effort && !model.efforts.includes(chip.effort)) return `${model.name} doesn't offer ${chip.effort} effort.`;
   if (chip.speed && !model.speeds.includes(chip.speed)) return `${model.name} doesn't offer ${chip.speed} speed here.`;
 }

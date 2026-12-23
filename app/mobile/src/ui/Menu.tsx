@@ -7,7 +7,7 @@ import { useEffect, type ReactNode } from "react";
 import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import Animated, { FadeIn } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { space, type, useTheme } from "../theme";
+import { shape, space, type, useTheme } from "../theme";
 import { Glass } from "./Glass";
 import { haptics } from "./haptics";
 import { Icon, type IconName } from "./Icon";
@@ -142,7 +142,7 @@ export function Menu({
 
 const styles = StyleSheet.create({
   preview: { position: "absolute", overflow: "hidden" },
-  menu: { position: "absolute", width: WIDTH, borderRadius: 22, borderCurve: "continuous", overflow: "hidden" },
+  menu: { position: "absolute", width: WIDTH, borderRadius: shape.menu, borderCurve: "continuous", overflow: "hidden" },
   row: { flexDirection: "row", alignItems: "center", height: ROW, paddingHorizontal: space.lg, gap: space.md },
   label: { flex: 1 },
   titleRow: { height: ROW, justifyContent: "center", paddingHorizontal: space.lg },

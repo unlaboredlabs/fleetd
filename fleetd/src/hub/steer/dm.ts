@@ -3,7 +3,7 @@
 // stands for each recipient are kept here whole, for the person to read and audit (`agent_messages`), and every change
 // is an `agent.messaged` or `agent.message_updated` event on the project. A note to the whole bot (`to: ["bot"]`) is a
 // message with no recipients: nobody is steered or woken, and its agents read the newest at the top of `agents`.
-import type { AgentMessage, AgentMessageOutcome, AgentMessageRecipient, HubEventType, ProjectRef, Steer, Task } from "../../shared/contracts.ts";
+import type { AgentMessage, AgentMessageOutcome, AgentMessageRecipient, KnownHubEventType, ProjectRef, Steer, Task } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import { jsTake } from "../chat/index.ts";
@@ -219,7 +219,7 @@ function tellLead(hub: Hub, r: ProjectRef, id: string, from: string, to: AgentMe
   leadWakes(hub).trigger(r, { kind: "line", line: "quiet", text: line });
 }
 
-function emit(hub: Hub, type: HubEventType, r: ProjectRef, id: string, from: string, to: AgentMessageRecipient[], text: string, toBot = false): void {
+function emit(hub: Hub, type: KnownHubEventType, r: ProjectRef, id: string, from: string, to: AgentMessageRecipient[], text: string, toBot = false): void {
   const data = {
     messageId: id,
     from,

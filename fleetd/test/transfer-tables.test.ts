@@ -38,6 +38,8 @@ describe("the export's table mapping", () => {
 
 /** Carried as they are, each checked by hand: none holds a secret's value. */
 const PLAIN: string[] = [
+  // The machines that hold an endpoint's key and when each got it: names and times.
+  "ai_connections.sealed_on",
   // How many model tokens a review used: counts.
   "metric_reviews.output_tokens",
   "metric_reviews.tokens",

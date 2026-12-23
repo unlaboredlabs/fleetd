@@ -6,7 +6,7 @@
   margin: var(--space-2) 0;
   padding: var(--space-2) 10px;
   border: 1px solid var(--hairline);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-card);
 }
 /* Centred, not on the baseline: the peers cut their line (overflow), and such a box's baseline is its bottom edge. */
 .head {

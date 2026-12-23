@@ -3,7 +3,8 @@
 import type { ClaudeAccount, DecidedBy, MachineId, ProjectRef, ThreadRef } from "../../shared/contracts.ts";
 import { slots } from "../slots/index.ts";
 import { speedOf } from "../../shared/ai_models.ts";
-import { CAP_ACCOUNT_SLOTS, CAP_TURN_ACCOUNT, CAP_MODEL_TURN_ACCOUNT, CAP_CLAUDE_ACCOUNTS, CAP_CODEX, CAP_XAI_KEY, CAP_EXACT_MODEL, CAP_EXACT_REVIEW, CAP_KEY_FALLBACK, CAP_LEAD_GROUP, CAP_MODEL_ACCOUNTS, CAP_PROFILE_NAMES, CAP_SYSTEM_PROMPT, CAP_USAGE_TAGS } from "../../shared/node_link.ts";
+import { isConnectionModel } from "../../shared/connections.ts";
+import { CAP_ACCOUNT_SLOTS, CAP_TURN_ACCOUNT, CAP_MODEL_TURN_ACCOUNT, CAP_CLAUDE_ACCOUNTS, CAP_CODEX, CAP_XAI_KEY, CAP_EXACT_MODEL, CAP_EXACT_REVIEW, CAP_KEY_FALLBACK, CAP_LEAD_GROUP, CAP_MODEL_ACCOUNTS, CAP_OPENCODE, CAP_PROFILE_NAMES, CAP_SYSTEM_PROMPT, CAP_USAGE_TAGS } from "../../shared/node_link.ts";
 import { type LeadInput, leadGroup, runInput } from "../leads/inputs.ts";
 import { current, turnPayer } from "../leads/payer.ts";
 import { accountKey, forLead, forTask, isRefusal, type NodeAccounts, type Whose } from "../claude_accounts/index.ts";
@@ -19,14 +20,14 @@ import type {
 } from "../../shared/sessions.ts";
 import { jsPrefix } from "../../shared/text.ts";
 import { grokModel } from "../../node/runner/grok_spec.ts";
-import { agyModel } from "../../node/runner/antigravity_spec.ts";
 import { codexModel } from "../../node/runner/codex_spec.ts";
 import type { Hub } from "../api/hub.ts";
 import { accounts } from "../claude_accounts/tools.ts";
+import { launchConnection } from "../connections/index.ts";
 import { launchRules, leadAsking } from "../integrations/policy.ts";
 import { link } from "../link/server.ts";
 import { mcpServers } from "../mcp_servers/index.ts";
-import { forLaunch, fromThreadKey, keyFallback, ModelAccountStore, providerOf, threadKey as modelThreadKey } from "../model_accounts/index.ts";
+import { forLaunch, fromThreadKey, keyFallback, ModelAccountStore, offClaude, providerOf, threadKey as modelThreadKey } from "../model_accounts/index.ts";
 import { getOn } from "../people/store.ts";
 import { asks } from "../project_lead/checker.ts";
 import { type Chosen, profiles } from "../projects/profiles.ts";
@@ -94,11 +95,7 @@ export function runnerProblem(info: RunnerInfo): string | undefined {
   return info.problem ?? "Claude Code is not logged in on this machine";
 }
 
-/** Whether a session's model runs on Antigravity (`agy`) or OpenAI (`Codex`), whose own sign-in or key it needs, not the
- * machine's Claude login. */
-export const offClaude = (model: string | undefined) => model !== undefined && (agyModel(model) !== undefined || codexModel(model) !== undefined || grokModel(model) !== undefined);
-
-/** Whether a thread runs off Claude (on Antigravity or OpenAI), by its model as the machine stream or the stored thread last had it. */
+/** Whether a thread runs off Claude (on Antigravity, OpenAI or an added endpoint), by its model as the machine stream or the stored thread last had it. */
 export function threadOffClaude(hub: Hub, r: ThreadRef): boolean {
   return offClaude(threadModel(hub, r));
 }
@@ -120,6 +117,7 @@ export function threadModel(hub: Hub, r: ThreadRef): string | undefined {
  * model needs none, or no node is linked to say. The same check refuses the launch or send below. */
 export function missingRuntime(hub: Hub, m: MachineId, model: string | undefined): string | undefined {
   if (model && grokModel(model) && !nodeCan(hub, m, CAP_XAI_KEY)) return "Grok Build";
+  if (isConnectionModel(model) && !nodeCan(hub, m, CAP_OPENCODE)) return "OpenCode";
   return model && codexModel(model) && !nodeCan(hub, m, CAP_CODEX) ? "Codex" : undefined;
 }
 
@@ -127,6 +125,7 @@ export function missingRuntime(hub: Hub, m: MachineId, model: string | undefined
 function requireRuntime(hub: Hub, m: MachineId, op: "launch" | "send", model: string | undefined): void {
   const missing = missingRuntime(hub, m, model);
   if (missing === "Grok Build") throw ExecutorError.failed(m, op, "This machine needs a fleetd update to run Grok Build.", "Update fleetd on the machine, then try again.");
+  if (missing === "OpenCode") throw ExecutorError.failed(m, op, "This machine needs a fleetd update to run an added endpoint's models on OpenCode.", "Update fleetd on the machine, then try again.");
   if (missing !== undefined)
     throw ExecutorError.failed(m, op, "This machine needs a fleetd update to run OpenAI models on Codex.", "Update fleetd on the machine, then try again.");
 }
@@ -219,6 +218,13 @@ export async function launch(hub: Hub, m: MachineId, input: LaunchInput, options
     if (on !== undefined && "message" in on) throw ExecutorError.failed(m, "launch", on.message, on.fix);
     if (on !== undefined) options = { ...options, modelAccount: on };
   }
+  // An added endpoint's model runs on that endpoint's own key: on no account, and never on another endpoint's.
+  const connection = launchConnection(hub, model, m);
+  if (connection !== undefined) {
+    if ("message" in connection) throw ExecutorError.failed(m, "launch", connection.message, connection.fix);
+    const { claudeAccount: _, modelAccount: __, ...rest } = options;
+    options = rest;
+  }
   const refused = offClaude(model) ? undefined : runnerRefusal(hub, m, "launch");
   if (refused && (options.claudeAccount === undefined || !cached || cached.login !== "logged_out" || cached.conformanceOk !== true)) throw refused;
   // Work on a person's own plan goes on on the workspace's key once the plan hits its limit, where the key is theirs.
@@ -261,7 +267,7 @@ export async function launch(hub: Hub, m: MachineId, input: LaunchInput, options
     const git = gitTools(repos.of(hub.db.conn, bot));
     if (git) options = { ...options, gitTools: git };
   }
-  const call = launchCall(m, input, options, { title, runner, chosen, rules, skills, mcp, prompt, systemPrompt });
+  const call = launchCall(m, input, options, { title, runner, chosen, rules, skills, mcp, prompt, systemPrompt, connection });
   const sessionId = call.sessionId;
   // Recorded before the session runs, so its first limit already counts against its account.
   if (options.claudeAccount !== undefined || options.modelAccount !== undefined) {
@@ -303,7 +309,7 @@ export async function launch(hub: Hub, m: MachineId, input: LaunchInput, options
   if ((call.exactModel || call.exactReview) && (out.kind !== "launched" || out.summary.model !== call.model || out.summary.effort !== call.effort)) {
     throw ExecutorError.failed(m, "launch", call.exactModel ? "The machine did not confirm the assigned model chip." : "The machine did not confirm the assigned review model and effort.");
   }
-  if (options.leadChoice && (out.kind !== "launched" || out.summary.sessionId !== sessionId || out.summary.model !== model || out.summary.effort !== chosen?.effort)) {
+  if (options.leadChoice && (out.kind !== "launched" || out.summary.sessionId !== sessionId || out.summary.model !== model || out.summary.effort !== call.effort)) {
     // Retire only the id we minted, never a different session named by an invalid reply.
     await ex.call(m, "stop", { op: "stop", sessionId, superseded: true }, READ_TIMEOUT_MS).catch(() => {});
     throw ExecutorError.failed(m, "launch", "The computer did not start the selected lead model.", "Update fleetd on the computer and try again.");
@@ -478,6 +484,7 @@ export function turnRefusal(hub: Hub, r: ThreadRef, payer: Whose): { message: st
       if (on === undefined) return noOwnAccount(hub, key, payer, provider);
       return "message" in on ? { message: on.message, fix: on.fix } : undefined;
     }
+    if (isConnectionModel(model)) return undefined;
     const on = accounts(hub).setup().runsOn(payer, r.machineId);
     return on.kind === "refused" ? { message: on.message, fix: on.fix } : undefined;
   } catch {
@@ -557,7 +564,7 @@ async function sendWithin(
     const active = ex.synchronizedThread(r);
     if (active?.activeRunId && (!active.turnRunIds?.length || active.turnRunIds.some(id => leadGroup(hub, project, runInput(hub, project, r, id)) !== group))) mode = "plain";
   }
-  if (!nodeCan(hub, r.machineId, CAP_CODEX) || !nodeCan(hub, r.machineId, CAP_XAI_KEY)) requireRuntime(hub, r.machineId, "send", threadModel(hub, r));
+  if (![CAP_CODEX, CAP_XAI_KEY, CAP_OPENCODE].every((c) => nodeCan(hub, r.machineId, c))) requireRuntime(hub, r.machineId, "send", threadModel(hub, r));
   const claudeAccount = turnAccount(hub, r, project, input, retry);
   const modelAccount = modelTurnAccount(hub, r, project, input, retry);
   // The turn's own leave to go on on the workspace's key at its plan's limit: a session moving to it takes this one.

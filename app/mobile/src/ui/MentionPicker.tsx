@@ -3,7 +3,7 @@
 // appear` (never opacity-faded over glass, which flashes flat grey in UIKit) and closes immediately on pick.
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import type { MentionGroups, MentionOption } from "../mentions";
-import { space, TOUCH, type, useTheme } from "../theme";
+import { shape, space, TOUCH, type, useTheme } from "../theme";
 import { Avatar } from "./Avatar";
 import { Glass } from "./Glass";
 import { haptics } from "./haptics";
@@ -90,7 +90,7 @@ const AVATAR = 28;
 
 const styles = StyleSheet.create({
   sheet: {
-    borderRadius: 18,
+    borderRadius: shape.float,
     borderCurve: "continuous",
     borderWidth: StyleSheet.hairlineWidth,
     overflow: "hidden",

@@ -96,5 +96,5 @@ export function UpdateFleetd({ version }: { version?: string | undefined }) {
 
 const styles = StyleSheet.create({
   end: { flexDirection: "row", alignItems: "center", gap: space.md },
-  dot: { width: 7, height: 7, borderRadius: 3.5 },
+  dot: { width: 7, height: 7, borderRadius: 7 / 2 },
 });

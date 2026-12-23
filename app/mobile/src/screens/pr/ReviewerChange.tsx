@@ -3,7 +3,7 @@ import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-nati
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { repoText, type PrGetOutput, type ReviewAssignment, type ReviewSlot } from "../../desktop";
 import { useSession } from "../../hubContext";
-import { space, TOUCH, type, useTheme } from "../../theme";
+import { shape, space, TOUCH, type, useTheme } from "../../theme";
 import { Button } from "../../ui/Button";
 import { haptics } from "../../ui/haptics";
 import { Icon } from "../../ui/Icon";
@@ -187,7 +187,7 @@ const styles = StyleSheet.create({
   model: { paddingHorizontal: space.lg, paddingTop: space.md, paddingBottom: space.sm },
   efforts: { flexDirection: "row", flexWrap: "wrap", gap: space.xs, marginTop: space.xs },
   target: { minWidth: TOUCH, minHeight: TOUCH, alignItems: "center", justifyContent: "center" },
-  pill: { paddingHorizontal: space.md, paddingVertical: 6, borderRadius: space.lg, overflow: "hidden" },
+  pill: { paddingHorizontal: space.md, paddingVertical: 6, borderRadius: shape.pill, overflow: "hidden" },
   slot: { flexDirection: "row", paddingLeft: space.xs, paddingRight: space.lg, alignItems: "center" },
   before: { paddingHorizontal: space.lg },
   edit: { flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 52, paddingVertical: space.sm },

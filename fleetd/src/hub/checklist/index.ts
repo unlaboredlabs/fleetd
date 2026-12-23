@@ -14,7 +14,7 @@ import { isoMs } from "../store/time.ts";
 import { ENDED_STATES, numberOf, TaskRecords } from "../tasks/records.ts";
 import { changeRecords } from "../train/index.ts";
 import { ChangeRecords } from "../train/records.ts";
-import { parsePrUrl } from "../../shared/git_host.ts";
+import { onePrUrl, parsePrUrl } from "../../shared/git_host.ts";
 import { TERMINAL_STATES } from "../train/states.ts";
 import { type Checklist, type ChecklistCall, closeReminder, digestOf, doneCount, edited, item, type Liveness, presentChecklist } from "./list.ts";
 
@@ -171,7 +171,7 @@ function livenessOn(hub: Pick<Hub, "db">, r: ProjectRef, nowMs: number, trains: 
        WHERE t.machine_id = ? AND t.project_id = ? AND t.state NOT IN ('cancelled', 'failed') AND w.state = 'open'`,
       [r.machineId, r.projectId],
     ).map((row) => row.url.toLowerCase()));
-    return prWaits.has(url.toLowerCase());
+    return prWaits.has(onePrUrl(url).toLowerCase());
   };
   const waiting = (record?: Task) => {
     if (!record) return false;

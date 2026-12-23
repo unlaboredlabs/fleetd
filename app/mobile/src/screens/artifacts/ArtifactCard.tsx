@@ -6,7 +6,7 @@
 import { createContext, useContext, useMemo } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { linkUrls } from "../../markdown";
-import { space, type, useTheme } from "../../theme";
+import { shape, space, type, useTheme } from "../../theme";
 import { PRESSED_OPACITY } from "../../ui/motion";
 import { SkeletonBlock } from "../../ui/Skeleton";
 import { ArtifactTile } from "./Artifacts";
@@ -39,7 +39,7 @@ function Card({ title, format, line, onPress }: { title: string; format: Artifac
             </Text>
             {line === undefined ? (
               <View style={styles.placeholder} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-                <SkeletonBlock width="70%" height={10} radius={5} />
+                <SkeletonBlock width="70%" height={10} radius={10 / 2} />
               </View>
             ) : null}
           </View>
@@ -72,7 +72,7 @@ export function LinkedReports({ text, onOpen }: { text: string; onOpen: (name: s
 
 const styles = StyleSheet.create({
   row: { paddingTop: space.sm, alignItems: "flex-start" },
-  card: { flexDirection: "row", alignItems: "center", gap: space.md, width: "80%", borderRadius: 18, borderCurve: "continuous", paddingVertical: 10, paddingLeft: 10, paddingRight: space.lg },
+  card: { flexDirection: "row", alignItems: "center", gap: space.md, width: "80%", borderRadius: shape.card, borderCurve: "continuous", paddingVertical: 10, paddingLeft: 10, paddingRight: space.lg },
   words: { flexShrink: 1, flexGrow: 1, gap: 1 },
   title: { fontWeight: "600" },
   placeholder: { position: "absolute", top: 0, right: 0, bottom: 0, left: 0, justifyContent: "center" },

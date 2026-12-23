@@ -6,6 +6,7 @@ import { bindUnlistedUsageInputs } from "../chat/flow.ts";
 import { ClaudeAccountStore, whoseForTask } from "../claude_accounts/index.ts";
 import { accountFromKey, modelAccountKey } from "../../shared/account_key.ts";
 import { CAP_ACCOUNT_SLOTS } from "../../shared/node_link.ts";
+import { endpointName } from "../connections/index.ts";
 import { current } from "../leads/payer.ts";
 import { setRoomReader, windowsRoom } from "../claude_accounts/room.ts";
 import type { Room } from "../claude_accounts/setup.ts";
@@ -427,6 +428,7 @@ export const usage = (hub: Hub): Usage =>
         events: events(h),
         replayPage: (after, limit) => replayPage(h, after, limit),
         replayFast: (state, replayAccounts) => replayFast(h, state, replayAccounts),
+        endpointName: (account) => endpointName(h.db.conn, account),
         clock: h.clock,
         sleep: (ms) => hubSleep(h, ms),
         ownerOf: (thread) => ownerOf(h, thread),

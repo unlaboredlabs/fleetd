@@ -5,7 +5,7 @@ import type { Clock } from "../../shared/clock.ts";
 import type { HubEvent, HubEventType, MachineId, ProjectRef, ThreadRef } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import type { HubDb } from "./db.ts";
-import { type NewEvent, trim } from "./new_event.ts";
+import { type KnownEvent, type NewEvent as StoredEvent, trim } from "./new_event.ts";
 
 const PAGE = 100;
 /**
@@ -16,8 +16,8 @@ export const BATCH_MS = 20;
 const RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 const PRUNE_EVERY_MS = 60 * 60 * 1000;
 
-/** A `HubEvent` before the log numbers it; also exactly what a row's `data` column holds. */
-export type { NewEvent } from "./new_event.ts";
+/** The input to this hub's event log, before it assigns a sequence number. */
+export type NewEvent = KnownEvent;
 
 export type WaitInput = {
   /** Absent means start at the current end. */
@@ -47,7 +47,7 @@ export const events = (hub: Hub) => hub.area("events", (h) => new EventLog(h.db,
  */
 export const THREAD_END_TYPES_SQL = "type IN ('thread.completed', 'thread.failed', 'thread.interrupted', 'thread.usage_limited')";
 
-const withSeq = (event: NewEvent, seq: number): HubEvent => ({ ...event, seq });
+const withSeq = (event: StoredEvent, seq: number): HubEvent => ({ ...event, seq });
 
 const SPARSE_TYPES = [
   "review.verdict", "change.queued", "change.needs_rebase", "change.ci_failed", "change.refused", "pr.merged", "pr.merged_outside",
@@ -225,7 +225,7 @@ export class EventLog {
   private catchUpTo(before: number): HubEvent[] {
     const rows = this.db.all<Row>("SELECT seq, data FROM events WHERE seq > $after AND seq < $before ORDER BY seq", { after: this.headSeq, before });
     if (rows.length === 0) return [];
-    const got = rows.map((r) => withSeq(JSON.parse(r.data) as NewEvent, r.seq));
+    const got = rows.map((r) => withSeq(JSON.parse(r.data) as StoredEvent, r.seq));
     this.headSeq = got[got.length - 1]!.seq;
     for (const stored of got) this.tell(stored);
     for (const listener of this.others) {
@@ -280,7 +280,7 @@ export class EventLog {
           .slice(0, size + 1)
       : this.db.all<Row>(PAGE_SQL, { after, machine, limit: size + 1 });
     const more = rows.length > size;
-    const events = rows.slice(0, size).map((r) => withSeq(JSON.parse(r.data) as NewEvent, r.seq));
+    const events = rows.slice(0, size).map((r) => withSeq(JSON.parse(r.data) as StoredEvent, r.seq));
     // Without more, every event up to head was looked at, matching or not.
     const cursor = more ? (events[size - 1]?.seq ?? after) : Math.max(after, this.headSeq);
     return { events, cursor, more };
@@ -310,7 +310,7 @@ export class EventLog {
     });
     return {
       events: rows.slice(0, limit).map((r) => {
-        const ev = withSeq(JSON.parse(r.data) as NewEvent, r.seq);
+        const ev = withSeq(JSON.parse(r.data) as StoredEvent, r.seq);
         if (r.msg_data !== null && ev.type === "chat.message" && ev.data !== undefined && typeof ev.data === "object" && !Array.isArray(ev.data)) {
           const d = ev.data as Record<string, unknown>;
           if (d["message"] === undefined) {
@@ -358,7 +358,7 @@ export class EventLog {
       limit: limit + 1,
     });
     return {
-      events: rows.slice(0, limit).map((r) => withSeq(JSON.parse(r.data) as NewEvent, r.seq)),
+      events: rows.slice(0, limit).map((r) => withSeq(JSON.parse(r.data) as StoredEvent, r.seq)),
       more: rows.length > limit,
     };
   }
@@ -366,7 +366,7 @@ export class EventLog {
   /** The thread's newest event of `type` the log keeps; undefined for none. */
   latestOf(type: HubEventType, thread: ThreadRef): HubEvent | undefined {
     const row = this.db.all<Row>(THREAD_LATEST, { type, machine: thread.machineId, thread: thread.threadId })[0];
-    return row === undefined ? undefined : withSeq(JSON.parse(row.data) as NewEvent, row.seq);
+    return row === undefined ? undefined : withSeq(JSON.parse(row.data) as StoredEvent, row.seq);
   }
 
   /** Returns at once if matching events exist after `cursor`, otherwise waits up to `timeoutSec` for one. */

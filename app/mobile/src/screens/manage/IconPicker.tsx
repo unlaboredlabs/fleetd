@@ -9,7 +9,7 @@ import { useLayoutEffect, useState } from "react";
 import { Alert, Pressable, ScrollView, StyleSheet, View } from "react-native";
 import { BOT_COLORS, BOT_PAINT, BOT_SHAPES, botColorLabel, botShapeLabel, colorOf, shapeOf, type BotColorName, type BotShapeName } from "../../desktop";
 import { useHubSelect, useSession, type RootParams } from "../../hubContext";
-import { space, useTheme } from "../../theme";
+import { shape, space, useTheme } from "../../theme";
 import { Avatar } from "../../ui/Avatar";
 import { Being } from "../../ui/Being";
 import { haptics } from "../../ui/haptics";
@@ -143,7 +143,7 @@ const styles = StyleSheet.create({
   content: { paddingBottom: space.xxl },
   preview: { alignItems: "center", paddingTop: space.lg, paddingBottom: space.xl },
   shapes: { flexDirection: "row", justifyContent: "space-between", width: ROW, alignSelf: "center", paddingVertical: space.md },
-  shapeRing: { width: SHAPE + 16, height: SHAPE + 16, borderRadius: 12, borderWidth: 2, alignItems: "center", justifyContent: "center" },
+  shapeRing: { width: SHAPE + 16, height: SHAPE + 16, borderRadius: shape.mark, borderWidth: 2, alignItems: "center", justifyContent: "center" },
   swatches: { flexDirection: "row", flexWrap: "wrap", justifyContent: "center", gap: GAP, width: ROW, alignSelf: "center", paddingVertical: space.md },
   ring: { width: SWATCH + 6, height: SWATCH + 6, borderRadius: (SWATCH + 6) / 2, borderWidth: 2, alignItems: "center", justifyContent: "center" },
   swatch: { width: SWATCH - 4, height: SWATCH - 4, borderRadius: (SWATCH - 4) / 2 },
