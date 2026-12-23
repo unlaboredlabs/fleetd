@@ -156,6 +156,10 @@ test("a refusal blames an unticked box only when it was unticked, and else names
     // The tool and the code, never the arguments, Google's words or the account.
     const code = (reason: string) => [`google: calendar_events was refused by Google (403 ${reason})`];
     expect(warned.mock.calls).toEqual([...Array.from({ length: 3 }, () => code("insufficientPermissions")), code("forbiddenForNonOrganizer"), code("no reason")]);
+    // A card's look-up that is refused says so of itself, never of the mail that waits for its answer.
+    const reply = { ...RUN, tool: "gmail_reply", arguments: { thread_id: "t1", to: ["a@example.com"], body: "B" } };
+    expect((await failure(service(session, forbidden("no")).api.about(reply))).kind).toBe("refused");
+    expect(warned.mock.calls.at(-1)).toEqual(["google: GOOGLESUPER_FETCH_MESSAGE_BY_THREAD_ID was refused by Google (403 no reason)"]);
   } finally {
     warned.mockRestore();
   }

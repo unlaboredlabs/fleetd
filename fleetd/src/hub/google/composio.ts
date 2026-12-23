@@ -303,7 +303,8 @@ export function composio(o: { key: string; http: (url: string, init?: RequestIni
       const look = googleAbout(c.tool, c.arguments);
       const made = googleCall(c.tool, c.arguments);
       if (look === undefined || !made.ok) return {};
-      const { data, session } = await exec(c, { ...look, app: made.app }, true);
+      // Under its own name: a refusal of this read, logged, isn't the call's.
+      const { data, session } = await exec({ ...c, tool: look.slug }, { ...look, app: made.app }, true);
       const about = look.shape(data);
       return { session, ...(about === undefined ? {} : { about }) };
     },
