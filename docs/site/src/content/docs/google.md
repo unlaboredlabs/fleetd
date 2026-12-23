@@ -11,7 +11,7 @@ It works on workspaces you [run yourself](#self-hosted). It isn't on fleetd clou
 
 ## Connect {#connect}
 
-1. Open **Connections** at the foot of the sidebar and press **Connect** on **Google**.
+1. Open **Connections** at the foot of the sidebar and press **Add**, then **Google**.
 2. Press **Continue to Google** and pick the account.
 3. Google's page names Composio and lists what to allow. Press **Select all**, then **Continue**.
 4. Go back to fleetd. The row shows the account's address.
@@ -20,12 +20,13 @@ If you leave a box unticked, the row names the app that's missing. Press **Sign 
 
 ## Add another account {#accounts}
 
-Open the menu on a Google row, press **Add another account** and sign in with the other address. The accounts already
-connected stay as they are. You manage accounts in the desktop and web apps; the phone app has no Connections screen.
+Press **Add**, then **Google** again, and sign in with the other address. **Add another account** in a Google row's
+menu does the same. The accounts already connected stay as they are. You manage accounts in the desktop and web apps;
+the phone app has no Connections screen.
 
 Each account is a row of its own, with its address:
 
-- **Bots** in its menu chooses which bots get that account. A bot can't reach an account it isn't given.
+- **Choose bots** in its menu sets which bots get that account. A bot can't reach an account it isn't given.
 - A bot with several accounts sees each one's address and picks one for every request. Say which address to use when it
   matters.
 - When a bot asks before it acts, the card names the address, on the phone too, and your approval counts for that
@@ -49,7 +50,7 @@ Sending mail, inviting people, changing or deleting an event and sharing a file 
 [approval mode](/docs/approvals-and-secrets#modes). Where that asks, only the bot's lead can ask you. Everything else
 in the table runs without asking.
 
-To choose which bots get an account, use **Bots** in its row's menu.
+To set which bots get an account, press **Choose bots** in its row's menu.
 
 ## Who holds the access {#access}
 
@@ -69,8 +70,8 @@ bot's lead is told. Press **Reconnect** on the row. Other accounts keep working.
 
 ## Disconnect {#disconnect}
 
-Press **Disconnect** in the row's menu. Bots lose that account at once, and any other stays connected. fleetd then ends
-the access at Google and removes the connection at Composio.
+Press **Disconnect** in the row's menu or on its page. Bots lose that account at once, and any other stays connected.
+fleetd then ends the access at Google and removes the connection at Composio.
 
 You can check it on Google's own page, [Third-party apps and services](https://myaccount.google.com/connections).
 
@@ -82,7 +83,7 @@ A workspace you run yourself uses your own Composio account, under your own agre
    region. Composio's EU region doesn't offer its shared Google app. The key needs only these permissions:
    - **Read and write**: Auth configs, Connected accounts
    - **Write only**: Session management, Session tool execution
-2. In **Connections**, press **Connect** on **Google** and paste the key. An owner or admin does this once.
+2. In **Connections**, press **Add**, then **Google**, and paste the key. An owner or admin does this once.
 3. fleetd tries the key and keeps it encrypted. Then connect as above.
 
 To sign in through a Google app of your own, create an auth config for it in Composio and enter its ID under

@@ -889,7 +889,11 @@ export class Tasks {
     // Its start in flight goes on; another adds nothing to it.
     if (this.starting.has(stored.task.taskId)) return { now: stored.task };
     if (stored.task.queuedReason === TURN_END && this.hasSlot(stored.task.taskId)) return { now: stored.task };
-    if (this.removing.has(stored.task.taskId)) return { now: this.queue(stored, "stopping", "its worktree removal is still in progress") };
+    if (this.removing.has(stored.task.taskId)) {
+      const thread = stored.task.threadRef;
+      if (thread) spawnInBackground("stopping a woken agent's worktree removal", this.ports.stopRemoval?.(thread).catch((error) => console.warn(`worktree removal not stopped (${stored.task.taskId}):`, portError(error).message)) ?? Promise.resolve());
+      return { now: this.queue(stored, "stopping", "its worktree removal is still in progress") };
+    }
     const starter = this.workstream(stored.task.workstreamId)?.startedBy;
     if (starter && !starterPresent(this.hub, starter.personId)) {
       return { now: this.queue(stored, "signin", "This order's starter is no longer on this workspace.") };
@@ -2933,7 +2937,7 @@ export class Tasks {
     const task = this.get(taskId);
     if (!task || task.kind !== "write" || (task.state !== "done" && task.state !== "failed")) return;
     if (this.askedAt(taskId) !== undefined || openCiWaits(this.db).has(taskId)) return;
-    this.removeWorktree(task);
+    this.removeWorktree(task, true);
   }
 
   /** Has the node close an ended task's agent, off the lock, unless it may still go on by itself (the node decides):
@@ -2952,6 +2956,15 @@ export class Tasks {
     return !this.wakeDue(taskId) && TaskRecords.endedSince(this.db, "", this.nowIso(), taskId).length === 1 && !this.db.query(
       "SELECT 1 FROM requests WHERE state IN ('open', 'approved') AND json_extract(data, '$.taskGated.taskId') = ? LIMIT 1",
     ).get(taskId);
+  }
+
+  /** Whether a done writer's PR is still on its way in, or still being looked up or read for the train: red CI, a
+   * conflict or a finding brings its agent back. A merge (`merged`) doesn't wait for that lookup. */
+  private prComing(task: Task, merged: boolean): boolean {
+    if (task.kind !== "write" || task.state !== "done" || this.closedOrder(task)) return false;
+    if ((!merged && TaskRecords.prLookupPending(this.db, task.taskId)) || (task.result?.prUrl !== undefined && this.ports.prEntering?.(task.result.prUrl))) return true;
+    return !!this.db.query(`SELECT 1 FROM changes WHERE state NOT IN ('merged', 'refused', 'abandoned')
+      AND (json_extract(data, '$.taskId') = ?1 OR lower(json_extract(data, '$.prUrl')) IN (lower(?2), lower(?3))) LIMIT 1`).get(task.taskId, task.pr ?? null, task.result?.prUrl ?? null);
   }
 
   async reconcileStorage(machineId: MachineId, owners: unknown[]): Promise<void> {
@@ -2980,10 +2993,10 @@ export class Tasks {
   }
 
   /** Has the node stop a task's agent and delete its worktree, off the lock; one it can't is left for the nightly sweep. */
-  private removeWorktree(task: Task): void {
+  private removeWorktree(task: Task, merged = false): void {
     spawnInBackground(
       "a worktree removal",
-      this.removeEndedWorktree(task).catch((error) => console.warn(`worktree not removed (${task.taskId}):`, error)),
+      this.removeEndedWorktree(task, task.threadRef, merged).catch((error) => console.warn(`worktree not removed (${task.taskId}):`, error)),
     );
   }
 
@@ -3015,13 +3028,14 @@ export class Tasks {
     return release;
   }
 
-  async removeEndedWorktree(task: Task, thread = task.threadRef): Promise<boolean> {
+  async removeEndedWorktree(task: Task, thread = task.threadRef, merged = false): Promise<boolean> {
     const { taskId } = task;
     const current = this.get(taskId);
     if (!current?.threadRef || !thread || !this.canRelease(taskId)) return false;
     const previous = !sameThread(current.threadRef, thread);
     if (previous && !current.previousThreads?.some((old) => sameThread(old, thread))) return false;
     if (current.state !== task.state || current.attempt !== task.attempt || current.endedAt !== task.endedAt) return false;
+    if (!previous && this.prComing(current, merged)) return false;
     const release = this.reserveRemoval(taskId);
     if (!release) return false;
     try {

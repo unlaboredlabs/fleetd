@@ -269,9 +269,10 @@ export function requireAbsent(path: string): void {
   if (entry(path)) throw new GitError(`${path} still exists after git worktree remove`);
 }
 
-type Cleanup = { owner: string; nested: string[]; invalidate: () => void };
+type Cleanup = { owner: string; nested: string[]; invalidate: () => void; woken?: AbortSignal };
 
 async function removeVerified(root: string, path: string, paths: string[], cleanup?: Cleanup): Promise<void> {
+  cleanup?.woken?.throwIfAborted();
   await git(root, [...REMOVE, path]);
   requireAbsent(path);
   const storage = storageAt(path);
@@ -291,6 +292,10 @@ export const removeDetached = (root: string, path: string, head?: string, before
     }
     await removeVerified(root, path, outputs.paths, cleanup);
   });
+
+/** Frees the output proven to be a build's or an install's in a worktree whose agent may still come back; the rest stays. */
+export const freeOutputs = (root: string, path: string, invalidate: () => void, woken: AbortSignal): Promise<unknown> =>
+  serial(root, () => checkOutputs(path, path, true, invalidate, woken));
 
 export const uncommitted = async (path: string) => (await git(path, ["status", "--porcelain", "--untracked-files=normal"])).trim() !== "";
 
@@ -358,7 +363,7 @@ async function checkDisposable(path: string, reason?: string, cleanup?: Cleanup)
   const storage = storageAt(path);
   const archive = reason && cleanup && storage?.canArchive(path, cleanup.owner) ? { home: storage.home, owner: cleanup.owner } : undefined;
   const dirty = (!reason || archive) && !(await clean(path));
-  const outputs = await checkOutputs(path, path, !!reason || !!dirty, cleanup?.invalidate);
+  const outputs = await checkOutputs(path, path, !!reason || !!dirty, cleanup?.invalidate, cleanup?.woken);
   if (dirty || (reason && !archive)) throw new KeptWork(`${KEPT}${path}: ${dirty ? UNCOMMITTED : reason}`);
   if (outputs.held) throw new KeptWork(`${KEPT}${path}: it has unverified ignored files`);
   if (archive) await archiveTip(archive.home, path, archive.owner);
