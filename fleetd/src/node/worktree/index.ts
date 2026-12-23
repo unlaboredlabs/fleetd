@@ -139,6 +139,9 @@ export async function initWithCommit(dir: string): Promise<void> {
 /** Whether the repo has any commit, on any branch or remote-tracking ref. */
 export const hasCommit = async (root: string) => ((await tryGit(root, ["rev-list", "-n", "1", "--all"])) ?? "").trim() !== "";
 
+/** Whether `root` has a commit checked out: a clone has none while its remote's default branch was never pushed. */
+export const hasHead = async (root: string) => ((await tryGit(root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])) ?? "").trim() !== "";
+
 /** The repo's default branch: the remote's, else the branch checked out at `root`. */
 export async function defaultBranch(root: string): Promise<string | undefined> {
   const r = await remote(root);

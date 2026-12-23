@@ -684,6 +684,8 @@ async function go(hub: Hub, r: ProjectRef, message: ChatMessage, now: boolean, t
       if (machines.length > 0 || existingLead.removed) {
         const decision = area.placement(machines, existingLead);
         if (decision.kind === "wait" && decision.reason === "no_machine") {
+          const stuck = stuckWaiting(hub, r);
+          if (stuck) return { message, waiting: stuck };
           const update = area.runtimeBlock(r);
           return { message, waiting: update ? waitingReason(update) : noMachineWaiting(hub) };
         }
@@ -691,7 +693,7 @@ async function go(hub: Hub, r: ProjectRef, message: ChatMessage, now: boolean, t
           // Release sending lock briefly so moveLead can acquire it and deliver this held message atomically.
           release();
           let moveError: unknown;
-          const moved = await area.moveLead(r, decision.to, decision.reason).catch((error) => {
+          const moved = await area.moveLead(r, decision.to, decision.reason, decision.from).catch((error) => {
             moveError = error;
             return false;
           });
@@ -700,7 +702,7 @@ async function go(hub: Hub, r: ProjectRef, message: ChatMessage, now: boolean, t
             if (!chat(hub).isHeld(updated)) return { message: updated };
             return go(hub, r, updated, now, true, again);
           }
-          if (moveError !== undefined) return { message, waiting: notSentYet(moveError) };
+          if (moveError !== undefined) return { message, waiting: stuckWaiting(hub, r) ?? notSentYet(moveError) };
           const refused = area.moveRefusal(r, decision.to);
           if (refused !== undefined) return { message, waiting: waitingReason(refused) };
           return { message, waiting: "Waiting to move this bot's lead to another machine; your message goes in once it is ready." };
@@ -724,7 +726,7 @@ async function go(hub: Hub, r: ProjectRef, message: ChatMessage, now: boolean, t
     if (started.kind === "held") {
       const reason = started.error.message;
       if (reason.startsWith("Waiting for ")) message = chat(hub).setDelivery(message, "queued", reason);
-      return { message, waiting: waitingReason(started.error) };
+      return { message, waiting: stuckWaiting(hub, r) ?? waitingReason(started.error) };
     }
     if (started.kind === "started" && first !== undefined) return { message: sent(hub, message, "turn") };
     if (area.records.handingOff(r)) return waiting();
@@ -775,11 +777,17 @@ function waits(hub: Hub, r: ProjectRef, gone: Gone): Gone {
   const waiting =
     gone.waiting ??
     (gone.message.delivery === "queued"
-      ? runM === undefined
+      ? stuckWaiting(hub, r) ?? (runM === undefined
         ? noMachineWaiting(hub)
-        : machineAway(hub, runM)
+        : machineAway(hub, runM))
       : undefined);
   return { message: gone.message, ...(waiting === undefined ? {} : { waiting }) };
+}
+
+/** Why a message waits for the bot's machine though another is online (leads/index.ts `stuck`); undefined otherwise. */
+function stuckWaiting(hub: Hub, r: ProjectRef): string | undefined {
+  const stuck = leads(hub).stuck(r);
+  return stuck && `${stuck.why}, so your message waits and goes in once ${stuck.until}.${stuck.detail ? ` The reason: ${stuck.detail}.` : ""}`;
 }
 
 /** Why a message waits while no machine can run the bot's lead: no model connected, said as that, else none online. */

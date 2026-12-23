@@ -25,7 +25,7 @@ export function projectsOn(hub: Hub, machineId: MachineId): WorkspaceProject[] {
     .all(machineId);
   for (const row of rows) {
     const p = JSON.parse(row.data) as WorkspaceProject;
-    seen.add(`${p.projectId}:${p.workspaceRoot}`);
+    seen.add(`${machineId}:${p.projectId}:${p.workspaceRoot}`);
     out.push({ ...p, botRef: { machineId, projectId: p.projectId } });
   }
   const checkouts = hub.db.conn
@@ -34,7 +34,7 @@ export function projectsOn(hub: Hub, machineId: MachineId): WorkspaceProject[] {
     )
     .all(machineId);
   for (const ck of checkouts) {
-    const key = `${ck.node_project_id}:${ck.workspace_root}`;
+    const key = `${ck.bot_machine_id}:${ck.bot_project_id}:${ck.workspace_root}`;
     if (seen.has(key)) continue;
     seen.add(key);
     out.push({

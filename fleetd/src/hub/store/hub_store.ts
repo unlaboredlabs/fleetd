@@ -448,6 +448,18 @@ export class HubStore {
     });
   }
 
+  /** Takes a moved bot's copy out of the bot list (project_lead/erase.ts `dropMovedCopies`): the hub's entry of it, and nothing else. */
+  projectForgetCopy(r: ProjectRef): void {
+    aProject(r);
+    this.db.transaction((conn) => {
+      for (const table of ["projects", "repos", "work_projects", "metric_project_repos", "chat_projects"]) {
+        conn.query(`DELETE FROM ${table} WHERE machine_id = ? AND project_id = ?`).run(r.machineId, r.projectId);
+      }
+      conn.query("DELETE FROM project_checkouts WHERE bot_machine_id = ? AND bot_project_id = ?").run(r.machineId, r.projectId);
+      forgetRef(conn, "sidebar_orders", r);
+    });
+  }
+
   checkoutUpsert(
     bot: ProjectRef,
     runMachineId: MachineId,
@@ -497,11 +509,12 @@ export class HubStore {
     this.conn.query("DELETE FROM project_checkouts WHERE run_machine_id = ? AND node_project_id = ?").run(runMachineId, nodeProjectId);
   }
 
-  /** Resolves a node's `(runMachineId, nodeProjectId)` back to its canonical bot `ProjectRef`. */
+  /** Resolves a node's `(runMachineId, nodeProjectId)` back to its canonical bot `ProjectRef`: the bot that moved there
+   * before its copy, which an older hub stored as a bot of its own (project_lead/erase.ts `dropMovedCopies`). */
   botForNodeProject(runMachineId: MachineId, nodeProjectId: string): ProjectRef | undefined {
     const viaCheckout = this.conn
       .query<{ bot_machine_id: string; bot_project_id: string }, [string, string]>(
-        "SELECT bot_machine_id, bot_project_id FROM project_checkouts WHERE run_machine_id = ? AND node_project_id = ? LIMIT 1",
+        "SELECT bot_machine_id, bot_project_id FROM project_checkouts WHERE run_machine_id = ? AND node_project_id = ? ORDER BY bot_machine_id = run_machine_id LIMIT 1",
       )
       .get(runMachineId, nodeProjectId);
     if (viaCheckout) return { machineId: viaCheckout.bot_machine_id, projectId: viaCheckout.bot_project_id };
@@ -546,7 +559,7 @@ export class HubStore {
       for (const project of projects) {
         const mapped = conn
           .query<{ bot_machine_id: string; bot_project_id: string; repo_name: string }, [string, string]>(
-            "SELECT bot_machine_id, bot_project_id, repo_name FROM project_checkouts WHERE run_machine_id = ? AND node_project_id = ? LIMIT 1",
+            "SELECT bot_machine_id, bot_project_id, repo_name FROM project_checkouts WHERE run_machine_id = ? AND node_project_id = ? ORDER BY bot_machine_id = run_machine_id LIMIT 1",
           )
           .get(machineId, project.projectId);
         if (mapped) {

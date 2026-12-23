@@ -17,6 +17,7 @@ import { projectDirName } from "../memory/index.ts";
 import type { HubDb } from "../store/db.ts";
 import { events } from "../store/events.ts";
 import { BOT_TABLES, forgetRemovedLeadWrites, MACHINE_TABLES, store } from "../store/hub_store.ts";
+import { isoMs } from "../store/time.ts";
 import { resetHours } from "../time/store.ts";
 import { aProject, BY_KEY, BY_PROJECT, BY_THREAD, hubWide } from "./erase_tables.ts";
 
@@ -108,6 +109,76 @@ export function pruneOrphans(hub: Hub): number {
   return found.length;
 }
 
+/**
+ * Tables fleetd fills by itself for any project a node reports: rows there don't make a moved copy a bot anyone uses.
+ * Every bot gets a nightly `memory_refreshes` row, skipped ones too, and `audit_log` is the workspace's history, kept whole.
+ */
+const AUTOMATIC = new Set([
+  "projects", "threads", "session_prompts", "time_spans", "time_digests", "work_projects", "metric_project_repos", "metric_merges",
+  "metric_touches", "chat_projects", "repos", "memory_refreshes", "audit_log",
+]);
+
+/**
+ * The copies of moved bots an older hub stored as bots of their own (leads/sync.ts `prepareBotOnMachine` recorded a copy
+ * only after its machine had reported it): each that nobody used leaves the bot list, and its folder is known as the
+ * moved bot's again. One with a message, an order, a file, a setting or anything else of its own stays. Only the hub's
+ * entry goes: the folder, its machine's project and what the moved lead's sessions left are that bot's. How many went.
+ */
+export function dropMovedCopies(hub: Hub): number {
+  const copies = hub.db.conn
+    .query<{ machine_id: string; project_id: string; data: string }, []>(
+      `SELECT d.machine_id, d.project_id, d.data FROM projects d WHERE EXISTS (
+         SELECT 1 FROM project_checkouts k JOIN projects b ON b.machine_id = k.bot_machine_id AND b.project_id = k.bot_project_id
+         WHERE k.run_machine_id = d.machine_id AND k.node_project_id = d.project_id AND k.repo_name = ''
+           AND k.bot_machine_id != d.machine_id AND k.bot_project_id = d.project_id)`,
+    )
+    .all();
+  let n = 0;
+  for (const { machine_id, project_id, data } of copies) {
+    const r = { machineId: machine_id, projectId: project_id };
+    if (used(hub.db.conn, r)) continue;
+    store(hub).projectForgetCopy(r);
+    const { title } = JSON.parse(data) as { title: string };
+    // Every open app reads its list again at this event.
+    events(hub).append({
+      at: isoMs(hub.clock.now()),
+      type: "project.removed",
+      ...r,
+      summary: `The unused second entry of bot "${title}" on ${machine_id} was removed`,
+      data: { title },
+    });
+    n++;
+  }
+  return n;
+}
+
+/** Whether anything but what fleetd fills in by itself names the bot `r`. */
+function used(c: Database, r: ProjectRef): boolean {
+  const [m, p, key] = [r.machineId, r.projectId, projectKey(r)];
+  const has = (sql: string, ...args: string[]) => c.query(sql).get(...args) !== null;
+  const tables = c
+    .query<{ name: string }, []>(
+      `SELECT name FROM sqlite_master t WHERE type = 'table'
+         AND (SELECT count(*) FROM pragma_table_info(t.name) WHERE name IN ('machine_id', 'project_id')) = 2`,
+    )
+    .all();
+  for (const { name } of tables) {
+    // What the moved lead's sessions read of its skills is counted here too; a skill turned off is a choice of its own.
+    const chosen = name === "skill_uses" ? " AND off != 0" : "";
+    if (!AUTOMATIC.has(name) && has(`SELECT 1 FROM ${name} WHERE machine_id = ? AND project_id = ?${chosen} LIMIT 1`, m, p)) return true;
+  }
+  return (
+    BY_KEY.some((table) => has(`SELECT 1 FROM ${table} WHERE project_key = ? LIMIT 1`, key)) ||
+    has("SELECT 1 FROM attachments WHERE project = ? LIMIT 1", key) ||
+    has("SELECT 1 FROM project_asks WHERE (from_machine_id = ?1 AND from_project_id = ?2) OR (to_machine_id = ?1 AND to_project_id = ?2) LIMIT 1", m, p) ||
+    has("SELECT 1 FROM memory_tidies WHERE host_machine = ? AND host_project = ? LIMIT 1", m, p) ||
+    has("SELECT 1 FROM project_checkouts WHERE bot_machine_id = ?1 AND bot_project_id = ?2 AND (run_machine_id != ?1 OR repo_name != '') LIMIT 1", m, p) ||
+    // A repo added to it, or its folder added to another bot as a repo.
+    has("SELECT 1 FROM repos WHERE (machine_id = ?1 AND project_id = ?2) != (checkout_machine_id = ?1 AND checkout_project_id = ?2) LIMIT 1", m, p) ||
+    has("SELECT 1 FROM chat_pins, json_each(refs) j WHERE json_extract(j.value, '$.machineId') = ? AND json_extract(j.value, '$.projectId') = ? LIMIT 1", m, p)
+  );
+}
+
 /** `pruneOrphans`' projects, as JSON `[machine, project]`, in order. */
 function orphans(c: Database): string[] {
   const live = new Set(c.query<{ project_id: string }, []>("SELECT project_id FROM projects").all().map((r) => r.project_id));
@@ -153,6 +224,12 @@ export async function run(hub: Hub): Promise<void> {
     if (n > 0) console.info(`erased what was left of ${n} deleted projects`);
   } catch (error) {
     console.warn(`what was left of deleted projects wasn't erased: ${(error as Error).message}`);
+  }
+  try {
+    const n = dropMovedCopies(hub);
+    if (n > 0) console.info(`${n} copies of moved bots left the bot list`);
+  } catch (error) {
+    console.warn(`the copies of moved bots weren't looked at: ${(error as Error).message}`);
   }
   const signal = hub.shutdown.signal;
   const log = events(hub);

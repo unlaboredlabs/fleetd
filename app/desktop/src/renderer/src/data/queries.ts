@@ -265,6 +265,10 @@ export const createDataLayer = (
   queryClient.setQueryDefaults(["call", "workspace_usage"], { gcTime: SCREEN_GC_MS, refetchOnMount: "always" });
   queryClient.setQueryDefaults(["call", "ai_presets_get"], { staleTime: 0 });
   queryClient.setQueryDefaults(["call", "ai_chip_catalog"], { staleTime: 0 });
+  // A provider connecting or a person joining sends no event; a preview is always as things are now.
+  // The page waits for the setups before it shows: a failure is known soon, and showing it doesn't ask again.
+  queryClient.setQueryDefaults(["call", "ai_setups_get"], { staleTime: 0, retryDelay: 300, retryOnMount: false });
+  queryClient.setQueryDefaults(["call", "ai_setup_preview"], { staleTime: 0, gcTime: 0 });
   // Another admin connecting or disconnecting GitCafe or Origin sends no event.
   queryClient.setQueryDefaults(["call", "host_app_get"], { staleTime: 0 });
   queryClient.setQueryDefaults<ToolOutput<"checklist_get">>(["call", "checklist_get"], {

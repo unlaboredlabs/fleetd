@@ -3,7 +3,7 @@
 import { type Dirent, existsSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { readFile, readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { defaultBranch, git as runGit } from "../worktree/index.ts";
+import { defaultBranch, git as runGit, hasHead } from "../worktree/index.ts";
 
 const MAX_REPOS = 200;
 export const PARTIAL = ".fleetd-partial-";
@@ -110,19 +110,20 @@ export async function scan(home: string): Promise<{ cloneRoot: string; repos: Re
   return { cloneRoot: await cloneRoot(home), repos };
 }
 
-export type RepoFacts = { exists: boolean; isGit: boolean; remote?: string; defaultBranch?: string; workflowFiles: string[] };
+export type RepoFacts = { exists: boolean; isGit: boolean; remote?: string; origin?: string; checkedOut: boolean; defaultBranch?: string; workflowFiles: string[] };
 
-/** What is at `path`: whether it exists and is a checkout, its remote, default branch and workflow files. */
+/** What is at `path`: whether it exists and is a checkout, its remote, what is checked out, default branch and workflow files. */
 export async function inspect(path: string): Promise<RepoFacts> {
-  if (!existsSync(path)) return { exists: false, isGit: false, workflowFiles: [] };
+  if (!existsSync(path)) return { exists: false, isGit: false, checkedOut: false, workflowFiles: [] };
   const git = join(path, ".git");
-  if (!existsSync(git)) return { exists: true, isGit: false, workflowFiles: [] };
+  if (!existsSync(git)) return { exists: true, isGit: false, checkedOut: false, workflowFiles: [] };
   let remote = (await runGit(path, ["remote", "get-url", "origin"]).catch(() => "")).trim() || undefined;
   if (!remote) {
     try {
       remote = parseGitRemote(readFileSync(join(git, "config"), "utf8"));
     } catch {}
   }
+  const origin = (await runGit(path, ["config", "--get-all", "remote.origin.url"]).catch(() => "")).split("\n")[0]!.trim();
   let workflowFiles: string[] = [];
   try {
     workflowFiles = readdirSync(join(path, ".github/workflows"))
@@ -130,5 +131,5 @@ export async function inspect(path: string): Promise<RepoFacts> {
       .sort();
   } catch {}
   const branch = await defaultBranch(path);
-  return { exists: true, isGit: true, ...(remote ? { remote } : {}), ...(branch ? { defaultBranch: branch } : {}), workflowFiles };
+  return { exists: true, isGit: true, checkedOut: await hasHead(path), ...(remote ? { remote } : {}), ...(origin ? { origin } : {}), ...(branch ? { defaultBranch: branch } : {}), workflowFiles };
 }
