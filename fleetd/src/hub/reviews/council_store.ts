@@ -1,6 +1,7 @@
 // SQLite storage for review council state (`review_councils`, `review_rounds`, `review_followups`).
 // Keeps round history, round-limit holds, review_choose decisions, follow-up task records,
 // and the latest `PrCouncil` snapshot so `pr_list`/`pr_get` serve one verdict fast and offline lab hubs can seed it.
+import { prUrl } from "../../shared/git_host.ts";
 import type { Database } from "bun:sqlite";
 import type { PrCouncil, ReviewChoice, TaskId } from "../../shared/contracts.ts";
 import type { Run } from "./plan.ts";
@@ -269,7 +270,7 @@ export function reviewCommentUrl(db: Database, repo: string, prNumber: number, p
     const row = db
       .query<{ comment_id: number }, [string]>("SELECT comment_id FROM review_posts WHERE pr_key = ?1")
       .get(prKeyStr);
-    return row ? `https://github.com/${repo}/pull/${prNumber}#issuecomment-${row.comment_id}` : undefined;
+    return row ? `${prUrl(repo, prNumber)}#issuecomment-${row.comment_id}` : undefined;
   } catch {
     return undefined;
   }

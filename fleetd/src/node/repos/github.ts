@@ -5,6 +5,7 @@
 // talks to a remote then asks a credential helper of fleetd's for github.com, which answers with the token for that
 // repo and nothing else, after every helper of the machine's own configuration is cleared. Never in an agent's session:
 // agents in boxes get the order's own token, as every hosted agent does.
+import { githubRemoteRepo, isGitHubRepo } from "../../shared/git_host.ts";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -17,7 +18,6 @@ export const useGithubTokens = (h: string | undefined) => void (home = h);
 export const githubTokensOn = () => home !== undefined;
 
 const dirOf = (h: string) => join(h, "github");
-const REPO = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
 const q = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 
 /** Keeps each `owner/name` → token the hub sealed to this node. How many it kept. */
@@ -27,7 +27,7 @@ export function keepTokens(h: string, tokens: Record<string, string>, box: Opene
   chmodSync(dir, 0o700);
   let kept = 0;
   for (const [repo, sealed] of Object.entries(tokens)) {
-    if (!REPO.test(repo) || repo.includes("..")) continue;
+    if (!isGitHubRepo(repo) || repo.includes("..")) continue;
     const plain = box.open(new Uint8Array(Buffer.from(sealed, "base64")));
     if (!plain) continue;
     const token = new TextDecoder().decode(plain).trim();
@@ -41,10 +41,11 @@ export function keepTokens(h: string, tokens: Record<string, string>, box: Opene
 
 /** The kept token of the checkout whose origin is `origin` (a GitHub URL), on the runner; undefined elsewhere. */
 export function keptToken(origin: string | undefined): string | undefined {
-  const m = origin && /github\.com[/:]([A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}?)(?:\.git)?\/?$/.exec(origin);
-  if (home === undefined || !m) return undefined;
+  if (home === undefined || !origin) return undefined;
+  const repo = githubRemoteRepo(origin);
+  if (!repo) return undefined;
   try {
-    return readFileSync(join(dirOf(home), m[1]!.toLowerCase().replace("/", "@")), "utf8").trim() || undefined;
+    return readFileSync(join(dirOf(home), repo.toLowerCase().replace("/", "@")), "utf8").trim() || undefined;
   } catch {
     return undefined;
   }

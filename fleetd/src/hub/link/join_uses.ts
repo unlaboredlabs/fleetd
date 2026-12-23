@@ -3,6 +3,7 @@
 // A joining machine reads it in the hub's welcome (shared/node_link.ts `JoinUses`) and installs only those, so a person
 // who connected only OpenAI isn't sent through Claude Code and its login. The link reads it too: a machine whose
 // Claude Code is missing or logged out isn't held back from work when the workspace runs no Claude (server.ts).
+import { githubRepoOfKey } from "../../shared/git_host.ts";
 import { JOIN_USES_ALL, type JoinUses, type ModelCompany } from "../../shared/node_link.ts";
 import { ClaudeAccountStore } from "../claude_accounts/index.ts";
 import { ModelAccountStore, PROVIDERS } from "../model_accounts/index.ts";
@@ -31,7 +32,7 @@ export const usesClaude = (db: HubDb): boolean => companies(db).includes("claude
  * workspace's own runner gets the GitHub App's tokens. */
 export function githubRepos(db: HubDb): boolean {
   for (const list of repos.allByProject(db.conn).values()) {
-    if (list.some((r) => r.repoKey?.toLowerCase().startsWith("github.com/") === true)) return true;
+    if (list.some((r) => githubRepoOfKey(r.repoKey?.toLowerCase()) !== undefined)) return true;
   }
   return false;
 }

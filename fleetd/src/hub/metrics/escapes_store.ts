@@ -6,6 +6,7 @@
 // The first passes are the backfill: every merge still in metric_merges without a row, newest texts first, a few per
 // pass so the reads stay small next to the train's own. A merge whose findings' files can't be read three passes in a
 // row is folded without outcomes.
+import { HOSTS, prUrl, repoKeyOf, repoOfKey } from "../../shared/git_host.ts";
 import type { Database } from "bun:sqlite";
 import { companyOf } from "../../shared/ai_models.ts";
 import type { MetricsReviews } from "../../shared/contracts.ts";
@@ -75,7 +76,7 @@ export async function readTexts(hub: Hub, gh: ReviewsGitHub, now: number): Promi
   const pending = hub.db.conn
     .query<Pending, [number, number]>(
       `SELECT m.repo, m.pr_number, MAX(m.merged_ms) AS merged_ms FROM metric_merges m
-       WHERE m.pr_number IS NOT NULL AND m.merged_ms >= ?1 AND m.repo LIKE 'github.com/%' AND m.route <> 'skipped'
+       WHERE m.pr_number IS NOT NULL AND m.merged_ms >= ?1 AND m.repo LIKE '${HOSTS.github.key}/%' AND m.route <> 'skipped'
          AND NOT EXISTS (SELECT 1 FROM metric_pr_texts t WHERE t.repo = m.repo AND t.pr_number = m.pr_number)
        GROUP BY m.repo, m.pr_number ORDER BY merged_ms DESC LIMIT ?2`,
     )
@@ -330,7 +331,7 @@ export function foldEscapes(c: Database, now: number): void {
       "SELECT repo, culprit_sha, revert_pr, at_ms FROM train_reverts WHERE at_ms >= ?1",
     )
     .all(since)) {
-    const repo = `github.com/${r.repo.toLowerCase()}`;
+    const repo = repoKeyOf(r.repo.toLowerCase());
     for (const culprit of bySha.all(repo, ...shaRange(r.culprit_sha))) {
       record(culprit, { how: "revert", by: `#${r.revert_pr}`, foundMs: r.at_ms, area: filesOf(c, repo, culprit.pr_number), fixer: r.revert_pr });
     }
@@ -365,7 +366,7 @@ export function foldEscapes(c: Database, now: number): void {
       "SELECT repo, check_name, sha, workstream_id, at_ms FROM train_fix_orders WHERE at_ms >= ?1",
     )
     .all(since)) {
-    const repo = `github.com/${o.repo.toLowerCase()}`;
+    const repo = repoKeyOf(o.repo.toLowerCase());
     const culprits = bySha.all(repo, ...shaRange(o.sha));
     if (culprits.length === 0) continue;
     for (const fix of byOrder.all(o.workstream_id)) {
@@ -485,6 +486,7 @@ export function read(c: Database, sinceMs: number, untilMs: number, repos: strin
     const esc = escapeRows.get(ch.changeId) ?? [];
     if (esc.length === 0) continue;
     const m = merged.get(ch.changeId);
+    const repo = repoOfKey(ch.repo);
     for (const e of esc) {
       escapes.push({
         repo: ch.repo,
@@ -494,7 +496,7 @@ export function read(c: Database, sinceMs: number, untilMs: number, repos: strin
         by: e.by_ref,
         foundMs: e.found_ms,
         ...(e.flagged === null ? {} : { flagged: e.flagged !== 0 }),
-        url: m?.url ?? `https://${ch.repo}/pull/${ch.prNumber}`,
+        url: m?.url ?? (repo ? prUrl(repo, ch.prNumber) : `https://${ch.repo}/pull/${ch.prNumber}`),
         ...(m?.title ? { title: m.title.slice(0, 300) } : {}),
       });
     }

@@ -5,6 +5,7 @@
 // node, which skips the lower PR's commits it still holds, rewritten or not. The result is pushed with a lease on the
 // head the train last saw, so a writer's newer push is never overwritten. A conflict, or a rebase the train can't run
 // here, goes back to the writer with the command to run; either way the writer hears what happened.
+import { prUrl } from "../../shared/git_host.ts";
 import type { Change, ChangeState } from "../../shared/contracts.ts";
 import { GhError, githubWhy, type Pull } from "./github.ts";
 import type { NodeRun } from "./host.ts";
@@ -127,7 +128,7 @@ async function landedBase(t: Train, change: Change, pull: Pull, main: string): P
   const gone: Moved | undefined = tip === undefined ? { base, onto: main, why: `its base ${base} is gone` } : undefined;
   const last = (await t.github.pullsFor(repo, base, "closed"))[0];
   if (!last) return gone;
-  const url = `https://github.com/${repo}/pull/${last.number}`;
+  const url = prUrl(repo, last.number);
   const prefix = await t.host.branchPrefix(change.projectRef);
   // A long-lived branch that once merged (a `develop`) is no landed stack: only a writer's branch, or one it waits on.
   const stacked = (change.after ?? []).includes(url) || (prefix !== undefined && base.startsWith(prefix));

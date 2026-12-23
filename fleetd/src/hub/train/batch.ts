@@ -4,6 +4,7 @@
 // base, each member's head merged into it in order, and one PR for it. Green, the train posts `fleetd/train` on that
 // head and squash-merges the batch PR pinned to it; each member is then closed with a link and the `merged` label. Red, timed out or refused,
 // every member goes alone. The next pass's sweep deletes the scratch branch, which closes a batch PR left open.
+import { prUrl } from "../../shared/git_host.ts";
 import type { Change, ChangeState } from "../../shared/contracts.ts";
 import { BATCH_MARKER, batchHeads, type CheckRun, type CommitStatus, GhError, githubWhy, held, labelled, MERGED_LABEL, NEXT_LABEL, type Pull } from "./github.ts";
 import * as next from "./next.ts";
@@ -934,7 +935,7 @@ async function land(t: Train, repo: string, base: string, stage: Stage): Promise
     }
     // A person's merge to the base after the check above lands the batch on it all the same: a tree no CI ran on.
     const untested = await landedUntested(t, repo, out.sha, baseSha, sha);
-    watchMerge(t, repo, base, out.sha, `https://github.com/${repo}/pull/${pr}`, untested);
+    watchMerge(t, repo, base, out.sha, prUrl(repo, pr), untested);
     const landed: Landed = { prNumber: pr, mergedSha: out.sha, members: numbers };
     for (const m of merging) await finishBatchMember(t, m.change, landed);
     return undefined;
@@ -960,7 +961,7 @@ export async function finishBatchMember(t: Train, change: Change, landed: Landed
   }
   if (landed.found) {
     const { base, tested } = landed.found;
-    await watchFinished(t, change.repo, base, landed.mergedSha, `https://github.com/${change.repo}/pull/${landed.prNumber}`, tested);
+    await watchFinished(t, change.repo, base, landed.mergedSha, prUrl(change.repo, landed.prNumber), tested);
   }
   // Recorded as not closed with the merge itself: a hub gone between the two (a restart) leaves reconcile the close.
   // One a person closed meanwhile is marked merged all the same.

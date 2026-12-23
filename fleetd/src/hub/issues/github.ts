@@ -1,5 +1,6 @@
 // The issues area's GitHub (index.ts `IssueGitHub`) on the train's reader: the hub's `gh`, as its App where the App is
 // installed, with the train's rate-limit budget and its ETags, so a poll of a repo where nothing changed costs no call.
+import { nameOf, ownerOf } from "../../shared/git_host.ts";
 import type { TrainGitHub } from "../train/github.ts";
 import { canWrite, isLogin, ISSUE_LABEL, type IssueSeen, type Labelling, readIssue } from "./rules.ts";
 import type { IssueGitHub } from "./index.ts";
@@ -43,7 +44,7 @@ export class GhIssues implements IssueGitHub {
   }
 
   async labellings(repo: string, n: number): Promise<Labelling[]> {
-    const [owner, name] = repo.split("/");
+    const [owner, name] = [ownerOf(repo), nameOf(repo)];
     // The number is the hub's own integer; owner and name go as variables, which also pick the App's token.
     const query =
       `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { issue(number: ${Math.trunc(n)}) { ` +

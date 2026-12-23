@@ -1,5 +1,6 @@
 // Builds the PR's one `PrCouncil` object (verdict, line, short, round, lanes, findings, ask) from merged round
 // records and council state. Pure, so the hub and fleetd cloud render identical verdicts and wording.
+import { fileUrl } from "../../shared/git_host.ts";
 import type {
   AiCompany,
   PrCouncil,
@@ -167,7 +168,7 @@ export function testPathFromCommand(command: string): string | undefined {
 function proofOf(f: StoredFinding, commentUrl?: string, repo?: string, headSha?: string): PrCouncilProof | undefined {
   if (f.proofKind === "test" || f.repro !== undefined) {
     const testPath = f.repro ? testPathFromCommand(f.repro.command) : undefined;
-    const blobUrl = testPath && repo && headSha ? `https://github.com/${repo}/blob/${headSha}/${testPath}` : undefined;
+    const blobUrl = testPath && repo && headSha ? fileUrl(repo, headSha, testPath) : undefined;
     const url = commentUrl ?? blobUrl;
     return {
       kind: "test",

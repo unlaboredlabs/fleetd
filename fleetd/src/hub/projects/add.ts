@@ -1,6 +1,7 @@
 // project_add: add a path (a git checkout or a plain folder), make a new
 // folder (`create`), or clone a GitHub repository with progress events; then register it on its node and emit
 // `project.added` with its inspect. A clone cut off by a hub restart gets its `project.add_failed` at the next start.
+import { cloneUrl } from "../../shared/git_host.ts";
 import type {
   CloneProgressData,
   GitHubRepo,
@@ -459,7 +460,7 @@ export async function cloneAndRegister(
   };
   let facts: RepoFacts;
   try {
-    facts = await repoClone(hub, m, addId, `https://github.com/${repo}`, path);
+    facts = await repoClone(hub, m, addId, cloneUrl(repo), path);
   } catch (e) {
     const message = e instanceof ExecutorError && e.kind === "node_failed" ? (e.extra.nodeMessage ?? e.message) : (e as Error).message;
     failed(cloneProblem(message, repo, m, path));

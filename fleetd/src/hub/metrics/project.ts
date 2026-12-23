@@ -7,6 +7,7 @@
 // - `change.state`: the first move to `ready` is when its review passed.
 // - `workstream.created`: the order's request time, for rows that landed before it was known.
 // - the person's acts, merges by hand and app use, as touches (touches.ts).
+import { prUrl } from "../../shared/git_host.ts";
 import type { Database } from "bun:sqlite";
 import type { Change, HubEvent, HubEventType, TrainEventData } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
@@ -213,7 +214,7 @@ export function landed(
     authorKind: d.authorKind,
     mergedByKind: train ? "train" : d.mergedByKind,
     mergedBy: train ? undefined : d.mergedBy,
-    url: d.prUrl ?? ch?.prUrl ?? `https://${remote}/pull/${pr}`,
+    url: d.prUrl ?? ch?.prUrl ?? prUrl(repo.toLowerCase(), pr),
     src: "event",
   });
 }

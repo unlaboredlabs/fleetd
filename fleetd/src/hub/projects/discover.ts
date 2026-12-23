@@ -3,6 +3,7 @@
 // GitHub's view of a repository through the hub's gh, the machine a clone goes to, and project_discover. The node does
 // the filesystem and git work on its machine; gh runs on the hub machine, and `gh repo list` falls back to the target
 // worker when the hub has no gh login.
+import { cloneUrl, HOSTS, nameOf, parseRepo } from "../../shared/git_host.ts";
 import type {
   CloneTarget,
   GitHubCandidate,
@@ -144,7 +145,8 @@ export async function ghRepoListOn(hub: Hub, m: MachineId): Promise<GhRepos> {
  * private repo with, so no machine needs a `gh auth login` for it. Undefined where the App doesn't reach the repo
  * (the machine's own login clones it, as before) or the machine can't take a secret. */
 export async function cloneToken(hub: Hub, m: MachineId, url: string): Promise<string | undefined> {
-  const repo = /^https:\/\/github\.com\/([A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}?)(?:\.git)?\/?$/i.exec(url)?.[1];
+  if (!url.startsWith(`https://${HOSTS.github.key}/`)) return undefined;
+  const repo = parseRepo(url);
   if (repo === undefined) return undefined;
   try {
     const token = await githubApps(hub).tokenFor(repo, [repo]);
@@ -259,7 +261,7 @@ export function repoOf(text: string): GitHubRepo {
     throw new ToolError(
       "invalid",
       `${text} is not a GitHub repository`,
-      "Give https://github.com/owner/repo, git@github.com:owner/repo.git or owner/repo",
+      `Give ${cloneUrl("owner/repo")}, git@${HOSTS.github.key}:owner/repo.git or owner/repo`,
     );
   }
   return repo;
@@ -360,7 +362,7 @@ export async function cloneTarget(hub: Hub, m: MachineId, repo: GitHubRepo, dest
   if (dest !== undefined) path = dest.endsWith("/") ? dest.slice(0, -1) : dest;
   else {
     const root = (await repoScan(hub, m).catch(nodeError(m))).cloneRoot;
-    const name = repo.split("/").pop() ?? repo;
+    const name = nameOf(repo);
     path = `${root.replace(/\/+$/, "")}/${name}`;
   }
   const facts = await repoInspect(hub, m, path).catch(nodeError(m));

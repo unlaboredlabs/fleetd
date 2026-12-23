@@ -2,6 +2,7 @@
 // App is installed on gets that installation's token in `GH_TOKEN`; any other run, or one while GitHub can't mint a
 // token, uses the hub machine's own `gh` login, as before the App. A run GitHub refuses to the App itself ("Resource
 // not accessible by integration") runs once more on the machine's login; any other failure is the run's own.
+import { isGitHubRepo as isRepo } from "../../shared/git_host.ts";
 import { type GhOut, type GhRunner, runGh } from "../train/gh.ts";
 import type { GithubApps } from "./index.ts";
 
@@ -70,10 +71,4 @@ export function repoOf(args: string[]): string | undefined {
   if (owner === undefined || name === undefined) return undefined;
   const repo = `${owner}/${name}`;
   return isRepo(repo) ? repo : undefined;
-}
-
-function isRepo(r: string): boolean {
-  const ok = (s: string) => /^[A-Za-z0-9._-]+$/.test(s);
-  const slash = r.indexOf("/");
-  return slash >= 0 && ok(r.slice(0, slash)) && ok(r.slice(slash + 1));
 }

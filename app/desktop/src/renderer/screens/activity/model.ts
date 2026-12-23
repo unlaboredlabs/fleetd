@@ -1,6 +1,7 @@
 // The Activity feed's model: which hub events it shows and in what words, the kinds its chips filter by, and the
 // rows it lays them out as (days, the "since you last looked" divider, and runs of one thing folded into one row).
 // Pure, so the grouping is tested without a screen.
+import { githubPrLink } from "../../../shared/gitHost.ts";
 import type { HubEvent, HubEventType } from "../../../shared/contracts";
 import { dayLabel } from "../chat/model";
 import { keyWords } from "../decisions/model";
@@ -153,8 +154,9 @@ const tail = (summary: string): string | undefined => {
 
 /** "https://github.com/acme/shop/pull/31" as a PR key. */
 export const prOfUrl = (url: string | undefined): PrKey | undefined => {
-  const m = url === undefined ? null : /github\.com\/([^/\s]+\/[^/\s]+)\/pulls?\/(\d+)/u.exec(url);
-  return m === null ? undefined : { repo: m[1] ?? null, number: Number(m[2]) };
+  if (url === undefined) return undefined;
+  const link = url.includes("://") ? url : `https://${url}`;
+  return githubPrLink(link.replace("/pulls/", "/pull/"));
 };
 
 const prOf = (data: Readonly<Record<string, unknown>>): PrKey | undefined => {

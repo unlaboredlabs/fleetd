@@ -11,6 +11,7 @@
 //
 // The schedule, Run now, pause and the run history are the automation's (hub/automations); this area starts and ends
 // the runs' sessions. A session still going after RUN_LIMIT_MS is stopped and its run failed.
+import { githubRepoOfKey } from "../../shared/git_host.ts";
 import type { Automation, AutomationRun, HubEvent, KnownWatchKind, ProjectRef, ThreadRef, WatchKind } from "../../shared/contracts.ts";
 import { keptTo } from "../../shared/sessions.ts";
 import type { Hub } from "../api/hub.ts";
@@ -127,8 +128,8 @@ export class Watchers {
     const all = repos.of(this.hub.db.conn, r);
     const own = repos.own(this.hub.db.conn, r);
     for (const x of own ? [own, ...all] : all) {
-      const key = x.repoKey;
-      if (key?.startsWith("github.com/")) return { repo: key.slice("github.com/".length), ...(x.base ? { base: x.base } : {}) };
+      const repo = githubRepoOfKey(x.repoKey);
+      if (repo) return { repo, ...(x.base ? { base: x.base } : {}) };
     }
     return undefined;
   }

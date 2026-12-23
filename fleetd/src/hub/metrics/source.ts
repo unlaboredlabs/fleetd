@@ -3,6 +3,7 @@
 // with who opened and merged them, the default branch's first-parent commits and the PRs each belongs to, reviews and
 // comments), and each is its own PR when a project needs it. A repo on a host with no source is still listed, with its
 // figures marked as not read.
+import { HOSTS as gitHosts } from "../../shared/git_host.ts";
 import type { ActorKind } from "../../shared/contracts.ts";
 import { shortRemote } from "../work/repo_key.ts";
 import { isRemoteRepo } from "./compute.ts";
@@ -150,7 +151,7 @@ export function fleetdPosted(body: string): boolean {
 }
 
 const HOSTS = new Map([
-  ["github.com", "github"],
+  [gitHosts.github.key, gitHosts.github.id],
   ["gitlab.com", "gitlab"],
   ["bitbucket.org", "bitbucket"],
   ["dev.azure.com", "azure_devops"],

@@ -1,5 +1,6 @@
 // What the review measurement reads from GitHub (escapes_store.ts): merged PRs' titles, bodies and files, and files'
 // text at given commits, many to one GraphQL call. Every value goes in as a variable, never into the query's text.
+import { nameOf, ownerOf } from "../../shared/git_host.ts";
 import type { GhRunner } from "./github.ts";
 
 /** A merged PR's text and the files it changed (the first `MAX_FILES`). */
@@ -44,7 +45,7 @@ export class GitHubReviews implements ReviewsGitHub {
   }
 
   async pulls(repo: string, numbers: number[]): Promise<Map<number, PrText | null>> {
-    const [owner, name] = repo.split("/");
+    const [owner, name] = [ownerOf(repo), nameOf(repo)];
     const out = new Map<number, PrText | null>();
     for (let i = 0; i < numbers.length; i += PULLS_PER_CALL) {
       const part = numbers.slice(i, i + PULLS_PER_CALL);
@@ -69,7 +70,7 @@ export class GitHubReviews implements ReviewsGitHub {
   }
 
   async blobs(repo: string, wants: BlobKey[]): Promise<Map<string, string | null>> {
-    const [owner, name] = repo.split("/");
+    const [owner, name] = [ownerOf(repo), nameOf(repo)];
     const out = new Map<string, string | null>();
     for (let i = 0; i < wants.length; i += BLOBS_PER_CALL) {
       const part = wants.slice(i, i + BLOBS_PER_CALL);

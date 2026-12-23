@@ -1,5 +1,6 @@
 // The lead's lines about PRs (its `Pr*` events): what the train and the
 // review gate wake a lead with.
+import { prLabel } from "../../shared/git_host.ts";
 import { clip } from "./text.ts";
 
 /** `text` on one line, whitespace runs as one space, at most `max` UTF-16 units with "…" when cut. */
@@ -8,12 +9,7 @@ export function oneLine(text: string, max: number): string {
   return flat.length > max ? `${clip(flat, max - 1)}…` : flat;
 }
 
-/** `PR #12` from a GitHub PR URL; the URL itself when it has no number. */
-export function prLabel(url: string): string {
-  const at = url.lastIndexOf("/pull/");
-  const n = at < 0 ? "" : url.slice(at + 6);
-  return n !== "" && /^\d+$/.test(n) ? `PR #${n}` : `PR ${url}`;
-}
+export { prLabel };
 
 /** An agent's text as `  > ` lines. */
 export function body(text: string): string[] {

@@ -9,6 +9,7 @@
 // the train's re-run (`confirm`). One that doesn't, or a different test failing each time, is flaky: a line in the
 // log, and nothing opens. What it can't pin down or confirm (no green run within `WALK` commits, no re-run to compare,
 // a commit with no PR, a revert GitHub refuses) opens the usual fix order.
+import { prUrl } from "../../shared/git_host.ts";
 import type { Change, ProjectRef } from "../../shared/contracts.ts";
 import { prNote } from "./events.ts";
 import { failedTests, testLeaf } from "./flaky.ts";
@@ -298,7 +299,7 @@ async function revert(t: Train, w: Watch, check: CheckRun, sha: string, reran: R
     return "order";
   }
   const change = t.records.latestFor(repo, pull.number);
-  const culprit: Culprit = { sha, prNumber: pull.number, prUrl: `https://github.com/${repo}/pull/${pull.number}` };
+  const culprit: Culprit = { sha, prNumber: pull.number, prUrl: prUrl(repo, pull.number) };
   let opened: { number: number; url: string };
   try {
     opened = await revertPull(t, repo, culprit, revertBody(culprit, check, w));

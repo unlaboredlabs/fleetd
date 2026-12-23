@@ -40,7 +40,7 @@ export function hostOf(repo: string): HostFacts {
 
 export const pathOf = (repo: string) => hostOf(repo).id === "github" ? repo : repo.slice(repo.indexOf("/") + 1);
 export const ownerOf = (repo: string) => pathOf(repo).split("/")[0]!;
-export const nameOf = (repo: string) => pathOf(repo).split("/")[1]!;
+export const nameOf = (repo: string) => repo.slice(repo.lastIndexOf("/") + 1);
 export const repoKeyOf = (repo: string) => hostOf(repo).id === "github" ? `${HOSTS.github.key}/${repo}` : repo;
 
 export function isGitHubRepo(path: string): boolean {
@@ -64,7 +64,8 @@ export function githubRepoOfKey(key: string | undefined): string | undefined {
 
 const webHost = (host: HostFacts) => host.id === "origin" ? "cursor.com/codebase" : host.key;
 const webUrl = (repo: string) => `https://${webHost(hostOf(repo))}/${pathOf(repo)}`;
-export const prUrl = (repo: string, n: number) => `${webUrl(repo)}/pull/${n}`;
+export const prUrl = (repo: string, n: number | string) => `${webUrl(repo)}/pull/${n}`;
+export const githubPrExample = prUrl("<owner>/<name>", "<n>");
 export const commitUrl = (repo: string, sha: string) => `${webUrl(repo)}/commit/${sha}`;
 export const cloneUrl = (repo: string) => `https://${repoKeyOf(repo)}`;
 
@@ -85,13 +86,20 @@ function webRepo(text: string): string | undefined {
 
 export function parseRepo(text: string): string | undefined {
   const value = text.trim().replace(/\/$/, "").replace(/\.git$/, "");
-  if (value.startsWith("https://")) return webRepo(value) ?? repoOfKey(value.slice(8));
+  if (value.startsWith("https://")) return webRepo(value) ?? repoOfKey(value.slice("https://".length));
   if (value.startsWith("git@")) {
     const m = /^git@([^/:]+):(.+)$/.exec(value);
     return m ? repoOfKey(`${m[1]}/${m[2]}`) : undefined;
   }
-  if (value.startsWith("ssh://git@")) return repoOfKey(value.slice(10));
+  if (value.startsWith("ssh://git@")) return repoOfKey(value.slice("ssh://git@".length));
   return isGitHubRepo(value) ? value : repoOfKey(value);
+}
+
+/** A clone remote must name the host explicitly, unlike a bare owner/name from a project form. */
+export function githubRemoteRepo(url: string): string | undefined {
+  if (!["git@", "ssh://git@", "https://", `${HOSTS.github.key}/`].some((prefix) => url.startsWith(prefix))) return undefined;
+  const repo = parseRepo(url);
+  return repo && hostOf(repo).id === "github" ? repo : undefined;
 }
 
 export function parsePrUrl(url: string): { repo: string; number: number } | undefined {
@@ -121,25 +129,31 @@ export function shortRemote(remote: string): string {
   return url;
 }
 
-/**
- * The GitHub repository in what a person pastes or drops: a URL (a `/tree/main` or `/pull/3` tail is ignored),
- * `github.com/o/r`, `git@github.com:o/r.git` or `o/r`.
- */
-export function githubRepo(text: string): string | undefined {
+/** The old paste forms, also used in setup. Keep the path tail for callers that require an exact remote. */
+export function githubPath(text: string): string | undefined {
   const t = text.trim();
+  if (t.replace(/^(?:ssh:\/\/)?git@/, "").includes("@")) return undefined;
   const short = shortRemote(t);
-  let path: string | undefined;
   for (const host of [`${HOSTS.github.key}/`, `www.${HOSTS.github.key}/`]) {
-    if (short.startsWith(host)) {
-      path = short.slice(host.length).split("/").slice(0, 2).join("/");
-      break;
-    }
+    if (short.startsWith(host)) return short.slice(host.length);
   }
-  if (path === undefined) {
-    if (t.includes(":") || t.includes(".") || t.startsWith("/")) return undefined;
-    path = short;
-  }
-  if (path.endsWith(".git")) path = path.slice(0, -4);
-  return isGitHubRepo(path) ? path : undefined;
+  return t.includes(":") || t.includes(".") || t.startsWith("/") || short.split("/").length !== 2 ? undefined : short;
 }
 
+/** Paste and drop accept a GitHub page such as /tree/main. Never use this to authorize a remote. */
+export function githubRepo(text: string): string | undefined {
+  const path = githubPath(text)?.split("/").slice(0, 2).join("/").replace(/\.git$/, "");
+  return path && isGitHubRepo(path) ? path : undefined;
+}
+
+/** A GitHub page may link to a tab or a comment in the apps. The train requires the exact URL. */
+export function githubPrLink(url: string): { repo: string; number: number } | undefined {
+  const pr = parsePrUrl(url.replace(/(\/pull\/[1-9]\d*)[/?#].*$/, "$1"));
+  return pr && hostOf(pr.repo).id === "github" ? pr : undefined;
+}
+
+/** A display label also used for private benchmark PRs. Never authorizes a URL. */
+export function prLabel(url: string): string {
+  const number = /\/pull\/([0-9]+)$/.exec(url)?.[1];
+  return number === undefined ? `PR ${url}` : `PR #${number}`;
+}

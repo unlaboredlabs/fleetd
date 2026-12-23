@@ -1,6 +1,7 @@
 // `fleetd project add|list|stop|remove|set|models|repo` and `fleetd machine set`:
 // the hub's add-a-project service (project_discover and project_add) from a terminal, a project's or the fleet's
 // settings, and a project's repos.
+import { cloneUrl, githubRepo } from "../shared/git_host.ts";
 import { readFileSync } from "node:fs";
 import { normalize, resolve as resolvePath } from "node:path";
 import { ArgError, parse, type Parsed } from "./args.ts";
@@ -59,41 +60,7 @@ function usage(message: string): number {
 
 // ---- what a person gives ----
 
-function shortRemote(raw: string): string {
-  let url = raw.trim().replace(/\/+$/, "");
-  if (url.endsWith(".git")) url = url.slice(0, -4);
-  if (url.startsWith("git@")) {
-    const rest = url.slice(4);
-    const colon = rest.indexOf(":");
-    if (colon >= 0) return `${rest.slice(0, colon)}/${rest.slice(colon + 1)}`;
-  }
-  for (const scheme of ["https://", "http://", "ssh://git@", "ssh://", "git://"]) {
-    if (url.startsWith(scheme)) {
-      const rest = url.slice(scheme.length);
-      const at = rest.lastIndexOf("@");
-      return at < 0 ? rest : rest.slice(at + 1);
-    }
-  }
-  return url;
-}
-
-/** The GitHub repository in what a person pastes: a URL, `github.com/o/r`, `git@github.com:o/r.git` or `o/r`. */
-export function githubRepo(raw: string): string | undefined {
-  const text = raw.trim();
-  const short = shortRemote(text);
-  let path: string | undefined;
-  for (const prefix of ["github.com/", "www.github.com/"]) {
-    if (short.startsWith(prefix)) {
-      path = short.slice(prefix.length).split("/").slice(0, 2).join("/");
-      break;
-    }
-  }
-  if (path === undefined && !text.includes(":") && !text.includes(".") && !text.startsWith("/")) path = short;
-  if (path === undefined) return undefined;
-  if (path.endsWith(".git")) path = path.slice(0, -4);
-  const m = /^([A-Za-z0-9][A-Za-z0-9-]{0,38})\/([A-Za-z0-9._-]{1,100})$/.exec(path);
-  return m && m[2] !== "." && m[2] !== ".." ? path : undefined;
-}
+export { githubRepo } from "../shared/git_host.ts";
 
 export type AddSource = { path: string } | { github: string };
 
@@ -351,7 +318,7 @@ async function remove(client: McpClient, out: Out, v: Parsed) {
 }
 
 const NEITHER = (text: string) =>
-  `'${text}' is neither a path (/…, ~/…, ./…) nor a GitHub repo (https://github.com/owner/repo)`;
+  `'${text}' is neither a path (/…, ~/…, ./…) nor a GitHub repo (${cloneUrl("owner/repo")})`;
 
 async function repo(client: McpClient, out: Out, v: Parsed) {
   const sub = v.positionals[0];
@@ -726,7 +693,7 @@ async function pick(client: McpClient, out: Out, machine: string | undefined): P
   const choice = await tty.select("Which repo?", items);
   if (choice !== "paste") return choice;
   const url = await tty.input("GitHub repo", {
-    placeholder: "https://github.com/owner/repo",
+    placeholder: cloneUrl("owner/repo"),
     validate: (t) => {
       const src = addSource(t);
       return src && "github" in src ? undefined : "a GitHub URL or owner/repo";

@@ -7,6 +7,7 @@
 // Every change posts one system line in the project's chat, in every approval mode, and keeps what was there before
 // (`project_setup_changes`): a person's Undo on the line, from their own device, puts it back. A clone runs on after
 // `repo_add` returns; its end, or its failure with the fix, wakes the lead.
+import { cloneUrl } from "../../shared/git_host.ts";
 import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type {
@@ -266,7 +267,7 @@ async function repoCreate(hub: Hub, caller: LeadCaller, call: LeadCall): Promise
     throw create.createRefused(out.status, said, full, `The workspace's GitHub login ${login}`, grant);
   }
   let made = full;
-  let url = `https://github.com/${full}`;
+  let url = cloneUrl(full);
   try {
     const got = JSON.parse(out.text) as { full_name?: unknown; html_url?: unknown };
     if (typeof got.full_name === "string") made = got.full_name;

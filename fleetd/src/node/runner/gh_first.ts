@@ -4,6 +4,7 @@
 // PATH with its order's GH_TOKEN) has nothing to run without it. So the first clone of a GitHub repo, or the first
 // session in a GitHub checkout, installs GitHub's own gh release into ~/.local/bin (cli/setup/gh_join.ts, the join's
 // own installer) while the app shows "Installing gh" — never a command for the person to copy.
+import { githubRemoteRepo } from "../../shared/git_host.ts";
 import { existsSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { ghAsset, installGh } from "../../cli/setup/gh_join.ts";
@@ -27,7 +28,10 @@ export function ghAt(home = homeDir()): string | undefined {
 export const ghInstallsItself = (platform: string = process.platform, arch: string = process.arch) => ghAsset(platform, arch) !== undefined;
 
 /** Whether `url` (a clone URL or a git remote) is on GitHub. */
-export const onGithub = (url: string) => /^(https?:\/\/([^/@]+@)?|ssh:\/\/git@|git@)github\.com[/:]/i.test(url.trim());
+export const onGithub = (url: string) => {
+  const remote = url.trim().replace(/^http:\/\//, "https://");
+  return /^(https:\/\/|ssh:\/\/git@|git@)/.test(remote) && githubRemoteRepo(remote) !== undefined;
+};
 
 /** Whether the checkout at `dir` pushes to GitHub: its origin's URL, read from git (a worktree's too). */
 export function githubCheckout(dir: string): boolean {

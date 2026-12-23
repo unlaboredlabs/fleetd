@@ -1,5 +1,6 @@
 // The Shipping list's model: the project's pull requests in one list, in what order and under which labels, with what
 // merges now among them, and what a row says under its title. No React here, so the tests read it directly.
+import { nameOf } from "../../../shared/gitHost.ts";
 import type { PrRow } from "../../../shared/contracts";
 import type { Moving } from "../train/model";
 import { councilOf, isMerged } from "./councilWords";
@@ -94,7 +95,7 @@ export const rowMeta = (row: PrRow): RowMeta => {
   const review = reviewsShort(row);
   const checksSaid = row.queue?.state === "ci_failed" || row.queue?.state === "ci";
   return {
-    ref: `${row.repo.slice(row.repo.lastIndexOf("/") + 1)}#${row.number}`,
+    ref: `${nameOf(row.repo)}#${row.number}`,
     // A stopped review's hold repeats its why; the review word says it.
     why: open && councilOf(row)?.verdict !== "needs-you" ? whyOf(row) : undefined,
     state: stateLine(row),

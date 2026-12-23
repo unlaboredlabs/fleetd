@@ -2,6 +2,7 @@
 // is the answer; a URL in the report counts only when the host can't be read, and only one on the project's own
 // remote. A URL is never taken for being the last one in the text. Also the remote forms of fleetd-contracts'
 // projects.rs (`short_remote`, `github_repo`) that the lookup reads.
+import { prUrl, shortRemote } from "../../shared/git_host.ts";
 import type { ProjectRef, ProjectRepo, Task } from "../../shared/contracts.ts";
 import { rateLimited } from "../train/budget.ts";
 import { prUrls } from "./render.ts";
@@ -30,7 +31,7 @@ export type BranchPull = { number: number; state: string; merged?: boolean; merg
 /** The branch's PR among GitHub's answer for it in `repo` ("owner/name"): the open one, else a merged one. */
 export function openElseMerged(repo: string, pulls: readonly BranchPull[]): string | undefined {
   const pull = pulls.find((p) => p.state === "open") ?? pulls.find((p) => p.merged === true || (p.merged_at ?? null) !== null);
-  return pull ? `https://github.com/${repo}/pull/${pull.number}` : undefined;
+  return pull ? prUrl(repo, pull.number) : undefined;
 }
 
 /** A PR GitHub lists open in a repo (`pulls?state=open`), as the writer's lookup reads it. */
@@ -56,48 +57,10 @@ export function writersOpenPr(repo: string, taskId: string, branch: string, open
   const pull = open.find(
     (p) => p.draft !== true && p.head.ref !== branch && writersBranch(taskId, branch, p.head.ref) && p.head.repo?.full_name.toLowerCase() === repo.toLowerCase(),
   );
-  return pull ? `https://github.com/${repo}/pull/${pull.number}` : undefined;
+  return pull ? prUrl(repo, pull.number) : undefined;
 }
 
-/** "github.com/acme/shop" from any form of a remote URL: https, ssh, scp-like `git@host:path`, with or without `.git`. */
-export function shortRemote(url: string): string {
-  let u = url.trim().replace(/\/+$/, "");
-  if (u.endsWith(".git")) u = u.slice(0, -4);
-  if (u.startsWith("git@")) {
-    const rest = u.slice(4);
-    const colon = rest.indexOf(":");
-    if (colon >= 0) return `${rest.slice(0, colon)}/${rest.slice(colon + 1)}`;
-  }
-  for (const scheme of ["https://", "http://", "ssh://git@", "ssh://", "git://"]) {
-    if (u.startsWith(scheme)) {
-      const rest = u.slice(scheme.length);
-      const at = rest.lastIndexOf("@");
-      return at >= 0 ? rest.slice(at + 1) : rest;
-    }
-  }
-  return u;
-}
-
-const REPO = /^([A-Za-z0-9][A-Za-z0-9-]{0,38})\/([A-Za-z0-9._-]{1,100})$/;
-
-/** GitHub refuses "." and ".." as repo names. */
-export function isRepo(repo: string): boolean {
-  const m = REPO.exec(repo);
-  return m !== null && m[2] !== "." && m[2] !== "..";
-}
-
-/** The GitHub repository ("owner/name") in a URL, `github.com/o/r`, `git@github.com:o/r.git` or `o/r`. */
-export function githubRepo(text: string): string | undefined {
-  const t = text.trim();
-  const short = shortRemote(t);
-  let path: string | undefined;
-  const rest = short.startsWith("github.com/") ? short.slice(11) : short.startsWith("www.github.com/") ? short.slice(15) : undefined;
-  if (rest !== undefined) path = rest.split("/").slice(0, 2).join("/");
-  else if (!t.includes(":") && !t.includes(".") && !t.startsWith("/")) path = short;
-  if (path === undefined) return undefined;
-  if (path.endsWith(".git")) path = path.slice(0, -4);
-  return isRepo(path) ? path : undefined;
-}
+export { githubRepo, isGitHubRepo as isRepo, shortRemote } from "../../shared/git_host.ts";
 
 /**
  * `host` is the host's answer for the branch (an Error when it wasn't read); `remote` the project's `origin`,
