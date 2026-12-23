@@ -1,5 +1,6 @@
 // The review gate's comment on a PR, without gh or the database (post.ts posts and edits it): the latest verdict
 // whole, earlier rounds a line each, and the mark that tells it from people's.
+import { commitUrl } from "../../shared/git_host.ts";
 import { redact } from "../../shared/redact.ts";
 import { clip } from "../train/text.ts";
 import { REVIEW_MARK } from "./people_rules.ts";
@@ -15,7 +16,7 @@ export const counts = (r: Round) =>
 
 /** The comment's text: the latest verdict whole, earlier rounds a line each. */
 export function reviewComment(repo: string, v: Posted, earlier: Round[]): string {
-  const commit = `[\`${v.sha.slice(0, 12)}\`](https://github.com/${repo}/commit/${v.sha})`;
+  const commit = `[\`${v.sha.slice(0, 12)}\`](${commitUrl(repo, v.sha)})`;
   const lines = [`**fleetd's agent review** of ${commit}: ${counts(v)}.`, "", clip(redact(v.summary.trim()), SUMMARY_MAX), ""];
   if (earlier.length > 0) lines.push(`Earlier rounds: ${earlier.map((r) => `\`${r.sha.slice(0, 12)}\` ${counts(r)}`).join("; ")}.`, "");
   lines.push(

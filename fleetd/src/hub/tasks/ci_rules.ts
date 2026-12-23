@@ -1,5 +1,6 @@
 // wait_ci's rules and words, with no database behind them: what a wait names, how GitHub's answer reads, the task's
 // line once it ends, and the refusals (ci_wait.ts keeps the waits and runs the passes).
+import { githubPrLink, HOSTS, isGitHubRepo, prUrl, runUrl } from "../../shared/git_host.ts";
 import type { ChangeState, Task } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 
@@ -22,26 +23,26 @@ export const BY = "ci";
 export type Target = { kind: "run"; repo: string; id: number } | { kind: "pr"; repo: string; number: number };
 
 export const targetUrl = (t: Target) =>
-  t.kind === "run" ? `https://github.com/${t.repo}/actions/runs/${t.id}` : `https://github.com/${t.repo}/pull/${t.number}`;
+  t.kind === "run" ? runUrl(t.repo, t.id)! : prUrl(t.repo, t.number);
 
 const positive = (s: string | undefined) => (s !== undefined && /^[0-9]+$/.test(s) && Number(s) > 0 ? Number(s) : undefined);
 
 /** `https://github.com/<owner>/<repo>/actions/runs/<id>[/…]` or `…/pull/<n>[/…]`. */
 export function targetOf(url: string): Target | undefined {
   const t = url.trim();
-  if (!t.startsWith("https://github.com/")) return undefined;
-  const parts = t.slice("https://github.com/".length).split(/[/?#]/);
+  const prefix = `https://${HOSTS.github.key}/`;
+  if (!t.startsWith(prefix)) return undefined;
+  const parts = t.slice(prefix.length).split(/[/?#]/);
   const [owner, name, a, b, c] = parts;
   if (!owner || !name || a === undefined || b === undefined) return undefined;
   const repo = `${owner}/${name}`;
+  if (!isGitHubRepo(repo)) return undefined;
   if (a === "actions" && b === "runs" && c !== undefined) {
     const id = positive(c);
     return id === undefined ? undefined : { kind: "run", repo, id };
   }
-  if (a === "pull") {
-    const number = positive(b);
-    return number === undefined ? undefined : { kind: "pr", repo, number };
-  }
+  const pr = githubPrLink(t);
+  if (pr) return { kind: "pr", ...pr };
   return undefined;
 }
 
@@ -136,7 +137,7 @@ export function targetFor(url: string, merged: boolean): Target {
     throw new ToolError(
       "invalid",
       `${url.trim()} is not a GitHub Actions run or pull request URL.`,
-      "Pass https://github.com/<owner>/<repo>/actions/runs/<id> (`gh run view <id> --json url -q .url`) or the PR's URL.",
+      `Pass ${runUrl("<owner>/<repo>", "<id>")} (\`gh run view <id> --json url -q .url\`) or the PR's URL.`,
     );
   }
   if (merged && target.kind !== "pr") {

@@ -12,6 +12,7 @@
 // offline its watch waits: nothing is guessed, and the next scan catches up. When git there can't reach the remote,
 // the project's lead is told once. When git on a machine can't reach GitHub at all, `work(hub).onGithubReach` is told
 // once per flip (the tasks area tells the agents running there).
+import { githubRepoOfKey } from "../../shared/git_host.ts";
 import type { Database } from "bun:sqlite";
 import type { Change, Claim, LandingRoute, MachineId, ProjectRef } from "../../shared/contracts.ts";
 import { jsPrefix } from "../../shared/text.ts";
@@ -322,7 +323,7 @@ class Scanner {
 
   private context(): Context {
     const projects = projectsIn(this.hub.db.conn, this.scope);
-    const github = this.scope.repoKey.startsWith("github.com/") ? this.scope.repoKey.slice("github.com/".length) : undefined;
+    const github = githubRepoOfKey(this.scope.repoKey);
     if (github === undefined) return { projects, merged: [], merging: false };
     const records = changeRecords(this.hub);
     const now = this.hub.clock.now();

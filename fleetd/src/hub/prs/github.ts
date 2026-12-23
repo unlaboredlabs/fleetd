@@ -3,6 +3,7 @@
 // first (one GraphQL query per page), one PR's detail (one query), and its changed files (REST, per page of 100, kept
 // per head so a page is read once per push). Only the PR views call this; nothing here runs on a timer. A failed read
 // is remembered for the same TTL, so a rate-limited or signed-out `gh` is asked again at most once a minute.
+import { nameOf, ownerOf } from "../../shared/git_host.ts";
 import type { Clock } from "../../shared/clock.ts";
 import { GhStartError, type GhRunner } from "../train/gh.ts";
 import {
@@ -189,8 +190,7 @@ export class PrsGitHub {
     const state = closed ? "closed" : "open";
     const key = JSON.stringify([repo.toLowerCase(), state, after ?? null]);
     return this.cached(this.lists, key, LIST_TTL_MS, () => {
-      const slash = repo.indexOf("/");
-      const [owner, name] = slash < 0 ? [repo, ""] : [repo.slice(0, slash), repo.slice(slash + 1)];
+      const [owner, name] = [ownerOf(repo), nameOf(repo)];
       const [states, checks] = closed ? ["[CLOSED, MERGED]", ""] : ["[OPEN]", LIST_CHECKS];
       const args = [
         "api",

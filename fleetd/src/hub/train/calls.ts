@@ -1,5 +1,6 @@
 // The lead's `change_enqueue`, and the review calls `review_verdict` and
 // `review_read` (serve/wire.rs `CheckCalls`), registered in the lead-call registry.
+import { githubPrExample } from "../../shared/git_host.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { unambiguousChips } from "../../shared/model_chips.ts";
 import type { Hub } from "../api/hub.ts";
@@ -27,7 +28,7 @@ const isTrainError = (e: unknown): e is TrainError => typeof e === "object" && e
 /** `change_enqueue`'s input, as the contracts check it. */
 function enqueueCall(call: LeadCall): EnqueueCall {
   const prUrl = call.prUrl;
-  if (typeof prUrl !== "string" || !parsePrUrl(prUrl)) throw new ToolError("invalid", "prUrl: expected a PR URL https://github.com/<owner>/<name>/pull/<n>");
+  if (typeof prUrl !== "string" || !parsePrUrl(prUrl)) throw new ToolError("invalid", `prUrl: expected a PR URL ${githubPrExample}`);
   const out: EnqueueCall = { prUrl };
   if (call.taskId != null) {
     if (typeof call.taskId !== "string" || !/^T[1-9]\d*$/.test(call.taskId)) throw new ToolError("invalid", "taskId: expected T<n>");
@@ -39,7 +40,7 @@ function enqueueCall(call: LeadCall): EnqueueCall {
   }
   if (call.after != null) {
     if (!Array.isArray(call.after) || !call.after.every((u) => typeof u === "string" && parsePrUrl(u))) {
-      throw new ToolError("invalid", "after: expected PR URLs https://github.com/<owner>/<name>/pull/<n>");
+      throw new ToolError("invalid", `after: expected PR URLs ${githubPrExample}`);
     }
     out.after = call.after as string[];
   }

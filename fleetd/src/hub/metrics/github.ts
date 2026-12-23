@@ -4,6 +4,7 @@
 // 50 recently updated PRs' reviews and conversation comments. An inline comment on the diff belongs to a review, so it
 // counts through that review, not on its own. What fleetd posted itself (`fleetdPosted`) is not the person's act and
 // isn't returned. Pages stop once past the cursor, and at a bound so a first read of a busy repo can't run away.
+import { githubRepoOfKey, nameOf, ownerOf } from "../../shared/git_host.ts";
 import type { ActorKind } from "../../shared/contracts.ts";
 import { explain } from "../prs/shapes.ts";
 import { isoMs, parseMs } from "../store/time.ts";
@@ -240,9 +241,8 @@ export class GitHubSource implements GitHostSource, HostActs {
     node: (v: unknown) => T,
     keep: (n: T) => boolean,
   ): Promise<string | undefined> {
-    const slash = repo.path.indexOf("/");
-    if (slash < 0) throw new HostError(`${repo.path} is not owner/name`);
-    const [owner, name] = [repo.path.slice(0, slash), repo.path.slice(slash + 1)];
+    if (!repo.path.includes("/")) throw new HostError(`${repo.path} is not owner/name`);
+    const [owner, name] = [ownerOf(repo.path), nameOf(repo.path)];
     for (let i = 0; i < max; i++) {
       const vars: [string, string][] = [["owner", owner], ["name", name], ...extra];
       if (after !== undefined) vars.push(["after", after]);
@@ -327,8 +327,9 @@ export class GitHubSource implements GitHostSource, HostActs {
   }
 
   async actsSince(remote: string, sinceMs: number): Promise<HostAct[]> {
-    if (!remote.startsWith("github.com/")) throw new HostError(`${remote} is not on GitHub`);
-    const repo: RepoRef = { remote, path: remote.slice("github.com/".length) };
+    const path = githubRepoOfKey(remote);
+    if (!path) throw new HostError(`${remote} is not on GitHub`);
+    const repo: RepoRef = { remote, path };
     const out: HostAct[] = [];
     await this.pages(repo, ACTS_QUERY, [], undefined, ACT_PAGES, pullsPage, actsNode, (n) => {
       const updated = parseMs(n.updatedAt) ?? Number.MAX_SAFE_INTEGER;

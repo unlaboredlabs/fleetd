@@ -1,3 +1,4 @@
+import { cloneUrl } from "../../shared/git_host.ts";
 // Issues are orders, without the database or GitHub (index.ts has them): what a labelling of an issue decides, the
 // order's text, the two comments, the `Fixes` line its PR carries, and a GitHub `issues` webhook read into the same
 // events the self-hosted hub's poll makes, so fleetd's cloud (which GitHub sends webhooks) decides the same way.
@@ -112,10 +113,9 @@ const KEYWORDS = "(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)";
 /** Whether `text` already closes the issue (any of GitHub's keywords, by `#N`, `owner/name#N` or the issue's URL). */
 export function closes(text: string, issue: { repo: string; number: number }, prRepo: string): boolean {
   const n = issue.number;
-  const [owner, name] = issue.repo.split("/");
   const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const own = prRepo.toLowerCase() === issue.repo.toLowerCase() ? `#${n}|` : "";
-  const refs = `(?:${own}${esc(owner ?? "")}/${esc(name ?? "")}#${n}|https://github\\.com/${esc(owner ?? "")}/${esc(name ?? "")}/issues/${n})`;
+  const refs = `(?:${own}${esc(issue.repo)}#${n}|${esc(cloneUrl(issue.repo))}/issues/${n})`;
   return new RegExp(`\\b${KEYWORDS}:?\\s+${refs}(?![0-9])`, "i").test(text);
 }
 

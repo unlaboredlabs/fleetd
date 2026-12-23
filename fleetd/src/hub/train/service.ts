@@ -8,6 +8,7 @@
 // The base's own rules on GitHub decide the rest (`rules`): where it requires a person's approval, a PR waits for it
 // (person.ts) and PRs merge one at a time, updated by a merge of the base where a push would drop the approval; where
 // the repo allows no squash, the train merges by rebase or with a merge commit. Rules it can't read change nothing.
+import { githubPrExample, prUrl as buildPrUrl } from "../../shared/git_host.ts";
 import type { Change, ChangeReview, ChangeState, Merger, ProjectRef, RiskRules } from "../../shared/contracts.ts";
 import * as back from "./back.ts";
 import * as batch from "./batch.ts";
@@ -2587,7 +2588,7 @@ export class Train {
       const key = `${repo}\u0000${pull.number}\u0000${pull.head.sha.toLowerCase()}`;
       if (this.readyHeads.has(key)) continue;
       this.readyHeads.add(key);
-      const prUrl = this.options.bench?.privatePr ?? `https://github.com/${repo}/pull/${pull.number}`;
+      const prUrl = this.options.bench?.privatePr ?? buildPrUrl(repo, pull.number);
       try {
         const change = await sliceReady(this, writer[0], writer[1], prUrl);
         console.info(`train: a writer's ready PR is a slice: ${change.changeId} ${prUrl}`);
@@ -2614,7 +2615,7 @@ export class Train {
     const key = `${repo}\u0000${pull.number}\u0000${pull.head.sha.toLowerCase()}`;
     if (this.readyHeads.has(key)) return;
     this.readyHeads.add(key);
-    const prUrl = `https://github.com/${repo}/pull/${pull.number}`;
+    const prUrl = buildPrUrl(repo, pull.number);
     let workstreamId: string | undefined;
     try {
       const text = `${pull.title.trim() || prUrl}\n\nA ready pull request labelled ${TRAIN_LABEL}: ${prUrl}`;
@@ -2999,10 +3000,10 @@ export class Train {
         target.branch !== `fleetd/${input.taskId}-bench` || this.host.task(input.taskId)?.workstreamId !== target.order)) {
       throw err("invalid", "Unbound private Bench PR.", "Use the verified publication for this trial.");
     }
-    if (!parsed) throw err("invalid", `${input.prUrl} is not a github.com pull request URL.`, "Pass https://github.com/<owner>/<name>/pull/<n>.");
+    if (!parsed) throw err("invalid", `${input.prUrl} is not a github.com pull request URL.`, `Pass ${githubPrExample}.`);
     const repo = parsed.repo.toLowerCase();
     const prNumber = parsed.number;
-    const prUrl = target ? input.prUrl : `https://github.com/${repo}/pull/${prNumber}`;
+    const prUrl = target ? input.prUrl : buildPrUrl(repo, prNumber);
     const repos = this.host.githubRepos(projectRef);
     // Only a project with several repos is held to them.
     if (repos.length >= 2 && !repos.some(([r]) => r === repo)) {

@@ -6,6 +6,7 @@
 // Disconnecting revokes the person's token kept here at GitHub and forgets it: that token alone
 // (`DELETE /applications/{client_id}/token`), never their whole grant for the App (`.../grant`), which ends every token
 // and refresh token of that GitHub account, those of anyone else here who links the same account too.
+import { isGitHubRepo, nameOf, ownerOf } from "../../shared/git_host.ts";
 import type { GithubAccount, GithubApp, PersonId } from "../../shared/contracts.ts";
 import { isoMs } from "../train/seams.ts";
 import { GithubError, type GithubApps, type ScopedUser } from "./index.ts";
@@ -240,8 +241,9 @@ export async function scopedUserToken(
   raw: { token: string; expiresMs: number },
   repos: string[],
 ): Promise<{ token: string; expiresMs: number }> {
-  const owner = repos[0]?.split("/")[0] ?? fail("no repository to limit the token to");
-  const names = [...new Set(repos.filter((r) => r.split("/")[0]!.toLowerCase() === owner.toLowerCase()).map((r) => r.split("/")[1]!))].sort();
+  if (!repos[0] || !isGitHubRepo(repos[0])) return fail("no repository to limit the token to");
+  const owner = ownerOf(repos[0]);
+  const names = [...new Set(repos.filter((r) => isGitHubRepo(r) && ownerOf(r).toLowerCase() === owner.toLowerCase()).map(nameOf))].sort();
   const key = `${owner}/${names.join(",")}`.toLowerCase();
   const now = apps.nowMs();
   // Registered before any wait: another call for this person meanwhile adds to this same map, never replaces it.

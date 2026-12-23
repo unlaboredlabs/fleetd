@@ -12,6 +12,7 @@
 // for: an open PR or a write task under way that names the failing test or the run. What it did is kept per commit, so
 // a restart re-runs nothing twice. A watch ends once every check on the commit has finished, no re-run is still to
 // show, and after `WATCH_MAX_MS` at most.
+import { prUrl as buildPrUrl } from "../../shared/git_host.ts";
 import type { ProjectRef } from "../../shared/contracts.ts";
 import type { WorkstreamView } from "./host.ts";
 import { failedTests, testLeaf } from "./flaky.ts";
@@ -256,7 +257,7 @@ async function basePrTarget(t: Train, w: Watch): Promise<{ prUrl: string; writer
   }
   const pull = pulls.find((p) => p.head.ref === w.base && (p.head.repo?.full_name.toLowerCase() ?? repo) === repo);
   if (!pull) return undefined;
-  const prUrl = `https://github.com/${repo}/pull/${pull.number}`;
+  const prUrl = buildPrUrl(repo, pull.number);
   const stored = t.records.openFor(repo, pull.number) ?? t.records.latestFor(repo, pull.number);
   const change = stored && t.withWriter(stored);
   const task = change?.taskId !== undefined ? t.host.task(change.taskId) : undefined;

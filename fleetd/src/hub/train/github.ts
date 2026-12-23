@@ -2,6 +2,7 @@
 // rebasing a PR's branch, batch branches built by merges, patch ids, check runs on a head, the `fleetd/train` commit
 // status, the pinned squash merge, and recently merged PRs, to report merges outside it. The train runs no git of its
 // own but `git patch-id`.
+import { nameOf, ownerOf } from "../../shared/git_host.ts";
 import { GH_FLOOR } from "../doctor/checks.ts";
 import type { CiInfo } from "../../shared/contracts.ts";
 import { type GhOut, type GhRunner, GhStartError } from "./gh.ts";
@@ -265,7 +266,7 @@ function repoOfPath(path: string): string | undefined {
 }
 
 /** The account whose budget a call spends: a `repos/<owner>/...` path's owner, or GraphQL's `owner` field. */
-function ownerOf(path: string, fields: [string, string][]): string {
+function budgetOwner(path: string, fields: [string, string][]): string {
   if (path.startsWith("repos/")) return path.slice(6).split(/[/?]/)[0] ?? "";
   return fields.find(([k]) => k === "owner")?.[1] ?? "";
 }
@@ -482,12 +483,12 @@ export class TrainGitHub {
 
   /** When `repo`'s owner's used-up budgets (REST, and GraphQL's for a branch update) reset: the last of them. */
   limitedUntil(repo: string): number | undefined {
-    return this.budget.until(repo.split("/")[0] ?? "");
+    return this.budget.until(ownerOf(repo));
   }
 
   /** `ms`, or longer while GitHub's budget for `repo`'s owner (any, without one) is low or used up. */
   spread(ms: number, repo?: string): number {
-    return this.budget.spread(ms, repo?.split("/")[0]);
+    return this.budget.spread(ms, repo === undefined ? undefined : ownerOf(repo));
   }
 
   /** `gh api` with `accept` and `flags`: the answer's text, or `[status, message]` for a non-2xx answer. */
@@ -498,7 +499,7 @@ export class TrainGitHub {
     fields: [string, string][] = [],
     flags: string[] = [],
   ): Promise<{ ok: true; text: string } | { ok: false; status: number; message: string; body?: string }> {
-    const owner = ownerOf(path, fields);
+    const owner = budgetOwner(path, fields);
     const resource = path === "graphql" ? "graphql" : "core";
     const until = this.budget.until(owner, resource);
     // GitHub would refuse it: nothing is asked until the limit resets.
@@ -802,7 +803,7 @@ export class TrainGitHub {
   async updateBranch(repo: string, n: number, rebase = true): Promise<BranchUpdate> {
     const path = `repos/${repo}/pulls/${n}`;
     // gh asks GitHub's GraphQL API for it.
-    const owner = repo.split("/")[0] ?? "";
+    const owner = ownerOf(repo);
     const until = this.budget.until(owner, "graphql");
     if (until !== undefined) throw new GhError("unavailable", `rebasing ${repo}#${n}: ${limitText(until)}`, until);
     let out: GhOut;
@@ -960,7 +961,7 @@ export class TrainGitHub {
    * that landed on the default branch named it with a closing keyword ("fix #821"); undefined for a close by someone.
    */
   async closedBy(repo: string, n: number): Promise<string | undefined> {
-    const [owner, name] = repo.split("/") as [string, string];
+    const [owner, name] = [ownerOf(repo), nameOf(repo)];
     const query =
       `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { pullRequest(number: ${n}) { ` +
       "timelineItems(itemTypes: [CLOSED_EVENT], last: 1) { nodes { ... on ClosedEvent { closer { __typename " +
@@ -1024,7 +1025,7 @@ export class TrainGitHub {
 
   /** PRs whose head is `branch` of `repo`, in `state`, newest first. */
   pullsFor(repo: string, branch: string, state: string): Promise<Pull[]> {
-    const owner = repo.split("/")[0] ?? "";
+    const owner = ownerOf(repo);
     return this.json("GET", `repos/${repo}/pulls?head=${owner}:${branch}&state=${state}&per_page=10`, [], (v) =>
       Array.isArray(v) ? (v.map(readPull).filter(Boolean) as Pull[]) : undefined,
     );
@@ -1295,7 +1296,7 @@ export class TrainGitHub {
    * merge is then refused for that rule, whatever its approvals.
    */
   async reviewDecision(repo: string, n: number): Promise<string | undefined> {
-    const [owner, name] = repo.split("/") as [string, string];
+    const [owner, name] = [ownerOf(repo), nameOf(repo)];
     const query = `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { pullRequest(number: ${n}) { reviewDecision } } }`;
     const data = (await this.graphql(query, [["owner", owner], ["name", name]])) as { repository?: { pullRequest?: { reviewDecision?: unknown } | null } | null } | null;
     const pull = data?.repository?.pullRequest;
@@ -1356,7 +1357,7 @@ export class TrainGitHub {
       }
     };
     const classic = await soft("its branch protection", async () => {
-      const [owner, name] = repo.split("/") as [string, string];
+      const [owner, name] = [ownerOf(repo), nameOf(repo)];
       const data = (await this.graphql(CLASSIC_RULE, [["owner", owner], ["name", name], ["ref", `refs/heads/${branch}`]])) as any;
       return (data?.repository?.ref?.branchProtectionRule ?? null) as unknown;
     });

@@ -1,5 +1,6 @@
 // What screens read of other areas' tables, by the Rust tree's own queries: people (hub/people), projects' repos and
 // tasks' ends (hub/machine_roles `task_ended`). Reads only; their owners write them.
+import { githubRepoOfKey } from "../../shared/git_host.ts";
 import type { Database } from "bun:sqlite";
 import type { PersonRef, ProjectRef } from "../../shared/contracts.ts";
 import type { HubDb } from "../store/db.ts";
@@ -62,5 +63,5 @@ export function projectRepos(db: HubDb, r: ProjectRef): string[] {
     "SELECT repo_key FROM repos WHERE machine_id = ? AND project_id = ?",
     [r.machineId, r.projectId],
   );
-  return rows.flatMap((row) => (row.repo_key?.startsWith("github.com/") ? [row.repo_key.slice("github.com/".length)] : []));
+  return rows.flatMap((row) => githubRepoOfKey(row.repo_key ?? undefined) ?? []);
 }

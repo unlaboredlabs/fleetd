@@ -1,3 +1,4 @@
+import { runUrl } from "../../shared/git_host.ts";
 import type { ProjectRef } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import type { TrainArea } from "./index.ts";
@@ -103,7 +104,7 @@ export class MainRed {
       const since = row.since_ms;
       const key = JSON.stringify([repo, sha, name, since]);
       const text = `- ${repo}@${short(sha)}: \`${oneLine(name).slice(0, 120)}\` is still red on ${base}, no fix under way. ` +
-        `https://github.com/${repo}/actions/runs/${workflowRun(check)} — check for an existing fix and arrange one if still needed. If blocked, say why.`;
+        `${runUrl(repo, workflowRun(check)!)} — check for an existing fix and arrange one if still needed. If blocked, say why.`;
       notices.push({ repo, sha, name, since, key, text, names });
     }
     if (!notices.length || train.mainCi(repo) !== ci) return;

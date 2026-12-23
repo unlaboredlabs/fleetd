@@ -4,6 +4,7 @@
 // panel/Sections.tsx says which tab each view lands in); Status, Factory (with its Agent time tab) and Settings are
 // secondary.
 // notes/electron-routes.md has the table. With several hubs, a route names its hub as `?at=<id>` (navigation.ts).
+import { pathOf } from "../../../shared/gitHost.ts";
 import { HUB_ID, type HubId } from "../../../shared/hubs";
 import { isPanelTab, type PanelTab } from "../panel/tabIds";
 import { onWeb } from "../../src/web";
@@ -344,7 +345,7 @@ const panelPath = (view: PanelView): Array<string> => {
   if (view.tab === "activity") return view.dms === true ? ["activity", "dms"] : ["activity"];
   if (view.tab !== "prs") return [view.tab];
   const pr = view.pr;
-  return pr === null ? ["prs"] : ["prs", ...(pr.repo === null ? [] : pr.repo.split("/", 2)), String(pr.number)];
+  return pr === null ? ["prs"] : ["prs", ...(pr.repo === null ? [] : pathOf(pr.repo).split("/", 2)), String(pr.number)];
 };
 
 const path = (screen: Screen): Array<string> => {

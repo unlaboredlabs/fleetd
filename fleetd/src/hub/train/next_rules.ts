@@ -1,6 +1,7 @@
 // What the train decides about the `fleetd:next` label, re-runs and merge order without GitHub or the database
 // (next.ts acts on it): which checks a repo's workflows gate on the label or skip on a batch, what proves a skip,
 // re-run budgets, the `after` PRs as keyed, and whether one waits back on a PR.
+import { prUrl } from "../../shared/git_host.ts";
 import type { Change } from "../../shared/contracts.ts";
 import { parseMs } from "../store/time.ts";
 import { type CheckRun, workflowRun } from "./checks.ts";
@@ -67,7 +68,7 @@ export function upstreams(after: string[]): string[] {
   for (const url of after) {
     const p = parsePrUrl(url);
     if (!p) continue;
-    const key = `https://github.com/${p.repo.toLowerCase()}/pull/${p.number}`;
+    const key = prUrl(p.repo.toLowerCase(), p.number);
     if (!out.includes(key)) out.push(key);
   }
   return out;

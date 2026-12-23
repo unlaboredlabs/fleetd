@@ -13,6 +13,7 @@
 // until its hour ends, and reach each repository its installation does: so each one minted and not yet ended (the
 // hub's `gh`'s, and those handed to orders' agents, sessions.ts) is revoked at GitHub then, one by one with that token
 // (`DELETE /installation/token`). One a mint in flight brings back after the removal is revoked as it comes, never kept.
+import { isGitHubRepo, nameOf, ownerOf } from "../../shared/git_host.ts";
 import type { GithubApp, GithubInstallation } from "../../shared/contracts.ts";
 import { loadOrCreateBoxKey, openSealed, publicKeyOf, seal } from "../../shared/sealed_box.ts";
 import type { Hub } from "../api/hub.ts";
@@ -502,9 +503,8 @@ export class GithubApps {
   /** `tokenFor` with at least `marginMs` left, and when it ends. */
   async installationToken(rawRepo: string, marginMs: number, scope?: string[]): Promise<{ token: string; expiresMs: number } | undefined> {
     const repo = rawRepo.toLowerCase();
-    const slash = repo.indexOf("/");
-    if (slash < 0) return undefined;
-    const owner = repo.slice(0, slash);
+    if (!isGitHubRepo(repo)) return undefined;
+    const owner = ownerOf(repo);
     const removals = this.removals;
     let opened: { app: GithubApp; pem: string } | undefined;
     try {
@@ -545,8 +545,8 @@ export class GithubApps {
       scope === undefined
         ? undefined
         : [...new Set([repo, ...scope.map((s) => s.toLowerCase())])]
-            .filter((s) => s.startsWith(`${owner}/`) && (install.all || install.repos.has(s)))
-            .map((s) => s.slice(owner.length + 1))
+            .filter((s) => isGitHubRepo(s) && ownerOf(s) === owner && (install.all || install.repos.has(s)))
+            .map(nameOf)
             .sort();
     const key = names?.join(",");
     const had = key === undefined ? install.token : install.scoped?.get(key);
@@ -583,9 +583,8 @@ export class GithubApps {
     }
     if (!app) return false;
     const repo = rawRepo.toLowerCase();
-    const slash = repo.indexOf("/");
-    if (slash < 0) return false;
-    const owner = repo.slice(0, slash);
+    if (!isGitHubRepo(repo)) return false;
+    const owner = ownerOf(repo);
     if (this.reach && this.reach.appId === app.appId) {
       return this.reach.installs.some((i) => i.account === owner && (i.all || i.repos.has(repo)));
     }

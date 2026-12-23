@@ -1,5 +1,6 @@
 // The checklist as the tab shows it: grouped by state (doing, then to do, then done), each group in the lead's
 // order, and how far along it is. Only counts: nothing here estimates anything.
+import { githubPrLink } from "../../../shared/gitHost.ts";
 import type { TodoItem, TodoState } from "../../../shared/contracts";
 import type { PrKey } from "../shell/routes";
 
@@ -36,6 +37,6 @@ export const openItems = (items: readonly TodoItem[] | undefined): number => (it
 
 /** A GitHub PR's url as the panel's PR route names it. */
 export const prOf = (url: string): PrKey | null => {
-  const m = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/pull\/([1-9][0-9]{0,9})(?:[/?#].*)?$/u.exec(url);
-  return m === null ? null : { repo: `${m[1] ?? ""}/${m[2] ?? ""}`, number: Number(m[3]) };
+  const pr = githubPrLink(url);
+  return pr !== undefined && pr.number <= 9_999_999_999 ? pr : null;
 };

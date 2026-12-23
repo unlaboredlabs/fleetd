@@ -3,6 +3,7 @@
 // as if there were nothing while it is absent: Tasks' spawn, message and cancel (`tasks`), the order intake (`intake`,
 // the leads area's), the project policy's branch prefix (`policy`), the work ledger's landings (`work`) and machine
 // roles (`machine_roles`).
+import { githubRepoOfKey, repoKeyOf } from "../../shared/git_host.ts";
 import type { AiModel, Brief, Change, Merger, MergeMode, ProjectRef, RiskRules, Task, UserStep } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { offlineBench } from "./bench.ts";
@@ -440,8 +441,10 @@ export class HubHost implements TrainHost {
     try {
       return seams
         .reposOf(this.hub.db.conn, r)
-        .filter((x) => x.repoKey?.startsWith("github.com/"))
-        .map((x) => [x.repoKey!.slice("github.com/".length), x.checkout]);
+        .flatMap((x) => {
+          const repo = githubRepoOfKey(x.repoKey);
+          return repo ? [[repo, x.checkout]] : [];
+        });
     } catch (error) {
       console.warn(`train: the repos of ${seams.refKey(r)} not read: ${error}`);
       return [];
@@ -454,7 +457,7 @@ export class HubHost implements TrainHost {
     try {
       const seen = new Set<string>();
       return seams
-        .reposWithKey(this.hub.db.conn, `github.com/${repo}`)
+        .reposWithKey(this.hub.db.conn, repoKeyOf(repo))
         .map((x) => x.project)
         .filter((p) => {
           const k = seams.refKey(p);
@@ -470,7 +473,7 @@ export class HubHost implements TrainHost {
 
   landingsWatched(repo: string, base: string): boolean {
     if (offlineBench(this.hub)?.privateGit) return false;
-    return this.hub.peek<WorkPort>("work")?.watches({ repoKey: `github.com/${repo}`, base }) ?? false;
+    return this.hub.peek<WorkPort>("work")?.watches({ repoKey: repoKeyOf(repo), base }) ?? false;
   }
 
   async nodeRun(checkout: ProjectRef, cwd: string, argv: string[], timeoutSec: number): Promise<NodeRun> {

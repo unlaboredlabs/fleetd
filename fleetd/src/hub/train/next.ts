@@ -7,6 +7,7 @@
 // Merge order (`after`): a Change whose `after` PRs haven't all merged waits in line, held "waiting on" the first of
 // them. A PR stacked on a writer's open PR gets that PR in its `after` by itself (`stack`); one based on a branch that
 // landed goes into that branch's base (restack.ts).
+import { prUrl } from "../../shared/git_host.ts";
 import type { Change, ChangeState, ProjectRef } from "../../shared/contracts.ts";
 import { prNote } from "./events.ts";
 import { type CheckRun, GhError, jobOf, NEXT_LABEL, type Pull, workflowRun } from "./github.ts";
@@ -393,7 +394,7 @@ export async function stack(t: Train, change: Change, pull: Pull): Promise<Chang
   const commits = (await t.github.range(repo, base, head))?.commits ?? [];
   const under: string[] = [];
   for (const other of writers) {
-    const url = `https://github.com/${repo}/pull/${other.number}`;
+    const url = prUrl(repo, other.number);
     if (
       other.head.ref !== base &&
       commits.includes(other.head.sha.toLowerCase()) &&

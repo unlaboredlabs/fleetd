@@ -1,0 +1,118 @@
+import { expect, test } from "bun:test";
+import {
+  cloneUrl, commitUrl, fileUrl, githubPrLink, githubRemoteRepo, githubRepo, githubRepoOfKey, hostOf, nameOf, ownerOf,
+  parsePrUrl, parseRepo, pathOf, prUrl, repoKeyOf, repoOfKey, runUrl,
+} from "../src/shared/git_host.ts";
+import { targetOf, targetUrl } from "../src/hub/tasks/ci_rules.ts";
+import { parsePrUrl as trainPr } from "../src/hub/train/states.ts";
+import { repoOf } from "../src/hub/projects/discover.ts";
+import { repoKeyOf as remoteKey } from "../src/hub/work/repo_key.ts";
+import { onGithub } from "../src/node/runner/gh_first.ts";
+import { addSource } from "../src/cli/project.ts";
+
+for (const [id, key, web] of [
+  ["github", "github.com", "github.com"],
+  ["gitcafe", "git.cafe", "git.cafe"],
+  ["origin", "origin.cursor.com", "cursor.com/codebase"],
+] as const) {
+  test(`${id} repo names, keys, clone remotes and pages`, () => {
+    const path = "Acme/Shop.UI";
+    const repo = id === "github" ? path : `${key}/${path}`;
+    const page = `https://${web}/${path}`;
+    expect(hostOf(repo).id).toBe(id);
+    expect(ownerOf(repo)).toBe("Acme");
+    expect(nameOf(repo)).toBe("Shop.UI");
+    expect(pathOf(repo)).toBe(path);
+    expect(repoKeyOf(repo)).toBe(`${key}/${path}`);
+    expect(repoOfKey(repoKeyOf(repo))).toBe(repo);
+    expect(githubRepoOfKey(repoKeyOf(repo))).toBe(id === "github" ? repo : undefined);
+    expect(cloneUrl(repo)).toBe(`https://${key}/${path}`);
+    for (const input of [repo, page, cloneUrl(repo), `${cloneUrl(repo)}.git/`, `git@${key}:${path}.git`, `ssh://git@${key}/${path}`]) {
+      expect(parseRepo(input)).toBe(repo);
+    }
+    expect(prUrl(repo, 42)).toBe(`${page}/pull/42`);
+    expect(parsePrUrl(prUrl(repo, 42))).toEqual({ repo, number: 42 });
+    expect(commitUrl(repo, "abc")).toBe(`${page}/commit/abc`);
+    expect(runUrl(repo, 9)).toBe(id === "github" ? `${page}/actions/runs/9` : undefined);
+    expect(fileUrl(repo, "abc", "a/b")).toBe(id === "origin" ? undefined : `${page}/blob/abc/a/b`);
+  });
+}
+
+test("repo and PR parsing rejects ambiguous hosts and paths before normalization", () => {
+  for (const s of [
+    "github.com.evil.test/a/b", "user@github.com/a/b", "github.com@evil.test/a/b", "github.com:443/a/b",
+    "Github.com/a/b", "GIT.cafe/a/b", "origin.Cursor.com/a/b", "github.com/a/b%2Fc", "github.com/a/..",
+    "github.com/../b", "github.com/a/.", "github.com/a/b/extra", "github.com/git.cafe/b", "github.com/github.com/b",
+    "github.com/origin.cursor.com/b", "github.com/a/b/../c", "git.cafe//a/b", "cursor.com/codebase/a/b/c",
+  ]) {
+    expect(repoOfKey(s)).toBeUndefined();
+    expect(githubRemoteRepo(`https://${s}`)).toBeUndefined();
+    expect(parseRepo(`https://${s}`)).toBeUndefined();
+    expect(parsePrUrl(`https://${s}/pull/1`)).toBeUndefined();
+  }
+  for (const s of ["a/..", "git.cafe/b", "github.com/b", "origin.cursor.com/b", "git@github.com.evil:a/b", "user@github.com:a/b", "a/b/c"]) {
+    expect(parseRepo(s)).toBeUndefined();
+  }
+  for (const n of ["0", "01", "-1", "2/files", "2?x", "2#x", "9007199254740993"]) {
+    expect(parsePrUrl(`https://github.com/a/b/pull/${n}`)).toBeUndefined();
+  }
+  expect(parsePrUrl("https://origin.cursor.com/a/b/pull/1")).toBeUndefined();
+});
+
+test("the train, waits and project add still take only GitHub", () => {
+  for (const repo of ["git.cafe/acme/shop", "origin.cursor.com/acme/shop"]) {
+    for (const input of [repo, cloneUrl(repo), prUrl(repo, 7), `git@${repo.replace("/", ":")}.git`]) {
+      expect(githubRepo(input)).toBeUndefined();
+      expect(addSource(input)).toBeUndefined();
+      expect(targetOf(input)).toBeUndefined();
+      expect(trainPr(input)).toBeUndefined();
+      expect(githubPrLink(input)).toBeUndefined();
+    }
+  }
+  const link = "https://github.com/Acme/Shop/pull/42";
+  expect(trainPr(link)).toEqual({ repo: "Acme/Shop", number: 42 });
+  expect(trainPr(`${link}/files`)).toBeUndefined();
+  expect(githubPrLink(`${link}#issuecomment-2`)).toEqual(trainPr(link));
+  expect(targetUrl(targetOf(`${link}/files`)!)).toBe(link);
+  expect(addSource("https://github.com/Acme/Shop/tree/main")).toEqual({ github: "Acme/Shop" });
+  expect(githubRepo("git@github.com:Acme/Shop.git")).toBe("Acme/Shop");
+  expect(githubRepo("Acme/Shop.UI")).toBeUndefined();
+});
+
+test("a node only looks up a kept token for an explicit GitHub remote", () => {
+  for (const url of ["https://github.com/a/b", "git@github.com:a/b.git", "ssh://git@github.com/a/b.git"]) {
+    expect(githubRemoteRepo(url)).toBe("a/b");
+  }
+  for (const url of ["a/b", "https://notgithub.com/a/b", "https://git.cafe/a/b", "git@origin.cursor.com:a/b.git", "https://example.com/@github.com/a/b"]) {
+    expect(githubRemoteRepo(url)).toBeUndefined();
+  }
+});
+
+test("GitHub discovery accepts an HTTPS username without relaxing token or PR parsing", () => {
+  const url = "https://alice@github.com/acme/shop.git";
+  expect(addSource(url)).toEqual({ github: "acme/shop" });
+  expect(repoOf(url)).toBe("acme/shop");
+  expect(onGithub(url)).toBe(true);
+  expect(githubRemoteRepo(url)).toBeUndefined();
+  expect(parsePrUrl("https://alice@github.com/acme/shop/pull/42")).toBeUndefined();
+  for (const host of ["alice@github.com.evil.test", "alice@github.com:443", "alice:pw@github.com", "evil.test/@github.com", "alice@@github.com"]) {
+    const remote = `https://${host}/acme/shop.git`;
+    expect(githubRepo(remote)).toBeUndefined();
+    expect(onGithub(remote)).toBe(false);
+  }
+});
+
+for (const [remote, key] of [
+  ["git.cafe:theo/t3code", "git.cafe/theo/t3code"],
+  ["https://origin.cursor.com/git/acme/rocket", "origin.cursor.com/acme/rocket"],
+  ["https://origin.cursor.com/git/rocket", "origin.cursor.com/git/rocket"],
+] as const) {
+  test(`${remote} and the canonical HTTPS clone share a readable repo key`, () => {
+    for (const url of [remote, `${remote}.git`, `https://${key}.git`]) {
+      expect(parseRepo(url)).toBe(key);
+      expect(remoteKey(url)).toBe(key);
+      expect(repoOfKey(remoteKey(url)!)).toBe(key);
+      expect(addSource(url)).toBeUndefined();
+    }
+  });
+}
