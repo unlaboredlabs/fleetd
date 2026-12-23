@@ -56,11 +56,12 @@ export function Providers({ row, models }: { row: (company: BuiltIn) => ReactNod
   const mark = useStackScroll(stack.length);
   const push = (v: View) => setStack((s) => [...s, v]);
   const back = () => setStack((s) => s.slice(0, -1));
-  const swap = (v: View) => setStack((s) => [...s.slice(0, -1), v]);
+  /** Where an answer waited for on `from` leads, in that page's place or over it; none once the page was left. */
+  const after = (from: View, ...to: View[]) => setStack((s) => (s.at(-1) === from ? [...s.slice(0, -1), ...to] : s));
 
   const detailOf = (v: View | undefined): Detail | null => {
     if (v === undefined) return null;
-    if (v.at === "add") return { title: "Add an endpoint", screen: "settings.ai.add", children: <EndpointForm onDone={(id) => swap({ at: "endpoint", id })} /> };
+    if (v.at === "add") return { title: "Add an endpoint", screen: "settings.ai.add", children: <EndpointForm onDone={(id) => after(v, { at: "endpoint", id })} /> };
     if (v.at === "company") {
       const company = models?.companies.find((c) => c.company === v.company);
       return {
@@ -78,22 +79,22 @@ export function Providers({ row, models }: { row: (company: BuiltIn) => ReactNod
     }
     const endpoint = endpoints.find((x) => x.id === v.id);
     if (endpoint === undefined) return null;
-    if (v.at === "edit") return { title: `Edit ${endpoint.name}`, screen: "settings.ai.edit", children: <EndpointForm saved={endpoint} noList={v.noList} onDone={back} /> };
-    if (v.at === "id") return { title: v.model, screen: "settings.ai.id", children: <AddModel endpoint={endpoint} id={v.model} onDone={() => swap({ at: "model", id: v.id, model: v.model, name: modelName({ name: v.model, id: connectionModelName(v.id, v.model) }, endpoint.models) })} /> };
+    if (v.at === "edit") return { title: `Edit ${endpoint.name}`, screen: "settings.ai.edit", children: <EndpointForm saved={endpoint} noList={v.noList} onDone={() => after(v)} /> };
+    if (v.at === "id") return { title: v.model, screen: "settings.ai.id", children: <AddModel endpoint={endpoint} id={v.model} onDone={() => after(v, { at: "model", id: v.id, model: v.model, name: modelName({ name: v.model, id: connectionModelName(v.id, v.model) }, endpoint.models) })} /> };
     if (v.at === "model") {
       return {
         title: v.name,
         screen: "settings.ai.model",
-        aside: canEdit ? <OneModel endpoint={endpoint} id={v.model} part={(model) => (<span className={e.aside}><ModelMenu endpoint={endpoint} model={model} onGone={back} /><ModelSwitch endpoint={endpoint} model={model} /></span>)} /> : undefined,
+        aside: canEdit ? <OneModel endpoint={endpoint} id={v.model} part={(model) => (<span className={e.aside}><ModelMenu endpoint={endpoint} model={model} onGone={() => after(v)} /><ModelSwitch endpoint={endpoint} model={model} /></span>)} /> : undefined,
         children: <OneModel endpoint={endpoint} id={v.model} part={(model) => <ModelPage endpoint={endpoint} model={model} canEdit={canEdit} />} />,
       };
     }
     return {
       title: endpoint.name,
       screen: "settings.ai.endpoint",
-      aside: canEdit ? <EndpointMenu endpoint={endpoint} onEdit={() => push({ at: "edit", id: endpoint.id })} onGone={() => setStack([])} /> : undefined,
+      aside: canEdit ? <EndpointMenu endpoint={endpoint} onEdit={() => push({ at: "edit", id: endpoint.id })} onGone={() => after(v)} /> : undefined,
       children: (
-        <EndpointPage key={endpoint.id} endpoint={endpoint} canEdit={canEdit} now={now} onModel={(model, name) => push({ at: "model", id: endpoint.id, model: model.id, name })} onAdd={(model) => push({ at: "id", id: endpoint.id, model })} onEdit={(noList) => push({ at: "edit", id: endpoint.id, noList })} />
+        <EndpointPage key={endpoint.id} endpoint={endpoint} canEdit={canEdit} now={now} onModel={(model, name) => push({ at: "model", id: endpoint.id, model: model.id, name })} onAdd={(model) => push({ at: "id", id: endpoint.id, model })} onEdit={(noList) => after(v, v, { at: "edit", id: endpoint.id, noList })} />
       ),
     };
   };

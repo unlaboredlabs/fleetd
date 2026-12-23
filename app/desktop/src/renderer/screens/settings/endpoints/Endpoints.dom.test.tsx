@@ -31,6 +31,9 @@ let endpoints: AiConnection[];
 let lists: Record<string, AiConnectionModel[]>;
 /** What the next add, change or test answers, when it doesn't pass. */
 let tried: AiConnectionTried | undefined;
+/** A test's answer is held back until `answered` is called. */
+let held: boolean;
+let answered: (() => void) | undefined;
 /** Claude runs on a machine's own sign-in, not on yours. */
 let machineLogin: boolean;
 /** What a switched model answers instead of taking it. */
@@ -53,6 +56,8 @@ const dom = domRoot({
     endpoints = [];
     lists = {};
     tried = undefined;
+    held = false;
+    answered = undefined;
     machineLogin = false;
     refused = undefined;
     handed = [];
@@ -128,6 +133,7 @@ const answer = (tool: string, input: unknown) => {
     case "ai_connection_models_get":
       return ok({ models: lists[i.connectionId] ?? [] });
     case "ai_connection_test":
+      if (held) return new Promise<{ ok: true; output: unknown }>((resolve) => (answered = () => resolve({ ok: true, output: tried })));
       if (tried !== undefined) return ok(tried);
       endpoints = endpoints.map((c) => {
         const { problem: _was, ...rest } = c;
@@ -651,5 +657,29 @@ it("asks for a model when testing again finds no list and none here to test with
   tried = undefined;
   await fill({ model: "acme/new", context: "128000" });
   await press("Test and save");
+  expect(handed.at(-1)).toMatchObject({ id: ACME, address: "https://acme.example/v1", model: { id: "acme/new", context: 128_000 } });
   expect(screen()).toBe("settings.ai.endpoint");
+});
+
+it("lets an answer that comes after its page was left move nothing", async () => {
+  two();
+  endpoints = endpoints.map((c) => (c.id === ACME ? { ...c, problem: { kind: "unreachable", since: AT, text: "No answer" } } : c));
+  const late = { needsModel: true, connection: now(ACME) } as const;
+  held = true;
+  tried = late;
+  await render();
+  await openRow("Acme");
+  await press("Test again");
+  await press("Back to AI & models");
+  await press("Add an endpoint");
+  await fill({ address: "https://fresh.example/v1", name: "Fresh" });
+  await act(async () => {
+    answered?.();
+    await Promise.resolve();
+  });
+  await rest();
+  expect(screen()).toBe("settings.ai.add");
+  await click(one("button[type='submit']"));
+  await rest();
+  expect(handed.at(-1)).toEqual({ address: "https://fresh.example/v1", name: "Fresh", boxes: [] });
 });

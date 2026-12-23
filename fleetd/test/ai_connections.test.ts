@@ -321,6 +321,17 @@ test("removing an endpoint a bot is pinned to: the pick goes to Auto and says wh
   expect((await k.call<AiPicksGetOutput>("ai_picks_get", PROJECT)).lost).toBeUndefined();
 });
 
+test("a saved endpoint that lists no models now takes a typed one with its address and key as they are", async () => {
+  const k = rig();
+  const { id, s } = await added(k, "Acme", {});
+  s.set = { key: KEY, kinds: ["chat"], unlisted: ["house-model"] };
+  expect(await k.call<AiConnectionSetOutput>("ai_connection_test", { connectionId: id })).toMatchObject({ needsModel: true });
+  const set = (model: string) => k.call<AiConnectionSetOutput>("ai_connection_set", { connectionId: id, name: "Acme", address: s.address, model: { id: model, context: 64_000 } });
+  expect((await set("other")).failure).toMatchObject({ at: "model" });
+  expect((await set("house-model")).connection).toMatchObject({ hasKey: true, models: [{ id: "house-model", enabled: true, context: 64_000 }] });
+  expect(connectionKey(k.machines.get("lab-a")!.home, id)).toEqual({ value: KEY, endpoint: s.address });
+});
+
 test("another key or address is tested before it is saved; a machine that joins later gets the key", async () => {
   const k = rig();
   const { id, s } = await added(k, "Acme");

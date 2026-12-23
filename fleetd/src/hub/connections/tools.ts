@@ -230,7 +230,7 @@ export function register(tools: Registry): void {
     const noKey = input.noKey === true;
     if (noKey && seals.length > 0) throw new ToolError("invalid", "An endpoint has a key or none, not both.", "Send sealed or noKey.");
 
-    if (address === c.address && seals.length === 0 && !(noKey && c.hasKey)) {
+    if (address === c.address && seals.length === 0 && !(noKey && c.hasKey) && model === undefined) {
       const next: Connection = { ...c, name, updatedAt: now(hub) };
       s.put(next, refOf(by));
       changed(hub, next, name === c.name ? `Changed the endpoint ${name}` : `Renamed the endpoint ${c.name} to ${name}`);
