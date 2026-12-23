@@ -450,6 +450,13 @@ const toolsRole = (role: SessionRole) => (role === "lead" || role === "assistant
 
 /** In a session's directory: the marks of fleetd's tools its claude started with (cli/agent_mcp/tools.ts `toolMarks`). */
 const TOOLS_FILE = "tools.json";
+/** What an agent hears first in its next turn when its worktree's packages and build output went meanwhile. */
+const OUTPUTS_GONE = "fleetd: Installed packages and build output in your worktree were removed to free disk space: install them again before running checks.";
+/** The same of a worktree made again at its place, which has neither; what a setup brings back is the agent's to see. */
+const recreatedBare = (setup: boolean) =>
+  `Installed packages and build output are gone too: install ${setup ? "whatever setup doesn't bring back" : "them again"} before running checks.`;
+/** How long until a writer still idle is looked at again for output to free (`freeWaiting`). */
+const LOOK_AGAIN_MS = 60 * 60_000;
 
 /** The session's `--mcp-config` entry for fleetd's own MCP server; none for a plain thread. */
 export function fleetdServer(fleetd: string[], role: SessionRole, sock: string, sessionId: string, local: Pick<SessionLocal, "cwd" | "branch" | "systemPrompt">) {
@@ -581,7 +588,12 @@ export class SessionService {
   #active = new Set<string>();
   #announced = new Map<string, number>();
   #spawning = new Map<string, Promise<unknown>>();
-  #removing = new Set<string>();
+  /** Worktree removals under way, by storage owner; aborted by an interrupt, as its agent goes on again (`#interrupt`). */
+  #removing = new Map<string, AbortController>();
+  /** The clean-up `freeWaiting` has under way. */
+  #freeing: { owner: string; woken: AbortController; done: Promise<unknown> } | undefined;
+  /** When `freeWaiting` last looked at a session. */
+  #looked = new Map<string, number>();
   #releasing = new Map<string, Promise<SessionOutput>>();
   #takeovers = new Map<string, string[]>();
   /** What a start's `#spec` left out of its MCP servers, for the note its `#spawn` sends ahead (../mcp_reach.ts). */
@@ -1947,6 +1959,8 @@ export class SessionService {
     const earlier = ws.type === "worktree" && ws.fromSession ? this.store.session(ws.fromSession) : undefined;
     const taken = earlier?.local.baseRef && ws.type === "worktree" && earlier.local.branch === ws.branch ? earlier : undefined;
     if (taken) {
+      const freeing = this.#stopFreeing(taken);
+      if (freeing) await freeing;
       if (this.#removing.has(scratchOwner(taken))) throw invalid(`worktree removal is in progress for ${taken.summary.sessionId}`);
       if (this.#hasSuccessor(taken, id)) throw invalid(`another session took over the working folder of ${taken.summary.sessionId}`);
       if (this.#gated(taken) && !turn) throw invalid("Bench takeover requires verification");
@@ -2195,6 +2209,8 @@ export class SessionService {
     const { startRetry, account, keyFallback, attempt, turn } = options;
     const pending = this.#benchSends.get(id);
     if (pending?.runId === runId) await pending.dispatched;
+    const freeing = this.#stopFreeing(this.store.session(id));
+    if (freeing) await freeing;
     const session = this.store.session(id);
     if (session && this.#removing.has(scratchOwner(session))) throw invalid(`session ${id} is waiting for worktree removal; retry the send after removal finishes`);
     if (session && (session.local.superseded || this.#hasSuccessor(session))) throw invalid(`session ${id} was superseded by a newer thread`);
@@ -4037,6 +4053,7 @@ exec /bin/sh "$@"
       this.storage.forget(row.local.cwd);
       this.storage.claim(row.local.cwd, "worktree", storageOwner(row));
       if (!row.local.branch && await warm.take(this.home, row.local.workspaceRoot, row.local.cwd)) note = warm.WARM_NOTE;
+      if (row.local.branch && !row.local.unsent?.includes(OUTPUTS_GONE)) note = `${note} ${recreatedBare(!!row.local.setup)}`;
       setup.record(row.local.cwd, undefined);
       if (row.local.setup) row.local.setupPending = true;
     }
@@ -4470,7 +4487,10 @@ exec /bin/sh "$@"
       }
       if (!this.store.session(id)) return { kind: "done" };
     }
-    const { retryWaits } = this.#session(id).local;
+    const session = this.#session(id);
+    // A wake for an agent whose worktree is being removed comes as an interrupt first (the hub's `stopRemoval`).
+    this.#removing.get(scratchOwner(session))?.abort(invalid(`session ${id} not removed: its agent was woken`));
+    const { retryWaits } = session.local;
     let active = this.store.runs(id).find((r) => isActive(r.status));
     const why = reason?.trim() ? reason : "interrupted";
     const cause: state.EndCause = { kind: "requested", why };
@@ -4545,6 +4565,53 @@ exec /bin/sh "$@"
     return stop;
   }
 
+  /** Before a worktree that stays loses its packages and build output: the agent hears it first thing in its next turn. */
+  #outputsGone(id: string, { local }: SessionRow): void {
+    setup.invalidate(local.cwd);
+    this.update(id, (c) => {
+      if (c.row.local.unsent?.includes(OUTPUTS_GONE)) return;
+      if (!c.row.local.unsent?.length) c.row.local.unsentRunIds = [];
+      c.row.local.unsent = [OUTPUTS_GONE, ...(c.row.local.unsent ?? [])];
+    });
+  }
+
+  /** While the disk is low (`low`, asked of each worktree), writers whose turn is over give up the packages and build
+   * output proven to be theirs, the longest idle first; unknown files, edits and scratch stay. */
+  async freeWaiting(low: (cwd: string) => boolean): Promise<void> {
+    if (this.#freeing || this.offlineBench) return;
+    const idleSince = (row: SessionRow) => row.summary.latestRun?.endedAt ?? row.summary.updatedAt;
+    const waiting = this.store.sessions().filter(({ local, summary }) =>
+      local.role === "worker" && local.branch && local.baseRef && !local.hosted && !local.superseded && summary.worktreePath === local.cwd);
+    for (const row of waiting.sort((a, b) => idleSince(a).localeCompare(idleSince(b)))) {
+      const id = row.summary.sessionId;
+      const { cwd, workspaceRoot } = row.local;
+      const owner = scratchOwner(row);
+      const busy = () => this.#removing.has(owner) || this.storage.held(storageOwner(row)) || this.#storageBusy(owner) || this.#storageBusy(id) || this.#checking(row) || this.#hasSuccessor(row);
+      if (this.#stopping) return;
+      const looked = this.#looked.get(id) ?? 0;
+      if (looked > Date.parse(idleSince(row)) && looked > this.#now() - LOOK_AGAIN_MS) continue;
+      if (!existsSync(cwd) || !low(cwd) || busy()) continue;
+      const woken = new AbortController();
+      const done = (async () => {
+        if (await this.#writerBusy(row)) return;
+        this.#looked.set(id, this.#now());
+        await protectStorage(cwd, true);
+        if (busy()) return;
+        await worktree.freeOutputs(workspaceRoot, cwd, () => this.#outputsGone(id, row), woken.signal);
+      })().catch((error) => console.info(`Storage kept ${cwd}: ${(error as Error).message}`));
+      this.#freeing = { owner, woken, done };
+      await done;
+      this.#freeing = undefined;
+    }
+  }
+
+  /** The session goes on: the clean-up `freeWaiting` has under way there stops first. */
+  #stopFreeing(row: SessionRow | undefined): Promise<unknown> | undefined {
+    if (!row || this.#freeing?.owner !== scratchOwner(row)) return undefined;
+    this.#freeing.woken.abort(new Error("its agent was woken"));
+    return this.#freeing.done;
+  }
+
   async #teardown(turn: BenchTurn) {
     const id = turn.identity.sessionId;
     if (!this.offlineBench) return turn.teardown();
@@ -4573,7 +4640,7 @@ exec /bin/sh "$@"
         if (clone.onVolume(this.home, path) && !clone.mounted(this.home)) throw invalid(`worktree volume missing for ${path}`);
         const task = taskId && attempt !== null ? { taskId, attempt, ...(parentTaskId ? { parentTaskId } : {}) } : undefined;
         const owner = new BenchTurn(this.#bench, projectId, id, runId, path, { generation, task });
-        this.#removing.add(id);
+        this.#removing.set(id, new AbortController());
         try {
           await worktree.withoutCheckoutHooks(async () => {
             const cleanup = { owner: `session:${id}`, nested: await protectStorage(path, true), invalidate: () => setup.invalidate(path) };
@@ -4597,10 +4664,11 @@ exec /bin/sh "$@"
     if (!row) throw invalid(`session ${id} not removed: cannot verify its working folder`);
     const owner = scratchOwner(row);
     if (this.#removing.has(owner)) throw invalid(`session ${id} already has a worktree removal in progress`);
-    this.#removing.add(owner);
+    const woken = new AbortController();
+    this.#removing.set(owner, woken);
     if (removeWorktree === true) this.storage.removing.add(storageOwner(row));
     try {
-      const result = await this.#stopSession(id, removeWorktree, why, superseded);
+      const result = await this.#stopSession(id, removeWorktree, why, superseded, removeWorktree === true ? woken.signal : undefined);
       if (removeWorktree === true && row.local.bench && this.#bench) {
         await this.#teardown(sessionTurn(this.#bench, row));
       }
@@ -4617,11 +4685,12 @@ exec /bin/sh "$@"
     }
   }
 
-  async #stopSession(id: string, removeWorktree: boolean | "release", why: string, superseded: boolean): Promise<SessionOutput> {
+  async #stopSession(id: string, removeWorktree: boolean | "release", why: string, superseded: boolean, woken?: AbortSignal): Promise<SessionOutput> {
     // Removal is cleanup, not cancellation. A success tells the hub never to retry, so refuse before touching setup
     // or a pending recovery wake, and check again after waiting for the agent to exit.
     const checkRemoval = () => {
       if (!removeWorktree) return;
+      woken?.throwIfAborted();
       const session = this.#session(id);
       if (this.storage.held(storageOwner(session))) throw invalid(`session ${id} is still in use`);
       if (clone.onVolume(this.home, session.local.cwd) && !clone.mounted(this.home)) throw invalid(`worktree volume missing for ${session.local.cwd}`);
@@ -4726,7 +4795,7 @@ exec /bin/sh "$@"
     }
     if (this.#live.has(id) || this.#settingUp.has(id) || this.#spawning.has(id)) throw invalid(`session ${id} is still running`);
     if (removeWorktree || !row.local.baseRef) {
-      const dropped = await this.storage.dropScratch(storageOwner(row), () => (shared ?? [id]).some(session => this.#usingScratch(session))).catch(error => {
+      const dropped = await this.storage.dropScratch(storageOwner(row), () => !!woken?.aborted || (shared ?? [id]).some(session => this.#usingScratch(session))).catch(error => {
         console.warn(`Storage kept scratch for ${id}: ${error}`);
       });
       if (dropped === false && removeWorktree) throw invalid(`session ${id} not removed: its scratch directory is still in use`);
@@ -4738,9 +4807,10 @@ exec /bin/sh "$@"
         owner: storageOwner(row),
         nested: await protectStorage(cwd, true),
         invalidate: () => {
-          setup.invalidate(cwd);
+          this.#outputsGone(id, row);
           if (row.local.setup) this.update(id, (change) => { change.row.local.setupPending = true; });
         },
+        ...(woken ? { woken } : {}),
       };
       checkRemoval();
       let deleted = false;

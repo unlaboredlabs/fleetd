@@ -32,6 +32,7 @@ import { BEHIND, Lanes } from "./lanes.ts";
 import * as next from "./next.ts";
 import * as person from "./person.ts";
 import * as landing from "./landing.ts";
+import { CI_HISTORY, type History, lastSeen, seenText, waitsFor } from "./other_ci.ts";
 import { fixYourPr, type PromptsLike, SHIPPED_PROMPTS } from "./prompts.ts";
 import { ChangeRecords, DRAFT, errorText, HEAD_STATES, isDraft, type ListFilter, parsePrUrl, TERMINAL_STATES, WAIT_BACK, WAIT_BLOCKED, WAIT_CI, WAIT_LANDING, WAIT_MERGE, WAIT_OWN_RED, WAIT_PERSON, WAIT_REBASE, WAIT_REGEN, WAIT_RULES, WAIT_SCREENS, WAIT_UNSTARTED, WAITING } from "./records.ts";
 import { conflicted, forgetRegens, REGEN_RUNNING, type Regenerate, updateWithGit } from "./regen.ts";
@@ -216,8 +217,6 @@ const RULE_HELD = "; fleetd can't satisfy this rule, and never goes around one";
 const PARENT_HELD = "; it goes again once its parent has merged and it is enqueued again";
 
 const CI_CONFIG_TTL_MS = 10 * 60_000;
-/** The default branch's commits `hasCi` looks at for CI of any provider. */
-const CI_HISTORY = 10;
 /** The error code of a task result's PR that already merged: nothing to enqueue, and nothing to tell the lead. */
 const MERGED = "merged";
 /** What `baseSinceCi` answers for a base that moved past the head since its CI, and for one it doesn't check ("Merge,
@@ -237,6 +236,9 @@ const WAIT_EXPECTED = "expected_check";
 const MERGE_RETRY_FIRST_MS = 15_000;
 const MERGE_RETRY_MAX_MS = 5 * 60_000;
 const REBASE_FIRST_WAIT_MS = 1000;
+
+/** The head the Change is at, then those it was reviewed at. */
+const prHeads = (change: Change) => [...new Set([change.headSha, ...change.reviews.map((r) => r.prHeadSha)].map((s) => s.toLowerCase()))];
 
 /** How the wait for a re-review alongside CI ended. */
 export type ReviewWait = { kind: "clean"; reviews: ChangeReview[] } | { kind: "blocked" } | { kind: "waiting" };
@@ -320,6 +322,8 @@ export class Train {
   landings = 0;
   /** Enqueues GitHub was unavailable for, by PR URL, with whether each came from a task's result. */
   private readonly unread = new Map<string, [ProjectRef, EnqueueCall, boolean]>();
+  /** Finished writers' PRs being read for the train now (`onTaskPr`, `unreadPass`). */
+  private readonly enqueuing = new Set<string>();
   private readonly mergeRefusals = new Map<string, number>();
   /** Each verdict the gate records: a train waiting on a re-review reads it at once. */
   private readonly verdicts = new Notify();
@@ -341,8 +345,8 @@ export class Train {
   readonly ciConfigs = new Map<string, [number, BaseConfig | Error]>();
   /** The workflow files at a commit (`<repo>@<sha>`), once read. */
   private readonly workflowsAt = new Map<string, [string, string][]>();
-  /** Per repo, when the train last read whether CI reported on its default branch's recent commits, and whether it did. */
-  readonly ciHistory = new Map<string, [number, boolean]>();
+  /** Per repo, what the train read of its default branch's recent commits (`history`), and since when. */
+  readonly ciHistory = new Map<string, [number, Map<string, unknown>]>();
   /** The bases a merge was refused on for a missing approval: they require one, whatever their rules read. */
   readonly approvalBases = new Set<string>();
   /** Per ready Change, GitHub's answer on its reviews: when it was read, at which head, and the answer. */
@@ -1075,7 +1079,7 @@ export class Train {
             what +=
               `. ${others.join(", ")} reported as ${one ? "a commit status" : "commit statuses"}, which the train counts once the base requires ` +
               `${one ? "it" : "them"} or the repo's .fleetd/train.json names ${one ? "it" : "them"}`;
-          }
+          } else what += `. ${await this.lastCheck(change)}`;
           break;
         }
         case "queued":
@@ -1601,9 +1605,9 @@ export class Train {
    * Whether `change`'s PR into `base` gets CI: `base` requires a check other than the train's own (or may), or its
    * `.fleetd/train.json` waits for one, a rule of it waits for a run (an organization's required workflow), a workflow
    * file of `base` or of the PR's head (`heads[0]`) runs on it (`prHasWorkflow`: one that only deploys on pushes to main
-   * doesn't), or some CI reports, a check run (not GitHub Actions')
-   * or a commit status of any provider but the train, on one of `heads` (the PR's, earlier ones too) or on one of the
-   * default branch's last `CI_HISTORY` commits (the cloud's rule too). Throws while one of those can't be read.
+   * doesn't), or another provider that reported on one of `heads` (the PR's, earlier ones too) or on one of the default
+   * branch's last `CI_HISTORY` commits isn't gone since (other_ci.ts, the cloud's rule too). Throws while one of those
+   * can't be read.
    */
   async hasCi(change: Change, base: string, heads: string[]): Promise<boolean> {
     const repo = change.repo;
@@ -1611,7 +1615,7 @@ export class Train {
     if (!ci.requiredComplete || ci.requiredChecks.some((c) => c !== TRAIN_CONTEXT)) return true;
     const settings = await repoChecks(this, repo, base);
     if (!settings || settings.fastChecks.length > 0) return true;
-    return ci.gates?.ruled === true || (await this.runsWorkflow(change, base, heads[0]!, ci)) || (await this.otherCi(repo, heads));
+    return ci.gates?.ruled === true || (await this.runsWorkflow(change, base, heads[0]!, ci)) || (await waitsFor(this.history(change, heads), this.nowMs())) !== undefined;
   }
 
   /** Whether a workflow file of `base` or of the PR's head `sha` that isn't switched off runs on the Change's PR (`prHasWorkflow`). */
@@ -1679,29 +1683,45 @@ export class Train {
       // Each PR merged into its branch is a push of its own: its head comes with the last one's files.
       const reads = { paths: () => files(members), pushed: () => files([last]), acts: async () => new Set(["opened"]) };
       if (await prHasWorkflow(copies, { base, head: branch }, reads)) return !cut;
-      return await this.otherCi(first.repo, [first.headSha, ...first.reviews.map((r) => r.prHeadSha)]);
+      return (await waitsFor(this.history(first, prHeads(first)), this.nowMs())) !== undefined;
     } catch {
       return true;
     }
   }
 
-  /** Whether CI other than workflow files reports on one of `heads` or of the default branch's last `CI_HISTORY` commits. */
-  private async otherCi(repo: string, heads: string[]): Promise<boolean> {
-    for (const head of heads) if (await this.reported(repo, head)) return true;
-    const known = this.ciHistory.get(repo);
-    if (known && this.nowMs() - known[0] < CI_CONFIG_TTL_MS) return known[1];
-    const main = await hostApi(this, repo).defaultBranch(repo);
-    let seen = false;
-    for (const sha of await hostApi(this, repo).recentCommits(repo, main, CI_HISTORY)) if ((seen = await this.reported(repo, sha))) break;
-    this.ciHistory.set(repo, [this.nowMs(), seen]);
-    return seen;
+  /** What other_ci.ts reads of the Change's repo: `heads`, its PR's, and the default branch's commits, kept `CI_CONFIG_TTL_MS`. */
+  private history(change: Change, heads: string[]): History {
+    const repo = change.repo;
+    const api = hostApi(this, repo);
+    let main: string[] = [];
+    const kept = async <T>(what: string, read: () => Promise<T>): Promise<T> => {
+      let known = this.ciHistory.get(repo);
+      if (!known || this.nowMs() - known[0] >= CI_CONFIG_TTL_MS) this.ciHistory.set(repo, (known = [this.nowMs(), new Map()]));
+      if (!known[1].has(what)) known[1].set(what, await read());
+      return known[1].get(what) as T;
+    };
+    const checksOf = async (sha: string) => ({ runs: await api.checkRuns(repo, sha), statuses: await api.statuses(repo, sha) });
+    return {
+      heads,
+      main: async () => (main = await kept("commits", async () => api.recentCommits(repo, await api.defaultBranch(repo), CI_HISTORY))),
+      checks: (sha) => (main.includes(sha) ? kept(`checks ${sha}`, () => checksOf(sha)) : checksOf(sha)),
+      pushed: async (sha, onMain) => {
+        if (onMain) return await kept(`push ${sha}`, async () => (await api.headPush(repo, await api.defaultBranch(repo), sha))?.at);
+        const { head } = await api.pull(repo, change.prNumber);
+        // A fork's pushes are its own repo's: not told here.
+        return head.repo?.full_name?.toLowerCase() === repo.toLowerCase() ? (await api.headPush(repo, head.ref, sha))?.at : undefined;
+      },
+    };
   }
 
-  /** Whether CI of any provider but the train reported on `sha`: a check run or a commit status. */
-  private async reported(repo: string, sha: string): Promise<boolean> {
-    // An Actions run is a workflow's, which `hasCi` reads from the files, or GitHub's own (Pages, Dependabot): not CI here.
-    if ((await hostApi(this, repo).checkRuns(repo, sha)).some((r) => r.name !== TRAIN_CONTEXT && r.app?.slug !== "github-actions")) return true;
-    return (await hostApi(this, repo).statuses(repo, sha)).some((s) => s.context !== TRAIN_CONTEXT);
+  /** What a note about the Change's silent head says of the check it waits for. */
+  private async lastCheck(change: Change): Promise<string> {
+    try {
+      const wanted = await this.namedChecks(change.repo, (await hostApi(this, change.repo).pull(change.repo, change.prNumber)).base.ref);
+      return seenText(await lastSeen(this.history(change, prHeads(change)), this.nowMs(), wanted), wanted);
+    } catch {
+      return "Its earlier checks couldn't be read";
+    }
   }
 
   /**
@@ -1714,7 +1734,7 @@ export class Train {
    */
   async withoutCi(change: Change, base: string, fresh = false): Promise<boolean> {
     const repo = change.repo;
-    const heads = [...new Set([change.headSha, ...change.reviews.map((r) => r.prHeadSha)].map((s) => s.toLowerCase()))];
+    const heads = prHeads(change);
     try {
       if (await this.hasCi(change, base, heads)) return false;
       if (!fresh) return true;
@@ -2551,7 +2571,7 @@ export class Train {
       this.warnHourly([`train: checks of ${changeId} not read`], ghMessage(error), `train: checks of ${changeId} not read: ${ghMessage(error)}`);
       return false;
     }
-    await this.missingChecks(live, "no check, commit status or workflow run appeared");
+    await this.missingChecks(live, `no check, commit status or workflow run appeared. ${await this.lastCheck(live)}`);
     return true;
   }
 
@@ -2681,6 +2701,7 @@ export class Train {
   private async unreadPass(repo: string): Promise<void> {
     const mine = [...this.unread].filter(([url]) => this.parsePr(url)?.repo.toLowerCase() === repo.toLowerCase());
     for (const [prUrl, [projectRef, input, result]] of mine) {
+      this.enqueuing.add(prUrl);
       this.unread.delete(prUrl);
       try {
         const change = await this.enqueueFrom(projectRef, input, result);
@@ -2689,6 +2710,8 @@ export class Train {
         const e = error as TrainError;
         if (e.code === "unavailable" || e.code === MERGED) continue;
         await this.wakeLead(projectRef, prRefused(prUrl, input.taskId ?? "the lead", e.message, e.fix), input.workstreamId ?? (input.taskId ? this.host.task(input.taskId)?.workstreamId : undefined));
+      } finally {
+        this.enqueuing.delete(prUrl);
       }
     }
   }
@@ -3394,16 +3417,37 @@ export class Train {
   async onTaskPr(taskId: string): Promise<void> {
     const task = this.host.task(taskId);
     if (!task || task.kind !== "write") return;
+    if (task.prUrl === undefined) return this.writerOpenedPr(task.projectRef);
+    const key = this.prKey(task.prUrl);
+    this.enqueuing.add(key);
+    try {
+      await this.enqueueFinished(task, task.prUrl);
+    } finally {
+      this.enqueuing.delete(key);
+    }
+  }
+
+  /** The PR's URL as the train keys it (`unread`, a Change): its repo lowercased, however it was reported. */
+  private prKey(prUrl: string): string {
+    return next.upstreams([prUrl])[0] ?? prUrl;
+  }
+
+  /** Whether the PR is still being read for the train: it has no Change here yet. */
+  entering(prUrl: string): boolean {
+    const key = this.prKey(prUrl);
+    return this.enqueuing.has(key) || this.unread.has(key);
+  }
+
+  private async enqueueFinished(task: NonNullable<ReturnType<TrainHost["task"]>>, prUrl: string): Promise<void> {
     await this.writerOpenedPr(task.projectRef);
-    const prUrl = task.prUrl;
-    if (prUrl === undefined || !this.parsePr(prUrl)) return;
+    if (!this.parsePr(prUrl)) return;
     try {
       await this.enqueueTaskPr(task.projectRef, { taskId: task.taskId, prUrl });
     } catch (error) {
       const e = error as TrainError;
       if (e.code === MERGED) return;
       // Kept for the train's next pass (`unread`): no refusal.
-      if (e.code === "unavailable" && this.unread.has(prUrl)) {
+      if (e.code === "unavailable" && this.unread.has(this.prKey(prUrl))) {
         console.info(`train: ${prUrl} of ${task.taskId} is read on a later pass: ${e.message}`);
         return;
       }

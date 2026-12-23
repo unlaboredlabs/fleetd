@@ -116,7 +116,8 @@ until it targets the default branch. For a stack, the train retargets each PR on
 
 Conflicts and red CI go back to the agent that wrote the PR. A pushed fix goes back in line by itself.
 
-A PR no CI runs on (no check is required, and no workflow starts on it) merges on review alone.
+A PR no CI runs on (no check is required, no workflow starts on it, and no
+[other provider](/docs/merge-train-ci) still reports) merges on review alone.
 
 ## Review {#review}
 

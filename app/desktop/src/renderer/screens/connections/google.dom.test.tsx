@@ -188,7 +188,7 @@ const type = async (input: HTMLInputElement, text: string) => {
 it("opens Google only from the step that says what bots get and who the connection runs through", async () => {
   await render();
   expect(row().textContent).toContain("Gmail, Calendar, Drive, Docs, Sheets");
-  await click(button("Connect", row()));
+  await click(button("Connect Google", row()));
   const text = document.querySelector("[data-screen='connections.google']")?.textContent ?? "";
   expect(text).toContain("Connect Google");
   expect(text).toContain("Your bots will be able to use your Gmail, Calendar, Drive, Docs and Sheets.");
@@ -213,7 +213,7 @@ it.each([
   team = [google(oauth)];
   await render();
   const before = row().textContent;
-  await click(button("signedInAt" in oauth ? "Reconnect" : "Connect", row()));
+  await click(button("signedInAt" in oauth ? "Reconnect" : "Connect Google", row()));
   team = [google({ ...oauth, signingIn: true })];
   await click(button("Continue to Google"));
   expect(step()).toBe("waiting");
@@ -237,11 +237,11 @@ it("goes back to the list on Cancel, the arrow and Esc, on Google's own button, 
     },
   ];
   for (const go of leave) {
-    await click(button("Connect", row()));
+    await click(button("Connect Google", row()));
     expect(step()).toBe("connect");
     await go();
     expect(document.querySelector("[data-screen='connections']")).not.toBeNull();
-    expect(document.activeElement).toBe(button("Connect", row()));
+    expect(document.activeElement).toBe(button("Connect Google", row()));
   }
   expect(closed).toBe(0);
   expect(opened).toEqual([]);
@@ -250,7 +250,7 @@ it("goes back to the list on Cancel, the arrow and Esc, on Google's own button, 
 it("asks a self-hosted workspace for its key first, says when it's refused, then shows the connect step", async () => {
   needsKey = true;
   await render();
-  await click(button("Connect", row()));
+  await click(button("Connect Google", row()));
   expect(step()).toBe("key");
   const field = document.querySelector<HTMLInputElement>("input[aria-label='Composio API key']");
   if (field === null) throw new Error("no key field");
@@ -269,7 +269,7 @@ it("asks a self-hosted workspace for its key first, says when it's refused, then
 it("tells a member that an owner or admin adds the key", async () => {
   [needsKey, admin] = [true, false];
   await render();
-  await click(button("Connect", row()));
+  await click(button("Connect Google", row()));
   expect(document.querySelector("input[aria-label='Composio API key']")).toBeNull();
   expect(document.querySelector("[data-google]")?.textContent).toContain("An owner or admin");
 });
@@ -307,7 +307,8 @@ it("says on the row whose account it is, which apps weren't allowed, and when it
   team = [google(signedIn)];
   await render();
   expect(row().textContent).toContain("sam@example.com");
-  expect(row().textContent).toContain("Connected");
+  // One that works says nothing more: its switch is on.
+  expect(row().querySelector('[role="switch"]')?.getAttribute("aria-checked")).toBe("true");
   act(() => root.unmount());
 
   root = createRoot(host);
@@ -386,7 +387,7 @@ it("names the row it signs in again while no account can be added, and offers no
 it("asks for a first account with neither a name nor an addition while none can be added", async () => {
   several = false;
   await render();
-  await click(button("Connect", row()));
+  await click(button("Connect Google", row()));
   await click(button("Continue to Google"));
   expect(connectInput).not.toHaveProperty("server");
   expect(connectInput).not.toHaveProperty("add");
@@ -453,7 +454,7 @@ it("shows no row for an account added and never signed in while another is there
   root = createRoot(host);
   team = [google({ status: "signed_out" }, { name: "google-2" })];
   await render();
-  expect(button("Connect", row())).toBeDefined();
+  expect(button("Connect Google", row())).toBeDefined();
 });
 
 it("names the address when it disconnects one of two", async () => {
