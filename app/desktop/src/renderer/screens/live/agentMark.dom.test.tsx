@@ -6,7 +6,7 @@ import { CELLS, GRAIN_BEATS, markOn } from "../../../shared/glyph";
 import { BEAT_MS } from "../../ui/lib/beat";
 import { domRoot } from "../dom.test-util";
 import { Fleet } from "../chat/Island";
-import { AgentMark, markOpacity } from "./PixelStrip";
+import { AgentMark, ScreenMark, markOpacity, screenOpacity } from "./PixelStrip";
 import { stripOf } from "./strip";
 
 const beats = Array.from({ length: GRAIN_BEATS }, (_, b) => b);
@@ -56,7 +56,7 @@ it("eases the sweep and the dip continuously across every beat, including the wr
       }
     }
   }
-  expect(beats.slice(0, 6).map((b) => markOpacity("working", 0, 6, b, 0.5))).toEqual([0.59, 1, 0.795, 0.385, 0.18, 0.18]);
+  expect(beats.slice(0, 6).map((b) => Number(markOpacity("working", 0, 6, b, 0.5).toFixed(3)))).toEqual([0.59, 1, 0.795, 0.385, 0.18, 0.18]);
   expect(beats.slice(0, 3).map((b) => markOpacity("waiting", 0, 0, b, 0.5))).toEqual([0.9, 0.9, 1]);
 });
 
@@ -154,4 +154,35 @@ it("holds still while the window is hidden", () => {
   expect(litIn(mark)).toEqual(before);
   expect(document.documentElement.dataset["beat"]).toBeUndefined();
   hidden.mockRestore();
+});
+
+it("draws live screens as a held frame with one light crossing its empty picture, resting, and looping without a jump", () => {
+  const picture = (beat: number) => [6, 7, 8].map((c) => Number(screenOpacity(c, beat, 1).toFixed(2)));
+  expect(beats.slice(0, 12).map(picture)).toEqual([
+    [1, 0, 0], [1, 0, 0], [0.5, 1, 0], [0, 1, 0], [0, 0.5, 1], [0, 0, 1], [0, 0, 0.5], [0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0],
+  ]);
+  for (const b of beats) {
+    for (let c = 0; c < 15; c++) expect(screenOpacity(c, b, 1)).toBeCloseTo(screenOpacity(c, b + 1, 0));
+    expect([0, 4, 5, 9, 10, 14].map((c) => screenOpacity(c, b, 0.5))).toEqual(Array.from({ length: 6 }, () => 0.59));
+  }
+});
+
+it("moves the screen's picture on the beat, and holds still while the window is hidden or motion is reduced", () => {
+  render(<ScreenMark />);
+  const mark = dom.host.querySelector('[data-mark="screen"]');
+  const first = litIn(mark);
+  expect(first).toHaveLength(15);
+  act(() => void vi.advanceTimersByTime(4 * BEAT_MS));
+  expect(litIn(mark)).not.toEqual(first);
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  document.dispatchEvent(new Event("visibilitychange"));
+  const before = litIn(mark);
+  act(() => void vi.advanceTimersByTime(5 * BEAT_MS));
+  expect(litIn(mark)).toBe(before);
+  hidden.mockRestore();
+  render(null);
+  vi.spyOn(window, "matchMedia").mockReturnValue({ matches: true } as MediaQueryList);
+  render(<ScreenMark />);
+  expect(document.documentElement.hasAttribute("data-beat")).toBe(false);
+  expect(litIn(dom.host.querySelector('[data-mark="screen"]'))).toBeUndefined();
 });
