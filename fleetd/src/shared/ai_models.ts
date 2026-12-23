@@ -10,6 +10,7 @@
 // workspace's, and Auto resolves to the strongest enabled model of a connected company that Claude hasn't refused, at
 // Standard.
 import type { AiCompany, AiModel, AiModelRef, AiPick, AiPickPart, Effort } from "./contracts.ts";
+import { connectionCompany, connectionModel, isConnectionModel } from "./connections.ts";
 import { effortsOf, nearestBelow } from "./efforts.ts";
 
 /** How strong a model is for the lead's guide: strongest, strong, fast or fastest. */
@@ -180,8 +181,9 @@ export function usedBy(picks: readonly PickUse[]): Map<string, string[]> {
 /** The level a pinned model starts at: high, or the nearest below it the model takes. */
 export const defaultEffortOf = (model: string): Effort => nearestBelow(effortsOf(model), "high");
 
-/** How strong a model is: fleetd's own word, else its family's; one fleetd can't place counts as strong. */
-export const tierOf = (model: string): Tier => FALLBACK.find((e) => e.id === model)?.tier ?? familyOf(bareId(model))?.tier ?? "strong";
+/** How strong a model is: fleetd's own word, else its family's; one fleetd can't place counts as strong, as does each
+ * on an added endpoint: nothing is guessed from its name. */
+export const tierOf = (model: string): Tier => isConnectionModel(model) ? "strong" : FALLBACK.find((e) => e.id === model)?.tier ?? familyOf(bareId(model))?.tier ?? "strong";
 
 /**
  * The speeds `model` offers beside Standard, as fleetd knows them: none for a model fleetd doesn't list by name (an ID
@@ -201,19 +203,23 @@ const RUNNER = /^(antigravity|openai|xai)\//u;
  * kept whole wherever it is called.
  */
 export function routeOf(model: string): string | undefined {
-  if (RUNNER.test(model)) return undefined;
+  if (RUNNER.test(model) || isConnectionModel(model)) return undefined;
   const at = model.lastIndexOf("/");
   return at <= 0 ? undefined : model.slice(0, at);
 }
 
-/** A model's id without its runner's prefix (`antigravity/`, `openai/`) or its routing prefix (`cyber/`). */
-const bareId = (model: string): string => (RUNNER.test(model) ? model.replace(RUNNER, "") : model.slice(model.lastIndexOf("/") + 1));
+/** A model's id without its runner's prefix (`antigravity/`, `openai/`) or its routing prefix (`cyber/`); on an added
+ * endpoint, the endpoint's own. */
+const bareId = (model: string): string => connectionModel(model)?.model ?? (RUNNER.test(model) ? model.replace(RUNNER, "") : model.slice(model.lastIndexOf("/") + 1));
 
 /**
  * Which company runs `model`: Antigravity's Gemini models (or one it names), OpenAI's through Codex, else Claude. Behind
- * a routing prefix, by the ID after its last `/`: `cyber/claude-mythos-5-2` is Claude's.
+ * a routing prefix, by the ID after its last `/`: `cyber/claude-mythos-5-2` is Claude's. A model on an added endpoint
+ * is that endpoint's, whatever its ID says (`@k3f9x2ab/openai/gpt-7` is `@k3f9x2ab`'s).
  */
 export function companyOf(model: string): AiCompany {
+  const on = connectionModel(model);
+  if (on !== undefined) return connectionCompany(on.connectionId);
   if (model.startsWith("antigravity/")) return "google";
   if (model.startsWith("xai/")) return "xai";
   if (model.startsWith("openai/")) return "openai";
@@ -234,6 +240,9 @@ const cap = (w: string) => (w === "" ? w : `${w[0]!.toUpperCase()}${w.slice(1)}`
  * "cyber/claude-mythos-5-2" → "cyber/Mythos 5.2".
  */
 export function nameOf(model: string): string {
+  // An added endpoint's model has a name only where its list gives one (`AiModel.name`): elsewhere its own ID.
+  const on = connectionModel(model);
+  if (on !== undefined) return on.model;
   // A runner's prefix never shows; a routing prefix after it does: `openai/cyber/gpt-7` is "cyber/GPT-7".
   const id = model.replace(RUNNER, "");
   const route = routeOf(id);
@@ -277,8 +286,9 @@ const ENDPOINT_NAME: Record<AiCompany, string> = {
   xai: "Grok Build",
 };
 
-/** Who serves `model`, as a card names them when it can't be reached: "Claude", "Gemini" or "OpenAI". */
-export const endpointNameOf = (model: string): string => ENDPOINT_NAME[companyOf(model)] ?? "Claude";
+/** Who serves `model`, as a card names them when it can't be reached: "Claude", "Gemini" or "OpenAI"; for one on an
+ * added endpoint, "the endpoint" where the caller hasn't its name. */
+export const endpointNameOf = (model: string): string => ENDPOINT_NAME[companyOf(model)] ?? (isConnectionModel(model) ? "the endpoint" : "Claude");
 
 /**
  * Whether `served` (the model IDs a provider or proxy's `/models` endpoint listed) serves `model`.
@@ -340,6 +350,7 @@ export const modelKey = (id: string, speed?: Speed | boolean): string => {
 
 /** A picker's key back to its model and speed; an id with no known speed after its `+` is all model. */
 export function fromModelKey(key: string): { model: string; speed?: Speed } {
+  if (isConnectionModel(key)) return { model: key };
   const at = key.lastIndexOf("+");
   const speed = key.slice(at + 1);
   return at > 0 && (SPEEDS as readonly string[]).includes(speed) ? { model: key.slice(0, at), speed: speed as Speed } : { model: key };
@@ -630,8 +641,9 @@ export type RunsOn = { model: string; fast: boolean; ultrafast?: boolean; effort
 
 export function capacityAlternatives(current: Pick<RunsOn, "model" | "effort">, other: RunsOn, models: readonly AiModel[]): RunsOn[] {
   const company = companyOf(current.model);
-  if (company === "xai") return [];
-  const available = models.filter(model => model.company !== "xai" && model.id !== current.model && !model.fast && !model.off && model.refused === undefined && model.efforts.includes(current.effort));
+  // An added endpoint at its limit waits for it, and none is moved to for another's: only a person's pick runs on one.
+  if (company === "xai" || isConnectionModel(current.model)) return [];
+  const available = models.filter(model => model.connection === undefined && model.company !== "xai" && model.id !== current.model && !model.fast && !model.off && model.refused === undefined && model.efforts.includes(current.effort));
   const alternatives = available
     .filter(model => model.id !== other.model && model.company !== company)
     .sort((left, right) => TIER_RANK[tierOf(left.id)] - TIER_RANK[tierOf(right.id)])
@@ -665,7 +677,9 @@ export const resolvePick = (bot: AiPick | undefined, workspace: AiPick | undefin
  * first connected company (Claude, then Google, then OpenAI) that Claude hasn't refused, never a fast mode, at its
  * default level: Opus 5.6 on Claude, GPT-6.3 Astra on OpenAI, never the older GPT-6.2 Sol. A company with no top model
  * on: its first model on. None on of a connected company: the newest top model of any, as before there were switches.
- * Nothing connected or everything refused: Opus 5.6, which a machine's own Claude login runs.
+ * Nothing connected or everything refused: Opus 5.6, which a machine's own Claude login runs. `endpoints`, the models
+ * of added endpoints a person switched on, come after every connected company's: the first of them runs where nothing
+ * else is on.
  */
 export function autoModel(
   companies: readonly AiCompany[],
@@ -673,9 +687,12 @@ export function autoModel(
   served?: ServedModels,
   enabled?: ReadonlySet<string>,
   custom: readonly string[] = [],
+  endpoints: readonly AiModel[] = [],
 ): RunsOn {
   const all = catalogs(companies, served, custom).filter((m) => !refused.has(m.id));
   const on = all.filter((m) => enabled === undefined || enabled.has(modelKey(m.id)));
+  const own = on.length > 0 ? undefined : endpoints.find((m) => m.refused === undefined);
+  if (own !== undefined) return { model: own.id, fast: false, effort: own.defaultEffort };
   const pool = on.length > 0 ? on : all;
   const first = pool[0];
   if (first === undefined) return { model: "claude-opus-5-6", fast: false, effort: "high" };
@@ -712,7 +729,9 @@ export function autoGuide(models: readonly AiModel[]): string {
   return models
     .filter((m) => m.fast !== true && m.refused === undefined)
     .map((m) => {
-      return `- \`${m.id}\` (${m.name}): ${TIER_WORDS[tierOf(m.id)]}. Reasoning: ${m.efforts.join(", ")}.`;
+      // Nothing is known of how strong an added endpoint's model is, so its line says only what runs it.
+      const about = m.connection === undefined ? TIER_WORDS[tierOf(m.id)] : `on the endpoint ${m.connection.name}, which a person added`;
+      return `- \`${m.id}\` (${m.name}): ${about}. ${m.efforts.length > 0 ? `Reasoning: ${m.efforts.join(", ")}.` : "It takes no reasoning level: leave `reasoning` out."}`;
     })
     .join("\n");
 }
