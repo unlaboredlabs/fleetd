@@ -1,7 +1,7 @@
 // Words and figures for the time inspector: durations read like the CLI's, and every figure that is a bound, a
 // split or an approximation says so (spec §2f) with the same mark everywhere.
 import { webHostOf } from "../../../shared/gitHost.ts";
-import { KIND_CATEGORY, SPAN_KINDS, type AgentRole, type Category, type Coverage, type Gap, type Span, type SpanKind } from "./types.ts";
+import { KIND_CATEGORY, type AgentRole, type Coverage, type Gap, type Span, type SpanKind } from "./types.ts";
 import { ROLE_WORD } from "../../ui/primitives/roles.ts";
 import { queuedWords } from "../live/waits.ts";
 import type { ProfileName } from "../../../shared/contracts";
@@ -151,19 +151,6 @@ export const delta = (before: number, now: number): string => {
   return p > 0 ? `▲ ${p}%` : `▼ ${-p}%`;
 };
 
-export const CAT_LABEL: Record<Category, string> = {
-  model: "model",
-  tools: "tools",
-  machine: "machine",
-  queue: "queue",
-  human: "you",
-  pipeline: "CI · review · merge",
-  idle: "idle",
-};
-
-/** The categories in the order the breakdown and the legend list them. */
-export const SHOWN: readonly Category[] = ["model", "tools", "pipeline", "queue", "human", "machine"];
-
 export const KIND_WORD: Record<SpanKind, string> = {
   run: "run",
   "model.message": "model message",
@@ -186,7 +173,7 @@ export const KIND_WORD: Record<SpanKind, string> = {
   "wait.offline": "machine offline",
   // The hub files every queue wait it has no more specific kind for here (a full machine, but also a node update, a
   // sign-in, a stop still in progress), so the word stays general and the span's reason says which.
-  "queue.slot": "waiting to start",
+  "queue.slot": "queued",
   "queue.lease": "waiting on another agent",
   "queue.usage": "usage limit",
   "queue.offline": "machine offline",
@@ -285,6 +272,10 @@ export const waitWords = (span: Span): string | undefined => {
  */
 export const listedMs = (span: Span, asOfMs: number): number => (span.endMs ?? Math.max(asOfMs, span.startMs)) - span.startMs;
 
+/** A tool call's own time when it is less than the whole call: the rest overlapped other steps, which count it instead. */
+export const ownMs = (span: Span): number | undefined =>
+  span.cat === "tools" && span.exclMs !== undefined && span.endMs !== undefined && span.exclMs < span.endMs - span.startMs ? span.exclMs : undefined;
+
 /** Whether the title is machine text (a command, path or check name) and so set in mono. */
 export const titleIsMachineText = (span: Span): boolean =>
   span.extra?.check !== undefined || (span.label !== undefined && span.label !== "");
@@ -370,13 +361,4 @@ export const missingSentence = (m: Missing, c: Coverage): string | undefined => 
   if (m.detailSince !== undefined) reasons.push(`detail since ${m.detailSince}; totals before that come from daily roll-ups`);
   return reasons.join("; ");
 };
-
-/** Envelopes hold their children's time, not their own. */
-const ENVELOPES: readonly SpanKind[] = ["run", "model.message", "tools.parallel"];
-
-/**
- * The kinds whose spans make up a category, as a breakdown row links them: every kind of it but the envelopes, so
- * pipeline includes each CI check even though checks carry no exclusive time of their own.
- */
-export const categoryKinds = (cat: Category): SpanKind[] => SPAN_KINDS.filter((k) => KIND_CATEGORY[k] === cat && !ENVELOPES.includes(k));
 
