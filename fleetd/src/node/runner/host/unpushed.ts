@@ -12,8 +12,6 @@ import { SESSION_MARKER, sweep } from "./reaper.ts";
 
 /** Environment marker set by SessionService for every writer worktree session (including custom branch prefixes). */
 export const WRITER_ENV = "FLEETD_WRITER";
-/** At most this many immediate "push first" resumes on the exact same HEAD without progress. */
-export const MAX_UNPUSHED_RESUMES = 2;
 /** Overall cap on automatic unpushed/check wakes per session-host lifetime, so a broken push never loops forever. */
 export const MAX_UNPUSHED_SESSION = 6;
 /** Per-git-command timeout: every check here is local and offline, normally a few milliseconds. */
