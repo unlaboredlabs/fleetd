@@ -21,7 +21,7 @@ import { applyConnectionKey, connectionKey, testConnection } from "../src/node/a
 import { loadOrCreateBoxKey, type NodeBoxKey } from "../src/node/identity.ts";
 import type { AiConnectionAddOutput, AiConnectionModelsGetOutput, AiConnectionSetOutput, AiConnectionsGetOutput, AiPicksGetOutput, HubEvent } from "../src/shared/contracts.ts";
 import { connectionCompany } from "../src/shared/connections.ts";
-import { CAP_CONNECTIONS } from "../src/shared/node_link.ts";
+import { CAP_CONNECTIONS, CAP_OPENCODE } from "../src/shared/node_link.ts";
 import { seal } from "../src/shared/sealed_box.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
 import { LISTED, standIn, type StandIn, type StandInSet } from "./stand_in_endpoint.ts";
@@ -38,7 +38,7 @@ const KIMI = "moonshotai/kimi-k3";
 const GPT = "openai/gpt-7";
 const MACHINES = ["lab-a", "lab-b"];
 
-type Machine = { home: string; box: NodeBoxKey; up: boolean };
+type Machine = { home: string; box: NodeBoxKey; up: boolean; runs: boolean };
 
 /** What a machine does with an endpoint's key and its test. */
 async function answer(m: Machine, call: Record<string, any>): Promise<Record<string, unknown>> {
@@ -69,14 +69,14 @@ function rig() {
     const home = join(t.home, id);
     mkdirSync(home);
     const box = loadOrCreateBoxKey(home);
-    machines.set(id, { home, box, up: true });
+    machines.set(id, { home, box, up: true, runs: true });
     store(t.hub).machineUpsert({ machineId: id, name: id, nodeVersion: "1", status: "online", lastSeenAt: "2026-11-08T10:00:00.000Z", boxPubKey: box.publicKey() } as never);
   }
   const calls: Record<string, any>[] = [];
   t.hub.area("node_port", () =>
     fakeNodePort({
       linkId: (m) => (machines.get(m)?.up ? "L-1" : undefined),
-      can: (_m, cap) => cap === CAP_CONNECTIONS,
+      can: (m, cap) => cap === CAP_CONNECTIONS || (cap === CAP_OPENCODE && machines.get(m)?.runs === true),
       async request(m, frame) {
         const call = frame.call as Record<string, any>;
         calls.push({ machine: m, ...call });
@@ -287,7 +287,12 @@ test("another key or address is tested before it is saved; a machine that joins 
   expect(renamed.connection!.name).toBe("Acme two");
   const asked = s.asked.length;
   const moved = k.endpoint({ key: KEY, kinds: ["messages"], models: LISTED });
-  const at = await k.call<AiConnectionSetOutput>("ai_connection_set", { connectionId: id, address: moved.address });
+  // The saved key goes to no other host: it is typed again for one.
+  const kept = await k.call<AiConnectionSetOutput>("ai_connection_set", { connectionId: id, address: moved.address });
+  expect(kept).toMatchObject({ connection: { address: s.address }, failure: { at: "key", text: `Type the key for ${new URL(moved.address).host}: the saved one goes only to ${new URL(s.address).host}` } });
+  expect(moved.asked).toEqual([]);
+  expect(connectionKey(k.machines.get("lab-a")!.home, id)).toEqual({ value: KEY, endpoint: s.address });
+  const at = await k.call<AiConnectionSetOutput>("ai_connection_set", { connectionId: id, address: moved.address, sealed: k.sealed(KEY) });
   expect(at.connection).toMatchObject({ address: moved.address, kinds: ["messages"], hasKey: true, models: [{ id: KIMI, enabled: true }] });
   expect(s.asked.length).toBe(asked);
   expect(connectionKey(k.machines.get("lab-b")!.home, id)).toEqual({ value: KEY, endpoint: moved.address });
@@ -327,6 +332,41 @@ test("Auto takes an added model only once it is switched on, and the lead's list
   const text = JSON.stringify(leadModels(k.hub, PROJECT));
   expect(text).toContain(ref(KIMI));
   expect(text).toContain("Acme");
+});
+
+test("an added model is offered only where a machine online can run it", async () => {
+  const k = rig();
+  for (const m of k.machines.values()) m.runs = false;
+  const { id, ref } = await added(k, "Acme", {});
+  const on = await k.call<{ next?: string }>("ai_connection_model_set", { connectionId: id, id: KIMI, enabled: true });
+  expect(on.next).toContain("once fleetd on a machine can run it");
+  const offers = async () => (await k.call<AiPicksGetOutput>("ai_picks_get", {})).models.some((m) => m.id === ref(KIMI));
+  const pick = () => k.call("ai_picks_set", { part: "agents", pick: { model: ref(KIMI), reasoning: "high" } });
+  expect(await offers()).toBe(false);
+  expect(JSON.stringify(leadModels(k.hub, PROJECT))).not.toContain(ref(KIMI));
+  await expect(pick()).rejects.toThrow("no machine online can run it yet");
+  expect(() => spawnProfile(k.hub, PROJECT, { kind: "write", model: ref(KIMI) })).toThrow("no machine online can run it yet");
+  k.machines.get("lab-b")!.runs = true;
+  expect(await offers()).toBe(true);
+  await pick();
+});
+
+test("the built-in providers' switch refuses an endpoint's model", async () => {
+  const k = rig();
+  const { ref } = await added(k, "Acme");
+  await expect(k.call("ai_model_set", { model: ref(KIMI), enabled: false })).rejects.toThrow("switched on its endpoint");
+  expect(k.hub.db.conn.query("SELECT count(*) AS n FROM ai_models").get()).toEqual({ n: 0 });
+});
+
+test("a model the endpoint no longer lists can be removed, whatever a person set on it", async () => {
+  const k = rig();
+  const { id, s } = await added(k, "Acme", { [GPT]: 64_000 });
+  s.set.models = LISTED.slice(0, 1);
+  await k.call("ai_connection_test", { connectionId: id });
+  expect((await k.get()).connections[0]!.models).toMatchObject([{ id: GPT, gone: true }]);
+  await k.call("ai_connection_model_remove", { connectionId: id, id: GPT });
+  await k.call("ai_connection_test", { connectionId: id });
+  expect((await k.get()).connections[0]!.models).toEqual([]);
 });
 
 test("a run's end is kept on its endpoint's own row, and the next good one clears it", async () => {

@@ -62,7 +62,7 @@ function parsed(text: string): unknown {
 
 /** Whether `body` is an answer of `kind`, so a gateway's "ok" page or an error sent as 200 isn't taken for one. */
 function answers(kind: Kind, body: Record<string, unknown> | undefined): boolean {
-  if (body === undefined) return false;
+  if (body === undefined || record(body.error) !== undefined || body.status === "failed") return false;
   if (kind === "chat") return Array.isArray(body.choices) && body.choices.length > 0;
   if (kind === "responses") return body.object === "response" || Array.isArray(body.output);
   return body.type === "message" && Array.isArray(body.content);
@@ -146,7 +146,10 @@ export async function probeConnection(ask: Ask, input: { address: string; key?: 
   if (listed.status < 300 && body === undefined && /^\s*</u.test(listed.text)) return failure("answer");
   const models = listed.status < 300 ? listedModels(body) : [];
   const tries = model !== undefined ? [model] : candidates(models);
-  if (tries.length === 0) return models.length === 0 ? { needsModel: true } : failure("model", models[0]!.id);
+  if (tries.length === 0) {
+    if (models.length === 0) return { needsModel: true };
+    return { failure: { at: "model", why: "model", text: `No model ${host} lists can run an agent: that takes tools and a context of at least ${CONTEXT_MIN.toLocaleString("en-US")} tokens` } };
+  }
 
   /** What each path said of `about` with the key in `header`. */
   const round = (about: string) =>
@@ -170,12 +173,15 @@ export async function probeConnection(ask: Ask, input: { address: string; key?: 
     if (key !== undefined && header === "bearer" && !said.some((s) => s.ok) && said.some((s) => s.why === "key")) {
       header = "x-api-key";
       const again = await round(about);
-      if (again.some((s) => s.ok)) said = again;
+      // A path that no longer refuses the key took it: what it says instead is the cause.
+      const took = again.filter((s, i) => s.ok || (said[i]!.why === "key" && s.why !== "key" && s.why !== "unreachable"));
+      if (took.length > 0) said = took;
       else header = "bearer";
     }
     const kinds = said.filter((s) => s.ok).map((s) => s.kind);
     if (kinds.length > 0) return { kinds, keyHeader: header, models };
-    const cause = CAUSES.flatMap((why) => said.filter((s) => s.why === why))[0];
+    // Of several, one with the endpoint's own words: a path that isn't there has none.
+    const cause = CAUSES.flatMap((why) => said.filter((s) => s.why === why).sort((a, b) => Number(b.said !== undefined) - Number(a.said !== undefined)))[0];
     last ??= cause === undefined ? unreached(said[0]!.error) : failure(cause.why as keyof typeof FAILED, about, cause.said);
     if (cause === undefined || cause.why === "key" || cause.why === "credit" || cause.why === "redirect") break;
   }

@@ -1345,7 +1345,7 @@
       "$ref": "#/$defs/AiConnectionTried"
     },
     "AiConnectionModelRemoveInput": {
-      "description": "Remove a model ID a person added: a pick of it goes to Auto.",
+      "description": "Remove a model ID a person added, or one the endpoint no longer lists: a pick of it goes to Auto.",
       "properties": {
         "connectionId": {
           "$ref": "#/$defs/AiConnectionId"
@@ -1548,7 +1548,7 @@
             "$ref": "#/$defs/ClaudeSeal"
           },
           "maxItems": 500,
-          "description": "The new key, sealed to each machine. Absent: the saved one stays."
+          "description": "The new key, sealed to each machine. Absent: the saved one stays; an address on another host needs one, or `noKey`."
         }
       },
       "required": [

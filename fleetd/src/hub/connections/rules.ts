@@ -75,6 +75,13 @@ export const contextProblem = (context: number): string | undefined =>
       ? `An agent needs a model with a context of at least ${CONTEXT_MIN.toLocaleString("en-US")} tokens`
       : undefined;
 
+/** Why a saved key can't go to `to`, where its endpoint `from` is to be; undefined on the same host. A key goes only
+ * where a person typed it for: a wrong address would have it before its test failed. */
+export function keyStays(from: string, to: string): AiConnectionFailure | undefined {
+  const [was, now] = [new URL(from), new URL(to)];
+  return was.origin === now.origin ? undefined : { at: "key", text: `Type the key for ${now.host}: the saved one goes only to ${was.host}` };
+}
+
 /** What is wrong with what a person typed, by its field; undefined when it can be tested. */
 export function typedProblem(input: { address?: string; model?: { id: string; context: number } }): AiConnectionFailure | undefined {
   const address = input.address === undefined ? undefined : addressProblem(input.address);

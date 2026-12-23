@@ -819,7 +819,7 @@ export type AiConnectionSetInput = {
   name?: string;
   /** Forget the key: the endpoint takes none. */
   noKey?: true;
-  /** The new key, sealed to each machine. Absent: the saved one stays. */
+  /** The new key, sealed to each machine. Absent: the saved one stays; an address on another host needs one, or `noKey`. */
   sealed?: ClaudeSeal[];
 };
 
@@ -866,7 +866,7 @@ export type AiConnectionModelSetOutput = {
   truncated?: boolean;
 };
 
-/** Remove a model ID a person added: a pick of it goes to Auto. */
+/** Remove a model ID a person added, or one the endpoint no longer lists: a pick of it goes to Auto. */
 export type AiConnectionModelRemoveInput = {
   connectionId: AiConnectionId;
   id: EndpointModelId;

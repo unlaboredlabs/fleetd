@@ -19,7 +19,7 @@ import { forgetSecret, type NodeSecret, relaySecret } from "../claude_accounts/t
 import { leads } from "../leads/index.ts";
 import { signedInAgain } from "../leads/signed_in.ts";
 import { linked, nodeCan, offline, sessionCall } from "../link/node_port.ts";
-import { pickUses } from "../projects/models.ts";
+import { addedOn, pickUses } from "../projects/models.ts";
 import { AI_PAGE, picks } from "../projects/picks.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
@@ -29,6 +29,7 @@ import {
   connectionView,
   contextProblem,
   effortsAsked,
+  keyStays,
   lostWords,
   mergeModels,
   modelNameOf,
@@ -235,6 +236,8 @@ export function register(tools: Registry): void {
       return { connection: shown(hub, caller, next), next: "Saved." };
     }
     const keeps = seals.length === 0 && !noKey && c.hasKey;
+    const stays = keeps ? keyStays(c.address, address) : undefined;
+    if (stays !== undefined) return { connection: shown(hub, caller, c), failure: stays, next: "Nothing was saved." };
     const found = await probeSaved(hub, c, address, { seals, ...(keeps ? { saved: c } : {}) }, model?.id);
     const stopped = untried(found, shown(hub, caller, c));
     if (stopped !== undefined) return stopped;
@@ -337,7 +340,7 @@ export function register(tools: Registry): void {
     changed(hub, c, `Changed ${name} on ${c.name}`);
     return {
       connection: shown(hub, caller, c),
-      next: switchedNext(name, input.enabled),
+      next: input.enabled === true && addedOn(hub).length === 0 ? `${name} is on. It shows in the pickers once fleetd on a machine can run it.` : switchedNext(name, input.enabled),
     };
   });
 
@@ -347,7 +350,7 @@ export function register(tools: Registry): void {
     const c = s.get(input.connectionId);
     const model = c && s.model(c.id, input.id);
     if (c === undefined || model === undefined) throw c === undefined ? noConnection() : noModel(c.name, input.id);
-    if (!model.typed) throw new ToolError("invalid", `${c.name} lists ${modelNameOf(model)} itself.`, "Switch it off instead.");
+    if (!model.typed && !model.gone) throw new ToolError("invalid", `${c.name} lists ${modelNameOf(model)} itself.`, "Switch it off instead.");
     const words = takeAway(hub, caller, c, [input.id], () => s.removeModel(c.id, input.id));
     changed(hub, c, `Removed the model ${model.id} of ${c.name}`);
     return { connection: shown(hub, caller, c), next: removedNext(modelNameOf(model), words) };

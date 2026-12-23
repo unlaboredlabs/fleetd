@@ -32,7 +32,7 @@ import {
   tierOf,
   unservedReason,
 } from "../../shared/ai_models.ts";
-import { connectionModel } from "../../shared/connections.ts";
+import { connectionModel, isConnectionModel } from "../../shared/connections.ts";
 import { EFFORTS } from "../../shared/efforts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { requireBotAdmin } from "../api/bot_admin.ts";
@@ -53,7 +53,7 @@ import { ROUTINE_LINE } from "../tasks/cheap_rules.ts";
 import { store } from "../store/hub_store.ts";
 import { events } from "../store/events.ts";
 import { isoMs } from "../store/time.ts";
-import { allModels, modelsOn, type ModelsOn, notListed } from "./models.ts";
+import { addedOn, allModels, modelsOn, type ModelsOn, notListed } from "./models.ts";
 import { administrator, profiles } from "./profiles.ts";
 import { cachedServed, refreshServed } from "./served.ts";
 
@@ -194,7 +194,7 @@ export function runsOn(hub: Hub, r: ProjectRef | undefined, part: AiPickPart, se
   if ("model" in pick) return fitted(hub.db.conn, pinned(pick, ultrafastRuns(hub)));
   const on = modelsOn(hub, served);
   const refused = refusedModels(hub.db.conn);
-  return autoModel(connectedCompanies(hub), refused, served, on.enabled, on.custom, new ConnectionStore(hub.db.conn).on(refused));
+  return autoModel(connectedCompanies(hub), refused, served, on.enabled, on.custom, addedOn(hub, refused));
 }
 
 /** `on` at a level its model takes: an added endpoint's says its own, which a person may have changed since the pick. */
@@ -254,7 +254,7 @@ export function offering(hub: Hub, served: ServedModels) {
   const companies = connectedCompanies(hub);
   const on = modelsOn(hub, served);
   const refused = refusedModels(hub.db.conn);
-  const models = [...listModels(companies, refused, served, on.enabled, on.custom, ultrafastRuns(hub)), ...new ConnectionStore(hub.db.conn).on(refused)];
+  const models = [...listModels(companies, refused, served, on.enabled, on.custom, ultrafastRuns(hub)), ...addedOn(hub, refused)];
   return { models, companies, on, refused };
 }
 
@@ -352,6 +352,7 @@ export function checkedPick(pick: AiPick, served?: ServedModels, switched?: Mode
   const key = modelKey(pick.model);
   const same = current !== undefined && "model" in current && current.model === pick.model;
   const sameSpeed = same && speedOf(current) === speed;
+  if (!same && isConnectionModel(pick.model) && switched?.enabled.has(key) === false) throw new ToolError("invalid", `${shortName(pick.model)} isn't switched on, or no machine online can run it yet.`, "Pick one of ai_picks_get's models.");
   if (!same && !known(pick.model, undefined, switched?.keys)) throw unknownModel(pick.model, undefined);
   if (speed !== undefined && !sameSpeed && !known(pick.model, speed)) throw unknownModel(pick.model, speed);
   if (speed === "ultrafast" && !sameSpeed && !ultrafast) {

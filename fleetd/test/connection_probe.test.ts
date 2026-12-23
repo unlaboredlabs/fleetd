@@ -49,6 +49,22 @@ test("an endpoint that takes its key in x-api-key, with its list open or not", a
   }
 });
 
+test("a key only x-api-key takes: what the endpoint says next is the cause, not the key", async () => {
+  const s = start({ key: KEY, xApiKey: true, openList: true, kinds: ["messages"], models: LISTED, refuses: { status: 402, body: { error: { message: "Payment required" } } } });
+  expect(failed(await testConnection(s.address, KEY, undefined)).why).toBe("credit");
+  s.set = { ...s.set, refuses: undefined };
+  expect(failed(await testConnection(s.address, KEY, "none"))).toMatchObject({ at: "model", why: "model" });
+  expect(failed(await testConnection(s.address, "wrong-key", undefined)).why).toBe("key");
+});
+
+test("a list with no model an agent can run says so", async () => {
+  for (const model of [{ id: "small", context_length: 8_192 }, { id: "no-tools", supports_tools: false }]) {
+    const s = start({ kinds: ["chat"], models: [model] });
+    expect(failed(await testConnection(s.address, undefined, undefined))).toEqual({ at: "model", why: "model", text: `No model ${host(s)} lists can run an agent: that takes tools and a context of at least 32,000 tokens` });
+    expect(s.asked.map((a) => a.path)).toEqual(["/v1/models"]);
+  }
+});
+
 test("a list's facts, and only what it says", () => {
   expect(listedModels({ data: LISTED })).toEqual([
     {
@@ -98,6 +114,9 @@ test("each failure is one plain sentence about one field, without the key", asyn
   // An error sent as 200 is no answer; the endpoint's own words lose the key.
   s.set = { ...s.set, refuses: { status: 200, body: { error: { message: `Backend for ${KEY} fell over`, code: 500 } } } };
   expect(failed(await testConnection(s.address, KEY, undefined)).text).toBe(`${host(s)} answered: Backend for … fell over`);
+  // So is a response that failed.
+  s.set = { ...s.set, kinds: ["responses"], refuses: { status: 200, body: { object: "response", status: "failed", output: [], error: { code: "server_error", message: "Failed" } } } };
+  expect(failed(await testConnection(s.address, KEY, undefined)).text).toBe(`${host(s)} answered: Failed`);
   s.set = { kinds: [], page: "<!doctype html><title>Welcome</title>" };
   expect(failed(await testConnection(s.address, KEY, undefined))).toEqual({ at: "address", why: "answer", text: `${host(s)} answers, but not as a model endpoint. Most addresses end in /v1` });
 });

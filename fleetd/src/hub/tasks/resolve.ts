@@ -54,7 +54,7 @@ export function resolveRunsOn(
   const name = ask.model;
   if (isConnectionModel(name)) {
     const on = offered.find((m) => m.id === name);
-    if (on === undefined) throw new Error(`${shortName(name)} isn't switched on in this workspace, or was removed${offersSuffix}`);
+    if (on === undefined) throw new Error(`${shortName(name)} isn't switched on in this workspace, was removed, or no machine online can run it yet${offersSuffix}`);
     if (on.refused !== undefined) throw modelRefusal(on.company, on.name, on.refused);
     return pinned({ model: name, reasoning: nearestBelow(on.efforts, ask.reasoning ?? on.defaultEffort) });
   }
