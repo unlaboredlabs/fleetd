@@ -44,6 +44,7 @@ import type { ChatBlock, ChatItem as InlineItem } from "../../../shared/contract
 import { imageFit } from "./attachments";
 import { TOP_BAR } from "../../../shared/frame";
 import { isBotCard } from "../../../shared/proposal";
+import { ProjectAvatar } from "../projects/ProjectAvatar";
 import { ArtifactCard } from "../artifacts/ArtifactCard";
 import { InlineChatItem } from "../inline";
 import type { ProjectRef } from "./slots";
@@ -136,7 +137,7 @@ function Inline({ item, enter }: { item: ChatItem; enter: Arrival | undefined })
     <div className={cx(s.message, e.className)} style={e.style} data-entry="inline" data-glide="row">
       <Waited id={item.id}>
         {inline !== undefined ? (
-          <InlineChatItem item={inline} asker={asker} />
+          <InlineChatItem item={inline} asker={asker} face={project === undefined ? null : <ProjectAvatar project={project} size={20} />} />
         ) : (
           <Text size="xs" tone="quiet">
             {asker || "The bot"} {item.kind === "secret" ? "needs a secret here." : "wants to run a command that needs your approval."}

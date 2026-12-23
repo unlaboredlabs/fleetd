@@ -4,7 +4,7 @@
 // your reply. An archived project is in neither, unless an approval of its waits: it is under Archived. Pure, so it is
 // unit-tested.
 import { previewOf } from "./chatView";
-import { botStage, chatItems, emptyChat, hasHidden, isArchived, leadLaneId, requestWhat, rowSay, shellWord, tilde, type BotStage, type Chat, type ChatItem, type ChatMessage, type CommandApprovalItem, type HubError, type HumanRequest, type ProjectChatState, type ProjectSummary, type Proposal, type RowLine, type Waiting } from "./desktop";
+import { botStage, chatItems, emptyChat, googleAsk, hasHidden, isArchived, leadLaneId, requestWhat, rowSay, shellWord, tilde, type BotStage, type Chat, type ChatItem, type ChatMessage, type CommandApprovalItem, type GoogleAsk, type HubError, type HumanRequest, type ProjectChatState, type ProjectSummary, type Proposal, type RowLine, type Waiting } from "./desktop";
 import { unreadCount, type Prefs } from "./prefs";
 import { keyOf, newerCopy, sayable, type Key, type State } from "./store";
 
@@ -386,6 +386,8 @@ export interface ApprovalView {
    * hidden character. `words`: a command's arguments, each quoted where it needs it, which the card isolates one by one.
    */
   readonly fields: ReadonlyArray<ApprovalField>;
+  /** A call through Google: who gets it and what it says, on the card's face above everything else. */
+  readonly ask: GoogleAsk | undefined;
   /** Some field holds a character that hides or reorders text (shared/hidden.ts): the card says so, and marks each. */
   readonly hidden: boolean;
 }
@@ -415,6 +417,7 @@ export const approvalView = (r: HumanRequest, projectTitle: string | undefined):
   };
   const who = projectTitle ?? r.projectRef.projectId;
   const preview = r.permission?.preview;
+  const ask = preview === undefined ? undefined : googleAsk(preview);
   let wants: string;
   let risk: ApprovalView["risk"];
   const linked = r.taskGated;
@@ -435,6 +438,9 @@ export const approvalView = (r: HumanRequest, projectTitle: string | undefined):
       add("On", r.projectRef.machineId);
       add("Secrets", list(r.gated?.secretEnv?.map((e) => e.name)));
     }
+  } else if (ask !== undefined && preview !== undefined) {
+    wants = `wants to ${ask.wants}`;
+    add(EVERYTHING, preview.input, { mono: true, more: true, lines: true });
   } else if (preview !== undefined) {
     // The hub words it to follow "<the project> wants to": "Use create_page on docs".
     wants = `wants to ${preview.title.charAt(0).toLowerCase()}${preview.title.slice(1)}`;
@@ -449,13 +455,19 @@ export const approvalView = (r: HumanRequest, projectTitle: string | undefined):
     wants = "asks for approval";
   }
   // A command's text is the workspace's summary of the fields above ("Run … on … in …: why"), so it isn't said again.
-  if (command === undefined) add("Asked", r.text, { lines: true });
-  const hidden = hasHidden(who) || hasHidden(wants) || fields.some((f) => (f.words ?? [f.value]).some((v) => hasHidden(v, f.lines === true)));
-  return { title: `${who} ${wants}`, who, wants, risk, fields, hidden };
+  // Nor is a Google call's, which names the tool alone.
+  if (command === undefined && ask === undefined) add("Asked", r.text, { lines: true });
+  const sent = ask === undefined ? false : [...ask.fields.flatMap((f) => [...f.values, f.from ?? ""]), ...(ask.was?.guests ?? []), ask.was?.place ?? ""].some((v) => hasHidden(v)) || hasHidden(ask.text?.value ?? "", true);
+  const hidden = sent || hasHidden(who) || hasHidden(wants) || fields.some((f) => (f.words ?? [f.value]).some((v) => hasHidden(v, f.lines === true)));
+  return { title: `${who} ${wants}`, who, wants, risk, fields, ask, hidden };
 };
 
-/** The card's row that shows its `more` fields and hides them again: a command's own words, or Details. */
-export const moreWords = (r: HumanRequest, open: boolean): string => (r.gated !== undefined ? (open ? "Hide command" : "Show command") : open ? "Less" : "Details");
+/** The row to a Google call's whole input, as the desktop's card names it. */
+const EVERYTHING = "Everything it sends";
+
+/** The card's row that shows its `more` fields and hides them again: a command's own words, a Google call's whole input, or Details. */
+export const moreWords = (r: HumanRequest, open: boolean): string =>
+  r.gated !== undefined ? (open ? "Hide command" : "Show command") : open ? "Less" : r.permission?.preview !== undefined && googleAsk(r.permission.preview) !== undefined ? EVERYTHING : "Details";
 
 /** An approval in a chat once its card is gone: how it went, in a few words. */
 export interface ApprovalOutcome {

@@ -11,7 +11,8 @@
 import type { CheckerNote, HubEvent, HumanRequest, ProjectRef, ToolPermission, ToolPreview } from "../../shared/contracts.ts";
 import { inMachineWords, machineWords } from "../../shared/sandbox.ts";
 import { isoMs } from "../store/time.ts";
-import { custom, customGateway, verdict as policyVerdict } from "../integrations/policy.ts";
+import { custom, customGateway, provided, verdict as policyVerdict } from "../integrations/policy.ts";
+import { forBot } from "../mcp_servers/model.ts";
 import { AUTOMATION_CONFIRM_TOOL, PROJECT_PROPOSE_TOOL, projectOf } from "./names.ts";
 import { personOnly } from "./person_only.ts";
 import type { Action, Checked, PendingPermission, PermissionDecision, PromptApprovals as Approvals, PromptVerdict } from "./ports.ts";
@@ -200,7 +201,13 @@ async function raise(a: Approvals, project: ProjectRef, machine: string, threadI
   if (verdict && "allow" in verdict) decided = ALLOW;
   else if (unshown) decided = deny(UNSHOWN);
   else if (verdict && "deny" in verdict) decided = deny(verdict.deny);
-  else if (verdict && "ask" in verdict) preview = verdict.ask;
+  else if (verdict && "ask" in verdict) {
+    preview = verdict.ask;
+    // fleetd's own tools, on the connection as this bot has it: only their card says in words what they send, and only
+    // for them are names looked up. The name alone says nothing: a bot's own connection may have the same one.
+    const own = policy === undefined ? undefined : provided(tool, servers);
+    if (own?.provider !== undefined && own.enabled && own.roles.lead && forBot(own, project)) preview = { ...preview, provider: own.provider };
+  }
   // A project's fetch or browser visit: a site the person allowed before goes through; any other asks, and its
   // approval allows the site.
   let site: string | undefined;
@@ -266,24 +273,67 @@ async function raise(a: Approvals, project: ProjectRef, machine: string, threadI
     return;
   }
   if (!alone && settings?.mode === "checker" && risky) {
-    const key = JSON.stringify([machine, threadId, prompt.requestId]);
-    if (a.checking.has(key)) return;
-    a.checking.add(key);
-    // A checker turn takes seconds to minutes: the follower goes on with other prompts meanwhile.
-    void (async () => {
-      try {
-        const verdict = await hooks.checkAction(project, threadId, action, settings);
-        await checked(a, project, machine, threadId, prompt, action, verdict);
-      } catch (e) {
-        console.warn("approvals: the checker failed:", e);
-      } finally {
-        a.checking.delete(key);
-        for (const f of a.idle) f();
-      }
-    })();
+    aside(a, machine, threadId, prompt, "the checker", async () => {
+      const verdict = await hooks.checkAction(project, threadId, action, settings);
+      await checked(a, project, machine, threadId, prompt, action, verdict);
+    });
+    return;
+  }
+  if (preview?.provider !== undefined) {
+    aside(a, machine, threadId, prompt, "a card's look-up", async () => {
+      const shown = await named(a, project, action);
+      if (await current(a, project, machine, threadId, prompt)) await file(a, project, threadId, prompt, shown, undefined);
+    });
     return;
   }
   await file(a, project, threadId, prompt, action, undefined);
+}
+
+/** Work on one prompt that takes its time (a checker's turn, a look-up): the follower goes on with other prompts
+ * meanwhile, and the same prompt heard of again starts no second one. */
+function aside(a: Approvals, machine: string, threadId: string, prompt: AskedPrompt, what: string, work: () => Promise<void>): void {
+  const key = JSON.stringify([machine, threadId, prompt.requestId]);
+  if (a.checking.has(key)) return;
+  a.checking.add(key);
+  void (async () => {
+    try {
+      await work();
+    } catch (e) {
+      console.warn(`approvals: ${what} failed:`, e);
+    } finally {
+      a.checking.delete(key);
+      for (const f of a.idle) f();
+    }
+  })();
+}
+
+/** Whether the thread still waits on `prompt`, after work that took its time. */
+async function current(a: Approvals, project: ProjectRef, machine: string, threadId: string, prompt: AskedPrompt): Promise<boolean> {
+  const still = await a.deps.nodes.pendingPermission(machine, threadId);
+  return still?.requestId === prompt.requestId && a.deps.hub.promptCurrent?.(project, threadId) !== false;
+}
+
+/** How long a card waits for the names of what its input gives by an id alone. */
+export const LOOK_UP_MS = 2_000;
+
+/** The action with what its preview's input names by an id alone, looked up on fleetd's own connection; as it was when
+ * that fails or takes long, and for any other connection's call. */
+async function named(a: Approvals, project: ProjectRef, action: Action): Promise<Action> {
+  const { preview } = action;
+  if (preview?.provider === undefined) return action;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), LOOK_UP_MS);
+  });
+  try {
+    const about = await Promise.race([a.deps.hooks.about(project, action.tool, action.input), late]);
+    return about === undefined ? action : { ...action, preview: { ...preview, about } };
+  } catch (e) {
+    console.warn("approvals: what a card names wasn't looked up:", e instanceof Error ? e.message : e);
+    return action;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** The request a prompt's card would be, before there is one: what `personOnly` judges. */
@@ -366,8 +416,9 @@ async function checked(
   action: Action,
   verdict: Checked,
 ): Promise<void> {
-  const still = await a.deps.nodes.pendingPermission(machine, threadId);
-  if (still?.requestId !== prompt.requestId || a.deps.hub.promptCurrent?.(project, threadId) === false) return;
+  // Before the prompt is read again: it may be gone by the time a name came.
+  if ("note" in verdict && verdict.note.verdict !== "go") action = await named(a, project, action);
+  if (!(await current(a, project, machine, threadId, prompt))) return;
   if ("publicRead" in verdict) {
     await answerByRule(a, project, machine, threadId, prompt, ALLOW);
     return;
@@ -482,7 +533,7 @@ function closePrompt(a: Approvals, id: string, why: string): void {
   }
 }
 
-/** Waits until no checker runs: the tests' way to see a verdict land. */
+/** Waits until no checker and no look-up runs: the tests' way to see a verdict or a card land. */
 export async function checksDone(a: Approvals): Promise<void> {
   while (a.checking.size > 0) {
     await new Promise<void>((resolve) => {
