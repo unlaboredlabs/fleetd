@@ -119,7 +119,7 @@ export async function viaRoute(
 const GOOGLE_WAIT_MS = 4 * 60_000;
 
 /** A session's call to a connection the hub reaches (Google), sent on as the session's: only for one it was started
- * with, by the servers kept for it. A session kept to a few tools has none its list doesn't name (./mcp.ts `keptTo`),
+ * with, by the servers kept for it. A session kept to a few tools has none its list doesn't name (shared/sessions.ts `keptTo`),
  * whoever writes the frame; the hub knows a caller's role, not its list. */
 export async function googleTool(node: Pick<Node, "home" | "area">, session: string, call: Record<string, unknown>): Promise<Record<string, unknown>> {
   const { server, tool, arguments: args } = call;

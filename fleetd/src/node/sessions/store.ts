@@ -72,7 +72,7 @@ export type SessionLocal = {
   allowedTools?: string[];
   disallowedTools?: string[];
   allowedOnly?: boolean;
-  /** A lead of a bot that asks: its connections, as its launch named them (`SessionLaunch.asking`). */
+  /** Connections to ask about: a lead's `SessionLaunch.asking`, or a kept session's exact launch servers. */
   asking?: AskingServer[];
   role?: SessionRole;
   usageBotId?: string;

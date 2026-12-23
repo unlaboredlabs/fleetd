@@ -143,6 +143,17 @@ export type AskingServer = Pick<McpServer, "name" | "provider" | "integration">;
  * (node/lead_only.ts). Absent on Never, and for a bot with no custom connection. */
 export type McpSessionConfig = { userServers: boolean; servers?: McpSessionServer[]; asking?: McpServerName[] };
 
+/** `config` for a session its launch keeps to the tools `only` (a review's screen check): the servers the list names,
+ * by a tool (`mcp__acme__search`) or whole (`mcp__acme`), and none of the machine's own or the folder's
+ * (`userServers`). Keep the exact sources of a watcher's reads: a name can itself contain `__`. */
+export function keptTo(config: McpSessionConfig, only: readonly string[], sources?: readonly { name: string }[]): McpSessionConfig {
+  const named = (name: string) => (!sources || sources.some((s) => s.name === name)) &&
+    only.some((tool) => tool === `mcp__${name}` || tool.startsWith(`mcp__${name}__`));
+  const servers = (config.servers ?? []).filter((s) => named(s.name));
+  const asking = config.asking?.filter(named);
+  return { userServers: false, servers, ...(asking?.length ? { asking } : {}) };
+}
+
 /** skills.rs `SkillFile`. */
 export type SkillFile = { path: string; text: string };
 
