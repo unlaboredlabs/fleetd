@@ -9,6 +9,8 @@ import { settingsPath } from "../../shared/settings_path.ts";
 /** How much one tool result may carry. */
 export const LIMITS = {
   PROJECTS: 50,
+  /** The bots in a person's app: all of them, short of a workspace gone wrong. */
+  APP_PROJECTS: 1000,
   ATTENTION: 10,
   OUTCOME_THREADS: 20,
   TAIL_TEXT: 2000,

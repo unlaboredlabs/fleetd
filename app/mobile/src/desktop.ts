@@ -4,8 +4,9 @@
 // diff a skill's history shows, the Update button's run and its wording, the characters an approval card marks, the
 // state glyph's frames, the lead's turn line's words and how it holds steady, a chat row's second line, a finished agent's words and an order's whole time (finished.ts), the New screen picker's machines, the device a phone screen shows (deviceModel), custom MCPs and Tailscale's words and logo, a cloud bot waking and the working row (wake.ts), steps in plain words (steps.ts), an artifact link's target (artifactTarget.ts),
 // fleetd cloud's accounts call and the workspace pickers' words (workspaces.ts), whether Google is connected, and
-// GitCafe's and Origin's state in a line. Pure modules that import no packages, so Metro and vitest read them as they are (metro.config.js); ci.yml
+// GitCafe's and Origin's state in a line, and what the app's icon counts. Pure modules that import no packages, so Metro and vitest read them as they are (metro.config.js); ci.yml
 // runs this app's checks when they change.
+export { cardOpen, wroteHere } from "../../desktop/src/shared/chatUnseen";
 export { hostNames, hostOf, projectHosts, prUrl, repoText } from "../../desktop/src/shared/gitHost";
 export { readWaiting, requestsForMe, showBlock, upcoming, waitingKey, PERSONAL_STARTERS, SIMPLE_DESCRIPTION } from "../../desktop/src/shared/simpleBot";
 export type {
@@ -127,6 +128,7 @@ export type {
   VaultImportCard as WireVaultImportCard,
   VaultItemSummary as WireVaultItemSummary,
   VaultStatusOutput,
+  PushChats,
   PushNotify,
 } from "../../desktop/src/shared/contracts";
 export {

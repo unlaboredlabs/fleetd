@@ -182,12 +182,13 @@ export const useNotifications = (live: boolean): void => {
 };
 
 /**
- * The Dock badge: how many projects need you, on every hub (the system's own switch hides it). While a count isn't
- * known (connecting, resyncing) the last one stays rather than blinking to nothing; main clears it when the window closes.
+ * The Dock badge: how many chats hold something you haven't seen or a card open for you, on every hub (reads.ts; the
+ * system's own switch hides it). While a count isn't known (connecting, resyncing) the last one stays rather than
+ * blinking to nothing; main clears it when the window closes.
  */
 export const useDockBadge = (): void => {
   const rows = useHubRows();
-  const counts = [...rows.values()].map((r) => r.needsYou);
+  const counts = [...rows.values()].map((r) => r.count);
   const count = counts.length === 0 || counts.some((n) => n === undefined) ? undefined : counts.reduce<number>((a, n) => a + (n ?? 0), 0);
   useEffect(() => {
     if (count !== undefined) void window.fleetd.app.setBadge(count);

@@ -5,8 +5,9 @@
 import { File, Paths } from "expo-file-system";
 import { useSyncExternalStore } from "react";
 import type { PinStore } from "./pins";
+import { readOwner, type ReadStore } from "./reads";
 import type { SectionStore } from "./sections";
-import { hubPinStore, hubSectionStore, noPrefs, parsePrefs, reducePrefs, type HubOrigin, type Prefs, type PrefsAction } from "./prefs";
+import { hubPinStore, hubSectionStore, noPrefs, ownReadStore, parsePrefs, reducePrefs, type HubOrigin, type Prefs, type PrefsAction } from "./prefs";
 import { saveMuted } from "./vault";
 
 let prefs: Prefs = noPrefs;
@@ -67,6 +68,16 @@ export const onPrefs = (listener: (now: Prefs, was: Prefs) => void): (() => void
 
 /** A hub's session's copy of its pinned chats (pins.ts): the prefs' own, so the list follows it. */
 export const pinStoreFor = (hub: HubOrigin): PinStore => hubPinStore(ensureLoaded, dispatchPrefs, hub);
+
+/** How far each chat was read, for a sign-in's session to keep with the hub's own marks (reads.ts): the prefs' own. */
+export const readStoreFor = (hub: HubOrigin, key: string): ReadStore => ownReadStore(ensureLoaded, dispatchPrefs, onPrefs, readOwner(hub, key));
+
+/** The sign-ins saved on this phone, read at launch: each keeps what an older build muted for all of them. */
+export const sharePrefs = (saved: readonly { readonly hub: HubOrigin; readonly key: string }[]): void => dispatchPrefs({ t: "share", owners: saved.map((s) => readOwner(s.hub, s.key)) });
+
+/** The sign-in shown, as it changes: the marks and mutes in the prefs are its own from here on. Null: none, and nobody's. */
+export const readAs = (shown: { readonly hub: HubOrigin; readonly key: string } | null): void =>
+  dispatchPrefs({ t: "readAs", owner: shown === null ? "nobody" : readOwner(shown.hub, shown.key) });
 
 /** A hub's session's copy of the person's sections (sections.ts): the prefs' own, so the list follows it. */
 export const sectionStoreFor = (hub: HubOrigin): SectionStore => hubSectionStore(ensureLoaded, dispatchPrefs, hub);

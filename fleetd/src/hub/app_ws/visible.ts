@@ -7,9 +7,11 @@ import { chat, jsTake } from "../chat/index.ts";
 import { EVENT_MESSAGE_MAX } from "../chat/rules.ts";
 import { getMemoryChange, visibleChangeTo } from "../memory/changes_store.ts";
 
-/** Another person's sidebar order, pins and sections are theirs alone (W214, W232, W580). */
+/** Whose they are is in the event: another person's sidebar order, pins, sections and read marks are theirs alone. */
+const PERSONAL: ReadonlySet<string> = new Set(["sidebar.order", "chat.pins", "chat.sections", "chat.reads"]);
+
 function someoneElses(caller: Caller, event: HubEvent): boolean {
-  if (event.type !== "sidebar.order" && event.type !== "chat.pins" && event.type !== "chat.sections") return false;
+  if (!PERSONAL.has(event.type)) return false;
   const whose = (event.data as { personId?: unknown } | undefined)?.personId;
   const me = caller.kind === "human" ? caller.person?.personId : undefined;
   // Data that doesn't decode (a malformed PersonId) is nobody's to see, as the Rust hub reads it.
