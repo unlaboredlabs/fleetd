@@ -8,6 +8,7 @@ import { Registry } from "../src/hub/api/registry.ts";
 import { noteRun } from "../src/hub/connections/follow.ts";
 import { connections, launchConnection, servedBy } from "../src/hub/connections/index.ts";
 import { launchCall } from "../src/hub/executor/launch_call.ts";
+import { joinUses, usesClaude } from "../src/hub/link/join_uses.ts";
 import { fakeNodePort } from "../src/hub/link/node_port.ts";
 import { localUsageKey } from "../src/hub/model_accounts/index.ts";
 import { leadModels, picks, runsOn } from "../src/hub/projects/picks.ts";
@@ -361,6 +362,16 @@ test("an agent that died on an endpoint waits for that endpoint, by its name", a
   expect(b!.text).toBe("Bolt was overloaded");
   expect(a!.signature).not.toBe(b!.signature);
   expect(died(acme.ref(GPT), { class: "network", message: "ECONNREFUSED" }).text).toBe("Acme couldn't be reached");
+});
+
+test("a workspace whose only provider is an endpoint needs no Claude on its machines", async () => {
+  const k = rig();
+  expect(joinUses(k.hub.db)).toMatchObject({ models: ["claude"], claudeLogin: true });
+  const { id } = await added(k, "Acme");
+  expect(usesClaude(k.hub.db)).toBe(false);
+  expect(joinUses(k.hub.db)).toEqual({ models: [], gh: false });
+  await k.call("ai_connection_remove", { connectionId: id });
+  expect(usesClaude(k.hub.db)).toBe(true);
 });
 
 test("the audit log says who changed which endpoint", async () => {
