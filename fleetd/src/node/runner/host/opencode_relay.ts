@@ -16,6 +16,7 @@ import type { Fetcher } from "../../sandbox/tailnet_fetch.ts";
 import type { RequestMasker } from "../../mask_output.ts";
 import { type OpencodeSpec, REFUSED } from "../opencode_spec.ts";
 import { timestamp } from "./failure.ts";
+import { withoutKey } from "./key_echo.ts";
 
 /** The longest one call may take: a model may think for long before its first word. */
 const CALL_MS = 35 * 60_000;
@@ -25,9 +26,6 @@ export const SHORT_WAIT_MS = 60_000;
 const SHRINKS_MAX = 3;
 /** What OpenCode is told of a call that ends its turn: words it takes for nothing worth another try. */
 const GIVE_UP = "fleetd ended this turn.";
-/** A key at least this long is taken out of the endpoint's normal answers too: a placeholder ("none", "local") may
- * be an ordinary word of the model's. */
-const KEY_MIN = 12;
 
 export type OpencodeRelay = {
   url: string;
@@ -73,6 +71,16 @@ function told(d: Json, was: Tokens | undefined): Tokens | undefined {
   return { input: all - cacheRead - cacheWrite, output: count(u.completion_tokens, u.output_tokens) ?? 0, cacheRead, cacheWrite };
 }
 
+/** The HTTP status an error inside an answer sent as 200 stands for: its own number, or what it calls itself. */
+function statusOf(error: Json): number {
+  const code = Number(error.code ?? error.status ?? Number.NaN);
+  if (code >= 400 && code < 600) return code;
+  const called = `${error.type ?? ""} ${error.code ?? ""}`;
+  if (/rate_?limit/iu.test(called)) return 429;
+  if (/authentication|permission|api_key/iu.test(called)) return 401;
+  return /not_found/iu.test(called) ? 404 : /invalid_request|context_length/iu.test(called) ? 400 : 500;
+}
+
 /** When the endpoint says to come back, in epoch ms. */
 function comeBack(headers: Headers, text: string, now: number): number | undefined {
   const ms = Number(headers.get("retry-after-ms") ?? Number.NaN);
@@ -94,6 +102,8 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
   if (kind === undefined) throw new Error(`This version of fleetd can't run ${name}: it speaks "${connection.kind}"`);
   const token = crypto.randomUUID();
   let failure: RunFailure | undefined;
+  /** An answer already on its way named a failure that ends the turn: a next call of the turn isn't made. */
+  let over = false;
   let calls: { n: number; tokens?: Tokens }[] = [];
   let made = 0;
   let shrinks = 0;
@@ -121,8 +131,10 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
 
   /** Notes why the endpoint refused a call. True: OpenCode may try again by itself. */
   const refused = (status: number, headers: Headers, text: string, now: number): boolean => {
-    const { why, said } = refusal(status, text);
+    const { why: told, said } = refusal(status, text);
     const words = (said ?? "").replace(/\s+/gu, " ").trim().slice(0, 500);
+    // Not every endpoint calls it a model: "No endpoints found for acme/kimi".
+    const why = told === "answer" && status === 404 && words.includes(model.id) ? "model" : told;
     const because = words ? `: ${words}` : "";
     const apiStatus = status;
     // The service's own refusals on its computers are whole sentences, and end the turn (`REFUSED`).
@@ -173,6 +185,7 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
       if (request.method !== "POST" || new URL(request.url).pathname !== KIND_PATH[kind]) return new Response(null, { status: 404 });
       const parsed = (await request.json().catch(() => undefined)) as Json | undefined;
       if (!parsed || parsed.model !== model.id) return Response.json({ error: { message: "That isn't this session's model." } }, { status: 400 });
+      if (over) return giveUp();
       const n = ++made;
       // Only a summary goes out with no tools: the conversation is being shrunk.
       const shrinking = !Array.isArray(parsed.tools) || parsed.tools.length === 0;
@@ -224,30 +237,40 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
         return refused(answer.status, answer.headers, text, Date.now()) ? new Response(text, { status: answer.status, headers: back }) : giveUp();
       }
 
+      let body = answer.body;
+      // An error may come as a 200 that isn't a stream: OpenCode gets it with the status it stands for.
+      if (/json/iu.test(answer.headers.get("content-type") ?? "")) {
+        const text = redact(await answer.text().catch(() => ""));
+        const error = errorIn(text);
+        if (error) {
+          const status = statusOf(error);
+          return refused(status, answer.headers, JSON.stringify({ error }), Date.now()) ? new Response(text, { status, headers: back }) : giveUp();
+        }
+        body = new Response(text).body;
+      }
+
       const call: { n: number; tokens?: Tokens } = { n };
       calls.push(call);
       if (shrinking) summaries++;
       let broke = false;
       const read = (line: string): void => {
-        if (!line.startsWith("data:") || !/"(?:usage|error)"/u.test(line)) return;
-        let d: Json;
-        try {
-          d = JSON.parse(line.slice(5));
-        } catch {
-          return;
-        }
+        if (!/^(?:data:|\{)/u.test(line) || !/"(?:usage|error)"/u.test(line)) return;
+        const d = json(line.replace(/^data:/u, ""));
+        if (!d) return;
         const t = (call.tokens = told(d, call.tokens));
         if (t && !shrinking) context = t.input + t.cacheRead + t.cacheWrite + t.output;
         // An endpoint may fail in the middle of an answer it began well.
-        const error = d.error ?? d.response?.error;
+        const error = errorOf(d);
         if (error) {
           broke = true;
-          refused(typeof error.code === "number" ? error.code : error.type === "rate_limit_error" ? 429 : 500, new Headers(), JSON.stringify({ error }), Date.now());
+          over = !refused(statusOf(error), new Headers(), redact(JSON.stringify({ error })), Date.now());
         }
       };
-      return new Response(lines(answer.body, (line) => (read(line), secret && secret.length >= KEY_MIN ? redact(line) : line), (error) => {
+      const clean = withoutKey(secret);
+      return new Response(lines(body, (line) => (read(line), clean.line(line)), (error) => {
         if (error) fail("network", `${name} dropped its answer halfway`);
         else if (!broke) failure = undefined;
+        return clean.end();
       }), { status: answer.status, headers: back });
     },
   });
@@ -256,7 +279,10 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
     url: `http://127.0.0.1:${server.port}`,
     token,
     failure: () => failure,
-    turn: () => void (failure = undefined),
+    turn() {
+      failure = undefined;
+      over = false;
+    },
     take(until = Number.POSITIVE_INFINITY) {
       const done = calls.filter((c) => c.n < until);
       calls = calls.filter((c) => c.n >= until);
@@ -279,8 +305,23 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
   };
 }
 
-/** `body` line by line through `each`; `done` once it ended, with the error it broke off with. */
-function lines(body: ReadableStream<Uint8Array> | null, each: (line: string) => string, done: (error?: unknown) => void): ReadableStream<Uint8Array> {
+function json(text: string): Json | undefined {
+  try {
+    const value: unknown = JSON.parse(text);
+    return value && typeof value === "object" ? (value as Json) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+/** The error an answer's line or body names, as an object. */
+function errorOf(d: Json): Json | undefined {
+  const error = d.error ?? d.response?.error;
+  return typeof error === "string" && error ? { message: error } : error && typeof error === "object" ? error : undefined;
+}
+const errorIn = (text: string) => errorOf(json(text) ?? {});
+
+/** `body` line by line through `each`; `done` once it ended, with the error it broke off with. Both say what goes on. */
+function lines(body: ReadableStream<Uint8Array> | null, each: (line: string) => string[], done: (error?: unknown) => string[]): ReadableStream<Uint8Array> {
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
   const reader = body?.getReader();
@@ -292,16 +333,17 @@ function lines(body: ReadableStream<Uint8Array> | null, each: (line: string) => 
           const part = await reader?.read();
           if (!part || part.done) {
             const last = rest + decoder.decode();
-            if (last) controller.enqueue(encoder.encode(each(last)));
-            done();
+            const out = [...(last ? each(last) : []), ...done()];
+            if (out.length > 0) controller.enqueue(encoder.encode(out.join("\n") + (last ? "" : "\n")));
             return controller.close();
           }
           rest += decoder.decode(part.value, { stream: true });
           const end = rest.lastIndexOf("\n") + 1;
           if (!end) continue;
-          const whole = rest.slice(0, end - 1).split("\n").map(each).join("\n");
+          const whole = rest.slice(0, end - 1).split("\n").flatMap(each);
           rest = rest.slice(end);
-          return controller.enqueue(encoder.encode(`${whole}\n`));
+          if (whole.length === 0) continue;
+          return controller.enqueue(encoder.encode(`${whole.join("\n")}\n`));
         }
       } catch (error) {
         done(error);

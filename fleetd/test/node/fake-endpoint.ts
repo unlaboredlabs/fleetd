@@ -14,7 +14,8 @@ export type Asked = {
 };
 export type Usage = { input: number; output: number; cached?: number };
 export type Reply =
-  | { text: string; usage?: Usage; afterMs?: number }
+  /** `thought`: what a model that reasons sends first. */
+  | { text: string; thought?: string; usage?: Usage; afterMs?: number }
   | { tool: string; input: Record<string, unknown>; usage?: Usage }
   | { status: number; body: unknown; headers?: Record<string, string> }
   /** Never answers. */
@@ -36,11 +37,12 @@ function frames(kind: EndpointKind, model: string, reply: Extract<Reply, { text:
   const tool = "tool" in reply ? reply : undefined;
   const id = `call_${n}`;
   const args = tool ? JSON.stringify(tool.input) : "";
+  const thought = "thought" in reply ? reply.thought : undefined;
   if (kind === "chat") {
     const chunk = (delta: unknown, finish: string | null = null, extra: object = {}) =>
       `data: ${JSON.stringify({ id: `c${n}`, object: "chat.completion.chunk", created: 1, model, choices: [{ index: 0, delta, finish_reason: finish }], ...extra })}\n\n`;
     return {
-      head: [chunk(tool ? { role: "assistant", tool_calls: [{ index: 0, id, type: "function", function: { name: tool.tool, arguments: args } }] } : { role: "assistant", content: text })],
+      head: [...(thought ? [chunk({ role: "assistant", reasoning_content: thought })] : []), chunk(tool ? { role: "assistant", tool_calls: [{ index: 0, id, type: "function", function: { name: tool.tool, arguments: args } }] } : { role: "assistant", content: text })],
       end: [
         chunk({}, tool ? "tool_calls" : "stop"),
         `data: ${JSON.stringify({ id: `c${n}`, object: "chat.completion.chunk", created: 1, model, choices: [], usage: { prompt_tokens: usage.input, completion_tokens: usage.output, total_tokens: usage.input + usage.output, prompt_tokens_details: { cached_tokens: cached } } })}\n\n`,
@@ -48,16 +50,26 @@ function frames(kind: EndpointKind, model: string, reply: Extract<Reply, { text:
       ],
     };
   }
+  /** Where the text or the tool stands: after the thought, when there is one. */
+  const at = thought ? 1 : 0;
   const event = (type: string, data: object) => `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`;
   if (kind === "messages") {
     return {
       head: [
         event("message_start", { message: { id: `m${n}`, type: "message", role: "assistant", model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: usage.input - cached, cache_read_input_tokens: cached, cache_creation_input_tokens: 0, output_tokens: 1 } } }),
-        event("content_block_start", { index: 0, content_block: tool ? { type: "tool_use", id, name: tool.tool, input: {} } : { type: "text", text: "" } }),
-        event("content_block_delta", { index: 0, delta: tool ? { type: "input_json_delta", partial_json: args } : { type: "text_delta", text } }),
+        ...(thought
+          ? [
+              event("content_block_start", { index: 0, content_block: { type: "thinking", thinking: "", signature: "" } }),
+              event("content_block_delta", { index: 0, delta: { type: "thinking_delta", thinking: thought } }),
+              event("content_block_delta", { index: 0, delta: { type: "signature_delta", signature: "c2ln" } }),
+              event("content_block_stop", { index: 0 }),
+            ]
+          : []),
+        event("content_block_start", { index: at, content_block: tool ? { type: "tool_use", id, name: tool.tool, input: {} } : { type: "text", text: "" } }),
+        event("content_block_delta", { index: at, delta: tool ? { type: "input_json_delta", partial_json: args } : { type: "text_delta", text } }),
       ],
       end: [
-        event("content_block_stop", { index: 0 }),
+        event("content_block_stop", { index: at }),
         event("message_delta", { delta: { stop_reason: tool ? "tool_use" : "end_turn", stop_sequence: null }, usage: { output_tokens: usage.output } }),
         event("message_stop", {}),
       ],
@@ -70,13 +82,21 @@ function frames(kind: EndpointKind, model: string, reply: Extract<Reply, { text:
   return {
     head: [
       event("response.created", { response }),
-      event("response.output_item.added", { output_index: 0, item: tool ? { ...item, arguments: "", status: "in_progress" } : { ...item, content: [], status: "in_progress" } }),
+      ...(thought
+        ? [
+            event("response.output_item.added", { output_index: 0, item: { type: "reasoning", id: `rs_${n}`, summary: [] } }),
+            event("response.reasoning_summary_part.added", { item_id: `rs_${n}`, output_index: 0, summary_index: 0, part: { type: "summary_text", text: "" } }),
+            event("response.reasoning_summary_text.delta", { item_id: `rs_${n}`, output_index: 0, summary_index: 0, delta: thought }),
+            event("response.output_item.done", { output_index: 0, item: { type: "reasoning", id: `rs_${n}`, summary: [{ type: "summary_text", text: thought }] } }),
+          ]
+        : []),
+      event("response.output_item.added", { output_index: at, item: tool ? { ...item, arguments: "", status: "in_progress" } : { ...item, content: [], status: "in_progress" } }),
       tool
-        ? event("response.function_call_arguments.delta", { item_id: `fc_${n}`, output_index: 0, delta: args })
-        : event("response.output_text.delta", { item_id: `msg_${n}`, output_index: 0, content_index: 0, delta: text }),
+        ? event("response.function_call_arguments.delta", { item_id: `fc_${n}`, output_index: at, delta: args })
+        : event("response.output_text.delta", { item_id: `msg_${n}`, output_index: at, content_index: 0, delta: text }),
     ],
     end: [
-      event("response.output_item.done", { output_index: 0, item }),
+      event("response.output_item.done", { output_index: at, item }),
       event("response.completed", { response: { ...response, status: "completed", output: [item], usage: { input_tokens: usage.input, input_tokens_details: { cached_tokens: cached }, output_tokens: usage.output, output_tokens_details: { reasoning_tokens: 0 }, total_tokens: usage.input + usage.output } } }),
     ],
   };

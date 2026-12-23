@@ -286,10 +286,11 @@ export async function startSession(program: string, given: string[], sessionId: 
   const tags = usageBotId ? usageTags(usageBotId, sessionId) : undefined;
   const liveMask = !acpSpec && (codexSpec || maskOrder) && maskHome && maskProject && env.CLAUDE_ENV_FILE
     ? liveSessionMasker(maskHome, maskProject, maskOrder, env.CLAUDE_ENV_FILE) : undefined;
-  const masker = !liveMask && maskProject ? loadSessionMasker(maskHome ?? "", maskProject, maskOrder || undefined, env.CLAUDE_ENV_FILE) : undefined;
   // A claude resumes without the turns the model refused at its conversation's end, which it would send again.
   const args = acpSpec || codexSpec ? given : withoutRefused(env, given, process.cwd(), (line) => process.stderr.write(`${nowIso()} INFO ${line}\n`));
   const spec = acpSpec ? (JSON.parse(readFileSync(acpSpec, "utf8")) as AcpSpec) : undefined;
+  // OpenCode's environment has no variables' file: only its commands get it, by the spec.
+  const masker = !liveMask && maskProject ? loadSessionMasker(maskHome ?? "", maskProject, maskOrder || undefined, env.CLAUDE_ENV_FILE ?? spec?.opencode?.commands.file) : undefined;
   const codex = codexSpec ? (JSON.parse(readFileSync(codexSpec, "utf8")) as CodexSpec) : undefined;
   const cwd = codex?.cwd ?? spec?.cwd ?? process.cwd();
   const prompt = args.indexOf("--append-system-prompt-file");

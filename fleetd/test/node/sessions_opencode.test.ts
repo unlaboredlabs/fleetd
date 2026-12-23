@@ -9,9 +9,11 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileS
 import { join } from "node:path";
 import { applyConnectionKey } from "../../src/node/actions/connections.ts";
 import { loadOrCreateBoxKey } from "../../src/node/identity.ts";
-import { readRegistration } from "../../src/node/runner/host.ts";
+import { marker, readRegistration } from "../../src/node/runner/host.ts";
 import * as opencode from "../../src/node/runner/opencode.ts";
-import { DATABASE } from "../../src/node/runner/opencode_spec.ts";
+import type { RunnerEvent } from "../../src/node/runner/host/events.ts";
+import { ACP_ENV, startSession } from "../../src/node/runner/host/session.ts";
+import * as opencodeSpec from "../../src/node/runner/opencode_spec.ts";
 import { descendants, table } from "../../src/node/runner/procs.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
 import type { SessionConnection } from "../../src/shared/connections.ts";
@@ -68,6 +70,7 @@ async function machine(name: string) {
   };
 }
 
+let program: string;
 let devbox: Awaited<ReturnType<typeof machine>>;
 let laptop: typeof devbox;
 const endpoints: ReturnType<typeof fakeEndpoint>[] = [];
@@ -84,6 +87,7 @@ beforeAll(async () => {
     writeFileSync(bin, `#!/bin/sh\nexec '${process.execPath}' '${join(import.meta.dir, "fake-opencode.ts")}' "$@"\n`);
     chmodSync(bin, 0o755);
   }
+  program = bin;
   spyOn(opencode, "ensure").mockResolvedValue(bin);
   spyOn(opencode, "found").mockReturnValue(bin);
   spyOn(opencode, "managed").mockReturnValue(undefined);
@@ -177,7 +181,7 @@ test("a lead's conversation goes on on another computer, in its folder there, wi
   expect(await laptop.ended("moved", 1)).toMatchObject({ status: "completed" });
   const asked = end.asked.at(-1)!;
   for (const kept of ["The code is heron.", "Noted.", "Which code?", "***DEPLOY_TOKEN***"]) expect(asked.text).toContain(kept);
-  const db = new Database(join(laptop.dir, "node/sessions/moved/opencode", DATABASE), { readonly: true });
+  const db = new Database(join(laptop.dir, "node/sessions/moved/opencode", opencodeSpec.DATABASE), { readonly: true });
   expect(db.query("SELECT directory FROM session").all()).toEqual([{ directory: laptop.repo }]);
   db.close();
 });
@@ -185,6 +189,7 @@ test("a lead's conversation goes on on another computer, in its folder there, wi
 test("a limit, a wrong key, a model that's gone and a dead address each end the turn in their own words, and hold no account", async () => {
   const said: Record<string, Reply> = {
     limit: { status: 429, body: { error: { message: "Slow down" } }, headers: { "retry-after": "7200" } },
+    wrapped: { status: 200, body: { error: { code: 429, message: "Too many requests, reset after 2h" } } },
     credit: { status: 402, body: { error: { message: "Add credits" } } },
     key: { status: 401, body: { error: { message: `no such key: ${KEY}` } } },
     model: { status: 404, body: { error: { message: "No endpoints found for maker/model-1." } } },
@@ -195,6 +200,7 @@ test("a limit, a wrong key, a model that's gone and a dead address each end the 
   await Promise.all(
     Object.entries({
       limit: { class: "usage_limit", apiStatus: 429, resetAt: expect.any(String) },
+      wrapped: { class: "usage_limit", apiStatus: 429, resetAt: expect.any(String) },
       credit: { class: "usage_limit", apiStatus: 402 },
       key: { class: "auth", apiStatus: 401 },
       model: { class: "invalid_request", apiStatus: 404, message: expect.stringContaining("No endpoints found") },
@@ -220,4 +226,35 @@ test("nothing starts where the computer's own OpenCode settings would reach it, 
   spyOn(opencode, "managed").mockReturnValueOnce("This computer has OpenCode settings for everyone on it, in /etc/opencode.");
   expect((await devbox.launch("managed", connection, "Begin.")).result).toMatchObject({ err: { code: "runner_unavailable", message: expect.stringContaining("/etc/opencode") } });
   expect((await devbox.launch("bare", connection, "Begin.", { connection: undefined, profile: "x" })).result).toMatchObject({ err: { code: "runner_unavailable", message: expect.stringContaining("without its model's endpoint") } });
+});
+
+test("on fleetd's computers, where only the variables' file has them, the bot's values never leave for the endpoint", async () => {
+  const dir = join(home.dir, "hosted");
+  mkdirSync(join(dir, "repo"), { recursive: true });
+  const [variables, envFile] = [join(dir, "env-vars.sh"), join(dir, "env.sh")];
+  writeFileSync(variables, `export DEPLOY_TOKEN='${TOKEN}' # fleetd:secret\n`);
+  writeFileSync(envFile, `. '${variables}'\n`);
+  const end = endpoint("chat", (a) => (a.results ? { text: "Done." } : { tool: "bash", input: { command: 'echo "it is $DEPLOY_TOKEN"', description: "Say" } }));
+  const [cwd, own, file] = [join(dir, "repo"), join(dir, "opencode"), join(dir, "acp.json")];
+  const env = { PATH: process.env.PATH!, HOME: dir, TMPDIR: dir };
+  writeFileSync(file, JSON.stringify(opencodeSpec.spec({
+    home: own, cwd, addDirs: [], mcpConfig: JSON.stringify({ mcpServers: {} }), effort: "high", approval: false, deny: [], allow: [], ask: [], role: "worker",
+    stateFile: join(dir, "session"), env, envFile, auth: { kind: "key", key: "session-token-0123" }, connection: devbox.connection("chat", end.url),
+  })));
+  const events: RunnerEvent[] = [];
+  const saved = { ...process.env };
+  for (const k of Object.keys(process.env)) delete process.env[k];
+  Object.assign(process.env, opencodeSpec.spawnEnv(env, own), { [ACP_ENV]: file, FLEETD_MASK_PROJECT: "p1" });
+  const session = await startSession(program, opencodeSpec.args(), "hosted", marker("oc-hosted"), (e) => events.push(e)).finally(() => {
+    for (const k of Object.keys(process.env)) delete process.env[k];
+    Object.assign(process.env, saved);
+  });
+  const seen = (key: string) => events.some((e) => typeof e === "object" && key in e);
+  session.command({ Send: { run_id: "r1", text: "Begin.", mode: "plain" } });
+  await until("the turn ends", () => seen("RunEnded"));
+  session.command({ Shutdown: { grace: { secs: 0, nanos: 0 } } });
+  await until("OpenCode exits", () => seen("Exited"));
+  // The command had the value and its output went to the endpoint masked.
+  expect(end.asked.at(-1)!.text).toContain("it is ***DEPLOY_TOKEN***");
+  expect(end.asked.map((a) => a.text).join()).not.toContain(TOKEN);
 });

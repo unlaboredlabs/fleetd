@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { modelGone } from "../../src/hub/connections/rules.ts";
 import { Masker } from "../../src/node/mask.ts";
 import { opencodeRelay, SHORT_WAIT_MS } from "../../src/node/runner/host/opencode_relay.ts";
 import { REFUSED } from "../../src/node/runner/opencode_spec.ts";
@@ -99,6 +100,85 @@ for (const [what, reply, status, failure] of refusals) {
     expect(relay.failure()).toBeUndefined();
   });
 }
+
+/** An endpoint that answers `body` as it is, with 200. */
+function raw(body: string, o: { kind?: EndpointKind; key?: string; type?: string } = {}) {
+  let asked = 0;
+  const ep = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => (asked++, new Response(body, { headers: { "content-type": o.type ?? "text/event-stream" } })) });
+  const address = `http://127.0.0.1:${ep.port}/v1`;
+  const kind = o.kind ?? "chat";
+  const relay = opencodeRelay({ connection: at(address, kind) }, undefined, () => ({ value: o.key ?? KEY, endpoint: address }));
+  done.push(relay.stop, () => void ep.stop(true));
+  const post = async () => {
+    const r = await fetch(relay.url + KIND_PATH[kind], { method: "POST", headers: { authorization: `Bearer ${relay.token}` }, body: JSON.stringify({ model: "maker/model:free", tools: [{}] }) });
+    return { status: r.status, text: await r.text() };
+  };
+  return { relay, post, asked: () => asked };
+}
+const events = (...all: object[]) => `${all.map((d) => `data: ${JSON.stringify(d)}\n\n`).join("")}data: [DONE]\n\n`;
+
+const LIMITED = { error: { code: 429, message: "Too many requests, reset after 2h" } };
+for (const [how, body, type] of [["as a 200's JSON", JSON.stringify(LIMITED), "application/json"], ["inside a stream", events(LIMITED), "text/event-stream"], ["as JSON called a stream", JSON.stringify(LIMITED), "text/event-stream"]] as const) {
+  test(`a long limit sent ${how} ends the turn, and its endpoint isn't called again until the next`, async () => {
+    const { relay, post, asked } = raw(body, { type });
+    await post();
+    expect(relay.failure()).toMatchObject({ class: "usage_limit", apiStatus: 429, resetAt: expect.any(String) });
+    if (type === "text/event-stream") expect((await post()).status).toBe(400);
+    expect(asked()).toBe(1);
+    expect(relay.failure()).toMatchObject({ class: "usage_limit" });
+    relay.turn();
+    await post();
+    expect(asked()).toBe(2);
+  });
+}
+
+test("an error sent as a 200 reaches OpenCode with its own status when it may try again", async () => {
+  const { relay, post } = raw(JSON.stringify({ error: { type: "rate_limit_error", message: "Slow down" } }), { type: "application/json" });
+  expect((await post()).status).toBe(429);
+  expect(relay.failure()).toMatchObject({ class: "rate_limit", apiStatus: 429 });
+});
+
+test("a key named in an error inside a stream is in neither the failure nor the answer", async () => {
+  const { relay, post } = raw(events({ error: { code: 401, message: `Invalid key ${KEY}` } }));
+  expect((await post()).text).not.toContain(KEY);
+  expect(relay.failure()).toMatchObject({ class: "auth", message: "Stand-in refused its key: Invalid key …" });
+});
+
+/** The answer's text as OpenCode puts it together. */
+const joined = (text: string) => text.split("\n").filter((l) => l.startsWith("data: {")).map((l) => JSON.parse(l.slice(6))).map((d) => d.choices?.[0].delta.content ?? d.choices?.[0].delta.tool_calls?.[0].function.arguments ?? d.delta?.text ?? d.delta?.partial_json ?? (typeof d.delta === "string" ? d.delta : "")).join("");
+const PIECE: Record<string, [EndpointKind, (text: string) => object]> = {
+  "chat text": ["chat", (content) => ({ choices: [{ index: 0, delta: { content } }] })],
+  "a chat tool's input": ["chat", (args) => ({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: args } }] } }] })],
+  "responses text": ["responses", (delta) => ({ type: "response.output_text.delta", item_id: "m", output_index: 0, content_index: 0, delta })],
+  "messages text": ["messages", (text) => ({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text } })],
+  "a messages tool's input": ["messages", (partial_json) => ({ type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json } })],
+};
+for (const [what, [kind, piece]] of Object.entries(PIECE)) {
+  test(`a key repeated in ${what} never reaches OpenCode, short or cut anywhere`, async () => {
+    for (const key of ["test-key", KEY]) {
+      for (let cut = 0; cut <= key.length; cut++) {
+        const { post } = raw(events(piece("It is "), piece(`t s ${key.slice(0, cut)}`), piece(`${key.slice(cut)}, and ${key[0]}`), piece("he end")), { kind, key });
+        expect(joined((await post()).text)).toBe(`It is t s …, and ${key[0]}he end`);
+      }
+      const { post } = raw(events(...[...`a ${key} b`].map(piece)), { kind, key });
+      expect(joined((await post()).text)).toBe("a … b");
+    }
+  });
+}
+
+test("a placeholder for a key stays an ordinary word, and an answer without the key passes as it came", async () => {
+  const body = events({ choices: [{ index: 0, delta: { content: "ollama runs none" } }] }, { choices: [{ index: 0, delta: { content: " locally s" } }] }, { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] });
+  for (const key of ["ollama", "none", KEY]) expect((await raw(body, { key }).post()).text).toBe(body);
+});
+
+test("a model the endpoint no longer has is told so its row can say it's gone, whatever its ID", async () => {
+  for (const id of ["maker/model:free", "acme/kimi-k3"]) {
+    const { relay, post, body } = setup("chat", () => ({ status: 404, body: { error: { message: `No endpoints found for ${id}.` } } }), { connection: { model: { id, name: "M", context: 64_000, images: false, levels: [] } } });
+    await post(undefined, { ...body(), model: id });
+    expect(relay.failure()!.message).toContain(`doesn't know the model ${id}`);
+    expect(modelGone(relay.failure()!)).toBe(true);
+  }
+});
 
 test("a dead address and an answer dropped halfway end the turn in plain words", async () => {
   const gone = setup("chat", () => ({ text: "hi" }));

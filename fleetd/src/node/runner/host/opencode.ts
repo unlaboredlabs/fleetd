@@ -152,9 +152,10 @@ export function opencodeDriver(given: OpencodeSession, relay: OpencodeRelay, mak
         const id = str(u.messageId) ?? "";
         fresh = !seen.has(id);
         seen.add(id);
-        if (fresh && kind === "agent_message_chunk" && relay.summaries() > summed) {
-          summed++;
+        // A model that thinks first sends the summary's thought before it, by an id of its own or the summary's.
+        if (relay.summaries() > summed && (fresh || summaries.has(id))) {
           summaries.add(id);
+          if (kind === "agent_message_chunk") summed++;
         }
         if (summaries.has(id)) return [];
       }

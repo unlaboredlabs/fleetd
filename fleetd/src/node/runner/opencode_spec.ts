@@ -19,6 +19,8 @@ import fence from "./opencode_fence.mjs" with { type: "text" };
 
 export { ACP_ENV } from "./antigravity_spec.ts";
 export { RELEASE, TESTED } from "./opencode_release.ts";
+/** For a relay of the hosted service's own, which holds the key there. */
+export { withoutKey } from "./host/key_echo.ts";
 
 type Env = Record<string, string>;
 

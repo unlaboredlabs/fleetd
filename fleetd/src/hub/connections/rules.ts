@@ -256,7 +256,7 @@ export function problemOf(name: string, failure: { class: FailureClass; message:
   }
 }
 
-const GONE = /model_not_found|(?:unknown|no such|invalid|not a valid|unsupported) model\b|\bmodel\b.{0,220}?(?:not found|does ?n[o']t exist|not exist|no longer|not available|not supported|is not a valid)/iu;
+const GONE = /model_not_found|doesn't know the model\b|(?:unknown|no such|invalid|not a valid|unsupported) model\b|\bmodel\b.{0,220}?(?:not found|does ?n[o']t exist|not exist|no longer|not available|not supported|is not a valid)/iu;
 /** Whether a run failed as its endpoint has no such model. */
 export const modelGone = (failure: { class: FailureClass; message: string }): boolean =>
   (failure.class === "invalid_request" || failure.class === "other") && GONE.test(failure.message);

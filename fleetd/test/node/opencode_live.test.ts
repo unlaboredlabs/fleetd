@@ -198,21 +198,23 @@ live("what the endpoint refuses ends the turn at once, in words a person can act
   }), 60_000);
 let busy = 0;
 
-live("a conversation past the model's context shrinks and goes on; one that can't shrink ends plainly", async () => {
+for (const kind of KINDS) live(`${kind}: a conversation past the model's context shrinks and goes on; one that can't shrink ends plainly`, async () => {
   let step = 0;
   let endless = false;
   const reply = (a: Asked): Reply => {
-    if (!a.body.tools?.length) return { text: "SUMMARY-MARK: three files read." };
+    if (!a.body.tools?.length) return { thought: "What to keep?", text: "SUMMARY-MARK: three files read." };
     endless ||= a.text.includes("ON-AND-ON");
     if (endless) return { tool: "bash", input: { command: "echo again", description: "Again" }, usage: { input: 60_000, output: 20 } };
     step++;
-    return step < 3 ? { tool: "bash", input: { command: `echo step ${step}`, description: "Step" }, usage: { input: step === 2 ? 59_000 : 20_000, output: 20 } } : { text: "Finished.", usage: { input: 5_000, output: 20 } };
+    return step < 3 ? { tool: "bash", input: { command: `echo step ${step}`, description: "Step" }, usage: { input: step === 2 ? 59_000 : 20_000, output: 20 } } : { thought: "Is it all?", text: "Finished.", usage: { input: 5_000, output: 20 } };
   };
-  await on("chat", reply, { model: { context: 64_000 } }, async (run, end) => {
+  await on(kind, reply, { model: { context: 64_000 } }, async (run, end) => {
     expect((await run.turn("r1", "Read them all.")).outcome).toEqual({ Completed: { text: "Finished." } });
     expect(end.asked.filter((a) => !a.body.tools?.length)).toHaveLength(1);
     expect(end.asked.at(-1)!.text).toContain("SUMMARY-MARK");
     expect(run.texts()).toEqual(["Finished."]);
+    expect(JSON.stringify(run.events)).toContain("Is it all?");
+    expect(JSON.stringify(run.events)).not.toContain("What to keep?");
     expect(run.of("Item").filter((i) => i.kind.type === "compaction")).toHaveLength(1);
     // fleetd's own ask to shrink.
     expect((await run.turn("r2", "/compact")).outcome).toMatchObject({ Completed: {} });
