@@ -72,10 +72,10 @@ export function offWords(model: Pick<AiModel, "company">, unconnected: ReadonlyS
 /** The levels a pinned model takes, lowest first. */
 export const effortsFor = (models: readonly AiModel[], p: { model: string } & Sped): Effort[] => modelOf(models, p)?.efforts ?? effortsOf(p.model);
 
-/** What Auto runs on now, in a word or two: the strongest model for leads; the lead's pick for agents. */
+/** What Auto runs on now, in a word or two: the strongest model for leads (nothing while no provider lists it); the lead's pick for agents. */
 export function autoWords(view: Pick<AiPicksGetOutput, "autoLead" | "models">, part: AiPickPart): string {
   if (part === "agents") return "lead picks";
-  return view.autoLead === undefined ? "" : pinWords(view.models, view.autoLead);
+  return view.autoLead === undefined || modelOf(view.models, view.autoLead) === undefined ? "" : pinWords(view.models, view.autoLead);
 }
 
 /** A pick in a few words: "Auto · Opus 5.5", "GPT-6.2 Sol · high reasoning", "Opus 5.5 · Fast · high reasoning". */

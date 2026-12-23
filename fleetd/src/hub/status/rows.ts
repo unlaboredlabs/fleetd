@@ -199,8 +199,10 @@ export function read(hub: Hub, fresh: Fresh, now: number, only?: ProjectRef): Pr
       noMachine: noEligibleMachine && !moved,
       needsModel: noModel || (machine?.status === "degraded" && machine.degradedCause === "claude_login"),
     };
-    const blocked = machineBlock(said);
-    const fix = machineFix(said);
+    // Another machine is online, but it can't take this bot: why it waits for its own.
+    const stuck = leads(hub).stuck(r, leadMachines);
+    const blocked = stuck ? [stuck.why, stuck.detail].filter(Boolean).join(": ") : machineBlock(said);
+    const fix = stuck ? "open_machine" : machineFix(said);
     // The lead chat's own rule, so the row and the chat's needs-you dot never disagree; a read that announces nothing.
     let state: { needsYou: boolean; leadWorking: boolean } | undefined;
     try {

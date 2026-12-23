@@ -30,6 +30,31 @@ fleetd project set devbox/storefront --max-agents 3
 fleetd project set devbox/storefront --max-agents default
 ```
 
+## Start from a recommended setup {#setup}
+
+With Claude or OpenAI connected, **Settings › AI & models** starts with **Recommended setup**: who leads, who works and
+who reviews, from fleetd's own setups that fit the companies you've connected.
+
+**Turn on** first shows what would change, and nothing changes until you confirm:
+
+- **Leads** is pinned to the setup's model at high, and **Agents** goes to **Auto**, so the lead picks for each piece of
+  work.
+- The models it names are switched on.
+- Its rules go into [memory](/docs/memory) as plain lines you can read, change and undo: your own memory when you're the
+  only person in the workspace, otherwise each bot's, new bots included.
+- Lines already in memory that speak of models or reasoning levels are listed, each with **Keep** or **Replace**. They
+  stay unless you pick **Replace**.
+
+Running agents keep their model, and a lead that is already running follows the rules from its next start. A bot with a
+model pick of its own keeps it.
+
+**Turn off** takes out the rules it added, leaving any you've changed since. It puts back the lines you let it replace
+and the picks from before. Models it switched on stay on. If something changes later, such as another Leads pick, the
+section says what no longer matches. When fleetd recommends something newer, your setup stays as it is until you change
+it.
+
+Only owners and admins turn a setup on or off; everyone else sees which one is on.
+
 ## Which model they run on {#picks}
 
 Every lead and agent runs on a model at a reasoning level: a higher level thinks longer, slower and more thoroughly.

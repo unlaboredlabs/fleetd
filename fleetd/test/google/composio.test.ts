@@ -232,13 +232,15 @@ test("what a card names is looked up: the mail a reply answers, a changed event 
     mail(["INBOX"], "2026-12-01T10:00:00Z", "Bo <bo@example.com>"),
     mail(["DRAFT"], "2026-12-04T10:00:00Z", "me@example.com", "Not this"),
   ];
-  // The newest mail another person wrote, whatever order they come in.
+  // The latest delivered mail, even our own, whatever order they come in.
   for (const messages of [thread, [...thread].reverse()]) {
     expect(await about("gmail_reply", reply, { messages })).toEqual({
-      about: { title: "Re: Lunch", from: "Ana <ana@example.com>" },
+      about: { title: "Lunch", from: "me@example.com" },
       sent: { tool_slug: "GOOGLESUPER_FETCH_MESSAGE_BY_THREAD_ID", arguments: { thread_id: "19aa" } },
     });
   }
+  expect((await about("gmail_reply", reply, { messages: thread.slice(1) })).about).toEqual({ title: "Re: Lunch", from: "Ana <ana@example.com>" });
+  expect((await about("gmail_reply", reply, { messages: thread.slice(-1) })).about).toBeUndefined();
   // With more pages the newest may not be here: its subject alone, never a wrong name.
   expect((await about("gmail_reply", reply, { messages: thread.slice(1), nextPageToken: "2" })).about).toEqual({ title: "Re: Lunch" });
   expect((await about("gmail_reply", reply, { messages: [] })).about).toBeUndefined();

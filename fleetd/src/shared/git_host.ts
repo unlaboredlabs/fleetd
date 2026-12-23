@@ -149,11 +149,23 @@ export function shortRemote(remote: string): string {
   for (const scheme of ["https://", "http://", "ssh://git@", "ssh://", "git://"]) {
     if (url.startsWith(scheme)) {
       const rest = url.slice(scheme.length);
-      const at = rest.lastIndexOf("@");
-      return at >= 0 ? rest.slice(at + 1) : rest;
+      // A user name ends before the path, which may hold an "@" of its own.
+      return rest.replace(/^[^/]*@/, "");
     }
   }
   return url;
+}
+
+/**
+ * Whether two remotes are surely one repo. On a host fleetd knows, in any form or case. Anywhere else a path's case,
+ * its `.git` or the ssh user can be all that tells two repos apart, so only the same address counts.
+ */
+export function sameRemote(a: string, b: string): boolean {
+  const key = (remote: string) => {
+    const short = shortRemote(remote).toLowerCase();
+    return Object.values(HOSTS).some((host) => short.startsWith(`${host.key}/`)) ? short : remote.trim().replace(/\/+$/, "");
+  };
+  return key(a) === key(b);
 }
 
 /** Only for checkout discovery and paste. Token and PR parsing require the original address. */

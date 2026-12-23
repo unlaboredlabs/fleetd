@@ -7,6 +7,7 @@ import type { MachineId, ProjectRef } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { executors } from "../executor/index.ts";
 import { type CmdResult, link } from "../link/index.ts";
+import * as repos from "../repos/store.ts";
 import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
 import { work } from "./index.ts";
@@ -26,6 +27,12 @@ const GIT_TIMEOUT_SEC = 300;
 const BIND_TIMEOUT_MS = 20_000;
 /** How long a pass waits for a node that just connected to be reachable. */
 const LINK_WAIT_MS = 30_000;
+
+/**
+ * Prints every URL `origin` is configured with, then the one git makes of the first (`insteadOf`), which it fetches
+ * from. One command, so a machine that drops off has said both or nothing, never a new origin without its meaning.
+ */
+const READ_ORIGIN = ["-c", "alias.fleetd-origin=!git config --get-all remote.origin.url && git remote get-url origin", "fleetd-origin"];
 
 /** git over the node link (`cmd_check`). */
 export function nodeGit(hub: Hub): NodeGit {
@@ -65,15 +72,21 @@ export async function bindWith(hub: Hub, node: NodeGit, project: ProjectRef, roo
   const w = work(hub);
   const bound = w.scopeOf(project);
   const machine = project.machineId;
-  const remote = await node.git(machine, root, ["config", "--get", "remote.origin.url"]);
+  const remote = await node.git(machine, root, READ_ORIGIN);
   if (!remote) return bound;
-  // `config --get` exits 1 when the key is unset: a checkout with no origin.
-  const repoKey = gitOk(remote) ? repoKeyOf(remote.out.trim()) : undefined;
+  // Exits 1 when the key is unset: a checkout with no origin. With several URLs the key is the last one's.
+  const urls = gitOk(remote) ? remote.out.trim().split("\n") : [];
+  const used = urls.pop();
+  const repoKey = repoKeyOf(urls.at(-1) ?? "");
   if (repoKey === undefined) {
     // Its origin went away: its work no longer lands anywhere fleetd can see.
     if (bound) w.unbindProject(project);
+    // Nor is there an address to clone it from; another failure of git (a folder it can't read) says nothing of that.
+    if (gitOk(remote) || remote.code === 1) repos.setAddress(hub.db.conn, project, undefined);
     return undefined;
   }
+  // Another machine clones it from the first URL, which is the one git fetches.
+  repos.setAddress(hub.db.conn, project, repos.addressIn({ origin: urls[0], remote: used }));
   const base = await readBase(node, machine, root, repoKey, bound);
   if (base === undefined) {
     // Pointed at another repo whose base can't be read yet: the old scope is wrong either way.

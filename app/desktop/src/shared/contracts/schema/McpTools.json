@@ -1565,6 +1565,358 @@
     "AiPicksSetOutput": {
       "$ref": "#/$defs/AiPicksGetOutput"
     },
+    "AiSetup": {
+      "description": "One of fleetd's recommended model setups (Settings › AI & models): who leads, who works, who reviews.",
+      "properties": {
+        "agents": {
+          "items": {
+            "$ref": "#/$defs/AiSetupModel"
+          },
+          "maxItems": 10,
+          "type": "array"
+        },
+        "companies": {
+          "description": "Every provider it needs connected.",
+          "items": {
+            "$ref": "#/$defs/AiCompany"
+          },
+          "maxItems": 4,
+          "type": "array"
+        },
+        "id": {
+          "type": "string"
+        },
+        "lead": {
+          "$ref": "#/$defs/AiSetupModel",
+          "description": "The model it pins the workspace's Leads to, at high."
+        },
+        "reviewed": {
+          "description": "How changes are reviewed, in a few words.",
+          "type": "string"
+        },
+        "reviews": {
+          "items": {
+            "$ref": "#/$defs/AiSetupModel"
+          },
+          "maxItems": 10,
+          "type": "array"
+        },
+        "rules": {
+          "description": "The lines it adds to memory, word for word.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20,
+          "type": "array"
+        }
+      },
+      "required": [
+        "agents",
+        "companies",
+        "id",
+        "lead",
+        "reviewed",
+        "reviews",
+        "rules"
+      ],
+      "type": "object"
+    },
+    "AiSetupChange": {
+      "description": "A pick as it is and as it would be, in words: \"Opus 5.6, high\", \"Auto\".",
+      "properties": {
+        "from": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "type": "object"
+    },
+    "AiSetupConflict": {
+      "description": "A line memory already has that says which model or reasoning level work runs at.",
+      "properties": {
+        "id": {
+          "description": "Names the line and where it is; `ai_setup_set` takes it in `replace`.",
+          "type": "string"
+        },
+        "text": {
+          "description": "The line, word for word.",
+          "type": "string"
+        },
+        "where": {
+          "description": "The memories it is in: \"Your memory\", a bot's name, either with its topic.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 1000,
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "text",
+        "where"
+      ],
+      "type": "object"
+    },
+    "AiSetupLines": {
+      "description": "The lines a setup adds to or takes out of one memory, or the same few memories.",
+      "properties": {
+        "hidden": {
+          "description": "How many lines of another person's own memory this is, whose words aren't shown; `lines` is empty then.",
+          "maximum": 1000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "lines": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 1000,
+          "type": "array"
+        },
+        "where": {
+          "description": "The memory, as it reads in a sentence: \"your memory\", \"each bot's memory\", \"Shop's memory\".",
+          "type": "string"
+        }
+      },
+      "required": [
+        "lines",
+        "where"
+      ],
+      "type": "object"
+    },
+    "AiSetupModel": {
+      "description": "A model a setup names.",
+      "properties": {
+        "company": {
+          "$ref": "#/$defs/AiCompany"
+        },
+        "model": {
+          "$ref": "#/$defs/ModelName"
+        },
+        "name": {
+          "description": "Its short name: \"Opus 5.6\".",
+          "type": "string"
+        }
+      },
+      "required": [
+        "company",
+        "model",
+        "name"
+      ],
+      "type": "object"
+    },
+    "AiSetupOn": {
+      "description": "The setup that is on, with its words from when it was turned on.",
+      "properties": {
+        "drift": {
+          "description": "What no longer matches it, each a short line; empty while everything does.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 50,
+          "type": "array"
+        },
+        "newer": {
+          "const": true,
+          "description": "fleetd words this setup differently now; turning it on again takes the new words.",
+          "type": "boolean"
+        },
+        "setup": {
+          "$ref": "#/$defs/AiSetup"
+        }
+      },
+      "required": [
+        "drift",
+        "setup"
+      ],
+      "type": "object"
+    },
+    "AiSetupOwnPick": {
+      "description": "A bot whose own picks win over the workspace's.",
+      "properties": {
+        "bot": {
+          "description": "Its name.",
+          "type": "string"
+        },
+        "parts": {
+          "items": {
+            "$ref": "#/$defs/AiPickPart"
+          },
+          "maxItems": 2,
+          "type": "array"
+        }
+      },
+      "required": [
+        "bot",
+        "parts"
+      ],
+      "type": "object"
+    },
+    "AiSetupPreviewInput": {
+      "description": "What turning a recommended setup on or off would change, changing nothing.",
+      "properties": {
+        "setup": {
+          "description": "Its id; null: turning the one that is on off.",
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "setup"
+      ],
+      "type": "object"
+    },
+    "AiSetupPreviewOutput": {
+      "properties": {
+        "adds": {
+          "description": "The lines it adds to memory, by the memory they go to.",
+          "items": {
+            "$ref": "#/$defs/AiSetupLines"
+          },
+          "maxItems": 1000,
+          "type": "array"
+        },
+        "agents": {
+          "$ref": "#/$defs/AiSetupChange",
+          "description": "The workspace's Agents pick, when it changes."
+        },
+        "conflicts": {
+          "description": "Lines a person may let it replace; each stays unless `ai_setup_set` names it.",
+          "items": {
+            "$ref": "#/$defs/AiSetupConflict"
+          },
+          "maxItems": 1000,
+          "type": "array"
+        },
+        "full": {
+          "description": "Why it can't be applied: a memory with no room for the rules.",
+          "type": "string"
+        },
+        "leads": {
+          "$ref": "#/$defs/AiSetupChange",
+          "description": "The workspace's Leads pick, when it changes."
+        },
+        "next": {
+          "type": "string"
+        },
+        "ownPicks": {
+          "description": "The bots the workspace's picks don't reach.",
+          "items": {
+            "$ref": "#/$defs/AiSetupOwnPick"
+          },
+          "maxItems": 1000,
+          "type": "array"
+        },
+        "removes": {
+          "description": "The lines it takes out of memory, those an earlier setup added, by the memory they are in.",
+          "items": {
+            "$ref": "#/$defs/AiSetupLines"
+          },
+          "maxItems": 1000,
+          "type": "array"
+        },
+        "setup": {
+          "$ref": "#/$defs/AiSetup",
+          "description": "The setup previewed; absent when turning off."
+        },
+        "switchedOn": {
+          "description": "The models it switches on, off until now.",
+          "items": {
+            "$ref": "#/$defs/AiSetupModel"
+          },
+          "maxItems": 10,
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "adds",
+        "conflicts",
+        "ownPicks",
+        "removes",
+        "switchedOn"
+      ],
+      "type": "object"
+    },
+    "AiSetupSetInput": {
+      "description": "Turn a recommended setup on or off, for owners and admins.",
+      "properties": {
+        "replace": {
+          "description": "The conflicts, by id, to take out of memory; the others stay.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 1000,
+          "type": "array"
+        },
+        "setup": {
+          "description": "Its id; null: off.",
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "setup"
+      ],
+      "type": "object"
+    },
+    "AiSetupSetOutput": {
+      "$ref": "#/$defs/AiSetupsGetOutput"
+    },
+    "AiSetupsGetInput": {
+      "type": "object"
+    },
+    "AiSetupsGetOutput": {
+      "properties": {
+        "canEdit": {
+          "description": "The caller may turn a setup on or off: an owner or admin.",
+          "type": "boolean"
+        },
+        "next": {
+          "type": "string"
+        },
+        "on": {
+          "$ref": "#/$defs/AiSetupOn"
+        },
+        "setups": {
+          "description": "The setups that fit the connected providers, the recommended one first; empty with neither Claude nor OpenAI.",
+          "items": {
+            "$ref": "#/$defs/AiSetup"
+          },
+          "maxItems": 20,
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "canEdit",
+        "setups"
+      ],
+      "type": "object"
+    },
     "AiSpeed": {
       "description": "A speed a model may offer beside Standard, the same model answering sooner for a higher price.",
       "enum": [
@@ -11945,6 +12297,12 @@
         "ai_preset_rename.output": { "$ref": "#/$defs/AiPresetRenameOutput" },
         "ai_presets_get.input": { "$ref": "#/$defs/AiPresetsGetInput" },
         "ai_presets_get.output": { "$ref": "#/$defs/AiPresetsGetOutput" },
+        "ai_setup_preview.input": { "$ref": "#/$defs/AiSetupPreviewInput" },
+        "ai_setup_preview.output": { "$ref": "#/$defs/AiSetupPreviewOutput" },
+        "ai_setup_set.input": { "$ref": "#/$defs/AiSetupSetInput" },
+        "ai_setup_set.output": { "$ref": "#/$defs/AiSetupSetOutput" },
+        "ai_setups_get.input": { "$ref": "#/$defs/AiSetupsGetInput" },
+        "ai_setups_get.output": { "$ref": "#/$defs/AiSetupsGetOutput" },
         "antigravity_status.input": {
           "$ref": "#/$defs/AntigravityStatusInput"
         },
@@ -13621,6 +13979,12 @@
         "ai_preset_rename.output",
         "ai_presets_get.input",
         "ai_presets_get.output",
+        "ai_setup_preview.input",
+        "ai_setup_preview.output",
+        "ai_setup_set.input",
+        "ai_setup_set.output",
+        "ai_setups_get.input",
+        "ai_setups_get.output",
         "antigravity_status.input",
         "antigravity_status.output",
         "app_build_report.input",
