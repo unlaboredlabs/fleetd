@@ -8,7 +8,7 @@ import { dirname, isAbsolute } from "node:path";
 import type { ClonePhase } from "../../shared/contracts.ts";
 import type { CloneProgressFrame, GhRepo, GhRepos } from "../../shared/sessions.ts";
 import { PARTIAL } from "../repos/index.ts";
-import { githubTokensOn, isGithubToken, withGithubTokens } from "../repos/github.ts";
+import { githubTokensOn, isGitToken, withGithubTokens } from "../repos/github.ts";
 import { ensureGh, GH_INSTALLING, ghAt, ghMissing, onGithub } from "../runner/gh_first.ts";
 import { CallRefusal, invalid } from "./refusal.ts";
 
@@ -53,8 +53,9 @@ export function parseProgress(line: string): Progress | undefined {
 async function gitClone(url: string, dest: string, progress: (p: Progress) => void, token: string | undefined): Promise<void> {
   // The hub's runner clones with the hub's GitHub token for the repo, never a `gh` login of the machine it is on. Any
   // other machine clones with the token the workspace sent for the repo (its GitHub App's), else through gh's login.
+  // A repo on GitCafe or Origin clones with the token sent for it, offered to that host alone: gh has no part in it.
   const runner = githubTokensOn();
-  const gh = runner || isGithubToken(token) ? undefined : ghAt();
+  const gh = runner || isGitToken(token) ? undefined : ghAt();
   const pre = gh !== undefined ? ["-c", `credential.https://github.com.helper=!'${gh.replaceAll("'", "'\\''")}' auth git-credential`] : [];
   const env = withGithubTokens({ ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_SSH_COMMAND: "ssh -o BatchMode=yes" } as Record<string, string>, token);
   let proc: Bun.Subprocess<"ignore", "ignore", "pipe">;
