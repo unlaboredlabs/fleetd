@@ -282,6 +282,8 @@ const REFUSALS: Readonly<Record<string, readonly [codes: ReadonlyArray<string>, 
   phone_set: [["invalid", "not_found", "machine_offline"], "no Mac joins, so none has its iPhone turned on for agents"],
   ai_model_add: [["machine_offline"], "no node joins, so no machine makes the call that tests a model ID"],
   ai_model_remove: [["invalid"], "a run adds no model ID, as ai_model_add needs a machine to test one"],
+  ai_setup_preview: [["invalid"], "no node joins, so no provider is connected and no recommended setup fits"],
+  ai_setup_set: [["invalid"], "no node joins, so no provider is connected and no recommended setup fits"],
 };
 
 /**
