@@ -10,7 +10,7 @@ export { copyText } from "./lib/clipboard";
 export { arrived, forgetList, noteKeys, useArrivals, useArrived } from "./lib/arrival";
 export { LEAVE_MS, useLeavers, type Shown } from "./lib/leaving";
 export { useReorder, type Reorder } from "./lib/reorder";
-export { BEAT_MS, BEATS, useBeat, useBeatRef } from "./lib/beat";
+export { awake, BEAT_MS, BEATS, typing, useBeat, useBeatRef } from "./lib/beat";
 export { addLaterFonts } from "./laterFonts";
 export { afterFirstPaint, afterShown, markShown, preloadable, preloadWhenIdle, retryChunk, useShownYet, type Preloadable } from "./lib/idle";
 

@@ -37,6 +37,8 @@ export const fixtures = [
   "admin-member",
   // F2: the lead chat's island with 3 agents at work (fixtures/live).
   "live-3",
+  // A cloud bot slow to start (qa/platform.spec.ts).
+  "live-slow-start",
   // The lead's setup changes, each a line with Open and Undo (fixtures/lead).
   "lead-setup",
   // A project being cloned (fixtures/projects).
@@ -101,8 +103,6 @@ export const fixtures = [
   "showcase-simple",
   // ...and its lead texting billing's: the landing page's Agents message each other section.
   "showcase-relay",
-  // ...and its three PRs reviewed by three models, each at its own time: the landing page's What is a software factory?
-  "showcase-factory",
   // A PR reviewed as one verdict, for the PR page and the chat card (fixtures/reviews).
   "reviews-council",
   // Connections with two Google accounts, a row each (fixtures/connections).

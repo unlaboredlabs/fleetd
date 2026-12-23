@@ -89,6 +89,16 @@ export const markOn = (state: "working" | "waiting", phase: number, cell: number
   return at % 6 === diagonal || at % 6 === (diagonal + 1) % 6;
 };
 
+/**
+ * The live screens pill's mark (screens/live/PixelStrip.tsx ScreenMark), on the same beat: a screen five cells wide and
+ * three tall, its frame held at one shade. In its picture, the middle three cells, one light crosses from left to right,
+ * two beats a cell, then rests: 1440 ms, half the sweep's pace. The rest stays empty, so the frame always shows.
+ */
+export const SCREEN_COLS = 5;
+export const SCREEN_CELLS = Array.from({ length: 3 * SCREEN_COLS }, (_, i) => i);
+export const SCREEN_PICTURE: readonly number[] = [6, 7, 8];
+export const screenOn = (cell: number, beat: number): boolean => SCREEN_PICTURE.indexOf(cell) === Math.floor((beat % 12) / 2);
+
 /** Where a glyph seeded by `seed` (an agent, a chat) starts its loop, 0 to 3: a list of them never steps as one. */
 export const phaseOf = (seed = ""): number => {
   let hash = 7;

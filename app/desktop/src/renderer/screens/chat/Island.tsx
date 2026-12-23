@@ -8,7 +8,7 @@
 import { Suspense, useId, useLayoutEffect, useRef, useState, useEffect } from "react";
 import type { Lanes as LanesView } from "../live/AgentRows";
 import { useSteady } from "../../../shared/steady";
-import { cx, InlineCode, preloadable, preloadWhenIdle, retryChunk, StateGlyph, Text } from "../../ui";
+import { InlineCode, preloadable, preloadWhenIdle, retryChunk, StateGlyph, Text } from "../../ui";
 import { useData, useToolQuery } from "../../src/data/react";
 import { leadLaneId, selectLeadAtWork } from "../../src/data/selectors";
 import { projectKey } from "../../src/data/store";
@@ -23,7 +23,7 @@ import s from "./island.module.css";
 import { wakeShown } from "../../../shared/wake";
 import { useOwnTurnIn, useWake } from "./wake";
 
-// Only the opened card draws the agents' rows. Keep the counts and their marks in the first chat.
+// Only the opened card draws the agents' rows. Keep the count and its mark in the first chat.
 const Lanes = preloadable(() =>
   import("../live/AgentRows").then((m) => m.Lanes, retryChunk<typeof LanesView>("AgentRows", "Lanes")),
 );
@@ -193,45 +193,12 @@ function FitName({ name }: { name: string }) {
   );
 }
 
-/** Working and waiting stay at zero too, their marks still and dim: neither moves the other as the last agent leaves it. */
 export function Fleet({ strip }: { strip: Strip }) {
-  const attention = strip.lanes.filter((a) => a.group === "attention").length;
-  const working = strip.lanes.filter((a) => a.group === "working").length;
-  const waiting = strip.lanes.filter((a) => a.group === "waiting").length;
   return (
     <span className={s.fleet}>
-      {attention > 0 ? (
-        <span className={s.part}>
-          <AttentionMark />
-          <span className={s.count}>{attention}</span>
-          <span className={s.word}>{attention === 1 ? "needs you" : "need you"}</span>
-        </span>
-      ) : null}
-      <span className={cx(s.part, working === 0 && s.quiet)}>
-        <AgentMark state="working" idle={working === 0} className={s.mark} />
-        <span className={s.count}>{working}</span>
-        <span className={s.word}>working</span>
-      </span>
-      <span className={cx(s.part, s.quiet)}>
-        <AgentMark state="waiting" idle={waiting === 0} className={s.mark} />
-        <span className={s.count}>{waiting}</span>
-        <span className={s.word}>waiting</span>
-      </span>
-      {strip.more > 0 ? (
-        <span className={s.part}>
-          <span className={s.count}>{strip.more}</span>
-          <span className={s.word}>more</span>
-        </span>
-      ) : null}
-    </span>
-  );
-}
-
-/** What wants attention: one block in the attention colour. */
-function AttentionMark() {
-  return (
-    <span className={cx(s.glyph, s.needs)}>
-      <StateGlyph state="waiting" size="sm" />
+      <AgentMark state="working" idle={strip.working === 0} className={s.mark} />
+      <span>{strip.agents}</span>{" "}
+      <span className={s.word}>{strip.agents === 1 ? "agent" : "agents"}</span>
     </span>
   );
 }

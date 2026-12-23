@@ -209,7 +209,7 @@ test("edge caching makes hashed assets immutable while HTML, search entry and up
   for (const p of ["/fonts/geist-sans.woff2", "/docs/fonts/Geist-Variable.woff2"]) {
     assert.equal((await get(p)).headers.get("cache-control"), "public, max-age=86400, stale-while-revalidate=604800", p);
   }
-  for (const p of ["/hero/fold-phone-dark.mp4", "/hero/back.webp", "/factory/agent-1-dark.webp", "/docs/img/chat.png", "/favicon.ico"]) {
+  for (const p of ["/hero/fold-phone-dark.mp4", "/hero/back.webp", "/factory/linen.webp", "/docs/img/chat.png", "/favicon.ico"]) {
     assert.equal((await get(p)).headers.get("cache-control"), "public, max-age=3600, stale-while-revalidate=86400", p);
   }
   for (const p of ["/pebble.js", "/legal.css", "/legal.js", "/docs/pagefind/pagefind.js", "/docs/pagefind/wasm.en.pagefind"]) {
@@ -455,8 +455,15 @@ test("site/install.sh downloads large HTTP assets in parallel ranges, handles sp
   const spacedTmp = fs.mkdtempSync(path.join(os.tmpdir(), "install tmp dir "));
   try {
     const { port } = server.address();
+    // uutils tee can abort on a busy machine when its two pipes get different capacities (uutils/coreutils#15709).
+    fs.writeFileSync(path.join(home, "tee"), `#!/bin/sh
+ulimit -c 0
+echo '2nd pipe should have enough spare' >&2
+kill -ABRT $$
+`, { mode: 0o755 });
     const env = {
       ...process.env,
+      PATH: home + path.delimiter + process.env.PATH,
       HOME: home,
       TMPDIR: spacedTmp,
       FLEETD_BASE_URL: `http://127.0.0.1:${port}`,
@@ -466,6 +473,7 @@ test("site/install.sh downloads large HTTP assets in parallel ranges, handles sp
     const ok = await execFileAsync("sh", [installerPath, "--no-app", "--no-init"], { env, encoding: "utf8" });
     assert.match(ok.stdout, /Installed fleetd 0\.0\.1-test/);
     assert.equal(rangeRequests, 4, "expected 4 parallel Range chunk requests");
+    assert.equal(fullGets, 0, "expected no single-stream fallback");
     const installed = fs.readFileSync(path.join(home, ".fleetd/bin/fleetd"));
     assert.equal(createHash("sha256").update(installed).digest("hex"), sha);
 

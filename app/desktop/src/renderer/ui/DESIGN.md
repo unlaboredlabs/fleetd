@@ -180,6 +180,14 @@ breaks a rule changes this page in the same PR and says why.
   (a 36 px box draws it at 45) it uses larger eyes, 0.8 of the body motion and no glow.
   It's drawn on a canvas, never as SVG rewritten each frame: every new transform or path left style garbage that
   only a major GC frees, 60 MB of the renderer for three moving bots.
+- **The working row's words also move off the beat** (`chat/Shimmer`): a light passes through "Thinking" and the row's
+  other words while the bot is at it, from the row's `--quiet` up to `--text` and back, never fainter than at rest. It is
+  a gap in a veil of the page's colour over the words, so one `transform` moves, 30 steps a second, on the compositor.
+  Each pass takes about 0.9 s and they come 2.7 s apart, all on one clock: new words come in under the light
+  where it is, nothing restarts, and between lights no frame is drawn. None starts while you type, with the window out
+  of focus, with reduced motion, under a modal, or where Chromium composites without a GPU (each step would draw the
+  window again on the CPU): there the words are still, in `--quiet`. Only what the row does shimmers: never a time, a
+  reason it is held or failed, the bot, or a loading outline.
 - **Only what is live moves, and only while it is live:** an agent at work, the lead thinking, a PR in CI, the lead
   writing.
   - Waiting, queued, paused, done and failed are still (but for the slow dip of the agents pill's waiting mark).
@@ -222,4 +230,5 @@ breaks a rule changes this page in the same PR and says why.
   (working is a diamond on a dim field, thinking the ring's top row).
 - **Cost:** no beat while the window is hidden or with reduced motion. Check a change that adds a loop with `pnpm perf`
   against main.
-- **Never:** gradient blobs, rainbow or soft shimmer, confetti, sparkles, bouncing or overshooting easings.
+- **Never:** gradient blobs, rainbow or soft shimmer (but for the working row's words, above; loading outlines stay
+  still), confetti, sparkles, bouncing or overshooting easings.

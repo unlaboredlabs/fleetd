@@ -1,12 +1,12 @@
 // One of fleetd's ids in words a person reads (shared/refs: "T5945 finished W890"), as a chip with the thing's name as
 // the workspace has it now: an agent's or an order's title, live, and opening it (the agent's work, or what it ended
-// with; the order's own view, agents/OrderView), a decision opening the bot's decisions. One whose name can't be known (gone, unreadable now, or a
-// kind with no name) says its plain word ("an agent"). The id is only in its tooltip and its right-click menu.
+// with; the order's own view, agents/OrderView), a decision opening the bot's decisions.
+// Without a name, keep the id as written, with its tooltip and Copy id menu.
 import { memo, type ReactElement } from "react";
 import { useData, useHasData, useToolQuery } from "../../src/data/react";
 import { selectAgentMaps, selectAgentOrderMap } from "../../src/data/selectors";
 import { ContextMenu, ContextMenuCopy, ContextMenuItem, ContextMenuSeparator, cx, Tooltip, type RenderRef } from "../../ui";
-import { REF_NOUN, refWord, type Ref } from "../../../shared/refs";
+import { REF_NOUN, type Ref } from "../../../shared/refs";
 import { useRoute } from "../shell/navigation";
 import { panelRoute, toHash, type PanelView, type ProjectKey } from "../shell/routes";
 import s from "./refs.module.css";
@@ -131,7 +131,7 @@ function ChipView({ of: r, inRow = false, title, named, where }: RefChipProps & 
   // A gone agent's or order's view has nothing on it: the chip only names it then.
   const opens = view !== undefined && where !== undefined && (name !== undefined || r.kind === "decision");
   const href = opens ? toHash(panelRoute(where, view)) : undefined;
-  const label = name ?? refWord(r);
+  const label = name ?? r.id;
   const className = cx(s.chip, name === undefined && s.word);
   const tip = `${REF_NOUN[r.kind]} ${r.id}`;
   // In a row, or a cut line's slot, whose own tooltip and copy hold the words as written.
