@@ -10,8 +10,8 @@ import type { SidebarProject } from "./model";
 export interface HubRows {
   /** Undefined until that hub's projects loaded. */
   readonly projects: ReadonlyArray<SidebarProject> | undefined;
-  /** Projects that need you; undefined while unknown. */
-  readonly needsYou: number | undefined;
+  /** Its part of the app icon's number (reads.ts); undefined while unknown. */
+  readonly count: number | undefined;
   readonly state: HubState;
 }
 
@@ -36,7 +36,7 @@ export const sharedRows = <T extends { readonly key: string }>(before: ReadonlyA
 export const publishRows = (hub: HubId, given: HubRows): void => {
   const held = rows.get(hub);
   const next = { ...given, projects: sharedRows(held?.projects, given.projects) };
-  if (held !== undefined && held.projects === next.projects && held.needsYou === next.needsYou && held.state === next.state) return;
+  if (held !== undefined && held.projects === next.projects && held.count === next.count && held.state === next.state) return;
   rows = new Map(rows).set(hub, next);
   for (const l of listeners) l();
 };

@@ -27,6 +27,7 @@ export const CARRIED = [
   "chat_messages",
   "chat_pins",
   "chat_projects",
+  "chat_reads",
   "chat_sections",
   "chat_status_lines",
   "checklists",

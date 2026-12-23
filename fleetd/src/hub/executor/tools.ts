@@ -11,6 +11,7 @@ import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
 import { chatState } from "../chat/flow.ts";
+import { listedFor } from "../chat/listed.ts";
 import { slots } from "../slots/index.ts";
 import { executorHooks } from "./hooks.ts";
 import { executors } from "./index.ts";
@@ -65,7 +66,7 @@ function slotBoard(hub: Hub, caller: Caller): SlotState {
   };
 }
 
-/** Each readable project's chat state, the first 50 projects shown (chat/flow.rs `states`, chat/tools.rs). */
+/** Each readable project's chat state, the projects shown (chat/flow.rs `states`, chat/tools.rs). */
 function chatStates(hub: Hub, caller: Caller, projects: readonly ProjectSummary[]): ProjectChatState[] {
   const out: ProjectChatState[] = [];
   for (const p of projects) {
@@ -85,11 +86,7 @@ async function fleetdStatus(hub: Hub, caller: Caller): Promise<Record<string, un
   const machines = store(hub)
     .machinesList()
     .filter((m) => readable(caller, m.machineId));
-  const projects = store(hub)
-    .projectsShown()
-    .filter((p) => readable(caller, p.machineId))
-    .sort((a, b) => (b.lastActivityAt > a.lastActivityAt ? 1 : b.lastActivityAt < a.lastActivityAt ? -1 : 0));
-  const shown = cap(projects, LIMITS.PROJECTS);
+  const shown = listedFor(hub, caller, store(hub).projectsShown());
   const out: Record<string, unknown> = {
     machines,
     projects: shown.items,

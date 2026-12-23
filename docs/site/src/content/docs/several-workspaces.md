@@ -64,7 +64,7 @@ workspaces; on the phone, Settings › Workspaces lists every one it keeps.
 ## What needs you, on every workspace {#attention}
 
 - **Sidebar:** a dot by the workspace's name means a bot on another workspace needs you.
-- **Dock badge:** counts the bots that need you on every workspace.
+- **Dock badge:** counts the chats, on every workspace, with a message you haven't seen or an open card for you. See [what counts](/docs/phone-notifications#badge).
 - **Notifications:** come from every workspace, titled with its name.
 - **Status** and **⌘K:** list every workspace's bots, under their workspace's name.
 

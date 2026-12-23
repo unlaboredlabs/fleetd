@@ -85,8 +85,10 @@ const SEEDS: ReadonlyArray<readonly [tool: string, input: (mark: string, n: numb
   // The caller's own name: a write a read key may make, so listed as read-only, and it needs the name.
   ["person_name_set", (mark, n) => ({ name: `${mark} name ${n}` })],
   // The caller's pins, chat sections and sidebar order, each a whole list that replaces the last: writes a read key
-  // may make, listed as read-only, which take only their list (empty: the run's chats are none of them).
+  // may make, listed as read-only, which take only their list (empty: the run's chats are none of them), and a read
+  // mark, which needs a chat (none the hub has: left out).
   ["chat_pins_set", () => ({ pins: [] })],
+  ["chat_reads_set", () => ({ reads: [{ projectRef: { machineId: "none", projectId: "none" }, seq: 0 }] })],
   ["chat_sections_set", () => ({ sections: [] })],
   ["sidebar_order_set", () => ({ order: [] })],
   // The hub-wide text of a prompt: saving needs the text.

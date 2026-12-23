@@ -27,8 +27,8 @@ interface FakeHub {
 }
 
 const fake = vi.hoisted(() => {
-  // `discover`, `add`, `sections` and `status`: what project_discover, project_add, chat_sections_get and status_get answer, when a test sets them.
-  const hubs = new Map<string, { listeners: Set<(frame: unknown) => void>; calls: Array<{ tool: string; input: unknown }>; discover?: unknown; add?: unknown; sections?: unknown; status?: unknown; history?: (input: ChatHistoryInput) => unknown }>();
+  // `discover`, `add`, `sections`, `reads` and `status`: what project_discover, project_add, chat_sections_get, chat_reads_get and status_get answer, when a test sets them.
+  const hubs = new Map<string, { listeners: Set<(frame: unknown) => void>; calls: Array<{ tool: string; input: unknown }>; discover?: unknown; add?: unknown; sections?: unknown; reads?: unknown; status?: unknown; history?: (input: ChatHistoryInput) => unknown }>();
   const badge: number[] = [];
   // The chat each hub streams, as the page last asked (hub.chat): a project, or null for none.
   const chats: Array<[string, unknown]> = [];
@@ -75,6 +75,9 @@ const fake = vi.hoisted(() => {
         if (tool === "status_get" && status !== undefined) return Promise.resolve({ ok: true, output: status });
         const sections = of(id).sections;
         if (tool === "chat_sections_get" && sections !== undefined) return Promise.resolve({ ok: true, output: { sections } });
+        const reads = of(id).reads;
+        if (tool === "chat_reads_get" && reads !== undefined) return Promise.resolve({ ok: true, output: { reads } });
+        if (tool === "chat_reads_set" && reads !== undefined) return Promise.resolve({ ok: true, output: { reads: (input as { reads: unknown }).reads } });
         const history = of(id).history;
         if (tool === "chat_history" && history !== undefined) return Promise.resolve({ ok: true, output: history(input as ChatHistoryInput) });
         return Promise.resolve({ ok: false, error: { code: "not_found", message: `${tool} isn't faked` } });
@@ -237,6 +240,45 @@ it("opens a bot on its own hub, and that hub alone gets its calls", async () => 
   });
   await settle();
   expect(currentRoute()).toMatchObject({ id: "factory", at: "a1b2" });
+});
+
+it("the Dock badge adds up both hubs' chats with something new, and is gone once each is read, its questions unanswered", async () => {
+  for (const [id, bot] of [
+    ["hub", "devbox/storefront"],
+    ["a1b2", "laptop/billing"],
+  ] as const) {
+    const [machineId = "", projectId = ""] = bot.split("/");
+    fake.of(id).reads = [{ projectRef: { machineId, projectId }, seq: 1 }];
+  }
+  await mount([
+    { id: "hub", label: "Personal" },
+    { id: "a1b2", label: "Acme" },
+  ]);
+  act(() => {
+    hub("hub").send(live());
+    hub("hub").send(withTwo("devbox", "storefront", "garden"));
+    hub("a1b2").send(live());
+    hub("a1b2").send(withTwo("laptop", "billing", "ledger"));
+  });
+  await until(() => fake.badge.length > 0);
+  // Every lead's last question was read long ago and never answered.
+  expect(fake.badge).toEqual([0]);
+  const asks = (at: string, machineId: string, projectId: string, lastSeq: number) => {
+    const frame = event(lastSeq + 1, "chat.waiting", { projectRef: { machineId, projectId }, lastSeq, needsYou: true, leadWorking: false });
+    act(() => hub(at).send(frame));
+  };
+  asks("hub", "devbox", "storefront", 2);
+  asks("a1b2", "laptop", "billing", 2);
+  await until(() => fake.badge.at(-1) === 2);
+  expect(fake.badge.at(-1)).toBe(2);
+  // As the clicks that open them would, each is read once someone is at the window.
+  act(() => void window.dispatchEvent(new Event("pointerdown")));
+  await open("#/project/devbox/storefront?at=hub");
+  await until(() => fake.badge.at(-1) === 1);
+  expect(fake.badge.at(-1)).toBe(1);
+  await open("#/project/laptop/billing?at=a1b2");
+  await until(() => fake.badge.at(-1) === 0);
+  expect(fake.badge.at(-1)).toBe(0);
 });
 
 /** The chats streaming, as `<hub>:<bot>`: what each hub was last asked for, the one on screen; none, one hub left. */

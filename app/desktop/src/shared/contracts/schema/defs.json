@@ -3109,6 +3109,11 @@
           "type": "string"
         },
         {
+          "const": "chat.reads",
+          "description": "A person's read marks moved, on one of their devices; `data` is `people::ChatReadsData`. Only that person's own\ndevices see it; chat_reads_get reads the marks.",
+          "type": "string"
+        },
+        {
           "const": "chat.sections",
           "description": "A person made, renamed, moved or removed a section of chats, or moved a chat between them; `data` is\n`people::ChatSectionsData`. Only that person's own devices see it; chat_sections_get reads the sections.",
           "type": "string"

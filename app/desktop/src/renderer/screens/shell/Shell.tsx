@@ -17,10 +17,10 @@ import { useMetricsSupport } from "../factory/support";
 import { useDockBadge, useMainProcess, useMenuState, useModHeld, useNotifications } from "./effects";
 import { useHubState } from "./hubFeed";
 import { hubKey, HubScope, useData, useDataLayer, useHub, useHubs } from "../../src/data/react";
-import { selectNeedsYouTotal } from "../../src/data/selectors";
 import type { HubView } from "../../src/data/hubs";
 import { homeProject, nextWanting, projectId, routeOf, stepProject, type SidebarProject } from "./model";
 import { useSidebarProjects } from "./data";
+import { useIconCount } from "./reads";
 import { dropRows, publishRows, useHubRows } from "./hubRows";
 import { hashFor, navigate, setRouteHubs, useNamesHub, useRoute, type Routed } from "./navigation";
 import { PANEL_TABS, served } from "../panel/tabs";
@@ -155,15 +155,15 @@ export function Shell() {
 }
 
 /**
- * One hub's always-on work, inside its scope: its sidebar rows and needs-you count for the frame (hubRows.ts), and its
+ * One hub's always-on work, inside its scope: its sidebar rows and part of the icon's number for the frame (hubRows.ts), and its
  * notifications. The chat on screen is the frame's to open.
  */
 const HubWatch = memo(function HubWatch({ open }: { open: ProjectKey | null }) {
   const { id } = useHub();
   const state = useHubState();
   const projects = useSidebarProjects(open);
-  const needsYou = useData(selectNeedsYouTotal);
-  useEffect(() => publishRows(id, { projects, needsYou, state }), [id, projects, needsYou, state]);
+  const count = useIconCount(open);
+  useEffect(() => publishRows(id, { projects, count, state }), [id, projects, count, state]);
   useEffect(() => () => dropRows(id), [id]);
   useNotifications(state.phase === "live");
   return null;

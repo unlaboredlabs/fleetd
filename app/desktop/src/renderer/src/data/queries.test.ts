@@ -49,6 +49,14 @@ describe("data layer", () => {
     expect(invalidate).toEqual(expect.arrayContaining([{ tool: "ai_models_get" }, { tool: "ai_picks_get" }]));
   });
 
+  it("takes a fresh snapshot when a card opens in a bot that isn't in the list, so what the icon counts can be found", () => {
+    const waiting = (projectId: string, openItems: object[]) =>
+      effectsOf({ seq: 3, at: AT, type: "chat.waiting", summary: "Waits", machineId: "devbox", projectId, data: { openItems } }, {}, { "devbox/shop": {} }).resync;
+    expect(waiting("old", [{ messageId: "m1", kind: "command_approval" }])).toBe(true);
+    expect(waiting("old", [])).toBe(false);
+    expect(waiting("shop", [{ messageId: "m1", kind: "command_approval" }])).toBe(false);
+  });
+
   it.each(["time_breakdown", "time_insights"] as const)("shows the first %s timeout and retries only on request", async (tool) => {
     vi.useFakeTimers();
     const fake = fakeHub();

@@ -8,7 +8,8 @@ import { keyOf, type Key } from "./projectKey";
 /** The plaintext the hub seals (the hub's `PushPayload`, fleetd/src/hub/push/payload.ts). */
 export interface PushPayload {
   readonly v: 1;
-  readonly kind: "message" | "approval" | "order" | "alert";
+  /** `badge`: only the icon's number, on Android; nothing shows. */
+  readonly kind: "message" | "approval" | "order" | "alert" | "badge";
   readonly title: string;
   readonly body: string;
   readonly hub: string;
@@ -33,7 +34,7 @@ export interface PushPayload {
 /** What `route` names; one this app doesn't know is left out, and the notification just opens the app. */
 export type PushRoute = "devices";
 
-const KINDS = new Set(["message", "approval", "order", "alert"]);
+const KINDS = new Set(["message", "approval", "order", "alert", "badge"]);
 const ROUTES = new Set(["devices"]);
 const PAYLOAD_CATEGORIES = new Set(["approve", "review", "reply"]);
 

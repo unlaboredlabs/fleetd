@@ -350,7 +350,7 @@ export const selectProjectRow = perKey((key) =>
   ),
 );
 
-/** How many projects' leads wait on the person (dock badge, window title). */
+/** How many projects' leads wait on the person: the icon's number on a hub that keeps no read marks (shell/reads.ts). */
 export const selectNeedsYouTotal = memo(
   (s) => [selectProjectList(s)],
   (rows): number | undefined => rows?.filter((r) => r.needsYou).length,
