@@ -39,7 +39,7 @@ export type GoogleAsk = {
   readonly no: string;
   /** Every fact of the call, in order: a card shows each of them. */
   readonly fields: readonly AskField[];
-  /** An event's time as it will be. */
+  /** An event's time as it will be: absent when it stays. */
   readonly time?: AskTime;
   readonly zone?: string;
   readonly was?: AskWas;
@@ -136,7 +136,7 @@ const timeOf = (start: string | undefined, end: string | undefined): AskTime | u
   return { day, words: rest === "all day" ? "All day" : / – /u.test(rest) ? words : rest };
 };
 
-export const sameDay = (a: AskTime | undefined, b: AskTime | undefined): boolean => a?.day?.day === b?.day?.day && a?.day?.month === b?.day?.month;
+const sameDay = (a: AskTime | undefined, b: AskTime | undefined): boolean => a?.day?.day === b?.day?.day && a?.day?.month === b?.day?.month;
 
 /** Whom Google tells of a change that leaves an event's guests as they are. */
 const told = (about: ToolPreview["about"]): string => {
@@ -273,6 +273,148 @@ export const googleAsk = (p: ToolPreview): GoogleAsk | undefined => {
       };
     }
   }
+};
+
+/** Part of a line: `text` as sent or as Google has it, `own` fleetd's words between. */
+export type AskPiece = ({ readonly text: string; readonly own?: undefined } | { readonly own: string; readonly text?: undefined }) & {
+  /** `old` goes and `new` comes in its place. */
+  readonly as?: "quiet" | "strong" | "old" | "new";
+  /** Someone: a name, and an address quieter than it. */
+  readonly who?: true;
+};
+
+export type AskLine = {
+  /** Before it, quiet. */
+  readonly word?: string;
+  readonly people?: readonly string[];
+  /** Those of `people` that stand out, when not all do. */
+  readonly strong?: readonly string[];
+  /** All of `people` go. */
+  readonly old?: true;
+  readonly pieces?: readonly AskPiece[];
+  /** The one a person looks for first. */
+  readonly large?: true;
+};
+
+/** What is on a card, top to bottom, the same in every app: the thing as it reads once sent. */
+export type AskSheet = {
+  /** The day an event was on, over the one it moves to. */
+  readonly oldDay?: string;
+  readonly day?: AskDay;
+  readonly above: readonly AskLine[];
+  /** A mail's subject, an event's or a file's name; `quiet`, fleetd's words for one there is none of; `id`, a file's when it has no name. */
+  readonly title?: { readonly text: string; readonly as?: "quiet" | "id" };
+  readonly lines: readonly AskLine[];
+};
+
+const small = (text: string): string => `${text.slice(0, 1).toLowerCase()}${text.slice(1)}`;
+
+export const askSheet = (ask: GoogleAsk): AskSheet => {
+  const find = (label: string): AskField | undefined => ask.fields.find((f) => f.label === label);
+  const first = (label: string): string | undefined => find(label)?.values[0];
+  const quiet = (own: string): AskLine => ({ pieces: [{ own, as: "quiet" }] });
+
+  if (ask.kind === "mail" || ask.kind === "reply") {
+    const subject = first("Subject");
+    const answers = find("Replies to");
+    const mail = answers?.values[0];
+    return {
+      above: [
+        { word: "To", people: find("To")?.values ?? [], large: true },
+        ...["Cc", "Bcc"].flatMap((word) => (find(word) === undefined ? [] : [{ word, people: find(word)?.values ?? [], strong: [] }])),
+        ...(answers === undefined
+          ? []
+          : mail === undefined
+            ? [quiet(answers.note ?? "")]
+            : [
+                {
+                  word: "Replies to",
+                  pieces: [
+                    { text: mail },
+                    ...(answers.from === undefined ? [] : [{ own: " from ", as: "quiet" } as const, { text: answers.from, who: true, as: "quiet" } as const]),
+                    ...(answers.note === undefined ? [] : [{ own: `. ${answers.note}`, as: "quiet" } as const]),
+                  ],
+                },
+              ]),
+      ],
+      ...(subject === undefined ? {} : { title: { text: subject } }),
+      lines: [],
+    };
+  }
+
+  if (ask.kind === "share") {
+    const file = find("File") ?? find("Folder");
+    return {
+      above: [],
+      title: { text: file?.values[0] ?? "", ...(file?.note === undefined ? {} : { as: "id" }) },
+      lines: [
+        ...(file?.note === undefined ? [] : [quiet(file.note)]),
+        // Unbroken: what they can do reads at once.
+        { word: "Gives access to", people: find("With")?.values ?? [], pieces: [{ own: ", who ", as: "quiet" }, { own: small(first("Access") ?? "").replace(" ", "\u00a0"), as: "strong" }], large: true },
+      ],
+    };
+  }
+
+  const changes = ask.kind === "change";
+  const { was } = ask;
+  const time = ask.time ?? was?.time;
+  const renamed = find("New title");
+  const event = find("Event");
+  const title = renamed ?? event ?? find("Title");
+  const moved = find("New place");
+  const place = first("Where") ?? (moved === undefined ? was?.place : undefined);
+  const guests = find("Guests");
+  const listed = ask.guests === "new";
+  const off = listed ? (was?.guests ?? []).filter((g) => guests?.values.includes(g) !== true) : [];
+  const zone = first("New time zone");
+  const notes = find("Notes")?.note;
+  const calendar = first("Calendar");
+  const old = was?.time?.day === undefined || time?.day === undefined || sameDay(was.time, time) ? undefined : was.time.day;
+  return {
+    // Its year when that changes too.
+    ...(old === undefined ? {} : { oldDay: `${old.weekday} ${old.day} ${old.month.slice(-4) === time?.day?.month.slice(-4) ? old.month.slice(0, 3) : old.month}` }),
+    ...(time?.day === undefined ? {} : { day: time.day }),
+    above: renamed !== undefined && event?.values[0] !== undefined ? [{ pieces: [{ text: event.values[0], as: "old" }] }] : [],
+    ...(title === undefined ? {} : { title: title.values[0] === undefined ? { text: title === renamed ? "No title" : (title.note ?? ""), as: "quiet" } : { text: title.values[0] } }),
+    lines: [
+      ...(renamed !== undefined && event?.values[0] === undefined ? [quiet(`New title. ${event?.note ?? ""}`)] : []),
+      ...(time === undefined
+        ? []
+        : [
+            {
+              large: true,
+              pieces: [
+                ...(ask.time === undefined || was?.time === undefined || was.time.words === time.words ? [] : [{ text: was.time.words, as: "old" } as const, { own: " " }]),
+                { text: time.words, as: ask.time === undefined ? "quiet" : "new" },
+                ...(ask.zone === undefined ? [] : [{ own: " " }, { text: ask.zone, as: "quiet" } as const]),
+              ],
+            } as const,
+          ]),
+      ...(zone === undefined ? [] : [{ word: "New time zone", pieces: [{ text: zone, as: "new" } as const] }]),
+      ...(place === undefined ? [] : [{ pieces: [changes ? ({ text: place, as: "quiet" } as const) : { text: place }] }]),
+      ...(moved === undefined
+        ? []
+        : [
+            {
+              pieces: [
+                ...(was?.place === undefined ? [] : [{ text: was.place, as: "old" } as const, { own: " " }]),
+                moved.values[0] === undefined ? ({ own: was?.place === undefined ? "Place removed" : (moved.note ?? ""), as: "quiet" } as const) : ({ text: moved.values[0], as: "new" } as const),
+              ],
+            },
+          ]),
+      ...(find("Video") === undefined ? [] : [{ pieces: [{ own: first("Video") ?? "" }] }]),
+      ...(guests === undefined || guests.values.length === 0
+        ? []
+        : [{ word: "With", people: guests.values, ...(changes ? { strong: listed ? guests.values.filter((g) => was?.guests?.includes(g) !== true) : [] } : {}) }]),
+      ...(off.length > 0
+        ? [{ word: "Takes off", people: off, old: true, pieces: [{ own: " and anyone else", as: "quiet" }] } as const]
+        : guests?.note === undefined
+          ? []
+          : [quiet(listed || guests.values.length > 0 ? guests.note : `Guests ${small(guests.note)}`)]),
+      ...(calendar === undefined ? [] : [{ word: "On calendar", pieces: [{ text: calendar }] }]),
+      ...(notes === undefined ? [] : [quiet(`Notes ${small(notes)}`)]),
+    ],
+  };
 };
 
 /** A list of more than six shows its first five, and how many more there are. */

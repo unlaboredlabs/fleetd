@@ -29,8 +29,10 @@
   color: var(--text);
   font-weight: var(--weight-strong);
 }
+/* As dark as who asks: a team may have several, and which one it goes out from is half of what is asked. */
 .account {
   color: var(--text);
+  font-weight: var(--weight-medium);
 }
 .sheet {
   display: flex;
@@ -78,7 +80,7 @@
   letter-spacing: -0.03em;
   font-variant-numeric: tabular-nums;
 }
-.leaf .was {
+.leaf .old {
   margin-bottom: var(--space-2);
 }
 .mark {
@@ -105,10 +107,11 @@
   gap: 2px;
   min-width: 0;
 }
+/* Its lines read on from the title; a mail's title stands alone. */
 .top + .lines {
   margin-top: -10px;
 }
-.to {
+.large {
   font-size: var(--text-body);
   line-height: var(--leading-body);
 }
@@ -131,23 +134,18 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.strong {
+.strong,
+.new {
   font-weight: var(--weight-medium);
   text-decoration: none;
 }
-.whole {
-  white-space: nowrap;
-}
 .quiet,
-.was {
+.old {
   color: var(--quiet);
   font-weight: var(--weight-regular);
 }
-.was {
+.old {
   text-decoration-color: var(--faint);
-}
-.title .strong {
-  font-weight: inherit;
 }
 .more {
   padding: 0;
