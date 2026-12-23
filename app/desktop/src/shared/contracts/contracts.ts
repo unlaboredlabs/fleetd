@@ -14014,9 +14014,9 @@ export type WorkspaceUsageKeyFallback = {
 export type WorkspaceUsageReviewLane = {
   /** Agents' working time (thinking, tools, starting up) in milliseconds. */
   agentMs: number;
-  /** The model's company (`claude`, `google`, `openai`, `xai`). */
+  /** The model's company (`claude`, `google`, `openai`, `xai`), or an added endpoint's (`@k3f9x2ab`). */
   company: AiCompany;
-  /** Plain company name (`Claude`, `Google Antigravity`, `OpenAI`). */
+  /** Plain company name (`Claude`, `Google Antigravity`, `OpenAI`), or the endpoint's name. */
   companyName: string;
   /** Cost in USD (reported by the runner where available, else estimated from tokens). */
   costUsd: number;
@@ -14028,6 +14028,8 @@ export type WorkspaceUsageReviewLane = {
   model: string;
   /** Plain model name (e.g. `Opus 5.5`, `Gemini 4 Neon`, `GPT-6.2 Sol`). */
   modelName: string;
+  /** Runs on an added endpoint that publishes no price: `costUsd` leaves them out. */
+  noPrice?: true;
   /** Output tokens across the lane's runs. */
   outputTokens: number;
   /** Review runs completed in the period. */

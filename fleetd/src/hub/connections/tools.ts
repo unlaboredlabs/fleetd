@@ -5,7 +5,7 @@
 // and what is shown: ./rules.ts.
 import type { AiConnection, AiConnectionsGetOutput, AiConnectionTypedModel, ClaudeSeal, Person } from "../../shared/contracts.ts";
 import { connectionAddress } from "../../shared/connection_probe.ts";
-import { connectionModel, connectionModelName, type ConnectionProbe } from "../../shared/connections.ts";
+import { connectionCompany, connectionModel, connectionModelName, type ConnectionProbe } from "../../shared/connections.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { CAP_CONNECTIONS } from "../../shared/node_link.ts";
 import { usedBy } from "../../shared/ai_models.ts";
@@ -23,6 +23,7 @@ import { pickUses } from "../projects/models.ts";
 import { AI_PAGE, picks } from "../projects/picks.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
+import type { Usage } from "../usage/service.ts";
 import { changed, connections } from "./index.ts";
 import {
   connectionView,
@@ -140,8 +141,12 @@ function keep(hub: Hub, c: Connection, found: Passed, typed: AiConnectionTypedMo
   return next;
 }
 
-/** Everything that waits on an endpoint looks again. */
-function looksAgain(hub: Hub): void {
+/** Everything that waits on `c` looks again: what a limit of it held goes on. */
+function looksAgain(hub: Hub, c: Connection): void {
+  void hub
+    .peek<Usage>("usage")
+    ?.reconnected(`${connectionCompany(c.id)}:local`)
+    .catch((error) => console.warn("usage: an endpoint's paused work wasn't resumed:", error));
   signedInAgain(hub);
   void spread(hub);
 }
@@ -202,7 +207,7 @@ export function register(tools: Registry): void {
     const at = now(hub);
     const c = keep(hub, { id, name, address, kinds: [], keyHeader: "bearer", hasKey: seals.length > 0, sealedOn, testedAt: at, updatedAt: at }, found as Passed, model, by);
     changed(hub, c, `Added the endpoint ${name}`);
-    looksAgain(hub);
+    looksAgain(hub, c);
     return { connection: shown(hub, caller, c), next: [`${name} works. ${model === undefined ? "No model of it is on yet: switch on the ones to use." : `${model.id} is on.`}`, ...problems].join(" ") };
   });
 
@@ -251,7 +256,7 @@ export function register(tools: Registry): void {
     }
     const next = keep(hub, { ...still, name, address, hasKey: keeps || seals.length > 0, sealedOn }, found as Passed, model, by);
     changed(hub, next, `Changed the endpoint ${name}`);
-    looksAgain(hub);
+    looksAgain(hub, next);
     return { connection: shown(hub, caller, next), next: [`${name} works.`, ...problems].join(" ") };
   });
 
@@ -268,7 +273,7 @@ export function register(tools: Registry): void {
     if (still.address !== c.address) throw new ToolError("invalid", `${c.name} was changed while the test ran.`, "Test it again.");
     const next = keep(hub, still, found as Passed, undefined, by);
     changed(hub, next, `${next.name} works`);
-    looksAgain(hub);
+    looksAgain(hub, next);
     return { connection: shown(hub, caller, next), next: `${next.name} works.` };
   });
 

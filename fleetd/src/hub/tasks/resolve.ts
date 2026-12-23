@@ -1,5 +1,7 @@
 // What a task runs on: the model and reasoning level a lead named in `spawn_agent`, else its bot's Agents pick.
 import type { AiCompany, AiModel, Effort, KnownAiSpeed, TaskKind } from "../../shared/contracts.ts";
+import { isConnectionModel } from "../../shared/connections.ts";
+import { nearestBelow } from "../../shared/efforts.ts";
 import { companyOf, endpointNameOf, known, modelKey, pinned, type RunsOn, runsSpeed, type ServedModels, shortName, speedFlags, unservedReason } from "../../shared/ai_models.ts";
 
 /** What a spawn asks to run on; `profile` is from a lead started before Settings › AI. */
@@ -50,6 +52,12 @@ export function resolveRunsOn(
     return resolved;
   }
   const name = ask.model;
+  if (isConnectionModel(name)) {
+    const on = offered.find((m) => m.id === name);
+    if (on === undefined) throw new Error(`${shortName(name)} isn't switched on in this workspace, or was removed${offersSuffix}`);
+    if (on.refused !== undefined) throw modelRefusal(on.company, on.name, on.refused);
+    return pinned({ model: name, reasoning: nearestBelow(on.efforts, ask.reasoning ?? on.defaultEffort) });
+  }
   const model = offered.find((m) => m.id === name && m.fast !== true);
   const ownCompany = name.startsWith("xai/") ? "xai" : name.startsWith("openai/") ? "openai" : name.startsWith("antigravity/") ? "google" : undefined;
   const ownName =

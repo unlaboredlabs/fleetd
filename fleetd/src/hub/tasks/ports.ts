@@ -48,7 +48,9 @@ import { doneWhenText } from "../leads/digest.ts";
 import { noteResult } from "../leads/owed.ts";
 import { decisions } from "../ledger/decisions.ts";
 import { link, NodeCommandError } from "../link/index.ts";
-import { orderRefusal as modelOrderRefusal, providerOf, taskKey as modelTaskKey } from "../model_accounts/index.ts";
+import { isConnectionModel } from "../../shared/connections.ts";
+import { launchConnection } from "../connections/index.ts";
+import { offClaude, orderRefusal as modelOrderRefusal, providerOf, taskKey as modelTaskKey } from "../model_accounts/index.ts";
 import { forTask as onepasswordForTask } from "../onepassword/index.ts";
 import { workstreamGet } from "../orders/workstreams.ts";
 import { defaultEffortOf, pinned, servedWithCustom, speedHere, speedOf, unservedReason } from "../../shared/ai_models.ts";
@@ -343,7 +345,7 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
         // Its order's starter's Claude account: refused when they have none here. One on Antigravity runs on their
         // Google account instead, which the launch works out (executor/sessions.ts).
         const account =
-          providerOf(modelOf(hub, request.projectRef, request.profile)) !== undefined
+          offClaude(modelOf(hub, request.projectRef, request.profile))
             ? undefined
             : claudeForTask(hub.db, (machine) => nodeAccounts(hub, machine), request.projectRef, request.orderId, m);
         if (account && "message" in account) throw new PortError(false, `${account.message} ${account.fix}`);
@@ -583,10 +585,13 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
     doneWhenText: (brief) => doneWhenText(brief.doneWhen, 2000),
     claudeAccountKey: (r, order, m, profile) => {
       const model = modelOf(hub, r, profile);
-      return providerOf(model) !== undefined ? modelTaskKey(hub.db, model, order, m) : taskAccountKey(hub.db, r, order, m);
+      return offClaude(model) ? modelTaskKey(hub.db, model, order, m) : taskAccountKey(hub.db, r, order, m);
     },
     claudeRefusal: (r, order, profile, machine) => {
       const model = modelOf(hub, r, profile);
+      // An added endpoint's removed while the task waited, or its key isn't on the machine: as its launch would say.
+      const on = isConnectionModel(model) && machine !== undefined ? launchConnection(hub, model, machine) : undefined;
+      if (isConnectionModel(model)) return on && "message" in on ? [on.message, on.fix] : undefined;
       const refused = providerOf(model) !== undefined ? modelOrderRefusal(hub.db, model, order, machine) : orderRefusal(hub.db, r, order, machine);
       return refused ? [refused.message, refused.fix] : undefined;
     },

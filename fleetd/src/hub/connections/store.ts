@@ -1,9 +1,9 @@
 // The endpoints a person added and their models (`ai_connections`, `ai_connection_models`). The key is never here: only
 // that there is one, and which machines hold it.
 import type { Database } from "bun:sqlite";
-import type { AiConnectionKind, AiConnectionProblem, AiModel, ClaudeSealedOn, Effort, PersonRef } from "../../shared/contracts.ts";
-import { connectionModel, connectionModelName, type KeyHeader, type ListedModel } from "../../shared/connections.ts";
-import { type ConnectionModelRow, type ConnectionRow, pickable } from "./rules.ts";
+import type { AiConnectionKind, AiConnectionPrice, AiConnectionProblem, AiModel, ClaudeSealedOn, Effort, PersonRef } from "../../shared/contracts.ts";
+import { companyConnection, connectionCompany, connectionModel, connectionModelName, type KeyHeader, type ListedModel } from "../../shared/connections.ts";
+import { type ConnectionModelRow, type ConnectionRow, modelNameOf, pickable } from "./rules.ts";
 
 /** An endpoint with where its key is. */
 export type Connection = ConnectionRow & { sealedOn: ClaudeSealedOn[]; updatedAt: string };
@@ -27,8 +27,24 @@ const modelOf = (r: RawModel): ConnectionModelRow => ({
   ...(r.efforts === null ? {} : { efforts: JSON.parse(r.efforts) as Effort[] }),
 });
 
+/** The name of the endpoint `company` (`@k3f9x2ab`) or its usage key (`@k3f9x2ab:local`) is; undefined for any other. */
+export function endpointName(db: Database, company: string | undefined): string | undefined {
+  const id = company === undefined ? undefined : companyConnection(company.replace(/:local$/u, ""));
+  return id === undefined ? undefined : (new ConnectionStore(db).get(id)?.name ?? "a removed endpoint");
+}
+
 export class ConnectionStore {
   constructor(private readonly db: Database) {}
+
+  /** What Usage calls `model` and prices it at; undefined when it is no added endpoint's, or its endpoint was removed. */
+  usageOf(model: string): { company: string; companyName: string; modelName: string; price?: AiConnectionPrice } | undefined {
+    const on = connectionModel(model);
+    const c = on && this.get(on.connectionId);
+    if (!on || !c) return undefined;
+    const m = this.model(c.id, on.model);
+    const price = m?.facts.price;
+    return { company: connectionCompany(c.id), companyName: c.name, modelName: m ? modelNameOf(m) : on.model, ...(price === undefined ? {} : { price }) };
+  }
 
   /** `sealedOn` without machines removed since. */
   private read(r: Raw): Connection {

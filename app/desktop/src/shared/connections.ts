@@ -16,7 +16,7 @@ export function connectionModel(name: string): ConnectionModelName | undefined {
   return found !== null && MODEL_ID.test(found[2]!) ? { connectionId: found[1]!, model: found[2]! } : undefined;
 }
 
-export const isConnectionModel = (name: string): boolean => name.startsWith("@");
+export const isConnectionModel = (name: string | undefined): boolean => name?.startsWith("@") === true;
 
 export const connectionModelName = (connectionId: string, model: string): string => `@${connectionId}/${model}`;
 

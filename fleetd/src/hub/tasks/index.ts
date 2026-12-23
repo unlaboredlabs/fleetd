@@ -83,6 +83,7 @@ import { agentBrief, proofSteps } from "../leads/steps.ts";
 import { stepsPart } from "../reviews/screens_rules.ts";
 import { KeptSteps } from "./steps_kept.ts";
 import { doing, recoverFields, recoverNote } from "./recover_note.ts";
+import { servedBy } from "../connections/index.ts";
 import * as recovery from "./recovery.ts";
 import {
   branchFor,
@@ -1463,7 +1464,7 @@ export class Tasks {
     const startedRun = this.ports.startedRun(thread);
     const ran = runId !== undefined && (startedRun === undefined || startedRun === runId);
     const last = await this.lastAction(thread);
-    const death = recovery.death(event.type, data, thread.machineId, last);
+    const death = recovery.death(event.type, data, thread.machineId, last, (model) => servedBy(this.hub, model));
     const opened = ran ? this.countDeath(task, death.kind) : undefined;
     // A node going away says nothing of the work: a merge it ran on past ends nothing.
     const mergedAfter = death.kind === "NodeLost" ? event.seq : this.runStartedAt(thread, event);
@@ -1681,7 +1682,7 @@ export class Tasks {
   private providerAnswered(event: HubEvent): void {
     const model = (event.data as { model?: unknown } | undefined)?.model;
     if (typeof model !== "string") return;
-    const provider = recovery.providerOf(model);
+    const provider = recovery.providerOf(model, (m) => servedBy(this.hub, m));
     const now = this.now();
     for (const stored of this.tryDb(() => TaskRecords.queued(this.db)) ?? []) {
       const rec = stored.task.recovery;

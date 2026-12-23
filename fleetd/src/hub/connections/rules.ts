@@ -214,6 +214,19 @@ export function sessionConnection(c: ConnectionRow, m: ConnectionModelRow): Sess
   };
 }
 
+export type LaunchRefusal = { message: string; fix: string };
+
+/**
+ * What a launch on the endpoint model `id` carries: `c` and `m` as they are kept, `held` whether `machine` has the key.
+ * One that was removed is refused, never run on another endpoint's model of that ID.
+ */
+export function launchOf(id: string, c: ConnectionRow | undefined, m: ConnectionModelRow | undefined, held: boolean, machine: string): SessionConnection | LaunchRefusal {
+  if (c === undefined) return { message: `The endpoint ${id} ran on was removed.`, fix: "Pick another model for it." };
+  if (m === undefined) return { message: `${id} was removed from ${c.name}.`, fix: "Pick another model for it." };
+  if (c.hasKey && !held) return { message: `${machine} doesn't have the key of ${c.name} yet.`, fix: "It gets it from a machine that does, once one is online. Or save the key again." };
+  return sessionConnection(c, m);
+}
+
 /** A pick that went to Auto as its model was removed: "Kimi K3 on Acme". */
 export const lostWords = (c: Pick<ConnectionRow, "name">, m: ConnectionModelRow | undefined, id: string): string => `${m === undefined ? id : modelNameOf(m)} on ${c.name}`;
 
@@ -235,6 +248,11 @@ export function problemOf(name: string, failure: { class: FailureClass; message:
       return undefined;
   }
 }
+
+const GONE = /model_not_found|(?:unknown|no such|invalid|not a valid|unsupported) model\b|\bmodel\b.{0,220}?(?:not found|does ?n[o']t exist|not exist|no longer|not available|not supported|is not a valid)/iu;
+/** Whether a run failed as its endpoint has no such model. */
+export const modelGone = (failure: { class: FailureClass; message: string }): boolean =>
+  (failure.class === "invalid_request" || failure.class === "other") && GONE.test(failure.message);
 
 /** What a removal did, for its answer's `next`; `users` as `usedBy` has them. */
 export const removedNext = (what: string, users: readonly string[]): string =>

@@ -29899,10 +29899,10 @@
         },
         "company": {
           "$ref": "#/$defs/AiCompany",
-          "description": "The model's company (`claude`, `google`, `openai`, `xai`)."
+          "description": "The model's company (`claude`, `google`, `openai`, `xai`), or an added endpoint's (`@k3f9x2ab`)."
         },
         "companyName": {
-          "description": "Plain company name (`Claude`, `Google Antigravity`, `OpenAI`).",
+          "description": "Plain company name (`Claude`, `Google Antigravity`, `OpenAI`), or the endpoint's name.",
           "maxLength": 80,
           "minLength": 1,
           "type": "string"
@@ -29924,15 +29924,20 @@
         },
         "model": {
           "description": "The model id (e.g. `claude-opus-5-5`, `gemini-4-neon`, `gpt-6.2-sol`).",
-          "maxLength": 120,
+          "maxLength": 240,
           "minLength": 1,
           "type": "string"
         },
         "modelName": {
           "description": "Plain model name (e.g. `Opus 5.5`, `Gemini 4 Neon`, `GPT-6.2 Sol`).",
-          "maxLength": 120,
+          "maxLength": 240,
           "minLength": 1,
           "type": "string"
+        },
+        "noPrice": {
+          "const": true,
+          "description": "Runs on an added endpoint that publishes no price: `costUsd` leaves them out.",
+          "type": "boolean"
         },
         "outputTokens": {
           "description": "Output tokens across the lane's runs.",
