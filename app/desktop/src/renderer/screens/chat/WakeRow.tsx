@@ -117,11 +117,13 @@ function Woken({ project, wake, status }: { project: ProjectRef; wake: Wake; sta
           <StepText text={said.words} />
         </Shimmer>
       </Swap>
+    ) : said.count === undefined ? (
+      working || wake.phase === "waking" ? <Shimmer>{said.words}</Shimmer> : said.words
     ) : (
-      <>
-        {working || wake.phase === "waking" ? <Shimmer>{said.words}</Shimmer> : said.words}
-        {said.count === undefined ? null : <span className={s.count} aria-hidden>{said.count}</span>}
-      </>
+      <span className={s.counted}>
+        <Shimmer>{said.words}</Shimmer>
+        <span className={s.count} aria-hidden>{said.count}</span>
+      </span>
     );
   // A live status for what it does, never a slow start's count: read out every second it drowns everything else.
   return (

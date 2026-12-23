@@ -29,12 +29,16 @@ export function Shimmer({ children }: { children: ReactNode }) {
   useLayoutEffect(() => {
     let timer: number | undefined;
     let running: Animation | undefined;
+    let last = 0;
     const tick = () => {
       const now = performance.now();
       const start = Math.floor(now / EVERY_MS) * EVERY_MS;
       const width = veil.current?.parentElement?.offsetWidth ?? 0;
       const past = start + ((width + BEAM) / SPEED) * 1000;
-      if (width === 0 || now >= past || !awake()) {
+      // A long line's next light is a new one too: while you type it stops where the two meet, with nothing to see jump.
+      const waits = start !== last && typing();
+      last = start;
+      if (width === 0 || now >= past || !awake() || waits) {
         running?.cancel();
         running = undefined;
       } else if (running === undefined && veil.current && !typing()) {

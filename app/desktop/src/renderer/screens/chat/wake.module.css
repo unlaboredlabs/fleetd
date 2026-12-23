@@ -128,7 +128,13 @@
 .reason .note {
   margin-left: 10px;
 }
+/* A slow start's words and its time, on one line. */
+.counted {
+  display: flex;
+  align-items: baseline;
+}
 .count {
+  flex: none;
   margin-left: 6px;
   color: var(--faint);
   font-variant-numeric: tabular-nums;

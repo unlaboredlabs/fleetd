@@ -43,6 +43,28 @@ it("brings new words in under the same light, and rests once it is past them", a
   expect(lights).toHaveLength(3);
 });
 
+it("stops a line's lights where the next comes while someone types, however long the line", async () => {
+  // Always under a light: the next comes in before the last has left.
+  width = 414;
+  await pass(EVERY - (performance.now() % EVERY) + 200);
+  await row.render(<Shimmer>Editing validateApplicationConfigurationBeforeLaunch.ts</Shimmer>);
+  await pass(EVERY);
+  expect(lights).toHaveLength(1);
+  expect(lights[0]?.cancel).not.toHaveBeenCalled();
+  const type = async (times: number) => {
+    for (let i = 0; i < times; i++) {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
+      await pass(300);
+    }
+  };
+  await type(10);
+  expect(lights[0]?.cancel).toHaveBeenCalled();
+  await type(10);
+  expect(lights).toHaveLength(1);
+  await pass(EVERY * 2);
+  expect(lights).toHaveLength(2);
+});
+
 it("starts no light while someone types, nor where the veil isn't shown", async () => {
   await pass(EVERY - (performance.now() % EVERY) + 200);
   window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));

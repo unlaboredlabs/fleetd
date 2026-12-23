@@ -120,6 +120,28 @@ test("the first window's glass is solid only where Chromium composites without a
   }
 });
 
+test("a slow start's time comes on the line of its words, and nothing in the chat moves for it", async () => {
+  const { page, close } = await launch("live-slow-start");
+  try {
+    await show(page, "chat", "#/project/devbox/dcffccea-c5a7-40a6-940d-7f70239ffa22");
+    const row = page.locator('[data-wake="waking"]');
+    await expect(row).toContainText("Getting its files");
+    const before = await row.boundingBox();
+    await page.clock.setFixedTime(new Date(await page.evaluate(() => Date.now() + 25_000)));
+    await expect(row).toContainText("Still starting up");
+    const time = row.getByText("45s", { exact: true });
+    await expect(time).toBeVisible();
+    // Once the words before have left.
+    await expect(row.locator("[data-leaving]")).toHaveCount(0);
+    expect(await row.boundingBox()).toEqual(before);
+    const words = await row.locator("[data-shimmer]").boundingBox();
+    const beside = await time.boundingBox();
+    expect(beside?.x).toBeGreaterThanOrEqual((words?.x ?? 0) + (words?.width ?? 0));
+  } finally {
+    await close();
+  }
+});
+
 test("a chat draft's words come back after a reload and after a restart, and hold no update back", async () => {
   const CHAT = "#/project/devbox/dcffccea-c5a7-40a6-940d-7f70239ffa22";
   const words = "Half a thought, typed before the update";
