@@ -10,3 +10,5 @@ CREATE TABLE chat_reads (
 -- What only a phone knows of its chats, for the number on its icon, as JSON ({"muted":[ref],"unread":[ref]}); NULL is
 -- an app from before the marks, whose number is counted as it was then.
 ALTER TABLE push_devices ADD COLUMN chats TEXT;
+-- The number on its icon as the last push that reached it said; NULL while its app may show another.
+ALTER TABLE push_devices ADD COLUMN badge INTEGER;

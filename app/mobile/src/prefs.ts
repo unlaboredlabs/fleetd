@@ -5,6 +5,7 @@
 // Pure, so it is unit-tested; prefsStore.ts keeps it on disk.
 import { wroteHere, type ChatMessage } from "./desktop";
 import type { PinStore } from "./pins";
+import type { ReadStore } from "./reads";
 import type { Section, SectionStore } from "./sections";
 import type { Key } from "./store";
 
@@ -31,6 +32,10 @@ export interface Prefs {
   readonly muted: readonly Key[];
   /** The newest seq read, by chat. A chat with none yet counts as read up to what it held when first seen. */
   readonly read: Readonly<Record<Key, number>>;
+  /** Whose marks `read` are: the sign-in shown (reads.ts readOwner). "": from an older build, the next one shown's. */
+  readonly readOwner: string;
+  /** The marks of the other sign-ins this phone had, by theirs: another person's, or another workspace's. */
+  readonly reads: Readonly<Record<string, Readonly<Record<Key, number>>>>;
   /** Marked unread by hand: a dot, until the chat is opened. */
   readonly unread: readonly Key[];
   /** By hub, the last hub state the folded Duo's capsule said (chatsBar.ts capsuleKey): said once, not at each fold or launch. */
@@ -39,7 +44,7 @@ export interface Prefs {
   readonly newBuild: string;
 }
 
-export const noPrefs: Prefs = { pins: {}, pinsPending: [], legacyPinned: [], sections: {}, sectionsPending: [], folded: [], muted: [], read: {}, unread: [], told: {}, newBuild: "" };
+export const noPrefs: Prefs = { pins: {}, pinsPending: [], legacyPinned: [], sections: {}, sectionsPending: [], folded: [], muted: [], read: {}, readOwner: "", reads: {}, unread: [], told: {}, newBuild: "" };
 
 /** A folded section's key in `folded`: its hub's, then its id. A hub is an origin, with no "#" in it. */
 export const foldKey = (hub: HubOrigin, id: string): string => `${hub}#${id}`;
@@ -74,6 +79,20 @@ export const hubSectionStore = (get: () => Prefs, dispatch: (a: PrefsAction) => 
   setPending: (on) => dispatch({ t: "sectionsPending", hub, on }),
 });
 
+/**
+ * One sign-in's marks in the phone's prefs, as its session keeps them (reads.ts ReadStore): nothing while another
+ * sign-in is the one shown, whose they are then.
+ */
+export const ownReadStore = (get: () => Prefs, dispatch: (a: PrefsAction) => void, onPrefs: (listener: (now: Prefs, was: Prefs) => void) => () => void, owner: string): ReadStore => {
+  const shown = () => get().readOwner === owner;
+  return {
+    read: () => (shown() ? get().read : {}),
+    forward: (marks) => void (shown() && dispatch({ t: "reads", marks })),
+    begin: (lastSeqs) => void (shown() && dispatch({ t: "seen", lastSeqs })),
+    onChange: (listener) => onPrefs((now, was) => void (now.read !== was.read && now.readOwner === owner && listener())),
+  };
+};
+
 /** The most chats pinned, as Messages allows: the hub's CHAT_PINS_MAX. */
 export const MAX_PINNED = 9;
 
@@ -98,6 +117,8 @@ export type PrefsAction =
   /** Read up to `seq`: the chat was open with it on screen. */
   | { readonly t: "read"; readonly key: Key; readonly seq: number }
   | { readonly t: "unread"; readonly key: Key }
+  /** The sign-in shown is `owner`'s from here on: its own marks come back, and the last one's are put away. */
+  | { readonly t: "readAs"; readonly owner: string }
   /** Read on another device up to these, or written there: a chat marked unread by hand here stays so. */
   | { readonly t: "reads"; readonly marks: Readonly<Record<Key, number>> }
   /** Chats seen for the first time count as read up to what they hold. */
@@ -140,6 +161,12 @@ export const reducePrefs = (p: Prefs, a: PrefsAction): Prefs => {
     }
     case "unread":
       return { ...p, unread: toggle(p.unread, a.key, true) };
+    case "readAs": {
+      if (p.readOwner === a.owner) return p;
+      if (p.readOwner === "") return { ...p, readOwner: a.owner };
+      const { [a.owner]: own = {}, ...others } = p.reads;
+      return { ...p, readOwner: a.owner, read: own, reads: Object.keys(p.read).length === 0 ? others : { ...others, [p.readOwner]: p.read } };
+    }
     case "reads": {
       const newer = Object.entries(a.marks).filter(([k, seq]) => seq > (p.read[k] ?? -1));
       return newer.length === 0 ? p : { ...p, read: { ...p.read, ...Object.fromEntries(newer) } };
@@ -166,7 +193,8 @@ const sameSections = (a: readonly Section[], b: readonly Section[]): boolean =>
 export const parsePrefs = (raw: unknown): Prefs => {
   const o = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
   const keys = (v: unknown): Key[] => (Array.isArray(v) ? v.filter((k): k is string => typeof k === "string") : []);
-  const read = typeof o.read === "object" && o.read !== null ? Object.entries(o.read).filter((e): e is [string, number] => typeof e[1] === "number") : [];
+  const marks = (v: unknown): Record<Key, number> => (typeof v === "object" && v !== null ? Object.fromEntries(Object.entries(v).filter((e): e is [string, number] => typeof e[1] === "number")) : {});
+  const reads = typeof o.reads === "object" && o.reads !== null && !Array.isArray(o.reads) ? Object.entries(o.reads).map(([owner, m]) => [owner, marks(m)] as const) : [];
   const pins = typeof o.pins === "object" && o.pins !== null && !Array.isArray(o.pins) ? Object.entries(o.pins).map(([hub, k]) => [hub, keys(k).slice(0, MAX_PINNED)] as const) : [];
   const section = (v: unknown): Section[] => {
     const s = typeof v === "object" && v !== null ? (v as Record<string, unknown>) : {};
@@ -183,7 +211,9 @@ export const parsePrefs = (raw: unknown): Prefs => {
     sectionsPending: keys(o.sectionsPending),
     folded: keys(o.folded),
     muted: keys(o.muted),
-    read: Object.fromEntries(read),
+    read: marks(o.read),
+    readOwner: typeof o.readOwner === "string" ? o.readOwner : "",
+    reads: Object.fromEntries(reads),
     unread: keys(o.unread),
     told: Object.fromEntries(told),
     newBuild: typeof o.newBuild === "string" ? o.newBuild : "",

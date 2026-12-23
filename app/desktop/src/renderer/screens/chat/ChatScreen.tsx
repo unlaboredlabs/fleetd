@@ -134,7 +134,8 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
   const key = projectKey(project);
   const lastSeq = useData((d) => d.chatStates[key]?.lastSeq);
   const { hub } = useDataLayer();
-  const [opened, setOpened] = useState(() => ({ seen: seenOf(hubKey(hub, key)), last: lastSeq }));
+  const reader = useData((d) => d.me);
+  const [opened, setOpened] = useState(() => ({ seen: seenOf(reader, hubKey(hub, key)), last: lastSeq }));
   const [wasActive, setWasActive] = useState(active);
   const [prevMessage, setPrevMessage] = useState(message);
   const [visitSeq, setVisitSeq] = useState(0);
@@ -142,7 +143,7 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
   if (active !== wasActive) {
     setWasActive(active);
     if (active) {
-      const nextSeen = seenOf(hubKey(hub, key));
+      const nextSeen = seenOf(reader, hubKey(hub, key));
       if (opened.seen !== nextSeen || opened.last !== lastSeq) setOpened({ seen: nextSeen, last: lastSeq });
       if (sent !== 0) setSent(0);
       if (shown !== undefined) setShown(undefined);

@@ -1,8 +1,9 @@
 // `fleetd push-relay` (apns.rs, fcm.rs): the push relay (D218). A hub posts
 // each sealed notification here; the relay forwards it to APNs or FCM with the publisher's credentials, which only it
 // holds. It reads no notification: it sees a token, ciphertext and an opaque collapse key, keeps none of them and logs
-// none. A push may instead be only the number for an iPhone's app icon, which shows and sounds nothing. Limits: a ciphertext of at most CIPHERTEXT_MAX, PER_TOKEN_PER_MIN pushes a minute to one token and
-// PER_SOURCE_PER_MIN from one address. A token APNs or FCM no longer knows is answered `dead`; an answer that means the
+// none. A push may instead be only the number for an iPhone's app icon, which shows and sounds nothing; an
+// Android phone gets that sealed too, marked `quiet`. Limits: a ciphertext of at most CIPHERTEXT_MAX,
+// PER_TOKEN_PER_MIN pushes a minute to one token and PER_SOURCE_PER_MIN from one address. A token APNs or FCM no longer knows is answered `dead`; an answer that means the
 // relay's own setup is wrong is `failed`, saying what to fix. With FLEETD_PUSH_RELAY_KEY_FILE set, it takes only
 // requests that carry that key as a bearer token.
 import { createPrivateKey, type KeyObject, sign, timingSafeEqual } from "node:crypto";
@@ -20,7 +21,8 @@ const BODY_MAX = 8 * 1024;
 const BADGE_MAX = 99_999;
 const UPSTREAM_TIMEOUT_MS = 15_000;
 
-type Sealed = { platform: "ios" | "android"; token: string; ciphertext: string; collapseKey?: string };
+/** `quiet`: it shows nothing, so an Android phone isn't woken for it. */
+type Sealed = { platform: "ios" | "android"; token: string; ciphertext: string; collapseKey?: string; quiet?: true };
 /** Only the number on the app's icon, for an iPhone: no words, no sound. */
 type Badge = { platform: "ios"; token: string; badge: number };
 export type RelayPush = Sealed | Badge;
@@ -422,7 +424,7 @@ export class Fcm {
   }
 
   static body(push: Sealed) {
-    const android: Record<string, string> = { priority: "high" };
+    const android: Record<string, string> = { priority: push.quiet ? "normal" : "high" };
     if (push.collapseKey !== undefined) android.collapse_key = push.collapseKey;
     return { message: { token: push.token, data: { c: push.ciphertext }, android } };
   }
@@ -578,6 +580,7 @@ function asPush(body: unknown): RelayPush | undefined {
     token: b.token,
     ciphertext: b.ciphertext,
     ...(typeof b.collapseKey === "string" ? { collapseKey: b.collapseKey } : {}),
+    ...(b.quiet === true ? { quiet: true as const } : {}),
   };
 }
 

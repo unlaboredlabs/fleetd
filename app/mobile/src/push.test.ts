@@ -31,6 +31,10 @@ describe("the hub's sealed boxes", () => {
     expect(androidShown({ c: sealedJson({ v: 2, kind: "message", title: "Ada", body: "Hi", hub: "", at: "" }) }, keys)).toBeNull();
   });
 
+  it("carry the icon's number alone to an Android phone, with nothing to show", () => {
+    expect(androidShown({ c: sealedJson({ v: 1, kind: "badge", title: "", body: "", hub: "", badge: 0, at: "" }) }, keys)).toMatchObject({ badge: 0, payload: { kind: "badge" } });
+  });
+
   it("open with the phone's secret key, whose public key is the one the hub sealed to", () => {
     expect(toBase64(keys.publicKey)).toBe(fixture.publicKey);
     expect(openPayload(message!.ciphertext, keys)).toEqual(JSON.parse(message!.plaintext));

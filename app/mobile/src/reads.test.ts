@@ -7,9 +7,9 @@ import { PHONE_CASES, UNSEEN_CASES, type UnseenCase } from "../../desktop/src/sh
 import type { ChatMessage, ProjectChatState, ProjectSummary } from "./desktop";
 import { fakeHub } from "./hub/fake";
 import { chatList } from "./lists";
-import { noPrefs, reducePrefs, unreadCount, type Prefs, type PrefsAction } from "./prefs";
+import { noPrefs, ownReadStore, parsePrefs, reducePrefs, unreadCount, type Prefs, type PrefsAction } from "./prefs";
 import { chatsFor, type PushDeps } from "./push";
-import type { ReadStore } from "./reads";
+import { readOwner } from "./reads";
 import { keyPairOf } from "./seal";
 import { Session } from "./session";
 
@@ -49,22 +49,19 @@ const chat = (b: Bot): ProjectChatState => {
 /** One phone's prefs, as prefsStore.ts keeps them. */
 const phonePrefs = (start: Partial<Prefs> = {}) => {
   let prefs: Prefs = { ...noPrefs, ...start };
-  const listeners = new Set<() => void>();
+  const listeners = new Set<(now: Prefs, was: Prefs) => void>();
   const dispatch = (a: PrefsAction) => {
     const was = prefs;
-    prefs = reducePrefs(prefs, a);
-    if (prefs.read !== was.read) for (const l of listeners) l();
+    // As it comes back from disk.
+    prefs = parsePrefs(JSON.parse(JSON.stringify(reducePrefs(prefs, a))));
+    for (const l of listeners) l(prefs, was);
   };
-  const store: ReadStore = {
-    read: () => prefs.read,
-    forward: (marks) => dispatch({ t: "reads", marks }),
-    begin: (lastSeqs) => dispatch({ t: "seen", lastSeqs }),
-    onChange: (l) => {
-      listeners.add(l);
-      return () => listeners.delete(l);
-    },
+  const onPrefs = (l: (now: Prefs, was: Prefs) => void) => {
+    listeners.add(l);
+    return () => listeners.delete(l);
   };
-  return { get: () => prefs, dispatch, store };
+  const storeFor = (owner: string) => ownReadStore(() => prefs, dispatch, onPrefs, owner);
+  return { get: () => prefs, dispatch, storeFor, store: storeFor("") };
 };
 
 const flush = async () => {
@@ -72,9 +69,9 @@ const flush = async () => {
 };
 
 /** The phone on a hub with these bots, once the hub said who the person is and answered for their marks. */
-const open = async (bots: readonly Bot[], prefs: ReturnType<typeof phonePrefs>, onHub: Readonly<Record<string, number>> | "from before the marks" = {}) => {
+const open = async (bots: readonly Bot[], prefs: ReturnType<typeof phonePrefs>, onHub: Readonly<Record<string, number>> | "from before the marks" = {}, reads = prefs.store) => {
   const hub = fakeHub();
-  const session = new Session({ hub: "http://devbox:4790", key: "key_abc", transport: hub.transport, reads: prefs.store });
+  const session = new Session({ hub: "http://devbox:4790", key: "key_abc", transport: hub.transport, reads });
   session.start();
   hub.ready();
   const marks = new Map(Object.entries(onHub === "from before the marks" ? {} : onHub));
@@ -268,4 +265,45 @@ it("the phone registers with its muted and unread chats of that hub, and no othe
   const said = hub.link.sent.filter((m) => m.t === "call" && m.tool === "push_device_register");
   expect(said[0]).toMatchObject({ input: { chats: { muted: [ref("ada")], unread: [ref("shop")] } } });
   session.stop();
+});
+
+it("read marks stay with the sign-in they were made on: another person on this phone, or a workspace with bots of the same names, gets none", async () => {
+  const [ada, bo] = [readOwner("http://devbox:4790", "key_ada"), readOwner("http://devbox:4790", "key_bo")];
+  expect(readOwner("http://devbox:4791", "key_ada")).not.toBe(ada);
+  expect(ada).not.toContain("key_ada");
+  // From before the update: the marks are the sign-in's that shows first.
+  const prefs = phonePrefs({ read: { [key("shop")]: 9 } });
+  const bots = [{ id: "shop", lastSeq: 9 }];
+  prefs.dispatch({ t: "readAs", owner: ada });
+  const first = await open(bots, prefs, {}, prefs.storeFor(ada));
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(first.sets().at(-1)?.input.reads).toEqual([{ projectRef: ref("shop"), seq: 9 }]);
+
+  // Bo signs in, who read up to 4 on another device. Ada's session, not quite gone, is none of theirs.
+  prefs.dispatch({ t: "readAs", owner: bo });
+  prefs.storeFor(ada).forward({ [key("shop")]: 9 });
+  const second = await open(bots, prefs, { shop: 4 }, prefs.storeFor(bo));
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(second.sets()).toEqual([]);
+  expect(second.number()).toBe(1);
+  expect(second.rows().map((r) => r.unread)).toEqual([5]);
+
+  // Ada again: what was read before is still read.
+  prefs.dispatch({ t: "readAs", owner: ada });
+  expect(prefs.get().read).toEqual({ [key("shop")]: 9 });
+  expect(prefs.get().reads).toEqual({ [bo]: { [key("shop")]: 4 } });
+  first.session.stop();
+  second.session.stop();
+});
+
+it("has the list read again when a card opens in a bot it doesn't have, so what the icon counts can be found", async () => {
+  const phone = await open([{ id: "ada", lastSeq: 1 }], phonePrefs(), { ada: 1 });
+  const asks = () => phone.hub.links.flatMap((l) => l.sent).filter((m) => m.t === "snapshot").length;
+  const waits = (b: Bot) => phone.hub.link.frame({ t: "event", seq: ++events, at: AT, type: "chat.waiting", data: chat(b) });
+  const before = asks();
+  waits({ id: "ada", lastSeq: 2, card: "mine" });
+  waits({ id: "old", lastSeq: 7 });
+  expect(asks()).toBe(before);
+  waits({ id: "old", lastSeq: 8, card: "mine" });
+  expect(asks()).toBe(before + 1);
 });

@@ -5,13 +5,22 @@
 // of them and many in one call. What this person wrote on another device is read here as well. A chat neither has a
 // mark for starts read, not as a backlog of unread, once the hub has said it has none. A hub from before the marks, or
 // a key with no person, keeps none, and this phone's own do, as before.
+import { sha256 } from "@noble/hashes/sha2.js";
+import { utf8Encode } from "./bytes";
 import { wroteHere, type HubEvent, type ChatMessageEventData, type ToolInput } from "./desktop";
 import type { Typed } from "./hub/client";
 import { keyOf, refOf, type Key } from "./store";
 
 type Marks = Readonly<Record<Key, number>>;
 
-/** This phone's own marks (prefsStore.ts readStore). */
+/**
+ * Whose marks a sign-in's are, kept apart on this phone from another person's or workspace's: its hub and its key,
+ * which is one person's. Only a digest of the key is kept outside the keychain. A person who pairs again starts from
+ * what the hub holds.
+ */
+export const readOwner = (hub: string, key: string): string => `${hub}#${[...sha256(utf8Encode(key)).slice(0, 8)].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
+
+/** This phone's own marks (prefsStore.ts readStoreFor). */
 export interface ReadStore {
   read(): Marks;
   /** Moves marks forward, never back; one made unread by hand stays so. */

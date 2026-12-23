@@ -84,6 +84,18 @@ describe("the push relay", () => {
     expect(seen.length).toBe(1);
   });
 
+  test("an Android phone isn't woken for a push that shows nothing", async () => {
+    const priority = async (extra: object) => {
+      seen.length = 0;
+      expect((await push({ platform: "android", token: "quietly", ciphertext: "c2VhbGVk", ...extra })).status).toBe(200);
+      return (JSON.parse(seen.at(-1)!.body) as { message: { android: { priority: string } } }).message.android.priority;
+    };
+    expect(await priority({ quiet: true })).toBe("normal");
+    expect(await priority({})).toBe("high");
+    // Only a plain yes makes it quiet.
+    expect(await priority({ quiet: "true" })).toBe("high");
+  });
+
   test("one device gets at most 60 pushes a minute", async () => {
     apnsAnswer = { status: 200 };
     let last = 0;

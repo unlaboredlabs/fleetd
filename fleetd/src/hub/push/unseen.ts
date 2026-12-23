@@ -5,12 +5,10 @@
 import { countsOnIcon } from "../../../../app/desktop/src/shared/chatUnseen.ts";
 import type { AgentKeyInfo, PersonId, ProjectRef, PushChats } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
-import { allows } from "../auth/index.ts";
-import { chat } from "../chat/index.ts";
+import { everyBot, listedFor } from "../chat/listed.ts";
 import { readsOf } from "../chat_reads/store.ts";
 import { HIDDEN_SECTION } from "../chat_sections/rules.ts";
 import { sectionsOf } from "../chat_sections/store.ts";
-import { store } from "../store/hub_store.ts";
 
 /** Whose number, on which phone: `key` is what the phone may read with. */
 export type IconFor = { person: PersonId; key: AgentKeyInfo; chats: PushChats };
@@ -20,8 +18,7 @@ const id = (r: ProjectRef) => `${r.machineId}/${r.projectId}`;
 /** Each one's number, in their order. */
 export function iconNumbers(hub: Hub, phones: readonly IconFor[]): number[] {
   if (phones.length === 0) return [];
-  const bots = store(hub).projectsShown();
-  const states = chat(hub).unseen(bots);
+  const every = everyBot(hub);
   const people = new Map<PersonId, { seen: Map<string, number>; hidden: Set<string> }>();
   for (const { person } of phones) {
     if (people.has(person)) continue;
@@ -34,11 +31,10 @@ export function iconNumbers(hub: Hub, phones: readonly IconFor[]): number[] {
     const { seen, hidden } = people.get(person)!;
     const muted = new Set(chats.muted.map(id));
     const unread = new Set(chats.unread.map(id));
-    return bots.filter((bot, i) => {
-      if (!allows(key, "read", bot.machineId)) return false;
+    return listedFor(key, every).filter(({ bot, unseen }) => {
       const k = id(bot);
       const quiet = bot.archivedAt !== undefined || hidden.has(k) || muted.has(k);
-      return countsOnIcon(states[i], { me: person, seen: seen.get(k), quiet, markedUnread: unread.has(k) });
+      return countsOnIcon(unseen, { me: person, seen: seen.get(k), quiet, markedUnread: unread.has(k) });
     }).length;
   });
 }

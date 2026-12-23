@@ -39,8 +39,8 @@ The number is how many chats have something for you: a message you haven't seen,
 a sign-in, a memory to check). A chat counts once, whatever is in it.
 
 - A question you read but haven't answered doesn't count. The chat list still marks it as waiting for you.
-- Reading a chat on one device reads it on all of them. An iPhone's number drops a few seconds later; an Android phone's
-  drops with its next notification, or when you next leave the app.
+- Reading a chat on one device reads it on all of them. An iPhone's number follows a few seconds later. An Android
+  phone's can take longer while it sleeps, and some home screens show only a dot.
 - Muted, hidden and archived chats count only while a card is open.
 - A chat you mark unread on the phone counts on that phone only.
 
@@ -48,7 +48,7 @@ The Mac's Dock icon and the web app's window title count the same way, but not y
 
 ## What the relay sees {#sees}
 
-- **It sees**: the address Apple or Google gave your phone for notifications (its push token), each notification's size and time, the new number when your iPhone's icon drops, and the workspace's IP address.
+- **It sees**: the address Apple or Google gave your phone for notifications (its push token), each notification's size and time, the new number when your iPhone's icon changes without a notification, and the workspace's IP address.
 - **It can't see**: any content: not the text, the bot or the person.
 
 It keeps nothing.

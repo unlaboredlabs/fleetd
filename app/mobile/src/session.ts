@@ -44,7 +44,7 @@ export interface SessionOptions {
   readonly pins?: PinStore;
   /** Where this phone keeps its copy of the person's sections on this hub (prefsStore.ts sectionStoreFor); in memory without one. */
   readonly sections?: SectionStore;
-  /** How far this phone read each chat (prefsStore.ts readStore); in memory without one. */
+  /** How far this phone read each chat (prefsStore.ts readStoreFor); in memory without one. */
   readonly reads?: ReadStore;
   /** Where the chats as last seen and the messages on their way are kept between launches (cacheStore.ts); none without one. */
   readonly cache?: CacheStore;
@@ -1288,7 +1288,7 @@ export class Session {
     if (frame.t === "event" && frame.replayed === true) for (const listener of this.#eventListeners) listener(frame.event);
     else if (frame.t === "event") {
       for (const listener of this.#eventListeners) listener(frame.event);
-      const effects = effectsOf(frame.event);
+      const effects = effectsOf(frame.event, this.#state.projects);
       if (effects.requests) void this.#readRequests();
       if (effects.board) void this.#readBoard();
       if (effects.status) void this.#readStatus();

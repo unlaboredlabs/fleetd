@@ -58,7 +58,8 @@ export function httpUrl(url: string): boolean {
   }
 }
 
-export type PushKind = "message" | "approval" | "order" | "alert";
+/** `badge`: only the number on an Android phone's app icon, which its app sets; nothing shows (iPhones: `RelayBadge`). */
+export type PushKind = "message" | "approval" | "order" | "alert" | "badge";
 export type PushCategory = "approve" | "review" | "reply";
 /**
  * Where tapping goes when it isn't a chat: `devices`, the Devices list of the hub at the payload's `hub` (a new sign-in,
@@ -354,14 +355,14 @@ export function noticeOf(event: HubEvent, shape: NoticeShape, found: NoticeFound
 /** What became of one push. */
 export type Outcome = { kind: "sent" } | { kind: "dead" } | { kind: "failed"; why: string };
 
-export type RelayPush = { platform: PushPlatform; token: string; ciphertext: string; collapseKey?: string };
+/** `quiet`: it shows nothing, so an Android phone needn't be woken for it. An older relay sends it as any other. */
+export type RelayPush = { platform: PushPlatform; token: string; ciphertext: string; collapseKey?: string; quiet?: true };
 
 /**
  * Only the number on an iPhone's app icon, without a notification: it shows and sounds nothing. The number isn't
- * sealed, as iOS itself has to read it with the app closed. An Android phone takes none.
+ * sealed, as iOS itself has to read it with the app closed. An Android phone gets a sealed `PushPayload` of kind `badge`.
  */
 export type RelayBadge = { platform: "ios"; token: string; badge: number };
-
 
 /** The relay's request for one sealed notification, with its key when it has one; the caller adds its timeout. */
 export function relayRequest(relayUrl: string, key: string | undefined, push: RelayPush | RelayBadge): { url: string; init: RequestInit } {

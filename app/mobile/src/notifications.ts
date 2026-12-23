@@ -253,7 +253,10 @@ TaskManager.defineTask<Notifications.NotificationTaskPayload>(TASK, async ({ dat
   if ("actionIdentifier" in data) return onResponse(data);
   let shown = androidShown(data, await getKeys());
   if (shown === null && cachedKeys !== null) shown = androidShown(data, await getKeys(true));
-  if (shown !== null) await post(shown);
+  if (shown?.payload.kind === "badge") {
+    // The icon's number alone: something was read or answered on another device.
+    if (shown.badge !== undefined) await Notifications.setBadgeCountAsync(shown.badge);
+  } else if (shown !== null) await post(shown);
 });
 
 /**
@@ -284,7 +287,8 @@ export const setUpNotifications = (): void => {
   });
   // Read further (the chat open at its newest, Mark as Read, or on another device): not a chat seen for the first time.
   onPrefs((now, was) => {
-    if (now.read === was.read) return;
+    // Another sign-in's marks, as it is shown, were read before.
+    if (now.read === was.read || now.readOwner !== was.readOwner) return;
     const read = Object.entries(now.read).flatMap(([key, seq]) => (seq > (was.read[key] ?? Infinity) ? [key] : []));
     if (read.length > 0) void clearRead(read).catch(() => undefined);
   });

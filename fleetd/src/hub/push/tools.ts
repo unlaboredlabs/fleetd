@@ -10,7 +10,7 @@ import type { Caller, Registry } from "../api/registry.ts";
 import type { Hub } from "../api/hub.ts";
 import { boxKey } from "../auth/box_key.ts";
 import { allowsEverywhere } from "../people/tools.ts";
-import { badge, DEFAULT_RELAY, defaultHost, list, numberFor, PUSH_DEVICES_MAX, register as registerDevice, relay, type RelaySetting, remove, setRelay } from "./index.ts";
+import { badge, DEFAULT_RELAY, defaultHost, list, numberChecks, numberFor, PUSH_DEVICES_MAX, register as registerDevice, relay, type RelaySetting, remove, setRelay } from "./index.ts";
 import { httpUrl } from "./payload.ts";
 
 /** The caller's person: phones are a person's, so only a person's own device registers or reads them. */
@@ -77,6 +77,8 @@ export function register(tools: Registry): void {
         "Remove one with push_device_remove, then register this one.",
       );
     }
+    // A phone paired anew may still show its last owner's number.
+    if (input.chats !== undefined) numberChecks(hub).ask(me);
     return {
       device: out.device,
       ...(out.relay ? {} : { next: "Phone notifications are off on this workspace: an owner or admin turns them on with push_relay_set." }),

@@ -11,6 +11,7 @@ import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
 import { chatState } from "../chat/flow.ts";
+import { everyBot, listedFor } from "../chat/listed.ts";
 import { slots } from "../slots/index.ts";
 import { executorHooks } from "./hooks.ts";
 import { executors } from "./index.ts";
@@ -65,7 +66,7 @@ function slotBoard(hub: Hub, caller: Caller): SlotState {
   };
 }
 
-/** Each readable project's chat state, the first 50 projects shown (chat/flow.rs `states`, chat/tools.rs). */
+/** Each readable project's chat state, the projects shown (chat/flow.rs `states`, chat/tools.rs). */
 function chatStates(hub: Hub, caller: Caller, projects: readonly ProjectSummary[]): ProjectChatState[] {
   const out: ProjectChatState[] = [];
   for (const p of projects) {
@@ -85,14 +86,11 @@ async function fleetdStatus(hub: Hub, caller: Caller): Promise<Record<string, un
   const machines = store(hub)
     .machinesList()
     .filter((m) => readable(caller, m.machineId));
-  const projects = store(hub)
-    .projectsShown()
-    .filter((p) => readable(caller, p.machineId))
-    .sort((a, b) => (b.lastActivityAt > a.lastActivityAt ? 1 : b.lastActivityAt < a.lastActivityAt ? -1 : 0));
-  const shown = cap(projects, LIMITS.PROJECTS);
+  const every = everyBot(hub);
+  const projects = listedFor(caller, every).map(({ bot }) => bot);
   const out: Record<string, unknown> = {
     machines,
-    projects: shown.items,
+    projects,
     attention: attention(hub, caller, cursor),
     cursor,
     notify: notifyPolicy(hub),
@@ -101,8 +99,8 @@ async function fleetdStatus(hub: Hub, caller: Caller): Promise<Record<string, un
     slots: slotBoard(hub, caller),
   };
   for (const hook of executorHooks(hub).status) Object.assign(out, await hook(hub, caller));
-  if (!("chats" in out)) out.chats = chatStates(hub, caller, shown.items);
-  if (shown.truncated) out.truncated = true;
+  if (!("chats" in out)) out.chats = chatStates(hub, caller, projects);
+  if (projects.length < every.filter(({ bot }) => readable(caller, bot.machineId)).length) out.truncated = true;
   return out;
 }
 

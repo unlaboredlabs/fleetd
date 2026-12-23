@@ -1256,8 +1256,13 @@ export class Chat {
     }
     const onHub = new Set(this.db.conn.query<{ id: string }, []>("SELECT person_id AS id FROM people WHERE removed_ms IS NULL").all().map((row) => row.id));
     return chats.map((r) => {
-      const { last, openItems } = this.stateParts(r, versions ? (versions.get(key(r)) ?? null) : undefined, (p) => onHub.has(p));
-      return { lastSeq: last?.seq ?? 0, openItems };
+      try {
+        const { last, openItems } = this.stateParts(r, versions ? (versions.get(key(r)) ?? null) : undefined, (p) => onHub.has(p));
+        return { lastSeq: last?.seq ?? 0, openItems };
+      } catch (error) {
+        console.warn(`chat of ${r.projectId} not counted: ${(error as Error).message}`);
+        return {};
+      }
     });
   }
 

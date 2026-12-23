@@ -11,8 +11,9 @@ import { eventData, type HubEvent, type HubEventOf } from "../../../shared/contr
 import { lacksTool } from "../../src/data/errors";
 import { CallError, type DataLayer } from "../../src/data/queries";
 import { hubKey, useData, useDataLayer, useToolQuery } from "../../src/data/react";
-import { markSeen, seenOf, useSeen, type Seen } from "../../src/data/seen";
+import { adoptSeen, markSeen, seenIn, seenKey, seenOf, useSeen, type Seen } from "../../src/data/seen";
 import { selectNeedsYouTotal, selectProjectList, type ProjectRow } from "../../src/data/selectors";
+import { useHubRole } from "../admin/role";
 import { isArchived } from "../projects/model";
 import { useHubEvents } from "./hubFeed";
 import { projectId } from "./model";
@@ -21,7 +22,7 @@ import { useSections } from "./sections";
 import { HIDDEN_SECTION } from "./sidebarLayout";
 
 const NONE = {} as const;
-/** Chats read one after another go up together, this long after the first. */
+/** The first chat read goes up at once, and those read within this long of it together at its end. */
 const SEND_AFTER_MS = 1_000;
 /** The most marks one call takes (chat_reads_set). */
 const READS_MAX = 2_000;
@@ -72,73 +73,93 @@ export const useChatReads = (rows: readonly ProjectRow[] | undefined, openKey: s
   const layer = useDataLayer();
   const { hub, store } = layer;
   const all = useSeen();
+  const me = useData((s) => s.me);
+  // The person as this connection's hub names them, not only as the last one did: marks are theirs alone.
+  const role = useHubRole();
+  const sure = !role.pending && role.me?.personId === me;
   const seen = useMemo(
     () =>
       Object.fromEntries(
         (rows ?? []).flatMap((r) => {
-          const seq = all[hubKey(hub, r.key)];
+          const seq = seenIn(all, me, hubKey(hub, r.key));
           return seq === undefined ? [] : [[r.key, seq]];
         }),
       ),
-    [rows, all, hub],
+    [rows, all, hub, me],
   );
   const live = useData((s) => s.fresh && s.hub.phase === "live");
   const atWindow = useHere();
   const reads = useHubReads();
   useEffect(() => {
-    if (reads === undefined || reads === null) return;
+    if (sure && me !== undefined) adoptSeen(hub, me);
+  }, [sure, hub, me]);
+  useEffect(() => {
+    if (reads === undefined || reads === null || !sure) return;
     const held = knownOf(layer);
     for (const r of reads) held.set(projectId(r.projectRef), r.seq);
-    markSeen(Object.fromEntries(reads.map((r) => [hubKey(hub, projectId(r.projectRef)), r.seq])));
-  }, [reads, layer, hub]);
+    markSeen(Object.fromEntries(reads.map((r) => [seenKey(me, hubKey(hub, projectId(r.projectRef))), r.seq])));
+  }, [reads, layer, hub, me, sure]);
   useEffect(() => {
     if (rows === undefined) return;
     const marks: Record<string, number> = {};
     for (const r of rows) {
       if (r.lastSeq === undefined) continue;
-      const first = live && reads !== undefined && seenOf(hubKey(hub, r.key)) === undefined;
-      if ((r.key === openKey && atWindow) || first) marks[hubKey(hub, r.key)] = r.lastSeq;
+      const first = live && sure && reads !== undefined && seenOf(me, hubKey(hub, r.key)) === undefined;
+      if ((r.key === openKey && atWindow) || first) marks[seenKey(me, hubKey(hub, r.key))] = r.lastSeq;
     }
     markSeen(marks);
-  }, [rows, openKey, seen, hub, live, reads, atWindow]);
+  }, [rows, openKey, seen, hub, me, sure, live, reads, atWindow]);
 
-  // This app's newer marks go up a moment after the first of them, so a chat read as it streams is one call a second at
-  // most. One the hub didn't take is sent again with the next, or once it is back.
+  // This app's newer marks go up at once, then once a second at most while a chat is read as it streams; what waits for
+  // its second goes as the page does. One the hub didn't take is sent again with the next, or once it is back.
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const syncs = live && reads !== undefined && reads !== null;
+  const sentAt = useRef(-Infinity);
+  const syncs = live && sure && reads !== undefined && reads !== null;
   const send = useCallback(() => {
+    clearTimeout(timer.current);
     timer.current = undefined;
     const held = knownOf(layer);
     const newer = Object.values(store.getState().projects)
       .flatMap((p) => {
-        const seq = seenOf(hubKey(hub, projectId(p)));
+        const seq = seenOf(me, hubKey(hub, projectId(p)));
         return seq === undefined || seq <= (held.get(projectId(p)) ?? -1) ? [] : [{ projectRef: { machineId: p.machineId, projectId: p.projectId }, seq }];
       })
       .slice(0, READS_MAX);
     if (newer.length === 0) return;
+    sentAt.current = Date.now();
     void layer.call("chat_reads_set", { reads: newer }).then((out) => {
       if (!out.ok) return;
       // The hub names what it keeps; one it doesn't have, or that isn't yours to read, isn't sent again as it is.
       for (const r of [...newer, ...out.output.reads]) held.set(projectId(r.projectRef), Math.max(held.get(projectId(r.projectRef)) ?? -1, r.seq));
     });
-  }, [layer, store, hub]);
+  }, [layer, store, hub, me]);
   useEffect(() => {
-    if (syncs) timer.current ??= setTimeout(send, SEND_AFTER_MS);
+    if (!syncs || timer.current !== undefined) return;
+    const wait = sentAt.current + SEND_AFTER_MS - Date.now();
+    if (wait <= 0) send();
+    else timer.current = setTimeout(send, wait);
   }, [syncs, seen, send]);
-  useEffect(
-    () => () => {
-      clearTimeout(timer.current);
-      timer.current = undefined;
-    },
-    [send],
-  );
+  useEffect(() => {
+    const flush = () => {
+      if (timer.current !== undefined) send();
+    };
+    const hidden = () => {
+      if (document.visibilityState === "hidden") flush();
+    };
+    window.addEventListener("pagehide", flush);
+    document.addEventListener("visibilitychange", hidden);
+    return () => {
+      window.removeEventListener("pagehide", flush);
+      document.removeEventListener("visibilitychange", hidden);
+      flush();
+    };
+  }, [send]);
 
-  const me = useData((s) => s.me);
   const onEvent = useCallback(
     (event: HubEvent) => {
       if (event.type !== "chat.message" || me === undefined) return;
       const data = eventData(event as HubEventOf<"chat.message">);
-      if (data?.message !== undefined && wroteHere(data.message, me)) markSeen({ [hubKey(hub, projectId(data.projectRef))]: data.seq });
+      if (data?.message !== undefined && wroteHere(data.message, me)) markSeen({ [seenKey(me, hubKey(hub, projectId(data.projectRef)))]: data.seq });
       // Too big for the event to say who wrote it: the hub's own mark does.
       else if (data?.author === "human" && data.message === undefined) void layer.queryClient.invalidateQueries({ queryKey: ["call", "chat_reads_get"] });
     },
@@ -167,10 +188,10 @@ export const useIconCount = (open: ProjectKey | null): number | undefined => {
     // The hub's marks and the open chat's newest message are seen before useChatReads has noted them, so the number
     // never blinks up on the way.
     const theirs = new Map(reads.map((r) => [projectId(r.projectRef), r.seq]));
-    const seenIn = (r: ProjectRow): number | undefined => {
-      const marks = [all[hubKey(hub, r.key)], theirs.get(r.key), r.key === reading ? r.lastSeq : undefined].filter((n) => n !== undefined);
+    const seenOn = (r: ProjectRow): number | undefined => {
+      const marks = [seenIn(all, me, hubKey(hub, r.key)), theirs.get(r.key), r.key === reading ? r.lastSeq : undefined].filter((n) => n !== undefined);
       return marks.length === 0 ? undefined : Math.max(...marks);
     };
-    return rows.filter((r) => countsOnIcon(chats[r.key], { me, seen: seenIn(r), quiet: isArchived(r.project) || hidden.has(r.key) })).length;
+    return rows.filter((r) => countsOnIcon(chats[r.key], { me, seen: seenOn(r), quiet: isArchived(r.project) || hidden.has(r.key) })).length;
   }, [reads, today, rows, chats, me, all, sections, reading, hub]);
 };

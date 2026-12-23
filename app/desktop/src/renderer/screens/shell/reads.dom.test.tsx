@@ -25,6 +25,7 @@ vi.hoisted(() => {
 
 const AT = "2026-10-26T09:00:00.000Z";
 const ME = { personId: "p_ada", name: "Ada" };
+const BO = { personId: "p_bo", name: "Bo" };
 const ref = (projectId: string): ProjectRef => ({ machineId: "devbox", projectId });
 const project = (id: string, archived = false): ProjectSummary => ({
   ...ref(id),
@@ -41,9 +42,12 @@ const asked = (id: string, lastSeq: number) => chat(id, lastSeq, { needsYou: tru
 let host: HTMLDivElement;
 let root: Root;
 let layer: DataLayer;
+let api: HubApi;
 let listener: (frame: HubFrame) => void;
 /** What the hub keeps, by bot; undefined: a hub from before the marks. */
 let kept: Map<string, number> | undefined;
+/** Who the hub says this app acts as. */
+let person: typeof ME;
 let sent: ChatRead[][];
 let sections: ChatSection[];
 let requests: Partial<HumanRequest>[];
@@ -58,6 +62,7 @@ beforeEach(() => {
   focused = vi.spyOn(document, "hasFocus").mockReturnValue(true);
   window.dispatchEvent(new Event("focus"));
   kept = new Map();
+  person = ME;
   sent = [];
   sections = [];
   requests = [];
@@ -77,7 +82,7 @@ beforeEach(() => {
       }
       if (tool === "chat_sections_get") return ok({ sections });
       if (tool === "requests_list") return ok({ requests });
-      if (tool === "hub_info") return ok({ me: ME });
+      if (tool === "hub_info") return ok({ me: person });
       if (tool === "orders_board") return ok({ orders: [] });
       return Promise.resolve({ ok: false, error: { code: "not_found", message: `${tool} isn't faked` } });
     },
@@ -86,6 +91,7 @@ beforeEach(() => {
     focus: () => Promise.resolve(),
     chat: () => Promise.resolve(),
   };
+  api = hub;
   layer = createDataLayer(hub);
   host = document.createElement("div");
   root = createRoot(host);
@@ -300,4 +306,49 @@ it("lists an archived bot while a card in it waits on you, with its mark, as the
   await happens("chat.waiting", "old", chat("old", 2));
   expect(shown.rows).toEqual([]);
   expect(shown.count).toBe(0);
+});
+
+it("sends a chat read here at once, and what waits as the page goes", async () => {
+  kept = new Map([["shop", 1], ["site", 1]]);
+  await start([project("shop"), project("site")], [chat("shop", 2), chat("site", 2)]);
+  await open("shop");
+  // No second to close the tab in.
+  expect(sent).toEqual([[{ projectRef: ref("shop"), seq: 2 }]]);
+  await open("site");
+  expect(sent.length).toBe(1);
+  act(() => void window.dispatchEvent(new Event("pagehide")));
+  expect(sent[1]).toEqual([{ projectRef: ref("site"), seq: 2 }]);
+  await sendMarks();
+  expect(sent.length).toBe(2);
+});
+
+it("keeps each person's marks apart in one browser: none of the last one's are the next one's, and theirs are there again", async () => {
+  mine({ shop: 1 });
+  resetSeen();
+  await start([project("shop"), project("site")], [chat("shop", 1), chat("site", 3)], "shop");
+  await says("shop", 2);
+  await sendMarks();
+  expect(kept).toEqual(new Map([["shop", 2], ["site", 3]]));
+
+  // Bo signs in on the same browser, who had read less of the shop elsewhere and never opened the site.
+  const signIn = async (who: typeof ME, marks: Map<string, number>, more: number) => {
+    act(() => root.unmount());
+    root = createRoot(host);
+    resetSeen();
+    person = who;
+    kept = marks;
+    sent = [];
+    layer = createDataLayer(api);
+    await start([project("shop"), project("site")], [chat("shop", more), chat("site", 3)]);
+    await sendMarks();
+  };
+  await signIn(BO, new Map([["shop", 1]]), 2);
+  expect(kept).toEqual(new Map([["shop", 1], ["site", 3]]));
+  expect(unread()).toEqual(["shop"]);
+  expect(shown.count).toBe(1);
+
+  // Ada again, on a hub that lost her marks: this browser still has them.
+  await signIn(ME, new Map(), 4);
+  expect(kept).toEqual(new Map([["shop", 2], ["site", 3]]));
+  expect(shown.count).toBe(1);
 });

@@ -1,11 +1,11 @@
 // A person's read marks (hub/chat_reads) and what they make of the number on their phones' icons (hub/push/unseen.ts).
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, afterEach, expect, test } from "bun:test";
 import { PHONE_CASES, UNSEEN_CASES, type UnseenCase } from "../../app/desktop/src/shared/chatUnseenCases.ts";
 import { eventFor } from "../src/hub/app_ws/visible.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { HIDDEN_SECTION } from "../src/hub/chat_sections/rules.ts";
 import { people } from "../src/hub/people/store.ts";
-import { Follow, type PushPayload, run, step } from "../src/hub/push/index.ts";
+import { Follow, type PushPayload, run, sendNumbers, step } from "../src/hub/push/index.ts";
 import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import type { ChatRead, HubEvent, PersonRef, ProjectRef, PushChats } from "../src/shared/contracts.ts";
@@ -83,6 +83,29 @@ function setup() {
   };
   return { ...kit, owner, bo, phone, laptop, bots, says, card, read, marks, number, register, opened, until };
 }
+
+/** The phone's push of a number alone. */
+const only = (badge: number) => ({ platform: "ios", token: "phone", badge });
+
+/** Longer than the wait before numbers go on their own, twice: what was to be sent is. */
+const quiet = (follow: Follow) => Bun.sleep(follow.numberWaitMs * 4 + 40);
+
+/** A hub sending to Ada's phone, whose number has been sent once. */
+async function following(device: object = {}) {
+  const kit = setup();
+  await kit.call(kit.phone, "push_relay_set", { url: RELAY });
+  await kit.register(NOTHING, device);
+  const follow = new Follow(RELAY, 15);
+  run(kit.hub, follow);
+  stops.push(() => kit.hub.shutdown.abort());
+  await kit.until(() => got.length === 1);
+  got.length = 0;
+  return { ...kit, follow };
+}
+const stops: (() => void)[] = [];
+afterEach(() => {
+  for (const stop of stops.splice(0)) stop();
+});
 
 test("with every chat read and no card open the number is gone, however many old questions were never answered", async () => {
   const { bots, says, read, number, phone, call } = setup();
@@ -177,61 +200,172 @@ test("the person's own message is read on each of their devices, a teammate's is
 });
 
 test("reading a chat on the laptop, or answering a card, lowers the phone's number without a notification", async () => {
-  const { hub, call, phone, laptop, bots, says, card, read, register, opened, until } = setup();
-  await call(phone, "push_relay_set", { url: RELAY });
+  const { hub, bots, says, card, read, laptop, phone, opened, until, follow } = await following();
   const [shop, site] = bots("shop", "site") as [ProjectRef, ProjectRef];
   await read(phone, [shop, 0], [site, 0]);
-  await register(NOTHING);
-  const follow = new Follow(RELAY, 20);
-  run(hub, follow);
   says(shop, "Done.");
-  await until(() => got.length === 1);
   says(site, "Done too.");
   await until(() => got.length === 2);
-  expect(got.map((p) => opened(p).badge)).toEqual([1, 2]);
+  expect(got.map((p) => opened(p).badge).sort()).toEqual([1, 2]);
+  await quiet(follow);
   // Two chats read one after the other are one push, of the number alone.
+  got.length = 0;
   await read(laptop, [shop, 1]);
   await read(laptop, [site, 1]);
-  await until(() => got.length === 3);
-  await Bun.sleep(60);
-  expect(got.slice(2)).toEqual([{ platform: "ios", token: "phone", badge: 0 }]);
+  await until(() => got.length === 1);
+  await quiet(follow);
+  expect(got).toEqual([only(0)]);
 
-  // A card raises it with its own notification; here only its answer is told, as the app was given 1.
   const asked = card(shop);
   chat(hub).tellState(chat(hub).state(shop, false));
-  await read(phone, [shop, asked.message.seq]);
-  expect((await call<{ badge: number }>(phone, "push_badge", { chats: NOTHING })).badge).toBe(1);
-  await Bun.sleep(60);
+  await read(laptop, [shop, asked.message.seq]);
+  await quiet(follow);
   got.length = 0;
   asked.answer();
   chat(hub).tellState(chat(hub).state(shop, false));
   await until(() => got.length === 1);
-  expect(got).toEqual([{ platform: "ios", token: "phone", badge: 0 }]);
+  await quiet(follow);
+  expect(got).toEqual([only(0)]);
+});
+
+test("an iPhone whose app was stopped before it could set its number is sent it", async () => {
+  const { bots, says, read, phone, number, until, follow } = await following();
+  const [shop] = bots("shop") as [ProjectRef];
+  await read(phone, [shop, 0]);
+  says(shop, "Done.");
+  await until(() => got.length === 1);
+  await quiet(follow);
+  got.length = 0;
+  // Read here, and the hub's answer to the app on its way out: 0. Its icon may still say 1.
+  await read(phone, [shop, 1]);
+  expect(await number()).toBe(0);
+  await until(() => got.length === 1);
+  await quiet(follow);
+  expect(got).toEqual([only(0)]);
+  // Asked again, it knows.
+  expect(await number()).toBe(0);
+  await quiet(follow);
+  expect(got.length).toBe(1);
+});
+
+test("archiving the one unread bot, or hiding it, clears the phone's number", async () => {
+  const { call, bots, says, read, phone, laptop, until, follow } = await following();
+  const [shop, site] = bots("shop", "site") as [ProjectRef, ProjectRef];
+  await read(phone, [shop, 0], [site, 0]);
+  says(shop, "Done.");
+  await until(() => got.length === 1);
+  await quiet(follow);
+  got.length = 0;
+  await call(laptop, "project_archive", { ...shop, archived: true });
+  await until(() => got.length === 1);
+  expect(got).toEqual([only(0)]);
+  says(site, "Done.");
+  await until(() => got.length === 2);
+  await quiet(follow);
+  got.length = 0;
+  await call(laptop, "chat_sections_set", { sections: [{ id: HIDDEN_SECTION, name: "Hidden", chats: [site] }] });
+  await until(() => got.length === 1);
+  expect(got).toEqual([only(0)]);
+});
+
+test("a number that changed as the hub restarted, or whose push failed, is sent as it starts", async () => {
+  const { hub, bots, card, read, phone, register, until, call } = setup();
+  await call(phone, "push_relay_set", { url: RELAY });
+  const [shop] = bots("shop") as [ProjectRef];
+  await register(NOTHING);
+  const asked = card(shop);
+  await read(phone, [shop, asked.message.seq]);
+  const everyone = { people: new Set<string>(), anyone: true };
+  await sendNumbers(hub, new Follow(RELAY), everyone);
+  expect(got).toEqual([only(1)]);
+  asked.answer();
+  got.length = 0;
+  // What the hub kept in memory is gone; what the phone was sent isn't.
+  const again = new Follow(RELAY, 10);
+  run(hub, again);
+  await until(() => got.length === 1);
+  await quiet(again);
+  expect(got).toEqual([only(0)]);
   hub.shutdown.abort();
 });
 
-test("a relay that takes only notifications is asked once and keeps the phone; an older app's phone and an Android one get no number on its own", async () => {
+test("a reply that notifies someone else, or no one, still raises the number", async () => {
+  const { hub, bo, call, bots, says, card, read, phone, register, until, follow } = await following();
+  const [shop, site] = bots("shop", "site") as [ProjectRef, ProjectRef];
+  await read(phone, [shop, 0], [site, 0]);
+  // A card for Bo: nothing for Ada but the message.
+  card(shop, bo);
+  await until(() => got.length === 1);
+  await quiet(follow);
+  expect(got).toEqual([only(1)]);
+  got.length = 0;
+  // Hers to hear of, with finished work's notifications off.
+  await register(NOTHING, { notify: { finished: false } });
+  says(site, "Done.");
+  await until(() => got.length >= 1);
+  await quiet(follow);
+  expect(hub.db.conn.query("SELECT badge FROM push_devices").all()).toEqual([{ badge: 2 }]);
+});
+
+test("an Android phone gets its number sealed, for its app to set, and quietly", async () => {
+  const { bots, says, read, phone, laptop, opened, until, follow } = await following({ platform: "android" });
+  const [shop] = bots("shop") as [ProjectRef];
+  await read(phone, [shop, 0]);
+  says(shop, "Done.");
+  await until(() => got.length === 1);
+  await quiet(follow);
+  got.length = 0;
+  await read(laptop, [shop, 1]);
+  await until(() => got.length === 1);
+  await quiet(follow);
+  expect(got.map(({ ciphertext, ...p }) => p)).toEqual([{ platform: "android", token: "phone", collapseKey: "badge", quiet: true }] as never);
+  expect(opened(got[0]!)).toMatchObject({ v: 1, kind: "badge", title: "", body: "", badge: 0 });
+});
+
+test("a relay that takes only notifications is asked once and keeps the phone; an older app's phone gets no number on its own", async () => {
   const { hub, call, phone, laptop, bots, says, read, register, until } = setup();
   await call(phone, "push_relay_set", { url: RELAY });
   const [shop] = bots("shop") as [ProjectRef];
   await read(phone, [shop, 0]);
   await register(NOTHING);
   await register(undefined, { token: "older" });
-  await register(NOTHING, { token: "android", platform: "android" });
   old = true;
-  run(hub, new Follow(RELAY, 10));
+  const follow = new Follow(RELAY, 10);
+  run(hub, follow);
   says(shop, "One.");
-  await until(() => got.length === 3);
-  got.length = 0;
+  await until(() => got.filter((p) => p.ciphertext !== undefined).length === 2);
   await read(laptop, [shop, 1]);
-  await until(() => got.length === 1);
+  await until(() => got.some((p) => p.ciphertext === undefined));
+  await quiet(follow);
   says(shop, "Two.");
-  await until(() => got.length === 4);
+  await until(() => got.filter((p) => p.ciphertext !== undefined).length === 4);
   await read(laptop, [shop, 2]);
-  await Bun.sleep(60);
+  await quiet(follow);
   hub.shutdown.abort();
   expect(got.filter((p) => p.ciphertext === undefined).map((p) => p.token)).toEqual(["phone"]);
-  expect((await call<{ devices: unknown[] }>(phone, "push_devices_list")).devices.length).toBe(3);
+  expect((await call<{ devices: unknown[] }>(phone, "push_devices_list")).devices.length).toBe(2);
+});
+
+test("a card in the bot that was quiet longest reaches the apps, as the number counts it, and an old bot without one is left out of both", async () => {
+  const { hub, call, phone, bots, says, card, read, number } = setup();
+  const ids = Array.from({ length: 52 }, (_, i) => `bot-${String(i)}`);
+  bots(...ids);
+  // The first is the newest, the last two the oldest; the last is archived too.
+  hub.db.conn.run("UPDATE projects SET last_activity_at = '2026-11-08T10:00:00.000Z'");
+  for (const [i, id] of ids.entries()) hub.db.conn.run("UPDATE projects SET last_activity_at = ? WHERE project_id = ?", [new Date(Date.UTC(2026, 10, 8) - i * 60_000).toISOString(), id]);
+  const [quietBot, last] = [ref("bot-50"), ref("bot-51")];
+  hub.db.conn.run("INSERT INTO project_settings (machine_id, project_id, archived_ms) VALUES ('devbox', 'bot-51', 5)");
+  await read(phone, [quietBot, 0], [last, 0]);
+  says(quietBot, "Done.");
+  const asked = card(last);
+  const status = await call<{ projects: ProjectRef[]; chats: { projectRef: ProjectRef }[]; truncated?: boolean }>(phone, "fleetd_status");
+  expect(status.projects.map((p) => p.projectId)).toEqual([...ids.slice(0, 50), "bot-51"]);
+  expect(status.chats.map((c) => c.projectRef.projectId)).toEqual([...ids.slice(0, 50), "bot-51"]);
+  expect(status.truncated).toBe(true);
+  expect(await number()).toBe(1);
+  asked.answer();
+  expect(await number()).toBe(0);
+  expect((await call<{ projects: unknown[] }>(phone, "fleetd_status")).projects.length).toBe(50);
 });
 
 test("a notification carries each phone's own number: what it muted, and an older app's as before", async () => {

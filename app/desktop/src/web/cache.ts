@@ -10,6 +10,7 @@
 // blocks the main thread or blows the 5 MB localStorage origin quota; only the tiny ownership index and kept session
 // stay in localStorage (under 1 KB) for synchronous boot and cross-tab ownership checks. When IndexedDB isn't
 // available (tests or restricted browsers), team payloads fall back to `storage`.
+import { SEEN_KEY, withoutUnowned } from "../shared/seenChats";
 
 const PREFIX = "fleetd.web.cache";
 export const CACHE_INDEX_KEY = PREFIX;
@@ -154,6 +155,9 @@ export const clearWebCache = (storage: CacheStorage, idb: IDBFactory | undefined
     if (key !== null && (key === CACHE_INDEX_KEY || key.startsWith(`${PREFIX}.`))) keys.push(key);
   }
   for (const key of keys) storage.removeItem(key);
+  // What each person saw in their chats stays theirs; what is nobody's yet would be the next person's.
+  const seen = withoutUnowned(storage.getItem(SEEN_KEY));
+  if (seen !== undefined) storage.setItem(SEEN_KEY, seen);
 };
 
 export interface WebCache {

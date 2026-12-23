@@ -46,7 +46,7 @@ import { pushDeps, setOpenHub, useTappedRoute } from "./src/notifications";
 import { NotifyAsk } from "./src/screens/NotifyAsk";
 import { WorkspacePickerSheet } from "./src/screens/WorkspacePicker";
 import { DEVICE } from "./src/device";
-import { pinStoreFor, readStore, sectionStoreFor } from "./src/prefsStore";
+import { pinStoreFor, readAs, readStoreFor, sectionStoreFor } from "./src/prefsStore";
 import { sameHub } from "./src/devices";
 import { chatAt, type Route } from "./src/push";
 import { Chats, searchBar } from "./src/screens/Chats";
@@ -229,6 +229,9 @@ export default function App() {
     },
     [hubs, paired, show],
   );
+  useEffect(() => {
+    if (paired === null) readAs(null);
+  }, [paired]);
   const theme = useMemo(() => navigationTheme(t), [t]);
   // A pairing link from outside the app (iOS's Camera, a page, a message): a phone that isn't paired asks first, once
   // the pairing screens are up, as anyone can send one; a paired one says how to switch hubs.
@@ -470,12 +473,14 @@ interface HubProps {
 
 function Hub({ paired, hubs, account, onForget, onRefused, onShow, onSignedIn, onSignedOut, opened, onOpened }: HubProps) {
   const session = useMemo(() => {
-    const made = new Session({ hub: paired.hub, key: paired.key, transport: webSocketTransport, push: pushDeps, pins: pinStoreFor(paired.hub), sections: sectionStoreFor(paired.hub), reads: readStore, cache: diskCache, previews: diskPreviews });
+    const made = new Session({ hub: paired.hub, key: paired.key, transport: webSocketTransport, push: pushDeps, pins: pinStoreFor(paired.hub), sections: sectionStoreFor(paired.hub), reads: readStoreFor(paired.hub, paired.key), cache: diskCache, previews: diskPreviews });
     // Start dialling immediately in parallel with React's first render and native view mounting.
     made.start();
     perfMark("session");
     return made;
   }, [paired.hub, paired.key]);
+  // Before anything here is marked read: another person's marks, or another workspace's, stay theirs.
+  useLayoutEffect(() => readAs({ hub: paired.hub, key: paired.key }), [paired.hub, paired.key]);
   // Narrow selectors so Hub itself NEVER re-renders on chat_delta, live, latest, orders, etc.
   const leftOut = useSyncExternalStore(session.subscribe, () => session.getState().leftOut);
   const refused = useSyncExternalStore(session.subscribe, () => {
