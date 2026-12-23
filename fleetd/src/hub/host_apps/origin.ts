@@ -1,7 +1,6 @@
 // Origin (Cursor's git host) as a workspace's own app sees it: every address, field name and pasted value in one place.
-// None of it was tried on a real account when this was written (it follows
-// https://docs.grok.com/build/agents-window/api/origin.md and its openapi.yaml), so what a live trial changes, changes
-// here and nowhere else.
+// It follows https://docs.grok.com/build/agents-window/api/origin.md and its openapi.yaml, and was run on a real account
+// in December 2026.
 //
 // The admin makes a private app in their own namespace (cursor.com/codebase/settings/apps) with the values below, makes
 // an Ed25519 key pair on their own machine and registers its public half. The app proves itself with an EdDSA JWT
@@ -61,7 +60,8 @@ export const ORIGIN: Kit = {
   endpoints: { web: "https://cursor.com/codebase", api: "https://api.cursor.com" },
   scopes: {
     app: APP_SCOPES,
-    hub: APP_SCOPES.filter((s) => s !== "repository:mirror:read"),
+    // A token holds only what is asked for by name, and reading the repo itself (its default branch) needs the metadata.
+    hub: ["repository:metadata:read", ...APP_SCOPES.filter((s) => s !== "repository:mirror:read")],
     // The list of repos, and which of them only mirror GitHub.
     directory: ["repository:metadata:read", "repository:mirror:read"],
   },

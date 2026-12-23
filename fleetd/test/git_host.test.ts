@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   cloneUrl, commitUrl, fileUrl, githubPrLink, githubRemoteRepo, githubRepo, githubRepoOfKey, hostOf, nameOf, ownerOf,
-  parsePrUrl, parseRepo, pathOf, prUrl, repoKeyOf, repoOfKey, runUrl,
+  parsePrUrl, parseRepo, pathOf, prUrl, repoKeyOf, repoOfKey, repoToAdd, runUrl, webHostOf,
 } from "../src/shared/git_host.ts";
 import { targetOf, targetUrl } from "../src/hub/tasks/ci_rules.ts";
 import { parsePrUrl as trainPr } from "../src/hub/train/states.ts";
@@ -38,12 +38,24 @@ for (const [id, key, web] of [
   });
 }
 
+test("Origin's pages are read at the address its site shows and at the one its API gives", () => {
+  const repo = "origin.cursor.com/acme/shop";
+  for (const web of ["cursor.com/origin", "cursor.com/codebase"]) {
+    expect(parseRepo(`https://${web}/acme/shop`)).toBe(repo);
+    expect(repoToAdd(`https://${web}/acme/shop/`)).toBe(repo);
+    expect(parsePrUrl(`https://${web}/acme/shop/pull/7`)).toEqual({ repo, number: 7 });
+    expect(webHostOf(`https://${web}/acme/shop/pull/7`)?.id).toBe("origin");
+  }
+  expect(prUrl(repo, 7)).toBe("https://cursor.com/codebase/acme/shop/pull/7");
+  expect(parseRepo("https://cursor.com/originals/acme/shop")).toBeUndefined();
+});
+
 test("repo and PR parsing rejects ambiguous hosts and paths before normalization", () => {
   for (const s of [
     "github.com.evil.test/a/b", "user@github.com/a/b", "github.com@evil.test/a/b", "github.com:443/a/b",
     "Github.com/a/b", "GIT.cafe/a/b", "origin.Cursor.com/a/b", "github.com/a/b%2Fc", "github.com/a/..",
     "github.com/../b", "github.com/a/.", "github.com/a/b/extra", "github.com/git.cafe/b", "github.com/github.com/b",
-    "github.com/origin.cursor.com/b", "github.com/a/b/../c", "git.cafe//a/b", "cursor.com/codebase/a/b/c",
+    "github.com/origin.cursor.com/b", "github.com/a/b/../c", "git.cafe//a/b", "cursor.com/codebase/a/b/c", "cursor.com/origin/a/b/c",
   ]) {
     expect(repoOfKey(s)).toBeUndefined();
     expect(githubRemoteRepo(`https://${s}`)).toBeUndefined();

@@ -293,7 +293,7 @@ function standIn(host: AppHost, clock: ManualClock): Fake {
         const c = app(bearer, true);
         if (!c) return refused(401, "invalid token");
         const i = mine(mint[1]!, c.iss);
-        if (!i) return refused(404, "not found");
+        if (!i) return refused(401, "Installation is not authorized");
         const made = make(i, body.repositoryIds, body.scopes ?? [], c);
         return Response.json({ token: made.mint.token, expiresAt: made.expiresAt });
       }
@@ -316,6 +316,9 @@ function standIn(host: AppHost, clock: ManualClock): Fake {
       const repo = /^\/v1\/origin\/repos\/([^/]+)\/([^/]+)(\/.*)?$/.exec(p);
       const r = repo && reach(t).find((x) => x.owner === repo[1] && x.name === repo[2]);
       if (repo && r) {
+        // A token holds the scopes it names and no others, the metadata every installation has included.
+        const needs = repo[3] === undefined ? "repository:metadata:read" : repo[3] === "/rulesets" ? "repository:rulesets:read" : undefined;
+        if (needs !== undefined && !t.scopes.includes(needs)) return refused(403, "Your Origin token is not scoped for this operation");
         if (repo[3] === undefined) return Response.json({ fullName: `${r.owner}/${r.name}`, defaultBranch: "main", allowMergeCommit: true, allowSquashMerge: true });
         if (repo[3] === "/rulesets") return Response.json(fake.rules);
       }
@@ -664,6 +667,16 @@ for (const host of BOTH) {
     expect(fake.mints).toEqual([]);
     expect(await source(l)({ host, repos: [`${f.key}/rival/secret`], scopes: scopes(host) })).toBeUndefined();
     expect(train(l).connectedTo(shop(host))).toBe(false);
+  });
+
+  if (host === "origin") test("Origin: an app uninstalled there is said so, not that its key is wrong", async () => {
+    const l = lab();
+    await connect(l, host);
+    order(l, "devbox", "p1", [shop(host)]);
+    expect(await source(l)({ host, repos: [shop(host)], scopes: scopes(host) })).toBeDefined();
+    l.fakes.origin.installations.delete(f.installation);
+    l.clock.advance(15 * MIN);
+    expect(await said(l.apps.tokenFor({ host, repos: [shop(host)], scopes: scopes(host) }))).toBe("fleetd's app is no longer installed on acme at Origin");
   });
 
   test(`${name}: an empty list of repos or of scopes is refused before any call`, async () => {

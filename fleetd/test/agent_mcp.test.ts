@@ -48,4 +48,20 @@ describe("agent-mcp", () => {
     expect(refusal(() => callOf("worker", "gated_task_run", input))).toContain("No tool");
     expect(refusal(() => callOf("lead", "gated_task_run", { ...input, cwd: "/work" }))).toContain("unknown field");
   });
+
+  test("the lead's train and review calls take a pull request of every git host", () => {
+    const hosts = [["acme/shop", "github.com/acme/shop"], ["git.cafe/acme/shop", "git.cafe/acme/shop"], ["origin.cursor.com/acme/shop", "cursor.com/codebase/acme/shop"], ["origin.cursor.com/acme/shop", "cursor.com/origin/acme/shop"]] as const;
+    for (const [repo, web] of hosts) {
+      const prUrl = `https://${web}/pull/7`;
+      const calls: [string, Record<string, unknown>][] = [
+        ["review_plan", { repo, number: 7, request: "a", action: "plan", headSha: "a".repeat(40), reviewers: [{ model: "claude-haiku-5-5", effort: "low" }], reason: "The first plan stands." }],
+        ["review_choose", { repo, number: 7, choice: "round" }],
+        ["change_enqueue", { prUrl, after: [`https://${web}/pull/6`] }],
+        ["checklist", { items: [{ text: "Merge the median", link: { pr: prUrl } }] }],
+      ];
+      for (const [tool, input] of calls) expect(decodeLeadCall(callOf("lead", tool, input)), `${tool} on ${repo}`).toMatchObject(input);
+    }
+    expect(refusal(() => callOf("lead", "review_plan", { repo: "example.com/acme/shop", number: 7, request: "a", action: "plan", headSha: "a".repeat(40), reviewers: [{ model: "claude-haiku-5-5", effort: "low" }], reason: "x" }))).toContain("expected owner/repo");
+    expect(refusal(() => callOf("lead", "change_enqueue", { prUrl: "https://example.com/acme/shop/pull/7" }))).toContain("expected a PR URL");
+  });
 });

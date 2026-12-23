@@ -79,7 +79,7 @@ export type GuideAsk = { name: string; organization?: string; redirect?: string;
 
 /**
  * One host, whole: its addresses, the names of its fields, what the admin pastes and how its app signs. Each host has
- * one file that says all of it, since none of it has been tried on a real account: a live trial changes that file.
+ * one file that says all of it.
  */
 export type Kit = {
   host: AppHost;

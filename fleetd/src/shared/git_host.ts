@@ -72,12 +72,14 @@ export function githubRepoOfKey(key: string | undefined): string | undefined {
   return key?.startsWith(`${HOSTS.github.key}/`) ? repoOfKey(key) : undefined;
 }
 
-const webHost = (host: HostFacts) => host.id === "origin" ? "cursor.com/codebase" : host.key;
+// Origin's API names its pages under /codebase, which its site sends on to /origin: people paste the second.
+const webHosts = (host: HostFacts): [string, ...string[]] =>
+  host.id === "origin" ? ["cursor.com/codebase", "cursor.com/origin"] : [host.key];
 /** Display name for a check or proof link when there is no repo alongside it. */
 export const webHostOf = (url: string): HostFacts | undefined =>
-  Object.values(HOSTS).find((host) => url.startsWith(`https://${webHost(host)}/`));
+  Object.values(HOSTS).find((host) => webHosts(host).some((web) => url.startsWith(`https://${web}/`)));
 
-const webUrl = (repo: string) => `https://${webHost(hostOf(repo))}/${pathOf(repo)}`;
+const webUrl = (repo: string) => `https://${webHosts(hostOf(repo))[0]}/${pathOf(repo)}`;
 export const prUrl = (repo: string, n: number | string) => `${webUrl(repo)}/pull/${n}`;
 export const githubPrExample = prUrl("<owner>/<name>", "<n>");
 export const commitUrl = (repo: string, sha: string) => `${webUrl(repo)}/commit/${sha}`;
@@ -92,8 +94,10 @@ export const fileUrl = (repo: string, sha: string, path: string) =>
 /** Match raw text. URL normalization would hide userinfo, default ports, dot segments and host case. */
 function webRepo(text: string): string | undefined {
   for (const host of Object.values(HOSTS)) {
-    const prefix = `https://${webHost(host)}/`;
-    if (text.startsWith(prefix)) return repoOfKey(`${host.key}/${text.slice(prefix.length)}`);
+    for (const web of webHosts(host)) {
+      const prefix = `https://${web}/`;
+      if (text.startsWith(prefix)) return repoOfKey(`${host.key}/${text.slice(prefix.length)}`);
+    }
   }
   return undefined;
 }
@@ -133,6 +137,12 @@ export function parsePrUrl(url: string): { repo: string; number: number } | unde
   const repo = webRepo(m[1]!);
   const number = Number(m[2]);
   return repo && Number.isSafeInteger(number) ? { repo, number } : undefined;
+}
+
+/** A PR's one address, whichever of its host's pages `url` names; any other text as it is. */
+export function onePrUrl(url: string): string {
+  const pr = parsePrUrl(url);
+  return pr ? prUrl(pr.repo, pr.number) : url;
 }
 
 /** A remote shortened to `host/path`: `git@github.com:acme/shop.git` → `github.com/acme/shop`. */
