@@ -298,6 +298,47 @@ test("the thread's settings name the gateway's call as one Codex asks about, in 
   expect(launch(true, { acme: { type: "stdio", command: "acme-mcp", args: [], env: {} } }).config.mcp_servers).toEqual({ acme: { command: "acme-mcp", args: [], env: {}, startup_readiness: "connection", required: false, default_tools_approval_mode: "prompt" } });
 });
 
+// The same holds for fleetd's own tools a lead is always asked for (claude_spec.ts `roleAsk`): a file's
+// `[mcp_servers.fleetd.tools.confirm_step] approval_mode = "approve"` made Codex run the final Confirm with no question,
+// and fleetd's answer lets a call that arrives through. So the settings name each of them too, from that one list.
+test("the thread's settings name each of fleetd's tools a lead is asked for as one Codex asks about, and each then makes one card", () => {
+  const fleetd = { type: "stdio", command: "/bin/fleetd", args: ["agent-mcp", "--role", "lead"], env: {} };
+  const launch = (ask: string[], servers: Wire) =>
+    codexSpec.spec({ cwd: "/w", addDirs: [], model: "gpt-6.3-astra", effort: "high", approval: true, deny: [], allow: roleAllowed("lead", "approval-required"), ask, stateFile: "/w/thread", apiKey: true, mcpConfig: JSON.stringify({ mcpServers: servers }) });
+  const asked = roleAsk("lead", "approval-required");
+  const tools = asked.filter((rule) => rule.startsWith("mcp__fleetd__")).map((rule) => rule.slice("mcp__fleetd__".length));
+  expect(tools).toEqual(["confirm_step", "automation_confirm", "project_propose"]);
+  const named = Object.fromEntries(tools.map((tool) => [tool, { approval_mode: "prompt" }]));
+  // With connections (behind the gateway) and without: fleetd's server names exactly those tools, the gateway its call.
+  for (const servers of [{ fleetd }, { acme: { type: "stdio", command: "acme-mcp" }, fleetd }]) {
+    const made = launch(asked, servers);
+    const got = made.config.mcp_servers as Wire;
+    expect(got.fleetd).toEqual({ command: "/bin/fleetd", args: ["agent-mcp", "--role", "lead"], env: {}, startup_readiness: "connection", required: true, default_tools_approval_mode: "prompt", tools: named });
+    if (got[GATEWAY]) expect(got[GATEWAY].tools).toEqual({ call: { approval_mode: "prompt" } });
+    for (const resume of [undefined, "t"]) {
+      const s = session(made, resume);
+      s.take(s.driver.start());
+      s.line({ id: 1, result: {} });
+      expect(s.requests.at(-1)).toMatchObject({ method: resume ? "thread/resume" : "thread/start", params: { approvalPolicy: "untrusted", approvalsReviewer: "user", config: { mcp_servers: { fleetd: { tools: named } } } } });
+    }
+    // Asked, each makes one card and waits; another of fleetd's tools is answered at once, as before.
+    const s = session(made);
+    s.start();
+    for (const [id, tool] of [...tools, "agents"].entries()) {
+      s.event("item/started", { item: { type: "mcpToolCall", id: tool, server: "fleetd", tool, arguments: { n: id } } });
+      s.event("mcpServer/elicitation/request", { serverName: "fleetd", mode: "form", _meta: { codex_approval_kind: "mcp_tool_call", tool_name: tool, tool_params: { n: id } } }, id);
+    }
+    expect(s.events.filter((e) => e.PermissionRequest).map((e) => e.PermissionRequest.tool_name)).toEqual(asked.filter((rule) => rule.startsWith("mcp__fleetd__")));
+    expect(s.requests.filter((r) => r.result?.action)).toMatchObject([{ id: tools.length, result: { action: "accept" } }]);
+  }
+  // A session asked for none of them (an agent, a lead that runs everything) gets fleetd's server as before; a rule that
+  // names no tool of a server (WebFetch, a whole server) names nothing.
+  const plain = { command: "/bin/fleetd", args: ["agent-mcp", "--role", "lead"], env: {}, startup_readiness: "connection", required: true, default_tools_approval_mode: "prompt" };
+  for (const ask of [roleAsk("worker", "full-access"), roleAsk("lead", "full-access"), ["WebFetch", "mcp__fleetd", "mcp__fleetd__", "mcp__other__send"]]) {
+    expect(launch(ask, { fleetd }).config.mcp_servers).toEqual({ fleetd: plain });
+  }
+});
+
 test("a transient provider error can recover, but a plan rejection reports the reset and a refusal is never a successful verdict", () => {
   const s = session();
   s.start();
