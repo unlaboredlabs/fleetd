@@ -63,7 +63,7 @@ test("waits also accept PR pages on other hosts, while the GitHub readers stay s
   for (const repo of ["git.cafe/acme/shop", "origin.cursor.com/acme/shop"]) {
     for (const input of [repo, cloneUrl(repo), prUrl(repo, 7), `git@${repo.replace("/", ":")}.git`]) {
       expect(githubRepo(input)).toBeUndefined();
-      expect(addSource(input)).toBeUndefined();
+      expect(addSource(input)).toEqual(input === prUrl(repo, 7) ? undefined : { github: repo });
       expect(targetOf(input)).toEqual(input === prUrl(repo, 7) ? { kind: "pr", repo, number: 7 } : undefined);
       expect(trainPr(input)).toBeUndefined();
       expect(githubPrLink(input)).toBeUndefined();
@@ -112,7 +112,8 @@ for (const [remote, key] of [
       expect(parseRepo(url)).toBe(key);
       expect(remoteKey(url)).toBe(key);
       expect(repoOfKey(remoteKey(url)!)).toBe(key);
-      expect(addSource(url)).toBeUndefined();
+      expect(addSource(url)).toEqual({ github: key });
+      expect(repoOf(url)).toBe(key);
     }
   });
 }

@@ -24,6 +24,7 @@ import type { HubDb } from "../store/db.ts";
 import { isoMs } from "../store/time.ts";
 import { redact } from "../../shared/redact.ts";
 import { CAP_MIN, charCount, coreOf, DEFAULT_CAPS, FILE_CAP_MAX, type ForgetCall, INDEX_FILE, isTopic, linesOf, nameOf, PEOPLE_DIR, PROJECT_CAP_MAX, projectDirName, projectTarget, type RememberCall, scopeOf, SHARED_TOPICS_DIR, type Target, USER_FILE, userTarget, type You, youTarget } from "./target.ts";
+import { isIndexLine, renderMemory } from "./render.ts";
 import { notesForTarget } from "./changes_store.ts";
 import type { Snapshot } from "./tidy_rules.ts";
 import { askTidy, noteOutsideWrite } from "./tidy_store.ts";
@@ -50,8 +51,7 @@ export function memoryCaps(db: HubDb): MemoryCaps {
 
 const entryLine = (text: string) => `- ${text}`;
 const indexLine = (topic: string) => `- [${topic}](${topic}.md)`;
-/** A core's `- [topic](topic.md)` line, which lists a topic and is no entry. */
-export const isIndexLine = (line: string) => line.startsWith("- [") && line.trimEnd().endsWith(".md)");
+export { isIndexLine } from "./render.ts";
 const chars = charCount;
 
 const joinLines = (lines: string[]) => (lines.length === 0 ? "" : `${lines.join("\n")}\n`);
@@ -531,18 +531,11 @@ export class Memory {
   }
 
   /** What a session of project `r` starts with: the memory of `you`, then the project's `MEMORY.md`. */
-  injected(r: ProjectRef, lead: boolean, you: You): Injection {
+  injected(r: ProjectRef, lead: boolean, you: You, canAskLead = true): Injection {
     const target = youTarget(you);
     const user = target ? this.read(target) : "";
     const project = this.read(projectTarget(r));
-    if (!user.trim() && !project.trim()) return { text: "" };
-    let out = "## Memory\n";
-    out += lead
-      ? "What you remembered in earlier sessions, with `remember`. Open a topic with `memory_read` when its work comes up: scope user for one listed under how the human works."
-      : "What fleetd remembers about the human and this bot. Follow it.";
-    const human = user.trim() ? `\n\n### How the human works (user.md)\n${user.trimEnd()}` : "";
-    const bot = project.trim() ? `\n\n### This bot (MEMORY.md)\n${project.trimEnd()}` : "";
-    const text = out + human + bot;
+    const { text, human, bot } = renderMemory(user, project, lead, canAskLead);
     if (!human || you.kind !== "person") return { text };
     return { text, personal: { personId: you.person, text: bot ? human : text, trailing: bot.length } };
   }

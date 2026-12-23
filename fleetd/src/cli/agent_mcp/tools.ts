@@ -17,6 +17,8 @@ export interface Probe {
   variants?: string[];
   /** A brand's refusal of a value its pattern doesn't match, with `{got}` for the value's `{:?}`. */
   pattern?: string;
+  /** Refusal for a field whose maxLength counts UTF-16 units, as the hub does. */
+  maxUtf16?: string;
   /** An integer field's refusal of a fraction, and of a value below its minimum. */
   fraction?: string;
   range?: string;

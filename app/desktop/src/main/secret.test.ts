@@ -4,7 +4,7 @@ import rust from "./secret.rust-seal.json";
 import { SECRET_MAX_BYTES } from "../shared/contracts";
 import { IPC } from "../shared/channels";
 import { parseRequest } from "../shared/ipc";
-import { GOOGLE_KEY_TIMEOUT_MS, seal, submitClaudeAccount, submitGoogleKey, submitMcpOauthClient, submitMcpServer, submitOnePassword, SANDBOX_CONNECT_TIMEOUT_MS, submitBrowserProxy, submitProjectEnv, submitSandboxKey, submitSecret } from "./secret";
+import { GOOGLE_KEY_TIMEOUT_MS, HOST_APP_KEY_TIMEOUT_MS, seal, submitClaudeAccount, submitGoogleKey, submitHostAppKey, submitMcpOauthClient, submitMcpServer, submitOnePassword, SANDBOX_CONNECT_TIMEOUT_MS, submitBrowserProxy, submitProjectEnv, submitSandboxKey, submitSecret } from "./secret";
 
 const bytes = (b64: string) => new Uint8Array(Buffer.from(b64, "base64"));
 
@@ -265,6 +265,38 @@ describe("a self-hosted workspace's own Composio key", () => {
     const refused = await submitGoogleKey({ key: "two words" }, call);
     expect(refused.ok).toBe(false);
     expect(JSON.stringify(refused)).not.toContain("two words");
+    expect(sent).toEqual([]);
+  });
+});
+
+describe("the key of the workspace's own app on a git host", () => {
+  it("goes to host_app_key_set as the whole file sealed to the hub's own key; a public key or a scrap goes nowhere", async () => {
+    await sodium.ready;
+    const [pk, sk] = [bytes(rust.publicKey), bytes(rust.secretKey)];
+    const sent: Array<[string, unknown, number | undefined]> = [];
+    const call = (tool: string, input: unknown, timeoutMs?: number) => {
+      sent.push([tool, input, timeoutMs]);
+      return Promise.resolve({ ok: true as const, output: tool === "vault_status" ? { hubBoxKey: rust.publicKey } : { app: {} } });
+    };
+    const body = "c3RhbmQtaW4ga2V5\nbW9yZSBvZiBpdA==";
+    const key = `-----BEGIN PRIVATE KEY-----\n${body}\n-----END PRIVATE KEY-----`;
+    const request = { host: "gitcafe" as const, appId: "app_1", keyId: "fleetd-1", slug: "fleetd-acme", key: `\n${key}\n\n` };
+    expect(parseRequest(IPC.hostAppKeySubmit, ["hub", request]).ok).toBe(true);
+    expect(parseRequest(IPC.hostAppKeySubmit, ["hub", { ...request, host: "github" }]).ok).toBe(false);
+    expect((await submitHostAppKey(request, call)).ok).toBe(true);
+    expect(sent.map(([tool]) => tool)).toEqual(["vault_status", "host_app_key_set"]);
+    const { sealed, ...rest } = sent[1]?.[1] as { sealed: string };
+    expect(rest).toEqual({ host: "gitcafe", appId: "app_1", keyId: "fleetd-1", slug: "fleetd-acme" });
+    expect(sent[1]?.[2]).toBe(HOST_APP_KEY_TIMEOUT_MS);
+    expect(JSON.stringify(sent)).not.toContain("c3RhbmQtaW4");
+    expect(JSON.parse(sodium.to_string(sodium.crypto_box_seal_open(bytes(sealed), pk, sk)))).toEqual({ key: `${key}\n` });
+
+    sent.length = 0;
+    const half = await submitHostAppKey({ ...request, key: key.replaceAll("PRIVATE", "PUBLIC") }, call);
+    expect(half).toMatchObject({ ok: false, error: { message: "That is the public key." } });
+    const scrap = await submitHostAppKey({ ...request, key: body }, call);
+    expect(scrap).toMatchObject({ ok: false, error: { message: "That isn't a private key file." } });
+    expect(JSON.stringify([half, scrap])).not.toContain("c3RhbmQtaW4");
     expect(sent).toEqual([]);
   });
 });
