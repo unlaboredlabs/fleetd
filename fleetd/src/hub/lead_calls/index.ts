@@ -97,6 +97,8 @@ export function outsideEvery(machineId: MachineId, cwd: string, projects: Worksp
   return new ToolError("forbidden", message, fix);
 }
 
+const sameBot = (a: ProjectRef, b: ProjectRef) => a.machineId === b.machineId && a.projectId === b.projectId;
+
 export class LeadCalls {
   private readonly handlers = new Map<string, LeadCallHandler>();
   private hosts: Hosts | undefined;
@@ -166,6 +168,14 @@ export class LeadCalls {
    */
   callProject(machineId: MachineId, projects: WorkspaceProject[], cwd: string, thread: ThreadRef | undefined): ProjectRef {
     const project = projectForCwd(projects, cwd);
+    if (project && thread) {
+      // A moved bot's copy an older hub stored as a bot too: the folder is both bots', so the session says whose call it is.
+      const both = projects.filter((p) => p.workspaceRoot === project.workspaceRoot && p.botRef);
+      if (both.length > 1) {
+        const { projectRef: own } = this.directory.agentOf(thread);
+        return (both.find((p) => sameBot(p.botRef!, own)) ?? project).botRef!;
+      }
+    }
     if (project) return project.botRef ?? { machineId, projectId: project.projectId };
     if (!thread) throw outsideEvery(machineId, cwd, projects);
     const { projectRef: own } = this.directory.agentOf(thread);

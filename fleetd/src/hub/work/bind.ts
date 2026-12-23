@@ -7,6 +7,7 @@ import type { MachineId, ProjectRef } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { executors } from "../executor/index.ts";
 import { type CmdResult, link } from "../link/index.ts";
+import * as repos from "../repos/store.ts";
 import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
 import { work } from "./index.ts";
@@ -74,6 +75,8 @@ export async function bindWith(hub: Hub, node: NodeGit, project: ProjectRef, roo
     if (bound) w.unbindProject(project);
     return undefined;
   }
+  // The address another machine clones it from, where its key alone doesn't give one (repos/store.ts `cloneUrlOf`).
+  if (repos.cloneUrlOf({ repoKey }) === undefined) repos.setRemoteUrl(hub.db.conn, project, remote.out.trim());
   const base = await readBase(node, machine, root, repoKey, bound);
   if (base === undefined) {
     // Pointed at another repo whose base can't be read yet: the old scope is wrong either way.

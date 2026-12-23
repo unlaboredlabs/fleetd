@@ -1,6 +1,7 @@
 // Repo rows: `repos`, one per repo of a project, with the node checkout holding its files (`checkout_*`) and the repo
 // and base its work lands on.
 import type { Database } from "bun:sqlite";
+import { cloneUrl, githubRepoOfKey } from "../../shared/git_host.ts";
 import type { ProjectRef, ProjectRepo, RepoId, RepoName } from "../../shared/contracts.ts";
 import { scopeOf } from "../work/store.ts";
 import { nameFor } from "./names.ts";
@@ -109,9 +110,17 @@ export function remotesOf(db: Database, project: ProjectRef): { name: string; re
     }));
 }
 
+/** Cloneable URL for a repo row: stored `remote_url`, else `https://github.com/...` from `repoKey`. */
+export function cloneUrlOf(repo: { remoteUrl?: string; repoKey?: string }): string | undefined {
+  if (repo.remoteUrl) return repo.remoteUrl;
+  const github = githubRepoOfKey(repo.repoKey);
+  if (github) return `${cloneUrl(github)}.git`;
+  return undefined;
+}
+
 /** Records a cloneable remote URL for the repo whose checkout is `checkout`. */
 export function setRemoteUrl(db: Database, checkout: ProjectRef, remoteUrl: string): void {
-  db.query("UPDATE repos SET remote_url = ?3 WHERE checkout_machine_id = ?1 AND checkout_project_id = ?2").run(
+  db.query("UPDATE repos SET remote_url = ?3 WHERE checkout_machine_id = ?1 AND checkout_project_id = ?2 AND remote_url IS NOT ?3").run(
     checkout.machineId,
     checkout.projectId,
     remoteUrl,

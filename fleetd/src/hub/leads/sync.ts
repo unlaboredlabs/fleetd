@@ -6,7 +6,6 @@
 // - Target machine preparation: fresh clones of the bot's repos, or folder creation + folder restore for no-repo bots,
 //   plus `project_upsert` and vault variable delivery.
 // - Orphan lead cleanup: stops displaced lead threads on machines that reconnect so at most one lead holds a bot.
-import { cloneUrl, githubRepoOfKey } from "../../shared/git_host.ts";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { MachineId, ProjectRef, ThreadRef } from "../../shared/contracts.ts";
@@ -326,12 +325,12 @@ export async function restoreBotFolder(
   return true;
 }
 
-/** Cloneable URL for a repo row: stored `remote_url`, else `https://github.com/...` from `repoKey`. */
-function cloneUrlOf(repo: { remoteUrl?: string; repoKey?: string }): string | undefined {
-  if (repo.remoteUrl) return repo.remoteUrl;
-  const github = githubRepoOfKey(repo.repoKey);
-  if (github) return `${cloneUrl(github)}.git`;
-  return undefined;
+const ownRepoOf = <R extends { isOwn: boolean }>(botRepos: R[]): R | undefined => botRepos.find((r) => r.isOwn) ?? botRepos[0];
+
+/** The bot's repo when no other machine can clone it: its code is only where the bot was added. */
+export function uncloneable(hub: Hub, bot: ProjectRef): { repoKey?: string } | undefined {
+  const own = ownRepoOf(repos.remotesOf(hub.db.conn, bot));
+  return own && repos.cloneUrlOf(own) === undefined ? own : undefined;
 }
 
 /**
@@ -339,6 +338,8 @@ function cloneUrlOf(repo: { remoteUrl?: string; repoKey?: string }): string | un
  * - No-repo bots: ensures a folder exists, restores synced folder files onto `targetMachine`, registers via `project_upsert`.
  * - Repo bots: clones each repo fresh onto `targetMachine` if not already checked out there, registers via `project_upsert`.
  * - Reconciles the bot's vault environment onto `targetMachine`.
+ * Each copy is recorded as the bot's before its machine registers it: the machine's report of a project the hub knows
+ * no bot for makes it a bot of its own, whose folder then refuses the moved lead's calls.
  */
 export async function prepareBotOnMachine(
   hub: Hub,
@@ -384,37 +385,33 @@ export async function prepareBotOnMachine(
         console.warn(`leads: folder restore for ${bot.projectId} onto ${targetMachine} failed:`, error);
       });
     }
-    await projectUpsert(hub, targetMachine, nodeProjectId, project.title, dir);
     s.checkoutUpsert(bot, targetMachine, nodeProjectId, dir, "", hub.clock.now());
+    await projectUpsert(hub, targetMachine, nodeProjectId, project.title, dir);
   } else {
-    const ownRepo = botRepos.find((r) => r.isOwn) ?? botRepos[0]!;
+    const ownRepo = ownRepoOf(botRepos)!;
     if (!dir) {
+      const url = repos.cloneUrlOf(ownRepo);
+      // Never an empty repo in its place: placement keeps such a bot where its code is (`uncloneable`).
+      if (!url) throw new Error("the bot's repo has no remote to clone it from");
       const scanned = await scan();
       const base = scanned.cloneRoot.replace(/\/+$/, "");
       dir = `${base}/${slug}`;
-      const url = cloneUrlOf(ownRepo);
-      if (url) {
-        try {
-          await repoClone(hub, targetMachine, `move:${newUuid()}`, url, dir);
-        } catch {
-          // Retry with a unique directory name in case an earlier attempt left a folder behind.
-          dir = `${base}/${slug}-${newUuid().slice(0, 6)}`;
-          await repoClone(hub, targetMachine, `move:${newUuid()}`, url, dir);
-        }
-      } else {
-        try {
-          dir = await folderMake(hub, targetMachine, dir, true, false);
-        } catch {}
+      try {
+        await repoClone(hub, targetMachine, `move:${newUuid()}`, url, dir);
+      } catch {
+        // Retry with a unique directory name in case an earlier attempt left a folder behind.
+        dir = `${base}/${slug}-${newUuid().slice(0, 6)}`;
+        await repoClone(hub, targetMachine, `move:${newUuid()}`, url, dir);
       }
     }
-    await projectUpsert(hub, targetMachine, nodeProjectId, project.title, dir);
     s.checkoutUpsert(bot, targetMachine, nodeProjectId, dir, "", hub.clock.now());
+    await projectUpsert(hub, targetMachine, nodeProjectId, project.title, dir);
 
     // Clone any attached repos onto the target machine too.
     for (const ar of botRepos) {
       if (ar === ownRepo) continue;
       if (s.checkoutGet(bot, targetMachine, ar.name)) continue;
-      const url = cloneUrlOf(ar);
+      const url = repos.cloneUrlOf(ar);
       if (!url) continue;
       const scanned = await scan();
       const base = scanned.cloneRoot.replace(/\/+$/, "");

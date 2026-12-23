@@ -53,7 +53,7 @@ import { leadWiring } from "./ports.ts";
 import { renderLeadStart, reposBlock, startPrompt, whole } from "./prompt.ts";
 import { recap, startedAgain, unanswered } from "./recap.ts";
 import { LeadRecords, type StoredLead, threadMachineOf, threadOf } from "./records.ts";
-import { drainQueuedChatWrites, prepareBotOnMachine, restoreLeadTranscript } from "./sync.ts";
+import { drainQueuedChatWrites, prepareBotOnMachine, restoreLeadTranscript, uncloneable } from "./sync.ts";
 import { ofChat, ofPerson, stamp } from "./zone.ts";
 
 export { leadState } from "./lead_state.ts";
@@ -77,6 +77,16 @@ export const RECENT_CHAT_ROWS = 200;
  * reply stamped, its working state cleared) before the new session takes over: past it, the new session starts anyway.
  */
 const SETTLE_MS = 10_000;
+
+/** How long a machine a lead couldn't move to is left out before that move is tried again: doubled per failure. */
+const MOVE_RETRY_MS = 30_000;
+const MOVE_RETRY_MAX_MS = 15 * 60_000;
+
+/** Moves of `r`'s lead to `to` that failed since one worked: `to` takes that lead again from `untilMs`. */
+type FailedMove = { r: ProjectRef; from: MachineId; to: MachineId; failures: number; untilMs: number; why: string };
+
+/** Why a bot waits though another machine is online, what ends the wait, and what the machine that failed answered. */
+export type Stuck = { why: string; until: string; detail?: string };
 
 const threadKey = (t: ThreadRef) => `${t.machineId}/${t.threadId}`;
 const projectKey = (r: ProjectRef) => `${r.machineId}/${r.projectId}`;
@@ -114,6 +124,8 @@ export class Leads {
   moveAfterMs = LEAD_MOVE_AFTER_MS;
   /** When each currently offline machine went offline, in hub-clock ms. */
   private readonly offlineSince = new Map<MachineId, number>();
+  /** The moves that failed, by bot and machine. In memory: a restarted hub tries each again. */
+  private readonly failedMoves = new Map<string, FailedMove>();
   /** A restart waiting for a stopped turn's end to be followed, by thread (`runEnded`). */
   private readonly ending = new Map<string, () => void>();
   /** Projects whose next restart starts its lead with no turn: it waits for the person's next message. */
@@ -193,9 +205,48 @@ export class Leads {
     if (!this.offlineSince.has(machineId)) this.offlineSince.set(machineId, atMs);
   }
 
-  /** Clears the offline timestamp when `machineId` reconnects. */
+  /** Clears the offline timestamp when `machineId` reconnects, and what failed on it: a move there is tried again. */
   noteMachineOnline(machineId: MachineId): void {
     this.offlineSince.delete(machineId);
+    for (const [key, f] of this.failedMoves) if (f.to === machineId || f.from === machineId) this.failedMoves.delete(key);
+  }
+
+  private moveFailed(r: ProjectRef, from: MachineId, to: MachineId, error: unknown): void {
+    const key = `${projectKey(r)}\0${to}`;
+    const failures = (this.failedMoves.get(key)?.failures ?? 0) + 1;
+    const pause = Math.min(MOVE_RETRY_MS * 2 ** (failures - 1), MOVE_RETRY_MAX_MS);
+    this.failedMoves.delete(key);
+    this.failedMoves.set(key, { r, from, to, failures, untilMs: nowMs(this.hub.clock) + pause, why: moveFailure(error) });
+  }
+
+  private movesOf(r: ProjectRef): FailedMove[] {
+    return [...this.failedMoves.values()].filter((f) => projectKey(f.r) === projectKey(r));
+  }
+
+  /**
+   * Why `r`'s lead waits for its machine though another is online: its code is only there, or moving it failed. Undefined
+   * while a machine can take it, and when no other is online, which is said as that.
+   */
+  stuck(r: ProjectRef, all = this.machines()): Stuck | undefined {
+    const lead = this.records.leadGet(r);
+    const at = lead ? threadMachineOf(lead) : r.machineId;
+    if (!lead?.removed && all.some((m) => m.machineId === at && m.online && m.agents)) return undefined;
+    if (!eligibleLeadMachines(all).some((m) => m.machineId !== at)) return undefined;
+    if (eligibleLeadMachines(this.placementFor(r, all).list).length > 0) return undefined;
+    const name = (m: MachineId) => store(this.hub).machineGet(m)?.name.trim() || m;
+    const away = (m: MachineId) => {
+      const machine = all.find((o) => o.machineId === m);
+      return `${name(m)} ${!machine ? "was removed" : machine.online ? "takes no agents" : "is offline"}`;
+    };
+    const back = (m: MachineId) => `${name(m)} ${all.some((o) => o.machineId === m && o.online) ? "takes agents again" : "is back"}`;
+    const repo = uncloneable(this.hub, r);
+    if (repo) {
+      const cause = repo.repoKey === undefined ? "its repo has no remote" : "fleetd hasn't read its repo's address yet";
+      return { why: `${away(r.machineId)} and this bot's code is only there, as ${cause}`, until: back(r.machineId) };
+    }
+    const failed = this.movesOf(r).at(-1);
+    if (!failed) return undefined;
+    return { why: `${away(at)} and moving this bot to ${name(failed.to)} failed`, until: `a retry works or ${back(at)}`, detail: failed.why };
   }
 
   /** Timestamp when `machineId` went offline, if tracked (or derived from its lastSeenAt). */
@@ -224,12 +275,16 @@ export class Leads {
   /**
    * The machines as placement sees them for `r`'s lead: a computer whose fleetd release can't run the lead's model
    * (Codex on a node from before it) takes no lead there, for a new lead, a failover or a move alike. `old`: those.
-   * A lead already running on one stays (sticky); its switch waits instead.
+   * A lead already running on one stays (sticky); its switch waits instead. Nor does a machine that would have to clone a
+   * repo with no remote, or one the lead just failed to move to, until its pause is over.
    */
   placementFor(r: ProjectRef, all = this.machines()): { list: LeadMachine[]; old: LeadMachine[] } {
     const model = leadProfileOf(this.hub, r).model;
-    const old = all.filter((m) => m.online && m.agents && m.ready !== false && missingRuntime(this.hub, m.machineId, model) !== undefined);
-    return { list: all.map((m) => (old.includes(m) ? { ...m, ready: false } : m)), old };
+    const home = uncloneable(this.hub, r) ? r.machineId : undefined;
+    const paused = new Set(this.movesOf(r).filter((f) => f.untilMs > nowMs(this.hub.clock)).map((f) => f.to));
+    const cant = (m: LeadMachine) => (home !== undefined && m.machineId !== home) || paused.has(m.machineId);
+    const old = all.filter((m) => !cant(m) && m.online && m.agents && m.ready !== false && missingRuntime(this.hub, m.machineId, model) !== undefined);
+    return { list: all.map((m) => (cant(m) || old.includes(m) ? { ...m, ready: false } : m)), old };
   }
 
   /** Why no computer can take `r`'s lead now when only ones whose release can't run its model are online. */
@@ -246,6 +301,8 @@ export class Leads {
     const decision = this.placement(list, existing);
     if (decision.kind === "stay" || decision.kind === "place") return decision.machineId;
     if (decision.kind === "move") return decision.to;
+    const stuck = this.stuckError(r);
+    if (stuck) throw stuck;
     if (decision.reason === "offline_grace") {
       throw new ToolError(
         "machine_offline",
@@ -255,6 +312,12 @@ export class Leads {
     }
     if (old[0] !== undefined) throw this.runtimeRefusal(r, old[0].machineId)!;
     throw noLeadMachine(list);
+  }
+
+  private stuckError(r: ProjectRef): ToolError | undefined {
+    const stuck = this.stuck(r);
+    if (!stuck) return undefined;
+    return new ToolError("machine_offline", `${stuck.why}.`, `${stuck.detail ? `${stuck.detail}. ` : ""}The lead goes on by itself once ${stuck.until}.`);
   }
 
   /** Why `r`'s lead can't launch on computer `m` now: its fleetd release lacks the runtime its model needs. Said before
@@ -413,12 +476,18 @@ export class Leads {
       const project = store(this.hub).projectGet(lead.projectRef);
       if (!project || project.archivedAt !== undefined) continue;
       if (lead.removed) this.hub.db.transaction(() => writeQueue(this.hub).retireHanded(lead.projectRef, threadOf(lead)));
-      const decision = this.placement(this.placementFor(lead.projectRef, allMachines).list, lead);
-      if (decision.kind !== "move") continue;
-      try {
-        if (await this.moveLead(lead.projectRef, decision.to, decision.reason)) moved += 1;
-      } catch (error) {
-        console.warn(`leads: move of ${project.title} to ${decision.to} failed:`, error);
+      // A machine the move failed on is left out of the next placement, so each is tried once until one takes the lead.
+      const tried = new Set<MachineId>();
+      for (;;) {
+        const decision = this.placement(this.placementFor(lead.projectRef, allMachines).list, lead);
+        if (decision.kind !== "move" || tried.has(decision.to)) break;
+        tried.add(decision.to);
+        try {
+          if (await this.moveLead(lead.projectRef, decision.to, decision.reason, decision.from)) moved += 1;
+          break;
+        } catch (error) {
+          console.warn(`leads: move of ${project.title} to ${decision.to} failed:`, error);
+        }
       }
     }
     return moved;
@@ -432,17 +501,21 @@ export class Leads {
 
   /**
    * Moves `r`'s lead onto `targetMachine` under both the leads lock and the bot's chat sending lock so at most one
-   * lead ever holds a bot and any message sent mid-move is delivered and answered exactly once.
+   * lead ever holds a bot and any message sent mid-move is delivered and answered exactly once. `from` is where the lead
+   * was when the move was decided: one that moved since stays.
    */
-  async moveLead(r: ProjectRef, targetMachine: MachineId, reason: "offline" | "removed" | "no_agents"): Promise<boolean> {
+  async moveLead(r: ProjectRef, targetMachine: MachineId, reason: "offline" | "removed" | "no_agents", from?: MachineId): Promise<boolean> {
     const releaseSend = await chat(this.hub).sending(r);
     let resume: (() => void) | undefined;
+    let source: MachineId | undefined;
     try {
       return await this.locked(r, async () => {
         const existing = this.records.leadGet(r);
         if (!existing) return false;
         const current = threadMachineOf(existing);
         if (current === targetMachine && !existing.removed) return false;
+        if (from !== undefined && current !== from) return false;
+        source = current;
         const project = store(this.hub).projectGet(r);
         if (!project || project.archivedAt !== undefined) return false;
         const refused = this.refusal(r, "moved", targetMachine);
@@ -551,6 +624,10 @@ export class Leads {
         }
         return true;
       });
+    } catch (error) {
+      // A usage pause ends by itself, and the move goes on right then.
+      if (source !== undefined && !(error instanceof UsageRefusal)) this.moveFailed(r, source, targetMachine, error);
+      throw error;
     } finally {
       resume?.();
       releaseSend();
@@ -1306,7 +1383,7 @@ export class Leads {
     if (earlyRefusal) throw earlyRefusal;
     const wiring = leadWiring(this.hub);
     const existing = this.records.leadGet(r);
-    if (existing?.removed && !opts.move) throw noLeadMachine(this.machines());
+    if (existing?.removed && !opts.move) throw this.stuckError(r) ?? noLeadMachine(this.machines());
     const runMachine = opts.targetMachine ?? this.pickRunMachine(r, existing);
     // Held by the usage pause of the login its first turn runs on (its asker's, `turnPayer`), before the computer is
     // prepared; checked again below on the first turn as it goes, once the pending orders it carries are known.
@@ -1315,13 +1392,10 @@ export class Leads {
     if (preflight) throw preflight;
     let nodeProjectId = store(this.hub).checkoutGet(r, runMachine, "")?.nodeProjectId ?? r.projectId;
     let workspaceRoot = store(this.hub).workspaceRootOn(r, runMachine) ?? project.workspaceRoot;
-    if (
-      !opts.move &&
-      executors(this.hub).isConnected(runMachine) &&
-      runMachine !== r.machineId &&
-      !store(this.hub).checkoutGet(r, runMachine, "")
-    ) {
-      const prep = await prepareBotOnMachine(this.hub, r, runMachine, { refreshFolder: true });
+    const copied = store(this.hub).checkoutGet(r, runMachine, "") !== undefined;
+    // A first start prepares a recorded copy too: the machine may never have registered it.
+    if (!opts.move && executors(this.hub).isConnected(runMachine) && runMachine !== r.machineId && (!copied || !existing)) {
+      const prep = await prepareBotOnMachine(this.hub, r, runMachine, { refreshFolder: !copied });
       nodeProjectId = prep.nodeProjectId;
       workspaceRoot = prep.workspaceRoot;
     }
@@ -1535,6 +1609,9 @@ export class Leads {
     if (replaced) this.stopReplaced(replaced);
     this.wakes.wakeOwed(r);
     this.failures.delete(projectKey(r));
+    for (const f of this.movesOf(r)) this.failedMoves.delete(`${projectKey(r)}\0${f.to}`);
+    // Its agents run where it does: the ones that waited for the machine it left start now.
+    if (existing && threadMachineOf(existing) !== runMachine) this.hub.peek<{ retrySoon(): void }>("tasks")?.retrySoon();
     if (leadProfile.model !== preferred.model) {
       const from = (previous && profiles(this.hub).byName(previous)?.model) || preferred.model;
       chat(this.hub).activity(r, { kind: "lead", label: switchLine(from, leadProfile), source: `lead_capacity:${threadId}` });
@@ -1572,6 +1649,13 @@ function switchFailure(error: unknown, was: string | undefined): string {
   } catch {}
   const fix = error instanceof ToolError && error.fix ? error.fix : "Check the computer and account, then select the model again.";
   return `${/[.!?]$/.test(why) ? why : `${why}.`} The lead is still on ${model ? shortName(model) : "its old model"} and its chat is kept; new messages wait for the switch. ${fix}`;
+}
+
+/** Why a move failed, for the person: the machine's own words on one line, with no login a clone address may carry. */
+function moveFailure(error: unknown): string {
+  const said = error instanceof Error ? error.message : String(error);
+  const line = said.replace(/^fleetd on \S+ refused or failed the \w+ request: /, "").replace(/\/\/[^/@\s]+@/g, "//").replace(/\s+/g, " ");
+  return line.trim().replace(/\.+$/, "").slice(0, 200);
 }
 
 /** What a lead session launched on (`launchedNow`) runs: its model, effort and fast mode, without the profile's name. */
