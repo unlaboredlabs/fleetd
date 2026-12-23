@@ -139,6 +139,12 @@ export function parsePrUrl(url: string): { repo: string; number: number } | unde
   return repo && Number.isSafeInteger(number) ? { repo, number } : undefined;
 }
 
+/** A PR's one address, whichever of its host's pages `url` names; any other text as it is. */
+export function onePrUrl(url: string): string {
+  const pr = parsePrUrl(url);
+  return pr ? prUrl(pr.repo, pr.number) : url;
+}
+
 /** A remote shortened to `host/path`: `git@github.com:acme/shop.git` → `github.com/acme/shop`. */
 export function shortRemote(remote: string): string {
   let url = remote.trim().replace(/\/+$/, "");

@@ -2568,7 +2568,7 @@
     },
     "GitPrUrl": {
       "description": "A pull request on a supported git host",
-      "pattern": "^https://(?:github\\.com|git\\.cafe|cursor\\.com/codebase)/[A-Za-z0-9][A-Za-z0-9-]{0,38}/(?!\\.{1,2}/)[A-Za-z0-9._-]{1,100}/pull/[1-9][0-9]*$",
+      "pattern": "^https://(?:github\\.com|git\\.cafe|cursor\\.com/(?:codebase|origin))/[A-Za-z0-9][A-Za-z0-9-]{0,38}/(?!\\.{1,2}/)[A-Za-z0-9._-]{1,100}/pull/[1-9][0-9]*$",
       "type": "string"
     },
     "GitRepo": {
