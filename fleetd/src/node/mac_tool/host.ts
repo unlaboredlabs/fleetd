@@ -63,7 +63,7 @@ import {
 import { settingsPath } from "../../shared/settings_path.ts";
 import { type JobSpec, masker, type Rm } from "./job.ts";
 import { clearOutput, outputOf, REBUILDABLE_CACHES, removeEndedFolder } from "./output.ts";
-import { BUILD_ROOM, FLOOR, freeBytes, LOW_FREE, readHolders } from "./disk.ts";
+import { BUILD_ROOM, FLOOR, freeBytes, JOB_ENV, LOW_FREE, readHolders } from "./disk.ts";
 
 export { FLOOR, LOW_FREE, REBUILDABLE_CACHES };
 
@@ -627,7 +627,16 @@ async function git(dir: string, args: string[]): Promise<string> {
 /** A job: its relay's pid (its group's id, job.ts), its log and its end file; `exit` once it ended. */
 type Job = { cwd?: string; command: string; taskRefs?: string[]; cleanup?: boolean; background: boolean; startedMs: number; pid: number; log: string; end: string; exit: number | undefined; followed: number; signaled?: number };
 /** What a job's `<n>.json` beside its log keeps for the next node (`adoptJobs`). */
-type JobRecord = { cwd?: string; command: string; taskRefs?: string[]; cleanup?: boolean; background: boolean; startedMs: number; pid: number; project: string };
+type JobRecord = { cwd?: string; command: string; taskRefs?: string[]; cleanup?: boolean; background: boolean; startedMs: number; pid: number; project: string; waitsUntil?: number };
+
+/** Whether a build in this job may still wait for its turn or for room (disk.ts `noteWaiting`). */
+function mayWait(entry: Job): boolean {
+  try {
+    return ((JSON.parse(readFileSync(`${entry.log.slice(0, -4)}.json`, "utf8")) as JobRecord).waitsUntil ?? 0) > Date.now();
+  } catch {
+    return false;
+  }
+}
 
 /**
  * A job's shell: zsh as a login shell where there is one, so the agent's tools are on the PATH. A login shell's
@@ -706,6 +715,7 @@ export class Host {
   extraHolders: [string, string][] | undefined;
   /** The least a holder holds to be named. */
   holderMin = 100e6;
+  foregroundIdle = FOREGROUND_IDLE;
   /** Removes unavailable simulators (`xcrun simctl delete unavailable`); only set on the agents' Mac. */
   pruneUnavailableSims: (() => Promise<boolean>) | undefined;
   /** Removes simulators created by ended tasks (recorded `.sims` + per-task named devices). */
@@ -1009,6 +1019,7 @@ export class Host {
         cwd,
         env: {
           ...(this.builds ? { FLEETD_MAC_BUILD_SLOT: this.builds.slot, FLEETD_MAC_BUILD_JOBS: String(this.builds.jobs) } : {}),
+          [JOB_ENV]: join(agent.dir, "jobs", `${job}.json`),
           ...jobEnv(agent, this.cache(), named, process.env, (path) => this.phone?.env(agent.name, path) ?? this.sims?.env(agent.name, path)),
         },
         stdin: "pipe",
@@ -1055,14 +1066,14 @@ export class Host {
     if (!this.stopped) this.finish(agent, entry);
   }
 
-  /** A foreground job its agent stopped following ends. While the Mac's link is down no one can follow it: that time
-   * doesn't count. */
+  /** A foreground job its agent stopped following ends. While the Mac's link is down no one can follow it, and while a
+   * build in it may wait its agent's command may have ended: that time doesn't count. */
   private async endUnfollowed(agent: string, job: number): Promise<void> {
     for (;;) {
       const j = this.jobs.get(agent)?.jobs.get(job);
       if (this.stopped || !j || j.exit !== undefined) return;
-      if (!this.linked()) j.followed = Date.now();
-      const left = FOREGROUND_IDLE - (Date.now() - j.followed);
+      if (!this.linked() || mayWait(j)) j.followed = Date.now();
+      const left = this.foregroundIdle - (Date.now() - j.followed);
       if (left <= 0) {
         this.kill(agent, job);
         return;

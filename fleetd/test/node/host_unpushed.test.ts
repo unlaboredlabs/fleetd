@@ -1,12 +1,15 @@
 // A writer never leaves committed work unpushed or a background pre-push check unwatched at turn end.
 import { afterEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { withPending } from "../../src/hub/tasks/launch.ts";
+import { sendMonitorRequest } from "../../src/node/runner/host/monitor.ts";
 import { CHECK_PID_FILE, inspectUnpushed } from "../../src/node/runner/host/unpushed.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
 import { CHECKED } from "../../src/node/worktree/hook_scripts.ts";
-import { until } from "./session-kit.ts";
+import { hubCalls, sessionConfig, until } from "./session-kit.ts";
 
 const dirs: string[] = [];
 const cleanups: (() => void | Promise<void>)[] = [];
@@ -106,7 +109,176 @@ echo "check.sh: pushable $tree"
   return { root, bare, mainRepo, wt, gitDir, branch };
 }
 
+// A real session host and Git remote. The socket acknowledges each wake like the hub but
+// leaves its delivery to the test, so a push can happen while the wake waits for a slot.
+async function queuedWriter() {
+  const { mainRepo, wt: original, bare, branch } = makeWriterRepo();
+  git(mainRepo, "worktree", "remove", original);
+  const home = tempDir();
+  const prompts = join(home, "prompts");
+  const bin = join(home, "fake-claude");
+  writeFileSync(bin, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(bin + ".ts")} "$@"\n`, { mode: 0o755 });
+  writeFileSync(bin + ".ts", `
+import { appendFileSync, writeFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+if (process.argv.includes("--version")) { console.log("2.1.332 (Claude Code)"); process.exit(); }
+writeFileSync(${JSON.stringify(join(home, "sock"))}, process.env.FLEETD_MONITOR_SOCK);
+const out = value => console.log(JSON.stringify(value));
+out({ type: "system", subtype: "init", claude_code_version: "2.1.332", model: "claude-sonnet", cwd: process.cwd() });
+for await (const line of createInterface({ input: process.stdin })) {
+  const msg = JSON.parse(line);
+  if (msg.type === "control_request") out({ type: "control_response", response: { subtype: "success", request_id: msg.request_id, response: {} } });
+  if (msg.type !== "user") continue;
+  if (msg.message.content === "start check") Bun.spawnSync(["scripts/check.sh", "--background"]);
+  appendFileSync(${JSON.stringify(prompts)}, msg.message.content + "\\n");
+  if (msg.uuid) out({ type: "command_lifecycle", command_uuid: msg.uuid, state: "started" });
+  out({ type: "result", subtype: "success", is_error: false, result: "Done" });
+}
+`);
+  const config = sessionConfig(home, { claudeBin: bin, fleetd: [process.execPath, join(import.meta.dir, "../../src/main.ts")] });
+  const wakes: { runId: string; text: string }[] = [];
+  let service = await SessionService.start(config);
+  const server = createServer(socket => socket.once("data", data => {
+    const { id, call } = JSON.parse(data.toString());
+    const runId = `w-monitor-${call.wake}`;
+    wakes.push({ runId, text: call.text });
+    socket.end(JSON.stringify({ t: "lead_result", id, result: { op: call.op, runId } }) + "\n");
+  }));
+  await new Promise<void>(resolve => server.listen(join(config.home, "node.sock"), resolve));
+  cleanups.push(async () => { await service.stopAll(); server.close(); });
+  service.monitorRelay = { call: async () => { throw new Error("unexpected lost monitor"); } };
+  const { ok } = hubCalls(() => service);
+  const completed = (id: string) => until(id, () => service.store.run("w", id)?.status === "completed");
+  const turn = async (runId: string, text = runId) => {
+    await ok("send", { sessionId: "w", runId, text });
+    await completed(runId);
+  };
+  await ok("project_upsert", { projectId: "p1", title: "demo", workspaceRoot: mainRepo });
+  const launched = await ok("launch", {
+    sessionId: "w", projectId: "p1", runtimeMode: "full-access", role: "worker",
+    workspace: { type: "worktree", baseRef: "main", branch }, runId: "start", prompt: "Start",
+  });
+  const wt = launched.summary.worktreePath;
+  await completed("start");
+  writeFileSync(join(mainRepo, "other.txt"), "another PR\n");
+  git(mainRepo, "add", "other.txt");
+  git(mainRepo, "commit", "-m", "Advance main");
+  git(mainRepo, "push", "origin", "main");
+  const reminders = () => service.store.newestItems("w", 20)[0].filter(item => item.id.startsWith("fleetd-unpushed-"));
+  const nextWake = () => until("queued wake", () => wakes.shift());
+  const restart = async () => {
+    await service.shutdown();
+    service = await SessionService.start(config);
+  };
+  const reap = async () => {
+    expect(service.store.session("w")?.local.pid).toBeDefined();
+    config.idleReapMs = 0;
+    await service.reapIdle();
+    await until("idle host exited", () => !service.store.session("w")?.local.pid);
+  };
+  return { wt, bare, branch, home, turn, restart, reap, nextWake, reminders, prompts: () => readFileSync(prompts, "utf8") };
+}
+
 describe("writer unpushed-work guard", () => {
+  test.each(["lease push", "lease push then reap", "model handoff", "train rebase", "unpushed commit", "unpushed rebase"])("recheck a queued push reminder at delivery (%s)", async scenario => {
+    const { wt, bare, branch, home, turn, reap, nextWake, reminders, prompts } = await queuedWriter();
+    if (scenario === "train rebase" || scenario === "unpushed commit") {
+      writeFileSync(join(wt, "file.txt"), "follow-up\n");
+      git(wt, "commit", "-am", "Follow-up");
+    } else {
+      git(wt, "rebase", "origin/main");
+    }
+    const head = git(wt, "rev-parse", "HEAD");
+    expect(head).not.toBe(git(bare, "rev-parse", branch));
+    expect(inspectUnpushed({ cwd: wt, sessionPid: process.pid, marker: "m" })).toMatchObject({ kind: "unpushed", ahead: 1, headSha: head });
+    await turn("unwatched");
+    const wake = await nextWake();
+
+    if (scenario.startsWith("unpushed")) {
+      await turn("another wake");
+      expect(reminders()).toHaveLength(1);
+      await turn(wake.runId, wake.text);
+      expect(prompts()).toContain("1 unpushed commit");
+      expect(prompts()).toContain(head.slice(0, 10));
+      expect(prompts().match(/unpushed commit/g)).toHaveLength(1);
+      expect(reminders()).toHaveLength(1);
+      return;
+    }
+
+    git(wt, "push", "--force-with-lease", "origin", `HEAD:${branch}`);
+    expect(git(wt, "rev-parse", `refs/heads/${branch}`)).toBe(head);
+    expect(git(wt, "rev-parse", `refs/remotes/origin/${branch}`)).toBe(head);
+    expect(git(bare, "rev-parse", `refs/heads/${branch}`)).toBe(head);
+    if (scenario === "lease push then reap") await reap();
+    if (scenario === "train rebase") {
+      const train = join(home, "train");
+      git(home, "clone", bare, train);
+      git(train, "switch", branch);
+      git(train, "rebase", "origin/main");
+      git(train, "push", "--force-with-lease", "origin", `HEAD:${branch}`);
+      git(wt, "fetch", "origin");
+      git(wt, "switch", "-C", branch, `origin/${branch}`);
+      expect(git(wt, "rev-parse", "HEAD")).not.toBe(head);
+      expect(git(wt, "rev-parse", "HEAD")).toBe(git(bare, "rev-parse", branch));
+    }
+    if (scenario === "model handoff") {
+      // Restoring the preferred model appends pending text to the launch prompt under a new run ID.
+      await turn("restored", withPending("Continue the review.", wake.text));
+      expect(prompts()).toContain("Continue the review.");
+    } else {
+      await turn(wake.runId, wake.text);
+      expect(prompts()).not.toContain(wake.text);
+    }
+    expect(prompts()).not.toContain("unpushed commit");
+    expect(prompts()).not.toContain(head.slice(0, 10));
+    expect(reminders()).toHaveLength(1);
+  }, 30_000);
+
+  test("a check started behind a queued reminder reports its result without a stale push instruction", async () => {
+    const { wt, bare, branch, turn, nextWake, prompts } = await queuedWriter();
+    git(wt, "rebase", "origin/main");
+    await turn("unwatched");
+    const wake = await nextWake();
+    const dir = git(wt, "rev-parse", "--absolute-git-dir");
+    await turn("start check");
+    expect(readFileSync(join(dir, CHECK_PID_FILE), "utf8")).toMatch(/^\d+/);
+    await turn(wake.runId, wake.text);
+    writeFileSync(join(dir, "release-check"), "go\n");
+    const result = await nextWake();
+    const tree = git(wt, "rev-parse", "HEAD^{tree}");
+    expect(readFileSync(join(dir, CHECKED), "utf8")).toContain(tree);
+    git(wt, "push", "--force-with-lease", "origin", `HEAD:${branch}`);
+    const head = git(wt, "rev-parse", "HEAD");
+    expect(git(wt, "rev-parse", `origin/${branch}`)).toBe(head);
+    expect(git(bare, "rev-parse", branch)).toBe(head);
+    await turn(result.runId, result.text);
+    expect(prompts()).toContain(`check.sh: pushable ${tree}`);
+    expect(prompts()).not.toContain("unpushed commit");
+    expect(prompts()).not.toContain("push your branch");
+  }, 30_000);
+
+  test("a Monitor defers the push reminder through node restart and while its wake is queued", async () => {
+    const { wt, home, turn, restart, nextWake, reminders, prompts } = await queuedWriter();
+    git(wt, "rebase", "origin/main");
+    const fifo = join(home, "check");
+    expect(Bun.spawnSync(["mkfifo", fifo]).exitCode).toBe(0);
+    const sock = readFileSync(join(home, "sock"), "utf8");
+    expect((await sendMonitorRequest(sock, { command: `cat < "${fifo}"`, description: "build" })).ok).toBe(true);
+    await turn("watching");
+    await restart();
+    await turn("adopted");
+    await Bun.write(fifo, "passed\n");
+    const check = await nextWake();
+    expect(check.text).toContain("passed");
+    await turn("other background process ended");
+    expect(reminders()).toHaveLength(0);
+    await turn(check.runId, check.text);
+    expect(prompts()).toContain("passed");
+    const reminder = await nextWake();
+    await turn(reminder.runId, reminder.text);
+    expect(prompts()).toContain("1 unpushed commit");
+    expect(reminders()).toHaveLength(1);
+  }, 30_000);
 
   test("SessionService.#stopIdle keeps a writer and its background check alive until the auto-armed monitor wakes it", async () => {
     const repo = makeWriterRepo("fleetd/T10583-idle");

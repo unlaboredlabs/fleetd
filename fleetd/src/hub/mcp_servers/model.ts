@@ -21,7 +21,8 @@ export type McpSessionServer = {
   /** Its URL is on the team's tailnet: a node not on it relays it through the hub's Tailscale route. */
   tailnet?: true;
 };
-export type McpSessionConfig = { userServers: boolean; servers: McpSessionServer[] };
+/** `asking`: shared/sessions.ts `McpSessionConfig`. */
+export type McpSessionConfig = { userServers: boolean; servers: McpSessionServer[]; asking?: string[] };
 
 export const OAUTH_HEADER = "Authorization";
 export const MCP_SERVERS_MAX = 50;

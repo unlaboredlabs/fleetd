@@ -3,6 +3,7 @@
 import { AI_SETTINGS } from "../../shared/settings_path.ts";
 import type { Effort } from "../../shared/contracts.ts";
 import type { RunFailure } from "../../shared/sessions.ts";
+import type { LeadOnly } from "../lead_only.ts";
 import { mcpServers } from "./antigravity_spec.ts";
 import { KEY_ENV, ENDPOINT_ENV, codexModel } from "./codex_auth.ts";
 export * from "./codex_auth.ts";
@@ -104,8 +105,8 @@ const vars = (pairs: Pair[] = []) => Object.fromEntries(pairs.map(({ name, value
 
 /** Use the same fleetd gateway as Antigravity for a bot's additional servers. Require a live connection,
  * never a cached catalog left over from an older session host. Ask before the call, not after a side effect. */
-function servers(config: string) {
-  return Object.fromEntries((mcpServers(config) as Server[]).map((s) => [s.name, {
+function servers(config: string, leadOnly?: LeadOnly) {
+  return Object.fromEntries((mcpServers(config, leadOnly) as Server[]).map((s) => [s.name, {
     ...(s.command ? { command: s.command, args: s.args ?? [], env: vars(s.env) } : { url: s.url, http_headers: vars(s.headers) }),
     startup_readiness: "connection",
     required: s.name === "fleetd",
@@ -114,9 +115,10 @@ function servers(config: string) {
 }
 
 export const thinking = (effort: Effort) => effort;
-/** `shellEnv`: what the agent's shell commands get in place of the app server's own, their home (node/agent_home.ts). */
-export function spec(o: Omit<CodexSpec, "config" | "effort" | "serviceTier"> & { effort: Effort; mcpConfig: string; speed?: Speed; shellEnv?: Record<string, string> }): CodexSpec {
-  const { mcpConfig, speed, shellEnv, ...rest } = o;
+/** `shellEnv`: what the agent's shell commands get in place of the app server's own, their home (node/agent_home.ts).
+ * `leadOnly`: what an agent of a bot that asks leaves to its lead (../lead_only.ts `leadOnly`): the gateway refuses it. */
+export function spec(o: Omit<CodexSpec, "config" | "effort" | "serviceTier"> & { effort: Effort; mcpConfig: string; speed?: Speed; shellEnv?: Record<string, string>; leadOnly?: LeadOnly }): CodexSpec {
+  const { mcpConfig, speed, shellEnv, leadOnly, ...rest } = o;
   return {
     ...rest,
     model: codexModel(o.model) ?? o.model,
@@ -128,7 +130,7 @@ export function spec(o: Omit<CodexSpec, "config" | "effort" | "serviceTier"> & {
       project_doc_max_bytes: 0,
       shell_environment_policy: { inherit: "all", ignore_default_excludes: true, ...(shellEnv ? { set: shellEnv } : {}) },
       features: Object.fromEntries(disabled.map((name) => [name, false])),
-      mcp_servers: servers(mcpConfig),
+      mcp_servers: servers(mcpConfig, leadOnly),
     },
   };
 }
