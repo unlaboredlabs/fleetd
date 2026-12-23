@@ -7,7 +7,7 @@ import type { LimitOf } from "../shared/billing";
 import type { SigninChange } from "../shared/signin";
 import type { BillingCapOutcome, BillingLimitOutcome, BillingOpen, BillingOpenOutcome, BillingOutcome, BillingWarningsOutcome, SigninDomainOutcome, SigninOutcome, CloudState, ConnectComputerOutcome, DeleteTeamOutcome, NewWorkspaceOutcome, ConnectGithubOutcome, FinishOutcome, GithubReposOutcome, InstallGithubOutcome, InviteOutcome, PhoneLinkOutcome, InviteRequest, InvitesOutcome, MoveOutcome, MoveTarget, WorkspaceChoice, RevokeInviteOutcome, SignInOutcome, SignOutOutcome, AccountPreviewOutcome, DeleteAccountOutcome, ConnectorOutcome } from "../shared/cloud";
 import type { ConnectorRequest } from "../shared/connector";
-import type { BrowserProxyRequest, ChatScope, ClaudeAccountRequest, ErrorReport, FileRequest, GithubAppRequest, GoogleKeyRequest, McpOauthClientRequest, McpServerRequest, OnePasswordRequest, OrderFocus, ProjectEnvRequest, SandboxKeyRequest, SecretRequest, SessionWindowRequest, VaultCopyRequest, VaultRevealOutcome, VaultRevealRequest, VaultSaveRequest, VaultUnlockRequest } from "../shared/ipc";
+import type { BrowserProxyRequest, ChatScope, ClaudeAccountRequest, ErrorReport, FileRequest, GithubAppRequest, GoogleKeyRequest, HostAppKeyRequest, McpOauthClientRequest, McpServerRequest, OnePasswordRequest, OrderFocus, ProjectEnvRequest, SandboxKeyRequest, SecretRequest, SessionWindowRequest, VaultCopyRequest, VaultRevealOutcome, VaultRevealRequest, VaultSaveRequest, VaultUnlockRequest } from "../shared/ipc";
 import type { JoinHere, ThisComputer } from "../shared/joinHere";
 import type { MacHealthRead, MacHubUpdateOutcome, MacJoin, MacLeaveOutcome, MacPane, MacRedeemOutcome, MacRedeemRequest, MacRestartOutcome, MacSetupStatus } from "../shared/macSetup";
 import type { MacMenuBarRead } from "../shared/macMenuBar";
@@ -78,6 +78,11 @@ export interface FleetdApi {
      * tries it first. Nothing returns the key.
      */
     googleKey(hub: HubId, request: GoogleKeyRequest): Promise<CallOutcome>;
+    /**
+     * The private key of the workspace's own app on GitCafe or Origin, with the app's ids: main seals it to the hub's
+     * own key and calls host_app_key_set. The output has the app; nothing returns the key.
+     */
+    hostAppKey(hub: HubId, request: HostAppKeyRequest): Promise<CallOutcome>;
     /**
      * A Claude account's key or token: main seals it to every machine in `boxes` and calls claude_hub_api_set or
      * claude_subscription_set. The output has where it is sealed, by fingerprint only; nothing returns the value.

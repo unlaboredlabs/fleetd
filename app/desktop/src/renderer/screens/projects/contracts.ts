@@ -2,6 +2,7 @@
 export type {
   CloneProgressData,
   CloneTarget,
+  HostAppReposOutput,
   HubEvent,
   LoginLimit,
   Machine,

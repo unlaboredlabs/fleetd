@@ -56,6 +56,11 @@ Claude's page shows. Your subscription runs only the work you start, never a tea
 
 Then each person connects their own account in **Settings › Account › GitHub**, so agents open pull requests as them.
 
+### Can my repos live somewhere else? {#other-hosts}
+
+A workspace you run yourself also connects to [GitCafe](/docs/gitcafe) and [Origin](/docs/origin). Pull requests there
+merge one at a time.
+
 ### What can the GitHub App do? {#github-app}
 
 Only what the merge train needs on the repositories it's installed on: read them, update and merge branches, update

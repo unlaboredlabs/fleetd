@@ -14,7 +14,7 @@ import type { PresenceSetting } from "./presence";
 import { cancelGithubApp, createGithubApp } from "./github";
 import { cancelGithubConnect, connectGithub } from "./githubConnect";
 import { signInReturn, signInStart } from "./signInReturn";
-import { submitClaudeAccount, submitGoogleKey, submitMcpOauthClient, submitMcpServer, submitOnePassword, submitProjectEnv, submitSandboxKey, submitSecret, submitBrowserProxy } from "./secret";
+import { submitClaudeAccount, submitGoogleKey, submitHostAppKey, submitMcpOauthClient, submitMcpServer, submitOnePassword, submitProjectEnv, submitSandboxKey, submitSecret, submitBrowserProxy } from "./secret";
 import { applyMenuState } from "./menuState";
 import { authorizer, copyVaultField, revealVaultItem, saveVaultItem, unlockVault } from "./vault";
 import type { Notifier } from "./notify";
@@ -118,6 +118,7 @@ export const registerIpc = (
   handle(IPC.browserProxySubmit, (_event, id, request) => submitBrowserProxy(request, call(id)));
   handle(IPC.mcpOauthClientSubmit, (_event, id, request) => submitMcpOauthClient(request, call(id)));
   handle(IPC.googleKeySubmit, (_event, id, request) => submitGoogleKey(request, call(id)));
+  handle(IPC.hostAppKeySubmit, (_event, id, request) => submitHostAppKey(request, call(id)));
   handle(IPC.githubAppCreate, (_event, id, request) =>
     createGithubApp(request, call(id), async (url) => {
       const checked = externalUrl(url);

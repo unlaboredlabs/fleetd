@@ -7,5 +7,5 @@
     "allowImportingTsExtensions": true,
     "tsBuildInfoFile": "./node_modules/.cache/tsconfig.node.tsbuildinfo"
   },
-  "include": ["../../fleetd/src/shared/git_host.ts", "electron.vite.config.ts", "vite.web.config.ts", "vitest.config.ts", "scripts/**/*", "src/main/**/*", "src/preload/**/*", "src/shared/**/*", "../../fleetd/test/fake-accounts.ts"]
+  "include": ["../../fleetd/src/shared/git_host.ts", "../../fleetd/src/shared/oauth_return.ts", "../../fleetd/src/shared/return_origin.ts", "electron.vite.config.ts", "vite.web.config.ts", "vitest.config.ts", "scripts/**/*", "src/main/**/*", "src/preload/**/*", "src/shared/**/*", "../../fleetd/test/fake-accounts.ts"]
 }

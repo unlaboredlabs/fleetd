@@ -636,6 +636,7 @@ jobs:
             app/desktop/src/renderer/screens/updates/model.ts app/desktop/src/renderer/screens/updates/flow.ts \
             app/desktop/src/renderer/screens/projects/source.ts app/desktop/src/renderer/screens/projects/discovery.ts \
             app/desktop/src/renderer/screens/projects/flow.ts app/desktop/src/renderer/screens/projects/contracts.ts \
+            app/desktop/src/renderer/screens/gitHosts/model.ts \
             app/desktop/src/renderer/screens/settings/profilesModel.ts app/desktop/src/renderer/screens/settings/projectModel.ts \
             site/cloudflare/worker.mjs site/cloudflare/download-mac.mjs
 

@@ -253,7 +253,7 @@ export const setAdding = (adding: string | null): void => set({ ...omit(ui, "not
 /** A repo into the list, the add field closed. */
 export const addRepo = (r: RepoDraft): void => set({ ...omit(ui, "note", "refused"), repos: withRepo(ui.repos, r), adding: null });
 
-export const removeRepo = (key: string): void => set({ ...omit(ui, "note"), repos: ui.repos.filter((r) => repoKey(r) !== key) });
+export const removeRepo = (key: string): void => set({ ...omit(ui, "note", "refused"), repos: ui.repos.filter((r) => repoKey(r) !== key) });
 
 /**
  * Another machine for the bot. The folders listed are on the one it was on (`from`), so they come out, and a line
