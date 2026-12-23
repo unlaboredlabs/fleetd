@@ -397,9 +397,18 @@ export async function prepareBotOnMachine(
       if (checkedOut && remotes.some((r) => sameRemote(r, url))) return have;
     }
     const to = `${(await scan()).cloneRoot.replace(/\/+$/, "")}/${folder}`;
-    const clone = async (dest: string) => ({ dest, facts: await repoClone(hub, targetMachine, `move:${newUuid()}`, url, dest, true) });
+    const clone = async (from: string, dest: string) => ({ dest, facts: await repoClone(hub, targetMachine, `move:${newUuid()}`, from, dest, true) });
     // Retry with a unique directory name in case an earlier attempt left a folder behind.
-    const { dest, facts } = await clone(to).catch(() => clone(`${to}-${newUuid().slice(0, 6)}`));
+    const beside = (from: string) => clone(from, `${to}-${newUuid().slice(0, 6)}`);
+    const { dest, facts } = await clone(url, to)
+      .catch(() => beside(url))
+      .catch((error) => {
+        const other = repos.otherTransport(url);
+        if (!other) throw error;
+        return beside(other).catch(() => {
+          throw error;
+        });
+      });
     if (!(await codeIn(dest, facts)).checkedOut) throw new Error(NOTHING_PUSHED);
     return dest;
   };

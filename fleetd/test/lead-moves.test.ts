@@ -316,9 +316,7 @@ test("a remote read when its work is bound counts, for a bot added before fleetd
   const k = await hubWith("box-a", "box-b");
   const bot = await k.bot("box-a", "shop", REMOTE);
   k.hub.db.conn.query("UPDATE repos SET remote_url = NULL").run();
-  const git = async (_m: string, _cwd: string, args: string[]) =>
-    ["config", "remote"].includes(args[0]!) ? { code: 0, out: `${REMOTE}\n` } : { code: 0, out: "origin/main\n" };
-  await bindWith(k.hub, { git }, bot, "/home/me/box-a/code/shop");
+  await bindWith(k.hub, gitOf(reads([REMOTE])), bot, "/home/me/box-a/code/shop");
   expect(repos.remotesOf(k.hub.db.conn, bot)[0]?.remoteUrl).toBe(REMOTE);
   expect(await k.lose("box-a")).toBe(1);
 });
@@ -380,9 +378,12 @@ test("a failed copy is tried again as soon as the machine it was for reconnects"
 });
 
 const EXTRA = "ssh://git@git.lab.invalid/acme/extra.git";
-const gitOf = (config: { code: number; out: string }) => ({
-  git: async (_m: string, _cwd: string, args: string[]) => (["config", "remote"].includes(args[0]!) ? config : { code: 0, out: "origin/main\n" }),
+/** A machine whose git answers the read of `origin` with `origin`. */
+const gitOf = (origin: { code: number; out: string } | undefined) => ({
+  git: async (_m: string, _cwd: string, args: string[]) => (args.at(-1) === "fleetd-origin" ? origin : { code: 0, out: "origin/main\n" }),
 });
+/** The answer for these URLs, the first of which git makes `used` of. */
+const reads = (urls: string[], used = urls[0]!) => ({ code: 0, out: `${[...urls, used].join("\n")}\n` });
 
 test("removed origin: the bot waits for its machine instead of moving to the old remote", async () => {
   const k = await hubWith("box-a", "box-b");
@@ -400,7 +401,7 @@ test("changed origin: the bot moves to the new remote, on GitHub or not", async 
   const k = await hubWith("box-a", "box-b");
   const bot = await k.bot("box-a", "shop", REMOTE);
   const url = () => repos.cloneUrlOf(repos.remotesOf(k.hub.db.conn, bot)[0]!);
-  const point = (to: string) => bindWith(k.hub, gitOf({ code: 0, out: `${to}\n` }), bot, "/home/me/box-a/code/shop");
+  const point = (to: string) => bindWith(k.hub, gitOf(reads([to])), bot, "/home/me/box-a/code/shop");
   await point("https://github.com/acme/newshop.git");
   expect(url()).toBe("https://github.com/acme/newshop.git");
   await point(EXTRA);
@@ -464,11 +465,23 @@ test("local-only second repo: the bot waits for the machine that has it, and say
 
 /** A real git remote, whose default branch is master, and a bot of it whose moves clone it with the node's own code. A
  * machine in `older` is one from before `needsCommit` and `checkedOut`. */
+/** From now on git takes each address for the one it maps to, on every machine. */
+function rewrite(dir: string, to: Record<string, string>) {
+  const config = join(dir, "gitconfig");
+  writeFileSync(config, Object.entries(to).map(([from, url]) => `[url "${url}"]\n\tinsteadOf = ${from}\n`).join(""));
+  const before = process.env.GIT_CONFIG_GLOBAL;
+  process.env.GIT_CONFIG_GLOBAL = config;
+  ended.push(() => {
+    if (before === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+    else process.env.GIT_CONFIG_GLOBAL = before;
+  });
+}
+
 async function realRemote(...older: string[]) {
   const dir = mkdtempSync(join(tmpdir(), "lead-moves-"));
   ended.push(() => rmSync(dir, { recursive: true, force: true }));
   const git = (...args: string[]) => {
-    const r = Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd: dir });
+    const r = Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd: dir, env: { ...process.env } });
     expect(r.exitCode).toBe(0);
   };
   git("init", "-q", "--bare", "-b", "master", "shop.git");
@@ -579,14 +592,7 @@ describe.each([
     k.push("master");
     const mirror = join(k.dir, "mirror.git");
     symlinkSync(join(k.dir, "shop.git"), mirror);
-    const config = join(k.dir, "gitconfig");
-    writeFileSync(config, `[url "file://${mirror}"]\n\tinsteadOf = file://${k.dir}/shop.git\n`);
-    const before = process.env.GIT_CONFIG_GLOBAL;
-    process.env.GIT_CONFIG_GLOBAL = config;
-    ended.push(() => {
-      if (before === undefined) delete process.env.GIT_CONFIG_GLOBAL;
-      else process.env.GIT_CONFIG_GLOBAL = before;
-    });
+    rewrite(k.dir, { [`file://${k.dir}/shop.git`]: `file://${mirror}` });
     const root = await k.over();
     expect((await inspect(root)).remote).toBe(`file://${mirror}`);
     writeFileSync(join(root, "draft.md"), "mango\n");
@@ -631,48 +637,53 @@ describe("the address kept for a bot's repo", () => {
   const SSH = "git@github.com:acme/";
   const SHORT = "lab:acme/";
   const MIRROR = "http://localhost:3000/shop.git";
-  // The bot was added with `before`, which git answered as `was`. Now its origin is `now`, and git answers with
-  // [an answer, what is kept]: undefined is a machine that dropped off, or nothing kept.
-  const rows: [string, { before: string; was: string; now: string; answers: [string | undefined, string | undefined][] }][] = [
-    ["a full address, unchanged", { before: `${LAB}shop.git`, was: `${LAB}shop.git`, now: `${LAB}shop.git`, answers: [[`${LAB}shop.git`, `${LAB}shop.git`], [MIRROR, `${LAB}shop.git`], [undefined, `${LAB}shop.git`]] }],
-    ["a full address, changed", { before: `${LAB}shop.git`, was: `${LAB}shop.git`, now: `${LAB}extra.git`, answers: [[`${LAB}extra.git`, `${LAB}extra.git`], [MIRROR, `${LAB}extra.git`], [undefined, `${LAB}extra.git`]] }],
-    ["a full address, changed only in case", { before: `${LAB}shop.git`, was: `${LAB}shop.git`, now: `${LAB}Shop.git`, answers: [[`${LAB}Shop.git`, `${LAB}Shop.git`], [`${LAB}shop.git`, `${LAB}Shop.git`], [undefined, `${LAB}Shop.git`]] }],
-    ["a full address, changed only by .git", { before: `${LAB}shop.git`, was: `${LAB}shop.git`, now: `${LAB}shop`, answers: [[`${LAB}shop`, `${LAB}shop`], [`${LAB}shop.git`, `${LAB}shop`], [undefined, `${LAB}shop`]] }],
-    ["a full address git rewrote from the start", { before: `${LAB}shop.git`, was: MIRROR, now: `${LAB}shop.git`, answers: [[MIRROR, `${LAB}shop.git`], [undefined, `${LAB}shop.git`]] }],
-    ["https on an unknown host that git makes ssh", { before: `${LAB}shop.git`, was: REMOTE, now: `${LAB}shop.git`, answers: [[REMOTE, `${LAB}shop.git`], [undefined, `${LAB}shop.git`]] }],
-    // On a known host any form or case is the same repo, so the address there already stays.
-    ["a known host, unchanged", { before: `${HUB}shop.git`, was: `${SSH}shop.git`, now: `${HUB}shop.git`, answers: [[`${SSH}shop.git`, `${SSH}shop.git`], [MIRROR, `${SSH}shop.git`], [undefined, `${SSH}shop.git`]] }],
-    ["a known host, changed", { before: `${HUB}shop.git`, was: `${HUB}shop.git`, now: `${HUB}extra.git`, answers: [[`${HUB}extra.git`, `${HUB}extra.git`], [`${SSH}extra.git`, `${SSH}extra.git`], [MIRROR, `${HUB}extra.git`], [undefined, `${HUB}extra.git`]] }],
-    ["a known host, changed only in case", { before: `${HUB}shop.git`, was: `${HUB}shop.git`, now: `${HUB}Shop.git`, answers: [[`${HUB}Shop.git`, `${HUB}shop.git`], [MIRROR, `${HUB}shop.git`], [undefined, `${HUB}shop.git`]] }],
-    ["a known host, changed only by .git", { before: `${HUB}shop.git`, was: `${HUB}shop.git`, now: `${HUB}shop`, answers: [[`${HUB}shop`, `${HUB}shop.git`], [MIRROR, `${HUB}shop.git`], [undefined, `${HUB}shop.git`]] }],
-    ["a shorthand, unchanged", { before: `${SHORT}shop.git`, was: `${LAB}shop.git`, now: `${SHORT}shop.git`, answers: [[`${LAB}shop.git`, `${LAB}shop.git`], [EXTRA, EXTRA], [undefined, `${LAB}shop.git`]] }],
-    ["a shorthand, changed", { before: `${SHORT}shop.git`, was: `${LAB}shop.git`, now: `${SHORT}extra.git`, answers: [[`${LAB}extra.git`, `${LAB}extra.git`], [EXTRA, EXTRA], [undefined, undefined]] }],
-    ["a shorthand, changed only in case", { before: `${SHORT}shop.git`, was: `${LAB}shop.git`, now: `${SHORT}Shop.git`, answers: [[`${LAB}Shop.git`, `${LAB}Shop.git`], [EXTRA, EXTRA], [undefined, undefined]] }],
-    ["a shorthand, changed only by .git", { before: `${SHORT}shop.git`, was: `${LAB}shop.git`, now: `${SHORT}shop`, answers: [[`${LAB}shop`, `${LAB}shop`], [EXTRA, EXTRA], [undefined, undefined]] }],
-    ["a shorthand for a known host, unchanged", { before: "gh:acme/shop", was: `${SSH}shop`, now: "gh:acme/shop", answers: [[`${SSH}shop`, `${SSH}shop`], [EXTRA, EXTRA], [undefined, `${SSH}shop`]] }],
-    ["a shorthand for a known host, changed", { before: "gh:acme/shop", was: `${SSH}shop`, now: "gh:acme/extra", answers: [[`${SSH}extra`, `${SSH}extra`], [EXTRA, EXTRA], [undefined, undefined]] }],
-    ["a shorthand for a known host, changed only in case", { before: "gh:acme/shop", was: `${SSH}shop`, now: "gh:acme/Shop", answers: [[`${SSH}Shop`, `${SSH}Shop`], [undefined, undefined]] }],
-    ["a shorthand for a known host, changed only by .git", { before: "gh:acme/shop", was: `${SSH}shop`, now: "gh:acme/shop.git", answers: [[`${SSH}shop.git`, `${SSH}shop.git`], [undefined, undefined]] }],
-    ["a shorthand made a full address", { before: `${SHORT}shop.git`, was: `${LAB}shop.git`, now: `${LAB}Shop.git`, answers: [[MIRROR, `${LAB}Shop.git`], [undefined, `${LAB}Shop.git`]] }],
-    ["a full address made a shorthand", { before: `${LAB}shop.git`, was: `${LAB}shop.git`, now: `${SHORT}shop.git`, answers: [[`${LAB}Shop.git`, `${LAB}Shop.git`], [undefined, undefined]] }],
+  // The bot has `before`, which git made `was` of. Now its origin is `now`, and git makes each of `answers` of it:
+  // a full address is kept as it is configured, a shorthand as what git makes of it.
+  const rows: [string, { before: string; was: string; now: string; answers: string[] }][] = [
+    ["a full address, unchanged", { before: `${LAB}shop.git`, was: `${LAB}shop.git`, now: `${LAB}shop.git`, answers: [`${LAB}shop.git`, MIRROR, REMOTE] }],
+    ["a full address, changed", { before: `${LAB}shop.git`, was: `${LAB}shop.git`, now: `${LAB}extra.git`, answers: [`${LAB}extra.git`, MIRROR] }],
+    ["a full address, changed only in case", { before: `${LAB}shop.git`, was: `${LAB}shop.git`, now: `${LAB}Shop.git`, answers: [`${LAB}Shop.git`, `${LAB}shop.git`] }],
+    ["a full address, changed only by .git", { before: `${LAB}shop.git`, was: `${LAB}shop.git`, now: `${LAB}shop`, answers: [`${LAB}shop`, `${LAB}shop.git`] }],
+    ["a full address git rewrote from the start", { before: `${LAB}shop.git`, was: MIRROR, now: `${LAB}shop.git`, answers: [MIRROR] }],
+    ["a known host, unchanged", { before: `${HUB}shop.git`, was: `${SSH}shop.git`, now: `${HUB}shop.git`, answers: [`${SSH}shop.git`, MIRROR] }],
+    ["a known host, changed", { before: `${HUB}shop.git`, was: `${HUB}shop.git`, now: `${HUB}extra.git`, answers: [`${HUB}extra.git`, `${SSH}extra.git`, MIRROR] }],
+    ["a known host, changed only in case", { before: `${HUB}shop.git`, was: `${HUB}shop.git`, now: `${HUB}Shop.git`, answers: [`${HUB}Shop.git`, MIRROR] }],
+    ["a known host, changed only by .git", { before: `${HUB}shop.git`, was: `${HUB}shop.git`, now: `${HUB}shop`, answers: [`${HUB}shop`, MIRROR] }],
+    ["a known host, https made ssh", { before: `${HUB}shop.git`, was: `${HUB}shop.git`, now: `${SSH}shop.git`, answers: [`${SSH}shop.git`, `${HUB}shop.git`] }],
+    ["a shorthand, unchanged", { before: `${SHORT}shop.git`, was: `${LAB}shop.git`, now: `${SHORT}shop.git`, answers: [`${LAB}shop.git`, EXTRA] }],
+    ["a shorthand, changed", { before: `${SHORT}shop.git`, was: `${LAB}shop.git`, now: `${SHORT}extra.git`, answers: [`${LAB}extra.git`, EXTRA] }],
+    ["a shorthand, changed only in case", { before: `${SHORT}shop.git`, was: `${LAB}shop.git`, now: `${SHORT}Shop.git`, answers: [`${LAB}Shop.git`] }],
+    ["a shorthand, changed only by .git", { before: `${SHORT}shop.git`, was: `${LAB}shop.git`, now: `${SHORT}shop`, answers: [`${LAB}shop`] }],
+    ["a shorthand for a known host, unchanged", { before: "gh:acme/shop", was: `${SSH}shop`, now: "gh:acme/shop", answers: [`${SSH}shop`, EXTRA] }],
+    ["a shorthand for a known host, changed", { before: "gh:acme/shop", was: `${SSH}shop`, now: "gh:acme/extra", answers: [`${SSH}extra`, EXTRA] }],
+    ["a shorthand for a known host, changed only in case", { before: "gh:acme/shop", was: `${SSH}shop`, now: "gh:acme/Shop", answers: [`${SSH}Shop`] }],
+    ["a shorthand for a known host, changed only by .git", { before: "gh:acme/shop", was: `${SSH}shop`, now: "gh:acme/shop.git", answers: [`${SSH}shop.git`] }],
+    ["a shorthand made a full address", { before: `${SHORT}shop.git`, was: `${LAB}shop.git`, now: `${LAB}Shop.git`, answers: [`${LAB}Shop.git`, MIRROR] }],
+    ["a full address made a shorthand", { before: `${LAB}shop.git`, was: `${LAB}shop.git`, now: `${SHORT}shop.git`, answers: [`${LAB}Shop.git`] }],
   ];
-  const cases = rows.flatMap(([name, { before, was, now, answers }]) => answers.map(([answer, kept]) => ({ name, answer: answer ?? "nothing", before, was, now, used: answer, kept })));
-  test.each(cases)("$name, git answers $answer", async ({ before, was, now, used, kept }) => {
+  const cases = rows.flatMap(([name, { answers, ...row }]) => answers.map((used) => ({ name, used, ...row })));
+  test.each(cases)("$name, which git makes $used", async ({ before, was, now, used }) => {
     const k = await hubWith("box-a", "box-b");
     // Adding one on GitHub would ask the real `gh`.
     const bot = await k.bot("box-a", "shop", REMOTE);
+    const kept = () => repos.cloneUrlOf(repos.remotesOf(k.hub.db.conn, bot)[0]!)!;
+    const bind = (origin: Parameters<typeof gitOf>[0]) => bindWith(k.hub, gitOf(origin), bot, "/code/shop");
+    // As an earlier hub may have kept it.
     repos.setRemoteUrl(k.hub.db.conn, bot, was);
-    const bind = (origin: string, answer?: string) =>
-      bindWith(k.hub, { git: async (_m, _cwd, [cmd]) => (cmd === "config" ? { code: 0, out: `${origin}\n` } : answer && { code: 0, out: cmd === "remote" ? `${answer}\n` : "origin/main\n" }) || undefined }, bot, "/code/shop");
-    await bind(before, was);
-    await bind(now, used);
-    const [repo] = repos.remotesOf(k.hub.db.conn, bot);
-    expect(repos.cloneUrlOf(repo!)).toBe(kept as string);
-    // Read again with the machine there, it is settled the same way whatever came before.
-    if (used) {
-      await bind(now, used);
-      expect(repos.cloneUrlOf(repos.remotesOf(k.hub.db.conn, bot)[0]!)).toBe(kept as string);
+    await bind(undefined);
+    expect(kept()).toBe(was);
+    await bind(reads([before], was));
+    const settled = kept();
+    // A second URL, to push to, changes nothing.
+    for (const urls of [[now], [now, `${HUB}backup.git`]]) {
+      await bind(reads(urls, used));
+      expect(kept()).toBe(now.startsWith(SHORT) || now.startsWith("gh:") ? used : now);
     }
+    // Back as it was, nothing of the time between is left.
+    await bind(reads([before], was));
+    expect(kept()).toBe(settled);
+    await bind({ code: 1, out: "" });
+    expect(kept()).toBeUndefined();
   });
 
   test("a bot is added with the address other machines can use, not its machine's mirror", () => {
@@ -694,10 +705,11 @@ async function secondRepo(name: string) {
   return {
     ...k,
     source,
-    /** Reads the origin; `dropsOff`: the machine goes once it has said what is configured. */
+    /** Reads the origin; `dropsOff`: the machine goes once it has answered the first command. */
     async read(dropsOff = false) {
       const node = nodeGit(k.hub);
-      await bindWith(k.hub, { git: async (m, cwd, args) => (dropsOff && args[0] !== "config" ? undefined : node.git(m, cwd, args)) }, k.shop, source);
+      let answered = 0;
+      await bindWith(k.hub, { git: async (m, cwd, args) => (dropsOff && answered++ > 0 ? undefined : node.git(m, cwd, args)) }, k.shop, source);
     },
     /** What the lead has on box-b, or that it stayed. */
     async moved() {
@@ -732,21 +744,65 @@ test.each([
 });
 
 // A Mac's disk takes shop.git and Shop.git for one folder.
-test.skipIf(process.platform === "darwin")("a shorthand changed only in case, and the bot's machine drops off while it is read: the bot waits for it", async () => {
+test.skipIf(process.platform === "darwin")("a shorthand changed only in case, and the bot's machine drops off while it is read: the lead starts in the new repo", async () => {
   const k = await secondRepo("Shop.git");
   k.git("clone", "-q", `file://${k.dir}/shop.git`, k.source);
   k.git("-C", k.source, "config", `url.file://${k.dir}/.insteadOf`, "lab:");
   k.git("-C", k.source, "remote", "set-url", "origin", "lab:shop.git");
   await k.read();
-  // A read cut short with nothing changed loses nothing.
-  await k.read(true);
   expect(repos.remotesOf(k.hub.db.conn, k.shop)[0]!.remoteUrl).toBe(`file://${k.dir}/shop.git`);
   k.git("-C", k.source, "remote", "set-url", "origin", "lab:Shop.git");
   await k.read(true);
-  expect(await k.moved()).toBe("stayed");
-  await k.attach("box-a");
-  await k.read();
   expect(await k.moved()).toBe("new repo");
+});
+
+test("a removed origin added again with the same shorthand for another repo, and the machine drops off while it is read: the lead starts in the new repo", async () => {
+  const k = await secondRepo("other.git");
+  k.git("clone", "-q", `file://${k.dir}/shop.git`, k.source);
+  const local = (...args: string[]) => k.git("-C", k.source, ...args);
+  local("config", `url.file://${k.dir}/shop.git.insteadOf`, "lab:shop.git");
+  local("remote", "set-url", "origin", "lab:shop.git");
+  await k.read();
+  local("remote", "remove", "origin");
+  await k.read();
+  expect(repos.remotesOf(k.hub.db.conn, k.shop)[0]!.remoteUrl).toBeUndefined();
+  local("config", "--unset", `url.file://${k.dir}/shop.git.insteadOf`);
+  local("config", `url.file://${k.dir}/other.git.insteadOf`, "lab:shop.git");
+  local("remote", "add", "origin", "lab:shop.git");
+  await k.read(true);
+  expect(await k.moved()).toBe("new repo");
+});
+
+test("a first URL made a shorthand before a backup on GitHub, and the machine drops off while it is read: the lead doesn't start in the backup", async () => {
+  const k = await secondRepo("other.git");
+  k.git("clone", "-q", `file://${k.dir}/other.git`, k.source);
+  const backup = "https://github.com/acme/backup.git";
+  k.git("-C", k.source, "remote", "set-url", "--add", "origin", backup);
+  await k.read();
+  k.git("-C", k.source, "remote", "set-url", "origin", "lab:other.git", "^file:");
+  k.git("-C", k.source, "config", `url.file://${k.dir}/.insteadOf`, "lab:");
+  await k.read(true);
+  rewrite(k.dir, { [backup]: `file://${k.dir}/shop.git` });
+  expect(await k.moved()).toBe("new repo");
+});
+
+describe.each([
+  ["https://github.com/acme/other.git", "git@github.com:acme/other.git"],
+  ["git@github.com:acme/other.git", "https://github.com/acme/other.git"],
+])("origin %s, which the bot's machine fetches as %s", (origin, used) => {
+  test.each([
+    ["the first", origin, used],
+    ["the second", used, origin],
+  ])("another machine that can use only %s still takes the lead", async (_which, works, fails) => {
+    const k = await secondRepo("other.git");
+    k.git("clone", "-q", `file://${k.dir}/other.git`, k.source);
+    k.git("-C", k.source, "remote", "set-url", "origin", origin);
+    k.git("-C", k.source, "config", `url.${used}.insteadOf`, origin);
+    expect((await inspect(k.source)).remote).toBe(used);
+    await k.read();
+    rewrite(k.dir, { [works]: `file://${k.dir}/other.git`, [fails]: `file://${k.dir}/missing.git` });
+    expect(await k.moved()).toBe("new repo");
+  });
 });
 
 test("an origin with a second URL to push to: another machine clones the one git fetches from", async () => {
@@ -808,7 +864,7 @@ test("attached repo registration that failed is tried again with the same clone"
 });
 
 const NEWSHOP = "https://github.com/acme/newshop.git";
-const originNow = (k: Lab, bot: ProjectRef, url: string) => bindWith(k.hub, gitOf({ code: 0, out: `${url}\n` }), bot, "/home/me/box-a/code/shop");
+const originNow = (k: Lab, bot: ProjectRef, url: string) => bindWith(k.hub, gitOf(reads([url])), bot, "/home/me/box-a/code/shop");
 const clonedInto = (k: Lab, root: string) => k.calls.flatMap((c) => (c.call.op === "repo_clone" && c.call.dest === root ? [c.call.url] : []));
 
 test("changed origin after a clone whose registration failed: the lead starts in the new repo", async () => {

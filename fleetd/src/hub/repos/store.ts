@@ -1,7 +1,7 @@
 // Repo rows: `repos`, one per repo of a project, with the node checkout holding its files (`checkout_*`) and the repo
 // and base its work lands on.
 import type { Database } from "bun:sqlite";
-import { cloneUrl, githubRepoOfKey, sameRemote } from "../../shared/git_host.ts";
+import { cloneUrl, githubRemoteRepo, githubRepoOfKey } from "../../shared/git_host.ts";
 import type { ProjectRef, ProjectRepo, RepoId, RepoName } from "../../shared/contracts.ts";
 import { scopeOf } from "../work/store.ts";
 import { nameFor } from "./names.ts";
@@ -122,15 +122,20 @@ export function cloneUrlOf(repo: { remoteUrl?: string; repoKey?: string }): stri
   return undefined;
 }
 
+/** The same GitHub repo over the other of https and ssh, for a machine that can use only one of them. */
+export function otherTransport(url: string): string | undefined {
+  const repo = githubRemoteRepo(url);
+  if (!repo) return undefined;
+  return url.startsWith("https://") ? `git@github.com:${repo}.git` : `${cloneUrl(repo)}.git`;
+}
+
 /**
- * The address to keep for a repo whose origin is configured as `origin`, which git on its machine rewrites to `used`
- * (`insteadOf`; undefined when it didn't answer). A full address works from any machine, so it is kept as configured,
- * or as rewritten when that is surely the same repo (ssh for https). A shorthand (`lab:acme/shop`) means something only
- * on its own machine: kept as what git made of it, or not at all.
+ * The address to keep for a repo whose origin is configured as `origin`, which git on its machine makes `used` of
+ * (`insteadOf`). A full address means the same on any machine, so it is kept as configured. A shorthand
+ * (`lab:acme/shop`) means something only on its own machine, so what git makes of it is kept.
  */
 export function cloneAddress(origin: string, used: string | undefined): string | undefined {
-  const full = /^(?:(?:https?|ssh|git|file|ftps?):\/\/|\/|[^/:]*[@.][^/:]*:)/i.test(origin);
-  return full && !(used && sameRemote(used, origin)) ? origin : used;
+  return /^(?:(?:https?|ssh|git|file|ftps?):\/\/|\/|[^/:]*[@.][^/:]*:)/i.test(origin) ? origin : used;
 }
 
 /** `cloneAddress` of a checkout its node looked at; one from before `origin` says only what git made of it. */
