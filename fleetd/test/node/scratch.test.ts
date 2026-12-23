@@ -285,6 +285,12 @@ test.each(["writer", "reader"])("after seven days a clean local-only %s tip is r
     expect((await remove()).result).toMatchObject({ err: { code: "git" } });
     expect(existsSync(archive)).toBe(false);
     kit.service.storage.db.run("UPDATE storage_ignored SET ended = 0");
+    // A project variable refresh must not restart the seven days or bring back a retired home.
+    const home = join(kit.node, "homes", scratchName(kind));
+    expect(existsSync(home)).toBe(false);
+    expect((await kit.call("project_env", { projectId: "p1", set: [{ name: "COLOR", value: "blue" }] })).result).toHaveProperty("ok");
+    expect(existsSync(home)).toBe(false);
+    expect(kit.service.storage.releaseIgnored(`session:${kind}`)).toBe(true);
     await kit.reopen();
     const draft = join(path, "draft");
     writeFileSync(draft, "keep");
