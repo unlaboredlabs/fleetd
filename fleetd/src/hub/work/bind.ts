@@ -4,7 +4,7 @@
 // connects (`run`); the landing scanner refreshes it every scan; callers that find a project unbound read it here. A
 // project whose origin goes away is unbound.
 import type { MachineId, ProjectRef } from "../../shared/contracts.ts";
-import { sameRemote } from "../../shared/git_host.ts";
+import { sameRemote, shortRemote } from "../../shared/git_host.ts";
 import type { Hub } from "../api/hub.ts";
 import { executors } from "../executor/index.ts";
 import { type CmdResult, link } from "../link/index.ts";
@@ -78,15 +78,15 @@ export async function bindWith(hub: Hub, node: NodeGit, project: ProjectRef, roo
     if (gitOk(remote) || remote.code === 1) repos.setRemoteUrl(hub.db.conn, project, undefined);
     return undefined;
   }
-  // The address another machine clones it from is kept while it is still this repo's: as configured, or as git's
-  // `insteadOf` rewrites it here, which is what adding the repo kept. On GitHub its key gives one (`cloneUrlOf`).
+  // On GitHub the repo's key gives the address to clone it from (`cloneUrlOf`); elsewhere it is kept here.
   const origin = remote.out.trim();
   const kept = repos.remotesOf(hub.db.conn, project).find((r) => r.isOwn)?.remoteUrl;
   const github = repos.cloneUrlOf({ repoKey });
   if (kept ? !sameRemote(kept, origin) : !github) {
-    const used = await node.git(machine, root, ["remote", "get-url", "origin"]);
-    const url = used && gitOk(used) ? used.out.trim() : origin;
-    if (used && !(kept && sameRemote(kept, url))) repos.setRemoteUrl(hub.db.conn, project, github ?? url);
+    const reply = await node.git(machine, root, ["remote", "get-url", "origin"]);
+    const used = reply && gitOk(reply) ? reply.out.trim() : undefined;
+    const url = cloneAddress(origin, used, kept, bound?.repoKey === repoKey);
+    if (url !== kept) repos.setRemoteUrl(hub.db.conn, project, github ?? url);
   }
   const base = await readBase(node, machine, root, repoKey, bound);
   if (base === undefined) {
@@ -100,6 +100,16 @@ export async function bindWith(hub: Hub, node: NodeGit, project: ProjectRef, roo
   const scope = { repoKey, base };
   if (!bound || bound.repoKey !== repoKey || bound.base !== base) w.bindProject(project, scope);
   return scope;
+}
+
+/**
+ * The address any other machine can clone `origin` from. That is `origin` as configured: what this machine's
+ * `insteadOf` makes of it (`used`; undefined when git didn't answer) may be a mirror only it has. Two exceptions: another
+ * form of the same place (ssh for https), and a shorthand (`lab:acme/shop`), which only this machine can read.
+ */
+function cloneAddress(origin: string, used: string | undefined, kept: string | undefined, sameRepo: boolean): string | undefined {
+  if (/^[^.@/:]+:(?!\/\/)/.test(origin)) return used ?? (sameRepo ? kept : undefined);
+  return [used, kept].find((url) => url && shortRemote(url) === shortRemote(origin)) ?? origin;
 }
 
 /** Binds the projects not bound yet (on `machine`, when given), one at a time, each for at most BIND_TIMEOUT_MS. How many it bound. */

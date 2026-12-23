@@ -23,7 +23,7 @@ import { slots } from "../src/hub/slots/index.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { registerLeadCalls } from "../src/hub/tasks/calls.ts";
 import { Tasks } from "../src/hub/tasks/index.ts";
-import { bindWith } from "../src/hub/work/bind.ts";
+import { bindWith, nodeGit } from "../src/hub/work/bind.ts";
 import { nodeCall } from "../src/node/actions/calls.ts";
 import { repoClone } from "../src/node/actions/clone.ts";
 import { inspect } from "../src/node/repos/index.ts";
@@ -624,21 +624,69 @@ test("two remotes are one repo in any form on a known host, and elsewhere only a
   }
 });
 
-test("a remote git rewrites on the bot's own machine: the address it was added with stays, until its repo changes", async () => {
-  const k = await hubWith("box-a", "box-b");
-  const bot = await k.bot("box-a", "shop", REMOTE);
-  const bind = (configured: string, used: string) =>
-    bindWith(
-      k.hub,
-      { git: async (_m, _cwd, args) => ({ code: 0, out: args[0] === "config" ? `${configured}\n` : args[0] === "remote" ? `${used}\n` : "origin/main\n" }) },
-      bot,
-      "/home/me/box-a/code/shop",
-    );
-  const url = () => repos.cloneUrlOf(repos.remotesOf(k.hub.db.conn, bot)[0]!);
-  await bind("lab:acme/shop", REMOTE);
-  expect(url()).toBe(REMOTE);
-  await bind("lab:acme/extra", EXTRA);
-  expect(url()).toBe(EXTRA);
+describe("the address other machines clone a bot's repo from, when its own machine", () => {
+  const HTTPS = "https://git.lab.invalid/acme/shop.git";
+  const MIRROR = "http://localhost:3000/acme/shop.git";
+  test.each([
+    ["reads a shorthand", REMOTE, "lab:acme/shop", REMOTE, REMOTE],
+    ["reads another shorthand", REMOTE, "lab:acme/extra", EXTRA, EXTRA],
+    ["reads a shorthand and drops off", REMOTE, "lab:acme/shop", undefined, REMOTE],
+    ["reads another shorthand and drops off", REMOTE, "lab:acme/extra", undefined, undefined],
+    ["uses ssh for https", REMOTE, HTTPS, REMOTE, REMOTE],
+    ["uses ssh for https and drops off", REMOTE, HTTPS, undefined, REMOTE],
+    ["uses ssh for another repo's https", REMOTE, HTTPS.replace("shop", "extra"), EXTRA, EXTRA],
+    ["fetches from a mirror of its own", MIRROR, HTTPS, MIRROR, HTTPS],
+    ["changes to another repo and drops off", REMOTE, EXTRA, undefined, EXTRA],
+    ["changes to a repo that differs in case and drops off", REMOTE, REMOTE.replace("shop", "Shop"), undefined, REMOTE.replace("shop", "Shop")],
+  ])("%s", async (_name, kept, configured, used, expected) => {
+    const k = await hubWith("box-a", "box-b");
+    const bot = await k.bot("box-a", "shop", kept);
+    const bind = (now: string, rewritten: string | undefined) =>
+      bindWith(
+        k.hub,
+        {
+          git: async (_m, _cwd, [cmd]) =>
+            cmd === "config" ? { code: 0, out: `${now}\n` } : rewritten === undefined ? undefined : { code: 0, out: cmd === "remote" ? `${rewritten}\n` : "origin/main\n" },
+        },
+        bot,
+        "/home/me/box-a/code/shop",
+      );
+    // Bound before under the origin it was added with.
+    await bind(configured.startsWith("lab:") ? "lab:acme/shop" : HTTPS, kept);
+    repos.setRemoteUrl(k.hub.db.conn, bot, kept);
+    await bind(configured, used);
+    expect(repos.cloneUrlOf(repos.remotesOf(k.hub.db.conn, bot)[0]!)).toBe(expected as string);
+  });
+});
+
+test("changed origin, and the bot's machine drops off while it is read: the lead starts in the new repo", async () => {
+  const k = await realRemote();
+  k.push("master");
+  await k.over();
+  await k.home();
+  k.git("init", "-q", "--bare", "-b", "master", "other.git");
+  k.push("master", "new.ts", "other.git");
+  const git = async (_m: string, _cwd: string, args: string[]) => (args[0] === "config" ? { code: 0, out: `file://${k.dir}/other.git\n` } : undefined);
+  await bindWith(k.hub, { git }, k.shop, "/home/me/box-a/code/shop");
+  expect(existsSync(join(await k.over(), "new.ts"))).toBe(true);
+});
+
+test("changed origin that the bot's machine fetches through its own mirror: another machine clones the origin itself", async () => {
+  const k = await realRemote();
+  k.push("master");
+  await k.over();
+  await k.home();
+  k.git("init", "-q", "--bare", "-b", "master", "other.git");
+  k.push("master", "new.ts", "other.git");
+  const mirror = join(k.dir, "local-mirror.git");
+  symlinkSync(join(k.dir, "other.git"), mirror);
+  const source = join(k.dir, "source");
+  k.git("clone", "-q", `file://${k.dir}/other.git`, source);
+  k.git("-C", source, "config", `url.file://${mirror}.insteadOf`, `file://${k.dir}/other.git`);
+  expect((await inspect(source)).remote).toBe(`file://${mirror}`);
+  await bindWith(k.hub, nodeGit(k.hub), k.shop, source);
+  rmSync(mirror);
+  expect(existsSync(join(await k.over(), "new.ts"))).toBe(true);
 });
 
 test("transient folder failure: the next try makes the folder and moves the bot", async () => {
