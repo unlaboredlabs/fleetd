@@ -9,7 +9,7 @@ import { DataProvider } from "../../src/data/react";
 import { leadLaneId } from "../../src/data/selectors";
 import { projectKey } from "../../src/data/store";
 import { loadStepWords } from "../../src/stepWords";
-import { domRoot, fakeHub } from "../dom.test-util";
+import { domRoot, fakeHub, settle } from "../dom.test-util";
 import { preloadRecentSteps, WakeRow } from "./WakeRow";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -123,4 +123,19 @@ it("keeps a previous turn and a late answer from another chat out of the open li
   await update(() => late.resolve(ok({ steps: [action("cat late.ts", 6)], running: true })));
   expect(steps()).toContain("other.ts");
   expect(steps()).not.toContain("late.ts");
+});
+
+it("shimmers the words the bot is at, and shows no time in the row", async () => {
+  const { push } = await openSteps(() => agents());
+  const said = () => row.host.querySelector("[data-wake]")?.textContent;
+  expect(row.host.querySelector("[data-shimmer]")?.textContent).toBe("Thinking");
+  expect(said()).toBe("Thinking");
+  await update(() => push({ t: "live", frame: { at: at(90), full: true, lanes: [liveLane(laneId, "working", { activity: { activity: { kind: "edit", path: "src/index.html" }, since: at(90) } })] } }));
+  // The words before are held a moment, then leave beside the new.
+  const shimmers = () => [...row.host.querySelectorAll("[data-shimmer]")].map((x) => x.textContent);
+  await vi.waitFor(async () => {
+    await settle();
+    expect(shimmers()).toContain("Editing index.html");
+  }, { timeout: 4000 });
+  expect(said()).not.toMatch(/\d|·/u);
 });

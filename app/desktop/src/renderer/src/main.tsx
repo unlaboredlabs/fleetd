@@ -26,7 +26,10 @@ window.fleetd.app.onNote((text) => void toast({ title: text, duration: 12_000, k
 applySeeThrough();
 // Scrollbars show while their list scrolls, as macOS's do (ui/lib/scrolling).
 followScrolling();
-if (window.fleetd.softwareCompositing) document.documentElement.dataset["compositing"] = "software";
+// Glass goes solid where Chromium composites without a GPU (ui/tokens.css), known only once its GPU process has started.
+void window.fleetd.softwareCompositing().then((software) => {
+  if (software) document.documentElement.dataset["compositing"] = "software";
+});
 // Before the first render, so the first paint is already in the right theme.
 applyTheme();
 // The window's own material (the translucent sidebar, menus, dialogs) follows the OS unless told the app's choice.
