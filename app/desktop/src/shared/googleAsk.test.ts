@@ -189,6 +189,7 @@ describe("what its card says", () => {
     expect(card("gmail_send", { ...MAIL, bcc: ["cy@example.com"] })).toEqual({ above: ["To ana@example.com", "Bcc cy@example.com"], title: { text: "Lunch" }, lines: [] });
     const reply = { thread_id: "19aa", to: ["ana@example.com"], body: "Yes" };
     expect(card("gmail_reply", reply, { about: { title: "Lunch", from: "Ana <ana@example.com>" } }).above[1]).toBe("Replies to Lunch from Ana <ana@example.com>");
+    expect(card("gmail_reply", reply, { account: "me@example.com", about: { title: "Lunch", from: "me@example.com" } }).above).toEqual(["To ana@example.com", "Replies to Lunch from me@example.com"]);
     expect(card("gmail_reply", reply, { about: { title: "" } }).above[1]).toBe("Replies to (no subject). Couldn't look up whom it's from");
     expect(card("gmail_reply", reply).above[1]).toBe("Couldn't look up which email");
   });
@@ -210,7 +211,7 @@ describe("what its card says", () => {
       title: { text: "Lunch" },
       lines: ["~~12:30–13:30~~ 18:30–19:30 Europe/London", "Dishoom", "With ana@example.com, bo@example.com", "Not changed. Google tells them."],
     });
-    // One end alone: the other stays where it is.
+    // Moving only the end keeps the start.
     expect(change({ end: "2026-02-03T14:00:00" }).lines[0]).toBe("~~12:30–13:30~~ 12:30–14:00 Europe/London");
     expect(change({ start: "2027-02-03T12:30:00", end: "2027-02-03T13:30:00" }).oldDay).toBe("Tue 3 Feb 2026");
     expect(change({ title: "Late lunch", location: "", guests: ["ana@example.com", "cy@example.com"] })).toMatchObject({
@@ -220,6 +221,26 @@ describe("what its card says", () => {
     });
     // Given as it is already: nothing is struck.
     expect(change({ title: "Lunch", location: "Dishoom", guests: [] })).toMatchObject({ above: [], title: { text: "Lunch" }, lines: ["12:30–13:30 Europe/London", "Dishoom", "Takes off ~~ana@example.com, bo@example.com~~ and anyone else"] });
+  });
+
+  it("moving only the start keeps the duration, even across midnight and on whole days", () => {
+    const timezone = "Europe/London";
+    expect(change({ start: "2026-02-03T10:30", timezone }, { ...about, start: "2026-02-03T10:00:00", end: "2026-02-03T11:00:00" }).lines[0]).toBe("~~10:00–11:00~~ 10:30–11:30 Europe/London");
+    const tokyo = "Asia/Tokyo";
+    expect(change({ start: "2026-02-03T23:30", timezone: tokyo }, { ...about, timezone: tokyo }).lines[0]).toBe("~~12:30–13:30~~ Tue 3 Feb 2026, 23:30 – Wed 4 Feb 2026, 00:30 Asia/Tokyo");
+    const days = { title: "Away", start: "2026-02-03", end: "2026-02-05" };
+    expect(card("calendar_update_event", { event_id: "e1", start: "2026-02-28" }, { about: days }).lines[0]).toBe("~~Tue 3 Feb 2026 – Wed 4 Feb 2026, all day~~ Sat 28 Feb 2026 – Sun 1 Mar 2026, all day");
+  });
+
+  it("counts elapsed time across a clock change, leaving out an end it can't know", () => {
+    const timezone = "Europe/London";
+    expect(change({ start: "2026-03-29T00:30", timezone }).lines[0]).toBe("~~12:30–13:30~~ 00:30–02:30 Europe/London");
+    expect(change({ start: "2026-02-03T10:30", timezone }, { ...about, start: "2026-03-29T00:30:00", end: "2026-03-29T02:30:00" }).lines[0]).toBe("~~00:30–02:30~~ 10:30–11:30 Europe/London");
+    // The local time occurs twice on this day.
+    expect(change({ start: "2026-10-25T01:30", timezone }).lines[0]).toContain("Starts Sun 25 Oct 2026, 01:30 Europe/London");
+    const handover = { ...about, start: "2027-10-31T01:30:00", end: "2027-10-31T02:30:00" };
+    expect(change({ start: "2027-10-29T10:00", timezone }, handover).lines[0]).toBe("~~Sun 31 Oct 2027, 01:30–02:30~~ Starts Fri 29 Oct 2027, 10:00 Europe/London");
+    expect(card("calendar_update_event", { event_id: "e1", start: "2026-02-03T10:30", timezone }, { about: { title: "Lunch" } }).lines[0]).toBe("Starts Tue 3 Feb 2026, 10:30 Europe/London");
   });
 
   it("a changed event nothing was found of says so", () => {
