@@ -5,7 +5,7 @@ fetch user agents and `home.html` to everyone else. `install.sh` is also at `/in
 (inline ones too), clips and posters from media.unlabored.net, pricing's plans from accounts.fleetd.dev, Pagefind's
 WebAssembly; a page that loads from anywhere else needs that origin added there. `home.html` is the landing page: a hero
 with the bot beside the headline and the install line, then the desktop and phone apps on a MacBook Pro and an iPhone Duo, what a software factory is (two sentences for a reader who
-doesn't know the term, then the loop shown with the app's own pieces in `factory/`, wired together, one under another below 1250 px), why it stays simple (the app in a small window closing its sidebar and panel), what fleetd is (two lines set big and a paragraph), then four
+doesn't know the term, then one request played from the asking to the answer in the app's own pieces), why it stays simple (the app in a small window closing its sidebar and panel), what fleetd is (two lines set big and a paragraph), then four
 short sections, each with its own clip or still of the app (`showcase-*`), and two last ones in words: the models
 agents run on, and self-hosted or fleetd cloud, linking to `pricing.html` (`/pricing`). The header's Sign in and Sign up
 go to the cloud's web app, app.fleetd.dev, at `/?sign-in` or `/?sign-up`: signed out, it goes straight on to that page of accounts.fleetd.dev (app/desktop/src/web,
@@ -130,19 +130,13 @@ fixture, `showcase-<still>-<theme>.jpg` at 2x with a `-small` twin at 1x, in `li
 |---|---|---|
 | `relay` | Agents message each other, in the open | storefront's chat: you ask for Apple Pay, its lead texts billing's lead and billing answers, each text one small centred "Message to/from" line (`showcase-relay`, "showcase still relay") |
 
-"What is a software factory?", under the hero, draws the loop with the app's own pieces: the request, three agents' rows,
-their pull requests (each in review with its checks running, then approved by three models with its checks passed),
-and the lead's word that they merged, back under the request. Each is cut out of the app at 2x on a transparent ground
-and wired together by the page's own script (the wires draw in, each piece rising as its wire reaches it, each agent
-turning done as its PR opens and each PR turning approved a moment later, once the loop is in view; reduced motion
-shows it whole, done and approved).
-`QA_SCALE=2 pnpm exec playwright test -c qa/playwright.config.ts --project=showcase -g "showcase still factory"` in
-`app/desktop` cuts them out of the `showcase-factory` fixture (the order's, with the PRs' times staggered and each one
-reviewed) as PNGs in the test's output, `<piece>-<theme>.png` (`ask`, `agent-<n>` at work, `agent-<n>-done` as its
-order's own view lists it once finished, `pr-<n>-review`, `pr-<n>-ready`, `done-wide` for the loop and `done` for one
-column); each becomes `factory/<piece>-<theme>.webp`, lossless (Pillow's
-`save(..., lossless=True, method=6)`), and the page sizes them at half their pixels. They're small and served from
-the Worker with the page, not R2.
+"What is a software factory?", under the hero, plays one request whole: what you ask, how the lead splits it, three
+agents' work open at the same time (a change to the code, a browser, an iPhone), the review's finding fixed, each pull
+request's checks passed and merged, and the lead's one answer. It is all HTML, CSS and SVG in `home.html`, drawn to the
+app's own colours and words and the showcase's sample data, so there is nothing to record; its one picture is the
+shop's shirt, `factory/linen.webp`. The markup as written is the end of the story, which is what reduced motion and no
+script show. The page's script plays how it got there as keyframes on one 15 s clock (`LOOP`), from the moment the
+agents' work is in view until the picture is out of it. Phones have a layout of their own, one column.
 
 "Others chase complexity. We chase simplicity.", after it, shows the app in a small window of its own
 (1024x640 points, a Mac's frame and traffic lights) as it closes its sidebar (⌘B), then its panel (⌥⌘B), with the app's
