@@ -10,7 +10,7 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node
 import { dirname, join } from "node:path";
 import type { MachineId, ProjectRef, ThreadRef } from "../../shared/contracts.ts";
 import { FOLDER_COPY_PIECE } from "../../shared/folder_copy.ts";
-import { sameRemote } from "../../shared/git_host.ts";
+import { otherAddresses, sameRemote } from "../../shared/git_host.ts";
 import { CAP_FOLDER_COPY, CAP_FOLDER_RESTORE, CAP_SESSION_COPY, CAP_SESSION_RESTORE } from "../../shared/node_link.ts";
 import { FOLDER_NOT_EMPTY, NOTHING_PUSHED, type RepoFacts } from "../../shared/sessions.ts";
 import { SESSION_COPY_PIECE } from "../../shared/session_copy.ts";
@@ -400,15 +400,9 @@ export async function prepareBotOnMachine(
     const clone = async (from: string, dest: string) => ({ dest, facts: await repoClone(hub, targetMachine, `move:${newUuid()}`, from, dest, true) });
     // Retry with a unique directory name in case an earlier attempt left a folder behind.
     const beside = (from: string) => clone(from, `${to}-${newUuid().slice(0, 6)}`);
-    const { dest, facts } = await clone(url, to)
-      .catch(() => beside(url))
-      .catch((error) => {
-        const other = repos.otherTransport(url);
-        if (!other) throw error;
-        return beside(other).catch(() => {
-          throw error;
-        });
-      });
+    let cloned = clone(url, to).catch(() => beside(url));
+    for (const other of otherAddresses(url)) cloned = cloned.catch((error) => beside(other).catch(() => Promise.reject(error)));
+    const { dest, facts } = await cloned;
     if (!(await codeIn(dest, facts)).checkedOut) throw new Error(NOTHING_PUSHED);
     return dest;
   };

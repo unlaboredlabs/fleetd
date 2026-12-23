@@ -463,8 +463,6 @@ test("local-only second repo: the bot waits for the machine that has it, and say
   expect(await k.say(bot, "hello")).toStartWith(`${why}, so your message waits and goes in once box-a is back.`);
 });
 
-/** A real git remote, whose default branch is master, and a bot of it whose moves clone it with the node's own code. A
- * machine in `older` is one from before `needsCommit` and `checkedOut`. */
 /** From now on git takes each address for the one it maps to, on every machine. */
 function rewrite(dir: string, to: Record<string, string>) {
   const config = join(dir, "gitconfig");
@@ -477,6 +475,8 @@ function rewrite(dir: string, to: Record<string, string>) {
   });
 }
 
+/** A real git remote, whose default branch is master, and a bot of it whose moves clone it with the node's own code. A
+ * machine in `older` is one from before `needsCommit` and `checkedOut`. */
 async function realRemote(...older: string[]) {
   const dir = mkdtempSync(join(tmpdir(), "lead-moves-"));
   ended.push(() => rmSync(dir, { recursive: true, force: true }));
@@ -789,6 +789,10 @@ test("a first URL made a shorthand before a backup on GitHub, and the machine dr
 describe.each([
   ["https://github.com/acme/other.git", "git@github.com:acme/other.git"],
   ["git@github.com:acme/other.git", "https://github.com/acme/other.git"],
+  ["https://alice@github.com/acme/other.git", "git@github.com:acme/other.git"],
+  ["https://git.cafe/acme/other.git", "git.cafe:acme/other.git"],
+  ["git@git.cafe:acme/other", "https://git.cafe/acme/other"],
+  ["https://origin.cursor.com/acme/other", "https://origin.cursor.com/git/acme/other"],
 ])("origin %s, which the bot's machine fetches as %s", (origin, used) => {
   test.each([
     ["the first", origin, used],
@@ -799,6 +803,7 @@ describe.each([
     k.git("-C", k.source, "remote", "set-url", "origin", origin);
     k.git("-C", k.source, "config", `url.${used}.insteadOf`, origin);
     expect((await inspect(k.source)).remote).toBe(used);
+    expect(sameRemote(origin, used)).toBe(true);
     await k.read();
     rewrite(k.dir, { [works]: `file://${k.dir}/other.git`, [fails]: `file://${k.dir}/missing.git` });
     expect(await k.moved()).toBe("new repo");

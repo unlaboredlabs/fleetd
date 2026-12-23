@@ -168,6 +168,16 @@ export function sameRemote(a: string, b: string): boolean {
   return key(a) === key(b);
 }
 
+/** The same repo's other addresses on a host fleetd knows, for a machine that can't use `url`: one may have only https, another only ssh. */
+export function otherAddresses(url: string): string[] {
+  const repo = repoOfKey(shortRemote(url).replace(/^[^/]*/, (host) => host.toLowerCase()));
+  if (!repo) return [];
+  const { id, key } = hostOf(repo);
+  const path = `${pathOf(repo)}${/\.git\/*$/.test(url.trim()) ? ".git" : ""}`;
+  const from = [`https://${key}/`, `git@${key}:`, ...(id === "gitcafe" ? [`${key}:`] : []), ...(id === "origin" ? [`https://${key}/git/`] : [])];
+  return from.map((start) => `${start}${path}`).filter((address) => address !== url);
+}
+
 /** Only for checkout discovery and paste. Token and PR parsing require the original address. */
 export const withoutHttpUsername = (url: string) => url.replace(/^(https?:\/\/)[A-Za-z0-9._-]+@/, "$1");
 

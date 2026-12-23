@@ -1,7 +1,7 @@
 // Repo rows: `repos`, one per repo of a project, with the node checkout holding its files (`checkout_*`) and the repo
 // and base its work lands on.
 import type { Database } from "bun:sqlite";
-import { cloneUrl, githubRemoteRepo, githubRepoOfKey } from "../../shared/git_host.ts";
+import { cloneUrl, githubRepoOfKey } from "../../shared/git_host.ts";
 import type { ProjectRef, ProjectRepo, RepoId, RepoName } from "../../shared/contracts.ts";
 import { scopeOf } from "../work/store.ts";
 import { nameFor } from "./names.ts";
@@ -120,13 +120,6 @@ export function cloneUrlOf(repo: { remoteUrl?: string; repoKey?: string }): stri
   const github = githubRepoOfKey(repo.repoKey);
   if (github) return `${cloneUrl(github)}.git`;
   return undefined;
-}
-
-/** The same GitHub repo over the other of https and ssh, for a machine that can use only one of them. */
-export function otherTransport(url: string): string | undefined {
-  const repo = githubRemoteRepo(url);
-  if (!repo) return undefined;
-  return url.startsWith("https://") ? `git@github.com:${repo}.git` : `${cloneUrl(repo)}.git`;
 }
 
 /**
