@@ -113,6 +113,25 @@ const textarea = (label: string): HTMLTextAreaElement => {
 
 const FILE = "# Style\n- Concise. State first.\n- No npm.\n- Never estimate time.\n";
 
+it("links a bot's memory source but leaves a setup rule from before the first bot unlinked", async () => {
+  const text = "- Agents run on Opus.\n- Concise. State first.\n";
+  await mount(text, undefined, {
+    user: {
+      scope: "user",
+      text,
+      chars: text.length,
+      cap: 4000,
+      notes: [
+        { text: "Agents run on Opus.", at: AT, projectRef: { machineId: "hosted", projectId: "workspace" }, messageId: "m11" },
+        { text: "Concise. State first.", at: AT, projectRef: project, messageId: "m12" },
+      ],
+    },
+  });
+  const row = (line: string) => button(`Edit “${line}”`).closest("li")!;
+  expect(row("Agents run on Opus.").querySelector("a, [aria-label*='in workspace']")).toBeNull();
+  expect(row("Concise. State first.").querySelector("a[aria-label$='in storefront']")?.getAttribute("href")).toContain("activity");
+});
+
 it("applies two quick deletes one after the other, so the second never puts the first back", async () => {
   const hub = await mount(FILE);
   act(() => {

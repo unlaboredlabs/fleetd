@@ -7,6 +7,7 @@
 // preview and the change alike; this file reads the state for it and writes what it says.
 import type { AiPick, MemoryChange, ProjectRef } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
+import { RUNNER_ID } from "../../shared/sandbox.ts";
 import { requireRole } from "../api/grants.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Caller, Registry } from "../api/registry.ts";
@@ -92,7 +93,7 @@ function stateOf(hub: Hub, { caller, r }: { caller?: Caller; r?: ProjectRef }): 
 }
 
 /** Writes the plan's memory, each line in Recent changes with its Undo, then does `after`: all of it or none. */
-function writeMemory(hub: Hub, plan: Pick<Plan, "texts" | "items">, by: { name: string; personId?: string }, after: () => void): void {
+function writeMemory(hub: Hub, plan: Pick<Plan, "texts" | "items" | "on">, by: { name: string; personId?: string }, after: () => void): void {
   const memory = Memory.of(hub);
   // Cores before topics: writing a topic also keeps its line in its core's index.
   const texts = [...plan.texts].sort((a, b) => Number(a.target.topic !== undefined) - Number(b.target.topic !== undefined));
@@ -116,15 +117,15 @@ function writeMemory(hub: Hub, plan: Pick<Plan, "texts" | "items">, by: { name: 
 }
 
 /** Each line of the plan as a change with its Undo, and `memory.changed` for each file. */
-function record(hub: Hub, plan: Pick<Plan, "texts" | "items">, by: { name: string; personId?: string }): void {
+function record(hub: Hub, plan: Pick<Plan, "texts" | "items" | "on">, by: { name: string; personId?: string }): void {
   const now = hub.clock.now();
-  // A personal line's change hangs on a bot in the store; a workspace with none yet lists it nowhere.
+  // Before the first bot, use the same reserved ref as cloud for personal changes. Undo takes it back unchanged.
   const anyBot = store(hub).projectsShown()[0];
+  const personal = anyBot ? { machineId: anyBot.machineId, projectId: anyBot.projectId } : { machineId: RUNNER_ID, projectId: "workspace" };
   for (const { target, item } of plan.items) {
-    const r = target.project ?? (anyBot && { machineId: anyBot.machineId, projectId: anyBot.projectId });
-    if (target.project && item.forgotten !== true) taught(hub.db, target.project, target.topic, item.text, by.personId, now);
-    if (r === undefined) continue;
-    const change: MemoryChange = { messageId: reserveMessageId(hub.db), projectRef: r, createdAt: isoMs(now), text: changeText(item), remembered: item };
+    // Turning off only restores lines. Their memory_lines rows still hold who taught them and when.
+    if (plan.on && target.project && item.forgotten !== true) taught(hub.db, target.project, target.topic, item.text, by.personId, now);
+    const change: MemoryChange = { messageId: reserveMessageId(hub.db), projectRef: target.project ?? personal, createdAt: isoMs(now), text: changeText(item), remembered: item };
     putMemoryChange(hub.db, change, now, target.person);
   }
   for (const x of plan.texts) changed(hub, x.target.project, x.target.topic, by.name);
