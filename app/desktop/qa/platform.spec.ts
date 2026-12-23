@@ -105,6 +105,21 @@ test("an HTML artifact runs its scripts with no network and no reach into the ap
   }
 });
 
+// Chromium says "no GPU" on every machine until its GPU process has started, moments after the first window is made
+// (src/main/compositing.ts). Under this harness it composites on SwiftShader, which it counts as a GPU.
+test("the first window's glass is solid only where Chromium composites without a GPU", async () => {
+  const { app, page, close } = await launch("typical");
+  try {
+    // Answers once the GPU process has looked.
+    await app.evaluate(({ app: electron }) => electron.getGPUInfo("complete"));
+    const status = await app.evaluate(({ app: electron }) => electron.getGPUFeatureStatus().gpu_compositing);
+    const software = !status.startsWith("enabled");
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset["compositing"] === "software"), { message: `gpu_compositing: ${status}` }).toBe(software);
+  } finally {
+    await close();
+  }
+});
+
 test("a chat draft's words come back after a reload and after a restart, and hold no update back", async () => {
   const CHAT = "#/project/devbox/dcffccea-c5a7-40a6-940d-7f70239ffa22";
   const words = "Half a thought, typed before the update";
