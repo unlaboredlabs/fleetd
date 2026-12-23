@@ -317,6 +317,9 @@ const shown = (s: ModelSetup): AiSetup => ({
 
 const COMPANY: Record<string, string> = { claude: "Claude", openai: "OpenAI", google: "Google" };
 
+/** "Claude, OpenAI and Google". */
+const listed = (names: readonly string[]): string => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
+
 /** What no longer matches the setup that is on, each in a short line. */
 function drift(hub: Hub, on: On): string[] {
   const s = on.setup;
@@ -325,9 +328,11 @@ function drift(hub: Hub, on: On): string[] {
   if (!same(l, leadPick(s))) out.push(`Leads now run on ${words(l)}`);
   if ("model" in a) out.push(`Agents are pinned to ${words(a)}`);
   const have = connectedCompanies(hub);
-  for (const c of s.companies) if (!have.includes(c)) out.push(`${COMPANY[c] ?? c} isn't connected`);
+  const gone = s.companies.filter((c) => !have.includes(c)).map((c) => COMPANY[c] ?? c);
+  if (gone.length > 0) out.push(`${listed(gone)} ${gone.length === 1 ? "isn't" : "aren't"} connected`);
   const { enabled } = modelsOn(hub, cachedServed(hub));
-  for (const m of setupModels(s)) if (have.includes(companyOf(m)) && !enabled.has(m)) out.push(`${shortName(m)} is switched off`);
+  const off = setupModels(s).filter((m) => have.includes(companyOf(m)) && !enabled.has(m)).map((m) => shortName(m));
+  if (off.length > 0) out.push(`${listed(off)} ${off.length === 1 ? "is" : "are"} switched off`);
   const without = homes(hub).filter((h) => !on.given.some((g) => sameTarget(g.target, h.target))).map((h) => h.name);
   if (without.length > 0) out.push(`${without.length > 2 ? `${without.length} bots don't` : `${without.join(" and ")} ${without.length === 1 ? "doesn't" : "don't"}`} have its rules yet`);
   return out;
@@ -355,7 +360,7 @@ function chosen(hub: Hub, id: string | null): ModelSetup | undefined {
     return undefined;
   }
   const found = fitting(hub).find((s) => s.id === id);
-  if (!found) throw new ToolError("invalid", "That setup doesn't fit the providers connected now.", "Pick one of ai_setups_get's setups.");
+  if (!found) throw new ToolError("invalid", "That setup doesn't fit the providers connected now.", `Look at ${AI_PAGE} again for the ones that do.`);
   return found;
 }
 

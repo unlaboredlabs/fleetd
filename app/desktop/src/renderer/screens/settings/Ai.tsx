@@ -6,7 +6,7 @@
 // Get started and the setup guide show the same rows (CompanyList). Under them Models: what leads and agents think with
 // (Models.tsx), and the models each company offers, switched on or off (AiModels.tsx).
 import { Check, MoreHorizontal } from "lucide-react";
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import type { ClaudeAccountRow, ClaudeAccountsGetOutput, ClaudeRunsOn, ClaudeSealedOn, ClaudeTest, KnownModelProvider, OpenaiStatusOutput, PersonModel, PersonRef, ProjectRef, UsageStatus } from "../../../shared/contracts";
 import { endpointShown, endpointToSave } from "../../../shared/claudeEndpoint";
 import { useData, useDataLayer, useHub, useToolQuery } from "../../src/data/react";
@@ -26,6 +26,7 @@ import { GroupNote, Notice, PageHead, SettingsList, SettingsListRow, SettingsSec
 import { WorkspaceModels } from "./Models";
 import { AiModels } from "./AiModels";
 import { Setups } from "./Setups";
+import { useRowsStay, useSetupsWait } from "./setupsRead";
 import { TailnetHint, useTailnet } from "./Tailscale";
 import a from "./ai.module.css";
 import s from "./settings.module.css";
@@ -109,8 +110,22 @@ export function AiPage() {
   const live = useLive();
   const chips = useData((state) => state.features.includes("ai_chips"));
   const setups = useData((state) => state.features.includes("ai_setups"));
+  const waiting = useSetupsWait();
+  const page = useRef<HTMLDivElement>(null);
+  useRowsStay(page);
+  if (waiting)
+    return (
+      <div className={s.scroll} data-screen="settings.ai">
+        <div className={s.column}>
+          <PageHead title="AI & models" />
+          <SettingsSection>
+            <GroupNote>Loading…</GroupNote>
+          </SettingsSection>
+        </div>
+      </div>
+    );
   return (
-    <div className={s.scroll} data-screen="settings.ai">
+    <div className={s.scroll} data-screen="settings.ai" ref={page}>
       <div className={s.column}>
         <PageHead title="AI & models" />
         {live && setups ? <Setups /> : null}
@@ -398,7 +413,7 @@ function useSealKey(account: "gemini" | "openai" | "xai", read: "antigravity_sta
       (out) => (out.ok ? null : "problem" in out ? String(out.problem) : errorText(new CallError(out.error))),
       (e: unknown) => errorText(e),
     );
-    if (failed === null) refetch([read, "model_accounts_get", "setup_list", "ai_models_get", "ai_picks_get"]);
+    if (failed === null) refetch([read, "model_accounts_get", "setup_list", "ai_models_get", "ai_picks_get", "ai_chip_catalog"]);
     return failed;
   };
 }
@@ -783,7 +798,7 @@ function GoogleRow({ planLater }: { planLater: ((company: Company) => void) | un
                 title: "Remove the workspace's Gemini API key?",
                 description: "Every machine deletes it. From their next start, agents on Google run on a person's or the machine's Google sign-in.",
                 action: "Remove",
-                onRemove: () => hubCall("gemini_key_remove", {}).then(() => (row.setTried(undefined), refetch(["antigravity_status", "model_accounts_get", "setup_list", "ai_models_get", "ai_picks_get"]))),
+                onRemove: () => hubCall("gemini_key_remove", {}).then(() => (row.setTried(undefined), refetch(["antigravity_status", "model_accounts_get", "setup_list", "ai_models_get", "ai_picks_get", "ai_chip_catalog"]))),
               }),
           },
         ]
@@ -890,7 +905,7 @@ function ProviderRow({ provider, status, plan, planLater, models }: {
                 title: `Remove the workspace's ${provider === "xai" ? "xAI" : "OpenAI"} API key?`,
                 description: provider === "xai" ? "Each machine forgets it. Grok Build agents will need a Grok subscription or a new key." : "Each machine forgets it. Agents on OpenAI run on their person's ChatGPT sign-in from their next start.",
                 action: "Remove",
-                onRemove: () => hubCall(`${provider}_key_remove`, {}).then(() => (row.setTried(undefined), refetch([`${provider}_status`, "model_accounts_get", "setup_list", "ai_models_get", "ai_picks_get"]))),
+                onRemove: () => hubCall(`${provider}_key_remove`, {}).then(() => (row.setTried(undefined), refetch([`${provider}_status`, "model_accounts_get", "setup_list", "ai_models_get", "ai_picks_get", "ai_chip_catalog"]))),
               }),
           },
         ]

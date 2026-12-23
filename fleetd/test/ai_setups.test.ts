@@ -311,6 +311,22 @@ test("a provider disconnected later shows as what no longer matches, and the set
   await t.set(null);
 });
 
+test("with every provider disconnected the setup that is on says so in one line and can still be turned off", async () => {
+  const t = hub(["claude", "openai", "google"]);
+  t.hub.db.conn.run(`INSERT OR IGNORE INTO machines (machine_id, data) VALUES ('${PROJECT.machineId}', '{}')`);
+  executors(t.hub).rememberRunner(PROJECT.machineId, { runner: "claude", login: "logged_out", supported: "test", versionOk: true, conformanceOk: true });
+  await t.set("claude-openai-google");
+  const accounts = new ClaudeAccountStore(t.hub.db);
+  accounts.removeHubApi();
+  accounts.removeOpenaiKey();
+  accounts.removeGeminiKey();
+  const out = await t.get();
+  expect(out.setups).toEqual([]);
+  expect(out.on?.drift).toEqual(["Claude, OpenAI and Google aren't connected"]);
+  await t.set(null);
+  expect((await t.get()).on).toBeUndefined();
+});
+
 test("a memory with no room says which, and nothing changes", async () => {
   const t = hub(["claude"], "two");
   t.memory.set(SHOP, `- ${"x".repeat(t.memory.cap(SHOP) - 10)}\n`);
