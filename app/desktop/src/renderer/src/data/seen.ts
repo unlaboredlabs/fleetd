@@ -1,6 +1,6 @@
 // What the person last looked at in each project's chat: the newest message seq it showed. The sidebar sets a
-// project bold while its chat has a newer one. It is this app's own memory, not the hub's, so it lives in
-// localStorage, kept across launches.
+// project bold while its chat has a newer one. This app keeps it in localStorage, across launches, and meets the hub's
+// own marks, which your other devices share, in the sidebar (screens/shell/reads.ts).
 import { useSyncExternalStore } from "react";
 
 export type Seen = Readonly<Record<string, number>>;
@@ -48,3 +48,8 @@ export const useSeen = (): Seen => useSyncExternalStore(subscribe, current);
 
 /** The seq last seen in one project's chat, read once (the chat reads it as it opens, before it is marked seen). */
 export const seenOf = (key: string): number | undefined => current()[key];
+
+/** Forgets what is held in memory: the marks are read from storage again (tests). */
+export const resetSeen = (): void => {
+  seen = undefined;
+};

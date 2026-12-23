@@ -17,10 +17,11 @@ export const PROJECT_TOOLS = {
 export const isArchived = (p: Pick<ProjectSummary, "archivedAt">): boolean => p.archivedAt !== undefined;
 
 /**
- * The sidebar's rows: archived ones left out, the rest in the order they came. The sidebar's order (shell/pins.ts:
- * your pins, then by activity) goes over this.
+ * The sidebar's rows: archived ones left out unless a card in one waits on you (`waits`), the rest in the order they
+ * came. The sidebar's order (shell/pins.ts: your pins, then by activity) goes over this.
  */
-export const sidebarOrder = <R extends { readonly project: ProjectSummary }>(rows: ReadonlyArray<R>): R[] => rows.filter((r) => !isArchived(r.project));
+export const sidebarOrder = <R extends { readonly project: ProjectSummary }>(rows: ReadonlyArray<R>, waits: (row: R) => boolean = () => false): R[] =>
+  rows.filter((r) => !isArchived(r.project) || waits(r));
 
 /** As the hub takes a project's name: 1 to 80 characters on one line. */
 export const NAME_MAX = 80;

@@ -197,6 +197,8 @@ export const effectsOf = (event: HubEvent, machines: Readonly<Record<string, unk
   if (type === "chat.message_pins") out.push(forProject("chat_message_pins"));
   // You changed your sections of chats on another device: the same.
   if (type === "chat.sections") out.push({ tool: "chat_sections_get" });
+  // You read a chat on another device: its row and the icon's number follow.
+  if (type === "chat.reads") out.push({ tool: "chat_reads_get" });
   // A device paired: Your devices shows it, and Pair a phone notices it.
   if (type === "key.paired") out.push({ tool: "people_list" });
   // A session started, changed hands, ended or its recording landed: the Sessions view's list reads it again. A
