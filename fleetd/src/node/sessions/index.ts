@@ -51,7 +51,7 @@ import { CHECK_PID_FILE, readPrePush, recordedCheck, WRITER_ENV } from "../runne
 import { keepsOpen } from "../runner/kept.ts";
 import { reapLeaked, sweepVm } from "../place/left_vm.ts";
 import { hostDir, isRunner, pick, placeAt, runnerProvider, sweep } from "../place/index.ts";
-import { boxEnd, boxPlaces, BoxNotReady, boxReadyToPush, checkpoint, hasBox, HostedDown, readRecord, setOnTranscript } from "../place/hosted.ts";
+import { boxEnd, boxPlaces, BoxNotReady, boxPushedHead, boxReadyToPush, checkpoint, hasBox, HostedDown, readRecord, setOnTranscript } from "../place/hosted.ts";
 import { type HostedStep, startStep, stepNow, stepped, stepWords, watchSteps } from "../place/hosted_steps.ts";
 import { NAMES } from "../../shared/sandbox.ts";
 import { PROVIDERS, type ProviderId } from "../../sandbox/providers/index.ts";
@@ -127,13 +127,16 @@ import {
   type ThreadMessage,
   type FailureClass,
 } from "./types.ts";
-import { isGithubToken } from "../repos/github.ts";
+import { GIT_TOKEN_ENV, isGithubToken, isGitToken } from "../repos/github.ts";
 
 /** The order's GH_TOKEN (hub/github_app/sessions.ts) when it is one GitHub takes, not a placeholder: what the node's
  * own fetches and pushes for the order's sessions go with, so a joined machine needs no GitHub login of its own. */
 function orderGithubToken(home: string, projectId: string, orderId: string): string | undefined {
   const token = orderVar(home, projectId, orderId, "GH_TOKEN");
-  return isGithubToken(token) ? token : undefined;
+  if (isGithubToken(token)) return token;
+  // An order on GitCafe or Origin holds that host's token instead (shared/git_login.ts).
+  const other = orderVar(home, projectId, orderId, GIT_TOKEN_ENV);
+  return isGitToken(other) ? other : undefined;
 }
 
 const SNAPSHOT_WINDOW = 200;
@@ -968,6 +971,10 @@ export class SessionService {
     return peerSession(pid, roots);
   }
 
+  gitTools(sessionId: string) {
+    return this.store.session(sessionId)?.local.gitTools;
+  }
+
   /** The tools a session's launch keeps it to (a review's screen check's four), from its own record: undefined for a
    * session kept to nothing. What the node's socket offers and answers it by (lead/channel.ts `keptOut`). */
   only(sessionId: string): readonly string[] | undefined {
@@ -1493,6 +1500,14 @@ export class SessionService {
       }
       case "changes": {
         const row = this.#session(c.sessionId);
+        if (call.pushed) {
+          const { workspaceRoot, cwd, branch } = row.local;
+          if (!branch || row.local.superseded) return { kind: "changes", paths: [] };
+          const pushed = row.local.hosted || hasBox(c.sessionId)
+            ? await boxPushedHead(c.sessionId, branch)
+            : await worktree.pushedHead(workspaceRoot, cwd, branch);
+          return { kind: "changes", paths: [], ...(pushed ? { pushed } : {}) };
+        }
         const live = existsSync(row.local.cwd);
         const dir = live ? row.local.cwd : row.local.workspaceRoot;
         const head = live ? "HEAD" : row.local.pushedHead;
@@ -1947,7 +1962,7 @@ export class SessionService {
     const head =
       !offline && ws.type === "detached" && ws.pr
         ? Promise.resolve(ws.head ? worktree.knownCommit(root, ws.head) : undefined)
-            .then((known) => known ?? worktree.prHead(root, ws.pr!, githubToken))
+            .then((known) => known ?? worktree.prHead(root, ws.pr!, githubToken, ws.head))
             .catch((error: Error) => {
               console.warn(`${nowIso()} WARN worktree at the base, not ${ws.pr}'s head {"sessionId":"${id}","error":${JSON.stringify(error.message)}}`);
               return undefined;
@@ -2056,6 +2071,7 @@ export class SessionService {
         started: false,
         allowedTools: launch.allowedTools ?? [],
         disallowedTools: launch.disallowedTools ?? [],
+        ...(launch.gitTools ? { gitTools: launch.gitTools } : {}),
         ...(launch.allowedOnly ? { allowedOnly: true } : {}),
         ...(launch.asking?.length ? { asking: launch.asking } : {}),
         role: launch.role ?? "plain",

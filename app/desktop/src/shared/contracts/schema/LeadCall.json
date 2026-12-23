@@ -1985,6 +1985,19 @@
           "type": "object"
         },
         {
+          "$ref": "#/$defs/PullRequestCall",
+          "properties": {
+            "op": {
+              "const": "pull_request",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
           "$ref": "#/$defs/HelperStartCall",
           "properties": {
             "op": {
@@ -5031,6 +5044,69 @@
         "url"
       ],
       "type": "object"
+    },
+    "PullRequestCall": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "open",
+            "edit",
+            "comment",
+            "view",
+            "log"
+          ]
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500,
+          "description": "The PR URL for every action except open."
+        },
+        "branch": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "description": "For open, your checked-out branch, already pushed."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "body": {
+          "type": "string",
+          "maxLength": 65536,
+          "description": "PR description or comment text."
+        },
+        "base": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "description": "Base branch. Defaults to the repo's default branch on open."
+        },
+        "draft": {
+          "type": "boolean",
+          "description": "True for draft, false for ready."
+        },
+        "replyTo": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "For comment, a reply id from view. Leave out for a PR comment."
+        },
+        "job": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "description": "For log, the job value of a failed check from view."
+        }
+      }
     },
     "HelperStartCall": {
       "description": "`helper_start`: a writer starts a helper, a read task on Haiku in its order that looks into `question` and edits\nnothing; its answer reaches the writer as a message from it (tasks/helpers.ts). Only while the bot's cheap helpers are on.",

@@ -4,6 +4,7 @@
 //
 // The seam: `tasks(hub)` is `hub.area("tasks")`; the train spawns its reviewers through `spawn`, `message` and
 // `cancel`, with a caller `{ projectRef, by }`.
+import { gitTools } from "../../shared/git_agent.ts";
 import type {
   Effort,
   HubEvent,
@@ -556,11 +557,13 @@ export class Tasks {
     const set = prompts(this.hub.db).current(r);
     const memory = Memory.of(this.hub).injected(r, false, youForTask(this.hub.db, task.workstreamId));
     // A check on screens reads its order's steps, hidden ones too, and nothing else of it: no brief.
+    const git = gitTools(this.reposOf(r), task);
     const rendered = task.screens
       ? { first: `${task.prompt}\n\n${stepsPart(proofSteps(this.hub, task.workstreamId))}`, system: memory.text }
       : renderTaskPrompt(set, {
           task,
           projectTitle: project.title,
+          ...(git ? { git } : {}),
           ...(brief ? { brief, doneWhen: this.ports.doneWhenText(brief) } : {}),
           decisions: brief ? this.ports.decisionsCited(r, briefText(brief)) : [],
           ...(branch !== undefined ? { branch } : {}),
@@ -587,6 +590,7 @@ export class Tasks {
       projectRef: r,
       ...(steer ? { steer } : {}),
       ...(task.repoId !== undefined ? { repoId: task.repoId } : {}),
+      ...(git ? { gitTools: git } : {}),
       prompt,
       ...(rendered.system !== "" ? { systemPrompt: rendered.system } : {}),
       profile: task.profile ?? "high",
@@ -3162,7 +3166,7 @@ export class Tasks {
     await Promise.all(
       TaskRecords.runningOn(this.db, machine).map(async (task) => {
         const thread = task.threadRef;
-        if (!thread || thread.machineId !== machine) return;
+        if (!thread || thread.machineId !== machine || gitTools(this.reposOf(task.projectRef), task)) return;
         try {
           await this.ports.sendBrief(thread, text, requestId(task, [part, at]));
         } catch (error) {

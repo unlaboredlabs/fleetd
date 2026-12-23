@@ -101,6 +101,7 @@ export const BOT_TABLES = [
   "train_watches",
   "order_env",
   "github_order_tokens",
+  "host_order_tokens",
   "mcp_servers",
   "mcp_oauth",
   "mcp_secret_forgets",

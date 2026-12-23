@@ -6,7 +6,7 @@ import type { SessionCall, SessionOutput } from "../../shared/sessions.ts";
 import type { NodeBoxKey } from "../identity.ts";
 import { Masker } from "../mask.ts";
 import { inspect } from "../repos/index.ts";
-import { isGithubToken } from "../repos/github.ts";
+import { isGitToken } from "../repos/github.ts";
 import { readConfig } from "../config.ts";
 import { adopt } from "../secrets/adopt.ts";
 import { exportable, HARNESS_AUTH_VARS, projectSecrets, projectVars } from "../secrets/env.ts";
@@ -144,7 +144,8 @@ function asInvalid<T>(fn: () => T): T {
   }
 }
 
-/** The workspace's GitHub token a `repo_clone` carries, opened; undefined only when it carries none. */
+/** The workspace's token a `repo_clone` carries for the repo's host (GitHub's, or an installation token of GitCafe or
+ * Origin), opened; undefined only when it carries none. */
 function cloneToken(sealed: string | undefined, boxKey: NodeBoxKey | undefined): string | undefined {
   if (sealed === undefined) return undefined;
   let token: string;
@@ -153,7 +154,7 @@ function cloneToken(sealed: string | undefined, boxKey: NodeBoxKey | undefined):
   } catch {
     throw invalid("This machine couldn't open the workspace's GitHub token. Update fleetd, relink this machine and retry.");
   }
-  if (!isGithubToken(token)) throw invalid("This machine didn't recognize the GitHub App token. Update fleetd on this machine and retry.");
+  if (!isGitToken(token)) throw invalid("This machine didn't recognize the GitHub App token. Update fleetd on this machine and retry.");
   return token;
 }
 

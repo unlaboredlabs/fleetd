@@ -59,12 +59,12 @@ test("repo and PR parsing rejects ambiguous hosts and paths before normalization
   expect(parsePrUrl("https://origin.cursor.com/a/b/pull/1")).toBeUndefined();
 });
 
-test("the train, waits and project add still take only GitHub", () => {
+test("waits also accept PR pages on other hosts, while the GitHub readers stay scoped", () => {
   for (const repo of ["git.cafe/acme/shop", "origin.cursor.com/acme/shop"]) {
     for (const input of [repo, cloneUrl(repo), prUrl(repo, 7), `git@${repo.replace("/", ":")}.git`]) {
       expect(githubRepo(input)).toBeUndefined();
       expect(addSource(input)).toBeUndefined();
-      expect(targetOf(input)).toBeUndefined();
+      expect(targetOf(input)).toEqual(input === prUrl(repo, 7) ? { kind: "pr", repo, number: 7 } : undefined);
       expect(trainPr(input)).toBeUndefined();
       expect(githubPrLink(input)).toBeUndefined();
     }

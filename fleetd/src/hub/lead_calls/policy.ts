@@ -20,6 +20,7 @@ export const WORKER_OPS: readonly string[] = [
   "decisions_search",
   "review_read",
   "wait_ci",
+  "pull_request",
   "chat_file",
   "artifact_publish",
   "artifact_read",
@@ -124,6 +125,9 @@ export function check(agent: CallerAgent, op: string): void {
           "brief_read reads a task's own brief, and this call comes from no task.",
           "A lead reads its workstreams' briefs in its state block.",
         );
+      }
+      if (op === "pull_request") {
+        throw new ToolError("forbidden", "Only an agent in an order can use pull_request.", "Have the order's writer handle its PR.");
       }
       if (op === "wait_ci") {
         throw new ToolError(
