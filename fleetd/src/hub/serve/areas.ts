@@ -9,6 +9,7 @@ import { register as r4 } from "../automations/tools.ts";
 import { register as r5 } from "../browser/tools.ts";
 import { register as r6 } from "../chat/tools.ts";
 import { register as r7 } from "../chat_pins/tools.ts";
+import { register as rReads } from "../chat_reads/tools.ts";
 import { register as r8 } from "../checklist/tools.ts";
 import { register as r9 } from "../claude_accounts/tools.ts";
 import { register as r9g } from "../claude_accounts/gemini.ts";
@@ -71,6 +72,7 @@ export function registerAll(tools: Registry): void {
   r5(tools); // hub/browser
   r6(tools); // hub/chat
   r7(tools); // hub/chat_pins
+  rReads(tools); // hub/chat_reads
   r8(tools); // hub/checklist
   r9(tools); // hub/claude_accounts
   r9g(tools); // hub/claude_accounts: the team's Gemini key

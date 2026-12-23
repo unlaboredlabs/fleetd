@@ -7,12 +7,14 @@
 // than half of a person's phones that way. Each failure is logged once an hour at most.
 import type { Database } from "bun:sqlite";
 import type {
+  AgentKeyInfo,
   ChatMessage,
   HubEvent,
   HumanRequest,
   PersonId,
   PersonRef,
   ProjectRef,
+  PushChats,
   PushDevice,
   PushNotify,
   PushPlatform,
@@ -44,12 +46,15 @@ import {
   payloadJson,
   type PushSwitch,
   readNotify,
+  refusesBadge,
+  type RelayBadge,
   type RelayPush,
   relayRequest,
   type RelaySetting,
   sendable,
   takes,
 } from "./payload.ts";
+import { iconNumbers, keptChats, readChats } from "./unseen.ts";
 
 export {
   approvalNotice,
@@ -77,6 +82,9 @@ const SENT_MEMORY = 500;
 /** How long a failure logged stays quiet. */
 const WARN_EVERY_MS = 60 * 60 * 1000;
 const RELAY_TIMEOUT_MS = 15_000;
+const NUMBER_WAIT_MS = 3000;
+/** How long a relay that takes no numbers on their own is left alone. */
+const NO_NUMBERS_FOR_MS = 60 * 60 * 1000;
 /** Maximum concurrent HTTP requests from one `step()` to the push relay. */
 const PUSH_CONCURRENCY = 32;
 /** How many of the latest lead and people's messages a question may still wait in (matches `chat/index.ts`). */
@@ -113,6 +121,8 @@ export type NewDevice = {
   name: string;
   /** Its notification switches; absent keeps the ones it had (every one on for a new device). */
   notify?: PushNotify | undefined;
+  /** What it muted and marked unread by hand; absent, its app is from before the read marks. */
+  chats?: PushChats | undefined;
 };
 
 /** Saves a device, or updates the one with that token (moving it to `person`). */
@@ -120,11 +130,11 @@ export function register(c: Database, d: NewDevice, atMs: number): PushDevice {
   const had = c.query<{ notify: string | null }, [string]>("SELECT notify FROM push_devices WHERE token = ?").get(d.token);
   const notify = keptNotify(readNotify(had?.notify ?? null), d.notify);
   c.query(
-    `INSERT INTO push_devices (device_id, person_id, key_id, platform, token, public_key, name, created_ms, notify)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO push_devices (device_id, person_id, key_id, platform, token, public_key, name, created_ms, notify, chats)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (token) DO UPDATE SET person_id = excluded.person_id, key_id = excluded.key_id,
-       platform = excluded.platform, public_key = excluded.public_key, name = excluded.name, notify = excluded.notify`,
-  ).run(newId(), d.person, d.keyId, d.platform, d.token, B64(d.publicKey), d.name, atMs, notify);
+       platform = excluded.platform, public_key = excluded.public_key, name = excluded.name, notify = excluded.notify, chats = excluded.chats`,
+  ).run(newId(), d.person, d.keyId, d.platform, d.token, B64(d.publicKey), d.name, atMs, notify, keptChats(d.chats));
   return readDevice(c.query<DeviceRow, [string]>(`SELECT ${COLUMNS} FROM push_devices WHERE token = ?`).get(d.token) as DeviceRow);
 }
 
@@ -175,14 +185,25 @@ export function setRelay(c: Database, r: RelaySetting | undefined): void {
 /** A device a notification goes to. */
 export type Target = { deviceId: string; platform: PushPlatform; token: string; publicKey: Uint8Array };
 
-type StoredTarget = Target & { notify: PushNotify };
+type StoredTarget = Target & {
+  person: PersonId;
+  notify: PushNotify;
+  /** Its number is counted by the apps' rule (unseen.ts); absent: `badges`, for an older app. */
+  icon?: { key: AgentKeyInfo; chats: PushChats };
+};
 
 function targetsMany(c: Database, people: readonly PersonId[]): Map<PersonId, StoredTarget[]> {
   const out = new Map<PersonId, StoredTarget[]>();
   if (people.length === 0) return out;
   const rows = c
-    .query<{ person_id: string; device_id: string; platform: string; token: string; public_key: string; notify: string | null }, [string]>(
-      `SELECT d.person_id, d.device_id, d.platform, d.token, d.public_key, d.notify FROM push_devices d
+    .query<
+      KeyRow & { person_id: string; device_id: string; platform: string; token: string; public_key: string; notify: string | null; chats: string | null },
+      [string]
+    >(
+      `SELECT d.person_id, d.device_id, d.platform, d.token, d.public_key, d.notify, d.chats,
+         k.key_id, k.name, k.kind, k.prefix, k.grants, k.created_ms, k.last_used_ms, k.revoked_ms,
+         p.name AS person_name, p.role AS person_role, 0 AS person_removed
+       FROM push_devices d
        JOIN people p ON p.person_id = d.person_id AND p.removed_ms IS NULL
        JOIN agent_keys k ON k.key_id = d.key_id AND k.revoked_ms IS NULL
        WHERE d.person_id IN (SELECT value FROM json_each(?))
@@ -192,12 +213,15 @@ function targetsMany(c: Database, people: readonly PersonId[]): Map<PersonId, St
   for (const r of rows) {
     const key = Buffer.from(r.public_key, "base64");
     if (key.length !== 32) continue;
+    const chats = readChats(r.chats);
     const item: StoredTarget = {
+      person: r.person_id,
       deviceId: r.device_id,
       platform: r.platform === "android" ? "android" : "ios",
       token: r.token,
       publicKey: new Uint8Array(key),
       notify: readNotify(r.notify),
+      ...(chats === undefined ? {} : { icon: { key: info(r), chats } }),
     };
     const list = out.get(r.person_id);
     if (list) list.push(item);
@@ -298,9 +322,9 @@ function lastHumanWriterOf(c: Database, r: ProjectRef): PersonId | null {
 }
 
 /**
- * The app icon's badge for each person in `peopleIds`, computed in one shared pass: each open request for them, and
- * each chat waiting on them with none of theirs open. A chat waiting on no one in particular counts for its project's
- * `recipients`.
+ * The app icon's badge for each person in `peopleIds` whose app is from before the read marks, computed in one shared
+ * pass: each open request for them, and each chat waiting on them with none of theirs open. A chat waiting on no one in
+ * particular counts for its project's `recipients`.
  */
 function badges(hub: Hub, peopleIds: readonly PersonId[]): Map<PersonId, number> {
   const counts = new Map<PersonId, number>();
@@ -496,11 +520,34 @@ function badges(hub: Hub, peopleIds: readonly PersonId[]): Map<PersonId, number>
 }
 
 /**
- * The app icon's badge for `person`: each open request for them, and each chat waiting on them with none of theirs
- * open. A chat waiting on no one in particular counts for its project's `recipients`.
+ * The app icon's badge for `person` on an app from before the read marks (a newer one's is unseen.ts's): each open
+ * request for them, and each chat waiting on them with none of theirs open. A chat waiting on no one in particular counts for its project's `recipients`.
  */
 export function badge(hub: Hub, person: PersonId): number {
   return badges(hub, [person]).get(person) ?? 0;
+}
+
+/** The number each phone was last given, by device: what a push carried, or what its app was answered. */
+export const shownNumbers = (hub: Hub): Map<string, number> => hub.area("push_numbers", () => new Map<string, number>());
+
+/** The number of each phone in `devices` counted by the apps' rule. */
+function numbersOf(hub: Hub, devices: readonly StoredTarget[]): Map<string, number> {
+  const phones = devices.flatMap((d) => (d.icon ? [{ deviceId: d.deviceId, person: d.person, ...d.icon }] : []));
+  const numbers = iconNumbers(hub, phones);
+  return new Map(phones.map((p, i) => [p.deviceId, numbers[i]!]));
+}
+
+/**
+ * The number for the app that holds `key`, by the apps' rule. What it muted and marked unread is kept for its phone, so
+ * the pushes to come count the same.
+ */
+export function numberFor(hub: Hub, person: PersonId, key: AgentKeyInfo, chats: PushChats): number {
+  const number = iconNumbers(hub, [{ person, key, chats }])[0]!;
+  const phones = hub.db.conn
+    .query<{ device_id: string }, [string | null, string, string]>("UPDATE push_devices SET chats = ? WHERE key_id = ? AND person_id = ? RETURNING device_id")
+    .all(keptChats(chats), key.keyId, person);
+  for (const { device_id } of phones) shownNumbers(hub).set(device_id, number);
+  return number;
 }
 
 /** `person` while still on the hub, else who an event about `project` is for (`recipients`). */
@@ -697,8 +744,8 @@ export function recipients(c: Database, project: ProjectRef | undefined): Person
   return on ? [on.person_id] : [];
 }
 
-/** Posts one sealed notification to the relay, with its key when it has one. */
-export async function post(relayUrl: string, key: string | undefined, push: RelayPush): Promise<Outcome> {
+/** Posts one sealed notification, or only an icon's number, to the relay, with its key when it has one. */
+export async function post(relayUrl: string, key: string | undefined, push: RelayPush | RelayBadge): Promise<Outcome> {
   const { url, init } = relayRequest(relayUrl, key, push);
   const waits = [...RECONNECT_MS];
   let answer: Response;
@@ -731,8 +778,17 @@ export class Follow {
   /** Opened relay key cached per (hub, sealed ciphertext) to avoid X25519 open per page. */
   private keyCache: { hub: Hub; sealed: string; plain: string } | undefined;
 
-  /** `defaultRelay`: where pushes go when no relay is set; a fake one in tests. */
-  constructor(readonly defaultRelay = DEFAULT_RELAY) {}
+  /** Until when no number goes on its own: the relay answered that it takes only notifications. */
+  noNumbersUntilMs = 0;
+
+  /**
+   * `defaultRelay`: where pushes go when no relay is set; a fake one in tests. `numberWaitMs`: how long a phone's number
+   * waits before it goes on its own, so chats read one after another are one push.
+   */
+  constructor(
+    readonly defaultRelay = DEFAULT_RELAY,
+    readonly numberWaitMs = NUMBER_WAIT_MS,
+  ) {}
 
   /** False when `id` was sent already; remembers it otherwise. */
   first(id: string): boolean {
@@ -789,6 +845,28 @@ function limiter(max: number) {
   };
 }
 
+/** Where pushes go now, with the relay's key opened; undefined when they are off, or its setting can't be used (logged). */
+function openRelay(hub: Hub, follow: Follow): { url: string; key: string | undefined } | undefined {
+  const r = relay(hub.db.conn, follow.defaultRelay);
+  if (!r) return undefined;
+  const sendableKey = sendable(r);
+  if ("error" in sendableKey) {
+    follow.warnOnce(sendableKey.error, hub.clock.now());
+    return undefined;
+  }
+  if (sendableKey.key === undefined) return { url: r.url, key: undefined };
+  const key = follow.openRelayKey(hub, sendableKey.key);
+  if (key === undefined) {
+    follow.warnOnce(
+      "the push relay's key can't be opened with this workspace's box key: set it again with " +
+        "`fleetd push-relay set <url> --relay-key-file <path>`",
+      hub.clock.now(),
+    );
+    return undefined;
+  }
+  return { url: r.url, key };
+}
+
 /**
  * Sends the notifications of the events after `cursor`: the cursor to resume from, whether more are ready, and what
  * each push came to, by device.
@@ -801,25 +879,8 @@ export async function step(
   const page = events(hub).page(cursor);
   const outcomes: [string, Outcome][] = [];
   const done = { cursor: page.cursor, more: page.more, outcomes };
-  const r = relay(hub.db.conn, follow.defaultRelay);
-  if (!r) return done;
-  const sendableKey = sendable(r);
-  if ("error" in sendableKey) {
-    follow.warnOnce(sendableKey.error, hub.clock.now());
-    return done;
-  }
-  let key: string | undefined;
-  if (sendableKey.key !== undefined) {
-    key = follow.openRelayKey(hub, sendableKey.key);
-    if (key === undefined) {
-      follow.warnOnce(
-        "the push relay's key can't be opened with this workspace's box key: set it again with " +
-          "`fleetd push-relay set <url> --relay-key-file <path>`",
-        hub.clock.now(),
-      );
-      return done;
-    }
-  }
+  const to = openRelay(hub, follow);
+  if (!to) return done;
   if (page.events.length === 0) return done;
 
   // Build notices for pushable events only; read quiet policy at most once per step.
@@ -846,18 +907,23 @@ export async function step(
       allPeople.push(person);
     }
   }
-  let badgeMap: Map<PersonId, number> | undefined;
+  const devicesByPerson = targetsMany(hub.db.conn, allPeople);
+  const devices = [...devicesByPerson.values()].flat();
+  /** Each phone's number: by the apps' rule, or for an older app its person's as it was. */
+  const numbers = new Map<string, number>();
   try {
-    badgeMap = badges(hub, allPeople);
+    const older = badges(hub, [...new Set(devices.flatMap((d) => (d.icon ? [] : [d.person])))]);
+    for (const d of devices) if (!d.icon) numbers.set(d.deviceId, older.get(d.person) ?? 0);
+    for (const [deviceId, n] of numbersOf(hub, devices)) numbers.set(deviceId, n);
   } catch (error) {
     console.warn("push: badge not counted:", error);
   }
-  const devicesByPerson = targetsMany(hub.db.conn, allPeople);
 
   type Group = {
     person: PersonId;
     notice: Notice;
-    plainJson: Uint8Array;
+    /** The payload by the number in it, as a person's phones may differ in theirs. */
+    plain: (number: number | undefined) => Uint8Array;
     devices: Target[];
     posted: [string, Outcome][];
   };
@@ -865,10 +931,14 @@ export async function step(
   const byPerson = new Map<PersonId, Group[]>();
   for (const n of notices) {
     for (const person of n.people) {
-      const count = badgeMap?.get(person);
-      const plainJson = payloadJson({ ...n.payload, ...(count === undefined ? {} : { badge: count }) });
+      const made = new Map<number | undefined, Uint8Array>();
+      const plain = (number: number | undefined) => {
+        let json = made.get(number);
+        if (!json) made.set(number, (json = payloadJson({ ...n.payload, ...(number === undefined ? {} : { badge: number }) })));
+        return json;
+      };
       const matching = (devicesByPerson.get(person) ?? []).filter((d) => takes(d.notify, n.turnsOff));
-      const group: Group = { person, notice: n, plainJson, devices: matching, posted: [] };
+      const group: Group = { person, notice: n, plain, devices: matching, posted: [] };
       groups.push(group);
       const list = byPerson.get(person);
       if (list) list.push(group);
@@ -886,13 +956,16 @@ export async function step(
         if (active.length === 0) continue;
         const posted = await Promise.all(
           active.map(async (target): Promise<[string, Outcome]> => {
+            const number = numbers.get(target.deviceId);
             const push: RelayPush = {
               platform: target.platform,
               token: target.token,
-              ciphertext: seal(target.publicKey, group.plainJson),
+              ciphertext: seal(target.publicKey, group.plain(number)),
               ...(group.notice.collapse === undefined ? {} : { collapseKey: group.notice.collapse }),
             };
-            return [target.deviceId, await runLimited(() => post(r.url, key, push))];
+            const outcome = await runLimited(() => post(to.url, to.key, push));
+            if (outcome.kind === "sent" && number !== undefined) shownNumbers(hub).set(target.deviceId, number);
+            return [target.deviceId, outcome];
           }),
         );
         // A relay set up wrong answers every token dead: one notification never drops most of a person's phones.
@@ -937,6 +1010,45 @@ export async function step(
   return done;
 }
 
+/** Whose number an event may lower: a person's who read a chat, or anyone's, as a card may have been answered. */
+export type Lowered = { people: Set<PersonId>; anyone: boolean };
+
+/**
+ * Gives an iPhone its number on its own, without a notification, when it went down since the last one it was given:
+ * its person read a chat on another device, or a card was answered. One whose last isn't known (the hub started since)
+ * gets it once its person reads something. A number that went up comes with the notification of what raised it.
+ */
+export async function sendNumbers(hub: Hub, follow: Follow, lowered: Lowered): Promise<[string, Outcome][]> {
+  if (hub.clock.now() < follow.noNumbersUntilMs) return [];
+  const people = lowered.anyone
+    ? hub.db.conn.query<{ p: string }, []>("SELECT DISTINCT person_id AS p FROM push_devices WHERE platform = 'ios' AND chats IS NOT NULL").all().map((r) => r.p)
+    : [...lowered.people];
+  const devices = [...targetsMany(hub.db.conn, people).values()].flat().filter((d) => d.platform === "ios" && d.icon);
+  if (devices.length === 0) return [];
+  const last = shownNumbers(hub);
+  const numbers = numbersOf(hub, devices);
+  const due = devices.filter((d) => {
+    const was = last.get(d.deviceId);
+    return was === undefined ? lowered.people.has(d.person) : numbers.get(d.deviceId)! < was;
+  });
+  if (due.length === 0) return [];
+  const to = openRelay(hub, follow);
+  if (!to) return [];
+  const runLimited = limiter(PUSH_CONCURRENCY);
+  return Promise.all(
+    due.map(async (d): Promise<[string, Outcome]> => {
+      const badge = numbers.get(d.deviceId)!;
+      const outcome = await runLimited(() => post(to.url, to.key, { platform: "ios", token: d.token, badge }));
+      if (outcome.kind === "sent") last.set(d.deviceId, badge);
+      // An older relay: the number goes with the next notification, or as the app is next opened. A dead token is left
+      // to the next notification, which tells one phone gone from a relay set up wrong.
+      else if (refusesBadge(outcome)) follow.noNumbersUntilMs = hub.clock.now() + NO_NUMBERS_FOR_MS;
+      else if (outcome.kind === "failed") follow.warnOnce(outcome.why, hub.clock.now());
+      return [d.deviceId, outcome];
+    }),
+  );
+}
+
 /**
  * Follows the event log from its head at the hub's start (what happened while the hub was down is old news) until
  * the hub stops: a step after each append, one at a time.
@@ -971,7 +1083,25 @@ export function run(hub: Hub, follow = new Follow()): void {
       running = false;
     }
   };
+  let lowered: Lowered | undefined;
+  let numbers: ReturnType<typeof setTimeout> | undefined;
+  const mayLower = (event: HubEvent) => {
+    if (event.type !== "chat.reads" && event.type !== "chat.waiting") return;
+    lowered ??= { people: new Set(), anyone: false };
+    const person = event.type === "chat.reads" ? (event.data as { personId?: unknown } | undefined)?.personId : undefined;
+    if (typeof person === "string") lowered.people.add(person);
+    else lowered.anyone = true;
+    numbers ??= setTimeout(() => {
+      const now = lowered!;
+      numbers = undefined;
+      lowered = undefined;
+      sendNumbers(hub, follow, now).catch((error) => console.error("push: numbers not sent:", error));
+    }, follow.numberWaitMs);
+    numbers.unref?.();
+  };
+  signal.addEventListener("abort", () => clearTimeout(numbers), { once: true });
   const unsubscribe = events(hub).subscribe((event) => {
+    mayLower(event);
     if (!running && event.seq === cursor + 1 && noticeShape(event) === undefined) {
       cursor = event.seq;
       return;

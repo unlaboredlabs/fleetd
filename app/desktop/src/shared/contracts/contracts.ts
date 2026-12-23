@@ -3223,6 +3223,39 @@ export type ChatPinsSetOutput = {
   truncated?: boolean;
 };
 
+/** How far a person has read one chat. */
+export type ChatRead = {
+  projectRef: ProjectRef;
+  /** The newest message `seq` they have seen there. It only moves forward. */
+  seq: number;
+};
+
+/** `chat.reads`: whose read marks moved. */
+export type ChatReadsData = {
+  personId: PersonId;
+};
+
+export type ChatReadsGetInput = { [key: string]: unknown };
+
+export type ChatReadsGetOutput = {
+  next?: string;
+  /** The caller's mark for each chat that has one; empty for a key with no person. A chat without one counts as read. */
+  reads: ChatRead[];
+  truncated?: boolean;
+};
+
+export type ChatReadsSetInput = {
+  /** The chats seen, each up to a message. A mark older than the one kept changes nothing. */
+  reads: ChatRead[];
+};
+
+export type ChatReadsSetOutput = {
+  next?: string;
+  /** The marks now kept for the chats sent, without those of a bot that is gone or not the caller's to see. */
+  reads: ChatRead[];
+  truncated?: boolean;
+};
+
 /** One of a person's own sections of chats. */
 export type ChatSection = {
   /** Its chats by ref. A chat is in one section at most. */
@@ -5167,6 +5200,7 @@ export type KnownHubEventType =
   | "people.changed"
   | "sidebar.order"
   | "chat.pins"
+  | "chat.reads"
   | "chat.sections"
   | "chat.message_pins"
   | "chat.mention"
@@ -9918,7 +9952,21 @@ export type PurchaseTotal = {
   currency: Currency;
 };
 
-export type PushBadgeInput = { [key: string]: unknown };
+/** What only this phone knows of its chats, for its icon's number (the apps' chatUnseen.ts). */
+export type PushChats = {
+  /** Muted on this phone: only a card still open counts there. */
+  muted: ProjectRef[];
+  /** Marked unread by hand on this phone: counts until it is opened. */
+  unread: ProjectRef[];
+};
+
+export type PushBadgeInput = {
+  /**
+   * Counts the chats with a message not seen or a card still open, each once, and keeps this for the phones registered
+   * with the caller's key. Absent (an older app): each open request, and each chat waiting on a reply.
+   */
+  chats?: PushChats;
+};
 
 export type PushBadgeOutput = {
   badge: number;
@@ -9941,6 +9989,8 @@ export type PushDevice = {
 export type PushDeviceId = string;
 
 export type PushDeviceRegisterInput = {
+  /** Has the number on its icon counted as push_badge counts it with `chats`. Absent: as for an older app. */
+  chats?: PushChats;
   name: string;
   /** Its notification switches; absent keeps the ones it had. */
   notify?: PushNotify;
@@ -14119,6 +14169,8 @@ export interface ToolMap {
   chat_nudge_clear: { input: ChatNudgeClearInput; output: ChatNudgeClearOutput };
   chat_pins_get: { input: ChatPinsGetInput; output: ChatPinsGetOutput };
   chat_pins_set: { input: ChatPinsSetInput; output: ChatPinsSetOutput };
+  chat_reads_get: { input: ChatReadsGetInput; output: ChatReadsGetOutput };
+  chat_reads_set: { input: ChatReadsSetInput; output: ChatReadsSetOutput };
   chat_sections_get: { input: ChatSectionsGetInput; output: ChatSectionsGetOutput };
   chat_sections_set: { input: ChatSectionsSetInput; output: ChatSectionsSetOutput };
   chat_send: { input: ChatSendInput; output: ChatSendOutput };
@@ -14369,6 +14421,7 @@ export interface HubEventDataMap {
   "chat.message": ChatMessageEventData;
   "chat.message_pins": ChatMessagePinsEventData;
   "chat.pins": ChatPinsData;
+  "chat.reads": ChatReadsData;
   "chat.sections": ChatSectionsData;
   "chat.waiting": ProjectChatState;
   "checklist.changed": ChecklistChangedData;

@@ -356,9 +356,15 @@ export type Outcome = { kind: "sent" } | { kind: "dead" } | { kind: "failed"; wh
 
 export type RelayPush = { platform: PushPlatform; token: string; ciphertext: string; collapseKey?: string };
 
+/**
+ * Only the number on an iPhone's app icon, without a notification: it shows and sounds nothing. The number isn't
+ * sealed, as iOS itself has to read it with the app closed. An Android phone takes none.
+ */
+export type RelayBadge = { platform: "ios"; token: string; badge: number };
+
 
 /** The relay's request for one sealed notification, with its key when it has one; the caller adds its timeout. */
-export function relayRequest(relayUrl: string, key: string | undefined, push: RelayPush): { url: string; init: RequestInit } {
+export function relayRequest(relayUrl: string, key: string | undefined, push: RelayPush | RelayBadge): { url: string; init: RequestInit } {
   return {
     url: `${relayUrl.replace(/\/+$/, "")}/v1/push`,
     init: {
@@ -378,3 +384,6 @@ export function outcomeOf(answer: { status: number; statusText: string; ok: bool
   if (body?.status === "failed" && typeof body.error === "string") return { kind: "failed", why: `${status}: ${body.error}` };
   return { kind: "failed", why: `the relay answered ${status}` };
 }
+
+/** Whether the relay is one from before `RelayBadge`, which takes only sealed notifications. */
+export const refusesBadge = (o: Outcome): boolean => o.kind === "failed" && o.why.endsWith(": not a push");
