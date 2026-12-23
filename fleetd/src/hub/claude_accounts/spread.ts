@@ -6,8 +6,9 @@
 // and the hub relays that box to it as a save would, with the key's endpoint. The hub passes the box through once and
 // keeps only the fingerprint, never the value. The agents' Mac runs no agents and never gets one.
 import type { ClaudeAccount, ClaudeSealedOn } from "../../shared/contracts.ts";
-import { CAP_ACCOUNT_SLOTS, CAP_CLAUDE_RESEAL, CAP_GEMINI_KEY, CAP_OPENAI_KEY, CAP_XAI_KEY, CAP_SECRET_RESEAL } from "../../shared/node_link.ts";
+import { CAP_ACCOUNT_SLOTS, CAP_CLAUDE_RESEAL, CAP_CONNECTIONS, CAP_GEMINI_KEY, CAP_OPENAI_KEY, CAP_XAI_KEY, CAP_SECRET_RESEAL } from "../../shared/node_link.ts";
 import type { Hub } from "../api/hub.ts";
+import { connections } from "../connections/index.ts";
 import { executors } from "../executor/index.ts";
 import { link } from "../link/index.ts";
 import { signedInAgain } from "../leads/signed_in.ts";
@@ -165,6 +166,24 @@ function held(hub: Hub, s: ClaudeAccountStore, machines: Set<string>): Held[] {
         const now = s.xaiKey();
         const on = now && holding(now.sealedOn, m, fp);
         if (now && on) s.putXaiKey({ ...now, sealedOn: on });
+      },
+    });
+  }
+  // Each added model endpoint's key (../connections), with the address it is only ever sent to.
+  const added = connections(hub);
+  for (const c of added.all()) {
+    if (!c.hasKey) continue;
+    out.push({
+      what: `the key of the endpoint ${c.name}`,
+      on: c.sealedOn,
+      takes: CAP_CONNECTIONS,
+      seals: CAP_CONNECTIONS,
+      reseal: (to) => ({ op: "connection_key_reseal", connectionId: c.id, to }),
+      put: (sealed) => ({ op: "connection_key", connectionId: c.id, set: { sealed, endpoint: c.address } }),
+      record: (m, fp) => {
+        const now = added.get(c.id);
+        const on = now && now.address === c.address && holding(now.sealedOn, m, fp);
+        if (on) added.putSealedOn(c.id, on);
       },
     });
   }

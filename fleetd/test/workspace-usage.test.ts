@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { Requests } from "../src/hub/approvals/store.ts";
+import { connections } from "../src/hub/connections/index.ts";
 import { LeadRecords } from "../src/hub/leads/records.ts";
 import { landed } from "../src/hub/metrics/project.ts";
 import { PRUNE_BATCH as mergeBatch, prune as pruneMetrics, upsertMerge } from "../src/hub/metrics/store.ts";
@@ -279,6 +280,25 @@ test("workspace_usage reports per-lane Review cost across Claude, Google Antigra
   expect(out.review!.costUsd).toBe(0.3025);
   kit.hub.db.conn.query("UPDATE time_spans SET extra = json_set(extra, '$.costUsd', 0.245) WHERE src_key = 'rev-claude-1'").run();
   expect((await call(kit, 7)).review!.costUsd).toBe(0.4025);
+});
+
+test("a review on an added endpoint costs what the endpoint publishes, or says it has no price", async () => {
+  const kit = seeded(0);
+  const at = new Date(kit.now).toISOString();
+  const s = connections(kit.hub);
+  for (const [id, name, price] of [["aaaaaaaa", "Acme", { input: 1, output: 4, cacheRead: 0.1 }], ["bbbbbbbb", "Bolt", undefined]] as const) {
+    s.put({ id, name, address: "https://models.example.com/v1", kinds: ["chat"], keyHeader: "bearer", hasKey: false, sealedOn: [], testedAt: at, updatedAt: at }, { personId: "p_maya", name: "Maya" });
+    s.putModels(id, [{ id: "openai/gpt-6.2-sol", facts: { id: "openai/gpt-6.2-sol", ...(price ? { price } : {}) }, typed: false, gone: false, enabled: true }], at);
+    kit.hub.db.conn
+      .query("INSERT INTO time_spans (src, src_key, kind, cat, start_ms, end_ms, excl_ms, lane, role, profile, status, extra) VALUES ('n:devbox', ?, 1, 0, ?, ?, 0, 'thread:devbox/s', 'reviewer', 'high', 0, ?)")
+      .run(id, kit.now - 60_000, kit.now - 30_000, JSON.stringify({ model: `@${id}/openai/gpt-6.2-sol`, inputTokens: 100_000, cacheReadTokens: 100_000, runOutputTokens: 10_000 }));
+  }
+  const review = (await call(kit, 7)).review!;
+  const lanes = Object.fromEntries(review.lanes.map((l) => [l.companyName, l]));
+  expect(lanes.Acme).toMatchObject({ company: "@aaaaaaaa", modelName: "openai/gpt-6.2-sol", costUsd: 0.15, estimated: true, inputTokens: 200_000 });
+  expect(lanes.Acme).not.toHaveProperty("noPrice");
+  expect(lanes.Bolt).toMatchObject({ company: "@bbbbbbbb", costUsd: 0, noPrice: true });
+  expect(review.costUsd).toBe(0.15);
 });
 
 test("review totals survive new counts but expire at local midnight and include runs once their start passes", async () => {

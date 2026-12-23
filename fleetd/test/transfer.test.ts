@@ -17,6 +17,7 @@ import { migrate } from "../src/hub/store/migrations.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
 import { TransferError } from "../src/hub/transfer/format.ts";
 import { checkExport, importHub } from "../src/hub/transfer/import.ts";
+import { connections } from "../src/hub/connections/index.ts";
 import { loadOrCreateBoxKey, openSealed, publicKeyOf, seal } from "../src/shared/sealed_box.ts";
 import type { ProjectRef, ProjectSummary, Task } from "../src/shared/contracts.ts";
 import { olderExportOf } from "./project_names_kit.ts";
@@ -141,6 +142,11 @@ async function fill(p: Place, k: Opened) {
     JSON.stringify({ issuer: "https://linear.example", client: { id: "c1", sealedSecret: b64(sealed(CANARY.oauth)) } }),
   );
 
+  // A model endpoint a person added, with a model on: which machines hold its key is carried, the key isn't here.
+  const endpoints = connections(hub);
+  endpoints.put({ id: "k3f9x2ab", name: "Acme", address: "https://models.acme.example/v1", kinds: ["chat"], keyHeader: "bearer", hasKey: true, sealedOn: [{ machineId: M, fingerprint: "ab12cd34" as never }], testedAt: ISO, updatedAt: ISO }, { personId: bo.personId, name: "Bo" });
+  endpoints.putModels("k3f9x2ab", [{ id: "openai/gpt-7", facts: { id: "openai/gpt-7", price: { input: 1, output: 4 } }, typed: false, gone: false, enabled: true, context: 200_000, efforts: ["low"] }], ISO);
+
   // A browser session's recording, and one still live whose folder stays behind.
   const session = (id: string, state: string) =>
     db.query("INSERT INTO browser_sessions (session_id, machine_id, project_id, started_ms, state, bytes, data) VALUES (?, ?, 'p1', ?, ?, 11, ?)").run(
@@ -192,6 +198,8 @@ async function answers(k: Opened, f: Filled, as = k.device().caller) {
     ["vault_get", { itemId: f.login.item.itemId }],
     ["vault_get", { itemId: f.env.item.itemId }],
     ["browser_sessions", { projectRef: PROJECT }],
+    ["ai_connections_get", {}],
+    ["ai_connection_models_get", { connectionId: "k3f9x2ab" }],
   ];
   const out: Record<string, unknown> = {};
   for (const [tool, input] of reads) out[`${tool} ${JSON.stringify(input)}`] = await k.call(as, tool, input);

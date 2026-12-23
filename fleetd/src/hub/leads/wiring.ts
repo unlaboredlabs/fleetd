@@ -9,7 +9,8 @@ import { forLead as accountForLead, isRefusal, type NodeAccounts } from "../clau
 import { CAP_CLAUDE_ACCOUNTS } from "../claude_accounts/tools.ts";
 import { ExecutorError, executors, STOP_TIMEOUT_MS } from "../executor/index.ts";
 import { interruptNow } from "../executor/projects.ts";
-import { launch, offClaude } from "../executor/sessions.ts";
+import { launch } from "../executor/sessions.ts";
+import { offClaude } from "../model_accounts/index.ts";
 import { fromExecutor } from "../executor/tools.ts";
 import { link } from "../link/server.ts";
 import { WriteError, writeQueue } from "../queue/index.ts";

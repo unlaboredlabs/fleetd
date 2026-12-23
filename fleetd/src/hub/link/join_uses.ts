@@ -6,6 +6,7 @@
 import { githubRepoOfKey } from "../../shared/git_host.ts";
 import { JOIN_USES_ALL, type JoinUses, type ModelCompany } from "../../shared/node_link.ts";
 import { ClaudeAccountStore } from "../claude_accounts/index.ts";
+import { ConnectionStore } from "../connections/store.ts";
 import { ModelAccountStore, PROVIDERS } from "../model_accounts/index.ts";
 import * as repos from "../repos/store.ts";
 import type { HubDb } from "../store/db.ts";
@@ -13,7 +14,7 @@ import type { HubDb } from "../store/db.ts";
 /** Whether the workspace holds a Claude account (its key, or anyone's subscription) that it seals to each machine. */
 const claudeAccount = (claude: ClaudeAccountStore) => claude.hubApi() !== undefined || claude.subscriptions().size > 0;
 
-/** The model companies the workspace connected: a workspace key, or anyone's own sign-in. None connected reads as
+/** The model companies the workspace connected: a workspace key, or anyone's own sign-in. Nothing connected reads as
  * Claude, the default, which a machine's own `claude` login also connects (and which Get started asks for first). */
 export function companies(db: HubDb): ModelCompany[] {
   const out: ModelCompany[] = [];
@@ -22,7 +23,8 @@ export function companies(db: HubDb): ModelCompany[] {
   for (const p of PROVIDERS) {
     if (p.hubKey(claude) !== undefined || new ModelAccountStore(db, p).subscriptions().size > 0) out.push(p.name);
   }
-  return out.length === 0 ? ["claude"] : out;
+  // An added endpoint is something connected, and no company: its models need no company's program or login.
+  return out.length === 0 && new ConnectionStore(db.conn).all().length === 0 ? ["claude"] : out;
 }
 
 /** Whether the workspace runs Claude: a Claude problem on a machine (not installed, logged out) only holds it back then. */
