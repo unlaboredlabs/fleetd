@@ -112,6 +112,9 @@ button.press:hover::before {
   gap: 3px;
   font-variant-numeric: tabular-nums;
 }
+.mark {
+  margin-right: 3px;
+}
 .glyph {
   display: inline-grid;
   place-items: center;
