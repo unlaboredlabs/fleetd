@@ -114,10 +114,16 @@ it("shows only the registered host, connects in one click and reads the installa
   expect(el.textContent).not.toContain("Connected to");
   calls = [];
   apps = [connected];
-  act(() => {
-    window.dispatchEvent(new Event("focus"));
-  });
-  await settle();
+  // React Query schedules the notification after the refetch resolves. A real zero-delay timer can beat it.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+  } finally {
+    vi.useRealTimers();
+  }
   expect(calls).toContain("host_app_get");
   expect(el.textContent).toContain("Connected to Acme.");
   await click("gitcafe");
