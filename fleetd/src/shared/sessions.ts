@@ -145,9 +145,10 @@ export type McpSessionConfig = { userServers: boolean; servers?: McpSessionServe
 
 /** `config` for a session its launch keeps to the tools `only` (a review's screen check): the servers the list names,
  * by a tool (`mcp__acme__search`) or whole (`mcp__acme`), and none of the machine's own or the folder's
- * (`userServers`). What isn't on the list it could never be let use, so it isn't started with it either. */
-export function keptTo(config: McpSessionConfig, only: readonly string[]): McpSessionConfig {
-  const named = (name: string) => only.some((tool) => tool === `mcp__${name}` || tool.startsWith(`mcp__${name}__`));
+ * (`userServers`). Keep the exact sources of a watcher's reads: a name can itself contain `__`. */
+export function keptTo(config: McpSessionConfig, only: readonly string[], sources?: readonly { name: string }[]): McpSessionConfig {
+  const named = (name: string) => (!sources || sources.some((s) => s.name === name)) &&
+    only.some((tool) => tool === `mcp__${name}` || tool.startsWith(`mcp__${name}__`));
   const servers = (config.servers ?? []).filter((s) => named(s.name));
   const asking = config.asking?.filter(named);
   return { userServers: false, servers, ...(asking?.length ? { asking } : {}) };

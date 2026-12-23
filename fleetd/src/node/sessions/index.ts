@@ -1740,9 +1740,15 @@ export class SessionService {
 
   /** Keeps a session's MCP servers in its directory for its next start: for one its launch keeps to a few tools
    * (`local`, its own record), only the ones its list names (shared/sessions.ts `keptTo`). */
-  #keepMcp(id: string, kept: mcp.Kept, local: Pick<SessionRow["local"], "allowedOnly" | "allowedTools">): void {
+  #keepMcp(id: string, kept: mcp.Kept, local: Pick<SessionRow["local"], "allowedOnly" | "allowedTools" | "asking">): void {
     try {
-      mcp.keep(join(this.home, "sessions", id), local.allowedOnly ? { ...kept, config: keptTo(kept.config, local.allowedTools ?? []) } : kept);
+      if (local.allowedOnly) {
+        const config = keptTo(kept.config, local.allowedTools ?? [], local.asking);
+        // Remember the launch's exact names for permission requests and later server refreshes.
+        local.asking ??= (config.servers ?? []).map(({ name }) => ({ name }));
+        kept = { ...kept, config };
+      }
+      mcp.keep(join(this.home, "sessions", id), kept);
     } catch (error) {
       console.log(`${nowIso()} WARN the session's MCP servers were not kept: ${(error as Error).message} {"session":"${id}"}`);
     }

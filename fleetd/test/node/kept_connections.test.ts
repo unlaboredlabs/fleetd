@@ -124,19 +124,22 @@ test("a custom watcher the hub launches gets only the named connection and canno
   const { hub, done } = testHub();
   const previous = found.toolRules;
   try {
-    const read = "mcp__acme__list_channels";
-    const send = "mcp__acme__send_message";
-    const denied = "mcp__acme__list_members";
-    await Bun.write(join(home.dir, ".claude/settings.json"), JSON.stringify({ permissions: { allow: ["mcp__acme"] } }));
+    const read = "mcp__reports__v2__list_channels";
+    const pages = "mcp__fleetd__reports__list_pages";
+    const send = "mcp__reports__v2__send_message";
+    const denied = "mcp__reports__v2__list_members";
+    await Bun.write(join(home.dir, ".claude/settings.json"), JSON.stringify({ permissions: { allow: ["mcp__reports__v2"] } }));
     await Bun.write(join(repo, ".claude/settings.local.json"), JSON.stringify({ permissions: { allow: [send] } }));
     await Bun.write(join(repo, ".fleetd/policy.yaml"), `tools:\n  deny: ["${denied}"]\n`);
     found.toolRules = (h, r) => toolRules(policy(h), r);
-    for (const name of ["acme", "tracker"]) {
+    for (const name of ["reports", "reports__v2", "tracker", "fleetd__reports", "wiki"]) {
       mcpServers(hub).put({
         name, scope: { kind: "project", ...PROJECT }, enabled: true,
         roles: { lead: true, writers: false, reviewers: false },
         transport: { type: "stdio", command: "/bin/true" },
-        ...(name === "acme" ? { integration: { readTools: ["list_channels", "list_members"] } } : {}),
+        ...(name === "wiki" ? { transport: { type: "http" as const, url: "https://example.org/mcp" }, oauth: { status: "signed_out" as const, issuer: "https://example.org" } } : {}),
+        ...(name === "wiki" || name === "fleetd__reports" ? { integration: { readTools: ["list_pages"] } } : {}),
+        ...(name === "reports__v2" ? { integration: { readTools: ["list_channels", "list_members"] } } : {}),
         updatedAt: new Date(hub.clock.now()).toISOString(),
       });
     }
@@ -157,28 +160,37 @@ test("a custom watcher the hub launches gets only the named connection and canno
     const [, run] = automations(hub).open(watch.automationId, { kind: "manual", by: "human" });
     const look = await watchers(hub).look(watch, run);
     expect(look.state, look.why).toBe("running");
-    const { sessionId, mcp } = launches[0]!;
+    const { sessionId, mcp, prompt } = launches[0]!;
+    expect(prompt).not.toContain("mcp__wiki__list_pages");
+    expect(prompt).toContain(pages);
+    const names = ["fleetd__reports", "reports__v2"];
     expect(service.store.session(sessionId)?.local).toMatchObject({ role: "plain", allowedOnly: true });
-    expect(await started(sessionId)).toEqual({ servers: ["acme"], strict: true });
+    expect(await started(sessionId)).toEqual({ servers: names, strict: true });
     // An older node takes this config as-is.
     expect(mcp?.userServers).toBe(false);
-    expect(mcp?.servers?.map((server) => server.name)).toEqual(["acme"]);
+    expect(mcp?.servers?.map((server) => server.name)).toEqual(names);
 
     const args = await argvFor(sessionId);
     expect(args[args.indexOf("--setting-sources") + 1]).toBe("user,project,local");
-    expect(args.slice(args.indexOf("--allowedTools") + 1, args.indexOf("--disallowedTools"))).toEqual(["WebFetch", "WebSearch", read, denied]);
+    expect(args.slice(args.indexOf("--allowedTools") + 1, args.indexOf("--disallowedTools"))).toEqual(["WebFetch", "WebSearch", pages, read, denied]);
     expect(args.slice(args.indexOf("--disallowedTools") + 1, args.indexOf("--mcp-config"))).toContain(denied);
     // Claude ranks deny above ask and ask above both allow files.
     const settings = JSON.parse(readFileSync(args[args.indexOf("--settings") + 1]!, "utf8"));
-    expect(settings.permissions.ask).toEqual(["mcp__acme"]);
+    expect(settings.permissions.ask).toEqual(["mcp__fleetd__reports", "mcp__reports__v2"]);
 
     // The stand-in host asks about each tool, including the denied read. None waits for a card.
     await until("the first look to end", () => service.store.session(sessionId)?.summary.latestRun?.status === "completed");
-    for (const tool of [read, send, denied, "mcp__tracker__list_issues"]) {
+    for (const tool of [read, pages, send, denied, "mcp__tracker__list_issues", "mcp__fleetd__report"]) {
       await ok("send", { sessionId, runId: tool, text: `tool:${tool} {}` });
       await until("the permission decision", () => service.store.run(sessionId, tool)?.status === "completed");
-      expect(service.store.session(sessionId)?.summary.latestAssistantTail).toBe(tool === read ? `ok: ran ${tool}` : `ok: didn't run ${tool}`);
+      expect(service.store.session(sessionId)?.summary.latestAssistantTail).toBe(tool === read || tool === pages ? `ok: ran ${tool}` : `ok: didn't run ${tool}`);
     }
+
+    // A refresh contains the whole bot again. The shorter name must not join the watcher.
+    await ok("stop", { sessionId, idle: true });
+    await ok("send", { sessionId, runId: "refresh", text: "again", mcp: mcpServers(hub).sessionConfig(PROJECT) });
+    await until("the refreshed session", () => service.store.run(sessionId, "refresh")?.status === "completed");
+    expect(await started(sessionId)).toEqual({ servers: names, strict: true });
   } finally {
     found.toolRules = previous;
     done();

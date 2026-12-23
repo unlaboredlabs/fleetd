@@ -328,17 +328,25 @@ export class Watchers {
       }
       this.save(run, { seen });
     }
-    let tools: string[] = [];
+    const tools: string[] = [];
     let options: LaunchOptions;
     if (evidence !== undefined) {
       options = { role: "plain", mcp: { userServers: false, servers: [] }, onlyTools: [] };
     } else {
-      // Only the tools the person marked as reading on a connection with a named integration: a plain server's are unknown.
-      tools = launchRules(mcpServers(this.hub).serversFor(r).filter((s) => s.integration !== undefined)).allowed.filter((t) =>
-        /^mcp__.+__.+/.test(t),
-      );
+      // Take reads only from connections available to this session, including their sign-in and bot scope.
+      const connections = mcpServers(this.hub);
+      const config = connections.sessionConfig(r);
+      const available = new Set(config.servers.map((s) => s.name));
+      const sources = [];
+      for (const s of connections.serversFor(r)) {
+        if (!s.integration || !available.has(s.name)) continue;
+        const reads = launchRules([s]).allowed;
+        if (!reads.length) continue;
+        tools.push(...reads);
+        sources.push(s);
+      }
       // Named integrations are lead connections. Send only the listed ones even to nodes predating the node-side filter.
-      options = { role: "plain", mcpRole: "lead", mcp: keptTo(mcpServers(this.hub).sessionConfig(r), tools), onlyTools: [...WEB_TOOLS, ...tools] };
+      options = { role: "plain", mcpRole: "lead", mcp: keptTo(config, tools, sources), onlyTools: [...WEB_TOOLS, ...tools] };
     }
     const account = forLead(this.hub.db, (m) => nodeAccounts(this.hub, m), r);
     if (isRefusal(account)) return this.end(run, "failed", { why: account.message });

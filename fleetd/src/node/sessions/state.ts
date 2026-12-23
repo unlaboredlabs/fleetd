@@ -201,12 +201,12 @@ export function startMode(
  * Whatever that rule asks for, refuses or can't tell goes to the hub as before. */
 export function autoAnswer(
   mode: RuntimeMode, allowedOnly: boolean, toolName: string, input: unknown, asking?: AskingServer[],
-  rules?: Pick<SessionLaunch, "allowedTools" | "disallowedTools">,
+  rules?: Pick<SessionLaunch, "allowedTools" | "disallowedTools" | "mcp">,
 ): PermissionDecision | undefined {
   if (allowedOnly) {
     // A watcher asks even for its listed reads. Allow only an exact connection tool, subject to the project's denies.
     // A prompt for a built-in or fleetd's own tools is still refused.
-    const connection = toolName.startsWith("mcp__") && !toolName.startsWith("mcp__fleetd__");
+    const connection = (asking ?? rules?.mcp?.servers)?.some((s) => s.name !== "fleetd" && toolName.startsWith(`mcp__${s.name}__`));
     const denied = rules?.disallowedTools?.some((rule) => rule === toolName || toolName.startsWith(`${rule}__`));
     if (connection && rules?.allowedTools?.includes(toolName) && !denied) return { behavior: "allow" };
     return { behavior: "deny", message: `fleetd policy: ${toolName} is not one of the tools this session may use` };
