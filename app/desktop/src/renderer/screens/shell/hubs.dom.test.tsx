@@ -44,7 +44,7 @@ const fake = vi.hoisted(() => {
     platform: "linux",
     fixture: null,
     vibrancy: false,
-    softwareCompositing: false,
+    softwareCompositing: () => Promise.resolve(false),
     version: "test",
     app: {
       onMenuCommand: () => () => undefined,

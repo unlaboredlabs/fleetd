@@ -64,9 +64,19 @@ const reduced = (): boolean => typeof window.matchMedia === "function" && window
  * and steps all the same. */
 let focused = true;
 
+/** Motion may run: the window is on show and has the focus, and the system doesn't ask for reduced motion. */
+export const awake = (): boolean => !document.hidden && !reduced() && focused;
+
+/** How long after a key press someone still types: as long as the bots hold still for it (lib/botLife). */
+const TYPING_MS = 1200;
+let keyAt = -Infinity;
+
+/** Someone is typing: motion of its own that can wait starts after, so no key waits for its frame. */
+export const typing = (): boolean => performance.now() - keyAt < TYPING_MS;
+
 const sync = (): void => {
   const root = document.documentElement;
-  const run = loops.size > 0 && !document.hidden && !reduced() && focused;
+  const run = loops.size > 0 && awake();
   if (run && timer === undefined) {
     root.dataset["beat"] = "";
     zero = performance.now();
@@ -96,6 +106,7 @@ if (typeof document !== "undefined") {
   );
   // Capture, ahead of the app's own handlers: whatever they change draws on the same frame as the step.
   for (const type of ["keydown", "pointerdown", "wheel"] as const) window.addEventListener(type, onInput, { capture: true, passive: true });
+  window.addEventListener("keydown", () => void (keyAt = performance.now()), { capture: true, passive: true });
   if (typeof window.matchMedia === "function") window.matchMedia("(prefers-reduced-motion: reduce)").addEventListener("change", sync);
 }
 

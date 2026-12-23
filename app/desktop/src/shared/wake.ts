@@ -1,6 +1,6 @@
 // The bot in the reply's place (W792, W852, W949): from the moment you send, and for as long as its lead works, the bot
-// itself stands at the chat's end with one quiet line beside it: what the lead does now in plain words and how long it
-// has been at it ("Editing index.html · 0:42", workingLine), never anonymous dots. It goes when the lead's turn ends,
+// itself stands at the chat's end with one quiet line beside it: what the lead does now in plain words
+// ("Editing index.html", workingLine), never anonymous dots and no clock. It goes when the lead's turn ends,
 // or when the lead is idle after a turn that ended since your message (a quiet turn; the hub's chat state says when,
 // leadIdleAt), and comes back as soon as the lead works again. While
 // the lead can't take your message it says why in one plain line instead (its machine offline, its usage paused, not
@@ -220,7 +220,7 @@ export const startOf = (w: Wake | undefined): "waking" | "failed" | "held" | und
 /** The wait shows in the reply's place: from the start until the lead's reply lands, its first words included. */
 export const wakeShown = (w: Wake | undefined): boolean => w !== undefined && w.phase !== "asleep";
 
-/** The lead is at its turn (thinking, working or writing): the row says its step and the time so far (workingLine). */
+/** The lead is at its turn (thinking, working or writing): the row says its step (workingLine). */
 export const atWork = (w: Wake): boolean => w.phase === "thinking" || w.phase === "working" || w.phase === "writing";
 
 /** "0:42", "3:10", "1:02:05": a turn's time so far, as a clock counts it. */
@@ -233,14 +233,12 @@ export const turnClock = (ms: number): string => {
 };
 
 /**
- * The working row's line while the lead is at its turn: its step in plain words (`doing`, shared/steps.ts
- * activityLabel), else "Thinking", "Writing" or "Working"; and the time since its turn began (`since`, hub epoch ms;
- * `nowMs` on the hub's clock). Undefined in any other phase: wakeWords says those.
+ * The working row's words while the lead is at its turn: its step in plain words (`doing`, shared/steps.ts
+ * activityLabel), else "Thinking", "Writing" or "Working". Undefined in any other phase: wakeWords says those.
  */
-export const workingLine = (w: Wake, doing: string | undefined, since: number | undefined, nowMs: number): { readonly words: string; readonly count?: string } | undefined => {
+export const workingLine = (w: Wake, doing: string | undefined): { readonly words: string; readonly count?: string } | undefined => {
   if (!atWork(w)) return undefined;
-  const words = w.phase === "writing" ? writingWords(w.words) : (doing ?? (w.phase === "thinking" ? "Thinking" : "Working"));
-  return since === undefined ? { words } : { words, count: turnClock(nowMs - since) };
+  return { words: w.phase === "writing" ? writingWords(w.words) : (doing ?? (w.phase === "thinking" ? "Thinking" : "Working")) };
 };
 
 /** While the lead's reply streams (decision J, until the words themselves stream): "Writing… 120 words", so a long
