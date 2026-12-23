@@ -142,6 +142,8 @@ export const effectsOf = (event: HubEvent, machines: Readonly<Record<string, unk
     out.push({ tool: "prompt_get" }, { tool: "session_prompt_get" });
   }
   if (type === "memory.changed") out.push(forProject("memory_get"));
+  // Settings › AI's Recommended setup: what no longer matches it, and what turning one on would change.
+  if (type === "ai_picks.changed" || type === "ai_models.changed" || type === "memory.changed") out.push({ tool: "ai_setups_get" }, { tool: "ai_setup_preview" });
   // An agent's DM to others, and its receipts as each recipient reads it or is woken: the DM log, its count, the cards.
   if (type === "agent.messaged" || type === "agent.message_updated" || type.startsWith("steer.")) out.push(forProject("agent_messages"));
   if (type.startsWith("automation.")) out.push(forProject("automation_list"), { tool: "automation_runs" });

@@ -59,6 +59,7 @@ export const AUDITED_TOOLS = [
   "https_address_add",
   "claude_settings_set",
   "ai_picks_set",
+  "ai_setup_set",
   "ai_model_set",
   "ai_model_add",
   "ai_model_remove",
