@@ -8,6 +8,8 @@ This page sets up GitHub: the workspace's own GitHub App, and your own GitHub ac
 The App is what the workspace merges PRs as. Your account is what agents open PRs as. fleetd has no shared App: each
 workspace makes its own, and its keys stay with you.
 
+Repos on another host: see [GitCafe](/docs/gitcafe) and [Origin](/docs/origin).
+
 ## Connect GitHub {#create}
 
 An owner or admin does this once, in **Settings › Workspace › Connections**. It is one trip to GitHub:

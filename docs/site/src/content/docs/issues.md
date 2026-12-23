@@ -4,6 +4,7 @@ description: Label a GitHub issue fleetd and the bot starts work on it.
 ---
 
 Hand a bot work by labeling a GitHub issue `fleetd`, the way you'd hand it to a teammate.
+This works on GitHub only for now, not on [GitCafe](/docs/gitcafe) or [Origin](/docs/origin).
 
 ## Start work from an issue {#start}
 
