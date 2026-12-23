@@ -5,7 +5,7 @@ import { ExternalLink } from "lucide-react";
 import { useState } from "react";
 import type { HostApp, HostAppHost, HostAppReposOutput } from "../../../shared/contracts";
 import { pathOf } from "../../../../../../fleetd/src/shared/git_host.ts";
-import { useToolQueries } from "../../src/data/react";
+import { useCloudTeam, useToolQueries } from "../../src/data/react";
 import { Button, Text } from "../../ui";
 import { Problem } from "../settings/claudeParts";
 import { errorText, useHubCall, useRefetch } from "../settings/hub";
@@ -35,6 +35,7 @@ interface Props {
 
 export function HostPage({ host, app, repos, ended, onEnded }: Props) {
   const name = hostName(host);
+  const cloud = useCloudTeam();
   // The guide stays through its last step, the Test, though the app is connected one step before.
   const [guiding, setGuiding] = useState(app?.state !== "connected");
   const [leaving, setLeaving] = useState(false);
@@ -44,7 +45,7 @@ export function HostPage({ host, app, repos, ended, onEnded }: Props) {
   return (
     <>
       {app === undefined && ended !== null ? <EndedSection host={host} ended={ended} /> : null}
-      {guiding || !connected ? (
+      {(!cloud && guiding) || !connected ? (
         <SettingsSection
           title="Setup"
           bare
@@ -61,13 +62,13 @@ export function HostPage({ host, app, repos, ended, onEnded }: Props) {
       ) : (
         <>
           <Connection host={host} app={app} repos={repos} />
-          <BranchRules host={host} />
+          {cloud ? null : <BranchRules host={host} />}
         </>
       )}
       <Limits name={name} />
       {app === undefined ? null : (
-        <SettingsSection title={connected ? "Setup and access" : "Start over"}>
-          {connected && !guiding ? (
+        <SettingsSection title={connected ? (cloud ? "Access" : "Setup and access") : "Start over"}>
+          {!cloud && connected && !guiding ? (
             <SettingsRow
               title="Setup guide"
               control={
