@@ -1,6 +1,7 @@
 // Repo rows: `repos`, one per repo of a project, with the node checkout holding its files (`checkout_*`) and the repo
 // and base its work lands on.
 import type { Database } from "bun:sqlite";
+import { cloneUrl, githubRemoteRepo, githubRepoOfKey } from "../../shared/git_host.ts";
 import type { ProjectRef, ProjectRepo, RepoId, RepoName } from "../../shared/contracts.ts";
 import { scopeOf } from "../work/store.ts";
 import { nameFor } from "./names.ts";
@@ -8,7 +9,7 @@ import { nameFor } from "./names.ts";
 export { nameFor } from "./names.ts";
 
 /** The checkout's directory comes from the node's row of it in `projects`. */
-const COLUMNS = `n, name, checkout_machine_id, checkout_project_id, repo_key, base, remote_url, machine_id, project_id,
+const COLUMNS = `n, name, checkout_machine_id, checkout_project_id, repo_key, base, remote_url, remote_used, machine_id, project_id,
      (SELECT json_extract(p.data, '$.workspaceRoot') FROM projects p
       WHERE p.machine_id = repos.checkout_machine_id AND p.project_id = repos.checkout_project_id) AS path`;
 
@@ -20,6 +21,7 @@ type Row = {
   repo_key: string | null;
   base: string | null;
   remote_url: string | null;
+  remote_used: string | null;
   machine_id: string;
   project_id: string;
   path: string | null;
@@ -95,27 +97,61 @@ export function own(db: Database, project: ProjectRef): ProjectRepo | undefined 
   return row ? repoOf(row) : undefined;
 }
 
+/** A bot's repo as a move clones it: `machineId` has its checkout, which `isOwn` when it is the bot's own folder. */
+export type RepoRemote = { name: string; machineId: string; repoKey?: string; remoteUrl?: string; remoteUsed?: string; base?: string; isOwn: boolean };
+
 /** Cloneable remote URL stored for each repo of `project`, keyed by repo name (for fresh clones on move). */
-export function remotesOf(db: Database, project: ProjectRef): { name: string; repoKey?: string; remoteUrl?: string; base?: string; isOwn: boolean }[] {
+export function remotesOf(db: Database, project: ProjectRef): RepoRemote[] {
   return db
     .query<Row, [string, string]>(`SELECT ${COLUMNS} FROM repos WHERE machine_id = ? AND project_id = ? ORDER BY n`)
     .all(project.machineId, project.projectId)
     .map((row) => ({
       name: row.name,
+      machineId: row.checkout_machine_id,
       ...(row.repo_key !== null ? { repoKey: row.repo_key } : {}),
       ...(row.remote_url !== null ? { remoteUrl: row.remote_url } : {}),
+      ...(row.remote_used !== null ? { remoteUsed: row.remote_used } : {}),
       ...(row.base !== null ? { base: row.base } : {}),
       isOwn: row.checkout_machine_id === row.machine_id && row.checkout_project_id === row.project_id,
     }));
 }
 
-/** Records a cloneable remote URL for the repo whose checkout is `checkout`. */
-export function setRemoteUrl(db: Database, checkout: ProjectRef, remoteUrl: string): void {
-  db.query("UPDATE repos SET remote_url = ?3 WHERE checkout_machine_id = ?1 AND checkout_project_id = ?2").run(
-    checkout.machineId,
-    checkout.projectId,
-    remoteUrl,
-  );
+/** Cloneable URL for a repo row: stored `remote_url`, else `https://github.com/...` from `repoKey`. */
+export function cloneUrlOf(repo: { remoteUrl?: string; repoKey?: string }): string | undefined {
+  if (repo.remoteUrl) return repo.remoteUrl;
+  const github = githubRepoOfKey(repo.repoKey);
+  if (github) return `${cloneUrl(github)}.git`;
+  return undefined;
+}
+
+/** The same GitHub repo over the other of https and ssh, for a machine that can use only one of them. */
+export function otherTransport(url: string): string | undefined {
+  const repo = githubRemoteRepo(url);
+  if (!repo) return undefined;
+  return url.startsWith("https://") ? `git@github.com:${repo}.git` : `${cloneUrl(repo)}.git`;
+}
+
+/** Where other machines clone a repo from: `url`, and what git on its own machine made of its origin (`used`), read with it. */
+export type Address = { url: string; used?: string };
+
+/**
+ * The address of a repo whose origin is configured as `origin`, which git on its machine makes `remote` of
+ * (`insteadOf`). A full address means the same on any machine, so it is kept as configured. A shorthand
+ * (`lab:acme/shop`) means something only on its own machine, so what git makes of it is kept. A node from before
+ * `origin` says only `remote`.
+ */
+export function addressIn({ origin, remote }: { origin?: string; remote?: string }): Address | undefined {
+  const full = origin !== undefined && /^(?:(?:https?|ssh|git|file|ftps?):\/\/|\/|[^/:]*[@.][^/:]*:)/i.test(origin);
+  const url = full ? origin : remote;
+  return url ? { url, ...(remote ? { used: remote } : {}) } : undefined;
+}
+
+/** Records where the repo whose checkout is `checkout` is cloned from, both parts at once; undefined: nowhere. */
+export function setAddress(db: Database, checkout: ProjectRef, address: Address | undefined): void {
+  db.query(
+    `UPDATE repos SET remote_url = ?3, remote_used = ?4 WHERE checkout_machine_id = ?1 AND checkout_project_id = ?2
+       AND (remote_url IS NOT ?3 OR remote_used IS NOT ?4)`,
+  ).run(checkout.machineId, checkout.projectId, address?.url ?? null, address?.used ?? null);
 }
 
 /** The project's own repoId only, skipping the projects subquery. */
@@ -149,15 +185,16 @@ export function ownIds(db: Database): Map<string, RepoId> {
  * is known to be a git repo when `gitRoot`, where the caller saw it, is given, or when the hub has the project cached
  * and its work is bound (it has an origin). Otherwise the project stays as it is. Returns the own repo.
  */
-export function ensureOwn(db: Database, project: ProjectRef, gitRoot?: string, remoteUrl?: string): ProjectRepo | undefined {
+export function ensureOwn(db: Database, project: ProjectRef, gitRoot?: string, address?: Address): ProjectRepo | undefined {
   const scope = scopeOf(db, project);
   const repoKey = scope?.repoKey ?? null;
   const base = scope?.base ?? null;
   if (own(db, project)) {
     db.query(
-      `UPDATE repos SET repo_key = ?3, base = ?4, remote_url = COALESCE(?5, remote_url) WHERE checkout_machine_id = ?1 AND checkout_project_id = ?2
-             AND (repo_key IS NOT ?3 OR base IS NOT ?4 OR (?5 IS NOT NULL AND remote_url IS NOT ?5))`,
-    ).run(project.machineId, project.projectId, repoKey, base, remoteUrl ?? null);
+      `UPDATE repos SET repo_key = ?3, base = ?4 WHERE checkout_machine_id = ?1 AND checkout_project_id = ?2
+             AND (repo_key IS NOT ?3 OR base IS NOT ?4)`,
+    ).run(project.machineId, project.projectId, repoKey, base);
+    if (address) setAddress(db, project, address);
     return own(db, project);
   }
   let root: string;
@@ -173,9 +210,10 @@ export function ensureOwn(db: Database, project: ProjectRef, gitRoot?: string, r
   } else return undefined;
   const name = freeName(db, project, nameFor(repoKey ?? root));
   db.query(
-    `INSERT INTO repos (machine_id, project_id, name, checkout_machine_id, checkout_project_id, repo_key, base, remote_url)
-         VALUES (?1, ?2, ?3, ?1, ?2, ?4, ?5, ?6)`,
-  ).run(project.machineId, project.projectId, name, repoKey, base, remoteUrl ?? null);
+    `INSERT INTO repos (machine_id, project_id, name, checkout_machine_id, checkout_project_id, repo_key, base)
+         VALUES (?1, ?2, ?3, ?1, ?2, ?4, ?5)`,
+  ).run(project.machineId, project.projectId, name, repoKey, base);
+  if (address) setAddress(db, project, address);
   return own(db, project);
 }
 
@@ -189,20 +227,19 @@ export function freeName(db: Database, project: ProjectRef, name: RepoName): Rep
   return candidate;
 }
 
-/** Adds a repo to the project, its files in `checkout`, its key, base and remote URL those the checkout's work is bound to. */
-export function attach(db: Database, project: ProjectRef, name: RepoName, checkout: ProjectRef, remoteUrl?: string): ProjectRepo {
+/** Adds a repo to the project, its files in `checkout`, its key, base and address those the checkout's work is bound to. */
+export function attach(db: Database, project: ProjectRef, name: RepoName, checkout: ProjectRef, address?: Address): ProjectRepo {
   const scope = scopeOf(db, checkout);
-  const existingRemote =
-    remoteUrl ??
+  const kept =
+    address ??
     db
-      .query<{ remote_url: string | null }, [string, string]>(
-        "SELECT remote_url FROM repos WHERE checkout_machine_id = ? AND checkout_project_id = ? AND remote_url IS NOT NULL LIMIT 1",
+      .query<{ url: string; used: string | null }, [string, string]>(
+        "SELECT remote_url AS url, remote_used AS used FROM repos WHERE checkout_machine_id = ? AND checkout_project_id = ? AND remote_url IS NOT NULL LIMIT 1",
       )
-      .get(checkout.machineId, checkout.projectId)?.remote_url ??
-    null;
+      .get(checkout.machineId, checkout.projectId);
   db.query(
-    `INSERT INTO repos (machine_id, project_id, name, checkout_machine_id, checkout_project_id, repo_key, base, remote_url)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO repos (machine_id, project_id, name, checkout_machine_id, checkout_project_id, repo_key, base, remote_url, remote_used)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     project.machineId,
     project.projectId,
@@ -211,7 +248,8 @@ export function attach(db: Database, project: ProjectRef, name: RepoName, checko
     checkout.projectId,
     scope?.repoKey ?? null,
     scope?.base ?? null,
-    existingRemote,
+    kept?.url ?? null,
+    kept?.used ?? null,
   );
   return byName(db, project, name) as ProjectRepo;
 }
