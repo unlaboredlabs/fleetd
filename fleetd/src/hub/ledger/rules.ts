@@ -12,7 +12,7 @@ import type {
 } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { quote } from "../../shared/text.ts";
-import type { NewEvent } from "../store/new_event.ts";
+import type { KnownEvent } from "../store/new_event.ts";
 
 const MAX_SAFE_INT = 9007199254740991;
 
@@ -92,7 +92,7 @@ export type DecisionFilter = {
 const projectFields = (r: ProjectRef | undefined) => (r ? { machineId: r.machineId, projectId: r.projectId } : {});
 
 /** The `decision.recorded` event; `project` names the project of a workstream-scoped decision. */
-export function recordedEvent(decision: Decision, project: ProjectRef | undefined): NewEvent {
+export function recordedEvent(decision: Decision, project: ProjectRef | undefined): KnownEvent {
   const projectRef = decision.scope.kind === "project" ? decision.scope.projectRef : project;
   const data: Record<string, unknown> = {
     decisionId: decision.decisionId,
@@ -111,7 +111,7 @@ export function recordedEvent(decision: Decision, project: ProjectRef | undefine
 }
 
 /** The `decision.retired` event: a person revoked the decision, and its key goes unanswered again. */
-export function retiredEvent(decision: Decision, project: ProjectRef | undefined): NewEvent {
+export function retiredEvent(decision: Decision, project: ProjectRef | undefined): KnownEvent {
   return {
     at: decision.retired?.at ?? decision.at,
     type: "decision.retired",

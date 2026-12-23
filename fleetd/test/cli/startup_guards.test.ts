@@ -12,7 +12,7 @@ import { failedStarts } from "../../src/hub/leads/start_retry.ts";
 import { signedOut } from "../../src/hub/leads/signed_in.ts";
 import { Hub } from "../../src/hub/api/hub.ts";
 import type { StoredLead } from "../../src/hub/leads/stored.ts";
-import type { HubEventType } from "../../src/shared/contracts.ts";
+import type { KnownHubEventType } from "../../src/shared/contracts.ts";
 
 const SRC = resolvePath(import.meta.dir, "../../src");
 
@@ -60,7 +60,7 @@ test("cold-path CLI, hub store, and node entrypoints do not statically import he
   expect(machine).not.toContain("../../hub/project_lead/erase.ts");
 });
 
-const ev = (type: HubEventType, projectId: string, threadId: string, data: Record<string, unknown> = {}): NewEvent => ({
+const ev = (type: KnownHubEventType, projectId: string, threadId: string, data: Record<string, unknown> = {}): NewEvent => ({
   at: "2026-12-01T00:00:00.000Z",
   type,
   machineId: "devbox",

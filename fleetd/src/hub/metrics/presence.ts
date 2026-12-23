@@ -37,7 +37,7 @@ export function presenceEvent(project: ProjectRef, by: string, from: number, to:
     projectId: project.projectId,
     summary: "app in use",
     data,
-  } as NewEvent;
+  };
 }
 
 /**

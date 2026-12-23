@@ -218,13 +218,13 @@ describe("hot reads", () => {
     const base = { at: new Date().toISOString(), summary: "event", data: {} };
     const review = log.append({ ...base, ...ref, type: "review.verdict" });
     const paired = log.append({ ...base, type: "key.paired" });
-    const progress = log.append({ ...base, ...ref, type: "thread.progress" });
+    const started = log.append({ ...base, ...ref, type: "thread.started" });
     const read = await countSql(() => log.projectPage(ref, undefined, ["review.verdict", "key.paired"], true, 1));
     expect(read.value).toEqual({ events: [paired], more: true });
     const sql = [...read.bySql.keys()].find((query) => query.includes("msg_data"));
     expect(planText(sql!)).toContain("SEARCH events USING INDEX events_project_activity");
     expect(log.projectPage(ref, paired.seq, ["review.verdict"], false, 1)).toEqual({ events: [review], more: false });
-    expect(log.projectPage(ref, undefined, ["thread.progress", "review.verdict"], false, 2).events).toEqual([progress, review]);
+    expect(log.projectPage(ref, undefined, ["thread.started", "review.verdict"], false, 2).events).toEqual([started, review]);
   });
 
   test("Factory reads project and shared repo touches once, in time and insertion order", () => {

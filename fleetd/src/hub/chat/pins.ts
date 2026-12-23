@@ -7,7 +7,7 @@ import { ToolError } from "../../shared/errors.ts";
 import { requireRole } from "../api/grants.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Registry } from "../api/registry.ts";
-import { events, type NewEvent } from "../store/events.ts";
+import { events } from "../store/events.ts";
 import { isoMs } from "../store/time.ts";
 import { firstLine } from "./find_rules.ts";
 import { personalMemory } from "./rules.ts";
@@ -111,7 +111,7 @@ export function register(tools: Registry): void {
           projectId: r.projectId,
           summary: input.pinned ? `${by.name} pinned a message` : `${by.name} unpinned a message`,
           data: { projectRef: r, messageId: input.messageId, pinned: input.pinned, by },
-        } as NewEvent);
+        });
       } catch (error) {
         console.warn(`chat.message_pins event not recorded for ${r.machineId}/${r.projectId}:`, error);
       }

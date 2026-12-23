@@ -5395,10 +5395,15 @@ export type KnownHubEventType =
   | "request.updated"
   | "decision.retired"
   | "task.queued"
+  | "task.running"
+  | "task.kept"
   | "agents.cap"
   | "workstream.done"
   | "review.verdict"
+  | "review.choice"
+  | "review.cause_sent"
   | "change.queued"
+  | "change.held"
   | "change.ready"
   | "change.needs_rebase"
   | "change.ci_failed"
@@ -5409,6 +5414,7 @@ export type KnownHubEventType =
   | "usage.resumed"
   | "usage.key_fallback"
   | "doctor.changed"
+  | "pair.wrong_codes"
   | "key.paired"
   | "prompt.changed"
   | "prompt.default_changed"
@@ -5434,6 +5440,7 @@ export type KnownHubEventType =
   | "work.ended"
   | "work.landed"
   | "memory.changed"
+  | "memory.private_session"
   | "memory.refresh"
   | "automation.changed"
   | "automation.run"
@@ -5441,6 +5448,7 @@ export type KnownHubEventType =
   | "skills.changed"
   | "ai_picks.changed"
   | "ai_models.changed"
+  | "ai_connections.changed"
   | "artifacts.changed"
   | "browser.session"
   | "screen.wait"
@@ -14713,7 +14721,9 @@ export interface HubEventDataMap {
   "task.cancelled": TaskEventData;
   "task.completed": TaskEventData;
   "task.failed": TaskEventData;
+  "task.kept": TaskEventData;
   "task.queued": TaskEventData;
+  "task.running": TaskEventData;
   "task.started": TaskEventData;
   "thread.completed": ThreadEventData;
   "thread.failed": ThreadEventData;

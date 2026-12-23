@@ -12,7 +12,7 @@ import type {
   ClaimId,
   ClaimObserved,
   ClaimOwner,
-  HubEventType,
+  KnownHubEventType,
   MachineId,
   ProjectRef,
   RepoId,
@@ -545,7 +545,7 @@ export class Work {
     this.emit("work.ended", claim, `${claim.claimId} ${how}: ${claim.title}`);
   }
 
-  private emit(type: HubEventType, claim: Claim, summary: string): void {
+  private emit(type: KnownHubEventType, claim: Claim, summary: string): void {
     const data: WorkEventData = {
       claimId: claim.claimId,
       repoKey: claim.repoKey,

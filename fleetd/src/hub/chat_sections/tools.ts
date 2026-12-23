@@ -7,7 +7,7 @@ import type { Caller, Registry } from "../api/registry.ts";
 import { allows, isoMs } from "../auth/index.ts";
 import { Refs } from "../project_lead/owner.ts";
 import { me } from "../sidebar_order/store.ts";
-import { events, type NewEvent } from "../store/events.ts";
+import { events } from "../store/events.ts";
 import { kept, named } from "./rules.ts";
 import { putSections, sectionsOf } from "./store.ts";
 
@@ -52,7 +52,7 @@ export function register(tools: Registry): void {
         type: "chat.sections",
         summary: "Chat sections changed",
         data: { personId: person },
-      } as NewEvent);
+      });
     } catch (error) {
       console.warn(`chat.sections event not recorded for ${person}:`, error);
     }

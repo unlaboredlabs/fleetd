@@ -3,7 +3,7 @@
 import type { ClaudeAccount, HubEvent } from "../../shared/contracts.ts";
 import type { LoginLimit } from "../../shared/node_link.ts";
 import { accountFromKey, accountKey } from "../../shared/account_key.ts";
-import { MAX_DATA_BYTES, type NewEvent } from "../store/new_event.ts";
+import { MAX_DATA_BYTES, type KnownEvent } from "../store/new_event.ts";
 import { isoMs, parseMs } from "../store/time.ts";
 import { capacityLost, creditsGone, limitOfEvent, parkedOf, type UsageClass, type UsageParked } from "./classify.ts";
 
@@ -541,7 +541,7 @@ export class UsageState {
    * checked) and the reset the limits named. It is checked for pool_exhausted, when no limit named a reset, or when
    * only a proxy did.
    */
-  trip(login: string, at: string): [NewEvent, string | undefined] | undefined {
+  trip(login: string, at: string): [KnownEvent, string | undefined] | undefined {
     const m = this.machines.get(login);
     const last = m?.recent.at(-1);
     if (!m || !last || m.breaker) return undefined;
@@ -561,7 +561,7 @@ export class UsageState {
     if (checkAt !== undefined) data.checkAt = checkAt;
     if (last.model !== undefined) data.model = last.model;
     if (last.proxy) data.proxy = true;
-    const event: NewEvent = {
+    const event: KnownEvent = {
       at,
       type: "usage.breaker",
       machineId: splitLogin(login)[0],
@@ -692,7 +692,7 @@ function resumedWhy(by: string): string {
   }
 }
 
-export function* resumedEvents(login: string, at: string, sent: Resumed[], breakerCleared: boolean, by: string, names?: EndpointNames): Generator<NewEvent> {
+export function* resumedEvents(login: string, at: string, sent: Resumed[], breakerCleared: boolean, by: string, names?: EndpointNames): Generator<KnownEvent> {
   let offset = 0;
   do {
     const batch = sent.slice(offset, offset + RESUMED_LISTED);
@@ -716,7 +716,7 @@ export function resumedEvent(
   breakerCleared: boolean,
   by: string,
   names?: EndpointNames,
-): NewEvent | undefined {
+): KnownEvent | undefined {
   if (!breakerCleared && sent.length === 0) return undefined;
   const what = `${sent.some((item) => item.queued) ? "queued" : "sent"} "continue" to ${plural(sent.length, "parked thread")}`;
   const [where, loginName] = [place(login, names), loginText(login, names)];

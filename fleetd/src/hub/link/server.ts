@@ -436,12 +436,12 @@ export class Link {
     return isoMs(this.hub.clock.now());
   }
 
-  private append(type: string, machineId: string, summary: string, data?: unknown, attention?: string): HubEvent | undefined {
-    const event = { at: this.nowIso(), type, machineId, summary } as Record<string, unknown>;
+  private append(type: NewEvent["type"], machineId: string, summary: string, data?: unknown, attention?: NewEvent["attention"]): HubEvent | undefined {
+    const event: NewEvent = { at: this.nowIso(), type, machineId, summary };
     if (data !== undefined) event.data = data;
     if (attention !== undefined) event.attention = attention;
     try {
-      return events(this.hub).append(event as NewEvent);
+      return events(this.hub).append(event);
     } catch (error) {
       console.error(`node link: event append failed (${type}):`, error);
       return undefined;

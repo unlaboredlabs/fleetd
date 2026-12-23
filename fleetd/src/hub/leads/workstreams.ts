@@ -1,6 +1,6 @@
 // Intake, briefs and closes. A workstream's brief is a plain record the
 // lead sets and edits; every write is an event, so the history shows each version.
-import type { Brief, ChatMessage, HubEventType, PersonRef, IntakeChannel, ProjectRef, Workstream, WorkstreamState } from "../../shared/contracts.ts";
+import type { Brief, ChatMessage, KnownHubEventType, PersonRef, IntakeChannel, ProjectRef, Workstream, WorkstreamState } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import { approvals } from "../approvals/index.ts";
@@ -50,7 +50,7 @@ export class Workstreams {
     return isoMs(nowMs(this.hub.clock));
   }
 
-  private event(w: Workstream, type: HubEventType, summary: string, data: Record<string, unknown>): void {
+  private event(w: Workstream, type: KnownHubEventType, summary: string, data: Record<string, unknown>): void {
     events(this.hub).append({ at: w.updatedAt, type, machineId: w.projectRef.machineId, projectId: w.projectRef.projectId, summary, data });
   }
 

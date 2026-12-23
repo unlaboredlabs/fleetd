@@ -1,7 +1,7 @@
 // What the train and the review gate take from other hub areas: tasks,
 // workstreams, the event log and wakes. One port, so the logic tests run on a fake and the hub provides it from its
 // services (`HubHost`, hub_host.ts).
-import type { AiCompany, AiModel, Brief, Change, Effort, KnownAiSpeed, Merger, MergeMode, ModelChip, ProjectRef, RiskRules, TaskScreens, UserStep } from "../../shared/contracts.ts";
+import type { AiCompany, AiModel, Brief, Change, Effort, KnownAiSpeed, KnownHubEventType, Merger, MergeMode, ModelChip, ProjectRef, RiskRules, TaskScreens, UserStep } from "../../shared/contracts.ts";
 import type { RunsOn } from "../../shared/ai_models.ts";
 import type { ReviewLimitNotice } from "../api/lead_lines.ts";
 import type { Slot } from "../reviews/plan.ts";
@@ -110,7 +110,7 @@ export interface TrainHost {
   workstream(workstreamId: string): WorkstreamView | undefined;
   orderBusy(projectRef: ProjectRef, workstreamId: string): boolean;
   /** EventLog.append at now, on the project. */
-  appendEvent(projectRef: ProjectRef, eventType: string, summary: string, data: unknown): void;
+  appendEvent(projectRef: ProjectRef, eventType: KnownHubEventType, summary: string, data: unknown): void;
   eventsHead(): number;
   /** EventLog.wait: the events after `cursor` of these types, and the new cursor. */
   eventsWait(cursor: number, types: string[], timeoutSec: number, signal?: AbortSignal): Promise<{ events: EventView[]; cursor: number }>;

@@ -4,7 +4,7 @@ import type { SidebarOrderSetInput } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import type { Registry } from "../api/registry.ts";
 import { isoMs } from "../auth/index.ts";
-import { events, type NewEvent } from "../store/events.ts";
+import { events } from "../store/events.ts";
 import { me, putRefs, refsOf } from "./store.ts";
 
 export function register(tools: Registry): void {
@@ -30,7 +30,7 @@ export function register(tools: Registry): void {
         type: "sidebar.order",
         summary: "Sidebar order changed",
         data: { personId: person },
-      } as NewEvent);
+      });
     } catch (error) {
       // The order is saved; a missed event only means the person's other desktops catch up at their next read.
       console.warn(`sidebar.order event not recorded for ${person}:`, error);

@@ -6,6 +6,7 @@ import type {
   CloneProgressData,
   GitHubRepo,
   HubEventType,
+  KnownHubEventType,
   MachineId,
   ProjectAddInput,
   ProjectAddOutput,
@@ -424,7 +425,7 @@ export async function cloneAndRegister(
   run: CloneRun,
 ): Promise<void> {
   const addId = run.addId;
-  const emit = (type: HubEventType, summary: string, data: unknown) => {
+  const emit = (type: KnownHubEventType, summary: string, data: unknown) => {
     try {
       events(hub).append({ at: now(hub), type, machineId: m, summary: jsPrefix(summary, 200), data });
     } catch (error) {
