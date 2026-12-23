@@ -5,7 +5,7 @@ fetch user agents and `home.html` to everyone else. `install.sh` is also at `/in
 (inline ones too), clips and posters from media.unlabored.net, pricing's plans from accounts.fleetd.dev, Pagefind's
 WebAssembly; a page that loads from anywhere else needs that origin added there. `home.html` is the landing page: a hero
 with the bot beside the headline and the install line, then the desktop and phone apps on a MacBook Pro and an iPhone Duo, what a software factory is (two sentences for a reader who
-doesn't know the term, then one request played from the asking to the answer in the app's own pieces), why it stays simple (the app in a small window closing its sidebar and panel), what fleetd is (two lines set big and a paragraph), then four
+doesn't know the term, then one request played from the asking to the answer in the app's own pieces), why it stays simple (the app in a small window closing its sidebar and panel), how it compares with seven other apps, what fleetd is (two lines set big and a paragraph), then four
 short sections, each with its own clip or still of the app (`showcase-*`), and two last ones in words: the models
 agents run on, and self-hosted or fleetd cloud, linking to `pricing.html` (`/pricing`). The header's Sign in and Sign up
 go to the cloud's web app, app.fleetd.dev, at `/?sign-in` or `/?sign-up`: signed out, it goes straight on to that page of accounts.fleetd.dev (app/desktop/src/web,
@@ -111,6 +111,10 @@ review" note, `<mark class="confirm">` marking a feature still being built. It s
 the Terms bring it in; then take off the note, the marks and `noindex`, and add it to the lists, the footers,
 `sitemap.xml` and the security page's Certifications and paperwork.
 
+## The comparison
+
+"What fleetd does, and who else does it" lists six plain claims beside T3 Code, Orca, Conductor, Cursor (now Grok Build), Devin, Capy and Factory, with no script: three capabilities only fleetd has (each marked "Only fleetd"), then three shared with some (each listing the matching logos under "Also"), and any partial support named in words on a "Partly" line underneath. Every claim was read on each product's own page, docs or repository: read them again, and change the month under the section and `fleetd.txt`, when you edit one. The logos are each product's own, inline and unaltered: T3 Code and Orca from their repositories, Conductor, Cursor and Devin from their brand pages, Capy and Factory from their sites. Orca publishes a white mark only, so on light it stays white on a small dark rounded backing.
+
 ## Refreshing the clips
 
 Each section of `home.html` has its own clip, a few seconds of the app on the `showcase-order` fixture
@@ -138,7 +142,7 @@ shop's shirt, `factory/linen.webp`. The markup as written is the end of the stor
 script show. The page's script plays how it got there as keyframes on one 15 s clock (`LOOP`), from the moment the
 agents' work is in view until the picture is out of it. Phones have a layout of their own, one column.
 
-"Others chase complexity. We chase simplicity.", after it, shows the app in a small window of its own
+"Other tools make you manage agents. Here, you just chat.", after it, shows the app in a small window of its own
 (1024x640 points, a Mac's frame and traffic lights) as it closes its sidebar (⌘B), then its panel (⌥⌘B), with the app's
 own slides: `showcase-simple-<theme>.webm` (VP9) and `.mp4` (H.264, level 5.1) at 2x, 60 fps, its first frame
 `showcase-simple-open-<theme>.jpg` (the poster) and its last `showcase-simple-folded-<theme>.jpg` (what reduced motion
