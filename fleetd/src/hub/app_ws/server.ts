@@ -75,6 +75,7 @@ export const APP_FEATURES = [
   "h264_frames",
   "browser_rtc",
   "settings_quick",
+  "ai_connections",
 ] as const;
 export const APP_DEFLATE = "deflate";
 /** The upgrade's `auth`: the key as `Authorization: Bearer`, the features comma-separated in this header. */
