@@ -299,6 +299,7 @@ const PLANS: Record<AuditedTool, Plan> = {
     }
     return workspace(`Set ${part} to ${model ?? "Auto"}`, "AI");
   },
+  ai_setup_set: (_hub, input) => workspace(input.setup === null ? "Turned the recommended setup off" : `Turned on the recommended setup ${str(input.setup) ?? ""}`.trim(), "AI"),
   ai_model_set: (_hub, input) => workspace(`Switched ${str(input.model) ?? "a model"}${input.fast === true ? " (fast)" : ""} ${input.enabled === true ? "on" : "off"}`, "AI"),
   ai_model_add: (_hub, input) => workspace(`Added the model ID ${str(input.model) ?? ""}`.trim(), "AI"),
   ai_model_remove: (_hub, input) => workspace(`Removed the model ID ${str(input.model) ?? ""}`.trim(), "AI"),

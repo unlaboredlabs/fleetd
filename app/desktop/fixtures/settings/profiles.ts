@@ -109,6 +109,57 @@ export function answerAiModels(f: Fixture, canEdit = true): void {
   });
 }
 
+const SETUP_OPUS: JsonObject = { company: "claude", model: "claude-opus-5-6", name: "Opus 5.6" };
+const SETUP_ASTRA: JsonObject = { company: "openai", model: "gpt-6.3-astra", name: "GPT-6.3 Astra" };
+const SETUP_NEON: JsonObject = { company: "google", model: "gemini-4-neon", name: "Gemini 4 Neon" };
+const RISKY = "A risky change (deletes data, sign-ins and secrets, money) gets two reviewers at high:";
+const SETUPS: JsonObject[] = [
+  {
+    id: "claude-openai-google",
+    companies: ["claude", "openai", "google"],
+    lead: SETUP_OPUS,
+    agents: [SETUP_OPUS, SETUP_ASTRA],
+    reviews: [SETUP_NEON, SETUP_OPUS, SETUP_ASTRA],
+    reviewed: "One, not the writer's model\nNeon and one more for risky changes",
+    rules: [
+      "Agents run on Opus 5.6 or GPT-6.3 Astra: high for hard work, medium for small, clear changes.",
+      "A normal change gets one reviewer, on a different model than the one that wrote it: Gemini 4 Neon, Opus 5.6 or GPT-6.3 Astra, at medium when the change is small and clear.",
+      `${RISKY} Gemini 4 Neon, and whichever of Opus 5.6 and GPT-6.3 Astra didn't write it.`,
+    ],
+  },
+  ...[SETUP_OPUS, SETUP_ASTRA].map((one) => ({
+    id: `${asText(one["company"])}-google`,
+    companies: [asText(one["company"]), "google"],
+    lead: one,
+    agents: [one],
+    reviews: [SETUP_NEON, one],
+    reviewed: "Neon for normal changes\nBoth for risky changes",
+    rules: [
+      `Agents run on ${asText(one["name"])}: high for hard work, medium for small, clear changes.`,
+      "A normal change gets one reviewer, on Gemini 4 Neon, at medium when the change is small and clear.",
+      `${RISKY} one on Gemini 4 Neon and one on ${asText(one["name"])}.`,
+    ],
+  })),
+];
+
+/** Settings › AI's Recommended setup (ai_setups_get): none on yet, and what turning the first on would change. */
+function answerAiSetups(f: Fixture): void {
+  if (f.state.phase === "live") f.state = { ...f.state, features: [...(f.state.features ?? []), "ai_setups"] };
+  f.answer("ai_setups_get", {}, { canEdit: true, setups: SETUPS });
+  for (const setup of SETUPS) {
+    f.answer("ai_setup_preview", { setup: asText(setup["id"]) }, {
+      setup,
+      leads: { from: "Opus 5.5, high", to: `${asText((setup["lead"] as JsonObject)["name"])}, high` },
+      switchedOn: [SETUP_ASTRA],
+      memory: "bots",
+      adds: setup["rules"] as string[],
+      removes: [],
+      conflicts: [{ id: "c1", text: "Reviews always run on Opus 5.5 at high.", where: ["acme/storefront"] }],
+      ownPicks: [],
+    });
+  }
+}
+
 /**
  * Settings › AI's Models and each bot's (ai_picks_get): Leads pinned to Opus 5.5 at high, Agents on Auto, the bots
  * following the workspace's.
@@ -122,6 +173,7 @@ export function answerAiPicks(f: Fixture): void {
   };
   f.answer("ai_picks_get", {}, view);
   answerAiModels(f);
+  answerAiSetups(f);
   const projects = isObject(f.snapshot) && Array.isArray(f.snapshot["projects"]) ? f.snapshot["projects"].filter(isObject) : [];
   for (const p of projects) f.answer("ai_picks_get", { machineId: asText(p["machineId"]), projectId: asText(p["projectId"]) }, { ...view, bot: {} });
 }

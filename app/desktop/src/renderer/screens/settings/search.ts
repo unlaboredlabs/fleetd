@@ -146,6 +146,7 @@ export const OPTIONS: ReadonlyArray<SettingsOption> = [
   page("hub.machines", ["machine", "computer", "box", "repair", "remove", "devices"]),
   // Settings › AI's Models, marked by the old Profiles page's name, whose links land here (route.ts).
   { key: "hub.profiles", label: "Default models", tab: "ai", keywords: ["models", "model", "auto", "reasoning", "effort", "fast mode", "profile", "task profiles", "default profile"] },
+  { key: "ai.setup", label: "Recommended setup", tab: "ai", keywords: ["models", "recommended", "setup", "reviews", "reviewer", "rules", "opus", "astra", "neon"] },
   { key: "ai.leads", label: "Leads' model", tab: "ai", keywords: ["lead", "lead model", "lead runs on", "lead profile", "model", "reasoning"] },
   { key: "ai.models", label: "Available models", tab: "ai", keywords: ["models to pick from", "switch on", "switch off", "enable", "disable", "model id", "custom model", "add a model", "gemini", "opus", "fable", "gpt"] },
   { key: "ai.presets", label: "Presets", tab: "ai", keywords: ["slash", "composer", "effort", "speed"] },

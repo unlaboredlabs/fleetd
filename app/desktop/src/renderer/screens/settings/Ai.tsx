@@ -1,5 +1,5 @@
 // Settings › AI (#/settings/ai; Workspace › Providers' links land here too): what agents think with, for everyone in
-// the workspace. On top the providers as equals, Claude, Google Antigravity, OpenAI and Grok Build, each one row: its name,
+// the workspace. First fleetd's own setups for them (Setups.tsx), then the providers as equals, Claude, Google Antigravity, OpenAI and Grok Build, each one row: its name,
 // how it is connected beside it (signed in, the API key), who runs on what in its hover, and its controls: Sign in with
 // your own plan, Use an API key beside it as a quiet link (the workspace's key, an admin's), and once connected a menu
 // for the rest. Whether members' work may run on the key is a check in that menu. A form opens in place under its row.
@@ -25,6 +25,7 @@ import { ClaudeTokenForm, PLAN_READS, PlanSignIn } from "./aiSignIn";
 import { GroupNote, Notice, PageHead, SettingsList, SettingsListRow, SettingsSection, useProjects } from "./parts";
 import { WorkspaceModels } from "./Models";
 import { AiModels } from "./AiModels";
+import { Setups } from "./Setups";
 import { TailnetHint, useTailnet } from "./Tailscale";
 import a from "./ai.module.css";
 import s from "./settings.module.css";
@@ -107,10 +108,12 @@ const CustomEndpoints = createContext(false);
 export function AiPage() {
   const live = useLive();
   const chips = useData((state) => state.features.includes("ai_chips"));
+  const setups = useData((state) => state.features.includes("ai_setups"));
   return (
     <div className={s.scroll} data-screen="settings.ai">
       <div className={s.column}>
         <PageHead title="AI & models" />
+        {live && setups ? <Setups /> : null}
         <SettingsSection title="Providers" reveal="ai">
           <CustomEndpoints value>
             <CompanyList />
