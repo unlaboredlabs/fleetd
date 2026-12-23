@@ -5,7 +5,7 @@ import { ToolError } from "../../shared/errors.ts";
 import type { Registry } from "../api/registry.ts";
 import { isoMs } from "../auth/index.ts";
 import { me, putRefs, refsOf } from "../sidebar_order/store.ts";
-import { events, type NewEvent } from "../store/events.ts";
+import { events } from "../store/events.ts";
 
 export function register(tools: Registry): void {
   tools.add("chat_pins_get", (hub, caller) => {
@@ -30,7 +30,7 @@ export function register(tools: Registry): void {
         type: "chat.pins",
         summary: "Pinned chats changed",
         data: { personId: person },
-      } as NewEvent);
+      });
     } catch (error) {
       console.warn(`chat.pins event not recorded for ${person}:`, error);
     }

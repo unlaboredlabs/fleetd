@@ -52,7 +52,7 @@ export interface WatchPort {
   progress(k: Key): Progress | undefined;
   interrupt(k: Key): Promise<void>;
   /** Appends a thread event; the port fills in the thread's title and project from the store. */
-  emit(k: Key, kind: string, detail: string, data: Record<string, unknown>): Promise<void> | void;
+  emit(k: Key, kind: "thread.failed", detail: string, data: Record<string, unknown>): Promise<void> | void;
 }
 
 export class Watchdog {
@@ -278,7 +278,7 @@ export function hubWatch(hub: Hub): WatchPort {
       try {
         events(hub).append({
           at: isoMs(hub.clock.now()),
-          type: kind as never,
+          type: kind,
           machineId,
           ...(stored ? { projectId: stored.thread.projectId } : {}),
           threadId,
