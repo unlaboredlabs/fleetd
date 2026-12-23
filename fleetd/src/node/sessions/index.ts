@@ -452,8 +452,9 @@ const toolsRole = (role: SessionRole) => (role === "lead" || role === "assistant
 const TOOLS_FILE = "tools.json";
 /** What an agent hears first in its next turn when its worktree's packages and build output went meanwhile. */
 const OUTPUTS_GONE = "fleetd: Installed packages and build output in your worktree were removed to free disk space: install them again before running checks.";
-/** The same of a worktree made again at its place, which has neither. */
-const RECREATED_BARE = "Installed packages and build output are gone too: install them again before running checks.";
+/** The same of a worktree made again at its place, which has neither; what a setup brings back is the agent's to see. */
+const recreatedBare = (setup: boolean) =>
+  `Installed packages and build output are gone too: install ${setup ? "whatever setup doesn't bring back" : "them again"} before running checks.`;
 /** How long until a writer still idle is looked at again for output to free (`freeWaiting`). */
 const LOOK_AGAIN_MS = 60 * 60_000;
 
@@ -4052,7 +4053,7 @@ exec /bin/sh "$@"
       this.storage.forget(row.local.cwd);
       this.storage.claim(row.local.cwd, "worktree", storageOwner(row));
       if (!row.local.branch && await warm.take(this.home, row.local.workspaceRoot, row.local.cwd)) note = warm.WARM_NOTE;
-      if (row.local.branch && !row.local.setup && !row.local.unsent?.includes(OUTPUTS_GONE)) note = `${note} ${RECREATED_BARE}`;
+      if (row.local.branch && !row.local.unsent?.includes(OUTPUTS_GONE)) note = `${note} ${recreatedBare(!!row.local.setup)}`;
       setup.record(row.local.cwd, undefined);
       if (row.local.setup) row.local.setupPending = true;
     }

@@ -236,6 +236,9 @@ test("a writer's PR that is still looked up, read for the train or days in CI ke
     entering.clear();
     k.clock.ms += 4 * 24 * 3600_000;
     expect(await removed()).toBe(0);
+    // Enqueued by its lead, with no task, for a repo the agent spelled in another case.
+    k.hub.db.conn.query("UPDATE changes SET data = ?").run(JSON.stringify({ prUrl: PR.toUpperCase() }));
+    expect(await removed()).toBe(0);
     k.hub.db.conn.run("UPDATE changes SET state = 'refused'");
     expect(await removed()).toBeGreaterThan(0);
   } finally {

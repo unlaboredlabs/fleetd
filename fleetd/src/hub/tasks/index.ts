@@ -2964,7 +2964,7 @@ export class Tasks {
     if (task.kind !== "write" || task.state !== "done" || this.closedOrder(task)) return false;
     if ((!merged && TaskRecords.prLookupPending(this.db, task.taskId)) || (task.result?.prUrl !== undefined && this.ports.prEntering?.(task.result.prUrl))) return true;
     return !!this.db.query(`SELECT 1 FROM changes WHERE state NOT IN ('merged', 'refused', 'abandoned')
-      AND (json_extract(data, '$.taskId') = ?1 OR json_extract(data, '$.prUrl') IN (?2, ?3)) LIMIT 1`).get(task.taskId, task.pr ?? null, task.result?.prUrl ?? null);
+      AND (json_extract(data, '$.taskId') = ?1 OR lower(json_extract(data, '$.prUrl')) IN (lower(?2), lower(?3))) LIMIT 1`).get(task.taskId, task.pr ?? null, task.result?.prUrl ?? null);
   }
 
   async reconcileStorage(machineId: MachineId, owners: unknown[]): Promise<void> {

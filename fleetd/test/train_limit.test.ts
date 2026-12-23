@@ -129,11 +129,12 @@ test("a merge GitHub refuses for the limit puts the PR back in line, not failed,
   expect(k.gh.log.filter((l) => l.startsWith("merge "))).toEqual(["merge #7"]);
 });
 
-test("a finished writer's PR counts as on its way in from its result until the train has it, the wait for a reset included", async () => {
+test.each(["acme/storefront", "Acme/Storefront"])("a finished writer's PR counts as on its way in from its result until the train has it, the wait for a reset included: %s", async (reported) => {
   const { k, gh } = limitKit();
   k.pr(6, "fleetd/T6-first", { "first.md": "first\n" });
   await k.enqueue(6);
-  const url = k.pr(7, "fleetd/T7-pricing", { "pricing.md": "pricing\n" });
+  const url = k.pr(7, "fleetd/T7-pricing", { "pricing.md": "pricing\n" }).replace("acme/storefront", reported);
+  k.host.tasks.get("T7")!.prUrl = url;
   expect(k.train.entering(url)).toBe(false);
   gh.trip = (args) => args.some((a) => a.endsWith("/pulls/7"));
   const reading = k.train.onTaskPr("T7");

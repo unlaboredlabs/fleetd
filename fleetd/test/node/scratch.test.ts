@@ -861,7 +861,10 @@ test("a wake stops the clean-up of its worktree: before it deletes, nothing goes
   }
 });
 
-test("a wake that comes as git removes the whole worktree hears that its packages are gone too", async () => {
+test.each([
+  ["no setup", undefined, "install them again before running checks\\.\n\n"],
+  ["a setup that installs nothing", { commands: ["git status --short"] }, "install whatever setup doesn't bring back before running checks\\.\n\nSetup ran .*`git status --short` \\(exited 0 .*\n\n"],
+] as const)("a wake that comes as git removes the whole worktree hears that its packages are gone too: %s", async (_, setup, told) => {
   const kit = await nodeKit();
   const freed = kit.service.storage.freed.bind(kit.service.storage);
   let wake: Promise<unknown> | undefined;
@@ -876,7 +879,10 @@ test("a wake that comes as git removes the whole worktree hears that its package
     git(kit.repo, "add", ".");
     git(kit.repo, "commit", "-q", "-m", "a package of its own");
     git(kit.repo, "push", "-q", "origin", "main");
-    await kit.launch("writer", "first");
+    await kit.call("launch", {
+      sessionId: "writer", projectId: "p1", runtimeMode: "full-access", prompt: "write it", runId: "first", role: "worker",
+      workspace: { type: "worktree", baseRef: "main", branch: "fleetd/T1-feature" }, ...(setup ? { setup } : {}),
+    });
     await until("the writer", kit.done("writer", "first"));
     const installed = join(kit.service.store.session("writer")!.local.cwd, "node_modules/lib/index.js");
     mkdirSync(join(installed, ".."), { recursive: true });
@@ -886,7 +892,7 @@ test("a wake that comes as git removes the whole worktree hears that its package
     await kit.call("send", { sessionId: "writer", runId: "next", text: "CI passed" });
     await until("the wake", kit.done("writer", "next"));
     expect(existsSync(installed)).toBe(false);
-    expect(heard(kit, "writer", "next")).toMatch(/^ok: fleetd: your worktree was gone.* Installed packages and build output are gone too: install them again before running checks\.\n\nCI passed$/);
+    expect(heard(kit, "writer", "next")).toMatch(new RegExp(`^ok: fleetd: your worktree was gone.* Installed packages and build output are gone too: ${told}CI passed$`));
   } finally {
     spy.mockRestore();
     await kit.service.stopAll();

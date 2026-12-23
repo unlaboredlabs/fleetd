@@ -3400,17 +3400,24 @@ export class Train {
     const task = this.host.task(taskId);
     if (!task || task.kind !== "write") return;
     if (task.prUrl === undefined) return this.writerOpenedPr(task.projectRef);
-    this.enqueuing.add(task.prUrl);
+    const key = this.prKey(task.prUrl);
+    this.enqueuing.add(key);
     try {
       await this.enqueueFinished(task, task.prUrl);
     } finally {
-      this.enqueuing.delete(task.prUrl);
+      this.enqueuing.delete(key);
     }
+  }
+
+  /** The PR's URL as the train keys it (`unread`, a Change): its repo lowercased, however it was reported. */
+  private prKey(prUrl: string): string {
+    return next.upstreams([prUrl])[0] ?? prUrl;
   }
 
   /** Whether the PR is still being read for the train: it has no Change here yet. */
   entering(prUrl: string): boolean {
-    return this.enqueuing.has(prUrl) || this.unread.has(prUrl);
+    const key = this.prKey(prUrl);
+    return this.enqueuing.has(key) || this.unread.has(key);
   }
 
   private async enqueueFinished(task: NonNullable<ReturnType<TrainHost["task"]>>, prUrl: string): Promise<void> {
@@ -3422,7 +3429,7 @@ export class Train {
       const e = error as TrainError;
       if (e.code === MERGED) return;
       // Kept for the train's next pass (`unread`): no refusal.
-      if (e.code === "unavailable" && this.unread.has(prUrl)) {
+      if (e.code === "unavailable" && this.unread.has(this.prKey(prUrl))) {
         console.info(`train: ${prUrl} of ${task.taskId} is read on a later pass: ${e.message}`);
         return;
       }
