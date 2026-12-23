@@ -271,12 +271,18 @@ export const screens: readonly Screen[] = [
     variant: "inline-google",
     open: async (page) => {
       const card = (n: number) => page.locator(`[data-request="Q${String(n)}"]`);
-      await card(85).getByRole("button", { name: "Show all" }).click();
-      await card(85).getByRole("button", { name: "and 6 more" }).click();
       // By the keyboard: Enter opens it, and answers nothing.
       await card(87).locator("summary").press("Enter");
       await expect(card(87).locator("pre")).toContainText("file_id");
       await expect(card(87).getByRole("button", { name: "Share it" })).toBeEnabled();
+      // The long mail is further up than the chat keeps drawn.
+      for (let i = 0; i < 20 && !(await card(85).isVisible()); i++) {
+        await page.getByLabel("Conversation with the bot").hover();
+        await page.mouse.wheel(0, -600);
+        await page.waitForTimeout(100);
+      }
+      await card(85).getByRole("button", { name: "Show all" }).click();
+      await card(85).getByRole("button", { name: "and 6 more" }).click();
     },
   },
   // A proposed bot's card for someone who may not create bots, and one whose answer never arrived: both keep their size.

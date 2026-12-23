@@ -13,15 +13,17 @@
 }
 .head {
   display: flex;
+  align-items: center;
   gap: var(--space-2);
   min-width: 0;
   color: var(--quiet);
   font-size: var(--text-md);
   line-height: 20px;
 }
-/* The picture's middle on the words' middle. */
+/* A bot's face sits high in its box: down to the middle of the words. */
 .head > :first-child:not(p) {
-  margin-top: 1.5px;
+  position: relative;
+  top: 1px;
 }
 .head p {
   flex: 1;
@@ -171,20 +173,13 @@
 }
 /* The answers, and the whole input at the same line's end: opened, it grows under them and they stay where they are. */
 .foot {
-  display: grid;
+  position: relative;
   min-width: 0;
 }
 .answers {
-  z-index: 1;
-  grid-area: 1 / 1;
-  justify-self: start;
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-1);
-}
-.everything {
-  grid-area: 1 / 1;
-  min-width: 0;
 }
 .everything summary {
   display: flex;
@@ -192,7 +187,6 @@
   gap: 2px;
   width: max-content;
   height: 28px;
-  margin: 0 -4px 0 auto;
   color: var(--quiet);
   font-size: var(--text-sm);
   list-style: none;
@@ -214,21 +208,19 @@
 .everything[open] svg {
   transform: rotate(90deg);
 }
-.everything[open] summary {
-  margin-bottom: var(--space-2);
+.everything > :not(summary) {
+  margin-top: var(--space-2);
 }
-/* With no answers beside it. */
-.everything:only-child summary {
-  margin: 0;
+.answers + .everything summary {
+  position: absolute;
+  top: 0;
+  right: -4px;
 }
 @container (width < 340px) {
   .leaf {
     width: 72px;
   }
-  .everything {
-    grid-area: 2 / 1;
-  }
-  .everything summary {
-    margin: 0;
+  .answers + .everything summary {
+    position: static;
   }
 }
