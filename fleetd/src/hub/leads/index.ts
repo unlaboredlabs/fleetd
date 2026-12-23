@@ -1453,7 +1453,7 @@ export class Leads {
 
     let restored = false;
     if (opts.move === true && !opts.switching && executors(this.hub).isConnected(runMachine)) {
-      restored = await restoreLeadTranscript(this.hub, r, runMachine, expectedSessionId).catch((error) => {
+      restored = await restoreLeadTranscript(this.hub, r, runMachine, expectedSessionId, model).catch((error) => {
         console.warn(`leads: transcript restore for ${r.projectId} onto ${runMachine} failed:`, error);
         return false;
       });

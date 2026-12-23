@@ -5,9 +5,10 @@
 //
 // The fence. OpenCode reads settings, plugins, MCP servers, agents and skills from its home, the repo and the machine,
 // and runs what it finds. A session's gets none of them: a home of its own (`home`, one folder per session), its two
-// switches for the repo, the names those two miss hidden from it (`FENCE`), and one settings folder that only the session's host writes, read-only while it runs (writable,
-// OpenCode installs packages in it). The repo's AGENTS.md is passed by its path. The commands the agent runs get the
-// session's own home back (`commandsFile`). It never holds the endpoint's key: ./host/opencode_relay.ts does.
+// switches for the repo, the names those two miss hidden from it (`FENCE`), and one settings folder that only the
+// session's host writes, read-only while it runs (writable, OpenCode installs packages in it). The repo's AGENTS.md is
+// passed by its path. The commands the agent runs get the session's own home back (`commandsFile`). It never holds the
+// endpoint's key: ./host/opencode_relay.ts does.
 import type { Effort } from "../../shared/contracts.ts";
 import type { SessionConnection } from "../../shared/connections.ts";
 import { nearestBelow } from "../../shared/efforts.ts";
@@ -21,7 +22,8 @@ export { RELEASE, TESTED } from "./opencode_release.ts";
 type Env = Record<string, string>;
 
 export const RUNNER = "opencode";
-/** What it weighs while it works, in bytes, where agents are placed: 413–445 MB measured. */
+/** What it weighs while it works, in bytes, for whoever sizes a computer to its agents. The slot board gives each agent
+ * 2 GB whatever it runs (hub/slots/sizing.ts), which this is well inside. */
 export const MEMORY = 450 * 1024 * 1024;
 
 /** Its folders under `home`. */

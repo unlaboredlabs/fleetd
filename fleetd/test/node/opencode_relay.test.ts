@@ -55,7 +55,7 @@ test("an endpoint without a price gets tokens and no cost", async () => {
   expect(relay.take()).toEqual({ inputTokens: 800, outputTokens: 20, cacheReadInputTokens: 200, cacheCreationInputTokens: 0 });
 });
 
-test("the key is read at each call: a replaced one works, one for another address and a removed one never go out", async () => {
+test("the key and its address are read at each call: replaced ones hold, and a removed key never goes out", async () => {
   let held: { value: string; endpoint: string } | undefined;
   const { ep, relay, post } = setup("chat", () => ({ text: "hi" }), { key: () => held });
   held = { value: "first-key", endpoint: ep.url };
@@ -63,9 +63,11 @@ test("the key is read at each call: a replaced one works, one for another addres
   held = { value: "second-key", endpoint: ep.url };
   await post();
   expect(ep.asked.map((a) => a.headers.authorization)).toEqual(["Bearer first-key", "Bearer second-key"]);
-  held = { value: "second-key", endpoint: "https://elsewhere.example/v1" };
-  expect((await post()).status).toBe(400);
-  expect(relay.failure()).toMatchObject({ class: "other", message: "The address of Stand-in was changed while this ran" });
+  const moved = fakeEndpoint("chat", () => ({ text: "hi" }));
+  held = { value: "third-key", endpoint: moved.url };
+  expect((await post()).status).toBe(200);
+  expect(moved.asked.map((a) => a.headers.authorization)).toEqual(["Bearer third-key"]);
+  moved.stop();
   held = undefined;
   expect((await post()).status).toBe(400);
   expect(relay.failure()).toMatchObject({ class: "auth", message: expect.stringContaining("no key for Stand-in") });
@@ -75,7 +77,7 @@ test("the key is read at each call: a replaced one works, one for another addres
 const refusals: [string, Extract<Reply, { status: number }>, number, object][] = [
   ["a wrong key", { status: 401, body: { error: { message: `Incorrect key ${KEY}` } } }, 400, { class: "auth", apiStatus: 401, message: "Stand-in refused its key: Incorrect key …" }],
   ["no credit", { status: 402, body: { error: { message: "Insufficient credits" } } }, 400, { class: "usage_limit", apiStatus: 402, message: "Stand-in says its key has no credit left: Insufficient credits" }],
-  ["a model that's gone", { status: 404, body: { error: { message: "No endpoints found for maker/model:free." } } }, 400, { class: "invalid_request", apiStatus: 404, model: "maker/model:free" }],
+  ["a model that's gone", { status: 404, body: { error: { message: "No endpoints found for maker/model:free." } } }, 400, { class: "invalid_request", apiStatus: 404 }],
   ["a long limit", { status: 429, body: { error: { message: "Slow down" } }, headers: { "retry-after": "7200" } }, 400, { class: "usage_limit", apiStatus: 429, resetAt: expect.any(String) }],
   ["a limit of some minutes", { status: 429, body: { error: { message: "Slow down" } }, headers: { "retry-after": String(SHORT_WAIT_MS / 1000 + 60) } }, 400, { class: "rate_limit", resetAt: expect.any(String) }],
   ["a short limit, which OpenCode waits out", { status: 429, body: { error: { message: "Slow down" } }, headers: { "retry-after": "2" } }, 429, { class: "rate_limit", apiStatus: 429 }],

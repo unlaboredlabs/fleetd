@@ -89,7 +89,7 @@ function comeBack(headers: Headers, text: string, now: number): number | undefin
  * one with the launch (`spec.auth`). */
 export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "hostedRelay">, masker?: RequestMasker, key?: () => ConnectionKey | undefined): OpencodeRelay {
   const { connection } = spec;
-  const { address, name, model } = connection;
+  const { name, model } = connection;
   const kind = KINDS.find((k) => k === connection.kind);
   if (kind === undefined) throw new Error(`This version of fleetd can't run ${name}: it speaks "${connection.kind}"`);
   const token = crypto.randomUUID();
@@ -108,15 +108,14 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
   /** Ends OpenCode's turn: an answer it doesn't try again. */
   const giveUp = () => Response.json({ error: { message: GIVE_UP } }, { status: 400 });
 
-  /** The key for one call, read anew: a replaced one works in a running session, a removed one ends its turn, and none
-   * ever goes to another address than its own. */
-  const keyNow = (): { key?: string } | undefined => {
-    if (spec.auth) return { key: spec.auth.key };
-    if (!connection.hasKey) return {};
+  /** The key for one call and the address kept with it, read anew: a replaced key or address holds in a running session,
+   * a removed key ends its turn, and none ever goes to another address than its own. */
+  const keyNow = (): { key?: string; address: string } | undefined => {
+    if (spec.auth) return { key: spec.auth.key, address: connection.address };
+    if (!connection.hasKey) return { address: connection.address };
     const held = key?.();
     if (held === undefined) fail("auth", `This machine has no key for ${name}. Add it again in Settings › AI & models`);
-    else if (held.endpoint !== address) fail("other", `The address of ${name} was changed while this ran`);
-    else return { key: held.value };
+    else return { key: held.value, address: held.endpoint };
     return undefined;
   };
 
@@ -185,7 +184,7 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
 
       const held = keyNow();
       if (!held) return giveUp();
-      const secret = held.key;
+      const { key: secret, address } = held;
       let answer: Response;
       try {
         const headers = callHeaders(kind, secret, spec.auth ? "bearer" : connection.keyHeader);
