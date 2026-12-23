@@ -518,7 +518,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Run a shell command on a linked machine by ID without approval. Clean home. Activity logs the command: no secrets. Up to 20s (default), or 1800s in background: read with machine and handle within 30m of exit.",
+   "description": "Run a shell command by linked machine ID. Max 400 characters. Split longer work into steps. Clean home. No approval. Activity logs it. No secrets. Up to 20s or 1800s in background. Read with machine and handle within 30m of exit.",
    "inputSchema": {
     "properties": {
      "machine": { "type": "string", "pattern": "^[a-z0-9-]{1,32}$" },
@@ -3666,7 +3666,7 @@
   },
   "machine_run": {
    "/machine": { "expected": "a string", "pattern": "expected a machine id, got {got}" },
-   "/command": { "expected": "a string" },
+   "/command": { "expected": "a string", "maxUtf16": "Commands are limited to 400 characters. Split longer work into steps" },
    "/cwd": { "expected": "a string", "pattern": "expected an absolute path of at most 1000 characters, got {got}" },
    "/timeoutSec": { "expected": "a JSON number", "fraction": "expected an integer", "range": "expected an integer between 1 and 1800" },
    "/background": { "expected": "a boolean" },
