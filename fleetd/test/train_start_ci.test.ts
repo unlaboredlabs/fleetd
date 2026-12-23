@@ -64,6 +64,23 @@ test("green manual runs can't satisfy a missing PR check, so repeated refusals w
   expect(k.gh.statuses).toHaveLength(1);
 });
 
+test("a green manual run masks a queued PR workflow while GitHub still expects its check", async () => {
+  const sha = await waiting();
+  const start = k.clock.ms;
+  k.gh.required = ["check"];
+  k.gh.runs = () => [{ ...green, html_url: `https://github.com/${REPO}/actions/runs/4/job/1` }];
+  k.gh.runEvents.push([4, "workflow_dispatch", 7]);
+  k.gh.shaRuns = head => head === sha ? [{
+    id: 5, workflow_id: 7, event: "pull_request", status: k.clock.ms - start < 20 * minute ? "queued" : "completed",
+  }] : [];
+  k.gh.mergeReplies = Array.from({ length: 8 }, () => httpError(405, 'Required status check "check" is expected.'));
+  await k.train.step(REPO);
+  expect(k.host.sends).toEqual([]);
+  expect(k.host.held).toEqual([]);
+  expect(k.clock.ms - start).toBeGreaterThanOrEqual(20 * minute);
+  expect(k.change(7).state).toBe("merged");
+});
+
 test("a required check GitHub says is queued can finish after 15 minutes without a writer alert", async () => {
   await waiting();
   k.gh.runs = () => [green];

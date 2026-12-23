@@ -2160,7 +2160,11 @@ export class Train {
         this.records.startWait(merging, WAIT_EXPECTED, headSha, now, WAITING);
         const first = this.records.wait(merging.changeId, WAIT_EXPECTED)!;
         if (now - first.sinceMs >= this.options.checksStartWaitMs) {
-          return this.missingChecks(merging, `GitHub still refuses the merge for a missing required check (${oneLine(message)})`);
+          // A green manual job can hide a queued PR run that hasn't reported a job yet.
+          const runs = await this.github.shaRuns(repo, headSha).catch(() => undefined);
+          if (runs && !runs.some(r => r.event === "pull_request" && r.status !== "completed")) {
+            return this.missingChecks(merging, `GitHub still refuses the merge for a missing required check (${oneLine(message)})`);
+          }
         }
       } else this.records.endWait(merging.changeId, WAIT_EXPECTED);
       if (!awaitsChecks(message) || this.nowMs() - mergingSince >= this.options.ciTimeoutMs) break;
