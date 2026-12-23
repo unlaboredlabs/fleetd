@@ -163,21 +163,75 @@ test("a change of Ask me before it acts reaches a lead with a custom connection 
   expect(t.activities().filter((label) => label.startsWith("Connected"))).toEqual([]);
 });
 
-test("a change of Ask me before it acts restarts no lead without a custom connection", async () => {
-  // No connection at all, a custom one turned off, and one with rules of its own, whose reads were always listed.
+/** A connection with rules of its own: its reads marked, as the connect screen saves one. */
+const wiki = (t: ReturnType<typeof withLead>, roles = { lead: true, writers: false, reviewers: false }) =>
+  mcpServers(t.hub).put({
+    name: "wiki",
+    scope: SCOPE,
+    enabled: true,
+    roles,
+    transport: { type: "stdio", command: "wiki-mcp" },
+    integration: { readTools: ["list_pages"] },
+    updatedAt: isoMs(t.hub.clock.now()),
+  } as never);
+
+test("a change of Ask me before it acts reaches a lead whose connections all have rules of their own too: its next turn is a fresh session that is asked for them", async () => {
+  const t = withLead();
+  mode(t, "yolo");
+  wiki(t);
+  await t.say("the first thing I said");
+  expect(Object.keys(started(t))).toEqual(["userServers", "servers"]);
+  // Never to Always: the session was started with no ask rule for the connection, so a settings file in its folder
+  // could allow a send of it. The next turn is a fresh one that has the rule, and the chat so far goes with it.
+  t.idle();
+  mode(t, "ask");
+  await t.say("send it to Ada");
+  expect([t.launches.length, t.sends.length]).toEqual([2, 0]);
+  expect(t.launches[1]).toContain("the first thing I said");
+  expect(started(t).asking).toEqual(["wiki"]);
+  // Always to When unsure: both ask, so the session stays.
+  t.idle();
+  mode(t, "checker");
+  await t.say("and again");
+  expect([t.launches.length, t.sends.length]).toEqual([2, 1]);
+  // Back to Never: fresh once more, recorded as it was before the setting counted.
+  t.idle();
+  mode(t, "yolo");
+  await t.say("and now");
+  expect([t.launches.length, t.sends.length]).toEqual([3, 1]);
+  expect(Object.keys(started(t))).toEqual(["userServers", "servers"]);
+});
+
+test("a lead the release before started on Always with only a custom connection starts afresh once, to get its ask rule", async () => {
+  const t = withLead();
+  mode(t, "ask");
+  await t.server(true);
+  await t.say("first");
+  const lead = leads(t.hub).records.leadGet(PROJECT)!;
+  // As the release before recorded such a lead: its custom connections under `asking`, and its session had no ask
+  // rule for them, so an allow rule in a settings file of its folder still let a send through.
+  const { askRules, ...before } = started(t);
+  expect([askRules, before]).toEqual([true, { userServers: true, servers: { deepwiki: expect.any(String) }, asking: ["deepwiki"] }]);
+  leads(t.hub).records.leadMcpPut(PROJECT, lead.threadId, before);
+  t.idle();
+  await t.say("after the update");
+  expect([t.launches.length, t.sends.length]).toEqual([2, 0]);
+  expect(t.launches[1]).toContain("first");
+  expect(started(t)).toMatchObject({ asking: ["deepwiki"], askRules: true });
+  // Once: the next message goes into that session.
+  t.idle();
+  await t.say("and again");
+  expect([t.launches.length, t.sends.length]).toEqual([2, 1]);
+  // No connection was added: nothing says one was.
+  expect(t.activities().filter((label) => label.startsWith("Connected"))).toEqual([]);
+});
+
+test("a change of Ask me before it acts restarts no lead without a connection", async () => {
+  // No connection at all, a custom one turned off, and one that only the bot's agents have.
   const cases: ((t: ReturnType<typeof withLead>) => Promise<unknown> | void)[] = [
     () => {},
     (t) => t.server(false),
-    (t) =>
-      mcpServers(t.hub).put({
-        name: "wiki",
-        scope: SCOPE,
-        enabled: true,
-        roles: { lead: true, writers: false, reviewers: false },
-        transport: { type: "stdio", command: "wiki-mcp" },
-        integration: { readTools: ["list_pages"] },
-        updatedAt: isoMs(t.hub.clock.now()),
-      } as never),
+    (t) => wiki(t, { lead: false, writers: true, reviewers: true }),
   ];
   for (const [i, setup] of cases.entries()) {
     const t = withLead();

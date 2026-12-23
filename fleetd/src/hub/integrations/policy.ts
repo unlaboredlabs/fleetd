@@ -10,6 +10,7 @@
 // says it by its verb: a message, a payment or a share link the name only mentions is no reason to ask.
 import type { McpServer, ToolAction, ToolPolicy, ToolPreview } from "../../shared/contracts.ts";
 import { redact } from "../../shared/redact.ts";
+import { type AskingServer, PENDING_INPUT_MAX } from "../../shared/sessions.ts";
 import { GOOGLE_TOOLS, googleAction, googleAsks, googlePolicy } from "../google/tools.ts";
 
 export type Never = "money" | "trading" | "accounts" | "credential";
@@ -333,7 +334,7 @@ function links(input: unknown): boolean {
   return false;
 }
 
-const readsOf = (server: McpServer | undefined): string[] => server?.integration?.readTools ?? [];
+const readsOf = (server: AskingServer | undefined): string[] => server?.integration?.readTools ?? [];
 
 type RuleOutcome = { rule: Rule; credChecked?: boolean; hasCred?: boolean };
 
@@ -371,7 +372,7 @@ export function toolPolicy(server: McpServer, tool: string): ToolPolicy {
 }
 
 /** `mcp__<server>__<tool>` split at a configured server's name, or at the first `__` after the prefix. */
-function split(toolName: string, servers: McpServer[]): [string, string] | undefined {
+function split(toolName: string, servers: AskingServer[]): [string, string] | undefined {
   if (!toolName.startsWith("mcp__")) return undefined;
   const rest = toolName.slice(5);
   for (const s of servers) {
@@ -412,7 +413,7 @@ const prettySorted = (sorted: unknown) => JSON.stringify(sorted, null, 2) ?? "nu
 const pretty = (input: unknown) => prettySorted(sortedValue(input));
 
 /** A custom connection: a configured server saved without `integration`, which isn't one of fleetd's own either. */
-export const isCustom = (server: McpServer | undefined): server is McpServer => server !== undefined && server.provider === undefined && !server.integration;
+export const isCustom = <S extends AskingServer>(server: S | undefined): server is S => server !== undefined && server.provider === undefined && !server.integration;
 
 /** Whether `toolName` is a tool of a custom connection among `servers`: the one kind whose `verdict` hangs on the bot's setting. */
 export function custom(toolName: string, servers: McpServer[]): boolean {
@@ -464,7 +465,7 @@ export const CUSTOM_ASK_WORDS: readonly string[] = [
  * or When unsure, which only a custom connection's tool hangs on (`custom`): with it, a call whose name says it sends,
  * shares, deletes or spends asks as any connection's does; without it, and for every other name, the call runs (D2044).
  */
-export function verdict(toolName: string, input: unknown, servers: McpServer[], asks = false): Verdict | undefined {
+export function verdict(toolName: string, input: unknown, servers: AskingServer[], asks = false): Verdict | undefined {
   const parts = split(toolName, servers);
   if (!parts) return undefined;
   const [serverName, tool] = parts;
@@ -553,6 +554,39 @@ export function launchRules(servers: McpServer[], asks = false): { allowed: stri
     }
   }
   return out;
+}
+
+/**
+ * A lead's connections as its launch names them (`SessionLaunch.asking`) on a bot whose "Ask me before it acts" asks:
+ * every one it has, with what its calls are judged by. Its claude is told to ask for each one's every tool
+ * (`askRules`), above whatever allows it, so no settings file in a folder lets a send through unasked (D2066); and the
+ * lead's own computer answers what doesn't ask (`runsUnasked`). A bot on Never names none: its launch is as it was.
+ */
+export function leadAsking(servers: McpServer[]): AskingServer[] {
+  const out: AskingServer[] = [];
+  for (const s of servers) {
+    if (!s.enabled || !s.roles.lead || s.name.toLowerCase() === FLEETD_SERVER) continue;
+    out.push({ name: s.name, ...(s.provider !== undefined ? { provider: s.provider } : {}), ...(s.integration ? { integration: s.integration } : {}) });
+  }
+  return out;
+}
+
+/** claude's ask rules for a lead's connections (`leadAsking`): one for each, every tool of it. */
+export const askRules = (asking: AskingServer[]): string[] => asking.map((s) => `mcp__${s.name}`);
+
+/**
+ * Whether a call a lead's claude asks for runs without its workspace being asked: one `verdict` allows, read off the
+ * tool's name, and a gateway's off the tool its input names. `asking`: the lead's connections, as its launch named
+ * them. This is the answer of the lead's own computer, given where the prompt arrives, so a read or a plain write
+ * costs no trip to the workspace. Anything it can't tell is false, and goes to the approval step as every prompt did:
+ * a tool of no connection it knows, an input it wasn't given or that is too large for a prompt to carry, and every
+ * call `verdict` asks for or refuses.
+ */
+export function runsUnasked(toolName: string, input: unknown, asking: AskingServer[]): boolean {
+  if (!toolName.startsWith("mcp__") || !asking.some((s) => toolName.startsWith(`mcp__${s.name}__`))) return false;
+  if (input === undefined || (JSON.stringify(input)?.length ?? Infinity) > PENDING_INPUT_MAX) return false;
+  const said = verdict(toolName, input, asking, true);
+  return said !== undefined && "allow" in said;
 }
 
 /** `text` cut to `max` UTF-16 units, ending in `…` when cut. */
