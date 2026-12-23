@@ -54,6 +54,8 @@ paths=(
   app/desktop/src/shared/steps.ts
   # The card a new bot is proposed on, and which lines the chat shows: the hub keeps and searches what the apps draw.
   app/desktop/src/shared/proposal.ts app/desktop/src/shared/chatActivity.ts
+  # The parts Agent time splits time into, which `fleetd time` prints as the app shows them.
+  app/desktop/src/shared/timeParts.ts
 )
 
 run=true
