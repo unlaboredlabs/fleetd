@@ -70,6 +70,25 @@ test("each listed model is tried with both headers when paths differ in the one 
   expect(await probeConnection(ask, { address: "https://models.example.com/v1", key: KEY })).toMatchObject({ kinds: ["chat"], keyHeader: "bearer" });
 });
 
+test("a path that took the key settles it: the others' refusals don't end the test at the first model", async () => {
+  const reply = (status: number, body: unknown) => ({ status, text: JSON.stringify(body) });
+  for (const words of ["No endpoints found for unavailable", "Nothing here"]) {
+    const ask: Ask = async (url, { headers, body }) => {
+      if (body === undefined) return reply(200, { data: [{ id: "unavailable" }, { id: "working" }] });
+      if (!url.endsWith("/messages") || headers["x-api-key"] === undefined) return reply(401, {});
+      return JSON.parse(body).model === "working" ? reply(200, { type: "message", content: [] }) : reply(404, { error: { message: words } });
+    };
+    expect(await probeConnection(ask, { address: "https://models.example.com/v1", key: KEY })).toMatchObject({ kinds: ["messages"], keyHeader: "x-api-key" });
+    // The same with a path that takes the first header.
+    const chat: Ask = async (url, { headers, body }) => {
+      if (body === undefined) return reply(200, { data: [{ id: "unavailable" }, { id: "working" }] });
+      if (!url.endsWith("/chat/completions") || headers.authorization === undefined) return reply(401, {});
+      return JSON.parse(body).model === "working" ? reply(200, { choices: [{ message: { content: "OK" } }] }) : reply(404, { error: { message: words } });
+    };
+    expect(await probeConnection(chat, { address: "https://models.example.com/v1", key: KEY })).toMatchObject({ kinds: ["chat"], keyHeader: "bearer" });
+  }
+});
+
 test("a list with no model an agent can run says so", async () => {
   for (const model of [{ id: "small", context_length: 8_192 }, { id: "no-tools", supports_tools: false }]) {
     const s = start({ kinds: ["chat"], models: [model] });

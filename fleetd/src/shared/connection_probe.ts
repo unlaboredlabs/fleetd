@@ -72,8 +72,8 @@ function answers(kind: Kind, body: Record<string, unknown> | undefined): boolean
 export const CREDIT = /insufficient[_ ](quota|credit|balance|fund)|out of credit|no credit|not enough credit|credit balance|payment required|billing|exceeded your current quota|suspended/iu;
 const MODEL = /model/iu;
 
-/** What an error answer says, by its status and the endpoint's words. */
-export function refusal(status: number, text: string): { why: ProbeFailure["why"]; said?: string } {
+/** What an error answer says, by its status and the endpoint's words, which may name `model` alone ("No endpoints found for x"). */
+export function refusal(status: number, text: string, model?: string): { why: ProbeFailure["why"]; said?: string } {
   const body = record(parsed(text));
   const error = record(body?.error);
   const said = [error?.message, body?.message, body?.detail, body?.error].find((s): s is string => typeof s === "string" && s.trim() !== "");
@@ -85,7 +85,7 @@ export function refusal(status: number, text: string): { why: ProbeFailure["why"
   if (code === 402 || CREDIT.test(words)) return { why: "credit", ...shown };
   if (code === 401 || code === 403) return { why: "key", ...shown };
   if (code === 429) return { why: "limit", ...shown };
-  if (body !== undefined && (code === 404 || code === 400 || code === 422) && MODEL.test(words)) return { why: "model", ...shown };
+  if (body !== undefined && (code === 404 || code === 400 || code === 422) && (MODEL.test(words) || (model !== undefined && words.includes(model)))) return { why: "model", ...shown };
   return { why: "answer", ...shown };
 }
 
@@ -160,7 +160,7 @@ export async function probeConnection(ask: Ask, input: { address: string; key?: 
         try {
           const got = await ask(address + KIND_PATH[kind], { method: "POST", headers: callHeaders(kind, key, header), body: JSON.stringify(BODY[kind](about)), timeoutMs });
           if (got.status >= 200 && got.status < 300 && answers(kind, record(parsed(got.text)))) return { kind, ok: true };
-          return { kind, ...refusal(got.status, got.text) };
+          return { kind, ...refusal(got.status, got.text, about) };
         } catch (error) {
           return { kind, why: "unreachable", error };
         }
@@ -173,8 +173,9 @@ export async function probeConnection(ask: Ask, input: { address: string; key?: 
     if (key !== undefined && header === "bearer" && !said.some((s) => s.ok) && said.some((s) => s.why === "key")) {
       header = "x-api-key";
       const again = await round(about);
-      // A path that no longer refuses the key took it: what it says instead is the cause.
-      said = said.map((s, i) => (again[i]!.ok || (s.why === "key" && again[i]!.why !== "unreachable") ? again[i]! : s));
+      // A path that no longer refuses the key took it: what it says instead is the cause, and no other path's refusal.
+      const took = again.some((s, i) => s.ok || (said[i]!.why === "key" && s.why !== "key" && s.why !== "unreachable"));
+      if (took) said = said.map((s, i) => (s.why === "key" || again[i]!.ok ? again[i]! : s)).filter((s) => s.why !== "key");
       // Another path may take only the first header, so the next model starts with that again.
       if (!said.some((s) => s.ok)) header = "bearer";
     }
@@ -183,7 +184,9 @@ export async function probeConnection(ask: Ask, input: { address: string; key?: 
     // Of several, one with the endpoint's own words: a path that isn't there has none.
     const cause = CAUSES.flatMap((why) => said.filter((s) => s.why === why).sort((a, b) => Number(b.said !== undefined) - Number(a.said !== undefined)))[0];
     last ??= cause === undefined ? unreached(said[0]!.error) : failure(cause.why as keyof typeof FAILED, about, cause.said);
-    if (cause === undefined || cause.why === "key" || cause.why === "credit" || cause.why === "redirect") break;
+    // One path's refusal doesn't end it while another answers in words of its own: that one may know the next model.
+    const refused = cause?.why === "key" && !said.some((s) => s.why === "answer" && s.said !== undefined);
+    if (cause === undefined || refused || cause.why === "credit" || cause.why === "redirect") break;
   }
   return last!;
 }
