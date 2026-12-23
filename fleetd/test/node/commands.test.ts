@@ -242,6 +242,71 @@ test("an approved command reads its bot's vault variable by name; the order's ow
   }
 });
 
+test("a refused command suggests only a matching Vault variable of its own bot", async () => {
+  const home = tempHome();
+  try {
+    const box = loadOrCreateBoxKey(home.dir);
+    const ctx: SecretsContext = { machineId: "devbox", roots: [home.dir], home: home.dir, boxKey: box };
+    const sealed = Buffer.from(box.seal(new TextEncoder().encode("dummy-vault-value"))).toString("base64");
+    applyProjectEnv(home.dir, "p1", [{ name: "HF_TOKEN", sealed, kind: "secret" }], [], box);
+    const frame = {
+      id: "g1", projectId: "p1", argv: ["echo", "ran"], cwd: home.dir, timeoutSec: 10,
+      secretEnv: [{ name: "HF_TOKEN", secretKey: "hf.key" }],
+    };
+    const wrong = await runGated(frame, ctx);
+    expect(wrong).toMatchObject({ exitCode: null, outputTail: "" });
+    expect(wrong.error).toContain('{"name":"HF_TOKEN","secretKey":"vault.env","envName":"HF_TOKEN"}');
+
+    // A broken local sink takes precedence even with an explicit envName. Keep the command's alias in the hint.
+    const path = join(home.dir, "app.env");
+    expect(deliverSecret({ id: "d1", sink: `env:devbox:${path}`, sealed, secretKey: "hf.old" }, ctx).error).toBeUndefined();
+    writeFileSync(path, "");
+    const alias = await runGated({ ...frame, secretEnv: [{ name: "TOKEN", secretKey: "hf.old", envName: "HF_TOKEN" }] }, ctx);
+    expect(alias.error).toContain('{"name":"TOKEN","secretKey":"vault.env","envName":"HF_TOKEN"}');
+
+    const missing = await runGated({ ...frame, secretEnv: [{ name: "MISSING", secretKey: "hf.key" }] }, ctx);
+    const other = await runGated({ ...frame, projectId: "p2" }, ctx);
+    expect(missing.error).toContain("was never delivered");
+    expect(other.error).toBe(missing.error);
+    expect(other.error).not.toContain("HF_TOKEN");
+    expect(other.error).not.toContain("vault.env");
+    expect(JSON.stringify([wrong, alias, missing, other])).not.toContain("dummy-vault-value");
+  } finally {
+    home.done();
+  }
+});
+
+test("Vault guidance accounts for order overrides and local sinks keyed vault.env", async () => {
+  const home = tempHome();
+  try {
+    const box = loadOrCreateBoxKey(home.dir);
+    const ctx: SecretsContext = { machineId: "devbox", roots: [home.dir], home: home.dir, boxKey: box };
+    const seal = (v: string) => Buffer.from(box.seal(Buffer.from(v))).toString("base64");
+    applyProjectEnv(home.dir, "p1", [{ name: "HF_TOKEN", sealed: seal("bot-fixture"), kind: "secret" }], [], box);
+    const frame = {
+      id: "g1", projectId: "p1", cwd: home.dir, timeoutSec: 10,
+      argv: ["sh", "-c", 'test "$HF_TOKEN" = bot-fixture && echo bot'],
+      secretEnv: [{ name: "HF_TOKEN", secretKey: "hf.key" }],
+    };
+    const source = { projectId: "p1", secretKey: "vault.env" };
+    expect(deliverSecret({ ...source, id: "d1", sink: "order:devbox:W31", envName: "HF_TOKEN", sealed: seal("order-fixture") }, ctx).error).toBeUndefined();
+    const order = await runGated({ ...frame, orderId: "W31" }, ctx);
+    expect(order.error).toContain("order's variable takes precedence");
+    expect(order.error).toContain("omit workstreamId");
+    const entry = JSON.parse(order.error!.slice(order.error!.indexOf("{")));
+    expect(await runGated({ ...frame, secretEnv: [entry] }, ctx)).toMatchObject({ exitCode: 0, outputTail: "bot\n" });
+
+    const sink = `env:devbox:${home.dir}/app.env`;
+    expect(deliverSecret({ ...source, id: "d2", sink, envName: "OTHER_NAME", sealed: seal("sink-fixture") }, ctx).error).toBeUndefined();
+    const local = await runGated(frame, ctx);
+    expect(local.error).toContain("local sink takes precedence for vault.env");
+    expect(local.error).not.toContain("{");
+    expect(JSON.stringify([order, local])).not.toMatch(/fixture|OTHER_NAME/);
+  } finally {
+    home.done();
+  }
+});
+
 test("the session a call comes from is the process's, never the frame's claim", () => {
   const frame = { id: "c", cwd: "/w", call: { op: "task_list" } };
   expect(attribute(frame, { kind: "session", session: "t1" })).toMatchObject({ threadId: "t1" });

@@ -174,6 +174,11 @@ machine. A signed-in service is signed out at the service too, where it allows t
 
 To cut access off completely, also revoke the key where you created it.
 
+## Git hosts {#git-hosts}
+
+Where your repos live is set up apart from these, in **Settings › Workspace › Connections**: [GitHub](/docs/github),
+[GitCafe](/docs/gitcafe) and [Origin](/docs/origin).
+
 ## Where credentials are kept {#credentials}
 
 - **Keys**: encrypted for each machine. Only the machine that runs the agent can read them.

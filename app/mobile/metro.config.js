@@ -12,6 +12,7 @@ config.watchFolders = [
   path.join(desktop, "renderer/src/data"),
   path.join(desktop, "renderer/screens/automations"),
   path.join(desktop, "renderer/screens/connections"),
+  path.join(desktop, "renderer/screens/gitHosts"),
   path.join(desktop, "renderer/screens/projects"),
   path.join(desktop, "renderer/screens/prs"),
   path.join(desktop, "renderer/screens/sessions"),

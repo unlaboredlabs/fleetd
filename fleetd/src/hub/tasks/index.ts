@@ -555,7 +555,8 @@ export class Tasks {
     const branch = write ? offlineBench(this.hub) ? benchBranch(task.taskId) : branchFor(policy.branchPrefix, task.taskId, task.title) : undefined;
     const elsewhere = write ? this.elsewhereFor(task) : [];
     const set = prompts(this.hub.db).current(r);
-    const memory = Memory.of(this.hub).injected(r, false, youForTask(this.hub.db, task.workstreamId));
+    const canAskLead = task.helperOf === undefined && task.screens === undefined;
+    const memory = Memory.of(this.hub).injected(r, false, youForTask(this.hub.db, task.workstreamId), canAskLead);
     // A check on screens reads its order's steps, hidden ones too, and nothing else of it: no brief.
     const git = gitTools(this.reposOf(r), task);
     const rendered = task.screens

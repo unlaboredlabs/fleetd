@@ -180,6 +180,9 @@ rule.
 
 A base that requires GitHub's own merge queue isn't supported.
 
+Repos on [GitCafe](/docs/gitcafe#rules) and [Origin](/docs/origin#rules) follow the rules set there, and their PRs always
+merge one at a time.
+
 ## After the merge {#after-merge}
 
 fleetd watches main's checks after each merge, including nightly scheduled runs. When one fails, fleetd opens a fix

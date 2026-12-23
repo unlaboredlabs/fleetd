@@ -14,13 +14,24 @@ import { toolOnly } from "../src/node/agents_mac/index.ts";
 import { machineCommand } from "../src/node/cmd/machine.ts";
 import { NodeIdentity } from "../src/node/identity.ts";
 import { runNode } from "../src/node/link/index.ts";
-import { machineOutput } from "../src/shared/machine_run.ts";
+import { machineOutput, parseMachineRun } from "../src/shared/machine_run.ts";
 import { CAP_MACHINE_RUN, type MachineRun } from "../src/shared/node_link.ts";
 import { AT, kit, project } from "./work-kit.ts";
 
 const fleetd = [process.execPath, join(import.meta.dir, "../src/main.ts")];
 const machine = "devbox";
 const target = { machineId: machine, name: machine, status: "online", lastSeenAt: AT, nodeVersion: "1" } as const;
+
+test("machine_run accepts 400 characters and tells leads how to split longer commands", () => {
+  const command = "x".repeat(400);
+  expect(parseMachineRun(callOf("lead", "machine_run", { machine, command }))).toMatchObject({ run: { command } });
+  const advice = /command.*400 characters.*split.*steps/i;
+  for (const longer of [command + "x", command.slice(1) + "🌍"]) {
+    const args = { machine, command: longer };
+    expect(() => callOf("lead", "machine_run", args)).toThrow(advice);
+    expect(() => parseMachineRun(args)).toThrow(advice);
+  }
+});
 
 function setup() {
   const workspace = kit();
