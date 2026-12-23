@@ -1,3 +1,4 @@
+import { repoText } from "../../../shared/gitHost";
 import { Minus } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { ReviewAssignment, ReviewSlot } from "../../../shared/contracts";
@@ -104,7 +105,7 @@ export function Reviewers({ repo, number, assignment }: { repo: string; number: 
           onOpenChange={openChange}
           trigger={<Button>Change reviewers</Button>}
           title="Change reviewers"
-          description={`Only ${repo}#${number}. A fresh review will be required. Existing findings stay open.`}
+          description={`Only ${repoText(repo, `#${number}`)}. A fresh review will be required. Existing findings stay open.`}
           footer={
             <>
               <Button variant="ghost" disabled={pending} onClick={() => openChange(false)}>Cancel</Button>

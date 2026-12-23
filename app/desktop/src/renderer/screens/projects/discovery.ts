@@ -1,5 +1,6 @@
 // The hub's answers turned into what New bot lists and says. Pure, so its behaviour is pinned by tests.
 
+import { hostOf, pathOf, repoText } from "../../../shared/gitHost";
 import type { CloneProgressData, ProjectDiscoverOutput, ProjectProblem } from "./contracts";
 import { addSource, tilde } from "./source";
 
@@ -84,7 +85,7 @@ export const discovery = (
       found.push({
         name: r.name,
         source: { kind: "checkout", machineId: m.machineId, path: r.path },
-        detail: r.repo ?? r.remote ?? "no remote",
+        detail: r.repo ? repoText(r.repo) : r.remote ?? "no remote",
         private: false,
         ...(r.projectId ? { project: { machineId: m.machineId, projectId: r.projectId } } : {}),
       });
@@ -135,6 +136,11 @@ export const score = (query: string, text: string): number | null => {
 /** A repo New bot can add: a GitHub repo to clone, or a folder already on a machine. */
 export type RepoPick = ({ readonly kind: "clone"; readonly repo: string } | { readonly kind: "folder"; readonly path: string; readonly machineId?: string }) & { readonly detail?: string };
 
+export const pickLabel = (pick: RepoPick) => {
+  if (pick.kind === "folder") return pick.path.split("/").pop() ?? pick.path;
+  return pick.detail === `from ${hostOf(pick.repo).name}` ? pathOf(pick.repo) : repoText(pick.repo);
+};
+
 const pickKey = (r: RepoPick): string => (r.kind === "clone" ? `gh:${r.repo.toLowerCase()}` : `dir:${r.path.replace(/(.)\/+$/u, "$1")}`);
 
 /**
@@ -146,7 +152,7 @@ export const repoSuggestions = (text: string, d: Discovery | null, machineId: st
   const t = text.trim();
   const out: Array<RepoPick> = [];
   const src = addSource(t);
-  if (src?.kind === "github") out.push({ kind: "clone", repo: src.repo, detail: "from GitHub" });
+  if (src?.kind === "github") out.push({ kind: "clone", repo: src.repo, detail: `from ${hostOf(src.repo).name}` });
   else if (src?.kind === "path") out.push({ kind: "folder", path: src.path });
   if (src?.kind !== "path") {
     const found = (d?.found ?? []).filter(

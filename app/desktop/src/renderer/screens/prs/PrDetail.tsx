@@ -2,6 +2,7 @@
 // panel's wide width) and Open on GitHub; then its title and where it stands, and under them a summary of where it is
 // and what it waits on, the description, checks, reviews and their findings, and its way to main so far. No tabs of
 // its own: Changes is one switch on the top line, and pressing it again is back to the PR.
+import { hostOf, HOSTS, repoText, webHostOf } from "../../../shared/gitHost";
 import { ChevronLeft, ExternalLink } from "lucide-react";
 import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { useData, useToolQuery } from "../../src/data/react";
@@ -44,9 +45,9 @@ import s from "./prs.module.css";
 
 export type PrTab = "overview" | "changes";
 
-export const openExternal = (url: string): void => {
+export const openExternal = (url: string, repo?: string): void => {
   void window.fleetd.openExternal(url).then((o) => {
-    if (!o.ok) toast({ title: "Couldn’t open GitHub", description: o.message, tone: "danger" });
+    if (!o.ok) toast({ title: `Couldn’t open ${(repo ? hostOf(repo) : webHostOf(url) ?? HOSTS.github).name}`, description: o.message, tone: "danger" });
   });
 };
 
@@ -117,7 +118,9 @@ export function PrDetail({ repo, number, row, nowMs, tab, onTab, onBack, githubS
   const deletions = data?.deletions;
   const files = data?.changedFiles;
   const changes = tab === "changes";
-  const where = pr.branch === undefined ? `${pr.repo}#${pr.number}` : `${pr.repo}#${pr.number} · ${data?.baseBranch === undefined ? pr.branch : `${pr.branch} → ${data.baseBranch}`}`;
+  const host = hostOf(pr.repo);
+  const ref = repoText(pr.repo, `#${pr.number}`);
+  const where = pr.branch === undefined ? ref : `${ref} · ${data?.baseBranch === undefined ? pr.branch : `${pr.branch} → ${data.baseBranch}`}`;
   return (
     <div className={s.pr} data-screen={data !== undefined ? "prs.detail" : query.isError ? "prs.detail.error" : "prs.detail.loading"}>
       <PrTop onBack={onBack}>
@@ -128,8 +131,8 @@ export function PrDetail({ repo, number, row, nowMs, tab, onTab, onBack, githubS
             {files === undefined ? null : <span className={s.prCount}>{stat(files)}</span>}
           </Button>
         </Tooltip>
-        <Tooltip content="Open on GitHub">
-          <Button variant="quiet" size="sm" iconOnly aria-label="Open on GitHub" onClick={() => openExternal(pr.url)}>
+        <Tooltip content={`Open on ${host.name}`}>
+          <Button variant="quiet" size="sm" iconOnly aria-label={`Open on ${host.name}`} onClick={() => openExternal(pr.url, pr.repo)}>
             <ExternalLink aria-hidden />
           </Button>
         </Tooltip>
@@ -153,7 +156,7 @@ export function PrDetail({ repo, number, row, nowMs, tab, onTab, onBack, githubS
           <Tooltip content={<span data-text="code">{where}</span>}>
             <span className={s.prRef} tabIndex={0}>
               <Text size="xs" tone="quiet" tabular>
-                #{pr.number}
+                #{pr.number}{host.id === "github" ? "" : ` · ${host.name}`}
               </Text>
             </span>
           </Tooltip>
@@ -231,7 +234,8 @@ function Overview({ data, now, githubSaid, project }: { data: PrGetOutput; now: 
   const state = stateLine(pr);
   const checks = pr.checks === undefined ? undefined : checksWord(pr.checks);
   const reviews = reviewsWord(pr, data.reviews);
-  const author = authorWords(pr.author);
+  const author = authorWords(pr.author, pr.repo);
+  const host = hostOf(pr.repo).name;
   // The workspace's one verdict; an older workspace sends only its reviews' texts, shown as they were.
   const council = councilOf(pr);
   return (
@@ -239,7 +243,7 @@ function Overview({ data, now, githubSaid, project }: { data: PrGetOutput; now: 
       {data.githubError !== undefined && !githubSaid ? (
         <div className={s.notice} role="status">
           <Text size="sm" tone="warning">
-            {pr.checks !== undefined ? githubLine([pr]) : "GitHub couldn’t be reached, so the description, checks and files may be missing."}
+            {pr.checks !== undefined ? githubLine([pr], host) : `${host} couldn’t be reached, so the description, checks and files may be missing.`}
           </Text>
           <Text size="xs" tone="quiet">
             <WithCode text={data.githubError} />
@@ -262,7 +266,7 @@ function Overview({ data, now, githubSaid, project }: { data: PrGetOutput; now: 
           <Fact label="Checks">
             {checks === undefined ? (
               <Text size="sm" tone="quiet">
-                {pr.checks === undefined ? "Not known: GitHub wasn’t reached." : "No checks."}
+                {pr.checks === undefined ? `Not known: ${host} wasn’t reached.` : "No checks."}
               </Text>
             ) : (
               <ChecksMark hint={checks} size="sm" />
@@ -317,10 +321,10 @@ function Overview({ data, now, githubSaid, project }: { data: PrGetOutput; now: 
       <Section title="Checks" aside={pr.checks === undefined ? undefined : checksDetail(pr.checks)}>
         {data.checks.length === 0 && pr.checks === undefined ? (
           <Text size="sm" tone="quiet">
-            Not known: GitHub wasn’t reached.
+            Not known: {host} wasn’t reached.
           </Text>
         ) : (
-          <Checks checks={data.checks} />
+          <Checks repo={pr.repo} checks={data.checks} />
         )}
       </Section>
 
@@ -330,7 +334,7 @@ function Overview({ data, now, githubSaid, project }: { data: PrGetOutput; now: 
         </Section>
       ) : null}
       {council !== undefined && data.reviews.length === 0 ? null : (
-        <Section title={council === undefined ? "Reviews" : "GitHub reviews"} aside={data.reviews.length > 1 ? String(data.reviews.length) : undefined}>
+        <Section title={council === undefined ? "Reviews" : `${host} reviews`} aside={data.reviews.length > 1 ? String(data.reviews.length) : undefined}>
           {data.reviews.length === 0 ? (
             <Text size="sm" tone="quiet">
               No reviews yet.
@@ -338,7 +342,7 @@ function Overview({ data, now, githubSaid, project }: { data: PrGetOutput; now: 
           ) : (
             <ol className={s.reviews}>
               {data.reviews.map((r, i) => (
-                <Review key={`${r.at}\u0000${i}`} review={r} now={now} />
+                <Review key={`${r.at}\u0000${i}`} review={r} repo={pr.repo} now={now} />
               ))}
             </ol>
           )}
@@ -419,7 +423,7 @@ function Section({ title, aside, children }: { title: string; aside?: string | u
   );
 }
 
-function Checks({ checks }: { checks: readonly PrCheck[] }) {
+function Checks({ checks, repo }: { repo: string; checks: readonly PrCheck[] }) {
   const [all, setAll] = useState(false);
   if (checks.length === 0) {
     return (
@@ -457,7 +461,7 @@ function Checks({ checks }: { checks: readonly PrCheck[] }) {
                 </span>
               ) : null}
               {c.url !== undefined ? (
-                <Button variant="quiet" iconOnly aria-label={`Open ${c.name} on GitHub`} onClick={() => openExternal(c.url ?? "")}>
+                <Button variant="quiet" iconOnly aria-label={`Open ${c.name} on ${hostOf(repo).name}`} onClick={() => openExternal(c.url ?? "", repo)}>
                   <ExternalLink aria-hidden />
                 </Button>
               ) : null}
@@ -476,14 +480,14 @@ function Checks({ checks }: { checks: readonly PrCheck[] }) {
   );
 }
 
-function Review({ review, now }: { review: PrReviewEntry; now: number }) {
+function Review({ review, repo, now }: { repo: string; review: PrReviewEntry; now: number }) {
   const verdict = verdictWord(review);
   const findings = findingsWord(review);
   return (
     <li className={cx(s.review, !review.current && s.outdated)}>
       <div className={s.reviewHead}>
         <Text size="sm" strong>
-          {reviewerWords(review)}
+          {reviewerWords(review, repo)}
         </Text>
         <StatusChip tone={verdict.tone}>{verdict.text}</StatusChip>
         {findings !== "" ? (

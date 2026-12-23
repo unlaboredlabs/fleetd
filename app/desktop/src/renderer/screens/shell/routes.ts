@@ -4,7 +4,7 @@
 // panel/Sections.tsx says which tab each view lands in); Status, Factory (with its Agent time tab) and Settings are
 // secondary.
 // notes/electron-routes.md has the table. With several hubs, a route names its hub as `?at=<id>` (navigation.ts).
-import { pathOf } from "../../../shared/gitHost.ts";
+import { repoOfKey } from "../../../shared/gitHost.ts";
 import { HUB_ID, type HubId } from "../../../shared/hubs";
 import { isPanelTab, type PanelTab } from "../panel/tabIds";
 import { onWeb } from "../../src/web";
@@ -218,12 +218,17 @@ const decode = (segment: string): string | null => {
 const prNumber = (segment: string | undefined): number | null =>
   segment !== undefined && /^[1-9][0-9]{0,9}$/u.test(segment) ? Number(segment) : null;
 
-/** `12` or `<owner>/<name>/12` after the project; anything else opens the list alone. */
+/** `12` or `[<host>/]<owner>/<name>/12` after the project; anything else opens the list alone. */
 const prKey = (rest: ReadonlyArray<string>): PrKey | null => {
   const [a, b, c] = rest;
   if (rest.length === 1) {
     const number = prNumber(a);
     return number === null ? null : { repo: null, number };
+  }
+  if (rest.length === 4) {
+    const repo = repoOfKey(rest.slice(0, 3).join("/"));
+    const number = prNumber(rest[3]);
+    return repo && number !== null ? { repo, number } : null;
   }
   const number = prNumber(c);
   return rest.length === 3 && number !== null ? { repo: `${a ?? ""}/${b ?? ""}`, number } : null;
@@ -345,7 +350,7 @@ const panelPath = (view: PanelView): Array<string> => {
   if (view.tab === "activity") return view.dms === true ? ["activity", "dms"] : ["activity"];
   if (view.tab !== "prs") return [view.tab];
   const pr = view.pr;
-  return pr === null ? ["prs"] : ["prs", ...(pr.repo === null ? [] : pathOf(pr.repo).split("/", 2)), String(pr.number)];
+  return pr === null ? ["prs"] : ["prs", ...(pr.repo === null ? [] : pr.repo.split("/")), String(pr.number)];
 };
 
 const path = (screen: Screen): Array<string> => {

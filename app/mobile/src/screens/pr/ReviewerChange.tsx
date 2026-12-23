@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import type { PrGetOutput, ReviewAssignment, ReviewSlot } from "../../desktop";
+import { repoText, type PrGetOutput, type ReviewAssignment, type ReviewSlot } from "../../desktop";
 import { useSession } from "../../hubContext";
 import { space, TOUCH, type, useTheme } from "../../theme";
 import { Button } from "../../ui/Button";
@@ -56,7 +56,7 @@ export function ReviewerChange({ got, live, refreshing, reload }: { got: PrGetOu
       {opened ? (
         <Editor
           assignment={opened}
-          change={`${got.pr.repo} #${got.pr.number}`}
+          change={repoText(got.pr.repo, ` #${got.pr.number}`)}
           stale={stale}
           saving={saving}
           cancel={() => setOpened(undefined)}

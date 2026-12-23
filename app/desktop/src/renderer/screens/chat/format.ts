@@ -1,5 +1,5 @@
 // Small formatters the chat shares. Times are shown in the viewer's zone; tests pin the zone.
-import { githubPrLink } from "../../../shared/gitHost.ts";
+import { prLink } from "../../../shared/gitHost.ts";
 import type { PrKey } from "../shell/routes";
 import { BARE_ARTIFACT } from "../../../shared/artifactTarget";
 import { clock } from "../../../shared/clock";
@@ -82,7 +82,7 @@ const PR_PROTECT = new RegExp(`\\[[^\\]\\n]*\\]\\([^)\\n]*\\)|${PROTECT.source}`
 export function prLinks(md: string, href: (pr: PrKey) => string, simple = false): string {
   if (simple) return md;
   const pull = (url: string): string | undefined => {
-    const pr = githubPrLink(url);
+    const pr = prLink(url);
     return pr !== undefined && pr.number <= 999_999 && !/[\s)]/.test(url) ? href(pr) : undefined;
   };
   const kept = (span: string): string => {

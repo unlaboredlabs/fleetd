@@ -73,6 +73,10 @@ export function githubRepoOfKey(key: string | undefined): string | undefined {
 }
 
 const webHost = (host: HostFacts) => host.id === "origin" ? "cursor.com/codebase" : host.key;
+/** Display name for a check or proof link when there is no repo alongside it. */
+export const webHostOf = (url: string): HostFacts | undefined =>
+  Object.values(HOSTS).find((host) => url.startsWith(`https://${webHost(host)}/`));
+
 const webUrl = (repo: string) => `https://${webHost(hostOf(repo))}/${pathOf(repo)}`;
 export const prUrl = (repo: string, n: number | string) => `${webUrl(repo)}/pull/${n}`;
 export const githubPrExample = prUrl("<owner>/<name>", "<n>");
@@ -172,9 +176,11 @@ export function githubRepo(text: string): string | undefined {
   return path && isGitHubRepo(path) ? path : undefined;
 }
 
-/** A GitHub page may link to a tab or a comment in the apps. The train requires the exact URL. */
+/** A page may link to a tab or a comment in the apps. The train requires the exact URL. */
+export const prLink = (url: string) => parsePrUrl(url.replace(/(\/pull\/[1-9]\d*)[/?#].*$/, "$1"));
+
 export function githubPrLink(url: string): { repo: string; number: number } | undefined {
-  const pr = parsePrUrl(url.replace(/(\/pull\/[1-9]\d*)[/?#].*$/, "$1"));
+  const pr = prLink(url);
   return pr && hostOf(pr.repo).id === "github" ? pr : undefined;
 }
 

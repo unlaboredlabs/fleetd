@@ -19,7 +19,11 @@ import {
   sharedText,
   upToDateText,
   WHO_MERGES,
-  WHO_MERGES_WORDS,
+  whoMergesWords,
+  hostNames,
+  hostOf,
+  projectHosts,
+  mergeLimits,
   type HubError,
   type MergeMode,
   type Merger,
@@ -48,6 +52,8 @@ export function WhoMerges({ navigation, route }: ChatInfoProps<"WhoMerges">) {
   const live = slice?.live ?? false;
   const admin = slice?.admin ?? false;
   const ref = refOf(key);
+  const hosts = projectHosts(project?.repos);
+  const limits = mergeLimits(hosts);
   const saved = mergesOf(project);
   const summaryMode = mergeModeOf(project);
   const read = useRead(() => readMergeSettings(session, ref), [session, key, summaryMode]);
@@ -65,7 +71,7 @@ export function WhoMerges({ navigation, route }: ChatInfoProps<"WhoMerges">) {
   const locked = useBotLocked();
   const shown = picked !== null && picked.over === saved ? picked.to : saved;
   const mode = pickedMode !== null && pickedMode.over === savedMode ? pickedMode.to : savedMode;
-  const rule = mode === "verify_after" && read.value?.ok === true ? read.value.value.upToDate[0] : undefined;
+  const rule = mode === "verify_after" && read.value?.ok === true ? read.value.value.upToDate.find((r) => hostOf(r.repo).can.batches) : undefined;
   const itselfText = itself ?? (rules === undefined ? "" : rulesText(rules.itself));
   const personText = person ?? (rules === undefined ? "" : rulesText(rules.person));
   const dirty = rules !== undefined && (itselfText !== rulesText(rules.itself) || personText !== rulesText(rules.person));
@@ -141,7 +147,7 @@ export function WhoMerges({ navigation, route }: ChatInfoProps<"WhoMerges">) {
       style={{ backgroundColor: t.grouped }}
       refreshControl={<RefreshControl refreshing={false} onRefresh={read.reload} tintColor={t.secondary} />}
     >
-      <ListSection footer={WHO_MERGES_WORDS[shown]}>
+      <ListSection footer={whoMergesWords(hostNames(hosts))[shown]}>
         {WHO_MERGES.map((m) => (
           <CheckRow key={m.value} title={m.label} checked={shown === m.value} disabled={!live || locked || busy} onPress={() => void pick(m.value)} />
         ))}
@@ -158,10 +164,14 @@ export function WhoMerges({ navigation, route }: ChatInfoProps<"WhoMerges">) {
         </>
       ) : null}
       {/* How fleetd merges: nothing to pick while people merge on GitHub. */}
-      {shown !== "fleetd" ? null : (
+      {shown !== "fleetd" ? null : limits.serialOnly ? (
+        <ListSection>
+          <ListRow title="How it merges" detail={limits.line} chevron={false} />
+        </ListSection>
+      ) : (
         <ListSection
           header="How it merges"
-          footer={[shared === undefined ? undefined : sharedText(shared), rule === undefined ? MERGE_MODE_WORDS[mode] : upToDateText(rule, admin)].filter(Boolean).join(" ")}
+          footer={[limits.line, shared === undefined ? undefined : sharedText(shared), rule === undefined ? MERGE_MODE_WORDS[mode] : upToDateText(rule, admin)].filter(Boolean).join(" ")}
         >
           {MERGE_MODES.map((m) => (
             <CheckRow key={m.value} title={m.label} checked={mode === m.value} disabled={!live || locked || busy} onPress={() => void pickMode(m.value)} />

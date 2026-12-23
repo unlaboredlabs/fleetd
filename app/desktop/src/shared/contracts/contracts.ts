@@ -4216,7 +4216,7 @@ export type TaskGatedRunSpec = {
 };
 
 /** Where a repo's merges are read from. */
-export type KnownGitHost = "github" | "gitlab" | "gitea" | "bitbucket" | "azure_devops" | "git";
+export type KnownGitHost = "github" | "gitcafe" | "origin" | "gitlab" | "gitea" | "bitbucket" | "azure_devops" | "git";
 /** KnownGitHost, or a value from a newer hub. */
 /** The team's Gemini API key as the hub keeps it (gemini_key_set): never the key, only where it is. */
 export type GeminiKey = {

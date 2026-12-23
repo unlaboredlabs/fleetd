@@ -2,6 +2,7 @@
 // at the merge line), and (`pr`) one in their place with its description, checks, reviews, where it is on its way to
 // main, the agent that wrote it, and its changes. Everything is read
 // through the data layer and refetched on the hub's events; nothing polls.
+import { hostNames, hostOf, projectHosts } from "../../../shared/gitHost";
 import { useMemo } from "react";
 import type { PrListOutput, PrRow, ProjectRef } from "../../../shared/contracts";
 import { useData, useToolQuery } from "../../src/data/react";
@@ -53,6 +54,7 @@ const screenOf = (at: "train" | null, list: "ready" | "loading" | "error", train
 export function PrsPane({ project, pr, tab, onTab, at = null }: PrsPaneProps) {
   const fresh = useData((st) => st.fresh);
   const notLive = useData(selectNotLive);
+  const repos = useData((st) => st.projects[`${project.machineId}/${project.projectId}`]?.repos);
   const { missing, list } = usePrList(project, true);
   const { rows, more, older } = useOlderPrs(project, list.data);
   const picked = resolvePr(pr, rows);
@@ -82,7 +84,7 @@ export function PrsPane({ project, pr, tab, onTab, at = null }: PrsPaneProps) {
           <Text size="xs">Not live: reconnecting</Text>
         </span>
       ) : null}
-      {list.data?.githubError !== undefined ? <GitHubBanner list={list.data} onRetry={() => void list.refetch()} /> : null}
+      {list.data?.githubError !== undefined ? <HostBanner host={hostNames(repos?.length ? projectHosts(repos) : list.data.prs.map((r) => hostOf(r.repo)))} list={list.data} onRetry={() => void list.refetch()} /> : null}
       {selected !== undefined ? (
         <PrDetail key={`${selected.repo}#${selected.number}`} repo={selected.repo} number={selected.number} row={row} nowMs={hubNow} tab={tab} onTab={onTab} onBack={back} githubSaid={list.data?.githubError !== undefined} project={project} />
       ) : picked === "unknown" ? (
@@ -136,12 +138,12 @@ export function PrsPane({ project, pr, tab, onTab, at = null }: PrsPaneProps) {
 }
 
 /** GitHub didn't answer the hub: what the list is missing (or that it may be stale), the hub's reason, and Retry. */
-function GitHubBanner({ list, onRetry }: { list: PrListOutput; onRetry: () => void }) {
+function HostBanner({ list, host, onRetry }: { host: string; list: PrListOutput; onRetry: () => void }) {
   return (
     <div className={s.banner} role="status">
       <span className={s.bannerText}>
         <Text size="sm" tone="warning">
-          {githubLine(list.prs)}
+          {githubLine(list.prs, host)}
         </Text>
         <Text size="xs" tone="quiet">
           <WithCode text={list.githubError ?? ""} />
