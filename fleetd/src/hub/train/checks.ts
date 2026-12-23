@@ -46,7 +46,7 @@ export function jobOf(run: CheckRun): number | undefined {
 export const logOf = (run: CheckRun): string | number | undefined => run.job_id ?? jobOf(run);
 
 /** A commit status on a head, as GitHub's combined status lists it. */
-export type CommitStatus = { context: string; state: string; target_url?: string | null };
+export type CommitStatus = { context: string; state: string; target_url?: string | null; created_at?: string | null; updated_at?: string | null };
 
 /**
  * What GitHub's every run of `run`'s check on its head (`attempts`, `filter=all`) says of its job: `failed`, how many of
