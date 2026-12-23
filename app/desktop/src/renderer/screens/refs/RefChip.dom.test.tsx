@@ -24,7 +24,8 @@ async function show(children: ReactNode) {
   const { hub } = fakeHub(() => Promise.resolve({ ok: false, error: { code: "not_found", message: "Missing" } }));
   const layer = createDataLayer(hub);
   const agent = { ...lane("T3", "working"), title: "Check trademarks" };
-  layer.store.setState({ orders: { W2: card("W2", { title: "Launch", lanes: [agent] }) } });
+  const audit = { ...lane("T480", "working"), title: "Audit" };
+  layer.store.setState({ orders: { W2: card("W2", { title: "Launch", lanes: [agent, audit] }) } });
   await root.render(
     <DataProvider layer={layer}>
       <RefsContext.Provider value={renderRef}>{children}</RefsContext.Provider>
@@ -36,6 +37,9 @@ it.each([
   policy,
   `Read ${policy}.`,
   `**${policy}**`,
+  "**T3** Code's policy",
+  "T3 **Code**'s policy",
+  "**T3** **Code**'s policy",
   `- ${policy}`,
   `> ${policy}`,
   `| Topic |\n| --- |\n| ${policy} |`,
@@ -64,4 +68,15 @@ it("keeps the name in an ask, a table, inline text, a title and the chat preview
 it("shows known agents and orders by name and keeps unknown ids verbatim", async () => {
   await show(<MarkdownBody source="T3 finished W2. T999 and W999 asked about Q12." />);
   expect(root.host.textContent).toBe("Check trademarks finished Launch. T999 and W999 asked about Q12.");
+});
+
+it("links explicit agent and order references before capitalized words", async () => {
+  await show(<MarkdownBody source="Ask agent T3 Monday. Review order W2 ASAP." />);
+  expect(root.host.textContent).toBe("Ask agent Check trademarks Monday. Review order Launch ASAP.");
+  expect(root.host.querySelectorAll("a[data-ref]")).toHaveLength(2);
+});
+
+it("keeps a model number after its brand even with a matching agent", async () => {
+  await show(<MarkdownBody source="The ThinkPad T480 ships today. T480 finished." />);
+  expect(root.host.textContent).toBe("The ThinkPad T480 ships today. Audit finished.");
 });

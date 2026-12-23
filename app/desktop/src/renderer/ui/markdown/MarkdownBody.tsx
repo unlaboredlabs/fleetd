@@ -10,7 +10,7 @@ import { BLOCK_FENCE } from "../../../shared/contracts";
 import { isReportBlockKind, type ReportBlockKind } from "../../../shared/reportBlocks/spec";
 import { preloadable } from "../lib/idle";
 import { splitMentionsInText } from "../../../shared/mentionRuns";
-import { refOf, splitRefs, type Ref } from "../../../shared/refs";
+import { refContexts, refOf, splitRefs, type Ref, type RefContext } from "../../../shared/refs";
 import { cx } from "../lib/cx";
 import { RefMark } from "../text/Refs";
 import { Code, InlineCode, Unshown } from "./Code";
@@ -104,22 +104,26 @@ const mentionLinks = (mentions: readonly MarkdownMention[]) => () => (tree: Node
   walk(tree);
 };
 
+const emphasis = (n: Node) => n.type === "strong" || n.type === "emphasis" || n.type === "delete";
+const inlineWords = (n: Node): string => n.type === "text" ? n.value ?? "" : emphasis(n) ? (n.children ?? []).map(inlineWords).join("") : "\n";
+
 /**
  * fleetd's ids in the words (T12, W3: shared/refs) as ref links, which `a` draws as the app's chips; an inline code span
  * that is one id alone too. Links keep their words, and code blocks are never text nodes.
  */
 const refLinks = () => (tree: Node) => {
-  const walk = (node: Node): void => {
+  const walk = (node: Node, context?: RefContext): void => {
     if (node.children === undefined || node.type === "link" || node.type === "linkReference") return;
-    node.children = node.children.flatMap((child): Node[] => {
+    const contexts = context !== undefined || node.children.some(emphasis) ? refContexts(node.children.map(inlineWords), context) : undefined;
+    node.children = node.children.flatMap((child, i): Node[] => {
       // A code span of one agent or order id; one of `F12` is a key as often as a file, so stays code.
       const kind = child.type === "inlineCode" && child.value !== undefined ? refOf(child.value) : undefined;
       if (kind === "agent" || kind === "order") return [refLink({ id: (child.value ?? "").trim(), kind })];
       if (child.type !== "text" || child.value === undefined) {
-        walk(child);
+        walk(child, emphasis(child) ? contexts?.[i] : undefined);
         return [child];
       }
-      const runs = splitRefs(child.value);
+      const runs = splitRefs(child.value, contexts?.[i]);
       if (runs.length === 1 && typeof runs[0] === "string") return [child];
       return runs.map((r): Node => (typeof r === "string" ? { type: "text", value: r } : refLink(r)));
     });

@@ -43,6 +43,26 @@ const REF = /(?<![\w\p{L}#@/.\\-])([TWDQNMSXCF])([1-9]\d{0,7})(?![\w\p{L}-]|\.\w
 // A short id followed by a capitalized word on the same line may be part of a name ("T3 Code").
 // Prefer leaving a real id visible to rewriting the name. A second id ("T3 W2") isn't a word here.
 const NAME_FOLLOWS = /^[^\S\r\n]+\p{Lu}\p{L}/u;
+// A preceding word with an internal capital ("ThinkPad T480") is a stronger signal than a
+// sentence-initial capital ("Ask T480"). An explicit kind ("agent T3 Monday") wins over either.
+const PREVIOUS_WORD = /(?:^|[^\p{L}\p{N}_])(\p{L}+)[^\S\r\n]+$/u;
+
+/** Where a formatted run sits in the visible text, so emphasis doesn't split a name. */
+export interface RefContext {
+  readonly text: string;
+  readonly offset: number;
+}
+
+export function refContexts(parts: readonly string[], parent?: RefContext): RefContext[] {
+  const text = parent?.text ?? parts.join("");
+  let offset = parent?.offset ?? 0;
+  return parts.map((part) => {
+    const start = offset;
+    offset += part.length;
+    return { text, offset: start };
+  });
+}
+
 // Two-digit tokens that are something else first: the X11 display server. (F12 is a file far more often than a key in
 // what agents write: the lead names attachments so.)
 const NOT_OURS = new Set(["X11"]);
@@ -77,7 +97,7 @@ export const mentionAt = (text: string): { name: string; length: number } | unde
  * `text` as runs of words and ids, in order; text with no id is one run, itself. A person's mention is in the words as
  * their name.
  */
-export function splitRefs(text: string): Array<string | Ref> {
+export function splitRefs(text: string, context?: RefContext): Array<string | Ref> {
   const named = [...text.matchAll(MENTION)].map((m) => ({ start: m.index, end: m.index + m[0].length, name: unescaped(m[1] ?? "") }));
   const out: Array<string | Ref> = [];
   const say = (words: string) => {
@@ -104,7 +124,13 @@ export function splitRefs(text: string): Array<string | Ref> {
     const kind = kindOf(m[1] ?? "", digits);
     if (kind === undefined) continue;
     const end = m.index + m[0].length;
-    if (digits.length <= 2 && NAME_FOLLOWS.test(text.slice(end))) continue;
+    const words = context?.text ?? text;
+    const start = (context?.offset ?? 0) + m.index;
+    const before = PREVIOUS_WORD.exec(words.slice(Math.max(0, start - 64), start))?.[1] ?? "";
+    if (before.toLowerCase() !== REF_NOUN[kind].toLowerCase()) {
+      if (/\p{L}\p{Lu}/u.test(before)) continue;
+      if (digits.length <= 2 && NAME_FOLLOWS.test(words.slice(start + m[0].length))) continue;
+    }
     wordsTo(m.index);
     out.push({ id: m[0], kind });
     last = end;

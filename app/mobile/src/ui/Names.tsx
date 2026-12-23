@@ -4,7 +4,7 @@
 // what a bubble's Copy takes, the words as written.
 import { Fragment, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { StyleSheet, Text } from "react-native";
-import { splitRefs, type Ref } from "../../../desktop/src/shared/refs";
+import { splitRefs, type Ref, type RefContext } from "../../../desktop/src/shared/refs";
 import type { OrderCard } from "../desktop";
 import { HubStoreContext, SessionContext } from "../hubContext";
 import type { Session } from "../session";
@@ -122,8 +122,8 @@ const useTitles = (refs: readonly Ref[]): readonly (string | undefined)[] => {
 const isRef = (r: string | Ref): r is Ref => typeof r !== "string";
 
 /** Only agents and orders have titles on the phone. Leave every other id in the surrounding text. */
-const namedRuns = (text: string): Array<string | Ref> =>
-  splitRefs(text).map((r) => (isRef(r) && r.kind !== "agent" && r.kind !== "order" ? r.id : r));
+const namedRuns = (text: string, context?: RefContext): Array<string | Ref> =>
+  splitRefs(text, context).map((r) => (isRef(r) && r.kind !== "agent" && r.kind !== "order" ? r.id : r));
 
 /**
  * Words with fleetd's ids in them as a string with their names, for what a Text can't hold: an accessibility label,
@@ -148,8 +148,8 @@ export function Name({ of, plain = false }: { of: Ref; plain?: boolean }) {
 }
 
 /** Words with fleetd's ids in them by name (inside a Text). */
-export function Names({ text, plain = false }: { text: string; plain?: boolean }) {
-  const runs = useMemo(() => namedRuns(text), [text]);
+export function Names({ text, plain = false, context }: { text: string; plain?: boolean; context?: RefContext | undefined }) {
+  const runs = useMemo(() => namedRuns(text, context), [text, context]);
   if (runs.every((r) => typeof r === "string")) return <>{runs.join("")}</>;
   return (
     <>

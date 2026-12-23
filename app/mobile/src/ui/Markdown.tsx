@@ -12,7 +12,7 @@ import { splitMentions, type BubbleMention } from "../mentions";
 import { bubble, fitKey, fitWidth, wordsMax } from "../bubble";
 import { columnWidths, isNumeric, longestWord, type Measured } from "../table";
 import { mono, space, type, useTheme, type Palette } from "../theme";
-import { refOf } from "../../../desktop/src/shared/refs";
+import { refContexts, refOf, type RefContext } from "../../../desktop/src/shared/refs";
 import { blockText } from "../../../desktop/src/shared/blockText";
 import { isReportBlockKind, type ReportBlockKind } from "../../../desktop/src/shared/reportBlocks/spec";
 import { haptics } from "./haptics";
@@ -409,16 +409,17 @@ export const ArtifactLinks = createContext<((url: string) => boolean) | undefine
 /** Structured mentions for the current bubble, so `@Name` tokens render inline as neutral mention chips. */
 const MentionRenderContext = createContext<{ readonly mentions: readonly BubbleMention[]; readonly onPress?: ((mention: BubbleMention) => void) | undefined } | undefined>(undefined);
 
-function MentionText({ text, t, ink, onAccent, plain, small = false }: { text: string; t: Palette; ink: string; onAccent: boolean; plain: boolean; small?: boolean }) {
+function MentionText({ text, context, t, ink, onAccent, plain, small = false }: { text: string; context?: RefContext | undefined; t: Palette; ink: string; onAccent: boolean; plain: boolean; small?: boolean }) {
   const ctx = useContext(MentionRenderContext);
   if (ctx === undefined || ctx.mentions.length === 0 || !text.includes("@")) {
-    return plain ? <>{text}</> : <Names text={text} />;
+    return plain ? <>{text}</> : <Names text={text} context={context} />;
   }
   const runs = splitMentions(text, ctx.mentions);
+  const contexts = context && refContexts(runs.map((r) => r.text), context);
   return (
     <>
       {runs.map((r, i) => {
-        if (r.t === "text") return plain ? <Fragment key={i}>{r.text}</Fragment> : <Names key={i} text={r.text} />;
+        if (r.t === "text") return plain ? <Fragment key={i}>{r.text}</Fragment> : <Names key={i} text={r.text} context={contexts?.[i]} />;
         const self = r.mention.self === true;
         // Rounded inline chip matching the desktop's neutral pill: subtle translucent white on the dark sent bubble,
         // calm hairline neutral tint on incoming bubbles, a step stronger when mentioning you.
@@ -474,16 +475,20 @@ function MentionText({ text, t, ink, onAccent, plain, small = false }: { text: s
   );
 }
 
+const emphasis = (n: Inline) => "children" in n && n.t !== "link";
+const inlineWords = (n: Inline): string => n.t === "text" ? n.text : emphasis(n) ? n.children.map(inlineWords).join("") : "\n";
+
 /** `small`: in a table's cell, its code a step smaller to sit in the cell's smaller type, and kept on one line. */
-function Inlines({ nodes, t, ink, onAccent, small = false }: { nodes: readonly Inline[]; t: Palette; ink: string; onAccent: boolean; small?: boolean }) {
+function Inlines({ nodes, context, t, ink, onAccent, small = false }: { nodes: readonly Inline[]; context?: RefContext | undefined; t: Palette; ink: string; onAccent: boolean; small?: boolean }) {
   const openArtifact = useContext(ArtifactLinks);
+  const contexts = context !== undefined || nodes.some(emphasis) ? refContexts(nodes.map(inlineWords), context) : undefined;
   return (
     <>
       {nodes.map((n, i) => {
         switch (n.t) {
           case "text":
             // fleetd's ids in the words by name (Names): an agent's or an order's title, plus structured @ mentions.
-            return <MentionText key={i} text={n.text} t={t} ink={ink} onAccent={onAccent} plain={false} small={small} />;
+            return <MentionText key={i} text={n.text} context={contexts?.[i]} t={t} ink={ink} onAccent={onAccent} plain={false} small={small} />;
           case "person":
             // A person's name as written: "Check T6168" names no agent, while structured @ mentions still render as chips.
             return <MentionText key={i} text={n.text} t={t} ink={ink} onAccent={onAccent} plain small={small} />;
@@ -499,19 +504,19 @@ function Inlines({ nodes, t, ink, onAccent, small = false }: { nodes: readonly I
           case "strong":
             return (
               <Text key={i} style={styles.strong}>
-                <Inlines nodes={n.children} t={t} ink={ink} onAccent={onAccent} small={small} />
+                <Inlines nodes={n.children} context={contexts?.[i]} t={t} ink={ink} onAccent={onAccent} small={small} />
               </Text>
             );
           case "em":
             return (
               <Text key={i} style={styles.em}>
-                <Inlines nodes={n.children} t={t} ink={ink} onAccent={onAccent} small={small} />
+                <Inlines nodes={n.children} context={contexts?.[i]} t={t} ink={ink} onAccent={onAccent} small={small} />
               </Text>
             );
           case "del":
             return (
               <Text key={i} style={styles.del}>
-                <Inlines nodes={n.children} t={t} ink={ink} onAccent={onAccent} small={small} />
+                <Inlines nodes={n.children} context={contexts?.[i]} t={t} ink={ink} onAccent={onAccent} small={small} />
               </Text>
             );
           case "link":
