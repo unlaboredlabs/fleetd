@@ -63,7 +63,8 @@ async function localPackageCopy(root: string, path: string): Promise<boolean> {
   return (await readFile(installed)).equals(await readFile(source));
 }
 
-export async function checkOutputs(root: string, ownerPath = root, retained = false, invalidate?: () => void): Promise<{ held: boolean; warm: boolean; paths: string[] }> {
+/** `woken`: aborted once the worktree's agent goes on again. Nothing more is deleted from then, and it throws. */
+export async function checkOutputs(root: string, ownerPath = root, retained = false, invalidate?: () => void, woken?: AbortSignal): Promise<{ held: boolean; warm: boolean; paths: string[] }> {
   const paths = await ignored(root);
   const storage = storageAt(ownerPath);
   const entry = storage?.entry(ownerPath);
@@ -82,6 +83,7 @@ export async function checkOutputs(root: string, ownerPath = root, retained = fa
   const held = unknown.length > 0 && (retained || !(entry && storage?.releaseIgnored(entry.owner)));
   const disposable = held ? [...known] : paths;
   if ((held || retained) && disposable.length && root === ownerPath && entry?.kind === "worktree" && storage && !storage.held(entry.owner)) {
+    woken?.throwIfAborted();
     invalidate?.();
     const files = disposable.map((path) => join(root, path));
     for (let offset = 0; offset < files.length; offset += 64) {
@@ -90,6 +92,7 @@ export async function checkOutputs(root: string, ownerPath = root, retained = fa
       if (offset === 0) storage.freed(entry, batch.filter((_, index) => results[index]?.status === "fulfilled"));
       const failed = results.find((result) => result.status === "rejected");
       if (failed) throw failed.reason;
+      woken?.throwIfAborted();
     }
   }
   return { held, warm: !unknown.some((path) => path.startsWith("target/")), paths: paths.map((path) => join(root, path)) };

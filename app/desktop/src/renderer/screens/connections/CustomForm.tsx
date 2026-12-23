@@ -11,10 +11,11 @@ import { useState } from "react";
 import type { McpServer, McpServerSetOutput, VaultItemSummary } from "../../../shared/contracts";
 import { CallError } from "../../src/data/queries";
 import { useData, useDataLayer, useToolQuery } from "../../src/data/react";
-import { Button, Field, Input, Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger, SecretInput, Segmented, Select, Tooltip } from "../../ui";
+import { Button, Field, Input, Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger, SecretInput, Segmented, Select, Tooltip } from "../../ui";
 import { errorText, useHubCall, useLive, useRefetch } from "../settings/hub";
 import { isToken } from "../settings/vaultModel";
 import type { Tailnet } from "../settings/Tailscale";
+import { BotsPicker } from "./BotsPicker";
 import { TailscaleMark } from "./marks";
 import {
   draftOf,
@@ -36,13 +37,8 @@ import {
 } from "./model";
 import { Problem, SignInDialog } from "./SignIn";
 import { requestOf } from "./signInModel";
+import type { Bot } from "./work";
 import c from "./connections.module.css";
-
-interface Bot {
-  readonly machineId: string;
-  readonly projectId: string;
-  readonly title: string;
-}
 
 type Phase = { kind: "edit" } | { kind: "saving" } | { kind: "testing"; server: McpServer } | { kind: "tested"; server: McpServer; tested: Tested; waiting?: boolean } | { kind: "signin"; server: McpServer };
 
@@ -203,29 +199,14 @@ export function CustomForm(props: { editing: McpServer | null; taken: ReadonlyAr
           {team && props.bots.length > 0 ? (
             <div className={c.botsField}>
               <span className={c.fieldLabel}>Bots</span>
-              <Menu>
-                <MenuTrigger asChild>
-                  <Button size="sm" aria-label={`Bots: ${pickedText(draft.bots, props.bots)}`}>
-                    {pickedText(draft.bots, props.bots)}
-                  </Button>
-                </MenuTrigger>
-                <MenuContent align="start" className={c.menu}>
-                  <MenuCheckboxItem checked={draft.bots === undefined} onSelect={(e) => e.preventDefault()} onCheckedChange={() => change({ bots: draft.bots === undefined ? [] : undefined })}>
-                    Every bot
-                  </MenuCheckboxItem>
-                  <MenuSeparator />
-                  {props.bots.map((b) => (
-                    <MenuCheckboxItem
-                      key={`${b.machineId}/${b.projectId}`}
-                      checked={draft.bots === undefined || draft.bots.some((p) => p.machineId === b.machineId && p.projectId === b.projectId)}
-                      onSelect={(e) => e.preventDefault()}
-                      onCheckedChange={() => change({ bots: toggleBot(draft.bots, b, props.bots) })}
-                    >
-                      {b.title}
-                    </MenuCheckboxItem>
-                  ))}
-                </MenuContent>
-              </Menu>
+              <BotsPicker
+                text={pickedText(draft.bots, props.bots)}
+                every={draft.bots === undefined}
+                bots={props.bots}
+                has={(b) => draft.bots === undefined || draft.bots.some((p) => p.machineId === b.machineId && p.projectId === b.projectId)}
+                onEvery={() => change({ bots: draft.bots === undefined ? [] : undefined })}
+                onToggle={(b) => change({ bots: toggleBot(draft.bots, b, props.bots) })}
+              />
             </div>
           ) : null}
           {phase.kind === "testing" ? (

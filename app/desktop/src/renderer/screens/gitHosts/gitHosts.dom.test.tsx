@@ -228,13 +228,29 @@ it("says what a disconnect stops, then stays until the hub says the app is gone"
   expect(opened.at(-1)).toBe(UNINSTALL);
 });
 
-it("shows everyone the state in the Connections sheet, with nothing to press", async () => {
+it("shows everyone the state in the Connections sheet, with nothing to press for a member", async () => {
   apps = [app({ missing: ["repo:contents:write"] }), ORIGIN];
+  answers.hub_info = () => ({ version: "1", protocol: 1, busy: [], admin: false, me: { personId: "p1", name: "Sam", role: "member" } });
   await render(<ConnectionsSheet onClose={() => undefined} />);
   const row = (id: string) => document.querySelector<HTMLElement>(`[data-git-host='${id}']`);
-  expect(row("gitcafe")?.textContent).toContain("Needs attention");
-  expect(row("origin")?.textContent).toContain("Connected");
+  expect(row("gitcafe")?.querySelector("[role='status']")?.textContent).toContain("GitCafe didn't give fleetd");
+  expect(row("origin")?.querySelector("[role='status']")).toBeNull();
   expect(row("gitcafe")?.querySelector("button")).toBeNull();
+});
+
+it("takes an admin from what a host needs to its card in Settings", async () => {
+  apps = [app({ missing: ["repo:contents:write"] }), ORIGIN];
+  let closed = 0;
+  await render(<ConnectionsSheet onClose={() => (closed += 1)} />);
+  const row = (id: string) => document.querySelector<HTMLElement>(`[data-git-host='${id}']`);
+  expect(row("origin")?.querySelector("button")).toBeNull();
+  await click(button("Fix", row("gitcafe") ?? document));
+  expect(closed).toBe(1);
+  expect(window.location.hash).toBe("#/settings/hub/github");
+  // Settings, as it opens: the host's card has the focus, and opens its page.
+  await render();
+  expect(card("gitcafe")?.contains(document.activeElement)).toBe(true);
+  window.location.hash = "";
 });
 
 const originGuide = (redirect: unknown) => ({ host: "origin", page: "https://origin.example/apps", keyCommands: ["make-key"], values: [], needs: redirect === undefined ? ["appId", "key"] : ["appId", "redirect", "key"], scopes: [] });

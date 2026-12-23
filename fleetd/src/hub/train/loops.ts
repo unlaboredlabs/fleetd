@@ -28,6 +28,7 @@ export function start(hub: Hub): void {
   Object.assign(taskHooks(hub), {
     train: {
       onTaskPr: (taskId: string) => void train.onTaskPr(taskId).catch((error) => console.warn(`train: ${taskId}'s PR not queued:`, error)),
+      entering: (prUrl: string) => train.entering(prUrl),
       github: train.github,
       get gitcafe() {
         return train.gitcafe;

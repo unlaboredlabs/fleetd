@@ -7,8 +7,33 @@ Connections gives your bots' agents other services to use: Google, Paper, Notion
 
 Open it with **Connections** at the foot of the sidebar, beside your picture.
 
-A connection belongs to the whole team. Connect it once, and every bot's lead and agents can use it. To limit it,
-pick bots under **Bots** in its row's menu.
+<img src="/docs/img/connections.webp" alt="The Connections window, with Google, Notion and Claude connected" width="1408" height="905" loading="lazy" decoding="async">
+
+- **Your bots can use** lists what is connected. What a row does depends on what it is:
+  - **Google, Paper and Notion**: a switch turns it off for every bot without disconnecting it. Press the row to open
+    its page: its account, **Test**, which bots have it, and **Disconnect**.
+  - **A custom MCP**: the same switch. Press the row to edit its settings, with its bots under **Bots**. **Test** and
+    **Disconnect** are in its menu.
+  - **Tailscale**: no switch and no choice of bots. Its page shows your network and its status. Only admins can
+    disconnect it.
+  - **GitCafe and Origin**: the row only shows how they stand. Admins change them in
+    [Settings](#git-hosts), and **Fix** on the row takes them there when something is wrong.
+
+  A row waiting for a sign-in has no switch until someone signs in.
+- **Can message your bots** lists the [apps and agents](#agent-connector) that send your bots work, on fleetd cloud.
+- **Add**, beside the title, opens everything you can connect. With nothing connected yet, that is the window itself.
+
+Once the list is long it has a search field, for what is connected and what you can add: type the first letters of a
+name or an account.
+
+A row says so when something is wrong, with a button that fixes it. One that works says nothing.
+
+A connection belongs to the whole team. Connect it once, and every bot's lead and agents can use it. To limit Google,
+Paper or Notion, pick **Choose bots** in its row's menu. For a custom MCP, pick **Edit**, then its **Bots**. The row
+then shows the faces of the bots that have it.
+
+If the service signs in, the person who connected it or an admin can choose its bots and turn it on or off. For any
+other custom MCP, only owners and admins can.
 
 ## Connect Google {#google}
 
@@ -18,47 +43,47 @@ Gmail, Calendar, Drive, Docs and Sheets, for one account or [several](/docs/goog
 
 Paper (paper.design) is a design canvas. Agents can read and edit Paper files: artboards, text, styles, exports.
 
-1. In Connections, press **Connect** on **Paper**.
+1. In Connections, press **Add**, then **Paper**.
 2. Sign in on Paper's page and allow fleetd.
-3. The row says **Connected**. **Test** in its menu lists Paper's tools.
+3. Paper is now under **Your bots can use**. **Test** in its menu checks that it works.
 
 Open the file in Paper's own app to watch an agent's edits live. Paper's free plan allows about 100 tool calls a week.
 
 ## Connect Notion {#notion}
 
-1. In Connections, press **Connect** on **Notion**.
+1. In Connections, press **Add**, then **Notion**.
 2. On Notion's page, pick the workspace and pages to share, and allow fleetd.
-3. The row says **Connected**.
+3. Notion is now under **Your bots can use**.
 
 ## Connect more than one account {#accounts}
 
 You can connect Paper or Notion with more than one account, for example a personal and a work Notion.
 
-1. In a connected service's row menu, press **Add another account**.
+1. Press **Add**, then the service again. Or press **Add another account** in its row's menu.
 2. Keep the name it suggests (`notion-2`) or type your own (`notion-work`). Agents see its tools as
    `mcp__notion-work__…`.
 3. On the service's page, switch to the other account and allow fleetd.
 
-Each account gets its own row and is counted on its own in **Connected**. Each one signs in, takes its own **Bots**
-and is disconnected separately. Disconnecting one leaves the others connected.
+Each account gets its own row. Each one signs in, has its own bots and is disconnected separately. Disconnecting one
+leaves the others connected.
 
 Paper, Notion and many other services only send you back to an https address. See
 [Self-hosted workspaces without https](#return-page).
 
 ## Connect Tailscale {#tailscale}
 
-The **Tailscale** row lets agents reach servers on your tailnet, such as a private MCP server. An admin connects it.
-See [Servers on your tailnet](/docs/mcp-servers#tailnet).
+**Tailscale** lets agents reach servers on your tailnet, such as a private MCP server. An admin connects it with
+**Add**, then **Tailscale**. See [Servers on your tailnet](/docs/mcp-servers#tailnet).
 
 ## Connect any other server {#custom}
 
-Press **+** next to **Custom MCP**, then enter a URL or a command. See [Custom MCP servers](/docs/mcp-servers).
+Press **Add**, then **Custom MCP**, and enter a URL or a command. See [Custom MCP servers](/docs/mcp-servers).
 
 ## Sign in with your account {#sign-in}
 
 Many hosted MCP servers take no key: you sign in on the service's own page instead.
 
-1. Press **Connect** on a named service, or **Add and test** on a custom server that asks to sign in.
+1. Press **Add**, then a named service, or **Add and test** on a custom server that asks to sign in.
 2. Sign in on the service's page and allow fleetd.
 3. The service sends you back. fleetd tests the server, and the lead says once that it's connected.
 
@@ -68,8 +93,8 @@ can disconnect it.
 If a service doesn't let fleetd register itself, the dialog asks for an OAuth app of your own. Create one in the
 service's developer settings, allow the **Redirect URL** the dialog shows, and enter its client ID and secret.
 
-fleetd renews sign-ins by itself. Agents never hold the token. If the service ends the sign-in, the row shows **Sign
-in needed** and each bot's chat says so once. Press **Sign in** on the row to sign in again.
+fleetd renews sign-ins by itself. Agents never hold the token. If the service ends the sign-in, the row says so, and
+each bot's chat says so once. Press **Sign in** on the row to sign in again.
 
 ### Self-hosted workspaces without https {#return-page}
 
@@ -86,11 +111,11 @@ time you sign in, the dialog shows it: put it in the app at the service in place
 the same when your workspace's address changes or the return page is switched off, with the address sign-ins come back
 to then.
 
-It's on by default. An admin can turn it off at the foot of **Connections**, with **Sign-in return page**. While the
-page can't be reached, sign-ins come back to the workspace's own address, as they did before. You can also give the
-workspace an https address, which signs in directly. With Tailscale running on the workspace's computer, press **Give
-the workspace an https address** there. It runs Tailscale Serve for the workspace on https port 443, or 8443 when
-another site already uses 443. Or run it yourself, with the port your workspace listens on:
+It's on by default. An admin can turn it off in **Settings › Workspace › Connections**, under **When a service asks you
+to sign in**, with the switch on **Come back through fleetd.dev**. While the page can't be reached, sign-ins come back
+to the workspace's own address, as they did before. You can also give the workspace an https address, which signs in
+directly. With Tailscale running on the workspace's computer, press **Give the workspace an https address** in that
+row's menu. It runs Tailscale Serve for the workspace on https port 443, or 8443 when another site already uses 443. Or run it yourself, with the port your workspace listens on:
 
 ```sh
 tailscale serve --bg --https=8443 4790
@@ -162,15 +187,15 @@ When a call asks, the bot's chat shows a card:
 A delete or a payment asks once more before it runs. A card the checker blocked offers **Approve anyway** and
 **Keep it blocked**.
 
-## Apps that use fleetd {#agent-connector}
+## Apps and agents that message your bots {#agent-connector}
 
-On fleetd cloud, Connections also lists the **Agent connector**: Claude, ChatGPT, Grok or your own agent sending work
-to your bots, the other way round. See [Agent connector](/docs/agent-connector).
+On fleetd cloud, **Can message your bots** goes the other way round: Claude, ChatGPT, Grok or your own agent sends work
+to your bots. See [Agent connector](/docs/agent-connector).
 
 ## Disconnect {#disconnect}
 
-Press **Disconnect** in a row's menu. Agents lose it from their next message, and its key is erased from every
-machine. A signed-in service is signed out at the service too, where it allows that.
+Press **Disconnect** in a row's menu or on its page. Agents lose it from their next message, and its key is erased
+from every machine. A signed-in service is signed out at the service too, where it allows that.
 
 To cut access off completely, also revoke the key where you created it.
 

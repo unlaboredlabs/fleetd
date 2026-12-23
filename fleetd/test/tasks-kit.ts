@@ -109,6 +109,8 @@ export class FakePorts implements TaskPorts {
     if (error) throw error;
     this.removed.push(thread);
   };
+  stopRemoval?: TaskPorts["stopRemoval"];
+  prEntering?: TaskPorts["prEntering"];
   pausedWhy: string | undefined;
   paused = () => this.pausedWhy;
   detachedWorktrees = () => true;

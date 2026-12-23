@@ -335,6 +335,7 @@
     "./hub/train/merge_rules": "./fleetd/src/hub/train/merge_rules.ts",
     "./hub/train/next_rules": "./fleetd/src/hub/train/next_rules.ts",
     "./hub/train/notes": "./fleetd/src/hub/train/notes.ts",
+    "./hub/train/other_ci": "./fleetd/src/hub/train/other_ci.ts",
     "./hub/train/pr_workflows": "./fleetd/src/hub/train/pr_workflows.ts",
     "./hub/train/prompts": "./fleetd/src/hub/train/prompts.ts",
     "./hub/train/rules": "./fleetd/src/hub/train/rules.ts",
