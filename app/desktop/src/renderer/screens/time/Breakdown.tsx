@@ -1,20 +1,22 @@
-// The breakdown: agent time per category with what is inside each, the critical path by category on an order, the
-// slowest and repeated commands, the CI checks and the time spent waiting on you. With compare on, each category
-// shows the period before beside this one. Every row opens the spans behind it.
-import type { ReactNode } from "react";
+// The breakdown: agent time by what was happening, under its headings, with what is inside each part; the critical path
+// the same way on an order, the slowest and repeated commands, the CI checks and the time spent waiting on you. With
+// compare on, each part shows the period before beside this one. Every part opens the spans behind it.
+import { Fragment, type ReactNode } from "react";
+import { byHeading, partKinds, partLabel, partNote, partTotals, type HeadingTotal, type PartTotal, type TimePart } from "../../../shared/timeParts";
 import { profileWord, Text, Truncate, cx, humanizeKey } from "../../ui";
 import { fmtTokens } from "../live/format";
 import type { Linked } from "./data";
-import { CAT_LABEL, KIND_WORD, SHOWN, agentName, delta, fmtBytes, fmtDur, gapText, pct, type Missing, type Names, categoryKinds } from "./format";
-import type { Category, CategoryTotal, TimeBreakdownOutput } from "./types";
+import { KIND_WORD, agentName, delta, fmtBytes, fmtDur, gapText, pct, type Missing, type Names } from "./format";
+import { partStyle } from "./look";
+import type { TimeBreakdownOutput } from "./types";
 import s from "./Time.module.css";
 
 export interface BreakdownProps {
   readonly data: TimeBreakdownOutput;
   readonly order: boolean;
   readonly missing: Missing | undefined;
-  /** Span ids per category on the critical path, when the order's spans are loaded. */
-  readonly pathIds: ReadonlyMap<Category, readonly number[]> | undefined;
+  /** Span ids per part on the critical path, when the order's spans are loaded. */
+  readonly pathIds: ReadonlyMap<TimePart, readonly number[]> | undefined;
   readonly onLinked: (linked: Linked, ids?: readonly number[]) => void;
   /** Who ran a repeated command: the agent by what it worked on. */
   readonly names: Names;
@@ -27,20 +29,21 @@ const agentOf = (names: Names, threadId: string): string | undefined => {
   return lane === undefined ? undefined : agentName(lane);
 };
 
-/** "Bash 49m (67) · Read 49s (77)": the biggest kinds in a category; first token carries its ≈. */
-export const kindsText = (c: CategoryTotal): string =>
-  c.kinds
-    .filter((k) => k.ms > 0)
-    .slice()
-    .sort((a, b) => b.ms - a.ms)
-    .slice(0, 4)
-    .map((k) => `${KIND_WORD[k.kind]} ${k.kind === "model.first_token" ? "≈ " : ""}${fmtDur(k.ms)}${c.cat === "tools" ? ` (${k.n})` : ""}`)
-    .join(" · ");
+/** "Bash 49m (67) · git 2m (5)": the biggest kinds in a part; first token carries its ≈. A lone kind says nothing new. */
+export const kindsText = (p: PartTotal): string => {
+  const kinds = p.kinds.filter((k) => k.ms > 0).sort((a, b) => b.ms - a.ms);
+  const calls = p.part === "commands" || p.part === "files";
+  const inside =
+    kinds.length < 2 && !calls
+      ? []
+      : kinds.slice(0, 4).map((k) => `${KIND_WORD[k.kind]} ${k.kind === "model.first_token" ? "≈ " : ""}${fmtDur(k.ms)}${calls ? ` (${k.n})` : ""}`);
+  return [partNote(p.part), ...inside].filter((x) => x !== undefined).join(" · ");
+};
 
-const categoryLink = (cat: Category): Linked => ({ title: `${CAT_LABEL[cat]} time`, kinds: categoryKinds(cat) });
+const partLink = (part: TimePart): Linked => ({ title: partLabel(part), kinds: partKinds(part) });
 
-export function Swatch({ cat }: { cat: Category | "failed" }) {
-  return <span className={cx(s.swatch, s[`sw_${cat}`])} aria-hidden />;
+export function Swatch({ part }: { part: TimePart }) {
+  return <span className={cx(s.swatch)} style={partStyle(part)} aria-hidden />;
 }
 
 function Section({ title, detail, children }: { title: string; detail: string; children: ReactNode }) {
@@ -74,6 +77,61 @@ const Num = ({ children, tone }: { children: string; tone?: "quiet" | "danger" |
   </Text>
 );
 
+/** Parts under their headings, longest first; bars share one scale and the longest part's name is in bold, so it stands out. */
+function PartRows({ headings, whole, was, label, onPart }: {
+  headings: readonly HeadingTotal[];
+  whole: number;
+  /** The period before, by part; absent when nothing is compared. */
+  was?: ReadonlyMap<TimePart, number> | undefined;
+  label: (p: PartTotal) => string;
+  onPart: (p: PartTotal) => void;
+}) {
+  const max = Math.max(1, ...headings.map((h) => h.parts[0]?.ms ?? 0));
+  const change = (before: number, ms: number) => (
+    <>
+      <Num tone="quiet">{fmtDur(before)}</Num>
+      <Num tone="quiet">{delta(before, ms)}</Num>
+    </>
+  );
+  return headings.map((h) => (
+    <Fragment key={h.heading}>
+      <div className={cx(s.tableHead, s.partHead)} role="row">
+        <Text size="sm" tone="quiet">
+          {h.heading}
+        </Text>
+        <Num tone="quiet">{fmtDur(h.ms)}</Num>
+        <Num tone="quiet">{pct(h.ms, whole)}</Num>
+        {was !== undefined ? (
+          <>
+            <span />
+            <span />
+            {change(h.parts.reduce((n, p) => n + (was.get(p.part) ?? 0), 0), h.ms)}
+          </>
+        ) : null}
+      </div>
+      {h.parts.map((p) => (
+        <RowButton key={p.part} onClick={() => onPart(p)} label={label(p)}>
+          <span className={cx(s.catCell)}>
+            <Swatch part={p.part} />
+            <Truncate expand="none" strong={p.ms === max}>
+              {partLabel(p.part)}
+            </Truncate>
+          </span>
+          <Num>{fmtDur(p.ms)}</Num>
+          <Num tone="quiet">{pct(p.ms, whole)}</Num>
+          <span className={cx(s.meter)} aria-hidden>
+            <span style={{ ...partStyle(p.part), width: `${Math.max(2, (p.ms / max) * 100)}%` }} />
+          </span>
+          <Text size="xs" tone="quiet">
+            {kindsText(p)}
+          </Text>
+          {was !== undefined ? change(was.get(p.part) ?? 0, p.ms) : null}
+        </RowButton>
+      ))}
+    </Fragment>
+  ));
+}
+
 export function Breakdown({ data: b, order, missing, pathIds, onLinked, names }: BreakdownProps) {
   const agent = b.agentMs;
   if (agent === 0) {
@@ -88,14 +146,18 @@ export function Breakdown({ data: b, order, missing, pathIds, onLinked, names }:
     );
   }
   const prev = b.compare;
-  const cats = b.byCategory.filter((c) => SHOWN.includes(c.cat) && c.ms > 0).sort((x, y) => y.ms - x.ms);
-  const max = Math.max(1, cats[0]?.ms ?? 1);
+  const was = new Map(partTotals(prev?.byCategory ?? []).map((p) => [p.part, p.ms]));
+  const now = partTotals(b.byCategory);
+  // A part that took time before and none now still shows its change.
+  const gone = [...was].filter(([part, ms]) => ms > 0 && !now.some((p) => p.part === part)).map(([part]) => ({ part, ms: 0, kinds: [] }));
+  const headings = byHeading([...now, ...gone].filter((p) => p.ms > 0 || (was.get(p.part) ?? 0) > 0));
   const path = order ? b.criticalPath : undefined;
   const pathTotal = path === undefined ? 0 : path.endMs - path.startMs;
+  const idleMs = path?.totals.find((c) => c.cat === "idle")?.ms ?? 0;
   return (
     <div className={cx(s.scroll)} data-screen="time.breakdown">
       <Summary b={b} order={order} />
-      <div className={cx(s.table, prev !== undefined ? s.catsCompare : s.cats)} role="table" aria-label="Agent time by category">
+      <div className={cx(s.table, prev !== undefined ? s.catsCompare : s.cats)} role="table" aria-label="Agent time by part">
         <div className={cx(s.tableHead)} role="row">
           <Text size="xs" tone="quiet">
             Agent time
@@ -117,35 +179,13 @@ export function Breakdown({ data: b, order, missing, pathIds, onLinked, names }:
             </>
           ) : null}
         </div>
-        {cats.map((c) => {
-          const before = prev?.byCategory.find((x) => x.cat === c.cat)?.ms ?? 0;
-          return (
-            <RowButton
-              key={c.cat}
-              onClick={() => onLinked(categoryLink(c.cat))}
-              label={`${CAT_LABEL[c.cat]}: ${fmtDur(c.ms)}, ${pct(c.ms, agent)} of agent time. Show these spans.`}
-            >
-              <span className={cx(s.catCell)}>
-                <Swatch cat={c.cat} />
-                <Truncate expand="none">{CAT_LABEL[c.cat]}</Truncate>
-              </span>
-              <Num>{fmtDur(c.ms)}</Num>
-              <Num tone="quiet">{pct(c.ms, agent)}</Num>
-              <span className={cx(s.meter)} aria-hidden>
-                <span style={{ width: `${Math.max(2, (c.ms / max) * 100)}%` }} />
-              </span>
-              <Text size="xs" tone="quiet">
-                {kindsText(c)}
-              </Text>
-              {prev !== undefined ? (
-                <>
-                  <Num tone="quiet">{fmtDur(before)}</Num>
-                  <Num tone="quiet">{delta(before, c.ms)}</Num>
-                </>
-              ) : null}
-            </RowButton>
-          );
-        })}
+        <PartRows
+          headings={headings}
+          whole={agent}
+          was={prev === undefined ? undefined : was}
+          label={(p) => `${partLabel(p.part)}: ${fmtDur(p.ms)}, ${pct(p.ms, agent)} of agent time. Show these spans.`}
+          onPart={(p) => onLinked(partLink(p.part))}
+        />
       </div>
       {prev !== undefined ? (
         <Text as="p" size="xs" tone="quiet" className={cx(s.after)}>
@@ -160,28 +200,20 @@ export function Breakdown({ data: b, order, missing, pathIds, onLinked, names }:
           title="Critical path"
           detail={`${fmtDur(pathTotal)} end to end; ${fmtDur(path.offPathMs)} of agent time ran off it${path.nothingRunningMs > 0 ? `; ${fmtDur(path.nothingRunningMs)} with nothing running (missing data)` : ""}`}
         >
-          <div className={cx(s.table, s.pathTable)} role="table" aria-label="Critical path by category">
-            {path.totals
-              .filter((c) => c.ms > 0)
-              .slice()
-              .sort((x, y) => y.ms - x.ms)
-              .map((c) => (
-                <RowButton
-                  key={c.cat}
-                  onClick={() => onLinked({ title: `${CAT_LABEL[c.cat]} on the critical path` }, pathIds?.get(c.cat) ?? [])}
-                  label={`${CAT_LABEL[c.cat]} on the critical path: ${fmtDur(c.ms)}. Light these spans.`}
-                >
-                  <span className={cx(s.catCell)}>
-                    <Swatch cat={c.cat} />
-                    <Truncate expand="none">{CAT_LABEL[c.cat]}</Truncate>
-                  </span>
-                  <Num>{fmtDur(c.ms)}</Num>
-                  <Num tone="quiet">{pct(c.ms, pathTotal)}</Num>
-                  <Text size="xs" tone="quiet">
-                    {c.kinds === undefined ? "" : c.kinds.slice().sort((x, y) => y.ms - x.ms).slice(0, 4).map((k) => `${KIND_WORD[k.kind]} ${fmtDur(k.ms)}`).join(" · ")}
-                  </Text>
-                </RowButton>
-              ))}
+          <div className={cx(s.table, s.cats)} role="table" aria-label="Critical path by part">
+            <PartRows
+              headings={byHeading(partTotals(path.totals).filter((p) => p.ms > 0))}
+              whole={pathTotal}
+              label={(p) => `${partLabel(p.part)} on the critical path: ${fmtDur(p.ms)}. Light these spans.`}
+              onPart={(p) => onLinked({ ...partLink(p.part), title: `${partLabel(p.part)} on the critical path` }, pathIds?.get(p.part) ?? [])}
+            />
+            {idleMs > 0 ? (
+              <div className={cx(s.tableHead, s.partHead)} role="row">
+                <Text size="sm">Nothing running</Text>
+                <Num>{fmtDur(idleMs)}</Num>
+                <Num tone="quiet">{pct(idleMs, pathTotal)}</Num>
+              </div>
+            ) : null}
           </div>
         </Section>
       ) : null}
@@ -254,10 +286,10 @@ export function Breakdown({ data: b, order, missing, pathIds, onLinked, names }:
         <Section title="Waiting on you" detail="blocking asks and approvals, from publish to your answer">
           <RowButton
             className={cx(s.humanRow)}
-            onClick={() => onLinked({ title: "Time waiting on you", kinds: categoryKinds("human") })}
+            onClick={() => onLinked(partLink("you"))}
             label="Show the waits on you"
           >
-            <Swatch cat="human" />
+            <Swatch part="you" />
             <Text>
               {fmtDur(b.humanWait.totalMs)} over {b.humanWait.n} wait{b.humanWait.n === 1 ? "" : "s"}
               {b.humanWait.longest !== undefined ? (
@@ -367,7 +399,7 @@ function Notes({ b, missing }: { b: TimeBreakdownOutput; missing: Missing | unde
   if (b.coverage.capped === true) lines.push("Capped: there were too many steps, so the workspace read only the newest ones.");
   lines.push(
     "≈ First token includes claude's own work before the request, the network, API queueing and prefill; they can't be told apart. Thinking and output are split as streamed; each message's total is exact.",
-    "≤ When several tools ran from one message, each call's own time is an upper bound; the group's time is exact.",
+    "≤ When several tools ran from one message, each call's own time is an upper bound; the group's time is exact and is under Reading and editing, whichever tools ran.",
     "split: one turn of the lead can serve several pieces of work, so its time is split equally across them. That is a rule, not a measurement.",
     "±1 s: CI checks use GitHub's start and end, in whole seconds. Rows from different machines line up to within the network delay between them.",
     "Waiting on you runs from when an ask was published to your answer; when you first saw it isn't known.",

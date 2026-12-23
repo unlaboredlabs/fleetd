@@ -3,13 +3,14 @@
 //
 // Frame budget at any span count: items live in typed arrays sorted by row then start, with a running max of ends
 // per row (`reach`), so the visible window of a row is two binary searches; spans narrower than a pixel at the
-// current zoom merge into one bar per pixel column coloured by the category with the most time in it. A 15k-span
+// current zoom merge into one bar per pixel column coloured by the part with the most time in it. A 15k-span
 // order paints a few hundred rects per visible row at most, and only visible rows are painted.
-import { CAT_LABEL, KIND_WORD, agentName, fmtDur, laneName, ordinal, tickLabel, type Names } from "./format";
+import { KIND_WORD, agentName, fmtDur, laneName, ordinal, tickLabel, type Names } from "./format";
 import type { ProfileName } from "../../../shared/contracts";
 import { profileWord } from "../../ui/primitives/profiles";
 import { shortModel } from "../live/format";
-import { CATEGORIES, type AgentRole, type Category, type Coverage, type CriticalPath, type GapWhy, type Span, type SpanKind } from "./types";
+import { TIME_PART_IDS, partLabel, partOf, type TimePart } from "../../../shared/timeParts";
+import { type AgentRole, type Coverage, type CriticalPath, type GapWhy, type Span, type SpanKind } from "./types";
 
 export type RowKind = "lead" | "agent" | "change" | "check" | "requests" | "other";
 
@@ -38,14 +39,17 @@ export interface Seg {
   readonly row: number | undefined;
   readonly start: number;
   readonly end: number;
-  readonly cat: Category;
+  /** Undefined when nothing ran. */
+  readonly part: TimePart | undefined;
   readonly kind: SpanKind;
   readonly label?: string;
   /** Index into `spans`; undefined on a "nothing running" gap. */
   readonly span: number | undefined;
 }
 
-export const CAT_CODE: Record<Category, number> = Object.fromEntries(CATEGORIES.map((c, i) => [c, i])) as Record<Category, number>;
+/** A part's code in the typed arrays; the one past the last is a stretch where nothing ran. */
+export const PART_CODE = Object.fromEntries(TIME_PART_IDS.map((p, i) => [p, i])) as Record<TimePart, number>;
+const NO_PART = TIME_PART_IDS.length;
 
 export const FLAG_PATH = 1;
 export const FLAG_FAILED = 2;
@@ -54,11 +58,11 @@ export interface Model {
   readonly spans: readonly Span[];
   readonly byId: ReadonlyMap<number, number>;
   readonly rows: readonly Row[];
-  /** Per item: index into `spans`, start, end, category code, flags. Sorted by row, then start. */
+  /** Per item: index into `spans`, start, end, part code, flags. Sorted by row, then start. */
   readonly itemSpan: Int32Array;
   readonly itemStart: Float64Array;
   readonly itemEnd: Float64Array;
-  readonly itemCat: Uint8Array;
+  readonly itemPart: Uint8Array;
   readonly itemFlags: Uint8Array;
   /** Per row, the running max of `itemEnd` over its items (a row's spans can overlap, so ends alone aren't sorted). */
   readonly reach: Float64Array;
@@ -188,7 +192,7 @@ export const buildModel = (
   const itemSpan = new Int32Array(total);
   const itemStart = new Float64Array(total);
   const itemEnd = new Float64Array(total);
-  const itemCat = new Uint8Array(total);
+  const itemPart = new Uint8Array(total);
   const itemFlags = new Uint8Array(total);
   const reach = new Float64Array(total);
   const rows: Row[] = [];
@@ -210,14 +214,15 @@ export const buildModel = (
       itemSpan[at] = i;
       itemStart[at] = s.startMs;
       itemEnd[at] = e;
-      itemCat[at] = CAT_CODE[s.cat];
+      const part = partOf(s.kind, s.cat);
+      itemPart[at] = part === undefined ? NO_PART : PART_CODE[part];
       itemFlags[at] = (pathIds.has(s.id) ? FLAG_PATH : 0) | (s.status === "failed" ? FLAG_FAILED : 0);
       max = Math.max(max, e);
       reach[at] = max;
       at += 1;
       const ms = s.exclMs ?? e - s.startMs;
       agentMs += ms;
-      const word = s.cat === "model" ? "model" : KIND_WORD[s.kind];
+      const word = part === "thinking" ? "thinking and writing" : KIND_WORD[s.kind];
       totals.set(word, (totals.get(word) ?? 0) + ms);
     }
     const summary = [...totals.entries()]
@@ -300,7 +305,7 @@ export const buildModel = (
       row: s === undefined ? undefined : rowIndex.get(rowKey(s)),
       start: seg.startMs,
       end: seg.endMs,
-      cat: seg.cat,
+      part: partOf(seg.kind, seg.cat),
       kind: seg.kind,
       span,
       ...(seg.label === undefined ? {} : { label: seg.label }),
@@ -335,7 +340,7 @@ export const buildModel = (
     itemSpan,
     itemStart,
     itemEnd,
-    itemCat,
+    itemPart,
     itemFlags,
     reach,
     startMs,
@@ -354,7 +359,7 @@ export const buildModel = (
 export interface Bar {
   x0: number;
   x1: number;
-  cat: number;
+  part: number;
   /** Absolute index of the first item in the bar. */
   first: number;
   n: number;
@@ -379,7 +384,7 @@ const partition = (arr: Float64Array, lo: number, hi: number, before: (v: number
 
 /**
  * The bars of row items [from, to) for the view [v0, v1) across `width` px. Items at least a pixel wide stay one bar
- * each; narrower ones merge per pixel column into a bar coloured by the category with the most time in it.
+ * each; narrower ones merge per pixel column into a bar coloured by the part with the most time in it.
  */
 export const bars = (m: Model, from: number, to: number, v0: number, v1: number, width: number, lit: (item: number) => boolean): Bar[] => {
   const out: Bar[] = [];
@@ -390,13 +395,13 @@ export const bars = (m: Model, from: number, to: number, v0: number, v1: number,
   const hi = partition(m.itemStart, from, to, (s) => s < v1);
   let bucket: Bar | undefined;
   let col = -1;
-  const ms = new Float64Array(CATEGORIES.length);
+  const ms = new Float64Array(NO_PART + 1);
   const flush = () => {
     if (bucket === undefined) return;
     if (bucket.n > 1) {
       let best = 0;
       for (let c = 1; c < ms.length; c += 1) if ((ms[c] ?? 0) > (ms[best] ?? 0)) best = c;
-      bucket.cat = best;
+      bucket.part = best;
     }
     out.push(bucket);
     bucket = undefined;
@@ -408,11 +413,11 @@ export const bars = (m: Model, from: number, to: number, v0: number, v1: number,
     const x0 = (Math.max(start, v0) - v0) * k;
     const x1 = (Math.min(end, v1) - v0) * k;
     const flags = m.itemFlags[i] ?? 0;
-    const cat = m.itemCat[i] ?? 0;
+    const part = m.itemPart[i] ?? 0;
     const one: Bar = {
       x0,
       x1,
-      cat,
+      part,
       first: i,
       n: 1,
       start,
@@ -428,7 +433,7 @@ export const bars = (m: Model, from: number, to: number, v0: number, v1: number,
     }
     const c = Math.floor(x0);
     if (bucket !== undefined && c === col) {
-      ms[cat] = (ms[cat] ?? 0) + (end - start);
+      ms[part] = (ms[part] ?? 0) + (end - start);
       bucket.n += 1;
       bucket.end = Math.max(bucket.end, end);
       bucket.onPath ||= one.onPath;
@@ -438,7 +443,7 @@ export const bars = (m: Model, from: number, to: number, v0: number, v1: number,
     }
     flush();
     ms.fill(0);
-    ms[cat] = end - start;
+    ms[part] = end - start;
     col = c;
     bucket = { ...one, x0: c, x1: c + 1 };
   }
@@ -521,15 +526,15 @@ export const wholeView = (m: Pick<Model, "startMs" | "endMs">, width: number): [
   return [a - pad, a + span + pad];
 };
 
-/** Per category, the time of the items in a merged bar, for its hover card. */
+/** Per part, the time of the items in a merged bar, for its hover card. */
 export const bucketShares = (m: Model, bar: Bar): { total: number; share: number } => {
-  const ms = new Float64Array(CATEGORIES.length);
+  const ms = new Float64Array(NO_PART + 1);
   for (let i = bar.first; i < bar.first + bar.n; i += 1) {
-    const c = m.itemCat[i] ?? 0;
+    const c = m.itemPart[i] ?? 0;
     ms[c] = (ms[c] ?? 0) + ((m.itemEnd[i] ?? 0) - (m.itemStart[i] ?? 0));
   }
   const total = ms.reduce((a, b) => a + b, 0);
-  return { total, share: Math.floor(((ms[bar.cat] ?? 0) * 100) / Math.max(1, total)) };
+  return { total, share: Math.floor(((ms[bar.part] ?? 0) * 100) / Math.max(1, total)) };
 };
 
 /** The whole row's range, for "zoom to this lane". */
@@ -546,8 +551,11 @@ export const padded = (a: number, b: number): [number, number] => {
   return [a - d, b + d];
 };
 
-/** The category's display label, re-exported for the canvas legend. */
-export const catLabel = (code: number): string => CAT_LABEL[CATEGORIES[code] ?? "idle"];
+/** The name of the part a bar is coloured by. */
+export const barLabel = (bar: Bar): string => {
+  const part = TIME_PART_IDS[bar.part];
+  return part === undefined ? "idle" : partLabel(part);
+};
 
 /** The bars that show these spans: what a highlight lights, and so what its list lists. */
 export const barsFor = (m: Model, ids: Iterable<number>): Set<number> => {

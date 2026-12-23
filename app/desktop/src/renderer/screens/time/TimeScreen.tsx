@@ -17,7 +17,8 @@ import { linkedKeeps, openSpansTo, useLinked, useNames, useTimeData, useWindow, 
 import { loadFilters, queryOf, saveFilters, type Filters } from "./filters";
 import { ROLE_WORD, agentName, fmtDur, isMissingEmpty, missing, missingSentence } from "./format";
 import { barsFor, buildModel } from "./model";
-import type { Category, Span } from "./types";
+import type { TimePart } from "../../../shared/timeParts";
+import type { Span } from "./types";
 import s from "./Time.module.css";
 
 type TabId = "timeline" | "breakdown" | "insights";
@@ -115,11 +116,11 @@ export function TimeScreen(props: TimeScreenProps) {
 
   const pathIds = useMemo(() => {
     if (model === undefined) return undefined;
-    const out = new Map<Category, number[]>();
+    const out = new Map<TimePart, number[]>();
     for (const seg of model.path) {
       const span = seg.span === undefined ? undefined : model.spans[seg.span];
-      if (span === undefined) continue;
-      out.set(seg.cat, [...(out.get(seg.cat) ?? []), span.id]);
+      if (span === undefined || seg.part === undefined) continue;
+      out.set(seg.part, [...(out.get(seg.part) ?? []), span.id]);
     }
     return out;
   }, [model]);

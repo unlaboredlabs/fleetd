@@ -18,19 +18,31 @@ $ fleetd time storefront --since 30d
 
 `--since` takes a span like `24h` or `30d`, or a date. The default is 7 days.
 
-## The time groups {#groups}
+## What takes the time {#groups}
 
-Time falls into seven groups:
+Time is split by what was happening, under three headings. Each heading shows its total, with its longest part first. Click a part to open just that time.
 
-| Group | Is |
+| Working | Is |
 |---|---|
-| model | Claude thinking and writing |
-| tools | Commands, edits, searches, web |
-| machine | Starting up, retries, shortening long conversations to fit |
-| queue | Waiting for room on a computer, or for a usage limit to reset |
-| you | Waiting on your reply or approval |
-| pipeline | CI, review and the merge train |
-| idle | Open but doing nothing (not counted) |
+| Thinking and writing | The model thinking and writing its answers |
+| Running commands | Shell commands and git |
+| Reading and editing | Files, searches, the web and other tools, and stretches where several tools ran at once |
+| Retries and overhead | Retrying after an error, shortening a long conversation to fit, and the agent's own upkeep |
+
+| Checking | Is |
+|---|---|
+| Review | From a PR asking for review until it passes, fixing what the review found included |
+| CI | A PR's checks running |
+| Conflicts and blocked | A PR held by a merge conflict or failed checks, or being brought up to date |
+| Waiting to merge | A PR that is ready, in line and being merged |
+
+| Waiting | Is |
+|---|---|
+| Waiting on you | Your reply or approval |
+| Waiting to start | A free slot, another agent, an earlier run, an offline machine, or the agent starting up |
+| Usage limit | A plan's limit to reset |
+
+Time when nothing ran isn't counted. While a review's findings are being fixed, the writer's own work also counts under Working, so the same minutes can appear in both, as with any two things running at once.
 
 ## Read it {#critical-path}
 
