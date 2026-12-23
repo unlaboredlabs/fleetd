@@ -79,7 +79,8 @@ type Refusal = { why: ProbeFailure["why"]; said?: string; tellsNothing?: true };
 const names = (words: string, model: string) => words.split(/[^\w.:/@~+=#[\]-]+/u).some((w) => w === model || w.replace(/[.:]+$/u, "") === model);
 
 /** What an error answer says, by its status and the endpoint's words, which may name `model` alone ("No endpoints found
- * for x"). `tellsNothing`: of the key, as a path that isn't there, or one that asks to sign in with another status. */
+ * for x"). `tellsNothing`: of the key, as a path that isn't there, or any 4xx without a message it can read or with one
+ * about signing in. */
 export function refusal(status: number, text: string, model?: string): Refusal {
   const body = record(parsed(text));
   const error = record(body?.error);
@@ -93,7 +94,7 @@ export function refusal(status: number, text: string, model?: string): Refusal {
   if (code === 401 || code === 403) return { why: "key", ...shown };
   if (code === 429) return { why: "limit", ...shown };
   if (body !== undefined && (code === 404 || code === 400 || code === 422) && (MODEL.test(words) || (model !== undefined && names(words, model)))) return { why: "model", ...shown };
-  const tellsNothing = code === 404 || code === 405 || (code < 500 && ABOUT_KEY.test(words));
+  const tellsNothing = code === 404 || code === 405 || (code < 500 && ABOUT_KEY.test(words)) || (code >= 400 && code < 500 && said === undefined);
   return { why: "answer", ...shown, ...(tellsNothing ? { tellsNothing } : {}) };
 }
 

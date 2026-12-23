@@ -117,29 +117,43 @@ test.each<[string, Ask, object]>([
   expect(await probeConnection(ask, { address: "https://models.example.com/v1", key: KEY })).toMatchObject(expected);
 });
 
-/** What the retry with x-api-key gets from Messages after a 401, and what Test then says, whatever the body's shape. */
-const AFTER_401: [status: number, why: string][] = [
-  [200, "answer"],
-  [307, "redirect"],
-  [400, "answer"],
-  [401, "key"],
-  [403, "key"],
-  [404, "key"],
-  [405, "key"],
-  [429, "limit"],
-  [500, "answer"],
-  [503, "answer"],
+/** What Test says when Messages answers 401, then this to the retry with x-api-key: with a message it can read, with one
+ * about signing in, and with a body that has none (whatever that says). */
+const AFTER_401: [status: number, message: string, signIn: string, unread: string][] = [
+  [200, "answer", "key", "answer"],
+  [307, "redirect", "redirect", "redirect"],
+  [400, "answer", "key", "key"],
+  [401, "key", "key", "key"],
+  [403, "key", "key", "key"],
+  [404, "key", "key", "key"],
+  [405, "key", "key", "key"],
+  [422, "answer", "key", "key"],
+  [429, "limit", "limit", "limit"],
+  [500, "answer", "answer", "answer"],
+  [503, "answer", "answer", "answer"],
 ];
-const BODIES: [name: string, body: (status: number) => unknown][] = [
-  ["error.message", () => ({ error: { message: "Something happened" } })],
-  ["title and status", (status) => ({ title: "Something happened", status })],
-  ["nothing", () => ""],
-];
-test.each(AFTER_401.flatMap(([status, why]) => BODIES.map(([name, body]) => [status, name, why, body(status)] as const)))("a 401, then %i with %s in x-api-key: %s", async (status, _name, why, body) => {
-  // The other paths refuse both headers, aren't there, or are there only once the key is in x-api-key.
+const OTHER = "Something happened";
+const SIGN_IN = "Missing Authorization header";
+const page = (text: string) => `<!doctype html><title>${text}</title>`;
+const rows = AFTER_401.flatMap(([status, message, signIn, unread]): [number, string, string, unknown][] => [
+  [status, "error.message", message, { error: { message: OTHER } }],
+  [status, "error.message about signing in", signIn, { error: { message: SIGN_IN } }],
+  [status, "only title and status", unread, { title: OTHER, status }],
+  [status, "only a title about signing in", unread, { title: SIGN_IN, status }],
+  [status, "plain text", unread, OTHER],
+  [status, "plain text about signing in", unread, SIGN_IN],
+  [status, "a page", unread, page(OTHER)],
+  [status, "a page about signing in", unread, page(SIGN_IN)],
+  [status, "nothing", unread, ""],
+]);
+test.each(rows)("a 401, then %i with %s in x-api-key: %s", async (status, _name, why, body) => {
+  // The other paths refuse both headers, aren't there, or are there only while the key isn't in x-api-key.
   for (const others of [() => REFUSED, () => [404, ""] as Said, (apiKey: string | undefined) => (apiKey === undefined ? REFUSED : ([404, ""] as Said))]) {
     const ask = twoModels((name, _bearer, apiKey) => (name !== "messages" ? others(apiKey) : apiKey === undefined ? REFUSED : [status, body]));
-    expect(await probeConnection(ask, { address: "https://models.example.com/v1", key: KEY })).toMatchObject(fails(why));
+    const probe = await probeConnection(ask, { address: "https://models.example.com/v1", key: KEY });
+    expect(probe).toMatchObject(fails(why));
+    // Only a message it can read is ever shown.
+    if (typeof body === "string" || !("error" in (body as object))) for (const raw of [OTHER, SIGN_IN]) expect(JSON.stringify(probe)).not.toContain(raw);
   }
 });
 
