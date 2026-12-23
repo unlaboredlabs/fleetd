@@ -46,6 +46,15 @@ describe("chat messages", () => {
     ]);
   });
 
+  it("keeps a request answered in the open chat in its place, and leaves one that had ended out", () => {
+    const ask = (seq: number, state: string, patch: Partial<ChatMessage> = {}) =>
+      msg(seq, { text: "", item: { kind: "command_approval", requestId: `Q${seq}`, machineId: "devbox", state } as unknown as NonNullable<ChatMessage["item"]>, ...patch });
+    const later = { updatedAt: "2026-10-19T10:05:00.000Z" };
+    const chat = mergeMessages(applyHistory(emptyChat, page([ask(1, "denied"), ask(2, "open"), msg(3)]), "latest"), [ask(2, "denied", later)]);
+    expect(chatItems(chat, []).map((i) => i.id)).toEqual(["m2", "m3"]);
+    expect(chatItems(applyHistory(emptyChat, page([ask(2, "denied", later), msg(3)]), "latest"), []).map((i) => i.id)).toEqual(["m3"]);
+  });
+
   it("streams by offset: a repeat or overlap adds only what's new, a jump past the end is a gap, the final ends it", () => {
     let chat = applyHistory(emptyChat, page([msg(1, { state: "streaming", text: "" })]), "latest");
     chat = applyDelta(chat, delta("m1", 0, "Hel"), NOW);

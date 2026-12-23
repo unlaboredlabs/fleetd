@@ -86,9 +86,16 @@ type MaybeAsked = BrowserSession & { readonly asked?: { readonly at: string; rea
 /** Where a screen's card stands in its thread: when its ask began (a new ask after a hand back begins anew; an older hub keeps no `asked`: when it opened). */
 const chatAt = (s: BrowserSession): string => (s as MaybeAsked).asked?.at ?? s.startedAt;
 
-/** The cards a chat's thread shows, where each stands (chatView.ts withScreens). */
-export const chatScreens = (sessions: readonly BrowserSession[] | undefined): { readonly id: string; readonly at: string }[] =>
-  (sessions ?? []).filter(inChat).map((s) => ({ id: s.sessionId, at: chatAt(s) }));
+/** One ask of one screen: a new ask of the same screen is another. */
+export const askOf = (s: BrowserSession): string => `${s.sessionId} ${chatAt(s)}`;
+const NO_ASKS: ReadonlySet<string> = new Set();
+
+/**
+ * The cards a chat's thread shows, where each stands (chatView.ts withScreens): those that ask, and those of `held`,
+ * asks seen in this chat while it is open, whose cards stay where they were, so nothing around them moves.
+ */
+export const chatScreens = (sessions: readonly BrowserSession[] | undefined, held: ReadonlySet<string> = NO_ASKS): { readonly id: string; readonly at: string }[] =>
+  (sessions ?? []).filter((s) => inChat(s) || held.has(askOf(s))).map((s) => ({ id: s.sessionId, at: chatAt(s) }));
 
 /** The chats whose open screens include an agent's: read again as agents finish or are woken. */
 export const screensOfAgents = (screens: Readonly<Record<string, readonly BrowserSession[]>>): string[] =>

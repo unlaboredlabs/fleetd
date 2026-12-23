@@ -125,6 +125,8 @@ const took = (item: CommandApprovalItem): string | undefined => {
 
 /** The one line an answered approval folds to, or undefined while it waits for Approve / Deny. */
 export const approvalOutcome = (item: CommandApprovalItem): Outcome | undefined => {
+  // Closed by the workspace: what asked had stopped, and no person said no.
+  if (item.state === "denied" && item.by === "hub") return { tone: "quiet", text: "Expired" };
   if (item.permission?.preview !== undefined) return previewOutcome(item.permission.preview, item);
   // A first visit folds to the site it was about: "Allowed duckduckgo.com".
   if (item.permission?.site !== undefined && item.permission.checker?.verdict !== "block") {
@@ -142,7 +144,7 @@ export const approvalOutcome = (item: CommandApprovalItem): Outcome | undefined 
       // No exit code: a signal or the timeout ended it.
       if (item.exitCode === undefined) return { tone: "warning", text: time === undefined ? "Approved, stopped before it finished" : `Approved, stopped after ${time}` };
       const ran = time === undefined ? "Approved and ran" : `Approved, ran in ${time}`;
-      return item.exitCode === 0 ? { tone: "success", text: ran } : { tone: "danger", text: `${ran} · exit ${String(item.exitCode)}` };
+      return item.exitCode === 0 ? { tone: "success", text: ran } : { tone: "danger", text: `${ran}, exit ${String(item.exitCode)}` };
     }
     case "failed":
       return { tone: "danger", text: "Approved, didn't run" };

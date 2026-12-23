@@ -31,12 +31,15 @@ You aren't asked first. If your bank wants to confirm (3-D Secure, a code), the 
 When an agent's browser reaches a sign-in page, it fills the login from the [Vault](/docs/vault) by itself. When the
 vault has no login for that site:
 
-1. The chat shows a card: **Sign in to** the site, with its address, and **Open**.
-2. Open it on the desktop, the web app or your phone. **Pick from 1Password** finds logins for the site's domain.
-   If you haven't connected 1Password, paste your service account token in the form to connect. Choosing a login
-   imports it into the team vault and fills the page.
-3. Or enter the email or username and password by hand. Leave **Securely save to Vault** ticked to keep the login
-   for next time, then click **Submit**.
+1. The chat shows a card with the site's address and why the agent needs it. On the desktop and the web app, type the
+   email or username and the password into it and click **Sign in**. Leave **Save to Vault** ticked to keep the login
+   for next time.
+2. For more choices, click **Other ways**. On your phone, tap **Sign in**. **Pick from 1Password** finds logins for the
+   site's domain. If you haven't connected 1Password, paste your service account token in the form to connect. Choosing
+   a login imports it into the team vault and fills the page.
+3. Or type the login in that form and click **Submit**.
+
+Don't want to sign in? Click **Dismiss**.
 
 fleetd submits the form on that site. A code field appears only when the site asks for one. If it later asks for a code it texted
 or emailed you, a second card asks for it the same way. Never in the chat. For a code from an authenticator app, add
@@ -54,8 +57,8 @@ you its browser instead.
 
 Some forms need something only you should give, such as a passport number or a code texted to you.
 
-1. The chat shows a secure field naming the site and what it needs.
-2. Type the value in the desktop app.
+1. The chat shows a card naming the site and what it needs, with a field for it.
+2. Type the value on the desktop, the web app or your phone and click **Fill it in**.
 3. fleetd types it straight into that field on that site, once.
 
 The value never reaches the lead, the chat or any log. A detail stored in 1Password can be filled from there instead, without asking.

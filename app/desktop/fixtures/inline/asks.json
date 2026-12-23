@@ -1,0 +1,504 @@
+{
+  "note": "Every other card that asks for something: commands of each risk, a tool's prompt, a site, a last click, tools of other connections, one the safety check refused, secrets, a purchase, sign-ins, an import from 1Password and screens to take over. devbox; no personal data and no real secrets.",
+  "opening": [
+    "Get the new checkout out to everyone today.",
+    "On it. These need you."
+  ],
+  "items": [
+    {
+      "kind": "command_approval",
+      "requestId": "Q101",
+      "machineId": "devbox",
+      "gated": {
+        "argv": [
+          "psql",
+          "-f",
+          "migrations/042_drop_legacy_carts.sql",
+          "--single-transaction"
+        ],
+        "class": "irreversible",
+        "reason": "Drop the `legacy_carts` table from the live database. The new checkout no longer reads it",
+        "timeoutSec": 600,
+        "cwd": "/srv/storefront",
+        "secretEnv": [
+          {
+            "name": "DATABASE_URL",
+            "secretKey": "live.db_url"
+          }
+        ]
+      },
+      "state": "open"
+    },
+    {
+      "kind": "command_approval",
+      "requestId": "Q102",
+      "machineId": "devbox",
+      "gated": {
+        "argv": [
+          "./scripts/rotate-db-password.sh",
+          "staging"
+        ],
+        "class": "credential",
+        "reason": "Change the staging database password. The old one leaked into a log",
+        "timeoutSec": 600,
+        "cwd": "/srv/storefront"
+      },
+      "state": "open"
+    },
+    {
+      "kind": "command_approval",
+      "requestId": "Q103",
+      "machineId": "devbox",
+      "gated": {
+        "argv": [
+          "pnpm",
+          "run",
+          "e2e",
+          "--",
+          "--workers",
+          "8"
+        ],
+        "class": "money",
+        "reason": "Run every browser test against staging, on paid browser minutes",
+        "timeoutSec": 1800,
+        "cwd": "/srv/storefront"
+      },
+      "state": "open"
+    },
+    {
+      "kind": "command_approval",
+      "requestId": "Q104",
+      "machineId": "devbox",
+      "state": "open",
+      "permission": {
+        "threadId": "t-writer",
+        "requestId": "perm-Q104",
+        "toolName": "Bash",
+        "summary": "rm -rf fixtures/generated && pnpm fixtures",
+        "input": {
+          "command": "rm -rf fixtures/generated && pnpm fixtures",
+          "description": "Delete the generated fixtures and make them again"
+        }
+      }
+    },
+    {
+      "kind": "command_approval",
+      "requestId": "Q105",
+      "machineId": "devbox",
+      "state": "open",
+      "permission": {
+        "threadId": "t-writer",
+        "requestId": "perm-Q105",
+        "toolName": "Edit",
+        "summary": "Edit src/billing/invoice.ts",
+        "input": {
+          "file_path": "/srv/storefront/src/billing/invoice.ts",
+          "old_string": "a",
+          "new_string": "b"
+        }
+      }
+    },
+    {
+      "kind": "command_approval",
+      "requestId": "Q106",
+      "machineId": "devbox",
+      "state": "open",
+      "permission": {
+        "threadId": "t-writer",
+        "requestId": "perm-Q106",
+        "toolName": "Bash",
+        "summary": "agent-browser open \"https://duckduckgo.com/html/?q=node.js+official+site\" && agent-browser snapshot -i",
+        "site": "duckduckgo.com"
+      }
+    },
+    {
+      "kind": "command_approval",
+      "requestId": "Q107",
+      "machineId": "devbox",
+      "state": "open",
+      "permission": {
+        "threadId": "t-writer",
+        "requestId": "perm-Q107",
+        "toolName": "mcp__fleetd__confirm_step",
+        "summary": "Click Book on the restaurant's site",
+        "preview": {
+          "server": "fleetd",
+          "tool": "confirm_step",
+          "action": "confirm",
+          "title": "Click “Book the table”",
+          "input": "{\n  \"site\": \"dishoom.example\",\n  \"button\": \"Book the table\"\n}"
+        }
+      }
+    },
+    {
+      "kind": "command_approval",
+      "requestId": "Q108",
+      "machineId": "devbox",
+      "state": "open",
+      "permission": {
+        "threadId": "t-writer",
+        "requestId": "perm-Q108",
+        "toolName": "mcp__slack__post_message",
+        "summary": "A call through slack",
+        "preview": {
+          "server": "slack",
+          "tool": "post_message",
+          "action": "send",
+          "title": "Use post_message on slack",
+          "input": "{\n  \"channel\": \"#launch\",\n  \"text\": \"The new checkout is live for everyone. If you see a cart that won't load, tell me here and I'll turn it off again.\"\n}"
+        }
+      }
+    },
+    {
+      "kind": "command_approval",
+      "requestId": "Q109",
+      "machineId": "devbox",
+      "state": "open",
+      "permission": {
+        "threadId": "t-writer",
+        "requestId": "perm-Q109",
+        "toolName": "mcp__notion__delete_page",
+        "summary": "A call through notion",
+        "preview": {
+          "server": "notion",
+          "tool": "delete_page",
+          "action": "delete",
+          "title": "Use delete_page on notion",
+          "input": "{\n  \"page_id\": \"2f1c84d0\",\n  \"title\": \"Launch checklist, October\",\n  \"archived\": true\n}"
+        }
+      }
+    },
+    {
+      "kind": "command_approval",
+      "requestId": "Q110",
+      "machineId": "devbox",
+      "state": "open",
+      "permission": {
+        "threadId": "t-writer",
+        "requestId": "perm-Q110",
+        "toolName": "mcp__figma__invite_to_file",
+        "summary": "A call through figma",
+        "preview": {
+          "server": "figma",
+          "tool": "invite_to_file",
+          "action": "share",
+          "title": "Use invite_to_file on figma",
+          "input": "{\n  \"file\": \"Checkout redesign\",\n  \"email\": \"ana@example.com\",\n  \"role\": \"editor\"\n}"
+        }
+      }
+    },
+    {
+      "kind": "command_approval",
+      "requestId": "Q111",
+      "machineId": "devbox",
+      "state": "open",
+      "permission": {
+        "threadId": "t-writer",
+        "requestId": "perm-Q111",
+        "toolName": "mcp__ads__raise_budget",
+        "summary": "A call through ads",
+        "preview": {
+          "server": "ads",
+          "tool": "raise_budget",
+          "action": "spend",
+          "title": "Use raise_budget on ads",
+          "input": "{\n  \"campaign\": \"Winter sale\",\n  \"daily_budget\": \"€120\",\n  \"from\": \"2026-12-24\"\n}"
+        }
+      }
+    },
+    {
+      "kind": "command_approval",
+      "requestId": "Q112",
+      "machineId": "devbox",
+      "state": "open",
+      "permission": {
+        "threadId": "t-writer",
+        "requestId": "perm-Q112",
+        "toolName": "mcp__linear__create_issue",
+        "summary": "A call through linear",
+        "preview": {
+          "server": "linear",
+          "tool": "create_issue",
+          "action": "write",
+          "title": "Use create_issue on linear",
+          "input": "{\n  \"title\": \"Cart won't load after a refund\",\n  \"team\": \"Checkout\",\n  \"priority\": 2,\n  \"description\": \"Two people hit this today. Open a refunded order, then press Buy again: the cart stays empty.\"\n}"
+        }
+      }
+    },
+    {
+      "kind": "command_approval",
+      "requestId": "Q113",
+      "machineId": "devbox",
+      "state": "open",
+      "permission": {
+        "threadId": "t-writer",
+        "requestId": "perm-Q113",
+        "toolName": "Bash",
+        "summary": "curl -X DELETE https://api.example.com/v1/customers/481",
+        "input": {
+          "command": "curl -X DELETE https://api.example.com/v1/customers/481",
+          "description": "Delete the test customer from the live shop"
+        },
+        "checker": {
+          "verdict": "block",
+          "reason": "You asked for test data to be cleaned up on staging, and this deletes a customer from the live shop."
+        }
+      }
+    },
+    {
+      "kind": "command_approval",
+      "requestId": "Q114",
+      "machineId": "devbox",
+      "state": "open",
+      "permission": {
+        "threadId": "t-writer",
+        "requestId": "perm-Q114",
+        "toolName": "Bash",
+        "summary": "git push --force origin main",
+        "input": {
+          "command": "git push --force origin main",
+          "description": "Replace the main branch with the cleaned-up history"
+        },
+        "checker": {
+          "verdict": "ask",
+          "reason": "It rewrites a branch other people work on."
+        }
+      }
+    },
+    {
+      "kind": "secret_request",
+      "requestId": "Q115",
+      "name": "stripe.test_key",
+      "text": "The Stripe test key, so the staging checkout can take test payments",
+      "sink": "env:devbox:/srv/storefront/.env",
+      "state": "open",
+      "envName": "STRIPE_SECRET_KEY"
+    },
+    {
+      "kind": "secret_request",
+      "requestId": "Q116",
+      "name": "cdn.token",
+      "text": "The deploy token for the CDN",
+      "sink": "file:devbox:/srv/storefront/.cdn-token",
+      "state": "open"
+    },
+    {
+      "kind": "secret_request",
+      "requestId": "Q117",
+      "name": "browser.input",
+      "text": "Passport number",
+      "sink": "fill:devbox:B00000000000000000000000000000117",
+      "state": "open",
+      "secureInput": {
+        "site": {
+          "domain": "passport.gov.example",
+          "name": "Passport Office"
+        },
+        "target": "#number",
+        "label": "Passport number",
+        "why": "Renew it before the trip in March",
+        "sessionId": "B00000000000000000000000000000117"
+      }
+    },
+    {
+      "kind": "command_approval",
+      "requestId": "Q118",
+      "machineId": "devbox",
+      "state": "open",
+      "purchase": {
+        "card": {
+          "ref": "op://Shopping/Visa",
+          "label": "Visa ending 4242"
+        },
+        "items": [
+          {
+            "name": "Double room, 12 to 14 November",
+            "amount": "368.00",
+            "quantity": 1
+          },
+          {
+            "name": "Breakfast",
+            "amount": "48.00",
+            "quantity": 2
+          }
+        ],
+        "shop": {
+          "domain": "booking.adlon.example",
+          "name": "Hotel Adlon"
+        },
+        "total": {
+          "amount": "416.00",
+          "currency": "EUR"
+        },
+        "sessionId": "B00000000000000000000000000000118"
+      }
+    },
+    {
+      "kind": "command_approval",
+      "requestId": "Q119",
+      "machineId": "devbox",
+      "state": "open",
+      "secureInput": {
+        "site": {
+          "domain": "passport.gov.example",
+          "name": "Passport Office"
+        },
+        "target": "#number",
+        "label": "Passport number",
+        "why": "Renew it before the trip in March",
+        "ref": "op://Personal/Passport/number",
+        "sessionId": "B00000000000000000000000000000119"
+      }
+    },
+    {
+      "kind": "secret_request",
+      "requestId": "Q120",
+      "name": "browser.sign_in",
+      "text": "Sign in to Devbox Analytics (analytics.devbox.example): Read last week's crash report",
+      "sink": "fill:devbox:B00000000000000000000000000000120",
+      "sealTo": "Az+6kf/abi0V7SO+sn4h++sIgyPoNDAneLBDFaJf3TA=",
+      "state": "open",
+      "secureInput": {
+        "site": {
+          "domain": "analytics.devbox.example",
+          "name": "Devbox Analytics"
+        },
+        "target": "#f",
+        "label": "Sign in to Devbox Analytics",
+        "why": "Read last week's crash report",
+        "sessionId": "B00000000000000000000000000000120",
+        "signIn": {
+          "fields": [
+            "username",
+            "password"
+          ]
+        }
+      }
+    },
+    {
+      "kind": "secret_request",
+      "requestId": "Q121",
+      "name": "browser.sign_in",
+      "text": "Code for Devbox Store (store.devbox.example): Upload the new build",
+      "sink": "fill:devbox:B00000000000000000000000000000121",
+      "sealTo": "Az+6kf/abi0V7SO+sn4h++sIgyPoNDAneLBDFaJf3TA=",
+      "state": "open",
+      "secureInput": {
+        "site": {
+          "domain": "store.devbox.example",
+          "name": "Devbox Store"
+        },
+        "target": "#f",
+        "label": "Code for Devbox Store",
+        "why": "Upload the new build",
+        "sessionId": "B00000000000000000000000000000121",
+        "signIn": {
+          "fields": [
+            "otp"
+          ]
+        }
+      }
+    },
+    {
+      "kind": "command_approval",
+      "requestId": "Q122",
+      "machineId": "devbox",
+      "gated": {
+        "argv": [
+          "sh",
+          "-c",
+          "set -e\npsql -f migrations/051_move_billing.sql\npsql -f migrations/052_drop_old_billing.sql\n./scripts/check-totals.sh --month 2023-03 --refunds --fail-on-difference"
+        ],
+        "class": "irreversible",
+        "reason": "Move every customer's billing history from the old tables to the new ones, then drop the old tables: `invoices_2021`, `invoices_2022`, `invoices_2023` and `payments_legacy`. The old nightly export still reads `payments_legacy`, so tonight's export will be empty unless the new job is switched on first. I have checked the row counts on the staging copy and they match, but nobody has checked the refunds from March, which were entered by hand.",
+        "timeoutSec": 3600,
+        "cwd": "/srv/customers/northwind-traders/storefront-and-billing/production/releases/current",
+        "secretEnv": [
+          {
+            "name": "DATABASE_URL",
+            "secretKey": "live.db_url"
+          },
+          {
+            "name": "EXPORT_SIGNING_KEY",
+            "secretKey": "live.export_signing_key"
+          }
+        ]
+      },
+      "state": "open"
+    },
+    {
+      "kind": "command_approval",
+      "requestId": "Q123",
+      "machineId": "devbox",
+      "state": "open",
+      "permission": {
+        "threadId": "t-writer",
+        "requestId": "perm-Q123",
+        "toolName": "mcp__crm__send_message",
+        "summary": "A call through crm",
+        "preview": {
+          "server": "crm",
+          "tool": "send_message",
+          "action": "send",
+          "title": "Use send_message on crm",
+          "input": "{\n  \"account\": \"me@example.com\",\n  \"to\": \"Ana Ruiz <ana@example.com>, bo@example.com.au\",\n  \"cc\": [\n    \"cy@example.com\"\n  ],\n  \"bcc\": [\n    \"sam@example.com\"\n  ],\n  \"subject\": \"Lunch on Tuesday\",\n  \"body\": \"Hi Ana,\\n\\nTuesday at 12:30 at the usual place? I'll book a table.\\n\\nSam\",\n  \"attachments\": [\n    {\n      \"path\": \"menu.pdf\",\n      \"sha256\": \"9f2c00000000000000000000000000000000000000000000000000000000a1b2\"\n    }\n  ]\n}"
+        }
+      }
+    },
+    {
+      "kind": "command_approval",
+      "requestId": "Q124",
+      "machineId": "devbox",
+      "gated": {
+        "argv": [
+          "git",
+          "push",
+          "origin",
+          "v1.4.0"
+        ],
+        "class": "irreversible",
+        "reason": "Push the release tag for 1.4",
+        "timeoutSec": 60,
+        "cwd": "/srv/storefront"
+      },
+      "state": "open",
+      "note": "Not run: devbox was offline when you approved. Approve again once it is online."
+    },
+    {
+      "vaultImport": {
+        "proposalId": "VPa1c4e6f8b0d2a4c6e8f0b2d4a6c8e0f2",
+        "state": "open",
+        "scope": "hub",
+        "why": "The suppliers' shops ask for these logins, and the card pays for the samples.",
+        "items": [
+          {
+            "ref": "op://Shop/Linen House",
+            "kind": "login",
+            "title": "Linen House",
+            "site": "linenhouse.example"
+          },
+          {
+            "ref": "op://Shop/Business Mastercard",
+            "kind": "card",
+            "title": "Business Mastercard"
+          }
+        ]
+      }
+    },
+    {
+      "vaultImport": {
+        "proposalId": "VPb1c4e6f8b0d2a4c6e8f0b2d4a6c8e0f2",
+        "state": "open",
+        "scope": "project",
+        "why": "The nightly import reads the warehouse's stock with it.",
+        "items": [
+          {
+            "ref": "op://Shop/WAREHOUSE_API_TOKEN",
+            "kind": "env",
+            "title": "WAREHOUSE_API_TOKEN"
+          }
+        ]
+      }
+    }
+  ]
+}

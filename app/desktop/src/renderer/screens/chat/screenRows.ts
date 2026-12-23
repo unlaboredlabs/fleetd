@@ -2,12 +2,13 @@
 // is live and its agent asks for you, where this ask began, after the last message before it (a new ask after you
 // handed it back begins anew, under the latest messages). Only those, and one that ended while it asked, before you took
 // it over, until you ask its agent again from its card: a screen at work is no news for the chat, nor one that no
-// longer needs you (taken over, handed back, ended otherwise); the live ones are in the pill over the composer
+// longer needs you (taken over, handed back, ended otherwise), but for one that stopped needing you while the chat was
+// open, whose card stays in its place until the chat is opened again; the live ones are in the pill over the composer
 // (ScreensPill.tsx), and all of them on their agent and the Screens page (decision chat.screens-out-of-chat), old chats'
 // too, as the rows are drawn from the hub's screens, not the chat's history. Read from the hub's own rows
 // (browser_sessions), so the first chat loads none of the screens' views: the card and the pill come as they are needed
 // (ScreenCard.tsx, ScreensPill.tsx).
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import type { BrowserSession as HubSession } from "../../../shared/contracts";
 import type { ChatItem } from "../../src/data/chat";
 import { useData, useToolQuery } from "../../src/data/react";
@@ -67,6 +68,7 @@ export const withScreens = (rows: readonly Row[], screens: readonly ScreenTime[]
 /** The hub feature that says it serves screens (sessions/hub.ts FEATURE). */
 const SESSIONS = "browser_sessions";
 const NONE: readonly ScreenTime[] = [];
+const NO_ASKS: ReadonlySet<string> = new Set();
 
 /**
  * A row asks for you while it is live, its agent drives it and the agent asked (sessions/hub.ts viewState); or it
@@ -77,11 +79,16 @@ const asks = (row: HubSession): boolean =>
     ? row.control !== "human" && row.control !== "handing_back" && row.takeoverReason !== undefined
     : row.endedAsking !== undefined && row.endedAsking.askedAgain === undefined;
 
+const askedAt = (r: HubSession): string => r.asked?.at ?? r.startedAt;
+/** One ask of one screen: a new ask of the same screen is another. */
+const askOf = (r: HubSession): string => `${r.sessionId} ${askedAt(r)}`;
+
 /**
  * The screens with a card in the chat: those asking for you now, or that ended while they asked, where this ask began
- * (contracts `asked`); from a hub that doesn't say when, where they opened.
+ * (contracts `asked`); from a hub that doesn't say when, where they opened. And those of `held`, asks seen in this chat
+ * while it is open: their cards stay where they were, quiet, so nothing around them moves.
  */
-export const chatScreens = (rows: readonly HubSession[]): readonly ScreenTime[] => rows.flatMap((r) => (asks(r) ? [{ id: r.sessionId, at: r.asked?.at ?? r.startedAt }] : []));
+export const chatScreens = (rows: readonly HubSession[], held: ReadonlySet<string> = NO_ASKS): readonly ScreenTime[] => rows.flatMap((r) => (asks(r) || held.has(askOf(r)) ? [{ id: r.sessionId, at: askedAt(r) }] : []));
 
 const QUIET = { times: NONE, live: 0 } as const;
 
@@ -89,5 +96,11 @@ const QUIET = { times: NONE, live: 0 } as const;
 export function useScreenTimes(project: ProjectKey): { readonly times: readonly ScreenTime[]; readonly live: number } {
   const on = useData((st) => st.features.includes(SESSIONS));
   const rows = useToolQuery(SESSIONS, { projectRef: { machineId: project.machineId, projectId: project.projectId } }, { enabled: on }).data?.sessions;
-  return useMemo(() => (rows === undefined ? QUIET : { times: chatScreens(rows), live: rows.filter((r) => r.state === "live").length }), [rows]);
+  // The asks this chat has shown, added to as they come; another chat, or this one opened again, starts with none.
+  const chat = `${project.machineId}/${project.projectId}`;
+  const [seen, setSeen] = useState({ chat, asks: NO_ASKS });
+  const held = seen.chat === chat ? seen.asks : NO_ASKS;
+  const fresh = rows?.filter((r) => asks(r) && !held.has(askOf(r))) ?? [];
+  if (fresh.length > 0) setSeen({ chat, asks: new Set([...held, ...fresh.map(askOf)]) });
+  return useMemo(() => (rows === undefined ? QUIET : { times: chatScreens(rows, held), live: rows.filter((r) => r.state === "live").length }), [rows, held]);
 }

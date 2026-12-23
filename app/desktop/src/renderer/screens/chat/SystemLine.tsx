@@ -9,7 +9,7 @@ import type { Row } from "./model";
 import { shortClock } from "./format";
 import type { ProjectRef } from "./slots";
 import { partsOf, systemLabelOf } from "./systemLines";
-import { OpenedFromLabel } from "../inline/InlineChatItem";
+import { OpenedFromLabel } from "../inline/local";
 import s from "./view.module.css";
 
 // Single lines and runs both draw their labels immediately. Only an opened line needs its details.

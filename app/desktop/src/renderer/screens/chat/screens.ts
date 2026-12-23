@@ -8,7 +8,7 @@ import { parseMs } from "../live/format";
 import { ASKED_AGAIN, durationOf, ENDED_ASKING, fmtDuration, isLive, nowLine, type BrowserSession } from "../sessions/model";
 
 /** A screen's kind in a word, for its card's title. */
-const KIND_WORD: Readonly<Record<NonNullable<BrowserSession["kind"]> | "browser", string>> = {
+export const KIND_WORD: Readonly<Record<NonNullable<BrowserSession["kind"]> | "browser", string>> = {
   browser: "browser",
   android: "Android emulator",
   ios: "iOS simulator",
@@ -16,7 +16,7 @@ const KIND_WORD: Readonly<Record<NonNullable<BrowserSession["kind"]> | "browser"
   mac: "Mac screen",
 };
 
-const isLeads = (x: Pick<BrowserSession, "agent">): boolean => x.agent.role === "lead" || x.agent.laneId.startsWith("lead:");
+export const isLeads = (x: Pick<BrowserSession, "agent">): boolean => x.agent.role === "lead" || x.agent.laneId.startsWith("lead:");
 
 /**
  * A card's title: yours ("Your iOS simulator"), the lead's by the bot's name ("grokdemo’s browser"), an agent's its kind

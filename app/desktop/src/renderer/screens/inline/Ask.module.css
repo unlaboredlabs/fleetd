@@ -1,0 +1,371 @@
+/* A card that asks for something (Ask.tsx), on the sheet the Google cards have (GoogleAsk.module.css). */
+.title {
+  min-width: 0;
+  margin: 0;
+  color: var(--text);
+  font-size: var(--text-lg);
+  font-weight: var(--weight-strong);
+  line-height: var(--leading-lg);
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+.long {
+  font-size: var(--text-body);
+  line-height: var(--leading-body);
+  letter-spacing: 0;
+}
+.code {
+  font-family: var(--font-mono);
+  font-size: 17px;
+  font-weight: var(--weight-medium);
+  letter-spacing: -0.02em;
+}
+.sum {
+  font-size: 34px;
+  line-height: 40px;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+}
+/* What a yes leads to, on the sheet's left edge as an event's day is. */
+.sign {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  width: 88px;
+  padding: var(--space-4) var(--space-2);
+  background: color-mix(in oklab, var(--raised), var(--text) 5%);
+  color: var(--quiet);
+  font-size: var(--text-sm);
+  line-height: 16px;
+  text-align: center;
+}
+.sign svg {
+  width: 26px;
+  height: 26px;
+  color: var(--text);
+}
+.sign[data-grave] {
+  background: color-mix(in oklab, var(--raised), var(--danger) 9%);
+}
+.sign[data-grave],
+.sign[data-grave] svg {
+  color: var(--danger);
+}
+.body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.about {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 14px var(--space-4) var(--space-4);
+}
+.about p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.facts,
+.note {
+  margin: 0;
+  text-wrap: pretty;
+  color: var(--quiet);
+  overflow-wrap: anywhere;
+}
+.note {
+  font-size: var(--text-md);
+  line-height: var(--leading-md);
+}
+.note[data-tone="danger"] {
+  color: var(--danger);
+}
+.note[data-tone="warning"] {
+  color: var(--warning);
+}
+/* What else a call carries, one after the other as words are, each with its name before it. */
+.rest {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px var(--space-4);
+}
+.restLarge {
+  font-size: var(--text-body);
+  line-height: 24px;
+}
+.items p {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-4);
+}
+.items p > :last-child:not(:first-child) {
+  flex: none;
+}
+/* What it would bring: a tick, its name, and what it is. */
+.picks {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  max-height: 22rem;
+  margin-top: var(--space-1);
+  overflow-y: auto;
+}
+.site {
+  margin-left: var(--space-2);
+}
+/* The site, as a browser's own bar has it. */
+.address,
+.file {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  margin: 0;
+  color: var(--quiet);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+.address {
+  min-height: 34px;
+  padding: 0 var(--space-4);
+  background: color-mix(in oklab, var(--raised), var(--text) 5%);
+  color: var(--text);
+}
+.address svg,
+.sealed svg {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  color: var(--quiet);
+}
+.address code,
+.file code {
+  font-size: inherit;
+}
+/* What is typed: the sheet's foot, edge to edge, and nothing around it. */
+.fields {
+  display: flex;
+  flex-direction: column;
+  background: color-mix(in oklab, var(--raised), var(--text) 5%);
+}
+.file {
+  padding: 10px var(--space-4) 0;
+}
+.file + .line,
+.file + .line input {
+  height: 38px;
+  min-height: 0;
+}
+.line {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0 var(--space-4);
+  font-size: var(--text-body);
+}
+.line code {
+  flex: none;
+  max-width: 60%;
+  overflow: hidden;
+  font-size: var(--text-md);
+  font-weight: var(--weight-medium);
+  text-overflow: ellipsis;
+}
+.line input {
+  flex: 1;
+  min-width: 0;
+  height: 44px;
+  padding: 0;
+  border: none;
+  outline: none;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-overflow: ellipsis;
+}
+.line input::placeholder {
+  color: var(--quiet);
+}
+/* The foot is the field: its own edge says it has focus. */
+.fields:has(input:focus-visible) {
+  box-shadow: inset 0 -2px 0 var(--text);
+}
+.login {
+  flex-flow: row wrap;
+  padding: 0;
+}
+.login .line {
+  flex: 1 1 200px;
+}
+.login:has(input:focus-visible) {
+  box-shadow: none;
+}
+.login .line:has(input:focus-visible) {
+  box-shadow: inset 0 -2px 0 var(--text);
+}
+.login .line + .line {
+  border-left: 1px solid var(--raised);
+}
+/* The answers, and at their line's end what opens more. */
+.foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-3);
+  min-width: 0;
+}
+.foot > :last-child:not(:first-child) {
+  margin-left: auto;
+}
+.decide {
+  flex: 0 1 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+  min-width: 0;
+  min-height: 28px;
+}
+.decide:has(.word) {
+  flex: 1 1 0;
+}
+.decide:focus {
+  outline: none;
+}
+.answers {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+}
+.word {
+  flex: 1 1 0;
+  min-width: min(100%, 160px);
+  /* Two lines of it are as high as a button. */
+  margin: -4px 0;
+  color: var(--quiet);
+  font-size: var(--text-md);
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+/* How it went is two lines at most, the rest of it in its tooltip. */
+[data-answered] .word {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+/* "Sending…" keeps to the buttons' line. */
+.word[data-short] {
+  min-width: 56px;
+  white-space: nowrap;
+}
+.word[data-tone="danger"] {
+  color: var(--danger);
+}
+.word[data-tone="warning"] {
+  color: var(--warning);
+}
+.toggle,
+.sealed {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 28px;
+  margin-right: -4px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--quiet);
+  font: inherit;
+  font-size: var(--text-sm);
+  white-space: nowrap;
+  cursor: default;
+}
+.sealed {
+  gap: 6px;
+  margin: 0;
+}
+.toggle:hover:enabled {
+  color: var(--text);
+}
+.toggle:focus-visible {
+  border-radius: var(--radius-sm);
+}
+.toggle svg {
+  width: 14px;
+  height: 14px;
+}
+.toggle[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+/* In a narrower chat what is said beside the answers takes its place, so the card stays as high: what opens more is its arrow. */
+@container (max-width: 500px) {
+  .foot:has(.answers + .word:not([data-short])) > .sealed {
+    display: none;
+  }
+  .foot:has(.answers + .word:not([data-short])) > .toggle {
+    justify-content: flex-end;
+    width: 28px;
+    font-size: 0;
+  }
+}
+@container (max-width: 420px) {
+  .foot:has(.answers + .word) > .sealed {
+    display: none;
+  }
+  .foot:has(.answers + .word) > .toggle {
+    justify-content: flex-end;
+    width: 14px;
+    font-size: 0;
+  }
+  .foot {
+    column-gap: var(--space-1);
+  }
+  .word {
+    font-size: var(--text-sm);
+  }
+  .word:not([data-short]) {
+    min-width: 120px;
+  }
+  /* A line of its own under the answers, and room for it: what is behind the card still opens. */
+  .foot:has(> .toggle) {
+    align-content: flex-start;
+    min-height: 46px;
+  }
+  .foot:has(> .toggle) .answers + .word:not([data-short]) {
+    min-width: 100%;
+  }
+  /* These answers leave no room for the rest beside them: its line stays once they are gone. */
+  .sheet:has(.login) + .foot,
+  .sheet:has(.sign[data-grave]):has(.note) + .foot {
+    align-content: flex-start;
+    min-height: calc(28px * 2 + var(--space-1));
+  }
+}
+.opened {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+/* Answered: what it was about stays to read, its warning has nothing left to say. */
+[data-answered] .sheet .sign[data-grave] {
+  background: color-mix(in oklab, var(--raised), var(--text) 5%);
+}
+[data-answered] .sign,
+[data-answered] .sign svg,
+[data-answered] .about,
+[data-answered] .about * {
+  color: var(--quiet);
+}

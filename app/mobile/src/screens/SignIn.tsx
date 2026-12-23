@@ -1,4 +1,5 @@
-// A sign-in form in a chat (request_sign_in): a card naming the site, and the native sheet it opens with the email or
+// What a chat asks the person to type. A secret or one field of a site (SecretCard): typed on the card, masked, sealed on
+// the phone and gone from it once sent. A sign-in form (request_sign_in): a card naming the site, and the native sheet it opens with the email or
 // username, the password with a show toggle (or the code the site sent), "Securely save to Vault" on by default, and
 // Submit, and an optional authenticator secret (the site's setup key or otpauth:// link): saved with the login, fleetd
 // makes the site's codes itself; in a code's form it stands in for the code. What is typed is sealed on the phone to the workspace's own key and goes with secret_submit; the workspace
@@ -12,7 +13,10 @@ import { CONNECT_NOTE, PICK_NOTE, SERVICE_ACCOUNTS, loginPicker, type PickedSign
 import { shallowEqual, useHubSelect, useSession } from "../hubContext";
 import { shape, space, type, useTheme } from "../theme";
 import { Button } from "../ui/Button";
+import type { Pictured } from "../ui/Avatar";
+import { Exact } from "../ui/Exact";
 import { haptics } from "../ui/haptics";
+import { Address, Answers, AskHead, AskSheet, Fact, Name, Said, styles as ask } from "./AskSheet";
 import { Icon } from "../ui/Icon";
 import { PRESSED_OPACITY } from "../ui/motion";
 import { ListRow, ListSection } from "../ui/List";
@@ -27,8 +31,17 @@ const CLEAR_MS = 150;
 
 const WORDS: Record<SignInField, string> = { username: "Email or username", password: "Password", otp: "Code" };
 
-export function SignInCard({ item }: { item: SecretRequestItem }) {
-  const t = useTheme();
+/** Who asks, for the card's first line. */
+interface Asker {
+  readonly who: string;
+  readonly picture?: Pictured | undefined;
+  readonly at: string;
+}
+
+/** Dots for a value that was given, always as many. */
+const GIVEN = "••••••••••••";
+
+export function SignInCard({ item, who, picture, at }: { item: SecretRequestItem } & Asker) {
   const session = useSession();
   const input = item.secureInput;
   const signIn = input?.signIn;
@@ -49,17 +62,6 @@ export function SignInCard({ item }: { item: SecretRequestItem }) {
   if (input === undefined || signIn === undefined) return null;
   const code = codeOnly(signIn.fields);
   const settled = done ?? (item.state === "stored" ? signInOutcome(signIn.fields, signIn.saved !== undefined, signIn.held !== undefined) : withdrawnOutcome(item.state, item.by) ?? (reqState?.loaded === true && !reqState.listed ? "Answered" : undefined));
-  if (settled !== undefined) {
-    const filledIn = item.state === "stored" || filled.current !== undefined;
-    return (
-      <View style={styles.outcome} accessible accessibilityLabel={`${settled}, ${input.label}`}>
-        <Icon name={filledIn ? "check" : "close"} size={13} color={filledIn ? t.success : t.secondary} />
-        <Text style={[type.footnote, styles.outcomeText, { color: t.secondary }]} numberOfLines={1}>
-          {settled}, {input.label}
-        </Text>
-      </View>
-    );
-  }
   const sealTo = item.sealTo;
   const submit = async (values: SignInDraft | PickedSignIn, save: boolean): Promise<string | undefined> => {
     if (sealTo === undefined) return "This workspace can't take a sign-in form yet. Update fleetd on the workspace's machine.";
@@ -92,48 +94,106 @@ export function SignInCard({ item }: { item: SecretRequestItem }) {
     haptics.tap();
     setOpen(true);
   };
-  // As a screen's card beside it (ScreenCards.tsx): a tile, the title and a line, a pill; the whole card opens the form.
   return (
-    <View style={styles.cards}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={`${input.label}. ${input.site.domain}`}
-        accessibilityHint={code ? "Opens a secure form for the code" : "Opens a secure form"}
-        accessibilityState={{ disabled: sealTo === undefined }}
-        disabled={sealTo === undefined}
-        onPress={openForm}
-        style={({ pressed }) => [styles.card, { backgroundColor: t.surface }, pressed && styles.pressed]}
-      >
-        <View style={[styles.tile, { backgroundColor: t.accentDeep }]}>
-          <Icon name="credential" size={20} color="#FFFFFF" weight="semibold" />
-        </View>
-        <View style={styles.grow}>
-          <Text style={[type.subhead, styles.strong, { color: t.label }]} numberOfLines={1}>
-            {input.label}
-          </Text>
-          <Text style={[type.footnote, { color: t.secondary }]} numberOfLines={2}>
-            {input.site.domain}, {code ? "Asks for the code it sent you" : "Opens a secure form"}
-          </Text>
-          {sealTo === undefined ? <Text style={[type.footnote, { color: t.warning }]}>Update fleetd on the workspace's machine to fill this in here.</Text> : null}
-        </View>
-        <View style={[styles.button, { backgroundColor: t.fillQuiet }]}>
-          <Text style={[type.subhead, styles.strong, { color: t.accent }]}>Open</Text>
-        </View>
-      </Pressable>
-      {/* Beside the card, not in it: the card is one button, which would hide a second one from VoiceOver. */}
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={`Dismiss ${input.label}`}
-        accessibilityHint="Ends it with nothing filled in"
-        accessibilityState={{ disabled: dismissing, busy: dismissing }}
-        disabled={dismissing}
-        hitSlop={8}
-        onPress={() => void dismiss()}
-        style={({ pressed }) => [styles.dismiss, pressed && styles.pressed]}
-      >
-        <Text style={[type.footnote, { color: t.secondary }]}>Dismiss</Text>
-      </Pressable>
+    <View style={ask.ask}>
+      <AskHead who={who} picture={picture} at={at}>
+        {code ? <>needs the code <Name text={input.site.name} /> sent you</> : <>needs you to sign in to <Name text={input.site.name} /></>}
+      </AskHead>
+      <AskSheet quiet={settled !== undefined} bar={<Address domain={input.site.domain} />}>
+        <Said text={input.why} />
+        {settled === undefined && sealTo === undefined ? <Fact>Update fleetd on the workspace's machine to fill this in here.</Fact> : null}
+      </AskSheet>
+      <Answers said={settled}>
+        <Button label="Dismiss" kind="tinted" size="large" grow busy={dismissing} onPress={() => void dismiss()} />
+        <Button label={code ? "Enter code" : "Sign in"} size="large" grow disabled={sealTo === undefined || dismissing} onPress={openForm} />
+      </Answers>
       <SignInSheet visible={open} title={input.label} domain={input.site.domain} why={input.why} asks={signInAsks(signIn.fields)} code={code} onClose={() => setOpen(false)} onDismissed={() => filled.current !== undefined && setDone(filled.current)} onSubmit={submit} />
+    </View>
+  );
+}
+
+/**
+ * A secret an agent needs, or one field of a site's (request_secure_input). What is typed is sealed here to the
+ * workspace's own key and goes with secret_submit; the field is emptied once it is sent, or as the card goes.
+ */
+export function SecretCard({ item, who, picture, at }: { item: SecretRequestItem } & Asker) {
+  const t = useTheme();
+  const session = useSession();
+  const input = item.secureInput;
+  const open = useHubSelect((s) => item.state === "open" && (s.requests === undefined || s.requests.some((r) => r.requestId === item.requestId)));
+  const [value, setValue] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState<string>();
+  const settled = done ?? (item.state === "stored" ? (input === undefined ? "Saved" : "Filled in") : (withdrawnOutcome(item.state, item.by) ?? (open === true ? undefined : "Answered")));
+  const { sealTo } = item;
+  const send = async () => {
+    const sealed = sealTo === undefined ? undefined : sealEach(value, [{ machineId: "workspace", boxPubKey: sealTo }], getRandomBytes)[0]?.sealed;
+    if (sealed === undefined || value === "" || busy) return;
+    haptics.tap();
+    setBusy(true);
+    const r = await session.call("secret_submit", { requestId: item.requestId, sealed });
+    setBusy(false);
+    if (!r.ok) {
+      haptics.warning();
+      Alert.alert("It wasn't saved", errorWords(r.error));
+      return;
+    }
+    setValue("");
+    haptics.success();
+    setDone(input === undefined ? "Saved" : "Filled in");
+  };
+  const path = /^(?:env|file):[^:]+:(\/.*)$/u.exec(item.sink)?.[1];
+  return (
+    <View style={ask.ask}>
+      <AskHead who={who} picture={picture} at={at}>
+        {input === undefined ? "needs a secret" : <>needs your {input.label} for <Name text={input.site.name} /></>}
+      </AskHead>
+      <AskSheet
+        quiet={settled !== undefined}
+        bar={input === undefined ? undefined : <Address domain={input.site.domain} />}
+        foot={
+          <View style={[styles.foot, { backgroundColor: t.fillQuiet }]}>
+            {input !== undefined ? null : (
+              <Text style={[ask.mono, { color: t.secondary }]}>
+                <Exact text={path ?? item.name} ltr />
+              </Text>
+            )}
+            {sealTo === undefined ? (
+              <Fact>Enter it in the desktop app</Fact>
+            ) : (
+              <View style={styles.entry}>
+                {input !== undefined || item.envName === undefined ? null : (
+                  <Text style={[ask.mono, { color: t.label }]}>
+                    <Exact text={`${item.envName}=`} ltr />
+                  </Text>
+                )}
+                <TextInput
+                  style={[type.body, styles.secret, { color: t.label }]}
+                  value={value}
+                  onChangeText={setValue}
+                  editable={settled === undefined && !busy}
+                  placeholder={settled === undefined ? (input === undefined ? "Paste it here" : input.label) : item.state === "withdrawn" ? "" : GIVEN}
+                  placeholderTextColor={t.secondary}
+                  accessibilityLabel={input === undefined ? "Secret value" : input.label}
+                  secureTextEntry
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  spellCheck={false}
+                  autoComplete="off"
+                  textContentType="oneTimeCode"
+                  returnKeyType="done"
+                  onSubmitEditing={() => void send()}
+                />
+              </View>
+            )}
+          </View>
+        }
+      >
+        <Said text={input?.why ?? item.text} />
+      </AskSheet>
+      <Answers said={settled}>
+        <Button label={input === undefined ? "Save secret" : "Fill it in"} size="large" grow busy={busy} disabled={value === "" || busy} onPress={() => void send()} />
+      </Answers>
     </View>
   );
 }
@@ -262,9 +322,9 @@ function SignInSheet(props: {
         <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled" onAccessibilityEscape={close}>
           <View style={styles.head}>
             <Text style={[type.title3, { color: t.label }]}>{props.title}</Text>
-            <Text style={[type.subhead, { color: t.secondary }]}>
-              {props.domain}, {props.why}
-            </Text>
+            <AskSheet cell bar={<Address domain={props.domain} />}>
+              <Said text={props.why} />
+            </AskSheet>
           </View>
           {picker ? (
             <>
@@ -306,8 +366,8 @@ function SignInSheet(props: {
                 footer={
                   secretProblem ??
                   (props.code
-                    ? "The setup key or otpauth:// link from the site's two-factor settings, instead of the code: saved to Vault with this site's login, so fleetd fills codes itself."
-                    : "The setup key or otpauth:// link from the site's two-factor settings: saved with the login, so fleetd fills codes itself.")
+                    ? "Instead of a code. fleetd then fills the codes itself."
+                    : "fleetd then fills the codes itself.")
                 }
               >
                 <View style={styles.field}>
@@ -337,7 +397,7 @@ function SignInSheet(props: {
                 <ListSection>
                   <View style={styles.field}>
                     <Text style={[type.body, styles.grow, { color: t.label }]}>Securely save to Vault</Text>
-                    <Switch value={save} onValueChange={setSave} disabled={busy} accessibilityLabel="Securely save to Vault" />
+                    <Switch style={styles.toggle} value={save} onValueChange={setSave} disabled={busy} accessibilityLabel="Securely save to Vault" />
                   </View>
                 </ListSection>
               )}
@@ -359,20 +419,17 @@ function SignInSheet(props: {
 }
 
 const styles = StyleSheet.create({
-  cards: { paddingHorizontal: space.md, paddingTop: space.sm },
-  card: { flexDirection: "row", alignItems: "center", gap: space.md, borderRadius: shape.card, borderCurve: "continuous", padding: space.md },
-  tile: { width: 40, height: 40, borderRadius: shape.mark, borderCurve: "continuous", alignItems: "center", justifyContent: "center" },
+  foot: { paddingHorizontal: space.lg, paddingVertical: 10, gap: 2 },
+  entry: { flexDirection: "row", alignItems: "center", gap: 4 },
+  secret: { flex: 1, height: 40, padding: 0, textAlign: "left" },
   grow: { flex: 1, gap: 2 },
   strong: { fontWeight: "600", flexShrink: 1 },
-  button: { minHeight: 34, borderRadius: 34 / 2, paddingHorizontal: 14, justifyContent: "center" },
-  dismiss: { alignSelf: "flex-end", paddingHorizontal: space.md, paddingVertical: space.sm },
   pressed: { opacity: PRESSED_OPACITY },
-  outcome: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 5, marginVertical: space.sm, paddingHorizontal: space.xl },
-  outcomeText: { flexShrink: 1 },
   body: { paddingTop: space.xl, paddingBottom: space.xxl },
-  head: { gap: space.xs, paddingHorizontal: space.xl, marginBottom: space.sm },
+  head: { gap: space.md, paddingHorizontal: space.lg, marginBottom: space.sm },
   field: { flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: shape.row, paddingHorizontal: space.lg },
-  input: { flex: 1, paddingVertical: 11 },
+  input: { flex: 1, paddingVertical: 11, paddingHorizontal: 0 },
+  toggle: { alignSelf: "center" },
   problem: { marginHorizontal: space.xl, marginTop: space.sm },
   actions: { gap: space.sm, marginHorizontal: space.lg, marginTop: space.xl },
   pick: { marginHorizontal: space.lg, marginTop: space.sm },

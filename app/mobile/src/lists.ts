@@ -4,7 +4,7 @@
 // your reply. An archived project is in neither, unless a card of its waits: it is under Archived. Pure, so it is
 // unit-tested.
 import { previewOf } from "./chatView";
-import { botStage, cardOpen, chatItems, emptyChat, googleAsk, hasHidden, isArchived, leadLaneId, requestWhat, rowSay, shellWord, tilde, type BotStage, type Chat, type ChatItem, type ChatMessage, type CommandApprovalItem, type GoogleAsk, type HubError, type HumanRequest, type ProjectChatState, type ProjectSummary, type Proposal, type RowLine, type Waiting } from "./desktop";
+import { botStage, cardOpen, chatItems, emptyChat, googleAsk, hasHidden, isArchived, isChatVisible, leadLaneId, requestWhat, rowSay, shellWord, tilde, type BotStage, type Chat, type ChatItem, type ChatMessage, type CommandApprovalItem, type GoogleAsk, type HubError, type HumanRequest, type ProjectChatState, type ProjectSummary, type Proposal, type RowLine, type Waiting } from "./desktop";
 import { unreadCount, type Prefs } from "./prefs";
 import { keyOf, newerCopy, sayable, type Key, type State } from "./store";
 
@@ -100,13 +100,16 @@ const indexOpenRequests = (requests: readonly HumanRequest[] | undefined, me: st
   return map;
 };
 
+/** Whether some secret has no field on the phone: a hub older than those gives no key to seal it with. */
+const onDesktop = (secrets: readonly HumanRequest[]): boolean => secrets.some((r) => r.secret?.sealTo === undefined);
+
 const wantFromBucket = (bucket: OpenBucket | undefined, needsYou: boolean): string | undefined => {
   const approvals = bucket?.approvals.length ?? 0;
   if (approvals > 0) return `${plural(approvals, "approval", "approvals")} waiting`;
   const signIns = bucket?.signIns.length ?? 0;
   if (signIns > 0) return `${plural(signIns, "sign-in", "sign-ins")} to fill in`;
-  const secrets = bucket?.secrets.length ?? 0;
-  if (secrets > 0) return `${plural(secrets, "secret", "secrets")} to enter on the desktop`;
+  const secrets = bucket?.secrets ?? [];
+  if (secrets.length > 0) return `${plural(secrets.length, "secret", "secrets")} to enter${onDesktop(secrets) ? " on the desktop" : ""}`;
   return needsYou ? "Waiting for your reply" : undefined;
 };
 
@@ -130,8 +133,7 @@ const waitingFromBucket = (bucket: OpenBucket | undefined, needsYou: boolean): W
   if (bucket !== undefined) {
     if (bucket.approvals.length > 0) return first(bucket.approvals, "approve");
     if (bucket.signIns.length > 0) return first(bucket.signIns, "signIn");
-    // A secret other than a sign-in is entered only on the desktop.
-    if (bucket.secrets.length > 0) return first(bucket.secrets, "secret", true);
+    if (bucket.secrets.length > 0) return first(bucket.secrets, "secret", onDesktop(bucket.secrets));
   }
   return needsYou ? waitingAs({ kind: "reply", count: 1 }) : undefined;
 };
@@ -202,8 +204,9 @@ const previewFor = (s: Partial<Pick<State, "chats" | "sends" | "latest">>, key: 
       const items = chatItems(c, sends);
       for (let i = items.length - 1; i >= 0; i--) {
         const item = items[i];
-        // fleetd's own lines say nothing here; a message of yours or the lead's moved in from before the chat does.
-        if (item === undefined || (item.kind === "event" && (item.message === undefined || !sayable(item.message)))) continue;
+        // fleetd's own lines say nothing here, nor does a request answered in the open chat, which still shows it; a
+        // message of yours or the lead's moved in from before the chat does.
+        if (item === undefined || (item.message !== undefined && !isChatVisible(item.message)) || (item.kind === "event" && (item.message === undefined || !sayable(item.message)))) continue;
         const line = lineOf(item);
         if (line !== "") return line;
       }
@@ -468,7 +471,7 @@ const EVERYTHING = "Everything it sends";
 
 /** The card's row that shows its `more` fields and hides them again: a command's own words, a Google call's whole input, or Details. */
 export const moreWords = (r: HumanRequest, open: boolean): string =>
-  r.gated !== undefined ? (open ? "Hide command" : "Show command") : open ? "Less" : r.permission?.preview !== undefined && googleAsk(r.permission.preview) !== undefined ? EVERYTHING : "Details";
+  (r.gated ?? r.taskGated) !== undefined || r.permission?.toolName === "Bash" ? (open ? "Hide command" : "Show command") : open ? "Less" : r.permission?.preview !== undefined && googleAsk(r.permission.preview) !== undefined ? EVERYTHING : "Details";
 
 /** An approval in a chat once its card is gone: how it went, in a few words. */
 export interface ApprovalOutcome {
@@ -499,6 +502,7 @@ export const approvalOutcome = (
       // The hub's note may say "not run" itself ("not run on devbox: …"): said once.
       return { text: note === undefined ? `Approved${who}, but it failed` : /^not run\b/iu.test(note) ? `N${note.slice(1)}` : `Not run: ${note}`, tone: "failed", at };
     case "denied":
+      if (by === "hub") return { text: "Expired", tone: "denied", at };
       return { text: note !== undefined && by === undefined ? `Closed: ${note}` : `Denied${who}`, tone: "denied", at };
     default:
       return { text: `${state.charAt(0).toUpperCase()}${state.slice(1)}`, tone: "denied", at };

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { previewOf } from "./chatView";
 import { proposal, type ChatMessage, type CommandApprovalItem, type HubEvent, type HumanRequest, type ProjectSummary, type ToolPreview } from "./desktop";
-import { answerProblem, approvals, approvalView, botCard, botItemNow, chatList, moreWords } from "./lists";
+import { answerProblem, approvalOutcome, approvals, approvalView, botCard, botItemNow, chatList, moreWords } from "./lists";
 import { noPrefs } from "./prefs";
 import { initial, reduce } from "./store";
 import { exactRuns } from "./exact";
@@ -322,5 +322,23 @@ describe("chatList indexing and preview cache", () => {
     const second = chatList(updated, noPrefs, "all", []);
     expect(second?.find((r) => r.key === aKey)?.preview).toBe("Updated alpha reply");
     expect(second?.find((r) => r.key === bKey)?.preview).toBe("Initial beta reply");
+  });
+
+  it("says a secret is entered on the desktop only where the hub gives no key to seal it with here", () => {
+    const row = (sealTo?: string) =>
+      chatList({
+        ...initial({ phase: "live", hub: "http://devbox:4790", protocol: 1 }),
+        projects: { "m1/shop": proj("shop", "Shop") },
+        requests: [{ ...asked("s1"), kind: "secret", secret: { key: "cdn.token", sink: "env:shop", ...(sealTo === undefined ? {} : { sealTo }) } }],
+      }, noPrefs, "all", [])?.[0];
+    expect(row()?.want).toBe("1 secret to enter on the desktop");
+    expect(row("hub-box-key")?.want).toBe("1 secret to enter");
+  });
+});
+
+describe("an approval the workspace closed", () => {
+  it("says it expired, never that somebody said no", () => {
+    expect(approvalOutcome({ state: "denied", by: "hub", note: "expired: the run ended" }, undefined).text).toBe("Expired");
+    expect(approvalOutcome({ state: "denied", by: "human:Ada" }, undefined).text).toBe("Denied by Ada");
   });
 });

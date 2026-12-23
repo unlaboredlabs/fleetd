@@ -37,7 +37,7 @@ that moment. A phone's replay keeps the phone's own shape, turned and folded as 
 4. Click **Hand back**. The agent carries on from the page as you left it.
 
 When an agent needs you, it asks with a reason. You get a notification on the desktop and on your phone, and the screen
-shows under **Needs you**.
+shows under **Needs you**. A card in the bot's chat says it too, with its own **Take over**.
 
 In a browser you control, the bar at the top is its address bar. On Android or an iPhone, your mouse is a finger: click
 to tap, drag to swipe.

@@ -86,6 +86,12 @@ const without = <T>(map: Readonly<Record<string, T>>, key: string): Readonly<Rec
   key in map ? Object.fromEntries(Object.entries(map).filter(([k]) => k !== key)) : map;
 
 /**
+ * Requests that ended in a chat that showed them open: they stay in their place, quiet, until the chat is read afresh,
+ * so nothing around an answered card moves (storedItems).
+ */
+const endedHere = new WeakSet<ChatMessage>();
+
+/**
  * Messages folded into a chat. A final message ends its stream. Past CHAT_KEEP (or what paging back has grown it to)
  * the oldest go; an older page is kept whole.
  */
@@ -96,6 +102,7 @@ export const mergeMessages = (chat: Chat, incoming: readonly ChatMessage[], olde
   for (const m of incoming) {
     const current = byId.get(m.messageId);
     if (current === undefined || newer(m, current)) byId.set(m.messageId, m);
+    if (current !== undefined && (m.item ?? m.vaultImport) !== undefined && ((current.item ?? current.vaultImport)?.state === "open" || endedHere.has(current))) endedHere.add(m);
     const kept = byId.get(m.messageId);
     const streamed = streams[m.messageId];
     // A final message ends its stream; a streaming copy with more text than streamed so far replaces it.
@@ -443,7 +450,7 @@ export const retrying = (state: { readonly leadWorking: boolean; readonly waitEn
 const storedItems = (chat: Chat): ChatItem[] => {
   // Chat keeps only messages and open waits on the person (shared/chatActivity.ts): old stored system lines and
   // settled inline items stay in the hub's data and Activity, never cluttering the chat view.
-  const visible = chat.messages.filter(isChatVisible);
+  const visible = chat.messages.filter((m) => isChatVisible(m) || endedHere.has(m));
   // chat_send's word on why the lead didn't have a message holds until the lead writes after it: one held for an
   // offline machine goes in once it is back, and the hub's copy never says so.
   const lastLead = visible.findLastIndex((m) => authorOf(m.author) === "lead");

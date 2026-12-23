@@ -5,6 +5,8 @@ import type { CommandApprovalItem, ToolAction, ToolPreview } from "../../../shar
 import { shortClock } from "../chat/format";
 import type { Outcome } from "./request";
 
+export { answerWords, blockedWords, confirmStep } from "../../../shared/toolCall";
+
 /** The kicker over the card's title: "Sends · MCP server". */
 export const actionWords = (action: ToolAction): string =>
   action === "send"
@@ -25,33 +27,6 @@ export const actionPlace = (p: ToolPreview): string => (p.action === "confirm" ?
 /** The one amber or red word, for what needs a second look. */
 export const actionWarning = (action: ToolAction): { readonly text: string; readonly tone: "danger" | "warning" } | undefined =>
   action === "delete" ? { text: "Can't be undone", tone: "danger" } : action === "spend" ? { text: "Costs money", tone: "danger" } : action === "share" ? { text: "Gives access", tone: "warning" } : undefined;
-
-/** The buttons, naming the act. */
-export const answerWords = (action: ToolAction): { readonly yes: string; readonly no: string } =>
-  action === "send"
-    ? { yes: "Send it", no: "Don't send" }
-    : action === "share"
-      ? { yes: "Share it", no: "Don't share" }
-      : action === "delete"
-        ? { yes: "Delete it", no: "Don't delete" }
-        : action === "spend"
-          ? { yes: "Pay", no: "Don't pay" }
-          : action === "confirm"
-            ? { yes: "Click it", no: "Don't click" }
-            : { yes: "Do it", no: "Don't" };
-
-/** A final click on a site (`confirm_step`): the site and the button, read from what it runs with. */
-export const confirmStep = (p: ToolPreview): { readonly site: string; readonly button: string } => {
-  try {
-    const input = JSON.parse(p.input) as { site?: unknown; button?: unknown };
-    return { site: typeof input.site === "string" ? input.site : "", button: typeof input.button === "string" ? input.button : "" };
-  } catch {
-    return { site: "", button: p.title };
-  }
-};
-
-/** A blocked action's buttons: the checker refused it, and the person may still let it run once. */
-export const blockedWords = { yes: "Approve anyway", no: "Keep it blocked" } as const;
 
 /** A delete or a spend asks once more in the card before it runs. */
 export const previewNeedsConfirm = (p: ToolPreview): boolean => p.action === "delete" || p.action === "spend";
@@ -86,5 +61,6 @@ export const previewOutcome = (p: ToolPreview, item: CommandApprovalItem): Outco
 /** Who answered and when, after the folded line: "you approved at 09:12". */
 export const answeredWords = (item: CommandApprovalItem): string => {
   const at = item.answeredAt === undefined ? "" : ` at ${shortClock(item.answeredAt)}`;
+  if (item.by === "hub") return `closed${at}`;
   return item.state === "denied" ? `you said no${at}` : `you approved${at}`;
 };
