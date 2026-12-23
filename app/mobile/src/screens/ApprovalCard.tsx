@@ -6,22 +6,23 @@
 // isolated, under a line saying so, shown while the command is closed too. Shown inline in its chat, where it is
 // answered; once answered, one line says how it went (ApprovalOutcomeLine). A press taps; the success buzz waits for
 // the hub's yes.
-import * as Clipboard from "expo-clipboard";
 import { useNavigation, type NavigationProp } from "@react-navigation/native";
-import { useEffect, useState } from "react";
+import type { ReactNode } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { useHubSelect, type ChatInfoProps, type RootParams } from "../hubContext";
 import { listTime } from "../chatView";
-import { firstOf, HIDDEN_WARNING, marked, textStart, type AskField, type GoogleAsk, type HubError, type HumanRequest } from "../desktop";
-import { exactRuns, FSI, markRuns, PDI, type Run } from "../exact";
+import { HIDDEN_WARNING, marked, type HubError, type HumanRequest } from "../desktop";
+import { FSI, markRuns, PDI } from "../exact";
 import { approvalOutcome, approvalView, fieldCopy, moreWords, type ApprovalField, type ApprovalView } from "../lists";
 import { mono, space, type, useTheme } from "../theme";
 import { useAnnounce, useAnnounceChange } from "../ui/announce";
 import { Avatar, type Pictured } from "../ui/Avatar";
 import { Button } from "../ui/Button";
 import { Card } from "../ui/Card";
+import { Exact, Runs, useCopy } from "../ui/Exact";
 import { haptics } from "../ui/haptics";
 import { Icon, type IconName } from "../ui/Icon";
+import { GoogleAskHead, GoogleAskSheet } from "./GoogleAsk";
 import { useNow } from "./time";
 
 const RISK: Record<NonNullable<ApprovalView["risk"]>, { icon: IconName; text: string }> = {
@@ -64,6 +65,51 @@ export function ApprovalCard({
       else haptics.firm();
     });
   };
+  const { ask } = view;
+  // At the larger text sizes two words don't fit half a row each: one under the other, the yes on top.
+  const stacked = useWindowDimensions().fontScale > 1.4;
+  const warnings = (
+    <>
+      {risk === undefined ? null : <Warning icon={risk.icon}>{risk.text}</Warning>}
+      {view.hidden ? <Warning icon="hidden">{HIDDEN_WARNING}</Warning> : null}
+    </>
+  );
+  const rest = (
+    <>
+      {!hidden ? null : (
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => {
+            haptics.select();
+            navigation.navigate("ChatInfo", { screen: "ApprovalDetails", params: { requestId: request.requestId } });
+          }}
+          hitSlop={10}
+          style={styles.details}
+        >
+          <Text style={[type.subhead, { color: ask === undefined ? t.accent : t.secondary }]}>{moreWords(request, false)}</Text>
+          <Icon name="chevron" size={12} color={t.tertiary} weight="semibold" />
+        </Pressable>
+      )}
+      {failed === undefined ? null : (
+        <Text style={[type.footnote, { color: t.danger }]} accessibilityLiveRegion="polite">
+          {failed}
+        </Text>
+      )}
+      <View style={[styles.actions, stacked && styles.stacked]}>
+        <Button label={ask?.no ?? "Deny"} kind="tinted" size="large" grow={!stacked} disabled={answering} onPress={() => answer("deny")} />
+        <Button label={ask?.yes ?? "Approve"} size="large" grow={!stacked} busy={answering} onPress={() => answer("approve")} />
+      </View>
+    </>
+  );
+  if (ask !== undefined)
+    return (
+      <View style={styles.ask}>
+        <GoogleAskHead ask={ask} who={view.who} picture={picture} at={listTime(request.createdAt, now)} />
+        {warnings}
+        <GoogleAskSheet key={request.requestId} ask={ask} />
+        {rest}
+      </View>
+    );
   return (
     <Card>
       <View style={styles.head} accessible accessibilityLabel={`${marked(view.title)}${risk === undefined ? "" : `. ${risk.text}`}`}>
@@ -80,19 +126,7 @@ export function ApprovalCard({
           </Text>
         </View>
       </View>
-      {risk === undefined ? null : (
-        <View style={[styles.risk, { backgroundColor: t.warningSoft }]}>
-          <Icon name={risk.icon} size={14} color={t.warning} weight="semibold" />
-          <Text style={[type.footnote, styles.riskText, { color: t.label }]}>{risk.text}</Text>
-        </View>
-      )}
-      {!view.hidden ? null : (
-        <View style={[styles.risk, { backgroundColor: t.warningSoft }]}>
-          <Icon name="hidden" size={14} color={t.warning} weight="semibold" />
-          <Text style={[type.footnote, styles.riskText, { color: t.label }]}>{HIDDEN_WARNING}</Text>
-        </View>
-      )}
-      {view.ask === undefined ? null : <GoogleAskView key={request.requestId} ask={view.ask} />}
+      {warnings}
       {shown.length === 0 ? null : (
         <View style={styles.fields}>
           {shown.map((f) => (
@@ -100,44 +134,18 @@ export function ApprovalCard({
           ))}
         </View>
       )}
-      {!hidden ? null : (
-        <Pressable
-          accessibilityRole="button"
-          onPress={() => {
-            haptics.select();
-            navigation.navigate("ChatInfo", { screen: "ApprovalDetails", params: { requestId: request.requestId } });
-          }}
-          hitSlop={10}
-          style={styles.details}
-        >
-          <Text style={[type.subhead, { color: t.accent }]}>{moreWords(request, false)}</Text>
-          <Icon name="chevron" size={12} color={t.tertiary} weight="semibold" />
-        </Pressable>
-      )}
-      {failed === undefined ? null : (
-        <Text style={[type.footnote, { color: t.danger }]} accessibilityLiveRegion="polite">
-          {failed}
-        </Text>
-      )}
-      <View style={styles.actions}>
-        <Button
-          label="Deny"
-          kind="tinted"
-          destructive
-          size="large"
-          grow
-          disabled={answering}
-          onPress={() => answer("deny")}
-        />
-        <Button
-          label="Approve"
-          size="large"
-          grow
-          busy={answering}
-          onPress={() => answer("approve")}
-        />
-      </View>
+      {rest}
     </Card>
+  );
+}
+
+function Warning({ icon, children }: { icon: IconName; children: ReactNode }) {
+  const t = useTheme();
+  return (
+    <View style={[styles.risk, { backgroundColor: t.warningSoft }]}>
+      <Icon name={icon} size={14} color={t.warning} weight="semibold" />
+      <Text style={[type.footnote, styles.riskText, { color: t.label }]}>{children}</Text>
+    </View>
   );
 }
 
@@ -201,113 +209,6 @@ export function Field({ field: f }: { field: ApprovalField }) {
   );
 }
 
-/** Copies `text` as it is, and for a moment says so. */
-const useCopy = (text: string): { copied: boolean; copy: () => void } => {
-  const [copied, setCopied] = useState(false);
-  useEffect(() => {
-    if (!copied) return;
-    const timer = setTimeout(() => setCopied(false), 1600);
-    return () => clearTimeout(timer);
-  }, [copied]);
-  const copy = () => {
-    void Clipboard.setStringAsync(text);
-    haptics.success();
-    setCopied(true);
-  };
-  return { copied, copy };
-};
-
-/** What a call through Google sends (shared/googleAsk.ts, as on the desktop): who gets it, then the text as it will read. */
-function GoogleAskView({ ask }: { ask: GoogleAsk }) {
-  const t = useTheme();
-  return (
-    <View style={styles.ask}>
-      {ask.fields.map((f) => (
-        <AskRow key={f.label} field={f} />
-      ))}
-      {ask.text === undefined ? null : (
-        <View style={[styles.askText, { borderTopColor: t.separator }]}>
-          <AskValue label={ask.text.label} text={ask.text.value} lines />
-        </View>
-      )}
-    </View>
-  );
-}
-
-/** Its label beside its value; above it at the larger text sizes, where two columns leave no room. */
-function AskRow({ field: f }: { field: AskField }) {
-  const t = useTheme();
-  const { fontScale } = useWindowDimensions();
-  const [all, setAll] = useState(false);
-  const first = firstOf(f.values);
-  const shown = all ? f.values : first;
-  const left = f.values.length - first.length;
-  return (
-    <View style={fontScale > 1.4 ? styles.field : styles.askRow}>
-      <Text style={[type.subhead, { color: t.secondary }, fontScale > 1.4 ? undefined : { width: 76 * fontScale }]}>{f.label}</Text>
-      <View style={styles.askValue}>
-        {f.values.length > 1 ? (
-          <Text style={[type.subhead, { color: t.label }]}>
-            {shown.map((v, i) => (
-              <Text key={i}>
-                {i === 0 ? null : ", "}
-                <Exact text={v} />
-              </Text>
-            ))}
-          </Text>
-        ) : (
-          f.values.map((v) => <AskValue key={v} label={f.label} text={v} />)
-        )}
-        {left === 0 ? null : <More all={all} more={`and ${String(left)} more`} onPress={() => setAll(!all)} />}
-        {f.from === undefined ? null : (
-          <Text style={[type.subhead, { color: t.secondary }]}>
-            from <Exact text={f.from} />
-          </Text>
-        )}
-        {f.note === undefined ? null : <Text style={[type.subhead, { color: t.secondary }]}>{f.note}</Text>}
-      </View>
-    </View>
-  );
-}
-
-/** One text as written, its start alone while it is long. A long press copies all of it. */
-function AskValue({ label, text, lines = false }: { label: string; text: string; lines?: boolean }) {
-  const t = useTheme();
-  const { copied, copy } = useCopy(text);
-  const [all, setAll] = useState(false);
-  const start = textStart(text);
-  return (
-    <>
-      <Pressable onLongPress={copy} delayLongPress={300} accessibilityHint="Touch and hold to copy it exactly">
-        <Text style={[type.subhead, { color: t.label }]}>
-          <Exact text={all ? text : (start ?? text)} lines={lines} />
-          {start === undefined || all ? null : "\u00a0…"}
-        </Text>
-        {copied ? <Text style={[type.footnote, { color: t.secondary }]}>{label}, Copied</Text> : null}
-      </Pressable>
-      {start === undefined ? null : <More all={all} more="Show all" onPress={() => setAll(!all)} />}
-    </>
-  );
-}
-
-function More({ all, more, onPress }: { all: boolean; more: string; onPress: () => void }) {
-  const t = useTheme();
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityState={{ expanded: all }}
-      hitSlop={10}
-      style={styles.more}
-      onPress={() => {
-        haptics.select();
-        onPress();
-      }}
-    >
-      <Text style={[type.subhead, styles.moreWords, { color: t.secondary }]}>{all ? "Show less" : more}</Text>
-    </Pressable>
-  );
-}
-
 /**
  * A field's value, exactly: a command word by word, each its own left-to-right isolate so a right-to-left word can't
  * swap the order its neighbours read in; machine text left to right; the asker's words and a body as their own words
@@ -324,11 +225,6 @@ function Value({ field: f }: { field: ApprovalField }) {
   }
   if (f.prose === true) return <WithCode text={f.value} />;
   return <Exact text={f.value} lines={f.lines === true} ltr={f.mono === true || f.lines !== true} />;
-}
-
-/** `text` in its own isolate, each hidden character as its mark. Inside a <Text>. */
-export function Exact({ text, lines = false, ltr = false }: { text: string; lines?: boolean; ltr?: boolean }) {
-  return <Runs runs={exactRuns(text, { lines, ltr })} />;
 }
 
 /** The asker's own words (why) with their `code` spans drawn in monospace. Never for what goes out: that shows as is. */
@@ -352,19 +248,6 @@ function WithCode({ text }: { text: string }) {
   );
 }
 
-function Runs({ runs }: { runs: readonly Run[] }) {
-  const t = useTheme();
-  return runs.map((r, i) =>
-    r.mark ? (
-      <Text key={i} style={[styles.mark, { color: t.label, backgroundColor: t.warningSoft }]}>
-        {r.text}
-      </Text>
-    ) : (
-      r.text
-    ),
-  );
-}
-
 const styles = StyleSheet.create({
   head: { flexDirection: "row", alignItems: "center", gap: space.md },
   who: { flex: 1, gap: 1 },
@@ -375,17 +258,12 @@ const styles = StyleSheet.create({
   fields: { gap: space.md },
   field: { gap: 2 },
   ask: { gap: space.sm },
-  askRow: { flexDirection: "row", gap: space.md },
-  askValue: { flex: 1, gap: 2 },
-  askText: { marginTop: space.xs, paddingTop: space.md, borderTopWidth: StyleSheet.hairlineWidth, gap: 4 },
-  more: { alignSelf: "flex-start" },
-  moreWords: { textDecorationLine: "underline" },
   mono: { fontFamily: mono, fontSize: 14, lineHeight: 19 },
   inlineCode: { fontFamily: mono, fontSize: 14 },
-  mark: { fontFamily: mono, fontSize: 12, fontWeight: "600" },
   details: { flexDirection: "row", alignItems: "center", gap: 4, alignSelf: "flex-start", minHeight: 28 },
   page: { padding: space.lg, gap: space.lg },
   actions: { flexDirection: "row", gap: space.md, marginTop: space.xs },
+  stacked: { flexDirection: "column-reverse", gap: space.sm },
   // Centered on one line; a longer one wraps beside its symbol, which stays on the first line.
   outcome: { flexDirection: "row", alignItems: "flex-start", justifyContent: "center", gap: 5, marginVertical: space.sm, paddingHorizontal: space.xl },
   outcomeText: { flexShrink: 1 },
