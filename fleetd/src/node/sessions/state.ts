@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { endedTurnInputs, turnInputs } from "../../shared/turn_inputs.ts";
 import { COOLDOWN, gatewayModel } from "../../shared/limit_text.ts";
 import { headUtf16, tailUtf16 } from "../text.ts";
+import { runsUnasked } from "../../hub/integrations/policy.ts";
+import type { AskingServer } from "../../shared/sessions.ts";
 import { ALWAYS_DISALLOWED } from "../runner/claude_spec.ts";
 import { isActive, RESUME_REFUSED, type FailureClass, type PermissionDecision, type RunEnd, type RunFailure, type RunInfo, type RuntimeMode, type SessionSummary, type ThreadItem } from "./types.ts";
 
@@ -191,11 +193,17 @@ export function startMode(
  * gives an agent, everything under full access. undefined: the hub (a person) answers. A lead's commands in manual
  * mode (claude::role_answer) go to the hub here: the shell guard is the hub's code, not ported to the node. An allow
  * carries no input, so the session host runs claude's own (its mapper's `answer`): the input the node and the cloud
- * see is masked, and echoing it ran `***NAME***` in place of the secret. `_input` stays for the cloud's calls. */
-export function autoAnswer(mode: RuntimeMode, allowedOnly: boolean, toolName: string, _input: unknown): PermissionDecision | undefined {
+ * see is masked, and echoing it ran `***NAME***` in place of the secret.
+ *
+ * `asking`: the connections of a lead whose bot asks, as its launch named them (`SessionLaunch.asking`). Its claude
+ * asks for every tool of theirs, so the call that doesn't ask, a read or a plain write, is allowed here, by its name
+ * and `input` as the hub's own rule reads them (integrations/policy.ts `runsUnasked`), and never waits on the hub.
+ * Whatever that rule asks for, refuses or can't tell goes to the hub as before. */
+export function autoAnswer(mode: RuntimeMode, allowedOnly: boolean, toolName: string, input: unknown, asking?: AskingServer[]): PermissionDecision | undefined {
   if (allowedOnly) return { behavior: "deny", message: `fleetd policy: ${toolName} is not one of the tools this session may use` };
   if (ALWAYS_DISALLOWED.includes(toolName)) return { behavior: "deny", message: `fleetd policy: ${toolName} is not available to fleetd sessions` };
-  return mode === "full-access" ? { behavior: "allow" } : undefined;
+  if (mode === "full-access") return { behavior: "allow" };
+  return asking?.length && runsUnasked(toolName, input, asking) ? { behavior: "allow" } : undefined;
 }
 
 /** The copy of an item that goes over the link: outputs over OUTPUT_KEPT cut to their tail. */

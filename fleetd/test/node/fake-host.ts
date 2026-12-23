@@ -46,7 +46,7 @@ const emit = (event: unknown) => {
   kept.push([seq, line]);
   conn?.write(`${line}\n`);
 };
-let waiting: { run: string; text: string; command?: string } | undefined;
+let waiting: { run: string; text: string; command?: string; tool?: string } | undefined;
 const queued: { run: string; text: string }[] = [];
 const armed: string[] = [];
 const answer = (run: string, text: string) => {
@@ -175,6 +175,13 @@ Bun.listen({
             emit({ RunEnded: { run_id, outcome: { Completed: { text: `it printed:\n${output}` } }, usage: null } });
             continue;
           }
+          // A call of a connection's tool, asked for as claude asks: `tool:<name> <its input as JSON>`.
+          const [, tool, toolInput] = /^tool:(\S+) (.*)$/s.exec(text) ?? [];
+          if (tool !== undefined) {
+            waiting = { run: run_id, text, tool };
+            emit({ PermissionRequest: { request_id: `req-${run_id}`, tool_use_id: "tu1", tool_name: tool, input: JSON.parse(toolInput!), summary: tool } });
+            continue;
+          }
           if (text.includes("ask:")) {
             const [, holding] = /ask:([A-Z_]+)/.exec(text) ?? [];
             const command = holding === undefined ? "ls" : `echo '${shellVar(holding)}' | wc -c`;
@@ -186,7 +193,8 @@ Bun.listen({
           waiting = undefined;
           const decided = cmd.Answer.decision as { behavior?: string; updatedInput?: { command?: string } | null };
           const ran = decided?.behavior === "allow" ? (decided.updatedInput?.command ?? w.command) : undefined;
-          answer(w.run, /ask:[A-Z_]/.test(w.text) ? `${w.text} (${ran === undefined ? "not run" : ran === w.command ? "ran claude's command" : "ran a changed command"})` : w.text);
+          if (w.tool !== undefined) answer(w.run, decided?.behavior === "allow" ? `ran ${w.tool}` : `didn't run ${w.tool}`);
+          else answer(w.run, /ask:[A-Z_]/.test(w.text) ? `${w.text} (${ran === undefined ? "not run" : ran === w.command ? "ran claude's command" : "ran a changed command"})` : w.text);
           for (const q of queued.splice(0)) {
             emit({ RunStarted: { run_id: q.run } });
             answer(q.run, q.text);

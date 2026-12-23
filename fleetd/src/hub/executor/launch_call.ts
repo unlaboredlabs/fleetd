@@ -4,6 +4,7 @@ import type { Whose } from "../claude_accounts/setup.ts";
 import { companyOf } from "../../shared/ai_models.ts";
 import type { ClaudeAccount, Effort, MachineId, ModelChip, PersonId, ProjectRef, WorktreeSetup } from "../../shared/contracts.ts";
 import type {
+  AskingServer,
   McpAgentRole,
   McpSessionConfig,
   ModelAccount,
@@ -79,8 +80,9 @@ export type LaunchOptions = {
   desktopStart?: string;
 };
 
-/** What a project's policy file says about its sessions' claude: `tools.allow` and `tools.deny`. */
-export type SessionRules = { allow: string[]; deny: string[] };
+/** What a project's policy file says about its sessions' claude: `tools.allow` and `tools.deny`. `asking`: a lead's
+ * connections, on a bot whose "Ask me before it acts" asks (integrations/policy.ts `leadAsking`); none otherwise. */
+export type SessionRules = { allow: string[]; deny: string[]; asking?: AskingServer[] };
 
 /** What a node from before named profiles reads: `high` or `medium`, an effort it knows, no fast mode. */
 export const oldNodeLaunch = ({ ultrafast: _, ...c }: Chosen): Chosen => ({
@@ -149,6 +151,7 @@ export function launchCall(m: MachineId, input: LaunchInput, options: LaunchOpti
     allowedTools: options.onlyTools ?? rules.allow,
     disallowedTools: rules.deny,
     ...(options.onlyTools !== undefined ? { allowedOnly: true } : {}),
+    ...(options.onlyTools === undefined && rules.asking?.length ? { asking: rules.asking } : {}),
     role: options.role ?? "plain",
     ...(options.mcpRole !== undefined ? { mcpRole: options.mcpRole } : {}),
     ...(mcp !== undefined ? { mcp } : {}),

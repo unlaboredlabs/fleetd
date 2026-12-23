@@ -19,6 +19,7 @@ import type {
   EnvVarName,
   EnvVarSet,
   McpRoles,
+  McpServer,
   McpServerName,
   McpTestResult,
   McpTransport,
@@ -130,6 +131,13 @@ export type McpSessionServer = {
   tailnet?: boolean;
 };
 
+/**
+ * A lead's connection, as its calls are judged (hub/integrations/policy.ts `verdict`): its name, whether it is one of
+ * fleetd's own (`provider`), and the reads its person marked (`integration`); one with neither is a custom
+ * connection.
+ */
+export type AskingServer = Pick<McpServer, "name" | "provider" | "integration">;
+
 /** mcp_servers.rs `McpSessionConfig`. `asking`: the names of `servers` that are custom connections, given only for a
  * bot whose "Ask me before it acts" is Always or When unsure: what its writers and reviewers leave to its lead
  * (node/lead_only.ts). Absent on Never, and for a bot with no custom connection. */
@@ -208,6 +216,14 @@ export type SessionLaunch = {
   allowedTools?: string[];
   disallowedTools?: string[];
   allowedOnly?: boolean;
+  /**
+   * A lead of a bot whose "Ask me before it acts" is Always or When unsure: every connection it has. Its claude is
+   * told to ask for each one's tools above whatever allows them, a settings file in its folder included
+   * (integrations/policy.ts `askRules`), and its own computer answers the calls that don't ask where they are asked
+   * for (`runsUnasked`). Absent on Never, for a lead with no connection, and for every other session: a node from
+   * before it starts the lead as it always did.
+   */
+  asking?: AskingServer[];
   role?: SessionRole;
   mcpRole?: McpAgentRole;
   mcp?: McpSessionConfig;

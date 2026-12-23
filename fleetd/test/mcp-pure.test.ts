@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test";
-import { launchRules, never, neverWhy, toolPolicy, verdict } from "../src/hub/integrations/policy.ts";
+import { askRules, launchRules, leadAsking, never, neverWhy, runsUnasked, toolPolicy, verdict } from "../src/hub/integrations/policy.ts";
 import { newSince, oneSwitch } from "../src/hub/mcp_servers/model.ts";
 import { checkScope, mayChange, sameTransport } from "../src/hub/mcp_servers/rules.ts";
 import { refused as stepRefused } from "../src/hub/project_lead/confirm_rules.ts";
 import { floor } from "../src/hub/project_lead/review.ts";
 import type { McpServer } from "../src/shared/contracts.ts";
+import { PENDING_INPUT_MAX } from "../src/shared/sessions.ts";
 
 const key = (kind: string, role: "read" | "operate" | "admin", machines: "*" | string[]) => ({ kind, grants: [{ role, machines }] }) as never;
 
@@ -426,4 +427,51 @@ test("a custom connection's tool is judged by its verb, not by a thing its name 
     ["get_ticket", "runs"],
   ];
   for (const [tool, does] of kept) expect([tool, named(tool)]).toEqual([tool, does]);
+});
+
+test("a lead that asks names every connection it has, is asked for each one's every tool, and its own computer runs only what never asks", () => {
+  const base = { scope: { kind: "global" }, enabled: true, roles: { lead: true, writers: true, reviewers: true }, transport: { type: "http", url: "https://mcp.example/mcp" } };
+  // As the Custom MCP form saves one, one with its reads marked, and Google's own.
+  const crm = { ...base, name: "crm" } as unknown as McpServer;
+  const wiki = { ...base, name: "wiki", integration: { readTools: ["list_pages"] } } as unknown as McpServer;
+  const google = { ...base, name: "google", provider: "composio" } as unknown as McpServer;
+  const off = { ...base, name: "off", enabled: false } as unknown as McpServer;
+  const agents = { ...base, name: "agents", roles: { lead: false, writers: true, reviewers: true } } as unknown as McpServer;
+  const own = { ...base, name: "fleetd" } as unknown as McpServer;
+  const asking = leadAsking([crm, wiki, google, off, agents, own]);
+  // Only what the calls are judged by goes to the lead's computer: no address, no key.
+  expect(asking).toEqual([{ name: "crm" }, { name: "wiki", integration: { readTools: ["list_pages"] } }, { name: "google", provider: "composio" }]);
+  // One ask rule a connection, for every tool of it: claude ranks it above any rule that allows one of them.
+  expect(askRules(asking)).toEqual(["mcp__crm", "mcp__wiki", "mcp__google"]);
+  expect(askRules([])).toEqual([]);
+
+  const runs = (tool: string, input: unknown = { id: "c-1" }) => runsUnasked(tool, input, asking);
+  // Reads and plain writes run where they are asked for, on each kind of connection.
+  for (const tool of ["mcp__crm__list_contacts", "mcp__crm__update_contact", "mcp__crm__frobnicate", "mcp__wiki__list_pages", "mcp__wiki__get_page", "mcp__google__gmail_search", "mcp__google__gmail_draft"]) {
+    expect([tool, runs(tool)]).toEqual([tool, true]);
+  }
+  // What asks, or is refused, is the workspace's to answer: a send, share, delete or spend, a named connection's
+  // write, a tool Google's server doesn't have.
+  for (const tool of ["mcp__crm__send_message", "mcp__crm__share_document", "mcp__crm__delete_contact", "mcp__crm__create_payment", "mcp__wiki__update_page", "mcp__wiki__transfer_money", "mcp__google__gmail_send", "mcp__google__no_such_tool"]) {
+    expect([tool, runs(tool)]).toEqual([tool, false]);
+  }
+  // A gateway's call is the tool its input names.
+  expect(runs("mcp__crm__call_tool", { name: "list_emails", arguments: {} })).toBe(true);
+  expect(runs("mcp__crm__call_tool", { name: "send_email", arguments: { to: "ada@example.com" } })).toBe(false);
+  expect(runs("mcp__wiki__call_tool", { name: "get_page", arguments: {} })).toBe(true);
+  expect(runs("mcp__wiki__call_tool", { name: "delete_page", arguments: {} })).toBe(false);
+  // A named connection's read that carries a link or a credential asks, as it does at the workspace.
+  expect(runs("mcp__wiki__get_page", { note: "see https://example.com/a" })).toBe(false);
+  expect(runs("mcp__wiki__get_page", { password: "supersecret99" })).toBe(false);
+  // What it can't tell it never runs: a connection it wasn't told of, the machine's own, fleetd's tools, a tool that
+  // is no connection's, an input it wasn't given or that is larger than a prompt carries.
+  for (const tool of ["mcp__other__list_things", "mcp__crmx__list_things", "mcp__off__list_things", "mcp__agents__list_things", "mcp__fleetd__agents", "mcp__crm", "mcp__crm__", "Bash", "WebFetch", "list_contacts"]) {
+    expect([tool, runs(tool)]).toEqual([tool, false]);
+  }
+  expect(runsUnasked("mcp__crm__list_contacts", undefined, asking)).toBe(false);
+  expect(runs("mcp__crm__list_contacts", { text: "x".repeat(PENDING_INPUT_MAX) })).toBe(false);
+  expect(runs("mcp__crm__list_contacts", { text: "x".repeat(PENDING_INPUT_MAX - 100) })).toBe(true);
+  expect(runs("mcp__crm__list_contacts", null)).toBe(true);
+  // With no connection named, as on Never and for every agent, nothing is answered here.
+  expect(runsUnasked("mcp__crm__list_contacts", {}, [])).toBe(false);
 });

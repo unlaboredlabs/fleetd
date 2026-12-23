@@ -140,8 +140,7 @@ test("a lead's launch allows a custom connection whole only while its bot's Ask 
     await pending;
     return (call.allowedTools ?? []).filter((rule) => rule.startsWith("mcp__crm") || rule.startsWith("mcp__wiki"));
   };
-  mcpServers(hub).put(wiki);
-  // A bot with no custom connection starts the same in every setting, and no setting is read for it.
+  // A bot with no connection starts the same in every setting, and no setting is read for it.
   const read = hub.db.conn.query.bind(hub.db.conn);
   let settingReads = 0;
   hub.db.conn.query = ((sql: string) => {
@@ -150,9 +149,15 @@ test("a lead's launch allows a custom connection whole only while its bot's Ask 
   }) as typeof hub.db.conn.query;
   for (const mode of ["yolo", "ask", "checker"] as const) {
     setApprovals(hub.db.conn, projectRef, mode);
-    expect([mode, await allowed()]).toEqual([mode, ["mcp__wiki__list_pages"]]);
+    expect([mode, await allowed()]).toEqual([mode, []]);
   }
   expect(settingReads).toBe(0);
+  // One with its reads marked gets the same rules in every setting.
+  mcpServers(hub).put(wiki);
+  for (const mode of ["yolo", "ask", "checker"] as const) {
+    setApprovals(hub.db.conn, projectRef, mode);
+    expect([mode, await allowed()]).toEqual([mode, ["mcp__wiki__list_pages"]]);
+  }
   mcpServers(hub).put(crm);
   // Never: the whole connection is allowed, so none of its calls waits on the workspace.
   setApprovals(hub.db.conn, projectRef, "yolo");
@@ -175,6 +180,61 @@ test("a lead's launch allows a custom connection whole only while its bot's Ask 
   // An agent's launch carries none of a lead's connection rules, as before.
   mcpServers(hub).put(crm);
   expect(await allowed("worker")).toEqual([]);
+});
+
+test("a lead of a bot on Always or When unsure is launched naming every connection it has, Google's and those with marked reads included; on Never its launch is as before", async () => {
+  const { hub, reply, next } = await node();
+  const projectRef = { machineId: "devbox", projectId: "p1" };
+  const scope = { kind: "project", ...projectRef } as const;
+  const roles = { lead: true, writers: true, reviewers: true };
+  const crm = { name: "crm", scope, enabled: true, roles, transport: { type: "http", url: "https://crm.example/mcp" }, updatedAt: AT } as McpServer;
+  const wiki = { name: "wiki", scope, enabled: true, roles, transport: { type: "stdio", command: "wiki-mcp" }, integration: { readTools: ["list_pages"] }, updatedAt: AT } as McpServer;
+  const google = { name: "google", scope, enabled: true, roles, transport: { type: "http", url: "https://google.example/mcp" }, provider: "composio", updatedAt: AT } as McpServer;
+  let n = 0;
+  /** A session's launch, as its node gets it, without what differs from one launch to the next. */
+  const launched = async (role: "lead" | "assistant" | "worker" = "lead", onlyTools?: string[]) => {
+    const pending = launch(hub, "devbox", input(`asking-${++n}`), { projectRef, role, ...(onlyTools ? { onlyTools } : {}) });
+    const frame = await next();
+    const { sessionId, runId: _run, clientRequestId: _, ...call } = frame.call as SessionLaunch & { clientRequestId?: string };
+    reply(frame, { kind: "launched", summary: summary(sessionId) });
+    await pending;
+    return call;
+  };
+  const asking = [{ name: "crm" }, { name: "google", provider: "composio" }, { name: "wiki", integration: { readTools: ["list_pages"] } }];
+  // With no connection nothing is named, in any setting.
+  for (const mode of ["yolo", "ask", "checker"] as const) {
+    setApprovals(hub.db.conn, projectRef, mode);
+    expect([mode, "asking" in (await launched())]).toEqual([mode, false]);
+  }
+  for (const s of [crm, wiki, google]) mcpServers(hub).put(s);
+  // Never: the launch says nothing of it, so the lead starts exactly as it did before.
+  setApprovals(hub.db.conn, projectRef, "yolo");
+  const never = await launched();
+  expect("asking" in never).toBe(false);
+  expect(never.allowedTools).toContain("mcp__crm");
+  for (const mode of ["ask", "checker"] as const) {
+    setApprovals(hub.db.conn, projectRef, mode);
+    for (const role of ["lead", "assistant"] as const) {
+      const call = await launched(role);
+      expect([mode, role, call.asking]).toEqual([mode, role, asking]);
+      // Nothing else of the launch differs from Never's but the custom connection allowed whole there.
+      const { asking: _, ...rest } = call;
+      expect([mode, role, { ...rest, allowedTools: undefined, role: undefined }]).toEqual([mode, role, { ...never, allowedTools: undefined, role: undefined }]);
+      expect([mode, role, never.allowedTools?.filter((rule) => !call.allowedTools?.includes(rule))]).toEqual([mode, role, ["mcp__crm"]]);
+    }
+    // Only a lead: an agent's launch names none, nor does a session held to a list of tools.
+    expect([mode, "asking" in (await launched("worker"))]).toEqual([mode, false]);
+    expect([mode, "asking" in (await launched("lead", ["Read"]))]).toEqual([mode, false]);
+  }
+  // A bot whose setting was never saved is on When unsure; a connection turned off, or not the lead's, isn't named.
+  hub.db.conn.run("DELETE FROM project_approvals");
+  mcpServers(hub).put({ ...crm, enabled: false });
+  mcpServers(hub).put({ ...wiki, roles: { lead: false, writers: true, reviewers: true } });
+  expect((await launched()).asking).toEqual([{ name: "google", provider: "composio" }]);
+  // Back on Never, as it was.
+  for (const s of [crm, wiki]) mcpServers(hub).put(s);
+  setApprovals(hub.db.conn, projectRef, "yolo");
+  expect(await launched()).toEqual(never);
 });
 
 test("an agent in a repo added to its bot is told to leave a custom connection's sends to the lead by its bot's Ask me before it acts, not the added folder's", async () => {

@@ -104,6 +104,10 @@ A workspace with an https address never uses the return page.
 The workspace decides each tool call, not the lead. What asks depends on the bot's
 [Ask me before it acts](/docs/approvals-and-secrets#modes) setting. New bots start at **Never**.
 
+On **Always** and **When unsure** a Claude Code settings file in the bot's folder, such as
+`.claude/settings.local.json`, can't allow a connection's tool past the question: the lead is asked for every tool of
+its connections first, and fleetd answers the ones that don't ask at once.
+
 ### Paper, Notion and Custom MCP servers {#policy-custom}
 
 fleetd knows these servers' tools only by name. A tool asks when the verb in its name says it sends, shares, deletes
