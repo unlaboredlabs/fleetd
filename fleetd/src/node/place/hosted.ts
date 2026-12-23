@@ -36,7 +36,7 @@ import { ACCOUNT_CLEARS } from "../actions/accounts.ts";
 import { binDir as bunCopiesDir } from "../bun_copies.ts";
 import type { Box } from "../sandbox/box.ts";
 import { boxes, type BoxRecord, type Boxes, EXTEND_MS, LIFETIME_MS } from "../sandbox/remote/boxes.ts";
-import { canPushFromBox, fetchNew, keepMirrored, mirror, mtimeOf, named, prepare, readChatFile, sh, syncIn, syncOut } from "../sandbox/remote/files.ts";
+import { canPushFromBox, fetchNew, keepMirrored, mirror, mtimeOf, named, prepare, pushedHeadInBox, readChatFile, sh, syncIn, syncOut } from "../sandbox/remote/files.ts";
 import { BOX_DIR } from "../sandbox/remote/bootstrap.ts";
 import { homeDir, nowIso } from "../util.ts";
 import { sessionVarsPath } from "../secrets/env.ts";
@@ -47,7 +47,7 @@ import { stepped } from "./hosted_steps.ts";
 import { KEPT_EVERY_MS, KEPT_FOR_MS } from "./kept.ts";
 import { dropChoice, dropDisk, sessionImage, type Backend, type Built, type Job } from "./image.ts";
 import { SETUP_TIMEOUT_SEC } from "../worktree/setup.ts";
-import { keptToken } from "../repos/github.ts";
+import { GIT_TOKEN_ENV, keptToken, tokenEnv } from "../repos/github.ts";
 
 /** What a hosted agent can't do, in plain words: its files are in its box, not on this machine. */
 export const HOSTED_NO_MAC = "This agent runs in a hosted sandbox, so the agents' Mac can't build from its files, and iOS simulators aren't available to it.";
@@ -318,6 +318,7 @@ async function ensure(provider: ProviderId, session: string, dir: string, cwd: s
           HOME,
           PATH,
           ...(boxEnv.cmd.GH_TOKEN ? { GH_TOKEN: boxEnv.cmd.GH_TOKEN } : {}),
+          ...(boxEnv.cmd[GIT_TOKEN_ENV] ? { [GIT_TOKEN_ENV]: boxEnv.cmd[GIT_TOKEN_ENV] } : {}),
           ...(envFile ? { CLAUDE_ENV_FILE: envFile } : {}),
         },
       });
@@ -532,6 +533,12 @@ export function teardown(session: string, dir: string, o: { takeBack?: boolean }
   });
   ending.set(session, p);
   return p.finally(() => ending.delete(session));
+}
+
+export async function boxPushedHead(session: string, branch: string) {
+  const l = live.get(session);
+  if (!l || l.box.ended || !l.record.cwd || !l.record.base || l.record.base === "plain") return;
+  return pushedHeadInBox(l.box, l.record.cwd, branch, l.record.env ?? {});
 }
 
 /** True when `session`'s hosted box is symbolically on `branch` with no rebase, merge, or cherry-pick in progress. */
@@ -1023,7 +1030,7 @@ export async function buildSnapshot(home: string, provider: ProviderId, j: Job, 
     // The clone takes the runner's token for the repo, at its call only: setup gets the bot's variables alone.
     const origin = Bun.spawnSync(["git", "-C", j.cwd, "remote", "get-url", "origin"], { stdout: "pipe", stderr: "ignore" }).stdout.toString().trim();
     const token = keptToken(origin);
-    await syncIn(box, { cwd: j.cwd, session, env: { HOME, PATH, ...(token ? { GH_TOKEN: token } : {}) } });
+    await syncIn(box, { cwd: j.cwd, session, env: { HOME, PATH, ...tokenEnv(token) } });
     const env = { ...j.env, HOME, PATH };
     for (const command of j.setup.commands ?? []) {
       j.log(`$ ${command}`);

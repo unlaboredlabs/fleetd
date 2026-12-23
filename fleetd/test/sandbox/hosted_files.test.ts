@@ -7,7 +7,7 @@ import { afterAll, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { RunOutcome } from "../../src/node/cmd/index.ts";
-import { named, readChatFile, syncIn, syncOut, type BoxFs } from "../../src/node/sandbox/remote/files.ts";
+import { named, pushedHeadInBox, readChatFile, syncIn, syncOut, type BoxFs } from "../../src/node/sandbox/remote/files.ts";
 
 const tmp = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "fleetd-hosted-files-"));
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
@@ -38,6 +38,24 @@ const local: BoxFs = {
     return new Uint8Array(b);
   },
 };
+
+test("a running box proves a pushed stack branch before its work comes back to the node", async () => {
+  const repo = join(tmp, "shadow");
+  const box = join(tmp, "live");
+  const origin = join(tmp, "pr.git");
+  sh(tmp, `git init -q --bare -b main ${origin} && git clone -q ${origin} ${repo}`);
+  sh(repo, "git commit -qm base --allow-empty && git push -q origin main && git checkout -qb topic");
+  sh(tmp, `git clone -q ${origin} ${box}`);
+  sh(box, "git checkout -qb topic-2 && git commit -qm second --allow-empty");
+  const pushed = () => pushedHeadInBox(local, box, "topic", ENV);
+  expect(await pushed()).toBeUndefined();
+  sh(box, "git push -q origin HEAD");
+  expect(await pushed()).toEqual({ branch: "topic-2", head: sh(box, "git rev-parse HEAD") });
+  expect(sh(repo, "git rev-parse HEAD")).not.toBe(sh(box, "git rev-parse HEAD"));
+  expect(await pushedHeadInBox(local, box, "sibling", ENV)).toBeUndefined();
+  sh(box, "git commit -qm ahead --allow-empty");
+  expect(await pushed()).toBeUndefined();
+});
 
 test("a box turn whose work is all uncommitted comes back, and so does one that reset to an older commit", async () => {
   const origin = join(tmp, "origin-wip.git");

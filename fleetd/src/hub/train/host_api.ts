@@ -120,6 +120,8 @@ export type HostReviews = {
   people(repo: string, numbers: number[]): Promise<Map<number, PersonFinding[]>>;
   /** Posts the review's comment on PR `n`: its id. */
   postReviewComment(repo: string, n: number, body: string): Promise<CommentId>;
+  /** Reply on a person's review thread, where supported. The host supplies the id in its finding. */
+  replyToReview?(repo: string, n: number, replyTo: string, body: string): Promise<void>;
   /** Edits that comment, on PR `n`; false when it is gone. */
   editReviewComment(repo: string, id: CommentId, body: string, n: number): Promise<boolean>;
 };
@@ -147,8 +149,8 @@ export type HostChecks = {
   scheduledRuns(repo: string, base: string): Promise<WorkflowRun[] | Unsupported>;
   workflowRun(repo: string, run: number): Promise<WorkflowRun | Unsupported>;
   runJobs(repo: string, run: number): Promise<RunJob[] | Unsupported>;
-  /** The log of `job`, as text, terminal escape sequences and all: never print it. */
-  jobLog(repo: string, job: number): Promise<string | Unsupported>;
+  /** The log of `job`, with terminal escapes. Never print it raw. */
+  jobLog(repo: string, job: number | string): Promise<string | Unsupported>;
   /** Runs `job` again and the jobs that need it, and nothing else of its run. */
   rerunJob(repo: string, job: number): Promise<void | Unsupported>;
   rerunFailedJobs(repo: string, run: number): Promise<void | Unsupported>;

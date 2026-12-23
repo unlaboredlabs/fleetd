@@ -10,6 +10,14 @@ export function frozenCandidate(setting: string | undefined, repo: string, numbe
   return !!setting?.split(",").some(value => value.trim() === "1" || value.trim().toLowerCase() === target);
 }
 
+/** Use the actual PR base, including for a stack. Never put untrusted ref text in a shell command. */
+export function gitReviewPrompt(prompt: string, head: string, base?: string): string {
+  const diff = base && /^[a-f0-9]{40,64}$/i.test(base)
+    ? `fetch the base with \`git fetch origin ${base}\` if needed, then \`git diff ${base}...${head}\``
+    : `get the PR base with pull_request view, fetch that branch, then \`git diff FETCH_HEAD...${head}\``;
+  return prompt.replace(/`gh pr diff [^`]+`/g, () => diff);
+}
+
 export function candidatePrompt(prompt: string, head: string, candidate: Candidate): string {
   const diff = `git diff ${candidate.base}...${head}`;
   return [

@@ -12,10 +12,12 @@ import { type HostApi, hostApi } from "../train/host_api.ts";
 import type { EventView, TrainHost } from "../train/host.ts";
 import { Mutex } from "../train/mutex.ts";
 import { short } from "../train/rules.ts";
+import { hostOf } from "../../shared/git_host.ts";
 import { sameRef } from "../train/seams.ts";
 import { ownCiRed, reviewed } from "../train/batch.ts";
 import { fixYourPr, RESOLVED, type ReviewGate, type Train, type Verdict } from "../train/service.ts";
-import { findingsText, FRESH_MS, holdWhy, PEOPLE_HOLD, People, type PersonFinding, POLL_MS, WATCHED } from "./people.ts";
+import { findingsText, FRESH_MS, holdWhy, People, type PersonFinding, POLL_MS, WATCHED } from "./people.ts";
+import { peopleHold } from "./people_rules.ts";
 import { Screens } from "./screens.ts";
 import { postVerdict } from "./post.ts";
 import { compare, type Rebase } from "./rebase.ts";
@@ -166,11 +168,11 @@ export class Reviews implements ReviewGate {
     if (!change || !WATCHED.includes(change.state)) return;
     const open = this.people.open(change.prUrl);
     if (open.length > 0 && ["ready", "rebasing", "ci", "merging"].includes(change.state) && reviewed(change)) {
-      this.train.toReview(change, `${PEOPLE_HOLD}${holdWhy(open)}`);
+      this.train.toReview(change, `${peopleHold(change.repo)}${holdWhy(open)}`);
     }
     await this.sendPeople(change, open);
-    if (open.length === 0 && change.state === "reviewing" && change.lastError?.startsWith(PEOPLE_HOLD)) {
-      this.note(change.changeId, "people's reviews on GitHub are answered");
+    if (open.length === 0 && change.state === "reviewing" && change.lastError?.startsWith(peopleHold(change.repo))) {
+      this.note(change.changeId, `people's reviews on ${hostOf(change.repo).name} are answered`);
       await this.evaluate(change.changeId);
     }
   }
@@ -178,13 +180,13 @@ export class Reviews implements ReviewGate {
   private async sendPeople(change: Change, open: PersonFinding[]): Promise<void> {
     const fresh = this.people.unsent(change.prUrl, open);
     if (fresh.length === 0) return;
-    const why = `${PEOPLE_HOLD}${holdWhy(open)}`;
+    const why = `${peopleHold(change.repo)}${holdWhy(open)}`;
     const author = this.train.withWriter(change).taskId;
     if (author === undefined) {
       this.people.markSent(change.prUrl, fresh);
       return this.holdNote(change, `${why}; no author task to send them to`);
     }
-    const problem = `people reviewed it on GitHub: ${holdWhy(fresh)}`;
+    const problem = `people reviewed it on ${hostOf(change.repo).name}: ${holdWhy(fresh)}`;
     const text = fixYourPr(this.train.prompts.forTask(change.projectRef, author), change, problem, findingsText(change, fresh));
     const failed = await tellWriter(this.train, change, author, text, REVIEWS_BY);
     if (failed !== undefined) return this.holdNote(change, `${why}; sending them to ${author} failed: ${failed}`);
@@ -205,7 +207,7 @@ export class Reviews implements ReviewGate {
     const open = this.people.open(change.prUrl);
     if (open.length === 0) return this.unlessScreens(change, v);
     await this.sendPeople(change, open);
-    const why = `${PEOPLE_HOLD}${holdWhy(open)}`;
+    const why = `${peopleHold(change.repo)}${holdWhy(open)}`;
     if (!this.train.records.get(change.changeId)?.lastError?.startsWith(why)) this.holdNote(change, why);
     const state = this.train.records.get(change.changeId)?.state ?? change.state;
     return state === "reviewing" ? { kind: "pending" } : { kind: "blocked" };
@@ -508,6 +510,7 @@ export class Reviews implements ReviewGate {
     if (!this.current(change)) return;
     const set = this.train.prompts.current(change.projectRef);
     const instructions = reviewPrompt(set, change, run.previous, pull?.body, this.train.records.revertIn(change.repo, change.prNumber), {
+      baseSha: run.candidate?.base ?? pull?.base.sha,
       goal: this.host.workstreamGoal?.(change.workstreamId), steps: this.host.workstreamSteps?.(change.workstreamId),
       decisions: listDecisions(this.db, { scope: { kind: "workstream", workstreamId: change.workstreamId }, chain: { projectRef: change.projectRef }, limit: -1 }),
       earlierMustFixes: run.earlier.map(f => `${f.id}: ${findingText(asFinding(f), undefined)}`).join("\n"),

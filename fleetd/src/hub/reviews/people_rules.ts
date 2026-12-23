@@ -2,13 +2,16 @@
 // them): which states are watched and how often, the query and its answer read, which findings are open and from
 // whom, and the words that hold a PR on them.
 import type { Change, ChangeState } from "../../shared/contracts.ts";
+import { gitWords } from "../../shared/git_agent.ts";
+import { hostOf } from "../../shared/git_host.ts";
 import { redact } from "../../shared/redact.ts";
 import { clip, TRAIN_MARK } from "../train/text.ts";
 
 /** The hidden line on the agent's review fleetd posts on a PR (post.ts): never read back as a person's. */
 export const REVIEW_MARK = "<!-- fleetd:review -->";
 /** The start of a Change's `lastError` while people's reviews on GitHub hold it. */
-export const PEOPLE_HOLD = "waiting for people's reviews on GitHub: ";
+export const peopleHold = (repo: string) => `waiting for people's reviews on ${hostOf(repo).name}: `;
+export const PEOPLE_HOLD = peopleHold("");
 
 /** The Changes whose PRs are read: in review, in the train, or back with their writer. */
 export const WATCHED: ChangeState[] = ["reviewing", "ready", "rebasing", "ci", "merging", "needs_rebase", "ci_failed"];
@@ -35,7 +38,9 @@ export type PersonFinding = {
   /** What GitHub calls the review (`review:<id>`) and each comment (`comment:<id>`): sent once each. */
   keys: string[];
   /** A thread's first comment, which a reply answers. */
-  replyTo?: number;
+  replyTo?: number | string;
+  /** Where replies address the thread itself. */
+  threadId?: string;
 };
 
 export type Author = { login?: unknown; __typename?: unknown } | null | undefined;
@@ -144,20 +149,27 @@ export function where(f: PersonFinding): string {
   return f.outdated ? `${at} (outdated: the line changed since)` : at;
 }
 
+export const replyId = (finding: PersonFinding) => finding.threadId ?? finding.replyTo?.toString();
+
 /** The findings as the writer gets them: each with where it is, who said it, what they said, and how to answer. */
 export function findingsText(change: Change, findings: PersonFinding[]): string {
+  const host = hostOf(change.repo);
+  const { name } = gitWords(host.id);
   const blocks = findings.map((f) => {
     const head = `- ${where(f)}, ${f.kind === "changes" ? `@${f.by} requested changes` : `thread by @${f.by}`} (blocking) ${f.url}`;
     const lines = f.said.map((s) => `  @${s.by}: ${s.text.split("\n").join("\n    ")}`);
-    if (f.kind === "thread" && f.replyTo !== undefined) {
+    if (host.id !== "github") {
+      const id = replyId(f);
+      lines.push(`  Reply with pull_request action comment, url ${change.prUrl}${id ? `, replyTo ${JSON.stringify(id)}` : ""} and body.`);
+    } else if (f.kind === "thread" && f.replyTo !== undefined) {
       lines.push(`  Reply: gh api repos/${change.repo}/pulls/${change.prNumber}/comments/${f.replyTo}/replies -f body='…'`);
     }
-    if (f.kind === "changes") lines.push(`  Reply: gh pr comment ${change.prNumber} --repo ${change.repo} --body '…'`);
+    if (host.id === "github" && f.kind === "changes") lines.push(`  Reply: gh pr comment ${change.prNumber} --repo ${change.repo} --body '…'`);
     return [head, ...lines].join("\n");
   });
   return (
-    `People reviewed it on GitHub; each of these is a blocking finding:\n\n${blocks.join("\n\n")}\n\n` +
-    "Fix each one and push, then answer it on GitHub: reply on its thread (or on the PR, for a review) saying what " +
+    `People reviewed it on ${name}; each of these is a blocking finding:\n\n${blocks.join("\n\n")}\n\n` +
+    `Fix each one and push, then answer it on ${name}: reply on its thread (or on the PR, for a review) saying what ` +
     "you changed, or why you didn't. Never resolve a person's thread or dismiss their review: the merge waits until " +
     "they resolve it, approve, or dismiss it themselves. `review_read` lists what is still open."
   );

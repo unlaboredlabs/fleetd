@@ -1,4 +1,6 @@
 // The text reviewers and authors get.
+import { hostOf } from "../../shared/git_host.ts";
+import { gitReviewPrompt } from "./candidate.ts";
 import type { Change, Decision } from "../../shared/contracts.ts";
 import { fixYourPr, type PromptSetLike } from "../train/prompts.ts";
 
@@ -29,9 +31,10 @@ export function reviewPrompt(
   reviewed: string | undefined,
   body: string | null | undefined,
   revert: RevertOf | undefined,
-  opts?: { goal?: string; steps?: readonly string[]; decisions?: readonly Decision[]; earlierMustFixes?: string },
+  opts?: { baseSha?: string; goal?: string; steps?: readonly string[]; decisions?: readonly Decision[]; earlierMustFixes?: string },
 ): string {
-  const parts = [set.render("review.reviewer", { prUrl: change.prUrl, repo: change.repo, prNumber: change.prNumber, headSha: change.headSha })];
+  const intro = set.render("review.reviewer", { prUrl: change.prUrl, repo: change.repo, prNumber: change.prNumber, headSha: change.headSha });
+  const parts = [hostOf(change.repo).id === "github" ? intro : gitReviewPrompt(intro, change.headSha, opts?.baseSha)];
   parts.push(...revertBar(set, revert));
   if (revert === undefined && opts?.goal !== undefined && opts.goal.trim() !== "") {
     parts.push(`The brief's goal (judge scope against this; real bugs outside it are notes with outOfScope: true, not blockers):\n${opts.goal.trim()}`);

@@ -26,7 +26,7 @@ import { type ItemRow, vault, type Viewer } from "./index.ts";
 import { openRawToHub, openToHub, saveItem, sinkItem } from "./items.ts";
 
 /** Order variables the hub delivers itself, under their request id: never adopted. */
-export const SYSTEM_ORDER_VARS: Record<string, string> = { GH_TOKEN: "github" };
+export const SYSTEM_ORDER_VARS: Record<string, string> = { GH_TOKEN: "github", FLEETD_GIT_TOKEN: "git-host" };
 
 type MachineProgress = { adopted: number; waiting: number; mismatched: number; skippedSystem: number; waitingFor?: string; updatedMs: number };
 type Progress = { plainDone?: boolean; machines: Record<string, MachineProgress> };

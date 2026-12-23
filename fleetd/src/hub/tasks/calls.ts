@@ -15,6 +15,7 @@ import { QUEUED_AT_START } from "../steer/index.ts";
 import { jsPrefix } from "../../shared/text.ts";
 import { line as baseLine } from "./base.ts";
 import { openCiWaits, waitCi, waitsNote } from "./ci_wait.ts";
+import { pullRequest } from "./pull_request.ts";
 import { startHelper } from "./helpers.ts";
 import { ledRoutine } from "./ladder.ts";
 import { type SpawnInput, type Tasks, tasks as tasksOf } from "./index.ts";
@@ -31,6 +32,7 @@ export const LEAD_CALL_OPS = [
   "ask_lead",
   "brief_read",
   "wait_ci",
+  "pull_request",
   "helper_start",
 ] as const;
 
@@ -90,6 +92,9 @@ export async function leadCall(hub: Hub, t: Tasks, caller: LeadCaller, call: Lea
     case "brief_read":
       if (agent.kind !== "task") return refusedFor(agent, "brief_read");
       return t.briefRead(agent.taskId);
+    case "pull_request":
+      if (agent.kind !== "task") return refusedFor(agent, "pull_request");
+      return pullRequest(t, caller, agent.taskId, c);
     case "wait_ci":
       if (agent.kind !== "task") return refusedFor(agent, "wait_ci");
       try {
