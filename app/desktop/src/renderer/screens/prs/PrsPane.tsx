@@ -6,6 +6,7 @@ import { hostNames, hostOf, projectHosts } from "../../../shared/gitHost";
 import { useMemo } from "react";
 import type { PrListOutput, PrRow, ProjectRef } from "../../../shared/contracts";
 import { useData, useToolQuery } from "../../src/data/react";
+import { projectKey } from "../../src/data/store";
 import { selectNotLive } from "../../src/data/selectors";
 import { Button, Dot, Text } from "../../ui";
 import { PanelEmpty } from "../panel/folds";
@@ -29,7 +30,7 @@ export const resolvePr = (key: PrKey | null, rows: readonly PrRow[] | undefined)
 
 /** The project's PR list, which the panel's tab counts too: one read, shared. */
 export const usePrList = (project: ProjectRef, enabled: boolean) => {
-  const title = useData((st) => st.projects[`${project.machineId}/${project.projectId}`]?.title);
+  const title = useData((st) => st.projects[projectKey(project)]?.title);
   const fresh = useData((st) => st.fresh);
   // A link to a project the hub doesn't have (removed, or another hub's) says so instead of asking for its PRs.
   const missing = fresh && title === undefined;
@@ -54,7 +55,7 @@ const screenOf = (at: "train" | null, list: "ready" | "loading" | "error", train
 export function PrsPane({ project, pr, tab, onTab, at = null }: PrsPaneProps) {
   const fresh = useData((st) => st.fresh);
   const notLive = useData(selectNotLive);
-  const repos = useData((st) => st.projects[`${project.machineId}/${project.projectId}`]?.repos);
+  const repos = useData((st) => st.projects[projectKey(project)]?.repos);
   const { missing, list } = usePrList(project, true);
   const { rows, more, older } = useOlderPrs(project, list.data);
   const picked = resolvePr(pr, rows);

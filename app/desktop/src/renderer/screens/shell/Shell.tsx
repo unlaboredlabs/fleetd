@@ -317,7 +317,7 @@ function Frame({ route, away, hubs, sidebar, sheetHub }: { route: Routed; away: 
   // The palette's Agents and Pull requests: the project on screen, else the one `#/` opens on this hub.
   const homeHere = projects === undefined ? null : homeProject(projects.filter((p) => p.hub === route.at), readLast(route.at));
   const panelProject = open ?? (homeHere === null ? null : routeOf(homeHere));
-  const panelRepos = useData((store) => panelProject ? store.projects[projectId(panelProject)]?.repos : undefined);
+  const serial = useData((store) => panelProject !== null && projectHosts(store.projects[projectId(panelProject)]?.repos).some((host) => !host.can.batches));
   const simple = useData((store) => panelProject !== null && store.projects[projectId(panelProject)]?.simpleMode);
   const panel = useProjectPanel(screen);
   // What shows under the Settings sheet isn't a chat you opened: it never becomes the one `#/` opens.
@@ -421,7 +421,7 @@ function Frame({ route, away, hubs, sidebar, sheetHub }: { route: Routed; away: 
         (tab): Command => ({
           id: `go:${tab.id}`,
           title: tab.label,
-          detail: tab.id === "train" && projectHosts(panelRepos).some((host) => !host.can.batches)
+          detail: tab.id === "train" && serial
             ? "This bot’s merge train: what merges now, what waits, what landed"
             : tab.detail,
           group: "go-to",
@@ -446,7 +446,7 @@ function Frame({ route, away, hubs, sidebar, sheetHub }: { route: Routed; away: 
         }),
       ),
     ],
-    [],
+    [serial],
   );
 
   const showSidebar = chrome && !sidebar.hidden;

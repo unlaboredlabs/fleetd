@@ -2381,7 +2381,7 @@ export type CategoryTotal = {
 
 export type Change = {
   /** The PRs that merge before it (`change_enqueue`'s `after`): it waits in line until each has merged. */
-  after?: GitHubPrUrl[];
+  after?: GitPrUrl[];
   /** The PR's head branch. */
   branch: string;
   /** Merged by a person on GitHub rather than by the train; set on merge. */
@@ -2402,9 +2402,9 @@ export type Change = {
   /** 0-based index into its train's queue; absent when not queued. */
   position?: number;
   prNumber: number;
-  prUrl: GitHubPrUrl;
+  prUrl: GitPrUrl;
   projectRef: ProjectRef;
-  repo: GitHubRepo;
+  repo: GitRepo;
   reviews: ChangeReview[];
   state: ChangeState;
   /** The write task that opened it; absent when the lead enqueued a PR no task wrote. */
@@ -2446,7 +2446,7 @@ export type ChangeStateData = {
   prNumber: number;
   /** Why it moved, when the train says: always set when a pass hands it back to `ready` (a bounce). */
   reason?: string;
-  repo: GitHubRepo;
+  repo: GitRepo;
   to: ChangeState;
   workstreamId?: WorkstreamId;
 };
@@ -2454,7 +2454,7 @@ export type ChangeStateData = {
 export type ChangesListInput = {
   limit?: number;
   projectRef?: ProjectRef;
-  repo?: GitHubRepo;
+  repo?: GitRepo;
   state?: ChangeState;
 };
 
@@ -3330,7 +3330,7 @@ export type CiInfo = {
 /** `ci.main`: main-branch CI of a train repo changed state. */
 export type CiMainData = {
   failing: string[];
-  repo: GitHubRepo;
+  repo: GitRepo;
   sha: string;
   state: CiState;
 };
@@ -4169,7 +4169,7 @@ export type FoundRepo = {
   /** The origin remote, shortened: "github.com/acme/storefront". */
   remote?: string;
   /** When the remote is on GitHub. */
-  repo?: GitHubRepo;
+  repo?: GitRepo;
 };
 
 /** A rectangle in the frame's pixels, from its top left corner. */
@@ -4386,6 +4386,9 @@ export type GitHubPrUrl = string;
 
 /** GitHub repository as owner/name */
 export type GitHubRepo = string;
+
+export type GitPrUrl = string;
+export type GitRepo = string;
 
 /** The GitHub part of `project_discover`: `gh repo list` and the workspace's GitHub App's repositories, most recently pushed first. */
 export type GitHubRepos = {
@@ -7760,7 +7763,7 @@ export type PrAuthor = {
 /** A pull request: the client fills in its live state (title, checks, review, merged) from the hub. */
 export type PrBlock = {
   number: number;
-  repo: GitHubRepo;
+  repo: GitRepo;
   /** Shown until the live title is known. */
   title?: string;
 };
@@ -7783,7 +7786,7 @@ export type PrChip = {
   /** 0-based; absent for the head (being rebased, checked or merged) and for PRs merged today. */
   position?: number;
   state: ChangeState;
-  url: GitHubPrUrl;
+  url: GitPrUrl;
   workstreamId: WorkstreamId;
 };
 
@@ -7792,7 +7795,7 @@ export type PrDiffInput = {
   number: number;
   offset?: number;
   path: string;
-  repo: GitHubRepo;
+  repo: GitRepo;
 };
 
 export type PrDiffOutput = {
@@ -7828,7 +7831,7 @@ export type PrFileStatus = KnownPrFileStatus | (string & {});
 export type PrFilesInput = {
   number: number;
   offset?: number;
-  repo: GitHubRepo;
+  repo: GitRepo;
 };
 
 export type PrFilesOutput = {
@@ -7845,7 +7848,7 @@ export type PrFilesOutput = {
 
 export type PrGetInput = {
   number: number;
-  repo: GitHubRepo;
+  repo: GitRepo;
 };
 
 export type PrGetOutput = {
@@ -7974,7 +7977,7 @@ export type PrCouncil = {
 
 export type PrPriorityInput = {
   number: number;
-  repo: GitHubRepo;
+  repo: GitRepo;
   urgent: boolean;
 };
 
@@ -8002,7 +8005,7 @@ export type ReviewAmendInput = {
   confirm: true;
   headSha: CommitSha;
   number: number;
-  repo: GitHubRepo;
+  repo: GitRepo;
   reviewers: ReviewSlot[];
   revision: string;
 };
@@ -8014,7 +8017,7 @@ export type ReviewAmendOutput = {
 export type ReviewChooseInput = {
   choice: ReviewChoice;
   number: number;
-  repo: GitHubRepo;
+  repo: GitRepo;
   revision?: string;
 };
 
@@ -8030,7 +8033,7 @@ export type PrLinks = {
   files: string;
   /** The squash commit on the base, once merged. */
   mergeCommit?: string;
-  pr: GitHubPrUrl;
+  pr: GitPrUrl;
 };
 
 export type PrListInput = {
@@ -8082,7 +8085,7 @@ export type PrRef = {
   number: number;
   /** 0-based place in its train's queue; absent when not queued. */
   position?: number;
-  repo: GitHubRepo;
+  repo: GitRepo;
   /** Clean reviews of the current patch. */
   reviewsDone: number;
   /** One for every PR the train lands. */
@@ -8090,7 +8093,7 @@ export type PrRef = {
   state: ChangeState;
   /** The task that opened it (its writer), when the hub knows: the board groups the PR's checkers under it. */
   taskId?: TaskId;
-  url: GitHubPrUrl;
+  url: GitPrUrl;
 };
 
 /** One review: an agent's verdict with its findings, or a person's review on GitHub. */
@@ -8123,7 +8126,7 @@ export type PrRow = {
   mergedAt?: Timestamp;
   number: number;
   queue?: PrQueue;
-  repo: GitHubRepo;
+  repo: GitRepo;
   review: ReviewSummary;
   state: PrState;
   /** GitHub's title; the writing agent's task title when GitHub wasn't reached. */
@@ -8131,7 +8134,7 @@ export type PrRow = {
   updatedAt: Timestamp;
   /** True while a person marked this PR urgent in the merge train. */
   urgent?: boolean;
-  url: GitHubPrUrl;
+  url: GitPrUrl;
   /** The work it belongs to, when fleetd's agents wrote it. */
   workstreamId?: WorkstreamId;
 };
@@ -8712,7 +8715,7 @@ export type ProjectInspect = {
   /** What could not be read, e.g. "branch rules need admin access on acme/storefront". */
   notes: string[];
   /** Absent for a checkout without a GitHub remote. */
-  repo?: GitHubRepo;
+  repo?: GitRepo;
 };
 
 /** The one-call project outcome, returned as-is by project_get. */
@@ -10150,7 +10153,7 @@ export type ScreenSim = {
  */
 export type ScreenPr = {
   number: number;
-  repo: GitHubRepo;
+  repo: GitRepo;
 };
 
 /** Where a person's screen is on its way (`screen_open`, [`ScreenWait`]). */
@@ -11267,7 +11270,7 @@ export type StatusItem = {
 /** An item's PR. */
 export type StatusPr = {
   number: number;
-  repo: GitHubRepo;
+  repo: GitRepo;
   url: string;
 };
 
@@ -12028,7 +12031,7 @@ export type TodoItem = {
 
 /** What an item is about, any of: its PR, the agent on it (its task), its workstream. */
 export type TodoLink = {
-  pr?: GitHubPrUrl;
+  pr?: GitPrUrl;
   taskId?: TaskId;
   workstreamId?: WorkstreamId;
 };
@@ -12132,7 +12135,7 @@ export type TrainEventData = {
   prNumber?: number;
   prUrl?: string;
   reason?: string;
-  repo?: GitHubRepo;
+  repo?: GitRepo;
   /** pr.merged: the writer task whose PR it was, when a task wrote it. */
   taskId?: TaskId;
   workstreamId?: WorkstreamId;
@@ -12143,7 +12146,7 @@ export type TrainLive = {
   chips: PrChip[];
   /** Merged since 00:00 UTC. */
   mergedToday: number;
-  repo: GitHubRepo;
+  repo: GitRepo;
 };
 
 /** One serial train per repo. */
@@ -12152,7 +12155,7 @@ export type TrainState = {
   head?: ChangeId;
   /** Waiting Changes in train order. */
   queue: ChangeId[];
-  repo: GitHubRepo;
+  repo: GitRepo;
 };
 
 /** The hub, or one machine's node or Claude Code, in an update. */

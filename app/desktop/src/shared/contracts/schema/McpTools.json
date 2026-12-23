@@ -4128,7 +4128,7 @@
           "$ref": "defs.json#/$defs/ProjectRef"
         },
         "repo": {
-          "$ref": "defs.json#/$defs/GitHubRepo"
+          "$ref": "defs.json#/$defs/GitRepo"
         },
         "state": {
           "$ref": "defs.json#/$defs/ChangeState"
@@ -7162,7 +7162,7 @@
           "type": "string"
         },
         "repo": {
-          "$ref": "defs.json#/$defs/GitHubRepo",
+          "$ref": "defs.json#/$defs/GitRepo",
           "description": "When the remote is on GitHub."
         }
       },
@@ -16508,7 +16508,7 @@
           "$ref": "defs.json#/$defs/ChangeState"
         },
         "url": {
-          "$ref": "defs.json#/$defs/GitHubPrUrl"
+          "$ref": "defs.json#/$defs/GitPrUrl"
         },
         "workstreamId": {
           "$ref": "defs.json#/$defs/WorkstreamId"
@@ -16548,7 +16548,7 @@
           "type": "string"
         },
         "repo": {
-          "$ref": "defs.json#/$defs/GitHubRepo"
+          "$ref": "defs.json#/$defs/GitRepo"
         }
       },
       "required": [
@@ -16669,7 +16669,7 @@
           "type": "integer"
         },
         "repo": {
-          "$ref": "defs.json#/$defs/GitHubRepo"
+          "$ref": "defs.json#/$defs/GitRepo"
         }
       },
       "required": [
@@ -16724,7 +16724,7 @@
           "type": "integer"
         },
         "repo": {
-          "$ref": "defs.json#/$defs/GitHubRepo"
+          "$ref": "defs.json#/$defs/GitRepo"
         }
       },
       "required": [
@@ -17087,7 +17087,7 @@
           "type": "string"
         },
         "pr": {
-          "$ref": "defs.json#/$defs/GitHubPrUrl"
+          "$ref": "defs.json#/$defs/GitPrUrl"
         }
       },
       "required": [
@@ -17232,7 +17232,7 @@
           "type": "integer"
         },
         "repo": {
-          "$ref": "defs.json#/$defs/GitHubRepo"
+          "$ref": "defs.json#/$defs/GitRepo"
         },
         "reviewsDone": {
           "description": "Clean reviews of the current patch.",
@@ -17254,7 +17254,7 @@
           "description": "The task that opened it (its writer), when the hub knows: the board groups the PR's checkers under it."
         },
         "url": {
-          "$ref": "defs.json#/$defs/GitHubPrUrl"
+          "$ref": "defs.json#/$defs/GitPrUrl"
         }
       },
       "required": [
@@ -17350,7 +17350,7 @@
           "$ref": "#/$defs/PrQueue"
         },
         "repo": {
-          "$ref": "defs.json#/$defs/GitHubRepo"
+          "$ref": "defs.json#/$defs/GitRepo"
         },
         "review": {
           "$ref": "#/$defs/ReviewSummary"
@@ -17371,7 +17371,7 @@
           "type": "boolean"
         },
         "url": {
-          "$ref": "defs.json#/$defs/GitHubPrUrl"
+          "$ref": "defs.json#/$defs/GitPrUrl"
         },
         "workstreamId": {
           "$ref": "defs.json#/$defs/WorkstreamId",
@@ -20480,7 +20480,7 @@
           "type": "integer"
         },
         "repo": {
-          "$ref": "defs.json#/$defs/GitHubRepo"
+          "$ref": "defs.json#/$defs/GitRepo"
         },
         "urgent": {
           "type": "boolean"
@@ -20525,7 +20525,7 @@
           "type": "integer"
         },
         "repo": {
-          "$ref": "defs.json#/$defs/GitHubRepo"
+          "$ref": "defs.json#/$defs/GitRepo"
         },
         "reviewers": {
           "items": {
@@ -20605,7 +20605,7 @@
           "type": "integer"
         },
         "repo": {
-          "$ref": "defs.json#/$defs/GitHubRepo"
+          "$ref": "defs.json#/$defs/GitRepo"
         },
         "revision": {
           "maxLength": 256,
@@ -21152,7 +21152,7 @@
           "type": "integer"
         },
         "repo": {
-          "$ref": "defs.json#/$defs/GitHubRepo"
+          "$ref": "defs.json#/$defs/GitRepo"
         }
       },
       "required": [
@@ -23608,7 +23608,7 @@
           "type": "integer"
         },
         "repo": {
-          "$ref": "defs.json#/$defs/GitHubRepo"
+          "$ref": "defs.json#/$defs/GitRepo"
         },
         "url": {
           "maxLength": 300,
@@ -25120,7 +25120,7 @@
           "type": "integer"
         },
         "repo": {
-          "$ref": "defs.json#/$defs/GitHubRepo"
+          "$ref": "defs.json#/$defs/GitRepo"
         }
       },
       "required": [

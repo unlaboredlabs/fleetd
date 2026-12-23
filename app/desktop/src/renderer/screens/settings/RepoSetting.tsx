@@ -123,7 +123,8 @@ function AddRepo({ hosts, project, onCancel, onDone }: { hosts: string[]; projec
       },
     );
   };
-  const url = hosts.length > 1 ? "a repo URL" : `a ${hosts[0] ?? HOSTS.github.name} URL`;
+  const host = hosts[0] ?? HOSTS.github.name;
+  const url = hosts.length > 1 ? "a repo URL" : `${host === HOSTS.origin.name ? "an" : "a"} ${host} URL`;
   // Add repo says why it can't be used yet, under its fields.
   const why = !live ? "Connect to the workspace to add a repo." : (problem ?? (input === null ? `Type the path of a repo folder, or ${url}.` : null));
   return (

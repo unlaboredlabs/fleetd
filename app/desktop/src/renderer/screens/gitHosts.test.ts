@@ -9,6 +9,7 @@ import { linkUrl } from "./projects/source";
 import { reviewsWord } from "./prs/words";
 import { addInput } from "./settings/repoModel";
 import { panelRoute, parseHash, toHash } from "./shell/routes";
+import { movingNow } from "./train/model";
 
 const project = { machineId: "devbox", projectId: "shop" };
 
@@ -36,5 +37,13 @@ for (const [name, repo, web] of [
     expect(linkUrl(web)).toBe(web);
     expect(addInput(project, repo, "shop")).toEqual({ ...project, url: repo, name: "shop" });
     expect(repoName(name === "GitHub" ? "github.com/acme/shop" : repo)).toBe(name === "GitHub" ? repo : `acme/shop on ${name}`);
+  });
+
+  test(`${name} only groups simultaneous CI reads when it can test a batch`, () => {
+    const changes = [41, 42].map((prNumber) => ({
+      projectRef: project, repo, prNumber, prUrl: `${web}/pull/${prNumber}`, branch: "topic", state: "ci" as const,
+      changeId: `C${prNumber}`, workstreamId: "W1", createdAt: "", updatedAt: "", headSha: "a".repeat(40), reviews: [],
+    }));
+    expect(movingNow(changes, []).map((m) => m.moving.prs.length)).toEqual(name === "GitHub" ? [2] : [1, 1]);
   });
 }

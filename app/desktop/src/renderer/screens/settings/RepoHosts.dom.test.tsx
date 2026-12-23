@@ -20,8 +20,8 @@ for (const [key, host] of [["git.cafe", "GitCafe"], ["origin.cursor.com", "Origi
     expect(document.body.textContent).toContain("GitHub only for now.");
     expect(document.body.textContent).not.toContain("Start orders from GitHub issues");
     const open = document.querySelector<HTMLElement>('[aria-label="shop"] button');
-    expect(open).not.toBeNull();
-    await click(open!);
+    if (!open) throw new Error("Missing repo row");
+    await click(open);
     expect(document.body.textContent).toContain("Pushes to");
   });
 

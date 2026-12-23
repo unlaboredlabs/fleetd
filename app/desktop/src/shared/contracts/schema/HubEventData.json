@@ -120,7 +120,7 @@
           "type": "string"
         },
         "repo": {
-          "$ref": "defs.json#/$defs/GitHubRepo"
+          "$ref": "defs.json#/$defs/GitRepo"
         },
         "to": {
           "$ref": "defs.json#/$defs/ChangeState"
@@ -393,7 +393,7 @@
           "type": "array"
         },
         "repo": {
-          "$ref": "defs.json#/$defs/GitHubRepo"
+          "$ref": "defs.json#/$defs/GitRepo"
         },
         "sha": {
           "type": "string"
@@ -1396,7 +1396,7 @@
           "type": "string"
         },
         "repo": {
-          "$ref": "defs.json#/$defs/GitHubRepo"
+          "$ref": "defs.json#/$defs/GitRepo"
         },
         "taskId": {
           "$ref": "defs.json#/$defs/TaskId",
