@@ -8,7 +8,7 @@
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
-import { botAtFolder, botHolding, botName, createBusy, createStep, typedRepo, type ProjectRef, type ProjectSummary, initialCreate, NAME_MAX, hostNames, hostOf, pickLabel, repoText, newBotMerges, NEW_BOT_MERGES_SWITCH, newBotMergesWhat, nameProblem, needsUpdate, otherHost, projectHome, repoKey, repoSuggestions, target, tilde, type CopyChoice, type CreateMsg, type CreateState, type RepoDraft, type RepoJob, type RepoPick } from "../../desktop";
+import { botAtFolder, botHolding, botName, createBusy, createStep, typedRepo, type ProjectRef, type ProjectSummary, initialCreate, NAME_MAX, newBotHost, pickLabel, repoText, newBotMerges, NEW_BOT_MERGES_SWITCH, newBotMergesWhat, nameProblem, needsUpdate, otherHost, projectHome, repoKey, repoSuggestions, target, tilde, type CopyChoice, type CreateMsg, type CreateState, type RepoDraft, type RepoJob, type RepoPick } from "../../desktop";
 import { shallowEqual, useHubMeta, useHubSelect, useSession, type RootParams } from "../../hubContext";
 import { keyOf } from "../../store";
 import { space, type, useTheme } from "../../theme";
@@ -187,7 +187,7 @@ export function NewProject({ navigation }: Props) {
     setRepos((now) =>
       now.some((x) => repoKey(x) === repoKey(r))
         ? now
-        : [...now, r.kind === "clone" ? { kind: "clone", repo: r.repo } : { kind: "folder", path: r.path, ...(r.machineId === undefined ? {} : { machineId: r.machineId }) }],
+        : [...now, r],
     );
     setAdding(null);
   };
@@ -270,7 +270,7 @@ export function NewProject({ navigation }: Props) {
       ) : null}
       {repos.length === 0 ? null : (
         <MergesLine
-          host={hostNames(repos.flatMap((r) => r.kind === "clone" ? [hostOf(r.repo)] : []))}
+          host={newBotHost(repos)}
           merges={merges}
           onFlip={() => {
             haptics.select();

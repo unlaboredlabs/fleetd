@@ -6,7 +6,7 @@
 // hubs a line beside the title says which hub it adds to, and picks another: the dialog stays as it is, in place, and
 // what it lists is that hub's (NewBot, ProjectsHost.tsx, puts it in that hub's scope).
 
-import { hostNames, hostOf, repoText } from "../../../shared/gitHost";
+import { hostOf, repoText } from "../../../shared/gitHost";
 import { Dialog as D } from "radix-ui";
 import { CloudDownload, Folder, Plus, X } from "lucide-react";
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
@@ -18,7 +18,7 @@ import { HubScope, useCloudTeam, useData, useDataLayer, useHub, useHubs, useTool
 import { projectKey } from "../../src/data/store";
 import { useHubRole } from "../admin/role";
 import { useBotLocked } from "../settings/botAdmin";
-import { newBotMerges, NEW_BOT_MERGES_SWITCH, newBotMergesWhat } from "../settings/whoMergesModel";
+import { newBotHost, newBotMerges, NEW_BOT_MERGES_SWITCH, newBotMergesWhat } from "../settings/whoMergesModel";
 import { navigate } from "../shell/navigation";
 import { onWeb } from "../../src/web";
 import { HubText } from "./HubText";
@@ -280,7 +280,7 @@ function Form({ ui, d, field }: { ui: AddUi; d: Discovery | null; field: RefObje
         ) : null}
       </div>
       <div className={s.foot}>
-        <WhoMergesLine host={hostNames(ui.repos.flatMap((r) => r.kind === "clone" ? [hostOf(r.repo)] : []))} merges={ui.merges ?? "people"} />
+        <WhoMergesLine host={newBotHost(ui.repos)} merges={ui.merges ?? "people"} />
         {nothing ? (
           <div role="alert" className={s.refused} data-nothing-runs="">
             <Text size="sm" tone="warning">
@@ -398,7 +398,7 @@ function AddRepo({
     addRepo(
       r.kind === "clone"
         ? { kind: "clone", repo: r.repo }
-        : { kind: "folder", path: r.path.replace(/(.)\/+$/u, "$1"), ...(r.machineId === undefined ? {} : { machineId: r.machineId }) },
+        : { ...r, path: r.path.replace(/(.)\/+$/u, "$1") },
     );
   };
   const onKey = (e: KeyboardEvent<HTMLInputElement>) => {

@@ -4,6 +4,8 @@ import { prOfUrl } from "./activity/model";
 import { prLinks } from "./chat/format";
 import { prOf } from "./checklist/model";
 import { repoName } from "./factory/model";
+import { discovery, repoSuggestions } from "./projects/discovery";
+import { newBotHost, newBotMerges, newBotMergesWhat } from "./settings/whoMergesModel";
 import { typedRepo } from "./projects/create";
 import { linkUrl } from "./projects/source";
 import { reviewsWord } from "./prs/words";
@@ -39,6 +41,18 @@ for (const [name, repo, web] of [
     expect(repoName(name === "GitHub" ? "github.com/acme/shop" : repo)).toBe(name === "GitHub" ? repo : `acme/shop on ${name}`);
   });
 
+  test(`New Bot keeps ${name} for a checkout selected from the machine list`, () => {
+    const remote = name === "GitHub" ? "github.com/acme/shop" : repo;
+    const d = discovery({
+      machines: [{ machineId: "devbox", online: true, repos: [{ name: "shop", path: "/work/shop", remote }] }],
+      github: { owners: [], repos: [] },
+    }, (id) => id);
+    const picks = repoSuggestions("shop", d, undefined, [], 6);
+    expect(picks).toMatchObject([{ kind: "folder", path: "/work/shop", machineId: "devbox", repo }]);
+    expect(newBotMergesWhat(newBotHost(picks))).toContain(`you merge them on ${name}.`);
+    expect(newBotMerges(newBotHost(picks)).people).toContain(`on ${name} once`);
+  });
+
   test(`${name} only groups simultaneous CI reads when it can test a batch`, () => {
     const changes = [41, 42].map((prNumber) => ({
       projectRef: project, repo, prNumber, prUrl: `${web}/pull/${prNumber}`, branch: "topic", state: "ci" as const,
@@ -47,3 +61,9 @@ for (const [name, repo, web] of [
     expect(movingNow(changes, []).map((m) => m.moving.prs.length)).toEqual(name === "GitHub" ? [2] : [1, 1]);
   });
 }
+
+test("New Bot makes no host claim for a folder without a remote", () => {
+  const host = newBotHost([{ kind: "folder", path: "/work/shop" }]);
+  expect(newBotMergesWhat(host)).toContain("Off, you merge them.");
+  expect(newBotMerges(host).people).toContain("You merge its pull requests once");
+});

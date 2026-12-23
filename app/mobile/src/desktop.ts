@@ -210,7 +210,7 @@ export {
   watcherInput,
   watchLine,
 } from "../../desktop/src/renderer/screens/automations/watchModel";
-export { linesOf, mergesOf, newBotMerges, NEW_BOT_MERGES_SWITCH, newBotMergesWhat, RULES_WORDS, rulesText, WHO_MERGES, whoMergesWords } from "../../desktop/src/renderer/screens/settings/whoMergesModel";
+export { linesOf, mergesOf, newBotHost, newBotMerges, NEW_BOT_MERGES_SWITCH, newBotMergesWhat, RULES_WORDS, rulesText, WHO_MERGES, whoMergesWords } from "../../desktop/src/renderer/screens/settings/whoMergesModel";
 export { MERGE_MODE_WORDS, MERGE_MODES, mergeLimits, mergeModeOf, sharedText, upToDateText } from "../../desktop/src/renderer/screens/settings/mergeModeModel";
 export { cardLabel, cardOptions, NO_CARD, PAYMENTS_HELP, purchaseLine, purchaseState } from "../../desktop/src/renderer/screens/projects/payments";
 export { addPage as addApprovedPage, FIRST_PAGE as APPROVED_FIRST_PAGE, fold as foldApproved, hasMore as moreApproved, PAGE as APPROVED_PAGE, SHOWN as APPROVED_SHOWN, showAllWord, timesWord, type LogRow as ApprovedRow, type Pages as ApprovedPages } from "../../desktop/src/renderer/screens/settings/approvedLog";
