@@ -272,6 +272,10 @@ export const waitWords = (span: Span): string | undefined => {
  */
 export const listedMs = (span: Span, asOfMs: number): number => (span.endMs ?? Math.max(asOfMs, span.startMs)) - span.startMs;
 
+/** A tool call's own time when it is less than the whole call: the rest overlapped other steps, which count it instead. */
+export const ownMs = (span: Span): number | undefined =>
+  span.cat === "tools" && span.exclMs !== undefined && span.endMs !== undefined && span.exclMs < span.endMs - span.startMs ? span.exclMs : undefined;
+
 /** Whether the title is machine text (a command, path or check name) and so set in mono. */
 export const titleIsMachineText = (span: Span): boolean =>
   span.extra?.check !== undefined || (span.label !== undefined && span.label !== "");

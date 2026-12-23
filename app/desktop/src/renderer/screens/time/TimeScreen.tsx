@@ -369,6 +369,7 @@ export function TimeScreen(props: TimeScreenProps) {
         answer={linkedList.answer}
         names={names}
         nowMs={nowMs}
+        own={linked?.rule === undefined}
         asOfMs={linkedList.answer?.ok === true ? openSpansTo(query, linkedList.readMs, nowMs) : undefined}
         onClose={() => setLinked(undefined)}
         onSpan={(x) => {

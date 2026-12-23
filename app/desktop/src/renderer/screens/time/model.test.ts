@@ -11,7 +11,7 @@ const span = (id: number, kind: SpanKind, startMs: number, endMs: number, exclMs
 
 const bars = (spans: Span[], part: TimePart) => {
   const m = buildModel(spans, undefined, undefined, NO_NAMES, 60_000);
-  const lit = barsFor(m, spans.filter((s) => partKinds(part).includes(s.kind)).map((s) => s.id), true);
+  const lit = barsFor(m, spans.filter((s) => partKinds(part).includes(s.kind)).map((s) => s.id));
   return [...m.itemSpan].flatMap((i, at) => (lit.has(spans[i]?.id ?? -1) ? [[spans[i]?.id, m.itemStart[at], m.itemEnd[at]]] : []));
 };
 
@@ -23,7 +23,7 @@ it("keeps what a command ran alone when another overlapped it", () => {
   const m = buildModel(spans, undefined, undefined, NO_NAMES, 60_000);
   expect(m.rows[0]?.agentMs).toBe(60_000);
   // A finding about the second command still lights the overlap it ran in.
-  expect([...barsFor(m, [2])]).toEqual([3]);
+  expect([...barsFor(m, [2], false)]).toEqual([3]);
 });
 
 it("draws each stretch a command ran alone between overlaps, its own time counted once", () => {

@@ -2,7 +2,7 @@
 // row links to, one per line.
 import { Button, Sheet, Text, Truncate, VirtualList, cx, humanizeKey } from "../../ui";
 import type { Answer } from "./data";
-import { clockMs, dayMs, inexact, laneName, listedMs, markedDur, spanTitle, stampMs, waitWords, type Names } from "./format";
+import { clockMs, dayMs, fmtDur, inexact, laneName, listedMs, markedDur, ownMs, spanTitle, stampMs, waitWords, type Names } from "./format";
 import type { Span, ThreadWindowOutput } from "./types";
 import s from "./Time.module.css";
 
@@ -93,16 +93,19 @@ export interface LinkedSheetProps {
   readonly nowMs: number;
   /** What the listed open spans run to, as the hub counted them (data.ts `openSpansTo`); the screen's minute if unknown. */
   readonly asOfMs?: number | undefined;
+  /** The list is a part's: each step shows the time that part counts, not the whole call where others overlapped it. */
+  readonly own?: boolean | undefined;
   readonly onClose: () => void;
   readonly onSpan: (span: Span) => void;
 }
 
-export function LinkedSheet({ title, answer, names, nowMs, asOfMs, onClose, onSpan }: LinkedSheetProps) {
+export function LinkedSheet({ title, answer, names, nowMs, asOfMs, own, onClose, onSpan }: LinkedSheetProps) {
   const spans = answer?.ok === true ? answer.value : [];
   const asOf = asOfMs ?? nowMs;
   // A list over days needs the day beside each time; within one day the clock alone reads faster.
   const days = spans.length > 0 && dayMs(spans[0]?.startMs ?? 0) !== dayMs(spans.at(-1)?.startMs ?? 0);
   const when = (ms: number) => (days ? stampMs(ms) : clockMs(ms));
+  const counted = (x: Span) => (own === true ? ownMs(x) : undefined);
   return (
     <Sheet open={title !== undefined} onOpenChange={(o) => !o && onClose()} title={title ?? ""}>
       {answer === undefined ? (
@@ -121,9 +124,10 @@ export function LinkedSheet({ title, answer, names, nowMs, asOfMs, onClose, onSp
             <VirtualList
               items={spans}
               getKey={(x) => x.id}
-              estimateSize={(x) => (waitWords(x) === undefined ? 28 : 48)}
+              estimateSize={(x) => (waitWords(x) === undefined && counted(x) === undefined ? 28 : 48)}
               renderItem={(x) => {
                 const waited = waitWords(x);
+                const part = counted(x);
                 const mark = inexact(x, names, false)?.mark;
                 const clickable = x.extra?.url !== undefined || (x.itemId !== undefined && x.threadId !== undefined);
                 return (
@@ -132,7 +136,7 @@ export function LinkedSheet({ title, answer, names, nowMs, asOfMs, onClose, onSp
                       {when(x.startMs)}
                     </Text>
                     <Text size="xs" mono tabular>
-                      {markedDur(listedMs(x, asOf), mark)}
+                      {part === undefined ? markedDur(listedMs(x, asOf), mark) : fmtDur(part)}
                     </Text>
                     <Text size="xs" tone={x.status === "failed" ? "danger" : "quiet"}>
                       {x.exitCode !== undefined ? `exit ${x.exitCode}` : ""}
@@ -148,6 +152,11 @@ export function LinkedSheet({ title, answer, names, nowMs, asOfMs, onClose, onSp
                       <Text size="xs" tone="quiet" className={cx(s.linkedWhy)}>
                         {waited}
                         {x.endMs === undefined ? " · still waiting" : ""}
+                      </Text>
+                    )}
+                    {part === undefined ? null : (
+                      <Text size="xs" tone="quiet" className={cx(s.linkedWhy)}>
+                        {`of ${fmtDur(listedMs(x, asOf))}: the rest overlapped other steps, which count it`}
                       </Text>
                     )}
                   </button>

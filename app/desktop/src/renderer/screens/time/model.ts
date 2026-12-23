@@ -596,10 +596,10 @@ export const barLabel = (bar: Bar): string => {
 };
 
 /**
- * The bars that show these spans: what a highlight lights, and so what its list lists. `own` leaves out a call that ran
- * wholly alongside others: its time is its group's, so a part counts none of it.
+ * The bars that show these spans: what a highlight lights, and so what its list lists. A call that ran wholly
+ * alongside others is left out, as its time is its group's; with `own` off it lights that group, as a finding's does.
  */
-export const barsFor = (m: Model, ids: Iterable<number>, own = false): Set<number> => {
+export const barsFor = (m: Model, ids: Iterable<number>, own = true): Set<number> => {
   const out = new Set<number>();
   for (const id of ids) {
     const bar = m.barOf.get(id);
