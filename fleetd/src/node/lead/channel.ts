@@ -1,5 +1,6 @@
 // A node.sock call answered: one `lead_call` line (or `browser_call`, `hold`, `agent_tools`) in, one result line back, from a process on
-// this machine or a box's channel (`leadChannel`), sent on over whichever link to the hub is up (`LeadRelay`). Box side
+// this machine or a box's channel (`leadChannel`), sent on over whichever link to the hub is up (`LeadRelay`). A session
+// its launch keeps to a few tools (a review's screen check) is offered and answered only those here (`keptOut`). Box side
 // (docs/CONTRIBUTING.md "The package"): the socket itself and the kernel's word on who called are ./index.ts and
 // ./peer.ts, so a service with no node answers a box's node.sock calls with it too.
 import { Duplex } from "node:stream";
@@ -7,7 +8,7 @@ import type { Masker } from "../mask.ts";
 import { isCallId, LEAD_CALL_ONCE } from "../../shared/lead_once.ts";
 import { HUB_CAP_TASK_PLACEMENT, HUB_CAP_TASK_SIZE, type NodeFrame } from "../../shared/node_link.ts";
 import { headUtf16 } from "../text.ts";
-import { BUILT_IN, snapshotHash } from "../../cli/agent_mcp/tools.ts";
+import { BUILT_IN, SERVER_NAME, snapshotHash, type Snapshot } from "../../cli/agent_mcp/tools.ts";
 
 export type PeerSession = { kind: "session"; session: string } | { kind: "detached"; session: string } | { kind: "outside" };
 
@@ -166,12 +167,42 @@ export function attribute(frame: LeadCallFrame, peer: PeerSession | undefined): 
 
 const isResult = (v: LeadCallFrame | LeadResultFrame): v is LeadResultFrame => !("call" in v);
 
-let builtInHash: string | undefined;
+/** The calls a fleetd tool makes besides its own: job_run's key to seal a file to, a monitor's wake. */
+const TOOL_OF_OP: Record<string, string> = { job_key: "job_run", monitor_wake: "monitor" };
+/** Whether `only`, a session's kept list as its launch gave it (`mcp__fleetd__report`; `mcp__fleetd` is every tool),
+ * has the fleetd tool `name`. */
+const listed = (only: readonly string[], name: string) => only.includes(`mcp__${SERVER_NAME}`) || only.includes(`mcp__${SERVER_NAME}__${name}`);
+
+/** Why a session kept to `only` can't make the call `op`: it is a fleetd tool's call, a lead's or an agent's, and no
+ * tool on the list makes it. undefined for a session kept to nothing, and for a call no tool makes (a connection's
+ * relay, a phone's step), which is nobody's to list. Read from the session's record, so a settings file in its folder
+ * that lets the harness call a tool without asking gets it no further than this. */
+export function keptOut(only: readonly string[] | undefined, op: string): McpToolError | undefined {
+  if (!only) return;
+  const alias = TOOL_OF_OP[op];
+  const tools = alias ? [alias] : BUILT_IN.tools.filter((t) => t.op === op).map((t) => t.name);
+  if (tools.length === 0 || tools.some((name) => listed(only, name))) return;
+  return {
+    code: "forbidden",
+    message: `fleetd policy: ${tools[0]} is not one of the tools this session may use`,
+    fix: "do without it, with the tools you were given, and say so in your result",
+  };
+}
+
+const hashes = new Map<string, { hash: string; snapshot: Snapshot }>();
 /** `agent_tools`: the tools this build's agent-mcp serves, for a running one started from an older build to serve
- * instead (cli/agent_mcp/index.ts `serve`); only their hash when `have` is it already. */
-export function agentTools(have: unknown): Record<string, unknown> {
-  builtInHash ??= snapshotHash(BUILT_IN);
-  return have === builtInHash ? { t: "agent_tools", hash: builtInHash } : { t: "agent_tools", hash: builtInHash, snapshot: BUILT_IN };
+ * instead (cli/agent_mcp/index.ts `serve`); only their hash when `have` is it already. A session kept to `only` is
+ * given the ones on its list and no other, so its server neither lists nor runs the rest. */
+export function agentTools(have: unknown, only?: readonly string[]): Record<string, unknown> {
+  const key = only ? JSON.stringify(only) : "";
+  let served = hashes.get(key);
+  if (!served) {
+    const snapshot = only ? { ...BUILT_IN, tools: BUILT_IN.tools.filter((t) => listed(only, t.name)) } : BUILT_IN;
+    // A handful of lists at most: the unkept one, a screen check's, a memory refresh's.
+    if (hashes.size >= 32) hashes.clear();
+    hashes.set(key, (served = { hash: snapshotHash(snapshot), snapshot }));
+  }
+  return have === served.hash ? { t: "agent_tools", hash: served.hash } : { t: "agent_tools", hash: served.hash, snapshot: served.snapshot };
 }
 
 export type LeadSocketHooks = {
@@ -180,6 +211,10 @@ export type LeadSocketHooks = {
   identify: (pid: number) => PeerSession;
   /** The masker for a session's calls; throws why there is none. */
   maskFor: (session: string) => Masker;
+  /** The tools a session's launch keeps it to, from its own record (`SessionLaunch.allowedOnly` and `allowedTools`):
+   * undefined for a session kept to nothing. Without it no session here is kept. A service whose record is a query
+   * away answers with a promise. */
+  only?: (session: string) => readonly string[] | undefined | Promise<readonly string[] | undefined>;
   /** Answers a `browser_call` (node/browser's); without it, browser calls are refused. */
   browser?: (session: string, frame: Record<string, unknown>) => Promise<Record<string, unknown>>;
   /** Answers a session's `fleetd mac` step (node/mac_tool's, through node.area("local")): `{ result }` or `{ error }`.
@@ -197,7 +232,13 @@ export async function answerLine(line: string, caller: Caller, hooks: LeadSocket
     return bad(`not a lead_call frame: ${(error as Error).message}`);
   }
   const peer = () => identify(caller, hooks.identify);
-  if (frame.t === "agent_tools") return agentTools(frame.have);
+  /** What the session a call comes from is kept to. */
+  const kept = async (session: string | undefined) => (session === undefined ? undefined : hooks.only?.(session));
+  if (frame.t === "agent_tools") {
+    // A process a kept session left running is shown no more than the session is.
+    const who = hooks.only ? peer() : undefined;
+    return agentTools(frame.have, who && who.kind !== "outside" ? await kept(who.session) : undefined);
+  }
   if (frame.t === "hold") {
     const who = peer();
     if (who?.kind !== "outside") return bad("only a person's shell holds the node's agents, never a session");
@@ -209,8 +250,11 @@ export async function answerLine(line: string, caller: Caller, hooks: LeadSocket
     if (!hooks.browser)
       return { t: "browser_result", id: frame.id, error: { code: "invalid", message: "this machine runs no browser sessions", fix: "do without a browser and say so in your result" } };
     const who = peer();
-    if (who?.kind === "session" && (frame.threadId === undefined || frame.threadId === who.session))
+    if (who?.kind === "session" && (frame.threadId === undefined || frame.threadId === who.session)) {
+      const out = keptOut(await kept(who.session), String((frame.call as { op?: unknown } | undefined)?.op));
+      if (out) return { t: "browser_result", id: frame.id, error: out };
       return { t: "browser_result", ...(await hooks.browser(who.session, frame)) };
+    }
     return refuse("a browser session belongs to an agent's session, and this call comes from none", "use the browser tools of a fleetd agent");
   }
   if (frame.t !== "lead_call") return bad('not a lead_call frame: expected t: "lead_call", "browser_call", "hold" or "agent_tools"');
@@ -263,6 +307,8 @@ export async function answerLine(line: string, caller: Caller, hooks: LeadSocket
   const attributed = attribute(call, peer());
   if (isResult(attributed)) return reply(attributed);
   if (attributed.threadId === undefined) return reply(await hooks.relay.call(attributed));
+  const out = keptOut(await kept(attributed.threadId), op);
+  if (out) return reply(errorFrame(call.id, out));
   // The step names the box's session, as the Mac checks its envelope against: never another's.
   if (boxMac) return reply(await hooks.relay.call(op === "mac_send" ? { ...attributed, call: { ...attributed.call, threadId: attributed.threadId } } : attributed, MAC_WAIT_MS));
   // No masker, no call: a session's call goes out masked or not at all.
