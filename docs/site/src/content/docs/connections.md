@@ -12,7 +12,7 @@ pick bots under **Bots** in its row's menu.
 
 ## Connect Google {#google}
 
-One account's Gmail, Calendar, Drive, Docs and Sheets. See [Google](/docs/google).
+Gmail, Calendar, Drive, Docs and Sheets, for one account or [several](/docs/google#accounts). See [Google](/docs/google).
 
 ## Connect Paper {#paper}
 

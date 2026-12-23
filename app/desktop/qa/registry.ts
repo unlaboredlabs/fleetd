@@ -102,6 +102,8 @@ export const fixtures = [
   "showcase-factory",
   // A PR reviewed as one verdict, for the PR page and the chat card (fixtures/reviews).
   "reviews-council",
+  // Connections with two Google accounts, a row each (fixtures/connections).
+  "connections-google-two",
 ] as const;
 export type FixtureName = (typeof fixtures)[number];
 
@@ -308,6 +310,7 @@ export const screens: readonly Screen[] = [
       await expect(page.getByRole("combobox", { name: "Workspace" })).toBeFocused();
     },
   },
+  { id: "connections", route: "#/connections", fixtures: ["connections-google-two"] },
   { id: "settings.hub.denied", route: "#/settings/hub/people", fixtures: ["admin-member", "cloud-people-member"] },
 ];
 
