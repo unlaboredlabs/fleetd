@@ -1,5 +1,6 @@
 // How a bot's PRs merge, as Settings › Bot shows it (MergeMode.tsx) next to Who merges: its two picks and their words.
 // Pure: the phone app takes it too (app/mobile/src/desktop.ts).
+import { hostOf, type HostFacts } from "../../../shared/gitHost";
 import type { MergeMode, MergeShared, ProjectSummary } from "../../../shared/contracts";
 
 export const MERGE_MODES: readonly { readonly value: MergeMode; readonly label: string }[] = [
@@ -17,13 +18,19 @@ const names = (bots: readonly string[]): string => (bots.length <= 1 ? (bots[0] 
 export const sharedText = (shared: MergeShared): string =>
   `Shared with ${names(shared.bots)} (same repo): a change here changes it there too.`;
 
-/** The fix after the up-to-date line where fleetd can't turn it off, and where the person can't. */
-export const OFF_ON_GITHUB = 'An admin of the repo turns off "Require branches to be up to date" on GitHub.';
+/** A mixed bot keeps the mode picker for its batch-capable repos. */
+export function mergeLimits(hosts: readonly HostFacts[]) {
+  const serial = hosts.filter((host) => !host.can.batches);
+  return {
+    serialOnly: hosts.length > 0 && serial.length === hosts.length,
+    line: serial.map((host) => `${host.name} has no way to test PRs together, so they merge one by one.`).join(" "),
+  };
+}
 export const ASK_ADMIN = "Ask a workspace admin to turn it off.";
 
 /** The line under How it merges for an up-to-date rule: what it means, then the fix unless an admin has Turn off. */
-export const upToDateText = (rule: { line: string; canTurnOff: boolean }, admin: boolean): string =>
-  !rule.canTurnOff ? (rule.line.includes("organization") ? rule.line : `${rule.line} ${OFF_ON_GITHUB}`) : admin ? rule.line : `${rule.line} ${ASK_ADMIN}`;
+export const upToDateText = (rule: { repo?: string; line: string; canTurnOff: boolean }, admin: boolean): string =>
+  !rule.canTurnOff ? (rule.line.includes("organization") ? rule.line : `${rule.line} An admin of the repo turns off "Require branches to be up to date" on ${hostOf(rule.repo ?? "").name}.`) : admin ? rule.line : `${rule.line} ${ASK_ADMIN}`;
 
 /** What each pick means, in the words both apps' explanations use. */
 export const MERGE_MODE_WORDS: Readonly<Record<MergeMode, string>> = {

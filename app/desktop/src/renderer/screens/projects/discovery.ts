@@ -1,7 +1,12 @@
 // The hub's answers turned into what New bot lists and says. Pure, so its behaviour is pinned by tests.
 
-import type { CloneProgressData, ProjectDiscoverOutput, ProjectProblem } from "./contracts";
+import { hostOf, pathOf, repoOfKey, repoText } from "../../../shared/gitHost";
+import type { CloneProgressData, HostAppReposOutput, ProjectDiscoverOutput, ProjectProblem } from "./contracts";
+import type { RepoDraft } from "./create";
 import { addSource, tilde } from "./source";
+
+/** What the workspace's app on GitCafe or Origin reaches there (host_app_repos). */
+export type HostRepos = Pick<HostAppReposOutput, "repos" | "refused" | "problem">;
 
 export interface ProjectKey {
   readonly machineId: string;
@@ -18,7 +23,7 @@ export interface Worker {
   readonly projectsRoot?: string;
 }
 
-export type FoundKind = { readonly kind: "checkout"; readonly machineId: string; readonly path: string } | { readonly kind: "github" };
+export type FoundKind = { readonly kind: "checkout"; readonly machineId: string; readonly path: string; readonly repo?: string } | { readonly kind: "github" };
 
 export interface Found {
   /** The folder's name for a checkout, "owner/repo" for GitHub. */
@@ -46,6 +51,8 @@ export interface Discovery {
   /** Where `gh repo list` ran, said plainly ("the hub", "devbox"); absent when gh is logged in nowhere. */
   readonly ghOn?: string;
   readonly problems: ReadonlyArray<Problem>;
+  /** Repos on GitCafe or Origin that can't be added from there (a mirror of a GitHub repo), with the hub's why. */
+  readonly refused?: HostRepos["refused"];
 }
 
 /** A reason as a sentence, as onboarding's: this module is the phone's too, whose bundle has no onboarding folder. */
@@ -58,10 +65,10 @@ const problem = (p: ProjectProblem): Problem => (p.fix?.trim() ? { message: sent
 export const projectHome = (m: { readonly agentsMac?: boolean } | undefined): boolean => m?.agentsMac !== true;
 
 /**
- * Each machine's checkouts, then GitHub. Machine ids read as names. `home` leaves out the machines a project can't live
- * on (projectHome): neither offered as a place for it nor listed as a source of checkouts.
- */
-/**
+ * Each machine's checkouts, then GitHub, then the hosts the workspace has an app on (`hosts`). Machine ids read as
+ * names. `home` leaves out the machines a project can't live on (projectHome): neither offered as a place for it nor
+ * listed as a source of checkouts.
+ *
  * `live`: whether a machine is online now, as the app's own machine status has it (undefined: not known). It wins over
  * the read's, which can be older: after a workspace restart the read lands before the machines have relinked, and a
  * machine it saw offline then is back a moment later.
@@ -71,6 +78,7 @@ export const discovery = (
   name: (machineId: string) => string,
   home: (machineId: string) => boolean = () => true,
   live: (machineId: string) => boolean | undefined = () => undefined,
+  hosts: ReadonlyArray<HostRepos> = [],
 ): Discovery => {
   const workers: Array<Worker> = [];
   const found: Array<Found> = [];
@@ -81,10 +89,11 @@ export const discovery = (
     // What the read said of a machine it saw offline is stale once it's back.
     if (m.problem && !(online && !m.online)) problems.push(problem(m.problem));
     for (const r of m.repos) {
+      const repo = r.repo ?? (r.remote && repoOfKey(r.remote));
       found.push({
         name: r.name,
-        source: { kind: "checkout", machineId: m.machineId, path: r.path },
-        detail: r.repo ?? r.remote ?? "no remote",
+        source: { kind: "checkout", machineId: m.machineId, path: r.path, ...(repo ? { repo } : {}) },
+        detail: repo ? repoText(repo) : r.remote ?? "no remote",
         private: false,
         ...(r.projectId ? { project: { machineId: m.machineId, projectId: r.projectId } } : {}),
       });
@@ -107,9 +116,19 @@ export const discovery = (
     const detail = first && !project ? `checked out on ${name(first.machineId)}` : (c.description ?? "");
     found.push({ name: c.repo, source: { kind: "github" }, detail, private: c.private, ...(project ? { project } : {}) });
   }
+  for (const { repo, private: hidden } of hosts.flatMap((h) => h.repos)) {
+    const checkouts = out.machines.flatMap((m) => (home(m.machineId) ? m.repos.filter((r) => r.repo === repo).map((r) => ({ machineId: m.machineId, projectId: r.projectId })) : []));
+    const held = checkouts.find((k) => k.projectId !== undefined);
+    const project = held?.projectId === undefined ? undefined : { machineId: held.machineId, projectId: held.projectId };
+    const first = checkouts[0];
+    const detail = first && !project ? `checked out on ${name(first.machineId)}` : `from ${hostOf(repo).name}`;
+    found.push({ name: repo, source: { kind: "github" }, detail, private: hidden, ...(project ? { project } : {}) });
+  }
+  for (const h of hosts) if (h.problem !== undefined) problems.push({ message: sentence(h.problem) });
+  const refused = hosts.flatMap((h) => h.refused);
   const ghOn = gh.ghOn === undefined ? undefined : gh.ghOn === "hub" ? "the workspace" : name(gh.ghOn);
   const best = out.best !== undefined && home(out.best) ? out.best : undefined;
-  return { workers, found, problems, ...(best ? { best } : {}), ...(ghOn ? { ghOn } : {}) };
+  return { workers, found, problems, ...(best ? { best } : {}), ...(ghOn ? { ghOn } : {}), ...(refused.length > 0 ? { refused } : {}) };
 };
 
 /** The machine a clone or a typed path goes to: the one picked, else the hub's suggestion, else the first online. */
@@ -133,7 +152,12 @@ export const score = (query: string, text: string): number | null => {
 };
 
 /** A repo New bot can add: a GitHub repo to clone, or a folder already on a machine. */
-export type RepoPick = ({ readonly kind: "clone"; readonly repo: string } | { readonly kind: "folder"; readonly path: string; readonly machineId?: string }) & { readonly detail?: string };
+export type RepoPick = RepoDraft & { readonly detail?: string };
+
+export const pickLabel = (pick: RepoPick) => {
+  if (pick.kind === "folder") return pick.path.split("/").pop() ?? pick.path;
+  return pick.detail === `from ${hostOf(pick.repo).name}` ? pathOf(pick.repo) : repoText(pick.repo);
+};
 
 const pickKey = (r: RepoPick): string => (r.kind === "clone" ? `gh:${r.repo.toLowerCase()}` : `dir:${r.path.replace(/(.)\/+$/u, "$1")}`);
 
@@ -146,7 +170,7 @@ export const repoSuggestions = (text: string, d: Discovery | null, machineId: st
   const t = text.trim();
   const out: Array<RepoPick> = [];
   const src = addSource(t);
-  if (src?.kind === "github") out.push({ kind: "clone", repo: src.repo, detail: "from GitHub" });
+  if (src?.kind === "github") out.push({ kind: "clone", repo: src.repo, detail: `from ${hostOf(src.repo).name}` });
   else if (src?.kind === "path") out.push({ kind: "folder", path: src.path });
   if (src?.kind !== "path") {
     const found = (d?.found ?? []).filter(
@@ -159,7 +183,7 @@ export const repoSuggestions = (text: string, d: Discovery | null, machineId: st
     for (const [, f] of scored) {
       const r: RepoPick =
         f.source.kind === "checkout"
-          ? { kind: "folder", path: f.source.path, machineId: f.source.machineId, detail: tilde(f.source.path) }
+          ? { ...f.source, kind: "folder", detail: tilde(f.source.path) }
           : { kind: "clone", repo: f.name, ...(f.detail === "" ? {} : { detail: f.detail }) };
       if (!out.some((x) => pickKey(x) === pickKey(r))) out.push(r);
     }
@@ -167,10 +191,32 @@ export const repoSuggestions = (text: string, d: Discovery | null, machineId: st
   return out.filter((r) => !taken.includes(pickKey(r))).slice(0, max);
 };
 
-export const repoSearch = (text: string, discovery: Discovery | null, taken: readonly string[]) => {
-  const list = repoSuggestions(text, discovery, undefined, taken, 6);
+/** The repo on GitCafe or Origin that was typed whole, or is the only match, when it can't be added from there. */
+const refusedOf = (text: string, d: Discovery | null, others: boolean): HostRepos["refused"][number] | undefined => {
+  const t = text.trim().toLowerCase();
+  if (t === "") return undefined;
+  const src = addSource(text);
+  const typed = src?.kind === "github" ? src.repo.toLowerCase() : t;
+  const refused = d?.refused ?? [];
+  return refused.find((r) => typed === r.repo.toLowerCase() || t === pathOf(r.repo).toLowerCase()) ?? (others ? undefined : refused.find((r) => r.repo.toLowerCase().includes(t)));
+};
+
+const refusal = (no: HostRepos["refused"][number]): string => `${repoText(no.repo)}: ${no.why}`;
+
+/** Why one of `repos` can't be added from its host (a mirror of a GitHub repo), asked before a bot is made for them. */
+export const refusedRepo = (repos: ReadonlyArray<RepoDraft>, d: Discovery | null): string | undefined => {
+  const no = d?.refused?.find((r) => repos.some((x) => x.kind === "clone" && x.repo.toLowerCase() === r.repo.toLowerCase()));
+  return no && refusal(no);
+};
+
+/** `refused`: why a repo that matches isn't offered, for the line under the list. */
+export const repoSearch = (text: string, discovery: Discovery | null, taken: readonly string[], max = 6) => {
+  const all = repoSuggestions(text, discovery, undefined, taken, max);
+  const no = refusedOf(text, discovery, all.length > 0);
+  const list = no === undefined ? all : all.filter((r) => r.kind !== "clone" || r.repo.toLowerCase() !== no.repo.toLowerCase());
+  if (no !== undefined) return { list, empty: undefined, refused: refusal(no) };
   const empty = list.length || discovery === null || discovery.problems.length ? undefined : text.trim() ? "No matching repos." : "No repos available.";
-  return { list, empty };
+  return { list, empty, refused: undefined };
 };
 
 export type Step = "clone" | "inspect" | "register";

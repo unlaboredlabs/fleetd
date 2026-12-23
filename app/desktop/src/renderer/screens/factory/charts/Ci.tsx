@@ -3,6 +3,7 @@
 // day's median (the hub's, over every PR, not just the listed ones) joins into a line, so a CI change shows as a step,
 // and the period's median is the quiet rule labelled at the right. Under it, the slowest jobs, each with its median, p90 and the period before's median. The pointer only
 // has to be nearest a dot, and the arrow keys walk the dots in time order.
+import { hostOf } from "../../../../shared/gitHost";
 import { memo, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import type { CiJob, CiTile, MetricsDay, MetricsMerge, RepoCoverage } from "../../../../shared/contracts";
 import { Segmented, Text, Truncate, cx } from "../../../ui";
@@ -100,7 +101,10 @@ export const CiChart = memo(function CiChart({ merges, days: dayList, tile, jobs
     if (by === "wall" && p.runnerMs !== undefined) lines.push({ text: `${fmtMs(p.runnerMs)} runner time`, tone: "quiet" });
     if (by === "runner" && p.ciWallMs !== undefined) lines.push({ text: `${fmtMs(p.ciWallMs)} wall time`, tone: "quiet" });
     if (p.slowestJob !== undefined) lines.push({ text: `Slowest job: ${p.slowestJob.name}, ${fmtMs(p.slowestJob.ms)}`, tone: "quiet" });
-    if (p.waitMs !== undefined && p.waitMs >= 60_000) lines.push({ text: `Waited ${fmtMs(p.waitMs)} for a GitHub machine to run it`, tone: "warning" });
+    if (p.waitMs !== undefined && p.waitMs >= 60_000) {
+      const host = hostOf(m.repo);
+      lines.push({ text: `Waited ${fmtMs(p.waitMs)} for ${host.id === "origin" ? "an" : "a"} ${host.name} machine to run it`, tone: "warning" });
+    }
     if (p.ciRuns > 1) lines.push({ text: `${plural(p.ciRuns, "CI run")}${p.redRuns > 0 ? `, ${p.redRuns} red` : ""}`, tone: p.redRuns > 0 ? "warning" : "quiet" });
     if (p.flaky > 0) lines.push({ text: plural(p.flaky, "flaky re-run"), tone: "warning" });
     onHover({

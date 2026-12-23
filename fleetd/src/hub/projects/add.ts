@@ -45,7 +45,7 @@ import {
   problem,
   problemError,
   projectAt,
-  readGithub,
+  readRepo,
   repoClone,
   repoOf,
   repoScan,
@@ -246,10 +246,10 @@ export async function add(hub: Hub, caller: Caller, input: ProjectAddInput, end?
     };
   }
   const repo = repoOf(input.url as string);
-  // Before cloning: does gh see it, and is the destination free?
-  const github = await readGithub(hub, repo, undefined);
+  // Before cloning: does its host show it, and is the destination free?
+  const seen = await readRepo(hub, repo, undefined);
   const target = await cloneTarget(hub, m, repo, input.dest);
-  if (dryRun) return dry(m, target.path, github, target);
+  if (dryRun) return dry(m, target.path, seen, target);
   if (target.exists) {
     if (target.sameRemote && input.useExisting === true) {
       const facts = await checkout(hub, m, target.path);
@@ -471,7 +471,7 @@ export async function cloneAndRegister(
   progress("inspecting", undefined, undefined);
   let inspect: ProjectInspect;
   try {
-    inspect = await readGithub(hub, repo, facts);
+    inspect = await readRepo(hub, repo, facts);
   } catch {
     inspect = build(repo, noAnswers(), facts, [], true);
   }

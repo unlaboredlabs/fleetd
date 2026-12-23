@@ -2,6 +2,7 @@
 // it was told, its final report, the files it changed (each opening its diff, from its PR), its commits, its screens'
 // recordings and its step log, read-only. Where an agent's chip, link or History row lands once it has finished, so
 // the record of what it did stays after it ends. Nothing to steer or stop.
+import { hostOf } from "../../../shared/gitHost";
 import { ChevronRight } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { DiffLine, Task, TaskFile, TaskResult, WorkStep } from "../../../shared/contracts";
@@ -307,7 +308,7 @@ function FileDiff({ repo, number, path }: { repo: string; number: number; path: 
   if (out.noDiff === true || out.lines.length === 0) {
     return (
       <Text size="xs" tone="quiet" className={f.diffNote}>
-        GitHub shows no diff for this file.
+        {hostOf(repo).name} shows no diff for this file.
       </Text>
     );
   }

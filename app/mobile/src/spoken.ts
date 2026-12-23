@@ -3,7 +3,7 @@
 // blocks, which a finger taps inside it, are actions too. Pure, so it is unit-tested.
 import { rowKeyOf, type Arrival } from "./arrivals";
 import { agentName } from "./chatView";
-import { marked, proposal, type ChatItem } from "./desktop";
+import { repoText, marked, proposal, type ChatItem } from "./desktop";
 import { parseMarkdown, plainText, type Block, type Inline } from "./markdown";
 
 const SPOKEN_CACHE_MAX = 256;
@@ -126,7 +126,7 @@ export const arrivedReplies = (heard: Set<Arrival>, entering: ReadonlyMap<string
     const asked = item.message?.item;
     const made = asked?.kind === "command_approval" && asked.permission?.preview !== undefined ? proposal(asked.permission.preview) : undefined;
     if (made !== undefined) {
-      said.push(`${title}: ${marked(made.title)}, ${made.repo === undefined ? "new bot" : `new bot on ${marked(made.repo)}`}`);
+      said.push(`${title}: ${marked(made.title)}, ${made.repo === undefined ? "new bot" : `new bot on ${marked(repoText(made.repo))}`}`);
       continue;
     }
     const first = spokenText(item.text).split("\n")[0]?.trim() ?? "";

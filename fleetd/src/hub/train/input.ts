@@ -1,6 +1,6 @@
 // The checks a tool's input gets in the Rust hub from its contract types (serde, `brand!` patterns, `IntOr`), for the
 // train's, the reviews' and the PR views' tools: a value that doesn't fit is refused as `invalid`.
-import { isGitHubRepo } from "../../shared/git_host.ts";
+import { repoKeyOf, repoOfKey } from "../../shared/git_host.ts";
 import type { ProjectRef } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { ALL_STATES } from "./states.ts";
@@ -26,10 +26,10 @@ export function positive(input: Input, key: string): number {
   return v;
 }
 
-/** `GitHubRepo`: `owner/name`. */
+/** The canonical repo name on its host. No URLs or clone aliases. */
 export function repo(input: Input, key: string): string {
   const v = input[key];
-  if (typeof v !== "string" || !isGitHubRepo(v)) throw invalid(`${key}: expected a GitHub repo owner/name`);
+  if (typeof v !== "string" || repoOfKey(repoKeyOf(v)) !== v) throw invalid(`${key}: expected a repo owner/name with a known host`);
   return v;
 }
 

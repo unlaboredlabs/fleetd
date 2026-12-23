@@ -6,7 +6,7 @@
 // A variable is set on the project's node first, which keeps the value; only then does the hub record it. The hub's
 // row holds a plain variable's value and a secret's fingerprint: a secret reaches the hub sealed to the node's box
 // key, is relayed in the same call and is never stored, logged or returned.
-import { githubRepoOfKey, hostOf, repoKeyOf } from "../../shared/git_host.ts";
+import { githubRepoOfKey, hostOf, HOSTS, repoKeyOf } from "../../shared/git_host.ts";
 import { signinsEpoch, signinsKept as savedSignins } from "../browser/signins.ts";
 import type { Database } from "bun:sqlite";
 import type {
@@ -556,9 +556,9 @@ async function upToDateOff(hub: Hub, caller: Caller, r: ProjectRef, repo: string
 export const PROOF_BY_USE = "Check changes on screens before merge";
 
 /** What a change of who merges means, as a call's `next`. */
-export const whoMergesNext = (merges: Merger) =>
+export const whoMergesNext = (merges: Merger, host: string = HOSTS.github.name) =>
   merges === "people"
-    ? "The merge train still reviews its PRs and keeps them up to date, and merges one itself only when every file matches its merges-itself rules; its lead says when each of the rest is reviewed and green, for a person to merge on GitHub."
+    ? `The merge train still reviews its PRs and keeps them up to date, and merges one itself only when every file matches its merges-itself rules; its lead says when each of the rest is reviewed and green, for a person to merge on ${host}.`
     : "The merge train merges each of its PRs once it is reviewed and green; one with the `hold` label waits for a person.";
 
 export function register(tools: Registry): void {
@@ -629,7 +629,8 @@ export function register(tools: Registry): void {
       const look = [input.avatarShape !== undefined ? `a ${input.avatarShape}` : undefined, input.avatarColor !== undefined ? (botColorOf(input.avatarColor) ?? input.avatarColor) : undefined];
       next = `Its bot is ${look.filter((w) => w !== undefined).join(" in ")} on every device now.`;
     } else if (input.merges !== undefined && input.setup === undefined && input.title === undefined) {
-      next = whoMergesNext(input.merges);
+      const hosts = new Set(trainArea(hub).host.githubRepos(r).map(([name]) => hostOf(name).name));
+      next = whoMergesNext(input.merges, [...hosts].join(" or ") || HOSTS.github.name);
     } else if (input.mergeMode !== undefined && input.setup === undefined && input.title === undefined) {
       next = mergeModeNext(input.mergeMode);
     } else if (legacyReview && input.setup === undefined && input.title === undefined && input.mergeRules === undefined) {

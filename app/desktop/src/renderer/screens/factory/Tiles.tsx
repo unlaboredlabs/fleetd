@@ -58,13 +58,14 @@ function Tile({ label, value, delta: d, versus, under, spark, hint }: TileProps)
 }
 
 export interface TilesProps {
+  readonly githubOnly: boolean;
   readonly tiles: MetricsTiles;
   /** "vs the 30 days before". */
   readonly versus: string;
   readonly onSeen: () => void;
 }
 
-export function Tiles({ tiles, versus, onSeen }: TilesProps) {
+export function Tiles({ tiles, versus, onSeen, githubOnly }: TilesProps) {
   const { human, throughFleetd: share } = tiles;
   return (
     <div className={cx(s.tiles)}>
@@ -91,7 +92,7 @@ export function Tiles({ tiles, versus, onSeen }: TilesProps) {
         under={share.madeByFleetdPct === undefined ? "Nothing merged yet" : `${fmtPct(share.madeByFleetdPct)} made by fleetd`}
         spark={share.spark}
       />
-      {tiles.pipeline !== undefined ? <PipelineTileRow tiles={tiles.pipeline} versus={versus} /> : null}
+      {tiles.pipeline !== undefined ? <PipelineTileRow githubOnly={githubOnly} tiles={tiles.pipeline} versus={versus} /> : null}
     </div>
   );
 }
@@ -99,7 +100,7 @@ export function Tiles({ tiles, versus, onSeen }: TilesProps) {
 /** "0.5" for a rate under 10, as the tiles' counts read. */
 const rate = (v: number) => (v < 10 ? v.toFixed(1) : fmtCount(v));
 
-function PipelineTileRow({ tiles, versus }: { tiles: PipelineTiles; versus: string }) {
+function PipelineTileRow({ tiles, versus, githubOnly }: { githubOnly: boolean; tiles: PipelineTiles; versus: string }) {
   const { ci, firstPass, reviews, sentBack } = tiles;
   const ciUnder = [ci.p90Ms === undefined ? "" : `p90 ${fmtMs(ci.p90Ms)}`, ci.runnerPerPrMs === undefined ? "" : `${fmtMs(ci.runnerPerPrMs)} runner time`]
     .filter((x) => x !== "")
@@ -113,7 +114,7 @@ function PipelineTileRow({ tiles, versus }: { tiles: PipelineTiles; versus: stri
         versus={versus}
         under={ci.n === 0 ? "No CI runs read yet" : ciUnder}
         spark={ci.spark}
-        hint="How long the GitHub Actions run each PR merged on took, from its first job's start to its last job's end. Runner time adds up the time of every job; a run shared by several PRs is split between them."
+        hint={githubOnly ? "How long the GitHub Actions run each PR merged on took, from its first job's start to its last job's end. Runner time adds up the time of every job; a run shared by several PRs is split between them." : "How long the CI run each PR merged on took, from its first job's start to its last job's end. Runner time adds up the time of every job."}
       />
       <Tile
         label="CI green first time"

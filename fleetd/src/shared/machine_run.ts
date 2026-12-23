@@ -16,7 +16,10 @@ export function parseMachineRun(call: Record<string, unknown>): Request {
     }
     return { machine, handle };
   }
-  if (typeof command !== "string" || !command.trim() || command.includes("\0") || command.length > 400) {
+  if (typeof command === "string" && command.length > 400) {
+    throw new ToolError("invalid", "Commands are limited to 400 characters. Split longer work into steps.");
+  }
+  if (typeof command !== "string" || !command.trim() || command.includes("\0")) {
     throw new ToolError("invalid", "Give a command of at most 400 characters, or a background handle.");
   }
   if (cwd !== undefined && (typeof cwd !== "string" || !cwd.startsWith("/") || cwd.includes("\0"))) {

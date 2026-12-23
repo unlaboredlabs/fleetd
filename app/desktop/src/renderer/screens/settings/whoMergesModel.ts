@@ -1,5 +1,7 @@
 // Who merges a bot's PRs, as Settings › Bot shows it (WhoMerges.tsx): its two picks, and its risk rules as the text a
 // person edits, one rule a line. Pure: the phone app takes it too (app/mobile/src/desktop.ts).
+import { hostNames, hostOf, HOSTS } from "../../../shared/gitHost";
+import type { RepoDraft } from "../projects/create";
 import type { Merger, ProjectSummary } from "../../../shared/contracts";
 
 export const WHO_MERGES: readonly { readonly value: Merger; readonly label: string }[] = [
@@ -11,14 +13,14 @@ export const WHO_MERGES: readonly { readonly value: Merger; readonly label: stri
 export const mergesOf = (summary: Pick<ProjectSummary, "merges"> | undefined): Merger => (summary?.merges === "people" ? "people" : "fleetd");
 
 /** What You and fleetd mean, in the words both apps' explanations use. */
-export const WHO_MERGES_WORDS: Readonly<Record<Merger, string>> = {
-  people: "fleetd reviews its PRs and keeps them up to date, merges only those its rules let merge themselves, and tells you when each other one is ready; you merge it on GitHub.",
+export const whoMergesWords = (host: string): Readonly<Record<Merger, string>> => ({
+  people: `fleetd reviews its PRs and keeps them up to date, merges only those its rules let merge themselves, and tells you when each other one is ready; you merge it on ${host}.`,
   fleetd: "The merge train (fleetd's own way of testing and merging reviewed pull requests) merges each one once it's reviewed and its tests pass. One with the hold label waits for you either way.",
-};
+});
 
 /** The picked choice's one line, shown under the choice (D786); the hover keeps the longer words. */
 export const WHO_MERGES_LINE: Readonly<Record<Merger, string>> = {
-  people: "You: fleetd reviews each PR and keeps it ready; you merge it on GitHub.",
+  people: `You: fleetd reviews each PR and keeps it ready; you merge it on ${HOSTS.github.name}.`,
   fleetd: "fleetd: the merge train merges each pull request once it's reviewed and its tests pass.",
 };
 
@@ -29,11 +31,17 @@ export const WHO_MERGES_LINE: Readonly<Record<Merger, string>> = {
  * its on or off shows. `NEW_BOT_MERGES`: the state in words, where a person who may not switch it reads it.
  */
 export const NEW_BOT_MERGES_SWITCH = "Let fleetd merge";
-export const NEW_BOT_MERGES_WHAT = "fleetd merges each pull request once it's reviewed and its tests pass. Off, you merge them on GitHub.";
-export const NEW_BOT_MERGES: Readonly<Record<Merger, string>> = {
-  people: "You merge its pull requests on GitHub once they're reviewed and their tests pass.",
+export function newBotHost(repos: readonly RepoDraft[]): string {
+  const hosts = repos.flatMap((r) => r.repo ? [hostOf(r.repo)] : []);
+  return hosts.length === repos.length ? hostNames(hosts) : "";
+}
+
+export const newBotMergesWhat = (host: string) => `fleetd merges each pull request once it's reviewed and its tests pass. Off, you merge them${host ? ` on ${host}` : ""}.`;
+export const NEW_BOT_MERGES_WHAT = newBotMergesWhat(HOSTS.github.name);
+export const newBotMerges = (host: string): Readonly<Record<Merger, string>> => ({
+  people: `You merge its pull requests${host ? ` on ${host}` : ""} once they're reviewed and their tests pass.`,
   fleetd: "fleetd merges its pull requests once they're reviewed and their tests pass.",
-};
+});
 
 /** The rules' explanation: what a rule may be. */
 export const RULES_WORDS =

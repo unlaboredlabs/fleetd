@@ -1,6 +1,5 @@
-import { githubRepo as pastedRepo, HOSTS } from "../../../shared/gitHost.ts";
-// What a person pastes, types or drops, read the way the hub reads it (crates/fleetd-contracts/src/projects.rs:
-// short_remote, github_repo, add_source), so the sheet offers what project_add will accept.
+import { linkedRepo, pastedRepo, HOSTS } from "../../../shared/gitHost.ts";
+// Keep the existing "github" source kind for remote repos. The repo name identifies the host.
 
 export { shortRemote } from "../../../shared/gitHost.ts";
 
@@ -8,7 +7,7 @@ export const githubRepo = (text: string): string | null => pastedRepo(text) ?? n
 
 export type AddSource = { readonly kind: "path"; readonly path: string } | { readonly kind: "github"; readonly repo: string };
 
-/** A path when it looks like one (`/`, `~`, `.`), else a GitHub repository, else neither. */
+/** A path when it looks like one (`/`, `~`, `.`), else a remote repository, else neither. */
 export const addSource = (text: string): AddSource | null => {
   const t = text.trim();
   if (t === "") return null;
@@ -17,20 +16,20 @@ export const addSource = (text: string): AddSource | null => {
   return repo === null ? null : { kind: "github", repo };
 };
 
-/** A URL fleetd can't clone (not GitHub), with what to do instead. Null: it isn't a URL, or it is GitHub. */
+/** A URL fleetd can't clone, with what to do instead. Null: it isn't a URL, or the host is supported. */
 export const otherHost = (text: string): string | null => {
   const t = text.trim();
   const prefix = ["https://", "http://", "ssh://", "git@"].find((p) => t.startsWith(p));
-  if (prefix === undefined) return null;
+  if (prefix === undefined || pastedRepo(t) !== undefined) return null;
   const host = (t.slice(prefix.length).split(/[/:]/u)[0] ?? "").replace(/^git@/u, "").toLowerCase();
   if (host === HOSTS.github.key || host === `www.${HOSTS.github.key}`) return null;
-  return `fleetd clones from GitHub. For a repo on ${host}, clone it yourself on a computer that runs agents, then type the folder's path here.`;
+  return `fleetd clones from ${Object.values(HOSTS).map((h) => h.name).join(", ")}. For a repo on ${host}, clone it yourself on a computer that runs agents, then type the folder's path here.`;
 };
 
-/** The GitHub address in dropped text or a link file (.webloc, .url, .desktop). */
+/** The repo address in dropped text or a link file (.webloc, .url, .desktop). */
 export const linkUrl = (content: string): string | null => {
   for (const word of content.split(/[\s<>"'=]+/u)) {
-    if (word.includes(HOSTS.github.key) && githubRepo(word) !== null) return word;
+    if (linkedRepo(word) !== undefined) return word;
   }
   return null;
 };

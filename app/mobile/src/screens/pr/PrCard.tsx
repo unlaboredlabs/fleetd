@@ -4,7 +4,7 @@
 // leaves the card as it was, never the chat.
 import { memo, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
-import { choiceWords, type PrGetOutput } from "../../desktop";
+import { repoText, choiceWords, type PrGetOutput } from "../../desktop";
 import { useHubSelect, useSession } from "../../hubContext";
 import { space, type, useTheme } from "../../theme";
 import { Button } from "../../ui/Button";
@@ -41,7 +41,7 @@ export const PrCard = memo(function PrCard({ repo, number, title, onOpen }: { re
                 {titleOf(got?.pr.title, title, number)}
               </Text>
               <Text style={[type.footnote, { color: t.secondary }]} numberOfLines={1}>
-                {repo} #{number}
+                {repoText(repo, ` #${number}`)}
               </Text>
             </View>
             <Icon name="chevron" size={14} color={t.tertiary} weight="semibold" />

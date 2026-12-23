@@ -4,6 +4,7 @@
 // under it, quietly, where it stands, its checks and reviews; its repo, number and branch in its hover. A row opens the
 // PR in the list's place; ↑ and ↓ move between rows. A row's right-click menu opens it here or on GitHub, or copies its
 // URL or branch.
+import { hostOf } from "../../../shared/gitHost";
 import type { Virtualizer } from "@tanstack/react-virtual";
 import { useEffect, useMemo, useRef, type ComponentProps, type KeyboardEvent } from "react";
 import type { ProjectRef } from "../../../shared/contracts";
@@ -150,7 +151,7 @@ function Row({ row, project, nowMs }: { row: PrRow; project: ProjectRef; nowMs: 
   const menu = () => (
     <>
       <ContextMenuItem onSelect={() => (window.location.hash = href)}>Open</ContextMenuItem>
-      <ContextMenuItem onSelect={() => openExternal(row.url)}>Open on GitHub</ContextMenuItem>
+      <ContextMenuItem onSelect={() => openExternal(row.url, row.repo)}>Open on {hostOf(row.repo).name}</ContextMenuItem>
       <ContextMenuSeparator />
       <ContextMenuCopy text={row.url}>Copy URL</ContextMenuCopy>
       {branch !== undefined ? <ContextMenuCopy text={branch}>Copy branch</ContextMenuCopy> : null}

@@ -1,6 +1,6 @@
 // New Bot, a sheet from the Chats list's +, as the desktop's New bot: what to call it, and its repos, none, one or
 // several: Add Repo opens a field (owner/repo, a GitHub URL, or a folder on a machine) with what the hub
-// found under it (project_discover: checkouts and the person's GitHub repos); a repo comes out with
+// found under it (project_discover: checkouts and the person's repos on GitHub, GitCafe and Origin); a repo comes out with
 // its ✕ before creating. Create runs the desktop's own flow (create.ts):
 // the bot first, then each repo, a clone's progress, ✓, or why it failed with Retry. A bot with no repo opens its chat
 // at once. At its end, who merges its PRs: the Let fleetd merge switch, off by default (You), flipped there (set on
@@ -8,7 +8,7 @@
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
-import { botAtFolder, botHolding, botName, createBusy, createStep, typedRepo, type ProjectRef, type ProjectSummary, initialCreate, NAME_MAX, NEW_BOT_MERGES, NEW_BOT_MERGES_SWITCH, NEW_BOT_MERGES_WHAT, nameProblem, needsUpdate, otherHost, projectHome, repoKey, repoSuggestions, target, tilde, type CopyChoice, type CreateMsg, type CreateState, type RepoDraft, type RepoJob, type RepoPick } from "../../desktop";
+import { botAtFolder, botHolding, botName, createBusy, createStep, typedRepo, type ProjectRef, type ProjectSummary, initialCreate, NAME_MAX, newBotHost, pickLabel, repoText, newBotMerges, NEW_BOT_MERGES_SWITCH, newBotMergesWhat, nameProblem, needsUpdate, otherHost, projectHome, refusedRepo, repoKey, repoSearch, target, tilde, type CopyChoice, type CreateMsg, type CreateState, type RepoDraft, type RepoJob, type RepoPick } from "../../desktop";
 import { shallowEqual, useHubMeta, useHubSelect, useSession, type RootParams } from "../../hubContext";
 import { keyOf } from "../../store";
 import { space, type, useTheme } from "../../theme";
@@ -25,6 +25,7 @@ type Props = NativeStackScreenProps<RootParams, "NewProject">;
 
 /** How many of what the hub found show under the add field. */
 const SUGGESTIONS_SHOWN = 8;
+const NOT_ADDING: Pick<ReturnType<typeof repoSearch>, "list" | "refused"> = { list: [], refused: undefined };
 
 const EMPTY_MACHINES: readonly [] = [];
 
@@ -95,8 +96,9 @@ export function NewProject({ navigation }: Props) {
     const typed = adding === null ? null : typedRepo(adding);
     const typedBot = typed !== null && "repo" in typed && typed.repo.kind === "folder" ? botAtFolder(projects ?? {}, to?.machineId, typed.repo.path) : undefined;
     const all = typed !== null && "repo" in typed && !repos.some((x) => repoKey(x) === repoKey(typed.repo)) ? [...repos, typed.repo] : repos;
-    const why = createRefusal({ live, typed, typedBot, block, named: botName(name, all) });
-    if (live && typed !== null && "repo" in typed && typedBot === undefined) {
+    const mirrored = refusedRepo(all, d);
+    const why = createRefusal({ live, typed, typedBot, mirrored, block, named: botName(name, all) });
+    if (live && typed !== null && "repo" in typed && typedBot === undefined && mirrored === undefined) {
       setRepos(all);
       setAdding(null);
     }
@@ -141,7 +143,7 @@ export function NewProject({ navigation }: Props) {
     // `openChat` reads what these are; Create reads the newest `create` through its ref.
   }, [navigation, t, phase, nameable]);
 
-  const list = useMemo(() => (adding === null ? [] : repoSuggestions(adding, d, undefined, repos.map(repoKey), SUGGESTIONS_SHOWN)), [adding, d, repos]);
+  const { list, refused: mirror } = useMemo(() => (adding === null ? NOT_ADDING : repoSearch(adding, d, repos.map(repoKey), SUGGESTIONS_SHOWN)), [adding, d, repos]);
 
   if (phase.kind === "creating") {
     return (
@@ -187,7 +189,7 @@ export function NewProject({ navigation }: Props) {
     setRepos((now) =>
       now.some((x) => repoKey(x) === repoKey(r))
         ? now
-        : [...now, r.kind === "clone" ? { kind: "clone", repo: r.repo } : { kind: "folder", path: r.path, ...(r.machineId === undefined ? {} : { machineId: r.machineId }) }],
+        : [...now, r],
     );
     setAdding(null);
   };
@@ -218,10 +220,13 @@ export function NewProject({ navigation }: Props) {
             <ListRow
               key={repoKey(r)}
               icon={r.kind === "clone" ? "link" : "folder"}
-              title={r.kind === "clone" ? r.repo : tilde(r.path)}
+              title={r.kind === "clone" ? repoText(r.repo) : tilde(r.path)}
               chevron={false}
               accessory={
-                <Pressable accessibilityRole="button" accessibilityLabel={`Remove ${r.kind === "clone" ? r.repo : tilde(r.path)}`} hitSlop={12} onPress={() => setRepos((now) => now.filter((x) => repoKey(x) !== repoKey(r)))}>
+                <Pressable accessibilityRole="button" accessibilityLabel={`Remove ${r.kind === "clone" ? repoText(r.repo) : tilde(r.path)}`} hitSlop={12} onPress={() => {
+                    setRefused(undefined);
+                    setRepos((now) => now.filter((x) => repoKey(x) !== repoKey(r)));
+                  }}>
                   <Icon name="close" size={16} color={t.secondary} />
                 </Pressable>
               }
@@ -256,7 +261,7 @@ export function NewProject({ navigation }: Props) {
             <ListRow
               key={repoKey(r)}
               icon={r.kind === "folder" ? "folder" : "link"}
-              title={r.kind === "clone" ? r.repo : (r.path.split("/").pop() ?? r.path)}
+              title={pickLabel(r)}
               detail={r.detail}
               chevron={false}
               onPress={() => add(r)}
@@ -270,6 +275,7 @@ export function NewProject({ navigation }: Props) {
       ) : null}
       {repos.length === 0 ? null : (
         <MergesLine
+          host={newBotHost(repos)}
           merges={merges}
           onFlip={() => {
             haptics.select();
@@ -277,6 +283,7 @@ export function NewProject({ navigation }: Props) {
           }}
         />
       )}
+      {other === null && mirror !== undefined && mirror !== refused ? <Problem text={mirror} /> : null}
       <Problem text={refused ?? (live ? block : NOT_CONNECTED)} />
       {found.value?.ok === false && adding !== null ? <Problem text={`Nothing found to suggest: ${errorWords(found.value.error)}`} /> : null}
       {d !== null && d.problems.length > 0 && adding !== null && list.length === 0 ? <Note>{d.problems.map((p) => errorWords(p)).join(" ")}</Note> : null}
@@ -289,10 +296,10 @@ export function NewProject({ navigation }: Props) {
  * footnote under it saying what its state means. A member sees the footnote alone: who merges is a bot admin's (the
  * workspace refuses theirs anyway).
  */
-function MergesLine({ merges, onFlip }: { merges: "people" | "fleetd"; onFlip: () => void }) {
+function MergesLine({ merges, onFlip, host }: { host: string; merges: "people" | "fleetd"; onFlip: () => void }) {
   const t = useTheme();
   const locked = useBotLocked();
-  const line = NEW_BOT_MERGES[merges];
+  const line = newBotMerges(host)[merges];
   if (locked)
     return (
       <Text style={[type.footnote, styles.merges, { color: t.secondary }]} testID="new-bot-merges">
@@ -300,7 +307,7 @@ function MergesLine({ merges, onFlip }: { merges: "people" | "fleetd"; onFlip: (
       </Text>
     );
   return (
-    <ListSection footer={NEW_BOT_MERGES_WHAT}>
+    <ListSection footer={newBotMergesWhat(host)}>
       <ListRow
         title={NEW_BOT_MERGES_SWITCH}
         chevron={false}
@@ -317,7 +324,7 @@ function MergesLine({ merges, onFlip }: { merges: "people" | "fleetd"; onFlip: (
 function JobRow({ job, bot, projects, onRetry }: { job: RepoJob; bot: ProjectRef; projects: Readonly<Record<string, ProjectSummary>>; onRetry: (use?: CopyChoice) => void }) {
   const t = useTheme();
   const st = job.state;
-  const title = job.draft.kind === "clone" ? job.draft.repo : tilde(job.draft.path);
+  const title = job.draft.kind === "clone" ? repoText(job.draft.repo) : tilde(job.draft.path);
   const holder = st.t === "failed" && st.existing === true && st.unused !== true && job.draft.kind === "clone" ? botHolding(projects, bot.machineId, job.draft.repo, st.at, bot.projectId) : undefined;
   const archived = st.t === "added" && st.archived !== undefined ? (projects[keyOf(st.archived)]?.title ?? st.archived.projectId) : undefined;
   const detail =

@@ -1,11 +1,11 @@
-// The hub calls behind a bot's screens, each as the desktop makes it: New Bot (project_discover, then the desktop's
+// The hub calls behind a bot's screens, each as the desktop makes it: New Bot (project_discover with host_app_repos, then the desktop's
 // create flow: project_add for the bot, project_repo_add for each of its repos), its screen's reads (agents_list, orders_board,
 // checklist_get, pr_list, skills_list, agent_messages' count), Rename (project_settings_set's title),
 // Who merges and its risk rules (project_settings_get, project_settings_set), Archive, its bot's shape and color (avatarShape, avatarColor) or picture (attachment_put, then project_avatar_set), the person's own picture
 // and name (person_avatar_set, person_name_set), Approvals, its Computer (project_settings_get for each repo's setup and image, project_image_rebuild), Forget
 // Browser Sign-ins and Delete (project_settings_get for its worktrees, then project_remove with them).
 // A project's own tools go by the desktop's names for them (PROJECT_TOOLS); Payments' calls are its own (Payments.tsx).
-import { APPROVED_FIRST_PAGE, APPROVED_PAGE, discovery, PROJECT_TOOLS, type ApprovedPages, type CreateCall, type ApprovalMode, type ApprovalsOutput, type AttachmentMime, type ComputerImage, type AvatarCrop, type AgentRow, type Discovery, type HubError, type Merger, type MergeMode, type MergeShared, type OrderCard, type PrRow, type ProjectRef, type ProjectSettings, type ProjectSummary, type RiskRules, type SkillSummary, type UpToDateRule, type TodoItem } from "../../desktop";
+import { APPROVED_FIRST_PAGE, APPROVED_PAGE, discovery, PROJECT_TOOLS, type ApprovedPages, type CreateCall, type ApprovalMode, type ApprovalsOutput, type AttachmentMime, type ComputerImage, type AvatarCrop, type AgentRow, type Discovery, type HostApp, type HostAppReposOutput, type HubError, type Merger, type MergeMode, type MergeShared, type OrderCard, type PrRow, type ProjectRef, type ProjectSettings, type ProjectSummary, type RiskRules, type SkillSummary, type UpToDateRule, type TodoItem } from "../../desktop";
 import type { Session } from "../../session";
 import { upload, UPLOAD_TIMEOUT_MS } from "../../upload";
 import { MERGES_DAYS } from "./model";
@@ -26,8 +26,21 @@ export const REMOVE_MS = 80_000;
 const DISCOVER_MS = 45_000;
 
 export const discover = async (hub: Hub, name: (machineId: string) => string, home?: (machineId: string) => boolean): Promise<Result<Discovery>> => {
-  const r = await hub.call("project_discover", {}, DISCOVER_MS);
-  return r.ok ? { ok: true, value: discovery(r.output, name, home) } : r;
+  const [r, hosts] = await Promise.all([hub.call("project_discover", {}, DISCOVER_MS), hostRepos(hub)]);
+  return r.ok ? { ok: true, value: discovery(r.output, name, home, undefined, hosts) } : r;
+};
+
+/** The workspace's apps on GitCafe and Origin; none on a workspace that has no such calls. */
+export const hostApps = async (hub: Hub): Promise<readonly HostApp[]> => {
+  const r = await hub.call("host_app_get", {});
+  return r.ok ? r.output.apps : [];
+};
+
+/** The repos those apps reach, beside GitHub's. */
+const hostRepos = async (hub: Hub): Promise<readonly HostAppReposOutput[]> => {
+  const on = (await hostApps(hub)).filter((a) => a.state === "connected");
+  const reads = await Promise.all(on.map((a) => hub.call("host_app_repos", { host: a.host }, DISCOVER_MS)));
+  return reads.flatMap((r) => (r.ok ? [r.output] : []));
 };
 
 /** project_add and project_repo_add may each run gh on the hub. */

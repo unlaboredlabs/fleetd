@@ -7,6 +7,7 @@
 // (HubWatch) always mounted: its sidebar rows, its notifications and its share of the Dock badge. The sidebar and the
 // panel have no toggle icon: ⌘B, ⌥⌘B, the View menu and the palette show and hide them, and the chat's pill opens
 // the panel too. ⌘K, not a button, opens the palette.
+import { projectHosts } from "../../../shared/gitHost";
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { HubId } from "../../../shared/hubs";
 import { AppFrame, preloadable, preloadWhenIdle, toast, TopBar, useShownYet } from "../../ui";
@@ -316,6 +317,7 @@ function Frame({ route, away, hubs, sidebar, sheetHub }: { route: Routed; away: 
   // The palette's Agents and Pull requests: the project on screen, else the one `#/` opens on this hub.
   const homeHere = projects === undefined ? null : homeProject(projects.filter((p) => p.hub === route.at), readLast(route.at));
   const panelProject = open ?? (homeHere === null ? null : routeOf(homeHere));
+  const serial = useData((store) => panelProject !== null && projectHosts(store.projects[projectId(panelProject)]?.repos).some((host) => !host.can.batches));
   const simple = useData((store) => panelProject !== null && store.projects[projectId(panelProject)]?.simpleMode);
   const panel = useProjectPanel(screen);
   // What shows under the Settings sheet isn't a chat you opened: it never becomes the one `#/` opens.
@@ -419,7 +421,9 @@ function Frame({ route, away, hubs, sidebar, sheetHub }: { route: Routed; away: 
         (tab): Command => ({
           id: `go:${tab.id}`,
           title: tab.label,
-          detail: tab.detail,
+          detail: tab.id === "train" && serial
+            ? "This bot’s merge train: what merges now, what waits, what landed"
+            : tab.detail,
           group: "go-to",
           keywords: [...tab.keywords],
           enabled: () => chrome && !simple && panelProject !== null && served(tab.id, features),
@@ -442,7 +446,7 @@ function Frame({ route, away, hubs, sidebar, sheetHub }: { route: Routed; away: 
         }),
       ),
     ],
-    [],
+    [serial],
   );
 
   const showSidebar = chrome && !sidebar.hidden;

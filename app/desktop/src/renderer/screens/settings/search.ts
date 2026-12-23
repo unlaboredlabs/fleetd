@@ -183,16 +183,21 @@ export const OPTIONS: ReadonlyArray<SettingsOption> = [
   page("hub.github", ["connections", "github", "github app", "repositories", "repos", "install"]),
   // Workspace accounts was a page once, then a part of Setup: its name finds the GitHub App, the account it still holds.
   { key: "admin.github", label: "GitHub App", tab: "hub.github", keywords: ["github", "app", "manifest", "installation", "webhook", "workspace accounts"] },
+  { key: "admin.gitcafe", label: "GitCafe", tab: "hub.github", keywords: ["gitcafe", "git.cafe", "app", "connect", "repos", "disconnect"] },
+  { key: "admin.origin", label: "Origin", tab: "hub.github", keywords: ["origin", "cursor", "app", "connect", "repos", "disconnect"] },
   // The foot of Machines, a sheet of its own (admin/MoveToCloud.tsx).
   { key: "hub.move", label: MOVE_TO_CLOUD, tab: "hub.machines", opens: "move", keywords: ["move", "cloud", "fleetd cloud", "migrate", "migration", "upload", "hosted"] },
 ];
 
 const VAULT_TABS: ReadonlyArray<Tab> = ["vault", "project-vault", "hub.vault"];
 
+/** What a fleetd cloud workspace has no place for: where it listens, and apps on GitCafe and Origin an admin makes. */
+const SELF_HOSTED: ReadonlyArray<string> = ["hub.listen", "admin.gitcafe", "admin.origin"];
+
 /**
  * What `administers` may find: everyone gets You and Projects; only an owner or admin, the Hub group too. The Vault's
  * pages only on a hub that serves it (`vault`); Sign-in and Route browser traffic only on a fleetd cloud workspace (`signin`), and where the
- * workspace listens only on a self-hosted one; Billing, and a bot's spend limit, only on a fleetd cloud team (`billing`),
+ * workspace listens, GitCafe and Origin only on a self-hosted one; Billing, and a bot's spend limit, only on a fleetd cloud team (`billing`),
  * where Machines has no providers a team connects with its own key. Move to the cloud only where its row shows (`move`,
  * MoveToCloud.tsx's useMoveShown).
  */
@@ -203,7 +208,7 @@ export const optionsFor = (administers: boolean, vault = true, billing = false, 
       (move || o.opens !== "move") &&
       (vault || !VAULT_TABS.includes(o.tab)) &&
       (billing || (o.tab !== "hub.billing" && o.key !== "projects.limit")) &&
-      (signin ? o.key !== "hub.listen" : o.tab !== "hub.signin" && o.tab !== "hub.browser") &&
+      (signin ? !SELF_HOSTED.includes(o.key) : o.tab !== "hub.signin" && o.tab !== "hub.browser") &&
       (!billing || o.key !== "hub.sandboxes"),
   );
 

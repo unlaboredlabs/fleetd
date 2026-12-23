@@ -1,8 +1,8 @@
 // Settings' Workspace group (#/settings/hub/<page>, D211): the workspace's owners' and admins' pages, in the Settings
 // window and shown to nobody else; the workspace refuses anyone else's change too. One page per thing it connects or
 // keeps. People (roles, Invite someone and the invites open, then on a fleetd cloud workspace who may join and how they
-// sign in, Signin.tsx). Connections: the workspace's GitHub App (github/AdminGithub.tsx), then the apps and servers its
-// agents use (connections/ConnectionsSheet.tsx, the sheet the app's sidebar opens, in the page's column). Machines (the
+// sign in, Signin.tsx). Connections: the workspace's GitHub App (github/AdminGithub.tsx), its apps on GitCafe and Origin
+// (gitHosts/GitHosts.tsx), then the apps and servers its agents use (connections/ConnectionsSheet.tsx, the sheet the app's sidebar opens, in the page's column). Machines (the
 // machines, Add machine at the title's end or in the empty list, each machine's page with Repair while it isn't well,
 // what is wrong with it, its role, its screens, its max agents and Remove; then updates, Updates.tsx: where the
 // workspace and each machine stand, Update now and Update automatically; Share links; on a fleetd cloud workspace that
@@ -43,6 +43,7 @@ const AuditLog = preloadable(() => import("./AuditLog").then((m) => m.AuditLog))
 const MachinePage = preloadable(() => import("./MachinePage").then((m) => m.MachinePage));
 const Prompts = preloadable(() => import("../settings/Prompts").then((m) => m.Prompts));
 const AdminGithub = preloadable(() => import("../github/AdminGithub").then((m) => m.AdminGithub));
+const GitHosts = preloadable(() => import("../gitHosts/GitHosts").then((m) => m.GitHosts));
 const ConnectionsSheet = preloadable(() => import("../connections/ConnectionsSheet").then((m) => m.ConnectionsSheet));
 const AddMachine = preloadable(() => import("../addMachine").then((m) => m.AddMachine));
 const FleetCap = preloadable(() => import("../settings/FleetCap").then((m) => m.FleetCap));
@@ -85,7 +86,7 @@ export const preloadHubTab = (tab: string): Promise<void> => {
       return Prompts.preload().then(ignore, ignore);
     case "hub.github":
     case "hub.accounts":
-      return Promise.all([AdminGithub.preload(), ConnectionsSheet.preload()]).then(ignore, ignore);
+      return Promise.all([AdminGithub.preload(), GitHosts.preload(), ConnectionsSheet.preload()]).then(ignore, ignore);
     default:
       return Promise.resolve();
   }
@@ -317,8 +318,9 @@ function UsageAndBilling({ tab }: { tab: "hub.usage" | "hub.billing" }) {
 }
 
 /**
- * Connections: everything the workspace connects, one page: its GitHub App, then the apps and servers its agents use
- * (the sheet the app's sidebar opens, here in the page's column).
+ * Connections: everything the workspace connects, one page: its GitHub App, its own apps on GitCafe and Origin (a
+ * card each, self-hosted only), then the apps and servers its agents use (the sheet the app's sidebar opens, here in the
+ * page's column).
  */
 function Connections() {
   return (
@@ -326,6 +328,7 @@ function Connections() {
       <div className={s.column}>
         <PageHead title={HUB_PAGES.connections} />
         <AdminGithub title="GitHub" />
+        <GitHosts />
         <ConnectionsSheet inline onClose={() => undefined} />
       </div>
     </div>

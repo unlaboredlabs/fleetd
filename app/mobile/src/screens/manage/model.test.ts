@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { OrderCard, ProjectSettings, ProjectSummary, PrRow } from "../../desktop";
 import { failedReason } from "../agent/model";
-import { deleteConfirmed, deleteWords, glanceOf, mergesByDay, runningFor, type AgentLine } from "./model";
+import { createRefusal, deleteConfirmed, deleteWords, glanceOf, mergesByDay, runningFor, type AgentLine } from "./model";
 
 const AT = "2026-10-28T10:00:00Z";
 
@@ -24,6 +24,12 @@ const settings = (extra: Partial<ProjectSettings> = {}): ProjectSettings => ({
   setup: { commands: [] } as unknown as ProjectSettings["setup"],
   worktrees: { dir: "/home/ada/.fleetd/worktrees/shop", worktrees: [] },
   ...extra,
+});
+
+it("makes no bot for a repo that can't be added from its host", () => {
+  const mirrored = "acme/mirror on Origin: This repo lives on GitHub. Add it from there.";
+  const o = { live: true, typed: { repo: {} }, typedBot: undefined, block: undefined, named: "mirror" };
+  expect([createRefusal({ ...o, mirrored }), createRefusal(o)]).toEqual([mirrored, undefined]);
 });
 
 describe("Delete", () => {

@@ -6,18 +6,22 @@
 // hubs a line beside the title says which hub it adds to, and picks another: the dialog stays as it is, in place, and
 // what it lists is that hub's (NewBot, ProjectsHost.tsx, puts it in that hub's scope).
 
+import { hostOf, repoText } from "../../../shared/gitHost";
 import { Dialog as D } from "radix-ui";
 import { CloudDownload, Folder, Plus, X } from "lucide-react";
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { Button, Select, StateGlyph, Switch, Text, Truncate, cx, underModal, type GlyphState } from "../../ui";
-import { discovery as discoveryOf, orList, projectHome, repoSearch, target, type Discovery, type Worker } from "./discovery";
+import { discovery as discoveryOf, orList, projectHome, pickLabel, refusedRepo, repoSearch, target, type Discovery, type Worker } from "./discovery";
 import { botAtFolder, botHolding, botName, busy, needsUpdate, ownRepo, repoKey, typedRepo, type Bot, type RepoDraft, type RepoJob } from "./create";
 import { CallError, callKey } from "../../src/data/queries";
 import { HubScope, useCloudTeam, useData, useDataLayer, useHub, useHubs, useToolQuery } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
 import { useHubRole } from "../admin/role";
+import { listWords } from "../github/words";
+import { useHostRepos } from "../gitHosts/useHostApps";
 import { useBotLocked } from "../settings/botAdmin";
-import { NEW_BOT_MERGES, NEW_BOT_MERGES_SWITCH, NEW_BOT_MERGES_WHAT } from "../settings/whoMergesModel";
+import { useRefetch } from "../settings/hub";
+import { newBotHost, newBotMerges, NEW_BOT_MERGES_SWITCH, newBotMergesWhat } from "../settings/whoMergesModel";
 import { navigate } from "../shell/navigation";
 import { onWeb } from "../../src/web";
 import { HubText } from "./HubText";
@@ -108,6 +112,7 @@ const allRepos = {};
  */
 const useDiscovery = (): Discovery | null => {
   const query = useToolQuery("project_discover", allRepos);
+  const { repos: hosts } = useHostRepos();
   const machines = useData((d) => d.machines);
   return useMemo(() => {
     const name = (id: string) => machines[id]?.name ?? id;
@@ -116,13 +121,13 @@ const useDiscovery = (): Discovery | null => {
       .map((m) => ({ machineId: m.machineId, name: m.name, online: m.status !== "offline" }));
     if (query.data !== undefined) {
       const live = (id: string) => (machines[id] === undefined ? undefined : machines[id].status !== "offline");
-      const d = discoveryOf(query.data, name, (id) => projectHome(machines[id]), live);
+      const d = discoveryOf(query.data, name, (id) => projectHome(machines[id]), live, hosts);
       return d.workers.length > 0 ? d : { ...d, workers: homes };
     }
     if (query.error === null) return null;
     const e: { message: string; fix?: string | undefined } = query.error instanceof CallError ? query.error.error : { message: query.error.message };
     return { workers: homes, found: [], problems: [e.fix ? { message: e.message, fix: e.fix } : { message: e.message }] };
-  }, [query.data, query.error, machines]);
+  }, [query.data, query.error, machines, hosts]);
 };
 
 /** Each hub's finds, each in its own hub's scope (a query keeps the client it was made with), told to `onFound`. */
@@ -137,11 +142,13 @@ function Discoveries({ onFound }: { onFound: (hub: string, d: Discovery | null) 
 
 function Discover({ onFound }: { onFound: (hub: string, d: Discovery | null) => void }) {
   const data = useDataLayer();
+  const refetch = useRefetch();
   const { id } = useHub();
   useEffect(() => {
     // New checkouts on disk raise no event: look again each time it opens.
     void data.queryClient.invalidateQueries({ queryKey: callKey("project_discover", allRepos) });
-  }, [data]);
+    refetch(["host_app_repos"]);
+  }, [data, refetch]);
   const d = useDiscovery();
   useEffect(() => onFound(id, d), [onFound, id, d]);
   return null;
@@ -216,6 +223,8 @@ function Form({ ui, d, field }: { ui: AddUi; d: Discovery | null; field: RefObje
       setLooking(true);
       return;
     }
+    const mirror = refusedRepo(typed === null ? ui.repos : [...ui.repos, typed.repo], d);
+    if (mirror !== undefined) return refuseCreate(mirror);
     create(to?.machineId, block ?? undefined, typed?.repo, cloud);
   };
   const [looking, setLooking] = useState(false);
@@ -279,7 +288,7 @@ function Form({ ui, d, field }: { ui: AddUi; d: Discovery | null; field: RefObje
         ) : null}
       </div>
       <div className={s.foot}>
-        <WhoMergesLine merges={ui.merges ?? "people"} />
+        <WhoMergesLine host={newBotHost(ui.repos)} merges={ui.merges ?? "people"} />
         {nothing ? (
           <div role="alert" className={s.refused} data-nothing-runs="">
             <Text size="sm" tone="warning">
@@ -329,18 +338,18 @@ function Form({ ui, d, field }: { ui: AddUi; d: Discovery | null; field: RefObje
  * it saying what its state means (its Settings › Who merges later). A member sees the line alone: Who merges is an
  * owner's or admin's.
  */
-function WhoMergesLine({ merges }: { merges: "people" | "fleetd" }) {
+function WhoMergesLine({ merges, host }: { host: string; merges: "people" | "fleetd" }) {
   const locked = useBotLocked();
   return (
     <div className={s.mergesLine} data-merges={merges}>
       {locked ? (
         <Text size="sm" tone="quiet">
-          {NEW_BOT_MERGES[merges]}
+          {newBotMerges(host)[merges]}
         </Text>
       ) : (
         <Switch
           label={NEW_BOT_MERGES_SWITCH}
-          description={NEW_BOT_MERGES_WHAT}
+          description={newBotMergesWhat(host)}
           checked={merges === "fleetd"}
           onCheckedChange={(on) => setMerges(on ? "fleetd" : "people")}
         />
@@ -352,10 +361,10 @@ function WhoMergesLine({ merges }: { merges: "people" | "fleetd" }) {
 /** One repo listed: what it is, its name or path, and × to take it out. */
 function RepoRow({ repo, own, onRemove }: { repo: RepoDraft; own: boolean; onRemove: () => void }) {
   const Icon = repo.kind === "clone" ? CloudDownload : Folder;
-  const label = repo.kind === "clone" ? repo.repo : tilde(repo.path);
+  const label = repo.kind === "clone" ? repoText(repo.repo) : tilde(repo.path);
   return (
     <li className={s.repo} data-own={own || undefined}>
-      <Icon className={s.rowIcon} aria-label={repo.kind === "clone" ? "Cloned from GitHub" : "A folder on the machine"} />
+      <Icon className={s.rowIcon} aria-label={repo.kind === "clone" ? `Cloned from ${hostOf(repo.repo).name}` : "A folder on the machine"} />
       <Truncate expand="none" as="samp" className={cx(s.name)}>
         {label}
       </Truncate>
@@ -383,7 +392,8 @@ function AddRepo({
   connectGithub: (() => void) | undefined;
 }) {
   const cloud = useCloudTeam();
-  const { list, empty } = useMemo(() => repoSearch(text, d, taken), [text, d, taken]);
+  const { names: hosts } = useHostRepos();
+  const { list, empty, refused } = useMemo(() => repoSearch(text, d, taken), [text, d, taken]);
   const [sel, setSel] = useState<{ list: typeof list; n: number }>({ list, n: 0 });
   const selected = sel.list === list ? sel.n : 0;
   const other = otherHost(text);
@@ -397,7 +407,7 @@ function AddRepo({
     addRepo(
       r.kind === "clone"
         ? { kind: "clone", repo: r.repo }
-        : { kind: "folder", path: r.path.replace(/(.)\/+$/u, "$1"), ...(r.machineId === undefined ? {} : { machineId: r.machineId }) },
+        : { ...r, path: r.path.replace(/(.)\/+$/u, "$1") },
     );
   };
   const onKey = (e: KeyboardEvent<HTMLInputElement>) => {
@@ -428,7 +438,7 @@ function AddRepo({
           role="combobox"
           aria-expanded={list.length > 0}
           aria-controls="new-bot-found"
-          placeholder="owner/repo, a GitHub URL, or a folder's path"
+          placeholder={`owner/repo, a ${hosts.length === 0 ? "GitHub" : "repo's"} URL, or a folder's path`}
           value={text}
           onChange={(e) => setAdding(e.target.value)}
           onKeyDown={onKey}
@@ -455,7 +465,7 @@ function AddRepo({
               >
                 <Icon className={s.rowIcon} aria-hidden />
                 <Truncate expand="none" as="samp" className={cx(s.name)}>
-                  {r.kind === "clone" ? r.repo : (r.path.split("/").pop() ?? r.path)}
+                  {pickLabel(r)}
                 </Truncate>
                 {r.detail ? (
                   <Truncate expand="none" size="sm" tone="quiet" className={cx(s.detail)}>
@@ -468,16 +478,20 @@ function AddRepo({
         </div>
       ) : d === null ? (
         <Text as="p" size="sm" tone="quiet" className={cx(s.none)}>
-          Looking for repos on your machines and on GitHub…
+          {`Looking for repos on your machines and on ${listWords(["GitHub", ...hosts])}…`}
         </Text>
-      ) : empty !== undefined ? (
+      ) : refused !== undefined ? null : empty !== undefined ? (
         <div className={cx(s.none, s.connectLine)} role="status">
           <Text size="sm" tone="quiet">{empty}</Text>
           {connectGithub !== undefined ? (
             <Button variant="link" size="sm" onClick={connectGithub}>Check GitHub access</Button>
           ) : (
             <Text size="sm" tone="quiet">
-              {cloud ? "Ask a workspace admin to check GitHub access." : "Check GitHub access with gh auth status, or enter a folder path."}
+              {cloud
+                ? "Ask a workspace admin to check GitHub access."
+                : hosts.length === 0
+                  ? "Check GitHub access with gh auth status, or enter a folder path."
+                  : `Check GitHub access with gh auth status, or which repos fleetd's app has on ${listWords(hosts)}, or enter a folder path.`}
             </Text>
           )}
         </div>
@@ -499,6 +513,11 @@ function AddRepo({
           ),
         )
       )}
+      {other === null && refused !== undefined ? (
+        <Text as="p" size="sm" tone="warning" className={cx(s.none)}>
+          {refused}
+        </Text>
+      ) : null}
     </div>
   );
 }
@@ -584,7 +603,7 @@ const GLYPH: Record<RepoJob["state"]["t"], GlyphState> = { waiting: "queued", ad
 const GLYPH_WORD: Record<RepoJob["state"]["t"], string> = { waiting: "Waiting", adding: "Adding", added: "Added", failed: "Failed" };
 
 function JobRow({ job, bot }: { job: RepoJob; bot: Bot | undefined }) {
-  const label = job.draft.kind === "clone" ? job.draft.repo : tilde(job.draft.path);
+  const label = job.draft.kind === "clone" ? repoText(job.draft.repo) : tilde(job.draft.path);
   const st = job.state;
   const projects = useData((d) => d.projects);
   // A copy already in a clone's way: used as it is, or copied next to it. An older hub archives a bot whose folder it
