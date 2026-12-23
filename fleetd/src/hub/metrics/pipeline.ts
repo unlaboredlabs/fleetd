@@ -21,6 +21,8 @@ export type Stage = (typeof STAGES)[number];
 /** The train's state spans (`change/<id>/…`) by kind, as the stage they count to. */
 const STAGE_OF: Record<string, Stage> = {
   "change.review": "review",
+  "change.reviewing": "review",
+  "change.fixing": "review",
   "change.blocked": "back",
   "change.queue": "queue",
   "change.rebase": "queue",

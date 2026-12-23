@@ -1,4 +1,5 @@
 
+import { firstProject, writeChat } from "../kit/chat.ts";
 import { Fixture } from "../kit/fixture.ts";
 import { defineGroup } from "../kit/group.ts";
 import type { JsonObject, JsonValue } from "../kit/json.ts";
@@ -197,9 +198,20 @@ const withTurns = (f: Fixture): Fixture => {
   return turn;
 };
 
+/** live-slow-start: a cloud bot getting its files since your message, 20 s ago: "Still starting up" comes 10 s on. */
+const slowStart = (base: Fixture): Fixture => {
+  const f = Fixture.from(base, "live-slow-start", "A cloud bot starting for 20 s to answer your message.");
+  const ref = firstProject(f);
+  writeChat(f, ref, [{ author: "human", text: "Round the cart totals once, in one place." }], { leadWorking: true });
+  const startedAt = new Date(Date.parse(f.now) - 20_000).toISOString();
+  f.live = [{ at: f.now, full: true, lanes: [{ laneId: `lead:${ref.machineId}/${ref.projectId}`, status: "working", activity: { activity: { kind: "starting", text: "Getting its files", step: "files", startedAt }, since: startedAt } }] }];
+  return f;
+};
+
 export default defineGroup({
   fixtures: (base) => [
     fromBase(base("typical"), 3),
     withTurns(fromBase(base("typical"), 3)),
+    slowStart(base("typical")),
   ],
 });

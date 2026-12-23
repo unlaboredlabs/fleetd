@@ -32,8 +32,8 @@ let keys: unknown[];
 let team: McpServer[];
 let needsKey: boolean;
 let admin: boolean;
-/** The hub keeps more than one account, and says which row a sign-in is for. */
-let several: boolean;
+/** Whether the hub takes another account now, and says which row a sign-in is for. Undefined: one that keeps one alone. */
+let several: boolean | undefined;
 let me: string | undefined;
 let signsIn: string;
 let closed: number;
@@ -62,7 +62,7 @@ beforeEach(() => {
   [opened, calls, keys, team] = [[], [], [], []];
   openedFor.length = 0;
   [needsKey, admin, closed] = [false, true, 0];
-  [several, signsIn, me] = [false, "google", undefined];
+  [several, signsIn, me] = [undefined, "google", undefined];
   (globalThis as { fleetd?: unknown }).fleetd = {
     platform: "linux",
     openExternal: (url: string) => {
@@ -99,8 +99,8 @@ const render = async () => {
       calls.push(tool);
       if (tool === "google_connect") connectInput = input;
       if (tool === "hub_info") return Promise.resolve({ ok: true, output: { version: "1", protocol: 1, busy: [], admin, ...(me === undefined ? {} : { me: { personId: me } }) } });
-      if (tool === "mcp_servers_get") return Promise.resolve({ ok: true, output: { global: team, project: [], projects: [], google: { available: true, needsKey, ...(several ? { several } : {}) } } });
-      if (tool === "google_connect") return Promise.resolve({ ok: true, output: { url: GOOGLE_URL, ...(several ? { server: signsIn } : {}) } });
+      if (tool === "mcp_servers_get") return Promise.resolve({ ok: true, output: { global: team, project: [], projects: [], google: { available: true, needsKey, ...(several === undefined ? {} : { several }) } } });
+      if (tool === "google_connect") return Promise.resolve({ ok: true, output: { url: GOOGLE_URL, ...(several === undefined ? {} : { server: signsIn }) } });
       return Promise.resolve({ ok: false, error: { code: "unknown_tool", message: "no" } });
     },
     subscribe: (l) => ((listener = l), () => undefined),
@@ -365,6 +365,31 @@ it("signs in again the row it was pressed on, by name, and comes back to that ro
   expect(connectInput).not.toHaveProperty("add");
   await click(button("Cancel"));
   expect(document.activeElement).toBe(button("Reconnect", rowOf("work@example.com")));
+});
+
+it("names the row it signs in again while no account can be added, and offers no other", async () => {
+  [several, signsIn] = [false, "google-2"];
+  const ended = { status: "signed_out" as const, problem: "Google ended this sign-in." };
+  team = [work(ended)];
+  await render();
+  expect((await menu(row())).map((i) => i.textContent)).not.toContain("Add another account");
+  await click(button("Reconnect", row()));
+  await click(button("Continue to Google"));
+  expect(connectInput).toMatchObject({ server: "google-2" });
+  expect(connectInput).not.toHaveProperty("add");
+  await heard([work({ ...ended, signingIn: true })]);
+  expect(step()).toBe("waiting");
+  await heard([work({ signedInAt: LATER })]);
+  expect(step()).toBeUndefined();
+});
+
+it("asks for a first account with neither a name nor an addition while none can be added", async () => {
+  several = false;
+  await render();
+  await click(button("Connect", row()));
+  await click(button("Continue to Google"));
+  expect(connectInput).not.toHaveProperty("server");
+  expect(connectInput).not.toHaveProperty("add");
 });
 
 it("ends an added sign-in that was an address already connected: that row is signed in again, and there is no second", async () => {

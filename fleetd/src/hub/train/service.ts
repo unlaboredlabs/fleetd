@@ -93,6 +93,7 @@ import {
   NEVER_RAN_WAIT_MS,
   NO_CI_REQUEUED,
   BASE_MOVED,
+  beingFixed,
   HELD,
   heldFor,
   onHost,
@@ -519,8 +520,8 @@ export class Train {
     const shown = current.lastError;
     const changed = { ...nextFn({ ...current, reviews: [...current.reviews] }), updatedAt: this.nowIso() };
     this.records.put(changed);
+    this.stateSpan(current, changed);
     if (changed.state !== was) {
-      this.stateSpan(was, changed);
       const bounced = changed.state === "ready" && HEAD_STATES.includes(was);
       const reason = bounced || changed.lastError !== shown ? changed.lastError : undefined;
       const data: Record<string, unknown> = {
@@ -556,16 +557,24 @@ export class Train {
     return changed;
   }
 
-  /** The time inspector's change lane: the span of the state the change left closes, and the new state's opens. */
-  private stateSpan(left: ChangeState | undefined, change: Change): void {
+  /** Spans opened, so that two in one millisecond keep their own keys. */
+  private spans = 0;
+
+  /**
+   * The time inspector's change lane: when the change's state moves, or its review sends it back to its writer or takes
+   * it up again, the open span closes and the next opens at the same moment.
+   */
+  private stateSpan(was: Change | undefined, change: Change): void {
+    const fixing = beingFixed(change);
+    if (was !== undefined && was.state === change.state && beingFixed(was) === fixing) return;
     const time = this.host.time();
     if (!time) return;
     const now = this.nowMs();
     const prefix = `change/${change.changeId}/`;
-    if (left !== undefined) time.close(prefix, now);
+    if (was !== undefined) time.close(prefix, now);
     const kinds: Partial<Record<ChangeState, [string, string?]>> = {
-      queued: ["change.review"],
-      reviewing: ["change.review"],
+      queued: ["change.reviewing"],
+      reviewing: [fixing ? "change.fixing" : "change.reviewing"],
       ready: ["change.queue"],
       rebasing: ["change.rebase"],
       ci: ["change.ci"],
@@ -576,7 +585,7 @@ export class Train {
     const k = kinds[change.state];
     if (!k) return;
     time.span({
-      srcKey: `${prefix}${change.state}/${now}`,
+      srcKey: `${prefix}${fixing ? "fixing" : change.state}/${now}/${++this.spans}`,
       kind: k[0],
       startMs: now,
       ids: changeIds(change),
@@ -3381,9 +3390,12 @@ export class Train {
     return this.records.trainState(repo);
   }
 
-  /** Sets the Change's `lastError` and nothing else. */
+  /** Sets the Change's `lastError` and nothing else; its time in review goes to its writer's fixing or back by it. */
   note(changeId: string, text: string): void {
+    const was = this.records.get(changeId);
     this.records.note(changeId, text);
+    const now = this.records.get(changeId);
+    if (was !== undefined && now !== undefined) this.stateSpan(was, now);
   }
 }
 

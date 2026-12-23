@@ -200,7 +200,8 @@ if [ -n "$run_fleetd" ]; then
   done
   # These trials start hundreds of Git processes. On four cores the controller misses its three-second
   # frame wait when other files keep filling the pool during its last test. Run the trials together, then
-  # refill all four workers for the rest. Keep Bun's own file discovery for a full run.
+  # refill the workers for the rest. Keep Bun's own file discovery for a full run.
+  workers=$(node -p 'Math.max(1, Math.min(4, require("node:os").availableParallelism()))') || workers=1
   trial_files=(./test/bench_control.test.ts ./test/bench_witness/trial.test.ts ./test/offline_bench_train_private.test.ts)
   trials=()
   rest=()
@@ -217,10 +218,10 @@ if [ -n "$run_fleetd" ]; then
   fi
   # SQLite's temp files (a big sort's spill) in /var/tmp, on the machine's disk: never /tmp, which may be held in memory.
   if [ ${#trials[@]} -gt 0 ]; then
-    SQLITE_TMPDIR=${SQLITE_TMPDIR:-/var/tmp} step fleetd in_fleetd bun test --parallel=4 "${trials[@]}"
+    SQLITE_TMPDIR=${SQLITE_TMPDIR:-/var/tmp} step fleetd in_fleetd bun test --parallel="$workers" "${trials[@]}"
   fi
   if [ ${#rest[@]} -gt 0 ]; then
-    picked_tests() { in_fleetd bun test --parallel=4 "${rest[@]}"; }
+    picked_tests() { in_fleetd bun test --parallel="$workers" "${rest[@]}"; }
     SQLITE_TMPDIR=${SQLITE_TMPDIR:-/var/tmp} step fleetd picked_tests
   fi
 fi

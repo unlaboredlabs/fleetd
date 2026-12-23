@@ -1,6 +1,6 @@
 // `fleetd time`: where agents' time went, over the hub's MCP endpoint
 // (time_breakdown, time_insights), laid out as plain tables; `--json` prints it as the hub sent it.
-import { byHeading, partLabel, partTotals } from "../../../app/desktop/src/shared/timeParts.ts";
+import { bothReviews, byHeading, partLabel, partTotals } from "../../../app/desktop/src/shared/timeParts.ts";
 import { ArgError, parse } from "./args.ts";
 import { eprintln, ioMessage, isMachineId, println, resolveHome } from "./common.ts";
 import { jsonText } from "./json.ts";
@@ -114,11 +114,14 @@ function pct(part: number, whole: number): string {
 export const roundHalfAway = (x: number) => Math.sign(x) * Math.round(Math.abs(x));
 
 /** Categories as the app's parts, under their headings, longest first: each a row with its time and its share. */
-const partRows = (cats: any[], whole: number): string[][] =>
-  byHeading(partTotals(cats).filter((p) => p.ms > 0)).flatMap((h) => [
+const partRows = (cats: any[], whole: number): string[][] => {
+  const parts = partTotals(cats).filter((p) => p.ms > 0);
+  const older = bothReviews(parts);
+  return byHeading(parts).flatMap((h) => [
     [`  ${h.heading}`, dur(h.ms), pct(h.ms, whole)],
-    ...h.parts.map((p) => [`    ${partLabel(p.part)}`, dur(p.ms), pct(p.ms, whole)]),
+    ...h.parts.map((p) => [`    ${partLabel(p.part)}${older && p.part === "review" ? " (older)" : ""}`, dur(p.ms), pct(p.ms, whole)]),
   ]);
+};
 
 /** Columns padded to their widest cell: the first left-aligned, the numbers right-aligned. */
 export function table(rows: string[][]): string[] {

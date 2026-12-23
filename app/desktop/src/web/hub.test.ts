@@ -3,7 +3,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { HubClient, QUIET_PING_MS, QUIET_PONG_MS } from "../main/hub/client";
 import type { ConnectionEvents } from "../main/hub/link";
 import type { HubFrame } from "../shared/hub";
-import { browserTransport } from "./hub";
+import { earlySocketUrl } from "./first";
+import { browserTransport, WebHub } from "./hub";
+import { socketUrl } from "./shell";
 
 class FakeSocket {
   static readonly OPEN = 1;
@@ -55,6 +57,13 @@ describe("browserTransport", () => {
 describe("the hub client over the browser's WebSocket", () => {
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it("dials the address the page's first script opened, so that socket is taken", () => {
+    FakeSocket.made = [];
+    const leave = new WebHub("https://acme.fleetd.dev", socketUrl("https://app.fleetd.dev", "t/1"), transport, () => undefined).subscribe(() => undefined);
+    expect(FakeSocket.made.map((x) => x.url)).toEqual([earlySocketUrl("https://app.fleetd.dev", "t/1")]);
+    leave();
   });
 
   /** A web client on a fake socket, opened and `ready`: what it shows, and the socket's frames from the hub. */

@@ -73,6 +73,8 @@ export const KIND_CATEGORY = {
   "wait.permission": "human",
   "wait.request": "human",
   "change.review": "pipeline",
+  "change.reviewing": "pipeline",
+  "change.fixing": "pipeline",
   "change.queue": "pipeline",
   "change.rebase": "pipeline",
   "change.ci": "pipeline",

@@ -26,6 +26,7 @@ import {
   type DraftMention,
   type MentionOption,
 } from "../mentions";
+import { typed as noteTyped } from "../shimmer";
 import type { Key } from "../store";
 import { space, type, useTheme } from "../theme";
 import { fitPhoto, jpegName, libraryPick, refits } from "../photo";
@@ -177,6 +178,7 @@ export const Composer = memo(function Composer({
   };
 
   const setText = (next: string) => {
+    noteTyped();
     const prev = textRef.current;
     const key = typed.current;
     typed.current = undefined;
