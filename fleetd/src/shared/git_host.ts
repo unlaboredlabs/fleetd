@@ -149,8 +149,8 @@ export function shortRemote(remote: string): string {
   for (const scheme of ["https://", "http://", "ssh://git@", "ssh://", "git://"]) {
     if (url.startsWith(scheme)) {
       const rest = url.slice(scheme.length);
-      const at = rest.lastIndexOf("@");
-      return at >= 0 ? rest.slice(at + 1) : rest;
+      // A user name ends before the path, which may hold an "@" of its own.
+      return rest.replace(/^[^/]*@/, "");
     }
   }
   return url;
@@ -166,16 +166,6 @@ export function sameRemote(a: string, b: string): boolean {
     return Object.values(HOSTS).some((host) => short.startsWith(`${host.key}/`)) ? short : remote.trim().replace(/\/+$/, "");
   };
   return key(a) === key(b);
-}
-
-/** The same repo's other addresses on a host fleetd knows, for a machine that can't use `url`: one may have only https, another only ssh. */
-export function otherAddresses(url: string): string[] {
-  const repo = repoOfKey(shortRemote(url).replace(/^[^/]*/, (host) => host.toLowerCase()));
-  if (!repo) return [];
-  const { id, key } = hostOf(repo);
-  const path = `${pathOf(repo)}${/\.git\/*$/.test(url.trim()) ? ".git" : ""}`;
-  const from = [`https://${key}/`, `git@${key}:`, ...(id === "gitcafe" ? [`${key}:`] : []), ...(id === "origin" ? [`https://${key}/git/`] : [])];
-  return from.map((start) => `${start}${path}`).filter((address) => address !== url);
 }
 
 /** Only for checkout discovery and paste. Token and PR parsing require the original address. */

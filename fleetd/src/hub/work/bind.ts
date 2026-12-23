@@ -82,11 +82,11 @@ export async function bindWith(hub: Hub, node: NodeGit, project: ProjectRef, roo
     // Its origin went away: its work no longer lands anywhere fleetd can see.
     if (bound) w.unbindProject(project);
     // Nor is there an address to clone it from; another failure of git (a folder it can't read) says nothing of that.
-    if (gitOk(remote) || remote.code === 1) repos.setRemoteUrl(hub.db.conn, project, undefined);
+    if (gitOk(remote) || remote.code === 1) repos.setAddress(hub.db.conn, project, undefined);
     return undefined;
   }
   // Another machine clones it from the first URL, which is the one git fetches.
-  repos.setRemoteUrl(hub.db.conn, project, repos.cloneAddress(urls[0]!, used));
+  repos.setAddress(hub.db.conn, project, repos.addressIn({ origin: urls[0], remote: used }));
   const base = await readBase(node, machine, root, repoKey, bound);
   if (base === undefined) {
     // Pointed at another repo whose base can't be read yet: the old scope is wrong either way.

@@ -624,6 +624,8 @@ test("two remotes are one repo in any form on a known host, and elsewhere only a
   expect(sameRemote("git@github.com:Acme/Shop.git", "https://github.com/acme/shop")).toBe(true);
   expect(sameRemote("https://git.cafe/acme/shop", "git.cafe:acme/shop.git")).toBe(true);
   expect(sameRemote("https://github.com/acme/shop", "https://github.com/acme/shop2")).toBe(false);
+  expect(sameRemote("https://alice@github.com/acme/shop", "ssh://git@github.com/acme/shop.git")).toBe(true);
+  expect(sameRemote("https://git.lab.invalid/mirror/@github.com/acme/shop.git", "https://github.com/acme/shop.git")).toBe(false);
   expect(sameRemote(REMOTE, `${REMOTE}/`)).toBe(true);
   for (const other of [REMOTE.replace("shop", "Shop"), REMOTE.replace("git@", "me@"), REMOTE.replace(".git", ""), "https://git.lab.invalid/acme/shop.git"]) {
     expect(sameRemote(REMOTE, other)).toBe(false);
@@ -666,10 +668,11 @@ describe("the address kept for a bot's repo", () => {
     const k = await hubWith("box-a", "box-b");
     // Adding one on GitHub would ask the real `gh`.
     const bot = await k.bot("box-a", "shop", REMOTE);
-    const kept = () => repos.cloneUrlOf(repos.remotesOf(k.hub.db.conn, bot)[0]!)!;
+    const row = () => repos.remotesOf(k.hub.db.conn, bot)[0]!;
+    const kept = () => repos.cloneUrlOf(row())!;
     const bind = (origin: Parameters<typeof gitOf>[0]) => bindWith(k.hub, gitOf(origin), bot, "/code/shop");
     // As an earlier hub may have kept it.
-    repos.setRemoteUrl(k.hub.db.conn, bot, was);
+    repos.setAddress(k.hub.db.conn, bot, { url: was });
     await bind(undefined);
     expect(kept()).toBe(was);
     await bind(reads([before], was));
@@ -678,18 +681,21 @@ describe("the address kept for a bot's repo", () => {
     for (const urls of [[now], [now, `${HUB}backup.git`]]) {
       await bind(reads(urls, used));
       expect(kept()).toBe(now.startsWith(SHORT) || now.startsWith("gh:") ? used : now);
+      expect(row().remoteUsed).toBe(used);
     }
     // Back as it was, nothing of the time between is left.
     await bind(reads([before], was));
     expect(kept()).toBe(settled);
+    expect(row().remoteUsed).toBe(was);
     await bind({ code: 1, out: "" });
     expect(kept()).toBeUndefined();
+    expect(row().remoteUsed).toBeUndefined();
   });
 
   test("a bot is added with the address other machines can use, not its machine's mirror", () => {
-    expect(repos.addressIn({ origin: `${LAB}shop`, remote: `${LAB}shop.git` })).toBe(`${LAB}shop`);
-    expect(repos.addressIn({ origin: `${SHORT}shop`, remote: `${LAB}shop` })).toBe(`${LAB}shop`);
-    expect(repos.addressIn({ remote: `${LAB}shop` })).toBe(`${LAB}shop`);
+    expect(repos.addressIn({ origin: `${LAB}shop`, remote: `${LAB}shop.git` })).toEqual({ url: `${LAB}shop`, used: `${LAB}shop.git` });
+    expect(repos.addressIn({ origin: `${SHORT}shop`, remote: `${LAB}shop` })).toEqual({ url: `${LAB}shop`, used: `${LAB}shop` });
+    expect(repos.addressIn({ remote: `${LAB}shop` })).toEqual({ url: `${LAB}shop`, used: `${LAB}shop` });
   });
 });
 
@@ -790,6 +796,8 @@ describe.each([
   ["https://github.com/acme/other.git", "git@github.com:acme/other.git"],
   ["git@github.com:acme/other.git", "https://github.com/acme/other.git"],
   ["https://alice@github.com/acme/other.git", "git@github.com:acme/other.git"],
+  ["https://alice@github.com/acme/other.git", "ssh://git@github.com/acme/other.git"],
+  ["https://github.com/acme/other", "git@github.com:acme/other.git"],
   ["https://git.cafe/acme/other.git", "git.cafe:acme/other.git"],
   ["git@git.cafe:acme/other", "https://git.cafe/acme/other"],
   ["https://origin.cursor.com/acme/other", "https://origin.cursor.com/git/acme/other"],
@@ -808,6 +816,16 @@ describe.each([
     rewrite(k.dir, { [works]: `file://${k.dir}/other.git`, [fails]: `file://${k.dir}/missing.git` });
     expect(await k.moved()).toBe("new repo");
   });
+});
+
+test("an origin whose path ends in a GitHub address: a machine that can't clone it doesn't take that GitHub repo", async () => {
+  const k = await secondRepo("other.git");
+  const origin = "https://git.lab.invalid/mirror/@github.com/acme/other.git";
+  k.git("clone", "-q", `file://${k.dir}/other.git`, k.source);
+  k.git("-C", k.source, "remote", "set-url", "origin", origin);
+  await k.read();
+  rewrite(k.dir, { [origin]: `file://${k.dir}/missing.git`, "https://github.com/acme/other.git": `file://${k.dir}/shop.git` });
+  expect(await k.moved()).toBe("stayed");
 });
 
 test("an origin with a second URL to push to: another machine clones the one git fetches from", async () => {

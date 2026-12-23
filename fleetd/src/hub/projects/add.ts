@@ -92,9 +92,9 @@ export function bindScope(hub: Hub, m: MachineId, projectId: ProjectId, facts: R
 }
 
 /** Records the checkout as a repo of `project` (repos/mod.rs `ensure_own`); a failure is logged, never the add's. */
-export function ensureOwn(hub: Hub, project: ProjectRef, path: string, what: string, remoteUrl?: string): void {
+export function ensureOwn(hub: Hub, project: ProjectRef, path: string, what: string, address?: repos.Address): void {
   try {
-    hub.db.transaction((c) => repos.ensureOwn(c, project, path, remoteUrl));
+    hub.db.transaction((c) => repos.ensureOwn(c, project, path, address));
   } catch (error) {
     console.warn(`${what} was not recorded:`, error);
   }
