@@ -814,6 +814,17 @@ for (const [conclusion, jobResult] of [
   });
 }
 
+test("native Actions matches the canonical repo spelling and preserves run ID case", async () => {
+  const id = "actwfrun_MixedCase";
+  const report = { ...native, detailsUrl: "https://git.cafe/acme/web/actions/runs/" + id };
+  const { client, done } = fake(
+    [checkPath.replace("/web/", "/Web/"), combined(report)],
+    ["/api/repos/acme/Web/actions/runs/" + id, { run: { ...run, id }, jobs: [] }],
+  );
+  expect(checks(await client.checkRuns("git.cafe/acme/Web", head)).kind).toBe("green");
+  done();
+});
+
 test("a native link alone cannot prove a workflow, job, commit or conclusion", async () => {
   for (const changed of [{ headOid: base }, { workflowName: "Other" }, { conclusion: "failure" }, { id: "other" }]) {
     const { client } = fake([checkPath, combined(native)], [runPath, { run: { ...run, ...changed }, jobs: [] }]);

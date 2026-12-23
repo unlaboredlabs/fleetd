@@ -79,7 +79,8 @@ export async function readChecks(api: Api, repo: string, sha: string, policy?: P
   const ids = new Set<string>();
   let statuses: Row[] | undefined;
   const native = new Map<string, Row>();
-  const prefix = cloneUrl(key(repo)) + "/actions/runs/";
+  const repoUrl = cloneUrl(key(repo)).toLowerCase();
+  const runsPath = "/actions/runs/";
   for (const c of checks) {
     const title = name(c.name);
     const provider = one(c.provider, "external", "github", "gitcafe", "buildkite");
@@ -98,7 +99,10 @@ export async function readChecks(api: Api, repo: string, sha: string, policy?: P
     // Native checks can omit runId. The URL only locates a candidate;
     // never follow it or accept a result on its authority.
     const url = nullable(c.detailsUrl);
-    const linked = provider === "gitcafe" && url?.startsWith(prefix) ? url.slice(prefix.length) : undefined;
+    const linked =
+      provider === "gitcafe" && url?.slice(0, repoUrl.length).toLowerCase() === repoUrl && url.startsWith(runsPath, repoUrl.length)
+        ? url.slice(repoUrl.length + runsPath.length)
+        : undefined;
     const runId = nullable(c.runId) ?? (linked && /^actwfrun_[a-zA-Z0-9_-]+$/.test(linked) ? linked : undefined);
     if (provider === "external" || (provider === "gitcafe" && !runId)) {
       ensure(own, "missing installation identity");
