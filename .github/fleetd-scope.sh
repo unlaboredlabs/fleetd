@@ -60,6 +60,8 @@ paths=(
   app/desktop/src/shared/timeParts.ts
   # The one rule for the app icon's number, which the hub's push badge counts by, and the cases every app counts alike.
   app/desktop/src/shared/chatUnseen.ts app/desktop/src/shared/chatUnseenCases.ts
+  # How a pick names a model on an added endpoint, which the hub and the apps read alike.
+  app/desktop/src/shared/connections.ts
 )
 
 run=true

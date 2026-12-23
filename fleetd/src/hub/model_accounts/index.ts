@@ -8,6 +8,7 @@
 // At a launch on the provider's models the hub works out whose work it is (an order's starter, else the workspace's),
 // sends the account in the launch (`modelAccount`) and records it per thread under the provider's name.
 import type { ClaudeAccount, ModelSubscription } from "../../shared/contracts.ts";
+import { connectionCompany, connectionModel } from "../../shared/connections.ts";
 import type { ModelAccount } from "../../shared/sessions.ts";
 import { ClaudeAccountStore, launchAccount, type NodeAccounts, type Refusal, Setup, type Whose, whoseForTask } from "../claude_accounts/index.ts";
 import { activePeople } from "../claude_accounts/people.ts";
@@ -16,7 +17,7 @@ import { roomReader } from "../claude_accounts/room.ts";
 import type { HubDb } from "../store/db.ts";
 import { PROVIDERS, providerOf, type Provider } from "./providers.ts";
 
-export { PROVIDERS, providerOf, providerFor, type Provider } from "./providers.ts";
+export { offClaude, PROVIDERS, providerOf, providerFor, type Provider } from "./providers.ts";
 
 const parse = <T>(data: string | undefined | null): T | undefined => {
   if (data == null) return undefined;
@@ -190,7 +191,11 @@ export function leadMoved(db: HubDb, machine: string, threadId: string): boolean
   }
 }
 
+/** The usage key of a model run on no one's account: its provider's own sign-in on the machine (`openai:local`), or the
+ * added endpoint it is on (`@k3f9x2ab:local`), so a limit there holds only that endpoint's work. */
 export function localUsageKey(model: string | undefined): string | undefined {
+  const on = model === undefined ? undefined : connectionModel(model);
+  if (on !== undefined) return `${connectionCompany(on.connectionId)}:local`;
   const provider = providerOf(model);
   return provider && `${provider.name}:local`;
 }
@@ -199,7 +204,7 @@ export function localUsageKey(model: string | undefined): string | undefined {
  * first turn, `payer`'s (as `forLaunch`). */
 export function taskKey(db: HubDb, model: string | undefined, order: string | undefined, machine: string, payer?: Whose): string | undefined {
   const provider = providerOf(model);
-  if (provider === undefined) return undefined;
+  if (provider === undefined) return localUsageKey(model);
   try {
     const setup = new ModelAccountStore(db, provider).setup();
     const on = setup.runsOn(order === undefined && payer !== undefined ? payer : whoseForTask(db, setup, order), machine, undefined, "gate");

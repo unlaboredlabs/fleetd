@@ -655,6 +655,244 @@ export type AiBotPicks = {
   leads?: AiPick;
 };
 
+/** An endpoint's own id, made as it is added. */
+export type AiConnectionId = string;
+
+/** A model's ID as its endpoint names it. */
+export type EndpointModelId = string;
+
+/** A way of asking an endpoint answers: chat completions, OpenAI Responses, Anthropic Messages. */
+export type KnownAiConnectionKind = "chat" | "responses" | "messages";
+/** KnownAiConnectionKind, or a value from a newer hub. */
+export type AiConnectionKind = KnownAiConnectionKind | (string & {});
+
+/** Dollars per million tokens, as the endpoint publishes them. */
+export type AiConnectionPrice = {
+  cacheRead?: number;
+  cacheWrite?: number;
+  input: number;
+  output: number;
+};
+
+/** One model of an endpoint. An absent field: the endpoint's list doesn't say. */
+export type AiConnectionModel = {
+  /** Tokens. A model without one asks for it before it is switched on. */
+  context?: number;
+  /** A person typed the context size. */
+  contextSet?: true;
+  /** The level a pin starts at. */
+  defaultEffort: Effort;
+  /** The reasoning levels it is offered at, lowest first: a person's, else the list's, else low, medium and high. */
+  efforts: Effort[];
+  /** The levels the endpoint's list names, which Reset goes back to; empty: it takes none. */
+  effortsSaid?: Effort[];
+  /** A person chose the levels. */
+  effortsSet?: true;
+  /** A person switched it on: the pickers, the Models list and Auto may use it. */
+  enabled: boolean;
+  /** The endpoint no longer lists it. */
+  gone?: true;
+  id: EndpointModelId;
+  images?: boolean;
+  /** Who made it, only to group a long list by. */
+  maker?: string;
+  maxOutput?: number;
+  /** What a pick names: `@<connection id>/<id>`. */
+  model: ModelName;
+  name: string;
+  price?: AiConnectionPrice;
+  /** Its price depends on what it routes to. */
+  priceVaries?: true;
+  /** False: it can't be switched on. */
+  tools?: boolean;
+  /** A person added its ID: it can be removed. */
+  typed?: true;
+  /** Whose picks name it, in plain words, as `AiModelsEntry.usedBy`. */
+  usedBy?: string[];
+};
+
+/** Why an endpoint's work waits: its key was refused, its credit is used up, it is at a limit, or it doesn't answer. */
+export type KnownAiConnectionTrouble = "key" | "credit" | "limit" | "unreachable";
+/** KnownAiConnectionTrouble, or a value from a newer hub. */
+export type AiConnectionTrouble = KnownAiConnectionTrouble | (string & {});
+
+/** What is wrong with an endpoint now. */
+export type AiConnectionProblem = {
+  kind: AiConnectionTrouble;
+  since: Timestamp;
+  /** One plain sentence. */
+  text: string;
+  /** When a limit ends, where the endpoint said. */
+  until?: Timestamp;
+};
+
+/** A model endpoint a person added by its address, a key and a name. Its key never comes back. */
+export type AiConnection = {
+  /** The base its paths follow, with the endpoint's own `/v1`. */
+  address: string;
+  hasKey: boolean;
+  id: AiConnectionId;
+  /** What it answered at its last test. */
+  kinds: AiConnectionKind[];
+  /** How many models it lists: `ai_connection_models_get` has them all. */
+  listed: number;
+  /** Machines that don't hold its key yet. */
+  missingOn?: MachineId[];
+  /** The models switched on, added by hand or changed. */
+  models: AiConnectionModel[];
+  name: string;
+  problem?: AiConnectionProblem;
+  /** Its last test that passed. */
+  testedAt: Timestamp;
+};
+
+/** The field a failed test is about. */
+export type KnownAiConnectionFailureAt = "address" | "key" | "model" | "context";
+/** KnownAiConnectionFailureAt, or a value from a newer hub. */
+export type AiConnectionFailureAt = KnownAiConnectionFailureAt | (string & {});
+
+/** Why a test failed. Nothing was saved. */
+export type AiConnectionFailure = {
+  at: AiConnectionFailureAt;
+  /** One plain sentence. */
+  text: string;
+};
+
+/** A test's outcome: `failure`, `needsModel`, or neither when it passed and was saved. */
+export type AiConnectionTried = {
+  /** As saved; with a failed test of a saved one, as it was. */
+  connection?: AiConnection;
+  failure?: AiConnectionFailure;
+  /** It lists no models: call again with `model`. Nothing was saved. */
+  needsModel?: true;
+  next?: string;
+  truncated?: boolean;
+};
+
+/** A model ID a person typed, with its context size in tokens. */
+export type AiConnectionTypedModel = {
+  /** At least 32,000. */
+  context: number;
+  id: EndpointModelId;
+};
+
+export type AiConnectionsGetInput = { [key: string]: unknown };
+
+export type AiConnectionsGetOutput = {
+  /** The caller may add and change endpoints: an owner or admin. */
+  canEdit: boolean;
+  /** By name. */
+  connections: AiConnection[];
+  next?: string;
+  truncated?: boolean;
+};
+
+/** Every model of one endpoint, for its page's search. */
+export type AiConnectionModelsGetInput = {
+  connectionId: AiConnectionId;
+};
+
+export type AiConnectionModelsGetOutput = {
+  models: AiConnectionModel[];
+  next?: string;
+  truncated?: boolean;
+};
+
+/** Test an address and add it: nothing is saved unless the test passes. */
+export type AiConnectionAddInput = {
+  address: string;
+  /** Where the address lists no models: the one to test with. It is switched on. */
+  model?: AiConnectionTypedModel;
+  name: string;
+  /** The key, sealed to each machine. Absent: the endpoint takes none. */
+  sealed?: ClaudeSeal[];
+};
+
+export type AiConnectionAddOutput = AiConnectionTried;
+
+/** Change an endpoint: another address or key is tested first and saved only when the test passes. */
+export type AiConnectionSetInput = {
+  address?: string;
+  connectionId: AiConnectionId;
+  /** As in `ai_connection_add`. */
+  model?: AiConnectionTypedModel;
+  name?: string;
+  /** Forget the key: the endpoint takes none. */
+  noKey?: true;
+  /** The new key, sealed to each machine. Absent: the saved one stays; an address on another host needs one, or `noKey`. */
+  sealed?: ClaudeSeal[];
+};
+
+export type AiConnectionSetOutput = AiConnectionTried;
+
+/** Test a saved endpoint again and read its models anew. */
+export type AiConnectionTestInput = {
+  connectionId: AiConnectionId;
+};
+
+export type AiConnectionTestOutput = AiConnectionTried;
+
+/** Remove an endpoint, its key and its models: a pick of one goes to Auto. */
+export type AiConnectionRemoveInput = {
+  connectionId: AiConnectionId;
+};
+
+export type AiConnectionRemoveOutput = AiConnectionsGetOutput;
+
+/** Add a model ID the endpoint doesn't list, once one tiny request on it worked. It is switched on. */
+export type AiConnectionModelAddInput = {
+  connectionId: AiConnectionId;
+  /** At least 32,000. */
+  context: number;
+  id: EndpointModelId;
+};
+
+export type AiConnectionModelAddOutput = AiConnectionTried;
+
+/** Switch a model on or off, or set what its endpoint's list leaves out. */
+export type AiConnectionModelSetInput = {
+  connectionId: AiConnectionId;
+  /** At least 32,000. */
+  context?: number;
+  /** null: the list's again. */
+  efforts?: Effort[] | null;
+  enabled?: boolean;
+  id: EndpointModelId;
+};
+
+export type AiConnectionModelSetOutput = {
+  connection: AiConnection;
+  next?: string;
+  truncated?: boolean;
+};
+
+/** Remove a model ID a person added, or one the endpoint no longer lists: a pick of it goes to Auto. */
+export type AiConnectionModelRemoveInput = {
+  connectionId: AiConnectionId;
+  id: EndpointModelId;
+};
+
+export type AiConnectionModelRemoveOutput = AiConnectionModelSetOutput;
+
+/** The endpoint a model is on. */
+export type AiModelConnection = {
+  id: AiConnectionId;
+  /** Who made the model, only to group a long list by. */
+  maker?: string;
+  /** The endpoint's own ID, to show. */
+  model: EndpointModelId;
+  name: string;
+};
+
+/** A pick that went to Auto because its model's endpoint, or the model, was removed. */
+export type AiPickLost = {
+  /** The bot's own pick; absent: the workspace's. */
+  bot?: true;
+  part: AiPickPart;
+  /** "Kimi K3 on Acme". */
+  was: string;
+};
+
 /** A company Settings › AI connects: Claude, Google Antigravity or OpenAI. */
 export type KnownAiCompany = "claude" | "google" | "openai" | "xai";
 /** KnownAiCompany, or a value from a newer hub. */
@@ -680,6 +918,7 @@ export type ChatChip = {
 };
 
 export type AiChipModel = {
+  connection?: AiModelConnection;
   model: ModelName;
   name: string;
   efforts: Effort[];
@@ -716,6 +955,8 @@ export type AiPresetDeleteOutput = AiPresetsGetOutput;
 /** A model a pick may name (`ai_picks_get`): one switched on in Settings › AI, of a connected company. */
 export type AiModel = {
   company: AiCompany;
+  /** Set for a model on an endpoint a person added: `id` names both. */
+  connection?: AiModelConnection;
   /** The level a pin starts at. */
   defaultEffort: Effort;
   /** The reasoning levels it takes, lowest first. */
@@ -861,6 +1102,8 @@ export type AiPicksGetOutput = {
   leadSwitchError?: string;
   /** The workspace's Leads pick. */
   leads: AiPick;
+  /** Picks that went to Auto with a removed endpoint or model, until they are picked anew. */
+  lost?: AiPickLost[];
   /** What a pick may name: connected companies' models switched on, then any switched off that a pick still names (`off`). */
   models: AiModel[];
   next?: string;
@@ -1760,6 +2003,8 @@ export type AutomationRun = {
   lateMin?: number;
   /** Its message in the bot's chat: the line a watcher posted, or the lead's first message for the run's order. */
   messageId?: ChatMessageId;
+  /** A watcher's run on a model whose endpoint publishes no price: it has no `costUsd`. */
+  noPrice?: true;
   /** A webhook run: the size of the body it carried. The body itself is in automation_runs only. */
   payloadBytes?: number;
   runId: AutomationRunId;
@@ -1846,6 +2091,8 @@ export type AutomationUpdateOutput = {
 /** A watcher's runs over a stretch: how many ran, how many spoke up, and their cost in US dollars. */
 export type AutomationUsage = {
   costUsd: number;
+  /** Some of the runs have no price, and are left out of `costUsd`. */
+  noPrice?: true;
   runs: number;
   spoke: number;
 };
@@ -13771,9 +14018,9 @@ export type WorkspaceUsageKeyFallback = {
 export type WorkspaceUsageReviewLane = {
   /** Agents' working time (thinking, tools, starting up) in milliseconds. */
   agentMs: number;
-  /** The model's company (`claude`, `google`, `openai`, `xai`). */
+  /** The model's company (`claude`, `google`, `openai`, `xai`), or an added endpoint's (`@k3f9x2ab`). */
   company: AiCompany;
-  /** Plain company name (`Claude`, `Google Antigravity`, `OpenAI`). */
+  /** Plain company name (`Claude`, `Google Antigravity`, `OpenAI`), or the endpoint's name. */
   companyName: string;
   /** Cost in USD (reported by the runner where available, else estimated from tokens). */
   costUsd: number;
@@ -13785,6 +14032,8 @@ export type WorkspaceUsageReviewLane = {
   model: string;
   /** Plain model name (e.g. `Opus 5.5`, `Gemini 4 Neon`, `GPT-6.2 Sol`). */
   modelName: string;
+  /** Runs on an added endpoint that publishes no price: `costUsd` leaves them out. */
+  noPrice?: true;
   /** Output tokens across the lane's runs. */
   outputTokens: number;
   /** Review runs completed in the period. */
@@ -14118,6 +14367,15 @@ export interface ToolMap {
   agent_work: { input: AgentWorkInput; output: AgentWorkOutput };
   agents_list: { input: AgentsListInput; output: AgentsListOutput };
   ai_chip_catalog: { input: AiChipCatalogInput; output: AiChipCatalogOutput };
+  ai_connection_add: { input: AiConnectionAddInput; output: AiConnectionAddOutput };
+  ai_connection_model_add: { input: AiConnectionModelAddInput; output: AiConnectionModelAddOutput };
+  ai_connection_model_remove: { input: AiConnectionModelRemoveInput; output: AiConnectionModelRemoveOutput };
+  ai_connection_model_set: { input: AiConnectionModelSetInput; output: AiConnectionModelSetOutput };
+  ai_connection_models_get: { input: AiConnectionModelsGetInput; output: AiConnectionModelsGetOutput };
+  ai_connection_remove: { input: AiConnectionRemoveInput; output: AiConnectionRemoveOutput };
+  ai_connection_set: { input: AiConnectionSetInput; output: AiConnectionSetOutput };
+  ai_connection_test: { input: AiConnectionTestInput; output: AiConnectionTestOutput };
+  ai_connections_get: { input: AiConnectionsGetInput; output: AiConnectionsGetOutput };
   ai_model_add: { input: AiModelAddInput; output: AiModelAddOutput };
   ai_model_remove: { input: AiModelRemoveInput; output: AiModelRemoveOutput };
   ai_model_set: { input: AiModelSetInput; output: AiModelSetOutput };

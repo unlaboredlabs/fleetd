@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { automations } from "../src/hub/automations/index.ts";
 import type { LaunchInput, LaunchOptions } from "../src/hub/executor/sessions.ts";
 import { watchers, type WatcherPorts } from "../src/hub/watchers/index.ts";
+import { firstDayLine, usage } from "../src/hub/watchers/rules.ts";
 import { PROJECT, testHub } from "./hub-helpers.ts";
 import { hostStub } from "./host-stub.ts";
 
@@ -64,6 +65,14 @@ test("a preset watcher with failed check evidence gets no tools or user servers"
   expect(options.onlyTools).toEqual([]);
   expect(options.mcp).toEqual({ userServers: false, servers: [] });
   expect(input.runtimeMode).toBe("approval-required");
+});
+
+test("looks on a model without a price say no cost, never $0", () => {
+  const run = (more: object) => ({ runId: "r", automationId: "a", trigger: "manual", at: "2026-11-08T10:00:00.000Z", state: "done", ...more }) as never;
+  expect(firstDayLine("CI", usage([run({ costUsd: 0.5 }), run({})], 0))).toBe("CI watcher, first day: 2 looks, spoke up 0 times, cost $0.50.");
+  const u = usage([run({ costUsd: 0.5 }), run({ noPrice: true })], 0);
+  expect(u).toEqual({ runs: 2, spoke: 0, costUsd: 0.5, noPrice: true });
+  expect(firstDayLine("CI", u)).toBe("CI watcher, first day: 2 looks, spoke up 0 times.");
 });
 
 test("a custom watcher gets WebFetch, WebSearch and nothing that writes", async () => {

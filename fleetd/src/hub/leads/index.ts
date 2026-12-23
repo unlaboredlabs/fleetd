@@ -3,6 +3,7 @@
 // role; no lead starts while its project is archived. `leads(hub)` is the area other areas read: `get` (a Lead with
 // its state off its thread), `list`, and `leadProfile`.
 import { AI_SETTINGS } from "../../shared/settings_path.ts";
+import { isConnectionModel } from "../../shared/connections.ts";
 import type { ChatMessage, HubEvent, Lead, MachineId, Profile, ProjectRef, ProjectSummary, ThreadRef, UsageParked, Workstream } from "../../shared/contracts.ts";
 import { shortName, speedFlags, speedOf } from "../../shared/ai_models.ts";
 import { ToolError } from "../../shared/errors.ts";
@@ -433,7 +434,9 @@ export class Leads {
         const machine = error instanceof UsageRefusal ? error.machine : this.runMachineOf(r);
         if (payer && machine) {
           const model = this.launchProfile(r, machine).model;
-          const account = providerOf(model)
+          const account = isConnectionModel(model)
+            ? undefined
+            : providerOf(model)
             ? forLaunch(this.hub.db, model, undefined, machine, () => "runs", payer)
             : accountForLead(this.hub.db, () => "runs", r, machine, payer);
           if (account && "message" in account && (error instanceof UsageRefusal || error.message.endsWith(account.message))) {

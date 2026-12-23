@@ -83,7 +83,7 @@ export type StoredFollowup = {
 export type BuildCouncilInput = {
   round: number;
   extraRounds: number;
-  lanes: readonly { company: AiCompany; model: string; verdict: "approved" | "blocked" | "reviewing" }[];
+  lanes: readonly { company: AiCompany; /** An added endpoint's own name. */ companyName?: string; model: string; verdict: "approved" | "blocked" | "reviewing" }[];
   /** Settled rounds, oldest first. */
   rounds: readonly StoredRound[];
   /** Current round's live merged findings (when not yet stored in `rounds`, or overriding the latest round). */
@@ -244,7 +244,7 @@ export function buildCouncil(input: BuildCouncilInput): PrCouncil {
   const round = Math.max(input.round, input.rounds.length, 1);
 
   const lanes: PrCouncilLane[] = input.lanes.map((l) => ({
-    company: companyDisplay(l.company),
+    company: l.companyName ?? companyDisplay(l.company),
     model: shortName(l.model),
     verdict: l.verdict,
   }));
