@@ -5,7 +5,7 @@
 // until it is confirmed (`ai_setup_set`). Owners and admins turn one on or off; everyone else reads.
 import { ChevronRight } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import type { AiSetup, AiSetupModel, AiSetupPreviewOutput } from "../../../shared/contracts";
+import type { AiSetup, AiSetupLines, AiSetupModel, AiSetupPreviewOutput } from "../../../shared/contracts";
 import { useDataLayer, useToolQuery } from "../../src/data/react";
 import { cx } from "../../ui/lib/cx";
 import { Button, Dialog, Segmented, Text } from "../../ui";
@@ -26,9 +26,10 @@ export function Setups() {
   const live = useLive();
   const refetch = useRefetch();
   const read = useSetups();
-  // A provider connected or signed out has its models read again, not always with an event: the setups follow it.
+  // A provider connected, signed out or given another key or endpoint has its models read again, not always with an
+  // event: the setups follow it, by the models they need as well as by who is connected.
   const companies = useToolQuery("ai_models_get", noInput, { enabled: live }).data?.companies;
-  const connected = companies?.filter((c) => c.connected).map((c) => c.company).join();
+  const connected = companies?.filter((c) => c.connected).map((c) => [c.company, ...c.models.map((m) => m.id)].join(" ")).join();
   const seen = useRef(connected);
   useEffect(() => {
     if (seen.current !== undefined && connected !== undefined && connected !== seen.current) refetch(["ai_setups_get"]);
@@ -216,8 +217,6 @@ function Confirm({ setup, from, onClose }: { setup: AiSetup | null; from: AiSetu
 }
 
 function Changes({ preview: p, off, replace, onReplace, disabled }: { preview: AiSetupPreviewOutput; off: boolean; replace: readonly string[]; onReplace: (ids: readonly string[]) => void; disabled: boolean }) {
-  const bots = p.memory !== "yours";
-  const where = bots ? "each bot's memory" : "your memory";
   const rows: [string, React.ReactNode][] = [];
   const change = (c: { from: string; to: string }) => (
     <span>
@@ -235,8 +234,10 @@ function Changes({ preview: p, off, replace, onReplace, disabled }: { preview: A
       ))}
     </ul>
   );
-  if (p.adds.length > 0) rows.push([off ? `Back in ${where}` : `Added to ${where}`, lines(p.adds)]);
-  if (p.removes.length > 0) rows.push([`Taken out of ${where}`, lines(p.removes, true)]);
+  const said = (x: AiSetupLines, gone = false) =>
+    x.hidden === undefined ? lines(x.lines, gone) : <span className={t.was}>{`${String(x.hidden)} ${x.hidden === 1 ? "line" : "lines"}, shown only to them`}</span>;
+  for (const x of p.adds) rows.push([`${off ? "Back in" : "Added to"} ${x.where}`, said(x)]);
+  for (const x of p.removes) rows.push([`Taken out of ${x.where}`, said(x, true)]);
   return (
     <>
       {rows.length === 0 ? <GroupNote>{off ? "Nothing else changes: its rules were edited or taken out already." : "Nothing changes: everything already matches."}</GroupNote> : (
@@ -260,7 +261,7 @@ function Changes({ preview: p, off, replace, onReplace, disabled }: { preview: A
               <dd className={t.conflict}>
                 <span className={t.conflictText} data-replaced={replace.includes(c.id) ? "" : undefined}>
                   {whole(c.text)}
-                  {bots || c.where.join() !== "Your memory" ? <span className={t.where}>{listed(c.where)}</span> : null}
+                  {c.where.join() !== "Your memory" ? <span className={t.where}>{listed(c.where)}</span> : null}
                 </span>
                 <Segmented
                   label={`“${c.text}”`}

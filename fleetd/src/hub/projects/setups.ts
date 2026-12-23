@@ -47,17 +47,18 @@ const bots = (hub: Hub) =>
 
 /**
  * The providers a setup may need: `connectedCompanies`, with Claude only once something says it is there. A workspace
- * where no machine has said anything yet counts Claude as connected elsewhere, and would be offered a setup for it.
+ * where no machine has said anything yet counts Claude as connected elsewhere, and so does one whose Claude couldn't be
+ * asked: neither is offered a setup for it.
  */
 function connected(hub: Hub) {
   const claude = new ClaudeAccountStore(hub.db);
   const machines = hub.db.conn.query<{ machine_id: string }, []>("SELECT machine_id FROM machines").all();
-  const said = claude.hubApi() !== undefined || claude.subscriptions().size > 0 || machines.some((m) => executors(hub).cachedRunner(m.machine_id)?.login !== undefined);
+  const said = claude.hubApi() !== undefined || claude.subscriptions().size > 0 || machines.some((m) => executors(hub).cachedRunner(m.machine_id)?.login === "logged_in");
   return connectedCompanies(hub).filter((c) => c !== "claude" || said);
 }
 
-/** All the plan turns on, as the hub has it now; `r`'s memory too, which may be a bot that isn't shown. */
-function stateOf(hub: Hub, r?: ProjectRef): SetupState {
+/** All the plan turns on, as the hub has it now, for `caller` to see; `r`'s memory too, which may be a bot that isn't shown. */
+function stateOf(hub: Hub, { caller, r }: { caller?: Caller; r?: ProjectRef }): SetupState {
   const memory = Memory.of(hub);
   const on = current(hub);
   const you = youTarget(youForLead(hub.db));
@@ -74,6 +75,7 @@ function stateOf(hub: Hub, r?: ProjectRef): SetupState {
   return {
     ...(on && { on }),
     ...(you && { you }),
+    ...(caller?.person && { viewer: caller.person.personId }),
     bots: shown,
     files: files.map((f) => ({ ...f, text: memory.read(f.target) })),
     picks: { leads: pick("leads"), agents: pick("agents") },
@@ -139,7 +141,7 @@ export function giveRules(hub: Hub, r: ProjectRef): void {
     const target = youTarget(youForLead(hub.db)) ?? projectTarget(r);
     // Most leads start here with them, before every memory is read.
     if (on === undefined || on.given.some((g) => sameTarget(g.target, target))) return;
-    const late = lateRules(stateOf(hub, r), r);
+    const late = lateRules(stateOf(hub, { r }), r);
     if (late === undefined) return;
     const by = late.on.by;
     hub.db.transaction(() => writeMemory(hub, late, { name: "fleetd", ...(by === undefined ? {} : { personId: by }) }, () => save(hub, late.on)));
@@ -148,7 +150,7 @@ export function giveRules(hub: Hub, r: ProjectRef): void {
   }
 }
 
-const view = (hub: Hub, caller: Caller) => setupsView(stateOf(hub), administrator(hub, caller));
+const view = (hub: Hub, caller: Caller) => setupsView(stateOf(hub, { caller }), administrator(hub, caller));
 
 function requireAdmin(hub: Hub, caller: Caller): void {
   if (!administrator(hub, caller)) throw setupsAdminRefusal(AI_PAGE);
@@ -165,7 +167,7 @@ export function register(tools: Registry): void {
     requireRole(caller, "operate");
     requireAdmin(hub, caller);
     await refreshServed(hub);
-    const state = stateOf(hub);
+    const state = stateOf(hub, { caller });
     return setupPreview(state, chosenSetup(state, input.setup, AI_PAGE));
   });
 
@@ -173,7 +175,7 @@ export function register(tools: Registry): void {
     requireRole(caller, "operate");
     requireAdmin(hub, caller);
     await refreshServed(hub);
-    const state = stateOf(hub);
+    const state = stateOf(hub, { caller });
     const plan = planFor(state, chosenSetup(state, input.setup, AI_PAGE), input.replace ?? []);
     const why = noRoom(state, plan);
     if (why !== undefined) throw new ToolError("invalid", why);

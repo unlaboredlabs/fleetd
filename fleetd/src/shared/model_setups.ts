@@ -118,22 +118,23 @@ export function fittingSetups(connected: readonly AiCompany[], has: (model: stri
 }
 
 const escaped = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-/** Each model's id and name, and the words of its name that say which one ("Opus", "Astra", "GPT-6.3"). */
-const NAMED = new RegExp(
-  `(?<![\\w-])(?:${[
-    ...new Set(FALLBACK.flatMap((m) => [m.id, m.name, ...m.name.split(" ").filter((w) => /[A-Za-z]{3}/u.test(w)), ...(m.name.startsWith("GPT-") ? ["GPT"] : [])])),
-  ]
-    .sort((a, b) => b.length - a.length)
-    .map(escaped)
-    .join("|")})(?![A-Za-z])`,
-  "u",
-);
+const anyOf = (names: readonly string[]) => new RegExp(`(?<![\\w-])(?:${[...new Set(names)].sort((a, b) => b.length - a.length).map(escaped).join("|")})(?![A-Za-z])`, "u");
+/** Each model's id and full name, and the names that are only ever a model's: a line with one is about models as it stands ("No Opus 5.6."). */
+const SURE = anyOf([...FALLBACK.flatMap((m) => [m.id, m.name]), "Opus", "Sonnet", "Haiku", "Fable", "Mythos", "Astra", "Grok"]);
+/** The other words of a model's name, which name other things too ("Neon", "Gemini", "GPT-6.3"). */
+const NAMED = anyOf(FALLBACK.flatMap((m) => [...m.name.split(" ").filter((w) => /[A-Za-z]{3}/u.test(w)), ...(m.name.startsWith("GPT-") ? ["GPT"] : [])]));
 /** The families people also write in lowercase, which are no everyday words ("opus", not "sol" or "carbon"). */
 const LOWER = /(?<![\w-])(?:opus|sonnet|haiku|fable|mythos|astra|gemini|grok|gpt)(?![A-Za-z])/iu;
-/** What a line about who does the work speaks of; a name alone ("the Gemini relay's port") is no rule. */
-const WORK = /\b(?:models?|leads?|agents?|writers?|review(?:s|ers?|ed|ing)?|reasoning|effort|default|always|never|only|prefer|pick|use|uses|runs?|work|tasks?)\b/iu;
-/** A reasoning level said as one: "high reasoning", "at medium", "reviewers on low". */
-const LEVEL = /\b(?:low|medium|high|xhigh|max)\b[\s,]+(?:reasoning|effort|thinking)\b|\b(?:reasoning|effort|thinking)\b[^.]{0,24}\b(?:low|medium|high|xhigh|max)\b|\bat (?:low|medium|high|xhigh|max)\b/iu;
+/** What a line about who does the work speaks of; such a name alone ("the Gemini relay's port") is no rule. */
+const WORK = /\b(?:models?|leads?|agents?|writers?|review(?:s|ers?|ed|ing)?|reasoning|effort|default|always|never|only|prefer|pick|use|uses|runs?|work|tasks?|no|not|for|all|every\w*|avoid|assign)\b/iu;
+const LEVELS = "(?:low|medium|high|xhigh|max)";
+/** A level that ends what is said or goes on to say for what: "on low.", "high for reviews"; not "high priority". */
+const ENDS = `${LEVELS}\\b(?=\\s*(?:$|[.,;:!?)]|(?:for|when|and|or|by|unless|if)\\b))`;
+/** A reasoning level said as one: "high reasoning", "at medium", "tasks on low". */
+const LEVEL = new RegExp(`\\b${LEVELS}\\b[\\s,]+(?:reasoning|effort|thinking)\\b|\\b(?:reasoning|effort|thinking)\\b[^.]{0,24}\\b${LEVELS}\\b|\\bat ${LEVELS}\\b|\\bon ${ENDS}`, "iu");
+/** A level beside who works at it, with neither "at" nor "effort": "Agents: medium for small, high for hard work". */
+const WHO = /\b(?:agents?|writers?|leads?|review(?:s|ers?))\b/iu;
+const PLAIN = new RegExp(`(?<![\\w-])${ENDS}`, "iu");
 
 /** Whether a line of memory says which model or reasoning level work runs at, by the names fleetd knows. */
-export const speaksOfModels = (line: string): boolean => ((NAMED.test(line) || LOWER.test(line)) && WORK.test(line)) || (LEVEL.test(line) && WORK.test(line));
+export const speaksOfModels = (line: string): boolean => SURE.test(line) || ((NAMED.test(line) || LOWER.test(line) || LEVEL.test(line)) && WORK.test(line)) || (PLAIN.test(line) && WHO.test(line));

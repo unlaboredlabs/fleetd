@@ -38,8 +38,7 @@ const dom = domRoot({
       leads: { from: "Auto", to: "Opus 5.6, high" },
       agents: { from: "GPT-6.2 Sol, high", to: "Auto" },
       switchedOn: [ASTRA],
-      memory: "yours",
-      adds: BOTH.rules,
+      adds: [{ where: "your memory", lines: BOTH.rules }],
       removes: [],
       conflicts: [{ id: "c1", text: LINE, where: ["Your memory"] }],
       ownPicks: [{ bot: "Shop", parts: ["leads"] }],
@@ -181,7 +180,7 @@ it("stays with every provider disconnected, to be turned off", async () => {
   const calls = await render();
   expect(dom.host.textContent).toContain("This no longer matches: Claude and OpenAI aren't connected.");
   expect(() => button("Match again")).toThrow();
-  preview = { memory: "yours", switchedOn: [], adds: [], removes: BOTH.rules, conflicts: [], ownPicks: [] };
+  preview = { switchedOn: [], adds: [], removes: [{ where: "your memory", lines: BOTH.rules }], conflicts: [], ownPicks: [] };
   await press("Turn off");
   await press("Turn off");
   expect(sets(calls)).toEqual([{ setup: null }]);
@@ -197,6 +196,18 @@ it("counts many lines about models, each kept or replaced on its own", async () 
   await click([...(third?.querySelectorAll("button") ?? [])].find((b) => b.textContent === "Replace") as HTMLButtonElement);
   await press("Turn on");
   expect(sets(calls)).toEqual([{ setup: "claude-openai", replace: ["c2"] }]);
+});
+
+it("turning off says which memory each line goes back to, and only counts another person's", async () => {
+  view = { canEdit: true, setups: [BOTH, CLAUDE], on: { setup: BOTH, drift: [] } };
+  preview = { switchedOn: [], adds: [{ where: "Shop's memory", lines: [LINE] }, { where: "another person's memory", lines: [], hidden: 2 }], removes: [{ where: "each bot's memory", lines: BOTH.rules }], conflicts: [], ownPicks: [] };
+  await render();
+  await press("Turn off");
+  expect([...document.querySelectorAll("[role='dialog'] dl > div")].map((x) => x.textContent)).toEqual([
+    `Back in Shop's memory${LINE}`,
+    "Back in another person's memory2 lines, shown only to them",
+    `Taken out of each bot's memory${BOTH.rules.join("")}`,
+  ]);
 });
 
 it("a preview the workspace refuses says why, with nothing to confirm", async () => {

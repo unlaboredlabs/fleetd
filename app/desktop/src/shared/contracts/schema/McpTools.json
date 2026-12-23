@@ -1664,14 +1664,32 @@
       ],
       "type": "object"
     },
-    "AiSetupMemory": {
-      "description": "Which memory the rules are in: the person's own, or every bot's.",
-      "enum": [
-        "yours",
-        "bots"
+    "AiSetupLines": {
+      "description": "The lines a setup adds to or takes out of one memory, or the same few memories.",
+      "properties": {
+        "hidden": {
+          "description": "How many lines of another person's own memory this is, whose words aren't shown; `lines` is empty then.",
+          "maximum": 1000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "lines": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 1000,
+          "type": "array"
+        },
+        "where": {
+          "description": "The memory, as it reads in a sentence: \"your memory\", \"each bot's memory\", \"Shop's memory\".",
+          "type": "string"
+        }
+      },
+      "required": [
+        "lines",
+        "where"
       ],
-      "type": "string",
-      "x-open": true
+      "type": "object"
     },
     "AiSetupModel": {
       "description": "A model a setup names.",
@@ -1764,9 +1782,9 @@
     "AiSetupPreviewOutput": {
       "properties": {
         "adds": {
-          "description": "The lines it adds to memory.",
+          "description": "The lines it adds to memory, by the memory they go to.",
           "items": {
-            "type": "string"
+            "$ref": "#/$defs/AiSetupLines"
           },
           "maxItems": 1000,
           "type": "array"
@@ -1791,9 +1809,6 @@
           "$ref": "#/$defs/AiSetupChange",
           "description": "The workspace's Leads pick, when it changes."
         },
-        "memory": {
-          "$ref": "#/$defs/AiSetupMemory"
-        },
         "next": {
           "type": "string"
         },
@@ -1806,9 +1821,9 @@
           "type": "array"
         },
         "removes": {
-          "description": "The lines it takes out of memory, those an earlier setup added.",
+          "description": "The lines it takes out of memory, those an earlier setup added, by the memory they are in.",
           "items": {
-            "type": "string"
+            "$ref": "#/$defs/AiSetupLines"
           },
           "maxItems": 1000,
           "type": "array"
@@ -1832,7 +1847,6 @@
       "required": [
         "adds",
         "conflicts",
-        "memory",
         "ownPicks",
         "removes",
         "switchedOn"

@@ -24,6 +24,8 @@ const TALL = { read: 200, changed: 240, unread: 90 };
 
 let view: AiSetupsGetOutput;
 let connected: string[];
+/** The models the connected Claude key serves. */
+let serves: string[];
 /** What OpenAI says of the key saved on the page; none saved yet. */
 let key: { works: boolean; saved: boolean };
 /** Each glide of the page, as where it started. */
@@ -39,6 +41,7 @@ beforeEach(() => {
   vi.useFakeTimers({ now: Date.UTC(2026, 11, 9, 10, minutes++) });
   view = { canEdit: true, setups: [CLAUDE] };
   connected = ["claude"];
+  serves = ["claude-opus-5-6"];
   late = 0;
   fails = false;
   key = { works: true, saved: false };
@@ -89,7 +92,7 @@ const answer = async (tool: string, input: unknown) => {
       return failed ? { ok: false as const, error: { code: "internal", message: "database is locked" } } : { ok: true as const, output: out };
     }
     case "ai_models_get":
-      return { ok: true as const, output: { canEdit: true, companies: ["claude", "openai", "google"].map((company) => ({ company, connected: connected.includes(company), models: [] })) } };
+      return { ok: true as const, output: { canEdit: true, companies: ["claude", "openai", "google"].map((company) => ({ company, connected: connected.includes(company), models: company === "claude" ? serves.map((id) => ({ id })) : [] })) } };
     case "claude_accounts_get":
       return { ok: true as const, output: { leadsRunOn: { kind: "machine_login" }, settings: { membersUseHubApi: true }, people: [], ...(connected.includes("claude") ? { hubApi: { sealedOn: [], updatedAt: "2026-12-09T10:00:00.000Z" } } : {}) } };
     case "hub_info":
@@ -131,8 +134,8 @@ const open = async (features: string[] = ["ai_setups"]) => {
     await Promise.resolve();
   });
   await pass(20);
-  return { calls, again: async () => {
-    act(() => void layer.queryClient.invalidateQueries());
+  return { calls, again: async (tool?: string) => {
+    act(() => void layer.queryClient.invalidateQueries(tool === undefined ? {} : { queryKey: ["call", tool] }));
     await pass(20);
   } };
 };
@@ -178,6 +181,22 @@ it("leaves the rows where they are when a provider is connected while the page i
   await pass(5000);
   expect(scrolled()).toBe(TALL.read);
   expect(glides).toEqual([]);
+});
+
+it("follows the models a connected provider serves: another key or endpoint brings the setup, and takes it away", async () => {
+  view = { canEdit: true, setups: [] };
+  serves = ["claude-opus-5-5"];
+  const page = await open();
+  expect(section()).toBeNull();
+  // Saving a key or endpoint reads the models again, not the setups.
+  view = { canEdit: true, setups: [CLAUDE] };
+  serves = ["claude-opus-5-6"];
+  await page.again("ai_models_get");
+  expect(section()?.textContent).toContain("Turn on");
+  view = { canEdit: true, setups: [] };
+  serves = ["claude-opus-5-5"];
+  await page.again("ai_models_get");
+  expect(section()).toBeNull();
 });
 
 /** With nothing connected, the person's own OpenAI: `name` pressed on its row, `value` typed and sent. */

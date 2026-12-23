@@ -2,7 +2,7 @@
 // and fleetd cloud from Postgres: what turning one on, off or over to another does (`planFor`, for the preview and the
 // change alike), what a memory that comes later gets, and what the page shows. Nothing here reads or writes a store.
 import { companyOf, shortName, speedOf } from "../../shared/ai_models.ts";
-import type { AiCompany, AiPick, AiSetup, AiSetupModel, AiSetupPreviewOutput, AiSetupsGetOutput, ProjectRef, RememberedItem } from "../../shared/contracts.ts";
+import type { AiCompany, AiPick, AiSetup, AiSetupLines, AiSetupModel, AiSetupPreviewOutput, AiSetupsGetOutput, ProjectRef, RememberedItem } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { fittingSetups, MODEL_SETUPS, type ModelSetup, setupModels, speaksOfModels } from "../../shared/model_setups.ts";
 import { isIndexLine } from "../memory/render.ts";
@@ -29,6 +29,8 @@ export type SetupState = {
   on?: On;
   /** The memory every lead starts with, when there is one: the one person's, or a workspace's with no people. */
   you?: Target;
+  /** Who is looking, by person id: another person's own memory is told of to nobody else. */
+  viewer?: string;
   /** The bots shown, by name. */
   bots: Named[];
   /**
@@ -62,6 +64,8 @@ const words = (p: AiPick): string => ("model" in p ? `${shortName(p.model, speed
 const read = (state: SetupState, t: Target) => state.files.find((f) => sameTarget(f.target, t))?.text ?? "";
 /** The memory every lead starts with, which gets the rules: yours, else each bot's. */
 const homes = (state: SetupState): Named[] => (state.you ? [{ target: state.you, name: "Your memory" }] : state.bots);
+/** Whether a memory is the viewer's own, or the one person's every lead starts with. */
+const yours = (state: SetupState, t: Target) => (state.you !== undefined && sameTarget(coreOf(t), state.you)) || (t.person !== undefined && t.person === state.viewer);
 const fitting = (state: SetupState) => fittingSetups(state.offered, (m) => state.listed.has(m));
 
 /** What applying `next` (undefined: turning the setup off) does, and nothing done yet. */
@@ -84,7 +88,7 @@ export function planFor(state: SetupState, next: ModelSetup | undefined, replace
   // What a lead reads now. `on` may name files none reads any more: the one person's own, once a second joined.
   const cores = [...(state.you ? [state.you] : []), ...state.bots.map((b) => b.target)];
   const every = state.files.filter((f) => cores.some((c) => sameTarget(c, coreOf(f.target))));
-  const at = (target: Target) => every.find((f) => sameTarget(f.target, target))?.name ?? (target.project ? target.project.projectId : "Your memory");
+  const at = (target: Target) => every.find((f) => sameTarget(f.target, target))?.name ?? (target.project ? target.project.projectId : yours(state, target) ? "Your memory" : "Another person's memory");
   const linesAt = (target: Target) => linesOf(texts.find((x) => sameTarget(x.target, target))?.text ?? read(state, target));
   const put = (target: Target, lines: string[]) => {
     const text = lines.length === 0 ? "" : `${lines.join("\n")}\n`;
@@ -123,13 +127,15 @@ export function planFor(state: SetupState, next: ModelSetup | undefined, replace
   };
 
   // The old setup's own lines go first, so none reads as a conflict; one the next setup says too stays where it is.
+  // A memory no lead starts with any more gives all of them up: should one again, it gets the rules then (`lateRules`).
   const own = new Set<string>();
   const given: On["given"] = [];
   for (const g of was?.given ?? []) {
-    const kept = g.rules.filter((r) => next?.rules.includes(r) === true && linesAt(g.target).some((l) => entry(l) === r));
+    const home = next !== undefined && homes(state).some((h) => sameTarget(h.target, g.target));
+    const kept = g.rules.filter((r) => home && next.rules.includes(r) === true && linesAt(g.target).some((l) => entry(l) === r));
     for (const r of g.rules) if (!kept.includes(r)) drop(g.target, r);
     for (const r of kept) own.add(r);
-    if (next !== undefined) given.push({ target: g.target, rules: kept });
+    if (home) given.push({ target: g.target, rules: kept });
   }
 
   const conflicts: Plan["conflicts"] = [];
@@ -282,20 +288,43 @@ export function chosenSetup(state: SetupState, id: string | null, page: string):
   return found;
 }
 
+/** The lines a plan adds, or takes out, by the memory each is in; another person's own only counted. */
+function linesBy(state: SetupState, plan: Plan, forgotten: boolean): AiSetupLines[] {
+  const mine = new Set<string>();
+  const inBots = new Map<string, ProjectRef[]>();
+  let hidden = 0;
+  for (const { target, item } of plan.items) {
+    if ((item.forgotten === true) !== forgotten) continue;
+    if (target.project) inBots.set(item.text, [...(inBots.get(item.text) ?? []), target.project]);
+    else if (yours(state, target)) mine.add(item.text);
+    else hidden += 1;
+  }
+  const bots = new Map<string, string[]>();
+  for (const [text, refs] of inBots) {
+    const has = (r: ProjectRef) => refs.some((x) => sameTarget({ project: x }, { project: r }));
+    const each = state.bots.every((b) => b.target.project !== undefined && has(b.target.project)) && (state.you === undefined || state.bots.length > 1);
+    const names = refs.map((r) => state.bots.find((b) => sameTarget(b.target, { project: r }))?.name ?? r.projectId);
+    const where = each ? "each bot's memory" : `${listed([...new Set(names)].map((n) => `${n}'s`))} memory`;
+    bots.set(where, [...(bots.get(where) ?? []), text]);
+  }
+  return [
+    ...(mine.size > 0 ? [{ where: "your memory", lines: [...mine] }] : []),
+    ...[...bots].map(([where, lines]) => ({ where, lines })),
+    ...(hidden > 0 ? [{ where: "another person's memory", lines: [], hidden }] : []),
+  ];
+}
+
 /** What turning `next` on (undefined: off) would change. */
 export function setupPreview(state: SetupState, next: ModelSetup | undefined): AiSetupPreviewOutput {
   const plan = planFor(state, next);
-  const told = (forgotten: boolean) => [...new Set(plan.items.filter((x) => (x.item.forgotten === true) === forgotten).map((x) => x.item.text))];
-  const you = state.you !== undefined;
   const why = noRoom(state, plan);
   return {
     ...(next === undefined ? {} : { setup: shown(next) }),
     ...(plan.leads === undefined ? {} : { leads: { from: words(state.picks.leads), to: words(plan.leads) } }),
     ...(plan.agents === undefined ? {} : { agents: { from: words(state.picks.agents), to: words(plan.agents) } }),
     switchedOn: plan.models.map(shownModel),
-    memory: you ? "yours" : "bots",
-    adds: told(false),
-    removes: told(true),
+    adds: linesBy(state, plan, false),
+    removes: linesBy(state, plan, true),
     conflicts: plan.conflicts.map(({ id, text, where }) => ({ id, text, where })),
     ownPicks: state.ownPicks,
     ...(why === undefined ? {} : { full: why }),

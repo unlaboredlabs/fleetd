@@ -909,10 +909,14 @@ export type AiSetupConflict = {
   where: string[];
 };
 
-/** Which memory the rules are in: the person's own, or every bot's. */
-export type KnownAiSetupMemory = "yours" | "bots";
-/** KnownAiSetupMemory, or a value from a newer hub. */
-export type AiSetupMemory = KnownAiSetupMemory | (string & {});
+/** The lines a setup adds to or takes out of one memory, or the same few memories. */
+export type AiSetupLines = {
+  /** How many lines of another person's own memory this is, whose words aren't shown; `lines` is empty then. */
+  hidden?: number;
+  lines: string[];
+  /** The memory, as it reads in a sentence: "your memory", "each bot's memory", "Shop's memory". */
+  where: string;
+};
 
 /** A model a setup names. */
 export type AiSetupModel = {
@@ -945,8 +949,8 @@ export type AiSetupPreviewInput = {
 };
 
 export type AiSetupPreviewOutput = {
-  /** The lines it adds to memory. */
-  adds: string[];
+  /** The lines it adds to memory, by the memory they go to. */
+  adds: AiSetupLines[];
   /** The workspace's Agents pick, when it changes. */
   agents?: AiSetupChange;
   /** Lines a person may let it replace; each stays unless `ai_setup_set` names it. */
@@ -955,12 +959,11 @@ export type AiSetupPreviewOutput = {
   full?: string;
   /** The workspace's Leads pick, when it changes. */
   leads?: AiSetupChange;
-  memory: AiSetupMemory;
   next?: string;
   /** The bots the workspace's picks don't reach. */
   ownPicks: AiSetupOwnPick[];
-  /** The lines it takes out of memory, those an earlier setup added. */
-  removes: string[];
+  /** The lines it takes out of memory, those an earlier setup added, by the memory they are in. */
+  removes: AiSetupLines[];
   /** The setup previewed; absent when turning off. */
   setup?: AiSetup;
   /** The models it switches on, off until now. */

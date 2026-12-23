@@ -102,6 +102,11 @@ test("a workspace where nothing says Claude is there is offered nothing, a machi
   const t = hub([]);
   expect((await t.get()).setups).toEqual([]);
   t.hub.db.conn.run(`INSERT OR IGNORE INTO machines (machine_id, data) VALUES ('${PROJECT.machineId}', '{}')`);
+  // One whose Claude couldn't be asked says nothing of a sign-in.
+  executors(t.hub).rememberRunner(PROJECT.machineId, { runner: "claude", login: "unknown", supported: "test", versionOk: true, conformanceOk: false, problem: "initialize failed" });
+  expect((await t.get()).setups).toEqual([]);
+  await expect(t.set("claude")).rejects.toThrow("doesn't fit the providers");
+  expect(t.pick("leads")).toEqual(AUTO);
   executors(t.hub).rememberRunner(PROJECT.machineId, { runner: "claude", login: "logged_in", supported: "test", versionOk: true, conformanceOk: true });
   expect((await t.get()).setups.map((s) => s.id)).toEqual(["claude"]);
 });
@@ -133,8 +138,7 @@ test("one person: turning it on pins Leads, switches its models on, leaves Agent
     leads: { from: "Auto", to: "Opus 5.6, high" },
     agents: { from: "Opus 5.5, max", to: "Auto" },
     switchedOn: [{ model: "gpt-6.3-astra", company: "openai" }],
-    memory: "yours",
-    adds: rulesOf("claude-openai"),
+    adds: [{ where: "your memory", lines: rulesOf("claude-openai") }],
     removes: [],
     conflicts: [],
     ownPicks: [],
@@ -174,7 +178,7 @@ test("several people: every bot's memory gets the rules, nobody's own, and off t
   t.bot(OTHER, "Blog");
   t.memory.set(MINE, "- Never use Opus\n");
   const before = await t.preview("claude");
-  expect(before).toMatchObject({ memory: "bots", adds: rulesOf("claude"), conflicts: [] });
+  expect(before).toMatchObject({ adds: [{ where: "each bot's memory", lines: rulesOf("claude") }], conflicts: [] });
   await t.set("claude");
   for (const r of [PROJECT, OTHER]) {
     expect(t.lines(projectTarget(r))).toEqual(bullets(rulesOf("claude")));
@@ -255,11 +259,57 @@ test("lines already about models show word for word with where they are; only th
   expect(t.memory.read(projectTarget(OTHER))).toBe("");
 
   const off = await t.preview(null);
-  expect(off.adds.toSorted()).toEqual(["Reviewers think at xhigh effort", "Reviews run on opus at max", "Use Sonnet 5.5 for everything small"]);
+  // Each goes back where it was, and says so.
+  expect(off.adds).toEqual([
+    { where: "your memory", lines: ["Use Sonnet 5.5 for everything small", "Reviewers think at xhigh effort"] },
+    { where: "each bot's memory", lines: ["Reviews run on opus at max"] },
+  ]);
   await t.set(null);
   expect(t.lines(MINE).filter((l) => !l.includes(".md)")).toSorted()).toEqual(["- Never use Grok 4.7", "- Short replies", "- Use Sonnet 5.5 for everything small"]);
   expect(t.memory.read(userTarget("p-own", "reviews"))).toBe("- Reviewers think at xhigh effort\n");
   expect(t.lines(SHOP)).toContain("- Reviews run on opus at max");
+});
+
+test("a bot's line goes back to that bot, and says so, in a one-person workspace", async () => {
+  const t = hub(["claude"]);
+  t.bot(OTHER, "Blog");
+  t.memory.set(SHOP, "- Use Sonnet for reviews.\n");
+  await t.set("claude", (await t.preview("claude")).conflicts.map((c) => c.id));
+  expect((await t.preview(null)).adds).toEqual([{ where: "Shop's memory", lines: ["Use Sonnet for reviews."] }]);
+  await t.set(null);
+  expect(t.lines(SHOP)).toEqual(["- Use Sonnet for reviews."]);
+});
+
+test("what goes back to another person's own memory is counted, never shown, to a second admin", async () => {
+  const t = hub(["claude"]);
+  t.memory.set(MINE, "- Use Sonnet for my secret project.\n");
+  await t.set("claude", (await t.preview("claude")).conflicts.map((c) => c.id));
+  t.hub.db.conn.run("INSERT INTO people (person_id, name, role, created_ms) VALUES ('p-adm', 'Adm', 'admin', 0)");
+  giveRules(t.hub, PROJECT);
+  const admin = caller("admin", true, { personId: "p-adm", name: "Adm" });
+  const seen = await t.call<AiSetupPreviewOutput>("ai_setup_preview", { setup: null }, admin);
+  expect(JSON.stringify(seen)).not.toContain("secret project");
+  expect(seen.adds).toEqual([{ where: "another person's memory", lines: [], hidden: 1 }]);
+  expect(seen.removes).toEqual([{ where: "each bot's memory", lines: [...rulesOf("claude")] }, { where: "another person's memory", lines: [], hidden: 3 }]);
+  // Its owner reads it as theirs.
+  expect((await t.preview(null)).adds).toEqual([{ where: "your memory", lines: ["Use Sonnet for my secret project."] }]);
+  await t.call("ai_setup_set", { setup: null }, admin);
+  expect(t.lines(MINE)).toEqual(["- Use Sonnet for my secret project."]);
+});
+
+test("a setup switched while one person was left reaches the bots once a second joins again", async () => {
+  const t = hub(["claude", "openai"], "two");
+  await t.set("claude");
+  t.hub.db.conn.run("UPDATE people SET removed_ms = 1 WHERE person_id = 'p-mem'");
+  await t.set("openai");
+  expect(t.lines(MINE)).toEqual(bullets(rulesOf("openai")));
+  expect(t.memory.read(SHOP)).toBe("");
+  t.hub.db.conn.run("UPDATE people SET removed_ms = NULL WHERE person_id = 'p-mem'");
+  expect((await t.get()).on?.drift).toEqual(["Shop doesn't have its rules yet"]);
+  giveRules(t.hub, PROJECT);
+  expect(t.lines(SHOP)).toEqual(bullets(rulesOf("openai")));
+  for (const rule of rulesOf("openai")) expect(t.prompt()).toContain(rule);
+  expect((await t.get()).on?.drift).toEqual([]);
 });
 
 test("a setup kept with its keys in another order reads the same, as Postgres hands it back", async () => {
@@ -286,10 +336,10 @@ test("a rule edited since stays when it goes off, as does one the person had wri
   const t = hub(["claude"]);
   const [agents, normal, risky] = rulesOf("claude") as [string, string, string];
   t.memory.set(MINE, `- ${normal}\n`);
-  expect(await t.preview("claude")).toMatchObject({ adds: [agents, risky], conflicts: [] });
+  expect(await t.preview("claude")).toMatchObject({ adds: [{ where: "your memory", lines: [agents, risky] }], conflicts: [] });
   await t.set("claude");
   t.memory.set(MINE, t.memory.read(MINE).replace(agents, "Agents run on Opus 5.6, always at max."));
-  expect((await t.preview(null)).removes).toEqual([risky]);
+  expect((await t.preview(null)).removes).toEqual([{ where: "your memory", lines: [risky] }]);
   await t.set(null);
   expect(t.lines(MINE)).toEqual([`- ${normal}`, "- Agents run on Opus 5.6, always at max."]);
 });
@@ -299,7 +349,7 @@ test("picking another swaps the rules and keeps the picks from before the first"
   await t.call("ai_picks_set", { part: "leads", pick: { model: "claude-opus-5-5", reasoning: "max" } });
   await t.set("claude-openai");
   const next = await t.preview("openai");
-  expect(next).toMatchObject({ leads: { from: "Opus 5.6, high", to: "GPT-6.3 Astra, high" }, adds: rulesOf("openai"), removes: rulesOf("claude-openai"), conflicts: [] });
+  expect(next).toMatchObject({ leads: { from: "Opus 5.6, high", to: "GPT-6.3 Astra, high" }, adds: [{ where: "your memory", lines: rulesOf("openai") }], removes: [{ where: "your memory", lines: rulesOf("claude-openai") }], conflicts: [] });
   await t.set("openai");
   expect(t.pick("leads")).toEqual(ASTRA_HIGH);
   expect(t.lines(MINE)).toEqual(bullets(rulesOf("openai")));
@@ -367,7 +417,20 @@ test("a member sees which one is on and changes nothing; a bot's own picks are n
   await expect(t.set("claude-openai")).rejects.toThrow("doesn't fit the providers");
 });
 
-test("a line is about models only when it says who does what", () => {
-  for (const yes of ["Use Sonnet 5.6 for everything small.", "Never Grok 4.7 for real work", "Reviews at high effort", "use claude-opus-5-5"]) expect(speaksOfModels(yes)).toBe(true);
-  for (const no of ["The Gemini relay port is 8080", "Deploy after sunset, high tides", "Reviews go to codex"]) expect(speaksOfModels(no)).toBe(false);
+test("a line is about models when it names one or says at which level work runs", () => {
+  for (const yes of [
+    "Use Sonnet 5.6 for everything small.",
+    "Never Grok 4.7 for real work",
+    "Reviews at high effort",
+    "use claude-opus-5-5",
+    "No Opus 5.6.",
+    "Haiku for small changes, Sonnet for everything else.",
+    "Assign all PRs to GPT-6.3 Astra.",
+    "Reviewers on low.",
+    "No Gemini.",
+    "haiku for small stuff",
+    "Agents: medium for small, high for hard work",
+    "High for reviews, medium for agents",
+  ]) expect(speaksOfModels(yes)).toBe(true);
+  for (const no of ["The Gemini relay port is 8080", "Deploy after sunset, high tides", "Reviews go to codex", "Work on high priority bugs first", "Reviews of high-risk changes wait for Sam", "Never start more than max 3 agents"]) expect(speaksOfModels(no)).toBe(false);
 });
