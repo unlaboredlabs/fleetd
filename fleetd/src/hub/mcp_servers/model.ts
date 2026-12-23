@@ -204,6 +204,10 @@ export type LeadMcpSet = {
    * recorded as it always was; a lead that started the other way differs by it and starts afresh once, with the other
    * rules. */
   asking?: string[];
+  /** With `asking`, from the release that gave such a lead an ask rule for each of them (D2066). The release before
+   * recorded its custom connections under `asking` with no such rule: a lead it started lacks this, so it differs and
+   * starts afresh once, with the rules. */
+  askRules?: true;
 };
 
 /** The servers in `now` that `before` didn't have, or had otherwise, by name. */

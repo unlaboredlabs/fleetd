@@ -249,7 +249,7 @@ export class McpServerStore {
     // The bot's setting is read only when it has a connection: what such a lead's launch hangs on (D2044, D2066).
     const names = Object.keys(servers);
     const asking = names.length > 0 && asks(this.db.conn, r);
-    return { userServers: true, servers, ...(asking ? { asking: names } : {}) };
+    return { userServers: true, servers, ...(asking ? { asking: names, askRules: true as const } : {}) };
   }
 }
 

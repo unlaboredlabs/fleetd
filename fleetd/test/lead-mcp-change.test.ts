@@ -202,6 +202,30 @@ test("a change of Ask me before it acts reaches a lead whose connections all hav
   expect(Object.keys(started(t))).toEqual(["userServers", "servers"]);
 });
 
+test("a lead the release before started on Always with only a custom connection starts afresh once, to get its ask rule", async () => {
+  const t = withLead();
+  mode(t, "ask");
+  await t.server(true);
+  await t.say("first");
+  const lead = leads(t.hub).records.leadGet(PROJECT)!;
+  // As the release before recorded such a lead: its custom connections under `asking`, and its session had no ask
+  // rule for them, so an allow rule in a settings file of its folder still let a send through.
+  const { askRules, ...before } = started(t);
+  expect([askRules, before]).toEqual([true, { userServers: true, servers: { deepwiki: expect.any(String) }, asking: ["deepwiki"] }]);
+  leads(t.hub).records.leadMcpPut(PROJECT, lead.threadId, before);
+  t.idle();
+  await t.say("after the update");
+  expect([t.launches.length, t.sends.length]).toEqual([2, 0]);
+  expect(t.launches[1]).toContain("first");
+  expect(started(t)).toMatchObject({ asking: ["deepwiki"], askRules: true });
+  // Once: the next message goes into that session.
+  t.idle();
+  await t.say("and again");
+  expect([t.launches.length, t.sends.length]).toEqual([2, 1]);
+  // No connection was added: nothing says one was.
+  expect(t.activities().filter((label) => label.startsWith("Connected"))).toEqual([]);
+});
+
 test("a change of Ask me before it acts restarts no lead without a connection", async () => {
   // No connection at all, a custom one turned off, and one that only the bot's agents have.
   const cases: ((t: ReturnType<typeof withLead>) => Promise<unknown> | void)[] = [
