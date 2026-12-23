@@ -6,7 +6,7 @@
 // profile name that no screen shows.
 import { AI_SETTINGS } from "../../shared/settings_path.ts";
 import type { Database } from "bun:sqlite";
-import type { AiCompany, AiModel, AiPick, AiPickPart, AiPicksGetOutput, Effort, Profile, ProjectRef } from "../../shared/contracts.ts";
+import type { AiCompany, AiModel, AiPick, AiPickLost, AiPickPart, AiPicksGetOutput, Effort, Profile, ProjectRef } from "../../shared/contracts.ts";
 import {
   aiModel,
   autoModel,
@@ -32,6 +32,7 @@ import {
   tierOf,
   unservedReason,
 } from "../../shared/ai_models.ts";
+import { connectionModel } from "../../shared/connections.ts";
 import { EFFORTS } from "../../shared/efforts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { requireBotAdmin } from "../api/bot_admin.ts";
@@ -40,6 +41,8 @@ import type { Hub } from "../api/hub.ts";
 import { unknownProject } from "../api/refusals.ts";
 import type { Caller, Registry } from "../api/registry.ts";
 import { ClaudeAccountStore } from "../claude_accounts/index.ts";
+import { effortFor, pickable } from "../connections/rules.ts";
+import { ConnectionStore } from "../connections/store.ts";
 import { executors } from "../executor/index.ts";
 import { threadOf } from "../leads/stored.ts";
 import { leads } from "../leads/index.ts";
@@ -77,6 +80,12 @@ export class PickStore {
 
   /** The scope's own pick of `part`; undefined: none (the workspace's Auto, a bot following the workspace's). */
   get(r: ProjectRef | undefined, part: AiPickPart): AiPick | undefined {
+    const pick = this.row(r, part);
+    // One on an added endpoint's model that isn't there (removed; put back since by a setup's undo) is Auto.
+    return pick !== undefined && "model" in pick && !new ConnectionStore(this.db).has(pick.model) ? { auto: true } : pick;
+  }
+
+  private row(r: ProjectRef | undefined, part: AiPickPart): AiPick | undefined {
     const s = r ?? WORKSPACE;
     const row = this.db
       .query<Row, [string, string, string]>("SELECT model, fast, effort FROM ai_picks WHERE machine_id = ? AND project_id = ? AND part = ?")
@@ -96,10 +105,31 @@ export class PickStore {
     this.db
       .query(
         `INSERT INTO ai_picks (machine_id, project_id, part, model, fast, effort) VALUES (?, ?, ?, ?, ?, ?)
-           ON CONFLICT (machine_id, project_id, part) DO UPDATE SET model = excluded.model, fast = excluded.fast, effort = excluded.effort`,
+           ON CONFLICT (machine_id, project_id, part) DO UPDATE SET model = excluded.model, fast = excluded.fast, effort = excluded.effort, lost = NULL`,
       )
       .run(s.machineId, s.projectId, part, model, fast, effort);
     this.changed?.(r, part);
+  }
+
+  /** Every pick on `model`, an added endpoint's that is being removed, goes to Auto: never another's model. `was` is
+   * kept until the next pick, for the line that says so. Answers whose they were. */
+  lose(model: string, was: string): { r: ProjectRef | undefined; part: AiPickPart }[] {
+    const rows = this.db.query<{ m: string; p: string; part: AiPickPart }, [string]>("SELECT machine_id AS m, project_id AS p, part FROM ai_picks WHERE model = ?").all(model);
+    this.db.query("UPDATE ai_picks SET model = NULL, fast = 0, effort = 'high', lost = ? WHERE model = ?").run(was, model);
+    return rows.map(({ m, p, part }) => {
+      const r = p === "" ? undefined : { machineId: m, projectId: p };
+      this.changed?.(r, part);
+      return { r, part };
+    });
+  }
+
+  /** The scope's picks that went to Auto as their model was removed. */
+  lost(r: ProjectRef | undefined): AiPickLost[] {
+    const s = r ?? WORKSPACE;
+    return this.db
+      .query<{ part: AiPickPart; lost: string }, [string, string]>("SELECT part, lost FROM ai_picks WHERE machine_id = ? AND project_id = ? AND model IS NULL AND lost IS NOT NULL ORDER BY part DESC")
+      .all(s.machineId, s.projectId)
+      .map((l) => ({ ...(r === undefined ? {} : { bot: true as const }), part: l.part, was: l.lost }));
   }
 
   /** The pick in force for `r` (none: the workspace's): the bot's own, else the workspace's, else Auto. */
@@ -161,13 +191,24 @@ export function refusedModels(db: Database): Map<string, string> {
 /** What `part` runs on for `r` (none: the workspace's) now. */
 export function runsOn(hub: Hub, r: ProjectRef | undefined, part: AiPickPart, served: ServedModels = cachedServed(hub)): RunsOn {
   const pick = picks(hub).resolved(r, part);
-  if ("model" in pick) return pinned(pick, ultrafastRuns(hub));
+  if ("model" in pick) return fitted(hub.db.conn, pinned(pick, ultrafastRuns(hub)));
   const on = modelsOn(hub, served);
-  return autoModel(connectedCompanies(hub), refusedModels(hub.db.conn), served, on.enabled, on.custom);
+  const refused = refusedModels(hub.db.conn);
+  return autoModel(connectedCompanies(hub), refused, served, on.enabled, on.custom, new ConnectionStore(hub.db.conn).on(refused));
+}
+
+/** `on` at a level its model takes: an added endpoint's says its own, which a person may have changed since the pick. */
+export function fitted(db: Database, on: RunsOn): RunsOn {
+  const found = new ConnectionStore(db).named(on.model);
+  return found === undefined ? on : { ...on, effort: effortFor(found.model, on.effort) };
 }
 
 /** A profile's name for a pick: its model (a runner's prefix made a dash), speed, and level, as spawn_agent once took. */
 export const profileName = (on: RunsOn): string => {
+  // An added endpoint's model by its ID's last part, short enough that its level stays; one ID on two endpoints is told
+  // apart as any two profiles are.
+  const at = connectionModel(on.model);
+  if (at !== undefined) return `${at.model.toLowerCase().split("/").at(-1)!.replace(/[^a-z0-9._-]/gu, "-").replace(/^[^a-z0-9]+/u, "").slice(0, 25) || "model"}-${on.effort}`;
   const speed = speedOf(on);
   return `${on.model.replace(/[^a-z0-9._-]/gu, "-")}${speed === undefined ? "" : `-${speed}`}-${on.effort}`.replace(/^[^a-z0-9]+/u, "").slice(0, 32);
 };
@@ -213,7 +254,7 @@ export function offering(hub: Hub, served: ServedModels) {
   const companies = connectedCompanies(hub);
   const on = modelsOn(hub, served);
   const refused = refusedModels(hub.db.conn);
-  const models = listModels(companies, refused, served, on.enabled, on.custom, ultrafastRuns(hub));
+  const models = [...listModels(companies, refused, served, on.enabled, on.custom, ultrafastRuns(hub)), ...new ConnectionStore(hub.db.conn).on(refused)];
   return { models, companies, on, refused };
 }
 
@@ -226,9 +267,15 @@ function offPins(hub: Hub, picked: readonly (AiPick | undefined)[], shown: reado
   const has = (id: string) => [...shown, ...out].some((m) => m.id === id);
   const all = allModels(hub, served);
   const ultrafast = ultrafastRuns(hub);
+  const added = new ConnectionStore(hub.db.conn);
   for (const p of picked) {
     if (p === undefined || !("model" in p)) continue;
     if (has(p.model)) continue;
+    const own = added.named(p.model);
+    if (own !== undefined) {
+      out.push({ ...pickable(own.connection, own.model, refusedModels(hub.db.conn).get(p.model)), off: true });
+      continue;
+    }
     const listed = all.find((m) => m.id === p.model);
     const speeds = [...speedsOf(p.model)];
     const entry = listed ?? {
@@ -246,19 +293,18 @@ function offPins(hub: Hub, picked: readonly (AiPick | undefined)[], shown: reado
 /** What `ai_picks_get` answers for the workspace, and for `r` when given. */
 export function view(hub: Hub, r: ProjectRef | undefined, served: ServedModels = cachedServed(hub)): AiPicksGetOutput {
   const s = picks(hub);
-  const companies = connectedCompanies(hub);
-  const refused = refusedModels(hub.db.conn);
-  const on = modelsOn(hub, served);
+  const { models, companies, on, refused } = offering(hub, served);
   const leads = s.get(undefined, "leads") ?? { auto: true };
   const agents = s.get(undefined, "agents") ?? { auto: true };
   const bot = r && { ...(s.get(r, "leads") ? { leads: s.get(r, "leads")! } : {}), ...(s.get(r, "agents") ? { agents: s.get(r, "agents")! } : {}) };
-  const models = listModels(companies, refused, served, on.enabled, on.custom, ultrafastRuns(hub));
+  const lost = [...s.lost(undefined), ...(r ? s.lost(r) : [])];
   return {
     leads,
     agents,
     ...(bot ? { bot } : {}),
-    autoLead: refOf(autoModel(companies, refused, served, on.enabled, on.custom)),
+    autoLead: refOf(autoModel(companies, refused, served, on.enabled, on.custom, models.filter((m) => m.connection !== undefined))),
     models: [...models, ...offPins(hub, [leads, agents, bot?.leads, bot?.agents], models, served)],
+    ...(lost.length > 0 ? { lost } : {}),
     ...(r ? restartOf(hub, r) : {}),
   };
 }
@@ -364,7 +410,8 @@ export function register(tools: Registry): void {
     else requireWorkspaceAdmin(hub, caller);
     const part = input.part;
     const served = await refreshServed(hub);
-    const pick = input.pick === null ? undefined : checkedPick(input.pick, served, modelsOn(hub, served), picks(hub).get(r, part), ultrafastRuns(hub));
+    const checked = input.pick === null ? undefined : checkedPick(input.pick, served, modelsOn(hub, served), picks(hub).get(r, part), ultrafastRuns(hub));
+    const pick = checked !== undefined && "model" in checked ? { ...checked, reasoning: fitted(hub.db.conn, pinned(checked, true)).effort } : checked;
     hub.db.transaction(() => {
       picks(hub).set(r, part, pick);
       // A person's new pin on a model Claude refused tries it again.

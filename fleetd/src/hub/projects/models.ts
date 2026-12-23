@@ -31,6 +31,7 @@ import { CAP_CODEX, CAP_MODEL_TEST, CAP_MODEL_TEST_SIGNIN } from "../../shared/n
 import { readable, requireRole } from "../api/grants.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Caller, Registry } from "../api/registry.ts";
+import { ConnectionStore } from "../connections/store.ts";
 import { executors } from "../executor/index.ts";
 import { linked, nodeCan, sessionCall } from "../link/node_port.ts";
 import { ModelAccountStore, providerFor } from "../model_accounts/index.ts";
@@ -119,7 +120,9 @@ export type ModelsOn = { enabled: Set<string>; custom: string[]; keys: Set<strin
 export function modelsOn(hub: Hub, served: ServedModels = cachedServed(hub)): ModelsOn {
   const s = switches(hub);
   const all = allModels(hub, served);
-  return { enabled: enabledOf(all, s.overrides()), custom: s.custom(), keys: new Set(all.map((m) => modelKey(m.id))) };
+  // An added endpoint's models are on only where a person switched them on (../connections).
+  const added = new ConnectionStore(hub.db.conn).on().map((m) => m.id);
+  return { enabled: new Set([...enabledOf(all, s.overrides()), ...added]), custom: s.custom(), keys: new Set([...all.map((m) => modelKey(m.id)), ...added]) };
 }
 
 /** The keys of the models a workspace's or a bot's pick names. */
@@ -133,7 +136,7 @@ export function pinnedKeys(db: Database): Set<string> {
 }
 
 /** Every saved pick on a model, with its bot's name (`usedBy`) and machine. */
-function pickUses(db: Database): (PickUse & { machine: string })[] {
+export function pickUses(db: Database): (PickUse & { machine: string })[] {
   return db
     .query<{ model: string; part: AiPickPart; m: string; p: string; title: string | null }, []>(
       `SELECT a.model, a.part, a.machine_id AS m, a.project_id AS p, json_extract(j.data, '$.title') AS title

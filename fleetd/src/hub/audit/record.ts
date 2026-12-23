@@ -12,6 +12,7 @@ import type { Hub } from "../api/hub.ts";
 import type { Caller, CallObserver } from "../api/registry.ts";
 import type { ToolName } from "../api/tool_roles.ts";
 import { approvals } from "../approvals/index.ts";
+import { connections } from "../connections/index.ts";
 import { APPROVAL_WORDS, SETTING_WORDS } from "../projects/tighten_rules.ts";
 import { pairCodes } from "../pair/codes.ts";
 import { ownerOf } from "../prs/index.ts";
@@ -111,6 +112,13 @@ const connection = (added: boolean, what: string): Planned => ({
   target: what,
   summary: `${added ? "Connected" : "Disconnected"} ${what}`,
 });
+/** An added model endpoint as it is called before the call. */
+const endpointOf = (hub: Hub, input: Input) => {
+  const name = connections(hub).get(str(input.connectionId) ?? "")?.name;
+  return { name, endpoint: name === undefined ? "a model endpoint" : `the model endpoint ${name}` };
+};
+/** Its test passed, so it was saved. */
+const tested = (output: Input) => output.failure === undefined && output.needsModel !== true;
 /** A person's own sign-in on a provider beside Claude, as Claude's subscription is said: "their OpenAI subscription". */
 const subscriptionOf = (provider: unknown) => `their ${providerFor(provider)?.title ?? "model"} subscription`;
 const scopeName = (scope: unknown) => ((scope as { kind?: string } | undefined)?.kind === "person" ? "their own" : "the workspace's");
@@ -303,6 +311,25 @@ const PLANS: Record<AuditedTool, Plan> = {
   ai_model_set: (_hub, input) => workspace(`Switched ${str(input.model) ?? "a model"}${input.fast === true ? " (fast)" : ""} ${input.enabled === true ? "on" : "off"}`, "AI"),
   ai_model_add: (_hub, input) => workspace(`Added the model ID ${str(input.model) ?? ""}`.trim(), "AI"),
   ai_model_remove: (_hub, input) => workspace(`Removed the model ID ${str(input.model) ?? ""}`.trim(), "AI"),
+  ai_connection_add: (_hub, input) => ({ ...connection(true, `the model endpoint ${str(input.name)?.trim() ?? ""}`.trim()), did: tested }),
+  ai_connection_set: (hub, input) => {
+    const { name, endpoint } = endpointOf(hub, input);
+    const to = str(input.name)?.trim();
+    const what = [
+      ...(input.address === undefined ? [] : ["address"]),
+      ...(input.sealed === undefined && input.noKey !== true ? [] : ["key"]),
+      ...(to === undefined || to === name ? [] : [`name to ${to}`]),
+    ];
+    return { ...workspace(`Changed ${endpoint}${what.length === 0 ? "" : `'s ${what.join(" and ")}`}`, "AI"), did: tested };
+  },
+  ai_connection_test: (hub, input) => ({ ...workspace(`Updated the models of ${endpointOf(hub, input).endpoint}`, "AI"), did: tested }),
+  ai_connection_remove: (hub, input) => connection(false, endpointOf(hub, input).endpoint),
+  ai_connection_model_add: (hub, input) => ({ ...workspace(`Added the model ID ${str(input.id) ?? ""} to ${endpointOf(hub, input).endpoint}`, "AI"), did: tested }),
+  ai_connection_model_set: (hub, input) => {
+    const model = `${str(input.id) ?? "a model"} on ${endpointOf(hub, input).endpoint}`;
+    return workspace(typeof input.enabled === "boolean" ? `Switched ${model} ${input.enabled ? "on" : "off"}` : `Changed the ${input.context === undefined ? "levels" : "context size"} of ${model}`, "AI");
+  },
+  ai_connection_model_remove: (hub, input) => workspace(`Removed the model ID ${str(input.id) ?? ""} from ${endpointOf(hub, input).endpoint}`, "AI"),
   profile_create: (_hub, input) => workspace(`Added the profile ${str(input.name) ?? ""}`.trim(), "Profiles"),
   profile_update: () => workspace("Changed a profile", "Profiles"),
   profile_delete: () => workspace("Deleted a profile", "Profiles"),

@@ -68,7 +68,8 @@ function answers(kind: Kind, body: Record<string, unknown> | undefined): boolean
   return body.type === "message" && Array.isArray(body.content);
 }
 
-const CREDIT = /insufficient[_ ](quota|credit|balance|fund)|out of credit|no credit|not enough credit|credit balance|payment required|billing|exceeded your current quota|suspended/iu;
+/** An answer that says the key has no money left. */
+export const CREDIT = /insufficient[_ ](quota|credit|balance|fund)|out of credit|no credit|not enough credit|credit balance|payment required|billing|exceeded your current quota|suspended/iu;
 const MODEL = /model/iu;
 
 /** What an error answer says, by its status and the endpoint's words. */
