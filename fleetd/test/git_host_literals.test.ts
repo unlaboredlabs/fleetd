@@ -11,7 +11,7 @@ const allowed = new Map<string, number>([
   // Downloads and installation instructions for pinned tools
   ["fleetd/cli/setup/detect.ts", 3], ["fleetd/cli/setup/gh_join.ts", 1], ["fleetd/hub/doctor/checks.ts", 1],
   ["fleetd/node/device/pins.ts", 1], ["fleetd/node/desktop/mac/agent_desktop.ts", 1],
-  ["fleetd/node/runner/codex_release.ts", 2], ["fleetd/sandbox/providers/recipe.ts", 1],
+  ["fleetd/node/runner/codex_release.ts", 2], ["fleetd/node/runner/opencode_release.ts", 1], ["fleetd/sandbox/providers/recipe.ts", 1],
   // GitHub App installation, account examples and API endpoint
   ["desktop/renderer/screens/github/AdminGithub.tsx", 2], ["fleetd/cli/github_app.ts", 2],
   ["fleetd/hub/mcp/descriptions.ts", 1], ["fleetd/hub/train/gh_api.ts", 1],

@@ -11,6 +11,10 @@ import { join } from "node:path";
 /** The most bytes one `session_copy` answer, or one `session_restore` call, carries. */
 export const SESSION_COPY_PIECE = 4 * 1024 * 1024;
 
+const DATABASE = new TextEncoder().encode("SQLite format 3\0");
+/** Whether a lead's copy is a database, as OpenCode keeps a conversation, not Claude's lines. */
+export const isDatabase = (copy: Uint8Array): boolean => copy.length > DATABASE.length && DATABASE.every((b, i) => copy[i] === b);
+
 /** What a credential's text is replaced with in a copy. */
 export const KEY_HIDDEN = "[key hidden]";
 
@@ -38,7 +42,7 @@ export const KEY_SHAPES: readonly RegExp[] = [
 ].map((shape) => new RegExp(KEY_START + shape, "g"));
 
 /** A decoded string with every well-known credential shape (KEY_SHAPES) masked. */
-function maskKeyText(text: string): string {
+export function maskKeyText(text: string): string {
   let out = text;
   for (const shape of KEY_SHAPES) out = out.replace(shape, KEY_HIDDEN);
   return out;

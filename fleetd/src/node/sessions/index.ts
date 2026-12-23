@@ -20,6 +20,8 @@ import { Storage } from "../storage.ts";
 import { protectStorage, scratchBusy } from "../storage_guard.ts";
 import type { ClaudeAccount, ComputerImage } from "../../shared/contracts.ts";
 import { modelAccountKey } from "../../shared/account_key.ts";
+import { isConnectionModel, keyGiven, type SessionConnection } from "../../shared/connections.ts";
+import { copyPiece } from "../../shared/session_copy.ts";
 import { CODE_CHECKOUT, writerBase } from "../../shared/lean_writer.ts";
 import type { LoginLimit } from "../../shared/node_link.ts";
 import { askRules } from "../../hub/integrations/policy.ts";
@@ -30,7 +32,7 @@ import { dispatchMonitor } from "../monitor_wake.ts";
 import { parentOf, peerSession, type PeerSession } from "../lead/peer.ts";
 import { Masker } from "../mask.ts";
 import { scrubSqliteDb, scrubTranscript, scrubTranscriptInPieces } from "./scrub.ts";
-import { COPIED_ROLES, copyOf, dropStaged, placeRestored, readTranscript, stagePiece, staged } from "./copy.ts";
+import { COPIED_ROLES, copyOf, dropStaged, placeRestored, readTranscript, stagedPath, stagePiece, staged } from "./copy.ts";
 import { folderCopyOf, restoreFolderPiece } from "./folder_copy.ts";
 import { savedRequestMissing, takeSavedRequest } from "./saved_request.ts";
 import { advanceCheckout, benchConfig, BenchTurn, PendingCheckouts, PRIVATE_GIT, sessionTurn, type BenchConfig } from "./bench.ts";
@@ -43,6 +45,9 @@ import { ensureGh, ghMissing, githubCheckout } from "../runner/gh_first.ts";
 import * as codex from "../runner/codex_spec.ts";
 import { offlineHost } from "./offline_host.ts";
 import * as installation from "../runner/codex_install.ts";
+import * as opencode from "../runner/opencode.ts";
+import * as opencodeDb from "../runner/opencode_db.ts";
+import * as opencodeSpec from "../runner/opencode_spec.ts";
 import { current as currentScope } from "../runner/scope.ts";
 import { type HostLink, LaunchError, marker, readRegistration, shutdown, startOf, type SessionCommand } from "../runner/host.ts";
 import { memoryHook, noteFile } from "../runner/host/memory.ts";
@@ -71,6 +76,7 @@ import * as clone from "../worktree/clone.ts";
 import { gitFiles, hasFile, putFile, rank, readProjectFile } from "./files.ts";
 import { inspect, projectsRoot, scan } from "../repos/index.ts";
 import { accountKey, accountSecrets, accountSettingsEnv, envFor, geminiVars, held, keyFileOf, openaiVars, putOn, tryAccountApi } from "../actions/accounts.ts";
+import { connectionKey } from "../actions/connections.ts";
 import { holdsSignin, signinDirFor, signinOf } from "../actions/model_signin.ts";
 import { accountMovedNote, keyFallbackPrompt, signedOutNote } from "../../shared/key_fallback.ts";
 import { privateByName } from "../place/endpoint.ts";
@@ -272,12 +278,15 @@ export const AUTH_CHECK_MS: [number, number] = [60_000, 180_000];
 
 export { RETRY_MESSAGE };
 
-/** The provider a session's model runs on, as SessionSummary.keyFallback names it. */
-const providerOfModel = (model: string): "claude" | "google" | "openai" | "xai" =>
-  antigravity.agyModel(model) !== undefined ? "google" : codex.codexModel(model) !== undefined ? "openai" : grok.grokModel(model) !== undefined ? "xai" : "claude";
+/** The provider a session's model runs on, as SessionSummary.keyFallback names it; `connection`: an endpoint a person
+ * added, which runs on its own key alone, never an account's. */
+const providerOfModel = (model: string): "claude" | "google" | "openai" | "xai" | "connection" =>
+  isConnectionModel(model) ? "connection" : antigravity.agyModel(model) !== undefined ? "google" : codex.codexModel(model) !== undefined ? "openai" : grok.grokModel(model) !== undefined ? "xai" : "claude";
+
+type AccountProvider = Exclude<ReturnType<typeof providerOfModel>, "connection">;
 
 /** What a session whose person's sign-in is gone says, by provider: what happened, and what brings it back. */
-const SIGNED_OUT_WORDS: Record<ReturnType<typeof providerOfModel>, { gone: string; fix: string }> = {
+const SIGNED_OUT_WORDS: Record<AccountProvider, { gone: string; fix: string }> = {
   xai: {
     gone: `The Grok ${SIGNED_OUT_MARK}.`,
     fix: `Sign in with your Grok subscription again in ${GROK_SETTINGS}.`,
@@ -442,11 +451,15 @@ export const holdHook = (fleetd: string[], home: string) => {
   return `test -e ${hold} || exit 0; exec ${fleetd.map(quote).join(" ")} update-hold ${hold}`;
 };
 
-/** Whether a profile's model runs on Antigravity or Codex, with no Claude transcript. */
+/** Whether a profile's model runs on another program than Claude Code, with no Claude transcript. */
 const offClaudeModel = (model: string) => providerOfModel(model) !== "claude";
 
 /** Which of fleetd's tools a session's agent-mcp lists; none for a plain thread. */
 const toolsRole = (role: SessionRole) => (role === "lead" || role === "assistant" ? "lead" : role === "worker" ? "worker" : undefined);
+
+/** In a session's directory, for one on OpenCode: its home, and its conversation's id. */
+const opencodeHome = (dir: string) => join(dir, "opencode");
+const OPENCODE_STATE = "opencode-session";
 
 /** In a session's directory: the marks of fleetd's tools its claude started with (cli/agent_mcp/tools.ts `toolMarks`). */
 const TOOLS_FILE = "tools.json";
@@ -534,8 +547,11 @@ const sameAccount = (a: ClaudeAccount | undefined, b: ClaudeAccount | undefined)
   (a === undefined ? undefined : accountKey(a)) === (b === undefined ? undefined : accountKey(b));
 
 /** The account a session's turns run on, on its own provider (none: the machine's own sign-in). */
-const planOf = (row: SessionRow): ClaudeAccount | undefined =>
-  providerOfModel(row.summary.model) === "claude" ? (row.local.claudeAccount as ClaudeAccount | undefined) : (row.local.modelAccount as ModelAccount | undefined)?.account;
+const planOf = (row: SessionRow): ClaudeAccount | undefined => {
+  const provider = providerOfModel(row.summary.model);
+  if (provider === "connection") return undefined;
+  return provider === "claude" ? (row.local.claudeAccount as ClaudeAccount | undefined) : (row.local.modelAccount as ModelAccount | undefined)?.account;
+};
 
 /** The session goes on on run `runId`'s account (`runAccounts`) from its next start, with that turn's leave to go on on
  * the workspace's key, never the account it leaves's: Claude resumes its conversation there; Antigravity and Codex open
@@ -548,7 +564,7 @@ function takeAccount({ row }: Change, runId: string): void {
   else delete row.local.keyFallback;
   const provider = providerOfModel(row.summary.model);
   if (provider === "claude") row.local.claudeAccount = account;
-  else {
+  else if (provider !== "connection") {
     row.local.modelAccount = { provider, account } satisfies ModelAccount;
     row.local.newConversation = true;
   }
@@ -1074,6 +1090,12 @@ export class SessionService {
     try {
       out.push(...openaiVars(this.home).filter(([n]) => n === codex.KEY_ENV));
     } catch {}
+    if (row.local.connection) {
+      try {
+        const key = keyGiven(connectionKey(this.home, row.local.connection.id)?.value);
+        if (key) out.push(["ENDPOINT_KEY", key]);
+      } catch {}
+    }
     return out;
   }
 
@@ -1215,7 +1237,7 @@ export class SessionService {
       else delete c.row.summary.backgroundUntil;
       state.settle(c.row.summary, c.runs, c.at);
       const plan = planOf(c.row);
-      if (plan) c.row.summary.usageAccount = modelAccountKey(providerOfModel(c.row.summary.model), plan);
+      if (plan) c.row.summary.usageAccount = modelAccountKey(providerOfModel(c.row.summary.model) as AccountProvider, plan);
       else delete c.row.summary.usageAccount;
       if (!c.row.summary.pendingPermission) delete c.row.local.queuedPrompts;
       const changed = c.runs.filter((r, i) => before.runs[i] !== JSON.stringify(r));
@@ -2052,8 +2074,9 @@ export class SessionService {
     const at = nowIso();
     const profile = launch.profile ?? claude.profileOf(launch.model ?? "", launch.effort ?? "high");
     const own = claude.profileModel(profile);
-    const model = launch.profile || launch.exactReview || launch.exactModel ? (launch.model ?? own.model) : own.model;
-    const effort = launch.profile || launch.exactReview || launch.exactModel ? (launch.effort ?? own.effort) : own.effort;
+    const asked = launch.profile || launch.exactReview || launch.exactModel || launch.connection;
+    const model = asked ? (launch.model ?? own.model) : own.model;
+    const effort = asked ? (launch.effort ?? own.effort) : own.effort;
     const title = launch.title ?? [...(launch.prompt.split("\n")[0] ?? "")].slice(0, 80).join("");
     // A task's share of the machine is a standing rule like its brief's: it joins the system prompt.
     const ownHomeNote = agentHomesHere() && hostedOf(launch.place) === undefined ? homeBriefLine(this.#userHome()) : "";
@@ -2097,6 +2120,7 @@ export class SessionService {
         ...(systemPrompt ? { systemPrompt } : {}),
         ...(launch.claudeAccount ? { claudeAccount: launch.claudeAccount } : {}),
         ...(launch.modelAccount ? { modelAccount: launch.modelAccount } : {}),
+        ...(launch.connection ? { connection: launch.connection } : {}),
         ...(launch.exactReview ? { exactReview: true } : {}),
         ...(launch.exactModel ? { exactModel: true } : {}),
         ...(launch.keyFallback ? { keyFallback: true } : {}),
@@ -2119,12 +2143,20 @@ export class SessionService {
       row.local.unsent = [prompt];
       row.local.unsentRunIds = [];
     }
-    if (launch.restore) {
+    const dir = join(this.home, "sessions", id);
+    if (launch.restore && launch.connection) {
+      try {
+        const conversation = opencodeDb.place(stagedPath(this.home, id), opencodeHome(dir), cwd);
+        writeAtomic(join(dir, OPENCODE_STATE), conversation);
+      } catch (error) {
+        throw invalid(`the copy staged for ${id} can't be put where OpenCode reads it: ${(error as Error).message}`);
+      }
+      stages.done("restore");
+    } else if (launch.restore) {
       const file = claude.sessionFile(row.local.configDir, cwd, id);
       if (!file || !placeRestored(this.home, id, file)) throw invalid(`the copy staged for ${id} can't be put where claude reads it`);
       stages.done("restore");
     }
-    const dir = join(this.home, "sessions", id);
     if (launch.mcpRole && launch.mcp) this.#keepMcp(id, { role: launch.mcpRole, config: launch.mcp }, row.local);
     try {
       skills.keepSkills(dir, launch.skills ?? []);
@@ -2355,7 +2387,11 @@ export class SessionService {
    * GitHub checkout (#spawn); undefined when all is here (or can't be installed). */
   #installing(model: string | undefined, cwd: string): string | undefined {
     const agent =
-      model !== undefined && antigravity.agyModel(model) !== undefined
+      model !== undefined && isConnectionModel(model)
+        ? opencode.found() === undefined
+          ? "OpenCode"
+          : undefined
+        : model !== undefined && antigravity.agyModel(model) !== undefined
         ? antigravity.found() === undefined
           ? "Antigravity"
           : undefined
@@ -2702,7 +2738,8 @@ export class SessionService {
     const agy = antigravity.agyModel(row.summary.model) !== undefined;
     const onCodex = !agy && codex.codexModel(row.summary.model) !== undefined;
     const onGrok = grok.grokModel(row.summary.model) !== undefined;
-    const offClaude = agy || onCodex || onGrok;
+    const connection = isConnectionModel(row.summary.model) ? row.local.connection : undefined;
+    const offClaude = offClaudeModel(row.summary.model);
     const tools = toolsRole(row.local.role ?? "plain");
     const fresh = !tools || this.#freshTools(id, row, offClaude, current);
     let resume = false;
@@ -2744,7 +2781,9 @@ export class SessionService {
     if (agy && provider !== undefined) throw new Refusal("runner_unavailable", "Antigravity agents run on this workspace's own machines, not in hosted sandboxes yet");
     if (onCodex && provider !== undefined) throw new Refusal("runner_unavailable", "OpenAI agents run on this workspace's own machines, not in hosted sandboxes yet");
     if (onGrok && provider !== undefined) throw new Refusal("runner_unavailable", "Grok Build needs a linked machine on this workspace.");
-    const agent = agy || onGrok ? await this.#acp(row, spec, mark, onGrok) : onCodex ? await this.#codex(row, spec, mark) : undefined;
+    if (isConnectionModel(row.summary.model) && !connection) throw new Refusal("runner_unavailable", "This work was started without its model's endpoint. Start it again.");
+    if (connection && provider !== undefined) throw new Refusal("runner_unavailable", `Work on ${connection.name} needs a linked machine on this workspace.`);
+    const agent = connection ? await this.#opencode(row, connection, spec, mark) : agy || onGrok ? await this.#acp(row, spec, mark, onGrok) : onCodex ? await this.#codex(row, spec, mark) : undefined;
     // A machine that joined with only what its workspace's models needed has no Claude Code: its first Claude session
     // installs it (the chat shows it, #send), never a command for the person to copy.
     if (!agent && provider === undefined) {
@@ -2857,6 +2896,61 @@ export class SessionService {
     return [live, note];
   }
 
+  /** The launch of a session on an endpoint a person added: OpenCode (installed first when the machine has none), in a
+   * home of the session's own, never where the machine's own OpenCode settings would reach it. Its host's relay reads
+   * the endpoint's key (runner/host/opencode_relay.ts). */
+  async #opencode(row: SessionRow, connection: SessionConnection, spec: claude.SessionSpec, mark: string): Promise<{ program: string; args: string[]; env: Env }> {
+    const settings = opencode.managed();
+    if (settings !== undefined) throw new Refusal("runner_unavailable", settings);
+    let program: string;
+    try {
+      program = await opencode.ensure();
+    } catch (error) {
+      throw new Refusal("runner_unavailable", (error as Error).message);
+    }
+    const dir = join(this.home, "sessions", row.summary.sessionId);
+    const home = opencodeHome(dir);
+    const { [claude.ORDER_ENV_FILE_ENV]: envFile, ...own } = spec.env;
+    const acp = opencodeSpec.spec({
+      ...this.#acpOptions(row, spec, join(dir, OPENCODE_STATE)),
+      home,
+      connection,
+      env: own,
+      ...(envFile ? { envFile } : {}),
+    });
+    writeAtomic(join(dir, "acp.json"), JSON.stringify(acp));
+    return { program, args: opencodeSpec.args(), env: this.#acpEnv(row, opencodeSpec.spawnEnv(own, home), mark) };
+  }
+
+  /** What the host's ACP driver runs every such agent with. */
+  #acpOptions(row: SessionRow, spec: claude.SessionSpec, stateFile: string) {
+    return {
+      exactReview: row.local.exactReview ?? row.local.exactModel,
+      cwd: spec.cwd,
+      addDirs: spec.addDirs,
+      mcpConfig: readFileSync(spec.mcpConfig!, "utf8"),
+      ...(row.local.systemPrompt ? { systemPrompt: row.local.systemPrompt } : {}),
+      effort: spec.effort,
+      approval: spec.runtimeMode === "approval-required" || !!row.local.allowedOnly,
+      deny: spec.disallowedTools,
+      allow: spec.allowedTools,
+      ask: row.local.allowedOnly ? [] : claude.roleAsk(row.local.role ?? "plain", spec.runtimeMode),
+      stateFile,
+      role: row.local.role ?? "plain",
+      leadOnly: this.#leadOnly(join(this.home, "sessions", row.summary.sessionId)),
+    };
+  }
+
+  /** `env` with what such an agent's host reads: its mark, its spec, and whose secrets it masks. */
+  #acpEnv(row: SessionRow, env: Env, mark: string): Env {
+    env[claude.SESSION_MARKER] = mark;
+    env[antigravity.ACP_ENV] = join(this.home, "sessions", row.summary.sessionId, "acp.json");
+    if (hostedOf(row.local.hosted) === undefined) env.FLEETD_MASK_HOME = this.home;
+    env.FLEETD_MASK_PROJECT = row.summary.projectId;
+    if (row.local.orderId) env.FLEETD_MASK_ORDER = row.local.orderId;
+    return env;
+  }
+
   /** An Antigravity session's launch: agy (installed first when the machine has none), on the account the workspace
    * chose (a person's own sign-in, node/actions/model_signin.ts, or the team's key), else the team's key
    * (`gemini_key`) unless an endpoint the machine set would get it, else signed in as the machine's agy is, and the
@@ -2917,22 +3011,7 @@ export class SessionService {
         xai = { kind: "key", key: "linked", endpoint: saved.endpoint };
       }
     }
-    const options = {
-      exactReview: row.local.exactReview ?? row.local.exactModel,
-      cwd: spec.cwd,
-      addDirs: spec.addDirs,
-      mcpConfig: readFileSync(spec.mcpConfig!, "utf8"),
-      ...(row.local.systemPrompt ? { systemPrompt: row.local.systemPrompt } : {}),
-      model: spec.model,
-      effort: spec.effort,
-      approval: spec.runtimeMode === "approval-required" || !!row.local.allowedOnly,
-      deny: spec.disallowedTools,
-      allow: spec.allowedTools,
-      ask: row.local.allowedOnly ? [] : claude.roleAsk(row.local.role ?? "plain", spec.runtimeMode),
-      stateFile: join(dir, onGrok ? "grok-session" : "agy-session"),
-      role: row.local.role ?? "plain",
-      leadOnly: this.#leadOnly(dir),
-    };
+    const options = { ...this.#acpOptions(row, spec, join(dir, onGrok ? "grok-session" : "agy-session")), model: spec.model };
     const auth = antigravity.authOf(authEnv);
     const acp = xai ? grok.spec({ ...options, auth: xai }) : antigravity.spec({ ...options, auth });
     // It holds the MCP servers' secrets, as mcp.json does.
@@ -2945,11 +3024,7 @@ export class SessionService {
       env.SHELL = "/bin/bash";
     }
     delete env[claude.ORDER_ENV_FILE_ENV];
-    env[claude.SESSION_MARKER] = mark;
-    env[antigravity.ACP_ENV] = join(dir, "acp.json");
-    if (hostedOf(row.local.hosted) === undefined) env.FLEETD_MASK_HOME = this.home;
-    env.FLEETD_MASK_PROJECT = row.summary.projectId;
-    if (row.local.orderId) env.FLEETD_MASK_ORDER = row.local.orderId;
+    this.#acpEnv(row, env, mark);
     return { program, args: onGrok ? grok.args(spec.model, spec.effort) : signinDir !== undefined ? ["acp", "--gemini-dir", signinDir] : antigravity.args(auth, join(dir, "agy")), env };
   }
 
@@ -3444,7 +3519,7 @@ exec /bin/sh "$@"
             break;
           case "RateLimit":
             if (body.limit_type) {
-              const account = live.account && modelAccountKey(providerOfModel(this.#session(id).summary.model), live.account);
+              const account = live.account && modelAccountKey(providerOfModel(this.#session(id).summary.model) as AccountProvider, live.account);
               const key = `${account ?? ""}/${body.limit_type}`;
               this.#limits.delete(key);
               this.#limits.set(key, {
@@ -3716,8 +3791,9 @@ exec /bin/sh "$@"
     const row = this.store.session(id);
     if (!row) throw notFound(`no session ${id} on this machine`);
     if (!COPIED_ROLES.includes(row.local.role ?? "plain")) throw invalid(`session ${id} is no lead's: only a lead's session is copied`);
-    if (offClaudeModel(row.summary.model)) throw notFound(`session ${id} runs on ${codex.codexModel(row.summary.model) !== undefined ? "OpenAI" : grok.grokModel(row.summary.model) ? "Grok Build" : "Antigravity"}, which keeps no Claude transcript`);
     const held = typeof offset === "number" && typeof sha256 === "string" ? { offset, sha256 } : undefined;
+    if (row.local.connection) return { kind: "session_copy", sessionId: id, projectId: row.summary.projectId, cwd: row.local.cwd, ...(await this.#opencodeCopy(row, held)) };
+    if (offClaudeModel(row.summary.model)) throw notFound(`session ${id} runs on ${codex.codexModel(row.summary.model) !== undefined ? "OpenAI" : grok.grokModel(row.summary.model) ? "Grok Build" : "Antigravity"}, which keeps no Claude transcript`);
     const copy = copyOf(
       {
         sessionId: id,
@@ -3730,6 +3806,30 @@ exec /bin/sh "$@"
       held,
     );
     return { kind: "session_copy", ...copy };
+  }
+
+  /** The same for one on OpenCode, whose conversation is a database: copied whole anew by a process of its own, masked
+   * here, and kept while its pieces go. */
+  async #opencodeCopy(row: SessionRow, held: { offset: number; sha256: string } | undefined) {
+    const id = row.summary.sessionId;
+    const dir = join(this.home, "sessions", id);
+    const [home, file] = [opencodeHome(dir), join(dir, "opencode-copy.db")];
+    const read = () => (existsSync(file) ? new Uint8Array(readFileSync(file)) : new Uint8Array());
+    let copy = held ? read() : new Uint8Array();
+    let piece = copyPiece(copy, held);
+    if (piece.offset === 0 || !(piece.end > piece.offset)) {
+      rmSync(file, { force: true });
+      if (existsSync(join(home, opencodeSpec.DATABASE))) {
+        const made = Bun.spawn([...this.config.fleetd, "opencode-snapshot", "--home", home, "--out", file], { stdin: "ignore", stdout: "ignore", stderr: "pipe", env: process.env });
+        const [said, code] = await Promise.all([new Response(made.stderr).text(), made.exited]);
+        if (code !== 0) throw new Refusal("internal", said.trim() || "the OpenCode conversation couldn't be copied");
+        opencodeDb.mask(file, this.#secrets(row), this.screens?.filledSince(id, 0) ?? [], true);
+      }
+      copy = read();
+      piece = copyPiece(copy, held);
+    }
+    if (!piece.more) rmSync(file, { force: true });
+    return { offset: piece.offset, size: copy.length, sha256: piece.sha256, dataB64: Buffer.from(copy.subarray(piece.offset, piece.end)).toString("base64"), more: piece.more };
   }
 
   /** `#scrubTranscript` beside the node's other work, for a replaced Claude session; false when it isn't one. A node
@@ -3759,6 +3859,11 @@ exec /bin/sh "$@"
         return;
       }
       const dir = join(this.home, "sessions", id);
+      if (row.local.connection) {
+        const db = join(opencodeHome(dir), opencodeSpec.DATABASE);
+        if (existsSync(db)) opencodeDb.mask(db, secrets, filled);
+        return;
+      }
       const chosen = row.local.modelAccount as ModelAccount | undefined;
       const walk = (at: string, match: (name: string) => boolean) => {
         if (!existsSync(at)) return;
@@ -4235,7 +4340,7 @@ exec /bin/sh "$@"
   #fallBack(id: string, live: Live, runId: string, failure: NonNullable<RunInfo["failure"]>, unread: boolean): boolean {
     const row = this.store.session(id);
     if (!row || row.local.role === "lead" || row.local.role === "assistant") return false;
-    if (codex.codexModel(row.summary.model) !== undefined || grok.grokModel(row.summary.model) !== undefined) return false;
+    if (row.local.connection || codex.codexModel(row.summary.model) !== undefined || grok.grokModel(row.summary.model) !== undefined) return false;
     const refused = state.isModelRefused(failure, row.summary.model);
     const cooling = !refused && state.isModelCooling(failure, row.summary.model);
     if ((!refused && !cooling) || !row.local.profile || row.local.exactReview || row.local.exactModel) return false;
@@ -4267,8 +4372,8 @@ exec /bin/sh "$@"
     const turn = row.local.runAccounts?.find(([run]) => run === runId);
     if ((turn ? turn[2] : row.local.keyFallback) !== true) return false;
     const provider = providerOfModel(row.summary.model);
-    const plan = provider === "claude" ? (row.local.claudeAccount as ClaudeAccount | undefined) : (row.local.modelAccount as ModelAccount | undefined)?.account;
-    if (plan?.kind !== "person") return false;
+    const plan = planOf(row);
+    if (provider === "connection" || plan?.kind !== "person") return false;
     if (!this.#keyHeld(provider)) return false;
     // Once: the launch's leave to fall back goes with it, so the key's own limit fails the turn as any limit does.
     if (!this.#retries.has(runId)) this.#retries.set(runId, 0);
@@ -4296,10 +4401,10 @@ exec /bin/sh "$@"
   }
 
   /** The person's own sign-in a session runs on, when this machine no longer holds it (`#signedOut`). */
-  #signinGone(row: SessionRow): { provider: ReturnType<typeof providerOfModel>; plan: { kind: "person"; personId: string } } | undefined {
+  #signinGone(row: SessionRow): { provider: AccountProvider; plan: { kind: "person"; personId: string } } | undefined {
     const provider = providerOfModel(row.summary.model);
-    const plan = provider === "claude" ? (row.local.claudeAccount as ClaudeAccount | undefined) : (row.local.modelAccount as ModelAccount | undefined)?.account;
-    if (plan?.kind !== "person") return undefined;
+    const plan = planOf(row);
+    if (provider === "connection" || plan?.kind !== "person") return undefined;
     try {
       const holds = provider === "claude" ? accountSecrets(this.home, plan).length > 0 : holdsSignin(this.home, provider, accountKey(plan));
       return holds ? undefined : { provider, plan };
@@ -4347,7 +4452,7 @@ exec /bin/sh "$@"
   }
 
   /** Whether this machine holds the workspace's key for `provider`. */
-  #keyHeld(provider: ReturnType<typeof providerOfModel>): boolean {
+  #keyHeld(provider: AccountProvider): boolean {
     try {
       if (provider === "xai") return keyFileOf(this.home, "xai") !== undefined;
       return (provider === "claude" ? accountSecrets(this.home, { kind: "hub" }) : provider === "google" ? geminiVars(this.home) : openaiVars(this.home)).length > 0;

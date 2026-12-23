@@ -3,7 +3,7 @@
 // it is given, which does the network: the node's (`node/actions/connections.ts`) and fleetd cloud's guarded one
 // (`fleetd/shared/connection_probe`). Nothing here resolves a name, follows a redirect or knows any company, and no
 // sentence it returns holds the key.
-import { type ConnectionProbe, type KeyHeader, KIND_PATH, KINDS, keyHeaders, type ListedModel, type ProbeFailure, CONTEXT_MIN, validEndpointModelId } from "./connections.ts";
+import { type ConnectionProbe, keyGiven, keyProblem, type KeyHeader, KIND_PATH, KINDS, keyHeaders, type ListedModel, type ProbeFailure, CONTEXT_MIN, validEndpointModelId } from "./connections.ts";
 import type { AiConnectionPrice, Effort } from "./contracts.ts";
 import { endpointProblem, tlsMismatch } from "./model_endpoint.ts";
 
@@ -111,9 +111,9 @@ export function silence(address: string, error: unknown): string {
   return `Can't reach ${host}: nothing answers at this address`;
 }
 
-const FAILED: Record<Exclude<ProbeFailure["why"], "unreachable" | "refused_address">, (host: string, hasKey: boolean, model: string) => [ProbeFailure["at"], string]> = {
+const FAILED: Record<Exclude<ProbeFailure["why"], "unreachable" | "refused_address">, (host: string, hasKey: boolean, model: string, standIn?: string) => [ProbeFailure["at"], string]> = {
   redirect: (host) => ["address", `${host} sends requests on to another address. Type the final address: the key goes nowhere else`],
-  key: (host, hasKey) => ["key", hasKey ? `${host} refused this key` : `${host} asks for a key`],
+  key: (host, hasKey, _, standIn) => ["key", hasKey ? `${host} refused this key` : `${host} asks for a key${standIn === undefined ? "" : `, and “${standIn}” is too common a word to be one here. Give the endpoint a longer key`}`],
   credit: (host) => ["key", `${host} says this key has no credit left`],
   limit: (host) => ["key", `${host} says this key is at its limit. Try again later`],
   model: (host, _, model) => ["model", `${host} doesn't know the model ${model}`],
@@ -124,13 +124,17 @@ const CAUSES: ProbeFailure["why"][] = ["redirect", "credit", "limit", "model", "
 
 /** Tests `address`. `model`: a typed one, which the test uses instead of a listed one. */
 export async function probeConnection(ask: Ask, input: { address: string; key?: string; model?: string }): Promise<ConnectionProbe> {
-  const { address, key, model } = input;
+  const { address, model } = input;
   const problem = addressProblem(address);
   if (problem !== undefined) return { failure: { at: "address", why: "refused_address", text: problem } };
+  const short = input.key === undefined ? undefined : keyProblem(input.key);
+  if (short !== undefined) return { failure: { at: "key", why: "key", text: short } };
+  const key = keyGiven(input.key);
+  const standIn = key === undefined ? input.key : undefined;
   const host = new URL(address).host;
   const until = Date.now() + PROBE_MS;
   const failure = (why: keyof typeof FAILED, about = "", said?: string): { failure: ProbeFailure } => {
-    const [at, text] = FAILED[why](host, key !== undefined, about);
+    const [at, text] = FAILED[why](host, key !== undefined, about, standIn);
     // The endpoint's own words, only where fleetd has none for the cause.
     const words = why === "answer" && said !== undefined ? `${host} answered: ${clean(key ? said.split(key).join("…") : said, 160)}` : text;
     return { failure: { at, why, text: words } };
@@ -194,7 +198,7 @@ export async function probeConnection(ask: Ask, input: { address: string; key?: 
       if (!said.some((s) => s.ok)) header = "bearer";
     }
     const kinds = said.filter((s) => s.ok).map((s) => s.kind);
-    if (kinds.length > 0) return { kinds, keyHeader: header, models };
+    if (kinds.length > 0) return { kinds, keyHeader: header, models, ...(standIn === undefined ? {} : { keyless: true }) };
     // Of several, one with the endpoint's own words: a path that isn't there has none.
     const cause = CAUSES.flatMap((why) => said.filter((s) => s.why === why).sort((a, b) => Number(b.said !== undefined) - Number(a.said !== undefined)))[0];
     // The first model's failure, but no refused key once a later model shows it was taken.
