@@ -5,7 +5,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connectionFetch, connectionKey, testConnection } from "../src/node/actions/connections.ts";
-import { AddressRefused, addressProblem, type Ask, candidates, connectionAddress, listedModels, probeConnection } from "../src/shared/connection_probe.ts";
+import { AddressRefused, addressProblem, type Ask, candidates, connectionAddress, listedModels, probeConnection, refusal } from "../src/shared/connection_probe.ts";
 import type { ConnectionProbe } from "../src/shared/connections.ts";
 import { LISTED, standIn, type StandIn, type StandInSet } from "./stand_in_endpoint.ts";
 
@@ -57,36 +57,69 @@ test("a key only x-api-key takes: what the endpoint says next is the cause, not 
   expect(failed(await testConnection(s.address, "wrong-key", undefined)).why).toBe("key");
 });
 
-test("each listed model is tried with both headers when paths differ in the one they take", async () => {
-  const reply = (status: number, body: unknown) => ({ status, text: JSON.stringify(body) });
-  const ask: Ask = async (url, { headers, body }) => {
-    if (body === undefined) return reply(200, { data: [{ id: "unavailable" }, { id: "working" }] });
-    const chat = url.endsWith("/chat/completions");
-    if (!chat && !url.endsWith("/messages")) return reply(404, {});
-    if (headers[chat ? "authorization" : "x-api-key"] === undefined) return reply(401, {});
-    if (chat && JSON.parse(body).model === "working") return reply(200, { choices: [{ message: { content: "OK" } }] });
-    return reply(404, { error: { message: "Unknown model" } });
+/** An endpoint with an open list of two models, which answers a path by its name, its headers and the model. */
+type Said = [status: number, body: unknown];
+const twoModels =
+  (path: (name: string, bearer: string | undefined, apiKey: string | undefined, model: string) => Said): Ask =>
+  async (url, { headers, body }) => {
+    const [status, said] = body === undefined ? [200, { data: [{ id: "unavailable" }, { id: "working" }] }] : path(url.split("/v1/")[1]!, headers.authorization?.replace("Bearer ", ""), headers["x-api-key"], JSON.parse(body).model);
+    return { status, text: typeof said === "string" ? said : JSON.stringify(said) };
   };
-  expect(await probeConnection(ask, { address: "https://models.example.com/v1", key: KEY })).toMatchObject({ kinds: ["chat"], keyHeader: "bearer" });
+const REFUSED: Said = [401, { error: { message: "Invalid API key" } }];
+const CHAT: Said = [200, { choices: [{ message: { content: "OK" } }] }];
+const MESSAGE: Said = [200, { type: "message", content: [] }];
+const say = (status: number, message: string): Said => [status, { error: { message } }];
+const chat = { kinds: ["chat"], keyHeader: "bearer" };
+const messages = { kinds: ["messages"], keyHeader: "x-api-key" };
+const fails = (why: string) => ({ failure: { why } });
+
+/** Chat that checks a Bearer key before it looks at the path; any other path is `missing`. */
+const checksFirst = (key: string, missing: Said) =>
+  twoModels((name, bearer) => {
+    if (bearer !== undefined && bearer !== key) return REFUSED;
+    if (name !== "chat/completions") return missing;
+    return bearer === key ? CHAT : REFUSED;
+  });
+/** Messages that takes x-api-key and says `unknown` of the first model; the other paths refuse every key. */
+const onlyMessages = (unknown: Said, second: Said = MESSAGE) =>
+  twoModels((name, _bearer, apiKey, model) => (name !== "messages" || apiKey !== KEY ? REFUSED : model === "working" ? second : unknown));
+/** The same for Chat, which takes the usual header. */
+const onlyChat = (unknown: Said) => twoModels((name, bearer, _apiKey, model) => (name !== "chat/completions" || bearer !== KEY ? REFUSED : model === "working" ? CHAT : unknown));
+
+test.each<[string, Ask, object]>([
+  ["a wrong key, checked before the path; a bare 404", checksFirst("another", [404, ""]), fails("key")],
+  ["a wrong key, checked before the path; a 404 page", checksFirst("another", [404, "Not Found"]), fails("key")],
+  ["a wrong key, checked before the path; a 404 with a JSON error", checksFirst("another", say(404, "Not Found")), fails("key")],
+  ["a wrong key; a 404 that names the path", checksFirst("another", say(404, "Invalid URL (POST /v1/messages)")), fails("key")],
+  ["a wrong key; other paths ask for the header", checksFirst("another", say(400, "Missing Authorization header")), fails("key")],
+  ["a good key, checked before the path; a bare 404", checksFirst(KEY, [404, ""]), chat],
+  ["a good key, checked before the path; a 404 with a JSON error", checksFirst(KEY, say(404, "Not Found")), chat],
+  ["the first model unknown by its ID alone", onlyMessages(say(404, "No endpoints found for unavailable")), messages],
+  ["the first model unknown in words that don't say so", onlyMessages(say(404, "Nothing here")), messages],
+  ["the first model unknown with a bare 404", onlyMessages([404, ""]), messages],
+  ["the same on Chat, by its ID", onlyChat(say(404, "No endpoints found for unavailable.")), chat],
+  ["the same on Chat, in other words", onlyChat(say(404, "Nothing here")), chat],
+  ["the same on Chat, with a bare 404", onlyChat([404, ""]), chat],
+  ["no model known", onlyMessages(say(404, "Unknown model"), say(404, "Unknown model")), fails("model")],
+  ["the second model shows the key was taken", onlyMessages([404, ""], say(404, "Unknown model")), fails("model")],
+  ["the key taken, then an error of its own", onlyMessages(say(500, "Overloaded"), say(500, "Overloaded")), { failure: { why: "answer", text: "models.example.com answered: Overloaded" } }],
+  ["no path ever shows it took the key", onlyMessages([404, ""], [404, ""]), fails("key")],
+  [
+    "Chat takes one header and Messages the other",
+    twoModels((name, bearer, apiKey, model) => {
+      if (name === "responses") return [404, {}];
+      if ((name === "messages" ? apiKey : bearer) !== KEY) return REFUSED;
+      return name === "chat/completions" && model === "working" ? CHAT : say(404, "Unknown model");
+    }),
+    chat,
+  ],
+])("what a path says of the key: %s", async (_name, ask, expected) => {
+  expect(await probeConnection(ask, { address: "https://models.example.com/v1", key: KEY })).toMatchObject(expected);
 });
 
-test("a path that took the key settles it: the others' refusals don't end the test at the first model", async () => {
-  const reply = (status: number, body: unknown) => ({ status, text: JSON.stringify(body) });
-  for (const words of ["No endpoints found for unavailable", "Nothing here"]) {
-    const ask: Ask = async (url, { headers, body }) => {
-      if (body === undefined) return reply(200, { data: [{ id: "unavailable" }, { id: "working" }] });
-      if (!url.endsWith("/messages") || headers["x-api-key"] === undefined) return reply(401, {});
-      return JSON.parse(body).model === "working" ? reply(200, { type: "message", content: [] }) : reply(404, { error: { message: words } });
-    };
-    expect(await probeConnection(ask, { address: "https://models.example.com/v1", key: KEY })).toMatchObject({ kinds: ["messages"], keyHeader: "x-api-key" });
-    // The same with a path that takes the first header.
-    const chat: Ask = async (url, { headers, body }) => {
-      if (body === undefined) return reply(200, { data: [{ id: "unavailable" }, { id: "working" }] });
-      if (!url.endsWith("/chat/completions") || headers.authorization === undefined) return reply(401, {});
-      return JSON.parse(body).model === "working" ? reply(200, { choices: [{ message: { content: "OK" } }] }) : reply(404, { error: { message: words } });
-    };
-    expect(await probeConnection(chat, { address: "https://models.example.com/v1", key: KEY })).toMatchObject({ kinds: ["chat"], keyHeader: "bearer" });
-  }
+test("a 404 names a model only by its whole ID", () => {
+  expect(refusal(404, JSON.stringify({ error: { message: "Invalid URL (POST /v1/chat/completions)" } }), "chat")).toMatchObject({ why: "answer", missing: true });
+  expect(refusal(404, JSON.stringify({ error: { message: "No endpoints found for openai/gpt-7." } }), "openai/gpt-7").why).toBe("model");
 });
 
 test("a list with no model an agent can run says so", async () => {

@@ -71,9 +71,16 @@ function answers(kind: Kind, body: Record<string, unknown> | undefined): boolean
 /** An answer that says the key has no money left. */
 export const CREDIT = /insufficient[_ ](quota|credit|balance|fund)|out of credit|no credit|not enough credit|credit balance|payment required|billing|exceeded your current quota|suspended/iu;
 const MODEL = /model/iu;
+const ABOUT_KEY = /authori[sz]|authenticat|api.?key|bearer|credential/iu;
 
-/** What an error answer says, by its status and the endpoint's words, which may name `model` alone ("No endpoints found for x"). */
-export function refusal(status: number, text: string, model?: string): { why: ProbeFailure["why"]; said?: string } {
+type Refusal = { why: ProbeFailure["why"]; said?: string; missing?: true };
+
+/** Whether `words` name `model`, whole: "chat" isn't named by "/v1/chat/completions". */
+const names = (words: string, model: string) => words.split(/[^\w.:/@~+=#[\]-]+/u).some((w) => w === model || w.replace(/[.:]+$/u, "") === model);
+
+/** What an error answer says, by its status and the endpoint's words, which may name `model` alone ("No endpoints found
+ * for x"). `missing`: a path that isn't there. */
+export function refusal(status: number, text: string, model?: string): Refusal {
   const body = record(parsed(text));
   const error = record(body?.error);
   const said = [error?.message, body?.message, body?.detail, body?.error].find((s): s is string => typeof s === "string" && s.trim() !== "");
@@ -85,9 +92,14 @@ export function refusal(status: number, text: string, model?: string): { why: Pr
   if (code === 402 || CREDIT.test(words)) return { why: "credit", ...shown };
   if (code === 401 || code === 403) return { why: "key", ...shown };
   if (code === 429) return { why: "limit", ...shown };
-  if (body !== undefined && (code === 404 || code === 400 || code === 422) && (MODEL.test(words) || (model !== undefined && words.includes(model)))) return { why: "model", ...shown };
-  return { why: "answer", ...shown };
+  if (body !== undefined && (code === 404 || code === 400 || code === 422) && (MODEL.test(words) || (model !== undefined && names(words, model)))) return { why: "model", ...shown };
+  return { why: "answer", ...shown, ...(code === 404 || code === 405 ? { missing: true } : {}) };
 }
+
+/** Whether a path that refused the key in one header took it in the other. A path that isn't there says nothing of the
+ * key, nor does an error without words or one about signing in. */
+const tookKey = (s: { ok?: true } & Partial<Refusal>): boolean =>
+  s.ok === true || s.why === "model" || s.why === "credit" || s.why === "limit" || (s.why === "answer" && s.missing !== true && s.said !== undefined && !ABOUT_KEY.test(s.said));
 
 /** Why nothing answered at `address`, as one sentence. */
 export function silence(address: string, error: unknown): string {
@@ -154,7 +166,7 @@ export async function probeConnection(ask: Ask, input: { address: string; key?: 
   /** What each path said of `about` with the key in `header`. */
   const round = (about: string) =>
     Promise.all(
-      KINDS.map(async (kind): Promise<{ kind: Kind; ok?: true; why?: ProbeFailure["why"]; said?: string; error?: unknown }> => {
+      KINDS.map(async (kind): Promise<{ kind: Kind; ok?: true; error?: unknown } & Partial<Refusal>> => {
         const timeoutMs = Math.min(TRY_MS, until - Date.now());
         if (timeoutMs <= 0) return { kind, why: "unreachable", error: new DOMException("", "TimeoutError") };
         try {
@@ -169,13 +181,15 @@ export async function probeConnection(ask: Ask, input: { address: string; key?: 
   let last: { failure: ProbeFailure } | undefined;
   for (const about of tries) {
     let said = await round(about);
+    let again: typeof said = [];
+    let took = false;
     // An open list tells nothing of the key: one that only `x-api-key` takes is refused here first.
     if (key !== undefined && header === "bearer" && !said.some((s) => s.ok) && said.some((s) => s.why === "key")) {
       header = "x-api-key";
-      const again = await round(about);
-      // A path that no longer refuses the key took it: what it says instead is the cause, and no other path's refusal.
-      const took = again.some((s, i) => s.ok || (said[i]!.why === "key" && s.why !== "key" && s.why !== "unreachable"));
-      if (took) said = said.map((s, i) => (s.why === "key" || again[i]!.ok ? again[i]! : s)).filter((s) => s.why !== "key");
+      again = await round(about);
+      // Where a path took it now, what that one says is the cause, and no other path's refusal.
+      took = again.some((s, i) => s.ok || (said[i]!.why === "key" && tookKey(s)));
+      if (took) said = said.map((s, i) => (s.why === "key" || again[i]!.ok ? again[i]! : s)).filter(tookKey);
       // Another path may take only the first header, so the next model starts with that again.
       if (!said.some((s) => s.ok)) header = "bearer";
     }
@@ -183,9 +197,11 @@ export async function probeConnection(ask: Ask, input: { address: string; key?: 
     if (kinds.length > 0) return { kinds, keyHeader: header, models };
     // Of several, one with the endpoint's own words: a path that isn't there has none.
     const cause = CAUSES.flatMap((why) => said.filter((s) => s.why === why).sort((a, b) => Number(b.said !== undefined) - Number(a.said !== undefined)))[0];
-    last ??= cause === undefined ? unreached(said[0]!.error) : failure(cause.why as keyof typeof FAILED, about, cause.said);
-    // One path's refusal doesn't end it while another answers in words of its own: that one may know the next model.
-    const refused = cause?.why === "key" && !said.some((s) => s.why === "answer" && s.said !== undefined);
+    // The first model's failure, but no refused key once a later model shows it was taken.
+    const taken = cause !== undefined && (took || (cause.why !== "key" && cause.why !== "answer"));
+    if (last === undefined || (last.failure.why === "key" && taken)) last = cause === undefined ? unreached(said[0]!.error) : failure(cause.why as keyof typeof FAILED, about, cause.said);
+    // While some path neither took nor refused the key, the next model may tell.
+    const refused = cause?.why === "key" && ![...said, ...again].some((s) => s.why === "answer");
     if (cause === undefined || refused || cause.why === "credit" || cause.why === "redirect") break;
   }
   return last!;
