@@ -260,14 +260,15 @@ export type HostReviews = {
 export type HostChecks = {
   /**
    * The latest run of each check on `sha`. `base`: the branch whose rules say who may report a check, for a host whose
-   * runs don't all come from its own CI; without one it leaves out what only those rules could vouch for.
+   * runs don't all come from its own CI; without one it leaves out what only those rules could vouch for. `on`, here and
+   * below: the branch `sha` is a commit of, if the caller knows one (not a PR's base): other_ci.ts `remember` keeps it.
    */
-  checkRuns(repo: string, sha: string, base?: string): Promise<CheckRun[]>;
-  allCheckRuns(repo: string, sha: string, base?: string): Promise<CheckRun[]>;
+  checkRuns(repo: string, sha: string, base?: string, on?: string): Promise<CheckRun[]>;
+  allCheckRuns(repo: string, sha: string, base?: string, on?: string): Promise<CheckRun[]>;
   /** Every run of check `name` on `sha`, each attempt of its job too. */
-  checkAttempts(repo: string, sha: string, name: string): Promise<CheckRun[]>;
+  checkAttempts(repo: string, sha: string, name: string, on?: string): Promise<CheckRun[]>;
   /** The newest commit status of each context on `sha`; none on a host whose check runs hold everything reported. */
-  statuses(repo: string, sha: string): Promise<CommitStatus[]>;
+  statuses(repo: string, sha: string, on?: string): Promise<CommitStatus[]>;
   /** The workflow runs on commit `sha`; none on a host whose CI is checks alone. */
   shaRuns(repo: string, sha: string): Promise<ShaRun[]>;
   shaRunEvents(repo: string, sha: string): Promise<[number, string][]>;

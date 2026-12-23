@@ -6,9 +6,9 @@ import { join } from "node:path";
 import { ownCi } from "../src/hub/train/batch.ts";
 import { QUALITY_PATH } from "../src/hub/train/github.ts";
 import { GAINED_CI, HELD } from "../src/hub/train/notes.ts";
-import { type History, type Known, lastSeen, type Push, remember, seenOnMain, seenText, waitsFor } from "../src/hub/train/other_ci.ts";
+import { type History, type Known, lastSeen, type Push, remember, seenText, waitsFor } from "../src/hub/train/other_ci.ts";
 import { type PrFacts, prHasWorkflow, type Reads, runsOnPr } from "../src/hub/train/pr_workflows.ts";
-import { httpError, Kit, REPO } from "./train_kit.ts";
+import { httpError, Kit, PROJECT, REPO } from "./train_kit.ts";
 
 let kits: Kit[] = [];
 afterEach(() => {
@@ -1170,6 +1170,71 @@ test("a check read on main whose provider is gone is let go once main's later pu
   expect(k.host.told.filter((t) => t.includes("merged on its review alone: no CI runs on it"))).toHaveLength(1);
 });
 
+/** CircleCI's `build` on the commits of `on`, done `at` minutes from the kit's now. */
+function circle(k: Kit, on: [sha: string, at: number][]): void {
+  const now = k.clock.ms;
+  k.gh.runs = (ref) => on.filter(([sha]) => sha === (k.gh.headOf(ref) ?? ref)).map(([sha, at]) => check({ id: on.findIndex(([s]) => s === sha) + 7, name: "build", app: { slug: "circleci" }, html_url: "https://circleci.com/x", completed_at: new Date(now + at * MINUTE).toISOString() }));
+}
+
+for (const [by, first] of [
+  ["the poll of main's CI", async (k: Kit) => {
+    circle(k, [[k.gh.headOf("main")!, -2], [pushOf(k, 7, 5), -1]]);
+    await k.train.mainCiPass(REPO, PROJECT);
+    await k.train.github.checkRuns(REPO, k.gh.headOf("fleetd/T7-x")!);
+  }],
+  ["the poll of main's CI while another PR merges", async (k: Kit) => {
+    circle(k, [[k.gh.headOf("main")!, -2], [pushOf(k, 7, 5), -1]]);
+    await k.enqueue(7);
+    await k.settle();
+    expect(merges(k)).toEqual(["merge #7"]);
+  }],
+  ["the watch after a merge", async (k: Kit) => {
+    pushOf(k, 7, 5);
+    await k.enqueue(7);
+    await k.settle();
+    circle(k, [[k.gh.headOf("main")!, 1], [pushOf(k, 9, 5), 2]]);
+    const { watchPass } = await import("../src/hub/train/watch.ts");
+    await watchPass(k.train, REPO);
+    await k.train.github.checkRuns(REPO, k.gh.headOf("fleetd/T9-x")!);
+  }],
+] as const) test(`a check read on main by ${by} is waited for after another PR's newer report and ten quick pushes to main`, async () => {
+  const k = kit();
+  k.gh.noCi = true;
+  k.gh.runs = () => [];
+  k.gh.pushedAt.set(k.gh.headOf("main")!, k.clock.ms - 30 * MINUTE);
+  await first(k);
+  const before = merges(k);
+  for (let i = 0; i < 10; i++) {
+    k.clock.ms += 6000;
+    k.commitMain({ [`main${i}.md`]: "x\n" });
+    k.gh.pushedAt.set(k.gh.headOf("main")!, k.clock.ms);
+  }
+  pushOf(k, 6, 1);
+  await k.enqueue(6);
+  await k.settle();
+  expect(merges(k)).toEqual(before);
+  expect(k.change(6).state).toBe("ci_failed");
+});
+
+test("a check on both main and an earlier push of the PR is let go once main's later pushes had their time", async () => {
+  const k = kit();
+  k.gh.noCi = true;
+  k.gh.runs = () => [];
+  const [now, tip] = [k.clock.ms, k.gh.headOf("main")!];
+  k.gh.pushedAt.set(tip, now - 30 * MINUTE);
+  const old = pushOf(k, 6, 20);
+  pushOf(k, 6, 10);
+  k.gh.provider = (sha) => (sha === tip ? [["Vercel", "success", now - 2 * MINUTE]] : sha === old ? [["Vercel", "success", now - 18 * MINUTE]] : []);
+  expect(await k.train.withoutCi(await k.enqueue(6), "main", true)).toBe(false);
+  for (let i = 0; i < 10; i++) {
+    k.clock.ms += 16 * MINUTE;
+    k.commitMain({ [`main${i}.md`]: "x\n" });
+    k.gh.pushedAt.set(k.gh.headOf("main")!, k.clock.ms);
+  }
+  await k.settle();
+  expect(merges(k)).toEqual(["merge #6"]);
+});
+
 test("the note names the commit of a check that the train last read by main's name", async () => {
   const k = kit();
   k.gh.noCi = true;
@@ -1242,7 +1307,7 @@ const pushed = (at: Record<string, number>): Push[] => Object.entries(at).map(([
 const listed = (at: Record<string, number>, more = false) => ({ pushes: pushed(at), more });
 /** A PR that opened at hour 0 with the head `now`, in a repo where `build` reported on the commits of `on`, at those hours. */
 const history = (on: Record<string, number>, over: Partial<History> = {}): History => ({
-  heads: ["now"], pr: async () => ({ opened: iso(0), pushes: [] }), main: async () => [], mainPushes: async () => [], others: async () => listed({ start: 0 }), known: () => [],
+  heads: ["now"], pr: async () => ({ opened: iso(0), pushes: [] }), branch: async () => "main", main: async () => [], mainPushes: async () => [], others: async () => listed({ start: 0 }), known: () => [],
   checks: async (sha) => ({ runs: [], statuses: on[sha] === undefined ? [] : [{ context: "build", state: "success", target_url: "https://ci.example.com/x", updated_at: iso(on[sha]) }] }),
   ...over,
 });
@@ -1314,15 +1379,15 @@ test("a silent head on a repo with 100 pushes: the train's next look within ten 
     return k.gh.calls.slice(from).filter((c) => c.some((a) => /\/(check-runs|status|statuses|activity)\b/.test(a))).length;
   };
   k.train.ciHistory.clear();
-  // Each commit has two reads, check runs and statuses; the PR's push list is one more.
-  expect([await calls(), await calls()]).toEqual([203, 3]);
+  // Each commit has two reads, check runs and statuses; the PR's push list and main's are two more.
+  expect([await calls(), await calls()]).toEqual([204, 3]);
 });
 
 test("a report read before counts wherever it was, until two pushes after it are silent too", async () => {
   // The PR was pushed to at hours 10, 11 and 12, and main's one report was at hour 1; it is 13 now.
   const h = (at?: number, others = listed({ start: 0 })) => history({ tip: 1 }, {
     pr: async () => ({ opened: iso(2), pushes: pushed({ a: 10, b: 11, now: 12 }) }), main: async () => ["tip"], others: async () => others,
-    known: () => (at === undefined ? [] : [{ check: "build", provider: "ci.example.com", at: at * HOUR, sha: "gone" }, { check: "build", provider: "elsewhere.example.com", at: 12.5 * HOUR, sha: "not it" }]),
+    known: () => (at === undefined ? [] : [{ check: "build", provider: "ci.example.com", at: at * HOUR, sha: "gone", branches: [] }, { check: "build", provider: "elsewhere.example.com", at: 12.5 * HOUR, sha: "not it", branches: [] }]),
   });
   const waits = async (at?: number, others?: ReturnType<typeof listed>) => (await waitsFor(h(at, others), 13 * HOUR))?.sha;
   expect([await waits(), await waits(10.5), await waits(11.5), await waits(12.5)]).toEqual([undefined, undefined, "gone", "gone"]);
@@ -1332,36 +1397,74 @@ test("a report read before counts wherever it was, until two pushes after it are
 
 test("a check known only from what was read before: main's is judged by main's pushes, a fork's PR too; another PR's isn't waited for", async () => {
   // Reported at hour 1 on a commit no list has; main was pushed to at the hours of `mains`, and it is 13 now.
-  const waits = async (mains: Record<string, number>, seen: Partial<Known>, own: Record<string, number> = { now: 12 }) =>
-    (await waitsFor(history({}, {
-      pr: async () => ({ opened: iso(2), pushes: pushed(own) }), main: async () => Object.keys(mains).filter((sha) => sha !== "left").reverse(), mainPushes: async () => pushed(mains),
-      known: () => [{ check: "build", provider: "ci.example.com", at: HOUR, sha: "left", ...seen }],
+  const waits = async (mains: Record<string, number>, seen: Partial<Known>, own: Record<string, number> = { now: 12 }, on: Record<string, number> = {}) =>
+    (await waitsFor(history(on, {
+      heads: ["now", ...Object.keys(on)], pr: async () => ({ opened: iso(2), pushes: pushed(own) }), main: async () => Object.keys(mains).filter((sha) => sha !== "left").reverse(), mainPushes: async () => pushed(mains),
+      known: () => [{ check: "build", provider: "ci.example.com", at: HOUR, sha: "left", branches: [], ...seen }],
     }), 13 * HOUR))?.sha;
   // The PR's own push is one silence, and main's are the others.
-  expect([await waits({}, { main: true }), await waits({ a: 10 }, { main: true }), await waits({ left: 0.9 }, {}), await waits({ left: 0.9, a: 10 }, {})]).toEqual(["left", undefined, "left", undefined]);
+  expect([await waits({}, { branches: ["main"] }), await waits({ a: 10 }, { branches: ["main"] }), await waits({ left: 0.9 }, {}), await waits({ left: 0.9, a: 10 }, {})]).toEqual(["left", undefined, "left", undefined]);
   // The PR's newest push has 15 minutes of its own.
-  expect(await waits({ a: 9, b: 10 }, { main: true }, { now: 12.9 })).toBe("left");
+  expect(await waits({ a: 9, b: 10 }, { branches: ["main"] }, { now: 12.9 })).toBe("left");
   // A fork's pushes aren't told.
-  expect([await waits({ a: 10 }, { main: true }, {}), await waits({ a: 10, b: 11 }, { main: true }, {})]).toEqual(["left", undefined]);
+  expect([await waits({ a: 10 }, { branches: ["main"] }, {}), await waits({ a: 10, b: 11 }, { branches: ["main"] }, {})]).toEqual(["left", undefined]);
+  // Nor is it then waited for on what the fork's earlier head shows.
+  expect([await waits({ a: 10 }, { branches: ["main"] }, {}, { old: 0.5 }), await waits({ a: 10, b: 11 }, { branches: ["main"] }, {}, { old: 0.5 })]).toEqual(["left", undefined]);
+  // Seen on another branch than the default one.
+  expect(await waits({}, { branches: ["next"] })).toBeUndefined();
   expect(await waits({}, {})).toBeUndefined();
 });
 
-test("the newest report of each check is kept, by its provider, with its commit, and whether main ever showed it; one with no time or commit isn't", () => {
+test("the newest report of each check is kept, by its provider, with its commit, and the branches it was read on; one with no time or commit isn't", () => {
   const known = new Map<string, Known>();
   const [a, b, c] = ["a", "b", "c"].map((x) => x.repeat(40)) as [string, string, string];
   const shown = (url: string, updated_at?: string) => ({ runs: [check()], statuses: [{ context: "build", state: "success", target_url: url, updated_at }] });
   remember(known, a, shown("https://a.example.com/1", iso(5)));
-  seenOnMain(known, shown("https://a.example.com/2", iso(3)));
-  remember(known, b, shown("https://a.example.com/2", iso(3)));
+  remember(known, b, shown("https://a.example.com/2", iso(3)), "main");
   remember(known, c, shown("https://b.example.com/3", iso(4)));
   remember(known, c, shown("https://c.example.com/4"));
-  remember(known, "main", shown("https://b.example.com/5", iso(6)));
-  const kept = () => [...known.values()].map((s) => [s.provider, s.sha, s.main]);
-  expect(kept()).toEqual([["a.example.com", a, true], ["b.example.com", c, undefined]]);
+  // Asked by a branch's name: the host doesn't say which commit it was.
+  remember(known, "next", shown("https://b.example.com/5", iso(6)));
+  const kept = () => [...known.values()].map((s) => [s.provider, s.sha, s.branches.join()]);
+  expect(kept()).toEqual([["a.example.com", a, "main"], ["b.example.com", c, "next"]]);
   remember(known, "main", { runs: [check({ name: "test", app: { slug: "circleci" }, completed_at: iso(7), head_sha: b })], statuses: [] });
+  remember(known, "main", { ...shown("https://b.example.com/5", iso(6)), sha: b });
   remember(known, b, shown("https://a.example.com/6", iso(8)));
-  expect(kept()).toEqual([["a.example.com", b, true], ["b.example.com", c, undefined], ["circleci", b, undefined]]);
+  expect(kept()).toEqual([["a.example.com", b, "main"], ["b.example.com", b, "next,main"], ["circleci", b, "main"]]);
 });
+
+// Where a check reported, how the train read its report on main, what became of that one since, and the silent pushes
+// after its last report. The PR's head was pushed at hour 12; it is 13 now.
+const [TIP, OLD_HEAD, OTHER] = ["a", "b", "c"].map((x) => x.repeat(40)) as [string, string, string];
+for (const where of ["main", "this PR's earlier push", "both", "another PR"]) for (const read of ["by its name", "as a commit of it"]) for (const since of ["still shown", "dropped out", "replaced by another PR's newer one"]) {
+  const onMain = where === "main" || where === "both";
+  if (!onMain && (since !== "still shown" || read !== "by its name")) continue;
+  test(`a check that reported on ${where}${onMain ? `, read ${read}, ${since}` : ""}: ${where === "another PR" ? "not waited for" : "waited for until two silent pushes"}`, async () => {
+    const got: boolean[] = [];
+    for (const last of [12.5, 11, 9]) {
+      const replaced = since.startsWith("replaced");
+      const on: Record<string, number> = { ...(onMain && { [TIP]: replaced ? 1 : last }), ...(where === "both" && { [OLD_HEAD]: 0.9 }), ...(where.startsWith("this") && { [OLD_HEAD]: last }), ...((replaced || where === "another PR") && { [OTHER]: last }) };
+      const known = new Map<string, Known>();
+      const show = history(on).checks;
+      if (onMain) remember(known, read === "by its name" ? "main" : TIP, { ...(await show(TIP)), sha: TIP }, read === "by its name" ? undefined : "main");
+      if (on[OTHER] !== undefined) remember(known, OTHER, await show(OTHER));
+      // The push at hour 10 is main's for a check seen there, else the PR's. Ten of main's in a minute are no silence yet.
+      const burst = Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`burst${i}`, 12.9 + i / 1000]));
+      const mains: Record<string, number> = since === "still shown" ? { [TIP]: 0.5, ...(onMain && { mid: 10 }) } : { mid: 10, ...burst };
+      const own = { [OLD_HEAD]: 0.8, ...(!onMain && { mid: 10 }), now: 12 };
+      const h = history(on, {
+        heads: ["now", OLD_HEAD], pr: async () => ({ opened: iso(0.8), pushes: pushed(own) }), main: async () => Object.keys(mains).reverse(), mainPushes: async () => pushed(mains), known: () => [...known.values()],
+        checks: async (sha, branch) => {
+          const shown = await show(sha);
+          remember(known, sha, shown, branch);
+          return shown;
+        },
+      });
+      got.push((await waitsFor(h, 13 * HOUR)) !== undefined);
+    }
+    expect(got).toEqual(where === "another PR" ? [false, false, false] : [true, true, false]);
+  });
+}
 
 test("what a host gives no time for, or can't be read, never makes a provider gone", async () => {
   const on = (report: number, mid: number, over: Partial<History> = {}) => history({ tip: report }, { main: async () => ["mid", "tip"], mainPushes: async () => pushed({ mid }), pr: async () => ({ opened: iso(0), pushes: pushed({ now: 2 }) }), ...over });

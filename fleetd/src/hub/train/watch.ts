@@ -191,7 +191,7 @@ export async function watchPass(t: Train, repo: string): Promise<void> {
     const batch = wf ? batchNames(wf) : [];
     let runs: CheckRun[];
     try {
-      runs = unshown(t, w, await hostApi(t, repo).checkRuns(repo, w.sha, w.base));
+      runs = unshown(t, w, await hostApi(t, repo).checkRuns(repo, w.sha, w.base, w.base));
     } catch (error) {
       const message = (error as Error).message;
       t.warnHourly(["watch.checks", repo, w.sha], message, `train: merged commit's checks not read (${repo}@${w.sha}): ${message}`);

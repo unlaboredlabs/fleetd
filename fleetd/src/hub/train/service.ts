@@ -32,7 +32,7 @@ import { BEHIND, Lanes } from "./lanes.ts";
 import * as next from "./next.ts";
 import * as person from "./person.ts";
 import * as landing from "./landing.ts";
-import { CI_HISTORY, type History, type Known, lastSeen, seenOnMain, seenText, waitsFor } from "./other_ci.ts";
+import { CI_HISTORY, type History, type Known, lastSeen, seenText, waitsFor } from "./other_ci.ts";
 import { fixYourPr, type PromptsLike, SHIPPED_PROMPTS } from "./prompts.ts";
 import { ChangeRecords, DRAFT, errorText, HEAD_STATES, isDraft, type ListFilter, parsePrUrl, TERMINAL_STATES, WAIT_BACK, WAIT_BLOCKED, WAIT_CI, WAIT_LANDING, WAIT_MERGE, WAIT_OWN_RED, WAIT_PERSON, WAIT_REBASE, WAIT_REGEN, WAIT_RULES, WAIT_SCREENS, WAIT_UNSTARTED, WAITING } from "./records.ts";
 import { conflicted, forgetRegens, REGEN_RUNNING, type Regenerate, updateWithGit } from "./regen.ts";
@@ -1702,8 +1702,8 @@ export class Train {
       if (!known[1].has(what)) known[1].set(what, await read());
       return known[1].get(what) as T;
     };
-    const reported = () => this.github.reported.get(repo) ?? new Map<string, Known>();
-    const checksOf = async (sha: string) => ({ runs: await api.checkRuns(repo, sha), statuses: await api.statuses(repo, sha) });
+    const checksOf = async (sha: string, on?: string) => ({ runs: await api.checkRuns(repo, sha, undefined, on), statuses: await api.statuses(repo, sha, on) });
+    const branch = () => kept("branch", () => api.defaultBranch(repo));
     return {
       heads,
       pr: async () => {
@@ -1711,15 +1711,12 @@ export class Train {
         // A fork's pushes are its own repo's: not told here.
         return { opened: created_at, pushes: head.repo?.full_name?.toLowerCase() === repo.toLowerCase() ? (await api.pushes(repo, head.ref)).pushes : [] };
       },
-      main: () => kept("commits", async () => api.recentCommits(repo, await api.defaultBranch(repo), CI_HISTORY)),
-      mainPushes: () => kept("pushes", async () => (await api.pushes(repo, await api.defaultBranch(repo))).pushes),
+      branch,
+      main: () => kept("commits", async () => api.recentCommits(repo, await branch(), CI_HISTORY)),
+      mainPushes: () => kept("pushes", async () => (await api.pushes(repo, await branch())).pushes),
       others: () => kept("others", () => api.pushes(repo)),
-      known: () => [...reported().values()],
-      checks: async (sha, main) => {
-        const shown = await (sha === heads[0] ? checksOf(sha) : kept(`checks ${sha}`, () => checksOf(sha)));
-        if (main) seenOnMain(reported(), shown);
-        return shown;
-      },
+      known: () => [...(this.github.reported.get(repo)?.values() ?? [])],
+      checks: (sha, on) => (sha === heads[0] ? checksOf(sha, on) : kept(`checks ${sha} ${on ?? ""}`, () => checksOf(sha, on))),
     };
   }
 

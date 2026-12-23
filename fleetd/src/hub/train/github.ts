@@ -583,32 +583,32 @@ export class TrainGitHub implements HostApi {
   }
 
   /** The latest run of each check on `sha`. */
-  async checkRuns(repo: string, sha: string): Promise<CheckRun[]> {
-    return latest(await this.allCheckRuns(repo, sha));
+  async checkRuns(repo: string, sha: string, base?: string, on?: string): Promise<CheckRun[]> {
+    return latest(await this.allCheckRuns(repo, sha, base, on));
   }
 
   /** The check runs on `sha` as GitHub lists them. */
-  async allCheckRuns(repo: string, sha: string): Promise<CheckRun[]> {
+  async allCheckRuns(repo: string, sha: string, _base?: string, on?: string): Promise<CheckRun[]> {
     const runs = await this.json("GET", `repos/${repo}/commits/${sha}/check-runs?per_page=100`, [], (v) =>
       Array.isArray((v as any)?.check_runs) ? ((v as any).check_runs as CheckRun[]) : undefined,
     );
-    this.remember(repo, sha, { runs, statuses: [] });
+    this.remember(repo, sha, { runs, statuses: [] }, on);
     return runs;
   }
 
-  /** `asked`: the commit, or the branch, that `shown` was read of. */
-  private remember(repo: string, asked: string, shown: Shown): void {
+  /** `asked`: the commit, or the branch, that `shown` was read of; `on`: the branch that commit is on, if known. */
+  private remember(repo: string, asked: string, shown: Shown, on: string | undefined): void {
     const known = this.reported.get(repo) ?? new Map<string, Known>();
     this.reported.set(repo, known);
-    remember(known, asked, shown);
+    remember(known, asked, shown, on);
   }
 
   /** Every run of check `name` on `sha`, each attempt of its job too: GitHub's own list holds the newest only. */
-  async checkAttempts(repo: string, sha: string, name: string): Promise<CheckRun[]> {
+  async checkAttempts(repo: string, sha: string, name: string, on?: string): Promise<CheckRun[]> {
     const runs = await this.json("GET", `repos/${repo}/commits/${sha}/check-runs?filter=all&check_name=${encodeURIComponent(name)}&per_page=100`, [], (v) =>
       Array.isArray((v as any)?.check_runs) ? ((v as any).check_runs as CheckRun[]) : undefined,
     );
-    this.remember(repo, sha, { runs, statuses: [] });
+    this.remember(repo, sha, { runs, statuses: [] }, on);
     return runs;
   }
 
@@ -653,14 +653,13 @@ export class TrainGitHub implements HostApi {
   }
 
   /** The newest commit status of each context on `sha`. */
-  async statuses(repo: string, sha: string): Promise<CommitStatus[]> {
-    let on = sha;
+  async statuses(repo: string, sha: string, on?: string): Promise<CommitStatus[]> {
+    let commit: string | undefined;
     const statuses = await this.json("GET", `repos/${repo}/commits/${sha}/status?per_page=100`, [], (v) => {
-      // The commit they are on, also when asked by a branch's name.
-      on = str((v as any)?.sha) ?? sha;
+      commit = str((v as any)?.sha);
       return Array.isArray((v as any)?.statuses) ? ((v as any).statuses as CommitStatus[]) : undefined;
     });
-    this.remember(repo, on, { runs: [], statuses });
+    this.remember(repo, sha, { runs: [], statuses, sha: commit }, on);
     return statuses;
   }
 
