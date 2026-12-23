@@ -128,7 +128,6 @@ const cases: Case[] = [
   ["openPullFor", c => c.openPullFor(repo, p.head.ref), 17],
   ["openPull", c => c.openPull(repo, p.head.ref, "main", p.title, p.body, false), 17],
   ["pullsFor", async c => (await c.pullsFor(repo, p.head.ref, "all")).length, 1],
-  ["recentPullHeads", c => c.recentPullHeads(repo, 1), [head]],
   ["openPulls", async c => (await c.openPulls(repo))[0]?.labels, ["hold"]],
   ["editPull", c => c.editPull(repo, 17, [["title", "Renamed"]]), undefined],
   ["close", c => c.close(repo, 17, "done"), undefined],

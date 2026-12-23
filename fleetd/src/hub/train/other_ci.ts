@@ -1,7 +1,7 @@
 // Whether a CI provider beside the repo's workflow files (Vercel, CircleCI) is still to report on a PR, by what it did
 // on the PR's earlier heads and on the default branch. The hub and the cloud read their hosts and share this rule.
 import { gatedName } from "./next_rules.ts";
-import { CHECKS_START_WAIT_MS } from "./notes.ts";
+import { CHECKS_START_WAIT_MS, CI_RUNNING_TIMEOUT_MS } from "./notes.ts";
 import type { CheckRun, CommitStatus } from "./checks.ts";
 import { short } from "./rules.ts";
 import { TRAIN_CONTEXT } from "./text.ts";
@@ -28,8 +28,8 @@ export type History = {
   /** The default branch's newest commits, newest first, and its pushes, as the PR's. */
   main: () => Promise<string[]>;
   mainPushes: () => Promise<Push[]>;
-  /** The heads of the PRs last updated. */
-  others: () => Promise<string[]>;
+  /** The repo's newest pushes, over all its branches, as the PR's: other PRs' earlier heads too, but not those of forks. */
+  others: () => Promise<Push[]>;
   checks: (sha: string) => Promise<{ runs: CheckRun[]; statuses: CommitStatus[] }>;
 };
 
@@ -51,9 +51,9 @@ export function reports({ runs, statuses }: { runs: CheckRun[]; statuses: Commit
 }
 
 /**
- * The PR's heads, its current one first, and when each was pushed: its newest `CI_HISTORY` pushes, reviewed or not, and
- * those its reviews know. Its branch's pushes from before it opened aren't the PR's, but the last of them, which it
- * opened with: checks could start there only then.
+ * The PR's heads, its current one first, and when each was pushed: its pushes, reviewed or not, and those its reviews
+ * know. Its branch's pushes from before it opened aren't the PR's, but the last of them, which it opened with: checks
+ * could start there only then.
  */
 async function headsOf(h: History): Promise<Map<string, number | undefined>> {
   const { opened, pushes } = await h.pr();
@@ -61,16 +61,19 @@ async function headsOf(h: History): Promise<Map<string, number | undefined>> {
   const first = from === undefined ? -1 : pushes.findIndex((p) => p.at <= from);
   const own = from === undefined ? [] : (first < 0 ? pushes : pushes.slice(0, first + 1)).map((p) => ({ sha: p.sha, at: Math.max(p.at, from) }));
   const heads = new Map<string, number | undefined>([[h.heads[0]!, undefined]]);
-  for (const p of own.slice(0, CI_HISTORY)) if (heads.get(p.sha) === undefined) heads.set(p.sha, p.at);
+  for (const p of own) if (heads.get(p.sha) === undefined) heads.set(p.sha, p.at);
   for (const sha of h.heads) if (!heads.has(sha)) heads.set(sha, own.find((p) => p.sha === sha)?.at);
   return heads;
 }
 
+/** Whether a push may show a newer report than `last`: one made well before it has none, as its CI would have timed out. */
+const mayShow = (p: Push, last: Seen | undefined) => last?.at === undefined || p.at >= last.at - CI_RUNNING_TIMEOUT_MS;
+
 /**
  * The check still to be waited for on a PR's silent head; undefined when there is none. One that reported on the PR's
  * earlier heads or on the default branch is waited for until its provider is gone: silent on `SILENT_PUSHES` pushes made
- * after its last report, on other PRs too, each with `CHECKS_START_WAIT_MS` of its own before the next one counted or
- * now (the time after which the train says that no check started), so one outage over a burst of pushes is one silence.
+ * after its last report, on other branches too, each with `CHECKS_START_WAIT_MS` of its own before the next one counted
+ * or now (the time after which the train says that no check started), so one outage over a burst of pushes is one silence.
  * The silent head has that time too, whatever came before it: a provider may skip pushes by their files. The default
  * branch's commits count only for a check seen there: one that runs on PRs alone is always silent on them. A report or a
  * push the host gives no time for never makes a provider gone.
@@ -87,7 +90,6 @@ export async function waitsFor(h: History, now: number): Promise<Seen | undefine
   if (own.length > 0) return newest(own);
   const heads = await headsOf(h);
   let main: Map<string, number> | undefined;
-  let others = false;
   const waited = async (check: Seen): Promise<Seen | undefined> => {
     const of = (c: (typeof read)[number]) => c.seen.filter((s) => same(s, check));
     const all = read.flatMap(of);
@@ -110,12 +112,13 @@ export async function waitsFor(h: History, now: number): Promise<Seen | undefine
       until = at;
     }
     if (silent < SILENT_PUSHES) return last;
-    if (others) return undefined;
     // Gone by this PR and the default branch: other PRs may show that it still reports.
-    others = true;
     const known = new Set(read.map((c) => c.sha));
-    for (const sha of await h.others()) if (!known.has(sha) && !heads.has(sha)) await look(sha, "other");
-    return await waited(check);
+    for (const p of await h.others()) {
+      if (!mayShow(p, last)) break;
+      if (!known.has(p.sha) && (await look(p.sha, "other")).some((s) => same(s, check))) return await waited(check);
+    }
+    return undefined;
   };
   const before: Seen[] = [];
   for (const sha of heads.keys()) if (sha !== head) before.push(...(await look(sha, "pr")));
@@ -140,9 +143,17 @@ export async function waitsFor(h: History, now: number): Promise<Seen | undefine
  */
 export async function lastSeen(h: History, now: number, wanted: string[]): Promise<Seen | undefined> {
   const waits = wanted.length > 0 ? undefined : await waitsFor(h, now);
+  const asked = (s: Seen) => (waits ? same(s, waits) : wanted.length === 0 || wanted.some((w) => gatedName(w, s.check)));
   const seen: Seen[] = [];
-  for (const sha of new Set([...(await headsOf(h)).keys(), ...(await h.main()), ...(await h.others())])) seen.push(...reports(await h.checks(sha), true).map((r) => ({ ...r, sha })));
-  return newest(seen.filter((s) => (waits ? same(s, waits) : wanted.some((w) => gatedName(w, s.check))))) ?? newest(seen);
+  const look = async (sha: string) => {
+    const on = reports(await h.checks(sha), true).map((r) => ({ ...r, sha }));
+    seen.push(...on);
+    return on;
+  };
+  for (const sha of new Set([...(await headsOf(h)).keys(), ...(await h.main())])) await look(sha);
+  const last = newest(seen.filter(asked));
+  for (const p of await h.others()) if (!mayShow(p, last) || (await look(p.sha)).some(asked)) break;
+  return newest(seen.filter(asked)) ?? newest(seen);
 }
 
 /** What a note says of `lastSeen`, with no full stop. */

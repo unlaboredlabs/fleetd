@@ -1103,9 +1103,9 @@ export class TrainGitHub implements HostApi {
     return undefined;
   }
 
-  /** The newest 100 pushes to `branch`, newest first: each one's commit, when, and the commit before it (undefined: it made the branch). */
-  async pushes(repo: string, branch: string): Promise<{ sha: string; at: number; before?: string }[]> {
-    const list = await this.json<{ before?: string; after?: string; timestamp?: string }[]>("GET", `repos/${repo}/activity?ref=${encodeUrl(`refs/heads/${branch}`, false)}&per_page=100`, [], (v) => (Array.isArray(v) ? v : undefined));
+  /** The newest 100 pushes to `branch`, or to all of the repo's, newest first: each one's commit, when, and the commit before it (undefined: it made the branch). */
+  async pushes(repo: string, branch?: string): Promise<{ sha: string; at: number; before?: string }[]> {
+    const list = await this.json<{ before?: string; after?: string; timestamp?: string }[]>("GET", `repos/${repo}/activity?${branch === undefined ? "" : `ref=${encodeUrl(`refs/heads/${branch}`, false)}&`}per_page=100`, [], (v) => (Array.isArray(v) ? v : undefined));
     return list.flatMap((a) => {
       const [sha, before] = [String(a.after).toLowerCase(), String(a.before).toLowerCase()];
       const at = Date.parse(String(a.timestamp));
@@ -1118,13 +1118,6 @@ export class TrainGitHub implements HostApi {
   /** The push that made `sha` the head of `branch`; undefined when GitHub doesn't list it. */
   async headPush(repo: string, branch: string, sha: string): Promise<{ at: number; before?: string } | undefined> {
     return (await this.pushes(repo, branch)).find((p) => p.sha === sha);
-  }
-
-  /** The heads of the `n` PRs last updated, merged and closed ones too. */
-  recentPullHeads(repo: string, n: number): Promise<string[]> {
-    return this.json("GET", `repos/${repo}/pulls?state=all&sort=updated&direction=desc&per_page=${n}`, [], (v) =>
-      Array.isArray(v) && v.every((p) => typeof p?.head?.sha === "string") ? v.map((p) => p.head.sha.toLowerCase()) : undefined,
-    );
   }
 
   /**

@@ -162,11 +162,6 @@ export function pulls(api: Api): Omit<HostPulls, "pullFiles" | "addedFiles"> {
       }
       return out;
     },
-    async recentPullHeads(repo, n) {
-      const out: string[] = [];
-      for await (const { pull } of details(api, repo, "open")) if (out.push(pull.head.sha) >= n) break;
-      return out;
-    },
     async openPulls(repo) {
       const out = [];
       for await (const { pull } of details(api, repo, "open")) {

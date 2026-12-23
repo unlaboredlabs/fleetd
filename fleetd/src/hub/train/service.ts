@@ -1689,22 +1689,18 @@ export class Train {
     }
   }
 
-  /** What other_ci.ts reads of the Change's repo: `heads`, its PR's, and the default branch's commits, kept `CI_CONFIG_TTL_MS`. */
+  /**
+   * What other_ci.ts reads of the Change's repo, for its PR with `heads`. What other commits than its current head show
+   * is kept `CI_CONFIG_TTL_MS`.
+   */
   private history(change: Change, heads: string[]): History {
     const repo = change.repo;
     const api = hostApi(this, repo);
-    // What the repo's PRs share: a PR's own heads are read each time.
-    const shared = new Set<string>();
     const kept = async <T>(what: string, read: () => Promise<T>): Promise<T> => {
       let known = this.ciHistory.get(repo);
       if (!known || this.nowMs() - known[0] >= CI_CONFIG_TTL_MS) this.ciHistory.set(repo, (known = [this.nowMs(), new Map()]));
       if (!known[1].has(what)) known[1].set(what, await read());
       return known[1].get(what) as T;
-    };
-    const commits = async (what: string, read: () => Promise<string[]>) => {
-      const list = await kept(what, read);
-      for (const sha of list) if (!heads.includes(sha)) shared.add(sha);
-      return list;
     };
     const checksOf = async (sha: string) => ({ runs: await api.checkRuns(repo, sha), statuses: await api.statuses(repo, sha) });
     return {
@@ -1714,10 +1710,10 @@ export class Train {
         // A fork's pushes are its own repo's: not told here.
         return { opened: created_at, pushes: head.repo?.full_name?.toLowerCase() === repo.toLowerCase() ? await api.pushes(repo, head.ref) : [] };
       },
-      main: () => commits("commits", async () => api.recentCommits(repo, await api.defaultBranch(repo), CI_HISTORY)),
+      main: () => kept("commits", async () => api.recentCommits(repo, await api.defaultBranch(repo), CI_HISTORY)),
       mainPushes: () => kept("pushes", async () => api.pushes(repo, await api.defaultBranch(repo))),
-      others: () => commits("others", () => api.recentPullHeads(repo, CI_HISTORY)),
-      checks: (sha) => (shared.has(sha) ? kept(`checks ${sha}`, () => checksOf(sha)) : checksOf(sha)),
+      others: () => kept("others", () => api.pushes(repo)),
+      checks: (sha) => (sha === heads[0] ? checksOf(sha) : kept(`checks ${sha}`, () => checksOf(sha))),
     };
   }
 

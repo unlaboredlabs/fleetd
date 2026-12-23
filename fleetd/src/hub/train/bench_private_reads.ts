@@ -66,12 +66,13 @@ export function privateRead(call: ApiCall, state: PrivateSnapshot, objects: Obje
     case "/actions/workflows?per_page=100": return answer({ total_count: policy.workflows.length, workflows: policy.workflows });
     case "/actions/runs?branch=main&event=schedule&status=completed&per_page=50": return answer({ workflow_runs: policy.jobs });
     case "/pulls?state=open&sort=created&direction=desc&per_page=100": return answer(prs.filter(row => row.state === "open").map(pull));
+    // No push list is kept: a check seen before is waited for, as on hosts that tell none.
+    case "/activity?per_page=100": return answer([]);
     case "/pulls?state=all&per_page=100": return answer([...prs].reverse().map(pull));
     case "/pulls?state=closed&sort=updated&direction=desc&per_page=100&page=1":
       return answer(prs.filter(row => row.state === "closed").reverse().map(pull));
   }
   for (const branch of ["main", identity.branch]) {
-    // No push list is kept: a check seen before is waited for, as on hosts that tell none.
     if (path === `/activity?ref=${encodeUrl(`refs/heads/${branch}`, false)}&per_page=100`) return answer([]);
     if (path === `/git/ref/heads/${branch}`) {
       const sha = refs[`refs/heads/${branch}`];

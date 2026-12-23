@@ -254,7 +254,6 @@ const cases: Record<keyof Client, Case> = {
   openPullFor: [(h) => h.openPullFor(repo, "topic"), 7, open, d],
   pullsFor: [(h) => h.pullsFor(repo, "topic", "open"), first({ number: 7 }), open, d, labels],
   openPulls: [(h) => h.openPulls(repo), first({ number: 7, labels: ["keep"] }), [list, page(listItem)], d, labels],
-  recentPullHeads: [(h) => h.recentPullHeads(repo, 1), [head], [list, page(listItem)], d],
   editPull: [(h) => h.editPull(repo, 7, [["body", "new"]]), undefined, d, ["PATCH " + P, { ...pull, description: "new" }]],
   close: [(h) => h.close(repo, 7, "why"), undefined, marked, d, ["POST " + P + "/close", { ...pull, state: "closed" }]],
   reopen: [(h) => h.reopen(repo, 7, "why"), undefined, [P, { ...pull, state: "closed" }], ["POST " + P + "/reopen", pull], comments, marked],
