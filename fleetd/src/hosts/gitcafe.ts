@@ -96,7 +96,7 @@ export function gitcafe(call: CafeCall) {
         throw e;
       }
       const defaultBranch = name(info.defaultBranch);
-      ensure((await api.get(root(repo) + "/github/mode")).mirror === null, "add the upstream GitHub repository instead");
+      ensure((await api.get(root(repo) + "/github/mode")).mirror === null, "This repo lives on GitHub. Add it from there.");
       const { ci, merge } = await config(repo, defaultBranch);
       return { repo: key(repo), defaultBranch, ci, merge, notes: [], leadNeeds: "" };
     },

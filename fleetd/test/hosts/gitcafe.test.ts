@@ -780,7 +780,7 @@ test("unknown policy shape, stale PR labels or an inaccessible workflow tree can
 test("sync with GitHub cannot be mistaken for a native repo", async () => {
   await expect(
     fake(repoInfo, [R + "/github/mode", { mirror: { direction: "sync", policy: "manual" } }]).client.inspectRepo(repo, undefined),
-  ).rejects.toThrow("upstream GitHub");
+  ).rejects.toThrow("This repo lives on GitHub. Add it from there.");
 });
 
 test("plural PR filters encode arrays, including a branch with a slash and both closed states", async () => {
