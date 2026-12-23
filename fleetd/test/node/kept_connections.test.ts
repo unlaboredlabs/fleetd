@@ -7,6 +7,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { CHECKER_TOOLS } from "../../src/hub/reviews/screens_rules.ts";
 import { googleTool, relayCall } from "../../src/node/actions/mcp_relay.ts";
+import * as codex from "../../src/node/runner/codex_spec.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
 import { tempHome } from "../helpers.ts";
 import { gitRepo, hubCalls, sessionConfig, until } from "./session-kit.ts";
@@ -95,4 +96,14 @@ test("a connection the workspace reaches or signs in for (Google) is the same: t
   expect(sent).toEqual(["reader-g: google_tool", "reviewer-g: google_tool"]);
   // Its sign-in's headers are refused the same way, from the same record.
   expect(await relayCall(node.home, "check-g", { op: "mcp_header", server: "google" }, async () => ({}))).toMatchObject({ refused: "google isn't one of this session's signed-in servers" });
+});
+
+test("a kept session on Codex is started with its folder not trusted, so Codex reads no server from the folder's own settings file; an ordinary one is left as it is", () => {
+  // Run on the pinned Codex in codex_kept_tools_live.test.ts; here, what the launch tells it.
+  const launch = (allowedOnly: boolean) => codex.spec({
+    cwd: repo, addDirs: [], model: "gpt-6.3-astra", effort: "high", approval: true, allowedOnly, deny: [], allow: [...CHECKER_TOOLS], ask: [],
+    stateFile: join(home.dir, "thread"), apiKey: true, mcpConfig: JSON.stringify({ mcpServers: {} }),
+  }).config.projects;
+  expect(launch(true)).toEqual({ [repo]: { trust_level: "untrusted" } });
+  expect(launch(false)).toBeUndefined();
 });
