@@ -5,8 +5,9 @@ import { readFileSync, rmSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { cloudDomain, readAccepted, teamOrigin } from "../../shared/accounts";
-import type { BillingCapOutcome, BillingLimitOutcome, BillingOpen, BillingOpenOutcome, BillingOutcome, BillingWarningsOutcome, CloudState, ConnectComputerOutcome, DeleteTeamOutcome, FinishOutcome, NewWorkspaceOutcome, GithubReposOutcome, InstallGithubOutcome, InviteOutcome, PhoneLinkOutcome, InviteRequest, InvitesOutcome, MoveOutcome, MoveTarget, WorkspaceChoice, RevokeInviteOutcome, SignInOutcome, SignOutOutcome, SigninDomainOutcome, SigninOutcome, AccountPreviewOutcome, DeleteAccountOutcome, ConnectorOutcome } from "../../shared/cloud";
+import type { BillingCapOutcome, BillingLimitOutcome, BillingOpen, BillingOpenOutcome, BillingOutcome, BillingWarningsOutcome, CloudState, ConnectComputerOutcome, DeleteTeamOutcome, FinishOutcome, NewWorkspaceOutcome, GithubReposOutcome, InstallGithubOutcome, InstallHostOutcome, InviteOutcome, PhoneLinkOutcome, InviteRequest, InvitesOutcome, MoveOutcome, MoveTarget, WorkspaceChoice, RevokeInviteOutcome, SignInOutcome, SignOutOutcome, SigninDomainOutcome, SigninOutcome, AccountPreviewOutcome, DeleteAccountOutcome, ConnectorOutcome } from "../../shared/cloud";
 import type { LimitOf } from "../../shared/billing";
+import type { HostAppHost } from "../../shared/contracts";
 import type { SigninChange } from "../../shared/signin";
 import type { HubId } from "../../shared/hubs";
 import type { Hubs } from "../hub/hubs";
@@ -22,7 +23,7 @@ import { teamConnector } from "./connector";
 import type { ConnectorRequest } from "../../shared/connector";
 import { connectComputer } from "./connect";
 import { moveTargets, workspaceChoices } from "./destinations";
-import { githubRepos, installGithub } from "./github";
+import { githubRepos, installGithub, installHost } from "./github";
 import { phoneLink } from "./phone";
 import { call, deleteTeam, listInvites, makeWorkspace, odd, revokeInvite, sendInvite, renameTeam, teamName, type KeyedTeam, accountPreview, deleteAccount } from "./invites";
 import { cleanLabel } from "../../shared/hubs";
@@ -62,6 +63,7 @@ export interface Cloud {
   /** The person deletes their cloud account for good, `email` theirs typed again; on success the app forgets its workspaces. */
   deleteAccount(email: string): Promise<DeleteAccountOutcome>;
   installGithub(hub: HubId): Promise<InstallGithubOutcome>;
+  installHost(hub: HubId, host: HostAppHost): Promise<InstallHostOutcome>;
   /** Open on your phone's QR code link for a cloud team of the account's. */
   phoneLink(hub: HubId): Promise<PhoneLinkOutcome>;
   githubRepos(hub: HubId): Promise<GithubReposOutcome>;
@@ -278,6 +280,10 @@ export const realCloud = (config: CloudConfig | null, hubs: Hubs, dir: string, l
     installGithub: async (id) => {
       const t = team(id);
       return t === null ? NOT_CLOUD : installGithub(fetch, t, open);
+    },
+    installHost: async (id, host) => {
+      const t = team(id);
+      return t === null ? NOT_CLOUD : installHost(fetch, t, host, open);
     },
     phoneLink: async (id) => {
       const t = team(id);

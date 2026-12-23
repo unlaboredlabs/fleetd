@@ -539,6 +539,11 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
         } else deleting = false;
         return out;
       },
+      // The service returns this tab to the team's Connections page by default.
+      installHost: (hub, host) => {
+        const team = keyed(hub);
+        return team === null ? Promise.resolve(notTeam) : github().then((m) => m.installHost(teamFetch, team, host, deps.go));
+      },
       installGithub: (hub): Promise<InstallGithubOutcome> => {
         const team = keyed(hub);
         if (team === null) return Promise.resolve(notTeam);

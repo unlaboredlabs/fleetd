@@ -3,14 +3,14 @@
 // builds the link itself: it asks the team (POST GITHUB_INSTALL_PATH with this device's key) and opens the `url` the
 // team answers. A 409 means the person's own GitHub isn't connected yet; the page shows Connect GitHub first.
 import { z } from "zod";
-import type { ConnectGithubOutcome, GithubReposOutcome, InstallGithubOutcome } from "../../shared/cloud";
-import { GITHUB_INSTALL_PATH, GITHUB_REPOS_PATH, GITHUB_WEB_CONNECT_PATH } from "../../shared/contracts";
+import type { ConnectGithubOutcome, GithubReposOutcome, InstallGithubOutcome, InstallHostOutcome } from "../../shared/cloud";
+import { GITHUB_INSTALL_PATH, GITHUB_REPOS_PATH, GITHUB_WEB_CONNECT_PATH, type HostAppHost } from "../../shared/contracts";
 import type { Fetch } from "../pairing/hubHttp";
 import { call, odd, type KeyedTeam } from "./invites";
 
 const Install = z.object({ url: z.string().min(1).max(8192) });
 
-/** GitHub's install page, only over https: the team's answer is opened in the browser as is. */
+/** The host's install page, only over https: the team's answer is opened in the browser as is. */
 const pageOf = (url: string): string | null => {
   try {
     return new URL(url).protocol === "https:" ? url : null;
@@ -22,7 +22,16 @@ const pageOf = (url: string): string | null => {
 export const installGithub = async (fetch: Fetch, team: KeyedTeam, open: (url: string) => Promise<void>): Promise<InstallGithubOutcome> => {
   const answer = await call(fetch, team, "POST", GITHUB_INSTALL_PATH);
   if (!answer.ok) return { ok: false, ...(answer.status === 409 ? { connectFirst: true as const } : {}), failure: answer.failure };
-  const got = Install.safeParse(answer.body);
+  return openInstall(team, answer.body, open);
+};
+
+export const installHost = async (fetch: Fetch, team: KeyedTeam, host: HostAppHost, open: (url: string) => void | Promise<void>): Promise<InstallHostOutcome> => {
+  const answer = await call(fetch, team, "POST", "/hosts/v1/install", { host });
+  return answer.ok ? openInstall(team, answer.body, open) : { ok: false, failure: answer.failure };
+};
+
+const openInstall = async (team: KeyedTeam, body: unknown, open: (url: string) => void | Promise<void>): Promise<InstallHostOutcome> => {
+  const got = Install.safeParse(body);
   const url = got.success ? pageOf(got.data.url) : null;
   if (url === null) return odd(team);
   try {

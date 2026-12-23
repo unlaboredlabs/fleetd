@@ -199,6 +199,17 @@ describe("the web shell", () => {
     expect(sockets).toHaveLength(0);
   });
 
+  it("opens Origin's install in this tab through the selected team's web session", async () => {
+    const url = "https://origin.example/install?state=once";
+    const { api, calls, went } = setup(() => json({ url }));
+    expect(await api.cloud.installHost(ACME, "origin")).toEqual({ ok: true });
+    expect(calls[0]?.path).toBe(`/t/${SESSION.teams[0]?.id ?? ""}/hosts/v1/install`);
+    expect(calls[0]?.init).toMatchObject({ method: "POST", credentials: "same-origin", body: JSON.stringify({ host: "origin" }) });
+    expect(header(calls[0]?.init, "authorization")).toBeNull();
+    expect(header(calls[0]?.init, "x-fleetd-web")).toBe("1");
+    expect(went).toEqual([url]);
+  });
+
   it("calls a team's invites on this origin with the cookie and the web header, never a key", async () => {
     const team = SESSION.teams[0]?.id ?? "";
     const { api, calls } = setup(() => json({ invites: [] }));
