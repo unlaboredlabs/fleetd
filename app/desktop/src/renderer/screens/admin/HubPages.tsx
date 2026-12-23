@@ -318,9 +318,8 @@ function UsageAndBilling({ tab }: { tab: "hub.usage" | "hub.billing" }) {
 }
 
 /**
- * Connections: everything the workspace connects, one page: its GitHub App, its own apps on GitCafe and Origin (a
- * card each, self-hosted only), then the apps and servers its agents use (the sheet the app's sidebar opens, here in the
- * page's column).
+ * Connections lists GitHub, GitCafe and Origin, then the apps and servers agents use (the sidebar's
+ * Connections sheet, here in the page's column).
  */
 function Connections() {
   return (
