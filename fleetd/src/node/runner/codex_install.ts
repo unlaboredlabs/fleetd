@@ -19,7 +19,7 @@ import { platform, RELEASE, TESTED, VERSION_LINE } from "./codex_release.ts";
 export const DOWNLOAD_WAIT_MS = 30 * 60_000;
 /** A staging directory older than this is a dead install's: one lives for the seconds its unpacking and checks take. */
 export const STALE_STAGING_MS = 10 * 60_000;
-const STAGING = ".staging-";
+export const STAGING = ".staging-";
 
 /** Where fleetd keeps its Codex copies: `<fleetd dir>/codex` (`~/.fleetd/codex`, or under FLEETD_HOME). */
 export const installRoot = () => join(fleetdDir(), "codex");
@@ -83,7 +83,7 @@ function thisPlatform(): string {
 }
 
 /** Removes the staging directories installs that died left under `root` (never a live one: they are minutes old). */
-function sweepStaging(root: string, now: number) {
+export function sweepStaging(root: string, now: number) {
   let names: string[];
   try {
     names = readdirSync(root);

@@ -1,0 +1,117 @@
+// An OpenCode session's database as it is copied, masked and put into another home. On made-up conversations in the
+// pinned version's tables; the real OpenCode resuming one is in opencode_live.test.ts.
+import { Database } from "bun:sqlite";
+import { afterAll, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { mask, place, snapshot } from "../../src/node/runner/opencode_db.ts";
+import { DATABASE } from "../../src/node/runner/opencode_spec.ts";
+import { isDatabase, KEY_HIDDEN } from "../../src/shared/session_copy.ts";
+import { conversation } from "./opencode-tables.ts";
+
+const root = mkdtempSync(join(tmpdir(), "opencode-db-"));
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+let n = 0;
+const fresh = () => {
+  const dir = join(root, String(n++));
+  mkdirSync(dir);
+  return dir;
+};
+const texts = (path: string) => {
+  const db = new Database(path, { readonly: true });
+  try {
+    return db.query<{ data: string }, []>("SELECT data FROM part ORDER BY time_created, id").all().map((r) => JSON.parse(r.data).text ?? JSON.parse(r.data).type);
+  } finally {
+    db.close();
+  }
+};
+const cli = (...args: string[]) => Bun.spawnSync([process.execPath, join(import.meta.dir, "../../src/main.ts"), "opencode-snapshot", ...args], { stdout: "pipe", stderr: "pipe" });
+
+test("a copy taken while another process writes is one whole file, each message with its part", async () => {
+  const home = fresh();
+  const writer = Bun.spawn([process.execPath, join(import.meta.dir, "opencode-tables.ts"), home], { stdout: "pipe", stderr: "inherit" });
+  const out = join(fresh(), "copy.db");
+  let last = 0;
+  try {
+    const reader = writer.stdout.getReader();
+    await reader.read();
+    for (let i = 0; i < 5; i++) {
+      const ran = cli("--home", home, "--out", out);
+      expect(ran.stderr.toString()).toBe("");
+      expect(ran.exitCode).toBe(0);
+      expect(readdirSync(dirname(out))).toEqual(["copy.db"]);
+      expect(isDatabase(readFileSync(out))).toBe(true);
+      const db = new Database(out, { readonly: true });
+      expect(db.query("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
+      const count = (of: string) => db.query<{ n: number }, []>(`SELECT count(*) AS n FROM ${of}`).get()!.n;
+      expect(count("part")).toBe(count("message"));
+      expect(count("message")).toBeGreaterThan(last);
+      expect(count("event")).toBe(0);
+      last = count("message");
+      db.close();
+    }
+  } finally {
+    writer.kill();
+    await writer.exited;
+  }
+}, 60_000);
+
+test("no conversation yet, or none that can be read, is one plain line and exit 1", () => {
+  const home = fresh();
+  const out = join(root, "none.db");
+  expect(cli("--home", home, "--out", out)).toMatchObject({ exitCode: 1 });
+  expect(cli("--home", home, "--out", out).stderr.toString()).toBe(`There is no OpenCode conversation in ${home} yet.\n`);
+  mkdirSync(dirname(join(home, DATABASE)), { recursive: true });
+  writeFileSync(join(home, DATABASE), "not a database, though it is long enough to be looked at as one".repeat(20));
+  const broken = cli("--home", home, "--out", out);
+  expect([broken.exitCode, broken.stderr.toString()]).toEqual([1, expect.stringContaining("couldn't be copied: ")]);
+  expect(cli("--home", home)).toMatchObject({ exitCode: 2 });
+  expect(readdirSync(root).filter((f) => f.startsWith("none.db"))).toEqual([]);
+});
+
+test("a copy leaves out what a shrunk conversation no longer reads", () => {
+  const home = fresh();
+  const c = conversation(home);
+  c.say("user", "FIRST");
+  c.say("assistant", "one");
+  const tail = c.say("user", "KEPT");
+  c.say("assistant", "two");
+  const asked = c.add({ role: "user" }, { type: "compaction", auto: true, tail_start_id: tail });
+  c.add({ role: "assistant", parentID: asked, summary: true, finish: "stop" }, { type: "text", text: "SUMMARY" });
+  c.say("user", "after");
+  // One that failed changes nothing.
+  const failed = c.add({ role: "user" }, { type: "compaction", auto: true });
+  c.add({ role: "assistant", parentID: failed, summary: true, finish: "error", error: { name: "x" } }, { type: "text", text: "broken" });
+  c.close();
+  const out = join(fresh(), "copy.db");
+  expect(snapshot(home, out)).toBe(true);
+  expect(texts(out)).toEqual(["KEPT", "two", "compaction", "SUMMARY", "after", "compaction", "broken"]);
+  expect(readFileSync(out).includes("FIRST")).toBe(false);
+});
+
+test("secrets, values filled into a page and well-known keys are in no table, a thought holding one goes whole, and it resumes elsewhere", () => {
+  const home = fresh();
+  const c = conversation(home);
+  const [secret, filled, key] = ['made-up "quoted" secret-91', "filled in-page 4417", `ghp_${"MadeUp0NotAToken".repeat(3)}`];
+  c.say("user", `${secret}\n${key} and ${filled.replaceAll(" ", "+")}`);
+  c.add({ role: "assistant" }, { type: "reasoning", text: `It is ${secret}`, metadata: { anthropic: { signature: "abc" } } });
+  c.add({ role: "assistant" }, { type: "reasoning", text: "Nothing in it", metadata: { anthropic: { signature: "def" } } });
+  c.close();
+  const out = join(fresh(), "copy.db");
+  snapshot(home, out);
+  mask(out, [["TOKEN", secret]], [["page", filled]], true);
+  const bytes = readFileSync(out);
+  for (const found of ["secret-91", "4417", key]) expect(bytes.includes(found)).toBe(false);
+  const left = texts(out);
+  expect(left).toHaveLength(2);
+  expect(left[0]).toContain(KEY_HIDDEN);
+  expect(left[1]).toBe("Nothing in it");
+
+  const next = fresh();
+  mkdirSync(dirname(join(next, DATABASE)), { recursive: true });
+  for (const end of ["", "-wal", "-shm"]) writeFileSync(join(next, DATABASE) + end, "an older one");
+  expect(place(out, next, next)).toBe(c.session);
+  expect(texts(join(next, DATABASE))).toEqual(left);
+  expect(existsSync(`${join(next, DATABASE)}-wal`) && readFileSync(`${join(next, DATABASE)}-wal`, "utf8").includes("older")).toBe(false);
+});

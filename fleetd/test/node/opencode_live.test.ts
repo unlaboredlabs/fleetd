@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { marker } from "../../src/node/runner/host.ts";
 import type { RunnerEvent } from "../../src/node/runner/host/events.ts";
 import { ACP_ENV, startSession, type Session } from "../../src/node/runner/host/session.ts";
+import { mask, place, snapshot } from "../../src/node/runner/opencode_db.ts";
 import * as oc from "../../src/node/runner/opencode_spec.ts";
 import type { SessionConnection } from "../../src/shared/connections.ts";
 import { type Asked, type EndpointKind, fakeEndpoint, type Reply } from "./fake-endpoint.ts";
@@ -278,6 +279,40 @@ live("after a kill in the middle of a tool call the session goes on where it was
   await two.end();
   end.stop();
 }, 60_000);
+
+live("a masked copy taken while it runs carries the conversation to another home and folder", async () => {
+  const reply = (a: Asked): Reply => {
+    if (!a.body.tools?.length) return { text: "SUMMARY-MARK" };
+    if (!a.text.includes("GO-ON")) return a.results ? { text: "Read." } : { tool: "bash", input: { command: "echo TOOL-WORDS made-up-secret-7741", description: "Say" } };
+    return a.text.includes("PWD-DONE") ? { text: "Went on." } : { tool: "bash", input: { command: "pwd; echo PWD-DONE; echo x > here", description: "Where" } };
+  };
+  for (const kind of KINDS) {
+    const end = fakeEndpoint(kind, reply);
+    const one = await Run.at().start(kind, end.url);
+    await one.turn("r1", "FIRST-WORDS");
+    const copy = join(one.dir, "copy.db");
+    expect(snapshot(one.home, copy)).toBe(true);
+    // Shrunk after it, the second copy is without the first words.
+    await one.turn("r2", "/compact");
+    await one.turn("r3", "AFTER-WORDS");
+    const shrunk = join(one.dir, "shrunk.db");
+    expect(snapshot(one.home, shrunk)).toBe(true);
+    await one.end();
+    for (const [from, has, not] of [[copy, "TOOL-WORDS", "SUMMARY-MARK"], [shrunk, "SUMMARY-MARK", "FIRST-WORDS"]] as const) {
+      mask(from, [["TOKEN", "made-up-secret-7741"]], [], true);
+      expect(readFileSync(from).includes("made-up-secret")).toBe(false);
+      const two = Run.at();
+      writeFileSync(join(two.dir, "session"), place(from, two.home, two.cwd));
+      await two.start(kind, end.url);
+      expect((await two.turn("r4", "GO-ON")).outcome).toEqual({ Completed: { text: "Went on." } });
+      expect(end.asked.at(-1)!.text).toContain(has);
+      expect(end.asked.at(-1)!.text).not.toContain(not);
+      expect(existsSync(join(two.cwd, "here"))).toBe(true);
+      await two.end();
+    }
+    end.stop();
+  }
+}, 120_000);
 
 live("nothing in a hostile repo, home or environment is loaded, and the key is in no file, event or log", async () => {
   const run = Run.at();

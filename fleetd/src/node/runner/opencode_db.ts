@@ -1,0 +1,125 @@
+// An OpenCode session's conversation: one SQLite database in its home (./opencode_spec.ts `DATABASE`). Copied whole
+// while OpenCode writes it (`snapshot`, also `fleetd opencode-snapshot` in a box), masked (`mask`), and put into another
+// home, where OpenCode resumes it (`place`).
+import { Database } from "bun:sqlite";
+import { copyFileSync, existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { maskKeyText } from "../../shared/session_copy.ts";
+import { Masker } from "../mask.ts";
+import { DATABASE } from "./opencode_spec.ts";
+
+type Text = { r: number; v: string };
+const quoted = (name: string) => `"${name.replaceAll('"', '""')}"`;
+const drop = (path: string) => ["", "-wal", "-shm", "-journal"].forEach((end) => rmSync(path + end, { force: true }));
+
+function on<T>(path: string, use: (db: Database) => T): T {
+  const db = new Database(path, { readwrite: true, create: false });
+  try {
+    db.run("PRAGMA busy_timeout = 10000");
+    return use(db);
+  } finally {
+    db.close();
+  }
+}
+
+/** The first message a shrunk conversation still sends the model: OpenCode keeps all before it, and never reads it. */
+function firstRead(db: Database, session: string): { t: number; id: string } | undefined {
+  const messages = db.query<{ id: string; t: number; data: string }, [string]>("SELECT id, time_created AS t, data FROM message WHERE session_id = ? ORDER BY time_created DESC, id DESC").all(session);
+  for (const { data } of messages) {
+    const summary = JSON.parse(data) as { role?: string; summary?: unknown; finish?: string; error?: unknown; parentID?: string };
+    if (summary.role !== "assistant" || !summary.summary || !summary.finish || summary.error) continue;
+    const asked = db.query<{ data: string }, [string]>("SELECT data FROM part WHERE message_id = ?").all(summary.parentID ?? "").map((p) => JSON.parse(p.data) as { type?: string; tail_start_id?: string }).find((p) => p.type === "compaction");
+    if (asked) return messages.find((m) => m.id === (asked.tail_start_id ?? summary.parentID));
+  }
+  return undefined;
+}
+
+/** Writes the conversation in `home` to `out`, one file, whole as of now, while OpenCode may be writing on: what the
+ * model still reads of it, without OpenCode's own log of every change. False when there is none yet. */
+export function snapshot(home: string, out: string): boolean {
+  const from = join(home, DATABASE);
+  if (!existsSync(from)) return false;
+  const beside = `${out}.${process.pid}-${crypto.randomUUID()}`;
+  try {
+    // A read alone would do, but the last OpenCode may have left its latest writes in the file beside it.
+    on(from, (db) => db.run("VACUUM INTO ?", [beside]));
+    on(beside, (db) => {
+      db.run("DELETE FROM event");
+      for (const { id } of db.query<{ id: string }, []>("SELECT id FROM session").all()) {
+        const first = firstRead(db, id);
+        if (!first) continue;
+        const before = "SELECT id FROM message WHERE session_id = ?1 AND (time_created < ?2 OR (time_created = ?2 AND id < ?3))";
+        db.query(`DELETE FROM part WHERE message_id IN (${before})`).run(id, first.t, first.id);
+        db.query(`DELETE FROM message WHERE id IN (${before})`).run(id, first.t, first.id);
+      }
+      // What was deleted leaves the file too, and the file stands alone.
+      db.run("PRAGMA journal_mode = DELETE");
+      db.run("VACUUM");
+    });
+    renameSync(beside, out);
+    return true;
+  } finally {
+    drop(beside);
+  }
+}
+
+/** Masks `secrets` in the database at `path`, and in every form a page shows them those `filled` into the session's
+ * browsers; `shapes`: well-known keys as well, whoever's they are. A thought that holds one goes whole: masked, the
+ * endpoint would refuse it for its signature. Throws when it can't. */
+export function mask(path: string, secrets: [string, string][], filled: [string, string][], shapes = false): void {
+  const finder = Masker.thorough([...secrets, ...filled]);
+  const masker = new Masker(secrets).and(Masker.thorough(filled));
+  const masked = (text: string) => {
+    const shown = finder.finds(text) ? masker.text(text) : text;
+    return shapes ? maskKeyText(shown) : shown;
+  };
+  on(path, (db) => {
+    db.run("PRAGMA secure_delete = ON");
+    db.transaction(() => {
+      for (const { name } of db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all()) {
+        for (const column of db.query<{ name: string }, []>(`PRAGMA table_info(${quoted(name)})`).all()) {
+          const [table, col] = [quoted(name), quoted(column.name)];
+          for (const { r, v } of db.query<Text, []>(`SELECT rowid AS r, ${col} AS v FROM ${table} WHERE typeof(${col}) = 'text'`).all()) {
+            const next = masked(v);
+            if (next === v) continue;
+            if (name === "part" && v.includes('"type":"reasoning"')) db.query(`DELETE FROM ${table} WHERE rowid = ?`).run(r);
+            else db.query(`UPDATE ${table} SET ${col} = ? WHERE rowid = ?`).run(next, r);
+          }
+        }
+      }
+    })();
+    db.run("PRAGMA wal_checkpoint(TRUNCATE)");
+  });
+}
+
+/** Puts the copy at `from` where the OpenCode in `home` keeps its conversation, which goes on in the folder `cwd`; the
+ * session's id there. */
+export function place(from: string, home: string, cwd: string): string {
+  const to = join(home, DATABASE);
+  mkdirSync(dirname(to), { recursive: true, mode: 0o700 });
+  drop(to);
+  copyFileSync(from, to);
+  const id = on(to, (db) => {
+    // It works in the folder kept here, whatever folder it is resumed with.
+    db.query("UPDATE session SET directory = ?, path = NULL").run(cwd);
+    return db.query<{ id: string }, []>("SELECT id FROM session WHERE parent_id IS NULL ORDER BY time_updated DESC LIMIT 1").get()?.id;
+  });
+  if (id === undefined) throw new Error("the copy holds no conversation");
+  return id;
+}
+
+/** `fleetd opencode-snapshot --home <OpenCode's home> --out <file>`. */
+export function main(argv: string[]): number {
+  const [home, out] = ["--home", "--out"].map((flag) => (argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : undefined));
+  if (!home || !out) {
+    console.error("usage: fleetd opencode-snapshot --home <folder> --out <file>");
+    return 2;
+  }
+  try {
+    if (snapshot(home, out)) return 0;
+    console.error(`There is no OpenCode conversation in ${home} yet.`);
+  } catch (error) {
+    console.error(`The OpenCode conversation in ${home} couldn't be copied: ${(error as Error).message}`);
+  }
+  return 1;
+}

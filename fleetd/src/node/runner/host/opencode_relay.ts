@@ -148,7 +148,7 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
       case "model":
         // A bad request may name the model and be about something else, such as a conversation too long for it.
         if (status === 404 || /not (?:found|exist|available|supported|a valid)|unknown|invalid model|no such|does(?:n't| not) exist/iu.test(words)) {
-          fail("invalid_request", `${name} doesn't know the model ${model.id}${because}`, { apiStatus, model: model.id });
+          fail("invalid_request", `${name} doesn't know the model ${model.id}${because}`, { apiStatus });
           return false;
         }
     }

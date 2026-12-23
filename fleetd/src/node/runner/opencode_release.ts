@@ -1,4 +1,4 @@
-// The OpenCode fleetd runs, pinned: what ./opencode_install.ts fetches on this machine and what a hosted computer
+// The OpenCode fleetd runs, pinned: what ./opencode.ts fetches on this machine and what a hosted computer
 // fetches (`fleetd/box/opencode` re-exports it). No code here reads a machine. x86-64 takes the baseline builds, which
 // run on processors without AVX2 too; the Linux ones need glibc. Moving the pin: docs/CONTRIBUTING.md "OpenCode".
 
