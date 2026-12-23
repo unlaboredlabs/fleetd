@@ -199,9 +199,10 @@ export const value = (v: McpValue): McpValue => ({
 export type LeadMcpSet = {
   userServers: boolean;
   servers: Record<string, string>;
-  /** The custom connections whose calls go to the approval step, not allowed whole at the start: those of a bot whose
-   * "Ask me before it acts" asks (D2044). Absent when none, so a lead without one, or on Never, is recorded as it
-   * always was; a lead that started the other way differs by it and starts afresh once, with the other rule. */
+  /** The connections its claude was told to ask for, whatever a settings file in its folder allows: all of them, for
+   * a bot whose "Ask me before it acts" asks (D2044, D2066). Absent when none, so a lead without one, or on Never, is
+   * recorded as it always was; a lead that started the other way differs by it and starts afresh once, with the other
+   * rules. */
   asking?: string[];
 };
 

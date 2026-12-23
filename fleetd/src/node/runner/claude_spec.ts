@@ -10,6 +10,7 @@ import {
   NESTING_VARS_WHY, pairs, PROMPT_CACHE_TTL_WHY, SESSION_ENV_WHY, SUBAGENTS_OFF_ENV_WHY, SUBAGENTS_ON_ENV_WHY, TASK_DISALLOWED_WHY,
   WORKER_ENV_WHY,
 } from "./claude/explained.ts";
+import type { AskingServer } from "../../shared/sessions.ts";
 import type { RuntimeMode, SessionRole } from "../sessions/types.ts";
 
 export { usageTags } from "./usage_tags.ts";
@@ -55,6 +56,9 @@ const LEAD_ASK = items(LEAD_ASK_WHY);
 const manualLead = (role: SessionRole, mode: RuntimeMode) => (role === "lead" || role === "assistant") && mode === "approval-required";
 export const roleAllowed = (role: SessionRole, mode: RuntimeMode) => (manualLead(role, mode) ? LEAD_ALLOWED : []);
 export const roleAsk = (role: SessionRole, mode: RuntimeMode) => (manualLead(role, mode) ? LEAD_ASK : []);
+/** The connections a lead in `manual` permission mode is asked for every tool of: those its launch named (`asking`),
+ * on a bot whose "Ask me before it acts" asks. None for any other session. */
+export const roleAsking = (role: SessionRole, mode: RuntimeMode, asking: AskingServer[] | undefined): AskingServer[] => (manualLead(role, mode) ? (asking ?? []) : []);
 
 export const SUBAGENTS_OFF_ENV = pairs(SUBAGENTS_OFF_ENV_WHY);
 const SUBAGENTS_ON_ENV = items(SUBAGENTS_ON_ENV_WHY);

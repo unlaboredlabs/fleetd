@@ -1001,6 +1001,37 @@ test("a change of the bot's setting holds for a custom connection's next call, e
   await lead.end();
 });
 
+test("a lead started while its bot asked is asked for every tool of its connections: a send makes exactly one card, and once the bot is on Never each call runs at once", async () => {
+  // Such a lead's claude asks for each call of a connection whatever allows it (D2066). Its own computer answers the
+  // reads (test/node/lead_asking.test.ts); the hub is asked the rest, and anything a node from before it passes on.
+  const lead = leadIn("ask");
+  mcpServers(lead.hub).put(customServer("crm"));
+  mcpServers(lead.hub).put({ ...customServer("wiki"), integration: { readTools: ["list_pages"] } } as McpServer);
+  const reads: [string, Record<string, unknown>][] = [["mcp__crm__list_contacts", { q: "ada" }], ["mcp__crm__update_contact", { id: "c-1" }], ["mcp__wiki__list_pages", {}], ["mcp__wiki__get_page", { id: "p-1" }]];
+  // A read that reaches the hub is answered without a card and without the bot's setting being read.
+  const read = lead.hub.db.conn.query.bind(lead.hub.db.conn);
+  let settingReads = 0;
+  lead.hub.db.conn.query = ((sql: string) => {
+    if (sql.includes("FROM project_approvals")) settingReads++;
+    return read(sql);
+  }) as typeof lead.hub.db.conn.query;
+  for (const [tool, input] of reads) expect([tool, (await lead.ask(tool, input))?.behavior]).toEqual([tool, "allow"]);
+  expect([lead.cards(), settingReads]).toEqual([[], 0]);
+  // A send: one card, and nothing goes out before its yes.
+  expect(await lead.ask("mcp__crm__send_message", SEND)).toBeUndefined();
+  expect(lead.cards().map((r) => [r.state, r.permission?.requestId, r.permission?.preview?.action])).toEqual([["open", "p-5", "send"]]);
+  await lead.answer(lead.cards()[0]!.requestId, true);
+  expect(lead.answers.filter((x) => x.request === "p-5")).toEqual([{ request: "p-5", behavior: "allow" }]);
+  expect(lead.cards().length).toBe(1);
+  // Switched to Never while the lead runs: its claude still asks for every call, and each is answered at once, with
+  // no card: the custom connection's send, the named one's write, and the reads.
+  setApprovals(lead.hub.db.conn, PROJECT, "yolo");
+  const after: [string, Record<string, unknown>][] = [["mcp__crm__send_message", SEND], ["mcp__crm__delete_contact", { id: "c-1" }], ["mcp__wiki__update_page", { id: "p-1", text: "hi" }], ...reads];
+  for (const [tool, input] of after) expect([tool, (await lead.ask(tool, input))?.behavior]).toEqual([tool, "allow"]);
+  expect(lead.cards().length).toBe(1);
+  await lead.end();
+});
+
 test("the approval step with a workspace's own ports asks for a custom connection's send by the bot's setting, read once and only for a call that could ask", async () => {
   // As the cloud calls it: its own hooks and stores behind the same `onThreadEvent` and `answer`.
   for (const mode of MODES) {

@@ -22,6 +22,7 @@ import type { ClaudeAccount, ComputerImage } from "../../shared/contracts.ts";
 import { modelAccountKey } from "../../shared/account_key.ts";
 import { CODE_CHECKOUT, writerBase } from "../../shared/lean_writer.ts";
 import type { LoginLimit } from "../../shared/node_link.ts";
+import { askRules } from "../../hub/integrations/policy.ts";
 import { RETRY_MESSAGE, type MachineEvent, type McpSessionConfig, type ModelAccount, type SkillBundle } from "../../shared/sessions.ts";
 import type { NodeBoxKey } from "../identity.ts";
 import { type LeadRelay, leadSocketPath } from "../lead/index.ts";
@@ -2038,6 +2039,7 @@ export class SessionService {
         allowedTools: launch.allowedTools ?? [],
         disallowedTools: launch.disallowedTools ?? [],
         ...(launch.allowedOnly ? { allowedOnly: true } : {}),
+        ...(launch.asking?.length ? { asking: launch.asking } : {}),
         role: launch.role ?? "plain",
         ...(launch.usageBotId ? { usageBotId: launch.usageBotId } : {}),
         ...(launch.orderId ? { orderId: launch.orderId } : {}),
@@ -3105,7 +3107,9 @@ exec /bin/sh "$@"
     env[skills.DIR_ENV] = skills.skillsDir(dir);
     const settings = join(dir, "settings.json");
     const helperModel = claude.helperModelOf(row.summary.model);
-    const ask = row.local.allowedOnly ? [] : claude.roleAsk(role, row.summary.runtimeMode);
+    // A lead of a bot that asks is asked for every tool of its connections, above whatever allows them: an allow rule
+    // in a settings file of its folder would let a send through with no approval otherwise.
+    const ask = row.local.allowedOnly ? [] : [...claude.roleAsk(role, row.summary.runtimeMode), ...askRules(claude.roleAsking(role, row.summary.runtimeMode, row.local.asking))];
     // A writer or reviewer of a bot that asks: the sends through its custom connections are its lead's (../lead_only.ts).
     const held = this.#leadOnly(dir);
     // What a compaction keeps: the role's instructions, and an agent's first message (its brief) back after it.
@@ -3431,7 +3435,7 @@ exec /bin/sh "$@"
   #permission(id: string, live: Live, requestId: string, toolName: string, input: unknown, summary: string, runId: string | undefined): void {
     if (this.#session(id).local.superseded) return;
     const decision = this.update(id, (c) => {
-      const decision = state.autoAnswer(c.row.summary.runtimeMode, !!c.row.local.allowedOnly, toolName, input);
+      const decision = state.autoAnswer(c.row.summary.runtimeMode, !!c.row.local.allowedOnly, toolName, input, c.row.local.asking);
       this.#putItem(c, {
         id: permissionItemId(requestId),
         ...(runId ? { runId } : {}),

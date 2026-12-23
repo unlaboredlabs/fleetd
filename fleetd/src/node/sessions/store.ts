@@ -3,6 +3,7 @@
 // stored as JSON next to the few columns queries need.
 import { Database } from "bun:sqlite";
 import type { ClaudeAccount } from "../../shared/contracts.ts";
+import type { AskingServer } from "../../shared/sessions.ts";
 import type { Plan } from "../worktree/setup.ts";
 import type { BenchState } from "./bench.ts";
 import type { Track } from "./steers.ts";
@@ -71,6 +72,8 @@ export type SessionLocal = {
   allowedTools?: string[];
   disallowedTools?: string[];
   allowedOnly?: boolean;
+  /** A lead of a bot that asks: its connections, as its launch named them (`SessionLaunch.asking`). */
+  asking?: AskingServer[];
   role?: SessionRole;
   usageBotId?: string;
   orderId?: string;
