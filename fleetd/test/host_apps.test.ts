@@ -1059,6 +1059,49 @@ test("a disconnect whose key the host no longer takes forgets the app once every
   }
 });
 
+test("only an admin's own disconnect ends on a key the host no longer takes: the minute's check and a Test keep the app, its line and its link", async () => {
+  const l = lab();
+  const fake = l.fakes.gitcafe;
+  await connect(l, "gitcafe");
+  fake.jtis.clear();
+  const real = KEYS.gitcafe.publicKey;
+  KEYS.gitcafe.publicKey = STRANGER.gitcafe.publicKey;
+  const unread =
+    "This workspace has forgotten its GitCafe app and its key, which GitCafe no longer takes. fleetd couldn't read whether the app is still installed there: uninstall it on GitCafe if it is.";
+  const uninstallUrl = `${fake.base}/orgs/acme/settings/apps`;
+  try {
+    expect((await call(l, admin(l.hub), "host_app_disconnect", { host: "gitcafe" })).done).toBe(false);
+    l.clock.advance(15 * MIN);
+    // The minute's check comes first, as it usually does: no one would read its answer, so it forgets nothing.
+    await l.apps.continueDisconnects();
+    await l.apps.continueDisconnects();
+    const kept = (await apps(l))[0];
+    expect(kept?.state).toBe("disconnecting");
+    expect(kept?.disconnect?.stillInstalled).toBe(true);
+    expect(kept?.disconnect?.said).toBe("Uninstall fleetd on GitCafe to finish.");
+    expect(kept?.uninstallUrl).toBe(uninstallUrl);
+    // A Test neither ends it nor says the app is gone: the host never said so.
+    const tested = await call(l, admin(l.hub), "host_app_test", { host: "gitcafe" });
+    expect(tested.app.state).toBe("disconnecting");
+    expect(tested.app.uninstallUrl).toBe(uninstallUrl);
+    expect(JSON.stringify(tested)).not.toContain("gone");
+    expect((await apps(l))[0]?.state).toBe("disconnecting");
+    // The admin's own disconnect ends it, even one that arrives while the minute's check is at its step, and reads
+    // the line and the link; a Test that arrives with it says the same, never "gone".
+    const check = l.apps.continueDisconnects();
+    const asked = call(l, admin(l.hub), "host_app_disconnect", { host: "gitcafe" });
+    await check;
+    expect((await apps(l))[0]?.state).toBe("disconnecting");
+    const test = refusedWith(l, admin(l.hub), "host_app_test", { host: "gitcafe" });
+    expect(await asked).toEqual({ done: true, machinesHolding: [], said: unread, uninstallUrl });
+    expect(await test).toMatchObject({ code: "not_found", message: unread });
+    expect(fake.installations.get(FACTS.gitcafe.installation)?.uninstalled).toBeFalsy();
+    expect(await apps(l)).toEqual([]);
+  } finally {
+    KEYS.gitcafe.publicKey = real;
+  }
+});
+
 test("a host that answers 403 never ends a disconnect: Origin's installation is deleted once the 403 clears", async () => {
   const l = lab();
   const fake = l.fakes.origin;

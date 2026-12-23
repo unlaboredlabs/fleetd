@@ -15,8 +15,9 @@
 // out of each machine, the trains of that host wait, Origin's installation is deleted (which ends its tokens) and
 // GitCafe's tokens are revoked one by one. GitCafe has no call that uninstalls, so its row stays, saying "still
 // installed", until the admin has uninstalled the app there. Only a key the host answers 401 to ends it without that
-// read, once every token has ended by itself, and then the answer says the app may still be installed. Each host's
-// addresses and field names are in its own file (gitcafe.ts, origin.ts); nothing here names one.
+// read, once every token has ended by itself, and only in answer to an admin's own disconnect, which says that the app
+// may still be installed: the minute's check and a Test keep the row, its line and its link. Each host's addresses and
+// field names are in its own file (gitcafe.ts, origin.ts); nothing here names one.
 import type { KeyObject } from "node:crypto";
 import type { HostApp, HostAppDisconnect, HostAppRefused, HostAppRepo } from "../../shared/contracts.ts";
 import { HOSTS, ownerOf, repoOfKey } from "../../shared/git_host.ts";
@@ -185,7 +186,8 @@ export class HostApps {
   private readonly live: Record<AppHost, Live>;
   private rows: Map<AppHost, AppRow> | undefined;
   /** One disconnect step per host at a time: the tool's and the loop's never run together. */
-  private readonly disconnecting = new Map<AppHost, Promise<DisconnectResult>>();
+  /** The step running for each host, and whether an admin's own disconnect began it (`asked`). */
+  private readonly disconnecting = new Map<AppHost, { asked: boolean; step: Promise<DisconnectResult> }>();
   /** Told after each change of whether a host is connected, and to which installation (clients.ts). */
   onChange: ((host: AppHost) => void) | undefined;
   /** Between the tries of a read. Shorter in tests. */
@@ -470,7 +472,11 @@ export class HostApps {
     const kit = KITS[host];
     const name = hostName(host);
     const row = this.get(host) ?? fail(`This workspace has no ${name} app.`, "not_found");
-    if (row.facts.state === "disconnecting") return (await this.continueDisconnect(host)).app ?? fail(`fleetd's app is gone from ${name}, and the workspace has forgotten it.`, "not_found");
+    if (row.facts.state === "disconnecting") {
+      // What the step itself says when it ended: "gone" only after the host's own read, never for a key it refused.
+      const step = await this.continueDisconnect(host);
+      return step.app ?? fail(step.said, "not_found");
+    }
     let ok = false;
     let line: string;
     const facts: AppFacts = { ...row.facts };
@@ -826,7 +832,7 @@ export class HostApps {
       this.save({ ...row, facts: { ...row.facts, state: "disconnecting", disconnectAt: isoMs(this.nowMs()), stillInstalled: true } });
       this.changed(host);
     }
-    return this.continueDisconnect(host);
+    return this.continueDisconnect(host, true);
   }
 
   /** The next step of each disconnect begun and not finished: at start, and every minute. */
@@ -841,18 +847,24 @@ export class HostApps {
     }
   }
 
-  private continueDisconnect(host: AppHost): Promise<DisconnectResult> {
-    const running = this.disconnecting.get(host);
-    if (running) return running;
-    const next = this.disconnectStep(host).finally(() => {
-      if (this.disconnecting.get(host) === next) this.disconnecting.delete(host);
+  /**
+   * One step at a time for a host. `asked` is an admin's own disconnect, the only one that may end on a refused key:
+   * it waits out a step of the minute's check instead of taking that step's answer for its own.
+   */
+  private async continueDisconnect(host: AppHost, asked = false): Promise<DisconnectResult> {
+    for (let running = this.disconnecting.get(host); running !== undefined; running = this.disconnecting.get(host)) {
+      if (running.asked || !asked) return running.step;
+      await running.step.catch(() => undefined);
+    }
+    const step = this.disconnectStep(host, asked).finally(() => {
+      if (this.disconnecting.get(host)?.step === step) this.disconnecting.delete(host);
     });
-    this.disconnecting.set(host, next);
-    return next;
+    this.disconnecting.set(host, { asked, step });
+    return step;
   }
 
   /** Every step again, each of which is safe to repeat: after a restart nothing says which were done. */
-  private async disconnectStep(host: AppHost): Promise<DisconnectResult> {
+  private async disconnectStep(host: AppHost, asked: boolean): Promise<DisconnectResult> {
     const kit = KITS[host];
     const name = hostName(host);
     const gone = (): DisconnectResult => {
@@ -888,8 +900,9 @@ export class HostApps {
     // A key the host no longer takes (a 401, never a 403, which can pass) reads nothing and deletes nothing, now or
     // later: once every token made before has ended by itself, the workspace has no access left and nothing more to
     // try, so it forgets the app. Whether the host still shows it installed, it never learnt: the answer says so, with
-    // the page where an admin sees and uninstalls it.
-    if (read?.kind === "refused" && read.status === 401 && this.nowMs() - started >= HOSTS[host].tokenMs) {
+    // the page where an admin sees and uninstalls it. Only an admin's own disconnect gets that answer, so only it ends
+    // here: the minute's check and a Test would forget the row with no one reading the line, and keep it instead.
+    if (asked && read?.kind === "refused" && read.status === 401 && this.nowMs() - started >= HOSTS[host].tokenMs) {
       const machines = this.holding(host);
       const out: DisconnectResult = { done: true, machinesHolding: machines, said: unreadLine(host, machines) };
       if (row.account !== undefined) out.uninstallUrl = kit.uninstallUrl(this.eps[host], row.account);
