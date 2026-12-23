@@ -346,10 +346,23 @@ async function toolCall(role: Role, params: unknown, deps: LeadDeps) {
   return isObject(answer.result) && "op" in answer.result ? browserResult(answer) : toolResult(answer);
 }
 
-/** `monitor`: arms a background shell command on the session host; wakes this agent on output line, exit, or timeout. */
+/** `monitor`: arms a background shell command on the session host; wakes this agent on output line, exit, or timeout.
+ * The command runs on the host and never passes the node, which is where a session kept to a few tools is refused the
+ * others (node/lead/channel.ts `keptOut`): so the node is asked for this session's tools first, and a monitor is armed
+ * only when it answers and they have one. */
 async function runMonitor(call: Call, deps: LeadDeps): Promise<ToolResult> {
   const sock = deps.monitorSock ?? process.env[MONITOR_SOCK_ENV];
   if (!sock) return errorResult("No monitor socket in this session (FLEETD_MONITOR_SOCK is unset).");
+  let said: Record<string, unknown>;
+  try {
+    said = await deps.send(nodeSocketPath(deps.sock), { t: "agent_tools", have: snapshotHash(SNAPSHOT) });
+  } catch (unreachable) {
+    return unreachableResult(unreachable);
+  }
+  // No snapshot: the node's tools are the ones served, which have it.
+  const tools = at(said.snapshot, "tools");
+  if (Array.isArray(tools) && !tools.some((t) => at(t, "name") === "monitor"))
+    return errorResult("fleetd policy: monitor is not one of the tools this session may use");
   try {
     const res = await sendMonitorRequest(sock, {
       command: String(call.command ?? ""),

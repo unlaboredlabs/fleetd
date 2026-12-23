@@ -552,6 +552,7 @@ export async function startNode(
     relay,
     identify: (pid: number) => sessions.peerSession(pid),
     maskFor: (session: string) => sessions.maskFor(session),
+    only: (session: string) => sessions.only(session),
     ...(local.any ? { browser: (session: string, frame: Record<string, unknown>) => local.answer(session, frame) } : {}),
     ...(local.has("mac")
       ? {
