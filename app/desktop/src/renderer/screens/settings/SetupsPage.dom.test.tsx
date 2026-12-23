@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 // Settings › AI & models with the Recommended setup over its rows: the page waits for it rather than let it push them
 // down, and when it comes later all the same, the rows stay under the pointer. Unread, it says so only where a setup
-// could be on; a workspace that doesn't serve setups is never asked.
+// could be on; a workspace that doesn't serve setups is never asked. One that comes because the person just connected a
+// provider on the page is brought into view, once its row has said it works and unless they are at something else.
 import { act } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AiSetup, AiSetupModel, AiSetupsGetOutput } from "../../../shared/contracts";
@@ -23,17 +24,43 @@ const TALL = { read: 200, changed: 240, unread: 90 };
 
 let view: AiSetupsGetOutput;
 let connected: string[];
+/** What OpenAI says of the key saved on the page; none saved yet. */
+let key: { works: boolean; saved: boolean };
+/** Each glide of the page, as where it started. */
+let glides: unknown[];
 /** How long the setups take to come, and whether they come at all. */
 let late: number;
 let fails: boolean;
 
 const dom = domRoot();
+let minutes = 0;
 beforeEach(() => {
-  vi.useFakeTimers();
+  // Each test a minute on, so what the one before connected is long past.
+  vi.useFakeTimers({ now: Date.UTC(2026, 11, 9, 10, minutes++) });
   view = { canEdit: true, setups: [CLAUDE] };
   connected = ["claude"];
   late = 0;
   fails = false;
+  key = { works: true, saved: false };
+  glides = [];
+  // As a built app's stylesheet has it.
+  document.head.innerHTML = "<style>* { --dur-panel-in: .28s }</style>";
+  HTMLElement.prototype.animate = function (this: HTMLElement, frames: Keyframe[], how: KeyframeAnimationOptions) {
+    if (this.parentElement?.dataset["screen"] === "settings.ai") glides.push([frames[0]?.["transform"], how.duration]);
+    return {} as Animation;
+  };
+  vi.stubGlobal("fleetd", {
+    platform: "linux",
+    fixture: null,
+    openExternal: () => undefined,
+    secret: {
+      claudeAccount: () => {
+        key.saved = true;
+        connect("openai");
+        return Promise.resolve({ ok: true, output: {} });
+      },
+    },
+  });
   // happy-dom lays nothing out: the rows stand under whatever the section takes.
   vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(() => {
     const section = document.querySelector<HTMLElement>("[data-part='ai.setup']");
@@ -43,10 +70,18 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
-const answer = async (tool: string) => {
+const connect = (company: string) => {
+  connected = [...connected, company];
+  view = { canEdit: true, setups: [CLAUDE] };
+};
+const AT = "2026-12-09T10:00:00.000Z";
+const SAM = { personId: "p_aaaaaaaa", name: "Sam" };
+
+const answer = async (tool: string, input: unknown) => {
   switch (tool) {
     case "ai_setups_get": {
       const [failed, out] = [fails, view];
@@ -57,6 +92,18 @@ const answer = async (tool: string) => {
       return { ok: true as const, output: { canEdit: true, companies: ["claude", "openai", "google"].map((company) => ({ company, connected: connected.includes(company), models: [] })) } };
     case "claude_accounts_get":
       return { ok: true as const, output: { leadsRunOn: { kind: "machine_login" }, settings: { membersUseHubApi: true }, people: [], ...(connected.includes("claude") ? { hubApi: { sealedOn: [], updatedAt: "2026-12-09T10:00:00.000Z" } } : {}) } };
+    case "hub_info":
+      return { ok: true as const, output: { version: "0.9.0", protocol: 1, busy: [], admin: true, me: { ...SAM, role: "owner", createdAt: AT } } };
+    case "openai_status":
+      return { ok: true as const, output: { keyIn: [], ...(key.saved ? { teamKey: { sealedOn: [], updatedAt: AT } } : {}) } };
+    case "openai_key_test":
+      return { ok: true as const, output: { test: { at: AT, machineId: "devbox", ok: key.works, ...(key.works ? {} : { error: "OpenAI refused this key." }) } } };
+    case "model_accounts_get":
+      return { ok: true as const, output: { provider: (input as { provider: string }).provider, leadsRunOn: { kind: "machine_login" }, settings: { membersUseHubApi: true }, me: { person: SAM, mayUseHubApi: false, runsOn: { kind: "machine_login" } } } };
+    case "model_signin":
+      if ((input as { code?: string }).code === undefined) return { ok: true as const, output: { loginUrl: "https://auth.openai.com/authorize?state=o1" } };
+      connect("openai");
+      return { ok: true as const, output: { signedIn: "ChatGPT Pro" } };
     default:
       return { ok: false as const, error: { code: "not_found", message: `${tool} isn't faked` } };
   }
@@ -91,7 +138,8 @@ const open = async (features: string[] = ["ai_setups"]) => {
 };
 const rows = () => dom.host.querySelector("[data-part='ai']");
 const section = () => dom.host.querySelector<HTMLElement>("[data-part='ai.setup']");
-const scrolled = () => dom.host.querySelector<HTMLElement>("[data-screen='settings.ai']")?.scrollTop;
+const page = () => dom.host.querySelector<HTMLElement>("[data-screen='settings.ai']");
+const scrolled = () => page()?.scrollTop;
 
 it("shows its rows and the setup over them together, once the setup is read", async () => {
   late = 2000;
@@ -112,7 +160,9 @@ it("waits three seconds at most, and a setup that comes after that leaves the ro
   expect(section()).toBeNull();
   await pass(2000);
   expect(section()).not.toBeNull();
+  await pass(5000);
   expect(scrolled()).toBe(TALL.read);
+  expect(glides).toEqual([]);
 });
 
 it("leaves the rows where they are when a provider is connected while the page is open", async () => {
@@ -125,7 +175,82 @@ it("leaves the rows where they are when a provider is connected while the page i
   connected = ["claude"];
   await page.again();
   expect(section()).not.toBeNull();
+  await pass(5000);
   expect(scrolled()).toBe(TALL.read);
+  expect(glides).toEqual([]);
+});
+
+/** With nothing connected, the person's own OpenAI: `name` pressed on its row, `value` typed and sent. */
+const connectHere = async (name: string, value: string, send: string) => {
+  view = { canEdit: true, setups: [] };
+  connected = [];
+  const { again } = await open();
+  const row = () => dom.host.querySelector<HTMLElement>("[data-company='openai']");
+  const press = async (text: string) => {
+    await act(async () => {
+      [...(row()?.querySelectorAll("form button, button") ?? [])].filter((b) => b.textContent.trim() === text).map((b) => b as HTMLElement).at(-1)?.click();
+      await Promise.resolve();
+    });
+    await pass(20);
+  };
+  await press(name);
+  const field = row()?.querySelector("input");
+  if (field == null) throw new Error(`no field after ${name}`);
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(field, value);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await press(send);
+  return again;
+};
+
+it.each([
+  ["key", "Use an API key", "sk-own", "Save"],
+  ["sign-in", "Sign in", "http://localhost:1455/auth/callback?code=c1", "Sign in"],
+])("brings the setup into view once the person's own %s has shown it works", async (_name, open, value, send) => {
+  await connectHere(open, value, send);
+  expect(section()).not.toBeNull();
+  expect(scrolled()).toBe(TALL.read);
+  expect(glides).toEqual([]);
+  await pass(1000);
+  expect(scrolled()).toBe(0);
+  expect(glides).toEqual([[`translateY(-${String(TALL.read)}px)`, 280]]);
+});
+
+it("does so without motion where motion is reduced", async () => {
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("reduced-motion"), addEventListener: () => undefined, removeEventListener: () => undefined }));
+  await connectHere("Use an API key", "sk-own", "Save");
+  await pass(1000);
+  expect(scrolled()).toBe(0);
+  expect(glides).toEqual([]);
+});
+
+const add = (html: string) => {
+  const el = document.createElement("div");
+  el.innerHTML = html;
+  page()?.append(el);
+  return el.firstElementChild as HTMLElement;
+};
+it.each([
+  ["has scrolled", () => page()?.scrollTo({ top: TALL.read + 80 }), TALL.read + 80],
+  ["is typing", () => add("<input>").focus(), TALL.read],
+  ["has a menu open", () => void add("<div role='menu'></div>"), TALL.read],
+  ["has a dialog open", () => void add("<div role='dialog' data-state='open'></div>"), TALL.read],
+])("leaves the page alone when the person %s", async (_name, does, at) => {
+  await connectHere("Use an API key", "sk-own", "Save");
+  does();
+  await pass(5000);
+  expect(scrolled()).toBe(at);
+  expect(glides).toEqual([]);
+});
+
+it("moves nothing for a key that is refused", async () => {
+  key.works = false;
+  await connectHere("Use an API key", "sk-own", "Save");
+  await pass(5000);
+  expect(section()).not.toBeNull();
+  expect(scrolled()).toBe(TALL.read);
+  expect(glides).toEqual([]);
 });
 
 it("lets a setup that is on grow in place, for its notice to be seen", async () => {

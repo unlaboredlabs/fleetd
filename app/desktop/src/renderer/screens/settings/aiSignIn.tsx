@@ -19,6 +19,7 @@ import { SETUP_TOKEN, TOKEN_PLACEHOLDER } from "./claudeModel";
 import { Problem, useMachines, useSave, type Tried } from "./claudeParts";
 import { SIGN_IN_WAIT_MS, signInFailed } from "./GoogleSignIn";
 import { errorText, useHubCall, useRefetch } from "./hub";
+import { savedHere, worksHere } from "./ownConnect";
 import { Notice } from "./parts";
 import { SignInWaitBar, useSignInWait } from "./SignInWait";
 import a from "./ai.module.css";
@@ -95,6 +96,8 @@ export function PlanSignIn({
     ).then(
       (out) => {
         if (out.loginUrl !== undefined && out.signedIn === undefined) return setSign({ step: "url", url: out.loginUrl });
+        savedHere();
+        worksHere();
         refetch(PLAN_READS);
         onDone();
       },
@@ -126,6 +129,8 @@ export function PlanSignIn({
             timer = setTimeout(check, 2000);
           } else if (out.signedIn) {
             pending.current = undefined;
+            savedHere();
+            worksHere();
             refetch(PLAN_READS);
             done();
           } else {
@@ -152,6 +157,8 @@ export function PlanSignIn({
       : hubCall("model_signin", { provider, code: code.trim() }, { timeoutMs: MACHINE_WAIT_MS })
     ).then(
       () => {
+        savedHere();
+        worksHere();
         refetch(PLAN_READS);
         onDone();
       },

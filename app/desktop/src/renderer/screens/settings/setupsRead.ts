@@ -4,6 +4,7 @@ import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "re
 import { useData, useToolQuery } from "../../src/data/react";
 import { useNoMachine } from "./claudeParts";
 import { useLive } from "./hub";
+import { onWorksHere, ownConnect } from "./ownConnect";
 
 const noInput = {};
 
@@ -49,14 +50,52 @@ export function useSetupsWait(): boolean {
   return (isLoading || unknown) && !late;
 }
 
+/** How long the row's own word that it works is seen before the page moves. */
+const SEEN_MS = 700;
+
+/** Whether the person is at something the page mustn't move under: typing, a menu or dialog, another sign-in. */
+const busy = (page: HTMLElement): boolean =>
+  document.activeElement?.matches("input, textarea, select, [contenteditable]") === true ||
+  document.querySelector(':is([role="dialog"][data-state="open"], [role="menu"], [role="listbox"]):not([inert] *)') !== null ||
+  page.querySelector("[data-company] form, [data-plan-sign-in]") !== null;
+
+/** Brings the page to its top in one glide, or at once where motion is reduced. */
+function toTop(page: HTMLElement): void {
+  const from = page.scrollTop;
+  page.scrollTo({ top: 0 });
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const style = getComputedStyle(page);
+  // Written in ms, and in seconds once built.
+  const long = style.getPropertyValue("--dur-panel-in").trim();
+  page.firstElementChild?.animate([{ transform: `translateY(${String(-from)}px)` }, { transform: "translateY(0px)" }], {
+    duration: (parseFloat(long) || 0) * (long.endsWith("ms") ? 1 : 1000),
+    easing: style.getPropertyValue("--ease-panel").trim() || "ease-out",
+  });
+}
+
+/** Glides to the section left just over the page's rows, once the row of the provider that brought it has said it works. */
+function reveal(page: RefObject<HTMLElement | null>, over: RefObject<number | undefined>): void {
+  const left = over.current;
+  if (left === undefined || ownConnect()?.works !== true) return;
+  over.current = undefined;
+  setTimeout(() => {
+    const el = page.current;
+    if (el !== null && el.scrollTop === left && !busy(el)) toTop(el);
+  }, SEEN_MS);
+}
+
 /**
  * Keeps the page's rows where they are when the section over them comes or grows while the page is open (a provider
- * connected, a slow answer). Scrolled down, the browser does it itself; at the very top it doesn't. A setup that is on,
- * and one read again after it couldn't be, grow in place: that is what the person looks at.
+ * connected elsewhere, a slow answer). Scrolled down, the browser does it itself; at the very top it doesn't. A setup
+ * that is on, and one read again after it couldn't be, grow in place: that is what the person looks at. A section that
+ * comes because of the provider the person just connected here is brought into view once its row has said it works.
  */
 export function useRowsStay(page: RefObject<HTMLElement | null>): void {
   const on = useSetups().data?.on !== undefined;
   const was = useRef<{ top: number; section: boolean; unread: boolean } | undefined>(undefined);
+  /** Where the page was left with the person's own setup just over it. */
+  const over = useRef<number | undefined>(undefined);
+  useEffect(() => onWorksHere(() => reveal(page, over)), [page]);
   useLayoutEffect(() => {
     const el = page.current;
     const top = el?.querySelector<HTMLElement>("[data-part='ai']")?.offsetTop;
@@ -66,5 +105,8 @@ export function useRowsStay(page: RefObject<HTMLElement | null>): void {
     if (el === null || top === undefined || before === undefined || el.scrollTop !== 0 || top <= before.top) return;
     if (before.section && (on || before.unread)) return;
     el.scrollTo({ top: top - before.top });
+    if (before.section || ownConnect() === undefined) return;
+    over.current = el.scrollTop;
+    reveal(page, over);
   });
 }

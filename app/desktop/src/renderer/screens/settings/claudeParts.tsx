@@ -10,6 +10,7 @@ import { Button, Dialog, Text } from "../../ui";
 import { HubText } from "../projects/HubText";
 import { boxesOf, testLine } from "./claudeModel";
 import { errorText, useHubCall, useRefetch } from "./hub";
+import { savedHere, worksHere } from "./ownConnect";
 import { Notice } from "./parts";
 
 /** A claude -p call takes up to 90 s on the node, plus the way there and back. */
@@ -56,11 +57,14 @@ export function useSave() {
     if (cloud && request.boxes.length === 0 && (request.account === "mine" || request.key !== undefined)) return { ok: false, problem: CLOUD_NOT_READY };
     const out = await window.fleetd.secret.claudeAccount(hub, request).catch((e: unknown) => ({ ok: false as const, problem: errorText(e) }));
     if (!out.ok) return { ok: false, problem: "problem" in out ? out.problem : errorText(new CallError(out.error)) };
+    savedHere();
     refetch(["claude_accounts_get", "setup_list", "ai_models_get", "ai_picks_get", "ai_chip_catalog"]);
     const missing = (out.output as { missingOn?: string[] } | null)?.missingOn ?? [];
     // An endpoint change alone keeps a key already tried; anything new is tried now.
     const fresh = request.account === "mine" || request.key !== undefined || request.endpoint !== undefined;
-    return { ok: true, missing, tried: fresh ? await test(request.account) : null };
+    const tried = fresh ? await test(request.account) : null;
+    if (tried !== null && "test" in tried && tried.test.ok) worksHere();
+    return { ok: true, missing, tried };
   };
 }
 

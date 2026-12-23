@@ -26,6 +26,7 @@ import { GroupNote, Notice, PageHead, SettingsList, SettingsListRow, SettingsSec
 import { WorkspaceModels } from "./Models";
 import { AiModels } from "./AiModels";
 import { Setups } from "./Setups";
+import { savedHere, worksHere } from "./ownConnect";
 import { useRowsStay, useSetupsWait } from "./setupsRead";
 import { TailnetHint, useTailnet } from "./Tailscale";
 import a from "./ai.module.css";
@@ -413,7 +414,10 @@ function useSealKey(account: "gemini" | "openai" | "xai", read: "antigravity_sta
       (out) => (out.ok ? null : "problem" in out ? String(out.problem) : errorText(new CallError(out.error))),
       (e: unknown) => errorText(e),
     );
-    if (failed === null) refetch([read, "model_accounts_get", "setup_list", "ai_models_get", "ai_picks_get", "ai_chip_catalog"]);
+    if (failed === null) {
+      savedHere();
+      refetch([read, "model_accounts_get", "setup_list", "ai_models_get", "ai_picks_get", "ai_chip_catalog"]);
+    }
     return failed;
   };
 }
@@ -425,7 +429,11 @@ function useKeyTest(tool: "gemini_key_test" | "openai_key_test" | "xai_key_test"
   return (): Promise<Tried> =>
     hubCall(tool, {}).then(
       // The step it completes (setup) and who runs on it read the verdict too.
-      (out): Tried => (refetch([read, "setup_list", "model_accounts_get"]), { test: out.test }),
+      (out): Tried => {
+        refetch([read, "setup_list", "model_accounts_get"]);
+        if (out.test.ok) worksHere();
+        return { test: out.test };
+      },
       (e: unknown): Tried => ({ error: errorText(e) }),
     );
 }
