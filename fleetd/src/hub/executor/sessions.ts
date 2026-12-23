@@ -30,6 +30,7 @@ import { forLaunch, fromThreadKey, keyFallback, ModelAccountStore, providerOf, t
 import { getOn } from "../people/store.ts";
 import { asks } from "../project_lead/checker.ts";
 import { type Chosen, profiles } from "../projects/profiles.ts";
+import { gitTools } from "../../shared/git_agent.ts";
 import * as repos from "../repos/store.ts";
 import { Skills } from "../skills/index.ts";
 import { store } from "../store/hub_store.ts";
@@ -256,6 +257,10 @@ export async function launch(hub: Hub, m: MachineId, input: LaunchInput, options
   // An agent's bot is its task's (`usageProjectRef`), whichever of the bot's repos it works in.
   const bot = options.usageProjectRef ?? r;
   const mcp = options.mcp ?? (options.mcpRole !== undefined ? mcpConfig(hub, r, () => bot) : undefined);
+  if (options.mcpRole === "lead" && !options.onlyTools) {
+    const git = gitTools(repos.of(hub.db.conn, bot));
+    if (git) options = { ...options, gitTools: git };
+  }
   const call = launchCall(m, input, options, { title, runner, chosen, rules, skills, mcp, prompt, systemPrompt });
   const sessionId = call.sessionId;
   // Recorded before the session runs, so its first limit already counts against its account.

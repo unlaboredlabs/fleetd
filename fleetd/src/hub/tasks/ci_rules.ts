@@ -1,6 +1,6 @@
 // wait_ci's rules and words, with no database behind them: what a wait names, how GitHub's answer reads, the task's
 // line once it ends, and the refusals (ci_wait.ts keeps the waits and runs the passes).
-import { githubPrLink, HOSTS, isGitHubRepo, prUrl, runUrl } from "../../shared/git_host.ts";
+import { hostOf, parsePrUrl, HOSTS, isGitHubRepo, prUrl, runUrl } from "../../shared/git_host.ts";
 import type { ChangeState, Task } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 
@@ -30,6 +30,8 @@ const positive = (s: string | undefined) => (s !== undefined && /^[0-9]+$/.test(
 /** `https://github.com/<owner>/<repo>/actions/runs/<id>[/…]` or `…/pull/<n>[/…]`. */
 export function targetOf(url: string): Target | undefined {
   const t = url.trim();
+  const pr = parsePrUrl(t.replace(/(\/pull\/[1-9]\d*)[/?#].*$/, "$1"));
+  if (pr) return { kind: "pr", ...pr };
   const prefix = `https://${HOSTS.github.key}/`;
   if (!t.startsWith(prefix)) return undefined;
   const parts = t.slice(prefix.length).split(/[/?#]/);
@@ -41,8 +43,6 @@ export function targetOf(url: string): Target | undefined {
     const id = positive(c);
     return id === undefined ? undefined : { kind: "run", repo, id };
   }
-  const pr = githubPrLink(t);
-  if (pr) return { kind: "pr", ...pr };
   return undefined;
 }
 
@@ -79,7 +79,7 @@ export type Merge =
   /** It failed on the train, why ("its CI failed"): its writer fixes it, so the wait goes on. */
   | { kind: "failed"; why: string }
   /** It won't merge, why: closed unmerged. */
-  | { kind: "over"; why: string };
+  | { kind: "over"; why: string; disconnected?: boolean };
 
 /** The task's line for a finished wait. */
 export function summary(target: Target, read: Read): string | undefined {
@@ -186,9 +186,12 @@ export function quietOwnWake(read: Read, state: ChangeState | undefined): boolea
   return read.kind === "over" && state === "merged";
 }
 
+const waitHost = (url: string) => hostOf(targetOf(url)?.repo ?? "");
+const inspect = (url: string) => waitHost(url).id === "github" ? "`gh`" : "`pull_request` (view)";
+
 /** The task's line once GitHub failed READ_TRIES times in a row for `url`. */
 export const unreadLine = (url: string, why: string) =>
-  `CI you waited on (wait_ci) could not be read: GitHub failed ${READ_TRIES} times in a row for ${url} (${why}). Look at it with \`gh\`, or call wait_ci again.`;
+  `CI you waited on (wait_ci) could not be read: ${waitHost(url).name} failed ${READ_TRIES} times in a row for ${url} (${why}). Look at it with ${inspect(url)}, or call wait_ci again.`;
 
 /** The task's line for a merge wait's PR that failed on the train, merged, or won't merge; undefined while pending. */
 export function mergeLine(url: string, m: Merge): string | undefined {
@@ -196,6 +199,7 @@ export function mergeLine(url: string, m: Merge): string | undefined {
     return `A PR you waited on to merge (wait_ci merged) failed on the merge train: ${url}: ${m.why}. Its writer gets it back to fix; you still wait on it, and are woken when it merges or fails again.`;
   }
   if (m.kind === "merged") return `A PR you waited on to merge (wait_ci merged) has merged: ${url}.`;
+  if (m.kind === "over" && m.disconnected) return `I couldn't follow ${url}. ${m.why}`;
   if (m.kind === "over") return `A PR you waited on to merge (wait_ci merged) won't merge: ${url}: ${m.why}. Ask your lead what to build on instead.`;
   return undefined;
 }
@@ -223,5 +227,5 @@ export const giveUpMs = (merged: boolean) => (merged ? MERGE_GIVE_UP_MS : GIVE_U
 /** The task's line for a wait given up on. */
 export function givenUpLine(url: string, merged: boolean): string {
   const what = merged ? "A PR you waited on to merge (wait_ci merged) has not merged" : "CI you waited on (wait_ci) has not finished";
-  return `${what} after ${giveUpMs(merged) / 3_600_000} h: ${url}. Look at it with \`gh\`, or call wait_ci again.`;
+  return `${what} after ${giveUpMs(merged) / 3_600_000} h: ${url}. Look at it with ${inspect(url)}, or call wait_ci again.`;
 }

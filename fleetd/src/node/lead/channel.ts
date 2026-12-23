@@ -8,7 +8,8 @@ import type { Masker } from "../mask.ts";
 import { isCallId, LEAD_CALL_ONCE } from "../../shared/lead_once.ts";
 import { HUB_CAP_TASK_PLACEMENT, HUB_CAP_TASK_SIZE, type NodeFrame } from "../../shared/node_link.ts";
 import { headUtf16 } from "../text.ts";
-import { BUILT_IN, SERVER_NAME, snapshotHash, type Snapshot } from "../../cli/agent_mcp/tools.ts";
+import type { GitTools } from "../../shared/git_agent.ts";
+import { BUILT_IN, forGitHost, SERVER_NAME, snapshotHash, type Snapshot } from "../../cli/agent_mcp/tools.ts";
 
 /** `host`: the call comes from the session's own registered host (its Monitors, its background commands' ends), not
  * from the agent or anything it started; on a box's channel, where the host is the box's own, the two aren't told apart. */
@@ -170,7 +171,7 @@ export function attribute(frame: LeadCallFrame, peer: PeerSession | undefined): 
 const isResult = (v: LeadCallFrame | LeadResultFrame): v is LeadResultFrame => !("call" in v);
 
 /** The calls a fleetd tool makes besides its own: job_run's key to seal a file to, a monitor's wake. */
-const TOOL_OF_OP: Record<string, string> = { job_key: "job_run", monitor_wake: "monitor" };
+const TOOL_OF_OP: Record<string, string> = { pull_request: "pull_request", job_key: "job_run", monitor_wake: "monitor" };
 /** Whether `only`, a session's kept list as its launch gave it (`mcp__fleetd__report`; `mcp__fleetd` is every tool),
  * has the fleetd tool `name`. */
 const listed = (only: readonly string[], name: string) => only.includes(`mcp__${SERVER_NAME}`) || only.includes(`mcp__${SERVER_NAME}__${name}`);
@@ -195,11 +196,12 @@ const hashes = new Map<string, { hash: string; snapshot: Snapshot }>();
 /** `agent_tools`: the tools this build's agent-mcp serves, for a running one started from an older build to serve
  * instead (cli/agent_mcp/index.ts `serve`); only their hash when `have` is it already. A session kept to `only` is
  * given the ones on its list and no other, so its server neither lists nor runs the rest. */
-export function agentTools(have: unknown, only?: readonly string[]): Record<string, unknown> {
-  const key = only ? JSON.stringify(only) : "";
+export function agentTools(have: unknown, only?: readonly string[], git?: GitTools): Record<string, unknown> {
+  const key = JSON.stringify([only, git]);
   let served = hashes.get(key);
   if (!served) {
-    const snapshot = only ? { ...BUILT_IN, tools: BUILT_IN.tools.filter((t) => listed(only, t.name)) } : BUILT_IN;
+    const all = git ? forGitHost(git) : BUILT_IN;
+    const snapshot = only ? { ...all, tools: all.tools.filter((t) => listed(only, t.name)) } : all;
     // A handful of lists at most: the unkept one, a screen check's, a memory refresh's.
     if (hashes.size >= 32) hashes.clear();
     hashes.set(key, (served = { hash: snapshotHash(snapshot), snapshot }));
@@ -213,6 +215,7 @@ export type LeadSocketHooks = {
   identify: (pid: number) => PeerSession;
   /** The masker for a session's calls; throws why there is none. */
   maskFor: (session: string) => Masker;
+  gitTools?: (session: string) => GitTools | undefined;
   /** The tools a session's launch keeps it to, from its own record (`SessionLaunch.allowedOnly` and `allowedTools`):
    * undefined for a session kept to nothing. Without it no session here is kept. A service whose record is a query
    * away answers with a promise. */
@@ -238,8 +241,9 @@ export async function answerLine(line: string, caller: Caller, hooks: LeadSocket
   const kept = async (session: string | undefined) => (session === undefined ? undefined : hooks.only?.(session));
   if (frame.t === "agent_tools") {
     // A process a kept session left running is shown no more than the session is.
-    const who = hooks.only ? peer() : undefined;
-    return agentTools(frame.have, who && who.kind !== "outside" ? await kept(who.session) : undefined);
+    const who = hooks.only || hooks.gitTools ? peer() : undefined;
+    const session = who && who.kind !== "outside" ? who.session : undefined;
+    return agentTools(frame.have, await kept(session), session ? hooks.gitTools?.(session) : undefined);
   }
   if (frame.t === "hold") {
     const who = peer();

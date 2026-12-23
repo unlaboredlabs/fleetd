@@ -2064,6 +2064,77 @@
    }
   },
   {
+   "name": "pull_request",
+   "op": "pull_request",
+   "lead": false,
+   "worker": true,
+   "browser": false,
+   "description": "{{open}}. fleetd queues it for review and merge. Edit title, body, base or draft, comment or reply, view reviews and checks, or read the end of a failed job's log. Use wait_ci to wait.",
+   "inputSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "action"
+    ],
+    "properties": {
+     "action": {
+      "type": "string",
+      "enum": [
+       "open",
+       "edit",
+       "comment",
+       "view",
+       "log"
+      ]
+     },
+     "url": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 500,
+      "description": "The PR URL for every action except open."
+     },
+     "branch": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "description": "For open, your checked-out branch, already pushed."
+     },
+     "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+     },
+     "body": {
+      "type": "string",
+      "maxLength": 65536,
+      "description": "PR description or comment text."
+     },
+     "base": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "description": "Base branch. Defaults to the repo's default branch on open."
+     },
+     "draft": {
+      "type": "boolean",
+      "description": "True for draft, false for ready."
+     },
+     "replyTo": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "For comment, a reply id from view. Leave out for a PR comment."
+     },
+     "job": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "description": "For log, the job value of a failed check from view."
+     }
+    }
+   }
+  },
+  {
    "name": "start_helper",
    "op": "helper_start",
    "lead": false,

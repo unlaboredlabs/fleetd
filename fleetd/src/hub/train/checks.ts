@@ -7,6 +7,8 @@ export type CheckRun = {
   status: string;
   conclusion?: string | null;
   html_url?: string | null;
+  /** A native job whose log has an opaque id distinct from the check's. */
+  job_id?: string;
   /** GitHub's own stamps, whole seconds. */
   started_at?: string | null;
   completed_at?: string | null;

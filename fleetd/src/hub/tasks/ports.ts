@@ -72,6 +72,7 @@ import { parkedOf as parkedOfEvent } from "../usage/classify.ts";
 import { usage } from "../usage/wire.ts";
 import { work } from "../work/index.ts";
 import { GhError } from "../train/github.ts";
+import { parseRepo, hostOf } from "../../shared/git_host.ts";
 import { type HostApi, hostApi, type Hosts } from "../train/host_api.ts";
 import type { MergeReads } from "./ci_wait.ts";
 import { KEPT_STEPS } from "./kept_rules.ts";
@@ -179,7 +180,7 @@ export interface TaskPorts {
   /** The default branch at `cwd`; undefined when it has no branch with a commit. Throws a PortError. */
   defaultBranch(machineId: MachineId, cwd: string): Promise<string | undefined>;
   /** What the thread changed; undefined when the node could not say. */
-  changes(thread: ThreadRef, detail?: boolean): Promise<ThreadChanges | undefined>;
+  changes(thread: ThreadRef, detail?: boolean, pushed?: boolean): Promise<ThreadChanges | undefined>;
   /**
    * The PR whose head is `branch` in the repo at `remote`: its open one; else task `taskId`'s newest open one from another
    * of its branches (`writersOpenPr`); else its merged one. Throws a BranchPrError. `confirmed` is told the branch's own
@@ -277,6 +278,13 @@ function projectAt(hub: Hub, m: MachineId, root: string): string {
     .get(m, root);
   if (ck) return ck.node_project_id;
   throw new PortError(false, `no bot on ${m} has its workspace root at ${root}`);
+}
+
+/** An unconnected host must never fall back to the GitHub app, even for a read. */
+export function taskHost(hosts: Hosts, repo: string) {
+  const host = hostApi(hosts, repo);
+  if (host === hosts.github && hostOf(repo).id !== "github") throw new GhError("missing", `fleetd isn't connected to ${hostOf(repo).name}`);
+  return host;
 }
 
 /** The real ports, over the hub's areas. */
@@ -382,6 +390,7 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
           {
             ...(workspace ? { workspace } : {}),
             usageProjectRef: request.projectRef,
+            ...(request.gitTools ? { gitTools: request.gitTools } : {}),
             ...(request.task ? { task: request.task } : {}),
             role: "worker",
             ...(request.chip ? { chip: request.chip } : {}),
@@ -443,14 +452,15 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
         if (out.kind !== "default_branch") throw new PortError(false, "the node sent no default branch");
         return out.branch;
       }),
-    changes: async (thread, detail) => {
+    changes: async (thread, detail, pushed) => {
       try {
-        const out = await ex().call(thread.machineId, "read", { op: "changes", sessionId: thread.threadId, ...(detail ? { detail } : {}) }, READ_TIMEOUT_MS);
+        const out = await ex().call(thread.machineId, "read", { op: "changes", sessionId: thread.threadId, ...(detail ? { detail } : {}), ...(pushed ? { pushed } : {}) }, READ_TIMEOUT_MS);
         if (out.kind !== "changes") return undefined;
         return {
           ...(out.branch !== undefined ? { branch: out.branch } : {}),
           ...(out.worktreePath !== undefined ? { worktreePath: out.worktreePath } : {}),
           paths: out.paths,
+          ...(out.pushed && { pushed: out.pushed }),
           ...(out.diff && { diff: out.diff }),
           ...(out.upstream && { upstream: out.upstream }),
         };
@@ -460,11 +470,18 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
     },
     branchPr: async (remote, branch, taskId, confirmed) => {
       if (offlineBench(hub)?.privateGit) throw { kind: "no_reader" } satisfies BranchPrError;
-      const repo = githubRepo(remote);
+      const parsed = parseRepo(remote);
+      const repo = parsed && hostOf(parsed).id !== "github" ? parsed : githubRepo(remote);
       if (repo === undefined) throw { kind: "no_reader" } satisfies BranchPrError;
       const train = hooks().train;
-      if (!train) throw { kind: "unread", why: "the train's GitHub reader isn't running yet" } satisfies BranchPrError;
-      const host = hostApi(train, repo);
+      const name = hostOf(repo).name;
+      if (!train) throw { kind: "unread", why: `the train's ${name} reader isn't running yet` } satisfies BranchPrError;
+      let host: HostApi;
+      try {
+        host = taskHost(train, repo);
+      } catch {
+        throw { kind: "refused", why: `Check the bot's connection to ${name}.` } satisfies BranchPrError;
+      }
       const list = async <T>(read: Promise<T[]>): Promise<T[]> => {
         try {
           return await read;
@@ -472,7 +489,9 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
           const e = error as { kind?: string; message?: string };
           const answer = error instanceof GhError ? error.answer : undefined;
           console.warn(`tasks: branch PR not read (${remote} ${branch}): ${answer ? `${answer.status} ${answer.message}` : e.message}`);
-          if (answer) throw hostError(answer.status, answer.message);
+          if (answer) throw hostError(answer.status, answer.message, hostOf(repo).name);
+          if (name !== "GitHub" && (e.kind === "auth" || e.kind === "missing"))
+            throw { kind: "refused", why: `Check the bot's connection to ${name}.` } satisfies BranchPrError;
           if (e.kind === "auth") throw { kind: "refused", why: "gh not logged in" } satisfies BranchPrError;
           if (e.kind === "missing") throw { kind: "refused", why: "gh not installed" } satisfies BranchPrError;
           throw { kind: "unread", why: e.message ?? String(error) } satisfies BranchPrError;

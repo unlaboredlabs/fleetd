@@ -315,6 +315,23 @@ export async function syncIn(box: BoxFs, o: SyncIn): Promise<string> {
   }
 }
 
+/** A push in a running box hasn't reached the node's shadow worktree. Read both refs in the box. */
+export async function pushedHeadInBox(box: BoxFs, cwd: string, expected: string, env: Record<string, string | undefined>) {
+  const script = [
+    "set -e",
+    `cd ${q(cwd)}`,
+    'branch=$(git symbolic-ref --short HEAD)',
+    'head=$(git rev-parse --verify HEAD)',
+    '[ "$head" = "$(git rev-parse --verify "refs/remotes/origin/$branch")" ]',
+    'printf "%s\\n%s\\n" "$branch" "$head"',
+  ].join("\n");
+  const out = await sh(box, "checking the pushed branch", script, env, 10).catch(() => "");
+  const [branch, head] = out.trim().split("\n");
+  if (!branch || !head || !/^[a-f0-9]{40,64}$/.test(head)) return;
+  if (branch !== expected && !(branch.startsWith(expected + "-") && /^[1-9]\d*$/.test(branch.slice(expected.length + 1)))) return;
+  return { branch, head };
+}
+
 /** True when the box's worktree is symbolically on `branch` with no rebase, merge, or cherry-pick in progress. */
 export async function canPushFromBox(
   box: BoxFs,

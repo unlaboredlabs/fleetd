@@ -51,7 +51,7 @@ import { CHECK_PID_FILE, readPrePush, recordedCheck, WRITER_ENV } from "../runne
 import { keepsOpen } from "../runner/kept.ts";
 import { reapLeaked, sweepVm } from "../place/left_vm.ts";
 import { hostDir, isRunner, pick, placeAt, runnerProvider, sweep } from "../place/index.ts";
-import { boxEnd, boxPlaces, BoxNotReady, boxReadyToPush, checkpoint, hasBox, HostedDown, readRecord, setOnTranscript } from "../place/hosted.ts";
+import { boxEnd, boxPlaces, BoxNotReady, boxPushedHead, boxReadyToPush, checkpoint, hasBox, HostedDown, readRecord, setOnTranscript } from "../place/hosted.ts";
 import { type HostedStep, startStep, stepNow, stepped, stepWords, watchSteps } from "../place/hosted_steps.ts";
 import { NAMES } from "../../shared/sandbox.ts";
 import { PROVIDERS, type ProviderId } from "../../sandbox/providers/index.ts";
@@ -971,6 +971,10 @@ export class SessionService {
     return peerSession(pid, roots);
   }
 
+  gitTools(sessionId: string) {
+    return this.store.session(sessionId)?.local.gitTools;
+  }
+
   /** The tools a session's launch keeps it to (a review's screen check's four), from its own record: undefined for a
    * session kept to nothing. What the node's socket offers and answers it by (lead/channel.ts `keptOut`). */
   only(sessionId: string): readonly string[] | undefined {
@@ -1496,6 +1500,14 @@ export class SessionService {
       }
       case "changes": {
         const row = this.#session(c.sessionId);
+        if (call.pushed) {
+          const { workspaceRoot, cwd, branch } = row.local;
+          if (!branch || row.local.superseded) return { kind: "changes", paths: [] };
+          const pushed = row.local.hosted || hasBox(c.sessionId)
+            ? await boxPushedHead(c.sessionId, branch)
+            : await worktree.pushedHead(workspaceRoot, cwd, branch);
+          return { kind: "changes", paths: [], ...(pushed ? { pushed } : {}) };
+        }
         const live = existsSync(row.local.cwd);
         const dir = live ? row.local.cwd : row.local.workspaceRoot;
         const head = live ? "HEAD" : row.local.pushedHead;
@@ -2059,6 +2071,7 @@ export class SessionService {
         started: false,
         allowedTools: launch.allowedTools ?? [],
         disallowedTools: launch.disallowedTools ?? [],
+        ...(launch.gitTools ? { gitTools: launch.gitTools } : {}),
         ...(launch.allowedOnly ? { allowedOnly: true } : {}),
         ...(launch.asking?.length ? { asking: launch.asking } : {}),
         role: launch.role ?? "plain",
