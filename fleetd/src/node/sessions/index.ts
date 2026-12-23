@@ -962,7 +962,7 @@ export class SessionService {
     for (const [id, live] of this.#live) {
       // A host's own Monitor asks on behalf of its session. Match the exact registered host and its
       // live child, not other descendants of that host or a pid supplied in the frame.
-      if (live.link.registration.hostPid === pid && parentOf(live.pid) === pid) return { kind: "session", session: id };
+      if (live.link.registration.hostPid === pid && parentOf(live.pid) === pid) return { kind: "session", session: id, host: true };
       roots.set(live.pid, id);
     }
     return peerSession(pid, roots);
