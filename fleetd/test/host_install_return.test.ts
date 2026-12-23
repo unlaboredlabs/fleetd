@@ -8,7 +8,7 @@ import { memoryHubDb } from "./helpers.ts";
 
 const HUB = "http://devbox:4790";
 const back = async (query: string) => {
-  const hub = new Hub({ home: process.env.TMPDIR ?? ".", listen: { host: "127.0.0.1", port: 0 }, url: HUB }, memoryHubDb());
+  const hub = new Hub({ home: process.env.TMPDIR ?? ".", listen: { host: "127.0.0.1", port: 0 }, url: HUB }, memoryHubDb(), { now: () => 0 });
   const res = (await oauthCallback(new Request(`${HUB}/oauth/callback${query}`), { hub } as never))!;
   return { status: res.status, text: await res.text() };
 };
