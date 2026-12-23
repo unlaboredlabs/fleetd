@@ -332,6 +332,25 @@ test("a saved endpoint that lists no models now takes a typed one with its addre
   expect(connectionKey(k.machines.get("lab-a")!.home, id)).toEqual({ value: KEY, endpoint: s.address });
 });
 
+test("re-enable a model entered in Test again after a second recovery", async () => {
+  const k = rig();
+  const { id, s, ref } = await added(k, "Acme", { [GPT]: 64_000 });
+  const limit = () => noteRun(k.hub, { seq: 1, at: "2026-11-08T11:00:00.000Z", type: "thread.usage_limited", summary: "", data: { model: ref(GPT), error: { class: "rate_limit", message: "429" } } } as unknown as HubEvent);
+  const switched = (enabled: boolean) => k.call<AiConnectionSetOutput>("ai_connection_model_set", { connectionId: id, id: GPT, enabled });
+  const again = () => k.call<AiConnectionSetOutput>("ai_connection_test", { connectionId: id });
+  limit();
+  await switched(false);
+  s.set = { key: KEY, kinds: ["chat"], unlisted: [GPT] };
+  expect(await again()).toMatchObject({ needsModel: true });
+  const typed = (await k.call<AiConnectionSetOutput>("ai_connection_set", { connectionId: id, name: "Acme", address: s.address, model: { id: GPT, context: 64_000 } })).connection!;
+  expect(typed).toMatchObject({ listed: 0, models: [{ id: GPT, enabled: true, typed: true }] });
+  limit();
+  expect((await k.get()).connections[0]!.problem).toMatchObject({ kind: "limit" });
+  expect((await again()).connection!.models[0]!.gone).toBeUndefined();
+  await switched(false);
+  expect((await switched(true)).connection!.models[0]).toMatchObject({ id: GPT, enabled: true });
+});
+
 test("another key or address is tested before it is saved; a machine that joins later gets the key", async () => {
   const k = rig();
   const { id, s } = await added(k, "Acme");
