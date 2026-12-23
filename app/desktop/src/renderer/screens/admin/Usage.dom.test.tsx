@@ -152,4 +152,10 @@ it("says No price for reviews on an endpoint that publishes none, and marks a to
   expect(free.match(/No price/gu)).toHaveLength(2);
   expect(free).not.toContain("$");
   expect(await shows([lane("bare", { noPrice: true }), lane("priced", { costUsd: 1.5 })], 1.5)).toContain("$1.50+ · 4 runs");
+  // One without a name shows its ID's last part, and the whole ID beside another that ends the same.
+  const [ours, mine] = ["accounts/acme/models/kimi-k3", "accounts/me/models/kimi-k3"].map((id) => lane(`@a1b2c3d4/${id}`, { modelName: id }));
+  const alone = await shows([ours ?? {}], 0);
+  expect(alone).toContain("kimi-k3Acme");
+  expect(alone).not.toContain("accounts/");
+  expect(await shows([ours ?? {}, mine ?? {}], 0)).toMatch(/accounts\/acme\/models\/kimi-k3.*accounts\/me\/models\/kimi-k3/u);
 });

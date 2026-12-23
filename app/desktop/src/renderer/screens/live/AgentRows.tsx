@@ -8,6 +8,7 @@ import { Fragment, type ReactNode } from "react";
 import { useDataIf } from "../../src/data/react";
 import { StateGlyph, Text, Tooltip, cx, type GlyphState } from "../../ui";
 import { phaseOf } from "../../../shared/glyph";
+import { ranName, wholeId } from "../../../shared/modelLabel";
 import { panelRoute, toHash } from "../shell/routes";
 import { useNow } from "./clock";
 import { useSteadyLine } from "./parts";
@@ -119,7 +120,8 @@ function Mark({ a, now, thinking }: { a: StripAgent; now: number; thinking: bool
 function LaneRow({ a, now, href, onOpened }: { a: StripAgent; now: number; href: string; onOpened: () => void }) {
   const line = useSteadyLine(a.line);
   // The model's name whole in the row, its level only in the hint; never "·" between them.
-  const model = a.modelName || a.model || undefined;
+  const model = ranName(a.modelName, a.model) || undefined;
+  const whole = wholeId(a.model) ?? model;
   const full = line.machine === undefined ? line.words : `${line.words} ${line.machine}`;
   const took = a.since === undefined ? undefined : tickFor(now - a.since);
   const tip = (
@@ -130,7 +132,7 @@ function LaneRow({ a, now, href, onOpened }: { a: StripAgent; now: number; href:
         {a.progress === undefined ? "" : `, ${a.progress.done} of ${a.progress.total} done`}
         {a.since === undefined ? "" : a.group === "working" ? `, for ${waitedWords(now - a.since)}` : `, ${waitedWords(now - a.since)} so far`}
       </span>
-      {model === undefined ? null : <span className={s.tipQuiet}>{a.effort === undefined || a.effort === "" ? model : `${model}, ${a.effort}`}</span>}
+      {model === undefined ? null : <span className={s.tipQuiet}>{a.effort === undefined || a.effort === "" ? whole : `${whole}, ${a.effort}`}</span>}
     </span>
   );
   return (

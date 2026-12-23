@@ -1,5 +1,12 @@
 /* Providers and endpoints (Settings › AI & models). */
 
+/* A model's menu and its switch, at its page's title. */
+.aside {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
 /* An endpoint's mark: its letter, neutral, in the logos' room. */
 [data-sheet="settings"] [data-company="endpoint"]::before {
   content: attr(data-letter);

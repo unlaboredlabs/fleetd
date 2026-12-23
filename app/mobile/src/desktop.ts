@@ -193,7 +193,7 @@ export {
   type RepoJob,
 } from "../../desktop/src/renderer/screens/projects/create";
 export { connectionModel } from "../../desktop/src/shared/connections";
-export { modelLabel, modelWords } from "../../desktop/src/shared/modelLabel";
+export { modelFrom, modelLabel, modelName, modelWords, ranName } from "../../desktop/src/shared/modelLabel";
 export { googleConnected, type AgentProviderId } from "../../desktop/src/shared/agentProviders";
 export { TAILSCALE_MARK } from "../../desktop/src/renderer/screens/connections/logos";
 export {

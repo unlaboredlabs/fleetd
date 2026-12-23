@@ -5,6 +5,7 @@
 import type { AiCompany, AiModel, AiPick, AiPickPart, AiPicksGetOutput, Effort } from "../../../shared/contracts";
 import { companyConnection, connectionCompany, connectionModel, isConnectionModel } from "../../../shared/connections";
 import { effortsOf, nearestBelow } from "../../../shared/efforts";
+import { modelName, ranName } from "../../../shared/modelLabel";
 
 /** A reasoning level as the app writes it, everywhere: low, medium, high, xhigh, max. */
 export const EFFORT_WORD: Record<Effort, string> = { low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max" };
@@ -58,8 +59,15 @@ const fastEntry = (models: readonly AiModel[], p: { model: string } & Sped): AiM
 export const modelOf = (models: readonly AiModel[], p: { model: string } & Sped): AiModel | undefined =>
   fastEntry(models, p) ?? models.find((m) => m.id === p.model && m.fast !== true);
 
-/** A model's short name: the hub's, else its own id (a pin on a company no longer connected). */
-export const nameOf = (models: readonly AiModel[], p: { model: string } & Sped): string => modelOf(models, p)?.name ?? connectionModel(p.model)?.model ?? p.model;
+/** A model's short name: the hub's, else its own id (a pin on a company no longer connected). Where an endpoint and another
+ * provider both have one of that name, whose it is too: "Kimi K3 from Acme". */
+export const nameOf = (models: readonly AiModel[], p: { model: string } & Sped): string => {
+  const listed = modelOf(models, p);
+  if (listed === undefined) return ranName(undefined, p.model);
+  const name = modelName(listed, models);
+  const twin = models.some((x) => (x.connection ?? listed.connection) !== undefined && groupOf(x) !== groupOf(listed) && modelName(x, models) === name);
+  return twin && groupName(listed) !== "" ? `${name} from ${groupName(listed)}` : name;
+};
 
 /** A pin's model and speed in words: "Opus 5.5 · Fast", "GPT-6.2 Sol". */
 export const pinWords = (models: readonly AiModel[], p: { model: string } & Sped): string => {
@@ -81,6 +89,14 @@ export function offWords(model: Pick<AiModel, "company" | "id">, unconnected: Re
 /** The levels a pinned model takes, lowest first. */
 export const effortsFor = (models: readonly AiModel[], p: { model: string } & Sped): Effort[] => modelOf(models, p)?.efforts ?? effortsOf(p.model);
 
+/** The level a pin runs at, none for a model that takes none. An endpoint's model may take others since it was picked: then
+ * the nearest it takes, as the hub starts it. */
+export const levelFor = (models: readonly AiModel[], p: { model: string; reasoning: Effort } & Sped): Effort | undefined => {
+  const efforts = effortsFor(models, p);
+  if (efforts.length === 0) return undefined;
+  return isConnectionModel(p.model) ? nearestBelow(efforts, p.reasoning) : p.reasoning;
+};
+
 /** What Auto runs on now, in a word or two: the strongest model for leads (nothing while no provider lists it); the lead's pick for agents. */
 export function autoWords(view: Pick<AiPicksGetOutput, "autoLead" | "models">, part: AiPickPart): string {
   if (part === "agents") return "lead picks";
@@ -93,7 +109,8 @@ export function pickWords(view: Pick<AiPicksGetOutput, "autoLead" | "models">, p
     const more = autoWords(view, part);
     return more === "" ? "Auto" : `Auto · ${more}`;
   }
-  return `${pinWords(view.models, p)} · ${EFFORT_WORD[p.reasoning]} reasoning`;
+  const level = levelFor(view.models, p);
+  return `${pinWords(view.models, p)}${level === undefined ? "" : ` · ${EFFORT_WORD[level]} reasoning`}`;
 }
 
 /**

@@ -29,7 +29,7 @@ export function ModelSwitch({ endpoint, model }: { endpoint: AiConnection; model
     <Toggle
       aria-label={model.name}
       checked={model.enabled}
-      disabled={model.tools === false}
+      disabled={model.tools === false && !model.enabled}
       // Its size first: the one thing a model can't run without.
       onCheckedChange={(on) => (on && model.context === undefined ? document.querySelector<HTMLInputElement>(`input[aria-label="${CONTEXT}"]`)?.focus() : edit({ enabled: on }))}
     />

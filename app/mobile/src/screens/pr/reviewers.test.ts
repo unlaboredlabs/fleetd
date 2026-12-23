@@ -53,10 +53,10 @@ describe("changing reviewers on the phone", () => {
     expect(opened.reviewers).toEqual([first, second]);
   });
 
-  it("says whose a model is where two endpoints serve the same one", () => {
+  it("says whose an endpoint's model is, also when nothing else has its name", () => {
     const kimi = (id: string, name: string) => ({ id: `@${id}/moonshotai/kimi-k3`, name: "Kimi K3", company: `@${id}`, defaultEffort: "high" as const, efforts: [], connection: { id, name, model: "moonshotai/kimi-k3" } });
     const [acme, router] = [kimi("a1b2c3d4", "Acme"), kimi("e5f6a7b8", "Router")];
-    expect(reviewerName({ ...opened, models: [...opened.models, acme] }, { model: acme.id })).toBe("Kimi K3");
+    expect(reviewerName({ ...opened, models: [...opened.models, acme] }, { model: acme.id })).toBe("Kimi K3 from Acme");
     expect(reviewerName({ ...opened, models: [acme, router] }, { model: router.id })).toBe("Kimi K3 from Router");
   });
 });

@@ -216,3 +216,37 @@ it("offers an endpoint's models under its name, each twin its own, with one sear
   for (let i = 0; i < 3; i++) await settle();
   expect(sets(calls)).toEqual([{ part: "agents", pick: { model: "@e5f6a7b8/moonshotai/kimi-k3", reasoning: "high" } }]);
 });
+
+const twins = (efforts: AiModel["efforts"]): AiModel[] =>
+  [["a1b2c3d4", "Acme"], ["e5f6a7b8", "Router"]].map(([id = "", name = ""]) => ({ company: `@${id}`, id: `@${id}/kimi`, name: "Kimi", efforts, defaultEffort: "high", connection: { id, name, model: "kimi" } }));
+
+it("tells a member which endpoint each pick is on when two have the same model", async () => {
+  role = "member";
+  models = [...MODELS, ...twins(["high"])];
+  workspace = { leads: { model: "@a1b2c3d4/kimi", reasoning: "high" }, agents: { model: "@e5f6a7b8/kimi", reasoning: "high" } };
+  await render(<WorkspaceModels />);
+  expect(row("leads")).toContain("Kimi from Acme · high reasoning");
+  expect(row("agents")).toContain("Kimi from Router · high reasoning");
+});
+
+it("says from which endpoint to which a bot's lead switches", async () => {
+  models = [...MODELS, ...twins(["high"])];
+  bot = { leads: { model: "@e5f6a7b8/kimi", reasoning: "high" } };
+  lead = { running: { model: "@a1b2c3d4/kimi" }, switching: true };
+  await render(<BotModels projectRef={BOT} />);
+  expect(row("leads")).toContain("Switching to Kimi from Router… · Kimi from Acme answers until then");
+});
+
+it("says the level a pick runs at once its endpoint's model takes others, and none where it takes none", async () => {
+  models = twins(["low"]);
+  workspace = { leads: { auto: true }, agents: { model: "@e5f6a7b8/kimi", reasoning: "high" } };
+  await render(<WorkspaceModels />);
+  expect(picker("Agents think with")?.textContent).toBe("Kimi from Router · low");
+  role = "member";
+  models = twins([]);
+  dom.root.render(null);
+  await settle();
+  await render(<WorkspaceModels />);
+  expect(row("agents")).toContain("Kimi from Router");
+  expect(row("agents")).not.toContain("reasoning");
+});

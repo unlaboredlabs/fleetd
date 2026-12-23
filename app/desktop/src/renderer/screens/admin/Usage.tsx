@@ -7,7 +7,7 @@
 // a person's own plan to the workspace's key when the plan hit its limit, over the last 30 days; then the slowest parts
 // of the app and calls to the workspace (Slowest.tsx). Counts only: nothing here says what anyone wrote.
 import { useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import type { WorkspaceUsageCounts, WorkspaceUsageOutput } from "../../../shared/contracts";
+import type { WorkspaceUsageCounts, WorkspaceUsageOutput, WorkspaceUsageReviewLane } from "../../../shared/contracts";
 import { useToolQuery } from "../../src/data/react";
 import { Avatar, Button, Segmented, Text, cx } from "../../ui";
 import { columnPath } from "../factory/model";
@@ -15,6 +15,7 @@ import { HoverCard, useWidth, type Card, type Hover } from "../factory/charts/pa
 import { PageHead, SettingsSection } from "../settings/parts";
 import { roleWord } from "./model";
 import { Slowest } from "./Slowest";
+import { modelName } from "../../../shared/modelLabel";
 import { ago } from "../../../shared/workspaces";
 import {
   PERIODS,
@@ -550,10 +551,13 @@ function Bots({ usage, cloud }: { usage: WorkspaceUsageOutput; cloud: boolean })
 const reviewCost = (costUsd: number, estimated: boolean | undefined, noPrice: boolean): string =>
   !noPrice ? usd(costUsd, estimated) : costUsd === 0 ? "No price" : `${usd(costUsd, estimated)}+`;
 
+const laneName = (l: WorkspaceUsageReviewLane) => ({ name: l.modelName, model: l.model });
+
 /** Cost and run count per model lane under Usage as "Review". None: no section. */
 function Review({ usage }: { usage: WorkspaceUsageOutput }) {
   const review = usage.review;
   if (review === undefined || review.lanes.length === 0) return null;
+  const names = review.lanes.map(laneName);
   const maxCost = Math.max(0, ...review.lanes.map((l) => l.costUsd));
   return (
     <SettingsSection
@@ -590,7 +594,7 @@ function Review({ usage }: { usage: WorkspaceUsageOutput }) {
             <tr key={`${lane.company}/${lane.model}`}>
               <th scope="row" className={u.nameCol}>
                 <span className={u.whoText}>
-                  <Text className={u.cut}>{lane.modelName}</Text>
+                  <Text className={u.cut}>{modelName(laneName(lane), names)}</Text>
                   <Text size="xs" tone="quiet">
                     {lane.companyName}
                   </Text>

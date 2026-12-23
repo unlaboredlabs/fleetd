@@ -19,8 +19,8 @@ it("a model on an endpoint is that endpoint's, whatever company its ID names", (
   expect(companyOfPin("@a1b2c3d4/openai/gpt-6.2-sol")).toBe("@a1b2c3d4");
   expect(companyOfPin("@a1b2c3d4/anthropic/claude-opus-5-6")).toBe("@a1b2c3d4");
   expect(companyOfPin("openai/gpt-6.2-sol")).toBe("openai");
-  // A pin the hub no longer lists reads as the endpoint's own ID, never with the endpoint's internal one.
-  expect(nameOf([], { model: "@a1b2c3d4/moonshotai/kimi-k3" })).toBe("moonshotai/kimi-k3");
+  // A pin the hub no longer lists reads as that ID's last part, never with the endpoint's internal one.
+  expect(nameOf([], { model: "@a1b2c3d4/moonshotai/kimi-k3" })).toBe("kimi-k3");
 });
 
 it("picks an endpoint's model by its whole ID, one that ends like a speed too", () => {

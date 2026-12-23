@@ -2,7 +2,7 @@ import { ChevronRight } from "lucide-react";
 import { Fragment, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { AiChipModel, AiPreset, ModelChip } from "../../../shared/contracts";
 import { useData, useToolQuery } from "../../src/data/react";
-import { modelLabel, modelWords } from "../../../shared/modelLabel";
+import { modelLabel, modelName, modelWords } from "../../../shared/modelLabel";
 import { cx, Text } from "../../ui";
 import { chipText, offered } from "./modelChips";
 import s from "./mentionPicker.module.css";
@@ -33,7 +33,7 @@ function choices({ step, query }: Picker, models: AiChipModel[], presets: AiPres
       const [effort, speed] = rest;
       const hasSpeed = (word: string) => model.speeds.length > 0 && ["standard", ...model.speeds].some((value) => matches(value, word));
       const chip = { model: model.model };
-      const row: Choice = { group: model.connection?.name ?? "Models", title: model.name, chip, model };
+      const row: Choice = { group: model.connection?.name ?? "Models", title: modelName(model, models), chip, model };
       if (model.efforts.some((value) => !effort || matches(value, effort))) {
         if (rest.length > 2 || (speed && !hasSpeed(speed))) continue;
         row.next = { kind: "Effort", chip };

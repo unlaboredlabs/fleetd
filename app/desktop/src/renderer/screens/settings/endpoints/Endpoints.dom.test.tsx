@@ -31,6 +31,8 @@ let endpoints: AiConnection[];
 let lists: Record<string, AiConnectionModel[]>;
 /** What the next add, change or test answers, when it doesn't pass. */
 let tried: AiConnectionTried | undefined;
+/** Claude runs on a machine's own sign-in, not on yours. */
+let machineLogin: boolean;
 /** What a switched model answers instead of taking it. */
 let refused: string | undefined;
 /** What the page handed main to seal and send. */
@@ -51,6 +53,7 @@ const dom = domRoot({
     endpoints = [];
     lists = {};
     tried = undefined;
+    machineLogin = false;
     refused = undefined;
     handed = [];
     vi.stubGlobal("fleetd", {
@@ -96,9 +99,9 @@ const answer = (tool: string, input: unknown) => {
         me: {
           person: SAM,
           mayUseHubApi: false,
-          runsOn: { kind: "account", account: { kind: "person", personId: SAM.personId } },
-          subscription: { connectedAt: AT, sealedOn: [] },
-          accounts: [{ account: { kind: "person", personId: SAM.personId }, connectedAt: AT, sealedOn: [], room: 72 }],
+          runsOn: machineLogin ? { kind: "machine_login" } : { kind: "account", account: { kind: "person", personId: SAM.personId } },
+          ...(machineLogin ? {} : { subscription: { connectedAt: AT, sealedOn: [] } }),
+          accounts: machineLogin ? [] : [{ account: { kind: "person", personId: SAM.personId }, connectedAt: AT, sealedOn: [], room: 72 }],
         },
         people: [],
       });
@@ -580,4 +583,73 @@ it("never fills the page with a long list: those on, then what a search finds, a
   await press("Model 299");
   await press("Back to Router");
   expect(search().value).toBe("model 299");
+});
+
+it("shows a model without a name by its ID's last part, the whole ID on its own page, and finds it by both", async () => {
+  const [kimi, glm, tuned] = ["accounts/acme/models/kimi-k3", "accounts/acme/models/glm-5p3", "accounts/me/models/glm-5p3"];
+  endpoints = [endpoint(ACME, "Acme")];
+  lists = { [ACME]: [model(ACME, kimi, { enabled: true }), model(ACME, glm), model(ACME, tuned)] };
+  const calls = await render();
+  await openRow("Acme");
+  const names = () => [...page().querySelectorAll("[data-endpoint-model] > button:first-child")].map((x) => x.textContent);
+  // Two that end the same stay apart by their whole IDs.
+  expect(names()).toEqual([glm, tuned, "kimi-k3"]);
+  await type(search(), "models/kimi");
+  expect(names()).toEqual(["kimi-k3"]);
+  await click(toggle("kimi-k3"));
+  await rest();
+  expect(sent(calls, "ai_connection_model_set")).toEqual([{ connectionId: ACME, id: kimi, enabled: false }]);
+  await press("kimi-k3");
+  expect(screen()).toBe("settings.ai.model");
+  expect(page().querySelector("code")?.textContent).toBe(kimi);
+});
+
+it("opens a provider's models where the workspace has it without a plan of yours, and keeps its sign-in on the row", async () => {
+  machineLogin = true;
+  await render();
+  expect(one("[role='listitem'][aria-label='Claude']").textContent).toContain("Sign in");
+  await openRow("Claude");
+  expect(screen()).toBe("settings.ai.provider");
+  expect(one("[data-model='claude-haiku-5-5'] [role='switch']").getAttribute("aria-checked")).toBe("false");
+  expect(maybe("[data-add-model='claude']")).toBe(true);
+});
+
+it("lets a model that is on be switched off once its endpoint says it can't use tools", async () => {
+  two();
+  edit(ACME, KIMI, { tools: false });
+  const calls = await render();
+  await openRow("Acme");
+  expect(toggle("Kimi K3").getAttribute("aria-checked")).toBe("true");
+  await press("Kimi K3");
+  expect(toggle("Kimi K3").hasAttribute("disabled")).toBe(false);
+  await press("Back to Acme");
+  await click(toggle("Kimi K3"));
+  await rest();
+  expect(sent(calls, "ai_connection_model_set")).toEqual([{ connectionId: ACME, id: KIMI, enabled: false }]);
+  expect(toggle("Kimi K3").hasAttribute("disabled")).toBe(true);
+});
+
+it("offers to add an ID of two letters", async () => {
+  two();
+  await render();
+  await openRow("Acme");
+  await type(search(), "o3");
+  await press("Add o3");
+  expect(screen()).toBe("settings.ai.id");
+});
+
+it("asks for a model when testing again finds no list and none here to test with", async () => {
+  two();
+  endpoints = endpoints.map((c) => (c.id === ACME ? { ...c, problem: { kind: "unreachable", since: AT, text: "No answer" } } : c));
+  lists[ACME] = [model(ACME, "acme/new")];
+  tried = { needsModel: true };
+  await render();
+  await openRow("Acme");
+  await press("Test again");
+  expect(screen()).toBe("settings.ai.edit");
+  expect(said()).toContain("This address doesn't list its models. Type one to test it with.");
+  tried = undefined;
+  await fill({ model: "acme/new", context: "128000" });
+  await press("Test and save");
+  expect(screen()).toBe("settings.ai.endpoint");
 });

@@ -11,7 +11,8 @@ import { Check, ChevronDown, ChevronLeft, ChevronRight, Search } from "lucide-re
 import { Fragment, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { AiModel, AiPick, Effort } from "../../../shared/contracts";
 import { Popover, PopoverContent, PopoverTrigger, cx } from "../../ui";
-import { AUTO, companyOfPin, EFFORT_WORD, effortsFor, groupName, groupOf, modelKey, modelOf, nameOf, offWords, pickOf, pinWords, type Speed, SPEED_WORD, speedCost, speedOf, speedsOf, WORKSPACE } from "./modelsModel";
+import { AUTO, companyOfPin, EFFORT_WORD, effortsFor, groupName, groupOf, levelFor, modelKey, modelOf, nameOf, offWords, pickOf, pinWords, type Speed, SPEED_WORD, speedCost, speedOf, speedsOf, WORKSPACE } from "./modelsModel";
+import { modelName } from "../../../shared/modelLabel";
 import { inOrder } from "./endpoints/model";
 import m from "./modelMenu.module.css";
 
@@ -88,7 +89,7 @@ export function ModelMenu(props: {
     // The hub lists a pick's model that is off last: it goes under its own company's heading, after that company's models.
     const order = [...new Set(listed.map(groupOf))];
     listed.sort((a, b) => order.indexOf(groupOf(a)) - order.indexOf(groupOf(b)));
-    for (const model of listed) out.push({ key: modelKey(model), kind: "model", name: model.name, note: modelNote(model, unconnected), model });
+    for (const model of listed) out.push({ key: modelKey(model), kind: "model", name: modelName(model, models), note: modelNote(model, unconnected), model });
     return out;
   }, [models, pinned, pinnedRow, current, unconnected, props.workspace, reviewer]);
   const maker = (e: Entry | undefined): string => (e?.kind === "model" ? (e.model.connection?.maker ?? "") : "");
@@ -213,16 +214,14 @@ export function ModelMenu(props: {
     }
   };
 
-  // Where a model comes from, only when another provider has one of the same name.
-  const twin = pinnedRow !== undefined && models.some((x) => x.name === pinnedRow.name && groupOf(x) !== groupOf(pinnedRow));
-  const from = twin ? ` from ${groupName(pinnedRow)}` : "";
+  const level = pinned === undefined ? undefined : levelFor(models, pinned);
   const trigger = reviewer
     ? pinned === undefined ? props.label : quiet(nameOf(models, pinned), modelOf(models, pinned)?.efforts.length === 0 ? "" : EFFORT_WORD[pinned.reasoning])
     : value === undefined
       ? "Workspace's"
       : pinned === undefined
         ? quiet("Auto", props.auto)
-        : quiet(`${pinWords(models, pinned)}${from}`, effortsFor(models, pinned).length > 0 ? EFFORT_WORD[pinned.reasoning] : "");
+        : quiet(pinWords(models, pinned), level === undefined ? "" : EFFORT_WORD[level]);
   return (
     <Popover
       open={open}

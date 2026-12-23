@@ -37,6 +37,7 @@ either on the public internet or on your own tailnet.
 A new endpoint opens on its models, all off. Only the ones you switch on show up in the menus.
 
 - **Find one**: type part of its name, its ID or its maker.
+  A model the list gives no name shows the last part of its ID.
 - **Add one that isn't listed**: type its whole ID and press **Add**. fleetd asks how much it reads at once and tests
   it.
 - **Change one**: press its name. Its page has its reasoning levels, how much it reads at once and its price.

@@ -10,6 +10,7 @@ import { when } from "../../live/when";
 import { GroupNote, Notice, RowMenu, SettingsRow, SettingsSection } from "../parts";
 import type { AiConnection, AiConnectionModel } from "../../../../shared/contracts";
 import { validEndpointModelId } from "../../../../shared/connections";
+import { modelName } from "../../../../shared/modelLabel";
 import { useMachineName } from "../GoogleSignIn";
 import { useEndpointActions, useModels } from "./data";
 import { FEW, finds, inOrder, problemText, wordsOf } from "./model";
@@ -48,7 +49,7 @@ const listed = (names: readonly string[]): string => {
   return `${all.slice(0, 1).toUpperCase()}${all.slice(1)}`;
 };
 
-export function EndpointPage({ endpoint, canEdit, now, onModel, onAdd, onEdit }: { endpoint: AiConnection; canEdit: boolean; now: number; onModel: (model: AiConnectionModel) => void; onAdd: (id: string) => void; onEdit: () => void }) {
+export function EndpointPage({ endpoint, canEdit, now, onModel, onAdd, onEdit }: { endpoint: AiConnection; canEdit: boolean; now: number; onModel: (model: AiConnectionModel, name: string) => void; onAdd: (id: string) => void; onEdit: (noList?: boolean) => void }) {
   const { problem } = endpoint;
   const machine = useMachineName();
   return (
@@ -70,7 +71,7 @@ export function EndpointPage({ endpoint, canEdit, now, onModel, onAdd, onEdit }:
           }
         >
           {problem === undefined ? null : (
-            <Notice tone="warning" action={canEdit ? problem.kind === "key" ? <Button size="sm" onClick={onEdit}>Replace key</Button> : <TestAgain endpoint={endpoint} /> : undefined}>
+            <Notice tone="warning" action={canEdit ? problem.kind === "key" ? <Button size="sm" onClick={() => onEdit()}>Replace key</Button> : <TestAgain endpoint={endpoint} onNoList={() => onEdit(true)} /> : undefined}>
               {problemText(endpoint, problem, now)}
             </Notice>
           )}
@@ -82,14 +83,15 @@ export function EndpointPage({ endpoint, canEdit, now, onModel, onAdd, onEdit }:
   );
 }
 
-/** Tests the endpoint as it is saved. What it finds takes the notice's place, or takes the notice away. */
-function TestAgain({ endpoint }: { endpoint: AiConnection }) {
+/** Tests the endpoint as it is saved. What it finds takes the notice's place, or takes the notice away; one that lists no
+ * models now, with none here to test it on, asks for one on its form (`onNoList`). */
+function TestAgain({ endpoint, onNoList }: { endpoint: AiConnection; onNoList: () => void }) {
   const { test } = useEndpointActions();
   const [busy, setBusy] = useState(false);
   const run = () => {
     setBusy(true);
     test(endpoint.id)
-      .then((out) => ("failure" in out ? toast({ title: `Couldn't test ${endpoint.name}`, description: out.failure.text, tone: "danger" }) : undefined))
+      .then((out) => ("failure" in out ? toast({ title: `Couldn't test ${endpoint.name}`, description: out.failure.text, tone: "danger" }) : "needsModel" in out ? onNoList() : undefined))
       .catch((x: unknown) => toast({ title: `Couldn't test ${endpoint.name}`, description: errorText(x), tone: "danger" }))
       .finally(() => setBusy(false));
   };
@@ -115,7 +117,7 @@ export const forgetTyped = (id: string) => void typed.delete(id);
  * never fill the page. Typing finds the rest, and an ID the list doesn't have is offered as the last row. A model
  * switched off stays where it is until the page is left.
  */
-function Models({ endpoint, canEdit, onModel, onAdd }: { endpoint: AiConnection; canEdit: boolean; onModel: (model: AiConnectionModel) => void; onAdd: (id: string) => void }) {
+function Models({ endpoint, canEdit, onModel, onAdd }: { endpoint: AiConnection; canEdit: boolean; onModel: (model: AiConnectionModel, name: string) => void; onAdd: (id: string) => void }) {
   const { setModel } = useEndpointActions();
   const { models, reading, error } = useModels(endpoint);
   const all = canEdit ? models : models.filter((m) => m.enabled);
@@ -135,14 +137,14 @@ function Models({ endpoint, canEdit, onModel, onAdd }: { endpoint: AiConnection;
   const words = wordsOf(query);
   const few = all.length <= FEW;
   const found = words.length === 0 ? all.filter((m) => few || m.enabled || first?.has(m.id) === true || kept.has(m.id)) : all.filter((m) => finds(m, words));
-  const { list: ordered, headed } = inOrder(found, (m) => m);
+  const { list: ordered, headed } = inOrder(found, (m) => ({ name: modelName(m, all), maker: m.maker }));
   const list = ordered.slice(0, words.length === 0 ? undefined : SHOWN);
   const id = query.trim();
-  const offered = canEdit && id.length > 2 && validEndpointModelId(id) && !all.some((m) => m.id === id);
+  const offered = canEdit && validEndpointModelId(id) && !all.some((m) => m.id === id);
   const flip = (m: AiConnectionModel, next: boolean) => {
     setKept((k) => new Set([...k, m.id]));
     // Its size first: the one thing a model can't run without.
-    if (next && m.context === undefined) return onModel(m);
+    if (next && m.context === undefined) return onModel(m, modelName(m, all));
     setSaid(undefined);
     setModel(endpoint.id, m.id, { enabled: next }).catch((x: unknown) => setSaid(errorText(x)));
   };
@@ -195,7 +197,7 @@ function Models({ endpoint, canEdit, onModel, onAdd }: { endpoint: AiConnection;
                 {m.maker}
               </div>
             ) : null}
-            <ModelRow model={m} canEdit={canEdit} onOpen={() => onModel(m)} onFlip={(next) => flip(m, next)} />
+            <ModelRow model={m} name={modelName(m, all)} canEdit={canEdit} onOpen={() => onModel(m, modelName(m, all))} onFlip={(next) => flip(m, next)} />
           </Fragment>
         ))}
         {found.length > list.length ? <p className={e.more}>{`${String(found.length - list.length)} more ${found.length - list.length === 1 ? "matches" : "match"}`}</p> : null}
@@ -212,22 +214,22 @@ function Models({ endpoint, canEdit, onModel, onAdd }: { endpoint: AiConnection;
   );
 }
 
-function ModelRow({ model, canEdit, onOpen, onFlip }: { model: AiConnectionModel; canEdit: boolean; onOpen: () => void; onFlip: (on: boolean) => void }) {
+function ModelRow({ model, name, canEdit, onOpen, onFlip }: { model: AiConnectionModel; name: string; canEdit: boolean; onOpen: () => void; onFlip: (on: boolean) => void }) {
   return (
     <div className={cx(e.model, model.name === model.id && e.plainId)} role="listitem" data-endpoint-model={model.id}>
       <button type="button" className={e.modelName} title={model.id} onClick={onOpen}>
-        {model.name}
+        {name}
       </button>
       {model.gone !== true ? null : <span className={e.gone}>No longer listed</span>}
       <ChevronRight className={e.goes} aria-hidden />
-      {!canEdit ? null : model.tools === false ? (
+      {!canEdit ? null : model.tools === false && !model.enabled ? (
         <Tooltip content="It can't use tools, which fleetd needs">
           <span className={e.held} tabIndex={0}>
-            <Toggle aria-label={model.name} checked={false} disabled onCheckedChange={() => undefined} />
+            <Toggle aria-label={name} checked={false} disabled onCheckedChange={() => undefined} />
           </span>
         </Tooltip>
       ) : (
-        <Toggle aria-label={model.name} checked={model.enabled} onCheckedChange={onFlip} />
+        <Toggle aria-label={name} checked={model.enabled} onCheckedChange={onFlip} />
       )}
     </div>
   );

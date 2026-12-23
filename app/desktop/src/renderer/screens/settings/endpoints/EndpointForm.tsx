@@ -12,11 +12,13 @@ import e from "./endpoints.module.css";
 
 type At = "address" | "key" | "model" | "context" | "noList" | "other";
 type Failed = { at: At; text: string };
+const NO_LIST: Failed = { at: "noList", text: "This address doesn't list its models. Type one to test it with." };
 const FIELDS: ReadonlySet<string> = new Set(["address", "key", "model", "context"]);
 /** What the hub's test says, by its field; one this page doesn't know stands beside the button. */
 export const failedAt = ({ at, text }: { at: string; text: string }): Failed => ({ at: FIELDS.has(at) ? (at as At) : "other", text });
 
-export function EndpointForm({ saved, onDone }: { saved?: AiConnection | undefined; onDone: (id: string) => void }) {
+/** `noList`: its last test found no list of models, so it asks for one at once. */
+export function EndpointForm({ saved, noList = false, onDone }: { saved?: AiConnection | undefined; noList?: boolean | undefined; onDone: (id: string) => void }) {
   const { save } = useEndpointActions();
   const [address, setAddress] = useState(saved?.address ?? "");
   const [key, setKey] = useState("");
@@ -26,10 +28,10 @@ export function EndpointForm({ saved, onDone }: { saved?: AiConnection | undefin
   // A name nobody typed gives way to the one being typed, instead of running into it.
   const [naming, setNaming] = useState(false);
   // Asked only once the test finds no list of models.
-  const [model, setModel] = useState<string | undefined>(undefined);
+  const [model, setModel] = useState<string | undefined>(noList ? "" : undefined);
   const [context, setContext] = useState("");
   const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState<Failed | undefined>(undefined);
+  const [failed, setFailed] = useState<Failed | undefined>(noList ? NO_LIST : undefined);
   const name = typedName ?? nameFor(address);
   // On another host the saved key is asked for again. Left empty there, the endpoint is tested without one.
   const moved = saved?.hasKey === true ? movedTo(saved.address, address) : undefined;
@@ -46,7 +48,7 @@ export function EndpointForm({ saved, onDone }: { saved?: AiConnection | undefin
         setBusy(false);
         if ("needsModel" in out) {
           setModel((was) => was ?? "");
-          return setFailed({ at: "noList", text: "This address doesn't list its models. Type one to test it with." });
+          return setFailed(NO_LIST);
         }
         const said = failedAt(out.failure);
         // No model was asked for: what is wrong with all of them is wrong with the address.

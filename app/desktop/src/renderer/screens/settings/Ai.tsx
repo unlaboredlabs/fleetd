@@ -310,6 +310,9 @@ function CompanyRow(props: {
   if (place?.kind === "list" && props.ready && props.connected && !props.panelOpen)
     return <SettingsListRow name={co.name} label={co.name} controls={place.ends(props.room)} open={{ onClick: place.open }} notices={props.notices} data={{ "data-company": props.company, "data-models": "", "data-line": "" }} />;
   const paged = place?.kind === "page";
+  // Not connected as yours, but the workspace has it (a machine's own sign-in, someone else's plan): its sign-in stays
+  // here, and the row opens its page for its models.
+  const opens = place?.kind === "list" && place.models && props.ready && !props.panelOpen;
   // How it is connected, with a tick once a call on it worked.
   const words =
     props.works === undefined || props.words === undefined ? (
@@ -331,8 +334,9 @@ function CompanyRow(props: {
       label={co.name}
       meta={paged ? undefined : words}
       hint={props.panelOpen ? undefined : props.hint}
-      data={{ "data-company": paged ? undefined : props.company, "data-paged": paged ? "" : undefined, "data-form-open": props.panelOpen ? "" : undefined }}
+      data={{ "data-company": paged ? undefined : props.company, "data-paged": paged ? "" : undefined, "data-models": opens ? "" : undefined, "data-form-open": props.panelOpen ? "" : undefined }}
       controls={control}
+      open={opens ? { onClick: place.open } : undefined}
       notices={props.notices}
     >
       {props.children}

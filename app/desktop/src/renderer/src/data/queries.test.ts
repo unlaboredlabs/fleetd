@@ -46,7 +46,13 @@ describe("data layer", () => {
 
   it("reads Settings › AI's models again when a pick changes, as their rows name whose picks still use them", () => {
     const { invalidate } = effectsOf({ seq: 3, at: AT, type: "ai_picks.changed", summary: "Picks", data: {} });
-    expect(invalidate).toEqual(expect.arrayContaining([{ tool: "ai_models_get" }, { tool: "ai_picks_get" }]));
+    expect(invalidate).toEqual(expect.arrayContaining([{ tool: "ai_models_get" }, { tool: "ai_picks_get" }, { tool: "ai_connections_get" }, { tool: "ai_connection_models_get" }]));
+  });
+
+  it.each(["machine.online", "machine.offline"] as const)("reads what the pickers offer again on %s, as an endpoint's models need a machine that runs them", (type) => {
+    const { invalidate, resync } = effectsOf({ seq: 3, at: AT, type, summary: "Machine", machineId: "devbox", data: {} }, { devbox: {} });
+    expect(resync).toBe(false);
+    expect(invalidate).toEqual(expect.arrayContaining([{ tool: "ai_picks_get" }, { tool: "ai_chip_catalog" }]));
   });
 
   it("reads an endpoint's pages, and every list that offers its models, anew when one changes", () => {

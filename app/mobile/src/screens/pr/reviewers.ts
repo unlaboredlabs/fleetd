@@ -1,4 +1,4 @@
-import { modelLabel, type PrGetOutput, type ReviewAmendInput, type ReviewAssignment, type ReviewSlot } from "../../desktop";
+import { modelFrom, type PrGetOutput, type ReviewAmendInput, type ReviewAssignment, type ReviewSlot } from "../../desktop";
 
 export const MAX_REVIEWERS = 32;
 
@@ -13,7 +13,7 @@ export const sameOffer = (opened: ReviewAssignment, current: ReviewAssignment): 
 
 export const reviewerName = ({ models }: ReviewAssignment, slot: Pick<ReviewSlot, "model">): string => {
   const found = models.find((model) => model.id === slot.model);
-  if (found?.connection) return modelLabel(found, models);
+  if (found?.connection) return modelFrom(found, models);
   const name = found?.name;
   return !name || models.some((model) => model.id !== slot.model && model.name === name) ? slot.model : name;
 };

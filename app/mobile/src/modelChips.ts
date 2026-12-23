@@ -1,5 +1,5 @@
 import type { AiChipModel, AiPreset, ChatChip, ModelChip } from "./desktop";
-import { modelLabel, modelWords } from "./desktop";
+import { modelLabel, modelName, modelWords } from "./desktop";
 import { textDiff } from "./mentions";
 
 export type DraftChip = ModelChip & { readonly start: number; readonly end: number };
@@ -82,7 +82,7 @@ export const choices = ({ models, presets }: Catalog, step: Step, query: string)
       const effortMatch = model.efforts.some((level) => matches(level, effort));
       if (!effortMatch && (speed || (effort && !hasSpeed(model, effort)))) continue;
       const next: Choice["next"] = effortMatch ? { kind: "effort", model, pick } : speedStep(model, pick);
-      rows.push({ group: model.connection?.name ?? "Models", label: model.name, next, query: rest.join(" ") });
+      rows.push({ group: model.connection?.name ?? "Models", label: modelName(model, models), next, query: rest.join(" ") });
     }
   } else {
     const { model, pick } = step;

@@ -18,3 +18,11 @@ it("writes whose a model is into the message only where two read the same", () =
   expect(text(models)).toEqual(["Kimi K3 from Acme"]);
   expect(text(models.slice(0, 2))).toEqual(["Kimi K3"]);
 });
+
+it("shows a model without a name by its ID's last part, and still picks and finds it by the whole ID", () => {
+  const model = "accounts/acme/models/glm-5p3";
+  const glm: AiChipModel = { model: `@a1b2c3d4/${model}`, name: model, efforts: [], speeds: [], connection: { id: "a1b2c3d4", name: "Acme", model } };
+  const rows = choices({ models: [...models, glm], presets: [] }, { kind: "model" }, "accounts/acme");
+  expect(rows.map((c) => c.label)).toEqual(["glm-5p3"]);
+  expect(rows[0]?.next).toEqual({ kind: "insert", pick: { model: glm.model }, text: "glm-5p3" });
+});

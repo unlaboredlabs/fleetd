@@ -4,6 +4,8 @@
 // admins add an endpoint at the list's plus; everyone else reads the same pages.
 import { useState, type ReactNode } from "react";
 import type { AiConnection, AiConnectionModel, AiModelsGetOutput } from "../../../../shared/contracts";
+import { connectionModelName } from "../../../../shared/connections";
+import { modelName } from "../../../../shared/modelLabel";
 import { Text } from "../../../ui";
 import { CompanyModels } from "../AiModels";
 import { errorText } from "../hub";
@@ -21,7 +23,7 @@ import { useStackScroll } from "./stackScroll";
 import e from "./endpoints.module.css";
 
 export type BuiltIn = "claude" | "google" | "openai" | "xai";
-type View = { at: "company"; company: BuiltIn } | { at: "add" } | { at: "edit"; id: string } | { at: "endpoint"; id: string } | { at: "id"; id: string; model: string } | { at: "model"; id: string; model: string; name: string };
+type View = { at: "company"; company: BuiltIn } | { at: "add" } | { at: "edit"; id: string; noList?: boolean | undefined } | { at: "endpoint"; id: string } | { at: "id"; id: string; model: string } | { at: "model"; id: string; model: string; name: string };
 
 const ORDER: readonly BuiltIn[] = ["claude", "google", "openai", "xai"];
 
@@ -76,13 +78,13 @@ export function Providers({ row, models }: { row: (company: BuiltIn) => ReactNod
     }
     const endpoint = endpoints.find((x) => x.id === v.id);
     if (endpoint === undefined) return null;
-    if (v.at === "edit") return { title: `Edit ${endpoint.name}`, screen: "settings.ai.edit", children: <EndpointForm saved={endpoint} onDone={back} /> };
-    if (v.at === "id") return { title: v.model, screen: "settings.ai.id", children: <AddModel endpoint={endpoint} id={v.model} onDone={() => swap({ at: "model", id: v.id, model: v.model, name: v.model })} /> };
+    if (v.at === "edit") return { title: `Edit ${endpoint.name}`, screen: "settings.ai.edit", children: <EndpointForm saved={endpoint} noList={v.noList} onDone={back} /> };
+    if (v.at === "id") return { title: v.model, screen: "settings.ai.id", children: <AddModel endpoint={endpoint} id={v.model} onDone={() => swap({ at: "model", id: v.id, model: v.model, name: modelName({ name: v.model, id: connectionModelName(v.id, v.model) }, endpoint.models) })} /> };
     if (v.at === "model") {
       return {
         title: v.name,
         screen: "settings.ai.model",
-        aside: canEdit ? <OneModel endpoint={endpoint} id={v.model} part={(model) => (<><ModelMenu endpoint={endpoint} model={model} onGone={back} /><ModelSwitch endpoint={endpoint} model={model} /></>)} /> : undefined,
+        aside: canEdit ? <OneModel endpoint={endpoint} id={v.model} part={(model) => (<span className={e.aside}><ModelMenu endpoint={endpoint} model={model} onGone={back} /><ModelSwitch endpoint={endpoint} model={model} /></span>)} /> : undefined,
         children: <OneModel endpoint={endpoint} id={v.model} part={(model) => <ModelPage endpoint={endpoint} model={model} canEdit={canEdit} />} />,
       };
     }
@@ -91,7 +93,7 @@ export function Providers({ row, models }: { row: (company: BuiltIn) => ReactNod
       screen: "settings.ai.endpoint",
       aside: canEdit ? <EndpointMenu endpoint={endpoint} onEdit={() => push({ at: "edit", id: endpoint.id })} onGone={() => setStack([])} /> : undefined,
       children: (
-        <EndpointPage key={endpoint.id} endpoint={endpoint} canEdit={canEdit} now={now} onModel={(model) => push({ at: "model", id: endpoint.id, model: model.id, name: model.name })} onAdd={(model) => push({ at: "id", id: endpoint.id, model })} onEdit={() => push({ at: "edit", id: endpoint.id })} />
+        <EndpointPage key={endpoint.id} endpoint={endpoint} canEdit={canEdit} now={now} onModel={(model, name) => push({ at: "model", id: endpoint.id, model: model.id, name })} onAdd={(model) => push({ at: "id", id: endpoint.id, model })} onEdit={(noList) => push({ at: "edit", id: endpoint.id, noList })} />
       ),
     };
   };
@@ -103,9 +105,10 @@ export function Providers({ row, models }: { row: (company: BuiltIn) => ReactNod
       {error === undefined ? null : <GroupNote tone="danger">{`Couldn't read the endpoints: ${errorText(error)}`}</GroupNote>}
       <SettingsList label="Providers">
         {ORDER.map((company) => {
-          const on = models?.companies.find((c) => c.company === company)?.models.filter((m) => m.enabled).length ?? 0;
+          const its = models?.companies.find((c) => c.company === company);
+          const on = its?.models.filter((m) => m.enabled).length ?? 0;
           return (
-            <ProviderPlace key={company} value={{ kind: "list", ends: (room) => <Ends room={room} models={on} />, open: () => push({ at: "company", company }) }}>
+            <ProviderPlace key={company} value={{ kind: "list", ends: (room) => <Ends room={room} models={on} />, open: () => push({ at: "company", company }), models: its?.connected === true }}>
               {row(company)}
             </ProviderPlace>
           );
