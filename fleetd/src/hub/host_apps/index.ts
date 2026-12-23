@@ -48,6 +48,7 @@ import {
   leftLine,
   missingOf,
   ON_GITHUB,
+  shutLine,
   testSaid,
   unreadLine,
 } from "./rules.ts";
@@ -176,7 +177,7 @@ export type SendOptions = { bearer?: string; body?: unknown };
 export type Answer = { status: number; body: unknown };
 
 /** What a read of the installation with the app's own key came to. */
-type InstallRead = { kind: "ok"; installation: Installation } | { kind: "gone" } | { kind: "refused"; status: 401 | 403; why: string };
+type InstallRead = { kind: "ok"; installation: Installation } | { kind: "gone" } | { kind: "refused"; status: 401 | 403; why: string; shut: boolean };
 
 export type DisconnectResult = { app?: HostApp; done: boolean; machinesHolding: string[]; said: string; uninstallUrl?: string };
 
@@ -361,8 +362,9 @@ export class HostApps {
 
   private refusedKey(host: AppHost, status: number, body: unknown): string {
     const name = hostName(host);
+    const installed = KITS[host].shut?.(status, body) ? "that the app is installed there with every permission fleetd asks for, " : "";
     const check = KITS[host].ids.keyId ? "the app ID, the Key ID, and that the public key registered there is the pair of the private key pasted here" : "the app ID, and that the public key registered there is the pair of the private key pasted here";
-    return `${name} refused the app's key (${said(status, body)}): check ${check}.`;
+    return `${name} refused the app's key (${said(status, body)}): check ${installed}${check}.`;
   }
 
   /** The installation `id` as the app's own key reads it at the host. */
@@ -371,7 +373,7 @@ export class HostApps {
     const name = hostName(row.host);
     const got = await this.asApp(row, "GET", kit.installationPath(id));
     if (got.status === 404) return { kind: "gone" };
-    if (got.status === 401 || got.status === 403) return { kind: "refused", status: got.status, why: this.refusedKey(row.host, got.status, got.body) };
+    if (got.status === 401 || got.status === 403) return { kind: "refused", status: got.status, why: this.refusedKey(row.host, got.status, got.body), shut: kit.shut?.(got.status, got.body) ?? false };
     if (got.status !== 200) return fail(`${name} didn't answer for the installation (${said(got.status, got.body)})`);
     let installation: Installation;
     try {
@@ -899,14 +901,18 @@ export class HostApps {
       this.changed(host);
       return gone();
     }
-    // A key the host no longer takes (a 401, never a 403, which can pass) reads nothing and deletes nothing, now or
+    // The host answers alike for an app uninstalled and for a key it no longer takes (`Kit.shut`). The app's own key read
+    // this installation when it was connected, so it is one of the two, and either way the workspace can do nothing more
+    // there. The usual one is that the admin has just uninstalled it, so the minute's check ends here too.
+    // Any other key the host no longer takes (a 401, never a 403, which can pass) reads nothing and deletes nothing, now or
     // later: once every token made before has ended by itself, the workspace has no access left and nothing more to
     // try, so it forgets the app. Whether the host still shows it installed, it never learnt: the answer says so, with
     // the page where an admin sees and uninstalls it. Only an admin's own disconnect gets that answer, so only it ends
     // here: the minute's check and a Test would forget the row with no one reading the line, and keep it instead.
-    if (asked && read?.kind === "refused" && read.status === 401 && this.nowMs() - started >= HOSTS[host].tokenMs) {
+    const shut = read?.kind === "refused" && read.shut;
+    if (shut || (asked && read?.kind === "refused" && read.status === 401 && this.nowMs() - started >= HOSTS[host].tokenMs)) {
       const machines = this.holding(host);
-      const out: DisconnectResult = { done: true, machinesHolding: machines, said: unreadLine(host, machines) };
+      const out: DisconnectResult = { done: true, machinesHolding: machines, said: shut ? shutLine(host, machines) : unreadLine(host, machines) };
       if (row.account !== undefined) out.uninstallUrl = kit.uninstallUrl(this.eps[host], row.account);
       this.forget(host);
       this.changed(host);

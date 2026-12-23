@@ -134,6 +134,9 @@ export const GITCAFE: Kit = {
     else if (set(r.pausedAt)) out.held = `the app is paused on ${out.account}: resume it on ${NAME}`;
     return out;
   },
+  // GitCafe answers alike for an installation uninstalled, one of another app, a Key ID it doesn't know and a signature
+  // that isn't the key's. Its own refusal has this type; another 403 (a proxy's page) says nothing of the app.
+  shut: (status, body) => status === 403 && (body as { type?: unknown } | null)?.type === "https://cafe.sh/errors/forbidden",
   mintPath: (id) => `/api/apps/installations/${encodeURIComponent(id)}/access_tokens`,
   mintRequest(assertion, grant) {
     return {
