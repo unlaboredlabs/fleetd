@@ -190,6 +190,34 @@
           "provider": "composio"
         }
       }
+    },
+    {
+      "kind": "command_approval",
+      "requestId": "Q90",
+      "machineId": "devbox",
+      "state": "open",
+      "permission": {
+        "threadId": "t-inbox",
+        "requestId": "perm-90",
+        "toolName": "mcp__google__calendar_update_event",
+        "summary": "A call through the Google connection",
+        "preview": {
+          "server": "google",
+          "tool": "calendar_update_event",
+          "action": "send",
+          "title": "Use calendar_update_event on google",
+          "input": "{\n  \"event_id\": \"7f3a9e\",\n  \"title\": \"Lunch with Ana and the team\"\n}",
+          "about": {
+            "title": "Lunch with Ana",
+            "guests": [
+              "ana@example.com",
+              "bo@example.com",
+              "cy@example.com"
+            ]
+          },
+          "provider": "composio"
+        }
+      }
     }
   ]
 }

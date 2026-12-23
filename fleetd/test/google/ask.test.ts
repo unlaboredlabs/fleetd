@@ -117,7 +117,7 @@ test("a changed event's card shows all that changes, and nothing that doesn't", 
       expect(field(card, "Guests")).toEqual((sent.attendees as string[] | undefined) ?? []);
       const list = sent.attendees as string[] | undefined;
       expect(card.fields.find((x) => x.label === "Guests")?.note).toBe(
-        list === undefined ? "Not changed. Google tells whoever is invited." : list.length === 0 ? "Everyone is taken off" : "Anyone else is taken off",
+        list === undefined ? "Not changed. Couldn't look up who is invited. Google tells them all." : list.length === 0 ? "Everyone is taken off" : "Anyone else is taken off",
       );
       expect(card.fields.some((x) => x.label === "Notes")).toBe(sent.description !== undefined);
       expect(card.text?.value ?? "").toBe(((sent.description as string | undefined) ?? "").replace(/\r\n/g, "\n"));

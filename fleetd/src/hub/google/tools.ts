@@ -532,11 +532,16 @@ const ABOUT: Record<string, { slug: string; map: (args: Args) => Args; shape: (d
   },
   calendar_update_event: {
     slug: "GOOGLESUPER_EVENTS_GET",
-    map: (a) => ({ calendar_id: a.calendar ?? "primary", event_id: a.event_id, max_attendees: 1 }),
+    map: (a) => ({ calendar_id: a.calendar ?? "primary", event_id: a.event_id }),
     shape: (d) => {
       const e = Object.keys(obj(d.response_data)).length > 0 ? obj(d.response_data) : d;
       const title = str(e.summary);
-      return title === undefined && str(e.id) === undefined ? undefined : { title: said(title ?? "") };
+      if (title === undefined && str(e.id) === undefined) return undefined;
+      // Google leaves the list out when there is no guest, and cuts it to one for who may not see the others.
+      const all = Array.isArray(e.attendees) ? e.attendees : [];
+      const guests = all.flatMap((g) => str(obj(g).email) ?? []).slice(0, GUESTS_MAX).map(said);
+      const more = guests.length < all.length || e.attendeesOmitted === true || (e.guestsCanSeeOtherGuests === false && obj(e.organizer).self !== true);
+      return { title: said(title ?? ""), ...(more && guests.length === 0 ? {} : { guests }), ...(more ? { moreGuests: true } : {}) };
     },
   },
   drive_share: {
@@ -549,6 +554,8 @@ const ABOUT: Record<string, { slug: string; map: (args: Args) => Args; shape: (d
     },
   },
 };
+/** At most what the contract takes of an event's guests. */
+const GUESTS_MAX = 200;
 /** At most what the contract takes of a name, whole characters. */
 const said = (text: string) => (text.length <= 500 ? text : `${Array.from(text.slice(0, 499)).slice(0, -1).join("")}…`);
 

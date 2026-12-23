@@ -249,12 +249,25 @@ test("what a card names is looked up: the mail a reply answers, a changed event 
   expect((await about("drive_share", share, {})).about).toBeUndefined();
 
   const change = { event_id: "e1", title: "Late lunch" };
-  const sent = { tool_slug: "GOOGLESUPER_EVENTS_GET", arguments: { calendar_id: "primary", event_id: "e1", max_attendees: 1 } };
-  for (const data of [{ id: "e1", summary: "Lunch" }, { response_data: { id: "e1", summary: "Lunch" } }]) expect(await about("calendar_update_event", change, data)).toEqual({ about: { title: "Lunch" }, sent });
+  const sent = { tool_slug: "GOOGLESUPER_EVENTS_GET", arguments: { calendar_id: "primary", event_id: "e1" } };
+  for (const data of [{ id: "e1", summary: "Lunch" }, { response_data: { id: "e1", summary: "Lunch" } }]) expect(await about("calendar_update_event", change, data)).toEqual({ about: { title: "Lunch", guests: [] }, sent });
   expect((await about("calendar_update_event", { ...change, calendar: "team@example.com" }, {})).sent).toMatchObject({ arguments: { calendar_id: "team@example.com" } });
   // An event with no title has none; an answer without an event says nothing.
-  expect((await about("calendar_update_event", change, { id: "e1" })).about).toEqual({ title: "" });
+  expect((await about("calendar_update_event", change, { id: "e1" })).about).toEqual({ title: "", guests: [] });
   expect((await about("calendar_update_event", change, {})).about).toBeUndefined();
+
+  // Its guests, whom Google tells of the change: all of them, or marked when some are missing.
+  const invited = async (event: object) => (await about("calendar_update_event", change, { id: "e1", summary: "Lunch", ...event })).about;
+  const attendees = [{ email: "ana@example.com", responseStatus: "accepted" }, { email: "bo@example.com" }];
+  const guests = ["ana@example.com", "bo@example.com"];
+  expect(await invited({ attendees })).toEqual({ title: "Lunch", guests });
+  expect(await invited({ attendees, guestsCanSeeOtherGuests: false, organizer: { self: true } })).toEqual({ title: "Lunch", guests });
+  for (const some of [{ attendees, attendeesOmitted: true }, { attendees: [...attendees, { displayName: "Cy" }] }, { attendees, guestsCanSeeOtherGuests: false }]) {
+    expect(await invited(some)).toEqual({ title: "Lunch", guests, moreGuests: true });
+  }
+  expect(await invited({ attendeesOmitted: true })).toEqual({ title: "Lunch", moreGuests: true });
+  const crowd = await invited({ attendees: Array.from({ length: 201 }, (_, i) => ({ email: `g${String(i)}@example.com` })) });
+  expect([crowd?.guests?.length, crowd?.moreGuests]).toEqual([200, true]);
 
   // A call that names all itself, or that wouldn't run: nothing is asked.
   for (const [tool, args] of [["gmail_send", { to: ["a@example.com"], subject: "S", body: "B" }], ["gmail_reply", { to: ["a@example.com"] }]] as const) {

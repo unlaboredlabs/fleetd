@@ -505,6 +505,9 @@ describe("a call through Google", () => {
     ]);
     await render("Q89");
     expect(rows()).toContain("Event: Couldn't look up which event");
+    expect(rows()).toContain("Guests: Not changed. Couldn't look up who is invited. Google tells them all.");
+    await render("Q90");
+    expect(rows()).toContain("Guests: ana@example.com, bo@example.com, cy@example.comNot changed. Google tells them.");
   });
 });
 

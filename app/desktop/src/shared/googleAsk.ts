@@ -82,6 +82,13 @@ const moment = (text: string, last: boolean): string => {
   return a.time === undefined ? (at(text, last ? 1 : 0)?.day ?? text) : `${a.day}, ${a.time}`;
 };
 
+/** Whom Google tells of a change that leaves an event's guests as they are. */
+const told = (about: ToolPreview["about"]): string => {
+  if (about?.guests === undefined) return "Couldn't look up who is invited. Google tells them all.";
+  if (about.moreGuests === true) return "Google tells them, and others it doesn't name.";
+  return about.guests.length === 0 ? "Google lists none." : "Google tells them.";
+};
+
 /** Undefined for any other card, and for one that can't be read whole, which shows as any connection's does. */
 export const googleAsk = (p: ToolPreview): GoogleAsk | undefined => {
   const args = p.provider !== undefined && Object.hasOwn(ARGS, p.tool) ? ARGS[p.tool] : undefined;
@@ -156,7 +163,7 @@ export const googleAsk = (p: ToolPreview): GoogleAsk | undefined => {
           about === undefined ? { label: "Event", values: [], note: "Couldn't look up which event" } : { label: "Event", values: [about.title === "" ? "(no title)" : about.title] },
           ...changes,
           guests === undefined
-            ? { label: "Guests", values: [], note: "Not changed. Google tells whoever is invited." }
+            ? { label: "Guests", values: about?.guests ?? [], note: `Not changed. ${told(about)}` }
             : { label: "Guests", values: guests as string[], note: (guests as string[]).length === 0 ? "Everyone is taken off" : "Anyone else is taken off" },
           ...(input.description === undefined ? [] : [{ label: "Notes", values: [], note: text("description") === "" ? "Removed" : "Replaced with this:" }]),
           ...one("Calendar", "calendar"),

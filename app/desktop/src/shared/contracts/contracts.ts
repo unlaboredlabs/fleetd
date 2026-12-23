@@ -12090,6 +12090,10 @@ export type ToolAbout = {
   folder?: boolean;
   /** Who wrote the mail a reply answers. */
   from?: string;
+  /** An event's guests as it stands, by address; empty when it lists none. Absent: the answer doesn't say who they are. */
+  guests?: string[];
+  /** The event has guests beside `guests`. */
+  moreGuests?: boolean;
   /** The thread's subject or the event's title, empty when it has none, or the file's name. */
   title: string;
 };

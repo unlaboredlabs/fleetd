@@ -44,7 +44,7 @@ describe("what a call through Google sends", () => {
 
   it("a changed event: which one, what changes, and what becomes of its guests", () => {
     const change = (more: object, about?: ToolPreview["about"]) => ask("calendar_update_event", { event_id: "e1", ...more }, about === undefined ? {} : { about });
-    const GUESTS = { label: "Guests", values: [], note: "Not changed. Google tells whoever is invited." };
+    const GUESTS = { label: "Guests", values: [], note: "Not changed. Couldn't look up who is invited. Google tells them all." };
     expect(change({ title: "Late lunch", start: "2026-02-03T13:00", end: "2026-02-03T14:00", timezone: "Europe/London", guests: ["ana@example.com"], location: "Soho", description: "Bring\nnotes" }, { title: "Lunch" })).toEqual({
       wants: "change a calendar event",
       app: "Calendar",
@@ -59,6 +59,14 @@ describe("what a call through Google sends", () => {
       text: { label: "New notes", value: "Bring\nnotes" },
     });
     expect(change({ title: "Late lunch" })?.fields).toEqual([{ label: "Event", values: [], note: "Couldn't look up which event" }, { label: "New title", values: ["Late lunch"] }, GUESTS]);
+    // Guests that stay are told too: by address, and in words when not all of them could be looked up.
+    const stay = (about: ToolPreview["about"]) => change({ title: "Late lunch" }, about)?.fields.at(-1);
+    const two = ["ana@example.com", "bo@example.com"];
+    expect(stay({ title: "Lunch", guests: two })).toEqual({ label: "Guests", values: two, note: "Not changed. Google tells them." });
+    expect(stay({ title: "Lunch", guests: two, moreGuests: true })).toEqual({ label: "Guests", values: two, note: "Not changed. Google tells them, and others it doesn't name." });
+    expect(stay({ title: "Lunch", guests: [] })).toEqual({ label: "Guests", values: [], note: "Not changed. Google lists none." });
+    expect(stay({ title: "Lunch", moreGuests: true })).toEqual(GUESTS);
+    expect(change({ guests: ["cy@example.com"] }, { title: "Lunch", guests: two })?.fields[1]).toEqual({ label: "Guests", values: ["cy@example.com"], note: "Anyone else is taken off" });
     expect(change({ guests: [] }, { title: "" })?.fields).toEqual([{ label: "Event", values: ["(no title)"] }, { label: "Guests", values: [], note: "Everyone is taken off" }]);
     // One end alone, whole days as Google takes them, a time zone alone, and texts taken off.
     const second = (more: object) => change(more, { title: "Lunch" })?.fields[1];

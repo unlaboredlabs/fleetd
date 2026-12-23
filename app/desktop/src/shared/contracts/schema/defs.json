@@ -6410,6 +6410,19 @@
           "maxLength": 500,
           "type": "string"
         },
+        "guests": {
+          "description": "An event's guests as it stands, by address; empty when it lists none. Absent: the answer doesn't say who they are.",
+          "items": {
+            "maxLength": 500,
+            "type": "string"
+          },
+          "maxItems": 200,
+          "type": "array"
+        },
+        "moreGuests": {
+          "description": "The event has guests beside `guests`.",
+          "type": "boolean"
+        },
         "title": {
           "description": "The thread's subject or the event's title, empty when it has none, or the file's name.",
           "maxLength": 500,
