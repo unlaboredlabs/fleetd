@@ -94,6 +94,8 @@ export interface ModelStep {
   readonly google: CompanyStep;
   readonly openai: CompanyStep;
   readonly xai: CompanyStep;
+  /** An added endpoint with a model the pickers offer, by its name: agents run on it with none of the companies. */
+  readonly endpoint?: string;
   /** Opened again with Change after it ticked: it ticks again with Continue. */
   readonly open?: true;
   /** On the cloud before paying: a plan's sign-in has nowhere to run yet, so it comes after Start's checkout. */
@@ -109,13 +111,16 @@ export const pickedStep = (m: ModelStep): CompanyStep => m[m.picked];
 export const connectedProvider = (m: ModelStep): ModelProvider | undefined =>
   m[m.picked].at === "done" ? m.picked : (["claude", "google", "openai", "xai"] as const).find((p) => m[p].at === "done");
 
-/** Whether the step ticked: the picked company reaches the agents (and the step wasn't opened again). */
-export const modelDone = (m: ModelStep): boolean => m.open !== true && pickedStep(m).at === "done";
+/** Whether the agents have a model: the picked company reaches them, or an added endpoint does. */
+export const modelReady = (m: ModelStep): boolean => pickedStep(m).at === "done" || m.endpoint !== undefined;
 
-/** What the step ended on: "Claude · Your plan", "Google Antigravity · Workspace key". */
+/** Whether the step ticked: the agents have a model (and the step wasn't opened again). */
+export const modelDone = (m: ModelStep): boolean => m.open !== true && modelReady(m);
+
+/** What the step ended on: "Claude · Your plan", "Google Antigravity · Workspace key", else the added endpoint's name. */
 export const modelWhat = (m: ModelStep): string => {
   const step = pickedStep(m);
-  return step.at === "done" ? `${PROVIDER_NAMES[m.picked]} · ${step.what}` : PROVIDER_NAMES[m.picked];
+  return step.at === "done" ? `${PROVIDER_NAMES[m.picked]} · ${step.what}` : (m.endpoint ?? PROVIDER_NAMES[m.picked]);
 };
 
 /**

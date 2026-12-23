@@ -283,3 +283,13 @@ test("the guard: what an address may be, and only paths under it", () => {
 test("a machine without the key holds none", () => {
   expect(connectionKey(mkdtempSync(join(tmpdir(), "connections-")), "k3f9x2ab")).toBeUndefined();
 });
+
+test.each([500, 503])("every path answers HTTP %d: an outage, not a wrong address, unless it says more itself", async (status) => {
+  const test = (body: unknown, other: Said = [status, body]) =>
+    probeConnection(twoModels((name) => (name === "messages" ? other : [status, body])), { address: "https://models.example.com/v1", key: KEY });
+  const down = { failure: { at: "address" as const, why: "answer" as const, text: `models.example.com answers with an error of its own (HTTP ${status}). Try again later` } };
+  for (const body of ["", "<h1>Down for maintenance</h1>", { status }]) expect(await test(body)).toEqual(down);
+  expect(await test({ error: { message: "Overloaded" } })).toEqual({ failure: { at: "address", why: "answer", text: "models.example.com answered: Overloaded" } });
+  // One path that isn't down says nothing of the kind.
+  expect(await test("", [404, ""])).toMatchObject({ failure: { text: "models.example.com answers, but not as a model endpoint. Most addresses end in /v1" } });
+});

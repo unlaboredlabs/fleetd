@@ -20,6 +20,7 @@ import { useHubRole } from "../admin/role";
 import { useBilling } from "../admin/billingQuery";
 import { openAddProject, startBot, type AddUi } from "../projects/store";
 import { errorText, useHubCall, useRefetch } from "../settings/hub";
+import { runnableEndpoint } from "../../../shared/connections";
 import { RUNNER_ID } from "../../../shared/providers";
 import { navigate } from "../shell/navigation";
 import { toHash } from "../shell/routes";
@@ -31,7 +32,7 @@ import {
   dollars,
   companyStepOf,
   modelDone,
-  pickedStep,
+  modelReady,
   lineWithIdentity,
   projectLine,
   pushedWords,
@@ -330,14 +331,17 @@ export function useStart(
   const profilesNow = useToolQuery("profiles_list", noInput, { enabled: admin && live });
   const provider =
     kept.model ?? defaultProvider({ claude: claude.at === "done", google: googleStep.at === "done", openai: openaiStep.at === "done", xai: xaiStep.at === "done" }, runsOnOf(profilesNow.data?.profiles));
-  const steps = { claude, google: googleStep, openai: openaiStep, xai: xaiStep };
+  // An added endpoint with a model the pickers offer needs none of them.
+  const catalog = useToolQuery("ai_chip_catalog", noInput, { enabled: admin && live });
+  const endpoint = runnableEndpoint(catalog.data);
+  const steps = { claude, google: googleStep, openai: openaiStep, xai: xaiStep, ...(endpoint === undefined ? {} : { endpoint }) };
   const model: ModelStep = {
     picked: provider,
     ...steps,
     ...(kept.modelOpen === true ? { open: true as const } : {}),
     ...(laterOk ? { laterOk: true as const } : {}),
     // Left until the checkout; or, the person's own computer picked since, until it links (the sign-in runs there).
-    ...(kept.modelLater === true && pickedStep({ picked: provider, ...steps }).at !== "done"
+    ...(kept.modelLater === true && !modelReady({ picked: provider, ...steps })
       ? laterOk
         ? { later: "checkout" as const }
         : !self && own && listed.length === 0
@@ -482,10 +486,10 @@ export function useStart(
 
   // ── The view ───────────────────────────────────────────────────────────────────────────────────────────────────
   // A teammate, or an owner whose workspace has a bot already and runs it: the workspace's bots.
-  const teammate = !admin || (bots.length > 0 && runReady(run) && pickedStep(model).at === "done");
+  const teammate = !admin || (bots.length > 0 && runReady(run) && modelReady(model));
   const known = self
-    ? live && !role.pending && (!admin || (told(accounts) && told(google) && told(openaiKeys) && told(xaiKeys)))
-    : cloudTeam && live && !role.pending && told(github) && (!admin || (settled && told(accounts) && told(google) && told(openaiKeys) && told(xaiKeys)));
+    ? live && !role.pending && (!admin || (told(accounts) && told(google) && told(openaiKeys) && told(xaiKeys) && told(catalog)))
+    : cloudTeam && live && !role.pending && told(github) && (!admin || (settled && told(accounts) && told(google) && told(openaiKeys) && told(xaiKeys) && told(catalog)));
   const view: StartView | null = !known
     ? null
     : teammate
@@ -554,7 +558,7 @@ export function useStart(
         (e: unknown) => mounted.current && setHere({ error: errorText(e) }),
       );
     },
-    onModelUse: (provider) => writeKept(hub.id, { model: provider, modelOpen: null, modelLater: null }),
+    onModelUse: (provider) => writeKept(hub.id, { model: provider ?? null, modelOpen: null, modelLater: null }),
     onModelChange: () => writeKept(hub.id, { modelOpen: true, modelLater: null }),
     onModelLater: (provider) => writeKept(hub.id, { model: provider, modelLater: true, modelOpen: null }),
     onGithub: () => goGithub(false),
