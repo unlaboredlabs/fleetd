@@ -458,6 +458,7 @@ linux.EXPORT = root = Path(sys.argv[1])
 linux.mount('-t', 'tmpfs', 'tmpfs', root)
 for name in ('live', 'done'):
     (root / name).mkdir()
+(root / 'secrets').touch()
 store = linux.export_store('session', os.getuid(), os.getgid())
 (store / 'home/log').write_text('kept')
 held = (store / 'home/held').open('w')
@@ -484,34 +485,56 @@ assert b'held' not in seen, seen
         self.assertEqual(result.returncode, 0, result.stderr)
 
     @unittest.skipUnless(shutil.which('unshare'), 'needs Linux namespace tools')
-    def test_a_full_export_folder_never_costs_the_trial_a_session(self):
-        program = '''import itertools, os, sys
+    def test_a_slow_full_or_broken_export_never_costs_the_trial_a_session(self):
+        program = '''import itertools, os, socket, sys
 from pathlib import Path
 import bench_native as native, bench_native_linux as linux
-# From room for little more than one session, to room for all of them.
-for inodes in range(12, 21):
-    root = Path(sys.argv[1])
-    linux.mount('-t', 'tmpfs', '-o', f'nr_inodes={inodes}', 'tmpfs', root)
+root = Path(sys.argv[1])
+# What the trial needs of /run for one session and its broker, and nothing to spare.
+linux.mount('-t', 'tmpfs', '-o', 'nr_inodes=13', 'tmpfs', root)
+runtime, export = root / 'fleetd-bench', root / 'fleetd-export'
+runtime.mkdir()
+export.mkdir()
+(runtime / 'gate.sock').touch()
+linux.EXPORT = export
+full = range(4, 40)
+for drain, inodes in [(True, 13), (False, None), *((False, inodes) for inodes in full), (None, 13), (None, 100)]:
+    if inodes:
+        linux.mount('-t', 'tmpfs', '-o', f'nr_inodes={inodes}', 'tmpfs', export)
+    live, done, secrets = export / 'live', export / 'done', export / 'secrets'
     trial = native.Trial.__new__(native.Trial)
-    trial.runtime, trial.stores, trial.made = root / 'trial', {}, itertools.count(1)
-    trial.runtime.mkdir()
-    linux.EXPORT = export = root / 'export'
-    for name in ('live', 'done'):
-        (export / name).mkdir(parents=True)
-    (export / 'secrets').touch()
-    for _ in range(4):
+    trial.runtime, trial.stores, trial.made = runtime, {}, itertools.count(1)
+    if inodes:
+        live.mkdir()
+        if drain is not None:
+            done.mkdir()
+        secrets.touch()
+    taken = 0
+    for _ in range(10):
         store = trial.store('one', 0, False)
         assert os.path.ismount(store / 'home') and os.path.ismount(store / 'tmp')
+        broker = runtime / 'dispatch.sock'
+        with socket.socket(socket.AF_UNIX) as server:
+            server.bind(str(broker))
+            broker.unlink()
         trial.release('one')
-    left = [store for name in ('live', 'done') for store in (export / name).iterdir()]
-    whole = len(left) == 4 and all(os.path.ismount(store / 'home') for store in left)
-    said = not (export / 'secrets').exists() or any(not (store / 'home').exists() for store in left)
-    assert whole or said, (inodes, left)
-    linux.subprocess.run(['umount', '--lazy', root], check=True)
+        if drain:
+            for left in done.iterdir():
+                linux.drop_store(left)
+                taken += 1
+    if not inodes:
+        assert not list(export.iterdir())
+        continue
+    left = [store for folder in (live, done) if folder.exists() for store in folder.iterdir()]
+    whole = taken + sum(os.path.ismount(store / 'home') for store in left)
+    missing = not secrets.exists() or any(not (store / 'home').exists() for store in left)
+    assert missing == (whole < 10), (drain, inodes, whole, left)
+    assert whole == 10 if drain or inodes == 39 else whole < 10 or inodes > 30, (drain, inodes, whole)
+    linux.subprocess.run(['umount', '--lazy', export], check=True)
 '''
         with tempfile.TemporaryDirectory() as folder:
             result = subprocess.run(['unshare', '--user', '--map-root-user', '--mount', sys.executable, '-B', '-c', program, folder],
-                                    cwd=Path(__file__).parent, capture_output=True, text=True, timeout=30)
+                                    cwd=Path(__file__).parent, capture_output=True, text=True, timeout=60)
         if result.stderr.startswith('unshare:') and 'Operation not permitted' in result.stderr:
             self.skipTest('user namespaces disabled')
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -602,7 +625,8 @@ class Closure(unittest.TestCase):
         self.addCleanup(os.close, self.parent.fd)
         self.parent.fenced = False
         self.enterContext(patch('bench_native_linux.trusted'))
-        self.made = self.enterContext(patch('bench_native_linux.session_store'))
+        self.made = self.enterContext(patch('bench_native.session_store'))
+        self.enterContext(patch('bench_native_linux.session_store', self.made))
         self.dropped = self.enterContext(patch('bench_native_linux.drop_store'))
         self.enterContext(patch('bench_native.pwd.getpwnam', side_effect=lambda name: Mock(pw_uid=len(name))))
 
@@ -860,8 +884,10 @@ class Closure(unittest.TestCase):
         self.made.side_effect = lambda store, *_: store.mkdir()
         export = self.parent.path / 'export'
         self.enterContext(patch('bench_native_linux.EXPORT', export))
+        self.enterContext(patch.object(Path, 'is_mount', return_value=True))
         for name in ('live', 'done'):
             (export / name).mkdir(parents=True)
+        (export / 'secrets').touch()
         first = trial.store('one', 5001, kept=False)
         self.assertEqual(first, export / 'live/session-1.one')
         self.assertEqual(trial.store('one', 5001, kept=True), first)
@@ -876,6 +902,7 @@ class Closure(unittest.TestCase):
         trial.runtime = self.parent.path
         export = self.parent.path / 'export'
         self.enterContext(patch('bench_native_linux.EXPORT', export))
+        self.enterContext(patch.object(Path, 'is_mount', return_value=True))
         (export / 'live').mkdir(parents=True)
         (export / 'secrets').touch()
 
@@ -889,6 +916,11 @@ class Closure(unittest.TestCase):
         self.assertFalse((export / 'secrets').exists())
         trial.release('one')
         self.dropped.assert_called_once_with(own)
+        # Nothing it leaves counts any more, so it gets no more stores.
+        own.rmdir()
+        self.assertEqual(trial.store('one', 5001, kept=False), own)
+        trial.release('one')
+        (export / 'secrets').touch()
         # Made, but with nowhere to go once finished: its empty folder says so.
         self.made.side_effect = lambda store, *_: [(store / name).mkdir(parents=True) for name in ('home', 'tmp')]
         store = trial.store('one', 5001, kept=False)

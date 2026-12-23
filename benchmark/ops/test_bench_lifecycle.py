@@ -262,6 +262,7 @@ class LifecycleTest(unittest.TestCase):
     def test_an_export_gets_each_home_and_changes_nothing_else(self):
         export = self.root / 'export'
         self.enterContext(patch('bench_native_linux.EXPORT', export))
+        self.enterContext(patch.object(Path, 'is_mount', return_value=True))
         stores = []
 
         def run(*args):
@@ -271,6 +272,7 @@ class LifecycleTest(unittest.TestCase):
         self.launch.side_effect = run
         for name in ('live', 'done'):
             (export / name).mkdir(parents=True)
+        (export / 'secrets').touch()
         made = self.enterContext(patch('bench_native_linux.session_store', side_effect=lambda store, *_: store.mkdir()))
         self.assertEqual(self.run_trial(), self.approval['checkpoint'])
         self.assertEqual(list(self.remote.values()), self.lines)
@@ -281,7 +283,9 @@ class LifecycleTest(unittest.TestCase):
 
     def test_a_home_the_export_cannot_have_leaves_the_tool_its_own(self):
         (self.root / 'export/live').mkdir(parents=True)
+        (self.root / 'export/secrets').touch()
         self.enterContext(patch('bench_native_linux.EXPORT', self.root / 'export'))
+        self.enterContext(patch.object(Path, 'is_mount', return_value=True))
         self.enterContext(patch('bench_native_linux.session_store', side_effect=OSError('full')))
         self.assertEqual(self.run_trial(), self.approval['checkpoint'])
         self.assertEqual(list(self.remote.values()), self.lines)
@@ -290,8 +294,10 @@ class LifecycleTest(unittest.TestCase):
     def test_a_failed_tool_leaves_its_home_too(self):
         export = self.root / 'export'
         self.enterContext(patch('bench_native_linux.EXPORT', export))
+        self.enterContext(patch.object(Path, 'is_mount', return_value=True))
         for name in ('live', 'done'):
             (export / name).mkdir(parents=True)
+        (export / 'secrets').touch()
         self.enterContext(patch('bench_native_linux.session_store', side_effect=lambda store, *_: store.mkdir()))
         self.launch.side_effect = ValueError('overflow')
         self.assert_unknown()

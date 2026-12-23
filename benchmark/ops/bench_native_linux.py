@@ -226,8 +226,9 @@ def clear_store(store):
 
 def export_store(name, uid, gid):
     """A session's store where the export finds it, in a job that exports its tool's files. None in any other job, and
-    when it can't be made: the session has its own then, as ever."""
-    if not (EXPORT / 'live').is_dir():
+    when it can't be made: the session has its own then, as ever. The folder is a mount of its own, so that what fills
+    it takes no room from the trial."""
+    if not (EXPORT.is_mount() and (EXPORT / 'secrets').exists()):
         return None
     store = EXPORT / 'live' / name
     try:
@@ -238,22 +239,6 @@ def export_store(name, uid, gid):
         if not store.is_dir():
             export_nothing()
         return None
-
-
-def own_store(store, uid, gid):
-    """A session's store the export doesn't get. Finished sessions still waiting for the export go when there's no room."""
-    try:
-        session_store(store, uid, gid)
-    except FAILED:
-        waiting = list((EXPORT / 'done').glob('*'))
-        if not waiting:
-            raise
-        for left in waiting:
-            clear_store(left)
-        clear_store(store)
-        with suppress(FileNotFoundError):
-            store.rmdir()
-        session_store(store, uid, gid)
 
 
 def leave_store(store):

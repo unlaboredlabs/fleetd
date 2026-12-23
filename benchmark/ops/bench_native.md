@@ -210,9 +210,11 @@ carry the same start (`startTicks`) and end (`goneMs`).
 
 ## Files left to an export (opt-in)
 
-A caller that exports the tools' files creates root-only `/run/fleetd-export` before
-the job, holding the folders `live/` and `done/` and an empty file `secrets`. Without
-that folder nothing here changes. With it, native and lifecycle alike:
+A caller that exports the tools' files mounts a root-only tmpfs at `/run/fleetd-export`
+before the job, holding the folders `live/` and `done/` and an empty file `secrets`. The
+mount has its own small size and inode limit, so a full export takes no room from the
+trial's stores and sockets in `/run`. Without that mount, or once `secrets` is gone,
+nothing here changes. With it, native and lifecycle alike:
 
 * Each session's home and `/tmp` are the tmpfs mounts `home` and `tmp` of
   `live/session-<n>.<name>`, `<n>` counting up from 1 and `<name>` the generation
@@ -223,9 +225,8 @@ that folder nothing here changes. With it, native and lifecycle alike:
   charged to the trial's memory, so a caller that falls behind drops the store
   uncopied. What is still in `live/` at the end belongs to a session that never ended.
 * A store that can't be made or moved never fails the trial: the session gets one of
-  its own, and an empty folder in `live/` says its files are missing. When not even
-  the trial's own store has room, those waiting in `done/` are emptied for it. When
-  no folder can be made to say so, `secrets` is removed.
+  its own, and an empty folder in `live/` says its files are missing. When no folder
+  can be made to say so, `secrets` is removed.
 * The per-dispatch relay token is appended to `secrets` before it is used, one per
   line. If it can't be, `secrets` is removed, and the caller must then export nothing.
 
