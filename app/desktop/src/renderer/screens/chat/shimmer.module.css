@@ -1,0 +1,75 @@
+/* The light through the working row's words (Shimmer.tsx). */
+.shimmer {
+  position: relative;
+  display: block;
+  min-width: 0;
+}
+.words {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text);
+}
+/* The words' own box, which nothing of the veil shows past. */
+.glass {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  container-type: inline-size;
+  pointer-events: none;
+  transition: opacity var(--dur-quick) var(--ease-snap);
+}
+/* The page's colour, thin enough that --text under it reads as --quiet does, with a light every --apart along it. It
+   reaches one light further back than the words; at rest the nearest waits just before the first letter. The stops are
+   a bell curve, broad at the top (two or three letters in full voice): no letter shows where the light begins or ends.
+   On a layer of its own at rest too, so a pass has nothing to paint. */
+.veil {
+  --thick: 35.5%;
+  --v0: color-mix(in srgb, var(--bg) var(--thick), transparent);
+  --v1: color-mix(in srgb, var(--bg) calc(0.96 * var(--thick)), transparent);
+  --v2: color-mix(in srgb, var(--bg) calc(0.77 * var(--thick)), transparent);
+  --v3: color-mix(in srgb, var(--bg) calc(0.4 * var(--thick)), transparent);
+  --v4: color-mix(in srgb, var(--bg) calc(0.1 * var(--thick)), transparent);
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(-1 * var(--beam) - var(--apart));
+  width: calc(100cqw + var(--beam) + var(--apart));
+  will-change: transform;
+  background: repeating-linear-gradient(
+    to right,
+    var(--v0) 0,
+    var(--v1) calc(0.12 * var(--beam)),
+    var(--v2) calc(0.235 * var(--beam)),
+    var(--v3) calc(0.35 * var(--beam)),
+    var(--v4) calc(0.445 * var(--beam)),
+    transparent calc(0.5 * var(--beam)),
+    var(--v4) calc(0.555 * var(--beam)),
+    var(--v3) calc(0.65 * var(--beam)),
+    var(--v2) calc(0.765 * var(--beam)),
+    var(--v1) calc(0.88 * var(--beam)),
+    var(--v0) var(--beam),
+    var(--v0) var(--apart)
+  );
+}
+/* Under the pointer, or with its steps open, the whole line is in full voice (wake.module.css). */
+button:is(:hover, [data-state="open"]) .glass {
+  opacity: 0;
+}
+/* Still words with reduced motion; under a modal, as any frame drawn there redraws its blur (ui/lib/covered.ts); and
+   where Chromium composites without a GPU, as each step of the light would draw the window again on the CPU. */
+@media (prefers-reduced-motion: reduce) {
+  .words {
+    color: inherit;
+  }
+  .glass {
+    display: none;
+  }
+}
+:is([inert], :root[data-compositing="software"]) .words {
+  color: inherit;
+}
+:is([inert], :root[data-compositing="software"]) .glass {
+  display: none;
+}
