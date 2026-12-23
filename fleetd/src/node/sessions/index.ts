@@ -968,6 +968,13 @@ export class SessionService {
     return peerSession(pid, roots);
   }
 
+  /** The tools a session's launch keeps it to (a review's screen check's four), from its own record: undefined for a
+   * session kept to nothing. What the node's socket offers and answers it by (lead/channel.ts `keptOut`). */
+  only(sessionId: string): readonly string[] | undefined {
+    const local = this.store.session(sessionId)?.local;
+    return local?.allowedOnly ? (local.allowedTools ?? []) : undefined;
+  }
+
   /** The masker for a session's calls: its project's secrets and its order's. */
   maskFor(sessionId: string): Masker {
     return new Masker(this.secretsFor(sessionId));
@@ -3170,7 +3177,9 @@ exec /bin/sh "$@"
     // Every project's lead keeps its browser's sign-ins between sessions, on the profile its project keeps (D221, D310).
     if (role === "lead" || role === "assistant") this.screens?.launched(id, role, row.summary.projectId);
     const allowed = [...(row.local.allowedTools ?? [])];
-    for (const t of claude.roleAllowed(role, row.summary.runtimeMode)) if (!allowed.includes(t)) allowed.push(t);
+    // A session kept to its list takes none of its role's: a nightly memory refresh is a lead's, in manual mode, and a
+    // lead's own (Read, Edit, Write, all of fleetd's tools) would run for it unasked.
+    if (!row.local.allowedOnly) for (const t of claude.roleAllowed(role, row.summary.runtimeMode)) if (!allowed.includes(t)) allowed.push(t);
     return {
       sessionId: id,
       resume,

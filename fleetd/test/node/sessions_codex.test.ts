@@ -3,6 +3,7 @@
 import { afterAll, expect, spyOn, test } from "bun:test";
 import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { LeadRelay, leadSocketPath, serveLeadSocket } from "../../src/node/lead/index.ts";
 import * as installation from "../../src/node/runner/codex_install.ts";
 import { attachedImages } from "../../src/node/runner/host/attached_images.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
@@ -68,6 +69,10 @@ test.skipIf(!real)("Astra lead and worker: real fleetd MCP Monitor wake, image, 
     fleetd: [process.execPath, join(import.meta.dir, "../../src/main.ts")],
   });
   const { ok } = hubCalls(() => service);
+  // The node's socket, as a node serves it: an agent's fleetd server asks it what the session may use before it arms a Monitor.
+  const stopSocket = await serveLeadSocket(leadSocketPath(node), {
+    relay: new LeadRelay(), identify: (pid) => service.peerSession(pid), maskFor: (session) => service.maskFor(session), only: (session) => service.only(session),
+  });
   const sessionId = "devbox-worker";
   const dir = join(node, "sessions", sessionId);
   const state = join(dir, "codex-thread");
@@ -146,6 +151,7 @@ test.skipIf(!real)("Astra lead and worker: real fleetd MCP Monitor wake, image, 
     expect(JSON.stringify(requests[10]!.input).match(/flagged-input/g)).toHaveLength(1);
   } finally {
     await service.stopAll();
+    stopSocket();
     server.stop(true);
     ensure.mockRestore();
     found.mockRestore();
