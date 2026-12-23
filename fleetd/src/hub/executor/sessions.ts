@@ -23,7 +23,7 @@ import { agyModel } from "../../node/runner/antigravity_spec.ts";
 import { codexModel } from "../../node/runner/codex_spec.ts";
 import type { Hub } from "../api/hub.ts";
 import { accounts } from "../claude_accounts/tools.ts";
-import { isCustom, launchRules } from "../integrations/policy.ts";
+import { launchRules, leadAsking } from "../integrations/policy.ts";
 import { link } from "../link/server.ts";
 import { mcpServers } from "../mcp_servers/index.ts";
 import { forLaunch, fromThreadKey, keyFallback, ModelAccountStore, providerOf, threadKey as modelThreadKey } from "../model_accounts/index.ts";
@@ -225,13 +225,16 @@ export async function launch(hub: Hub, m: MachineId, input: LaunchInput, options
   requireSlot(hub, m, "launch", plan);
   if (plan?.kind === "person" && nodeCan(hub, m, CAP_KEY_FALLBACK) && keyFallback(hub.db, model, plan.personId, m)) options = { ...options, keyFallback: true };
   // A lead never asks for its integrations' reads, and never gets a tool the blocked list refuses. A custom connection
-  // is allowed whole only on a bot set to Never: on one that asks, its calls go to the approval step (D2044). The
-  // setting is read only for a bot that has such a connection.
+  // is allowed whole only on a bot set to Never: on one that asks, its calls go to the approval step (D2044), and the
+  // launch names every connection of the lead (`asking`), so its claude asks for each one's tools whatever a settings
+  // file in its folder allows (D2066). The setting is read only for a bot that has a connection.
   if (options.role === "lead" || options.role === "assistant") {
     try {
       const servers = mcpServers(hub).serversFor(r);
-      const integrations = launchRules(servers, servers.some((s) => s.enabled && s.roles.lead && isCustom(s)) && asks(hub.db.conn, r));
-      rules = { allow: [...rules.allow, ...integrations.allowed], deny: [...rules.deny, ...integrations.disallowed] };
+      const all = leadAsking(servers);
+      const asking = all.length > 0 && asks(hub.db.conn, r) ? all : [];
+      const integrations = launchRules(servers, asking.length > 0);
+      rules = { allow: [...rules.allow, ...integrations.allowed], deny: [...rules.deny, ...integrations.disallowed], ...(asking.length ? { asking } : {}) };
     } catch (error) {
       console.warn(`a lead's integration rules not read: ${(error as Error).message}`);
     }
