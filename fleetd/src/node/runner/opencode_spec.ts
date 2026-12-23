@@ -146,8 +146,9 @@ const OFF = ["task", "question", "plan_enter", "plan_exit", "skill", "websearch"
  * but what is denied. Its last matching rule wins, so the order here is the ranking. */
 export function permissions(o: Pick<AcpSpec, "approval" | "deny" | "ask">): Record<string, Action | Record<string, Action>> {
   const all: Action = o.approval ? "ask" : "allow";
-  // `*` first: it also covers its own defaults, which ask about a file outside the folder and about a repeated call.
-  const out: Record<string, Action | Record<string, Action>> = { "*": all };
+  // `*` first. Its questions about a folder outside the session's and about a repeated call are asked on top of the
+  // call's own, which is the one fleetd puts to a person.
+  const out: Record<string, Action | Record<string, Action>> = { "*": all, external_directory: "allow", doom_loop: "allow" };
   const add = (rules: string[], action: Action) => {
     for (const rule of rules) {
       const [, name, pattern] = /^([^(]+)(?:\((.*)\))?$/su.exec(rule) ?? [];

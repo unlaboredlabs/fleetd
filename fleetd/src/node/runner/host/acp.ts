@@ -56,6 +56,15 @@ const addUsage = (a: RunUsage, b: RunUsage): RunUsage => ({
   cacheCreationInputTokens: a.cacheCreationInputTokens + b.cacheCreationInputTokens,
   ...(a.costUsd !== undefined || b.costUsd !== undefined ? { costUsd: (a.costUsd ?? 0) + (b.costUsd ?? 0) } : {}),
 });
+
+/** What the agents that speak ACP differ in: the name errors use, the one the agent is told (`identityText`), and where
+ * fleetd's system prompt goes: its own place in a new session (agy), the first message (Grok Build has none), or the
+ * settings it is started with (OpenCode, ./opencode.ts), anew at each start, so a changed one needs no message. */
+const AGENTS: Record<NonNullable<AcpSpec["agent"]>, { name: string; harness: string; prompt: "session" | "message" | "settings" }> = {
+  antigravity: { name: "Antigravity", harness: "Google Antigravity's agent (agy)", prompt: "session" },
+  grok: { name: "Grok Build", harness: "Grok Build (grok)", prompt: "message" },
+  opencode: { name: "OpenCode", harness: "OpenCode", prompt: "settings" },
+};
 const rec = (v: unknown): Record<string, any> | undefined => (v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, any>) : undefined);
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
 const firstLine = (s: string) => (s.split("\n")[0] ?? "").replace(/\r$/, "");
@@ -305,13 +314,15 @@ export const ACP_TURN_PROMPT = "Do the work in the same turn; end a turn only wh
  * tells a claude session its own. A lead asked what model or harness it is answers from this, never from a Leads pick,
  * an instruction or a memory that says what it was meant to run on.
  */
-export function identityText(spec: { model: string; agent?: string }, asked?: string): string {
-  const id = agyModel(spec.model) ?? spec.model;
-  const harness = spec.agent === "grok" ? "Grok Build (grok)" : "Google Antigravity's agent (agy)";
+export function identityText(spec: Pick<AcpSpec, "model" | "agent" | "opencode">, asked?: string): string {
+  const own = spec.opencode?.connection.model;
+  const id = own?.id ?? agyModel(spec.model) ?? spec.model;
+  const { harness } = AGENTS[spec.agent ?? "antigravity"];
   const instead = asked && asked !== spec.model ? `${asked} was asked for, but this account isn't offered it. ` : "";
-  const model = id ? `You are powered by the model named ${shortName(id)}. The exact model ID is ${id}. ` : "";
+  const model = id ? `You are powered by the model named ${own?.name ?? shortName(id)}. The exact model ID is ${id}. ` : "";
   // agy runs Claude's models too (`antigravity/claude-opus-5-5`): the harness is never Claude Code, the model may be Claude.
-  const not = id && companyOf(id) === "claude" ? "not Claude Code" : "not Claude and not Claude Code";
+  // An added endpoint's model may be anyone's, whatever its name says.
+  const not = own || (id && companyOf(id) === "claude") ? "not Claude Code" : "not Claude and not Claude Code";
   return (
     `${instead}${model}You run in ${harness}: you are ${not}. Asked what model or harness you run on, say this, ` +
     "whatever a setting, a memory or an earlier instruction says you were meant to run on; only fleetd's own " +
@@ -327,6 +338,13 @@ export const CARRY_ON = "fleetd compacted your conversation to save context. Car
 /** How often agy may refuse a run's `/compact` (it refuses one while the turn waits on a permission's answer) before
  * that run tries no other. */
 const COMPACT_REFUSALS = 3;
+
+/** fleetd's system prompt for a session of `spec`, its last words what the session runs on: `model`, in place of the
+ * one asked for. */
+export function renderPrompt(spec: AcpSpec, model = spec.model): string {
+  const own = `${identityText({ ...spec, model }, spec.model)}\n\n${ACP_TURN_PROMPT}`;
+  return spec.systemPrompt ? `${spec.systemPrompt.trimEnd()}\n\n${own}` : own;
+}
 
 export class AcpDriver {
   #nextId = 0;
@@ -401,6 +419,7 @@ export class AcpDriver {
   /** The session's MCP servers' names, which name its tools (`mcp_<server>_<tool>`). */
   readonly #servers: string[];
   readonly #spans: SpanBuilder;
+  readonly #agent: (typeof AGENTS)[keyof typeof AGENTS];
   #model: string | undefined;
   /** A model change can reset the effort. Confirm the model before sending the prompt, and the effort too for assigned reviews. */
   #exactSetting?: "model" | "thought_level";
@@ -434,14 +453,9 @@ export class AcpDriver {
     this.#servers = spec.mcpServers.map((s) => str(rec(s)?.name)).filter((n): n is string => n !== undefined);
     this.#spans = new SpanBuilder(sessionId);
     this.#model = spec.model || undefined;
-    this.#renderedPrompt = this.#render(spec.model);
+    this.#agent = AGENTS[spec.agent ?? "antigravity"];
+    this.#renderedPrompt = renderPrompt(spec);
     this.#promptSha = createHash("sha256").update(this.#renderedPrompt).digest("hex");
-  }
-
-  /** fleetd's system prompt, its last words what the session runs on: `model`, in place of the one asked for. */
-  #render(model: string): string {
-    const own = `${identityText({ ...this.spec, model }, this.spec.model)}\n\n${ACP_TURN_PROMPT}`;
-    return this.spec.systemPrompt ? `${this.spec.systemPrompt.trimEnd()}\n\n${own}` : own;
   }
 
   /** The lines that start the agent: its `initialize`. */
@@ -647,13 +661,12 @@ export class AcpDriver {
         // only once that turn completes (#ready, once it knows the model the session runs on).
         return this.#ready(result, now, out);
       case "new":
-        if (failed && this.spec.agent === "grok") return this.#startFailed(`Grok Build didn't start a session: ${failed}`, now, out);
-        if (failed && error?.code === -32000) return this.#startFailed(`Antigravity is not signed in on this machine (${failed}). Sign in with: agy acp --login`, now, out);
-        if (failed) return this.#startFailed(`Antigravity didn't start a session: ${failed}`, now, out);
+        if (failed && this.spec.agent === "antigravity" && error?.code === -32000) return this.#startFailed(`Antigravity is not signed in on this machine (${failed}). Sign in with: agy acp --login`, now, out);
+        if (failed) return this.#startFailed(`${this.#agent.name} didn't start a session: ${failed}`, now, out);
         this.#sessionId = str(result?.sessionId);
-        if (!this.#sessionId) return this.#startFailed("Antigravity started a session with no id", now, out);
+        if (!this.#sessionId) return this.#startFailed(`${this.#agent.name} started a session with no id`, now, out);
         this.keep(this.#sessionId);
-        if (this.spec.agent !== "grok") {
+        if (this.#agent.prompt === "session") {
           this.#sentSha = this.#promptSha;
           this.keepPromptSha(this.#promptSha);
         }
@@ -663,7 +676,7 @@ export class AcpDriver {
           if (failed) return this.#startFailed(`${this.spec.exactReview ? "Review" : "Lead"} setting refused: ${failed}`, now, out);
           return this.#ready(result, now, out);
         }
-        if (failed) this.warn(`Antigravity refused a session option: ${failed}`);
+        if (failed) this.warn(`${this.#agent.name} refused a session option: ${failed}`);
         this.#nextSetting(out);
         return this.#next(now, out);
       case "prompt":
@@ -683,7 +696,7 @@ export class AcpDriver {
   }
 
   #newSession(): unknown {
-    if (this.spec.agent === "grok") return this.#request("session/new", { what: "new" }, this.#setup());
+    if (this.#agent.prompt !== "session") return this.#request("session/new", { what: "new" }, this.#setup());
     return this.#request("session/new", { what: "new" }, { ...this.#setup(), _meta: { antigravity: { systemPrompt: { append: this.#renderedPrompt } } } });
   }
 
@@ -696,13 +709,13 @@ export class AcpDriver {
     const model = option("model");
     if (this.spec.exactReview || this.spec.exactModel) {
       for (const [id, wanted] of [["model", this.spec.model], ["thought_level", this.spec.effort]] as const) {
-        if (this.spec.agent === "grok" && id === "thought_level" && !wanted) continue;
+        if (this.#agent.prompt !== "session" && id === "thought_level" && !wanted) continue;
         const field = option(id);
         if (field && wanted && field.currentValue === wanted) continue;
         // Unlike a review, a lead may run at the nearest supported reasoning level. A model change can alter that list.
         if (!this.spec.exactReview && id === "thought_level" && !values(field).includes(wanted)) continue;
         if (!field || !wanted || !values(field).includes(wanted) || this.#exactSetting === id || this.#exactSetting === "thought_level") {
-          if (!this.spec.exactReview) return this.#startFailed(`${this.spec.agent === "grok" ? "Grok Build" : "Antigravity"} cannot confirm ${this.spec.model}. Check the account or choose another model.`, now, out);
+          if (!this.spec.exactReview) return this.#startFailed(`${this.#agent.name} cannot confirm ${this.spec.model}. Check the account or choose another model.`, now, out);
           return this.#startFailed(`The runner cannot confirm the assigned review ${id}: ${wanted}.`, now, out);
         }
         this.#exactSetting = id;
@@ -717,7 +730,7 @@ export class AcpDriver {
         // The prompt names the model that runs, and its hash with it: a later start on the model asked for differs.
         const actual = str(model.currentValue);
         if (actual) {
-          this.#renderedPrompt = this.#render(actual);
+          this.#renderedPrompt = renderPrompt(this.spec, actual);
           this.#promptSha = createHash("sha256").update(this.#renderedPrompt).digest("hex");
           // A new conversation, still empty, starts again with that prompt as its own system prompt, so nothing in it
           // names a model that doesn't run. A resumed one is told on its next turn (below).
@@ -733,7 +746,7 @@ export class AcpDriver {
     // What the agent was last told (a new conversation's own prompt, a resumed one's recorded hash) isn't this prompt:
     // the next user turn carries it.
     const told = this.#resumed ? this.lastPromptSha : this.#sentSha;
-    if (told !== this.#promptSha) this.#queueSystemNote();
+    if (told !== this.#promptSha && this.#agent.prompt !== "settings") this.#queueSystemNote();
     const thought = option("thought_level");
     if (this.spec.effort && thought && thought.currentValue !== this.spec.effort && values(thought).includes(this.spec.effort)) set(thought, this.spec.effort);
     const resolvedModel = this.spec.model || str(model?.currentValue) || "";
@@ -1011,7 +1024,7 @@ export class AcpDriver {
 
   /** A turn that ended with its reply: Completed, unless agy's reply says it gave up on the model (`gaveUp`). */
   #replied(now: Now): RunOutcome {
-    const notice = this.spec.agent === "grok" ? undefined : gaveUp(this.#reply, this.#lastChunk);
+    const notice = this.#agent.prompt === "session" ? gaveUp(this.#reply, this.#lastChunk) : undefined;
     if (notice === undefined) return { Completed: { text: this.#reply } };
     const failure = this.#failure(evidence({ isError: true, text: notice.text, apiErrorStatus: notice.status, stderr: tailUtf16(this.#runStderr, STDERR_TAIL), nowMs: now.ms }));
     // A notice in words nothing classes is still agy giving up on the model: tried again, as a dropped call is.
@@ -1029,11 +1042,11 @@ export class AcpDriver {
       }
     }
     const status = grok && /API error \(status (\d{3})\b/u.exec(e.text)?.[1];
-    const known = this.classify({ ...e, ...(status ? { apiErrorStatus: Number(status) } : {}), runner: e.runner ?? (grok ? "Grok Build" : "Antigravity") });
+    const known = this.classify({ ...e, ...(status ? { apiErrorStatus: Number(status) } : {}), runner: e.runner ?? this.#agent.name });
     return (
       known ?? {
         class: e.exit ? "process_exited" : "other",
-        message: headUtf16(e.text.trim(), MESSAGE_MAX) || "Antigravity ended the run with an error",
+        message: headUtf16(e.text.trim(), MESSAGE_MAX) || `${this.#agent.name} ended the run with an error`,
         retries: 0,
       }
     );
