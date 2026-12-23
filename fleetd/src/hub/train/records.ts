@@ -396,11 +396,11 @@ export class ChangeRecords {
     return new Map(rows.map((r) => [r.name, r.floor]));
   }
 
-  /** When each check on `sha` was last asked for again. */
+  /** When the train last asked for each check on `sha` again. */
   askedAt(repo: string, sha: string): Map<string, number> {
     const rows = this.db.conn
       .query<{ name: string; at: number }, [string, string]>(
-        "SELECT substr(check_name, length(did) + 2) AS name, MAX(at_ms) AS at FROM train_watch_checks WHERE repo = ?1 AND sha = ?2 AND did IN ('asked', 'rerequested') GROUP BY name",
+        "SELECT substr(check_name, length(did) + 2) AS name, MAX(at_ms) AS at FROM train_watch_checks WHERE repo = ?1 AND sha = ?2 AND did = 'asked' GROUP BY name",
       )
       .all(repo.toLowerCase(), sha);
     return new Map(rows.map((r) => [r.name, r.at]));
@@ -408,8 +408,14 @@ export class ChangeRecords {
 
   /** Forgets a request the host refused outright: nothing runs again, so the result there stands. */
   dropAsked(repo: string, sha: string, floors: Iterable<readonly [string, number]>): void {
-    const drop = this.db.conn.query("DELETE FROM train_watch_checks WHERE repo = ?1 AND sha = ?2 AND check_name = ?3 AND run_id = ?4 AND did = 'asked'");
-    for (const [name, floor] of floors) drop.run(repo.toLowerCase(), sha, `asked:${name}`, floor);
+    for (const [name, floor] of floors) this.dropWatchCheck(repo, sha, `asked:${name}`, floor, "asked");
+  }
+
+  /** Takes back what `putWatchCheck` recorded. */
+  dropWatchCheck(repo: string, sha: string, check: string, runId: number, did: string): void {
+    this.db.conn
+      .query("DELETE FROM train_watch_checks WHERE repo = ?1 AND sha = ?2 AND check_name = ?3 AND run_id = ?4 AND did = ?5")
+      .run(repo.toLowerCase(), sha, check, runId, did);
   }
 
   /** The fix order `check` failing at `sha` itself is for, when it has one. */

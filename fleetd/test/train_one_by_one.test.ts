@@ -2,6 +2,7 @@
 // at a time, brought up to date by git, a red check run again as the host can, and nothing merged that isn't known to be
 // the reviewed and checked head.
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { rerequests } from "../src/hub/train/connect.ts";
 import { rerunFloor } from "../src/hub/train/host_rules.ts";
 import { GhError, type MergeOutcome } from "../src/hub/train/host_types.ts";
 import type { TrainOptions } from "../src/hub/train/service.ts";
@@ -710,6 +711,55 @@ describe.each([["gitcafe", "GitCafe"], ["origin", "Origin"]] as [Other, string][
     expect(k.host.orders).toHaveLength(1);
     expect(JSON.stringify(k.host.orders)).not.toContain("lint");
     expect(k.again).toEqual([]);
+  });
+
+  test("a check that passed never times out as failed after the merge, whoever asked for it again", async () => {
+    for (const by of ["train", "someone"]) {
+      const k = kit(id);
+      k.gh.required = ["ci"];
+      k.pr(1, "fleetd/T1-b", { "b.md": "b\n" });
+      await k.enqueue(1);
+      await k.step();
+      const merged = k.change(1).mergedSha!;
+      const red = k.clock.ms - 10_000;
+      let again: number | undefined;
+      // The re-run lists `deploy` alone, and `lint`, which had passed, is gone.
+      k.checks = (sha) => [
+        k.check(sha, "ci", "success"),
+        k.check(sha, "deploy", sha === merged && by === "train" && again === undefined ? "failure" : "success", again ?? red),
+        ...(sha === merged && again !== undefined ? [] : [k.check(sha, "lint", "success", red)]),
+      ];
+      await k.step();
+      again = k.clock.ms;
+      // Its reporter's word that it was asked for again, as Origin's client keeps it.
+      if (by === "someone") await rerequests(k.train).record(k.repo, merged, "lint", again);
+      for (let i = 0; i < 4; i++) await k.step(10 * MIN);
+      expect(k.again).toHaveLength(by === "train" ? 1 : 0);
+      expect(k.host.orders).toEqual([]);
+    }
+  });
+
+  test("a red check whose re-run is asked for as the hub stops opens its fix order even if its old result is gone", async () => {
+    const k = kit(id);
+    k.gh.required = ["ci"];
+    k.pr(1, "fleetd/T1-b", { "b.md": "b\n" });
+    await k.enqueue(1);
+    await k.step();
+    const merged = k.change(1).mergedSha!;
+    const red = k.clock.ms - 10_000;
+    let gone = false;
+    k.checks = (sha) => [k.check(sha, "ci", "success"), ...(gone ? [] : [k.check(sha, "deploy", sha === merged ? "failure" : "success", red)])];
+    k.asking = () => {
+      gone = true;
+      return new Promise(() => {});
+    };
+    void k.step();
+    while (!gone) await Bun.sleep(5);
+    k.restarted();
+    await k.step(10 * MIN);
+    expect(k.host.orders).toEqual([]);
+    for (let i = 0; i < 2; i++) await k.step(10 * MIN);
+    expect(k.host.orders).toHaveLength(1);
   });
 });
 

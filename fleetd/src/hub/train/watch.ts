@@ -308,16 +308,26 @@ async function tellBasePrWriter(t: Train, w: Watch, prUrl: string, writer: Write
 type Events = { read: [number, string][] | undefined };
 
 /**
- * `runs` with each check whose re-run hasn't shown `RERUN_SHOW_MS` after it was asked for as it ended before: until then
- * it reads as running (host_rules.ts `awaitReruns`). By the request itself, kept before it goes out (rerun.ts).
+ * `runs` with each check whose re-run hasn't shown `RERUN_SHOW_MS` after the train asked for it as it ended before: until
+ * then it reads as running (host_rules.ts `awaitReruns`). One whose earlier result is gone counts as failed only if it
+ * was red when the watch asked (`RERAN`): one that passed beside it, or that someone else asked for, never does.
  */
 function unshown(t: Train, w: Watch, runs: CheckRun[]): CheckRun[] {
   if (!runs.some((r) => r.asked_again)) return runs;
   const floors = t.records.askedAgain(w.repo, w.sha);
   const at = t.records.askedAt(w.repo, w.sha);
-  const never = (r: CheckRun) =>
-    r.asked_again && t.nowMs() - (at.get(r.name) ?? t.nowMs()) >= RERUN_SHOW_MS && !pastRerun(w.repo, r, floors.get(r.name) ?? r.id);
-  return runs.map((r) => (never(r) ? { ...r, status: "completed", conclusion: r.was ?? "failure" } : r));
+  const seen = t.records.watchChecks(w.repo, w.sha);
+  const late = (ms: number | undefined) => ms !== undefined && t.nowMs() - ms >= RERUN_SHOW_MS;
+  const ended = (r: CheckRun): string | undefined => {
+    if (!r.asked_again || pastRerun(w.repo, r, floors.get(r.name) ?? r.id)) return undefined;
+    if (r.was !== undefined) return late(at.get(r.name)) ? r.was : undefined;
+    const mine = seen.filter((s) => s.name === r.name);
+    return mine.some((s) => s.did === RERAN && late(s.atMs)) && !mine.some((s) => s.did === RECOVERED) ? "failure" : undefined;
+  };
+  return runs.map((r) => {
+    const conclusion = ended(r);
+    return conclusion === undefined ? r : { ...r, status: "completed", conclusion };
+  });
 }
 
 /** Each check the watch re-ran on `w`'s commit whose newer run passed: recorded, so the status no longer says it is re-run. */
@@ -413,12 +423,16 @@ async function failedCheck(
   if (!rerunsJobs(repo)) {
     // Its whole run goes again, or its reporter is asked for it: the checks read as running until that result is in.
     // Asked for before, it reads as failed only with a red result since, or none in time (`unshown`).
-    if (t.records.askedAgain(repo, sha).has(name)) return report(true);
+    if (t.records.askedAgain(repo, sha, "asked").has(name)) return report(true);
+    // Which checks were red is kept before the request goes out, as the request is.
+    const beside = run === undefined ? [check] : runs.filter((r) => workflowRun(r) === run && isRed(r) && r.conclusion !== "cancelled");
+    for (const r of beside) t.records.putWatchCheck(repo, sha, r.name, r.id, RERAN, now);
     const out = await askAgain(t, repo, [check], runs);
     // A request with no answer may have been taken: its result is waited for as well.
-    if (!out.now && !out.busy && !t.records.askedAgain(repo, sha, "asked").has(name)) return report(false);
-    const beside = run === undefined ? [check] : runs.filter((r) => workflowRun(r) === run && isRed(r) && r.conclusion !== "cancelled");
-    if (!out.busy) for (const r of beside) t.records.putWatchCheck(repo, sha, r.name, r.id, RERAN, now);
+    if (!out.now && !t.records.askedAgain(repo, sha, "asked").has(name)) {
+      for (const r of beside) t.records.dropWatchCheck(repo, sha, r.name, r.id, RERAN);
+      return out.busy || report(false);
+    }
     if (run !== undefined) reranNow.add(run);
     return true;
   }

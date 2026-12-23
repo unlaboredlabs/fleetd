@@ -35,6 +35,8 @@ export class HostKit extends Kit {
   readonly again: number[] = [];
   /** The re-run's answer, when it isn't taken. */
   refuseAgain: Error | undefined;
+  /** What happens as a re-run is asked for, before its answer. */
+  asking: (() => Promise<void>) | undefined;
   /** What a red job printed, where its log can be read. */
   jobLog: string | undefined;
   /** How many more reads of what landed fail. */
@@ -120,6 +122,7 @@ export class HostKit extends Kit {
     own.jobLog = async () => this.jobLog ?? UNSUPPORTED;
     own[this.id === "gitcafe" ? "rerunRun" : "rerunJob"] = async (_r: string, id: number) => {
       this.again.push(id);
+      await this.asking?.();
       if (this.refuseAgain) throw this.refuseAgain;
     };
     const named = (v: unknown): unknown => {
