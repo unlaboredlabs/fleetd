@@ -127,6 +127,9 @@ export type McpSessionServer = {
   /** The hub reaches it, not this machine: `fleetd mcp-relay` answers from fleetd's fixed tools for it and hands each
    * call to the hub (`google_tool`). */
   provider?: string;
+  /** With `provider`: the address it is signed in with, which the relay's tools name, so an agent with several tells
+   * them apart. */
+  account?: string;
   /** Its URL is on the team's tailnet: a machine that isn't on it reaches it through `fleetd mcp-relay`, which dials
    * through the hub's Tailscale route (shared/tailnet.ts DIAL_PATH). A machine on the tailnet reaches it directly. */
   tailnet?: boolean;

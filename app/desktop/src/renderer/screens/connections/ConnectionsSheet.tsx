@@ -25,7 +25,7 @@ import { useTailnet, type Tailnet } from "../settings/Tailscale";
 import { canConnect, lineOf, MACHINES_URL, waiting, wordOf } from "../settings/tailscaleModel";
 import { ConnectorGroup, ConnectorView, connectorShown, useConnector } from "./AgentConnector";
 import { CustomForm } from "./CustomForm";
-import { CONNECT_STEP, GOOGLE_APPS, googleOf, googleRow, googleTestLine, googleWord, listed } from "./google";
+import { CONNECT_STEP, GOOGLE_APPS, googleRow, googleTestLine, googleWord, listed } from "./google";
 import { GoogleConnect } from "./GoogleConnect";
 import { hostOfHttps, useSignIns } from "./SignInAddress";
 import { GoogleMark, Mark, Monogram, TailscaleMark } from "./marks";
@@ -35,6 +35,9 @@ import {
   countText,
   customOf,
   failedLine,
+  googleLabel,
+  googleRows,
+  googlesOf,
   isTailnetHost,
   serverNameProblem,
   needsSignIn,
@@ -58,7 +61,7 @@ const noInput = {};
 const allProjectsInput = { allProjects: true };
 const open = (url: string): void => void window.fleetd.openExternal(url);
 
-type View = { kind: "list" } | { kind: "add" } | { kind: "edit"; server: McpServer } | { kind: "connector" } | { kind: "google" };
+type View = { kind: "list" } | { kind: "add" } | { kind: "edit"; server: McpServer } | { kind: "connector" } | { kind: "google"; server: string | undefined };
 type Dialogs =
   | { kind: "signin"; server: McpServer; named?: Named | undefined; label?: string }
   | { kind: "another"; entry: Named }
@@ -145,25 +148,28 @@ export function ConnectionsSheet({ onClose, inline = false }: { onClose: () => v
   const hostApps = useHostApps() ?? [];
   const [view, setView] = useState<View>({ kind: "list" });
   const [dialog, setDialog] = useState<Dialogs | null>(null);
-  // Google's step takes the list's place: back from it, the list is where it was, on Google's own button.
+  // Google's step takes the list's place: back from it, the list is where it was, on the button of the row left.
   const listBody = useRef<HTMLDivElement>(null);
-  const leftAt = useRef<number | null>(null);
+  const leftAt = useRef<{ top: number; row: string | undefined } | null>(null);
   const toList = () => setView({ kind: "list" });
-  const toGoogle = () => {
-    leftAt.current = listBody.current?.scrollTop ?? 0;
-    setView({ kind: "google" });
+  const toGoogle = (row: McpServer | undefined, server: string | undefined) => {
+    leftAt.current = { top: listBody.current?.scrollTop ?? 0, row: row?.name };
+    setView({ kind: "google", server });
   };
   useLayoutEffect(() => {
     const el = listBody.current;
     if (view.kind !== "list" || leftAt.current === null || el === null) return;
-    el.scrollTop = leftAt.current;
+    const { top, row } = leftAt.current;
+    el.scrollTop = top;
     leftAt.current = null;
-    el.querySelector<HTMLElement>('[data-named="google"] button')?.focus({ preventScroll: true });
+    const rows = [...el.querySelectorAll<HTMLElement>('[data-named="google"]')];
+    (rows.find((r) => r.dataset["account"] === row) ?? rows[0])?.querySelector("button")?.focus({ preventScroll: true });
   }, [view.kind]);
   const tests = useTests();
   const connector = useConnector(live);
   const team = read.data?.global ?? [];
-  const google = googleOf(team);
+  const google = read.data?.google;
+  const googles = googleRows(team);
   const strip = connectedOf(team, own, tailnet.state);
   const custom = customOf(team, own);
   const taken = [...team, ...own].map((s) => s.name);
@@ -183,7 +189,7 @@ export function ConnectionsSheet({ onClose, inline = false }: { onClose: () => v
   ) : opened !== null ? (
     <ConnectorView list={opened} />
   ) : view.kind === "google" ? (
-    <GoogleConnect server={google} needsKey={read.data?.google?.needsKey === true} admin={admin} onClose={toList} />
+    <GoogleConnect rows={googlesOf(team)} server={view.server} several={google?.several} needsKey={google?.needsKey === true} admin={admin} onClose={toList} />
   ) : null;
   const title = view.kind === "add" ? "Custom MCP" : view.kind === "edit" ? view.server.name : opened !== null ? "Agent connector" : view.kind === "google" ? CONNECT_STEP.title : "Connections";
   const screen = form ? "form" : opened !== null ? "connector" : view.kind === "google" ? "google" : null;
@@ -199,9 +205,18 @@ export function ConnectionsSheet({ onClose, inline = false }: { onClose: () => v
         </div>
       ) : null}
       <ul className={c.group} aria-label="Connections">
-        {google !== undefined || read.data?.google?.available === true ? (
-          <GoogleRow server={google && view.kind !== "google" ? forRow(google) : google} bots={bots} tests={tests} onConnect={toGoogle} onDialog={setDialog} />
-        ) : null}
+        {(googles.length === 0 && google?.available === true ? [undefined] : googles).map((server, i) => (
+          <GoogleRow
+            key={i === 0 ? "google" : `google:${server?.name ?? ""}`}
+            server={server && view.kind !== "google" ? forRow(server) : server}
+            label={server === undefined ? "Google" : googleLabel(server, team)}
+            several={google?.several === true}
+            bots={bots}
+            tests={tests}
+            onConnect={toGoogle}
+            onDialog={setDialog}
+          />
+        ))}
         {NAMED.map((entry) => {
           const accounts = accountsOf(entry, team);
           if (accounts.length === 0) return <NamedRow key={entry.id} entry={entry} team={team} bots={bots} tests={tests} onDialog={setDialog} />;
@@ -532,9 +547,17 @@ function NamedRow(props: {
   );
 }
 
-/** Google, one account for the workspace: what it covers until it is connected, then whose account it is, in the same
- * place, so the row keeps its shape. */
-function GoogleRow(props: { server: McpServer | undefined; bots: ReadonlyArray<Bot>; tests: ReturnType<typeof useTests>; onConnect: () => void; onDialog: (d: Dialogs) => void }) {
+/** Google, a row per account: what it covers until one is connected, then whose account it is, in the same place, so
+ * the row keeps its shape. `onConnect`: from this row, the connection to sign in again, or none to add an account. */
+function GoogleRow(props: {
+  server: McpServer | undefined;
+  label: string;
+  several: boolean;
+  bots: ReadonlyArray<Bot>;
+  tests: ReturnType<typeof useTests>;
+  onConnect: (row: McpServer | undefined, server: string | undefined) => void;
+  onDialog: (d: Dialogs) => void;
+}) {
   const { server } = props;
   const save = useSave();
   const [busy, setBusy] = useState(false);
@@ -552,7 +575,7 @@ function GoogleRow(props: { server: McpServer | undefined; bots: ReadonlyArray<B
       },
     );
   };
-  const connect = props.onConnect;
+  const connect = () => props.onConnect(server, server?.oauth?.signedInAt === undefined ? undefined : server.name);
   const missing = state.kind === "connected" ? (server?.oauth?.missing ?? []) : [];
   const line =
     problem !== null
@@ -571,7 +594,7 @@ function GoogleRow(props: { server: McpServer | undefined; bots: ReadonlyArray<B
       where={<span className={cx(c.whereText, c.plain)}>{(state.kind === "add" ? undefined : server?.oauth?.account) ?? GOOGLE_APPS}</span>}
       word={googleWord(state, server, props.bots)}
       line={line}
-      data={{ "data-named": "google", "data-state": state.kind }}
+      data={{ "data-named": "google", "data-state": state.kind, ...(server === undefined ? {} : { "data-account": server.name }) }}
       controls={
         server === undefined || state.kind === "add" ? (
           <Button size="sm" onClick={connect}>
@@ -590,18 +613,20 @@ function GoogleRow(props: { server: McpServer | undefined; bots: ReadonlyArray<B
               </Button>
             ) : null}
             <RowMenu
-              label="Google"
-              items={
-                state.kind === "off"
+              label={props.label}
+              items={[
+                ...(state.kind === "off"
                   ? []
                   : [
                       { label: "Test", onSelect: () => void props.tests.run(server) },
-                      { label: "Use another account", onSelect: connect },
+                      // A hub that keeps one account takes the new one in its place.
+                      ...(props.several ? [] : [{ label: "Use another account", onSelect: connect }]),
                       { label: "Turn off", onSelect: () => run(requestOf(withEnabled(server, false))) },
-                    ]
-              }
+                    ]),
+                ...(props.several ? [{ label: "Add another account", onSelect: () => props.onConnect(server, undefined) }] : []),
+              ]}
               bots={<BotsSub server={server} bots={props.bots} onPick={(next) => run(requestOf(withBots(server, next)))} />}
-              onDisconnect={() => props.onDialog({ kind: "disconnect", server, label: "Google" })}
+              onDisconnect={() => props.onDialog({ kind: "disconnect", server, label: props.label })}
             />
           </>
         )

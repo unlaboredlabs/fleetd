@@ -24,7 +24,11 @@ describe("stripOf", () => {
       ["w1", "waiting"],
       ["q1", "waiting"],
     ]);
-    expect(stripHeadline(s)).toBe("1 needs you, 1 working, 2 waiting");
+    expect(stripHeadline(s)).toBe("4 agents");
+  });
+
+  it("says one agent even when the only agent needs you", () => {
+    expect(stripHeadline(stripOf([lane({ laneId: "n1", status: "waiting" })]))).toBe("1 agent");
   });
 
   it("words a wait and carries its checks' progress from the hub's reason", () => {
@@ -70,14 +74,14 @@ describe("stripOf", () => {
     expect(a?.since).toBe(Date.parse("2026-12-16T10:00:00Z"));
   });
 
-  it("counts the agents a card leaves off, and says so", () => {
+  it("includes the agents a card leaves off in the total", () => {
     const project = { machineId: "m", projectId: "p" };
     const lanes = Array.from({ length: 12 }, (_, i) => lane({ laneId: `T${i + 1}`, status: "queued" }));
     const order = { workstreamId: "W1", projectRef: project, total: 14, settled: 1, lanes, prs: [] };
     const strip = selectStrip(project)({ fresh: true, orders: { W1: order }, live: { lanes: {}, ended: {} }, machines: {}, details: {} } as never);
     expect(strip?.agents).toBe(13);
     expect(strip?.more).toBe(1);
-    expect(strip === undefined ? "" : stripHeadline(strip)).toBe("12 waiting, 1 more");
+    expect(strip === undefined ? "" : stripHeadline(strip)).toBe("13 agents");
   });
 
   it("gives a row to each agent a trimmed board leaves off, from the agents list, live-merged", () => {
@@ -99,7 +103,7 @@ describe("stripOf", () => {
     expect(strip?.lanes.map((a) => a.laneId)).toEqual(["T7", "T1", "T2", "T3", "T4", "T5", "T6", "T8"]);
     expect(strip?.lanes.find((a) => a.laneId === "T8")?.doing).toBe("#8 to merge");
     expect(strip?.more).toBe(0);
-    expect(strip === undefined ? "" : stripHeadline(strip)).toBe("1 working, 7 waiting");
+    expect(strip === undefined ? "" : stripHeadline(strip)).toBe("8 agents");
   });
 
   it("keeps a working agent's sparkline with its end, and none for one waiting", () => {

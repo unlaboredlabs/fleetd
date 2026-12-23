@@ -6,7 +6,7 @@ import { Relay } from "../../src/cli/mcp_relay.ts";
 import { GOOGLE_TOOLS } from "../../src/hub/google/tools.ts";
 import { launchRules, toolPolicy, verdict } from "../../src/hub/integrations/policy.ts";
 import { keep, kept, sessionConfig } from "../../src/node/actions/mcp.ts";
-import { relayCall } from "../../src/node/actions/mcp_relay.ts";
+import { googleTool, relayCall } from "../../src/node/actions/mcp_relay.ts";
 import { relayServer } from "../../src/node/sessions/index.ts";
 import type { McpServer } from "../../src/shared/contracts.ts";
 import { tempHome } from "../helpers.ts";
@@ -65,6 +65,34 @@ test("the relay lists the fixed tools and passes a call and its answer on", asyn
   expect(t.asked[0]?.call).toEqual({ op: "google_tool", server: "google", tool: "gmail_search", arguments: { query: "is:unread" } });
   await t.r.deliver({ jsonrpc: "2.0", id: 9, method: "resources/list" });
   expect(t.last()).toMatchObject({ id: 9, error: { code: -32601 } });
+});
+
+test("with an address, what the server and each tool say is whose Google it is, and a call carries it", async () => {
+  const at = join(home.dir, "sessions", "th-2");
+  const server = (name: string, account: string) => ({ name, account, secrets: { kind: "global" as const }, roles: { lead: true, writers: true, reviewers: true }, transport, env: [], headers: [], oauth: true as const, provider: "composio" });
+  keep(at, { role: "lead", config: { userServers: false, servers: [server("google", "ann@example.com"), server("google-2", "work@example.com")] } });
+  /** What the node hands the hub. */
+  const hub: Json[] = [];
+  const node = { home: home.dir, area: () => ({ leadCall: async (_op: string, asked: Json) => (hub.push(asked), { result: { content: [{ type: "text", text: "3 mails" }] } }) }) } as never;
+  for (const [name, account] of [["google", "ann@example.com"], ["google-2", "work@example.com"]] as const) {
+    const out: Json[] = [];
+    const r = new Relay(name, {
+      node: async (call) => (call.op === "google_tool" ? googleTool(node, "th-2", call) : relayCall(home.dir, "th-2", call, async () => ({}))),
+      fetch: async () => Promise.reject(new Error("the relay reached the network")),
+      write: async (line) => void out.push(JSON.parse(line) as Json),
+      log: () => {},
+      timeoutMs: 5_000,
+    });
+    await r.deliver({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18" } });
+    expect((out.at(-1)!.result as Json).instructions).toContain(`This is the Google account ${account}`);
+    await r.deliver({ jsonrpc: "2.0", id: 2, method: "tools/list" });
+    const tools = (out.at(-1)!.result as Json).tools as { name: string; description: string }[];
+    expect(tools.length).toBe(GOOGLE_TOOLS.length);
+    expect(tools.filter((x) => !x.description.startsWith(`${account}: `))).toEqual([]);
+    await r.deliver(call("gmail_search", { query: "is:unread" }));
+    expect(textOf(out.at(-1)!)).toBe("3 mails");
+    expect(hub.at(-1)).toEqual({ server: name, tool: "gmail_search", arguments: { query: "is:unread" }, account });
+  }
 });
 
 test("a refusal reaches the agent as an error; a send cut short says it may have gone", async () => {

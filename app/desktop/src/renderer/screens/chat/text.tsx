@@ -116,7 +116,7 @@ export const InlineText = memo(function InlineText(props: { text: string; projec
       {runs.map((r, i) => {
         const kind = r.code ? refOf(r.text) : undefined;
         return kind === "agent" || kind === "order" ? (
-          <RefMark key={i} of={{ id: r.text.trim(), kind, opens: false }} />
+          <RefMark key={i} of={{ id: r.text.trim(), kind }} />
         ) : r.code ? (
           <InlineCode key={i}>{r.text}</InlineCode>
         ) : r.href !== undefined ? (

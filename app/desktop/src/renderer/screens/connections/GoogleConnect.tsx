@@ -1,5 +1,5 @@
 // Connecting Google: the connect step, which says what bots get and who the connection runs through, then Google's own
-// page in the browser (google_connect), followed on the workspace's Google row until it is signed in or says why not.
+// page in the browser (google_connect), followed on the row the hub signs in until it is signed in or says why not.
 // Only the step's own button opens Google's page. A self-hosted workspace with no working key is asked for its own
 // first, in a sealed field; the hub tries it before keeping it.
 import { useEffect, useEffectEvent, useRef, useState, type MouseEvent, type ReactNode } from "react";
@@ -8,9 +8,9 @@ import { CallError } from "../../src/data/queries";
 import { useData, useDataLayer } from "../../src/data/react";
 import { Button, Field, Input, SecretInput, Text } from "../../ui";
 import { errorText, useHubCall, useRefetch } from "../settings/hub";
-import { CONNECT_STEP, KEYS_URL } from "./google";
+import { CONNECT_STEP, googleOutcome, KEYS_URL, signedInOf, type GoogleMark } from "./google";
 import { Problem } from "./SignIn";
-import { markOf, signInOutcome, type SignInMark } from "./signInModel";
+import { markOf } from "./signInModel";
 import c from "./connections.module.css";
 
 /** A page outside the app, in the middle of a sentence. */
@@ -31,21 +31,26 @@ type Phase =
   | { readonly kind: "saving" }
   | { readonly kind: "ready" }
   | { readonly kind: "starting" }
-  | { readonly kind: "waiting"; readonly url: string; readonly returnTo: string | null; readonly mark: SignInMark }
+  | { readonly kind: "waiting"; readonly url: string; readonly returnTo: string | null; readonly from: GoogleMark }
   | { readonly kind: "connected" };
 
-/** The steps in the sheet's place (its head says "Connect Google"). `server`: the row as the hub has it now, none before the first sign-in. */
-export function GoogleConnect({ server, needsKey, admin, onClose }: { server: McpServer | undefined; needsKey: boolean; admin: boolean; onClose: () => void }) {
+/**
+ * The steps in the sheet's place (its head says "Connect Google"). `rows`: the workspace's Google connections as the
+ * hub has them now. `server`: the one to sign in again; none adds an account. `several`: whether another can be added
+ * now; undefined on a hub from before it kept several, which is told neither.
+ */
+export function GoogleConnect(props: { rows: ReadonlyArray<McpServer>; server: string | undefined; several: boolean | undefined; needsKey: boolean; admin: boolean; onClose: () => void }) {
+  const { rows, server, needsKey, admin, onClose } = props;
   const { hub } = useDataLayer();
   const call = useHubCall();
   const refetch = useRefetch();
   // Where this app reaches the hub: Google's sign-in sends the browser back there.
   const appUrl = useData((st) => (st.hub.phase === "unpaired" ? undefined : st.hub.hub));
+  const me = useData((st) => st.me);
   const [phase, setPhase] = useState<Phase>(needsKey ? { kind: "key" } : { kind: "ready" });
   const [problem, setProblem] = useState<string | null>(null);
   const [key, setKey] = useState("");
   const [own, setOwn] = useState<string | null>(null);
-  const oauth = server?.oauth;
   // Left before the hub answered: its page doesn't open after all.
   const here = useRef(true);
   useEffect(() => {
@@ -79,11 +84,11 @@ export function GoogleConnect({ server, needsKey, admin, onClose }: { server: Mc
     const hubUrl = appUrl === undefined ? {} : { hubUrl: appUrl.includes("://") ? appUrl : `http://${appUrl}` };
     void window.fleetd
       .signInReturn(hub)
-      .then((to) => call("google_connect", { ...hubUrl, ...(to === null ? {} : { returnTo: to }) }).then((out) => ({ url: out.url, to })))
+      .then((to) => call("google_connect", { ...hubUrl, ...(to === null ? {} : { returnTo: to }), ...(props.several === undefined ? {} : server !== undefined ? { server } : props.several ? { add: true } : {}) }).then((out) => ({ ...out, to })))
       .then(
-      ({ url, to }) => {
+      ({ url, to, server: on = server ?? "google" }) => {
         if (!here.current) return;
-        setPhase({ kind: "waiting", url, returnTo: to, mark: markOf(oauth) });
+        setPhase({ kind: "waiting", url, returnTo: to, from: { server: on, mark: markOf(rows.find((s) => s.name === on)?.oauth), signedIn: signedInOf(rows) } });
         refetch(["mcp_servers_get"]);
         // Through the app's own address, so that only the browser opened here finishes it.
         void window.fleetd.signInOpen(to, url).then((o) => {
@@ -99,14 +104,15 @@ export function GoogleConnect({ server, needsKey, admin, onClose }: { server: Mc
     );
   };
   if (phase.kind === "ready" && needsKey && key === "" && problem !== null) setPhase({ kind: "key" });
-  // The row as the hub has it moves the sign-in on, while rendering.
+  // The rows as the hub has them move the sign-in on, while rendering.
   if (phase.kind === "waiting") {
-    const outcome = signInOutcome(oauth, phase.mark);
+    const oauth = rows.find((s) => s.name === phase.from.server)?.oauth;
+    const outcome = googleOutcome(rows, phase.from, me);
     if (outcome.kind === "connected") setPhase({ kind: "connected" });
     else if (outcome.kind === "failed") {
       setPhase({ kind: "ready" });
       setProblem(oauth?.status === "connected" && oauth.account !== undefined ? `${outcome.problem} ${oauth.account} is still connected.` : outcome.problem);
-    } else if (outcome.mark !== phase.mark) setPhase({ ...phase, mark: outcome.mark });
+    } else if (outcome.mark !== phase.from.mark) setPhase({ ...phase, from: { ...phase.from, mark: outcome.mark } });
   }
 
   const close = useEffectEvent(onClose);
