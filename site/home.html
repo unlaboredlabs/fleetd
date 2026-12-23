@@ -205,7 +205,7 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
 @media (min-width:1001px){.sec.simple{grid-template-columns:minmax(0,4.8fr) minmax(0,7.2fr)}.sec.simple h2{font-size:clamp(28px,2.55vw,36px)}}
 .sec .vs>span{display:block}
 .sec .vs .then{color:var(--faint)}
-/* Others chase complexity. We chase simplicity: the app in a small window of its own (1024x640 points, a Mac's frame
+/* Other tools make you manage agents. Here, you just chat: the app in a small window of its own (1024x640 points, a Mac's frame
    and traffic lights), recorded at 2x as it closes its sidebar, then its panel, with its own slides
    (qa/showcase.spec.ts's "showcase simple"). The window's first frame is the poster; the video plays over it once and
    stops on its last, the folded still, which is all reduced motion shows. Rounded and shadowed as a Mac draws a window. */
@@ -458,9 +458,65 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
   #duo{inset:6.8% 7.6%}
   .fold{width:100%;height:100%;mask:none}
 }
+/* Comparison: plain claims on the left, "Only fleetd" or matching logos on the right, with partial matches named in words. */
+.cmp{padding-top:clamp(44px,5vw,74px);padding-bottom:clamp(52px,6vw,84px);--yes:#3fb972}
+[data-theme="light"] .cmp{--yes:#1a7f46}
+.cmp .m-ic{display:inline-grid;place-items:center;align-self:center;flex:none;height:18px}
+.cmp .m-ic svg{display:block}
+.cmp .m-ic svg.on-light,[data-theme="light"] .cmp .m-ic svg.on-dark{display:none}
+[data-theme="light"] .cmp .m-ic svg.on-light{display:block}
+
+.cmp h2{font-weight:600;font-size:clamp(28px,2.85vw,40px);line-height:1.05;letter-spacing:-.035em;margin:0}
+.cmp .cmp-cast{display:flex;flex-wrap:wrap;align-items:baseline;gap:8px 18px;margin-top:14px;margin-bottom:clamp(20px,2.4vw,30px);font-size:13px;line-height:1.3;color:var(--grey)}
+.cmp .cmp-cast-lbl{color:var(--faint);margin-right:2px}
+.cmp .m-app{display:inline-flex;align-items:baseline;gap:6px;white-space:nowrap}
+.cmp .m-name{font-weight:500}
+.cmp .m-sub{color:var(--faint);font-weight:400;margin-left:1px}
+[data-theme="light"] .cmp .m-orca-md{width:23px;height:17px;border-radius:4px;background:#111}
+[data-theme="light"] .cmp .m-orca-md svg{width:16.5px;height:10.5px}
+[data-theme="light"] .cmp .m-orca-sm{width:19px;height:14px;border-radius:3px;background:#111}
+[data-theme="light"] .cmp .m-orca-sm svg{width:13.5px;height:8.6px}
+
+.cmp .cmp-group{list-style:none;margin:0;padding:0}
+.cmp .cmp-row{display:grid;grid-template-columns:minmax(0,1.02fr) minmax(0,.98fr);gap:12px clamp(28px,4.5vw,68px);align-items:start;padding:20px 0}
+.cmp .cmp-row + .cmp-row{border-top:1px solid var(--rule)}
+.cmp .cmp-claim h3{margin:0;font-size:clamp(20px,1.7vw,24px);font-weight:600;line-height:1.18;letter-spacing:-.025em;color:var(--ink)}
+.cmp .cmp-claim p{margin:5px 0 0;font-size:14px;line-height:1.45;color:var(--grey);max-width:50ch;text-wrap:pretty}
+
+.cmp .cmp-who{padding-top:1px}
+.cmp .cmp-only{display:inline-flex;align-items:center;gap:9px;font-size:clamp(18px,1.45vw,20px);font-weight:600;letter-spacing:-.02em;color:var(--yes);line-height:1.2}
+.cmp .cmp-only .m-ic{height:23px}
+
+.cmp .cmp-partly{margin-top:9px;display:grid;grid-template-columns:46px minmax(0,1fr);gap:4px 8px;align-items:baseline;font-size:12.5px;line-height:1.45;color:var(--faint)}
+.cmp .cmp-partly-lbl{color:var(--faint);font-weight:500}
+.cmp .cmp-plines{display:flex;flex-direction:column;gap:4px;min-width:0}
+.cmp .cmp-pline{display:flex;flex-wrap:wrap;align-items:baseline;gap:3px 7px}
+.cmp .cmp-pline .m-app{gap:4.5px;color:var(--grey)}
+.cmp .cmp-pline .m-ic{height:15px;opacity:.8}
+.cmp .cmp-pline .m-name{font-weight:500}
+.cmp .cmp-pnote{color:var(--faint)}
+
+.cmp .cmp-rest-head{margin:clamp(22px,2.5vw,30px) 0 2px;font-size:13.5px;font-weight:500;letter-spacing:-.01em;color:var(--faint)}
+.cmp .cmp-rest .cmp-row{padding:14px 0}
+.cmp .cmp-rest .cmp-claim h3{font-size:clamp(16.5px,1.3vw,18px);font-weight:600;letter-spacing:-.018em}
+.cmp .cmp-rest .cmp-claim p{font-size:13.5px;margin-top:3px}
+.cmp .cmp-also{display:grid;grid-template-columns:46px minmax(0,1fr);gap:4px 8px;align-items:baseline;font-size:14.5px;line-height:1.4;color:var(--ink)}
+.cmp .cmp-also-lbl{font-size:12.5px;font-weight:500;color:var(--faint)}
+.cmp .cmp-also-list{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 16px;min-width:0}
+.cmp .cmp-also .m-app{gap:6px}
+.cmp .cmp-rest .cmp-partly{margin-top:6px}
+
+.cmp .cmp-note{margin-top:16px;font-size:13px;line-height:1.45;color:var(--faint)}
+
 @media (max-width:1000px){
   .sec{grid-template-columns:minmax(0,1fr)}
   .sec p{max-width:34em}
+}
+@media (max-width:860px){
+  .cmp .cmp-row{grid-template-columns:minmax(0,1fr);gap:10px;padding:18px 0}
+  .cmp .cmp-rest .cmp-row{padding:14px 0;gap:8px}
+  .cmp .cmp-cast{gap:7px 14px;font-size:12.5px}
+  .cmp .cmp-partly,.cmp .cmp-also{grid-template-columns:44px minmax(0,1fr);gap:4px 6px}
 }
 @media (max-width:640px){
   /* The provider becomes a line of its own above its two ways in, so each keeps half the width. */
@@ -620,11 +676,11 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
   </figure>
 </section>
 
-<!-- Why fleetd stays small: others chase complexity, fleetd chases simplicity. The app in a small window closes its
+<!-- Why fleetd stays small: other tools make you manage agents, here you just chat. The app in a small window closes its
      sidebar, then its panel, leaving the chat (qa/showcase.spec.ts's "showcase still simple"), 500 ms after the whole of it is in view. -->
 <section class="w sec simple" aria-labelledby="simple">
   <div>
-    <h2 id="simple" class="vs"><span class="then">Others chase complexity.</span> <span>We chase simplicity.</span></h2>
+    <h2 id="simple" class="vs"><span class="then">Other tools make you manage agents.</span> <span>Here, you just chat.</span></h2>
     <p>Most agent tools keep adding features until the whole app is bloated, and you spend your time learning it. We believe simplicity ships faster.</p>
   </div>
   <figure class="win" id="less">
@@ -639,6 +695,104 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
     </picture>
     <video muted playsinline preload="none" disablepictureinpicture tabindex="-1" aria-hidden="true" data-dark-webm="/showcase-simple-dark.webm" data-dark-mp4="/showcase-simple-dark.mp4" data-light-webm="/showcase-simple-light.webm" data-light-mp4="/showcase-simple-light.mp4"></video>
   </figure>
+</section>
+
+<!-- fleetd beside the other apps people run agents with. Every answer was read on the product's own page, docs or repository
+     in December 2026; the sources are in the pull request that added it. Check them again before changing one: these
+     products change monthly. Each mark is the product's own, unaltered, from its brand page, site or repository; Orca
+     publishes a white mark only, so on light it sits on a small dark rounded backing. -->
+<section class="w cmp" aria-labelledby="compare">
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="c-fleetd" viewBox="2.6 3.4 26.8 26.8"><path fill="#4b6283" transform="translate(-1.24 -1.59) scale(.345)" d="M50 22C66.2 22 79.6 33.2 83.2 50.6C85.9 63.6 84.2 75.6 72.4 81.4C66.2 84.4 58.6 85 50 85C41.4 85 33.8 84.4 27.6 81.4C15.8 75.6 14.1 63.6 16.8 50.6C20.4 33.2 33.8 22 50 22Z"/><g fill="#f9fcff"><ellipse cx="12" cy="18.6" rx="2.1" ry="4.2"/><ellipse cx="20" cy="18.6" rx="2.1" ry="4.2"/></g></symbol>
+    <symbol id="c-t3" viewBox="15.5309 37 94.3941 56.96"><path d="M33.4509 93V47.56H15.5309V37H64.3309V47.56H46.4109V93H33.4509ZM86.7253 93.96C82.832 93.96 78.9653 93.4533 75.1253 92.44C71.2853 91.3733 68.032 89.88 65.3653 87.96L70.4053 78.04C72.5386 79.5867 75.0186 80.8133 77.8453 81.72C80.672 82.6267 83.5253 83.08 86.4053 83.08C89.6586 83.08 92.2186 82.44 94.0853 81.16C95.952 79.88 96.8853 78.12 96.8853 75.88C96.8853 73.7467 96.0586 72.0667 94.4053 70.84C92.752 69.6133 90.0853 69 86.4053 69H80.4853V60.44L96.0853 42.76L97.5253 47.4H68.1653V37H107.365V45.4L91.8453 63.08L85.2853 59.32H89.0453C95.9253 59.32 101.125 60.8667 104.645 63.96C108.165 67.0533 109.925 71.0267 109.925 75.88C109.925 79.0267 109.099 81.9867 107.445 84.76C105.792 87.48 103.259 89.6933 99.8453 91.4C96.432 93.1067 92.0586 93.96 86.7253 93.96Z"/></symbol>
+    <symbol id="c-orca" viewBox="0 0 318.60232 202.66667"><g transform="translate(-6.6666669,-70.666669)"><path d="m 177.81311,248.33334 c 23.82304,-41.29793 40.54045,-66.84626 49.51207,-75.66667 6.81685,-6.70196 10.07373,-8.7374 20.07265,-12.54475 34.57822,-13.16655 61.04674,-26.78733 72.37222,-37.24295 9.62924,-8.88966 9.34286,-9.01142 -23.43671,-9.964 -35.71756,-1.03796 -43.72989,0.42119 -62.17546,11.323 -16.72118,9.88265 -34.20103,30.11225 -42.74704,49.47157 -2.57353,5.82985 -14.81294,44.3056 -27.96399,87.90747 -2.86036,9.48343 -3.02466,11.71633 -0.86213,11.71633 0.44382,0 7.29659,-11.25 15.22839,-25 z m -65.14644,-8.32267 C 120,239.3326 130.5,237.50979 136,235.95998 c 5.5,-1.5498 12.25,-3.13783 15,-3.52895 2.75,-0.39111 5,-0.95485 5,-1.25275 0,-0.29789 2.15135,-7.58487 4.78078,-16.19328 8.49209,-27.80201 12.21334,-40.41629 21.13747,-71.65166 4.81891,-16.86667 11.23502,-39.185 14.25802,-49.596301 5.12803,-17.66103 5.74763,-23.07037 2.64253,-23.07037 -1.84887,0 -4.07048,6.908293 -16.72243,52.000001 -21.78975,77.65896 -20.80806,74.74393 -26.84794,79.72251 -7.5925,6.25838 -25.03916,14.82524 -36.10856,17.73044 -17.0947,4.48656 -33.410599,3.86724 -53.116765,-2.01622 -18.569242,-5.54403 -23.142662,-5.80284 -33.639754,-1.9037 -5.875424,2.18242 -9.864152,5.04363 -16.716684,11.99127 -4.95,5.0187 -9.0000001,10.02884 -9.0000001,11.13364 0,1.75174 5.9276921,2.00299 46.3333351,1.96383 25.483334,-0.0247 52.333338,-0.59969 59.666668,-1.27777 z M 252.69513,104.63708 c 12.18267,-3.48651 15.77304,-7.895503 9.63821,-11.835773 -10.19296,-6.546726 -36.19849,-1.77301 -41.19436,7.561863 -1.2556,2.3461 -0.98698,3.2037 1.68353,5.375 2.69471,2.19098 4.59991,2.47691 12.53928,1.88189 5.14899,-0.3859 12.94899,-1.72824 17.33334,-2.98298 z"/></g></symbol>
+    <symbol id="c-conductor" viewBox="0 0 115 174"><g stroke="currentColor"><path d="M4.57422 63.6992H22.373V37.251H4.57422C3.58785 37.2511 2.78711 38.0517 2.78711 39.0381V61.9121C2.78725 62.8984 3.58794 63.6991 4.57422 63.6992Z"/><path d="M36.5977 63.6992H18.7988V37.251H36.5977C37.584 37.2511 38.3848 38.0517 38.3848 39.0381V61.9121C38.3846 62.8984 37.5839 63.6991 36.5977 63.6992Z"/><path d="M4.57422 100.297H22.373V73.8486H4.57422C3.58785 73.8488 2.78711 74.6493 2.78711 75.6357V98.5098C2.78725 99.496 3.58794 100.297 4.57422 100.297Z"/><path d="M36.5977 100.297H18.7988V73.8486H36.5977C37.584 73.8488 38.3848 74.6493 38.3848 75.6357V98.5098C38.3846 99.496 37.5839 100.297 36.5977 100.297Z"/><path d="M4.57422 136.896H22.373V110.447H4.57422C3.58785 110.447 2.78711 111.248 2.78711 112.234V135.108C2.78725 136.095 3.58794 136.895 4.57422 136.896Z"/><path d="M36.5977 136.896H18.7988V110.447H36.5977C37.584 110.447 38.3848 111.248 38.3848 112.234V135.108C38.3846 136.095 37.5839 136.895 36.5977 136.896Z"/><path d="M22.873 173.493H40.6719V147.045H22.873C21.8867 147.045 21.0859 147.846 21.0859 148.832V171.706C21.0861 172.692 21.8868 173.493 22.873 173.493Z"/><path d="M37.0967 173.493V147.045H58.9707V173.493H37.0967Z"/><path d="M55.3955 173.493V147.045H77.2695V173.493H55.3955Z"/><path d="M91.4941 173.493H73.6953V147.045H91.4941C92.4805 147.045 93.2812 147.846 93.2812 148.832V171.706C93.2811 172.692 92.4804 173.493 91.4941 173.493Z"/><path d="M77.7695 136.896H95.5684V110.447H77.7695C76.7832 110.447 75.9824 111.248 75.9824 112.234V135.108C75.9826 136.095 76.7833 136.895 77.7695 136.896Z"/><path d="M109.793 136.896H91.9941V110.447H109.793C110.779 110.447 111.58 111.248 111.58 112.234V135.108C111.58 136.095 110.779 136.895 109.793 136.896Z"/><path d="M22.873 27.1006H40.6719V0.652344H22.873C21.8867 0.652488 21.0859 1.45305 21.0859 2.43945V25.3135C21.0861 26.2998 21.8868 27.1004 22.873 27.1006Z"/><path d="M37.0967 27.1006V0.652344H58.9707V27.1006H37.0967Z"/><path d="M55.3955 27.1006V0.652344H77.2695V27.1006H55.3955Z"/><path d="M73.6963 27.1006V0.652344H95.5703V27.1006H73.6963Z"/><path d="M109.793 27.1006H91.9941V0.652344H109.793C110.779 0.652488 111.58 1.45305 111.58 2.43945V25.3135C111.58 26.2998 110.779 27.1004 109.793 27.1006Z"/><path d="M77.7695 63.6992H95.5684V37.251H77.7695C76.7832 37.2511 75.9824 38.0517 75.9824 39.0381V61.9121C75.9826 62.8984 76.7833 63.6991 77.7695 63.6992Z"/><path d="M109.793 63.6992H91.9941V37.251H109.793C110.779 37.2511 111.58 38.0517 111.58 39.0381V61.9121C111.58 62.8984 110.779 63.6991 109.793 63.6992Z"/></g></symbol>
+    <symbol id="c-cursor" viewBox="0 0 466.73 532.09"><path d="M457.43,125.94L244.42,2.96c-6.84-3.95-15.28-3.95-22.12,0L9.3,125.94c-5.75,3.32-9.3,9.46-9.3,16.11v247.99c0,6.65,3.55,12.79,9.3,16.11l213.01,122.98c6.84,3.95,15.28,3.95,22.12,0l213.01-122.98c5.75-3.32,9.3-9.46,9.3-16.11v-247.99c0-6.65-3.55-12.79-9.3-16.11h-.01ZM444.05,151.99l-205.63,356.16c-1.39,2.4-5.06,1.42-5.06-1.36v-233.21c0-4.66-2.49-8.97-6.53-11.31L24.87,145.67c-2.4-1.39-1.42-5.06,1.36-5.06h411.26c5.84,0,9.49,6.33,6.57,11.39h-.01Z"/></symbol>
+    <symbol id="c-devin" viewBox="0 0 71 80"><path d="M33.1189 32.7527C30.5321 31.2671 27.3324 31.2671 24.7353 32.7527L18.045 36.6068C17.8268 36.7211 17.5983 36.825 17.3594 36.8873C17.3074 36.9081 17.2659 36.9185 17.2139 36.9185C16.9854 36.9704 16.7464 37.0016 16.5179 37.012H16.4867C16.4867 37.012 16.4348 37.012 16.414 37.0016C16.1958 37.0016 15.9881 36.9704 15.7699 36.9185C15.7387 36.9185 15.6972 36.9081 15.6556 36.8873C15.4271 36.825 15.2089 36.7315 15.0011 36.6172C14.9804 36.6068 14.9492 36.5964 14.9388 36.586L1.55829 28.8881C0.602539 28.3375 0.0103886 27.3194 0.0103886 26.2182V10.8015C0.0103886 9.68997 0.602539 8.66149 1.55829 8.12129L14.9388 0.412947C15.8946 -0.137649 17.0789 -0.137649 18.0346 0.412947L31.4151 8.12129C31.4151 8.12129 31.4463 8.15245 31.4671 8.15245C31.6748 8.26673 31.8722 8.42256 32.0384 8.58877C32.0696 8.61994 32.0904 8.64072 32.1112 8.67188C32.2566 8.82771 32.3917 9.00432 32.5059 9.19131C32.5267 9.22248 32.5371 9.24326 32.5579 9.28481C32.6721 9.49258 32.7656 9.70035 32.828 9.93929C32.8488 9.99123 32.8591 10.0328 32.8591 10.0847C32.9111 10.3133 32.9526 10.5626 32.9526 10.8119V18.5203C32.9526 21.4914 34.5525 24.2652 37.1392 25.7507C39.726 27.2363 42.9257 27.2363 45.5228 25.7507L52.2131 21.8966C52.4313 21.7823 52.6598 21.6784 52.8988 21.6161C52.9507 21.5953 52.9922 21.5849 53.0442 21.5849C53.2727 21.533 53.5117 21.5018 53.7402 21.4914H53.8441C54.0727 21.4914 54.2804 21.5226 54.4986 21.5745C54.5298 21.5745 54.5713 21.5849 54.6025 21.5953C54.831 21.6576 55.0492 21.7511 55.2674 21.8654C55.2881 21.8758 55.3193 21.8862 55.3297 21.8966L68.7102 29.6049C69.666 30.1555 70.2581 31.1736 70.2581 32.2748V47.6915C70.2581 48.7927 69.6763 49.8211 68.7102 50.3613L55.3297 58.0697C55.3297 58.0697 55.2777 58.0904 55.2674 58.1008C55.0492 58.2151 54.8414 58.3086 54.6025 58.3709C54.5713 58.3813 54.5298 58.3917 54.4882 58.4021C54.27 58.4541 54.0623 58.4748 53.8441 58.4852C53.8129 58.4852 53.7922 58.4956 53.7714 58.4956H53.7402C53.5117 58.4956 53.2727 58.4644 53.0442 58.4021C52.9922 58.3917 52.9507 58.3709 52.8988 58.3709C52.6702 58.3086 52.4417 58.2151 52.2131 58.0905L45.5228 54.2363C42.9361 52.7507 39.7364 52.7507 37.1496 54.2363C34.5733 55.7218 32.963 58.4956 32.963 61.4771V69.1855C32.963 69.4348 32.9319 69.6737 32.8695 69.9127C32.8591 69.9646 32.8488 70.0166 32.8384 70.0581C32.776 70.2867 32.6825 70.5048 32.5683 70.7126C32.5475 70.7438 32.5371 70.7645 32.5059 70.8061C32.3917 70.9931 32.267 71.1697 32.1008 71.3255C32.0696 71.3567 32.0488 71.3775 32.0281 71.4086C31.8618 71.5749 31.6645 71.7203 31.4567 71.845C31.4359 71.8553 31.4255 71.8761 31.4047 71.8761L18.0242 79.5845C17.5463 79.865 17.0061 80 16.4763 80C15.9465 80 15.4063 79.8546 14.9284 79.5845L1.5479 71.8761C0.59215 71.3255 0 70.3074 0 69.2063V53.7896C0 52.6884 0.581762 51.6599 1.5479 51.1197L14.9284 43.4114C14.9284 43.4114 14.9804 43.3906 14.9908 43.3802C15.2089 43.2659 15.4167 43.1724 15.6452 43.1101C15.6764 43.1101 15.7076 43.1101 15.7491 43.0893C15.9673 43.0374 16.1854 43.0062 16.4036 43.0062H16.5075C16.736 43.0062 16.975 43.0374 17.2035 43.0997C17.2555 43.1101 17.297 43.1309 17.3386 43.1309C17.5671 43.1932 17.7957 43.2867 18.0242 43.4114L24.7145 47.2655C27.2909 48.7511 30.5009 48.7511 33.0877 47.2655C35.6641 45.78 37.2743 43.0062 37.2743 40.0247C37.2743 37.0431 35.6745 34.2798 33.0877 32.7838V32.7527H33.1085H33.1189Z"/></symbol>
+    <symbol id="c-capy-light" viewBox="0 0 58 58"><path d="M53.7338 20.2659C55.0311 17.7412 55.4066 14.1247 54.5873 11.8388C53.6656 9.51882 50.1152 7.19882 49.6031 6.85765C48.7155 6.27765 47.6572 5.97059 46.5648 5.97059C44.8578 5.97059 43.2192 6.72118 42.0585 7.40353C41.1026 7.02824 40.0102 6.78941 38.8153 6.61882C38.7812 6.55059 38.7129 6.44824 38.6788 6.38C35.9818 1.67176 32.7045 0.409412 31.7487 0.136471C31.3731 0.0341176 30.9293 0 30.3831 0H30.2124C26.7986 0 23.9309 3.71882 22.0875 6.96C-3.37985 16.3765 -0.0684127 34.22 0.375388 36.1988C0.716772 37.9729 1.46782 39.8494 2.59439 41.6918C2.76508 41.9647 2.93577 42.2376 3.17474 42.5788L3.41371 42.8859C10.3438 52.9847 20.2781 53.7694 23.1799 53.7694C23.7603 53.7694 24.1016 53.7694 24.1016 53.7694C29.6662 53.4624 34.2408 52.6435 39.7712 49.4365C47.7596 44.7965 52.6755 39.0988 54.4166 32.5482C55.8163 27.1918 54.6556 22.6882 53.768 20.2659H53.7338Z" fill="#000"/><path d="M47.1795 17.4682C47.1795 17.4682 55.68 32.1729 35.231 44.1141C28.8813 47.7988 23.385 48.8564 18.8104 48.3788C13.3141 47.7988 9.18337 45.0011 6.58885 41.7941C5.08675 39.9517 4.09674 37.9729 3.65294 36.2329C3.58466 35.9941 3.55052 35.7894 3.51638 35.5847C3.51638 35.5847 -1.36542 18.5259 24.3409 9.58703C24.3409 9.58703 27.6182 3.20703 30.2468 3.20703C30.6223 3.20703 30.9979 3.3435 31.3734 3.61644C33.3876 5.01527 34.7531 9.75762 34.7531 9.75762C34.7531 9.75762 39.7032 9.27997 42.3318 11.1564C42.3318 11.1564 42.8781 10.7129 43.6291 10.2353C44.7898 9.55291 46.4626 8.80232 47.6916 9.48468C47.8281 9.55291 47.9647 9.65527 48.1012 9.79174C50.1154 11.6341 48.4426 16.0011 47.1795 17.5023V17.4682Z" fill="#fff"/><path d="M38.0303 20.3682C37.1768 20.1976 36.3233 20.0952 35.504 20.0952C30.4856 20.0952 28.1642 23.234 28.0959 23.3705C27.5497 24.1211 27.7204 25.1787 28.4373 25.7587C28.9153 26.134 29.4615 26.134 29.4615 26.134C29.9736 26.134 30.4856 25.8952 30.827 25.4517C30.9977 25.247 32.3974 23.5752 35.5381 23.5752C36.0844 23.5752 36.6988 23.6435 37.6889 23.814C38.5082 23.814 39.2251 23.234 39.3617 22.4152C39.5323 21.4599 38.952 20.5729 38.0303 20.3682Z" fill="#000"/><path d="M21.7804 28.8636C21.7804 28.8636 21.5073 28.8636 21.3707 28.8977C18.742 29.546 16.1817 29.5801 15.0209 29.5801C13.314 28.693 11.5388 26.7142 10.9585 25.9636C10.6171 25.5201 10.1391 25.2812 9.59292 25.2812C9.2174 25.2812 8.84187 25.4177 8.53463 25.6565C7.78358 26.2365 7.64703 27.3283 8.22738 28.0789C8.22738 28.0789 10.2074 30.6718 12.5971 32.0365C12.2216 33.6401 11.095 38.246 10.9243 39.7812C10.856 40.2589 10.9926 40.7024 11.2998 41.0777C11.573 41.453 11.9826 41.6577 12.4264 41.726H12.6312C13.5188 41.726 14.2358 41.0777 14.3382 40.1907C14.4747 38.9965 15.4306 34.9707 15.772 33.026C17.0693 33.026 19.5272 32.8895 22.19 32.2754C23.1118 32.0365 23.6921 31.1154 23.4531 30.1942C23.2483 29.4095 22.5655 28.8636 21.7804 28.8636Z" fill="#000"/></symbol>
+    <symbol id="c-capy-dark" viewBox="0 0 61 60"><path d="M58.9461 23.311C60.1071 20.2007 60.2729 16.4214 59.2778 13.6789C58.0836 10.7023 54.6338 8.22742 53.2405 7.29097C51.8473 6.35451 50.1888 5.85284 48.4307 5.85284C46.9048 5.85284 45.3457 6.22073 43.7203 6.98996C43.4549 6.92307 43.2227 6.85618 42.9573 6.78929C39.9387 2.10702 36.3893 0.668894 34.9298 0.234111C34.1337 -2.45869e-06 33.3707 -0.0334473 32.6078 -0.0334473C28.9257 -0.0334473 25.509 2.47491 22.4904 7.3913C-3.58249 17.7257 -0.0662912 37.2575 0.431283 39.4314C0.829343 41.5719 1.72498 43.7793 3.08502 46.0201C3.25087 46.2876 3.4499 46.5886 3.88113 47.2241C11.5106 58.4615 22.5568 59.3311 25.7744 59.3311C26.3052 59.3311 26.6701 59.3311 26.9023 59.2977C32.7736 58.9967 37.5835 58.0936 43.5213 54.6154C52.0464 49.5987 57.3538 43.3445 59.2446 36.0535C60.6047 30.8696 59.8749 26.3211 58.9461 23.3445V23.311Z" fill="#fff"/><path d="M55.3966 23.1773C56.6571 20.7023 57.022 17.1906 56.2259 14.9498C55.3302 12.709 51.8804 10.4013 51.3828 10.0669C50.5204 9.49833 49.492 9.19733 48.4305 9.19733C46.772 9.19733 45.1797 9.93311 44.0519 10.602C43.1231 10.2676 42.0616 10 40.9006 9.83278C40.8674 9.76589 40.8011 9.66555 40.7679 9.59866C38.1805 4.98328 34.996 3.74582 34.0672 3.47826C33.7023 3.37793 33.2711 3.34448 32.7403 3.34448H32.5745C29.2905 3.34448 26.5041 6.98997 24.6796 10.1672C-6.81877e-05 19.3645 3.21758 36.8227 3.64881 38.7625C3.98053 40.5017 4.71031 42.3411 5.80497 44.1472C5.97083 44.4147 6.13669 44.6823 6.36889 45.0167L6.60109 45.3177C13.3349 55.2174 22.9879 55.9866 25.7743 55.9866C26.3382 55.9866 26.6699 55.9866 26.6699 55.9866C32.0769 55.6856 36.4887 54.8829 41.8626 51.7391C49.6247 47.1906 54.4014 41.6388 56.06 35.2174C57.4201 30 56.2922 25.5518 55.4298 23.2107L55.3966 23.1773Z" fill="#000"/><path d="M49.0609 20.4015C49.0609 20.4015 57.2875 34.8162 37.4508 46.455C31.3141 50.067 25.9402 51.1038 21.4952 50.6356C16.1878 50.067 12.174 47.3245 9.65297 44.1807C8.19342 42.3747 7.23144 40.4349 6.83338 38.7292C6.76703 38.5285 6.73386 38.2944 6.70069 38.0938C6.70069 38.0938 1.95714 21.4048 26.9022 12.6757C26.9022 12.6757 30.0867 6.42152 32.6409 6.45497C33.0058 6.45497 33.3707 6.58875 33.7356 6.85631C35.6927 8.22754 37.0196 12.8429 37.0196 12.8429C37.0196 12.8429 41.8295 12.3747 44.3505 14.2142C44.3505 14.2142 44.8813 13.7794 45.611 13.3112C46.7057 12.6423 48.3643 11.9065 49.5585 12.5754C49.6911 12.6423 49.8238 12.7426 49.9565 12.8764C51.9136 14.6824 50.2882 18.9633 49.0609 20.4015Z" fill="#fff"/><path d="M40.1709 23.2441C39.3416 23.0769 38.5123 22.9766 37.7162 22.9766C32.84 22.9766 30.6175 26.02 30.518 26.1538C29.9872 26.8896 30.1531 27.9264 30.8497 28.495C31.3141 28.8629 31.8448 28.8629 31.8448 28.8629C32.3424 28.8629 32.84 28.6287 33.1717 28.194C33.3376 27.9933 34.6976 26.3545 37.7494 26.3545C38.2801 26.3545 38.8772 26.4214 39.8392 26.5886C40.6353 26.5886 41.3319 26.02 41.4646 25.2174C41.6305 24.2809 41.0666 23.4113 40.1709 23.2107V23.2441Z" fill="#000"/><path d="M24.4145 31.572C24.4145 31.572 24.1491 31.572 24.0164 31.6055C21.4953 32.2409 18.9743 32.2743 17.8465 32.2743C16.1879 31.4048 14.463 29.465 13.9322 28.7292C13.6005 28.2944 13.1361 28.0603 12.6053 28.0603C12.2405 28.0603 11.8756 28.1941 11.577 28.3947C10.8472 28.9633 10.7146 30.0335 11.2785 30.7693C11.2785 30.7693 13.2024 33.3111 15.5245 34.6489C15.1596 36.2208 14.0649 40.7359 13.899 42.2409C13.8327 42.7091 13.9654 43.1439 14.2639 43.5118C14.5293 43.8463 14.9274 44.0804 15.3586 44.1473H15.5576C16.4201 44.1473 17.1167 43.5118 17.2162 42.6422C17.3489 41.4717 18.2777 37.5586 18.6094 35.6188C19.8699 35.6188 22.2583 35.4851 24.8125 34.883C25.7081 34.6489 26.2389 33.7459 26.0399 32.8429C25.8408 32.0737 25.1774 31.5386 24.4145 31.5386V31.572Z" fill="#000"/></symbol>
+    <symbol id="c-factory" viewBox="0 0 67 65"><path d="M47.75 11.15a.867.867 0 0 1-.671-.806.84.84 0 0 1 .067-.362c1.688-4.007 2.433-7.213 1.23-8.555-3.183-3.56-15.952 3.52-20.024 5.919a.9.9 0 0 1-1.273-.41c-1.711-3.998-3.51-6.78-5.334-6.9-4.833-.323-8.73 13.49-9.87 17.992a.85.85 0 0 1-.459.563.9.9 0 0 1-.737.027c-4.109-1.647-7.398-2.373-8.773-1.2-3.651 3.104 3.609 15.557 6.068 19.528a.85.85 0 0 1-.11 1.031.9.9 0 0 1-.31.21C3.455 39.856.604 41.61.478 43.389c-.329 4.713 13.834 8.513 18.452 9.625q.186.046.337.163a.87.87 0 0 1 .332.642.84.84 0 0 1-.067.362c-1.688 4.007-2.433 7.214-1.23 8.555 3.183 3.561 15.954-3.519 20.025-5.917a.9.9 0 0 1 1.058.107.9.9 0 0 1 .215.302c1.711 3.997 3.509 6.779 5.334 6.9 4.833.322 8.73-13.49 9.868-17.993a.85.85 0 0 1 .168-.33.88.88 0 0 1 .659-.324.9.9 0 0 1 .371.066c4.109 1.647 7.397 2.372 8.773 1.2 3.651-3.105-3.61-15.559-6.07-19.53a.85.85 0 0 1 .111-1.03.9.9 0 0 1 .31-.21c4.1-1.67 6.952-3.424 7.075-5.203.331-4.713-13.833-8.513-18.45-9.623m-5.546-4.518c.93 1.624-3.858 12.446-7.42 20.015a.7.7 0 0 1-.28.303.71.71 0 0 1-.796-.059.7.7 0 0 1-.23-.341c-1.439-4.921-3.082-10.704-4.841-15.612a.84.84 0 0 1 .01-.594.87.87 0 0 1 .401-.446c4.392-2.34 11.908-5.446 13.156-3.266m-21.048 1.34c1.833.507 6.294 11.46 9.264 19.268a.67.67 0 0 1-.2.754.71.71 0 0 1-.794.08c-4.589-2.485-9.94-5.444-14.743-7.702a.87.87 0 0 1-.422-.427.84.84 0 0 1-.04-.591c1.414-4.679 4.471-12.063 6.935-11.383M7.243 23.433c1.664-.906 12.762 3.763 20.522 7.235.13.058.239.154.311.274a.67.67 0 0 1-.06.776.7.7 0 0 1-.35.225c-5.045 1.403-10.976 3.006-16.01 4.721a.9.9 0 0 1-.607-.01.88.88 0 0 1-.456-.391c-2.395-4.284-5.586-11.613-3.35-12.83M8.617 43.96c.519-1.788 11.752-6.14 19.758-9.035a.72.72 0 0 1 .773.195.67.67 0 0 1 .081.774c-2.548 4.475-5.582 9.694-7.898 14.377a.87.87 0 0 1-.437.413.9.9 0 0 1-.607.039c-4.797-1.37-12.37-4.36-11.67-6.763m15.855 13.568c-.93-1.623 3.859-12.446 7.42-20.014a.7.7 0 0 1 .28-.303.715.715 0 0 1 .796.059.7.7 0 0 1 .23.34c1.439 4.92 3.083 10.705 4.841 15.613a.84.84 0 0 1-.01.593.87.87 0 0 1-.402.445c-4.391 2.335-11.908 5.447-13.15 3.267zm21.049-1.34c-1.836-.506-6.297-11.461-9.266-19.269a.67.67 0 0 1 .2-.755.71.71 0 0 1 .795-.078c4.587 2.484 9.94 5.445 14.742 7.703.189.088.339.24.423.426a.84.84 0 0 1 .039.592c-1.413 4.686-4.47 12.063-6.933 11.381m13.912-15.462c-1.665.907-12.762-3.763-20.523-7.236a.7.7 0 0 1-.311-.273.67.67 0 0 1 .06-.777.7.7 0 0 1 .35-.225c5.046-1.402 10.975-3.005 16.009-4.72a.9.9 0 0 1 .609.01.88.88 0 0 1 .457.392c2.393 4.282 5.584 11.613 3.349 12.829M58.06 20.2c-.521 1.79-11.753 6.14-19.759 9.036a.72.72 0 0 1-.774-.195.67.67 0 0 1-.08-.776c2.547-4.474 5.581-9.694 7.897-14.377a.87.87 0 0 1 .437-.412.9.9 0 0 1 .607-.038c4.797 1.377 12.37 4.359 11.672 6.762"/></symbol>
+  </svg>
+  <h2 id="compare">What fleetd does, and who else does it</h2>
+  <div class="cmp-cast" aria-label="Products compared with fleetd">
+    <span class="cmp-cast-lbl">Compared with</span>
+    <span class="m-app"><span class="m-ic"><svg width="20" height="12.1" fill="currentColor" style="color:light-dark(#000,#fff)" aria-hidden="true"><use href="#c-t3"/></svg></span><span class="m-name">T3 Code</span></span>
+    <span class="m-app"><span class="m-ic m-orca m-orca-md"><svg width="22" height="14" fill="#fff" aria-hidden="true"><use href="#c-orca"/></svg></span><span class="m-name">Orca</span></span>
+    <span class="m-app"><span class="m-ic"><svg width="11" height="16.6" fill="currentColor" style="color:light-dark(#282423,#fff)" aria-hidden="true"><use href="#c-conductor"/></svg></span><span class="m-name">Conductor</span></span>
+    <span class="m-app"><span class="m-ic"><svg width="14.5" height="16.5" fill="currentColor" style="color:light-dark(#26251e,#edecec)" aria-hidden="true"><use href="#c-cursor"/></svg></span><span class="m-name">Cursor</span><span class="m-sub">(now Grok Build)</span></span>
+    <span class="m-app"><span class="m-ic"><svg width="14.6" height="16.5" fill="currentColor" style="color:light-dark(#0d0d09,#fff)" aria-hidden="true"><use href="#c-devin"/></svg></span><span class="m-name">Devin</span></span>
+    <span class="m-app"><span class="m-ic"><svg class="on-light" width="17.5" height="17.5" fill="none" aria-hidden="true"><use href="#c-capy-light"/></svg><svg class="on-dark" width="17.5" height="17.5" fill="none" aria-hidden="true"><use href="#c-capy-dark"/></svg></span><span class="m-name">Capy</span></span>
+    <span class="m-app"><span class="m-ic"><svg width="17" height="16.5" fill="currentColor" style="color:light-dark(#020202,#fafafa)" aria-hidden="true"><use href="#c-factory"/></svg></span><span class="m-name">Factory</span></span>
+  </div>
+
+  <ol class="cmp-group cmp-only-group" aria-label="What only fleetd does">
+    <li class="cmp-row">
+      <div class="cmp-claim">
+        <h3>Reviews, merges, undoes bad merges</h3>
+        <p>Every change is reviewed and tested. Let fleetd merge, and it can undo a merge that breaks main.</p>
+      </div>
+      <div class="cmp-who">
+        <div class="cmp-only"><span class="m-ic m-ic-fl"><svg width="23.5" height="23.5" aria-hidden="true"><use href="#c-fleetd"/></svg></span><span>Only fleetd</span></div>
+        <div class="cmp-partly"><span class="cmp-partly-lbl">Partly</span><div class="cmp-plines"><div class="cmp-pline"><span class="m-app"><span class="m-ic"><svg width="11.4" height="12.9" fill="currentColor" style="color:light-dark(#0d0d09,#fff)" aria-hidden="true"><use href="#c-devin"/></svg></span><span class="m-name">Devin,</span></span><span class="m-app"><span class="m-ic"><svg class="on-light" width="13.7" height="13.7" fill="none" aria-hidden="true"><use href="#c-capy-light"/></svg><svg class="on-dark" width="13.7" height="13.7" fill="none" aria-hidden="true"><use href="#c-capy-dark"/></svg></span><span class="m-name">Capy,</span></span><span class="m-app"><span class="m-ic"><svg width="13.3" height="12.9" fill="currentColor" style="color:light-dark(#020202,#fafafa)" aria-hidden="true"><use href="#c-factory"/></svg></span><span class="m-name">Factory</span></span><span class="cmp-pnote">— merge, no undo</span></div><div class="cmp-pline"><span class="m-app"><span class="m-ic"><svg width="11.3" height="12.9" fill="currentColor" style="color:light-dark(#26251e,#edecec)" aria-hidden="true"><use href="#c-cursor"/></svg></span><span class="m-name">Cursor</span></span><span class="cmp-pnote">— reviews only</span></div></div></div>
+      </div>
+    </li>
+    <li class="cmp-row">
+      <div class="cmp-claim">
+        <h3>Your machines first, then the cloud</h3>
+        <p>Fills your own Mac or Linux machines first, then sends extra agents to paid fleetd cloud computers automatically.</p>
+      </div>
+      <div class="cmp-who">
+        <div class="cmp-only"><span class="m-ic m-ic-fl"><svg width="23.5" height="23.5" aria-hidden="true"><use href="#c-fleetd"/></svg></span><span>Only fleetd</span></div>
+        <div class="cmp-partly"><span class="cmp-partly-lbl">Partly</span><div class="cmp-plines"><div class="cmp-pline"><span class="m-app"><span class="m-ic m-orca m-orca-sm"><svg width="17.2" height="10.9" fill="#fff" aria-hidden="true"><use href="#c-orca"/></svg></span><span class="m-name">Orca,</span></span><span class="m-app"><span class="m-ic"><svg width="8.6" height="12.9" fill="currentColor" style="color:light-dark(#282423,#fff)" aria-hidden="true"><use href="#c-conductor"/></svg></span><span class="m-name">Conductor,</span></span><span class="m-app"><span class="m-ic"><svg width="11.3" height="12.9" fill="currentColor" style="color:light-dark(#26251e,#edecec)" aria-hidden="true"><use href="#c-cursor"/></svg></span><span class="m-name">Cursor,</span></span><span class="m-app"><span class="m-ic"><svg width="11.4" height="12.9" fill="currentColor" style="color:light-dark(#0d0d09,#fff)" aria-hidden="true"><use href="#c-devin"/></svg></span><span class="m-name">Devin,</span></span><span class="m-app"><span class="m-ic"><svg class="on-light" width="13.7" height="13.7" fill="none" aria-hidden="true"><use href="#c-capy-light"/></svg><svg class="on-dark" width="13.7" height="13.7" fill="none" aria-hidden="true"><use href="#c-capy-dark"/></svg></span><span class="m-name">Capy</span></span><span class="cmp-pnote">— pick each time</span></div><div class="cmp-pline"><span class="m-app"><span class="m-ic"><svg width="13.3" height="12.9" fill="currentColor" style="color:light-dark(#020202,#fafafa)" aria-hidden="true"><use href="#c-factory"/></svg></span><span class="m-name">Factory</span></span><span class="cmp-pnote">— manual rules</span></div></div></div>
+      </div>
+    </li>
+    <li class="cmp-row">
+      <div class="cmp-claim">
+        <h3>Fills logins, 2FA, and cards</h3>
+        <p>Agents fill saved logins, sign-in codes, and cards in the browser without ever seeing the values.</p>
+      </div>
+      <div class="cmp-who">
+        <div class="cmp-only"><span class="m-ic m-ic-fl"><svg width="23.5" height="23.5" aria-hidden="true"><use href="#c-fleetd"/></svg></span><span>Only fleetd</span></div>
+        <div class="cmp-partly"><span class="cmp-partly-lbl">Partly</span><div class="cmp-plines"><div class="cmp-pline"><span class="m-app"><span class="m-ic"><svg width="11.4" height="12.9" fill="currentColor" style="color:light-dark(#0d0d09,#fff)" aria-hidden="true"><use href="#c-devin"/></svg></span><span class="m-name">Devin</span></span><span class="cmp-pnote">— logins and 2FA, no cards</span></div></div></div>
+      </div>
+    </li>
+  </ol>
+
+  <p class="cmp-rest-head" id="cmp-rest-h">And you still get</p>
+  <ol class="cmp-group cmp-rest" aria-labelledby="cmp-rest-h">
+    <li class="cmp-row">
+      <div class="cmp-claim">
+        <h3>Free for a whole team</h3>
+        <p>$0 for shared team chats when agents run on your own machines.</p>
+      </div>
+      <div class="cmp-who">
+        <div class="cmp-also"><span class="cmp-also-lbl">Also</span><div class="cmp-also-list"><span class="m-app"><span class="m-ic"><svg class="on-light" width="17.5" height="17.5" fill="none" aria-hidden="true"><use href="#c-capy-light"/></svg><svg class="on-dark" width="17.5" height="17.5" fill="none" aria-hidden="true"><use href="#c-capy-dark"/></svg></span><span class="m-name">Capy</span></span></div></div>
+        <div class="cmp-partly"><span class="cmp-partly-lbl">Partly</span><div class="cmp-plines"><div class="cmp-pline"><span class="m-app"><span class="m-ic m-orca m-orca-sm"><svg width="17.2" height="10.9" fill="#fff" aria-hidden="true"><use href="#c-orca"/></svg></span><span class="m-name">Orca</span></span><span class="cmp-pnote">— via Slack, GitHub</span></div></div></div>
+      </div>
+    </li>
+    <li class="cmp-row">
+      <div class="cmp-claim">
+        <h3>Open source and self-hosted</h3>
+        <p>MIT licensed. Run it all on your own machines with no account.</p>
+      </div>
+      <div class="cmp-who">
+        <div class="cmp-also"><span class="cmp-also-lbl">Also</span><div class="cmp-also-list"><span class="m-app"><span class="m-ic"><svg width="20" height="12.1" fill="currentColor" style="color:light-dark(#000,#fff)" aria-hidden="true"><use href="#c-t3"/></svg></span><span class="m-name">T3 Code</span></span><span class="m-app"><span class="m-ic m-orca m-orca-md"><svg width="22" height="14" fill="#fff" aria-hidden="true"><use href="#c-orca"/></svg></span><span class="m-name">Orca</span></span></div></div>
+        <div class="cmp-partly"><span class="cmp-partly-lbl">Partly</span><div class="cmp-plines"><div class="cmp-pline"><span class="m-app"><span class="m-ic"><svg width="11.3" height="12.9" fill="currentColor" style="color:light-dark(#26251e,#edecec)" aria-hidden="true"><use href="#c-cursor"/></svg></span><span class="m-name">Cursor</span></span><span class="cmp-pnote">— old CLI only</span></div><div class="cmp-pline"><span class="m-app"><span class="m-ic"><svg width="13.3" height="12.9" fill="currentColor" style="color:light-dark(#020202,#fafafa)" aria-hidden="true"><use href="#c-factory"/></svg></span><span class="m-name">Factory</span></span><span class="cmp-pnote">— paid self-host</span></div></div></div>
+      </div>
+    </li>
+    <li class="cmp-row">
+      <div class="cmp-claim">
+        <h3>Uses your AI subscriptions</h3>
+        <p>Works with your Claude, ChatGPT, Google, and Grok plans.</p>
+      </div>
+      <div class="cmp-who">
+        <div class="cmp-also"><span class="cmp-also-lbl">Also</span><div class="cmp-also-list"><span class="m-app"><span class="m-ic"><svg width="20" height="12.1" fill="currentColor" style="color:light-dark(#000,#fff)" aria-hidden="true"><use href="#c-t3"/></svg></span><span class="m-name">T3 Code</span></span><span class="m-app"><span class="m-ic m-orca m-orca-md"><svg width="22" height="14" fill="#fff" aria-hidden="true"><use href="#c-orca"/></svg></span><span class="m-name">Orca</span></span><span class="m-app"><span class="m-ic"><svg width="11" height="16.6" fill="currentColor" style="color:light-dark(#282423,#fff)" aria-hidden="true"><use href="#c-conductor"/></svg></span><span class="m-name">Conductor</span></span><span class="m-app"><span class="m-ic"><svg class="on-light" width="17.5" height="17.5" fill="none" aria-hidden="true"><use href="#c-capy-light"/></svg><svg class="on-dark" width="17.5" height="17.5" fill="none" aria-hidden="true"><use href="#c-capy-dark"/></svg></span><span class="m-name">Capy</span></span></div></div>
+        <div class="cmp-partly"><span class="cmp-partly-lbl">Partly</span><div class="cmp-plines"><div class="cmp-pline"><span class="m-app"><span class="m-ic"><svg width="11.4" height="12.9" fill="currentColor" style="color:light-dark(#0d0d09,#fff)" aria-hidden="true"><use href="#c-devin"/></svg></span><span class="m-name">Devin</span></span><span class="cmp-pnote">— ChatGPT, Claude via plugin</span></div><div class="cmp-pline"><span class="m-app"><span class="m-ic"><svg width="13.3" height="12.9" fill="currentColor" style="color:light-dark(#020202,#fafafa)" aria-hidden="true"><use href="#c-factory"/></svg></span><span class="m-name">Factory</span></span><span class="cmp-pnote">— no Claude</span></div></div></div>
+      </div>
+    </li>
+  </ol>
+
+  <p class="cmp-note">Checked against each product’s docs in December 2026.</p>
 </section>
 
 <!-- What fleetd is: one lead for the whole team. -->
@@ -1377,7 +1531,7 @@ var fleetdMedia={};
     }
   }
 
-  // ---- Others chase complexity. We chase simplicity: the window closes its sidebar, then its panel, once, 500 ms after
+  // ---- Other tools make you manage agents. Here, you just chat: the window closes its sidebar, then its panel, once, 500 ms after
   // the whole of it is in view (on load too, when it already is), as a video over its poster: the one for the theme,
   // VP9 where the browser is sure of it, else H.264. It stops on its last frame, the folded still, which takes over once
   // it ends, fails, stalls, is paused short of its end or runs a second past it, or the theme changes. With reduced

@@ -24,11 +24,56 @@ you, and you step in only for decisions.
   and the iPhone app."
 
 
-OTHERS CHASE COMPLEXITY. WE CHASE SIMPLICITY.
+OTHER TOOLS MAKE YOU MANAGE AGENTS. HERE, YOU JUST CHAT.
 Each bot is one chat with its lead, and the sidebar and panel close when you
 don't need them. There's little to learn, so your time goes into the work.
 Clip: showcase-simple-dark.webm, showcase-simple-light.webm (the app in a small
 window closing its sidebar, then its panel). Still: showcase-simple-folded-dark.jpg.
+
+
+WHAT FLEETD DOES, AND WHO ELSE DOES IT
+fleetd beside T3 Code, Orca, Conductor, Cursor (now Grok Build), Devin, Capy
+and Factory. Checked against each product's docs in December 2026.
+
+Reviews, merges, undoes bad merges
+  Every change is reviewed and tested. Let fleetd merge, and it can undo a
+  merge that breaks main.
+  Only fleetd
+  Partly: Devin, Capy, Factory — merge, no undo
+  Partly: Cursor — reviews only
+
+Your machines first, then the cloud
+  Fills your own Mac or Linux machines first, then sends extra agents to paid
+  fleetd cloud computers automatically.
+  Only fleetd
+  Partly: Orca, Conductor, Cursor, Devin, Capy — pick each time
+  Partly: Factory — manual rules
+
+Fills logins, 2FA, and cards
+  Agents fill saved logins, sign-in codes, and cards in the browser without
+  ever seeing the values.
+  Only fleetd
+  Partly: Devin — logins and 2FA, no cards
+
+And you still get:
+
+Free for a whole team
+  $0 for shared team chats when agents run on your own machines.
+  Also:   Capy
+  Partly: Orca — via Slack, GitHub
+
+Open source and self-hosted
+  MIT licensed. Run it all on your own machines with no account.
+  Also:   T3 Code, Orca
+  Partly: Cursor — old CLI only
+  Partly: Factory — paid self-host
+
+Uses your AI subscriptions
+  Works with your Claude, ChatGPT, Google, and Grok plans.
+  Also:   T3 Code, Orca, Conductor, Capy
+  Partly: Devin — ChatGPT, Claude via plugin
+  Partly: Factory — no Claude
+
 
 ONE LEAD AGENT FOR THE WHOLE TEAM.
 It runs as many agents as the work needs, can merge changes on its own and
