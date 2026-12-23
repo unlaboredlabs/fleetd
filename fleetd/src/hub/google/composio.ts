@@ -289,7 +289,7 @@ export function composio(o: { key: string; http: (url: string, init?: RequestIni
       if (r.status < 200 || r.status > 299) throw errorOf(r);
       if (r.body.result_type !== "completed" || str(r.body.error) !== undefined) throw await refusal(r.body, made.app, c);
       const file = googleFile(c.tool, r.body.data);
-      return { text: googleResult(c.tool, r.body.data, file === undefined ? undefined : await text(file)), session: `${LIST}:${id}` };
+      return { text: googleResult(c.tool, r.body.data, file === undefined ? undefined : await text(file), c.arguments), session: `${LIST}:${id}` };
     },
     /** Ends the access at Google, for the whole Google account: only when no other connection uses it. False when
      * there was nothing left to end. */
