@@ -165,6 +165,14 @@ export function runsOnPr(files: [string, string][], pr: PrShape, reads: (event: 
   return out;
 }
 
+/** A skipped job counts as green. Don't assume an action-dependent condition runs the same tests on reopen. */
+function dependsOnAction(item: unknown): boolean {
+  const condition = obj(item)?.if;
+  if (typeof condition !== "string") return false;
+  const dotted = condition.replace(/\[\s*'(\w+)'\s*\]/g, ".$1");
+  return /\bgithub\s*\.\s*event\s*\.\s*action\b/i.test(dotted);
+}
+
 /** A close-only job could turn the head green before tests appear. Only cycle the PR when its normal triggers
  * also cover reopening and the close itself starts nothing. A push to the PR branch can't be replayed this way. */
 export function unsafeReopen(copies: Copies, pr: PrShape): string | undefined {
@@ -172,7 +180,13 @@ export function unsafeReopen(copies: Copies, pr: PrShape): string | undefined {
     if (runsOnPr([file], pr, event => event === "push")) return `${file[0]} can run on a push to ${pr.head}`;
   }
   for (const [path, text] of [...copies.head, ...copies.base]) {
-    const events = obj(on(parseYaml(text)));
+    const doc = parseYaml(text);
+    const events = obj(on(doc));
+    for (const job of Object.values(obj(obj(doc)?.jobs) ?? {})) {
+      const steps = obj(job)?.steps;
+      if (!dependsOnAction(job) && !(Array.isArray(steps) && steps.some(dependsOnAction))) continue;
+      if (runsOnPr([[path, text]], pr, event => PR_EVENTS.includes(event))) return `${path} has a condition on github.event.action`;
+    }
     for (const event of PR_EVENTS) {
       const filter = obj(events?.[event]);
       if (!filter || !("types" in filter) || leavesOutBranch(filter, pr.base) || leavesOutPaths(filter, pr.paths)) continue;

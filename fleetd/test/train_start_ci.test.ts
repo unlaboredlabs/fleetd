@@ -166,3 +166,30 @@ test("a re-review that finishes during CI can start missing checks on the new he
   expect(k.change(7).state).toBe("merged");
   expect(k.host.sends).toEqual([]);
 });
+
+for (const condition of ["github.event.action != 'reopened'", "github['event']['action'] == 'synchronize'"]) {
+  test(`reopening cannot skip tests guarded by ${condition} and merge on lint alone`, async () => {
+    const { calls, sha } = await waiting(undefined, {
+      ".github/workflows/ci.yml": `on: pull_request
+jobs:
+  tests:
+    if: ${condition}
+    runs-on: ubuntu-latest
+    steps: [{run: make test}]
+  lint:
+    runs-on: ubuntu-latest
+    steps: [{run: make lint}]
+`,
+    });
+    k.gh.runs = head => head === sha && !calls.length ? [] : [
+      { ...green, name: "tests", conclusion: head === sha ? "skipped" : "success" },
+      { ...green, id: 2, name: "lint" },
+    ];
+    await k.train.step(REPO);
+    expect(k.change(7).state).toBe("ci_failed");
+    expect(calls).toEqual([]);
+    expect(k.gh.statuses).toEqual([]);
+    expect(k.host.sends[0]?.[1]).toContain("ci.yml");
+    expect(k.host.sends[0]?.[1]).toContain("empty commit");
+  });
+}
