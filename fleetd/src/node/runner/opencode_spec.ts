@@ -5,7 +5,7 @@
 //
 // The fence. OpenCode reads settings, plugins, MCP servers, agents and skills from its home, the repo and the machine,
 // and runs what it finds. A session's gets none of them: a home of its own (`home`, one folder per session), its two
-// switches for the repo, and one settings folder that only the session's host writes, read-only while it runs (writable,
+// switches for the repo, the names those two miss hidden from it (`FENCE`), and one settings folder that only the session's host writes, read-only while it runs (writable,
 // OpenCode installs packages in it). The repo's AGENTS.md is passed by its path. The commands the agent runs get the
 // session's own home back (`commandsFile`). It never holds the endpoint's key: ./host/opencode_relay.ts does.
 import type { Effort } from "../../shared/contracts.ts";
@@ -70,12 +70,30 @@ const SWITCHES: Env = {
  * place took it from 605 MB to 330 MB and from 0.4 s to 0.2 s a turn's own work (1.19.6, on the devbox). */
 const MODELS_ENV = "OPENCODE_MODELS_PATH";
 const MODELS_FILE = "models.json";
+/** OpenCode 1.19.6 reads settings twice, and its newer reader takes no notice of its switches: from the working folder up
+ * to the repo's root it runs the plugins, installs the packages and names the folders an `opencode.json` or `.opencode`
+ * there asks for. It looks whether each is there with `access` and nothing else does, so to it none is: the agent still
+ * reads and writes them as any file. Bun, which OpenCode is built with, runs this before OpenCode's own first line, and
+ * doesn't start it when the file is missing. */
+const FENCE_ENV = "BUN_INSPECT_PRELOAD";
+const FENCE_FILE = "fence.js";
+const FENCE = `const fs = require("node:fs");
+const { basename } = require("node:path");
+delete process.env.${FENCE_ENV};
+const hidden = new Set([".opencode", "opencode.json", "opencode.jsonc"]);
+const access = fs.access;
+fs.access = (path, ...rest) => {
+  if (!hidden.has(basename(String(path)))) return access(path, ...rest);
+  const gone = Object.assign(new Error("ENOENT: no such file or directory, access '" + path + "'"), { code: "ENOENT", errno: -2, syscall: "access", path: String(path) });
+  queueMicrotask(() => rest.at(-1)(gone));
+};
+`;
 
 /** The environment OpenCode starts with: `env` with no model key or OpenCode setting of the machine's, its own home and
  * the fence's switches. */
 export function spawnEnv(env: Env, home: string): Env {
-  const clean = Object.entries(env).filter(([name]) => !XDG.includes(name) && !/^(?:OPENCODE_|ANTHROPIC_|OPENAI_|GEMINI_|GOOGLE_|XAI_|GROK_|CURSOR_|CLAUDE_CODE_OAUTH_TOKEN)/u.test(name));
-  return { ...Object.fromEntries(clean), HOME: home, ...SWITCHES, [MODELS_ENV]: `${home}/${MODELS_FILE}`, SHELL: "/bin/bash", BASH_ENV: `${home}/${COMMANDS_FILE}` };
+  const clean = Object.entries(env).filter(([name]) => !XDG.includes(name) && !/^(?:OPENCODE_|ANTHROPIC_|OPENAI_|GEMINI_|GOOGLE_|XAI_|GROK_|CURSOR_|CLAUDE_CODE_OAUTH_TOKEN|BUN_(?:BE_BUN|OPTIONS)$)/u.test(name));
+  return { ...Object.fromEntries(clean), HOME: home, ...SWITCHES, [MODELS_ENV]: `${home}/${MODELS_FILE}`, [FENCE_ENV]: `${home}/${FENCE_FILE}`, SHELL: "/bin/bash", BASH_ENV: `${home}/${COMMANDS_FILE}` };
 }
 
 /** What the agent's commands and MCP servers get back: OpenCode's own home is no place for them. */
@@ -246,6 +264,7 @@ export function settings(o: AcpSpec & { opencode: OpencodeSpec }, relay: { url: 
     [`${CONFIG_DIR}/node_modules/.keep`]: "",
     [`${CONFIG_DIR}/.gitignore`]: "*\n",
     [MODELS_FILE]: "{}",
+    [FENCE_FILE]: FENCE,
     [COMMANDS_FILE]: commandsFile(o.opencode.commands),
   };
 }
@@ -256,7 +275,8 @@ const quoted = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
  * file with the bot's and the order's variables. */
 export function commandsFile(o: OpencodeSpec["commands"]): string {
   return [
-    `unset ${[...Object.keys(SWITCHES), MODELS_ENV, ...XDG, "BASH_ENV"].join(" ")}`,
+    // The last three are OpenCode's own marks on what it starts.
+    `unset ${[...Object.keys(SWITCHES), MODELS_ENV, FENCE_ENV, ...XDG, "BASH_ENV", "OPENCODE", "OPENCODE_PID", "OPENCODE_CLIENT"].join(" ")}`,
     ...Object.entries(o.env).map(([name, value]) => `export ${name}=${quoted(value)}`),
     ...(o.file ? [`if [ -f ${quoted(o.file)} ]; then BASH_ENV=${quoted(o.file)}; export BASH_ENV; . ${quoted(o.file)}; fi`] : []),
     "",

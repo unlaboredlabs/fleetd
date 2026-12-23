@@ -40,8 +40,8 @@ export type OpencodeRelay = {
   /** `text` was sent while a turn runs: `carried` says which call first carried it to the model. */
   expect(text: string): void;
   carried(): number | undefined;
-  /** The last call was for a summary: what OpenCode writes now is that, not the agent's answer. */
-  shrinking(): boolean;
+  /** How many summaries of a shrinking conversation the model has begun: OpenCode writes each as a message. */
+  summaries(): number;
   /** The tokens the conversation held at its last call. */
   context(): number | undefined;
   stop(): void;
@@ -98,7 +98,7 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
   let made = 0;
   let shrinks = 0;
   let steps = 0;
-  let shrinking = false;
+  let summaries = 0;
   let context: number | undefined;
   let awaited: { text: string; at?: number } | undefined;
 
@@ -172,17 +172,16 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
       if (!parsed || parsed.model !== model.id) return Response.json({ error: { message: "That isn't this session's model." } }, { status: 400 });
       const n = ++made;
       // Only a summary goes out with no tools: the conversation is being shrunk.
-      const summary = !Array.isArray(parsed.tools) || parsed.tools.length === 0;
-      shrinking = summary;
-      if (!summary && ++steps > 1) shrinks = 0;
-      if (summary) {
+      const shrinking = !Array.isArray(parsed.tools) || parsed.tools.length === 0;
+      if (!shrinking && ++steps > 1) shrinks = 0;
+      if (shrinking) {
         steps = 0;
         if (++shrinks > SHRINKS_MAX) {
           fail("invalid_request", `This work no longer fits the model's context window of ${model.context.toLocaleString("en-US")} tokens: shrinking the conversation ${SHRINKS_MAX} times in a row didn't help. A model with a larger context is needed`);
           return giveUp();
         }
       }
-      if (!summary && awaited && awaited.at === undefined && JSON.stringify(parsed).includes(awaited.text)) awaited.at = n;
+      if (!shrinking && awaited && awaited.at === undefined && JSON.stringify(parsed).includes(awaited.text)) awaited.at = n;
 
       const held = keyNow();
       if (!held) return giveUp();
@@ -224,6 +223,7 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
 
       const call: { n: number; tokens?: Tokens } = { n };
       calls.push(call);
+      if (shrinking) summaries++;
       let broke = false;
       const read = (line: string): void => {
         if (!line.startsWith("data:") || !/"(?:usage|error)"/u.test(line)) return;
@@ -234,7 +234,7 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
           return;
         }
         const t = (call.tokens = told(d, call.tokens));
-        if (t && !summary) context = t.input + t.cacheRead + t.cacheWrite + t.output;
+        if (t && !shrinking) context = t.input + t.cacheRead + t.cacheWrite + t.output;
         // An endpoint may fail in the middle of an answer it began well.
         const error = d.error ?? d.response?.error;
         if (error) {
@@ -270,7 +270,7 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
       awaited = { text: JSON.stringify(text.trim().slice(0, 300)).slice(1, -1) };
     },
     carried: () => awaited?.at,
-    shrinking: () => shrinking,
+    summaries: () => summaries,
     context: () => context,
     stop: () => void server.stop(true),
   };

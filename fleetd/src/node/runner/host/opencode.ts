@@ -58,8 +58,10 @@ export function opencodeDriver(given: OpencodeSession, relay: OpencodeRelay, mak
   const out: number[] = [];
   /** Each open call as the model made it: only OpenCode's first frame has the tool's own name. */
   const tools = new Map<string, { name: string; input: Json; shown: boolean }>();
-  /** The messages that are a shrinking conversation's summary, not the agent's words. */
+  /** The messages that are a shrinking conversation's summary, not the agent's words, and how many of the relay's
+   * count they are. */
   const summaries = new Set<string>();
+  let summed = 0;
   const seen = new Set<string>();
   let held: number | undefined;
 
@@ -80,7 +82,10 @@ export function opencodeDriver(given: OpencodeSession, relay: OpencodeRelay, mak
     if (m.method !== "session/prompt") return m;
     const text = String(m.params.prompt[0].text);
     if (out.length) relay.expect(text);
-    else relay.turn();
+    else {
+      relay.turn();
+      summed = relay.summaries();
+    }
     out.push(m.id);
     const images = connection.model.images ? attachedImages(given.cwd, text) : [];
     const blocks = images.map((url) => {
@@ -147,7 +152,10 @@ export function opencodeDriver(given: OpencodeSession, relay: OpencodeRelay, mak
         const id = str(u.messageId) ?? "";
         fresh = !seen.has(id);
         seen.add(id);
-        if (fresh && relay.shrinking()) summaries.add(id);
+        if (fresh && kind === "agent_message_chunk" && relay.summaries() > summed) {
+          summed++;
+          summaries.add(id);
+        }
         if (summaries.has(id)) return [];
       }
       const before: Json[] = [];

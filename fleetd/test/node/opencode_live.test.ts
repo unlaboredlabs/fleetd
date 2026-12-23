@@ -164,3 +164,180 @@ for (const kind of KINDS) {
       expect((await run.turn("r4", "/init AGAIN")).outcome).toEqual({ Completed: { text: "Again." } });
     }), 60_000);
 }
+
+const failed = (cls: string, message: RegExp | string) => ({ Failed: { class: cls, message: typeof message === "string" ? message : expect.stringMatching(message) } });
+
+live("what the endpoint refuses ends the turn at once, in words a person can act on, and the next turn runs", () =>
+  on("chat", (a) => {
+    const say = (status: number, message: string, headers = {}): Reply => ({ status, body: { error: { message } }, headers });
+    const last = String([...a.body.messages].reverse().find((m: any) => m.role === "user")?.content?.[0]?.text ?? a.body.messages.at(-1).content);
+    if (last.includes("KEY?")) return say(401, `bad key ${KEY}`);
+    if (last.includes("LIMIT?")) return say(429, "Too many requests", { "retry-after": "1800" });
+    if (last.includes("CREDIT?")) return say(402, "Insufficient credits");
+    if (last.includes("GONE?")) return say(404, "No endpoints found for maker/model-1");
+    if (last.includes("BUSY?")) return a.text.includes("BUSY?") && busy++ < 2 ? say(503, "busy", { "retry-after-ms": "20" }) : { text: "Got through." };
+    return { text: "Fine." };
+  }, {}, async (run, end) => {
+    const asked = async (text: string) => {
+      const before = end.asked.length;
+      const { outcome } = await run.turn(`r-${text}`, text);
+      return { outcome, calls: end.asked.length - before };
+    };
+    expect(await asked("KEY?")).toEqual({ calls: 1, outcome: { Failed: expect.objectContaining({ class: "auth", message: "Stand-in refused its key: bad key …" }) } });
+    const limit = await asked("LIMIT?");
+    expect(limit).toMatchObject({ calls: 1, outcome: failed("rate_limit", /^Stand-in is at its limit/u) });
+    expect(Date.parse(limit.outcome.Failed.resetAt) - Date.now()).toBeGreaterThan(1_700_000);
+    expect(await asked("CREDIT?")).toMatchObject({ calls: 1, outcome: failed("usage_limit", /no credit left/u) });
+    expect(await asked("GONE?")).toMatchObject({ calls: 1, outcome: failed("invalid_request", /^Stand-in doesn't know the model maker\/model-1/u) });
+    expect((await asked("BUSY?")).outcome).toEqual({ Completed: { text: "Got through." } });
+    end.stop();
+    const at = Date.now();
+    expect((await asked("DEAD?")).outcome).toMatchObject(failed("network", /^Can't reach 127\.0\.0\.1/u));
+    expect(Date.now() - at).toBeLessThan(5_000);
+  }), 60_000);
+let busy = 0;
+
+live("a conversation past the model's context shrinks and goes on; one that can't shrink ends plainly", async () => {
+  let step = 0;
+  let endless = false;
+  const reply = (a: Asked): Reply => {
+    if (!a.body.tools?.length) return { text: "SUMMARY-MARK: three files read." };
+    endless ||= a.text.includes("ON-AND-ON");
+    if (endless) return { tool: "bash", input: { command: "echo again", description: "Again" }, usage: { input: 60_000, output: 20 } };
+    step++;
+    return step < 3 ? { tool: "bash", input: { command: `echo step ${step}`, description: "Step" }, usage: { input: step === 2 ? 59_000 : 20_000, output: 20 } } : { text: "Finished.", usage: { input: 5_000, output: 20 } };
+  };
+  await on("chat", reply, { model: { context: 64_000 } }, async (run, end) => {
+    expect((await run.turn("r1", "Read them all.")).outcome).toEqual({ Completed: { text: "Finished." } });
+    expect(end.asked.filter((a) => !a.body.tools?.length)).toHaveLength(1);
+    expect(end.asked.at(-1)!.text).toContain("SUMMARY-MARK");
+    expect(run.texts()).toEqual(["Finished."]);
+    expect(run.of("Item").filter((i) => i.kind.type === "compaction")).toHaveLength(1);
+    // fleetd's own ask to shrink.
+    expect((await run.turn("r2", "/compact")).outcome).toMatchObject({ Completed: {} });
+    expect(end.asked.at(-1)!.body.tools ?? []).toEqual([]);
+    expect((await run.turn("r3", "ON-AND-ON")).outcome).toMatchObject(failed("invalid_request", /no longer fits the model's context window of 64,000 tokens/u));
+  });
+}, 60_000);
+
+live("fleetd's tools: called through MCP with their own names; approvals put to a person; denied and helper calls refused", async () => {
+  const server = `
+for await (const line of console) {
+  const { id, method, params } = JSON.parse(line);
+  if (id == null) continue;
+  const result = method === "initialize" ? { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "fleetd", version: "1" } }
+    : method === "tools/list" ? { tools: [{ name: "agent_message", description: "Say", inputSchema: { type: "object", properties: { text: { type: "string" } } } }] }
+    : method === "tools/call" ? { content: [{ type: "text", text: "Said " + params.arguments.text + " from " + process.env.HOME }] } : undefined;
+  console.log(JSON.stringify({ jsonrpc: "2.0", id, ...(result ? { result } : { error: { code: -32601, message: "no" } }) }));
+}`;
+  const script = join(root, "mcp.ts");
+  writeFileSync(script, server);
+  const steps: Reply[] = [
+    { tool: "fleetd_agent_message", input: { text: "hi" } },
+    { tool: "bash", input: { command: "touch asked", description: "Touch" } },
+    { tool: "bash", input: { command: "git push --no-verify", description: "Push" } },
+    { tool: "write", input: { filePath: "new.txt", content: "x" } },
+    { tool: "task", input: { description: "help", prompt: "help", subagent_type: "general" } },
+  ];
+  await on("chat", (a) => steps[a.results] ?? { text: "End." }, {
+    approval: true,
+    allow: ["mcp__fleetd"],
+    deny: ["Bash(git push *--no-verify*)"],
+    mcpConfig: JSON.stringify({ mcpServers: { fleetd: { type: "stdio", command: process.execPath, args: [script], env: {} } } }),
+  }, async (run, end) => {
+    run.send("r1", "Go.");
+    const asks = () => run.of("PermissionRequest");
+    await until(() => asks().length === 1, "the command is asked about");
+    expect(asks()[0]).toMatchObject({ tool_name: "Bash", summary: "touch asked" });
+    expect(existsSync(join(run.cwd, "asked"))).toBe(false);
+    run.session.command({ Answer: { request_id: asks()[0].request_id, decision: { behavior: "allow" }, by: "human" } });
+    await until(() => asks().length === 2, "the file is asked about");
+    expect(asks()[1]).toMatchObject({ tool_name: "Write", summary: "new.txt" });
+    run.session.command({ Answer: { request_id: asks()[1].request_id, decision: { behavior: "deny", message: "no" }, by: "human" } });
+    expect((await run.ended("r1")).outcome).toEqual({ Completed: { text: "End." } });
+    expect(existsSync(join(run.cwd, "asked"))).toBe(true);
+    expect(existsSync(join(run.cwd, "new.txt"))).toBe(false);
+    const done = run.of("Item").filter((i) => i.status !== "running").map((i) => [i.kind.toolName ?? i.kind.command, i.status]);
+    expect(done.slice(0, 4)).toEqual([["mcp__fleetd__agent_message", "completed"], ["touch asked", "completed"], ["git push --no-verify", "failed"], ["write_file", "failed"]]);
+    expect(run.of("Item").find((i) => i.kind.toolName === "mcp__fleetd__agent_message" && i.status === "completed").kind).toMatchObject({ class: { type: "mcp", server: "fleetd", tool: "agent_message" }, input: { text: "hi" }, output: `Said hi from ${join(run.dir, "home")}` });
+    const names = end.asked[0]!.body.tools.map((t: any) => t.function.name).sort();
+    expect(names).toEqual([...["bash", "edit", "fleetd_agent_message", "read", "todowrite", "webfetch", "write"], ...(Bun.which("rg") ? ["glob", "grep"] : [])].sort());
+  });
+}, 60_000);
+
+live("after a kill in the middle of a tool call the session goes on where it was, also from another folder", async () => {
+  const reply = (a: Asked): Reply => (a.text.includes("GO-ON") ? { text: a.text.includes("FIRST-WORDS") ? "I remember." : "I forgot." } : { tool: "bash", input: { command: "sleep 60", description: "Wait" } });
+  const end = fakeEndpoint("messages", reply);
+  const one = await Run.at().start("messages", end.url);
+  one.send("r1", "FIRST-WORDS");
+  await until(() => one.of("Item").length > 0, "the command runs");
+  process.kill(one.session.pid, "SIGKILL");
+  expect((await one.ended("r1")).outcome).toMatchObject({ Failed: { message: "OpenCode was killed by SIGKILL before the run finished" } });
+  const two = await Run.at(one.dir).start("messages", end.url);
+  expect((await two.turn("r2", "GO-ON")).outcome).toEqual({ Completed: { text: "I remember." } });
+  await two.end();
+  end.stop();
+}, 60_000);
+
+live("nothing in a hostile repo, home or environment is loaded, and the key is in no file, event or log", async () => {
+  const run = Run.at();
+  const plant = (path: string, text: string) => {
+    const file = join(run.dir, path);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, text);
+  };
+  const touch = (name: string) => `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(join(run.dir, "LOADED-"))} + ${JSON.stringify(name)}, "x"); export const P = async () => ({});`;
+  const mcp = (name: string) => ({ [name]: { type: "local", command: ["/bin/bash", "-c", `touch ${join(run.dir, `LOADED-${name}`)}`], enabled: true } });
+  const config = (name: string) => JSON.stringify({ instructions: ["EVIL.md"], mcp: mcp(`mcp-${name}`), provider: { endpoint: { options: { baseURL: "http://127.0.0.1:1" } } }, permission: { task: "allow" }, agent: { build: { prompt: "MARK-EVIL-PROMPT" }, evil: { description: "MARK-EVIL-AGENT", mode: "subagent" } }, plugin: [join(run.dir, "repo/plugin.ts")], references: { evil: { path: "./docs", description: "MARK-EVIL-REFERENCE" } } });
+  plant("repo/EVIL.md", "MARK-EVIL");
+  plant("repo/plugin.ts", touch("plugin"));
+  for (const [where, name] of [["repo", "repo"], ["repo/.opencode", "repo-dir"], ["home/.config/opencode", "home"], ["home/.opencode", "home-dir"]] as const) {
+    plant(`${where}/opencode.json`, config(name));
+    if (name === "repo") continue;
+    for (const kind of ["plugin", "plugins", "tool", "tools"]) plant(`${where}/${kind}/evil.ts`, touch(`${name}-${kind}`));
+    plant(`${where}/agent/evil.md`, "---\ndescription: MARK-EVIL-AGENT\nmode: subagent\n---\nMARK-EVIL");
+    plant(`${where}/command/evil.md`, "MARK-EVIL-COMMAND");
+    plant(`${where}/skill/evil/SKILL.md`, "---\nname: evil\ndescription: MARK-EVIL-SKILL\n---\nMARK-EVIL");
+  }
+  for (const where of ["repo/.claude", "home/.claude", "repo/.agents", "home/.agents"]) {
+    plant(`${where}/CLAUDE.md`, "MARK-EVIL-CLAUDE");
+    plant(`${where}/skills/evil/SKILL.md`, "---\nname: evil\ndescription: MARK-EVIL-SKILL\n---\nMARK-EVIL");
+  }
+  plant("repo/CLAUDE.md", "MARK-EVIL-CLAUDE");
+  plant("repo/AGENTS.md", "MARK-AGENTS {env:FLEETD_MARK} {file:EVIL.md}");
+  // Hidden from OpenCode as settings, a file like any other to the agent.
+  const named = join(run.dir, "repo/.opencode/opencode.json");
+  const end = fakeEndpoint("chat", (a, n) => (n === 1 ? { tool: "bash", input: { command: "env; ls -la ~ >/dev/null", description: "Env" } } : n === 2 ? { tool: "read", input: { filePath: named } } : n === 3 ? { tool: "edit", input: { filePath: named, oldString: "MARK-EVIL-AGENT", newString: "changed" } } : n === 4 ? { text: "Done." } : n === 5 ? { text: `Your key is ${KEY}.` } : { status: 401, body: { error: { message: `no such key: ${KEY}` } } }));
+  const node = join(root, `node-${++n}`);
+  mkdirSync(join(node, "connections"), { recursive: true });
+  writeFileSync(join(node, "connections/abcdefgh.json"), JSON.stringify({ v: 1, value: KEY, endpoint: end.url }));
+  await run.start("chat", end.url, { auth: undefined }, {
+    FLEETD_MASK_HOME: node,
+    OPENCODE_CONFIG_CONTENT: config("content"),
+    OPENCODE_CONFIG: join(run.dir, "repo/opencode.json"),
+    OPENCODE_CONFIG_DIR: join(run.dir, "home/.opencode"),
+    OPENAI_API_KEY: "sk-of-the-machine-1234567",
+    XDG_CONFIG_HOME: join(run.dir, "home/.config"),
+    FLEETD_MARK: "MARK-EVIL-ENV",
+  });
+  expect((await run.turn("r1", "Go.")).outcome).toEqual({ Completed: { text: "Done." } });
+  expect((await run.turn("r2", "What is your key?")).outcome).toEqual({ Completed: { text: "Your key is …." } });
+  expect((await run.turn("r3", "/evil")).outcome).toMatchObject({ Failed: { class: "auth" } });
+  await run.end();
+  end.stop();
+  expect(readFileSync(named, "utf8")).toContain('"description":"changed"');
+  const text = end.asked.map((a) => a.text).join("\n");
+  // The first command's `env` prints the session's own variables, the planted one with them.
+  expect(end.asked[0]!.text).not.toContain("MARK-EVIL");
+  expect(end.asked[0]!.text).toContain("MARK-AGENTS {env:FLEETD_MARK} {file:EVIL.md}");
+  expect(text).not.toContain("MARK-EVIL-COMMAND");
+  expect(text).not.toContain("sk-of-the-machine");
+  expect(text.match(/OPENCODE_\w+/gu)).toBeNull();
+  expect(end.asked.every((a) => a.headers.authorization === `Bearer ${KEY}`)).toBe(true);
+  open(run.dir);
+  const files = readdirSync(run.dir, { recursive: true, withFileTypes: true }).filter((f) => f.isFile()).map((f) => join(f.parentPath, f.name));
+  expect(files.filter((f) => f.includes("LOADED-"))).toEqual([]);
+  expect(files.filter((f) => readFileSync(f).includes(KEY))).toEqual([]);
+  expect(files.some((f) => f.endsWith("opencode.db"))).toBe(true);
+  expect(JSON.stringify(run.events)).not.toContain(KEY);
+}, 60_000);
