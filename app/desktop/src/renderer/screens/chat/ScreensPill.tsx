@@ -5,9 +5,10 @@
 // over under it. While one asks, a small dot in the warning's colour on the capsule says so (its card in the chat says
 // why). A second click, a press outside or Escape closes the strip. Floating in the band, it never moves the
 // conversation.
-import { Hand, MonitorPlay } from "lucide-react";
+import { Hand } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { Button, StateGlyph, Text, Truncate, cx } from "../../ui";
+import { ScreenMark } from "../live";
 import { toHash, type ProjectKey } from "../shell/routes";
 import { glyphOf, type BrowserSession } from "../sessions/model";
 import { useSessions } from "../sessions/hub";
@@ -38,7 +39,6 @@ export function ScreensPill({ project }: { project: ProjectKey }) {
     return () => document.removeEventListener("pointerdown", outside);
   }, [shown]);
   if (live.length === 0) return null;
-  const count = `${String(live.length)} live`;
   const asking = live.filter((x) => x.state === "asking").length;
   const label = `${String(live.length)} live ${live.length === 1 ? "screen" : "screens"}${asking > 0 ? `, ${String(asking)} asking for you` : ""}`;
   return (
@@ -56,8 +56,10 @@ export function ScreensPill({ project }: { project: ProjectKey }) {
     >
       <span className={s.capsule}>
         <button type="button" className={s.press} aria-label={label} aria-expanded={shown} aria-controls={shown ? stripId : undefined} onClick={() => setOpen((o) => !o)}>
-          <MonitorPlay aria-hidden className={s.icon} />
-          <span className={s.count}>{count}</span>
+          <ScreenMark />
+          <span className={s.count}>
+            {live.length} <span className={s.word}>live</span>
+          </span>
           {asking > 0 ? <span className={s.dot} data-screens-asking="" aria-hidden /> : null}
         </button>
       </span>

@@ -7,10 +7,13 @@ const WORKING = "var(--series-1)";
 const CHECKING = "color-mix(in srgb, var(--series-3) 85%, var(--text))";
 const WAITING = "var(--warning)";
 
-/** CSS colours over the design tokens; `striped` draws the fill as diagonal stripes. */
+const DEEP = `color-mix(in srgb, ${CHECKING} 50%, var(--text))`;
+
+/** CSS colours over the design tokens; `striped` draws the fill as diagonal stripes, over `under` if it has one. */
 export interface Look {
   readonly fill?: string;
   readonly striped?: true;
+  readonly under?: string;
   readonly edge?: string;
 }
 
@@ -19,7 +22,10 @@ export const PART_LOOK: Record<TimePart, Look> = {
   commands: { fill: `color-mix(in srgb, ${WORKING} 50%, var(--text))` },
   files: { fill: WORKING, striped: true, edge: WORKING },
   overhead: { edge: WORKING },
-  review: { fill: CHECKING },
+  reviewing: { fill: CHECKING },
+  // Striped: solid, its shade is too near to running commands'.
+  fixing: { fill: DEEP, striped: true, under: CHECKING },
+  review: { fill: DEEP },
   ci: { fill: `color-mix(in srgb, ${CHECKING} 50%, var(--bg))`, edge: CHECKING },
   conflicts: { fill: CHECKING, striped: true, edge: CHECKING },
   merge: { edge: CHECKING },
@@ -32,12 +38,12 @@ export const PART_LOOK: Record<TimePart, Look> = {
 export const STRIPE = { line: 1.5, gap: 3 } as const;
 
 export const partStyle = (part: TimePart): CSSProperties => {
-  const { fill, striped, edge } = PART_LOOK[part];
+  const { fill, striped, under = "transparent", edge } = PART_LOOK[part];
   const { line, gap } = STRIPE;
   return {
     ...(fill === undefined
       ? {}
-      : { background: striped ? `repeating-linear-gradient(-45deg, ${fill} 0 ${line}px, transparent ${line}px ${line + gap}px)` : fill }),
+      : { background: striped ? `repeating-linear-gradient(-45deg, ${fill} 0 ${line}px, ${under} ${line}px ${line + gap}px)` : fill }),
     ...(edge === undefined ? {} : { border: `1px solid ${edge}` }),
   };
 };

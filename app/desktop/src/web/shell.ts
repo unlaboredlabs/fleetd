@@ -300,7 +300,7 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
     platform: deps.platform,
     fixture: null,
     vibrancy: false,
-    softwareCompositing: false,
+    softwareCompositing: () => Promise.resolve(false),
     version: deps.version,
     copy: (text) => deps.copy(text),
     artifactFrame: async (html, hub, source) => {

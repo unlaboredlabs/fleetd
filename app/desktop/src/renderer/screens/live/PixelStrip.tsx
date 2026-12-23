@@ -1,7 +1,7 @@
 import { useCallback, useLayoutEffect, useRef } from "react";
 import { BEAT_MS, cx, useBeat } from "../../ui";
 import { covered } from "../../ui/lib/covered";
-import { CELLS, GRAIN_BEATS, markOn } from "../../../shared/glyph";
+import { CELLS, GRAIN_BEATS, SCREEN_CELLS, SCREEN_COLS, SCREEN_PICTURE, markOn, screenOn } from "../../../shared/glyph";
 import s from "./pixelStrip.module.css";
 
 type Mark = "working" | "waiting";
@@ -9,17 +9,54 @@ type Mark = "working" | "waiting";
 /** At fraction t of this beat. Working lights over one beat, holds for one and fades over two.
  * Waiting reverses its three-beat fade after one beat, so it only dips a third of the way from 1 to .4. */
 export function markOpacity(state: Mark, phase: number, cell: number, beat: number, t: number): number {
-  const on = markOn(state, phase, cell, beat);
-  const was = markOn(state, phase, cell, beat + GRAIN_BEATS - 1);
-  if (state === "waiting") return !on ? 1 - 0.2 * t : was ? 1 : 0.8 + 0.2 * t;
-  if (on) return was ? 1 : 0.18 + 0.82 * t;
-  if (was) return 1 - 0.41 * t;
-  return markOn(state, phase, cell, beat + GRAIN_BEATS - 2) ? 0.59 - 0.41 * t : 0.18;
+  if (state === "waiting") {
+    if (!markOn(state, phase, cell, beat)) return 1 - 0.2 * t;
+    return markOn(state, phase, cell, beat + GRAIN_BEATS - 1) ? 1 : 0.8 + 0.2 * t;
+  }
+  return glide((b) => markOn(state, phase, cell, b), beat, t, 0.18);
 }
 
-/** One 11px surface for the whole mark. Starting a CSS opacity transition per cell every beat kept
- * Chromium restyling the cells and rebuilding layers while typing. The app's beat still sets the phase. */
+/** A cell that lights over one beat, holds while `on` says so and fades over two, down to `dim`. */
+function glide(on: (beat: number) => boolean, beat: number, t: number, dim: number): number {
+  const fall = (1 - dim) / 2;
+  const was = on(beat + GRAIN_BEATS - 1);
+  if (on(beat)) return was ? 1 : dim + (1 - dim) * t;
+  if (was) return 1 - fall * t;
+  return on(beat + GRAIN_BEATS - 2) ? 1 - fall - fall * t : dim;
+}
+
+/** The screen's frame holds the working fade's middle shade; its light rises and fades as that mark's cells do, to nothing. */
+export const screenOpacity = (cell: number, beat: number, t: number): number =>
+  SCREEN_PICTURE.includes(cell) ? glide((b) => screenOn(cell, b), beat, t, 0) : 0.59;
+
+const BARS = CELLS.filter((i) => i % 3 !== 1);
+
+/** An agent at work or waiting. */
 export function AgentMark({ state, phase = 0, idle = false, className }: { state: Mark; phase?: number; idle?: boolean; className?: string | undefined }) {
+  const opacity = useCallback((cell: number, beat: number, t: number) => markOpacity(state, phase, cell, beat, t), [state, phase]);
+  return <GridMark mark={state} cols={3} cells={CELLS} drawn={state === "waiting" ? BARS : CELLS} opacity={opacity} idle={idle} className={className} />;
+}
+
+/** Live screens: a frame with a light crossing its picture. */
+export function ScreenMark() {
+  return <GridMark mark="screen" cols={SCREEN_COLS} cells={SCREEN_CELLS} drawn={SCREEN_CELLS} opacity={screenOpacity} />;
+}
+
+interface GridMarkProps {
+  mark: Mark | "screen";
+  cols: number;
+  cells: readonly number[];
+  /** Those of `cells` the mark shows. */
+  drawn: readonly number[];
+  /** A cell's opacity at fraction t of a beat. */
+  opacity: (cell: number, beat: number, t: number) => number;
+  idle?: boolean;
+  className?: string | undefined;
+}
+
+/** One 11px-high surface for the whole mark. Starting a CSS opacity transition per cell every beat kept
+ * Chromium restyling the cells and rebuilding layers while typing. The app's beat still sets the phase. */
+function GridMark({ mark, cols, cells, drawn, opacity, idle = false, className }: GridMarkProps) {
   const box = useRef<HTMLSpanElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const visible = useRef(true);
@@ -38,7 +75,7 @@ export function AgentMark({ state, phase = 0, idle = false, className }: { state
       observer.disconnect();
       if (frame.current !== undefined) cancelAnimationFrame(frame.current);
     };
-  }, [idle, state]);
+  }, [idle, mark]);
 
   const step = useCallback(
     (beat: number) => {
@@ -54,16 +91,15 @@ export function AgentMark({ state, phase = 0, idle = false, className }: { state
         paintedTheme.current = theme;
       }
       const start = performance.now();
+      // A beat on which every cell holds takes one frame.
+      const moving = drawn.some((i) => opacity(i, beat, 0) !== opacity(i, beat, 1));
       const draw = (now: number) => {
         if (!shown()) return;
         const t = Math.min(1, Math.max(0, (now - start) / BEAT_MS));
-        ctx.clearRect(0, 0, 11, 11);
-        let moving = state === "working";
-        for (const i of CELLS) {
-          if (state === "waiting" && i % 3 === 1) continue;
-          ctx.globalAlpha = markOpacity(state, phase, i, beat, t);
-          ctx.fillRect((i % 3) * 4, Math.floor(i / 3) * 4, 3, 3);
-          if (!moving && (ctx.globalAlpha < 1 || !markOn(state, phase, i, beat))) moving = true;
+        ctx.clearRect(0, 0, surface.width, surface.height);
+        for (const i of drawn) {
+          ctx.globalAlpha = opacity(i, beat, t);
+          ctx.fillRect((i % cols) * 4, Math.floor(i / cols) * 4, 3, 3);
         }
         if (t < 1 && moving) frame.current = requestAnimationFrame(draw);
       };
@@ -71,15 +107,15 @@ export function AgentMark({ state, phase = 0, idle = false, className }: { state
       draw(start);
       surface.toggleAttribute("data-painted", true);
     },
-    [state, phase],
+    [cols, drawn, opacity],
   );
   useBeat(!idle, step);
   return (
-    <span ref={box} className={cx(s.agent, className)} data-mark={state} data-idle={idle ? "" : undefined} aria-hidden>
-      {CELLS.map((i) => (
+    <span ref={box} className={cx(s.agent, className)} data-mark={mark} aria-hidden>
+      {cells.map((i) => (
         <span key={i} />
       ))}
-      {!idle && <canvas ref={canvas} width={11} height={11} />}
+      {!idle && <canvas ref={canvas} width={cols * 4 - 1} height={11} />}
     </span>
   );
 }

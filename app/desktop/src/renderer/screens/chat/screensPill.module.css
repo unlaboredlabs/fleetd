@@ -57,7 +57,7 @@
   display: flex;
   flex: none;
   align-items: center;
-  gap: var(--space-2);
+  gap: 6px;
   height: 100%;
   padding: 0 var(--space-4) 0 var(--space-3);
   border-radius: inherit;
@@ -71,19 +71,16 @@
   outline: 2px solid var(--focus);
   outline-offset: -2px;
 }
-.icon {
-  flex: none;
-  width: 14px;
-  height: 14px;
-  color: var(--quiet);
-  stroke-width: 1.75;
-}
 .count {
   font-variant-numeric: tabular-nums;
+}
+.word {
+  color: var(--quiet);
 }
 /* One of them asks for you: the warning's colour, small, after the count. */
 .dot {
   flex: none;
+  margin-left: 2px;
   width: 6px;
   height: 6px;
   border-radius: 50%;

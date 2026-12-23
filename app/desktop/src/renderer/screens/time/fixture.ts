@@ -5,7 +5,7 @@
 // Value imports carry ".ts": `pnpm fixtures` runs this file under plain Node (fixtures/time/index.ts).
 import { runUrl } from "../../../shared/gitHost.ts";
 import { TIME_PART_IDS, partKinds } from "../../../shared/timeParts.ts";
-import { NO_NAMES, KIND_WORD, fmtDur, type Lane as NamedLane, type Names } from "./format.ts";
+import { NO_NAMES, kindWord, fmtDur, type Lane as NamedLane, type Names } from "./format.ts";
 import type { ProfileName } from "../../../shared/contracts";
 import {
   KIND_CATEGORY,
@@ -213,6 +213,8 @@ interface OrderSpec {
   rounds: number;
   /** The branch conflicted with main once it was approved. */
   conflict: boolean;
+  /** Recorded before a review's two halves were: one span over every round. */
+  unsplit?: true;
 }
 
 const week = (): OrderSpec[] => {
@@ -241,8 +243,11 @@ const week = (): OrderSpec[] => {
   ];
 };
 
-/** The week before, for compare: the same orders, with the full suite run more often and a review round fewer. */
-const before = (s: OrderSpec): OrderSpec => ({ ...s, start: s.start - 7 * 86_400_000, seed: s.seed + 50, suiteEvery: Math.max(5, Math.floor(s.suiteEvery / 2)), slow: 1.3, rounds: Math.max(0, s.rounds - 1), conflict: false });
+/**
+ * The week before, for compare: the same orders, with the full suite run more often, a review round fewer and its
+ * reviews recorded whole.
+ */
+const before = (s: OrderSpec): OrderSpec => ({ ...s, start: s.start - 7 * 86_400_000, seed: s.seed + 50, suiteEvery: Math.max(5, Math.floor(s.suiteEvery / 2)), slow: 1.3, rounds: Math.max(0, s.rounds - 1), conflict: false, unsplit: true });
 
 interface Built {
   spans: Draft[];
@@ -317,11 +322,14 @@ const buildOrder = (spec: OrderSpec, dense: number, shape: Shape = {}): Built =>
   const wa = g.span(requests, "wait.request", m(20), m(54), (s) => (s.extra = { key: "stripe.test_key", answeredBy: "you" }));
   path.push([wa, m(20), m(54)]);
 
-  // The change stays in review while a finding is fixed, as the hub records it: one span over every round.
   const passed = 80 + spec.rounds * 20;
+  const rounds: [SpanKind, number, number][] = [];
   for (let from = 71; from < passed; from += 20) {
     g.work(rev, m(from), m(from + 9), 99, PAGES[0]);
-    if (from + 9 < passed) g.work(w2, m(from + 9), m(from + 20), spec.suiteEvery, PAGES[2]);
+    rounds.push(["change.reviewing", from, from + 9]);
+    if (from + 9 >= passed) continue;
+    g.work(w2, m(from + 9), m(from + 20), spec.suiteEvery, PAGES[2]);
+    rounds.push(["change.fixing", from + 9, from + 20]);
   }
   // With more agents, a second reviewer on the same PR: the hub titles both "review #205", so the screen numbers them.
   const many = (shape.agents ?? 4) > 4;
@@ -336,9 +344,9 @@ const buildOrder = (spec: OrderSpec, dense: number, shape: Shape = {}): Built =>
   const line = conflict + (spec.conflict ? 14 : 0);
   if (spec.conflict) g.work(w2, m(conflict), m(conflict + 9), 99, PAGES[2]);
   const steps: [SpanKind, number, number][] = [
-    ["change.review", 71, passed],
+    ...(spec.unsplit === true ? ([["change.review", 71, passed]] satisfies [SpanKind, number, number][]) : rounds),
     ...(spec.conflict
-      ? ([["change.queue", passed, conflict], ["change.blocked", conflict, conflict + 9], ["change.review", conflict + 9, line]] satisfies [SpanKind, number, number][])
+      ? ([["change.queue", passed, conflict], ["change.blocked", conflict, conflict + 9], ["change.reviewing", conflict + 9, line]] satisfies [SpanKind, number, number][])
       : []),
     ["change.queue", line, line + 2.4],
     ["change.rebase", line + 2.4, line + 3],
@@ -747,7 +755,7 @@ export const fixtureAnswers = (opts: FixtureOptions = {}): ((tool: string, input
               kind: s.kind === "tool.bash" || s.kind === "git" ? "command" : s.kind === "tool.edit" ? "file_change" : "tool_call",
               status: failed ? "failed" : "completed",
               // The hub keeps 200 characters of a summary.
-              summary: (s.label ?? KIND_WORD[s.kind]).slice(0, 200),
+              summary: (s.label ?? kindWord(s.kind)).slice(0, 200),
               failed,
               ...(tail === undefined ? {} : { outputTail: tail }),
               ...(s.exitCode === undefined ? {} : { exitCode: s.exitCode }),

@@ -189,7 +189,7 @@ export function ConnectionsSheet({ onClose, inline = false }: { onClose: () => v
   ) : opened !== null ? (
     <ConnectorView list={opened} />
   ) : view.kind === "google" ? (
-    <GoogleConnect rows={googlesOf(team)} server={view.server} several={google?.several === true} needsKey={google?.needsKey === true} admin={admin} onClose={toList} />
+    <GoogleConnect rows={googlesOf(team)} server={view.server} several={google?.several} needsKey={google?.needsKey === true} admin={admin} onClose={toList} />
   ) : null;
   const title = view.kind === "add" ? "Custom MCP" : view.kind === "edit" ? view.server.name : opened !== null ? "Agent connector" : view.kind === "google" ? CONNECT_STEP.title : "Connections";
   const screen = form ? "form" : opened !== null ? "connector" : view.kind === "google" ? "google" : null;

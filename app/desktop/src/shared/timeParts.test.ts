@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { Category, CategoryTotal, SpanKind } from "./contracts";
-import { byHeading, KIND_PART, partKinds, partOf, partTotals, TIME_PART_IDS, TIME_PARTS } from "./timeParts";
+import { byHeading, KIND_PART, legendParts, partKinds, partNote, partOf, partTotals, TIME_PART_IDS, TIME_PARTS } from "./timeParts";
 import schema from "./contracts/schema/McpTools.json";
 
 const sum = (rows: readonly { readonly ms: number }[]) => rows.reduce((n, r) => n + r.ms, 0);
@@ -22,7 +22,31 @@ it("keeps review, CI, conflicts and waiting to merge apart", () => {
   // Bringing a PR up to date is routine: every PR passes through it, conflict or not.
   expect(ms([cat("pipeline", 36, ["change.rebase", 36])])).toEqual({ merge: 36 });
   expect(partKinds("review")).toEqual(["change.review"]);
+  expect(partKinds("reviewing")).toEqual(["change.reviewing"]);
+  expect(partKinds("fixing")).toEqual(["change.fixing"]);
   expect(partKinds("ci")).toEqual(["change.ci", "ci.check", "ci.queue"]);
+});
+
+it("keeps being reviewed and fixing what it found apart, and older reviews whole", () => {
+  const split = partTotals([cat("pipeline", 90, ["change.reviewing", 30], ["change.fixing", 60])]);
+  expect(split.map((p) => [TIME_PARTS[p.part].label, p.ms])).toEqual([["Being reviewed", 30], ["Fixing what it found", 60]]);
+  const old = partTotals([cat("pipeline", 90, ["change.review", 90])]);
+  expect(old.map((p) => [TIME_PARTS[p.part].label, p.ms])).toEqual([["Review", 90]]);
+  const both = partTotals([cat("pipeline", 180, ["change.review", 90], ["change.reviewing", 30], ["change.fixing", 60])]);
+  expect(sum(both)).toBe(180);
+  // Only where a period holds both does the row say its time is older.
+  expect(partNote("review", old)).toBe("includes fixing what it found");
+  expect(partNote("review", both)).toBe("older time, includes fixing what it found");
+  expect([...split, ...both].filter((p) => p.part !== "review").map((p) => partNote(p.part, both))).toEqual([undefined, undefined, undefined, undefined]);
+});
+
+it("names a review in the legend as the time shown records it", () => {
+  const named = (...has: string[]) => legendParts((p) => has.includes(p)).filter((p) => ["review", "reviewing", "fixing"].includes(p));
+  expect(named()).toEqual(["reviewing", "fixing"]);
+  expect(named("reviewing")).toEqual(["reviewing", "fixing"]);
+  expect(named("review")).toEqual(["review"]);
+  expect(named("review", "reviewing", "fixing")).toEqual(["reviewing", "fixing", "review"]);
+  expect(legendParts(() => false)).toEqual(TIME_PART_IDS.filter((p) => p !== "review"));
 });
 
 // Both hubs round each category and each of its kinds on its own, so the kinds can be a few ms over or under.

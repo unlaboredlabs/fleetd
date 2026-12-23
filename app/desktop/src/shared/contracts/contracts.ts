@@ -2366,7 +2366,7 @@ export type Category = "model" | "tools" | "queue" | "machine" | "human" | "pipe
 
 export type CategoryMs = {
   cat: Category;
-  /** The same total by kind, e.g. `change.ci`, `change.review` and `change.queue` within pipeline. */
+  /** The same total by kind, e.g. `change.ci`, `change.reviewing` and `change.queue` within pipeline. */
   kinds?: KindTotal[];
   ms: number;
 };
@@ -11432,6 +11432,8 @@ export type SpanKind =
   | "run.queued"
   | "wait.permission"
   | "wait.request"
+  | "change.reviewing"
+  | "change.fixing"
   | "change.queue"
   | "ci.check"
   | "ci.queue"

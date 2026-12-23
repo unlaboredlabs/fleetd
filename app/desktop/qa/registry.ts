@@ -37,6 +37,8 @@ export const fixtures = [
   "admin-member",
   // F2: the lead chat's island with 3 agents at work (fixtures/live).
   "live-3",
+  // A cloud bot slow to start (qa/platform.spec.ts).
+  "live-slow-start",
   // The lead's setup changes, each a line with Open and Undo (fixtures/lead).
   "lead-setup",
   // A project being cloned (fixtures/projects).

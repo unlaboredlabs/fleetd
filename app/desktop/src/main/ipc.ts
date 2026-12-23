@@ -29,6 +29,7 @@ import type { JoinHere } from "../shared/joinHere";
 import { hubOrigin, MacSetup, realMacPorts, signedInPorts } from "./macSetup";
 import type { MenuBar } from "./menuBar";
 import { fixtureMacPorts } from "./macSetupFixture";
+import { softwareCompositing } from "./compositing";
 import { isOwnPage } from "./security";
 import type { SessionWindows } from "./sessionWindow";
 import type { Updates } from "./updater";
@@ -44,6 +45,9 @@ const trustedSender = (event: IpcMainInvokeEvent): boolean => {
 
 /** The least time between two of a file's progress frames to its window: smooth, and no flood of IPC. */
 const PROGRESS_EVERY_MS = 100;
+
+/** Asked for as main loads, before Chromium's GPU process has started. */
+const compositesInSoftware = softwareCompositing(app);
 
 const handle = <C extends InvokeChannel>(
   channel: C,
@@ -256,6 +260,7 @@ export const registerIpc = (
   handle(IPC.menuBarMenu, () => frame.menuBar.showMenu());
   handle(IPC.projectsPickFolder, (event) => pickFolder(event.sender));
   handle(IPC.projectsReadDrop, (_event, path) => readDrop(path));
+  handle(IPC.softwareCompositing, compositesInSoftware);
   handle(IPC.copy, (_event, text) => clipboard.writeText(text));
   handle(IPC.artifactFrame, (_event, html) => artifactFrames.put(html));
   handle(IPC.pairStart, () => pairing.start());

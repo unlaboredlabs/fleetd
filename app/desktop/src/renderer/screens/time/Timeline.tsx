@@ -4,10 +4,10 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type PointerEvent, type RefObject } from "react";
 import { Button, RoleTag, Text, Truncate, cx } from "../../ui";
 import { barCard, laneCard, pathCard, type Card } from "./cards";
-import { TIME_HEADINGS, TIME_PARTS, TIME_PART_IDS, partLabel } from "../../../shared/timeParts";
+import { TIME_HEADINGS, TIME_PARTS, legendParts, partLabel } from "../../../shared/timeParts";
 import { partStyle } from "./look";
 import { clockMs, fmtDur, type Names } from "./format";
-import { axisTicks, hit, padded, ranOn, rowRange, wholeView, type Bar, type Model, type Row } from "./model";
+import { PART_CODE, axisTicks, hit, padded, ranOn, rowRange, wholeView, type Bar, type Model, type Row } from "./model";
 import { useData } from "../../src/data/react";
 import { fmtTokens } from "../live/format";
 import { ROW_H, documentTheme, paintPath, paintRows, paletteCache, readPalette, watchDocumentTheme } from "./paint";
@@ -291,6 +291,7 @@ export function Timeline({ model: m, names, nowMs, view, onView, lit, onSpan }: 
     const x1 = (Math.min(b, v1) - v0) * (size.width / (v1 - v0));
     return x1 - x0 >= QUIET_LABEL_PX ? [{ x0, x1, ms: b - a }] : [];
   });
+  const legend = useMemo(() => legendParts((p) => m.itemPart.includes(PART_CODE[p])), [m]);
   const hasGaps = m.rows.some((r) => r.gaps.length > 0);
 
   return (
@@ -400,7 +401,7 @@ export function Timeline({ model: m, names, nowMs, view, onView, lit, onSpan }: 
             <Text size="xs" className={cx(s.legendHead)}>
               {h}
             </Text>
-            {TIME_PART_IDS.filter((p) => TIME_PARTS[p].heading === h).map((p) => (
+            {legend.filter((p) => TIME_PARTS[p].heading === h).map((p) => (
               <span key={p} className={cx(s.legendItem)}>
                 <span className={cx(s.swatch)} style={partStyle(p)} />
                 <Text size="xs" tone="quiet">

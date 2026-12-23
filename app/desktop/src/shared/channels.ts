@@ -161,6 +161,8 @@ export const IPC = {
   projectsPickFolder: "projects:pick-folder",
   /** invoke(path) → DropInfo. What a folder or file dropped on the window holds for Add project. */
   projectsReadDrop: "projects:read-drop",
+  /** invoke() → boolean. Whether Chromium composites without a GPU, once it knows (main/compositing.ts). */
+  softwareCompositing: "app:software-compositing",
   /** invoke(text) → void. Writes the clipboard; the page itself has no clipboard permission. */
   copy: "app:copy",
   /** invoke(html) → string. Main keeps an HTML artifact and returns the sandboxed address its frame loads (artifactFrames.ts). */

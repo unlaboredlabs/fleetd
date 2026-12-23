@@ -312,7 +312,8 @@ const PLAYS = `(async () => {
   if (story.currentTime < at) throw new Error("the laptop's film went back");
   await wait("the laptop's film didn't carry on when back in view", 2000, () => story.currentTime > at + .1);
   story.currentTime = story.duration - .4;
-  await wait("the laptop's film didn't get near its end", 5000, () => !story.seeking && story.currentTime > story.duration - .4);
+  // The film has just one keyframe, so seeking near the end decodes almost the whole film.
+  await wait("the laptop's film didn't get near its end", 16_000, () => !story.seeking && story.currentTime > story.duration - .4);
   await wait("the laptop's film didn't go round", 5000, () => story.currentTime < 5);
   await wait("the laptop's film stopped at its end", 2000, () => story.currentTime > .1 && !story.paused && shown());
   // For two shots that differ by the film alone: it stays paused, and the phone closed, as in a hidden tab.

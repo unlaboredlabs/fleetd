@@ -31,7 +31,8 @@ Time is split by what was happening, under three headings. Each heading shows it
 
 | Checking | Is |
 |---|---|
-| Review | From a PR asking for review until it passes, fixing what the review found included |
+| Being reviewed | A PR with its reviewers, or held for someone's decision on its review |
+| Fixing what it found | A PR sent back by a review or by a person's request for changes, until its next commit is taken up |
 | CI | A PR's checks running |
 | Conflicts and blocked | A PR held by a merge conflict or failed checks |
 | Waiting to merge | A PR that is ready: in line, being brought up to date and being merged |
@@ -41,6 +42,8 @@ Time is split by what was happening, under three headings. Each heading shows it
 | Waiting on you | Your reply or approval |
 | Waiting to start | A free slot, another agent, an earlier run, an offline machine, or the agent starting up |
 | Usage limit | A plan's limit to reset |
+
+Reviews recorded before these two were told apart show as one part, **Review**, which includes the fixing.
 
 Time when nothing ran isn't counted. While a review's findings are being fixed, the writer's own work also counts under Working, so the same minutes can appear in both, as with any two things running at once.
 

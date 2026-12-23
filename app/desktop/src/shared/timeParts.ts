@@ -13,7 +13,9 @@ export const TIME_PARTS = {
   // Reads, edits, the web and the rest, and the time several tools ran at once: the wire doesn't say which ones those were.
   files: { heading: "Working", label: "Other and parallel tools" },
   overhead: { heading: "Working", label: "Retries and overhead" },
-  // The change stays in review while its writer fixes what the review found, so that time can't be told apart here.
+  reviewing: { heading: "Checking", label: "Being reviewed" },
+  fixing: { heading: "Checking", label: "Fixing what it found" },
+  // A review as recorded before its two halves were: which of its time was the writer's can't be told.
   review: { heading: "Checking", label: "Review", note: "includes fixing what it found" },
   ci: { heading: "Checking", label: "CI" },
   conflicts: { heading: "Checking", label: "Conflicts and blocked" },
@@ -27,11 +29,19 @@ export type TimePart = keyof typeof TIME_PARTS;
 export const TIME_PART_IDS = Object.keys(TIME_PARTS) as TimePart[];
 
 export const partLabel = (part: TimePart): string => TIME_PARTS[part].label;
-/** What a part's time also holds that its name doesn't say. */
-export const partNote = (part: TimePart): string | undefined => {
-  const p: { label: string; note?: string } = TIME_PARTS[part];
-  return p.note;
+/** Whether a period holds reviews from before and after their two halves were recorded apart. */
+export const bothReviews = (parts: readonly { readonly part: TimePart; readonly ms: number }[]): boolean => {
+  const has = (...ids: TimePart[]) => parts.some((p) => p.ms > 0 && ids.includes(p.part));
+  return has("review") && has("reviewing", "fixing");
 };
+/** What a part's time also holds that its name doesn't say, among the other `parts` of its period. */
+export const partNote = (part: TimePart, parts: Parameters<typeof bothReviews>[0]): string | undefined => {
+  const p: { label: string; note?: string } = TIME_PARTS[part];
+  return part === "review" && bothReviews(parts) ? `older time, ${p.note ?? ""}` : p.note;
+};
+/** The parts a legend names: a review is one part or two, whichever `has` time. */
+export const legendParts = (has: (part: TimePart) => boolean): TimePart[] =>
+  TIME_PART_IDS.filter((p) => (p === "review" ? has(p) : p === "reviewing" || p === "fixing" ? has(p) || !has("review") : true));
 
 /** Each kind's part. `null`: nothing ran, which no part counts. */
 export const KIND_PART = {
@@ -53,6 +63,8 @@ export const KIND_PART = {
   compaction: "overhead",
   "runner.other": "overhead",
   "change.review": "review",
+  "change.reviewing": "reviewing",
+  "change.fixing": "fixing",
   "change.ci": "ci",
   "ci.check": "ci",
   "ci.queue": "ci",
