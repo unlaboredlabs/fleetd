@@ -20,6 +20,7 @@ import { githubRepoOfKey, ownerOf } from "../../shared/git_host.ts";
 import type { MachineId, PersonId, ProjectRef, RepoId, TaskKind, WorkstreamId } from "../../shared/contracts.ts";
 import { seal } from "../../shared/sealed_box.ts";
 import type { Hub } from "../api/hub.ts";
+import { marginMs } from "../host_tokens/rules.ts";
 import { offlineBench } from "../train/bench.ts";
 import { executors } from "../executor/index.ts";
 import { NodeCommandError } from "../link/commands.ts";
@@ -33,8 +34,9 @@ import { type Block, BLOCKED_TOKEN, blockedLine, CAP_ORDER_ENV, TOKEN_PENDING, U
 
 export { type Block, BLOCKED_TOKEN, blockedLine, CAP_ORDER_ENV, TOKEN_PENDING, UNRENEWED_TOKEN } from "./session_rules.ts";
 
-/** An App token handed to sessions has at least this long left; it is delivered again once it has less. */
-const APP_MARGIN_MS = 30 * 60_000;
+/** An App token handed to sessions has at least this long left; it is delivered again once it has less. Never more
+ * than half a token's life on its host (host_tokens/rules.ts `marginMs`): GitHub's last an hour, so 30 minutes it is. */
+export const APP_MARGIN_MS = marginMs("github", 30 * 60_000);
 /** The longest a node's link waits for its orders' tokens before the hub reads its sessions and sends to them. */
 export const LINK_RENEW_MS = 30_000;
 /** What the hub keeps under an order's variables for its token, in place of a request id. */

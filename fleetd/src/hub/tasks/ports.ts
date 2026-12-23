@@ -42,6 +42,7 @@ import {
 import { pendingQuestionText } from "../executor/thread_view.ts";
 import { stepOf } from "../agents/paging.ts";
 import { deliverAtLaunch, refusal as githubRefusal } from "../github_app/sessions.ts";
+import { deliverAtLaunch as hostTokenAtLaunch } from "../host_tokens/index.ts";
 import { offlineBench } from "../train/bench.ts";
 import { doneWhenText } from "../leads/digest.ts";
 import { noteResult } from "../leads/owed.ts";
@@ -359,6 +360,18 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
               throw new PortError(offline, `The order's GitHub token couldn't be handed over: ${why}.`);
             }
             console.warn(`github: no token for the order's agents (${request.orderId}): ${why}`);
+          }
+          // The same on GitCafe and Origin (host_tokens): a machine whose fleetd is too old for them is told to update.
+          try {
+            const pending = await hostTokenAtLaunch(hub, request.projectRef, request.orderId, request.repoId, on);
+            if (pending !== undefined) prompt = `${prompt}\n\n${pending}`;
+          } catch (e) {
+            const why = e instanceof Error ? e.message : String(e);
+            if (request.kind === "write") {
+              const offline = e instanceof NodeCommandError && e.reason === "offline";
+              throw new PortError(offline, `The order's git token couldn't be handed over: ${why}.`);
+            }
+            console.warn(`git hosts: no token for the order's agents (${request.orderId}): ${why}`);
           }
         }
         const onepassword = bench ? undefined : onepasswordForTask(hub.db, request.orderId, m);

@@ -23,6 +23,7 @@ import { refused } from "../../actions/chat_file.ts";
 import { readImage, type Image } from "../../actions/image.ts";
 import { MCP_RUN_DIR } from "../../actions/mcp.ts";
 import { ATTACHMENT_MAX_BYTES } from "../../../shared/contracts.ts";
+import { addressOf, helperFor, TOKEN_HOSTS } from "../../../shared/git_login.ts";
 import { within } from "../../sessions/file_rules.ts";
 import { BOX_DIR } from "./bootstrap.ts";
 import { type BoxFs, q, sh, unpack } from "./box_files.ts";
@@ -222,7 +223,8 @@ export type SyncIn = {
   /** The worktree, here and in the box. */
   cwd: string;
   session: string;
-  /** The box's environment for git: HOME, PATH, and GH_TOKEN (or CLAUDE_ENV_FILE, which exports bot and order variables). */
+  /** The box's environment for git: HOME, PATH, and GH_TOKEN or FLEETD_GIT_TOKEN (or CLAUDE_ENV_FILE, which exports bot
+   * and order variables). */
   env: Record<string, string | undefined>;
   /** Tests: where the box's paths sit (a stand-in box on this machine); "" in a real box. */
   root?: string;
@@ -268,6 +270,9 @@ export async function syncIn(box: BoxFs, o: SyncIn): Promise<string> {
       // The agent's pushes and gh calls, and the clone itself, take the order's token from the environment at each
       // call: the config holds no value.
       `git config --global credential.https://github.com.helper '!f() { test "$1" = get && echo username=x-access-token && echo "password=$GH_TOKEN"; }; f'`,
+      // GitCafe and Origin the same way, each with its own helper for its own address: an order's FLEETD_GIT_TOKEN is
+      // offered to the host whose token it is and to no other site (shared/git_login.ts).
+      ...TOKEN_HOSTS.map((h) => `git config --global --replace-all ${q(`credential.${addressOf(h)}.helper`)} ${q(helperFor(h))}`),
       `git config --global --add safe.directory '*'`,
       who.name ? `git config --global user.name ${q(who.name)}` : ":",
       who.email ? `git config --global user.email ${q(who.email)}` : ":",

@@ -70,6 +70,10 @@ export const CAP_BACKGROUND_UNTIL = "background_until";
 /** The node takes `node_action` git_identity: the commit author the workspace took from its linked GitHub account, for
  * its agents' commits, where its own author was derived (FLEETD_GIT_IDENTITY_DERIVED) or is unset. */
 export const CAP_GIT_IDENTITY = "git_identity";
+/** The node's git signs in to GitCafe and Origin with the order's `FLEETD_GIT_TOKEN` (shared/git_login.ts), offered to
+ * that host's address alone, and clones a repo there with a token sent along. A node without it gets no such token:
+ * its fleetd is updated first. */
+export const CAP_GIT_HOSTS = "git_hosts";
 export const CAP_SKILLS = "skills";
 export const CAP_HAS_FILE = "has_file";
 export const CAP_ORDER_ENV = "order_env";
