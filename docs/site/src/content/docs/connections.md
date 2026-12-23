@@ -106,7 +106,8 @@ The workspace decides each tool call, not the lead. What asks depends on the bot
 
 On **Always** and **When unsure** a Claude Code settings file in the bot's folder, such as
 `.claude/settings.local.json`, can't allow a connection's tool past the question: the lead is asked for every tool of
-its connections first, and fleetd answers the ones that don't ask at once.
+its connections first, and fleetd answers the ones that don't ask at once. A Codex settings file, such as
+`.codex/config.toml`, can't approve one past the question either.
 
 ### Paper, Notion and Custom MCP servers {#policy-custom}
 
