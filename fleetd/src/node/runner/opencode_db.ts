@@ -1,8 +1,8 @@
 // An OpenCode session's conversation: one SQLite database in its home (./opencode_spec.ts `DATABASE`). Copied whole
 // while OpenCode writes it (`snapshot`, also `fleetd opencode-snapshot` in a box), masked (`mask`), and put into another
-// home, where OpenCode resumes it (`place`).
+// home, where OpenCode resumes it (`place`, also `fleetd opencode-place`).
 import { Database } from "bun:sqlite";
-import { copyFileSync, existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { maskKeyText } from "../../shared/session_copy.ts";
 import { Masker } from "../mask.ts";
@@ -97,24 +97,42 @@ export function mask(path: string, secrets: [string, string][], filled: [string,
 export function place(from: string, home: string, cwd: string): string {
   const to = join(home, DATABASE);
   mkdirSync(dirname(to), { recursive: true, mode: 0o700 });
-  drop(to);
-  copyFileSync(from, to);
-  const id = on(to, (db) => {
+  const beside = `${to}.new`;
+  drop(beside);
+  copyFileSync(from, beside);
+  const id = on(beside, (db) => {
     // It works in the folder kept here, whatever folder it is resumed with.
     db.query("UPDATE session SET directory = ?, path = NULL").run(cwd);
     return db.query<{ id: string }, []>("SELECT id FROM session WHERE parent_id IS NULL ORDER BY time_updated DESC LIMIT 1").get()?.id;
   });
   if (id === undefined) throw new Error("the copy holds no conversation");
+  drop(to);
+  renameSync(beside, to);
   return id;
 }
 
-/** `fleetd opencode-snapshot --home <OpenCode's home> --out <file>`. */
-export function main(argv: string[]): number {
-  const [home, out] = ["--home", "--out"].map((flag) => (argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : undefined));
-  if (!home || !out) {
-    console.error("usage: fleetd opencode-snapshot --home <folder> --out <file>");
+/** For a computer only this program reads and writes a database on:
+ * `fleetd opencode-snapshot --home <OpenCode's home> --out <file>` (`snapshot`), and
+ * `fleetd opencode-place --from <file> --home <OpenCode's home> --cwd <folder> --state <file>` (`place`, the
+ * conversation's id written to the last). */
+export function main(command: "opencode-snapshot" | "opencode-place", argv: string[]): number {
+  const flags = command === "opencode-snapshot" ? ["--home", "--out"] : ["--from", "--home", "--cwd", "--state"];
+  const given = flags.map((flag) => (argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : undefined)).filter((v) => v !== undefined && v !== "") as string[];
+  if (given.length < flags.length) {
+    console.error(`usage: fleetd ${command} ${flags.map((flag) => `${flag} <${flag === "--home" || flag === "--cwd" ? "folder" : "file"}>`).join(" ")}`);
     return 2;
   }
+  if (command === "opencode-place") {
+    const [from, home, cwd, state] = given as [string, string, string, string];
+    try {
+      writeFileSync(state, place(from, home, cwd), { mode: 0o600 });
+      return 0;
+    } catch (error) {
+      console.error(`The OpenCode conversation in ${from} couldn't be put in ${home}: ${(error as Error).message}`);
+      return 1;
+    }
+  }
+  const [home, out] = given as [string, string];
   try {
     if (snapshot(home, out)) return 0;
     console.error(`There is no OpenCode conversation in ${home} yet.`);

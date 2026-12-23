@@ -14,7 +14,7 @@ import type { RunFailure, RunUsage } from "../../../shared/sessions.ts";
 import { connectionFetch } from "../../actions/connections.ts";
 import type { Fetcher } from "../../sandbox/tailnet_fetch.ts";
 import type { RequestMasker } from "../../mask_output.ts";
-import type { OpencodeSpec } from "../opencode_spec.ts";
+import { type OpencodeSpec, REFUSED } from "../opencode_spec.ts";
 import { timestamp } from "./failure.ts";
 
 /** The longest one call may take: a model may think for long before its first word. */
@@ -125,8 +125,12 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
     const words = (said ?? "").replace(/\s+/gu, " ").trim().slice(0, 500);
     const because = words ? `: ${words}` : "";
     const apiStatus = status;
-    // The service's own refusals on its computers are sentences already (`hostedRelay`).
-    const own = spec.hostedRelay && status === 401 && words !== "" ? words : undefined;
+    // The service's own refusals on its computers are whole sentences, and end the turn (`REFUSED`).
+    const own = spec.hostedRelay ? REFUSED.classes.find((c) => c === headers.get(REFUSED.header)) : undefined;
+    if (own) {
+      fail(own, words || `fleetd cloud refused the call to ${name}`, { apiStatus });
+      return false;
+    }
     switch (why) {
       case "redirect":
         fail("invalid_request", `${name} sends requests on to another address, which fleetd doesn't follow`, { apiStatus });
@@ -135,7 +139,7 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
         fail("usage_limit", `${name} says its key has no credit left${because}`, { apiStatus, resetAt: at(comeBack(headers, text, now)) });
         return false;
       case "key":
-        fail("auth", own ?? `${name} refused its key${because}`, { apiStatus });
+        fail("auth", `${name} refused its key${because}`, { apiStatus });
         return false;
       case "limit": {
         const reset = comeBack(headers, text, now);

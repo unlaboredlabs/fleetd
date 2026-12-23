@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { Masker } from "../../src/node/mask.ts";
 import { opencodeRelay, SHORT_WAIT_MS } from "../../src/node/runner/host/opencode_relay.ts";
+import { REFUSED } from "../../src/node/runner/opencode_spec.ts";
 import { KIND_PATH, KINDS, type SessionConnection } from "../../src/shared/connections.ts";
 import { type EndpointKind, fakeEndpoint, type Reply } from "./fake-endpoint.ts";
 
@@ -153,7 +154,9 @@ test("a steer is seen with the call that carries it, and the tokens before it st
 });
 
 test("on fleetd's computers: the token as a bearer for every kind, one id a request, and the service's own refusal", async () => {
-  const { ep, relay, post } = setup("messages", (n) => (n === 1 ? { text: "hi" } : { status: 401, body: { error: { message: "This endpoint was removed from the workspace" } } }), {
+  const own = (status: number, cls: string, message: string) => ({ status, headers: { [REFUSED.header]: cls }, body: { error: { message } } });
+  const answers: Reply[] = [{ text: "hi" }, own(401, "auth", "This endpoint was removed from the workspace"), own(502, "network", "Can't reach this endpoint's address"), { status: 401, body: { error: { message: "bad key" } } }];
+  const { ep, relay, post } = setup("messages", (n) => answers[n - 1]!, {
     connection: { keyHeader: "x-api-key" }, spec: { hostedRelay: true, auth: { kind: "key", key: "session-token" } }, key: () => undefined,
   });
   await post();
@@ -163,6 +166,11 @@ test("on fleetd's computers: the token as a bearer for every kind, one id a requ
   expect(new Set(ids).size).toBe(2);
   expect(ids[0]).toMatch(/^[0-9a-f-]{36}$/);
   expect(relay.failure()).toMatchObject({ class: "auth", message: "This endpoint was removed from the workspace" });
+  // Not one to try again: OpenCode would, on a 502.
+  expect((await post()).status).toBe(400);
+  expect(relay.failure()).toMatchObject({ class: "network", message: "Can't reach this endpoint's address" });
+  await post();
+  expect(relay.failure()).toMatchObject({ class: "auth", message: expect.stringContaining("refused its key: bad key") });
 });
 
 test("a bot's secret in the conversation never leaves for the endpoint", async () => {

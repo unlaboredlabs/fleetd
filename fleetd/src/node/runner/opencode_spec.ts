@@ -39,6 +39,10 @@ export const TRANSCRIPT_PATHS = [DATABASE];
 export const PROVIDER = "endpoint";
 const PACKAGES: Record<SessionConnection["kind"], string> = { chat: "@ai-sdk/openai-compatible", responses: "@ai-sdk/openai", messages: "@ai-sdk/anthropic" };
 
+/** How the service's relay (`hostedRelay`) marks an answer of its own, whose `error.message` a person reads as it is and
+ * which ends the turn: the header names the failure's class. Any other answer is the endpoint's. */
+export const REFUSED = { header: "x-fleetd-refused", classes: ["auth", "invalid_request", "network"] } as const;
+
 /** A session's OpenCode beside what every ACP agent takes (`AcpSpec.opencode`). */
 export type OpencodeSpec = {
   /** Its home, a folder of this session alone. */

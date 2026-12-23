@@ -26,7 +26,8 @@ const texts = (path: string) => {
     db.close();
   }
 };
-const cli = (...args: string[]) => Bun.spawnSync([process.execPath, join(import.meta.dir, "../../src/main.ts"), "opencode-snapshot", ...args], { stdout: "pipe", stderr: "pipe" });
+const run = (...args: string[]) => Bun.spawnSync([process.execPath, join(import.meta.dir, "../../src/main.ts"), ...args], { stdout: "pipe", stderr: "pipe" });
+const cli = (...args: string[]) => run("opencode-snapshot", ...args);
 
 test("a copy taken while another process writes is one whole file, each message with its part", async () => {
   const home = fresh();
@@ -114,4 +115,20 @@ test("secrets, values filled into a page and well-known keys are in no table, a 
   expect(place(out, next, next)).toBe(c.session);
   expect(texts(join(next, DATABASE))).toEqual(left);
   expect(existsSync(`${join(next, DATABASE)}-wal`) && readFileSync(`${join(next, DATABASE)}-wal`, "utf8").includes("older")).toBe(false);
+});
+
+test("the program puts a copy into a home and writes the conversation's id, or says in one line why not", () => {
+  const home = fresh();
+  const c = conversation(home);
+  c.say("user", "FIRST");
+  c.close();
+  const [out, next, state] = [join(fresh(), "copy.db"), fresh(), join(fresh(), "opencode-session")];
+  snapshot(home, out);
+  const put = (from: string) => run("opencode-place", "--from", from, "--home", next, "--cwd", "/work", "--state", state);
+  expect(put(out)).toMatchObject({ exitCode: 0 });
+  expect(readFileSync(state, "utf8")).toBe(c.session);
+  expect(texts(join(next, DATABASE))).toEqual(["FIRST"]);
+  const none = put(`${out}-none`);
+  expect([none.exitCode, none.stderr.toString()]).toEqual([1, expect.stringMatching(/^The OpenCode conversation in .* couldn't be put in .*\n$/)]);
+  expect(run("opencode-place", "--from", out)).toMatchObject({ exitCode: 2 });
 });
