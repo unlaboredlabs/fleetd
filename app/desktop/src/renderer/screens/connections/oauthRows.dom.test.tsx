@@ -85,8 +85,7 @@ it.each([
     });
     expect(row().textContent).not.toContain("Sign in");
     expect(row().textContent).not.toContain("Can't renew");
-    if (name === "paper") expect(row().textContent).toContain("Connected");
-    else expect(row().querySelector('[role="switch"]')?.getAttribute("aria-checked")).toBe("true");
+    expect(row().querySelector('[role="switch"]')?.getAttribute("aria-checked")).toBe("true");
   } finally {
     act(() => root.unmount());
     host.remove();

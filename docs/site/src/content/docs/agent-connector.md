@@ -7,12 +7,13 @@ The Agent connector lets an app or agent outside fleetd send work to your bots a
 Claude Code, Grok Bot, Hermes or a script of your own. It's on fleetd cloud only; a workspace you run yourself has none
 of it (connect Claude Code to one as in [MCP clients](/docs/mcp-clients)).
 
-Open **Connections** at the foot of the sidebar. **Agent connector** is under **Apps that use
-fleetd**, with a row for each app or key connected. On the phone it's in **Settings**.
+Open **Connections** at the foot of the sidebar. **Can message your bots** has a row for each app or key connected. To
+connect another, press **Add**, then **Claude or ChatGPT** or **Your own agent**. On the phone it's in **Settings**,
+as **Agent connector**.
 
 ## The address {#address}
 
-Each workspace has one address, shown with **Copy** in the Agent connector:
+Each workspace has one address, shown with **Copy** when you connect an app or an agent:
 
 ```text
 https://<team>.fleetd.dev/mcp
@@ -44,6 +45,8 @@ the key in it.
 
 ## Your own agent or a script {#key}
 
+Press **Add**, then **Your own agent**:
+
 - **Copy setup prompt** makes a key and copies a prompt with it. Paste the prompt into the agent (Grok Bot, Hermes, your
   own): it adds fleetd's address with the key, sets its webhook and checks the signatures itself.
 - **Make a key** asks for a name and shows the key once. Send it as `Authorization: Bearer <key>`.
@@ -70,11 +73,15 @@ many messages with nobody in between are held, as between bots.
 
 ## Change or disconnect {#rows}
 
-Each row shows its name, **key** for a key, **read only** when it is, and when it was last used. Its **…** menu has:
+Each row shows its name, **Read only** when it is, the bots it reaches when that isn't every bot, and when it was last
+used. If its webhook fails, the row says why, with **Fix**. Press a row to open its page:
 
-- **Bots**: tick the bots it may reach (**Every bot** takes new ones too), and **Can send work** or **Read only**.
-- **Webhook…**: its address, **Test**, **Remove**.
+- **Bots**: tick the bots it may reach. **Every bot** takes new ones too.
+- **Access**: **Can send work** or **Read only**.
+- **Webhook**: its address, **Test**, **Remove**.
 - **Disconnect**: ends it at once, with its key or sign-in.
+
+The row's **…** menu goes to the same places.
 
 ## Webhook {#webhook}
 
@@ -84,7 +91,7 @@ fleetd posts to the connection's webhook when:
 - an order opened for that work is done or stopped,
 - the bot waits on you.
 
-Each event holds ids, a headline and links, never chat text or secrets. Set the address in **Webhook…** or with
+Each event holds ids, a headline and links, never chat text or secrets. Set the address on its page or with
 `set_webhook`. It must be https and public; private, loopback and link-local addresses are refused, when set and at each
 send.
 

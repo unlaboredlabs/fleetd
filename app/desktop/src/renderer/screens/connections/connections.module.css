@@ -1,7 +1,7 @@
 /*
- * Connections (ConnectionsSheet.tsx): one sheet floating over the app under Settings' scrim, narrower than Settings,
- * its rows one line each in soft groups (DESIGN.md: Settings are soft groups), each led by a small tile with the
- * service's mark. Corners from the scale: the sheet lg, a group md, a tile and what you press sm, a chip xs.
+ * Connections (ConnectionsSheet.tsx): one sheet floating over the app under Settings' scrim, narrower than Settings.
+ * What is connected is bare rows on the sheet, a title over each group and nothing drawn between them; what can be added
+ * is a page of tiles behind Add. Everything hangs from two edges: marks and titles 24px in, words 56px in.
  */
 
 .scrim {
@@ -50,14 +50,14 @@
   }
 }
 
-/* The head: the title, what is connected at its end, then the ×; Back before the title in the form. */
+/* The head: the title, then the ×; on a page, Back and the item's mark before its name. */
 .head {
   display: flex;
   align-items: center;
   gap: var(--space-3);
   flex: none;
-  min-height: 68px;
-  padding: 18px 16px 10px 24px;
+  min-height: 64px;
+  padding: 16px 16px 8px 24px;
 }
 .back {
   margin-left: -8px;
@@ -77,201 +77,453 @@
 .close {
   flex: none;
 }
-/* A service's mark beside the title it leads. */
-.titleMark {
-  display: block;
+
+/* ---- Marks: a service's own, bare; an initial on a soft square for what has none ---- */
+.lead {
+  display: grid;
   flex: none;
+  place-items: center;
   width: 20px;
   height: 20px;
-  margin-right: -2px;
+  color: var(--quiet);
 }
-
-.strip {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-width: 0;
-  padding: 4px 6px 4px 4px;
-  border-radius: var(--radius-sm);
-  cursor: default;
+.lead svg:not([data-mark]) {
+  width: 17px;
+  height: 17px;
 }
-.stack3 {
-  display: flex;
-  align-items: center;
+.mark,
+.appMark {
+  display: block;
+  width: 18px;
+  height: 18px;
 }
-.chip {
+.appMark {
+  background: center / contain no-repeat;
+}
+.appMark[data-app="claude"] {
+  background-image: url("../settings/claude.svg");
+}
+.appMark[data-app="openai"] {
+  background-image: url("../settings/openai.svg");
+}
+.appMark[data-app="xai"] {
+  background-image: url("../settings/grok.svg");
+}
+[data-theme="dark"] .appMark:is([data-app="openai"], [data-app="xai"]) {
+  filter: invert(1);
+}
+.monogram {
   display: grid;
   place-items: center;
-  width: 22px;
-  height: 22px;
+  width: 20px;
+  height: 20px;
   border-radius: var(--radius-xs);
-  background: var(--raised);
-  color: var(--text);
-  /* Each chip cut out of the one under it by a ring of the sheet's own colour. */
-  box-shadow:
-    0 0 0 2px var(--sheet),
-    inset 0 0 0 1px var(--group-edge);
-}
-.chip + .chip {
-  margin-left: -5px;
-}
-.chip .mark {
-  width: 12px;
-  height: 12px;
-}
-/* The next chip and its ring cover 7px. Centre the logo in what stays visible. */
-.chip:not(:last-child) .mark {
-  translate: -3px;
-}
-.chip .monogram {
-  font-size: 11px;
-}
-.count {
+  background: var(--selected);
   color: var(--quiet);
-  font-size: var(--text-md);
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  line-height: 1;
+  font-weight: var(--weight-strong);
+}
+.monogram::before {
+  content: attr(data-initial);
 }
 
+/* ---- The list ---- */
 .body {
   display: flex;
   flex: 1;
   flex-direction: column;
   min-height: 0;
   overflow-y: auto;
-  padding: 6px 24px 24px;
+  /* The scrollbar has its 10px whether or not it scrolls. */
+  padding: 4px 14px 24px 24px;
   scrollbar-gutter: stable;
 }
-
-/* A section's quiet label over its group, the section's plus at its end. */
-.label {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  min-height: 28px;
-  margin: 26px 0 8px;
+.list {
+  gap: var(--space-5);
+  padding: 4px 6px 16px 16px;
 }
-.labelText {
-  margin: 0;
-  font-size: 14px;
+.unread {
+  align-items: flex-start;
+  gap: var(--space-3);
+  min-height: 320px;
+  color: var(--quiet);
+  font-size: var(--text-md);
   line-height: var(--leading-md);
-  font-weight: var(--weight-strong);
-  letter-spacing: -0.01em;
 }
-.add {
-  margin-right: -6px;
+.section {
+  margin: 0;
+  color: var(--quiet);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+  font-weight: var(--weight-medium);
 }
-
-.group {
+.group > .section {
+  padding: 4px 8px 6px;
+}
+.rows {
   display: flex;
   flex-direction: column;
   margin: 0;
   padding: 0;
   list-style: none;
-  border: 1px solid var(--group-edge);
-  border-radius: var(--radius-group);
-  background: var(--group);
 }
+/* A row keeps one height with a line under its name or none, so nothing under it moves; only a longer trouble grows it. */
 .row {
   position: relative;
   display: flex;
   align-items: center;
   gap: var(--space-3);
-  min-width: 0;
-  min-height: 56px;
-  padding: 10px 12px 10px 12px;
+  min-height: 44px;
+  padding: 3px 8px;
+  border-radius: var(--radius-sm);
 }
-/* One hairline between two rows, inset to start under the words, never across the tiles. */
-.row + .row::before {
+.row:hover,
+.row:has(.more[data-state="open"]) {
+  background: var(--row-hover);
+}
+.main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+.top {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.open {
+  display: block;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+/* The name's button is the whole row; what else can be pressed or read whole on hover lies over it. */
+button.open::after {
   content: "";
   position: absolute;
-  top: 0;
-  left: 56px;
-  right: 12px;
-  height: 1px;
-  background: var(--hairline);
+  inset: 0;
+  border-radius: var(--radius-sm);
+}
+button.open:focus-visible {
+  outline: none;
+}
+button.open:focus-visible::after {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.row :is(.name, .account, .trouble) {
+  position: relative;
+  z-index: 1;
+}
+.name {
+  display: block;
+  font-size: var(--text-md);
+  line-height: var(--leading-md);
+  font-weight: var(--weight-medium);
+}
+.account {
+  flex: 1 1 0;
+  min-width: 0;
+  color: var(--quiet);
+  font-size: var(--text-md);
+  line-height: var(--leading-md);
+}
+.row[data-off] :is(.lead, .name) {
+  opacity: 0.55;
+}
+.trouble {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+  color: var(--quiet);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+}
+.trouble > :first-child {
+  margin-top: 5px;
+}
+.end {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-3);
+  pointer-events: none;
+}
+.end > * {
+  flex: none;
+  pointer-events: auto;
+}
+.word {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--quiet);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+  white-space: nowrap;
+}
+.end > .word,
+.faces .word {
+  pointer-events: none;
+}
+.more {
+  max-width: none;
+  margin: 0 -8px 0 -4px;
+}
+.faces {
+  display: inline-flex;
+  align-items: center;
+}
+.face + .face {
+  margin-left: -5px;
+}
+.face + .word {
+  margin-left: 6px;
+}
+/* One bot's name is cut before it takes the connection's own room; the tooltip has it whole. */
+.faces .word {
+  display: block;
+  max-width: 128px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.menu {
+  min-width: 200px;
 }
 
-.tile {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 32px;
+/* ---- The head's search field, and Add ---- */
+.find {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
   height: 32px;
+  padding: 0 10px;
   border-radius: var(--radius-sm);
-  background: var(--raised);
-  color: var(--text);
-  box-shadow: inset 0 0 0 1px var(--group-edge);
-}
-.tileAdd {
+  background: var(--inset);
   color: var(--quiet);
-  background: transparent;
+  cursor: text;
+}
+.find:focus-within {
   box-shadow: inset 0 0 0 1px var(--field-border);
 }
-.tileAdd svg {
-  width: 16px;
-  height: 16px;
+.find svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
 }
-.mark {
-  display: block;
-  width: 16px;
-  height: 16px;
+.find input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--text-md);
+  line-height: var(--leading-md);
 }
-.monogram::before {
-  content: attr(data-initial);
-}
-.monogram {
-  font-family: var(--font-mono);
-  font-size: 13px;
-  line-height: 1;
-  font-weight: var(--weight-medium);
+.find input::placeholder {
   color: var(--quiet);
 }
+.find input::-webkit-search-cancel-button {
+  display: none;
+}
+.head:has(.find) .title {
+  flex: none;
+}
+.addButton {
+  flex: none;
+}
+.addButton > button {
+  height: 32px;
+}
+.nothing {
+  margin: 0;
+  padding: 6px 8px 0;
+  color: var(--quiet);
+  font-size: var(--text-md);
+  line-height: var(--leading-md);
+}
 
-.main {
+/* ---- What there is to add: bare tiles in short groups ---- */
+.addProblem {
+  flex: none;
+  padding: 10px 24px 16px;
+  color: var(--text);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+}
+.group > .addProblem {
+  padding: 6px 8px 0;
+}
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cell {
+  display: grid;
+  min-width: 0;
+}
+.tile {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+  min-height: 40px;
+  padding: 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.tile:hover {
+  background: var(--row-hover);
+}
+.tile:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.tileText {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.tile .name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.what {
+  color: var(--quiet);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+}
+.hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+/* It is connected, and takes another account. */
+.again {
+  margin-left: var(--space-2);
+  color: var(--quiet);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+  font-weight: var(--weight-regular);
+}
+/* Nothing connected and few to choose from: two to a line, each with what it is for. */
+.alone .tiles {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.alone .tile {
+  align-items: flex-start;
+  padding-block: 10px;
+}
+
+/* ---- An item's page: its facts, one line each, what leaves it at the foot ---- */
+.fact {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  min-height: 44px;
+  font-size: var(--text-md);
+  line-height: var(--leading-md);
+}
+.factLabel {
+  flex: none;
+  width: 116px;
+  color: var(--quiet);
+}
+.factValue {
   display: flex;
   flex: 1;
   flex-direction: column;
   gap: 2px;
   min-width: 0;
 }
-.top {
+.factEnd {
+  display: flex;
+  flex: none;
+  align-items: center;
+}
+.wrap {
+  align-items: flex-start;
+  color: var(--text);
+  font-size: var(--text-md);
+  line-height: var(--leading-md);
+  overflow-wrap: anywhere;
+}
+.wrap > :first-child {
+  margin-top: 6px;
+}
+.none {
+  color: var(--quiet);
+}
+.address {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+.foot {
+  display: flex;
+  flex: none;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-top: auto;
+  padding: 12px 24px 20px;
+}
+.leave {
+  margin-left: -11px;
+}
+.picker {
+  max-width: 260px;
+}
+.picker > span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.picker svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--quiet);
+}
+.pickerText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bot {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  min-width: 0;
 }
-.name {
-  flex: none;
-  max-width: 60%;
-  overflow: hidden;
-  font-size: var(--text-md);
-  line-height: var(--leading-md);
-  font-weight: var(--weight-medium);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.where {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  flex: 0 1 auto;
-  min-width: 0;
-  color: var(--quiet);
-  font-family: var(--font-mono);
-  font-size: var(--text-sm);
-  line-height: var(--leading-sm);
-}
-.whereText {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-/* Words, not a host: an account's address, the apps it covers. */
-.plain {
-  font-family: var(--font-sans);
-}
+
+/* ---- Words, forms and steps on a page ---- */
 /* A page outside the app, named inside a sentence. */
 .out {
   color: var(--link);
@@ -291,30 +543,10 @@
   flex: none;
   place-items: center;
   height: var(--leading-sm);
-  color: var(--quiet);
 }
 .via .mark {
-  width: 11px;
-  height: 11px;
-}
-.word {
-  flex: none;
-  margin-right: var(--space-2);
-  color: var(--quiet);
-  font-size: var(--text-md);
-  white-space: nowrap;
-}
-.word[data-tone="warning"],
-.line[data-tone="warning"] {
-  color: var(--warning);
-}
-.word[data-tone="danger"],
-.line[data-tone="danger"] {
-  color: var(--danger);
-}
-.word[data-tone="success"],
-.line[data-tone="success"] {
-  color: var(--success);
+  width: 12px;
+  height: 12px;
 }
 .line {
   color: var(--quiet);
@@ -322,48 +554,6 @@
   line-height: var(--leading-sm);
   overflow-wrap: anywhere;
 }
-.controls {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: var(--space-1);
-}
-.controls:empty {
-  display: none;
-}
-
-/* The empty list's one row is its add. */
-.addRow {
-  display: flex;
-  flex: 1;
-  align-items: center;
-  gap: var(--space-3);
-  margin: -6px -8px;
-  padding: 6px 8px;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--quiet);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.addRow:hover {
-  background: var(--row-hover);
-  color: var(--text);
-}
-.addRow:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 0;
-}
-.addRow .name {
-  font-weight: var(--weight-regular);
-}
-
-.menu {
-  min-width: 200px;
-}
-
 /* Connecting Google, in the sheet's place (GoogleConnect.tsx): the words, what it asks for, its buttons at the foot. */
 .step {
   display: flex;
@@ -416,6 +606,10 @@
   justify-content: space-between;
   margin-bottom: -2px;
 }
+/* A button with no edge: its words end where the fields do. */
+.valuesHead > :last-child {
+  margin-right: -11px;
+}
 .value {
   display: flex;
   align-items: center;
@@ -440,7 +634,7 @@
   gap: var(--space-2);
   height: var(--field);
   padding-inline: var(--space-3) var(--space-1);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-sm);
   background: var(--selected);
 }
 .setText {
@@ -505,29 +699,51 @@
   line-height: var(--leading-sm);
 }
 
-/* The Agent connector, in the sheet's place (AgentConnector.tsx): each app's steps, one line each, its name first. */
+/* Connecting an app or an agent from outside (AgentConnector.tsx): where each takes the address, or the two ways in. */
 .steps {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--space-2);
   margin: 0;
   padding: 0;
   list-style: none;
 }
 .steps li {
   display: flex;
-  gap: var(--space-3);
+  align-items: center;
+  gap: 10px;
   font-size: var(--text-md);
   line-height: var(--leading-md);
 }
 .stepApp {
   flex: none;
-  width: 64px;
+  width: 68px;
   font-weight: var(--weight-medium);
 }
 .stepText {
   min-width: 0;
   color: var(--quiet);
+}
+.ways {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+.way {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
+  padding: 14px;
+  border-radius: var(--radius-md);
+  background: var(--inset);
+}
+.wayText {
+  flex: 1;
+  margin-bottom: var(--space-3);
+  color: var(--quiet);
+  font-size: var(--text-md);
+  line-height: var(--leading-md);
 }
 .buttons {
   display: flex;
@@ -535,51 +751,62 @@
   gap: var(--space-2);
 }
 
-/* ---- The same list as a part of Settings › Workspace › Connections: in the page's column, read as a document (a
-   title over its rows on a quiet card, no lines between them), as Settings' own sections are ---- */
+/* ---- The same list as a part of Settings › Workspace › Connections: each group on a quiet card, as Settings' own
+   sections are ---- */
 .inline {
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
+  gap: var(--settings-gap);
   min-width: 0;
+}
+/* On the first card, across from its title. */
+.inline .addButton {
+  float: right;
+  margin-top: -5px;
 }
 .inline .body {
   flex: none;
   padding: 0;
   overflow: visible;
 }
-.inline .label,
+.inline .list {
+  gap: var(--settings-gap);
+}
 .inline .group {
+  padding: 18px var(--settings-inset) 12px;
   border: 1px solid var(--settings-card-edge);
+  border-radius: var(--settings-radius);
   background: var(--settings-card);
-  padding-inline: var(--settings-inset);
+  box-shadow: var(--settings-shadow);
 }
-.inline .label {
-  margin: var(--settings-gap) 0 0;
-  padding-top: 19px;
-  border-radius: var(--settings-radius) var(--settings-radius) 0 0;
-  border-bottom: none;
-}
-.inline .body > .label:first-child {
-  margin-top: 0;
-}
-.inline .labelText {
+.inline .section {
+  padding: 0 0 8px;
   color: var(--text);
   font-size: var(--settings-heading);
-  letter-spacing: -0.018em;
   line-height: 22px;
+  font-weight: var(--weight-strong);
+  letter-spacing: -0.018em;
 }
-.inline .group {
-  margin: 0;
-  padding-block: 10px 12px;
-  border-radius: 0 0 var(--settings-radius) var(--settings-radius);
-  box-shadow: var(--settings-shadow);
-  border-top: none;
+.inline .addProblem {
+  padding-inline: 0;
 }
-.inline .row {
-  min-height: 44px;
-  padding: 6px 0;
+.inline :is(.rows, .tiles) {
+  margin-inline: -8px;
 }
-.inline .row + .row::before {
-  display: none;
+.inline .foot,
+.inline .formFoot {
+  padding-inline: 0;
+  padding-bottom: 0;
+}
+
+/* ---- A short window: closer edges and lower tiles, so the rows keep the room ---- */
+@media (max-height: 679px) {
+  .sheet {
+    top: 28px;
+    max-height: calc(100vh - 56px);
+  }
+  .sheet .list {
+    gap: var(--space-4);
+    padding-bottom: 12px;
+  }
 }
