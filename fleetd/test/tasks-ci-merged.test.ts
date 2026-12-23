@@ -177,3 +177,54 @@ test("a merged PR's writer keeps its worktree while a wait of its own will conti
   expect(k.ports.removed[0]?.threadId).toBe("s1");
   k.hub.shutdown.abort();
 });
+
+test("a writer done with its PR still on its way in keeps its installed packages until the PR is over or its order closes", async () => {
+  const k = await ended();
+  try {
+    const change = (prUrl: string, data: Record<string, unknown> = {}) => k.hub.db.conn
+      .query("INSERT INTO changes (repo, pr_number, state, machine_id, project_id, train_order, data) VALUES ('acme/shop', ?, 'ci', 'lab-a', 'p1', 1, ?)")
+      .run(Number(prUrl.split("/").at(-1)), JSON.stringify({ prUrl, ...data }));
+    const report = async () => {
+      await k.t.reconcileStorage(P.machineId, ["s1"]);
+      return k.ports.removed.splice(0).length;
+    };
+    change(PR, { taskId: "T1" });
+    expect(await report()).toBe(0);
+    k.hub.db.conn.run("UPDATE changes SET state = 'merged'");
+    expect(await report()).toBe(1);
+    // One the train found by its branch names no task: the PR's address does.
+    const stored = TaskRecords.get(k.hub.db.conn, "T1")!;
+    stored.task.result = { ...stored.task.result!, prUrl: PR2 };
+    TaskRecords.put(k.hub.db.conn, stored);
+    change(PR2);
+    expect(await report()).toBe(0);
+    k.ports.workstreamOf = () => ({ ...k.w, state: "done" });
+    expect(await report()).toBe(1);
+  } finally {
+    k.hub.shutdown.abort();
+  }
+});
+
+test("a wake that comes during its worktree's removal stops the removal, then continues the agent", async () => {
+  const k = await ended();
+  const removing = Promise.withResolvers<void>();
+  const stopped: string[] = [];
+  try {
+    k.ports.removeWorktree = () => removing.promise;
+    k.ports.stopRemoval = async (thread) => {
+      stopped.push(thread.threadId);
+      removing.reject(new Error("session s1 not removed: its agent was woken"));
+    };
+    const removal = k.t.reconcileStorage(P.machineId, ["s1"]);
+    expect(stopped).toEqual([]);
+    await k.t.message({ projectRef: P, by: "lead:lab-a/p1" }, "T1", "CI passed");
+    await until(() => k.t.get("T1")?.state === "running");
+    await removal;
+    expect(stopped).toEqual(["s1"]);
+    expect(k.sent()).toEqual(["CI passed"]);
+    expect(TaskRecords.worktreeRemoved(k.hub.db.conn, "T1")).toBe(false);
+  } finally {
+    removing.resolve();
+    k.hub.shutdown.abort();
+  }
+});

@@ -169,6 +169,8 @@ export interface TaskPorts {
   stop(thread: ThreadRef, opts?: { superseded?: boolean }): Promise<void>;
   /** The node deletes the thread's worktree and the build output in it; fine too when it has no such session. */
   removeWorktree(thread: ThreadRef, superseded?: boolean): Promise<void>;
+  /** Stops a `removeWorktree` under way: the task goes on in that worktree. */
+  stopRemoval?(thread: ThreadRef): Promise<void>;
   /** The task ended: its agent's claude (and a VM's box) goes, unless the node sees it may still go on by itself. */
   stopIdle(thread: ThreadRef): Promise<void>;
   /** Why the disk guard or the usage brake holds new agents on the machine. */
@@ -437,6 +439,9 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
         throw portError(error);
       }
     },
+    // The node takes any interrupt of the session for it; with a run named that never was, none that runs by then ends.
+    stopRemoval: (thread) =>
+      call(async () => void (await ex().call(thread.machineId, "interrupt", { op: "interrupt", sessionId: thread.threadId, runId: "removal" }, READ_TIMEOUT_MS))),
     paused: (m) => link(hub).paused(m),
     detachedWorktrees: (m) => link(hub).can(m, CAP_DETACHED),
     actionTexts: async (thread, limit) => {

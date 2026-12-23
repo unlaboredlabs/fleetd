@@ -89,6 +89,18 @@ function limitingDisk(home: string, minFreeGb?: number): NodeDisk | undefined {
   return scratch;
 }
 
+/** Whether a disk the machine reports is under its free-space floor, where the hub starts no new agent. */
+export const underFloor = (d: NodeDisk | undefined): boolean => d !== undefined && [d, d.other].some((v) => v && v.freeBytes < v.minFreeBytes);
+
+/** `underFloor` for the disk that holds `path`. */
+export function diskLow(path: string, home: string): boolean {
+  let minFreeGb;
+  try {
+    minFreeGb = readConfig(home)?.minFreeGb;
+  } catch {}
+  return underFloor(disk(path, minFreeGb));
+}
+
 /** Reads the machine now; undefined when its figures can't be read. */
 export function read(limits: LoginLimit[], home: string, extra?: (load: NodeLoad) => void): NodeLoad | undefined {
   const load1 = loadavg()[0];

@@ -804,3 +804,114 @@ test("a removal while a share link keeps the session's dev server stops the agen
     k.home.done();
   }
 });
+
+const GONE = "fleetd: Installed packages and build output in your worktree were removed to free disk space: install them again before running checks.";
+const installs = { commands: ["mkdir -p node_modules && for i in $(seq 200); do echo pkg > node_modules/dep-$i; done"] };
+
+/** Writers whose turns ended with packages installed by setup and an untracked draft of their own, in this order. */
+async function waitingWriters(kit: Awaited<ReturnType<typeof nodeKit>>, ids: string[]) {
+  const paths: Record<string, string> = {};
+  for (const [index, id] of ids.entries()) {
+    await kit.call("launch", {
+      sessionId: id, projectId: "p1", runtimeMode: "full-access", role: "worker", workspace: { type: "worktree", baseRef: "main", branch: `fleetd/T${index + 1}-feature` },
+      prompt: "write it", runId: `${id}-1`, setup: installs,
+    });
+    await until("the writer", kit.done(id, `${id}-1`));
+    paths[id] = kit.service.store.session(id)!.summary.worktreePath!;
+    writeFileSync(join(paths[id]!, "draft"), "only copy");
+  }
+  return paths;
+}
+const packages = (path: string) => fs.readdirSync(join(path, "node_modules")).filter((name) => name.startsWith("dep-")).length;
+/** What the agent was sent for a run, as the stand-in host says it back. */
+const heard = (kit: Awaited<ReturnType<typeof nodeKit>>, id: string, run: string) => kit.service.store.message(id, `msg-${run}`)?.text ?? "";
+
+test("a wake stops the clean-up of its worktree: before it deletes, nothing goes; midway, the rest stays and the turn starts with a line", async () => {
+  const kit = await nodeKit();
+  const freed = kit.service.storage.freed.bind(kit.service.storage);
+  let midway: Promise<unknown> | undefined;
+  const wake = () => kit.call("interrupt", { sessionId: "writer" });
+  const spy = spyOn(kit.service.storage, "freed").mockImplementation((entry, files) => {
+    freed(entry, files);
+    if (entry.kind === "worktree") midway = wake();
+  });
+  try {
+    const path = (await waitingWriters(kit, ["writer"])).writer!;
+    const removal = kit.call("stop", { sessionId: "writer", removeWorktree: true });
+    expect((await wake()).result).toEqual({ ok: { kind: "done" } });
+    expect((await removal).result).toMatchObject({ err: { message: expect.stringContaining("woken") } });
+    expect(packages(path)).toBe(200);
+    expect(existsSync(kit.scratch("writer"))).toBe(true);
+    await kit.call("send", { sessionId: "writer", runId: "whole", text: "CI passed" });
+    await until("the wake", kit.done("writer", "whole"));
+    expect(heard(kit, "writer", "whole")).toBe("ok: CI passed");
+
+    expect((await kit.call("stop", { sessionId: "writer", removeWorktree: true })).result).toMatchObject({ err: { message: expect.stringContaining("woken") } });
+    await midway;
+    expect(packages(path)).toBe(200 - 64);
+    await kit.call("send", { sessionId: "writer", runId: "part", text: "CI passed" });
+    await until("the wake", kit.done("writer", "part"));
+    expect(heard(kit, "writer", "part")).toStartWith(`ok: ${GONE}\n\n`);
+    expect(packages(path)).toBe(200);
+    expect(readFileSync(join(path, "draft"), "utf8")).toBe("only copy");
+  } finally {
+    spy.mockRestore();
+    await kit.service.stopAll();
+    kit.home.done();
+  }
+});
+
+test("under disk pressure waiting writers lose only proven output, oldest first, and each hears it once at its next turn", async () => {
+  const kit = await nodeKit();
+  try {
+    const paths = await waitingWriters(kit, ["z-oldest", "a-newer", "m-armed"]);
+    for (const id of ["z-oldest", "a-newer", "m-armed"]) await kit.call("stop", { sessionId: id });
+    kit.service.update("m-armed", (c) => void (c.row.local.monitors = [{ id: "watch", untilMs: Date.now() + 60_000 }]));
+    writeFileSync(join(paths["z-oldest"]!, "node_modules/unknown"), "not from setup");
+    const left = () => Object.values(paths).map(packages);
+    await kit.service.freeWaiting(() => false);
+    expect(left()).toEqual([200, 200, 200]);
+    // Enough is free once the oldest has given its packages up.
+    // A stopped agent's last process may still be on its way out: the next heartbeat looks again, as this does.
+    const freed = async (id: string, low: () => boolean) => {
+      for (let i = 0; i < 100 && packages(paths[id]!); i++) await kit.service.freeWaiting(low).then(() => Bun.sleep(50));
+    };
+    await freed("z-oldest", () => packages(paths["z-oldest"]!) > 0);
+    expect(left()).toEqual([0, 200, 200]);
+    expect(readFileSync(join(paths["z-oldest"]!, "node_modules/unknown"), "utf8")).toBe("not from setup");
+    expect(existsSync(kit.scratch("z-oldest"))).toBe(true);
+    await kit.reopen();
+    for (const run of ["next", "after"]) {
+      await kit.call("send", { sessionId: "z-oldest", runId: run, text: "CI passed" });
+      await until("the wake", kit.done("z-oldest", run));
+    }
+    expect(heard(kit, "z-oldest", "next")).toStartWith(`ok: ${GONE}\n\n`);
+    expect(heard(kit, "z-oldest", "after")).toBe("ok: CI passed");
+    // One at work, and one whose own background check may still wake it, are passed over.
+    await freed("a-newer", () => true);
+    expect(left()).toEqual([200, 0, 200]);
+    for (const path of Object.values(paths)) expect(readFileSync(join(path, "draft"), "utf8")).toBe("only copy");
+  } finally {
+    await kit.service.stopAll();
+    kit.home.done();
+  }
+});
+
+test("a wake that comes while disk pressure frees a writer's packages stops it and goes on", async () => {
+  const kit = await nodeKit();
+  try {
+    const path = (await waitingWriters(kit, ["writer"])).writer!;
+    await kit.call("stop", { sessionId: "writer" });
+    const pid = kit.service.store.session("writer")?.local.pid;
+    if (pid) await until("its process's exit", () => !alive(pid));
+    const freeing = kit.service.freeWaiting(() => true);
+    expect((await kit.call("send", { sessionId: "writer", runId: "next", text: "CI passed" })).result).toMatchObject({ ok: { kind: "sent" } });
+    await freeing;
+    await until("the wake", kit.done("writer", "next"));
+    expect(packages(path)).toBe(200);
+    expect(heard(kit, "writer", "next")).toBe("ok: CI passed");
+  } finally {
+    await kit.service.stopAll();
+    kit.home.done();
+  }
+});

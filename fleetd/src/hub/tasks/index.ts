@@ -889,7 +889,11 @@ export class Tasks {
     // Its start in flight goes on; another adds nothing to it.
     if (this.starting.has(stored.task.taskId)) return { now: stored.task };
     if (stored.task.queuedReason === TURN_END && this.hasSlot(stored.task.taskId)) return { now: stored.task };
-    if (this.removing.has(stored.task.taskId)) return { now: this.queue(stored, "stopping", "its worktree removal is still in progress") };
+    if (this.removing.has(stored.task.taskId)) {
+      const thread = stored.task.threadRef;
+      if (thread) spawnInBackground("stopping a woken agent's worktree removal", this.ports.stopRemoval?.(thread).catch((error) => console.warn(`worktree removal not stopped (${stored.task.taskId}):`, portError(error).message)) ?? Promise.resolve());
+      return { now: this.queue(stored, "stopping", "its worktree removal is still in progress") };
+    }
     const starter = this.workstream(stored.task.workstreamId)?.startedBy;
     if (starter && !starterPresent(this.hub, starter.personId)) {
       return { now: this.queue(stored, "signin", "This order's starter is no longer on this workspace.") };
@@ -2954,6 +2958,12 @@ export class Tasks {
     ).get(taskId);
   }
 
+  /** Whether a done writer's PR is still on its way in: red CI, a conflict or a finding brings its agent back. */
+  private prComing(task: Task): boolean {
+    return task.state === "done" && !this.closedOrder(task) && !!this.db.query(`SELECT 1 FROM changes WHERE state NOT IN ('merged', 'refused', 'abandoned')
+      AND (json_extract(data, '$.taskId') = ?1 OR json_extract(data, '$.prUrl') IN (?2, ?3)) LIMIT 1`).get(task.taskId, task.pr ?? null, task.result?.prUrl ?? null);
+  }
+
   async reconcileStorage(machineId: MachineId, owners: unknown[]): Promise<void> {
     const pending = this.storageQueue.get(machineId);
     const queue = pending ?? new Set<string>();
@@ -2967,7 +2977,7 @@ export class Tasks {
         const thread = { machineId, threadId };
         try {
           const task = TaskRecords.byThread(this.db, thread)?.task;
-          if (task) await this.removeEndedWorktree(task, thread);
+          if (task && !(sameThread(task.threadRef, thread) && this.prComing(task))) await this.removeEndedWorktree(task, thread);
         } catch (error) {
           console.info(`Storage kept ${threadId}: ${portError(error).message}`);
         } finally {
