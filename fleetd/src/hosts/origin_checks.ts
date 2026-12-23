@@ -35,9 +35,11 @@ export async function policy(api: Api, repo: string, branch: string, appId?: str
   for (const set of sets) {
     if (set.enforcement === "disabled" || set.enforcement === "evaluate") continue;
     ensure(set.enforcement === "active");
-    if (set.kind === "push_tag" || set.kind === "push_repository") continue;
-    ensure(set.kind === "merge_branch" || set.kind === "push_branch");
-    if (!applies(set.includedRefNames, branch, meta.defaultBranch) || applies(set.excludedRefNames ?? [], branch, meta.defaultBranch)) continue;
+    if (set.kind === "push_tag") continue;
+    if (set.kind !== "push_repository") {
+      ensure(set.kind === "merge_branch" || set.kind === "push_branch");
+      if (!applies(set.includedRefNames, branch, meta.defaultBranch) || applies(set.excludedRefNames ?? [], branch, meta.defaultBranch)) continue;
+    }
     names.push(text(set.name));
     for (const actor of list(set.bypassActors ?? []).map(row)) {
       if (actor.app) ensure(appId && text(row(actor.app).id) !== appId, "Remove the Origin app rule bypass before merging");
@@ -45,8 +47,9 @@ export async function policy(api: Api, repo: string, branch: string, appId?: str
     }
     for (const rule of list(set.rules).map(row)) {
       const p = row(rule.parameters ?? {});
-      if (set.kind === "push_branch") {
+      if (set.kind === "push_branch" || set.kind === "push_repository") {
         if (rule.ruleType === "required_linear_history") merge = false;
+        else if (set.kind === "push_repository" && rule.ruleType === "max_file_size") continue;
         else ensure(["deletion", "non_fast_forward", "block_direct_updates", "block_merges", "ref_name_pattern"].includes(text(rule.ruleType)));
       } else if (rule.ruleType === "require_branch_up_to_date") strict = true;
       else if (rule.ruleType === "pull_request") {
@@ -64,7 +67,6 @@ export async function policy(api: Api, repo: string, branch: string, appId?: str
       } else {
         ensure(rule.ruleType === "require_status_checks", "Unknown Origin merge rule");
         const checks = list(p.requiredChecks).map(row);
-        ensure(checks.length);
         for (const c of checks) {
           const key = identity(text(c.actorKind), text(c.actorId), text(c.groupKey), c.runKey === undefined ? undefined : text(c.runKey));
           required.add(c.actorKind === "app" && c.actorId === appId && c.groupKey === "fleetd" && c.runKey === "train" ? TRAIN_CONTEXT : key);
@@ -89,22 +91,22 @@ function attempt(r: Row) {
     reporter: owner.id, updated: Date.parse(date(r.externalUpdatedAt)), canRetry: flag(r.isRerequestable ?? false) };
 }
 
-export function originChecks(api: Api, appId?: string) {
+/** Supplied by the train for this installation. record durably keeps the maximum before returning. */
+export type OriginRerequests = {
+  read(repo: string, head: string): Promise<ReadonlyMap<string, number>>;
+  record(repo: string, head: string, name: string, at: number): Promise<void>;
+};
+
+export function originChecks(api: Api, appId?: string, rerequests?: OriginRerequests) {
   // HostApi reruns by numeric id. Origin orders by externalUpdatedAt. Never guess which opaque id a tie meant.
   const handles = new Map<string, (Attempt & { name: string }) | null>();
-  const requested = new Map<string, Map<string, number>>();
   const handle = (repo: string, id: number) => JSON.stringify([repo, id]);
-  function remember(repo: string, head: string, name: string, at: number) {
-    const key = JSON.stringify([repo, head]);
-    const times = requested.get(key) ?? new Map<string, number>();
-    times.set(name, Math.max(at, times.get(name) ?? 0));
-    requested.set(key, times);
-  }
 
   async function checkRuns(repo: string, head: string, base?: string, required?: string[]): Promise<CheckRun[]> {
     const path = `${repoPath(repo)}/commits/${sha(head)}`;
     const runs = await api.all(path + "/check-runs", "checkRuns");
     const suites = runs.length ? await api.all(path + "/check-suites", "checkSuites") : [];
+    const requested = await rerequests?.read(repo, head);
     const groups = new Map<string, CheckRun[]>();
     const seen = new Set<string>();
     const results: CheckRun[] = [];
@@ -124,12 +126,14 @@ export function originChecks(api: Api, appId?: string) {
       const status = text(r.status);
       ensure(["queued", "in_progress", "completed", "rerequested", "failing"].includes(status));
       if (status === "completed") ensure(["success", "failure", "neutral", "cancelled", "skipped", "timed_out", "action_required", "stale"].includes(text(r.conclusion)));
-      if (status === "rerequested") remember(repo, head, key, Date.parse(date(r.rerequestedAt)));
-      else ensure(r.rerequestedAt === undefined);
+      const floor = requested?.get(key);
+      if (status === "rerequested") {
+        const at = Date.parse(date(r.rerequestedAt));
+        if (at > (floor ?? 0)) await rerequests?.record(repo, head, key, at);
+      } else ensure(r.rerequestedAt === undefined);
       if (r.baseSha && base) {
         baseSha ??= await branchSha(api, repo, base);
       }
-      const floor = requested.get(JSON.stringify([repo, head]))?.get(key);
       const stale = (floor !== undefined && a.updated <= floor) || (r.baseSha !== undefined && sha(r.baseSha) !== baseSha);
       const run: CheckRun = {
         id: a.updated, name, status: stale || status === "rerequested" ? "queued" : status,
@@ -146,7 +150,7 @@ export function originChecks(api: Api, appId?: string) {
       groups.set(group, members);
     }
     // Even a temporarily missing run must not turn a re-request into "no CI".
-    for (const key of requested.get(JSON.stringify([repo, head]))?.keys() ?? []) {
+    for (const key of requested?.keys() ?? []) {
       ensure(seen.has(key), "Waiting for a fresh result from Origin for " + key);
     }
     if (base && results.length) {
@@ -156,7 +160,8 @@ export function originChecks(api: Api, appId?: string) {
         if (!members) continue;
         const failed = members.find(isRed);
         const pending = members.find(r => r.status !== "completed");
-        results.push({ ...(failed ?? pending ?? members[0]!), name });
+        const newest = Math.max(...members.map(r => r.id));
+        results.push({ ...(failed ?? pending ?? members[0]!), name, id: failed?.id ?? newest });
       }
     }
     return results;
@@ -166,7 +171,7 @@ export function originChecks(api: Api, appId?: string) {
     checkRuns, allCheckRuns: checkRuns,
     async rerunJob(repo: string, job: number) {
       const known = handles.get(handle(repo, job));
-      if (!known?.canRetry) return UNSUPPORTED;
+      if (!known?.canRetry || !rerequests) return UNSUPPORTED;
       const path = `${repoPath(repo)}/check-runs/${segment(known.id)}`;
       const run = await api.get(path);
       const a = attempt(run);
@@ -174,10 +179,10 @@ export function originChecks(api: Api, appId?: string) {
       if (!a.canRetry || run.status !== "completed") return UNSUPPORTED;
       // A timeout may already have scheduled it. Keep the floor even after a fresh result, since a cancelled
       // attempt can uncover an earlier pass. Only the provider's stamp orders its reports.
-      remember(repo, a.head, known.name, Math.max(Date.now(), job));
+      await rerequests.record(repo, a.head, known.name, Math.max(Date.now(), job));
       const answer = row(await api.request("POST", path + "/rerequest", {}));
       ensure(answer.id === a.id && answer.status === "rerequested" && answer.sha === a.head);
-      remember(repo, a.head, known.name, Date.parse(date(answer.rerequestedAt)));
+      await rerequests.record(repo, a.head, known.name, Date.parse(date(answer.rerequestedAt)));
     },
     async postTrainStatus(repo: string, head: string, description: string) {
       const externalUpdatedAt = new Date().toISOString();

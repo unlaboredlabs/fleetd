@@ -43,6 +43,29 @@ async function fullDiff(): Promise<never> {
 
 export function originCode(api: Api, checks: HostChecks["checkRuns"]): HostCode {
   const tip = (repo: string, branch: string) => branchSha(api, repo, branch);
+  // Get Contents rejects files over 1 MiB. Walk only the directories we need, sharing each
+  // listing within this read and avoiding the truncation limit on recursive tree walks.
+  function blobs(repo: string) {
+    const trees = new Map<string, Map<string, Row>>();
+    return async (commit: string, path: string) => {
+      let at = sha(commit);
+      const parts = path.split("/");
+      for (const [i, part] of parts.entries()) {
+        let entries = trees.get(at);
+        if (!entries) {
+          const tree = await api.get(repoPath(repo) + "/git/trees/" + at);
+          ensure(!tree.truncated, "Origin returned an incomplete tree");
+          entries = new Map(list(tree.tree).map(row).map(e => [text(e.path), e]));
+          trees.set(at, entries);
+        }
+        const entry = entries.get(part);
+        if (!entry) return undefined;
+        at = sha(entry.sha);
+        if (i === parts.length - 1) return entry.type === "tree" ? undefined : at;
+        if (entry.type !== "tree") return undefined;
+      }
+    };
+  }
   async function contents(repo: string, path: string, ref: string) {
     try {
       const c = await api.get(repoPath(repo) + "/contents?path=" + encodeURIComponent(path) + "&ref=" + segment(ref));
@@ -132,8 +155,9 @@ export function originCode(api: Api, checks: HostChecks["checkRuns"]): HostCode 
       const from = isSha(base) ? base : await tip(repo, base);
       const { at } = await summary(repo, from, head);
       const files: ChangedFile[] = await changes(repo, from, head);
+      const blob = blobs(repo);
       for (const f of files) {
-        if (f.status !== "removed") f.blob = sha((await contents(repo, f.path, head))?.sha);
+        if (f.status !== "removed") f.blob = sha(await blob(head, f.path));
       }
       return { base: from, mergeBaseAt: at, files };
     },
@@ -142,11 +166,11 @@ export function originCode(api: Api, checks: HostChecks["checkRuns"]): HostCode 
     },
     async history(repo, at, paths) {
       const result: Version[][] = [];
+      const blob = blobs(repo);
       for (const path of paths) {
         const versions: Version[] = [];
         for await (const c of commits(api, repo, sha(at), path)) {
-          const value = await contents(repo, path, c.sha);
-          versions.push({ commit: c.sha, at: c.atMs / 1000, subject: c.title, blob: value && sha(value.sha) });
+          versions.push({ commit: c.sha, at: c.atMs / 1000, subject: c.title, blob: await blob(c.sha, path) });
           if (versions.length > DEPTH) break;
         }
         result.push(versions);

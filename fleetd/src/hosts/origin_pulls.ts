@@ -10,6 +10,9 @@ export const pulls = (repo: string) => repoPath(repo) + "/pulls";
 export const pr = (repo: string, n: number) => pulls(repo) + "/" + numberOf(String(n));
 const labels = (v: unknown) => list(v).map(l => ({ name: text(row(l).name) }));
 
+// Origin omits a deleted account. Check reporters still require an identified actor.
+const authorOf = (v: Row) => v.author === undefined ? undefined : actor(v.author);
+
 function ref(v: unknown) {
   const value = row(v);
   return { ref: text(value.ref).replace(/^refs\/heads\//, ""), sha: sha(value.sha) };
@@ -31,7 +34,7 @@ export function readPull(value: unknown, n?: number) {
     number, title: text(v.title), body: string(v.body), state: v.state, merged, draft, head, base, labels: labels(v.labels),
     created_at: date(v.createdAt), merged_at: merged ? date(v.mergedAt) : undefined, merge_commit_sha: merged ? sha(v.mergeCommitSha) : undefined,
     updated: date(v.updatedAt), closed: v.closedAt ? date(v.closedAt) : undefined,
-    author: actor(v.author), url: text(v.webUrl), additions: count(v.additions), deletions: count(v.deletions), changed: count(v.changedFiles),
+    author: authorOf(v), url: text(v.webUrl), additions: count(v.additions), deletions: count(v.deletions), changed: count(v.changedFiles),
     parent: stack?.parentPullRequest === undefined ? undefined : numberOf(row(stack.parentPullRequest).number),
   };
 }
@@ -42,12 +45,12 @@ export function review(v: Row) {
   ensure(["approve", "request_changes", "comment"].includes(verdict));
   if (v.dismissal !== undefined) date(row(v.dismissal).dismissedAt);
   const state = v.dismissal ? "DISMISSED" : verdict === "approve" ? "APPROVED" : verdict === "request_changes" ? "CHANGES_REQUESTED" : "COMMENTED";
-  return { id: text(v.id), author: actor(v.author), body: string(v.body), submittedAt: date(v.submittedAt),
+  return { id: text(v.id), author: authorOf(v), body: string(v.body), submittedAt: date(v.submittedAt),
     commit: { oid: sha(row(v.pullRequestVersion).headSha) }, state };
 }
 function comment(v: Row) {
   const thread = row(v.thread);
-  return { id: text(v.id), author: actor(v.author), body: string(v.body), createdAt: date(v.createdAt),
+  return { id: text(v.id), author: authorOf(v), body: string(v.body), createdAt: date(v.createdAt),
     thread: text(thread.id), resolved: thread.resolvedAt === undefined ? undefined : date(thread.resolvedAt),
     path: thread.path ? text(thread.path) : undefined, line: count(thread.endLine ?? 0) || count(thread.startLine ?? 0) || undefined };
 }
@@ -60,13 +63,13 @@ export function originPulls(api: Api, appId?: string) {
     const data = threadId === undefined ? { body } : { body, threadId: text(threadId) };
     const c = comment(row(await api.request("POST", pr(repo, n) + "/comments", data)));
     ensure(threadId === undefined || c.thread === threadId);
-    ensure(c.body === body && c.author.kind === "app" && (!appId || c.author.id === appId));
+    ensure(c.body === body && c.author?.kind === "app" && (!appId || c.author.id === appId));
     return c.id;
   }
   async function once(repo: string, n: number, message: string) {
     const body = message + "\n\n" + TRAIN_MARK;
     const existing = await comments(repo, n);
-    if (!existing.some(c => c.author.kind === "app" && (!appId || c.author.id === appId) && c.body === body)) await post(repo, n, body);
+    if (!existing.some(c => c.author?.kind === "app" && (!appId || c.author.id === appId) && c.body === body)) await post(repo, n, body);
   }
   async function update(repo: string, n: number, fields: [string, string][]) {
     ensure(fields.every(([key]) => ["title", "body", "state", "base", "draft"].includes(key)));
@@ -127,7 +130,7 @@ export function originPulls(api: Api, appId?: string) {
     async pullEvents() { return undefined; },
     async editReviewComment(repo, id, body, n) {
       ensure(typeof id === "string");
-      if (!(await comments(repo, n)).some(c => c.id === id && c.author.kind === "app" && (!appId || c.author.id === appId))) return false;
+      if (!(await comments(repo, n)).some(c => c.id === id && c.author?.kind === "app" && (!appId || c.author.id === appId))) return false;
       try {
         const c = comment(row(await api.request("PATCH", pulls(repo) + "/comments/" + segment(id), { body })));
         ensure(c.id === id && c.body === body);
@@ -172,17 +175,17 @@ export function originPulls(api: Api, appId?: string) {
         const { url, author } = await pull(repo, n);
         const findings: PersonFinding[] = [];
         for (const r of await reviews(repo, n)) {
-          if (r.state !== "CHANGES_REQUESTED" || r.author.bot) continue;
+          if (r.state !== "CHANGES_REQUESTED" || !r.author || r.author.bot) continue;
           const by = r.author.login;
           findings.push({ kind: "changes", by, url, said: r.body ? [said(by, r.body)] : [], keys: ["review:" + r.id] });
         }
         const threads = new Map<string, PersonFinding & { threadId: string }>();
         for (const c of await comments(repo, n)) {
-          if (c.resolved || c.author.bot) continue;
+          if (c.resolved || !c.author || c.author.bot) continue;
           const by = c.author.login;
           const f = threads.get(c.thread) ?? { kind: "thread", threadId: c.thread, by, url, said: [], keys: [], path: c.path, line: c.line };
           f.said.push(said(by, c.body));
-          if (!f.keys.length || c.author.id !== author.id) f.keys.push("comment:" + c.id);
+          if (!f.keys.length || c.author.id !== author?.id) f.keys.push("comment:" + c.id);
           threads.set(c.thread, f);
         }
         out.set(n, [...findings, ...threads.values()]);

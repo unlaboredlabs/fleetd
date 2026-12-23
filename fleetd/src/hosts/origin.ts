@@ -2,13 +2,13 @@
 import { type GitHostSource, type HostAct, HostError, type MergedPr } from "../hub/metrics/source.ts";
 import type { PrsGitHub } from "../hub/prs/github.ts";
 import { type GhPull, type Read, PAGE_SIZE, PATCH_MAX_BYTES } from "../hub/prs/shapes.ts";
-import { GhError, type MergedPull, type MergeOutcome } from "../hub/train/github.ts";
+import { GhError, held, type MergedPull, type MergeOutcome } from "../hub/train/github.ts";
 import { type HostApi, UNSUPPORTED } from "../hub/train/host_api.ts";
 import { checks, requiredChecks } from "../hub/train/rules.ts";
 import { HOSTS, repoOfKey } from "../shared/git_host.ts";
 import type { HostCall } from "./call.ts";
 import { date, ensure, list, missing, numberOf, originApi, repoPath, row, sha, text } from "./origin_api.ts";
-import { originChecks, policy } from "./origin_checks.ts";
+import { originChecks, type OriginRerequests, policy } from "./origin_checks.ts";
 import { commits, originCode, refPath, refSha } from "./origin_code.ts";
 import { type OriginPull, originPulls, pr, pulls, readPull } from "./origin_pulls.ts";
 
@@ -32,14 +32,14 @@ const refused = (message: string, status = 409): MergeOutcome => ({ kind: "refus
 function merged(p: OriginPull): MergedPull {
   ensure(p.merged && p.merged_at && p.merge_commit_sha);
   return { number: p.number, mergedAt: p.merged_at, mergeSha: p.merge_commit_sha, head: p.head.ref,
-    base: p.base.ref, authorBot: p.author.bot, createdAt: p.created_at };
+    base: p.base.ref, authorBot: p.author?.bot, createdAt: p.created_at };
 }
 
 /** appId is the public reporting identity. Only its own suite/run may stand in for fleetd/train. */
-export function origin(call: HostCall & { appId?: string }): Client {
+export function origin(call: HostCall & { appId?: string; rerequests?: OriginRerequests }): Client {
   const api = originApi(call);
   const { methods, pull, files, reviews, comments, replyToReview } = originPulls(api, call.appId);
-  const runs = originChecks(api, call.appId);
+  const runs = originChecks(api, call.appId, call.rerequests);
   const code = originCode(api, runs.checkRuns);
 
   async function* updated(repo: string, state: string, since: number, after?: string) {
@@ -61,7 +61,7 @@ export function origin(call: HostCall & { appId?: string }): Client {
   async function pagePull(repo: string, p: OriginPull): Promise<GhPull> {
     const current = p.state === "open" ? await runs.checkRuns(repo, p.head.sha, p.base.ref) : [];
     return {
-      number: p.number, title: p.title, isDraft: p.draft, author: { login: p.author.login },
+      number: p.number, title: p.title, isDraft: p.draft, author: p.author && { login: p.author.login },
       state: p.merged ? "MERGED" : p.state.toUpperCase(), headRefName: p.head.ref, headRefOid: p.head.sha,
       createdAt: p.created_at, updatedAt: p.updated, mergedAt: p.merged_at, closedAt: p.closed,
       statusCheckRollup: current.map(c => ({ __typename: "CheckRun", name: c.name, status: c.status.toUpperCase(),
@@ -103,6 +103,7 @@ export function origin(call: HostCall & { appId?: string }): Client {
       sha(head);
       const before = await pull(repo, n);
       if (before.parent) return refused(`Merge parent #${before.parent} first. Origin merges the whole stack below this PR.`);
+      if (held(before)) return refused("Origin PR is on hold");
       if (before.head.sha !== head || before.state !== "open" || before.draft) return refused("Origin PR moved or is no longer ready");
       const base = before.base.ref;
       const rules = await policy(api, repo, base, call.appId);
@@ -114,29 +115,53 @@ export function origin(call: HostCall & { appId?: string }): Client {
         return refused("Origin checks have not passed");
       }
       // Only the head can be pinned atomically. Recheck the base and stack after the policy and CI reads.
-      if (checkedBase && (base !== checkedBase.ref || await code.branchSha(repo, base) !== checkedBase.sha)) return refused("Base branch moved");
+      const expectedBase = checkedBase?.sha ?? before.base.sha;
+      if ((checkedBase && base !== checkedBase.ref) || await code.branchSha(repo, base) !== expectedBase) return refused("Base branch moved");
       const ready = await pull(repo, n);
-      if (ready.parent || ready.draft || ready.state !== "open" || ready.base.ref !== base || ready.head.sha !== head) {
+      if (held(ready)) return refused("Origin PR is on hold");
+      if (ready.parent || ready.draft || ready.state !== "open" || ready.base.ref !== base || ready.base.sha !== expectedBase || ready.head.sha !== head) {
         return refused("Origin PR changed before merge");
       }
       let status = 409;
-      let otherPulls = false;
+      let numbers: number[] = [];
+      let reported: OriginPull | undefined;
+      let commit: string | undefined;
       try {
         const result = row(await api.request("POST", pr(repo, n) + "/merge", { expectedHeadSha: head, mergeMethod: how }));
-        const numbers = list(result.mergedPullNumbers).map(numberOf);
-        otherPulls = numbers.some(number => number !== n);
-        const p = readPull(result.pullRequest, n);
-        if (numbers.length === 1 && numbers[0] === n && p.merged && !p.parent && p.head.sha === head &&
-            p.base.ref === base && p.merge_commit_sha === sha(result.mergeCommitSha)) return { kind: "merged", sha: p.merge_commit_sha };
+        numbers = list(result.mergedPullNumbers).map(numberOf);
+        reported = readPull(result.pullRequest, n);
+        commit = sha(result.mergeCommitSha);
       } catch (e) {
-        if (e instanceof GhError && e.answer) status = e.answer.status;
+        if (e instanceof GhError && e.answer && e.answer.status !== 412) status = e.answer.status;
       }
-      // A timeout may already have landed it. An idempotent success can also ignore expectedHeadSha.
-      // Never send a second POST. Only a fresh read of this exact PR can settle an ambiguous answer.
-      const after = await pull(repo, n);
-      if (otherPulls) return refused("Origin reported merging other pull requests. Check the stack.");
-      if (after.head.sha !== head || after.base.ref !== base || after.parent) return refused("Origin PR changed during merge");
-      if (after.merged && after.merge_commit_sha) return { kind: "merged", sha: after.merge_commit_sha };
+      // Even success can ignore expectedHeadSha on an already merged PR. The target can also be
+      // retargeted or reparented without a push. Read back once and never replay the POST.
+      const changed = (p: OriginPull) => p.parent || p.head.sha !== head || p.base.ref !== base;
+      const extra = numbers.some(number => number !== n);
+      const after = await pull(repo, n).catch(error => {
+        // A failed read must not discard evidence of a wrong landing from the write itself.
+        if (reported?.merged && (extra || changed(reported))) return reported;
+        throw error;
+      });
+      // 412 is reserved for an unexpected landing: the train stops and alerts the lead.
+      const unexpected = (p: OriginPull, detail: string) => refused(
+        `Origin unexpected landing: #${n} head ${p.head.sha} into ${p.base.ref} at ${p.merge_commit_sha ?? commit ?? "unknown"}` +
+        (p.parent ? `, parent #${p.parent}` : "") + `. ${detail} Expected ${head} into ${base} at ${expectedBase}.`, 412);
+      if (extra) {
+        return unexpected(after.merged ? after : reported ?? after, `Origin merged ${numbers.map(number => "#" + number).join(", ")}.`);
+      }
+      if (reported?.merged && changed(reported)) return unexpected(reported, "The merge response differed from the checked PR.");
+      if (after.merged && after.merge_commit_sha) {
+        if (changed(after)) return unexpected(after, "The landed PR differs from the checked PR.");
+        if ((commit && commit !== after.merge_commit_sha) || (reported?.merged && reported.merge_commit_sha !== after.merge_commit_sha)) {
+          return unexpected(after, `The merge response named ${commit ?? reported?.merge_commit_sha}.`);
+        }
+        // PR base.sha describes the PR version, whereas the first parent is the actual base at landing.
+        const [parent] = (await code.commit(repo, after.merge_commit_sha)).parents;
+        if (parent !== expectedBase) return unexpected(after, `Actual base commit: ${parent ?? "unknown"}.`);
+        return { kind: "merged", sha: after.merge_commit_sha };
+      }
+      if (changed(after)) return refused("Origin PR changed during merge");
       return refused("Origin did not confirm the merge", status);
     },
     async mergedPulls(repo, since) {
@@ -208,7 +233,7 @@ export function origin(call: HostCall & { appId?: string }): Client {
         for await (const p of updated(repo.path, "merged", since, after)) {
           const item = merged(p);
           result.push({ ...item, title: p.title, url: p.url, headIsDefault: item.head === main,
-            author: p.author.bot ? "bot" : "human", mergedBy: "unknown", createdMs: Date.parse(p.created_at),
+            author: !p.author ? "unknown" : p.author.bot ? "bot" : "human", mergedBy: "unknown", createdMs: Date.parse(p.created_at),
             updatedMs: Date.parse(p.updated), mergedMs: Date.parse(item.mergedAt), additions: p.additions, deletions: p.deletions, batchMembers: [] });
         }
         return { pulls: result };
@@ -233,7 +258,7 @@ export function origin(call: HostCall & { appId?: string }): Client {
           for (const item of items) {
             const review = "submittedAt" in item;
             const atMs = Date.parse(review ? item.submittedAt : item.createdAt);
-            if (atMs >= since) result.push({ kind: review ? "review" : "comment", id: item.id, prNumber: p.number, atMs,
+            if (item.author && atMs >= since) result.push({ kind: review ? "review" : "comment", id: item.id, prNumber: p.number, atMs,
               login: item.author.login, bot: item.author.bot, head: p.head.ref, lines: p.additions + p.deletions });
           }
         }

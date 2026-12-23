@@ -18,7 +18,7 @@ const version = { number: "3", headSha: head, baseSha: base };
 const p = {
   number: "17", title: "Add telemetry", body: "New events", draft: false, state: "open", merged: false, version,
   author: app, head: { ref: "add-telemetry", sha: head }, base: { ref: "main", sha: base },
-  createdAt: at, updatedAt: at, webUrl: meta.webUrl + "/pull/17", labels: [label], additions: 6, deletions: 0, changedFiles: 1,
+  createdAt: at, updatedAt: at, webUrl: meta.webUrl + "/pull/17", labels: [], additions: 6, deletions: 0, changedFiles: 1,
 };
 const merged = { ...p, state: "closed", merged: true, mergedAt: at, mergeCommitSha: landed };
 const result = { mergedPullNumbers: ["17"], mergeCommitSha: landed, pullRequest: merged };
@@ -44,11 +44,14 @@ const answers: Record<string, unknown> = {
   "/pulls/17/comments": { comments: [comment] }, "/rulesets": rules(need(required)),
   [checkPath]: { checkRuns: [run] }, [suitePath]: { checkSuites: [suite] },
   "/check-runs/cr_test": run, "/check-suites/crg_ci": suite, "/git/ref/heads/main": branch,
+  ["/git/commits/" + landed]: { sha: landed, parents: [{ sha: base }], tree: commit.commit.tree },
   ["/git/commits/" + head]: { sha: head, parents: commit.parents, tree: commit.commit.tree, message: commit.commit.message },
   ["/commits/" + head]: commit, ["/commits/" + base]: { ...commit, sha: base },
   ["/commits/" + head + "/files"]: { files: [file] }, "/commits": { commits: [commit] }, "/branches": { branches: [{ name: "main" }] },
   [compare]: { baseCommit: { sha: base }, headCommit: { sha: head }, mergeBaseCommit: { ...commit, sha: base }, aheadBy: 1 },
   [compare + "/files"]: { files: [file] },
+  ["/git/trees/" + head]: { sha: base, tree: [{ path: "src", type: "tree", sha: landed }], truncated: false },
+  ["/git/trees/" + landed]: { sha: landed, tree: [{ path: "telemetry.ts", type: "blob", sha: head }], truncated: false },
 };
 
 type Client = ReturnType<typeof origin>;
@@ -56,7 +59,21 @@ type Invocation = { method: string; path: string; body: any };
 type Answer = { status: number; body: unknown };
 const ok = (body: unknown) => ({ status: 200, body });
 const denied = { status: 403, body: {} }, unknown = ok({ unexpected: true });
-function fixture(override?: (q: Invocation) => Answer | undefined) {
+// The train supplies durable times. Clone on read so a client cannot advance them by mutating its copy.
+function requestTimes() {
+  const values = new Map<string, number>();
+  return {
+    async read(r: string, h: string) {
+      return r === repo && h === head ? new Map(values) : new Map<string, number>();
+    },
+    async record(r: string, h: string, key: string, at: number) {
+      expect([r, h]).toEqual([repo, head]);
+      values.set(key, Math.max(at, values.get(key) ?? 0));
+    },
+  };
+}
+
+function fixture(override?: (q: Invocation) => Answer | undefined, rerequests: ReturnType<typeof requestTimes> | null = requestTimes()) {
   const calls: Invocation[] = [];
   const call: HostCall = async (method, url, body) => {
     const path = url.startsWith(root) ? url.slice(root.length) : url;
@@ -67,7 +84,11 @@ function fixture(override?: (q: Invocation) => Answer | undefined) {
     const [route, query] = path.split("?") as [string, string?];
     const params = new URLSearchParams(query);
     if (method === "GET") {
-      if (route === "/pulls") return ok({ pullRequests: [params.get("state") === "merged" ? merged : p] });
+      if (route === "/pulls") return ok({ pullRequests: [params.get("state") === "merged" ? merged : { ...p, labels: [label] }] });
+      if (calls.some(c => c.path === "/pulls/17/merge")) {
+        if (route === "/pulls/17") return ok(merged);
+        if (route === "/git/ref/heads/main") return ok({ ...branch, object: { type: "commit", sha: landed } });
+      }
       if (route === "/contents") {
         const path = params.get("path");
         return ok(path === "src" ? { type: "dir", path, entries: [{ type: "file", name: "telemetry.ts" }] } :
@@ -93,7 +114,7 @@ function fixture(override?: (q: Invocation) => Answer | undefined) {
     }
     throw new Error(`Unexpected call ${method} ${path}`);
   };
-  return { calls, client: origin(Object.assign(call, { appId })) };
+  return { calls, client: origin(Object.assign(call, { appId, rerequests: rerequests ?? undefined })) };
 }
 
 type Case = [string, (c: Client) => Promise<unknown>, unknown];
@@ -350,7 +371,7 @@ test("races, timeouts, idempotent successes and unclear merges get a fresh read,
         if (posted && q.path === "/pulls/17") return ok(after);
       });
       expect((await client.merge(repo, 17, head)).kind).toBe(after === merged ? "merged" : "refused");
-      expect(calls.at(-1)?.path).toBe("/pulls/17");
+      expect(calls[calls.findIndex(q => q.method === "POST") + 1]?.path).toBe("/pulls/17");
       expect(calls.filter(q => q.method !== "GET")).toHaveLength(1);
     }
   }
@@ -419,7 +440,32 @@ test("a PR stacked during the checks is refused and an unexpected stack result i
     }
     if (posted && q.path === "/pulls/17") return ok(merged);
   });
-  expect((await after.client.merge(repo, 17, head)).kind).toBe("refused");
+  expect(await after.client.merge(repo, 17, head)).toMatchObject({
+    kind: "refused", status: 412, message: expect.stringContaining("#12"),
+  });
+  expect(after.calls.filter(q => q.method === "POST")).toHaveLength(1);
+});
+
+test("a same-head retarget or new parent during the write reports what actually landed", async () => {
+  for (const [actual, detail] of [
+    [{ ...merged, base: { ...p.base, ref: "release" } }, "release"],
+    [{ ...merged, stack: { id: "s", parentPullRequest: { number: "12" } } }, "#12"],
+  ] as const) {
+    let posted = false;
+    const { client, calls } = fixture(q => {
+      if (q.path.endsWith("/merge")) {
+        posted = true;
+        return ok(result);
+      }
+      if (posted && q.path === "/pulls/17") return ok(actual);
+    });
+    const answer = await client.merge(repo, 17, head, undefined, "squash", { ref: "main", sha: base });
+    expect(answer).toMatchObject({ kind: "refused", status: 412 });
+    if (answer.kind === "refused") {
+      for (const value of [head, detail, landed]) expect(answer.message).toContain(value);
+    }
+    expect(calls.filter(q => q.method === "POST")).toHaveLength(1);
+  }
 });
 
 test("an absent re-requested check cannot be treated as no CI", async () => {
@@ -435,4 +481,122 @@ test("host transport owns rate limits", () => {
   const c = origin(Object.assign(async () => denied, { limitedUntil: () => 123, spread: (ms: number) => ms * 2 }));
   expect(c.limitedUntil(repo)).toBe(123);
   expect(c.spread(10, repo)).toBe(20);
+});
+
+test("the last pull read honors a newly added hold and refuses a retarget", async () => {
+  for (const change of [{ labels: [label] }, { base: { ...p.base, ref: "other" } },
+    { base: { ...p.base, sha: landed }, version: { ...version, baseSha: landed } }]) {
+    let reads = 0;
+    const { client, calls } = fixture(q => q.path === "/pulls/17" && ++reads === 2 ? ok({ ...p, ...change }) : undefined);
+    expect((await client.merge(repo, 17, head)).kind).toBe("refused");
+    expect(calls.every(q => q.method === "GET")).toBeTrue();
+  }
+});
+
+test("repository-wide push rules govern all branches, including bypasses and linear history", async () => {
+  const all = { name: "all", kind: "push_repository", enforcement: "active", includedRefNames: [] };
+  const { client, calls } = fixture(q => q.path === "/rulesets" ? ok({ rulesets: [
+    { ...all, rules: [{ ruleType: "block_merges" }], bypassActors: [{ ...app, bypassMode: "always" }] },
+  ] }) : undefined);
+  await expect(client.merge(repo, 17, head)).rejects.toThrow("bypass");
+  expect(calls.every(q => q.method === "GET")).toBeTrue();
+  const linear = fixture(q => {
+    if (q.path === "/rulesets") return ok({ rulesets: [{ ...all, rules: [{ ruleType: "required_linear_history" }] }] });
+    if (q.path === "") return ok({ ...meta, allowSquashMerge: false });
+  });
+  await expect(linear.client.ciConfig(repo, "main")).rejects.toThrow("no common merge method");
+});
+
+test("empty requiredChecks contributes nothing and leaves other checks in force", async () => {
+  const empty = { ruleType: "require_status_checks", parameters: { requiredChecks: [] } };
+  const { client } = fixture(q => q.path === "/rulesets" ? ok(rules(empty)) : undefined);
+  expect((await client.ciConfig(repo, "main")).requiredChecks).toEqual([]);
+  expect(await client.inspectRepo(repo, undefined)).toMatchObject({ ci: { requiredChecks: [] } });
+  expect((await client.merge(repo, 17, head)).kind).toBe("merged");
+  const mixed = fixture(q => q.path === "/rulesets" ? ok(rules(empty, need(required))) : undefined);
+  expect((await mixed.client.ciConfig(repo, "main")).requiredChecks).toEqual([name]);
+  const invalid = fixture(q => q.path === "/rulesets" ? ok(rules({ ...empty, parameters: {} })) : undefined);
+  await expect(invalid.client.ciConfig(repo, "main")).rejects.toThrow("Origin");
+});
+
+test("deleted authors on a PR, review and comment cannot hide a live change request", async () => {
+  const { client } = fixture(q => {
+    if (q.path === "/pulls/17") return ok({ ...p, author: undefined });
+    if (q.path.endsWith("/reviews")) return ok({ reviews: [review, { ...review, id: "rev_deleted", author: undefined, verdict: "approve" }] });
+    if (q.path.endsWith("/comments")) return ok({ comments: [{ ...comment, author: undefined }] });
+  });
+  expect((await client.people(repo, [17])).get(17)?.[0]?.keys).toEqual(["review:rev_a"]);
+  expect(await client.reviewDecision(repo, 17)).toBe("CHANGES_REQUESTED");
+  expect((await client.detail(repo, 17)).value?.pull.author).toBeUndefined();
+});
+
+test("large assets cannot hide a source restore from compare or history", async () => {
+  const { client, calls } = fixture(q => {
+    if (q.path.startsWith("/contents?")) return { status: 400, body: { message: "File larger than 1 MiB" } };
+    if (q.path.startsWith(compare + "/files")) return ok({ files: [{ ...file, filename: "large.bin" }, file] });
+    if (q.path === "/git/trees/" + head) return ok({ sha: base, truncated: false, tree: [
+      { path: "large.bin", type: "blob", sha: base, size: 2 ** 21 }, { path: "src", type: "tree", sha: landed },
+    ] });
+  });
+  expect((await client.compare(repo, "main", head)).files.map(f => f.blob)).toEqual([base, head]);
+  expect((await client.history(repo, head, ["large.bin", file.filename])).map(v => v[0]?.blob)).toEqual([base, head]);
+  expect(calls.some(q => q.path.startsWith("/contents?"))).toBeFalse();
+});
+
+test("recreating the reader keeps a cancelled retry pending until a newer provider result", async () => {
+  const times = requestTimes();
+  const floor = Date.now() + 10_000;
+  const first = fixture(q => q.path.endsWith("/rerequest")
+    ? ok({ ...run, status: "rerequested", rerequestedAt: new Date(floor).toISOString() }) : undefined, times);
+  await first.client.checkRuns(repo, head);
+  await first.client.rerunJob(repo, id);
+  expect(checks(await fixture(undefined, times).client.checkRuns(repo, head)).kind).toBe("pending");
+  const fresh = fixture(q => q.path === checkPath ? ok({ checkRuns: [{ ...run, externalUpdatedAt: new Date(floor + 1).toISOString() }] }) : undefined, times);
+  expect(checks(await fresh.client.checkRuns(repo, head)).kind).toBe("green");
+});
+
+test("reruns need durable storage and a failed write cannot lose its request time", async () => {
+  const absent = fixture(undefined, null);
+  await absent.client.checkRuns(repo, head);
+  expect(await absent.client.rerunJob(repo, id)).toEqual(UNSUPPORTED);
+  expect(absent.calls.every(q => q.method === "GET")).toBeTrue();
+  const times = requestTimes();
+  const first = fixture(q => { if (q.path.endsWith("/rerequest")) throw new Error("timeout"); }, times);
+  await first.client.checkRuns(repo, head);
+  await expect(first.client.rerunJob(repo, id)).rejects.toThrow("timeout");
+  expect(checks(await fixture(undefined, times).client.checkRuns(repo, head)).kind).toBe("pending");
+});
+
+test("a suite's passing rollup advances when a later member finishes again", async () => {
+  const { client } = fixture(q => {
+    if (q.path === "/rulesets") return ok(rules(need({ ...required, runKey: undefined })));
+    if (q.path === checkPath) return ok({ checkRuns: [run, { ...run, id: "cr_two", key: "lint", externalUpdatedAt: new Date(id + 10).toISOString() }] });
+  });
+  const runs = await client.checkRuns(repo, head, "main");
+  expect(runs.find(r => r.name === "app/app_ci/ci")?.id).toBe(id + 10);
+});
+
+test("an unexpected first parent stops the line but a raw HTTP 412 does not signal a landing", async () => {
+  const moved = fixture(q => q.path === "/git/commits/" + landed ? ok({
+    sha: landed, parents: [{ sha: head }], tree: commit.commit.tree,
+  }) : undefined);
+  expect(await moved.client.merge(repo, 17, head)).toMatchObject({ kind: "refused", status: 412 });
+  const precondition = fixture(q => {
+    if (q.path.endsWith("/merge")) return { status: 412, body: {} };
+    if (q.path === "/pulls/17") return ok(p);
+  });
+  expect(await precondition.client.merge(repo, 17, head)).toMatchObject({ kind: "refused", status: 409 });
+});
+
+test("a failed readback cannot erase a confirmed stack landing", async () => {
+  let posted = false;
+  const { client } = fixture(q => {
+    if (q.path.endsWith("/merge")) {
+      posted = true;
+      return ok({ ...result, mergedPullNumbers: ["12", "17"] });
+    }
+    if (posted && q.path === "/pulls/17") return denied;
+  });
+  const answer = await client.merge(repo, 17, head);
+  expect(answer).toMatchObject({ kind: "refused", status: 412, message: expect.stringContaining("Origin unexpected landing:") });
 });
