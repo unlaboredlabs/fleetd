@@ -999,6 +999,7 @@ export class Reviews implements ReviewGate {
     } else {
       delete run.deliveryError;
       run.delivered = [...(run.delivered ?? []), ...fixes.map(deliveryKey)];
+      this.note(live.changeId, `${BLOCKED}review found ${run.delivered.length} must-fix so far at ${short(run.headSha)}; sent to ${author}`);
     }
     this.save(live, run);
   }

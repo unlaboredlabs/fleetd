@@ -13,9 +13,10 @@ afterEach(() => { for (const k of kits.splice(0)) k.done(); });
 
 const MIN = 60_000;
 
-async function lab() {
+async function lab(prepare?: (k: Kit) => void) {
   const k = new Kit();
   kits.push(k);
+  prepare?.(k);
   let train = k.train;
   let reviews = withReviews(train, k.host);
   /** The people who asked for changes on GitHub and haven't been answered. */
@@ -41,10 +42,9 @@ async function lab() {
     wait,
     reviews: () => reviews,
     restart: () => { reviews = withReviews((train = k.restarted()), k.host); },
-    /** The newest reviewer's verdict on the change's head. */
-    verdict: async (blocking: number, resolved?: { id: string; status: "fixed" | "open" }[]) => {
+    /** A reviewer's verdict on the change's head, the newest one's unless `taskId` names another. */
+    verdict: async (blocking: number, resolved?: { id: string; status: "fixed" | "open" }[], taskId = `T${49 + k.host.spawns.length}`) => {
       const { headSha } = k.change(7);
-      const taskId = `T${49 + k.host.spawns.length}`;
       const findings = blocking > 0 ? [{ severity: "blocking", claim: "Broken result", evidence: "trace" }] : [];
       const data = { taskId, prHeadSha: headSha, blocking, nonBlocking: 0, summary: "Checked the change and its tests on this head.", findings, ...(resolved ? { resolved } : {}) };
       k.db.conn.query("INSERT INTO review_verdicts (task_id, sha, blocking, at_ms, data) VALUES (?, ?, ?, ?, ?)").run(taskId, headSha, blocking, k.clock.ms, JSON.stringify(data));
@@ -98,6 +98,34 @@ test("a restart in the middle neither loses the fixing nor counts it twice", asy
   await l.push("fixed\n");
   l.wait(6);
   expect(l.lane()).toEqual([["change.reviewing", 9], ["change.fixing", 30], ["change.reviewing", 6]]);
+});
+
+test("a blocker sent while another reviewer is paused starts the fixing, and a push ends it before that one resumes", async () => {
+  const l = await lab((k) => { k.host.picked = ["claude-opus-5-5", "gpt-6.3-astra"].map((model) => ({ model, effort: "high", fast: false })); });
+  l.wait(9);
+  Object.assign(l.k.host.tasks.get("T50")!, { state: "idle", parked: true });
+  await l.verdict(1, undefined, "T51");
+  expect(l.k.host.sends).toHaveLength(1);
+  l.wait(30);
+  await l.push("fixed\n");
+  l.wait(6);
+  expect(l.lane()).toEqual([["change.reviewing", 9], ["change.fixing", 30], ["change.reviewing", 6]]);
+});
+
+test("a screen check that passes leaves a person's open request with its writer", async () => {
+  const l = await lab((k) => {
+    k.commitMain({ ".fleetd/screen-check.json": JSON.stringify({ paths: ["**"], build: "build", start: "start", startFresh: "start --fresh" }) });
+    Object.assign(k.host, { proofSteps: () => [{ text: "Open Settings" }, { text: "Check name" }, { text: "Press Save" }] });
+  });
+  l.people.add("ana");
+  l.wait(9);
+  await l.reviews().peoplePass();
+  l.wait(2);
+  await l.verdict(0, undefined, `T${50 + l.k.host.spawns.findIndex((s) => s.screens)}`);
+  expect(l.k.change(7).lastError).toContain("@ana requested changes");
+  l.wait(28);
+  await l.reviews().peoplePass();
+  expect(l.lane()).toEqual([["change.reviewing", 9], ["change.fixing", 30]]);
 });
 
 test("a person's request for changes is time spent fixing, until they are answered", async () => {
