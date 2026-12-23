@@ -4,6 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { withPending } from "../../src/hub/tasks/launch.ts";
 import { sendMonitorRequest } from "../../src/node/runner/host/monitor.ts";
 import { CHECK_PID_FILE, inspectUnpushed } from "../../src/node/runner/host/unpushed.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
@@ -179,7 +180,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 }
 
 describe("writer unpushed-work guard", () => {
-  test.each(["lease push", "lease push then reap", "train rebase", "unpushed commit", "unpushed rebase"])("recheck a queued push reminder at delivery (%s)", async scenario => {
+  test.each(["lease push", "lease push then reap", "model handoff", "train rebase", "unpushed commit", "unpushed rebase"])("recheck a queued push reminder at delivery (%s)", async scenario => {
     const { wt, bare, branch, home, turn, reap, nextWake, reminders, prompts } = await queuedWriter();
     if (scenario === "train rebase" || scenario === "unpushed commit") {
       writeFileSync(join(wt, "file.txt"), "follow-up\n");
@@ -189,15 +190,16 @@ describe("writer unpushed-work guard", () => {
     }
     const head = git(wt, "rev-parse", "HEAD");
     expect(head).not.toBe(git(bare, "rev-parse", branch));
+    expect(inspectUnpushed({ cwd: wt, sessionPid: process.pid, marker: "m" })).toMatchObject({ kind: "unpushed", ahead: 1, headSha: head });
     await turn("unwatched");
     const wake = await nextWake();
-    expect(wake.text).toContain("1 unpushed commit");
-    expect(wake.text).toContain(head.slice(0, 10));
 
     if (scenario.startsWith("unpushed")) {
       await turn("another wake");
       expect(reminders()).toHaveLength(1);
       await turn(wake.runId, wake.text);
+      expect(prompts()).toContain("1 unpushed commit");
+      expect(prompts()).toContain(head.slice(0, 10));
       expect(prompts().match(/unpushed commit/g)).toHaveLength(1);
       expect(reminders()).toHaveLength(1);
       return;
@@ -219,8 +221,16 @@ describe("writer unpushed-work guard", () => {
       expect(git(wt, "rev-parse", "HEAD")).not.toBe(head);
       expect(git(wt, "rev-parse", "HEAD")).toBe(git(bare, "rev-parse", branch));
     }
-    await turn(wake.runId, wake.text);
+    if (scenario === "model handoff") {
+      // Restoring the preferred model appends pending text to the launch prompt under a new run ID.
+      await turn("restored", withPending("Continue the review.", wake.text));
+      expect(prompts()).toContain("Continue the review.");
+    } else {
+      await turn(wake.runId, wake.text);
+      expect(prompts()).not.toContain(wake.text);
+    }
     expect(prompts()).not.toContain("unpushed commit");
+    expect(prompts()).not.toContain(head.slice(0, 10));
     expect(reminders()).toHaveLength(1);
   }, 30_000);
 
@@ -264,7 +274,9 @@ describe("writer unpushed-work guard", () => {
     expect(reminders()).toHaveLength(0);
     await turn(check.runId, check.text);
     expect(prompts()).toContain("passed");
-    expect((await nextWake()).text).toContain("1 unpushed commit");
+    const reminder = await nextWake();
+    await turn(reminder.runId, reminder.text);
+    expect(prompts()).toContain("1 unpushed commit");
     expect(reminders()).toHaveLength(1);
   }, 30_000);
 

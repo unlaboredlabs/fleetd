@@ -65,9 +65,9 @@ import {
 
 export { ACP_ENV };
 
-// A queued Monitor can outlive its host. Tag the request in the wake itself so even a
-// replacement host checks Git before generating the actual instruction.
-const PUSH_RECHECK = "fleetd: recheck ";
+// A queued wake can become part of a model handoff verbatim. Only a fresh Git check
+// at delivery can supply the count and commit.
+const PUSH_RECHECK = "fleetd: Check whether this branch still needs a push.";
 
 /** From SIGTERM to SIGKILL. */
 export const TERM_GRACE_MS = 5_000;
@@ -484,7 +484,7 @@ class Live {
           this.#pendingWakes.delete(pending);
         }
       }
-      if (this.#writer && run_id.startsWith(`${this.sessionId}-monitor-`) && text.startsWith(PUSH_RECHECK) && !text.includes("\n")) {
+      if (this.#writer && run_id.startsWith(`${this.sessionId}-monitor-`) && text === PUSH_RECHECK) {
         // A push or a train rebase can land while earlier wakes take their turns. Settle
         // the hub's run without sending the writer a stale prompt or starting another turn.
         const found = this.#inspectUnpushed(true);
@@ -768,10 +768,7 @@ class Live {
     );
     this.#queue.push(event);
     this.#queue.push({ WatchEnded: { tool_use_id: watchId } });
-    if (this.#taskMonitors) {
-      const commits = found.ahead === 1 ? "1 unpushed commit" : `${found.ahead} unpushed commits`;
-      return this.wakeFromMonitor(`${PUSH_RECHECK}${commits} at ${found.headSha}`);
-    }
+    if (this.#taskMonitors) return this.wakeFromMonitor(PUSH_RECHECK);
     this.#lastUnpushedHead = found.headSha;
     const runId = `${this.sessionId}-unpushed-${this.#spawnId}-${seq}`;
     this.#take(this.mapper.send(runId, unpushedWakeMessage(found), "plain"));
