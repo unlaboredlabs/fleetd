@@ -21,6 +21,9 @@ import type { Change, ProjectRepo, Task } from "../src/shared/contracts.ts";
 import { gitTools } from "../src/shared/git_agent.ts";
 import { hostOf, prUrl, repoKeyOf } from "../src/shared/git_host.ts";
 import { tempHome } from "./helpers.ts";
+import { Kit, PROJECT } from "./train_kit.ts";
+import { SPREAD } from "../src/hub/train/budget.ts";
+import { POLL_EVERY_MS } from "../src/hub/tasks/ci_rules.ts";
 import { P, tasksKit } from "./tasks-kit.ts";
 
 const cafe = "git.cafe/acme/shop";
@@ -51,7 +54,7 @@ function fixture(repo: string) {
     branchTip: async () => pull.head.sha,
     defaultBranch: async () => "main",
     openPullFor: async () => created ? 7 : undefined,
-    openPull: async (...args) => { created = true; writes.push(args); pull.body = args[4]; return 7; },
+    openPull: async (...args) => { created = true; writes.push(args); pull.base.ref = args[2]; pull.body = args[4]; pull.draft = args[5]; return 7; },
     pull: async () => pull,
     editPull: async (...args) => { writes.push(args); },
     postReviewComment: async (...args) => { writes.push(args); return "c"; },
@@ -80,6 +83,7 @@ function fixture(repo: string) {
     },
     kick: name => kicks.push(name),
     authorize: () => {},
+    assigned: () => task,
   };
   const call = (input: Parameters<typeof agentPullRequest>[3], agent = task) => agentPullRequest(agent, [repoRow(repo)], "Ada", input, ports);
   return { url, link, writes, queued, kicks, finding, pull, host, ports, call };
@@ -242,7 +246,7 @@ test("disconnection can't signal a merge and changed checks restart the settling
   const failed = { id: 17, name: "test", status: "completed", conclusion: "failure" };
   const read = () => readHead(k.hub, target, head, [], [failed]);
   expect(read().kind).toBe("running");
-  k.clock.ms += SETTLE_MS;
+  k.clock.ms += POLL_EVERY_MS * SPREAD + 1;
   expect(read()).toMatchObject({ kind: "finished", failing: ["test"] });
   failed.id++;
   expect(read().kind).toBe("running");
@@ -253,6 +257,63 @@ test("disconnection can't signal a merge and changed checks restart the settling
   expect(readHead(k.hub, target, base, [], [failed]).kind).toBe("running");
   expect(readHead(k.hub, { ...target, repo: "acme/shop" }, head, [], [failed]).kind).toBe("running");
   k.hub.shutdown.abort();
+});
+
+test("lead setup tools and instructions still name the host that creates repos", () => {
+  const git = gitTools([repoRow("acme/main"), repoRow(origin)])!;
+  const lead = renderLeadStart(PromptSet.defaults(), P, "Example", "", "", "", "", undefined, false, git);
+  expect(lead.system).toContain("`repo_create` makes a new GitHub one");
+  const tools = (agentTools(undefined, undefined, git).snapshot as Snapshot).tools;
+  for (const name of ["repo_create", "repo_add", "project_propose"]) {
+    expect(tools.find(t => t.name === name)).toEqual(BUILT_IN.tools.find(t => t.name === name));
+  }
+});
+
+test("a conflicting draft or base on an existing PR can't enqueue it", async () => {
+  const f = fixture(cafe);
+  f.host.openPullFor = async () => 7;
+  await expect(f.call({ ...open, base: "parent" })).rejects.toThrow("ready against main");
+  await expect(f.call({ ...open, draft: true })).rejects.toThrow("ready against main");
+  f.pull.draft = true;
+  await expect(f.call({ ...open, draft: false })).rejects.toThrow("draft against main");
+  expect(f.queued).toHaveLength(0);
+  expect(f.writes).toHaveLength(0);
+});
+
+test("edits and comments require the live train assignment for this writer and order", async () => {
+  const f = fixture(cafe);
+  for (const owner of [undefined, { ...task, taskId: "T2" }, { ...task, workstreamId: "W2" }]) {
+    f.ports.assigned = () => owner;
+    for (const action of ["edit", "comment"]) {
+      await expect(f.call({ action, url: f.url, body: "No" })).rejects.toThrow("assigned");
+    }
+  }
+  f.ports.assigned = () => task;
+  const repos = [repoRow(cafe), { ...repoRow(origin), repoId: "R2" }];
+  await expect(agentPullRequest(task, repos, "Ada", { action: "edit", url: prUrl(origin, 7), draft: false }, f.ports)).rejects.toThrow("assigned");
+  f.host.people = async () => {
+    f.ports.assigned = () => undefined;
+    return new Map([[7, [f.finding]]]);
+  };
+  await expect(f.call({ action: "comment", url: f.url, replyTo: "00017", body: "No" })).rejects.toThrow("assigned");
+  expect(f.writes).toHaveLength(0);
+});
+
+test("a writer's enqueue retry leaves a review hold and a CI timeout in place", async () => {
+  const k = new Kit();
+  try {
+    const prUrl = k.pr(1, branch, { a: "one" });
+    const first = await k.enqueue(1);
+    let disputes = 0;
+    k.gate.resolved = async () => { disputes++; return "disputed"; };
+    for (const state of ["reviewing", "ci_failed"] as const) {
+      const lastError = state === "ci_failed" ? "CI timed out" : "waiting for a new head";
+      k.train.update(first.changeId, undefined, c => ({ ...c, state, lastError }));
+      const retry = await k.train.enqueueTaskPr(PROJECT, { taskId: "T1", prUrl });
+      expect(retry).toMatchObject({ changeId: first.changeId, state, lastError });
+    }
+    expect(disputes).toBe(0);
+  } finally { k.done(); }
 });
 
 test("GitHub's original tools and prompt templates still render byte for byte", () => {

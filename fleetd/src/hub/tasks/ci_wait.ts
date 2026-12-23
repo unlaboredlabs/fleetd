@@ -24,7 +24,6 @@ import { taskHooks, taskHost } from "./ports.ts";
 import { holdsPr } from "./pr.ts";
 import {
   BY,
-  SETTLE_MS,
   HEAD_RED,
   type Merge,
   giveUpMs,
@@ -468,7 +467,7 @@ export async function mergeOf(train: MergeReads | undefined, by: ProjectRef, tar
 
 // Some hosts omit completion times. Start the same settling interval when we first see the whole
 // completed set. A changed head, result or run starts over. A hub restart only adds a wait.
-type Observation = { signature: string; since: number; seen: number };
+type Observation = { signature: string; since: number };
 
 export function readHead(hub: Hub, target: Target, sha: string, statuses: string[], runs: CheckRun[]): Read {
   const now = hub.clock.now();
@@ -480,8 +479,8 @@ export function readHead(hub: Hub, target: Target, sha: string, statuses: string
     if (complete && runs.some(c => !c.completed_at)) {
       const signature = JSON.stringify([sha, runs.map(c => JSON.stringify([c.id, c.job_id, c.name, c.conclusion])).sort()]);
       const last = seen.get(url);
-      observed = last?.signature === signature && now - last.seen <= SETTLE_MS * 2 ? last.since : now;
-      seen.set(url, { signature, since: observed, seen: now });
+      observed = last?.signature === signature ? last.since : now;
+      seen.set(url, { signature, since: observed });
     } else seen.delete(url);
   }
   const checks = runs.map(c => ({
@@ -552,7 +551,11 @@ export async function run(hub: Hub, tasks: Tasks, sleep: (ms: number) => Promise
     // Spread out while GitHub's budget is low, until it resets.
     every = train.github.spread(POLL_EVERY_MS);
     const seen = hub.area("ci_check_observations", () => new Map<string, Observation>());
-    for (const [url, last] of seen) if (hub.clock.now() - last.seen > SETTLE_MS * 2) seen.delete(url);
+    // Polls can be farther apart than the settling interval. Keep observations until the wait ends.
+    if (seen.size) {
+      const waiting = new Set(ciWaits(hub.db.conn).map(w => w.url));
+      for (const url of seen.keys()) if (!waiting.has(url)) seen.delete(url);
+    }
     const reviews = taskHooks(hub).reviews;
     const n = await pollCiWaits(tasks, hub.db.conn, hub.clock.now(), hubReads(hub, train, train.merges), (pr) => reviews?.openBlocking(pr) ?? "");
     if (n > 0) console.info(`${n} tasks woken by the CI they waited on`);

@@ -10,6 +10,7 @@ import { replyId } from "../reviews/people_rules.ts";
 import { GhError } from "../train/github.ts";
 import { type HostApi, supported } from "../train/host_api.ts";
 import { trainArea } from "../train/index.ts";
+import { sameRef } from "../train/seams.ts";
 import { Locks } from "../train/mutex.ts";
 import type { EnqueueCall } from "../train/service.ts";
 import { passed } from "./ci_rules.ts";
@@ -34,6 +35,7 @@ type PrHost = Pick<HostApi, "branchTip" | "openPullFor" | "defaultBranch" | "ope
 type Ports = {
   host(repo: string): PrHost;
   pushed(): Promise<{ branch: string; head: string } | undefined>;
+  assigned(repo: string, n: number): Pick<Change, "projectRef" | "workstreamId" | "taskId"> | undefined;
   enqueue(input: EnqueueCall): Promise<Change>;
   kick(repo: string): void;
   locks: Locks;
@@ -73,7 +75,8 @@ export async function pullRequest(tasks: Tasks, caller: LeadCaller, id: string, 
       if (!inBot(now, repo) || agentRepo(now, task) !== agentRepo(repos, task))
         throw denied("The bot's repos changed.", "Ask your lead to check the repo and restart this task.");
     },
-    enqueue: call => train.enqueue(r, call),
+    assigned: (repo, n) => train.records.openFor(repo.toLowerCase(), n),
+    enqueue: call => train.enqueueTaskPr(r, call),
     kick: repo => train.kick(repo.toLowerCase()),
   });
 }
@@ -100,11 +103,12 @@ async function open(task: Task, repo: string, starter: string | undefined, input
     if (!pushed || pushed.branch !== branch) throw pushFirst();
     const host = ports.host(repo);
     if (await host.branchTip(repo, branch) !== pushed.head) throw pushFirst();
+    const base = input.base ?? await host.defaultBranch(repo);
+    const draft = input.draft ?? false;
     let number = await host.openPullFor(repo, branch);
     if (number === undefined) {
-      const base = input.base ?? await host.defaultBranch(repo);
       ports.authorize(repo);
-      number = await host.openPull(repo, branch, base, title, `${byline(starter)}\n\n${body}`, input.draft ?? false);
+      number = await host.openPull(repo, branch, base, title, `${byline(starter)}\n\n${body}`, draft);
     }
     const url = prUrl(repo, number);
     const pull = await host.pull(repo, number);
@@ -112,6 +116,10 @@ async function open(task: Task, repo: string, starter: string | undefined, input
     const source = pull.head.repo?.full_name;
     if (pull.number !== number || pull.head.ref !== branch || pull.head.sha !== pushed.head ||
         (source ? source.toLowerCase() !== repo.toLowerCase() : hostOf(repo).id !== "origin")) throw pushFirst();
+    if (pull.base.ref !== base || pull.draft !== draft) {
+      throw denied(`${url} is ${pull.draft ? "draft" : "ready"} against ${pull.base.ref}.`,
+        "Check the PR, then retry with the matching base and draft or ask your lead to correct it.");
+    }
     ports.authorize(repo);
     try {
       const change = await ports.enqueue({
@@ -148,6 +156,14 @@ export async function agentPullRequest(task: Task, repos: ProjectRepo[], starter
     if (task.kind === "review" && task.pr?.toLowerCase() !== url.toLowerCase())
       throw denied("A reviewer can inspect only the assigned PR.", "Use the PR URL in your review brief.");
     const n = target.number;
+    const authorizeWrite = () => {
+      ports.authorize(repo);
+      const owner = ports.assigned(repo, n);
+      if (repo.toLowerCase() !== agentRepo(repos, task)?.toLowerCase() || !owner || !sameRef(owner.projectRef, task.projectRef) ||
+          owner.workstreamId !== task.workstreamId || owner.taskId !== task.taskId)
+        throw denied("This PR isn't assigned to you in this order.", "Use your own PR URL or ask your lead to check its train assignment.");
+    };
+    if (action === "edit" || action === "comment") authorizeWrite();
     const host = ports.host(repo);
     const pull = await host.pull(repo, n);
     if (pull.number !== n) throw new ToolError("failed", `${name} returned a different PR.`, "Check the PR URL and retry.");
@@ -161,7 +177,7 @@ export async function agentPullRequest(task: Task, repos: ProjectRepo[], starter
         fields.push(["body", attribution && !input.body.startsWith(attribution) ? attribution + input.body : input.body]);
       }
       if (!fields.length) throw invalid("Give title, body, base or draft. Set draft to false to mark it ready.");
-      ports.authorize(repo);
+      authorizeWrite();
       await host.editPull(repo, n, fields);
       ports.kick(repo);
       return { url, edited: fields.map(([field]) => field) };
@@ -172,10 +188,10 @@ export async function agentPullRequest(task: Task, repos: ProjectRepo[], starter
         const findings = (await host.people(repo, [n])).get(n);
         if (!host.replyToReview || !findings?.some(f => replyId(f) === input.replyTo))
           throw denied("I couldn't find that open thread on this PR.", "Use view to get its reply id or leave out replyTo for a PR comment.");
-        ports.authorize(repo);
+        authorizeWrite();
         await host.replyToReview(repo, n, input.replyTo, input.body);
       } else {
-        ports.authorize(repo);
+        authorizeWrite();
         await host.postReviewComment(repo, n, input.body);
       }
       return { url, commented: true };

@@ -51,7 +51,7 @@ import { CHECK_PID_FILE, readPrePush, recordedCheck, WRITER_ENV } from "../runne
 import { keepsOpen } from "../runner/kept.ts";
 import { reapLeaked, sweepVm } from "../place/left_vm.ts";
 import { hostDir, isRunner, pick, placeAt, runnerProvider, sweep } from "../place/index.ts";
-import { boxEnd, boxPlaces, BoxNotReady, boxReadyToPush, checkpoint, hasBox, HostedDown, readRecord, setOnTranscript } from "../place/hosted.ts";
+import { boxEnd, boxPlaces, BoxNotReady, boxPushedHead, boxReadyToPush, checkpoint, hasBox, HostedDown, readRecord, setOnTranscript } from "../place/hosted.ts";
 import { type HostedStep, startStep, stepNow, stepped, stepWords, watchSteps } from "../place/hosted_steps.ts";
 import { NAMES } from "../../shared/sandbox.ts";
 import { PROVIDERS, type ProviderId } from "../../sandbox/providers/index.ts";
@@ -1499,7 +1499,10 @@ export class SessionService {
         const row = this.#session(c.sessionId);
         if (call.pushed) {
           const { workspaceRoot, cwd, branch } = row.local;
-          const pushed = branch && !row.local.superseded ? await worktree.pushedHead(workspaceRoot, cwd, branch) : undefined;
+          if (!branch || row.local.superseded) return { kind: "changes", paths: [] };
+          const pushed = row.local.hosted || hasBox(c.sessionId)
+            ? await boxPushedHead(c.sessionId, branch)
+            : await worktree.pushedHead(workspaceRoot, cwd, branch);
           return { kind: "changes", paths: [], ...(pushed ? { pushed } : {}) };
         }
         const live = existsSync(row.local.cwd);

@@ -12,6 +12,6 @@ export function gitInstructions(template: string, git: GitTools): string {
     .replace("`gh pr create --base <the branch below>`", "`pull_request` with base set to the branch below")
     .replace("If `gh` or `git push`", "If `git push`")
     .replace("`GH_TOKEN`", "`FLEETD_GIT_TOKEN`")
-    .replaceAll("a GitHub", git.host === "origin" ? "an Origin" : "a GitCafe")
-    .replaceAll("GitHub", name);
+    .replace("approval on GitHub", `approval on ${name}`)
+    .replace("polling GitHub", `polling ${name}`);
 }

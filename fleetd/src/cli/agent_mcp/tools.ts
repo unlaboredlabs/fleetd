@@ -62,14 +62,7 @@ export function forGitHost(git: GitTools): Snapshot {
       ...t, description: `Pass the PR URL on ${words.name} to wake when checks finish, or merged: true to wake on merge, train failure or closure. End your turn after calling. The train sends your own PR's failures back automatically.`,
       inputSchema: { ...t.inputSchema, properties: { ...t.inputSchema.properties as object, url: { type: "string", description: "The PR URL." } } },
     }];
-    if (["repo_add", "repo_create", "project_propose", "monitor", "close"].includes(t.name)) {
-      const describe = (s: string) => s.replaceAll("a GitHub", git.host === "origin" ? "an Origin" : "a GitCafe")
-        .replaceAll("GitHub", words.name).replace(" URL or owner/repo", " URL");
-      const properties = Object.fromEntries(Object.entries(t.inputSchema.properties as Record<string, { description?: string }>).map(
-        ([k, v]) => [k, v.description ? { ...v, description: describe(v.description) } : v],
-      ));
-      return [{ ...t, description: describe(t.description), inputSchema: { ...t.inputSchema, properties } }];
-    }
+    if (t.name === "monitor" || t.name === "close") return [{ ...t, description: t.description.replaceAll("GitHub", words.name) }];
     return [t];
   });
   return { ...all, tools };

@@ -2993,6 +2993,11 @@ export class Train {
     return this.enqueueFrom(projectRef, input, false);
   }
 
+  /** A writer can retry its own submission, never exercise a lead's override of a held PR. */
+  enqueueTaskPr(projectRef: ProjectRef, input: EnqueueCall): Promise<Change> {
+    return this.enqueueFrom(projectRef, input, true);
+  }
+
   /** `enqueue`, for a task's result when `result`: a PR that already merged is a quiet `MERGED` error. */
   private async enqueueFrom(projectRef: ProjectRef, input: EnqueueCall, result: boolean): Promise<Change> {
     const parsed = this.parsePr(input.prUrl);
@@ -3213,7 +3218,7 @@ export class Train {
     const prUrl = task.prUrl;
     if (prUrl === undefined || !this.parsePr(prUrl)) return;
     try {
-      await this.enqueueFrom(task.projectRef, { taskId: task.taskId, prUrl }, true);
+      await this.enqueueTaskPr(task.projectRef, { taskId: task.taskId, prUrl });
     } catch (error) {
       const e = error as TrainError;
       if (e.code === MERGED) return;

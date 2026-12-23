@@ -36,7 +36,7 @@ import { ACCOUNT_CLEARS } from "../actions/accounts.ts";
 import { binDir as bunCopiesDir } from "../bun_copies.ts";
 import type { Box } from "../sandbox/box.ts";
 import { boxes, type BoxRecord, type Boxes, EXTEND_MS, LIFETIME_MS } from "../sandbox/remote/boxes.ts";
-import { canPushFromBox, fetchNew, keepMirrored, mirror, mtimeOf, named, prepare, readChatFile, sh, syncIn, syncOut } from "../sandbox/remote/files.ts";
+import { canPushFromBox, fetchNew, keepMirrored, mirror, mtimeOf, named, prepare, pushedHeadInBox, readChatFile, sh, syncIn, syncOut } from "../sandbox/remote/files.ts";
 import { BOX_DIR } from "../sandbox/remote/bootstrap.ts";
 import { homeDir, nowIso } from "../util.ts";
 import { sessionVarsPath } from "../secrets/env.ts";
@@ -532,6 +532,12 @@ export function teardown(session: string, dir: string, o: { takeBack?: boolean }
   });
   ending.set(session, p);
   return p.finally(() => ending.delete(session));
+}
+
+export async function boxPushedHead(session: string, branch: string) {
+  const l = live.get(session);
+  if (!l || l.box.ended || !l.record.cwd || !l.record.base || l.record.base === "plain") return;
+  return pushedHeadInBox(l.box, l.record.cwd, branch, l.record.env ?? {});
 }
 
 /** True when `session`'s hosted box is symbolically on `branch` with no rebase, merge, or cherry-pick in progress. */
