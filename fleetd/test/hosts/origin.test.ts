@@ -128,6 +128,7 @@ const cases: Case[] = [
   ["openPullFor", c => c.openPullFor(repo, p.head.ref), 17],
   ["openPull", c => c.openPull(repo, p.head.ref, "main", p.title, p.body, false), 17],
   ["pullsFor", async c => (await c.pullsFor(repo, p.head.ref, "all")).length, 1],
+  ["recentPullHeads", c => c.recentPullHeads(repo, 1), [head]],
   ["openPulls", async c => (await c.openPulls(repo))[0]?.labels, ["hold"]],
   ["editPull", c => c.editPull(repo, 17, [["title", "Renamed"]]), undefined],
   ["close", c => c.close(repo, 17, "done"), undefined],
@@ -394,6 +395,7 @@ test("local answers, unsupported methods and incomplete evidence never issue req
     () => c.commitPatchId(repo, head), () => c.checkAttempts(repo, head, name)]) await expect(f()).rejects.toThrow("Origin");
   expect(await c.closedBy(repo, 17)).toBeUndefined();
   expect(await c.pullEvents(repo, 17, 0)).toBeUndefined();
+  expect(await c.pushes(repo, "main")).toEqual([]);
   expect(await c.headPush(repo, "main", head)).toBeUndefined();
   expect(await c.shaRuns(repo, head)).toEqual([]);
   expect(await c.shaRunEvents(repo, head)).toEqual([]);

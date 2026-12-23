@@ -1103,13 +1103,28 @@ export class TrainGitHub implements HostApi {
     return undefined;
   }
 
-  /** The push that made `sha` the head of `branch`: when, and the head before it (undefined: it made the branch); undefined when GitHub doesn't list it. */
-  async headPush(repo: string, branch: string, sha: string): Promise<{ at: number; before?: string } | undefined> {
+  /** The newest 100 pushes to `branch`, newest first: each one's commit, when, and the commit before it (undefined: it made the branch). */
+  async pushes(repo: string, branch: string): Promise<{ sha: string; at: number; before?: string }[]> {
     const list = await this.json<{ before?: string; after?: string; timestamp?: string }[]>("GET", `repos/${repo}/activity?ref=${encodeUrl(`refs/heads/${branch}`, false)}&per_page=100`, [], (v) => (Array.isArray(v) ? v : undefined));
-    const push = list.find((a) => String(a.after).toLowerCase() === sha);
-    const at = Date.parse(String(push?.timestamp));
-    if (!push?.before || Number.isNaN(at) || !isSha(push.before.toLowerCase())) return undefined;
-    return /^0+$/.test(push.before) ? { at } : { at, before: push.before.toLowerCase() };
+    return list.flatMap((a) => {
+      const [sha, before] = [String(a.after).toLowerCase(), String(a.before).toLowerCase()];
+      const at = Date.parse(String(a.timestamp));
+      // One with no commit after it took the branch away.
+      if (Number.isNaN(at) || !isSha(sha) || !isSha(before) || /^0+$/.test(sha)) return [];
+      return [/^0+$/.test(before) ? { sha, at } : { sha, at, before }];
+    });
+  }
+
+  /** The push that made `sha` the head of `branch`; undefined when GitHub doesn't list it. */
+  async headPush(repo: string, branch: string, sha: string): Promise<{ at: number; before?: string } | undefined> {
+    return (await this.pushes(repo, branch)).find((p) => p.sha === sha);
+  }
+
+  /** The heads of the `n` PRs last updated, merged and closed ones too. */
+  recentPullHeads(repo: string, n: number): Promise<string[]> {
+    return this.json("GET", `repos/${repo}/pulls?state=all&sort=updated&direction=desc&per_page=${n}`, [], (v) =>
+      Array.isArray(v) && v.every((p) => typeof p?.head?.sha === "string") ? v.map((p) => p.head.sha.toLowerCase()) : undefined,
+    );
   }
 
   /**

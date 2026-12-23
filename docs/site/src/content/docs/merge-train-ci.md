@@ -31,10 +31,10 @@ A check that fails outside this set still blocks the merge, unless it's in `afte
 providers (CircleCI, Buildkite, Jenkins) count too.
 
 The train stops waiting for such a provider once it's gone: it stayed silent on two pushes in a row after its last
-report, for at least 15 minutes each. Pushes to the PR count, and so do pushes to the default branch if the provider
-reported there before. The PR's newest push always gets its 15 minutes. With nothing else to wait for, the PR merges on
-its review alone. The train always waits for a required check, one your `train.json` names, and a workflow that runs on
-the PR.
+report, for at least 15 minutes each. A report on another PR counts as its last one too. Pushes to the PR count, reviewed
+or not, and so do pushes to the default branch if the provider reported there before. The PR's newest push always gets
+its 15 minutes. With nothing else to wait for, the PR merges on its review alone. The train always waits for a required
+check, one your `train.json` names, and a workflow that runs on the PR.
 
 If you rename a job, update the list in the same PR. The train warns when a listed check never runs.
 

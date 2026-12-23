@@ -256,6 +256,9 @@ export function codeApi(api: Api, checks: HostChecks): HostCode & Pick<HostPulls
       return out;
     },
     // Push attribution exists only in webhook deliveries.
+    async pushes() {
+      return [];
+    },
     async headPush() {
       return undefined;
     },

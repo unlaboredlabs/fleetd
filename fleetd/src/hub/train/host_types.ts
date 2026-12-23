@@ -202,6 +202,8 @@ export type HostPulls = {
   pullsFor(repo: string, branch: string, state: string): Promise<Pull[]>;
   /** The repo's open PRs, newest first (one page). */
   openPulls(repo: string): Promise<OpenPull[]>;
+  /** The heads of the `n` PRs last updated, or of `n` open ones where the host doesn't list those. */
+  recentPullHeads(repo: string, n: number): Promise<string[]>;
   /** Changes the PR's `title`, `body`, `base` or `state`. */
   editPull(repo: string, n: number, fields: [string, string][]): Promise<void>;
   /** Comments with why, then closes it. `once`: no comment when the PR already has that one. */
@@ -320,6 +322,8 @@ export type HostCode = {
   commitFiles(repo: string, sha: string): Promise<ChangedFile[]>;
   /** Each path's last changes on the commit `at`, newest first. */
   history(repo: string, at: string, paths: string[]): Promise<Version[][]>;
+  /** The newest pushes to `branch`, newest first: each one's commit, when, and the commit before it; none when the host doesn't list them. */
+  pushes(repo: string, branch: string): Promise<{ sha: string; at: number; before?: string }[]>;
   /** The push that made `sha` the head of `branch`; undefined when the host doesn't list it. */
   headPush(repo: string, branch: string, sha: string): Promise<{ at: number; before?: string } | undefined>;
   /** The files that differ between `before` and `sha`; undefined when the host may not list them all. */

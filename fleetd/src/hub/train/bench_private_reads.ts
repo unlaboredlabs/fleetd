@@ -4,7 +4,7 @@ import type { Objects } from "./bench_private_objects.ts";
 import { requireBench } from "./bench_store.ts";
 import type { GhOut } from "./gh.ts";
 import type { ApiCall } from "./gh_api.ts";
-import { CLASSIC_RULE } from "./github.ts";
+import { CLASSIC_RULE, encodeUrl } from "./github.ts";
 import { historyQuery } from "./reverts.ts";
 
 const json = "application/vnd.github+json";
@@ -71,6 +71,8 @@ export function privateRead(call: ApiCall, state: PrivateSnapshot, objects: Obje
       return answer(prs.filter(row => row.state === "closed").reverse().map(pull));
   }
   for (const branch of ["main", identity.branch]) {
+    // No push list is kept: a check seen before is waited for, as on hosts that tell none.
+    if (path === `/activity?ref=${encodeUrl(`refs/heads/${branch}`, false)}&per_page=100`) return answer([]);
     if (path === `/git/ref/heads/${branch}`) {
       const sha = refs[`refs/heads/${branch}`];
       requireBench(sha);

@@ -122,6 +122,9 @@ export function originPulls(api: Api, appId?: string) {
       ensure(p.state === "open" && p.head.ref === head && p.base.ref === base && p.draft === draft && !p.parent);
       return p.number;
     },
+    async recentPullHeads(repo, n) {
+      return (await api.page(pulls(repo) + "?state=open&pageSize=100", "pullRequests")).items.slice(0, n).map((v) => readPull(v, repo).head.sha);
+    },
     async openPulls(repo) {
       return (await api.page(pulls(repo) + "?state=open&pageSize=100", "pullRequests")).items.map(v => {
         const p = readPull(v, repo);
