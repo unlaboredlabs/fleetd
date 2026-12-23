@@ -132,6 +132,34 @@ test("a key under four characters is saved nowhere, at the Test or at the machin
   expect(connectionKey(home, "abcd1234")?.value).toBe("Q7!z");
 });
 
+test("a placeholder typed as the key is stored as none, and takes the place of a saved one", async () => {
+  const k = rig();
+  const keys = (id: string) => [...k.machines.values()].map((m) => connectionKey(m.home, id)?.value);
+  const open = k.endpoint({ kinds: ["chat"], models: LISTED });
+  const { connection } = await k.add("Mine", open.address, { sealed: k.sealed("ollama") });
+  expect(connection).toMatchObject({ hasKey: false, listed: 2 });
+  expect(connection!.missingOn).toBeUndefined();
+  expect(keys(connection!.id)).toEqual(MACHINES.map(() => undefined));
+  expect(open.asked.every((a) => a.key === undefined)).toBe(true);
+  // One whose real key is such a word is refused with the reason, and nothing is saved.
+  const locked = k.endpoint({ key: "test", kinds: ["chat"], models: LISTED });
+  expect(await k.add("Locked", locked.address, { sealed: k.sealed("test") })).toEqual({
+    failure: { at: "key", text: `${new URL(locked.address).host} asks for a key, and “test” is too common a word to be one here. Give the endpoint a longer key` },
+    next: "Nothing was saved.",
+  });
+  expect((await k.get()).connections.map((c) => c.name)).toEqual(["Mine"]);
+  // Any other word is a key: saved, and sent.
+  const named = k.endpoint({ key: "Test", kinds: ["chat"], models: LISTED });
+  const { connection: kept } = await k.add("Named", named.address, { sealed: k.sealed("Test") });
+  expect(kept).toMatchObject({ hasKey: true });
+  expect(keys(kept!.id)).toEqual(MACHINES.map(() => "Test"));
+  named.set.key = undefined;
+  const swapped = await k.call<AiConnectionSetOutput>("ai_connection_set", { connectionId: kept!.id, sealed: k.sealed("none") });
+  expect(swapped.failure).toBeUndefined();
+  expect(swapped.connection).toMatchObject({ hasKey: false });
+  expect(keys(kept!.id)).toEqual(MACHINES.map(() => undefined));
+});
+
 test.each([["chat"], ["responses"], ["messages"]] as const)("an endpoint that answers %s is added with its models, none of them on", async (kind) => {
   const k = rig();
   const s = k.endpoint({ key: KEY, kinds: [kind], models: LISTED });

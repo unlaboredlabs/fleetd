@@ -28,7 +28,8 @@ export type KeyHeader = "bearer" | "x-api-key";
 export const keyHeaders = (key: string | undefined, header: KeyHeader): Record<string, string> =>
   key === undefined ? {} : header === "bearer" ? { authorization: `Bearer ${key}` } : { "x-api-key": key };
 
-/** What people type where an endpoint asks for no key. None is a secret, so one counts as no key given. */
+/** What people type where an endpoint asks for no key. One counts as no key given: hiding such a word in all an
+ * endpoint answers would break the code and the tool calls an agent writes. So none of them can be a real key. */
 const NO_KEY = new Set(["ollama", "lm-studio", "none", "null", "empty", "EMPTY", "test", "dummy", "fake", "local", "placeholder", "no-key", "not-needed", "sk-no-key-required"]);
 const KEY_MIN = 4;
 
@@ -106,7 +107,8 @@ export type ConnectionReply =
 
 /** What a test found. Its words never hold the key. */
 export type ConnectionProbe =
-  | { kinds: AiConnectionKind[]; keyHeader: KeyHeader; models: ListedModel[] }
+  /** `keyless`: the key it was given is only a stand-in for none (`keyGiven`), so there is none to save. */
+  | { kinds: AiConnectionKind[]; keyHeader: KeyHeader; models: ListedModel[]; keyless?: true }
   /** The address answers and lists no models: a test needs a model ID. */
   | { needsModel: true }
   | { failure: ProbeFailure };
