@@ -6399,7 +6399,7 @@
       "type": "object"
     },
     "ToolAbout": {
-      "description": "A thing an asking tool's input names by its id alone, looked up beside it: a mail thread or a file.",
+      "description": "A thing an asking tool's input names by its id alone, looked up beside it: a mail thread, an event or a file.",
       "properties": {
         "folder": {
           "description": "A folder, not a file.",
@@ -6411,7 +6411,7 @@
           "type": "string"
         },
         "title": {
-          "description": "The thread's subject, empty when it has none, or the file's name.",
+          "description": "The thread's subject or the event's title, empty when it has none, or the file's name.",
           "maxLength": 500,
           "type": "string"
         }
@@ -6516,6 +6516,10 @@
         "input": {
           "description": "Everything the tool gets, as JSON.",
           "maxLength": 100000,
+          "type": "string"
+        },
+        "provider": {
+          "description": "Who makes the call, for one of fleetd's own fixed tools on a connection this bot has: the server's `provider`. Absent\nfor any other connection, whatever its name.",
           "type": "string"
         },
         "server": {

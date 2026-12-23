@@ -12084,13 +12084,13 @@ export type ToolPermission = {
 /** The hub's policy for one tool. */
 export type ToolPolicy = "read" | "ask" | "blocked";
 
-/** A thing an asking tool's input names by its id alone, looked up beside it: a mail thread or a file. */
+/** A thing an asking tool's input names by its id alone, looked up beside it: a mail thread, an event or a file. */
 export type ToolAbout = {
   /** A folder, not a file. */
   folder?: boolean;
   /** Who wrote the mail a reply answers. */
   from?: string;
-  /** The thread's subject, empty when it has none, or the file's name. */
+  /** The thread's subject or the event's title, empty when it has none, or the file's name. */
   title: string;
 };
 
@@ -12104,6 +12104,11 @@ export type ToolPreview = {
   action: ToolAction;
   /** Everything the tool gets, as JSON. */
   input: string;
+  /**
+   * Who makes the call, for one of fleetd's own fixed tools on a connection this bot has: the server's `provider`. Absent
+   * for any other connection, whatever its name.
+   */
+  provider?: string;
   /** The configured server's name, as claude prefixes its tools (`mcp__<server>__<tool>`). */
   server: McpServerName;
   /** What it does, as a verb phrase the app puts after "<the project> wants to": "Use create_page on docs". */

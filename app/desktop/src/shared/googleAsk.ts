@@ -9,8 +9,8 @@ export type AskField = {
   readonly values: readonly string[];
   /** The mail a reply answers: who wrote it. */
   readonly from?: string;
-  /** fleetd's own words, when a look-up found nothing. */
-  readonly missing?: string;
+  /** fleetd's own words: what couldn't be looked up, or what a change does. */
+  readonly note?: string;
 };
 
 export type GoogleAsk = {
@@ -28,12 +28,14 @@ const ARGS: Readonly<Record<string, Readonly<Record<string, Kind>>>> = {
   gmail_send: { to: "list", cc: "list", bcc: "list", subject: "text", body: "text" },
   gmail_reply: { thread_id: "text", to: "list", cc: "list", bcc: "list", body: "text" },
   calendar_create_event: { title: "text", start: "text", end: "text", timezone: "text", guests: "list", location: "text", description: "text", meet: "yes", calendar: "text" },
+  calendar_update_event: { event_id: "text", title: "text", start: "text", end: "text", timezone: "text", guests: "list", location: "text", description: "text", calendar: "text" },
   drive_share: { file_id: "text", with: "text", role: "text", message: "text" },
 };
 const NEEDS: Readonly<Record<string, readonly string[]>> = {
   gmail_send: ["to", "subject", "body"],
   gmail_reply: ["thread_id", "to", "body"],
   calendar_create_event: ["title", "start", "end", "guests"],
+  calendar_update_event: ["event_id"],
   drive_share: ["file_id", "with", "role"],
 };
 const ROLES: Readonly<Record<string, string>> = { reader: "Can view", commenter: "Can comment", writer: "Can edit" };
@@ -73,9 +75,16 @@ export const when = (start: string, end: string): string => {
   return a.day === b.day ? `${a.day}, ${a.time}–${b.time}` : `${a.day}, ${a.time} – ${b.day}, ${b.time}`;
 };
 
+/** One end of a changed event's time, when the other stays: "Tue 3 Feb 2026, 12:30". */
+const moment = (text: string, last: boolean): string => {
+  const a = at(text);
+  if (a === undefined) return text;
+  return a.time === undefined ? (at(text, last ? 1 : 0)?.day ?? text) : `${a.day}, ${a.time}`;
+};
+
 /** Undefined for any other card, and for one that can't be read whole, which shows as any connection's does. */
 export const googleAsk = (p: ToolPreview): GoogleAsk | undefined => {
-  const args = p.server === "google" && Object.hasOwn(ARGS, p.tool) ? ARGS[p.tool] : undefined;
+  const args = p.provider !== undefined && Object.hasOwn(ARGS, p.tool) ? ARGS[p.tool] : undefined;
   if (args === undefined) return undefined;
   let input: Record<string, unknown>;
   try {
@@ -95,6 +104,7 @@ export const googleAsk = (p: ToolPreview): GoogleAsk | undefined => {
   // A mail breaks its line at \r\n as at \n.
   const says = (label: string, k: string) => (text(k) === "" ? {} : { text: { label, value: text(k).replace(/\r\n/g, "\n") } });
   const people = [...many("To", "to"), ...many("Cc", "cc"), ...many("Bcc", "bcc")];
+  const zone = text("timezone") === "" ? "" : ` (${text("timezone")})`;
   const { about } = p;
   switch (p.tool) {
     case "gmail_send":
@@ -106,8 +116,8 @@ export const googleAsk = (p: ToolPreview): GoogleAsk | undefined => {
         fields: [
           ...people,
           about === undefined
-            ? { label: "Replies to", values: [], missing: "Couldn't look up which email" }
-            : { label: "Replies to", values: [about.title === "" ? "(no subject)" : about.title], ...(about.from === undefined ? {} : { from: about.from }) },
+            ? { label: "Replies to", values: [], note: "Couldn't look up which email" }
+            : { label: "Replies to", values: [about.title === "" ? "(no subject)" : about.title], ...(about.from === undefined ? { note: "Couldn't look up whom it's from" } : { from: about.from }) },
         ],
         ...says("Message", "body"),
       };
@@ -117,7 +127,7 @@ export const googleAsk = (p: ToolPreview): GoogleAsk | undefined => {
         app: "Calendar",
         fields: [
           ...one("Title", "title"),
-          { label: "When", values: [`${when(text("start"), text("end"))}${text("timezone") === "" ? "" : ` (${text("timezone")})`}`] },
+          { label: "When", values: [`${when(text("start"), text("end"))}${zone}`] },
           ...many("Guests", "guests"),
           ...one("Where", "location"),
           ...(input.meet === true ? [{ label: "Video", values: ["Google Meet link"] }] : []),
@@ -125,6 +135,35 @@ export const googleAsk = (p: ToolPreview): GoogleAsk | undefined => {
         ],
         ...says("Notes", "description"),
       };
+    case "calendar_update_event": {
+      // Only what is given changes, and a text given empty takes the old one off.
+      const change = (label: string, k: string): AskField[] => (input[k] === "" ? [{ label, values: [], note: "Removed" }] : one(label, k));
+      const { start, end, guests } = input;
+      const time: AskField[] =
+        start !== undefined && end !== undefined
+          ? [{ label: "New time", values: [`${when(text("start"), text("end"))}${zone}`] }]
+          : start !== undefined
+            ? [{ label: "New start", values: [`${moment(text("start"), false)}${zone}`] }]
+            : end !== undefined
+              ? [{ label: "New end", values: [`${moment(text("end"), true)}${zone}`] }]
+              : one("New time zone", "timezone");
+      const changes = [...change("New title", "title"), ...time, ...change("New place", "location")];
+      if (changes.length === 0 && guests === undefined && input.description === undefined) return undefined;
+      return {
+        wants: "change a calendar event",
+        app: "Calendar",
+        fields: [
+          about === undefined ? { label: "Event", values: [], note: "Couldn't look up which event" } : { label: "Event", values: [about.title === "" ? "(no title)" : about.title] },
+          ...changes,
+          guests === undefined
+            ? { label: "Guests", values: [], note: "Not changed. Google tells whoever is invited." }
+            : { label: "Guests", values: guests as string[], note: (guests as string[]).length === 0 ? "Everyone is taken off" : "Anyone else is taken off" },
+          ...(input.description === undefined ? [] : [{ label: "Notes", values: [], note: text("description") === "" ? "Removed" : "Replaced with this:" }]),
+          ...one("Calendar", "calendar"),
+        ],
+        ...says("New notes", "description"),
+      };
+    }
     default: {
       const role = Object.hasOwn(ROLES, text("role")) ? ROLES[text("role")] : undefined;
       if (role === undefined) return undefined;
@@ -133,7 +172,7 @@ export const googleAsk = (p: ToolPreview): GoogleAsk | undefined => {
         wants: `share a ${what}`,
         app: "Drive",
         fields: [
-          about === undefined || about.title === "" ? { label: "File", values: [text("file_id")], missing: "Couldn't look up its name" } : { label: about.folder === true ? "Folder" : "File", values: [about.title] },
+          about === undefined || about.title === "" ? { label: "File", values: [text("file_id")], note: "Couldn't look up its name" } : { label: about.folder === true ? "Folder" : "File", values: [about.title] },
           ...one("With", "with"),
           { label: "Access", values: [role] },
         ],

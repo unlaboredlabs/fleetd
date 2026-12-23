@@ -4,7 +4,7 @@ import type { ToolPreview } from "./contracts";
 import { firstOf, googleAsk, textStart, when } from "./googleAsk";
 
 const ask = (tool: string, input: unknown, more: Partial<ToolPreview> = {}) =>
-  googleAsk({ server: "google", tool, action: "send", title: `Use ${tool} on google`, input: JSON.stringify(input, null, 2), ...more });
+  googleAsk({ server: "google", tool, action: "send", title: `Use ${tool} on google`, input: JSON.stringify(input, null, 2), provider: "composio", ...more });
 const MAIL = { to: ["ana@example.com"], subject: "Lunch", body: "Tuesday?" };
 
 describe("what a call through Google sends", () => {
@@ -25,8 +25,8 @@ describe("what a call through Google sends", () => {
     const reply = { thread_id: "19aa", to: ["ana@example.com"], body: "Yes" };
     const last = (about?: ToolPreview["about"]) => ask("gmail_reply", reply, about === undefined ? {} : { about })?.fields.at(-1);
     expect(last({ title: "Lunch", from: "Ana <ana@example.com>" })).toEqual({ label: "Replies to", values: ["Lunch"], from: "Ana <ana@example.com>" });
-    expect(last({ title: "" })).toEqual({ label: "Replies to", values: ["(no subject)"] });
-    expect(last()).toEqual({ label: "Replies to", values: [], missing: "Couldn't look up which email" });
+    expect(last({ title: "" })).toEqual({ label: "Replies to", values: ["(no subject)"], note: "Couldn't look up whom it's from" });
+    expect(last()).toEqual({ label: "Replies to", values: [], note: "Couldn't look up which email" });
   });
 
   it("an invitation: title, time, guests and the rest it was given", () => {
@@ -42,6 +42,36 @@ describe("what a call through Google sends", () => {
     });
   });
 
+  it("a changed event: which one, what changes, and what becomes of its guests", () => {
+    const change = (more: object, about?: ToolPreview["about"]) => ask("calendar_update_event", { event_id: "e1", ...more }, about === undefined ? {} : { about });
+    const GUESTS = { label: "Guests", values: [], note: "Not changed. Google tells whoever is invited." };
+    expect(change({ title: "Late lunch", start: "2026-02-03T13:00", end: "2026-02-03T14:00", timezone: "Europe/London", guests: ["ana@example.com"], location: "Soho", description: "Bring\nnotes" }, { title: "Lunch" })).toEqual({
+      wants: "change a calendar event",
+      app: "Calendar",
+      fields: [
+        { label: "Event", values: ["Lunch"] },
+        { label: "New title", values: ["Late lunch"] },
+        { label: "New time", values: ["Tue 3 Feb 2026, 13:00–14:00 (Europe/London)"] },
+        { label: "New place", values: ["Soho"] },
+        { label: "Guests", values: ["ana@example.com"], note: "Anyone else is taken off" },
+        { label: "Notes", values: [], note: "Replaced with this:" },
+      ],
+      text: { label: "New notes", value: "Bring\nnotes" },
+    });
+    expect(change({ title: "Late lunch" })?.fields).toEqual([{ label: "Event", values: [], note: "Couldn't look up which event" }, { label: "New title", values: ["Late lunch"] }, GUESTS]);
+    expect(change({ guests: [] }, { title: "" })?.fields).toEqual([{ label: "Event", values: ["(no title)"] }, { label: "Guests", values: [], note: "Everyone is taken off" }]);
+    // One end alone, whole days as Google takes them, a time zone alone, and texts taken off.
+    const second = (more: object) => change(more, { title: "Lunch" })?.fields[1];
+    expect(second({ start: "2026-02-03T13:00:00", timezone: "Europe/London" })).toEqual({ label: "New start", values: ["Tue 3 Feb 2026, 13:00 (Europe/London)"] });
+    expect(second({ end: "2026-02-03T14:00:00", timezone: "Europe/London" })).toEqual({ label: "New end", values: ["Tue 3 Feb 2026, 14:00 (Europe/London)"] });
+    expect(second({ start: "2026-02-03" })).toEqual({ label: "New start", values: ["Tue 3 Feb 2026"] });
+    expect(second({ end: "2026-02-03" })).toEqual({ label: "New end", values: ["Mon 2 Feb 2026"] });
+    expect(second({ timezone: "Europe/Paris", guests: [] })).toEqual({ label: "New time zone", values: ["Europe/Paris"] });
+    expect(change({ title: "", location: "", description: "" }, { title: "Lunch" })).toMatchObject({
+      fields: [{}, { label: "New title", note: "Removed" }, { label: "New place", note: "Removed" }, GUESTS, { label: "Notes", note: "Removed" }],
+    });
+  });
+
   it("a share: the file or folder, with whom and with which right", () => {
     const share = { file_id: "1Bxi", with: "ana@example.com", role: "commenter" };
     expect(ask("drive_share", share, { about: { title: "Q3 plan" } })).toMatchObject({
@@ -49,7 +79,7 @@ describe("what a call through Google sends", () => {
       fields: [{ label: "File", values: ["Q3 plan"] }, { label: "With", values: ["ana@example.com"] }, { label: "Access", values: ["Can comment"] }],
     });
     expect(ask("drive_share", share, { about: { title: "Plans", folder: true } })).toMatchObject({ wants: "share a folder", fields: [{ label: "Folder", values: ["Plans"] }, {}, {}] });
-    expect(ask("drive_share", share)?.fields[0]).toEqual({ label: "File", values: ["1Bxi"], missing: "Couldn't look up its name" });
+    expect(ask("drive_share", share)?.fields[0]).toEqual({ label: "File", values: ["1Bxi"], note: "Couldn't look up its name" });
   });
 
   it("what it can't read whole shows as any connection's: never a card with a part missing", () => {
@@ -68,7 +98,10 @@ describe("what a call through Google sends", () => {
     expect(ask("drive_share", { file_id: "1", with: "a@example.com", role: "owner" })).toBeUndefined();
     expect(ask("drive_share", { file_id: "1", with: "a@example.com", role: "toString" })).toBeUndefined();
     expect(ask("gmail_send", MAIL, { input: "{" })).toBeUndefined();
-    expect(ask("gmail_send", MAIL, { server: "gmail" })).toBeUndefined();
+    // Another connection's, by whatever name, and one from a hub that doesn't say whose it is.
+    expect(googleAsk({ server: "google", tool: "gmail_send", action: "send", title: "Use gmail_send on google", input: JSON.stringify(MAIL) })).toBeUndefined();
+    expect(ask("calendar_update_event", { event_id: "e1" })).toBeUndefined();
+    expect(ask("calendar_update_event", { event_id: "e1", timezone: null, calendar: "team@example.com" })).toBeUndefined();
     for (const tool of ["calendar_delete_event", "toString", "__proto__"]) expect(ask(tool, {})).toBeUndefined();
   });
 

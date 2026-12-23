@@ -213,7 +213,7 @@ test("a sign-in opens only an https address, and an account is read as the servi
   expect((await service({ body: { user_id: "u1", status: "FAILED" } }).api.account("ca_1")).active).toBe(false);
 });
 
-test("what a card names is looked up: the mail a reply answers and a shared file, and nothing for any other call", async () => {
+test("what a card names is looked up: the mail a reply answers, a changed event and a shared file, and nothing for any other call", async () => {
   const mail = (labelIds: string[], at: string, sender: string, subject = "Lunch") => ({ labelIds, messageTimestamp: at, sender, subject });
   const got = (data: unknown) => ({ body: { result_type: "completed", data, error: null } });
   const about = async (tool: string, args: Record<string, unknown>, data: unknown) => {
@@ -247,6 +247,14 @@ test("what a card names is looked up: the mail a reply answers and a shared file
   });
   expect((await about("drive_share", share, { name: "Plans", mimeType: "application/vnd.google-apps.folder" })).about).toEqual({ title: "Plans", folder: true });
   expect((await about("drive_share", share, {})).about).toBeUndefined();
+
+  const change = { event_id: "e1", title: "Late lunch" };
+  const sent = { tool_slug: "GOOGLESUPER_EVENTS_GET", arguments: { calendar_id: "primary", event_id: "e1", max_attendees: 1 } };
+  for (const data of [{ id: "e1", summary: "Lunch" }, { response_data: { id: "e1", summary: "Lunch" } }]) expect(await about("calendar_update_event", change, data)).toEqual({ about: { title: "Lunch" }, sent });
+  expect((await about("calendar_update_event", { ...change, calendar: "team@example.com" }, {})).sent).toMatchObject({ arguments: { calendar_id: "team@example.com" } });
+  // An event with no title has none; an answer without an event says nothing.
+  expect((await about("calendar_update_event", change, { id: "e1" })).about).toEqual({ title: "" });
+  expect((await about("calendar_update_event", change, {})).about).toBeUndefined();
 
   // A call that names all itself, or that wouldn't run: nothing is asked.
   for (const [tool, args] of [["gmail_send", { to: ["a@example.com"], subject: "S", body: "B" }], ["gmail_reply", { to: ["a@example.com"] }]] as const) {

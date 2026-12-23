@@ -468,9 +468,12 @@ function SignInItem({ item, input, signIn, read }: { item: SecretRequestItem; in
 /** A reason as one sentence: its own final stop, or one added. */
 const sentence = (text: string): string => (/[.!?]$/u.test(text.trim()) ? text.trim() : `${text.trim()}.`);
 
-/** A keydown from a control inside the card does what that control does: Enter on Deny denies. */
+/**
+ * A keydown from a control inside the card does what that control does: Enter on Deny denies, on a disclosure it opens
+ * it, and on a text that scrolls it does nothing.
+ */
 export const fromControl = (e: KeyboardEvent<HTMLElement>): boolean =>
-  e.target !== e.currentTarget && (e.target as HTMLElement).closest("button, input, textarea, select, a, [role=button]") !== null;
+  e.target !== e.currentTarget && (e.target as HTMLElement).closest("button, input, textarea, select, a, summary, pre, [role=button]") !== null;
 
 /** An integration's ask, exactly as it would run: everything the tool gets, behind one disclosure. */
 function PreviewDetail({ preview }: { preview: ToolPreview }) {

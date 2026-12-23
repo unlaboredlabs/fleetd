@@ -493,4 +493,53 @@ describe("a call through Google", () => {
     await render("Q86");
     expect(rows()).toContain("Replies to: Couldn't look up which email");
   });
+
+  it("says what changes in an event, and what becomes of its guests", async () => {
+    await render("Q88");
+    expect(host.textContent).toContain("wants to change a calendar event");
+    expect(rows()).toEqual([
+      "Event: Lunch with Ana",
+      "New time: Tue 3 Feb 2026, 13:00–14:00 (Europe/London)",
+      "New place: The Garden Room, Soho",
+      "Guests: ana@example.com, cy@example.com, dee@example.comAnyone else is taken off",
+    ]);
+    await render("Q89");
+    expect(rows()).toContain("Event: Couldn't look up which event");
+  });
+});
+
+describe("opening a card's details", () => {
+  const DISCLOSURES = "summary, pre[tabindex], [aria-expanded]";
+  const cards = items.filter((i) => i.state === "open" && i.kind === "command_approval").map((i) => i.requestId);
+
+  it.each(cards)("never answers it, by Enter or by Space: %s", async (id) => {
+    const hub = await render(id);
+    await settle();
+    // What opening one shows may open too.
+    const seen = new Set<Element>();
+    for (let next = true; next; ) {
+      const d = [...host.querySelectorAll<HTMLElement>(DISCLOSURES)].find((x) => !seen.has(x));
+      next = d !== undefined;
+      if (d === undefined) break;
+      seen.add(d);
+      d.focus();
+      await press(d, "Enter");
+      await press(d, " ");
+      await act(async () => {
+        d.click();
+        await Promise.resolve();
+      });
+    }
+    await settle();
+    expect(hub.answers).toEqual([]);
+  });
+
+  it("is tried on every kind of card that has any", async () => {
+    let found = 0;
+    for (const id of cards) {
+      await render(id);
+      if (host.querySelector(DISCLOSURES) !== null) found += 1;
+    }
+    expect(found).toBeGreaterThan(google.items.length);
+  });
 });

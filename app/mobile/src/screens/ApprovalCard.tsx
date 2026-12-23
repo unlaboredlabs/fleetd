@@ -264,7 +264,7 @@ function AskRow({ field: f }: { field: AskField }) {
             from <Exact text={f.from} />
           </Text>
         )}
-        {f.missing === undefined ? null : <Text style={[type.subhead, { color: t.secondary }]}>{f.missing}</Text>}
+        {f.note === undefined ? null : <Text style={[type.subhead, { color: t.secondary }]}>{f.note}</Text>}
       </View>
     </View>
   );

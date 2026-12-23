@@ -91,7 +91,7 @@ describe("a call through Google", () => {
       threadId: "t1",
       toolName: `mcp__google__${tool}`,
       summary: "A call through the Google connection",
-      preview: { title: `Use ${tool} on google`, input: JSON.stringify(input, null, 2), server: "google", tool, action: "send", ...(about === undefined ? {} : { about }) },
+      preview: { title: `Use ${tool} on google`, input: JSON.stringify(input, null, 2), server: "google", tool, action: "send", provider: "composio", ...(about === undefined ? {} : { about }) },
     },
   });
   const reply = { thread_id: "19aa", to: ["ana@example.com"], body: "Yes <b>\nSam" };
@@ -118,6 +118,9 @@ describe("a call through Google", () => {
   });
 
   it("shows one it can't read as any connection's", () => {
+    const other = card(reply);
+    delete other.permission?.preview?.provider;
+    expect(approvalView(other, "storefront").ask).toBeUndefined();
     const r = card({ ...reply, forward: true });
     const view = approvalView(r, "storefront");
     expect([view.ask, view.wants, moreWords(r, false)]).toEqual([undefined, "wants to use gmail_reply on google", "Details"]);

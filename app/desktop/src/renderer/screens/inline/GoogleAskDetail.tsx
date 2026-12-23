@@ -57,9 +57,9 @@ function Values({ field: f }: { field: AskField }) {
           from <Exact text={f.from} />
         </Text>
       )}
-      {f.missing === undefined ? null : (
+      {f.note === undefined ? null : (
         <Text size="sm" tone="quiet" className={cx(f.values.length > 0 && s.askNote)}>
-          {f.missing}
+          {f.note}
         </Text>
       )}
     </>

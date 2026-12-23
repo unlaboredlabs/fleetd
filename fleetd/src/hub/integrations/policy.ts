@@ -420,6 +420,12 @@ export function custom(toolName: string, servers: McpServer[]): boolean {
   return parts !== undefined && isCustom(servers.find((s) => s.name === parts[0]));
 }
 
+/** The connection with fleetd's own fixed tools that `toolName` is one of, among `servers`. */
+export function provided(toolName: string, servers: McpServer[]): McpServer | undefined {
+  const name = split(toolName, servers)?.[0];
+  return servers.find((s) => s.name === name && s.provider !== undefined);
+}
+
 /**
  * Whether `toolName` is a gateway of a custom connection (`call_tool`): its call is the tool its input names, so one
  * whose input isn't there to read can't be judged by its own name.

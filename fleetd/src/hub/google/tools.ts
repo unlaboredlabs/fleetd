@@ -530,6 +530,15 @@ const ABOUT: Record<string, { slug: string; map: (args: Args) => Args; shape: (d
       return { title: said(str((answered ?? newest).subject) ?? ""), ...(from === undefined ? {} : { from: said(from) }) };
     },
   },
+  calendar_update_event: {
+    slug: "GOOGLESUPER_EVENTS_GET",
+    map: (a) => ({ calendar_id: a.calendar ?? "primary", event_id: a.event_id, max_attendees: 1 }),
+    shape: (d) => {
+      const e = Object.keys(obj(d.response_data)).length > 0 ? obj(d.response_data) : d;
+      const title = str(e.summary);
+      return title === undefined && str(e.id) === undefined ? undefined : { title: said(title ?? "") };
+    },
+  },
   drive_share: {
     slug: "GOOGLESUPER_GET_FILE_METADATA",
     map: (a) => ({ fileId: idOf(a.file_id), fields: "id,name,mimeType", supportsAllDrives: true }),

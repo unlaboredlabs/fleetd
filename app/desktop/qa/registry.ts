@@ -270,8 +270,10 @@ export const screens: readonly Screen[] = [
       const card = (n: number) => page.locator(`[data-request="Q${String(n)}"]`);
       await card(85).getByRole("button", { name: "Show all" }).click();
       await card(85).getByRole("button", { name: "and 6 more" }).click();
-      await card(87).getByText("Everything it sends").click();
+      // By the keyboard: Enter opens it, and answers nothing.
+      await card(87).locator("summary").press("Enter");
       await expect(card(87).locator("pre")).toContainText("file_id");
+      await expect(card(87).getByRole("button", { name: "Share it" })).toBeEnabled();
     },
   },
   // A proposed bot's card for someone who may not create bots, and one whose answer never arrived: both keep their size.

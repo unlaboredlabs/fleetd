@@ -11,7 +11,7 @@ type Args = Record<string, unknown>;
 const both = (tool: string, args: Args): { card: GoogleAsk; sent: Args } => {
   const call = googleCall(tool, args);
   const shown = preview("google", tool, googleAction(tool, args) as "send" | "share", args);
-  const card = shown === undefined ? undefined : googleAsk(shown);
+  const card = shown === undefined ? undefined : googleAsk({ ...shown, provider: "composio" });
   if (!call.ok || card === undefined) throw new Error(call.ok ? "no card" : call.message);
   return { card, sent: call.arguments };
 };
@@ -91,6 +91,41 @@ test("a share's card shows with whom, the right and the note as they go out", ()
   );
 });
 
+test("a changed event's card shows all that changes, and nothing that doesn't", () => {
+  const start = "2026-02-03T12:30:00";
+  const end = "2026-02-03T13:30:00";
+  const maybe = (a: fc.Arbitrary<string>) => left(fc.oneof(a, fc.constant("")));
+  fc.assert(
+    fc.property(maybe(line), left(fc.constant(start)), left(fc.constant(end)), left(people(0)), maybe(line), maybe(text), left(line), (title, from, till, guests, location, description, calendar) => {
+      fc.pre([title, from, till, guests, location, description].some((x) => x !== null));
+      const { card, sent } = both("calendar_update_event", { event_id: "e1", title, start: from, end: till, timezone: "Europe/London", guests, location, description, calendar });
+      const changed = (label: string, value: unknown) => {
+        const f = card.fields.find((x) => x.label === label);
+        if (value === undefined) expect(f).toBeUndefined();
+        else if (value === "") expect(f).toEqual({ label, values: [], note: "Removed" });
+        else expect(f).toEqual({ label, values: [value as string] });
+      };
+      changed("New title", sent.summary);
+      changed("New place", sent.location);
+      const day = "Tue 3 Feb 2026";
+      const whole = sent.start_time !== undefined && sent.end_time !== undefined;
+      changed("New time", whole ? `${day}, 12:30–13:30 (${sent.timezone as string})` : undefined);
+      changed("New start", !whole && sent.start_time !== undefined ? `${day}, 12:30 (${sent.timezone as string})` : undefined);
+      changed("New end", !whole && sent.end_time !== undefined ? `${day}, 13:30 (${sent.timezone as string})` : undefined);
+      changed("New time zone", sent.start_time === undefined && sent.end_time === undefined ? sent.timezone : undefined);
+      changed("Calendar", sent.calendar_id === "primary" ? undefined : sent.calendar_id);
+      expect(field(card, "Guests")).toEqual((sent.attendees as string[] | undefined) ?? []);
+      const list = sent.attendees as string[] | undefined;
+      expect(card.fields.find((x) => x.label === "Guests")?.note).toBe(
+        list === undefined ? "Not changed. Google tells whoever is invited." : list.length === 0 ? "Everyone is taken off" : "Anyone else is taken off",
+      );
+      expect(card.fields.some((x) => x.label === "Notes")).toBe(sent.description !== undefined);
+      expect(card.text?.value ?? "").toBe(((sent.description as string | undefined) ?? "").replace(/\r\n/g, "\n"));
+    }),
+    RUNS,
+  );
+});
+
 test("a cut text is the start of what goes out, nothing else", () => {
   fc.assert(
     fc.property(text, (body) => {
@@ -106,6 +141,7 @@ test("any call the service would be sent has a card that reads it whole", () => 
     ["gmail_send", { to: ["a@example.com"], subject: "S", body: "B" }],
     ["gmail_reply", { thread_id: "1", to: ["a@example.com"], body: "B" }],
     ["calendar_create_event", { title: "T", start: "2026-02-03", end: "2026-02-04", guests: ["a@example.com"] }],
+    ["calendar_update_event", { event_id: "e1", guests: [] }],
     ["drive_share", { file_id: "https://drive.google.com/file/d/1Bxi/view", with: "a@example.com", role: "reader" }],
   ] as const) {
     expect(both(tool, args).card.fields.length).toBeGreaterThan(1);
