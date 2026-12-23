@@ -54,6 +54,7 @@ import {
 import { build, cutPath, fitAdded, fitFailed, folder, noAnswers, cloneProblem, repoKeyOf } from "./inspect.ts";
 import { type Last, namesFolder, progressDue, slugOr } from "./adding.ts";
 import { picks } from "./picks.ts";
+import { giveRules } from "./setups.ts";
 import { profiles } from "./profiles.ts";
 import { untilDeleted } from "./remove.ts";
 import { adoptSharedMode } from "./settings.ts";
@@ -154,6 +155,8 @@ async function registerAt(
       console.warn("the shared repo's merge mode was not taken:", error);
     }
   }
+  // The recommended model setup that is on gives a new bot its rules as it is made.
+  if (created) giveRules(hub, project);
   // The event log keeps at most 2 KB of data; a dry-run project_add has the whole inspect.
   const hello = created && start.intro !== false ? (store(hub).projectsShown().length <= 1 ? "first" : "later") : undefined;
   const data = fitAdded({

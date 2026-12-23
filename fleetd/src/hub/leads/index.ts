@@ -27,6 +27,7 @@ import { Memory, youForLead } from "../memory/index.ts";
 import { connectedSplit, type LeadMcpSet, mcpServers, newSince } from "../mcp_servers/index.ts";
 import { leadPeople, writer as writerName } from "../people/store.ts";
 import { leadModels, leadProfileOf, picks } from "../projects/picks.ts";
+import { giveRules } from "../projects/setups.ts";
 import { cachedServed, refreshServed } from "../projects/served.ts";
 import { profiles, runsOnLabel, type Chosen } from "../projects/profiles.ts";
 import { prompts } from "../prompts/store.ts";
@@ -1353,6 +1354,7 @@ export class Leads {
     const { name: profile, model, effort, fast, ultrafast } = leadProfile;
     const choice: Chosen = { profile, model, effort, fast, ...(ultrafast ? { ultrafast } : {}) };
     const launched = JSON.stringify(choice);
+    giveRules(this.hub, r);
     const memory = Memory.of(this.hub).injected(r, true, youForLead(this.hub.db));
     const start = renderLeadStart(
       set,

@@ -78,6 +78,7 @@ export const CARRIED = [
   "metric_touches",
   "model_accounts",
   "model_choices",
+  "model_setup",
   "onepassword_tokens",
   "order_env",
   "people",

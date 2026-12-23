@@ -1,0 +1,221 @@
+/* Settings › AI's Recommended setup (Setups.tsx): three columns, Leads, Agents and Reviews, which the other setups'
+   lines under them keep; and what turning one on changes, in its dialog. */
+.aside {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.roles,
+.change,
+.other {
+  display: grid;
+  grid-template-columns: minmax(0, 4fr) minmax(0, 6fr) minmax(0, 7fr);
+  column-gap: var(--space-5);
+}
+.roles {
+  margin: 0;
+  padding: 2px 0 var(--space-3);
+}
+.role {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.label {
+  color: var(--quiet);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+}
+.who {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+}
+.stacked {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-weight: var(--weight-medium);
+}
+.how {
+  color: var(--quiet);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+  white-space: pre-line;
+}
+
+.models {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px var(--space-3);
+  min-width: 0;
+}
+.model {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  white-space: nowrap;
+}
+.model::before {
+  content: "";
+  flex: none;
+  width: 16px;
+  height: 16px;
+  background: var(--mark) center / contain no-repeat;
+}
+.model[data-provider="claude"] {
+  --mark: url("./claude.svg");
+}
+.model[data-provider="google"] {
+  --mark: url("./antigravity.svg");
+}
+.model[data-provider="openai"] {
+  --mark: url("./openai.svg");
+}
+[data-theme="dark"] .model[data-provider="openai"]::before {
+  filter: invert(1);
+}
+
+.drift:not(:last-child) {
+  padding-bottom: var(--space-4);
+}
+.others {
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--hairline);
+}
+.others > .label {
+  margin: 0 0 var(--space-1);
+}
+.other {
+  position: relative;
+  align-items: center;
+  width: calc(100% + 2 * var(--space-2));
+  min-height: 36px;
+  margin-inline: calc(-1 * var(--space-2));
+  padding: 6px var(--space-2);
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--text-sm);
+  text-align: left;
+  transition: background-color var(--dur-quick);
+}
+.other:not(:disabled) {
+  cursor: pointer;
+}
+.other:hover:not(:disabled) {
+  background: var(--hover);
+}
+.other:active:not(:disabled) {
+  background: var(--selected);
+}
+.other .model::before {
+  width: 14px;
+  height: 14px;
+}
+.chevron {
+  position: absolute;
+  right: var(--space-2);
+  width: 15px;
+  height: 15px;
+  color: var(--quiet);
+}
+
+.preview {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+.preview .roles {
+  padding-bottom: 0;
+}
+.changes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin: 0;
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--hairline);
+}
+.changes:first-child {
+  padding-top: 0;
+  border-top: none;
+}
+.change dt {
+  color: var(--quiet);
+}
+.change dd {
+  grid-column: 2 / -1;
+  margin: 0;
+}
+.was {
+  color: var(--quiet);
+}
+.lines {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  text-wrap: pretty;
+}
+.lines[data-gone] {
+  color: var(--quiet);
+}
+
+.conflicts {
+  gap: var(--space-4);
+}
+.conflict {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  column-gap: var(--space-4);
+}
+/* Keep and Replace, taller than the line they are about, centred on its first. */
+.conflict > :last-child {
+  margin-block: -4px;
+}
+.conflictText {
+  overflow-wrap: anywhere;
+}
+.conflictText[data-replaced] {
+  color: var(--quiet);
+  text-decoration: line-through;
+}
+/* An inline block, so a line struck through leaves where it is alone. */
+.where {
+  display: inline-block;
+  width: 100%;
+  color: var(--quiet);
+  font-size: var(--text-sm);
+}
+.when {
+  margin: 0;
+  color: var(--quiet);
+  font-size: var(--text-sm);
+}
+
+@media (max-width: 640px) {
+  .roles {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: var(--space-4);
+  }
+  .other {
+    grid-template-columns: minmax(0, 1fr);
+    padding-right: 32px;
+  }
+  .change {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .change dd {
+    grid-column: 1;
+  }
+}

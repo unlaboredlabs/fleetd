@@ -10,12 +10,14 @@ import * as presets from "./presets.ts";
 import * as picks from "./picks.ts";
 import * as profiles from "./profiles.ts";
 import * as settings from "./settings.ts";
+import * as setups from "./setups.ts";
 
 export function register(tools: Registry): void {
   profiles.register(tools);
   picks.register(tools);
   models.register(tools);
   presets.register(tools);
+  setups.register(tools);
   lifecycle.register(tools);
   settings.register(tools);
   tools.add("project_icon_set", (hub, caller, input) => {

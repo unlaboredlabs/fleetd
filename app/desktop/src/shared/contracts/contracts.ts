@@ -878,6 +878,118 @@ export type AiPicksSetInput = {
 
 export type AiPicksSetOutput = AiPicksGetOutput;
 
+/** One of fleetd's recommended model setups (Settings › AI & models): who leads, who works, who reviews. */
+export type AiSetup = {
+  agents: AiSetupModel[];
+  /** Every provider it needs connected. */
+  companies: AiCompany[];
+  id: string;
+  /** The model it pins the workspace's Leads to, at high. */
+  lead: AiSetupModel;
+  /** How changes are reviewed, in a few words: a line or two. */
+  reviewed: string;
+  reviews: AiSetupModel[];
+  /** The lines it adds to memory, word for word. */
+  rules: string[];
+};
+
+/** A pick as it is and as it would be, in words: "Opus 5.6, high", "Auto". */
+export type AiSetupChange = {
+  from: string;
+  to: string;
+};
+
+/** A line memory already has that says which model or reasoning level work runs at. */
+export type AiSetupConflict = {
+  /** Names the line and where it is; `ai_setup_set` takes it in `replace`. */
+  id: string;
+  /** The line, word for word. */
+  text: string;
+  /** The memories it is in: "Your memory", a bot's name, either with its topic. */
+  where: string[];
+};
+
+/** Which memory the rules are in: the person's own, or every bot's. */
+export type KnownAiSetupMemory = "yours" | "bots";
+/** KnownAiSetupMemory, or a value from a newer hub. */
+export type AiSetupMemory = KnownAiSetupMemory | (string & {});
+
+/** A model a setup names. */
+export type AiSetupModel = {
+  company: AiCompany;
+  model: ModelName;
+  /** Its short name: "Opus 5.6". */
+  name: string;
+};
+
+/** The setup that is on, with its words from when it was turned on. */
+export type AiSetupOn = {
+  /** What no longer matches it, each a short line; empty while everything does. */
+  drift: string[];
+  /** fleetd words this setup differently now; turning it on again takes the new words. */
+  newer?: true;
+  setup: AiSetup;
+};
+
+/** A bot whose own picks win over the workspace's. */
+export type AiSetupOwnPick = {
+  /** Its name. */
+  bot: string;
+  parts: AiPickPart[];
+};
+
+/** What turning a recommended setup on or off would change, changing nothing. */
+export type AiSetupPreviewInput = {
+  /** Its id; null: turning the one that is on off. */
+  setup: string | null;
+};
+
+export type AiSetupPreviewOutput = {
+  /** The lines it adds to memory. */
+  adds: string[];
+  /** The workspace's Agents pick, when it changes. */
+  agents?: AiSetupChange;
+  /** Lines a person may let it replace; each stays unless `ai_setup_set` names it. */
+  conflicts: AiSetupConflict[];
+  /** Why it can't be applied: a memory with no room for the rules. */
+  full?: string;
+  /** The workspace's Leads pick, when it changes. */
+  leads?: AiSetupChange;
+  memory: AiSetupMemory;
+  next?: string;
+  /** The bots the workspace's picks don't reach. */
+  ownPicks: AiSetupOwnPick[];
+  /** The lines it takes out of memory, those an earlier setup added. */
+  removes: string[];
+  /** The setup previewed; absent when turning off. */
+  setup?: AiSetup;
+  /** The models it switches on, off until now. */
+  switchedOn: AiSetupModel[];
+  truncated?: boolean;
+};
+
+/** Turn a recommended setup on or off, for owners and admins. */
+export type AiSetupSetInput = {
+  /** The conflicts, by id, to take out of memory; the others stay. */
+  replace?: string[];
+  /** Its id; null: off. */
+  setup: string | null;
+};
+
+export type AiSetupSetOutput = AiSetupsGetOutput;
+
+export type AiSetupsGetInput = { [key: string]: unknown };
+
+export type AiSetupsGetOutput = {
+  /** The caller may turn a setup on or off: an owner or admin. */
+  canEdit: boolean;
+  next?: string;
+  on?: AiSetupOn;
+  /** The setups that fit the connected providers, the recommended one first; empty with neither Claude nor OpenAI. */
+  setups: AiSetup[];
+  truncated?: boolean;
+};
+
 export type Amount = string;
 
 export type AndroidHealth = {
@@ -13916,6 +14028,9 @@ export interface ToolMap {
   ai_preset_delete: { input: AiPresetDeleteInput; output: AiPresetDeleteOutput };
   ai_preset_rename: { input: AiPresetRenameInput; output: AiPresetRenameOutput };
   ai_presets_get: { input: AiPresetsGetInput; output: AiPresetsGetOutput };
+  ai_setup_preview: { input: AiSetupPreviewInput; output: AiSetupPreviewOutput };
+  ai_setup_set: { input: AiSetupSetInput; output: AiSetupSetOutput };
+  ai_setups_get: { input: AiSetupsGetInput; output: AiSetupsGetOutput };
   antigravity_status: { input: AntigravityStatusInput; output: AntigravityStatusOutput };
   app_build_report: { input: AppBuildReportInput; output: AppBuildReportOutput };
   app_error_report: { input: AppErrorReportInput; output: AppErrorReportOutput };
