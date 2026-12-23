@@ -203,15 +203,17 @@ test("reading a chat on the laptop, or answering a card, lowers the phone's numb
   const { hub, bots, says, card, read, laptop, phone, opened, until, follow } = await following();
   const [shop, site] = bots("shop", "site") as [ProjectRef, ProjectRef];
   await read(phone, [shop, 0], [site, 0]);
+  // One at a time: a reply that comes while another's push is on its way may be counted in either.
   says(shop, "Done.");
+  await until(() => got.length === 1);
+  await quiet(follow);
   says(site, "Done too.");
   await until(() => got.length === 2);
-  expect(got.map((p) => opened(p).badge).sort()).toEqual([1, 2]);
+  expect(got.map((p) => opened(p).badge)).toEqual([1, 2]);
   await quiet(follow);
-  // Two chats read one after the other are one push, of the number alone.
+  // Two chats read at once are one push, of the number alone.
   got.length = 0;
-  await read(laptop, [shop, 1]);
-  await read(laptop, [site, 1]);
+  await Promise.all([read(laptop, [shop, 1]), read(laptop, [site, 1])]);
   await until(() => got.length === 1);
   await quiet(follow);
   expect(got).toEqual([only(0)]);
