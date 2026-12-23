@@ -5,11 +5,19 @@
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { automations } from "../../src/hub/automations/index.ts";
+import { executors } from "../../src/hub/executor/index.ts";
+import { found } from "../../src/hub/executor/sessions.ts";
+import { mcpServers } from "../../src/hub/mcp_servers/index.ts";
+import { policy, toolRules } from "../../src/hub/policy/index.ts";
 import { CHECKER_TOOLS } from "../../src/hub/reviews/screens_rules.ts";
+import { watchers } from "../../src/hub/watchers/index.ts";
 import { googleTool, relayCall } from "../../src/node/actions/mcp_relay.ts";
 import * as codex from "../../src/node/runner/codex_spec.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
+import type { SessionLaunch } from "../../src/shared/sessions.ts";
 import { tempHome } from "../helpers.ts";
+import { PROJECT, testHub } from "../hub-helpers.ts";
 import { gitRepo, hubCalls, sessionConfig, until } from "./session-kit.ts";
 
 const home = tempHome();
@@ -23,10 +31,14 @@ const connection = (name: string) => ({ name, secrets: { kind: "global" }, roles
 const MCP = { userServers: true, servers: [connection("acme"), connection("tracker")] };
 const LAUNCH = { projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "one", role: "worker", mcpRole: "reviewer", mcp: MCP };
 
+const argvFor = async (session: string) => {
+  const argv = join(home.dir, "node", "hosts", session, "argv.json");
+  return JSON.parse(readFileSync(await until(`${session}'s claude`, () => existsSync(argv) && argv), "utf8")) as string[];
+};
+
 /** The servers `session`'s claude was started with, and whether it was told to read no other. */
 const started = async (session: string) => {
-  const argv = join(home.dir, "node", "hosts", session, "argv.json");
-  const args = JSON.parse(readFileSync(await until(`${session}'s claude`, () => existsSync(argv) && argv), "utf8")) as string[];
+  const args = await argvFor(session);
   const file = args[args.indexOf("--mcp-config") + 1]!;
   return { servers: Object.keys(JSON.parse(readFileSync(file, "utf8")).mcpServers).sort(), strict: args.includes("--strict-mcp-config") };
 };
@@ -49,8 +61,8 @@ test("a screen check starts with fleetd's own server alone: none of the bot's co
 });
 
 test("a kept session whose list names a connection, by a tool of it or whole, starts with that one and no other", async () => {
-  await ok("launch", { ...LAUNCH, sessionId: "watch", runId: "k1", allowedTools: ["WebSearch", "mcp__acme__list_channels"], allowedOnly: true });
-  expect(await started("watch")).toEqual({ servers: ["acme", "fleetd"], strict: true });
+  await ok("launch", { ...LAUNCH, sessionId: "named", runId: "k1", allowedTools: ["WebSearch", "mcp__acme__list_channels"], allowedOnly: true });
+  expect(await started("named")).toEqual({ servers: ["acme", "fleetd"], strict: true });
   await ok("launch", { ...LAUNCH, sessionId: "whole", runId: "k2", allowedTools: ["mcp__tracker"], allowedOnly: true });
   expect(await started("whole")).toEqual({ servers: ["fleetd", "tracker"], strict: true });
   // A name that only begins like a connection's is not that connection.
@@ -106,4 +118,81 @@ test("a kept session on Codex is started with its folder not trusted, so Codex r
   }).config.projects;
   expect(launch(true)).toEqual({ [repo]: { trust_level: "untrusted" } });
   expect(launch(false)).toBeUndefined();
+});
+
+test("a custom watcher the hub launches gets only the named connection and cannot send through it", async () => {
+  const { hub, done } = testHub();
+  const previous = found.toolRules;
+  try {
+    const read = "mcp__reports__v2__list_channels";
+    const pages = "mcp__fleetd__reports__list_pages";
+    const send = "mcp__reports__v2__send_message";
+    const denied = "mcp__reports__v2__list_members";
+    await Bun.write(join(home.dir, ".claude/settings.json"), JSON.stringify({ permissions: { allow: ["mcp__reports__v2"] } }));
+    await Bun.write(join(repo, ".claude/settings.local.json"), JSON.stringify({ permissions: { allow: [send] } }));
+    await Bun.write(join(repo, ".fleetd/policy.yaml"), `tools:\n  deny: ["${denied}"]\n`);
+    found.toolRules = (h, r) => toolRules(policy(h), r);
+    for (const name of ["reports", "reports__v2", "tracker", "fleetd__reports", "wiki"]) {
+      mcpServers(hub).put({
+        name, scope: { kind: "project", ...PROJECT }, enabled: true,
+        roles: { lead: true, writers: false, reviewers: false },
+        transport: { type: "stdio", command: "/bin/true" },
+        ...(name === "wiki" ? { transport: { type: "http" as const, url: "https://example.org/mcp" }, oauth: { status: "signed_out" as const, issuer: "https://example.org" } } : {}),
+        ...(name === "wiki" || name === "fleetd__reports" ? { integration: { readTools: ["list_pages"] } } : {}),
+        ...(name === "reports__v2" ? { integration: { readTools: ["list_channels", "list_members"] } } : {}),
+        updatedAt: new Date(hub.clock.now()).toISOString(),
+      });
+    }
+    // Deliver the hub's actual launch unchanged to the session service.
+    const ex = executors(hub);
+    ex.rememberRunner(PROJECT.machineId, { runner: "claude", supported: ">=2", versionOk: true, login: "logged_in" });
+    const launches: SessionLaunch[] = [];
+    ex.callPatient = async (_, _op, call) => {
+      if (call.op === "launch") launches.push(call);
+      const reply = await service.handle({ id: "watch", call });
+      if (!("ok" in reply.result)) throw new Error(JSON.stringify(reply.result));
+      return reply.result.ok;
+    };
+    const [watch] = automations(hub).create({
+      projectRef: PROJECT, name: "", prompt: "Check for new channels.", schedule: { tz: "UTC" },
+      webhook: true, by: "human", confirmed: true, watch: { kind: "other", every: "hour" },
+    });
+    const [, run] = automations(hub).open(watch.automationId, { kind: "manual", by: "human" });
+    const look = await watchers(hub).look(watch, run);
+    expect(look.state, look.why).toBe("running");
+    const { sessionId, mcp, prompt } = launches[0]!;
+    expect(prompt).not.toContain("mcp__wiki__list_pages");
+    expect(prompt).toContain(pages);
+    const names = ["fleetd__reports", "reports__v2"];
+    expect(service.store.session(sessionId)?.local).toMatchObject({ role: "plain", allowedOnly: true });
+    expect(await started(sessionId)).toEqual({ servers: names, strict: true });
+    // An older node takes this config as-is.
+    expect(mcp?.userServers).toBe(false);
+    expect(mcp?.servers?.map((server) => server.name)).toEqual(names);
+
+    const args = await argvFor(sessionId);
+    expect(args[args.indexOf("--setting-sources") + 1]).toBe("user,project,local");
+    expect(args.slice(args.indexOf("--allowedTools") + 1, args.indexOf("--disallowedTools"))).toEqual(["WebFetch", "WebSearch", pages, read, denied]);
+    expect(args.slice(args.indexOf("--disallowedTools") + 1, args.indexOf("--mcp-config"))).toContain(denied);
+    // Claude ranks deny above ask and ask above both allow files.
+    const settings = JSON.parse(readFileSync(args[args.indexOf("--settings") + 1]!, "utf8"));
+    expect(settings.permissions.ask).toEqual(["mcp__fleetd__reports", "mcp__reports__v2"]);
+
+    // The stand-in host asks about each tool, including the denied read. None waits for a card.
+    await until("the first look to end", () => service.store.session(sessionId)?.summary.latestRun?.status === "completed");
+    for (const tool of [read, pages, send, denied, "mcp__tracker__list_issues", "mcp__fleetd__report"]) {
+      await ok("send", { sessionId, runId: tool, text: `tool:${tool} {}` });
+      await until("the permission decision", () => service.store.run(sessionId, tool)?.status === "completed");
+      expect(service.store.session(sessionId)?.summary.latestAssistantTail).toBe(tool === read || tool === pages ? `ok: ran ${tool}` : `ok: didn't run ${tool}`);
+    }
+
+    // A refresh contains the whole bot again. The shorter name must not join the watcher.
+    await ok("stop", { sessionId, idle: true });
+    await ok("send", { sessionId, runId: "refresh", text: "again", mcp: mcpServers(hub).sessionConfig(PROJECT) });
+    await until("the refreshed session", () => service.store.run(sessionId, "refresh")?.status === "completed");
+    expect(await started(sessionId)).toEqual({ servers: names, strict: true });
+  } finally {
+    found.toolRules = previous;
+    done();
+  }
 });
