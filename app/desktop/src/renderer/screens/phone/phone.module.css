@@ -20,7 +20,7 @@
   gap: var(--space-3);
   padding: var(--space-3);
   border: 1px solid var(--hairline);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-card);
   background: var(--raised);
 }
 .head {

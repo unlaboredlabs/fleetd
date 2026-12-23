@@ -4,6 +4,7 @@
 // `profiles_guide_set` stay one release for apps from before Settings › AI: marking one the lead's or the default
 // pins the workspace's Leads or Agents to its model, and Which profile for what is gone (its text moved to
 // memory).
+import { isConnectionModel } from "../../shared/connections.ts";
 import type { Database } from "bun:sqlite";
 import type { AiPickPart, Effort, Profile, ProfileModel, ProjectRef } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
@@ -84,7 +85,7 @@ const offeredSpeed = (model: string, speed: Speed | undefined): Speed | undefine
 };
 
 /** A profile's model unless claude refused it. */
-export const usableModel = (p: Profile) => (p.refused === undefined ? p.model : undefined);
+export const usableModel = (p: Profile) => (p.refused === undefined || isConnectionModel(p.model) ? p.model : undefined);
 
 /** A new profile, or what an update changes. */
 export type ProfileEdit = {

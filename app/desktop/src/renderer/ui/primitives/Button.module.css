@@ -9,7 +9,7 @@
   height: var(--control);
   padding: 0 10px;
   border: 1px solid transparent;
-  border-radius: var(--radius-sm);
+  border-radius: var(--button-round, var(--radius-sm));
   background: transparent;
   font-size: var(--text-md);
   line-height: var(--leading-md);
@@ -34,6 +34,7 @@
 
 .md {
   height: var(--field);
+  border-radius: var(--button-round, var(--radius-field));
   padding: 0 14px;
 }
 .sm {

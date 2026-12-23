@@ -8,7 +8,7 @@ import { StyleSheet, Text, View } from "react-native";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import Svg, { Circle, Line, Path } from "react-native-svg";
 import { along, axisFromZero, axisUnit, barPath, dateAxis, endLabels, formatFull, formatTick, formatValue, LABEL_PAD, lastPoints, nearestIndex, niceTicks, pointIn, rangeChips, seriesColor, shownLabels, sideways, stackGap, textWidth, tipLeft, valueExtent, type ReportChart } from "../../report";
-import { space, type } from "../../theme";
+import { shape, space, type } from "../../theme";
 import type { Inline } from "../../markdown";
 import { haptics } from "../haptics";
 import { Grid } from "../Markdown";
@@ -428,7 +428,7 @@ const styles = StyleSheet.create({
   barName: { position: "absolute", left: 0, textAlign: "right", lineHeight: 18 },
   readout: {
     position: "absolute",
-    borderRadius: 8,
+    borderRadius: shape.quote,
     borderCurve: "continuous",
     borderWidth: 1,
     paddingHorizontal: 10,

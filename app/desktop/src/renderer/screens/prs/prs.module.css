@@ -97,7 +97,7 @@
   flex-direction: column;
   gap: 2px;
   padding: var(--space-2);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-row);
   color: var(--text);
   text-decoration: none;
   transition: background var(--dur-quick) var(--ease-snap);
@@ -284,7 +284,7 @@
   gap: var(--space-3);
   padding: var(--space-3) var(--space-4);
   border: 1px solid var(--hairline);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-card);
   background: var(--raised);
 }
 .summaryState {
@@ -368,7 +368,7 @@
   margin: 0;
   padding: 0;
   border: 1px solid var(--hairline);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-card);
 }
 .check {
   display: flex;

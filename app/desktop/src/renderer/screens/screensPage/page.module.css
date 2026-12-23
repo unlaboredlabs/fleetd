@@ -274,7 +274,7 @@ section + section > .heading {
   min-width: 0;
   margin: 0 calc(-1 * var(--space-2));
   padding: 6px var(--space-2);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-row);
   color: inherit;
   text-decoration: none;
   transition: background var(--dur-quick) var(--ease-snap);

@@ -20,6 +20,8 @@ import { CAP_LAUNCH_AHEAD } from "../../shared/node_link.ts";
 import { accounts } from "../claude_accounts/tools.ts";
 import { accountFromKey } from "../claude_accounts/setup.ts";
 import { providerFor, providerOf } from "../model_accounts/providers.ts";
+import { servedBy } from "../connections/index.ts";
+import { isConnectionModel } from "../../shared/connections.ts";
 import { executors } from "../executor/index.ts";
 import { executorHooks } from "../executor/hooks.ts";
 import { start as promptsStart } from "../prompts/tools.ts";
@@ -389,6 +391,12 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
       }
       // Another provider on the machine's own sign-in: its words too.
       const model = thread ? store(hub).threadGet({ machineId: runM, threadId: thread })?.thread.model : undefined;
+      // An added endpoint refused its key.
+      if (isConnectionModel(model)) {
+        chat(hub).activity(found.project, { kind: "lead", tone: "danger", label: `${servedBy(hub, model ?? "")} refuses the key. Change it in Settings > AI & models.`, endsWait: true, source: `lead_auth:${runId}` });
+        chatStateUpdate(hub, found.project);
+        return;
+      }
       const off = providerOf(model);
       if (off) {
         chat(hub).activity(found.project, { kind: "lead", tone: "danger", label: machineSignedOutLine(off.title, found.end.why), endsWait: true, source: `lead_auth:${runId}` });

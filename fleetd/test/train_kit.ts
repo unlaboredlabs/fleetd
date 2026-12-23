@@ -154,8 +154,10 @@ export class FakeGh implements GhRunner {
   planless = false;
   /** The commit statuses only main's commits have, [context, state], as a provider that reports on the default branch alone. */
   mainProvider: [string, string][] = [];
-  /** When set, the commit statuses every head has, [context, state], as another CI provider reports them. */
-  provider?: (sha: string) => [string, string][];
+  /** When set, the commit statuses every head has, [context, state, when it reported], as another CI provider reports them. */
+  provider?: (sha: string) => [string, string, number?][];
+  /** When a commit was pushed, where a test sets it: else as `activity` has it. */
+  pushedAt = new Map<string, number>();
   /** Scripted answers to the next merge calls, before the fake merges for real. */
   mergeReplies: GhOut[] = [];
   /** When set, the check runs of every head. */
@@ -253,7 +255,7 @@ export class FakeGh implements GhRunner {
       return [];
     }
     const opened = Date.parse("2026-10-16T09:00:00Z");
-    return log.trim().split("\n").map((l, i) => ({ ref, before: l.slice(0, 40), after: l.slice(41, 81), timestamp: new Date(opened + i * 3_600_000).toISOString() })).reverse();
+    return log.trim().split("\n").map((l, i) => ({ ref, before: l.slice(0, 40), after: l.slice(41, 81), timestamp: new Date(this.pushedAt.get(l.slice(41, 81)) ?? opened + i * 3_600_000).toISOString() })).reverse();
   }
 
   private red(sha: string): boolean {
@@ -632,7 +634,7 @@ export class FakeGh implements GhRunner {
     if (a === "commits" && c === "status") {
       const own = this.statuses.filter(([s]) => s === b).map(([, context, state]) => ({ context, state }));
       const onMain = this.mainProvider.length > 0 && this.mainCommits().has(b!);
-      const theirs = [...(this.provider?.(b!) ?? []), ...(onMain ? this.mainProvider : [])].map(([context, state]) => ({ context, state, target_url: `https://ci.example.invalid/${context}` }));
+      const theirs = ([...(this.provider?.(b!) ?? []), ...(onMain ? this.mainProvider : [])] as [string, string, number?][]).map(([context, state, at]) => ({ context, state, target_url: `https://ci.example.invalid/${context}`, ...(at !== undefined && { updated_at: new Date(at).toISOString() }) }));
       return ok({ statuses: [...own, ...theirs] });
     }
     if (a === "commits" && parts.length === 2 && diff) return { exitCode: 0, stdout: `${git(this.origin, ["diff", `${b}^`, b!])}\n`, stderr: "" };

@@ -235,7 +235,7 @@
   left: calc(var(--side-toggle-x) - var(--controls-pad));
   width: calc(var(--control) + 2 * var(--controls-pad));
   height: calc(var(--top-bar-height) - 2 * var(--glass-inset));
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--glass);
   backdrop-filter: var(--glass-blur);
   box-shadow:
@@ -281,7 +281,7 @@
 /* On the controls' glass: round, concentric with the island's end, in the text's colour as the pill's words are, and
    pointed at it brightens as the pill does. */
 .noSidebar > .sideToggle {
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   color: var(--text);
 }
 .noSidebar > .sideToggle:hover {
@@ -344,7 +344,7 @@
   min-width: 0;
   height: calc(var(--top-bar-height) - 2 * var(--glass-inset));
   padding: 0 var(--space-2);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--glass);
   backdrop-filter: var(--glass-blur);
   box-shadow:
@@ -426,7 +426,7 @@ button[aria-pressed="true"] > .pressChevron {
 .capsule > button {
   height: calc(var(--top-bar-height) - 2 * var(--glass-inset) - 2 * var(--space-2));
   min-width: calc(var(--top-bar-height) - 2 * var(--glass-inset) - 2 * var(--space-2));
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   color: var(--text);
 }
 .capsule > button[aria-pressed="true"] {
@@ -470,7 +470,7 @@ button[aria-pressed="true"] > .pressChevron {
   place-items: center;
   width: 40px;
   height: 40px;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-field);
   background: var(--row-on);
   box-shadow: var(--row-on-lift);
   color: var(--quiet);

@@ -25,7 +25,7 @@ import { DEVICE } from "../device";
 import { invitationLine, invitationTitle, type PairFailure } from "../desktop";
 import { deviceName } from "../hub/deviceName";
 import { useHubMeta, useSession } from "../hubContext";
-import { COLUMN, space, TOUCH, type, useTheme } from "../theme";
+import { COLUMN, shape, space, TOUCH, type, useTheme } from "../theme";
 import { useAnnounce } from "../ui/announce";
 import { Button } from "../ui/Button";
 import { haptics } from "../ui/haptics";
@@ -448,5 +448,5 @@ const styles = StyleSheet.create({
   input: { paddingVertical: 11 },
   formFailure: { marginHorizontal: space.lg, marginTop: space.lg },
   submit: { marginHorizontal: space.lg, marginTop: space.xl },
-  failure: { flexDirection: "row", gap: space.md, padding: space.md + 2, borderRadius: 16, borderCurve: "continuous" },
+  failure: { flexDirection: "row", gap: space.md, padding: space.md + 2, borderRadius: shape.card, borderCurve: "continuous" },
 });

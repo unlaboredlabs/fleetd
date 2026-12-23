@@ -11,7 +11,7 @@ import type { HubError, MachinePhone, MachineRolesEntry, PhoneAct, PhoneHolder }
 import { useHubSelect, useSession, type RootParams } from "../hubContext";
 import { connectionWords, isPhone, phoneMacs, phoneStatus } from "../phone";
 import { endedSessions } from "../screen";
-import { space, type, useTheme } from "../theme";
+import { shape, space, type, useTheme } from "../theme";
 import { haptics } from "../ui/haptics";
 import { Icon } from "../ui/Icon";
 import { ListRow, ListSection } from "../ui/List";
@@ -230,7 +230,7 @@ const styles = StyleSheet.create({
   list: { paddingBottom: space.xl },
   none: { textAlign: "center", marginTop: space.xl, marginHorizontal: space.xl },
   holder: { flexDirection: "row", alignItems: "center", gap: space.md, paddingHorizontal: space.lg, paddingVertical: space.md },
-  picture: { width: 52, aspectRatio: 9 / 19.5, borderRadius: 8, borderCurve: "continuous", borderWidth: StyleSheet.hairlineWidth, overflow: "hidden", alignItems: "center", justifyContent: "center" },
+  picture: { width: 52, aspectRatio: 9 / 19.5, borderRadius: shape.tile, borderCurve: "continuous", borderWidth: StyleSheet.hairlineWidth, overflow: "hidden", alignItems: "center", justifyContent: "center" },
   grow: { flex: 1 },
   step: { gap: 2, paddingHorizontal: space.lg, paddingVertical: 11 },
   pressed: { opacity: PRESSED_OPACITY },

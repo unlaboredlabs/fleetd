@@ -30,6 +30,12 @@ Every key is optional. With no required checks and no list, the train waits for 
 A check that fails outside this set still blocks the merge, unless it's in `afterMerge`. Checks from other CI
 providers (CircleCI, Buildkite, Jenkins) count too.
 
+The train stops waiting for such a provider once it's gone: it stayed silent on two pushes in a row after its last
+report, for at least 15 minutes each. Pushes to the PR count, and so do pushes to the default branch if the provider
+reported there before. The PR's newest push always gets its 15 minutes. With nothing else to wait for, the PR merges on
+its review alone. The train always waits for a required check, one your `train.json` names, and a workflow that runs on
+the PR.
+
 If you rename a job, update the list in the same PR. The train warns when a listed check never runs.
 
 ## Time limits {#ci-time}
@@ -37,6 +43,8 @@ If you rename a job, update the list in the same PR. The train warns when a list
 - CI gets 45 minutes of running time per commit. Time spent waiting for a free CI computer (runner) doesn't count, up
   to 2 hours.
 - A failed check is re-run once. If it passes, the train counts it as flaky and carries on.
+- When no check starts within 15 minutes, fleetd tells the agent that wrote the PR, or its lead if it can't be reached.
+  The note names the last check it saw, its provider and the commit it reported on.
 - CI that runs out of time isn't sent back to the agent. If it finishes green later, the PR goes back in line.
 
 ## Skip slow jobs when PRs are tested together {#scarce-runners}

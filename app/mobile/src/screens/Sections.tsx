@@ -32,7 +32,7 @@ import {
   type SectionLine,
 } from "../sections";
 import type { Session } from "../session";
-import { space, type, useTheme } from "../theme";
+import { shape, space, type, useTheme } from "../theme";
 import { haptics } from "../ui/haptics";
 import { HoldMenu } from "../ui/HoldMenu";
 import { Icon, type IconName } from "../ui/Icon";
@@ -281,7 +281,7 @@ export function SectionLabel({ line, items, hub }: { line: Extract<SectionLine, 
 export const HEADER_INSET = 18;
 
 /** A held label lifts as a card with these corners. */
-const LABEL_RADIUS = 12;
+const LABEL_RADIUS = shape.mark;
 
 const styles = StyleSheet.create({
   // As tall as a finger needs (44 pt), its name nearer its own chats than those above.
@@ -291,11 +291,11 @@ const styles = StyleSheet.create({
   labelStart: { flex: 1, flexDirection: "row", alignItems: "center", gap: 6 },
   labelName: { flexShrink: 1 },
   labelEnd: { flexDirection: "row", alignItems: "center", gap: 6 },
-  labelDot: { width: 8, height: 8, borderRadius: 4 },
+  labelDot: { width: 8, height: 8, borderRadius: 8 / 2 },
   dim: { backgroundColor: "rgba(0,0,0,0.4)" },
   promptAt: { flex: 1, alignItems: "center", paddingTop: "30%", paddingHorizontal: space.xl },
-  prompt: { alignSelf: "stretch", borderRadius: 22, borderCurve: "continuous", padding: space.lg, gap: space.sm },
-  field: { borderRadius: 10, borderCurve: "continuous", paddingHorizontal: space.md, paddingVertical: 10, marginTop: space.xs },
+  prompt: { alignSelf: "stretch", borderRadius: shape.float, borderCurve: "continuous", padding: space.lg, gap: space.sm },
+  field: { borderRadius: shape.field, borderCurve: "continuous", paddingHorizontal: space.md, paddingVertical: 10, marginTop: space.xs },
   promptButtons: { flexDirection: "row", justifyContent: "flex-end", gap: space.xl, marginTop: space.sm },
   promptDone: { fontWeight: "600" },
 });

@@ -72,15 +72,18 @@ breaks a rule changes this page in the same PR and says why.
 - **Menus are one kind** (`Menu`, `ContextMenu`, a `Select`'s list): a hairline and a soft close shadow, compact
   rows with a muted icon, a rounded box under the pointer or the keys, a quiet label over a group, thin separators, a
   shortcut or a tick at a row's end; keys and typeahead move through them.
-- **Fields are one kind** (`Input`, `Textarea`, `Select`, a sealed field, a search): 36 px, `md` corners, a clear 1 px
+- **Fields are one kind** (`Input`, `Textarea`, `Select`, a sealed field, a search): 36 px, `field` corners, a clear 1 px
   edge (`--field-border`) and a breath of shadow; focused, the edge darkens and a soft 3 px neutral ring grows round
   it; an error is the danger's edge and ring; disabled is half opacity. Never a fill with a firmer bottom edge.
-- **Corners come from one scale** (`--radius-*`), by what a thing is, never chosen per screen: `xs` 4 px for marks
-  inside text (a count chip, kbd, inline code, a checkbox); `sm` 6 px for what you press, and a row's hover and
-  selected box; `md` 8 px for what holds things (a block in the chat, a Settings group, a menu) and a field; `lg` 10 px for
-  what floats over the app, and nothing rounder. The one exception is a chat bubble (`--radius-bubble`, 19 px, its
-  run's inner corners 6 px): bubbles keep their soft rounding, the human's call, so a one-line bubble is near a
-  capsule and reads as speech. A thing inside another is never rounder than it. Pills (`--radius-pill`) only for what is one by nature: a capsule, a pin, an avatar, a dot.
+- **Corners come from one scale** (`--radius-*`, tokens.css), by what a thing is and so how big, never chosen per screen
+  (`corners.test.ts` refuses any other value): `xs` 5 px for marks inside text and a checkbox; `sm` 8 px for a button, a
+  tab, a menu's row (`item`); `field` 10 px; `md` 10 px for a block inside a card or a bubble; `row` 12 px for a list
+  row's hover and selected box; `menu` 12 px; `composer` 14 px; `card` and `group` 16 px for a card in the chat and in
+  Settings; `lg` 20 px for a dialog; `sheet` 24 px for the Settings window, and nothing rounder. Nested corners share a
+  centre: inner = outer − the gap. From a block up they follow a smoother curve in Chromium, and are plain arcs
+  elsewhere. The one exception is a chat bubble (`bubble`, 19 px, its run's inner corners 6 px): the human's call, so a
+  one-line bubble is near a capsule and reads as speech. Pills (`pill`) only for what is one by nature: a capsule, a
+  pin, an avatar, a dot; never a row, a button or the message box. `bar` 2 px is for what is too small for a step.
 - **Cards only where they earn it:** one thing that stands apart from the list around it (what merges now, a PR's
   summary, a floating surface, a Settings list or set of rows by its rule above). Never a card per row, and never a
   card for a lone row.
@@ -110,7 +113,7 @@ breaks a rule changes this page in the same PR and says why.
 
 ## Controls
 
-- **Compact:** segmented controls are 22–28 px tall, `--radius-sm` segments in a `--radius-md` track, the selected
+- **Compact:** segmented controls are 22–28 px tall, `--radius-sm` segments in a `--radius-track` track, the selected
   one `--raised` with a hairline ring and weight 500. The panel's tabs have no track: words, the open one a soft
   `--selected` box.
 - **Aligned:** an icon sits beside its word, never above it, and both are centred in the control. An icon's middle is

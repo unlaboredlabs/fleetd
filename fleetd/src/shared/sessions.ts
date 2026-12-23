@@ -4,6 +4,7 @@
 // variant's fields sit beside its tag, `Option` fields are optional, and `#[serde(default)]` fields may be absent.
 // Those Rust types aren't rendered to the TypeScript contracts, so this file is kept by hand: change it with
 // sessions.rs, never apart from it. The hub's executor, the link and the node all import from here.
+import type { ConnectionCall, ConnectionReply, SessionConnection } from "./connections.ts";
 import type { GitTools } from "./git_agent.ts";
 import type {
   AiCompany,
@@ -251,6 +252,9 @@ export type SessionLaunch = {
    * is (hub/model_accounts); absent: the node's own way (the bot's key, the team's key, the machine's sign-in). Only
    * nodes listing CAP_MODEL_ACCOUNTS get it. */
   modelAccount?: ModelAccount;
+  /** The endpoint and model the session runs on when `model` names an added endpoint's (`@<connection id>/…`). Only
+   * nodes listing CAP_CONNECTIONS and CAP_OPENCODE get such a launch. */
+  connection?: SessionConnection;
   /** The session runs on a person's own plan (`claudeAccount` or `modelAccount` a person's) and the workspace's key is
    * theirs to use on this machine: a turn that hits the plan's usage limit goes on on the key, in the same session.
    * Only nodes listing CAP_KEY_FALLBACK get it. */
@@ -306,6 +310,8 @@ export type SessionCall =
   /** The workspace's OpenAI API key (and endpoint) for agents on OpenAI: kept with `set`, forgotten without. */
   | { op: "openai_key"; set?: ClaudeSecretSet }
   | { op: "xai_key"; set?: ClaudeSecretSet }
+  /** An added endpoint's key and test (shared/connections.ts). */
+  | ConnectionCall
   /** That key sealed to `to`, another machine's box key (hub/claude_accounts/spread.ts). */
   | { op: "openai_key_reseal"; to: BoxPublicKey }
   | { op: "xai_key_reseal"; to: BoxPublicKey }
@@ -638,6 +644,7 @@ export type SessionOutput =
   | { kind: "model_signin_renewed"; fingerprint?: SecretFingerprint; expiresAtMs?: number; renewed?: true }
   | { kind: "openai_key_saved"; fingerprint?: SecretFingerprint }
   | { kind: "xai_key_saved"; fingerprint?: SecretFingerprint }
+  | ConnectionReply
   | { kind: "claude_account_resealed"; sealed?: SealedSecret }
   | { kind: "secret_resealed"; sealed?: SealedSecret }
   | ({ kind: "bot_secrets_resealed" } & BotSecretsResealed)

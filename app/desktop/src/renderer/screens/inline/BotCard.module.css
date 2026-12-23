@@ -9,7 +9,7 @@
   height: 144px;
   overflow: hidden;
   border: 1px solid var(--hairline);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-card);
   background: var(--raised);
 }
 .opens {
@@ -168,14 +168,14 @@ button + .word {
   min-width: 24px;
   margin: 0 var(--space-2) 0 var(--space-1);
   overflow: hidden;
-  border-radius: 2px;
+  border-radius: var(--radius-bar);
   background: var(--hairline);
   animation: show 160ms 240ms var(--ease-out) backwards;
 }
 .fill {
   display: block;
   height: 100%;
-  border-radius: 2px;
+  border-radius: var(--radius-bar);
   background: var(--accent-fill);
   transform-origin: left;
   transition: transform var(--dur-spring) var(--ease-out);

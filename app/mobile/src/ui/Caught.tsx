@@ -79,7 +79,7 @@ export const caught = (screen: string, children: ReactElement, leave?: Leave): R
 const styles = StyleSheet.create({
   fill: { flex: 1 },
   failed: { alignItems: "center", gap: space.sm, paddingHorizontal: space.xxl, paddingBottom: space.xl },
-  disc: { width: 76, height: 76, borderRadius: 38, alignItems: "center", justifyContent: "center", marginBottom: space.sm },
+  disc: { width: 76, height: 76, borderRadius: 76 / 2, alignItems: "center", justifyContent: "center", marginBottom: space.sm },
   center: { textAlign: "center" },
   actions: { flexDirection: "row", gap: space.md, marginTop: space.xs },
   help: { marginTop: space.md },

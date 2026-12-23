@@ -248,7 +248,7 @@ const styles = StyleSheet.create({
   loading: { marginTop: 64 },
   row: { flexDirection: "row", alignItems: "center", gap: space.md, minHeight: shape.row, paddingHorizontal: space.lg, paddingVertical: 10 },
   tile: { alignItems: "center", justifyContent: "center" },
-  fileTile: { width: 29, height: 29, borderRadius: 7 },
+  fileTile: { width: 29, height: 29, borderRadius: shape.tile },
   grow: { flex: 1, gap: 1 },
   meta: { marginTop: 2 },
 });

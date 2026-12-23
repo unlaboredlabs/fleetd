@@ -361,10 +361,10 @@ function SignInSheet(props: {
 const styles = StyleSheet.create({
   cards: { paddingHorizontal: space.md, paddingTop: space.sm },
   card: { flexDirection: "row", alignItems: "center", gap: space.md, borderRadius: shape.card, borderCurve: "continuous", padding: space.md },
-  tile: { width: 40, height: 40, borderRadius: 12, borderCurve: "continuous", alignItems: "center", justifyContent: "center" },
+  tile: { width: 40, height: 40, borderRadius: shape.mark, borderCurve: "continuous", alignItems: "center", justifyContent: "center" },
   grow: { flex: 1, gap: 2 },
   strong: { fontWeight: "600", flexShrink: 1 },
-  button: { minHeight: 34, borderRadius: 17, paddingHorizontal: 14, justifyContent: "center" },
+  button: { minHeight: 34, borderRadius: 34 / 2, paddingHorizontal: 14, justifyContent: "center" },
   dismiss: { alignSelf: "flex-end", paddingHorizontal: space.md, paddingVertical: space.sm },
   pressed: { opacity: PRESSED_OPACITY },
   outcome: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 5, marginVertical: space.sm, paddingHorizontal: space.xl },

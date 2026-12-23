@@ -145,6 +145,6 @@ const styles = StyleSheet.create({
   field: { flexDirection: "row", alignItems: "center", minHeight: shape.row, paddingHorizontal: space.lg },
   input: { flex: 1, paddingVertical: 11 },
   barRow: { paddingHorizontal: space.lg, paddingBottom: space.md },
-  bar: { height: 4, borderRadius: 2, overflow: "hidden" },
+  bar: { height: 4, borderRadius: shape.bar, overflow: "hidden" },
   barFill: { height: "100%" },
 });
