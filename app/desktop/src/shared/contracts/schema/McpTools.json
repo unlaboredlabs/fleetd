@@ -3912,6 +3912,11 @@
           "$ref": "defs.json#/$defs/ChatMessageId",
           "description": "Its message in the bot's chat: the line a watcher posted, or the lead's first message for the run's order."
         },
+        "noPrice": {
+          "const": true,
+          "description": "A watcher's run on a model whose endpoint publishes no price: it has no `costUsd`.",
+          "type": "boolean"
+        },
         "payloadBytes": {
           "description": "A webhook run: the size of the body it carried. The body itself is in automation_runs only.",
           "maximum": 9007199254740991,
@@ -4166,6 +4171,11 @@
         "costUsd": {
           "minimum": 0,
           "type": "number"
+        },
+        "noPrice": {
+          "const": true,
+          "description": "Some of the runs have no price, and are left out of `costUsd`.",
+          "type": "boolean"
         },
         "runs": {
           "maximum": 9007199254740991,

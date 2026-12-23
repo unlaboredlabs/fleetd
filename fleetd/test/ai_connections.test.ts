@@ -16,7 +16,6 @@ import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { spawnProfile } from "../src/hub/tasks/ports.ts";
 import { death } from "../src/hub/tasks/recovery.ts";
-import { resolveRunsOn } from "../src/hub/tasks/resolve.ts";
 import { applyConnectionKey, connectionKey, testConnection } from "../src/node/actions/connections.ts";
 import { loadOrCreateBoxKey, type NodeBoxKey } from "../src/node/identity.ts";
 import type { AiConnectionAddOutput, AiConnectionModelsGetOutput, AiConnectionSetOutput, AiConnectionsGetOutput, AiPicksGetOutput, HubEvent } from "../src/shared/contracts.ts";
@@ -316,7 +315,7 @@ test("a typed ID beside a list: tried, switched on, removed again; a listed one 
   await expect(k.call("ai_connection_model_remove", { connectionId: id, id: KIMI })).rejects.toThrow("Acme lists Kimi K3 itself");
   await k.call("ai_connection_model_remove", { connectionId: id, id: "acme/preview" });
   expect(picks(k.hub).lost(undefined)).toEqual([{ part: "agents", was: "acme/preview on Acme" }]);
-  expect(() => resolveRunsOn(k.hub, PROJECT, { kind: "write", model: ref("acme/preview") } as never)).toThrow();
+  expect(() => spawnProfile(k.hub, PROJECT, { kind: "write", model: ref("acme/preview") })).toThrow("was removed");
 });
 
 test("Auto takes an added model only once it is switched on, and the lead's list names its endpoint", async () => {

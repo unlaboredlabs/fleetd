@@ -2003,6 +2003,8 @@ export type AutomationRun = {
   lateMin?: number;
   /** Its message in the bot's chat: the line a watcher posted, or the lead's first message for the run's order. */
   messageId?: ChatMessageId;
+  /** A watcher's run on a model whose endpoint publishes no price: it has no `costUsd`. */
+  noPrice?: true;
   /** A webhook run: the size of the body it carried. The body itself is in automation_runs only. */
   payloadBytes?: number;
   runId: AutomationRunId;
@@ -2089,6 +2091,8 @@ export type AutomationUpdateOutput = {
 /** A watcher's runs over a stretch: how many ran, how many spoke up, and their cost in US dollars. */
 export type AutomationUsage = {
   costUsd: number;
+  /** Some of the runs have no price, and are left out of `costUsd`. */
+  noPrice?: true;
   runs: number;
   spoke: number;
 };
