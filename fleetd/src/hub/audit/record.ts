@@ -7,6 +7,7 @@
 // Never a value or chat content: names, labels, settings' names and their new choices only.
 import type { AgentKeyInfo, AuditActor, HubEvent, PersonId, ProjectRef } from "../../shared/contracts.ts";
 import type { ToolError } from "../../shared/errors.ts";
+import { HOSTS } from "../../shared/git_host.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Caller, CallObserver } from "../api/registry.ts";
 import type { ToolName } from "../api/tool_roles.ts";
@@ -103,6 +104,8 @@ const automationPlan =
 const keyOf = (hub: Hub, keyId: unknown): AgentKeyInfo | undefined => hub.auth.keys.list().find((k) => k.keyId === keyId);
 
 const workspace = (summary: string, target?: string): Planned => ({ kind: "workspace.settings", summary, ...(target ? { target } : {}) });
+/** GitCafe or Origin, for a line about the workspace's own app there. */
+const hostAppName = (host: unknown) => (host === "gitcafe" || host === "origin" ? HOSTS[host].name : "git host");
 const connection = (added: boolean, what: string): Planned => ({
   kind: added ? "connection.added" : "connection.removed",
   target: what,
@@ -263,6 +266,9 @@ const PLANS: Record<AuditedTool, Plan> = {
   github_disconnect: () => connection(false, "their GitHub account"),
   github_app_create: () => connection(true, "the workspace's GitHub App"),
   github_app_remove: () => connection(false, "the workspace's GitHub App"),
+  host_app_key_set: (_hub, input) => ({ ...connection(true, `the key of the workspace's ${hostAppName(input.host)} app`), summary: `Saved the key of the workspace's ${hostAppName(input.host)} app` }),
+  host_app_install: (_hub, input) => connection(true, `the workspace's ${hostAppName(input.host)} app`),
+  host_app_disconnect: (_hub, input) => connection(false, `the workspace's ${hostAppName(input.host)} app`),
   claude_subscription_set: () => connection(true, "their Claude subscription"),
   claude_signin: () => ({ ...connection(true, "their Claude subscription"), did: (output) => output.signedIn === true }),
   claude_subscription_remove: () => connection(false, "their Claude subscription"),
