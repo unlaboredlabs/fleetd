@@ -8,7 +8,12 @@
 // order's script (secrets/env.ts), which a Claude or Antigravity session's shell sources before each command; Codex can run
 // commands without a startup script. The wrappers, first on every order's session's PATH, read the order's script at each call, whatever harness
 // runs the command.
+//
+// On GitCafe and Origin the order's token is `FLEETD_GIT_TOKEN` (shared/git_login.ts). `git` reads it from the order's
+// script at each call too, and is given a credential helper bound to the address of the host whose token it is, so it
+// is offered there and nowhere else; a token of no known kind is bound nowhere. `gh` has no part in those hosts.
 import { join } from "node:path";
+import { addressOf, GIT_TOKEN_ENV, helperFor, LOGINS, TOKEN_HOSTS, type TokenHost } from "../shared/git_login.ts";
 import { BLOCKED_TOKEN, UNRENEWED_TOKEN } from "../shared/github_placeholders.ts";
 import type { Node } from "./api.ts";
 import { hubCall, onLocal } from "./browser/node.ts";
@@ -42,10 +47,44 @@ export const BLOCKED_LINE =
   "fleetd: the GitHub connection of the person who started this order was taken back, so GitHub refuses GH_TOKEN. " +
   "Keep your work committed and tell your lead: they connect GitHub again in Settings › Account › GitHub.";
 
+/** Where each host's git answers, when not at its own address: a test's stand-in. */
+export type Addresses = Partial<Record<TokenHost, string>>;
+
+/**
+ * git's part for GitCafe and Origin: the order's `FLEETD_GIT_TOKEN` as its script holds it now (the script alone says
+ * so while it can be read, so a token taken out of it is gone from the next call), and, after git's own config, a
+ * helper for the address of the host whose token it is.
+ */
+function hostToken(addresses: Addresses): string {
+  const kinds = TOKEN_HOSTS.map((h) => {
+    const address = addresses[h] ?? addressOf(h);
+    return `  ${LOGINS[h].prefix}?*) address=${quoted(address)}; helper=${quoted(helperFor(h, address))} ;;`;
+  }).join("\n");
+  return `if [ -n "$order" ] && [ -r "$order" ]; then
+  ${GIT_TOKEN_ENV}=$(unset ${GIT_TOKEN_ENV}; . "$order" >/dev/null 2>&1; printf '%s' "\${${GIT_TOKEN_ENV}:-}")
+  [ -n "$${GIT_TOKEN_ENV}" ] || unset ${GIT_TOKEN_ENV}
+fi
+address=
+case "\${${GIT_TOKEN_ENV}:-}" in
+${kinds}
+esac
+if [ -n "$address" ]; then
+  export ${GIT_TOKEN_ENV}
+  n=\${GIT_CONFIG_COUNT:-0}
+  case "$n" in ''|*[!0-9]*) n=0 ;; esac
+  export "GIT_CONFIG_KEY_$n=credential.$address.helper" "GIT_CONFIG_VALUE_$n="
+  n=$((n + 1))
+  export "GIT_CONFIG_KEY_$n=credential.$address.helper" "GIT_CONFIG_VALUE_$n=$helper"
+  GIT_CONFIG_COUNT=$((n + 1))
+  export GIT_CONFIG_COUNT
+fi
+`;
+}
+
 /** The wrapper for `name` on a node whose home is `home`: the first `name` on PATH outside its folder that isn't a
  * fleetd wrapper, run with the order's `GH_TOKEN` as it is now, renewed first through `fleetd` (`exe`, its argv) when
  * it is a placeholder for want of one. */
-export function script(home: string, name: (typeof WRAPPED)[number], exe: string[]): string {
+export function script(home: string, name: (typeof WRAPPED)[number], exe: string[], addresses: Addresses = {}): string {
   const remote = name === "gh" ? "remote=1" : `remote=\nfor a in "$@"; do\n  case "$a" in ${GIT_REMOTE.join("|")}) remote=1; break ;; esac\ndone`;
   return `#!/bin/sh
 ${MARK}
@@ -96,15 +135,15 @@ case "\${GH_TOKEN:-}" in
     fi
     ;;
 esac
-exec "$real" "$@"
+${name === "git" ? hostToken(addresses) : ""}exec "$real" "$@"
 `;
 }
 
 /** Writes the wrappers (unless they already say the same), puts their folder first on `env`'s PATH and names the
  * order's script for them. Left as it is when they can't be written: commands then keep the token of their shell. */
-export function addToPath(home: string, env: Env, orderScript: string, exe: string[]): void {
+export function addToPath(home: string, env: Env, orderScript: string, exe: string[], addresses: Addresses = {}): void {
   try {
-    for (const name of WRAPPED) writeWrapper(home, name, script(home, name, exe), binDir(home));
+    for (const name of WRAPPED) writeWrapper(home, name, script(home, name, exe, addresses), binDir(home));
   } catch (error) {
     console.warn(`${new Date().toISOString()} WARN agents' git and gh keep the GitHub token of their shell: the wrappers were not written: ${(error as Error).message}`);
     return;

@@ -4,6 +4,7 @@
 // the filesystem and git work on its machine; gh runs on the hub machine, and `gh repo list` falls back to the target
 // worker when the hub has no gh login.
 import { cloneUrl, HOSTS, nameOf, parseRepo } from "../../shared/git_host.ts";
+import { tokenRemote } from "../../shared/git_login.ts";
 import type {
   CloneTarget,
   GitHubCandidate,
@@ -27,6 +28,7 @@ import type { Caller } from "../api/registry.ts";
 import { allows } from "../auth/index.ts";
 import { githubApps } from "../github_app/index.ts";
 import { sealedTo } from "../github_app/sessions.ts";
+import { cloneToken as hostCloneToken, NodeTooOld } from "../host_tokens/index.ts";
 import { ExecutorError, executors, type NodeOperation } from "../executor/index.ts";
 import { eligibleLeadMachines } from "../leads/placement.ts";
 import { link } from "../link/index.ts";
@@ -142,6 +144,17 @@ export async function ghRepoListOn(hub: Hub, m: MachineId): Promise<GhRepos> {
  * private repo with, so no machine needs a `gh auth login` for it. Undefined where the App doesn't reach the repo
  * (the machine's own login clones it, as before) or the machine can't take a secret. */
 export async function cloneToken(hub: Hub, m: MachineId, url: string): Promise<string | undefined> {
+  if (tokenRemote(url)) {
+    // GitCafe and Origin: the same, from the workspace's connection there. A node too old to keep such a token to its
+    // host is refused in so many words, never sent one.
+    try {
+      return await hostCloneToken(hub, m, url);
+    } catch (error) {
+      if (error instanceof NodeTooOld) throw error;
+      console.warn(`a clone of ${parseRepo(url)} on ${m} goes without the workspace's token: ${(error as Error).message}`);
+      return undefined;
+    }
+  }
   if (!url.startsWith(`https://${HOSTS.github.key}/`)) return undefined;
   const repo = parseRepo(url);
   if (repo === undefined) return undefined;

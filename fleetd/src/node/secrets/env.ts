@@ -10,6 +10,7 @@
 import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
+import { GIT_TOKEN_ENV, hostOfToken } from "../../shared/git_login.ts";
 import { NO_XDG } from "../agent_home.ts";
 import { mkdirPrivate } from "../config.ts";
 import { loadOrCreateBoxKey, type NodeBoxKey } from "../identity.ts";
@@ -216,6 +217,10 @@ const plain = (id: string) => /^[A-Za-z0-9_-]+$/.test(id);
 const orderFile = (home: string, projectId: string, orderId: string) =>
   plain(projectId) && plain(orderId) ? join(home, ORDER_DIR, projectId, `${orderId}.json`) : undefined;
 export const exportable = (name: string) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !envNameReserved(name) && name !== "OP_SERVICE_ACCOUNT_TOKEN";
+/** A name an order's variable may have: any a bot's may, and fleetd's own `FLEETD_GIT_TOKEN`, the order's token for
+ * its repo's host (shared/git_login.ts), which only the workspace hands over and only as a token of such a host. */
+const orderNameReserved = (name: string) => envNameReserved(name) && name !== GIT_TOKEN_ENV;
+const orderExportable = (name: string) => exportable(name) || name === GIT_TOKEN_ENV;
 
 /** Harness auth and gateway variables cleared before a session's shell exports the bot's own variables, so shell
  * commands never inherit the workspace's model login or proxy while still letting a bot set any of them itself. */
@@ -290,7 +295,7 @@ function writeOrder(path: string, order: OrderFile, shown: string): void {
   }
   const script = Object.keys(order.vars)
     .sort()
-    .filter(exportable)
+    .filter(orderExportable)
     .map((n) => `export ${n}=${shellQuote(order.vars[n]!)}\n`)
     .join("");
   try {
@@ -304,7 +309,7 @@ function writeOrder(path: string, order: OrderFile, shown: string): void {
 export function deliverOrderVar(home: string, projectId: string, orderId: string, name: string, value: Uint8Array): void {
   const path = orderFile(home, projectId, orderId);
   if (!path) throw new Error(`${projectId}/${orderId} names no order`);
-  if (envNameReserved(name)) throw new Error(`${name} is reserved for fleetd itself: an order can't set it`);
+  if (orderNameReserved(name)) throw new Error(`${name} is reserved for fleetd itself: an order can't set it`);
   if (value.length === 0) throw new Error(`${name}'s value is empty`);
   if (value.length > ENV_VALUE_MAX_BYTES) throw new Error(`${name}'s value is over 64 KiB`);
   if (value.includes(0)) throw new Error(`${name}'s value holds a NUL character`);
@@ -314,6 +319,7 @@ export function deliverOrderVar(home: string, projectId: string, orderId: string
   } catch {
     throw new Error(`${name}'s value is not UTF-8 text`);
   }
+  if (name === GIT_TOKEN_ENV && hostOfToken(text) === undefined) throw new Error(`${name} takes only a GitCafe or Origin installation token`);
   const shown = `${ORDER_DIR}/${projectId}/${orderId}.json`;
   let order: OrderFile;
   try {
@@ -351,7 +357,7 @@ export function orderVarsForSpawn(home: string, projectId: string, orderId: stri
     const order = JSON.parse(bytes.toString("utf8")) as OrderFile;
     const vars: Vars = Object.keys(order.vars)
       .sort()
-      .filter((n) => !envNameReserved(n))
+      .filter((n) => !orderNameReserved(n))
       .map((n) => [n, order.vars[n]!]);
     if (vars.length === 0) return { vars: [] };
     return { vars, digest: createHash("sha256").update(bytes).digest("hex").slice(0, 16) };
