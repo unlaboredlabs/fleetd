@@ -35,6 +35,16 @@ async function sentBack(reason: string) {
 test("a reviewed head with no checks in a repo that runs CI wakes its writer once", async () => {
   await waiting();
   await sentBack("no check");
+  // Late green checks can put it back in line. A refusal on that same head mustn't send a second message.
+  k.gh.runs = () => [green];
+  k.gh.mergeReplies = Array.from({ length: 30 }, () => httpError(405, 'Required status check "check" is expected.'));
+  const train = k.restarted();
+  await train.step(REPO);
+  expect(k.change(7).state).toBe("ready");
+  await train.step(REPO);
+  expect(k.gh.log).toContain("refused #7");
+  expect(k.change(7).state).toBe("ci_failed");
+  expect(k.host.sends).toHaveLength(1);
 });
 
 test("a writer that cannot resume sends the same instruction to the lead", async () => {

@@ -2409,13 +2409,15 @@ export class Train {
     return true;
   }
 
-  /** Park this head until its writer pushes. A green manual run mustn't put it straight back in the queue. */
+  /** Watch for late checks after a timeout. After a merge refusal the head already looks green, so wait for a push. */
   private async missingChecks(change: Change, reason: string): Promise<void> {
     const { changeId, headSha } = change;
     const min = Math.floor(this.options.checksStartWaitMs / 60_000);
     const why = `After ${min} min on ${short(headSha)}, ${reason}.`;
     if (this.records.get(changeId)?.headSha !== headSha) return;
-    const parked = this.update(changeId, ["ready", "ci", "merging"], c => ({ ...c, state: "ci_failed", lastError: errorText(why) }));
+    const parked = this.update(changeId, ["ready", "ci", "merging"], c => ({
+      ...c, state: "ci_failed", lastError: errorText(c.state === "merging" ? why : `${CI_TIMED_OUT}. ${why}`),
+    }));
     if (!parked) return;
     const kind = `checks_told:${headSha}`;
     if (this.records.forPr(change.repo, change.prNumber, -1).some(c => this.records.wait(c.changeId, kind))) return;
