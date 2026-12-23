@@ -3,7 +3,7 @@ import { TOOLS } from "../../src/hub/api/tool_roles.ts";
 import type { Registry } from "../../src/hub/api/registry.ts";
 import { toolsList } from "../../src/hub/mcp/endpoint.ts";
 import { SCHEMAS, TOOL_LIST } from "../../src/pkg/tools.ts";
-import { allowed, exported, findings, line, peers, readRepo, type scan } from "./purity.ts";
+import { allowed, exported, findings, line, peers, readRepo, ROOT, type scan } from "./purity.ts";
 
 // The package's promise (docs/CONTRIBUTING.md "The package"): what the root package.json exports runs in a server
 // that has no hub around it.
@@ -21,6 +21,20 @@ test("every module the package exports is pure, through all it imports", () => {
   // A module named here either stays pure (its new import goes elsewhere) or loses its line in package.json's
   // `exports`, which whoever imports the package then sees at their next bump.
   expect(impure).toEqual([]);
+});
+
+test("the cloud can import the GitCafe and Origin app, token and login modules", async () => {
+  const entries = {
+    "fleetd/hub/host_apps/rules": "APP_HOSTS",
+    "fleetd/hub/host_apps/gitcafe": "GITCAFE",
+    "fleetd/hub/host_apps/origin": "ORIGIN",
+    "fleetd/hub/host_apps/sign": "jwt",
+    "fleetd/hub/host_tokens/rules": "marginMs",
+    "fleetd/shared/git_login": "LOGINS",
+  };
+  for (const [name, member] of Object.entries(entries)) {
+    expect(await import(Bun.resolveSync(name, ROOT))).toHaveProperty(member);
+  }
 });
 
 test("fleetd/tools lists the tools as the hub's tools/list does: each one, in its order, with its description and schemas", () => {
