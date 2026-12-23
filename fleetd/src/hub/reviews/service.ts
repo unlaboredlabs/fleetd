@@ -893,7 +893,7 @@ export class Reviews implements ReviewGate {
     this.db.transaction(() => {
       this.save(change, run);
       this.snapshot(change, run);
-      this.train.records.note(change.changeId, NEEDS_YOU_PREFIX + why);
+      this.train.note(change.changeId, NEEDS_YOU_PREFIX + why);
     })();
     this.notify(change, run.pending!.request, `Read review_read, then answer with review_plan. ${why}`);
   }

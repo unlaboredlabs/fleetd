@@ -30,6 +30,20 @@ test("prints the app's parts under their headings", () => {
   expect(text).toContain("  Nothing running            1m   1%");
 });
 
+test("a review's two halves are apart, and an older one beside them says it is older", () => {
+  const print = (kinds: Record<string, number>) => {
+    const list = Object.entries(kinds).map(([kind, ms]) => ({ kind, ms, n: 1 }));
+    const ms = list.reduce((n, k) => n + k.ms, 0);
+    const b = { wallMs: ms, agentMs: ms, byCategory: [{ cat: "pipeline", ms, n: list.length, kinds: list }], coverage: { complete: true } };
+    return render(undefined, { target: "", since: "2026-12-16T00:00:00.000Z", json: false }, b, { insights: [] }, "UTC");
+  };
+  const split = print({ "change.reviewing": 600_000, "change.fixing": 1_800_000 });
+  expect(split).toMatch(/Checking +40m +100%\n +Fixing what it found +30m +75%\n +Being reviewed +10m +25%/);
+  expect(split).not.toContain("Review ");
+  expect(print({ "change.review": 600_000, "change.reviewing": 600_000 })).toMatch(/Review \(older\) +10m +50%/);
+  expect(print({ "change.review": 600_000 })).toMatch(/Review +10m +100%/);
+});
+
 test("two commands at once aren't called reading and editing", () => {
   const cats = [{ cat: "tools", ms: 60_000, n: 3, kinds: [{ kind: "tool.bash", ms: 0, n: 2 }, { kind: "tools.parallel", ms: 60_000, n: 1 }] }];
   const b = { wallMs: 60_000, agentMs: 60_000, byCategory: cats, coverage: { complete: true } };

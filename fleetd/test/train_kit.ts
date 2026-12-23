@@ -926,7 +926,12 @@ export class FakeHost implements TrainHost {
   /** The spans the train wrote, in order. */
   spans: Parameters<TimeSink["span"]>[0][] = [];
   time(): TimeSink | undefined {
-    return { span: (s) => void this.spans.push(s), close: () => {} };
+    return {
+      span: (s) => void this.spans.push(s),
+      close: (prefix, atMs) => {
+        for (const s of this.spans) if (s.endMs === undefined && String(s.srcKey).startsWith(prefix)) s.endMs = atMs;
+      },
+    };
   }
   /** The write tasks under way, with what each was asked. */
   readonly underWay: WorkView[] = [];

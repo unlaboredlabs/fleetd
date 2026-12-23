@@ -2,6 +2,7 @@
 // about one.
 import type { Change, PrHeldFor } from "../../shared/contracts.ts";
 import { hostOf } from "../../shared/git_host.ts";
+import { peopleHold } from "../reviews/people_rules.ts";
 import { provesApproval } from "./host_rules.ts";
 
 /** Batch PRs in CI at once: the one that lands next, and one behind it. */
@@ -40,6 +41,10 @@ export const GAINED_CI = "its repo now has CI that runs on it, so it goes again 
 export const GOT_HOLD = "got the `hold` label";
 /** The reviews' note on a Change its findings block (reviews/service.rs `BLOCKED`). */
 export const BLOCKED_PREFIX = "waiting for a new head: ";
+
+/** Whether a Change in review is back with its writer for what was found, by the reviews or by people on its host. */
+export const beingFixed = (c: Change): boolean =>
+  c.state === "reviewing" && (c.lastError?.startsWith(BLOCKED_PREFIX) === true || c.lastError?.startsWith(peopleHold(c.repo)) === true);
 
 /** A Change in `ci_failed` because its CI timed out, not because a check went red. */
 export const timedOut = (change: Change) => change.state === "ci_failed" && (change.lastError?.startsWith(CI_TIMED_OUT) ?? false);

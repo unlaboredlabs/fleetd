@@ -22,6 +22,7 @@ import { timedCall } from "../timings/index.ts";
 import { newRid } from "../../shared/timing.ts";
 import { register as registerLive } from "./live/index.ts";
 import { events } from "../store/events.ts";
+import { REVIEW_SPLIT, unsplitInput, unsplitOutput } from "../time/review_split.ts";
 import type { Updates } from "../update/index.ts";
 import { eventFor } from "./visible.ts";
 
@@ -100,6 +101,8 @@ export class AppConn {
   key: string | undefined;
   caller: Caller | undefined;
   deflate = false;
+  /** Whether the app reads a review's time split in two (time/review_split.ts). */
+  reviewSplit = false;
   closed = false;
   /** The event stream: where it is, and whether it rides the push or reads its backlog. */
   stream: { cursor: number; live: boolean; generation: number } | undefined;
@@ -369,6 +372,7 @@ export class AppWs {
   private ready(conn: AppConn, key: string, caller: Caller, features: string[]): void {
     conn.key = key;
     conn.caller = caller;
+    conn.reviewSplit ||= features.includes(REVIEW_SPLIT);
     const deflate = !conn.deflate && features.includes(APP_DEFLATE);
     conn.deflate ||= deflate;
     this.write(conn, JSON.stringify({ t: "ready", protocol: PROTOCOL_VERSION, version: VERSION, features: APP_FEATURES }));
@@ -531,8 +535,9 @@ export class AppWs {
     void (async () => {
       let frame: Record<string, unknown>;
       try {
-        const result = await timedCall(this.hub, rid, tool, () => (this.tools as Registry).call(this.hub, caller, tool, input));
-        if ("output" in result) frame = { t: "result", id, output: result.output };
+        const asked = conn.reviewSplit ? input : unsplitInput(tool, input);
+        const result = await timedCall(this.hub, rid, tool, () => (this.tools as Registry).call(this.hub, caller, tool, asked));
+        if ("output" in result) frame = { t: "result", id, output: conn.reviewSplit ? result.output : unsplitOutput(tool, result.output) };
         else if (result.error.kind === "tool") frame = errorFrame(result.error.error, id);
         else if (result.error.kind === "unknown") {
           frame = errorFrame(new ToolError("not_found", `No tool ${tool}.`, "Use a tool name from the workspace's MCP tool list."), id);

@@ -3,6 +3,7 @@ import { doctor } from "../src/hub/doctor/index.ts";
 import { serve, stop } from "../src/hub/http/index.ts";
 import { build } from "../src/hub/serve/index.ts";
 import { events, type NewEvent } from "../src/hub/store/events.ts";
+import { write } from "../src/hub/time/store.ts";
 import { PROTOCOL_VERSION } from "../src/shared/contracts.ts";
 import { FakeApp } from "./fake-app.ts";
 import { deflateBomb, hubHome, insertKey } from "./helpers.ts";
@@ -82,6 +83,42 @@ test("a compressed frame that inflates past the cap, or isn't DEFLATE, closes th
     app.ws.send(frame);
     expect(await app.closed).toEqual({ code: 1007, reason: "a compressed frame does not inflate" });
   }
+});
+
+test("an app from before a review's time was split reads it whole, with the same sums and the same steps", async () => {
+  const MIN = 60_000;
+  const start = hub.clock.now() - 100 * MIN;
+  hub.db.transaction((c) => {
+    let at = start;
+    for (const [kind, minutes] of [["change.review", 5], ["change.reviewing", 9], ["change.fixing", 30], ["change.reviewing", 6], ["change.ci", 12]] as const) {
+      const endMs = at + minutes * MIN;
+      write(c, { src: "h", srcKey: `change/X1/${at}`, lane: "change:X1", ids: { machineId: "devbox" }, kind, status: "ok", startMs: at, endMs });
+      at = endMs;
+    }
+  });
+  const read = async (name: string, features: string[]) => {
+    const { app } = await authed(insertKey(hub.db, all, name), features);
+    const scope = { kind: "machine", machineId: "devbox" };
+    const since = new Date(start).toISOString();
+    const call = async (id: string, tool: string, input: unknown) => {
+      await app.send({ t: "call", id, tool, input });
+      return (await app.next((f) => f.id === id)).output as never;
+    };
+    const total = await call("b", "time_breakdown", { scope, since, compare: { since, until: new Date(start + 50 * MIN).toISOString() } }) as
+      { byCategory: { cat: string; ms: number; kinds: { kind: string; ms: number; n: number }[] }[]; compare: { byCategory: { kinds: { kind: string; ms: number }[] }[] } };
+    const steps = await call("s", "time_spans", { scope, since, kinds: ["change.review"], limit: 50 }) as { spans: { kind: string }[] };
+    app.close();
+    const pipeline = total.byCategory.find((x) => x.cat === "pipeline")!;
+    const minutes = (kinds: { kind: string; ms: number }[]) => Object.fromEntries(kinds.map((k) => [k.kind, k.ms / MIN]));
+    return { minutes: pipeline.ms / MIN, kinds: minutes(pipeline.kinds), before: minutes(total.compare.byCategory.flatMap((x) => x.kinds)), steps: steps.spans.map((x) => x.kind) };
+  };
+  expect(await read("old-app", ["deflate"])).toEqual({
+    minutes: 62, kinds: { "change.review": 50, "change.ci": 12 }, before: { "change.review": 50 }, steps: Array(4).fill("change.review"),
+  });
+  const split = { "change.review": 5, "change.reviewing": 15, "change.fixing": 30 };
+  expect(await read("new-app", ["deflate", "review_split"])).toEqual({
+    minutes: 62, kinds: { ...split, "change.ci": 12 }, before: split, steps: ["change.review"],
+  });
 });
 
 test("a key revoked on this workspace closes its connections as unauthorized", async () => {

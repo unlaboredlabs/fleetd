@@ -151,7 +151,7 @@ export const delta = (before: number, now: number): string => {
   return p > 0 ? `▲ ${p}%` : `▼ ${-p}%`;
 };
 
-export const KIND_WORD: Record<SpanKind, string> = {
+const KIND_WORD: Record<SpanKind, string> = {
   run: "run",
   "model.message": "model message",
   "model.first_token": "first token",
@@ -183,6 +183,8 @@ export const KIND_WORD: Record<SpanKind, string> = {
   "wait.permission": "approvals",
   "wait.request": "requests",
   "change.review": "review",
+  "change.reviewing": "being reviewed",
+  "change.fixing": "fixing what it found",
   "change.queue": "merge queue",
   "change.rebase": "rebase",
   "change.ci": "CI",
@@ -194,6 +196,8 @@ export const KIND_WORD: Record<SpanKind, string> = {
   idle: "idle",
   gap: "missing data",
 };
+/** A kind in a word; one a newer workspace records reads by its own name ("change.new" → "change new"). */
+export const kindWord = (kind: SpanKind): string => (Object.hasOwn(KIND_WORD, kind) ? KIND_WORD[kind] : (kind as string).replaceAll(/[._]/gu, " "));
 
 export { ROLE_WORD };
 
@@ -253,7 +257,7 @@ export const spanTitle = (span: Span, humanize: (key: string) => string = (k) =>
   if (span.extra?.check !== undefined) return span.extra.check;
   if (span.extra?.key !== undefined) return `secret: ${humanize(span.extra.key)}`;
   if (span.label !== undefined && span.label !== "") return span.label;
-  return KIND_WORD[span.kind];
+  return kindWord(span.kind);
 };
 
 /**

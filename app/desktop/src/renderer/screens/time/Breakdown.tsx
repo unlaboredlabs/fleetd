@@ -6,7 +6,7 @@ import { byHeading, partKinds, partLabel, partNote, partTotals, type HeadingTota
 import { profileWord, Text, Truncate, cx, humanizeKey } from "../../ui";
 import { fmtTokens } from "../live/format";
 import type { Linked } from "./data";
-import { KIND_WORD, agentName, delta, fmtBytes, fmtDur, gapText, pct, type Missing, type Names } from "./format";
+import { kindWord, agentName, delta, fmtBytes, fmtDur, gapText, pct, type Missing, type Names } from "./format";
 import { partStyle } from "./look";
 import type { TimeBreakdownOutput } from "./types";
 import s from "./Time.module.css";
@@ -30,14 +30,14 @@ const agentOf = (names: Names, threadId: string): string | undefined => {
 };
 
 /** "Bash 49m (67) · git 2m (5)": the biggest kinds in a part; first token carries its ≈. A lone kind says nothing new. */
-export const kindsText = (p: PartTotal): string => {
+export const kindsText = (p: PartTotal, seen: Parameters<typeof partNote>[1]): string => {
   const kinds = p.kinds.filter((k) => k.ms > 0).sort((a, b) => b.ms - a.ms);
   const calls = p.part === "commands" || p.part === "files";
   const inside =
     kinds.length < 2 && !calls
       ? []
-      : kinds.slice(0, 4).map((k) => `${KIND_WORD[k.kind]} ${k.kind === "model.first_token" ? "≈ " : ""}${fmtDur(k.ms)}${calls ? ` (${k.n})` : ""}`);
-  return [partNote(p.part), ...inside].filter((x) => x !== undefined).join(" · ");
+      : kinds.slice(0, 4).map((k) => `${kindWord(k.kind)} ${k.kind === "model.first_token" ? "≈ " : ""}${fmtDur(k.ms)}${calls ? ` (${k.n})` : ""}`);
+  return [partNote(p.part, seen), ...inside].filter((x) => x !== undefined).join(" · ");
 };
 
 const partLink = (part: TimePart): Linked => ({ title: partLabel(part), kinds: partKinds(part) });
@@ -87,6 +87,7 @@ function PartRows({ headings, whole, was, label, onPart }: {
   onPart: (p: PartTotal) => void;
 }) {
   const max = Math.max(1, ...headings.map((h) => h.parts[0]?.ms ?? 0));
+  const seen = headings.flatMap((h) => h.parts.map((p) => ({ part: p.part, ms: p.ms + (was?.get(p.part) ?? 0) })));
   const change = (before: number, ms: number) => (
     <>
       <Num tone="quiet">{fmtDur(before)}</Num>
@@ -120,10 +121,10 @@ function PartRows({ headings, whole, was, label, onPart }: {
           <Num>{fmtDur(p.ms)}</Num>
           <Num tone="quiet">{pct(p.ms, whole)}</Num>
           <span className={cx(s.meter)} aria-hidden>
-            <span style={{ ...partStyle(p.part), width: `${Math.max(2, (p.ms / max) * 100)}%` }} />
+            <span style={{ ...partStyle(p.part), width: p.ms === 0 ? 0 : `${Math.max(2, (p.ms / max) * 100)}%` }} />
           </span>
           <Truncate expand="none" size="xs" tone="quiet">
-            {kindsText(p)}
+            {kindsText(p, seen)}
           </Truncate>
           {was !== undefined ? change(was.get(p.part) ?? 0, p.ms) : null}
         </RowButton>

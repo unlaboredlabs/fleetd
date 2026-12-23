@@ -24,13 +24,17 @@ export interface Palette {
 const cssVar = (el: Element, name: string, fallback: string): string => getComputedStyle(el).getPropertyValue(name).trim() || fallback;
 
 /** A static diagonal hatch: the same tile every paint, so nothing shimmers. */
-const hatch = (color: string, line: number, gap: number, dpr: number): CanvasPattern | undefined => {
+const hatch = (color: string, under: string | undefined, line: number, gap: number, dpr: number): CanvasPattern | undefined => {
   const size = Math.round((line + gap) * 2 * dpr);
   const tile = document.createElement("canvas");
   tile.width = size;
   tile.height = size;
   const c = tile.getContext("2d");
   if (c === null) return undefined;
+  if (under !== undefined) {
+    c.fillStyle = under;
+    c.fillRect(0, 0, size, size);
+  }
   c.strokeStyle = color;
   c.lineWidth = line * dpr;
   c.beginPath();
@@ -61,7 +65,7 @@ export const readPalette = (el: Element, dpr: number): Palette => {
   const edge: (string | undefined)[] = [];
   for (const part of TIME_PART_IDS) {
     const look = PART_LOOK[part];
-    if (look.fill !== undefined) fill[PART_CODE[part]] = look.striped ? hatch(colour(look.fill), STRIPE.line, STRIPE.gap, dpr) : colour(look.fill);
+    if (look.fill !== undefined) fill[PART_CODE[part]] = look.striped ? hatch(colour(look.fill), look.under === undefined ? undefined : colour(look.under), STRIPE.line, STRIPE.gap, dpr) : colour(look.fill);
     if (look.edge !== undefined) edge[PART_CODE[part]] = colour(look.edge);
   }
   probe.remove();
