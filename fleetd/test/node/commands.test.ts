@@ -276,6 +276,37 @@ test("a refused command suggests only a matching Vault variable of its own bot",
   }
 });
 
+test("Vault guidance accounts for order overrides and local sinks keyed vault.env", async () => {
+  const home = tempHome();
+  try {
+    const box = loadOrCreateBoxKey(home.dir);
+    const ctx: SecretsContext = { machineId: "devbox", roots: [home.dir], home: home.dir, boxKey: box };
+    const seal = (v: string) => Buffer.from(box.seal(Buffer.from(v))).toString("base64");
+    applyProjectEnv(home.dir, "p1", [{ name: "HF_TOKEN", sealed: seal("bot-fixture"), kind: "secret" }], [], box);
+    const frame = {
+      id: "g1", projectId: "p1", cwd: home.dir, timeoutSec: 10,
+      argv: ["sh", "-c", 'test "$HF_TOKEN" = bot-fixture && echo bot'],
+      secretEnv: [{ name: "HF_TOKEN", secretKey: "hf.key" }],
+    };
+    const source = { projectId: "p1", secretKey: "vault.env" };
+    expect(deliverSecret({ ...source, id: "d1", sink: "order:devbox:W31", envName: "HF_TOKEN", sealed: seal("order-fixture") }, ctx).error).toBeUndefined();
+    const order = await runGated({ ...frame, orderId: "W31" }, ctx);
+    expect(order.error).toContain("order's variable takes precedence");
+    expect(order.error).toContain("omit workstreamId");
+    const entry = JSON.parse(order.error!.slice(order.error!.indexOf("{")));
+    expect(await runGated({ ...frame, secretEnv: [entry] }, ctx)).toMatchObject({ exitCode: 0, outputTail: "bot\n" });
+
+    const sink = `env:devbox:${home.dir}/app.env`;
+    expect(deliverSecret({ ...source, id: "d2", sink, envName: "OTHER_NAME", sealed: seal("sink-fixture") }, ctx).error).toBeUndefined();
+    const local = await runGated(frame, ctx);
+    expect(local.error).toContain("local sink takes precedence for vault.env");
+    expect(local.error).not.toContain("{");
+    expect(JSON.stringify([order, local])).not.toMatch(/fixture|OTHER_NAME/);
+  } finally {
+    home.done();
+  }
+});
+
 test("the session a call comes from is the process's, never the frame's claim", () => {
   const frame = { id: "c", cwd: "/w", call: { op: "task_list" } };
   expect(attribute(frame, { kind: "session", session: "t1" })).toMatchObject({ threadId: "t1" });

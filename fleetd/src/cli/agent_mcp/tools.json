@@ -538,7 +538,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Ask approval for exact argv on the bot's computer (prod writes, spending, deletion, key use). cwd can't switch computers. secretEnv reads local sinks or workstreamId variables (stripe.key → STRIPE_KEY unless envName overrides). For this bot's Vault on a linked machine use secretEnv [{\"name\": \"HF_TOKEN\", \"secretKey\": \"vault.env\", \"envName\": \"HF_TOKEN\"}]. name is the command's variable, envName the Vault name. Exit and output follow.",
+   "description": "Ask approval for exact argv on the bot's computer (prod writes, spending, deletion, key use). cwd can't switch computers. For this bot's Vault on a linked machine use secretEnv [{\"name\": \"HF_TOKEN\", \"secretKey\": \"vault.env\", \"envName\": \"HF_TOKEN\"}]. name is the command's variable, envName the Vault name (default stripe.key → STRIPE_KEY). A local sink keyed vault.env wins regardless of envName. Order variables override the bot's unless you omit workstreamId. Exit and output follow.",
    "inputSchema": {
     "properties": {
      "argv": {
