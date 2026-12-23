@@ -8,7 +8,7 @@
 // wait, a dead address without end: here only a busy endpoint and a short limit are its to wait for. Any other failure
 // ends the turn at once (`giveUp`), and the turn ends in the words kept here (`failure`), not in OpenCode's.
 import { AddressRefused, callHeaders, refusal, silence } from "../../../shared/connection_probe.ts";
-import { type ConnectionKey, KIND_PATH, KINDS } from "../../../shared/connections.ts";
+import { type ConnectionKey, keyGiven, keyProblem, KIND_PATH, KINDS } from "../../../shared/connections.ts";
 import { LONG_COOLDOWN_MS, resetMs, some, textLimit } from "../../../shared/limit_text.ts";
 import type { RunFailure, RunUsage } from "../../../shared/sessions.ts";
 import { connectionFetch } from "../../actions/connections.ts";
@@ -151,7 +151,11 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
     if (!connection.hasKey) return { address: connection.address };
     const held = key?.();
     if (held === undefined) fail("auth", `This machine has no key for ${name}. Add it again in Settings › AI & models`);
-    else return { key: held.value, address: held.endpoint };
+    else {
+      const short = keyProblem(held.value);
+      if (short === undefined) return { key: keyGiven(held.value), address: held.endpoint };
+      fail("auth", `${short}: type the one of ${name} again in Settings › AI & models`);
+    }
     return undefined;
   };
 

@@ -238,9 +238,30 @@ test("a header carries no key, and a key that is a word of the protocol breaks n
   expect(JSON.stringify([...headers])).not.toContain(KEY);
 });
 
-test("a well-known placeholder for a key stays an ordinary word", async () => {
+test("a well-known placeholder for a key is no key, exactly as written: it isn't sent, and stays an ordinary word", async () => {
   const body = events({ choices: [{ index: 0, delta: { content: "ollama runs none" } }] }, { choices: [{ index: 0, delta: { content: " locally s" } }] }, { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] });
-  for (const key of ["ollama", "none", "test", "abc"]) expect((await raw(body, { key }).post()).text).toBe(body);
+  for (const key of ["ollama", "none", "test", "EMPTY"]) {
+    expect((await raw(body, { key }).post()).text).toBe(body);
+    let endpoint = "";
+    const { ep, relay, post } = setup("chat", () => ({ text: "hi" }), { key: () => ({ value: key, endpoint }) });
+    endpoint = ep.url;
+    await post();
+    expect(relay.failure()).toBeUndefined();
+    expect(ep.asked[0]!.headers).not.toHaveProperty("authorization");
+  }
+  for (const key of ["PlAcEhOlDeR", "Test", "Ollama"]) {
+    const { text } = await raw(events({ choices: [{ index: 0, delta: { content: `Your key is ${key}.` } }] }), { key }).post();
+    expect(joined(text)).toBe("Your key is ….");
+  }
+});
+
+test("a key too short to take out of an answer is never sent", async () => {
+  for (const key of ["Q7!", "a"]) {
+    const { relay, post, asked } = raw(events(), { key });
+    expect((await post()).status).toBe(400);
+    expect(asked()).toBe(0);
+    expect(relay.failure()).toEqual({ class: "auth", retries: 0, message: "An endpoint's key has at least 4 characters: type the one of Stand-in again in Settings › AI & models" });
+  }
 });
 
 const ID = "maker/model:free";
@@ -293,6 +314,13 @@ for (const kind of KINDS) {
     }
   });
 }
+
+test("kept to a team's tailnet, nothing is called from a machine that isn't on that one", async () => {
+  const { ep, relay, post } = setup("chat", () => ({ text: "hi" }), { connection: { reach: { tailnet: "nobody.invalid" } }, key: () => ({ value: KEY, endpoint: "http://100.101.1.2:8000/v1" }) });
+  expect((await post()).status).toBe(400);
+  expect(ep.asked).toHaveLength(0);
+  expect(relay.failure()).toEqual({ class: "network", retries: 0, message: "This machine isn't on your team's tailnet, so fleetd doesn't call 100.101.1.2 from it" });
+});
 
 test("a dead address and an answer dropped halfway end the turn in plain words", async () => {
   const gone = setup("chat", () => ({ text: "hi" }));

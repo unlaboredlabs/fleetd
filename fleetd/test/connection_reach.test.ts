@@ -67,20 +67,47 @@ test("a name that is public at first and private later is refused from then on, 
   expect(lookup).toHaveBeenCalledTimes(2);
 });
 
+const TEAM = { tailnet: "tail1234.ts.net" };
+const on = (suffix?: string) => async () => ({ running: true, ...(suffix === undefined ? {} : { suffix }) });
 test("on the tailnet only: its addresses, and nothing else", async () => {
   const url = "http://devbox.tail1234.ts.net:8000/v1";
   for (const ip of ["100.101.1.2", "fd7a:115c:a1e0::7"]) {
     names([ip]);
     const c = calls();
-    await connectionFetch(url, "tailnet", c.at)(`${url}/models`);
+    await connectionFetch(url, TEAM, c.at, on("Tail1234.ts.net."))(`${url}/models`);
     expect(c.to).toEqual([ip]);
   }
   for (const found of [["93.184.216.34"], ["10.0.0.7"], ["100.101.1.2", "10.0.0.7"], []]) {
     names(found);
     const c = calls();
-    await expect(connectionFetch(url, "tailnet", c.at)(`${url}/models`)).rejects.toThrow("isn't on your tailnet");
+    await expect(connectionFetch(url, TEAM, c.at, on("tail1234.ts.net"))(`${url}/models`)).rejects.toThrow("isn't on your tailnet");
     expect(c.to).toEqual([]);
   }
+});
+
+test("on the tailnet only: a machine on another tailnet, or on none, calls nothing there, an IP typed as the address too", async () => {
+  const lookup = names(["100.101.1.2"]);
+  for (const url of ["http://100.101.1.2:8000/v1", "http://[fd7a:115c:a1e0::7]:8000/v1", "http://devbox.tail1234.ts.net:8000/v1"]) {
+    for (const [reach, here] of [[TEAM, on("tail9999.ts.net")], [TEAM, on()], [TEAM, async () => ({ running: false })], [{ tailnet: "" }, on("")]] as const) {
+      const c = calls();
+      const refused = await connectionFetch(url, reach, c.at, here)(`${url}/models`).catch((e: Error) => e);
+      expect(refused).toBeInstanceOf(AddressRefused);
+      expect((refused as Error).message).toStartWith("This machine isn't on your team's tailnet");
+      expect(c.to).toEqual([]);
+    }
+  }
+  expect(lookup).not.toHaveBeenCalled();
+});
+
+test("on the tailnet only: which one the machine is on is asked at each call, and a device another tailnet shares is called", async () => {
+  names(["100.101.1.2"]);
+  const url = "http://box.other.ts.net:8000/v1";
+  const at = ["tail1234.ts.net", "tail9999.ts.net"];
+  const c = calls();
+  const ask = connectionFetch(url, TEAM, c.at, () => on(at.shift())());
+  expect((await ask(`${url}/models`)).status).toBe(200);
+  await expect(ask(`${url}/chat/completions`)).rejects.toThrow("isn't on your team's tailnet");
+  expect(c.to).toEqual(["100.101.1.2"]);
 });
 
 let cert: { cert: string; key: string };

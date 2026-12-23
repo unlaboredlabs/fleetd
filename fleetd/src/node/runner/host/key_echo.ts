@@ -11,8 +11,6 @@ type Waiting = Piece & { data: Json; event?: string; tail: string };
 const TEXT = new Set(["delta", "text", "output_text", "content", "reasoning", "reasoning_content", "reasoning_text", "thinking", "summary", "refusal", "partial_json", "arguments", "input", "error", "message", "detail"]);
 /** What an error's fields hold besides words. */
 const PROTOCOL = new Set(["type", "code", "status", "param", "id", "model", "role", "object", "name"]);
-/** What people type where an endpoint asks for no key. None is a secret, and each may be a word the model writes. */
-const PLACEHOLDERS = new Set(["ollama", "lm-studio", "none", "null", "empty", "test", "dummy", "fake", "local", "placeholder", "no-key", "not-needed", "sk-no-key-required"]);
 
 /** Every text in `value`. `all`: in an error each string but the protocol's is one, in a tool's input each string. */
 function texts(value: Json, each: (holder: Json, at: string) => void, all?: "error" | "input", field = ""): void {
@@ -65,9 +63,10 @@ function json(text: string): Json | undefined {
 }
 
 /** `line`: what goes on for one line of a streamed answer; `end`: what still waited when it ended; `whole`: an
- * answer that isn't streamed, such as an error. */
+ * answer that isn't streamed, such as an error. Every key is taken out: what counts as one, and which are too short to
+ * take, is settled where it is given (`keyGiven`, `keyProblem` in shared/connections.ts). */
 export function withoutKey(key: string | undefined): { line(text: string): string[]; end(): string[]; whole(text: string): string } {
-  if (key === undefined || key.length < 4 || PLACEHOLDERS.has(key.toLowerCase())) return { line: (text) => [text], end: () => [], whole: (text) => text };
+  if (!key) return { line: (text) => [text], end: () => [], whole: (text) => text };
   const open = new Map<string, Waiting>();
   /** An `event:` line, kept until its data: what waited goes before both. */
   let named: string | undefined;

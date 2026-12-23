@@ -20,7 +20,7 @@ import { Storage } from "../storage.ts";
 import { protectStorage, scratchBusy } from "../storage_guard.ts";
 import type { ClaudeAccount, ComputerImage } from "../../shared/contracts.ts";
 import { modelAccountKey } from "../../shared/account_key.ts";
-import { isConnectionModel, type SessionConnection } from "../../shared/connections.ts";
+import { isConnectionModel, keyGiven, type SessionConnection } from "../../shared/connections.ts";
 import { copyPiece } from "../../shared/session_copy.ts";
 import { CODE_CHECKOUT, writerBase } from "../../shared/lean_writer.ts";
 import type { LoginLimit } from "../../shared/node_link.ts";
@@ -1092,8 +1092,8 @@ export class SessionService {
     } catch {}
     if (row.local.connection) {
       try {
-        const key = connectionKey(this.home, row.local.connection.id);
-        if (key) out.push(["ENDPOINT_KEY", key.value]);
+        const key = keyGiven(connectionKey(this.home, row.local.connection.id)?.value);
+        if (key) out.push(["ENDPOINT_KEY", key]);
       } catch {}
     }
     return out;

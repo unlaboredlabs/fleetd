@@ -3,7 +3,7 @@
 // it is given, which does the network: the node's (`node/actions/connections.ts`) and fleetd cloud's guarded one
 // (`fleetd/shared/connection_probe`). Nothing here resolves a name, follows a redirect or knows any company, and no
 // sentence it returns holds the key.
-import { type ConnectionProbe, type KeyHeader, KIND_PATH, KINDS, keyHeaders, type ListedModel, type ProbeFailure, CONTEXT_MIN, validEndpointModelId } from "./connections.ts";
+import { type ConnectionProbe, keyGiven, keyProblem, type KeyHeader, KIND_PATH, KINDS, keyHeaders, type ListedModel, type ProbeFailure, CONTEXT_MIN, validEndpointModelId } from "./connections.ts";
 import type { AiConnectionPrice, Effort } from "./contracts.ts";
 import { endpointProblem, tlsMismatch } from "./model_endpoint.ts";
 
@@ -124,9 +124,12 @@ const CAUSES: ProbeFailure["why"][] = ["redirect", "credit", "limit", "model", "
 
 /** Tests `address`. `model`: a typed one, which the test uses instead of a listed one. */
 export async function probeConnection(ask: Ask, input: { address: string; key?: string; model?: string }): Promise<ConnectionProbe> {
-  const { address, key, model } = input;
+  const { address, model } = input;
   const problem = addressProblem(address);
   if (problem !== undefined) return { failure: { at: "address", why: "refused_address", text: problem } };
+  const short = input.key === undefined ? undefined : keyProblem(input.key);
+  if (short !== undefined) return { failure: { at: "key", why: "key", text: short } };
+  const key = keyGiven(input.key);
   const host = new URL(address).host;
   const until = Date.now() + PROBE_MS;
   const failure = (why: keyof typeof FAILED, about = "", said?: string): { failure: ProbeFailure } => {

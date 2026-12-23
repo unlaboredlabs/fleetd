@@ -119,6 +119,19 @@ async function added(k: ReturnType<typeof rig>, name: string, on: Record<string,
   return { id, s, ref: (model: string) => `@${id}/${model}` };
 }
 
+test("a key under four characters is saved nowhere, at the Test or at the machine", async () => {
+  const k = rig();
+  const s = k.endpoint({ kinds: ["chat"], models: LISTED });
+  expect((await k.add("Acme", s.address, { sealed: k.sealed("Q7!") })).failure).toEqual({ at: "key", text: "An endpoint's key has at least 4 characters" });
+  expect((await k.get()).connections).toEqual([]);
+  const { home, box } = k.machines.get("lab-a")!;
+  const set = (value: string) => ({ sealed: k.sealed(value)[0]!.sealed, endpoint: s.address });
+  expect(() => applyConnectionKey(home, "abcd1234", set("Q7!"), box)).toThrow("An endpoint's key has at least 4 characters");
+  expect(connectionKey(home, "abcd1234")).toBeUndefined();
+  applyConnectionKey(home, "abcd1234", set("Q7!z"), box);
+  expect(connectionKey(home, "abcd1234")?.value).toBe("Q7!z");
+});
+
 test.each([["chat"], ["responses"], ["messages"]] as const)("an endpoint that answers %s is added with its models, none of them on", async (kind) => {
   const k = rig();
   const s = k.endpoint({ key: KEY, kinds: [kind], models: LISTED });
