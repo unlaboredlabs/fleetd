@@ -4,6 +4,7 @@ import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { ownCi } from "../src/hub/train/batch.ts";
 import { QUALITY_PATH } from "../src/hub/train/github.ts";
 import { GAINED_CI, HELD } from "../src/hub/train/notes.ts";
+import { type History, lastSeen, seenText, waitsFor } from "../src/hub/train/other_ci.ts";
 import { type PrFacts, prHasWorkflow, type Reads, runsOnPr } from "../src/hub/train/pr_workflows.ts";
 import { httpError, Kit, REPO } from "./train_kit.ts";
 
@@ -943,4 +944,89 @@ test("prHasWorkflow: each event by the copy of the workflow GitHub reads for it"
   expect([await has(off, "pull_request"), await has(off, "pull_request", false), await has(off, "push")]).toEqual([false, true, false]);
   expect([await has(off, "pull_request_target"), await has("pull_request_target", off), await has("pull_request", off)]).toEqual([true, false, true]);
   expect(await prHasWorkflow(copies([], none), pr, reads())).toBe(false);
+});
+
+const HOUR = 60 * 60_000;
+/**
+ * A repo with no workflow, where Vercel last reported two hours ago on main's newest commit, `silent` more were pushed since, half
+ * an hour apart, and PR 6 was pushed just now. `late`: when Vercel reports on the PR's head after all.
+ */
+function vercel(silent: number, late?: number): Kit {
+  const k = deployOnly();
+  k.gh.noCi = true;
+  const now = k.clock.ms;
+  const last = k.gh.headOf("main")!;
+  k.gh.pushedAt.set(last, now - 2 * HOUR);
+  for (let i = 0; i < silent; i++) {
+    k.commitMain({ [`later${i}.md`]: "x\n" });
+    k.gh.pushedAt.set(k.gh.headOf("main")!, now - 1.5 * HOUR + i * HOUR / 2);
+  }
+  k.pr(6, "fleetd/T6-x", { "x.md": "x\n" });
+  const head = k.gh.headOf("fleetd/T6-x")!;
+  k.gh.pushedAt.set(head, now);
+  k.gh.provider = (sha) => (sha === last ? [["Vercel", "success", now - 2 * HOUR + 60_000]] : sha === head && late !== undefined && k.clock.ms >= now + late ? [["Vercel", "success", now + late]] : []);
+  return k;
+}
+
+test("a provider silent on the two pushes after its last report is gone: the PR merges on its review alone", async () => {
+  const k = vercel(2);
+  await k.enqueue(6);
+  await k.settle();
+  expect(merges(k)).toEqual(["merge #6"]);
+  expect(k.host.told.filter((t) => t.includes("merged on its review alone: no CI runs on it"))).toHaveLength(1);
+});
+
+test("a provider that is only late is waited for: silent on one push, and on the PR's head for ten minutes", async () => {
+  const k = vercel(1, 10 * 60_000);
+  const start = k.clock.ms;
+  await k.enqueue(6);
+  await k.settle();
+  expect(merges(k)).toEqual(["merge #6"]);
+  expect(k.clock.ms - start).toBeGreaterThanOrEqual(10 * 60_000);
+  expect(k.host.told).toEqual([]);
+});
+
+test("a provider silent on the PR's head alone is waited for, and the note names it and where it last reported", async () => {
+  const k = vercel(0);
+  await k.enqueue(6);
+  await k.settle();
+  expect(merges(k)).toEqual([]);
+  expect(k.host.sends.map(([, text]) => text).join("\n")).toContain(`The last check seen was Vercel (ci.example.invalid), on ${k.gh.headOf("main")!.slice(0, 12)}.`);
+});
+
+test("silence on main says nothing of a provider that reports on PRs alone", async () => {
+  const k = vercel(2);
+  const old = k.gh.headOf("fleetd/T6-x")!;
+  k.gh.pushedAt.set(old, k.clock.ms - 3 * HOUR);
+  const at = k.clock.ms - 2.5 * HOUR;
+  k.gh.provider = (sha) => (sha === old ? [["ci/circleci: build", "success", at]] : []);
+  await k.enqueue(6);
+  // The train's own rebase makes the head CircleCI is still to report on.
+  k.commitMain({ "other.md": "o\n" });
+  k.gh.pushedAt.set(k.gh.headOf("main")!, k.clock.ms - HOUR / 4);
+  await k.settle();
+  expect(k.change(6).headSha).not.toBe(old);
+  expect(merges(k)).toEqual([]);
+});
+
+test("what a host gives no time for, or can't be read, never makes a provider gone", async () => {
+  const at = new Date(0).toISOString();
+  const on = (updated_at: string | undefined, pushed: number | undefined): History => ({
+    heads: ["c"], main: async () => ["b", "a"],
+    checks: async (sha) => ({ runs: [], statuses: sha === "a" ? [{ context: "Vercel", state: "success", target_url: "https://vercel.com/x", updated_at }] : [] }),
+    pushed: async (sha) => pushed === undefined ? undefined : sha === "c" ? 2 * pushed : pushed,
+  });
+  expect(await waitsFor(on(at, HOUR), 3 * HOUR)).toBeUndefined();
+  expect(await waitsFor(on(undefined, HOUR), 3 * HOUR)).toMatchObject({ check: "Vercel", provider: "vercel.com", sha: "a" });
+  expect(await waitsFor(on(at, undefined), 3 * HOUR)).toMatchObject({ sha: "a" });
+  // Two pushes in one outage are one silence.
+  expect(await waitsFor(on(at, 60_000), 3 * HOUR)).toMatchObject({ sha: "a" });
+  await expect(waitsFor({ ...on(at, HOUR), main: async () => { throw new Error("502"); } }, 3 * HOUR)).rejects.toThrow("502");
+});
+
+test("a note names a check asked for by name, or says that none is known", async () => {
+  const h: History = { heads: ["c"], main: async () => ["a"], pushed: async () => undefined, checks: async (sha) => ({ runs: sha === "a" ? [check({ name: "test" })] : [], statuses: [] }) };
+  expect(seenText(await lastSeen(h, 0, []), [])).toBe("The last check seen was test (github-actions), on a");
+  expect(seenText(await lastSeen(h, 0, ["build"]), ["build"])).toBe("It waits for build, which no recent commit shows. The last check seen was test (github-actions), on a");
+  expect(seenText(await lastSeen({ ...h, main: async () => [] }, 0, []), [])).toBe("No earlier check is known on this repo");
 });
