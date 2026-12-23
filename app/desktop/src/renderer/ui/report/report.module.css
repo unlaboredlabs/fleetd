@@ -13,7 +13,7 @@
   box-sizing: border-box;
   padding: var(--space-4);
   border: 1px solid var(--hairline);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-card);
   background: var(--raised);
 }
 
@@ -59,13 +59,13 @@
   flex: none;
   width: 12px;
   height: 2px;
-  border-radius: 1px;
+  border-radius: var(--radius-bar);
 }
 .boxKey {
   flex: none;
   width: 9px;
   height: 9px;
-  border-radius: 2px;
+  border-radius: var(--radius-bar);
 }
 
 /* The plot: an SVG at the card's width; the readout floats over it. */
@@ -128,6 +128,7 @@
   shape-rendering: crispEdges;
 }
 .band {
+  rx: var(--radius-xs);
   fill: var(--hover);
 }
 .ring {
@@ -146,7 +147,7 @@
   min-width: 96px;
   max-width: 280px;
   padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-menu);
   background: var(--raised);
   box-shadow: var(--float-shadow);
   font-size: var(--text-sm);
@@ -180,11 +181,11 @@
 }
 .tipLine {
   height: 2px;
-  border-radius: 1px;
+  border-radius: var(--radius-bar);
 }
 .tipBox {
   height: 8px;
-  border-radius: 2px;
+  border-radius: var(--radius-bar);
 }
 .tipValue {
   color: var(--text);
@@ -248,7 +249,7 @@
   gap: 4px;
   padding: 0;
   border: none;
-  border-radius: var(--radius-xs, 4px);
+  border-radius: var(--radius-xs);
   background: none;
   color: inherit;
   font: inherit;
@@ -401,7 +402,7 @@
 .scaleBar {
   width: 120px;
   height: 8px;
-  border-radius: 2px;
+  border-radius: var(--radius-bar);
 }
 
 /* Diagram: bare under its heading; the bands' labels small capitals in the quiet ink. */
@@ -427,11 +428,13 @@
   letter-spacing: 0.06em;
 }
 .node {
+  rx: var(--radius-field);
   fill: var(--raised);
   stroke: var(--border);
   stroke-width: 1;
 }
 .nodeHot {
+  rx: var(--radius-field);
   fill: color-mix(in srgb, var(--series-1) 9%, var(--raised));
   stroke: var(--series-1);
   stroke-width: 1.5;

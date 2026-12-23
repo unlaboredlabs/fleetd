@@ -14,7 +14,7 @@ import { listTime } from "../chatView";
 import { HIDDEN_WARNING, marked, type HubError, type HumanRequest } from "../desktop";
 import { FSI, markRuns, PDI } from "../exact";
 import { approvalOutcome, approvalView, fieldCopy, moreWords, type ApprovalField, type ApprovalView } from "../lists";
-import { mono, space, type, useTheme } from "../theme";
+import { mono, shape, space, type, useTheme } from "../theme";
 import { useAnnounce, useAnnounceChange } from "../ui/announce";
 import { Avatar, type Pictured } from "../ui/Avatar";
 import { Button } from "../ui/Button";
@@ -253,7 +253,7 @@ const styles = StyleSheet.create({
   who: { flex: 1, gap: 1 },
   whoTop: { flexDirection: "row", alignItems: "baseline", gap: space.sm },
   grow: { flex: 1 },
-  risk: { flexDirection: "row", alignItems: "center", alignSelf: "flex-start", gap: 5, paddingHorizontal: 9, paddingVertical: 4, borderRadius: 8 },
+  risk: { flexDirection: "row", alignItems: "center", alignSelf: "flex-start", gap: 5, paddingHorizontal: 9, paddingVertical: 4, borderRadius: shape.quote, borderCurve: "continuous" },
   riskText: { fontWeight: "600" },
   fields: { gap: space.md },
   field: { gap: 2 },

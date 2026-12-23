@@ -199,7 +199,7 @@ ol {
   background: transparent;
   border: 3px solid transparent;
   background-clip: content-box;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
 }
 :hover::-webkit-scrollbar-thumb,
 [data-scrolling]::-webkit-scrollbar-thumb {
@@ -330,7 +330,7 @@ ol {
 [data-reorder-row][data-lifted] {
   position: relative;
   z-index: 1;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-row);
   background: var(--raised);
   box-shadow: 0 2px 8px var(--shadow), 0 0 0 1px var(--hairline);
   cursor: grabbing;

@@ -1,9 +1,9 @@
-// What every report block draws with: the desktop's card (raised ground, a hairline, 8 pt corners, 16 pt in), a block's
+// What every report block draws with: the desktop's card (raised ground, a hairline, 16 pt in), a block's
 // heading in the phone's type scale, and a series' key: a short stroke for a line, a small square for a bar or area.
 import type { ReactNode } from "react";
 import { StyleSheet, Text, View, type StyleProp, type ViewStyle } from "react-native";
 import { LOOK, themeOf } from "../../report";
-import { space, type, useTheme, type Palette } from "../../theme";
+import { type Palette, shape, space, type, useTheme } from "../../theme";
 
 export const useLook = () => {
   const t = useTheme();
@@ -51,10 +51,10 @@ export function Legend({ items, shape, t }: { items: ReadonlyArray<{ name: strin
 }
 
 const styles = StyleSheet.create({
-  card: { borderRadius: 8, borderCurve: "continuous", borderWidth: 1, padding: CARD_PAD, gap: space.md },
+  card: { borderRadius: shape.group, borderCurve: "continuous", borderWidth: 1, padding: CARD_PAD, gap: space.md },
   heading: { gap: 2 },
-  keyLine: { width: 12, height: 2, borderRadius: 1 },
-  keyBox: { width: 8, height: 8, borderRadius: 2 },
+  keyLine: { width: 12, height: 2, borderRadius: shape.bar },
+  keyBox: { width: 8, height: 8, borderRadius: shape.bar },
   legend: { flexDirection: "row", flexWrap: "wrap", columnGap: space.md, rowGap: space.xs },
   legendItem: { flexDirection: "row", alignItems: "center", gap: 6 },
 });

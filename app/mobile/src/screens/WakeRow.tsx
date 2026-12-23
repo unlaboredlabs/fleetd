@@ -38,7 +38,7 @@ import {
 import { shallowEqual, useHubSelect, useSession, type ChatInfoProps, type RootParams } from "../hubContext";
 import { refOf, type Key } from "../store";
 import { codeRuns, leadActivityOf } from "../turn";
-import { mono, space, type, useTheme } from "../theme";
+import { mono, shape, space, type, useTheme } from "../theme";
 import { Avatar, type Pictured } from "../ui/Avatar";
 import { useAnnounceChange } from "../ui/announce";
 import { haptics } from "../ui/haptics";
@@ -502,7 +502,7 @@ const styles = StyleSheet.create({
   slot: { width: BOT_SIZE, height: BOT_SIZE },
   // A slow start's words and its time, which counts on without the light.
   counted: { flexDirection: "row", alignItems: "baseline", flexShrink: 1 },
-  line: { flexDirection: "row", alignItems: "baseline", flexShrink: 1, marginLeft: -space.sm, paddingHorizontal: space.sm, paddingVertical: 2, borderRadius: 8 },
+  line: { flexDirection: "row", alignItems: "baseline", flexShrink: 1, marginLeft: -space.sm, paddingHorizontal: space.sm, paddingVertical: 2, borderRadius: shape.quote, borderCurve: "continuous" },
   count: { fontVariant: ["tabular-nums"] },
   code: { fontFamily: mono, fontSize: 13 },
   // Under the line, from the words' edge: the bot's width and the gap beside it.

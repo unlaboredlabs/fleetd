@@ -6,7 +6,7 @@ import { memo, useMemo } from "react";
 import { FlatList, Linking, Pressable, StyleSheet, Text, View } from "react-native";
 import type { ChatInfoProps } from "../../hubContext";
 import { choiceWords, councilGroups, laneName, laneWords, placeOf, type CouncilGroup, type PrCouncil, type PrCouncilChoice, type PrCouncilFinding } from "../../desktop";
-import { space, type, useTheme } from "../../theme";
+import { shape, space, type, useTheme } from "../../theme";
 import { Button } from "../../ui/Button";
 import { Icon } from "../../ui/Icon";
 import { haptics } from "../../ui/haptics";
@@ -195,7 +195,7 @@ const styles = StyleSheet.create({
   lanes: { gap: space.sm },
   lane: { flexDirection: "row", alignItems: "center", gap: space.sm },
   notes: { padding: space.lg },
-  ask: { gap: space.md, padding: space.md, borderRadius: 12 },
+  ask: { gap: space.md, padding: space.md, borderRadius: shape.block, borderCurve: "continuous" },
   choices: { flexDirection: "row", flexWrap: "wrap", gap: space.sm },
   group: { gap: space.sm, marginTop: space.sm },
   groupHead: { flexDirection: "row", alignItems: "center", gap: space.sm },
@@ -203,5 +203,5 @@ const styles = StyleSheet.create({
   pressed: { opacity: 0.5 },
   finding: { flexDirection: "row", gap: space.sm },
   mark: { width: 16, height: 20, alignItems: "center", justifyContent: "center" },
-  dot: { width: 6, height: 6, borderRadius: 3 },
+  dot: { width: 6, height: 6, borderRadius: 6 / 2 },
 });

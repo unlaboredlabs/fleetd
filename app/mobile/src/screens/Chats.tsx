@@ -37,7 +37,7 @@ import { splitOf, type Strip } from "../split";
 import { diskMeImage, type MeImageDrawn } from "../cacheStore";
 import { lineWords, useRun, type ChatMessage } from "../desktop";
 import type { Key } from "../store";
-import { space, type, useTheme } from "../theme";
+import { shape, space, type, useTheme } from "../theme";
 import { archiveWords, UNDO_MS } from "../archive";
 import { useAnnounce } from "../ui/announce";
 import { Avatar, usePicture, type Pictured } from "../ui/Avatar";
@@ -1068,7 +1068,7 @@ const HitRow = memo(function HitRow({ hit, picture, title, acts }: { hit: Messag
 const EMPTY_KEYS: readonly string[] = [];
 
 /** A held row lifts as a card with these corners, as a chat in Messages. */
-const ROW_RADIUS = 16;
+const ROW_RADIUS = shape.highlight;
 const lineKey = (l: Line): string => l.key;
 
 const styles = StyleSheet.create({
@@ -1081,7 +1081,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: space.sm,
-    borderRadius: 22,
+    borderRadius: 44 / 2,
     borderCurve: "continuous",
     paddingLeft: space.md,
     paddingRight: space.lg,
@@ -1098,9 +1098,9 @@ const styles = StyleSheet.create({
   section: { paddingLeft: HEADER_INSET, paddingRight: space.lg, paddingTop: space.lg, paddingBottom: space.xs, fontWeight: "600" },
   filters: { paddingHorizontal: space.lg, paddingTop: space.xs, paddingBottom: space.md },
   filterGroup: { flexDirection: "row", gap: space.sm },
-  filter: { flexDirection: "row", alignItems: "center", gap: 6, borderRadius: 18, borderCurve: "continuous", paddingHorizontal: 16, minHeight: 36 },
+  filter: { flexDirection: "row", alignItems: "center", gap: 6, borderRadius: 36 / 2, borderCurve: "continuous", paddingHorizontal: 16, minHeight: 36 },
   filterText: { fontWeight: "600" },
-  filterCount: { minWidth: 18, height: 18, borderRadius: 9, paddingHorizontal: 5, alignItems: "center", justifyContent: "center" },
+  filterCount: { minWidth: 18, height: 18, borderRadius: 18 / 2, paddingHorizontal: 5, alignItems: "center", justifyContent: "center" },
   filterCountText: { fontWeight: "600" },
   // Air between rows instead of lines: no separators, a row a little taller than its avatar and its two lines.
   row: { flexDirection: "row", alignItems: "center", gap: space.md, paddingLeft: space.lg, minHeight: 80 },
@@ -1122,7 +1122,7 @@ const styles = StyleSheet.create({
   /** The row's one mark, centred on the preview's first line. */
   marks: { flexDirection: "row", alignItems: "center", gap: 4, height: 20 },
   match: { fontWeight: "600" },
-  open: { position: "absolute", left: space.sm, right: space.sm, top: 2, bottom: 2, borderRadius: 12, borderCurve: "continuous" },
+  open: { position: "absolute", left: space.sm, right: space.sm, top: 2, bottom: 2, borderRadius: shape.highlight, borderCurve: "continuous" },
   me: { width: ME_BOX, height: ME_BOX },
   meFace: { position: "absolute", left: (ME_BOX - ME) / 2, top: (ME_BOX - ME) / 2, width: ME, height: ME },
 });

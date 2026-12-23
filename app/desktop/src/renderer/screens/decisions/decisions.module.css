@@ -69,7 +69,7 @@
 }
 
 .item {
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-row);
 }
 .item.open {
   background: var(--hover);
@@ -81,7 +81,7 @@
   width: 100%;
   padding: var(--space-2);
   border: 0;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-row);
   background: none;
   color: inherit;
   font: inherit;

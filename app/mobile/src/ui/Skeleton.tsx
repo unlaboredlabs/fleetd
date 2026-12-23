@@ -1,7 +1,8 @@
 // Loading, as shapes of what comes: grey blocks that breathe, instead of a spinner.
 import { useEffect, useRef } from "react";
 import { AccessibilityInfo, Animated, Platform, StyleSheet, View, type DimensionValue } from "react-native";
-import { space, useTheme } from "../theme";
+import { bubble } from "../bubble";
+import { shape, space, useTheme } from "../theme";
 
 const usePulse = (): Animated.Value => {
   const v = useRef(new Animated.Value(1)).current;
@@ -18,7 +19,7 @@ const usePulse = (): Animated.Value => {
   return v;
 };
 
-export function SkeletonBlock({ width, height, radius = 6 }: { width: DimensionValue; height: number; radius?: number }) {
+export function SkeletonBlock({ width, height, radius = shape.tag }: { width: DimensionValue; height: number; radius?: number }) {
   const t = useTheme();
   const opacity = usePulse();
   return <Animated.View style={{ width, height, borderRadius: radius, backgroundColor: t.fillQuiet, opacity }} />;
@@ -28,7 +29,7 @@ export function SkeletonBlock({ width, height, radius = 6 }: { width: DimensionV
 export function SkeletonRow({ wide = 0.6 }: { wide?: number }) {
   return (
     <View style={styles.row} accessibilityLabel="Loading">
-      <SkeletonBlock width={52} height={52} radius={26} />
+      <SkeletonBlock width={52} height={52} radius={52 / 2} />
       <View style={styles.lines}>
         <SkeletonBlock width={`${String(Math.round(wide * 60))}%`} height={14} />
         <SkeletonBlock width={`${String(Math.round(wide * 130))}%`} height={12} />
@@ -49,7 +50,7 @@ export function SkeletonThread() {
     <View style={styles.thread} accessibilityLabel="Loading">
       {widths.map(([mine, width, height], i) => (
         <View key={i} style={mine ? styles.mine : undefined}>
-          <SkeletonBlock width={width} height={height} radius={18} />
+          <SkeletonBlock width={width} height={height} radius={bubble.radius} />
         </View>
       ))}
     </View>

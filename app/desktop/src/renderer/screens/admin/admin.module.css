@@ -124,7 +124,7 @@
   gap: 1px;
   min-width: 0;
   padding: 2px;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-track-xs);
   background: var(--hover);
 }
 .hubChoice {
@@ -137,7 +137,7 @@
   height: 22px;
   padding: 0 10px;
   border: none;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-xs);
   background: transparent;
   color: var(--quiet);
   font: inherit;
@@ -169,7 +169,7 @@
   align-self: center;
   width: 3px;
   height: 10px;
-  border-radius: 1px;
+  border-radius: var(--radius-bar);
 }
 
 /* Setup's steps that are done, as one line: how many, and Show at its end. */

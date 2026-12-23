@@ -17,7 +17,7 @@
   flex-direction: column;
   width: min(640px, calc(100vw - 4 * var(--edge-inset)));
   max-height: calc(100vh - max(var(--top-bar-height), 12vh) - 4 * var(--edge-inset));
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-card);
   background: var(--raised);
   color: var(--text);
   box-shadow: var(--float-shadow);
@@ -85,7 +85,7 @@
   gap: var(--space-3);
   min-height: var(--row);
   padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-item);
   cursor: default;
 }
 .row[aria-selected="true"] {

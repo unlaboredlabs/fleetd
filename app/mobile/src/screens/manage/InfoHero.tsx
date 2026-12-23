@@ -7,7 +7,7 @@ import { Pressable, StyleSheet, Text, View } from "react-native";
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from "react-native-reanimated";
 import { paintOf, type BotState, type ProjectSummary, type PrRow } from "../../desktop";
 import type { GlyphState } from "../../glyph";
-import { space, type, useTheme } from "../../theme";
+import { shape, space, type, useTheme } from "../../theme";
 import { Avatar } from "../../ui/Avatar";
 import { Icon } from "../../ui/Icon";
 import { dur, ease, PRESSED_OPACITY, swapIn, swapOut, useReduceMotion } from "../../ui/motion";
@@ -218,7 +218,7 @@ const styles = StyleSheet.create({
   figure: { width: 128, gap: 1 },
   figureValue: { fontSize: 28, lineHeight: 34, fontWeight: "600" },
   bars: { flexDirection: "row", alignItems: "flex-end", height: BARS_HEIGHT, gap: 4 },
-  bar: { flex: 1, borderRadius: 2 },
+  bar: { flex: 1, borderRadius: shape.bar },
   barsFoot: { flexDirection: "row", justifyContent: "space-between", marginTop: 6 },
 
   row: { flexDirection: "row", alignItems: "center", gap: space.md, minHeight: 48, paddingVertical: 10 },

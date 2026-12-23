@@ -10,7 +10,7 @@
   flex-direction: column;
   gap: 2px;
   padding: var(--space-2) var(--space-2);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-row);
   color: inherit;
   text-decoration: none;
 }
@@ -26,7 +26,7 @@
   flex-direction: column;
   margin-top: 2px;
   padding: var(--space-2) 0 var(--space-1);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-row);
   background: var(--hover);
 }
 .headTop {

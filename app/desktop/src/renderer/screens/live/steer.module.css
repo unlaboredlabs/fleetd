@@ -16,7 +16,8 @@
   column-gap: var(--space-1);
   min-width: 0;
   padding: 4px;
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-composer);
+  --button-round: var(--radius-composer-key);
 }
 .box::before,
 .box::after {

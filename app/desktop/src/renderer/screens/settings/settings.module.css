@@ -30,6 +30,8 @@
   display: none;
 }
 .scroll::-webkit-scrollbar-track {
+  /* It ends where the sheet's corner starts, or the corner cuts the thumb. */
+  margin-bottom: calc(var(--radius-sheet) / var(--smooth));
   background: transparent;
 }
 .scroll::-webkit-scrollbar-thumb {
@@ -253,11 +255,11 @@
 }
 .wordAdd {
   background: color-mix(in srgb, var(--success) 22%, transparent);
-  border-radius: 2px;
+  border-radius: var(--radius-bar);
 }
 .wordDel {
   background: color-mix(in srgb, var(--danger) 22%, transparent);
-  border-radius: 2px;
+  border-radius: var(--radius-bar);
   text-decoration: line-through;
   text-decoration-color: color-mix(in srgb, var(--danger) 60%, transparent);
 }
@@ -301,13 +303,13 @@
   position: relative;
   flex: 1;
   height: 4px;
-  border-radius: 2px;
+  border-radius: var(--radius-bar);
   background: var(--selected);
 }
 .sliderRange {
   position: absolute;
   height: 100%;
-  border-radius: 2px;
+  border-radius: var(--radius-bar);
   background: var(--accent-fill);
 }
 .sliderThumb {
@@ -333,7 +335,7 @@
 .search > input {
   height: 32px;
   padding-inline: 32px var(--space-3);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-field);
   background: var(--field-bg) no-repeat 10px 50% / 14px 14px;
   background-image: var(--search-glyph);
 }
@@ -380,7 +382,7 @@
   min-height: 59px;
   padding: 0 10px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-row);
   font: inherit;
   color: var(--text);
   background: transparent;
@@ -582,7 +584,7 @@
   gap: var(--space-3);
   margin-top: var(--space-2);
   padding: var(--space-4);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-card);
   background: var(--settings-index);
 }
 
@@ -595,7 +597,7 @@
   margin-left: -6px;
   padding: 0 var(--space-2) 0 2px;
   border: 0;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-sm);
   background: none;
   color: var(--quiet);
   font: inherit;
@@ -650,7 +652,7 @@
 }
 .signInBar {
   height: 4px;
-  border-radius: 2px;
+  border-radius: var(--radius-bar);
   background: var(--hairline);
   overflow: hidden;
 }
