@@ -1,7 +1,7 @@
 // `fleetd project add|list|stop|remove|set|models|repo` and `fleetd machine set`:
 // the hub's add-a-project service (project_discover and project_add) from a terminal, a project's or the fleet's
 // settings, and a project's repos.
-import { cloneUrl, githubRepo } from "../shared/git_host.ts";
+import { cloneUrl, repoToAdd } from "../shared/git_host.ts";
 import { readFileSync } from "node:fs";
 import { normalize, resolve as resolvePath } from "node:path";
 import { ArgError, parse, type Parsed } from "./args.ts";
@@ -69,7 +69,7 @@ export function addSource(raw: string): AddSource | undefined {
   const text = raw.trim();
   if (text === "") return undefined;
   if (/^[/~.]/.test(text)) return { path: text };
-  const repo = githubRepo(text);
+  const repo = repoToAdd(text);
   return repo === undefined ? undefined : { github: repo };
 }
 

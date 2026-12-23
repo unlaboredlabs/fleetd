@@ -93,6 +93,35 @@ const onCloud = (f: Fixture): Fixture => {
   return f;
 };
 
+/** The workspace's own apps on GitCafe and Origin: Origin's connected, GitCafe's as `cafe` has it (undefined: none yet). */
+const onHosts = (f: Fixture, cafe: JsonObject | undefined): Fixture => {
+  const web = "https://git.cafe";
+  const origin: JsonObject = { host: "origin", name: "Origin", appId: "app_7k2m", state: "connected", account: "acme", createdAt: AT, uninstallUrl: "https://cursor.com/codebase/acme/settings", lastTest: { at: AT, ok: true, said: "fleetd's app is installed on acme at Origin (3 repos), and its tokens work." } };
+  f.answer("host_app_get", undefined, { apps: [...(cafe === undefined ? [] : [cafe]), origin] });
+  const repo = (name: string): JsonObject => ({ repo: name, url: `https://${name}.git`, private: true });
+  f.answer("host_app_repos", { host: "origin" }, {
+    repos: [repo("origin.cursor.com/acme/shop"), repo("origin.cursor.com/acme/billing")],
+    refused: [{ repo: "origin.cursor.com/acme/site", why: "This repo lives on GitHub. Add it from there." }],
+  });
+  f.answer("host_app_guide", undefined, {
+    host: "gitcafe",
+    page: `${web}/settings/organizations`,
+    keyCommands: ["openssl ecparam -name prime256v1 -genkey -noout -out fleetd-gitcafe.pem", "openssl ec -in fleetd-gitcafe.pem -pubout"],
+    values: [
+      { label: "App: Name", value: "fleetd on devbox" },
+      { label: "App: Summary", value: "Lets this fleetd workspace's agents push branches, open pull requests, review them and merge them." },
+      { label: "Acts on its own: Details (exact permissions)", value: "repo:metadata:read, repo:contents:write, repo:pull_requests:write, repo:checks:write" },
+      { label: "Acts for people", value: "Off" },
+      { label: "Setup and webhooks: Setup URL", value: RETURN_PAGE },
+      { label: "Register key: Key ID", value: "fleetd-1" },
+    ],
+    scopes: [],
+    needs: ["appId", "keyId", "slug", "key"],
+  });
+  return f;
+};
+const CAFE: JsonObject = { host: "gitcafe", name: "GitCafe", appId: "app_19cd", keyId: "fleetd-1", slug: "fleetd-acme", createdAt: AT };
+
 export default defineGroup({
   fixtures: (base) => {
     const typical = base("typical");
@@ -116,6 +145,14 @@ export default defineGroup({
       withGoogle("connections-google-on", "Google connected, for every bot.", [google({})]),
       withGoogle("connections-google-partly", "Google connected with two of its boxes left unticked.", [google({ missing: ["Calendar", "Drive"] })]),
       withGoogle("connections-google-expired", "Google's sign-in ended: it wants a new one.", [google({ status: "signed_out", problem: "Google ended this sign-in. Connect it again." })]),
+      onHosts(connections(typical, "connections-hosts", "Self-hosted: Origin connected, and no GitCafe app yet.", { team: [paper], tailnet: TAILNET_ON }), undefined),
+      onHosts(connections(typical, "connections-hosts-leaving", "Self-hosted: GitCafe disconnecting while a machine that holds a token is offline.", { team: [paper], tailnet: TAILNET_ON }), {
+        ...CAFE,
+        state: "disconnecting",
+        account: "acme",
+        uninstallUrl: "https://git.cafe/orgs/acme/settings/apps",
+        disconnect: { startedAt: AT, stillInstalled: true, machinesHolding: ["laptop"], said: "Uninstall fleetd on GitCafe to finish. laptop is offline and still holds a token, which ends by itself within 15 minutes and is taken out when it returns." },
+      }),
       onCloud(connections(typical, "connections-connector", "On a fleetd cloud workspace: the Agent connector with two apps signed in and a key.", { team: [paper], tailnet: TAILNET_ON })),
     ];
   },
