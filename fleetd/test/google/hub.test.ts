@@ -627,7 +627,8 @@ for (const model of GATEWAY_LEADS) {
       server: "google",
       tool: "gmail_send",
       action: "send",
-      title: expect.any(String),
+      title: "Use gmail_send as ann@example.com",
+      account: "ann@example.com",
       input: JSON.stringify({ body: MAIL.body, subject: MAIL.subject, to: MAIL.to }, null, 2),
     });
     // One yes sends once.
