@@ -4660,7 +4660,11 @@ export type HostAppDisconnectInput = {
 export type HostAppDisconnectOutput = {
   /** The app while the host still shows its installation; absent once it is gone and forgotten. */
   app?: HostApp;
-  /** The host no longer shows the installation, and the workspace has forgotten the app and its key. */
+  /**
+   * The workspace has forgotten the app and its key: the host's own read no longer shows the installation, or the host
+   * no longer takes the app's key, so nothing could be read (`said` then says the app may still be installed, and
+   * `uninstallUrl` is where to look).
+   */
   done: boolean;
   /**
    * Machines that are offline and still hold a token: it ends by itself within 15 minutes, and is taken out when the
@@ -4671,7 +4675,7 @@ export type HostAppDisconnectOutput = {
   /** What is left, in a line. */
   said: string;
   truncated?: boolean;
-  /** Where an admin uninstalls it on the host, while it is still installed. */
+  /** Where an admin uninstalls it on the host, while it is or may still be installed. */
   uninstallUrl?: string;
 };
 
@@ -4704,8 +4708,6 @@ export type HostAppGuideOutput = {
    * host_app_key_set takes, sealed), the second prints the public half to register on the host.
    */
   keyCommands: string[];
-  /** GitCafe: the app's manifest, as JSON, to paste on the new app's page. */
-  manifest?: string;
   /** What host_app_key_set then takes from the admin, in order: `appId`, `keyId`, `slug`, `redirect`, `key`. */
   needs: string[];
   next?: string;
@@ -4714,7 +4716,7 @@ export type HostAppGuideOutput = {
   /** What the app asks for, in the host's own names. */
   scopes: string[];
   truncated?: boolean;
-  /** What else to enter on that page, each under the host's own label. */
+  /** What to enter on that page, in its order, each under the host's own label (GitCafe: `Section: Field`). */
   values: HostAppValue[];
 };
 

@@ -188,13 +188,20 @@ export function installedLine(host: AppHost, account: string, repos: number, mis
   return missing.length === 0 ? base : `${base} It was not given ${missing.join(", ")}: approve them on ${name}.`;
 }
 
+const heldLine = (machines: readonly string[]): string =>
+  machines.length === 0
+    ? ""
+    : ` ${machines.join(", ")} ${machines.length === 1 ? "is" : "are"} offline and still ${machines.length === 1 ? "holds" : "hold"} a token, which ends by itself within 15 minutes and is taken out when ${machines.length === 1 ? "it returns" : "they return"}.`;
+
 /** What is left of a disconnect, in a line for the card. */
 export function leftLine(host: AppHost, machines: readonly string[], stillInstalled: boolean): string {
   const name = hostName(host);
-  const held =
-    machines.length === 0
-      ? ""
-      : ` ${machines.join(", ")} ${machines.length === 1 ? "is" : "are"} offline and still ${machines.length === 1 ? "holds" : "hold"} a token, which ends by itself within 15 minutes and is taken out when ${machines.length === 1 ? "it returns" : "they return"}.`;
-  if (stillInstalled) return `Uninstall fleetd on ${name} to finish.${held}`;
-  return `fleetd's app is gone from ${name}.${held}`;
+  if (stillInstalled) return `Uninstall fleetd on ${name} to finish.${heldLine(machines)}`;
+  return `fleetd's app is gone from ${name}.${heldLine(machines)}`;
+}
+
+/** A disconnect that ended without the host's own read: its key is no longer taken there, so nothing says it is gone. */
+export function unreadLine(host: AppHost, machines: readonly string[]): string {
+  const name = hostName(host);
+  return `This workspace has forgotten its ${name} app and its key, which ${name} no longer takes. fleetd couldn't read whether the app is still installed there: uninstall it on ${name} if it is.${heldLine(machines)}`;
 }

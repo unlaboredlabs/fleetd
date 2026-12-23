@@ -2,8 +2,9 @@
 // tried on a real account when this was written (it follows https://git.cafe/docs/integrations/apps.md and the API's
 // OpenAPI file), so what a live trial changes, changes here and nowhere else.
 //
-// The admin makes the app in their own organization (Settings › Apps › Your apps › New app) from the manifest below,
-// makes a P-256 key pair on their own machine and registers its public half under a Key ID. The app proves itself with
+// The admin makes the app in their own organization (Settings › Apps › Your apps › New app) by filling in that form
+// with the values below (the JSON manifest is only the body of the API's own create call, which an access token can't
+// make), makes a P-256 key pair on their own machine and registers its public half under a Key ID. The app proves itself with
 // a single-use ES256 JWT (`kid` the Key ID, `iss` and `sub` the App ID, `aud` the exact address called, a `jti` of its
 // own, at most five minutes). GitCafe has no call that lists an app's installations, so the installation id comes from
 // the setup page's return, and it has none that uninstalls: the admin does that on the organization's Apps page.
@@ -89,27 +90,27 @@ export const GITCAFE: Kit = {
     const iat = nowS - SKEW_S;
     return jwt("ES256", key, { kid: ids.keyId }, { iss: ids.appId, sub: ids.appId, aud: url, jti: randomUUID(), iat, exp: iat + JWT_S });
   },
+  // The "New app" form, section by section as GitCafe's page names them, then "Register key" on the app it makes. The
+  // slug is the admin's own to choose (a handle no one else holds), and comes back through `needs`.
   guide(ep, ask) {
     const https = (url: string | undefined) => (url !== undefined && url.startsWith("https://") ? url : undefined);
     const setup = https(ask.redirect);
-    const manifest = {
-      schema_version: 1,
-      name: ask.name,
-      summary: "Lets this fleetd workspace's agents push branches, open pull requests, review them and merge them.",
-      // GitCafe asks for all three, each HTTPS: the workspace's own address where it has one.
-      links: { homepage: https(ask.hubUrl) ?? "https://fleetd.sh", support: "https://fleetd.sh", privacy: "https://fleetd.sh" },
-      capabilities: {
-        bot: { display_name: ask.name, assignable: false, mentionable: false },
-        ...(setup === undefined ? {} : { setup_url: setup }),
-      },
-      permissions: { autonomous: { scopes: APP_SCOPES.map(permission) } },
-    };
     return {
       page: ask.organization === undefined ? `${ep.web}/settings/organizations` : `${ep.web}/orgs/${encodeURIComponent(ask.organization)}/settings/apps`,
-      manifest: JSON.stringify(manifest, null, 2),
       values: [
-        { label: "Key ID", value: "fleetd-1" },
-        ...(setup === undefined ? [] : [{ label: "Setup URL", value: setup }]),
+        { label: "App: Name", value: ask.name },
+        { label: "App: Summary", value: "Lets this fleetd workspace's agents push branches, open pull requests, review them and merge them." },
+        // GitCafe asks for all three, each HTTPS: the workspace's own address where it has one.
+        { label: "Links: Homepage", value: https(ask.hubUrl) ?? "https://fleetd.sh" },
+        { label: "Links: Support", value: "https://fleetd.sh" },
+        { label: "Links: Privacy policy", value: "https://fleetd.sh" },
+        { label: "Acts on its own: Bot name", value: ask.name },
+        { label: "Acts on its own: Assignable", value: "Off" },
+        { label: "Acts on its own: Mentionable", value: "Off" },
+        { label: "Acts on its own: Details (exact permissions)", value: APP_SCOPES.join(", ") },
+        { label: "Acts for people", value: "Off" },
+        ...(setup === undefined ? [] : [{ label: "Setup and webhooks: Setup URL", value: setup }]),
+        { label: "Register key: Key ID", value: "fleetd-1" },
       ],
       keyCommands: ["openssl ecparam -name prime256v1 -genkey -noout -out fleetd-gitcafe.pem", "openssl ec -in fleetd-gitcafe.pem -pubout"],
       scopes: [...APP_SCOPES],

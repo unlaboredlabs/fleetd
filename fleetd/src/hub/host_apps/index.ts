@@ -14,8 +14,9 @@
 // restart (`continueDisconnects`, every minute): the source answers nothing at once, tokens handed to orders are taken
 // out of each machine, the trains of that host wait, Origin's installation is deleted (which ends its tokens) and
 // GitCafe's tokens are revoked one by one. GitCafe has no call that uninstalls, so its row stays, saying "still
-// installed", until the admin has uninstalled the app there. Each host's addresses and field names are in its own
-// file (gitcafe.ts, origin.ts); nothing here names one.
+// installed", until the admin has uninstalled the app there. Only a key the host answers 401 to ends it without that
+// read, once every token has ended by itself, and then the answer says the app may still be installed. Each host's
+// addresses and field names are in its own file (gitcafe.ts, origin.ts); nothing here names one.
 import type { KeyObject } from "node:crypto";
 import type { HostApp, HostAppDisconnect, HostAppRefused, HostAppRepo } from "../../shared/contracts.ts";
 import { HOSTS, ownerOf, repoOfKey } from "../../shared/git_host.ts";
@@ -47,6 +48,7 @@ import {
   missingOf,
   ON_GITHUB,
   testSaid,
+  unreadLine,
 } from "./rules.ts";
 import { KeyError } from "./sign.ts";
 
@@ -86,10 +88,13 @@ const fail = (message: string, kind?: HostAppError["kind"]): never => {
   throw new HostAppError(message, kind);
 };
 
-/** A host's own words for a refusal, with anything shaped like a JWT or a token taken out, and cut short. */
+/**
+ * A host's own words for a refusal, with anything shaped like a JWT or a token taken out, and cut short. GitCafe
+ * answers application/problem+json (`detail` the reason, `title` its kind), Origin `message` or `error`.
+ */
 function said(status: number, body: unknown): string {
-  const b = body as { message?: unknown; error?: unknown } | null;
-  const text = typeof b?.message === "string" ? b.message : typeof b?.error === "string" ? b.error : "";
+  const b = (body ?? {}) as Record<string, unknown>;
+  const text = [b.detail, b.title, b.message, b.error].find((v): v is string => typeof v === "string" && v.trim() !== "") ?? "";
   const clean = scrubbed(text.replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, "…")).replace(/[\r\n]+/g, " ");
   return clean === "" ? `HTTP ${status}` : `HTTP ${status}: ${[...clean].slice(0, 200).join("")}`;
 }
@@ -170,7 +175,7 @@ export type SendOptions = { bearer?: string; body?: unknown };
 export type Answer = { status: number; body: unknown };
 
 /** What a read of the installation with the app's own key came to. */
-type InstallRead = { kind: "ok"; installation: Installation } | { kind: "gone" } | { kind: "refused"; why: string };
+type InstallRead = { kind: "ok"; installation: Installation } | { kind: "gone" } | { kind: "refused"; status: 401 | 403; why: string };
 
 export type DisconnectResult = { app?: HostApp; done: boolean; machinesHolding: string[]; said: string; uninstallUrl?: string };
 
@@ -364,7 +369,7 @@ export class HostApps {
     const name = hostName(row.host);
     const got = await this.asApp(row, "GET", kit.installationPath(id));
     if (got.status === 404) return { kind: "gone" };
-    if (got.status === 401 || got.status === 403) return { kind: "refused", why: this.refusedKey(row.host, got.status, got.body) };
+    if (got.status === 401 || got.status === 403) return { kind: "refused", status: got.status, why: this.refusedKey(row.host, got.status, got.body) };
     if (got.status !== 200) return fail(`${name} didn't answer for the installation (${said(got.status, got.body)})`);
     let installation: Installation;
     try {
@@ -866,7 +871,8 @@ export class HostApps {
     try {
       if (kit.end.kind === "delete") {
         const got = await this.asApp(row, "DELETE", kit.end.path(row.installationId));
-        if (![200, 202, 204, 404, 401, 403].includes(got.status)) unreachable = `${name} didn't delete the installation (${said(got.status, got.body)})`;
+        // A 401 is the key's own refusal, which the read below names; a 403 can be the hub's address refused, and passes.
+        if (![200, 202, 204, 404, 401].includes(got.status)) unreachable = `${name} didn't delete the installation (${said(got.status, got.body)})`;
       }
       // 4. The host's own word on whether it is still there.
       read = await this.readInstallation(row, row.installationId);
@@ -874,12 +880,22 @@ export class HostApps {
       unreachable = scrubbed((error as Error).message ?? String(error));
     }
     const started = parseMs(row.facts.disconnectAt ?? "") ?? this.nowMs();
-    // A key the host no longer takes reads nothing: once every token made before has ended, no access is left to cut.
-    const ended = read?.kind === "refused" && this.nowMs() - started >= HOSTS[host].tokenMs;
-    if (read?.kind === "gone" || ended) {
+    if (read?.kind === "gone") {
       this.forget(host);
       this.changed(host);
       return gone();
+    }
+    // A key the host no longer takes (a 401, never a 403, which can pass) reads nothing and deletes nothing, now or
+    // later: once every token made before has ended by itself, the workspace has no access left and nothing more to
+    // try, so it forgets the app. Whether the host still shows it installed, it never learnt: the answer says so, with
+    // the page where an admin sees and uninstalls it.
+    if (read?.kind === "refused" && read.status === 401 && this.nowMs() - started >= HOSTS[host].tokenMs) {
+      const machines = this.holding(host);
+      const out: DisconnectResult = { done: true, machinesHolding: machines, said: unreadLine(host, machines) };
+      if (row.account !== undefined) out.uninstallUrl = kit.uninstallUrl(this.eps[host], row.account);
+      this.forget(host);
+      this.changed(host);
+      return out;
     }
     const now = this.get(host);
     if (!now || now.facts.state !== "disconnecting") return gone();

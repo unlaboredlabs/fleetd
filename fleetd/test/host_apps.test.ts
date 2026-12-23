@@ -134,7 +134,11 @@ afterAll(() => cleanups.forEach((c) => c()));
 
 function standIn(host: AppHost, clock: ManualClock): Fake {
   const f = FACTS[host];
-  const refused = (status: number, message: string) => Response.json({ message }, { status });
+  // Each host's own shape for a refusal: GitCafe's application/problem+json, Origin's `message`.
+  const refused = (status: number, message: string) =>
+    host === "gitcafe"
+      ? new Response(JSON.stringify({ type: "https://cafe.sh/errors/refused", title: "Refused", detail: message, status }), { status, headers: { "content-type": "application/problem+json" } })
+      : Response.json({ message }, { status });
   const fake: Fake = {
     host,
     base: "",
@@ -522,17 +526,32 @@ const source = (l: Lab) => hostTokens(l.hub).source!;
 const scopes = (host: AppHost) => LOGINS[host].scopes;
 const train = (l: Lab) => trainArea(l.hub).train;
 
-test("the guide says what to paste: GitCafe's manifest, Origin's values, the commands that make the key", async () => {
+test("the guide says what to fill in on each host's page, and the commands that make the key", async () => {
   const l = lab();
   const cafe = await call(l, admin(l.hub), "host_app_guide", { host: "gitcafe", name: "fleetd at acme", organization: "acme", redirect: "https://fleetd.example.test/connect/gitcafe" });
   expect(cafe.page).toBe(`${l.fakes.gitcafe.base}/orgs/acme/settings/apps`);
-  const manifest = JSON.parse(cafe.manifest) as Record<string, any>;
-  expect(manifest.name).toBe("fleetd at acme");
-  expect(manifest.capabilities.setup_url).toBe("https://fleetd.example.test/connect/gitcafe");
-  expect(manifest.links.homepage).toBe("https://fleetd.example.test");
-  expect(manifest.permissions.autonomous.scopes).toContainEqual({ kind: "repo", family: "contents", level: "write" });
-  expect(manifest.permissions.autonomous.scopes.map((s: Record<string, string>) => `${s.kind}:${s.family}:${s.level}`)).toEqual(ALL.gitcafe);
-  expect(cafe.values).toContainEqual({ label: "Key ID", value: "fleetd-1" });
+  // GitCafe's "New app" is a form: its fields in the page's order, and no manifest to paste.
+  expect(cafe.manifest).toBeUndefined();
+  expect(cafe.values.map((v: { label: string }) => v.label)).toEqual([
+    "App: Name",
+    "App: Summary",
+    "Links: Homepage",
+    "Links: Support",
+    "Links: Privacy policy",
+    "Acts on its own: Bot name",
+    "Acts on its own: Assignable",
+    "Acts on its own: Mentionable",
+    "Acts on its own: Details (exact permissions)",
+    "Acts for people",
+    "Setup and webhooks: Setup URL",
+    "Register key: Key ID",
+  ]);
+  expect(cafe.values).toContainEqual({ label: "App: Name", value: "fleetd at acme" });
+  expect(cafe.values).toContainEqual({ label: "Links: Homepage", value: "https://fleetd.example.test" });
+  expect(cafe.values).toContainEqual({ label: "Acts on its own: Details (exact permissions)", value: ALL.gitcafe.join(", ") });
+  expect(cafe.values).toContainEqual({ label: "Setup and webhooks: Setup URL", value: "https://fleetd.example.test/connect/gitcafe" });
+  expect(cafe.values).toContainEqual({ label: "Register key: Key ID", value: "fleetd-1" });
+  expect(cafe.scopes).toEqual(ALL.gitcafe);
   expect(cafe.keyCommands.join(" ")).toContain("prime256v1");
   expect(cafe.needs).toEqual(["appId", "keyId", "slug", "key"]);
 
@@ -1007,7 +1026,7 @@ test("the rules that stand in a merge's way are named: Origin's three settings, 
   expect((await refusedWith(bare, member(bare.hub), "host_app_rules", { repo })).code).toBe("not_found");
 });
 
-test("a disconnect whose key the host no longer takes ends once every token made before has ended by itself", async () => {
+test("a disconnect whose key the host no longer takes forgets the app once every token has ended, and never says it is gone", async () => {
   const l = lab();
   const fake = l.fakes.gitcafe;
   await connect(l, "gitcafe");
@@ -1019,11 +1038,46 @@ test("a disconnect whose key the host no longer takes ends once every token made
   try {
     const out = await call(l, admin(l.hub), "host_app_disconnect", { host: "gitcafe" });
     expect(out.done).toBe(false);
-    expect(out.said).toContain("GitCafe refused the app's key");
+    expect(out.said).toContain("Uninstall fleetd on GitCafe to finish.");
+    // GitCafe's own reason, from its problem+json answer.
+    expect(out.said).toContain("GitCafe refused the app's key (HTTP 401: invalid client assertion)");
     l.clock.advance(15 * MIN);
-    expect((await call(l, admin(l.hub), "host_app_disconnect", { host: "gitcafe" })).done).toBe(true);
+    const end = await call(l, admin(l.hub), "host_app_disconnect", { host: "gitcafe" });
+    // Nothing more can be tried with that key, so the workspace lets go; the app is still installed, and it says so.
+    expect(fake.installations.get(FACTS.gitcafe.installation)).toMatchObject({ id: FACTS.gitcafe.installation });
+    expect(fake.installations.get(FACTS.gitcafe.installation)?.uninstalled).toBeFalsy();
+    expect(end).toEqual({
+      done: true,
+      machinesHolding: [],
+      said: "This workspace has forgotten its GitCafe app and its key, which GitCafe no longer takes. fleetd couldn't read whether the app is still installed there: uninstall it on GitCafe if it is.",
+      uninstallUrl: `${fake.base}/orgs/acme/settings/apps`,
+    });
+    expect(end.said).not.toContain("gone");
     expect(await apps(l)).toEqual([]);
   } finally {
     KEYS.gitcafe.publicKey = real;
   }
+});
+
+test("a host that answers 403 never ends a disconnect: Origin's installation is deleted once the 403 clears", async () => {
+  const l = lab();
+  const fake = l.fakes.origin;
+  await connect(l, "origin");
+  // Origin answers 403 to an address its team's allowlist refuses: the key is fine, and nothing was deleted.
+  fake.down = 403;
+  const out = await call(l, admin(l.hub), "host_app_disconnect", { host: "origin" });
+  expect(out.done).toBe(false);
+  expect(out.said).toContain("Uninstall fleetd on Origin to finish.");
+  expect(out.said).toContain("Origin didn't delete the installation (HTTP 403: down for maintenance)");
+  l.clock.advance(15 * MIN);
+  await l.apps.continueDisconnects();
+  const still = (await apps(l))[0];
+  expect(still?.state).toBe("disconnecting");
+  expect(still?.disconnect?.stillInstalled).toBe(true);
+  expect(still?.uninstallUrl).toBe(`${fake.base}/settings/apps`);
+  expect(fake.deleted).toEqual([]);
+  fake.down = undefined;
+  await l.apps.continueDisconnects();
+  expect(fake.deleted).toEqual([FACTS.origin.installation]);
+  expect(await apps(l)).toEqual([]);
 });
