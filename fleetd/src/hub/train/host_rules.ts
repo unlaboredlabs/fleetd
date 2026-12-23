@@ -65,7 +65,7 @@ export function awaitReruns(repo: string, sha: string, runs: CheckRun[], asked: 
     if (pastRerun(repo, r, floor)) return r.status === "completed" ? r : { ...r, asked_again: true as const };
     // Without its run: that one finished, and the train would take the check for one the host left pending.
     const { run_id: _run, html_url: _url, ...rest } = r;
-    return { ...rest, ...running };
+    return { ...rest, ...running, ...(r.conclusion ? { was: r.conclusion } : {}) };
   });
   for (const [name, id] of asked) if (!runs.some((r) => r.name === name)) out.push({ id, name, head_sha: sha, ...running });
   return out;

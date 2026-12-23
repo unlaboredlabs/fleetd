@@ -17,17 +17,23 @@ const AFTER: ChangeState[] = ["queued", "reviewing", "ready", "needs_rebase", "c
 /** Whether the Change landed not as checked, and its lead hasn't enqueued it again. */
 export const strayed = (t: Train, change: Change): boolean => t.records.wait(change.changeId, WAIT_LANDING) !== undefined;
 
-/** Why nothing of `repo` merges now, as each Change in its line says it; undefined while its line goes on. */
-export function lineStopped(t: Train, repo: string): string | undefined {
+/** How long after a merge got no clear answer its PR must still read open for the merge not to have gone through. */
+const MERGE_SETTLE_MS = 60_000;
+
+/**
+ * Why nothing of `repo` merges now, as each Change in its line says it; undefined while its line goes on. `merging`: as
+ * the one Change whose turn it is to merge asks it, so another's merge has ended, its answer known or not.
+ */
+export function lineStopped(t: Train, repo: string, merging = false): string | undefined {
   if (!readsMergeBack(repo)) return undefined;
   const by = t.records.inTrain(repo, ["ci_failed"]).find((c) => strayed(t, c));
   if (by) return `${LINE_STOPPED}${by.changeId} (#${by.prNumber}) landed, but not as checked, and its lead has to look at it first`;
-  const unread = t.records.inTrain(repo, AFTER).find((c) => asked(t, c)?.merged);
-  return unread && `${LINE_STOPPED}${unread.changeId} (#${unread.prNumber}) has merged, and the train couldn't read yet whether as checked`;
+  const unread = t.records.inTrain(repo, merging ? ["merging", ...AFTER] : AFTER).find((c) => asked(t, c)?.open === false);
+  return unread && `${LINE_STOPPED}${unread.changeId} (#${unread.prNumber}) may have merged, and the train couldn't read yet whether as checked`;
 }
 
-/** `merged`: the PR has merged since, and what landed couldn't be read yet. */
-type Asked = CheckedBase & { merged?: true };
+/** `open`: its PR was read as open long enough after (`stillOpen`), so the line goes on. */
+type Asked = CheckedBase & { open: boolean };
 
 /**
  * The merge of the Change is asked for now, on the base it was checked on. Kept until the host's answer is known, after
@@ -35,7 +41,20 @@ type Asked = CheckedBase & { merged?: true };
  */
 export function asking(t: Train, change: Change, base: CheckedBase): void {
   t.records.endWait(change.changeId, WAIT_MERGE);
-  t.records.startWait(change, WAIT_MERGE, change.headSha, t.nowMs(), JSON.stringify(base));
+  t.records.startWait(change, WAIT_MERGE, change.headSha, t.nowMs(), JSON.stringify({ ...base, open: false } satisfies Asked));
+}
+
+/** Whether the line waits to know if the merge asked for the Change went through. */
+export const unsettled = (t: Train, change: Change): boolean => asked(t, change)?.open === false;
+
+/**
+ * The Change's PR was read at `readAt` and isn't merged. Past `MERGE_SETTLE_MS` the merge asked for didn't go through,
+ * and the line goes on; what was asked is kept, so one that lands later still counts only by what landed.
+ */
+export function stillOpen(t: Train, change: Change, readAt: number): void {
+  const was = asked(t, change);
+  if (!was || was.open || readAt - t.records.wait(change.changeId, WAIT_MERGE)!.sinceMs < MERGE_SETTLE_MS) return;
+  t.records.setWait(change.changeId, WAIT_MERGE, change.headSha, JSON.stringify({ ...was, open: true } satisfies Asked));
 }
 
 /** The host has answered it: the merge landed, or didn't. */
@@ -64,7 +83,7 @@ export async function proven(t: Train, change: Change): Promise<"none" | "settle
     why = (error as Error).message;
   }
   if (!landing) {
-    t.records.setWait(changeId, WAIT_MERGE, headSha, JSON.stringify({ ...base, merged: true } satisfies Asked));
+    t.records.setWait(changeId, WAIT_MERGE, headSha, JSON.stringify({ ...base, open: false } satisfies Asked));
     t.warnHourly([`train: landing of ${changeId} not read`], why, `train: whether ${changeId} landed as checked not read: ${why}`);
     return "unread";
   }

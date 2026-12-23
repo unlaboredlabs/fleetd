@@ -2,6 +2,7 @@
 // at a time, brought up to date by git, a red check run again as the host can, and nothing merged that isn't known to be
 // the reviewed and checked head.
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { rerunFloor } from "../src/hub/train/host_rules.ts";
 import { GhError, type MergeOutcome } from "../src/hub/train/host_types.ts";
 import type { TrainOptions } from "../src/hub/train/service.ts";
 import { HostKit, type Other } from "./host_kit.ts";
@@ -441,7 +442,7 @@ describe.each([["gitcafe", "GitCafe"], ["origin", "Origin"]] as [Other, string][
     await k.settle(3);
     expect(k.landed()).toEqual([1]);
     expect(k.change(1).state).toBe("ready");
-    expect(k.change(2)).toMatchObject({ state: "ready", lastError: expect.stringContaining("X1 (#1) has merged, and the train couldn't read yet whether as checked") });
+    expect(k.change(2)).toMatchObject({ state: "ready", lastError: expect.stringContaining("X1 (#1) may have merged, and the train couldn't read yet whether as checked") });
     k.unreadLandings = 0;
     await k.settle();
     expect(k.change(1)).toMatchObject({ state: "merged", mergedSha: k.gh.pulls.get(1)!.mergeSha });
@@ -507,6 +508,40 @@ describe.each([["gitcafe", "GitCafe"], ["origin", "Origin"]] as [Other, string][
     expect(peak).toBe(1);
     expect(k.merges).toHaveLength(2);
     expect([1, 2, 3].map((n) => k.change(n).state).sort()).toEqual(["ci_failed", "merged", "ready"]);
+  });
+
+  test("side by side, a merge with no answer and none read back holds the ones behind it until it is settled", async () => {
+    for (const { landed, restart } of [{ landed: true, restart: false }, { landed: true, restart: true }, { landed: false, restart: false }]) {
+      const k = kit(id);
+      k.host.mode = "verify_after";
+      for (const n of [1, 2]) {
+        k.pr(n, `fleetd/T${n}-a`, { [`${n}.md`]: "a\n" });
+        await k.enqueue(n);
+      }
+      k.answers.push(async () => {
+        if (landed) landElsewhere(k, k.merges[0]!.n);
+        throw new GhError("unavailable", "HTTP 503");
+      });
+      k.unreadLandings = 1;
+      await k.step();
+      await k.train.lanes.idle();
+      const first = k.merges[0]!.n;
+      const other = 3 - first;
+      expect(k.merges).toHaveLength(1);
+      expect(k.change(other).state).toBe("ready");
+      // Read as open too soon after, it may still go through.
+      const t = restart ? k.restarted() : k.train;
+      await k.step(1000);
+      await t.lanes.idle();
+      expect(k.merges).toHaveLength(1);
+      for (let i = 0; i < 4; i++) {
+        await k.step();
+        await t.lanes.idle();
+      }
+      expect(k.change(first).state).toBe(landed ? "ci_failed" : "merged");
+      expect(k.change(other).state).toBe(landed ? "ready" : "merged");
+      if (landed) expect(k.merges).toHaveLength(1);
+    }
   });
 
   test("after a restart a landing not as checked stops the line before any CI goes on to a merge", async () => {
@@ -627,6 +662,54 @@ describe.each([["gitcafe", "GitCafe"], ["origin", "Origin"]] as [Other, string][
       expect(k.again).toHaveLength(1);
       expect(k.host.orders).toHaveLength(1);
     }
+  });
+
+  test("a re-run after the merge whose answer is lost is waited for, and opens a fix order only if it fails or never shows", async () => {
+    for (const then of ["success", "failure", undefined]) {
+      const k = kit(id);
+      k.gh.required = ["ci"];
+      k.pr(1, "fleetd/T1-b", { "b.md": "b\n" });
+      await k.enqueue(1);
+      await k.step();
+      const merged = k.change(1).mergedSha!;
+      const red = k.clock.ms - 10_000;
+      let again: number | undefined;
+      k.checks = (sha) => [k.check(sha, "ci", "success"), sha === merged ? k.check(sha, "deploy", again === undefined ? "failure" : then, again ?? red) : k.check(sha, "deploy", "success")];
+      k.refuseAgain = new GhError("unavailable", "HTTP 504");
+      await k.step();
+      await k.step();
+      expect(k.again).toEqual([red]);
+      expect(k.host.orders).toEqual([]);
+      if (then !== undefined) again = k.clock.ms;
+      await k.step();
+      expect(k.host.orders).toHaveLength(then === "failure" ? 1 : 0);
+      await k.step(16 * MIN);
+      expect(k.again).toHaveLength(1);
+      expect(k.host.orders).toHaveLength(then === "success" ? 0 : 1);
+    }
+  });
+
+  test("a hub stopped while it asked for a re-run after the merge still opens the fix order when none shows, for that check alone", async () => {
+    const k = kit(id);
+    k.gh.required = ["ci"];
+    k.pr(1, "fleetd/T1-b", { "b.md": "b\n" });
+    await k.enqueue(1);
+    await k.step();
+    const merged = k.change(1).mergedSha!;
+    const red = k.clock.ms - 10_000;
+    // `lint` passed in the same run, so on GitCafe it was asked for with it.
+    k.checks = (sha) => [k.check(sha, "ci", "success"), k.check(sha, "lint", "success", red), k.check(sha, "deploy", sha === merged ? "failure" : "success", red)];
+    const asked = k.checks(merged).filter((r) => r.name === "deploy" || (r.name === "lint" && id === "gitcafe"));
+    k.train.records.putAsked(k.repo, merged, asked.map((r) => [r.name, rerunFloor(k.repo, r, k.clock.ms)] as const), k.clock.ms);
+    k.restarted();
+    await k.step(10 * MIN);
+    expect(k.host.orders).toEqual([]);
+    await k.step(6 * MIN);
+    expect(k.host.orders).toHaveLength(1);
+    await k.settle(3);
+    expect(k.host.orders).toHaveLength(1);
+    expect(JSON.stringify(k.host.orders)).not.toContain("lint");
+    expect(k.again).toEqual([]);
   });
 });
 

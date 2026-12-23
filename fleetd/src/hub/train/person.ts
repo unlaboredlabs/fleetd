@@ -70,7 +70,7 @@ export async function awaitsApproval(t: Train, change: Change, base: string, fre
  * its approval. Asked for its place in line and, where the host leaves that to the train, right before its merge.
  */
 export async function ruled(t: Train, change: Change, base: string, fresh = false): Promise<string | undefined> {
-  const stopped = lineStopped(t, change.repo);
+  const stopped = lineStopped(t, change.repo, fresh);
   if (stopped !== undefined) return stopped;
   const rule = holdsForRules(change.repo, (await t.rules(change.repo, base)).unread);
   if (rule !== undefined) return RULES_HELD + rule;

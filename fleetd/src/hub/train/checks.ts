@@ -17,6 +17,8 @@ export type CheckRun = {
   head_sha?: string | null;
   /** Asked for again, its new result not in yet: waited for, whichever checks the train waits on (host_rules.ts). */
   asked_again?: true;
+  /** With `asked_again`: how its result from before the request ended. */
+  was?: string;
   /** The GitHub App that made it: `github-actions` for a workflow's job, Pages' and Dependabot's too. */
   app?: { slug?: string | null } | null;
 };

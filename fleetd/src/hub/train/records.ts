@@ -396,6 +396,16 @@ export class ChangeRecords {
     return new Map(rows.map((r) => [r.name, r.floor]));
   }
 
+  /** When each check on `sha` was last asked for again. */
+  askedAt(repo: string, sha: string): Map<string, number> {
+    const rows = this.db.conn
+      .query<{ name: string; at: number }, [string, string]>(
+        "SELECT substr(check_name, length(did) + 2) AS name, MAX(at_ms) AS at FROM train_watch_checks WHERE repo = ?1 AND sha = ?2 AND did IN ('asked', 'rerequested') GROUP BY name",
+      )
+      .all(repo.toLowerCase(), sha);
+    return new Map(rows.map((r) => [r.name, r.at]));
+  }
+
   /** Forgets a request the host refused outright: nothing runs again, so the result there stands. */
   dropAsked(repo: string, sha: string, floors: Iterable<readonly [string, number]>): void {
     const drop = this.db.conn.query("DELETE FROM train_watch_checks WHERE repo = ?1 AND sha = ?2 AND check_name = ?3 AND run_id = ?4 AND did = 'asked'");

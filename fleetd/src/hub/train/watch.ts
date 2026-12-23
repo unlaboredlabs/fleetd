@@ -307,13 +307,17 @@ async function tellBasePrWriter(t: Train, w: Watch, prUrl: string, writer: Write
 /** The commit's workflow runs (id, event), read once a pass when a failed check needs them. */
 type Events = { read: [number, string][] | undefined };
 
-/** `runs` with each check whose re-run hasn't shown for `RERUN_SHOW_MS` failed again: until then it reads as running (host_rules.ts `awaitReruns`). */
+/**
+ * `runs` with each check whose re-run hasn't shown `RERUN_SHOW_MS` after it was asked for as it ended before: until then
+ * it reads as running (host_rules.ts `awaitReruns`). By the request itself, kept before it goes out (rerun.ts).
+ */
 function unshown(t: Train, w: Watch, runs: CheckRun[]): CheckRun[] {
   if (!runs.some((r) => r.asked_again)) return runs;
   const floors = t.records.askedAgain(w.repo, w.sha);
-  const late = t.records.watchChecks(w.repo, w.sha).filter((s) => s.did === RERAN && t.nowMs() - s.atMs >= RERUN_SHOW_MS);
-  const never = (r: CheckRun) => r.asked_again && late.some((s) => s.name === r.name) && !pastRerun(w.repo, r, floors.get(r.name) ?? r.id);
-  return runs.map((r) => (never(r) ? { ...r, status: "completed", conclusion: "failure" } : r));
+  const at = t.records.askedAt(w.repo, w.sha);
+  const never = (r: CheckRun) =>
+    r.asked_again && t.nowMs() - (at.get(r.name) ?? t.nowMs()) >= RERUN_SHOW_MS && !pastRerun(w.repo, r, floors.get(r.name) ?? r.id);
+  return runs.map((r) => (never(r) ? { ...r, status: "completed", conclusion: r.was ?? "failure" } : r));
 }
 
 /** Each check the watch re-ran on `w`'s commit whose newer run passed: recorded, so the status no longer says it is re-run. */
@@ -408,8 +412,11 @@ async function failedCheck(
   if (reran) return report(true);
   if (!rerunsJobs(repo)) {
     // Its whole run goes again, or its reporter is asked for it: the checks read as running until that result is in.
+    // Asked for before, it reads as failed only with a red result since, or none in time (`unshown`).
+    if (t.records.askedAgain(repo, sha).has(name)) return report(true);
     const out = await askAgain(t, repo, [check], runs);
-    if (!out.now && !out.pending && !out.busy) return report(false);
+    // A request with no answer may have been taken: its result is waited for as well.
+    if (!out.now && !out.busy && !t.records.askedAgain(repo, sha, "asked").has(name)) return report(false);
     const beside = run === undefined ? [check] : runs.filter((r) => workflowRun(r) === run && isRed(r) && r.conclusion !== "cancelled");
     if (!out.busy) for (const r of beside) t.records.putWatchCheck(repo, sha, r.name, r.id, RERAN, now);
     if (run !== undefined) reranNow.add(run);

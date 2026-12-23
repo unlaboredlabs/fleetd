@@ -2381,6 +2381,8 @@ export class Train {
         continue;
       }
       let pull: Pull;
+      const readAt = this.nowMs();
+      if (landing.unsettled(this, change)) this.invalidatePull(repo, change.prNumber);
       try {
         pull = await this.readPull(repo, change.prNumber);
       } catch (error) {
@@ -2388,6 +2390,7 @@ export class Train {
         continue;
       }
       this.guardBase(repo, pull.base.ref);
+      if (!pull.merged) landing.stillOpen(this, change, readAt);
       const moved = pull.head.sha.toLowerCase() !== change.headSha;
       if (moved || pull.merged || pull.state !== "open") this.records.endWait(change.changeId, STRANDED);
       const inLine = !moved && !pull.draft && ["queued", "reviewing", "ready"].includes(change.state);
