@@ -496,6 +496,19 @@ for (const checked of [false, true]) {
   });
 }
 
+test("a base-specific pass cannot follow a base advance between validation and merge", async () => {
+  const tip = "a".repeat(40);
+  let reads = 0;
+  const { client, calls } = fixture(q => {
+    if (q.path === checkPath) return ok({ checkRuns: [{ ...run, baseSha: base }] });
+    if (q.path === suitePath) return ok({ checkSuites: [{ ...suite, baseSha: base }] });
+    if (q.path === "/git/ref/heads/main") return ok(++reads === 1 ? branch : { ...branch, object: { type: "commit", sha: tip } });
+    if (q.path === "/git/commits/" + landed) return ok({ sha: landed, parents: [{ sha: tip }], tree: commit.commit.tree });
+  });
+  expect(await client.merge(repo, 17, head)).toMatchObject({ kind: "refused", message: "Base branch moved" });
+  expect(calls.some(q => q.method === "POST")).toBeFalse();
+});
+
 test("the last pull read honors a newly added hold and refuses a retarget or moved head", async () => {
   for (const change of [{ labels: [label] }, { base: { ...p.base, ref: "other" } },
     { head: { ...p.head, sha: landed }, version: { ...version, headSha: landed } }]) {

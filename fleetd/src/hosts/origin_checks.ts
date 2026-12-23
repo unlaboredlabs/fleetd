@@ -102,7 +102,7 @@ export function originChecks(api: Api, appId?: string, rerequests?: OriginRerequ
   const handles = new Map<string, (Attempt & { name: string }) | null>();
   const handle = (repo: string, id: number) => JSON.stringify([repo, id]);
 
-  async function checkRuns(repo: string, head: string, base?: string, required?: string[]): Promise<CheckRun[]> {
+  async function readChecks(repo: string, head: string, base?: string, required?: string[]) {
     const path = `${repoPath(repo)}/commits/${sha(head)}`;
     const runs = await api.all(path + "/check-runs", "checkRuns");
     const suites = runs.length ? await api.all(path + "/check-suites", "checkSuites") : [];
@@ -164,11 +164,15 @@ export function originChecks(api: Api, appId?: string, rerequests?: OriginRerequ
         results.push({ ...(failed ?? pending ?? members[0]!), name, id: failed?.id ?? newest });
       }
     }
-    return results;
+    return { runs: results, baseSha };
+  }
+
+  async function checkRuns(repo: string, head: string, base?: string) {
+    return (await readChecks(repo, head, base)).runs;
   }
 
   return {
-    checkRuns, allCheckRuns: checkRuns,
+    readChecks, checkRuns, allCheckRuns: checkRuns,
     async rerunJob(repo: string, job: number) {
       const known = handles.get(handle(repo, job));
       if (!known?.canRetry || !rerequests) return UNSUPPORTED;

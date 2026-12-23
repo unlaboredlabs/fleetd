@@ -39,7 +39,7 @@ function merged(p: OriginPull): MergedPull {
 export function origin(call: HostCall & { appId?: string; rerequests?: OriginRerequests }): Client {
   const api = originApi(call);
   const { methods, pull, files, reviews, comments, replyToReview } = originPulls(api, call.appId);
-  const runs = originChecks(api, call.appId, call.rerequests);
+  const { readChecks, ...runs } = originChecks(api, call.appId, call.rerequests);
   const code = originCode(api, runs.checkRuns);
 
   async function* updated(repo: string, state: string, since: number, after?: string) {
@@ -110,12 +110,13 @@ export function origin(call: HostCall & { appId?: string; rerequests?: OriginRer
       if (rules.config.rules.approval) return refused("Waiting for independent review on Origin");
       const how = method ?? rules.config.rules.method;
       if (how === "rebase" || !rules[how]) return refused("Origin disallows this merge method");
-      const current = await runs.checkRuns(repo, head, base, rules.config.requiredChecks);
+      const { runs: current, baseSha } = await readChecks(repo, head, base, rules.config.requiredChecks);
       if (requiredChecks(current, [], rules.config.requiredChecks).kind !== "green" || current.some(c => checks([c]).kind !== "green")) {
         return refused("Origin checks have not passed");
       }
       // A base push doesn't update the PR version's base.sha. Use the live tip for the landing check.
       const expectedBase = await code.branchSha(repo, base);
+      if (baseSha !== undefined && expectedBase !== baseSha) return refused("Base branch moved");
       if (checkedBase && (base !== checkedBase.ref || expectedBase !== checkedBase.sha)) return refused("Base branch moved");
       const ready = await pull(repo, n);
       if (held(ready)) return refused("Origin PR is on hold");
