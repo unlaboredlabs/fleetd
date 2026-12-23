@@ -1,9 +1,9 @@
 // A self-hosted bot keeps working after its lead moves to another machine: the lead starts agents there, the agents
 // waiting for the old machine follow at once, a repo with no remote is never swapped for an empty one, and a copy that
 // fails is tried again or on the next machine.
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chat } from "../src/hub/chat/index.ts";
@@ -30,9 +30,10 @@ import { inspect } from "../src/node/repos/index.ts";
 import { hasHead } from "../src/node/worktree/index.ts";
 import type { ProjectRef } from "../src/shared/contracts.ts";
 import { packTar } from "../src/shared/folder_copy.ts";
+import { sameRemote } from "../src/shared/git_host.ts";
 import { newCallId } from "../src/shared/lead_once.ts";
 import { CAP_FOLDER_COPY, CAP_FOLDER_MAKE, CAP_FOLDER_RESTORE, CAP_ISOLATED, CAP_LAUNCH_AHEAD, CAP_REPOS } from "../src/shared/node_link.ts";
-import { FOLDER_NOT_EMPTY, type SessionCall, type SessionReplyFrame } from "../src/shared/sessions.ts";
+import { FOLDER_NOT_EMPTY, type RepoFacts, type SessionCall, type SessionReplyFrame } from "../src/shared/sessions.ts";
 import { FakePorts, GIB, until } from "./tasks-kit.ts";
 import { AT, key, kit, workstream } from "./work-kit.ts";
 
@@ -66,8 +67,9 @@ async function hubWith(...machines: string[]) {
   let isGit = true;
   const node: {
     refuse?: ((machine: string, call: SessionCall) => string | undefined) | undefined;
-    /** Where the machines' folders really are, for `cloner`. */
+    /** Where the machines' folders really are, for `cloner`, and what their node says of one. */
     root?: string;
+    inspect?: (machine: string, path: string) => Promise<RepoFacts>;
     cloner?: (machine: string, call: SessionCall & { op: "repo_clone" }) => Promise<SessionReplyFrame["result"]>;
   } = {};
   /** The folders each machine has, a clone's with its origin: a node registers no other. */
@@ -89,9 +91,9 @@ async function hubWith(...machines: string[]) {
           folders.set(`${id}:${call.path}`, undefined);
           return { ok: { kind: "folder", path: call.path } };
         case "repo_inspect": {
-          if (node.root && call.path.startsWith(node.root)) return inspect(call.path).then((facts) => ({ ok: { kind: "repo_facts" as const, ...facts } }));
+          if (node.inspect && call.path.startsWith(node.root!)) return node.inspect(id, call.path).then((facts) => ({ ok: { kind: "repo_facts" as const, ...facts } }));
           const origin = folders.get(`${id}:${call.path}`);
-          if (origin) return { ok: { kind: "repo_facts", exists: true, isGit: true, defaultBranch: "main", workflowFiles: [], remote: origin } };
+          if (origin) return { ok: { kind: "repo_facts", exists: true, isGit: true, defaultBranch: "main", workflowFiles: [], remote: origin, origin, checkedOut: true } };
           return { ok: { kind: "repo_facts", exists: true, isGit, workflowFiles: [], ...(isGit ? { defaultBranch: "main" } : {}), ...(remote ? { remote } : {}) } };
         }
         case "repo_clone":
@@ -100,7 +102,7 @@ async function hubWith(...machines: string[]) {
           if (!broken.has(id)) folders.set(`${id}:${call.dest}`, call.url);
           return broken.has(id)
             ? { err: { code: "git", message: `repository '${call.url}' does not exist` } }
-            : { ok: { kind: "repo_facts", exists: true, isGit: true, defaultBranch: "main", workflowFiles: [], remote: call.url, checkedOut: true } };
+            : { ok: { kind: "repo_facts", exists: true, isGit: true, defaultBranch: "main", workflowFiles: [], remote: call.url, origin: call.url, checkedOut: true } };
         case "project_upsert":
           if (!node.cloner && !call.workspaceRoot.includes("/code/") && !folders.has(`${id}:${call.workspaceRoot}`)) {
             return { err: { code: "invalid", message: `${call.workspaceRoot} is not a directory on this machine` } };
@@ -315,7 +317,7 @@ test("a remote read when its work is bound counts, for a bot added before fleetd
   const bot = await k.bot("box-a", "shop", REMOTE);
   k.hub.db.conn.query("UPDATE repos SET remote_url = NULL").run();
   const git = async (_m: string, _cwd: string, args: string[]) =>
-    args[0] === "config" ? { code: 0, out: `${REMOTE}\n` } : { code: 0, out: "origin/main\n" };
+    ["config", "remote"].includes(args[0]!) ? { code: 0, out: `${REMOTE}\n` } : { code: 0, out: "origin/main\n" };
   await bindWith(k.hub, { git }, bot, "/home/me/box-a/code/shop");
   expect(repos.remotesOf(k.hub.db.conn, bot)[0]?.remoteUrl).toBe(REMOTE);
   expect(await k.lose("box-a")).toBe(1);
@@ -379,7 +381,7 @@ test("a failed copy is tried again as soon as the machine it was for reconnects"
 
 const EXTRA = "ssh://git@git.lab.invalid/acme/extra.git";
 const gitOf = (config: { code: number; out: string }) => ({
-  git: async (_m: string, _cwd: string, args: string[]) => (args[0] === "config" ? config : { code: 0, out: "origin/main\n" }),
+  git: async (_m: string, _cwd: string, args: string[]) => (["config", "remote"].includes(args[0]!) ? config : { code: 0, out: "origin/main\n" }),
 });
 
 test("removed origin: the bot waits for its machine instead of moving to the old remote", async () => {
@@ -461,7 +463,7 @@ test("local-only second repo: the bot waits for the machine that has it, and say
 });
 
 /** A real git remote, whose default branch is master, and a bot of it whose moves clone it with the node's own code. A
- * machine in `older` is one from before `needsCommit`. */
+ * machine in `older` is one from before `needsCommit` and `checkedOut`. */
 async function realRemote(...older: string[]) {
   const dir = mkdtempSync(join(tmpdir(), "lead-moves-"));
   ended.push(() => rmSync(dir, { recursive: true, force: true }));
@@ -472,6 +474,10 @@ async function realRemote(...older: string[]) {
   git("init", "-q", "--bare", "-b", "master", "shop.git");
   const k = await hubWith("box-a", "box-b");
   k.node.root = dir;
+  k.node.inspect = async (machine, path) => {
+    const { origin, checkedOut, ...before } = await inspect(path);
+    return older.includes(machine) ? before : { ...before, checkedOut, ...(origin ? { origin } : {}) };
+  };
   k.node.cloner = async (machine, call) => {
     try {
       if (!older.includes(machine)) return { ok: await nodeCall({ send: () => {} } as never, call) };
@@ -479,7 +485,7 @@ async function realRemote(...older: string[]) {
     } catch (error) {
       return { err: { code: "git", message: (error as Error).message } };
     }
-    return { ok: { kind: "repo_facts", ...(await inspect(call.dest)) } };
+    return { ok: { kind: "repo_facts", ...(await k.node.inspect!(machine, call.dest)) } };
   };
   link(k.hub).commands.run = (async (_machine: string, cmd: { cwd: string; argv: string[] }) => {
     const r = Bun.spawnSync(cmd.argv, { cwd: cmd.cwd });
@@ -487,13 +493,27 @@ async function realRemote(...older: string[]) {
   }) as never;
   return {
     ...k,
+    dir,
+    git,
     shop: await k.bot("box-a", "shop", `file://${dir}/shop.git`),
-    push(branch: string) {
-      git("init", "-q", "work");
-      writeFileSync(join(dir, "work", "app.ts"), "");
-      git("-C", "work", "add", "app.ts");
-      git("-C", "work", "commit", "-q", "-m", "First");
-      git("-C", "work", "push", "-q", `${dir}/shop.git`, `HEAD:${branch}`);
+    /** Pushes a commit that holds `file` alone. */
+    push(branch: string, file = "app.ts", to = "shop.git") {
+      const work = mkdtempSync(join(dir, "work-"));
+      git("init", "-q", work);
+      writeFileSync(join(work, file), "");
+      git("-C", work, "add", file);
+      git("-C", work, "commit", "-q", "-m", "First");
+      git("-C", work, "push", "-q", "-f", `${dir}/${to}`, `HEAD:${branch}`);
+    },
+    /** The lead moves to box-b, where this is its folder. */
+    async over() {
+      await k.attach("box-b");
+      expect(await k.lose("box-a")).toBe(1);
+      return store(k.hub).workspaceRootOn(this.shop, "box-b")!;
+    },
+    async home() {
+      await k.attach("box-a");
+      expect(await k.lose("box-b")).toBe(1);
     },
     clones: () => [...new Bun.Glob("*").scanSync({ cwd: join(dir, "box-b", "src"), onlyFiles: false, dot: true })],
   };
@@ -529,6 +549,96 @@ test.each([
   expect(await k.lose("box-a")).toBe(0);
   expect(k.leadOn(k.shop)).toBe("box-a");
   expect((await k.rowOf(k.shop)).blockedReason).toBe(NOT_PUSHED);
+});
+
+// Every check of a folder the bot already has there, on a current node and on one the hub has to ask git on.
+describe.each([
+  ["a current machine", []],
+  ["a machine with an older fleetd", ["box-b"]],
+])("a folder recorded for the bot on %s", (_name, older) => {
+  test("with nothing checked out isn't used, and stays as it is", async () => {
+    const k = await realRemote(...older);
+    k.push("main");
+    const empty = join(k.dir, "box-b", "src", "shop");
+    await repoClone("before", `file://${k.dir}/shop.git`, empty, () => {});
+    store(k.hub).checkoutUpsert(k.shop, "box-b", k.shop.projectId, empty);
+    expect(await k.lose("box-a")).toBe(0);
+    expect(k.leadOn(k.shop)).toBe("box-a");
+    expect((await k.rowOf(k.shop)).blockedReason).toBe(NOT_PUSHED);
+
+    k.push("master");
+    expect(await k.later(60_000)).toBe(1);
+    const root = store(k.hub).workspaceRootOn(k.shop, "box-b")!;
+    expect(root).not.toBe(empty);
+    expect(existsSync(join(root, "app.ts"))).toBe(true);
+    expect(existsSync(join(empty, ".git"))).toBe(true);
+  });
+
+  test("is used again where git fetches through a mirror, with the mirror down too", async () => {
+    const k = await realRemote(...older);
+    k.push("master");
+    const mirror = join(k.dir, "mirror.git");
+    symlinkSync(join(k.dir, "shop.git"), mirror);
+    const config = join(k.dir, "gitconfig");
+    writeFileSync(config, `[url "file://${mirror}"]\n\tinsteadOf = file://${k.dir}/shop.git\n`);
+    const before = process.env.GIT_CONFIG_GLOBAL;
+    process.env.GIT_CONFIG_GLOBAL = config;
+    ended.push(() => {
+      if (before === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+      else process.env.GIT_CONFIG_GLOBAL = before;
+    });
+    const root = await k.over();
+    expect((await inspect(root)).remote).toBe(`file://${mirror}`);
+    writeFileSync(join(root, "draft.md"), "mango\n");
+    await k.home();
+    expect(await k.over()).toBe(root);
+    await k.home();
+    rmSync(mirror);
+    expect(await k.over()).toBe(root);
+    expect(existsSync(join(root, "draft.md"))).toBe(true);
+    expect(k.clones()).toHaveLength(1);
+  });
+
+  // A Mac's disk takes shop.git and Shop.git for one folder.
+  test.skipIf(process.platform === "darwin")("isn't used once the bot's repo is another that differs only in case", async () => {
+    const k = await realRemote(...older);
+    k.push("master");
+    const old = await k.over();
+    await k.home();
+    k.git("init", "-q", "--bare", "-b", "master", "Shop.git");
+    k.push("master", "new.ts", "Shop.git");
+    await originNow(k, k.shop, `file://${k.dir}/Shop.git`);
+    const root = await k.over();
+    expect(existsSync(join(root, "new.ts"))).toBe(true);
+    expect(existsSync(join(old, "app.ts"))).toBe(true);
+  });
+});
+
+test("two remotes are one repo in any form on a known host, and elsewhere only as the same address", () => {
+  expect(sameRemote("git@github.com:Acme/Shop.git", "https://github.com/acme/shop")).toBe(true);
+  expect(sameRemote("https://git.cafe/acme/shop", "git.cafe:acme/shop.git")).toBe(true);
+  expect(sameRemote("https://github.com/acme/shop", "https://github.com/acme/shop2")).toBe(false);
+  expect(sameRemote(REMOTE, `${REMOTE}/`)).toBe(true);
+  for (const other of [REMOTE.replace("shop", "Shop"), REMOTE.replace("git@", "me@"), REMOTE.replace(".git", ""), "https://git.lab.invalid/acme/shop.git"]) {
+    expect(sameRemote(REMOTE, other)).toBe(false);
+  }
+});
+
+test("a remote git rewrites on the bot's own machine: the address it was added with stays, until its repo changes", async () => {
+  const k = await hubWith("box-a", "box-b");
+  const bot = await k.bot("box-a", "shop", REMOTE);
+  const bind = (configured: string, used: string) =>
+    bindWith(
+      k.hub,
+      { git: async (_m, _cwd, args) => ({ code: 0, out: args[0] === "config" ? `${configured}\n` : args[0] === "remote" ? `${used}\n` : "origin/main\n" }) },
+      bot,
+      "/home/me/box-a/code/shop",
+    );
+  const url = () => repos.cloneUrlOf(repos.remotesOf(k.hub.db.conn, bot)[0]!);
+  await bind("lab:acme/shop", REMOTE);
+  expect(url()).toBe(REMOTE);
+  await bind("lab:acme/extra", EXTRA);
+  expect(url()).toBe(EXTRA);
 });
 
 test("transient folder failure: the next try makes the folder and moves the bot", async () => {

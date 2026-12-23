@@ -404,8 +404,7 @@ export type SessionCall =
   | { op: "repo_inspect"; path: string }
   /** `token`: the workspace's GitHub App token for a GitHub repo the App reaches, sealed to the node's box key
    * (base64): the clone reads a private repo with it, so a joined machine needs no `gh auth login` of its own.
-   * `needsCommit`: a clone with no commit checked out is refused and leaves no folder. The answer says `checkedOut`; a
-   * node from before it doesn't, and keeps such a clone. */
+   * `needsCommit`: a clone with no commit checked out is refused and leaves no folder; a node from before it keeps it. */
   | { op: "repo_clone"; addId: string; url: string; dest: string; token?: string; needsCommit?: boolean }
   | { op: "folder_make"; path: string; gitInit?: boolean; dryRun?: boolean }
   | { op: "gh_repo_list" }
@@ -596,7 +595,9 @@ export const LANDED_LOG_MAX = 5000;
 export const COMMIT_DIFF_MAX_BYTES = 8 * 1024 * 1024;
 
 export type ScannedRepo = { path: string; remote?: string };
-export type RepoFacts = { exists: boolean; isGit: boolean; remote?: string; defaultBranch?: string; workflowFiles?: string[]; checkedOut?: boolean };
+/** `remote`: where git fetches from; `origin`: the same as configured, before git's `insteadOf` rewrites it. `checkedOut`:
+ * whether HEAD is a commit; a node from before it says neither of the two. */
+export type RepoFacts = { exists: boolean; isGit: boolean; remote?: string; origin?: string; checkedOut?: boolean; defaultBranch?: string; workflowFiles?: string[] };
 export type GhRepo = { nameWithOwner: string; url: string; isPrivate?: boolean; description?: string; pushedAt?: string };
 export type GhRepos = { owners: string[]; repos: GhRepo[]; problem?: string };
 

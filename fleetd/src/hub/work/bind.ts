@@ -4,6 +4,7 @@
 // connects (`run`); the landing scanner refreshes it every scan; callers that find a project unbound read it here. A
 // project whose origin goes away is unbound.
 import type { MachineId, ProjectRef } from "../../shared/contracts.ts";
+import { sameRemote } from "../../shared/git_host.ts";
 import type { Hub } from "../api/hub.ts";
 import { executors } from "../executor/index.ts";
 import { type CmdResult, link } from "../link/index.ts";
@@ -77,12 +78,16 @@ export async function bindWith(hub: Hub, node: NodeGit, project: ProjectRef, roo
     if (gitOk(remote) || remote.code === 1) repos.setRemoteUrl(hub.db.conn, project, undefined);
     return undefined;
   }
-  // The address another machine clones it from: git's own, or on GitHub the one its key gives, unless the repo already
-  // has one of its own there (repos/store.ts `cloneUrlOf`).
+  // The address another machine clones it from is kept while it is still this repo's: as configured, or as git's
+  // `insteadOf` rewrites it here, which is what adding the repo kept. On GitHub its key gives one (`cloneUrlOf`).
+  const origin = remote.out.trim();
   const kept = repos.remotesOf(hub.db.conn, project).find((r) => r.isOwn)?.remoteUrl;
   const github = repos.cloneUrlOf({ repoKey });
-  if (!github) repos.setRemoteUrl(hub.db.conn, project, remote.out.trim());
-  else if (kept && repoKeyOf(kept) !== repoKey) repos.setRemoteUrl(hub.db.conn, project, github);
+  if (kept ? !sameRemote(kept, origin) : !github) {
+    const used = await node.git(machine, root, ["remote", "get-url", "origin"]);
+    const url = used && gitOk(used) ? used.out.trim() : origin;
+    if (used && !(kept && sameRemote(kept, url))) repos.setRemoteUrl(hub.db.conn, project, github ?? url);
+  }
   const base = await readBase(node, machine, root, repoKey, bound);
   if (base === undefined) {
     // Pointed at another repo whose base can't be read yet: the old scope is wrong either way.
