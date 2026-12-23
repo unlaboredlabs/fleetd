@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import google from "../../fixtures/inline/google.json";
 import type { ToolPreview } from "./contracts";
-import { firstOf, googleAsk, textStart, when } from "./googleAsk";
+import { askSheet, firstOf, googleAsk, person, textStart, when, type AskLine, type GoogleAsk } from "./googleAsk";
 
 const ask = (tool: string, input: unknown, more: Partial<ToolPreview> = {}) =>
   googleAsk({ server: "google", tool, action: "send", title: `Use ${tool} on google`, input: JSON.stringify(input, null, 2), provider: "composio", ...more });
@@ -10,6 +10,9 @@ const MAIL = { to: ["ana@example.com"], subject: "Lunch", body: "Tuesday?" };
 describe("what a call through Google sends", () => {
   it("a mail: who gets it, its subject and its text, tags and line breaks as written", () => {
     expect(ask("gmail_send", { ...MAIL, cc: ["cy@example.com"], bcc: null, body: "<b>Hi</b> & bye\r\n\nSam" })).toEqual({
+      kind: "mail",
+      yes: "Send it",
+      no: "Don't send",
       wants: "send an email",
       app: "Gmail",
       fields: [
@@ -45,7 +48,8 @@ describe("what a call through Google sends", () => {
   it("a changed event: which one, what changes, and what becomes of its guests", () => {
     const change = (more: object, about?: ToolPreview["about"]) => ask("calendar_update_event", { event_id: "e1", ...more }, about === undefined ? {} : { about });
     const GUESTS = { label: "Guests", values: [], note: "Not changed. Couldn't look up who is invited. Google tells them all." };
-    expect(change({ title: "Late lunch", start: "2026-02-03T13:00", end: "2026-02-03T14:00", timezone: "Europe/London", guests: ["ana@example.com"], location: "Soho", description: "Bring\nnotes" }, { title: "Lunch" })).toEqual({
+    expect(change({ title: "Late lunch", start: "2026-02-03T13:00", end: "2026-02-03T14:00", timezone: "Europe/London", guests: ["ana@example.com"], location: "Soho", description: "Bring\nnotes" }, { title: "Lunch" })).toMatchObject({
+      kind: "change",
       wants: "change a calendar event",
       app: "Calendar",
       fields: [
@@ -151,5 +155,89 @@ describe("what is too long for a card", () => {
     const n = (k: number) => Array.from({ length: k }, (_, i) => `p${String(i)}@example.com`);
     expect(firstOf(n(6))).toHaveLength(6);
     expect(firstOf(n(7))).toEqual(n(5));
+  });
+});
+
+/** A line as it reads, old words in ~~. */
+const reads = (l: AskLine): string => {
+  const people = (l.people ?? []).join(", ");
+  return [l.word === undefined ? "" : `${l.word} `, l.old === true ? `~~${people}~~` : people, ...(l.pieces ?? []).map((p) => (p.as === "old" ? `~~${p.text ?? ""}~~` : (p.text ?? p.own ?? "")))].join("");
+};
+const card = (tool: string, input: unknown, more: Partial<ToolPreview> = {}) => {
+  const sheet = askSheet(ask(tool, input, more) as GoogleAsk);
+  return { ...sheet, above: sheet.above.map(reads), lines: sheet.lines.map(reads) };
+};
+
+describe("what its card says", () => {
+  const about = { title: "Lunch", start: "2026-02-03T12:30:00", end: "2026-02-03T13:30:00", timezone: "Europe/London", location: "Dishoom", guests: ["ana@example.com", "bo@example.com"] };
+  const change = (input: object, was: ToolPreview["about"] = about) => card("calendar_update_event", { event_id: "e1", ...input }, was === undefined ? {} : { about: was });
+
+  it("every fact of a call is on it", () => {
+    for (const i of google.items) {
+      const a = googleAsk(i.permission.preview as ToolPreview) as GoogleAsk;
+      const sheet = askSheet(a);
+      const all = [...[...sheet.above, ...sheet.lines].map(reads), sheet.title?.text, sheet.day === undefined ? "" : `${sheet.day.weekday} ${sheet.day.day} ${sheet.day.month}`].join("\n").replaceAll("\u00a0", " ").toLowerCase();
+      for (const f of a.fields) {
+        // A time is on its day's tile and on its line.
+        const facts = /When|New time|New start|New end/u.test(f.label) ? [...f.values.flatMap((v) => v.split(/, | \(|\)/u))] : [...f.values, f.from ?? ""];
+        for (const v of facts) expect(all, `${i.requestId} ${f.label}`).toContain(v.toLowerCase());
+      }
+    }
+  });
+
+  it("a mail: who gets it first, then its subject; a reply, the mail it answers", () => {
+    expect(card("gmail_send", { ...MAIL, bcc: ["cy@example.com"] })).toEqual({ above: ["To ana@example.com", "Bcc cy@example.com"], title: { text: "Lunch" }, lines: [] });
+    const reply = { thread_id: "19aa", to: ["ana@example.com"], body: "Yes" };
+    expect(card("gmail_reply", reply, { about: { title: "Lunch", from: "Ana <ana@example.com>" } }).above[1]).toBe("Replies to Lunch from Ana <ana@example.com>");
+    expect(card("gmail_reply", reply, { about: { title: "" } }).above[1]).toBe("Replies to (no subject). Couldn't look up whom it's from");
+    expect(card("gmail_reply", reply).above[1]).toBe("Couldn't look up which email");
+  });
+
+  it("an event: its day on the tile, and the rest of its time beside it", () => {
+    const event = { title: "Lunch", start: "2026-02-03T12:30:00", end: "2026-02-03T13:30:00", timezone: "Europe/London", guests: ["ana@example.com"] };
+    expect(card("calendar_create_event", event)).toEqual({ above: [], day: { weekday: "Tue", day: "3", month: "Feb 2026" }, title: { text: "Lunch" }, lines: ["12:30–13:30 Europe/London", "With ana@example.com"] });
+    expect(card("calendar_create_event", { ...event, start: "2026-02-03", end: "2026-02-04", timezone: null }).lines[0]).toBe("All day");
+    expect(card("calendar_create_event", { ...event, start: "2026-02-27", end: "2026-03-03", timezone: null }).lines[0]).toBe("Fri 27 Feb 2026 – Mon 2 Mar 2026, all day");
+    // What can't be read as a day has no tile, and shows as sent.
+    expect(card("calendar_create_event", { ...event, start: "tomorrow" })).toMatchObject({ lines: ["tomorrow – 2026-02-03T13:30:00 Europe/London", "With ana@example.com"] });
+    expect(card("calendar_create_event", { ...event, start: "tomorrow" }).day).toBeUndefined();
+  });
+
+  it("a changed event: what it was, struck, beside what it becomes, and what stays", () => {
+    expect(change({ start: "2026-02-05T18:30:00", end: "2026-02-05T19:30:00", timezone: "Europe/London" })).toMatchObject({
+      oldDay: "Tue 3 Feb",
+      day: { day: "5" },
+      title: { text: "Lunch" },
+      lines: ["~~12:30–13:30~~ 18:30–19:30 Europe/London", "Dishoom", "With ana@example.com, bo@example.com", "Not changed. Google tells them."],
+    });
+    // One end alone: the other stays where it is.
+    expect(change({ end: "2026-02-03T14:00:00" }).lines[0]).toBe("~~12:30–13:30~~ 12:30–14:00 Europe/London");
+    expect(change({ start: "2027-02-03T12:30:00", end: "2027-02-03T13:30:00" }).oldDay).toBe("Tue 3 Feb 2026");
+    expect(change({ title: "Late lunch", location: "", guests: ["ana@example.com", "cy@example.com"] })).toMatchObject({
+      above: ["~~Lunch~~"],
+      title: { text: "Late lunch" },
+      lines: ["12:30–13:30 Europe/London", "~~Dishoom~~ Removed", "With ana@example.com, cy@example.com", "Takes off ~~bo@example.com~~ and anyone else"],
+    });
+    // Given as it is already: nothing is struck.
+    expect(change({ title: "Lunch", location: "Dishoom", guests: [] })).toMatchObject({ above: [], title: { text: "Lunch" }, lines: ["12:30–13:30 Europe/London", "Dishoom", "Takes off ~~ana@example.com, bo@example.com~~ and anyone else"] });
+  });
+
+  it("a changed event nothing was found of says so", () => {
+    expect(card("calendar_update_event", { event_id: "e1", title: "Late lunch", start: "2026-02-03T13:00:00", location: "" })).toEqual({
+      above: [],
+      title: { text: "Late lunch" },
+      lines: ["New title. Couldn't look up which event", "Starts Tue 3 Feb 2026, 13:00", "Place removed", "Guests not changed. Couldn't look up who is invited. Google tells them all."],
+    });
+  });
+
+  it("a share: the file, who gets it and what they can do", () => {
+    expect(card("drive_share", { file_id: "1Bxi", with: "ana@example.com", role: "writer" }, { about: { title: "Q3 plan" } })).toEqual({ above: [], title: { text: "Q3 plan" }, lines: ["Gives access to ana@example.com, who can\u00a0edit"] });
+    expect(card("drive_share", { file_id: "1Bxi", with: "ana@example.com", role: "reader" })).toMatchObject({ title: { text: "1Bxi", as: "id" }, lines: ["Couldn't look up its name", "Gives access to ana@example.com, who can\u00a0view"] });
+  });
+
+  it("names a person apart from the address, and only one that is written so", () => {
+    expect(person("Ana Ruiz <ana@example.com>")).toEqual({ name: "Ana Ruiz", address: "ana@example.com" });
+    expect(person('"Ruiz, Ana" <ana@example.com>')).toEqual({ name: "Ruiz, Ana", address: "ana@example.com" });
+    for (const text of ["ana@example.com", "<ana@example.com>", "Ana <a@example.com>, Bo <b@example.com>", "Ana <a b>"]) expect(person(text)).toEqual({ address: text });
   });
 });

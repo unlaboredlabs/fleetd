@@ -358,10 +358,12 @@ export const askSheet = (ask: GoogleAsk): AskSheet => {
   const changes = ask.kind === "change";
   const { was } = ask;
   const time = ask.time ?? was?.time;
-  const renamed = find("New title");
   const event = find("Event");
+  // One given as it is already changes nothing.
+  const changed = (label: string, is: string | undefined): AskField | undefined => (is !== undefined && first(label) === is ? undefined : find(label));
+  const renamed = changed("New title", event?.values[0]);
   const title = renamed ?? event ?? find("Title");
-  const moved = find("New place");
+  const moved = changed("New place", was?.place);
   const place = first("Where") ?? (moved === undefined ? was?.place : undefined);
   const guests = find("Guests");
   const listed = ask.guests === "new";
