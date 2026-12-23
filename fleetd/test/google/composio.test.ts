@@ -129,6 +129,15 @@ test("an event with a guest is created with the access fleetd asks for", async (
   expect(created).toMatchObject({ attendees: ["ann@example.com"], send_updates: "all" });
 });
 
+test("a bot reads how many places a find and replace changed, and no count for added text", async () => {
+  const edit = async (args: Record<string, unknown>, replies: unknown) => {
+    const s = service(session, { body: { result_type: "completed", data: { document_id: "d1", replies }, error: null } });
+    return JSON.parse((await s.api.execute({ ...RUN, tool: "docs_edit", arguments: { document: "d1", ...args } })).text) as unknown;
+  };
+  expect(await edit({ find: "old", replace: "new" }, [{ replace_all_text: { occurrences_changed: 0 } }])).toEqual({ done: true, replaced: 0 });
+  expect(await edit({ append: "More" }, [{}])).toEqual({ done: true });
+});
+
 test("a refusal blames an unticked box only when it was unticked, and else names Google's reason", async () => {
   const warned = spyOn(console, "warn").mockImplementation(() => undefined);
   try {

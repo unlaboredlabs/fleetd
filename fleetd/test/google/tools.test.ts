@@ -145,6 +145,43 @@ test("an answer keeps what a bot needs and drops the rest, within its size", () 
   expect(googleFile("gmail_search", data)).toBeUndefined();
 });
 
+test("find and replace says how many places it changed, none included, and says so when the answer doesn't", () => {
+  const change = { document: "d1", find: "old", replace: "new" };
+  const said = (data: unknown, args: unknown = change) => JSON.parse(googleResult("docs_edit", data, undefined, args)) as unknown;
+  // The service's own words for its answer: `replies[0].replace_all_text.occurrences_changed`, which "may be missing/null or 0".
+  const answer = (replace_all_text: unknown) => ({ document_id: "d1", replies: [{ replace_all_text }] });
+  expect(said(answer({ occurrences_changed: 2 }))).toEqual({ done: true, replaced: 2 });
+  expect(said(answer({ occurrences_changed: 0 }))).toEqual({ done: true, replaced: 0 });
+  // Google's own spelling.
+  expect(said({ replies: [{ replaceAllText: { occurrencesChanged: 3 } }] })).toEqual({ done: true, replaced: 3 });
+  const unsaid = { done: true, note: expect.stringContaining("didn't say how many places changed") };
+  for (const data of [answer({ occurrences_changed: null }), answer({}), answer(null), { document_id: "d1", replies: null }, {}]) expect(said(data)).toEqual(unsaid as never);
+  // Adding text replaces nothing: there is no count to miss.
+  expect(said({ document_id: "d1", replies: [{}] }, { document: "d1", append: "More" })).toEqual({ done: true });
+});
+
+const cells = (data: unknown) => JSON.parse(googleResult("sheets_read", data)) as unknown;
+const block = { range: "Sheet1!A1:B2", majorDimension: "ROWS", values: [["a", "b"], ["1", "2"]] };
+
+test("a Sheet read that answers with a list gives each range, an empty one included", () => {
+  const ranges = [{ range: "Sheet1!A1:B2", rows: block.values }, { range: "Plan!A1:A2", rows: [] }];
+  const valueRanges = [block, { range: "Plan!A1:A2", majorDimension: "ROWS" }];
+  expect(cells({ spreadsheet_data: { spreadsheetId: "s1", valueRanges } })).toEqual({ ranges });
+  expect(cells({ spreadsheetId: "s1", valueRanges })).toEqual({ ranges });
+});
+
+test("a Sheet read that answers with one block alone gives its cells", () => {
+  const ranges = [{ range: "Sheet1!A1:B2", rows: block.values }];
+  expect(cells({ spreadsheet_data: { spreadsheetId: "s1", valueRanges: block } })).toEqual({ ranges });
+  expect(cells({ spreadsheetId: "s1", valueRanges: block })).toEqual({ ranges });
+});
+
+test("a Sheet read whose answer holds no cells it can read says that, never that the Sheet is empty", () => {
+  for (const data of [{}, { spreadsheet_data: { spreadsheetId: "s1" } }, { valueRanges: null }, { valueRanges: [] }, { valueRanges: {} }, { valueRanges: "a,b" }]) {
+    expect(cells(data)).toEqual({ note: expect.stringContaining("couldn't be read") } as never);
+  }
+});
+
 test("a grant is for one exact call, however its arguments are ordered", () => {
   const key = grantKey("gmail_send", { to: ["a@example.com"], subject: "Hi", body: "x" });
   expect(grantKey("gmail_send", { body: "x", subject: "Hi", to: ["a@example.com"], cc: null })).toBe(key);
