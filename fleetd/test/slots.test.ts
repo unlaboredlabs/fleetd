@@ -9,7 +9,7 @@ import { diskRoom, HARD_TOP } from "../src/hub/slots/sizing.ts";
 import { HubDb } from "../src/hub/store/db.ts";
 import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
-import { minFreeBytes } from "../src/node/load/index.ts";
+import { minFreeBytes, noRoom } from "../src/node/load/index.ts";
 import type { ProjectRef } from "../src/shared/contracts.ts";
 import { computerSize } from "../src/shared/sandbox.ts";
 import { key, kit, project } from "./work-kit.ts";
@@ -23,6 +23,17 @@ describe("sizing", () => {
     expect(diskRoom(sample)).toBe(19);
     expect(why(load(99e9), false)).toBe("99 GB free");
     expect(why(load(109e9), true)).toBe("109 GB free");
+  });
+
+  test("a node frees waiting agents' packages for as long as the hub can't start one more agent there", () => {
+    for (const total of [200e9, 700e9, 2000e9]) {
+      const minFree = minFreeBytes(total);
+      for (let free = minFree - 2e9; free <= minFree + 12e9; free += 0.5e9) {
+        const disk = { totalBytes: total, freeBytes: free, minFreeBytes: minFree };
+        const load = { cpus: 4, load1: 0, disk };
+        expect([total, free, noRoom(disk)]).toEqual([total, free, why(load, true) !== undefined || diskRoom(load) === 0]);
+      }
+    }
   });
 });
 

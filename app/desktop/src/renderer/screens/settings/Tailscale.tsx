@@ -58,7 +58,8 @@ export function useTailnet(enabled = true) {
       .then(reread)
       .finally(() => setBusy(false));
   }, [call, reread]);
-  return { state, reread, connect, busy, problem };
+  // A first read that failed is no longer waited on, though it is tried again.
+  return { state, settled: !read.isPending || read.failureCount > 0, reread, connect, busy, problem };
 }
 
 export type Tailnet = ReturnType<typeof useTailnet>;

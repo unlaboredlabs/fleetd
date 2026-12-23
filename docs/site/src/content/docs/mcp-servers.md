@@ -6,11 +6,11 @@ description: Give agents more tools by adding any MCP server, by URL or as a com
 Add an MCP server to give agents more tools: a database, your docs search, an internal API.
 
 Servers live in **Connections**, at the foot of the sidebar.
-Paper, Notion and Tailscale have their own rows: see [Connections](/docs/connections).
+Google, Paper, Notion and Tailscale are there by name: see [Connections](/docs/connections).
 
 ## Add a server {#add}
 
-1. In Connections, press **+** next to **Custom MCP** (or **Add a custom MCP** when there are none).
+1. In Connections, press **Add**, then **Custom MCP**.
 2. Pick **URL** for a server over HTTP, or **Command** for a program the agent's machine runs.
 3. Enter the URL or the command, such as `acme-mcp --read-only`.
 4. Check the name. Agents see its tools as `mcp__<name>__<tool>`.
@@ -29,12 +29,11 @@ Owners and admins can add commands, headers, and servers that need no sign-in. A
 
 ## Change, test or remove {#manage}
 
-Each server's row has a menu:
+Each server's row has a switch, which turns it off for every bot that has it, and a menu:
 
 - **Test**: starts the server as an agent would, and lists its tools within 30 seconds.
-- **Edit**: change its settings. A saved value shows as **Set**. It stays unless you press **Replace** and paste a new
-  one.
-- **Bots**: change which bots use it.
+- **Edit**: change its settings and which bots use it. A press on the row does the same. A saved value shows as
+  **Set**. It stays unless you press **Replace** and paste a new one.
 - **Disconnect**: remove it, and erase its secrets from every machine.
 
 A bot's own server replaces a workspace-wide server of the same name in that bot. Use this to turn a workspace-wide
@@ -68,7 +67,7 @@ the server again once they're back.
 
 ## Servers on your tailnet {#tailnet}
 
-A URL on your tailnet (a `.ts.net` name or a `100.x` address) works through the **Tailscale** row in Connections, with
+A URL on your tailnet (a `.ts.net` name or a `100.x` address) works through **Tailscale** in Connections, with
 nothing else to set. Its test says **through Tailscale**. If Tailscale isn't connected yet, the form offers
 **Connect Tailscale** to an admin.
 
