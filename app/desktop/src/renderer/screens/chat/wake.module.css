@@ -1,5 +1,5 @@
-/* The bot in the reply's place (WakeRow.tsx): at a bubble's left edge, one quiet line beside it: the lead's step and
-   its turn's time while it works, or what holds it up. */
+/* The bot in the reply's place (WakeRow.tsx): at a bubble's left edge, one quiet line beside it: the lead's step
+   while it works, or what holds it up. */
 .row {
   max-width: calc(var(--measure) + 2 * var(--pad));
   margin: 0 auto;
@@ -21,7 +21,7 @@
   width: 36px;
   height: 36px;
 }
-/* The lead's step and its turn's time, a button that opens the turn's last steps: quiet at rest, a soft box on hover. */
+/* The lead's step, a button that opens the turn's last steps: quiet at rest, a soft box on hover. */
 .line {
   all: unset;
   box-sizing: border-box;
@@ -46,16 +46,6 @@
 .line:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 0;
-}
-/* The turn's time so far, after a quiet dot, counting without moving the words. */
-.clock {
-  flex: none;
-  color: var(--faint);
-  font-variant-numeric: tabular-nums;
-}
-.clock::before {
-  content: "·";
-  margin: 0 6px;
 }
 /* The turn's last steps, over the line. */
 .steps {
@@ -185,8 +175,7 @@
 .in {
   animation: riseIn 420ms var(--ease-spring) both;
 }
-/* The words leaving hold no room: the line is as wide as the words coming in, so the time beside them moves at once
-   rather than after the old words have gone. */
+/* The words leaving hold no room: the line is as wide as the words coming in. */
 .out {
   position: absolute;
   top: 0;
