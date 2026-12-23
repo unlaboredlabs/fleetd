@@ -74,6 +74,9 @@
 .count {
   font-variant-numeric: tabular-nums;
 }
+.word {
+  color: var(--quiet);
+}
 /* One of them asks for you: the warning's colour, small, after the count. */
 .dot {
   flex: none;

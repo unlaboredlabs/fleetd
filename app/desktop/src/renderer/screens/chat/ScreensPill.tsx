@@ -39,7 +39,6 @@ export function ScreensPill({ project }: { project: ProjectKey }) {
     return () => document.removeEventListener("pointerdown", outside);
   }, [shown]);
   if (live.length === 0) return null;
-  const count = `${String(live.length)} live`;
   const asking = live.filter((x) => x.state === "asking").length;
   const label = `${String(live.length)} live ${live.length === 1 ? "screen" : "screens"}${asking > 0 ? `, ${String(asking)} asking for you` : ""}`;
   return (
@@ -58,7 +57,9 @@ export function ScreensPill({ project }: { project: ProjectKey }) {
       <span className={s.capsule}>
         <button type="button" className={s.press} aria-label={label} aria-expanded={shown} aria-controls={shown ? stripId : undefined} onClick={() => setOpen((o) => !o)}>
           <ScreenMark />
-          <span className={s.count}>{count}</span>
+          <span className={s.count}>
+            {live.length} <span className={s.word}>live</span>
+          </span>
           {asking > 0 ? <span className={s.dot} data-screens-asking="" aria-hidden /> : null}
         </button>
       </span>
