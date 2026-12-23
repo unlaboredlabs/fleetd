@@ -1,7 +1,7 @@
 // Asks before the workspace gives up its app on GitCafe or Origin: first what stops (the bots with repos there and their
 // open pull requests), then the hub's disconnect, which cuts access at once.
 import { useState } from "react";
-import type { HostApp, HostAppHost } from "../../../shared/contracts";
+import type { HostApp, HostAppDisconnectOutput, HostAppHost } from "../../../shared/contracts";
 import { useToolQueries } from "../../src/data/react";
 import { Button, Dialog, Text } from "../../ui";
 import { Problem } from "../settings/claudeParts";
@@ -17,8 +17,14 @@ export interface Ended {
   readonly said: string;
   readonly uninstallUrl: string | undefined;
 }
+/** What the hub answered of a disconnect that isn't done: its line of what is left (`line`), and with it why, if a call failed. */
+export interface Left {
+  readonly said: string;
+  readonly line: string | undefined;
+}
+export const leftOf = (out: HostAppDisconnectOutput): Left => ({ said: out.said, line: out.app?.disconnect?.said });
 
-export function Disconnect(props: { host: HostAppHost; app: HostApp; onClose: () => void; onEnded: (ended: Ended) => void; onLeft: () => void }) {
+export function Disconnect(props: { host: HostAppHost; app: HostApp; onClose: () => void; onEnded: (ended: Ended) => void; onLeft: (left: Left) => void }) {
   const { host } = props;
   const name = hostName(host);
   const hubCall = useHubCall();
@@ -37,7 +43,7 @@ export function Disconnect(props: { host: HostAppHost; app: HostApp; onClose: ()
     hubCall("host_app_disconnect", { host }, { timeoutMs: HOST_CALL_MS }).then(
       (out) => {
         if (out.done) props.onEnded({ said: out.said, uninstallUrl: out.uninstallUrl });
-        else props.onLeft();
+        else props.onLeft(leftOf(out));
         refetch(HOST_READS);
         props.onClose();
       },

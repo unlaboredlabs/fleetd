@@ -10,7 +10,7 @@ import { Button, Text } from "../../ui";
 import { Problem } from "../settings/claudeParts";
 import { errorText, useHubCall, useRefetch } from "../settings/hub";
 import { DangerButton, Notice, SettingsRow, SettingsSection, useProjects } from "../settings/parts";
-import { Disconnect, type Ended } from "./Disconnect";
+import { Disconnect, leftOf, type Ended, type Left } from "./Disconnect";
 import { HOST_CALL_MS, HostGuide, useHostTest } from "./HostGuide";
 import { adviceOf, hostName, reposOn, withNext } from "./model";
 import { TestLine } from "./TestLine";
@@ -38,7 +38,8 @@ export function HostPage({ host, app, repos, ended, onEnded }: Props) {
   // The guide stays through its last step, the Test, though the app is connected one step before.
   const [guiding, setGuiding] = useState(app?.state !== "connected");
   const [leaving, setLeaving] = useState(false);
-  if (app?.state === "disconnecting") return <Disconnecting host={host} app={app} onEnded={onEnded} />;
+  const [left, setLeft] = useState<Left | null>(null);
+  if (app?.state === "disconnecting") return <Disconnecting host={host} app={app} left={left} onLeft={setLeft} onEnded={onEnded} />;
   const connected = app?.state === "connected";
   return (
     <>
@@ -95,7 +96,10 @@ export function HostPage({ host, app, repos, ended, onEnded }: Props) {
             setGuiding(true);
             onEnded(e);
           }}
-          onLeft={() => setGuiding(true)}
+          onLeft={(now) => {
+            setGuiding(true);
+            setLeft(now);
+          }}
         />
       ) : null}
     </>
@@ -114,7 +118,7 @@ function Connection({ host, app, repos }: { host: HostAppHost; app: HostApp; rep
     <SettingsSection title="Connection">
       <SettingsRow
         title={app.account ?? name}
-        line={repos === undefined || repos.problem !== undefined ? undefined : list.length === 0 ? "No repos to add yet: give the app repos on its page there." : `${String(list.length)} ${list.length === 1 ? "repo" : "repos"} to add`}
+        line={repos === undefined || repos.problem !== undefined ? undefined : list.length === 0 ? "No repos yet: give the app repos on its page there." : `fleetd reaches ${String(list.length)} ${list.length === 1 ? "repo" : "repos"}`}
         control={
           <>
             <Button size="sm" disabled={test.busy} onClick={test.run}>
@@ -212,19 +216,20 @@ function Limits({ name }: { name: string }) {
 
 /** Access is cut; what is left is the person's to do on the host. The hub looks every minute; only an admin's
  * Check again ends one whose key the host no longer takes, since nothing there can be read any more. */
-function Disconnecting({ host, app, onEnded }: { host: HostAppHost; app: HostApp; onEnded: (ended: Ended) => void }) {
+function Disconnecting({ host, app, left, onLeft, onEnded }: { host: HostAppHost; app: HostApp; left: Left | null; onLeft: (left: Left) => void; onEnded: (ended: Ended) => void }) {
   const name = hostName(host);
   const hubCall = useHubCall();
   const refetch = useRefetch();
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const uninstall = app.uninstallUrl;
+  const line = app.disconnect?.said ?? `Uninstall fleetd on ${name} to finish.`;
   const check = () => {
     setBusy(true);
     setProblem(null);
     hubCall("host_app_disconnect", { host }, { timeoutMs: HOST_CALL_MS })
       .then(
-        (out) => (out.done ? onEnded({ said: out.said, uninstallUrl: out.uninstallUrl }) : undefined),
+        (out) => (out.done ? onEnded({ said: out.said, uninstallUrl: out.uninstallUrl }) : onLeft(leftOf(out))),
         (e: unknown) => setProblem(withNext(host, errorText(e))),
       )
       .finally(() => {
@@ -235,7 +240,7 @@ function Disconnecting({ host, app, onEnded }: { host: HostAppHost; app: HostApp
   return (
     <SettingsSection title="Disconnecting">
       <SettingsRow title={app.account ?? name}>
-        <Notice tone="warning">{app.disconnect?.said ?? `Uninstall fleetd on ${name} to finish.`}</Notice>
+        <Notice tone="warning">{left?.line === app.disconnect?.said ? (left?.said ?? line) : line}</Notice>
         <div className={g.links}>
           {uninstall === undefined ? null : (
             <Button variant="primary" icon={<ExternalLink size={14} />} onClick={() => external(uninstall)}>
@@ -264,7 +269,7 @@ function EndedSection({ host, ended }: { host: HostAppHost; ended: Ended }) {
         control={
           url === undefined ? undefined : (
             <Button size="sm" icon={<ExternalLink size={14} />} onClick={() => external(url)}>
-              {`Open ${name}`}
+              {`Look on ${name}`}
             </Button>
           )
         }
