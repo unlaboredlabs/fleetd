@@ -123,8 +123,11 @@ function record(hub: Hub, plan: Pick<Plan, "texts" | "items" | "on">, by: { name
   const anyBot = store(hub).projectsShown()[0];
   const personal = anyBot ? { machineId: anyBot.machineId, projectId: anyBot.projectId } : { machineId: RUNNER_ID, projectId: "workspace" };
   for (const { target, item } of plan.items) {
-    // Turning off only restores lines. Their memory_lines rows still hold who taught them and when.
-    if (plan.on && target.project && item.forgotten !== true) taught(hub.db, target.project, target.topic, item.text, by.personId, now);
+    // Off only restores lines. A switch can also bring back a replaced line as one of its own rules.
+    // Both keep the original author and time in memory_lines.
+    if (plan.on && target.project && item.forgotten !== true && !plan.on.taken.some((t) => t.text === item.text && sameTarget(t.target, target))) {
+      taught(hub.db, target.project, target.topic, item.text, by.personId, now);
+    }
     const change: MemoryChange = { messageId: reserveMessageId(hub.db), projectRef: target.project ?? personal, createdAt: isoMs(now), text: changeText(item), remembered: item };
     putMemoryChange(hub.db, change, now, target.person);
   }

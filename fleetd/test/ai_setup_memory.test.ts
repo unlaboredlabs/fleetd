@@ -33,12 +33,13 @@ function workspace() {
     if ("output" in out) return out.output as T;
     throw out.error.kind === "tool" ? out.error.error : new Error(out.error.kind);
   };
-  const replace = async () => {
-    const { conflicts } = await call<AiSetupPreviewOutput>("ai_setup_preview", { setup: "openai" });
-    expect(conflicts.map((c) => c.text)).toEqual([original]);
-    await call("ai_setup_set", { setup: "openai", replace: [conflicts[0]!.id] });
+  const replace = async (setup = "openai", line = original) => {
+    const { conflicts } = await call<AiSetupPreviewOutput>("ai_setup_preview", { setup });
+    expect(conflicts.map((c) => c.text)).toEqual([line]);
+    await call("ai_setup_set", { setup, replace: [conflicts[0]!.id] });
   };
-  return { hub, clock, join, call, replace };
+  const authors = async () => (await call<MemoryGetOutput>("memory_get", { projectRef: PROJECT })).files![0]!.authors ?? [];
+  return { hub, clock, join, call, replace, authors };
 }
 
 test("a setup before the first bot gives only its owner Undo for every line, even after the bot is made", async () => {
@@ -75,16 +76,34 @@ test("a setup before the first bot gives only its owner Undo for every line, eve
 });
 
 test.each([false, true])("turning a setup off keeps the restored bot rule's original author and time (switch first: %p)", async (switchFirst) => {
-  const { clock, join, call, replace } = workspace();
+  const { clock, join, call, replace, authors } = workspace();
   join();
-  const authors = async () => (await call<MemoryGetOutput>("memory_get", { projectRef: PROJECT })).files![0]!.authors;
   await call("memory_set", { scope: "project", projectRef: PROJECT, text: `- ${original}\n` }, admin);
   const before = await authors();
   expect(before).toMatchObject([{ text: original, by: { name: "Ada" }, at: new Date(clock.ms).toISOString() }]);
   clock.ms += 1000;
   await replace();
-  expect((await authors())!.map((a) => a.text)).toEqual([...rules]);
+  expect((await authors()).map((a) => a.text)).toEqual([...rules]);
   if (switchFirst) await call("ai_setup_set", { setup: "claude" });
+  clock.ms += 1000;
+  await call("ai_setup_set", { setup: null });
+  expect(await authors()).toEqual(before);
+});
+
+test("switching to a setup that repeats a replaced rule keeps its author and time through switch and off", async () => {
+  const { clock, join, call, replace, authors } = workspace();
+  join();
+  const line = rules[0]!;
+  await call("memory_set", { scope: "project", projectRef: PROJECT, text: `- ${line}\n` }, admin);
+  const before = await authors();
+  clock.ms += 1000;
+  await replace("claude", line);
+  expect((await authors()).some((a) => a.text === line)).toBe(false);
+  clock.ms += 1000;
+  await call("ai_setup_set", { setup: "openai" });
+  const switched = await authors();
+  expect(switched.filter((a) => a.text === line)).toEqual(before);
+  expect(switched.filter((a) => a.text !== line).map((a) => a.by?.name)).toEqual(["Own", "Own"]);
   clock.ms += 1000;
   await call("ai_setup_set", { setup: null });
   expect(await authors()).toEqual(before);
