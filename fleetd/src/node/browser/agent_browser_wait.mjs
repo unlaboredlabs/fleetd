@@ -10,7 +10,7 @@ const deadline = performance.now() + budget;
 // comparisons with literals. Quotes inside a selector stay data. Leave every other script to the CLI.
 function readOnly(expression) {
   const tokens = expression.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, '""');
-  const reads = /document\.querySelector\(""\)|document\.body|document\.readyState|\.textContent|\.innerText|\.includes\(""\)|""|true|false|[()\s]|&&|\|\||[!=]==?|!/g;
+  const reads = /document\.querySelector\(""\)|document\.body|document\.readyState|\.textContent|\.innerText|\.includes\(""\)|""|true|false|\bnull\b|[()\s]|&&|\|\||[!=]==?|!/g;
   return tokens.replace(reads, "") === "";
 }
 

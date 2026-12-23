@@ -41,7 +41,7 @@ exit 1
 }
 
 test("a responsive page gets the remaining wait, including its original condition and state", () => {
-  for (const predicate of [["--fn", condition], ["div.cell:not(.running),iframe[src*=bframe]", "--state", "attached"], ["--text", "all done"]]) {
+  for (const predicate of [["--fn", condition], ["--fn", 'document.querySelector("#done") !== null'], ["div.cell:not(.running),iframe[src*=bframe]", "--state", "attached"], ["--text", "all done"]]) {
     const args = ["wait", ...predicate, "--timeout", "1750000"];
     const { code, out, err, calls } = run(args);
     expect({ code, out, err }).toEqual({ code: 0, out: "done\n", err: "" });
