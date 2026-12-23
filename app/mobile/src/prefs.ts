@@ -1,8 +1,9 @@
-// What this phone keeps about its chats, as chat apps do per device: which are muted, how far each was read, and
-// which were marked unread by hand, which the hub knows none of; and its copy of the person's pinned chats on each hub,
+// What this phone keeps about its chats: which are muted and which were marked unread by hand, as chat apps do per
+// device, which the hub only counts by on this phone's icon (push.ts); how far each was read, which it shares with the
+// person's other devices through the hub (reads.ts); and its copy of the person's pinned chats on each hub,
 // which the hub keeps (pins.ts), and of their sections of chats (sections.ts), with which of those are folded here.
 // Pure, so it is unit-tested; prefsStore.ts keeps it on disk.
-import type { ChatMessage } from "./desktop";
+import { wroteHere, type ChatMessage } from "./desktop";
 import type { PinStore } from "./pins";
 import type { Section, SectionStore } from "./sections";
 import type { Key } from "./store";
@@ -97,6 +98,8 @@ export type PrefsAction =
   /** Read up to `seq`: the chat was open with it on screen. */
   | { readonly t: "read"; readonly key: Key; readonly seq: number }
   | { readonly t: "unread"; readonly key: Key }
+  /** Read on another device up to these, or written there: a chat marked unread by hand here stays so. */
+  | { readonly t: "reads"; readonly marks: Readonly<Record<Key, number>> }
   /** Chats seen for the first time count as read up to what they hold. */
   | { readonly t: "seen"; readonly lastSeqs: Readonly<Record<Key, number>> }
   /** The folded Duo's capsule said this hub state (`key`). */
@@ -137,6 +140,10 @@ export const reducePrefs = (p: Prefs, a: PrefsAction): Prefs => {
     }
     case "unread":
       return { ...p, unread: toggle(p.unread, a.key, true) };
+    case "reads": {
+      const newer = Object.entries(a.marks).filter(([k, seq]) => seq > (p.read[k] ?? -1));
+      return newer.length === 0 ? p : { ...p, read: { ...p.read, ...Object.fromEntries(newer) } };
+    }
     case "seen": {
       const fresh = Object.entries(a.lastSeqs).filter(([k]) => p.read[k] === undefined);
       return fresh.length === 0 ? p : { ...p, read: { ...p.read, ...Object.fromEntries(fresh) } };
@@ -186,14 +193,14 @@ export const parsePrefs = (raw: unknown): Prefs => {
 /**
  * How many messages from the other side came after what was read: those the phone holds, plus every newer one it
  * doesn't hold (the hub's seq counts every message, so the seqs between are counted as they may be the lead's), before
- * and after what it holds. Your own don't count, nor what came before your newest (you'd read it to answer), nor
- * anything when the chat is unknown here.
+ * and after what it holds. Your own (`me`, on any device) don't count, nor what came before your newest (you'd read it
+ * to answer), nor anything when the chat is unknown here. A teammate's do, as on the desktop and on the app's icon.
  */
-export const unreadCount = (p: Prefs, key: Key, lastSeq: number | undefined, messages: readonly Pick<ChatMessage, "seq" | "author">[]): number => {
+export const unreadCount = (p: Prefs, key: Key, lastSeq: number | undefined, messages: readonly Pick<ChatMessage, "seq" | "author" | "person" | "mentionFrom" | "history">[], me?: string): number => {
   const read = p.read[key];
   if (read === undefined || lastSeq === undefined || lastSeq <= read) return 0;
   const after = messages.filter((m) => m.seq > read);
-  const from = after.findLast((m) => m.author === "human")?.seq ?? read;
+  const from = after.findLast((m) => (me === undefined ? m.author === "human" : wroteHere(m, me)))?.seq ?? read;
   const held = after.filter((m) => m.seq > from);
   const unheld = Math.max(0, lastSeq - from - held.filter((m) => m.seq <= lastSeq).length);
   return held.length + unheld;

@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // What you have seen in each chat, shared with your other devices through the hub, and the number it makes on the
 // app's icon (reads.ts). The hub here keeps the marks as the real one does: forward only.
-import { act } from "react";
+import { act, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ChatRead, ChatSection, HumanRequest, ProjectRef, ProjectSummary } from "../../../shared/contracts";
@@ -48,13 +48,14 @@ let sent: ChatRead[][];
 let sections: ChatSection[];
 let requests: Partial<HumanRequest>[];
 let seq: number;
+let focused: { mockReturnValue(on: boolean): unknown };
 let shown: { rows: readonly SidebarProject[] | undefined; count: number | undefined; counts: number[] };
 
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   window.localStorage.clear();
   resetSeen();
-  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  focused = vi.spyOn(document, "hasFocus").mockReturnValue(true);
   window.dispatchEvent(new Event("focus"));
   kept = new Map();
   sent = [];
@@ -101,11 +102,15 @@ const settle = async (ms = 200) => {
 /** Past the wait before marks go up. */
 const sendMarks = () => settle(1_600);
 
+const show = (rows: (typeof shown)["rows"], count: number | undefined) => {
+  shown = { rows, count, counts: count === undefined || count === shown.counts.at(-1) ? shown.counts : [...shown.counts, count] };
+};
+
 /** What the frame's watcher reads (Shell.tsx HubWatch), with `open` on screen. */
 function Watch({ open }: { open: ProjectKey | null }) {
   const rows = useSidebarProjects(open);
   const count = useIconCount(open);
-  shown = { rows, count, counts: count === undefined || count === shown.counts.at(-1) ? shown.counts : [...shown.counts, count] };
+  useEffect(() => show(rows, count));
   return null;
 }
 const open = async (id: string | null) => {
@@ -128,7 +133,7 @@ const start = async (projects: ProjectSummary[], chats: ProjectChatState[], on: 
   await settle();
 };
 const happens = async (type: string, id: string, data: unknown) => {
-  act(() => listener({ t: "event", event: { seq: ++seq, at: AT, type, summary: type, ...ref(id), data: data as Record<string, unknown> } }));
+  act(() => listener({ t: "event", event: { seq: ++seq, at: AT, type, summary: type, ...ref(id), data: data } }));
   await settle();
 };
 const says = (id: string, at: number, author: "lead" | "human" = "lead", person?: typeof ME) =>
@@ -258,14 +263,14 @@ it("on a workspace from before the marks, counts the bots that wait on you, as b
 it("counts a message that comes into the open chat while you are in another app, until you are back", async () => {
   kept = new Map([["shop", 1]]);
   await start([project("shop")], [chat("shop", 1)], "shop");
-  vi.mocked(document.hasFocus).mockReturnValue(false);
+  focused.mockReturnValue(false);
   act(() => void window.dispatchEvent(new Event("blur")));
   await settle();
   await says("shop", 2);
   await sendMarks();
   expect(shown.count).toBe(1);
   expect(sent).toEqual([]);
-  vi.mocked(document.hasFocus).mockReturnValue(true);
+  focused.mockReturnValue(true);
   act(() => void window.dispatchEvent(new Event("focus")));
   await sendMarks();
   expect(shown.count).toBe(0);
@@ -286,7 +291,7 @@ it("lowers the number when a new question is hidden with the ×", async () => {
 
 it("lists an archived bot while a card in it waits on you, with its mark, as the number counts it", async () => {
   kept = new Map([["old", 2], ["quiet", 1]]);
-  requests = [{ requestId: "R1", projectRef: ref("old"), kind: "approval", state: "open", text: "Deploy it?" } as Partial<HumanRequest>];
+  requests = [{ requestId: "R1", projectRef: ref("old"), kind: "approval", state: "open", text: "Deploy it?" }];
   const card = { messageId: "m2", kind: "command_approval" as const };
   await start([project("old", true), project("quiet", true)], [chat("old", 2, { needsYou: true, openItems: [card] }), chat("quiet", 5)]);
   expect(shown.rows?.map((r) => [r.key, r.want?.word])).toEqual([["devbox/old", "approve"]]);

@@ -19,7 +19,7 @@ import { requireOptionalNativeModule } from "expo";
 import * as SplashScreen from "expo-splash-screen";
 import { StatusBar } from "expo-status-bar";
 import * as SystemUI from "expo-system-ui";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ActionSheetIOS, Alert, AppState, Linking, Platform, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
@@ -42,11 +42,11 @@ import { isPhoneLink, parsePhoneLink } from "../desktop/src/shared/phoneLink";
 import { accountPreview, askedOn, deleteAccount } from "./src/accountDelete";
 import { pairAgainTitle, pairLinkStep, refusedWords } from "./src/hub/pairLink";
 import { HubMetaContext, HubStoreContext, SessionContext, useHubSelect, type ChatsParams, type HubMeta, type HubStore, type PairParams, type RootParams, type SettingsParams } from "./src/hubContext";
-import { pushDeps, useTappedRoute } from "./src/notifications";
+import { pushDeps, setOpenHub, useTappedRoute } from "./src/notifications";
 import { NotifyAsk } from "./src/screens/NotifyAsk";
 import { WorkspacePickerSheet } from "./src/screens/WorkspacePicker";
 import { DEVICE } from "./src/device";
-import { pinStoreFor, sectionStoreFor } from "./src/prefsStore";
+import { pinStoreFor, readStore, sectionStoreFor } from "./src/prefsStore";
 import { sameHub } from "./src/devices";
 import { chatAt, type Route } from "./src/push";
 import { Chats, searchBar } from "./src/screens/Chats";
@@ -470,7 +470,7 @@ interface HubProps {
 
 function Hub({ paired, hubs, account, onForget, onRefused, onShow, onSignedIn, onSignedOut, opened, onOpened }: HubProps) {
   const session = useMemo(() => {
-    const made = new Session({ hub: paired.hub, key: paired.key, transport: webSocketTransport, push: pushDeps, pins: pinStoreFor(paired.hub), sections: sectionStoreFor(paired.hub), cache: diskCache, previews: diskPreviews });
+    const made = new Session({ hub: paired.hub, key: paired.key, transport: webSocketTransport, push: pushDeps, pins: pinStoreFor(paired.hub), sections: sectionStoreFor(paired.hub), reads: readStore, cache: diskCache, previews: diskPreviews });
     // Start dialling immediately in parallel with React's first render and native view mounting.
     made.start();
     perfMark("session");
@@ -524,6 +524,11 @@ function Hub({ paired, hubs, account, onForget, onRefused, onShow, onSignedIn, o
     tryPending();
   }, [opened, onOpened, tryPending, session]);
 
+  // Read before the link is up, as this phone registers for notifications with what it muted.
+  useLayoutEffect(() => {
+    setOpenHub({ hub: paired.hub, session });
+    return () => setOpenHub(null);
+  }, [session, paired.hub]);
   useEffect(() => {
     // Only from behind: Control Center, a system alert or Face ID make the app inactive a moment, and its link lives.
     let was = AppState.currentState;

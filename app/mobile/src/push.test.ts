@@ -158,13 +158,15 @@ describe("a notification's buttons", () => {
     const out = act(
       { t: "approve", requestId: "Q3", route },
       push,
-      { hub: "http://devbox:4790", key: "fld_phone", transport: hub.transport, liveClient: () => client },
+      { hub: "http://devbox:4790", key: "fld_phone", transport: hub.transport, liveClient: () => client, chats: () => ({ muted: [{ machineId: "devbox", projectId: "ada" }], unread: [] }) },
       () => "c1",
     );
     await flush();
     expect(hub.links).toHaveLength(1);
     hub.answer("approval_answer", { request: { requestId: "Q3", state: "approved" } });
     await flush();
+    // The number it asks for is this phone's: without the chats muted here.
+    expect(calls(hub, "push_badge")).toMatchObject([{ input: { chats: { muted: [{ machineId: "devbox", projectId: "ada" }], unread: [] } } }]);
     hub.answer("push_badge", { badge: 1 });
     expect(await out).toEqual({ followUp: { title: "app", body: "Approved: Push the fix: git push", route }, badge: 1 });
     client.stop();

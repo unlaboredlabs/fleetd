@@ -825,12 +825,12 @@ const applyEvent = (s: State, event: HubEvent, replayed: boolean, nowMs: number)
 
 /**
  * What an event asks the session to read again: the open requests, the orders board when its agents moved, a whole snapshot when the projects changed (a
- * machine removed too), the pinned chats or the sections when this person changed them on another device, who the person is when the
+ * machine removed too), the pinned chats, the sections or how far they read when this person changed them on another device, who the person is when the
  * hub's people changed (a new picture), a chat's screens when one of them started, changed hands or ended, a
  * chat's pinned messages when someone pinned or unpinned one (`messagePins`, its chat), or a chat's newest messages
  * when one was too big for its event (`latest`, its chat).
  */
-export const effectsOf = (event: HubEvent): { readonly requests: boolean; readonly board: boolean; readonly status: boolean; readonly snapshot: boolean; readonly pins: boolean; readonly sections: boolean; readonly info: boolean; readonly screens?: Key; readonly messagePins?: Key; readonly latest?: Key } => {
+export const effectsOf = (event: HubEvent): { readonly requests: boolean; readonly board: boolean; readonly status: boolean; readonly snapshot: boolean; readonly pins: boolean; readonly sections: boolean; readonly reads: boolean; readonly info: boolean; readonly screens?: Key; readonly messagePins?: Key; readonly latest?: Key } => {
   const screen = event.type === "browser.session" ? (event.data as BrowserSessionEventData | undefined)?.projectRef : undefined;
   const pinned = event.type === "chat.message_pins" ? (event.data as ChatMessagePinsEventData | undefined)?.projectRef : undefined;
   const said = event.type === "chat.message" ? (event.data as ChatMessageEventData | undefined) : undefined;
@@ -845,6 +845,7 @@ export const effectsOf = (event: HubEvent): { readonly requests: boolean; readon
     snapshot: event.type === "project.added" || event.type === "project.removed" || event.type === "project.settings" || event.type === "machine.removed",
     pins: event.type === "chat.pins",
     sections: event.type === "chat.sections",
+    reads: event.type === "chat.reads",
     // Who the person is: their name, role or picture may have changed.
     info: event.type === "people.changed",
     ...(screen === undefined ? {} : { screens: keyOf(screen) }),

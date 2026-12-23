@@ -17,6 +17,7 @@ import {
   CATEGORIES,
   CATEGORY_SUMMARIES,
   CHANNELS,
+  chatsFor,
   getLiveClient,
   inApp,
   opensRoute,
@@ -32,7 +33,11 @@ import {
   type Route,
   type Shown,
 } from "./push";
-import { onPrefs } from "./prefsStore";
+import { parseCached } from "./cache";
+import { diskCache } from "./cacheStore";
+import type { PushChats } from "./desktop";
+import { getPrefs, onPrefs } from "./prefsStore";
+import type { Session } from "./session";
 import { switchesNow } from "./notifySwitchesStore";
 import { TEST_NOTIFICATION } from "./notifySwitches";
 import type { KeyPair } from "./seal";
@@ -43,6 +48,20 @@ const TASK = "fleetd-push";
 
 /** The chat on screen, whose notifications don't show while the app is open (push.ts inApp). */
 let onScreen: Key | null = null;
+
+/** The hub the app has open: whose chats are its own, and what was read there and not sent yet. Null when the OS started the app for a notification alone. */
+let open: { readonly hub: string; readonly session: Session } | null = null;
+export const setOpenHub = (now: typeof open): void => {
+  open = now;
+};
+
+/** This phone's muted and unread chats of `hub`, never another hub's: its chats as the app has them, else as it last did. */
+const chatsOf = (hub: string): PushChats => {
+  const prefs = getPrefs();
+  if (prefs.muted.length === 0 && prefs.unread.length === 0) return { muted: [], unread: [] };
+  const projects = (open?.hub === hub ? open.session.state.projects : undefined) ?? parseCached(diskCache.load(), hub)?.projects;
+  return chatsFor(prefs, (key) => projects?.[key] !== undefined);
+};
 
 /** In-memory cache of the phone's push keypair to avoid repeated SecureStore + X25519 derivation per notification. */
 let cachedKeys: KeyPair | null = null;
@@ -80,6 +99,7 @@ export const pushDeps: PushDeps = {
   saveDevice: savePushDevice,
   loadDevice: loadPushDevice,
   notify: switchesNow,
+  chats: () => (open === null ? { muted: [], unread: [] } : chatsOf(open.hub)),
   onScreen: (key) => {
     onScreen = key;
   },
@@ -135,7 +155,7 @@ const post = async (shown: Shown): Promise<void> => {
 
 const link = async (): Promise<HubLink | null> => {
   const paired = await loadPaired();
-  return paired === null ? null : { hub: paired.hub, key: paired.key, transport: webSocketTransport, liveClient: getLiveClient };
+  return paired === null ? null : { hub: paired.hub, key: paired.key, transport: webSocketTransport, liveClient: getLiveClient, chats: () => chatsOf(paired.hub) };
 };
 
 const newId = (): string => `n${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
@@ -197,8 +217,8 @@ const categories = async (): Promise<void> => {
 const routeOfShown = (request: Notifications.NotificationRequest, keys: KeyPair | null): Route | undefined =>
   tapRoute(request.content.data, (request.trigger as { payload?: unknown } | null)?.payload, keys);
 
-/** A chat read here: its messages go from Notification Center, as Messages clears a conversation once read. */
-const clearRead = async (key: Key): Promise<void> => {
+/** Chats read, here or on another device: their messages go from Notification Center, as Messages clears a conversation once read. */
+const clearRead = async (read: readonly Key[]): Promise<void> => {
   const presented = await Notifications.getPresentedNotificationsAsync();
   if (presented.length === 0) return;
   let keys: KeyPair | null | undefined;
@@ -209,16 +229,19 @@ const clearRead = async (key: Key): Promise<void> => {
       if (keys === undefined) keys = await getKeys();
       route = routeOfShown(n.request, keys);
     }
-    if (readClears(route, key)) dismiss.push(n.request.identifier);
+    if (read.some((key) => readClears(route, key))) dismiss.push(n.request.identifier);
   }
   if (dismiss.length > 0) await Promise.all(dismiss.map((id) => Notifications.dismissNotificationAsync(id)));
 };
 
-/** The badge again from the hub: as the app goes behind, after the person acted in it. */
+/** The badge again from the hub, once it has what was read here: as the app goes behind, after the person acted in it. */
 const refreshBadge = async (): Promise<void> => {
   const hub = await link();
   if (hub === null) return;
-  const r = await withHub(hub, (client) => client.call("push_badge", {}));
+  const r = await withHub(hub, async (client) => {
+    if (open?.hub === hub.hub) await open.session.sendReads((tool, input) => client.call(tool, input));
+    return client.call("push_badge", { chats: chatsOf(hub.hub) });
+  });
   if (r.ok && r.value.ok) await Notifications.setBadgeCountAsync(r.value.output.badge);
 };
 
@@ -259,13 +282,11 @@ export const setUpNotifications = (): void => {
   AppState.addEventListener("change", (s) => {
     if (s === "background") void refreshBadge();
   });
-  // Read further (the chat open at its newest, or Mark as Read): not a chat seen for the first time.
+  // Read further (the chat open at its newest, Mark as Read, or on another device): not a chat seen for the first time.
   onPrefs((now, was) => {
     if (now.read === was.read) return;
-    for (const [key, seq] of Object.entries(now.read)) {
-      const before = was.read[key];
-      if (before !== undefined && seq > before) void clearRead(key).catch(() => undefined);
-    }
+    const read = Object.entries(now.read).flatMap(([key, seq]) => (seq > (was.read[key] ?? Infinity) ? [key] : []));
+    if (read.length > 0) void clearRead(read).catch(() => undefined);
   });
   if (Platform.OS === "android") {
     void channels();

@@ -1,7 +1,8 @@
 // One paired hub at work: the client, the state the screens read, and the calls behind them. A snapshot (on every
 // connection) reads the open requests again, reloads the open chat's latest page and sends again what the link cut
 // off; events re-read what they changed (store.ts effectsOf). Screens subscribe and dispatch nothing themselves. The
-// person's pinned chats and their sections sync with the hub on each snapshot (pins.ts, sections.ts). A project's or
+// person's pinned chats, their sections and how far they read each chat sync with the hub on each snapshot (pins.ts,
+// sections.ts, reads.ts). A project's or
 // agent's live screen is watched one at a time: its frames go to the live view's listener alone (onFrame), never
 // through the state, which would draw the whole app again with each.
 import { isPendingRequest, loadRun, serves, PREVIEW_SIDE, readFile, readPreview, resetFlow, toResend, type ApprovalDecision, type AttachmentGetOutput, type AttachmentRef, type BrowserFrame, type BrowserInput, type ChatHistoryOutput, type ChatMention, type ChatMentionInput, type ChatMessage, type ChatReplyTo, type ChatSend, type ScreenThumb, type FlowDeps, type HubError, type HubEvent, type HubState, type ProjectRef, type Read, type ToolInput, type ToolName, type TransferCall } from "./desktop";
@@ -11,6 +12,7 @@ import type { ChatChip } from "./desktop";
 import { memoryPins, Pins, type PinStore } from "./pins";
 import { memorySections, Sections, type Section, type SectionStore } from "./sections";
 import { deviceZone } from "./zone";
+import { memoryReads, Reads, type ReadCall, type ReadStore } from "./reads";
 import { registerDevice, signOut, type PushDeps } from "./push";
 import { farPageFrom, unmarked } from "./chatView";
 import { FIND_PINS } from "./messagePins";
@@ -42,6 +44,8 @@ export interface SessionOptions {
   readonly pins?: PinStore;
   /** Where this phone keeps its copy of the person's sections on this hub (prefsStore.ts sectionStoreFor); in memory without one. */
   readonly sections?: SectionStore;
+  /** How far this phone read each chat (prefsStore.ts readStore); in memory without one. */
+  readonly reads?: ReadStore;
   /** Where the chats as last seen and the messages on their way are kept between launches (cacheStore.ts); none without one. */
   readonly cache?: CacheStore;
   /** Where the pictures' previews are kept between launches (cacheStore.ts); in memory without one. */
@@ -172,6 +176,7 @@ export class Session {
   #unsubscribeToken: (() => void) | undefined;
   readonly #pins: Pins;
   readonly #sections: Sections;
+  readonly #reads: Reads;
   readonly #sectionsRefusedListeners = new Set<(words: string) => void>();
   readonly #hub: string;
   readonly #cache: CacheStore | undefined;
@@ -208,6 +213,7 @@ export class Session {
     this.#sections = new Sections((tool, input) => this.#client.call(tool, input), options.sections ?? memorySections(), (words) => {
       for (const listener of this.#sectionsRefusedListeners) listener(words);
     });
+    this.#reads = new Reads((tool, input) => this.#client.call(tool, input), options.reads ?? memoryReads(), () => Object.fromEntries(Object.entries(this.#state.chatStates).map(([key, c]) => [key, c.lastSeq])));
   }
 
   get state(): State {
@@ -267,6 +273,7 @@ export class Session {
 
   start(): void {
     this.#client.start();
+    this.#reads.start();
     this.#unsubscribeToken = this.#push?.onToken((token) => {
       if (this.#state.hub.phase === "live") void this.#register(token);
       else this.#registered = false;
@@ -276,6 +283,7 @@ export class Session {
   stop(): void {
     this.#stopped = true;
     this.#unsubscribeToken?.();
+    this.#reads.stop();
     // Stopped for a Disconnect, or another hub: nothing more is kept (going behind kept what there was).
     if (this.#saveTimer !== null) clearTimeout(this.#saveTimer);
     this.#saveTimer = null;
@@ -366,6 +374,11 @@ export class Session {
   refresh(): void {
     if (this.#state.hub.phase === "live") this.#client.resync();
     else this.wake();
+  }
+
+  /** The chats read here since the last send, to the hub now (reads.ts): as the app goes behind, over `call`. */
+  sendReads(call: ReadCall): Promise<void> {
+    return this.#reads.send(call);
   }
 
   /** A chat pinned, unpinned or moved here (`how`: the pins, changed): this phone's copy at once, then the hub, on its own list (pins.ts). */
@@ -1253,6 +1266,7 @@ export class Session {
         // After the snapshot: an older build's pins go up only for this hub's own chats.
         void this.#pins.read();
         void this.#sections.read();
+        void this.#reads.read();
         this.#listed = this.#readLatest().then(() => this.#warmOn());
         // An admin's: the build the hub has ready, and a run going on, followed.
         if (this.#state.admin === true && serves(this.#state, "hub_update_status")) void loadRun(this.updates);
@@ -1270,7 +1284,7 @@ export class Session {
         for (const row of toResend(rows)) void this.#send(key, { ...row, state: { t: "sending" } });
       }
     }
-    // What a missed event changed, the snapshot before it already read again (requests, pins, sections, screens, projects).
+    // What a missed event changed, the snapshot before it already read again (requests, pins, sections, reads, screens, projects).
     if (frame.t === "event" && frame.replayed === true) for (const listener of this.#eventListeners) listener(frame.event);
     else if (frame.t === "event") {
       for (const listener of this.#eventListeners) listener(frame.event);
@@ -1281,6 +1295,8 @@ export class Session {
       if (effects.snapshot) this.#client.resync();
       if (effects.pins) void this.#pins.read();
       if (effects.sections) void this.#sections.read();
+      if (effects.reads) void this.#reads.read();
+      this.#reads.event(frame.event, this.#state.me);
       if (effects.info) void this.#readInfo();
       // The open chat reads it by seq, below.
       if (effects.latest !== undefined && effects.latest !== this.#open) void this.#readLatest(effects.latest);
@@ -1327,6 +1343,7 @@ export class Session {
     const next = reduce(was, action);
     if (next === was) return;
     this.#state = next;
+    if (next.chatStates !== was.chatStates) this.#reads.known();
     if (next.sends !== was.sends) {
       this.#cacheDirty = true;
       this.#saveSoon(CACHE_SAVE_MS);
