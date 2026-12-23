@@ -117,7 +117,7 @@ export default defineGroup({
       withGoogle("connections-google-on", "Google connected, for every bot.", [google({})]),
       withGoogle("connections-google-two", "Two Google accounts: the company's for every bot, a personal one for one bot.", [
         google({ account: "sam@example.com" }),
-        google({ account: "sam.rivera@example.com" }, { name: "google-2", projects: [STOREFRONT] }),
+        google({ account: "rivera@example.com" }, { name: "google-2", projects: [STOREFRONT] }),
       ]),
       withGoogle("connections-google-partly", "Google connected with two of its boxes left unticked.", [google({ missing: ["Calendar", "Drive"] })]),
       withGoogle("connections-google-expired", "Google's sign-in ended: it wants a new one.", [google({ status: "signed_out", problem: "Google ended this sign-in. Connect it again." })]),
