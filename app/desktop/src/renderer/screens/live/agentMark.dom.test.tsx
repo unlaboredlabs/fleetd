@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-// The agents pill's marks (PixelStrip.tsx AgentMark) on the state glyph's cells and the app's one beat.
+// The agents pill's mark (PixelStrip.tsx AgentMark) on the state glyph's cells and the app's one beat.
 import { act, type ReactNode } from "react";
 import { expect, it, vi } from "vitest";
 import { CELLS, GRAIN_BEATS, markOn } from "../../../shared/glyph";
@@ -7,7 +7,7 @@ import { BEAT_MS } from "../../ui/lib/beat";
 import { domRoot } from "../dom.test-util";
 import { Fleet } from "../chat/Island";
 import { AgentMark, markOpacity } from "./PixelStrip";
-import type { Strip } from "./strip";
+import { stripOf } from "./strip";
 
 const beats = Array.from({ length: GRAIN_BEATS }, (_, b) => b);
 const litCells = (state: "working" | "waiting", beat: number, phase = 0) => CELLS.filter((c) => markOn(state, phase, c, beat));
@@ -93,23 +93,25 @@ it("keeps its elements and its place in the loop while the count beside it chang
   expect(litIn(first)).not.toEqual(before);
 });
 
-it("keeps the pill's working and waiting groups in place through zero, the empty one dim and still", () => {
-  const strip = (working: number, waiting: number) =>
-    ({ lanes: [...Array.from({ length: working }, () => ({ group: "working" })), ...Array.from({ length: waiting }, () => ({ group: "waiting" }))], more: 0 }) as unknown as Strip;
-  const marks = () => [...dom.host.querySelectorAll("[data-mark]")];
-  render(<Fleet strip={strip(4, 1)} />);
-  const first = marks();
-  expect(first).toHaveLength(2);
-  for (const [working, waiting] of [[4, 0], [0, 3], [4, 1]] as const) {
-    render(<Fleet strip={strip(working, waiting)} />);
-    expect(marks()).toEqual(first);
-    expect(dom.host.textContent).toBe(`${String(working)}working${String(waiting)}waiting`);
-    expect(first.map((m) => m.hasAttribute("data-idle"))).toEqual([working === 0, waiting === 0]);
-    const idle = first.filter((m) => m.hasAttribute("data-idle"));
-    const before = idle.map(litIn);
-    act(() => void vi.advanceTimersByTime(5 * BEAT_MS));
-    expect(idle.map(litIn)).toEqual(before);
-  }
+it("shows one total and keeps the working mark still only while all agents wait", () => {
+  const agent = (laneId: string, status: "working" | "idle" | "waiting") => ({ laneId, title: laneId, role: "implementer", status }) as const;
+  const waiting = [agent("b", "idle"), agent("c", "waiting")];
+  const mark = () => dom.host.querySelector('[data-mark="working"]');
+  render(<Fleet strip={stripOf([agent("a", "working"), ...waiting])} />);
+  expect(dom.host.textContent).toBe("3 agents");
+  expect(dom.host.querySelectorAll("[data-mark]")).toHaveLength(1);
+  const first = mark();
+  expect(litIn(first)).toHaveLength(9);
+
+  render(<Fleet strip={stripOf([agent("a", "idle"), ...waiting])} />);
+  expect(dom.host.textContent).toBe("3 agents");
+  expect(mark()).toBe(first);
+  expect(first?.querySelector("canvas")).toBeNull();
+
+  render(<Fleet strip={stripOf([agent("a", "working")])} />);
+  expect(dom.host.textContent).toBe("1 agent");
+  expect(mark()).toBe(first);
+  expect(litIn(first)).toHaveLength(9);
 });
 
 it("stops an in-flight fade while covered, then rejoins the beat", async () => {
