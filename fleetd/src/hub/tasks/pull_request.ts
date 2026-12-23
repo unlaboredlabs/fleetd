@@ -14,7 +14,7 @@ import { Locks } from "../train/mutex.ts";
 import type { EnqueueCall } from "../train/service.ts";
 import { passed } from "./ci_rules.ts";
 import type { Tasks } from "./index.ts";
-import { taskHost } from "./pr.ts";
+import { taskHost } from "./ports.ts";
 
 type Input = {
   action?: string;

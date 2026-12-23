@@ -20,8 +20,8 @@ import { limitReset } from "../train/budget.ts";
 import { GhError, type CheckRun, type WorkflowRun } from "../train/github.ts";
 import { type Hosts, supported } from "../train/host_api.ts";
 import type { Tasks } from "./index.ts";
-import { taskHooks } from "./ports.ts";
-import { holdsPr, taskHost } from "./pr.ts";
+import { taskHooks, taskHost } from "./ports.ts";
+import { holdsPr } from "./pr.ts";
 import {
   BY,
   SETTLE_MS,

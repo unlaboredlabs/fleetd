@@ -4,17 +4,8 @@
 // projects.rs (`short_remote`, `github_repo`) that the lookup reads.
 import { hostOf, parsePrUrl, parseRepo, prUrl, repoKeyOf, shortRemote } from "../../shared/git_host.ts";
 import type { ProjectRef, ProjectRepo, Task } from "../../shared/contracts.ts";
-import { GhError } from "../train/github.ts";
-import { hostApi, type Hosts } from "../train/host_api.ts";
 import { rateLimited } from "../train/budget.ts";
 import { prUrls } from "./render.ts";
-
-/** An unconnected host must never fall back to the GitHub app, even for a read. */
-export function taskHost(hosts: Hosts, repo: string) {
-  const host = hostApi(hosts, repo);
-  if (host === hosts.github && hostOf(repo).id !== "github") throw new GhError("missing", `fleetd isn't connected to ${hostOf(repo).name}`);
-  return host;
-}
 
 /** Why the host gave no answer for a branch's PR (ports.rs `BranchPrError`). */
 export type BranchPrError =

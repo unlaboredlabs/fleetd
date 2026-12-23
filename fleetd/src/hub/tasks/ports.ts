@@ -72,10 +72,10 @@ import { usage } from "../usage/wire.ts";
 import { work } from "../work/index.ts";
 import { GhError } from "../train/github.ts";
 import { parseRepo, hostOf } from "../../shared/git_host.ts";
-import { type HostApi, type Hosts } from "../train/host_api.ts";
+import { type HostApi, hostApi, type Hosts } from "../train/host_api.ts";
 import type { MergeReads } from "./ci_wait.ts";
 import { KEPT_STEPS } from "./kept_rules.ts";
-import { type BranchPrError, githubRepo, hostError, openElseMerged, taskHost, writersOpenPr } from "./pr.ts";
+import { type BranchPrError, githubRepo, hostError, openElseMerged, writersOpenPr } from "./pr.ts";
 import { PortError, portError, type LaunchRequest, workspaceOf } from "./launch.ts";
 
 export { PortError, portError, type LaunchRequest, type Worktree, workspaceOf } from "./launch.ts";
@@ -277,6 +277,13 @@ function projectAt(hub: Hub, m: MachineId, root: string): string {
     .get(m, root);
   if (ck) return ck.node_project_id;
   throw new PortError(false, `no bot on ${m} has its workspace root at ${root}`);
+}
+
+/** An unconnected host must never fall back to the GitHub app, even for a read. */
+export function taskHost(hosts: Hosts, repo: string) {
+  const host = hostApi(hosts, repo);
+  if (host === hosts.github && hostOf(repo).id !== "github") throw new GhError("missing", `fleetd isn't connected to ${hostOf(repo).name}`);
+  return host;
 }
 
 /** The real ports, over the hub's areas. */
