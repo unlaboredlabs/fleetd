@@ -40,6 +40,9 @@ export function jobOf(run: CheckRun): number | undefined {
   return /^\d+$/.test(id) ? Number(id) : undefined;
 }
 
+/** What the host's `jobLog` takes for the job behind it: its own id for it, else the Actions job of its page. */
+export const logOf = (run: CheckRun): string | number | undefined => run.job_id ?? jobOf(run);
+
 /** A commit status on a head, as GitHub's combined status lists it. */
 export type CommitStatus = { context: string; state: string; target_url?: string | null };
 

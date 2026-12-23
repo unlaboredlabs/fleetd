@@ -3,6 +3,7 @@
 // rules. On GitHub each answers what the train always did.
 import { hostOf } from "../../shared/git_host.ts";
 import { type CheckRun, workflowRun } from "./checks.ts";
+import type { CheckedBase, MergeOutcome } from "./host_types.ts";
 
 /** Why `repo`'s PRs never merge in a batch, as the person reads it; undefined where the host can test PRs together. */
 export function noBatches(repo: string): string | undefined {
@@ -59,7 +60,9 @@ export function awaitReruns(repo: string, sha: string, runs: CheckRun[], asked: 
   const running = { status: "in_progress", conclusion: null, completed_at: null, asked_again: true as const };
   const out = runs.map((r) => {
     const floor = asked.get(r.name);
-    if (floor === undefined || pastRerun(repo, r, floor)) return r;
+    if (floor === undefined) return r;
+    // The re-run itself is waited for until it finishes, whichever checks the train waits on.
+    if (pastRerun(repo, r, floor)) return r.status === "completed" ? r : { ...r, asked_again: true as const };
     // Without its run: that one finished, and the train would take the check for one the host left pending.
     const { run_id: _run, html_url: _url, ...rest } = r;
     return { ...rest, ...running };
@@ -106,21 +109,26 @@ export const awaitsHostChecks = (repo: string, message: string): boolean =>
 export const mergeRefused = (repo: string, status: number, message: string): string =>
   `${hostOf(repo).name} refused the merge (HTTP ${status}): ${message}`;
 
-/** What is asked of a merge: the PR's checked head, and the base branch it goes into. */
-export type AskedMerge = { sha: string; base?: string };
-/** Where the PR stands, read after a merge the host didn't confirm. */
-export type ReadAfter = { merged: boolean; merge_commit_sha?: string | null; head: { sha: string }; base: { ref: string } };
+/** What is asked of a merge: the PR's checked head, and the base it was checked on. */
+export type AskedMerge = { sha: string; base: CheckedBase };
+/** Where the PR stands after it: `on`, the base's commit it landed on, as far as the host says; `parent`, a PR it is stacked on. */
+export type ReadAfter = { merged: boolean; merge_commit_sha?: string | null; head: { sha: string }; base: { ref: string }; on?: string; parent?: number };
 
 /**
- * What a merge that was refused, or got no clear answer, came to by its PR read afterwards (`readsMergeBack`): merged as
- * asked all the same; landed, but not as checked (`UNEXPECTED_LANDING`); or undefined, not known to have merged, so what
- * the host said stands and nothing is tried again before the PR is read anew.
+ * What a merge came to by its PR read afterwards (`readsMergeBack`): merged as asked; landed, but not as checked, or not
+ * known to be (`UNEXPECTED_LANDING`); or undefined, not known to have merged, so what the host said stands and nothing
+ * is tried again before the PR is read anew.
  */
-export function landedAs(repo: string, asked: AskedMerge, pull: ReadAfter): { kind: "merged"; sha: string } | { kind: "refused"; status: number; message: string } | undefined {
-  if (!pull.merged) return undefined;
+export function landedAs(repo: string, asked: AskedMerge, pull: ReadAfter): MergeOutcome | undefined {
   const at = pull.merge_commit_sha?.toLowerCase();
+  if (!pull.merged || !at) return undefined;
   const head = pull.head.sha.toLowerCase();
-  if (head === asked.sha.toLowerCase() && (asked.base === undefined || pull.base.ref === asked.base)) return at ? { kind: "merged", sha: at } : undefined;
-  const message = `${hostOf(repo).name} unexpected landing: ${head.slice(0, 8)} merged into ${pull.base.ref}${at ? ` as ${at.slice(0, 8)}` : ""}, not the checked ${asked.sha.slice(0, 8)}${asked.base === undefined ? "" : ` into ${asked.base}`}`;
+  const on = pull.on?.toLowerCase();
+  const { ref, sha } = asked.base;
+  if (head === asked.sha.toLowerCase() && pull.base.ref === ref && on === sha.toLowerCase() && pull.parent === undefined) return { kind: "merged", sha: at };
+  const cut = (id: string) => id.slice(0, 8);
+  const message =
+    `${hostOf(repo).name} unexpected landing: ${cut(head)} merged into ${pull.base.ref} at ${on ? cut(on) : "an unknown commit"} as ${cut(at)}` +
+    `${pull.parent === undefined ? "" : `, with its parent #${pull.parent}`}, not the checked ${cut(asked.sha)} into ${ref} at ${cut(sha)}`;
   return { kind: "refused", status: UNEXPECTED_LANDING, message };
 }

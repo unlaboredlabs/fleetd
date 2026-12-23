@@ -3,6 +3,7 @@
 // was asked for is kept before the request goes out, so after a restart, or an answer that never came, an earlier result
 // still doesn't count. A check that can't be asked for again stays as it is, and its failure goes to the PR's writer.
 import type { CheckRun } from "./checks.ts";
+import { limitReset } from "./budget.ts";
 import { GhError } from "./github.ts";
 import { hostApi, supported } from "./host_api.ts";
 import { pastRerun, rerunAs, rerunFloor } from "./host_rules.ts";
@@ -14,6 +15,11 @@ function refused(error: unknown): boolean {
   if (!(error instanceof GhError)) return false;
   const status = error.answer?.status;
   return status === undefined ? error.kind === "failed" && error.message.startsWith("the repo's git host can't ") : status >= 400 && status < 500 && status !== 408 && status !== 429;
+}
+
+/** Those of `red`, checks of one head, the host won't run again: it said so, or they can't be traced to what it could run. */
+export function wontRerun(t: Train, repo: string, red: CheckRun[]): CheckRun[] {
+  return red.filter((r) => r.head_sha != null && t.records.askedAgain(repo, r.head_sha.toLowerCase(), "refused").get(r.name) === r.id);
 }
 
 /** Keeps `floors`, the checks on `sha` that `ask` runs again, before it asks; forgotten only when the host said no. */
@@ -31,12 +37,16 @@ export async function keeping(t: Train, repo: string, sha: string, floors: Map<s
 export async function askAgain(t: Train, repo: string, red: CheckRun[], runs: CheckRun[]): Promise<Reran> {
   const out = noRerun();
   const now = t.nowMs();
+  // The host's no to a result stands: it is asked once.
+  const wont = wontRerun(t, repo, red);
+  const never = (sha: string, checks: CheckRun[]) => t.records.putAsked(repo, sha, checks.map((r) => [r.name, r.id] as const), now, "refused");
   const running = new Set(runs.filter((r) => r.status !== "completed").map((r) => runOf(repo, r)));
   const wanted = new Map<string, { sha: string; run?: number; check?: number; floors: Map<string, number> }>();
   for (const r of red) {
     const as = rerunAs(repo, r);
     const sha = r.head_sha?.toLowerCase();
-    if (as === undefined || as.kind === "job" || !sha) {
+    if (as === undefined || as.kind === "job" || !sha || wont.includes(r)) {
+      if (as === undefined && sha) never(sha, [r]);
       out.unknown = true;
       continue;
     }
@@ -68,6 +78,7 @@ export async function askAgain(t: Train, repo: string, red: CheckRun[], runs: Ch
       console.info(`train: asked for ${[...floors.keys()].join(", ")} again: ${repo} ${what}`);
       out.now = true;
     } catch (error) {
+      if (refused(error) && limitReset(error) === undefined) never(sha, red.filter((r) => floors.has(r.name)));
       const message = (error as Error).message;
       t.warnHourly([`train: not run again (${repo} ${what})`], message, `train: ${repo} ${what} not run again: ${message}`);
       out.unknown = true;

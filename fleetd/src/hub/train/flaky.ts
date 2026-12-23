@@ -6,9 +6,9 @@
 // PR itself adds or changes: a flake there is the PR's own, and would turn the base red once merged (#1979's did), so
 // that failure stands at once.
 import type { Change } from "../../shared/contracts.ts";
-import { jobAttempts } from "./checks.ts";
+import { jobAttempts, logOf } from "./checks.ts";
 import { prNote } from "./events.ts";
-import { type CheckRun, jobOf, latest, workflowRun } from "./github.ts";
+import { type CheckRun, latest, workflowRun } from "./github.ts";
 import { hostApi, supported } from "./host_api.ts";
 import { rerunsJobs } from "./host_rules.ts";
 import { reran, type Reruns, rerunJobs } from "./next.ts";
@@ -107,10 +107,14 @@ export function ownTests(diff: string, names: string[]): string[] {
 
 /**
  * A PR's own tests as one wait on its CI reads them: `of`, which of its failing tests its diff adds or changes
- * (`ownTests`, none when its diff can't be read); `tests`, the failing tests each failed run's log named, read once;
+ * (`ownTests`, none when its diff can't be read); `tests`, the failing tests each failed run's log named, read once
+ * (`testsKey`);
  * `own`, the ones of its own that failed; `failures`, how often each failed run's job failed on the head, read once.
  */
-export type Mine = { of: (names: string[]) => Promise<string[]>; tests: Map<number, string[]>; own: Flaky[]; failures: Map<number, number> };
+export type Mine = { of: (names: string[]) => Promise<string[]>; tests: Map<string, string[]>; own: Flaky[]; failures: Map<number, number> };
+
+/** A failed run in `Mine.tests`: jobs of one workflow run can share an id. */
+const testsKey = (r: CheckRun) => `${r.id}\u0000${r.name}`;
 
 /** The text a PR goes back with when its own tests `own` failed: the train doesn't re-run those as flakes. */
 export function ownText(own: Flaky[]): string {
@@ -124,7 +128,7 @@ export function ownText(own: Flaky[]): string {
 
 /** The failing tests the log of `r`'s job names; none when it has no job or its log can't be read. */
 async function jobTests(t: Train, repo: string, r: CheckRun): Promise<string[]> {
-  const job = jobOf(r);
+  const job = logOf(r);
   if (job === undefined) return [];
   try {
     return failedTests(supported(await hostApi(t, repo).jobLog(repo, job), "show the log of a check"));
@@ -164,9 +168,9 @@ export async function rerunFailed(t: Train, repo: string, sha: string, red: Chec
   if (failed.length === 0) return false;
   // Read before the re-run: a failing test of the PR's own stands without one.
   for (const r of failed) {
-    if (mine.tests.has(r.id)) continue;
+    if (mine.tests.has(testsKey(r))) continue;
     const names = await jobTests(t, repo, r);
-    mine.tests.set(r.id, names);
+    mine.tests.set(testsKey(r), names);
     if (names.length === 0) continue;
     for (const test of await mine.of(names)) mine.own.push({ check: r.name, test });
   }
@@ -205,7 +209,7 @@ export async function rerunFailed(t: Train, repo: string, sha: string, red: Chec
   const again = rerunsJobs(repo) ? undefined : t.records.askedAgain(repo, sha);
   for (const r of all) {
     if (cancelled(r) || !(again?.has(r.name) ?? reran(reruns, r)) || flaky.some((f) => f.check === r.name)) continue;
-    const test = (mine.tests.get(r.id) ?? (await jobTests(t, repo, r)))[0];
+    const test = (mine.tests.get(testsKey(r)) ?? (await jobTests(t, repo, r)))[0];
     flaky.push(test === undefined ? { check: r.name } : { check: r.name, test });
   }
   return out.now;

@@ -412,4 +412,237 @@ describe.each([["gitcafe", "GitCafe"], ["origin", "Origin"]] as [Other, string][
     expect(k.landed()).toEqual([1]);
     expect(k.host.tasks.get("T1")!.projectRef).toEqual(PROJECT);
   });
+
+  /** The hub stops in the middle of a merge the host still does; `base` moves first where given. */
+  const stopped = new Error("stopped");
+  /** PR `n` lands on a base commit it wasn't checked on, whatever the train pinned. */
+  const landElsewhere = (k: HostKit, n: number) => {
+    k.commitMain({ [`moved-${n}.md`]: "m\n" });
+    const main = k.gh.headOf("main")!;
+    const sha = git(k.origin, ["commit-tree", `${main}^{tree}`, "-p", main, "-p", k.head(n), "-m", `merge #${n}`]);
+    git(k.origin, ["update-ref", "refs/heads/main", sha]);
+    Object.assign(k.gh.pulls.get(n)!, { merged: true, state: "closed", mergeSha: sha });
+  };
+
+  test("a merge whose answer is lost counts once what landed is read, after a restart too, and nothing merges before", async () => {
+    const k = kit(id);
+    k.pr(1, "fleetd/T1-a", { "a.md": "a\n" });
+    k.pr(2, "fleetd/T2-b", { "b.md": "b\n" });
+    await k.enqueue(1);
+    await k.enqueue(2);
+    k.answers.push(async (land) => {
+      await land();
+      throw new GhError("unavailable", "timed out");
+    });
+    k.unreadLandings = 20;
+    await k.step();
+    expect(k.change(1).state).toBe("ready");
+    k.restarted();
+    await k.settle(3);
+    expect(k.landed()).toEqual([1]);
+    expect(k.change(1).state).toBe("ready");
+    expect(k.change(2)).toMatchObject({ state: "ready", lastError: expect.stringContaining("X1 (#1) has merged, and the train couldn't read yet whether as checked") });
+    k.unreadLandings = 0;
+    await k.settle();
+    expect(k.change(1)).toMatchObject({ state: "merged", mergedSha: k.gh.pulls.get(1)!.mergeSha });
+    expect(k.change(1).byHand).toBeUndefined();
+    expect(k.landed()).toEqual([1, 2]);
+  });
+
+  test("a merge the hub stopped in, landed on a base it wasn't checked on, stops the line after the restart", async () => {
+    const k = kit(id);
+    k.pr(1, "fleetd/T1-a", { "a.md": "a\n" });
+    k.pr(2, "fleetd/T2-b", { "b.md": "b\n" });
+    await k.enqueue(1);
+    await k.enqueue(2);
+    k.answers.push(async () => {
+      landElsewhere(k, 1);
+      throw stopped;
+    });
+    k.unreadLandings = 1;
+    await k.step().catch((e) => expect(e).toBe(stopped));
+    k.restarted();
+    await k.settle(4);
+    expect(k.change(1)).toMatchObject({ state: "ci_failed", lastError: expect.stringContaining("unexpected landing") });
+    expect(k.change(1).mergedSha).toBeUndefined();
+    expect(k.merges).toHaveLength(1);
+    expect(k.change(2).state).toBe("ready");
+    expect(k.host.wakes.filter((w) => w.includes("unexpected landing"))).toHaveLength(1);
+  });
+
+  test("an unclear refusal that lands later is judged by what landed; after a clear one a person's merge is theirs", async () => {
+    for (const unclear of [true, undefined]) {
+      const k = kit(id);
+      k.pr(1, "fleetd/T1-a", { "a.md": "a\n" });
+      await k.enqueue(1);
+      k.answers.push(async () => ({ kind: "refused", status: 409, message: "no", ...(unclear ? { unclear } : {}) }));
+      await k.step();
+      expect(k.change(1).state).toBe("ready");
+      landElsewhere(k, 1);
+      await k.settle(3);
+      expect(k.change(1)).toMatchObject(unclear ? { state: "ci_failed" } : { state: "merged", byHand: true });
+    }
+  });
+
+  test("side by side in CI, PRs still merge one at a time, and a landing not as checked stops the ones behind it", async () => {
+    const k = kit(id);
+    k.host.mode = "verify_after";
+    let active = 0;
+    let peak = 0;
+    for (const n of [1, 2, 3]) {
+      k.pr(n, `fleetd/T${n}-a`, { [`${n}.md`]: "a\n" });
+      await k.enqueue(n);
+      k.answers.push(async (land) => {
+        peak = Math.max(peak, ++active);
+        await Bun.sleep(20);
+        if (k.merges.length === 2) landElsewhere(k, k.merges[1]!.n);
+        active--;
+        return k.merges.length === 2 ? { kind: "refused", status: 409, message: "not clear" } : land();
+      });
+    }
+    await k.step();
+    await k.train.lanes.idle();
+    await k.settle(3);
+    await k.train.lanes.idle();
+    expect(peak).toBe(1);
+    expect(k.merges).toHaveLength(2);
+    expect([1, 2, 3].map((n) => k.change(n).state).sort()).toEqual(["ci_failed", "merged", "ready"]);
+  });
+
+  test("after a restart a landing not as checked stops the line before any CI goes on to a merge", async () => {
+    const k = kit(id);
+    k.host.mode = "verify_after";
+    k.pr(1, "fleetd/T1-a", { "1.md": "a\n" });
+    k.pr(2, "fleetd/T2-a", { "2.md": "a\n" });
+    await k.enqueue(1);
+    await k.enqueue(2);
+    let hang!: () => void;
+    k.answers.push(() => new Promise<MergeOutcome>((_, stop) => (hang = () => stop(stopped))));
+    await k.step();
+    while (k.merges.length === 0) await Bun.sleep(5);
+    const first = k.merges[0]!.n;
+    const other = first === 1 ? 2 : 1;
+    // The other one waits in CI as the hub stops.
+    k.train.update(k.change(other).changeId, undefined, (c) => ({ ...c, state: "ci" }));
+    expect([k.change(first).state, k.change(other).state]).toEqual(["merging", "ci"]);
+    landElsewhere(k, first);
+    const t = k.restarted();
+    await k.settle(3);
+    await t.lanes.idle();
+    expect(k.merges).toHaveLength(1);
+    expect(k.change(first).state).toBe("ci_failed");
+    expect(k.change(other).state).toBe("ready");
+    hang();
+  });
+
+  test("a check that runs again is waited for while it runs, after a hub restart too", async () => {
+    const k = kit(id, { ciTimeoutMs: 24 * 60 * MIN });
+    k.gh.required = ["ci"];
+    let lint = (sha: string) => k.check(sha, "lint", "failure", Date.parse("2026-10-17T09:59:30Z"));
+    k.checks = (sha) => [k.check(sha, "ci", "success"), lint(sha)];
+    k.pr(1, "fleetd/T1-a", { "a.md": "a\n" });
+    await k.enqueue(1);
+    k.commitMain({ "m.md": "m\n" });
+    const sleep = k.train.options.sleep;
+    k.train.options.sleep = async (ms) => {
+      if (k.again.length > 0) throw stopped;
+      return sleep(ms);
+    };
+    await k.step().catch((e) => expect(e).toBe(stopped));
+    expect(k.again).toHaveLength(1);
+    const started = k.clock.ms + 1000;
+    lint = (sha) => k.check(sha, "lint", undefined, started);
+    const t = k.restarted();
+    let waits = 0;
+    t.options.sleep = async (ms) => {
+      k.clock.ms += ms;
+      if (++waits === 5) {
+        expect(k.merges).toEqual([]);
+        lint = (sha) => k.check(sha, "lint", "success", started);
+      }
+      await Bun.sleep(0);
+    };
+    await k.settle();
+    expect(waits).toBeGreaterThanOrEqual(5);
+    expect(k.landed()).toEqual([1]);
+  });
+
+  test("a check the host won't run again is asked for once, and its writer hears the refusal", async () => {
+    for (const conclusion of ["cancelled", "failure"]) {
+      const k = kit(id, { ciTimeoutMs: 60 * MIN });
+      k.gh.required = ["ci"];
+      k.checks = (sha) => [k.check(sha, "ci", conclusion)];
+      k.refuseAgain = new GhError("failed", "not allowed", undefined, { status: 422, message: "not allowed" });
+      k.pr(1, "fleetd/T1-a", { "a.md": "a\n" });
+      await k.enqueue(1);
+      const from = k.clock.ms;
+      await k.step();
+      expect(k.again).toHaveLength(1);
+      expect(k.clock.ms - from).toBeLessThan(10 * MIN);
+      expect(k.merges).toEqual([]);
+      expect(k.change(1).state).toBe("ci_failed");
+      if (conclusion === "cancelled") expect(toWriter(k, 1)).toContain(`${name} won't run`);
+    }
+  });
+
+  test("after the merge a red check runs again once, and only a fresh red result opens a fix order", async () => {
+    for (const fixed of [true, false]) {
+      const k = kit(id);
+      k.gh.required = ["ci"];
+      k.pr(1, "fleetd/T1-b", { "b.md": "b\n" });
+      await k.enqueue(1);
+      await k.step();
+      const merged = k.change(1).mergedSha!;
+      const red = k.clock.ms - 10_000;
+      let again: number | undefined;
+      k.checks = (sha) => [
+        k.check(sha, "ci", "success"),
+        sha !== merged ? k.check(sha, "deploy", "success") : again === undefined ? k.check(sha, "deploy", "failure", red) : k.check(sha, "deploy", fixed ? "success" : "failure", again),
+      ];
+      await k.step();
+      await k.step();
+      expect(k.again).toEqual([red]);
+      expect(k.host.orders).toEqual([]);
+      again = k.clock.ms;
+      await k.settle(3);
+      expect(k.again).toHaveLength(1);
+      expect(k.host.orders).toHaveLength(fixed ? 0 : 1);
+    }
+  });
+
+  test("a red check after the merge that can't run again, or never shows its new run, opens its fix order", async () => {
+    for (const refused of [true, false]) {
+      const k = kit(id);
+      k.gh.required = ["ci"];
+      if (refused) k.refuseAgain = new GhError("failed", "not allowed", undefined, { status: 422, message: "not allowed" });
+      k.pr(1, "fleetd/T1-b", { "b.md": "b\n" });
+      await k.enqueue(1);
+      await k.step();
+      const merged = k.change(1).mergedSha!;
+      const red = k.clock.ms - 10_000;
+      k.checks = (sha) => [k.check(sha, "ci", "success"), k.check(sha, "deploy", sha === merged ? "failure" : "success", red)];
+      await k.step();
+      expect(k.host.orders).toHaveLength(refused ? 1 : 0);
+      for (let i = 0; i < 4; i++) await k.step(10 * MIN);
+      expect(k.again).toHaveLength(1);
+      expect(k.host.orders).toHaveLength(1);
+    }
+  });
+});
+
+test("a failing test the PR adds goes back to its writer where the host has the job's log, never run again as a flake", async () => {
+  const k = kit("gitcafe");
+  k.gh.required = ["ci"];
+  k.jobLog = "(fail) payment validation";
+  k.checks = (sha) => [
+    { ...k.check(sha, "lint", "failure"), job_id: "actjob_lint", html_url: "https://git.cafe/acme/storefront/actions/runs/actwfrun_abc" },
+    { ...k.check(sha, "ci", "failure"), job_id: "actjob_abc", html_url: "https://git.cafe/acme/storefront/actions/runs/actwfrun_abc" },
+  ];
+  k.pr(1, "fleetd/T1-a", { "test/payment.test.ts": 'test("payment validation", () => {});\n' });
+  await k.enqueue(1);
+  await k.settle();
+  expect(k.again).toEqual([]);
+  expect(k.merges).toEqual([]);
+  expect(k.change(1).state).toBe("ci_failed");
+  expect(toWriter(k, 1)).toContain("payment validation");
 });

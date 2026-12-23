@@ -65,6 +65,8 @@ export const WAIT_RULES = "rules";
 export const WAIT_REBASE = "rebase";
 /** Its merge landed, but not as checked (`UNEXPECTED_LANDING`): its repo's line stops until its lead enqueues it again. */
 export const WAIT_LANDING = "landing";
+/** The merge asked for it at its head, until its answer is known: the base it was checked on (landing.ts `asking`). */
+export const WAIT_MERGE = "merge";
 /** Its check on screens at a patch id (reviews/screens.ts). */
 export const WAIT_SCREENS = "screens";
 /** A wait's state before it came to anything. */

@@ -17,7 +17,7 @@ import { type Flaky, flakyNote, type Mine, ownTests, ownText, rerunFailed } from
 import { type BaseConfig, type BaseRules, type CheckRun, GhError, githubWhy, limitReset, type OpenPull, type Pull, QUALITY_CHECK, QUALITY_PATH, READ_TRIES, type ShaRun, TRAIN_CONTEXT, type TrainGitHub, batchHeads, conflicts, held as isHeld, latest, NEXT_LABEL, labelled as hasLabel, workflowRun } from "./github.ts";
 import { connected } from "./connect.ts";
 import { type HostApi, hostApi, hostReaders, supported } from "./host_api.ts";
-import { awaitsHostChecks, holdsForRules, landedAs, mergeRefused, namesBase, noBatches, parentFirst, provesApproval, readsMergeBack, rebasesWithGit, UNEXPECTED_LANDING } from "./host_rules.ts";
+import { awaitsHostChecks, holdsForRules, mergeRefused, namesBase, noBatches, parentFirst, provesApproval, readsMergeBack, rebasesWithGit, UNEXPECTED_LANDING } from "./host_rules.ts";
 import { limitNote, limitText } from "./budget.ts";
 import type { GhRunner } from "./gh.ts";
 import type { BenchTrain } from "./bench.ts";
@@ -25,15 +25,15 @@ import type { TrainHost } from "./host.ts";
 import { decide, type MergeDecision, type MergeFile } from "./merge_rules.ts";
 import { ciState, GithubSync, type MainCi, mergesOwn, prRunEvents } from "./main_ci.ts";
 import { MainRed } from "./main_red.ts";
-import { Locks, Mutex } from "./mutex.ts";
+import { Locks, Mutex, Turn } from "./mutex.ts";
 import * as lanes from "./lanes.ts";
 import { readFixes, redFixes } from "./red_fix.ts";
 import { BEHIND, Lanes } from "./lanes.ts";
 import * as next from "./next.ts";
 import * as person from "./person.ts";
-import { stray, strayed, strayTold } from "./landing.ts";
+import * as landing from "./landing.ts";
 import { fixYourPr, type PromptsLike, SHIPPED_PROMPTS } from "./prompts.ts";
-import { ChangeRecords, DRAFT, errorText, HEAD_STATES, isDraft, type ListFilter, parsePrUrl, TERMINAL_STATES, WAIT_BACK, WAIT_BLOCKED, WAIT_CI, WAIT_LANDING, WAIT_OWN_RED, WAIT_PERSON, WAIT_REBASE, WAIT_REGEN, WAIT_RULES, WAIT_SCREENS, WAIT_UNSTARTED, WAITING } from "./records.ts";
+import { ChangeRecords, DRAFT, errorText, HEAD_STATES, isDraft, type ListFilter, parsePrUrl, TERMINAL_STATES, WAIT_BACK, WAIT_BLOCKED, WAIT_CI, WAIT_LANDING, WAIT_MERGE, WAIT_OWN_RED, WAIT_PERSON, WAIT_REBASE, WAIT_REGEN, WAIT_RULES, WAIT_SCREENS, WAIT_UNSTARTED, WAITING } from "./records.ts";
 import { conflicted, forgetRegens, REGEN_RUNNING, type Regenerate, updateWithGit } from "./regen.ts";
 import { restack, waitingForBase } from "./restack.ts";
 import { type Copies, prHasWorkflow } from "./pr_workflows.ts";
@@ -64,6 +64,7 @@ import {
 import { scheduledPass } from "./scheduled.ts";
 import { observeStranded, STRANDED } from "./stranded.ts";
 import { rerunStale, type StaleHead } from "./stale.ts";
+import { wontRerun } from "./rerun.ts";
 import { type FreshLike, freshGithub, freshTrain, GITHUB_STALE_MS, isoMs, numberOf, parseMs, sleep, TRAIN_STALE_MS } from "./seams.ts";
 import type { TrainError } from "./tools.ts";
 import { labelBrief, stoppedComment, TRAIN_LABEL, trainLabelled } from "./label.ts";
@@ -295,6 +296,7 @@ export class Train {
   readonly options: TrainOptions;
   /** One pass of a repo's loop at a time. */
   private readonly stepLocks = new Locks();
+  private readonly mergeLocks = new Locks();
   /** "Merge, then verify"'s Changes in CI side by side, per repo (lanes.ts). */
   readonly lanes = new Lanes();
   /** One enqueue of a PR at a time, from its open check to its row. */
@@ -973,13 +975,17 @@ export class Train {
 
   /**
    * A person merged it on GitHub: it counts as merged, as the train's own merge does, and its `pr.merged` says who
-   * merged it, so Factory counts it as made by fleetd and merged by them.
+   * merged it, so Factory counts it as made by fleetd and merged by them. One the train had asked to merge is settled by
+   * what landed instead (landing.ts `proven`). False while that can't be read: it stays where it is.
    */
-  mergedOnGitHub(change: Change, pull: Pull): Promise<void> {
+  async mergedOnGitHub(change: Change, pull: Pull): Promise<boolean> {
+    const own = await landing.proven(this, change);
+    if (own !== "none") return own === "settled";
     const hand: Record<string, unknown> = { byHand: true, base: pull.base.ref, head: pull.head.ref };
     if (pull.merged_at) hand.mergedAt = pull.merged_at;
     if (pull.merged_by) Object.assign(hand, { mergedBy: pull.merged_by.login, mergedByKind: pull.merged_by.type === "Bot" ? "bot" : "human" });
-    return this.finishMerged(change, pull.merge_commit_sha ?? undefined, undefined, undefined, hand);
+    await this.finishMerged(change, pull.merge_commit_sha ?? undefined, undefined, undefined, hand);
+    return true;
   }
 
   /**
@@ -1087,6 +1093,8 @@ export class Train {
     } else {
       why = `CI failed on ${short(change.headSha)}: ${names.join(", ")}${logUrl ? ` (log: ${logUrl})` : ""}`;
       if (own.length > 0) why += `; ${ownText(own)}`;
+      const wont = wontRerun(this, change.repo, failing).filter((r) => r.conclusion === "cancelled");
+      if (wont.length > 0) why += `; ${hostOf(change.repo).name} won't run ${wont.map((r) => r.name).join(", ")} again, so ${PUSH_AGAIN}`;
     }
     const parked = this.update(change.changeId, ["ci", "ci_failed"], (c) => ({ ...c, state: "ci_failed", lastError: errorText(why) }));
     if (!parked) return;
@@ -1270,6 +1278,11 @@ export class Train {
         if (await this.superseded(change, repo, sha, judged.runs, cancelRead)) return { kind: "moved" };
         if ((await this.rerunCancelled(repo, judged.runs, all, reruns)) === true) restart(this.nowMs());
         noteReruns(all);
+        const wont = wontRerun(this, repo, judged.runs);
+        if (wont.length > 0) {
+          this.checkSpans(change, sha, runs);
+          return { kind: "red", runs: wont };
+        }
       } else if (judged.kind === "red" && alone) {
         const now = await rerunFailed(this, repo, sha, judged.runs, all, failedReruns, flaky, mine);
         noteReruns(all);
@@ -1340,6 +1353,11 @@ export class Train {
           // Re-runs spent, it waits for the timeout: cancelled is no failure (D191).
           if ((await this.rerunCancelled(repo, cancelled, all, reruns)) === true) restart(this.nowMs());
           noteReruns(all);
+          const wont = wontRerun(this, repo, cancelled);
+          if (wont.length > 0) {
+            this.checkSpans(change, sha, runs);
+            return { kind: "red", runs: wont };
+          }
         }
       } else if (judged.kind === "pending") {
         // A check GitHub left pending under a finished run never finishes by itself: its run goes again. The re-run's
@@ -2002,7 +2020,7 @@ export class Train {
     const repo = change.repo;
     const pull = await this.readPull(repo, change.prNumber);
     this.guardBase(repo, pull.base.ref);
-    if (pull.merged) return this.mergedOnGitHub(change, pull);
+    if (pull.merged) return void (await this.mergedOnGitHub(change, pull));
     if (pull.state !== "open") return this.closed(change);
     if (pull.head.sha.toLowerCase() !== change.headSha) return this.readyMoved(change, pull);
     if (isHeld(pull)) {
@@ -2133,6 +2151,17 @@ export class Train {
 
   /** A Change in `ci` whose CI passed, reviewed clean, to merged alone; `noCi`: no CI runs on it, so on its review alone. */
   async mergeAlone(inCi: Change, rebased: Pull, base: string, noCi = false): Promise<void> {
+    // Where a landing not as checked stops the repo's line, one merge at a time: each is known before the next is asked for.
+    const turn = new Turn(readsMergeBack(inCi.repo) ? this.mergeLocks.of(inCi.repo) : undefined);
+    try {
+      await this.mergeInTurn(inCi, rebased, base, noCi, turn);
+    } finally {
+      turn.leave();
+    }
+  }
+
+  /** `mergeAlone`, holding `turn` from its last look at the base to the merge's answer, and not while it waits for CI. */
+  private async mergeInTurn(inCi: Change, rebased: Pull, base: string, noCi: boolean, turn: Turn): Promise<void> {
     const repo = inCi.repo;
     const headSha = inCi.headSha;
     const noted = [inCi.changeId];
@@ -2179,6 +2208,7 @@ export class Train {
     let status: number;
     let message: string;
     for (;;) {
+      await turn.take();
       const checked = noCi ? NOT_CHECKED : await this.baseSinceCi(merging, base);
       if (checked === MOVED) return;
       // Where the host leaves the base's rules to the train, and where a merge that went wrong stopped the line.
@@ -2198,18 +2228,21 @@ export class Train {
         return;
       }
       const checkedBase = at === NOT_CHECKED ? undefined : { ref: base, sha: at };
+      if (checkedBase && readsMergeBack(repo)) landing.asking(this, merging, checkedBase);
       const out = await hostApi(this, repo).merge(repo, inCi.prNumber, headSha, [title, body], method, checkedBase);
+      if (out.kind === "refused" && !out.unclear) landing.answered(this, merging);
       if (out.kind === "merged") {
         // A person's merge to the base after the check above lands it on that merge all the same: a tree no CI ran on.
         const untested = checked !== NOT_CHECKED && (await landedUntested(this, repo, out.sha, checked, headSha));
         watchMerge(this, repo, base, out.sha, merging.prUrl, untested);
         await this.finishMerged(merging, out.sha);
+        landing.answered(this, merging);
         if (noCi) this.tellPerson(merging.projectRef, noCiMerged(merging.prUrl, repo));
         return;
       }
       status = out.status;
       message = out.message;
-      if (status === UNEXPECTED_LANDING && readsMergeBack(repo)) return stray(this, merging, message);
+      if (status === UNEXPECTED_LANDING && readsMergeBack(repo)) return landing.stray(this, merging, message);
       if (readsMergeBack(repo) && !parentFirst(message)) {
         // Refused as something moved: a new head or a closed PR goes its own way, and a new base is read anew.
         if (await this.leftBeforeMerge(merging, base)) return;
@@ -2233,6 +2266,7 @@ export class Train {
       // GitHub still waits on a required check for this head: wait for it too and merge again.
       console.info(`train: merge of ${inCi.changeId} refused until checks report: ${message}`);
       const why = `${mergeRefused(repo, status, message)}; the train waits for those checks`;
+      turn.leave();
       const backInCi = this.update(inCi.changeId, ["merging"], (c) => ({ ...c, state: "ci", lastError: errorText(why) }));
       if (!backInCi) return;
       // Its `hold` label still counts between two tries, however far apart they are.
@@ -2338,12 +2372,12 @@ export class Train {
     for (const id of [...this.lateReruns.keys()]) if (!ids.has(id)) this.lateReruns.delete(id);
     person.forget(this, repo, ids);
     const live = [...this.records.inTrain(repo, ["rebasing", "ci", "merging"]), ...changes].map((c) => c.changeId);
-    this.records.keepWaits(repo, [WAIT_CI, WAIT_SCREENS, WAIT_UNSTARTED, WAIT_EXPECTED, WAIT_REBASE, WAIT_RULES, WAIT_LANDING], live);
+    this.records.keepWaits(repo, [WAIT_CI, WAIT_SCREENS, WAIT_UNSTARTED, WAIT_EXPECTED, WAIT_REBASE, WAIT_RULES, WAIT_LANDING, WAIT_MERGE], live);
     forgetRegens(this, repo, live);
     for (const change of changes) {
       // Landed, but not as checked: never read as merged. Its lead has to look first.
-      if (strayed(this, change)) {
-        await strayTold(this, change);
+      if (landing.strayed(this, change)) {
+        await landing.strayTold(this, change);
         continue;
       }
       let pull: Pull;
@@ -2732,6 +2766,8 @@ export class Train {
 
   /** After a restart: a Change being merged is finished if GitHub merged it, else put back. CI in flight goes on. */
   private async recover(repo: string): Promise<void> {
+    // Where a landing not as checked stops the line, a merge in flight is settled before any CI goes on to one.
+    if (readsMergeBack(repo)) await this.recoverMerging(repo);
     const inCi = this.records.inTrain(repo, ["ci"]);
     let resumed = false;
     const train = this.records.train(repo);
@@ -2754,10 +2790,7 @@ export class Train {
       } catch {
         pull = undefined;
       }
-      const asked = { sha: change.headSha, ...(pull && readsMergeBack(repo) ? { base: this.sync.base(repo) ?? pull.base.ref } : {}) };
-      const landing = pull && change.state === "merging" && readsMergeBack(repo) ? landedAs(repo, asked, pull) : undefined;
-      if (landing?.kind === "refused") await stray(this, change, landing.message);
-      else if (pull && pull.merged && change.state === "merging") {
+      if (pull && pull.merged && change.state === "merging") {
         // The train's own merge, its watch not begun: a landing on a base that moved after the check is untested.
         if (pull.merge_commit_sha) await watchFinished(this, repo, pull.base.ref, pull.merge_commit_sha, change.prUrl, change.headSha);
         await this.finishMerged(change, pull.merge_commit_sha ?? undefined);
@@ -2768,6 +2801,22 @@ export class Train {
       } else this.putBack(change, "the workspace restarted while the train worked on it");
     }
     this.recovered.add(repo);
+  }
+
+  /** After a restart: each merge asked for and not known goes back in line, or is settled by what landed. */
+  private async recoverMerging(repo: string): Promise<void> {
+    for (const change of this.records.inTrain(repo, ["merging"])) {
+      this.putBack(change, "the workspace restarted while the train worked on it");
+      const back = this.records.get(change.changeId)!;
+      try {
+        const pull = await hostApi(this, repo).pull(repo, change.prNumber);
+        this.guardBase(repo, pull.base.ref);
+        if (pull.merged) await this.mergedOnGitHub(back, pull);
+      } catch (error) {
+        // Read again on each pass (`refresh`).
+        console.warn(`train: ${change.changeId}'s merge not read after the restart: ${ghMessage(error)}`);
+      }
+    }
   }
 
   /** A Change alone in `ci` at a restart, its PR open at the head it took: its CI is watched again. */
@@ -2844,7 +2893,7 @@ export class Train {
       if ((pr.base !== def && !guarded.has(pr.base)) || pr.head.startsWith(scratch)) continue;
       const change = this.records.latestFor(repo, pr.number);
       // Merged by the train, its Change about to say so: one in its own place in the line merges beside this pass.
-      if (change?.state === "merged" || change?.state === "merging" || (change && strayed(this, change))) continue;
+      if (change?.state === "merged" || change?.state === "merging" || (change && landing.strayed(this, change))) continue;
       const owner = change?.projectRef ?? projectRef;
       const data: Record<string, unknown> = { repo, prNumber: pr.number, mergedAt: isoMs(at), head: pr.head, base: pr.base };
       if (pr.mergeSha !== undefined) data.mergedSha = pr.mergeSha.toLowerCase();

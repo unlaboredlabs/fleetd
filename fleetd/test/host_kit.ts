@@ -3,6 +3,7 @@
 // its merge takes no message and pins the base it is given.
 import { join } from "node:path";
 import type { CheckRun } from "../src/hub/train/checks.ts";
+import { landedAs } from "../src/hub/train/host_rules.ts";
 import { GhError, type HostApi, type MergeOutcome, UNSUPPORTED } from "../src/hub/train/host_types.ts";
 import type { Train } from "../src/hub/train/service.ts";
 import { commitDiff } from "../src/node/actions/commit_diff.ts";
@@ -13,7 +14,7 @@ import { type FakePull, git, Kit, PROJECT, REPO } from "./train_kit.ts";
 export type Other = "gitcafe" | "origin";
 const KEYS: Record<Other, string> = { gitcafe: "git.cafe", origin: "origin.cursor.com" };
 
-const CANT = ["updateBranch", "createBranch", "mergeInto", "revertPull", "turnOffStrict", "scheduledRuns", "workflowRun", "runJobs", "jobLog", "rerunJob", "rerunFailedJobs", "rerunRun", "createRepo"];
+const CANT = ["updateBranch", "createBranch", "mergeInto", "revertPull", "turnOffStrict", "scheduledRuns", "workflowRun", "runJobs", "rerunJob", "rerunFailedJobs", "rerunRun", "createRepo"];
 const NO_DIFF = ["diff", "patchId", "patchIdFrom", "commitPatchId"];
 
 export class HostKit extends Kit {
@@ -34,6 +35,10 @@ export class HostKit extends Kit {
   readonly again: number[] = [];
   /** The re-run's answer, when it isn't taken. */
   refuseAgain: Error | undefined;
+  /** What a red job printed, where its log can be read. */
+  jobLog: string | undefined;
+  /** How many more reads of what landed fail. */
+  unreadLandings = 0;
   /** Whether the bot's machine is online. */
   online = true;
   private now_: Train;
@@ -101,6 +106,18 @@ export class HostKit extends Kit {
         return (this.answers.shift() ?? ((l) => l()))(land);
       },
     };
+    own.landed = async (...[, n, sha, base]: Parameters<NonNullable<HostApi["landed"]>>) => {
+      if (this.unreadLandings-- > 0) throw new GhError("unavailable", "HTTP 503");
+      const p = this.gh.pulls.get(n)!;
+      return landedAs(this.repo, { sha, base }, {
+        merged: p.merged,
+        merge_commit_sha: p.mergeSha,
+        head: { sha: this.head(n) },
+        base: { ref: p.base },
+        ...(p.mergeSha ? { on: git(this.origin, ["rev-parse", `${p.mergeSha}^1`]) } : {}),
+      });
+    };
+    own.jobLog = async () => this.jobLog ?? UNSUPPORTED;
     own[this.id === "gitcafe" ? "rerunRun" : "rerunJob"] = async (_r: string, id: number) => {
       this.again.push(id);
       if (this.refuseAgain) throw this.refuseAgain;

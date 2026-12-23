@@ -4,6 +4,7 @@ import { TRAIN_MARK } from "../hub/train/text.ts";
 import { actor, type Api, count, date, ensure, flag, list, missing, numberOf, repoPath, type Row, row, segment, sha, string, text } from "./origin_api.ts";
 import { change } from "./origin_code.ts";
 import { policy } from "./origin_checks.ts";
+import { pathOf } from "../shared/git_host.ts";
 
 export const pulls = (repo: string) => repoPath(repo) + "/pulls";
 export const pr = (repo: string, n: number) => pulls(repo) + "/" + numberOf(String(n));
@@ -17,11 +18,23 @@ function ref(v: unknown) {
   return { ref: text(value.ref).replace(/^refs\/heads\//, ""), sha: sha(value.sha) };
 }
 
-export function readPull(value: unknown, n?: number) {
+/**
+ * The repo a PR's head is in. Origin's contract has no PR from another repo: a head is a branch of the PR's own, named
+ * without one. A head that names another repo all the same is a fork's: null.
+ */
+function headRepo(head: Row, repo: string) {
+  const named = head.repository ?? head.repo;
+  if (named === undefined) return { full_name: repo };
+  const { fullName } = row(named);
+  return typeof fullName === "string" && fullName.toLowerCase() === pathOf(repo).toLowerCase() ? { full_name: repo } : null;
+}
+
+/** `repo`: the one it was read from. */
+export function readPull(value: unknown, repo: string, n?: number) {
   const v = row(value);
   const number = numberOf(v.number);
   ensure(n === undefined || n === number);
-  const head = ref(v.head), base = ref(v.base), version = row(v.version);
+  const head = { ...ref(v.head), repo: headRepo(row(v.head), repo) }, base = ref(v.base), version = row(v.version);
   ensure(version.headSha === head.sha && version.baseSha === base.sha);
   const merged = flag(v.merged), draft = flag(v.draft);
   ensure(v.state === "open" || v.state === "closed");
@@ -55,7 +68,7 @@ function comment(v: Row) {
 }
 
 export function originPulls(api: Api, appId?: string) {
-  const pull = async (repo: string, n: number) => readPull(await api.get(pr(repo, n)), n);
+  const pull = async (repo: string, n: number) => readPull(await api.get(pr(repo, n)), repo, n);
   const reviews = async (repo: string, n: number) => (await api.all(pr(repo, n) + "/reviews", "reviews")).map(review);
   const comments = async (repo: string, n: number) => (await api.all(pr(repo, n) + "/comments", "comments")).map(comment);
   async function post(repo: string, n: number, body: string, threadId?: string) {
@@ -77,14 +90,14 @@ export function originPulls(api: Api, appId?: string) {
       ensure(data.draft === "true" || data.draft === "false");
       data.draft = data.draft === "true";
     } else if (data.state === "open") data.draft = (await pull(repo, n)).draft; // Omission publishes a draft.
-    const edited = readPull(await api.request("PATCH", pr(repo, n), data), n);
+    const edited = readPull(await api.request("PATCH", pr(repo, n), data), repo, n);
     for (const [k, value] of Object.entries(data)) ensure((k === "base" ? edited.base.ref : row(edited)[k]) === value);
   }
   async function byHead(repo: string, branch: string, state: string) {
     ensure(["open", "closed", "all"].includes(state));
     const data = await api.all(`${pulls(repo)}?head=${segment(branch)}&state=${state}`, "pullRequests");
     return data.map(r => {
-      const p = readPull(r);
+      const p = readPull(r, repo);
       ensure(p.head.ref === branch && (state === "all" || p.state === state));
       return p;
     });
@@ -105,13 +118,13 @@ export function originPulls(api: Api, appId?: string) {
         await update(repo, existing, [["title", title], ["body", body]]);
         return existing;
       }
-      const p = readPull(await api.request("POST", pulls(repo), { head, base, title, body, draft }));
+      const p = readPull(await api.request("POST", pulls(repo), { head, base, title, body, draft }), repo);
       ensure(p.state === "open" && p.head.ref === head && p.base.ref === base && p.draft === draft && !p.parent);
       return p.number;
     },
     async openPulls(repo) {
       return (await api.page(pulls(repo) + "?state=open&pageSize=100", "pullRequests")).items.map(v => {
-        const p = readPull(v);
+        const p = readPull(v, repo);
         ensure(p.state === "open");
         return { ...p, labels: p.labels.map(l => l.name) };
       });
@@ -156,7 +169,7 @@ export function originPulls(api: Api, appId?: string) {
     async labelledPulls(repo, name) {
       const data = await api.page(pulls(repo) + "?state=open&labels=" + segment(name), "pullRequests");
       return data.items.map(v => {
-        const p = readPull(v);
+        const p = readPull(v, repo);
         ensure(p.state === "open" && p.labels.some(l => l.name === name));
         return p.number;
       });

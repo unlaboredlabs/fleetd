@@ -7,7 +7,7 @@ import type { CheckRun } from "./checks.ts";
 import { GhError, stablePatchId } from "./github.ts";
 import type { GitLogin } from "./host.ts";
 import type { HostApi } from "./host_api.ts";
-import { awaitReruns, diffsWithGit, landedAs, readsMergeBack, UNEXPECTED_LANDING } from "./host_rules.ts";
+import { awaitReruns, diffsWithGit, readsMergeBack, UNEXPECTED_LANDING } from "./host_rules.ts";
 import { short } from "./rules.ts";
 import type { Train } from "./service.ts";
 
@@ -77,7 +77,7 @@ export function connected(t: Train, client: HostApi): HostApi {
       const ask = () => client.merge(repo, n, sha, message, method, checkedBase);
       if (!readsMergeBack(repo)) return ask();
       if (!checkedBase) throw GhError.failed("the merge names no base it was checked on");
-      const readBack = async () => landedAs(repo, { sha, base: checkedBase.ref }, await client.pull(repo, n));
+      const readBack = async () => client.landed?.(repo, n, sha, checkedBase);
       let out;
       try {
         out = await ask();

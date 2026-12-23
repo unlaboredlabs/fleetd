@@ -122,7 +122,8 @@ export type ShaRun = {
   conclusion?: string | null;
 };
 
-export type MergeOutcome = { kind: "merged"; sha: string } | { kind: "refused"; status: number; message: string };
+/** `unclear`: the host may still have taken the merge, or take it yet (`HostMerge.landed`). */
+export type MergeOutcome = { kind: "merged"; sha: string } | { kind: "refused"; status: number; message: string; unclear?: true };
 /** What `gh pr update-branch --rebase` did to a PR's branch. */
 export type BranchUpdate = "current" | "rebased" | "conflict";
 /** What merging a PR's head into the train's batch branch on GitHub did. */
@@ -343,6 +344,12 @@ export type HostMerge = {
    * lead; one with status `UNEXPECTED_LANDING` says something else landed than was checked, and stops the repo's line.
    */
   merge(repo: string, n: number, sha: string, message?: [string, string], method?: MergeMethod, checkedBase?: CheckedBase): Promise<MergeOutcome>;
+  /**
+   * What a merge asked for at `sha` on `checkedBase` came to, read from the host in full (host_rules.ts `landedAs`): the
+   * head, the base branch, the base's commit it landed on, no parent. Undefined while it isn't known to have merged. Only
+   * from a client whose merges are read back (host_rules.ts `readsMergeBack`).
+   */
+  landed?(repo: string, n: number, sha: string, checkedBase: CheckedBase): Promise<MergeOutcome | undefined>;
   squashMessage(repo: string, pull: Pull): Promise<[string, string]>;
   /** Brings the PR's branch up to date with its base, on the host: a rebase, or the base merged into it. */
   updateBranch(repo: string, n: number, rebase?: boolean): Promise<BranchUpdate | Unsupported>;

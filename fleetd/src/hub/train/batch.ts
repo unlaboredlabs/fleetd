@@ -264,8 +264,7 @@ export async function candidates(t: Train, repo: string, ready: Change[]): Promi
       continue;
     }
     if (pull.merged) {
-      await t.mergedOnGitHub(change, pull);
-      settled = true;
+      if (await t.mergedOnGitHub(change, pull)) settled = true;
       continue;
     }
     if (pull.state !== "open") {

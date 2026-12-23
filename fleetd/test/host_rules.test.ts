@@ -61,6 +61,9 @@ test("a result from before a re-run was asked for never counts, a pass least of 
     // Out of the host's list until it starts: still waited for.
     expect(rules.awaitReruns(repo, A, [], asked)).toMatchObject([{ name: "ci", head_sha: A, status: "in_progress" }]);
   }
+  // The new run itself is still waited for until it finishes, whichever checks the base requires.
+  const going = { ...run(200, "success"), status: "in_progress", conclusion: null };
+  expect(rules.awaitReruns(CAFE, A, [going], new Map([["ci", 100]]))).toMatchObject([{ ...going, asked_again: true }]);
   // Whichever checks the base requires, but not one left for after the merge.
   const waiting = rules.awaitReruns(ORIGIN, A, [run(1, "failure")], new Map([["ci", 100]]));
   expect(gated(waiting, new Fast(["build"], { fastChecks: [], afterMerge: [] }))).toEqual(waiting);
@@ -77,8 +80,8 @@ test("only an approval the host knows to be another person's lets a PR past a ba
 });
 
 test("a merge read back counts only as the checked head on the checked base", () => {
-  const asked = { sha: A, base: "main" };
-  const at = { merged: true, merge_commit_sha: "C".repeat(40), head: { sha: A.toUpperCase() }, base: { ref: "main" } };
+  const asked = { sha: A, base: { ref: "main", sha: B } };
+  const at = { merged: true, merge_commit_sha: "C".repeat(40), head: { sha: A.toUpperCase() }, base: { ref: "main" }, on: B };
   expect(rules.landedAs(CAFE, asked, at)).toEqual({ kind: "merged", sha: "c".repeat(40) });
   expect(rules.landedAs(CAFE, asked, { ...at, merged: false })).toBeUndefined();
   // Merged, but the host names no commit yet: read again.
@@ -87,8 +90,12 @@ test("a merge read back counts only as the checked head on the checked base", ()
   expect(rules.landedAs(ORIGIN, asked, { ...at, base: { ref: "other" } })).toEqual({
     kind: "refused",
     status: rules.UNEXPECTED_LANDING,
-    message: "Origin unexpected landing: aaaaaaaa merged into other as cccccccc, not the checked aaaaaaaa into main",
+    message: "Origin unexpected landing: aaaaaaaa merged into other at bbbbbbbb as cccccccc, not the checked aaaaaaaa into main at bbbbbbbb",
   });
+  // Another commit of the same base, one the host doesn't name, or a parent merged with it: never as checked.
+  for (const off of [{ on: "d".repeat(40) }, { on: undefined }, { parent: 12 }]) {
+    expect(rules.landedAs(ORIGIN, asked, { ...at, ...off })).toMatchObject({ kind: "refused", status: rules.UNEXPECTED_LANDING });
+  }
 });
 
 test("the clients' refusals are told apart: a parent first, a check still to come, anything else", () => {
