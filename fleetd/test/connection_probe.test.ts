@@ -284,12 +284,20 @@ test("a machine without the key holds none", () => {
   expect(connectionKey(mkdtempSync(join(tmpdir(), "connections-")), "k3f9x2ab")).toBeUndefined();
 });
 
-test.each([500, 503])("every path answers HTTP %d: an outage, not a wrong address, unless it says more itself", async (status) => {
-  const test = (body: unknown, other: Said = [status, body]) =>
-    probeConnection(twoModels((name) => (name === "messages" ? other : [status, body])), { address: "https://models.example.com/v1", key: KEY });
+test.each([500, 503])("every path there is answers HTTP %d: an outage, not a wrong address, unless it says more itself", async (status) => {
+  const test = (body: unknown, other: Said = [status, body], there: readonly string[] = ["chat/completions", "responses"]) =>
+    probeConnection(twoModels((name) => (there.includes(name) ? [status, body] : other)), { address: "https://models.example.com/v1", key: KEY });
   const down = { failure: { at: "address" as const, why: "answer" as const, text: `models.example.com answers with an error of its own (HTTP ${status}). Try again later` } };
   for (const body of ["", "<h1>Down for maintenance</h1>", { status }]) expect(await test(body)).toEqual(down);
   expect(await test({ error: { message: "Overloaded" } })).toEqual({ failure: { at: "address", why: "answer", text: "models.example.com answered: Overloaded" } });
-  // One path that isn't down says nothing of the kind.
-  expect(await test("", [404, ""])).toMatchObject({ failure: { text: "models.example.com answers, but not as a model endpoint. Most addresses end in /v1" } });
+  // Most endpoints have one or two of the three paths: what the others say of not being there doesn't hide it.
+  for (const there of [["chat/completions"], ["responses"], ["messages"], ["chat/completions", "responses"]])
+    for (const none of [[404, ""], [405, ""], [404, { error: { message: "Not Found" } }]] as Said[]) {
+      expect(await test("<h1>Down</h1>", none, there)).toEqual(down);
+      expect(await test({ error: { message: "Overloaded" } }, none, there)).toMatchObject({ failure: { text: "models.example.com answered: Overloaded" } });
+    }
+  // A path that answers with something else, or none there at all, is no outage.
+  const wrong = { failure: { text: "models.example.com answers, but not as a model endpoint. Most addresses end in /v1" } };
+  expect(await test("", [200, "<h1>Welcome</h1>"])).toMatchObject(wrong);
+  expect(await test("", [404, ""], [])).toMatchObject(wrong);
 });

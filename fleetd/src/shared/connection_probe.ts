@@ -123,6 +123,8 @@ const FAILED: Record<Exclude<ProbeFailure["why"], "unreachable" | "refused_addre
 const outage = (host: string, status: number): { failure: ProbeFailure } => ({ failure: { at: "address", why: "answer", text: `${host} answers with an error of its own (HTTP ${status}). Try again later` } });
 /** The likeliest cause first: a path that isn't there says less than one that names what's wrong. */
 const CAUSES: ProbeFailure["why"][] = ["redirect", "credit", "limit", "model", "key", "answer"];
+/** Of several that failed alike: one with words of its own, then one that is down, then a path that isn't there. */
+const rank = (s: Partial<Refusal>) => (s.said !== undefined && s.tellsNothing !== true ? 0 : s.down !== undefined ? 1 : s.said !== undefined ? 2 : 3);
 
 /** Tests `address`. `model`: a typed one, which the test uses instead of a listed one. */
 export async function probeConnection(ask: Ask, input: { address: string; key?: string; model?: string }): Promise<ConnectionProbe> {
@@ -201,13 +203,13 @@ export async function probeConnection(ask: Ask, input: { address: string; key?: 
     }
     const kinds = said.filter((s) => s.ok).map((s) => s.kind);
     if (kinds.length > 0) return { kinds, keyHeader: header, models, ...(standIn === undefined ? {} : { keyless: true }) };
-    // Of several, one with the endpoint's own words: a path that isn't there has none.
-    const cause = CAUSES.flatMap((why) => said.filter((s) => s.why === why).sort((a, b) => Number(b.said !== undefined) - Number(a.said !== undefined)))[0];
+    const cause = CAUSES.flatMap((why) => said.filter((s) => s.why === why).sort((a, b) => rank(a) - rank(b)))[0];
     // The first model's failure, but no refused key once a later model shows it was taken.
     const taken = took || (cause !== undefined && cause.why !== "key" && cause.why !== "answer");
     if (last === undefined || (last.failure.why === "key" && taken)) {
       if (cause === undefined) last = unreached(said[0]!.error);
-      else if (cause.down !== undefined && said.every((s) => s.down !== undefined)) last = outage(host, cause.down);
+      // Down on every path it has: most endpoints have one or two of the three.
+      else if (cause.down !== undefined && said.every((s) => s.down !== undefined || s.tellsNothing === true)) last = outage(host, cause.down);
       else last = failure(cause.why as keyof typeof FAILED, about, cause.said);
     }
     // While some path neither took nor refused the key, the next model may tell.

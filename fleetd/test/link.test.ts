@@ -106,6 +106,8 @@ test("a slow runner read retries without taking a healthy machine out of service
     node.send({ t: "session_reply", id: retry.id, result: { ok: { kind: "runner_info", login: "logged_out", problem: "signed out" } } });
     await until(() => !links.ready(node.machineId));
     expect(store(hub).machineGet(node.machineId)?.degradedReason).toBe("signed out");
+    // Whether Claude is connected reads the same answer.
+    expect(executors(hub).cachedRunner(node.machineId)?.login).toBe("logged_out");
   } finally {
     links.timings = saved;
     node.close();

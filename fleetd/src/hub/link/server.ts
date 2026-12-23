@@ -1014,6 +1014,8 @@ export class Link {
     this.commands.checkRunner(machineId, this.timings.runnerMs / 1000)
       .then((result) => {
         if (this.links.get(machineId)?.state !== state || state.runnerCheck !== check) return;
+        // Kept before the machine is announced: whether Claude is connected reads it (projects/picks.ts).
+        if ("info" in result) executorsOf(this.hub).rememberRunner(machineId, result.info);
         this.applyRunner(machineId, "info" in result ? verdictOf(result.info, this.usesClaude()) : result);
       })
       .catch((error: Error) => {
