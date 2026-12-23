@@ -1,6 +1,7 @@
 // A review's verdict as the contract checks it and as it is stored, and one key per PR (verdicts.ts records them).
 import type { AiCompany, ProjectRef } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
+import { onePrUrl } from "../../shared/git_host.ts";
 import type { BenchReport } from "../lead_calls/types.ts";
 
 /** How a reproduction proves a finding: the command run at the reviewed head, what it printed, and the test it ran. */
@@ -135,7 +136,10 @@ const headChars = (s: string, n: number) => ([...s].length > n ? `${[...s].slice
 /** Who is recording: the lead's project and its `by`, and the task when the call comes from a task's session. */
 export type VerdictCaller = { projectRef: ProjectRef; by: string; task?: string; threadId?: string; via?: string; benchReport?: BenchReport };
 
-/** One key per PR however its URL is written: host and path, lowercased, `/pulls/` as `/pull/`, no trailing slash. */
+/**
+ * One key per PR however its URL is written: host and path, lowercased, `/pulls/` as `/pull/`, no trailing slash, and
+ * the host's other page as the one fleetd stores.
+ */
 export function prKey(url: string): string {
   const trimmed = url.trim();
   let u: URL;
@@ -145,7 +149,8 @@ export function prKey(url: string): string {
     return trimmed.toLowerCase();
   }
   if (u.host === "") return trimmed.toLowerCase();
-  return `${u.host}${u.pathname}`.toLowerCase().replace("/pulls/", "/pull/").replace(/\/+$/, "");
+  const key = `${u.host}${u.pathname}`.toLowerCase().replace("/pulls/", "/pull/").replace(/\/+$/, "");
+  return onePrUrl(`https://${key}`).slice("https://".length);
 }
 
 const SHA = /^[0-9a-f]{40}$/;

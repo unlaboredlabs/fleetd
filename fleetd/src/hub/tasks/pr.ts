@@ -2,7 +2,7 @@
 // is the answer; a URL in the report counts only when the host can't be read, and only one on the project's own
 // remote. A URL is never taken for being the last one in the text. Also the remote forms of fleetd-contracts'
 // projects.rs (`short_remote`, `github_repo`) that the lookup reads.
-import { hostOf, parsePrUrl, parseRepo, prUrl, repoKeyOf, shortRemote } from "../../shared/git_host.ts";
+import { hostOf, onePrUrl, parsePrUrl, parseRepo, prUrl, repoKeyOf, shortRemote } from "../../shared/git_host.ts";
 import type { ProjectRef, ProjectRepo, Task } from "../../shared/contracts.ts";
 import { rateLimited } from "../train/budget.ts";
 import { prUrls } from "./render.ts";
@@ -70,7 +70,8 @@ export { githubRepo, isGitHubRepo as isRepo, shortRemote } from "../../shared/gi
 export function taskPrUrl(host: string | undefined | Error, remote: string | undefined, texts: string[]): string | undefined {
   if (!(host instanceof Error)) return host;
   if (remote === undefined) return undefined;
-  return prUrls(texts).findLast((url) => onRemote(url, remote));
+  const url = prUrls(texts).findLast((url) => onRemote(url, remote));
+  return url === undefined ? undefined : onePrUrl(url);
 }
 
 type PrivatePublication = {
