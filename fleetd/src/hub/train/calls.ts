@@ -1,6 +1,6 @@
 // The lead's `change_enqueue`, and the review calls `review_verdict` and
 // `review_read` (serve/wire.rs `CheckCalls`), registered in the lead-call registry.
-import { githubPrExample } from "../../shared/git_host.ts";
+import { githubPrExample, parsePrUrl } from "../../shared/git_host.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { unambiguousChips } from "../../shared/model_chips.ts";
 import type { Hub } from "../api/hub.ts";
@@ -15,7 +15,6 @@ import { leadReviewChoose } from "../reviews/choose.ts";
 import { reviewRead } from "../reviews/read.ts";
 import { leadReviewVerdict } from "../reviews/verdicts.ts";
 import { trainArea } from "./index.ts";
-import { parsePrUrl } from "./records.ts";
 import { changeNext } from "./notes.ts";
 import type { EnqueueCall } from "./service.ts";
 

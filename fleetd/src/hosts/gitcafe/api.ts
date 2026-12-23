@@ -1,6 +1,6 @@
 // Git.cafe API 0.0.0, /api/openapi/json. Read only the fields we use, without coercing missing data.
 import { HOSTS, pathOf, repoOfKey } from "../../shared/git_host.ts";
-import { GhError } from "../../hub/train/github.ts";
+import { GhError } from "../../hub/train/host_types.ts";
 import type { HostCall } from "../call.ts";
 
 export type Row = Record<string, unknown>;

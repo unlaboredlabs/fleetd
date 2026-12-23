@@ -1,10 +1,10 @@
 // Cursor Origin, shared by hub and cloud. All paths are relative to https://api.cursor.com.
 import { type GitHostSource, type HostAct, HostError, type MergedPr } from "../hub/metrics/source.ts";
-import type { PrsGitHub } from "../hub/prs/github.ts";
-import { type GhPull, type Read, PAGE_SIZE, PATCH_MAX_BYTES } from "../hub/prs/shapes.ts";
-import { GhError, held, type MergedPull, type MergeOutcome } from "../hub/train/github.ts";
-import { type HostApi, UNSUPPORTED } from "../hub/train/host_api.ts";
+import { type GhPull, type PrPages, type Read, PAGE_SIZE, PATCH_MAX_BYTES } from "../hub/prs/shapes.ts";
+import { GhError, held, type HostApi, type MergeOutcome, UNSUPPORTED } from "../hub/train/host_types.ts";
+import { landedAs } from "../hub/train/host_rules.ts";
 import { checks, requiredChecks } from "../hub/train/rules.ts";
+import type { MergedPull } from "../hub/work/landing_rules.ts";
 import { HOSTS, repoOfKey } from "../shared/git_host.ts";
 import type { HostCall } from "./call.ts";
 import { date, ensure, list, missing, numberOf, originApi, repoPath, row, sha, text } from "./origin_api.ts";
@@ -14,7 +14,7 @@ import { type OriginPull, originPulls, pr, pulls, readPull } from "./origin_pull
 
 export { originGrant } from "./origin_api.ts";
 
-type Client = HostApi & GitHostSource & Pick<PrsGitHub, "page" | "detail" | "files"> & Pick<ReturnType<typeof originPulls>, "replyToReview">;
+type Client = HostApi & GitHostSource & PrPages & Pick<ReturnType<typeof originPulls>, "replyToReview">;
 
 const why = (e: unknown) => e instanceof GhError ? e.message : "Could not read Origin";
 
@@ -45,7 +45,7 @@ export function origin(call: HostCall & { appId?: string; rerequests?: OriginRer
   async function* updated(repo: string, state: string, since: number, after?: string) {
     for await (const page of api.pages(pulls(repo) + "?state=" + state + "&sortBy=updated&direction=desc&pageSize=100", "pullRequests", after)) {
       for (const data of page) {
-        const p = readPull(data);
+        const p = readPull(data, repo);
         if (Date.parse(p.updated) < since) return;
         yield p;
       }
@@ -53,7 +53,7 @@ export function origin(call: HostCall & { appId?: string; rerequests?: OriginRer
   }
   async function mergedPullsOf(repo: string, id: string) {
     return (await api.all(pulls(repo) + "?state=merged&mergeCommitShas=" + sha(id), "pullRequests")).map(v => {
-      const p = readPull(v);
+      const p = readPull(v, repo);
       ensure(p.merge_commit_sha === id);
       return merged(p);
     });
@@ -124,16 +124,20 @@ export function origin(call: HostCall & { appId?: string; rerequests?: OriginRer
         return refused("Origin PR changed before merge");
       }
       let status = 409;
+      let unclear = true;
       let numbers: number[] = [];
       let reported: OriginPull | undefined;
       let commit: string | undefined;
       try {
         const result = row(await api.request("POST", pr(repo, n) + "/merge", { expectedHeadSha: head, mergeMethod: how }));
         numbers = list(result.mergedPullNumbers).map(numberOf);
-        reported = readPull(result.pullRequest, n);
+        reported = readPull(result.pullRequest, repo, n);
         commit = sha(result.mergeCommitSha);
       } catch (e) {
-        if (e instanceof GhError && e.answer && e.answer.status !== 412) status = e.answer.status;
+        if (e instanceof GhError && e.answer) {
+          if (e.answer.status !== 412) status = e.answer.status;
+          unclear = e.answer.status >= 500;
+        }
       }
       // Even success can ignore expectedHeadSha on an already merged PR. The target can also be
       // retargeted or reparented without a push. Read back once and never replay the POST.
@@ -162,8 +166,14 @@ export function origin(call: HostCall & { appId?: string; rerequests?: OriginRer
         if (parent !== expectedBase) return unexpected(after, `Actual base commit: ${parent ?? "unknown"}.`);
         return { kind: "merged", sha: after.merge_commit_sha };
       }
-      if (changed(after)) return refused("Origin PR changed during merge");
-      return refused("Origin did not confirm the merge", status);
+      const out = changed(after) ? refused("Origin PR changed during merge") : refused("Origin did not confirm the merge", status);
+      return unclear ? { ...out, unclear } : out;
+    },
+    async landed(repo, n, head, base) {
+      const p = await pull(repo, n);
+      // PR base.sha describes the PR version, whereas the first parent is the actual base at landing.
+      const on = p.merge_commit_sha ? (await code.commit(repo, p.merge_commit_sha)).parents[0] : undefined;
+      return landedAs(repo, { sha: head, base }, { ...p, on });
     },
     async mergedPulls(repo, since) {
       const out: MergedPull[] = [];
@@ -205,7 +215,7 @@ export function origin(call: HostCall & { appId?: string; rerequests?: OriginRer
       return pageRead(async () => {
         const { items, next } = await api.page(pulls(repo) + `?state=${closed ? "closed" : "open"}&sortBy=updated&pageSize=${PAGE_SIZE}`, "pullRequests", after);
         const result: GhPull[] = [];
-        for (const item of items) result.push(await pagePull(repo, readPull(item)));
+        for (const item of items) result.push(await pagePull(repo, readPull(item, repo)));
         return { pulls: result, next };
       });
     },

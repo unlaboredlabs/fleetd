@@ -45,14 +45,14 @@ export class Fast {
 
 /**
  * The runs of `runs` the train waits on: those in the fast set, a cancelled one that is not required left out, and
- * any other that already failed, unless it is left for after the merge. An empty fast set is judged by every check;
- * `fast` undefined when the base's rules or the repo's settings can't be read: every check.
+ * any other that already failed, or did before it was asked for again, unless it is left for after the merge. An empty
+ * fast set is judged by every check; `fast` undefined when the base's rules or the repo's settings can't be read: every check.
  */
 export function gated(runs: CheckRun[], fast: Fast | undefined): CheckRun[] {
   if (!fast || fast.set.length === 0) return [...runs];
   const cancelled = (r: CheckRun) => r.conclusion === "cancelled";
   return runs.filter((r) =>
-    fast.holds(r.name) ? !cancelled(r) || fast.required.includes(r.name) : isRed(r) && !cancelled(r) && !afterMergeOnly(fast.settings, r.name),
+    fast.holds(r.name) ? !cancelled(r) || fast.required.includes(r.name) : (isRed(r) || r.asked_again === true) && !cancelled(r) && !afterMergeOnly(fast.settings, r.name),
   );
 }
 

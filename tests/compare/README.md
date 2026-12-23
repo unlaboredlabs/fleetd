@@ -89,6 +89,7 @@ full run. With it, `isolation.ts` and `contract.ts` start no node and add no pro
   or `invalid` (a hub not set up with `fleetd init` adds no machine); `pair_code_create` may answer `failed` (a hub
   only on loopback has no address a phone reaches), `github_app_create` and `github_connect` `failed` (GitHub refuses
   a made-up code), `github_app_test` and `github_app_remove` `not_found` (only `github_app_create` makes an App),
+  `host_app_test` and `host_app_disconnect` `not_found` (only `host_app_key_set` makes a GitCafe or Origin app),
   `doctor_fix` `invalid` (the hub fixes nothing itself), `project_avatar_get` `not_found` (read before
   `project_avatar_set`), `machine_claude_login` `failed` (no node joins) and `project_image_rebuild` `invalid` or
   `machine_offline` (a run's bots have no setup commands, and no node joins to build an image); `claude_hub_api_set`

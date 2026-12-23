@@ -5,6 +5,8 @@
 // head, and waits for the fresh result. The stale check never counts as passed.
 import { type CheckRun, workflowRun } from "./github.ts";
 import { hostApi, supported } from "./host_api.ts";
+import { rerunFloor, rerunsJobs } from "./host_rules.ts";
+import { keeping } from "./rerun.ts";
 import { parseMs } from "./seams.ts";
 import type { Train } from "./service.ts";
 
@@ -77,8 +79,12 @@ export async function rerunStale(t: Train, repo: string, sha: string, waited: Ch
     const doneAt = read.status === "completed" && read.updated_at ? parseMs(read.updated_at) : undefined;
     if (doneAt === undefined || now - doneAt < STALE_AFTER_MS) continue;
     const stale = pending.filter((r) => workflowRun(r) === run);
+    // Where a whole run is how a check runs again, only results of the new run count from here (rerun.ts).
+    const again = rerunsJobs(repo) ? [] : waited.filter((r) => workflowRun(r) === run);
     try {
-      supported(await hostApi(t, repo).rerunRun(repo, run), "run a finished run again");
+      await keeping(t, repo, sha, new Map(again.map((r) => [r.name, rerunFloor(repo, r, now)])), async () => {
+        supported(await hostApi(t, repo).rerunRun(repo, run), "run a finished run again");
+      });
     } catch (error) {
       const message = (error as Error).message;
       t.warnHourly([repo, String(run), "train: stale workflow run not re-run"], message, `train: stale workflow run ${run} of ${repo} not re-run: ${message}`);

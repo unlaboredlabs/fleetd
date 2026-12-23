@@ -12,7 +12,9 @@ import type { Change, ChangeState, ProjectRef } from "../../shared/contracts.ts"
 import { prNote } from "./events.ts";
 import { type CheckRun, GhError, jobOf, NEXT_LABEL, type Pull, workflowRun } from "./github.ts";
 import { hostApi, supported } from "./host_api.ts";
-import { WAITING_FOR_LIMIT } from "./budget.ts";
+import { rerunsJobs } from "./host_rules.ts";
+import { askAgain } from "./rerun.ts";
+import { waitsForLimit } from "./budget.ts";
 import { HEAD_STATES, QUEUED_STATES } from "./records.ts";
 import { errorText } from "./records.ts";
 import type { Train } from "./service.ts";
@@ -170,9 +172,11 @@ export function labelled(t: Train, repo: string, n: number, has: boolean): Label
 
 /**
  * Re-runs each job of `cancelled` on its own, `most` times at most each. GitHub refusing, it asks again after
- * `RERUN_BACKOFF_MS`, doubled each time, and after `RERUN_TRIES` refusals stops asking.
+ * `RERUN_BACKOFF_MS`, doubled each time, and after `RERUN_TRIES` refusals stops asking. A host that runs no single job
+ * again is asked its own way (`askAgain`).
  */
 export async function rerunJobs(t: Train, repo: string, cancelled: CheckRun[], runs: CheckRun[], reruns: Reruns, most: number): Promise<Reran> {
+  if (!rerunsJobs(repo)) return askAgain(t, repo, cancelled, runs);
   const now = t.nowMs();
   const busy = new Set(runs.filter((r) => r.status !== "completed").map(workflowRun).filter((w): w is number => w !== undefined));
   const out = noRerun();
@@ -288,7 +292,7 @@ export function runnerNote(t: Train, changes: string[], note: string | undefined
     const change = t.records.get(id);
     if (!change) continue;
     const shown = change.lastError;
-    const ours = (shown?.startsWith(WAITING_FOR_RUNNERS) || shown?.startsWith(WAITING_FOR_LIMIT)) ?? false;
+    const ours = (shown?.startsWith(WAITING_FOR_RUNNERS) || waitsForLimit(shown)) ?? false;
     let next: string | undefined;
     if (note !== undefined) next = note;
     else if (ours) {

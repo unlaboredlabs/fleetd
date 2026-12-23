@@ -6,6 +6,8 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { executors } from "../src/hub/executor/index.ts";
 import { APP_MARGIN_MS, kept as githubKept } from "../src/hub/github_app/sessions.ts";
 import { cloneToken, cut, deliverAtLaunch, deliverOn, hostTokens, kept, renew, sealedFor, start } from "../src/hub/host_tokens/index.ts";
+import { link as linkOf } from "../src/hub/link/index.ts";
+import { HubHost } from "../src/hub/train/hub_host.ts";
 import { marginMs, mint, Shared, type TokenAsk, type TokenSource } from "../src/hub/host_tokens/rules.ts";
 import { cloneToken as projectCloneToken } from "../src/hub/projects/discover.ts";
 import { SYSTEM_ORDER_VARS } from "../src/hub/vault/migrate.ts";
@@ -370,4 +372,29 @@ test("a clone's token reaches its one repo, and the node's own git gets the bot'
   expect(await sealedFor(l.hub, "devbox", r, "acme/shop")).toBeUndefined();
   expect(l.asks).toHaveLength(2);
   nowhere(l, sealed!);
+});
+
+test("the merge train's git on a machine gets the bot's token for the repo's host, sealed to it, and none for GitHub", async () => {
+  const l = lab();
+  const { r } = l.order("devbox", "p1", ["git.cafe/acme/shop"]);
+  const runs: Record<string, unknown>[] = [];
+  const calls: Record<string, unknown>[] = [];
+  Object.assign(linkOf(l.hub).commands, { run: async (_m: string, input: Record<string, unknown>) => (runs.push(input), { exitCode: 0, outputTail: "" }) });
+  executors(l.hub).call = (async (_m: string, _kind: string, call: Record<string, unknown>) => (calls.push(call), { kind: "commit_diff", diff: "d" })) as never;
+  const host = new HubHost(l.hub);
+  const login = { projectRef: r, repo: "git.cafe/acme/shop" };
+  await host.nodeRun(r, "/w", ["git", "fetch"], 5, login);
+  expect(await host.commitDiff(r, login, "a".repeat(40))).toBe("d");
+  await host.nodeRun(r, "/w", ["git", "fetch"], 5, { projectRef: r, repo: "acme/shop" });
+  await host.nodeRun(r, "/w", ["sh", "-c", "true"], 5);
+  expect(l.asks[0]).toEqual({ host: "gitcafe", repos: ["git.cafe/acme/shop"], scopes: ["repo:contents:write"] });
+  expect(typeof runs[0]!.token).toBe("string");
+  expect(typeof calls[0]!.token).toBe("string");
+  expect("token" in runs[1]! || "token" in runs[2]!).toBe(false);
+  nowhere(l, JSON.stringify(runs), JSON.stringify(calls));
+  // A host that gives no token now: nothing runs, and the PR waits with why.
+  l.source.fails = "GitCafe is down";
+  hostTokens(l.hub).shared.clear();
+  expect(await said(host.nodeRun(r, "/w", ["git", "push"], 5, login))).toContain("GitCafe is down");
+  expect(runs).toHaveLength(3);
 });

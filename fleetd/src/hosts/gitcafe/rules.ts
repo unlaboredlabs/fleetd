@@ -1,4 +1,4 @@
-import type { MergeMethod } from "../../hub/train/github.ts";
+import type { MergeMethod } from "../../hub/train/host_types.ts";
 import { type Api, bool, ensure, list, name, number, one, query, root, row, rows } from "./api.ts";
 
 // Evaluate on the actual target branch. A permission to bypass rules isn't a
