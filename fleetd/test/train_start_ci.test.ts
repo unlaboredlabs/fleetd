@@ -12,7 +12,7 @@ const minute = 60_000;
 const green = { id: 1, name: "check", status: "completed", conclusion: "success" };
 const target = { kind: "pr", repo: REPO, number: 7 } as const;
 
-async function waiting(failure?: "close" | "reopen" | "both") {
+async function waiting(failure?: "close" | "reopen" | "both", workflows?: Record<string, string>) {
   const calls: string[] = [];
   const during: string[] = [];
   k = new Kit({ pollIntervalMs: minute }, (gh) => ({
@@ -38,6 +38,7 @@ async function waiting(failure?: "close" | "reopen" | "both") {
       return gh.run(args);
     },
   }));
+  if (workflows) k.commitMain(workflows);
   k.pr(7, "feature", { "a.md": "a" }, { labels: ["keep"] });
   const sha = k.gh.headOf("feature")!;
   // Only other heads report CI so far.
@@ -120,3 +121,48 @@ for (const kind of ["slow", "queued", "workflow", "status", "none"]) {
     expect(k.host.sends).toEqual([]);
   });
 }
+
+const flow = (types: string, job: string) => `on:
+  pull_request:
+    types: [${types}]
+jobs:
+  ${job}:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo ok
+`;
+
+for (const [tests, other] of [["opened, synchronize", "closed"], ["opened, synchronize, reopened", "closed"], ["opened, synchronize", "opened, synchronize, reopened"]] as const) {
+  test(`an unrelated green job cannot replace tests on ${tests} when another workflow listens to ${other}`, async () => {
+    const { calls, sha } = await waiting(undefined, {
+      ".github/workflows/ci.yml": flow(tests, "tests"),
+      ".github/workflows/cleanup.yml": flow(other, "cleanup"),
+    });
+    k.gh.runs = head => head !== sha ? [green] : calls.length ? [{ ...green, name: "cleanup" }] : [];
+    await k.train.step(REPO);
+    expect(k.change(7).state).toBe("ci_failed");
+    expect(calls).toEqual([]);
+    expect(k.gh.statuses).toEqual([]);
+    expect(k.host.sends[0]?.[1]).toContain("empty commit");
+    expect(k.host.sends[0]?.[1]).toContain(".yml");
+  });
+}
+
+test("a re-review that finishes during CI can start missing checks on the new head", async () => {
+  const { calls } = await waiting(undefined, {
+    ".github/workflows/ci.yml": flow("opened, synchronize, reopened, ready_for_review", "check"),
+  });
+  k.pr(7, "feature", { "a.md": "changed" });
+  const sha = k.gh.headOf("feature")!;
+  const ready = k.gate.review.bind(k.gate);
+  const start = k.clock.ms;
+  const approved = () => k.clock.ms - start >= 2 * minute;
+  k.gate.rereview = () => !approved();
+  k.gate.review = async change => approved() ? ready(change) : { kind: "pending" };
+  k.gh.runs = head => head === sha && !calls.length ? [] : [green];
+  await k.train.step(REPO);
+  expect(calls).toEqual(["close", "reopen"]);
+  expect(k.change(7).reviews.some(r => r.prHeadSha === sha)).toBe(true);
+  expect(k.change(7).state).toBe("merged");
+  expect(k.host.sends).toEqual([]);
+});

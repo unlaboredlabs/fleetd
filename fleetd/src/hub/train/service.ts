@@ -31,7 +31,7 @@ import { fixYourPr, type PromptsLike, SHIPPED_PROMPTS } from "./prompts.ts";
 import { ChangeRecords, DRAFT, errorText, HEAD_STATES, isDraft, type ListFilter, parsePrUrl, TERMINAL_STATES, WAIT_BACK, WAIT_BLOCKED, WAIT_CI, WAIT_OWN_RED, WAIT_PERSON, WAIT_REGEN, WAIT_SCREENS, WAIT_UNSTARTED, WAITING } from "./records.ts";
 import { conflicted, forgetRegens, REGEN_RUNNING, type Regenerate } from "./regen.ts";
 import { restack, waitingForBase } from "./restack.ts";
-import { type Copies, prHasWorkflow } from "./pr_workflows.ts";
+import { type Copies, prHasWorkflow, unsafeReopen } from "./pr_workflows.ts";
 import { repoChecks, type Cached as RepoChecksCached, type TrainSettings } from "./repo_checks.ts";
 import * as reverts from "./reverts.ts";
 import {
@@ -1387,10 +1387,24 @@ export class Train {
     const kind = `reopen_ci:${headSha}`;
     const tried = this.records.forPr(repo, prNumber, -1).map(c => this.records.wait(c.changeId, kind)).find(Boolean);
     if (tried && this.nowMs() - tried.sinceMs < this.options.checksStartWaitMs) return;
+    // A re-review can finish alongside CI. Its verdict normally gets bound only after CI passes.
+    const current = this.records.get(changeId);
+    if (current?.state !== "ci" || current.headSha !== headSha) return;
+    if (!batch.reviewed(current)) {
+      const verdict = await this.gate.again(current);
+      if (verdict.kind !== "ready") return;
+      this.addReviews(current, verdict.reviews);
+    }
     let pull: Pull;
+    let unsafe: string | undefined;
     try {
-      if (!(await this.ciConfig(repo, base)).requiredComplete) return;
+      const ci = await this.ciConfig(repo, base);
+      if (!ci.requiredComplete) return;
       if (!(await this.hasCi(change, base, this.ciHeads(change)))) return;
+      if (!tried) {
+        const copies = await this.workflowCopies(repo, base, headSha, ci);
+        unsafe = unsafeReopen(copies, { base, head: change.branch, paths: await this.changePaths([change]) });
+      }
       // Check even the statuses outside the fast set and Actions runs that don't have a job yet.
       const [runs, statuses, workflows] = await Promise.all([
         this.github.allCheckRuns(repo, headSha), this.github.statuses(repo, headSha), this.github.shaRuns(repo, headSha),
@@ -1404,6 +1418,7 @@ export class Train {
     const live = this.records.get(changeId);
     if (live?.state !== "ci" || live.headSha !== headSha || !batch.reviewed(live) || this.host.moved?.() !== undefined || this.stopped.signal.aborted) return;
     if (tried) return "no check started even after reopening the PR";
+    if (unsafe) return `no check started and reopening the PR could skip CI because ${unsafe}`;
     // Claim before the write, across restarts and repeated visits to CI.
     if (!this.records.startWait(change, kind, headSha, this.nowMs(), "tried")) return;
     try {

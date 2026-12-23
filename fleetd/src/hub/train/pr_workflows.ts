@@ -165,6 +165,24 @@ export function runsOnPr(files: [string, string][], pr: PrShape, reads: (event: 
   return out;
 }
 
+/** A close-only job could turn the head green before tests appear. Only cycle the PR when its normal triggers
+ * also cover reopening and the close itself starts nothing. A push to the PR branch can't be replayed this way. */
+export function unsafeReopen(copies: Copies, pr: PrShape): string | undefined {
+  for (const file of copies.head) {
+    if (runsOnPr([file], pr, event => event === "push")) return `${file[0]} can run on a push to ${pr.head}`;
+  }
+  for (const [path, text] of [...copies.head, ...copies.base]) {
+    const events = obj(on(parseYaml(text)));
+    for (const event of PR_EVENTS) {
+      const filter = obj(events?.[event]);
+      if (!filter || !("types" in filter) || leavesOutBranch(filter, pr.base) || leavesOutPaths(filter, pr.paths)) continue;
+      const types = globs(filter.types) ?? [];
+      if (types.includes("closed")) return `${path} runs on close`;
+      if (!DEFAULT_TYPES.every(t => types.includes(t))) return `${path} uses different triggers for new heads and reopening`;
+    }
+  }
+}
+
 /**
  * Whether a workflow of `copies` runs on `pr`, each event by the copy GitHub reads for it: a push by the head's, a
  * `pull_request` by the head merged into the base, a `pull_request_target` by the base's, and any other by either. Reads
