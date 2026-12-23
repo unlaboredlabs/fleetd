@@ -16,8 +16,8 @@
 // the accent's for a new message (W1105: no colour in the line itself). Holding ⌘ (Ctrl) shows jump numbers in place of
 // the times on the first nine rows, which ⌘1..9 open. A row's right-click menu opens it or its settings, pins or unpins
 // it, renames it, copies its path, archives it (Undo in the toast), and for an admin (D760) ends in a red Delete…, set
-// apart, whose confirm is the bot settings' own (projects/RemoveProjectDialog). An archived project is in none (the ⋯'s Archived bots, Settings › Projects,
-// brings it back). Your menu's Sidebar orders the list (the ones that want you first, then newest first; or by name) and
+// apart, whose confirm is the bot settings' own (projects/RemoveProjectDialog). An archived project is in none (the ⋯'s
+// Archived bots, Settings › Projects, brings it back) but while a card in it waits on you. Your menu's Sidebar orders the list (the ones that want you first, then newest first; or by name) and
 // makes its rows compact (sidebarLayout.ts), kept on this computer (You.tsx SidebarSub).
 //
 // The chats in none of your sections come first (under a quiet Bots label once you have sections), then your sections
@@ -42,6 +42,7 @@ import { HubScope, useDataLayer, useHub, useHubs } from "../../src/data/react";
 import type { HubView } from "../../src/data/hubs";
 import type { ProjectTarget } from "../projects/actions";
 import type { RemoveTarget } from "../projects/RemoveProjectDialog";
+import { isArchived } from "../projects/model";
 import { useBotLocked } from "../settings/botAdmin";
 import { ContextMenu, ContextMenuCopy, ContextMenuItem, ContextMenuSeparator, cx, isCut, Kbd, Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger, observeSize, preloadable, preloadWhenIdle, StateGlyph, toast, Tooltip, useReorder } from "../../ui";
 import { ProjectAvatar } from "../projects/ProjectAvatar";
@@ -707,7 +708,9 @@ function useBotMenu(rows: ReadonlyArray<Placed>, at: { at?: string }, go: (scree
         <ContextMenuCopy text={workspaceRoot}>Copy path</ContextMenuCopy>
         <ContextMenuSeparator />
         {/* Archive keeps everything and shows an Undo; Delete, last and set apart, can't be undone. */}
-        <ContextMenuItem onSelect={() => void import("../projects/actions").then((m) => m.archiveProject(layer, { machineId, projectId, title }))}>Archive</ContextMenuItem>
+        <ContextMenuItem onSelect={() => void import("../projects/actions").then((m) => m.archiveProject(layer, { machineId, projectId, title }, !isArchived(p.project)))}>
+          {isArchived(p.project) ? "Bring back" : "Archive"}
+        </ContextMenuItem>
         {locked ? null : (
           <>
             <ContextMenuSeparator />

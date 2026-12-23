@@ -174,6 +174,13 @@ describe("the kept account", () => {
     expect(idb.deleted).toContain("fleetd-previews");
   });
 
+  it("keeps what each person saw in their chats as one signs out, and drops what is nobody's", () => {
+    const storage = memory();
+    storage.setItem("fleetd.seenChats", JSON.stringify({ "devbox/shop": 4, "h2:devbox/shop": 5, "p_ada devbox/shop": 6 }));
+    clearWebCache(storage, fakeIdb().factory);
+    expect(JSON.parse(storage.getItem("fleetd.seenChats") ?? "")).toEqual({ "p_ada devbox/shop": 6 });
+  });
+
   it("adopts first.ts's early prefetch for the matching owner and rejects mismatched owners", async () => {
     const storage = memory();
     const idb = fakeIdb();

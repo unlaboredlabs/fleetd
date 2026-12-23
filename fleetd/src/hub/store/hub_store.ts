@@ -83,6 +83,8 @@ export const BOT_TABLES = [
   "chat_projects",
   "chat_messages",
   "chat_message_pins",
+  // How far each person has read its chat (hub/chat_reads).
+  "chat_reads",
   "chat_status_lines",
   "checklists",
   "leads",
@@ -708,6 +710,7 @@ export class HubStore {
         "skill_uses",
         "artifact_versions",
         "artifact_seen",
+        "chat_reads",
       ]) {
         conn.query(`DELETE FROM ${table} WHERE machine_id = ? AND project_id = ?`).run(r.machineId, r.projectId);
       }

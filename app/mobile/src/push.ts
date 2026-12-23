@@ -6,10 +6,11 @@
 // notification's buttons (Approve and Deny, Review, Reply) are its category, which the hub picks inside the sealed
 // payload; what each does is `act`, over a connection of its own, since the app may have been started only for it.
 // Reading a payload and what shows for it is pushPayload.ts's, which the package exports.
-import type { HubError, HumanRequest, PushNotify } from "./desktop";
+import type { HubError, HumanRequest, PushChats, PushNotify } from "./desktop";
 import { HubClient, READY_TIMEOUT_MS, type Transport } from "./hub/client";
 import { categoryOf, openPayload as openWith, readPayload, routeFrom, routeOf, shownOf, type PushPayload, type Route, type Shown } from "./pushPayload";
 import { openSealed, toBase64, type KeyPair } from "./seal";
+import type { Prefs } from "./prefs";
 import { keyOf, refOf, type Key } from "./store";
 import { deviceZone } from "./zone";
 
@@ -45,6 +46,8 @@ export interface PushDeps {
   readonly loadDevice: () => Promise<string | null>;
   /** This phone's notification switches (notifySwitches.ts), sent with each registration; absent sends none. */
   readonly notify?: () => PushNotify;
+  /** The chats muted or marked unread on this phone (chatsFor), for its icon's number; absent sends none. */
+  readonly chats?: () => PushChats;
   /** The chat on screen (null: none), whose notifications don't show while the app is open (inApp). */
   readonly onScreen?: (key: Key | null) => void;
   /** Called with the live app HubClient when registration starts, so notification actions can reuse it. */
@@ -56,7 +59,17 @@ export type Registered =
   | { readonly t: "no_token" }
   | { readonly t: "failed"; readonly error: HubError };
 
-/** Registers {platform, token, public key, name, its switches} with the hub; the same token again updates its device. */
+/**
+ * What the hub counts this phone's icon by that only the phone knows (push_badge, push_device_register): of the hub's
+ * own chats (`listed`), those muted here, whose new messages don't count, and those marked unread by hand, which do. An
+ * older hub leaves it unread and counts as it did.
+ */
+export const chatsFor = (prefs: Pick<Prefs, "muted" | "unread">, listed: (key: Key) => boolean): PushChats => ({
+  muted: prefs.muted.filter(listed).map(refOf),
+  unread: prefs.unread.filter(listed).map(refOf),
+});
+
+/** Registers {platform, token, public key, name, its switches, its muted and unread chats} with the hub; the same token again updates its device. */
 export const registerDevice = async (client: HubClient, deps: PushDeps, token?: string): Promise<Registered> => {
   deps.onClient?.(client);
   let pushToken: string | null;
@@ -73,6 +86,7 @@ export const registerDevice = async (client: HubClient, deps: PushDeps, token?: 
     publicKey: toBase64(publicKey),
     name: deviceName(deps.deviceName),
     ...(deps.notify === undefined ? {} : { notify: { ...deps.notify() } }),
+    ...(deps.chats === undefined ? {} : { chats: deps.chats() }),
   });
   if (!r.ok) return { t: "failed", error: r.error };
   await deps.saveDevice(r.output.device.deviceId);
@@ -197,6 +211,8 @@ export interface HubLink {
   readonly transport: Transport;
   /** Optional accessor for the foreground app's live HubClient; reused directly when live to avoid dialing a second socket. */
   readonly liveClient?: () => HubClient | null;
+  /** The chats muted or marked unread on this phone, for its icon's number (chatsFor); absent sends none. */
+  readonly chats?: () => PushChats;
 }
 
 /** The foreground app's current HubClient, if registered via PushDeps.onClient. */
@@ -265,7 +281,7 @@ export const act = async (a: Act, p: PushPayload, link: HubLink, newId: () => st
       a.t === "reply"
         ? await client.call("chat_send", { projectRef: refOf(a.key), text: a.text, clientRequestId: newId(), ...deviceZone() })
         : await client.call("approval_answer", { requestId: a.requestId, decision: a.t });
-    const badge = await client.call("push_badge", {});
+    const badge = await client.call("push_badge", link.chats === undefined ? {} : { chats: link.chats() });
     return { done, badge: badge.ok ? badge.output.badge : undefined };
   });
   const outcome = r.ok ? r.value.done : r;

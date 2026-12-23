@@ -66,6 +66,8 @@ import {
 } from "./rules.ts";
 import { dismissedAskWake, personRemovedWake } from "./lead_text.ts";
 import { ownerOn } from "../people/store.ts";
+import { putRead } from "../chat_reads/store.ts";
+import { type UnseenChat, wroteHere } from "../../../../app/desktop/src/shared/chatUnseen.ts";
 
 /** Compact hidden-card stub emitted in `chat.message` when a settled card exceeds `EVENT_MESSAGE_MAX`, so live clients hide it without refetching an empty `chat_history` page. */
 function compactHiddenStub(m: ChatMessage): ChatMessage {
@@ -341,6 +343,9 @@ export class Chat {
       if (author === "lead" && message.addressed === undefined && n.addressed?.length) message.addressed = [...n.addressed];
       c.query("UPDATE chat_messages SET data = ?1 WHERE n = ?2").run(serialize(message), rowid);
       if (!this.db.readonly) showIndexed(c, rowid, message);
+      // Written here, so the chat is read up to it on each of the writer's devices. Their apps hear of it by the message
+      // itself, so no `chat.reads` goes out.
+      if (message.person && wroteHere(message, message.person.personId)) putRead(c, message.person.personId, r, seq);
       return { message, created: true };
     }
   }
@@ -1202,26 +1207,9 @@ export class Chat {
     return { orderWaits, ...(versions !== undefined ? { versions } : {}), onHub, nudges };
   }
 
-  /**
-   * The project's chat state; `leadWorking`, `leadAsleep` and `leadIdleAt` are the lead's own (the flow reads them off its thread). What it takes from
-   * the messages is read once per change to them: every bot's state is asked for on each status and connect.
-   */
-  state(
-    r: ProjectRef,
-    leadWorking: boolean,
-    leadAsleep = false,
-    leadIdleAt?: string,
-    batch?: { orderWaits: Map<string, string>; versions?: Map<string, number>; onHub: Set<string>; nudges: Map<string, ChatMessage[]> },
-  ): ProjectChatState {
+  /** What a project's state takes from its messages alone, read again only when they changed (`version`). */
+  private stateParts(r: ProjectRef, version: number | null | undefined, isOnHub: (person: string) => boolean): StateParts {
     const k = key(r);
-    const orderWait = batch
-      ? batch.orderWaits.get(k)
-      : this.hub.db.all<{ reason: string }>(
-          "SELECT payer_turn AS reason FROM workstreams WHERE machine_id = ?1 AND project_id = ?2 AND state = 'open' AND payer_turn LIKE 'Waiting for %' ORDER BY n LIMIT 1",
-          [r.machineId, r.projectId],
-        )[0]?.reason;
-    const version = batch ? (batch.versions ? (batch.versions.get(k) ?? null) : undefined) : this.versionOf(r);
-    const isOnHub = batch ? (p: string) => batch.onHub.has(p) : (p: string) => this.onHub(p);
     let parts = this.states.get(k);
     if (!parts || parts.version !== version) {
       const { messages: recent } = this.page(r, undefined, undefined, 1);
@@ -1252,6 +1240,53 @@ export class Chat {
       };
       if (version !== undefined) this.states.set(k, parts);
     }
+    return parts;
+  }
+
+  /** What each chat adds to a person's icon number, by the apps' rule for it (chatUnseen.ts): its newest message and open cards. */
+  unseen(chats: readonly ProjectRef[]): UnseenChat[] {
+    let versions: Map<string, number> | undefined;
+    if (!this.db.readonly) {
+      versions = new Map(
+        this.db.conn
+          .query<{ m: string; p: string; v: number }, []>("SELECT machine_id AS m, project_id AS p, v FROM temp.chat_versions")
+          .all()
+          .map((row) => [`${row.m}/${row.p}`, row.v]),
+      );
+    }
+    const onHub = new Set(this.db.conn.query<{ id: string }, []>("SELECT person_id AS id FROM people WHERE removed_ms IS NULL").all().map((row) => row.id));
+    return chats.map((r) => {
+      try {
+        const { last, openItems } = this.stateParts(r, versions ? (versions.get(key(r)) ?? null) : undefined, (p) => onHub.has(p));
+        return { lastSeq: last?.seq ?? 0, openItems };
+      } catch (error) {
+        console.warn(`chat of ${r.projectId} not counted: ${(error as Error).message}`);
+        return {};
+      }
+    });
+  }
+
+  /**
+   * The project's chat state; `leadWorking`, `leadAsleep` and `leadIdleAt` are the lead's own (the flow reads them off its thread). What it takes from
+   * the messages is read once per change to them: every bot's state is asked for on each status and connect.
+   */
+  state(
+    r: ProjectRef,
+    leadWorking: boolean,
+    leadAsleep = false,
+    leadIdleAt?: string,
+    batch?: { orderWaits: Map<string, string>; versions?: Map<string, number>; onHub: Set<string>; nudges: Map<string, ChatMessage[]> },
+  ): ProjectChatState {
+    const k = key(r);
+    const orderWait = batch
+      ? batch.orderWaits.get(k)
+      : this.hub.db.all<{ reason: string }>(
+          "SELECT payer_turn AS reason FROM workstreams WHERE machine_id = ?1 AND project_id = ?2 AND state = 'open' AND payer_turn LIKE 'Waiting for %' ORDER BY n LIMIT 1",
+          [r.machineId, r.projectId],
+        )[0]?.reason;
+    const version = batch ? (batch.versions ? (batch.versions.get(k) ?? null) : undefined) : this.versionOf(r);
+    const isOnHub = batch ? (p: string) => batch.onHub.has(p) : (p: string) => this.onHub(p);
+    const parts = this.stateParts(r, version, isOnHub);
     const { last, openItems } = parts;
     const waits = waitsFor(parts.waiting, isOnHub);
     const nudges = this.nudgesListed(r, batch ? (batch.nudges.get(k) ?? []) : undefined);
