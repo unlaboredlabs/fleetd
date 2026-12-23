@@ -114,12 +114,12 @@ export function origin(call: HostCall & { appId?: string; rerequests?: OriginRer
       if (requiredChecks(current, [], rules.config.requiredChecks).kind !== "green" || current.some(c => checks([c]).kind !== "green")) {
         return refused("Origin checks have not passed");
       }
-      // Only the head can be pinned atomically. Recheck the base and stack after the policy and CI reads.
-      const expectedBase = checkedBase?.sha ?? before.base.sha;
-      if ((checkedBase && base !== checkedBase.ref) || await code.branchSha(repo, base) !== expectedBase) return refused("Base branch moved");
+      // A base push doesn't update the PR version's base.sha. Use the live tip for the landing check.
+      const expectedBase = await code.branchSha(repo, base);
+      if (checkedBase && (base !== checkedBase.ref || expectedBase !== checkedBase.sha)) return refused("Base branch moved");
       const ready = await pull(repo, n);
       if (held(ready)) return refused("Origin PR is on hold");
-      if (ready.parent || ready.draft || ready.state !== "open" || ready.base.ref !== base || ready.base.sha !== expectedBase || ready.head.sha !== head) {
+      if (ready.parent || ready.draft || ready.state !== "open" || ready.base.ref !== base || ready.head.sha !== head) {
         return refused("Origin PR changed before merge");
       }
       let status = 409;

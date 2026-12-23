@@ -483,9 +483,22 @@ test("host transport owns rate limits", () => {
   expect(c.spread(10, repo)).toBe(20);
 });
 
-test("the last pull read honors a newly added hold and refuses a retarget", async () => {
+for (const checked of [false, true]) {
+  test(`merge uses the live base when the PR version lags, checkedBase ${checked ? "supplied" : "absent"}`, async () => {
+    const tip = "a".repeat(40);
+    const { client, calls } = fixture(q => {
+      if (q.path === "/git/ref/heads/main") return ok({ ...branch, object: { type: "commit", sha: tip } });
+      if (q.path === "/git/commits/" + landed) return ok({ sha: landed, parents: [{ sha: tip }], tree: commit.commit.tree });
+    });
+    const answer = await client.merge(repo, 17, head, undefined, "squash", checked ? { ref: "main", sha: tip } : undefined);
+    expect(answer).toEqual({ kind: "merged", sha: landed });
+    expect(calls.filter(q => q.method === "POST")).toHaveLength(1);
+  });
+}
+
+test("the last pull read honors a newly added hold and refuses a retarget or moved head", async () => {
   for (const change of [{ labels: [label] }, { base: { ...p.base, ref: "other" } },
-    { base: { ...p.base, sha: landed }, version: { ...version, baseSha: landed } }]) {
+    { head: { ...p.head, sha: landed }, version: { ...version, headSha: landed } }]) {
     let reads = 0;
     const { client, calls } = fixture(q => q.path === "/pulls/17" && ++reads === 2 ? ok({ ...p, ...change }) : undefined);
     expect((await client.merge(repo, 17, head)).kind).toBe("refused");
