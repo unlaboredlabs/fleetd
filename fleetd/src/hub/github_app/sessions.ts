@@ -16,6 +16,7 @@
 // `UNRENEWED_TOKEN` until a sweep renews it. Only where the App doesn't reach do agents use the machine's own login.
 // A node that links (after its restart, or the hub's) gets the tokens that ended or came near their end while it or
 // the hub was away before the hub reads its sessions or sends its agents anything (`renewOnLink`).
+import { githubRepoOfKey, ownerOf } from "../../shared/git_host.ts";
 import type { MachineId, PersonId, ProjectRef, RepoId, TaskKind, WorkstreamId } from "../../shared/contracts.ts";
 import { seal } from "../../shared/sealed_box.ts";
 import type { Hub } from "../api/hub.ts";
@@ -164,9 +165,8 @@ export function repoAt(hub: Hub, r: ProjectRef, repoId?: RepoId): { repo: string
   }
   const repo =
     repoId !== undefined ? repos.find((x) => x.repoId === repoId) : (repos.find((x) => seams.sameRef(x.checkout, r)) ?? repos[0]);
-  const key = repo?.repoKey;
-  if (!repo || key === undefined || !key.startsWith("github.com/")) return undefined;
-  return { repo: key.slice("github.com/".length), checkout: repo.checkout };
+  const github = githubRepoOfKey(repo?.repoKey);
+  return repo && github ? { repo: github, checkout: repo.checkout } : undefined;
 }
 
 export const repoOf = (hub: Hub, r: ProjectRef, repoId?: RepoId) => repoAt(hub, r, repoId)?.repo;
@@ -176,12 +176,12 @@ export const repoOf = (hub: Hub, r: ProjectRef, repoId?: RepoId) => repoAt(hub, 
  * `repo` reaches, never another repository the App or the person can.
  */
 export function botRepos(hub: Hub, r: ProjectRef, repo: string): string[] {
-  const owner = repo.split("/")[0]!.toLowerCase();
+  const owner = ownerOf(repo).toLowerCase();
   let keys: string[] = [];
   try {
-    keys = seams.reposOf(hub.db.conn, r).flatMap((x) => (x.repoKey?.startsWith("github.com/") ? [x.repoKey.slice("github.com/".length)] : []));
+    keys = seams.reposOf(hub.db.conn, r).flatMap((x) => githubRepoOfKey(x.repoKey) ?? []);
   } catch {}
-  const same = keys.filter((k) => k.split("/")[0]!.toLowerCase() === owner && k.toLowerCase() !== repo.toLowerCase());
+  const same = keys.filter((k) => ownerOf(k).toLowerCase() === owner && k.toLowerCase() !== repo.toLowerCase());
   return [repo, ...new Set(same)];
 }
 

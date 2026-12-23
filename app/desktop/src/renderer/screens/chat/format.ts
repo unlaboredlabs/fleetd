@@ -1,4 +1,5 @@
 // Small formatters the chat shares. Times are shown in the viewer's zone; tests pin the zone.
+import { githubPrLink } from "../../../shared/gitHost.ts";
 import type { PrKey } from "../shell/routes";
 import { BARE_ARTIFACT } from "../../../shared/artifactTarget";
 import { clock } from "../../../shared/clock";
@@ -71,7 +72,6 @@ export function machineCode(md: string): string {
 
 // PR mentions: "#9" and "PR #9" (the project's), and a GitHub pull URL (its repo's). Not "issue#9", "&#9;" or "#0".
 const PR_REF = /(?<![\w/&#])(?:PR )?#([1-9]\d{0,5})\b/g;
-const PR_URL = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/([1-9]\d{0,5})(?:[/?#][^\s)]*)?$/;
 // machineCode's spans plus whole markdown links, so a link already written is never linked again.
 const PR_PROTECT = new RegExp(`\\[[^\\]\\n]*\\]\\([^)\\n]*\\)|${PROTECT.source}`, "g");
 
@@ -82,8 +82,8 @@ const PR_PROTECT = new RegExp(`\\[[^\\]\\n]*\\]\\([^)\\n]*\\)|${PROTECT.source}`
 export function prLinks(md: string, href: (pr: PrKey) => string, simple = false): string {
   if (simple) return md;
   const pull = (url: string): string | undefined => {
-    const m = PR_URL.exec(url);
-    return m === null ? undefined : href({ repo: m[1] ?? "", number: Number(m[2]) });
+    const pr = githubPrLink(url);
+    return pr !== undefined && pr.number <= 999_999 && !/[\s)]/.test(url) ? href(pr) : undefined;
   };
   const kept = (span: string): string => {
     const link = /^\[([^\]\n]*)\]\(([^)\n]*)\)$/.exec(span);

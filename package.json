@@ -96,6 +96,7 @@
     "./shared/egress_wire": "./fleetd/src/shared/egress_wire.ts",
     "./shared/errors": "./fleetd/src/shared/errors.ts",
     "./shared/artifact_page": "./fleetd/src/shared/artifact_page.ts",
+    "./shared/git_host": "./fleetd/src/shared/git_host.ts",
     "./shared/jobs": "./fleetd/src/shared/jobs.ts",
     "./shared/key_fallback": "./fleetd/src/shared/key_fallback.ts",
     "./shared/lead_once": "./fleetd/src/shared/lead_once.ts",

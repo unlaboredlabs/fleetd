@@ -1,8 +1,10 @@
+import { runUrl } from "../../shared/git_host.ts";
 import type { ProjectRef } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import type { TrainArea } from "./index.ts";
 import { type CheckRun, workflowRun } from "./checks.ts";
 import type { OpenPull } from "./github.ts";
+import { hostApi } from "./host_api.ts";
 import { fixesRed, ON_ITS_WAY, readFixes } from "./red_fix.ts";
 import { isRed, oneLine, short } from "./rules.ts";
 import { GITHUB_STALE_MS } from "./seams.ts";
@@ -98,16 +100,16 @@ export class MainRed {
       const names = previous?.get(check.id) ?? await fixNames(train, repo, check);
       cache.set(check.id, names);
       if (tasks.some((task) => names.some((part) => task.text.includes(part)))) continue;
-      pulls ??= await train.github.openPulls(repo);
+      pulls ??= await hostApi(train, repo).openPulls(repo);
       if (pulls.some((pull) => names.some((part) => `${pull.title}\n${pull.body}`.includes(part)))) continue;
       const since = row.since_ms;
       const key = JSON.stringify([repo, sha, name, since]);
       const text = `- ${repo}@${short(sha)}: \`${oneLine(name).slice(0, 120)}\` is still red on ${base}, no fix under way. ` +
-        `https://github.com/${repo}/actions/runs/${workflowRun(check)} — check for an existing fix and arrange one if still needed. If blocked, say why.`;
+        `${runUrl(repo, workflowRun(check)!)} — check for an existing fix and arrange one if still needed. If blocked, say why.`;
       notices.push({ repo, sha, name, since, key, text, names });
     }
     if (!notices.length || train.mainCi(repo) !== ci) return;
-    if (await train.github.defaultBranch(repo) !== base || await train.github.branchSha(repo, base) !== sha) return;
+    if (await hostApi(train, repo).defaultBranch(repo) !== base || await hostApi(train, repo).branchSha(repo, base) !== sha) return;
     this.confirmed.set(repo, notices);
     for (const notice of notices) {
       if (due.some((row) => row.check_name === notice.name && row.notified_request === null)) {

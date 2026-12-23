@@ -3,6 +3,7 @@ import { automations } from "../src/hub/automations/index.ts";
 import type { LaunchInput, LaunchOptions } from "../src/hub/executor/sessions.ts";
 import { watchers, type WatcherPorts } from "../src/hub/watchers/index.ts";
 import { PROJECT, testHub } from "./hub-helpers.ts";
+import { hostStub } from "./host-stub.ts";
 
 const START = Date.parse("2026-11-22T10:00:00Z");
 
@@ -36,10 +37,10 @@ async function launchWatcher(kind: "main_ci" | "other") {
     stop: async () => {},
     text: async () => undefined,
     cost: async () => undefined,
-    github: async (path) => {
+    host: () => hostStub(async (path) => {
       const key = Object.keys(evidence).find((prefix) => path.startsWith(prefix));
       return key === undefined ? { ok: false, status: 404, message: "Not Found" } : { ok: true, value: evidence[key] };
-    },
+    }),
   };
   watchers(hub).port = ports;
   const [automation] = automations(hub).create({

@@ -4,17 +4,21 @@ import { expect, test } from "bun:test";
 import { hubTaskPorts, taskHooks } from "../src/hub/tasks/ports.ts";
 import type { Task } from "../src/shared/contracts.ts";
 import { P, tasksKit, until } from "./tasks-kit.ts";
+import { hostStub } from "./host-stub.ts";
 
 type Pull = { number: number; state: string; merged_at?: string | null; draft?: boolean; head: { ref: string; repo: { full_name: string } } };
 
 function github(pulls: () => Pull[]) {
+  // The parts of a PR every list of GitHub's has and these tests don't look at.
+  const whole = (p: Pull) => ({ ...p, head: { ...p.head, sha: "a".repeat(40) }, base: { ref: "main" } });
   const get = async (path: string) => {
     const head = /[?&]head=acme:([^&]+)/.exec(path)?.[1];
-    if (head !== undefined) return { ok: true as const, value: pulls().filter((p) => p.head.ref === head) };
+    if (head !== undefined) return { ok: true as const, value: pulls().filter((p) => p.head.ref === head).map(whole) };
     if (path.includes("state=open")) return { ok: true as const, value: pulls().filter((p) => p.state === "open").sort((a, b) => b.number - a.number) };
     return { ok: false as const, status: 404, message: "Not Found" };
   };
-  return { get, pull: async () => ({ state: "open", head: { sha: "" } }), checkRuns: async () => [] };
+  const host = hostStub(get);
+  return Object.assign(host, { pull: async () => ({ state: "open", head: { sha: "" } }) as never, checkRuns: async () => [] });
 }
 
 const pull = (number: number, ref: string, state: "open" | "merged" | "closed", extra: Partial<Pull> = {}): Pull => ({

@@ -1,9 +1,20 @@
-// What the train asks of GitHub, through the `gh` CLI on the hub machine: PRs,
+// What the train and the rest of the hub ask of GitHub (host_api.ts `HostApi`), through the `gh` CLI on the hub machine: PRs,
 // rebasing a PR's branch, batch branches built by merges, patch ids, check runs on a head, the `fleetd/train` commit
 // status, the pinned squash merge, and recently merged PRs, to report merges outside it. The train runs no git of its
 // own but `git patch-id`.
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { cloneUrl, nameOf, ownerOf } from "../../shared/git_host.ts";
 import { GH_FLOOR } from "../doctor/checks.ts";
-import type { CiInfo } from "../../shared/contracts.ts";
+import type { CiInfo, ProjectInspect } from "../../shared/contracts.ts";
+import type { GhRepos, RepoFacts } from "../../shared/sessions.ts";
+import { ghRepoList } from "../../node/actions/clone.ts";
+import { canWrite as mayPush, isLogin, ISSUE_LABEL, type IssueSeen, type Labelling, readIssue } from "../issues/rules.ts";
+import { build, type GitHubAnswers, noAnswers } from "../projects/inspect.ts";
+import { createRequest, githubSaid, ownerOf as ownerOfNew, type RepoCreateCall } from "../projects/repo_create_rules.ts";
+import { peopleQuery, type PersonFinding, readPeople } from "../reviews/people_rules.ts";
+import type { Deployment } from "../watchers/rules.ts";
 import { type GhOut, type GhRunner, GhStartError } from "./gh.ts";
 import { type FreshLike, freshGithub, parseMs } from "./seams.ts";
 import type { MergeFile } from "./merge_rules.ts";
@@ -15,7 +26,9 @@ export { MERGED_PAGES, type MergedPull } from "../work/landing_rules.ts";
 export { BATCH_MARKER, batchHeads } from "./text.ts";
 import { type CheckRun, type CommitStatus, workflowRun } from "./checks.ts";
 import { Budget, limitNote, limitReset, limitText, noRulesOnPlan, rateLimited } from "./budget.ts";
-import { type UpToDate, upToDateFrom } from "./up_to_date.ts";
+import type { BranchState, ChangedFile, CommentId, Comparison, HostApi, RepoMade } from "./host_api.ts";
+import { historyQuery, type Version } from "./reverts.ts";
+import { type UpToDate, upToDateFrom, withoutUpToDate } from "./up_to_date.ts";
 
 export { type CheckRun, type CommitStatus, jobOf, workflowRun } from "./checks.ts";
 export { MERGED_LABEL, NEXT_LABEL, TRAIN_CONTEXT, TRAIN_MARK } from "./text.ts";
@@ -33,6 +46,8 @@ export class GhError extends Error {
     message: string,
     /** GitHub's rate limit is used up until then: unavailable, and nothing is wrong with what was asked. */
     readonly resetMs?: number,
+    /** What the host answered, when it did answer: its status and its own words. */
+    readonly answer?: { status: number; message: string },
   ) {
     super(message);
     this.name = "GhError";
@@ -65,7 +80,7 @@ export type Pull = {
   merge_commit_sha?: string | null;
   body?: string | null;
   head: PullHead;
-  base: { ref: string; repo?: { default_branch?: string } };
+  base: { ref: string; sha?: string; repo?: { default_branch?: string } };
   labels: Label[];
   /** A draft waits on the train until it is marked ready. */
   draft: boolean;
@@ -265,7 +280,7 @@ function repoOfPath(path: string): string | undefined {
 }
 
 /** The account whose budget a call spends: a `repos/<owner>/...` path's owner, or GraphQL's `owner` field. */
-function ownerOf(path: string, fields: [string, string][]): string {
+function budgetOwner(path: string, fields: [string, string][]): string {
   if (path.startsWith("repos/")) return path.slice(6).split(/[/?]/)[0] ?? "";
   return fields.find(([k]) => k === "owner")?.[1] ?? "";
 }
@@ -432,11 +447,13 @@ export type Sleep = (ms: number) => Promise<void>;
 /** `gh api`'s flag (gh 2.97.0 on) to print an answer holding terminal escape sequences. */
 export const ALLOW_ESCAPES = "--allow-escape-sequences";
 
+const ACCEPT = "Accept: application/vnd.github+json";
+
 export const CLASSIC_RULE =
   "query($owner: String!, $name: String!, $ref: String!) { repository(owner: $owner, name: $name) { ref(qualifiedName: $ref) { " +
   "branchProtectionRule { requiresApprovingReviews requiredApprovingReviewCount requiresCodeOwnerReviews dismissesStaleReviews requireLastPushApproval requiresStrictStatusChecks } } } }";
 
-export class TrainGitHub {
+export class TrainGitHub implements HostApi {
   /** What GitHub's answers say is left of each account's budget. */
   private readonly budget: Budget;
   /** Answers to GETs with their ETags, oldest first. */
@@ -482,12 +499,12 @@ export class TrainGitHub {
 
   /** When `repo`'s owner's used-up budgets (REST, and GraphQL's for a branch update) reset: the last of them. */
   limitedUntil(repo: string): number | undefined {
-    return this.budget.until(repo.split("/")[0] ?? "");
+    return this.budget.until(ownerOf(repo));
   }
 
   /** `ms`, or longer while GitHub's budget for `repo`'s owner (any, without one) is low or used up. */
   spread(ms: number, repo?: string): number {
-    return this.budget.spread(ms, repo?.split("/")[0]);
+    return this.budget.spread(ms, repo === undefined ? undefined : ownerOf(repo));
   }
 
   /** `gh api` with `accept` and `flags`: the answer's text, or `[status, message]` for a non-2xx answer. */
@@ -498,7 +515,7 @@ export class TrainGitHub {
     fields: [string, string][] = [],
     flags: string[] = [],
   ): Promise<{ ok: true; text: string } | { ok: false; status: number; message: string; body?: string }> {
-    const owner = ownerOf(path, fields);
+    const owner = budgetOwner(path, fields);
     const resource = path === "graphql" ? "graphql" : "core";
     const until = this.budget.until(owner, resource);
     // GitHub would refuse it: nothing is asked until the limit resets.
@@ -597,11 +614,11 @@ export class TrainGitHub {
 
   /** `gh api {path} failed: {message}`, unavailable when GitHub failed transiently. */
   private static failed(path: string, status: number, message: string): GhError {
-    return new GhError(transient(status, message) ? "unavailable" : "failed", `gh api ${path} failed: ${message}`);
+    return new GhError(transient(status, message) ? "unavailable" : "failed", `gh api ${path} failed: ${message}`, undefined, { status, message });
   }
 
   private async call(method: string, path: string, fields: [string, string][] = []): Promise<Reply> {
-    const r = await this.exchange(method, path, "Accept: application/vnd.github+json", fields);
+    const r = await this.exchange(method, path, ACCEPT, fields);
     if (!r.ok) return r;
     try {
       return { ok: true, value: JSON.parse(r.text === "" ? "null" : r.text) };
@@ -618,14 +635,14 @@ export class TrainGitHub {
     return v;
   }
 
-  /** A GET for callers outside the train: `{ ok: false, status, message }` for a non-2xx answer. */
+  /** A GET: `{ ok: false, status, message }` for a non-2xx answer. */
   async get(path: string): Promise<{ ok: true; value: unknown } | { ok: false; status: number; message: string }> {
     return this.call("GET", path);
   }
 
   /** A `method` (PUT, PATCH) of `path` with the JSON in `file` as its body; throws why GitHub refused it. */
-  async putJson(path: string, file: string, method = "PUT"): Promise<void> {
-    const r = await this.exchange(method, path, "Accept: application/vnd.github+json", [], ["--input", file]);
+  private async putJson(path: string, file: string, method = "PUT"): Promise<void> {
+    const r = await this.exchange(method, path, ACCEPT, [], ["--input", file]);
     if (!r.ok) throw TrainGitHub.failed(path, r.status, r.message);
   }
 
@@ -731,11 +748,10 @@ export class TrainGitHub {
   /** The log of Actions job `job`, as text, terminal escape sequences and all: never print it. */
   async jobLog(repo: string, job: number): Promise<string> {
     const path = `repos/${repo}/actions/jobs/${job}/logs`;
-    const accept = "Accept: application/vnd.github+json";
     // Every job log holds escape sequences (GitHub colours its step headers), and gh since 2.97.0 refuses to print a
     // response with any unless told to; a gh before it doesn't know the flag, and prints the log as it is.
-    let r = await this.exchange("GET", path, accept, [], [ALLOW_ESCAPES]);
-    if (!r.ok && r.message.startsWith(`unknown flag: ${ALLOW_ESCAPES}`)) r = await this.exchange("GET", path, accept);
+    let r = await this.exchange("GET", path, ACCEPT, [], [ALLOW_ESCAPES]);
+    if (!r.ok && r.message.startsWith(`unknown flag: ${ALLOW_ESCAPES}`)) r = await this.exchange("GET", path, ACCEPT);
     if (!r.ok) throw GhError.failed(`the log of job ${job}: ${r.message}`);
     return r.text;
   }
@@ -802,7 +818,7 @@ export class TrainGitHub {
   async updateBranch(repo: string, n: number, rebase = true): Promise<BranchUpdate> {
     const path = `repos/${repo}/pulls/${n}`;
     // gh asks GitHub's GraphQL API for it.
-    const owner = repo.split("/")[0] ?? "";
+    const owner = ownerOf(repo);
     const until = this.budget.until(owner, "graphql");
     if (until !== undefined) throw new GhError("unavailable", `rebasing ${repo}#${n}: ${limitText(until)}`, until);
     let out: GhOut;
@@ -960,7 +976,7 @@ export class TrainGitHub {
    * that landed on the default branch named it with a closing keyword ("fix #821"); undefined for a close by someone.
    */
   async closedBy(repo: string, n: number): Promise<string | undefined> {
-    const [owner, name] = repo.split("/") as [string, string];
+    const [owner, name] = [ownerOf(repo), nameOf(repo)];
     const query =
       `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { pullRequest(number: ${n}) { ` +
       "timelineItems(itemTypes: [CLOSED_EVENT], last: 1) { nodes { ... on ClosedEvent { closer { __typename " +
@@ -1024,7 +1040,7 @@ export class TrainGitHub {
 
   /** PRs whose head is `branch` of `repo`, in `state`, newest first. */
   pullsFor(repo: string, branch: string, state: string): Promise<Pull[]> {
-    const owner = repo.split("/")[0] ?? "";
+    const owner = ownerOf(repo);
     return this.json("GET", `repos/${repo}/pulls?head=${owner}:${branch}&state=${state}&per_page=10`, [], (v) =>
       Array.isArray(v) ? (v.map(readPull).filter(Boolean) as Pull[]) : undefined,
     );
@@ -1295,7 +1311,7 @@ export class TrainGitHub {
    * merge is then refused for that rule, whatever its approvals.
    */
   async reviewDecision(repo: string, n: number): Promise<string | undefined> {
-    const [owner, name] = repo.split("/") as [string, string];
+    const [owner, name] = [ownerOf(repo), nameOf(repo)];
     const query = `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { pullRequest(number: ${n}) { reviewDecision } } }`;
     const data = (await this.graphql(query, [["owner", owner], ["name", name]])) as { repository?: { pullRequest?: { reviewDecision?: unknown } | null } | null } | null;
     const pull = data?.repository?.pullRequest;
@@ -1356,7 +1372,7 @@ export class TrainGitHub {
       }
     };
     const classic = await soft("its branch protection", async () => {
-      const [owner, name] = repo.split("/") as [string, string];
+      const [owner, name] = [ownerOf(repo), nameOf(repo)];
       const data = (await this.graphql(CLASSIC_RULE, [["owner", owner], ["name", name], ["ref", `refs/heads/${branch}`]])) as any;
       return (data?.repository?.ref?.branchProtectionRule ?? null) as unknown;
     });
@@ -1364,4 +1380,389 @@ export class TrainGitHub {
     const admin = (settings as { permissions?: { admin?: unknown } } | undefined)?.permissions?.admin === true;
     return { ...ciFromAnswers(workflows, protection, rules), ...gatesFromAnswers(workflows, rules), rules: { ...rulesFromAnswers(rules, classic, settings), unread, upToDate: upToDateFrom(rules, classic), admin } };
   }
+
+  // ---- what other parts of the hub ask, each with the one call only it makes ----------------------------------------
+
+  /** `base`...`head`: the base's commit, when the merge base was committed, and the files `head` changes. */
+  async compare(repo: string, base: string, head: string): Promise<Comparison> {
+    const path = `repos/${repo}/compare/${base}...${head}`;
+    const c = await this.json<{ base_commit: { sha: string }; merge_base_commit?: { commit?: { committer?: { date?: string } } }; files?: ListedFile[] }>("GET", path, [], anObject);
+    const date = c.merge_base_commit?.commit?.committer?.date;
+    const mergeBaseAt = date ? seconds(date) : undefined;
+    if (mergeBaseAt === undefined) throw GhError.failed(`gh api ${path}: no merge base time`);
+    return { base: c.base_commit.sha, mergeBaseAt, files: (c.files ?? []).map(changedFile) };
+  }
+
+  /** The files commit `sha` changed, as GitHub lists them. */
+  async commitFiles(repo: string, sha: string): Promise<ChangedFile[]> {
+    const c = await this.json<{ files?: ListedFile[] }>("GET", `repos/${repo}/commits/${sha}`, [], anObject);
+    return (c.files ?? []).map(changedFile);
+  }
+
+  /** Each path's last changes on the commit `at`, newest first (reverts.ts `historyQuery`). */
+  async history(repo: string, at: string, paths: string[]): Promise<Version[][]> {
+    const { query, vars } = historyQuery(ownerOf(repo), nameOf(repo), at, paths);
+    const data = (await this.graphql(query, vars)) as any;
+    const commit = data?.repository?.object ?? {};
+    return paths.map((_, i) => {
+      const nodes = commit[`f${i}`]?.nodes;
+      return Array.isArray(nodes) ? nodes.map(version).filter((v): v is Version => v !== undefined) : [];
+    });
+  }
+
+  /** Turns off strict status checks on `base`, in the rulesets and the classic protection `u` names, and nothing else. */
+  async turnOffStrict(repo: string, base: string, u: UpToDate): Promise<void> {
+    const dir = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "fleetd-up-to-date-"));
+    try {
+      for (const id of u.rulesets) {
+        const path = `repos/${repo}/rulesets/${id}`;
+        const got = await this.get(path);
+        if (!got.ok) throw new Error(`gh api ${path} failed: ${got.message}`);
+        const file = join(dir, `ruleset-${id}.json`);
+        writeFileSync(file, JSON.stringify({ rules: withoutUpToDate((got.value as { rules?: unknown })?.rules) }));
+        await this.putJson(path, file);
+      }
+      if (u.classic) {
+        const file = join(dir, "classic.json");
+        writeFileSync(file, JSON.stringify({ strict: false }));
+        await this.putJson(`repos/${repo}/branches/${base}/protection/required_status_checks`, file, "PATCH");
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  /** GitHub's revert of merged PR `n`, as a PR of its own with `body`. */
+  async revertPull(repo: string, n: number, body: string): Promise<{ number: number; url: string }> {
+    const slash = repo.indexOf("/");
+    const vars: [string, string][] = [
+      ["owner", repo.slice(0, slash)],
+      ["name", repo.slice(slash + 1)],
+    ];
+    const found = (await this.graphql(`query($owner:String!,$name:String!){repository(owner:$owner,name:$name){pullRequest(number:${n}){id}}}`, vars)) as any;
+    const id = found?.repository?.pullRequest?.id;
+    if (typeof id !== "string") throw new Error(`no node id for #${n}`);
+    // GitHub titles it `Revert "<the PR's title>"`.
+    const made = (await this.graphql(
+      "mutation($id:ID!,$body:String!){revertPullRequest(input:{pullRequestId:$id,body:$body}){revertPullRequest{number url}}}",
+      [
+        ["id", id],
+        ["body", body],
+      ],
+    )) as any;
+    const pr = made?.revertPullRequest?.revertPullRequest;
+    if (typeof pr?.number !== "number" || typeof pr?.url !== "string") throw new Error("GitHub answered without the revert PR");
+    return { number: pr.number, url: pr.url };
+  }
+
+  /** People's findings that still stand on each of the PRs `numbers`, in one query (reviews/people_rules.ts). */
+  async people(repo: string, numbers: number[]): Promise<Map<number, PersonFinding[]>> {
+    const [owner, name] = [ownerOf(repo), nameOf(repo)];
+    const data = await this.graphql(peopleQuery(numbers), [
+      ["owner", owner ?? ""],
+      ["name", name ?? ""],
+    ]);
+    return readPeople(data, numbers);
+  }
+
+  /** Posts the review's comment on PR `n`: its id. */
+  async postReviewComment(repo: string, n: number, body: string): Promise<number> {
+    const made = await this.exchange("POST", `repos/${repo}/issues/${n}/comments`, ACCEPT, [["body", body]]);
+    if (!made.ok) throw new Error(`GitHub refused the review comment (HTTP ${made.status}): ${made.message}`);
+    const id = (JSON.parse(made.text) as { id?: unknown }).id;
+    if (typeof id !== "number") throw new Error("GitHub's answer to the review comment had no id");
+    return id;
+  }
+
+  /** Edits review comment `id`; false when someone deleted it. */
+  async editReviewComment(repo: string, id: CommentId, body: string): Promise<boolean> {
+    const edited = await this.exchange("PATCH", `repos/${repo}/issues/comments/${id}`, ACCEPT, [["body", body]]);
+    if (!edited.ok && edited.status !== 404) throw new Error(`GitHub refused to edit the review comment (HTTP ${edited.status}): ${edited.message}`);
+    return edited.ok;
+  }
+
+  /** A GET for a watcher: its answer, or an error with GitHub's status and words. */
+  private async seen(path: string): Promise<unknown> {
+    const got = await this.get(path);
+    if (!got.ok) throw new Error(`GitHub answered ${got.status} for ${path.split("?")[0]}: ${got.message}`);
+    return got.value;
+  }
+
+  /** `base`'s newest commit with its checks and statuses; the default branch without a `base`. */
+  async baseState(repo: string, base?: string): Promise<BranchState> {
+    const branch = base ?? str(((await this.seen(`repos/${repo}`)) as { default_branch?: unknown }).default_branch) ?? "main";
+    const commit = (await this.seen(`repos/${repo}/commits/${encodeURIComponent(branch)}`)) as {
+      sha?: unknown;
+      commit?: { message?: unknown; committer?: { date?: unknown } };
+    };
+    const sha = str(commit.sha);
+    if (sha === undefined) return { branch, checks: [], statuses: [] };
+    const [runs, status] = (await Promise.all([
+      this.seen(`repos/${repo}/commits/${sha}/check-runs?per_page=100`),
+      this.seen(`repos/${repo}/commits/${sha}/status`),
+    ])) as [
+      { check_runs?: CheckRun[] },
+      { statuses?: { context: string; state: string; target_url?: string | null }[] },
+    ];
+    const checks = latest(Array.isArray(runs.check_runs) ? runs.check_runs : []).map((c) => ({
+      name: c.name,
+      status: c.status,
+      conclusion: c.conclusion,
+      startedAt: c.started_at,
+      completedAt: c.completed_at,
+      url: c.html_url,
+    }));
+    const statuses = (Array.isArray(status.statuses) ? status.statuses : []).map((s) => ({ context: s.context, state: s.state, url: s.target_url }));
+    const at = str(commit.commit?.committer?.date);
+    const said = str(commit.commit?.message)?.split("\n")[0];
+    return { branch, head: { sha, ...(at ? { at } : {}), ...(said ? { message: said } : {}) }, checks, statuses };
+  }
+
+  /** Whether the repo has any GitHub deployment. */
+  async hasDeployments(repo: string): Promise<boolean> {
+    const list = await this.seen(`repos/${repo}/deployments?per_page=1`);
+    return Array.isArray(list) && list.length > 0;
+  }
+
+  /** The newest deployment in each environment, at most 8 of them, each with its latest status. */
+  async deployments(repo: string): Promise<Deployment[]> {
+    const list = (await this.seen(`repos/${repo}/deployments?per_page=50`)) as { id: number; environment: string; ref?: string; sha?: string; created_at?: string }[];
+    const newest = new Map<string, Deployment>();
+    for (const d of Array.isArray(list) ? list : []) {
+      if (newest.has(d.environment) || newest.size >= 8) continue;
+      newest.set(d.environment, { id: d.id, environment: d.environment, ...(d.ref ? { ref: d.ref } : {}), ...(d.sha ? { sha: d.sha } : {}), ...(d.created_at ? { createdAt: d.created_at } : {}) });
+    }
+    await Promise.all(
+      [...newest.values()].map(async (d) => {
+        const statuses = (await this.seen(`repos/${repo}/deployments/${d.id}/statuses?per_page=1`)) as {
+          state?: string;
+          created_at?: string;
+          description?: string;
+          log_url?: string;
+          environment_url?: string;
+        }[];
+        const s = Array.isArray(statuses) ? statuses[0] : undefined;
+        if (!s) return;
+        if (s.state) d.state = s.state;
+        if (s.created_at) d.stateAt = s.created_at;
+        if (s.description) d.description = s.description;
+        const url = s.log_url || s.environment_url;
+        if (url) d.url = url;
+      }),
+    );
+    return [...newest.values()];
+  }
+
+  /**
+   * GitHub's view of `repo` before it is added (projects/inspect.ts): what can't be read is named in it, gh missing or
+   * signed out included. `no_access` when gh is signed in but can't see the repo.
+   */
+  async inspectRepo(repo: string, local: RepoFacts | undefined): Promise<ProjectInspect | { kind: "no_access" }> {
+    const answers: GitHubAnswers = noAnswers();
+    const notes: string[] = [];
+    let ghOk = true;
+    try {
+      const got = await this.get(`repos/${repo}`);
+      if (got.ok) answers.repo = got.value;
+      else if (got.status === 404) return { kind: "no_access" };
+      else answers.unread.push(`${repo} (HTTP ${got.status}: ${got.message})`);
+    } catch (e) {
+      if (!(e instanceof GhError)) throw e;
+      if (e.kind === "failed" || e.kind === "unavailable") answers.unread.push(`${repo} (${e.message})`);
+      else {
+        ghOk = false;
+        notes.push(e.message);
+      }
+    }
+    if (answers.repo !== undefined) {
+      const v = answers.repo as { default_branch?: unknown } | null;
+      const branch = typeof v?.default_branch === "string" ? v.default_branch : "main";
+      const read = async (path: string): Promise<{ ok: true; value: unknown } | { ok: false; why: string }> => {
+        try {
+          const got = await this.get(path);
+          if (got.ok) return got;
+          // A private repo of a free account has no branch rules or rulesets, as the merge train reads its 403 too.
+          if (noRulesOnPlan(got.status, got.message) && path.includes("/rules")) return { ok: true, value: [] };
+          return { ok: false, why: `HTTP ${got.status}: ${got.message}` };
+        } catch (e) {
+          if (!(e instanceof GhError)) throw e;
+          return { ok: false, why: e.message };
+        }
+      };
+      const [b, rules, sets, wf] = await Promise.all([
+        read(`repos/${repo}/branches/${branch}`),
+        read(`repos/${repo}/rules/branches/${branch}`),
+        read(`repos/${repo}/rulesets`),
+        read(`repos/${repo}/actions/workflows`),
+      ]);
+      const take = (what: string, got: { ok: true; value: unknown } | { ok: false; why: string }) => {
+        if (got.ok) return got.value;
+        answers.unread.push(`${what} (${got.why})`);
+        return undefined;
+      };
+      answers.branch = take("branch protection", b);
+      answers.rules = take("branch rules", rules);
+      answers.workflows = take("workflows", wf);
+      // Without ruleset names the rules still apply; they show as "ruleset <id>".
+      if (sets.ok) answers.rulesets = sets.value;
+    }
+    return build(repo, answers, local, notes, ghOk);
+  }
+
+  /** The login gh is signed in as, or why GitHub didn't say. */
+  async login(): Promise<{ login: string } | { why?: string }> {
+    const me = await this.get("user");
+    if (!me.ok) return { why: me.message };
+    const login = (me.value as { login?: unknown } | null)?.login;
+    return typeof login === "string" ? { login } : {};
+  }
+
+  /** Whether GitHub shows gh's login a repo of that name; a refusal counts as none, for the create to say why. */
+  async repoExists(repo: string): Promise<boolean> {
+    return (await this.get(`repos/${repo}`)).ok;
+  }
+
+  /** Makes `want` on GitHub, with a README as its first commit; `login`, the account gh is signed in as. */
+  async createRepo(want: RepoCreateCall, login: string): Promise<RepoMade> {
+    const { path, body } = createRequest(want, login);
+    const full = `${ownerOfNew(want, login)}/${want.name}`;
+    const fields: [string, string][] = [["name", body.name], ...(body.description !== undefined ? [["description", body.description] as [string, string]] : [])];
+    const out = await this.exchange("POST", path, ACCEPT, fields, ["-F", `private=${body.private}`, "-F", "auto_init=true"]);
+    if (!out.ok) {
+      let said = out.message.trim().replace(/\.$/u, "");
+      try {
+        said = githubSaid(JSON.parse(out.body ?? "")) || said;
+      } catch {}
+      return { kind: "refused", status: out.status, said };
+    }
+    let made = full;
+    let url = cloneUrl(full);
+    try {
+      const got = JSON.parse(out.text) as { full_name?: unknown; html_url?: unknown };
+      if (typeof got.full_name === "string") made = got.full_name;
+      if (typeof got.html_url === "string") url = got.html_url;
+    } catch {}
+    return { kind: "created", repo: made, url };
+  }
+
+  /** `gh repo list` with gh's own login on this machine: its repos, then each of its orgs'. */
+  repoList(): Promise<GhRepos> {
+    return ghRepoList();
+  }
+
+  // Issues as orders are GitHub's alone: these are `GitHubIssueReads`, on no host's interface.
+
+  /** The repo's open issues labelled `fleetd`, newest update first: one page of 100. */
+  async labelledIssues(repo: string): Promise<IssueSeen[]> {
+    const path = `repos/${repo}/issues?labels=${ISSUE_LABEL}&state=open&sort=updated&direction=desc&per_page=100`;
+    const r = await this.exchange("GET", path, ACCEPT);
+    if (!r.ok) throw issueFailed(path, r);
+    const list = parsed(r.text);
+    return Array.isArray(list) ? list.flatMap((v) => readIssue(repo, v) ?? []) : [];
+  }
+
+  /** One issue, with who closed it; undefined when GitHub has none (deleted, or a PR). */
+  async issue(repo: string, n: number): Promise<{ issue: IssueSeen; closedBy?: string } | undefined> {
+    const path = `repos/${repo}/issues/${n}`;
+    const r = await this.exchange("GET", path, ACCEPT);
+    if (!r.ok && (r.status === 404 || r.status === 410)) return undefined;
+    if (!r.ok) throw issueFailed(path, r);
+    const v = parsed(r.text) as { closed_by?: { login?: unknown } | null } | undefined;
+    const issue = readIssue(repo, v);
+    if (!issue) return undefined;
+    const by = v?.closed_by?.login;
+    return typeof by === "string" ? { issue, closedBy: by } : { issue };
+  }
+
+  /** The last times issue `n` was labelled `fleetd`, oldest first. */
+  async labellings(repo: string, n: number): Promise<Labelling[]> {
+    const [owner, name] = [ownerOf(repo), nameOf(repo)];
+    // The number is the hub's own integer; owner and name go as variables, which also pick the App's token.
+    const query =
+      `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { issue(number: ${Math.trunc(n)}) { ` +
+      `timelineItems(itemTypes: [LABELED_EVENT], last: ${LABELLINGS}) { nodes { ... on LabeledEvent { id createdAt ` +
+      "label { name } actor { login __typename } } } } } } }";
+    const data = (await this.graphql(query, [
+      ["owner", owner ?? ""],
+      ["name", name ?? ""],
+    ])) as { repository?: { issue?: { timelineItems?: { nodes?: unknown[] } } | null } | null } | null;
+    const nodes = data?.repository?.issue?.timelineItems?.nodes ?? [];
+    const out: Labelling[] = [];
+    for (const node of nodes) {
+      const e = node as { id?: unknown; createdAt?: unknown; label?: { name?: unknown }; actor?: { login?: unknown; __typename?: unknown } | null };
+      if (typeof e.id !== "string" || typeof e.createdAt !== "string") continue;
+      if (typeof e.label?.name !== "string" || e.label.name.toLowerCase() !== ISSUE_LABEL) continue;
+      const login = typeof e.actor?.login === "string" ? e.actor.login : "";
+      out.push({ id: e.id, at: e.createdAt, actor: login || "someone", actorIsBot: e.actor?.__typename !== "User" });
+    }
+    return out;
+  }
+
+  /** Whether `login` may push to the repo. */
+  async canWrite(repo: string, login: string): Promise<boolean> {
+    if (!isLogin(login)) return false;
+    const r = await this.get(`repos/${repo}/collaborators/${login}/permission`);
+    // Not a collaborator at all: GitHub answers 404.
+    if (!r.ok && r.status === 404) return false;
+    if (!r.ok) throw issueFailed("the labeller's permission", r);
+    return mayPush(r.value as { permission?: unknown; role_name?: unknown });
+  }
+
+  /** Comments on issue or PR `n`. */
+  async commentOnIssue(repo: string, n: number, body: string): Promise<void> {
+    const path = `repos/${repo}/issues/${n}/comments`;
+    const r = await this.exchange("POST", path, ACCEPT, [["body", body]]);
+    if (!r.ok) throw issueFailed(path, r);
+  }
+
+  /** Sets PR `n`'s description, for the issue's `Fixes` line. */
+  async setPullBody(repo: string, n: number, body: string): Promise<void> {
+    const path = `repos/${repo}/pulls/${n}`;
+    const r = await this.exchange("PATCH", path, ACCEPT, [["body", body]]);
+    if (!r.ok) throw issueFailed(path, r);
+  }
+}
+
+/** What the issues area asks of the train's reader: issues are GitHub's alone, so no host's interface has them. */
+export type GitHubIssueReads = Pick<TrainGitHub, "labelledIssues" | "issue" | "labellings" | "canWrite" | "commentOnIssue" | "setPullBody" | "pull">;
+
+/** The last labellings of an issue that GraphQL reads, newest last; far more than an issue is ever labelled again. */
+const LABELLINGS = 20;
+
+const issueFailed = (path: string, r: { status: number; message: string }) => new Error(`gh api ${path}: ${r.status} ${r.message}`);
+
+function parsed(text: string): unknown {
+  try {
+    return JSON.parse(text === "" ? "null" : text);
+  } catch {
+    return undefined;
+  }
+}
+
+type ListedFile = { filename: string; previous_filename?: string | null; sha?: string | null; status: string };
+
+const anObject = (v: unknown) => (v !== null && typeof v === "object" ? (v as any) : undefined);
+
+const str = (v: unknown) => (typeof v === "string" ? v : undefined);
+
+const seconds = (iso: string) => {
+  const ms = Date.parse(iso);
+  return Number.isNaN(ms) ? undefined : Math.floor(ms / 1000);
+};
+
+const changedFile = (f: ListedFile): ChangedFile => ({
+  path: f.filename,
+  ...(f.previous_filename ? { previous: f.previous_filename } : {}),
+  ...(f.sha ? { blob: f.sha.toLowerCase() } : {}),
+  status: f.status,
+});
+
+/** One change of a file, from its node in `historyQuery`'s answer. */
+function version(node: any): Version | undefined {
+  if (typeof node?.oid !== "string" || typeof node.committedDate !== "string") return undefined;
+  const at = seconds(node.committedDate);
+  if (at === undefined) return undefined;
+  const v: Version = { commit: node.oid.toLowerCase(), subject: typeof node.messageHeadline === "string" ? node.messageHeadline : "", at };
+  if (typeof node.file?.oid === "string") v.blob = node.file.oid.toLowerCase();
+  return v;
 }

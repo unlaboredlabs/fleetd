@@ -6,6 +6,7 @@
 // A variable is set on the project's node first, which keeps the value; only then does the hub record it. The hub's
 // row holds a plain variable's value and a secret's fingerprint: a secret reaches the hub sealed to the node's box
 // key, is relayed in the same call and is never stored, logged or returned.
+import { githubRepoOfKey, repoKeyOf } from "../../shared/git_host.ts";
 import { signinsEpoch, signinsKept as savedSignins } from "../browser/signins.ts";
 import type { Database } from "bun:sqlite";
 import type {
@@ -477,7 +478,7 @@ export function sharers(hub: Hub, r: ProjectRef): ProjectRef[] {
 
 /** The project's repos on GitHub, as their keys (`github.com/acme/shop`), lowercased. */
 const githubKeys = (hub: Hub, r: ProjectRef): string[] => [
-  ...new Set(repos.of(hub.db.conn, r).flatMap((x) => (x.repoKey?.toLowerCase().startsWith("github.com/") ? [x.repoKey.toLowerCase()] : []))),
+  ...new Set(repos.of(hub.db.conn, r).flatMap((x) => (x.repoKey && githubRepoOfKey(x.repoKey.toLowerCase()) ? [x.repoKey.toLowerCase()] : []))),
 ];
 
 /**
@@ -502,7 +503,7 @@ function mergeShared(hub: Hub, r: ProjectRef): MergeShared | undefined {
   // The repo they share, and the train it has: its mode is the one their PRs go by.
   const db = hub.db.conn;
   const key = githubKeys(hub, r).find((k) => repos.withKey(db, k).some((p) => others.some((o) => o.machineId === p.machineId && o.projectId === p.projectId)));
-  const repo = key?.slice("github.com/".length);
+  const repo = githubRepoOfKey(key);
   // No train yet: the bots that had the repo first, whose modes a pick keeps as one.
   const first = others[0] as ProjectRef;
   const mode = mergeModeOf(db, repo === undefined ? first : trainArea(hub).train.trainProject(repo, first));
@@ -532,7 +533,7 @@ function upToDateRules(hub: Hub, r: ProjectRef): UpToDateRule[] {
 
 /** The branch `repo`'s work lands on, as the project's repo row records it; undefined until fleetd knows it. */
 const baseOf = (hub: Hub, r: ProjectRef, repo: string): string | undefined =>
-  repos.of(hub.db.conn, r).find((x) => x.repoKey?.toLowerCase() === `github.com/${repo}`.toLowerCase())?.base;
+  repos.of(hub.db.conn, r).find((x) => x.repoKey?.toLowerCase() === repoKeyOf(repo).toLowerCase())?.base;
 
 /** Turns off up-to-date branches on one of the project's repos, an admin's alone; nothing else of its rules. */
 async function upToDateOff(hub: Hub, caller: Caller, r: ProjectRef, repo: string): Promise<void> {

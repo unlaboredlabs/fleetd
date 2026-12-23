@@ -3,6 +3,7 @@
 // GitHub's view of a repository through the hub's gh, the machine a clone goes to, and project_discover. The node does
 // the filesystem and git work on its machine; gh runs on the hub machine, and `gh repo list` falls back to the target
 // worker when the hub has no gh login.
+import { cloneUrl, HOSTS, nameOf, parseRepo } from "../../shared/git_host.ts";
 import type {
   CloneTarget,
   GitHubCandidate,
@@ -20,7 +21,6 @@ import { ToolError } from "../../shared/errors.ts";
 import { CAP_REPOS } from "../../shared/node_link.ts";
 import type { GhRepo, GhRepos, RepoFacts, ScannedRepo, SessionCall } from "../../shared/sessions.ts";
 import { jsPrefix } from "../../shared/text.ts";
-import { ghRepoList } from "../../node/actions/clone.ts";
 import type { Hub } from "../api/hub.ts";
 import { unknownMachine } from "../api/refusals.ts";
 import type { Caller } from "../api/registry.ts";
@@ -34,8 +34,7 @@ import { rolesOn } from "../machine_roles/places.ts";
 import { beingDeleted } from "../project_lead/erase.ts";
 import { store } from "../store/hub_store.ts";
 import { systemGh } from "../train/gh.ts";
-import { noRulesOnPlan } from "../train/budget.ts";
-import { GhError, TrainGitHub } from "../train/github.ts";
+import { type HostApi, hostApi, hostReaders } from "../train/host_api.ts";
 import {
   bestWorker as best,
   build,
@@ -64,14 +63,13 @@ export const CLONE_TIMEOUT_MS = 60 * 60_000;
  * Where gh runs for adding a project: on the hub machine. An inspection is not a train read, so it feeds no status
  * source. Tests set their own before the first call.
  */
-export type AddingGh = { github: () => TrainGitHub; repoList: () => Promise<GhRepos> };
+export type AddingGh = { github: () => HostApi };
 
 const noFresh = { expect() {}, forget() {}, touch() {}, fail() {} };
 
 export const addingGh = (hub: Hub) =>
   hub.area<AddingGh>("project_adding_gh", () => ({
-    github: () => new TrainGitHub(systemGh, noFresh, Date.now, Bun.sleep),
-    repoList: ghRepoList,
+    github: () => hostReaders(systemGh, noFresh, Date.now, Bun.sleep).github,
   }));
 
 
@@ -144,7 +142,8 @@ export async function ghRepoListOn(hub: Hub, m: MachineId): Promise<GhRepos> {
  * private repo with, so no machine needs a `gh auth login` for it. Undefined where the App doesn't reach the repo
  * (the machine's own login clones it, as before) or the machine can't take a secret. */
 export async function cloneToken(hub: Hub, m: MachineId, url: string): Promise<string | undefined> {
-  const repo = /^https:\/\/github\.com\/([A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}?)(?:\.git)?\/?$/i.exec(url)?.[1];
+  if (!url.startsWith(`https://${HOSTS.github.key}/`)) return undefined;
+  const repo = parseRepo(url);
   if (repo === undefined) return undefined;
   try {
     const token = await githubApps(hub).tokenFor(repo, [repo]);
@@ -259,7 +258,7 @@ export function repoOf(text: string): GitHubRepo {
     throw new ToolError(
       "invalid",
       `${text} is not a GitHub repository`,
-      "Give https://github.com/owner/repo, git@github.com:owner/repo.git or owner/repo",
+      `Give ${cloneUrl("owner/repo")}, git@${HOSTS.github.key}:owner/repo.git or owner/repo`,
     );
   }
   return repo;
@@ -271,64 +270,15 @@ const remoteRepo = (facts: RepoFacts) => (facts.remote !== undefined ? githubRep
 
 /** GitHub's view of `repo` through the hub's gh. Throws only when gh is logged in but cannot see the repository. */
 export async function readGithub(hub: Hub, repo: GitHubRepo, local: RepoFacts | undefined): Promise<ProjectInspect> {
-  const gh = addingGh(hub).github();
-  const r = repo;
-  const answers: GitHubAnswers = noAnswers();
-  const notes: string[] = [];
-  let ghOk = true;
-  try {
-    const got = await gh.get(`repos/${r}`);
-    if (got.ok) answers.repo = got.value;
-    else if (got.status === 404) {
-      throw problemError(
-        problem(
-          "gh_no_access",
-          `gh on the workspace's machine can't see ${r}: it is private to another account, renamed, or misspelled`,
-          `Check the name; or run \`gh auth login\` on the workspace's machine with an account that can read ${r}`,
-        ),
-      );
-    } else answers.unread.push(`${r} (HTTP ${got.status}: ${got.message})`);
-  } catch (e) {
-    if (!(e instanceof GhError)) throw e;
-    if (e.kind === "failed" || e.kind === "unavailable") answers.unread.push(`${r} (${e.message})`);
-    else {
-      ghOk = false;
-      notes.push(e.message);
-    }
-  }
-  if (answers.repo !== undefined) {
-    const v = answers.repo as { default_branch?: unknown } | null;
-    const branch = typeof v?.default_branch === "string" ? v.default_branch : "main";
-    const read = async (path: string): Promise<{ ok: true; value: unknown } | { ok: false; why: string }> => {
-      try {
-        const got = await gh.get(path);
-        if (got.ok) return got;
-        // A private repo of a free account has no branch rules or rulesets, as the merge train reads its 403 too.
-        if (noRulesOnPlan(got.status, got.message) && path.includes("/rules")) return { ok: true, value: [] };
-        return { ok: false, why: `HTTP ${got.status}: ${got.message}` };
-      } catch (e) {
-        if (!(e instanceof GhError)) throw e;
-        return { ok: false, why: e.message };
-      }
-    };
-    const [b, rules, sets, wf] = await Promise.all([
-      read(`repos/${r}/branches/${branch}`),
-      read(`repos/${r}/rules/branches/${branch}`),
-      read(`repos/${r}/rulesets`),
-      read(`repos/${r}/actions/workflows`),
-    ]);
-    const take = (what: string, got: { ok: true; value: unknown } | { ok: false; why: string }) => {
-      if (got.ok) return got.value;
-      answers.unread.push(`${what} (${got.why})`);
-      return undefined;
-    };
-    answers.branch = take("branch protection", b);
-    answers.rules = take("branch rules", rules);
-    answers.workflows = take("workflows", wf);
-    // Without ruleset names the rules still apply; they show as "ruleset <id>".
-    if (sets.ok) answers.rulesets = sets.value;
-  }
-  return build(repo, answers, local, notes, ghOk);
+  const seen = await hostApi({ github: addingGh(hub).github() }, repo).inspectRepo(repo, local);
+  if (!("kind" in seen)) return seen;
+  throw problemError(
+    problem(
+      "gh_no_access",
+      `gh on the workspace's machine can't see ${repo}: it is private to another account, renamed, or misspelled`,
+      `Check the name; or run \`gh auth login\` on the workspace's machine with an account that can read ${repo}`,
+    ),
+  );
 }
 
 /** A checkout's inspect: GitHub's view when its remote is on GitHub, else what the checkout itself shows; a plain folder's says so. */
@@ -360,7 +310,7 @@ export async function cloneTarget(hub: Hub, m: MachineId, repo: GitHubRepo, dest
   if (dest !== undefined) path = dest.endsWith("/") ? dest.slice(0, -1) : dest;
   else {
     const root = (await repoScan(hub, m).catch(nodeError(m))).cloneRoot;
-    const name = repo.split("/").pop() ?? repo;
+    const name = nameOf(repo);
     path = `${root.replace(/\/+$/, "")}/${name}`;
   }
   const facts = await repoInspect(hub, m, path).catch(nodeError(m));
@@ -469,7 +419,7 @@ const checkoutsOf = (scans: MachineRepos[], repo: string) =>
 
 /** `gh repo list` on the hub, else on `fallback`'s node. */
 async function ghOnly(hub: Hub, fallback: MachineId | undefined, scans: MachineRepos[]): Promise<GitHubRepos> {
-  let listed = await addingGh(hub).repoList();
+  let listed = await addingGh(hub).github().repoList();
   let ghOn: string | undefined = "hub";
   if (listed.problem !== undefined && fallback !== undefined && repoNode(hub, fallback) === undefined) {
     try {

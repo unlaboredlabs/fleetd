@@ -6,6 +6,7 @@ import type { Change } from "../../shared/contracts.ts";
 import { HELD, ownCiRed, PEOPLE, reviewed, tellOwnRed } from "./batch.ts";
 import { prNote } from "./events.ts";
 import type { Pull } from "./github.ts";
+import { hostApi, supported } from "./host_api.ts";
 import { APPROVAL } from "./notes.ts";
 import { WAIT_PERSON } from "./records.ts";
 import { short } from "./rules.ts";
@@ -17,6 +18,8 @@ export { APPROVAL } from "./notes.ts";
 const HELD_UPDATE_EVERY_MS = 60 * 60_000;
 
 const unapproved = (decision: string | undefined) => decision === "REVIEW_REQUIRED" || decision === "CHANGES_REQUESTED";
+/** Its host can't say whether the PR has the approval its base requires (host_api.ts): the PR waits, never passes. */
+const CANT_SAY = "UNSUPPORTED";
 const baseKey = (repo: string, base: string) => `${repo}\u0000${base}`;
 
 /**
@@ -28,9 +31,10 @@ async function decision(t: Train, change: Change, base: string, fresh = false): 
   const now = t.nowMs();
   const cached = t.decisions.get(change.changeId);
   if (!fresh && cached && cached[1] === change.headSha && now - cached[0] < t.options.readyEveryMs) return cached[2];
-  const d = await t.github.reviewDecision(change.repo, change.prNumber);
+  const said = await hostApi(t, change.repo).reviewDecision(change.repo, change.prNumber);
+  const d = typeof said === "object" ? CANT_SAY : said;
   t.decisions.set(change.changeId, [now, change.headSha, d]);
-  if (d !== undefined) t.approvalBases.add(baseKey(change.repo, base));
+  if (d !== undefined && d !== CANT_SAY) t.approvalBases.add(baseKey(change.repo, base));
   return d;
 }
 
@@ -47,7 +51,8 @@ export async function awaitsApproval(t: Train, change: Change, base: string): Pr
   // One that waits for it already is asked about whatever the rules read: a restart forgets a base a refusal taught.
   if (!(await t.rules(change.repo, base)).approval && change.lastError !== APPROVAL) return false;
   try {
-    return unapproved(await decision(t, change, base));
+    const d = await decision(t, change, base);
+    return d === CANT_SAY || unapproved(d);
   } catch (error) {
     unread(t, change, error);
     return false;
@@ -112,13 +117,13 @@ async function keepCurrent(t: Train, change: Change, pull: Pull): Promise<boolea
   try {
     const rules = await t.rules(repo, base);
     if (rules.unread.length > 0) return false;
-    const baseSha = await t.github.branchSha(repo, base);
-    const range = await t.github.range(repo, baseSha, change.headSha);
+    const baseSha = await hostApi(t, repo).branchSha(repo, base);
+    const range = await hostApi(t, repo).range(repo, baseSha, change.headSha);
     if (!range || range.base === baseSha) return false;
     const fragile = rules.approval && rules.dismissStale;
     if (fragile && !unapproved(await decision(t, change, base))) return false;
     t.heldUpdates.set(change.changeId, now);
-    const update = await t.github.updateBranch(repo, change.prNumber, !fragile);
+    const update = supported(await hostApi(t, repo).updateBranch(repo, change.prNumber, !fragile), "bring a PR's branch up to date");
     if (update === "rebased") console.info(`train: ${change.changeId}, which a person merges, brought up to date with ${base}`);
     return update === "rebased";
   } catch (error) {

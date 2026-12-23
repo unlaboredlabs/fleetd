@@ -2,6 +2,7 @@
 // (metrics_get); this lays them out: route and source names in their fixed order, the tiles' values and deltas, the
 // days folded into columns, stacks with their surface gaps, the train's stages, and
 // the merge list's sort and copy.
+import { HOSTS } from "../../../shared/gitHost.ts";
 import type {
   HumanSource,
   KnownMergeRoute,
@@ -366,7 +367,7 @@ export const stages = (m: MetricsMerge) => {
 export const repoName = (repo: string): string => {
   const at = repo.indexOf("/");
   const [host, path] = at === -1 ? ["", repo] : [repo.slice(0, at), repo.slice(at + 1)];
-  return host === "github.com" || host === "" ? path : `${path} on ${host}`;
+  return host === HOSTS.github.key || host === "" ? path : `${path} on ${host}`;
 };
 
 /** "acme/web#249", or "pushed to main" for a commit with no PR. */

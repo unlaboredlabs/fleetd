@@ -1,4 +1,5 @@
 // pr_list, pr_get, pr_files and pr_diff. All read-only.
+import { commitUrl, prUrl as buildPrUrl } from "../../shared/git_host.ts";
 import type { Change, PrPriorityOutput, PrReviewEntry, PrRow, ProjectRef } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { redact } from "../../shared/redact.ts";
@@ -200,7 +201,7 @@ async function prGet(hub: Hub, caller: Caller, input: Record<string, unknown>) {
     throw new ToolError("not_found", `${repo}#${number}: ${read.error ?? "GitHub has no such PR."}`, "pr_list shows the bot's PRs.");
   }
   const change = join.changeFor(detail?.pull, changes);
-  const prUrl = change?.prUrl ?? `https://github.com/${repo}/pull/${number}`;
+  const prUrl = change?.prUrl ?? buildPrUrl(repo, number);
   const rawVerdicts = verdicts(hub, prUrl);
   // Load only the tasks referenced by this PR's changes and verdicts; fall back to projectTasks only when
   // no Change exists and GitHub gave a branch name to match a pre-queue writer task.
@@ -247,7 +248,7 @@ async function prGet(hub: Hub, caller: Caller, input: Record<string, unknown>) {
     files: `${pr.url}/files`,
     checks: `${pr.url}/checks`,
     pr: pr.url,
-    ...(mergeSha ? { mergeCommit: `https://github.com/${repo}/commit/${mergeSha}` } : {}),
+    ...(mergeSha ? { mergeCommit: commitUrl(repo, mergeSha) } : {}),
   };
   return {
     pr,

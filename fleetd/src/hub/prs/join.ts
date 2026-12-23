@@ -1,5 +1,6 @@
 // The pure part of the PR views: GitHub's answers and the hub's records joined
 // into rows, checks and reviews rolled up, and a file's patch split into numbered lines.
+import { prUrl } from "../../shared/git_host.ts";
 import type {
   AgentRole,
   Change,
@@ -267,7 +268,7 @@ export function row(repo: string, pull: GhPull | undefined, change: Change | und
   if (change?.state === "merged" && pull?.headRefOid && change.headSha !== pull.headRefOid) change = undefined;
   const number = pull?.number ?? change?.prNumber;
   if (number === undefined || number < 1) return undefined;
-  const url = change?.prUrl ?? `https://github.com/${repo}/pull/${number}`;
+  const url = change?.prUrl ?? prUrl(repo, number);
   let task = change?.taskId !== undefined ? ctx.tasksById.get(change.taskId) : undefined;
   if (!task) {
     const branch = pull?.headRefName ?? change?.branch;

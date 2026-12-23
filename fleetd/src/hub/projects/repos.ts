@@ -5,6 +5,7 @@
 // folder that is another bot's is never taken (W845): its repo is cloned as a separate copy beside it. A project held
 // as another's repo before then stays archived read-only (`holder`): its lead refused every start, wake and spawn. Its
 // tasks end when the repo is removed (the leads area's removals); nothing on disk is deleted.
+import { githubRepoOfKey, repoKeyOf } from "../../shared/git_host.ts";
 import { resumeIntro, trackRepoAdd } from "./intro.ts";
 import type {
   CloneTarget,
@@ -149,7 +150,7 @@ const failedAdds = (hub: Hub) => hub.area("repo_add_failed", () => new Map<strin
 const failKey = (r: ProjectRef, repo: GitHubRepo) => `${r.machineId}/${r.projectId}/${repo.toLowerCase()}`;
 
 const githubOf = (repoKey: string | undefined): GitHubRepo | undefined =>
-  repoKey?.toLowerCase().startsWith("github.com/") ? (repoKey.slice("github.com/".length) as GitHubRepo) : undefined;
+  githubRepoOfKey(repoKey);
 
 /** Clears any kept failure for `repoKey` in `r` (called when a lead's repo_add succeeds). */
 export function clearFailedRepo(hub: Hub, r: ProjectRef, repoKey: string | undefined): void {
@@ -288,7 +289,7 @@ const free = (hub: Hub, checkout: ProjectRef, takeBack: boolean) =>
 
 /** Refused when the bot already has the GitHub repo `repo`, before anything is cloned. */
 function alreadyHas(hub: Hub, r: ProjectRef, repo: GitHubRepo): void {
-  const had = repos.of(hub.db.conn, r).find((x) => x.repoKey?.toLowerCase() === `github.com/${repo}`.toLowerCase());
+  const had = repos.of(hub.db.conn, r).find((x) => x.repoKey?.toLowerCase() === repoKeyOf(repo).toLowerCase());
   if (had) throw new ToolError("invalid", `The bot already has ${repo}: its repo ${had.name}.`);
 }
 

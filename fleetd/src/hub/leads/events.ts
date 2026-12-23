@@ -1,5 +1,6 @@
 // The lines a lead's wake carries, one per event: every area that wakes a lead
 // renders its line here, so the words stay in one place.
+import { prLabel } from "../../shared/git_host.ts";
 import { oneLine } from "./text.ts";
 
 export type Ended = "done" | "failed" | "not_resumed" | "cancelled";
@@ -63,12 +64,7 @@ export type Event =
 
 const quote = (text: string) => `"${oneLine(text, 300)}"`;
 
-/** `PR #12` for a GitHub PR URL, else `PR <url>`. */
-export function prLabel(url: string): string {
-  const at = url.lastIndexOf("/pull/");
-  const n = at < 0 ? "" : url.slice(at + 6);
-  return /^[0-9]+$/.test(n) ? `PR #${n}` : `PR ${url}`;
-}
+export { prLabel };
 
 /** A quoted body under an event line, `  > …` per line. */
 export function body(text: string): string[] {

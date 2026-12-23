@@ -7,6 +7,7 @@
 // Both paths are here, the same three steps. A self-hosted workspace's (`self`) runs on its own machine, Claude is that
 // machine's login (or the workspace's API key), and its repos are the machine's checkouts and what gh lists there
 // (project_discover); a cloud team's are fleetd's App's, on fleetd's computers or one of its own.
+import { pathOf } from "../../../shared/gitHost.ts";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { MachineJoinOutput } from "../../../shared/contracts";
 import type { CloudRepo } from "../../../shared/cloud";
@@ -379,7 +380,7 @@ export function useStart(
     for (const m of discover.data?.machines ?? []) {
       for (const r of m.repos) {
         if (r.projectId !== undefined) continue;
-        const [owner, name] = r.repo !== undefined ? r.repo.split("/") : [r.path.split("/").slice(-2, -1)[0] ?? "", r.name];
+        const [owner, name] = r.repo !== undefined ? pathOf(r.repo).split("/") : [r.path.split("/").slice(-2, -1)[0] ?? "", r.name];
         const key = `${owner ?? ""}/${name ?? r.name}`;
         if (paths.has(key)) continue;
         paths.set(key, r.path);
@@ -388,7 +389,7 @@ export function useStart(
     }
     for (const g of discover.data?.github.repos ?? []) {
       if (paths.has(g.repo) || list.some((r) => `${r.owner}/${r.name}` === g.repo)) continue;
-      const [owner = "", name = g.repo] = g.repo.split("/");
+      const [owner = "", name = g.repo] = pathOf(g.repo).split("/");
       list.push({ owner, name, pushed: g.pushedAt === undefined ? "" : pushedWords(g.pushedAt, now) });
     }
     return { paths, list };

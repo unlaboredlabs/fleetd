@@ -3,6 +3,7 @@
 // week of the fleet is made of orders like it. The roll-ups here stand in for the hub's so the numbers on screen
 // agree with the bars; they are fixture data, not the hub's rules. Ported from the GPUI app's time/fixture.rs.
 // Value imports carry ".ts": `pnpm fixtures` runs this file under plain Node (fixtures/time/index.ts).
+import { runUrl } from "../../../shared/gitHost.ts";
 import { NO_NAMES, KIND_WORD, SHOWN, categoryKinds, fmtDur, type Lane as NamedLane, type Names } from "./format.ts";
 import type { ProfileName } from "../../../shared/contracts";
 import {
@@ -330,7 +331,7 @@ const buildOrder = (spec: OrderSpec, dense: number, shape: Shape = {}): Built =>
     const check = g.span(change, "ci.check", sec(a), sec(z), (s) => {
       delete s.exclMs;
       s.parent = ci.id;
-      s.extra = { check: name, url: `https://github.com/acme/${spec.project}/actions/runs/${9_100_000 + spec.seed * 10}` };
+      s.extra = { check: name, url: runUrl(`acme/${spec.project}`, 9_100_000 + spec.seed * 10) ?? "" };
     });
     if (name === "e2e (webkit)") {
       path.push([ci, m(81), sec(a)], [check, sec(a), sec(z)], [ci, sec(z), m(101.7)]);

@@ -10,15 +10,11 @@
 // The gate (service.ts) holds a Change while any is open and sends each new one to its writer as review findings.
 // A read that fails backs off, doubling, and holds nothing: what the last good read found stays.
 import type { Database } from "bun:sqlite";
+import { hostApi } from "../train/host_api.ts";
 import { Repeats, warnHourly } from "../train/repeats.ts";
 import type { Train } from "../train/service.ts";
 import { prKey } from "./verdicts.ts";
-import {
-  peopleQuery,
-  type PersonFinding,
-  readPeople,
-  WATCHED,
-} from "./people_rules.ts";
+import { type PersonFinding, WATCHED } from "./people_rules.ts";
 
 export {
   findingsText,
@@ -81,15 +77,12 @@ export class People {
     if (off && now < off.untilMs) return false;
     const changes = this.train.records.inTrain(repo, WATCHED);
     const numbers = [...new Set(changes.map((c) => c.prNumber))];
-    const [owner, name] = changes[0]?.repo.split("/") ?? key.split("/");
+    const named = changes[0]?.repo ?? key;
     try {
       for (let i = 0; i < numbers.length; i += CHUNK) {
         const chunk = numbers.slice(i, i + CHUNK);
-        const data = await this.train.github.graphql(peopleQuery(chunk), [
-          ["owner", owner ?? ""],
-          ["name", name ?? ""],
-        ]);
-        for (const [n, found] of readPeople(data, chunk)) {
+        const read = await hostApi(this.train, named).people(named, chunk);
+        for (const [n, found] of read) {
           const change = changes.find((c) => c.prNumber === n)!;
           this.db
             .query("INSERT OR REPLACE INTO review_people (pr_key, read_ms, data) VALUES (?1, ?2, ?3)")

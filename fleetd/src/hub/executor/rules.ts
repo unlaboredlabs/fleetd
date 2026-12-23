@@ -1,4 +1,5 @@
 // The executor's waits and pure rules, with no node link behind them (index.ts makes the calls, tools.ts answers them).
+import { HOSTS } from "../../shared/git_host.ts";
 import type { MachineId, ThreadId } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import type { SessionError, ThreadItem } from "../../shared/sessions.ts";
@@ -8,7 +9,7 @@ import { ExecutorError, type NodeOperation } from "./error.ts";
 /** A finished command whose output holds a GitHub pull URL, such as `gh pr create`'s (executor/mod.rs `names_a_pr`). */
 export function namesAPr(item: { status: string; kind: { type: string; output?: string } }): boolean {
   const output = item.kind.type === "command" ? item.kind.output : undefined;
-  return item.status === "completed" && output !== undefined && output.includes("github.com/") && output.includes("/pull/");
+  return item.status === "completed" && output !== undefined && output.includes(`${HOSTS.github.key}/`) && output.includes("/pull/");
 }
 /** Resubscribe delay: doubles from 1 s to a 30 s cap, ±25 % jitter so machines don't retry in step. */
 export function backoffMs(attempt: number, random: number): number {

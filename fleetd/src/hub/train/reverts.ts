@@ -6,7 +6,7 @@
 // - such a commit counts only when the PR puts back at least half the files it changed.
 // Such a PR goes back to its writer before review, unless its title or body says it reverts named commits or PRs.
 // scripts/reverts.sh is the same rule over a local checkout: keep the two in step.
-import { GhError, type TrainGitHub } from "./github.ts";
+import type { HostApi } from "./host_api.ts";
 
 /** How many of a file's earlier changes on the base are looked at, besides its newest. */
 export const DEPTH = 10;
@@ -68,41 +68,22 @@ export function details(restores: Restore[], base: string): string {
   return text;
 }
 
-const seconds = (iso: string) => {
-  const ms = Date.parse(iso);
-  return Number.isNaN(ms) ? undefined : Math.floor(ms / 1000);
-};
-
-type File = { filename: string; previous_filename?: string | null; sha?: string | null; status: string };
-
-async function get<T>(github: TrainGitHub, path: string): Promise<T> {
-  const r = await github.get(path);
-  if (!r.ok) throw GhError.failed(`gh api ${path} failed: ${r.message}`);
-  if (r.value === null || typeof r.value !== "object") throw GhError.failed(`gh api ${path} returned an unexpected shape`);
-  return r.value as T;
-}
-
 /** The PR's restores of files on `base`, kept to the commits it undoes, from GitHub. */
-export async function restores(github: TrainGitHub, repo: string, base: string, head: string): Promise<Restore[]> {
-  const path = `repos/${repo}/compare/${base}...${head}`;
-  const compare = await get<{ base_commit: { sha: string }; merge_base_commit: { commit: { committer: { date: string } } }; files?: File[] }>(github, path);
-  const mergeBaseAt = compare.merge_base_commit?.commit?.committer?.date ? seconds(compare.merge_base_commit.commit.committer.date) : undefined;
-  if (mergeBaseAt === undefined) throw GhError.failed(`gh api ${path}: no merge base time`);
+export async function restores(host: HostApi, repo: string, base: string, head: string): Promise<Restore[]> {
+  const compared = await host.compare(repo, base, head);
   const deleted = new Set<string>();
   const changed: [string, string][] = [];
-  for (const f of compare.files ?? []) {
-    if (f.previous_filename) deleted.add(f.previous_filename);
-    if (f.status === "removed") deleted.add(f.filename);
-    else if (f.sha) changed.push([f.filename, f.sha.toLowerCase()]);
+  for (const f of compared.files) {
+    if (f.previous) deleted.add(f.previous);
+    if (f.status === "removed") deleted.add(f.path);
+    else if (f.blob) changed.push([f.path, f.blob]);
   }
-  const slash = repo.indexOf("/");
-  const [owner, name] = slash < 0 ? [repo, ""] : [repo.slice(0, slash), repo.slice(slash + 1)];
   const found: Restore[] = [];
   for (let i = 0; i < changed.length; i += CHUNK) {
     const chunk = changed.slice(i, i + CHUNK);
-    const hist = await histories(github, owner, name, compare.base_commit.sha, chunk);
+    const hist = await host.history(repo, compared.base, chunk.map(([path]) => path));
     chunk.forEach(([p, blob], j) => {
-      const u = undone(blob, mergeBaseAt, hist[j] ?? []);
+      const u = undone(blob, compared.mergeBaseAt, hist[j] ?? []);
       if (u) found.push({ path: p, undone: u });
     });
   }
@@ -110,11 +91,10 @@ export async function restores(github: TrainGitHub, repo: string, base: string, 
   for (const r of found) {
     for (const v of r.undone) {
       if (touched.size < COMMITS && !touched.has(v.commit)) {
-        const commit = await get<{ files?: File[] }>(github, `repos/${repo}/commits/${v.commit}`);
         const t: Touched = [];
-        for (const f of commit.files ?? []) {
-          if (f.previous_filename) t.push([f.previous_filename, false]);
-          t.push([f.filename, f.status === "added" || f.status === "renamed" || f.status === "copied"]);
+        for (const f of await host.commitFiles(repo, v.commit)) {
+          if (f.previous) t.push([f.previous, false]);
+          t.push([f.path, f.status === "added" || f.status === "renamed" || f.status === "copied"]);
         }
         touched.set(v.commit, t);
       }
@@ -123,6 +103,7 @@ export async function restores(github: TrainGitHub, repo: string, base: string, 
   return counted(found, deleted, touched);
 }
 
+/** GitHub's query for each path's last `DEPTH` + 1 changes on the commit `at`, newest first. */
 export function historyQuery(owner: string, name: string, at: string, paths: string[]) {
   const vars: [string, string][] = [
     ["owner", owner],
@@ -138,24 +119,4 @@ export function historyQuery(owner: string, name: string, at: string, paths: str
   });
   const query = `query(${params}){repository(owner:$owner,name:$name){object(expression:$at){...on Commit{${fields}}}}}`;
   return { query, vars };
-}
-
-/** Each file's last `DEPTH` + 1 changes on the commit `at`, newest first. */
-async function histories(github: TrainGitHub, owner: string, name: string, at: string, files: [string, string][]): Promise<Version[][]> {
-  const { query, vars } = historyQuery(owner, name, at, files.map(([path]) => path));
-  const data = (await github.graphql(query, vars)) as any;
-  const commit = data?.repository?.object ?? {};
-  return files.map((_, i) => {
-    const nodes = commit[`f${i}`]?.nodes;
-    return Array.isArray(nodes) ? nodes.map(version).filter((v): v is Version => v !== undefined) : [];
-  });
-}
-
-function version(node: any): Version | undefined {
-  if (typeof node?.oid !== "string" || typeof node.committedDate !== "string") return undefined;
-  const at = seconds(node.committedDate);
-  if (at === undefined) return undefined;
-  const v: Version = { commit: node.oid.toLowerCase(), subject: typeof node.messageHeadline === "string" ? node.messageHeadline : "", at };
-  if (typeof node.file?.oid === "string") v.blob = node.file.oid.toLowerCase();
-  return v;
 }

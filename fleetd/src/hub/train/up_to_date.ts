@@ -3,11 +3,8 @@
 // CI, so in "Merge, then verify" PRs side by side still land one CI run at a time: each one GitHub refuses is rebased and
 // its CI runs again, never counted as a failure. The apps say so under the control, and an admin turns that one setting
 // off from there (`turnOff`), nothing else of the rule.
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import type { UpToDateRule } from "../../shared/contracts.ts";
-import type { TrainGitHub } from "./github.ts";
+import { type HostApi, hostApi, supported } from "./host_api.ts";
 import type { Train } from "./service.ts";
 
 /** Where a base requires up-to-date branches: the repo's rulesets that do, an organization's that do, classic protection. */
@@ -58,28 +55,11 @@ export function upToDateLine(repo: string, base: string, u: UpToDate): string {
  * Turns off "require branches to be up to date" on `base` of `repo`, in its own rulesets and classic protection, and
  * nothing else. An organization's ruleset is its owners': it says so and changes nothing.
  */
-export async function turnOff(github: TrainGitHub, repo: string, base: string, u: UpToDate): Promise<void> {
+export async function turnOff(host: HostApi, repo: string, base: string, u: UpToDate): Promise<void> {
   if (u.rulesets.length === 0 && !u.classic && u.orgRulesets.length > 0) {
     throw new Error(`${repo}'s ${base} has it from an organization ruleset: an organization owner turns it off there`);
   }
-  const dir = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "fleetd-up-to-date-"));
-  try {
-    for (const id of u.rulesets) {
-      const path = `repos/${repo}/rulesets/${id}`;
-      const got = await github.get(path);
-      if (!got.ok) throw new Error(`gh api ${path} failed: ${got.message}`);
-      const file = join(dir, `ruleset-${id}.json`);
-      writeFileSync(file, JSON.stringify({ rules: withoutUpToDate((got.value as { rules?: unknown })?.rules) }));
-      await github.putJson(path, file);
-    }
-    if (u.classic) {
-      const file = join(dir, "classic.json");
-      writeFileSync(file, JSON.stringify({ strict: false }));
-      await github.putJson(`repos/${repo}/branches/${base}/protection/required_status_checks`, file, "PATCH");
-    }
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  supported(await host.turnOffStrict(repo, base, u), "turn that rule off from here");
 }
 
 /** Each train's reads `knownRuleOf` started and that haven't ended, by repo and base; and the default branches learned. */
@@ -100,7 +80,7 @@ export function knownRuleOf(t: Train, repo: string, base: string | undefined): U
   if (!now.has(key)) {
     now.add(key);
     const read = async () => {
-      const b = at ?? (await t.github.defaultBranch(repo));
+      const b = at ?? (await hostApi(t, repo).defaultBranch(repo));
       bases.set(repo, b);
       await t.ciConfig(repo, b);
     };
@@ -122,9 +102,9 @@ export function knownRuleOf(t: Train, repo: string, base: string | undefined): U
  * `turnOff`, and reads its rules again.
  */
 export async function turnOffOn(t: Train, repo: string, base = reading.get(t)?.bases.get(repo)): Promise<void> {
-  base ??= await t.github.defaultBranch(repo);
+  base ??= await hostApi(t, repo).defaultBranch(repo);
   const u = (await t.rules(repo, base)).upToDate ?? NONE;
   if (!required(u)) return;
-  await turnOff(t.github, repo, base, u);
+  await turnOff(hostApi(t, repo), repo, base, u);
   t.ciConfigs.delete(`${repo}\u0000${base}`);
 }

@@ -12,10 +12,12 @@
 // for: an open PR or a write task under way that names the failing test or the run. What it did is kept per commit, so
 // a restart re-runs nothing twice. A watch ends once every check on the commit has finished, no re-run is still to
 // show, and after `WATCH_MAX_MS` at most.
+import { prUrl as buildPrUrl } from "../../shared/git_host.ts";
 import type { ProjectRef } from "../../shared/contracts.ts";
 import type { WorkstreamView } from "./host.ts";
 import { failedTests, testLeaf } from "./flaky.ts";
 import { type CheckRun, jobOf, TRAIN_CONTEXT, workflowRun } from "./github.ts";
+import { hostApi, supported } from "./host_api.ts";
 import { batchNames, defaultBase, gatedName, workflows } from "./next.ts";
 import { NOT_THE_MERGES } from "./main_ci.ts";
 import type { Watch } from "./records.ts";
@@ -131,9 +133,9 @@ export function watchMerge(t: Train, repo: string, base: string, sha: string, pr
 export async function landedUntested(t: Train, repo: string, merged: string, checked: string | undefined, tested: string): Promise<boolean> {
   const on = checked === undefined ? `the tree of ${short(tested)}, the head its CI passed on` : `${short(checked)}, the base its CI was checked against`;
   try {
-    const landed = await t.github.commit(repo, merged);
+    const landed = await hostApi(t, repo).commit(repo, merged);
     if (checked !== undefined && landed.parents[0] === checked.toLowerCase()) return false;
-    if (landed.tree === (await t.github.commit(repo, tested)).tree) return false;
+    if (landed.tree === (await hostApi(t, repo).commit(repo, tested)).tree) return false;
     console.warn(
       `train: ${repo}@${short(merged)} landed on ${short(landed.parents[0] ?? "no parent")}, not on ${on}: a tree no CI ran on; its checks are watched as the merge's`,
     );
@@ -186,7 +188,7 @@ export async function watchPass(t: Train, repo: string): Promise<void> {
     const batch = wf ? batchNames(wf) : [];
     let runs: CheckRun[];
     try {
-      runs = await t.github.checkRuns(repo, w.sha);
+      runs = await hostApi(t, repo).checkRuns(repo, w.sha, w.base);
     } catch (error) {
       const message = (error as Error).message;
       t.warnHourly(["watch.checks", repo, w.sha], message, `train: merged commit's checks not read (${repo}@${w.sha}): ${message}`);
@@ -248,7 +250,7 @@ async function basePrTarget(t: Train, w: Watch): Promise<{ prUrl: string; writer
   const repo = w.repo.toLowerCase();
   let pulls;
   try {
-    pulls = await t.github.pullsFor(repo, w.base, "open");
+    pulls = await hostApi(t, repo).pullsFor(repo, w.base, "open");
   } catch (error) {
     const message = (error as Error).message;
     t.warnHourly(["watch.base_pr", repo, w.sha], message, `train: open PR for ${w.base} on ${repo} not read: ${message}`);
@@ -256,7 +258,7 @@ async function basePrTarget(t: Train, w: Watch): Promise<{ prUrl: string; writer
   }
   const pull = pulls.find((p) => p.head.ref === w.base && (p.head.repo?.full_name.toLowerCase() ?? repo) === repo);
   if (!pull) return undefined;
-  const prUrl = `https://github.com/${repo}/pull/${pull.number}`;
+  const prUrl = buildPrUrl(repo, pull.number);
   const stored = t.records.openFor(repo, pull.number) ?? t.records.latestFor(repo, pull.number);
   const change = stored && t.withWriter(stored);
   const task = change?.taskId !== undefined ? t.host.task(change.taskId) : undefined;
@@ -370,7 +372,7 @@ async function failedCheck(
   if (run !== undefined) {
     if (events.read === undefined) {
       try {
-        events.read = await t.github.shaRunEvents(repo, sha);
+        events.read = await hostApi(t, repo).shaRunEvents(repo, sha);
       } catch (error) {
         console.warn(`train: merged commit's workflow runs not read (${repo}@${sha}): ${(error as Error).message}`);
         return due;
@@ -398,8 +400,8 @@ async function failedCheck(
   // Every failed job of its workflow run goes again at once, with the jobs that need them: a gate job that only reports a
   // shard's result never re-runs alone, red again with no test run again (W1096).
   try {
-    if (run !== undefined) await t.github.rerunFailedJobs(repo, run);
-    else await t.github.rerunJob(repo, job);
+    if (run !== undefined) supported(await hostApi(t, repo).rerunFailedJobs(repo, run), "run a failed check again");
+    else supported(await hostApi(t, repo).rerunJob(repo, job), "run one check again");
   } catch (error) {
     console.warn(`train: ${name} failed after the merge of ${repo}@${sha} and GitHub refused its re-run; ${isDefault ? "opening its fix order" : "telling the base PR's writer"}: ${(error as Error).message}`);
     return report(false);
@@ -447,7 +449,7 @@ export async function fixNames(t: Train, repo: string, check: CheckRun): Promise
   const job = jobOf(check);
   if (job !== undefined) {
     try {
-      for (const test of failedTests(await t.github.jobLog(repo, job))) {
+      for (const test of failedTests(supported(await hostApi(t, repo).jobLog(repo, job), "show the log of a check"))) {
         const leaf = testLeaf(test);
         if ([...leaf].length >= NAME_MIN && !names.includes(leaf)) names.push(leaf);
       }
@@ -470,7 +472,7 @@ export async function fixUnderWay(t: Train, w: Watch, check: CheckRun): Promise<
   const task = (t.host.tasksUnderWay?.(w.projectRef) ?? []).find((v) => named(v.text));
   if (task) return task.taskId;
   try {
-    const pull = (await t.github.openPulls(w.repo)).find((p) => named(`${p.title}\n${p.body}`));
+    const pull = (await hostApi(t, w.repo).openPulls(w.repo)).find((p) => named(`${p.title}\n${p.body}`));
     return pull ? `#${pull.number}` : undefined;
   } catch (error) {
     console.warn(`train: open PRs of ${w.repo} not read for a fix under way: ${(error as Error).message}`);
