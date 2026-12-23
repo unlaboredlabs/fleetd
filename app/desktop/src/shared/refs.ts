@@ -42,9 +42,9 @@ export interface Ref {
 const REF = /(?<![\w\p{L}#@/.\\-])([TWDQNMSXCF])([1-9]\d{0,7})(?![\w\p{L}-]|\.\w)/gu;
 // A short id followed by a capitalized word on the same line may be part of a name ("T3 Code").
 // Prefer leaving a real id visible to rewriting the name. A second id ("T3 W2") isn't a word here.
-const NAME_FOLLOWS = /^[^\S\r\n]+\p{Lu}\p{L}/u;
-// A preceding word with an internal capital ("ThinkPad T480") is a stronger signal than a
-// sentence-initial capital ("Ask T480"). An explicit kind ("agent T3 Monday") wins over either.
+// "agent T3 Monday" names the agent, but in "show the agent T3 Code's policy" the name owns the policy.
+const NAME_FOLLOWS = /^[^\S\r\n]+\p{Lu}\p{L}+(['’]s\b)?/u;
+// Look for a lowercase-to-uppercase transition ("ThinkPad T480") to exclude acronyms ("CC T480").
 const PREVIOUS_WORD = /(?:^|[^\p{L}\p{N}_])(\p{L}+)[^\S\r\n]+$/u;
 
 /** Where a formatted run sits in the visible text, so emphasis doesn't split a name. */
@@ -127,10 +127,10 @@ export function splitRefs(text: string, context?: RefContext): Array<string | Re
     const words = context?.text ?? text;
     const start = (context?.offset ?? 0) + m.index;
     const before = PREVIOUS_WORD.exec(words.slice(Math.max(0, start - 64), start))?.[1] ?? "";
-    if (before.toLowerCase() !== REF_NOUN[kind].toLowerCase()) {
-      if (/\p{L}\p{Lu}/u.test(before)) continue;
-      if (digits.length <= 2 && NAME_FOLLOWS.test(words.slice(start + m[0].length))) continue;
-    }
+    const explicit = before.toLowerCase() === REF_NOUN[kind].toLowerCase();
+    if (!explicit && /\p{Ll}\p{Lu}/u.test(before)) continue;
+    const name = digits.length <= 2 ? NAME_FOLLOWS.exec(words.slice(start + m[0].length)) : null;
+    if (name !== null && (!explicit || name[1] !== undefined)) continue;
     wordsTo(m.index);
     out.push({ id: m[0], kind });
     last = end;

@@ -76,6 +76,18 @@ it("links explicit agent and order references before capitalized words", async (
   expect(root.host.querySelectorAll("a[data-ref]")).toHaveLength(2);
 });
 
+it.each(["Show the agent T3 Code’s trademark policy.", "Show the agent T3 Code's policy."])("keeps a possessive name in %s", async (source) => {
+  await show(<MarkdownBody source={source} />);
+  expect(root.host.textContent).toBe(source);
+  expect(root.host.querySelector("[data-ref]")).toBeNull();
+});
+
+it("links known references after acronyms", async () => {
+  await show(<MarkdownBody source="I asked T3 to QA W2. Please CC T480 on the update." />);
+  expect(root.host.textContent).toBe("I asked Check trademarks to QA Launch. Please CC Audit on the update.");
+  expect(root.host.querySelectorAll("a[data-ref]")).toHaveLength(3);
+});
+
 it("keeps a model number after its brand even with a matching agent", async () => {
   await show(<MarkdownBody source="The ThinkPad T480 ships today. T480 finished." />);
   expect(root.host.textContent).toBe("The ThinkPad T480 ships today. Audit finished.");
