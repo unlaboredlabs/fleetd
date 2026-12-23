@@ -127,9 +127,9 @@ it("links a bot's memory source but leaves a setup rule from before the first bo
       ],
     },
   });
-  const row = (line: string) => button(`Edit “${line}”`).closest("li")!;
-  expect(row("Agents run on Opus.").querySelector("a, [aria-label*='in workspace']")).toBeNull();
-  expect(row("Concise. State first.").querySelector("a[aria-label$='in storefront']")?.getAttribute("href")).toContain("activity");
+  const row = (line: string) => button(`Edit “${line}”`).closest("li");
+  expect(row("Agents run on Opus.")?.querySelector("a, [aria-label*='in workspace']")).toBeNull();
+  expect(row("Concise. State first.")?.querySelector("a[aria-label$='in storefront']")?.getAttribute("href")).toContain("activity");
 });
 
 it("applies two quick deletes one after the other, so the second never puts the first back", async () => {
