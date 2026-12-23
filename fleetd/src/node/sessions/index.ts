@@ -374,6 +374,10 @@ export function settingsOverlay(
     env,
     permissions: { deny: claude.ALWAYS_DISALLOWED, ...(ask.length ? { ask } : {}) },
     autoMemoryEnabled: false,
+    // fleetd's own hooks below hold whatever a repo's or the person's own settings say: a `disableAllHooks: true`
+    // there would switch off the update hold, what a compaction keeps and an agent's refusals with them, and the
+    // settings claude is passed outrank those files. A person's own hooks run in a session too, then.
+    disableAllHooks: false,
     hooks: {
       PreToolUse: [
         { matcher: "*", hooks: [{ type: "command", command: holdHook, timeout: 6 * 3600 }] },

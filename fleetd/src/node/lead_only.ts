@@ -73,10 +73,12 @@ export function matcher(servers: string[]): string {
 const quote = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
 
 /** The PreToolUse entry of a Claude agent's settings: `fleetd lead-only-hook` for the calls `matcher` lets through. A
- * hook that can't run (exit 2) refuses the call, with why on it, rather than letting a send go unasked. */
-export function hook(fleetd: string[], held: LeadOnly): { matcher: string; hooks: { type: "command"; command: string; timeout: number }[] } {
+ * hook that can't run (exit 2) refuses the call, with why on it, rather than letting a send go unasked; so does one
+ * that stalls past its time or fails any other way (`onFailure`, claude 2.1.295 and later: without it claude makes
+ * the call when a PreToolUse hook times out). */
+export function hook(fleetd: string[], held: LeadOnly): { matcher: string; hooks: { type: "command"; command: string; timeout: number; onFailure: "block" }[] } {
   const command = `${[...fleetd, HOOK_COMMAND, held.role, ...held.servers].map(quote).join(" ")} || exit 2`;
-  return { matcher: matcher(held.servers), hooks: [{ type: "command", command, timeout: 30 }] };
+  return { matcher: matcher(held.servers), hooks: [{ type: "command", command, timeout: 30, onFailure: "block" }] };
 }
 
 /** The hook's answer to a PreToolUse event (`event`, as claude sends it): a refusal with its line, or undefined for a
