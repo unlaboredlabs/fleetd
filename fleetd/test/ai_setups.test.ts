@@ -270,6 +270,13 @@ test("lines already about models show word for word with where they are; only th
   expect(t.lines(SHOP)).toContain("- Reviews run on opus at max");
 });
 
+test("short assignments to a model are offered to keep or replace before a setup says otherwise", async () => {
+  const t = hub(["claude"]);
+  const lines = ["Small, clear changes: Haiku.", "Haiku handles small changes.", "Risky PRs: Fable.", "never use neon for reviews.", "opus 5.6 is banned.", "No Opus 5.6.", "Reviewers on low."];
+  t.memory.set(MINE, `- Short replies\n${lines.map((l) => `- ${l}\n`).join("")}`);
+  expect((await t.preview("claude")).conflicts.map((c) => c.text)).toEqual(lines);
+});
+
 test("a bot's line goes back to that bot, and says so, in a one-person workspace", async () => {
   const t = hub(["claude"]);
   t.bot(OTHER, "Blog");
@@ -435,9 +442,12 @@ test("a line is about models when it names one or says at which level work runs"
     "never use neon for reviews.",
     "use sol for all agents.",
     "neon is banned",
+    "Risky PRs: Neon.",
+    "Small, clear changes: haiku.",
+    "Haiku everywhere",
     "don't pick gemini",
     "Agents: medium for small, high for hard work",
     "High for reviews, medium for agents",
   ]) expect(speaksOfModels(yes)).toBe(true);
-  for (const no of ["The Gemini relay port is 8080", "The panel flashes as neon signs do", "Deploy after sunset, high tides", "Reviews go to codex", "Work on high priority bugs first", "Reviews of high-risk changes wait for Sam", "Never start more than max 3 agents"]) expect(speaksOfModels(no)).toBe(false);
+  for (const no of ["The Gemini relay port is 8080", "The panel flashes as neon signs do", "Close the release notes with a haiku", "Deploy after sunset, high tides", "Reviews go to codex", "Work on high priority bugs first", "Reviews of high-risk changes wait for Sam", "Never start more than max 3 agents"]) expect(speaksOfModels(no)).toBe(false);
 });

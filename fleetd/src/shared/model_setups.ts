@@ -126,10 +126,12 @@ const WORDS = FALLBACK.flatMap((m) => [...m.name.split(" ").filter((w) => /[A-Za
  * model's, however it is written: a line with one is about models as it stands ("No Opus 5.6.", "opus is banned").
  */
 const SURE = new RegExp(`(?<![\\w-])(?:${anyOf([...FALLBACK.flatMap((m) => [m.id, m.name]), "Opus", "Sonnet", "Mythos", "Astra", "Grok"])}|(?:haiku|fable|gemini|gpt)[ -]?\\d)`, "iu");
+/** Two that are everyday words in lowercase ("a haiku in the notes"), and a model's name capitalised ("Risky PRs: Fable."). */
+const CAPITAL = /(?<![\w-])(?:Haiku|Fable)(?![A-Za-z])/u;
 /** Any word of a model's name, which may name other things too ("neon", "sol", "Gemini"). */
 const NAMED = new RegExp(`(?<![\\w-])${anyOf(WORDS)}`, "iu");
 /** What a line about who does the work speaks of; such a name alone ("the Gemini relay's port") is no rule. */
-const WORK = /\b(?:models?|leads?|agents?|writers?|review(?:s|ers?|ed|ing)?|reasoning|effort|default|always|never|only|prefer|pick|use|uses|runs?|work|tasks?|no|not|for|all|every\w*|avoid|assign|ban(?:s|ned)?|stop|skip|forbidden|allowed|off|instead|don['’]t)\b/iu;
+const WORK = /\b(?:models?|leads?|agents?|writers?|review(?:s|ers?|ed|ing)?|reasoning|effort|default|always|never|only|prefer|pick|use|uses|runs?|work|tasks?|no|not|for|all|every\w*|avoid|assign|ban(?:s|ned)?|stop|skip|forbidden|allowed|off|instead|don['’]t|changes?|PRs?|code|coding|fix(?:es)?|handles?|does|writes?)\b/iu;
 const LEVELS = "(?:low|medium|high|xhigh|max)";
 /** A level that ends what is said or goes on to say for what: "on low.", "high for reviews"; not "high priority". */
 const ENDS = `${LEVELS}\\b(?=\\s*(?:$|[.,;:!?)]|(?:for|when|and|or|by|unless|if)\\b))`;
@@ -140,4 +142,4 @@ const WHO = /\b(?:agents?|writers?|leads?|review(?:s|ers?))\b/iu;
 const PLAIN = new RegExp(`(?<![\\w-])${ENDS}`, "iu");
 
 /** Whether a line of memory says which model or reasoning level work runs at, by the names fleetd knows. */
-export const speaksOfModels = (line: string): boolean => SURE.test(line) || ((NAMED.test(line) || LEVEL.test(line)) && WORK.test(line)) || (PLAIN.test(line) && WHO.test(line));
+export const speaksOfModels = (line: string): boolean => SURE.test(line) || CAPITAL.test(line) || ((NAMED.test(line) || LEVEL.test(line)) && WORK.test(line)) || (PLAIN.test(line) && WHO.test(line));
