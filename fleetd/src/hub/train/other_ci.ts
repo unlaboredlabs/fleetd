@@ -19,6 +19,9 @@ export type Seen = Report & { sha: string };
 /** A push as the host tells it: the commit it left the branch at, and when. A commit's own date can be old or false. */
 export type Push = { sha: string; at: number };
 
+/** Pushes as the host lists them, newest first; `more`: its list was full, so older ones may be missing. */
+export type Pushes = { pushes: Push[]; more: boolean };
+
 /** Reads of a repo's commits; one that throws leaves it unknown whether CI is still to come. */
 export type History = {
   /** The PR's heads fleetd knows of (its reviews'), its current one first. */
@@ -29,7 +32,9 @@ export type History = {
   main: () => Promise<string[]>;
   mainPushes: () => Promise<Push[]>;
   /** The repo's newest pushes, over all its branches, as the PR's: other PRs' earlier heads too, but not those of forks. */
-  others: () => Promise<Push[]>;
+  others: () => Promise<Pushes>;
+  /** The newest report of each of the repo's checks that the train has read (`remember`), whatever is listed of it now. */
+  known: () => Seen[];
   checks: (sha: string) => Promise<{ runs: CheckRun[]; statuses: CommitStatus[] }>;
 };
 
@@ -48,6 +53,17 @@ export function reports({ runs, statuses }: { runs: CheckRun[]; statuses: Commit
     ...runs.filter((r) => actions || r.app?.slug !== "github-actions").map((r) => ({ check: r.name, provider: r.app?.slug ?? hostname(r.html_url), at: time(r.completed_at, r.started_at) })),
     ...statuses.map((s) => ({ check: s.context, provider: hostname(s.target_url), at: time(s.updated_at, s.created_at) })),
   ].filter((r) => r.check !== TRAIN_CONTEXT);
+}
+
+/**
+ * Keeps in `known`, by check, the newest report the train has read, from what commit `sha` shows: lists of commits are cut
+ * off, and a report no longer listed is still one. One with no time isn't kept, as nothing could ever come after it.
+ */
+export function remember(known: Map<string, Seen>, sha: string, shown: Parameters<typeof reports>[0]): void {
+  for (const r of reports(shown)) {
+    const key = JSON.stringify([r.check, r.provider]);
+    if (r.at !== undefined && r.at > (known.get(key)?.at ?? 0)) known.set(key, { ...r, sha });
+  }
 }
 
 /**
@@ -72,9 +88,9 @@ async function headsOf(h: History): Promise<Map<string, number | undefined>> {
  * after its last report, on other branches too, each with `CHECKS_START_WAIT_MS` of its own before the next one counted
  * or now (the time after which the train says that no check started), so one outage over a burst of pushes is one silence.
  * The silent head has that time too, whatever came before it: a provider may skip pushes by their files. The default
- * branch's commits count only for a check seen there: one that runs on PRs alone is always silent on them. Nor does a push
- * count from before the repo's list of pushes begins, or while CI from before then could still report: a report not listed
- * may be newer than it. A report or a push the host gives no time for never makes a provider gone.
+ * branch's commits count only for a check seen there: one that runs on PRs alone is always silent on them. Where the repo's
+ * list of pushes is cut off, a push counts only from when CI on those before it is over: a report the train never read may
+ * be newer than an earlier one. A report or a push the host gives no time for never makes a provider gone.
  */
 export async function waitsFor(h: History, now: number): Promise<Seen | undefined> {
   const read: { sha: string; on: "pr" | "main" | "other"; seen: Seen[] }[] = [];
@@ -90,7 +106,7 @@ export async function waitsFor(h: History, now: number): Promise<Seen | undefine
   let main: Map<string, number> | undefined;
   const waited = async (check: Seen): Promise<Seen | undefined> => {
     const of = (c: (typeof read)[number]) => c.seen.filter((s) => same(s, check));
-    const all = read.flatMap(of);
+    const all = [...read.flatMap(of), ...h.known().filter((s) => same(s, check))];
     const last = newest(all)!;
     if (all.some((s) => s.at === undefined)) return last;
     const pushed = heads.get(head);
@@ -114,9 +130,9 @@ export async function waitsFor(h: History, now: number): Promise<Seen | undefine
     };
     if (!goneSince(last.at!)) return last;
     // Gone by this PR and the default branch: other PRs may show that it still reports, on an old push of theirs too.
-    const others = await h.others();
+    const { pushes: others, more } = await h.others();
     const begins = others.at(-1)?.at;
-    if (begins === undefined || !goneSince(Math.max(last.at!, begins + CI_RUNNING_TIMEOUT_MS))) return last;
+    if (begins === undefined || (more && !goneSince(Math.max(last.at!, begins + CI_RUNNING_TIMEOUT_MS)))) return last;
     const known = new Set(read.map((c) => c.sha));
     for (const p of others) {
       if (!known.has(p.sha) && (await look(p.sha, "other")).some((s) => same(s, check))) return await waited(check);
@@ -149,8 +165,9 @@ export async function lastSeen(h: History, now: number, wanted: string[]): Promi
   const asked = (s: Seen) => (waits ? same(s, waits) : wanted.length === 0 || wanted.some((w) => gatedName(w, s.check)));
   const seen: Seen[] = [];
   // All of them: checks don't finish in the order of their pushes.
-  for (const sha of new Set([...(await headsOf(h)).keys(), ...(await h.main()), ...(await h.others()).map((p) => p.sha)]))
+  for (const sha of new Set([...(await headsOf(h)).keys(), ...(await h.main()), ...(await h.others()).pushes.map((p) => p.sha)]))
     seen.push(...reports(await h.checks(sha), true).map((r) => ({ ...r, sha })));
+  seen.push(...h.known());
   return newest(seen.filter(asked)) ?? newest(seen);
 }
 

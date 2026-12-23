@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { ownCi } from "../src/hub/train/batch.ts";
 import { QUALITY_PATH } from "../src/hub/train/github.ts";
 import { GAINED_CI, HELD } from "../src/hub/train/notes.ts";
-import { type History, lastSeen, type Push, seenText, waitsFor } from "../src/hub/train/other_ci.ts";
+import { type History, lastSeen, type Push, remember, type Seen, seenText, waitsFor } from "../src/hub/train/other_ci.ts";
 import { type PrFacts, prHasWorkflow, type Reads, runsOnPr } from "../src/hub/train/pr_workflows.ts";
 import { httpError, Kit, REPO } from "./train_kit.ts";
 
@@ -1067,30 +1067,91 @@ test("a provider's report on another PR still counts once that PR has a newer pu
   expect(k.host.sends.map(([, text]) => text).join("\n")).toContain(`The last check seen was Vercel (ci.example.invalid), on ${other.slice(0, 12)}.`);
 });
 
-// Vercel reported on main 110 minutes ago and on PR 7 50 minutes ago; PR 6 was pushed 70 and 25 minutes ago.
-for (const [what, age, more] of [["on an old push, run again since", 180, 0], ["and a hundred pushes since took it off the repo's list", 55, 100]] as const)
-  test(`a provider that reported on another PR ${what}, is still there`, async () => {
-    const k = vercel(0);
-    const [now, minute, main] = [k.clock.ms, 60_000, k.gh.headOf("main")!];
-    const push = (n: number, text: string, ago: number) => {
-      k.pr(n, `fleetd/T${n}-x`, { [`${n}.md`]: text });
-      const sha = k.gh.headOf(`fleetd/T${n}-x`)!;
-      k.gh.pushedAt.set(sha, now - ago * minute);
-      return sha;
-    };
-    k.gh.pushedAt.set(k.gh.headOf("fleetd/T6-x")!, now - 70 * minute);
-    const other = push(7, "y\n", age);
-    push(6, "z\n", 25);
-    const log = join(k.origin, "logs/refs/heads/fleetd/T8-x");
-    const burst = Array.from({ length: more }, (_, i) => `${i + 1}`.padStart(40, "a"));
-    if (more > 0) push(8, "w\n", 1);
-    if (more > 0) writeFileSync(log, burst.map((sha) => `${"0".repeat(40)} ${sha} x <x@example.invalid> 0 +0000\tpush\n`).join(""));
-    for (const sha of burst) k.gh.pushedAt.set(sha, now - minute);
-    k.gh.provider = (sha) => (sha === main ? [["Vercel", "success", now - 110 * minute]] : sha === other ? [["Vercel", "success", now - 50 * minute]] : []);
+const MINUTE = 60_000;
+/** Pushes PR `n`'s branch `ago` minutes before now: the head it gets. */
+function pushOf(k: Kit, n: number, ago: number): string {
+  k.pr(n, `fleetd/T${n}-x`, { [`${n}.md`]: `${ago}\n` });
+  const sha = k.gh.headOf(`fleetd/T${n}-x`)!;
+  k.gh.pushedAt.set(sha, k.clock.ms - ago * MINUTE);
+  return sha;
+}
+/** Has `count` pushes to a branch no PR of the test is about, all `ago` minutes before now, `gone` of them the branch's removal. */
+function burstOf(k: Kit, count: number, ago: number, gone = 0): void {
+  pushOf(k, 8, ago);
+  const [none, shas] = ["0".repeat(40), Array.from({ length: count }, (_, i) => `${i + 1}`.padStart(40, "a"))];
+  writeFileSync(join(k.origin, "logs/refs/heads/fleetd/T8-x"), shas.map((sha, i) => `${i < gone ? `${sha} ${none}` : `${none} ${sha}`} x <x@example.invalid> 0 +0000\tpush\n`).join(""));
+  for (const sha of [none, ...shas]) k.gh.pushedAt.set(sha, k.clock.ms - ago * MINUTE);
+}
+/** Vercel reported on main `main` minutes ago, just after its push, and 50 minutes ago on PR 7, pushed `other` minutes ago; PR 6 was pushed 70 and 25 minutes ago. */
+function ranAgain(main: number, other: number): { k: Kit; on: string } {
+  const k = deployOnly();
+  k.gh.noCi = true;
+  const [now, tip] = [k.clock.ms, k.gh.headOf("main")!];
+  k.gh.pushedAt.set(tip, now - (main + 10) * MINUTE);
+  const on = pushOf(k, 7, other);
+  for (const ago of [70, 25]) pushOf(k, 6, ago);
+  k.gh.provider = (sha) => (sha === tip ? [["Vercel", "success", now - main * MINUTE]] : sha === on ? [["Vercel", "success", now - 50 * MINUTE]] : []);
+  return { k, on };
+}
+
+test("a provider that reported on another PR on an old push, run again since, is still there", async () => {
+  const { k } = ranAgain(110, 180);
+  await k.enqueue(6);
+  await k.settle();
+  expect(merges(k)).toEqual([]);
+});
+
+test("a report the train never read may be missing from a full list of pushes: none from before the list's CI is over counts", async () => {
+  const { k } = ranAgain(110, 55);
+  burstOf(k, 100, 1);
+  await k.enqueue(6);
+  await k.settle();
+  expect(merges(k)).toEqual([]);
+});
+
+for (const [what, main, other, burst, then] of [
+  ["a hundred pushes", 110, 55, 0, (k: Kit) => burstOf(k, 100, 1)],
+  ["the one push that takes it off a full list", 190, 180, 97, (k: Kit) => void pushOf(k, 9, 1)],
+] as const) test(`a report the train has read stays read after ${what}: the PR waits, and the note names its commit`, async () => {
+  const { k, on } = ranAgain(main, other);
+  if (burst > 0) burstOf(k, burst, 150);
+  const change = await k.enqueue(6);
+  expect(await k.train.withoutCi(change, "main", true)).toBe(false);
+  then(k);
+  expect((await k.train.github.pushes(REPO)).pushes.map((p) => p.sha)).not.toContain(on);
+  await k.settle();
+  expect(merges(k)).toEqual([]);
+  expect(k.host.sends.map(([, text]) => text).join("\n")).toContain(`The last check seen was Vercel (ci.example.invalid), on ${on.slice(0, 12)}.`);
+});
+
+// Minutes ago: main's push that Vercel reported on, a minute later; main's silent one after it; and the PR's pushes.
+for (const [what, main, silent, own] of [["the PR's two pushes", 60, undefined, [40, 20]], ["main's next push and the PR's", 1200, 1180, [25]]] as const)
+  test(`a short list of pushes is all there were: silent on ${what} soon after the first one, the provider is gone`, async () => {
+    const k = kit();
+    k.gh.noCi = true;
+    k.gh.runs = () => [];
+    const [now, tip] = [k.clock.ms, k.gh.headOf("main")!];
+    k.gh.pushedAt.set(tip, now - main * MINUTE);
+    k.gh.provider = (sha) => (sha === tip ? [["Vercel", "success", now - (main - 1) * MINUTE]] : []);
+    if (silent !== undefined) {
+      k.commitMain({ "later.md": "x\n" });
+      k.gh.pushedAt.set(k.gh.headOf("main")!, now - silent * MINUTE);
+    }
+    for (const ago of own) pushOf(k, 6, ago);
     await k.enqueue(6);
     await k.settle();
-    expect(merges(k)).toEqual([]);
+    expect(merges(k)).toEqual(["merge #6"]);
   });
+
+test("GitHub's list of pushes is full at a hundred, removed branches counted", async () => {
+  const k = kit();
+  const listed = async (count: number, gone: number) => {
+    burstOf(k, count, 1, gone);
+    const { pushes, more } = await k.train.github.pushes(REPO, "fleetd/T8-x");
+    return [pushes.length, more];
+  };
+  expect([await listed(99, 0), await listed(100, 0), await listed(100, 1)]).toEqual([[99, false], [100, true], [99, true]]);
+});
 
 for (const [what, first, burst, gone] of [["its provider reported before them", 13, 10, false], ["the provider was silent on a push before them", 70, 40, true]] as const)
   test(`ten pushes in a row before the first review hide nothing: ${what}`, async () => {
@@ -1110,9 +1171,10 @@ for (const [what, first, burst, gone] of [["its provider reported before them", 
 
 const iso = (hour: number) => new Date(hour * HOUR).toISOString();
 const pushed = (at: Record<string, number>): Push[] => Object.entries(at).map(([sha, hour]) => ({ sha, at: hour * HOUR })).sort((a, b) => b.at - a.at);
+const listed = (at: Record<string, number>, more = false) => ({ pushes: pushed(at), more });
 /** A PR that opened at hour 0 with the head `now`, in a repo where `build` reported on the commits of `on`, at those hours. */
 const history = (on: Record<string, number>, over: Partial<History> = {}): History => ({
-  heads: ["now"], pr: async () => ({ opened: iso(0), pushes: [] }), main: async () => [], mainPushes: async () => [], others: async () => pushed({ start: 0 }),
+  heads: ["now"], pr: async () => ({ opened: iso(0), pushes: [] }), main: async () => [], mainPushes: async () => [], others: async () => listed({ start: 0 }), known: () => [],
   checks: async (sha) => ({ runs: [], statuses: on[sha] === undefined ? [] : [{ context: "build", state: "success", target_url: "https://ci.example.com/x", updated_at: iso(on[sha]) }] }),
   ...over,
 });
@@ -1131,7 +1193,7 @@ for (const last of ["main", "this PR", "another PR"]) for (const onMain of [true
       pr: async () => ({ opened: iso(2), pushes: pushed(own) }),
       main: async () => (push === "the PR's" ? ["tip"] : ["mid", "tip"]),
       mainPushes: async () => pushed(push === "the PR's" ? { tip: 0 } : { mid: 10, tip: 0 }),
-      others: async () => pushed({ now: 12, other: at - 0.1, start: 0 }),
+      others: async () => listed({ now: 12, other: at - 0.1, start: 0 }),
     });
     expect((await waitsFor(h, 13 * HOUR)) !== undefined).toBe(counted < 2);
     expect((await lastSeen(h, 13 * HOUR, []))?.sha).toBe(sha);
@@ -1147,7 +1209,7 @@ for (const [what, on, before, waits] of [
 ] as const) test(`twenty pushes in a burst: ${what}`, async () => {
   const burst = (name: string, last: number) => Object.fromEntries(Array.from({ length: 20 }, (_, i) => [i === 0 ? last === 12 ? "now" : name : `${name}${i}`, last - i / 120]));
   const own = { ...before, ...burst("own", 12) };
-  const h = history(on, { pr: async () => ({ opened: iso(2), pushes: pushed(own) }), main: async () => ["tip"], others: async () => pushed({ ...own, other: 10.9, ...burst("others", 11.9), start: 0 }) });
+  const h = history(on, { pr: async () => ({ opened: iso(2), pushes: pushed(own) }), main: async () => ["tip"], others: async () => listed({ ...own, other: 10.9, ...burst("others", 11.9), start: 0 }) });
   expect((await waitsFor(h, 13 * HOUR))?.sha).toBe(waits);
 });
 
@@ -1155,7 +1217,7 @@ test("a silent head's reads: each older commit once, and all the listed pushes b
   const all = Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`p${i}`, 100 - i]));
   const reads: string[] = [];
   const h = (on: Record<string, number>, own: Record<string, number>) => {
-    const from = history(on, { pr: async () => ({ opened: iso(0), pushes: pushed(own) }), main: async () => ["tip"], others: async () => pushed(all) });
+    const from = history(on, { pr: async () => ({ opened: iso(0), pushes: pushed(own) }), main: async () => ["tip"], others: async () => listed(all, true) });
     return { ...from, checks: (sha: string) => (reads.push(sha), from.checks(sha)) };
   };
   const looked = async (at: History) => {
@@ -1186,6 +1248,28 @@ test("a silent head on a repo with 100 pushes: the train's next look within ten 
   k.train.ciHistory.clear();
   // Each commit has two reads, check runs and statuses; the PR's push list is one more.
   expect([await calls(), await calls()]).toEqual([203, 3]);
+});
+
+test("a report read before counts wherever it was, until two pushes after it are silent too", async () => {
+  // The PR was pushed to at hours 10, 11 and 12, and main's one report was at hour 1; it is 13 now.
+  const h = (at?: number, others = listed({ start: 0 })) => history({ tip: 1 }, {
+    pr: async () => ({ opened: iso(2), pushes: pushed({ a: 10, b: 11, now: 12 }) }), main: async () => ["tip"], others: async () => others,
+    known: () => (at === undefined ? [] : [{ check: "build", provider: "ci.example.com", at: at * HOUR, sha: "gone" }, { check: "build", provider: "elsewhere.example.com", at: 12.5 * HOUR, sha: "not it" }]),
+  });
+  const waits = async (at?: number, others?: ReturnType<typeof listed>) => (await waitsFor(h(at, others), 13 * HOUR))?.sha;
+  expect([await waits(), await waits(10.5), await waits(11.5), await waits(12.5)]).toEqual([undefined, undefined, "gone", "gone"]);
+  // A full list says nothing of the 45 minutes after its first push.
+  expect([await waits(1, listed({ start: 10 }, true)), await waits(1, listed({ start: 10.5 }, true)), await waits(1, listed({ start: 10.5 }))]).toEqual([undefined, "tip", undefined]);
+});
+
+test("the newest report of each check is kept, by its provider; one with no time isn't", () => {
+  const known = new Map<string, Seen>();
+  const read = (sha: string, url: string, updated_at?: string) => remember(known, sha, { runs: [check()], statuses: [{ context: "build", state: "success", target_url: url, updated_at }] } as Parameters<typeof remember>[2]);
+  read("new", "https://a.example.com/1", iso(5));
+  read("old", "https://a.example.com/2", iso(3));
+  read("other", "https://b.example.com/3", iso(4));
+  read("untimed", "https://c.example.com/4");
+  expect([...known.values()].map((s) => [s.provider, s.sha])).toEqual([["a.example.com", "new"], ["b.example.com", "other"]]);
 });
 
 test("what a host gives no time for, or can't be read, never makes a provider gone", async () => {
@@ -1219,10 +1303,10 @@ test("two providers' checks of one name are told apart: main's silence says noth
 });
 
 test("a note says where the check reported last: on the PR, reviewed there or not, the default branch or another PR", async () => {
-  const of = (on: Record<string, number>) => history(on, { pr: async () => ({ opened: iso(0), pushes: pushed({ old: 1, now: 8 }) }), main: async () => ["tip", "before"], others: async () => pushed({ now: 8, other: 3.9 }) });
+  const of = (on: Record<string, number>) => history(on, { pr: async () => ({ opened: iso(0), pushes: pushed({ old: 1, now: 8 }) }), main: async () => ["tip", "before"], others: async () => listed({ now: 8, other: 3.9 }) });
   for (const wanted of [["build"], []]) {
     // Pushed before main's newest, a new branch of which is a later push; its check finished last.
-    expect((await lastSeen(history({ tip: 6, other: 7 }, { main: async () => ["tip"], others: async () => [...pushed({ now: 8, tip: 5, other: 3 }), { sha: "tip", at: 2 * HOUR }] }), 9 * HOUR, wanted))?.sha).toBe("other");
+    expect((await lastSeen(history({ tip: 6, other: 7 }, { main: async () => ["tip"], others: async () => ({ pushes: [...pushed({ now: 8, tip: 5, other: 3 }), { sha: "tip", at: 2 * HOUR }], more: false }) }), 9 * HOUR, wanted))?.sha).toBe("other");
     expect((await lastSeen(of({ old: 3, tip: 2, before: 1 }), 9 * HOUR, wanted))?.sha).toBe("old");
     expect((await lastSeen(of({ old: 1, tip: 2, before: 3 }), 9 * HOUR, wanted))?.sha).toBe("before");
     expect((await lastSeen(of({ old: 1, tip: 2, before: 3, other: 4 }), 9 * HOUR, wanted))?.sha).toBe("other");

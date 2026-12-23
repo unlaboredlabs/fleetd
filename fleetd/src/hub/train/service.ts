@@ -1708,11 +1708,12 @@ export class Train {
       pr: async () => {
         const { head, created_at } = await api.pull(repo, change.prNumber);
         // A fork's pushes are its own repo's: not told here.
-        return { opened: created_at, pushes: head.repo?.full_name?.toLowerCase() === repo.toLowerCase() ? await api.pushes(repo, head.ref) : [] };
+        return { opened: created_at, pushes: head.repo?.full_name?.toLowerCase() === repo.toLowerCase() ? (await api.pushes(repo, head.ref)).pushes : [] };
       },
       main: () => kept("commits", async () => api.recentCommits(repo, await api.defaultBranch(repo), CI_HISTORY)),
-      mainPushes: () => kept("pushes", async () => api.pushes(repo, await api.defaultBranch(repo))),
+      mainPushes: () => kept("pushes", async () => (await api.pushes(repo, await api.defaultBranch(repo))).pushes),
       others: () => kept("others", () => api.pushes(repo)),
+      known: () => [...(this.github.reported.get(repo)?.values() ?? [])],
       checks: (sha) => (sha === heads[0] ? checksOf(sha) : kept(`checks ${sha}`, () => checksOf(sha))),
     };
   }

@@ -31,12 +31,16 @@ A check that fails outside this set still blocks the merge, unless it's in `afte
 providers (CircleCI, Buildkite, Jenkins) count too.
 
 The train stops waiting for such a provider once it's gone: it stayed silent on two pushes in a row after its last
-report, for at least 15 minutes each. A report on any of the repo's 100 newest pushes counts as its last one too, other
-PRs' included, but not those from forks. Pushes to the PR count, reviewed or not, and so do pushes to the default branch
-if the provider reported there before. In a busy repo, a push counts only if it came at least 45 minutes after the oldest
-of those 100, as an earlier report could be missing from the list. The PR's newest push always gets its 15 minutes. With
-nothing else to wait for, the PR merges on its review alone. The train always waits for a required check, one your
-`train.json` names, and a workflow that runs on the PR.
+report, for at least 15 minutes each. Pushes to the PR count, reviewed or not, and so do pushes to the default branch if
+the provider reported there before. The PR's newest push always gets its 15 minutes. With nothing else to wait for, the
+PR merges on its review alone.
+
+The last report is the newest of those on the PR's pushes, the default branch's 10 newest commits, the repo's 100 newest
+pushes (not those to forks), and any the train has read since it started. If the repo has 100 pushes or more, one
+counts as silent only if it came at least 45 minutes after the oldest of the 100. A check that runs again on a commit
+older than those 100 pushes can be missed if the train never read it, or read it only before a restart. If your repo
+can't accept that, make the check required: the train always waits for a required check, one your `train.json` names, and
+a workflow that runs on the PR.
 
 If you rename a job, update the list in the same PR. The train warns when a listed check never runs.
 
