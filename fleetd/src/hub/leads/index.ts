@@ -909,7 +909,7 @@ export class Leads {
               label: `${calledIn(changed.now, b.name)} isn't working`,
               detail: b.why ? `Its last Test failed (${b.why}). Fix it in Connections and pass Test again.` : "Its last Test failed. Fix it in Connections and pass Test again.",
             });
-            this.wakes.trigger(r, { kind: "line", line: "event", text: brokenConnectionWake(b.name, b.why || "its last Test failed") });
+            this.wakes.trigger(r, { kind: "line", line: "event", text: brokenConnectionWake(calledIn(changed.now, b.name), b.why || "its last Test failed") });
           } catch (error) {
             console.warn("the lead's broken MCP server was not reported:", error);
           }

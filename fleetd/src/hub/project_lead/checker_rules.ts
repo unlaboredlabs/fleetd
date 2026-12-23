@@ -34,7 +34,7 @@ export function what(action: Action): string {
   };
   let text: string;
   if (action.preview?.action === "confirm") text = `Click "${field("button")}" on \`${field("site")}\``;
-  else if (action.preview) text = `\`${action.preview.tool}\` on \`${action.preview.server}\`${toText}`;
+  else if (action.preview) text = `\`${action.preview.tool}\` ${action.preview.account === undefined ? `on \`${action.preview.server}\`` : `as ${action.preview.account.replaceAll("`", "'")}`}${toText}`;
   else if (action.site !== undefined) text = action.tool === "WebFetch" ? `Fetch \`${action.site}\`` : `Open \`${action.site}\``;
   else text = `\`${action.tool}\`: ${action.summary.replaceAll("`", "'")}`;
   return clip(oneLine(text), 300);

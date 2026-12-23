@@ -1,5 +1,6 @@
-// What a self-hosted hub keeps of the workspace's Google connection besides the team server the apps show: the
-// service's own ids for it and the workspace's key, sealed to the hub's box key. None of it goes to an app or an agent.
+// What a self-hosted hub keeps of the workspace's Google accounts besides the team servers the apps show: the
+// service's own ids for each and the workspace's key, sealed to the hub's box key. None of it goes to an app or an
+// agent.
 import { randomBytes } from "node:crypto";
 import type { Hub } from "../api/hub.ts";
 
@@ -26,14 +27,21 @@ export type GooglePending = {
   /** When the browser first came back from Google's page. */
   returnedMs?: number;
 };
+/** One Google account's connection, as its server is named. */
+export type GoogleRow = {
+  account?: GoogleKept;
+  pending?: GooglePending;
+  /** Google's own id of the account it last was, kept when that sign-in ends: signed in again, it is this row's. */
+  was?: string;
+};
 export type GoogleRecord = {
   /** This workspace, as the service is told of it: random, and nothing else's name. */
   workspace: string;
   authConfigId?: string;
   /** The service turned the key away since it was saved. */
   keyBad?: true;
-  account?: GoogleKept;
-  pending?: GooglePending;
+  /** By the server's name. */
+  rows: Record<string, GoogleRow>;
   /** Connections still to end at the service; `googleId` when its sign-in finished here. */
   leaving?: { accountId: string; googleId?: string }[];
 };
@@ -41,9 +49,14 @@ export type GoogleRecord = {
 type Row = { data: string; sealed_key: Uint8Array | null };
 const row = (hub: Hub) => hub.db.conn.query<Row, []>("SELECT data, sealed_key FROM google_connection WHERE id = 1").get();
 
+/** One saved before a workspace could have several accounts holds its one beside the rest: the server `google`'s. */
+type Saved = Omit<GoogleRecord, "rows"> & { rows?: Record<string, GoogleRow>; account?: GoogleKept; pending?: GooglePending };
+
 export function googleRecord(hub: Hub): GoogleRecord {
   const r = row(hub);
-  return r ? (JSON.parse(r.data) as GoogleRecord) : { workspace: randomBytes(16).toString("hex") };
+  if (!r) return { workspace: randomBytes(16).toString("hex"), rows: {} };
+  const { account, pending, rows, ...rest } = JSON.parse(r.data) as Saved;
+  return { ...rest, rows: rows ?? { google: { ...(account ? { account } : {}), ...(pending ? { pending } : {}) } } };
 }
 
 export function sealedKey(hub: Hub): Uint8Array | undefined {
