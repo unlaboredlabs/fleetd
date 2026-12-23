@@ -5157,6 +5157,87 @@
       ],
       "type": "object"
     },
+    "ChatRead": {
+      "description": "How far a person has read one chat.",
+      "properties": {
+        "projectRef": {
+          "$ref": "defs.json#/$defs/ProjectRef"
+        },
+        "seq": {
+          "description": "The newest message `seq` they have seen there. It only moves forward.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "projectRef",
+        "seq"
+      ],
+      "type": "object"
+    },
+    "ChatReadsGetInput": {
+      "type": "object"
+    },
+    "ChatReadsGetOutput": {
+      "properties": {
+        "next": {
+          "type": "string"
+        },
+        "reads": {
+          "description": "The caller's mark for each chat that has one; empty for a key with no person. A chat without one counts as read.",
+          "items": {
+            "$ref": "#/$defs/ChatRead"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "reads"
+      ],
+      "type": "object"
+    },
+    "ChatReadsSetInput": {
+      "properties": {
+        "reads": {
+          "description": "The chats seen, each up to a message. A mark older than the one kept changes nothing.",
+          "items": {
+            "$ref": "#/$defs/ChatRead"
+          },
+          "maxItems": 2000,
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "reads"
+      ],
+      "type": "object"
+    },
+    "ChatReadsSetOutput": {
+      "properties": {
+        "next": {
+          "type": "string"
+        },
+        "reads": {
+          "description": "The marks now kept for the chats sent, without those of a bot that is gone or not the caller's to see.",
+          "items": {
+            "$ref": "#/$defs/ChatRead"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "reads"
+      ],
+      "type": "object"
+    },
     "ChatSection": {
       "description": "One of a person's own sections of chats.",
       "properties": {
@@ -12531,6 +12612,18 @@
         "chat_pins_set.output": {
           "$ref": "#/$defs/ChatPinsSetOutput"
         },
+        "chat_reads_get.input": {
+          "$ref": "#/$defs/ChatReadsGetInput"
+        },
+        "chat_reads_get.output": {
+          "$ref": "#/$defs/ChatReadsGetOutput"
+        },
+        "chat_reads_set.input": {
+          "$ref": "#/$defs/ChatReadsSetInput"
+        },
+        "chat_reads_set.output": {
+          "$ref": "#/$defs/ChatReadsSetOutput"
+        },
         "chat_sections_get.input": {
           "$ref": "#/$defs/ChatSectionsGetInput"
         },
@@ -14061,6 +14154,10 @@
         "chat_pins_get.output",
         "chat_pins_set.input",
         "chat_pins_set.output",
+        "chat_reads_get.input",
+        "chat_reads_get.output",
+        "chat_reads_set.input",
+        "chat_reads_set.output",
         "chat_sections_get.input",
         "chat_sections_get.output",
         "chat_sections_set.input",
@@ -21143,6 +21240,38 @@
       "type": "object"
     },
     "PushBadgeInput": {
+      "properties": {
+        "chats": {
+          "$ref": "#/$defs/PushChats",
+          "description": "Counts the chats with a message not seen or a card still open, each once, and keeps this for the phones registered\nwith the caller's key. Absent (an older app): each open request, and each chat waiting on a reply."
+        }
+      },
+      "type": "object"
+    },
+    "PushChats": {
+      "description": "What only this phone knows of its chats, for its icon's number (the apps' chatUnseen.ts).",
+      "properties": {
+        "muted": {
+          "description": "Muted on this phone: only a card still open counts there.",
+          "items": {
+            "$ref": "defs.json#/$defs/ProjectRef"
+          },
+          "maxItems": 2000,
+          "type": "array"
+        },
+        "unread": {
+          "description": "Marked unread by hand on this phone: counts until it is opened.",
+          "items": {
+            "$ref": "defs.json#/$defs/ProjectRef"
+          },
+          "maxItems": 2000,
+          "type": "array"
+        }
+      },
+      "required": [
+        "muted",
+        "unread"
+      ],
       "type": "object"
     },
     "PushBadgeOutput": {
@@ -21205,6 +21334,10 @@
     },
     "PushDeviceRegisterInput": {
       "properties": {
+        "chats": {
+          "$ref": "#/$defs/PushChats",
+          "description": "Has the number on its icon counted as push_badge counts it with `chats`. Absent: as for an older app."
+        },
         "name": {
           "maxLength": 80,
           "minLength": 1,

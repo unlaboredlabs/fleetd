@@ -67,6 +67,7 @@ import { providerOf } from "../model_accounts/index.ts";
 import { stampClosed, stampLatest } from "./closed.ts";
 import { completedRuns, isReplyOf, leadMessages, leadSource, leadText, replyHash, replyIds, replyTurn, madeUpAt, madeUpLine, order, question, said, steer, type ThreadMessage, turnTexts } from "./history.ts";
 import { AGENT_PER_MINUTE, chat, type NewMessage } from "./index.ts";
+import { listedFor } from "./listed.ts";
 import { parts as partsOf, unshown as unshownBlocks } from "./parts.ts";
 import { asksQuestion, type Reach } from "./rules.ts";
 import { OFFER_SOURCE, offerOptions, tapped } from "../watchers/checkin.ts";
@@ -1416,11 +1417,11 @@ export async function landMissed(hub: Hub, machine: MachineId | undefined): Prom
   }
 }
 
-/** For the snapshot and fleetd_status: every project's chat state. */
-export function states(hub: Hub): ProjectChatState[] {
+/** For the snapshot and fleetd_status: the chat state of each project in the caller's list. */
+export function states(hub: Hub, caller: Caller): ProjectChatState[] {
   let projects;
   try {
-    projects = store(hub).projectsShown().slice(0, 50);
+    projects = listedFor(hub, caller, store(hub).projectsShown()).items;
   } catch {
     return [];
   }

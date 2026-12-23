@@ -335,6 +335,18 @@
       ],
       "type": "object"
     },
+    "ChatReadsData": {
+      "description": "`chat.reads`: whose read marks moved.",
+      "properties": {
+        "personId": {
+          "$ref": "defs.json#/$defs/PersonId"
+        }
+      },
+      "required": [
+        "personId"
+      ],
+      "type": "object"
+    },
     "ChatSectionsData": {
       "description": "`chat.sections`: whose sections of chats changed.",
       "properties": {
@@ -567,6 +579,9 @@
         "chat.pins": {
           "$ref": "#/$defs/ChatPinsData"
         },
+        "chat.reads": {
+          "$ref": "#/$defs/ChatReadsData"
+        },
         "chat.sections": {
           "$ref": "#/$defs/ChatSectionsData"
         },
@@ -745,6 +760,7 @@
         "chat.message",
         "chat.message_pins",
         "chat.pins",
+        "chat.reads",
         "chat.sections",
         "chat.waiting",
         "checklist.changed",

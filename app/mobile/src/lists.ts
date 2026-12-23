@@ -1,10 +1,10 @@
 // The home list, as plain view data: what needs you on top, then every other chat, newest first, each with its line
 // (shared/rowLine.ts: what waits on you, "Working…", its lead's status line or its newest message). A project wants you
 // as the desktop's sidebar says (screens/shell/model.ts): a secret or an approval open for it, or its lead waiting for
-// your reply. An archived project is in neither, unless an approval of its waits: it is under Archived. Pure, so it is
+// your reply. An archived project is in neither, unless a card of its waits: it is under Archived. Pure, so it is
 // unit-tested.
 import { previewOf } from "./chatView";
-import { botStage, chatItems, emptyChat, googleAsk, hasHidden, isArchived, leadLaneId, requestWhat, rowSay, shellWord, tilde, type BotStage, type Chat, type ChatItem, type ChatMessage, type CommandApprovalItem, type GoogleAsk, type HubError, type HumanRequest, type ProjectChatState, type ProjectSummary, type Proposal, type RowLine, type Waiting } from "./desktop";
+import { botStage, cardOpen, chatItems, emptyChat, googleAsk, hasHidden, isArchived, leadLaneId, requestWhat, rowSay, shellWord, tilde, type BotStage, type Chat, type ChatItem, type ChatMessage, type CommandApprovalItem, type GoogleAsk, type HubError, type HumanRequest, type ProjectChatState, type ProjectSummary, type Proposal, type RowLine, type Waiting } from "./desktop";
 import { unreadCount, type Prefs } from "./prefs";
 import { keyOf, newerCopy, sayable, type Key, type State } from "./store";
 
@@ -33,7 +33,7 @@ export const chatsState = (state: State, searching: boolean) => ({
 export interface Row {
   readonly key: Key;
   readonly project: ProjectSummary;
-  /** Archived, and shown only while an approval of its waits, or under Archived. */
+  /** Archived, and shown only while a card of its waits, or under Archived. */
   readonly archived: boolean;
   /** Why it wants you, in a few words; undefined when it doesn't. */
   readonly want: string | undefined;
@@ -258,12 +258,13 @@ export const lists = (s: Pick<State, "projects" | "chatStates" | "requests" | "b
       };
     })
     .sort(byRecent);
-  // An archived project's approvals stay open on the hub, and count in the badges: its chat shows while one waits.
-  const shown = rows.filter((r) => !r.archived || r.approvals > 0);
+  // An archived project's cards stay open on the hub, and count on the app's icon: its chat shows while one waits.
+  const waits = (r: Row): boolean => r.approvals > 0 || cardOpen(s.chatStates[r.key], s.me);
+  const shown = rows.filter((r) => !r.archived || waits(r));
   return {
     needsYou: shown.filter((r) => r.want !== undefined),
     chats: shown.filter((r) => r.want === undefined),
-    archived: rows.filter((r) => r.archived && r.approvals === 0),
+    archived: rows.filter((r) => r.archived && !waits(r)),
   };
 };
 
@@ -328,7 +329,7 @@ const waitingFirst = (a: Row, b: Row): number => Number(b.want !== undefined) - 
 /**
  * The chats list, as chat apps keep it: one list, the chats that wait on you on top, then the pinned ones in the
  * order pinned, then every other chat with what spoke last first. Each says how many messages came since you read it,
- * and whether it's muted (its count goes grey). Archived projects are only under Archived, except while an approval of
+ * and whether it's muted (its count goes grey). Archived projects are only under Archived, except while a card of
  * theirs waits. `pinned`: this hub's pins, in the person's order (prefs.ts pinsOf).
  */
 export const chatList = (s: Parameters<typeof lists>[0], prefs: Prefs, filter: Filter = "all", pinned: readonly Key[] = []): readonly ChatRow[] | undefined => {
@@ -345,7 +346,7 @@ export const chatList = (s: Parameters<typeof lists>[0], prefs: Prefs, filter: F
         ...r,
         pinned: pinnedRank.has(r.key),
         muted: mutedSet.has(r.key),
-        unread: unreadCount(prefs, r.key, s.chatStates[r.key]?.lastSeq, held),
+        unread: unreadCount(prefs, r.key, s.chatStates[r.key]?.lastSeq, held, s.me),
         markedUnread: unreadSet.has(r.key),
         lastSeq: s.chatStates[r.key]?.lastSeq ?? 0,
       };

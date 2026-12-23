@@ -8,7 +8,7 @@
 // and the filters in the header (Android: a row of chips over the list). Swipe a row right to mark it read or unread or to pin it, left to mute
 // it, as a chat swipes in Messages (ui/SwipeRow.tsx); hold it or a pinned avatar for the same in iOS's own menu
 // (ui/HoldMenu.tsx). A filter or a search shows the pinned chats as rows. Pins are kept per person on the hub
-// (pins.ts); mute and read live on this phone (prefs.ts). Search finds chats by name and messages by their words (search.ts). Pulling down reads
+// (pins.ts), and so is how far each chat was read (reads.ts); mute and a chat marked unread live on this phone (prefs.ts). Search finds chats by name and messages by their words (search.ts). Pulling down reads
 // the hub again. Under the pins, the chats in none of the person's sections come first, then each section under its
 // quiet label (Sections.tsx), which folds it at a tap; a chat's hold menu moves it to one. A filter or a search is a
 // flat list, with no labels. Beside the chat (src/split.ts), a row opens its chat in the other pane, marked while it's open.
@@ -266,10 +266,6 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
       },
     });
   }, [navigation, t.accent, session, swiped, ownBars, noBots]);
-
-  // Chats seen for the first time count as read up to what they hold: a new phone doesn't open on a wall of counts.
-  const lastSeqs = useMemo(() => Object.fromEntries(Object.entries(state.chatStates).map(([k, c]) => [k, c.lastSeq])), [state.chatStates]);
-  useLayoutEffect(() => dispatchPrefs({ t: "seen", lastSeqs }), [lastSeqs]);
 
   // This hub's pins, only of chats it has: a pin of another hub's never counts or goes up.
   const rawPins = pinsOf(prefs, paired.hub);

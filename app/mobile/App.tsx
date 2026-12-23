@@ -19,7 +19,7 @@ import { requireOptionalNativeModule } from "expo";
 import * as SplashScreen from "expo-splash-screen";
 import { StatusBar } from "expo-status-bar";
 import * as SystemUI from "expo-system-ui";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ActionSheetIOS, Alert, AppState, Linking, Platform, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
@@ -42,11 +42,11 @@ import { isPhoneLink, parsePhoneLink } from "../desktop/src/shared/phoneLink";
 import { accountPreview, askedOn, deleteAccount } from "./src/accountDelete";
 import { pairAgainTitle, pairLinkStep, refusedWords } from "./src/hub/pairLink";
 import { HubMetaContext, HubStoreContext, SessionContext, useHubSelect, type ChatsParams, type HubMeta, type HubStore, type PairParams, type RootParams, type SettingsParams } from "./src/hubContext";
-import { pushDeps, useTappedRoute } from "./src/notifications";
+import { pushDeps, setOpenHub, useTappedRoute } from "./src/notifications";
 import { NotifyAsk } from "./src/screens/NotifyAsk";
 import { WorkspacePickerSheet } from "./src/screens/WorkspacePicker";
 import { DEVICE } from "./src/device";
-import { pinStoreFor, sectionStoreFor } from "./src/prefsStore";
+import { pinStoreFor, readAs, readStoreFor, sectionStoreFor, sharePrefs } from "./src/prefsStore";
 import { sameHub } from "./src/devices";
 import { chatAt, type Route } from "./src/push";
 import { Chats, searchBar } from "./src/screens/Chats";
@@ -154,6 +154,7 @@ export default function App() {
       ]);
       const shown: KeptHub | null = shownRaw;
       const list = kept === null ? (shown === null ? [] : [shown]) : withShown(kept, shown);
+      if (kept !== null) sharePrefs(list);
       setAccount(saved);
       setHubs(list);
       if (needPaired) {
@@ -229,6 +230,9 @@ export default function App() {
     },
     [hubs, paired, show],
   );
+  useEffect(() => {
+    if (paired === null) readAs(null);
+  }, [paired]);
   const theme = useMemo(() => navigationTheme(t), [t]);
   // A pairing link from outside the app (iOS's Camera, a page, a message): a phone that isn't paired asks first, once
   // the pairing screens are up, as anyone can send one; a paired one says how to switch hubs.
@@ -470,12 +474,14 @@ interface HubProps {
 
 function Hub({ paired, hubs, account, onForget, onRefused, onShow, onSignedIn, onSignedOut, opened, onOpened }: HubProps) {
   const session = useMemo(() => {
-    const made = new Session({ hub: paired.hub, key: paired.key, transport: webSocketTransport, push: pushDeps, pins: pinStoreFor(paired.hub), sections: sectionStoreFor(paired.hub), cache: diskCache, previews: diskPreviews });
+    const made = new Session({ hub: paired.hub, key: paired.key, transport: webSocketTransport, push: pushDeps, pins: pinStoreFor(paired.hub), sections: sectionStoreFor(paired.hub), reads: readStoreFor(paired.hub, paired.key), cache: diskCache, previews: diskPreviews });
     // Start dialling immediately in parallel with React's first render and native view mounting.
     made.start();
     perfMark("session");
     return made;
   }, [paired.hub, paired.key]);
+  // Before anything here is marked read: another person's marks, or another workspace's, stay theirs.
+  useLayoutEffect(() => readAs({ hub: paired.hub, key: paired.key }), [paired.hub, paired.key]);
   // Narrow selectors so Hub itself NEVER re-renders on chat_delta, live, latest, orders, etc.
   const leftOut = useSyncExternalStore(session.subscribe, () => session.getState().leftOut);
   const refused = useSyncExternalStore(session.subscribe, () => {
@@ -524,6 +530,11 @@ function Hub({ paired, hubs, account, onForget, onRefused, onShow, onSignedIn, o
     tryPending();
   }, [opened, onOpened, tryPending, session]);
 
+  // Read before the link is up, as this phone registers for notifications with what it muted.
+  useLayoutEffect(() => {
+    setOpenHub({ hub: paired.hub, session });
+    return () => setOpenHub(null);
+  }, [session, paired.hub]);
   useEffect(() => {
     // Only from behind: Control Center, a system alert or Face ID make the app inactive a moment, and its link lives.
     let was = AppState.currentState;

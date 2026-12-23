@@ -1,5 +1,6 @@
 // The sidebar's projects, from the data layer: your pinned ones first, then the rest by their newest line, newest first
-// (pins.ts), the ones in your sections after the ones in none (sections.ts), archived ones left out: the project list
+// (pins.ts), the ones in your sections after the ones in none (sections.ts), archived ones left out unless a card in one
+// waits on you, which the app icon's number counts: the project list
 // (needs-you and agents at work), the open requests (what a lead waits on you for), Status's rows (what is blocked),
 // each chat's newest line (latest.ts) and what you last saw in each chat. Offline, the projects
 // held from before, with their marks as last known (the open requests the store keeps).
@@ -7,8 +8,8 @@ import { useEffect, useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { chatItems, emptyChat } from "../../src/data/chat";
 import { hubKey, useData, useDataLayer, useToolQuery } from "../../src/data/react";
-import { markSeen, useSeen } from "../../src/data/seen";
 import { selectShownProjects } from "../../src/data/selectors";
+import { cardOpen } from "../../../shared/chatUnseen";
 import { waitingOn } from "../chat/attentionModel";
 import { hideWait, useHiddenWaits } from "../chat/hiddenWait";
 import { sidebarOrder } from "../projects/model";
@@ -18,6 +19,7 @@ import { usePersonNames } from "../admin/names";
 import { useHubRole } from "../admin/role";
 import { useFollowLatest, useLatest } from "./latest";
 import { arranged, usePins } from "./pins";
+import { useChatReads } from "./reads";
 import { useSections } from "./sections";
 
 const OPEN_REQUESTS = { state: "open", limit: 100 } as const;
@@ -37,12 +39,8 @@ export const useSidebarProjects = (open: ProjectKey | null): ReadonlyArray<Sideb
   const latest = useLatest(hub);
   const chats = useData((s) => s.chatStates);
   const lastAt = useMemo(() => Object.fromEntries(Object.entries(chats).map(([k, c]) => [k, c.lastMessageAt])), [chats]);
-  const allSeen = useSeen();
-  // This hub's marks, by project key: another hub's are kept under its id (hubKey).
-  const seen = useMemo(
-    () => Object.fromEntries((rows ?? []).flatMap((r) => (allSeen[hubKey(hub, r.key)] === undefined ? [] : [[r.key, allSeen[hubKey(hub, r.key)] ?? 0]]))),
-    [rows, allSeen, hub],
-  );
+  const openKey = open === null ? null : projectId(open);
+  const seen = useChatReads(rows, openKey);
   const blocked = useMemo(
     () => (status === undefined ? undefined : new Map(status.filter((r) => r.state === "blocked").map((r) => [projectId(r.projectRef), r.blockedReason]))),
     [status],
@@ -78,27 +76,16 @@ export const useSidebarProjects = (open: ProjectKey | null): ReadonlyArray<Sideb
     }
   }, [hiddenReplies, chats, hidden, hub]);
   const names = usePersonNames();
-  const openKey = open === null ? null : projectId(open);
-  // The open chat is seen as it grows; a project seen for the first time starts read, not as a backlog of unread.
-  useEffect(() => {
-    if (rows === undefined) return;
-    const marks: Record<string, number> = {};
-    for (const r of rows) {
-      if (r.lastSeq === undefined) continue;
-      if (r.key === openKey || seen[r.key] === undefined) marks[hubKey(hub, r.key)] = r.lastSeq;
-    }
-    markSeen(marks);
-  }, [rows, openKey, seen, hub]);
   return useMemo(() => {
     const shown = toSidebar(rows, { requests, blocked, seen, open, latest, lastAt, pins, sections, me, names, hiddenReplies });
     return shown === undefined
       ? undefined
       : arranged(
-          sidebarOrder(shown),
+          sidebarOrder(shown, (p) => cardOpen(chats[p.key], me)),
           pins,
           undefined,
           sections?.map((s) => s.id),
         );
-  }, [rows, requests, blocked, seen, open, latest, lastAt, pins, sections, me, names, hiddenReplies]);
+  }, [rows, requests, blocked, seen, open, latest, lastAt, pins, sections, me, names, hiddenReplies, chats]);
 };
 

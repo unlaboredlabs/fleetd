@@ -30,9 +30,7 @@ export function start(hub: Hub): void {
   });
   registerLeadCalls(hub);
   // fleetd_status (and so the app's snapshot) carries each readable project's chat state.
-  executorHooks(hub).extendStatus((h, caller) => {
-    return { chats: states(h).filter((s) => allows(caller, "read", s.projectRef.machineId)) };
-  });
+  executorHooks(hub).extendStatus((h, caller) => ({ chats: states(h, caller) }));
   // A lead's computer that went to sleep or woke: its chat state says so (the sidebar's and the chat's bot).
   executorHooks(hub).onAsleep((t) => {
     const r = { machineId: t.machineId, projectId: t.projectId };
