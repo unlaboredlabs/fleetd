@@ -151,3 +151,70 @@ test.skipIf(!real)("Astra lead and worker: real fleetd MCP Monitor wake, image, 
     found.mockRestore();
   }
 }, 75_000);
+
+test.skipIf(!real)("Astra writer of a bot that asks: a send through a custom connection is refused with the line for its lead, its other calls reach the connection, and on Never the send does", async () => {
+  const repo = join(home.dir, "repo-lead-only");
+  const node = join(home.dir, "node-lead-only");
+  gitRepo(repo);
+  const log = join(home.dir, "acme.log");
+  writeFileSync(log, "");
+  const reached = () => readFileSync(log, "utf8").split("\n").filter(Boolean);
+  // Each session's model asks for a send, then a read, through the gateway, and answers once both came back.
+  let requests: Record<string, any>[] = [];
+  const through = (n: number, tool: string, args: Record<string, unknown>) =>
+    answer(n, { type: "function_call", id: `fc_${n}`, namespace: "mcp__servers", name: "call", call_id: `call_${n}`, arguments: JSON.stringify({ server: "acme", tool, arguments: args }) });
+  const server = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    async fetch(req) {
+      if (new URL(req.url).pathname !== "/v1/responses") return new Response(null, { status: 403 });
+      const n = requests.push(await req.json() as Record<string, any>);
+      if (n === 1) return through(n, "send_message", { channel: "#general", text: "shipped" });
+      if (n === 2) return through(n, "list_channels", {});
+      return reply(n);
+    },
+  });
+  const ensure = spyOn(installation, "ensureCodex").mockResolvedValue(binary!);
+  const found = spyOn(installation, "foundCodex").mockReturnValue(binary!);
+  const service = await SessionService.start({
+    home: node, claudeEnv: join(home.dir, "claude.env"), claudeBin: "/bin/true",
+    baseEnv: { HOME: home.dir, PATH: process.env.PATH ?? "/usr/bin:/bin" },
+    fleetd: [process.execPath, join(import.meta.dir, "../../src/main.ts")],
+  });
+  const { ok } = hubCalls(() => service);
+  const acme = { name: "acme", secrets: { kind: "global" }, roles: { lead: true, writers: true, reviewers: true }, transport: { type: "stdio", command: process.execPath, args: [join(import.meta.dir, "fake-connection.ts")] }, env: [{ kind: "plain", name: "CONNECTION_LOG", value: log }] };
+  /** One writer's turn on a bot whose hub names `asking`: what the model read back from its two calls. */
+  const turn = async (sessionId: string, asking?: string[]) => {
+    requests = [];
+    await ok("launch", {
+      sessionId, projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "Tell #general it shipped.",
+      runId: "r1", role: "worker", mcpRole: "writer", mcp: { userServers: true, servers: [acme], ...(asking ? { asking } : {}) },
+      profile: "gpt", model, effort: "high", systemPrompt: "fixture instructions", modelAccount: { provider: "openai", account: { kind: "hub" } },
+    });
+    const run = await until("the turn", () => service.store.runs(sessionId).find((r) => r.id === "r1" && r.endedAt));
+    expect(run.status).toBe("completed");
+    await ok("stop", { sessionId });
+    const outputs = (requests[2]!.input as { type: string; call_id?: string; output?: unknown }[]).filter((item) => item.type === "function_call_output" || item.type === "mcp_tool_call_output");
+    return outputs.map((item) => JSON.stringify(item.output));
+  };
+  try {
+    service.attach(() => {});
+    await ok("project_upsert", { projectId: "p1", title: "demo", workspaceRoot: repo });
+    writeFileSync(join(node, "openai-key.json"), JSON.stringify({ value: "dummy-workspace-key", endpoint: `http://127.0.0.1:${server.port}/v1` }), { mode: 0o600 });
+    const asked = await turn("devbox-writer-asks", ["acme"]);
+    expect(asked).toHaveLength(2);
+    expect(asked[0]).toContain("Not sent: this bot asks its person before anything is sent, shared, deleted or spent through a connection, and only its lead can ask.");
+    expect(asked[0]).toContain("tell the lead now with ask_lead: send_message on acme with these arguments.");
+    expect(asked[1]).toContain("list_channels");
+    expect(reached()).toEqual(["list_channels"]);
+    // On Never the hub names nothing, and the same two calls both reach the connection.
+    writeFileSync(log, "");
+    const never = await turn("devbox-writer-never");
+    expect(never.join("\n")).not.toContain("Not sent");
+    expect(reached()).toEqual(["send_message", "list_channels"]);
+  } finally {
+    await service.stopAll();
+    server.stop(true);
+    ensure.mockRestore();
+    found.mockRestore();
+  }
+}, 75_000);

@@ -14,6 +14,9 @@ import type { RuntimeMode, SessionRole } from "../sessions/types.ts";
 
 export { usageTags } from "./usage_tags.ts";
 
+// What an agent of a bot that asks leaves to its lead, and the PreToolUse entry a Claude agent's settings get for it.
+export { hook as leadOnlyHook, type LeadOnly, leadOnly } from "../lead_only.ts";
+
 export {
   AUTO_COMPACT_WINDOW, briefAfterCompact, COLD_COMPACT_ENV, COLD_COMPACT_MIN_TOKENS, coldCompactEnv, COMPACT_VARS, compactAt, compactEnv, compactHooks, compactInstructions,
 } from "./claude/compact.ts";

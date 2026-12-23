@@ -4,6 +4,7 @@
 // machine (the installed agy, its install, whether it is signed in) is ./antigravity.ts.
 import type { Effort } from "../../shared/contracts.ts";
 import { effortOn } from "../../shared/efforts.ts";
+import type { LeadOnly } from "../lead_only.ts";
 import type { SessionRole } from "../sessions/types.ts";
 import { compactAt } from "./claude/compact.ts";
 export { signInUrl } from "./sign_in_url.ts";
@@ -130,7 +131,8 @@ export function gatewayCall(input: unknown): { server: string; tool: string; arg
   if (args !== null && (typeof args !== "object" || Array.isArray(args))) return undefined;
   return { server, tool, args: (args ?? {}) as Record<string, unknown> };
 }
-/** The gateway's variable: the bot's servers, as `{"mcpServers": {...}}` in Claude's `--mcp-config` words. */
+/** The gateway's variable: the bot's servers, as `{"mcpServers": {...}}` in Claude's `--mcp-config` words, and beside
+ * them `leadOnly`, what an agent of a bot that asks leaves to its lead (../lead_only.ts), when there is any. */
 export const GATEWAY_ENV = "FLEETD_MCP_GATEWAY";
 /** fleetd's own server's name in a session's `--mcp-config`. */
 export const FLEETD = "fleetd";
@@ -139,8 +141,11 @@ export const FLEETD = "fleetd";
  * agy shows its model at most TOOL_BUDGET of every server's tools together and hides the biggest past it, so the bot's
  * own servers (Paper's tools alone are 55 KB) never go to agy as they are: fleetd's own does, and beside it the gateway,
  * run by the same fleetd, which holds the rest and gives the model their tools when it searches for them. A session
- * without fleetd's own server gets them as they are. */
-export function mcpServers(config: string): unknown[] {
+ * without fleetd's own server gets them as they are.
+ *
+ * `leadOnly`: the gateway refuses the calls an agent leaves to its lead, with the line it reads (cli/mcp_gateway.ts
+ * `call`). Every agent has fleetd's own server, so its bot's servers are always behind the gateway. */
+export function mcpServers(config: string, leadOnly?: LeadOnly): unknown[] {
   const all = (JSON.parse(config) as { mcpServers?: Record<string, Record<string, any>> }).mcpServers ?? {};
   const pairs = (o: unknown) => Object.entries((o ?? {}) as Record<string, string>).map(([name, value]) => ({ name, value: String(value) }));
   const fleetd = Object.entries(all).find(([name]) => name.toLowerCase() === FLEETD)?.[1];
@@ -154,7 +159,7 @@ export function mcpServers(config: string): unknown[] {
       : { name, command: s.command, args: s.args ?? [], env: pairs(s.env) },
   );
   if (gated) {
-    const env = { ...(fleetd.env ?? {}), [GATEWAY_ENV]: JSON.stringify({ mcpServers: bots }) };
+    const env = { ...(fleetd.env ?? {}), [GATEWAY_ENV]: JSON.stringify({ mcpServers: bots, ...(leadOnly ? { leadOnly } : {}) }) };
     out.push({ name: GATEWAY, command: fleetd.command, args: [...(fleetd.args as string[]).slice(0, at), "mcp-gateway"], env: pairs(env) });
   }
   return out;
@@ -177,12 +182,14 @@ export function spec(o: {
   stateFile: string;
   /** The session's role, whose size the host compacts the conversation at (`compactAt`). */
   role?: SessionRole;
+  /** What an agent of a bot that asks leaves to its lead (../lead_only.ts `leadOnly`): the gateway refuses it. */
+  leadOnly?: LeadOnly;
 }): AcpSpec {
   const at = o.role === undefined ? undefined : compactAt(o.role);
   return {
     cwd: o.cwd,
     addDirs: o.addDirs,
-    mcpServers: mcpServers(o.mcpConfig),
+    mcpServers: mcpServers(o.mcpConfig, o.leadOnly),
     ...(o.exactReview ? { exactReview: true as const } : {}),
     ...(o.systemPrompt ? { systemPrompt: o.systemPrompt } : {}),
     model: agyModel(o.model) ?? o.model,

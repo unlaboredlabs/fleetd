@@ -434,13 +434,23 @@ export function customGateway(toolName: string, servers: McpServer[]): boolean {
  * (`verbWords`), a gateway's by the tool it runs. Undefined for every other name, a read's and an unknown one's alike, which
  * runs.
  */
-function customAsks(tool: string, input: unknown): ToolAction | undefined {
+export function customAsks(tool: string, input: unknown): ToolAction | undefined {
   if (namedReads(tool, input)) return undefined;
   const inner = called(tool, input);
   const innerAct = inner !== undefined ? verbWords(words(inner)) : "write";
   const act = innerAct !== "write" ? innerAct : verbWords(words(tool));
   return act === "write" ? undefined : act;
 }
+
+/**
+ * The words one of which a custom connection's tool name holds whenever `customAsks` has a word on its call: a verb
+ * that sends, shares, deletes or spends by itself, a thing a making verb sends, shares or pays, an order placed, and
+ * a gateway's `tool`, whose call is the tool its input names. A name with none of them runs for certain, so whoever
+ * must not slow such a call down (an agent's hook, node/lead_only.ts) looks no further than the name.
+ */
+export const CUSTOM_ASK_WORDS: readonly string[] = [
+  ...new Set([...ENDS, ...WRITTEN, ...SHARED, ...PAID, "order", "tool", ...[...ACTS].filter((x) => guessWords([x]) !== "write")]),
+].sort();
 
 /**
  * The hub's answer to a permission prompt for `toolName` with `input`, given the session's MCP servers. Undefined for

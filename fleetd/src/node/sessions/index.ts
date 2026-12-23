@@ -101,6 +101,7 @@ import { ownHomeDir, ownHomeEnv } from "../own_homes.ts";
 import { agentHomeDir, agentHomeEnv, agentHomesHere, briefLine as homeBriefLine, homeVars, intoHome, NO_XDG, prepareAgentHome, SHELL_HOME_ENV } from "../agent_home.ts";
 import { killOrphans, killRecorded } from "./proc.ts";
 import { briefNote, compileCacheEnv, jobsEnv } from "./share.ts";
+import * as leadOnly from "../lead_only.ts";
 import { hookCommand as paceHook } from "../monitor_pace.ts";
 import { CLOSED_TEXT } from "../runner/host/acp.ts";
 import {
@@ -363,6 +364,7 @@ export function settingsOverlay(
   memoryNote?: string,
   compact: Record<string, unknown[]> = {},
   paceHook?: string,
+  leadOnlyHook?: ReturnType<typeof leadOnly.hook>,
 ): string {
   const env: Record<string, string> = { ...claude.subagentsOffSettingsEnv(), ...extraEnv };
   env.DISABLE_AUTOUPDATER = "1";
@@ -377,6 +379,9 @@ export function settingsOverlay(
         { matcher: "*", hooks: [{ type: "command", command: holdHook, timeout: 6 * 3600 }] },
         // A Monitor's lines wake the agent at most once a minute (../monitor_pace.ts).
         ...(paceHook ? [{ matcher: "Monitor", hooks: [{ type: "command", command: paceHook, timeout: 30 }] }] : []),
+        // An agent of a bot that asks leaves a custom connection's sends to its lead (../lead_only.ts): only a tool
+        // whose name could be one reaches the hook.
+        ...(leadOnlyHook ? [leadOnlyHook] : []),
       ],
       // A process the session's memory cap killed: claude reads which and why beside the next tool result.
       ...(memoryNote
@@ -1730,6 +1735,13 @@ export class SessionService {
     }
   }
 
+  /** What the session's agent leaves to its lead, from the servers kept for this start; none for a lead, a plain
+   * thread or a bot on Never (../lead_only.ts). */
+  #leadOnly(dir: string): leadOnly.LeadOnly | undefined {
+    const kept = mcp.kept(dir);
+    return leadOnly.leadOnly(kept?.role, kept?.config);
+  }
+
   /** The hub's MCP servers for a session changed: kept for its next start (a running claude keeps the servers it
    * started with). A session from before MCP servers takes its role from what it is; a plain thread gets none. */
   #refreshMcp(id: string, config: McpSessionConfig): void {
@@ -2863,6 +2875,7 @@ export class SessionService {
       ask: row.local.allowedOnly ? [] : claude.roleAsk(row.local.role ?? "plain", spec.runtimeMode),
       stateFile: join(dir, onGrok ? "grok-session" : "agy-session"),
       role: row.local.role ?? "plain",
+      leadOnly: this.#leadOnly(dir),
     };
     const auth = antigravity.authOf(authEnv);
     const acp = xai ? grok.spec({ ...options, auth: xai }) : antigravity.spec({ ...options, auth });
@@ -2959,6 +2972,7 @@ export class SessionService {
       deny: spec.disallowedTools,
       allow: spec.allowedTools,
       ask: row.local.allowedOnly ? [] : claude.roleAsk(row.local.role ?? "plain", spec.runtimeMode),
+      leadOnly: this.#leadOnly(dir),
       stateFile,
       apiKey: auth.kind === "key",
       ...(auth.kind === "key" && auth.endpoint ? { endpoint: auth.endpoint } : {}),
@@ -3088,9 +3102,11 @@ exec /bin/sh "$@"
     const settings = join(dir, "settings.json");
     const helperModel = claude.helperModelOf(row.summary.model);
     const ask = row.local.allowedOnly ? [] : claude.roleAsk(role, row.summary.runtimeMode);
+    // A writer or reviewer of a bot that asks: the sends through its custom connections are its lead's (../lead_only.ts).
+    const held = this.#leadOnly(dir);
     // What a compaction keeps: the role's instructions, and an agent's first message (its brief) back after it.
     const compact = claude.compactHooks(role, role === "worker" ? this.#firstMessage(id) : undefined);
-    writeAtomic(settings, settingsOverlay({ ...accountSettings, ...roleVars }, skills.overrides(prepared), helperModel, ask, !!row.local.fast, claude.heavyLspOn({ ...botEnv, ...env }), holdHook(this.config.fleetd, this.home), noteFile(hostDir(this.home, id)), compact, paceHook(this.config.fleetd)));
+    writeAtomic(settings, settingsOverlay({ ...accountSettings, ...roleVars }, skills.overrides(prepared), helperModel, ask, !!row.local.fast, claude.heavyLspOn({ ...botEnv, ...env }), holdHook(this.config.fleetd, this.home), noteFile(hostDir(this.home, id)), compact, paceHook(this.config.fleetd), held ? leadOnly.hook(this.config.fleetd, held) : undefined));
     env.FLEETD_NODE_SOCK = sock;
     env.FLEETD_THREAD_ID = id;
     if (role === "worker" && this.monitorRelay) env.FLEETD_TASK_MONITORS = "1";
