@@ -24,6 +24,8 @@ export type GooglePending = {
   keyId?: string;
   /** Where the return page sends the browser on: the starting app's own address on its computer. */
   returnTo?: string;
+  /** The app that started it named the account or asked to add one. Without: only an address that is here is signed in. */
+  asked?: true;
   /** When the browser first came back from Google's page. */
   returnedMs?: number;
 };

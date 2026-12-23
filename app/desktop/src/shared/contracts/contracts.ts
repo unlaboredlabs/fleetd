@@ -4559,6 +4559,8 @@ export type GithubLoopback = string;
 export type GithubManifestCode = string;
 
 export type GoogleConnectInput = {
+  /** Another account is added, on a server of its own; one connected already is signed in again where it is. */
+  add?: boolean;
   /** Where this app reaches the hub: Google's sign-in sends the person's browser back there. Absent: the hub's own URL. */
   hubUrl?: string;
   /**
@@ -4567,8 +4569,9 @@ export type GoogleConnectInput = {
    */
   returnTo?: string;
   /**
-   * The Google account to sign in to again, by its server's name; only that one changes. Absent: another account is
-   * added, and one that turns out to be connected already is signed in again where it is.
+   * The Google account to sign in to again, by its server's name; only that one changes. With neither this nor `add`, as
+   * from an app that knows of one account: the first is connected, and with one there, only an address that is
+   * connected or was is signed in again; any other connects nothing.
    */
   server?: McpServerName;
 };

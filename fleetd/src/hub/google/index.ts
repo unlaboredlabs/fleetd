@@ -13,7 +13,7 @@ import { mayConnect } from "../mcp_servers/rules.ts";
 import { isoMs } from "../store/time.ts";
 import { type Composio, ComposioError, composio, composioUser, GOOGLE_APPS } from "./composio.ts";
 import { changeGoogle, type GooglePending, type GoogleRecord, googleRecord, sealedKey } from "./store.ts";
-import { GOOGLE_TOOLS, nextGoogleName } from "./tools.ts";
+import { cantAdd, GOOGLE_TOOLS, nextGoogleName } from "./tools.ts";
 
 /** One Google change at a time, whichever account's: what a sign-in turns out to be is settled against them all. */
 const ONE = "google";
@@ -92,16 +92,21 @@ export async function setKey(hub: Hub, key: string, authConfigId?: string): Prom
   });
 }
 
+/** What the app asked of a sign-in: one account's server again, or another account. Neither: it knows of one account. */
+export type Asked = { server?: string; add?: boolean };
+const unused = (x: McpServer) => x.oauth?.signedInAt === undefined;
+
 /**
- * The server a sign-in of `caller`'s is for, by the name it is to have: the one asked for, or with none asked for one
- * nobody has signed in to yet, else a new one. So an app from before a workspace had several, which names none, never
- * takes a connected account's place: what it signs in to is settled by whose account it turns out to be (`finish`).
+ * The server a sign-in of `caller`'s is for, by the name it is to have: the one asked for; for another account one
+ * nobody has signed in to yet, else a new one. An app from before a workspace had several asks for neither, and shows
+ * only `google`: its sign-in is on that one, and `finish` lets it take no account's place.
  */
-function rowFor(hub: Hub, caller: Caller, asked: string | undefined): string {
+function rowFor(hub: Hub, caller: Caller, { server: named, add }: Asked): string {
   const s = mcpServers(hub);
   const servers = googleServers(hub);
-  const unused = (x: McpServer) => x.oauth?.signedInAt === undefined;
   const { rows } = googleRecord(hub);
+  const used = servers.filter((x) => !unused(x));
+  const asked = named ?? (add ? undefined : (used.find((x) => x.name === "google") ?? used[0])?.name);
   // Another person's sign-in under way is theirs.
   const free = (x: McpServer) => unused(x) && (rows[x.name]?.pending?.personId ?? caller.person?.personId) === caller.person?.personId;
   const server = servers.find((x) => (asked === undefined ? free(x) : x.name === asked));
@@ -114,10 +119,10 @@ function rowFor(hub: Hub, caller: Caller, asked: string | undefined): string {
   return nextGoogleName([...team, ...s.perBot()].map((x) => x.name));
 }
 
-/** Opens a sign-in for `caller`, to the server `asked` again or to another account: the address of Google's page, and
+/** Opens a sign-in for `caller`, to what was `asked` for: the address of Google's page, and
  * the server it is for. `back` is where its browser returns, and `returnTo` where the return page sends it on: the
  * caller's app, on its own computer. */
-export async function connect(hub: Hub, caller: Caller, back: URL, returnTo: string, asked?: string): Promise<{ url: string; server: string }> {
+export async function connect(hub: Hub, caller: Caller, back: URL, returnTo: string, asked: Asked = {}): Promise<{ url: string; server: string }> {
   rowFor(hub, caller, asked);
   const c = client(hub);
   const kept = googleRecord(hub);
@@ -146,7 +151,7 @@ export async function connect(hub: Hub, caller: Caller, back: URL, returnTo: str
       drop(r, name, "pending");
       r.rows[name] = {
         ...r.rows[name],
-        pending: { state, accountId: link.accountId, userId, authConfigId: kept.authConfigId!, startedMs: hub.clock.now(), personId, keyId: caller.keyId, returnTo },
+        pending: { state, accountId: link.accountId, userId, authConfigId: kept.authConfigId!, startedMs: hub.clock.now(), personId, keyId: caller.keyId, returnTo, ...(asked.server !== undefined || asked.add ? { asked: true as const } : {}) },
       };
     });
     if (!googleServer(hub, name)) {
@@ -241,7 +246,9 @@ export function finish(hub: Hub, state: string, caller: Caller, back: URLSearchP
       const who = await c.who({ userId: pending.userId, accountId: pending.accountId });
       // Disconnected, or begun again, while Google was asked.
       if (signIn(hub, state) === undefined || !googleServer(hub, name)) return { failed: USED };
-      const to = rowOf(hub, name, who) ?? name;
+      const its = rowOf(hub, name, who);
+      if (its === undefined && !pending.asked && !googleServers(hub).every(unused)) return failed(hub, at, cantAdd(who.email));
+      const to = its ?? name;
       if (to !== name) {
         try {
           mayConnect(caller, googleServer(hub, to));

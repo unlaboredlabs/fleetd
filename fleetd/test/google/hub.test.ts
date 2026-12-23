@@ -155,9 +155,12 @@ const saveKey = (key = KEY, extra: Json = {}, by: Caller = k.ownerDevice) => k.c
 const APP = "http://127.0.0.1:53111/r/one";
 /** The device whose sign-in is open. */
 let opener: Caller;
+/** An app from before a workspace could have several accounts: it asks for none by name, nor for another. */
+const OLDER = Symbol("older app");
 /** `server`: the one to sign in again, as the app names it on Reconnect; none adds an account. */
-async function open(by: Caller = k.ownerDevice, returnTo = APP, server?: string) {
-  const out = await k.call<{ url: string; server: string }>(by, "google_connect", { hubUrl: HUB_URL, returnTo, ...(server ? { server } : {}) });
+async function open(by: Caller = k.ownerDevice, returnTo = APP, server?: string | typeof OLDER) {
+  const asked = server === OLDER ? {} : server ? { server } : { add: true };
+  const out = await k.call<{ url: string; server: string }>(by, "google_connect", { hubUrl: HUB_URL, returnTo, ...asked });
   opener = by;
   return out;
 }
@@ -176,7 +179,7 @@ async function back(url = service.back, by: Caller = opener) {
   const done = await finishAs(by, sent.to.search);
   return { status: done.ok ? 200 : 400, text: `${done.title} ${done.text}` };
 }
-async function connected(by: Caller = k.ownerDevice, email?: string, scope?: string, server?: string) {
+async function connected(by: Caller = k.ownerDevice, email?: string, scope?: string, server?: string | typeof OLDER) {
   if (googleRecord(k.hub).authConfigId === undefined) await saveKey();
   await open(by, APP, server);
   const id = service.signIn(email, scope);
@@ -905,7 +908,6 @@ const refresh = async (id: string) => expect([service.ended, service.removed.inc
 test("a second Google account is added beside the first, which stays signed in; each is its own server", async () => {
   await connected();
   const before = row();
-  // As an app names none: another account, whichever version it is.
   await open();
   service.signIn(WORK);
   const page = await back();
@@ -987,7 +989,7 @@ test("an address that is connected already is signed in again on its own server,
   for (const [server, as] of [["google", "ann@example.com"], ["google-2", WORK]] as const) expect([(await use("lead-1", ...READ, server)).isError, ranAs()]).toEqual([false, as]);
 });
 
-test("signed out, an account that signs in again is its own server's, from an app that names none too", async () => {
+test("signed out, an account that signs in again is its own server's", async () => {
   const id = await connected();
   await change({ projects: [PROJECT] });
   service.accounts.get(id)!.status = "EXPIRED";
@@ -1020,6 +1022,50 @@ test("signing one in to a different Google account replaces that one's account a
   expect((await use("lead-1", ...READ)).isError).toBe(false);
   // Only a server that is there is signed in again.
   expect(await refusal(open(k.ownerDevice, APP, "google-7"))).toMatchObject({ code: "not_found", message: "There is no Google account named google-7." });
+});
+
+test("an older app's sign-in connects the first account and refreshes one that is here, and never adds or replaces one", async () => {
+  await connected(k.ownerDevice, undefined, undefined, OLDER);
+  await change({ projects: [PROJECT] });
+  const at = row()!.oauth!.signedInAt!;
+  // Its "Use another account": what it added, it would never show, and every bot would have it.
+  expect((await open(k.ownerDevice, APP, OLDER)).server).toBe("google");
+  service.signIn(WORK);
+  const page = await back();
+  await settle();
+  expect(page).toMatchObject({ status: 400, text: expect.stringContaining(`${WORK} wasn't connected: this version of fleetd can't add another Google account.`) });
+  expect(await list()).toEqual([["google", "ann@example.com", "connected"]]);
+  expect(row()).toMatchObject({ projects: [PROJECT], oauth: { signedInAt: at, signingIn: false } });
+  expect([(await use("lead-1", ...READ)).isError, ranAs()]).toEqual([false, "ann@example.com"]);
+  // Only what was just allowed ends.
+  expect(service.ended).toEqual([`sub-${WORK}`]);
+  expect(service.accounts.size).toBe(1);
+
+  // The address that is there: signed in again, with its bots.
+  await connected(k.ownerDevice, undefined, undefined, OLDER);
+  expect(row()!.oauth!.signedInAt! > at).toBe(true);
+  expect(row()?.projects).toEqual([PROJECT]);
+  // Another row's address: that one's.
+  await connected(k.ownerDevice, WORK);
+  await connected(k.ownerDevice, WORK, undefined, OLDER);
+  expect(await list()).toEqual([["google", "ann@example.com", "connected"], ["google-2", WORK, "connected"]]);
+
+  // Signed out, its row says why another address didn't do, and its own signs it in.
+  service.accounts.get(held().account!.accountId)!.status = "EXPIRED";
+  await use("lead-1", ...READ);
+  await open(k.ownerDevice, APP, OLDER);
+  service.signIn("bo@example.com");
+  await back();
+  expect(row()?.oauth).toMatchObject({ status: "signed_out", account: "ann@example.com", problem: expect.stringContaining("bo@example.com wasn't connected") });
+  await connected(k.ownerDevice, undefined, undefined, OLDER);
+  expect(await list()).toEqual([["google", "ann@example.com", "connected"], ["google-2", WORK, "connected"]]);
+
+  // Its `google` gone, it still adds none.
+  await remove();
+  await open(k.ownerDevice, APP, OLDER);
+  service.signIn("cyn@example.com");
+  expect((await back()).status).toBe(400);
+  expect(await list()).toEqual([["google-2", WORK, "connected"]]);
 });
 
 test("disconnecting one of two leaves the other as it was, and its name is free again", async () => {

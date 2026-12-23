@@ -8242,6 +8242,10 @@
     },
     "GoogleConnectInput": {
       "properties": {
+        "add": {
+          "description": "Another account is added, on a server of its own; one connected already is signed in again where it is.",
+          "type": "boolean"
+        },
         "hubUrl": {
           "description": "Where this app reaches the hub: Google's sign-in sends the person's browser back there. Absent: the hub's own URL.",
           "maxLength": 2048,
@@ -8258,7 +8262,7 @@
         },
         "server": {
           "$ref": "#/$defs/McpServerName",
-          "description": "The Google account to sign in to again, by its server's name; only that one changes. Absent: another account is\nadded, and one that turns out to be connected already is signed in again where it is."
+          "description": "The Google account to sign in to again, by its server's name; only that one changes. With neither this nor `add`, as\nfrom an app that knows of one account: the first is connected, and with one there, only an address that is\nconnected or was is signed in again; any other connects nothing."
         }
       },
       "type": "object"

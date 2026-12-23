@@ -83,7 +83,7 @@ export function GoogleConnect(props: { rows: ReadonlyArray<McpServer>; server: s
     const hubUrl = appUrl === undefined ? {} : { hubUrl: appUrl.includes("://") ? appUrl : `http://${appUrl}` };
     void window.fleetd
       .signInReturn(hub)
-      .then((to) => call("google_connect", { ...hubUrl, ...(to === null ? {} : { returnTo: to }), ...(props.several && server !== undefined ? { server } : {}) }).then((out) => ({ ...out, to })))
+      .then((to) => call("google_connect", { ...hubUrl, ...(to === null ? {} : { returnTo: to }), ...(!props.several ? {} : server !== undefined ? { server } : { add: true }) }).then((out) => ({ ...out, to })))
       .then(
       ({ url, to, server: on = server ?? "google" }) => {
         if (!here.current) return;

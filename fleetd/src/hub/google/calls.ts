@@ -21,7 +21,7 @@ import { googleAction, googleAsks, googleCall, grantKey } from "./tools.ts";
 
 export function register(tools: Registry): void {
   tools.add("google_connect", async (hub, caller, input) => ({
-    ...(await connect(hub, caller, await returnAddress(hub, caller, input.hubUrl), appReturn(input.returnTo), input.server)),
+    ...(await connect(hub, caller, await returnAddress(hub, caller, input.hubUrl), appReturn(input.returnTo), input)),
     next: "Open url in the person's browser. Once they come back, the team's server named by server shows connected (event mcp.oauth); an account that was connected already is signed in again on its own server instead.",
   }));
   tools.add("google_key_set", async (hub, caller, input) => {

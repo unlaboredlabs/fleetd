@@ -343,7 +343,8 @@ it("adds a second account from the first one's menu, and then shows a row for ea
   await pick(rowOf("sam@example.com"), "Add another account");
   expect(step()).toBe("connect");
   await click(button("Continue to Google"));
-  // No name: the hub adds an account, and the one connected isn't the one signed in again.
+  // Asked for as another account: the one connected isn't the one signed in again.
+  expect(connectInput).toMatchObject({ add: true });
   expect(connectInput).not.toHaveProperty("server");
   await heard([google(signedIn), google({ status: "signed_out", signingIn: true }, { name: "google-2" })]);
   expect(step()).toBe("waiting");
@@ -361,6 +362,7 @@ it("signs in again the row it was pressed on, by name, and comes back to that ro
   await click(button("Reconnect", rowOf("work@example.com")));
   await click(button("Continue to Google"));
   expect(connectInput).toMatchObject({ server: "google-2" });
+  expect(connectInput).not.toHaveProperty("add");
   await click(button("Cancel"));
   expect(document.activeElement).toBe(button("Reconnect", rowOf("work@example.com")));
 });
@@ -445,6 +447,7 @@ it("offers a hub that keeps one account only to use another in its place, and se
   await click([...document.querySelectorAll<HTMLElement>("[role='menuitem']")].find((i) => i.textContent === "Use another account") ?? row());
   await click(button("Continue to Google"));
   expect(connectInput).not.toHaveProperty("server");
+  expect(connectInput).not.toHaveProperty("add");
 });
 
 it("names each of several accounts by its address in the strip and on a bot's page", () => {
