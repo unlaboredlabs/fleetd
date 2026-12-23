@@ -448,9 +448,10 @@ export const googleToolsAs = (account: string | undefined): typeof GOOGLE_TOOLS 
 export const googleSays = (account: string): string =>
   `This is the Google account ${account} (Gmail, Calendar, Drive, Docs, Sheets), and its tools act as that address alone. With more than one Google account connected, use the one whose address the work is for; when that isn't clear, ask.`;
 
+export const CANT_ADD = "version of fleetd can't add another Google account.";
+export const UPDATE_APP = "Update the app, or reload the page in a browser, then press Add another account in Connections.";
 /** Why a sign-in from an app that knows of one account, and can't ask for another, connected nothing. */
-export const cantAdd = (address: string): string =>
-  `${address} wasn't connected: this version of fleetd can't add another Google account. Update the app, or reload the page in a browser, then press Add another account in Connections.`;
+export const cantAdd = (address: string): string => `${address} wasn't connected: this ${CANT_ADD} ${UPDATE_APP}`;
 
 /** The name of the next Google account's server: `google`, else the first free one after it (google-2). `taken`: every
  * server's name, a bot's own too, as one of the same name would hide the team's from that bot. */

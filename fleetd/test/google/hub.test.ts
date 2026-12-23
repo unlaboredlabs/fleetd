@@ -1060,12 +1060,29 @@ test("an older app's sign-in connects the first account and refreshes one that i
   await connected(k.ownerDevice, undefined, undefined, OLDER);
   expect(await list()).toEqual([["google", "ann@example.com", "connected"], ["google-2", WORK, "connected"]]);
 
-  // Its `google` gone, it still adds none.
+});
+
+test("an older app, which shows only `google`, is told to update when a sign-in would be on another account's server", async () => {
+  await connected();
+  await connected(k.ownerDevice, WORK);
   await remove();
-  await open(k.ownerDevice, APP, OLDER);
-  service.signIn("cyn@example.com");
-  expect((await back()).status).toBe(400);
+  await settle();
+  // One of the account that is left is under way.
+  await open(k.ownerDevice, APP, "google-2");
+  service.signIn(WORK);
+  const before = { kept: googleRecord(k.hub), rows: (await seen()).global, links: service.accounts.size, ended: [...service.ended], removed: [...service.removed] };
+  const told = { code: "invalid", message: "This version of fleetd can't add another Google account.", fix: "Update the app, or reload the page in a browser, then press Add another account in Connections." };
+  expect(await refusal(open(k.ownerDevice, APP, OLDER))).toMatchObject(told);
+  await settle();
+  // No page was opened, and nothing here or at Google changed.
+  expect({ kept: googleRecord(k.hub), rows: (await seen()).global, links: service.accounts.size, ended: service.ended, removed: service.removed }).toEqual(before);
+  expect((await back()).status).toBe(200);
   expect(await list()).toEqual([["google-2", WORK, "connected"]]);
+
+  // The same with `google` there and never signed in to: back as the other's address, it would be gone.
+  expect((await open()).server).toBe("google");
+  await back(service.back.replace("status=success", "status=failed"));
+  expect(await refusal(open(k.ownerDevice, APP, OLDER))).toMatchObject(told);
 });
 
 test("disconnecting one of two leaves the other as it was, and its name is free again", async () => {

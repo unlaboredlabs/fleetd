@@ -13,7 +13,7 @@ import { mayConnect } from "../mcp_servers/rules.ts";
 import { isoMs } from "../store/time.ts";
 import { type Composio, ComposioError, composio, composioUser, GOOGLE_APPS } from "./composio.ts";
 import { changeGoogle, type GooglePending, type GoogleRecord, googleRecord, sealedKey } from "./store.ts";
-import { cantAdd, GOOGLE_TOOLS, nextGoogleName } from "./tools.ts";
+import { CANT_ADD, cantAdd, GOOGLE_TOOLS, nextGoogleName, UPDATE_APP } from "./tools.ts";
 
 /** One Google change at a time, whichever account's: what a sign-in turns out to be is settled against them all. */
 const ONE = "google";
@@ -99,24 +99,26 @@ const unused = (x: McpServer) => x.oauth?.signedInAt === undefined;
 /**
  * The server a sign-in of `caller`'s is for, by the name it is to have: the one asked for; for another account one
  * nobody has signed in to yet, else a new one. An app from before a workspace had several asks for neither, and shows
- * only `google`: its sign-in is on that one, and `finish` lets it take no account's place.
+ * only `google`: its sign-in is on that one, where `finish` lets it take no account's place. It is refused when that
+ * one isn't signed in to and another is: it would wait for good for what it never shows.
  */
 function rowFor(hub: Hub, caller: Caller, { server: named, add }: Asked): string {
   const s = mcpServers(hub);
   const servers = googleServers(hub);
   const { rows } = googleRecord(hub);
-  const used = servers.filter((x) => !unused(x));
-  const asked = named ?? (add ? undefined : (used.find((x) => x.name === "google") ?? used[0])?.name);
+  const older = named === undefined && !add;
   // Another person's sign-in under way is theirs.
   const free = (x: McpServer) => unused(x) && (rows[x.name]?.pending?.personId ?? caller.person?.personId) === caller.person?.personId;
-  const server = servers.find((x) => (asked === undefined ? free(x) : x.name === asked));
+  const server = servers.find((x) => (older ? x.name === "google" && (!unused(x) || (free(x) && servers.every(unused))) : named === undefined ? free(x) : x.name === named));
   // One nobody finished signing in to is no one's yet.
   mayConnect(caller, server === undefined || unused(server) ? undefined : server);
   if (server) return server.name;
-  if (asked !== undefined) throw new ToolError("not_found", `There is no Google account named ${asked}.`, "Open Connections and choose one that is there.");
+  if (named !== undefined) throw new ToolError("not_found", `There is no Google account named ${named}.`, "Open Connections and choose one that is there.");
   const team = s.list(TEAM);
+  const next = nextGoogleName([...team, ...s.perBot()].map((x) => x.name));
+  if (older && (servers.length > 0 || next !== "google")) throw new ToolError("invalid", `This ${CANT_ADD}`, UPDATE_APP);
   if (team.length >= MCP_SERVERS_MAX) throw new ToolError("invalid", `There are already ${MCP_SERVERS_MAX} connections, the most fleetd takes.`, "Remove one first.");
-  return nextGoogleName([...team, ...s.perBot()].map((x) => x.name));
+  return next;
 }
 
 /** Opens a sign-in for `caller`, to what was `asked` for: the address of Google's page, and
