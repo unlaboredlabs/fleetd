@@ -276,6 +276,25 @@ it("the phone registers once the hub's list came, with its muted and unread chat
   session.stop();
 });
 
+it("shows a bot that wasn't in its list once a card opens there, so what the icon counts can be found", async () => {
+  const ada: Bot = { id: "ada", lastSeq: 1 };
+  const phone = await open([ada], phonePrefs(), { ada: 1 });
+  const asks = () => phone.hub.links.flatMap((l) => l.sent).filter((m) => m.t === "snapshot").length;
+  const waits = (seq: number, b: Bot) => phone.hub.link.frame({ t: "event", seq, at: AT, type: "chat.waiting", data: chat(b) });
+  const before = asks();
+  waits(2, { ...ada, card: "mine" });
+  waits(3, { id: "old", lastSeq: 7 });
+  expect(asks()).toBe(before);
+  const old: Bot = { id: "old", lastSeq: 8, card: "mine", archived: true };
+  waits(4, old);
+  expect(asks()).toBe(before + 1);
+  phone.snapshot([ada, old]);
+  expect(phone.rows().map((r) => r.key)).toContain(key("old"));
+  waits(5, old);
+  expect(asks()).toBe(before + 1);
+  phone.session.stop();
+});
+
 it("read marks stay with the sign-in they were made on: another person on this phone, or a workspace with bots of the same names, gets none", async () => {
   const [ada, bo] = [readOwner("http://devbox:4790", "key_ada"), readOwner("http://devbox:4790", "key_bo")];
   expect(readOwner("http://devbox:4791", "key_ada")).not.toBe(ada);

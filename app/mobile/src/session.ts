@@ -1293,7 +1293,7 @@ export class Session {
     if (frame.t === "event" && frame.replayed === true) for (const listener of this.#eventListeners) listener(frame.event);
     else if (frame.t === "event") {
       for (const listener of this.#eventListeners) listener(frame.event);
-      const effects = effectsOf(frame.event);
+      const effects = effectsOf(frame.event, this.#state.projects);
       if (effects.requests) void this.#readRequests();
       if (effects.board) void this.#readBoard();
       if (effects.status) void this.#readStatus();
