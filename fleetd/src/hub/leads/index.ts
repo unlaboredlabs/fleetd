@@ -241,8 +241,9 @@ export class Leads {
     const back = (m: MachineId) => `${name(m)} ${all.some((o) => o.machineId === m && o.online) ? "takes agents again" : "is back"}`;
     const repo = uncloneable(this.hub, r);
     if (repo) {
-      const cause = repo.repoKey === undefined ? "its repo has no remote" : "fleetd hasn't read its repo's address yet";
-      return { why: `${away(r.machineId)} and this bot's code is only there, as ${cause}`, until: back(r.machineId) };
+      const [code, it] = repo.isOwn ? ["code", "its repo"] : [`repo ${repo.name}`, "it"];
+      const cause = repo.repoKey === undefined ? `${it} has no remote` : `fleetd hasn't read ${repo.isOwn ? "its repo's" : "its"} address yet`;
+      return { why: `${away(repo.machineId)} and this bot's ${code} is only there, as ${cause}`, until: back(repo.machineId) };
     }
     const failed = this.movesOf(r).at(-1);
     if (!failed) return undefined;
@@ -280,7 +281,7 @@ export class Leads {
    */
   placementFor(r: ProjectRef, all = this.machines()): { list: LeadMachine[]; old: LeadMachine[] } {
     const model = leadProfileOf(this.hub, r).model;
-    const home = uncloneable(this.hub, r) ? r.machineId : undefined;
+    const home = uncloneable(this.hub, r)?.machineId;
     const paused = new Set(this.movesOf(r).filter((f) => f.untilMs > nowMs(this.hub.clock)).map((f) => f.to));
     const cant = (m: LeadMachine) => (home !== undefined && m.machineId !== home) || paused.has(m.machineId);
     const old = all.filter((m) => !cant(m) && m.online && m.agents && m.ready !== false && missingRuntime(this.hub, m.machineId, model) !== undefined);

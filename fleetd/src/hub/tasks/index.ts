@@ -2549,7 +2549,7 @@ export class Tasks {
       )
       .get(r.machineId, r.projectId);
     const runMachine = leadRow?.m;
-    if (runMachine && runMachine !== r.machineId) {
+    if (runMachine && runMachine !== (repo?.checkout ?? r).machineId) {
       const repoName = repo && !sameProject(repo.checkout, r) ? repo.name : "";
       const ck = store(this.hub).checkoutGet(r, runMachine, repoName);
       if (ck) return { machineId: runMachine, projectId: ck.nodeProjectId };

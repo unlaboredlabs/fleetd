@@ -96,13 +96,17 @@ export function own(db: Database, project: ProjectRef): ProjectRepo | undefined 
   return row ? repoOf(row) : undefined;
 }
 
+/** A bot's repo as a move clones it: `machineId` has its checkout, which `isOwn` when it is the bot's own folder. */
+export type RepoRemote = { name: string; machineId: string; repoKey?: string; remoteUrl?: string; base?: string; isOwn: boolean };
+
 /** Cloneable remote URL stored for each repo of `project`, keyed by repo name (for fresh clones on move). */
-export function remotesOf(db: Database, project: ProjectRef): { name: string; repoKey?: string; remoteUrl?: string; base?: string; isOwn: boolean }[] {
+export function remotesOf(db: Database, project: ProjectRef): RepoRemote[] {
   return db
     .query<Row, [string, string]>(`SELECT ${COLUMNS} FROM repos WHERE machine_id = ? AND project_id = ? ORDER BY n`)
     .all(project.machineId, project.projectId)
     .map((row) => ({
       name: row.name,
+      machineId: row.checkout_machine_id,
       ...(row.repo_key !== null ? { repoKey: row.repo_key } : {}),
       ...(row.remote_url !== null ? { remoteUrl: row.remote_url } : {}),
       ...(row.base !== null ? { base: row.base } : {}),
@@ -118,12 +122,12 @@ export function cloneUrlOf(repo: { remoteUrl?: string; repoKey?: string }): stri
   return undefined;
 }
 
-/** Records a cloneable remote URL for the repo whose checkout is `checkout`. */
-export function setRemoteUrl(db: Database, checkout: ProjectRef, remoteUrl: string): void {
+/** Records the cloneable remote URL of the repo whose checkout is `checkout`; undefined: it has none. */
+export function setRemoteUrl(db: Database, checkout: ProjectRef, remoteUrl: string | undefined): void {
   db.query("UPDATE repos SET remote_url = ?3 WHERE checkout_machine_id = ?1 AND checkout_project_id = ?2 AND remote_url IS NOT ?3").run(
     checkout.machineId,
     checkout.projectId,
-    remoteUrl,
+    remoteUrl ?? null,
   );
 }
 

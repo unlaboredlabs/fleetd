@@ -171,8 +171,9 @@ export async function cloneToken(hub: Hub, m: MachineId, url: string): Promise<s
   }
 }
 
-/** Clones on the node; its progress frames go to the run's watcher (`clones`) until this returns. */
-export async function repoClone(hub: Hub, m: MachineId, addId: string, url: string, dest: string): Promise<RepoFacts> {
+/** Clones on the node; its progress frames go to the run's watcher (`clones`) until this returns. `needsCommit`: a repo
+ * nothing was pushed to is refused. */
+export async function repoClone(hub: Hub, m: MachineId, addId: string, url: string, dest: string, needsCommit = false): Promise<RepoFacts> {
   const token = await cloneToken(hub, m, url);
   const call: SessionCall = {
     op: "repo_clone",
@@ -180,6 +181,7 @@ export async function repoClone(hub: Hub, m: MachineId, addId: string, url: stri
     url: nonEmpty(m, "project", "url", url),
     dest: nonEmpty(m, "project", "destination", dest),
     ...(token !== undefined ? { token } : {}),
+    ...(needsCommit ? { needsCommit } : {}),
   };
   const out = await executors(hub).call(m, "project", call, CLONE_TIMEOUT_MS);
   if (out.kind !== "repo_facts") throw ExecutorError.failed(m, "project", "the node sent no repo facts");

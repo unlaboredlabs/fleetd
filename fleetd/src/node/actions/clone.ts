@@ -10,6 +10,7 @@ import type { CloneProgressFrame, GhRepo, GhRepos } from "../../shared/sessions.
 import { PARTIAL } from "../repos/index.ts";
 import { githubTokensOn, isGitToken, withGithubTokens } from "../repos/github.ts";
 import { ensureGh, GH_INSTALLING, ghAt, ghMissing, onGithub } from "../runner/gh_first.ts";
+import { hasCommit } from "../worktree/index.ts";
 import { CallRefusal, invalid } from "./refusal.ts";
 
 const GH_LIMIT = "100";
@@ -95,8 +96,9 @@ async function gitClone(url: string, dest: string, progress: (p: Progress) => vo
   throw new Error(last ? [...last].slice(0, 500).join("") : `git clone exited with exit status: ${code}`);
 }
 
-/** How a clone authenticates: the workspace's GitHub token for the repo (`token`, opened), and what installs gh. */
-export type CloneWith = { token?: string; installGh?: () => Promise<string> };
+/** How a clone authenticates: the workspace's GitHub token for the repo (`token`, opened), and what installs gh.
+ * `needsCommit`: a repo with no commit is refused. */
+export type CloneWith = { token?: string; installGh?: () => Promise<string>; needsCommit?: boolean };
 
 /**
  * Clones `url` into `dest`, with the workspace's GitHub token when it sent one, else through gh's credentials when gh
@@ -128,6 +130,7 @@ export async function clone(url: string, dest: string, addId: string, progress: 
     await gitClone(url, partial, progress, using.token).catch((error: Error) => {
       throw noGh === undefined ? error : new Error(`${error.message} (${noGh})`);
     });
+    if (using.needsCommit && !(await hasCommit(partial))) throw new Error("nothing was pushed to its repo yet");
     try {
       renameSync(partial, dest);
     } catch (error) {
@@ -141,10 +144,10 @@ export async function clone(url: string, dest: string, addId: string, progress: 
 
 /** `repo_clone`: git's progress as `clone_progress` frames, git's own last line as the refusal. `token`: the
  * workspace's GitHub token for the repo, opened. */
-export async function repoClone(addId: string, url: string, dest: string, send: (frame: CloneProgressFrame) => void, token?: string): Promise<void> {
+export async function repoClone(addId: string, url: string, dest: string, send: (frame: CloneProgressFrame) => void, token?: string, needsCommit = false): Promise<void> {
   if (!isAbsolute(dest)) throw invalid(`${dest} is not an absolute path`);
   try {
-    await clone(url, dest, addId, (p) => send({ addId, ...p }), token === undefined ? {} : { token });
+    await clone(url, dest, addId, (p) => send({ addId, ...p }), { ...(token === undefined ? {} : { token }), needsCommit });
   } catch (error) {
     const message = (error as Error).message;
     throw new CallRefusal("git", message.length > 2000 ? message.slice(message.length - 2000) : message);
