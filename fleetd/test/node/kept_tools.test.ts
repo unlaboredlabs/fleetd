@@ -132,6 +132,24 @@ test("every tool off a screen check's list is refused by the node, whoever write
   expect([hub, browser, armed]).toEqual([[], [], []]);
 });
 
+test("a kept session's own host still wakes it, as when a command it left in the background ends; nothing else passes as the host's", async () => {
+  reset();
+  const wake = { t: "lead_call", id: "w1", cwd: repo, call: { op: "monitor_wake", wake: "12345678-1", text: "Background process 41 exited (code 0)." } };
+  const from = (identify: LeadSocketHooks["identify"], frame: Record<string, unknown>, caller: Parameters<typeof answerLine>[1] = 4242) =>
+    answerLine(JSON.stringify(frame), caller, { ...hooks("check"), identify }) as Promise<{ result?: unknown; error?: { code: string } }>;
+  const host = () => ({ kind: "session", session: "check", host: true }) as const;
+  // The session's registered host, by its pid; and a box's channel, whose host is the box's own.
+  expect((await from(host, wake)).error).toBeUndefined();
+  expect((await from(host, wake, { box: "check" })).error).toBeUndefined();
+  expect(hub).toEqual([{ op: "monitor_wake", session: "check" }, { op: "monitor_wake", session: "check" }]);
+  reset();
+  // The agent or a process it started, a process the session left behind, and any other call from the host.
+  expect(await from(() => ({ kind: "session", session: "check" }), wake)).toMatchObject({ error: { code: "forbidden" } });
+  expect(await from(() => ({ kind: "detached", session: "check" }), wake)).toMatchObject({ error: { code: "forbidden" } });
+  expect(await from(host, { ...wake, call: { op: "job_run", ...JOB } })).toMatchObject({ error: { code: "forbidden" } });
+  expect(hub).toEqual([]);
+});
+
 test("the tools on a screen check's list still work: its verdict reaches the workspace as its own, its screen's calls reach its browser", async () => {
   useSnapshot(BUILT_IN);
   reset();

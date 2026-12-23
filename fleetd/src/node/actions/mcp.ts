@@ -357,6 +357,13 @@ export class RelayRefused extends Error {
   }
 }
 
+/** Whether `name` is a connection the hub reaches (`provider`) among the servers kept for the session whose directory
+ * is `dir`: the ones it was started with, which for a session kept to a few tools are the ones its list names. */
+export function hubReached(dir: string, name: unknown): boolean {
+  const k = kept(dir);
+  return !!k && ofRole(k).some((s) => s.name === name && s.provider !== undefined);
+}
+
 /** The relayed server `name` of the session whose directory is `dir`, with its headers as the node holds them now. */
 export function relayHeaders(home: string, dir: string, name: string): RelayHeaders {
   const k = kept(dir);

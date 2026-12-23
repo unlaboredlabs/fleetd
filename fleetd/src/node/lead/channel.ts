@@ -10,7 +10,9 @@ import { HUB_CAP_TASK_PLACEMENT, HUB_CAP_TASK_SIZE, type NodeFrame } from "../..
 import { headUtf16 } from "../text.ts";
 import { BUILT_IN, SERVER_NAME, snapshotHash, type Snapshot } from "../../cli/agent_mcp/tools.ts";
 
-export type PeerSession = { kind: "session"; session: string } | { kind: "detached"; session: string } | { kind: "outside" };
+/** `host`: the call comes from the session's own registered host (its Monitors, its background commands' ends), not
+ * from the agent or anything it started; on a box's channel, where the host is the box's own, the two aren't told apart. */
+export type PeerSession = { kind: "session"; session: string; host?: true } | { kind: "detached"; session: string } | { kind: "outside" };
 
 /** Where a call to the node came in: a process on this machine, by the kernel's pid for it (undefined when the kernel
  * didn't say), or a box's channel (../sandbox/box.ts), which is its session's by the connection alone: nothing in a
@@ -19,7 +21,7 @@ export type Caller = number | undefined | { box: string };
 
 /** The session `caller` runs in: a box's is its own; a process's is what `byPid` finds from its pid. */
 export function identify(caller: Caller, byPid: (pid: number) => PeerSession): PeerSession | undefined {
-  if (typeof caller === "object") return { kind: "session", session: caller.box };
+  if (typeof caller === "object") return { kind: "session", session: caller.box, host: true };
   return caller === undefined ? undefined : byPid(caller);
 }
 
@@ -304,10 +306,14 @@ export async function answerLine(line: string, caller: Caller, hooks: LeadSocket
         fix: "use session_start and session_end; the node reports the session itself",
       }),
     );
-  const attributed = attribute(call, peer());
+  const who = peer();
+  const attributed = attribute(call, who);
   if (isResult(attributed)) return reply(attributed);
   if (attributed.threadId === undefined) return reply(await hooks.relay.call(attributed));
-  const out = keptOut(await kept(attributed.threadId), op);
+  // A session's host wakes it when a command it left in the background ends, whatever the session is kept to: that is
+  // the host's own call, not the `monitor` tool's. From the agent or a process it started, it is the tool's as before.
+  const hostWake = op === "monitor_wake" && who?.kind === "session" && who.host === true;
+  const out = hostWake ? undefined : keptOut(await kept(attributed.threadId), op);
   if (out) return reply(errorFrame(call.id, out));
   // The step names the box's session, as the Mac checks its envelope against: never another's.
   if (boxMac) return reply(await hooks.relay.call(op === "mac_send" ? { ...attributed, call: { ...attributed.call, threadId: attributed.threadId } } : attributed, MAC_WAIT_MS));

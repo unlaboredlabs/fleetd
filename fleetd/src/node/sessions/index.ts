@@ -23,7 +23,7 @@ import { modelAccountKey } from "../../shared/account_key.ts";
 import { CODE_CHECKOUT, writerBase } from "../../shared/lean_writer.ts";
 import type { LoginLimit } from "../../shared/node_link.ts";
 import { askRules } from "../../hub/integrations/policy.ts";
-import { RETRY_MESSAGE, type MachineEvent, type McpSessionConfig, type ModelAccount, type SkillBundle } from "../../shared/sessions.ts";
+import { keptTo, RETRY_MESSAGE, type MachineEvent, type McpSessionConfig, type ModelAccount, type SkillBundle } from "../../shared/sessions.ts";
 import type { NodeBoxKey } from "../identity.ts";
 import { type LeadRelay, leadSocketPath } from "../lead/index.ts";
 import { dispatchMonitor } from "../monitor_wake.ts";
@@ -962,7 +962,7 @@ export class SessionService {
     for (const [id, live] of this.#live) {
       // A host's own Monitor asks on behalf of its session. Match the exact registered host and its
       // live child, not other descendants of that host or a pid supplied in the frame.
-      if (live.link.registration.hostPid === pid && parentOf(live.pid) === pid) return { kind: "session", session: id };
+      if (live.link.registration.hostPid === pid && parentOf(live.pid) === pid) return { kind: "session", session: id, host: true };
       roots.set(live.pid, id);
     }
     return peerSession(pid, roots);
@@ -1738,9 +1738,16 @@ export class SessionService {
     return { kind: "folder", path: dir };
   }
 
-  /** Keeps a session's MCP servers in its directory for its next start. */
-  #keepMcp(id: string, kept: mcp.Kept): void {
+  /** Keeps a session's MCP servers in its directory for its next start: for one its launch keeps to a few tools
+   * (`local`, its own record), only the ones its list names (shared/sessions.ts `keptTo`). */
+  #keepMcp(id: string, kept: mcp.Kept, local: Pick<SessionRow["local"], "allowedOnly" | "allowedTools" | "asking">): void {
     try {
+      if (local.allowedOnly) {
+        const config = keptTo(kept.config, local.allowedTools ?? [], local.asking);
+        // Remember the launch's exact names for permission requests and later server refreshes.
+        local.asking ??= (config.servers ?? []).map(({ name }) => ({ name }));
+        kept = { ...kept, config };
+      }
       mcp.keep(join(this.home, "sessions", id), kept);
     } catch (error) {
       console.log(`${nowIso()} WARN the session's MCP servers were not kept: ${(error as Error).message} {"session":"${id}"}`);
@@ -1760,7 +1767,7 @@ export class SessionService {
     const row = this.store.session(id);
     if (!row) return;
     const role = mcp.kept(join(this.home, "sessions", id))?.role ?? mcp.roleOf(row.local.role, row.local.branch);
-    if (role) this.#keepMcp(id, { role, config });
+    if (role) this.#keepMcp(id, { role, config }, row.local);
   }
 
   /** The hub's skills for a session changed: kept for its next start, and its skills folder written again now, so a
@@ -2084,7 +2091,7 @@ export class SessionService {
       stages.done("restore");
     }
     const dir = join(this.home, "sessions", id);
-    if (launch.mcpRole && launch.mcp) this.#keepMcp(id, { role: launch.mcpRole, config: launch.mcp });
+    if (launch.mcpRole && launch.mcp) this.#keepMcp(id, { role: launch.mcpRole, config: launch.mcp }, row.local);
     try {
       skills.keepSkills(dir, launch.skills ?? []);
     } catch (error) {
@@ -3069,7 +3076,8 @@ exec /bin/sh "$@"
       : { kind: "wrap", dir: join(dir, mcp.MCP_RUN_DIR), envFile };
     // The configured servers of the session's role, their secrets resolved here, then fleetd's own. The file holds
     // secrets, so it is written as the node's secret files are (0600).
-    const sessionMcp = mcp.sessionConfig(this.home, mcp.kept(dir), fleetdEntry, id, relayServer(this.config.fleetd, sock, id), stdio);
+    const kept = mcp.kept(dir);
+    const sessionMcp = mcp.sessionConfig(this.home, kept, fleetdEntry, id, relayServer(this.config.fleetd, sock, id), stdio);
     const mcpConfig = join(dir, "mcp.json");
     // A server reached by address that doesn't answer from here is left out of this start, rather than claude waiting
     // 30 s on it before its first request, and the agent hears it with its next message (../mcp_reach.ts). Not for a
@@ -3116,7 +3124,10 @@ exec /bin/sh "$@"
     const helperModel = claude.helperModelOf(row.summary.model);
     // A lead of a bot that asks is asked for every tool of its connections, above whatever allows them: an allow rule
     // in a settings file of its folder would let a send through with no approval otherwise.
-    const ask = row.local.allowedOnly ? [] : [...claude.roleAsk(role, row.summary.runtimeMode), ...askRules(claude.roleAsking(role, row.summary.runtimeMode, row.local.asking))];
+    // A watcher asks for every tool of its kept connections too. The node answers from its list without a card.
+    const ask = row.local.allowedOnly
+      ? askRules(kept?.config.servers ?? [])
+      : [...claude.roleAsk(role, row.summary.runtimeMode), ...askRules(claude.roleAsking(role, row.summary.runtimeMode, row.local.asking))];
     // A writer or reviewer of a bot that asks: the sends through its custom connections are its lead's (../lead_only.ts).
     const held = this.#leadOnly(dir);
     // What a compaction keeps: the role's instructions, and an agent's first message (its brief) back after it.
@@ -3194,7 +3205,8 @@ exec /bin/sh "$@"
       ...(systemPrompt ? { systemPrompt } : {}),
       disallowedTools: [...claude.ALWAYS_DISALLOWED, ...claude.roleDisallowed(role), ...(row.local.disallowedTools ?? []), ...(this.#gated(row) ? ["Monitor"] : [])],
       mcpConfig,
-      strictMcp: sessionMcp.strict,
+      // A session kept to a few tools reads no server but the ones written for it, kept servers or none.
+      strictMcp: sessionMcp.strict || !!row.local.allowedOnly,
       settings,
       pluginDirs,
       env,
@@ -3444,7 +3456,7 @@ exec /bin/sh "$@"
   #permission(id: string, live: Live, requestId: string, toolName: string, input: unknown, summary: string, runId: string | undefined): void {
     if (this.#session(id).local.superseded) return;
     const decision = this.update(id, (c) => {
-      const decision = state.autoAnswer(c.row.summary.runtimeMode, !!c.row.local.allowedOnly, toolName, input, c.row.local.asking);
+      const decision = state.autoAnswer(c.row.summary.runtimeMode, !!c.row.local.allowedOnly, toolName, input, c.row.local.asking, c.row.local);
       this.#putItem(c, {
         id: permissionItemId(requestId),
         ...(runId ? { runId } : {}),
