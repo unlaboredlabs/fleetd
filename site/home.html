@@ -1302,15 +1302,16 @@ var fleetdMedia={};
       const tap = $(".tap", glass);
       const PUSH = "cubic-bezier(.32,.72,0,1)";
       again(empty, [$(".bd", empty)]);
+      // Where the taps land, measured before s2 starts its slide: a running animation wins over the inline transform.
+      const taps = [[$(".go", s1), 1520], [$(".go", s2), 3780]];
+      s2.style.transform = "none";
+      const spots = taps.map(([el]) => mid(el, glass));
+      s2.style.transform = "";
       go(s1, { opacity: 1, transform: "none" }, [[1750, 460, { transform: "translateX(-28%)" }, PUSH], [5000, 1, { opacity: 0 }]]);
       go(s2, { opacity: 1, transform: "translateX(100%)" }, [[1750, 460, { transform: "none" }, PUSH], [4000, 460, { transform: "translateX(-28%)" }, PUSH], [5000, 1, { opacity: 0 }]]);
       go(s3, { zIndex: 1, transform: "translateX(100%)" }, [[4000, 460, { transform: "none" }, PUSH]]);
       $$(".pin b", s2).forEach((el, i) => go(el, { opacity: 0, transform: "scale(.7)" }, [[2450 + i * 170, 140, { opacity: 1, transform: "none" }]]));
-      const taps = [[$(".go", s1), 1520], [$(".go", s2), 3780]];
       taps.forEach(([el, at]) => press(el, at));
-      s2.style.transform = "none";
-      const spots = taps.map(([el]) => mid(el, glass));
-      s2.style.transform = "";
       go(tap, { transform: `${spots[0]} scale(1.5)`, opacity: 0 }, [
         [1380, 160, { transform: `${spots[0]} scale(1)`, opacity: 1 }], [1640, 200, { opacity: 0 }],
         [2400, 1, { transform: `${spots[1]} scale(1.5)` }],
