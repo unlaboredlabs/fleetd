@@ -14,8 +14,8 @@ export type Asked = {
 };
 export type Usage = { input: number; output: number; cached?: number };
 export type Reply =
-  /** `thought`: what a model that reasons sends first. */
-  | { text: string; thought?: string; usage?: Usage; afterMs?: number }
+  /** `thought`: what a model that reasons sends first. `pieces`: `text` as it is cut when streamed. */
+  | { text: string; pieces?: string[]; thought?: string; usage?: Usage; afterMs?: number }
   | { tool: string; input: Record<string, unknown>; usage?: Usage }
   | { status: number; body: unknown; headers?: Record<string, string> }
   /** Never answers. */
@@ -38,11 +38,12 @@ function frames(kind: EndpointKind, model: string, reply: Extract<Reply, { text:
   const id = `call_${n}`;
   const args = tool ? JSON.stringify(tool.input) : "";
   const thought = "thought" in reply ? reply.thought : undefined;
+  const said = ("pieces" in reply && reply.pieces) || [text];
   if (kind === "chat") {
     const chunk = (delta: unknown, finish: string | null = null, extra: object = {}) =>
       `data: ${JSON.stringify({ id: `c${n}`, object: "chat.completion.chunk", created: 1, model, choices: [{ index: 0, delta, finish_reason: finish }], ...extra })}\n\n`;
     return {
-      head: [...(thought ? [chunk({ role: "assistant", reasoning_content: thought })] : []), chunk(tool ? { role: "assistant", tool_calls: [{ index: 0, id, type: "function", function: { name: tool.tool, arguments: args } }] } : { role: "assistant", content: text })],
+      head: [...(thought ? [chunk({ role: "assistant", reasoning_content: thought })] : []), ...(tool ? [chunk({ role: "assistant", tool_calls: [{ index: 0, id, type: "function", function: { name: tool.tool, arguments: args } }] })] : said.map((content) => chunk({ role: "assistant", content })))],
       end: [
         chunk({}, tool ? "tool_calls" : "stop"),
         `data: ${JSON.stringify({ id: `c${n}`, object: "chat.completion.chunk", created: 1, model, choices: [], usage: { prompt_tokens: usage.input, completion_tokens: usage.output, total_tokens: usage.input + usage.output, prompt_tokens_details: { cached_tokens: cached } } })}\n\n`,
@@ -66,7 +67,7 @@ function frames(kind: EndpointKind, model: string, reply: Extract<Reply, { text:
             ]
           : []),
         event("content_block_start", { index: at, content_block: tool ? { type: "tool_use", id, name: tool.tool, input: {} } : { type: "text", text: "" } }),
-        event("content_block_delta", { index: at, delta: tool ? { type: "input_json_delta", partial_json: args } : { type: "text_delta", text } }),
+        ...(tool ? [{ type: "input_json_delta", partial_json: args }] : said.map((text) => ({ type: "text_delta", text }))).map((delta) => event("content_block_delta", { index: at, delta })),
       ],
       end: [
         event("content_block_stop", { index: at }),
@@ -91,9 +92,9 @@ function frames(kind: EndpointKind, model: string, reply: Extract<Reply, { text:
           ]
         : []),
       event("response.output_item.added", { output_index: at, item: tool ? { ...item, arguments: "", status: "in_progress" } : { ...item, content: [], status: "in_progress" } }),
-      tool
-        ? event("response.function_call_arguments.delta", { item_id: `fc_${n}`, output_index: at, delta: args })
-        : event("response.output_text.delta", { item_id: `msg_${n}`, output_index: at, content_index: 0, delta: text }),
+      ...(tool
+        ? [event("response.function_call_arguments.delta", { item_id: `fc_${n}`, output_index: at, delta: args })]
+        : said.map((delta) => event("response.output_text.delta", { item_id: `msg_${n}`, output_index: at, content_index: 0, delta }))),
     ],
     end: [
       event("response.output_item.done", { output_index: at, item }),

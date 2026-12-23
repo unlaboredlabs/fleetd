@@ -166,6 +166,23 @@ for (const kind of KINDS) {
     }), 60_000);
 }
 
+for (const kind of KINDS) live(`${kind}: a key the endpoint repeats is in no file or event of the session, however it is cut`, async () => {
+  for (const key of ["MxVqZcAb", "marigold", "test-key", "1234", KEY]) {
+    const half = key.length / 2;
+    const pieces = ["It is ", key.slice(0, half), "", key.slice(half), "."];
+    await on(kind, () => ({ text: pieces.join(""), pieces, usage: { input: 1234, output: 20 } }), { auth: { kind: "key", key } }, async (run) => {
+      const ended = await run.turn("r1", "Which key?");
+      expect(ended).toMatchObject({ outcome: { Completed: { text: "It is …." } }, usage: { inputTokens: 1234 } });
+      // As a number it is anywhere: in times, IDs and the tokens.
+      if (key === "1234") return;
+      expect(JSON.stringify(run.events)).not.toContain(key);
+      const files = readdirSync(run.home, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => join(e.parentPath, e.name));
+      expect(files.some((f) => readFileSync(f).includes("It is …."))).toBe(true);
+      expect(files.filter((f) => readFileSync(f).includes(key))).toEqual([]);
+    });
+  }
+}, 60_000);
+
 const failed = (cls: string, message: RegExp | string) => ({ Failed: { class: cls, message: typeof message === "string" ? message : expect.stringMatching(message) } });
 
 live("what the endpoint refuses ends the turn at once, in words a person can act on, and the next turn runs", () =>

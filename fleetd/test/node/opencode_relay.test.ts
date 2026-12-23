@@ -145,7 +145,7 @@ test("a key named in an error inside a stream is in neither the failure nor the 
 });
 
 /** The answer's text as OpenCode puts it together. */
-const joined = (text: string) => text.split("\n").filter((l) => l.startsWith("data: {")).map((l) => JSON.parse(l.slice(6))).map((d) => d.choices?.[0].delta.content ?? d.choices?.[0].delta.tool_calls?.[0].function.arguments ?? d.delta?.text ?? d.delta?.partial_json ?? (typeof d.delta === "string" ? d.delta : "")).join("");
+const joined = (text: string) => text.split("\n").filter((l) => l.startsWith("data: {")).map((l) => JSON.parse(l.slice(6))).map((d) => d.choices?.[0]?.delta.content ?? d.choices?.[0]?.delta.tool_calls?.[0].function.arguments ?? d.delta?.text ?? d.delta?.partial_json ?? (typeof d.delta === "string" ? d.delta : "")).join("");
 const PIECE: Record<string, [EndpointKind, (text: string) => object]> = {
   "chat text": ["chat", (content) => ({ choices: [{ index: 0, delta: { content } }] })],
   "a chat tool's input": ["chat", (args) => ({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: args } }] } }] })],
@@ -166,19 +166,118 @@ for (const [what, [kind, piece]] of Object.entries(PIECE)) {
   });
 }
 
-test("a placeholder for a key stays an ordinary word, and an answer without the key passes as it came", async () => {
-  const body = events({ choices: [{ index: 0, delta: { content: "ollama runs none" } }] }, { choices: [{ index: 0, delta: { content: " locally s" } }] }, { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] });
-  for (const key of ["ollama", "none", KEY]) expect((await raw(body, { key }).post()).text).toBe(body);
+/** Every string in an answer's frames, each of which must still be JSON. */
+const strings = (text: string): string[] => {
+  const found: string[] = [];
+  for (const l of text.split("\n")) if (l.startsWith("data: {")) JSON.parse(l.slice(6), (_, v) => (typeof v === "string" && found.push(v), v));
+  return found;
+};
+const KEYS = { "eight mixed letters": "MxVqZcAb", "a lowercase word": "marigold", "a short one": "test-key", "a number": "1234", "a long one": KEY };
+for (const kind of KINDS) {
+  for (const [what, key] of Object.entries(KEYS)) {
+    test(`${kind}: ${what} as a key goes from every text, however it arrives, and no number does`, async () => {
+      const half = key.length / 2;
+      const usage = { input: 1234, output: 20 };
+      for (const pieces of [[key], [key.slice(0, half), key.slice(half)], [key.slice(0, half), "", key.slice(half)], [...key]]) {
+        const { relay, post } = setup(kind, () => ({ text: `It is ${key}, m`, pieces: ["It is ", ...pieces, ", ", "m"], thought: `So ${key}`, usage }), { key: () => ({ value: key, endpoint: "" }), spec: { auth: { kind: "key", key } } });
+        const { status, text } = await post();
+        expect(status).toBe(200);
+        expect(joined(text)).toEndWith("It is …, m");
+        expect(strings(text).filter((s) => s.includes(key))).toEqual([]);
+        expect(text).toMatch(/"(?:prompt|input)_tokens":1234\b/u);
+        expect(relay.take()).toMatchObject({ inputTokens: 1234, outputTokens: 20 });
+        expect(relay.failure()).toBeUndefined();
+      }
+      const tool = setup(kind, () => ({ tool: "bash", input: { command: `echo ${key}` } }), { spec: { auth: { kind: "key", key } } });
+      const { text } = await tool.post();
+      expect(strings(text).filter((s) => s.includes(key))).toEqual([]);
+      expect(strings(text)).toContain('{"command":"echo …"}');
+      // An error: refused, as a 200, and in the middle of a stream.
+      const error = { type: "invalid_request_error", message: `Bad ${key}`, tokens: 1234 };
+      const refused = setup(kind, () => ({ status: 400, body: { error } }), { spec: { auth: { kind: "key", key } } });
+      const streams = [raw(events({ type: "error", error }), { kind, key }), raw(JSON.stringify({ error }), { kind, key, type: "application/json" })];
+      for (const { relay, post } of [refused, ...streams]) {
+        const { text } = await post();
+        expect(JSON.parse(/\{.*\}/u.exec(text)![0]).error).toEqual({ ...error, message: "Bad …" });
+        expect(relay.failure()!.message).toBe("Stand-in refused the request (HTTP 400): Bad …");
+      }
+    });
+  }
+}
+
+test("a key around a thought, a sign of life or another block is one text, and what waited comes before its end", async () => {
+  const chat = (delta: object, finish_reason: string | null = null) => ({ choices: [{ index: 0, delta, finish_reason }] });
+  const block = (index: number, text: string) => ({ type: "content_block_delta", index, delta: { type: "text_delta", text } });
+  const said = async (kind: EndpointKind, ...all: object[]) => (await raw(events(...all), { kind, key: "MxVqZcAb" }).post()).text;
+  const thought = await said("chat", chat({ content: "MxVq" }), chat({ reasoning_content: "hm" }), { choices: [] }, chat({ content: "ZcAb" }), chat({}, "stop"));
+  expect(joined(thought)).toBe("…");
+  const blocks = await said("messages", block(0, "a MxVq"), { type: "ping" }, block(1, "b M"), block(0, "ZcAb"), { type: "content_block_stop", index: 0 }, { type: "content_block_stop", index: 1 });
+  expect(joined(blocks)).toBe("a b …M");
+  const lines = blocks.split("\n").filter(Boolean);
+  expect(lines.at(-3)).toBe(`data: ${JSON.stringify(block(1, "M"))}`);
+  // A thought ends as the answer begins, not after it.
+  expect((await said("chat", chat({ reasoning_content: "I a" }), chat({ reasoning_content: "M" }), chat({ content: "Hi" }), chat({}, "stop"))).split("\n").filter(Boolean).slice(1, 4)).toEqual([chat({ reasoning_content: "" }), chat({ reasoning_content: "M" }), chat({ content: "Hi" })].map((d) => `data: ${JSON.stringify(d)}`));
 });
 
-test("a model the endpoint no longer has is told so its row can say it's gone, whatever its ID", async () => {
-  for (const id of ["maker/model:free", "acme/kimi-k3"]) {
-    const { relay, post, body } = setup("chat", () => ({ status: 404, body: { error: { message: `No endpoints found for ${id}.` } } }), { connection: { model: { id, name: "M", context: 64_000, images: false, levels: [] } } });
-    await post(undefined, { ...body(), model: id });
-    expect(relay.failure()!.message).toContain(`doesn't know the model ${id}`);
-    expect(modelGone(relay.failure()!)).toBe(true);
-  }
+test("an answer that ends without an end still gives what waited, and a line that isn't JSON is cleaned as text", async () => {
+  const body = `: is ${KEY}\n\nevent: x\ndata: {"choices":[{"index":0,"delta":{"content":"so s"}}]}\n\n`;
+  const { text } = await raw(body).post();
+  expect(text).toStartWith(": is …\n\nevent: x\n");
+  expect(joined(text)).toBe("so s");
 });
+
+test("a header carries no key, and a key that is a word of the protocol breaks nothing", async () => {
+  for (const key of ["event", "assistant", "data", "content", "DONE"]) {
+    const { status, text } = await setup("chat", () => ({ text: "Hi" }), { spec: { auth: { kind: "key", key } } }).post();
+    expect(status).toBe(200);
+    expect(text).toContain('"delta":{"role":"assistant","content":"Hi"}');
+    expect(text).toEndWith("data: [DONE]\n\n");
+  }
+  const { headers } = await setup("chat", () => ({ status: 503, body: {}, headers: { "retry-after": KEY, "content-type": `text/plain; ${KEY}` } })).post();
+  expect(JSON.stringify([...headers])).not.toContain(KEY);
+});
+
+test("a well-known placeholder for a key stays an ordinary word", async () => {
+  const body = events({ choices: [{ index: 0, delta: { content: "ollama runs none" } }] }, { choices: [{ index: 0, delta: { content: " locally s" } }] }, { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] });
+  for (const key of ["ollama", "none", "test", "abc"]) expect((await raw(body, { key }).post()).text).toBe(body);
+});
+
+const ID = "maker/model:free";
+const MISSING: [number, string, string?][] = [
+  [404, `No endpoints found for ${ID}.`],
+  [404, `model: ${ID}`],
+  [404, `The model \`${ID}\` does not exist or you do not have access to it.`, "model_not_found"],
+  [404, `model '${ID}' not found, try pulling it first`],
+  [404, "Model not found, inaccessible, and/or not deployed"],
+  [400, `${ID} is not a valid model ID`],
+  [400, `Unknown model: ${ID}`],
+  [400, "Model Not Exist"],
+  [400, `The model '${ID}' has been decommissioned and is no longer supported.`],
+  [400, `The requested model '${ID}' is not supported.`],
+  [422, `Model ${ID} isn't available`],
+  [400, "Something else", "model_not_found"],
+];
+const PARAMETER: [number, string, string?][] = [
+  [400, "Unknown parameter reasoning_effort for this model."],
+  [400, "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.", "unsupported_parameter"],
+  [400, `The parameter reasoning_effort for model ${ID} is not supported.`],
+  [400, `For model ${ID}, reasoning_effort is not supported`],
+  [400, `Model ${ID}: unknown field \`thinking\``],
+  [400, `The model ${ID} does not support image input`],
+  [400, `Invalid model parameters for ${ID}`],
+  [400, `Tool choice is not available for the model ${ID}`],
+  [404, `No endpoints found for ${ID} that support tool use.`],
+  [404, "No endpoints found that support image input"],
+  [400, `This model's maximum context length is 64000 tokens`],
+];
+for (const [gone, all] of [[true, MISSING], [false, PARAMETER]] as const) for (const [status, message, code] of all) {
+  test(`${gone ? "marks the model gone" : "leaves the model on offer"}: ${status} ${message}`, async () => {
+    const { relay, post } = setup("chat", () => ({ status, body: { error: { message, ...(code ? { code } : {}) } } }));
+    await post();
+    expect(modelGone(relay.failure()!)).toBe(gone);
+    expect(relay.failure()!.message).toBe(gone ? `Stand-in doesn't know the model ${ID}: ${message}` : `Stand-in refused the request (HTTP ${status}): ${message}`);
+  });
+}
 
 test("a dead address and an answer dropped halfway end the turn in plain words", async () => {
   const gone = setup("chat", () => ({ text: "hi" }));

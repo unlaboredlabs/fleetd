@@ -81,6 +81,32 @@ function statusOf(error: Json): number {
   return /not_found/iu.test(called) ? 404 : /invalid_request|context_length/iu.test(called) ? 400 : 500;
 }
 
+/** Words of a request's own parts: an error with one is about that part, however it names the model. */
+const PART = /\b(?:param(?:eter)?s?|options?|arguments?|fields?|settings?|values?|features?|tools?|images?|reasoning|thinking|temperature|(?!model_)[a-z]+(?:_[a-z]+)+)\b/iu;
+const LINK = "(?:(?:is|was|has|been|be|does|can|could|currently|you|requested) )*";
+const MISSING = new RegExp(
+  [
+    `\\bmodels?:? ${LINK}not ${LINK}(?:found|exist|available|supported|accessible|recogni[sz]ed|a valid)\\b(?! (?:with|for)\\b)`,
+    `\\bmodels?:? ${LINK}(?:unavailable|deprecated|decommissioned|discontinued|retired|no longer (?:available|supported|offered|served|exists?))\\b`,
+    `\\bmodels?:? ${LINK}(?:unknown|invalid)(?=\\W*$|[.,;])`,
+    "\\b(?:unknown|no such|invalid|unsupported|unrecogni[sz]ed|not a valid|not find(?: the| a)?(?: requested)?) model\\b(?! (?:input|output|config\\w*)\\b)",
+  ].join("|"),
+  "iu",
+);
+/** Whether an endpoint says that it has no model `id`, not that the model takes no such parameter, tool or image. */
+function modelMissing(status: number, words: string, code: unknown, id: string): boolean {
+  if (/^(?:model_not_found|unknown_model|invalid_model)$/iu.test(String(code))) return true;
+  const short = id.slice(id.lastIndexOf("/") + 1);
+  const named = words.replaceAll(id, "model");
+  const said = (short.length < 4 ? named : named.replaceAll(short, "model"))
+    .replace(/["'`‘’“”](?=\s|\W|$)|(?<=^|\W)["'`‘’“”]/gu, "")
+    .replace(/n['’]t\b|(?<=\bcan)not\b/giu, " not")
+    .replace(/\bmodel(?:(?: id| name)?[\s:]+model)+\b/giu, "model");
+  if (PART.test(said)) return false;
+  // Not every endpoint calls it a model: "No endpoints found for acme/kimi".
+  return MISSING.test(said) || (status === 404 && named !== words && !/\bsupports?\b/iu.test(said));
+}
+
 /** When the endpoint says to come back, in epoch ms. */
 function comeBack(headers: Headers, text: string, now: number): number | undefined {
   const ms = Number(headers.get("retry-after-ms") ?? Number.NaN);
@@ -133,8 +159,8 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
   const refused = (status: number, headers: Headers, text: string, now: number): boolean => {
     const { why: told, said } = refusal(status, text);
     const words = (said ?? "").replace(/\s+/gu, " ").trim().slice(0, 500);
-    // Not every endpoint calls it a model: "No endpoints found for acme/kimi".
-    const why = told === "answer" && status === 404 && words.includes(model.id) ? "model" : told;
+    // Only words that say the model itself is missing mark it gone: a bad request may name it and be about something else.
+    const why = told !== "model" && told !== "answer" ? told : status < 500 && modelMissing(status, words, errorIn(text)?.code, model.id) ? "model" : "answer";
     const because = words ? `: ${words}` : "";
     const apiStatus = status;
     // The service's own refusals on its computers are whole sentences, and end the turn (`REFUSED`).
@@ -161,11 +187,8 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
         return !long;
       }
       case "model":
-        // A bad request may name the model and be about something else, such as a conversation too long for it.
-        if (status === 404 || /not (?:found|exist|available|supported|a valid)|unknown|invalid model|no such|does(?:n't| not) exist/iu.test(words)) {
-          fail("invalid_request", `${name} doesn't know the model ${model.id}${because}`, { apiStatus });
-          return false;
-        }
+        fail("invalid_request", `${name} doesn't know the model ${model.id}${because}`, { apiStatus });
+        return false;
     }
     if (status >= 500) fail("overloaded", `${name} answered with an error of its own (HTTP ${status})${because}`, { apiStatus });
     else fail("invalid_request", `${name} refused the request (HTTP ${status})${because}`, { apiStatus });
@@ -226,21 +249,24 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
         return giveUp();
       }
 
-      const redact = (text: string) => (secret ? text.replaceAll(secret, "…") : text);
-      const back = new Headers();
-      for (const h of ["content-type", "retry-after", "retry-after-ms"]) {
-        const value = answer.headers.get(h);
-        if (value) back.set(h, redact(value));
+      const clean = withoutKey(secret);
+      // Only what these can say goes on, so none carries the key.
+      const type = answer.headers.get("content-type") ?? "";
+      const back = new Headers({ "content-type": /event-stream/iu.test(type) ? "text/event-stream" : /json/iu.test(type) ? "application/json" : "text/plain" });
+      for (const h of ["retry-after", "retry-after-ms"]) {
+        const value = answer.headers.get(h) ?? "";
+        if (/^[\d.]+$/u.test(value)) back.set(h, value);
+        else if (Date.parse(value)) back.set(h, new Date(value).toUTCString());
       }
       if (!answer.ok) {
-        const text = redact(await answer.text().catch(() => ""));
+        const text = clean.whole(await answer.text().catch(() => ""));
         return refused(answer.status, answer.headers, text, Date.now()) ? new Response(text, { status: answer.status, headers: back }) : giveUp();
       }
 
       let body = answer.body;
       // An error may come as a 200 that isn't a stream: OpenCode gets it with the status it stands for.
       if (/json/iu.test(answer.headers.get("content-type") ?? "")) {
-        const text = redact(await answer.text().catch(() => ""));
+        const text = clean.whole(await answer.text().catch(() => ""));
         const error = errorIn(text);
         if (error) {
           const status = statusOf(error);
@@ -263,10 +289,9 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
         const error = errorOf(d);
         if (error) {
           broke = true;
-          over = !refused(statusOf(error), new Headers(), redact(JSON.stringify({ error })), Date.now());
+          over = !refused(statusOf(error), new Headers(), clean.whole(JSON.stringify({ error })), Date.now());
         }
       };
-      const clean = withoutKey(secret);
       return new Response(lines(body, (line) => (read(line), clean.line(line)), (error) => {
         if (error) fail("network", `${name} dropped its answer halfway`);
         else if (!broke) failure = undefined;
@@ -334,7 +359,7 @@ function lines(body: ReadableStream<Uint8Array> | null, each: (line: string) => 
           if (!part || part.done) {
             const last = rest + decoder.decode();
             const out = [...(last ? each(last) : []), ...done()];
-            if (out.length > 0) controller.enqueue(encoder.encode(out.join("\n") + (last ? "" : "\n")));
+            if (out.length > 0) controller.enqueue(encoder.encode(`${out.join("\n")}\n`));
             return controller.close();
           }
           rest += decoder.decode(part.value, { stream: true });

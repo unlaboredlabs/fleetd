@@ -390,7 +390,7 @@ test("a run's end is kept on its endpoint's own row, and the next good one clear
   run("thread.completed", "claude-opus-5-6");
   await k.call("ai_connection_test", { connectionId: bolt.id });
   expect(await problems()).toEqual([undefined, undefined]);
-  run("thread.failed", acme.ref(KIMI), { class: "invalid_request", message: `The model ${KIMI} does not exist` });
+  run("thread.failed", acme.ref(KIMI), { class: "invalid_request", message: `Acme doesn't know the model ${KIMI}: The model does not exist` });
   const [a, b] = (await k.get()).connections;
   expect(a!.models).toMatchObject([{ id: KIMI, enabled: true, gone: true }]);
   expect(b!.models[0]!.gone).toBeUndefined();

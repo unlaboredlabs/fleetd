@@ -256,7 +256,9 @@ export function problemOf(name: string, failure: { class: FailureClass; message:
   }
 }
 
-const GONE = /model_not_found|doesn't know the model\b|(?:unknown|no such|invalid|not a valid|unsupported) model\b|\bmodel\b.{0,220}?(?:not found|does ?n[o']t exist|not exist|no longer|not available|not supported|is not a valid)/iu;
+/** What the session's relay says of a model its endpoint doesn't have: it alone tells that from a request the model
+ * refuses (node/runner/host/opencode_relay.ts). */
+const GONE = /doesn't know the model\b/u;
 /** Whether a run failed as its endpoint has no such model. */
 export const modelGone = (failure: { class: FailureClass; message: string }): boolean =>
   (failure.class === "invalid_request" || failure.class === "other") && GONE.test(failure.message);
