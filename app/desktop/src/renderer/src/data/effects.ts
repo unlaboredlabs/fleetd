@@ -224,7 +224,7 @@ export const effectsOf = (event: HubEvent, machines: Readonly<Record<string, unk
   if (type.startsWith("machine.") || type === "browser.session") out.push({ tool: "machine_roles" });
   // Get started's model step: an added endpoint's models are offered only while a machine that runs them is linked, and
   // Claude counts as connected by what the machines say of its login.
-  if (type === "ai_connections.changed" || type === "machine.online" || type === "machine.degraded" || type === "machine.offline")
+  if (type === "ai_connections.changed" || type === "machine.online" || type === "machine.degraded" || type === "machine.offline" || type === "machine.claude_login")
     out.push({ tool: "ai_chip_catalog" }, { tool: "ai_models_get" }, { tool: "setup_list" });
   // The hub's attention policy is a global decision. Only the open Decisions tab has its list mounted, so this
   // refetches one read.

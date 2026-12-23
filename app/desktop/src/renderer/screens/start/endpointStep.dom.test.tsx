@@ -30,11 +30,14 @@ const dom = domRoot({
   },
 });
 
-const DEVBOX = { machineId: "devbox", name: "devbox", nodeVersion: "1", status: "online", lastSeenAt: AT, tags: [], boxPubKey: "k" };
+type Login = "logged_in" | "logged_out" | undefined;
+/** An online machine and its own Claude login; undefined: not known, as from an older workspace. */
+const machine = (name: string, claudeLogin: Login) => ({ machineId: name, name, nodeVersion: "1", status: "online", lastSeenAt: AT, tags: [], boxPubKey: "k", ...(claudeLogin === undefined ? {} : { claudeLogin }) });
+const OUT = machine("devbox", "logged_out");
+const IN = machine("worker-2", "logged_in");
 
-/** The page over the workspace's own state, and the view it shows. `login`: an online machine's Claude login, as the
- * workspace says it. */
-const open = async (offered: object[], openaiKey: boolean, login?: "in" | "out") => {
+/** The page over the workspace's own state, and the view it shows. */
+const open = async (offered: object[], openaiKey: boolean, machines: readonly object[] = []) => {
   let models = offered;
   let seq = 1;
   const seen: { now: ReturnType<typeof useStart>["view"] } = { now: null };
@@ -53,8 +56,6 @@ const open = async (offered: object[], openaiKey: boolean, login?: "in" | "out")
         return ok({ keyIn: [], ...(openaiKey ? { teamKey: { updatedAt: AT, sealedOn: [], lastTest: { at: AT, machineId: "devbox", ok: true } } } : {}) });
       case "xai_status":
         return ok({ keyIn: [] });
-      case "ai_models_get":
-        return ok({ canEdit: true, companies: login === undefined ? [] : [{ company: "claude", connected: login === "in", models: [], source: "fallback" }] });
       case "ai_chip_catalog":
         return ok({ models });
       case "profiles_list":
@@ -83,7 +84,7 @@ const open = async (offered: object[], openaiKey: boolean, login?: "in" | "out")
   });
   await act(async () => {
     fake.push(LIVE);
-    fake.push({ t: "snapshot", snapshot: { cursor: 1, attention: [], machines: login === undefined ? [] : [DEVBOX], projects: [] } } as never);
+    fake.push({ t: "snapshot", snapshot: { cursor: 1, attention: [], machines, projects: [] } } as never);
     await Promise.resolve();
   });
   for (let i = 0; i < 6; i++) await settle();
@@ -91,11 +92,11 @@ const open = async (offered: object[], openaiKey: boolean, login?: "in" | "out")
     if (seen.now?.who !== "owner") throw new Error("not the owner's page");
     return seen.now;
   };
-  /** The pickers' list changes, and the hub says so with `type`. */
-  const change = async (now: object[], type: string) => {
+  /** The hub says `type`, of `machineId`; `now`: the pickers' list from then on. */
+  const change = async (type: string, { now = models, machineId = "devbox", data }: { now?: object[]; machineId?: string; data?: object } = {}) => {
     models = now;
     await act(async () => {
-      fake.push({ t: "event", event: { seq: ++seq, at: AT, type, summary: "Changed", ...(type.startsWith("machine.") ? { machineId: "devbox" } : {}) } } as never);
+      fake.push({ t: "event", event: { seq: ++seq, at: AT, type, summary: "Changed", data, ...(type.startsWith("machine.") ? { machineId } : {}) } } as never);
       // Refetches go out in batches, a tenth of a second apart.
       await new Promise((r) => setTimeout(r, 300));
     });
@@ -110,26 +111,47 @@ const press = (text: string) => {
 };
 
 it.each([
-  ["an added endpoint alone", [KIMI], false, undefined, true, "Acme"],
-  ["an endpoint with no model the pickers offer", [], false, undefined, false, "Claude"],
-  ["a provider alone", [GPT], true, undefined, true, "OpenAI · Workspace key"],
+  ["an added endpoint alone", [KIMI], false, [], true, "Acme"],
+  ["an endpoint with no model the pickers offer", [], false, [], false, "Claude"],
+  ["a provider alone", [GPT], true, [], true, "OpenAI · Workspace key"],
   // Its machine is online with no Claude login, which nothing there needs.
-  ["an added endpoint alone, on a machine logged out of Claude", [KIMI], false, "out", true, "Acme"],
-  ["no model on, on a machine logged out of Claude", [], false, "out", false, "Claude"],
-  ["a machine's Claude login alone", [], false, "in", true, "Claude · Logged in on devbox"],
-] as const)("the model step with %s", async (_name, models, key, login, done, what) => {
-  const page = await open([...models], key, login);
+  ["an added endpoint alone, on a machine logged out of Claude", [KIMI], false, [OUT], true, "Acme"],
+  ["no model on, on a machine logged out of Claude", [], false, [OUT], false, "Claude"],
+  ["a machine's Claude login alone", [], false, [IN], true, "Claude · Logged in on worker-2"],
+  ["two machines, the second one logged in to Claude", [], false, [OUT, IN], true, "Claude · Logged in on worker-2"],
+  ["a machine whose Claude login isn't known", [], false, [machine("devbox", undefined)], true, "Claude · Logged in on devbox"],
+  ["a machine logged in after one that isn't known", [], false, [machine("devbox", undefined), IN], true, "Claude · Logged in on worker-2"],
+] as const)("the model step with %s", async (_name, models, key, machines, done, what) => {
+  const page = await open([...models], key, machines);
   expect(modelDone(page.model())).toBe(done);
   expect(modelWhat(page.model())).toBe(what);
 });
 
 it.each(["machine.offline", "ai_connections.changed"])("the step follows the endpoint while the page is open: %s", async (type) => {
-  const page = await open([KIMI], false, "out");
+  const page = await open([KIMI], false, [OUT]);
   expect(modelDone(page.model())).toBe(true);
-  await page.change([], type);
+  await page.change(type, { now: [] });
   expect(modelDone(page.model())).toBe(false);
-  await page.change([KIMI], type === "machine.offline" ? "machine.online" : type);
+  await page.change(type === "machine.offline" ? "machine.online" : type, { now: [KIMI] });
   expect(modelDone(page.model())).toBe(true);
+});
+
+it("the only machine logged in to Claude going offline leaves the step open, and back online ticks it", async () => {
+  const page = await open([], false, [OUT, IN]);
+  await page.change("machine.offline", { machineId: "worker-2" });
+  expect(modelDone(page.model())).toBe(false);
+  expect(modelWhat(page.model())).toBe("Claude");
+  await page.change("machine.online", { machineId: "worker-2" });
+  expect(modelWhat(page.model())).toBe("Claude · Logged in on worker-2");
+});
+
+it("signing out of Claude and in again while the page is open changes the step", async () => {
+  const page = await open([], false, [machine("devbox", "logged_in")]);
+  expect(modelDone(page.model())).toBe(true);
+  await page.change("machine.claude_login", { data: { claudeLogin: "logged_out" } });
+  expect(modelDone(page.model())).toBe(false);
+  await page.change("machine.claude_login", { data: { claudeLogin: "logged_in" } });
+  expect(modelWhat(page.model())).toBe("Claude · Logged in on devbox");
 });
 
 it("opened again with Change, an added endpoint alone goes on with Continue", async () => {

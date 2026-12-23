@@ -26,7 +26,7 @@
 //     sign-in, which leads run on when there is no key);
 //   - where agents run (D558): fleetd's computers on a plan or credits (no trial, no grant), or a computer of their own.
 // Pure, so every state is unit-tested.
-import type { Profile } from "../../../shared/contracts";
+import type { Machine, Profile } from "../../../shared/contracts";
 import { providerOf } from "../../../shared/agentProviders";
 
 /** A repository GitHub lets fleetd's App reach, newest push first. */
@@ -393,6 +393,15 @@ export const lineWithIdentity = (line: string, github: { readonly login: string;
 /** The hub's words for a machine whose claude isn't logged in (the node's runner_info problem, kept as degradedReason). */
 export const claudeLoggedOut = (machine: { readonly status: string; readonly degradedReason?: string | undefined }): boolean =>
   machine.status === "degraded" && /not logged in/iu.test(machine.degradedReason ?? "");
+
+/**
+ * The online machine whose own Claude login the agents run on. With another company or an added endpoint connected, one
+ * logged out of Claude is online all the same; one whose login isn't known (an older hub) counts, after one that is.
+ */
+export const claudeMachine = <M extends Pick<Machine, "status" | "claudeLogin">>(machines: readonly M[]): M | undefined => {
+  const online = machines.filter((m) => m.status === "online" && m.claudeLogin !== "logged_out");
+  return online.find((m) => m.claudeLogin === "logged_in") ?? online[0];
+};
 
 /** A teammate's row of a bot: its agents at work, else when it was last busy. */
 export const projectLine = (running: number, working: boolean, lastActivityAt: string, now: number, timeZone?: string): string => {

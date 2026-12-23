@@ -609,8 +609,9 @@ export class Link {
     const agentsMac = caps.includes(CAP_AGENTS_MAC);
     const hubStore = store(this.hub);
     let lastSlept: Machine["lastSlept"];
+    let claudeLogin: Machine["claudeLogin"];
     try {
-      lastSlept = hubStore.machineGet(machineId)?.lastSlept;
+      ({ lastSlept, claudeLogin } = hubStore.machineGet(machineId) ?? {});
     } catch {}
     // Keys in the Rust struct's order, absent ones left out, so rows read the same.
     const machine: Record<string, unknown> = {
@@ -627,6 +628,7 @@ export class Link {
     // Browsers seal this machine's secrets to it; a node from before M8 sends none and takes none.
     if (hello.boxPubKey) machine.boxPubKey = hello.boxPubKey;
     if (lastSlept) machine.lastSlept = lastSlept;
+    if (claudeLogin) machine.claudeLogin = claudeLogin;
     if (agentsMac) machine.agentsMac = true;
     try {
       hubStore.machineUpsert(machine as Machine);
@@ -1014,7 +1016,7 @@ export class Link {
     this.commands.checkRunner(machineId, this.timings.runnerMs / 1000)
       .then((result) => {
         if (this.links.get(machineId)?.state !== state || state.runnerCheck !== check) return;
-        // Kept before the machine is announced: whether Claude is connected reads it (projects/picks.ts).
+        // Kept, with the machine's own Claude login, before the machine is announced.
         if ("info" in result) executorsOf(this.hub).rememberRunner(machineId, result.info);
         this.applyRunner(machineId, "info" in result ? verdictOf(result.info, this.usesClaude()) : result);
       })

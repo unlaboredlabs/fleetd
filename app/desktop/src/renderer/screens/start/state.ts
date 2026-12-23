@@ -26,6 +26,7 @@ import { navigate } from "../shell/navigation";
 import { toHash } from "../shell/routes";
 import {
   claudeLoggedOut,
+  claudeMachine,
   claudeStepOf,
   defaultProvider,
   runsOnOf,
@@ -260,10 +261,6 @@ export function useStart(
     );
   }, [untested, call, refetch]);
   const leadsRunOn = accounts.data?.leadsRunOn;
-  // With another company or an added endpoint connected, a machine logged out of Claude is online all the same: the
-  // workspace says whether any is logged in.
-  const companies = useToolQuery("ai_models_get", noInput, { enabled: admin && live });
-  const claudeOut = companies.data?.companies.some((c) => c.company === "claude" && !c.connected) === true;
   const claude = claudeStepOf({
     hubKey: keyTest(hubApi, testThrew, "Claude refused this key."),
     leadsPlan:
@@ -272,7 +269,7 @@ export function useStart(
           ? "Your plan"
           : "The owner's plan"
         : null,
-    ready: claudeOut ? null : (ready?.name ?? null),
+    ready: claudeMachine(listed)?.name ?? null,
   });
 
   // Google Antigravity: the workspace's Gemini key with its last Test, a machine's Google sign-in, or the person's plan.
@@ -492,8 +489,8 @@ export function useStart(
   // A teammate, or an owner whose workspace has a bot already and runs it: the workspace's bots.
   const teammate = !admin || (bots.length > 0 && runReady(run) && modelReady(model));
   const known = self
-    ? live && !role.pending && (!admin || (told(accounts) && told(google) && told(openaiKeys) && told(xaiKeys) && told(catalog) && told(companies)))
-    : cloudTeam && live && !role.pending && told(github) && (!admin || (settled && told(accounts) && told(google) && told(openaiKeys) && told(xaiKeys) && told(catalog) && told(companies)));
+    ? live && !role.pending && (!admin || (told(accounts) && told(google) && told(openaiKeys) && told(xaiKeys) && told(catalog)))
+    : cloudTeam && live && !role.pending && told(github) && (!admin || (settled && told(accounts) && told(google) && told(openaiKeys) && told(xaiKeys) && told(catalog)));
   const view: StartView | null = !known
     ? null
     : teammate
