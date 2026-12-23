@@ -2,7 +2,7 @@
 // each repo's train, one PR or a batch, and the stage it is at, with its checks' lines. The line behind it and what
 // landed are the Shipping list's own rows (prs/listModel), from pr_list. Pure, so the shape is tested on its own. No
 // ETAs: only when each thing happened.
-import { hostOf } from "../../../shared/gitHost";
+import { hostOf } from "../../../shared/gitHost.ts";
 import type { Change, ChangesListInput, ChangesListOutput, ChangeState, ChecksSummary, PrCheck, PrRow, ProjectRef } from "../../../shared/contracts";
 
 /** On the train: in line, then merging. What merges now is among these. */
