@@ -44,52 +44,6 @@
   min-width: 0;
 }
 /* What a call through Google sends: its fields in two columns, then the text as it will read. */
-.ask {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  margin-bottom: var(--space-1);
-  min-width: 0;
-  max-width: 34rem;
-}
-.askFields {
-  display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
-  gap: var(--space-1) var(--space-3);
-  margin: 0;
-}
-.askFields dd {
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-.askNote {
-  display: block;
-}
-.askText {
-  /* At the right, room for the space a wrapped line ends in: pre-wrap keeps it, past the line's edge. */
-  padding: var(--space-3) var(--space-1) 0 0;
-  border-top: 1px solid var(--hairline);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-.more {
-  padding: 0;
-  border: none;
-  background: none;
-  font: inherit;
-  color: var(--quiet);
-  white-space: nowrap;
-  text-decoration: underline;
-  text-decoration-color: var(--border);
-  text-underline-offset: 3px;
-  cursor: default;
-}
-.more:hover {
-  color: var(--text);
-}
-.more:focus-visible {
-  border-radius: var(--radius-sm);
-}
 /* Where a proposed bot's card comes, as big as it is (BotCard.module.css). */
 .botPlace {
   box-sizing: border-box;

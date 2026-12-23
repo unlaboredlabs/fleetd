@@ -1,0 +1,232 @@
+/* A call through Google: who asks on one quiet line, what goes out on a sheet, the answers under it. */
+.card {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  /* One width for all of them, so a run of them lines up. */
+  width: 520px;
+  max-width: 100%;
+  min-width: 0;
+  /* No edge holds its answers to it, so space does: the next one's asker never reads as this one's. */
+  padding-block: var(--space-3);
+}
+.head {
+  display: flex;
+  gap: var(--space-2);
+  min-width: 0;
+  color: var(--quiet);
+  font-size: var(--text-md);
+  line-height: 20px;
+}
+.head p {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.who {
+  color: var(--text);
+  font-weight: var(--weight-strong);
+}
+.account {
+  color: var(--text);
+}
+.sheet {
+  display: flex;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--raised);
+  font-size: var(--text-md);
+  line-height: var(--leading-md);
+}
+.content {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: 14px var(--space-4) var(--space-4);
+}
+.content p,
+.title {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+/* The sheet's left edge: the event's day, or the file's mark. */
+.leaf {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  box-sizing: border-box;
+  width: 88px;
+  padding: 14px var(--space-1);
+  background: color-mix(in oklab, var(--raised), var(--text) 5%);
+  color: var(--quiet);
+  font-size: var(--text-sm);
+  line-height: 18px;
+  text-align: center;
+}
+.day {
+  color: var(--text);
+  font-size: 34px;
+  font-weight: var(--weight-strong);
+  line-height: 40px;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+}
+.leaf .was {
+  margin-bottom: var(--space-2);
+}
+.mark {
+  flex: none;
+  width: 20px;
+  height: 20px;
+}
+.markLarge {
+  width: 36px;
+  height: 36px;
+  margin-top: 2px;
+}
+.top {
+  display: flex;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.top > :first-child {
+  flex: 1;
+}
+.lines {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.top + .lines {
+  margin-top: -10px;
+}
+.to {
+  font-size: var(--text-body);
+  line-height: var(--leading-body);
+}
+.title {
+  min-width: 0;
+  font-size: var(--text-lg);
+  font-weight: var(--weight-strong);
+  line-height: var(--leading-lg);
+  letter-spacing: -0.01em;
+}
+.id {
+  font-family: var(--font-mono);
+  font-size: var(--text-md);
+  font-weight: var(--weight-medium);
+  letter-spacing: 0;
+}
+.words {
+  font-size: var(--text-body);
+  line-height: var(--leading-body);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.strong {
+  font-weight: var(--weight-medium);
+  text-decoration: none;
+}
+.whole {
+  white-space: nowrap;
+}
+.quiet,
+.was {
+  color: var(--quiet);
+  font-weight: var(--weight-regular);
+}
+.was {
+  text-decoration-color: var(--faint);
+}
+.title .strong {
+  font-weight: inherit;
+}
+.more {
+  padding: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  color: var(--quiet);
+  white-space: nowrap;
+  text-decoration: underline;
+  text-decoration-color: var(--border);
+  text-underline-offset: 3px;
+  cursor: default;
+}
+.more:hover {
+  color: var(--text);
+}
+.more:focus-visible {
+  border-radius: var(--radius-sm);
+}
+/* The answers, and the whole input at the same line's end: opened, it grows under them and they stay where they are. */
+.foot {
+  display: grid;
+  min-width: 0;
+}
+.answers {
+  z-index: 1;
+  grid-area: 1 / 1;
+  justify-self: start;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+.everything {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+.everything summary {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  width: max-content;
+  height: 28px;
+  margin: 0 -4px 0 auto;
+  color: var(--quiet);
+  font-size: var(--text-sm);
+  list-style: none;
+  cursor: default;
+}
+.everything summary::-webkit-details-marker {
+  display: none;
+}
+.everything summary:hover {
+  color: var(--text);
+}
+.everything summary:focus-visible {
+  border-radius: var(--radius-sm);
+}
+.everything svg {
+  width: 14px;
+  height: 14px;
+}
+.everything[open] svg {
+  transform: rotate(90deg);
+}
+.everything[open] summary {
+  margin-bottom: var(--space-2);
+}
+/* With no answers beside it. */
+.everything:only-child summary {
+  margin: 0;
+}
+@container (width < 340px) {
+  .leaf {
+    width: 72px;
+  }
+  .everything {
+    grid-area: 2 / 1;
+  }
+  .everything summary {
+    margin: 0;
+  }
+}

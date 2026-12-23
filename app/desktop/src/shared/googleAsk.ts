@@ -13,11 +13,38 @@ export type AskField = {
   readonly note?: string;
 };
 
+/** A day as its tile shows it. */
+export type AskDay = { readonly weekday: string; readonly day: string; readonly month: string };
+
+/** An event's time, for its tile and the words beside it. */
+export type AskTime = {
+  /** The day it starts on, when it can be read. */
+  readonly day?: AskDay;
+  /** What the tile doesn't say: the clock alone, or every day in words for one of several. */
+  readonly words: string;
+};
+
+/** What a changed event is before the change, as Google has it. */
+export type AskWas = { readonly time?: AskTime; readonly place?: string; readonly guests?: readonly string[] };
+
 export type GoogleAsk = {
+  readonly kind: "mail" | "reply" | "event" | "change" | "share";
   /** After "<the bot> wants to". */
   readonly wants: string;
   readonly app: "Gmail" | "Calendar" | "Drive";
+  /** The Google account it goes out from, with the word before it. */
+  readonly account?: { readonly how: "from" | "as"; readonly address: string };
+  /** The two answers, the same in every app. */
+  readonly yes: string;
+  readonly no: string;
+  /** Every fact of the call, in order: a card shows each of them. */
   readonly fields: readonly AskField[];
+  /** An event's time as it will be. */
+  readonly time?: AskTime;
+  readonly zone?: string;
+  readonly was?: AskWas;
+  /** A changed event's guests: `fields` lists who they become, or who they stay. */
+  readonly guests?: "new" | "kept";
   /** The text that goes out, as it will read. */
   readonly text?: { readonly label: string; readonly value: string };
 };
@@ -62,6 +89,12 @@ const at = (text: string, back = 0): At | undefined => {
   };
 };
 
+/** `Ana Ruiz <ana@example.com>` in its two parts; anything else is an address or a name alone, as written. */
+export const person = (text: string): { readonly name?: string; readonly address: string } => {
+  const m = /^\s*"?([^"<>]*[^"<>\s])"?\s*<([^<>\s]+)>\s*$/u.exec(text);
+  return m?.[1] === undefined || m[2] === undefined ? { address: text } : { name: m[1], address: m[2] };
+};
+
 /** An event's time as its own clock says it: "Tue 3 Feb 2026, 12:30–13:30". What can't be read shows as sent. */
 export const when = (start: string, end: string): string => {
   const a = at(start);
@@ -81,6 +114,29 @@ const moment = (text: string, last: boolean): string => {
   if (a === undefined) return text;
   return a.time === undefined ? (at(text, last ? 1 : 0)?.day ?? text) : `${a.day}, ${a.time}`;
 };
+
+const tile = (text: string): AskDay | undefined => {
+  const [weekday, day, ...month] = at(text)?.day.split(" ") ?? [];
+  return weekday === undefined || day === undefined ? undefined : { weekday, day, month: month.join(" ") };
+};
+
+/** The same time for a tile and the words beside it. One end alone says which it is. */
+const timeOf = (start: string | undefined, end: string | undefined): AskTime | undefined => {
+  if (start === undefined && end === undefined) return undefined;
+  if (start === undefined || end === undefined) {
+    const words = moment(start ?? end ?? "", start === undefined);
+    return { words: start === undefined ? `Ends ${words}` : `Starts ${words}` };
+  }
+  const words = when(start, end);
+  const day = tile(start);
+  if (day === undefined || words.startsWith(start)) return { words };
+  const whole = `${at(start)?.day ?? ""}, `;
+  const rest = words.startsWith(whole) ? words.slice(whole.length) : words;
+  // One that ends on another day names both.
+  return { day, words: rest === "all day" ? "All day" : / – /u.test(rest) ? words : rest };
+};
+
+export const sameDay = (a: AskTime | undefined, b: AskTime | undefined): boolean => a?.day?.day === b?.day?.day && a?.day?.month === b?.day?.month;
 
 /** Whom Google tells of a change that leaves an event's guests as they are. */
 const told = (about: ToolPreview["about"]): string => {
@@ -113,13 +169,17 @@ export const googleAsk = (p: ToolPreview): GoogleAsk | undefined => {
   const people = [...many("To", "to"), ...many("Cc", "cc"), ...many("Bcc", "bcc")];
   const zone = text("timezone") === "" ? "" : ` (${text("timezone")})`;
   const { about } = p;
+  const account = (how: "from" | "as") => (p.account === undefined ? {} : { account: { how, address: p.account } });
+  const send = { yes: "Send it", no: "Don't send", ...account("from") };
   switch (p.tool) {
     case "gmail_send":
-      return { wants: "send an email", app: "Gmail", fields: [...people, ...one("Subject", "subject")], ...says("Message", "body") };
+      return { kind: "mail", wants: "send an email", app: "Gmail", ...send, fields: [...people, ...one("Subject", "subject")], ...says("Message", "body") };
     case "gmail_reply":
       return {
+        kind: "reply",
         wants: "send a reply",
         app: "Gmail",
+        ...send,
         fields: [
           ...people,
           about === undefined
@@ -130,8 +190,12 @@ export const googleAsk = (p: ToolPreview): GoogleAsk | undefined => {
       };
     case "calendar_create_event":
       return {
+        kind: "event",
         wants: "send a calendar invitation",
         app: "Calendar",
+        ...send,
+        time: timeOf(text("start"), text("end")) ?? { words: "" },
+        ...(text("timezone") === "" ? {} : { zone: text("timezone") }),
         fields: [
           ...one("Title", "title"),
           { label: "When", values: [`${when(text("start"), text("end"))}${zone}`] },
@@ -156,9 +220,27 @@ export const googleAsk = (p: ToolPreview): GoogleAsk | undefined => {
               : one("New time zone", "timezone");
       const changes = [...change("New title", "title"), ...time, ...change("New place", "location")];
       if (changes.length === 0 && guests === undefined && input.description === undefined) return undefined;
+      // A change of one end leaves the other where it is.
+      const from = typeof start === "string" ? start : about?.start;
+      const to = typeof end === "string" ? end : about?.end;
+      const moved = start === undefined && end === undefined ? undefined : timeOf(from, to);
+      const before = about === undefined ? undefined : timeOf(about.start, about.end);
+      const zoned = text("timezone") === "" ? about?.timezone : text("timezone");
       return {
+        kind: "change",
         wants: "change a calendar event",
         app: "Calendar",
+        yes: "Change it",
+        no: "Don't change",
+        ...account("as"),
+        ...(moved === undefined ? {} : { time: moved }),
+        ...(zoned === undefined ? {} : { zone: zoned }),
+        guests: guests === undefined ? "kept" : "new",
+        was: {
+          ...(before === undefined ? {} : { time: before }),
+          ...(about?.location === undefined ? {} : { place: about.location }),
+          ...(about?.guests === undefined || about.moreGuests === true ? {} : { guests: about.guests }),
+        },
         fields: [
           about === undefined ? { label: "Event", values: [], note: "Couldn't look up which event" } : { label: "Event", values: [about.title === "" ? "(no title)" : about.title] },
           ...changes,
@@ -176,8 +258,12 @@ export const googleAsk = (p: ToolPreview): GoogleAsk | undefined => {
       if (role === undefined) return undefined;
       const what = about?.folder === true ? "folder" : "file";
       return {
+        kind: "share",
         wants: `share a ${what}`,
         app: "Drive",
+        yes: "Share it",
+        no: "Don't share",
+        ...account("as"),
         fields: [
           about === undefined || about.title === "" ? { label: "File", values: [text("file_id")], note: "Couldn't look up its name" } : { label: about.folder === true ? "Folder" : "File", values: [about.title] },
           ...one("With", "with"),

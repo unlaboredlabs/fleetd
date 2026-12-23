@@ -12356,14 +12356,22 @@ export type ToolPolicy = "read" | "ask" | "blocked";
 
 /** A thing an asking tool's input names by its id alone, looked up beside it: a mail thread, an event or a file. */
 export type ToolAbout = {
+  /** When an event ends as it stands: a local time in `timezone`, or a day. */
+  end?: string;
   /** A folder, not a file. */
   folder?: boolean;
   /** Who wrote the mail a reply answers. */
   from?: string;
   /** An event's guests as it stands, by address; empty when it lists none. Absent: the answer doesn't say who they are. */
   guests?: string[];
+  /** Where an event is as it stands. */
+  location?: string;
   /** The event has guests beside `guests`. */
   moreGuests?: boolean;
+  /** When an event starts as it stands: a local time in `timezone`, or a day. */
+  start?: string;
+  /** The clock `start` and `end` are read on: the change's own, else the event's. */
+  timezone?: string;
   /** The thread's subject or the event's title, empty when it has none, or the file's name. */
   title: string;
 };
@@ -12375,6 +12383,9 @@ export type ToolAbout = {
 export type ToolPreview = {
   /** What the input names by its id alone, as the connection has it. Absent: not looked up in time, or nothing found. */
   about?: ToolAbout;
+  /** The address the call is made as, for a connection that is one person's account (Google). Approved, it runs on that
+   * account alone. */
+  account?: string;
   action: ToolAction;
   /** Everything the tool gets, as JSON. */
   input: string;

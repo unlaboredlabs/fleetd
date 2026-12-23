@@ -76,6 +76,19 @@ const mail = (max: number) => (m: Args) =>
     text: typeof m.messageText === "string" ? cut(mailText(m.messageText), max) : undefined,
   });
 const at = (v: unknown) => str(obj(v).dateTime) ?? str(obj(v).date);
+/** One end of an event as a clock in `zone` says it, the way a call gives one; undefined when that can't be told. */
+const local = (v: unknown, zone: string | undefined): string | undefined => {
+  const [day, time] = [str(obj(v).date), str(obj(v).dateTime)];
+  if (day !== undefined) return DAY.test(day) ? day : undefined;
+  if (time === undefined || !INSTANT.test(time)) return undefined;
+  if (zone === undefined) return time.slice(0, 19);
+  try {
+    // Swedish writes a date and a time the way they are given here.
+    return new Date(time).toLocaleString("sv-SE", { timeZone: zone }).replace(" ", "T");
+  } catch {
+    return undefined;
+  }
+};
 const event = (e: Args) =>
   some({
     event_id: str(e.id),
@@ -514,7 +527,7 @@ export function googleResult(name: string, data: unknown, text?: string, args?: 
  * What an approval card says of a thing its call names by an id alone: read beside the call for the person, never by an
  * agent. `shape` gives undefined when the answer doesn't say.
  */
-const ABOUT: Record<string, { slug: string; map: (args: Args) => Args; shape: (data: Args) => ToolAbout | undefined }> = {
+const ABOUT: Record<string, { slug: string; map: (args: Args) => Args; shape: (data: Args, args: Args) => ToolAbout | undefined }> = {
   gmail_reply: {
     slug: "GOOGLESUPER_FETCH_MESSAGE_BY_THREAD_ID",
     map: (a) => ({ thread_id: a.thread_id }),
@@ -533,7 +546,7 @@ const ABOUT: Record<string, { slug: string; map: (args: Args) => Args; shape: (d
   calendar_update_event: {
     slug: "GOOGLESUPER_EVENTS_GET",
     map: (a) => ({ calendar_id: a.calendar ?? "primary", event_id: a.event_id }),
-    shape: (d) => {
+    shape: (d, a) => {
       const e = Object.keys(obj(d.response_data)).length > 0 ? obj(d.response_data) : d;
       const title = str(e.summary);
       if (title === undefined && str(e.id) === undefined) return undefined;
@@ -541,7 +554,12 @@ const ABOUT: Record<string, { slug: string; map: (args: Args) => Args; shape: (d
       const all = Array.isArray(e.attendees) ? e.attendees : [];
       const guests = all.flatMap((g) => str(obj(g).email) ?? []).slice(0, GUESTS_MAX).map(said);
       const more = guests.length < all.length || e.attendeesOmitted === true || (e.guestsCanSeeOtherGuests === false && obj(e.organizer).self !== true);
-      return { title: said(title ?? ""), ...(more && guests.length === 0 ? {} : { guests }), ...(more ? { moreGuests: true } : {}) };
+      const zone = str(a.timezone) ?? str(obj(e.start).timeZone);
+      const [start, end] = [local(e.start, zone), local(e.end, zone)];
+      const place = str(e.location);
+      // Both ends or neither: half of its time would read as all of it.
+      const time = start === undefined || end === undefined ? {} : { start, end, ...(zone === undefined || DAY.test(start) ? {} : { timezone: zone }) };
+      return { title: said(title ?? ""), ...time, ...(place === undefined ? {} : { location: said(place) }), ...(more && guests.length === 0 ? {} : { guests }), ...(more ? { moreGuests: true } : {}) };
     },
   },
   drive_share: {
@@ -562,7 +580,7 @@ const said = (text: string) => (text.length <= 500 ? text : `${Array.from(text.s
 /** The look-up beside a call, as the service takes it; undefined for a call that names all it does itself. */
 export function googleAbout(name: string, args: unknown): { slug: string; arguments: Args; shape: (data: unknown) => ToolAbout | undefined } | undefined {
   const about = Object.hasOwn(ABOUT, name) ? ABOUT[name] : undefined;
-  return about === undefined || !googleCall(name, args).ok ? undefined : { slug: about.slug, arguments: about.map(given(args)), shape: (data) => about.shape(obj(data)) };
+  return about === undefined || !googleCall(name, args).ok ? undefined : { slug: about.slug, arguments: about.map(given(args)), shape: (data) => about.shape(obj(data), given(args)) };
 }
 
 /** Every tool of the service's a call of this list, or the look-up beside one, runs. */

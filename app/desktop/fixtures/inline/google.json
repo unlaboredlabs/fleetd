@@ -1,5 +1,5 @@
 {
-  "note": "Google sends waiting for a person: a mail, a reply, a calendar invitation and a shared file, then a long mail to many, a reply and a share whose names couldn't be looked up, a changed event, and one whose name couldn't be looked up. No personal data.",
+  "note": "Google sends waiting for a person: a mail, a reply, a calendar invitation and a shared file, then a long mail to many, a reply and a share whose names couldn't be looked up, a changed event, one whose name couldn't be looked up, a renamed one and one moved to another day, a reply to a mail with no subject, and an invitation over several days. No personal data.",
   "items": [
     {
       "kind": "command_approval",
@@ -17,7 +17,8 @@
           "action": "send",
           "title": "Use gmail_send on google",
           "input": "{\n  \"body\": \"Hi Ana,\\n\\nTuesday at 12:30 at the usual place? I'll book a table.\\n\\nSam\",\n  \"cc\": [\n    \"cy@example.com\"\n  ],\n  \"subject\": \"Lunch on Tuesday\",\n  \"to\": [\n    \"Ana Ruiz <ana@example.com>\"\n  ]\n}",
-          "provider": "composio"
+          "provider": "composio",
+          "account": "sam@example.com"
         }
       }
     },
@@ -41,7 +42,8 @@
             "title": "Lunch on Tuesday",
             "from": "Ana Ruiz <ana@example.com>"
           },
-          "provider": "composio"
+          "provider": "composio",
+          "account": "sam@example.com"
         }
       }
     },
@@ -61,7 +63,8 @@
           "action": "send",
           "title": "Use calendar_create_event on google",
           "input": "{\n  \"end\": \"2026-02-03T13:30:00\",\n  \"guests\": [\n    \"ana@example.com\",\n    \"bo@example.com.au\"\n  ],\n  \"location\": \"Dishoom, Shoreditch\",\n  \"meet\": true,\n  \"start\": \"2026-02-03T12:30:00\",\n  \"timezone\": \"Europe/London\",\n  \"title\": \"Lunch with Ana\"\n}",
-          "provider": "composio"
+          "provider": "composio",
+          "account": "sam@example.com"
         }
       }
     },
@@ -84,7 +87,8 @@
           "about": {
             "title": "Q3 plan"
           },
-          "provider": "composio"
+          "provider": "composio",
+          "account": "sam@example.com"
         }
       }
     },
@@ -104,7 +108,8 @@
           "action": "send",
           "title": "Use gmail_send on google",
           "input": "{\n  \"bcc\": [\n    \"landlord@example.com\"\n  ],\n  \"body\": \"Hi all,\\n\\nHere is where the move stands after today's walk-through with the building.\\n\\n- The lease is signed and starts on 2 February.\\n- Fibre goes in on 28 January, between 9 and 12.\\n- Desks for <Team A> & <Team B> arrive on the 30th.\\n\\nPlease pack your own drawer by Friday 30 January. Label each box with your name and the floor you're going to, and leave it by your desk. Movers come at 7:30 on Saturday.\\n\\nIf you need anything heavy moved, or can't make the Friday deadline, write to me by Tuesday and I'll sort it out.\\n\\nThe first coffee on the new floor is on me.\\n\\nThanks,\\nAna\",\n  \"subject\": \"We move on 31 January: what to pack, and by when\",\n  \"to\": [\n    \"everyone@example.com\",\n    \"ana@example.com\",\n    \"bo@example.com.au\",\n    \"cy@example.com\",\n    \"dee.okafor@example.com\",\n    \"eli@example.com\",\n    \"fay@example.com\",\n    \"gus@example.com\",\n    \"hana@example.com\",\n    \"ivo@example.com\",\n    \"jo@example.com\"\n  ]\n}",
-          "provider": "composio"
+          "provider": "composio",
+          "account": "sam@example.com"
         }
       }
     },
@@ -124,7 +129,8 @@
           "action": "send",
           "title": "Use gmail_reply on google",
           "input": "{\n  \"body\": \"Yes, that's fine.\",\n  \"thread_id\": \"19aa20d4a1c5e7f2\",\n  \"to\": [\n    \"ana@example.com\"\n  ]\n}",
-          "provider": "composio"
+          "provider": "composio",
+          "account": "sam@example.com"
         }
       }
     },
@@ -165,9 +171,18 @@
           "title": "Use calendar_update_event on google",
           "input": "{\n  \"end\": \"2026-02-03T14:00:00\",\n  \"event_id\": \"7f3a9c\",\n  \"guests\": [\n    \"ana@example.com\",\n    \"cy@example.com\",\n    \"dee@example.com\"\n  ],\n  \"location\": \"The Garden Room, Soho\",\n  \"start\": \"2026-02-03T13:00:00\",\n  \"timezone\": \"Europe/London\"\n}",
           "about": {
-            "title": "Lunch with Ana"
+            "title": "Lunch with Ana",
+            "start": "2026-02-03T12:30:00",
+            "end": "2026-02-03T13:30:00",
+            "timezone": "Europe/London",
+            "location": "Dishoom, Shoreditch",
+            "guests": [
+              "ana@example.com",
+              "bo@example.com.au"
+            ]
           },
-          "provider": "composio"
+          "provider": "composio",
+          "account": "sam@example.com"
         }
       }
     },
@@ -187,7 +202,8 @@
           "action": "send",
           "title": "Use calendar_update_event on google",
           "input": "{\n  \"description\": \"Agenda:\\n- The lease\\n- Who moves first\",\n  \"event_id\": \"7f3a9d\",\n  \"title\": \"Moving day\"\n}",
-          "provider": "composio"
+          "provider": "composio",
+          "account": "sam@example.com"
         }
       }
     },
@@ -213,9 +229,90 @@
               "ana@example.com",
               "bo@example.com",
               "cy@example.com"
-            ]
+            ],
+            "start": "2026-02-03T12:30:00",
+            "end": "2026-02-03T13:30:00",
+            "timezone": "Europe/London",
+            "location": "Dishoom, Shoreditch"
           },
-          "provider": "composio"
+          "provider": "composio",
+          "account": "sam@example.com"
+        }
+      }
+    },
+    {
+      "kind": "command_approval",
+      "requestId": "Q91",
+      "machineId": "devbox",
+      "state": "open",
+      "permission": {
+        "threadId": "t-inbox",
+        "requestId": "perm-91",
+        "toolName": "mcp__google__calendar_update_event",
+        "summary": "A call through the Google connection",
+        "preview": {
+          "server": "google",
+          "tool": "calendar_update_event",
+          "action": "send",
+          "title": "Use calendar_update_event on google",
+          "input": "{\n  \"end\": \"2026-02-05T19:30:00\",\n  \"event_id\": \"7f3a9f\",\n  \"start\": \"2026-02-05T18:30:00\",\n  \"timezone\": \"Europe/London\"\n}",
+          "provider": "composio",
+          "account": "sam@example.com",
+          "about": {
+            "title": "Lunch with Ana",
+            "guests": [
+              "ana@example.com"
+            ],
+            "start": "2026-02-03T12:30:00",
+            "end": "2026-02-03T13:30:00",
+            "timezone": "Europe/London",
+            "location": "Dishoom, Shoreditch"
+          }
+        }
+      }
+    },
+    {
+      "kind": "command_approval",
+      "requestId": "Q92",
+      "machineId": "devbox",
+      "state": "open",
+      "permission": {
+        "threadId": "t-inbox",
+        "requestId": "perm-92",
+        "toolName": "mcp__google__gmail_reply",
+        "summary": "A call through the Google connection",
+        "preview": {
+          "server": "google",
+          "tool": "gmail_reply",
+          "action": "send",
+          "title": "Use gmail_reply on google",
+          "input": "{\n  \"body\": \"Got it, thanks.\",\n  \"thread_id\": \"19aa20d4a1c5e7f3\",\n  \"to\": [\n    \"Bo Lindqvist <bo@example.com.au>\"\n  ]\n}",
+          "provider": "composio",
+          "account": "sam@example.com",
+          "about": {
+            "title": ""
+          }
+        }
+      }
+    },
+    {
+      "kind": "command_approval",
+      "requestId": "Q93",
+      "machineId": "devbox",
+      "state": "open",
+      "permission": {
+        "threadId": "t-inbox",
+        "requestId": "perm-93",
+        "toolName": "mcp__google__calendar_create_event",
+        "summary": "A call through the Google connection",
+        "preview": {
+          "server": "google",
+          "tool": "calendar_create_event",
+          "action": "send",
+          "title": "Use calendar_create_event on google",
+          "input": "{\n  \"description\": \"Flights are on you, the house is on us.\\nBring a jumper: evenings are cold.\",\n  \"end\": \"2026-03-03\",\n  \"guests\": [\n    \"ana@example.com\",\n    \"cy@example.com\"\n  ],\n  \"start\": \"2026-02-27\",\n  \"title\": \"Team week in Lisbon\"\n}",
+          "provider": "composio",
+          "account": "sam@example.com"
         }
       }
     }

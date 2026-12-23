@@ -6411,6 +6411,11 @@
     "ToolAbout": {
       "description": "A thing an asking tool's input names by its id alone, looked up beside it: a mail thread, an event or a file.",
       "properties": {
+        "end": {
+          "description": "When an event ends as it stands: a local time in `timezone`, or a day.",
+          "maxLength": 40,
+          "type": "string"
+        },
         "folder": {
           "description": "A folder, not a file.",
           "type": "boolean"
@@ -6429,9 +6434,24 @@
           "maxItems": 200,
           "type": "array"
         },
+        "location": {
+          "description": "Where an event is as it stands.",
+          "maxLength": 500,
+          "type": "string"
+        },
         "moreGuests": {
           "description": "The event has guests beside `guests`.",
           "type": "boolean"
+        },
+        "start": {
+          "description": "When an event starts as it stands: a local time in `timezone`, or a day.",
+          "maxLength": 40,
+          "type": "string"
+        },
+        "timezone": {
+          "description": "The clock `start` and `end` are read on: the change's own, else the event's.",
+          "maxLength": 100,
+          "type": "string"
         },
         "title": {
           "description": "The thread's subject or the event's title, empty when it has none, or the file's name.",
@@ -6532,6 +6552,13 @@
         "about": {
           "$ref": "#/$defs/ToolAbout",
           "description": "What the input names by its id alone, as the connection has it. Absent: not looked up in time, or nothing found."
+        },
+        "account": {
+          "description": "The address the call is made as, for a connection that is one person's account (Google). Approved, it runs on that account alone.",
+          "maxLength": 320,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
         },
         "action": {
           "$ref": "#/$defs/ToolAction"
