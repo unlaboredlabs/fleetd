@@ -237,15 +237,14 @@ sum_bytes() {
 }
 
 # download_chunks <url> <dest> <what> <parts> <quiet>: downloads <url> in <parts> parallel byte-range streams when the
-# server supports Range and the file is >= 16 MiB, assembling into <dest> while computing SHA-256 in a single streaming
-# pass (result in dl_sha256, bytes in dl_got). Returns 100 when Range is unavailable so the caller uses single-stream.
+# server supports Range and the file is >= 16 MiB, assembling into <dest> (bytes in dl_got). Returns 100 when Range
+# is unavailable so the caller uses single-stream.
 download_chunks() {
   dc_url="$1"
   dc_dest="$2"
   dc_what="$3"
   dc_parts="$4"
   dc_quiet="$5"
-  dl_sha256=""
   dl_got=0
   probe_range "$dc_url" || return 100
   dc_dir="$tmp/dl.$$.$(printf '%s' "$dc_what" | tr -c 'A-Za-z0-9' '_')"
@@ -308,6 +307,8 @@ download_chunks() {
     if [ "$dc_rc" = 23 ] || offline "$dc_rc"; then return "$dc_rc"; fi
     return 100
   fi
+  # Collect the checked parts in byte order. Write them directly and hash the finished file like any other download.
+  set --
   dc_i=0
   while [ "$dc_i" -lt "$dc_parts" ]; do
     dc_s=$((dc_i * dc_chunk))
@@ -325,23 +326,14 @@ download_chunks() {
       rm -rf "$dc_dir"
       return 100
     fi
+    set -- "$@" "$dc_dir/p${dc_i}"
     dc_i=$((dc_i + 1))
   done
-  rm -f "$dc_dir/cat.err" "$dc_dir/tee.err" "$dc_dest"
-  dl_sha256="$({
-    dc_i=0
-    while [ "$dc_i" -lt "$dc_parts" ]; do
-      cat "$dc_dir/p${dc_i}" || { : >"$dc_dir/cat.err"; exit 1; }
-      dc_i=$((dc_i + 1))
-    done
-  } | { tee "$dc_dest" || : >"$dc_dir/tee.err"; } | sha256_stdin)"
-  dc_cat_err=0
-  dc_tee_err=0
-  [ ! -f "$dc_dir/cat.err" ] || dc_cat_err=1
-  [ ! -f "$dc_dir/tee.err" ] || dc_tee_err=1
+  rm -f "$dc_dest"
+  cat "$@" >"$dc_dest" || dc_rc=23
   rm -rf "$dc_dir"
   [ ! -f "$dc_dest" ] || dl_got=$(($(wc -c <"$dc_dest")))
-  if [ "$dc_cat_err" = 1 ] || [ "$dc_tee_err" = 1 ] || [ "$dl_got" -ne "$probe_len" ]; then
+  if [ "$dc_rc" != 0 ] || [ "$dl_got" -ne "$probe_len" ]; then
     rm -f "$dc_dest"
     return 23
   fi
@@ -350,13 +342,12 @@ download_chunks() {
 }
 
 # download <url> <dest> <what>: curl <url> to <dest>; uses parallel byte-range chunks for large HTTP(S) downloads when
-# supported (computing SHA-256 in the same pass, set in dl_sha256), else single-stream curl with progress bar on a TTY.
+# supported, else single-stream curl with progress bar on a TTY.
 download() {
   dl_dest="$2"
   dl_what="$3"
   dl_total=0
   dl_got=0
-  dl_sha256=""
   dl_rc=0
   download_chunks "$1" "$2" "$3" 4 0 || dl_rc=$?
   if [ "$dl_rc" = 0 ]; then
@@ -433,24 +424,14 @@ EOF
 
 sha256() {
   if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$1" | cut -d' ' -f1
+    hash_line="$(sha256sum <"$1")" || return 1
   elif command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 "$1" | cut -d' ' -f1
+    hash_line="$(shasum -a 256 <"$1")" || return 1
   else
     die "need sha256sum or shasum to verify downloads
 Install coreutils with this machine's package manager, then run the installer again."
   fi
-}
-
-sha256_stdin() {
-  if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum | cut -d' ' -f1
-  elif command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 | cut -d' ' -f1
-  else
-    die "need sha256sum or shasum to verify downloads
-Install coreutils with this machine's package manager, then run the installer again."
-  fi
+  printf '%s' "${hash_line%% *}"
 }
 
 # pinned <asset> <sha256>: the name the release keeps <asset>'s build under for good (publish.sh): the first 16 hex
@@ -523,18 +504,17 @@ start_prefetch_app() {
       get -o "$pf_dest" "$pf_url" 2>"$tmp/app.err" || pf_rc=$?
       if [ "$pf_rc" = 0 ]; then
         dl_got=$(($(wc -c <"$pf_dest")))
-        dl_sha256="$(sha256 "$pf_dest")"
       fi
     elif [ "$pf_rc" != 0 ] && [ -n "${why:-}" ]; then
       printf '%s' "$why" >"$tmp/app.err"
     fi
     if [ "$pf_rc" != 0 ]; then
       printf 'fail %s %s\n' "$pf_rc" "$pf_url" >"$tmp/app.status"
-    elif [ "$dl_sha256" != "$pf_expected" ]; then
+    elif ! pf_actual="$(sha256 "$pf_dest")" || [ "$pf_actual" != "$pf_expected" ]; then
       rm -f "$pf_dest"
-      printf 'mismatch %s %s\n' "$pf_expected" "$dl_sha256" >"$tmp/app.status"
+      printf 'mismatch %s %s\n' "$pf_expected" "$pf_actual" >"$tmp/app.status"
     else
-      printf 'ok %s %s\n' "$dl_sha256" "$dl_got" >"$tmp/app.status"
+      printf 'ok %s %s\n' "$pf_actual" "$dl_got" >"$tmp/app.status"
     fi
   ) &
   app_bg_pid=$!
@@ -596,7 +576,7 @@ fetch() {
     rc=0
     download "$base/$file" "$2" "$3" || rc=$?
     [ "${rc}" = 0 ] || fetch_failed "${rc}" "$base/$file" "$2"
-    actual="${dl_sha256:-$(sha256 "$2")}"
+    actual="$(sha256 "$2")"
     [ "$actual" = "$expected" ] || die "checksum mismatch for $1 (expected $expected, got $actual); not installing
 Run the installer again; if it keeps failing, report it at https://github.com/$REPO/issues."
     checked "$actual"
@@ -611,7 +591,7 @@ Check this machine's connection and run the installer again."
     rc=0
     download "$base/$1" "$2" "$3" || rc=$?
     [ "${rc}" = 0 ] || fetch_failed "${rc}" "$base/$1" "$2"
-    actual="${dl_sha256:-$(sha256 "$2")}"
+    actual="$(sha256 "$2")"
     if [ "$actual" = "$expected" ]; then
       checked "$actual"
       return 0
