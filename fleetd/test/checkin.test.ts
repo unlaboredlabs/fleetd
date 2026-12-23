@@ -15,6 +15,7 @@ import {
 } from "../src/hub/watchers/index.ts";
 import type { ChatMessage } from "../src/shared/contracts.ts";
 import { PROJECT, testHub } from "./hub-helpers.ts";
+import { hostStub } from "./host-stub.ts";
 
 const START = Date.parse("2026-11-24T08:00:00Z");
 
@@ -37,7 +38,7 @@ function setup() {
     stop: async () => {},
     text: async (thread) => said.get(thread.threadId),
     cost: async () => 0.004,
-    github: async () => ({ ok: false, status: 404, message: "Not Found" }),
+    host: () => hostStub(async () => ({ ok: false, status: 404, message: "Not Found" })),
   };
   watchers(t.hub).port = ports;
   return { ...t, launched, said };

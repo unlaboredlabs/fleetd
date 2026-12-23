@@ -11,6 +11,7 @@ import { prUrl } from "../../shared/git_host.ts";
 import type { Change, ChangeState, ProjectRef } from "../../shared/contracts.ts";
 import { prNote } from "./events.ts";
 import { type CheckRun, GhError, jobOf, NEXT_LABEL, type Pull, workflowRun } from "./github.ts";
+import { hostApi, supported } from "./host_api.ts";
 import { WAITING_FOR_LIMIT } from "./budget.ts";
 import { HEAD_STATES, QUEUED_STATES } from "./records.ts";
 import { errorText } from "./records.ts";
@@ -93,8 +94,8 @@ async function labelsKnown(t: Train, repo: string): Promise<boolean> {
   if (t.options.bench) return false;
   if (t.nextLabels.known.has(repo)) return true;
   try {
-    await t.github.createLabel(repo, NEXT_LABEL, LABEL_COLOR, LABEL_ABOUT);
-    const found = await t.github.labelledPulls(repo, NEXT_LABEL);
+    await hostApi(t, repo).createLabel(repo, NEXT_LABEL, LABEL_COLOR, LABEL_ABOUT);
+    const found = await hostApi(t, repo).labelledPulls(repo, NEXT_LABEL);
     const prs = t.nextLabels.prs(repo);
     for (const n of found) if (!prs.has(n)) prs.set(n, undefined);
     t.nextLabels.known.add(repo);
@@ -124,7 +125,7 @@ export async function workflows(t: Train, repo: string, base: string): Promise<W
   const known = t.nextLabels.gated.get(key);
   if (known && now - known[0] < USES_TTL_MS) return known[1];
   try {
-    const files = await t.github.workflowFiles(repo, base);
+    const files = await hostApi(t, repo).workflowFiles(repo, base);
     const w: Workflows = { label: labelGated(files), batch: batchSkipped(files), jobs: jobChecks(files), files: jobFiles(files) };
     t.nextLabels.gated.set(key, [now, w]);
     return w;
@@ -148,7 +149,7 @@ export async function undefinedAt(t: Train, repo: string, base: string, sha: str
   let jobs = t.nextLabels.heads.get(key)?.jobs;
   if (jobs === undefined) {
     try {
-      jobs = jobChecks(await t.github.workflowFiles(repo, sha));
+      jobs = jobChecks(await hostApi(t, repo).workflowFiles(repo, sha));
       const h: { reruns: Reruns; jobs?: string[] } = t.nextLabels.heads.get(key) ?? { reruns: new Map() };
       h.jobs = jobs;
       t.nextLabels.heads.set(key, h);
@@ -192,7 +193,7 @@ export async function rerunJobs(t: Train, repo: string, cancelled: CheckRun[], r
     else if (busy.has(run)) out.busy = true;
     else {
       try {
-        await t.github.rerunJob(repo, job);
+        supported(await hostApi(t, repo).rerunJob(repo, job), "run one check again");
         console.info(`train: re-ran a job: ${repo} run ${run} job ${job} (${r.name})`);
         reruns.set(key, { times: rerun.times + 1, seen: r.id, refused: 0, at: 0 });
         busy.add(run);
@@ -249,7 +250,7 @@ export async function label(t: Train, repo: string, n: number, has: boolean): Pr
     return at === undefined ? { kind: "before" } : { kind: "at", at };
   }
   try {
-    await t.github.addLabel(repo, n, NEXT_LABEL);
+    await hostApi(t, repo).addLabel(repo, n, NEXT_LABEL);
     labelWorked(t, repo);
     const at = t.nowMs();
     prs.set(n, at);
@@ -269,7 +270,7 @@ export async function relabel(t: Train, repo: string, wanted: [number, boolean][
     const change = t.records.openFor(repo, n);
     if (change && (change.state === "reviewing" || change.state === "ready") && t.gate.collecting?.(change)) continue;
     try {
-      await t.github.removeLabel(repo, n, NEXT_LABEL);
+      await hostApi(t, repo).removeLabel(repo, n, NEXT_LABEL);
       labelWorked(t, repo);
       t.nextLabels.labelled.get(repo)?.delete(n);
     } catch (error) {
@@ -346,7 +347,7 @@ async function upstreamPull(t: Train, url: string, repo: string, n: number): Pro
   if (known && now - known[0] < UPSTREAM_TTL_MS) return known[1];
   let read: UpstreamPull;
   try {
-    const pull = await t.github.pull(repo, n);
+    const pull = await hostApi(t, repo).pull(repo, n);
     read = pull.merged ? { kind: "merged" } : pull.state !== "open" ? { kind: "closed" } : { kind: "open" };
   } catch (error) {
     read = { kind: "unread", message: (error as Error).message };
@@ -382,7 +383,7 @@ export async function stack(t: Train, change: Change, pull: Pull): Promise<Chang
   const prefix = await t.host.branchPrefix(change.projectRef);
   if (prefix === undefined) return change;
   const scratch = `${prefix}train/`;
-  const open = await t.github.openPulls(repo);
+  const open = await hostApi(t, repo).openPulls(repo);
   const writers = open
     .filter((o) => o.number !== change.prNumber)
     .filter((o) => o.head.sha.toLowerCase() !== head)
@@ -391,7 +392,7 @@ export async function stack(t: Train, change: Change, pull: Pull): Promise<Chang
   if (writers.length === 0) return change;
   const base = await defaultBase(t, repo, pull);
   // GitHub lists at most 250 commits: past that none counts.
-  const commits = (await t.github.range(repo, base, head))?.commits ?? [];
+  const commits = (await hostApi(t, repo).range(repo, base, head))?.commits ?? [];
   const under: string[] = [];
   for (const other of writers) {
     const url = prUrl(repo, other.number);
@@ -417,7 +418,7 @@ export async function defaultBase(t: Train, repo: string, pull?: Pull): Promise<
   }
   const known = t.sync.base(repo);
   if (known !== undefined) return known;
-  const base = await t.github.defaultBranch(repo);
+  const base = await hostApi(t, repo).defaultBranch(repo);
   t.sync.setBase(repo, base);
   return base;
 }

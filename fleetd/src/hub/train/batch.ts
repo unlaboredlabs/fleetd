@@ -7,6 +7,7 @@
 import { prUrl } from "../../shared/git_host.ts";
 import type { Change, ChangeState } from "../../shared/contracts.ts";
 import { BATCH_MARKER, batchHeads, type CheckRun, type CommitStatus, GhError, githubWhy, held, labelled, MERGED_LABEL, NEXT_LABEL, type Pull } from "./github.ts";
+import { hostApi, supported } from "./host_api.ts";
 import * as next from "./next.ts";
 import * as person from "./person.ts";
 import { fixesFirst, fixesRed } from "./red_fix.ts";
@@ -343,7 +344,7 @@ export async function ownCi(t: Train, repo: string, change: Change, base: string
 export async function ownCiRed(t: Train, repo: string, change: Change, base: string): Promise<HeadChecks> {
   let runs: CheckRun[];
   try {
-    runs = await t.github.checkRuns(repo, change.headSha);
+    runs = await hostApi(t, repo).checkRuns(repo, change.headSha, base);
     runs = [...runs, ...(await t.statusRuns(repo, change.headSha, base, runs.length > 0))];
   } catch (error) {
     return { why: `its checks could not be read: GitHub: ${(error as Error).message}`, red: [] };
@@ -371,7 +372,7 @@ export async function ownCiRed(t: Train, repo: string, change: Change, base: str
   let statuses: CommitStatus[] = [];
   if (unrun || runs.length === 0) {
     try {
-      statuses = await t.github.statuses(repo, change.headSha);
+      statuses = await hostApi(t, repo).statuses(repo, change.headSha);
     } catch (error) {
       return { why: `its statuses could not be read: GitHub: ${(error as Error).message}`, red: [] };
     }
@@ -427,14 +428,14 @@ export async function sweepScratch(t: Train, repo: string): Promise<void> {
   if (prefix === undefined) return;
   let branches: string[];
   try {
-    branches = await t.github.matchingBranches(repo, prefix);
+    branches = await hostApi(t, repo).matchingBranches(repo, prefix);
   } catch {
     return;
   }
   let allDeleted = true;
   for (const branch of branches) {
     try {
-      await t.github.deleteBranch(repo, branch);
+      await hostApi(t, repo).deleteBranch(repo, branch);
     } catch (error) {
       allDeleted = false;
       t.warnHourly([`train: scratch branch ${branch} of ${repo} not deleted`], (error as Error).message, `train: scratch branch ${branch} of ${repo} not deleted: ${(error as Error).message}`);
@@ -516,13 +517,13 @@ async function alone(t: Train, members: Candidate[], why: string): Promise<void>
 
 /** Makes `branch` the base with each member's head merged in, in order, on GitHub. The batch's head and its members. */
 async function buildBatch(t: Train, repo: string, base: string, branch: string, members: Candidate[]): Promise<[string, Candidate[]]> {
-  let head = await t.github.branchSha(repo, base);
+  let head = await hostApi(t, repo).branchSha(repo, base);
   t.scratchDirty.add(repo);
   t.batchesDirty.add(repo);
-  await t.github.createBranch(repo, branch, head);
+  supported(await hostApi(t, repo).createBranch(repo, branch, head), "make a branch to test PRs together");
   const kept: Candidate[] = [];
   for (const m of members) {
-    const out = await t.github.mergeInto(repo, branch, m.change.headSha, `${m.pull.title.trim()} (#${m.change.prNumber})`);
+    const out = supported(await hostApi(t, repo).mergeInto(repo, branch, m.change.headSha, `${m.pull.title.trim()} (#${m.change.prNumber})`), "merge a commit into a branch");
     if (out.kind === "merged") {
       head = out.sha;
       kept.push(m);
@@ -556,7 +557,7 @@ async function takeBatch(t: Train, repo: string, base: string, members: Candidat
   const title = batchTitle(kept);
   let pr: number;
   try {
-    pr = await t.github.openPull(repo, branch, base, title, batchBody(base, kept), false);
+    pr = await hostApi(t, repo).openPull(repo, branch, base, title, batchBody(base, kept), false);
   } catch (error) {
     if (!(error instanceof GhError)) throw error;
     return release(t, kept, githubWhy(error));
@@ -599,10 +600,10 @@ async function follower(t: Train, repo: string, base: string, ahead: Stage, k: n
   try {
     t.scratchDirty.add(repo);
     t.batchesDirty.add(repo);
-    await t.github.createBranch(repo, branch, ahead.sha);
+    supported(await hostApi(t, repo).createBranch(repo, branch, ahead.sha), "make a branch to test PRs together");
     sha = ahead.sha;
     for (const m of building) {
-      const out = await t.github.mergeInto(repo, branch, m.change.headSha, `${m.pull.title.trim()} (#${m.change.prNumber})`);
+      const out = supported(await hostApi(t, repo).mergeInto(repo, branch, m.change.headSha, `${m.pull.title.trim()} (#${m.change.prNumber})`), "merge a commit into a branch");
       if (out.kind === "merged") {
         sha = out.sha;
         kept.push(m);
@@ -623,7 +624,7 @@ async function follower(t: Train, repo: string, base: string, ahead: Stage, k: n
   const title = batchTitle(all);
   let pr: number;
   try {
-    pr = await t.github.openPull(repo, branch, base, title, batchBody(base, all), false);
+    pr = await hostApi(t, repo).openPull(repo, branch, base, title, batchBody(base, all), false);
   } catch (error) {
     release(t, kept, githubWhy(error));
     return undefined;
@@ -838,7 +839,7 @@ async function land(t: Train, repo: string, base: string, stage: Stage): Promise
   let why: string | undefined;
   for (const m of inCi) {
     try {
-      const p = await t.github.pull(repo, m.change.prNumber);
+      const p = await hostApi(t, repo).pull(repo, m.change.prNumber);
       const main = await next.defaultBase(t, repo, p);
       if (p.base.ref !== main) {
         moved.push(m.change.changeId);
@@ -864,8 +865,8 @@ async function land(t: Train, repo: string, base: string, stage: Stage): Promise
   // the chain was built on that base, so none lands: its PRs go back in line and form again on the base as it is now.
   let baseSha: string;
   try {
-    baseSha = await t.github.branchSha(repo, base);
-    if (!(await t.github.contains(repo, baseSha, sha))) {
+    baseSha = await hostApi(t, repo).branchSha(repo, base);
+    if (!(await hostApi(t, repo).contains(repo, baseSha, sha))) {
       console.info(`train: ${base} of ${repo} moved to ${short(baseSha)} after batch #${pr}'s CI passed; its PRs form again on it`);
       return { kind: "moved", why: `${BASE_MOVED}${base}` };
     }
@@ -902,14 +903,14 @@ async function land(t: Train, repo: string, base: string, stage: Stage): Promise
   const preStatusGuard = guardReviews();
   if (preStatusGuard !== undefined) return preStatusGuard;
   try {
-    await t.github.postTrainStatus(repo, sha, `batch of ${merging.length}: merged onto ${base}, CI green`);
+    await hostApi(t, repo).postTrainStatus(repo, sha, `batch of ${merging.length}: merged onto ${base}, CI green`);
   } catch (error) {
     return back({ kind: "failed", why: githubWhy(error) });
   }
   const message = withTrailers(memberLines(merging), merging.map((m) => m.change), t.fixesOf(merging.map((m) => m.change)));
   const [heading, commitBody] = (await t.unlinkOpen(repo, [`${title} (#${pr})`, message], [pr, ...numbers])) as [string, string];
   try {
-    const [pull, ...members] = await Promise.all([t.github.pull(repo, pr), ...numbers.map((number) => t.github.pull(repo, number))]);
+    const [pull, ...members] = await Promise.all([hostApi(t, repo).pull(repo, pr), ...numbers.map((number) => hostApi(t, repo).pull(repo, number))]);
     const main = await next.defaultBase(t, repo, pull);
     if (base !== main || pull.base.ref !== main) return back({ kind: "moved", why: `batch #${pr} must be built and merged into ${main}` });
     const retargeted = members.find((member) => member.base.ref !== main);
@@ -924,7 +925,7 @@ async function land(t: Train, repo: string, base: string, stage: Stage): Promise
   try {
     let out;
     try {
-      out = await t.github.merge(repo, pr, sha, [heading, commitBody]);
+      out = await hostApi(t, repo).merge(repo, pr, sha, [heading, commitBody], undefined, { ref: base, sha: baseSha });
     } catch (error) {
       // GitHub may have merged it all the same: the next pass's reconcile finishes the members if it did.
       return back({ kind: "unknown", why: githubWhy(error) });
@@ -948,7 +949,7 @@ async function land(t: Train, repo: string, base: string, stage: Stage): Promise
 export async function finishBatchMember(t: Train, change: Change, landed: Landed): Promise<void> {
   let pull: Pull;
   try {
-    pull = await t.github.pull(change.repo, change.prNumber);
+    pull = await hostApi(t, change.repo).pull(change.repo, change.prNumber);
   } catch (error) {
     return t.warnHourly([`train: batch member ${change.changeId} not read; the next pass finishes it`], (error as Error).message, `train: batch member ${change.changeId} not read; the next pass finishes it: ${(error as Error).message}`);
   }
@@ -980,9 +981,9 @@ async function closeMember(t: Train, change: Change, landed: Landed): Promise<vo
     `${others.join(", ")} after one CI run on the batch, so GitHub shows it Closed, not Merged.`;
   let failure: string | undefined;
   try {
-    await t.github.createLabel(change.repo, MERGED_LABEL, MERGED_COLOR, MERGED_ABOUT);
-    await t.github.addLabel(change.repo, change.prNumber, MERGED_LABEL);
-    await t.github.close(change.repo, change.prNumber, comment, true);
+    await hostApi(t, change.repo).createLabel(change.repo, MERGED_LABEL, MERGED_COLOR, MERGED_ABOUT);
+    await hostApi(t, change.repo).addLabel(change.repo, change.prNumber, MERGED_LABEL);
+    await hostApi(t, change.repo).close(change.repo, change.prNumber, comment, true);
   } catch (error) {
     failure = (error as Error).message;
     const line = `train: ${change.changeId} landed in batch #${landed.prNumber}, but its PR #${change.prNumber} is not closed; the next pass tries again`;
@@ -1007,7 +1008,7 @@ export async function reconcileBatches(t: Train, repo: string): Promise<void> {
   const pulls: Pull[] = [];
   for (const name of batchNames(t.options.pipelineDepth)) {
     try {
-      pulls.push(...(await t.github.pullsFor(repo, `${prefix}${name}`, "closed")));
+      pulls.push(...(await hostApi(t, repo).pullsFor(repo, `${prefix}${name}`, "closed")));
     } catch {
       return;
     }
@@ -1037,7 +1038,7 @@ export async function resumeBatch(t: Train, repo: string, inCi: Change[]): Promi
   if (branch === undefined) return false;
   let open: Pull[];
   try {
-    open = await t.github.pullsFor(repo, branch, "open");
+    open = await hostApi(t, repo).pullsFor(repo, branch, "open");
   } catch {
     return false;
   }
@@ -1051,7 +1052,7 @@ export async function resumeBatch(t: Train, repo: string, inCi: Change[]): Promi
     const change = inCi.find((c) => c.prNumber === n);
     if (!change) return false;
     try {
-      members.push({ change, pull: await t.github.pull(repo, n) });
+      members.push({ change, pull: await hostApi(t, repo).pull(repo, n) });
     } catch {
       return false;
     }
@@ -1068,7 +1069,7 @@ export async function landedInBatch(t: Train, change: Change): Promise<Landed | 
     const branch = await scratchBranch(t, change, name);
     if (branch === undefined) return undefined;
     try {
-      pulls.push(...(await t.github.pullsFor(change.repo, branch, "closed")));
+      pulls.push(...(await hostApi(t, change.repo).pullsFor(change.repo, branch, "closed")));
     } catch {
       return undefined;
     }
@@ -1093,11 +1094,11 @@ export async function testedAlone(t: Train, change: Change, pull: Pull): Promise
   const head = change.headSha;
   if (pull.head.sha.toLowerCase() !== head) return false;
   try {
-    const baseSha = await t.github.branchSha(repo, base);
-    const range = await t.github.range(repo, baseSha, head);
+    const baseSha = await hostApi(t, repo).branchSha(repo, base);
+    const range = await hostApi(t, repo).range(repo, baseSha, head);
     if (!range || range.base !== baseSha) return false;
     if ((await ownCi(t, repo, change, base)) !== undefined) return false;
-    const runs = await t.github.checkRuns(repo, head);
+    const runs = await hostApi(t, repo).checkRuns(repo, head, base);
     const has = labelled(pull, NEXT_LABEL);
     const lone: next.Lone = { label: next.labelled(t, repo, change.prNumber, has), gate: await next.labelGate(t, repo, base) };
     return next.unprovenSkips(runs, lone).length === 0;

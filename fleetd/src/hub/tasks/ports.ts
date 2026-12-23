@@ -70,9 +70,11 @@ import { parsePrUrl } from "../train/records.ts";
 import { parkedOf as parkedOfEvent } from "../usage/classify.ts";
 import { usage } from "../usage/wire.ts";
 import { work } from "../work/index.ts";
-import type { CiGitHub, MergeReads } from "./ci_wait.ts";
+import { GhError } from "../train/github.ts";
+import { type HostApi, hostApi, type Hosts } from "../train/host_api.ts";
+import type { MergeReads } from "./ci_wait.ts";
 import { KEPT_STEPS } from "./kept_rules.ts";
-import { type BranchPrError, type BranchPull, githubRepo, hostError, type OpenHeadPull, openElseMerged, writersOpenPr } from "./pr.ts";
+import { type BranchPrError, githubRepo, hostError, openElseMerged, writersOpenPr } from "./pr.ts";
 import { PortError, portError, type LaunchRequest, workspaceOf } from "./launch.ts";
 
 export { PortError, portError, type LaunchRequest, type Worktree, workspaceOf } from "./launch.ts";
@@ -118,10 +120,10 @@ export type PolicyFile = { tools?: { allow: string[]; deny: string[] }; branchPr
  */
 export type TaskHooks = {
   /**
-   * The train: a finished task's PR was set after its `task.completed`, its GitHub reader (`TrainGitHub`), and where
+   * The train: a finished task's PR was set after its `task.completed`, its readers of the git hosts, and where
    * an upstream PR stands, for a `wait_ci` with `merged` (absent: such a wait waits).
    */
-  train?: { onTaskPr(taskId: TaskId): void; github: CiGitHub; merges?: MergeReads };
+  train?: Hosts & { onTaskPr(taskId: TaskId): void; merges?: MergeReads };
   /** The reviews area: whether a task is one of the train's reviewers, and a PR's still-open blocking findings. */
   reviews?: { isReviewer(taskId: TaskId): boolean; openBlocking(prUrl: string): string };
   /** hub/steer: a steer held for the task's next run, putting one back, and the steers a cut run never ran. */
@@ -449,31 +451,26 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
       if (repo === undefined) throw { kind: "no_reader" } satisfies BranchPrError;
       const train = hooks().train;
       if (!train) throw { kind: "unread", why: "the train's GitHub reader isn't running yet" } satisfies BranchPrError;
-      const owner = repo.split("/")[0] ?? "";
-      const list = async (path: string): Promise<unknown[]> => {
-        let answer: Awaited<ReturnType<typeof train.github.get>>;
+      const host = hostApi(train, repo);
+      const list = async <T>(read: Promise<T[]>): Promise<T[]> => {
         try {
-          answer = await train.github.get(path);
+          return await read;
         } catch (error) {
           const e = error as { kind?: string; message?: string };
-          console.warn(`tasks: branch PR not read (${remote} ${branch}): ${e.message}`);
+          const answer = error instanceof GhError ? error.answer : undefined;
+          console.warn(`tasks: branch PR not read (${remote} ${branch}): ${answer ? `${answer.status} ${answer.message}` : e.message}`);
+          if (answer) throw hostError(answer.status, answer.message);
           if (e.kind === "auth") throw { kind: "refused", why: "gh not logged in" } satisfies BranchPrError;
           if (e.kind === "missing") throw { kind: "refused", why: "gh not installed" } satisfies BranchPrError;
           throw { kind: "unread", why: e.message ?? String(error) } satisfies BranchPrError;
         }
-        if (!answer.ok) {
-          console.warn(`tasks: branch PR not read (${remote} ${branch}): ${answer.status} ${answer.message}`);
-          throw hostError(answer.status, answer.message);
-        }
-        if (!Array.isArray(answer.value)) throw { kind: "unread", why: `gh api ${path} returned an unexpected shape` } satisfies BranchPrError;
-        return answer.value;
       };
-      const own = (await list(`repos/${repo}/pulls?head=${owner}:${branch}&state=all&per_page=10`)) as BranchPull[];
+      const own = await list(host.pullsFor(repo, branch, "all"));
       if (own.some((p) => p.state === "open")) return openElseMerged(repo, own);
       confirmed?.(openElseMerged(repo, own));
       // None open on its branch: a resumed writer's newer PR from another of its branches, before the merged one.
       // That read failing leaves the branch's own answer, as before: never a link in the report instead.
-      const open = (await list(`repos/${repo}/pulls?state=open&sort=created&direction=desc&per_page=100`).catch(() => [])) as OpenHeadPull[];
+      const open = await list(host.openPulls(repo)).catch(() => []);
       return writersOpenPr(repo, taskId, branch, open) ?? openElseMerged(repo, own);
     },
     prFound: (taskId) => {

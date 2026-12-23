@@ -9,6 +9,7 @@
 // It runs in the background: the PR keeps its place in line meanwhile.
 import type { Change } from "../../shared/contracts.ts";
 import type { Pull } from "./github.ts";
+import { hostApi } from "./host_api.ts";
 import type { NodeRun } from "./host.ts";
 import { errorText, WAIT_REGEN } from "./records.ts";
 import { short } from "./rules.ts";
@@ -288,7 +289,7 @@ export async function regenerateConfig(t: Train, repo: string, base: string): Pr
   if (cached && now - cached[0] < CONFIG_TTL_MS) return cached[1];
   let config: Regenerate | undefined;
   try {
-    const text = await t.github.file(repo, CONFIG_PATH, base);
+    const text = await hostApi(t, repo).file(repo, CONFIG_PATH, base);
     if (text !== undefined) {
       try {
         config = parseRegenerate(text);
@@ -345,7 +346,7 @@ export async function earlyMigration(t: Train, change: Change, pull: Pull): Prom
   const dir = config.migrations;
   let added: string[];
   try {
-    added = await t.github.addedFiles(repo, change.prNumber);
+    added = await hostApi(t, repo).addedFiles(repo, change.prNumber);
   } catch (error) {
     t.warnHourly([`train: the PR's files not read for ${change.changeId}`], (error as Error).message, `train: the PR's files not read for ${change.changeId}: ${(error as Error).message}`);
     return false;
@@ -354,7 +355,7 @@ export async function earlyMigration(t: Train, change: Change, pull: Pull): Prom
   let early: string[] = [];
   if (added.some((p) => p.startsWith(prefix))) {
     try {
-      early = earlyMigrations(config, added, await t.github.fileNames(repo, dir, base));
+      early = earlyMigrations(config, added, await hostApi(t, repo).fileNames(repo, dir, base));
     } catch (error) {
       t.warnHourly([`train: the base's migrations not read for ${change.changeId}`], (error as Error).message, `train: the base's migrations not read for ${change.changeId}: ${(error as Error).message}`);
       return false;
@@ -448,7 +449,7 @@ async function regenerated(
     const current = t.records.get(change.changeId);
     let moved = false;
     try {
-      moved = (await t.github.pull(change.repo, change.prNumber)).head.sha.toLowerCase() !== change.headSha;
+      moved = (await hostApi(t, change.repo).pull(change.repo, change.prNumber)).head.sha.toLowerCase() !== change.headSha;
     } catch {}
     if (current && ours(current)) {
       if (bounce && !moved) await t.needsRebase(current, `${why}, and the train could not regenerate its generated files: ${outcome.why}`);

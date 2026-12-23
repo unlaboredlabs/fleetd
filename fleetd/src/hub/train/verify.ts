@@ -14,6 +14,7 @@ import type { Change, ProjectRef } from "../../shared/contracts.ts";
 import { prNote } from "./events.ts";
 import { failedTests, testLeaf } from "./flaky.ts";
 import { type CheckRun, jobOf, workflowRun } from "./github.ts";
+import { hostApi, supported } from "./host_api.ts";
 import { QUEUED_STATES, type Watch } from "./records.ts";
 import { isRed, short } from "./rules.ts";
 import { TRAIN_BY, type Train } from "./service.ts";
@@ -131,7 +132,7 @@ export async function blame(t: Train, w: Watch, check: CheckRun, reran: Reran[])
   const name = check.name;
   let commits: string[];
   try {
-    commits = await t.github.recentCommits(repo, w.sha, WALK);
+    commits = await hostApi(t, repo).recentCommits(repo, w.sha, WALK);
   } catch (error) {
     console.warn(`train: commits before ${repo}@${short(w.sha)} not read to bisect ${name}: ${(error as Error).message}`);
     return "waiting";
@@ -141,7 +142,7 @@ export async function blame(t: Train, w: Watch, check: CheckRun, reran: Reran[])
   for (const sha of commits.slice(commits[0] === w.sha ? 1 : 0)) {
     let runs: CheckRun[];
     try {
-      runs = await t.github.checkRuns(repo, sha);
+      runs = await hostApi(t, repo).checkRuns(repo, sha, w.base);
     } catch (error) {
       console.warn(`train: checks of ${repo}@${short(sha)} not read to bisect ${name}: ${(error as Error).message}`);
       return "waiting";
@@ -162,7 +163,7 @@ export async function blame(t: Train, w: Watch, check: CheckRun, reran: Reran[])
     const job = run ? jobOf(run) : undefined;
     if (job === undefined) return "order";
     try {
-      await t.github.rerunJob(repo, job);
+      supported(await hostApi(t, repo).rerunJob(repo, job), "run one check again");
     } catch (error) {
       console.warn(`train: ${name}'s cancelled run on ${repo}@${short(sha)} not re-run to bisect; a fix order instead: ${(error as Error).message}`);
       return "order";
@@ -203,7 +204,7 @@ async function confirm(t: Train, w: Watch, check: CheckRun, reran: Reran[]): Pro
   let runs: CheckRun[];
   let started: number;
   try {
-    runs = await t.github.checkRuns(repo, sha);
+    runs = await hostApi(t, repo).checkRuns(repo, sha, w.base);
     started = Date.parse((await firstRun(t, repo, sha, own))?.started_at ?? "");
   } catch (error) {
     console.warn(`train: checks of ${repo}@${short(sha)} not read to confirm ${check.name}'s failure: ${(error as Error).message}`);
@@ -237,7 +238,7 @@ async function confirm(t: Train, w: Watch, check: CheckRun, reran: Reran[]): Pro
 
 /** The first red run of re-ran check `r` on `sha`, among its every attempt. */
 async function firstRun(t: Train, repo: string, sha: string, r: Reran): Promise<CheckRun | undefined> {
-  return (await t.github.checkAttempts(repo, sha, r.name)).find((x) => x.id === r.runId);
+  return (await hostApi(t, repo).checkAttempts(repo, sha, r.name)).find((x) => x.id === r.runId);
 }
 
 /**
@@ -259,7 +260,7 @@ async function compare(t: Train, repo: string, first: number, again: CheckRun): 
 async function testsOf(t: Train, repo: string, job: number | undefined): Promise<string[] | undefined> {
   if (job === undefined) return [];
   try {
-    return failedTests(await t.github.jobLog(repo, job));
+    return failedTests(supported(await hostApi(t, repo).jobLog(repo, job), "show the log of a check"));
   } catch (error) {
     console.warn(`train: the log of job ${job} on ${repo} not read to confirm a failure; it counts as repeated: ${(error as Error).message}`);
     return undefined;
@@ -288,7 +289,7 @@ async function revert(t: Train, w: Watch, check: CheckRun, sha: string, reran: R
   if (unconfirmed !== undefined) return unconfirmed;
   let pulls;
   try {
-    pulls = await t.github.mergedPullsOf(repo, sha);
+    pulls = await hostApi(t, repo).mergedPullsOf(repo, sha);
   } catch (error) {
     console.warn(`train: the PR of ${repo}@${short(sha)} not read: ${(error as Error).message}`);
     return "waiting";
@@ -302,7 +303,7 @@ async function revert(t: Train, w: Watch, check: CheckRun, sha: string, reran: R
   const culprit: Culprit = { sha, prNumber: pull.number, prUrl: prUrl(repo, pull.number) };
   let opened: { number: number; url: string };
   try {
-    opened = await revertPull(t, repo, culprit, revertBody(culprit, check, w));
+    opened = supported(await hostApi(t, repo).revertPull(repo, culprit.prNumber, revertBody(culprit, check, w)), "open a revert of a merged PR");
   } catch (error) {
     console.warn(`train: GitHub didn't revert ${culprit.prUrl}; a fix order instead: ${(error as Error).message}`);
     return "order";
@@ -335,12 +336,12 @@ export async function dropHealed(t: Train, repo: string): Promise<void> {
     const reverts = t.records.revertIn(repo, change.prNumber);
     if (!reverts) continue;
     try {
-      const base = (await t.github.pull(repo, change.prNumber)).base.ref;
-      const [seen, run] = seenOf(await t.github.checkRuns(repo, base), reverts.check);
+      const base = (await hostApi(t, repo).pull(repo, change.prNumber)).base.ref;
+      const [seen, run] = seenOf(await hostApi(t, repo).checkRuns(repo, base, base), reverts.check);
       const head = run?.head_sha;
       if (seen !== "green" || !head) continue;
       const line = healedLine(reverts.check, base, head, reverts.culpritSha);
-      await t.github.close(repo, change.prNumber, line, true);
+      await hostApi(t, repo).close(repo, change.prNumber, line, true);
       console.info(`train: revert ${change.prUrl} dropped: ${reverts.check} is green again on ${repo}@${short(head)}`);
       await t.abandon(change, line);
     } catch (error) {
@@ -348,29 +349,6 @@ export async function dropHealed(t: Train, repo: string): Promise<void> {
       t.warnHourly(["verify.healed", repo, String(change.prNumber)], message, `train: revert ${change.prUrl} not checked against ${reverts.check} on its base: ${message}`);
     }
   }
-}
-
-/** GitHub's revert of the culprit's PR, as a PR of its own. */
-async function revertPull(t: Train, repo: string, culprit: Culprit, body: string): Promise<{ number: number; url: string }> {
-  const slash = repo.indexOf("/");
-  const vars: [string, string][] = [
-    ["owner", repo.slice(0, slash)],
-    ["name", repo.slice(slash + 1)],
-  ];
-  const found = (await t.github.graphql(`query($owner:String!,$name:String!){repository(owner:$owner,name:$name){pullRequest(number:${culprit.prNumber}){id}}}`, vars)) as any;
-  const id = found?.repository?.pullRequest?.id;
-  if (typeof id !== "string") throw new Error(`no node id for #${culprit.prNumber}`);
-  // GitHub titles it `Revert "<the PR's title>"`.
-  const made = (await t.github.graphql(
-    "mutation($id:ID!,$body:String!){revertPullRequest(input:{pullRequestId:$id,body:$body}){revertPullRequest{number url}}}",
-    [
-      ["id", id],
-      ["body", body],
-    ],
-  )) as any;
-  const pr = made?.revertPullRequest?.revertPullRequest;
-  if (typeof pr?.number !== "number" || typeof pr?.url !== "string") throw new Error("GitHub answered without the revert PR");
-  return { number: pr.number, url: pr.url };
 }
 
 /**

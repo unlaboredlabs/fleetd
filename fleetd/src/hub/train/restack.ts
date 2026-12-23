@@ -8,6 +8,7 @@
 import { prUrl } from "../../shared/git_host.ts";
 import type { Change, ChangeState } from "../../shared/contracts.ts";
 import { GhError, githubWhy, type Pull } from "./github.ts";
+import { hostApi } from "./host_api.ts";
 import type { NodeRun } from "./host.ts";
 import { defaultBase, waitingOn } from "./next.ts";
 import { errorText } from "./records.ts";
@@ -88,7 +89,7 @@ export async function restack(t: Train, change: Change, pull: Pull, phase: "refr
       return false;
     }
     if ("closed" in moved) return hold(t, change, `held: ${moved.why}; it merges into no such branch: point the PR at the branch it should land on, or close it`);
-    await t.github.editPull(change.repo, change.prNumber, [["base", moved.onto]]);
+    await hostApi(t, change.repo).editPull(change.repo, change.prNumber, [["base", moved.onto]]);
   } catch (error) {
     if (!(error instanceof GhError)) throw error;
     // Not pointed elsewhere: held with a line saying why, and merged into no landed branch; a later pass tries again.
@@ -124,9 +125,9 @@ async function landedBase(t: Train, change: Change, pull: Pull, main: string): P
   const base = pull.base.ref;
   // Still waiting on a PR under it: nothing landed yet, and GitHub isn't asked.
   if (base === main || (await waitingOn(t, change)) !== undefined) return undefined;
-  const tip = await t.github.branchTip(repo, base);
+  const tip = await hostApi(t, repo).branchTip(repo, base);
   const gone: Moved | undefined = tip === undefined ? { base, onto: main, why: `its base ${base} is gone` } : undefined;
-  const last = (await t.github.pullsFor(repo, base, "closed"))[0];
+  const last = (await hostApi(t, repo).pullsFor(repo, base, "closed"))[0];
   if (!last) return gone;
   const url = prUrl(repo, last.number);
   const prefix = await t.host.branchPrefix(change.projectRef);
@@ -139,7 +140,7 @@ async function landedBase(t: Train, change: Change, pull: Pull, main: string): P
     return { base, onto: last.base.ref, upstream: last.head.sha.toLowerCase(), why: `its base ${base} landed in #${last.number}` };
   }
   // Closed without merging: a branch no PR takes anywhere, unless one is open from it again.
-  if (gone || (await t.github.openPullFor(repo, base)) !== undefined) return gone;
+  if (gone || (await hostApi(t, repo).openPullFor(repo, base)) !== undefined) return gone;
   return { base, closed: last.number, why: `its base ${base} is the branch of #${last.number}, closed without merging` };
 }
 
@@ -163,7 +164,7 @@ async function rebaseOnto(t: Train, change: Change, pull: Pull, moved: Moved): P
     }
   }
   // Its writer pushed meanwhile (the lease refused the train's push): that head goes through as any push does.
-  if (outcome.kind !== "rebased" && (await t.github.pull(change.repo, change.prNumber)).head.sha.toLowerCase() !== head) return;
+  if (outcome.kind !== "rebased" && (await hostApi(t, change.repo).pull(change.repo, change.prNumber)).head.sha.toLowerCase() !== head) return;
   if (outcome.kind === "conflict") {
     const redo = `\`git fetch origin && git rebase --onto origin/${onto} ${upstream || `origin/${onto}`}\``;
     const why = `conflicts with ${onto} in ${outcome.files} once the train pointed it there (${moved.why}): rebase its own commits with ${redo}`;

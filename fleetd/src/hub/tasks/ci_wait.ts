@@ -16,6 +16,8 @@ import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import { parseMs } from "../store/time.ts";
 import { limitReset } from "../train/budget.ts";
+import { GhError, type WorkflowRun } from "../train/github.ts";
+import { hostApi, type Hosts, supported } from "../train/host_api.ts";
 import type { Tasks } from "./index.ts";
 import { taskHooks } from "./ports.ts";
 import { holdsPr } from "./pr.ts";
@@ -438,16 +440,11 @@ function sameAsMain(reads: CiReads, target: Target, read: Read): string {
   return same.length === 0 ? "" : ` ${same.join(", ")} ${same.length === 1 ? "is" : "are"} red on main too: don't re-run ${same.length === 1 ? "it" : "them"}, as the train rebases your PR once main's fix lands.`;
 }
 
-/** The train's GitHub reader as the CI reads need it (T2247's `TrainGitHub`). */
-export type CiGitHub = {
-  get(path: string): Promise<{ ok: true; value: unknown } | { ok: false; status: number; message: string }>;
-  pull(repo: string, n: number): Promise<{ state: string; merged?: boolean; merged_at?: string | null; head: { sha: string } }>;
-  checkRuns(repo: string, sha: string): Promise<{ name: string; status: string; conclusion?: string | null; completed_at?: string | null }[]>;
-  /** `ms`, or longer while GitHub's budget is low or used up. */
-  spread?(ms: number): number;
+/** A failed read's error in the host's own answer, "500: Server Error", where it gave one. */
+const said = (error: unknown) => (error instanceof GhError && error.answer ? new Error(`${error.answer.status}: ${error.answer.message}`) : error);
+const rethrow = (error: unknown): never => {
+  throw said(error);
 };
-
-const statusText = (r: { status: number; message: string }) => `${r.status}: ${r.message}`;
 
 /** The train's reads a merge wait needs (train/next.rs `upstream`). */
 export type MergeReads = {
@@ -467,23 +464,25 @@ export async function mergeOf(train: MergeReads | undefined, by: ProjectRef, tar
   return waitingMerge(await train.upstream(targetUrl(target)));
 }
 
-/** The hub's GitHub reads, through the train's reader, and its merge reads, the train's. */
-export function hubReads(hub: Hub, gh: CiGitHub, train?: MergeReads): CiReads {
+/** The hub's reads of a target's host, through the train's reader, and its merge reads, the train's. */
+export function hubReads(hub: Hub, hosts: Hosts, train?: MergeReads): CiReads {
   return {
     merge: (by, target) => mergeOf(train, by, target),
     writer: (target) => train?.writer?.(targetUrl(target)),
     state: (target) => train?.state?.(targetUrl(target)),
     mainFailing: (repo) => train?.mainFailing?.(repo) ?? [],
     async read(target) {
+      const host = hostApi(hosts, target.repo);
       if (target.kind === "run") {
-        const run = await gh.get(`repos/${target.repo}/actions/runs/${target.id}`);
-        if (!run.ok && run.status === 404) return { kind: "over", why: "is not a run GitHub has" };
-        if (!run.ok) throw new Error(statusText(run));
-        const r = run.value as { status?: string; conclusion?: string | null; name?: string };
+        let r: WorkflowRun;
+        try {
+          r = supported(await host.workflowRun(target.repo, target.id), "read a workflow run");
+        } catch (error) {
+          if (error instanceof GhError && error.answer?.status === 404) return { kind: "over", why: "is not a run GitHub has" };
+          throw said(error);
+        }
         if (r.status !== "completed") return { kind: "running" };
-        const jobs = await gh.get(`repos/${target.repo}/actions/runs/${target.id}/jobs?filter=latest&per_page=100`);
-        if (!jobs.ok) throw new Error(statusText(jobs));
-        const list = ((jobs.value as { jobs?: { name?: string; conclusion?: string | null }[] }).jobs ?? []) as { name?: string; conclusion?: string | null }[];
+        const list = supported(await host.runJobs(target.repo, target.id).catch(rethrow), "list a workflow run's jobs");
         return {
           kind: "finished",
           ...(typeof r.conclusion === "string" ? { conclusion: r.conclusion } : {}),
@@ -492,16 +491,12 @@ export function hubReads(hub: Hub, gh: CiGitHub, train?: MergeReads): CiReads {
           total: list.length,
         };
       }
-      const pull = await gh.pull(target.repo, target.number);
+      const pull = await host.pull(target.repo, target.number);
       if (pull.merged === true || (pull.merged_at ?? null) !== null) return { kind: "over", why: "was merged" };
       if (pull.state !== "open") return { kind: "over", why: "was closed" };
       const sha = pull.head.sha;
-      const runs = await gh.get(`repos/${target.repo}/actions/runs?head_sha=${sha}&per_page=100`);
-      if (!runs.ok) throw new Error(statusText(runs));
-      const statuses = ((runs.value as { workflow_runs?: { status?: string }[] }).workflow_runs ?? []).flatMap((r) =>
-        typeof r.status === "string" ? [r.status] : [],
-      );
-      const checks = (await gh.checkRuns(target.repo, sha)).map((c) => {
+      const statuses = (await host.shaRuns(target.repo, sha).catch(rethrow)).flatMap((r) => (typeof r.status === "string" ? [r.status] : []));
+      const checks = (await host.checkRuns(target.repo, sha, pull.base.ref)).map((c) => {
         const completedMs = c.completed_at ? parseMs(c.completed_at) : undefined;
         return {
           name: c.name,
@@ -526,9 +521,9 @@ export async function run(hub: Hub, tasks: Tasks, sleep: (ms: number) => Promise
     const train = taskHooks(hub).train;
     if (!train) continue;
     // Spread out while GitHub's budget is low, until it resets.
-    every = train.github.spread?.(POLL_EVERY_MS) ?? POLL_EVERY_MS;
+    every = train.github.spread(POLL_EVERY_MS);
     const reviews = taskHooks(hub).reviews;
-    const n = await pollCiWaits(tasks, hub.db.conn, hub.clock.now(), hubReads(hub, train.github, train.merges), (pr) => reviews?.openBlocking(pr) ?? "");
+    const n = await pollCiWaits(tasks, hub.db.conn, hub.clock.now(), hubReads(hub, train, train.merges), (pr) => reviews?.openBlocking(pr) ?? "");
     if (n > 0) console.info(`${n} tasks woken by the CI they waited on`);
   }
 }
