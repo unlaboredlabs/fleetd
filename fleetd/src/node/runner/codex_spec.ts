@@ -4,7 +4,7 @@ import { AI_SETTINGS } from "../../shared/settings_path.ts";
 import type { Effort } from "../../shared/contracts.ts";
 import type { RunFailure } from "../../shared/sessions.ts";
 import type { LeadOnly } from "../lead_only.ts";
-import { mcpServers } from "./antigravity_spec.ts";
+import { GATEWAY, mcpServers } from "./antigravity_spec.ts";
 import { KEY_ENV, ENDPOINT_ENV, codexModel } from "./codex_auth.ts";
 export * from "./codex_auth.ts";
 export * from "./codex_release.ts";
@@ -104,13 +104,19 @@ type Pair = { name: string; value: string };
 const vars = (pairs: Pair[] = []) => Object.fromEntries(pairs.map(({ name, value }) => [name, value]));
 
 /** Use the same fleetd gateway as Antigravity for a bot's additional servers. Require a live connection,
- * never a cached catalog left over from an older session host. Ask before the call, not after a side effect. */
+ * never a cached catalog left over from an older session host. Ask before the call, not after a side effect.
+ *
+ * The gateway's `call` carries every call to a bot's connections, and Codex puts a tool's own `approval_mode` ahead of
+ * its server's default. So the tool is named here: these settings go in thread/start and thread/resume, which outrank
+ * a `config.toml` in the folder's `.codex` (Codex trusts the folder by itself when started with full access) and the
+ * one in the session's own Codex home, so neither can set `call` to `approve` and take a send past the question. */
 function servers(config: string, leadOnly?: LeadOnly) {
   return Object.fromEntries((mcpServers(config, leadOnly) as Server[]).map((s) => [s.name, {
     ...(s.command ? { command: s.command, args: s.args ?? [], env: vars(s.env) } : { url: s.url, http_headers: vars(s.headers) }),
     startup_readiness: "connection",
     required: s.name === "fleetd",
     default_tools_approval_mode: "prompt",
+    ...(s.name === GATEWAY ? { tools: { call: { approval_mode: "prompt" } } } : {}),
   }]));
 }
 
