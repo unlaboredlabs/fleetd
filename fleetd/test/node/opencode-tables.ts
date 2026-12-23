@@ -5,7 +5,7 @@ import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DATABASE } from "../../src/node/runner/opencode_spec.ts";
 
-export function conversation(home: string, session = "ses_1") {
+export function conversation(home: string, session = "ses_1", directory = "/repo") {
   const path = join(home, DATABASE);
   mkdirSync(dirname(path), { recursive: true });
   const db = new Database(path, { create: true });
@@ -14,7 +14,7 @@ export function conversation(home: string, session = "ses_1") {
   db.run("CREATE TABLE IF NOT EXISTS session (id text PRIMARY KEY, parent_id text, directory text NOT NULL, path text, title text NOT NULL, time_updated integer NOT NULL)");
   db.run("CREATE TABLE IF NOT EXISTS message (id text PRIMARY KEY, session_id text NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL, data text NOT NULL)");
   db.run("CREATE TABLE IF NOT EXISTS part (id text PRIMARY KEY, message_id text NOT NULL, session_id text NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL, data text NOT NULL)");
-  db.query("INSERT OR IGNORE INTO session VALUES (?, NULL, '/repo', 'repo', 'New session', 1)").run(session);
+  db.query("INSERT OR IGNORE INTO session VALUES (?, NULL, ?, 'repo', 'New session', 1)").run(session, directory);
   let n = db.query<{ n: number }, []>("SELECT count(*) AS n FROM message").get()!.n;
   /** A message with its one part; the message's id. */
   const add = (message: object, part: object): string => {

@@ -1,0 +1,223 @@
+// Leads and agents on an endpoint a person added, through the node's session service: fleetd's own session host
+// (src/main.ts session-host) drives OpenCode over ACP, its relay calls a stand-in endpoint. OpenCode is a stand-in too
+// (./fake-opencode.ts), so this runs everywhere; with OPENCODE_TEST_BIN=/absolute/path/to/the/pinned/opencode the same
+// tests run on the real one. Made-up keys only.
+import { afterAll, afterEach, beforeAll, expect, setDefaultTimeout, spyOn, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { applyConnectionKey } from "../../src/node/actions/connections.ts";
+import { loadOrCreateBoxKey } from "../../src/node/identity.ts";
+import { readRegistration } from "../../src/node/runner/host.ts";
+import * as opencode from "../../src/node/runner/opencode.ts";
+import { DATABASE } from "../../src/node/runner/opencode_spec.ts";
+import { descendants, table } from "../../src/node/runner/procs.ts";
+import { SessionService } from "../../src/node/sessions/index.ts";
+import type { SessionConnection } from "../../src/shared/connections.ts";
+import { runActive } from "../../src/shared/sessions.ts";
+import { tempHome } from "../helpers.ts";
+import { type Asked, type EndpointKind, fakeEndpoint, type Reply } from "./fake-endpoint.ts";
+import { gitRepo, hubCalls, sealer, sessionConfig, until } from "./session-kit.ts";
+
+setDefaultTimeout(60_000);
+const KEY = "sk-marked-key-3f9a1c77";
+const TOKEN = "made-up-token-Hq4Zt8Lw1Vr6";
+const ID = "abcdefgh";
+const MODEL = `@${ID}/maker/model-1`;
+const home = tempHome();
+
+async function machine(name: string) {
+  const dir = join(home.dir, name);
+  const repo = join(dir, "repo");
+  gitRepo(repo);
+  mkdirSync(join(dir, "user"), { recursive: true });
+  const boxKey = loadOrCreateBoxKey(join(dir, "node"));
+  const service = await SessionService.start(
+    sessionConfig(dir, {
+      baseEnv: { HOME: join(dir, "user"), PATH: process.env.PATH ?? "/usr/bin:/bin", OPENAI_API_KEY: "sk-of-the-machine-1234567" },
+      fleetd: [process.execPath, join(import.meta.dir, "../../src/main.ts")],
+      boxKey,
+    }),
+  );
+  service.attach(() => {});
+  const { call, ok } = hubCalls(() => service);
+  await ok("project_upsert", { projectId: "p1", title: "demo", workspaceRoot: repo });
+  await ok("project_env", { projectId: "p1", set: [{ name: "DEPLOY_TOKEN", sealed: sealer(boxKey)(TOKEN) }], remove: [] });
+  const summary = (id: string) => service.store.session(id)!.summary;
+  return {
+    dir,
+    repo,
+    service,
+    call,
+    ok,
+    summary,
+    key: (address: string, value = KEY) => applyConnectionKey(join(dir, "node"), ID, { sealed: sealer(boxKey)(value), endpoint: address }, boxKey),
+    connection: (kind: EndpointKind, address: string, model: Partial<SessionConnection["model"]> = {}): SessionConnection => ({
+      id: ID, name: "Stand-in", address, kind, keyHeader: "bearer", hasKey: true,
+      model: { id: "maker/model-1", name: "Model One", context: 131_072, images: true, levels: ["low", "high"], price: { input: 2, output: 10, cacheRead: 0.5 }, ...model },
+    }),
+    launch: (sessionId: string, connection: SessionConnection, prompt: string, more: Record<string, unknown> = {}) =>
+      call("launch", { sessionId, projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt, runId: `${sessionId}-1`, role: "lead", model: MODEL, effort: "high", connection, ...more }),
+    send: (sessionId: string, n: number, text: string, more: Record<string, unknown> = {}) => ok("send", { sessionId, text, runId: `${sessionId}-${n}`, ...more }),
+    ended: (sessionId: string, n: number) =>
+      until(`${sessionId}-${n} ends`, () => {
+        const run = service.store.runs(sessionId).find((r) => r.id === `${sessionId}-${n}`);
+        return run && !runActive(run.status) ? run : undefined;
+      }, 40_000),
+  };
+}
+
+let devbox: Awaited<ReturnType<typeof machine>>;
+let laptop: typeof devbox;
+const endpoints: ReturnType<typeof fakeEndpoint>[] = [];
+const endpoint = (kind: EndpointKind, reply: (a: Asked, n: number) => Reply | Promise<Reply>) => {
+  const end = fakeEndpoint(kind, reply);
+  endpoints.push(end);
+  return end;
+};
+
+beforeAll(async () => {
+  let bin = process.env.OPENCODE_TEST_BIN;
+  if (!bin) {
+    bin = join(home.dir, "opencode");
+    writeFileSync(bin, `#!/bin/sh\nexec '${process.execPath}' '${join(import.meta.dir, "fake-opencode.ts")}' "$@"\n`);
+    chmodSync(bin, 0o755);
+  }
+  spyOn(opencode, "ensure").mockResolvedValue(bin);
+  spyOn(opencode, "found").mockReturnValue(bin);
+  spyOn(opencode, "managed").mockReturnValue(undefined);
+  [devbox, laptop] = await Promise.all([machine("devbox"), machine("laptop")]);
+});
+afterEach(() => {
+  for (const end of endpoints.splice(0)) end.stop();
+});
+afterAll(async () => {
+  await Promise.all([devbox.service.stopAll(), laptop.service.stopAll()]);
+  open(home.dir);
+  home.done();
+});
+
+/** Its settings folders are read-only. */
+const open = (dir: string): void => {
+  chmodSync(dir, 0o700);
+  for (const e of readdirSync(dir, { withFileTypes: true })) if (e.isDirectory()) open(join(dir, e.name));
+};
+const filesWith = (dir: string, text: string) =>
+  readdirSync(dir, { recursive: true, withFileTypes: true }).filter((f) => f.isFile()).map((f) => join(f.parentPath, f.name)).filter((f) => readFileSync(f).includes(text));
+
+for (const kind of ["chat", "responses", "messages"] as const)
+  test(`${kind}: a lead starts, works, is steered and stopped; its tokens at the endpoint's price, its key nowhere`, async () => {
+    const id = `lead-${kind}`;
+    const end = endpoint(kind, (a) =>
+      a.text.includes("STOP-ME") ? "hang" : a.text.includes("STEER-1") ? { text: "Turned." } : a.text.includes("Wait.") ? { tool: "bash", input: { command: "sleep 1; echo slept", description: "Wait" } } : a.results ? { text: `Done with ${KEY}.` } : { tool: "bash", input: { command: "echo hello", description: "Say" } },
+    );
+    devbox.key(end.url);
+    expect((await devbox.launch(id, devbox.connection(kind, end.url), "Begin.")).result).toMatchObject({ ok: { kind: "launched" } });
+    const first = await devbox.ended(id, 1);
+    expect(first).toMatchObject({ status: "completed", usage: { inputTokens: 1600, outputTokens: 40, cacheReadInputTokens: 400 } });
+    expect(first.usage!.costUsd).toBeCloseTo((1600 * 2 + 40 * 10 + 400 * 0.5) / 1e6, 10);
+    // The model that ran, by the name the lead was given: no other model took over.
+    expect(devbox.summary(id)).toMatchObject({ model: MODEL, leadModel: MODEL });
+    expect(devbox.summary(id).usageAccount).toBeUndefined();
+
+    await devbox.send(id, 2, "Wait.");
+    await until("the command runs", () => end.asked.length === 3);
+    await Bun.sleep(300);
+    await devbox.send(id, 3, "STEER-1", { mode: "boundary" });
+    expect(await devbox.ended(id, 3)).toMatchObject({ status: "completed" });
+    expect(await devbox.ended(id, 2)).toMatchObject({ end: "superseded", supersededBy: `${id}-3` });
+
+    await devbox.send(id, 4, "STOP-ME");
+    await until("the endpoint is asked", () => end.asked.at(-1)!.text.includes("STOP-ME"));
+    await devbox.ok("interrupt", { sessionId: id });
+    expect(await devbox.ended(id, 4)).toMatchObject({ status: "interrupted" });
+
+    expect(end.asked.every((a) => a.headers.authorization === `Bearer ${KEY}` && !a.text.includes("sk-of-the-machine"))).toBe(true);
+    await devbox.ok("stop", { sessionId: id });
+    expect(filesWith(join(devbox.dir, "node"), KEY)).toEqual([join(devbox.dir, "node/connections", `${ID}.json`)]);
+  });
+
+test("killed with its host in the middle of a tool call, an agent goes on in the same conversation with the next message", async () => {
+  const end = endpoint("chat", (a) => (a.text.includes("Go on.") ? { text: "Went on." } : { tool: "bash", input: { command: "echo begun > begun; sleep 60", description: "Wait" } }));
+  devbox.key(end.url);
+  expect((await devbox.launch("killed", devbox.connection("chat", end.url), "Begin.", { role: "worker" })).result).toMatchObject({ ok: {} });
+  await until("the command runs", () => existsSync(join(devbox.repo, "begun")));
+  const host = readRegistration(join(devbox.dir, "node/hosts/killed"))!;
+  for (const p of [host.hostPid, ...descendants(table(), host.hostPid).map((p) => p.pid)]) process.kill(p, "SIGKILL");
+  expect(await devbox.ended("killed", 1)).toMatchObject({ status: "failed", failure: { class: "process_exited" } });
+  await devbox.send("killed", 2, "Go on.");
+  expect(await devbox.ended("killed", 2)).toMatchObject({ status: "completed" });
+  const last = end.asked.at(-1)!;
+  for (const kept of ["Begin.", "echo begun > begun", "Go on."]) expect(last.text).toContain(kept);
+});
+
+test("a lead's conversation goes on on another computer, in its folder there, without the bot's values", async () => {
+  const end = endpoint("chat", (a) => (a.text.includes("Which code?") ? { text: "Heron." } : a.results ? { text: "Noted." } : { tool: "bash", input: { command: "echo $DEPLOY_TOKEN; pwd", description: "Say" } }));
+  for (const m of [devbox, laptop]) m.key(end.url);
+  await devbox.launch("moving", devbox.connection("chat", end.url), "The code is heron.");
+  expect(await devbox.ended("moving", 1)).toMatchObject({ status: "completed" });
+
+  const pieces: Buffer[] = [];
+  for (let held: { offset?: number; sha256?: string } = {}; ; ) {
+    const piece = await devbox.ok("session_copy", { sessionId: "moving", ...held });
+    if (piece.offset === 0) pieces.length = 0;
+    pieces.push(Buffer.from(piece.dataB64, "base64"));
+    const offset = Buffer.concat(pieces).length;
+    held = { offset, sha256: createHash("sha256").update(Buffer.concat(pieces)).digest("hex") };
+    if (!piece.more) break;
+  }
+  const copy = Buffer.concat(pieces);
+  expect(copy.subarray(0, 15).toString()).toBe("SQLite format 3");
+  expect(copy.includes(TOKEN)).toBe(false);
+  expect(existsSync(join(devbox.dir, "node/sessions/moving/opencode-copy.db"))).toBe(false);
+
+  await laptop.ok("session_restore", { sessionId: "moved", offset: 0, dataB64: copy.toString("base64") });
+  expect((await laptop.launch("moved", laptop.connection("chat", end.url), "Which code?", { restore: true })).result).toMatchObject({ ok: { kind: "launched" } });
+  expect(await laptop.ended("moved", 1)).toMatchObject({ status: "completed" });
+  const asked = end.asked.at(-1)!;
+  for (const kept of ["The code is heron.", "Noted.", "Which code?", "***DEPLOY_TOKEN***"]) expect(asked.text).toContain(kept);
+  const db = new Database(join(laptop.dir, "node/sessions/moved/opencode", DATABASE), { readonly: true });
+  expect(db.query("SELECT directory FROM session").all()).toEqual([{ directory: laptop.repo }]);
+  db.close();
+});
+
+test("a limit, a wrong key, a model that's gone and a dead address each end the turn in their own words, and hold no account", async () => {
+  const said: Record<string, Reply> = {
+    limit: { status: 429, body: { error: { message: "Slow down" } }, headers: { "retry-after": "7200" } },
+    credit: { status: 402, body: { error: { message: "Add credits" } } },
+    key: { status: 401, body: { error: { message: `no such key: ${KEY}` } } },
+    model: { status: 404, body: { error: { message: "No endpoints found for maker/model-1." } } },
+  };
+  const end = endpoint("chat", (a) => said[Object.keys(said).filter((k) => a.text.includes(`try ${k}`)).at(-1)!] ?? { text: "Fine." });
+  devbox.key(end.url);
+  const connection = devbox.connection("chat", end.url);
+  await Promise.all(
+    Object.entries({
+      limit: { class: "usage_limit", apiStatus: 429, resetAt: expect.any(String) },
+      credit: { class: "usage_limit", apiStatus: 402 },
+      key: { class: "auth", apiStatus: 401 },
+      model: { class: "invalid_request", apiStatus: 404, message: expect.stringContaining("No endpoints found") },
+    }).map(async ([what, failure]) => {
+      await devbox.launch(what, connection, `try ${what}`, { role: "worker" });
+      const run = await devbox.ended(what, 1);
+      expect(run).toMatchObject({ status: "failed", failure });
+      expect(run.failure!.model).toBeUndefined();
+      expect(JSON.stringify(run)).not.toContain(KEY);
+    }),
+  );
+  const gone = fakeEndpoint("chat", () => ({ text: "hi" }));
+  gone.stop();
+  devbox.key(gone.url);
+  await devbox.launch("dead", devbox.connection("chat", gone.url), "try", { role: "worker" });
+  expect(await devbox.ended("dead", 1)).toMatchObject({ status: "failed", failure: { class: "network", message: expect.stringContaining(`Can't reach ${new URL(gone.url).host}`) } });
+  expect(devbox.service.loginLimits()).toEqual([]);
+  expect(filesWith(join(devbox.dir, "node"), KEY)).toEqual([join(devbox.dir, "node/connections", `${ID}.json`)]);
+});
+
+test("nothing starts where the computer's own OpenCode settings would reach it, or without its endpoint", async () => {
+  const connection = devbox.connection("chat", "https://models.example/v1");
+  spyOn(opencode, "managed").mockReturnValueOnce("This computer has OpenCode settings for everyone on it, in /etc/opencode.");
+  expect((await devbox.launch("managed", connection, "Begin.")).result).toMatchObject({ err: { code: "runner_unavailable", message: expect.stringContaining("/etc/opencode") } });
+  expect((await devbox.launch("bare", connection, "Begin.", { connection: undefined, profile: "x" })).result).toMatchObject({ err: { code: "runner_unavailable", message: expect.stringContaining("without its model's endpoint") } });
+});

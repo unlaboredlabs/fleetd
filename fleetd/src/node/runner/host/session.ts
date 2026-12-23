@@ -34,6 +34,7 @@ import { separateLeadInputs } from "./lead_inputs.ts";
 import { decodeLine } from "./protocol.ts";
 import { AcpDriver, type AcpOut, type AcpSpec, type Classify } from "./acp.ts";
 import { opencodeDriver, type OpencodeSession, writeSettings } from "./opencode.ts";
+import { fenceEnv } from "../opencode_spec.ts";
 import { opencodeRelay, type OpencodeRelay } from "./opencode_relay.ts";
 import { coldStart } from "./cold.ts";
 import { withoutRefused } from "./refused.ts";
@@ -338,7 +339,7 @@ export async function startSession(program: string, given: string[], sessionId: 
       ? acpDriver(sessionId, spec, monitors.sockPath, env, opencode)
       : claudeDriver(mapper ?? new StreamMapper(sessionId, classify, warn, ...coldStart(env, args, process.cwd()), args.includes("--resume")));
   const child = spawn(program, args, {
-    env: { ...env, [SESSION_MARKER]: marker, [MONITOR_SOCK_ENV]: monitors.sockPath },
+    env: { ...env, [SESSION_MARKER]: marker, [MONITOR_SOCK_ENV]: monitors.sockPath, ...(spec?.opencode ? fenceEnv(spec.opencode.home) : {}) },
     stdio: ["pipe", "pipe", "pipe"],
     // A group of its own, so the ladder signals the agent's whole group and never the host's.
     detached: true,
