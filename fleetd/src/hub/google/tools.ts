@@ -27,7 +27,7 @@ type Tool = {
   slug: string | ((args: Args) => string);
   /** The service's own arguments; a string is why the call can't be made. */
   map: (args: Args) => Args | string;
-  shape: (data: Args) => unknown;
+  shape: (data: Args, args: Args) => unknown;
 };
 
 /** The most text one answer carries: a lead's call travels in one frame of 256 KB. */
@@ -360,9 +360,11 @@ const TOOLS: Record<string, Tool> = {
       if (a.find === undefined || a.find === "" || a.replace === undefined) return "Give find and replace, or append.";
       return { document_id, find_text: a.find, replace_text: a.replace, match_case: true };
     },
-    shape: (d) => {
-      const n = list(d.replies).map((r) => obj(r.replaceAllText).occurrencesChanged).find((v) => typeof v === "number");
-      return some({ done: true, replaced: n });
+    shape: (d, a) => {
+      if (a.append !== undefined) return { done: true };
+      // The service names Google's count in snake case, and may leave it out though the call worked: a missing count isn't read as zero.
+      const n = list(d.replies).map((r) => obj(r.replace_all_text).occurrences_changed ?? obj(r.replaceAllText).occurrencesChanged).find((v) => typeof v === "number");
+      return n === undefined ? { done: true, note: "Google's answer didn't say how many places changed, and it may be none: docs_read shows." } : { done: true, replaced: n };
     },
   },
   sheets_read: {
@@ -373,8 +375,12 @@ const TOOLS: Record<string, Tool> = {
     slug: "GOOGLESUPER_BATCH_GET",
     map: (a) => some({ spreadsheet_id: idOf(a.sheet), ranges: a.ranges }),
     shape: (d) => {
-      const at = Array.isArray(d.valueRanges) ? d : obj(d.spreadsheet_data ?? d.response_data);
-      return { ranges: list(at.valueRanges).map((r) => some({ range: str(r.range), rows: Array.isArray(r.values) ? r.values : [] })) };
+      const read = d.valueRanges ?? obj(d.spreadsheet_data ?? d.response_data).valueRanges;
+      // A list, or by its schema one block alone when no range was asked for. Google names a block's range even when
+      // its cells are empty: with neither range nor cells it isn't one.
+      const blocks = (Array.isArray(read) ? read : [read]).map(obj).filter((r) => str(r.range) !== undefined || Array.isArray(r.values));
+      if (blocks.length === 0) return { note: "Google's answer couldn't be read, so this doesn't say what the Sheet holds." };
+      return { ranges: blocks.map((r) => ({ ...some({ range: str(r.range) }), rows: Array.isArray(r.values) ? r.values : [] })) };
     },
   },
   sheets_create: {
@@ -497,10 +503,10 @@ export function googleFile(name: string, data: unknown): string | undefined {
   return name === "drive_read" ? str(obj(obj(data).downloaded_file_content).s3url) : undefined;
 }
 
-/** A call's answer as the agent reads it. `text`: the file's own, when the call was for one. */
-export function googleResult(name: string, data: unknown, text?: string): string {
+/** A call's answer as the agent reads it. `text`: the file's own, when the call was for one. `args`: what it was called with. */
+export function googleResult(name: string, data: unknown, text?: string, args?: unknown): string {
   if (text !== undefined) return cut(text.replace(/^﻿/, ""), RESULT_MAX);
-  return cut(JSON.stringify(tool(name)?.shape(obj(data)) ?? {}, null, 1), RESULT_MAX);
+  return cut(JSON.stringify(tool(name)?.shape(obj(data), given(args)) ?? {}, null, 1), RESULT_MAX);
 }
 
 /** Every tool of the service's a call of this list runs. */
