@@ -45,8 +45,8 @@ who reviews, from fleetd's own setups that fit the companies you've connected.
 - Lines already in memory that speak of models or reasoning levels are listed, each with **Keep** or **Replace**. They
   stay unless you pick **Replace**.
 
-Running agents keep their model, and a lead reads the rules when it next starts. A bot with a model pick of its own
-keeps it.
+Running agents keep their model, and a lead that is already running follows the rules from its next start. A bot with a
+model pick of its own keeps it.
 
 **Turn off** takes out the rules it added, leaving any you've changed since. It puts back the lines you let it replace
 and the picks from before. Models it switched on stay on. If something changes later, such as another Leads pick, the

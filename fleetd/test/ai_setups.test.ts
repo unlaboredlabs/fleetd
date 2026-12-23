@@ -262,6 +262,26 @@ test("lines already about models show word for word with where they are; only th
   expect(t.lines(SHOP)).toContain("- Reviews run on opus at max");
 });
 
+test("a setup kept with its keys in another order reads the same, as Postgres hands it back", async () => {
+  const t = hub(["claude", "openai"]);
+  await t.set("claude-openai");
+  const turned = (x: unknown): unknown =>
+    Array.isArray(x) ? x.map(turned) : typeof x === "object" && x !== null ? Object.fromEntries(Object.entries(x).reverse().map(([k, v]) => [k, turned(v)])) : x;
+  const { data } = t.hub.db.conn.query<{ data: string }, []>("SELECT data FROM model_setup").get()!;
+  t.hub.db.conn.query("UPDATE model_setup SET data = ?").run(JSON.stringify(turned(JSON.parse(data))));
+  const { on } = await t.get();
+  expect(on?.drift).toEqual([]);
+  expect(on?.newer).toBeUndefined();
+});
+
+test("a bot that isn't listed gets the rules beside what its memory says", async () => {
+  const t = hub(["claude"], "two");
+  await t.set("claude");
+  t.memory.set(projectTarget(OTHER), "- Deploys go out on Friday\n");
+  giveRules(t.hub, OTHER);
+  expect(t.lines(projectTarget(OTHER))).toEqual(["- Deploys go out on Friday", ...bullets(rulesOf("claude"))]);
+});
+
 test("a rule edited since stays when it goes off, as does one the person had written before", async () => {
   const t = hub(["claude"]);
   const [agents, normal, risky] = rulesOf("claude") as [string, string, string];

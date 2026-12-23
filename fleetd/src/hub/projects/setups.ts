@@ -3,12 +3,10 @@
 // rules to the memory the leads start with: the person's own on a one-person workspace, else every bot's, a new bot's
 // as it is made. The rules are plain lines of memory from then on; no code reads them. Turning it off takes out the
 // lines that still read as it wrote them, puts back the ones a person let it replace, and gives back the picks from
-// before where they are still the setup's. The preview and the change come from one plan (`planFor`), so a person sees
-// exactly what happens.
-import type { AiPick, AiSetup, AiSetupModel, AiSetupPreviewOutput, AiSetupsGetOutput, MemoryChange, ProjectRef, RememberedItem } from "../../shared/contracts.ts";
-import { companyOf, shortName, speedOf } from "../../shared/ai_models.ts";
+// before where they are still the setup's. What a change does is worked out in setup_plan.ts, for the
+// preview and the change alike; this file reads the state for it and writes what it says.
+import type { AiPick, MemoryChange, ProjectRef } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
-import { fittingSetups, MODEL_SETUPS, type ModelSetup, setupModels, speaksOfModels } from "../../shared/model_setups.ts";
 import { requireRole } from "../api/grants.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Caller, Registry } from "../api/registry.ts";
@@ -17,7 +15,7 @@ import { executors } from "../executor/index.ts";
 import { leads } from "../leads/index.ts";
 import { changed } from "../memory/calls.ts";
 import { putMemoryChange } from "../memory/changes_store.ts";
-import { Memory, charCount, isIndexLine, linesOf, projectTarget, scopeOf, type Target, youForLead, youTarget } from "../memory/index.ts";
+import { Memory, projectTarget, youForLead, youTarget } from "../memory/index.ts";
 import { taught } from "../memory/lines.ts";
 import { reserveMessageId } from "../memory/tidy_store.ts";
 import { store } from "../store/hub_store.ts";
@@ -26,27 +24,9 @@ import { allModels, modelsOn, switches } from "./models.ts";
 import { AI_PAGE, connectedCompanies, picks } from "./picks.ts";
 import { administrator } from "./profiles.ts";
 import { cachedServed, refreshServed } from "./served.ts";
-
-/** A line a setup took out of a memory, to put back when it is turned off. */
-type Taken = { target: Target; text: string };
-/** The setup that is on: its words when it was turned on, who did, and what it changed. */
-type On = {
-  setup: ModelSetup;
-  by?: string;
-  /** The workspace's picks before it. */
-  leads: AiPick;
-  agents: AiPick;
-  /** Each memory it gave its rules to, and the lines it added there. */
-  given: { target: Target; rules: string[] }[];
-  taken: Taken[];
-};
+import { changeText, chosenSetup, lateRules, noRoom, type On, type Plan, planFor, sameTarget, setupPreview, setupsAdminRefusal, setupsView, type SetupState } from "./setup_plan.ts";
 
 const AUTO: AiPick = { auto: true };
-const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
-const sameTarget = (a: Target, b: Target) =>
-  a.topic === b.topic && a.person === b.person && a.project?.machineId === b.project?.machineId && a.project?.projectId === b.project?.projectId;
-const line = (text: string) => `- ${text}`;
-const entry = (l: string) => l.replace(/^(- )+/u, "").trimEnd();
 
 function current(hub: Hub): On | undefined {
   const row = hub.db.conn.query<{ data: string }, []>("SELECT data FROM model_setup WHERE id = 1").get();
@@ -58,31 +38,12 @@ function save(hub: Hub, on: On | undefined): void {
   else hub.db.conn.query("INSERT INTO model_setup (id, data) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET data = excluded.data").run(JSON.stringify(on));
 }
 
-const leadPick = (s: ModelSetup): AiPick => ({ model: s.lead, reasoning: "high" });
-const pickOf = (hub: Hub, part: "leads" | "agents"): AiPick => picks(hub).get(undefined, part) ?? AUTO;
-const words = (p: AiPick): string => ("model" in p ? `${shortName(p.model, speedOf(p))}, ${p.reasoning}` : "Auto");
-
 /** The bots shown, oldest name first. */
 const bots = (hub: Hub) =>
   store(hub)
     .projectsShown()
     .map((p) => ({ target: projectTarget({ machineId: p.machineId, projectId: p.projectId }), name: p.title }))
     .sort((a, b) => a.name.localeCompare(b.name));
-
-/** The memory every lead starts with, which gets the rules: the one person's (or a workspace's with no people), else each bot's. */
-function homes(hub: Hub): { target: Target; name: string }[] {
-  const you = youTarget(youForLead(hub.db));
-  return you ? [{ target: you, name: "Your memory" }] : bots(hub);
-}
-
-/** Every file a lead reads its rules from, by the name a person knows it by. */
-function files(hub: Hub, memory: Memory): { target: Target; name: string }[] {
-  const you = youTarget(youForLead(hub.db));
-  return [...(you ? [{ target: you, name: "Your memory" }] : []), ...bots(hub)].flatMap(({ target, name }) => [
-    { target, name },
-    ...memory.topicsOf(target).map((topic) => ({ target: { ...target, topic }, name: `${name}, ${topic}` })),
-  ]);
-}
 
 /**
  * The providers a setup may need: `connectedCompanies`, with Claude only once something says it is there. A workspace
@@ -95,143 +56,37 @@ function connected(hub: Hub) {
   return connectedCompanies(hub).filter((c) => c !== "claude" || said);
 }
 
-function fitting(hub: Hub): ModelSetup[] {
-  const listed = new Set(allModels(hub, cachedServed(hub)).map((m) => m.id));
-  return fittingSetups(connected(hub), (m) => listed.has(m));
-}
-
-/** What applying `next` (undefined: turning the setup off) does, and nothing done yet. */
-type Plan = {
-  leads?: AiPick;
-  agents?: AiPick;
-  models: string[];
-  /** Each file as it will read. */
-  texts: { target: Target; name: string; text: string }[];
-  /** The same as items of Recent changes, each with its Undo. */
-  items: { target: Target; item: RememberedItem }[];
-  conflicts: { id: string; text: string; where: string[]; targets: Target[] }[];
-  on: On | undefined;
-};
-
-function planFor(hub: Hub, next: ModelSetup | undefined, replace: readonly string[] = []): Plan {
+/** All the plan turns on, as the hub has it now; `r`'s memory too, which may be a bot that isn't shown. */
+function stateOf(hub: Hub, r?: ProjectRef): SetupState {
   const memory = Memory.of(hub);
-  const was = current(hub);
-  const texts: Plan["texts"] = [];
-  const items: Plan["items"] = [];
-  const every = files(hub, memory);
-  const at = (target: Target) => every.find((f) => sameTarget(f.target, target))?.name ?? (target.project ? target.project.projectId : "Your memory");
-  const linesAt = (target: Target) => linesOf(texts.find((x) => sameTarget(x.target, target))?.text ?? memory.read(target));
-  const put = (target: Target, lines: string[]) => {
-    const text = lines.length === 0 ? "" : `${lines.join("\n")}\n`;
-    const found = texts.find((x) => sameTarget(x.target, target));
-    if (found) found.text = text;
-    else texts.push({ target, name: at(target), text });
-  };
-  const item = (target: Target, text: string, forgotten = false) =>
-    items.push({
-      target,
-      item: {
-        scope: scopeOf(target),
-        ...(target.person === undefined ? {} : { person: target.person }),
-        ...(target.topic === undefined ? {} : { topic: target.topic }),
-        text,
-        ...(forgotten ? { forgotten: true as const } : {}),
-      },
-    });
-  const add = (target: Target, text: string): boolean => {
-    const lines = linesAt(target);
-    if (lines.some((l) => l.trimEnd() === line(text))) return false;
-    const index = target.topic === undefined ? lines.findIndex(isIndexLine) : -1;
-    lines.splice(index < 0 ? lines.length : index, 0, line(text));
-    put(target, lines);
-    item(target, text);
-    return true;
-  };
-  const drop = (target: Target, text: string): boolean => {
-    const lines = linesAt(target);
-    const i = lines.findIndex((l) => !isIndexLine(l) && entry(l) === text);
-    if (i < 0) return false;
-    lines.splice(i, 1);
-    put(target, lines);
-    item(target, text, true);
-    return true;
-  };
-
-  // The old setup's own lines go first, so none reads as a conflict; one the next setup says too stays where it is.
-  const own = new Set<string>();
-  const given: On["given"] = [];
-  for (const g of was?.given ?? []) {
-    const kept = g.rules.filter((r) => next?.rules.includes(r) === true && linesAt(g.target).some((l) => entry(l) === r));
-    for (const r of g.rules) if (!kept.includes(r)) drop(g.target, r);
-    for (const r of kept) own.add(r);
-    if (next !== undefined) given.push({ target: g.target, rules: kept });
+  const on = current(hub);
+  const you = youTarget(youForLead(hub.db));
+  const shown = bots(hub);
+  const files = [...(you ? [{ target: you, name: "Your memory" }] : []), ...shown].flatMap(({ target, name }) => [
+    { target, name },
+    ...memory.topicsOf(target).map((topic) => ({ target: { ...target, topic }, name: `${name}, ${topic}` })),
+  ]);
+  for (const { target } of [...(on?.given ?? []), ...(on?.taken ?? []), ...(r ? [{ target: projectTarget(r) }] : [])]) {
+    if (!files.some((f) => sameTarget(f.target, target))) files.push({ target, name: target.project?.projectId ?? "Your memory" });
   }
-
-  const conflicts: Plan["conflicts"] = [];
-  const taken: Taken[] = [];
-  if (next === undefined) {
-    // A bot deleted since gets nothing back.
-    for (const t of was?.taken ?? []) if (!t.target.project || every.some((f) => sameTarget(f.target, projectTarget(t.target.project!)))) add(t.target, t.text);
-  } else {
-    taken.push(...(was?.taken ?? []));
-    for (const f of every) {
-      for (const l of linesAt(f.target)) {
-        const text = entry(l);
-        if (isIndexLine(l) || own.has(text) || next.rules.includes(text) || !speaksOfModels(text)) continue;
-        const found = conflicts.find((c) => c.text === text);
-        if (!found) conflicts.push({ id: "", text, where: [f.name], targets: [f.target] });
-        else if (!found.targets.some((t) => sameTarget(t, f.target))) {
-          found.where.push(f.name);
-          found.targets.push(f.target);
-        }
-      }
-    }
-    // The id covers where the line is, so a line that turned up somewhere since the preview is never taken out unseen.
-    for (const c of conflicts) c.id = new Bun.CryptoHasher("sha256").update(JSON.stringify([c.text, c.targets])).digest("hex").slice(0, 16);
-    const gone = replace.filter((id) => !conflicts.some((c) => c.id === id));
-    if (gone.length > 0) throw new ToolError("invalid", "Memory changed since you looked, so nothing was changed.", "Look at the setup again, then confirm.");
-    for (const c of conflicts.filter((x) => replace.includes(x.id))) {
-      for (const target of c.targets) if (drop(target, c.text)) taken.push({ target, text: c.text });
-    }
-    for (const h of homes(hub)) {
-      const added = next.rules.filter((r) => add(h.target, r));
-      const g = given.find((x) => sameTarget(x.target, h.target));
-      if (g) g.rules.push(...added);
-      else given.push({ target: h.target, rules: added });
-    }
-  }
-
-  const [leadsNow, agentsNow] = [pickOf(hub, "leads"), pickOf(hub, "agents")];
-  // The picks from before the first setup, unless a person changed one since: then that is what comes back.
-  const before = {
-    leads: was && same(leadsNow, leadPick(was.setup)) ? was.leads : leadsNow,
-    agents: was && !("model" in agentsNow) ? was.agents : agentsNow,
-  };
-  const target = next === undefined ? before : { leads: leadPick(next), agents: AUTO };
-  const enabled = modelsOn(hub, cachedServed(hub)).enabled;
+  const pick = (part: "leads" | "agents") => picks(hub).get(undefined, part) ?? AUTO;
+  const served = cachedServed(hub);
   return {
-    ...(same(target.leads, leadsNow) ? {} : { leads: target.leads }),
-    ...(same(target.agents, agentsNow) ? {} : { agents: target.agents }),
-    models: next === undefined ? [] : setupModels(next).filter((m) => !enabled.has(m)),
-    texts,
-    items,
-    conflicts,
-    on: next && { setup: next, ...before, given, taken },
+    ...(on && { on }),
+    ...(you && { you }),
+    bots: shown,
+    files: files.map((f) => ({ ...f, text: memory.read(f.target) })),
+    picks: { leads: pick("leads"), agents: pick("agents") },
+    ownPicks: shown.flatMap(({ target, name }) => {
+      const parts = (["leads", "agents"] as const).filter((p) => picks(hub).get(target.project, p) !== undefined);
+      return parts.length === 0 ? [] : [{ bot: name, parts }];
+    }),
+    connected: connectedCompanies(hub),
+    offered: connected(hub),
+    listed: new Set(allModels(hub, served).map((m) => m.id)),
+    enabled: modelsOn(hub, served).enabled,
+    caps: { cap: (t) => memory.cap(t), projectChars: (r) => memory.projectChars(r), project: memory.caps.project },
   };
-}
-
-/** Why the plan's lines don't fit: the first memory they would push past its limit, said as a person reads it. */
-function full(memory: Memory, plan: Pick<Plan, "texts">): string | undefined {
-  for (const { target, name, text } of plan.texts) {
-    const [len, was, cap] = [charCount(text), charCount(memory.read(target)), memory.cap(target)];
-    const n = (x: number) => x.toLocaleString("en-US");
-    if (len > cap && len > was) return `${name} has no room for these rules: it would be ${n(len)} characters, and its limit is ${n(cap)}. Shorten it in Memory, then try again.`;
-    if (target.project) {
-      const total = memory.projectChars(target.project) - was + len;
-      if (len > was && total > memory.caps.project) return `${name}'s whole memory has no room for these rules: it would be ${n(total)} characters, and its limit is ${n(memory.caps.project)}. Shorten it in Memory, then try again.`;
-    }
-  }
-  return undefined;
 }
 
 /** Writes the plan's memory, each line in Recent changes with its Undo, then does `after`: all of it or none. */
@@ -267,7 +122,7 @@ function record(hub: Hub, plan: Pick<Plan, "texts" | "items">, by: { name: strin
     const r = target.project ?? (anyBot && { machineId: anyBot.machineId, projectId: anyBot.projectId });
     if (target.project && item.forgotten !== true) taught(hub.db, target.project, target.topic, item.text, by.personId, now);
     if (r === undefined) continue;
-    const change: MemoryChange = { messageId: reserveMessageId(hub.db), projectRef: r, createdAt: isoMs(now), text: `${item.forgotten === true ? "Took out" : "Added"}: ${item.text}`, remembered: item };
+    const change: MemoryChange = { messageId: reserveMessageId(hub.db), projectRef: r, createdAt: isoMs(now), text: changeText(item), remembered: item };
     putMemoryChange(hub.db, change, now, target.person);
   }
   for (const x of plan.texts) changed(hub, x.target.project, x.target.topic, by.name);
@@ -281,113 +136,22 @@ function record(hub: Hub, plan: Pick<Plan, "texts" | "items">, by: { name: strin
 export function giveRules(hub: Hub, r: ProjectRef): void {
   try {
     const on = current(hub);
-    if (on === undefined) return;
     const target = youTarget(youForLead(hub.db)) ?? projectTarget(r);
-    if (on.given.some((g) => sameTarget(g.target, target))) return;
-    const memory = Memory.of(hub);
-    const lines = linesOf(memory.read(target));
-    const rules = on.setup.rules.filter((x) => !lines.some((l) => entry(l) === x));
-    const index = lines.findIndex(isIndexLine);
-    lines.splice(index < 0 ? lines.length : index, 0, ...rules.map(line));
-    const plan: Pick<Plan, "texts" | "items"> = {
-      texts: [{ target, name: "", text: `${lines.join("\n")}\n` }],
-      items: rules.map((text) => ({ target, item: { scope: scopeOf(target), ...(target.person === undefined ? {} : { person: target.person }), text } })),
-    };
-    if (full(memory, plan) !== undefined) return;
-    hub.db.transaction(() => {
-      writeMemory(hub, plan, { name: "fleetd", ...(on.by === undefined ? {} : { personId: on.by }) }, () =>
-        save(hub, { ...on, given: [...on.given, { target, rules }] }),
-      );
-    });
+    // Most leads start here with them, before every memory is read.
+    if (on === undefined || on.given.some((g) => sameTarget(g.target, target))) return;
+    const late = lateRules(stateOf(hub, r), r);
+    if (late === undefined) return;
+    const by = late.on.by;
+    hub.db.transaction(() => writeMemory(hub, late, { name: "fleetd", ...(by === undefined ? {} : { personId: by }) }, () => save(hub, late.on)));
   } catch (error) {
     console.warn("the model setup's rules were not added:", error);
   }
 }
 
-const shownModel = (model: string): AiSetupModel => ({ model, name: shortName(model), company: companyOf(model) });
-const shown = (s: ModelSetup): AiSetup => ({
-  id: s.id,
-  companies: [...s.companies],
-  lead: shownModel(s.lead),
-  agents: s.agents.map(shownModel),
-  reviews: s.reviews.map(shownModel),
-  reviewed: s.reviewed,
-  rules: [...s.rules],
-});
-
-const COMPANY: Record<string, string> = { claude: "Claude", openai: "OpenAI", google: "Google" };
-
-/** "Claude, OpenAI and Google". */
-const listed = (names: readonly string[]): string => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
-
-/** What no longer matches the setup that is on, each in a short line. */
-function drift(hub: Hub, on: On): string[] {
-  const s = on.setup;
-  const out: string[] = [];
-  const [l, a] = [pickOf(hub, "leads"), pickOf(hub, "agents")];
-  if (!same(l, leadPick(s))) out.push(`Leads now run on ${words(l)}`);
-  if ("model" in a) out.push(`Agents are pinned to ${words(a)}`);
-  const have = connectedCompanies(hub);
-  const gone = s.companies.filter((c) => !have.includes(c)).map((c) => COMPANY[c] ?? c);
-  if (gone.length > 0) out.push(`${listed(gone)} ${gone.length === 1 ? "isn't" : "aren't"} connected`);
-  const { enabled } = modelsOn(hub, cachedServed(hub));
-  const off = setupModels(s).filter((m) => have.includes(companyOf(m)) && !enabled.has(m)).map((m) => shortName(m));
-  if (off.length > 0) out.push(`${listed(off)} ${off.length === 1 ? "is" : "are"} switched off`);
-  const without = homes(hub).filter((h) => !on.given.some((g) => sameTarget(g.target, h.target))).map((h) => h.name);
-  if (without.length > 0) out.push(`${without.length > 2 ? `${without.length} bots don't` : `${without.join(" and ")} ${without.length === 1 ? "doesn't" : "don't"}`} have its rules yet`);
-  return out;
-}
-
-function view(hub: Hub, caller: Caller): AiSetupsGetOutput {
-  const on = current(hub);
-  const latest = on && MODEL_SETUPS.find((s) => s.id === on.setup.id);
-  return {
-    canEdit: administrator(hub, caller),
-    setups: fitting(hub).map(shown),
-    ...(on === undefined ? {} : { on: { setup: shown(on.setup), drift: drift(hub, on), ...(latest !== undefined && !same(latest, on.setup) ? { newer: true as const } : {}) } }),
-  };
-}
+const view = (hub: Hub, caller: Caller) => setupsView(stateOf(hub), administrator(hub, caller));
 
 function requireAdmin(hub: Hub, caller: Caller): void {
-  if (administrator(hub, caller)) return;
-  throw new ToolError("forbidden", "Only the workspace's owners and admins turn a recommended setup on or off.", `Ask an owner or admin; they do it on ${AI_PAGE}.`);
-}
-
-/** The setup `id` names, one that fits; undefined for null (off). */
-function chosen(hub: Hub, id: string | null): ModelSetup | undefined {
-  if (id === null) {
-    if (current(hub) === undefined) throw new ToolError("invalid", "No recommended setup is on.");
-    return undefined;
-  }
-  const found = fitting(hub).find((s) => s.id === id);
-  if (!found) throw new ToolError("invalid", "That setup doesn't fit the providers connected now.", `Look at ${AI_PAGE} again for the ones that do.`);
-  return found;
-}
-
-/** The bots whose own pick wins over the workspace's, so the setup doesn't reach that part of them. */
-const ownPicks = (hub: Hub): AiSetupPreviewOutput["ownPicks"] =>
-  bots(hub).flatMap(({ target, name }) => {
-    const parts = (["leads", "agents"] as const).filter((p) => picks(hub).get(target.project, p) !== undefined);
-    return parts.length === 0 ? [] : [{ bot: name, parts }];
-  });
-
-function preview(hub: Hub, next: ModelSetup | undefined): AiSetupPreviewOutput {
-  const plan = planFor(hub, next);
-  const told = (forgotten: boolean) => [...new Set(plan.items.filter((x) => (x.item.forgotten === true) === forgotten).map((x) => x.item.text))];
-  const you = youTarget(youForLead(hub.db)) !== undefined;
-  const why = full(Memory.of(hub), plan);
-  return {
-    ...(next === undefined ? {} : { setup: shown(next) }),
-    ...(plan.leads === undefined ? {} : { leads: { from: words(pickOf(hub, "leads")), to: words(plan.leads) } }),
-    ...(plan.agents === undefined ? {} : { agents: { from: words(pickOf(hub, "agents")), to: words(plan.agents) } }),
-    switchedOn: plan.models.map(shownModel),
-    memory: you ? "yours" : "bots",
-    adds: told(false),
-    removes: told(true),
-    conflicts: plan.conflicts.map(({ id, text, where }) => ({ id, text, where })),
-    ownPicks: ownPicks(hub),
-    ...(why === undefined ? {} : { full: why }),
-  };
+  if (!administrator(hub, caller)) throw setupsAdminRefusal(AI_PAGE);
 }
 
 export function register(tools: Registry): void {
@@ -401,16 +165,17 @@ export function register(tools: Registry): void {
     requireRole(caller, "operate");
     requireAdmin(hub, caller);
     await refreshServed(hub);
-    return preview(hub, chosen(hub, input.setup));
+    const state = stateOf(hub);
+    return setupPreview(state, chosenSetup(state, input.setup, AI_PAGE));
   });
 
   tools.add("ai_setup_set", async (hub, caller, input) => {
     requireRole(caller, "operate");
     requireAdmin(hub, caller);
     await refreshServed(hub);
-    const next = chosen(hub, input.setup);
-    const plan = planFor(hub, next, input.replace ?? []);
-    const why = full(Memory.of(hub), plan);
+    const state = stateOf(hub);
+    const plan = planFor(state, chosenSetup(state, input.setup, AI_PAGE), input.replace ?? []);
+    const why = noRoom(state, plan);
     if (why !== undefined) throw new ToolError("invalid", why);
     const by = caller.person?.personId;
     hub.db.transaction(() => {
