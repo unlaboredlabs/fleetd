@@ -27,7 +27,7 @@ import s from "./settings.module.css";
 
 /** What a plan's sign-in reads after it, beside the workspace's keys. */
 // A company connected or signed out changes which models Settings › AI lists and the menus offer: those read again too.
-export const PLAN_READS = ["model_accounts_get", "antigravity_status", "openai_status", "claude_accounts_get", "setup_list", "ai_models_get", "ai_picks_get", "ai_chip_catalog"] as const;
+export const PLAN_READS = ["model_accounts_get", "antigravity_status", "openai_status", "claude_accounts_get", "setup_list", "ai_models_get", "ai_picks_get", "ai_chip_catalog", "ai_setups_get"] as const;
 
 /** A plan signed in on its company's page: Claude's, Google's or ChatGPT's. */
 export type PlanProvider = KnownModelProvider | "claude";

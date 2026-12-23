@@ -26,6 +26,8 @@ let view: AiSetupsGetOutput;
 let connected: string[];
 /** The models the connected Claude key serves. */
 let serves: string[];
+/** Someone signed in with their own Claude plan, no key. */
+let plan: boolean;
 /** What OpenAI says of the key saved on the page; none saved yet. */
 let key: { works: boolean; saved: boolean };
 /** Each glide of the page, as where it started. */
@@ -42,6 +44,7 @@ beforeEach(() => {
   view = { canEdit: true, setups: [CLAUDE] };
   connected = ["claude"];
   serves = ["claude-opus-5-6"];
+  plan = false;
   late = 0;
   fails = false;
   key = { works: true, saved: false };
@@ -94,7 +97,17 @@ const answer = async (tool: string, input: unknown) => {
     case "ai_models_get":
       return { ok: true as const, output: { canEdit: true, companies: ["claude", "openai", "google"].map((company) => ({ company, connected: connected.includes(company), models: company === "claude" ? serves.map((id) => ({ id })) : [] })) } };
     case "claude_accounts_get":
-      return { ok: true as const, output: { leadsRunOn: { kind: "machine_login" }, settings: { membersUseHubApi: true }, people: [], ...(connected.includes("claude") ? { hubApi: { sealedOn: [], updatedAt: "2026-12-09T10:00:00.000Z" } } : {}) } };
+      return { ok: true as const, output: { leadsRunOn: { kind: "machine_login" }, settings: { membersUseHubApi: true }, people: [], ...(plan || view.setups.length === 0 ? { me: { person: SAM, mayUseHubApi: false, runsOn: { kind: "machine_login" }, ...(plan ? { subscription: { sealedOn: [], connectedAt: AT, signedIn: true } } : {}) } } : connected.includes("claude") ? { hubApi: { sealedOn: [], updatedAt: "2026-12-09T10:00:00.000Z" } } : {}) } };
+    case "claude_signin":
+      plan = true;
+      view = { canEdit: true, setups: [CLAUDE] };
+      return { ok: true as const, output: { signedIn: true } };
+    case "claude_account_test":
+      return { ok: true as const, output: { test: { at: AT, machineId: "devbox", ok: true } } };
+    case "claude_subscription_remove":
+      plan = false;
+      view = { canEdit: true, setups: [] };
+      return { ok: true as const, output: {} };
     case "hub_info":
       return { ok: true as const, output: { version: "0.9.0", protocol: 1, busy: [], admin: true, me: { ...SAM, role: "owner", createdAt: AT } } };
     case "openai_status":
@@ -196,6 +209,27 @@ it("follows the models a connected provider serves: another key or endpoint brin
   view = { canEdit: true, setups: [] };
   serves = ["claude-opus-5-5"];
   await page.again("ai_models_get");
+  expect(section()).toBeNull();
+});
+
+it("follows a Claude sign-in and sign-out where the models read the same: an unknown machine login counts as connected", async () => {
+  view = { canEdit: true, setups: [] };
+  await open();
+  expect(section()).toBeNull();
+  const press = async (within: () => ParentNode | null, text: string) => {
+    const button = [...(within()?.querySelectorAll<HTMLElement>("button, [role='menuitem']") ?? [])].filter((b) => b.textContent.trim() === text).at(-1);
+    if (button === undefined) throw new Error(`no ${text}`);
+    await act(async () => {
+      button.click();
+      await Promise.resolve();
+    });
+    await pass(1100);
+  };
+  const row = () => dom.host.querySelector("[data-company='claude']");
+  await press(row, "Sign in");
+  expect(section()?.textContent).toContain("Turn on");
+  await press(row, "Remove");
+  await press(() => document.querySelector("[role='dialog']"), "Remove");
   expect(section()).toBeNull();
 });
 

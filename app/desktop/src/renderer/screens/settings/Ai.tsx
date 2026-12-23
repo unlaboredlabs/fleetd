@@ -416,7 +416,7 @@ function useSealKey(account: "gemini" | "openai" | "xai", read: "antigravity_sta
     );
     if (failed === null) {
       savedHere();
-      refetch([read, "model_accounts_get", "setup_list", "ai_models_get", "ai_picks_get", "ai_chip_catalog"]);
+      refetch([read, "model_accounts_get", "setup_list", "ai_models_get", "ai_picks_get", "ai_chip_catalog", "ai_setups_get"]);
     }
     return failed;
   };
@@ -806,7 +806,7 @@ function GoogleRow({ planLater }: { planLater: ((company: Company) => void) | un
                 title: "Remove the workspace's Gemini API key?",
                 description: "Every machine deletes it. From their next start, agents on Google run on a person's or the machine's Google sign-in.",
                 action: "Remove",
-                onRemove: () => hubCall("gemini_key_remove", {}).then(() => (row.setTried(undefined), refetch(["antigravity_status", "model_accounts_get", "setup_list", "ai_models_get", "ai_picks_get", "ai_chip_catalog"]))),
+                onRemove: () => hubCall("gemini_key_remove", {}).then(() => (row.setTried(undefined), refetch(["antigravity_status", "model_accounts_get", "setup_list", "ai_models_get", "ai_picks_get", "ai_chip_catalog", "ai_setups_get"]))),
               }),
           },
         ]
@@ -913,7 +913,7 @@ function ProviderRow({ provider, status, plan, planLater, models }: {
                 title: `Remove the workspace's ${provider === "xai" ? "xAI" : "OpenAI"} API key?`,
                 description: provider === "xai" ? "Each machine forgets it. Grok Build agents will need a Grok subscription or a new key." : "Each machine forgets it. Agents on OpenAI run on their person's ChatGPT sign-in from their next start.",
                 action: "Remove",
-                onRemove: () => hubCall(`${provider}_key_remove`, {}).then(() => (row.setTried(undefined), refetch([`${provider}_status`, "model_accounts_get", "setup_list", "ai_models_get", "ai_picks_get", "ai_chip_catalog"]))),
+                onRemove: () => hubCall(`${provider}_key_remove`, {}).then(() => (row.setTried(undefined), refetch([`${provider}_status`, "model_accounts_get", "setup_list", "ai_models_get", "ai_picks_get", "ai_chip_catalog", "ai_setups_get"]))),
               }),
           },
         ]

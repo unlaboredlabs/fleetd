@@ -429,8 +429,15 @@ test("a line is about models when it names one or says at which level work runs"
     "Reviewers on low.",
     "No Gemini.",
     "haiku for small stuff",
+    "opus 5.6 is banned.",
+    "opus is banned",
+    "gpt 6.3 astra writes the code",
+    "never use neon for reviews.",
+    "use sol for all agents.",
+    "neon is banned",
+    "don't pick gemini",
     "Agents: medium for small, high for hard work",
     "High for reviews, medium for agents",
   ]) expect(speaksOfModels(yes)).toBe(true);
-  for (const no of ["The Gemini relay port is 8080", "Deploy after sunset, high tides", "Reviews go to codex", "Work on high priority bugs first", "Reviews of high-risk changes wait for Sam", "Never start more than max 3 agents"]) expect(speaksOfModels(no)).toBe(false);
+  for (const no of ["The Gemini relay port is 8080", "The panel flashes as neon signs do", "Deploy after sunset, high tides", "Reviews go to codex", "Work on high priority bugs first", "Reviews of high-risk changes wait for Sam", "Never start more than max 3 agents"]) expect(speaksOfModels(no)).toBe(false);
 });

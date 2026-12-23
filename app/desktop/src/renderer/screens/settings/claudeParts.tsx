@@ -36,7 +36,7 @@ export function useTest() {
       (out): Tried => ({ test: out.test }),
       (e: unknown): Tried => ({ error: errorText(e) }),
     );
-    refetch(["claude_accounts_get", "setup_list", "ai_models_get", "ai_picks_get", "ai_chip_catalog"]);
+    refetch(["claude_accounts_get", "setup_list", "ai_models_get", "ai_picks_get", "ai_chip_catalog", "ai_setups_get"]);
     return tried;
   };
 }
@@ -58,7 +58,7 @@ export function useSave() {
     const out = await window.fleetd.secret.claudeAccount(hub, request).catch((e: unknown) => ({ ok: false as const, problem: errorText(e) }));
     if (!out.ok) return { ok: false, problem: "problem" in out ? out.problem : errorText(new CallError(out.error)) };
     savedHere();
-    refetch(["claude_accounts_get", "setup_list", "ai_models_get", "ai_picks_get", "ai_chip_catalog"]);
+    refetch(["claude_accounts_get", "setup_list", "ai_models_get", "ai_picks_get", "ai_chip_catalog", "ai_setups_get"]);
     const missing = (out.output as { missingOn?: string[] } | null)?.missingOn ?? [];
     // An endpoint change alone keeps a key already tried; anything new is tried now.
     const fresh = request.account === "mine" || request.key !== undefined || request.endpoint !== undefined;
@@ -115,7 +115,7 @@ export function ConfirmRemove(props: { title: string; description: string; actio
     props.onRemove().then(
       () => {
         setBusy(false);
-        refetch(["claude_accounts_get", "setup_list", "ai_models_get", "ai_picks_get", "ai_chip_catalog"]);
+        refetch(["claude_accounts_get", "setup_list", "ai_models_get", "ai_picks_get", "ai_chip_catalog", "ai_setups_get"]);
         props.onClose();
       },
       (e: unknown) => {
