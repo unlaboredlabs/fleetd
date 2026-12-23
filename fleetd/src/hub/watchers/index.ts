@@ -12,6 +12,7 @@
 // The schedule, Run now, pause and the run history are the automation's (hub/automations); this area starts and ends
 // the runs' sessions. A session still going after RUN_LIMIT_MS is stopped and its run failed.
 import type { Automation, AutomationRun, HubEvent, KnownWatchKind, ProjectRef, ThreadRef, WatchKind } from "../../shared/contracts.ts";
+import { keptTo } from "../../shared/sessions.ts";
 import type { Hub } from "../api/hub.ts";
 import { leadWakes } from "../api/leads.ts";
 import { chat } from "../chat/index.ts";
@@ -336,7 +337,8 @@ export class Watchers {
       tools = launchRules(mcpServers(this.hub).serversFor(r).filter((s) => s.integration !== undefined)).allowed.filter((t) =>
         /^mcp__.+__.+/.test(t),
       );
-      options = { role: "plain", mcp: mcpServers(this.hub).sessionConfig(r), onlyTools: [...WEB_TOOLS, ...tools] };
+      // Named integrations are lead connections. Send only the listed ones even to nodes predating the node-side filter.
+      options = { role: "plain", mcpRole: "lead", mcp: keptTo(mcpServers(this.hub).sessionConfig(r), tools), onlyTools: [...WEB_TOOLS, ...tools] };
     }
     const account = forLead(this.hub.db, (m) => nodeAccounts(this.hub, m), r);
     if (isRefusal(account)) return this.end(run, "failed", { why: account.message });

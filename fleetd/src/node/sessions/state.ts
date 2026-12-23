@@ -7,7 +7,7 @@ import { endedTurnInputs, turnInputs } from "../../shared/turn_inputs.ts";
 import { COOLDOWN, gatewayModel } from "../../shared/limit_text.ts";
 import { headUtf16, tailUtf16 } from "../text.ts";
 import { runsUnasked } from "../../hub/integrations/policy.ts";
-import type { AskingServer } from "../../shared/sessions.ts";
+import type { AskingServer, SessionLaunch } from "../../shared/sessions.ts";
 import { ALWAYS_DISALLOWED } from "../runner/claude_spec.ts";
 import { isActive, RESUME_REFUSED, type FailureClass, type PermissionDecision, type RunEnd, type RunFailure, type RunInfo, type RuntimeMode, type SessionSummary, type ThreadItem } from "./types.ts";
 
@@ -199,8 +199,18 @@ export function startMode(
  * asks for every tool of theirs, so the call that doesn't ask, a read or a plain write, is allowed here, by its name
  * and `input` as the hub's own rule reads them (integrations/policy.ts `runsUnasked`), and never waits on the hub.
  * Whatever that rule asks for, refuses or can't tell goes to the hub as before. */
-export function autoAnswer(mode: RuntimeMode, allowedOnly: boolean, toolName: string, input: unknown, asking?: AskingServer[]): PermissionDecision | undefined {
-  if (allowedOnly) return { behavior: "deny", message: `fleetd policy: ${toolName} is not one of the tools this session may use` };
+export function autoAnswer(
+  mode: RuntimeMode, allowedOnly: boolean, toolName: string, input: unknown, asking?: AskingServer[],
+  rules?: Pick<SessionLaunch, "allowedTools" | "disallowedTools">,
+): PermissionDecision | undefined {
+  if (allowedOnly) {
+    // A watcher asks even for its listed reads. Allow only an exact connection tool, subject to the project's denies.
+    // A prompt for a built-in or fleetd's own tools is still refused.
+    const connection = toolName.startsWith("mcp__") && !toolName.startsWith("mcp__fleetd__");
+    const denied = rules?.disallowedTools?.some((rule) => rule === toolName || toolName.startsWith(`${rule}__`));
+    if (connection && rules?.allowedTools?.includes(toolName) && !denied) return { behavior: "allow" };
+    return { behavior: "deny", message: `fleetd policy: ${toolName} is not one of the tools this session may use` };
+  }
   if (ALWAYS_DISALLOWED.includes(toolName)) return { behavior: "deny", message: `fleetd policy: ${toolName} is not available to fleetd sessions` };
   if (mode === "full-access") return { behavior: "allow" };
   return asking?.length && runsUnasked(toolName, input, asking) ? { behavior: "allow" } : undefined;
