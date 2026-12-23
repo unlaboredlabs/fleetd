@@ -73,7 +73,7 @@ close that, require the `fleetd/train` check on the branch. The page advises it 
 | Permission | Level | Used to |
 |---|---|---|
 | `repo:contents` | write | Push and update branches |
-| `repo:metadata` | write | Read the repo, manage labels |
+| `repo:metadata` | write | Read the repo and its labels |
 | `repo:checks` | write | Read checks, post `fleetd/train` |
 | `repo:rulesets` | read | Read branch rules |
 | `pr:contents` | write | Open and edit PRs |
@@ -92,4 +92,4 @@ reaches only the bot's own repos. The app has no webhooks: the workspace checks 
 3. Uninstall it there. fleetd looks every minute and finishes by itself, or press **Check again**.
 
 fleetd takes its tokens off every machine. One that is offline is named: its token ends by itself within 15 minutes.
-Open PRs stay on GitCafe. The app itself stays too, until you delete it there.
+Open PRs stay on GitCafe. The app itself stays too: GitCafe has no way to delete one.

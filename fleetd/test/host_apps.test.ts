@@ -98,6 +98,8 @@ type Fake = {
   down?: number;
   /** Answers for an installation whoever asks: a host that got it wrong. */
   lies?: boolean;
+  /** The repo names GitCafe says a new token reaches, where it isn't what was asked. */
+  reaches?: string[];
   /** What the read of a branch's rules answers. */
   rules: unknown;
   jtis: Set<string>;
@@ -238,9 +240,11 @@ function standIn(host: AppHost, clock: ManualClock): Fake {
               token: made.mint.token,
               expiresAt: made.expiresAt,
               installationId: i.id,
+              actor: `bot_${i.id}`,
+              // As the real one answers: bare names, never ids, and those of an app installed on chosen repos when none was asked for.
+              repositorySelection: "selected",
+              repositories: [...(fake.reaches ?? reach(made.mint).map((r) => r.name))],
               permissions: body.permissions,
-              repositorySelection: body.repositoryIds === undefined ? "all" : "selected",
-              repositories: body.repositoryIds ?? [],
             },
             { status: 201 },
           );
@@ -556,6 +560,7 @@ test("the guide says what to fill in on each host's page, and the commands that 
   expect(cafe.values).toContainEqual({ label: "Register key: Key ID", value: "fleetd-1" });
   expect(cafe.scopes).toEqual(ALL.gitcafe);
   expect(cafe.keyCommands.join(" ")).toContain("prime256v1");
+  expect((await call(l, admin(l.hub), "host_app_guide", { host: "gitcafe" })).page).toBe(`${l.fakes.gitcafe.base}/settings/apps`);
   expect(cafe.needs).toEqual(["appId", "keyId", "slug", "key"]);
 
   const origin = await call(l, admin(l.hub), "host_app_guide", { host: "origin", redirect: "http://127.0.0.1:4791/connect" });
@@ -708,6 +713,14 @@ for (const host of BOTH) {
     expect(l.holds.get("devbox/W1")).toBe(handed.token);
     expect(handed.repoIds).toEqual(["r_shop"]);
     expect(handed.scopes).toEqual([host === "gitcafe" ? "repo:contents:write" : "repository:contents:write"]);
+    if (host === "gitcafe") {
+      // GitCafe answers with the repos' names: one that wasn't asked for, or more than were, and the token is never used.
+      for (const reaches of [["api"], ["shop", "api"]]) {
+        fake.reaches = reaches;
+        expect(await said(l.apps.tokenFor({ host, repos: [shop(host)], scopes: scopes(host) }))).toBe("GitCafe gave a token that reaches repos it wasn't asked for");
+      }
+      delete fake.reaches;
+    }
     // Two repos, by the host's own ids.
     const two = (await l.apps.tokenFor({ host, repos: [shop(host), api(host).toUpperCase().replace(f.key.toUpperCase(), f.key)], scopes: scopes(host) }))!;
     expect(two.expiresMs).toBe(l.clock.now() + 15 * MIN);

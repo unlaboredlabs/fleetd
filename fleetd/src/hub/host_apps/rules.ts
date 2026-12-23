@@ -72,8 +72,9 @@ export type DirRepo = {
 /**
  * A token's reach: these repos by the host's own ids, with these scopes. Without `repoIds` only for the hub's read of
  * the repo list, which is how a repo's id is learnt at all: every repo of the installation, and nothing but reading.
+ * `repos` are the same repos by fleetd's names, for a host that answers a mint with names and not ids (GitCafe).
  */
-export type Grant = { repoIds?: string[]; scopes: string[] };
+export type Grant = { repoIds?: string[]; repos?: string[]; scopes: string[] };
 
 export type GuideAsk = { name: string; organization?: string; redirect?: string; hubUrl?: string };
 

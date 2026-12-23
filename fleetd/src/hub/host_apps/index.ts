@@ -622,7 +622,7 @@ export class HostApps {
     const account = row.account.toLowerCase();
     if (ask.repos.some((r) => tokenHostOf(r) !== ask.host || ownerOf(r).toLowerCase() !== account)) return undefined;
     const ids = await this.repoIds(ask.host, ask.repos);
-    return this.mintToken(ask.host, grant(kit, ids, ask.scopes));
+    return this.mintToken(ask.host, { ...grant(kit, ids, ask.scopes), repos: [...ask.repos] });
   }
 
   /** The token the installation's repos are listed with: every repo of it, and nothing but reading. */
