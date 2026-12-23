@@ -14,6 +14,7 @@ import { errorText, useHubCall, useLive, useRefetch } from "./hub";
 import { companyName } from "./modelsModel";
 import { GroupNote, Notice, SettingsSection } from "./parts";
 import t from "./setups.module.css";
+import { useCouldBeOn, useSetups } from "./setupsRead";
 
 const noInput = {};
 
@@ -24,7 +25,7 @@ const named = (setup: AiSetup): string => listed(setup.companies.map((c) => (c =
 export function Setups() {
   const live = useLive();
   const refetch = useRefetch();
-  const read = useToolQuery("ai_setups_get", noInput, { enabled: live });
+  const read = useSetups();
   // A provider connected or signed out has its models read again, not always with an event: the setups follow it.
   const companies = useToolQuery("ai_models_get", noInput, { enabled: live }).data?.companies;
   const connected = companies?.filter((c) => c.connected).map((c) => c.company).join();
@@ -37,6 +38,7 @@ export function Setups() {
   const view = read.data;
   const on = view?.on;
   const first = on?.setup ?? view?.setups[0];
+  if (view === undefined && read.error !== null) return <Unread onRetry={() => void read.refetch()} />;
   if (view === undefined || first === undefined) return null;
   const others = view.setups.filter((x) => x.id !== first.id);
   const edit = view.canEdit;
@@ -100,6 +102,16 @@ export function Setups() {
   );
 }
 
+/** The setups couldn't be read: said only where one could be on, never to someone who has connected nothing. */
+function Unread({ onRetry }: { onRetry: () => void }) {
+  if (useCouldBeOn() !== true) return null;
+  return (
+    <SettingsSection title="Recommended setup" reveal="ai.setup" data={{ "data-unread": "" }}>
+      <GroupNote action={<Button onClick={onRetry}>Try again</Button>}>Couldn’t load this just now. A setup that is on stays on.</GroupNote>
+    </SettingsSection>
+  );
+}
+
 function Models({ models, stacked = false }: { models: readonly AiSetupModel[]; stacked?: boolean }) {
   return (
     <span className={stacked ? t.stacked : t.models}>
@@ -133,6 +145,9 @@ function Roles({ setup }: { setup: AiSetup }) {
     </dl>
   );
 }
+
+/** A sentence whose hyphenated names ("GPT-6.3") don't break over a line. */
+const whole = (text: string): React.ReactNode[] => text.split(/(\w+-\d[\w.]*)/).map((part, i) => (i % 2 === 0 ? part : <span key={i} className={t.whole}>{part}</span>));
 
 /** What turning a setup on (or, null, the one that is on off) changes, and the button that does it. */
 function Confirm({ setup, from, onClose }: { setup: AiSetup | null; from: AiSetup | undefined; onClose: () => void }) {
@@ -185,7 +200,15 @@ function Confirm({ setup, from, onClose }: { setup: AiSetup | null; from: AiSetu
     >
       <div className={t.preview} data-setup-preview={setup?.id ?? "off"}>
         {setup === null ? null : <Roles setup={setup} />}
-        {p === undefined ? read.error ? null : <GroupNote>Loading…</GroupNote> : <Changes preview={p} off={setup === null} replace={replace} onReplace={setReplace} disabled={busy} />}
+        {p === undefined ? (
+          read.error ? null : (
+            <div className={t.loading}>
+              <GroupNote>Loading…</GroupNote>
+            </div>
+          )
+        ) : (
+          <Changes preview={p} off={setup === null} replace={replace} onReplace={setReplace} disabled={busy} />
+        )}
         <Problem text={error ?? (read.error ? errorText(read.error) : (p?.full ?? null))} />
       </div>
     </Dialog>
@@ -208,7 +231,7 @@ function Changes({ preview: p, off, replace, onReplace, disabled }: { preview: A
   const lines = (texts: readonly string[], gone = false) => (
     <ul className={t.lines} data-gone={gone ? "" : undefined}>
       {texts.map((x) => (
-        <li key={x}>{x}</li>
+        <li key={x}>{whole(x)}</li>
       ))}
     </ul>
   );
@@ -230,10 +253,13 @@ function Changes({ preview: p, off, replace, onReplace, disabled }: { preview: A
         <dl className={cx(t.changes, t.conflicts)}>
           {p.conflicts.map((c, i) => (
             <div key={c.id} className={t.change} data-conflict="">
-              <dt>{i === 0 ? "Already in memory" : null}</dt>
+              <dt>
+                {i > 0 ? null : "Already in memory"}
+                {i > 0 || p.conflicts.length === 1 ? null : <span className={t.where}>{`${String(p.conflicts.length)} lines`}</span>}
+              </dt>
               <dd className={t.conflict}>
                 <span className={t.conflictText} data-replaced={replace.includes(c.id) ? "" : undefined}>
-                  {c.text}
+                  {whole(c.text)}
                   {bots || c.where.join() !== "Your memory" ? <span className={t.where}>{listed(c.where)}</span> : null}
                 </span>
                 <Segmented

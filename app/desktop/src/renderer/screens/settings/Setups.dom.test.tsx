@@ -7,8 +7,11 @@ import type { AiSetup, AiSetupModel, AiSetupPreviewOutput, AiSetupsGetOutput } f
 import { createDataLayer } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
-import { click, domRoot, fakeHub, LIVE, settle, type Call } from "../dom.test-util";
+import { click, domRoot, fakeHub, settle, type Call } from "../dom.test-util";
 import { Setups } from "./Setups";
+
+/** The hub live, saying it serves the setups. */
+const SERVES = { t: "state", state: { phase: "live", hub: "devbox:4710", protocol: 1, features: ["ai_setups"] } } as const;
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
@@ -24,6 +27,8 @@ const LINE = "Reviews always run on Opus 5.5 at high.";
 let view: AiSetupsGetOutput;
 let preview: AiSetupPreviewOutput;
 let refusal: string | undefined;
+let unread: string | undefined;
+let live: Parameters<ReturnType<typeof fakeHub>["push"]>[0];
 
 const dom = domRoot({
   before: () => {
@@ -40,6 +45,8 @@ const dom = domRoot({
       ownPicks: [{ bot: "Shop", parts: ["leads"] }],
     };
     refusal = undefined;
+    unread = undefined;
+    live = SERVES;
   },
 });
 
@@ -51,7 +58,7 @@ const answer = (tool: string, input: unknown) => {
     case "ai_models_get":
       return ok({ canEdit: true, companies: [] });
     case "ai_setup_preview":
-      return ok(preview);
+      return unread === undefined ? ok(preview) : Promise.resolve({ ok: false as const, error: { code: "invalid", message: unread } });
     case "ai_setup_set": {
       if (refusal !== undefined) return Promise.resolve({ ok: false as const, error: { code: "invalid", message: refusal } });
       const { setup } = input as { setup: string | null };
@@ -78,7 +85,7 @@ const render = async () => {
     await Promise.resolve();
   });
   await act(async () => {
-    fake.push(LIVE);
+    fake.push(live);
     fake.push({ t: "snapshot", snapshot: { cursor: 1, attention: [], machines: [], projects: [] } } as never);
     await Promise.resolve();
   });
@@ -159,4 +166,43 @@ it("says what no longer matches, and a member reads it without a button", async 
   await render();
   expect(dom.host.textContent).toContain("This no longer matches: Leads now run on Opus 5.5, high.");
   expect([...dom.host.querySelectorAll("button")].filter((b) => !b.disabled)).toEqual([]);
+});
+
+it("a member with none on sees the setups and can open none", async () => {
+  view = { canEdit: false, setups: [BOTH, CLAUDE] };
+  await render();
+  expect(dom.host.textContent).toContain("Recommended setup");
+  expect(dom.host.textContent).toContain("Other setups");
+  expect([...dom.host.querySelectorAll("button")].filter((b) => !b.disabled)).toEqual([]);
+});
+
+it("stays with every provider disconnected, to be turned off", async () => {
+  view = { canEdit: true, setups: [], on: { setup: BOTH, drift: ["Claude and OpenAI aren't connected"] } };
+  const calls = await render();
+  expect(dom.host.textContent).toContain("This no longer matches: Claude and OpenAI aren't connected.");
+  expect(() => button("Match again")).toThrow();
+  preview = { memory: "yours", switchedOn: [], adds: [], removes: BOTH.rules, conflicts: [], ownPicks: [] };
+  await press("Turn off");
+  await press("Turn off");
+  expect(sets(calls)).toEqual([{ setup: null }]);
+  expect(dom.host.textContent).toBe("");
+});
+
+it("counts many lines about models, each kept or replaced on its own", async () => {
+  preview = { ...preview, conflicts: Array.from({ length: 8 }, (_, i) => ({ id: `c${String(i)}`, text: `Rule ${String(i)} on Opus 5.5.`, where: ["Your memory"] })) };
+  const calls = await render();
+  await press("Turn on");
+  expect(dialog()?.textContent).toContain("Already in memory8 lines");
+  const third = document.querySelectorAll("[data-conflict]")[2];
+  await click([...(third?.querySelectorAll("button") ?? [])].find((b) => b.textContent === "Replace") as HTMLButtonElement);
+  await press("Turn on");
+  expect(sets(calls)).toEqual([{ setup: "claude-openai", replace: ["c2"] }]);
+});
+
+it("a preview the workspace refuses says why, with nothing to confirm", async () => {
+  unread = "That setup doesn't fit the providers connected now.";
+  await render();
+  await press("Turn on");
+  expect(dialog()?.textContent).toContain(unread);
+  expect(button("Turn on").disabled).toBe(true);
 });

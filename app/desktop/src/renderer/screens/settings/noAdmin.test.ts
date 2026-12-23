@@ -16,3 +16,11 @@ describe("Settings' search for a member", () => {
     }
   });
 });
+
+describe("Settings' search for the recommended setups", () => {
+  it("finds them only where the section shows", () => {
+    const found = (setups: boolean) => searchSettings("recommended setup", optionsFor(true, true, false, false, false, setups)).some((o) => o.key === "ai.setup");
+    expect(found(true)).toBe(true);
+    expect(found(false)).toBe(false);
+  });
+});

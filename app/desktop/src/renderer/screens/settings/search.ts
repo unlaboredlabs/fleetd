@@ -200,13 +200,15 @@ const SELF_HOSTED: ReadonlyArray<string> = ["hub.listen", "admin.gitcafe", "admi
  * pages only on a hub that serves it (`vault`); Sign-in and Route browser traffic only on a fleetd cloud workspace (`signin`), and where the
  * workspace listens, GitCafe and Origin only on a self-hosted one; Billing, and a bot's spend limit, only on a fleetd cloud team (`billing`),
  * where Machines has no providers a team connects with its own key. Move to the cloud only where its row shows (`move`,
- * MoveToCloud.tsx's useMoveShown).
+ * MoveToCloud.tsx's useMoveShown), and AI's Recommended setup only where it does (`setups`, setupsRead.ts's
+ * useSetupsShown).
  */
-export const optionsFor = (administers: boolean, vault = true, billing = false, signin = false, move = false): ReadonlyArray<SettingsOption> =>
+export const optionsFor = (administers: boolean, vault = true, billing = false, signin = false, move = false, setups = false): ReadonlyArray<SettingsOption> =>
   OPTIONS.filter(
     (o) =>
       (administers || !isHubTab(o.tab)) &&
       (move || o.opens !== "move") &&
+      (setups || o.key !== "ai.setup") &&
       (vault || !VAULT_TABS.includes(o.tab)) &&
       (billing || (o.tab !== "hub.billing" && o.key !== "projects.limit")) &&
       (signin ? !SELF_HOSTED.includes(o.key) : o.tab !== "hub.signin" && o.tab !== "hub.browser") &&

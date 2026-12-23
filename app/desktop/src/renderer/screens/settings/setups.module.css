@@ -80,8 +80,15 @@
   filter: invert(1);
 }
 
+.drift {
+  padding-bottom: var(--space-2);
+}
 .drift:not(:last-child) {
   padding-bottom: var(--space-4);
+}
+/* "GPT-6.3" stays on one line. */
+.whole {
+  white-space: nowrap;
 }
 .others {
   padding-top: var(--space-3);
@@ -131,6 +138,36 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
+}
+/* More under the dialog's fold: the last lines fade out over the footer until the end is reached; none when all of it fits,
+   as the scroll timeline is inactive then. */
+.preview::after {
+  content: "";
+  position: sticky;
+  z-index: 1;
+  bottom: calc(-1 * var(--space-2));
+  flex: none;
+  height: 40px;
+  margin-top: calc(-40px - var(--space-4));
+  background: linear-gradient(transparent, var(--raised));
+  opacity: 0;
+  pointer-events: none;
+  /* Not the shorthand: the build would fold the timeline into it, which Chromium doesn't read. */
+  animation-name: more;
+  animation-timeline: scroll();
+}
+@keyframes more {
+  0%,
+  85% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+/* About what comes, so the dialog hardly grows as it does. */
+.loading {
+  min-height: 240px;
 }
 .preview .roles {
   padding-bottom: 0;
