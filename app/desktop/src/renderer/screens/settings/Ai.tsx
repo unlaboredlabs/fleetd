@@ -25,6 +25,10 @@ import { ClaudeTokenForm, PLAN_READS, PlanSignIn } from "./aiSignIn";
 import { GroupNote, Notice, PageHead, SettingsList, SettingsListRow, SettingsSection, useProjects } from "./parts";
 import { WorkspaceModels } from "./Models";
 import { AiModels } from "./AiModels";
+import { ModelsFirst } from "./endpoints/ModelsFirst";
+import { ProviderPlace } from "./endpoints/place";
+import { Providers } from "./endpoints/Providers";
+import { useProto } from "./endpoints/store";
 import { Setups } from "./Setups";
 import { useRowsStay, useSetupsWait } from "./setupsRead";
 import { TailnetHint, useTailnet } from "./Tailscale";
@@ -106,8 +110,17 @@ const signOutWords = (team: boolean) =>
 
 const CustomEndpoints = createContext(false);
 
+const ROW = { claude: ClaudeRow, google: GoogleRow, openai: OpenaiRow, xai: GrokRow } as const;
+const builtInRow = (company: Company): ReactNode => {
+  const Row = ROW[company];
+  return <Row planLater={undefined} />;
+};
+
 export function AiPage() {
   const live = useLive();
+  const { look } = useProto();
+  const admin = useAdministers();
+  const models = useToolQuery("ai_models_get", noInput, { enabled: live }).data;
   const chips = useData((state) => state.features.includes("ai_chips"));
   const setups = useData((state) => state.features.includes("ai_setups"));
   const waiting = useSetupsWait();
@@ -129,14 +142,22 @@ export function AiPage() {
       <div className={s.column}>
         <PageHead title="AI & models" />
         {live && setups ? <Setups /> : null}
-        <SettingsSection title="Providers" reveal="ai">
+        {look === "models" && live ? (
+          <ModelsFirst />
+        ) : look === "new" && live ? (
           <CustomEndpoints value>
-            <CompanyList />
+            <Providers row={builtInRow} models={models} canEdit={admin} />
           </CustomEndpoints>
-        </SettingsSection>
+        ) : (
+          <SettingsSection title="Providers" reveal="ai">
+            <CustomEndpoints value>
+              <CompanyList />
+            </CustomEndpoints>
+          </SettingsSection>
+        )}
         {live && chips ? <Presets /> : null}
         {live ? <WorkspaceModels /> : null}
-        {live ? <AiModels /> : null}
+        {live && look === "today" ? <AiModels /> : null}
       </div>
     </div>
   );
@@ -224,9 +245,12 @@ function CompanyRow(props: {
   onCancel?: (() => void) | undefined;
   panelOpen: boolean;
   notices?: ReactNode;
+  /** Your plan's room, for its one line in Providers' list. */
+  room?: string | undefined;
   children?: ReactNode;
 }) {
   const co = COMPANY[props.company];
+  const place = useContext(ProviderPlace);
   const item = (i: Item) =>
     "checked" in i ? (
       <MenuCheckboxItem key={i.label} checked={i.checked} onCheckedChange={(on) => i.onChecked(on)}>
@@ -285,27 +309,32 @@ function CompanyRow(props: {
       {menu}
     </>
   );
+  // In Providers' list, a connected one is one line that opens its page; what it needs still says so under it.
+  if (place?.kind === "list" && props.ready && props.connected && !props.panelOpen)
+    return <SettingsListRow name={co.name} label={co.name} controls={place.ends(props.room)} open={{ onClick: place.open }} notices={props.notices} data={{ "data-company": props.company, "data-models": "", "data-line": "" }} />;
+  const paged = place?.kind === "page";
+  // How it is connected, with a tick once a call on it worked.
+  const words =
+    props.works === undefined || props.words === undefined ? (
+      props.words
+    ) : (
+      <span className={a.works}>
+        {props.words}
+        <Tooltip content={props.works}>
+          <span className={a.tick} role="img" aria-label="Works" tabIndex={0}>
+            <Check size={13} strokeWidth={2.5} aria-hidden />
+          </span>
+        </Tooltip>
+      </span>
+    );
   return (
     // While a form is open under it, no hover hint: it would cover the rows below while the person types.
     <SettingsListRow
-      name={co.name}
+      name={paged ? (words ?? "Not connected") : co.name}
       label={co.name}
-      meta={
-        props.works === undefined || props.words === undefined ? (
-          props.words
-        ) : (
-          <span className={a.works}>
-            {props.words}
-            <Tooltip content={props.works}>
-              <span className={a.tick} role="img" aria-label="Works" tabIndex={0}>
-                <Check size={13} strokeWidth={2.5} aria-hidden />
-              </span>
-            </Tooltip>
-          </span>
-        )
-      }
+      meta={paged ? undefined : words}
       hint={props.panelOpen ? undefined : props.hint}
-      data={{ "data-company": props.company, "data-form-open": props.panelOpen ? "" : undefined }}
+      data={{ "data-company": paged ? undefined : props.company, "data-paged": paged ? "" : undefined, "data-form-open": props.panelOpen ? "" : undefined }}
       controls={control}
       notices={props.notices}
     >
@@ -538,6 +567,7 @@ function ClaudeRow({ planLater }: { planLater: ((company: Company) => void) | un
   };
   return (
     <CompanyRow
+      room={mostRoom(me, nowMs)}
       company="claude"
       ready
       words={view.words}
@@ -603,6 +633,7 @@ function PersonalPlan({ company, me }: { company: Company; me: PersonalAccount }
   const close = () => row.setPanel(undefined);
   return (
     <CompanyRow
+      room={mostRoom(me, nowMs)}
       company={company}
       ready
       words={undefined}
@@ -623,6 +654,12 @@ function PersonalPlan({ company, me }: { company: Company; me: PersonalAccount }
     </CompanyRow>
   );
 }
+
+/** The room your plan has, in its own words: the account with the most, or the one at its limit when all are. */
+const mostRoom = (me: PersonalAccount | undefined, nowMs: number): string | undefined => {
+  const best = me?.accounts?.toSorted((x, y) => (y.room ?? -1) - (x.room ?? -1))[0];
+  return best === undefined || (best.room === undefined && best.limited !== true) ? undefined : roomWords(best, nowMs);
+};
 
 const slot = ({ account }: ClaudeAccountRow) => account.kind === "person" ? account.accountId ?? account.personId : "hub";
 
@@ -807,6 +844,7 @@ function GoogleRow({ planLater }: { planLater: ((company: Company) => void) | un
   const close = () => row.setPanel(undefined);
   return (
     <CompanyRow
+      room={mostRoom(plan.me, nowMs)}
       company="google"
       ready={status !== undefined || plan.answered}
       words={row.testing ? joinWords([words ?? null, "Checking the key…"]) : words}
@@ -914,6 +952,7 @@ function ProviderRow({ provider, status, plan, planLater, models }: {
   const close = () => row.setPanel(undefined);
   return (
     <CompanyRow
+      room={mostRoom(plan.me, nowMs)}
       company={provider}
       ready={status !== undefined || plan.answered}
       words={row.testing ? joinWords([words ?? null, "Checking the key…"]) : words ?? models}

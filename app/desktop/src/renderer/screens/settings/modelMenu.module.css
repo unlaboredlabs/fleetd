@@ -83,6 +83,30 @@
   height: 15px;
   color: var(--quiet);
 }
+.back {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin-inline: -5px -4px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--quiet);
+}
+.back:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.back > svg {
+  width: 16px;
+  height: 16px;
+}
+.into {
+  color: var(--quiet);
+}
 .searchInput {
   flex: 1;
   min-width: 0;

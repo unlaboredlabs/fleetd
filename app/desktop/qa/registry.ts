@@ -30,6 +30,10 @@ export const fixtures = [
   "node-too-old",
   // Max agents and profiles per project (fixtures/settings).
   "settings-agents",
+  // The custom providers prototype (fixtures/ai).
+  "ai-none",
+  "ai-claude",
+  "ai-several",
   // GitCafe and Origin in Settings › Connections (fixtures/connections).
   "connections-hosts",
   "connections-hosts-leaving",

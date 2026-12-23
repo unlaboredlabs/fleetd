@@ -16,6 +16,7 @@ import { errorText, useHubCall, useLive } from "./hub";
 import { ModelMenu } from "./ModelMenu";
 import { autoWords, modelOf, offWords, pickWords, pinWords, speedOf, speedsOf, ULTRAFAST_AS_FAST } from "./modelsModel";
 import { GroupNote, SettingsRow, SettingsSection } from "./parts";
+import { pickable, setPick, useProto } from "./endpoints/store";
 
 const noInput = {};
 
@@ -33,6 +34,23 @@ const HINT: Record<AiPickPart, { workspace: string; bot: string }> = {
   },
 };
 
+/** The endpoints prototype: the picks' view with the endpoints' models in it, and the picks made in this window. */
+function useWithEndpoints(view: AiPicksGetOutput | undefined, projectRef?: ProjectRef): AiPicksGetOutput | undefined {
+  const { look, endpoints, picks } = useProto();
+  return useMemo(() => {
+    if (view === undefined || look === "today") return view;
+    const at = (key: string, was: AiPick) => picks[key] ?? was;
+    // A bot's own pick, unless it is back on the workspace's (null).
+    const own = (part: AiPickPart) => {
+      const made = projectRef === undefined ? undefined : picks[`${projectRef.projectId}:${part}`];
+      const pick = made === undefined ? view.bot?.[part] : made;
+      return pick === undefined || pick === null ? {} : { [part]: pick };
+    };
+    const bot = { ...own("leads"), ...own("agents") };
+    return { ...view, models: [...view.models, ...pickable(endpoints)], leads: at(":leads", view.leads), agents: at(":agents", view.agents), ...(view.bot === undefined ? {} : { bot }) };
+  }, [view, look, endpoints, picks, projectRef]);
+}
+
 /**
  * A pick changed here shows at once, until the hub's answer comes back; a refusal says why on the row. Picks made in
  * quick succession go to the hub in order, and only the newest one's answer settles the row, so an earlier one's
@@ -44,7 +62,9 @@ function usePickSet(projectRef: ProjectRef | undefined) {
   const [shown, setShown] = useState<Partial<Record<AiPickPart, AiPick | null>>>({});
   const [problem, setProblem] = useState<Partial<Record<AiPickPart, string>>>({});
   const newest = useRef<Partial<Record<AiPickPart, number>>>({});
+  const { look } = useProto();
   const set = (part: AiPickPart, pick: AiPick | null) => {
+    if (look !== "today") return setPick(`${projectRef?.projectId ?? ""}:${part}`, pick);
     const n = (newest.current[part] ?? 0) + 1;
     newest.current[part] = n;
     const latest = () => newest.current[part] === n;
@@ -76,7 +96,7 @@ export function WorkspaceModels() {
   const read = useToolQuery("ai_picks_get", noInput, { enabled: live });
   const unconnected = useUnconnected();
   const { shown, problem, set } = usePickSet(undefined);
-  const view = read.data;
+  const view = useWithEndpoints(read.data);
   const row = (v: AiPicksGetOutput, part: AiPickPart) => {
     const value = shown[part] ?? v[part];
     return {
@@ -119,7 +139,7 @@ export function BotModels({ projectRef, title = "Models", children }: { projectR
   useSectionShown("settings.bot.ai", read.data !== undefined || read.isError, PICKS_READ);
   const unconnected = useUnconnected();
   const { shown, problem, set } = usePickSet(projectRef);
-  const view = read.data;
+  const view = useWithEndpoints(read.data, projectRef);
   const choosing = "leads" in shown;
   useWhileSwitching(projectRef, live && view?.leadRestarting === true && view.leadSwitchError === undefined);
   const row = (v: AiPicksGetOutput, part: AiPickPart) => {
