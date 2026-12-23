@@ -5,7 +5,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { cloneUrl, nameOf, ownerOf } from "../../shared/git_host.ts";
+import { cloneUrl, hostOf, nameOf, ownerOf } from "../../shared/git_host.ts";
 import { GH_FLOOR } from "../doctor/checks.ts";
 import type { CiInfo, ProjectInspect } from "../../shared/contracts.ts";
 import type { GhRepos, RepoFacts } from "../../shared/sessions.ts";
@@ -26,11 +26,58 @@ export { MERGED_PAGES, type MergedPull } from "../work/landing_rules.ts";
 export { BATCH_MARKER, batchHeads } from "./text.ts";
 import { type CheckRun, type CommitStatus, workflowRun } from "./checks.ts";
 import { Budget, limitNote, limitReset, limitText, noRulesOnPlan, rateLimited } from "./budget.ts";
-import type { BranchState, ChangedFile, CommentId, Comparison, HostApi, RepoMade } from "./host_api.ts";
-import { historyQuery, type Version } from "./reverts.ts";
-import { type UpToDate, upToDateFrom, withoutUpToDate } from "./up_to_date.ts";
+import {
+  type BaseConfig,
+  type BaseRules,
+  type BranchMerge,
+  type BranchState,
+  type BranchUpdate,
+  type ChangedFile,
+  type CommentId,
+  type Comparison,
+  type Gates,
+  GhError,
+  type HostApi,
+  isSha,
+  type MergeMethod,
+  type MergeOutcome,
+  type OpenPull,
+  type Pull,
+  type ReadRequirements,
+  type RepoMade,
+  type RunJob,
+  type ShaRun,
+  type UpToDate,
+  type Version,
+  type WorkflowRun,
+} from "./host_types.ts";
+import { historyQuery } from "./reverts.ts";
+import { upToDateFrom, withoutUpToDate } from "./up_to_date.ts";
 
 export { type CheckRun, type CommitStatus, jobOf, workflowRun } from "./checks.ts";
+export {
+  type BaseConfig,
+  type BaseRules,
+  type BranchMerge,
+  type BranchUpdate,
+  type Gates,
+  GhError,
+  type GhErrorKind,
+  held,
+  HOLD_LABEL,
+  isSha,
+  type Label,
+  labelled,
+  type MergeMethod,
+  type MergeOutcome,
+  type OpenPull,
+  type Pull,
+  type PullHead,
+  type ReadRequirements,
+  type RunJob,
+  type ShaRun,
+  type WorkflowRun,
+} from "./host_types.ts";
 export { MERGED_LABEL, NEXT_LABEL, TRAIN_CONTEXT, TRAIN_MARK } from "./text.ts";
 
 export const GH_AUTH_FIX = "run `gh auth login` on the workspace's machine";
@@ -38,64 +85,14 @@ export const GH_AUTH_FIX = "run `gh auth login` on the workspace's machine";
 export const READ_TRIES = 3;
 const READ_RETRY_FIRST_MS = 1000;
 
-export type GhErrorKind = "auth" | "missing" | "failed" | "unavailable";
-
-export class GhError extends Error {
-  constructor(
-    readonly kind: GhErrorKind,
-    message: string,
-    /** GitHub's rate limit is used up until then: unavailable, and nothing is wrong with what was asked. */
-    readonly resetMs?: number,
-    /** What the host answered, when it did answer: its status and its own words. */
-    readonly answer?: { status: number; message: string },
-  ) {
-    super(message);
-    this.name = "GhError";
-  }
-
-  static failed(message: string): GhError {
-    return new GhError("failed", message);
-  }
-}
-
 export { limitReset } from "./budget.ts";
 
-/** A GitHub error as a Change's state line: the wait in plain words for a used-up rate limit, else GitHub's words. */
-export function githubWhy(error: unknown): string {
+/** An error of `repo`'s host, GitHub without one, as a Change's state line: the wait in plain words for a used-up rate limit, else the host's words. */
+export function githubWhy(error: unknown, repo = ""): string {
   const reset = limitReset(error);
-  return reset !== undefined ? limitNote(reset) : `GitHub: ${(error as Error).message}`;
+  const { name } = hostOf(repo);
+  return reset !== undefined ? limitNote(reset, name) : `${name}: ${(error as Error).message}`;
 }
-
-export type PullHead = { ref: string; sha: string; repo?: { full_name: string } | null };
-export type Label = { name: string };
-
-export type Pull = {
-  number: number;
-  title: string;
-  state: string;
-  /** Absent from a PR list, which has `merged_at` only. */
-  merged: boolean;
-  merged_at?: string | null;
-  created_at?: string | null;
-  merge_commit_sha?: string | null;
-  body?: string | null;
-  head: PullHead;
-  base: { ref: string; sha?: string; repo?: { default_branch?: string } };
-  labels: Label[];
-  /** A draft waits on the train until it is marked ready. */
-  draft: boolean;
-  /** Who merged it: only a PR's detail says. */
-  merged_by?: { login: string; type?: string } | null;
-  /** Whether it merges cleanly into its base: only a PR's detail says, and null while GitHub still works it out. */
-  mergeable?: boolean | null;
-  /** GitHub's word for it: `dirty` when it conflicts, `unknown` while GitHub still works it out. */
-  mergeable_state?: string | null;
-  /** Whether GitHub can rebase it onto its base: false for a branch with merge commits in it, null while it works it out. */
-  rebaseable?: boolean | null;
-  /** Lines added/deleted in the PR diff; only a PR's detail says. */
-  additions?: number;
-  deletions?: number;
-};
 
 /** A pull as serde reads it: the fields with defaults filled. Undefined when a required one is missing. */
 export function readPull(v: unknown): Pull | undefined {
@@ -112,28 +109,8 @@ export function readPull(v: unknown): Pull | undefined {
   } as Pull;
 }
 
-/** The label that keeps a PR off the train until someone takes it off. */
-export const HOLD_LABEL = "hold";
-
-export const labelled = (pull: Pull, name: string) => pull.labels.some((l) => l.name.toLowerCase() === name.toLowerCase());
-export const held = (pull: Pull) => labelled(pull, HOLD_LABEL);
 /** GitHub found it conflicts with its base. Never while GitHub still works it out. */
 export const conflicts = (pull: Pull) => pull.mergeable === false || pull.mergeable_state === "dirty";
-
-export type WorkflowRun = {
-  id: number;
-  workflow_id: number;
-  name?: string | null;
-  path?: string | null;
-  head_sha: string;
-  /** `queued`, `in_progress`, `completed`...; the runs list reads only finished ones. */
-  status?: string | null;
-  conclusion?: string | null;
-  html_url: string;
-  updated_at?: string | null;
-};
-
-export type RunJob = { name: string; conclusion?: string | null };
 
 /** The latest run of each check in `runs`, first-seen order. */
 export function latest(runs: CheckRun[]): CheckRun[] {
@@ -160,9 +137,6 @@ function standing(twins: CheckRun[]): CheckRun {
   if (pool.some((r) => r.conclusion !== "skipped")) pool = pool.filter((r) => r.conclusion !== "skipped");
   return pool.reduce((newest, r) => (r.id > newest.id ? r : newest));
 }
-
-/** An open PR as the list answers it. */
-export type OpenPull = { number: number; draft: boolean; head: PullHead; title: string; body: string; labels: string[] };
 
 /**
  * GitHub's squash message from the repo's settings and the PR's commit messages, oldest first. One commit gives its
@@ -205,16 +179,8 @@ export function squashText(pull: Pull, titleFrom: string, bodyFrom: string, mess
   return [`${title} (#${pull.number})`, body];
 }
 
-export type MergeOutcome = { kind: "merged"; sha: string } | { kind: "refused"; status: number; message: string };
-/** What `gh pr update-branch --rebase` did to a PR's branch. */
-export type BranchUpdate = "current" | "rebased" | "conflict";
-/** What merging a PR's head into the train's batch branch on GitHub did. */
-export type BranchMerge = { kind: "merged"; sha: string } | { kind: "nothing" } | { kind: "conflict" };
-
-export const isSha = (s: string) => (s.length === 40 || s.length === 64) && /^[0-9a-f]+$/.test(s);
-
 /** `git patch-id --stable` of `diff`, by the hub's git, which needs no repository for it. */
-async function stablePatchId(diff: string): Promise<string> {
+export async function stablePatchId(diff: string): Promise<string> {
   let child;
   try {
     child = Bun.spawn(["git", "patch-id", "--stable"], { stdin: "pipe", stdout: "pipe", stderr: "ignore" });
@@ -346,9 +312,6 @@ export const QUALITY_PATH = "dynamic/github-code-quality/codeql";
 /** The check it shows on a PR, by GitHub's docs, alone or before ` / <its job>`; on PRs seen, only its workflow run tells. */
 export const QUALITY_CHECK = "CodeQL - Code Quality";
 
-/** What a base's `RUN_RULES` wait for: the workflow files, each with its own repo's id, the scanning tools and Code Quality's analysis, `off` where the repo hasn't enabled it; `ruled`: any it waits for. */
-export type Gates = { ruled: boolean; runs: { path: string; repository_id?: number }[]; scans: string[]; quality?: "on" | "off" };
-
 /** The workflow files switched off in the repo's Actions settings, by path, and what the base's rules wait for that they don't name as checks. */
 export function gatesFromAnswers(workflows: unknown, rules: unknown): { disabled: string[]; gates: Gates } {
   const rows = (workflows as { workflows?: unknown } | null)?.workflows;
@@ -364,50 +327,7 @@ export function gatesFromAnswers(workflows: unknown, rules: unknown): { disabled
   return { disabled, gates: { ruled: quality === "on" || gating.some((r) => r.type !== "code_quality"), runs, scans: [...new Set(scans)], quality } };
 }
 
-/** A workflow run on a commit; one that a rule of the organization requires has `required_workflows` in its `workflow_url`. */
-export type ShaRun = {
-  id: number;
-  event: string;
-  workflow_id?: number;
-  head_branch?: string;
-  path?: string;
-  workflow_url?: string;
-  status?: string;
-  conclusion?: string | null;
-};
-
-/** How GitHub merges a PR. */
-export type MergeMethod = "squash" | "rebase" | "merge";
 const METHODS: MergeMethod[] = ["squash", "rebase", "merge"];
-
-/** What a base's rules ask of a merge beyond its checks. */
-export type BaseRules = {
-  /** An approving review is required: a count of them, or the code owners'. */
-  approval: boolean;
-  /** A push to an approved PR may drop its approval. */
-  dismissStale: boolean;
-  /** How the train merges: a squash where the repo allows one, else a rebase, else a merge commit. */
-  method: MergeMethod;
-  /** What couldn't be read, each with why: what the train did before it read these rules stands in. */
-  unread: string[];
-  /** Where the base requires branches to be up to date (up_to_date.ts); absent where it wasn't read. */
-  upToDate?: UpToDate;
-  /** Whether the hub's GitHub access administers the repo, and so may edit its rules. */
-  admin?: boolean;
-};
-
-/**
- * A base's CI config, its rules and its gates (`gatesFromAnswers`). `requiredComplete`: whether `requiredChecks` are all
- * it requires. The names only ever add checks to wait for; whatever waits for less (a merge on the review alone, runs
- * left out) needs the whole list.
- */
-export type BaseConfig = CiInfo & { requiredComplete: boolean; rules: BaseRules; disabled?: string[]; gates?: Gates };
-
-/**
- * What a base requires, each source by its own last good read, one never read left out: the repo's workflows, the
- * checks its classic protection names and what its rulesets wait for.
- */
-export type ReadRequirements = { workflows?: string[]; classicChecks?: string[]; ruleChecks?: string[]; gates?: Gates };
 
 /**
  * A base's rules from its rulesets (`rules/branches/<base>`), its classic protection (GraphQL's `branchProtectionRule`,

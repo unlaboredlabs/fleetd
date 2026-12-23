@@ -1,6 +1,6 @@
 // Cursor Origin v1alpha1. HostCall supplies credentials, rate limiting and read retries.
 // https://docs.grok.com/build/agents-window/api/origin/openapi.yaml
-import { GhError, isSha } from "../hub/train/github.ts";
+import { GhError, isSha } from "../hub/train/host_types.ts";
 import { HOSTS, pathOf, repoOfKey } from "../shared/git_host.ts";
 import type { HostCall } from "./call.ts";
 

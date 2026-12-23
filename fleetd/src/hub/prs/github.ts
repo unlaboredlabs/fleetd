@@ -20,6 +20,7 @@ import {
   num,
   PAGE_SIZE,
   PATCH_MAX_BYTES,
+  type PrPages,
   type Read,
   readDetail,
   readPage,
@@ -112,7 +113,7 @@ function read<T>(e: Entry<T>): Read<T> {
   return out;
 }
 
-export class PrsGitHub {
+export class PrsGitHub implements PrPages {
   private readonly lists = new Cache<GhPage>(MAX_LISTS);
   private readonly details = new Cache<GhDetail>(MAX_DETAILS);
   private readonly files_ = new Cache<GhFile[]>(MAX_FILE_PAGES);

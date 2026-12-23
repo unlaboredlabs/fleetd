@@ -172,6 +172,13 @@ export function readPage(v: any): GhPage {
 /** A read's answer: the value (possibly an older one) and, when the last read failed, why. */
 export type Read<T> = { value?: T; error?: string };
 
+/** What the PR views ask of a repo's git host: its PRs a page at a time (`closed`: closed and merged ones), one PR, its files. */
+export type PrPages = {
+  page(repo: string, closed: boolean, after?: string): Promise<Read<GhPage>>;
+  detail(repo: string, number: number): Promise<Read<GhDetail>>;
+  files(repo: string, number: number, head: string, page: number): Promise<Read<GhFile[]>>;
+};
+
 /** Why a `gh` read failed, in words a person can act on. */
 export function explain(exitCode: number, stderr: string): string {
   const s = stderr.toLowerCase();

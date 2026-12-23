@@ -76,6 +76,8 @@ export type ReviewSpawn = {
 /** A write task as Tasks.spawn takes it, pointed at the PR `pr` its prompt hands it, past that PR's own Change. */
 export type WriterSpawn = ReviewSpawn & { notDuplicateOf: string[]; notDuplicateWhy: string };
 
+/** Whose token a machine's git gets for a repo's host: a bot's that has the repo. */
+export type GitLogin = { projectRef: ProjectRef; repo: string };
 /** How a command the train ran on a node ended: its exit code (undefined when it timed out or could not run). */
 export type NodeRun = { exitCode?: number; outputTail: string };
 
@@ -130,8 +132,16 @@ export interface TrainHost {
   githubRepos(projectRef: ProjectRef): [string, ProjectRef][];
   /** The projects still on their machines that have `repo` as one of their repos. */
   repoProjects(repo: string): ProjectRef[];
-  /** Runs `argv` in `cwd` on the machine of `checkout`, at most `timeoutSec`; throws why it can't run there now. */
-  nodeRun(checkout: ProjectRef, cwd: string, argv: string[], timeoutSec: number): Promise<NodeRun>;
+  /**
+   * Runs `argv` in `cwd` on the machine of `checkout`, at most `timeoutSec`; throws why it can't run there now. `login`:
+   * a `git` that talks to the repo's host, with the workspace's own token there where it has one for machines.
+   */
+  nodeRun(checkout: ProjectRef, cwd: string, argv: string[], timeoutSec: number, login?: GitLogin): Promise<NodeRun>;
+  /**
+   * The whole diff of commit `sha` from the checkout's own git, against its merge base with commit `from` or its first
+   * parent: all of it, or it throws why not. Absent: git can't be asked, so a repo whose host gives no diff waits.
+   */
+  commitDiff?(checkout: ProjectRef, login: GitLogin, sha: string, from?: string): Promise<string>;
   /**
    * Who merges the project's PRs (its Who merges) and its risk rules: where people merge, the train reviews them and
    * keeps them up to date, and merges only one its rules let merge itself (merge_rules.ts `decide`). Throws when it

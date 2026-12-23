@@ -5,7 +5,7 @@
 // node, which skips the lower PR's commits it still holds, rewritten or not. The result is pushed with a lease on the
 // head the train last saw, so a writer's newer push is never overwritten. A conflict, or a rebase the train can't run
 // here, goes back to the writer with the command to run; either way the writer hears what happened.
-import { prUrl } from "../../shared/git_host.ts";
+import { hostOf, prUrl } from "../../shared/git_host.ts";
 import type { Change, ChangeState } from "../../shared/contracts.ts";
 import { GhError, githubWhy, type Pull } from "./github.ts";
 import { hostApi } from "./host_api.ts";
@@ -93,16 +93,16 @@ export async function restack(t: Train, change: Change, pull: Pull, phase: "refr
   } catch (error) {
     if (!(error instanceof GhError)) throw error;
     // Not pointed elsewhere: held with a line saying why, and merged into no landed branch; a later pass tries again.
-    const said = githubWhy(error);
+    const said = githubWhy(error, change.repo);
     if (moved === undefined || "closed" in moved) return hold(t, change, said);
-    return hold(t, change, `held: ${moved.why}, and GitHub refused to point it at ${moved.onto}: ${said}. It merges into no landed branch: point it at ${moved.onto} by hand, or close it`);
+    return hold(t, change, `held: ${moved.why}, and ${hostOf(change.repo).name} refused to point it at ${moved.onto}: ${said}. It merges into no landed branch: point it at ${moved.onto} by hand, or close it`);
   }
   try {
     console.info(`train: ${change.changeId}'s PR on ${moved.base} pointed at ${moved.onto}: ${moved.why}`);
     await rebaseOnto(t, change, pull, moved);
   } catch (error) {
     if (!(error instanceof GhError)) throw error;
-    const why = errorText(githubWhy(error));
+    const why = errorText(githubWhy(error, change.repo));
     t.update(change.changeId, STATES, (c) => ({ ...c, lastError: why }));
   }
   t.kick(change.repo);
@@ -212,10 +212,11 @@ async function rebaseOnNode(t: Train, change: Change, branch: string, moved: Mov
   if (root === undefined) return { kind: "failed", why: "the repo's checkout is gone" };
   const { onto, upstream = "" } = moved;
   const head = change.headSha;
+  const login = { projectRef: change.projectRef, repo: change.repo };
   const fetch = ["git", "fetch", "-q", "--no-tags", "origin", `+refs/heads/${onto}:refs/remotes/origin/${onto}`, `+refs/heads/${branch}:refs/remotes/origin/${branch}`];
   // The landed head, by its SHA: GitHub serves a PR's commits after its branch is gone.
   if (upstream !== "") fetch.push(upstream);
-  let run = await t.host.nodeRun(checkout, root, fetch, GIT_TIMEOUT_SEC);
+  let run = await t.host.nodeRun(checkout, root, fetch, GIT_TIMEOUT_SEC, login);
   if (run.exitCode !== 0) return { kind: "failed", why: `fetching from origin failed: ${said(run)}` };
   run = await t.host.nodeRun(checkout, root, ["sh", "-c", SCRIPT, "fleetd-restack", onto, upstream, head], GIT_TIMEOUT_SEC);
   const out = said(run);
@@ -224,7 +225,7 @@ async function rebaseOnNode(t: Train, change: Change, branch: string, moved: Mov
   if (!/^[0-9a-f]{40,64}$/.test(sha)) return { kind: "failed", why: run.exitCode === undefined ? `the rebase did not finish: ${out}` : out };
   if (sha === head) return { kind: "rebased", sha };
   const push = ["git", "push", "-q", `--force-with-lease=refs/heads/${branch}:${head}`, "origin", `${sha}:refs/heads/${branch}`];
-  run = await t.host.nodeRun(checkout, root, push, GIT_TIMEOUT_SEC);
+  run = await t.host.nodeRun(checkout, root, push, GIT_TIMEOUT_SEC, login);
   if (run.exitCode !== 0) return { kind: "failed", why: `pushing to the PR failed: ${said(run)}` };
   return { kind: "rebased", sha };
 }

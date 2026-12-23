@@ -8,7 +8,7 @@
 // different each time goes back to the author.
 // It runs in the background: the PR keeps its place in line meanwhile.
 import type { Change } from "../../shared/contracts.ts";
-import type { Pull } from "./github.ts";
+import type { BranchUpdate, Pull } from "./github.ts";
 import { hostApi } from "./host_api.ts";
 import type { NodeRun } from "./host.ts";
 import { errorText, WAIT_REGEN } from "./records.ts";
@@ -397,16 +397,54 @@ async function startRegen(t: Train, change: Change, pull: Pull, why: string, bou
   return true;
 }
 
-/** Fetch, the script, push, each on the checkout's node: the pushed head, or why not (thrown). */
 async function regenerate(t: Train, change: Change, pull: Pull, config: Regenerate): Promise<string> {
+  const sha = await rebase(t, change, pull, config);
+  if (sha === change.headSha) throw new Error(`it is already on origin/${pull.base.ref} with its generated files current, so there is nothing to regenerate`);
+  return sha;
+}
+
+/** What brings a branch up to date and nothing else: no generated files, no commands. */
+const PLAIN: Regenerate = { generated: [], run: [] };
+
+/** The script's refusal of a conflict only the PR's author can settle. */
+class Conflicts extends Error {}
+
+/**
+ * Brings the PR's branch up to date with its base by git in the bot's checkout, where its host can't: `updateBranch`'s
+ * answers, or `why` it can't now, with nothing merged on it. A branch already on its base needs no machine for it, and
+ * its writer isn't woken for a plain rebase.
+ */
+export async function updateWithGit(t: Train, change: Change, pull: Pull): Promise<BranchUpdate | { why: string }> {
+  const repo = change.repo;
+  const base = pull.base.ref;
+  const tip = (await hostApi(t, repo).branchSha(repo, base)).toLowerCase();
+  if (await hostApi(t, repo).contains(repo, tip, change.headSha)) return "current";
+  const checkout = t.trainCheckout(repo, change.projectRef);
+  return t.regenTurns.of(`${checkout.machineId}/${checkout.projectId}`).run(async () => {
+    try {
+      const sha = await rebase(t, change, pull, PLAIN, tip);
+      if (sha !== change.headSha) console.info(`train: ${change.changeId} rebased onto ${base} by git and pushed ${sha}`);
+      return sha === change.headSha ? "current" : "rebased";
+    } catch (error) {
+      return error instanceof Conflicts ? "conflict" : { why: (error as Error).message };
+    }
+  });
+}
+
+/**
+ * Fetch, the script, push, each on the checkout's node: the pushed head, the Change's own where nothing changed, or why
+ * not (thrown). Nothing is pushed over a head that moved, nor `empty`, the base's own commit, on which nothing is left.
+ */
+async function rebase(t: Train, change: Change, pull: Pull, config: Regenerate, empty?: string): Promise<string> {
   const checkout = t.trainCheckout(change.repo, change.projectRef);
   const root = t.host.projectRoot(checkout);
   if (root === undefined) throw new Error("the repo's checkout is gone");
   const base = pull.base.ref;
   const branch = pull.head.ref;
   const head = change.headSha;
+  const login = { projectRef: change.projectRef, repo: change.repo };
   const fetch = ["git", "fetch", "-q", "--no-tags", "origin", `+refs/heads/${base}:refs/remotes/origin/${base}`, `+refs/heads/${branch}:refs/remotes/origin/${branch}`];
-  let run = await t.host.nodeRun(checkout, root, fetch, GIT_TIMEOUT_SEC);
+  let run = await t.host.nodeRun(checkout, root, fetch, GIT_TIMEOUT_SEC, login);
   if (run.exitCode !== 0) throw new Error(`fetching from origin failed: ${said(run)}`);
   run = await t.host.nodeRun(checkout, root, scriptArgv(change.repo, base, head, pull.title, config), timeoutSec(config));
   const outcome = said(run);
@@ -415,12 +453,13 @@ async function regenerate(t: Train, change: Change, pull: Pull, config: Regenera
     const s = outcome.startsWith("done ") ? outcome.slice(5).trim() : "";
     if (!(s.length >= 40 && /^[0-9a-fA-F]+$/.test(s))) throw new Error(`it ended without a commit: ${outcome}`);
     sha = s.toLowerCase();
-  } else if (run.exitCode === REFUSED) throw new Error(outcome);
+  } else if (run.exitCode === REFUSED) throw outcome.startsWith("it conflicts with ") ? new Conflicts(outcome) : new Error(outcome);
   else if (run.exitCode !== undefined) throw new Error(`it failed (exit ${run.exitCode}): ${outcome}`);
   else throw new Error(`it did not finish within ${timeoutSec(config) / 60} min: ${outcome}`);
-  if (sha === head) throw new Error(`it is already on origin/${base} with its generated files current, so there is nothing to regenerate`);
+  if (sha === head) return sha;
+  if (sha === empty) throw new Error(`${base} already has all its changes, so nothing of it is left to merge`);
   const push = ["git", "push", "-q", `--force-with-lease=refs/heads/${branch}:${head}`, "origin", `${sha}:refs/heads/${branch}`];
-  run = await t.host.nodeRun(checkout, root, push, GIT_TIMEOUT_SEC);
+  run = await t.host.nodeRun(checkout, root, push, GIT_TIMEOUT_SEC, login);
   if (run.exitCode !== 0) throw new Error(`pushing to the PR failed: ${said(run)}`);
   return sha;
 }

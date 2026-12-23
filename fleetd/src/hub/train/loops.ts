@@ -6,7 +6,8 @@ import { executorHooks } from "../executor/hooks.ts";
 import { reviewedHeads } from "../reviews/verdicts.ts";
 import { registerLeadCalls } from "./calls.ts";
 import { trainArea } from "./index.ts";
-import { parsePrUrl } from "./records.ts";
+import { hostOf, parsePrUrl } from "../../shared/git_host.ts";
+import { hostApi } from "./host_api.ts";
 import { prsGithub } from "../prs/index.ts";
 import { openBlocking } from "../reviews/read.ts";
 import { statusInputs } from "../status/rows.ts";
@@ -28,6 +29,12 @@ export function start(hub: Hub): void {
     train: {
       onTaskPr: (taskId: string) => void train.onTaskPr(taskId).catch((error) => console.warn(`train: ${taskId}'s PR not queued:`, error)),
       github: train.github,
+      get gitcafe() {
+        return train.gitcafe;
+      },
+      get origin() {
+        return train.origin;
+      },
       merges: {
         upstream: (url) => upstream(train, url),
         writer: (url) => writerOf(train, url),
@@ -61,7 +68,10 @@ export function start(hub: Hub): void {
     if (round) return round.head_sha;
     const pr = task.pr !== undefined ? parsePrUrl(task.pr) : undefined;
     if (!pr) return undefined;
-    const head = (await prsGithub(hub).detail(pr.repo, pr.number)).value?.pull.headRefOid.toLowerCase();
+    const head =
+      hostOf(pr.repo).id === "github"
+        ? (await prsGithub(hub).detail(pr.repo, pr.number)).value?.pull.headRefOid.toLowerCase()
+        : await hostApi(train, pr.repo).pull(pr.repo, pr.number).then((p) => p.head.sha.toLowerCase(), () => undefined);
     return head !== undefined && /^[0-9a-f]{40}$/.test(head) ? head : undefined;
   };
   executorHooks(hub).extendProjectGet((_hub, r) => {

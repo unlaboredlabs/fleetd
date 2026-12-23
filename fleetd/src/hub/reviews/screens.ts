@@ -11,7 +11,7 @@ import type { Change, UserStep } from "../../shared/contracts.ts";
 import { tellWriter } from "../train/back.ts";
 import type { TrainHost } from "../train/host.ts";
 import { hostApi } from "../train/host_api.ts";
-import { BLOCKED_PREFIX, PEOPLE, ROUND_LIMIT_PREFIX } from "../train/notes.ts";
+import { BLOCKED_PREFIX, peopleNote, ROUND_LIMIT_PREFIX } from "../train/notes.ts";
 import { WAIT_SCREENS } from "../train/states.ts";
 import { fixYourPr, type Train } from "../train/service.ts";
 import {
@@ -452,7 +452,7 @@ export class Screens {
   /** The line in the Change's status, where nothing that holds it is said there now. */
   private statusNote(change: Change, text: string): void {
     const now = this.train.records.get(change.changeId);
-    const held = (e: string | undefined) => !!e && (e.startsWith(BLOCKED_PREFIX) || e.startsWith(ROUND_LIMIT_PREFIX) || e.startsWith(PEOPLE));
+    const held = (e: string | undefined) => !!e && (e.startsWith(BLOCKED_PREFIX) || e.startsWith(ROUND_LIMIT_PREFIX) || e.startsWith(peopleNote(change.repo)));
     if (now && now.state === "reviewing" && !held(now.lastError)) this.train.note(now.changeId, text);
   }
 

@@ -405,6 +405,9 @@ export type SessionCall =
   | { op: "folder_make"; path: string; gitInit?: boolean; dryRun?: boolean }
   | { op: "gh_repo_list" }
   | { op: "landed_log"; projectId: ProjectId; branch: string; sinceMs: number; stopAt?: string }
+  /** The whole diff of commit `sha` from the checkout's git, against its merge base with `from`, or its first parent
+   * without one. Fetches a commit the checkout lacks. An error, never a part of it. */
+  | { op: "commit_diff"; projectId: ProjectId; sha: string; from?: string; token?: string }
   | { op: "skills_list"; projectId: ProjectId }
   | { op: "put_file"; projectId: ProjectId; relPath: string; dataB64: string }
   | { op: "has_file"; projectId: ProjectId; relPath: string; sha256: string }
@@ -581,6 +584,8 @@ export type GitCommit = {
 /** The default branch's first-parent line, newest first, at most LANDED_LOG_MAX commits. */
 export type LandedLog = { read: string; fetchFailed?: string; commits: GitCommit[] };
 export const LANDED_LOG_MAX = 5000;
+/** The largest diff `commit_diff` answers with: it goes to the hub as one frame. */
+export const COMMIT_DIFF_MAX_BYTES = 8 * 1024 * 1024;
 
 export type ScannedRepo = { path: string; remote?: string };
 export type RepoFacts = { exists: boolean; isGit: boolean; remote?: string; defaultBranch?: string; workflowFiles?: string[] };
@@ -610,6 +615,7 @@ export type SessionOutput =
   | ({ kind: "repo_facts" } & RepoFacts)
   | ({ kind: "gh_repos" } & GhRepos)
   | ({ kind: "landed_log" } & LandedLog)
+  | { kind: "commit_diff"; diff: string }
   | { kind: "project_env"; secrets: EnvSecretSaved[] }
   | ({ kind: "project_worktrees" } & ProjectWorktrees)
   | { kind: "project_image"; image: ComputerImage }

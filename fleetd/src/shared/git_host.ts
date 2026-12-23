@@ -12,6 +12,16 @@ export type HostFacts = {
     issues: boolean;
     revert: boolean;
     ownCheck: "status" | "check_run";
+    /** Whose whole diff of a commit counts: the host's own, or git's in the bot's checkout where the host gives parts. */
+    diff: "host" | "git";
+    /**
+     * Whose word lets a PR past a required approval. `host`: the host's own answer, and none lets it go on to the
+     * host's own check of the merge. `proven`: PRs open as fleetd's app there, so the person who ordered the work could
+     * approve it: only an approval known to be another person's counts, and no answer holds the PR.
+     */
+    approval: "host" | "proven";
+    /** Whether a merge must name the base it was checked on, tested before the merge or not. */
+    checkedBase: boolean;
   };
   tokenMs: number;
 };
@@ -19,15 +29,15 @@ export type HostFacts = {
 export const HOSTS = {
   github: {
     id: "github", name: "GitHub", key: "github.com", tokenMs: 3_600_000,
-    can: { batches: true, updateBranch: true, rerun: "job", issues: true, revert: true, ownCheck: "status" },
+    can: { batches: true, updateBranch: true, rerun: "job", issues: true, revert: true, ownCheck: "status", diff: "host", approval: "host", checkedBase: false },
   },
   gitcafe: {
     id: "gitcafe", name: "GitCafe", key: "git.cafe", tokenMs: 900_000,
-    can: { batches: false, updateBranch: false, rerun: "run", issues: false, revert: false, ownCheck: "check_run" },
+    can: { batches: false, updateBranch: false, rerun: "run", issues: false, revert: false, ownCheck: "check_run", diff: "git", approval: "proven", checkedBase: true },
   },
   origin: {
     id: "origin", name: "Origin", key: "origin.cursor.com", tokenMs: 900_000,
-    can: { batches: false, updateBranch: false, rerun: "ask", issues: false, revert: false, ownCheck: "check_run" },
+    can: { batches: false, updateBranch: false, rerun: "ask", issues: false, revert: false, ownCheck: "check_run", diff: "git", approval: "proven", checkedBase: true },
   },
 } as const satisfies Record<HostId, HostFacts>;
 

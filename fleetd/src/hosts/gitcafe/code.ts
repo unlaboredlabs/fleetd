@@ -1,7 +1,5 @@
-import { GhError } from "../../hub/train/github.ts";
-import type { ChangedFile, HostChecks, HostCode, HostPulls } from "../../hub/train/host_api.ts";
+import { type ChangedFile, DEPTH, GhError, type HostChecks, type HostCode, type HostPulls, type Version } from "../../hub/train/host_types.ts";
 import type { GhFile } from "../../hub/prs/shapes.ts";
-import { DEPTH, type Version } from "../../hub/train/reverts.ts";
 import { type Api, type Row, bool, ensure, list, missing, name, number, oid, one, pr, query, root, row, rows, string } from "./api.ts";
 import { detail } from "./pulls.ts";
 

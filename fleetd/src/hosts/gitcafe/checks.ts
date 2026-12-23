@@ -1,6 +1,6 @@
 import { TRAIN_CONTEXT } from "../../hub/train/text.ts";
-import { type CheckRun, type WorkflowRun } from "../../hub/train/github.ts";
-import { type HostChecks, UNSUPPORTED } from "../../hub/train/host_api.ts";
+import type { CheckRun } from "../../hub/train/checks.ts";
+import { type HostChecks, UNSUPPORTED, type WorkflowRun } from "../../hub/train/host_types.ts";
 import { cloneUrl, ownerOf, commitUrl } from "../../shared/git_host.ts";
 import { type Api, type Row, HttpError, bool, date, ensure, key, name, nullable, number, oid, one, part, query, root, row, rows, string } from "./api.ts";
 import { rules } from "./rules.ts";

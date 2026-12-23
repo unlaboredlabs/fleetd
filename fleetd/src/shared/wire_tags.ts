@@ -122,6 +122,7 @@ export const SESSION_CALLS = [
   "folder_make",
   "gh_repo_list",
   "landed_log",
+  "commit_diff",
   "skills_list",
   "put_file",
   "has_file",
