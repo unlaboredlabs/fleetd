@@ -11,7 +11,7 @@ import { type CheckSpan, type CiRun, fold, type Member, type PipelineRow, SETTLE
 /** Merges folded per transaction. */
 export const FOLD_BATCH = 50;
 
-const STAGE_KINDS: SpanKind[] = ["change.review", "change.queue", "change.rebase", "change.ci", "change.merge", "change.blocked"];
+const STAGE_KINDS: SpanKind[] = ["change.review", "change.reviewing", "change.fixing", "change.queue", "change.rebase", "change.ci", "change.merge", "change.blocked"];
 const STAGE_CODES = STAGE_KINDS.map(kindCode);
 const CHECK = kindCode("ci.check");
 

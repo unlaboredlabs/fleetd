@@ -315,6 +315,7 @@
     "./hub/time/kinds": "./fleetd/src/hub/time/kinds.ts",
     "./hub/time/model": "./fleetd/src/hub/time/model.ts",
     "./hub/time/path": "./fleetd/src/hub/time/path.ts",
+    "./hub/time/review_split": "./fleetd/src/hub/time/review_split.ts",
     "./hub/time/rules": "./fleetd/src/hub/time/rules.ts",
     "./hub/time/spans": "./fleetd/src/hub/time/spans.ts",
     "./hub/train/checks": "./fleetd/src/hub/train/checks.ts",

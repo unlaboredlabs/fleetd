@@ -34,6 +34,7 @@ export const KINDS: [kind: SpanKind, code: number, cat: Category][] = [
   ["park.usage", 36, "queue"],
   ["wait.permission", 40, "human"],
   ["wait.request", 41, "human"],
+  // A review whole, as recorded before it was split into `change.reviewing` and `change.fixing`.
   ["change.review", 50, "pipeline"],
   ["change.queue", 51, "pipeline"],
   ["change.rebase", 52, "pipeline"],
@@ -43,6 +44,8 @@ export const KINDS: [kind: SpanKind, code: number, cat: Category][] = [
   ["change.merge", 56, "pipeline"],
   ["change.blocked", 57, "pipeline"],
   ["intake.route", 58, "pipeline"],
+  ["change.reviewing", 59, "pipeline"],
+  ["change.fixing", 62, "pipeline"],
   ["idle", 60, "idle"],
   ["gap", 61, "idle"],
 ];

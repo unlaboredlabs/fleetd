@@ -2,7 +2,7 @@
 // merged bar, a lane's totals and gaps, or a step of the critical path. Plain data; the timeline lays it out.
 import { webHostOf } from "../../../shared/gitHost";
 import {
-  KIND_WORD,
+  kindWord,
   ROLE_WORD,
   WHY,
   clockMs,
@@ -76,7 +76,7 @@ export const barCard = (m: Model, row: number, bar: Bar, names: Names, nowMs: nu
   if (parent?.kind === "model.message") {
     const phases = (m.children.get(parent.id) ?? []).map((c) => {
       const s = m.spans[c];
-      return s === undefined ? "" : `${KIND_WORD[s.kind]} ${fmtDur((s.endMs ?? nowMs) - s.startMs)}`;
+      return s === undefined ? "" : `${kindWord(s.kind)} ${fmtDur((s.endMs ?? nowMs) - s.startMs)}`;
     });
     lines.push(`message ${fmtDur((parent.endMs ?? nowMs) - parent.startMs)} · ${phases.join(" · ")}`);
     const x = parent.extra;
@@ -162,7 +162,7 @@ export const pathCard = (m: Model, seg: number): Card => {
   const row = s.row === undefined ? undefined : m.rows[s.row];
   const who = row === undefined ? "" : `${row.name} · `;
   return {
-    title: s.label ?? KIND_WORD[s.kind],
+    title: s.label ?? kindWord(s.kind),
     mono: s.label !== undefined,
     ...(s.part === undefined ? {} : { tag: partLabel(s.part) }),
     lines: [`${who}${when}`],

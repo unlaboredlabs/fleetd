@@ -33,7 +33,7 @@ const show = (order: boolean) => {
     ...(order ? {} : { compare: { since: "2026-10-04T00:00:00.000Z", until: "2026-10-11T00:00:00.000Z" } }),
   }) as TimeBreakdownOutput;
   act(() =>
-    root.render(<Breakdown data={data} order={order} missing={undefined} pathIds={new Map([["review" as never, [7]]])} names={NO_NAMES} onLinked={(linked, ids) => opened.push({ linked, ids })} />),
+    root.render(<Breakdown data={data} order={order} missing={undefined} pathIds={new Map([["fixing" as never, [7]]])} names={NO_NAMES} onLinked={(linked, ids) => opened.push({ linked, ids })} />),
   );
   return data;
 };
@@ -47,18 +47,30 @@ const row = (table: string, name: string) => {
 it("shows CI and review as separate rows, each opening only its own steps", () => {
   show(false);
   const table = "Agent time";
-  expect(row(table, "Review:").textContent).toContain("includes fixing what it found");
-  act(() => row(table, "Review:").click());
+  act(() => row(table, "Being reviewed:").click());
+  act(() => row(table, "Fixing what it found:").click());
   act(() => row(table, "CI:").click());
   expect(opened.map((o) => o.linked)).toEqual([
-    { title: "Review", kinds: ["change.review"] },
+    { title: "Being reviewed", kinds: ["change.reviewing"] },
+    { title: "Fixing what it found", kinds: ["change.fixing"] },
     { title: "CI", kinds: ["change.ci", "ci.check", "ci.queue"] },
   ]);
 });
 
+it("keeps a review from before the two were apart whole, and says so where the period before holds it", () => {
+  show(false);
+  const old = row("Agent time", "Review:");
+  expect(old.textContent).toContain("older time, includes fixing what it found");
+  act(() => old.click());
+  expect(opened.map((o) => o.linked)).toEqual([{ title: "Review", kinds: ["change.review"] }]);
+  act(() => root.render(null));
+  show(true);
+  expect(rows("Agent time").some((b) => b.getAttribute("aria-label")?.startsWith("Review"))).toBe(false);
+});
+
 it("splits the critical path the same way", () => {
   show(true);
-  act(() => row("Critical path", "Review on").click());
-  expect(opened).toEqual([{ linked: { title: "Review on the critical path", kinds: ["change.review"] }, ids: [7] }]);
+  act(() => row("Critical path", "Fixing what it found on").click());
+  expect(opened).toEqual([{ linked: { title: "Fixing what it found on the critical path", kinds: ["change.fixing"] }, ids: [7] }]);
   row("Critical path", "CI on");
 });

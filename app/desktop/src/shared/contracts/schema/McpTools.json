@@ -4065,7 +4065,7 @@
           "$ref": "#/$defs/Category"
         },
         "kinds": {
-          "description": "The same total by kind, e.g. `change.ci`, `change.review` and `change.queue` within pipeline.",
+          "description": "The same total by kind, e.g. `change.ci`, `change.reviewing` and `change.queue` within pipeline.",
           "items": {
             "$ref": "#/$defs/KindTotal"
           },
@@ -24087,6 +24087,16 @@
         {
           "const": "wait.request",
           "description": "A secret or approval request, opened to settled.",
+          "type": "string"
+        },
+        {
+          "const": "change.reviewing",
+          "description": "A change being reviewed. Before the review was split, `change.review` held this and `change.fixing` as one; an app that doesn't list `review_split` in its features still gets both as `change.review`.",
+          "type": "string"
+        },
+        {
+          "const": "change.fixing",
+          "description": "A change back with its writer for what its review found, until the next head.",
           "type": "string"
         },
         {

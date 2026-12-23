@@ -5,7 +5,7 @@
 // per row (`reach`), so the visible window of a row is two binary searches; spans narrower than a pixel at the
 // current zoom merge into one bar per pixel column coloured by the part with the most time in it. A 15k-span
 // order paints a few hundred rects per visible row at most, and only visible rows are painted.
-import { KIND_WORD, agentName, fmtDur, laneName, ordinal, tickLabel, type Names } from "./format";
+import { kindWord, agentName, fmtDur, laneName, ordinal, tickLabel, type Names } from "./format";
 import type { ProfileName } from "../../../shared/contracts";
 import { profileWord } from "../../ui/primitives/profiles";
 import { shortModel } from "../live/format";
@@ -260,7 +260,7 @@ export const buildModel = (
       const ms = s.exclMs === undefined ? e - start : counted.has(i) ? 0 : s.exclMs;
       counted.add(i);
       agentMs += ms;
-      const word = part === "thinking" ? "thinking and writing" : KIND_WORD[s.kind];
+      const word = part === "thinking" ? "thinking and writing" : kindWord(s.kind);
       totals.set(word, (totals.get(word) ?? 0) + ms);
     }
     const summary = [...totals.entries()]
