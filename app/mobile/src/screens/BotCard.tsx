@@ -16,11 +16,12 @@ import { useAnnounceChange } from "../ui/announce";
 import { Being } from "../ui/Being";
 import { Button } from "../ui/Button";
 import { GithubMark } from "../ui/GithubMark";
+import { Exact } from "../ui/Exact";
 import { haptics } from "../ui/haptics";
 import { Icon } from "../ui/Icon";
 import { PRESSED_OPACITY } from "../ui/motion";
 import { useFontScale, usePaneWidth } from "../ui/pane";
-import { Exact, Field } from "./ApprovalCard";
+import { Field } from "./ApprovalCard";
 import { machineName } from "./manage/model";
 import { sheetOptions } from "./manage/parts";
 

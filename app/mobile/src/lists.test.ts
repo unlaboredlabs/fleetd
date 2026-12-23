@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { previewOf } from "./chatView";
 import { proposal, type ChatMessage, type CommandApprovalItem, type HubEvent, type HumanRequest, type ProjectSummary, type ToolPreview } from "./desktop";
-import { answerProblem, approvals, approvalView, botCard, botItemNow, chatList } from "./lists";
+import { answerProblem, approvals, approvalView, botCard, botItemNow, chatList, moreWords } from "./lists";
 import { noPrefs } from "./prefs";
 import { initial, reduce } from "./store";
 import { exactRuns } from "./exact";
@@ -97,6 +97,57 @@ describe("a lead's proposal for a new bot", () => {
 
   it("shows a card it can't read as any change, with everything it sends", () => {
     const view = approvalView(card({ title: "Pricing page" }), "storefront");
+    expect(view.fields.map((f) => f.label)).toEqual(["Input", "Asked"]);
+  });
+});
+
+describe("a call through Google", () => {
+  const card = (input: unknown, about?: ToolPreview["about"], tool = "gmail_reply"): HumanRequest => ({
+    ...asked("r1"),
+    text: `mcp__google__${tool}: A call through the Google connection`,
+    permission: {
+      requestId: "p1",
+      threadId: "t1",
+      toolName: `mcp__google__${tool}`,
+      summary: "A call through the Google connection",
+      preview: { title: `Use ${tool} on google`, input: JSON.stringify(input, null, 2), server: "google", tool, action: "send", provider: "composio", ...(about === undefined ? {} : { about }) },
+    },
+  });
+  const reply = { thread_id: "19aa", to: ["ana@example.com"], body: "Yes <b>\nSam" };
+
+  it("says who gets it and what it says on the card's face, with the exact input behind it", () => {
+    const r = card(reply, { title: "Lunch", from: "Ana <ana@example.com>" });
+    const view = approvalView(r, "storefront");
+    expect(view.title).toBe("storefront wants to send a reply");
+    expect(view.ask?.fields).toEqual([
+      { label: "To", values: ["ana@example.com"] },
+      { label: "Replies to", values: ["Lunch"], from: "Ana <ana@example.com>" },
+    ]);
+    expect(view.ask?.text?.value).toBe("Yes <b>\nSam");
+    expect(view.fields).toEqual([{ label: "Everything it sends", value: JSON.stringify(reply, null, 2), mono: true, more: true, lines: true }]);
+    expect(moreWords(r, false)).toBe("Everything it sends");
+    expect(view.hidden).toBe(false);
+  });
+
+  it("warns of a hidden character in anything it shows", () => {
+    expect(approvalView(card(reply, { title: "Lunch\u202e" }), "storefront").hidden).toBe(true);
+    expect(approvalView(card(reply, { title: "Lunch", from: "An\u200ba" }), "storefront").hidden).toBe(true);
+    // A changed event's place and guests as they are now, which its title alone leaves.
+    const change = { event_id: "e1", title: "Lunch" };
+    expect(approvalView(card(change, { title: "Lunch", location: "Room 2", guests: ["ana@example.com"] }, "calendar_update_event"), "storefront").hidden).toBe(false);
+    expect(approvalView(card(change, { title: "Lunch", location: "Room\u200b 2" }, "calendar_update_event"), "storefront").hidden).toBe(true);
+    expect(approvalView(card({ ...change, guests: ["bo@example.com"] }, { title: "Lunch", guests: ["ana\u200b@example.com"] }, "calendar_update_event"), "storefront").hidden).toBe(true);
+    // JSON writes a carriage return as \\r: the input alone wouldn't warn of it.
+    expect(approvalView(card({ ...reply, body: "Yes\rNo" }), "storefront").hidden).toBe(true);
+  });
+
+  it("shows one it can't read as any connection's", () => {
+    const other = card(reply);
+    delete other.permission?.preview?.provider;
+    expect(approvalView(other, "storefront").ask).toBeUndefined();
+    const r = card({ ...reply, forward: true });
+    const view = approvalView(r, "storefront");
+    expect([view.ask, view.wants, moreWords(r, false)]).toEqual([undefined, "wants to use gmail_reply on google", "Details"]);
     expect(view.fields.map((f) => f.label)).toEqual(["Input", "Asked"]);
   });
 });

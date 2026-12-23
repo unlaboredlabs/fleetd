@@ -22,6 +22,11 @@ export const allowlist: readonly Allowance[] = [
     why: "A raw version carries its build commit (\"0.0.0-edge.202610261056+1b563d7\"), and is there to copy.",
   },
   {
+    check: "raw-text",
+    selector: "[data-sent]",
+    why: "An approval shows what goes out exactly as it is sent: a plain mail's \"- \" stays one, and an address may hold dots.",
+  },
+  {
     check: "overflow",
     selector: "[data-text='code']",
     why: "Code scrolls sideways rather than wrapping.",

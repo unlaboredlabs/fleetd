@@ -2,7 +2,7 @@
 // through the workspace's own key (composio.ts), so no machine and no agent ever holds a key or a token. A person signs
 // in on Google's page and comes back to `/oauth/google`; agents call its fixed tools through `google_tool` (calls.ts).
 import { randomBytes } from "node:crypto";
-import type { GoogleState, McpOauth, McpServer, McpTestResult, ProjectRef } from "../../shared/contracts.ts";
+import type { GoogleState, McpOauth, McpServer, McpTestResult, ProjectRef, ToolAbout } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Caller } from "../api/registry.ts";
@@ -12,7 +12,7 @@ import { forBot, MCP_SERVERS_MAX, mcpServers } from "../mcp_servers/index.ts";
 import { mayConnect } from "../mcp_servers/rules.ts";
 import { isoMs } from "../store/time.ts";
 import { type Composio, ComposioError, composio, composioUser, GOOGLE_APPS } from "./composio.ts";
-import { changeGoogle, type GooglePending, type GoogleRecord, googleRecord, sealedKey } from "./store.ts";
+import { changeGoogle, type GoogleKept, type GooglePending, type GoogleRecord, googleRecord, sealedKey } from "./store.ts";
 import { CANT_ADD, cantAdd, GOOGLE_TOOLS, nextGoogleName, UPDATE_APP } from "./tools.ts";
 
 /** One Google change at a time, whichever account's: what a sign-in turns out to be is settled against them all. */
@@ -420,6 +420,26 @@ export const ENDED = "Google's sign-in has ended.";
 /** What one agent's call came to: text for it to read. */
 export type Ran = { text: string; isError?: true };
 
+const keepSession = (hub: Hub, name: string, account: GoogleKept, session: string): void => {
+  if (session === account.session) return;
+  changeGoogle(hub, (r) => {
+    const its = r.rows[name]?.account;
+    if (its?.accountId === account.accountId) its.session = session;
+  });
+};
+
+/** What a call as the server `name`'s account names by an id alone, for its approval card. Throws what the service
+ * does: the call itself, once approved, says what is wrong with the sign-in or the key. */
+export async function aboutGoogle(hub: Hub, name: string, tool: string, args: unknown): Promise<ToolAbout | undefined> {
+  const account = accountOf(hub, name);
+  const c = client(hub);
+  if (account === undefined || c === undefined) return undefined;
+  const { googleId: _, ...at } = account;
+  const { about, session } = await c.about({ ...at, tool, arguments: args });
+  if (session !== undefined) keepSession(hub, name, account, session);
+  return about;
+}
+
 /** Runs one of the fixed tools as the server `name`'s account, for a call the hub has let through (calls.ts). */
 export async function runGoogle(hub: Hub, name: string, tool: string, args: unknown): Promise<Ran> {
   const account = accountOf(hub, name);
@@ -430,12 +450,7 @@ export async function runGoogle(hub: Hub, name: string, tool: string, args: unkn
   try {
     const { googleId: _, ...at } = account;
     const { text, session } = await c.execute({ ...at, tool, arguments: args });
-    if (session !== account.session) {
-      changeGoogle(hub, (r) => {
-        const its = r.rows[name]?.account;
-        if (its?.accountId === account.accountId) its.session = session;
-      });
-    }
+    keepSession(hub, name, account, session);
     return { text };
   } catch (e) {
     if (!(e instanceof ComposioError)) throw e;

@@ -68,7 +68,7 @@ export function About({ navigation }: SettingsProps<"About">) {
       {
         key: "packages",
         header: "Open Source Licences",
-        footer: "fleetd itself is under the MIT licence.",
+        footer: "fleetd itself is under the MIT licence. Gmail, Google Calendar and Google Drive are trademarks of Google LLC.",
         grouped: notices.packages.length > 1,
         data: notices.packages.map((p) => ({ key: p.name, kind: "pkg", name: p.name, detail: `${p.version}, ${p.license || "Licence not stated"}` })),
       },

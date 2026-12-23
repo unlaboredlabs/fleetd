@@ -2,7 +2,7 @@
 // runs one of the fixed Google tools. The bot is the session's (never named by the agent), and every call looks the
 // connection up again, so one disconnected, turned off or taken from the bot stops at once. What sends, shares or
 // deletes runs only in YOLO mode, or once for an approval of exactly that call.
-import type { ProjectRef } from "../../shared/contracts.ts";
+import type { ProjectRef, ToolAbout } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Registry } from "../api/registry.ts";
@@ -16,7 +16,7 @@ import { forBot, mcpServers } from "../mcp_servers/index.ts";
 import { administrator } from "../people/tools.ts";
 import { TaskRecords } from "../tasks/records.ts";
 import { openSealed } from "../../shared/sealed_box.ts";
-import { accountOf, ASK_SIGN_IN, ASK_TICK, connect, ENDED, type Ran, runGoogle, setKey } from "./index.ts";
+import { aboutGoogle, accountOf, ASK_SIGN_IN, ASK_TICK, connect, ENDED, type Ran, runGoogle, setKey } from "./index.ts";
 import { googleAction, googleAsks, googleCall, grantKey } from "./tools.ts";
 
 export function register(tools: Registry): void {
@@ -52,6 +52,14 @@ const GRANT_MS = 10 * 60_000;
 /** `accountId`: the connection it was approved for. Any other, even one of the same Google account, asks again. */
 type Grant = { threadId: string; key: string; accountId: string; at: number };
 const grants = (hub: Hub) => hub.area<Grant[]>("google_grants", () => []);
+
+/** What the card of an asking call says of a thing it names by an id alone, asked of Google, as the account its server is
+ * signed in to, for the person to read. */
+export async function aboutCall(hub: Hub, project: ProjectRef, toolName: string, input: unknown): Promise<ToolAbout | undefined> {
+  const server = provided(toolName, mcpServers(hub).serversFor(project));
+  if (!server?.enabled || server.oauth?.status !== "connected") return undefined;
+  return aboutGoogle(hub, server.name, toolName.slice(`mcp__${server.name}__`.length), input);
+}
 
 /** The approval step let `threadId` of `project` run `toolName` with `input`: a Google call that asks may run once, as
  * the account its server is signed in to. One asked for at `askedAt`, before that account had signed in, was for the

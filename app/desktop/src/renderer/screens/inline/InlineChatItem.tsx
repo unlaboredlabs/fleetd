@@ -15,7 +15,10 @@ import { patchLocal, useLocal, type Failed } from "./local";
 import { prose } from "./prose";
 import { Media } from "../chat/blocks/Media";
 import { actionPlace, actionWarning, actionWords, answerWords, blockedWords, confirmStep, confirmWords } from "./toolPreview";
+import { googleAsk } from "../../../shared/googleAsk";
 import { proposal } from "../../../shared/proposal";
+import { GoogleAskDetail, GoogleAskHead } from "./GoogleAskDetail";
+import g from "./GoogleAsk.module.css";
 import {
   approvalOffline,
   approvalOutcome,
@@ -138,8 +141,8 @@ export const OpenedFromLabel = createContext(false);
 /** Every request the hub holds, newest first; one read shared by all the items, refetched on request.* events. */
 const REQUESTS = { limit: 100 } as const;
 
-/** `asker`: the project's name, for an integration's card ("Ada wants to send an email"). */
-export function InlineChatItem({ item: posted, asker }: { item: ChatItem; asker?: string | undefined }) {
+/** `asker`: the project's name, for an integration's card ("Ada wants to send an email"); `face`: its picture beside that line. */
+export function InlineChatItem({ item: posted, asker, face }: { item: ChatItem; asker?: string | undefined; face?: ReactNode }) {
   const requests = useToolQuery("requests_list", REQUESTS);
   const listed = requests.data?.requests.find((r) => r.requestId === posted.requestId);
   const item = withRequest(posted, listed);
@@ -155,7 +158,7 @@ export function InlineChatItem({ item: posted, asker }: { item: ChatItem; asker?
         <BotItem item={item} made={made} read={listed === undefined ? undefined : read} />
       </Suspense>
     );
-  return item.kind === "secret_request" ? <SecretItem item={item} read={listed === undefined ? undefined : read} asker={asker} /> : <ApprovalItem item={item} read={listed === undefined ? undefined : read} asker={asker} />;
+  return item.kind === "secret_request" ? <SecretItem item={item} read={listed === undefined ? undefined : read} asker={asker} /> : <ApprovalItem item={item} read={listed === undefined ? undefined : read} asker={asker} face={face} />;
 }
 
 /** An open item while there is no fresh connection: what is shown may be stale, and nothing can be answered. */
@@ -221,9 +224,11 @@ function Shell({
   open,
   onToggle,
   onKeyDown,
+  className,
   children,
 }: {
   ref: RefObject<HTMLElement | null>;
+  className?: string | undefined;
   label: string;
   requestId: string;
   outcome: Outcome | undefined;
@@ -240,21 +245,21 @@ function Shell({
   if (outcome === undefined) {
     return (
       // Focusable from script (a jump to what the lead waits on), not a tab stop of its own: Tab reaches its controls.
-      <section ref={ref} tabIndex={-1} className={s.item} data-request={requestId} aria-label={label} onKeyDown={onKeyDown}>
+      <section ref={ref} tabIndex={-1} className={className ?? s.item} data-request={requestId} aria-label={label} onKeyDown={onKeyDown}>
         {children}
       </section>
     );
   }
   if (opened)
     return (
-      <section ref={ref} className={cx(s.item, v.sysCard)} data-request={requestId} aria-label={`${label}: ${about}${site === undefined ? "" : ` (${site})`}`}>
+      <section ref={ref} className={cx(className ?? s.item, v.sysCard)} data-request={requestId} aria-label={`${label}: ${about}${site === undefined ? "" : ` (${site})`}`}>
         {children}
       </section>
     );
   return (
     <section ref={ref} className={cx(s.answered, v.sys, open && v.sysOpen)} data-request={requestId} data-system-line="" aria-label={`${label}: ${about}${site === undefined ? "" : ` (${site})`}`}>
       <Folded outcome={outcome} open={open} onToggle={onToggle} focus={refocus} onFocused={onFocused} />
-      {open ? <div className={cx(s.item, v.sysCard)}>{children}</div> : null}
+      {open ? <div className={cx(className ?? s.item, v.sysCard)}>{children}</div> : null}
     </section>
   );
 }
@@ -466,9 +471,27 @@ function SignInItem({ item, input, signIn, read }: { item: SecretRequestItem; in
 /** A reason as one sentence: its own final stop, or one added. */
 const sentence = (text: string): string => (/[.!?]$/u.test(text.trim()) ? text.trim() : `${text.trim()}.`);
 
-/** A keydown from a control inside the card does what that control does: Enter on Deny denies. */
+/**
+ * A keydown from a control inside the card does what that control does: Enter on Deny denies, on a disclosure it opens
+ * it, and on a text that scrolls it does nothing.
+ */
 export const fromControl = (e: KeyboardEvent<HTMLElement>): boolean =>
-  e.target !== e.currentTarget && (e.target as HTMLElement).closest("button, input, textarea, select, a, [role=button]") !== null;
+  e.target !== e.currentTarget && (e.target as HTMLElement).closest("button, input, textarea, select, a, summary, pre, [role=button]") !== null;
+
+/** The call as it goes out, whole: under the card’s own words, for who wants to check them. Opening it answers nothing. */
+function Everything({ preview }: { preview: ToolPreview }) {
+  return (
+    <details className={g.everything}>
+      <summary>
+        Everything it sends
+        <ChevronRight aria-hidden />
+      </summary>
+      <Code code={preview.input} bare>
+        {marks(preview.input, true)}
+      </Code>
+    </details>
+  );
+}
 
 /** An integration's ask, exactly as it would run: everything the tool gets, behind one disclosure. */
 function PreviewDetail({ preview }: { preview: ToolPreview }) {
@@ -520,7 +543,7 @@ function CommandDetail({ argv, always = false }: { argv: readonly string[]; alwa
   );
 }
 
-function ApprovalItem({ item, read, asker }: { item: CommandApprovalItem; read: number | undefined; asker: string | undefined }) {
+function ApprovalItem({ item, read, asker, face }: { item: CommandApprovalItem; read: number | undefined; asker: string | undefined; face?: ReactNode }) {
   const live = useLive();
   const machines = useMachines();
   const { call } = useDataLayer();
@@ -534,13 +557,15 @@ function ApprovalItem({ item, read, asker }: { item: CommandApprovalItem; read: 
   const { permission } = item;
   const gated = target ?? item.gated;
   const preview = permission?.preview;
+  // A call through Google shows what goes out and to whom; it runs on no machine of theirs.
+  const ask = useMemo(() => (preview === undefined ? undefined : googleAsk(preview)), [preview]);
   // The approval checker judged it first: why it asks, or why it refused it (the person may approve it anyway).
   const checker = permission?.checker;
   const blocked = checker?.verdict === "block";
   const warning = blocked ? { text: "Blocked by the safety check", tone: "danger" as const } : preview === undefined ? undefined : actionWarning(preview.action);
   // A first visit to a site: approving it allows the site from then on.
   const site = gated === undefined && preview === undefined ? permission?.site : undefined;
-  const words = blocked ? blockedWords : site !== undefined ? siteWords : preview === undefined ? undefined : answerWords(preview.action);
+  const words = blocked ? blockedWords : site !== undefined ? siteWords : ask ?? (preview === undefined ? undefined : answerWords(preview.action));
   const confirm = useRef<HTMLDivElement>(null);
   const approveButton = useRef<HTMLButtonElement>(null);
   const canAnswer = live && !busy && shown.state === "open";
@@ -600,65 +625,71 @@ function ApprovalItem({ item, read, asker }: { item: CommandApprovalItem; read: 
   const destructive = blocked || gated?.class === "irreversible" || preview?.action === "delete" || preview?.action === "spend";
   const who = asker ?? "The lead";
   return (
-    <Shell ref={section} label="Command to approve" requestId={item.requestId} outcome={outcome} about={approvalTitle(item)} refocus={refocus} onFocused={focused} open={local.open} onToggle={() => patchLocal(key, { open: !local.open })} onKeyDown={onKeyDown}>
-      <div className={s.head}>
-        <Text size="xs" tone="quiet" strong>
-          {preview !== undefined ? `${actionWords(preview.action)} · ${actionPlace(preview)}` : site !== undefined ? "First visit" : gated === undefined ? "Permission" : "Command"}
-        </Text>
-        {warning === undefined ? null : (
-          <Text size="xs" tone={warning.tone} strong>
-            {warning.text}
+    <Shell ref={section} label="Command to approve" requestId={item.requestId} outcome={outcome} about={approvalTitle(item)} refocus={refocus} onFocused={focused} open={local.open} onToggle={() => patchLocal(key, { open: !local.open })} onKeyDown={onKeyDown} className={ask === undefined ? undefined : g.card}>
+      {ask !== undefined ? (
+        <GoogleAskHead ask={ask} who={who} face={face} answered={outcome !== undefined} />
+      ) : (
+        <>
+          <div className={s.head}>
+            <Text size="xs" tone="quiet" strong>
+              {preview !== undefined ? `${actionWords(preview.action)} · ${actionPlace(preview)}` : site !== undefined ? "First visit" : gated === undefined ? "Permission" : "Command"}
+            </Text>
+            {warning === undefined ? null : (
+              <Text size="xs" tone={warning.tone} strong>
+                {warning.text}
+              </Text>
+            )}
+            {gated === undefined ? null : (
+              <Text size="xs" tone={gated.class === "credential" ? "warning" : "danger"} strong>
+                {classWords(gated.class)}
+              </Text>
+            )}
+          </div>
+          <Text as="p" strong className={cx(s.title)}>
+            {gated !== undefined
+                ? prose(gated.reason)
+                : preview?.action === "confirm"
+                  ? (
+                      <>
+                        {marks(`${who} wants to click “${confirmStep(preview).button}” on `)}
+                        <InlineCode>
+                          <Exact text={confirmStep(preview).site} ltr />
+                        </InlineCode>
+                      </>
+                    )
+                : preview !== undefined
+                  ? (
+                      <>
+                        {marks(`${who} wants to use `)}
+                        <InlineCode>
+                          <Exact text={preview.tool} ltr />
+                        </InlineCode>
+                        {preview.account === undefined ? " on " : " as "}
+                        <InlineCode>
+                          <Exact text={preview.account ?? preview.server} ltr />
+                        </InlineCode>
+                      </>
+                    )
+                  : site !== undefined
+                    ? (
+                        <>
+                          {marks(`${who} wants to open `)}
+                          <InlineCode>
+                            <Exact text={site} ltr />
+                          </InlineCode>
+                        </>
+                      )
+                  : permission !== undefined
+                    ? (
+                        <>
+                          {marks(`${who} wants to use `)}
+                          <Exact text={permission.toolName} ltr />
+                        </>
+                      )
+                  : `${who} needs your OK`}
           </Text>
-        )}
-        {gated === undefined ? null : (
-          <Text size="xs" tone={gated.class === "credential" ? "warning" : "danger"} strong>
-            {classWords(gated.class)}
-          </Text>
-        )}
-      </div>
-      <Text as="p" strong className={cx(s.title)}>
-        {gated !== undefined
-            ? prose(gated.reason)
-            : preview?.action === "confirm"
-              ? (
-                  <>
-                    {marks(`${who} wants to click “${confirmStep(preview).button}” on `)}
-                    <InlineCode>
-                      <Exact text={confirmStep(preview).site} ltr />
-                    </InlineCode>
-                  </>
-                )
-            : preview !== undefined
-              ? (
-                  <>
-                    {marks(`${who} wants to use `)}
-                    <InlineCode>
-                      <Exact text={preview.tool} ltr />
-                    </InlineCode>
-                    {preview.account === undefined ? " on " : " as "}
-                    <InlineCode>
-                      <Exact text={preview.account ?? preview.server} ltr />
-                    </InlineCode>
-                  </>
-                )
-              : site !== undefined
-                ? (
-                    <>
-                      {marks(`${who} wants to open `)}
-                      <InlineCode>
-                        <Exact text={site} ltr />
-                      </InlineCode>
-                    </>
-                  )
-              : permission !== undefined
-                ? (
-                    <>
-                      {marks(`${who} wants to use `)}
-                      <Exact text={permission.toolName} ltr />
-                    </>
-                  )
-              : `${who} needs your OK`}
-      </Text>
+        </>
+      )}
       <HiddenWarning
         fields={[
           target?.machineName,
@@ -666,9 +697,12 @@ function ApprovalItem({ item, read, asker }: { item: CommandApprovalItem; read: 
           ...(item.gated?.secretEnv ?? []).flatMap((e) => [e.name, e.secretKey]),
           permission?.toolName,
           preview?.title,
+          ...(ask?.fields ?? []).flatMap((f) => [...f.values, f.from]),
+          ...(ask?.was?.guests ?? []),
+          ask?.was?.place,
           preview?.account,
         ]}
-        lines={[...(gated?.argv ?? []), gated?.reason, permission?.summary, preview?.input]}
+        lines={[...(gated?.argv ?? []), gated?.reason, permission?.summary, preview?.input, ask?.text?.value]}
       />
       {checker === undefined ? null : (
         <Text as="p" size="sm" tone={blocked ? "danger" : "quiet"} className={cx(s.line)} data-checker={checker.verdict}>
@@ -676,35 +710,38 @@ function ApprovalItem({ item, read, asker }: { item: CommandApprovalItem; read: 
         </Text>
       )}
       {permission?.screenshot === undefined ? null : <Media media={{ attachmentId: permission.screenshot, caption: "What the page shows" }} clip={false} />}
-      <div className={s.detail}>
-        {preview !== undefined ? <PreviewDetail preview={preview} /> : null}
-        {gated === undefined && permission !== undefined && preview === undefined ? (
-          <Code code={permission.summary} bare>
-            {marks(permission.summary, true)}
-          </Code>
-        ) : null}
-        <Text size="xs" tone="quiet">
-          on <Exact text={machine} ltr />
-          {gated?.cwd === undefined ? null : (
-            <>
-              {" "}
-              in{" "}
-              <InlineCode>
-                <Exact text={gated.cwd} ltr />
-              </InlineCode>
-            </>
-          )}
-          {gated === undefined ? null : ` · stops after ${String(Math.ceil(gated.timeoutSec / 60))} min`}
-        </Text>
-        {gated === undefined
-          ? null
-          : secretEnvLines(gated).map((line) => (
-              <Text key={line} size="xs" tone="quiet">
-                {prose(line)}
-              </Text>
-            ))}
-        {gated === undefined ? null : <CommandDetail key={item.requestId} argv={gated.argv} always={target !== undefined} />}
-      </div>
+      {ask === undefined ? null : <GoogleAskDetail key={item.requestId} ask={ask} />}
+      {ask !== undefined ? null : (
+        <div className={s.detail}>
+          {preview !== undefined ? <PreviewDetail preview={preview} /> : null}
+          {gated === undefined && permission !== undefined && preview === undefined ? (
+            <Code code={permission.summary} bare>
+              {marks(permission.summary, true)}
+            </Code>
+          ) : null}
+          <Text size="xs" tone="quiet">
+            on <Exact text={machine} ltr />
+            {gated?.cwd === undefined ? null : (
+              <>
+                {" "}
+                in{" "}
+                <InlineCode>
+                  <Exact text={gated.cwd} ltr />
+                </InlineCode>
+              </>
+            )}
+            {gated === undefined ? null : ` · stops after ${String(Math.ceil(gated.timeoutSec / 60))} min`}
+          </Text>
+          {gated === undefined
+            ? null
+            : secretEnvLines(gated).map((line) => (
+                <Text key={line} size="xs" tone="quiet">
+                  {prose(line)}
+                </Text>
+              ))}
+          {gated === undefined ? null : <CommandDetail key={item.requestId} argv={gated.argv} always={target !== undefined} />}
+        </div>
+      )}
       {/* Why it is open again (approved while the node was offline) or why it failed. */}
       {item.note === undefined || item.note.trim() === "" ? null : (
         <p className={s.outcome}>
@@ -716,7 +753,13 @@ function ApprovalItem({ item, read, asker }: { item: CommandApprovalItem; read: 
       {item.outputTail === undefined || item.outputTail.trim() === "" ? null : <Code code={item.outputTail} bare />}
       {offline === undefined ? null : <OfflineLine text={offline} />}
       <FailureLine failed={failed} disabled={!canAnswer} focus={refocus} onFocused={focused} onRetry={() => failed !== null && (failed.action === "approve" || failed.action === "deny") && answer(failed.action)} />
-      {shown.state !== "open" ? null : confirming ? (
+      {shown.state !== "open" ? (
+        ask === undefined || preview === undefined ? null : (
+          <div className={g.foot}>
+            <Everything preview={preview} />
+          </div>
+        )
+      ) : confirming ? (
         <div ref={confirm} tabIndex={-1} role="group" aria-labelledby={`${item.requestId}-confirm`} className={s.confirm}>
           <Text as="p" id={`${item.requestId}-confirm`} size="sm" tone="danger" strong className={cx(s.line)}>
             {target !== undefined ? (
@@ -734,6 +777,18 @@ function ApprovalItem({ item, read, asker }: { item: CommandApprovalItem; read: 
               Enter runs · Esc cancels
             </Text>
           </div>
+        </div>
+      ) : ask !== undefined ? (
+        <div className={g.foot}>
+          <div className={g.answers}>
+            <Button ref={approveButton} variant={destructive ? "danger" : "primary"} disabled={!canAnswer} onClick={approve}>
+              {words?.yes}
+            </Button>
+            <Button variant="quiet" disabled={!canAnswer} onClick={() => answer("deny")}>
+              {words?.no}
+            </Button>
+          </div>
+          {preview === undefined ? null : <Everything preview={preview} />}
         </div>
       ) : (
         <div className={s.actions}>

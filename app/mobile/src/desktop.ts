@@ -220,6 +220,7 @@ export { cardLabel, cardOptions, NO_CARD, PAYMENTS_HELP, purchaseLine, purchaseS
 export { addPage as addApprovedPage, FIRST_PAGE as APPROVED_FIRST_PAGE, fold as foldApproved, hasMore as moreApproved, PAGE as APPROVED_PAGE, SHOWN as APPROVED_SHOWN, showAllWord, timesWord, type LogRow as ApprovedRow, type Pages as ApprovedPages } from "../../desktop/src/renderer/screens/settings/approvedLog";
 export { diffLines, type DiffLine, type Piece as DiffPiece } from "../../desktop/src/renderer/screens/settings/diff";
 export { versionLabel, type UpdatesState } from "../../desktop/src/shared/updates";
+export { askSheet, firstOf, googleAsk, person, textStart, type AskLine, type AskPiece, type AskSheet, type GoogleAsk } from "../../desktop/src/shared/googleAsk";
 export { HIDDEN_WARNING, hasHidden, marked, pieces, shellWord } from "../../desktop/src/shared/hidden";
 export { botCardWords, botDetails, botLine, botStage, botStageWords, clonePercent, proposal, type BotStage, type Proposal } from "../../desktop/src/shared/proposal";
 export { clockAt, updateStatus, type Row as UpdateRow, type Status } from "../../desktop/src/renderer/screens/updates/model";
