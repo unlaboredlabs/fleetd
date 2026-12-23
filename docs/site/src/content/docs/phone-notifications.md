@@ -40,7 +40,7 @@ a sign-in, a memory to check). A chat counts once, whatever is in it.
 
 - A question you read but haven't answered doesn't count. The chat list still marks it as waiting for you.
 - Reading a chat on one device reads it on all of them. An iPhone's number follows a few seconds later. An Android
-  phone's can take longer while it sleeps, and some home screens show only a dot.
+  phone's can take longer while it sleeps, and some Android launchers show only a dot.
 - Muted, hidden and archived chats count only while a card is open.
 - A chat you mark unread on the phone counts on that phone only.
 

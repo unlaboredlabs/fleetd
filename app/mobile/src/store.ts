@@ -825,7 +825,7 @@ const applyEvent = (s: State, event: HubEvent, replayed: boolean, nowMs: number)
 
 /**
  * What an event asks the session to read again: the open requests, the orders board when its agents moved, a whole snapshot when the projects changed (a
- * machine removed too) or a bot that isn't in the list of `projects` got a card, the pinned chats, the sections or how far they read when this person changed them on another device, who the person is when the
+ * machine removed too) or a bot that isn't in the list of `projects` got a card or a whole message, the pinned chats, the sections or how far they read when this person changed them on another device, who the person is when the
  * hub's people changed (a new picture), a chat's screens when one of them started, changed hands or ended, a
  * chat's pinned messages when someone pinned or unpinned one (`messagePins`, its chat), or a chat's newest messages
  * when one was too big for its event (`latest`, its chat).
@@ -834,9 +834,10 @@ export const effectsOf = (event: HubEvent, projects?: State["projects"]): { read
   const screen = event.type === "browser.session" ? (event.data as BrowserSessionEventData | undefined)?.projectRef : undefined;
   const pinned = event.type === "chat.message_pins" ? (event.data as ChatMessagePinsEventData | undefined)?.projectRef : undefined;
   const said = event.type === "chat.message" ? (event.data as ChatMessageEventData | undefined) : undefined;
-  // The list has the newest bots and those with a card open: one that wasn't in it joins it.
+  // The list has the newest bots, and those with a card open or a message not seen: one that wasn't in it joins it.
   const waiting = event.type === "chat.waiting" ? (event.data as ProjectChatState | undefined) : undefined;
-  const unlisted = projects !== undefined && waiting?.projectRef !== undefined && (waiting.openItems?.length ?? 0) > 0 && projects[keyOf(waiting.projectRef)] === undefined;
+  const joins = (waiting?.openItems?.length ?? 0) > 0 ? waiting?.projectRef : said !== undefined && said.state !== "streaming" ? said.projectRef : undefined;
+  const unlisted = projects !== undefined && joins !== undefined && projects[keyOf(joins)] === undefined;
   return {
     requests: event.type.startsWith("request."),
     // An agent started, ended or changed its order: who works where (the bots).

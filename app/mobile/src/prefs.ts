@@ -1,5 +1,5 @@
-// What this phone keeps about its chats: which are muted and which were marked unread by hand, as chat apps do per
-// device, which the hub only counts by on this phone's icon (push.ts); how far each was read, which it shares with the
+// What this phone keeps about its chats, each sign-in's apart: which are muted and which were marked unread by hand, as
+// chat apps do per device, which the hub only counts by on this phone's icon (push.ts); how far each was read, which it shares with the
 // person's other devices through the hub (reads.ts); and its copy of the person's pinned chats on each hub,
 // which the hub keeps (pins.ts), and of their sections of chats (sections.ts), with which of those are folded here.
 // Pure, so it is unit-tested; prefsStore.ts keeps it on disk.
@@ -12,7 +12,19 @@ import type { Key } from "./store";
 /** A hub, by the origin the phone connects to (Paired.hub). */
 export type HubOrigin = string;
 
-export interface Prefs {
+/** What one sign-in keeps here of its chats. */
+export interface Own {
+  readonly muted: readonly Key[];
+  /** The newest seq read, by chat. A chat with none yet counts as read up to what it held when first seen. */
+  readonly read: Readonly<Record<Key, number>>;
+  /** `read` may still hold another workspace's chats: an older build kept one list for all, until the hub says which are its own. */
+  readonly mixed: boolean;
+  /** Marked unread by hand: a dot, until the chat is opened. */
+  readonly unread: readonly Key[];
+}
+
+/** The chats in it are those of the sign-in shown (`readOwner`). */
+export interface Prefs extends Own {
   /** Pinned chats by hub, in the person's order: this phone's copy of each hub's (pins.ts). */
   readonly pins: Readonly<Record<HubOrigin, readonly Key[]>>;
   /** Hubs whose pins changed here and haven't been taken by the hub yet: sent on its next live link. */
@@ -29,22 +41,21 @@ export interface Prefs {
   /** The sections folded to their label on this phone, each by its hub and id (foldKey), as the desktop keeps them:
    * every hub has a Bots. A bare id is one folded before folds were kept by hub, and holds for each hub. */
   readonly folded: readonly string[];
-  readonly muted: readonly Key[];
-  /** The newest seq read, by chat. A chat with none yet counts as read up to what it held when first seen. */
-  readonly read: Readonly<Record<Key, number>>;
-  /** Whose marks `read` are: the sign-in shown (reads.ts readOwner). "": from an older build, the next one shown's. */
+  /** Whose `read`, `muted` and `unread` are: the sign-in shown (reads.ts readOwner). "": from an older build, the next one shown's. */
   readonly readOwner: string;
-  /** The marks of the other sign-ins this phone had, by theirs: another person's, or another workspace's. */
-  readonly reads: Readonly<Record<string, Readonly<Record<Key, number>>>>;
-  /** Marked unread by hand: a dot, until the chat is opened. */
-  readonly unread: readonly Key[];
+  /** Those of the other sign-ins this phone had: another person's, or another workspace's. */
+  readonly kept: Readonly<Record<string, Own>>;
+  /** What an older build muted and marked unread, in one list for every workspace, until each one saved here has it (`share`). */
+  readonly old: Pick<Own, "muted" | "unread"> | null;
   /** By hub, the last hub state the folded Duo's capsule said (chatsBar.ts capsuleKey): said once, not at each fold or launch. */
   readonly told: Readonly<Record<HubOrigin, string>>;
   /** The runtime version of the newer build the chats list said waits (appBuild.ts), once tapped: not said again for it. */
   readonly newBuild: string;
 }
 
-export const noPrefs: Prefs = { pins: {}, pinsPending: [], legacyPinned: [], sections: {}, sectionsPending: [], folded: [], muted: [], read: {}, readOwner: "", reads: {}, unread: [], told: {}, newBuild: "" };
+export const noPrefs: Prefs = { pins: {}, pinsPending: [], legacyPinned: [], sections: {}, sectionsPending: [], folded: [], muted: [], read: {}, mixed: false, readOwner: "", kept: {}, old: null, unread: [], told: {}, newBuild: "" };
+
+const NOTHING_OWN: Own = { muted: [], read: {}, mixed: false, unread: [] };
 
 /** A folded section's key in `folded`: its hub's, then its id. A hub is an origin, with no "#" in it. */
 export const foldKey = (hub: HubOrigin, id: string): string => `${hub}#${id}`;
@@ -89,6 +100,7 @@ export const ownReadStore = (get: () => Prefs, dispatch: (a: PrefsAction) => voi
     read: () => (shown() ? get().read : {}),
     forward: (marks) => void (shown() && dispatch({ t: "reads", marks })),
     begin: (lastSeqs) => void (shown() && dispatch({ t: "seen", lastSeqs })),
+    only: (keys) => void (shown() && dispatch({ t: "only", keys })),
     onChange: (listener) => onPrefs((now, was) => void (now.read !== was.read && now.readOwner === owner && listener())),
   };
 };
@@ -117,8 +129,12 @@ export type PrefsAction =
   /** Read up to `seq`: the chat was open with it on screen. */
   | { readonly t: "read"; readonly key: Key; readonly seq: number }
   | { readonly t: "unread"; readonly key: Key }
-  /** The sign-in shown is `owner`'s from here on: its own marks come back, and the last one's are put away. */
+  /** The sign-in shown is `owner`'s from here on: its own marks, mutes and unread marks come back, and the last one's are put away. */
   | { readonly t: "readAs"; readonly owner: string }
+  /** The sign-ins saved on this phone: each has what an older build muted and marked unread for all of them. */
+  | { readonly t: "share"; readonly owners: readonly string[] }
+  /** The hub's own chats, as it says: any other's mark goes. */
+  | { readonly t: "only"; readonly keys: readonly Key[] }
   /** Read on another device up to these, or written there: a chat marked unread by hand here stays so. */
   | { readonly t: "reads"; readonly marks: Readonly<Record<Key, number>> }
   /** Chats seen for the first time count as read up to what they hold. */
@@ -163,9 +179,22 @@ export const reducePrefs = (p: Prefs, a: PrefsAction): Prefs => {
       return { ...p, unread: toggle(p.unread, a.key, true) };
     case "readAs": {
       if (p.readOwner === a.owner) return p;
-      if (p.readOwner === "") return { ...p, readOwner: a.owner };
-      const { [a.owner]: own = {}, ...others } = p.reads;
-      return { ...p, readOwner: a.owner, read: own, reads: Object.keys(p.read).length === 0 ? others : { ...others, [p.readOwner]: p.read } };
+      const { [a.owner]: own = NOTHING_OWN, ...others } = p.kept;
+      if (p.readOwner === "") return { ...p, readOwner: a.owner, kept: others };
+      const { muted, read, mixed, unread } = p;
+      const empty = muted.length === 0 && unread.length === 0 && Object.keys(read).length === 0;
+      return { ...p, ...own, readOwner: a.owner, kept: empty ? others : { ...others, [p.readOwner]: { muted, read, mixed, unread } } };
+    }
+    case "share": {
+      const { old } = p;
+      if (old === null) return p;
+      const others = a.owners.filter((o) => o !== p.readOwner && p.kept[o] === undefined);
+      return { ...p, old: null, kept: { ...p.kept, ...Object.fromEntries(others.map((o) => [o, { ...NOTHING_OWN, ...old }])) } };
+    }
+    case "only": {
+      const theirs = new Set(a.keys);
+      const read = Object.entries(p.read).filter(([k]) => theirs.has(k));
+      return !p.mixed && read.length === Object.keys(p.read).length ? p : { ...p, read: Object.fromEntries(read), mixed: false };
     }
     case "reads": {
       const newer = Object.entries(a.marks).filter(([k, seq]) => seq > (p.read[k] ?? -1));
@@ -194,7 +223,15 @@ export const parsePrefs = (raw: unknown): Prefs => {
   const o = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
   const keys = (v: unknown): Key[] => (Array.isArray(v) ? v.filter((k): k is string => typeof k === "string") : []);
   const marks = (v: unknown): Record<Key, number> => (typeof v === "object" && v !== null ? Object.fromEntries(Object.entries(v).filter((e): e is [string, number] => typeof e[1] === "number")) : {});
-  const reads = typeof o.reads === "object" && o.reads !== null && !Array.isArray(o.reads) ? Object.entries(o.reads).map(([owner, m]) => [owner, marks(m)] as const) : [];
+  const own = (v: unknown): Own => {
+    const s = typeof v === "object" && v !== null ? (v as Record<string, unknown>) : {};
+    return { muted: keys(s.muted), read: marks(s.read), mixed: s.mixed === true, unread: keys(s.unread) };
+  };
+  const kept = typeof o.kept === "object" && o.kept !== null && !Array.isArray(o.kept) ? Object.entries(o.kept).map(([owner, v]) => [owner, own(v)] as const) : [];
+  // An older build's: whose they are wasn't kept.
+  const older = typeof o.readOwner !== "string";
+  const shown = own(o);
+  const old = older ? shown : typeof o.old === "object" && o.old !== null ? own(o.old) : null;
   const pins = typeof o.pins === "object" && o.pins !== null && !Array.isArray(o.pins) ? Object.entries(o.pins).map(([hub, k]) => [hub, keys(k).slice(0, MAX_PINNED)] as const) : [];
   const section = (v: unknown): Section[] => {
     const s = typeof v === "object" && v !== null ? (v as Record<string, unknown>) : {};
@@ -210,11 +247,11 @@ export const parsePrefs = (raw: unknown): Prefs => {
     sections: Object.fromEntries(sections),
     sectionsPending: keys(o.sectionsPending),
     folded: keys(o.folded),
-    muted: keys(o.muted),
-    read: marks(o.read),
+    ...shown,
+    mixed: older ? Object.keys(shown.read).length > 0 : shown.mixed,
     readOwner: typeof o.readOwner === "string" ? o.readOwner : "",
-    reads: Object.fromEntries(reads),
-    unread: keys(o.unread),
+    kept: Object.fromEntries(kept),
+    old: old === null || (old.muted.length === 0 && old.unread.length === 0) ? null : { muted: old.muted, unread: old.unread },
     told: Object.fromEntries(told),
     newBuild: typeof o.newBuild === "string" ? o.newBuild : "",
   };

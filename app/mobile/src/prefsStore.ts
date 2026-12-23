@@ -72,7 +72,10 @@ export const pinStoreFor = (hub: HubOrigin): PinStore => hubPinStore(ensureLoade
 /** How far each chat was read, for a sign-in's session to keep with the hub's own marks (reads.ts): the prefs' own. */
 export const readStoreFor = (hub: HubOrigin, key: string): ReadStore => ownReadStore(ensureLoaded, dispatchPrefs, onPrefs, readOwner(hub, key));
 
-/** The sign-in shown, as it changes: the marks in the prefs are its own from here on. Null: none, and nobody's. */
+/** The sign-ins saved on this phone, read at launch: each keeps what an older build muted for all of them. */
+export const sharePrefs = (saved: readonly { readonly hub: HubOrigin; readonly key: string }[]): void => dispatchPrefs({ t: "share", owners: saved.map((s) => readOwner(s.hub, s.key)) });
+
+/** The sign-in shown, as it changes: the marks and mutes in the prefs are its own from here on. Null: none, and nobody's. */
 export const readAs = (shown: { readonly hub: HubOrigin; readonly key: string } | null): void =>
   dispatchPrefs({ t: "readAs", owner: shown === null ? "nobody" : readOwner(shown.hub, shown.key) });
 

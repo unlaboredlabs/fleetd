@@ -46,7 +46,7 @@ import { pushDeps, setOpenHub, useTappedRoute } from "./src/notifications";
 import { NotifyAsk } from "./src/screens/NotifyAsk";
 import { WorkspacePickerSheet } from "./src/screens/WorkspacePicker";
 import { DEVICE } from "./src/device";
-import { pinStoreFor, readAs, readStoreFor, sectionStoreFor } from "./src/prefsStore";
+import { pinStoreFor, readAs, readStoreFor, sectionStoreFor, sharePrefs } from "./src/prefsStore";
 import { sameHub } from "./src/devices";
 import { chatAt, type Route } from "./src/push";
 import { Chats, searchBar } from "./src/screens/Chats";
@@ -154,6 +154,7 @@ export default function App() {
       ]);
       const shown: KeptHub | null = shownRaw;
       const list = kept === null ? (shown === null ? [] : [shown]) : withShown(kept, shown);
+      if (kept !== null) sharePrefs(list);
       setAccount(saved);
       setHubs(list);
       if (needPaired) {

@@ -49,12 +49,17 @@ describe("data layer", () => {
     expect(invalidate).toEqual(expect.arrayContaining([{ tool: "ai_models_get" }, { tool: "ai_picks_get" }]));
   });
 
-  it("takes a fresh snapshot when a card opens in a bot that isn't in the list, so what the icon counts can be found", () => {
+  it("takes a fresh snapshot when a card opens or a message comes in whole in a bot that isn't in the list, so what the icon counts can be found", () => {
     const waiting = (projectId: string, openItems: object[]) =>
       effectsOf({ seq: 3, at: AT, type: "chat.waiting", summary: "Waits", machineId: "devbox", projectId, data: { openItems } }, {}, { "devbox/shop": {} }).resync;
     expect(waiting("old", [{ messageId: "m1", kind: "command_approval" }])).toBe(true);
     expect(waiting("old", [])).toBe(false);
     expect(waiting("shop", [{ messageId: "m1", kind: "command_approval" }])).toBe(false);
+    const said = (projectId: string, state: string) =>
+      effectsOf({ seq: 3, at: AT, type: "chat.message", summary: "Said", machineId: "devbox", projectId, data: { state, seq: 8 } }, {}, { "devbox/shop": {} }).resync;
+    expect(said("old", "final")).toBe(true);
+    expect(said("old", "streaming")).toBe(false);
+    expect(said("shop", "final")).toBe(false);
   });
 
   it.each(["time_breakdown", "time_insights"] as const)("shows the first %s timeout and retries only on request", async (tool) => {

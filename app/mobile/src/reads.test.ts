@@ -247,7 +247,7 @@ it("starts the count after anyone's own message only while it isn't known who th
 
 it("the phone registers with its muted and unread chats of that hub, and no other hub's", async () => {
   const hub = fakeHub();
-  const chats = chatsFor({ muted: [key("ada"), "elsewhere/secret"], unread: ["elsewhere/plan", key("shop")] }, (k) => k.startsWith("devbox/"));
+  const chats = chatsFor({ ...noPrefs, muted: [key("ada"), "elsewhere/secret"], unread: ["elsewhere/plan", key("shop")] }, (k) => k.startsWith("devbox/"));
   const push: PushDeps = {
     platform: "ios",
     deviceName: "Ada's iPhone",
@@ -291,12 +291,12 @@ it("read marks stay with the sign-in they were made on: another person on this p
   // Ada again: what was read before is still read.
   prefs.dispatch({ t: "readAs", owner: ada });
   expect(prefs.get().read).toEqual({ [key("shop")]: 9 });
-  expect(prefs.get().reads).toEqual({ [bo]: { [key("shop")]: 4 } });
+  expect(prefs.get().kept).toEqual({ [bo]: { read: { [key("shop")]: 4 }, muted: [], unread: [], mixed: false } });
   first.session.stop();
   second.session.stop();
 });
 
-it("has the list read again when a card opens in a bot it doesn't have, so what the icon counts can be found", async () => {
+it("has the list read again when a card opens or a message comes in whole in a bot it doesn't have, so what the icon counts can be found", async () => {
   const phone = await open([{ id: "ada", lastSeq: 1 }], phonePrefs(), { ada: 1 });
   const asks = () => phone.hub.links.flatMap((l) => l.sent).filter((m) => m.t === "snapshot").length;
   const waits = (b: Bot) => phone.hub.link.frame({ t: "event", seq: ++events, at: AT, type: "chat.waiting", data: chat(b) });
@@ -306,4 +306,45 @@ it("has the list read again when a card opens in a bot it doesn't have, so what 
   expect(asks()).toBe(before);
   waits({ id: "old", lastSeq: 8, card: "mine" });
   expect(asks()).toBe(before + 1);
+  phone.hub.link.frame(says(message("ada", 3)));
+  phone.hub.link.frame(says(message("old", 9, { state: "streaming" })));
+  expect(asks()).toBe(before + 1);
+  phone.hub.link.frame(says(message("old", 9)));
+  expect(asks()).toBe(before + 2);
+});
+
+it("what one person muted or marked unread isn't the next one's on the same phone, and is theirs again when they are back", async () => {
+  const [ada, bo] = [readOwner("http://devbox:4790", "key_ada"), readOwner("http://devbox:4790", "key_bo")];
+  const prefs = phonePrefs();
+  prefs.dispatch({ t: "readAs", owner: ada });
+  prefs.dispatch({ t: "unread", key: key("shop") });
+  prefs.dispatch({ t: "mute", key: key("site"), on: true });
+  prefs.dispatch({ t: "readAs", owner: "nobody" });
+  prefs.dispatch({ t: "readAs", owner: bo });
+  // Bo read everything in shop, and has a new reply in site.
+  const phone = await open([{ id: "shop", lastSeq: 1 }, { id: "site", lastSeq: 1 }], prefs, { shop: 1, site: 0 }, prefs.storeFor(bo));
+  expect(phone.number()).toBe(1);
+  expect(phone.rows().map((r) => [r.key, r.unread, r.markedUnread, r.muted])).toEqual(expect.arrayContaining([[key("shop"), 0, false, false], [key("site"), 1, false, false]]));
+  prefs.dispatch({ t: "readAs", owner: ada });
+  expect(prefs.get()).toMatchObject({ unread: [key("shop")], muted: [key("site")] });
+  expect(parsePrefs(JSON.parse(JSON.stringify(prefs.get())))).toEqual(prefs.get());
+  phone.session.stop();
+});
+
+it("what an older build muted for every workspace stays muted in each one saved, and in none added later", () => {
+  const [home, work, later] = ["a", "b", "c"].map((k) => readOwner("http://devbox:4790", `key_${k}`)) as [string, string, string];
+  let p = parsePrefs({ muted: [key("shop"), "work/plan"], unread: [key("ada")], read: { "work/plan": 3 } });
+  for (const a of [{ t: "readAs", owner: home }, { t: "share", owners: [home, work] }, { t: "readAs", owner: work }] as const) p = reducePrefs(p, a);
+  expect(p).toMatchObject({ muted: [key("shop"), "work/plan"], unread: [key("ada")], read: {}, old: null });
+  p = reducePrefs(p, { t: "readAs", owner: later });
+  expect(p).toMatchObject({ muted: [], unread: [] });
+  p = reducePrefs(p, { t: "readAs", owner: home });
+  // Until the hub has said which chats are its own, another workspace's name isn't told to it.
+  const said = () => chatsFor(p, (k) => k === key("shop")).muted;
+  expect(said()).toEqual([ref("shop")]);
+  p = reducePrefs(p, { t: "only", keys: [key("shop"), key("old")] });
+  expect(said()).toEqual([ref("shop")]);
+  // A muted bot too old for the list is still said to be muted, as its next reply brings it back.
+  p = reducePrefs(reducePrefs(p, { t: "mute", key: key("old"), on: true }), { t: "reads", marks: { [key("old")]: 4 } });
+  expect(said()).toEqual([ref("shop"), ref("old")]);
 });

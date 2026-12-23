@@ -5,33 +5,23 @@
 import { countsOnIcon } from "../../../../app/desktop/src/shared/chatUnseen.ts";
 import type { AgentKeyInfo, PersonId, ProjectRef, PushChats } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
-import { everyBot, listedFor } from "../chat/listed.ts";
-import { readsOf } from "../chat_reads/store.ts";
-import { HIDDEN_SECTION } from "../chat_sections/rules.ts";
-import { sectionsOf } from "../chat_sections/store.ts";
+import { chatId as id, everyBot, listedFor, type Own, ownOf } from "../chat/listed.ts";
 
 /** Whose number, on which phone: `key` is what the phone may read with. */
 export type IconFor = { person: PersonId; key: AgentKeyInfo; chats: PushChats };
-
-const id = (r: ProjectRef) => `${r.machineId}/${r.projectId}`;
 
 /** Each one's number, in their order. */
 export function iconNumbers(hub: Hub, phones: readonly IconFor[]): number[] {
   if (phones.length === 0) return [];
   const every = everyBot(hub);
-  const people = new Map<PersonId, { seen: Map<string, number>; hidden: Set<string> }>();
-  for (const { person } of phones) {
-    if (people.has(person)) continue;
-    people.set(person, {
-      seen: new Map(readsOf(hub.db.conn, person).map((r) => [id(r.projectRef), r.seq])),
-      hidden: new Set(sectionsOf(hub.db.conn, person).flatMap((s) => (s.id === HIDDEN_SECTION ? s.chats.map(id) : []))),
-    });
-  }
+  const people = new Map<PersonId, Own>();
+  for (const { person } of phones) if (!people.has(person)) people.set(person, ownOf(hub, person));
   return phones.map(({ person, key, chats }) => {
-    const { seen, hidden } = people.get(person)!;
+    const own = people.get(person)!;
+    const { seen, hidden } = own;
     const muted = new Set(chats.muted.map(id));
     const unread = new Set(chats.unread.map(id));
-    return listedFor(key, every).filter(({ bot, unseen }) => {
+    return listedFor(key, every, own).filter(({ bot, unseen }) => {
       const k = id(bot);
       const quiet = bot.archivedAt !== undefined || hidden.has(k) || muted.has(k);
       return countsOnIcon(unseen, { me: person, seen: seen.get(k), quiet, markedUnread: unread.has(k) });

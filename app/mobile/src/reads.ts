@@ -27,6 +27,8 @@ export interface ReadStore {
   forward(marks: Marks): void;
   /** Where the chats without a mark start. */
   begin(marks: Marks): void;
+  /** Drops the marks of any chat but these: another workspace's, or one that is gone. */
+  only(keys: readonly Key[]): void;
   /** Calls back when a mark moved; returns the unsubscribe. */
   onChange(listener: () => void): () => void;
 }
@@ -45,6 +47,11 @@ export const memoryReads = (start: Marks = {}): ReadStore => {
     read: () => marks,
     forward: (m) => set({ ...marks, ...Object.fromEntries(Object.entries(m).filter(([k, seq]) => seq > (marks[k] ?? -1))) }),
     begin: (m) => set({ ...m, ...marks }),
+    only: (keys) => {
+      const theirs = new Set(keys);
+      const kept = Object.entries(marks).filter(([k]) => theirs.has(k));
+      if (kept.length < Object.keys(marks).length) set(Object.fromEntries(kept));
+    },
     onChange: (l) => {
       listeners.add(l);
       return () => listeners.delete(l);
@@ -99,6 +106,7 @@ export class Reads {
         this.#hold(key, seq);
       }
       this.#store.forward(marks);
+      this.#store.only([...Object.keys(marks), ...Object.keys(this.#chats())]);
     } else if (r.error.code === "not_found" || r.error.code === "forbidden") this.#onHub = false;
     // Not reached: the next live link asks again.
     else return;

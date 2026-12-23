@@ -11,7 +11,8 @@ import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
 import { chatState } from "../chat/flow.ts";
-import { everyBot, listedFor } from "../chat/listed.ts";
+import { everyBot, listedFor, ownOf } from "../chat/listed.ts";
+import { me } from "../sidebar_order/store.ts";
 import { slots } from "../slots/index.ts";
 import { executorHooks } from "./hooks.ts";
 import { executors } from "./index.ts";
@@ -87,7 +88,7 @@ async function fleetdStatus(hub: Hub, caller: Caller): Promise<Record<string, un
     .machinesList()
     .filter((m) => readable(caller, m.machineId));
   const every = everyBot(hub);
-  const projects = listedFor(caller, every).map(({ bot }) => bot);
+  const projects = listedFor(caller, every, ownOf(hub, me(hub, caller))).map(({ bot }) => bot);
   const out: Record<string, unknown> = {
     machines,
     projects,

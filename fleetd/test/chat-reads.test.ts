@@ -346,26 +346,45 @@ test("a relay that takes only notifications is asked once and keeps the phone; a
   expect((await call<{ devices: unknown[] }>(phone, "push_devices_list")).devices.length).toBe(2);
 });
 
-test("a card in the bot that was quiet longest reaches the apps, as the number counts it, and an old bot without one is left out of both", async () => {
-  const { hub, call, phone, bots, says, card, read, number } = setup();
-  const ids = Array.from({ length: 52 }, (_, i) => `bot-${String(i)}`);
+test("a card or an unread message in the bots quiet longest reaches the apps, as the number counts it, and an old bot without one is left out of both", async () => {
+  const { hub, call, phone, bots, says, card, read, number, register, opened, bo, device } = setup();
+  const ids = Array.from({ length: 54 }, (_, i) => `bot-${String(i)}`);
   bots(...ids);
-  // The first is the newest, the last two the oldest; the last is archived too.
-  hub.db.conn.run("UPDATE projects SET last_activity_at = '2026-11-08T10:00:00.000Z'");
+  // The first is the newest. Past the first 50: one unread, one read, one archived with a card, one archived and unread.
   for (const [i, id] of ids.entries()) hub.db.conn.run("UPDATE projects SET last_activity_at = ? WHERE project_id = ?", [new Date(Date.UTC(2026, 10, 8) - i * 60_000).toISOString(), id]);
-  const [quietBot, last] = [ref("bot-50"), ref("bot-51")];
-  hub.db.conn.run("INSERT INTO project_settings (machine_id, project_id, archived_ms) VALUES ('devbox', 'bot-51', 5)");
-  await read(phone, [quietBot, 0], [last, 0]);
-  says(quietBot, "Done.");
-  const asked = card(last);
-  const status = await call<{ projects: ProjectRef[]; chats: { projectRef: ProjectRef }[]; truncated?: boolean }>(phone, "fleetd_status");
-  expect(status.projects.map((p) => p.projectId)).toEqual([...ids.slice(0, 50), "bot-51"]);
-  expect(status.chats.map((c) => c.projectRef.projectId)).toEqual([...ids.slice(0, 50), "bot-51"]);
-  expect(status.truncated).toBe(true);
-  expect(await number()).toBe(1);
+  const [unread, seen, waits, away] = ["bot-50", "bot-51", "bot-52", "bot-53"].map((id) => ref(id)) as [ProjectRef, ProjectRef, ProjectRef, ProjectRef];
+  for (const r of [waits, away]) hub.db.conn.run("INSERT INTO project_settings (machine_id, project_id, archived_ms) VALUES ('devbox', ?, 5)", [r.projectId]);
+  await read(phone, [unread, 0], [seen, 0], [waits, 0], [away, 0]);
+  const listed = async (caller = phone) => {
+    const status = await call<{ projects: ProjectRef[]; chats: { projectRef: ProjectRef }[]; truncated?: boolean }>(caller, "fleetd_status");
+    expect(status.chats.map((c) => c.projectRef.projectId)).toEqual(status.projects.map((p) => p.projectId));
+    expect(status.projects.slice(0, 50).map((p) => p.projectId)).toEqual(ids.slice(0, 50));
+    expect(status.truncated).toBe(true);
+    return status.projects.slice(50).map((p) => p.projectId);
+  };
+  expect(await listed()).toEqual([]);
+
+  await call(phone, "push_relay_set", { url: RELAY });
+  await register(NOTHING);
+  const from = events(hub).head();
+  says(unread, "Done.");
+  await step(hub, new Follow(RELAY), from);
+  expect(got.map((p) => opened(p).badge)).toEqual([1]);
+
+  says(seen, "Done.");
+  await read(phone, [seen, 1]);
+  says(away, "Done.");
+  const asked = card(waits);
+  expect(await listed()).toEqual(["bot-50", "bot-52"]);
+  expect(await number()).toBe(2);
+  // Muted on the phone, it stays in the list and out of the number.
+  expect(await number({ muted: [unread], unread: [] })).toBe(1);
+  // Bo has no mark there: nothing is unread to them.
+  expect(await listed(device(undefined, bo.personId, "bo"))).toEqual(["bot-52"]);
+  await read(phone, [unread, 1]);
   asked.answer();
+  expect(await listed()).toEqual([]);
   expect(await number()).toBe(0);
-  expect((await call<{ projects: unknown[] }>(phone, "fleetd_status")).projects.length).toBe(50);
 });
 
 test("a notification carries each phone's own number: what it muted, and an older app's as before", async () => {

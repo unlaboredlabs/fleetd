@@ -67,7 +67,8 @@ import { providerOf } from "../model_accounts/index.ts";
 import { stampClosed, stampLatest } from "./closed.ts";
 import { completedRuns, isReplyOf, leadMessages, leadSource, leadText, replyHash, replyIds, replyTurn, madeUpAt, madeUpLine, order, question, said, steer, type ThreadMessage, turnTexts } from "./history.ts";
 import { AGENT_PER_MINUTE, chat, type NewMessage } from "./index.ts";
-import { everyBot, listedFor } from "./listed.ts";
+import { everyBot, listedFor, ownOf } from "./listed.ts";
+import { me } from "../sidebar_order/store.ts";
 import { parts as partsOf, unshown as unshownBlocks } from "./parts.ts";
 import { asksQuestion, type Reach } from "./rules.ts";
 import { OFFER_SOURCE, offerOptions, tapped } from "../watchers/checkin.ts";
@@ -1421,7 +1422,7 @@ export async function landMissed(hub: Hub, machine: MachineId | undefined): Prom
 export function states(hub: Hub, caller: Caller): ProjectChatState[] {
   let projects;
   try {
-    projects = listedFor(caller, everyBot(hub)).map(({ bot }) => bot);
+    projects = listedFor(caller, everyBot(hub), ownOf(hub, me(hub, caller))).map(({ bot }) => bot);
   } catch {
     return [];
   }

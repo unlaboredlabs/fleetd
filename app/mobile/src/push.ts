@@ -61,13 +61,14 @@ export type Registered =
 
 /**
  * What the hub counts this phone's icon by that only the phone knows (push_badge, push_device_register): of the hub's
- * own chats (`known`), those muted here, whose new messages don't count, and those marked unread by hand, which do. An
+ * own chats, those muted here, whose new messages don't count, and those marked unread by hand, which do. Its own are
+ * those in the list (`listed`) and those with a mark, as a bot too old for the list joins it with its next message. An
  * older hub leaves it unread and counts as it did.
  */
-export const chatsFor = (prefs: Pick<Prefs, "muted" | "unread">, known: (key: Key) => boolean): PushChats => ({
-  muted: prefs.muted.filter(known).map(refOf),
-  unread: prefs.unread.filter(known).map(refOf),
-});
+export const chatsFor = (prefs: Pick<Prefs, "muted" | "unread" | "read" | "mixed">, listed: (key: Key) => boolean): PushChats => {
+  const its = (key: Key) => listed(key) || (!prefs.mixed && prefs.read[key] !== undefined);
+  return { muted: prefs.muted.filter(its).map(refOf), unread: prefs.unread.filter(its).map(refOf) };
+};
 
 /** Registers {platform, token, public key, name, its switches, its muted and unread chats} with the hub; the same token again updates its device. */
 export const registerDevice = async (client: HubClient, deps: PushDeps, token?: string): Promise<Registered> => {
