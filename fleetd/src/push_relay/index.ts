@@ -1,8 +1,9 @@
 // `fleetd push-relay` (apns.rs, fcm.rs): the push relay (D218). A hub posts
 // each sealed notification here; the relay forwards it to APNs or FCM with the publisher's credentials, which only it
 // holds. It reads no notification: it sees a token, ciphertext and an opaque collapse key, keeps none of them and logs
-// none. Limits: a ciphertext of at most CIPHERTEXT_MAX, PER_TOKEN_PER_MIN pushes a minute to one token and
-// PER_SOURCE_PER_MIN from one address. A token APNs or FCM no longer knows is answered `dead`; an answer that means the
+// none. A push may instead be only the number for an iPhone's app icon, which shows and sounds nothing; an
+// Android phone gets that sealed too, marked `quiet`. Limits: a ciphertext of at most CIPHERTEXT_MAX,
+// PER_TOKEN_PER_MIN pushes a minute to one token and PER_SOURCE_PER_MIN from one address. A token APNs or FCM no longer knows is answered `dead`; an answer that means the
 // relay's own setup is wrong is `failed`, saying what to fix. With FLEETD_PUSH_RELAY_KEY_FILE set, it takes only
 // requests that carry that key as a bearer token.
 import { createPrivateKey, type KeyObject, sign, timingSafeEqual } from "node:crypto";
@@ -17,9 +18,14 @@ export const PER_TOKEN_PER_MIN = 60;
 export const PER_SOURCE_PER_MIN = 600;
 export const DEFAULT_LISTEN = "127.0.0.1:4795";
 const BODY_MAX = 8 * 1024;
+const BADGE_MAX = 99_999;
 const UPSTREAM_TIMEOUT_MS = 15_000;
 
-export type RelayPush = { platform: "ios" | "android"; token: string; ciphertext: string; collapseKey?: string };
+/** `quiet`: it shows nothing, so an Android phone isn't woken for it. */
+type Sealed = { platform: "ios" | "android"; token: string; ciphertext: string; collapseKey?: string; quiet?: true };
+/** Only the number on the app's icon, for an iPhone: no words, no sound. */
+type Badge = { platform: "ios"; token: string; badge: number };
+export type RelayPush = Sealed | Badge;
 export type Delivery = { kind: "sent" } | { kind: "dead" } | { kind: "failed"; why: string };
 
 const b64url = (data: string | Buffer) => Buffer.from(data).toString("base64url");
@@ -257,6 +263,7 @@ export class Apns {
   }
 
   static body(push: RelayPush) {
+    if ("badge" in push) return { aps: { badge: push.badge } };
     return {
       aps: { alert: { title: FALLBACK_TITLE, body: FALLBACK_BODY }, "mutable-content": 1, sound: "default" },
       c: push.ciphertext,
@@ -277,7 +284,9 @@ export class Apns {
       "apns-priority": "10",
       "content-type": "application/json",
     };
-    if (push.collapseKey !== undefined) headers["apns-collapse-id"] = push.collapseKey;
+    // Of several numbers waiting for a phone that is off, only the newest arrives.
+    if ("badge" in push) headers["apns-collapse-id"] = "badge";
+    else if (push.collapseKey !== undefined) headers["apns-collapse-id"] = push.collapseKey;
     let answer: Answer;
     try {
       answer = await this.post(`/3/device/${push.token}`, headers, JSON.stringify(Apns.body(push)));
@@ -414,13 +423,13 @@ export class Fcm {
     return body.access_token;
   }
 
-  static body(push: RelayPush) {
-    const android: Record<string, string> = { priority: "high" };
+  static body(push: Sealed) {
+    const android: Record<string, string> = { priority: push.quiet ? "normal" : "high" };
     if (push.collapseKey !== undefined) android.collapse_key = push.collapseKey;
     return { message: { token: push.token, data: { c: push.ciphertext }, android } };
   }
 
-  async send(push: RelayPush): Promise<Delivery> {
+  async send(push: Sealed): Promise<Delivery> {
     let token: string;
     try {
       token = await this.accessToken();
@@ -549,9 +558,11 @@ function plausible(push: RelayPush): boolean {
     push.token !== "" &&
     push.token.length <= TOKEN_MAX &&
     /^[A-Za-z0-9_:-]+$/.test(push.token) &&
-    push.ciphertext !== "" &&
-    /^[A-Za-z0-9+/=]+$/.test(push.ciphertext) &&
-    (push.collapseKey === undefined || (push.collapseKey !== "" && push.collapseKey.length <= 64 && /^[A-Za-z0-9]+$/.test(push.collapseKey)))
+    ("badge" in push
+      ? Number.isInteger(push.badge) && push.badge >= 0 && push.badge <= BADGE_MAX
+      : push.ciphertext !== "" &&
+        /^[A-Za-z0-9+/=]+$/.test(push.ciphertext) &&
+        (push.collapseKey === undefined || (push.collapseKey !== "" && push.collapseKey.length <= 64 && /^[A-Za-z0-9]+$/.test(push.collapseKey))))
   );
 }
 
@@ -560,13 +571,16 @@ function asPush(body: unknown): RelayPush | undefined {
   const b = body as Record<string, unknown> | null;
   if (b === null || typeof b !== "object" || Array.isArray(b)) return undefined;
   if (b.platform !== "ios" && b.platform !== "android") return undefined;
-  if (typeof b.token !== "string" || typeof b.ciphertext !== "string") return undefined;
+  if (typeof b.token !== "string") return undefined;
+  if (b.ciphertext === undefined && b.platform === "ios" && typeof b.badge === "number") return { platform: "ios", token: b.token, badge: b.badge };
+  if (typeof b.ciphertext !== "string") return undefined;
   if (b.collapseKey !== undefined && b.collapseKey !== null && typeof b.collapseKey !== "string") return undefined;
   return {
     platform: b.platform,
     token: b.token,
     ciphertext: b.ciphertext,
     ...(typeof b.collapseKey === "string" ? { collapseKey: b.collapseKey } : {}),
+    ...(b.quiet === true ? { quiet: true as const } : {}),
   };
 }
 
@@ -583,11 +597,11 @@ export async function handlePush(relay: Relay, req: Request, peer: string | unde
     push = asPush(JSON.parse(new TextDecoder().decode(raw)));
   } catch {}
   if (push === undefined) return failed(400, "not a push");
-  if (push.ciphertext.length > CIPHERTEXT_MAX) return failed(413, "ciphertext too long");
+  if ("ciphertext" in push && push.ciphertext.length > CIPHERTEXT_MAX) return failed(413, "ciphertext too long");
   if (!plausible(push)) return failed(400, "not a push");
   if (!relay.allowToken(push.token)) return failed(429, "too many pushes to this device");
   let delivery: Delivery;
-  if (push.platform === "ios") {
+  if ("badge" in push || push.platform === "ios") {
     if (!relay.apns) return failed(503, "this relay sends no APNs");
     delivery = await relay.apns.send(push);
   } else {

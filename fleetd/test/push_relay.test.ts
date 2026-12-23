@@ -64,6 +64,38 @@ const push = (body: unknown, headers: Record<string, string> = {}) =>
 const ios = (token = "a1b2c3", extra: object = {}) => ({ platform: "ios", token, ciphertext: "c2VhbGVk", ...extra });
 
 describe("the push relay", () => {
+  test("a push of only the icon's number shows and sounds nothing, and only an iPhone takes one", async () => {
+    apnsAnswer = { status: 200 };
+    seen.length = 0;
+    const res = await push({ platform: "ios", token: "badgeonly", badge: 0 });
+    expect(await res.json()).toEqual({ status: "sent" });
+    expect(seen.length).toBe(1);
+    expect(JSON.parse(seen[0]!.body)).toEqual({ aps: { badge: 0 } });
+    expect(seen[0]!.headers).toMatchObject({ "apns-push-type": "alert", "apns-collapse-id": "badge" });
+    for (const bad of [
+      { platform: "ios", token: "badgeonly", badge: -1 },
+      { platform: "ios", token: "badgeonly", badge: 1.5 },
+      { platform: "ios", token: "badgeonly", badge: "3" },
+      { platform: "android", token: "badgeonly", badge: 3 },
+      { platform: "ios", token: "badgeonly" },
+    ]) {
+      expect((await push(bad)).status).toBe(400);
+    }
+    expect(seen.length).toBe(1);
+  });
+
+  test("an Android phone isn't woken for a push that shows nothing", async () => {
+    const priority = async (extra: object) => {
+      seen.length = 0;
+      expect((await push({ platform: "android", token: "quietly", ciphertext: "c2VhbGVk", ...extra })).status).toBe(200);
+      return (JSON.parse(seen.at(-1)!.body) as { message: { android: { priority: string } } }).message.android.priority;
+    };
+    expect(await priority({ quiet: true })).toBe("normal");
+    expect(await priority({})).toBe("high");
+    // Only a plain yes makes it quiet.
+    expect(await priority({ quiet: "true" })).toBe("high");
+  });
+
   test("one device gets at most 60 pushes a minute", async () => {
     apnsAnswer = { status: 200 };
     let last = 0;

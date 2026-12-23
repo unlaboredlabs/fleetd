@@ -31,6 +31,10 @@ describe("the hub's sealed boxes", () => {
     expect(androidShown({ c: sealedJson({ v: 2, kind: "message", title: "Ada", body: "Hi", hub: "", at: "" }) }, keys)).toBeNull();
   });
 
+  it("carry the icon's number alone to an Android phone, with nothing to show", () => {
+    expect(androidShown({ c: sealedJson({ v: 1, kind: "badge", title: "", body: "", hub: "", badge: 0, at: "" }) }, keys)).toMatchObject({ badge: 0, payload: { kind: "badge" } });
+  });
+
   it("open with the phone's secret key, whose public key is the one the hub sealed to", () => {
     expect(toBase64(keys.publicKey)).toBe(fixture.publicKey);
     expect(openPayload(message!.ciphertext, keys)).toEqual(JSON.parse(message!.plaintext));
@@ -158,13 +162,15 @@ describe("a notification's buttons", () => {
     const out = act(
       { t: "approve", requestId: "Q3", route },
       push,
-      { hub: "http://devbox:4790", key: "fld_phone", transport: hub.transport, liveClient: () => client },
+      { hub: "http://devbox:4790", key: "fld_phone", transport: hub.transport, liveClient: () => client, chats: () => ({ muted: [{ machineId: "devbox", projectId: "ada" }], unread: [] }) },
       () => "c1",
     );
     await flush();
     expect(hub.links).toHaveLength(1);
     hub.answer("approval_answer", { request: { requestId: "Q3", state: "approved" } });
     await flush();
+    // The number it asks for is this phone's: without the chats muted here.
+    expect(calls(hub, "push_badge")).toMatchObject([{ input: { chats: { muted: [{ machineId: "devbox", projectId: "ada" }], unread: [] } } }]);
     hub.answer("push_badge", { badge: 1 });
     expect(await out).toEqual({ followUp: { title: "app", body: "Approved: Push the fix: git push", route }, badge: 1 });
     client.stop();

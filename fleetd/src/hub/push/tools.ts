@@ -10,7 +10,7 @@ import type { Caller, Registry } from "../api/registry.ts";
 import type { Hub } from "../api/hub.ts";
 import { boxKey } from "../auth/box_key.ts";
 import { allowsEverywhere } from "../people/tools.ts";
-import { badge, DEFAULT_RELAY, defaultHost, list, PUSH_DEVICES_MAX, register as registerDevice, relay, type RelaySetting, remove, setRelay } from "./index.ts";
+import { badge, DEFAULT_RELAY, defaultHost, list, numberChecks, numberFor, PUSH_DEVICES_MAX, register as registerDevice, relay, type RelaySetting, remove, setRelay } from "./index.ts";
 import { httpUrl } from "./payload.ts";
 
 /** The caller's person: phones are a person's, so only a person's own device registers or reads them. */
@@ -67,7 +67,7 @@ export function register(tools: Registry): void {
       const mine = list(c, me);
       const known = c.query("SELECT 1 FROM push_devices WHERE token = ? AND person_id = ?").get(token, me) !== null;
       if (!known && mine.length >= PUSH_DEVICES_MAX) return undefined;
-      const device = registerDevice(c, { person: me, keyId: caller.keyId, platform: input.platform, token, publicKey, name: input.name, notify: input.notify }, now);
+      const device = registerDevice(c, { person: me, keyId: caller.keyId, platform: input.platform, token, publicKey, name: input.name, notify: input.notify, chats: input.chats }, now);
       return { device, relay: relay(c, DEFAULT_RELAY) !== undefined };
     });
     if (!out) {
@@ -77,6 +77,8 @@ export function register(tools: Registry): void {
         "Remove one with push_device_remove, then register this one.",
       );
     }
+    // A phone paired anew may still show its last owner's number.
+    if (input.chats !== undefined) numberChecks(hub).ask(me);
     return {
       device: out.device,
       ...(out.relay ? {} : { next: "Phone notifications are off on this workspace: an owner or admin turns them on with push_relay_set." }),
@@ -89,7 +91,10 @@ export function register(tools: Registry): void {
     return { devices: list(hub.db.conn, me), relay: relay(hub.db.conn, DEFAULT_RELAY) !== undefined };
   });
 
-  tools.add("push_badge", (hub, caller) => ({ badge: badge(hub, person(caller)) }));
+  tools.add("push_badge", (hub, caller, input) => {
+    const me = person(caller);
+    return { badge: input.chats === undefined ? badge(hub, me) : numberFor(hub, me, caller, input.chats) };
+  });
 
   tools.add("push_device_remove", (hub, caller, input) => {
     const me = person(caller);
