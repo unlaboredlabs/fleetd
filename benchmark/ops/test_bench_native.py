@@ -19,7 +19,7 @@ if sys.platform != 'linux' or sys.version_info < (3, 12):
 from bench_native import IDENTITY, PRIVATE_PROFILE, PROFILE, Trial, measured_network, native_profile
 from bench_native_host import Witness, broker_call, complete, encoded, exchange, host, review, sha
 from bench_native_image import build
-from bench_native_linux import CGROUP, Parent, boot_ms, digest, group, harness_env, launch, private_runtime, stop
+from bench_native_linux import CGROUP, Parent, boot_ms, digest, group, harness_env, launch, note_secret, private_runtime, stop
 from bench_revision import git, seal, stage
 
 
@@ -450,6 +450,41 @@ print(json.dumps(dict(id=json.loads(input())['id'], result={})))
                                     for line in result.stdout.splitlines()), result.stderr)
 
     @unittest.skipUnless(shutil.which('unshare'), 'needs Linux namespace tools')
+    def test_a_session_left_to_the_export_keeps_its_home_and_its_memory_goes_with_it(self):
+        program = '''import os, subprocess, sys
+from pathlib import Path
+import bench_native_linux as linux
+linux.EXPORT = root = Path(sys.argv[1])
+linux.mount('-t', 'tmpfs', 'tmpfs', root)
+for name in ('live', 'done'):
+    (root / name).mkdir()
+store = linux.export_store('session')
+linux.session_store(store, os.getuid(), os.getgid())
+(store / 'home/log').write_text('kept')
+held = (store / 'home/held').open('w')
+(store / 'tmp/scratch').write_text('not kept')
+# A later tool, whose own mounts still show this session's.
+later = subprocess.Popen(['unshare', '--mount', 'sh', '-c', 'echo; cat; ls "$0"', root / 'done/session/home'],
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+later.stdout.readline()
+linux.leave_store(store)
+left = root / 'done/session'
+assert not store.exists() and (left / 'home/log').read_text() == 'kept' and os.path.ismount(left / 'home')
+assert os.listdir(left) == ['home']
+held.close()
+linux.drop_store(left)
+assert not left.exists()
+seen = later.communicate()[0]
+assert b'held' not in seen, seen
+'''
+        with tempfile.TemporaryDirectory() as folder:
+            result = subprocess.run(['unshare', '--user', '--map-root-user', '--mount', sys.executable, '-B', '-c', program, folder],
+                                    cwd=Path(__file__).parent, capture_output=True, text=True, timeout=10)
+        if result.stderr.startswith('unshare:') and 'Operation not permitted' in result.stderr:
+            self.skipTest('user namespaces disabled')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipUnless(shutil.which('unshare'), 'needs Linux namespace tools')
     def test_the_next_dispatch_finds_the_conversation_but_no_settings_left_in_it(self):
         child = '''import os, sys
 from pathlib import Path
@@ -505,6 +540,24 @@ with socket.socket() as listener, socket.socket() as local, socket.socket() as e
         self.assertEqual(result.returncode, 0, result.stderr)
 
 
+class NoteTest(unittest.TestCase):
+    def test_a_secret_is_noted_or_the_note_goes_so_that_nothing_is_exported(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch('bench_native_linux.EXPORT', folder))
+        note_secret('none kept')
+        self.assertEqual(list(folder.iterdir()), [])
+        noted = folder / 'secrets'
+        noted.touch()
+        note_secret('one')
+        note_secret('two')
+        self.assertEqual(noted.read_text(), 'one\ntwo\n')
+        with patch('bench_native_linux.open', side_effect=OSError, create=True):
+            note_secret('lost')
+        self.assertFalse(noted.exists())
+        note_secret('later')
+        self.assertFalse(noted.exists())
+
+
 class Closure(unittest.TestCase):
     def setUp(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -518,7 +571,7 @@ class Closure(unittest.TestCase):
         self.parent.fenced = False
         self.enterContext(patch('bench_native_linux.trusted'))
         self.made = self.enterContext(patch('bench_native.session_store'))
-        self.dropped = self.enterContext(patch('bench_native.drop_store'))
+        self.dropped = self.enterContext(patch('bench_native_linux.drop_store'))
         self.enterContext(patch('bench_native.pwd.getpwnam', side_effect=lambda name: Mock(pw_uid=len(name))))
 
     def trial(self, bridge=None):
@@ -768,6 +821,28 @@ class Closure(unittest.TestCase):
         trial.release('one')
         trial.release('one')
         self.assertEqual((self.made.call_count, self.dropped.call_count), (2, 2))
+
+    def test_each_finished_session_is_left_to_the_export_when_the_job_has_one(self):
+        trial = self.trial()
+        trial.runtime = self.parent.path
+        self.made.side_effect = lambda store, *_: store.mkdir()
+        export = self.parent.path / 'export'
+        self.enterContext(patch('bench_native_linux.EXPORT', export))
+        self.enterContext(patch('bench_native_linux.drop_mount'))
+        for name in ('live', 'done'):
+            (export / name).mkdir(parents=True)
+        first = trial.store('one', 5001, kept=False)
+        self.assertEqual(first, export / 'live/session-1.one')
+        self.assertEqual(trial.store('one', 5001, kept=True), first)
+        second = trial.store('one', 5001, kept=False)
+        trial.release('one')
+        self.assertEqual(sorted(path.name for path in (export / 'done').iterdir()), [first.name, second.name])
+        self.assertEqual(list((export / 'live').iterdir()), [])
+        self.dropped.assert_not_called()
+        third = trial.store('one', 5001, kept=False)
+        shutil.rmtree(export / 'done')
+        trial.release('one')
+        self.dropped.assert_called_once_with(third)
 
     def test_only_a_failed_turn_says_the_tries_are_spent_after_its_own_calls_are_over(self):
         for spent, status, said in [(True, 'failed', True), (False, 'failed', False), (True, 'completed', False), (True, 'interrupted', False)]:

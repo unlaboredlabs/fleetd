@@ -21,6 +21,7 @@ import bench_lifecycle_linux as linux
 from bench_lifecycle_linux import prompt_input
 from bench_lifecycle_revision import collect
 import bench_lifecycle_rounds as rounds
+from bench_native_linux import EvidenceLimit
 
 ROOT = Path(__file__).resolve().parent
 FIXTURE = ROOT / 'fixtures/rounds'
@@ -383,6 +384,39 @@ class RoundTest(unittest.TestCase):
         self.assertEqual((self.root / 'round.1.stdout').read_bytes(), b'error: [REDACTED]')
         self.assertEqual(self.submissions[0]['transcript'], dict(bytes=8, sha256=sha256(b'scrubbed').hexdigest()))
         self.assertIsNone(self.submissions[0]['log'])
+
+    def limited(self, **failure):
+        with self.assertRaises(EvidenceLimit) as caught:
+            self.run_trial()
+        self.assertEqual(caught.exception.failure, failure)
+        self.assertFalse(self.journal.sealed)
+
+    def test_an_oversized_transcript_says_so(self):
+        self.enterContext(patch.object(rounds, 'MAX_EVIDENCE', 7))
+        (self.root / 'round.1.transcript').write_bytes(b'scrubbed')
+        self.limited(kind='evidenceBytes', limit=7, observed=8, slot='transcript')
+
+    def test_too_much_output_says_so(self):
+        for slot in ('stdout', 'stderr'):
+            read, write = os.pipe()
+            os.write(write, bytes(20))
+            os.close(write)
+            with self.subTest(slot=slot), os.fdopen(read, 'rb') as stream, patch.object(linux, 'MAX_EVIDENCE', 19), \
+                    self.assertRaises(EvidenceLimit) as caught:
+                linux.collect({stream: (slot, bytearray())}, stream)
+            self.assertEqual(caught.exception.failure, dict(kind='evidenceBytes', limit=19, observed=20, slot=slot))
+
+    def test_an_oversized_patch_says_so(self):
+        self.enterContext(patch.object(rounds, 'MAX_PATCH', 1000))
+        (self.root / 'gate').mkdir()
+        self.revision.side_effect = None
+        read, write = os.pipe()
+        os.write(write, bytes(1100))
+        os.close(write)
+        child = Mock(stdin=Mock(), stdout=os.fdopen(read, 'rb'))
+        child.poll.return_value = 0
+        self.enterContext(patch.object(rounds, 'service', return_value=child))
+        self.limited(kind='patchBytes', limit=1000, observed=1059, slot='patch')
 
     def test_only_current_ordered_blind_feedback_reaches_stdin(self):
         answer = self.private[0]['decision']

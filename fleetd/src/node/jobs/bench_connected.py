@@ -4,6 +4,7 @@ from urllib.parse import urlsplit
 
 
 BENCH_BASE = Path('/usr/lib/fleetd-bench')
+BENCH_EXPORT = Path('/run/fleetd-export')
 
 
 def require_connected(condition):
@@ -139,7 +140,11 @@ def supervise_connected(job, deadline):
         require_connected(not cancelled.is_set() and not (directory / 'bench.stop').exists() and time.monotonic() < deadline and
                           journal.sealed and journal.coverage == 'complete' and checkpoint == journal.checkpoint())
         return dict(result('succeeded', None, ''), bench=checkpoint)
-    except Exception:
-        return result('timed_out', None, '') if time.monotonic() >= deadline else result('failed', None, 'Protected Bench job refused.')
+    except Exception as error:
+        if time.monotonic() >= deadline:
+            return result('timed_out', None, '')
+        answer = result('failed', None, 'Protected Bench job refused.')
+        failure = journal.failure or getattr(error, 'failure', None)
+        return dict(answer, evidenceFailure=failure) if failure and BENCH_EXPORT.is_dir() else answer
     finally:
         finished.set()

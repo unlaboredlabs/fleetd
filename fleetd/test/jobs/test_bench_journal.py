@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'src/node/jobs'))
-from bench_journal import GateJournal, Journal
+from bench_journal import GateJournal, Journal, encoded
 
 
 class JournalTest(unittest.TestCase):
@@ -106,7 +106,19 @@ class JournalTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.journal.seal('exit', 'complete', 0, Mock())
         self.assertEqual(self.journal.seq, 1)
+        self.assertEqual(self.journal.failure['kind'], 'lineBytes')
         self.persist()
+
+    def test_each_limit_says_which_it_is_and_what_was_there(self):
+        line = len(encoded(dict(binding=self.journal.binding, seq=2, previous='0' * 64, record={}))) + 1
+        for kind, state, limit, observed in (('journalLines', dict(seq=4096), 4096, 4097),
+                                             ('journalBytes', dict(seq=1, digest='0' * 64, size=4 << 20), 4 << 20, (4 << 20) + line)):
+            with self.subTest(kind=kind):
+                journal = Journal(self.journal.binding, 'native', self.journal.directory)
+                vars(journal).update(state)
+                with self.assertRaisesRegex(ValueError, 'overflow'):
+                    journal.emit({})
+                self.assertEqual(journal.failure, dict(kind=kind, limit=limit, observed=observed))
 
 
 if __name__ == '__main__':

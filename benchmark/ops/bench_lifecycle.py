@@ -1,18 +1,22 @@
 """Opt-in connected lifecycle profile for the protected staging supervisor only."""
 
+from contextlib import suppress
 import hashlib
+from itertools import count
 import json
 import os
 from pathlib import Path
 import pwd
 import re
+import subprocess
 import time
 import uuid
 
 from bench_duplex import Bridge
 from bench_lifecycle_linux import ENTRY, launch
 from bench_model_http import NATIVE, parse
-from bench_native_linux import Parent, boot_ms, digest, image_digest, require, service, stop, trusted
+from bench_native_linux import (Parent, boot_ms, digest, export_store, image_digest, leave_store, require, service,
+                                session_store, stop, trusted)
 
 
 PROFILE = 'connected-lifecycle-v1'
@@ -74,6 +78,7 @@ class Trial:
     def __init__(self, parent, manifest, plan, journal, deadline, cancelled, bridge):
         self.parent, self.manifest, self.plan = parent, manifest, plan
         self.journal, self.deadline, self.cancelled, self.bridge = journal, deadline, cancelled, bridge
+        self.made = count(1)
 
     def budget(self):
         if self.cancelled.is_set() or time.monotonic() >= self.deadline:
@@ -101,6 +106,16 @@ class Trial:
         require(WORK.resolve(strict=True) == WORK and WORK.is_dir() and info.st_uid == account.pw_uid and
                 info.st_gid == self.plan['uid'] and info.st_mode & 0o7777 == 0o2770, 'unprotected lifecycle checkout')
         self.journal.emit(dict(event='setup', outcome='succeeded'))
+
+    def store(self, dispatch):
+        """A home and /tmp that outlive the tool, when its files are exported. Without one it has its own, as ever."""
+        store = export_store(f'session-{next(self.made)}.{dispatch}')
+        try:
+            if store:
+                session_store(store, self.plan['uid'], self.plan['uid'])
+            return store
+        except (OSError, subprocess.SubprocessError):
+            return None
 
     def dispatch(self, turn, lock, attempt=None):
         self.check()
@@ -136,8 +151,16 @@ class Trial:
 
         self.check()
         launch_args = (leaf, self.parent.net, plan, self.check, started)
-        code = launch(*launch_args, attempt=attempt) if attempt else launch(*launch_args)
-        gone = boot_ms()
+        store = self.store(dispatch)
+        if store:
+            plan['store'] = str(store)
+        try:
+            code = launch(*launch_args, attempt=attempt) if attempt else launch(*launch_args)
+            gone = boot_ms()
+        finally:
+            if store:
+                with suppress(OSError, subprocess.SubprocessError):
+                    leave_store(store)
         require('pid' in identity and type(code) is int and 0 <= code <= 255, 'missing lifecycle exec or exit')
         self.journal.emit(dict(event='commandExited', **identity, exitCode=code, processesGone=True,
                                goneMs=gone))

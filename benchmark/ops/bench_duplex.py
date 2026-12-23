@@ -24,6 +24,7 @@ import h11
 from websockets.asyncio.client import ClientConnection, connect
 
 from bench_model_http import BLOCK, Exchange, NATIVE, PATHS, parse, require
+from bench_native_linux import note_secret
 
 
 PROTOCOL = 'bench.duplex.v4'
@@ -355,6 +356,7 @@ class Bridge:
         require(self.state == 'active')
         self.used.add(dispatch)
         token, clients = secrets.token_urlsafe(32), set()
+        note_secret(token)
 
         async def accept(reader, writer):
             if self.state != 'active' or (session, dispatch) not in self.sessions or len(clients) >= 8:

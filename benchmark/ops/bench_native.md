@@ -208,6 +208,31 @@ missing, and missing means unknown. Lifecycle journals have none of the three:
 there, a round's last two lines stay `commandStarted` and `commandExited`, which
 carry the same start (`startTicks`) and end (`goneMs`).
 
+## Files left to an export (opt-in)
+
+A caller that exports the tools' files creates root-only `/run/fleetd-export` before
+the job, holding the folders `live/` and `done/` and an empty file `secrets`. Without
+that folder nothing here changes. With it, native and lifecycle alike:
+
+* Each session's home and `/tmp` are the tmpfs mounts `home` and `tmp` of
+  `live/session-<n>.<name>`, `<n>` counting up from 1 and `<name>` the generation
+  here, the dispatch in a lifecycle. When the session has ended its `/tmp` is dropped
+  and the store, now only `home`, moves to `done/` with one rename. The supervisor
+  never waits for a copy.
+* From then on the store is the caller's: it copies what it wants, then unmounts
+  `home` (`umount --lazy`) and removes the folder. Until it does, those files stay
+  charged to the trial's memory, so a caller that falls behind drops the store
+  uncopied. What is still in `live/` at the end belongs to a session that never ended.
+* The per-dispatch relay token is appended to `secrets` before it is used, one per
+  line. If it can't be, `secrets` is removed, and the caller must then export nothing.
+
+A `failed` result then also carries `evidenceFailure: {kind, limit, observed, slot}`
+when evidence hit a limit: `journalLines` (4,096), `lineBytes` (64 KiB) or
+`journalBytes` (4 MiB) of the journal, without `slot`; `evidenceBytes` of a round's
+`stdout`, `stderr`, `transcript` or `log`; `patchBytes` of its `patch`. For
+`stdout`, `stderr` and `patch` collection stops at the limit, so `observed` is a
+lower bound.
+
 Focused tests: `python3 -B -m unittest -v test_bench_native` here (also as root on a throwaway Linux machine with
 cgroup v2, for the test under separate user ids) and
 `bun test test/node/bench_gate.test.ts` in `fleetd/`. To also exercise local

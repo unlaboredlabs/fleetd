@@ -259,6 +259,46 @@ class LifecycleTest(unittest.TestCase):
             self.assertTrue(earliest <= record['goneMs'] <= latest)
             self.assertTrue(record['startTicks'].isdigit())
 
+    def test_an_export_gets_each_home_and_changes_nothing_else(self):
+        export = self.root / 'export'
+        self.enterContext(patch('bench_native_linux.EXPORT', export))
+        self.enterContext(patch('bench_native_linux.drop_mount'))
+        stores = []
+
+        def run(*args):
+            stores.append(args[2].get('store'))
+            return self.exec_tool(*args)
+
+        self.launch.side_effect = run
+        for name in ('live', 'done'):
+            (export / name).mkdir(parents=True)
+        made = self.enterContext(patch.object(lifecycle, 'session_store', side_effect=lambda store, *_: store.mkdir()))
+        self.assertEqual(self.run_trial(), self.approval['checkpoint'])
+        self.assertEqual(list(self.remote.values()), self.lines)
+        names = [f"session-{number}.{turn['dispatchId']}" for number, turn in enumerate(self.plan['dispatches'], 1)]
+        self.assertEqual(stores, [str(export / 'live' / name) for name in names])
+        self.assertEqual(sorted(path.name for path in (export / 'done').iterdir()), names)
+        self.assertEqual(made.call_args.args[1:], (self.plan['uid'], self.plan['uid']))
+
+    def test_a_home_the_export_cannot_have_leaves_the_tool_its_own(self):
+        (self.root / 'export/live').mkdir(parents=True)
+        self.enterContext(patch('bench_native_linux.EXPORT', self.root / 'export'))
+        self.enterContext(patch.object(lifecycle, 'session_store', side_effect=OSError('full')))
+        self.assertEqual(self.run_trial(), self.approval['checkpoint'])
+        self.assertEqual(list(self.remote.values()), self.lines)
+        self.assertNotIn('store', self.launch.call_args.args[2])
+
+    def test_a_failed_tool_leaves_its_home_too(self):
+        export = self.root / 'export'
+        self.enterContext(patch('bench_native_linux.EXPORT', export))
+        self.enterContext(patch('bench_native_linux.drop_mount'))
+        for name in ('live', 'done'):
+            (export / name).mkdir(parents=True)
+        self.enterContext(patch.object(lifecycle, 'session_store', side_effect=lambda store, *_: store.mkdir()))
+        self.launch.side_effect = ValueError('overflow')
+        self.assert_unknown()
+        self.assertEqual(len(list((export / 'done').iterdir())), 1)
+
     def test_missing_exec(self):
         self.launch.side_effect = None
         self.launch.return_value = 0

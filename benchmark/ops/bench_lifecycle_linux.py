@@ -15,7 +15,8 @@ import sys
 if __name__ == '__main__':
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from bench_native_linux import ENV, digest, drop, empty, group, mount, observe, require, restrict, session_mounts
+from bench_native_linux import (ENV, EvidenceLimit, digest, drop, empty, group, mount, observe, require, restrict,
+                                session_mounts)
 
 
 ENTRY = '/bin/tool'
@@ -37,7 +38,7 @@ def workload(plan):
     mount('-o', 'remount,bind,ro,nosuid,nodev', root)
     mount('--bind', plan['checkout'], root / 'work')
     mount('-o', 'remount,bind,nosuid,nodev', root / 'work')
-    session_mounts(root, plan['uid'], plan['gid'])
+    session_mounts(root, plan['uid'], plan['gid'], plan.get('store'))
     for name in ('null', 'zero', 'random', 'urandom'):
         mount('--bind', '/dev/' + name, root / 'dev' / name)
     trace(PTRACE_TRACEME)
@@ -87,17 +88,20 @@ def prompt_input(prompt):
         return open(f'/proc/self/fd/{source.fileno()}', 'rb')
 
 
+def collect(streams, stream):
+    slot, data = streams[stream]
+    chunk = os.read(stream.fileno(), 65536)
+    if not chunk:
+        del streams[stream]
+        return
+    data.extend(chunk)
+    if len(data) > MAX_EVIDENCE:
+        raise EvidenceLimit('lifecycle evidence overflow', 'evidenceBytes', MAX_EVIDENCE, len(data), slot)
+
+
 def launch(leaf, net, plan, check, started, attempt=None):
     local, child = socket.socketpair(type=socket.SOCK_SEQPACKET)
     streams = {}
-
-    def collect(stream):
-        chunk = os.read(stream.fileno(), 65536)
-        if not chunk:
-            del streams[stream]
-        else:
-            streams[stream].extend(chunk)
-            require(len(streams[stream]) <= MAX_EVIDENCE, 'lifecycle evidence overflow')
 
     def receive():
         while True:
@@ -106,7 +110,7 @@ def launch(leaf, net, plan, check, started, attempt=None):
             if local in ready:
                 return local.recv(128)
             for stream in ready:
-                collect(stream)
+                collect(streams, stream)
 
     with local, child, ExitStack() as stack:
         source = stack.enter_context(prompt_input(attempt.prompt)) if attempt else subprocess.DEVNULL
@@ -117,8 +121,8 @@ def launch(leaf, net, plan, check, started, attempt=None):
         child.close()
         try:
             if attempt:
-                streams[stack.enter_context(process.stdout)] = attempt.stdout
-                streams[stack.enter_context(process.stderr)] = attempt.stderr
+                streams[stack.enter_context(process.stdout)] = 'stdout', attempt.stdout
+                streams[stack.enter_context(process.stderr)] = 'stderr', attempt.stderr
             local.sendall(json.dumps(dict(plan, rounds=attempt is not None)).encode())
             pid = int(receive())
             pidfd = os.pidfd_open(pid)
@@ -134,7 +138,7 @@ def launch(leaf, net, plan, check, started, attempt=None):
                         empty(leaf), 'incomplete lifecycle exit or populated leaf')
                 while streams:
                     check()
-                    collect(next(iter(streams)))
+                    collect(streams, next(iter(streams)))
                 return code
             finally:
                 os.close(pidfd)

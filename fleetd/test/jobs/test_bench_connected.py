@@ -184,6 +184,34 @@ class Connected(unittest.TestCase):
         self.assertNotIn('synthetic-bearer', json.dumps(answer))
         self.assertTrue(Path('bench.1').exists())
 
+    def test_a_job_that_exports_says_which_evidence_limit_ended_it(self):
+        limited = ValueError('private')
+        limited.failure = dict(kind='patchBytes', limit=64 << 20, observed=(64 << 20) + 1, slot='patch')
+
+        def fail(group, manifest, journal, deadline, cancelled, authorization):
+            if fault == 'journal':
+                try:
+                    journal.emit(dict(event='x' * 65536))
+                except ValueError:
+                    raise TimeoutError('another thread says only that it stopped') from None
+            if fault == 'late':
+                self.clock.monotonic.return_value = deadline
+            raise limited if fault != 'other' else ValueError('private')
+
+        export = Path.cwd() / 'export'
+        self.enterContext(patch.object(runner, 'BENCH_EXPORT', export))
+        with patch.object(runner, 'connected_launcher', return_value=fail):
+            for fault, expected in (('limit', None), ('mkdir', limited.failure), ('journal', 'lineBytes'), ('other', None), ('late', None)):
+                if fault == 'mkdir':
+                    export.mkdir()
+                for path in Path.cwd().glob('bench.*'):
+                    path.unlink()
+                answer = runner.supervise(approved(False), 120)
+                failure = answer.pop('evidenceFailure', None)
+                self.assertEqual(failure['kind'] if fault == 'journal' else failure, expected, fault)
+                self.assertEqual(answer, runner.result('timed_out', None, '') if fault == 'late' else
+                                 runner.result('failed', None, 'Protected Bench job refused.'))
+
     def test_only_the_matching_final_checkpoint_returns_after_launch(self):
         def finish(group, manifest, journal, deadline, cancelled, authorization):
             journal.sealed = True

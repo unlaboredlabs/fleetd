@@ -1,5 +1,6 @@
 """Linux primitives for the protected offline-native-train-v1 supervisor (Python 3.12+)."""
 
+from contextlib import suppress
 import ctypes
 import errno
 import hashlib
@@ -16,6 +17,7 @@ import time
 
 
 CGROUP = Path('/sys/fs/cgroup')
+EXPORT = Path('/run/fleetd-export')
 ENV = {'PATH': '/usr/sbin:/usr/bin:/bin', 'LANG': 'C.UTF-8'}
 HELPER = [sys.executable, '-I', str(Path(__file__).resolve())]
 LOADER = 'lib64/ld-linux-x86-64.so.2'
@@ -25,6 +27,14 @@ GIT_CONFIG = b'[safe]\n\tdirectory = /work\n[user]\n\tname = Offline Bench\n\tem
 def require(condition, reason):
     if not condition:
         raise ValueError(reason)
+
+
+class EvidenceLimit(ValueError):
+    """Evidence past a limit: which one, and at least how much there was."""
+
+    def __init__(self, reason, kind, limit, observed, slot):
+        super().__init__(reason)
+        self.failure = dict(kind=kind, limit=limit, observed=observed, slot=slot)
 
 
 def digest(path):
@@ -198,11 +208,43 @@ def session_store(store, uid, gid):
         mount('-t', 'tmpfs', '-o', f'mode={mode},nosuid,nodev', 'tmpfs', store / name)
 
 
+def drop_mount(folder):
+    subprocess.run(['umount', '--lazy', folder], env=ENV, stdin=subprocess.DEVNULL, check=True)
+    folder.rmdir()
+
+
 def drop_store(store):
-    for name in ('home', 'tmp'):
-        subprocess.run(['umount', '--lazy', store / name], env=ENV, stdin=subprocess.DEVNULL, check=True)
-        (store / name).rmdir()
+    for folder in (store / 'home', store / 'tmp'):
+        if folder.exists():
+            drop_mount(folder)
     store.rmdir()
+
+
+def export_store(name):
+    """Where a session's home and /tmp go in a job that exports its tool's files. In any other there is no such folder."""
+    live = EXPORT / 'live'
+    return live / name if live.is_dir() else None
+
+
+def leave_store(store):
+    """A finished session's home, left to the export with one rename: nothing here waits for a copy. Its /tmp is dropped."""
+    if store.parent == EXPORT / 'live':
+        with suppress(OSError, subprocess.SubprocessError):
+            drop_mount(store / 'tmp')
+            store.rename(EXPORT / 'done' / store.name)
+            return
+    drop_store(store)
+
+
+def note_secret(value):
+    """A value the export must keep out of its files. It exports nothing when one couldn't be noted."""
+    noted = EXPORT / 'secrets'
+    try:
+        with open(os.open(noted, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW), 'w') as out:
+            out.write(value + '\n')
+    except OSError:
+        with suppress(OSError):
+            noted.unlink()
 
 
 def session_mounts(root, uid, gid, store=None):

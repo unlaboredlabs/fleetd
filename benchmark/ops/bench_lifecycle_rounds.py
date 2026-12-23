@@ -12,7 +12,10 @@ import sys
 from bench_duplex import Bridge
 from bench_lifecycle_linux import MAX_EVIDENCE
 from bench_model_http import parse
-from bench_native_linux import empty, require, service
+from bench_native_linux import EvidenceLimit, empty, require, service
+
+
+MAX_PATCH = 64 << 20
 
 
 class RoundBridge(Bridge):
@@ -53,7 +56,8 @@ def revision(trial, account, root, base):
                     if not chunk:
                         break
                     data.extend(chunk)
-                    require(len(data) <= (64 << 20) + 41, 'round patch overflow')
+                    if len(data) > MAX_PATCH + 41:
+                        raise EvidenceLimit('round patch overflow', 'patchBytes', MAX_PATCH, len(data) - 41, 'patch')
         while child.poll() is None:
             trial.check()
             trial.cancelled.wait(.025)
@@ -66,11 +70,14 @@ def revision(trial, account, root, base):
             child.wait(timeout=1)
 
 
-def read_private(path, limit):
+def read_private(path, limit, slot=None):
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as source:
         info = os.fstat(source.fileno())
         require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and info.st_nlink == 1 and
-                not info.st_mode & 0o022 and info.st_size <= limit, 'invalid private round file')
+                not info.st_mode & 0o022, 'invalid private round file')
+        if slot and info.st_size > limit:
+            raise EvidenceLimit('invalid private round file', 'evidenceBytes', limit, info.st_size, slot)
+        require(info.st_size <= limit, 'invalid private round file')
         data = source.read(limit + 1)
         require(len(data) == info.st_size, 'changed private round file')
         return data
@@ -91,7 +98,7 @@ def evidence(trial, prefix, attempt, patch, bearers):
             data = files[slot]
         else:
             try:
-                data = read_private(path, MAX_EVIDENCE)
+                data = read_private(path, MAX_EVIDENCE, slot)
             except FileNotFoundError:
                 pins[slot] = None
                 continue

@@ -79,6 +79,9 @@ then reports that child's actual wait status. The supervisor independently
 checks the pidfd and leaf emptiness. The bridge outlives the workload through
 verified closure and drain. No observer ever uses tool stdout as evidence.
 
+In a job that [exports its tools' files](bench_native.md#files-left-to-an-export-opt-in), each
+dispatch's home is left to the caller instead of ending with the tool.
+
 Return value is the coverage checkpoint, **not** an overall job exit code.
 Preserve each normal exit independently, including a nonzero first exit
 before an approved repair. On exception retain the durable prefix as unknown;

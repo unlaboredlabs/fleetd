@@ -9,6 +9,9 @@ def encoded(value):
     return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode()
 
 
+JOURNAL_LIMITS = dict(journalLines=4096, lineBytes=65536, journalBytes=4 << 20)
+
+
 class Journal:
     def __init__(self, binding, mode, directory=Path('.')):
         self.binding = binding
@@ -19,6 +22,7 @@ class Journal:
         self.sealed = False
         self.coverage = 'unknown'
         self.broken = False
+        self.failure = None
 
     def emit(self, record):
         if self.sealed or self.broken:
@@ -26,8 +30,10 @@ class Journal:
         self.broken = True
         seq = self.seq + 1
         line = encoded(dict(binding=self.binding, seq=seq, previous=self.digest, record=record)) + b'\n'
-        if seq > 4096 or len(line) > 65536 or self.size + len(line) > 4 << 20:
-            raise ValueError('Bench journal overflow')
+        for kind, observed in dict(journalLines=seq, lineBytes=len(line), journalBytes=self.size + len(line)).items():
+            if observed > JOURNAL_LIMITS[kind]:
+                self.failure = dict(kind=kind, limit=JOURNAL_LIMITS[kind], observed=observed)
+                raise ValueError('Bench journal overflow')
         pending = self.directory / 'bench.tmp'
         with pending.open('xb') as out:
             out.write(line)

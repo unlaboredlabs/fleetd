@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import suppress
 import hashlib
+from itertools import count
 import json
 import os
 from pathlib import Path
@@ -17,8 +18,8 @@ import time
 import uuid
 
 from bench_native_host import BranchGone, encoded, host, sha, writer_head
-from bench_native_linux import (Parent, boot_ms, digest, drop_store, group, image_digest, private_runtime, require,
-                                service, session_store, stop, trusted)
+from bench_native_linux import (Parent, boot_ms, digest, export_store, group, image_digest, leave_store, private_runtime,
+                                require, service, session_store, stop, trusted)
 
 
 PROFILE = 'offline-native-train-v1'
@@ -78,7 +79,7 @@ class Trial:
         require(len(set(policy['sessionUids'])) == len(policy['sessionUids']) and
                 all(type(uid) is int and uid > 0 and uid not in users | groups for uid in policy['sessionUids']), 'invalid session UIDs')
         self.sessions = {}
-        self.stores = set()
+        self.stores, self.made = {}, count(1)
         self.lock = dict(trialId=manifest['trialId'], mode='native', scope=parent.scope,
                          networkSha256=manifest['integrity']['networkSha256'], relayId=manifest['integrity']['relayId'])
 
@@ -170,18 +171,18 @@ class Trial:
 
     def store(self, generation, uid, kept):
         """The home and /tmp of a dispatch: the failed one's, when it carries that one on, else empty."""
-        store = self.runtime / f'session-{generation}'
         if not kept:
             self.release(generation)
+            store = export_store(f'session-{next(self.made)}.{generation}') or self.runtime / f'session-{generation}'
             session_store(store, uid, uid)
-            self.stores.add(generation)
+            self.stores[generation] = store
         require(generation in self.stores, 'nothing kept of the failed turn')
-        return store
+        return self.stores[generation]
 
     def release(self, generation):
         if generation in self.stores:
-            drop_store(self.runtime / f'session-{generation}')
-            self.stores.discard(generation)
+            leave_store(self.stores[generation])
+            del self.stores[generation]
 
     def carried(self, event, identity, key):
         """The failed dispatch this one carries on, once, as the same turn of the same session."""
