@@ -404,7 +404,8 @@ export type SessionCall =
   | { op: "repo_inspect"; path: string }
   /** `token`: the workspace's GitHub App token for a GitHub repo the App reaches, sealed to the node's box key
    * (base64): the clone reads a private repo with it, so a joined machine needs no `gh auth login` of its own.
-   * `needsCommit`: a remote nothing was pushed to is refused, and leaves no folder (a node from before it clones it). */
+   * `needsCommit`: a clone with no commit checked out is refused and leaves no folder. The answer says `checkedOut`; a
+   * node from before it doesn't, and keeps such a clone. */
   | { op: "repo_clone"; addId: string; url: string; dest: string; token?: string; needsCommit?: boolean }
   | { op: "folder_make"; path: string; gitInit?: boolean; dryRun?: boolean }
   | { op: "gh_repo_list" }
@@ -497,6 +498,9 @@ export const signedOutRefusal = (message: string) => message.includes(SIGNED_OUT
 export const FOLDER_TAKEN = "folder taken: ";
 /** How a `folder_make`'s refusal starts when the folder holds something. */
 export const FOLDER_NOT_EMPTY = "folder not empty: ";
+
+/** Why a move doesn't take a clone with no commit checked out. */
+export const NOTHING_PUSHED = "nothing was pushed to its repo's default branch yet";
 
 /** Why a call failed. */
 export type SessionErrorCode = "not_found" | "invalid" | "runner_unavailable" | "git" | "internal";
@@ -592,7 +596,7 @@ export const LANDED_LOG_MAX = 5000;
 export const COMMIT_DIFF_MAX_BYTES = 8 * 1024 * 1024;
 
 export type ScannedRepo = { path: string; remote?: string };
-export type RepoFacts = { exists: boolean; isGit: boolean; remote?: string; defaultBranch?: string; workflowFiles?: string[] };
+export type RepoFacts = { exists: boolean; isGit: boolean; remote?: string; defaultBranch?: string; workflowFiles?: string[]; checkedOut?: boolean };
 export type GhRepo = { nameWithOwner: string; url: string; isPrivate?: boolean; description?: string; pushedAt?: string };
 export type GhRepos = { owners: string[]; repos: GhRepo[]; problem?: string };
 

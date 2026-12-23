@@ -465,7 +465,7 @@ export async function nodeCall(ctx: CallContext, call: Extract<SessionCall, { op
       }
     case "repo_clone":
       await repoClone(call.addId, call.url, call.dest, (p) => ctx.send({ t: "clone_progress", ...p }), hostToken(call.token, ctx.boxKey), call.needsCommit);
-      return { kind: "repo_facts", ...(await inspect(call.dest)) };
+      return { kind: "repo_facts", ...(await inspect(call.dest)), ...(call.needsCommit ? { checkedOut: true } : {}) };
     case "gh_repo_list":
       return { kind: "gh_repos", ...(await ghRepoList()) };
     case "landed_log":

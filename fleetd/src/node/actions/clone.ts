@@ -6,11 +6,11 @@ import { existsSync, mkdirSync, renameSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { dirname, isAbsolute } from "node:path";
 import type { ClonePhase } from "../../shared/contracts.ts";
-import type { CloneProgressFrame, GhRepo, GhRepos } from "../../shared/sessions.ts";
+import { type CloneProgressFrame, type GhRepo, type GhRepos, NOTHING_PUSHED } from "../../shared/sessions.ts";
 import { PARTIAL } from "../repos/index.ts";
 import { githubTokensOn, isGitToken, withGithubTokens } from "../repos/github.ts";
 import { ensureGh, GH_INSTALLING, ghAt, ghMissing, onGithub } from "../runner/gh_first.ts";
-import { hasCommit } from "../worktree/index.ts";
+import { hasHead } from "../worktree/index.ts";
 import { CallRefusal, invalid } from "./refusal.ts";
 
 const GH_LIMIT = "100";
@@ -97,7 +97,7 @@ async function gitClone(url: string, dest: string, progress: (p: Progress) => vo
 }
 
 /** How a clone authenticates: the workspace's GitHub token for the repo (`token`, opened), and what installs gh.
- * `needsCommit`: a repo with no commit is refused. */
+ * `needsCommit`: a clone with no commit checked out is refused. */
 export type CloneWith = { token?: string; installGh?: () => Promise<string>; needsCommit?: boolean };
 
 /**
@@ -130,7 +130,7 @@ export async function clone(url: string, dest: string, addId: string, progress: 
     await gitClone(url, partial, progress, using.token).catch((error: Error) => {
       throw noGh === undefined ? error : new Error(`${error.message} (${noGh})`);
     });
-    if (using.needsCommit && !(await hasCommit(partial))) throw new Error("nothing was pushed to its repo yet");
+    if (using.needsCommit && !(await hasHead(partial))) throw new Error(NOTHING_PUSHED);
     try {
       renameSync(partial, dest);
     } catch (error) {

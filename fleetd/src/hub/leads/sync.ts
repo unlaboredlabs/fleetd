@@ -11,7 +11,7 @@ import { dirname, join } from "node:path";
 import type { MachineId, ProjectRef, ThreadRef } from "../../shared/contracts.ts";
 import { FOLDER_COPY_PIECE } from "../../shared/folder_copy.ts";
 import { CAP_FOLDER_COPY, CAP_FOLDER_RESTORE, CAP_SESSION_COPY, CAP_SESSION_RESTORE } from "../../shared/node_link.ts";
-import { FOLDER_NOT_EMPTY } from "../../shared/sessions.ts";
+import { FOLDER_NOT_EMPTY, NOTHING_PUSHED } from "../../shared/sessions.ts";
 import { SESSION_COPY_PIECE } from "../../shared/session_copy.ts";
 import type { Hub } from "../api/hub.ts";
 import { chat } from "../chat/index.ts";
@@ -20,10 +20,12 @@ import { projectUpsert } from "../executor/projects.ts";
 import { link } from "../link/server.ts";
 import { projectDirName } from "../memory/index.ts";
 import { slugOr } from "../projects/adding.ts";
-import { folderMake, repoClone, repoScan } from "../projects/discover.ts";
+import { folderMake, repoClone, repoInspect, repoScan } from "../projects/discover.ts";
 import * as repos from "../repos/store.ts";
 import { store } from "../store/hub_store.ts";
 import { deliveries } from "../vault/deliver.ts";
+import { gitOk, nodeGit } from "../work/bind.ts";
+import { repoKeyOf } from "../work/repo_key.ts";
 import { LeadRecords } from "./records.ts";
 import { recoveryExpired } from "./stalled.ts";
 
@@ -335,6 +337,7 @@ export function uncloneable(hub: Hub, bot: ProjectRef): repos.RepoRemote | undef
  * Prepares `targetMachine` to run `bot`'s lead:
  * - The bot's own folder: a fresh clone of its own repo, else a folder with its synced files, registered via `project_upsert`.
  * - Its other repos: each cloned fresh onto `targetMachine` if not already checked out there, and registered alike.
+ * - A copy of a repo the bot has since left for another is not reused: it stays as it is, beside the new clone.
  * - Reconciles the bot's vault environment onto `targetMachine`.
  * Each copy is recorded as the bot's before its machine registers it: the machine's report of a project the hub knows
  * no bot for makes it a bot of its own, whose folder then refuses the moved lead's calls.
@@ -373,14 +376,28 @@ export async function prepareBotOnMachine(
     // Never an empty repo in its place: placement keeps such a bot where its code is (`uncloneable`).
     if (!url) throw new Error(`the bot's repo ${repo.name} has no remote to clone it from`);
     const to = `${(await scan()).cloneRoot.replace(/\/+$/, "")}/${folder}`;
-    const clone = (dest: string) => repoClone(hub, targetMachine, `move:${newUuid()}`, url, dest, true).then(() => dest);
+    const clone = async (dest: string) => ({ dest, facts: await repoClone(hub, targetMachine, `move:${newUuid()}`, url, dest, true) });
     // Retry with a unique directory name in case an earlier attempt left a folder behind.
-    return clone(to).catch(() => clone(`${to}-${newUuid().slice(0, 6)}`));
+    const { dest, facts } = await clone(to).catch(() => clone(`${to}-${newUuid().slice(0, 6)}`));
+    // A node from before `needsCommit` keeps an empty clone.
+    if (!facts.checkedOut) {
+      const head = await nodeGit(hub).git(targetMachine, dest, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
+      if (!head || head.code === null) throw new Error("fleetd there couldn't check the clone");
+      if (!gitOk(head)) throw new Error(NOTHING_PUSHED);
+    }
+    return dest;
+  };
+  /** Whether the folder recorded there is still a clone of the repo `repo` is now. */
+  const holds = async (repo: repos.RepoRemote, folder: string): Promise<boolean> => {
+    const url = repos.cloneUrlOf(repo);
+    if (!url) return true;
+    const { remote } = await repoInspect(hub, targetMachine, folder);
+    return remote !== undefined && (repoKeyOf(remote) ?? remote) === (repoKeyOf(url) ?? url);
   };
 
   const ownRepo = botRepos.find((r) => r.isOwn);
   if (ownRepo) {
-    dir ??= await cloned(ownRepo, slug);
+    if (!dir || (targetMachine !== ownRepo.machineId && !(await holds(ownRepo, dir)))) dir = await cloned(ownRepo, slug);
   } else {
     if (!dir) {
       const scanned = await scan();
@@ -405,7 +422,7 @@ export async function prepareBotOnMachine(
     if (repo === ownRepo || repo.machineId === targetMachine) continue;
     const have = s.checkoutGet(bot, targetMachine, repo.name);
     if (!have && !repos.cloneUrlOf(repo)) continue;
-    const root = have?.workspaceRoot ?? (await cloned(repo, `${slug}-${slugOr(repo.name, "repo")}`));
+    const root = have && (await holds(repo, have.workspaceRoot)) ? have.workspaceRoot : await cloned(repo, `${slug}-${slugOr(repo.name, "repo")}`);
     const id = have?.nodeProjectId ?? newUuid();
     // Registered again when recorded: the machine may have refused it the last time.
     s.checkoutUpsert(bot, targetMachine, id, root, repo.name, hub.clock.now());

@@ -171,8 +171,8 @@ export async function cloneToken(hub: Hub, m: MachineId, url: string): Promise<s
   }
 }
 
-/** Clones on the node; its progress frames go to the run's watcher (`clones`) until this returns. `needsCommit`: a repo
- * nothing was pushed to is refused. */
+/** Clones on the node; its progress frames go to the run's watcher (`clones`) until this returns. `needsCommit`: a clone
+ * with no commit checked out is refused. */
 export async function repoClone(hub: Hub, m: MachineId, addId: string, url: string, dest: string, needsCommit = false): Promise<RepoFacts> {
   const token = await cloneToken(hub, m, url);
   const call: SessionCall = {
