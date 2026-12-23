@@ -12,8 +12,8 @@ export type ConnectionModelName = { connectionId: string; model: string };
 
 /** `name`'s connection and the endpoint's own model ID; undefined for a model of a built-in provider. */
 export function connectionModel(name: string): ConnectionModelName | undefined {
-  const found = REF.exec(name);
-  return found !== null && MODEL_ID.test(found[2]!) ? { connectionId: found[1]!, model: found[2]! } : undefined;
+  const [, connectionId = "", model = ""] = REF.exec(name) ?? [];
+  return MODEL_ID.test(model) ? { connectionId, model } : undefined;
 }
 
 export const isConnectionModel = (name: string | undefined): boolean => name?.startsWith("@") === true;
