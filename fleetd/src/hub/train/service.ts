@@ -31,7 +31,7 @@ import { fixYourPr, type PromptsLike, SHIPPED_PROMPTS } from "./prompts.ts";
 import { ChangeRecords, DRAFT, errorText, HEAD_STATES, isDraft, type ListFilter, parsePrUrl, TERMINAL_STATES, WAIT_BACK, WAIT_BLOCKED, WAIT_CI, WAIT_OWN_RED, WAIT_PERSON, WAIT_REGEN, WAIT_SCREENS, WAIT_UNSTARTED, WAITING } from "./records.ts";
 import { conflicted, forgetRegens, REGEN_RUNNING, type Regenerate } from "./regen.ts";
 import { restack, waitingForBase } from "./restack.ts";
-import { type Copies, prHasWorkflow, unsafeReopen } from "./pr_workflows.ts";
+import { type Copies, prHasWorkflow } from "./pr_workflows.ts";
 import { repoChecks, type Cached as RepoChecksCached, type TrainSettings } from "./repo_checks.ts";
 import * as reverts from "./reverts.ts";
 import {
@@ -221,6 +221,7 @@ const PUSH_SLACK_MS = 5000;
 const WORKFLOWS_KEPT = 32;
 /** How often a wait on a head nothing reported on asks again whether any CI runs on it. */
 const NO_CI_RECHECK_MS = 60_000;
+const WAIT_EXPECTED = "expected_check";
 const MERGE_RETRY_FIRST_MS = 15_000;
 const MERGE_RETRY_MAX_MS = 5 * 60_000;
 const REBASE_FIRST_WAIT_MS = 1000;
@@ -240,6 +241,7 @@ export type CiOutcome =
   | { kind: "none" }
   | { kind: "red"; runs: CheckRun[]; own?: Flaky[] }
   | { kind: "timeout"; stall: Stall }
+  | { kind: "missing" }
   | { kind: "moved"; closed?: true }
   | { kind: "held"; ids: string[] };
 
@@ -786,14 +788,14 @@ export class Train {
     return this.tellAuthorWith(change, problem, "");
   }
 
-  private async tellAuthorWith(change: Change, problem: string, details: string, except?: string): Promise<void> {
+  private async tellAuthorWith(change: Change, problem: string, details: string): Promise<void> {
     change = this.withWriter(change);
     const set = this.promptSet(change);
     const open = openBlocking(this.records.db, change.prUrl, this.options.bench);
     const all = [details.trim(), open].filter((d) => d !== "").join("\n\n");
     const text = fixYourPr(set, change, problem, all);
     if (change.taskId !== undefined) {
-      const why = await back.tellWriter(this, change, change.taskId, text, TRAIN_BY, except);
+      const why = await back.tellWriter(this, change, change.taskId, text);
       if (why === undefined) return;
       this.warnHourly([`train: author ${change.taskId} of ${change.changeId} not messaged`], why, `train: author ${change.taskId} of ${change.changeId} not messaged: ${why}`);
     }
@@ -1020,7 +1022,7 @@ export class Train {
       const s = (n: number) => (n === 1 ? "" : "s");
       switch (stall.kind) {
         case "no_checks": {
-          what = stall.reason ?? `no check reported within ${min(this.options.ciTimeoutMs)} min`;
+          what = `no check reported within ${min(this.options.ciTimeoutMs)} min`;
           // Commit statuses alone aren't the CI of a repo with workflows, whose check runs may still come, until named.
           const statuses = await this.github.statuses(change.repo, change.headSha).catch(() => []);
           const others = [...new Set(statuses.map((x) => x.context).filter((c) => c !== TRAIN_CONTEXT))];
@@ -1075,8 +1077,7 @@ export class Train {
     // Checks that never ran or never reported start only on a push, and a removed job needs its tree changed: either
     // way it is its author's, as red CI is.
     const again = stall !== undefined && stall.kind !== "removed" ? `; ${PUSH_AGAIN}` : "";
-    // A writer waiting on this PR cannot wait for the missing checks to wake it.
-    await this.tellAuthorWith(parked, `the merge train did not merge it: ${why}${again}`, "", stall?.kind === "no_checks" ? change.prUrl : undefined);
+    await this.tellAuthor(parked, `the merge train did not merge it: ${why}${again}`);
     // A misnamed check in the bot's train settings, or a rule only a repo admin changes: its lead hears too.
     if (stall?.kind === "never_ran" || stall?.kind === "removed") {
       await this.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, `${why}; its author was told too`), change.workstreamId);
@@ -1355,10 +1356,7 @@ export class Train {
         if (alone && last.length === 0 && now - asked >= NO_CI_RECHECK_MS) {
           asked = now;
           if (await this.withoutCi(change, base, true)) return { kind: "none" };
-          if (runsRead && now - start >= this.options.checksStartWaitMs) {
-            const reason = await this.startMissingChecks(change, base);
-            if (reason) return { kind: "timeout", stall: { kind: "no_checks", reason } };
-          }
+          if (runsRead && (await this.unstartedChecks(change, base, start))) return { kind: "missing" };
         }
         await this.refresh(repo);
       }
@@ -1377,54 +1375,6 @@ export class Train {
       }
       if (between) await between();
       await this.options.sleep(this.busyWait(start, CI_FIRST_WAIT_MS));
-    }
-  }
-
-  /** One reopened event on a reviewed PR whose CI never started. A failed read is no reason to close a PR. */
-  private async startMissingChecks(change: Change, base: string): Promise<string | undefined> {
-    const { repo, changeId, headSha, prNumber } = change;
-    // A force-push can restore an older head. Even leaving and rejoining the train must not buy another attempt.
-    const kind = `reopen_ci:${headSha}`;
-    const tried = this.records.forPr(repo, prNumber, -1).map(c => this.records.wait(c.changeId, kind)).find(Boolean);
-    if (tried && this.nowMs() - tried.sinceMs < this.options.checksStartWaitMs) return;
-    // A re-review can finish alongside CI. Its verdict normally gets bound only after CI passes.
-    const current = this.records.get(changeId);
-    if (current?.state !== "ci" || current.headSha !== headSha) return;
-    if (!batch.reviewed(current)) {
-      const verdict = await this.gate.again(current);
-      if (verdict.kind !== "ready") return;
-      this.addReviews(current, verdict.reviews);
-    }
-    let pull: Pull;
-    let unsafe: string | undefined;
-    try {
-      const ci = await this.ciConfig(repo, base);
-      if (!ci.requiredComplete) return;
-      if (!(await this.hasCi(change, base, this.ciHeads(change)))) return;
-      if (!tried) {
-        const copies = await this.workflowCopies(repo, base, headSha, ci);
-        unsafe = unsafeReopen(copies, { base, head: change.branch, paths: await this.changePaths([change]) });
-      }
-      // Check even the statuses outside the fast set and Actions runs that don't have a job yet.
-      const [runs, statuses, workflows] = await Promise.all([
-        this.github.allCheckRuns(repo, headSha), this.github.statuses(repo, headSha), this.github.shaRuns(repo, headSha),
-      ]);
-      if (runs.length || statuses.some(s => s.context !== TRAIN_CONTEXT) || workflows.length) return;
-      pull = await this.github.pull(repo, prNumber);
-    } catch {
-      return;
-    }
-    if (pull.state !== "open" || pull.merged || pull.draft || isHeld(pull) || conflicts(pull) || pull.base.ref !== base || pull.head.sha.toLowerCase() !== headSha) return;
-    const live = this.records.get(changeId);
-    if (live?.state !== "ci" || live.headSha !== headSha || !batch.reviewed(live) || this.host.moved?.() !== undefined || this.stopped.signal.aborted) return;
-    if (tried) return "no check started even after reopening the PR";
-    if (unsafe) return `no check started and reopening the PR could skip CI because ${unsafe}`;
-    // Claim before the write, across restarts and repeated visits to CI.
-    if (!this.records.startWait(change, kind, headSha, this.nowMs(), "tried")) return;
-    try {
-      await this.github.restartChecks(repo, pull);
-    } catch (error) {
-      return `no check started and the train couldn't restart CI (${githubWhy(error)}). If closed, run \`gh pr reopen ${change.prUrl}\` first`;
     }
   }
 
@@ -1698,10 +1648,6 @@ export class Train {
     return (await this.github.statuses(repo, sha)).some((s) => s.context !== TRAIN_CONTEXT);
   }
 
-  private ciHeads(change: Change): string[] {
-    return [...new Set([change.headSha, ...change.reviews.map((r) => r.prHeadSha)].map((s) => s.toLowerCase()))];
-  }
-
   /**
    * Whether no CI runs on the Change's PR into `base` (`hasCi` turned over, with what reports on the Change's head and on each
    * head it was reviewed at: CI that reports only on PRs, not yet on a fresh rebase, still counts): nothing will ever
@@ -1712,7 +1658,7 @@ export class Train {
    */
   async withoutCi(change: Change, base: string, fresh = false): Promise<boolean> {
     const repo = change.repo;
-    const heads = this.ciHeads(change);
+    const heads = [...new Set([change.headSha, ...change.reviews.map((r) => r.prHeadSha)].map((s) => s.toLowerCase()))];
     try {
       if (await this.hasCi(change, base, heads)) return false;
       if (!fresh) return true;
@@ -2092,12 +2038,14 @@ export class Train {
     const chain: batch.Stage[] = [{ pr: inCi.prNumber, sha: headSha, title: rebased.title, members: [{ change: inCi, pull: rebased }], added: 1, lone: true }];
     // No batch stacks behind it where each PR merges as itself, or when it is urgent.
     const stack = inCi.urgent !== true && (await this.oneAtATime(repo, base)) === undefined && !repoVerifying(this, repo, inCi.projectRef) ? batch.stacker(this, repo, base, chain) : undefined;
-    // A PR no CI runs on goes on its review alone. One whose checks haven't started gets one retry in pollCi.
+    // A PR no CI runs on goes on its review alone. One whose checks exist but haven't started waits for them, its
+    // writer told after `checksStartWaitMs` (`unstartedChecks`).
     const without = await this.withoutCi(inCi, base, true);
     if (this.options.bench?.privateGit && !without) throw new Error("Private Bench requires verified absence of CI");
     const outcome: CiOutcome = without
       ? { kind: "none" }
       : ((await this.watchCi(inCi, repo, headSha, base, lone, noted, undefined, stack)) ?? { kind: "timeout", stall: { kind: "running" } });
+    if (outcome.kind === "missing") return batch.dropBehind(this, chain, "its checks never started", base);
     const noCi = outcome.kind === "none";
     const failed =
       outcome.kind === "green" || noCi
@@ -2206,6 +2154,15 @@ export class Train {
       }
       status = out.status;
       message = out.message;
+      if (awaitsChecks(message, true)) {
+        // Green runs on the commit (such as a manual dispatch) may not satisfy the PR's required check.
+        const now = this.nowMs();
+        this.records.startWait(merging, WAIT_EXPECTED, headSha, now, WAITING);
+        const first = this.records.wait(merging.changeId, WAIT_EXPECTED)!;
+        if (now - first.sinceMs >= this.options.checksStartWaitMs) {
+          return this.missingChecks(merging, `GitHub still refuses the merge for a missing required check (${oneLine(message)})`);
+        }
+      } else this.records.endWait(merging.changeId, WAIT_EXPECTED);
       if (!awaitsChecks(message) || this.nowMs() - mergingSince >= this.options.ciTimeoutMs) break;
       // GitHub still waits on a required check for this head: wait for it too and merge again.
       console.info(`train: merge of ${inCi.changeId} refused until checks report: ${message}`);
@@ -2223,6 +2180,7 @@ export class Train {
       // GitHub may require a check the cached config doesn't name yet: read the base's rules again.
       this.ciConfigs.delete(`${repo}\u0000${base}`);
       const o = await this.waitCi(backInCi, repo, headSha, base, undefined, noted);
+      if (o.kind === "missing") return;
       if (o.kind === "red") return this.ciFailed(backInCi, o.runs, undefined, o.own);
       if (o.kind === "timeout") return this.ciFailed(backInCi, [], o.stall);
       if (o.kind === "moved") return this.leftCi(backInCi, o);
@@ -2309,11 +2267,11 @@ export class Train {
   async refresh(repo: string): Promise<void> {
     const changes = this.records.inTrain(repo, ["queued", "reviewing", "ready", "needs_rebase", "ci_failed"]);
     const ids = new Set(changes.map((c) => c.changeId));
-    this.records.keepWaits(repo, [WAIT_UNSTARTED, WAIT_BLOCKED, WAIT_PERSON, WAIT_BACK, WAIT_OWN_RED, STRANDED], [...ids]);
+    this.records.keepWaits(repo, [WAIT_BLOCKED, WAIT_PERSON, WAIT_BACK, WAIT_OWN_RED, STRANDED], [...ids]);
     for (const id of [...this.lateReruns.keys()]) if (!ids.has(id)) this.lateReruns.delete(id);
     person.forget(this, repo, ids);
     const live = [...this.records.inTrain(repo, ["rebasing", "ci", "merging"]), ...changes].map((c) => c.changeId);
-    this.records.keepWaits(repo, [WAIT_CI, WAIT_SCREENS], live);
+    this.records.keepWaits(repo, [WAIT_CI, WAIT_SCREENS, WAIT_UNSTARTED, WAIT_EXPECTED], live);
     forgetRegens(this, repo, live);
     for (const change of changes) {
       let pull: Pull;
@@ -2416,50 +2374,65 @@ export class Train {
     ]);
   }
 
-  /** A Change in line whose head has no check `checksStartWait` after the train first saw it (D191). */
-  private async unstartedChecks(change: Change, base: string): Promise<void> {
-    if (base !== this.sync.base(change.repo)) return;
-    const head = change.headSha;
+  /** The same 15-minute wait in line and in CI. A queued workflow may not have a check run yet. */
+  private async unstartedChecks(change: Change, base: string, ciStart?: number): Promise<boolean> {
+    const { repo, headSha, changeId } = change;
+    if (base !== this.sync.base(repo)) return false;
     const now = this.nowMs();
-    this.records.startWait(change, WAIT_UNSTARTED, head, now, WAITING);
-    const wait = this.records.wait(change.changeId, WAIT_UNSTARTED);
-    if (!wait || wait.state !== WAITING || now - wait.sinceMs < this.options.checksStartWaitMs) return;
-    const ci = await this.ciConfigOk(change.repo, base);
-    if (!ci?.requiredComplete) return;
-    const required = ci.requiredChecks.filter((c) => c !== TRAIN_CONTEXT);
-    if (ci.workflows.length === 0 && required.length === 0) return;
-    // Workflows, but none that runs on it: nothing to start.
-    if (await this.withoutCi(change, base)) return;
-    const counts = (name: string) => name !== TRAIN_CONTEXT && (required.length === 0 || required.includes(name));
-    let started: boolean;
+    this.records.startWait(change, WAIT_UNSTARTED, headSha, ciStart ?? now, WAITING);
+    const wait = this.records.wait(changeId, WAIT_UNSTARTED);
+    if (!wait || wait.state !== WAITING || now - wait.sinceMs < this.options.checksStartWaitMs) return false;
+    if (!(await this.ciConfigOk(repo, base))?.requiredComplete) return false;
+    // The CI loop just checked this before calling us.
+    if (ciStart === undefined && (await this.withoutCi(change, base))) return false;
+    let live = this.records.get(changeId);
+    if (live?.headSha !== headSha) return false;
+    if (!batch.reviewed(live) && live.state === "ci") {
+      const verdict = await this.gate.again(live);
+      if (verdict.kind !== "ready") return false;
+      live = this.addReviews(live, verdict.reviews);
+    }
+    if (!live || live.headSha !== headSha || !batch.reviewed(live)) return false;
     try {
-      const runs = await this.github.checkRuns(change.repo, head);
-      if (runs.some((r) => counts(r.name))) started = true;
-      else {
-        try {
-          started = (await this.github.statuses(change.repo, head)).some((s) => counts(s.context));
-        } catch (error) {
-          return this.warnHourly([`train: statuses of ${change.changeId} not read`], ghMessage(error), `train: statuses of ${change.changeId} not read: ${ghMessage(error)}`);
-        }
+      const [runs, statuses, workflows] = await Promise.all([
+        this.github.checkRuns(repo, headSha), this.github.statuses(repo, headSha), this.github.shaRuns(repo, headSha),
+      ]);
+      if (runs.length || statuses.some(s => s.context !== TRAIN_CONTEXT) || workflows.length) {
+        this.records.setWait(changeId, WAIT_UNSTARTED, headSha, "read");
+        return false;
       }
     } catch (error) {
-      return this.warnHourly([`train: check runs of ${change.changeId} not read`], ghMessage(error), `train: check runs of ${change.changeId} not read: ${ghMessage(error)}`);
+      this.warnHourly([`train: checks of ${changeId} not read`], ghMessage(error), `train: checks of ${changeId} not read: ${ghMessage(error)}`);
+      return false;
     }
-    this.records.setWait(change.changeId, WAIT_UNSTARTED, head, "read");
-    if (started) return;
+    await this.missingChecks(live, "no check, commit status or workflow run appeared");
+    return true;
+  }
+
+  /** Park this head until its writer pushes. A green manual run mustn't put it straight back in the queue. */
+  private async missingChecks(change: Change, reason: string): Promise<void> {
+    const { changeId, headSha } = change;
     const min = Math.floor(this.options.checksStartWaitMs / 60_000);
-    const text =
-      `no check started on its head ${short(head)} in ${min} min: GitHub skipped its CI, or no workflow took the push. It ` +
-      "keeps its place in the train; push to it again (an empty commit will do) to start its CI";
-    change = this.withWriter(change);
-    if (change.taskId !== undefined) {
+    const why = `After ${min} min on ${short(headSha)}, ${reason}.`;
+    if (this.records.get(changeId)?.headSha !== headSha) return;
+    const parked = this.update(changeId, ["ready", "ci", "merging"], c => ({ ...c, state: "ci_failed", lastError: errorText(why) }));
+    if (!parked) return;
+    const kind = `checks_told:${headSha}`;
+    if (this.records.forPr(change.repo, change.prNumber, -1).some(c => this.records.wait(c.changeId, kind))) return;
+    this.records.startWait(parked, kind, headSha, this.nowMs(), "told");
+    this.emit(change.projectRef, "change.ci_failed", `${changeId} ${why}`, { changeId, workstreamId: change.workstreamId, checks: [] });
+    const text = `${why} Make sure the PR base is main. Rebase onto origin/main only if it conflicts. ` +
+      "Run \`git commit --amend --no-edit\`, then \`git push --force-with-lease\` so GitHub starts the normal PR checks.";
+    const writer = this.withWriter(parked);
+    if (writer.taskId) {
       try {
-        await this.host.messageTask(change.projectRef, TRAIN_BY, change.taskId, `Your PR ${change.prUrl} (${change.changeId}): ${text}.`);
+        await this.host.messageTask(writer.projectRef, TRAIN_BY, writer.taskId, `Your PR ${writer.prUrl}: ${text}`);
+        return;
       } catch (error) {
-        this.warnHourly([`train: author ${change.taskId} of ${change.changeId} not messaged`], (error as Error).message, `train: author ${change.taskId} of ${change.changeId} not messaged: ${(error as Error).message}`);
+        this.warnHourly([`train: author ${writer.taskId} not messaged`], ghMessage(error), `train: author ${writer.taskId} not messaged: ${ghMessage(error)}`);
       }
     }
-    await this.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, text), change.workstreamId);
+    await this.wakeLead(change.projectRef, prNote(changeId, change.prUrl, text), change.workstreamId);
   }
 
   /**

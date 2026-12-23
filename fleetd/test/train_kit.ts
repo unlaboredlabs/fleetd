@@ -196,7 +196,6 @@ export class FakeGh implements GhRunner {
   pullJson(n: number, p: FakePull): Record<string, unknown> {
     return {
       number: n,
-      node_id: `PR_${n}`,
       title: p.title,
       state: p.state,
       merged: p.merged,

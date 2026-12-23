@@ -69,7 +69,7 @@ export function mustReport(fast: Fast | undefined, required: string[] | undefine
  * Whether GitHub refused a merge for required checks that haven't reported on the head yet, or still run, rather than
  * for red ones or anything else. Read from GitHub's own words, the quoted check names left out.
  */
-export function awaitsChecks(message: string): boolean {
+export function awaitsChecks(message: string, missingOnly = false): boolean {
   const words = message
     .split('"')
     .filter((_, i) => i % 2 === 0)
@@ -79,9 +79,10 @@ export function awaitsChecks(message: string): boolean {
     .split(/[.\n]/)
     .map((s) => s.trim())
     .filter((s) => s.includes("status check"));
+  const states = missingOnly ? ["expected"] : ["expected", "in progress", "pending", "queued"];
   return (
     about.length > 0 &&
-    about.every((s) => ["is ", "are "].some((verb) => ["expected", "in progress", "pending", "queued"].some((state) => s.endsWith(`${verb}${state}`))))
+    about.every((s) => ["is ", "are "].some((verb) => states.some((state) => s.endsWith(`${verb}${state}`))))
   );
 }
 
@@ -167,8 +168,8 @@ export const allCancelled = (red: CheckRun[]) => red.every((r) => r.conclusion =
 
 /** How CI on a head ran out of time. */
 export type Stall =
-  /** No check reported within `ciTimeout`, or the attempt to start them failed. */
-  | { kind: "no_checks"; reason?: string }
+  /** No check reported within `ciTimeout`. */
+  | { kind: "no_checks" }
   /** Its checks, this many, all waited `ciQueueCeiling` for runners and none started. */
   | { kind: "queued"; count: number }
   /** It ran for `ciTimeout` from its first check's start without finishing. */
