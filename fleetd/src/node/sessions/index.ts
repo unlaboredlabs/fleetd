@@ -1738,10 +1738,11 @@ export class SessionService {
     return { kind: "folder", path: dir };
   }
 
-  /** Keeps a session's MCP servers in its directory for its next start. */
-  #keepMcp(id: string, kept: mcp.Kept): void {
+  /** Keeps a session's MCP servers in its directory for its next start: for one its launch keeps to a few tools
+   * (`local`, its own record), only the ones its list names (actions/mcp.ts `keptTo`). */
+  #keepMcp(id: string, kept: mcp.Kept, local: Pick<SessionRow["local"], "allowedOnly" | "allowedTools">): void {
     try {
-      mcp.keep(join(this.home, "sessions", id), kept);
+      mcp.keep(join(this.home, "sessions", id), local.allowedOnly ? { ...kept, config: mcp.keptTo(kept.config, local.allowedTools ?? []) } : kept);
     } catch (error) {
       console.log(`${nowIso()} WARN the session's MCP servers were not kept: ${(error as Error).message} {"session":"${id}"}`);
     }
@@ -1760,7 +1761,7 @@ export class SessionService {
     const row = this.store.session(id);
     if (!row) return;
     const role = mcp.kept(join(this.home, "sessions", id))?.role ?? mcp.roleOf(row.local.role, row.local.branch);
-    if (role) this.#keepMcp(id, { role, config });
+    if (role) this.#keepMcp(id, { role, config }, row.local);
   }
 
   /** The hub's skills for a session changed: kept for its next start, and its skills folder written again now, so a
@@ -2084,7 +2085,7 @@ export class SessionService {
       stages.done("restore");
     }
     const dir = join(this.home, "sessions", id);
-    if (launch.mcpRole && launch.mcp) this.#keepMcp(id, { role: launch.mcpRole, config: launch.mcp });
+    if (launch.mcpRole && launch.mcp) this.#keepMcp(id, { role: launch.mcpRole, config: launch.mcp }, row.local);
     try {
       skills.keepSkills(dir, launch.skills ?? []);
     } catch (error) {
@@ -3194,7 +3195,8 @@ exec /bin/sh "$@"
       ...(systemPrompt ? { systemPrompt } : {}),
       disallowedTools: [...claude.ALWAYS_DISALLOWED, ...claude.roleDisallowed(role), ...(row.local.disallowedTools ?? []), ...(this.#gated(row) ? ["Monitor"] : [])],
       mcpConfig,
-      strictMcp: sessionMcp.strict,
+      // A session kept to a few tools reads no server but the ones written for it, kept servers or none.
+      strictMcp: sessionMcp.strict || !!row.local.allowedOnly,
       settings,
       pluginDirs,
       env,
