@@ -174,9 +174,9 @@ export async function probeConnection(ask: Ask, input: { address: string; key?: 
       header = "x-api-key";
       const again = await round(about);
       // A path that no longer refuses the key took it: what it says instead is the cause.
-      const took = again.filter((s, i) => s.ok || (said[i]!.why === "key" && s.why !== "key" && s.why !== "unreachable"));
-      if (took.length > 0) said = took;
-      else header = "bearer";
+      said = said.map((s, i) => (again[i]!.ok || (s.why === "key" && again[i]!.why !== "unreachable") ? again[i]! : s));
+      // Another path may take only the first header, so the next model starts with that again.
+      if (!said.some((s) => s.ok)) header = "bearer";
     }
     const kinds = said.filter((s) => s.ok).map((s) => s.kind);
     if (kinds.length > 0) return { kinds, keyHeader: header, models };

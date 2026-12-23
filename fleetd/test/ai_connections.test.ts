@@ -346,6 +346,11 @@ test("an added model is offered only where a machine online can run it", async (
   expect(JSON.stringify(leadModels(k.hub, PROJECT))).not.toContain(ref(KIMI));
   await expect(pick()).rejects.toThrow("no machine online can run it yet");
   expect(() => spawnProfile(k.hub, PROJECT, { kind: "write", model: ref(KIMI) })).toThrow("no machine online can run it yet");
+  // Nor while none is online: what one could run isn't known then.
+  for (const m of k.machines.values()) m.up = false;
+  expect(await offers()).toBe(false);
+  await expect(pick()).rejects.toThrow("no machine online can run it yet");
+  for (const m of k.machines.values()) m.up = true;
   k.machines.get("lab-b")!.runs = true;
   expect(await offers()).toBe(true);
   await pick();

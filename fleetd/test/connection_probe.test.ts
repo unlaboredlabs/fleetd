@@ -5,7 +5,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connectionFetch, connectionKey, testConnection } from "../src/node/actions/connections.ts";
-import { AddressRefused, addressProblem, candidates, connectionAddress, listedModels } from "../src/shared/connection_probe.ts";
+import { AddressRefused, addressProblem, type Ask, candidates, connectionAddress, listedModels, probeConnection } from "../src/shared/connection_probe.ts";
 import type { ConnectionProbe } from "../src/shared/connections.ts";
 import { LISTED, standIn, type StandIn, type StandInSet } from "./stand_in_endpoint.ts";
 
@@ -55,6 +55,19 @@ test("a key only x-api-key takes: what the endpoint says next is the cause, not 
   s.set = { ...s.set, refuses: undefined };
   expect(failed(await testConnection(s.address, KEY, "none"))).toMatchObject({ at: "model", why: "model" });
   expect(failed(await testConnection(s.address, "wrong-key", undefined)).why).toBe("key");
+});
+
+test("each listed model is tried with both headers when paths differ in the one they take", async () => {
+  const reply = (status: number, body: unknown) => ({ status, text: JSON.stringify(body) });
+  const ask: Ask = async (url, { headers, body }) => {
+    if (body === undefined) return reply(200, { data: [{ id: "unavailable" }, { id: "working" }] });
+    const chat = url.endsWith("/chat/completions");
+    if (!chat && !url.endsWith("/messages")) return reply(404, {});
+    if (headers[chat ? "authorization" : "x-api-key"] === undefined) return reply(401, {});
+    if (chat && JSON.parse(body).model === "working") return reply(200, { choices: [{ message: { content: "OK" } }] });
+    return reply(404, { error: { message: "Unknown model" } });
+  };
+  expect(await probeConnection(ask, { address: "https://models.example.com/v1", key: KEY })).toMatchObject({ kinds: ["chat"], keyHeader: "bearer" });
 });
 
 test("a list with no model an agent can run says so", async () => {

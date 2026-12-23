@@ -116,15 +116,15 @@ export function allModels(hub: Hub, served: ServedModels = cachedServed(hub)): A
   });
 }
 
-/** The added endpoints' models that are on (../connections), as the pickers and Auto may use them: none while no machine
+/** The added endpoints' models that are on (../connections), as the pickers and Auto may use them: none unless a machine
  * online has a fleetd that can run one. `refused` as `ConnectionStore.on`. */
 export function addedOn(hub: Hub, refused?: ReadonlyMap<string, string>): AiModel[] {
   const on = new ConnectionStore(hub.db.conn).on(refused);
   if (on.length === 0) return on;
-  const online = store(hub)
+  const runs = store(hub)
     .machinesList()
-    .filter((m) => m.agentsMac !== true && linked(hub, m.machineId));
-  return online.length > 0 && !online.some((m) => nodeCan(hub, m.machineId, CAP_OPENCODE)) ? [] : on;
+    .some((m) => m.agentsMac !== true && linked(hub, m.machineId) && nodeCan(hub, m.machineId, CAP_OPENCODE));
+  return runs ? on : [];
 }
 
 /** What the pickers, the lead's Models list and Auto may use now: the keys (`modelKey`) of the models that are on. */
