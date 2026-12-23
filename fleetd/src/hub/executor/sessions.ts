@@ -154,9 +154,11 @@ export function runnerRefusal(hub: Hub, m: MachineId, operation: "launch" | "sen
   return problem === undefined ? undefined : ExecutorError.failed(m, operation, problem, runnerFix(info, m));
 }
 
-function mcpConfig(hub: Hub, r: ProjectRef): McpSessionConfig | undefined {
+/** The servers of a session in project `r` (a bot's own folder, or a repo added to one), `bot` the bot it works for
+ * when that isn't `r`: its "Ask me before it acts" decides what its agents leave to its lead. */
+function mcpConfig(hub: Hub, r: ProjectRef, bot?: () => ProjectRef): McpSessionConfig | undefined {
   try {
-    return mcpServers(hub).sessionConfig(r) as McpSessionConfig;
+    return mcpServers(hub).sessionConfig(r, bot) as McpSessionConfig;
   } catch (error) {
     console.warn(`MCP servers of ${r.projectId} not read: ${(error as Error).message}`);
     return undefined;
@@ -248,7 +250,8 @@ export async function launch(hub: Hub, m: MachineId, input: LaunchInput, options
     else prompt = `${system}\n\n${input.prompt}`;
   }
   if (prompt === "") throw ExecutorError.failed(m, "launch", "the prompt is empty");
-  const mcp = options.mcp ?? (options.mcpRole !== undefined ? mcpConfig(hub, r) : undefined);
+  // An agent's bot is its task's (`usageProjectRef`), whichever of the bot's repos it works in.
+  const mcp = options.mcp ?? (options.mcpRole !== undefined ? mcpConfig(hub, r, () => options.usageProjectRef ?? r) : undefined);
   const call = launchCall(m, input, options, { title, runner, chosen, rules, skills, mcp, prompt, systemPrompt });
   const sessionId = call.sessionId;
   // Recorded before the session runs, so its first limit already counts against its account.
@@ -330,7 +333,8 @@ function changedMcp(hub: Hub, r: ThreadRef): [McpSessionConfig | undefined, [str
   const project = projectOfThread(hub, r, last);
   if (project === undefined) return [undefined, undefined];
   const bot = store(hub).botForNodeProject(r.machineId, project) ?? { machineId: r.machineId, projectId: project };
-  const config = mcpConfig(hub, bot);
+  // An agent's bot is its task's, as at its launch; a lead's thread is in its bot's own project.
+  const config = mcpConfig(hub, bot, () => TaskRecords.byThread(hub.db.conn, r)?.task.projectRef ?? bot);
   if (!config) return [undefined, undefined];
   const d = digest(config);
   return last?.[1] === d ? [undefined, undefined] : [config, [project, d]];
