@@ -36,9 +36,10 @@ type Phase =
 
 /**
  * The steps in the sheet's place (its head says "Connect Google"). `rows`: the workspace's Google connections as the
- * hub has them now. `server`: the one to sign in again; none adds an account. `several`: the hub keeps more than one.
+ * hub has them now. `server`: the one to sign in again; none adds an account. `several`: whether another can be added
+ * now; undefined on a hub from before it kept several, which is told neither.
  */
-export function GoogleConnect(props: { rows: ReadonlyArray<McpServer>; server: string | undefined; several: boolean; needsKey: boolean; admin: boolean; onClose: () => void }) {
+export function GoogleConnect(props: { rows: ReadonlyArray<McpServer>; server: string | undefined; several: boolean | undefined; needsKey: boolean; admin: boolean; onClose: () => void }) {
   const { rows, server, needsKey, admin, onClose } = props;
   const { hub } = useDataLayer();
   const call = useHubCall();
@@ -83,7 +84,7 @@ export function GoogleConnect(props: { rows: ReadonlyArray<McpServer>; server: s
     const hubUrl = appUrl === undefined ? {} : { hubUrl: appUrl.includes("://") ? appUrl : `http://${appUrl}` };
     void window.fleetd
       .signInReturn(hub)
-      .then((to) => call("google_connect", { ...hubUrl, ...(to === null ? {} : { returnTo: to }), ...(!props.several ? {} : server !== undefined ? { server } : { add: true }) }).then((out) => ({ ...out, to })))
+      .then((to) => call("google_connect", { ...hubUrl, ...(to === null ? {} : { returnTo: to }), ...(props.several === undefined ? {} : server !== undefined ? { server } : props.several ? { add: true } : {}) }).then((out) => ({ ...out, to })))
       .then(
       ({ url, to, server: on = server ?? "google" }) => {
         if (!here.current) return;

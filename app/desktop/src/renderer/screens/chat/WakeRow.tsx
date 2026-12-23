@@ -1,8 +1,9 @@
 // The bot in the reply's place (shared/wake.ts, the person's pick of W792's designs, for every turn since W852, for the
 // whole turn since W949): while your message waits on a reply, the bot at the chat's end in its own look thinking or
 // working, in a slot that comes with your message and that the reply takes (never on the lead's own turns, which
-// mostly end quietly: shared/wake.ts chatWake; its timing, shared/wakeHold.ts), and one quiet line beside it: what the lead does now in plain words (shared/steps.ts) and how
-// long its turn has run ("Editing index.html · 0:42"). Never anonymous dots. A click or Enter on the line opens the
+// mostly end quietly: shared/wake.ts chatWake; its timing, shared/wakeHold.ts), and one quiet line beside it: what the lead does now in plain words (shared/steps.ts:
+// "Editing index.html"), a light passing through them while it is at it (Shimmer.tsx). Never anonymous dots, and no
+// clock. A click or Enter on the line opens the
 // turn's last few steps above it, in the same words; a second click, a press outside or Escape closes them. Past
 // RETRY_SAID_MS of Claude not serving it, the line says so ("Claude is overloaded, retrying…"). While the lead can't
 // take it, one plain line instead says why; a start that never came, that it didn't start, with Restart lead beside
@@ -25,6 +26,7 @@ import { activityWords, useStepWords } from "../../src/stepWords";
 import { leadTurnSince } from "./activity";
 import type { ProjectRef } from "./slots";
 import { useChatWake, useHubNow, useTransientStatus } from "./wake";
+import { Shimmer } from "./Shimmer";
 import s from "./wake.module.css";
 import { ConnectModel } from "./ConnectModel";
 
@@ -84,9 +86,10 @@ function Woken({ project, wake, status }: { project: ProjectRef; wake: Wake; sta
     return () => clearTimeout(timer);
   }, []);
   const working = atWork(wake);
-  const now = useHubNow(working || wake.phase === "waking" || wake.phase === "failed");
+  // Ticks only for the words that go by the clock: a slow start's, Claude's retries, Try again's countdown.
+  const now = useHubNow(wake.phase === "waking" || wake.phase === "failed" || (wake.phase === "working" && wake.retry !== undefined));
   const doing = useLeadStep(key);
-  // Since its turn began; opened mid-turn, with no start among the events this app has, since your message it answers.
+  // Since when its steps are this turn's; opened mid-turn, with no start among the events this app has, since your message it answers.
   const since = useData((state) => {
     const start = leadTurnSince(state, key);
     const idle = endedAt(state.chatStates[key]?.leadIdleAt, state.chatTurnEnds?.[key]);
@@ -97,35 +100,40 @@ function Woken({ project, wake, status }: { project: ProjectRef; wake: Wake; sta
     return asked === undefined ? undefined : Math.max(asked, idle ?? 0);
   });
   // What holds it up, a slow start or Claude's retries outrank the step: they are what the person needs to know.
-  const said = wakeWords(wake, now) ?? workingLine(wake, doing, since, now);
+  const said = wakeWords(wake, now) ?? workingLine(wake, doing);
   // A reason, or that the lead didn't start: a line that wraps, not a word that gives way to the next.
   const plain = wake.phase === "held" || wake.phase === "unstarted";
-  // The step at work: its words give way to the next, the time beside them counts on.
+  // The step at work: its words give way to the next.
   const step = working && wakeWords(wake, now) === undefined;
   const activityLabel = step && status !== undefined && status.endsWait !== true ? status.label : undefined;
   const words =
     activityLabel !== undefined ? (
-      <Swap id={`activity:${String(status?.seq)}`}>{activityLabel}</Swap>
+      <Swap id={`activity:${String(status?.seq)}`}>
+        <Shimmer>{activityLabel}</Shimmer>
+      </Swap>
     ) : said === undefined ? undefined : step ? (
       <Swap id={lineKey(wake, said.words)}>
-        <StepText text={said.words} />
+        <Shimmer>
+          <StepText text={said.words} />
+        </Shimmer>
       </Swap>
+    ) : said.count === undefined ? (
+      working || wake.phase === "waking" ? <Shimmer>{said.words}</Shimmer> : said.words
     ) : (
-      <>
-        {said.words}
-        {said.count === undefined ? null : <span className={s.count} aria-hidden>{said.count}</span>}
-      </>
+      <span className={s.counted}>
+        <Shimmer>{said.words}</Shimmer>
+        <span className={s.count} aria-hidden>{said.count}</span>
+      </span>
     );
-  // A live status for what it does, never its clock: a ticking count read out every second drowns everything else.
+  // A live status for what it does, never a slow start's count: read out every second it drowns everything else.
   return (
     <div className={s.row} data-wake={wake.phase} data-glide="row" role="status" aria-label={activityLabel ?? (said === undefined ? (wake.phase === "working" || wake.phase === "writing" ? "Working" : "Thinking") : plainWords(said.words))}>
       <span className={s.bot}>
         <Avatar name={summary?.title ?? ""} size={BOT_SIZE} src={picture} bot={wakePose(wake, stirred)} color={summary?.avatarColor} shape={summary?.avatarShape} />
       </span>
       {step && said !== undefined ? (
-        <TurnSteps project={project} since={since} now={now} doing={doing}>
+        <TurnSteps project={project} since={since} doing={doing}>
           {words}
-          {said.count === undefined ? null : <span className={s.clock} aria-hidden>{said.count}</span>}
         </TurnSteps>
       ) : (
         <span className={plain ? s.reason : s.words}>
@@ -166,7 +174,7 @@ preloadWhenIdle(RecentSteps);
 export const preloadRecentSteps = () => RecentSteps.preload();
 
 /** The line as a button: pressed, the turn's last few steps open above it. */
-function TurnSteps({ project, since, now, doing, children }: { project: ProjectRef; since: number | undefined; now: number; doing: string | undefined; children: ReactNode }) {
+function TurnSteps({ project, since, doing, children }: { project: ProjectRef; since: number | undefined; doing: string | undefined; children: ReactNode }) {
   const [open, setOpen] = useState(false);
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -178,7 +186,7 @@ function TurnSteps({ project, since, now, doing, children }: { project: ProjectR
       <PopoverContent side="top" align="start" className={s.steps} aria-label="The bot’s steps this turn" onOpenAutoFocus={(e) => e.preventDefault()}>
         {open ? (
           <Suspense fallback={<div className={s.stepsNote} aria-busy="true">{doing ?? "Reading its steps…"}</div>}>
-            <RecentSteps project={project} since={since} now={now} doing={doing} />
+            <RecentSteps project={project} since={since} doing={doing} />
           </Suspense>
         ) : null}
       </PopoverContent>

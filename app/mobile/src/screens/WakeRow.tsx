@@ -1,7 +1,7 @@
 // The bot in the reply's place, the desktop's own (screens/chat/WakeRow.tsx, its shared/wake.ts): from your send, and
 // for as long as its lead works (but while its reply's words stream in where it sat), the bot at the thread's end with
-// one quiet line beside it: what the lead does now in plain words (shared/steps.ts) and how long its turn has run
-// ("Editing index.html  0:42"). A tap opens Recent Steps. While the lead can't take it, one plain line instead says why (a usage pause with Resume beside it); a start that never came, that it didn't start, with Restart Lead beside it. A cloud bot asleep arrives asleep, stirs, and wakes with its computer's steps, one quiet word
+// one quiet line beside it: what the lead does now in plain words (shared/steps.ts:
+// "Editing index.html"), a light passing through them while it is at it (ui/Shimmer.tsx), and no clock. A tap opens Recent Steps. While the lead can't take it, one plain line instead says why (a usage pause with Resume beside it); a start that never came, that it didn't start, with Restart Lead beside it. A cloud bot asleep arrives asleep, stirs, and wakes with its computer's steps, one quiet word
 // beside it that rises out as the next rises in (Swap; ui/motion.ts swapLeave). A failed try slumps, with one plain
 // reason and a Try again that counts down to the start's own retry (on the hub's clock) and goes at once when tapped; a
 // tap that starts nothing says why beside it. At the thread's newest end, under the last message, only while your
@@ -44,6 +44,7 @@ import { useAnnounceChange } from "../ui/announce";
 import { haptics } from "../ui/haptics";
 import { SWAP_LEAVE_MS, swapInAfter, swapLeave, useReduceMotion } from "../ui/motion";
 import { readTurnSteps, TurnStepsReader, type TurnStepsView } from "../turnSteps";
+import { Shimmer } from "../ui/Shimmer";
 import { restartLead } from "./manage/api";
 
 /** The bot's size in the reply's place: its face reads at a glance, a step under a bubble's line pair. */
@@ -145,8 +146,9 @@ function WokenRow({
     return () => clearTimeout(timer);
   }, []);
   const working = atWork(wake);
-  // Claude's retries too: their plain line comes once they have gone on for a while (RETRY_SAID_MS).
-  const ticking = working || wake.phase === "waking" || wake.phase === "failed";
+  // Only for the words that go by the clock: a slow start's, Claude's retries (their plain line comes once they have
+  // gone on for a while, RETRY_SAID_MS), Try again's countdown.
+  const ticking = wake.phase === "waking" || wake.phase === "failed" || (wake.phase === "working" && wake.retry !== undefined);
   // Timed on the hub's clock, as its start's times are (store.ts skewMs).
   const slice = useHubSelect(
     (state) => ({
@@ -175,7 +177,7 @@ function WokenRow({
   const step = activity === undefined || activity.kind === "starting" ? undefined : activityLabel(activity);
   const between = wake.phase === "thinking" ? "Thinking" : wake.phase === "working" ? "Working" : undefined;
   const doing = useSteady(step ?? between, step ?? between ?? "", step === undefined);
-  // Since its turn began; opened mid-turn, since your message it answers.
+  // Since when its steps are this turn's; opened mid-turn, since your message it answers.
   const messages = slice?.messages;
   const since = slice?.turnSince ?? (waitingFor(messages, false) ? askedAt(messages) : undefined);
   const reason = wake.phase === "held" && (wake.start || slice?.billingHeld)
@@ -183,7 +185,7 @@ function WokenRow({
     : wakeWords(wake, now);
   // Held by its machine's usage pause: Resume beside the line, as the desktop's blocked line has it.
   const paused = slice?.paused;
-  const said = reason ?? workingLine(wake, doing, since, now);
+  const said = reason ?? workingLine(wake, doing);
   const atStep = working && reason === undefined && said !== undefined;
   const activityLabelNow = atStep && status !== undefined && status.endsWait !== true ? status.label : undefined;
   const navigation = useNavigation<NavigationProp<RootParams>>();
@@ -212,19 +214,24 @@ function WokenRow({
               }}
               style={({ pressed }) => [styles.line, pressed && { backgroundColor: t.fill }]}
             >
-              <Swap id={key} reduce={reduce}>
-                <Text style={[type.subhead, { color: t.quiet }]} numberOfLines={1}>
-                  {activityLabelNow !== undefined ? activityLabelNow : <Runs text={said.words} />}
-                </Text>
-              </Swap>
-              {said.count === undefined ? null : <Text style={[type.subhead, styles.count, { color: t.tertiary }]}>{`  ${said.count}`}</Text>}
+              {({ pressed }) => (
+                <Swap id={key} reduce={reduce}>
+                  <Shimmer still={pressed}>{activityLabelNow !== undefined ? activityLabelNow : <Runs text={said.words} />}</Shimmer>
+                </Swap>
+              )}
             </Pressable>
           ) : (
             <Swap id={key} reduce={reduce}>
-              <Text style={[type.subhead, { color: wake.phase === "held" ? t.secondary : t.quiet }]} numberOfLines={wake.phase === "held" ? undefined : 1}>
-                {said.words}
-                {said.count === undefined ? null : <Text style={{ color: t.tertiary }}>{`  ${said.count}`}</Text>}
-              </Text>
+              {working || wake.phase === "waking" ? (
+                <View style={styles.counted}>
+                  <Shimmer>{said.words}</Shimmer>
+                  {said.count === undefined ? null : <Text style={[type.subhead, styles.count, { color: t.tertiary }]}>{`  ${said.count}`}</Text>}
+                </View>
+              ) : (
+                <Text style={[type.subhead, { color: wake.phase === "held" ? t.secondary : t.quiet }]} numberOfLines={wake.phase === "held" ? undefined : 1}>
+                  {said.words}
+                </Text>
+              )}
             </Swap>
           )}
           {wake.phase === "failed" ? <TryAgain key={`${wake.reason}|${String(wake.retryAt)}`} chatKey={chatKey} wake={wake} now={now} /> : null}
@@ -239,8 +246,7 @@ function WokenRow({
 /**
  * Words that give way to the next, the desktop's Swap (screens/chat/WakeRow.tsx): `id` names what they say, and words
  * with a new id rise in as the old rise out (ui/motion.ts swapLeave). The old are drawn here, in the new words' own
- * box and cut short to its width, never where they stood: the time beside the line moves at once and nothing is drawn
- * over it. They leave the tree on a timer of their own, so no frame the phone skipped leaves them behind; a swap
+ * box and cut short to its width, never where they stood. They leave the tree on a timer of their own, so no frame the phone skipped leaves them behind; a swap
  * during a swap drops the older at once. The same id again (the same step twice, two "Remembered" in a row) swaps
  * nothing.
  */
@@ -491,9 +497,11 @@ const styles = StyleSheet.create({
   row: { flexDirection: "row", alignItems: "center", gap: space.sm + 2, paddingTop: space.sm, paddingBottom: space.xs },
   words: { flex: 1, flexDirection: "row", flexWrap: "wrap", alignItems: "baseline", columnGap: space.sm + 2 },
   said: { flexShrink: 1 },
-  // The words leaving: over the new words' box, no wider (cut short with an ellipsis), so never over the time beside it.
+  // The words leaving: over the new words' box, no wider (cut short with an ellipsis).
   leaving: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, overflow: "hidden" },
   slot: { width: BOT_SIZE, height: BOT_SIZE },
+  // A slow start's words and its time, which counts on without the light.
+  counted: { flexDirection: "row", alignItems: "baseline", flexShrink: 1 },
   line: { flexDirection: "row", alignItems: "baseline", flexShrink: 1, marginLeft: -space.sm, paddingHorizontal: space.sm, paddingVertical: 2, borderRadius: 8 },
   count: { fontVariant: ["tabular-nums"] },
   code: { fontFamily: mono, fontSize: 13 },

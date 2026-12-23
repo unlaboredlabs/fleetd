@@ -244,7 +244,7 @@ const Row = memo(function Row({ item, project, onDelete }: { item: TodoItem; pro
             <span className={s.links}>
               {taskId !== undefined ? (
                 <span className={s.agent}>
-                  <RefChip of={{ id: taskId, kind: "agent", opens: false }} project={project} />
+                  <RefChip of={{ id: taskId, kind: "agent" }} project={project} />
                 </span>
               ) : null}
               {pr !== null ? (
