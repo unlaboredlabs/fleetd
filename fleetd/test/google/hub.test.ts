@@ -1037,6 +1037,31 @@ test("disconnecting one of two leaves the other as it was, and its name is free 
   expect((await list()).map((x) => x[0])).toEqual(["google-2", "google-3"]);
 });
 
+test("disconnecting one while another sign-in is open ends its access at Google only once that isn't the same account's", async () => {
+  const first = await connected();
+  await connected(k.ownerDevice, WORK);
+  // Allowed at Google as the first one's address, the browser not back yet.
+  await open();
+  service.signIn("ann@example.com");
+  await remove();
+  await tidyGoogle(k.hub);
+  expect([service.ended, service.removed]).toEqual([[], []]);
+  expect((await back()).status).toBe(200);
+  await settle();
+  expect(await list()).toEqual([["google-2", WORK, "connected"], ["google-3", "ann@example.com", "connected"]]);
+  expect([service.ended, service.removed]).toEqual([[], [first]]);
+
+  // One that turns out to be someone else's leaves nothing to wait for.
+  await open();
+  service.signIn("bo@example.com");
+  await remove(k.ownerDevice, "google-3");
+  await settle();
+  expect(service.ended).toEqual([]);
+  expect((await back()).status).toBe(200);
+  await settle();
+  expect(service.ended).toEqual(["sub-ann@example.com"]);
+});
+
 test("an added account whose sign-in comes to nothing leaves the others, and the next one takes its place", async () => {
   await connected();
   expect((await open()).server).toBe("google-2");

@@ -21,14 +21,15 @@ If you leave a box unticked, the row names the app that's missing. Press **Sign 
 ## Add another account {#accounts}
 
 Open the menu on a Google row, press **Add another account** and sign in with the other address. The accounts already
-connected stay as they are.
+connected stay as they are. You manage accounts in the desktop and web apps; the phone app has no Connections screen.
 
 Each account is a row of its own, with its address:
 
 - **Bots** in its menu chooses which bots get that account. A bot can't reach an account it isn't given.
 - A bot with several accounts sees each one's address and picks one for every request. Say which address to use when it
   matters.
-- When a bot asks before it acts, the card names the address, and your approval counts for that account only.
+- When a bot asks before it acts, the card names the address, on the phone too, and your approval counts for that
+  account only.
 
 If you sign in with an address that's already connected, fleetd signs its row in again and adds no second one.
 

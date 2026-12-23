@@ -338,9 +338,9 @@ export function disconnect(hub: Hub, name: string): void {
 
 /**
  * Ends what is queued: its access at Google, unless a connection here now is the same Google account's (Google ends
- * an account's access whole), then the connection at the service. A sign-in whose browser never came back may have been
- * allowed at Google all the same: whose it is, is asked once no other sign-in is open, which could be the same
- * account's. What fails stays queued for the loop.
+ * an account's access whole), then the connection at the service. While a sign-in is open nothing is revoked: its person
+ * may have allowed it at Google already, and it could be the same account's. One whose browser never came back may have
+ * been allowed all the same: whose it is, is asked once no other is open. What fails stays queued for the loop.
  */
 export async function leave(hub: Hub): Promise<void> {
   if ((googleRecord(hub).leaving ?? []).length === 0) return;
@@ -357,7 +357,10 @@ export async function leave(hub: Hub): Promise<void> {
           if (pendings(hub).length > 0) continue;
         }
         const here = accounts(hub).map((x) => x.account.googleId);
-        if (here.length === 0 || (googleId !== undefined && !here.includes(googleId))) await c.revoke(gone.accountId);
+        if (here.length === 0 || (googleId !== undefined && !here.includes(googleId))) {
+          if (pendings(hub).length > 0) continue;
+          await c.revoke(gone.accountId);
+        }
         await c.remove(gone.accountId);
       } catch (e) {
         if (e instanceof ComposioError && e.kind === "bad_key") keyRefused(hub);

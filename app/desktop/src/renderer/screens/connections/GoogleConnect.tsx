@@ -45,6 +45,7 @@ export function GoogleConnect(props: { rows: ReadonlyArray<McpServer>; server: s
   const refetch = useRefetch();
   // Where this app reaches the hub: Google's sign-in sends the browser back there.
   const appUrl = useData((st) => (st.hub.phase === "unpaired" ? undefined : st.hub.hub));
+  const me = useData((st) => st.me);
   const [phase, setPhase] = useState<Phase>(needsKey ? { kind: "key" } : { kind: "ready" });
   const [problem, setProblem] = useState<string | null>(null);
   const [key, setKey] = useState("");
@@ -105,7 +106,7 @@ export function GoogleConnect(props: { rows: ReadonlyArray<McpServer>; server: s
   // The rows as the hub has them move the sign-in on, while rendering.
   if (phase.kind === "waiting") {
     const oauth = rows.find((s) => s.name === phase.from.server)?.oauth;
-    const outcome = googleOutcome(rows, phase.from);
+    const outcome = googleOutcome(rows, phase.from, me);
     if (outcome.kind === "connected") setPhase({ kind: "connected" });
     else if (outcome.kind === "failed") {
       setPhase({ kind: "ready" });

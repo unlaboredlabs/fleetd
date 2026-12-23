@@ -46,15 +46,16 @@ export const signedInOf = (rows: ReadonlyArray<McpServer>): GoogleMark["signedIn
 
 /**
  * A Google sign-in, read from the rows as the hub has them. One that turned out to be an address connected on another
- * row signs that one in again instead, and the row it was for is gone or as it was.
+ * row signs that one in again instead, and the row it was for is gone or as it was. `me`: the person signing in, as
+ * someone else's sign-in that finishes meanwhile says nothing of theirs.
  */
-export const googleOutcome = (rows: ReadonlyArray<McpServer>, from: GoogleMark): ReturnType<typeof signInOutcome> => {
+export const googleOutcome = (rows: ReadonlyArray<McpServer>, from: GoogleMark, me: string | undefined): ReturnType<typeof signInOutcome> => {
   const row = rows.find((s) => s.name === from.server);
   const own = signInOutcome(row?.oauth, from.mark);
   if (own.kind === "connected" || row?.oauth?.signingIn === true) return own;
-  // The row still needs a sign-in and says why: the account picked was another row's.
-  if (own.kind === "failed" && row?.oauth?.signedInAt !== undefined && row.oauth.problem !== undefined) return own;
-  if (rows.some((s) => s.name !== from.server && s.oauth?.status === "connected" && s.oauth.signedInAt !== from.signedIn[s.name])) return { kind: "connected" };
+  // The row is still there to sign in: one that joined another row's account is gone, or connected as it was.
+  if (own.kind === "failed" && (row?.oauth?.signedInAt === undefined || row.oauth.problem !== undefined)) return own;
+  if (rows.some((s) => s.name !== from.server && s.connectedBy === me && s.oauth?.status === "connected" && s.oauth.signedInAt !== from.signedIn[s.name])) return { kind: "connected" };
   // Disconnected meanwhile.
   if (row === undefined && from.mark.seen) return { kind: "failed", problem: "The sign-in didn't finish. Try again." };
   return own;

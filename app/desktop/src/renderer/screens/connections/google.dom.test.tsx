@@ -34,6 +34,7 @@ let needsKey: boolean;
 let admin: boolean;
 /** The hub keeps more than one account, and says which row a sign-in is for. */
 let several: boolean;
+let me: string | undefined;
 let signsIn: string;
 let closed: number;
 
@@ -61,7 +62,7 @@ beforeEach(() => {
   [opened, calls, keys, team] = [[], [], [], []];
   openedFor.length = 0;
   [needsKey, admin, closed] = [false, true, 0];
-  [several, signsIn] = [false, "google"];
+  [several, signsIn, me] = [false, "google", undefined];
   (globalThis as { fleetd?: unknown }).fleetd = {
     platform: "linux",
     openExternal: (url: string) => {
@@ -97,7 +98,7 @@ const render = async () => {
     call: (tool, input) => {
       calls.push(tool);
       if (tool === "google_connect") connectInput = input;
-      if (tool === "hub_info") return Promise.resolve({ ok: true, output: { version: "1", protocol: 1, busy: [], admin } });
+      if (tool === "hub_info") return Promise.resolve({ ok: true, output: { version: "1", protocol: 1, busy: [], admin, ...(me === undefined ? {} : { me: { personId: me } }) } });
       if (tool === "mcp_servers_get") return Promise.resolve({ ok: true, output: { global: team, project: [], projects: [], google: { available: true, needsKey, ...(several ? { several } : {}) } } });
       if (tool === "google_connect") return Promise.resolve({ ok: true, output: { url: GOOGLE_URL, ...(several ? { server: signsIn } : {}) } });
       return Promise.resolve({ ok: false, error: { code: "unknown_tool", message: "no" } });
@@ -386,6 +387,33 @@ it("says so when a row signed out picked another row's account, and that row sti
   await heard([google({ ...signedIn, signedInAt: LATER }), work({ ...ended, problem: "sam@example.com is already connected here." })]);
   expect(step()).toBe("connect");
   expect(document.body.textContent).toContain("sam@example.com is already connected here.");
+});
+
+it("isn't ended by someone else's sign-in that finishes meanwhile: theirs that failed says so", async () => {
+  [several, signsIn, me] = [true, "google-2", "person-sam"];
+  const mine = google(signedIn, { connectedBy: "person-sam" });
+  const theirs = google({ ...signedIn, account: "kai@example.com", signedInAt: LATER }, { name: "google-3", connectedBy: "person-kai" });
+  const added = (oauth: Partial<NonNullable<McpServer["oauth"]>>) => google({ status: "signed_out", ...oauth }, { name: "google-2" });
+  team = [mine];
+  await render();
+  await pick(row(), "Add another account");
+  await click(button("Continue to Google"));
+  await heard([mine, added({ signingIn: true }), theirs]);
+  expect(step()).toBe("waiting");
+  await heard([mine, added({ problem: "Google sign-in was cancelled." }), theirs]);
+  expect(step()).toBe("connect");
+  expect(document.body.textContent).toContain("Google sign-in was cancelled.");
+  await click(button("Cancel"));
+
+  // The same for one that was to sign a connected row in again, which stays connected and has no problem to show.
+  signsIn = "google";
+  await heard([google({ ...signedIn, missing: ["Drive"] }, { connectedBy: "person-sam" })]);
+  await click(button("Sign in again", row()));
+  await click(button("Continue to Google"));
+  await heard([google({ ...signedIn, missing: ["Drive"], signingIn: true }, { connectedBy: "person-sam" })]);
+  await heard([google({ ...signedIn, missing: ["Drive"] }, { connectedBy: "person-sam" }), theirs]);
+  expect(step()).toBe("connect");
+  expect(document.body.textContent).toContain("sam@example.com is still connected.");
 });
 
 it("shows no row for an account added and never signed in while another is there", async () => {

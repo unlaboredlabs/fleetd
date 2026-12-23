@@ -34,8 +34,7 @@ Open the file in Paper's own app to watch an agent's edits live. Paper's free pl
 
 You can connect Paper or Notion with more than one account, for example a personal and a work Notion.
 
-1. In a connected service's row menu, press **Add another account**. On the phone, tap the row, then **Add Another
-   Account**.
+1. In a connected service's row menu, press **Add another account**.
 2. Keep the name it suggests (`notion-2`) or type your own (`notion-work`). Agents see its tools as
    `mcp__notion-work__…`.
 3. On the service's page, switch to the other account and allow fleetd.

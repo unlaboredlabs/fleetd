@@ -128,6 +128,8 @@ export function reviewOf(action: Action, context: Context): review.Review {
     for (const [k, v] of Object.entries(o)) if (k !== "tool" && k !== "kind") shown[k] = v;
   } else shown.input = action.input;
   if (url !== undefined) shown.url = url;
+  // The address it goes out from, by the hub's word: whether that's the one the person meant is the checker's to judge.
+  if (p?.account !== undefined) shown.account = p.account;
   const [mine, contacts] = review.known(context.personMessages, context.reads);
   let person = context.person;
   const po = field(person);
