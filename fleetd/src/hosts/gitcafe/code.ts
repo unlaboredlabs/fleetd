@@ -17,7 +17,10 @@ function commit(c: Row) {
     bot: string(row(c.author).name).endsWith("[bot]"),
   };
 }
-const revision = (ref: string): Record<string, string> => (/^[0-9a-f]{40}$/.test(ref) ? { oid: ref } : { ref: name(ref) });
+function revision(ref: string): Record<string, string> {
+  if (/^[0-9a-f]{40}$/.test(ref)) return { oid: ref };
+  return { ref: ref === "HEAD" || ref.startsWith("refs/") ? ref : "refs/heads/" + name(ref) };
+}
 export async function resolve(api: Api, repo: string, ref: string) {
   const params = revision(ref);
   const c = commit(await api.get(query(root(repo) + "/commit", params)));
@@ -129,7 +132,8 @@ export async function pullFiles(api: Api, repo: string, n: number, head?: string
 
 async function compare(api: Api, repo: string, base: string, head: string) {
   const path = root(repo) + "/compare";
-  const pins = { base: oid(base), head: oid(head), baseOid: base, headOid: head };
+  // GitCafe requires ref names even when both OIDs are pinned.
+  const pins = { base: "HEAD", head: "HEAD", baseOid: oid(base), headOid: oid(head) };
   const check = (d: Row) => ensure(d.base === base && d.head === head, "comparison changed");
   return api.items(query(path, pins), check);
 }

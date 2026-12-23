@@ -171,15 +171,15 @@ const combined = (...items: unknown[]) => ({
   },
 });
 const allowed = page({ id: "install_2", appId: "int_tests", pausedAt: null, suspendedAt: null, uninstalledAt: null });
-const list = R + "/pulls/?states=open&sort=newest",
-  byBranch = list + "&sourceBranches=topic";
+const list = R + "/pulls/?states=%5B%22open%22%5D&sort=newest",
+  byBranch = list + "&sourceBranches=%5B%22topic%22%5D";
 const access = "/api/auth/principal";
 const commit = R + "/commit?oid=" + head,
-  branch = R + "/commit?ref=main";
+  branch = R + "/commit?ref=refs%2Fheads%2Fmain";
 const tree = R + "/tree?oid=" + head + "&path=.github%2Fworkflows";
 const commits = R + "/commits?oid=" + head + "&limit=200";
 const refs = R + "/refs?kind=branches&search=main";
-const comparison = R + `/compare?base=${base}&head=${head}&baseOid=${base}&headOid=${head}`;
+const comparison = R + `/compare?base=HEAD&head=HEAD&baseOid=${base}&headOid=${head}`;
 const blob = R + "/blob?oid=" + head + "&path=a.ts";
 const merge = P + "/merge";
 
@@ -227,7 +227,7 @@ const ancestry: Reply[] = [[R + "/commit?oid=" + base, parent], history];
 const main: Reply = [refs, page({ name: "main", oid: head })];
 const config: Reply[] = [ruleRead, b, c, [tree, { oid: head, ...page() }]];
 const merged: Reply[] = [
-  [R + "/pulls/?states=merged&sort=newest", page({ ...listItem, state: "merged", mergedAt: at })],
+  [R + "/pulls/?states=%5B%22merged%22%5D&sort=newest", page({ ...listItem, state: "merged", mergedAt: at })],
   [P, landed],
 ];
 const submit = (h: Client) => h.merge(repo, 7, head, undefined, "squash", checked);
@@ -272,7 +272,7 @@ const cases: Record<keyof Client, Case> = {
     ["PUT " + P + "/labels", { version: 6, items: [label] }],
   ],
   removeLabel: [(h) => h.removeLabel(repo, 7, "keep"), undefined, d, labels, ["PUT " + P + "/labels", { version: 6, items: [] }]],
-  labelledPulls: [(h) => h.labelledPulls(repo, "keep"), [7], [R + "/pulls/?state=open&labels=keep", page(listItem)]],
+  labelledPulls: [(h) => h.labelledPulls(repo, "keep"), [7], [R + "/pulls/?state=open", page({ ...listItem, number: 8, labels: [] }, listItem)]],
   pullEvents: [(h) => h.pullEvents(repo, 7, 0), undefined],
   addedFiles: [(h) => h.addedFiles(repo, 7), ["a.ts"], ...prFiles],
   pullFiles: [(h) => h.pullFiles(repo, 7), first({ path: "a.ts", status: "added" }), ...prFiles],
@@ -463,7 +463,7 @@ const cases: Record<keyof Client, Case> = {
   acts: [
     (h) => h.acts().actsSince(repo, 0),
     [read({ kind: "review", id: "rev_1" }), read({ kind: "comment", id: "012" })],
-    [R + "/pulls/?states=open%2Cclosed%2Cmerged&sort=newest", page(listItem)],
+    [R + "/pulls/?states=%5B%22open%22%2C%22closed%22%2C%22merged%22%5D&sort=newest", page(listItem)],
     d,
     reviews,
     comments,
@@ -755,4 +755,94 @@ test("sync with GitHub cannot be mistaken for a native repo", async () => {
   await expect(
     fake(repoInfo, [R + "/github/mode", { mirror: { direction: "sync", policy: "manual" } }]).client.inspectRepo(repo, undefined),
   ).rejects.toThrow("upstream GitHub");
+});
+
+test("plural PR filters encode arrays, including a branch with a slash and both closed states", async () => {
+  const { client, done } = fake(
+    [list + "&sourceBranches=%5B%22feature%2Fone%22%5D", page()],
+    [R + "/pulls/?states=%5B%22closed%22%2C%22merged%22%5D&sort=newest&limit=50", page()],
+  );
+  expect(await client.openPullFor(repo, "feature/one")).toBeUndefined();
+  expect(await client.page(repo, true)).toEqual({ value: { pulls: [], next: undefined } });
+  done();
+});
+
+test("qualified branch refs stay qualified and HEAD comparisons still verify both pins", async () => {
+  expect(await fake(b, history).client.recentCommits(repo, "refs/heads/main", 1)).toEqual([head]);
+  for (const [left, right] of [
+    [base, base],
+    [head, head],
+  ]) {
+    const { client } = fake([comparison, { base: left, head: right, ...page(file) }]);
+    await expect(client.pushedFiles(repo, "main", head, base)).rejects.toThrow("comparison changed");
+  }
+});
+
+// Public GitCafe Actions responses have null runId on both workflow and job checks.
+const native = {
+  ...green,
+  provider: "gitcafe",
+  runId: null,
+  detailsUrl: "https://git.cafe/acme/web/actions/runs/" + run.id,
+  name: run.workflowName,
+};
+for (const [conclusion, jobResult] of [
+  ["success", "skipped"],
+  ["failure", "timed_out"],
+] as const) {
+  test("native workflow and job with no run ID report " + conclusion, async () => {
+    const reports = combined({ ...native, conclusion }, { ...native, id: "check_2", name: "Tests / test", conclusion: jobResult });
+    reports.summary = {
+      ...reports.summary,
+      state: conclusion,
+      successful: conclusion === "success" ? 1 : 0,
+      skipped: jobResult === "skipped" ? 1 : 0,
+      failing: conclusion === "failure" ? 2 : 0,
+    };
+    const { client, done } = fake(
+      [rules, required("Tests / test")],
+      [checkPath, reports],
+      [runPath, { run: { ...run, conclusion }, jobs: [{ id: "actjob_44", name: "test", status: "completed", conclusion: jobResult }] }],
+    );
+    const results = await client.checkRuns(repo, head, "main");
+    expect(checks(results).kind).toBe(conclusion === "success" ? "green" : "red");
+    expect(results).toMatchObject([
+      { name: "Tests", run_id: time, conclusion },
+      { name: "Tests / test", job_id: "actjob_44", conclusion: jobResult },
+    ]);
+    done();
+  });
+}
+
+test("a native link alone cannot prove a workflow, job, commit or conclusion", async () => {
+  for (const changed of [{ headOid: base }, { workflowName: "Other" }, { conclusion: "failure" }, { id: "other" }]) {
+    const { client } = fake([checkPath, combined(native)], [runPath, { run: { ...run, ...changed }, jobs: [] }]);
+    await expect(client.checkRuns(repo, head)).rejects.toThrow("GitCafe");
+  }
+  const { client } = fake([checkPath, combined({ ...native, id: "job_44", name: "Tests / missing" })], workflow);
+  await expect(client.checkRuns(repo, head)).rejects.toThrow("GitCafe");
+  const external = fake(
+    [checkPath, combined({ ...green, detailsUrl: native.detailsUrl })],
+    [attestation, { ...evidence, installationId: installation.id }],
+  );
+  expect(await external.client.checkRuns(repo, head)).toEqual([]);
+  external.done();
+});
+
+test("without org admin, a foreign app pin stays held while unrelated checks remain visible", async () => {
+  const other = { ...green, id: "other", name: "lint" };
+  const reads: Reply[] = [
+    [rules, required("build", "int_tests")],
+    ["/api/orgs/acme/installations", {}, 403],
+    [checkPath, combined(green, other)],
+    [R + "/check-runs/other", { ...evidence, id: "other", name: "lint" }],
+  ];
+  const { client, done } = fake(...reads);
+  const runs = await client.checkRuns(repo, head, "main");
+  expect(runs.map((r) => r.name)).toEqual(["lint"]);
+  expect(requiredChecks(runs, [], ["build"])).toEqual({ kind: "pending" });
+  done();
+  const attempt = fake(d, ...reads);
+  expect(await submit(attempt.client)).toMatchObject({ kind: "refused", message: expect.stringMatching(/verify.*build.*int_tests/) });
+  attempt.done();
 });

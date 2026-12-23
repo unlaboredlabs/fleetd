@@ -72,13 +72,17 @@ export async function detail(api: Api, repo: string, n: number) {
 
 // Lists omit the body, repository of the head, merge result and observed base.
 export async function* details(api: Api, repo: string, state: string, branch?: string) {
-  const states = state === "all" ? "open,closed,merged" : state === "closed" ? "closed,merged" : one(state, "merged", "open");
-  const path = query(root(repo) + "/pulls/", { states, sort: "newest", ...(branch && { sourceBranches: branch }) });
+  const states = state === "all" ? ["open", "closed", "merged"] : state === "closed" ? ["closed", "merged"] : [one(state, "merged", "open")];
+  const path = query(root(repo) + "/pulls/", {
+    states: JSON.stringify(states),
+    sort: "newest",
+    ...(branch && { sourceBranches: JSON.stringify([branch]) }),
+  });
   for await (const page of api.pages(path)) {
     for (const item of rows(page.items)) {
       if (branch && name(item.sourceBranch) !== branch) continue;
       const d = await detail(api, repo, number(item.number));
-      if (!states.split(",").includes(d.state)) continue;
+      if (!states.includes(d.state)) continue;
       if (branch && (d.pull.head.ref !== branch || d.pull.head.repo?.full_name !== key(repo))) continue;
       yield d;
     }
@@ -209,7 +213,7 @@ export function pulls(api: Api): Omit<HostPulls, "pullFiles" | "addedFiles"> {
     addLabel: (repo, n, title) => setLabel(repo, n, title, true),
     removeLabel: (repo, n, title) => setLabel(repo, n, title, false),
     async labelledPulls(repo, title) {
-      const items = await api.items(query(root(repo) + "/pulls/", { state: "open", labels: title }));
+      const items = await api.items(query(root(repo) + "/pulls/", { state: "open" }));
       return items
         .filter(
           (p) =>

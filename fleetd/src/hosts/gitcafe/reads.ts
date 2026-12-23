@@ -46,7 +46,7 @@ export function pages(api: Api, host: HostApi): Pick<PrsGitHub, "page" | "detail
       read(async () => {
         const result = await api.get(
           query(root(repo) + "/pulls/", {
-            states: closed ? "closed,merged" : "open",
+            states: JSON.stringify(closed ? ["closed", "merged"] : ["open"]),
             sort: "newest",
             limit: "50",
             ...(after && { after }),

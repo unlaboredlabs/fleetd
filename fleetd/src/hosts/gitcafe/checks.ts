@@ -1,8 +1,8 @@
 import { TRAIN_CONTEXT } from "../../hub/train/text.ts";
 import { type CheckRun, type WorkflowRun } from "../../hub/train/github.ts";
 import { type HostChecks, UNSUPPORTED } from "../../hub/train/host_api.ts";
-import { ownerOf, commitUrl } from "../../shared/git_host.ts";
-import { type Api, type Row, bool, date, ensure, key, name, nullable, number, oid, one, part, query, root, row, rows, string } from "./api.ts";
+import { cloneUrl, ownerOf, commitUrl } from "../../shared/git_host.ts";
+import { type Api, type Row, HttpError, bool, date, ensure, key, name, nullable, number, oid, one, part, query, root, row, rows, string } from "./api.ts";
 import { rules } from "./rules.ts";
 
 // IDs in the combined list can be opaque. Use the reporting time for the
@@ -50,11 +50,17 @@ export async function readChecks(api: Api, repo: string, sha: string, policy?: P
   }
   const pins = policy?.required;
   if (pins && [...pins.values()].some((set) => [...set].some((id) => id && id !== own?.appId))) {
-    const active = await api.items(`/api/orgs/${part(ownerOf(repo))}/installations`);
+    // Listing installations requires org administration. A scoped token can
+    // still prove its own checks and read results unrelated to the foreign pin.
+    const active = await api.items(`/api/orgs/${part(ownerOf(repo))}/installations`).catch((error) => {
+      if (error instanceof HttpError && [401, 403, 404].includes(error.status)) return [];
+      throw error;
+    });
     for (const i of active) {
       if (i.pausedAt === null && i.uninstalledAt === null && i.suspendedAt === null) installs.set(name(i.id), name(i.appId));
     }
   }
+  const knownApps = new Set(installs.values());
   const runs: CheckRun[] = [];
   const matched = new Map<string, Set<string | undefined>>();
   const unstarted = new Map<string, Row>();
@@ -73,6 +79,7 @@ export async function readChecks(api: Api, repo: string, sha: string, policy?: P
   const ids = new Set<string>();
   let statuses: Row[] | undefined;
   const native = new Map<string, Row>();
+  const prefix = cloneUrl(key(repo)) + "/actions/runs/";
   for (const c of checks) {
     const title = name(c.name);
     const provider = one(c.provider, "external", "github", "gitcafe", "buildkite");
@@ -81,13 +88,19 @@ export async function readChecks(api: Api, repo: string, sha: string, policy?: P
     ids.add(id);
     const result = state(c);
     const need = pins?.get(title);
+    if (need && [...need].some((appId) => appId && !knownApps.has(appId))) continue;
     let app: string | undefined;
     let self = false,
       ours = false;
     let order: number | undefined;
     let started: string | undefined;
     let jobId: string | undefined;
-    if (provider === "external" || (provider === "gitcafe" && c.runId === null)) {
+    // Native checks can omit runId. The URL only locates a candidate;
+    // never follow it or accept a result on its authority.
+    const url = nullable(c.detailsUrl);
+    const linked = provider === "gitcafe" && url?.startsWith(prefix) ? url.slice(prefix.length) : undefined;
+    const runId = nullable(c.runId) ?? (linked && /^actwfrun_[a-zA-Z0-9_-]+$/.test(linked) ? linked : undefined);
+    if (provider === "external" || (provider === "gitcafe" && !runId)) {
       ensure(own, "missing installation identity");
       // A status has no check-run detail. Use the status metadata only
       // to verify its creator. Never add results outside the combined list.
@@ -122,27 +135,29 @@ export async function readChecks(api: Api, repo: string, sha: string, policy?: P
       if (unpinned && need.has(undefined)) match.add(undefined);
       if (!(app && need.has(app)) && !(unpinned && need.has(undefined))) continue;
     } else if (!unpinned) continue;
-    if (c.runId !== null) seen.add(name(c.runId));
-    if (provider === "gitcafe" && c.runId !== null) {
-      const raw = name(c.runId);
-      const detail = native.get(raw) ?? (await api.get(path + "/actions/runs/" + part(raw)));
-      native.set(raw, detail);
+    if (runId) seen.add(runId);
+    if (provider === "gitcafe" && runId) {
+      const detail = native.get(runId) ?? (await api.get(path + "/actions/runs/" + part(runId)));
+      native.set(runId, detail);
       const action = row(detail.run);
-      ensure(action.id === raw && action.headOid === sha, "unidentified Actions check");
+      ensure(action.id === runId && action.headOid === sha, "unidentified Actions check");
       started = date(action.createdAt);
       order = run(action).id;
-      // Only link a log when the job can be identified unambiguously.
       const jobs = rows(detail.jobs);
-      const exact = jobs.find((j) => j.id === id);
-      const sameName = jobs.filter((j) => j.name === title);
-      const job = exact ?? (sameName.length === 1 ? sameName[0] : undefined);
-      if (job && job.conclusion === result.conclusion) jobId = name(job.id);
+      const workflow = name(action.workflowName);
+      const matching = jobs.filter((j) => title === `${workflow} / ${name(j.name)}` || (c.runId !== null && j.name === title));
+      const job = title === workflow ? undefined : matching.length === 1 ? matching[0] : matching.find((j) => j.id === id);
+      const source = title === workflow ? action : job;
+      ensure(source, "unidentified Actions job");
+      const verified = state(source, true);
+      ensure(verified.status === result.status && verified.conclusion === result.conclusion, "Actions check changed");
+      if (job) jobId = name(job.id);
     }
     runs.push({
       id: order ?? numeric(id),
       name: title,
       ...result,
-      html_url: nullable(c.detailsUrl),
+      html_url: url,
       head_sha: sha,
       started_at: started,
       ...(started && { run_id: order, job_id: jobId }),

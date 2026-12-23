@@ -64,8 +64,10 @@ export function mergeApi(api: Api, code: HostCode): HostMerge {
       if (!policy.methods.includes(method)) return refused("Disallowed merge strategy");
       if (policy.required.size) {
         const checks = await readChecks(api, repo, sha, policy);
-        for (const context of policy.required.keys()) {
+        for (const [context, reporters] of policy.required) {
           const matching = checks.filter((c) => c.name === context);
+          const pins = [...reporters].filter(Boolean);
+          if (!matching.length && pins.length) return refused(`Cannot verify ${context} from the pinned app ${pins.join(", ")}`);
           if (!matching.length || matching.some((c) => c.status !== "completed" || isRed(c))) return refused(`Waiting for ${context}`);
         }
       }
