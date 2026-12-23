@@ -66,17 +66,15 @@ async function headsOf(h: History): Promise<Map<string, number | undefined>> {
   return heads;
 }
 
-/** Whether a push may show a newer report than `last`: one made well before it has none, as its CI would have timed out. */
-const mayShow = (p: Push, last: Seen | undefined) => last?.at === undefined || p.at >= last.at - CI_RUNNING_TIMEOUT_MS;
-
 /**
  * The check still to be waited for on a PR's silent head; undefined when there is none. One that reported on the PR's
  * earlier heads or on the default branch is waited for until its provider is gone: silent on `SILENT_PUSHES` pushes made
  * after its last report, on other branches too, each with `CHECKS_START_WAIT_MS` of its own before the next one counted
  * or now (the time after which the train says that no check started), so one outage over a burst of pushes is one silence.
  * The silent head has that time too, whatever came before it: a provider may skip pushes by their files. The default
- * branch's commits count only for a check seen there: one that runs on PRs alone is always silent on them. A report or a
- * push the host gives no time for never makes a provider gone.
+ * branch's commits count only for a check seen there: one that runs on PRs alone is always silent on them. Nor does a push
+ * count from before the repo's list of pushes begins, or while CI from before then could still report: a report not listed
+ * may be newer than it. A report or a push the host gives no time for never makes a provider gone.
  */
 export async function waitsFor(h: History, now: number): Promise<Seen | undefined> {
   const read: { sha: string; on: "pr" | "main" | "other"; seen: Seen[] }[] = [];
@@ -102,20 +100,25 @@ export async function waitsFor(h: History, now: number): Promise<Seen | undefine
     if (onMain) main ??= new Map((await h.mainPushes()).toReversed().map((p) => [p.sha, p.at]));
     const pushes = read.flatMap((c) => {
       const at = c.on === "pr" ? heads.get(c.sha) : c.on === "main" && onMain ? main!.get(c.sha) : undefined;
-      return at !== undefined && at > last.at! && of(c).length === 0 ? [at] : [];
-    });
-    let silent = 0;
-    let until = now;
-    for (const at of pushes.sort((a, b) => b - a)) {
-      if (until - at < CHECKS_START_WAIT_MS) continue;
-      silent++;
-      until = at;
-    }
-    if (silent < SILENT_PUSHES) return last;
-    // Gone by this PR and the default branch: other PRs may show that it still reports.
+      return at !== undefined && of(c).length === 0 ? [at] : [];
+    }).sort((a, b) => b - a);
+    const goneSince = (since: number) => {
+      let silent = 0;
+      let until = now;
+      for (const at of pushes) {
+        if (at <= since || until - at < CHECKS_START_WAIT_MS) continue;
+        silent++;
+        until = at;
+      }
+      return silent >= SILENT_PUSHES;
+    };
+    if (!goneSince(last.at!)) return last;
+    // Gone by this PR and the default branch: other PRs may show that it still reports, on an old push of theirs too.
+    const others = await h.others();
+    const begins = others.at(-1)?.at;
+    if (begins === undefined || !goneSince(Math.max(last.at!, begins + CI_RUNNING_TIMEOUT_MS))) return last;
     const known = new Set(read.map((c) => c.sha));
-    for (const p of await h.others()) {
-      if (!mayShow(p, last)) break;
+    for (const p of others) {
       if (!known.has(p.sha) && (await look(p.sha, "other")).some((s) => same(s, check))) return await waited(check);
     }
     return undefined;
@@ -145,14 +148,9 @@ export async function lastSeen(h: History, now: number, wanted: string[]): Promi
   const waits = wanted.length > 0 ? undefined : await waitsFor(h, now);
   const asked = (s: Seen) => (waits ? same(s, waits) : wanted.length === 0 || wanted.some((w) => gatedName(w, s.check)));
   const seen: Seen[] = [];
-  const look = async (sha: string) => {
-    const on = reports(await h.checks(sha), true).map((r) => ({ ...r, sha }));
-    seen.push(...on);
-    return on;
-  };
-  for (const sha of new Set([...(await headsOf(h)).keys(), ...(await h.main())])) await look(sha);
-  const last = newest(seen.filter(asked));
-  for (const p of await h.others()) if (!mayShow(p, last) || (await look(p.sha)).some(asked)) break;
+  // All of them: checks don't finish in the order of their pushes.
+  for (const sha of new Set([...(await headsOf(h)).keys(), ...(await h.main()), ...(await h.others()).map((p) => p.sha)]))
+    seen.push(...reports(await h.checks(sha), true).map((r) => ({ ...r, sha })));
   return newest(seen.filter(asked)) ?? newest(seen);
 }
 

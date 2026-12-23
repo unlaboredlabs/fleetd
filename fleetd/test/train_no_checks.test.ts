@@ -1067,6 +1067,31 @@ test("a provider's report on another PR still counts once that PR has a newer pu
   expect(k.host.sends.map(([, text]) => text).join("\n")).toContain(`The last check seen was Vercel (ci.example.invalid), on ${other.slice(0, 12)}.`);
 });
 
+// Vercel reported on main 110 minutes ago and on PR 7 50 minutes ago; PR 6 was pushed 70 and 25 minutes ago.
+for (const [what, age, more] of [["on an old push, run again since", 180, 0], ["and a hundred pushes since took it off the repo's list", 55, 100]] as const)
+  test(`a provider that reported on another PR ${what}, is still there`, async () => {
+    const k = vercel(0);
+    const [now, minute, main] = [k.clock.ms, 60_000, k.gh.headOf("main")!];
+    const push = (n: number, text: string, ago: number) => {
+      k.pr(n, `fleetd/T${n}-x`, { [`${n}.md`]: text });
+      const sha = k.gh.headOf(`fleetd/T${n}-x`)!;
+      k.gh.pushedAt.set(sha, now - ago * minute);
+      return sha;
+    };
+    k.gh.pushedAt.set(k.gh.headOf("fleetd/T6-x")!, now - 70 * minute);
+    const other = push(7, "y\n", age);
+    push(6, "z\n", 25);
+    const log = join(k.origin, "logs/refs/heads/fleetd/T8-x");
+    const burst = Array.from({ length: more }, (_, i) => `${i + 1}`.padStart(40, "a"));
+    if (more > 0) push(8, "w\n", 1);
+    if (more > 0) writeFileSync(log, burst.map((sha) => `${"0".repeat(40)} ${sha} x <x@example.invalid> 0 +0000\tpush\n`).join(""));
+    for (const sha of burst) k.gh.pushedAt.set(sha, now - minute);
+    k.gh.provider = (sha) => (sha === main ? [["Vercel", "success", now - 110 * minute]] : sha === other ? [["Vercel", "success", now - 50 * minute]] : []);
+    await k.enqueue(6);
+    await k.settle();
+    expect(merges(k)).toEqual([]);
+  });
+
 for (const [what, first, burst, gone] of [["its provider reported before them", 13, 10, false], ["the provider was silent on a push before them", 70, 40, true]] as const)
   test(`ten pushes in a row before the first review hide nothing: ${what}`, async () => {
     const k = vercel(0);
@@ -1087,7 +1112,7 @@ const iso = (hour: number) => new Date(hour * HOUR).toISOString();
 const pushed = (at: Record<string, number>): Push[] => Object.entries(at).map(([sha, hour]) => ({ sha, at: hour * HOUR })).sort((a, b) => b.at - a.at);
 /** A PR that opened at hour 0 with the head `now`, in a repo where `build` reported on the commits of `on`, at those hours. */
 const history = (on: Record<string, number>, over: Partial<History> = {}): History => ({
-  heads: ["now"], pr: async () => ({ opened: iso(0), pushes: [] }), main: async () => [], mainPushes: async () => [], others: async () => [],
+  heads: ["now"], pr: async () => ({ opened: iso(0), pushes: [] }), main: async () => [], mainPushes: async () => [], others: async () => pushed({ start: 0 }),
   checks: async (sha) => ({ runs: [], statuses: on[sha] === undefined ? [] : [{ context: "build", state: "success", target_url: "https://ci.example.com/x", updated_at: iso(on[sha]) }] }),
   ...over,
 });
@@ -1106,7 +1131,7 @@ for (const last of ["main", "this PR", "another PR"]) for (const onMain of [true
       pr: async () => ({ opened: iso(2), pushes: pushed(own) }),
       main: async () => (push === "the PR's" ? ["tip"] : ["mid", "tip"]),
       mainPushes: async () => pushed(push === "the PR's" ? { tip: 0 } : { mid: 10, tip: 0 }),
-      others: async () => pushed({ now: 12, other: at - 0.1 }),
+      others: async () => pushed({ now: 12, other: at - 0.1, start: 0 }),
     });
     expect((await waitsFor(h, 13 * HOUR)) !== undefined).toBe(counted < 2);
     expect((await lastSeen(h, 13 * HOUR, []))?.sha).toBe(sha);
@@ -1122,11 +1147,11 @@ for (const [what, on, before, waits] of [
 ] as const) test(`twenty pushes in a burst: ${what}`, async () => {
   const burst = (name: string, last: number) => Object.fromEntries(Array.from({ length: 20 }, (_, i) => [i === 0 ? last === 12 ? "now" : name : `${name}${i}`, last - i / 120]));
   const own = { ...before, ...burst("own", 12) };
-  const h = history(on, { pr: async () => ({ opened: iso(2), pushes: pushed(own) }), main: async () => ["tip"], others: async () => pushed({ ...own, other: 10.9, ...burst("others", 11.9) }) });
+  const h = history(on, { pr: async () => ({ opened: iso(2), pushes: pushed(own) }), main: async () => ["tip"], others: async () => pushed({ ...own, other: 10.9, ...burst("others", 11.9), start: 0 }) });
   expect((await waitsFor(h, 13 * HOUR))?.sha).toBe(waits);
 });
 
-test("a silent head's reads: each older commit once, and other branches' only from about the last report on", async () => {
+test("a silent head's reads: each older commit once, and all the listed pushes before a provider is gone", async () => {
   const all = Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`p${i}`, 100 - i]));
   const reads: string[] = [];
   const h = (on: Record<string, number>, own: Record<string, number>) => {
@@ -1138,9 +1163,9 @@ test("a silent head's reads: each older commit once, and other branches' only fr
     const last = await waitsFor(at, 102 * HOUR);
     return [last?.sha, reads.length];
   };
-  // The head, one more of the PR's and main's; then the eleven pushes from about the report on.
-  expect(await looked(h({ tip: 90.5 }, { mid: 95, now: 100 }))).toEqual([undefined, 14]);
-  // It ends at the first report found.
+  // The head, one more of the PR's and main's; then the hundred pushes.
+  expect(await looked(h({ tip: 90.5 }, { mid: 95, now: 100 }))).toEqual([undefined, 103]);
+  // It ends at the first report that shows it is waited for.
   expect(await looked(h({ tip: 90.5, p2: 98.5 }, { mid: 95, now: 100 }))).toEqual(["p2", 6]);
   // A PR with 100 pushes of its own: each once, and main's.
   expect(await looked(h({}, { ...all, now: 101 }))).toEqual([undefined, 102]);
@@ -1196,6 +1221,8 @@ test("two providers' checks of one name are told apart: main's silence says noth
 test("a note says where the check reported last: on the PR, reviewed there or not, the default branch or another PR", async () => {
   const of = (on: Record<string, number>) => history(on, { pr: async () => ({ opened: iso(0), pushes: pushed({ old: 1, now: 8 }) }), main: async () => ["tip", "before"], others: async () => pushed({ now: 8, other: 3.9 }) });
   for (const wanted of [["build"], []]) {
+    // Pushed before main's newest, a new branch of which is a later push; its check finished last.
+    expect((await lastSeen(history({ tip: 6, other: 7 }, { main: async () => ["tip"], others: async () => [...pushed({ now: 8, tip: 5, other: 3 }), { sha: "tip", at: 2 * HOUR }] }), 9 * HOUR, wanted))?.sha).toBe("other");
     expect((await lastSeen(of({ old: 3, tip: 2, before: 1 }), 9 * HOUR, wanted))?.sha).toBe("old");
     expect((await lastSeen(of({ old: 1, tip: 2, before: 3 }), 9 * HOUR, wanted))?.sha).toBe("before");
     expect((await lastSeen(of({ old: 1, tip: 2, before: 3, other: 4 }), 9 * HOUR, wanted))?.sha).toBe("other");
