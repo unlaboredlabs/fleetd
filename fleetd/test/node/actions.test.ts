@@ -7,6 +7,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadOrCreateBoxKey } from "../../src/node/identity.ts";
+import * as leadOnly from "../../src/node/lead_only.ts";
 import { downloadsDir } from "../../src/node/browser/downloads.ts";
 import { deliverOrderVar } from "../../src/node/secrets/env.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
@@ -330,6 +331,47 @@ read l
   } finally {
     await ok("project_env", { projectId: "p1", set: [], remove: ["BOT_MCP_VAR", "DOLLAR_BOT", "ANTHROPIC_API_KEY"] });
   }
+});
+
+test("a writer of a bot that asks starts with the hook that leaves a custom connection's sends to its lead, and without it once the bot stops asking", async () => {
+  const acme = { ...server(script(), []), name: "acme", roles: { lead: true, writers: true, reviewers: true } };
+  const leadsOwn = { ...server(script(), []), name: "ledger" };
+  const pre = (id: string) => JSON.parse(readFileSync(join(nodeHome, "sessions", id, "settings.json"), "utf8")).hooks?.PreToolUse as { matcher?: string; hooks: { command: string }[] }[] | undefined;
+  const done = (id: string, run: string) => () => service.store.session(id)?.summary.latestRun?.id === run && service.store.session(id)?.summary.latestRun?.status === "completed";
+  const launch = (sessionId: string, role: "lead" | "worker", mcpRole: "lead" | "writer" | "reviewer", asking?: string[]) =>
+    ok("launch", { sessionId, projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "hi", runId: "r1", role, mcpRole, mcp: { userServers: true, servers: [acme, leadsOwn], ...(asking ? { asking } : {}) } });
+  // On Never the hub names nothing: an agent starts as it did before.
+  await launch("s8", "worker", "writer");
+  await until("the writer's first turn on Never", done("s8", "r1"));
+  const before = pre("s8");
+  expect(JSON.stringify(before ?? [])).not.toContain("lead-only-hook");
+  await ok("stop", { sessionId: "s8" });
+  // On Always or When unsure it names the bot's custom connections: the writer's own among them are hooked.
+  await launch("s9", "worker", "writer", ["acme", "ledger"]);
+  await until("the writer's first turn", done("s9", "r1"));
+  const held = leadOnly.hook([join(home.dir, "host.sh")], { role: "writer", servers: ["acme"] });
+  expect(pre("s9")).toEqual([...(before ?? []), held]);
+  expect(held.hooks[0]!.command).toContain("'lead-only-hook' 'writer' 'acme'");
+  expect(new RegExp(held.matcher).test("mcp__acme__send_message")).toBe(true);
+  expect(new RegExp(held.matcher).test("mcp__ledger__send_message")).toBe(false);
+  // The person sets Never: the hub's next send names none, which reaches the writer at its next start.
+  await ok("send", { sessionId: "s9", runId: "r2", text: "again", mcp: { userServers: true, servers: [acme, leadsOwn] } });
+  await until("the writer's second turn", done("s9", "r2"));
+  expect(pre("s9")).toEqual([...(before ?? []), held]);
+  await ok("stop", { sessionId: "s9" });
+  await ok("send", { sessionId: "s9", runId: "r3", text: "after a start", mcp: { userServers: true, servers: [acme, leadsOwn] } });
+  await until("the writer's turn after a start", done("s9", "r3"));
+  expect(pre("s9")).toEqual(before);
+  await ok("stop", { sessionId: "s9" });
+  // A reviewer gets its own line, and a lead none: it asks its person itself.
+  await launch("s10", "worker", "reviewer", ["acme", "ledger"]);
+  await until("the reviewer's first turn", done("s10", "r1"));
+  expect(pre("s10")?.at(-1)?.hooks[0]!.command).toContain("'lead-only-hook' 'reviewer' 'acme'");
+  await ok("stop", { sessionId: "s10" });
+  await launch("s11", "lead", "lead", ["acme", "ledger"]);
+  await until("the lead's first turn", done("s11", "r1"));
+  expect(JSON.stringify(pre("s11") ?? [])).not.toContain("lead-only-hook");
+  await ok("stop", { sessionId: "s11" });
 });
 
 test("a lead's turn for another person runs on that person's Claude account, the same conversation started again on it", async () => {

@@ -10,8 +10,12 @@
 // `connect`): a stdio server in this command's directory with its environment plus the server's env, its process
 // group ended with this command. One that can't be reached is said so in the tool's answer, never a value of its; the
 // next search or call tries it again.
+//
+// An agent of a bot that asks before it acts leaves some calls to its lead (node/lead_only.ts): the variable names
+// them (`leadOnly`), and `call` refuses such a one before it reaches its server, with the line the agent reads.
 import { connect, type Connection, type ProbeIo, resolvedOf, RpcError, TIMEOUT_MS, toolsOf } from "../node/actions/mcp_probe.ts";
 import { spawnGroup } from "../node/actions/mcp_spawn.ts";
+import { type LeadOnly, parsed as leadOnlyOf, refusal } from "../node/lead_only.ts";
 import { Masker } from "../node/mask.ts";
 import { GATEWAY_ENV, gatewayCall } from "../node/runner/antigravity_spec.ts";
 import { HARNESS_AUTH_VARS } from "../node/secrets/env.ts";
@@ -37,10 +41,13 @@ export class Gateway {
   readonly #reached = new Map<string, Promise<Reached>>();
   /** Servers whose own instructions a search has given already. */
   readonly #told = new Set<string>();
+  /** What the session's agent leaves to its lead; none for a lead, and for a bot on Never. */
+  readonly #leadOnly: LeadOnly | undefined;
 
-  constructor(servers: Record<string, unknown>, io: ProbeIo) {
+  constructor(servers: Record<string, unknown>, io: ProbeIo, leadOnly?: LeadOnly) {
     this.#servers = servers;
     this.#io = io;
+    this.#leadOnly = leadOnly;
   }
 
   get names(): string[] {
@@ -162,6 +169,9 @@ export class Gateway {
     // Read as the session's host read it for the rules and the approval (`gatewayCall`): what it couldn't read never runs.
     const params = gatewayCall(args)?.args;
     if (!params) return text("The arguments must be an object.", true);
+    // An agent's send, share, delete or spend on a bot that asks: never made here, and the agent reads whom to hand it to.
+    const handed = this.#leadOnly ? refusal(this.#leadOnly, name, tool, params) : undefined;
+    if (handed !== undefined) return text(handed, true);
     let reached: Reached;
     try {
       reached = await this.#reach(name);
@@ -267,8 +277,11 @@ async function* lines(input: ReadableStream<Uint8Array>): AsyncGenerator<string>
 /** `fleetd mcp-gateway`: serves stdin until it closes, each request in its own time. */
 export async function mcpGateway(argv: string[]): Promise<number> {
   let servers: Record<string, unknown> | undefined;
+  let leadOnly: LeadOnly | undefined;
   try {
-    servers = (JSON.parse(process.env[GATEWAY_ENV] ?? "") as { mcpServers?: Record<string, unknown> }).mcpServers;
+    const given = JSON.parse(process.env[GATEWAY_ENV] ?? "") as { mcpServers?: Record<string, unknown>; leadOnly?: unknown };
+    servers = given.mcpServers;
+    leadOnly = leadOnlyOf(given.leadOnly);
   } catch {}
   if (argv.length > 0 || !servers || typeof servers !== "object") {
     process.stderr.write(`${USAGE}\n`);
@@ -276,7 +289,7 @@ export async function mcpGateway(argv: string[]): Promise<number> {
   }
   const strip = new Set<string>([GATEWAY_ENV, "BASH_ENV", "CLAUDE_ENV_FILE", ...HARNESS_AUTH_VARS]);
   const env = Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => e[1] !== undefined && !strip.has(e[0])));
-  const gateway = new Gateway(servers, { fetch, spawn: spawnGroup, cwd: process.cwd(), env, version: VERSION });
+  const gateway = new Gateway(servers, { fetch, spawn: spawnGroup, cwd: process.cwd(), env, version: VERSION }, leadOnly);
   const out = Bun.stdout.writer();
   const write = async (answer: Json) => {
     out.write(`${JSON.stringify(answer)}\n`);
