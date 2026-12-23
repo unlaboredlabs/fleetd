@@ -89,18 +89,8 @@ const messageMayHaveFile = (event: HubEvent): boolean => {
   return false;
 };
 
-/** A card opened, or a message came in whole, in a bot that isn't among `projects`. */
-const joinsList = (event: HubEvent, projects: Readonly<Record<string, unknown>> | undefined): boolean => {
-  if (projects === undefined || event.machineId === undefined || event.projectId === undefined || `${event.machineId}/${event.projectId}` in projects) return false;
-  const data = event.data as { readonly openItems?: readonly unknown[]; readonly state?: string } | undefined;
-  return event.type === "chat.waiting" ? (data?.openItems?.length ?? 0) > 0 : event.type === "chat.message" && data?.state !== "streaming";
-};
-
-/**
- * `machines`: the ones the store knows; a known machine's status change is patched in place, no resync. `projects`: the
- * bots in the list.
- */
-export const effectsOf = (event: HubEvent, machines: Readonly<Record<string, unknown>> = {}, projects?: Readonly<Record<string, unknown>>): EventEffects => {
+/** `machines`: the ones the store knows; a known machine's status change is patched in place, no resync. */
+export const effectsOf = (event: HubEvent, machines: Readonly<Record<string, unknown>> = {}): EventEffects => {
   const type = event.type;
   const out: Invalidation[] = [];
   const orders = ordersNamed(event);
@@ -229,8 +219,7 @@ export const effectsOf = (event: HubEvent, machines: Readonly<Record<string, unk
   const newMachine = type.startsWith("machine.") && (event.machineId === undefined || !(event.machineId in machines));
   // A repo removed from a project (project.settings) can bring its checkout back as a project of its own.
   // A removed machine goes with its projects (the hub erased them): the snapshot no longer has any of them.
-  // The list has the newest bots, and those with a card open or a message not seen: one that wasn't in it joins it.
-  const resync = joinsList(event, projects) || newMachine || type === "machine.removed" || type === "project.added" || type === "project.removed" || type === "project.settings";
+  const resync = newMachine || type === "machine.removed" || type === "project.added" || type === "project.removed" || type === "project.settings";
   // Add project's list marks which repos are already projects.
   if (type === "project.added" || type === "project.removed") out.push({ tool: "project_discover" });
   return { invalidate: out, resync };

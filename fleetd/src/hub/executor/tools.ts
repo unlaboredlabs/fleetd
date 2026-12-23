@@ -11,8 +11,7 @@ import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
 import { chatState } from "../chat/flow.ts";
-import { everyBot, listedFor, ownOf } from "../chat/listed.ts";
-import { me } from "../sidebar_order/store.ts";
+import { listedFor } from "../chat/listed.ts";
 import { slots } from "../slots/index.ts";
 import { executorHooks } from "./hooks.ts";
 import { executors } from "./index.ts";
@@ -87,11 +86,10 @@ async function fleetdStatus(hub: Hub, caller: Caller): Promise<Record<string, un
   const machines = store(hub)
     .machinesList()
     .filter((m) => readable(caller, m.machineId));
-  const every = everyBot(hub);
-  const projects = listedFor(caller, every, ownOf(hub, me(hub, caller))).map(({ bot }) => bot);
+  const shown = listedFor(caller, store(hub).projectsShown());
   const out: Record<string, unknown> = {
     machines,
-    projects,
+    projects: shown.items,
     attention: attention(hub, caller, cursor),
     cursor,
     notify: notifyPolicy(hub),
@@ -100,8 +98,8 @@ async function fleetdStatus(hub: Hub, caller: Caller): Promise<Record<string, un
     slots: slotBoard(hub, caller),
   };
   for (const hook of executorHooks(hub).status) Object.assign(out, await hook(hub, caller));
-  if (!("chats" in out)) out.chats = chatStates(hub, caller, projects);
-  if (projects.length < every.filter(({ bot }) => readable(caller, bot.machineId)).length) out.truncated = true;
+  if (!("chats" in out)) out.chats = chatStates(hub, caller, shown.items);
+  if (shown.truncated) out.truncated = true;
   return out;
 }
 

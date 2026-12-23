@@ -457,7 +457,7 @@ export const createDataLayer = (
       return;
     }
     if (frame.t !== "event") return;
-    const { invalidate, resync } = effectsOf(frame.event, prev.machines, prev.projects);
+    const { invalidate, resync } = effectsOf(frame.event, prev.machines);
     if (resync) void hub.resync();
     const slow = new Map<number, Invalidation[]>();
     const at = now();

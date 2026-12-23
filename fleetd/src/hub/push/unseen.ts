@@ -5,7 +5,14 @@
 import { countsOnIcon } from "../../../../app/desktop/src/shared/chatUnseen.ts";
 import type { AgentKeyInfo, PersonId, ProjectRef, PushChats } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
-import { chatId as id, everyBot, listedFor, type Own, ownOf } from "../chat/listed.ts";
+import { chat } from "../chat/index.ts";
+import { listedFor } from "../chat/listed.ts";
+import { readsOf } from "../chat_reads/store.ts";
+import { HIDDEN_SECTION } from "../chat_sections/rules.ts";
+import { sectionsOf } from "../chat_sections/store.ts";
+import { store } from "../store/hub_store.ts";
+
+const id = (r: ProjectRef): string => `${r.machineId}/${r.projectId}`;
 
 /** Whose number, on which phone: `key` is what the phone may read with. */
 export type IconFor = { person: PersonId; key: AgentKeyInfo; chats: PushChats };
@@ -13,18 +20,22 @@ export type IconFor = { person: PersonId; key: AgentKeyInfo; chats: PushChats };
 /** Each one's number, in their order. */
 export function iconNumbers(hub: Hub, phones: readonly IconFor[]): number[] {
   if (phones.length === 0) return [];
-  const every = everyBot(hub);
-  const people = new Map<PersonId, Own>();
-  for (const { person } of phones) if (!people.has(person)) people.set(person, ownOf(hub, person));
+  const every = store(hub).projectsShown();
+  const states = chat(hub).unseen(every);
+  const unseen = new Map(every.map((bot, i) => [id(bot), states[i]]));
+  const ofPerson = (person: PersonId) => ({
+    seen: new Map(readsOf(hub.db.conn, person).map((r) => [id(r.projectRef), r.seq])),
+    hidden: new Set(sectionsOf(hub.db.conn, person).flatMap((s) => (s.id === HIDDEN_SECTION ? s.chats.map(id) : []))),
+  });
+  const people = new Map([...new Set(phones.map((p) => p.person))].map((person) => [person, ofPerson(person)]));
   return phones.map(({ person, key, chats }) => {
-    const own = people.get(person)!;
-    const { seen, hidden } = own;
+    const { seen, hidden } = people.get(person)!;
     const muted = new Set(chats.muted.map(id));
     const unread = new Set(chats.unread.map(id));
-    return listedFor(key, every, own).filter(({ bot, unseen }) => {
+    return listedFor(key, every).items.filter((bot) => {
       const k = id(bot);
       const quiet = bot.archivedAt !== undefined || hidden.has(k) || muted.has(k);
-      return countsOnIcon(unseen, { me: person, seen: seen.get(k), quiet, markedUnread: unread.has(k) });
+      return countsOnIcon(unseen.get(k), { me: person, seen: seen.get(k), quiet, markedUnread: unread.has(k) });
     }).length;
   });
 }

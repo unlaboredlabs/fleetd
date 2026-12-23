@@ -346,45 +346,51 @@ test("a relay that takes only notifications is asked once and keeps the phone; a
   expect((await call<{ devices: unknown[] }>(phone, "push_devices_list")).devices.length).toBe(2);
 });
 
-test("a card or an unread message in the bots quiet longest reaches the apps, as the number counts it, and an old bot without one is left out of both", async () => {
-  const { hub, call, phone, bots, says, card, read, number, register, opened, bo, device } = setup();
-  const ids = Array.from({ length: 54 }, (_, i) => `bot-${String(i)}`);
-  bots(...ids);
-  // The first is the newest. Past the first 50: one unread, one read, one archived with a card, one archived and unread.
-  for (const [i, id] of ids.entries()) hub.db.conn.run("UPDATE projects SET last_activity_at = ? WHERE project_id = ?", [new Date(Date.UTC(2026, 10, 8) - i * 60_000).toISOString(), id]);
-  const [unread, seen, waits, away] = ["bot-50", "bot-51", "bot-52", "bot-53"].map((id) => ref(id)) as [ProjectRef, ProjectRef, ProjectRef, ProjectRef];
-  for (const r of [waits, away]) hub.db.conn.run("INSERT INTO project_settings (machine_id, project_id, archived_ms) VALUES ('devbox', ?, 5)", [r.projectId]);
-  await read(phone, [unread, 0], [seen, 0], [waits, 0], [away, 0]);
-  const listed = async (caller = phone) => {
-    const status = await call<{ projects: ProjectRef[]; chats: { projectRef: ProjectRef }[]; truncated?: boolean }>(caller, "fleetd_status");
-    expect(status.chats.map((c) => c.projectRef.projectId)).toEqual(status.projects.map((p) => p.projectId));
-    expect(status.projects.slice(0, 50).map((p) => p.projectId)).toEqual(ids.slice(0, 50));
-    expect(status.truncated).toBe(true);
-    return status.projects.slice(50).map((p) => p.projectId);
+/** More bots than the list used to hold, the first the newest, with the oldest one of them, and the list of whoever asks. */
+function many() {
+  const kit = setup();
+  const all = kit.bots(...Array.from({ length: 60 }, (_, i) => `bot-${i}`));
+  for (const [i, r] of all.entries()) kit.hub.db.conn.run("UPDATE projects SET last_activity_at = ? WHERE project_id = ?", [new Date(Date.UTC(2026, 10, 8) - i * 60_000).toISOString(), r.projectId]);
+  const listed = async (caller: typeof kit.phone) => {
+    const { projects, chats } = await kit.call<{ projects: ProjectRef[]; chats: { projectRef: ProjectRef }[] }>(caller, "fleetd_status");
+    expect(chats.map((c) => c.projectRef.projectId)).toEqual(projects.map((p) => p.projectId));
+    return projects.map((p) => p.projectId);
   };
-  expect(await listed()).toEqual([]);
+  const hide = (...chats: ProjectRef[]) => kit.call(kit.laptop, "chat_sections_set", { sections: chats.length ? [{ id: HIDDEN_SECTION, name: "Hidden", chats }] : [] });
+  return { ...kit, all, ids: all.map((r) => r.projectId), oldest: all.at(-1)!, listed, hide };
+}
 
-  await call(phone, "push_relay_set", { url: RELAY });
-  await register(NOTHING);
-  const from = events(hub).head();
-  says(unread, "Done.");
-  await step(hub, new Follow(RELAY), from);
-  expect(got.map((p) => opened(p).badge)).toEqual([1]);
+test("a person's list has every bot, whatever is unread, hidden, archived or waiting; an agent's has the newest", async () => {
+  const { hub, phone, agent, all, ids, oldest, listed, hide, says, card, read } = many();
+  expect(await listed(phone)).toEqual(ids);
+  says(oldest, "Done.");
+  await read(phone, [oldest, 1]);
+  await hide(oldest);
+  hub.db.conn.run("INSERT INTO project_settings (machine_id, project_id, archived_ms) VALUES ('devbox', ?, 5)", [all[55]!.projectId]);
+  card(all[56]!).answer();
+  expect(await listed(phone)).toEqual(ids);
+  expect(await listed(agent())).toEqual(ids.slice(0, 50));
+});
 
-  says(seen, "Done.");
-  await read(phone, [seen, 1]);
-  says(away, "Done.");
-  const asked = card(waits);
-  expect(await listed()).toEqual(["bot-50", "bot-52"]);
-  expect(await number()).toBe(2);
-  // Muted on the phone, it stays in the list and out of the number.
-  expect(await number({ muted: [unread], unread: [] })).toBe(1);
-  // Bo has no mark there: nothing is unread to them.
-  expect(await listed(device(undefined, bo.personId, "bo"))).toEqual(["bot-52"]);
-  await read(phone, [unread, 1]);
-  asked.answer();
-  expect(await listed()).toEqual([]);
+test("unhiding the oldest bot with an unread message raises the number, and a device that joined meanwhile has its row", async () => {
+  const { phone, ids, oldest, listed, hide, says, read, number } = many();
+  await read(phone, [oldest, 0]);
+  says(oldest, "Done.");
+  await hide(oldest);
+  expect(await listed(phone)).toEqual(ids);
   expect(await number()).toBe(0);
+  await hide();
+  expect(await number()).toBe(1);
+});
+
+test("the oldest bot marked unread by hand on the phone counts there, after its reply was read", async () => {
+  const { phone, oldest, says, read, number } = many();
+  await read(phone, [oldest, 0]);
+  says(oldest, "Done.");
+  expect(await number()).toBe(1);
+  await read(phone, [oldest, 1]);
+  expect(await number()).toBe(0);
+  expect(await number({ muted: [], unread: [oldest] })).toBe(1);
 });
 
 test("a notification carries each phone's own number: what it muted, and an older app's as before", async () => {
