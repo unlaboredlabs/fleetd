@@ -549,6 +549,7 @@ async function takeBatch(t: Train, repo: string, base: string, members: Candidat
     [sha, kept] = await buildBatch(t, repo, base, branch, building);
   } catch (error) {
     if (!(error instanceof GhError)) throw error;
+    t.hostRefused(repo);
     return release(t, building, githubWhy(error));
   }
   if (kept.length < 2) return alone(t, kept, "the batch's other PRs conflict or are already in its base");
@@ -560,8 +561,10 @@ async function takeBatch(t: Train, repo: string, base: string, members: Candidat
     pr = await hostApi(t, repo).openPull(repo, branch, base, title, batchBody(base, kept), false);
   } catch (error) {
     if (!(error instanceof GhError)) throw error;
+    t.hostRefused(repo);
     return release(t, kept, githubWhy(error));
   }
+  t.hostTook(repo);
   // Its branch already gets the expensive jobs; the label shows it is next.
   await next.label(t, repo, pr, false);
   const inCi = advance(t, kept, "rebasing", "ci");

@@ -231,6 +231,8 @@ const PUSH_SLACK_MS = 5000;
 const WORKFLOWS_KEPT = 32;
 /** How often a wait on a head nothing reported on asks again whether any CI runs on it. */
 const NO_CI_RECHECK_MS = 60_000;
+/** Refusals in a row that are taken again at once; from the next one on, one pass per pause. */
+const REFUSALS_AT_ONCE = 3;
 const WAIT_EXPECTED = "expected_check";
 const MERGE_RETRY_FIRST_MS = 15_000;
 const MERGE_RETRY_MAX_MS = 5 * 60_000;
@@ -304,6 +306,9 @@ export class Train {
   private readonly enqueueLocks = new Locks();
   private readonly kicks = new Map<string, Notify>();
   private readonly loops = new Set<string>();
+  /** The takes its host refused in a row, by repo, and the repos whose next pass waits out the pause for it. */
+  private readonly refusals = new Map<string, number>();
+  private readonly pauses = new Set<string>();
   private readonly recovered = new Set<string>();
   private readonly lastBypassCheck = new Map<string, number>();
   /** Per repo, the bases its Changes' PRs target. */
@@ -2019,10 +2024,28 @@ export class Train {
   async take(change: Change): Promise<void> {
     try {
       await this.takeInner(change);
+      this.hostTook(change.repo);
     } catch (error) {
       if (!(error instanceof GhError)) throw error;
+      this.hostRefused(change.repo);
       this.putBack(change, githubWhy(error, change.repo));
     }
+  }
+
+  /**
+   * The repo's host refused what the train took, which goes back in line and would be taken again at once: past
+   * `REFUSALS_AT_ONCE` in a row the next pass waits the pause out first, so a host that keeps refusing isn't asked
+   * without end.
+   */
+  hostRefused(repo: string): void {
+    const n = (this.refusals.get(repo) ?? 0) + 1;
+    this.refusals.set(repo, n);
+    if (n > REFUSALS_AT_ONCE) this.pauses.add(repo);
+  }
+
+  /** What the train took went through: the next refusal is the first again. */
+  hostTook(repo: string): void {
+    this.refusals.delete(repo);
   }
 
   private async takeInner(change: Change): Promise<void> {
@@ -2986,8 +3009,11 @@ export class Train {
     }
     const kick = notify;
     void (async () => {
+      const pause = () => this.options.sleep((this.connectedTo(repo) ? hostApi(this, repo) : undefined)?.spread(this.options.pollIntervalMs, repo) ?? this.options.pollIntervalMs);
       while (!this.stopped.signal.aborted) {
         let took = false;
+        // Not cut short by a kick: a PR refused in its own place in the line kicks as it ends (lanes.ts).
+        if (this.pauses.delete(repo)) await pause();
         try {
           took = await this.step(repo);
         } catch (error) {
@@ -3004,7 +3030,7 @@ export class Train {
         const host = this.connectedTo(repo) ? hostApi(this, repo) : undefined;
         const reset = host?.limitedUntil(repo);
         if (reset !== undefined) await this.options.sleep(reset - this.nowMs());
-        else if (!took) await Promise.race([this.options.sleep(host?.spread(this.options.pollIntervalMs, repo) ?? this.options.pollIntervalMs), kick.notified()]);
+        else if (!took) await Promise.race([pause(), kick.notified()]);
       }
     })();
   }
