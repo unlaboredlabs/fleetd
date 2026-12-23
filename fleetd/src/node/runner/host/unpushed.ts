@@ -12,8 +12,6 @@ import { SESSION_MARKER, sweep } from "./reaper.ts";
 
 /** Environment marker set by SessionService for every writer worktree session (including custom branch prefixes). */
 export const WRITER_ENV = "FLEETD_WRITER";
-/** At most this many immediate "push first" resumes on the exact same HEAD without progress. */
-export const MAX_UNPUSHED_RESUMES = 2;
 /** Overall cap on automatic unpushed/check wakes per session-host lifetime, so a broken push never loops forever. */
 export const MAX_UNPUSHED_SESSION = 6;
 /** Per-git-command timeout: every check here is local and offline, normally a few milliseconds. */
@@ -391,12 +389,8 @@ export function runningCheckMonitor(found: Extract<UnpushedResult, { kind: "runn
       : `echo "pre-push check: ended"`;
     command = `while ${cond}; do sleep 1; done; ${treeCheck}`;
   }
-  const shortSha = found.headSha.slice(0, 10);
-  const commits = found.ahead === 1 ? "1 unpushed commit" : `${found.ahead} unpushed commits`;
-  const wakeNote =
-    found.ahead > 0 && found.compareTarget
-      ? `Your branch ${found.branch} has ${commits} (${shortSha} ahead of ${found.compareTarget}). If the pre-push check passed, push your branch now; if it failed, fix it, re-run the check, and push.`
-      : `Your background pre-push check finished. If it passed, commit and push your changes; if it failed, fix it, re-run the check, and push.`;
+  // The writer can push before the check result reaches it. Only a fresh inspection can say what's left to push.
+  const wakeNote = "If the pre-push check failed, fix it and run it again.";
   return { command, description, wakeNote };
 }
 

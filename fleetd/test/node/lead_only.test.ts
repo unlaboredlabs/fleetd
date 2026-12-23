@@ -313,25 +313,24 @@ test("a hook that can't run or can't read its call refuses it, rather than letti
   expect(await new Response(proc.stderr).text()).toContain("so it wasn't made");
 });
 
-test("the hook's matcher lets through every name the rule holds: no held call is missed by the words it sieves on", () => {
+const shapes: Record<string, (w: string[]) => string> = {
+  snake_case: (w) => w.join("_"),
+  camelCase: (w) => w.map((x, i) => (i === 0 ? x : x[0]!.toUpperCase() + x.slice(1))).join(""),
+  "KEBAB-CASE": (w) => w.join("-").toUpperCase(),
+};
+
+test.each(Object.entries(shapes))("the hook's matcher lets through every name the rule holds (%s)", (_, shape) => {
   const re = new RegExp(matcher(["acme"]));
   const other = "create make place submit new add write schedule process execute capture confirm approve complete authorize initiate refund link intent get list update user channel history template and or call run item".split(" ");
   const vocabulary = [...CUSTOM_ASK_WORDS, ...other];
-  const shapes: ((w: string[]) => string)[] = [
-    (w) => w.join("_"),
-    (w) => w.map((x, i) => (i === 0 ? x : x[0]!.toUpperCase() + x.slice(1))).join(""),
-    (w) => w.join("-").toUpperCase(),
-  ];
   let held = 0;
   const check = (words: string[]) => {
-    for (const shape of shapes) {
-      const name = shape(words);
-      // A connection's own gateway is judged by the tool its input names: any of the vocabulary.
-      for (const input of [{}, { name: "send_message" }]) {
-        if (customAsks(name, input) === undefined) continue;
-        held++;
-        if (!re.test(`mcp__acme__${name}`)) throw new Error(`${name} is held and not matched`);
-      }
+    const name = shape(words);
+    // A connection's own gateway is judged by the tool its input names: any of the vocabulary.
+    for (const input of [{}, { name: "send_message" }]) {
+      if (customAsks(name, input) === undefined) continue;
+      held++;
+      if (!re.test(`mcp__acme__${name}`)) throw new Error(`${name} is held and not matched`);
     }
   };
   for (const a of vocabulary) {
