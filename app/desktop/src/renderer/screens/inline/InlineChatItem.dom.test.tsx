@@ -29,7 +29,15 @@ const linked = {
     machineId: "devbox", machineName: "Build computer", taskId: "T4", confirmationId: "this-card",
   },
 };
-const items = [linked, ...data.items, ...integrations.items, ...google.items, ...hidden.items, ...propose.items, ...forms] as unknown as ChatItem[];
+/** A mail through Google: the hub says which account it goes out from. */
+const mail = {
+  requestId: "Q802", kind: "command_approval", machineId: "devbox", state: "open",
+  permission: {
+    threadId: "t-inbox", requestId: "perm-9", toolName: "mcp__google-2__gmail_send", summary: "Sends a mail",
+    preview: { server: "google-2", account: "work@example.com", tool: "gmail_send", action: "send", title: "Use gmail_send as work@example.com", input: "{}" },
+  },
+};
+const items = [linked, mail, ...data.items, ...integrations.items, ...google.items, ...hidden.items, ...propose.items, ...forms] as unknown as ChatItem[];
 const item = (id: string): ChatItem => {
   const it = items.find((x) => x.requestId === id);
   if (it === undefined) throw new Error(`no item ${id}`);
@@ -82,13 +90,13 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const render = async (id: string, answer: (input: unknown) => Promise<CallOutcome> = () => Promise.resolve({ ok: true, output: {} })) => {
+const render = async (shown: string | ChatItem, answer: (input: unknown) => Promise<CallOutcome> = () => Promise.resolve({ ok: true, output: {} })) => {
   const hub = mount(answer);
   await act(async () => {
     root.render(
       <UiProvider>
         <DataProvider layer={hub.layer}>
-          <InlineChatItem item={item(id)} />
+          <InlineChatItem item={typeof shown === "string" ? item(shown) : shown} />
         </DataProvider>
       </UiProvider>,
     );
@@ -177,6 +185,14 @@ describe("secure sign-in", () => {
       { tool: "vault_import", input: { refs: ["op://Fleet/Shop"] } },
     ]);
     expect(submit).toHaveBeenCalledWith({ onePasswordItemId: "V1" }, false);
+  });
+});
+
+describe("a send through one of several Google accounts", () => {
+  it("names the address it goes out from, not the connection's own name", async () => {
+    await render("Q802");
+    expect(host.textContent).toContain("wants to use gmail_send as work@example.com");
+    expect(host.textContent).not.toContain("google-2");
   });
 });
 
@@ -462,14 +478,16 @@ describe("the card a new bot is proposed on", () => {
 
 describe("a call through Google", () => {
   const input = (id: string): string => (item(id) as { permission: { preview: { input: string } } }).permission.preview.input;
-  const rows = (): string[] => [...host.querySelectorAll("dt")].map((dt) => `${dt.textContent}: ${dt.nextElementSibling?.textContent ?? ""}`);
+  /** What goes out, line by line, as it reads. */
+  const lines = (): string[] => [...host.querySelectorAll("[data-sent] :is(p, h4)")].map((l) => (l.textContent ?? "").trim());
+  const asks = (): string => one("section > div").textContent ?? "";
 
   it("shows who gets a mail and what it says, with the whole input behind it", async () => {
     await render("Q81");
-    expect(rows()).toEqual(["To: Ana Ruiz <ana@example.com>", "Cc: cy@example.com", "Subject: Lunch on Tuesday"]);
+    expect(asks()).toContain("wants to send an email from sam@example.com");
+    expect(lines()).toEqual(["To Ana Ruiz ana@example.com", "Cc cy@example.com", "Lunch on Tuesday"]);
     expect(one("[role=group][aria-label=Message]").textContent).toBe((JSON.parse(input("Q81")) as { body: string }).body);
     expect(one("details").textContent).toContain(input("Q81"));
-    expect(host.textContent).toContain("wants to send an email");
     expect(host.textContent).not.toContain("devbox");
     button("Send it");
     button("Don't send");
@@ -479,35 +497,57 @@ describe("a call through Google", () => {
     await render("Q85");
     const sent = JSON.parse(input("Q85")) as { to: string[]; body: string };
     const message = () => one("[role=group][aria-label=Message]").textContent;
-    expect(rows()[0]).toBe(`To: ${sent.to.slice(0, 5).join(", ")} and ${String(sent.to.length - 5)} more`);
+    expect(lines()[0]).toBe(`To ${sent.to.slice(0, 5).join(", ")} and ${String(sent.to.length - 5)} more`);
     expect(message()).not.toContain("<Team A> & <Team B>");
     await click(button(`and ${String(sent.to.length - 5)} more`));
-    expect(rows()[0]).toBe(`To: ${sent.to.join(", ")} Show less`);
+    expect(lines()[0]).toBe(`To ${sent.to.join(", ")} Show less`);
     await click(button("Show all"));
     expect(message()).toBe(`${sent.body} Show less`);
   });
 
   it("names the mail a reply answers, or says it couldn't look it up", async () => {
     await render("Q82");
-    expect(rows()).toContain("Replies to: Lunch on Tuesdayfrom Ana Ruiz <ana@example.com>");
+    expect(lines()).toContain("Replies to Lunch on Tuesday from Ana Ruiz ana@example.com");
     await render("Q86");
-    expect(rows()).toContain("Replies to: Couldn't look up which email");
+    expect(lines()).toContain("Couldn't look up which email");
   });
 
   it("says what changes in an event, and what becomes of its guests", async () => {
     await render("Q88");
-    expect(host.textContent).toContain("wants to change a calendar event");
-    expect(rows()).toEqual([
-      "Event: Lunch with Ana",
-      "New time: Tue 3 Feb 2026, 13:00–14:00 (Europe/London)",
-      "New place: The Garden Room, Soho",
-      "Guests: ana@example.com, cy@example.com, dee@example.comAnyone else is taken off",
+    expect(asks()).toContain("wants to change a calendar event as sam@example.com");
+    expect(lines()).toEqual([
+      "Lunch with Ana",
+      "12:30–13:30 13:00–14:00 Europe/London",
+      "Dishoom, Shoreditch The Garden Room, Soho",
+      "With ana@example.com, cy@example.com, dee@example.com",
+      "Takes off bo@example.com.au and anyone else",
     ]);
+    // What it was is struck, for a screen reader too.
+    expect([...host.querySelectorAll("del")].map((d) => d.textContent)).toEqual(["12:30–13:30", "Dishoom, Shoreditch", "bo@example.com.au"]);
+    button("Change it");
+    button("Don't change");
     await render("Q89");
-    expect(rows()).toContain("Event: Couldn't look up which event");
-    expect(rows()).toContain("Guests: Not changed. Couldn't look up who is invited. Google tells them all.");
+    expect(lines().join("\n")).toContain("Couldn't look up which event");
+    expect(lines()).toContain("Guests not changed. Couldn't look up who is invited. Google tells them all.");
     await render("Q90");
-    expect(rows()).toContain("Guests: ana@example.com, bo@example.com, cy@example.comNot changed. Google tells them.");
+    expect(lines()).toContain("With ana@example.com, bo@example.com, cy@example.com");
+    expect(lines()).toContain("Not changed. Google tells them.");
+  });
+
+  it("marks a character that hides or reorders text in what the look-up or the account says, and warns", async () => {
+    const it = structuredClone(item("Q88")) as unknown as { permission: { preview: { account: string; about: { location: string } } } };
+    it.permission.preview.about.location = "Dishoom\u202e";
+    await render(it as unknown as ChatItem);
+    expect(host.textContent).toContain("⟨U+202E⟩");
+    expect(host.textContent).toContain("Contains hidden characters");
+  });
+
+  it("answered, keeps what went out behind one line, with no buttons", async () => {
+    await render({ ...item("Q81"), state: "approved", answeredAt: "2026-12-23T10:00:00.000Z" } as unknown as ChatItem);
+    await click(one("[aria-expanded]"));
+    expect(asks() + host.textContent).toContain("asked to send an email from sam@example.com");
+    expect(lines()).toContain("Lunch on Tuesday");
+    expect([...host.querySelectorAll("button")].map((b) => b.textContent)).not.toContain("Send it");
   });
 });
 

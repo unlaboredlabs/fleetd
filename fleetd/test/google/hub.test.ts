@@ -1,6 +1,7 @@
 // The Google connection on a self-hosted hub, against a stand-in for Composio that keeps connections as the service
 // does: the workspace's key, a sign-in and what can become of it, who may use the connection and change it, a send held
-// for its approval, and a disconnect that ends everything. No test reaches the network.
+// for its approval, a disconnect that ends everything, and several accounts at once, each on its own. No test reaches
+// the network.
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { leadWakes, type Trigger } from "../../src/hub/api/leads.ts";
 import type { Caller } from "../../src/hub/api/registry.ts";
@@ -162,8 +163,12 @@ const saveKey = (key = KEY, extra: Json = {}, by: Caller = k.ownerDevice) => k.c
 const APP = "http://127.0.0.1:53111/r/one";
 /** The device whose sign-in is open. */
 let opener: Caller;
-async function open(by: Caller = k.ownerDevice, returnTo = APP) {
-  const out = await k.call<{ url: string }>(by, "google_connect", { hubUrl: HUB_URL, returnTo });
+/** An app from before a workspace could have several accounts: it asks for none by name, nor for another. */
+const OLDER = Symbol("older app");
+/** `server`: the one to sign in again, as the app names it on Reconnect; none adds an account. */
+async function open(by: Caller = k.ownerDevice, returnTo = APP, server?: string | typeof OLDER) {
+  const asked = server === OLDER ? {} : server ? { server } : { add: true };
+  const out = await k.call<{ url: string; server: string }>(by, "google_connect", { hubUrl: HUB_URL, returnTo, ...asked });
   opener = by;
   return out;
 }
@@ -182,9 +187,9 @@ async function back(url = service.back, by: Caller = opener) {
   const done = await finishAs(by, sent.to.search);
   return { status: done.ok ? 200 : 400, text: `${done.title} ${done.text}` };
 }
-async function connected(by: Caller = k.ownerDevice, email?: string, scope?: string) {
+async function connected(by: Caller = k.ownerDevice, email?: string, scope?: string, server?: string | typeof OLDER) {
   if (googleRecord(k.hub).authConfigId === undefined) await saveKey();
-  await open(by);
+  await open(by, APP, server);
   const id = service.signIn(email, scope);
   const page = await back();
   expect(page.status).toBe(200);
@@ -193,17 +198,21 @@ async function connected(by: Caller = k.ownerDevice, email?: string, scope?: str
   k.clock.advance(1);
   return id;
 }
-const row = () => googleServer(k.hub);
+const row = (name = "google") => googleServer(k.hub, name);
+/** What the hub keeps of a server's sign-in. */
+const held = (name = "google") => googleRecord(k.hub).rows[name] ?? {};
 const seen = () => k.call<McpServersGetOutput>(k.ownerDevice, "mcp_servers_get", {});
-const change = (input: Json, by: Caller = k.ownerDevice) => {
-  const { scope, name, enabled, roles, transport } = row()!;
+/** Signs `server` in again, with another Google account when `email` is one. */
+const again = (email?: string, server = "google") => connected(k.ownerDevice, email, undefined, server);
+const change = (input: Json, by: Caller = k.ownerDevice, of = "google") => {
+  const { scope, name, enabled, roles, transport } = row(of)!;
   return k.call<{ server: McpServer }>(by, "mcp_server_set", { scope, name, enabled, roles, transport, env: [], headers: [], ...input });
 };
-const remove = (by: Caller = k.ownerDevice) => k.call(by, "mcp_server_remove", { scope: { kind: "global" }, name: "google" });
+const remove = (by: Caller = k.ownerDevice, name = "google") => k.call(by, "mcp_server_remove", { scope: { kind: "global" }, name });
 const mode = (m: "ask" | "checker" | "yolo", r = PROJECT) => k.call(k.ownerDevice, "project_approvals_set", { ...r, mode: m });
 /** One call of an agent's, as its node passes it on. */
-async function use(threadId: string, tool: string, args: Json): Promise<{ text: string; isError: boolean }> {
-  const frame = await leadCalls(k.hub).answer(M, { id: "c1", threadId, cwd: "/", call: { op: "google_tool", server: "google", tool, arguments: args } as never });
+async function use(threadId: string, tool: string, args: Json, server = "google", account?: string): Promise<{ text: string; isError: boolean }> {
+  const frame = await leadCalls(k.hub).answer(M, { id: "c1", threadId, cwd: "/", call: { op: "google_tool", server, tool, arguments: args, ...(account ? { account } : {}) } as never });
   if ("error" in frame && frame.error) return { text: frame.error.message, isError: true };
   const r = (frame as unknown as { result: { content: { text: string }[]; isError?: boolean } }).result;
   return { text: r.content[0]!.text, isError: r.isError === true };
@@ -212,29 +221,29 @@ const READ = ["docs_read", { document: "d1" }] as const;
 const MAIL = { to: ["bo@example.com"], subject: "Hi", body: "Lunch?" };
 const names = (r: ProjectRef) => mcpServers(k.hub).sessionConfig(r).servers.map((s) => s.name);
 /** The prompt `tool` raises in `threadId`'s session, as the hub's follower passes it on. */
-async function waiting(requestId: string, tool: string, input: Json, threadId = "lead-1") {
-  const permission = { requestId, toolName: `mcp__google__${tool}`, summary: "", input };
+async function waiting(requestId: string, tool: string, input: Json, threadId = "lead-1", server = "google") {
+  const permission = { requestId, toolName: `mcp__${server}__${tool}`, summary: "", input };
   waits.set(threadId, permission);
   const { projectId } = threadId === "lead-2" ? OTHER : PROJECT;
   await onThreadEvent(approvals(k.hub), { seq: 1, at: new Date(k.clock.now()).toISOString(), type: "thread.waiting", machineId: M, projectId, threadId, summary: "", data: { permission } });
 }
 /** The card such a prompt became, if any. */
-async function prompt(requestId: string, tool: string, input: Json, threadId = "lead-1") {
+async function prompt(requestId: string, tool: string, input: Json, threadId = "lead-1", server = "google") {
   const a = approvals(k.hub);
-  await waiting(requestId, tool, input, threadId);
+  await waiting(requestId, tool, input, threadId, server);
   await checksDone(a);
   return a.listQuiet({ kind: "approval" }).find((q) => q.permission?.requestId === requestId);
 }
 
 test("the workspace's key: asked for, tried before it is kept, and only an owner's or admin's to set", async () => {
-  expect((await seen()).google).toEqual({ available: true, needsKey: true });
+  expect((await seen()).google).toEqual({ available: true, needsKey: true, several: true });
   expect((await refusal(open())).message).toContain("Composio key first");
   expect((await refusal(saveKey("ak_wrong_key"))).message).toBe("Composio didn't accept the key.");
   expect((await seen()).google?.needsKey).toBe(true);
   expect((await refusal(saveKey(KEY, {}, k.memberDevice))).code).toBe("forbidden");
   expect((await refusal(k.call(k.ownerDevice, "google_key_set", { sealed: Buffer.from("not sealed to it").toString("base64") }))).message).toContain("wasn't sealed");
   expect(await saveKey(`  ${KEY}\n`)).toMatchObject({ ok: true });
-  expect((await seen()).google).toEqual({ available: true, needsKey: false });
+  expect((await seen()).google).toEqual({ available: true, needsKey: false, several: true });
   expect(googleRecord(k.hub).authConfigId).toBe("ac_made");
   // An auth config of the workspace's own, and one that isn't there.
   expect((await refusal(saveKey(KEY, { authConfigId: "ac_none" }))).message).toContain("no such auth config");
@@ -255,7 +264,7 @@ test("a sign-in: waiting, then connected with its address and its provider, for 
   expect((await use("lead-1", ...READ)).isError).toBe(true);
   service.signIn();
   const page = await back();
-  expect(page.text).toContain("Google is connected");
+  expect(page.text).toContain("ann@example.com is connected");
   const s = (await seen()).global[0]!;
   expect(s).toMatchObject({ name: "google", provider: "composio", connectedBy: k.owner.personId, oauth: { status: "connected", account: "ann@example.com", signingIn: false } });
   expect(s.oauth?.missing).toBeUndefined();
@@ -297,7 +306,7 @@ test("Google's sign-in finishes only on the device that started it", async () =>
   // A browser back from Google's page is sent on to the starting app's own computer: nothing is read or kept.
   const sent = await sentBack();
   expect(row()?.oauth).toMatchObject({ status: "signed_out", signingIn: true });
-  expect(googleRecord(k.hub).account).toBeUndefined();
+  expect(held().account).toBeUndefined();
   expect(names(PROJECT)).toEqual([]);
   expect(sent).toMatchObject({ status: 302, text: "" });
   expect(sent.to!.origin + sent.to!.pathname).toBe(APP);
@@ -305,9 +314,9 @@ test("Google's sign-in finishes only on the device that started it", async () =>
   const second = k.device([{ role: "operate", machines: "*" }], k.member.personId, "bo-laptop");
   for (const by of [k.ownerDevice, second, k.agent([{ role: "operate", machines: "*" }])]) expect((await refusal(finishAs(by, sent.to!.search))).code).toBe("forbidden");
   expect(row()?.oauth).toMatchObject({ status: "signed_out", signingIn: true });
-  expect(googleRecord(k.hub).account).toBeUndefined();
+  expect(held().account).toBeUndefined();
   // The starter still finishes, once.
-  expect(await finishAs(k.memberDevice, sent.to!.search)).toMatchObject({ ok: true, title: "Google is connected" });
+  expect(await finishAs(k.memberDevice, sent.to!.search)).toMatchObject({ ok: true, title: "someone@example.com is connected" });
   expect(row()).toMatchObject({ connectedBy: k.member.personId, oauth: { status: "connected", account: "someone@example.com" } });
   expect(await finishAs(k.memberDevice, sent.to!.search)).toMatchObject({ ok: false, text: expect.stringContaining("already used") });
   expect((await sentBack()).status).toBe(400);
@@ -322,7 +331,7 @@ test("Google's sign-in is the starter's only when their own browser's trip ended
     const id = service.signIn("someone@example.com");
     expect(await back(`${service.callback}${came.replace("ca_1", id)}`, k.memberDevice)).toMatchObject({ status: 400, text: expect.stringContaining("cancelled") });
     await settle();
-    expect(googleRecord(k.hub).account).toBeUndefined();
+    expect(held().account).toBeUndefined();
     expect(row()?.oauth).toMatchObject({ status: "signed_out", signingIn: false });
     expect([service.ended.length, service.removed.at(-1)]).toEqual([n + 1, id]);
   }
@@ -331,13 +340,13 @@ test("Google's sign-in is the starter's only when their own browser's trip ended
   await open(k.memberDevice);
   service.signIn("someone@example.com");
   expect((await back(`${service.back}&session_uri=${encodeURIComponent("https://connect.example/session/ca_0")}`, k.memberDevice)).status).toBe(400);
-  expect(googleRecord(k.hub).account).toBeUndefined();
+  expect(held().account).toBeUndefined();
   // The session is read first: it is enough by itself, as such a project's return carries nothing else.
   await open(k.memberDevice);
   const id = service.signIn("bo@example.com");
   const uri = `https://connect.example/session/${id}`;
   expect((await back(`${service.callback}&session_uri=${encodeURIComponent(uri)}`, k.memberDevice)).status).toBe(200);
-  expect(service.completed.at(-1)).toEqual({ user_id: googleRecord(k.hub).account!.userId, session_uri: uri });
+  expect(service.completed.at(-1)).toEqual({ user_id: held().account!.userId, session_uri: uri });
   expect(service.completed.length).toBe(2);
   expect(row()?.oauth).toMatchObject({ status: "connected", account: "bo@example.com" });
 });
@@ -351,10 +360,11 @@ test("Google's sign-in comes back only to an address the workspace has as its ow
   }
   expect(service.callback).toBe("");
   expect(row()?.oauth?.signingIn).not.toBe(true);
-  expect(googleRecord(k.hub).pending).toBeUndefined();
+  expect(held().pending).toBeUndefined();
   // The owner's device says where the workspace is reached.
   await k.call(k.ownerDevice, "google_connect", { hubUrl: "http://elsewhere.example", returnTo: APP });
   expect(service.callback).toStartWith("http://elsewhere.example/oauth/google?state=");
+  await remove();
   // At its own address a member signs in as ever.
   await open(k.memberDevice);
   service.signIn("bo@example.com");
@@ -366,7 +376,7 @@ test("Google's sign-in from an app that names no address of its own is told to u
   await saveKey();
   expect(await refusal(k.call(k.ownerDevice, "google_connect", { hubUrl: HUB_URL }))).toMatchObject({ code: "invalid", fix: "Update fleetd, then sign in again." });
   expect((await refusal(open(k.ownerDevice, "http://example.com:53111/r/one"))).code).toBe("invalid");
-  expect(googleRecord(k.hub).pending).toBeUndefined();
+  expect(held().pending).toBeUndefined();
   await open();
   const id = service.signIn("someone@example.com");
   await sentBack();
@@ -378,7 +388,7 @@ test("Google's sign-in from an app that names no address of its own is told to u
   await settle();
   // The app that started it never answered: it says so, and what was allowed at Google ends.
   expect(row()?.oauth).toMatchObject({ status: "signed_out", signingIn: false, problem: expect.stringContaining("didn't finish") });
-  expect(googleRecord(k.hub).account).toBeUndefined();
+  expect(held().account).toBeUndefined();
   expect([service.ended, service.removed]).toEqual([["sub-someone@example.com"], [id]]);
   await connected();
   expect(row()?.oauth).toMatchObject({ status: "connected", account: "ann@example.com" });
@@ -396,7 +406,7 @@ test("another person can't replace, change or disconnect it; an admin can", asyn
   expect(row()?.connectedBy).toBe(k.member.personId);
   const cyn = people(k.hub).create("Cyn", "member");
   const other = k.device([{ role: "operate", machines: "*" }], cyn.personId, "cyn-phone");
-  for (const no of [open(other), change({ projects: [OTHER] }, other), remove(other)]) expect((await refusal(no)).code).toBe("forbidden");
+  for (const no of [open(other, APP, "google"), change({ projects: [OTHER] }, other), remove(other)]) expect((await refusal(no)).code).toBe("forbidden");
   const agent = k.agent([{ role: "operate", machines: "*" }]);
   expect((await refusal(open(agent))).code).toBe("forbidden");
   expect(row()?.oauth?.account).toBe("bo@example.com");
@@ -439,7 +449,7 @@ test("another workspace is another user at the service, and its calls never name
     await b.call(b.ownerDevice, "google_connect", { hubUrl: "https://b.example", returnTo: APP });
     const theirs = [...service.accounts.values()].at(-1)!.user;
     expect(theirs).not.toBe(user);
-    expect(googleServer(b.hub)?.oauth?.status).toBe("signed_out");
+    expect(googleServer(b.hub, "google")?.oauth?.status).toBe("signed_out");
   } finally {
     b.done();
   }
@@ -579,13 +589,13 @@ test("an approval is for the Google account it was asked for: after a switch the
   // Asked for, then the account changed, then approved.
   const card = await prompt("p1", "gmail_send", MAIL);
   k.clock.advance(1_000);
-  await connected(k.ownerDevice, "work@example.com");
+  await again("work@example.com");
   await approve(card!.requestId);
   await asksAgain();
   // Approved, and the account changed before it ran.
   await approve((await prompt("p2", "gmail_send", MAIL))!.requestId);
   k.clock.advance(1_000);
-  await connected();
+  await again("ann@example.com");
   await asksAgain();
   // Blocked by the checker and approved anyway, then disconnected and connected again.
   await mode("checker");
@@ -614,7 +624,7 @@ test("a send the checker was still judging when the account changed is asked aga
   const during = async (requestId: string, verdict: "go" | "ask", email: string) => {
     a.deps.nodes.pendingPermission = async () => ({ requestId, toolName: "mcp__google__gmail_send", summary: "", input: MAIL });
     a.deps.hooks.checkAction = async () => {
-      await connected(k.ownerDevice, email);
+      await again(email);
       return { note: { verdict, reason: "Fine" } };
     };
     return prompt(requestId, "gmail_send", MAIL);
@@ -726,7 +736,8 @@ for (const model of GATEWAY_LEADS) {
       server: "google",
       tool: "gmail_send",
       action: "send",
-      title: expect.any(String),
+      title: "Use gmail_send as ann@example.com",
+      account: "ann@example.com",
       input: JSON.stringify({ body: MAIL.body, subject: MAIL.subject, to: MAIL.to }, null, 2),
       provider: "composio",
     });
@@ -791,7 +802,7 @@ for (const model of GATEWAY_LEADS) {
     expect([gone.card, gone.heard(), await sentOnce(gone)]).toEqual([undefined, "allow", [false, true]]);
     // What ran without the person is written down as the mail it was: the tool, and who it went to.
     const written = k.hub.db.conn.query<{ data: string }, []>("SELECT data FROM project_auto_approved").all().map((r) => JSON.parse(r.data) as { tool: string; what: string });
-    expect(written.map((w) => [w.tool, w.what])).toEqual([["mcp__google__gmail_send", "`gmail_send` on `google`, to bo@example.com"]]);
+    expect(written.map((w) => [w.tool, w.what])).toEqual([["mcp__google__gmail_send", "`gmail_send` as ann@example.com, to bo@example.com"]]);
     // Ask: the person's card, and their yes.
     says("ask");
     const asked = await lead.calls("gmail_send", MAIL);
@@ -884,11 +895,11 @@ test("access allowed at Google by a browser that never came back ends too", asyn
 
   // Another account's ends once a different one has signed in, or the try to replace this one is given up.
   service.ended.length = 0;
-  await open();
+  await open(k.ownerDevice, APP, "google");
   service.signIn("bo@example.com");
-  await connected(k.ownerDevice, "work@example.com");
+  await again("work@example.com");
   expect(service.ended.sort()).toEqual(["sub-ann@example.com", "sub-bo@example.com"]);
-  await open();
+  await open(k.ownerDevice, APP, "google");
   service.signIn("cyn@example.com");
   k.clock.advance(16 * 60_000);
   await tidyGoogle(k.hub);
@@ -902,14 +913,14 @@ test("access allowed at Google by a browser that never came back ends too", asyn
 
 test("signing in again: the same Google account keeps its access, another one's ends", async () => {
   const first = await connected();
-  const second = await connected();
+  const second = await again();
   // Google ends an account's access whole, so ending the first would end the second's.
   expect([service.ended, service.removed]).toEqual([[], [first]]);
   expect((await use("lead-1", ...READ)).isError).toBe(false);
-  await connected(k.ownerDevice, "work@example.com");
+  await again("work@example.com");
   expect([service.ended, service.removed]).toEqual([["sub-ann@example.com"], [first, second]]);
   // One given up leaves the one that works.
-  await open();
+  await open(k.ownerDevice, APP, "google");
   await back();
   expect(row()?.oauth).toMatchObject({ status: "connected", account: "work@example.com", signingIn: false });
   expect(row()?.oauth?.problem).toBeUndefined();
@@ -987,4 +998,294 @@ test("the key is nowhere an app, an agent, a machine or a log can see", async ()
   expect(everywhere).not.toContain(KEY);
   const sealed = k.hub.db.all<{ sealed_key: Uint8Array }>("SELECT sealed_key FROM google_connection")[0]!.sealed_key;
   expect(Buffer.from(sealed).toString("latin1")).not.toContain(KEY);
+});
+
+/** The Google servers there are, each with its address and whether it works. */
+const list = async () => (await seen()).global.map((x) => [x.name, x.oauth?.account, x.oauth?.status]);
+/** The address the last call went out as. */
+const ranAs = () => service.accounts.get(service.ran.at(-1)!.account)?.email;
+const WORK = "work@example.com";
+const refresh = async (id: string) => expect([service.ended, service.removed.includes(id)]).toEqual([[], true]);
+
+test("a second Google account is added beside the first, which stays signed in; each is its own server", async () => {
+  await connected();
+  const before = row();
+  await open();
+  service.signIn(WORK);
+  const page = await back();
+  await settle();
+  expect(row()).toEqual(before!);
+  expect([service.ended, service.removed]).toEqual([[], []]);
+  expect(await list()).toEqual([["google", "ann@example.com", "connected"], ["google-2", WORK, "connected"]]);
+  expect(page).toMatchObject({ status: 200, text: expect.stringContaining(`${WORK} is connected`) });
+  expect(names(PROJECT)).toEqual(["google", "google-2"]);
+  // Both work, each as its own address.
+  expect([(await use("lead-1", ...READ)).isError, ranAs()]).toEqual([false, "ann@example.com"]);
+  expect([(await use("lead-1", ...READ, "google-2")).isError, ranAs()]).toEqual([false, WORK]);
+  // Its session is told which is which.
+  expect(mcpServers(k.hub).sessionConfig(PROJECT).servers.map((x) => [x.name, x.account])).toEqual([["google", "ann@example.com"], ["google-2", WORK]]);
+});
+
+test("a bot given one of two accounts can't reach the other, and hears only of its own", async () => {
+  await connected();
+  const second = await connected(k.ownerDevice, WORK);
+  await change({ projects: [PROJECT] });
+  await change({ projects: [OTHER] }, k.ownerDevice, "google-2");
+  expect([names(PROJECT), names(OTHER)]).toEqual([["google"], ["google-2"]]);
+  service.ran.length = 0;
+  for (const [agent, server] of [["lead-1", "google-2"], ["task-1", "google-2"], ["lead-2", "google"], ["task-2", "google"]] as const) {
+    expect(await use(agent, ...READ, server)).toMatchObject({ isError: true, text: expect.stringContaining("isn't connected for you") });
+  }
+  expect(service.ran).toEqual([]);
+  expect([(await use("lead-2", ...READ, "google-2")).isError, ranAs()]).toEqual([false, WORK]);
+  wakes.length = 0;
+  service.accounts.get(second)!.status = "EXPIRED";
+  await use("lead-2", ...READ, "google-2");
+  expect(wakes.map((w) => w.r.projectId)).toEqual(["p2"]);
+  expect(JSON.stringify(wakes[0]!.t)).toContain(`Google (${WORK})`);
+  expect(await list()).toEqual([["google", "ann@example.com", "connected"], ["google-2", WORK, "signed_out"]]);
+});
+
+test("an approval names the account it sends from and lets nothing out on another", async () => {
+  await connected();
+  await connected(k.ownerDevice, WORK);
+  await mode("ask");
+  service.ran.length = 0;
+  const card = await prompt("p1", "gmail_send", MAIL, "lead-1", "google-2");
+  expect(card?.permission?.preview).toMatchObject({ server: "google-2", account: WORK, title: `Use gmail_send as ${WORK}` });
+  await k.call(k.ownerDevice, "approval_answer", { requestId: card!.requestId, decision: "approve" });
+  await settle();
+  // The very same mail, from the other account.
+  expect(await use("lead-1", "gmail_send", MAIL)).toMatchObject({ isError: true, text: expect.stringContaining("needs an approval") });
+  expect(service.ran).toEqual([]);
+  expect([(await use("lead-1", "gmail_send", MAIL, "google-2")).isError, ranAs(), service.ran.length]).toEqual([false, WORK, 1]);
+  expect((await use("lead-1", "gmail_send", MAIL, "google-2")).isError).toBe(true);
+});
+
+test("what a call names is looked up as the account it would run as", async () => {
+  await connected();
+  await connected(k.ownerDevice, WORK);
+  await mode("ask");
+  service.data.GOOGLESUPER_GET_FILE_METADATA = { id: "1Bxi", name: "Q3 plan" };
+  for (const [id, server, as] of [["p1", "google", "ann@example.com"], ["p2", "google-2", WORK]] as const) {
+    const card = await prompt(id, "drive_share", { file_id: "1Bxi", with: "bo@example.com", role: "reader" }, "lead-1", server);
+    expect(card?.permission?.preview).toMatchObject({ account: as, provider: "composio", about: { title: "Q3 plan" } });
+    expect(ranAs()).toBe(as);
+  }
+});
+
+test("a call meant for an address its server is no longer signed in to does nothing", async () => {
+  await connected();
+  await again(WORK);
+  service.ran.length = 0;
+  expect(await use("lead-1", ...READ, "google", "ann@example.com")).toMatchObject({ isError: true, text: expect.stringContaining(`now ${WORK}, no longer ann@example.com`) });
+  expect(service.ran).toEqual([]);
+  expect((await use("lead-1", ...READ, "google", "Work@example.com")).isError).toBe(false);
+});
+
+test("an address that is connected already is signed in again on its own server, and no second is made", async () => {
+  const first = await connected();
+  await connected(k.ownerDevice, WORK);
+  await change({ projects: [PROJECT], roles: { lead: true, writers: false, reviewers: false } });
+  const at = row()!.oauth!.signedInAt!;
+  // "Add another account", and the person picks the one that is there.
+  await connected();
+  expect(await list()).toEqual([["google", "ann@example.com", "connected"], ["google-2", WORK, "connected"]]);
+  expect(row()).toMatchObject({ projects: [PROJECT], roles: { lead: true, writers: false, reviewers: false } });
+  expect(row()!.oauth!.signedInAt! > at).toBe(true);
+  await refresh(first);
+  // Reconnect on the one, and the person picks the other: that one is signed in again, and this one stays.
+  await again(WORK);
+  expect(await list()).toEqual([["google", "ann@example.com", "connected"], ["google-2", WORK, "connected"]]);
+  expect(row()?.oauth).toMatchObject({ signingIn: false });
+  expect(row()?.oauth?.problem).toBeUndefined();
+  expect(service.ended).toEqual([]);
+  for (const [server, as] of [["google", "ann@example.com"], ["google-2", WORK]] as const) expect([(await use("lead-1", ...READ, server)).isError, ranAs()]).toEqual([false, as]);
+});
+
+test("signed out, an account that signs in again is its own server's", async () => {
+  const id = await connected();
+  await change({ projects: [PROJECT] });
+  service.accounts.get(id)!.status = "EXPIRED";
+  await use("lead-1", ...READ);
+  expect(await list()).toEqual([["google", "ann@example.com", "signed_out"]]);
+  await connected();
+  expect(await list()).toEqual([["google", "ann@example.com", "connected"]]);
+  expect(names(OTHER)).toEqual([]);
+  // One whose sign-in had ended before the hub kept Google's id is known by its address.
+  service.accounts.get([...service.accounts.keys()].at(-1)!)!.status = "EXPIRED";
+  await use("lead-1", ...READ);
+  k.hub.db.conn.run("UPDATE google_connection SET data = json_remove(data, '$.rows')");
+  await connected(k.ownerDevice, "Ann@example.com");
+  expect(await list()).toEqual([["google", "Ann@example.com", "connected"]]);
+  // Signed out, and another account's sign-in on it turns out to be connected: it says so, and stays.
+  await connected(k.ownerDevice, WORK);
+  service.accounts.get(held().account!.accountId)!.status = "EXPIRED";
+  await use("lead-1", ...READ);
+  await again(WORK);
+  expect(await list()).toEqual([["google", "Ann@example.com", "signed_out"], ["google-2", WORK, "connected"]]);
+  expect(row()?.oauth).toMatchObject({ signingIn: false, problem: `${WORK} is already connected here.` });
+});
+
+test("signing one in to a different Google account replaces that one's account alone", async () => {
+  await connected();
+  await connected(k.ownerDevice, WORK);
+  await again("new@example.com", "google-2");
+  expect(await list()).toEqual([["google", "ann@example.com", "connected"], ["google-2", "new@example.com", "connected"]]);
+  expect(service.ended).toEqual([`sub-${WORK}`]);
+  expect((await use("lead-1", ...READ)).isError).toBe(false);
+  // Only a server that is there is signed in again.
+  expect(await refusal(open(k.ownerDevice, APP, "google-7"))).toMatchObject({ code: "not_found", message: "There is no Google account named google-7." });
+});
+
+test("an older app's sign-in connects the first account and refreshes one that is here, and never adds or replaces one", async () => {
+  await connected(k.ownerDevice, undefined, undefined, OLDER);
+  await change({ projects: [PROJECT] });
+  const at = row()!.oauth!.signedInAt!;
+  // Its "Use another account": what it added, it would never show, and every bot would have it.
+  expect((await open(k.ownerDevice, APP, OLDER)).server).toBe("google");
+  service.signIn(WORK);
+  const page = await back();
+  await settle();
+  expect(page).toMatchObject({ status: 400, text: expect.stringContaining(`${WORK} wasn't connected: this version of fleetd can't add another Google account.`) });
+  expect(await list()).toEqual([["google", "ann@example.com", "connected"]]);
+  expect(row()).toMatchObject({ projects: [PROJECT], oauth: { signedInAt: at, signingIn: false } });
+  expect([(await use("lead-1", ...READ)).isError, ranAs()]).toEqual([false, "ann@example.com"]);
+  // Only what was just allowed ends.
+  expect(service.ended).toEqual([`sub-${WORK}`]);
+  expect(service.accounts.size).toBe(1);
+
+  // The address that is there: signed in again, with its bots.
+  await connected(k.ownerDevice, undefined, undefined, OLDER);
+  expect(row()!.oauth!.signedInAt! > at).toBe(true);
+  expect(row()?.projects).toEqual([PROJECT]);
+  // Another row's address: that one's.
+  await connected(k.ownerDevice, WORK);
+  await connected(k.ownerDevice, WORK, undefined, OLDER);
+  expect(await list()).toEqual([["google", "ann@example.com", "connected"], ["google-2", WORK, "connected"]]);
+
+  // Signed out, its row says why another address didn't do, and its own signs it in.
+  service.accounts.get(held().account!.accountId)!.status = "EXPIRED";
+  await use("lead-1", ...READ);
+  await open(k.ownerDevice, APP, OLDER);
+  service.signIn("bo@example.com");
+  await back();
+  expect(row()?.oauth).toMatchObject({ status: "signed_out", account: "ann@example.com", problem: expect.stringContaining("bo@example.com wasn't connected") });
+  await connected(k.ownerDevice, undefined, undefined, OLDER);
+  expect(await list()).toEqual([["google", "ann@example.com", "connected"], ["google-2", WORK, "connected"]]);
+
+});
+
+test("an older app, which shows only `google`, is told to update when a sign-in would be on another account's server", async () => {
+  await connected();
+  await connected(k.ownerDevice, WORK);
+  await remove();
+  await settle();
+  // One of the account that is left is under way.
+  await open(k.ownerDevice, APP, "google-2");
+  service.signIn(WORK);
+  const before = { kept: googleRecord(k.hub), rows: (await seen()).global, links: service.accounts.size, ended: [...service.ended], removed: [...service.removed] };
+  const told = { code: "invalid", message: "This version of fleetd can't add another Google account.", fix: "Update the app, or reload the page in a browser, then press Add another account in Connections." };
+  expect(await refusal(open(k.ownerDevice, APP, OLDER))).toMatchObject(told);
+  await settle();
+  // No page was opened, and nothing here or at Google changed.
+  expect({ kept: googleRecord(k.hub), rows: (await seen()).global, links: service.accounts.size, ended: service.ended, removed: service.removed }).toEqual(before);
+  expect((await back()).status).toBe(200);
+  expect(await list()).toEqual([["google-2", WORK, "connected"]]);
+
+  // The same with `google` there and never signed in to: back as the other's address, it would be gone.
+  expect((await open()).server).toBe("google");
+  await back(service.back.replace("status=success", "status=failed"));
+  expect(await refusal(open(k.ownerDevice, APP, OLDER))).toMatchObject(told);
+});
+
+test("disconnecting one of two leaves the other as it was, and its name is free again", async () => {
+  await connected();
+  await connected(k.ownerDevice, WORK);
+  await remove();
+  await settle();
+  expect(await list()).toEqual([["google-2", WORK, "connected"]]);
+  expect(service.ended).toEqual(["sub-ann@example.com"]);
+  expect([(await use("lead-1", ...READ, "google-2")).isError, ranAs()]).toEqual([false, WORK]);
+  expect((await use("lead-1", ...READ)).isError).toBe(true);
+  // A server of a bot's own by the next name would hide the team's from that bot.
+  mcpServers(k.hub).put({ scope: { kind: "project", ...PROJECT }, name: "google", enabled: true, roles: { lead: true, writers: true, reviewers: true }, transport: { type: "http", url: "https://own.example/mcp" }, updatedAt: "2026-12-23T00:00:00.000Z" });
+  await connected(k.ownerDevice, "third@example.com");
+  expect((await list()).map((x) => x[0])).toEqual(["google-2", "google-3"]);
+});
+
+test("disconnecting one while another sign-in is open ends its access at Google only once that isn't the same account's", async () => {
+  const first = await connected();
+  await connected(k.ownerDevice, WORK);
+  // Allowed at Google as the first one's address, the browser not back yet.
+  await open();
+  service.signIn("ann@example.com");
+  await remove();
+  await tidyGoogle(k.hub);
+  expect([service.ended, service.removed]).toEqual([[], []]);
+  expect((await back()).status).toBe(200);
+  await settle();
+  expect(await list()).toEqual([["google-2", WORK, "connected"], ["google-3", "ann@example.com", "connected"]]);
+  expect([service.ended, service.removed]).toEqual([[], [first]]);
+
+  // One that turns out to be someone else's leaves nothing to wait for.
+  await open();
+  service.signIn("bo@example.com");
+  await remove(k.ownerDevice, "google-3");
+  await settle();
+  expect(service.ended).toEqual([]);
+  expect((await back()).status).toBe(200);
+  await settle();
+  expect(service.ended).toEqual(["sub-ann@example.com"]);
+});
+
+test("an added account whose sign-in comes to nothing leaves the others, and the next one takes its place", async () => {
+  await connected();
+  expect((await open()).server).toBe("google-2");
+  await back();
+  expect(await list()).toEqual([["google", "ann@example.com", "connected"], ["google-2", undefined, "signed_out"]]);
+  expect(row("google-2")?.oauth?.problem).toContain("Try again");
+  expect(names(PROJECT)).toEqual(["google"]);
+  expect((await open()).server).toBe("google-2");
+  // Someone else adds one meanwhile: both sign-ins finish, each on its own.
+  const mine = service.back;
+  service.signIn(WORK);
+  expect((await open(k.memberDevice)).server).toBe("google-3");
+  service.signIn("bo@example.com");
+  expect((await back()).status).toBe(200);
+  expect((await back(mine, k.ownerDevice)).status).toBe(200);
+  await settle();
+  expect(await list()).toEqual([["google", "ann@example.com", "connected"], ["google-2", WORK, "connected"], ["google-3", "bo@example.com", "connected"]]);
+  expect([row("google-2")?.connectedBy, row("google-3")?.connectedBy]).toEqual([k.owner.personId, k.member.personId]);
+  expect(service.ended).toEqual([]);
+});
+
+test("someone else's account isn't taken over by adding its address", async () => {
+  await connected();
+  await open(k.memberDevice);
+  const id = service.signIn();
+  expect(await back()).toMatchObject({ status: 400, text: expect.stringContaining("ann@example.com was connected by someone else") });
+  await settle();
+  expect(row()).toMatchObject({ connectedBy: k.owner.personId, oauth: { status: "connected" } });
+  // What the member allowed goes at the service, and the account's access at Google stays: the first still uses it.
+  await refresh(id);
+  expect((await use("lead-1", ...READ)).isError).toBe(false);
+});
+
+test("a workspace's one account from before it could have several stays as it was", async () => {
+  const id = await connected();
+  await change({ projects: [PROJECT] });
+  const { account } = held();
+  const before = row();
+  // The record as it was kept then.
+  const { rows: _, ...rest } = googleRecord(k.hub);
+  k.hub.db.conn.query("UPDATE google_connection SET data = ?").run(JSON.stringify({ ...rest, account }));
+  await tidyGoogle(k.hub);
+  expect(row()).toEqual(before!);
+  expect([(await use("lead-1", ...READ)).isError, ranAs()]).toEqual([false, "ann@example.com"]);
+  expect([service.ended, service.removed, service.accounts.has(id)]).toEqual([[], [], true]);
+  // And one more is added beside it.
+  await connected(k.ownerDevice, WORK);
+  expect(await list()).toEqual([["google", "ann@example.com", "connected"], ["google-2", WORK, "connected"]]);
+  expect(held().account?.accountId).toBe(id);
 });

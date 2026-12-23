@@ -1,0 +1,39 @@
+// `fleetd time` splits time the way the app does: review and CI apart, on the critical path and in the totals.
+import { expect, test } from "bun:test";
+import { render } from "../../src/cli/time.ts";
+
+test("prints the app's parts under their headings", () => {
+  const cats = [
+    { cat: "model", ms: 3_600_000, n: 1, kinds: [{ kind: "model.output", ms: 3_600_000, n: 1 }] },
+    {
+      cat: "pipeline",
+      ms: 7_200_000,
+      n: 3,
+      kinds: [
+        { kind: "change.review", ms: 5_400_000, n: 1 },
+        { kind: "change.ci", ms: 1_200_000, n: 1 },
+        { kind: "change.queue", ms: 600_000, n: 1 },
+      ],
+    },
+    { cat: "idle", ms: 60_000, n: 1, kinds: [{ kind: "gap", ms: 60_000, n: 1 }] },
+  ];
+  const b = { wallMs: 10_860_000, agentMs: 10_800_000, byCategory: cats.slice(0, 2), criticalPath: { startMs: 0, endMs: 10_860_000, totals: cats }, coverage: { complete: true } };
+  const text = render(undefined, { target: "", since: "2026-12-16T00:00:00.000Z", json: false }, b, { insights: [] }, "UTC");
+  const parts = `  Working                 1h00m  33%
+    Thinking and writing  1h00m  33%
+  Checking                2h00m  67%
+    Review                1h30m  50%
+    CI                      20m  11%
+    Waiting to merge        10m   6%`;
+  expect(text).toContain(`agent time                3h00m\n${parts}\n`);
+  expect(text).toContain("critical path             3h01m\n  Working");
+  expect(text).toContain("  Nothing running            1m   1%");
+});
+
+test("two commands at once aren't called reading and editing", () => {
+  const cats = [{ cat: "tools", ms: 60_000, n: 3, kinds: [{ kind: "tool.bash", ms: 0, n: 2 }, { kind: "tools.parallel", ms: 60_000, n: 1 }] }];
+  const b = { wallMs: 60_000, agentMs: 60_000, byCategory: cats, coverage: { complete: true } };
+  const text = render(undefined, { target: "", since: "2026-12-16T00:00:00.000Z", json: false }, b, { insights: [] }, "UTC");
+  expect(text).toMatch(/Other and parallel tools +1m +100%/);
+  expect(text).not.toContain("Reading");
+});

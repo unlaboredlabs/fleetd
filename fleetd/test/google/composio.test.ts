@@ -273,6 +273,17 @@ test("what a card names is looked up: the mail a reply answers, a changed event 
   const crowd = await invited({ attendees: Array.from({ length: 201 }, (_, i) => ({ email: `g${String(i)}@example.com` })) });
   expect([crowd?.guests?.length, crowd?.moreGuests]).toEqual([200, true]);
 
+  // Its time and place now, on the clock the change is given on.
+  const now = async (event: object, more: object = {}) => (await about("calendar_update_event", { ...change, ...more }, { id: "e1", summary: "Lunch", ...event })).about;
+  const at = (start: string, end: string) => ({ start: { dateTime: start, timeZone: "Europe/London" }, end: { dateTime: end, timeZone: "Europe/London" } });
+  const summer = at("2026-07-03T12:30:00+01:00", "2026-07-03T13:30:00+01:00");
+  expect(await now({ ...summer, location: "Dishoom" })).toEqual({ title: "Lunch", guests: [], start: "2026-07-03T12:30:00", end: "2026-07-03T13:30:00", timezone: "Europe/London", location: "Dishoom" });
+  expect(await now(summer, { timezone: "Asia/Tokyo" })).toMatchObject({ start: "2026-07-03T20:30:00", end: "2026-07-03T21:30:00", timezone: "Asia/Tokyo" });
+  expect(await now({ start: { date: "2026-07-03" }, end: { date: "2026-07-05" } })).toEqual({ title: "Lunch", guests: [], start: "2026-07-03", end: "2026-07-05" });
+  // Half a time, or one on no clock there is, isn't said.
+  for (const odd of [{ start: summer.start }, at("tomorrow", "2026-07-03T13:30:00+01:00")]) expect(await now(odd)).toEqual({ title: "Lunch", guests: [] });
+  expect(await now(summer, { timezone: "Mars/Base" })).toEqual({ title: "Lunch", guests: [] });
+
   // A call that names all itself, or that wouldn't run: nothing is asked.
   for (const [tool, args] of [["gmail_send", { to: ["a@example.com"], subject: "S", body: "B" }], ["gmail_reply", { to: ["a@example.com"] }]] as const) {
     const s = service(session, done);

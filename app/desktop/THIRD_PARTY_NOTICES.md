@@ -43,3 +43,9 @@ SOFTWARE.
 
 Geist and Geist Mono (Copyright 2023 Vercel, in collaboration with basement.studio) are bundled in `src/renderer/ui/fonts/`, with their
 licence text beside them (OFL-Geist.txt).
+
+## Google product marks
+
+The Gmail, Google Calendar and Google Drive marks (`src/shared/googleMarks.ts`) stand unaltered beside what goes through
+those products. Gmail, Google Calendar and Google Drive are trademarks of Google LLC. fleetd is not made or endorsed by
+Google.

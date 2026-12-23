@@ -211,7 +211,7 @@ function Recipient({ project, t, sentAt }: { project: ProjectKey; t: AgentMessag
 }
 
 const AgentLink = ({ project, taskId, title }: { project: ProjectKey; taskId: string; title: string | undefined }) => (
-  <RefChip of={{ id: taskId, kind: "agent", opens: false }} title={title} project={project} />
+  <RefChip of={{ id: taskId, kind: "agent" }} title={title} project={project} />
 );
 
 /** The log's foot: loads the next page as it scrolls into view, or says the log ends here. */

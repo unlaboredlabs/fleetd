@@ -6554,7 +6554,7 @@
           "description": "What the input names by its id alone, as the connection has it. Absent: not looked up in time, or nothing found."
         },
         "account": {
-          "description": "The address the call is made as, for a connection that is one person's account (Google). Approved, it runs on that account alone.",
+          "description": "The address the call is made as, for a connection that is one person's account (Google). Approved, it runs on that\naccount alone.",
           "maxLength": 320,
           "minLength": 1,
           "pattern": "^[^\\r\\n]*$",

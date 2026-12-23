@@ -3,13 +3,14 @@
 //
 // Frame budget at any span count: items live in typed arrays sorted by row then start, with a running max of ends
 // per row (`reach`), so the visible window of a row is two binary searches; spans narrower than a pixel at the
-// current zoom merge into one bar per pixel column coloured by the category with the most time in it. A 15k-span
+// current zoom merge into one bar per pixel column coloured by the part with the most time in it. A 15k-span
 // order paints a few hundred rects per visible row at most, and only visible rows are painted.
-import { CAT_LABEL, KIND_WORD, agentName, fmtDur, laneName, ordinal, tickLabel, type Names } from "./format";
+import { KIND_WORD, agentName, fmtDur, laneName, ordinal, tickLabel, type Names } from "./format";
 import type { ProfileName } from "../../../shared/contracts";
 import { profileWord } from "../../ui/primitives/profiles";
 import { shortModel } from "../live/format";
-import { CATEGORIES, type AgentRole, type Category, type Coverage, type CriticalPath, type GapWhy, type Span, type SpanKind } from "./types";
+import { TIME_PART_IDS, partLabel, partOf, type TimePart } from "../../../shared/timeParts";
+import { type AgentRole, type Coverage, type CriticalPath, type GapWhy, type Span, type SpanKind } from "./types";
 
 export type RowKind = "lead" | "agent" | "change" | "check" | "requests" | "other";
 
@@ -38,14 +39,17 @@ export interface Seg {
   readonly row: number | undefined;
   readonly start: number;
   readonly end: number;
-  readonly cat: Category;
+  /** Undefined when nothing ran. */
+  readonly part: TimePart | undefined;
   readonly kind: SpanKind;
   readonly label?: string;
   /** Index into `spans`; undefined on a "nothing running" gap. */
   readonly span: number | undefined;
 }
 
-export const CAT_CODE: Record<Category, number> = Object.fromEntries(CATEGORIES.map((c, i) => [c, i])) as Record<Category, number>;
+/** A part's code in the typed arrays; the one past the last is a stretch where nothing ran. */
+export const PART_CODE = Object.fromEntries(TIME_PART_IDS.map((p, i) => [p, i])) as Record<TimePart, number>;
+const NO_PART = TIME_PART_IDS.length;
 
 export const FLAG_PATH = 1;
 export const FLAG_FAILED = 2;
@@ -54,11 +58,11 @@ export interface Model {
   readonly spans: readonly Span[];
   readonly byId: ReadonlyMap<number, number>;
   readonly rows: readonly Row[];
-  /** Per item: index into `spans`, start, end, category code, flags. Sorted by row, then start. */
+  /** Per item: index into `spans`, start, end, part code, flags. Sorted by row, then start. */
   readonly itemSpan: Int32Array;
   readonly itemStart: Float64Array;
   readonly itemEnd: Float64Array;
-  readonly itemCat: Uint8Array;
+  readonly itemPart: Uint8Array;
   readonly itemFlags: Uint8Array;
   /** Per row, the running max of `itemEnd` over its items (a row's spans can overlap, so ends alone aren't sorted). */
   readonly reach: Float64Array;
@@ -70,8 +74,8 @@ export interface Model {
   /** parent span id → its children (a message's phases, a group's calls), as span indexes. */
   readonly children: ReadonlyMap<number, readonly number[]>;
   /**
-   * span id → the id of the span whose bar shows it: itself when drawn, its group for a call inside
-   * `tools.parallel`. Spans with no bar (envelopes, idle, gaps) are absent. Lighting and listing go through it, so
+   * span id → the id of the span whose bar shows it: itself when drawn (a call that ran partly alongside others is,
+   * for the time it ran alone), its group for a call wholly inside `tools.parallel`. Spans with no bar (envelopes, idle, gaps) are absent. Lighting and listing go through it, so
    * what is lit and what is listed are the same set.
    */
   readonly barOf: ReadonlyMap<number, number>;
@@ -126,6 +130,36 @@ export const buildModel = (
     const p = s.parent === undefined ? undefined : byId.get(s.parent);
     if (p !== undefined && spans[p]?.kind === "tools.parallel") parallel.add(s.id);
   }
+  // What a grouped call ran alone, before or after the overlaps its groups draw: its own bars.
+  const overlaps = new Map<string, [number, number][]>();
+  for (const s of parallel.size === 0 ? [] : spans) {
+    if (s.kind !== "tools.parallel") continue;
+    const list = overlaps.get(rowKey(s));
+    if (list === undefined) overlaps.set(rowKey(s), [[s.startMs, s.endMs ?? nowMs]]);
+    else list.push([s.startMs, s.endMs ?? nowMs]);
+  }
+  for (const list of overlaps.values()) list.sort((a, b) => a[0] - b[0]);
+  const alone = (s: Span): [number, number][] => {
+    const list = overlaps.get(rowKey(s)) ?? [];
+    const end = s.endMs ?? nowMs;
+    // A lane's overlaps never overlap each other, so their ends are sorted too: start at the first past this call's start.
+    let lo = 0;
+    let hi = list.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if ((list[mid]?.[1] ?? 0) <= s.startMs) lo = mid + 1;
+      else hi = mid;
+    }
+    const out: [number, number][] = [];
+    let from = s.startMs;
+    for (let i = lo; i < list.length && (list[i]?.[0] ?? end) < end; i += 1) {
+      const [a, b] = list[i] ?? [end, end];
+      if (a > from) out.push([from, a]);
+      from = Math.max(from, b);
+    }
+    if (from < end) out.push([from, end]);
+    return out;
+  };
   const pathIds = new Set<number>();
   for (const seg of path?.segments ?? []) if (seg.spanId !== undefined) pathIds.add(seg.spanId);
 
@@ -147,11 +181,20 @@ export const buildModel = (
   for (const s of spans) if (s.kind === "gap") addGap(s.lane, [s.startMs, s.endMs ?? nowMs, "node_dropped"]);
   for (const g of coverage?.gaps ?? []) if (g.lane !== undefined) addGap(g.lane, [g.fromMs, g.toMs, g.why]);
 
+  /** Each bar to draw: its span, start and end. */
+  type Item = readonly [span: number, start: number, end: number];
   const barOf = new Map<number, number>();
-  for (const s of spans) {
-    if (drawn(s)) barOf.set(s.id, s.id);
-    else if (s.parent !== undefined && parallel.has(s.id)) barOf.set(s.id, s.parent);
-  }
+  const items: Item[] = [];
+  spans.forEach((s, i) => {
+    if (drawn(s)) {
+      barOf.set(s.id, s.id);
+      items.push([i, s.startMs, Math.max(s.endMs ?? nowMs, s.startMs)]);
+    } else if (s.parent !== undefined && parallel.has(s.id)) {
+      const own = alone(s);
+      barOf.set(s.id, own.length > 0 ? s.id : s.parent);
+      for (const [a, b] of own) items.push([i, a, b]);
+    }
+  });
 
   const tokens = new Map<string, number>();
   for (const s of spans) {
@@ -159,18 +202,19 @@ export const buildModel = (
     if (out !== undefined) tokens.set(rowKey(s), (tokens.get(rowKey(s)) ?? 0) + out);
   }
 
-  const groups = new Map<string, { first: number; kind: RowKind; items: number[] }>();
-  spans.forEach((s, i) => {
-    if (!drawn(s)) return;
+  const groups = new Map<string, { first: number; kind: RowKind; items: Item[] }>();
+  for (const item of items) {
+    const s = spans[item[0]];
+    if (s === undefined) continue;
     const key = rowKey(s);
     let g = groups.get(key);
     if (g === undefined) {
       g = { first: s.startMs, kind: rowKindOf(s, names), items: [] };
       groups.set(key, g);
     }
-    g.first = Math.min(g.first, s.startMs);
-    g.items.push(i);
-  });
+    g.first = Math.min(g.first, item[1]);
+    g.items.push(item);
+  }
 
   // Lead, agents by start, then each PR with its checks under it, then the asks and the rest.
   const keys = [...groups.entries()].sort(([ka, a], [kb, b]) => {
@@ -188,36 +232,35 @@ export const buildModel = (
   const itemSpan = new Int32Array(total);
   const itemStart = new Float64Array(total);
   const itemEnd = new Float64Array(total);
-  const itemCat = new Uint8Array(total);
+  const itemPart = new Uint8Array(total);
   const itemFlags = new Uint8Array(total);
   const reach = new Float64Array(total);
   const rows: Row[] = [];
   let at = 0;
   for (const [key, g] of keys) {
-    const end = (i: number) => {
-      const s = spans[i];
-      return s === undefined ? 0 : Math.max(s.endMs ?? nowMs, s.startMs);
-    };
-    g.items.sort((a, b) => (spans[a]?.startMs ?? 0) - (spans[b]?.startMs ?? 0) || end(a) - end(b));
+    g.items.sort((a, b) => a[1] - b[1] || a[2] - b[2]);
     const from = at;
     const totals = new Map<string, number>();
     let agentMs = 0;
     let max = -Infinity;
-    for (const i of g.items) {
+    const counted = new Set<number>();
+    for (const [i, start, e] of g.items) {
       const s = spans[i];
       if (s === undefined) continue;
-      const e = end(i);
       itemSpan[at] = i;
-      itemStart[at] = s.startMs;
+      itemStart[at] = start;
       itemEnd[at] = e;
-      itemCat[at] = CAT_CODE[s.cat];
+      const part = partOf(s.kind, s.cat);
+      itemPart[at] = part === undefined ? NO_PART : PART_CODE[part];
       itemFlags[at] = (pathIds.has(s.id) ? FLAG_PATH : 0) | (s.status === "failed" ? FLAG_FAILED : 0);
       max = Math.max(max, e);
       reach[at] = max;
       at += 1;
-      const ms = s.exclMs ?? e - s.startMs;
+      // The hub's own-time figure is the whole span's: once, however many bars it has.
+      const ms = s.exclMs === undefined ? e - start : counted.has(i) ? 0 : s.exclMs;
+      counted.add(i);
       agentMs += ms;
-      const word = s.cat === "model" ? "model" : KIND_WORD[s.kind];
+      const word = part === "thinking" ? "thinking and writing" : KIND_WORD[s.kind];
       totals.set(word, (totals.get(word) ?? 0) + ms);
     }
     const summary = [...totals.entries()]
@@ -225,7 +268,7 @@ export const buildModel = (
       .slice(0, 2)
       .map(([w, ms]) => `${w} ${fmtDur(ms)}`)
       .join(" · ");
-    const first = spans[g.items[0] ?? 0];
+    const first = spans[g.items[0]?.[0] ?? 0];
     if (first === undefined) continue;
     const lane = first.threadId === undefined ? undefined : names.threads.get(first.threadId);
     let name: string;
@@ -300,7 +343,7 @@ export const buildModel = (
       row: s === undefined ? undefined : rowIndex.get(rowKey(s)),
       start: seg.startMs,
       end: seg.endMs,
-      cat: seg.cat,
+      part: partOf(seg.kind, seg.cat),
       kind: seg.kind,
       span,
       ...(seg.label === undefined ? {} : { label: seg.label }),
@@ -335,7 +378,7 @@ export const buildModel = (
     itemSpan,
     itemStart,
     itemEnd,
-    itemCat,
+    itemPart,
     itemFlags,
     reach,
     startMs,
@@ -354,7 +397,7 @@ export const buildModel = (
 export interface Bar {
   x0: number;
   x1: number;
-  cat: number;
+  part: number;
   /** Absolute index of the first item in the bar. */
   first: number;
   n: number;
@@ -379,7 +422,7 @@ const partition = (arr: Float64Array, lo: number, hi: number, before: (v: number
 
 /**
  * The bars of row items [from, to) for the view [v0, v1) across `width` px. Items at least a pixel wide stay one bar
- * each; narrower ones merge per pixel column into a bar coloured by the category with the most time in it.
+ * each; narrower ones merge per pixel column into a bar coloured by the part with the most time in it.
  */
 export const bars = (m: Model, from: number, to: number, v0: number, v1: number, width: number, lit: (item: number) => boolean): Bar[] => {
   const out: Bar[] = [];
@@ -390,13 +433,13 @@ export const bars = (m: Model, from: number, to: number, v0: number, v1: number,
   const hi = partition(m.itemStart, from, to, (s) => s < v1);
   let bucket: Bar | undefined;
   let col = -1;
-  const ms = new Float64Array(CATEGORIES.length);
+  const ms = new Float64Array(NO_PART + 1);
   const flush = () => {
     if (bucket === undefined) return;
     if (bucket.n > 1) {
       let best = 0;
       for (let c = 1; c < ms.length; c += 1) if ((ms[c] ?? 0) > (ms[best] ?? 0)) best = c;
-      bucket.cat = best;
+      bucket.part = best;
     }
     out.push(bucket);
     bucket = undefined;
@@ -408,11 +451,11 @@ export const bars = (m: Model, from: number, to: number, v0: number, v1: number,
     const x0 = (Math.max(start, v0) - v0) * k;
     const x1 = (Math.min(end, v1) - v0) * k;
     const flags = m.itemFlags[i] ?? 0;
-    const cat = m.itemCat[i] ?? 0;
+    const part = m.itemPart[i] ?? 0;
     const one: Bar = {
       x0,
       x1,
-      cat,
+      part,
       first: i,
       n: 1,
       start,
@@ -428,7 +471,7 @@ export const bars = (m: Model, from: number, to: number, v0: number, v1: number,
     }
     const c = Math.floor(x0);
     if (bucket !== undefined && c === col) {
-      ms[cat] = (ms[cat] ?? 0) + (end - start);
+      ms[part] = (ms[part] ?? 0) + (end - start);
       bucket.n += 1;
       bucket.end = Math.max(bucket.end, end);
       bucket.onPath ||= one.onPath;
@@ -438,7 +481,7 @@ export const bars = (m: Model, from: number, to: number, v0: number, v1: number,
     }
     flush();
     ms.fill(0);
-    ms[cat] = end - start;
+    ms[part] = end - start;
     col = c;
     bucket = { ...one, x0: c, x1: c + 1 };
   }
@@ -521,15 +564,15 @@ export const wholeView = (m: Pick<Model, "startMs" | "endMs">, width: number): [
   return [a - pad, a + span + pad];
 };
 
-/** Per category, the time of the items in a merged bar, for its hover card. */
+/** Per part, the time of the items in a merged bar, for its hover card. */
 export const bucketShares = (m: Model, bar: Bar): { total: number; share: number } => {
-  const ms = new Float64Array(CATEGORIES.length);
+  const ms = new Float64Array(NO_PART + 1);
   for (let i = bar.first; i < bar.first + bar.n; i += 1) {
-    const c = m.itemCat[i] ?? 0;
+    const c = m.itemPart[i] ?? 0;
     ms[c] = (ms[c] ?? 0) + ((m.itemEnd[i] ?? 0) - (m.itemStart[i] ?? 0));
   }
   const total = ms.reduce((a, b) => a + b, 0);
-  return { total, share: Math.floor(((ms[bar.cat] ?? 0) * 100) / Math.max(1, total)) };
+  return { total, share: Math.floor(((ms[bar.part] ?? 0) * 100) / Math.max(1, total)) };
 };
 
 /** The whole row's range, for "zoom to this lane". */
@@ -546,15 +589,21 @@ export const padded = (a: number, b: number): [number, number] => {
   return [a - d, b + d];
 };
 
-/** The category's display label, re-exported for the canvas legend. */
-export const catLabel = (code: number): string => CAT_LABEL[CATEGORIES[code] ?? "idle"];
+/** The name of the part a bar is coloured by. */
+export const barLabel = (bar: Bar): string => {
+  const part = TIME_PART_IDS[bar.part];
+  return part === undefined ? "idle" : partLabel(part);
+};
 
-/** The bars that show these spans: what a highlight lights, and so what its list lists. */
-export const barsFor = (m: Model, ids: Iterable<number>): Set<number> => {
+/**
+ * The bars that show these spans: what a highlight lights, and so what its list lists. A call that ran wholly
+ * alongside others is left out, as its time is its group's; with `own` off it lights that group, as a finding's does.
+ */
+export const barsFor = (m: Model, ids: Iterable<number>, own = true): Set<number> => {
   const out = new Set<number>();
   for (const id of ids) {
     const bar = m.barOf.get(id);
-    if (bar !== undefined) out.add(bar);
+    if (bar !== undefined && !(own && bar !== id)) out.add(bar);
   }
   return out;
 };

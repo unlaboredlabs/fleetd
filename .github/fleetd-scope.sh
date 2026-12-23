@@ -56,6 +56,8 @@ paths=(
   app/desktop/src/shared/proposal.ts app/desktop/src/shared/chatActivity.ts
   # What an approval card shows of a Google call, which a test holds against what the hub sends for the same input.
   app/desktop/src/shared/googleAsk.ts
+  # The parts Agent time splits time into, which `fleetd time` prints as the app shows them.
+  app/desktop/src/shared/timeParts.ts
 )
 
 run=true

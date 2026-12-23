@@ -1,7 +1,8 @@
 // Painting the timeline's rows onto one canvas. Called on a change (data, zoom, scroll, size, theme, highlight,
 // drag), never on a timer: nothing repaints while the view is idle. Hover moves only the DOM card.
-import { CAT_CODE, bars, type Bar, type Model } from "./model";
-import { CATEGORIES } from "./types";
+import { TIME_PART_IDS } from "../../../shared/timeParts";
+import { PART_LOOK, STRIPE } from "./look";
+import { PART_CODE, bars, type Bar, type Model } from "./model";
 
 export const ROW_H = 26;
 export const BAR_H = 12;
@@ -46,31 +47,30 @@ const hatch = (color: string, line: number, gap: number, dpr: number): CanvasPat
   return pattern;
 };
 
-/**
- * The category colours (spec §8), read from the design tokens: model the first chart series; tools quiet fill; machine
- * a warning outline; queue warning hatched; you in the text colour, solid (the loud tone); pipeline quiet stripes.
- */
+/** The parts' colours (look.ts) as the theme resolves them, with the marks' own, read from the design tokens. */
 export const readPalette = (el: Element, dpr: number): Palette => {
-  const accent = cssVar(el, "--accent", "#1d1d1f");
-  const quiet = cssVar(el, "--quiet", "#63635d");
-  const warning = cssVar(el, "--warning", "#8c5a00");
-  const text = cssVar(el, "--text", "#1c1c1a");
-  const fill: (string | CanvasPattern | undefined)[] = new Array<string | CanvasPattern | undefined>(CATEGORIES.length).fill(undefined);
-  const edge: (string | undefined)[] = new Array<string | undefined>(CATEGORIES.length).fill(undefined);
-  fill[CAT_CODE.model] = cssVar(el, "--series-1", "#2a78d6");
-  fill[CAT_CODE.tools] = quiet;
-  edge[CAT_CODE.machine] = warning;
-  fill[CAT_CODE.queue] = hatch(warning, 1.5, 3, dpr);
-  edge[CAT_CODE.queue] = warning;
-  fill[CAT_CODE.human] = text;
-  fill[CAT_CODE.pipeline] = hatch(quiet, 1, 2.5, dpr);
-  edge[CAT_CODE.pipeline] = quiet;
+  // The parts' colours are CSS over the tokens, so the browser works them out: a canvas can't read `var()`.
+  const probe = el.ownerDocument.createElement("span");
+  probe.hidden = true;
+  el.append(probe);
+  const colour = (css: string): string => {
+    probe.style.color = css;
+    return getComputedStyle(probe).color;
+  };
+  const fill: (string | CanvasPattern | undefined)[] = [];
+  const edge: (string | undefined)[] = [];
+  for (const part of TIME_PART_IDS) {
+    const look = PART_LOOK[part];
+    if (look.fill !== undefined) fill[PART_CODE[part]] = look.striped ? hatch(colour(look.fill), STRIPE.line, STRIPE.gap, dpr) : colour(look.fill);
+    if (look.edge !== undefined) edge[PART_CODE[part]] = colour(look.edge);
+  }
+  probe.remove();
   return {
     fill,
     edge,
     danger: cssVar(el, "--danger", "#b63531"),
-    accent,
-    warning,
+    accent: cssVar(el, "--accent", "#1d1d1f"),
+    warning: cssVar(el, "--warning", "#8c5a00"),
     grid: cssVar(el, "--hairline", "#e6e6e2"),
     selection: cssVar(el, "--selected", "#00000012"),
   };
@@ -159,21 +159,21 @@ export const paintRows = (ctx: CanvasRenderingContext2D, f: Frame): Map<number, 
       const x0 = snap(bar.x0);
       const bw = Math.max(snap(bar.x1 - bar.x0), 1 / dpr);
       ctx.globalAlpha = alpha;
-      const fill = p.fill[bar.cat];
+      const fill = p.fill[bar.part];
       if (fill !== undefined) {
         ctx.fillStyle = fill;
         ctx.fillRect(x0, y, bw, BAR_H);
       }
       // A failure shows as a danger edge once the bar is wide enough to carry one; thinner, the hover card says it,
       // so a dense zoom-out isn't painted red by a few failed calls among thousands.
-      const edge = bar.failed && bw >= 3 ? p.danger : p.edge[bar.cat];
+      const edge = bar.failed && bw >= 3 ? p.danger : p.edge[bar.part];
       if (edge !== undefined) {
         if (bw >= 3) {
           ctx.strokeStyle = edge;
           ctx.lineWidth = 1;
           ctx.strokeRect(x0 + 0.5, y + 0.5, bw - 1, BAR_H - 1);
         } else if (fill === undefined) {
-          // An outline-only category too thin for an outline: the edge colour is the bar.
+          // An outline-only part too thin for an outline: the edge colour is the bar.
           ctx.fillStyle = edge;
           ctx.fillRect(x0, y, bw, BAR_H);
         }

@@ -177,11 +177,13 @@ export function removed(hub: Hub, scope: McpScope, name: string): void {
   });
 }
 
-/** Activity status (and a lead wake when broken) for the server's bot, or every bot for the team's (D592). */
-export function say(hub: Hub, row: Pick<Row, "scope" | "name">, label: string, detail?: string, broken?: string): void {
+/** Activity status (and a lead wake when broken) for the server's bot, or every bot for the team's (D592); with `gets`,
+ * those of them it says get the server. */
+export function say(hub: Hub, row: Pick<Row, "scope" | "name">, label: string, detail?: string, broken?: string, gets?: (r: ProjectRef) => boolean): void {
   const own = projectOfRow(row);
   const bots = own ? [own] : store(hub).projectsList().map((p) => ({ machineId: p.machineId, projectId: p.projectId }));
   for (const r of bots) {
+    if (gets && !gets(r)) continue;
     try {
       chat(hub).activity(r, {
         kind: "connection",

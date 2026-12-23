@@ -2,7 +2,6 @@
 // merged bar, a lane's totals and gaps, or a step of the critical path. Plain data; the timeline lays it out.
 import { webHostOf } from "../../../shared/gitHost";
 import {
-  CAT_LABEL,
   KIND_WORD,
   ROLE_WORD,
   WHY,
@@ -18,15 +17,16 @@ import {
   waitWords,
   type Names,
 } from "./format";
+import { partLabel, partOf } from "../../../shared/timeParts";
 import { humanizeKey } from "../../ui";
 import { fmtTokens } from "../live/format";
-import { bucketShares, catLabel, ranOn, type Bar, type Model } from "./model";
+import { barLabel, bucketShares, ranOn, type Bar, type Model } from "./model";
 
 export interface Card {
   readonly title: string;
   /** The title is a command, path or check name: set in mono. */
   readonly mono: boolean;
-  /** The category word beside the title. */
+  /** The part beside the title. */
   readonly tag?: string;
   /** Quiet one-line facts, in order. */
   readonly lines: readonly string[];
@@ -52,7 +52,7 @@ export const barCard = (m: Model, row: number, bar: Bar, names: Names, nowMs: nu
   if (bar.n > 1) {
     const { total, share } = bucketShares(m, bar);
     return {
-      title: `${bar.n} spans, mostly ${catLabel(bar.cat)} (${share}%)`,
+      title: `${bar.n} spans, mostly ${barLabel(bar)} (${share}%)`,
       mono: false,
       lines: [`${fmtDur(total)} · ${clockMs(bar.start)} to ${clockMs(bar.end)}`],
       note: "Too short to draw one by one at this zoom.",
@@ -61,6 +61,7 @@ export const barCard = (m: Model, row: number, bar: Bar, names: Names, nowMs: nu
   }
   const span = m.spans[m.itemSpan[bar.first] ?? -1];
   if (span === undefined || r === undefined) return { title: "", mono: false, lines: [], hint: "" };
+  const part = partOf(span.kind, span.cat);
   const parallel = m.parallel.has(span.id);
   const end = span.endMs;
   const mark = inexact(span, names, parallel);
@@ -116,7 +117,7 @@ export const barCard = (m: Model, row: number, bar: Bar, names: Names, nowMs: nu
   return {
     title: spanTitle(span, humanizeKey),
     mono: titleIsMachineText(span),
-    tag: CAT_LABEL[span.cat],
+    ...(part === undefined ? {} : { tag: partLabel(part) }),
     lines,
     onPath: bar.onPath,
     ...(mark === undefined ? {} : { note: mark.why }),
@@ -163,7 +164,7 @@ export const pathCard = (m: Model, seg: number): Card => {
   return {
     title: s.label ?? KIND_WORD[s.kind],
     mono: s.label !== undefined,
-    tag: CAT_LABEL[s.cat],
+    ...(s.part === undefined ? {} : { tag: partLabel(s.part) }),
     lines: [`${who}${when}`],
     note: "On the critical path: the work's wall time is these steps end to end.",
     hint: "Click to open it.",
