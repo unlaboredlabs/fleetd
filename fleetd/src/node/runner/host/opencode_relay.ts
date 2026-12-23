@@ -45,7 +45,8 @@ export type OpencodeRelay = {
   stop(): void;
 };
 
-type Tokens = { input: number; output: number; cacheRead: number; cacheWrite: number };
+/** `cost`: what the endpoint says it billed for the call, in US dollars, where its answers tell. */
+type Tokens = { input: number; output: number; cacheRead: number; cacheWrite: number; cost?: number };
 type Json = Record<string, any>;
 
 const count = (...values: unknown[]): number | undefined => values.find((v): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0);
@@ -60,6 +61,7 @@ function told(d: Json, was: Tokens | undefined): Tokens | undefined {
       output: count(messages.output_tokens, was?.output) ?? 0,
       cacheRead: count(messages.cache_read_input_tokens, was?.cacheRead) ?? 0,
       cacheWrite: count(messages.cache_creation_input_tokens, was?.cacheWrite) ?? 0,
+      cost: count(messages.cost, was?.cost),
     };
   }
   const u: Json | undefined = d.response?.usage ?? d.usage;
@@ -68,7 +70,7 @@ function told(d: Json, was: Tokens | undefined): Tokens | undefined {
   const all = count(u.prompt_tokens, u.input_tokens) ?? 0;
   const cacheRead = Math.min(all, count(details?.cached_tokens) ?? 0);
   const cacheWrite = Math.min(all - cacheRead, count(details?.cache_write_tokens) ?? 0);
-  return { input: all - cacheRead - cacheWrite, output: count(u.completion_tokens, u.output_tokens) ?? 0, cacheRead, cacheWrite };
+  return { input: all - cacheRead - cacheWrite, output: count(u.completion_tokens, u.output_tokens) ?? 0, cacheRead, cacheWrite, cost: count(u.cost, was?.cost) };
 }
 
 /** The HTTP status an error inside an answer sent as 200 stands for: its own number, or what it calls itself. */
@@ -318,12 +320,13 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
       calls = calls.filter((c) => c.n >= until);
       const known = done.flatMap((c) => (c.tokens ? [c.tokens] : []));
       if (known.length === 0) return undefined;
-      const sum = (of: keyof Tokens) => known.reduce((all, t) => all + t[of], 0);
-      const { price } = model;
+      const sum = (of: Exclude<keyof Tokens, "cost">) => known.reduce((all, t) => all + t[of], 0);
       const usage: RunUsage = { inputTokens: sum("input"), outputTokens: sum("output"), cacheReadInputTokens: sum("cacheRead"), cacheCreationInputTokens: sum("cacheWrite") };
-      if (!price) return usage;
-      const usd = usage.inputTokens * price.input + usage.outputTokens * price.output + usage.cacheReadInputTokens * (price.cacheRead ?? price.input) + usage.cacheCreationInputTokens * (price.cacheWrite ?? price.input);
-      return { ...usage, costUsd: usd / 1_000_000 };
+      // An answer's own cost first: an endpoint that routes to several hosts, or asks more for a long prompt, bills
+      // another price than its list's. A call with neither leaves the turn without a cost, not with a part of it.
+      const { price } = model;
+      const costs = known.map((t) => t.cost ?? (price && (t.input * price.input + t.output * price.output + t.cacheRead * (price.cacheRead ?? price.input) + t.cacheWrite * (price.cacheWrite ?? price.input)) / 1_000_000));
+      return costs.every((c) => c !== undefined) ? { ...usage, costUsd: costs.reduce((all, c) => all + c, 0) } : usage;
     },
     expect(text) {
       awaited = { text: JSON.stringify(text.trim().slice(0, 300)).slice(1, -1) };

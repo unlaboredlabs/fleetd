@@ -12,7 +12,8 @@ export type Asked = {
   /** Tools' results in the request, so a reply knows how far its turn is. */
   results: number;
 };
-export type Usage = { input: number; output: number; cached?: number };
+/** `cost`: what it says it billed, as some routers do. */
+export type Usage = { input: number; output: number; cached?: number; cost?: number };
 export type Reply =
   /** `thought`: what a model that reasons sends first. `pieces`: `text` as it is cut when streamed. */
   | { text: string; pieces?: string[]; thought?: string; usage?: Usage; afterMs?: number }
@@ -33,6 +34,7 @@ function results(body: Record<string, any>): number {
 function frames(kind: EndpointKind, model: string, reply: Extract<Reply, { text: string } | { tool: string } | { stall: string }>, n: number): { head: string[]; end: string[] } {
   const usage = ("usage" in reply && reply.usage) || USAGE;
   const cached = usage.cached ?? 0;
+  const cost = usage.cost === undefined ? {} : { cost: usage.cost };
   const text = "text" in reply ? reply.text : "stall" in reply ? reply.stall : undefined;
   const tool = "tool" in reply ? reply : undefined;
   const id = `call_${n}`;
@@ -46,7 +48,7 @@ function frames(kind: EndpointKind, model: string, reply: Extract<Reply, { text:
       head: [...(thought ? [chunk({ role: "assistant", reasoning_content: thought })] : []), ...(tool ? [chunk({ role: "assistant", tool_calls: [{ index: 0, id, type: "function", function: { name: tool.tool, arguments: args } }] })] : said.map((content) => chunk({ role: "assistant", content })))],
       end: [
         chunk({}, tool ? "tool_calls" : "stop"),
-        `data: ${JSON.stringify({ id: `c${n}`, object: "chat.completion.chunk", created: 1, model, choices: [], usage: { prompt_tokens: usage.input, completion_tokens: usage.output, total_tokens: usage.input + usage.output, prompt_tokens_details: { cached_tokens: cached } } })}\n\n`,
+        `data: ${JSON.stringify({ id: `c${n}`, object: "chat.completion.chunk", created: 1, model, choices: [], usage: { prompt_tokens: usage.input, completion_tokens: usage.output, total_tokens: usage.input + usage.output, prompt_tokens_details: { cached_tokens: cached }, ...cost } })}\n\n`,
         "data: [DONE]\n\n",
       ],
     };
@@ -71,7 +73,7 @@ function frames(kind: EndpointKind, model: string, reply: Extract<Reply, { text:
       ],
       end: [
         event("content_block_stop", { index: at }),
-        event("message_delta", { delta: { stop_reason: tool ? "tool_use" : "end_turn", stop_sequence: null }, usage: { output_tokens: usage.output } }),
+        event("message_delta", { delta: { stop_reason: tool ? "tool_use" : "end_turn", stop_sequence: null }, usage: { output_tokens: usage.output, ...cost } }),
         event("message_stop", {}),
       ],
     };
@@ -98,7 +100,7 @@ function frames(kind: EndpointKind, model: string, reply: Extract<Reply, { text:
     ],
     end: [
       event("response.output_item.done", { output_index: at, item }),
-      event("response.completed", { response: { ...response, status: "completed", output: [item], usage: { input_tokens: usage.input, input_tokens_details: { cached_tokens: cached }, output_tokens: usage.output, output_tokens_details: { reasoning_tokens: 0 }, total_tokens: usage.input + usage.output } } }),
+      event("response.completed", { response: { ...response, status: "completed", output: [item], usage: { input_tokens: usage.input, input_tokens_details: { cached_tokens: cached }, output_tokens: usage.output, output_tokens_details: { reasoning_tokens: 0 }, total_tokens: usage.input + usage.output, ...cost } } }),
     ],
   };
 }

@@ -58,6 +58,23 @@ test("an endpoint without a price gets tokens and no cost", async () => {
   expect(relay.take()).toEqual({ inputTokens: 800, outputTokens: 20, cacheReadInputTokens: 200, cacheCreationInputTokens: 0 });
 });
 
+test("a cost the answers state is the turn's, before the list's price, and a turn with a call of unknown cost has none", async () => {
+  const usage = { input: 1_000_000, output: 100_000, cached: 200_000 };
+  for (const kind of KINDS) {
+    const { relay, post } = setup(kind, (n) => ({ text: "hi", usage: { ...usage, ...(n === 1 ? { cost: 4.5 } : n === 2 ? { cost: 0 } : {}) } }));
+    await post();
+    expect(relay.take()?.costUsd).toBe(4.5);
+    // Nothing billed is a cost too; the third call states none, so it is counted at the list's price.
+    await post();
+    await post();
+    expect(relay.take()?.costUsd).toBeCloseTo(1.82, 10);
+  }
+  const { relay, post } = setup("chat", (n) => ({ text: "hi", ...(n === 1 ? { usage: { ...usage, cost: 4.5 } } : {}) }), { connection: { model: { id: "maker/model:free", name: "M", context: 64_000, images: false, levels: [] } } });
+  await post();
+  await post();
+  expect(relay.take()).not.toHaveProperty("costUsd");
+});
+
 test("the key and its address are read at each call: replaced ones hold, and a removed key never goes out", async () => {
   let held: { value: string; endpoint: string } | undefined;
   const { ep, relay, post } = setup("chat", () => ({ text: "hi" }), { key: () => held });
