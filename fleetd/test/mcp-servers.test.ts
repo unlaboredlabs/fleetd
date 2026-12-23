@@ -247,6 +247,9 @@ test("a bot's server keeps only its secrets' fingerprints, and its sessions get 
         headers: [],
       },
     ],
+    // The bot is on When unsure, as one from before the setting is, and crm is a custom connection: its agents leave
+    // crm's sends to its lead (test/node/lead_only.test.ts).
+    asking: ["crm"],
   });
   // A hub that had the machines' own servers turned off gives them again: the switch is gone (W817).
   hub.db.conn.query("INSERT INTO mcp_settings (key, value) VALUES ('user_servers', 0)").run();

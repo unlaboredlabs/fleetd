@@ -129,6 +129,11 @@ or spends, such as `send_message`, `message_user`, `share_document`, `delete_con
 
 A change of the setting holds from the lead's next turn at the latest.
 
+Writers and reviewers get these servers too. On **Always** and **When unsure** they can't send, share, delete or spend
+through one: fleetd refuses the call and the agent hands it to the bot's lead, which asks you as above. Every other
+tool runs for them without asking. On **Never** they use every tool without asking. A change of the setting reaches an
+agent at its next start.
+
 ### Google and your own Claude Code servers {#policy-other}
 
 MCP servers from your own Claude Code setup follow stricter rules:

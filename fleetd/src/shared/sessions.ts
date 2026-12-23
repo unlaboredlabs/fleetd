@@ -130,8 +130,10 @@ export type McpSessionServer = {
   tailnet?: boolean;
 };
 
-/** mcp_servers.rs `McpSessionConfig`. */
-export type McpSessionConfig = { userServers: boolean; servers?: McpSessionServer[] };
+/** mcp_servers.rs `McpSessionConfig`. `asking`: the names of `servers` that are custom connections, given only for a
+ * bot whose "Ask me before it acts" is Always or When unsure: what its writers and reviewers leave to its lead
+ * (node/lead_only.ts). Absent on Never, and for a bot with no custom connection. */
+export type McpSessionConfig = { userServers: boolean; servers?: McpSessionServer[]; asking?: McpServerName[] };
 
 /** skills.rs `SkillFile`. */
 export type SkillFile = { path: string; text: string };

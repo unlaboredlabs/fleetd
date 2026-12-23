@@ -132,6 +132,31 @@ test("the team's Gemini key runs agents even when a bot sets its own GEMINI_API_
   }
 });
 
+test("a Gemini writer of a bot that asks starts with the gateway told to leave a custom connection's sends to its lead, and on Never as before", async () => {
+  writeFileSync(join(home.dir, "node", "gemini-key.json"), JSON.stringify({ value: "team-key" }), { mode: 0o600 });
+  const acme = { name: "acme", secrets: { kind: "global" }, roles: { lead: true, writers: true, reviewers: true }, transport: { type: "stdio", command: process.execPath, args: [join(import.meta.dir, "fake-connection.ts")] }, env: [] };
+  const ledger = { ...acme, name: "ledger", roles: { lead: true, writers: false, reviewers: false } };
+  /** What the session's gateway was started with: the servers behind it and, when any, what it leaves to the lead. */
+  const gateway = async (id: string, mcpRole: "writer" | "reviewer", asking?: string[]) => {
+    await ok("launch", { sessionId: id, projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "hi", runId: "r1", role: "worker", mcpRole, mcp: { userServers: true, servers: [acme, ledger], ...(asking ? { asking } : {}) }, profile: "gemini", model: "gemini-4-neon", effort: "high" });
+    await until("the run to complete", () => summary(id)?.latestRun?.status === "completed");
+    const servers = JSON.parse(readFileSync(join(home.dir, "node", "sessions", id, "acp.json"), "utf8")).mcpServers as { name: string; env: { name: string; value: string }[] }[];
+    await ok("stop", { sessionId: id });
+    return JSON.parse(servers.find((s) => s.name === "servers")!.env.find((p) => p.name === "FLEETD_MCP_GATEWAY")!.value) as { mcpServers: Record<string, unknown>; leadOnly?: unknown };
+  };
+  try {
+    const never = await gateway("lo-never", "writer");
+    expect(Object.keys(never)).toEqual(["mcpServers"]);
+    expect(Object.keys(never.mcpServers)).toEqual(["acme"]);
+    const asks = await gateway("lo-asks", "writer", ["acme", "ledger"]);
+    expect(asks.leadOnly).toEqual({ role: "writer", servers: ["acme"] });
+    expect(asks.mcpServers).toEqual(never.mcpServers);
+    expect((await gateway("lo-review", "reviewer", ["acme", "ledger"])).leadOnly).toEqual({ role: "reviewer", servers: ["acme"] });
+  } finally {
+    rmSync(join(home.dir, "node", "gemini-key.json"), { force: true });
+  }
+});
+
 test("Bo's turn sent with leave to fall back, on his Google plan at its limit, finishes once on the team's key, never back on his plan", async () => {
   writeFileSync(join(home.dir, "node", "gemini-key.json"), JSON.stringify({ value: "team-key" }), { mode: 0o600 });
   writeFileSync(signin, "");
