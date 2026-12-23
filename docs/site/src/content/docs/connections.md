@@ -9,8 +9,17 @@ Open it with **Connections** at the foot of the sidebar, beside your picture.
 
 <img src="/docs/img/connections.webp" alt="The Connections window, with Google, Notion and Claude connected" width="1408" height="905" loading="lazy" decoding="async">
 
-- **Your bots can use** lists what is connected. Each row has a switch that turns it off for every bot without
-  disconnecting it. Press a row to open its page: its account, **Test**, which bots have it, and **Disconnect**.
+- **Your bots can use** lists what is connected. What a row does depends on what it is:
+  - **Google, Paper and Notion**: a switch turns it off for every bot without disconnecting it. Press the row to open
+    its page: its account, **Test**, which bots have it, and **Disconnect**.
+  - **A custom MCP**: the same switch. Press the row to edit its settings, with its bots under **Bots**. **Test** and
+    **Disconnect** are in its menu.
+  - **Tailscale**: no switch and no choice of bots. Its page shows your network and its status. Only admins can
+    disconnect it.
+  - **GitCafe and Origin**: the row only shows how they stand. Admins change them in
+    [Settings](#git-hosts), and **Fix** on the row takes them there when something is wrong.
+
+  A row waiting for a sign-in has no switch until someone signs in.
 - **Can message your bots** lists the [apps and agents](#agent-connector) that send your bots work, on fleetd cloud.
 - **Add**, beside the title, opens everything you can connect. With nothing connected yet, that is the window itself.
 
@@ -19,8 +28,12 @@ name or an account.
 
 A row says so when something is wrong, with a button that fixes it. One that works says nothing.
 
-A connection belongs to the whole team. Connect it once, and every bot's lead and agents can use it. To limit it,
-pick **Choose bots** in its row's menu. The row then shows the faces of the bots that have it.
+A connection belongs to the whole team. Connect it once, and every bot's lead and agents can use it. To limit Google,
+Paper or Notion, pick **Choose bots** in its row's menu. For a custom MCP, pick **Edit**, then its **Bots**. The row
+then shows the faces of the bots that have it.
+
+If the service signs in, the person who connected it or an admin can choose its bots and turn it on or off. For any
+other custom MCP, only owners and admins can.
 
 ## Connect Google {#google}
 
