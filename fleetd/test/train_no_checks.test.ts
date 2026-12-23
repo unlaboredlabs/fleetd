@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { ownCi } from "../src/hub/train/batch.ts";
 import { QUALITY_PATH } from "../src/hub/train/github.ts";
 import { GAINED_CI, HELD } from "../src/hub/train/notes.ts";
-import { type History, lastSeen, type Push, remember, type Seen, seenText, waitsFor } from "../src/hub/train/other_ci.ts";
+import { type History, type Known, lastSeen, type Push, remember, seenOnMain, seenText, waitsFor } from "../src/hub/train/other_ci.ts";
 import { type PrFacts, prHasWorkflow, type Reads, runsOnPr } from "../src/hub/train/pr_workflows.ts";
 import { httpError, Kit, REPO } from "./train_kit.ts";
 
@@ -1124,6 +1124,74 @@ for (const [what, main, other, burst, then] of [
   expect(k.host.sends.map(([, text]) => text).join("\n")).toContain(`The last check seen was Vercel (ci.example.invalid), on ${on.slice(0, 12)}.`);
 });
 
+/**
+ * PR 6, pushed ten minutes ago, waits for Vercel, which reported two minutes ago on main's push of half an hour ago. Then
+ * main gets ten pushes, `gap` minutes apart, so its ten newest commits show Vercel no more. `then` runs before them.
+ */
+async function leftMain(gap: number, then: (k: Kit) => unknown = () => {}): Promise<{ k: Kit; tip: string }> {
+  const k = kit();
+  k.gh.noCi = true;
+  k.gh.runs = () => [];
+  const [now, tip] = [k.clock.ms, k.gh.headOf("main")!];
+  k.gh.pushedAt.set(tip, now - 30 * MINUTE);
+  k.gh.provider = (sha) => (sha === tip ? [["Vercel", "success", now - 2 * MINUTE]] : []);
+  pushOf(k, 6, 10);
+  expect(await k.train.withoutCi(await k.enqueue(6), "main", true)).toBe(false);
+  await then(k);
+  for (let i = 0; i < 10; i++) {
+    k.clock.ms += gap * MINUTE;
+    k.commitMain({ [`main${i}.md`]: "x\n" });
+    k.gh.pushedAt.set(k.gh.headOf("main")!, k.clock.ms);
+  }
+  return { k, tip };
+}
+
+test("a check read on main is waited for once ten pushes in a minute hide its report, and the note names its commit", async () => {
+  const { k, tip } = await leftMain(0.1);
+  await k.settle();
+  expect(merges(k)).toEqual([]);
+  expect(k.host.sends.map(([, text]) => text).join("\n")).toContain(`The last check seen was Vercel (ci.example.invalid), on ${tip.slice(0, 12)}.`);
+});
+
+test("so it is when its newest report is one on another PR", async () => {
+  const { k } = await leftMain(0.1, async (k) => {
+    const [other, before, at] = [pushOf(k, 7, 1), k.gh.provider!, k.clock.ms];
+    k.gh.provider = (sha) => (sha === other ? [["Vercel", "success", at]] : before(sha));
+    await k.train.github.statuses(REPO, other);
+  });
+  await k.settle();
+  expect(merges(k)).toEqual([]);
+});
+
+test("a check read on main whose provider is gone is let go once main's later pushes had their time", async () => {
+  const { k } = await leftMain(16);
+  await k.settle();
+  expect(merges(k)).toEqual(["merge #6"]);
+  expect(k.host.told.filter((t) => t.includes("merged on its review alone: no CI runs on it"))).toHaveLength(1);
+});
+
+test("the note names the commit of a check that the train last read by main's name", async () => {
+  const k = kit();
+  k.gh.noCi = true;
+  const [now, tip] = [k.clock.ms, k.gh.headOf("main")!];
+  k.gh.pushedAt.set(tip, now - 30 * MINUTE);
+  k.gh.runs = (sha) => {
+    if (sha !== "main" && sha !== tip) return [];
+    const done = k.clock.ms >= now + 13 * MINUTE;
+    return [check({ name: "build", app: { slug: "circleci" }, status: done ? "completed" : "in_progress", conclusion: done ? "success" : null, started_at: new Date(now - 20 * MINUTE).toISOString(), completed_at: done ? new Date(now + 13 * MINUTE).toISOString() : null })];
+  };
+  pushOf(k, 6, 10);
+  await k.enqueue(6);
+  await k.settle();
+  expect(k.host.sends.map(([, text]) => text).join("\n")).toContain(`The last check seen was build (circleci), on ${tip.slice(0, 12)}.`);
+});
+
+test("a commit status read by a branch's name is kept with its commit", async () => {
+  const k = vercel(0);
+  await k.train.github.statuses(REPO, "main");
+  expect([...k.train.github.reported.get(REPO)!.values()].map((s) => s.sha)).toEqual([k.gh.headOf("main")!]);
+});
+
 // Minutes ago: main's push that Vercel reported on, a minute later; main's silent one after it; and the PR's pushes.
 for (const [what, main, silent, own] of [["the PR's two pushes", 60, undefined, [40, 20]], ["main's next push and the PR's", 1200, 1180, [25]]] as const)
   test(`a short list of pushes is all there were: silent on ${what} soon after the first one, the provider is gone`, async () => {
@@ -1262,14 +1330,37 @@ test("a report read before counts wherever it was, until two pushes after it are
   expect([await waits(1, listed({ start: 10 }, true)), await waits(1, listed({ start: 10.5 }, true)), await waits(1, listed({ start: 10.5 }))]).toEqual([undefined, "tip", undefined]);
 });
 
-test("the newest report of each check is kept, by its provider; one with no time isn't", () => {
-  const known = new Map<string, Seen>();
-  const read = (sha: string, url: string, updated_at?: string) => remember(known, sha, { runs: [check()], statuses: [{ context: "build", state: "success", target_url: url, updated_at }] } as Parameters<typeof remember>[2]);
-  read("new", "https://a.example.com/1", iso(5));
-  read("old", "https://a.example.com/2", iso(3));
-  read("other", "https://b.example.com/3", iso(4));
-  read("untimed", "https://c.example.com/4");
-  expect([...known.values()].map((s) => [s.provider, s.sha])).toEqual([["a.example.com", "new"], ["b.example.com", "other"]]);
+test("a check known only from what was read before: main's is judged by main's pushes, a fork's PR too; another PR's isn't waited for", async () => {
+  // Reported at hour 1 on a commit no list has; main was pushed to at the hours of `mains`, and it is 13 now.
+  const waits = async (mains: Record<string, number>, seen: Partial<Known>, own: Record<string, number> = { now: 12 }) =>
+    (await waitsFor(history({}, {
+      pr: async () => ({ opened: iso(2), pushes: pushed(own) }), main: async () => Object.keys(mains).filter((sha) => sha !== "left").reverse(), mainPushes: async () => pushed(mains),
+      known: () => [{ check: "build", provider: "ci.example.com", at: HOUR, sha: "left", ...seen }],
+    }), 13 * HOUR))?.sha;
+  // The PR's own push is one silence, and main's are the others.
+  expect([await waits({}, { main: true }), await waits({ a: 10 }, { main: true }), await waits({ left: 0.9 }, {}), await waits({ left: 0.9, a: 10 }, {})]).toEqual(["left", undefined, "left", undefined]);
+  // The PR's newest push has 15 minutes of its own.
+  expect(await waits({ a: 9, b: 10 }, { main: true }, { now: 12.9 })).toBe("left");
+  // A fork's pushes aren't told.
+  expect([await waits({ a: 10 }, { main: true }, {}), await waits({ a: 10, b: 11 }, { main: true }, {})]).toEqual(["left", undefined]);
+  expect(await waits({}, {})).toBeUndefined();
+});
+
+test("the newest report of each check is kept, by its provider, with its commit, and whether main ever showed it; one with no time or commit isn't", () => {
+  const known = new Map<string, Known>();
+  const [a, b, c] = ["a", "b", "c"].map((x) => x.repeat(40)) as [string, string, string];
+  const shown = (url: string, updated_at?: string) => ({ runs: [check()], statuses: [{ context: "build", state: "success", target_url: url, updated_at }] });
+  remember(known, a, shown("https://a.example.com/1", iso(5)));
+  seenOnMain(known, shown("https://a.example.com/2", iso(3)));
+  remember(known, b, shown("https://a.example.com/2", iso(3)));
+  remember(known, c, shown("https://b.example.com/3", iso(4)));
+  remember(known, c, shown("https://c.example.com/4"));
+  remember(known, "main", shown("https://b.example.com/5", iso(6)));
+  const kept = () => [...known.values()].map((s) => [s.provider, s.sha, s.main]);
+  expect(kept()).toEqual([["a.example.com", a, true], ["b.example.com", c, undefined]]);
+  remember(known, "main", { runs: [check({ name: "test", app: { slug: "circleci" }, completed_at: iso(7), head_sha: b })], statuses: [] });
+  remember(known, b, shown("https://a.example.com/6", iso(8)));
+  expect(kept()).toEqual([["a.example.com", b, true], ["b.example.com", c, undefined], ["circleci", b, undefined]]);
 });
 
 test("what a host gives no time for, or can't be read, never makes a provider gone", async () => {

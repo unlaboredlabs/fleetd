@@ -25,7 +25,7 @@ export { MERGED_PAGES, type MergedPull } from "../work/landing_rules.ts";
 
 export { BATCH_MARKER, batchHeads } from "./text.ts";
 import { type CheckRun, type CommitStatus, workflowRun } from "./checks.ts";
-import { remember, type Seen } from "./other_ci.ts";
+import { type Known, remember, type Shown } from "./other_ci.ts";
 import { Budget, limitNote, limitReset, limitText, noRulesOnPlan, rateLimited } from "./budget.ts";
 import {
   type BaseConfig,
@@ -381,7 +381,7 @@ export class TrainGitHub implements HostApi {
   private readonly answers = new Map<string, { etag: string; text: string }>();
   private keptText = 0;
   /** Per repo, the newest report of each check read here (other_ci.ts `remember`), kept as long as this client. */
-  readonly reported = new Map<string, Map<string, Seen>>();
+  readonly reported = new Map<string, Map<string, Known>>();
 
   constructor(
     readonly gh: GhRunner,
@@ -596,17 +596,20 @@ export class TrainGitHub implements HostApi {
     return runs;
   }
 
-  private remember(repo: string, sha: string, shown: { runs: CheckRun[]; statuses: CommitStatus[] }): void {
-    const known = this.reported.get(repo) ?? new Map<string, Seen>();
+  /** `asked`: the commit, or the branch, that `shown` was read of. */
+  private remember(repo: string, asked: string, shown: Shown): void {
+    const known = this.reported.get(repo) ?? new Map<string, Known>();
     this.reported.set(repo, known);
-    remember(known, sha, shown);
+    remember(known, asked, shown);
   }
 
   /** Every run of check `name` on `sha`, each attempt of its job too: GitHub's own list holds the newest only. */
   async checkAttempts(repo: string, sha: string, name: string): Promise<CheckRun[]> {
-    return this.json("GET", `repos/${repo}/commits/${sha}/check-runs?filter=all&check_name=${encodeURIComponent(name)}&per_page=100`, [], (v) =>
+    const runs = await this.json("GET", `repos/${repo}/commits/${sha}/check-runs?filter=all&check_name=${encodeURIComponent(name)}&per_page=100`, [], (v) =>
       Array.isArray((v as any)?.check_runs) ? ((v as any).check_runs as CheckRun[]) : undefined,
     );
+    this.remember(repo, sha, { runs, statuses: [] });
+    return runs;
   }
 
   /** The finished runs on `base` that a schedule started, newest first: one page of 50. */
@@ -651,10 +654,13 @@ export class TrainGitHub implements HostApi {
 
   /** The newest commit status of each context on `sha`. */
   async statuses(repo: string, sha: string): Promise<CommitStatus[]> {
-    const statuses = await this.json("GET", `repos/${repo}/commits/${sha}/status?per_page=100`, [], (v) =>
-      Array.isArray((v as any)?.statuses) ? ((v as any).statuses as CommitStatus[]) : undefined,
-    );
-    this.remember(repo, sha, { runs: [], statuses });
+    let on = sha;
+    const statuses = await this.json("GET", `repos/${repo}/commits/${sha}/status?per_page=100`, [], (v) => {
+      // The commit they are on, also when asked by a branch's name.
+      on = str((v as any)?.sha) ?? sha;
+      return Array.isArray((v as any)?.statuses) ? ((v as any).statuses as CommitStatus[]) : undefined;
+    });
+    this.remember(repo, on, { runs: [], statuses });
     return statuses;
   }
 

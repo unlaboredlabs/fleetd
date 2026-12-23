@@ -3,6 +3,7 @@
 import { gatedName } from "./next_rules.ts";
 import { CHECKS_START_WAIT_MS, CI_RUNNING_TIMEOUT_MS } from "./notes.ts";
 import type { CheckRun, CommitStatus } from "./checks.ts";
+import { isSha } from "./host_types.ts";
 import { short } from "./rules.ts";
 import { TRAIN_CONTEXT } from "./text.ts";
 
@@ -11,10 +12,12 @@ export const CI_HISTORY = 10;
 /** The pushes in a row a check stays silent on before its provider counts as gone. */
 const SILENT_PUSHES = 2;
 
-/** What a commit shows of a check; `at`: when it last reported there, as the host tells it. */
-type Report = { check: string; provider?: string; at?: number };
+/** What a commit shows of a check; `at`: when it last reported there, `sha`: that commit, both as the host tells them. */
+type Report = { check: string; provider?: string; at?: number; sha?: string };
 /** A check, and the commit it last reported on. */
 export type Seen = Report & { sha: string };
+/** A check's newest report the train has read; `main`: it has read one on the default branch too, this one or an older one. */
+export type Known = Seen & { main?: true };
 
 /** A push as the host tells it: the commit it left the branch at, and when. A commit's own date can be old or false. */
 export type Push = { sha: string; at: number };
@@ -34,8 +37,9 @@ export type History = {
   /** The repo's newest pushes, over all its branches, as the PR's: other PRs' earlier heads too, but not those of forks. */
   others: () => Promise<Pushes>;
   /** The newest report of each of the repo's checks that the train has read (`remember`), whatever is listed of it now. */
-  known: () => Seen[];
-  checks: (sha: string) => Promise<{ runs: CheckRun[]; statuses: CommitStatus[] }>;
+  known: () => Known[];
+  /** What a commit shows; `main`: it's one of `main`'s, whose checks `known` is to give as seen there (`seenOnMain`). */
+  checks: (sha: string, main?: boolean) => Promise<{ runs: CheckRun[]; statuses: CommitStatus[] }>;
 };
 
 const time = (...stamps: (string | null | undefined)[]): number | undefined => stamps.map((s) => Date.parse(s ?? "")).find((t) => !Number.isNaN(t));
@@ -44,25 +48,39 @@ const hostname = (url: string | null | undefined) => (url && URL.canParse(url) ?
 const same = (a: Report, b: Report) => a.check === b.check && a.provider === b.provider;
 const newest = (seen: Seen[]) => seen.reduce<Seen | undefined>((a, b) => (a && (a.at ?? 0) >= (b.at ?? 0) ? a : b), undefined);
 
+/** The checks read of one commit. */
+export type Shown = { runs: CheckRun[]; statuses: CommitStatus[] };
+
 /**
  * What reported on a commit but the train. GitHub Actions' runs only with `actions`: the repo's workflow files account
  * for them, or they are GitHub's own (Pages, Dependabot).
  */
-export function reports({ runs, statuses }: { runs: CheckRun[]; statuses: CommitStatus[] }, actions = false): Report[] {
+export function reports({ runs, statuses }: Shown, actions = false): Report[] {
   return [
-    ...runs.filter((r) => actions || r.app?.slug !== "github-actions").map((r) => ({ check: r.name, provider: r.app?.slug ?? hostname(r.html_url), at: time(r.completed_at, r.started_at) })),
+    ...runs.filter((r) => actions || r.app?.slug !== "github-actions").map((r) => ({ check: r.name, provider: r.app?.slug ?? hostname(r.html_url), at: time(r.completed_at, r.started_at), ...(r.head_sha && { sha: r.head_sha.toLowerCase() }) })),
     ...statuses.map((s) => ({ check: s.context, provider: hostname(s.target_url), at: time(s.updated_at, s.created_at) })),
   ].filter((r) => r.check !== TRAIN_CONTEXT);
 }
 
+const keyOf = (r: Report) => JSON.stringify([r.check, r.provider]);
+
 /**
- * Keeps in `known`, by check, the newest report the train has read, from what commit `sha` shows: lists of commits are cut
- * off, and a report no longer listed is still one. One with no time isn't kept, as nothing could ever come after it.
+ * Keeps in `known`, by check, the newest report the train has read, from what a commit shows: lists of commits are cut
+ * off, and a report no longer listed is still one. `asked`: what the host was asked for, the commit of a report that names
+ * none, unless it's a branch: that moves on. One with no time isn't kept, as nothing could ever come after it.
  */
-export function remember(known: Map<string, Seen>, sha: string, shown: Parameters<typeof reports>[0]): void {
+export function remember(known: Map<string, Known>, asked: string, shown: Shown): void {
   for (const r of reports(shown)) {
-    const key = JSON.stringify([r.check, r.provider]);
-    if (r.at !== undefined && r.at > (known.get(key)?.at ?? 0)) known.set(key, { ...r, sha });
+    const [last, sha] = [known.get(keyOf(r)), r.sha ?? (isSha(asked) ? asked.toLowerCase() : undefined)];
+    if (sha !== undefined && r.at !== undefined && r.at > (last?.at ?? 0)) known.set(keyOf(r), { ...r, sha, ...(last?.main && { main: true }) });
+  }
+}
+
+/** Marks in `known` the checks that a commit of the default branch shows. */
+export function seenOnMain(known: Map<string, Known>, shown: Shown): void {
+  for (const r of reports(shown)) {
+    const last = known.get(keyOf(r));
+    if (last) last.main = true;
   }
 }
 
@@ -84,9 +102,10 @@ async function headsOf(h: History): Promise<Map<string, number | undefined>> {
 
 /**
  * The check still to be waited for on a PR's silent head; undefined when there is none. One that reported on the PR's
- * earlier heads or on the default branch is waited for until its provider is gone: silent on `SILENT_PUSHES` pushes made
- * after its last report, on other branches too, each with `CHECKS_START_WAIT_MS` of its own before the next one counted
- * or now (the time after which the train says that no check started), so one outage over a burst of pushes is one silence.
+ * earlier heads or on the default branch, also one the train read there on a commit no longer among its newest, is waited
+ * for until its provider is gone: silent on `SILENT_PUSHES` pushes made after its last report, on other branches too, each
+ * with `CHECKS_START_WAIT_MS` of its own before the next one counted or now (the time after which the train says that no
+ * check started), so one outage over a burst of pushes is one silence.
  * The silent head has that time too, whatever came before it: a provider may skip pushes by their files. The default
  * branch's commits count only for a check seen there: one that runs on PRs alone is always silent on them. Where the repo's
  * list of pushes is cut off, a push counts only from when CI on those before it is over: a report the train never read may
@@ -95,7 +114,7 @@ async function headsOf(h: History): Promise<Map<string, number | undefined>> {
 export async function waitsFor(h: History, now: number): Promise<Seen | undefined> {
   const read: { sha: string; on: "pr" | "main" | "other"; seen: Seen[] }[] = [];
   const look = async (sha: string, on: (typeof read)[number]["on"]) => {
-    const seen = reports(await h.checks(sha)).map((r) => ({ ...r, sha }));
+    const seen = reports(await h.checks(sha, on === "main")).map((r) => ({ ...r, sha }));
     read.push({ sha, on, seen });
     return seen;
   };
@@ -104,18 +123,22 @@ export async function waitsFor(h: History, now: number): Promise<Seen | undefine
   if (own.length > 0) return newest(own);
   const heads = await headsOf(h);
   let main: Map<string, number> | undefined;
+  // Oldest first, so that a commit pushed twice has its newest time.
+  const mainAt = async () => (main ??= new Map((await h.mainPushes()).toReversed().map((p) => [p.sha, p.at])));
   const waited = async (check: Seen): Promise<Seen | undefined> => {
     const of = (c: (typeof read)[number]) => c.seen.filter((s) => same(s, check));
     const all = [...read.flatMap(of), ...h.known().filter((s) => same(s, check))];
     const last = newest(all)!;
     if (all.some((s) => s.at === undefined)) return last;
+    // One listed on neither, only remembered from the default branch, is judged there: also for a fork's PR, whose
+    // pushes aren't told, or it would wait for good.
+    const listed = read.some((c) => c.on !== "other" && of(c).length > 0);
     const pushed = heads.get(head);
-    if (pushed === undefined || now - pushed < CHECKS_START_WAIT_MS) return last;
-    const onMain = read.some((c) => c.on === "main" && of(c).length > 0);
-    // Oldest first, so that a commit pushed twice has its newest time.
-    if (onMain) main ??= new Map((await h.mainPushes()).toReversed().map((p) => [p.sha, p.at]));
+    if (pushed === undefined ? listed : now - pushed < CHECKS_START_WAIT_MS) return last;
+    const onMain = !listed || read.some((c) => c.on === "main" && of(c).length > 0);
+    const mains = onMain ? await mainAt() : undefined;
     const pushes = read.flatMap((c) => {
-      const at = c.on === "pr" ? heads.get(c.sha) : c.on === "main" && onMain ? main!.get(c.sha) : undefined;
+      const at = c.on === "pr" ? heads.get(c.sha) : c.on === "main" ? mains?.get(c.sha) : undefined;
       return at !== undefined && of(c).length === 0 ? [at] : [];
     }).sort((a, b) => b - a);
     const goneSince = (since: number) => {
@@ -150,6 +173,12 @@ export async function waitsFor(h: History, now: number): Promise<Seen | undefine
     }
   }
   for (const s of before) {
+    const last = await waited(s);
+    if (last) return last;
+  }
+  // Those whose reports have left the lists above. One seen on other PRs alone may never run on this one.
+  for (const s of h.known()) {
+    if (read.some((c) => c.on !== "other" && c.seen.some((r) => same(r, s))) || !(s.main || (await mainAt()).has(s.sha))) continue;
     const last = await waited(s);
     if (last) return last;
   }

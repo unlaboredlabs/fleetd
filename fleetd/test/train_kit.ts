@@ -638,8 +638,8 @@ export class FakeGh implements GhRunner {
     if (a === "commits" && c === "status") {
       const own = this.statuses.filter(([s]) => s === b).map(([, context, state]) => ({ context, state }));
       const onMain = this.mainProvider.length > 0 && this.mainCommits().has(b!);
-      const theirs = ([...(this.provider?.(b!) ?? []), ...(onMain ? this.mainProvider : [])] as [string, string, number?][]).map(([context, state, at]) => ({ context, state, target_url: `https://ci.example.invalid/${context}`, ...(at !== undefined && { updated_at: new Date(at).toISOString() }) }));
-      return ok({ statuses: [...own, ...theirs] });
+      const theirs = ([...(this.provider?.(this.headOf(b!) ?? b!) ?? []), ...(onMain ? this.mainProvider : [])] as [string, string, number?][]).map(([context, state, at]) => ({ context, state, target_url: `https://ci.example.invalid/${context}`, ...(at !== undefined && { updated_at: new Date(at).toISOString() }) }));
+      return ok({ sha: this.headOf(b!) ?? b!, statuses: [...own, ...theirs] });
     }
     if (a === "commits" && parts.length === 2 && diff) return { exitCode: 0, stdout: `${git(this.origin, ["diff", `${b}^`, b!])}\n`, stderr: "" };
     if (a === "commits" && parts.length === 2) return ok({ files: gitOut(this.origin, ["rev-parse", "--verify", "-q", `${b}^`]) === undefined ? [] : this.changed(`${b}^`, b!) });
