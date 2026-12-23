@@ -108,7 +108,44 @@ export const when = (start: string, end: string): string => {
   return a.day === b.day ? `${a.day}, ${a.time}–${b.time}` : `${a.day}, ${a.time} – ${b.day}, ${b.time}`;
 };
 
-/** One end of a changed event's time, when the other stays: "Tue 3 Feb 2026, 12:30". */
+/** PATCH_EVENT keeps the duration when given only a start. The lookup puts both old times on the requested clock. */
+const movedEnd = (about: ToolPreview["about"], start: string, zone: string | undefined): string | undefined => {
+  const a = at(about?.start ?? "");
+  const b = at(about?.end ?? "");
+  const next = at(start);
+  if (!a || !b || !next || b.ms <= a.ms) return undefined;
+  if (a.time === undefined && b.time === undefined && next.time === undefined) {
+    // Whole days have an exclusive end and no time zone.
+    return new Date(next.ms + (b.ms - a.ms)).toISOString().slice(0, 10);
+  }
+  if (!a.time || !b.time || !next.time || !zone || zone !== about?.timezone) return undefined;
+  try {
+    // As in the hub's local(), Swedish writes the date and time in the format at() reads.
+    const clock = new Intl.DateTimeFormat("sv-SE", { timeZone: zone, dateStyle: "short", timeStyle: "medium" });
+    const local = (ms: number) => clock.format(ms).replace(" ", "T");
+    const wall = (ms: number) => at(local(ms))?.ms;
+    // Try the offsets on either side of a possible clock change. A skipped or repeated time has no unique instant.
+    const instant = (ms: number): number | undefined => {
+      const matches = new Set<number>();
+      for (const sample of [ms - 86_400_000, ms + 86_400_000]) {
+        const shown = wall(sample);
+        if (shown === undefined) return undefined;
+        const candidate = ms - (shown - sample);
+        if (wall(candidate) === ms) matches.add(candidate);
+      }
+      return matches.size === 1 ? [...matches][0] : undefined;
+    };
+    const from = instant(a.ms);
+    const to = instant(b.ms);
+    const moved = instant(next.ms);
+    if (from === undefined || to === undefined || moved === undefined || to <= from) return undefined;
+    return local(moved + (to - from));
+  } catch {
+    return undefined;
+  }
+};
+
+/** One end of a changed event's time: "Tue 3 Feb 2026, 12:30". */
 const moment = (text: string, last: boolean): string => {
   const a = at(text);
   if (a === undefined) return text;
@@ -207,7 +244,7 @@ export const googleAsk = (p: ToolPreview): GoogleAsk | undefined => {
         ...says("Notes", "description"),
       };
     case "calendar_update_event": {
-      // Only what is given changes, and a text given empty takes the old one off.
+      // A text given empty takes the old one off.
       const change = (label: string, k: string): AskField[] => (input[k] === "" ? [{ label, values: [], note: "Removed" }] : one(label, k));
       const { start, end, guests } = input;
       const time: AskField[] =
@@ -220,12 +257,11 @@ export const googleAsk = (p: ToolPreview): GoogleAsk | undefined => {
               : one("New time zone", "timezone");
       const changes = [...change("New title", "title"), ...time, ...change("New place", "location")];
       if (changes.length === 0 && guests === undefined && input.description === undefined) return undefined;
-      // A change of one end leaves the other where it is.
+      const zoned = text("timezone") === "" ? about?.timezone : text("timezone");
       const from = typeof start === "string" ? start : about?.start;
-      const to = typeof end === "string" ? end : about?.end;
+      const to = typeof end === "string" ? end : typeof start === "string" ? movedEnd(about, start, zoned) : undefined;
       const moved = start === undefined && end === undefined ? undefined : timeOf(from, to);
       const before = about === undefined ? undefined : timeOf(about.start, about.end);
-      const zoned = text("timezone") === "" ? about?.timezone : text("timezone");
       return {
         kind: "change",
         wants: "change a calendar event",

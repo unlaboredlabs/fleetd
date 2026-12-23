@@ -259,7 +259,7 @@ const TOOLS: Record<string, Tool> = {
   calendar_update_event: {
     app: "Calendar",
     action: "send",
-    description: "Change an event on the person's calendar: only what you give changes. Google tells its guests.",
+    description: "Change an event on the person's calendar. Moving only the start keeps the duration. Google tells its guests.",
     fields: {
       event_id: { type: "string", description: "From calendar_events", required: true },
       title: { type: "string", description: "Its new title" },
@@ -561,10 +561,9 @@ const ABOUT: Record<string, { slug: string; map: (args: Args) => Args; shape: (d
       const mails = list(d.messages).filter((m) => !labels(m).includes("DRAFT")).sort((a, b) => time(b) - time(a));
       const newest = mails[0];
       if (newest === undefined) return undefined;
-      // The newest one another person wrote. With more pages, that one may not be on this one.
-      const answered = str(d.nextPageToken) === undefined ? mails.find((m) => !labels(m).includes("SENT")) : undefined;
-      const from = str(answered?.sender);
-      return { title: said(str((answered ?? newest).subject) ?? ""), ...(from === undefined ? {} : { from: said(from) }) };
+      // Composio quotes the latest delivered mail, even our own. It may be on another page.
+      const from = str(d.nextPageToken) === undefined ? str(newest.sender) : undefined;
+      return { title: said(str(newest.subject) ?? ""), ...(from === undefined ? {} : { from: said(from) }) };
     },
   },
   calendar_update_event: {
