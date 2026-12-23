@@ -24,7 +24,7 @@ import { scheduleOnRN } from "react-native-worklets";
 import { bodyOf, flatOf, moveOf, poseOf, turnBetween, zoomAbout, type BrowserFrame, type BrowserInput } from "../desktop";
 import { shallowEqual, useHubSelect, useSession, type RootParams } from "../hubContext";
 import { addressable, addressOf, ASKED_AGAIN, cardOf, clampView, controlLine, controlOf, ENDED_ASKING, ENTER, FramePacer, hostOf, KeyField, KIND_WORD, MAX_ZOOM, NAVIGATE, PageTouches, pixelsPerPoint, toFrame, type Navigation, type Size } from "../screen";
-import { space, type, useTheme } from "../theme";
+import { shape, space, type, useTheme } from "../theme";
 import { useAnnounce } from "../ui/announce";
 import { Avatar } from "../ui/Avatar";
 import { Glass, GlassGroup } from "../ui/Glass";
@@ -64,7 +64,7 @@ const ROLL_WORD: Readonly<Record<number, string>> = { 0: "portrait", 90: "landsc
 /** How far past its bounds a pinch goes before it springs back. */
 const OVERZOOM = 1.25;
 /** The page's corners at rest, inset from the screen's edges. */
-const PAGE_RADIUS = 14;
+const PAGE_RADIUS = shape.block;
 /** How long the touch hint shows once the page is yours. */
 const HINT_MS = 4000;
 
@@ -1035,33 +1035,33 @@ const styles = StyleSheet.create({
   page: { flex: 1, overflow: "hidden", borderCurve: "continuous" },
   center: { flex: 1, alignItems: "center", justifyContent: "center", gap: space.sm },
   centerText: { textAlign: "center" },
-  endedGlass: { borderRadius: 22, borderCurve: "continuous", paddingHorizontal: space.xl, paddingVertical: space.lg, alignItems: "center", gap: space.xs, maxWidth: 300 },
+  endedGlass: { borderRadius: shape.float, borderCurve: "continuous", paddingHorizontal: space.xl, paddingVertical: space.lg, alignItems: "center", gap: space.xs, maxWidth: 300 },
   bar: { position: "absolute", left: space.lg, right: space.lg, height: BAR, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: space.sm },
-  round: { width: 48, height: 48, borderRadius: 24 },
+  round: { width: 48, height: 48, borderRadius: 48 / 2 },
   phoneBar: { height: 44, left: space.md, right: space.md },
   laptopBar: { left: 64, right: 64 },
-  phoneRound: { width: 44, height: 44, borderRadius: 22 },
+  phoneRound: { width: 44, height: 44, borderRadius: 44 / 2 },
   phoneTitle: { flex: 1, alignItems: "center" },
   paneHint: { textAlign: "center", margin: space.lg },
   roundHit: { flex: 1, alignItems: "center", justifyContent: "center" },
   titleHit: { flexShrink: 1 },
   field: { flex: 1, paddingLeft: space.lg },
   fieldInput: { flex: 1, height: 48, paddingVertical: 0 },
-  pair: { width: 96, height: 48, borderRadius: 24, flexDirection: "row" },
-  title: { flexShrink: 1, flexDirection: "row", alignItems: "center", gap: space.sm, borderRadius: 24, height: 48, paddingLeft: 10, paddingRight: space.lg },
+  pair: { width: 96, height: 48, borderRadius: 48 / 2, flexDirection: "row" },
+  title: { flexShrink: 1, flexDirection: "row", alignItems: "center", gap: space.sm, borderRadius: 48 / 2, height: 48, paddingLeft: 10, paddingRight: space.lg },
   titleText: { flexShrink: 1 },
   ask: { position: "absolute", left: space.lg, right: space.lg },
-  askGlass: { flexDirection: "row", alignItems: "flex-start", gap: space.md, borderRadius: 22, borderCurve: "continuous", paddingHorizontal: space.lg, paddingVertical: space.md },
+  askGlass: { flexDirection: "row", alignItems: "flex-start", gap: space.md, borderRadius: shape.float, borderCurve: "continuous", paddingHorizontal: space.lg, paddingVertical: space.md },
   // The glyph's middle on its title's line.
   askIcon: { marginTop: (type.subhead.lineHeight - ASK_ICON) / 2 },
   askText: { flex: 1, gap: 2 },
   strong: { fontWeight: "600" },
   hint: { position: "absolute", left: 0, right: 0, alignItems: "center" },
-  hintGlass: { borderRadius: 18, paddingHorizontal: space.lg, paddingVertical: space.sm },
+  hintGlass: { borderRadius: shape.highlight, paddingHorizontal: space.lg, paddingVertical: space.sm },
   // In the column under the page, not over it: the keyboard's padding lifts it with the page above.
   toolbar: { alignItems: "center", paddingTop: space.sm },
   row: { flexDirection: "row", alignItems: "center", gap: 10 },
-  action: { height: 48, borderRadius: 24, minWidth: 180 },
+  action: { height: 48, borderRadius: 48 / 2, minWidth: 180 },
   actionHit: { flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: space.sm, paddingHorizontal: space.xl },
   pressed: { opacity: 0.6 },
   keys: { position: "absolute", width: 1, height: 1, opacity: 0, left: -10, top: -10 },

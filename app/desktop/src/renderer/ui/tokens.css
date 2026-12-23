@@ -297,19 +297,38 @@
   /* Room for the macOS traffic lights in the hiddenInset title bar; 0 elsewhere (<html data-platform>). */
   --traffic-lights-inset: 0px;
 
-  /* Corners: four steps by what a thing is, never by taste per screen, and nothing rounder than a dialog. A thing set
-     inside another is never rounder than it (inner = outer − the gap between). Pills only for what is a pill by
-     nature: a capsule, a pin, an avatar, a dot, a count. */
-  --radius-xs: 4px; /* marks inside text: a badge, a count chip, kbd, inline code, a checkbox */
-  --radius-sm: 6px; /* what you press or type in: buttons, fields, a row's hover and selected box, tabs, menu items */
-  --radius-md: 8px; /* what holds things: cards and blocks in the chat, a Settings group, menus, popovers, the composer */
-  --radius-lg: 10px; /* what floats over the app: dialogs, the Settings sheet, the palette */
-  --radius-pill: 999px;
-  /* A chat bubble, the one exception to the scale (the human's call): main's soft 19 px, so a one-line bubble is near
-     a capsule and reads as speech, a block as a thing. */
+  /* Corners: by what a thing is and so how big, never by taste per screen (ui/corners.test.ts refuses any other value).
+     A thing set inside another shares its centre: inner = outer − the gap between. The surfaces are drawn on a smoother
+     curve where the engine has one (scripts/cornerShape.ts): it eases in, so it needs 1.5 of a plain arc's radius to cut
+     the corner as deep. Elsewhere (Firefox, an older Safari) they are plain arcs of the radius written here. */
+  --smooth: 1;
+  --corner: round;
+  /* What you press or type in, always a plain arc. */
+  --radius-xs: 5px; /* marks inside text: a badge, a count chip, kbd, inline code */
+  --radius-check: var(--radius-xs);
+  --radius-sm: 8px; /* buttons, tabs, a segment */
+  --radius-item: 8px; /* a menu's row: the menu's corner less its 4px inset */
+  --radius-field: 10px; /* a text field, a select */
+  --radius-track: 10px; /* what segments sit in, 2px round them */
+  --radius-track-xs: 7px;
+  /* What holds things. */
+  --radius-md: calc(10px * var(--smooth)); /* a block inside a card or a bubble: code, a command, a preview */
+  --radius-row: calc(12px * var(--smooth)); /* a list row's hover and selected box, never a pill */
+  --radius-menu: calc(12px * var(--smooth)); /* menus, popovers */
+  --radius-composer: calc(14px * var(--smooth)); /* the message box; its keys 6px inside it */
+  --radius-composer-key: 8px;
+  --radius-card: calc(16px * var(--smooth)); /* a card in the chat, the palette */
+  --radius-group: calc(16px * var(--smooth)); /* a Settings card */
+  --radius-lg: calc(20px * var(--smooth)); /* a dialog */
+  --radius-sheet: calc(24px * var(--smooth)); /* the Settings window */
+  /* A chat bubble (the human's call): so a one-line bubble is near a capsule and reads as speech, a block as a thing.
+     Inside a run of them the corners tighten, so the run reads as one stack. */
   --radius-bubble: 19px;
-  /* Old names, kept to their new step. */
-  --radius-group: var(--radius-md);
+  --radius-bubble-run: 6px;
+  /* What is a pill by nature: a capsule, a pin, a count. A circle is 50%. */
+  --radius-pill: 999px;
+  /* Too small for a step: a progress bar, a chart's bar and its key, a mark on a word. */
+  --radius-bar: 2px;
 
   /* Floating surfaces only (menus, popovers, dialogs): one soft shadow, no glow. */
   /* What is selected (a sidebar row, a tab, a segment): a raised chip, its hairline edge and a breath of lift. */
@@ -425,4 +444,12 @@
   --settings-fill-hover: #23252a;
   --settings-chip: var(--row-on-lift);
   --settings-control-edge: var(--control-border);
+}
+
+/* An engine that draws the smoother corner (Chromium, a new WebKit). */
+@supports (corner-shape: superellipse(1.7)) {
+  :root {
+    --smooth: 1.5;
+    --corner: superellipse(1.7);
+  }
 }

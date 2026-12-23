@@ -4,6 +4,7 @@ import { defineConfig } from "electron-vite";
 import type { Plugin } from "vite";
 import { pdfjsDecoders } from "./scripts/pdfjsDecoders.ts";
 import { preloadChunks } from "./scripts/preloadChunks.ts";
+import { cornerShape } from "./scripts/cornerShape.ts";
 
 const CSP_DEV =
   "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' ws://localhost:*; object-src 'none'; base-uri 'none'; form-action 'none'";
@@ -38,6 +39,7 @@ export default defineConfig({
     },
   },
   renderer: {
+    css: { postcss: { plugins: [cornerShape()] } },
     // The chat's markdown parser, which its first rows render with: fetched and parsed beside the entry, not after the
     // first data render asks for it (the rows would mount blank and fill in only after React's suspense reveal). And the
     // two faces the first paint sets its text in (font-display: block holds it for them), which the page would otherwise

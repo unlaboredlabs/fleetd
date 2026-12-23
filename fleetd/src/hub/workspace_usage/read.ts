@@ -5,6 +5,7 @@
 // windows (`period`), the hub's queries, and `assemble`, which fleetd cloud calls with the same rows from its own
 // database so both give the same figures. Nothing here needs bun:sqlite at run time.
 import type {
+  AiConnectionPrice,
   HubRole,
   KeyFallbackData,
   Person,
@@ -18,8 +19,9 @@ import type {
   WorkspaceUsageReview,
   WorkspaceUsageReviewLane,
 } from "../../shared/contracts.ts";
-import { shortName } from "../../shared/ai_models.ts";
-import { COMPANY_DISPLAY, type CouncilCompany, familyOf } from "../reviews/second.ts";
+import { companyOf, shortName } from "../../shared/ai_models.ts";
+import { isConnectionModel } from "../../shared/connections.ts";
+import { COMPANY_DISPLAY, familyOf } from "../reviews/second.ts";
 import { isoMs } from "../store/time.ts";
 import { addDays, dateText, dayStart, localDate, type LocalDate } from "../metrics/zone.ts";
 const DAY_MS = 86_400_000;
@@ -38,7 +40,12 @@ export type Inputs = {
   people: Person[];
   /** Each bot's name by "<machine>/<project>". */
   bots: Map<string, string>;
+  /** What an added endpoint's model is called and costs; undefined for a built-in provider's. */
+  endpointModel?: EndpointModelOf;
 };
+
+export type EndpointModel = { company: string; companyName: string; modelName: string; price?: AiConnectionPrice };
+export type EndpointModelOf = (model: string) => EndpointModel | undefined;
 
 /**
  * The span kinds that are an agent working, from the Time view's roll-ups: thinking and output (model), tools, and
@@ -476,7 +483,7 @@ export async function readWithFacts(
 }
 
 /** The page's answer from the rows: the same figures wherever the rows came from. */
-export function assemble(rows: Rows, i: Inputs, frame: Frame, review = reviewUsage(rows.reviewSpans ?? [])): WorkspaceUsageOutput {
+export function assemble(rows: Rows, i: Inputs, frame: Frame, review = reviewUsage(rows.reviewSpans ?? [], i.endpointModel)): WorkspaceUsageOutput {
   const { facts, perDay, merges, fleetMs, botMs, personMs, now } = rows;
   const { since, until, dates, bounds, periodDays } = frame;
   const people = new Tally();
@@ -629,18 +636,32 @@ export function estimateReviewCostUsd(
   return { costUsd: roundUsd(cost), totalInputTokens };
 }
 
+/** A run on an added endpoint's model at the price it publishes (fleetd cloud reads it too); its `inputTokens` leave out cached ones, as Claude's. */
+export function endpointCostUsd(price: AiConnectionPrice | undefined, t: Parameters<typeof estimateReviewCostUsd>[1]): { costUsd: number; totalInputTokens: number } {
+  const totalInputTokens = t.inputTokens + t.cacheReadTokens + t.cacheWriteTokens;
+  if (price === undefined) return { costUsd: 0, totalInputTokens };
+  const cached = t.cacheReadTokens * (price.cacheRead ?? price.input) + t.cacheWriteTokens * (price.cacheWrite ?? price.input);
+  return { costUsd: roundUsd((t.inputTokens * price.input + cached + t.outputTokens * price.output) / 1_000_000), totalInputTokens };
+}
+
+/** How a review lane names a model whose endpoint is gone. */
+export const unknownEndpointModel = (model: string): EndpointModel => ({ company: companyOf(model), companyName: "A removed endpoint", modelName: shortName(model) });
+
 /** Aggregates review run spans per `(company, model)` lane for Settings › Workspace › Usage › Review. */
-export function reviewUsage(rows: readonly ReviewSpanRow[]): WorkspaceUsageReview | undefined {
+export function reviewUsage(rows: readonly ReviewSpanRow[], endpointModel?: EndpointModelOf): WorkspaceUsageReview | undefined {
   if (rows.length === 0) return undefined;
   type Acc = {
-    company: CouncilCompany;
+    company: string;
+    companyName: string;
     model: string;
+    modelName: string;
     runs: number;
     agentMs: number;
     inputTokens: number;
     outputTokens: number;
     costUsd: number;
     estimated: boolean;
+    noPrice: boolean;
   };
   const byLane = new Map<string, Acc>();
   for (const r of rows) {
@@ -657,11 +678,13 @@ export function reviewUsage(rows: readonly ReviewSpanRow[]): WorkspaceUsageRevie
       (r.model && r.model.trim() ? r.model.trim() : undefined) ??
       (r.profile && /^(claude-|gemini-|gpt-|grok-|xai\/|antigravity\/|openai\/)/i.test(r.profile) ? r.profile : undefined) ??
       "claude-opus-5-5";
-    const company = familyOf(model);
+    const added = isConnectionModel(model) ? (endpointModel?.(model) ?? unknownEndpointModel(model)) : undefined;
+    const family = familyOf(model);
+    const { company, companyName, modelName } = added ?? { company: family, companyName: COMPANY_DISPLAY[family], modelName: shortName(model) };
     const key = `${company}\u0000${model}`;
     let acc = byLane.get(key);
     if (!acc) {
-      acc = { company, model, runs: 0, agentMs: 0, inputTokens: 0, outputTokens: 0, costUsd: 0, estimated: false };
+      acc = { company, companyName, model, modelName, runs: 0, agentMs: 0, inputTokens: 0, outputTokens: 0, costUsd: 0, estimated: false, noPrice: false };
       byLane.set(key, acc);
     }
     const tokens = {
@@ -670,13 +693,17 @@ export function reviewUsage(rows: readonly ReviewSpanRow[]): WorkspaceUsageRevie
       cacheWriteTokens: num(extra.cacheWriteTokens),
       outputTokens: num(extra.runOutputTokens ?? extra.outputTokens),
     };
-    const est = estimateReviewCostUsd(model, tokens);
+    const est = added ? endpointCostUsd(added.price, tokens) : estimateReviewCostUsd(model, tokens);
     const reported = typeof extra.costUsd === "number" && Number.isFinite(extra.costUsd) && extra.costUsd >= 0 ? extra.costUsd : undefined;
+    // An endpoint that publishes no price has no cost to show: a 0 its runner reported is none either.
+    const unpriced = added !== undefined && added.price === undefined && !reported;
     acc.runs += 1;
     acc.agentMs += Math.max(0, Math.round(r.ms));
     acc.inputTokens += Math.round(est.totalInputTokens);
     acc.outputTokens += Math.round(tokens.outputTokens);
-    if (reported !== undefined) {
+    if (unpriced) {
+      acc.noPrice = true;
+    } else if (reported !== undefined) {
       acc.costUsd += reported;
     } else {
       acc.costUsd += est.costUsd;
@@ -687,12 +714,13 @@ export function reviewUsage(rows: readonly ReviewSpanRow[]): WorkspaceUsageRevie
     .map((a) => ({
       agentMs: a.agentMs,
       company: a.company,
-      companyName: COMPANY_DISPLAY[a.company],
+      companyName: a.companyName,
       costUsd: roundUsd(a.costUsd),
       ...(a.estimated ? { estimated: true } : {}),
       inputTokens: a.inputTokens,
       model: a.model,
-      modelName: shortName(a.model),
+      modelName: a.modelName,
+      ...(a.noPrice ? { noPrice: true as const } : {}),
       outputTokens: a.outputTokens,
       runs: a.runs,
     }))

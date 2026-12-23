@@ -4,6 +4,7 @@ import { Platform, StyleSheet, View } from "react-native";
 import Animated, { useAnimatedStyle, useDerivedValue, useSharedValue, withSpring, type SharedValue } from "react-native-reanimated";
 import { flatOf, type Body, type Pose } from "../desktop";
 import { androidPlane, plane, projection, type Projection } from "./deviceProjection";
+import { shape } from "../theme";
 
 const ANDROID = Platform.OS === "android";
 const SHADOW_MARGIN = 24;
@@ -164,6 +165,6 @@ const styles = StyleSheet.create({
   shadow: { boxShadow: "0 6px 14px #151b2529, 0 1px 3px #11162233" },
   clip: { overflow: "hidden" },
   glass: { position: "absolute", backgroundColor: "#090a0d", borderCurve: "continuous" },
-  camera: { position: "absolute", borderRadius: 999, backgroundColor: "#020304" },
-  key: { position: "absolute", backgroundColor: "#959aa1", borderRadius: 999, borderWidth: StyleSheet.hairlineWidth, borderColor: "#4e545d" },
+  camera: { position: "absolute", borderRadius: shape.pill, backgroundColor: "#020304" },
+  key: { position: "absolute", backgroundColor: "#959aa1", borderRadius: shape.pill, borderWidth: StyleSheet.hairlineWidth, borderColor: "#4e545d" },
 });

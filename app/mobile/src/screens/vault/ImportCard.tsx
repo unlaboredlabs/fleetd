@@ -7,7 +7,7 @@
 import { useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { useSession } from "../../hubContext";
-import { space, type, useTheme } from "../../theme";
+import { shape, space, type, useTheme } from "../../theme";
 import { Button } from "../../ui/Button";
 import { Card } from "../../ui/Card";
 import { haptics } from "../../ui/haptics";
@@ -122,7 +122,7 @@ export function ImportCard({ card }: { card: VaultImportCard }) {
 const styles = StyleSheet.create({
   head: { flexDirection: "row", alignItems: "center", gap: space.md },
   grow: { flex: 1, gap: 1 },
-  items: { borderRadius: 14, borderCurve: "continuous", overflow: "hidden" },
+  items: { borderRadius: shape.group, borderCurve: "continuous", overflow: "hidden" },
   item: { flexDirection: "row", alignItems: "center", gap: space.md, paddingHorizontal: space.md, paddingVertical: 9 },
   actions: { flexDirection: "row", gap: space.md, marginTop: space.xs },
   outcome: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 5, marginVertical: space.sm, paddingHorizontal: space.xl },

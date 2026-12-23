@@ -182,14 +182,16 @@ export function usage(runs: AutomationRun[], sinceMs: number): AutomationUsage {
   let costUsd = 0;
   let n = 0;
   let spoke = 0;
+  let noPrice = false;
   for (const r of runs) {
     const at = parseMs(r.at);
     if (at === undefined || at < sinceMs || r.state === "skipped") continue;
     n += 1;
     if (r.said !== undefined) spoke += 1;
     costUsd += r.costUsd ?? 0;
+    noPrice ||= r.noPrice === true;
   }
-  return { runs: n, spoke, costUsd: Math.round(costUsd * 10_000) / 10_000 };
+  return { runs: n, spoke, costUsd: Math.round(costUsd * 10_000) / 10_000, ...(noPrice ? { noPrice: true as const } : {}) };
 }
 
 export const lastDay = (runs: AutomationRun[], now: number) => usage(runs, now - DAY_MS);
@@ -201,7 +203,7 @@ export function dollars(usd: number): string {
   return usd >= 0.1 ? `$${usd.toFixed(2)}` : `$${usd.toFixed(4)}`;
 }
 
-/** The line a watcher's first day ends with, once. */
+/** The line a watcher's first day ends with, once; without a cost when a look's endpoint publishes no price. */
 export function firstDayLine(name: string, u: AutomationUsage): string {
-  return `${name} watcher, first day: ${u.runs} look${u.runs === 1 ? "" : "s"}, spoke up ${u.spoke} time${u.spoke === 1 ? "" : "s"}, cost ${dollars(u.costUsd)}.`;
+  return `${name} watcher, first day: ${u.runs} look${u.runs === 1 ? "" : "s"}, spoke up ${u.spoke} time${u.spoke === 1 ? "" : "s"}${u.noPrice ? "" : `, cost ${dollars(u.costUsd)}`}.`;
 }

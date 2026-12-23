@@ -152,6 +152,10 @@ export const CAP_OPENAI_KEY_TEST = "openai_key_test";
 export const CAP_XAI_KEY = "xai_key";
 export const CAP_GROK_SIGNIN = "grok_signin";
 export const CAP_XAI_KEY_TEST = "xai_key_test";
+/** `connection_key`, `connection_key_reseal`, `connection_probe`: the node keeps added endpoints' keys and tests them. */
+export const CAP_CONNECTIONS = "connections";
+/** The node runs a launch with `connection` on OpenCode. */
+export const CAP_OPENCODE = "opencode";
 /** OpenAI sessions run on the pinned Codex app-server. */
 export const CAP_CODEX = "codex";
 export const CAP_USAGE_TAGS = "usage_tags";
@@ -290,6 +294,12 @@ export const UPLOAD_BUSY_SECS = 30 * 60;
 /** Space on the volume holding a node's worktrees and build cache. */
 type DiskSpace = { freeBytes: number; totalBytes: number; minFreeBytes: number; volume?: "worktrees" | "home" };
 export type NodeDisk = DiskSpace & { other?: DiskSpace };
+
+/** What the hub leaves a new agent on disk, above the machine's floor. */
+export const DISK_PER_AGENT = 5_000_000_000;
+/** The free space a machine that ran under its floor takes new agents at again: 10% clear of it, so a reading at the
+ * edge doesn't flap. */
+export const resumeBytes = (disk: Pick<DiskSpace, "minFreeBytes">): number => disk.minFreeBytes + Math.ceil(disk.minFreeBytes * 0.1);
 
 /**
  * The machine's IPv4, as its node reads its network interfaces: only those of its own hardware count, not loopback,

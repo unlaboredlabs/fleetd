@@ -1,7 +1,9 @@
 // An event on its way into the log, before the log numbers it (events.ts appends it), and how the log trims it.
-import type { HubEvent } from "../../shared/contracts.ts";
+import type { HubEvent, KnownHubEventType } from "../../shared/contracts.ts";
 
 export type NewEvent = Omit<HubEvent, "seq">;
+/** The hub writes only published names. Stored rows and the shared trimmer accept newer ones too. */
+export type KnownEvent = Omit<NewEvent, "type"> & { type: KnownHubEventType };
 
 export const MAX_DATA_BYTES = 2048;
 export const MAX_SUMMARY = 200;

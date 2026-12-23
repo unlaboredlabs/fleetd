@@ -49,7 +49,7 @@ const accountVar = (account: ClaudeAccount) => (account.kind === "hub" ? API_KEY
 
 const read = (home: string, account: ClaudeAccount): AccountFile | undefined => readSecret(path(home, account), shown(account));
 
-function readSecret(file: string, what: string): AccountFile | undefined {
+export function readSecret(file: string, what: string): AccountFile | undefined {
   let bytes: Buffer | undefined;
   try {
     bytes = readIfThere(() => readFileSync(file));

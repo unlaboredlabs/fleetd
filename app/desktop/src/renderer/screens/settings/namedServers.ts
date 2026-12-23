@@ -13,6 +13,10 @@ export interface Named {
   readonly url: string;
   /** The server's name when it is free: agents see its tools as mcp__<name>__<tool>. */
   readonly name: string;
+  /** What a bot does with it, in a few words. */
+  readonly what: string;
+  /** What it is for, the title of its group once there are many. */
+  readonly kind: string;
   /** "Agents get it too": its writers and reviewers as well as its lead. */
   readonly agents: boolean;
   readonly mark: { readonly viewBox: string; readonly paths: readonly { readonly d: string; readonly fill: string }[] };
@@ -24,6 +28,8 @@ export const NAMED: ReadonlyArray<Named> = [
     label: "Paper",
     url: "https://mcp.paper.design",
     name: "paper",
+    what: "Work on your designs",
+    kind: "Design",
     agents: true,
     mark: { viewBox: "0 0 21 21", paths: [{ d: "M3 0H21V13H13V3H3ZM0 3H3V13H13V21H0Z", fill: "#81ACEC" }] },
   },
@@ -33,6 +39,8 @@ export const NAMED: ReadonlyArray<Named> = [
     label: "Notion",
     url: "https://mcp.notion.com/mcp",
     name: "notion",
+    what: "Read and write your pages",
+    kind: "Documents",
     agents: true,
     mark: NOTION_MARK,
   },

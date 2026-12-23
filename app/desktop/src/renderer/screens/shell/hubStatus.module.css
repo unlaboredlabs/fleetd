@@ -18,7 +18,7 @@
   min-height: 30px;
   padding: 0 var(--space-2);
   border: none;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-sm);
   background: none;
   color: var(--text);
   font: inherit;
@@ -85,5 +85,5 @@ button.row:hover {
   width: 6px;
   height: 6px;
   border: 1.5px solid var(--faint);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
 }

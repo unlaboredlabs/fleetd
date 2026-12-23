@@ -27,7 +27,7 @@
   gap: 4px;
   height: calc(var(--top-bar-height) - 2 * var(--glass-inset));
   padding: 0 4px 0 10px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--glass);
   backdrop-filter: var(--glass-blur);
   box-shadow:
@@ -71,7 +71,7 @@
   gap: 2px;
   height: 22px;
   padding: 0 2px 0 8px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--selected);
   font-size: var(--text-xs);
   font-weight: 500;
@@ -92,7 +92,7 @@
   height: 18px;
   padding: 0;
   border: none;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: none;
   color: var(--faint);
   cursor: pointer;
@@ -126,7 +126,7 @@
 .steps button {
   width: 24px;
   height: 24px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
 }
 .steps svg {
   width: 14px;
@@ -138,7 +138,7 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 4px;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-menu);
   /* Denser than the capsule's glass: lines of text read over lines of text. */
   background: color-mix(in srgb, var(--raised) 94%, transparent);
   backdrop-filter: var(--glass-blur);
@@ -153,7 +153,7 @@
   flex-direction: column;
   gap: 1px;
   padding: 6px 10px;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-item);
   cursor: default;
 }
 .selected {
@@ -194,7 +194,7 @@
 }
 .line mark {
   padding: 0 1px;
-  border-radius: 3px;
+  border-radius: var(--radius-xs);
   background: color-mix(in srgb, var(--text) 10%, transparent);
   color: var(--text);
   font-weight: 600;

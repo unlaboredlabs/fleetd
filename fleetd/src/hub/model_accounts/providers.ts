@@ -2,6 +2,7 @@
 // OpenAI's for Codex), each run by the same rules as Claude (index.ts): what they are called, the workspace's key for
 // them, and which models they run. A provider is one entry here, its node's sign-in (node/actions/model_signin.ts) and
 // its row in the app's Settings.
+import { isConnectionModel } from "../../shared/connections.ts";
 import type { ClaudeHubApi, ModelProvider } from "../../shared/contracts.ts";
 import { agyModel } from "../../node/runner/antigravity_spec.ts";
 import { grokModel } from "../../node/runner/grok_spec.ts";
@@ -72,3 +73,6 @@ export const providerFor = (name: unknown): Provider | undefined => PROVIDERS.fi
 /** The provider beside Claude that runs `model`; undefined for Claude's models. */
 export const providerOf = (model: string | undefined): Provider | undefined =>
   model === undefined ? undefined : PROVIDERS.find((p) => p.runs(model));
+
+/** Whether `model` runs on something else than Claude: another provider's sign-in or key, or an added endpoint's key. */
+export const offClaude = (model: string | undefined): boolean => model !== undefined && (isConnectionModel(model) || providerOf(model) !== undefined);

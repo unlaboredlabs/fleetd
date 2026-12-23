@@ -20,6 +20,7 @@ import { BATCH_MS, type NewEvent, type WaitInput, type WaitResult } from "../sto
 import { isoMs, parseMs } from "../store/time.ts";
 import { limitOfEvent, type UsageParked } from "./classify.ts";
 import {
+  type EndpointNames,
   type MachineUsage,
   type Owner,
   type ParkedThread,
@@ -74,6 +75,8 @@ export type UsageDeps = {
   accountOf(thread: ThreadKey): string | undefined;
   /** Optional bulk loader used during initial event-log replay to avoid per-event SQL lookups. */
   allAccounts?: () => Map<string, string>;
+  /** An added endpoint's name by its usage key, for what a pause on it says. */
+  endpointName?: EndpointNames;
   clock: Clock;
   /** Resolves after `ms` (the hub's: a timer that stops with the hub; tests move a manual clock). */
   sleep(ms: number): Promise<void>;
@@ -102,12 +105,14 @@ export const usageContinueId = (thread: ThreadKey, since: string) =>
   `fleetd-usage:${thread.machineId}/${thread.threadId}:${parseMs(since) ?? 0}`;
 
 export class Usage {
-  private readonly state = new UsageState();
+  private readonly state: UsageState;
   /** The follower's cursor; the op lock serialises the follower, `drain`, resets and `resume`. */
   private cursor = 0;
   private chain: Promise<unknown> = Promise.resolve();
 
-  constructor(private readonly deps: UsageDeps) {}
+  constructor(private readonly deps: UsageDeps) {
+    this.state = new UsageState(deps.endpointName);
+  }
 
   /** Runs `fn` under the op lock, after every op queued before it. */
   private op<T>(fn: () => Promise<T>): Promise<T> {
@@ -257,13 +262,13 @@ export class Usage {
       this.state.take(p.thread);
       const sent = await this.sendContinue(p);
       if (!sent) continue;
-      const event = resumedEvent(login, isoMs(this.nowMs()), [sent], false, "check");
+      const event = resumedEvent(login, isoMs(this.nowMs()), [sent], false, "check", this.deps.endpointName);
       if (event) this.emit(event);
       const next = this.state.machines.get(login)?.breaker?.checkAt;
       if (next !== undefined) this.schedule(next);
       return;
     }
-    const event = resumedEvent(login, isoMs(this.nowMs()), [], true, "unchecked");
+    const event = resumedEvent(login, isoMs(this.nowMs()), [], true, "unchecked", this.deps.endpointName);
     if (event) this.emit(event);
   }
 
@@ -290,7 +295,7 @@ export class Usage {
       if (moving && (r || !this.deps.stillParked(p))) this.state.take(p.thread);
       if (r) sent.push(r);
     }
-    for (const event of resumedEvents(login, isoMs(this.nowMs()), sent, breakerCleared, by)) this.emit(event);
+    for (const event of resumedEvents(login, isoMs(this.nowMs()), sent, breakerCleared, by, this.deps.endpointName)) this.emit(event);
     return sent.length;
   }
 
@@ -351,7 +356,7 @@ export class Usage {
         if (splitLogin(login)[1] !== account) continue;
         const parked = this.state.parkedOn(login);
         if (!state.breaker && !state.exhausted.size && !state.recent.length && !parked.length) continue;
-        this.emit(resumedEvent(login, isoMs(this.nowMs()), [], true, "signin")!);
+        this.emit(resumedEvent(login, isoMs(this.nowMs()), [], true, "signin", this.deps.endpointName)!);
         await this.resumeThreads(login, parked, false, "signin");
       }
     });

@@ -10,7 +10,7 @@
   margin: 0;
   padding: var(--space-1);
   list-style: none;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-menu);
   background: var(--raised);
   box-shadow: var(--float-shadow);
   max-height: 248px;
@@ -54,7 +54,7 @@
   min-width: 0;
   min-height: 30px;
   padding: 3px var(--space-2);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-item);
   cursor: pointer;
 }
 .option:hover {

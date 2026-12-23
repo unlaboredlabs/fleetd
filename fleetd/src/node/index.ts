@@ -32,7 +32,7 @@ import { macTailscale } from "./agents_mac/tailscale.ts";
 import { TAILSCALE_APP } from "./mac_tool/host.ts";
 import { BOX_CLAUDE, boxWork, hasBox, HOSTED_NO_MAC, hostedBackend } from "./place/hosted.ts";
 import { runNode, type LinkContext } from "./link/index.ts";
-import { read as readLoad } from "./load/index.ts";
+import { diskLow, noRoom, read as readLoad } from "./load/index.ts";
 import { runPower, Wakes } from "./power/index.ts";
 import { keepIn } from "./runner/kept.ts";
 import { pinSelf } from "./self_exe.ts";
@@ -90,7 +90,7 @@ export const CAPABILITIES = [
   CAP.REPOS, CAP.DETACHED, CAP.PROJECT_SETTINGS, CAP.WORKTREE_SETUP, CAP.COMPUTER_IMAGE, CAP.CLAUDE_INSTALL, CAP.CLAUDE_LOGIN, CAP.ANTIGRAVITY_LOGIN, CAP.SELF_UPDATE, CAP.UPDATE_FETCH, CAP.PROJECT_ENV_COPY, CAP.ORDER_ENV, CAP.ALLOWED_ONLY, CAP.UPDATE_HOLD, CAP.UPDATE_BUILD,
   CAP.SESSION_SEAL, CAP.EXACT_REVIEW, CAP.EXACT_MODEL, CAP.PROFILE_NAMES, CAP.SYSTEM_PROMPT, CAP.ASSISTANT, CAP.FOLDER_MAKE, CAP.ISOLATED,
   CAP.PROJECT_ERASE, CAP.ONE_LEAD_MODE, CAP.LINK_DEFLATE, CAP.GATED_RESUME, CAP.GATED_TASK_RUN, CAP.HAS_FILE,
-  CAP.LANDED_LOG, CAP.COMMIT_DIFF, CAP.MCP_SERVERS, CAP.SKILLS, CAP.CLAUDE_ACCOUNTS, CAP.CLAUDE_RESEAL, CAP.CLAUDE_KEY_TRIAL, CAP.CLAUDE_TOKEN_TRIAL, CAP.SECRET_RESEAL, CAP.BOT_SECRETS_RESEAL, CAP.GEMINI_KEY, CAP.GEMINI_KEY_TEST, CAP.MODEL_ACCOUNTS, CAP.MODEL_SIGNIN_RENEW, CAP.OPENAI_KEY, CAP.OPENAI_KEY_TEST, CAP.XAI_KEY, CAP.XAI_KEY_TEST, CAP.GROK_SIGNIN, CAP.CODEX, CAP.ONEPASSWORD,
+  CAP.LANDED_LOG, CAP.COMMIT_DIFF, CAP.MCP_SERVERS, CAP.SKILLS, CAP.CLAUDE_ACCOUNTS, CAP.CLAUDE_RESEAL, CAP.CLAUDE_KEY_TRIAL, CAP.CLAUDE_TOKEN_TRIAL, CAP.SECRET_RESEAL, CAP.BOT_SECRETS_RESEAL, CAP.GEMINI_KEY, CAP.GEMINI_KEY_TEST, CAP.MODEL_ACCOUNTS, CAP.MODEL_SIGNIN_RENEW, CAP.OPENAI_KEY, CAP.OPENAI_KEY_TEST, CAP.XAI_KEY, CAP.XAI_KEY_TEST, CAP.CONNECTIONS, CAP.GROK_SIGNIN, CAP.CODEX, CAP.ONEPASSWORD,
   CAP.ONEPASSWORD_CARDS, CAP.CLAUDE_MODELS, CAP.PROVIDER_MODELS, CAP.MODEL_TEST, CAP.MODEL_TEST_SIGNIN, CAP.BUILD_BUN, CAP.VAULT, CAP.LAUNCH_AHEAD, CAP.CONFIRM_START, CAP.REJOIN, CAP.MCP_TAILNET,
   CAP.SESSION_COPY, CAP.SESSION_RESTORE, CAP.FOLDER_COPY, CAP.FOLDER_RESTORE, CAP.KEY_FALLBACK, CAP.CLAUDE_SIGNIN, CAP.TURN_ACCOUNT, CAP.MODEL_TURN_ACCOUNT, CAP.ACCOUNT_SLOTS,
   CAP.BACKGROUND_UNTIL, CAP.GIT_IDENTITY, CAP.EXACT_LEAD, CAP.LEAD_GROUP, CAP.USAGE_TAGS, CAP.GIT_HOSTS,
@@ -795,6 +795,7 @@ export async function startNode(
       const parts = { load: readLoad(sessions.loginLimits() as never, home), steps: [] as unknown[], busy: { threads: sessions.running(), screens: 0, uploads: uploads(home), hosted: 0 } };
       await hb.fill(parts);
       const storage = sessions.storageOwners();
+      if (noRoom(parts.load?.disk)) void sessions.freeWaiting((cwd) => diskLow(cwd, home)).catch(console.warn);
       return { ...(storage.length ? { storage } : {}), ...(parts.load ? { load: parts.load } : {}), ...(parts.steps.length ? { steps: parts.steps } : {}), busy: parts.busy };
     },
     attach: (ctx) => {

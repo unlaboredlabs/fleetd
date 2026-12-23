@@ -11,6 +11,7 @@
 //
 // The schedule, Run now, pause and the run history are the automation's (hub/automations); this area starts and ends
 // the runs' sessions. A session still going after RUN_LIMIT_MS is stopped and its run failed.
+import { isConnectionModel } from "../../shared/connections.ts";
 import { githubRepoOfKey } from "../../shared/git_host.ts";
 import type { Automation, AutomationRun, HubEvent, KnownWatchKind, ProjectRef, ThreadRef, WatchKind } from "../../shared/contracts.ts";
 import { keptTo } from "../../shared/sessions.ts";
@@ -70,8 +71,9 @@ export type WatcherPorts = {
   stop(thread: ThreadRef): Promise<void>;
   /** The session's last assistant message, whole. */
   text(thread: ThreadRef): Promise<string | undefined>;
-  /** What the session's runs cost, in US dollars; undefined when its runner said nothing. */
-  cost(thread: ThreadRef): Promise<number | undefined>;
+  /** What the session's runs cost, in US dollars; undefined when its runner said nothing, "none" when it ran on an
+   * added endpoint that publishes no price. */
+  cost(thread: ThreadRef): Promise<number | "none" | undefined>;
   /** The host `repo` is on. */
   host(repo: string): Pick<HostApi, "baseState" | "hasDeployments" | "deployments">;
 };
@@ -85,12 +87,15 @@ function hubPorts(hub: Hub): WatcherPorts {
     cost: async (thread) => {
       const runs = await executors(hub).views.runs(thread);
       const costs = runs.map((r) => r.usage?.costUsd).filter((c): c is number => typeof c === "number");
-      return costs.length === 0 ? undefined : costs.reduce((a, b) => a + b, 0);
+      if (costs.length === 0) return isConnectionModel(store(hub).threadGet(thread)?.thread.model) ? "none" : undefined;
+      return costs.reduce((a, b) => a + b, 0);
     },
     host: (repo) => hostApi(hosts, repo),
   };
 }
 
+/** What a look cost, or that its endpoint publishes no price. */
+type Cost = { costUsd?: number; noPrice?: true };
 type RunRow = { data: string; thread_id: string | null; started_ms: number | null; seen: string | null; automation: string };
 
 const str = (v: unknown) => (typeof v === "string" ? v : undefined);
@@ -198,15 +203,26 @@ export class Watchers {
     return out;
   }
 
-  private end(run: AutomationRun, state: "done" | "failed", extra: { why?: string; said?: string; messageId?: string; costUsd?: number }): AutomationRun {
+  private end(run: AutomationRun, state: "done" | "failed", extra: { why?: string; said?: string; messageId?: string } & Cost): AutomationRun {
     const out: AutomationRun = { ...run, state, endedAt: isoMs(this.now()) };
     if (extra.why !== undefined) out.why = why(extra.why);
     if (extra.said !== undefined) out.said = extra.said;
     if (extra.messageId !== undefined) out.messageId = extra.messageId;
     if (extra.costUsd !== undefined) out.costUsd = Math.round(extra.costUsd * 10_000) / 10_000;
+    if (extra.noPrice) out.noPrice = true;
     const saved = this.save(out);
     this.ended(saved);
     return saved;
+  }
+
+  /** What `thread`'s look cost, as its run keeps it. */
+  private async costOf(thread: ThreadRef): Promise<Cost> {
+    try {
+      const cost = await this.port.cost(thread);
+      return cost === undefined ? {} : cost === "none" ? { noPrice: true } : { costUsd: cost };
+    } catch {
+      return {};
+    }
   }
 
   /** A look's end as automations' own `automation.run` event, so the apps read the watcher and its runs again. */
@@ -344,11 +360,7 @@ export class Watchers {
     const found = this.runIn(thread);
     if (!found) return undefined;
     const { run, a } = found;
-    let costUsd: number | undefined;
-    try {
-      costUsd = await this.port.cost(thread);
-    } catch {}
-    const cost = costUsd === undefined ? {} : { costUsd };
+    const cost = await this.costOf(thread);
     if (!completed) return this.end(run, "failed", { why: "Its look failed or was stopped before it answered.", ...cost });
     let text: string | undefined;
     try {
@@ -371,7 +383,7 @@ export class Watchers {
    * A check-in session's answer: OK posts nothing; an offer goes in the chat as the lead's message with its buttons,
    * which start nothing until the person taps one. An answer that isn't either fails the run and posts nothing.
    */
-  private offer(a: Automation, run: AutomationRun, text: string | undefined, cost: { costUsd?: number }): AutomationRun {
+  private offer(a: Automation, run: AutomationRun, text: string | undefined, cost: Cost): AutomationRun {
     const got = offerOf(text);
     if (got === undefined) return this.end(run, "done", { why: "Nothing worth offering today.", ...cost });
     if (typeof got === "string") return this.end(run, "failed", { why: got, ...cost });
@@ -427,11 +439,7 @@ export class Watchers {
       try {
         await this.port.stop(thread);
       } catch {}
-      let costUsd: number | undefined;
-      try {
-        costUsd = await this.port.cost(thread);
-      } catch {}
-      this.end(run, "failed", { why: `It ran past ${RUN_LIMIT_MS / 60_000} minutes and was stopped.`, ...(costUsd === undefined ? {} : { costUsd }) });
+      this.end(run, "failed", { why: `It ran past ${RUN_LIMIT_MS / 60_000} minutes and was stopped.`, ...(await this.costOf(thread)) });
     }
   }
 

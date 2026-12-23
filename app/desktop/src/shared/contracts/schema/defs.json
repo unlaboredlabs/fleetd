@@ -2849,6 +2849,16 @@
           "type": "string"
         },
         {
+          "const": "task.running",
+          "description": "The task's run started on its machine.",
+          "type": "string"
+        },
+        {
+          "const": "task.kept",
+          "description": "The task's files, commits or full result became available after it ended.",
+          "type": "string"
+        },
+        {
           "const": "agents.cap",
           "description": "A project's max agents or the fleet cap changed; `data` is `tasks::AgentsCapData`, `summary` the chat's line.",
           "type": "string"
@@ -2864,8 +2874,23 @@
           "type": "string"
         },
         {
+          "const": "review.choice",
+          "description": "A person or lead chose how to proceed after a review reached its limit.",
+          "type": "string"
+        },
+        {
+          "const": "review.cause_sent",
+          "description": "The reviewer's findings were sent to the writer in a review trial.",
+          "type": "string"
+        },
+        {
           "const": "change.queued",
           "description": "`data.changeId`, `data.repo`, `data.prNumber`.",
+          "type": "string"
+        },
+        {
+          "const": "change.held",
+          "description": "A PR's hold changed without a change of state. `data.heldFor` is absent when the hold ends.",
           "type": "string"
         },
         {
@@ -2916,6 +2941,11 @@
         {
           "const": "doctor.changed",
           "description": "M11: doctor checks changed status; `data.changes` lists `{ id, from, to }` (from absent on the first run).",
+          "type": "string"
+        },
+        {
+          "const": "pair.wrong_codes",
+          "description": "The workspace reached the hourly threshold for wrong pairing codes.",
           "type": "string"
         },
         {
@@ -3044,6 +3074,11 @@
           "type": "string"
         },
         {
+          "const": "memory.private_session",
+          "description": "Internal marker for a private memory session. The cloud omits it from app and tool responses.",
+          "type": "string"
+        },
+        {
           "const": "memory.refresh",
           "description": "A project's nightly memory refresh started, ended or was skipped: `data.projectRef`, `data.trigger`,\n`data.state`. automation_list reads its row.",
           "type": "string"
@@ -3071,6 +3106,11 @@
         {
           "const": "ai_models.changed",
           "description": "A model was switched on or off, or a model ID added or removed, in Settings › AI: `data.model`.\nai_models_get and ai_picks_get read them.",
+          "type": "string"
+        },
+        {
+          "const": "ai_connections.changed",
+          "description": "A model endpoint changed. `data.connectionId` identifies the connection.",
           "type": "string"
         },
         {

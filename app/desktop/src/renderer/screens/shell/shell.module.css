@@ -135,7 +135,7 @@
   bottom: 0;
   left: 3px;
   width: 2px;
-  border-radius: 1px;
+  border-radius: var(--radius-bar);
   background: transparent;
   transition: background-color var(--dur-fast) var(--ease-out);
 }

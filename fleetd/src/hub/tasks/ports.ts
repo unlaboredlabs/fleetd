@@ -48,7 +48,9 @@ import { doneWhenText } from "../leads/digest.ts";
 import { noteResult } from "../leads/owed.ts";
 import { decisions } from "../ledger/decisions.ts";
 import { link, NodeCommandError } from "../link/index.ts";
-import { orderRefusal as modelOrderRefusal, providerOf, taskKey as modelTaskKey } from "../model_accounts/index.ts";
+import { isConnectionModel } from "../../shared/connections.ts";
+import { launchConnection } from "../connections/index.ts";
+import { offClaude, orderRefusal as modelOrderRefusal, providerOf, taskKey as modelTaskKey } from "../model_accounts/index.ts";
 import { forTask as onepasswordForTask } from "../onepassword/index.ts";
 import { workstreamGet } from "../orders/workstreams.ts";
 import { defaultEffortOf, pinned, servedWithCustom, speedHere, speedOf, unservedReason } from "../../shared/ai_models.ts";
@@ -125,7 +127,7 @@ export type TaskHooks = {
    * The train: a finished task's PR was set after its `task.completed`, its readers of the git hosts, and where
    * an upstream PR stands, for a `wait_ci` with `merged` (absent: such a wait waits).
    */
-  train?: Hosts & { onTaskPr(taskId: TaskId): void; merges?: MergeReads };
+  train?: Hosts & { onTaskPr(taskId: TaskId): void; entering?(prUrl: string): boolean; merges?: MergeReads };
   /** The reviews area: whether a task is one of the train's reviewers, and a PR's still-open blocking findings. */
   reviews?: { isReviewer(taskId: TaskId): boolean; openBlocking(prUrl: string): string };
   /** hub/steer: a steer held for the task's next run, putting one back, and the steers a cut run never ran. */
@@ -169,6 +171,8 @@ export interface TaskPorts {
   stop(thread: ThreadRef, opts?: { superseded?: boolean }): Promise<void>;
   /** The node deletes the thread's worktree and the build output in it; fine too when it has no such session. */
   removeWorktree(thread: ThreadRef, superseded?: boolean): Promise<void>;
+  /** Stops a `removeWorktree` under way: the task goes on in that worktree. */
+  stopRemoval?(thread: ThreadRef): Promise<void>;
   /** The task ended: its agent's claude (and a VM's box) goes, unless the node sees it may still go on by itself. */
   stopIdle(thread: ThreadRef): Promise<void>;
   /** Why the disk guard or the usage brake holds new agents on the machine. */
@@ -189,6 +193,8 @@ export interface TaskPorts {
   branchPr(remote: string, branch: string, taskId: TaskId, confirmed?: (pr: string | undefined) => void): Promise<string | undefined>;
   /** The train queues a finished task's PR found after its `task.completed`. */
   prFound(taskId: TaskId): void;
+  /** Whether the train is still reading the PR, so has no Change of it yet. */
+  prEntering?(prUrl: string): boolean;
   /** What the thread waits on a human for, if anything. */
   pendingQuestion(thread: ThreadRef): Promise<string | undefined>;
   /**
@@ -343,7 +349,7 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
         // Its order's starter's Claude account: refused when they have none here. One on Antigravity runs on their
         // Google account instead, which the launch works out (executor/sessions.ts).
         const account =
-          providerOf(modelOf(hub, request.projectRef, request.profile)) !== undefined
+          offClaude(modelOf(hub, request.projectRef, request.profile))
             ? undefined
             : claudeForTask(hub.db, (machine) => nodeAccounts(hub, machine), request.projectRef, request.orderId, m);
         if (account && "message" in account) throw new PortError(false, `${account.message} ${account.fix}`);
@@ -437,6 +443,9 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
         throw portError(error);
       }
     },
+    // The node takes any interrupt of the session for it; with a run named that never was, none that runs by then ends.
+    stopRemoval: (thread) =>
+      call(async () => void (await ex().call(thread.machineId, "interrupt", { op: "interrupt", sessionId: thread.threadId, runId: "removal" }, READ_TIMEOUT_MS))),
     paused: (m) => link(hub).paused(m),
     detachedWorktrees: (m) => link(hub).can(m, CAP_DETACHED),
     actionTexts: async (thread, limit) => {
@@ -509,6 +518,7 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
       const train = hooks().train;
       if (train) queueMicrotask(() => train.onTaskPr(taskId));
     },
+    prEntering: (prUrl) => hooks().train?.entering?.(prUrl) ?? false,
     pendingQuestion: async (thread) => {
       const pending = ex().tracked(thread)?.pending;
       return pending ? pendingQuestionText(pending) : undefined;
@@ -583,10 +593,13 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
     doneWhenText: (brief) => doneWhenText(brief.doneWhen, 2000),
     claudeAccountKey: (r, order, m, profile) => {
       const model = modelOf(hub, r, profile);
-      return providerOf(model) !== undefined ? modelTaskKey(hub.db, model, order, m) : taskAccountKey(hub.db, r, order, m);
+      return offClaude(model) ? modelTaskKey(hub.db, model, order, m) : taskAccountKey(hub.db, r, order, m);
     },
     claudeRefusal: (r, order, profile, machine) => {
       const model = modelOf(hub, r, profile);
+      // An added endpoint's removed while the task waited, or its key isn't on the machine: as its launch would say.
+      const on = isConnectionModel(model) && machine !== undefined ? launchConnection(hub, model, machine) : undefined;
+      if (isConnectionModel(model)) return on && "message" in on ? [on.message, on.fix] : undefined;
       const refused = providerOf(model) !== undefined ? modelOrderRefusal(hub.db, model, order, machine) : orderRefusal(hub.db, r, order, machine);
       return refused ? [refused.message, refused.fix] : undefined;
     },

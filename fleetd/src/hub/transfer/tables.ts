@@ -11,6 +11,8 @@ import { HOSTS } from "../../shared/git_host.ts";
 export const CARRIED = [
   "agent_message_to",
   "agent_messages",
+  "ai_connection_models",
+  "ai_connections",
   "ai_models",
   "ai_picks",
   "ai_presets",

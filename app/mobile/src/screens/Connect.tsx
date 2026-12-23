@@ -18,7 +18,7 @@ import { deviceName } from "../hub/deviceName";
 import { pair, type Paired } from "../hub/pair";
 import { CLOUD_CODE, pairLinkStep, pastedPair, type Pasted } from "../hub/pairLink";
 import { DEVICE } from "../device";
-import { COLUMN, mono, space, TOUCH, type, useTheme } from "../theme";
+import { COLUMN, mono, shape, space, TOUCH, type, useTheme } from "../theme";
 import { useAnnounce } from "../ui/announce";
 import { Button } from "../ui/Button";
 import { haptics } from "../ui/haptics";
@@ -324,7 +324,7 @@ const styles = StyleSheet.create({
   fieldRow: { minHeight: TOUCH, justifyContent: "center", paddingHorizontal: space.lg },
   codeRow: { flexDirection: "row", alignItems: "center", gap: space.sm, paddingRight: space.sm + 2 },
   input: { paddingVertical: 11 },
-  failure: { flexDirection: "row", gap: space.md, marginHorizontal: space.lg, marginTop: space.lg, padding: space.md + 2, borderRadius: 16, borderCurve: "continuous" },
+  failure: { flexDirection: "row", gap: space.md, marginHorizontal: space.lg, marginTop: space.lg, padding: space.md + 2, borderRadius: shape.card, borderCurve: "continuous" },
   submit: { marginHorizontal: space.lg, marginTop: space.xl },
   scan: { flex: 1, backgroundColor: "#000000" },
   scanTop: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: space.lg },
@@ -332,15 +332,15 @@ const styles = StyleSheet.create({
   onCamera: { color: "#FFFFFF" },
   onCameraQuiet: { color: "rgba(255,255,255,0.7)" },
   scanMiddle: { flex: 1, alignItems: "center", justifyContent: "center", gap: space.lg, paddingHorizontal: space.xxl },
-  scanNote: { paddingHorizontal: space.lg, paddingVertical: space.sm, borderRadius: 18, maxWidth: 320 },
+  scanNote: { paddingHorizontal: space.lg, paddingVertical: space.sm, borderRadius: shape.highlight, maxWidth: 320 },
   scanProblem: { backgroundColor: "rgba(255,59,48,0.85)" },
   scanBottom: { alignItems: "center" },
-  manual: { flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 50, paddingHorizontal: space.xl, borderRadius: 25, overflow: "hidden" },
+  manual: { flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 50, paddingHorizontal: space.xl, borderRadius: 50 / 2, overflow: "hidden" },
   pressed: { opacity: 0.7 },
   finder: { width: 250, height: 250 },
   corner: { position: "absolute", width: CORNER, height: CORNER, borderColor: "#FFFFFF" },
-  tl: { top: 0, left: 0, borderTopWidth: LINE, borderLeftWidth: LINE, borderTopLeftRadius: 18 },
-  tr: { top: 0, right: 0, borderTopWidth: LINE, borderRightWidth: LINE, borderTopRightRadius: 18 },
-  bl: { bottom: 0, left: 0, borderBottomWidth: LINE, borderLeftWidth: LINE, borderBottomLeftRadius: 18 },
-  br: { bottom: 0, right: 0, borderBottomWidth: LINE, borderRightWidth: LINE, borderBottomRightRadius: 18 },
+  tl: { top: 0, left: 0, borderTopWidth: LINE, borderLeftWidth: LINE, borderTopLeftRadius: shape.highlight },
+  tr: { top: 0, right: 0, borderTopWidth: LINE, borderRightWidth: LINE, borderTopRightRadius: shape.highlight },
+  bl: { bottom: 0, left: 0, borderBottomWidth: LINE, borderLeftWidth: LINE, borderBottomLeftRadius: shape.highlight },
+  br: { bottom: 0, right: 0, borderBottomWidth: LINE, borderRightWidth: LINE, borderBottomRightRadius: shape.highlight },
 });

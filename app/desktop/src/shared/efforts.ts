@@ -10,6 +10,7 @@
 //   3.8 Flash low to high; none has a `max` (https://aistudio.google.com/docs/thinking). A Claude model through
 //   agy takes low to high.
 // - OpenAI, through the Codex app-server turn’s `effort` field: low to max.
+import { isConnectionModel } from "./connections";
 import type { Effort } from "./contracts/contracts";
 
 /** Every level, lowest first: what Claude Code's `--effort` takes. */
@@ -25,8 +26,10 @@ const GEMINI_XHIGH = ["gemini-4-neon", "gemini-4-hydrogen"];
 const NO_XHIGH: Effort[] = ["low", "medium", "high", "max"];
 
 /** The levels `model` (a profile's model: `claude-…`, `gemini-…`, `antigravity/…`, `gpt-…`, `openai/…`, any of them
- * behind a routing prefix) takes, lowest first; none for a model without effort. */
+ * behind a routing prefix) takes, lowest first; none for a model without effort. A model on an added endpoint takes
+ * what its list or a person said, which the hub keeps (`AiModel.efforts`) and starts it at: here, every level. */
 export function effortsOf(model: string): Effort[] {
+  if (isConnectionModel(model)) return EFFORTS;
   if (model.startsWith("grok-") || model.startsWith("xai/")) {
     const id = model.replace(/^xai\//u, "");
     if (id === "grok-4.7" || id === "grok-4.6") return UP_TO_XHIGH;

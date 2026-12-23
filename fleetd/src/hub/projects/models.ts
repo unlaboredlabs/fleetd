@@ -7,7 +7,7 @@
 // else only after one tiny call on it worked (`model_test` on a machine that can call it: on the workspace's key, else
 // for OpenAI on a person's ChatGPT sign-in).
 import type { Database } from "bun:sqlite";
-import type { AiCompany, AiModelsEntry, AiModelsGetOutput, AiPickPart } from "../../shared/contracts.ts";
+import type { AiCompany, AiModel, AiModelsEntry, AiModelsGetOutput, AiPickPart } from "../../shared/contracts.ts";
 import {
   aiModel,
   type AiCatalogModel,
@@ -26,15 +26,18 @@ import {
   validModelId,
 } from "../../shared/ai_models.ts";
 import { accountKey } from "../../shared/account_key.ts";
+import { isConnectionModel } from "../../shared/connections.ts";
 import { ToolError } from "../../shared/errors.ts";
-import { CAP_CODEX, CAP_MODEL_TEST, CAP_MODEL_TEST_SIGNIN } from "../../shared/node_link.ts";
+import { CAP_CODEX, CAP_MODEL_TEST, CAP_MODEL_TEST_SIGNIN, CAP_OPENCODE } from "../../shared/node_link.ts";
 import { readable, requireRole } from "../api/grants.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Caller, Registry } from "../api/registry.ts";
+import { ConnectionStore } from "../connections/store.ts";
 import { executors } from "../executor/index.ts";
 import { linked, nodeCan, sessionCall } from "../link/node_port.ts";
 import { ModelAccountStore, providerFor } from "../model_accounts/index.ts";
 import { events } from "../store/events.ts";
+import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
 import { AI_PAGE, connectedCompanies, refusedModels, ultrafastRuns } from "./picks.ts";
 import { administrator } from "./profiles.ts";
@@ -113,13 +116,25 @@ export function allModels(hub: Hub, served: ServedModels = cachedServed(hub)): A
   });
 }
 
+/** The added endpoints' models that are on (../connections), as the pickers and Auto may use them: none unless a machine
+ * online has a fleetd that can run one. `refused` as `ConnectionStore.on`. */
+export function addedOn(hub: Hub, refused?: ReadonlyMap<string, string>): AiModel[] {
+  const on = new ConnectionStore(hub.db.conn).on(refused);
+  if (on.length === 0) return on;
+  const runs = store(hub)
+    .machinesList()
+    .some((m) => m.agentsMac !== true && linked(hub, m.machineId) && nodeCan(hub, m.machineId, CAP_OPENCODE));
+  return runs ? on : [];
+}
+
 /** What the pickers, the lead's Models list and Auto may use now: the keys (`modelKey`) of the models that are on. */
 export type ModelsOn = { enabled: Set<string>; custom: string[]; keys: Set<string> };
 
 export function modelsOn(hub: Hub, served: ServedModels = cachedServed(hub)): ModelsOn {
   const s = switches(hub);
   const all = allModels(hub, served);
-  return { enabled: enabledOf(all, s.overrides()), custom: s.custom(), keys: new Set(all.map((m) => modelKey(m.id))) };
+  const added = addedOn(hub).map((m) => m.id);
+  return { enabled: new Set([...enabledOf(all, s.overrides()), ...added]), custom: s.custom(), keys: new Set([...all.map((m) => modelKey(m.id)), ...added]) };
 }
 
 /** The keys of the models a workspace's or a bot's pick names. */
@@ -133,7 +148,7 @@ export function pinnedKeys(db: Database): Set<string> {
 }
 
 /** Every saved pick on a model, with its bot's name (`usedBy`) and machine. */
-function pickUses(db: Database): (PickUse & { machine: string })[] {
+export function pickUses(db: Database): (PickUse & { machine: string })[] {
   return db
     .query<{ model: string; part: AiPickPart; m: string; p: string; title: string | null }, []>(
       `SELECT a.model, a.part, a.machine_id AS m, a.project_id AS p, json_extract(j.data, '$.title') AS title
@@ -311,6 +326,7 @@ export function register(tools: Registry): void {
   tools.add("ai_model_set", async (hub, caller, input) => {
     requireRole(caller, "operate");
     requireAdmin(hub, caller);
+    if (isConnectionModel(input.model)) throw new ToolError("invalid", "An added endpoint's model is switched on its endpoint.", "Use ai_connection_model_set.");
     const served = await refreshServed(hub);
     // An app from before speeds sends `fast` for a fast mode's own row: the switch is the model's.
     const key = modelKey(input.model);
