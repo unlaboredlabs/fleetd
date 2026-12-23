@@ -117,8 +117,44 @@ test.each<[string, Ask, object]>([
   expect(await probeConnection(ask, { address: "https://models.example.com/v1", key: KEY })).toMatchObject(expected);
 });
 
+/** What the retry with x-api-key gets from Messages after a 401, and what Test then says, whatever the body's shape. */
+const AFTER_401: [status: number, why: string][] = [
+  [200, "answer"],
+  [307, "redirect"],
+  [400, "answer"],
+  [401, "key"],
+  [403, "key"],
+  [404, "key"],
+  [405, "key"],
+  [429, "limit"],
+  [500, "answer"],
+  [503, "answer"],
+];
+const BODIES: [name: string, body: (status: number) => unknown][] = [
+  ["error.message", () => ({ error: { message: "Something happened" } })],
+  ["title and status", (status) => ({ title: "Something happened", status })],
+  ["nothing", () => ""],
+];
+test.each(AFTER_401.flatMap(([status, why]) => BODIES.map(([name, body]) => [status, name, why, body(status)] as const)))("a 401, then %i with %s in x-api-key: %s", async (status, _name, why, body) => {
+  // The other paths refuse both headers, aren't there, or are there only once the key is in x-api-key.
+  for (const others of [() => REFUSED, () => [404, ""] as Said, (apiKey: string | undefined) => (apiKey === undefined ? REFUSED : ([404, ""] as Said))]) {
+    const ask = twoModels((name, _bearer, apiKey) => (name !== "messages" ? others(apiKey) : apiKey === undefined ? REFUSED : [status, body]));
+    expect(await probeConnection(ask, { address: "https://models.example.com/v1", key: KEY })).toMatchObject(fails(why));
+  }
+});
+
+test("a 401, then in x-api-key an answer, an outage of signing in, or silence", async () => {
+  const after = (then: () => Said) => probeConnection(twoModels((name, _bearer, apiKey) => (name !== "messages" || apiKey === undefined ? REFUSED : then())), { address: "https://models.example.com/v1", key: KEY });
+  expect(await after(() => MESSAGE)).toMatchObject(messages);
+  expect(await after(() => say(503, "Authorization service unavailable"))).toMatchObject(fails("answer"));
+  const silent = await after(() => {
+    throw new DOMException("", "TimeoutError");
+  });
+  expect(silent).toEqual({ failure: { at: "address", why: "unreachable", text: "models.example.com didn't answer in time" } });
+});
+
 test("a 404 names a model only by its whole ID", () => {
-  expect(refusal(404, JSON.stringify({ error: { message: "Invalid URL (POST /v1/chat/completions)" } }), "chat")).toMatchObject({ why: "answer", missing: true });
+  expect(refusal(404, JSON.stringify({ error: { message: "Invalid URL (POST /v1/chat/completions)" } }), "chat")).toMatchObject({ why: "answer", tellsNothing: true });
   expect(refusal(404, JSON.stringify({ error: { message: "No endpoints found for openai/gpt-7." } }), "openai/gpt-7").why).toBe("model");
 });
 
