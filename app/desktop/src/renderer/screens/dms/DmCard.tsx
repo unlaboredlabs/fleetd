@@ -31,7 +31,7 @@ export function DmCard({ dm, self, project }: { dm: AgentMessage; self: string; 
           {peers.map((p, i) => (
             <Fragment key={p.taskId}>
               {i > 0 ? ", " : null}
-              <RefChip of={{ id: p.taskId, kind: "agent", opens: false }} title={p.title} project={project} />
+              <RefChip of={{ id: p.taskId, kind: "agent" }} title={p.title} project={project} />
             </Fragment>
           ))}
         </span>
