@@ -564,7 +564,6 @@ async function takeBatch(t: Train, repo: string, base: string, members: Candidat
     t.hostRefused(repo);
     return release(t, kept, githubWhy(error));
   }
-  t.hostTook(repo);
   // Its branch already gets the expensive jobs; the label shows it is next.
   await next.label(t, repo, pr, false);
   const inCi = advance(t, kept, "rebasing", "ci");
@@ -782,6 +781,7 @@ async function mergeAloneStage(t: Train, stage: Stage, base: string): Promise<vo
     await t.mergeAlone(change, m.pull, base);
   } catch (error) {
     if (!(error instanceof GhError)) throw error;
+    t.hostRefused(change.repo);
     t.putBack(change, githubWhy(error, change.repo));
   }
 }
@@ -840,6 +840,7 @@ async function land(t: Train, repo: string, base: string, stage: Stage): Promise
   // until it is marked ready.
   const moved: string[] = [];
   let why: string | undefined;
+  let unread = false;
   for (const m of inCi) {
     try {
       const p = await hostApi(t, repo).pull(repo, m.change.prNumber);
@@ -860,8 +861,10 @@ async function land(t: Train, repo: string, base: string, stage: Stage): Promise
     } catch (error) {
       moved.push(m.change.changeId);
       why ??= githubWhy(error);
+      unread = true;
     }
   }
+  if (unread) t.hostRefused(repo);
   if (why !== undefined) return { kind: "members", ids: moved, why };
   // Batches form only in "Test, then merge": a base moved outside the train since the batch was built on it would get
   // the batch squashed onto it, a tree no CI ran on, where the base doesn't require branches up to date. Every stage of
@@ -874,6 +877,7 @@ async function land(t: Train, repo: string, base: string, stage: Stage): Promise
       return { kind: "moved", why: `${BASE_MOVED}${base}` };
     }
   } catch (error) {
+    t.hostRefused(repo);
     return { kind: "failed", why: githubWhy(error) };
   }
   const merging = advance(t, inCi, "ci", "merging");
@@ -908,6 +912,7 @@ async function land(t: Train, repo: string, base: string, stage: Stage): Promise
   try {
     await hostApi(t, repo).postTrainStatus(repo, sha, `batch of ${merging.length}: merged onto ${base}, CI green`);
   } catch (error) {
+    t.hostRefused(repo);
     return back({ kind: "failed", why: githubWhy(error) });
   }
   const message = withTrailers(memberLines(merging), merging.map((m) => m.change), t.fixesOf(merging.map((m) => m.change)));
@@ -919,6 +924,7 @@ async function land(t: Train, repo: string, base: string, stage: Stage): Promise
     const retargeted = members.find((member) => member.base.ref !== main);
     if (retargeted) return back({ kind: "moved", why: `#${retargeted.number} now targets ${retargeted.base.ref} instead of ${main}` });
   } catch (error) {
+    t.hostRefused(repo);
     return back({ kind: "failed", why: githubWhy(error) });
   }
   const preMergeGuard = guardReviews();
@@ -931,12 +937,14 @@ async function land(t: Train, repo: string, base: string, stage: Stage): Promise
       out = await hostApi(t, repo).merge(repo, pr, sha, [heading, commitBody], undefined, { ref: base, sha: baseSha });
     } catch (error) {
       // GitHub may have merged it all the same: the next pass's reconcile finishes the members if it did.
+      t.hostRefused(repo);
       return back({ kind: "unknown", why: githubWhy(error) });
     }
     if (out.kind === "refused") {
       console.info(`train: batch #${pr} refused (HTTP ${out.status}): ${out.message}; each member goes alone`);
       return back({ kind: "refused", why: `GitHub refused batch #${pr} (HTTP ${out.status}): ${out.message}; each of its PRs goes alone` });
     }
+    t.hostTook(repo);
     // A person's merge to the base after the check above lands the batch on it all the same: a tree no CI ran on.
     const untested = await landedUntested(t, repo, out.sha, baseSha, sha);
     watchMerge(t, repo, base, out.sha, prUrl(repo, pr), untested);

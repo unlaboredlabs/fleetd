@@ -78,6 +78,8 @@ export async function laneNext(t: Train, repo: string): Promise<boolean> {
       waits(t, c.change, lanesFull(cap));
       continue;
     }
+    // Refused in its own place while this pass read the line: the pause comes first.
+    if (t.pausing(repo)) break;
     waits(t, c.change, undefined);
     start(t, repo, c.change);
     took = true;
@@ -85,7 +87,7 @@ export async function laneNext(t: Train, repo: string): Promise<boolean> {
   // The label stays on every PR in CI here; `take` puts it on each one it takes.
   const kept = [...busy].map((id) => t.records.get(id)?.prNumber).filter((n): n is number => n !== undefined);
   await next.relabel(t, repo, [], kept);
-  return took || settled;
+  return took || settled || t.pausing(repo);
 }
 
 /** Whether the Change `id` in CI fixes the red base. */

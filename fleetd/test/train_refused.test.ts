@@ -25,8 +25,9 @@ async function run(prs: number[], refuses: (args: string[]) => boolean, mode?: "
   const waited: number[] = [];
   let last = performance.now();
   const g = { refusing: true, asked: 0 };
+  let over = false;
   let end!: () => void;
-  const ended = new Promise<void>((resolve) => (end = resolve));
+  const ended = new Promise<void>((resolve) => (end = () => (over = true, resolve())));
   const k: Kit = new Kit(
     {
       pollIntervalMs: PAUSE,
@@ -34,6 +35,8 @@ async function run(prs: number[], refuses: (args: string[]) => boolean, mode?: "
         if (ms === PAUSE) tries.push(g.asked);
         await Bun.sleep(ms === PAUSE ? PAUSED : 0);
         k.clock.ms += ms;
+        // A wait a kick cut short ends on its own, its kit gone by then.
+        if (over) return;
         if (tries.at(-1) === 7) g.refusing = false;
         if (prs.every((n) => k.change(n).state === "merged")) {
           k.train.stop();
@@ -88,4 +91,88 @@ test("so is one PR GitHub keeps refusing to bring up to date, on its own", async
 
 test('and in "Merge, then verify", whose places in the line each start the next pass as they end', async () => {
   await run([13], rebased, "verify_after");
+});
+
+test("so is a batch whose PR GitHub opens each time and whose status it refuses", async () => {
+  expect(await run([13, 14], (args) => args.includes("POST") && args.some((a) => a.includes("/statuses/")))).toEqual([4, 5, 6, 7]);
+});
+
+/** One PR behind its base, in a train whose sleep is `sleep`: each rebase asked of GitHub is counted, and refused once `before` is done. */
+async function refusing(sleep: (k: Kit, ms: number, tries: number) => Promise<void>, before?: (tries: number) => Promise<void>, mode?: "verify_after") {
+  const g = { tries: 0 };
+  const k: Kit = new Kit({ pollIntervalMs: PAUSE, sleep: (ms) => sleep(k, ms, g.tries) }, (fake) => ({
+    run: async (args) => {
+      if (!rebased(args)) return fake.run(args);
+      if (args.includes("--rebase")) {
+        g.tries++;
+        await before?.(g.tries);
+      }
+      return { exitCode: 1, stdout: "", stderr: "gh: Resource not accessible by integration (HTTP 403)\n" };
+    },
+  }));
+  kits.push(k);
+  if (mode) k.host.mode = mode;
+  k.pr(13, "fleetd/T13-pr", { "13.md": "13\n" });
+  await k.enqueue(13);
+  k.commitMain({ "main.md": "main\n" });
+  k.train.options.autoRun = true;
+  return { k, g };
+}
+
+test("a refusal that comes while the next pass reads the line holds that pass too", async () => {
+  const fourth = Promise.withResolvers<void>();
+  const paused = Promise.withResolvers<void>();
+  let answered = false;
+  const { k, g } = await refusing(
+    async (k, ms) => {
+      k.clock.ms += ms;
+      if (ms !== PAUSE || !answered) return;
+      paused.resolve();
+      await new Promise(() => {});
+    },
+    async (tries) => {
+      if (tries === 4) await fourth.promise;
+    },
+    "verify_after",
+  );
+  let takes = 0;
+  const take = k.train.take.bind(k.train);
+  k.train.take = (change) => (takes++, take(change));
+  // The fourth is answered inside the pass after it, past that pass's own look at the pause.
+  const refresh = k.train.refresh.bind(k.train);
+  k.train.refresh = async (repo) => {
+    if (takes === 4 && !answered) {
+      answered = true;
+      fourth.resolve();
+      await k.train.lanes.idle();
+    }
+    await refresh(repo);
+  };
+  k.train.ensureLoop(REPO);
+  await paused.promise;
+  await k.train.lanes.idle();
+  expect(g.tries).toBe(4);
+  k.train.stop();
+});
+
+test("a train stopped during the pause asks its host nothing more", async () => {
+  const paused = Promise.withResolvers<void>();
+  let stopped = false;
+  const { k, g } = await refusing(async (k, ms, tries) => {
+    k.clock.ms += ms;
+    if (ms !== PAUSE || tries < 4) return;
+    stopped = true;
+    k.train.stop();
+    paused.resolve();
+  });
+  let late = 0;
+  const step = k.train.step.bind(k.train);
+  k.train.step = async (repo) => {
+    if (stopped) late++;
+    return await step(repo);
+  };
+  k.train.ensureLoop(REPO);
+  await paused.promise;
+  await Bun.sleep(200);
+  expect([late, g.tries]).toEqual([0, 4]);
 });

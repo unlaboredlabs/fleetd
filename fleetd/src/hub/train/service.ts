@@ -2024,7 +2024,7 @@ export class Train {
   async take(change: Change): Promise<void> {
     try {
       await this.takeInner(change);
-      this.hostTook(change.repo);
+      if (this.records.get(change.changeId)?.state === "merged") this.hostTook(change.repo);
     } catch (error) {
       if (!(error instanceof GhError)) throw error;
       this.hostRefused(change.repo);
@@ -2043,9 +2043,14 @@ export class Train {
     if (n > REFUSALS_AT_ONCE) this.pauses.add(repo);
   }
 
-  /** What the train took went through: the next refusal is the first again. */
+  /** What the train took merged: the next refusal is the first again. A step short of that proves nothing of the next one. */
   hostTook(repo: string): void {
     this.refusals.delete(repo);
+  }
+
+  /** Whether the repo's next pass waits the pause out first: a pass at work takes nothing more. */
+  pausing(repo: string): boolean {
+    return this.pauses.has(repo);
   }
 
   private async takeInner(change: Change): Promise<void> {
@@ -3013,7 +3018,11 @@ export class Train {
       while (!this.stopped.signal.aborted) {
         let took = false;
         // Not cut short by a kick: a PR refused in its own place in the line kicks as it ends (lanes.ts).
-        if (this.pauses.delete(repo)) await pause();
+        // The train may have stopped meanwhile, or a place refused once more.
+        if (this.pauses.delete(repo)) {
+          await pause();
+          continue;
+        }
         try {
           took = await this.step(repo);
         } catch (error) {
