@@ -36,8 +36,8 @@ fleetd beside T3 Code, Orca, Conductor, Cursor (now Grok Build), Devin, Capy
 and Factory. Checked against each product's docs in December 2026.
 
 Reviews, merges, undoes bad merges
-  Every change is reviewed and tested. Let fleetd merge, and it can undo a
-  merge that breaks main.
+  Every change is reviewed, and your checks must pass. Let fleetd merge, and
+  it can undo a merge that breaks main.
   Only fleetd
   Partly: Devin, Capy, Factory — merge, no undo
   Partly: Cursor — reviews only
