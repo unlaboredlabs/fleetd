@@ -635,9 +635,9 @@ function ApprovalItem({ item, read, asker }: { item: CommandApprovalItem; read: 
                     <InlineCode>
                       <Exact text={preview.tool} ltr />
                     </InlineCode>
-                    {" on "}
+                    {preview.account === undefined ? " on " : " as "}
                     <InlineCode>
-                      <Exact text={preview.server} ltr />
+                      <Exact text={preview.account ?? preview.server} ltr />
                     </InlineCode>
                   </>
                 )
@@ -666,6 +666,7 @@ function ApprovalItem({ item, read, asker }: { item: CommandApprovalItem; read: 
           ...(item.gated?.secretEnv ?? []).flatMap((e) => [e.name, e.secretKey]),
           permission?.toolName,
           preview?.title,
+          preview?.account,
         ]}
         lines={[...(gated?.argv ?? []), gated?.reason, permission?.summary, preview?.input]}
       />

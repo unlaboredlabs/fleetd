@@ -28,7 +28,15 @@ const linked = {
     machineId: "devbox", machineName: "Build computer", taskId: "T4", confirmationId: "this-card",
   },
 };
-const items = [linked, ...data.items, ...integrations.items, ...hidden.items, ...propose.items, ...forms] as unknown as ChatItem[];
+/** A mail through Google: the hub says which account it goes out from. */
+const mail = {
+  requestId: "Q802", kind: "command_approval", machineId: "devbox", state: "open",
+  permission: {
+    threadId: "t-inbox", requestId: "perm-9", toolName: "mcp__google-2__gmail_send", summary: "Sends a mail",
+    preview: { server: "google-2", account: "work@example.com", tool: "gmail_send", action: "send", title: "Use gmail_send as work@example.com", input: "{}" },
+  },
+};
+const items = [linked, mail, ...data.items, ...integrations.items, ...hidden.items, ...propose.items, ...forms] as unknown as ChatItem[];
 const item = (id: string): ChatItem => {
   const it = items.find((x) => x.requestId === id);
   if (it === undefined) throw new Error(`no item ${id}`);
@@ -176,6 +184,14 @@ describe("secure sign-in", () => {
       { tool: "vault_import", input: { refs: ["op://Fleet/Shop"] } },
     ]);
     expect(submit).toHaveBeenCalledWith({ onePasswordItemId: "V1" }, false);
+  });
+});
+
+describe("a send through one of several Google accounts", () => {
+  it("names the address it goes out from, not the connection's own name", async () => {
+    await render("Q802");
+    expect(host.textContent).toContain("wants to use gmail_send as work@example.com");
+    expect(host.textContent).not.toContain("google-2");
   });
 });
 

@@ -3139,6 +3139,12 @@
     "GoogleToolCall": {
       "description": "`google_tool`: an agent called one of the Google connection's tools. The hub finds the connection its bot\ngets, checks the tool and the bot's approval mode, and makes the call: the agent never holds a key or a token.",
       "properties": {
+        "account": {
+          "description": "The address the agent was told this connection is. Another account signed in there since: the call is refused,\nso nothing goes out from one the agent didn't choose. Absent from a session of an older release.",
+          "maxLength": 320,
+          "minLength": 1,
+          "type": "string"
+        },
         "arguments": {
           "additionalProperties": {},
           "type": "object"

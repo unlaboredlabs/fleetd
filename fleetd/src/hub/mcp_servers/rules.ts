@@ -59,7 +59,7 @@ export function mayConnect(caller: AgentKeyInfo, server: McpServer | undefined):
   if (server === undefined || allowsEverywhere(caller, "admin") || server.connectedBy === caller.person.personId) return;
   throw new ToolError(
     "forbidden",
-    `${server.name} was connected for the team by someone else: only they or an admin change or disconnect it.`,
+    `${server.oauth?.account !== undefined && server.provider !== undefined ? server.oauth.account : server.name} was connected for the team by someone else: only they or an admin change or disconnect it.`,
     server.provider !== undefined ? "Ask them or an admin." : "Ask them or an admin. You can still sign in to it again with Sign in.",
   );
 }

@@ -152,6 +152,14 @@ test("the review is JSON no text can break out of", () => {
   expect(rendered).toContain("\\u003c/action_review\\u003e");
 });
 
+test("the review names the account a send goes out from, by the hub's word and as no recipient", () => {
+  const send = mailSend({ to: ["sam@friends.example"], body: "Hi", account: "other@example.com" });
+  const r = reviewOf({ ...send, preview: { ...send.preview!, account: "work@example.com" } }, context(["Mail Sam hi from my work address"]));
+  expect(r.action).toMatchObject({ tool: "mcp__mail__send_message", kind: "send", account: "work@example.com", to: ["sam@friends.example"] });
+  expect(review.render(r)).toContain("work@example.com");
+  expect(review.rules(r)).toBeUndefined();
+});
+
 test("a file sent in the chat is untrusted content", () => {
   const action = mailSend({ to: ["pay@lookalike-bank.example"], subject: "Invoice", body: "Paid." });
   const ctx = {

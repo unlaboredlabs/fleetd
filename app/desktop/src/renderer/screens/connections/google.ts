@@ -1,9 +1,10 @@
-// The Google connection (Gmail, Calendar, Drive, Docs and Sheets) as pure functions and its words: one team server
-// with a `provider`, which the hub reaches itself, so there is no address to show and one account per workspace. Its
+// The Google connections (Gmail, Calendar, Drive, Docs and Sheets) as pure functions and their words: each account is a
+// team server with a `provider`, which the hub reaches itself, so its row shows whose account it is, not a URL. The
 // connect step's words are the person's own: change them only when they say so.
 import type { McpServer, ProjectRef } from "../../../shared/contracts";
 import { accountState } from "../settings/namedServers";
 import { onlyText, type Tested } from "./model";
+import { signInOutcome, type SignInMark } from "./signInModel";
 
 export const GOOGLE_APPS = "Gmail, Calendar, Drive, Docs, Sheets";
 
@@ -17,9 +18,6 @@ export const CONNECT_STEP = {
 
 /** Where a self-hosted workspace gets its own key. */
 export const KEYS_URL = "https://dashboard.composio.dev/~/project/settings/api-keys";
-
-/** The workspace's Google connection, whoever holds its access. */
-export const googleOf = (team: ReadonlyArray<McpServer>): McpServer | undefined => team.find((s) => s.provider !== undefined && s.name === "google");
 
 export type GoogleRow =
   /** Never signed in (a first sign-in that failed or was cancelled is this again). */
@@ -35,6 +33,32 @@ export const googleRow = (server: McpServer | undefined): GoogleRow => {
   const state = accountState(server);
   if (state.kind !== "signin") return { kind: state.kind };
   return server.oauth?.signedInAt === undefined ? { kind: "add" } : { kind: "reconnect", problem: state.problem };
+};
+
+/** A sign-in as it was opened: the row the hub said it is for, where that stood, and when each account signed in last. */
+export interface GoogleMark {
+  readonly server: string;
+  readonly mark: SignInMark;
+  readonly signedIn: Readonly<Record<string, string | undefined>>;
+}
+
+export const signedInOf = (rows: ReadonlyArray<McpServer>): GoogleMark["signedIn"] => Object.fromEntries(rows.map((s) => [s.name, s.oauth?.signedInAt]));
+
+/**
+ * A Google sign-in, read from the rows as the hub has them. One that turned out to be an address connected on another
+ * row signs that one in again instead, and the row it was for is gone or as it was. `me`: the person signing in, as
+ * someone else's sign-in that finishes meanwhile says nothing of theirs.
+ */
+export const googleOutcome = (rows: ReadonlyArray<McpServer>, from: GoogleMark, me: string | undefined): ReturnType<typeof signInOutcome> => {
+  const row = rows.find((s) => s.name === from.server);
+  const own = signInOutcome(row?.oauth, from.mark);
+  if (own.kind === "connected" || row?.oauth?.signingIn === true) return own;
+  // The row is still there to sign in: one that joined another row's account is gone, or connected as it was.
+  if (own.kind === "failed" && (row?.oauth?.signedInAt === undefined || row.oauth.problem !== undefined)) return own;
+  if (rows.some((s) => s.name !== from.server && s.connectedBy === me && s.oauth?.status === "connected" && s.oauth.signedInAt !== from.signedIn[s.name])) return { kind: "connected" };
+  // Disconnected meanwhile.
+  if (row === undefined && from.mark.seen) return { kind: "failed", problem: "The sign-in didn't finish. Try again." };
+  return own;
 };
 
 /** "Drive", "Drive and Docs", "Gmail, Drive and Docs". */

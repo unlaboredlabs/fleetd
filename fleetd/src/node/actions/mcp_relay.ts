@@ -123,10 +123,13 @@ const GOOGLE_WAIT_MS = 4 * 60_000;
  * whoever writes the frame; the hub knows a caller's role, not its list. */
 export async function googleTool(node: Pick<Node, "home" | "area">, session: string, call: Record<string, unknown>): Promise<Record<string, unknown>> {
   const { server, tool, arguments: args } = call;
-  if (!hubReached(join(node.home, "sessions", session), server)) {
+  const kept = hubReached(join(node.home, "sessions", session), server);
+  if (!kept) {
     return { content: [{ type: "text", text: `${String(server)} isn't one of this session's connections. Carry on without it and say so in your result.` }], isError: true };
   }
-  return hubCall(node as Node, "google_tool", { server, tool, arguments: args }, { threadId: session, cwd: "/", waitMs: GOOGLE_WAIT_MS });
+  // Whose Google the session was told it is: the hub makes the call as that account or not at all.
+  const account = kept.account === undefined ? {} : { account: kept.account };
+  return hubCall(node as Node, "google_tool", { server, tool, arguments: args, ...account }, { threadId: session, cwd: "/", waitMs: GOOGLE_WAIT_MS });
 }
 
 export function start(node: Node): void {

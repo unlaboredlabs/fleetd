@@ -6493,6 +6493,13 @@
     "ToolPreview": {
       "description": "What an approval card shows for an asking tool: what it does and everything it gets. The input is the exact one\nthe tool runs with once approved; nothing is a summary the agent wrote.",
       "properties": {
+        "account": {
+          "description": "The address the call is made as, for a connection that is one person's account (Google). Approved, it runs on that\naccount alone.",
+          "maxLength": 320,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
         "action": {
           "$ref": "#/$defs/ToolAction"
         },

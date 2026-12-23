@@ -4,7 +4,8 @@
 // agree with the bars; they are fixture data, not the hub's rules. Ported from the GPUI app's time/fixture.rs.
 // Value imports carry ".ts": `pnpm fixtures` runs this file under plain Node (fixtures/time/index.ts).
 import { runUrl } from "../../../shared/gitHost.ts";
-import { NO_NAMES, KIND_WORD, SHOWN, categoryKinds, fmtDur, type Lane as NamedLane, type Names } from "./format.ts";
+import { TIME_PART_IDS, partKinds } from "../../../shared/timeParts.ts";
+import { NO_NAMES, KIND_WORD, fmtDur, type Lane as NamedLane, type Names } from "./format.ts";
 import type { ProfileName } from "../../../shared/contracts";
 import {
   KIND_CATEGORY,
@@ -208,10 +209,14 @@ interface OrderSpec {
   suiteEvery: number;
   tasks: number;
   slow: number;
+  /** Review rounds that found something, before the one that passed: each is a review and the writer's fix. */
+  rounds: number;
+  /** The branch conflicted with main once it was approved. */
+  conflict: boolean;
 }
 
 const week = (): OrderSpec[] => {
-  const o = (id: string, title: string, project: string, machine: string, start: string, change: string, pr: number, seed: number, suiteEvery: number, tasks: number): OrderSpec => ({
+  const o = (id: string, title: string, project: string, machine: string, start: string, change: string, pr: number, seed: number, suiteEvery: number, tasks: number, rounds: number, conflict = false): OrderSpec => ({
     id,
     title,
     project,
@@ -223,19 +228,21 @@ const week = (): OrderSpec[] => {
     suiteEvery,
     tasks,
     slow: 1,
+    rounds,
+    conflict,
   });
   return [
-    o("W8", "Add three short pages", "storefront", "devbox", "2026-10-18T08:10:00.000Z", "X7", 205, 11, 12, 20),
-    o("W3", "Login flow cleanup", "web-app", "buildbox", "2026-10-12T14:00:00.000Z", "X2", 188, 12, 10, 60),
-    o("W5", "Retry bounced digests", "mailer", "devbox", "2026-10-13T09:30:00.000Z", "X4", 194, 13, 14, 70),
-    o("W6", "Faster product search", "storefront", "devbox", "2026-10-14T11:00:00.000Z", "X5", 199, 14, 11, 80),
-    o("W7", "Rate limit per key", "api-proxy", "buildbox", "2026-10-16T16:20:00.000Z", "X6", 201, 15, 13, 90),
-    o("W2", "Session expiry banner", "web-app", "devbox", "2026-10-17T10:05:00.000Z", "X1", 183, 16, 12, 100),
+    o("W8", "Add three short pages", "storefront", "devbox", "2026-10-18T08:10:00.000Z", "X7", 205, 11, 12, 20, 2, true),
+    o("W3", "Login flow cleanup", "web-app", "buildbox", "2026-10-12T14:00:00.000Z", "X2", 188, 12, 10, 60, 2),
+    o("W5", "Retry bounced digests", "mailer", "devbox", "2026-10-13T09:30:00.000Z", "X4", 194, 13, 14, 70, 1),
+    o("W6", "Faster product search", "storefront", "devbox", "2026-10-14T11:00:00.000Z", "X5", 199, 14, 11, 80, 8, true),
+    o("W7", "Rate limit per key", "api-proxy", "buildbox", "2026-10-16T16:20:00.000Z", "X6", 201, 15, 13, 90, 0),
+    o("W2", "Session expiry banner", "web-app", "devbox", "2026-10-17T10:05:00.000Z", "X1", 183, 16, 12, 100, 4),
   ];
 };
 
-/** The week before, for compare: the same orders, with the full suite run more often. */
-const before = (s: OrderSpec): OrderSpec => ({ ...s, start: s.start - 7 * 86_400_000, seed: s.seed + 50, suiteEvery: Math.max(5, Math.floor(s.suiteEvery / 2)), slow: 1.3 });
+/** The week before, for compare: the same orders, with the full suite run more often and a review round fewer. */
+const before = (s: OrderSpec): OrderSpec => ({ ...s, start: s.start - 7 * 86_400_000, seed: s.seed + 50, suiteEvery: Math.max(5, Math.floor(s.suiteEvery / 2)), slow: 1.3, rounds: Math.max(0, s.rounds - 1), conflict: false });
 
 interface Built {
   spans: Draft[];
@@ -246,8 +253,9 @@ interface Built {
 }
 
 /**
- * One order end to end: the lead freezes the brief, three writers (two wait for a slot), one asks you, a reviewer,
- * the PR through review, the train line, a rebase and CI with three checks, then merge. 1h42m of wall.
+ * One order end to end: the lead freezes the brief, three writers (two wait for a slot, one stops at a usage limit),
+ * one asks you, a reviewer, the PR through its rounds of review, the train line, a conflict with main where the spec
+ * has one, a rebase and CI with three checks, then merge. W8 is 2h44m of wall.
  */
 /** Stress shapes: more agents in the order, and a long full-suite command. */
 interface Shape {
@@ -289,9 +297,14 @@ const buildOrder = (spec: OrderSpec, dense: number, shape: Shape = {}): Built =>
   g.work(lead, m(20), m(21), 99, "about");
   g.work(lead, m(52), m(54), 99, "about");
   g.work(lead, m(71), m(72.5), 99, "about");
+  g.span(lead, "wake.debounce", m(19.6), m(20));
+  g.span(lead, "run.queued", m(51), m(52));
 
   const reason = (s: Draft) => (s.extra = { reason: "fleet cap: 40 of 40 running" });
-  g.work(w0, m(3), m(52), spec.suiteEvery, PAGES[0]);
+  g.work(w0, m(3), m(26), spec.suiteEvery, PAGES[0]);
+  g.span(w0, "park.usage", m(26), m(37), (s) => (s.extra = { reason: "usage limit" }));
+  g.span(w0, "compaction", m(37), m(37.6));
+  g.work(w0, m(37.6), m(52), spec.suiteEvery, PAGES[0]);
   g.span(w1, "queue.slot", m(3), m(9), reason);
   g.work(w1, m(9), m(48), spec.suiteEvery + 2, PAGES[1]);
   const q = g.span(w2, "queue.slot", m(3), m(7), reason);
@@ -304,7 +317,12 @@ const buildOrder = (spec: OrderSpec, dense: number, shape: Shape = {}): Built =>
   const wa = g.span(requests, "wait.request", m(20), m(54), (s) => (s.extra = { key: "stripe.test_key", answeredBy: "you" }));
   path.push([wa, m(20), m(54)]);
 
-  g.work(rev, m(71), m(80), 99, PAGES[0]);
+  // The change stays in review while a finding is fixed, as the hub records it: one span over every round.
+  const passed = 80 + spec.rounds * 20;
+  for (let from = 71; from < passed; from += 20) {
+    g.work(rev, m(from), m(from + 9), 99, PAGES[0]);
+    if (from + 9 < passed) g.work(w2, m(from + 9), m(from + 20), spec.suiteEvery, PAGES[2]);
+  }
   // With more agents, a second reviewer on the same PR: the hub titles both "review #205", so the screen numbers them.
   const many = (shape.agents ?? 4) > 4;
   const rev2 = many ? thread(task(6), `s-${spec.tasks + 6}`, "reviewer") : undefined;
@@ -313,36 +331,52 @@ const buildOrder = (spec: OrderSpec, dense: number, shape: Shape = {}): Built =>
   const extra = Array.from({ length: Math.max(0, (shape.agents ?? 4) - (many ? 5 : 4)) }, (_, n) => thread(task(10 + n), `s-${spec.tasks + 10 + n}`, n % 4 === 3 ? "verifier" : "implementer"));
   extra.forEach((l, n) => g.work(l, m(3 + (n % 7)), m(30 + ((n * 7) % 40)), spec.suiteEvery, PAGES[n % 3] ?? "about"));
   const label = (s: Draft) => (s.label = `#${spec.pr}`);
-  for (const [kind, a, z] of [["change.review", 71, 80], ["change.queue", 80, 80.4], ["change.rebase", 80.4, 81]] as const) {
-    path.push([g.span(change, kind, m(a), m(z), label), m(a), m(z)]);
-  }
-  for (const [cmd, a, z] of [["git fetch origin", 80.4, 80.5], ["git rebase origin/main", 80.5, 80.8], ["git push --force-with-lease", 80.8, 81]] as const) {
+  // In line behind another PR, then the conflict: back to the writer, and a look at the new head.
+  const conflict = passed + (spec.conflict ? 6 : 0);
+  const line = conflict + (spec.conflict ? 14 : 0);
+  if (spec.conflict) g.work(w2, m(conflict), m(conflict + 9), 99, PAGES[2]);
+  const steps: [SpanKind, number, number][] = [
+    ["change.review", 71, passed],
+    ...(spec.conflict
+      ? ([["change.queue", passed, conflict], ["change.blocked", conflict, conflict + 9], ["change.review", conflict + 9, line]] satisfies [SpanKind, number, number][])
+      : []),
+    ["change.queue", line, line + 2.4],
+    ["change.rebase", line + 2.4, line + 3],
+  ];
+  for (const [kind, a, z] of steps) path.push([g.span(change, kind, m(a), m(z), label), m(a), m(z)]);
+  const r0 = line + 2.4;
+  for (const [cmd, a, z] of [["git fetch origin", r0, r0 + 0.1], ["git rebase origin/main", r0 + 0.1, r0 + 0.4], ["git push --force-with-lease", r0 + 0.4, r0 + 0.6]] as const) {
     g.span(train, "git", m(a), m(z), (s) => {
       s.label = cmd;
       s.family = cmd.split(" ").slice(0, 2).join(" ");
       s.exitCode = 0;
     });
   }
-  const ci = g.span(change, "change.ci", m(81), m(101.7), label);
+  const c0 = r0 + 0.6;
+  const ci = g.span(change, "change.ci", m(c0), m(c0 + 20.7), label);
   // GitHub's stamps are whole seconds.
   const sec = (x: number) => Math.floor(m(x) / 1000) * 1000;
-  const e2eEnd = 101.4 - (spec.seed % 3) * 1.5;
-  for (const [name, a, z] of [["lint", 81.3, 83.1], ["build", 81.4, 88.9], ["e2e (webkit)", 81.5, e2eEnd]] as const) {
+  const e2eEnd = c0 + 20.4 - (spec.seed % 3) * 1.5;
+  for (const [name, a, z] of [["lint", c0 + 0.3, c0 + 2.1], ["build", c0 + 0.4, c0 + 7.9], ["e2e (webkit)", c0 + 0.5, e2eEnd]] as const) {
     const check = g.span(change, "ci.check", sec(a), sec(z), (s) => {
       delete s.exclMs;
       s.parent = ci.id;
       s.extra = { check: name, url: runUrl(`acme/${spec.project}`, 9_100_000 + spec.seed * 10) ?? "" };
     });
     if (name === "e2e (webkit)") {
-      path.push([ci, m(81), sec(a)], [check, sec(a), sec(z)], [ci, sec(z), m(101.7)]);
+      path.push([ci, m(c0), sec(a)], [check, sec(a), sec(z)], [ci, sec(z), m(c0 + 20.7)]);
     }
   }
-  const mg = g.span(change, "change.merge", m(101.7), m(102), label);
-  path.push([mg, m(101.7), m(102)]);
+  const done = c0 + 21;
+  const mg = g.span(change, "change.merge", m(c0 + 20.7), m(done), label);
+  path.push([mg, m(c0 + 20.7), m(done)]);
 
-  const totals = new Map<string, number>();
+  const totals = new Map<Span["cat"], Map<SpanKind, { ms: number; n: number }>>();
   const segments = path.map(([s, a, z]) => {
-    totals.set(s.cat, (totals.get(s.cat) ?? 0) + (z - a));
+    const kinds = totals.get(s.cat) ?? new Map<SpanKind, { ms: number; n: number }>();
+    totals.set(s.cat, kinds);
+    const k = kinds.get(s.kind) ?? { ms: 0, n: 0 };
+    kinds.set(s.kind, { ms: k.ms + (z - a), n: k.n + 1 });
     return { spanId: s.id, lane: s.lane, kind: s.kind, cat: s.cat, startMs: a, endMs: z, ...(s.label === undefined ? {} : { label: s.label }) };
   });
   const pathTotal = path.reduce((n, [, a, z]) => n + (z - a), 0);
@@ -357,14 +391,18 @@ const buildOrder = (spec: OrderSpec, dense: number, shape: Shape = {}): Built =>
     spans: g.out,
     path: {
       startMs: m(0),
-      endMs: m(102),
+      endMs: m(done),
       segments: segments.slice(0, 400),
       segmentsTruncated: segments.length > 400,
-      totals: [...totals.entries()].map(([cat, ms]) => ({ cat: cat as Span["cat"], ms })),
+      totals: [...totals.entries()].map(([cat, kinds]) => ({
+        cat,
+        ms: [...kinds.values()].reduce((n, k) => n + k.ms, 0),
+        kinds: [...kinds.entries()].map(([kind, k]) => ({ kind, ...k })),
+      })),
       nothingRunningMs: 0,
       offPathMs: agent - pathTotal,
     },
-    wall: [m(0), m(102)],
+    wall: [m(0), m(done)],
     roles,
     spec,
   };
@@ -777,7 +815,7 @@ export const timeCalls = (opts: FixtureOptions = {}): FixtureCall[] => {
   // Linked spans by rule and by a breakdown row's kinds, before the pages (whose inputs they would also match).
   for (const scope of [order, ...scopes]) {
     for (const rule of RULES) out.push(ok("time_spans", { scope, rule }, { scope, rule, limit: 500 }));
-    for (const kinds of [...SHOWN.map(categoryKinds), ["ci.check" as const]]) out.push(ok("time_spans", { scope, kinds }, { scope, kinds, limit: 500 }));
+    for (const kinds of [...TIME_PART_IDS.map(partKinds), ["ci.check" as const]]) out.push(ok("time_spans", { scope, kinds }, { scope, kinds, limit: 500 }));
   }
   // W8's pages, newest cursor first; the first page (no cursor) last.
   const pages: FixtureCall[] = [];
