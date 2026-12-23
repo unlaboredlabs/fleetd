@@ -128,6 +128,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   const msg = JSON.parse(line);
   if (msg.type === "control_request") out({ type: "control_response", response: { subtype: "success", request_id: msg.request_id, response: {} } });
   if (msg.type !== "user") continue;
+  if (msg.message.content === "start check") Bun.spawnSync(["scripts/check.sh", "--background"]);
   appendFileSync(${JSON.stringify(prompts)}, msg.message.content + "\\n");
   if (msg.uuid) out({ type: "command_lifecycle", command_uuid: msg.uuid, state: "started" });
   out({ type: "result", subtype: "success", is_error: false, result: "Done" });
@@ -168,12 +169,18 @@ for await (const line of createInterface({ input: process.stdin })) {
     await service.shutdown();
     service = await SessionService.start(config);
   };
-  return { wt, bare, branch, home, turn, restart, nextWake, reminders, prompts: () => readFileSync(prompts, "utf8") };
+  const reap = async () => {
+    expect(service.store.session("w")?.local.pid).toBeDefined();
+    config.idleReapMs = 0;
+    await service.reapIdle();
+    await until("idle host exited", () => !service.store.session("w")?.local.pid);
+  };
+  return { wt, bare, branch, home, turn, restart, reap, nextWake, reminders, prompts: () => readFileSync(prompts, "utf8") };
 }
 
 describe("writer unpushed-work guard", () => {
-  test.each(["lease push", "train rebase", "unpushed commit", "unpushed rebase"])("recheck a queued push reminder at delivery (%s)", async scenario => {
-    const { wt, bare, branch, home, turn, nextWake, reminders, prompts } = await queuedWriter();
+  test.each(["lease push", "lease push then reap", "train rebase", "unpushed commit", "unpushed rebase"])("recheck a queued push reminder at delivery (%s)", async scenario => {
+    const { wt, bare, branch, home, turn, reap, nextWake, reminders, prompts } = await queuedWriter();
     if (scenario === "train rebase" || scenario === "unpushed commit") {
       writeFileSync(join(wt, "file.txt"), "follow-up\n");
       git(wt, "commit", "-am", "Follow-up");
@@ -200,6 +207,7 @@ describe("writer unpushed-work guard", () => {
     expect(git(wt, "rev-parse", `refs/heads/${branch}`)).toBe(head);
     expect(git(wt, "rev-parse", `refs/remotes/origin/${branch}`)).toBe(head);
     expect(git(bare, "rev-parse", `refs/heads/${branch}`)).toBe(head);
+    if (scenario === "lease push then reap") await reap();
     if (scenario === "train rebase") {
       const train = join(home, "train");
       git(home, "clone", bare, train);
@@ -214,6 +222,29 @@ describe("writer unpushed-work guard", () => {
     await turn(wake.runId, wake.text);
     expect(prompts()).not.toContain("unpushed commit");
     expect(reminders()).toHaveLength(1);
+  }, 30_000);
+
+  test("a check started behind a queued reminder reports its result without a stale push instruction", async () => {
+    const { wt, bare, branch, turn, nextWake, prompts } = await queuedWriter();
+    git(wt, "rebase", "origin/main");
+    await turn("unwatched");
+    const wake = await nextWake();
+    const dir = git(wt, "rev-parse", "--absolute-git-dir");
+    await turn("start check");
+    expect(readFileSync(join(dir, CHECK_PID_FILE), "utf8")).toMatch(/^\d+/);
+    await turn(wake.runId, wake.text);
+    writeFileSync(join(dir, "release-check"), "go\n");
+    const result = await nextWake();
+    const tree = git(wt, "rev-parse", "HEAD^{tree}");
+    expect(readFileSync(join(dir, CHECKED), "utf8")).toContain(tree);
+    git(wt, "push", "--force-with-lease", "origin", `HEAD:${branch}`);
+    const head = git(wt, "rev-parse", "HEAD");
+    expect(git(wt, "rev-parse", `origin/${branch}`)).toBe(head);
+    expect(git(bare, "rev-parse", branch)).toBe(head);
+    await turn(result.runId, result.text);
+    expect(prompts()).toContain(`check.sh: pushable ${tree}`);
+    expect(prompts()).not.toContain("unpushed commit");
+    expect(prompts()).not.toContain("push your branch");
   }, 30_000);
 
   test("a Monitor defers the push reminder through node restart and while its wake is queued", async () => {

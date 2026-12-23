@@ -65,6 +65,10 @@ import {
 
 export { ACP_ENV };
 
+// A queued Monitor can outlive its host. Tag the request in the wake itself so even a
+// replacement host checks Git before generating the actual instruction.
+const PUSH_RECHECK = "fleetd: recheck ";
+
 /** From SIGTERM to SIGKILL. */
 export const TERM_GRACE_MS = 5_000;
 /** After claude exited, how long the rest of stdout may take (a descendant that held the pipe is killed by then). */
@@ -368,9 +372,8 @@ class Live {
   #monitorWakes = Promise.resolve();
   #monitorEpoch = 0;
   #lastMonitor = 0;
-  // A queued wake still owns the next turn until the hub sends it back. Keep the original
-  // push reminder so rechecking it can never discard other input sent with the wake.
-  #pendingWakes = new Map<number, string | undefined>();
+  // A queued wake still owns the next turn until the hub sends it back.
+  #pendingWakes = new Set<number>();
   readonly #nodeSocket: string | undefined;
   readonly #taskMonitors: boolean;
   readonly #bench: boolean;
@@ -476,24 +479,23 @@ class Live {
         const seq = Number(run_id.slice(own.length));
         if (seq <= this.#lastMonitor) return;
         this.#lastMonitor = seq;
-        const reminder = this.#pendingWakes.get(seq);
-        for (const pending of this.#pendingWakes.keys()) {
+        for (const pending of this.#pendingWakes) {
           if (pending > seq) break;
           this.#pendingWakes.delete(pending);
         }
-        if (reminder === text) {
-          // A push or a train rebase can land while earlier wakes take their turns. Settle
-          // the hub's run without sending the writer a stale prompt or starting another turn.
-          const found = this.#inspectUnpushed();
-          if (found?.kind !== "unpushed") {
-            const ended = { RunEnded: { run_id, outcome: { Completed: { text: "" } }, usage: null } };
-            if (found) this.#handleRunEnded(ended); // A check started in the meantime and needs a Monitor.
-            else this.#queue.push(ended);
-            return this.#deliver();
-          }
-          this.#lastUnpushedHead = found.headSha;
-          text = unpushedWakeMessage(found);
+      }
+      if (this.#writer && run_id.startsWith(`${this.sessionId}-monitor-`) && text.startsWith(PUSH_RECHECK) && !text.includes("\n")) {
+        // A push or a train rebase can land while earlier wakes take their turns. Settle
+        // the hub's run without sending the writer a stale prompt or starting another turn.
+        const found = this.#inspectUnpushed(true);
+        if (found?.kind !== "unpushed") {
+          const ended = { RunEnded: { run_id, outcome: { Completed: { text: "" } }, usage: null } };
+          if (found) this.#handleRunEnded(ended); // A check started in the meantime and needs a Monitor.
+          else this.#queue.push(ended);
+          return this.#deliver();
         }
+        this.#lastUnpushedHead = found.headSha;
+        text = unpushedWakeMessage(found);
       }
       // stdin closed: the run can never start, and ends with the exit like any other open run.
       this.record?.start(text);
@@ -510,12 +512,12 @@ class Live {
     this.#deliver();
   }
 
-  wakeFromMonitor(text: string, pushReminder = false): void {
+  wakeFromMonitor(text: string): void {
     if (this.#phase !== "running") return;
     const seq = ++this.#monitorSeq;
     const wake = `${this.#spawnId}-${seq}`;
     const epoch = this.#monitorEpoch;
-    this.#pendingWakes.set(seq, pushReminder ? text : undefined);
+    this.#pendingWakes.add(seq);
     this.#monitorWakes = this.#monitorWakes.then(async () => {
       const current = () => this.#phase === "running" && epoch === this.#monitorEpoch;
       if (!current()) return;
@@ -684,10 +686,10 @@ class Live {
     }
   }
 
-  #inspectUnpushed() {
+  #inspectUnpushed(recheck = false) {
     return this.#writer && !this.#hasActiveWatch(Date.now()) ? inspectUnpushed({
       cwd: this.cwd,
-      sessionStartHead: this.#sessionStartHead,
+      sessionStartHead: recheck ? undefined : this.#sessionStartHead,
       sessionPid: this.pid,
       marker: this.marker,
     }) : undefined;
@@ -753,7 +755,6 @@ class Live {
 
     const seq = ++this.#monitorSeq;
     const watchId = `fleetd-unpushed-${this.#spawnId}-${seq}`;
-    const wakeText = unpushedWakeMessage(found);
     // Keep SessionService.#stopIdle from closing the process (especially Claude) before RunStarted arrives.
     this.#queue.push(
       syntheticMonitorItem(
@@ -767,10 +768,13 @@ class Live {
     );
     this.#queue.push(event);
     this.#queue.push({ WatchEnded: { tool_use_id: watchId } });
-    if (this.#taskMonitors) return this.wakeFromMonitor(wakeText, true);
+    if (this.#taskMonitors) {
+      const commits = found.ahead === 1 ? "1 unpushed commit" : `${found.ahead} unpushed commits`;
+      return this.wakeFromMonitor(`${PUSH_RECHECK}${commits} at ${found.headSha}`);
+    }
     this.#lastUnpushedHead = found.headSha;
     const runId = `${this.sessionId}-unpushed-${this.#spawnId}-${seq}`;
-    this.#take(this.mapper.send(runId, wakeText, "plain"));
+    this.#take(this.mapper.send(runId, unpushedWakeMessage(found), "plain"));
   }
 
   #flushDelta(): void {
