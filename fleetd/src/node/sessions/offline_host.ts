@@ -24,7 +24,7 @@ export async function offlineHost(path: string, turn: BenchTurn, row: SessionRow
   const spec = codex.spec({
     model, effort, cwd: "/work", systemPrompt, addDirs: [], stateFile: "", apiKey: true, history,
     approval: runtimeMode === "approval-required" || !!allowedOnly, allowedOnly: !!allowedOnly,
-    allow: [...(row.local.allowedTools ?? []), ...claude.roleAllowed(role, runtimeMode)],
+    allow: [...(row.local.allowedTools ?? []), ...(allowedOnly ? [] : claude.roleAllowed(role, runtimeMode))],
     deny: [...claude.ALWAYS_DISALLOWED, ...claude.roleDisallowed(role), ...(row.local.disallowedTools ?? []), "Monitor"],
     ask: allowedOnly ? [] : claude.roleAsk(role, runtimeMode), mcpConfig: JSON.stringify({ mcpServers: { fleetd } }),
   });
