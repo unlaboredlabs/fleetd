@@ -19,7 +19,7 @@ export function Runs({ automationId, projectRef }: { automationId: string; proje
       {runs.data.runs.map((r) => {
         const chip = runChip(r);
         // A watcher's look shows what it cost beside what it said.
-        const cost = r.costUsd !== undefined && r.costUsd > 0 ? dollars(r.costUsd) : null;
+        const cost = r.noPrice === true ? "No price" : r.costUsd !== undefined && r.costUsd > 0 ? dollars(r.costUsd) : null;
         const note = runNote(r);
         return (
           <li key={r.runId} className={s.run}>

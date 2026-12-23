@@ -1,6 +1,8 @@
 import { useState } from "react";
 import type { AiPreset, AiPresetsGetOutput, Effort, KnownAiSpeed } from "../../../shared/contracts";
 import { useDataLayer, useToolQuery } from "../../src/data/react";
+import { connectionModel } from "../../../shared/connections";
+import { modelFrom } from "../../../shared/modelLabel";
 import { Button, Input, Select } from "../../ui";
 import { chipText, offered } from "../chat/modelChips";
 import { errorText, useHubCall } from "./hub";
@@ -54,7 +56,7 @@ export function Presets() {
       <Input aria-label="Preset name" placeholder="Name" className={s.presetName} maxLength={64} autoFocus disabled={busy} value={name} onChange={(event) => setName(event.target.value)} />
       {editing === "add" && model ? (
         <>
-          <Select aria-label="Model" value={model.model} disabled={busy} options={models.map((entry) => ({ value: entry.model, label: entry.name }))} onValueChange={(value) => {
+          <Select aria-label="Model" value={model.model} disabled={busy} options={models.map((entry) => ({ value: entry.model, label: modelFrom(entry) }))} onValueChange={(value) => {
             setId(value);
             setEffort("default");
             setSpeed("standard");
@@ -85,7 +87,7 @@ export function Presets() {
             const rename = editing && editing !== "add" && editing.name === preset.name;
             return (
               <SettingsListRow key={preset.name} label={preset.name} name={preset.name}
-                meta={chipText(entry?.name ?? preset.model, preset)}
+                meta={chipText(entry === undefined ? (connectionModel(preset.model)?.model ?? preset.model) : modelFrom(entry), preset)}
                 state={!entry ? { word: "Unavailable", tone: "quiet" } : undefined}
                 controls={rename ? form : <>
                   <Button variant="ghost" disabled={busy || !!editing} onClick={() => start(preset)}>Rename</Button>

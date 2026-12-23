@@ -1,6 +1,6 @@
 // What a project's screens show and offer, from the hub's answers: pure, so the tests pin them. The hub checks every
 // call; these say in the desktop's words what a delete does.
-import { deleteWords as eraseWords, isMerged, reviewModel, RUNNER_ID, runModel, settingsPath, tilde, type AgentRow, type OffReason, type OrderCard, type PrRow, type ProjectSettings, type ProjectSummary, type TodoItem } from "../../desktop";
+import { connectionModel, deleteWords as eraseWords, isMerged, reviewModel, RUNNER_ID, runModel, settingsPath, tilde, type AgentRow, type OffReason, type OrderCard, type PrRow, type ProjectSettings, type ProjectSummary, type TodoItem } from "../../desktop";
 import type { Machine } from "../../store";
 import { agentStatus, failedReason, hasEnded, recentlyEnded } from "../agent/model";
 
@@ -37,6 +37,9 @@ export const modelWords = (r: RanOn): string => {
   const fast = (name: string) => (speed === undefined || name.endsWith(` ${speed}`) ? name : `${name.replace(/ Fast$/u, "")} ${speed}`);
   if (r.modelName !== undefined && r.modelName !== "") return fast(r.modelName);
   if (r.model === undefined || r.model === "") return "";
+  // An endpoint's model is what the endpoint calls it: its name says nothing about whose it is.
+  const own = connectionModel(r.model)?.model;
+  if (own !== undefined) return fast(own);
   const id = r.model.replace(/^(antigravity|openai)\//u, "");
   // gpt-6.2-sol: GPT-6.2 Sol.
   const gpt = /^gpt-([^-]+)(.*)$/u.exec(id);

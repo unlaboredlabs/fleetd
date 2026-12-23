@@ -1,3 +1,5 @@
+import { connectionModel } from "../../../shared/connections";
+
 /** Epoch ms of an RFC 3339 timestamp, or undefined when it isn't one. */
 export const parseMs = (iso: string | undefined): number | undefined => {
   if (iso === undefined) return undefined;
@@ -32,6 +34,6 @@ export const middleEllipsis = (s: string, max: number): string => {
   return `${chars.slice(0, head).join("")}…${chars.slice(chars.length - (keep - head)).join("")}`;
 };
 
-/** "claude-opus-5-5" → "opus"; anything unfamiliar is shown whole. */
+/** "claude-opus-5-5" → "opus"; anything unfamiliar, and an endpoint's own model, is shown whole. */
 export const shortModel = (model: string): string =>
-  ["haiku", "sonnet", "opus", "fable"].find((f) => model.split(/[-_.]/u).includes(f)) ?? model;
+  connectionModel(model)?.model ?? ["haiku", "sonnet", "opus", "fable"].find((f) => model.split(/[-_.]/u).includes(f)) ?? model;

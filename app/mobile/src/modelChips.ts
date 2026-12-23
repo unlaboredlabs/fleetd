@@ -1,11 +1,13 @@
 import type { AiChipModel, AiPreset, ChatChip, ModelChip } from "./desktop";
+import { modelLabel, modelWords } from "./desktop";
 import { textDiff } from "./mentions";
 
 export type DraftChip = ModelChip & { readonly start: number; readonly end: number };
 export type Catalog = { models: readonly AiChipModel[]; presets: readonly AiPreset[] };
 export type Step = { kind: "model" } | { kind: "effort" | "speed"; model: AiChipModel; pick: ModelChip };
 export type Choice = {
-  group: "Presets" | "Models" | "Effort" | "Speed";
+  /** "Presets", "Models", an endpoint's name, "Effort" or "Speed". */
+  group: string;
   label: string;
   detail?: string;
   query?: string;
@@ -48,20 +50,18 @@ export const chipCaret = (chip: DraftChip, previous: number, next: number): numb
   return next - chip.start < chip.end - next ? chip.start : chip.end;
 };
 
-const insert = (model: AiChipModel, pick: ModelChip) => ({
-  kind: "insert" as const,
-  pick,
-  text: [model.name, pick.effort, pick.speed].filter(Boolean).join(" "),
-});
-
-const speedStep = (model: AiChipModel, pick: ModelChip): Choice["next"] =>
-  model.speeds.length === 0 ? insert(model, pick) : { kind: "speed", model, pick };
-
 const matches = (label: string, word: string) => label.toLowerCase().includes(word);
 const hasSpeed = (model: AiChipModel, word: string) =>
   model.speeds.length > 0 && ["Standard", ...model.speeds].some((speed) => matches(speed, word));
 
 export const choices = ({ models, presets }: Catalog, step: Step, query: string): Choice[] => {
+  const insert = (model: AiChipModel, pick: ModelChip) => ({
+    kind: "insert" as const,
+    pick,
+    text: [modelLabel(model, models), pick.effort, pick.speed].filter(Boolean).join(" "),
+  });
+  const speedStep = (model: AiChipModel, pick: ModelChip): Choice["next"] =>
+    model.speeds.length === 0 ? insert(model, pick) : { kind: "speed", model, pick };
   const rows: Choice[] = [];
   const needle = query.trim().toLowerCase();
   const words = needle.split(/\s+/u);
@@ -73,7 +73,7 @@ export const choices = ({ models, presets }: Catalog, step: Step, query: string)
       if (words.every((word) => matches(`${name} ${next.text}`, word))) rows.push({ group: "Presets", label: name, detail: next.text, next });
     }
     for (const model of models) {
-      const suffix = words.findIndex((word) => !matches(`${model.name} ${model.model}`, word));
+      const suffix = words.findIndex((word) => !matches(modelWords(model), word));
       if (suffix === 0) continue;
       const rest = suffix < 0 ? [] : words.slice(suffix);
       const [effort = "", speed] = rest;
@@ -82,7 +82,7 @@ export const choices = ({ models, presets }: Catalog, step: Step, query: string)
       const effortMatch = model.efforts.some((level) => matches(level, effort));
       if (!effortMatch && (speed || (effort && !hasSpeed(model, effort)))) continue;
       const next: Choice["next"] = effortMatch ? { kind: "effort", model, pick } : speedStep(model, pick);
-      rows.push({ group: "Models", label: model.name, next, query: rest.join(" ") });
+      rows.push({ group: model.connection?.name ?? "Models", label: model.name, next, query: rest.join(" ") });
     }
   } else {
     const { model, pick } = step;

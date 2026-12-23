@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PrGetOutput, ReviewAssignment, ReviewSlot } from "../../desktop";
-import { amendment, assignmentOf } from "./reviewers";
+import { amendment, assignmentOf, reviewerName } from "./reviewers";
 
 const first: ReviewSlot = { model: "first", effort: "high", mandate: "required" };
 const second: ReviewSlot = { model: "second", effort: "medium", mandate: "exact" };
@@ -51,5 +51,12 @@ describe("changing reviewers on the phone", () => {
     expect(amendment(change, opened, [first, first])?.reviewers).toHaveLength(2);
     expect(amendment(change, opened, [{ ...first, effort: "medium" }, second])).toBeDefined();
     expect(opened.reviewers).toEqual([first, second]);
+  });
+
+  it("says whose a model is where two endpoints serve the same one", () => {
+    const kimi = (id: string, name: string) => ({ id: `@${id}/moonshotai/kimi-k3`, name: "Kimi K3", company: `@${id}`, defaultEffort: "high" as const, efforts: [], connection: { id, name, model: "moonshotai/kimi-k3" } });
+    const [acme, router] = [kimi("a1b2c3d4", "Acme"), kimi("e5f6a7b8", "Router")];
+    expect(reviewerName({ ...opened, models: [...opened.models, acme] }, { model: acme.id })).toBe("Kimi K3");
+    expect(reviewerName({ ...opened, models: [acme, router] }, { model: router.id })).toBe("Kimi K3 from Router");
   });
 });

@@ -7,29 +7,35 @@
 // move, ←/→ change the level, Shift+←/→ the speed, Enter picks, Esc closes. This menu's own pick on a model switched off since, or of a
 // company no longer connected, keeps its row under its company, saying which, so its level still changes; another
 // pick's such model isn't offered here.
-import { Check, ChevronDown, Search } from "lucide-react";
+import { Check, ChevronDown, ChevronLeft, ChevronRight, Search } from "lucide-react";
 import { Fragment, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import type { AiCompany, AiModel, AiPick, Effort } from "../../../shared/contracts";
+import type { AiModel, AiPick, Effort } from "../../../shared/contracts";
 import { Popover, PopoverContent, PopoverTrigger, cx } from "../../ui";
-import { AUTO, companyName, EFFORT_WORD, effortsFor, guessCompany, modelKey, modelOf, nameOf, offWords, pickOf, pinWords, type Speed, SPEED_WORD, speedCost, speedOf, speedsOf, WORKSPACE } from "./modelsModel";
+import { AUTO, companyOfPin, EFFORT_WORD, effortsFor, groupName, groupOf, modelKey, modelOf, nameOf, offWords, pickOf, pinWords, type Speed, SPEED_WORD, speedCost, speedOf, speedsOf, WORKSPACE } from "./modelsModel";
+import { inOrder } from "./endpoints/model";
 import m from "./modelMenu.module.css";
 
 type ModelEntry = { key: string; kind: "model"; name: string; note: string | undefined; model: AiModel };
-type Entry = { key: string; kind: "workspace"; name: string } | { key: string; kind: "auto"; name: string } | ModelEntry;
+type Entry = { key: string; kind: "workspace"; name: string } | { key: string; kind: "auto"; name: string } | MoreEntry | ModelEntry;
+/** An endpoint with too many models for one list: one row that opens them in the menu. */
+type MoreEntry = { key: string; kind: "more"; name: string; group: string; from: string };
 type Pinned = Extract<AiPick, { model: string }>;
 
-const NONE: ReadonlySet<AiCompany> = new Set();
+/** The most models of one endpoint a menu lists at once; past it, they are one step in. */
+const FOLD = 8;
 
-/** Every word of `query` is in the entry's name, company or id. */
+const NONE: ReadonlySet<string> = new Set();
+
+/** Every word of `query` is in the entry's name, provider, id or maker. */
 function matches(e: Entry, query: string): boolean {
   const words = query.toLowerCase().split(/\s+/u).filter((w) => w !== "");
   if (words.length === 0) return true;
-  const hay = (e.kind === "model" ? [e.name, companyName(e.model.company), e.model.id] : [e.name]).join(" ").toLowerCase();
+  const hay = (e.kind === "model" ? [e.name, groupName(e.model), e.model.connection?.model ?? e.model.id, e.model.connection?.maker ?? ""] : [e.name]).join(" ").toLowerCase();
   return words.every((w) => hay.includes(w));
 }
 
 /** The quiet note a menu row says under a model's name: only why the model isn't offered as it is. */
-function modelNote(model: AiModel, unconnected: ReadonlySet<AiCompany>): string | undefined {
+function modelNote(model: AiModel, unconnected: ReadonlySet<string>): string | undefined {
   if (model.off === true) return offWords(model, unconnected);
   if (model.refused !== undefined) return "Refused for this workspace";
   return undefined;
@@ -45,7 +51,7 @@ export function ModelMenu(props: {
   auto: string;
   value: AiPick | undefined;
   /** The companies `ai_models_get` says aren't connected: a pin on one of theirs says so. */
-  unconnected?: ReadonlySet<AiCompany> | undefined;
+  unconnected?: ReadonlySet<string> | undefined;
   /** A bot's: the workspace's pick in words; Workspace's comes first and `value` undefined is it. */
   workspace?: string | undefined;
   disabled: boolean;
@@ -59,6 +65,8 @@ export function ModelMenu(props: {
   const unconnected = props.unconnected ?? NONE;
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
+  // The endpoint whose models the menu shows alone, one step in.
+  const [within, setWithin] = useState<{ group: string; from: string } | undefined>(undefined);
   const listId = useId();
   const pinned: Pinned | undefined = value !== undefined && "model" in value ? value : undefined;
   // The pick's row: its model's one row (an older hub's fast-mode entry for a Fast pick), else the pin as it is.
@@ -75,37 +83,74 @@ export function ModelMenu(props: {
     if (!reviewer && pinned !== undefined && pinnedRow === undefined) {
       const efforts = effortsFor(models, pinned);
       const speed = speedOf(pinned);
-      listed.push({ id: pinned.model, name: nameOf(models, pinned), company: guessCompany(pinned.model), efforts, defaultEffort: pinned.reasoning, off: true, ...(speed === undefined ? {} : { speeds: [speed] }) });
+      listed.push({ id: pinned.model, name: nameOf(models, pinned), company: companyOfPin(pinned.model), efforts, defaultEffort: pinned.reasoning, off: true, ...(speed === undefined ? {} : { speeds: [speed] }) });
     }
     // The hub lists a pick's model that is off last: it goes under its own company's heading, after that company's models.
-    const order = [...new Set(listed.map((x) => x.company))];
-    listed.sort((a, b) => order.indexOf(a.company) - order.indexOf(b.company));
+    const order = [...new Set(listed.map(groupOf))];
+    listed.sort((a, b) => order.indexOf(groupOf(a)) - order.indexOf(groupOf(b)));
     for (const model of listed) out.push({ key: modelKey(model), kind: "model", name: model.name, note: modelNote(model, unconnected), model });
     return out;
   }, [models, pinned, pinnedRow, current, unconnected, props.workspace, reviewer]);
-  const shown = useMemo(() => entries.filter((e) => matches(e, query)), [entries, query]);
+  const maker = (e: Entry | undefined): string => (e?.kind === "model" ? (e.model.connection?.maker ?? "") : "");
+  const inside = (group: string, words: string) =>
+    inOrder(entries.filter((e) => e.kind === "model" && groupOf(e.model) === group && matches(e, words)), (e) => ({ name: e.name, maker: maker(e) }));
+  /** What the menu lists: one endpoint's models by their maker, or everything, an endpoint with many as one row. */
+  const listOf = (group: string | undefined, words: string): Entry[] => {
+    if (group !== undefined) return inside(group, words).list;
+    if (words.trim() !== "") return entries.filter((e) => matches(e, words));
+    const counts = new Map<string, number>();
+    for (const e of entries) if (e.kind === "model" && e.model.connection !== undefined) counts.set(groupOf(e.model), (counts.get(groupOf(e.model)) ?? 0) + 1);
+    return entries.flatMap((e, i): Entry[] => {
+      if (e.kind !== "model") return [e];
+      const of = groupOf(e.model);
+      const count = counts.get(of) ?? 0;
+      if (count <= FOLD) return [e];
+      const next = entries[i + 1];
+      const last = next?.kind !== "model" || groupOf(next.model) !== of;
+      return [...(e.key === current ? [e] : []), ...(last ? [{ key: `more:${of}`, kind: "more" as const, name: `${String(count)} models`, group: of, from: groupName(e.model) }] : [])];
+    });
+  };
+  const shown = listOf(within?.group, query);
+  const headed = within !== undefined && inside(within.group, query).headed;
 
   // The row under the keys: the current pick's when the menu opens or the search empties, the first match as it narrows.
   const [lit, setLit] = useState(0);
-  const pickAt = () => Math.max(0, entries.findIndex((e) => e.key === current));
+  const pickAt = (group = within?.group) => Math.max(0, listOf(group, "").findIndex((e) => e.key === current));
+  /** Into an endpoint's own list, or back out to all, on the row that opened it. */
+  const go = (to: { group: string; from: string } | undefined) => {
+    setLit(to === undefined ? Math.max(0, listOf(undefined, "").findIndex((e) => e.key === `more:${within?.group ?? ""}`)) : pickAt(to.group));
+    setWithin(to);
+    setQuery("");
+    setDraft(undefined);
+    list.current?.scrollTo({ top: 0 });
+    search.current?.focus();
+  };
   // A level or a speed moved on a row, until Enter or a click picks it at them.
   const [draft, setDraft] = useState<{ key: string; level?: Effort; speed?: Speed | "standard" } | undefined>(undefined);
   const list = useRef<HTMLDivElement>(null);
+  const search = useRef<HTMLInputElement>(null);
   const keyed = useRef(false);
   useEffect(() => {
     if (!keyed.current) return;
     keyed.current = false;
     list.current?.querySelector<HTMLElement>(`[data-index='${lit}']`)?.scrollIntoView({ block: "nearest" });
   }, [lit]);
-  // Opened on the pick: it is in view, without the list jumping as it shows.
+  // Opened on the pick: it is in view, with the row under it that opens the rest of its endpoint, without the list
+  // jumping as it shows.
   useEffect(() => {
     if (!open) return;
-    const raf = requestAnimationFrame(() => list.current?.querySelector<HTMLElement>("[aria-selected='true']")?.scrollIntoView({ block: "nearest" }));
+    const raf = requestAnimationFrame(() => {
+      const rows = [...(list.current?.querySelectorAll<HTMLElement>("[data-model]") ?? [])];
+      const at = rows.findIndex((r) => r.getAttribute("aria-selected") === "true");
+      if (rows[at + 1]?.dataset.model?.startsWith("more:") === true) rows[at + 1]?.scrollIntoView({ block: "nearest" });
+      rows[at]?.scrollIntoView({ block: "nearest" });
+    });
     return () => cancelAnimationFrame(raf);
   }, [open]);
 
   const close = () => {
     setOpen(false);
+    setWithin(undefined);
     setQuery("");
     setDraft(undefined);
   };
@@ -125,6 +170,7 @@ export function ModelMenu(props: {
   const setSpeed = (e: ModelEntry, speed: Speed | undefined) => setDraft({ key: e.key, ...(draft?.key === e.key && draft.level !== undefined ? { level: draft.level } : {}), speed: speed ?? "standard" });
   /** Picks a row, at `level` when given, else where the row stands, and at the speed it stands at. */
   const pick = (e: Entry, level?: Effort) => {
+    if (e.kind === "more") return go(e);
     close();
     if (e.kind === "workspace") {
       if (again || current !== WORKSPACE) props.onChange(null);
@@ -144,6 +190,9 @@ export function ModelMenu(props: {
       if (shown.length === 0) return;
       keyed.current = true;
       setLit((i) => (i + (ev.key === "ArrowDown" ? 1 : shown.length - 1)) % shown.length);
+    } else if (within !== undefined && query === "" && ev.key === "Backspace") {
+      ev.preventDefault();
+      go(undefined);
     } else if (ev.key === "Enter") {
       ev.preventDefault();
       if (e !== undefined) pick(e);
@@ -164,13 +213,16 @@ export function ModelMenu(props: {
     }
   };
 
+  // Where a model comes from, only when another provider has one of the same name.
+  const twin = pinnedRow !== undefined && models.some((x) => x.name === pinnedRow.name && groupOf(x) !== groupOf(pinnedRow));
+  const from = twin ? ` from ${groupName(pinnedRow)}` : "";
   const trigger = reviewer
     ? pinned === undefined ? props.label : quiet(nameOf(models, pinned), modelOf(models, pinned)?.efforts.length === 0 ? "" : EFFORT_WORD[pinned.reasoning])
     : value === undefined
       ? "Workspace's"
       : pinned === undefined
         ? quiet("Auto", props.auto)
-        : quiet(pinWords(models, pinned), effortsFor(models, pinned).length > 0 ? EFFORT_WORD[pinned.reasoning] : "");
+        : quiet(`${pinWords(models, pinned)}${from}`, effortsFor(models, pinned).length > 0 ? EFFORT_WORD[pinned.reasoning] : "");
   return (
     <Popover
       open={open}
@@ -197,15 +249,22 @@ export function ModelMenu(props: {
         onPointerMove={(ev) => ev.stopPropagation()}
       >
         <div className={m.search}>
-          <Search aria-hidden />
+          {within === undefined ? (
+            <Search aria-hidden />
+          ) : (
+            <button type="button" className={m.back} aria-label="All providers" title="All providers" onClick={() => go(undefined)}>
+              <ChevronLeft aria-hidden />
+            </button>
+          )}
           <input
+            ref={search}
             className={m.searchInput}
             role="combobox"
             aria-label={`Search ${props.label.toLowerCase()}`}
             aria-expanded
             aria-controls={listId}
             aria-activedescendant={shown[lit] === undefined ? undefined : `${listId}-${lit}`}
-            placeholder="Search models"
+            placeholder={within === undefined ? "Search models" : `Search ${within.from}`}
             autoComplete="off"
             spellCheck={false}
             value={query}
@@ -221,8 +280,9 @@ export function ModelMenu(props: {
           {shown.length === 0 ? <div className={m.none}>{`No model matches “${query.trim()}”`}</div> : null}
           {shown.map((e, i) => {
             const before = shown[i - 1];
-            const company = e.kind === "model" ? companyName(e.model.company) : undefined;
-            const heading = company !== undefined && (before?.kind !== "model" || companyName(before.model.company) !== company) ? company : undefined;
+            const headOf = (x: Entry | undefined) => (within !== undefined ? (headed ? { key: maker(x), name: maker(x) } : undefined) : x?.kind === "model" ? { key: groupOf(x.model), name: groupName(x.model) } : x?.kind === "more" ? { key: x.group, name: x.from } : undefined);
+            const under = headOf(e);
+            const heading = under !== undefined && under.name !== "" && headOf(before)?.key !== under.key ? under.name : undefined;
             const selected = e.key === current;
             const level = e.kind === "model" ? levelOf(e) : undefined;
             const levels = e.kind === "model" ? e.model.efforts : [];
@@ -300,7 +360,7 @@ export function ModelMenu(props: {
                     <span className={m.levelWord}>{chosenWords}</span>
                   ) : null}
                   <span className={m.tick} aria-hidden>
-                    {selected ? <Check /> : null}
+                    {e.kind === "more" ? <ChevronRight className={m.into} /> : selected ? <Check /> : null}
                   </span>
                 </div>
               </Fragment>

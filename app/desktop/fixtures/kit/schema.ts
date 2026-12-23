@@ -13,7 +13,13 @@ const SCHEMA_DIR = path.resolve(import.meta.dirname, "../../src/shared/contracts
 type Doc = { $defs: Record<string, JsonValue> } & JsonObject;
 const read = (file: string) => JSON.parse(fs.readFileSync(path.join(SCHEMA_DIR, file), "utf8")) as Doc;
 /** A schema file joined to the shared defs it reaches (schema/defs.json), as one document. */
-const load = (file: string): Doc => selfContained(read(file), read(SHARED_DEFS));
+const load = (file: string): Doc => {
+  const doc = selfContained<Doc>(read(file), read(SHARED_DEFS));
+  // A model on an endpoint is of a company of its own (src/shared/connections.ts connectionCompany), beside the known ones.
+  const company = doc.$defs["AiCompany"];
+  if (company !== undefined) doc.$defs["AiCompany"] = { anyOf: [company, { type: "string", pattern: "^@[a-z0-9]{8}$" }] };
+  return doc;
+};
 
 /**
  * The contracts leave objects open (serde ignores unknown fields), but a fixture with a field the hub never sends,

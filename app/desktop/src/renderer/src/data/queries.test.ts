@@ -49,6 +49,11 @@ describe("data layer", () => {
     expect(invalidate).toEqual(expect.arrayContaining([{ tool: "ai_models_get" }, { tool: "ai_picks_get" }]));
   });
 
+  it("reads an endpoint's pages, and every list that offers its models, anew when one changes", () => {
+    const { invalidate } = effectsOf({ seq: 3, at: AT, type: "ai_connections.changed", summary: "Endpoint", data: { connectionId: "a1b2c3d4" } });
+    expect(invalidate).toEqual(expect.arrayContaining(["ai_connections_get", "ai_connection_models_get", "ai_picks_get", "ai_models_get", "ai_chip_catalog"].map((tool) => ({ tool }))));
+  });
+
   it("takes a fresh snapshot when a card opens in a bot that isn't in the list, so what the icon counts can be found", () => {
     const waiting = (projectId: string, openItems: object[]) =>
       effectsOf({ seq: 3, at: AT, type: "chat.waiting", summary: "Waits", machineId: "devbox", projectId, data: { openItems } }, {}, { "devbox/shop": {} }).resync;

@@ -546,6 +546,10 @@ function Bots({ usage, cloud }: { usage: WorkspaceUsageOutput; cloud: boolean })
   return <Folded title="Bots" columns={columns} rows={rows} />;
 }
 
+/** What reviews cost; "No price" for those on an endpoint that publishes none, and "+" where only some had one. */
+const reviewCost = (costUsd: number, estimated: boolean | undefined, noPrice: boolean): string =>
+  !noPrice ? usd(costUsd, estimated) : costUsd === 0 ? "No price" : `${usd(costUsd, estimated)}+`;
+
 /** Cost and run count per model lane under Usage as "Review". None: no section. */
 function Review({ usage }: { usage: WorkspaceUsageOutput }) {
   const review = usage.review;
@@ -556,7 +560,7 @@ function Review({ usage }: { usage: WorkspaceUsageOutput }) {
       title="Review"
       aside={
         <Text size="sm" tone="quiet" tabular>
-          {`${usd(review.costUsd, review.estimated)} · ${count(review.runs)} ${review.runs === 1 ? "run" : "runs"}`}
+          {`${reviewCost(review.costUsd, review.estimated, review.lanes.some((l) => l.noPrice === true))} · ${count(review.runs)} ${review.runs === 1 ? "run" : "runs"}`}
         </Text>
       }
       hint="Review runs and model cost per lane over the period. Figures marked ~ are estimated from token counts when a runner doesn't report API cost directly."
@@ -600,7 +604,7 @@ function Review({ usage }: { usage: WorkspaceUsageOutput }) {
                   <span className={u.bar} aria-hidden>
                     <span style={{ width: `${Math.round(share(lane.costUsd, maxCost) * 100)}%` }} />
                   </span>
-                  {usd(lane.costUsd, lane.estimated)}
+                  {reviewCost(lane.costUsd, lane.estimated, lane.noPrice === true)}
                 </span>
               </td>
             </tr>

@@ -2,6 +2,7 @@ import { ChevronRight } from "lucide-react";
 import { Fragment, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { AiChipModel, AiPreset, ModelChip } from "../../../shared/contracts";
 import { useData, useToolQuery } from "../../src/data/react";
+import { modelLabel, modelWords } from "../../../shared/modelLabel";
 import { cx, Text } from "../../ui";
 import { chipText, offered } from "./modelChips";
 import s from "./mentionPicker.module.css";
@@ -21,18 +22,18 @@ function choices({ step, query }: Picker, models: AiChipModel[], presets: AiPres
       const model = models.find((entry) => offered(entry, preset));
       if (!model) continue;
       const { name, ...chip } = preset;
-      const detail = chipText(model.name, chip);
+      const detail = chipText(modelLabel(model, models), chip);
       if (words.every((word) => matches(`${name} ${detail}`, word))) rows.push({ group: "Presets", title: name, detail, model, chip });
     }
     for (const model of models) {
-      const label = `${model.name} ${model.model}`;
+      const label = modelWords(model);
       const suffix = words.findIndex((word) => !matches(label, word));
       if (suffix === 0) continue;
       const rest = suffix < 0 ? [] : words.slice(suffix);
       const [effort, speed] = rest;
       const hasSpeed = (word: string) => model.speeds.length > 0 && ["standard", ...model.speeds].some((value) => matches(value, word));
       const chip = { model: model.model };
-      const row: Choice = { group: "Models", title: model.name, chip, model };
+      const row: Choice = { group: model.connection?.name ?? "Models", title: model.name, chip, model };
       if (model.efforts.some((value) => !effort || matches(value, effort))) {
         if (rest.length > 2 || (speed && !hasSpeed(speed))) continue;
         row.next = { kind: "Effort", chip };
@@ -45,7 +46,7 @@ function choices({ step, query }: Picker, models: AiChipModel[], presets: AiPres
   }
   const model = models.find((entry) => offered(entry, step.chip));
   if (!model) return [];
-  const group = `${chipText(model.name, step.chip)} — ${step.kind}`;
+  const group = `${chipText(modelLabel(model, models), step.chip)} — ${step.kind}`;
   if (step.kind === "Effort") {
     for (const effort of [...model.efforts, undefined]) {
       const title = effort ?? "Skip";
@@ -102,7 +103,7 @@ export function useModelPicker(apply: (start: number, end: number, chip: ModelCh
   const choose = (row: Choice) => {
     if (!picker) return;
     if (row.next) return setPicker({ ...picker, step: row.next, query: row.query ?? "", index: 0 });
-    apply(picker.start, picker.end, row.chip, chipText(row.model.name, row.chip));
+    apply(picker.start, picker.end, row.chip, chipText(modelLabel(row.model, catalog.data?.models ?? []), row.chip));
     close();
   };
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {

@@ -6,7 +6,7 @@ import { createDataLayer } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
 import { click, domRoot, fakeHub, LIVE, settle, type Call } from "../dom.test-util";
-import { BotModels } from "./Models";
+import { BotModels, WorkspaceModels } from "./Models";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
@@ -38,6 +38,10 @@ let lead: { running?: AiModelRef; switching?: true; error?: string };
 let switchOnPick: boolean;
 /** ai_picks_set's answers, held until the test lets them go (`release`), when set. */
 let held: (() => void)[] | undefined;
+/** The picks that went back to Auto when their endpoint was removed. */
+let lost: AiPicksGetOutput["lost"];
+/** An endpoint with Kimi K3, on or not, on a hub that has endpoints. */
+let endpoint: { enabled: boolean } | undefined;
 
 const dom = domRoot({
   before: () => {
@@ -49,11 +53,14 @@ const dom = domRoot({
     lead = { running: { model: "claude-opus-5-5" } };
     switchOnPick = true;
     held = undefined;
+    lost = undefined;
+    endpoint = undefined;
   },
 });
 
 const view = (withBot: boolean): AiPicksGetOutput => ({
   ...workspace,
+  ...(lost === undefined ? {} : { lost }),
   ...(withBot
     ? {
         bot,
@@ -73,6 +80,8 @@ const answer = (tool: string, input: unknown) => {
       return ok({ version: "0.9.0", protocol: 1, busy: [], admin: role === "owner", me: { personId: "p_aaaaaaaa", name: "Sam", role, createdAt: AT } });
     case "ai_models_get":
       return ok({ canEdit: role === "owner", companies: ["claude", "google", "openai"].map((company) => ({ company, connected: !unconnected.includes(company), source: "fallback", models: [] })) });
+    case "ai_connections_get":
+      return ok({ canEdit: role === "owner", connections: [{ id: "a1b2c3d4", name: "Acme", address: "https://api.acme.dev/v1", keySet: true, kinds: ["chat"], models: [{ id: "moonshotai/kimi-k3", name: "Kimi K3", enabled: endpoint?.enabled, context: 262_144, efforts: ["low", "high"] }] }] });
     case "ai_picks_get":
       return ok(view((input as { projectId?: string }).projectId !== undefined));
     case "ai_picks_set": {
@@ -104,7 +113,7 @@ const render = async (node: React.ReactNode, calls: Call[] = []) => {
     await Promise.resolve();
   });
   await act(async () => {
-    fake.push(LIVE);
+    fake.push(endpoint === undefined ? LIVE : { t: "state", state: { phase: "live", hub: "devbox:4710", protocol: 1, features: ["ai_connections"] } });
     fake.push({ t: "snapshot", snapshot: { cursor: 1, attention: [], machines: [], projects: [] } } as never);
     await Promise.resolve();
   });
@@ -161,4 +170,49 @@ it("picks in quick succession go in order, and only the last one shows and is sw
   for (let i = 0; i < 3; i++) await settle();
   expect(picker("Leads think with")?.textContent).toBe("Opus 5.5 Fast · high");
   expect(row("leads")).toContain("Switching to Opus 5.5 Fast… · Opus 5.5 answers until then");
+});
+
+it("says which model a pick was on before its endpoint was removed, where the pick is, until it is chosen again", async () => {
+  lost = [
+    { part: "agents", was: "Kimi K3 on Acme" },
+    { part: "leads", bot: true, was: "GLM 5.3 on Acme" },
+  ];
+  await render(<WorkspaceModels />);
+  expect(row("agents")).toContain("Kimi K3 on Acme was removed");
+  expect(row("leads")).not.toContain("was removed");
+  workspace = { ...workspace, agents: { model: "gemini-4-argon", reasoning: "high" } };
+  dom.root.render(null);
+  await settle();
+  await render(<WorkspaceModels />);
+  expect(row("agents")).not.toContain("was removed");
+});
+
+it("says an endpoint's model waits for a machine, not that it is off, while none online can run it", async () => {
+  models = [...MODELS, { company: "@a1b2c3d4", id: "@a1b2c3d4/moonshotai/kimi-k3", name: "Kimi K3", efforts: ["low", "high"], defaultEffort: "high", connection: { id: "a1b2c3d4", name: "Acme", model: "moonshotai/kimi-k3" }, off: true }];
+  workspace = { ...workspace, agents: { model: "@a1b2c3d4/moonshotai/kimi-k3", reasoning: "high" } };
+  endpoint = { enabled: true };
+  await render(<WorkspaceModels />);
+  expect(row("agents")).toContain("No machine online can run it");
+  expect(row("agents")).not.toContain("Off in Settings");
+  endpoint = { enabled: false };
+  dom.root.render(null);
+  await settle();
+  await render(<WorkspaceModels />);
+  expect(row("agents")).toContain("Off in Settings › AI & models");
+  expect(row("agents")).not.toContain("No machine");
+});
+
+it("offers an endpoint's models under its name, each twin its own, with one search over all", async () => {
+  const kimi = (id: string, name: string): AiModel => ({ company: `@${id}`, id: `@${id}/moonshotai/kimi-k3`, name: "Kimi K3", efforts: ["low", "high"], defaultEffort: "high", connection: { id, name, model: "moonshotai/kimi-k3" } });
+  models = [...MODELS, kimi("a1b2c3d4", "Acme"), kimi("e5f6a7b8", "Router")];
+  const calls: Call[] = [];
+  await render(<WorkspaceModels />, calls);
+  await open("Agents think with");
+  const twins = rows().filter((o) => nameOf(o) === "Kimi K3");
+  expect(twins).toHaveLength(2);
+  const last = twins[1];
+  if (last === undefined) throw new Error("no twin");
+  await click(last);
+  for (let i = 0; i < 3; i++) await settle();
+  expect(sets(calls)).toEqual([{ part: "agents", pick: { model: "@e5f6a7b8/moonshotai/kimi-k3", reasoning: "high" } }]);
 });
