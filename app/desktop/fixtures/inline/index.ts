@@ -159,6 +159,11 @@ export default defineGroup({
     const items = inlineItems(base("typical"));
     const marked = inlineItems(base("typical"), "inline-hidden", "A chat with approvals whose fields hide or reorder text, each shown as its mark, and an email in several languages shown as written.", hidden.items);
     const sends = inlineItems(base("typical"), "inline-google", google.note, google.items, ["Sort out Tuesday's lunch with Ana, and tell everyone about the move.", "On it. Each of these waits for your OK."]);
-    return [items, inlineFailures(base("typical")), marked, sends, inlineBots(base("typical"))];
+    // The five kinds, each refused by the safety check: the longest answers a card has.
+    const refused = google.items
+      .filter((i) => ["Q81", "Q82", "Q83", "Q88", "Q84"].includes(i.requestId))
+      .map((i) => ({ ...i, permission: { ...i.permission, checker: { verdict: "block", reason: "You didn't ask for anything to go to this address." } } }));
+    const blocked = inlineItems(base("typical"), "inline-google-blocked", "Google sends the safety check refused: a mail, a reply, an invitation, a shared file and a changed event.", refused, ["Sort out Tuesday's lunch with Ana.", "The safety check stopped these. Each waits for you."]);
+    return [items, inlineFailures(base("typical")), marked, sends, blocked, inlineBots(base("typical"))];
   },
 });

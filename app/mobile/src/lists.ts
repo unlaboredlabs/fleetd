@@ -457,7 +457,7 @@ export const approvalView = (r: HumanRequest, projectTitle: string | undefined):
   // A command's text is the workspace's summary of the fields above ("Run … on … in …: why"), so it isn't said again.
   // Nor is a Google call's, which names the tool alone.
   if (command === undefined && ask === undefined) add("Asked", r.text, { lines: true });
-  const sent = ask === undefined ? false : ask.fields.some((f) => [...f.values, f.from ?? ""].some((v) => hasHidden(v))) || hasHidden(ask.text?.value ?? "", true);
+  const sent = ask === undefined ? false : [...ask.fields.flatMap((f) => [...f.values, f.from ?? ""]), ...(ask.was?.guests ?? []), ask.was?.place ?? ""].some((v) => hasHidden(v)) || hasHidden(ask.text?.value ?? "", true);
   const hidden = sent || hasHidden(who) || hasHidden(wants) || fields.some((f) => (f.words ?? [f.value]).some((v) => hasHidden(v, f.lines === true)));
   return { title: `${who} ${wants}`, who, wants, risk, fields, ask, hidden };
 };

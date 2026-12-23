@@ -70,6 +70,8 @@ export const fixtures = [
   "inline-hidden",
   // What a bot sends through Google: a mail, a reply, an invitation and a share (fixtures/inline/google.json).
   "inline-google",
+  // The five kinds as the safety check refuses them, with the longest answers (fixtures/inline/index.ts).
+  "inline-google-blocked",
   // A proposed bot's card in every state (fixtures/inline/propose.json).
   "inline-bots",
   // Three hubs, nineteen bots, each with pins and sections: what each of the sidebar's layouts has to carry.
@@ -285,6 +287,50 @@ export const screens: readonly Screen[] = [
       }
       await card(85).getByRole("button", { name: "Show all" }).click();
       await card(85).getByRole("button", { name: "and 6 more" }).click();
+    },
+  },
+  // The same five kinds refused by the safety check, whose answers are the longest: at every width a card can have, no
+  // control lies over another, and opening the input moves none of them.
+  {
+    id: "chat",
+    route: CHAT,
+    fixtures: ["inline-google-blocked"],
+    variant: "inline-google-blocked",
+    check: async (page) => {
+      for (const n of [81, 82, 83, 84, 88]) {
+        const card = page.locator(`[data-request="Q${String(n)}"]`);
+        await expect(card.getByRole("button", { name: "Approve anyway" })).toBeVisible();
+        await expect(card.getByRole("button", { name: "Keep it blocked" })).toBeVisible();
+        // Measured in the page in one go: a real click at each width took this screen near its time limit.
+        const measured = await card.evaluate((el, widths) => {
+          const summary = el.querySelector("summary") as HTMLElement;
+          const controls = [...[...el.querySelectorAll("button")].filter((b) => /^(Approve anyway|Keep it blocked)$/.test(b.textContent)), summary];
+          // Within the card, so a scroll of the chat isn't a move.
+          const boxes = () => controls.map((c) => {
+            const [a, b] = [c.getBoundingClientRect(), el.getBoundingClientRect()];
+            return { left: a.left - b.left, right: a.right - b.left, top: a.top - b.top, bottom: a.bottom - b.top };
+          });
+          return widths.map((width) => {
+            (el as HTMLElement).style.width = width;
+            const closed = boxes();
+            summary.click();
+            const [opened, pre, card] = [boxes(), el.querySelector("pre")?.getBoundingClientRect().width ?? 0, el.getBoundingClientRect().width];
+            summary.click();
+            return { width, closed, opened, pre, card };
+          });
+        }, ["328px", "340px", "350px", "375px", ""]);
+        for (const { width, closed, opened, pre, card: all } of measured) {
+          const at = `Q${String(n)} at ${width || "its own"} width`;
+          expect(closed, at).toHaveLength(3);
+          for (const [i, a] of closed.entries()) {
+            expect(a.left, at).toBeGreaterThanOrEqual(0);
+            expect(a.right, at).toBeLessThanOrEqual(all + 4);
+            for (const b of closed.slice(i + 1)) expect(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top, `${at}: ${JSON.stringify([a, b])}`).toBe(true);
+          }
+          expect(opened, `${at}, opened`).toEqual(closed);
+          expect(pre, `${at}: the input's width`).toBeGreaterThan(all - 40);
+        }
+      }
     },
   },
   // A proposed bot's card for someone who may not create bots, and one whose answer never arrived: both keep their size.

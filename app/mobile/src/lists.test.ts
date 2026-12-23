@@ -132,6 +132,11 @@ describe("a call through Google", () => {
   it("warns of a hidden character in anything it shows", () => {
     expect(approvalView(card(reply, { title: "Lunch\u202e" }), "storefront").hidden).toBe(true);
     expect(approvalView(card(reply, { title: "Lunch", from: "An\u200ba" }), "storefront").hidden).toBe(true);
+    // A changed event's place and guests as they are now, which its title alone leaves.
+    const change = { event_id: "e1", title: "Lunch" };
+    expect(approvalView(card(change, { title: "Lunch", location: "Room 2", guests: ["ana@example.com"] }, "calendar_update_event"), "storefront").hidden).toBe(false);
+    expect(approvalView(card(change, { title: "Lunch", location: "Room\u200b 2" }, "calendar_update_event"), "storefront").hidden).toBe(true);
+    expect(approvalView(card({ ...change, guests: ["bo@example.com"] }, { title: "Lunch", guests: ["ana\u200b@example.com"] }, "calendar_update_event"), "storefront").hidden).toBe(true);
     // JSON writes a carriage return as \\r: the input alone wouldn't warn of it.
     expect(approvalView(card({ ...reply, body: "Yes\rNo" }), "storefront").hidden).toBe(true);
   });

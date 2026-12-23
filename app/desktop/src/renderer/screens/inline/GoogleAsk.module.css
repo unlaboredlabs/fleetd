@@ -171,9 +171,13 @@
 .more:focus-visible {
   border-radius: var(--radius-sm);
 }
-/* The answers, and the whole input at the same line's end: opened, it grows under them and they stay where they are. */
+/* The answers, and the whole input at the same line's end, or on a line of its own where the three don't fit: opened,
+   it grows under them and they stay where they are. */
 .foot {
-  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  column-gap: var(--space-2);
   min-width: 0;
 }
 .answers {
@@ -181,11 +185,21 @@
   flex-wrap: wrap;
   gap: var(--space-1);
 }
+/* Its line and what it opens each take their own place in the foot. A browser that keeps it a box
+   moves its line under the answers as it opens. */
+.everything {
+  display: contents;
+  min-width: 0;
+}
+.everything::details-content {
+  flex: 0 0 100%;
+  min-width: 0;
+}
 .everything summary {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 2px;
-  width: max-content;
   height: 28px;
   color: var(--quiet);
   font-size: var(--text-sm);
@@ -212,15 +226,10 @@
   margin-top: var(--space-2);
 }
 .answers + .everything summary {
-  position: absolute;
-  top: 0;
-  right: -4px;
+  margin-right: -4px;
 }
 @container (width < 340px) {
   .leaf {
     width: 72px;
-  }
-  .answers + .everything summary {
-    position: static;
   }
 }
