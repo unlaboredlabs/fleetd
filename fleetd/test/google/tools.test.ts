@@ -99,7 +99,7 @@ test("an event keeps its own time zone, whole days, and mails only guests", () =
     send_updates: "none", create_meeting_room: false, exclude_organizer: true,
   });
   expect(sent("calendar_create_event", { title: "Off", start: "2026-01-31", end: "2026-02-01", guests: ["a@example.com"], meet: true })).toEqual({
-    slug: "CREATE_EVENT", calendar_id: "primary", summary: "Off", start_date: "2026-01-31", end_date: "2026-02-01", attendees: ["a@example.com"], send_updates: "all", create_meeting_room: true, exclude_organizer: false,
+    slug: "CREATE_EVENT", calendar_id: "primary", summary: "Off", start_date: "2026-01-31", end_date: "2026-02-01", attendees: ["a@example.com"], send_updates: "all", create_meeting_room: true, exclude_organizer: true,
   });
   expect(refused("calendar_create_event", { title: "Plan", start: "2026-01-31T09:00:00", end: "2026-01-31T10:00:00" })).toBe("A time needs its timezone, like Europe/London.");
   expect(refused("calendar_create_event", { title: "Plan", start: "2026-01-31T09:00:00Z", end: "2026-01-31T10:00:00Z" })).toContain("with no offset");

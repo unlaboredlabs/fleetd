@@ -232,10 +232,12 @@ const TOOLS: Record<string, Tool> = {
         attendees: a.guests,
         location: a.location,
         description: a.description,
-        // The service mails guests, adds a Meet link and lists the organizer as a guest unless told otherwise.
+        // The service mails guests and adds a Meet link unless told otherwise.
         send_updates: guests(a) ? "all" : "none",
         create_meeting_room: a.meet === true,
-        exclude_organizer: !guests(a),
+        // Its scope list: adding the organizer to the guests takes `calendar.calendars.readonly` too, which fleetd
+        // doesn't ask for, and without it there is no event at all. Left out, they are still its organizer.
+        exclude_organizer: true,
       });
     },
     shape: (d) => event(obj(d.response_data)),

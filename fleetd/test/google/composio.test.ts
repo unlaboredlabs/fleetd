@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { composio, ComposioError, composioUser, GOOGLE_SCOPES, missingApps } from "../../src/hub/google/composio.ts";
 
 const KEY = "ak_secret_value";
@@ -87,7 +87,6 @@ test("each failure says what helps, and none carries the key", async () => {
     [{ status: 400, body: { error: { code: 4302, message: "no active connection" } } }, "expired"],
     [{ status: 400, body: { error: { code: 1, message: `bad ${KEY}` } } }, "refused"],
     [{ status: 502, text: `<html>${KEY}` }, "failed"],
-    [{ body: { result_type: "failed", error: "Request had insufficient authentication scopes.", data: { status_code: 403 } } }, "scope"],
     [{ body: { result_type: "failed", error: "Invalid Credentials", data: { status_code: 401 } } }, "expired"],
     [{ body: { result_type: "failed", error: `Not found ${KEY}`, data: { status_code: 404 } } }, "gone"],
     [{ body: { result_type: "failed", error: "The user does not have permission", data: { status_code: 403 } } }, "refused"],
@@ -104,6 +103,53 @@ test("each failure says what helps, and none carries the key", async () => {
   for (const area of ["Auth configs", "Connected accounts", "Session management", "Session tool execution"]) expect(lacks).toContain(area);
   const down = composio({ key: KEY, http: () => Promise.reject(new Error(`connect ${KEY}`)) });
   expect((await failure(down.execute(RUN))).message).not.toContain(KEY);
+});
+
+const CALENDAR = "https://www.googleapis.com/auth/calendar";
+/** What a person who ticked only Gmail and Calendar granted. */
+const TICKED = `openid https://www.googleapis.com/auth/userinfo.email https://mail.google.com/ ${CALENDAR}.events`;
+const granted = (scope: string) => ({ body: { user_id: "u1", status: "ACTIVE", data: { scope } } });
+const forbidden = (error: string) => ({ body: { result_type: "failed", error, data: { status_code: 403 } } });
+
+test("an event with a guest is created with the access fleetd asks for", async () => {
+  // As the service documents its tool: without `exclude_organizer` it reads the calendar too, which takes one of `more`.
+  const more = [CALENDAR, `${CALENDAR}.calendars.readonly`];
+  let created: Record<string, unknown> | undefined;
+  const http = async (url: string, init?: RequestInit) => {
+    if (url.includes("/connected_accounts/")) return Response.json(granted(TICKED).body);
+    if (!url.endsWith("/execute")) return Response.json(session.body, { status: 201 });
+    const sent = (JSON.parse(String(init?.body)) as { arguments: Record<string, unknown> }).arguments;
+    if (sent.exclude_organizer !== true && !TICKED.split(" ").some((s) => more.includes(s))) return Response.json(forbidden("Request had insufficient authentication scopes.").body);
+    created = sent;
+    return Response.json({ result_type: "completed", data: { response_data: { id: "e1", summary: sent.summary } }, error: null });
+  };
+  const event = { title: "Plan", start: "2027-03-14T03:00:00", end: "2027-03-14T03:15:00", timezone: "UTC", meet: false, guests: ["ann@example.com"] };
+  const { text } = await composio({ key: KEY, http }).execute({ ...RUN, tool: "calendar_create_event", arguments: event });
+  expect(JSON.parse(text)).toMatchObject({ event_id: "e1", title: "Plan" });
+  expect(created).toMatchObject({ attendees: ["ann@example.com"], send_updates: "all" });
+});
+
+test("a refusal blames an unticked box only when it was unticked, and else names Google's reason", async () => {
+  const warned = spyOn(console, "warn").mockImplementation(() => undefined);
+  try {
+    const event = { ...RUN, tool: "calendar_events", arguments: { from: "2026-01-31T00:00:00Z", until: "2026-02-01T00:00:00Z", query: "private words" } };
+    const said = async (error: string, ...account: Reply[]) => {
+      const e = await failure(service(session, forbidden(error), ...account).api.execute(event));
+      return [e.kind, e.message];
+    };
+    const scopes = "Request had insufficient authentication scopes.";
+    expect(await said(scopes, granted("https://mail.google.com/"))).toEqual(["scope", "Calendar wasn't allowed when this Google account signed in."]);
+    expect(await said(scopes, granted(TICKED))).toEqual(["refused", "Google refused this action (insufficientPermissions)."]);
+    // What was granted can't be learned: no box is blamed.
+    expect(await said(scopes, { status: 500 })).toEqual(["refused", "Google refused this action (insufficientPermissions)."]);
+    expect(await said('{"error":{"errors":[{"reason":"forbiddenForNonOrganizer"}],"message":"ann@example.com may not"}}')).toEqual(["refused", "Google refused this action (forbiddenForNonOrganizer)."]);
+    expect(await said("ann@example.com may not")).toEqual(["refused", "Google refused this action."]);
+    // The tool and the code, never the arguments, Google's words or the account.
+    const code = (reason: string) => [`google: calendar_events was refused by Google (403 ${reason})`];
+    expect(warned.mock.calls).toEqual([...Array.from({ length: 3 }, () => code("insufficientPermissions")), code("forbiddenForNonOrganizer"), code("no reason")]);
+  } finally {
+    warned.mockRestore();
+  }
 });
 
 test("an account gone at the service is signed out, in words that name no account", async () => {

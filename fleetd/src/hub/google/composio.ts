@@ -1,6 +1,7 @@
 // The Google connection's provider today: Composio's API as fleetd uses it, over the `http` and key its caller gives
-// (the hub's own, or fleetd's cloud). One sign-in covers the five apps. Nothing here logs, and no error carries the
-// key. Only the server calls this: an agent gets the text of a tool's answer and nothing else. Pure.
+// (the hub's own, or fleetd's cloud). One sign-in covers the five apps. No error carries the key, and the one line
+// logged here is a refusal's tool and code. Only the server calls this: an agent gets the text of a tool's answer and
+// nothing else.
 import { createHash } from "node:crypto";
 import { GOOGLE_SLUGS, googleAction, googleCall, googleFile, googleResult, type GoogleApp } from "./tools.ts";
 
@@ -32,9 +33,9 @@ export const missingApps = (granted: string): GoogleApp[] => {
 export const composioUser = (workspace: string, person: string) => `fleetd-${createHash("sha256").update(JSON.stringify([workspace, person])).digest("hex").slice(0, 40)}`;
 
 /**
- * Why a call failed: `expired` (only signing in again helps), `scope` (its app was left unticked), `quota` and `rate`
- * (the plan's calls used up, or too many at once), `bad_key` (the workspace's key), `refused` (arguments that can't
- * work), `gone` (what it names isn't there), `failed` (anything else; a later try may work).
+ * Why a call failed: `expired` (only signing in again helps), `scope` (its app was left unticked, by what was
+ * granted), `quota` and `rate` (the plan's calls used up, or too many at once), `bad_key` (the workspace's key),
+ * `refused` (Google's no, or arguments that can't work), `gone` (what it names isn't there), `failed` (anything else; a later try may work).
  */
 export type ComposioKind = "expired" | "scope" | "quota" | "rate" | "bad_key" | "refused" | "gone" | "failed";
 export class ComposioError extends Error {
@@ -69,6 +70,31 @@ export type GoogleRun = { authConfigId: string; userId: string; accountId: strin
 /** The service's codes for an account that isn't signed in (4302), or isn't there or isn't this person's (4306). */
 const ENDED = [4302, 4306];
 const codeOf = (r: { body: Json }) => Number(obj(r.body.error).code ?? NaN);
+
+/** Google's own codes for a refusal: fixed words, safe to say and to log. The first one an answer has is its reason. */
+const REASONS = [
+  "ACCESS_TOKEN_SCOPE_INSUFFICIENT",
+  "insufficientPermissions",
+  "insufficientFilePermissions",
+  "requiredAccessLevel",
+  "forbiddenForNonOrganizer",
+  "forbiddenForServiceAccounts",
+  "calendarUsageLimitsExceeded",
+  "sharingRateLimitExceeded",
+  "userRateLimitExceeded",
+  "rateLimitExceeded",
+  "dailyLimitExceeded",
+  "quotaExceeded",
+  "storageQuotaExceeded",
+  "cannotDownloadFile",
+  "exportSizeLimitExceeded",
+  "invalidSharingRequest",
+  "domainPolicy",
+  "accessNotConfigured",
+  "SERVICE_DISABLED",
+  "PERMISSION_DENIED",
+  "forbidden",
+];
 
 /** A session's mark: one made for another tool list isn't used again. */
 const LIST = createHash("sha256").update(GOOGLE_SLUGS.join()).digest("hex").slice(0, 12);
@@ -149,12 +175,26 @@ export function composio(o: { key: string; http: (url: string, init?: RequestIni
       ).session_id,
     );
 
+  /** What a connection is now, by the service and never by the address a browser came back on. */
+  async function account(accountId: string): Promise<GoogleAccount> {
+    const r = await call("GET", accountPath(accountId));
+    return { userId: need(r.user_id), active: r.status === "ACTIVE", missing: missingApps(str(obj(r.data).scope) ?? "") };
+  }
+
   /** What a tool's own answer says went wrong: the service answers 200 whatever Google said. */
-  function refusal(r: Json, app: GoogleApp): ComposioError {
+  async function refusal(r: Json, app: GoogleApp, c: GoogleRun): Promise<ComposioError> {
     const code = Number(obj(r.data).status_code ?? NaN);
     const said = words(r.error) || words(obj(r.data).message);
     if (code === 401 || /invalid_grant|invalid credentials|token (has been )?(expired|revoked)/i.test(said)) return new ComposioError("expired", "Google's sign-in has ended.");
-    if (code === 403 && /insufficient.*scope|insufficientPermissions/i.test(said)) return new ComposioError("scope", `${app} wasn't allowed when this Google account signed in.`);
+    if (code === 403) {
+      const answer = JSON.stringify([r.error, r.data]);
+      const scope = /insufficient[^"]*scope|SCOPE_INSUFFICIENT|insufficientPermissions/i.test(answer);
+      const reason = REASONS.find((x) => new RegExp(`\\b${x}\\b`).test(answer)) ?? (scope ? "insufficientPermissions" : undefined);
+      console.warn(`google: ${c.tool} was refused by Google (403 ${reason ?? "no reason"})`);
+      // Its app left unticked, or a tool that needs more than fleetd asks for: what was granted tells.
+      if (scope && (await account(c.accountId).catch(() => undefined))?.missing.includes(app)) return new ComposioError("scope", `${app} wasn't allowed when this Google account signed in.`);
+      return new ComposioError("refused", `Google refused this action${reason === undefined ? "" : ` (${reason})`}.`);
+    }
     if (code === 429) return new ComposioError("rate", "Google is getting too many calls right now. Try again in 60 seconds.", 60);
     if (code === 404) return new ComposioError("gone", said || "Google has nothing there.");
     return new ComposioError("refused", said || "Google refused the call.");
@@ -213,11 +253,7 @@ export function composio(o: { key: string; http: (url: string, init?: RequestIni
     async completeAuth(c: { userId: string; sessionUri: string }): Promise<{ accountId: string }> {
       return { accountId: need((await call("POST", "/connected_accounts/complete_auth", { user_id: c.userId, session_uri: c.sessionUri })).connected_account_id) };
     },
-    /** What a connection is now, by the service and never by the address a browser came back on. */
-    async account(accountId: string): Promise<GoogleAccount> {
-      const r = await call("GET", accountPath(accountId));
-      return { userId: need(r.user_id), active: r.status === "ACTIVE", missing: missingApps(str(obj(r.data).scope) ?? "") };
-    },
+    account,
     /** Whose Google account it is: `id` is Google's own and never changes, an address can. Asked once, as a sign-in
      * ends, in a session of its own that can reach all the person allowed: it is deleted whatever happens. */
     async who(c: { userId: string; accountId: string }): Promise<{ id: string; email: string }> {
@@ -251,7 +287,7 @@ export function composio(o: { key: string; http: (url: string, init?: RequestIni
       // Whatever changes something may have happened though no answer says so: tried again, a mail would go twice.
       if (r.status >= 500 && !reads) throw new ComposioError("failed", UNSURE);
       if (r.status < 200 || r.status > 299) throw errorOf(r);
-      if (r.body.result_type !== "completed" || str(r.body.error) !== undefined) throw refusal(r.body, made.app);
+      if (r.body.result_type !== "completed" || str(r.body.error) !== undefined) throw await refusal(r.body, made.app, c);
       const file = googleFile(c.tool, r.body.data);
       return { text: googleResult(c.tool, r.body.data, file === undefined ? undefined : await text(file)), session: `${LIST}:${id}` };
     },
