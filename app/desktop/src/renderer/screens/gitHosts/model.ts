@@ -3,7 +3,6 @@
 import { hostOf, HOSTS, pathOf, repoOfKey } from "../../../../../../fleetd/src/shared/git_host.ts";
 import type { HostApp, HostAppGuideOutput, HostAppHost, HostAppReposOutput, HostAppRulesOutput, HostAppValue, PrRow, ProjectRef } from "../../../shared/contracts";
 import { isOpen } from "../prs/words";
-import type { PasteValue } from "../setup/Guide";
 
 export const APP_HOSTS: readonly HostAppHost[] = ["gitcafe", "origin"];
 export const hostName = (host: HostAppHost): string => HOSTS[host].name;
@@ -52,7 +51,7 @@ export const wordOfCard = (card: Card): { readonly text: string; readonly tone: 
 };
 
 /** The guide's values as rows to copy: a switch or a choice is words to follow, not something to paste. */
-export const pasteValues = (values: ReadonlyArray<HostAppValue>): PasteValue[] =>
+export const pasteValues = (values: ReadonlyArray<HostAppValue>): Array<HostAppValue & { readonly plain?: true }> =>
   values.map((v) => (/^(on|off|private|public)$/iu.test(v.value) ? { ...v, plain: true } : { ...v }));
 
 const FIELD: Readonly<Record<string, string>> = { appId: "App ID", keyId: "Key ID", slug: "Slug" };

@@ -25,7 +25,7 @@ type Props = NativeStackScreenProps<RootParams, "NewProject">;
 
 /** How many of what the hub found show under the add field. */
 const SUGGESTIONS_SHOWN = 8;
-const NOT_ADDING: Pick<ReturnType<typeof repoSearch>, "list" | "refused"> = { list: [] };
+const NOT_ADDING: Pick<ReturnType<typeof repoSearch>, "list" | "refused"> = { list: [], refused: undefined };
 
 const EMPTY_MACHINES: readonly [] = [];
 
