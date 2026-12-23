@@ -92,6 +92,12 @@ const answer = (tool: string, input: unknown) => {
       return ok(xai);
     case "ai_models_get":
       return ok({ companies: [{ company: "xai", connected: false, models: [{ name: "Grok 4.7" }, { name: "Grok 4.6" }] }] });
+    case "ai_presets_get":
+      return ok({ presets: [] });
+    case "ai_chip_catalog":
+      return ok({ models: openai.teamKey === undefined ? [] : [{ model: "gpt-6.3-astra", name: "GPT-6.3 Astra", efforts: ["high"], speeds: [] }] });
+    case "openai_key_test":
+      return ok({ test: { at: AT, machineId: "devbox", ok: true } });
     case "xai_key_test":
       return ok({ test: { at: AT, machineId: "devbox", ok: false, error: "xAI rejected this key. Check it and try again." } });
     case "xai_key_remove":
@@ -157,7 +163,7 @@ const answer = (tool: string, input: unknown) => {
   }
 };
 
-const render = async (calls: Call[] = [], page = <AiPage />) => {
+const render = async (calls: Call[] = [], page = <AiPage />, live = LIVE) => {
   const fake = fakeHub(answer, calls);
   await act(async () => {
     dom.root.render(
@@ -168,7 +174,7 @@ const render = async (calls: Call[] = [], page = <AiPage />) => {
     await Promise.resolve();
   });
   await act(async () => {
-    fake.push(LIVE);
+    fake.push(live);
     fake.push({ t: "snapshot", snapshot: { cursor: 1, attention: [], machines: [], projects: [] } } as never);
     await Promise.resolve();
   });
@@ -254,6 +260,19 @@ it("adds Google's API key in place, sealed by main, then reads it as connected a
   for (let i = 0; i < 3; i++) await settle();
   expect(calls.some((c) => c.tool === "gemini_key_remove")).toBe(true);
   expect(shown("google")).toBe("Google AntigravityUse an API keySign in");
+});
+
+it("offers a preset as soon as a first provider is connected on the page", async () => {
+  await render([], <AiPage />, { t: "state", state: { phase: "live", hub: "devbox:4710", protocol: 1, features: ["ai_chips"] } });
+  expect(dom.host.textContent).toContain("Connect a model to add a preset.");
+  await click(buttonIn(row("openai"), "Use an API key"));
+  const field = row("openai").querySelector<HTMLInputElement>("input[aria-label='OpenAI API key']");
+  if (field === null) throw new Error("no key field");
+  type(field, "sk-team");
+  await click(buttonIn(row("openai"), "Save"));
+  for (let i = 0; i < 3; i++) await settle();
+  expect(dom.host.textContent).not.toContain("Connect a model to add a preset.");
+  expect(buttonIn(dom.host, "Add preset").disabled).toBe(false);
 });
 
 it("turns members' use of the workspace keys off from a keyed row's menu", async () => {
