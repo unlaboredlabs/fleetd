@@ -976,8 +976,8 @@ test("a provider silent on the two pushes after its last report is gone: the PR 
   expect(k.host.told.filter((t) => t.includes("merged on its review alone: no CI runs on it"))).toHaveLength(1);
 });
 
-test("a provider that is only late is waited for: silent on one push, and on the PR's head for ten minutes", async () => {
-  const k = vercel(1, 10 * 60_000);
+for (const silent of [1, 2]) test(`a provider that is only late is waited for: silent on ${silent} of main's pushes, and on the PR's head for ten minutes`, async () => {
+  const k = vercel(silent, 10 * 60_000);
   const start = k.clock.ms;
   await k.enqueue(6);
   await k.settle();
@@ -1022,6 +1022,27 @@ test("what a host gives no time for, or can't be read, never makes a provider go
   // Two pushes in one outage are one silence.
   expect(await waitsFor(on(at, 60_000), 3 * HOUR)).toMatchObject({ sha: "a" });
   await expect(waitsFor({ ...on(at, HOUR), main: async () => { throw new Error("502"); } }, 3 * HOUR)).rejects.toThrow("502");
+});
+
+test("two providers' checks of one name are told apart: main's silence says nothing of the one that reports on PRs alone", async () => {
+  const on: Record<string, [string, number]> = { old: ["pr-app", 2], a: ["main-app", 1] };
+  const h: History = {
+    heads: ["now", "old"], main: async () => ["c", "b", "a"], pushed: async (sha) => ({ b: 3, c: 4, now: 5 })[sha]! * HOUR,
+    checks: async (sha) => ({ statuses: [], runs: on[sha] ? [check({ name: "build", app: { slug: on[sha][0] }, completed_at: new Date(on[sha][1] * HOUR).toISOString() })] : [] }),
+  };
+  expect(await waitsFor(h, 6 * HOUR)).toMatchObject({ provider: "pr-app", sha: "old" });
+});
+
+test("a note says where the check reported last, on the PR, the default branch or another PR", async () => {
+  const on: Record<string, number> = { old: 1, tip: 2, before: 3 };
+  const h: History = {
+    heads: ["now", "old"], main: async () => ["tip", "before"], pushed: async () => undefined,
+    checks: async (sha) => ({ runs: [], statuses: on[sha] ? [{ context: "build", state: "success", updated_at: new Date(on[sha] * HOUR).toISOString() }] : [] }),
+  };
+  for (const wanted of [["build"], []]) {
+    expect((await lastSeen(h, 9 * HOUR, wanted))?.sha).toBe("before");
+    expect((await lastSeen({ ...h, others: async () => ["other"], checks: (sha) => h.checks(sha === "other" ? "before" : sha === "before" ? "old" : sha) }, 9 * HOUR, wanted))?.sha).toBe("other");
+  }
 });
 
 test("a note names a check asked for by name, or says that none is known", async () => {

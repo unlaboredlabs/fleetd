@@ -31,6 +31,8 @@ export type History = {
 
 const time = (...stamps: (string | null | undefined)[]): number | undefined => stamps.map((s) => Date.parse(s ?? "")).find((t) => !Number.isNaN(t));
 const hostname = (url: string | null | undefined) => (url && URL.canParse(url) ? new URL(url).hostname.replace(/^www\./, "") : undefined);
+/** Whether two reports are of one check: two providers may each have a "build". */
+const same = (a: Report, b: Report) => a.check === b.check && a.provider === b.provider;
 const newest = (seen: Seen[]) => seen.reduce<Seen | undefined>((a, b) => (a && (a.at ?? 0) >= (b.at ?? 0) ? a : b), undefined);
 
 /**
@@ -48,9 +50,10 @@ export function reports({ runs, statuses }: { runs: CheckRun[]; statuses: Commit
  * The check still to be waited for on a PR's silent head; undefined when there is none. One that reported on the PR's
  * earlier heads or on the default branch is waited for until its provider is gone: silent on `SILENT_PUSHES` pushes made
  * after its last report, each with `CHECKS_START_WAIT_MS` of its own before the next one counted or now (the time after
- * which the train says that no check started), so one outage over a burst of pushes is one silence. The default
- * branch's commits count only for a check seen there: one that runs on PRs alone is always silent on them. A report
- * or a push the host gives no time for never makes a provider gone.
+ * which the train says that no check started), so one outage over a burst of pushes is one silence. The silent head has
+ * that time too, whatever came before it: a provider may skip pushes by their files. The default branch's commits
+ * count only for a check seen there: one that runs on PRs alone is always silent on them. A report or a push the host
+ * gives no time for never makes a provider gone.
  */
 export async function waitsFor(h: History, now: number): Promise<Seen | undefined> {
   const read: { sha: string; onMain: boolean; seen: Seen[]; pushed?: Promise<number | undefined> }[] = [];
@@ -59,15 +62,19 @@ export async function waitsFor(h: History, now: number): Promise<Seen | undefine
     read.push({ sha, onMain, seen });
     return seen;
   };
-  const waited = async (check: string): Promise<Seen | undefined> => {
-    const shows = (c: (typeof read)[number]) => c.seen.some((s) => s.check === check);
-    const last = newest(read.flatMap((c) => c.seen.filter((s) => s.check === check)))!;
-    if (read.some((c) => c.seen.some((s) => s.check === check && s.at === undefined))) return last;
+  const pushed = (c: (typeof read)[number]) => (c.pushed ??= h.pushed(c.sha, c.onMain));
+  const waited = async (check: Seen): Promise<Seen | undefined> => {
+    const shows = (c: (typeof read)[number]) => c.seen.some((s) => same(s, check));
+    const all = read.flatMap((c) => c.seen.filter((s) => same(s, check)));
+    const last = newest(all)!;
+    if (all.some((s) => s.at === undefined)) return last;
+    const head = await pushed(read[0]!);
+    if (head === undefined || now - head < CHECKS_START_WAIT_MS) return last;
     const onMain = read.some((c) => c.onMain && shows(c));
     const pushes: number[] = [];
     for (const c of read) {
       if (shows(c) || (c.onMain && !onMain)) continue;
-      const at = await (c.pushed ??= h.pushed(c.sha, c.onMain));
+      const at = await pushed(c);
       if (at !== undefined && at > last.at!) pushes.push(at);
     }
     let silent = 0;
@@ -90,33 +97,26 @@ export async function waitsFor(h: History, now: number): Promise<Seen | undefine
   for (const sha of await h.main()) {
     if (heads.includes(sha)) continue;
     for (const s of await look(sha, true)) {
-      const last = await waited(s.check);
+      const last = await waited(s);
       if (last) return last;
     }
   }
   for (const s of before) {
-    const last = await waited(s.check);
+    const last = await waited(s);
     if (last) return last;
   }
   return undefined;
 }
 
 /**
- * The check a note about a silent head names: one of those asked for by name (`wanted`: required, or the repo's file's),
- * else the one `waitsFor` waits for, else the last that reported on the PR, the default branch or other PRs.
+ * The check a note about a silent head names, where it reported last on the PR, the default branch or other PRs: one of
+ * those asked for by name (`wanted`: required, or the repo's file's), else the one `waitsFor` waits for, else any.
  */
 export async function lastSeen(h: History, now: number, wanted: string[]): Promise<Seen | undefined> {
   const waits = wanted.length > 0 ? undefined : await waitsFor(h, now);
-  if (waits) return waits;
-  let any: Seen | undefined;
-  for (const commits of [async () => h.heads, h.main, h.others]) {
-    const seen: Seen[] = [];
-    for (const sha of new Set((await commits?.()) ?? [])) seen.push(...reports(await h.checks(sha), true).map((r) => ({ ...r, sha })));
-    const named = newest(seen.filter((s) => wanted.length === 0 || wanted.some((w) => gatedName(w, s.check))));
-    if (named) return named;
-    any ??= newest(seen);
-  }
-  return any;
+  const seen: Seen[] = [];
+  for (const sha of new Set([...h.heads, ...(await h.main()), ...((await h.others?.()) ?? [])])) seen.push(...reports(await h.checks(sha), true).map((r) => ({ ...r, sha })));
+  return newest(seen.filter((s) => (waits ? same(s, waits) : wanted.some((w) => gatedName(w, s.check))))) ?? newest(seen);
 }
 
 /** What a note says of `lastSeen`, with no full stop. */
