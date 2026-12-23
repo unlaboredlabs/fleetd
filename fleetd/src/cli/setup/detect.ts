@@ -1,5 +1,6 @@
 // What `fleetd init` finds on its own: Tailscale, the LAN address, SSH hosts,
 // local git repos, and the install command for a missing tool. Every probe here only reads.
+import { githubPath } from "../../shared/git_host.ts";
 import { createSocket } from "node:dgram";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -65,33 +66,10 @@ export function parseGitRemote(config: string): string | undefined {
   return first;
 }
 
-export function shortRemote(raw: string): string {
-  let url = raw.trim().replace(/\/+$/, "");
-  if (url.endsWith(".git")) url = url.slice(0, -4);
-  if (url.startsWith("git@") && url.includes(":")) {
-    const rest = url.slice(4);
-    const c = rest.indexOf(":");
-    return `${rest.slice(0, c)}/${rest.slice(c + 1)}`;
-  }
-  for (const scheme of ["https://", "http://", "ssh://git@", "ssh://", "git://"]) {
-    if (url.startsWith(scheme)) {
-      const rest = url.slice(scheme.length);
-      return rest.slice(rest.lastIndexOf("@") + 1);
-    }
-  }
-  return url;
-}
+export { shortRemote } from "../../shared/git_host.ts";
 
 export function parseGithubRepo(raw: string): [string, string] | undefined {
-  const text = raw.trim();
-  const short = shortRemote(text);
-  const path = short.startsWith("github.com/")
-    ? short.slice(11)
-    : short.startsWith("www.github.com/")
-      ? short.slice(15)
-      : !text.includes(":") && !text.includes(".")
-        ? short
-        : undefined;
+  const path = githubPath(raw);
   if (path === undefined) return undefined;
   const parts = path.split("/");
   const ok = (s: string | undefined) => s !== undefined && s !== "" && /^[A-Za-z0-9_.-]+$/.test(s);

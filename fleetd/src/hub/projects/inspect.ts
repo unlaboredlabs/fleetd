@@ -1,6 +1,7 @@
 // Pure: GitHub's answers about a repository into a `ProjectInspect`, the line on what the lead will need, the best
 // worker for a clone, and a failed clone's message into a problem with its fix,
 // with the contracts' `github_repo`, `short_remote` and `RepoKey::of` (fleetd-contracts projects.rs, work.rs).
+import { cloneUrl } from "../../shared/git_host.ts";
 import { RUNNER_ID } from "../../shared/sandbox.ts";
 import type {
   CiInfo,
@@ -322,64 +323,10 @@ export function cloneProblem(message: string, repo: GitHubRepo, machine: Machine
   } else if (m.includes("no answer within") || m.includes("link dropped")) {
     fix = `The link to ${machine} dropped mid-clone; add it again (a finished checkout is offered for reuse)`;
   } else {
-    fix = `Run \`git clone https://github.com/${repo} ${dest}\` on ${machine} to see why`;
+    fix = `Run \`git clone ${cloneUrl(repo)} ${dest}\` on ${machine} to see why`;
   }
   return { code, message: `cloning ${repo} on ${machine} failed: ${message}`, fix };
 }
 
-// ---- The contracts' repository helpers (fleetd-contracts projects.rs, train.rs, work.rs).
-
-const REPO = /^([A-Za-z0-9][A-Za-z0-9-]{0,38})\/([A-Za-z0-9._-]{1,100})$/;
-
-/** `owner/name`, as GitHub has it ("." and ".." are no repo names). */
-export function isGitHubRepo(repo: string): boolean {
-  const m = REPO.exec(repo);
-  return m !== null && m[2] !== "." && m[2] !== "..";
-}
-
-/** A remote shortened to `host/path`: `git@github.com:acme/shop.git` → `github.com/acme/shop`. */
-export function shortRemote(remote: string): string {
-  let url = remote.trim().replace(/\/+$/, "");
-  if (url.endsWith(".git")) url = url.slice(0, -4);
-  if (url.startsWith("git@")) {
-    const rest = url.slice(4);
-    const colon = rest.indexOf(":");
-    if (colon >= 0) return `${rest.slice(0, colon)}/${rest.slice(colon + 1)}`;
-  }
-  for (const scheme of ["https://", "http://", "ssh://git@", "ssh://", "git://"]) {
-    if (url.startsWith(scheme)) {
-      const rest = url.slice(scheme.length);
-      const at = rest.lastIndexOf("@");
-      return at >= 0 ? rest.slice(at + 1) : rest;
-    }
-  }
-  return url;
-}
-
-/**
- * The GitHub repository in what a person pastes or drops: a URL (a `/tree/main` or `/pull/3` tail is ignored),
- * `github.com/o/r`, `git@github.com:o/r.git` or `o/r`.
- */
-export function githubRepo(text: string): GitHubRepo | undefined {
-  const t = text.trim();
-  const short = shortRemote(t);
-  let path: string | undefined;
-  for (const host of ["github.com/", "www.github.com/"]) {
-    if (short.startsWith(host)) {
-      path = short.slice(host.length).split("/").slice(0, 2).join("/");
-      break;
-    }
-  }
-  if (path === undefined) {
-    if (t.includes(":") || t.includes(".") || t.startsWith("/")) return undefined;
-    path = short;
-  }
-  if (path.endsWith(".git")) path = path.slice(0, -4);
-  return isGitHubRepo(path) ? path : undefined;
-}
-
-/** `RepoKey::of`: a remote as its repo key (`github.com/acme/shop`), undefined when it makes none. */
-export function repoKeyOf(remote: string): string | undefined {
-  const key = shortRemote(remote).toLowerCase();
-  return key !== "" && key.length <= 300 && !/[\r\n]/.test(key) ? key : undefined;
-}
+export { githubRepo, isGitHubRepo, shortRemote } from "../../shared/git_host.ts";
+export { repoKeyOf } from "../work/repo_key.ts";

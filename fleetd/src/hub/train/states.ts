@@ -1,5 +1,6 @@
 // A Change's states, the text a record keeps of it and its JSON, the train's waits and rows (records.ts stores them):
 // what other areas and another repository read without the database.
+import { hostOf, parsePrUrl as parseHostPrUrl } from "../../shared/git_host.ts";
 import type { Change, ChangeState, ProjectRef } from "../../shared/contracts.ts";
 
 /** States a Change waits in, in its train's queue. */
@@ -36,8 +37,8 @@ export function errorText(text: string): string {
 
 /** A GitHub PR URL's repo and number: `https://github.com/<owner>/<name>/pull/<n>`. */
 export function parsePrUrl(url: string): { repo: string; number: number } | undefined {
-  const m = url.match(/^https:\/\/github\.com\/([A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100})\/pull\/([1-9][0-9]*)$/);
-  return m ? { repo: m[1]!, number: Number(m[2]) } : undefined;
+  const pr = parseHostPrUrl(url);
+  return pr && hostOf(pr.repo).id === "github" ? pr : undefined;
 }
 
 /** A commit the train merged onto `base`, whose checks outside the fast set it watches there. */

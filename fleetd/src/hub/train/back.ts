@@ -6,6 +6,7 @@
 // already pointed at it, else to a fresh writer on its branch, which becomes the PR's writer; the lead hears only when
 // neither can take it, and of a writer the train can't read at all. Once per send-back: the Change's `back` wait, at its head, says whether a writer was woken
 // for it yet. Its start is when the PR went back, which the lead's digest reads for a PR left with no push (notes.ts `BACK_IDLE_MS`).
+import { nameOf } from "../../shared/git_host.ts";
 import type { Change } from "../../shared/contracts.ts";
 import { openBlocking } from "../reviews/read.ts";
 import { oneLine, prNote } from "./events.ts";
@@ -160,7 +161,7 @@ async function handOn(t: Train, change: Change, taskId: string, text: string): P
 }
 
 /** `fleetd#12` for the PR of `change`. */
-const prLabel = (change: Change) => `${change.repo.split("/").at(-1)}#${change.prNumber}`;
+const prLabel = (change: Change) => `${nameOf(change.repo)}#${change.prNumber}`;
 
 /** When each Change of `changes` back with its writer went back, where the train knows. */
 export function backSince(records: ChangeRecords, changes: Change[]): Record<string, number> {

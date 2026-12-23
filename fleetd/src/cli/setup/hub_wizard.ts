@@ -1,6 +1,7 @@
 // `fleetd init` on the hub machine (crates/fleetd/src/cli/setup/wizard.rs `steps` past "This machine"): where the hub
 // listens, the logins it needs (claude through T2248's describe(), gh, the commit author), the hub itself, the
 // machines that run agents, a first project, the app's pairing, then the hub's setup steps and the doctor.
+import { cloneUrl } from "../../shared/git_host.ts";
 import { mkdirSync, openSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { describe, setupLine } from "../../node/runner/claude/describe.ts";
@@ -586,7 +587,7 @@ export async function cloneRepo(ui: Ui, list: Checklist, full: string, path: str
     const bin = gh.find()?.bin;
     const signedIn = bin !== undefined && gh.status(bin).ok;
     list.start(`Cloning ${full}`, true);
-    const command = signedIn ? `${q(bin)} repo clone ${q(full)} ${q(path)}` : `GIT_TERMINAL_PROMPT=0 git clone ${q(`https://github.com/${full}`)} ${q(path)}`;
+    const command = signedIn ? `${q(bin)} repo clone ${q(full)} ${q(path)}` : `GIT_TERMINAL_PROMPT=0 git clone ${q(cloneUrl(full))} ${q(path)}`;
     if ((await run(command)).ok) return true;
     const missingGit = which("git") === undefined;
     const login = !missingGit && !signedIn && bin !== undefined;
@@ -667,7 +668,7 @@ export async function pickFirstRepo(ui: Ui, list: Checklist): Promise<string | u
       continue;
     }
     if (picked !== "clone") return repos[picked]!.path;
-    const text = await ui.input(list, "GitHub repo", "", "https://github.com/owner/repo", (s) =>
+    const text = await ui.input(list, "GitHub repo", "", cloneUrl("owner/repo"), (s) =>
       parseGithubRepo(s) ? undefined : "a GitHub URL or owner/repo",
     );
     const repo = parseGithubRepo(text);

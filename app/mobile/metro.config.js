@@ -7,6 +7,7 @@ const { getDefaultConfig } = require("expo/metro-config");
 const config = getDefaultConfig(__dirname);
 const desktop = path.resolve(__dirname, "../desktop/src");
 config.watchFolders = [
+  path.resolve(__dirname, "../../fleetd/src/shared"),
   path.join(desktop, "shared"),
   path.join(desktop, "renderer/src/data"),
   path.join(desktop, "renderer/screens/automations"),

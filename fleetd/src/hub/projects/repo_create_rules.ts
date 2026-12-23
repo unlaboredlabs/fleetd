@@ -2,6 +2,7 @@
 // then on. What both hubs share: the call's checks, what GitHub is asked, and GitHub's refusals in the lead's words.
 // The open hub asks with its own `gh` login (./calls.ts); fleetd-cloud with the team's GitHub connection. Either then
 // adds the new repo to the bot as `repo_add` does. Pure: fleetd-cloud imports it.
+import { ownerOf as repoOwner } from "../../shared/git_host.ts";
 import { ToolError } from "../../shared/errors.ts";
 
 /** The call as the lead sends it. `owner`: a GitHub organisation; absent, the account the connection signs in as. */
@@ -76,7 +77,7 @@ export function githubSaid(body: unknown): string {
  * GitHub's words and is never tried again.
  */
 export function createRefused(status: number, said: string, full: string, who: string, grant: string): ToolError {
-  const owner = full.split("/")[0];
+  const owner = repoOwner(full);
   const why = said || "it gave no reason";
   if (status === 422 && /already exists/i.test(said)) return alreadyThere(full);
   if (status === 401) return new ToolError("forbidden", `${who} was turned away by GitHub: ${why}.`, grant);

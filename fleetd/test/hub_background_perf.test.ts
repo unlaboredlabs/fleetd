@@ -16,6 +16,7 @@ import { watchers, type WatcherPorts } from "../src/hub/watchers/index.ts";
 import { sha256 } from "../src/shared/jobs.ts";
 import { PROJECT, testHub } from "./hub-helpers.ts";
 import { Kit, REPO } from "./train_kit.ts";
+import { hostStub } from "./host-stub.ts";
 
 const START = Date.parse("2026-12-21T09:00:00Z");
 const DAY = 86_400_000;
@@ -92,7 +93,7 @@ test("watchers.start does not leak shutdown abort listeners and evidence fetches
     stop: async () => {},
     text: async () => undefined,
     cost: async () => undefined,
-    github: async (path) => {
+    host: () => hostStub(async (path) => {
       if (path.includes("/deployments?")) {
         return {
           ok: true,
@@ -117,7 +118,7 @@ test("watchers.start does not leak shutdown abort listeners and evidence fetches
         return { ok: true, value: [{ state: "success", created_at: isoMs(START - 30_000) }] };
       }
       return { ok: false, status: 404, message: "not found" };
-    },
+    }),
   };
   wat.port = ports;
 

@@ -3,6 +3,7 @@
 // checks that never stop a merge.
 import type { Train } from "./service.ts";
 import { parse, PATH, type TrainSettings } from "./settings.ts";
+import { hostApi } from "./host_api.ts";
 
 export { afterMergeOnly, type Cached, fastSet, parse, PATH, type TrainSettings } from "./settings.ts";
 
@@ -17,7 +18,7 @@ export async function repoChecks(t: Train, repo: string, base: string): Promise<
   if (cached && now - cached[0] < TTL_MS) return cached[1];
   let settings: TrainSettings | undefined;
   try {
-    const text = await t.github.file(repo, PATH, base);
+    const text = await hostApi(t, repo).file(repo, PATH, base);
     if (text === undefined) settings = { fastChecks: [], afterMerge: [] };
     else {
       try {

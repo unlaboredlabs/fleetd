@@ -71,7 +71,9 @@ export function gh(k: { hub: Hub }, paths: Record<string, unknown>, refused: Rec
     },
   };
   Object.assign(addingGh(k.hub), {
-    github: () => new TrainGitHub(runner, noFresh, Date.now, async () => {}),
-    repoList: async () => ({ owners: [], repos: [], problem: "gh is not logged in" }),
+    github: () =>
+      Object.assign(new TrainGitHub(runner, noFresh, Date.now, async () => {}), {
+        repoList: async () => ({ owners: [], repos: [], problem: "gh is not logged in" }),
+      }),
   });
 }

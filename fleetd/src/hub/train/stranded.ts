@@ -5,6 +5,7 @@ import { numberOf, TaskRecords } from "../tasks/records.ts";
 import { isBack } from "./back.ts";
 import { oneLine } from "./events.ts";
 import { conflicts, held, type Pull, TRAIN_CONTEXT } from "./github.ts";
+import { hostApi } from "./host_api.ts";
 import { BACK_IDLE_MS, BLOCKED_PREFIX, timedOut } from "./notes.ts";
 import { type ChangeRecords, WAIT_BACK } from "./records.ts";
 import { checks } from "./rules.ts";
@@ -68,7 +69,7 @@ export async function observeStranded(train: Train, change: Change, pull: Pull, 
   next.conflict = conflict;
   delete next.inactive;
   if (change.state === "ci_failed" && !next.request && (!prior || state?.blocker !== key || now - prior.sinceMs >= BACK_IDLE_MS)) {
-    const runs = await train.github.checkRuns(change.repo, change.headSha).catch(() => []);
+    const runs = await hostApi(train, change.repo).checkRuns(change.repo, change.headSha, pull.base.ref).catch(() => []);
     const currentRuns = runs.filter(run => run.name !== TRAIN_CONTEXT && (!run.head_sha || run.head_sha === change.headSha));
     next.green = checks(currentRuns).kind === "green" && currentRuns.some(run => run.conclusion === "success");
     const current = records.get(change.changeId);

@@ -1,3 +1,4 @@
+import { HOSTS } from "../../shared/git_host.ts";
 // What a hub's export (`fleetd export`, format.ts) does with each table of the hub's database: carried as it is,
 // rebuilt on import, or left out with the reason. Every table is in exactly one list; test/transfer-tables.test.ts
 // holds the three to the migrated schema, so a migration's new table fails there until it is given a place.
@@ -245,7 +246,7 @@ const ISO_CUT = "strftime('%Y-%m-%dT%H:%M:%fZ', ? / 1000.0, 'unixepoch')";
 const OPEN_ORDERS = "SELECT 'W' || o.n FROM workstreams o WHERE o.state <> 'done'";
 /** The changes still on their way: in review, in the train or in CI. */
 const OPEN_CHANGES = "SELECT 'X' || c.n FROM changes c WHERE c.state NOT IN ('merged', 'abandoned', 'refused')";
-const OPEN_PRS = "SELECT 'github.com/' || c.repo || '/pull/' || c.pr_number FROM changes c WHERE c.state NOT IN ('merged', 'abandoned', 'refused')";
+const OPEN_PRS = `SELECT '${HOSTS.github.key}/' || c.repo || '/pull/' || c.pr_number FROM changes c WHERE c.state NOT IN ('merged', 'abandoned', 'refused')`;
 /** The agents of the changes on their way: each one's writer and its reviewers. */
 const CHANGES_TASKS = `SELECT json_extract(c.data, '$.taskId') FROM changes c WHERE c.state NOT IN ('merged', 'abandoned', 'refused') UNION SELECT r.task_id FROM review_tasks r WHERE r.change_id IN (${OPEN_CHANGES})`;
 /** Whether task `t` stays in the core: not ended, ended after the cut, an agent of an order not done or of a change on its way. */

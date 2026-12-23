@@ -11,7 +11,7 @@ import { link } from "../link/server.ts";
 import { store } from "../store/hub_store.ts";
 import type { ExecutorError as ExecutorErrorType, Executors } from "./index.ts";
 import { ExecutorError, READ_TIMEOUT_MS, WATCH_IDLE_MS } from "./index.ts";
-import { skillRan } from "./rules.ts";
+import { namesAPr, skillRan } from "./rules.ts";
 import { fromThread, type Summary, withAssistantText } from "./shell_mapper.ts";
 import {
   type Action,
@@ -123,12 +123,7 @@ const parseMs = (at: string) => {
   return Number.isNaN(ms) ? undefined : ms;
 };
 
-/** A Command that finished with a GitHub PR URL in its output. */
-export function namesAPr(item: ThreadItem): boolean {
-  return item.kind.type === "command" && item.status === "completed" && item.kind.output !== undefined && item.kind.output.includes("github.com/") && item.kind.output.includes("/pull/");
-}
-
-export { skillRan } from "./rules.ts";
+export { namesAPr, skillRan } from "./rules.ts";
 
 export class Views {
   private readonly watches = new Map<string, Watch>();

@@ -6,6 +6,7 @@
 // - Target machine preparation: fresh clones of the bot's repos, or folder creation + folder restore for no-repo bots,
 //   plus `project_upsert` and vault variable delivery.
 // - Orphan lead cleanup: stops displaced lead threads on machines that reconnect so at most one lead holds a bot.
+import { cloneUrl, githubRepoOfKey } from "../../shared/git_host.ts";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { MachineId, ProjectRef, ThreadRef } from "../../shared/contracts.ts";
@@ -328,7 +329,8 @@ export async function restoreBotFolder(
 /** Cloneable URL for a repo row: stored `remote_url`, else `https://github.com/...` from `repoKey`. */
 function cloneUrlOf(repo: { remoteUrl?: string; repoKey?: string }): string | undefined {
   if (repo.remoteUrl) return repo.remoteUrl;
-  if (repo.repoKey?.startsWith("github.com/")) return `https://${repo.repoKey}.git`;
+  const github = githubRepoOfKey(repo.repoKey);
+  if (github) return `${cloneUrl(github)}.git`;
   return undefined;
 }
 

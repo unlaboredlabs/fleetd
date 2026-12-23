@@ -10,6 +10,7 @@ import type { Database } from "bun:sqlite";
 import type { Change, UserStep } from "../../shared/contracts.ts";
 import { tellWriter } from "../train/back.ts";
 import type { TrainHost } from "../train/host.ts";
+import { hostApi } from "../train/host_api.ts";
 import { BLOCKED_PREFIX, PEOPLE, ROUND_LIMIT_PREFIX } from "../train/notes.ts";
 import { WAIT_SCREENS } from "../train/states.ts";
 import { fixYourPr, type Train } from "../train/service.ts";
@@ -123,7 +124,7 @@ export class Screens {
     const now = this.train.nowMs();
     const cached = this.configs.get(key);
     if (cached && now - cached[0] < CONFIG_TTL_MS) return cached[1];
-    const text = await this.train.github.file(repo, CONFIG_PATH, base);
+    const text = await hostApi(this.train, repo).file(repo, CONFIG_PATH, base);
     let config: Config | { why: string } | undefined;
     try {
       config = text === undefined ? undefined : parseConfig(text);
@@ -164,7 +165,7 @@ export class Screens {
     };
     let pull;
     try {
-      pull = await this.train.github.pull(change.repo, change.prNumber);
+      pull = await hostApi(this.train, change.repo).pull(change.repo, change.prNumber);
     } catch (error) {
       console.warn(`screens: ${change.prUrl} not read: ${(error as Error).message}`);
       return;
@@ -189,7 +190,7 @@ export class Screens {
       this.statusNote(change, line(steps, final));
       return;
     }
-    const files = await this.train.github.pullFiles(change.repo, change.prNumber).catch(() => undefined);
+    const files = await hostApi(this.train, change.repo).pullFiles(change.repo, change.prNumber).catch(() => undefined);
     // Too many files to list: it touches what the config covers, as likely as not.
     if (files && !touches(config, files.flatMap((f) => [f.path, ...(f.previousPath ? [f.previousPath] : [])]))) {
       begin({ patches, runs: [], skip: "untouched" });
@@ -363,7 +364,7 @@ export class Screens {
   private async again(change: Change): Promise<string | { why: string } | undefined> {
     let config;
     try {
-      const pull = await this.train.github.pull(change.repo, change.prNumber);
+      const pull = await hostApi(this.train, change.repo).pull(change.repo, change.prNumber);
       config = await this.config(change.repo, this.candidate(change)?.base ?? pull.base.ref);
     } catch (error) {
       const message = (error as Error).message;
@@ -468,9 +469,9 @@ export class Screens {
   private async post(change: Change, text: string): Promise<void> {
     if (this.host.moved?.() !== undefined) return;
     try {
-      const pull = await this.train.github.pull(change.repo, change.prNumber);
+      const pull = await hostApi(this.train, change.repo).pull(change.repo, change.prNumber);
       const body = withLine(pull.body, text);
-      if (body !== pull.body) await this.train.github.editPull(change.repo, change.prNumber, [["body", body]]);
+      if (body !== pull.body) await hostApi(this.train, change.repo).editPull(change.repo, change.prNumber, [["body", body]]);
     } catch (error) {
       console.warn(`screens: line not put on ${change.prUrl}: ${(error as Error).message}`);
     }

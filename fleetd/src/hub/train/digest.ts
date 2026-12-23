@@ -1,6 +1,7 @@
 // The lead digest's "Merge train" lines (and leads/hooks.rs `train_lines` and
 // `unlanded`, which read them for the leads area): each train's head and queue, what merged since the lead's last
 // wake, and what is parked with its author.
+import { githubRepoOfKey } from "../../shared/git_host.ts";
 import type { ProjectRef } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { mergesOf } from "../project_lead/store.ts";
@@ -54,7 +55,7 @@ export function trainDigest(hub: Hub, r: ProjectRef, since?: string): string[] |
   const host = new HubHost(hub);
   const now = { nowMs: hub.clock.now(), writer: (taskId: string) => writerState(host, taskId) };
   const facts = trainFacts(changeRecords(hub), (x) => x.machineId === r.machineId && x.projectId === r.projectId, now);
-  const onGithub = facts.trains.length > 0 || facts.changes.length > 0 || repos.of(hub.db.conn, r).some((x) => x.repoKey?.startsWith("github.com/"));
+  const onGithub = facts.trains.length > 0 || facts.changes.length > 0 || repos.of(hub.db.conn, r).some((x) => githubRepoOfKey(x.repoKey) !== undefined);
   const peopleMerge = onGithub && mergesOf(hub.db.conn, r) === "people";
   if (facts.trains.length === 0 && facts.changes.length === 0 && !peopleMerge) return undefined;
   return leadTrainLines({ ...facts, peopleMerge }, since);

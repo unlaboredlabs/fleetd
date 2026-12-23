@@ -8,6 +8,7 @@
 // asking for it. Repos are read one at a time. On a train's repo the train's own minute-by-minute check stays the fast
 // path; the sweep fills what it can't see (no train yet, older PRs, other bases, pushes, reviews). A repo on a host
 // with no source here is read from git alone instead (no_host.ts), on the same schedule.
+import { commitUrl, repoOfKey } from "../../shared/git_host.ts";
 import type { Database } from "bun:sqlite";
 import type { ActorKind, Change, TrainEventData } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
@@ -394,6 +395,7 @@ const hostRow = (row: MergeRow): MergeRow => ({ ...row, src: "host" });
 
 /** A first-parent commit no PR brought in: pushed straight to the default branch. */
 function pushRow(repo: RepoRef, c: LandedCommit, owner: [string, string] | undefined): MergeRow {
+  const name = repoOfKey(repo.remote);
   const row: MergeRow = {
     repo: repo.remote,
     unitKey: `commit:${c.sha}`,
@@ -401,7 +403,7 @@ function pushRow(repo: RepoRef, c: LandedCommit, owner: [string, string] | undef
     mergedSha: c.sha,
     route: c.bot ? store.SKIPPED : "direct",
     authorKind: c.bot ? "bot" : "human",
-    url: `https://${repo.remote}/commit/${c.sha}`,
+    url: name ? commitUrl(name, c.sha) : `https://${repo.remote}/commit/${c.sha}`,
     src: "host",
   };
   if (owner) [row.machineId, row.projectId] = owner;

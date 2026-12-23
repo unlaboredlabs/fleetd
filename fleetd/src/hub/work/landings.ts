@@ -12,6 +12,7 @@
 // offline its watch waits: nothing is guessed, and the next scan catches up. When git there can't reach the remote,
 // the project's lead is told once. When git on a machine can't reach GitHub at all, `work(hub).onGithubReach` is told
 // once per flip (the tasks area tells the agents running there).
+import { githubRepoOfKey } from "../../shared/git_host.ts";
 import type { Database } from "bun:sqlite";
 import type { Change, Claim, LandingRoute, MachineId, ProjectRef } from "../../shared/contracts.ts";
 import { jsPrefix } from "../../shared/text.ts";
@@ -23,7 +24,8 @@ import { isoMs, parseMs } from "../store/time.ts";
 import { every } from "../sweep/index.ts";
 import { TaskRecords } from "../tasks/records.ts";
 import { systemGh } from "../train/gh.ts";
-import { type MergedPull, TrainGitHub } from "../train/github.ts";
+import type { MergedPull } from "../train/github.ts";
+import { hostApi, hostReaders } from "../train/host_api.ts";
 import { changeRecords } from "../train/index.ts";
 import { fresh } from "../train/seams.ts";
 import { bindWith, type NodeGit, nodeGit } from "./bind.ts";
@@ -97,15 +99,15 @@ export type LandingPorts = NodeGit & {
   sleep(ms: number): Promise<void>;
 };
 
-/** The hub's own: git over the node link, GitHub through `gh`, as the train reads it. */
+/** The hub's own: git over the node link, the repo's host as the train reads it. */
 export function hubLandingPorts(hub: Hub): LandingPorts {
-  const github = new TrainGitHub(systemGh, fresh(hub), () => hub.clock.now(), Bun.sleep);
+  const hosts = hostReaders(systemGh, fresh(hub), () => hub.clock.now(), Bun.sleep);
   return {
     ...nodeGit(hub),
     sleep: (ms) => Bun.sleep(ms),
     async mergedPulls(repo) {
       try {
-        return await github.mergedPulls(repo, hub.clock.now() - MERGED_LOOKBACK_MS);
+        return await hostApi(hosts, repo).mergedPulls(repo, hub.clock.now() - MERGED_LOOKBACK_MS);
       } catch (error) {
         console.warn(`landings: merged PRs not read repo=${repo}: ${(error as Error).message}`);
         return undefined;
@@ -113,7 +115,7 @@ export function hubLandingPorts(hub: Hub): LandingPorts {
     },
     async mergedPullsOf(repo, sha) {
       try {
-        return await github.mergedPullsOf(repo, sha);
+        return await hostApi(hosts, repo).mergedPullsOf(repo, sha);
       } catch (error) {
         console.warn(`landings: a commit's PRs not read repo=${repo} sha=${sha}: ${(error as Error).message}`);
         return undefined;
@@ -322,7 +324,7 @@ class Scanner {
 
   private context(): Context {
     const projects = projectsIn(this.hub.db.conn, this.scope);
-    const github = this.scope.repoKey.startsWith("github.com/") ? this.scope.repoKey.slice("github.com/".length) : undefined;
+    const github = githubRepoOfKey(this.scope.repoKey);
     if (github === undefined) return { projects, merged: [], merging: false };
     const records = changeRecords(this.hub);
     const now = this.hub.clock.now();

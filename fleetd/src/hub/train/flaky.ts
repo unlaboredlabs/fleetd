@@ -9,6 +9,7 @@ import type { Change } from "../../shared/contracts.ts";
 import { jobAttempts } from "./checks.ts";
 import { prNote } from "./events.ts";
 import { type CheckRun, jobOf, latest, workflowRun } from "./github.ts";
+import { hostApi, supported } from "./host_api.ts";
 import { reran, type Reruns, rerunJobs } from "./next.ts";
 import { rerunKey } from "./next_rules.ts";
 import { short } from "./rules.ts";
@@ -125,7 +126,7 @@ async function jobTests(t: Train, repo: string, r: CheckRun): Promise<string[]> 
   const job = jobOf(r);
   if (job === undefined) return [];
   try {
-    return failedTests(await t.github.jobLog(repo, job));
+    return failedTests(supported(await hostApi(t, repo).jobLog(repo, job), "show the log of a check"));
   } catch (error) {
     console.warn(`train: job log not read (${repo} job ${job}): ${(error as Error).message}`);
     return [];
@@ -176,7 +177,7 @@ export async function rerunFailed(t: Train, repo: string, sha: string, red: Chec
     let n = mine.failures.get(r.id);
     if (n === undefined) {
       try {
-        const read = jobAttempts(r, await t.github.checkAttempts(repo, sha, r.name));
+        const read = jobAttempts(r, await hostApi(t, repo).checkAttempts(repo, sha, r.name));
         // A re-run is already under way (one the train asked for before a restart): wait for it.
         if (read.newer) return false;
         n = read.failed;

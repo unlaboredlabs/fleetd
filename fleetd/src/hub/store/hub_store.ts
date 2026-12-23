@@ -1,5 +1,6 @@
 // Caches of what the hub has seen of each machine: machines, their projects and threads, and the machine stream's
 // cursors. Reads return what was written; staleness is the reader's call.
+import { githubRepoOfKey } from "../../shared/git_host.ts";
 import type { Database, SQLQueryBindings } from "bun:sqlite";
 import type {
   Machine,
@@ -268,7 +269,7 @@ function hydrateProject(
   if (k.avatarColor !== undefined) out.avatarColor = k.avatarColor;
   if (k.avatarShape !== undefined) out.avatarShape = k.avatarShape;
   // Its issues-as-orders switch, shown once it has a repo on GitHub to watch.
-  if (held.some((x) => x.repoKey?.startsWith("github.com/"))) out.issueOrders = k.issueOrdersOff !== true;
+  if (held.some((x) => githubRepoOfKey(x.repoKey) !== undefined)) out.issueOrders = k.issueOrdersOff !== true;
   out.proofByUse = k.proofByUse === true;
   out.simpleMode = k.simpleMode === true;
   // A project with no row of its own is new: people merge its PRs.

@@ -5,6 +5,7 @@
 // that names it: those wait in `early`). A repo that fails leaves the bot made: its row says why, with Retry, and
 // "Use the checkout there" when the clone's folder already holds that repo.
 
+import { repoKeyOf } from "../../../shared/gitHost.ts";
 import { SAME_REPO_THERE, type ToolInput } from "../../../shared/contracts";
 import type { HubError } from "../../../shared/hub";
 import { ADD_EVENTS, type CloneProgressData, type HubEvent, type ProjectAddFailedData, type ProjectAddOutput, type ProjectAddedData, type ProjectSummary } from "./contracts";
@@ -65,7 +66,7 @@ export const botAtFolder = (projects: Readonly<Record<string, Listed>>, machineI
  * then. One archived already isn't named.
  */
 export const botHolding = (projects: Readonly<Record<string, Listed>>, machineId: string, repo: string, at: string | undefined, self: string): Listed | undefined => {
-  const key = `github.com/${repo}`.toLowerCase();
+  const key = repoKeyOf(repo).toLowerCase();
   return Object.values(projects).find(
     (p) =>
       p.machineId === machineId &&

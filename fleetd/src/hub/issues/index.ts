@@ -14,6 +14,7 @@
 // bot's own repos are watched, only a labeller with write access counts, and one issue has one open order at most:
 // `issue_orders` remembers each issue's labelling, so a second poll, a restart or a webhook delivered twice does
 // nothing again.
+import { githubRepoOfKey, prUrl, repoKeyOf } from "../../shared/git_host.ts";
 import type { ProjectRef } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { leadWakes } from "../api/leads.ts";
@@ -146,7 +147,7 @@ export class IssueOrders {
       if (repos.holders(this.hub.db.conn, r).length > 0) continue;
       const ownKey = repos.own(this.hub.db.conn, r)?.repoKey;
       for (const repo of githubRepos(this.hub, r)) {
-        const own = ownKey === `github.com/${repo}`;
+        const own = ownKey === repoKeyOf(repo);
         const was = out.get(repo);
         if (!was || (own && !was.own)) out.set(repo, { r, own });
       }
@@ -283,7 +284,7 @@ export class IssueOrders {
   private async merged(data: { workstreamId: string; repo: string; prNumber: number; mergedSha?: string; batchPr?: number }): Promise<void> {
     const k = this.byWorkstream(data.workstreamId);
     if (!k || k.row.state !== "order" || !this.github) return;
-    const url = `https://github.com/${data.repo}/pull/${data.prNumber}`;
+    const url = prUrl(data.repo, data.prNumber);
     if ((k.row.landed ?? []).includes(url)) return;
     await this.github.comment(k.repo, k.number, landedComment(data.repo, k.repo, data.prNumber, data.mergedSha, data.batchPr));
     this.put({ ...k, row: { ...k.row, landed: [...(k.row.landed ?? []), url] } });
@@ -388,9 +389,8 @@ function kept(row: Row): Kept {
 export function githubRepos(hub: Hub, r: ProjectRef): string[] {
   const out: string[] = [];
   for (const x of repos.of(hub.db.conn, r)) {
-    const key = x.repoKey;
-    if (key?.startsWith("github.com/") && key.split("/").length === 3) {
-      const repo = key.slice("github.com/".length);
+    const repo = githubRepoOfKey(x.repoKey);
+    if (repo) {
       if (!out.includes(repo)) out.push(repo);
     }
   }

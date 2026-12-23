@@ -1,3 +1,4 @@
+import { githubRepoOfKey, repoKeyOf } from "../../shared/git_host.ts";
 // The metrics' rows as the figures read them, pure: a landed change and one of the person's acts, and the names they
 // share. store.ts writes and reads them; compute.ts and human.ts compute from them, here and in another repository
 // that imports the package.
@@ -7,10 +8,10 @@ export const DAY_MS = 86_400_000;
 export const SKIPPED = "skipped";
 
 /** The repo key of a train's GitHub repo ("acme/web"): its remote, host first ("github.com/acme/web"). */
-export const githubRemote = (repo: string) => `github.com/${repo.toLowerCase()}`;
+export const githubRemote = (repo: string) => repoKeyOf(repo.toLowerCase());
 
 /** The train's repo of a GitHub remote, the inverse of `githubRemote`. */
-export const trainRepo = (remote: string) => (remote.startsWith("github.com/") ? remote.slice("github.com/".length) : undefined);
+export const trainRepo = (remote: string) => githubRepoOfKey(remote);
 
 /** One landed change (or a skipped merge). Absent fields leave a stored value as it is. */
 export type MergeRow = {
