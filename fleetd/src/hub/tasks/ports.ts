@@ -67,7 +67,7 @@ import { reviewerError, type Reviewer } from "../reviews/plan.ts";
 import { CHECKER_TOOLS } from "../reviews/screens_rules.ts";
 import { store } from "../store/hub_store.ts";
 import { changeRecords } from "../train/index.ts";
-import { parsePrUrl } from "../train/records.ts";
+import { parsePrUrl } from "../../shared/git_host.ts";
 import { parkedOf as parkedOfEvent } from "../usage/classify.ts";
 import { usage } from "../usage/wire.ts";
 import { work } from "../work/index.ts";

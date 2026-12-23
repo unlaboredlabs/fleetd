@@ -1,6 +1,8 @@
 // The train's waits and the notes it keeps on a Change (service.ts runs the train), and what the lead does next
 // about one.
 import type { Change, PrHeldFor } from "../../shared/contracts.ts";
+import { hostOf } from "../../shared/git_host.ts";
+import { provesApproval } from "./host_rules.ts";
 
 /** Batch PRs in CI at once: the one that lands next, and one behind it. */
 export const PIPELINE_DEPTH = 2;
@@ -61,9 +63,9 @@ export function changeNext(change: Change, peopleMerge?: boolean): string {
       if (change.state === "abandoned" && change.lastError === CLOSED) return "nothing; the PR was closed without merging and left the train.";
       return "fix what it says and enqueue the PR again, or drop it.";
     default:
-      if (peopleMerge ?? change.lastError === PEOPLE)
+      if (peopleMerge ?? change.lastError === peopleNote(change.repo))
         return "nothing: people merge this bot's PRs, and the train merges this one only if every file matches its merges-itself rules. It reviews it and keeps it up to date either way, and says when one waiting for a person is reviewed and green: tell the human then, once. Never merge it yourself.";
-      if (change.lastError === PEOPLE) return `nothing: ${FLEETD_MERGES_NOW}`;
+      if (change.lastError === peopleNote(change.repo)) return `nothing: ${FLEETD_MERGES_NOW}`;
       return "don't merge it yourself or post the fleetd/train status; the train merges it and the outcome arrives in a wake.";
   }
 }
@@ -78,6 +80,9 @@ export const PEOPLE_MERGE_NOW =
 
 /** A ready Change's `lastError` while people merge its bot's PRs (its Who merges). */
 export const PEOPLE = "held: it waits for a person to merge it on GitHub, by its bot's Who merges and risk rules; a merge there is recorded";
+/** `note`, one of these texts, with the name of `repo`'s own host where it isn't on GitHub. */
+export const onHost = (note: string, repo: string): string => note.replaceAll("GitHub", hostOf(repo).name);
+export const peopleNote = (repo: string): string => onHost(PEOPLE, repo);
 /**
  * In "Test, then merge", a PR or batch whose base moved after its CI passed (a person's merge, a push): its tested tree
  * isn't what would land, so it goes again, rebased or rebuilt and tested, as no failed try, whatever the base's rules
@@ -90,6 +95,15 @@ export const HELD = "held: the PR has the `hold` label; the train takes it once 
 export const LEFT_OUT = "not in this batch: ";
 /** A ready Change's `lastError` while its base requires an approving review it doesn't have. */
 export const APPROVAL = "held: waiting for a person's approval on GitHub; the train merges it once it is approved";
+/** `APPROVAL` for a PR of `repo`; where its PRs open as fleetd's app, whose approval counts too (host_rules.ts). */
+export const approvalNote = (repo: string): string =>
+  provesApproval(repo)
+    ? `held: waiting for a person's approval on ${hostOf(repo).name}, known to be from someone other than who ordered the work`
+    : APPROVAL;
+/** The start of a ready Change's `lastError` while rules of its base can't be met or read (`holdsForRules`), then which. */
+export const RULES_HELD = "held by its base's rules: ";
+/** The start of a ready Change's `lastError` while its repo's line is stopped (landing.ts), then by what. */
+export const LINE_STOPPED = "held: the line is stopped: ";
 /** A reviewing Change's `lastError` while its review stopped at the round limit and waits on `review_choose`. */
 export const ROUND_LIMIT_PREFIX = "held: round limit: ";
 /** Legacy alias kept for callers checking older persisted notes. */
@@ -102,9 +116,9 @@ export const NEEDS_YOU_PREFIX = "held: needs you: ";
 export function heldFor(c: Change): PrHeldFor | undefined {
   if (c.state === "reviewing" && (c.lastError?.startsWith(ROUND_LIMIT_PREFIX) || c.lastError?.startsWith(NEEDS_YOU_PREFIX))) return "review";
   if (c.state !== "ready") return undefined;
-  if (c.lastError === PEOPLE) return "person";
+  if (c.lastError === peopleNote(c.repo)) return "person";
   if (c.lastError === HELD) return "hold";
-  if (c.lastError === APPROVAL) return "approval";
+  if (c.lastError === approvalNote(c.repo)) return "approval";
   return undefined;
 }
 

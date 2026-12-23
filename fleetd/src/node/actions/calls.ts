@@ -19,6 +19,7 @@ import type { NodeFrame } from "../wire.ts";
 import { API_KEY_ENV, applyAccount, applyGeminiKey, applyOpenaiKey, applyXaiKey, keyFileOf, BASE_URL_ENV, EndpointRefused, endpointSilent, envFor, geminiKey, openaiKey, OAUTH_TOKEN_ENV, opened, providerModels, putOn, resealAccount, resealTo, tryAccount, tryAccountApi, tryGeminiKey, tryOpenaiKey } from "./accounts.ts";
 import { testModel } from "./model_test.ts";
 import { ghRepoList, repoClone } from "./clone.ts";
+import { commitDiff } from "./commit_diff.ts";
 import { landedLog } from "./landed.ts";
 import { applySignin, modelSignin, renewSignin, resealSignin } from "./model_signin.ts";
 import { claudeSignin } from "./claude_signin.ts";
@@ -90,6 +91,7 @@ export const OPS = [
   "repo_clone",
   "gh_repo_list",
   "landed_log",
+  "commit_diff",
   "skills_list",
   "read_image",
   "read_download",
@@ -144,9 +146,9 @@ function asInvalid<T>(fn: () => T): T {
   }
 }
 
-/** The workspace's token a `repo_clone` carries for the repo's host (GitHub's, or an installation token of GitCafe or
+/** The workspace's token a `repo_clone`, a `commit_diff` or a `cmd_check` carries for the repo's host (GitHub's, or an installation token of GitCafe or
  * Origin), opened; undefined only when it carries none. */
-function cloneToken(sealed: string | undefined, boxKey: NodeBoxKey | undefined): string | undefined {
+export function hostToken(sealed: string | undefined, boxKey: NodeBoxKey | undefined): string | undefined {
   if (sealed === undefined) return undefined;
   let token: string;
   try {
@@ -462,12 +464,14 @@ export async function nodeCall(ctx: CallContext, call: Extract<SessionCall, { op
         return { kind: "model_test", ok: false, error: (error as Error).message };
       }
     case "repo_clone":
-      await repoClone(call.addId, call.url, call.dest, (p) => ctx.send({ t: "clone_progress", ...p }), cloneToken(call.token, ctx.boxKey));
+      await repoClone(call.addId, call.url, call.dest, (p) => ctx.send({ t: "clone_progress", ...p }), hostToken(call.token, ctx.boxKey));
       return { kind: "repo_facts", ...(await inspect(call.dest)) };
     case "gh_repo_list":
       return { kind: "gh_repos", ...(await ghRepoList()) };
     case "landed_log":
       return { kind: "landed_log", ...(await landedLog(ctx.projectRoot(call.projectId), call.branch, call.sinceMs, call.stopAt)) };
+    case "commit_diff":
+      return { kind: "commit_diff", diff: await commitDiff(ctx.projectRoot(call.projectId), call.sha, call.from, hostToken(call.token, ctx.boxKey)) };
     case "skills_list":
       return { kind: "skills", skills: repoSkills(ctx.projectRoot(call.projectId)) };
     case "read_image": {

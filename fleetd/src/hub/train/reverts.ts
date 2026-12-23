@@ -6,16 +6,13 @@
 // - such a commit counts only when the PR puts back at least half the files it changed.
 // Such a PR goes back to its writer before review, unless its title or body says it reverts named commits or PRs.
 // scripts/reverts.sh is the same rule over a local checkout: keep the two in step.
-import type { HostApi } from "./host_api.ts";
+import { DEPTH, type HostApi, type Version } from "./host_types.ts";
 
-/** How many of a file's earlier changes on the base are looked at, besides its newest. */
-export const DEPTH = 10;
+export { DEPTH, type Version };
+
 const CHUNK = 50;
 const COMMITS = 30;
 const NAMED = 20;
-
-/** A file as one change on the base left it; `blob` undefined where the change deleted it. */
-export type Version = { commit: string; subject: string; at: number; blob?: string };
 
 /** A file the PR puts back to an older version, and the base's commits that changed it since, newest first. */
 export type Restore = { path: string; undone: Version[] };

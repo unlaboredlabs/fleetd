@@ -26,14 +26,14 @@ export function limitReset(error: unknown): number | undefined {
   return typeof reset === "number" ? reset : undefined;
 }
 
-/** The start of what the hub says while a limit is used up. */
-export const LIMIT_USED_UP = "GitHub's API rate limit is used up until";
 /** The state line of a Change that waits on a used-up limit. */
-export const WAITING_FOR_LIMIT = "waiting for GitHub's API rate limit to reset";
+const waitingForLimit = (host: string) => `waiting for ${host}'s API rate limit to reset`;
+/** Whether `note` is such a line, whichever host's limit it is. */
+export const waitsForLimit = (note: string | undefined): boolean => /^waiting for \S+'s API rate limit to reset/.test(note ?? "");
 
 const isoS = (ms: number) => `${new Date(ms).toISOString().slice(0, 19)}Z`;
-export const limitText = (untilMs: number) => `${LIMIT_USED_UP} ${isoS(untilMs)}`;
-export const limitNote = (untilMs: number) => `${WAITING_FOR_LIMIT} at ${isoS(untilMs)}; the train goes on then`;
+export const limitText = (untilMs: number, host = "GitHub") => `${host}'s API rate limit is used up until ${isoS(untilMs)}`;
+export const limitNote = (untilMs: number, host = "GitHub") => `${waitingForLimit(host)} at ${isoS(untilMs)}; the train goes on then`;
 
 type Account = { limit?: number; remaining?: number; resetMs?: number; usedUpUntil?: number; warned?: number };
 

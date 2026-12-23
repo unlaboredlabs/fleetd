@@ -184,7 +184,7 @@ export class NodeCommands {
   }
 
   /** `cmd_check` -> `cmd_result`. */
-  run(machineId: string, input: { cwd: string; argv: string[]; timeoutSec?: number }) {
+  run(machineId: string, input: { cwd: string; argv: string[]; timeoutSec?: number; token?: string }) {
     const timeoutSec = input.timeoutSec ?? DEFAULT_TIMEOUT_SEC;
     const invalid = (m: string) => Promise.reject(new NodeCommandError(machineId, "invalid", m));
     if (!Number.isInteger(timeoutSec) || timeoutSec < 1 || timeoutSec > MAX_TIMEOUT_SEC) {
@@ -192,7 +192,7 @@ export class NodeCommands {
     }
     if (!input.cwd.startsWith("/")) return invalid(`cwd must be absolute, got ${input.cwd}`);
     if (input.argv.length === 0 || input.argv.length > 64) return invalid("argv must have 1-64 entries");
-    return this.request(machineId, { t: "cmd_check", cwd: input.cwd, argv: input.argv, timeoutSec });
+    return this.request(machineId, { t: "cmd_check", cwd: input.cwd, argv: input.argv, timeoutSec, ...(input.token === undefined ? {} : { token: input.token }) });
   }
 
   /** Relays a sealed secret to the sink's node; it answers with the fingerprint or why it could not write it. */

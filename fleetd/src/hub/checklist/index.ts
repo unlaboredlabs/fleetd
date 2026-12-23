@@ -14,7 +14,8 @@ import { isoMs } from "../store/time.ts";
 import { ENDED_STATES, numberOf, TaskRecords } from "../tasks/records.ts";
 import { changeRecords } from "../train/index.ts";
 import { ChangeRecords } from "../train/records.ts";
-import { parsePrUrl, TERMINAL_STATES } from "../train/states.ts";
+import { parsePrUrl } from "../../shared/git_host.ts";
+import { TERMINAL_STATES } from "../train/states.ts";
 import { type Checklist, type ChecklistCall, closeReminder, digestOf, doneCount, edited, item, type Liveness, presentChecklist } from "./list.ts";
 
 export { type Checklist, CHECKLIST_MAX, CHECKLIST_OPEN_MAX, type ChecklistCall, doneCount, edited, type TodoEdit } from "./list.ts";

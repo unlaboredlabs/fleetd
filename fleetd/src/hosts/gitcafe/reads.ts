@@ -1,8 +1,7 @@
 import { prUrl, pathOf } from "../../shared/git_host.ts";
-import type { HostApi } from "../../hub/train/host_api.ts";
+import type { HostApi } from "../../hub/train/host_types.ts";
 import { HostError, type GitHostSource, type HostAct, type LandedCommit, type MergedPr } from "../../hub/metrics/source.ts";
-import type { PrsGitHub } from "../../hub/prs/github.ts";
-import type { GhPull, Read } from "../../hub/prs/shapes.ts";
+import type { GhPull, PrPages, Read } from "../../hub/prs/shapes.ts";
 import { type Api, type Row, bool, cursor, date, ensure, key, name, nullable, number, oid, one, pr, query, root, row, rows } from "./api.ts";
 import { commits, pullFiles, resolve } from "./code.ts";
 import { actor, detail, details, reviews } from "./pulls.ts";
@@ -15,7 +14,7 @@ async function read<T>(fn: () => Promise<T>): Promise<Read<T>> {
   }
 }
 
-export function pages(api: Api, host: HostApi): Pick<PrsGitHub, "page" | "detail" | "files"> {
+export function pages(api: Api, host: HostApi): PrPages {
   async function summary(repo: string, p: Row): Promise<GhPull> {
     const head = oid(p.headOid);
     const state = one(p.state, "open", "closed", "merged");

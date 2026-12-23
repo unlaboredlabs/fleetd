@@ -4,11 +4,10 @@
 // its CI runs again, never counted as a failure. The apps say so under the control, and an admin turns that one setting
 // off from there (`turnOff`), nothing else of the rule.
 import type { UpToDateRule } from "../../shared/contracts.ts";
-import { type HostApi, hostApi, supported } from "./host_api.ts";
+import { type HostApi, hostApi, supported, type UpToDate } from "./host_types.ts";
 import type { Train } from "./service.ts";
 
-/** Where a base requires up-to-date branches: the repo's rulesets that do, an organization's that do, classic protection. */
-export type UpToDate = { rulesets: number[]; orgRulesets: number[]; classic: boolean };
+export type { UpToDate };
 
 export const NONE: UpToDate = { rulesets: [], orgRulesets: [], classic: false };
 

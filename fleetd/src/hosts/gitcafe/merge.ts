@@ -1,13 +1,15 @@
-import type { HostCode, HostMerge } from "../../hub/train/host_api.ts";
-import { UNSUPPORTED } from "../../hub/train/host_api.ts";
-import type { MergedPull, MergeOutcome } from "../../hub/train/github.ts";
+import { type HostCode, type HostMerge, type MergeOutcome, UNSUPPORTED } from "../../hub/train/host_types.ts";
+import { landedAs } from "../../hub/train/host_rules.ts";
 import { isRed } from "../../hub/train/rules.ts";
+import type { MergedPull } from "../../hub/work/landing_rules.ts";
 import { type Api, ensure, name, number, oid, one, part, pr, root, row } from "./api.ts";
 import { readChecks } from "./checks.ts";
 import { actor, detail, details } from "./pulls.ts";
 import { rules } from "./rules.ts";
 
 const refused = (message: string, status = 409): MergeOutcome => ({ kind: "refused", status, message });
+/** The merge was submitted, and GitCafe may have taken it all the same. */
+const unclear = (o: MergeOutcome): MergeOutcome => (o.kind === "refused" ? { ...o, unclear: true } : o);
 
 async function merged(api: Api, repo: string, since: number, sha?: string) {
   const pulls: { updated: number; value: MergedPull }[] = [];
@@ -81,7 +83,10 @@ export function mergeApi(api: Api, code: HostCode): HostMerge {
           baseOid,
           strategy: method,
         });
-        if (answer.status !== 200 && answer.status !== 202) return reconcile("GitCafe refused the merge", answer.status);
+        if (answer.status !== 200 && answer.status !== 202) {
+          const out = await reconcile("GitCafe refused the merge", answer.status);
+          return answer.status >= 500 ? unclear(out) : out;
+        }
         let op = row(answer.body);
         const id = name(op.id);
         for (let reads = 0; ; reads++) {
@@ -102,8 +107,15 @@ export function mergeApi(api: Api, code: HostCode): HostMerge {
           op = await api.get(path + "/" + part(id));
         }
       } catch {
-        return reconcile("Could not confirm the GitCafe merge");
+        return unclear(await reconcile("Could not confirm the GitCafe merge"));
       }
+    },
+    async landed(repo, n, sha, base) {
+      const { raw, pull } = await detail(api, repo, n);
+      // Only a merge of GitCafe's own names what it merged, and onto which commit.
+      const native = pull.merged && raw.mergeRoute === "native";
+      const head = native ? { sha: oid(raw.mergeSourceOid) } : pull.head;
+      return landedAs(repo, { sha, base }, { ...pull, head, on: native ? oid(raw.mergeTargetOidBefore) : undefined });
     },
     // GitCafe chooses the actual commit text. These are the PR's suggested words.
     async squashMessage(_repo, pull) {

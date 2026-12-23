@@ -1,4 +1,4 @@
-import type { HostLimits } from "../hub/train/host_api.ts";
+import type { HostLimits } from "../hub/train/host_types.ts";
 
 /** The installation's transport. It supplies credentials, rate limiting and read retries.
  * Never replay a mutation on an uncertain answer. Return the HTTP status even on errors,

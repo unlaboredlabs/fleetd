@@ -2,9 +2,14 @@ import { describe, expect, test } from "bun:test";
 import type { HostCall } from "../../src/hosts/call.ts";
 import { origin, originGrant } from "../../src/hosts/origin.ts";
 import { originApi } from "../../src/hosts/origin_api.ts";
+import { connected } from "../../src/hub/train/connect.ts";
 import { UNSUPPORTED } from "../../src/hub/train/host_api.ts";
+import type { Train } from "../../src/hub/train/service.ts";
 import { checks, requiredChecks } from "../../src/hub/train/rules.ts";
 import { TRAIN_MARK } from "../../src/hub/train/text.ts";
+import { prUrl } from "../../src/shared/git_host.ts";
+import { HostKit } from "../host_kit.ts";
+import { PROJECT } from "../train_kit.ts";
 
 // Trimmed examples from Cursor Origin v1alpha1 (OpenAPI 3.1, changelog through 2026-12-17).
 const repo = "origin.cursor.com/acme/rocket", ref = { remote: repo, path: "acme/rocket" };
@@ -625,4 +630,52 @@ test("a failed readback cannot erase a confirmed stack landing", async () => {
   });
   const answer = await client.merge(repo, 17, head);
   expect(answer).toMatchObject({ kind: "refused", status: 412, message: expect.stringContaining("Origin unexpected landing:") });
+});
+
+test("a PR's head is in its own repo, on its own and in a list, and one that names another repo is a fork's", async () => {
+  const { client } = fixture();
+  expect((await client.pull(repo, 17)).head.repo).toEqual({ full_name: repo });
+  expect((await client.pullsFor(repo, p.head.ref, "all"))[0]?.head.repo).toEqual({ full_name: repo });
+  const fork = fixture(q => q.path === "/pulls/17" ? ok({ ...p, head: { ...p.head, repository: { fullName: "mallory/rocket" } } }) : undefined);
+  expect((await fork.client.pull(repo, 17)).head.repo).toBeNull();
+});
+
+test("the train takes a PR as Origin's own client reads it, and refuses a fork's", async () => {
+  for (const [from, why] of [[{}, undefined], [{ repository: { fullName: "mallory/rocket" } }, "Its branch lives in another repository"]] as const) {
+    const k = new HostKit("origin");
+    try {
+      k.pr(1, "add-telemetry", { "a.md": "a\n" });
+      k.host.githubRepos = () => [[repo, PROJECT]];
+      const { client } = fixture(q => q.path === "/pulls/17" ? ok({ ...p, head: { ...p.head, ...from } }) : undefined);
+      k.train.connect("origin", client);
+      let refused: string | undefined;
+      await k.train.enqueue(PROJECT, { taskId: "T1", prUrl: prUrl(repo, 17) }).catch((e: Error) => (refused = e.message));
+      if (why) expect(refused).toContain(why);
+      else expect([refused, k.train.records.openFor(repo, 17)?.headSha]).toEqual([undefined, head]);
+    } finally {
+      k.done();
+    }
+  }
+});
+
+test("a merge the train couldn't confirm counts only with no parent and on the checked commit of its base", async () => {
+  const stacked = { ...merged, stack: { id: "s", parentPullRequest: { number: "12" } } };
+  for (const [after, parent, want] of [
+    [merged, base, { kind: "merged", sha: landed }],
+    [stacked, base, { kind: "refused", status: 412, message: expect.stringContaining("#12") }],
+    [merged, head, { kind: "refused", status: 412 }],
+  ] as const) {
+    let posted = false, reads = 0;
+    const { client, calls } = fixture(q => {
+      if (q.path.endsWith("/merge")) { posted = true; return { status: 504, body: {} }; }
+      if (posted && q.path === "/pulls/17") return ++reads === 1 ? { status: 503, body: {} } : ok(after);
+      if (q.path === "/git/commits/" + landed) return ok({ sha: landed, parents: [{ sha: parent }], tree: commit.commit.tree });
+    });
+    const out = await connected({} as Train, client).merge(repo, 17, head, undefined, "squash", { ref: "main", sha: base });
+    expect(out).toMatchObject(want);
+    expect(calls.filter(q => q.path.endsWith("/merge"))).toHaveLength(1);
+  }
+  const unread = fixture(q => q.path.endsWith("/merge") ? { status: 504, body: {} } : q.path === "/pulls/17" ? ok(p) : undefined);
+  expect(await unread.client.merge(repo, 17, head)).toMatchObject({ kind: "refused", unclear: true });
+  expect(await unread.client.landed!(repo, 17, head, { ref: "main", sha: base })).toBeUndefined();
 });

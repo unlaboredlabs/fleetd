@@ -64,3 +64,20 @@ export class Locks {
     return m;
   }
 }
+
+/** One holder's turn at a lock, taken and left as its work goes; without a lock, nobody waits. */
+export class Turn {
+  private release: (() => void) | undefined;
+
+  constructor(private readonly lock: Mutex | undefined) {}
+
+  /** Waits for it, unless it is held already. */
+  async take(): Promise<void> {
+    this.release ??= await this.lock?.lock();
+  }
+
+  leave(): void {
+    this.release?.();
+    this.release = undefined;
+  }
+}

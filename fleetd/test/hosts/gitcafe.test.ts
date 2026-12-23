@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
 import { gitcafe } from "../../src/hosts/gitcafe.ts";
 import type { HostCall } from "../../src/hosts/call.ts";
+import { connected } from "../../src/hub/train/connect.ts";
 import { UNSUPPORTED } from "../../src/hub/train/host_api.ts";
+import type { Train } from "../../src/hub/train/service.ts";
 import { checks, requiredChecks } from "../../src/hub/train/rules.ts";
 
 // Trimmed Git.cafe API 0.0.0 answers, /api/openapi/json, 2026-12-23.
@@ -386,6 +388,7 @@ const cases: Record<keyof Client, Case> = {
     ],
   ],
   merge: [submit, { kind: "merged", sha: result }, d, ruleRead, ["POST " + merge, completed]],
+  landed: [(h) => h.landed!(repo, 7, head, checked), { kind: "merged", sha: result }, [P, landed]],
   squashMessage: [
     (h) =>
       h.squashMessage(repo, {
@@ -530,6 +533,29 @@ test("a timeout resolves only to the exact source, former target, branch and res
     const { client, done } = fake(d, ruleRead, ["POST " + merge, new Error("timeout")], [P, { ...landed, ...change }]);
     expect((await submit(client)).kind).toBe(Object.keys(change).length ? "refused" : "merged");
     done();
+  }
+});
+
+test("a merge read back later counts only at the exact source and former target; a lost answer says it may yet land", async () => {
+  for (const change of [{ mergeSourceOid: result }, { mergeTargetOidBefore: head }, { targetBranch: "other" }, { mergeRoute: "provider" }]) {
+    const { client, done } = fake([P, { ...landed, ...change }]);
+    expect(await client.landed!(repo, 7, head, checked)).toMatchObject({ kind: "refused", status: 412 });
+    done();
+  }
+  expect(await fake(d).client.landed!(repo, 7, head, checked)).toBeUndefined();
+  const lost = fake(d, ruleRead, ["POST " + merge, new Error("timeout")], d);
+  expect(await submit(lost.client)).toMatchObject({ kind: "refused", unclear: true });
+  const told = fake(d, ruleRead, ["POST " + merge, { message: "moved" }, 409], d);
+  expect(await submit(told.client)).not.toHaveProperty("unclear");
+});
+
+test("a merge the train couldn't confirm is never merged by a base other than the checked one", async () => {
+  for (const [change, status] of [[{}, undefined], [{ mergeTargetOidBefore: head }, 412]] as const) {
+    const after: Reply = [P, { ...landed, ...change }];
+    const { client, done } = fake(d, ruleRead, ["POST " + merge, new Error("timeout")], after, after);
+    const out = await connected({} as Train, client).merge(repo, 7, head, undefined, "squash", checked);
+    expect(out).toMatchObject(status ? { kind: "refused", status } : { kind: "merged", sha: result });
+    if (status) done();
   }
 });
 

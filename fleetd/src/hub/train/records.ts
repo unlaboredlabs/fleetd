@@ -27,8 +27,12 @@ export {
   WAIT_BLOCKED,
   WAIT_CI,
   WAIT_OWN_RED,
+  WAIT_LANDING,
+  WAIT_MERGE,
   WAIT_PERSON,
+  WAIT_REBASE,
   WAIT_REGEN,
+  WAIT_RULES,
   WAIT_SCREENS,
   WAIT_UNSTARTED,
   WAITING,
@@ -47,6 +51,12 @@ const toTrain = (r: TrainSql): TrainRow => ({
   watchSinceMs: r.watch_since_ms,
 });
 
+/**
+ * Who asked for a check again, as `train_watch_checks.did` keeps it (`putAsked`): the train, or a host's client by its
+ * own names. `refused`: the host won't run that result's check again (rerun.ts `wontRerun`), by its id.
+ */
+export type AskedBy = "asked" | "rerequested" | "refused";
+const ASKED_KEPT_MS = 30 * 24 * 60 * 60_000;
 export class ChangeRecords {
   constructor(readonly db: HubDb) {}
 
@@ -354,7 +364,7 @@ export class ChangeRecords {
   watchChecks(repo: string, sha: string): WatchCheck[] {
     return this.db.conn
       .query<{ check_name: string; run_id: number; did: string; at_ms: number }, [string, string]>(
-        "SELECT check_name, run_id, did, at_ms FROM train_watch_checks WHERE repo = ?1 AND sha = ?2 ORDER BY at_ms, rowid",
+        `SELECT check_name, run_id, did, at_ms FROM train_watch_checks WHERE repo = ?1 AND sha = ?2 AND did NOT IN ('asked', 'rerequested', 'refused') ORDER BY at_ms, rowid`,
       )
       .all(repo.toLowerCase(), sha)
       .map((r) => ({ name: r.check_name, runId: r.run_id, did: r.did, atMs: r.at_ms }));
@@ -365,6 +375,47 @@ export class ChangeRecords {
     this.db.conn
       .query("INSERT OR IGNORE INTO train_watch_checks (repo, sha, check_name, run_id, did, at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")
       .run(repo.toLowerCase(), sha, check, runId, did, atMs);
+  }
+
+  /**
+   * Keeps that each check of `floors` on `sha` was asked for again: only a result past its floor (host_rules.ts
+   * `rerunFloor`) counts from here, after a restart too. Named by who asked, as the watch keeps its own of that result.
+   */
+  putAsked(repo: string, sha: string, floors: Iterable<readonly [string, number]>, atMs: number, by: AskedBy = "asked"): void {
+    this.db.conn.query("DELETE FROM train_watch_checks WHERE repo = ?1 AND did = ?2 AND at_ms < ?3").run(repo.toLowerCase(), by, atMs - ASKED_KEPT_MS);
+    for (const [name, floor] of floors) this.putWatchCheck(repo, sha, `${by}:${name}`, floor, by, atMs);
+  }
+
+  /** The checks on `sha` that were asked for again, by anyone or only `by`, each with its newest floor. */
+  askedAgain(repo: string, sha: string, by?: AskedBy): Map<string, number> {
+    const rows = this.db.conn
+      .query<{ name: string; floor: number }, [string, string, string, string]>(
+        "SELECT substr(check_name, length(did) + 2) AS name, MAX(run_id) AS floor FROM train_watch_checks WHERE repo = ?1 AND sha = ?2 AND did IN (?3, ?4) GROUP BY name",
+      )
+      .all(repo.toLowerCase(), sha, by ?? "asked", by ?? "rerequested");
+    return new Map(rows.map((r) => [r.name, r.floor]));
+  }
+
+  /** When the train last asked for each check on `sha` again. */
+  askedAt(repo: string, sha: string): Map<string, number> {
+    const rows = this.db.conn
+      .query<{ name: string; at: number }, [string, string]>(
+        "SELECT substr(check_name, length(did) + 2) AS name, MAX(at_ms) AS at FROM train_watch_checks WHERE repo = ?1 AND sha = ?2 AND did = 'asked' GROUP BY name",
+      )
+      .all(repo.toLowerCase(), sha);
+    return new Map(rows.map((r) => [r.name, r.at]));
+  }
+
+  /** Forgets a request the host refused outright: nothing runs again, so the result there stands. */
+  dropAsked(repo: string, sha: string, floors: Iterable<readonly [string, number]>): void {
+    for (const [name, floor] of floors) this.dropWatchCheck(repo, sha, `asked:${name}`, floor, "asked");
+  }
+
+  /** Takes back what `putWatchCheck` recorded. */
+  dropWatchCheck(repo: string, sha: string, check: string, runId: number, did: string): void {
+    this.db.conn
+      .query("DELETE FROM train_watch_checks WHERE repo = ?1 AND sha = ?2 AND check_name = ?3 AND run_id = ?4 AND did = ?5")
+      .run(repo.toLowerCase(), sha, check, runId, did);
   }
 
   /** The fix order `check` failing at `sha` itself is for, when it has one. */

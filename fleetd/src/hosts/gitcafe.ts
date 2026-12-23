@@ -1,7 +1,7 @@
 // One GitCafe client for the hub and cloud. The transport owns authentication
 // and pacing. Nothing here selects a host or installs an app.
 import { cloneUrl } from "../shared/git_host.ts";
-import { type HostApi, UNSUPPORTED } from "../hub/train/host_api.ts";
+import { type HostApi, UNSUPPORTED } from "../hub/train/host_types.ts";
 import { obj, parseYaml } from "../hub/train/next_rules.ts";
 import { Api, type CafeCall, ensure, HttpError, key, name, nullable, one, root } from "./gitcafe/api.ts";
 import { checkApi } from "./gitcafe/checks.ts";
