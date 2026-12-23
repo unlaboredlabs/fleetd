@@ -1069,6 +1069,644 @@
       },
       "type": "object"
     },
+    "AiConnection": {
+      "description": "A model endpoint a person added by its address, a key and a name. Its key never comes back.",
+      "properties": {
+        "address": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "The base its paths follow, with the endpoint's own `/v1`."
+        },
+        "hasKey": {
+          "type": "boolean"
+        },
+        "id": {
+          "$ref": "#/$defs/AiConnectionId"
+        },
+        "kinds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AiConnectionKind"
+          },
+          "maxItems": 8,
+          "description": "What it answered at its last test."
+        },
+        "listed": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "How many models it lists: `ai_connection_models_get` has them all."
+        },
+        "missingOn": {
+          "type": "array",
+          "items": {
+            "$ref": "defs.json#/$defs/MachineId"
+          },
+          "maxItems": 1000,
+          "description": "Machines that don't hold its key yet."
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AiConnectionModel"
+          },
+          "maxItems": 5000,
+          "description": "The models switched on, added by hand or changed."
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "problem": {
+          "$ref": "#/$defs/AiConnectionProblem"
+        },
+        "testedAt": {
+          "$ref": "defs.json#/$defs/Timestamp",
+          "description": "Its last test that passed."
+        }
+      },
+      "required": [
+        "address",
+        "hasKey",
+        "id",
+        "kinds",
+        "listed",
+        "models",
+        "name",
+        "testedAt"
+      ],
+      "type": "object"
+    },
+    "AiConnectionAddInput": {
+      "description": "Test an address and add it: nothing is saved unless the test passes.",
+      "properties": {
+        "address": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "model": {
+          "$ref": "#/$defs/AiConnectionTypedModel",
+          "description": "Where the address lists no models: the one to test with. It is switched on."
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "sealed": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ClaudeSeal"
+          },
+          "maxItems": 500,
+          "description": "The key, sealed to each machine. Absent: the endpoint takes none."
+        }
+      },
+      "required": [
+        "address",
+        "name"
+      ],
+      "type": "object"
+    },
+    "AiConnectionAddOutput": {
+      "$ref": "#/$defs/AiConnectionTried"
+    },
+    "AiConnectionFailure": {
+      "description": "Why a test failed. Nothing was saved.",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/AiConnectionFailureAt"
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "One plain sentence."
+        }
+      },
+      "required": [
+        "at",
+        "text"
+      ],
+      "type": "object"
+    },
+    "AiConnectionFailureAt": {
+      "description": "The field a failed test is about.",
+      "enum": [
+        "address",
+        "key",
+        "model",
+        "context"
+      ],
+      "type": "string",
+      "x-open": true
+    },
+    "AiConnectionId": {
+      "description": "An endpoint's own id, made as it is added.",
+      "pattern": "^[a-z0-9]{8}$",
+      "type": "string"
+    },
+    "AiConnectionKind": {
+      "description": "A way of asking an endpoint answers: chat completions, OpenAI Responses, Anthropic Messages.",
+      "enum": [
+        "chat",
+        "responses",
+        "messages"
+      ],
+      "type": "string",
+      "x-open": true
+    },
+    "AiConnectionModel": {
+      "description": "One model of an endpoint. An absent field: the endpoint's list doesn't say.",
+      "properties": {
+        "context": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Tokens. A model without one asks for it before it is switched on."
+        },
+        "contextSet": {
+          "const": true,
+          "type": "boolean",
+          "description": "A person typed the context size."
+        },
+        "defaultEffort": {
+          "$ref": "#/$defs/Effort",
+          "description": "The level a pin starts at."
+        },
+        "efforts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Effort"
+          },
+          "maxItems": 5,
+          "description": "The reasoning levels it is offered at, lowest first: a person's, else the list's, else low, medium and high."
+        },
+        "effortsSaid": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Effort"
+          },
+          "maxItems": 5,
+          "description": "The levels the endpoint's list names, which Reset goes back to; empty: it takes none."
+        },
+        "effortsSet": {
+          "const": true,
+          "type": "boolean",
+          "description": "A person chose the levels."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "A person switched it on: the pickers, the Models list and Auto may use it."
+        },
+        "gone": {
+          "const": true,
+          "type": "boolean",
+          "description": "The endpoint no longer lists it."
+        },
+        "id": {
+          "$ref": "#/$defs/EndpointModelId"
+        },
+        "images": {
+          "type": "boolean"
+        },
+        "maker": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Who made it, only to group a long list by."
+        },
+        "maxOutput": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "model": {
+          "$ref": "#/$defs/ModelName",
+          "description": "What a pick names: `@<connection id>/<id>`."
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "price": {
+          "$ref": "#/$defs/AiConnectionPrice"
+        },
+        "priceVaries": {
+          "const": true,
+          "type": "boolean",
+          "description": "Its price depends on what it routes to."
+        },
+        "tools": {
+          "type": "boolean",
+          "description": "False: it can't be switched on."
+        },
+        "typed": {
+          "const": true,
+          "type": "boolean",
+          "description": "A person added its ID: it can be removed."
+        },
+        "usedBy": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 1000,
+          "description": "Whose picks name it, in plain words, as `AiModelsEntry.usedBy`."
+        }
+      },
+      "required": [
+        "defaultEffort",
+        "efforts",
+        "enabled",
+        "id",
+        "model",
+        "name"
+      ],
+      "type": "object"
+    },
+    "AiConnectionModelAddInput": {
+      "description": "Add a model ID the endpoint doesn't list, once one tiny request on it worked. It is switched on.",
+      "properties": {
+        "connectionId": {
+          "$ref": "#/$defs/AiConnectionId"
+        },
+        "context": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "At least 32,000."
+        },
+        "id": {
+          "$ref": "#/$defs/EndpointModelId"
+        }
+      },
+      "required": [
+        "connectionId",
+        "context",
+        "id"
+      ],
+      "type": "object"
+    },
+    "AiConnectionModelAddOutput": {
+      "$ref": "#/$defs/AiConnectionTried"
+    },
+    "AiConnectionModelRemoveInput": {
+      "description": "Remove a model ID a person added: a pick of it goes to Auto.",
+      "properties": {
+        "connectionId": {
+          "$ref": "#/$defs/AiConnectionId"
+        },
+        "id": {
+          "$ref": "#/$defs/EndpointModelId"
+        }
+      },
+      "required": [
+        "connectionId",
+        "id"
+      ],
+      "type": "object"
+    },
+    "AiConnectionModelRemoveOutput": {
+      "$ref": "#/$defs/AiConnectionModelSetOutput"
+    },
+    "AiConnectionModelSetInput": {
+      "description": "Switch a model on or off, or set what its endpoint's list leaves out.",
+      "properties": {
+        "connectionId": {
+          "$ref": "#/$defs/AiConnectionId"
+        },
+        "context": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "At least 32,000."
+        },
+        "efforts": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Effort"
+              },
+              "maxItems": 5
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "null: the list's again."
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "id": {
+          "$ref": "#/$defs/EndpointModelId"
+        }
+      },
+      "required": [
+        "connectionId",
+        "id"
+      ],
+      "type": "object"
+    },
+    "AiConnectionModelSetOutput": {
+      "properties": {
+        "connection": {
+          "$ref": "#/$defs/AiConnection"
+        },
+        "next": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "connection"
+      ],
+      "type": "object"
+    },
+    "AiConnectionModelsGetInput": {
+      "description": "Every model of one endpoint, for its page's search.",
+      "properties": {
+        "connectionId": {
+          "$ref": "#/$defs/AiConnectionId"
+        }
+      },
+      "required": [
+        "connectionId"
+      ],
+      "type": "object"
+    },
+    "AiConnectionModelsGetOutput": {
+      "properties": {
+        "models": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AiConnectionModel"
+          },
+          "maxItems": 5000
+        },
+        "next": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "models"
+      ],
+      "type": "object"
+    },
+    "AiConnectionPrice": {
+      "description": "Dollars per million tokens, as the endpoint publishes them.",
+      "properties": {
+        "cacheRead": {
+          "type": "number",
+          "minimum": 0
+        },
+        "cacheWrite": {
+          "type": "number",
+          "minimum": 0
+        },
+        "input": {
+          "type": "number",
+          "minimum": 0
+        },
+        "output": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "input",
+        "output"
+      ],
+      "type": "object"
+    },
+    "AiConnectionProblem": {
+      "description": "What is wrong with an endpoint now.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/AiConnectionTrouble"
+        },
+        "since": {
+          "$ref": "defs.json#/$defs/Timestamp"
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "One plain sentence."
+        },
+        "until": {
+          "$ref": "defs.json#/$defs/Timestamp",
+          "description": "When a limit ends, where the endpoint said."
+        }
+      },
+      "required": [
+        "kind",
+        "since",
+        "text"
+      ],
+      "type": "object"
+    },
+    "AiConnectionRemoveInput": {
+      "description": "Remove an endpoint, its key and its models: a pick of one goes to Auto.",
+      "properties": {
+        "connectionId": {
+          "$ref": "#/$defs/AiConnectionId"
+        }
+      },
+      "required": [
+        "connectionId"
+      ],
+      "type": "object"
+    },
+    "AiConnectionRemoveOutput": {
+      "$ref": "#/$defs/AiConnectionsGetOutput"
+    },
+    "AiConnectionSetInput": {
+      "description": "Change an endpoint: another address or key is tested first and saved only when the test passes.",
+      "properties": {
+        "address": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "connectionId": {
+          "$ref": "#/$defs/AiConnectionId"
+        },
+        "model": {
+          "$ref": "#/$defs/AiConnectionTypedModel",
+          "description": "As in `ai_connection_add`."
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "noKey": {
+          "const": true,
+          "type": "boolean",
+          "description": "Forget the key: the endpoint takes none."
+        },
+        "sealed": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ClaudeSeal"
+          },
+          "maxItems": 500,
+          "description": "The new key, sealed to each machine. Absent: the saved one stays."
+        }
+      },
+      "required": [
+        "connectionId"
+      ],
+      "type": "object"
+    },
+    "AiConnectionSetOutput": {
+      "$ref": "#/$defs/AiConnectionTried"
+    },
+    "AiConnectionTestInput": {
+      "description": "Test a saved endpoint again and read its models anew.",
+      "properties": {
+        "connectionId": {
+          "$ref": "#/$defs/AiConnectionId"
+        }
+      },
+      "required": [
+        "connectionId"
+      ],
+      "type": "object"
+    },
+    "AiConnectionTestOutput": {
+      "$ref": "#/$defs/AiConnectionTried"
+    },
+    "AiConnectionTried": {
+      "description": "A test's outcome: `failure`, `needsModel`, or neither when it passed and was saved.",
+      "properties": {
+        "connection": {
+          "$ref": "#/$defs/AiConnection",
+          "description": "As saved; with a failed test of a saved one, as it was."
+        },
+        "failure": {
+          "$ref": "#/$defs/AiConnectionFailure"
+        },
+        "needsModel": {
+          "const": true,
+          "type": "boolean",
+          "description": "It lists no models: call again with `model`. Nothing was saved."
+        },
+        "next": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "AiConnectionTrouble": {
+      "description": "Why an endpoint's work waits: its key was refused, its credit is used up, it is at a limit, or it doesn't answer.",
+      "enum": [
+        "key",
+        "credit",
+        "limit",
+        "unreachable"
+      ],
+      "type": "string",
+      "x-open": true
+    },
+    "AiConnectionTypedModel": {
+      "description": "A model ID a person typed, with its context size in tokens.",
+      "properties": {
+        "context": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "At least 32,000."
+        },
+        "id": {
+          "$ref": "#/$defs/EndpointModelId"
+        }
+      },
+      "required": [
+        "context",
+        "id"
+      ],
+      "type": "object"
+    },
+    "AiConnectionsGetInput": {
+      "type": "object"
+    },
+    "AiConnectionsGetOutput": {
+      "properties": {
+        "canEdit": {
+          "type": "boolean",
+          "description": "The caller may add and change endpoints: an owner or admin."
+        },
+        "connections": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AiConnection"
+          },
+          "maxItems": 100,
+          "description": "By name."
+        },
+        "next": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "canEdit",
+        "connections"
+      ],
+      "type": "object"
+    },
+    "AiModelConnection": {
+      "description": "The endpoint a model is on.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/AiConnectionId"
+        },
+        "maker": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Who made the model, only to group a long list by."
+        },
+        "model": {
+          "$ref": "#/$defs/EndpointModelId",
+          "description": "The endpoint's own ID, to show."
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 40
+        }
+      },
+      "required": [
+        "id",
+        "model",
+        "name"
+      ],
+      "type": "object"
+    },
+    "AiPickLost": {
+      "description": "A pick that went to Auto because its model's endpoint, or the model, was removed.",
+      "properties": {
+        "bot": {
+          "const": true,
+          "type": "boolean",
+          "description": "The bot's own pick; absent: the workspace's."
+        },
+        "part": {
+          "$ref": "#/$defs/AiPickPart"
+        },
+        "was": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "\"Kimi K3 on Acme\"."
+        }
+      },
+      "required": [
+        "part",
+        "was"
+      ],
+      "type": "object"
+    },
     "AiCompany": {
       "description": "A company Settings › AI connects: Claude, Google Antigravity or OpenAI.",
       "enum": [
@@ -1083,6 +1721,10 @@
     "AiModel": {
       "description": "A model a pick may name (`ai_picks_get`): one switched on in Settings › AI, of a connected company.",
       "properties": {
+        "connection": {
+          "$ref": "#/$defs/AiModelConnection",
+          "description": "Set for a model on an endpoint a person added: `id` names both."
+        },
         "company": {
           "$ref": "#/$defs/AiCompany"
         },
@@ -1141,6 +1783,9 @@
     "AiChipModel": {
       "type": "object",
       "properties": {
+        "connection": {
+          "$ref": "#/$defs/AiModelConnection"
+        },
         "model": { "$ref": "#/$defs/ModelName" },
         "name": { "type": "string" },
         "efforts": { "type": "array", "items": { "$ref": "#/$defs/Effort" } },
@@ -1476,6 +2121,14 @@
     },
     "AiPicksGetOutput": {
       "properties": {
+        "lost": {
+          "description": "Picks that went to Auto with a removed endpoint or model, until they are picked anew.",
+          "items": {
+            "$ref": "#/$defs/AiPickLost"
+          },
+          "maxItems": 4,
+          "type": "array"
+        },
         "agents": {
           "$ref": "#/$defs/AiPick",
           "description": "The workspace's Agents pick."
@@ -12334,6 +12987,60 @@
         },
         "ai_chip_catalog.input": { "$ref": "#/$defs/AiChipCatalogInput" },
         "ai_chip_catalog.output": { "$ref": "#/$defs/AiChipCatalogOutput" },
+        "ai_connection_add.input": {
+          "$ref": "#/$defs/AiConnectionAddInput"
+        },
+        "ai_connection_add.output": {
+          "$ref": "#/$defs/AiConnectionAddOutput"
+        },
+        "ai_connection_model_add.input": {
+          "$ref": "#/$defs/AiConnectionModelAddInput"
+        },
+        "ai_connection_model_add.output": {
+          "$ref": "#/$defs/AiConnectionModelAddOutput"
+        },
+        "ai_connection_model_remove.input": {
+          "$ref": "#/$defs/AiConnectionModelRemoveInput"
+        },
+        "ai_connection_model_remove.output": {
+          "$ref": "#/$defs/AiConnectionModelRemoveOutput"
+        },
+        "ai_connection_model_set.input": {
+          "$ref": "#/$defs/AiConnectionModelSetInput"
+        },
+        "ai_connection_model_set.output": {
+          "$ref": "#/$defs/AiConnectionModelSetOutput"
+        },
+        "ai_connection_models_get.input": {
+          "$ref": "#/$defs/AiConnectionModelsGetInput"
+        },
+        "ai_connection_models_get.output": {
+          "$ref": "#/$defs/AiConnectionModelsGetOutput"
+        },
+        "ai_connection_remove.input": {
+          "$ref": "#/$defs/AiConnectionRemoveInput"
+        },
+        "ai_connection_remove.output": {
+          "$ref": "#/$defs/AiConnectionRemoveOutput"
+        },
+        "ai_connection_set.input": {
+          "$ref": "#/$defs/AiConnectionSetInput"
+        },
+        "ai_connection_set.output": {
+          "$ref": "#/$defs/AiConnectionSetOutput"
+        },
+        "ai_connection_test.input": {
+          "$ref": "#/$defs/AiConnectionTestInput"
+        },
+        "ai_connection_test.output": {
+          "$ref": "#/$defs/AiConnectionTestOutput"
+        },
+        "ai_connections_get.input": {
+          "$ref": "#/$defs/AiConnectionsGetInput"
+        },
+        "ai_connections_get.output": {
+          "$ref": "#/$defs/AiConnectionsGetOutput"
+        },
         "ai_model_add.input": {
           "$ref": "#/$defs/AiModelAddInput"
         },
@@ -14052,6 +14759,24 @@
         "agents_list.output",
         "ai_chip_catalog.input",
         "ai_chip_catalog.output",
+        "ai_connection_add.input",
+        "ai_connection_add.output",
+        "ai_connection_model_add.input",
+        "ai_connection_model_add.output",
+        "ai_connection_model_remove.input",
+        "ai_connection_model_remove.output",
+        "ai_connection_model_set.input",
+        "ai_connection_model_set.output",
+        "ai_connection_models_get.input",
+        "ai_connection_models_get.output",
+        "ai_connection_remove.input",
+        "ai_connection_remove.output",
+        "ai_connection_set.input",
+        "ai_connection_set.output",
+        "ai_connection_test.input",
+        "ai_connection_test.output",
+        "ai_connections_get.input",
+        "ai_connections_get.output",
         "ai_model_add.input",
         "ai_model_add.output",
         "ai_model_remove.input",
@@ -16222,8 +16947,13 @@
       ],
       "type": "object"
     },
+    "EndpointModelId": {
+      "description": "A model's ID as its endpoint names it.",
+      "pattern": "^[A-Za-z0-9._:/@~+=#\\[\\]-]{1,200}$",
+      "type": "string"
+    },
     "ModelName": {
-      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@\\[\\]-]{0,79}$",
+      "pattern": "^(?:[A-Za-z0-9][A-Za-z0-9._:/@\\[\\]-]{0,79}|@[a-z0-9]{8}/[A-Za-z0-9._:/@~+=#\\[\\]-]{1,200})$",
       "type": "string"
     },
     "ModelAccountsGetInput": {
