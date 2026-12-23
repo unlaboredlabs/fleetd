@@ -1,10 +1,8 @@
-// The workspace's own apps on GitCafe and Origin (host_app_get), for the cards in Settings and the read-only rows in the
-// Connections sheet. Undefined where there is nothing to show: a workspace on fleetd cloud, where one can't be set up yet,
-// a workspace from before these calls, and until the first answer.
+// The apps on GitCafe and Origin that the workspace has set up, and in Settings the ones a cloud team can install.
+// An older workspace, or a service without those apps, has no cards.
 import { useEffect, useMemo } from "react";
 import type { HostApp, HostAppReposOutput } from "../../../shared/contracts";
-import { useHub, useToolQuery } from "../../src/data/react";
-import { useServes } from "../admin/role";
+import { useCloudTeam, useLeftOut, useToolQuery } from "../../src/data/react";
 import { useLive, useRefetch } from "../settings/hub";
 
 const noInput = {};
@@ -12,10 +10,13 @@ const noInput = {};
 const DISCONNECT_MS = 30_000;
 export const HOST_READS = ["host_app_get", "host_app_repos", "host_app_rules"] as const;
 
-export function useHostApps(): readonly HostApp[] | undefined {
+export function useHostApps(view: "connections" | "settings" = "connections"): readonly HostApp[] | undefined {
   const live = useLive();
-  const cloud = useHub().cloud === true;
-  const served = useServes("host_app_get") && !cloud;
+  const cloud = useCloudTeam();
+  // A code-paired hub is known to be cloud only once hub_info answers. Wait for it before
+  // treating any connected app as self-hosted and asking for its repos.
+  const leftOut = useLeftOut();
+  const served = leftOut !== undefined && !leftOut.includes("host_app_get");
   const apps = useToolQuery("host_app_get", noInput, { enabled: live && served }).data?.apps;
   const refetch = useRefetch();
   // Neither what the person does on the host's own page (an install, an uninstall) nor another admin's change sends this
@@ -31,7 +32,11 @@ export function useHostApps(): readonly HostApp[] | undefined {
       clearInterval(timer);
     };
   }, [live, served, leaving, refetch]);
-  return served ? apps : undefined;
+  // The read-only Connections sheet lists a workspace's apps. A cloud offer isn't one yet.
+  return useMemo(() => {
+    if (!served) return undefined;
+    return cloud && view !== "settings" ? apps?.filter((a) => a.state !== "setup") : apps;
+  }, [apps, served, cloud, view]);
 }
 
 const cafe = { host: "gitcafe" } as const;
@@ -40,7 +45,8 @@ const origin = { host: "origin" } as const;
 /** The hosts the workspace is connected to, by name, and the repos its app reaches on each, for New bot and Add a repo. */
 export function useHostRepos(): { readonly names: readonly string[]; readonly repos: readonly HostAppReposOutput[] } {
   const apps = useHostApps();
-  const on = (host: HostApp["host"]) => apps?.some((a) => a.host === host && a.state === "connected") === true;
+  const cloud = useCloudTeam();
+  const on = (host: HostApp["host"]) => !cloud && apps?.some((a) => a.host === host && a.state === "connected") === true;
   // A query that is off keeps what it read: a host disconnected since lists nothing.
   const [cafeOn, originOn] = [on("gitcafe"), on("origin")];
   const cafeRepos = useToolQuery("host_app_repos", cafe, { enabled: cafeOn }).data;
