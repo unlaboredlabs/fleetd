@@ -250,14 +250,20 @@ function Shell({
 /** Why nothing can be answered now, a failed answer with its Retry in the answers' place, or how it went. */
 const sayFailed = (failed: Failed | null): string | undefined => failed?.failure.text;
 
+/** A line of a waiting card, kept as it was once the card is answered. */
+function useWhileOpen(now: string | undefined, outcome: Outcome | undefined): string | undefined {
+  const [had, setHad] = useState(now);
+  if (outcome === undefined && had !== now) setHad(now);
+  return outcome === undefined ? now : had;
+}
+
 /**
  * The hub's line about a request (why it is open again, why it didn't run). A card that stays where it was answered
  * keeps the line it had; one that comes with the answer is said with how it went, so the card stays as high.
  */
 function useNote(item: { readonly note?: string }, outcome: Outcome | undefined, stay: boolean): { note: string | undefined; went: string | undefined } {
   const now = item.note?.trim() === "" ? undefined : item.note;
-  const [had, setHad] = useState(now);
-  if (outcome === undefined && had !== now) setHad(now);
+  const had = useWhileOpen(now, outcome);
   if (outcome === undefined || !stay) return { note: now, went: outcome?.text };
   return { note: had, went: now === undefined || now === had ? outcome.text : /^not (run|saved)\b/iu.test(now) ? `N${now.slice(1)}` : `${outcome.text}: ${now}` };
 }
@@ -299,6 +305,14 @@ export const sealed = (text: string) => (
   </span>
 );
 
+/** Ends a secret request for good, nothing given (`sign_in_dismiss`): who asked hears the person skipped it. */
+const end = async (layer: ReturnType<typeof useDataLayer>, requestId: string) => {
+  const out = await layer.call("sign_in_dismiss", { requestId });
+  if (!out.ok) return out;
+  const by = out.output.request.answeredBy;
+  return { ok: true, sent: { state: "withdrawn", ...(by === undefined ? {} : { by }) } } as const;
+};
+
 /** Dots for a value that was given, always as many: nothing about it shows, its length either. */
 const GIVEN = "••••••••••••";
 
@@ -332,9 +346,16 @@ function SecretItem({ item, read, asker, face }: { item: SecretRequestItem; read
     });
   };
 
+  // A workspace from before it takes none but a sign-in's: no Skip then.
+  const skips = useData((d) => d.features.includes("secret_skip"));
+  const skip = (): void => {
+    if (live && !busy) run("skip", () => end(layer, item.requestId));
+  };
+
   const [, , , path] = /^(env|file):([^:]+):(\/.*)$/u.exec(item.sink) ?? [];
   const can = target.ok && live && !busy;
-  const retry = failed?.failure.retry === true;
+  const retry = failed?.failure.retry === true && failed.action !== "skip";
+  const cannot = useWhileOpen(target.ok || "offline" in target ? undefined : `${target.message} ${target.fix}`, outcome);
   return (
     <Shell ref={section} stay={stay} label={input === undefined ? "Secret for the lead" : "Secure input"} requestId={item.requestId} outcome={outcome} about={secretTitle(item)} site={input?.site.domain} refocus={refocus} onFocused={focused} open={local.open} onToggle={() => patchLocal(key, { open: !local.open })}>
       <Ask
@@ -345,6 +366,7 @@ function SecretItem({ item, read, asker, face }: { item: SecretRequestItem; read
           <>
             <HiddenWarning fields={[item.name, target.ok ? target.where : undefined, input?.site.name, input?.site.domain, input?.label]} lines={[item.text, note, input?.why]} />
             {note === undefined ? null : <p className={a.note}>{prose(note)}</p>}
+            {cannot === undefined ? null : <p className={a.note} data-tone="warning">{cannot}</p>}
           </>
         }
         bar={input === undefined ? undefined : <Address domain={input.site.domain} />}
@@ -378,15 +400,22 @@ function SecretItem({ item, read, asker, face }: { item: SecretRequestItem; read
         decide={
           outcome !== undefined ? (
             <Decide said={went} />
-          ) : !target.ok ? (
-            <Decide said={"offline" in target ? OFFLINE_LINE.secret : `${target.message} ${target.fix}`} tone={"offline" in target ? "quiet" : "warning"} />
+          ) : !live ? (
+            <Decide said={OFFLINE_LINE.secret} />
           ) : (
-            <Decide said={busy ? (input === undefined ? "Saving…" : "Filling it in…") : sayFailed(failed)} tone={failed === null ? "quiet" : "danger"}>
+            <Decide said={busy ? (local.acting === "skip" ? "Skipping…" : input === undefined ? "Saving…" : "Filling it in…") : sayFailed(failed)} tone={failed === null ? "quiet" : "danger"}>
               {retry ? (
                 <Retry focus={refocus} onFocused={focused} disabled={!can} onClick={save} />
               ) : (
                 <Button variant="primary" disabled={draft === "" || !can} onClick={save}>
                   {input === undefined ? "Save secret" : "Fill it in"}
+                </Button>
+              )}
+              {!skips ? null : failed?.action === "skip" ? (
+                <Retry no focus={refocus} onFocused={focused} disabled={busy} onClick={skip} />
+              ) : (
+                <Button variant="quiet" disabled={busy} onClick={skip}>
+                  Skip
                 </Button>
               )}
             </Decide>
@@ -466,12 +495,12 @@ function SignInItem({ item, input, signIn, read, asker, face }: { item: SecretRe
   const dismiss = (): void => {
     if (!live || busy) return;
     run("dismiss", async () => {
-      const out = await layer.call("sign_in_dismiss", { requestId: item.requestId });
-      if (!out.ok) return out;
-      setOpen(false);
-      setValues({});
-      const by = out.output.request.answeredBy;
-      return { ok: true, sent: { state: "withdrawn", ...(by === undefined ? {} : { by }) } };
+      const out = await end(layer, item.requestId);
+      if (out.ok) {
+        setOpen(false);
+        setValues({});
+      }
+      return out;
     });
   };
 

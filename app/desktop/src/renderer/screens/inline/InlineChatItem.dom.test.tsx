@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import data from "../../../../fixtures/inline/items.json";
+import asked from "../../../../fixtures/inline/asks.json";
 import google from "../../../../fixtures/inline/google.json";
 import hidden from "../../../../fixtures/inline/hidden.json";
 import integrations from "../../../../fixtures/inline/integrations.json";
@@ -548,6 +549,59 @@ describe("a call through Google", () => {
     expect(asks() + host.textContent).toContain("asked to send an email from sam@example.com");
     expect(lines()).toContain("Lunch on Tuesday");
     expect([...host.querySelectorAll("button")].map((b) => b.textContent)).not.toContain("Send it");
+  });
+});
+
+describe("Skip on a secret", () => {
+  const secret = asked.items.find((i) => i.requestId === "Q115") as unknown as ChatItem;
+  const field = asked.items.find((i) => i.requestId === "Q117") as unknown as ChatItem;
+  const skipped = (it: ChatItem) => (): Promise<CallOutcome> => Promise.resolve({ ok: true, output: { request: { ...it, state: "withdrawn", answeredBy: "human:ada" } } } as unknown as CallOutcome);
+  const show = async (it: ChatItem, features: string[], answer = skipped(it)) => {
+    const submit = vi.fn();
+    vi.stubGlobal("fleetd", { secret: { submit } });
+    const hub = await render(it, answer);
+    await act(async () => {
+      hub.send({ t: "state", state: { phase: "live", hub: `devbox-${String(hubs)}:4710`, protocol: 1, features } });
+      await Promise.resolve();
+    });
+    return { ...hub, submit };
+  };
+
+  it.each([["a secret", secret], ["a secure input", field]] as const)("ends %s for good, with nothing sent", async (_, it) => {
+    const hub = await show(it, ["secret_skip"]);
+    await click(button("Skip"));
+    await settle();
+    expect(hub.answers).toEqual([{ requestId: (it as { requestId: string }).requestId }]);
+    expect(hub.submit).not.toHaveBeenCalled();
+    expect(host.textContent).toContain("Skipped");
+    expect(has("Skip")).toBe(false);
+    expect(one("input").hasAttribute("disabled")).toBe(true);
+  });
+
+  it("is not there on a workspace from before it", async () => {
+    await show(secret, []);
+    expect(has("Save secret")).toBe(true);
+    expect(has("Skip")).toBe(false);
+  });
+
+  it("is no key's: Enter, Escape and Space in the field or on the card never skip", async () => {
+    const hub = await show(secret, ["secret_skip"]);
+    for (const at of [one("input"), one("[data-request]")]) for (const key of ["Enter", "Escape", " ", "Backspace"]) await press(at, key);
+    await settle();
+    expect(hub.answers).toEqual([]);
+  });
+
+  it("one that didn't get through says so, and tries again in its place", async () => {
+    let tries = 0;
+    const hub = await show(secret, ["secret_skip"], () => (++tries === 1 ? Promise.resolve({ ok: false, error: { code: "timeout" } } as unknown as CallOutcome) : skipped(secret)()));
+    await click(button("Skip"));
+    await settle();
+    expect(host.textContent).toContain("Not skipped: no answer in time.");
+    expect(has("Save secret")).toBe(true);
+    await click(button("Retry"));
+    await settle();
+    expect(hub.answers).toHaveLength(2);
+    expect(host.textContent).toContain("Skipped");
   });
 });
 

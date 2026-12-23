@@ -92,7 +92,7 @@ When the lead needs an API key or a password, a card asks for it.
 
 The value is encrypted on your device and saved in the bot's [Vault](/docs/vault). It never enters the chat, and the lead sees only that it's set.
 
-Don't want to give it? Say so in the chat and the lead drops the request.
+Don't want to give it? Click **Skip**. The card closes for good, nothing is sent, and the lead is told not to ask again.
 
 For a key every agent should have, add it to the bot's Vault yourself.
 

@@ -10,7 +10,7 @@ test.describe.configure({ mode: "parallel" });
 
 /** Kinds whose yes asks once more, needs something typed first, or opens a form first. */
 const YES = /^(Approve|Allow this site|Click it|Send it|Delete it|Share it|Pay.*|Do it|Approve anyway|Import.*|Ask again|Save secret|Fill it in|Sign in|Yes, .*)$/u;
-const NO = /^(Deny|Not now|Don.t.*|Keep it blocked|Dismiss)$/u;
+const NO = /^(Deny|Not now|Don.t.*|Keep it blocked|Dismiss|Skip)$/u;
 const CARD = "[data-request], [data-vault-import], [data-screen-card]";
 
 // Taller than the chat's rows together, so every card is drawn; the second as narrow as the web app gets.

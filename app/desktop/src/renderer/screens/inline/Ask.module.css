@@ -332,6 +332,10 @@
   .foot {
     column-gap: var(--space-1);
   }
+  /* Beside two answers its words alone fit, on their line. */
+  .sealed svg {
+    display: none;
+  }
   .word {
     font-size: var(--text-sm);
   }

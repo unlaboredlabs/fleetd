@@ -61,6 +61,8 @@ Some forms need something only you should give, such as a passport number or a c
 2. Type the value on the desktop, the web app or your phone and click **Fill it in**.
 3. fleetd types it straight into that field on that site, once.
 
+Or click **Skip**: nothing is typed, and the lead is told to carry on without it.
+
 The value never reaches the lead, the chat or any log. A detail stored in 1Password can be filled from there instead, without asking.
 
 ## Stay signed in {#sign-ins}

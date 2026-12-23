@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { loginPicker, type SignInPicker } from "../desktop";
-import { SIGN_IN_NOT_TAKEN, signInAsks, signInOutcome, signInReady, signInSend } from "./signInModel";
+import { SIGN_IN_NOT_TAKEN, signInAsks, signInOutcome, signInReady, signInSend, skipShown, withdrawnOutcome } from "./signInModel";
 
 describe("a sign-in form", () => {
   it("only asks for a code with its selector, including on the later page", () => {
@@ -43,6 +43,15 @@ describe("a sign-in form", () => {
     expect(signInSend(["otp"], { otp: "123456" }, true, true)).toEqual({ values: { otp: "123456" }, save: false });
     expect(signInSend(["otp"], { totp: ` ${KEY} ` }, false, true)).toEqual({ values: { otp: "", totp: KEY }, save: true });
     expect(signInSend(["username", "password"], { username: "a", password: "b", totp: KEY }, false, false)).toEqual({ values: { username: "a", password: "b", totp: KEY }, save: false });
+  });
+
+  it("offers Skip on a secret only where the workspace takes it, and says who ended a request", () => {
+    const live = { phase: "live", hub: "devbox:4710", protocol: 1 } as const;
+    expect([skipShown({ ...live, features: ["secret_skip"] }), skipShown({ ...live, features: ["vault"] }), skipShown(live)]).toEqual([true, false, false]);
+    expect(withdrawnOutcome("withdrawn", "human:ada", "Skipped")).toBe("Skipped");
+    expect(withdrawnOutcome("withdrawn", "human:ada")).toBe("Dismissed");
+    expect(withdrawnOutcome("withdrawn", "hub", "Skipped")).toBe("Not needed any more");
+    expect(withdrawnOutcome("open", undefined, "Skipped")).toBeUndefined();
   });
 
   it("says a code kept for the agent went to the agent, and never sends the person to the chat with one", () => {

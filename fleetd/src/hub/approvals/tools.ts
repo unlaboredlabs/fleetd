@@ -31,7 +31,7 @@ export function register(tools: Registry): void {
   });
   tools.add("sign_in_dismiss", async (hub, caller, input) => {
     if (typeof input.requestId !== "string") throw new ToolError("invalid", "sign_in_dismiss takes requestId.");
-    return { request: await approvals(hub).dismissSignIn(who(caller), input.requestId) };
+    return { request: await approvals(hub).dismissSecret(who(caller), input.requestId) };
   });
   tools.add("requests_list", (hub, caller, input) => {
     if (input.projectRef) requireRole(caller, "read", input.projectRef.machineId);

@@ -5,7 +5,7 @@ import { readFileSync, statSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import { join } from "node:path";
 import { type ApprovalCaller, Approvals, approvals, type GatedRunInput } from "../src/hub/approvals/index.ts";
-import { chatItem, requestOutcome } from "../src/hub/approvals/outcome.ts";
+import { chatItem, requestOutcome, wakeLine } from "../src/hub/approvals/outcome.ts";
 import { checksDone, CONFIRM_TOOL, onThreadEvent, reconcilePending } from "../src/hub/approvals/permissions.ts";
 import {
   type ApprovalHooks,
@@ -21,6 +21,7 @@ import { Requests } from "../src/hub/approvals/store.ts";
 import { store as storeFile } from "../src/hub/intake/attachments.ts";
 import { start as startIntake } from "../src/hub/intake/loops.ts";
 import { leadBy } from "../src/hub/lead_calls/index.ts";
+import { itemLine } from "../src/hub/leads/recap.ts";
 import { mcpServers } from "../src/hub/mcp_servers/index.ts";
 import { setApprovals } from "../src/hub/project_lead/checker.ts";
 import { start as startProjectLead } from "../src/hub/project_lead/start.ts";
@@ -292,6 +293,40 @@ test("a secret is entered by request id and only its fingerprint is kept", async
   };
   expect((await refused(a.submitSecret(person, "Q3", SEALED))).code).toBe("machine_offline");
   expect(fake.request("Q3").state).toBe("open");
+});
+
+test("a person skips a secret for good: nothing is delivered, and the lead hears once not to ask again", async () => {
+  const fake = new Fake();
+  const a = fake.approvals();
+  const ask = { key: "stripe.test_key", sink: "env:lab-a:/srv/app/.env", text: "The Stripe test key" };
+  await a.requestSecret(p1, ask);
+  const input = { site: { name: "Gov", domain: "gov.example" }, target: "#pass", label: "Passport number", why: "the form asks" };
+  openSecureInput(a, p1, { sessionId: `B${"a".repeat(32)}`, input }, true);
+  await a.gatedRun(p1, migration());
+
+  // A person's alone, with access to its machine, and only of a secret: an approval is denied.
+  expect((await refused(a.dismissSecret(agent, "Q1"))).code).toBe("forbidden");
+  expect((await refused(a.dismissSecret({ ...person, allowsOperate: () => false }, "Q1"))).code).toBe("forbidden");
+  expect((await refused(a.dismissSecret(person, "Q3"))).code).toBe("not_found");
+  expect([fake.request("Q1").state, fake.request("Q3").state]).toEqual(["open", "open"]);
+
+  for (const [id, what] of [["Q1", "secret stripe.test_key"], ["Q2", "your secure input Passport number on gov.example"]] as const) {
+    const skipped = await a.dismissSecret(person, id);
+    expect(skipped).toMatchObject({ state: "withdrawn", evidence: "skipped by desk", answeredBy: "human:desk", answeredByPerson: { personId: "P1" } });
+    expect(wakeLine(skipped)).toBe(
+      `- ${id} ${what}: skipped by desk: they chose not to give it, and nothing was sent. Don't ask for it again, nor get it another way; carry on without it, or say in the chat what you couldn't do`,
+    );
+    // Settled: neither a second skip nor a value entered on another device goes through.
+    expect((await refused(a.dismissSecret(person, id))).message).toBe(`${id} is already withdrawn.`);
+    expect((await refused(a.submitSecret(person, id, SEALED))).message).toBe(`${id} is already withdrawn.`);
+  }
+  expect(itemLine(chatItem(fake.request("Q1")))).toBe("asked for the secret stripe.test_key: the person skipped it; don't ask for it again");
+  expect(fake.delivered).toEqual([]);
+  expect(fake.woken).toEqual(["Q1 withdrawn", "Q2 withdrawn"]);
+
+  // One its lead took back is no person's no.
+  await a.requestSecret(p1, ask);
+  expect(requestOutcome(await a.withdraw(p1, "lead", "Q4")).outcome).toBe("withdrawn");
 });
 
 test("a lead withdraws its own bot's requests only, and a removed bot's close", async () => {

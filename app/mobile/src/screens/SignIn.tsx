@@ -22,7 +22,7 @@ import { PRESSED_OPACITY } from "../ui/motion";
 import { ListRow, ListSection } from "../ui/List";
 import { SheetRoom } from "../ui/StripRoom";
 import { errorWords } from "./manage/parts";
-import { codeOnly, SIGN_IN_NOT_TAKEN, type SignInDraft, signInAsks, signInOutcome, signInReady, signInSend, withdrawnOutcome } from "./signInModel";
+import { codeOnly, SIGN_IN_NOT_TAKEN, type SignInDraft, signInAsks, signInOutcome, signInReady, signInSend, skipShown, withdrawnOutcome } from "./signInModel";
 import { totpKeyProblem } from "./vault/totp";
 import { sealToHub } from "./vault/api";
 
@@ -121,18 +121,19 @@ export function SecretCard({ item, who, picture, at }: { item: SecretRequestItem
   const session = useSession();
   const input = item.secureInput;
   const open = useHubSelect((s) => item.state === "open" && (s.requests === undefined || s.requests.some((r) => r.requestId === item.requestId)));
+  const skips = useHubSelect((s) => skipShown(s.hub));
   const [value, setValue] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<"save" | "skip">();
   const [done, setDone] = useState<string>();
-  const settled = done ?? (item.state === "stored" ? (input === undefined ? "Saved" : "Filled in") : (withdrawnOutcome(item.state, item.by) ?? (open === true ? undefined : "Answered")));
+  const settled = done ?? (item.state === "stored" ? (input === undefined ? "Saved" : "Filled in") : (withdrawnOutcome(item.state, item.by, "Skipped") ?? (open === true ? undefined : "Answered")));
   const { sealTo } = item;
   const send = async () => {
     const sealed = sealTo === undefined ? undefined : sealEach(value, [{ machineId: "workspace", boxPubKey: sealTo }], getRandomBytes)[0]?.sealed;
-    if (sealed === undefined || value === "" || busy) return;
+    if (sealed === undefined || value === "" || busy !== undefined) return;
     haptics.tap();
-    setBusy(true);
+    setBusy("save");
     const r = await session.call("secret_submit", { requestId: item.requestId, sealed });
-    setBusy(false);
+    setBusy(undefined);
     if (!r.ok) {
       haptics.warning();
       Alert.alert("It wasn't saved", errorWords(r.error));
@@ -141,6 +142,20 @@ export function SecretCard({ item, who, picture, at }: { item: SecretRequestItem
     setValue("");
     haptics.success();
     setDone(input === undefined ? "Saved" : "Filled in");
+  };
+  const skip = async () => {
+    if (busy !== undefined) return;
+    haptics.tap();
+    setBusy("skip");
+    const r = await session.call("sign_in_dismiss", { requestId: item.requestId });
+    setBusy(undefined);
+    if (!r.ok) {
+      haptics.warning();
+      Alert.alert("It wasn't skipped", errorWords(r.error));
+      return;
+    }
+    setValue("");
+    setDone("Skipped");
   };
   const path = /^(?:env|file):[^:]+:(\/.*)$/u.exec(item.sink)?.[1];
   return (
@@ -171,8 +186,8 @@ export function SecretCard({ item, who, picture, at }: { item: SecretRequestItem
                   style={[type.body, styles.secret, { color: t.label }]}
                   value={value}
                   onChangeText={setValue}
-                  editable={settled === undefined && !busy}
-                  placeholder={settled === undefined ? (input === undefined ? "Paste it here" : input.label) : item.state === "withdrawn" ? "" : GIVEN}
+                  editable={settled === undefined && busy === undefined}
+                  placeholder={settled === undefined ? (input === undefined ? "Paste it here" : input.label) : item.state === "withdrawn" || settled === "Skipped" ? "" : GIVEN}
                   placeholderTextColor={t.secondary}
                   accessibilityLabel={input === undefined ? "Secret value" : input.label}
                   secureTextEntry
@@ -192,7 +207,8 @@ export function SecretCard({ item, who, picture, at }: { item: SecretRequestItem
         <Said text={input?.why ?? item.text} />
       </AskSheet>
       <Answers said={settled}>
-        <Button label={input === undefined ? "Save secret" : "Fill it in"} size="large" grow busy={busy} disabled={value === "" || busy} onPress={() => void send()} />
+        {skips ? <Button label="Skip" kind="tinted" size="large" grow busy={busy === "skip"} disabled={busy !== undefined} onPress={() => void skip()} /> : null}
+        <Button label={input === undefined ? "Save secret" : "Fill it in"} size="large" grow busy={busy === "save"} disabled={value === "" || busy !== undefined} onPress={() => void send()} />
       </Answers>
     </View>
   );

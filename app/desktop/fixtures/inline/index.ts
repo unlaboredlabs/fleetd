@@ -94,8 +94,8 @@ const inlineItems = (
   f.answer("requests_list", { limit: 100 }, { requests });
   // As the hub answers: the request, now approved or denied (approval_answer's output is the request).
   for (const r of requests) {
-    // A sign-in form's Dismiss: withdrawn by the person.
-    if (r["kind"] === "secret" && r["state"] === "open" && (r["secureInput"] as { signIn?: unknown } | undefined)?.signIn !== undefined) {
+    // A sign-in form's Dismiss, a secret's Skip: withdrawn by the person.
+    if (r["kind"] === "secret" && r["state"] === "open") {
       f.answer("sign_in_dismiss", { requestId: r["requestId"] ?? "" }, { request: { ...r, state: "withdrawn", answeredBy: "human:ada" } });
     }
     // A value given: only its fingerprint comes back.
@@ -117,7 +117,7 @@ const inlineItems = (
 /** Two screens asking for you after the cards, an agent's and the lead's, and one that ended while it asked. */
 const withTakeovers = (f: Fixture): Fixture => {
   if (f.state.phase !== "live") throw new Error("typical's workspace isn't live");
-  f.state = { ...f.state, features: [...(f.state.features ?? []), "browser_sessions", "screen_thumbs"] };
+  f.state = { ...f.state, features: [...(f.state.features ?? []), "browser_sessions", "screen_thumbs", "secret_skip"] };
   const iso = (agoMs: number) => new Date(Date.parse(f.now) - agoMs).toISOString();
   const projectRef = { machineId: "devbox", projectId: "dcffccea-c5a7-40a6-940d-7f70239ffa22" };
   const screen = (sessionId: string, threadId: string, agoMs: number, reason: string, more: JsonObject = {}): JsonObject => ({
