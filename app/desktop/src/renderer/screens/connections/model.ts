@@ -36,9 +36,24 @@ export const usable = (server: McpServer): boolean =>
 /** The custom MCPs, the team's first, then each bot's own, each by name. */
 export const customOf = (team: ReadonlyArray<McpServer>, own: ReadonlyArray<McpServer>): McpServer[] => {
   const byName = (a: McpServer, b: McpServer) => a.name.localeCompare(b.name);
-  // One with a provider is a row of its own (Google's).
+  // One with a provider is a Google account's row.
   return [...unnamed(team).filter((s) => s.provider === undefined).sort(byName), ...[...own].sort(byName)];
 };
+
+/** The workspace's Google connections, whoever holds their access: the first one made, then the others by number. */
+export const googlesOf = (team: ReadonlyArray<McpServer>): McpServer[] =>
+  team.filter((s) => s.provider !== undefined).sort((a, b) => a.name.localeCompare(b.name, "en", { numeric: true }));
+
+/** The rows the list shows: every account signed in once. One added and never signed in isn't an account yet, so it
+ * shows only while there is no other (as Google's Connect). */
+export const googleRows = (team: ReadonlyArray<McpServer>): McpServer[] => {
+  const all = googlesOf(team);
+  const known = all.filter((s) => s.oauth?.signedInAt !== undefined);
+  return known.length > 0 ? known : all.slice(0, 1);
+};
+
+/** What a connection is called: Google, or its address beside another account. */
+export const googleLabel = (server: McpServer, among: ReadonlyArray<McpServer>): string => (googleRows(among).length > 1 ? (server.oauth?.account ?? "Google") : "Google");
 
 export interface StripItem {
   readonly key: string;
@@ -49,10 +64,10 @@ export interface StripItem {
   readonly google?: true;
 }
 
-/** What the Connected strip shows: each account of a named service connected (two Notion accounts are two, each by
- * its name), Tailscale when it is, then the custom MCPs in use. */
+/** What the Connected strip shows: each account of Google or a named service connected (two Notion accounts are two,
+ * each by its name), Tailscale when it is, then the custom MCPs in use. */
 export const connectedOf = (team: ReadonlyArray<McpServer>, own: ReadonlyArray<McpServer>, tailnet: TailnetState | undefined): StripItem[] => [
-  ...team.filter((s) => s.provider !== undefined && accountState(s).kind === "connected").map(() => ({ key: "google", label: "Google", google: true as const })),
+  ...team.filter((s) => s.provider !== undefined && accountState(s).kind === "connected").map((s) => ({ key: `google:${s.name}`, label: googleLabel(s, team), google: true as const })),
   ...NAMED.flatMap((n) =>
     accountsOf(n, team)
       .filter((s) => accountState(s).kind === "connected")
