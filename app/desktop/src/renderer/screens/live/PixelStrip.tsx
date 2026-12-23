@@ -75,7 +75,7 @@ export function AgentMark({ state, phase = 0, idle = false, className }: { state
   );
   useBeat(!idle, step);
   return (
-    <span ref={box} className={cx(s.agent, className)} data-mark={state} data-idle={idle ? "" : undefined} aria-hidden>
+    <span ref={box} className={cx(s.agent, className)} data-mark={state} aria-hidden>
       {CELLS.map((i) => (
         <span key={i} />
       ))}

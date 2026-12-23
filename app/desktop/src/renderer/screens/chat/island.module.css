@@ -1,6 +1,6 @@
 /* The island over the composer (Island.tsx): the composer's glass, as tall as the band's capsules
    (--island-capsule-h), round-ended, centred in the band and as wide as what it says; its words the band's size.
-   Neutral colors: the agents' glyphs in the text's color, amber only for one waiting on you, red only for a red main. */
+   Neutral colors: the agents' mark in the text's color, red only for a red main. */
 
 /* Not positioned itself: its card is placed against the band, as wide as the composer. It never gives way below what
    it says; with a file name, only as far as the name can be cut (FitName sets that floor), so beside what needs you
@@ -105,17 +105,12 @@ button.press:hover::before {
   justify-self: start;
 }
 
-/* The agents: what wants you, at work, then waiting, each its mark, its figure and its word, apart by space alone. */
 .fleet {
   flex: none;
   display: inline-flex;
   align-items: center;
-  gap: var(--space-3);
-}
-.part {
-  display: inline-flex;
-  align-items: center;
   gap: 3px;
+  font-variant-numeric: tabular-nums;
 }
 .glyph {
   display: inline-grid;
@@ -124,32 +119,12 @@ button.press:hover::before {
 .glyph > [data-state] {
   color: var(--text);
 }
-.quiet .count {
-  color: var(--quiet);
-}
-.needs > [data-state] {
-  color: var(--warning);
-}
-.count {
-  min-width: 2ch;
-  text-align: center;
-  font-variant-numeric: tabular-nums;
-}
 .word {
-  margin-left: -1px;
   color: var(--quiet);
 }
-/* Beside what waits on you in a narrow band, the marks and figures say working and waiting alone, whatever their counts,
-   so that capsule keeps room for its words and its button. */
-@container (width < 500px) {
-  .island:has(~ * [data-attention]) .part:has([data-mark]) .word {
-    display: none;
-  }
-}
-/* A band squeezed past any use (the chat beside a wide panel in a small window): the strips and words go first, then the lead's
-   step, so what is left, how many agents and the red dot, stays inside the glass. */
+/* In a squeezed band, keep the count and the red dot inside the glass. */
 @container (width < 160px) {
-  .part .mark,
+  .fleet .mark,
   .word {
     display: none;
   }

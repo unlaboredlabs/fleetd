@@ -225,18 +225,7 @@ const counts = (lanes: readonly AgentLane[], prs: readonly PrRef[]): Omit<Strip,
     .sort((a, b) => a - b),
 });
 
-const count = (n: number, one: string, many: string): string[] => (n > 0 ? [`${n} ${n === 1 ? one : many}`] : []);
-
-/** "1 needs you, 3 working, 2 waiting"; empty when nothing is shown (the strip then isn't drawn). */
-export const stripHeadline = (s: Strip): string => {
-  const attention = s.lanes.filter((a) => a.group === "attention").length;
-  return [
-    ...(attention > 0 ? [`${attention} ${attention === 1 ? "needs" : "need"} you`] : []),
-    ...count(s.lanes.filter((a) => a.group === "working").length, "working", "working"),
-    ...count(s.lanes.filter((a) => a.group === "waiting").length, "waiting", "waiting"),
-    ...count(s.more, "more", "more"),
-  ].join(", ");
-};
+export const stripHeadline = (s: Strip): string => `${s.agents} ${s.agents === 1 ? "agent" : "agents"}`;
 
 /** The PRs after the headline, as words and PR numbers: "on #221", "on #9, #10 and #11", "on #9, #10, #11 and 2 more". */
 export const stripPrs = (prs: readonly number[]): Array<string | number> => {
