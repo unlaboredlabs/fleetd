@@ -368,10 +368,10 @@
   background: var(--hover);
 }
 .cats {
-  grid-template-columns: minmax(120px, 200px) 64px 40px minmax(60px, 260px) minmax(0, 1fr);
+  grid-template-columns: minmax(120px, 200px) 64px 40px minmax(60px, 200px) minmax(0, 1fr);
 }
 .catsCompare {
-  grid-template-columns: minmax(120px, 200px) 64px 40px minmax(60px, 260px) minmax(0, 1fr) 72px 64px;
+  grid-template-columns: minmax(120px, 200px) 64px 40px minmax(60px, 200px) minmax(0, 1fr) 72px 64px;
 }
 /* A heading over its parts: its own totals, nothing to open. */
 .partHead {

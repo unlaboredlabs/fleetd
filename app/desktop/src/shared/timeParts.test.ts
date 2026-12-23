@@ -18,7 +18,9 @@ it("gives every recorded kind a part, but the two where nothing ran", () => {
 
 it("keeps review, CI, conflicts and waiting to merge apart", () => {
   const got = ms([cat("pipeline", 100, ["change.review", 40], ["change.ci", 30], ["change.rebase", 5], ["change.blocked", 5], ["change.queue", 12], ["change.merge", 8])]);
-  expect(got).toEqual({ review: 40, ci: 30, conflicts: 10, merge: 20 });
+  expect(got).toEqual({ review: 40, ci: 30, conflicts: 5, merge: 25 });
+  // Bringing a PR up to date is routine: every PR passes through it, conflict or not.
+  expect(ms([cat("pipeline", 36, ["change.rebase", 36])])).toEqual({ merge: 36 });
   expect(partKinds("review")).toEqual(["change.review"]);
   expect(partKinds("ci")).toEqual(["change.ci", "ci.check", "ci.queue"]);
 });

@@ -74,8 +74,8 @@ export interface Model {
   /** parent span id → its children (a message's phases, a group's calls), as span indexes. */
   readonly children: ReadonlyMap<number, readonly number[]>;
   /**
-   * span id → the id of the span whose bar shows it: itself when drawn, its group for a call inside
-   * `tools.parallel`. Spans with no bar (envelopes, idle, gaps) are absent. Lighting and listing go through it, so
+   * span id → the id of the span whose bar shows it: itself when drawn (a call that ran partly alongside others is,
+   * for the time it ran alone), its group for a call wholly inside `tools.parallel`. Spans with no bar (envelopes, idle, gaps) are absent. Lighting and listing go through it, so
    * what is lit and what is listed are the same set.
    */
   readonly barOf: ReadonlyMap<number, number>;
@@ -130,6 +130,36 @@ export const buildModel = (
     const p = s.parent === undefined ? undefined : byId.get(s.parent);
     if (p !== undefined && spans[p]?.kind === "tools.parallel") parallel.add(s.id);
   }
+  // What a grouped call ran alone, before or after the overlaps its groups draw: its own bars.
+  const overlaps = new Map<string, [number, number][]>();
+  for (const s of parallel.size === 0 ? [] : spans) {
+    if (s.kind !== "tools.parallel") continue;
+    const list = overlaps.get(rowKey(s));
+    if (list === undefined) overlaps.set(rowKey(s), [[s.startMs, s.endMs ?? nowMs]]);
+    else list.push([s.startMs, s.endMs ?? nowMs]);
+  }
+  for (const list of overlaps.values()) list.sort((a, b) => a[0] - b[0]);
+  const alone = (s: Span): [number, number][] => {
+    const list = overlaps.get(rowKey(s)) ?? [];
+    const end = s.endMs ?? nowMs;
+    // A lane's overlaps never overlap each other, so their ends are sorted too: start at the first past this call's start.
+    let lo = 0;
+    let hi = list.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if ((list[mid]?.[1] ?? 0) <= s.startMs) lo = mid + 1;
+      else hi = mid;
+    }
+    const out: [number, number][] = [];
+    let from = s.startMs;
+    for (let i = lo; i < list.length && (list[i]?.[0] ?? end) < end; i += 1) {
+      const [a, b] = list[i] ?? [end, end];
+      if (a > from) out.push([from, a]);
+      from = Math.max(from, b);
+    }
+    if (from < end) out.push([from, end]);
+    return out;
+  };
   const pathIds = new Set<number>();
   for (const seg of path?.segments ?? []) if (seg.spanId !== undefined) pathIds.add(seg.spanId);
 
@@ -151,11 +181,20 @@ export const buildModel = (
   for (const s of spans) if (s.kind === "gap") addGap(s.lane, [s.startMs, s.endMs ?? nowMs, "node_dropped"]);
   for (const g of coverage?.gaps ?? []) if (g.lane !== undefined) addGap(g.lane, [g.fromMs, g.toMs, g.why]);
 
+  /** Each bar to draw: its span, start and end. */
+  type Item = readonly [span: number, start: number, end: number];
   const barOf = new Map<number, number>();
-  for (const s of spans) {
-    if (drawn(s)) barOf.set(s.id, s.id);
-    else if (s.parent !== undefined && parallel.has(s.id)) barOf.set(s.id, s.parent);
-  }
+  const items: Item[] = [];
+  spans.forEach((s, i) => {
+    if (drawn(s)) {
+      barOf.set(s.id, s.id);
+      items.push([i, s.startMs, Math.max(s.endMs ?? nowMs, s.startMs)]);
+    } else if (s.parent !== undefined && parallel.has(s.id)) {
+      const own = alone(s);
+      barOf.set(s.id, own.length > 0 ? s.id : s.parent);
+      for (const [a, b] of own) items.push([i, a, b]);
+    }
+  });
 
   const tokens = new Map<string, number>();
   for (const s of spans) {
@@ -163,18 +202,19 @@ export const buildModel = (
     if (out !== undefined) tokens.set(rowKey(s), (tokens.get(rowKey(s)) ?? 0) + out);
   }
 
-  const groups = new Map<string, { first: number; kind: RowKind; items: number[] }>();
-  spans.forEach((s, i) => {
-    if (!drawn(s)) return;
+  const groups = new Map<string, { first: number; kind: RowKind; items: Item[] }>();
+  for (const item of items) {
+    const s = spans[item[0]];
+    if (s === undefined) continue;
     const key = rowKey(s);
     let g = groups.get(key);
     if (g === undefined) {
       g = { first: s.startMs, kind: rowKindOf(s, names), items: [] };
       groups.set(key, g);
     }
-    g.first = Math.min(g.first, s.startMs);
-    g.items.push(i);
-  });
+    g.first = Math.min(g.first, item[1]);
+    g.items.push(item);
+  }
 
   // Lead, agents by start, then each PR with its checks under it, then the asks and the rest.
   const keys = [...groups.entries()].sort(([ka, a], [kb, b]) => {
@@ -198,21 +238,17 @@ export const buildModel = (
   const rows: Row[] = [];
   let at = 0;
   for (const [key, g] of keys) {
-    const end = (i: number) => {
-      const s = spans[i];
-      return s === undefined ? 0 : Math.max(s.endMs ?? nowMs, s.startMs);
-    };
-    g.items.sort((a, b) => (spans[a]?.startMs ?? 0) - (spans[b]?.startMs ?? 0) || end(a) - end(b));
+    g.items.sort((a, b) => a[1] - b[1] || a[2] - b[2]);
     const from = at;
     const totals = new Map<string, number>();
     let agentMs = 0;
     let max = -Infinity;
-    for (const i of g.items) {
+    const counted = new Set<number>();
+    for (const [i, start, e] of g.items) {
       const s = spans[i];
       if (s === undefined) continue;
-      const e = end(i);
       itemSpan[at] = i;
-      itemStart[at] = s.startMs;
+      itemStart[at] = start;
       itemEnd[at] = e;
       const part = partOf(s.kind, s.cat);
       itemPart[at] = part === undefined ? NO_PART : PART_CODE[part];
@@ -220,7 +256,9 @@ export const buildModel = (
       max = Math.max(max, e);
       reach[at] = max;
       at += 1;
-      const ms = s.exclMs ?? e - s.startMs;
+      // The hub's own-time figure is the whole span's: once, however many bars it has.
+      const ms = s.exclMs === undefined ? e - start : counted.has(i) ? 0 : s.exclMs;
+      counted.add(i);
       agentMs += ms;
       const word = part === "thinking" ? "thinking and writing" : KIND_WORD[s.kind];
       totals.set(word, (totals.get(word) ?? 0) + ms);
@@ -230,7 +268,7 @@ export const buildModel = (
       .slice(0, 2)
       .map(([w, ms]) => `${w} ${fmtDur(ms)}`)
       .join(" · ");
-    const first = spans[g.items[0] ?? 0];
+    const first = spans[g.items[0]?.[0] ?? 0];
     if (first === undefined) continue;
     const lane = first.threadId === undefined ? undefined : names.threads.get(first.threadId);
     let name: string;
@@ -557,12 +595,15 @@ export const barLabel = (bar: Bar): string => {
   return part === undefined ? "idle" : partLabel(part);
 };
 
-/** The bars that show these spans: what a highlight lights, and so what its list lists. */
-export const barsFor = (m: Model, ids: Iterable<number>): Set<number> => {
+/**
+ * The bars that show these spans: what a highlight lights, and so what its list lists. `own` leaves out a call that ran
+ * wholly alongside others: its time is its group's, so a part counts none of it.
+ */
+export const barsFor = (m: Model, ids: Iterable<number>, own = false): Set<number> => {
   const out = new Set<number>();
   for (const id of ids) {
     const bar = m.barOf.get(id);
-    if (bar !== undefined) out.add(bar);
+    if (bar !== undefined && !(own && bar !== id)) out.add(bar);
   }
   return out;
 };

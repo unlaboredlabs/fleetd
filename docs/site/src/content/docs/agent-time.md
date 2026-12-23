@@ -26,15 +26,15 @@ Time is split by what was happening, under three headings. Each heading shows it
 |---|---|
 | Thinking and writing | The model thinking and writing its answers |
 | Running commands | Shell commands and git |
-| Reading and editing | Files, searches, the web and other tools, and stretches where several tools ran at once |
+| Other and parallel tools | Reading and editing files, searches, the web and other tools, and stretches where several tools ran at once, commands included |
 | Retries and overhead | Retrying after an error, shortening a long conversation to fit, and the agent's own upkeep |
 
 | Checking | Is |
 |---|---|
 | Review | From a PR asking for review until it passes, fixing what the review found included |
 | CI | A PR's checks running |
-| Conflicts and blocked | A PR held by a merge conflict or failed checks, or being brought up to date |
-| Waiting to merge | A PR that is ready, in line and being merged |
+| Conflicts and blocked | A PR held by a merge conflict or failed checks |
+| Waiting to merge | A PR that is ready: in line, being brought up to date and being merged |
 
 | Waiting | Is |
 |---|---|

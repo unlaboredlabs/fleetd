@@ -144,10 +144,10 @@ export function TimeScreen(props: TimeScreenProps) {
   /** "Show spans": on an order, its own timeline lit up; elsewhere the hub lists them in a sheet. */
   const showLinked = (l: Linked, ids?: readonly number[]) => {
     if (order !== undefined && model !== undefined) {
-      // Matched spans become the bars that show them (a parallel call lights its group), and the list later lists
-      // exactly these: one set for both.
+      // Matched spans become the bars that show them (a finding's parallel call lights its group; a part lights only the
+      // time it counts), and the list later lists exactly these: one set for both.
       const matched = ids !== undefined && ids.length > 0 ? ids : model.spans.filter((x) => linkedKeeps(l, x)).map((x) => x.id);
-      const set = barsFor(model, matched);
+      const set = barsFor(model, matched, l.rule === undefined);
       setHighlight({ ids: set, title: l.title, linked: l });
       setTab("timeline");
       return;

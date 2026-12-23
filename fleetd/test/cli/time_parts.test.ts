@@ -29,3 +29,11 @@ test("prints the app's parts under their headings", () => {
   expect(text).toContain("critical path             3h01m\n  Working");
   expect(text).toContain("  Nothing running            1m   1%");
 });
+
+test("two commands at once aren't called reading and editing", () => {
+  const cats = [{ cat: "tools", ms: 60_000, n: 3, kinds: [{ kind: "tool.bash", ms: 0, n: 2 }, { kind: "tools.parallel", ms: 60_000, n: 1 }] }];
+  const b = { wallMs: 60_000, agentMs: 60_000, byCategory: cats, coverage: { complete: true } };
+  const text = render(undefined, { target: "", since: "2026-12-16T00:00:00.000Z", json: false }, b, { insights: [] }, "UTC");
+  expect(text).toMatch(/Other and parallel tools +1m +100%/);
+  expect(text).not.toContain("Reading");
+});

@@ -122,9 +122,9 @@ function PartRows({ headings, whole, was, label, onPart }: {
           <span className={cx(s.meter)} aria-hidden>
             <span style={{ ...partStyle(p.part), width: `${Math.max(2, (p.ms / max) * 100)}%` }} />
           </span>
-          <Text size="xs" tone="quiet">
+          <Truncate expand="none" size="xs" tone="quiet">
             {kindsText(p)}
-          </Text>
+          </Truncate>
           {was !== undefined ? change(was.get(p.part) ?? 0, p.ms) : null}
         </RowButton>
       ))}
@@ -399,7 +399,7 @@ function Notes({ b, missing }: { b: TimeBreakdownOutput; missing: Missing | unde
   if (b.coverage.capped === true) lines.push("Capped: there were too many steps, so the workspace read only the newest ones.");
   lines.push(
     "≈ First token includes claude's own work before the request, the network, API queueing and prefill; they can't be told apart. Thinking and output are split as streamed; each message's total is exact.",
-    "≤ When several tools ran from one message, each call's own time is an upper bound; the group's time is exact and is under Reading and editing, whichever tools ran.",
+    "≤ When several tools ran from one message, each call's own time is an upper bound; the group's time is exact and is under Other and parallel tools, whichever tools ran.",
     "split: one turn of the lead can serve several pieces of work, so its time is split equally across them. That is a rule, not a measurement.",
     "±1 s: CI checks use GitHub's start and end, in whole seconds. Rows from different machines line up to within the network delay between them.",
     "Waiting on you runs from when an ask was published to your answer; when you first saw it isn't known.",

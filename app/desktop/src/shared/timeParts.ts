@@ -10,7 +10,8 @@ export type TimeHeading = (typeof TIME_HEADINGS)[number];
 export const TIME_PARTS = {
   thinking: { heading: "Working", label: "Thinking and writing" },
   commands: { heading: "Working", label: "Running commands" },
-  files: { heading: "Working", label: "Reading and editing" },
+  // Reads, edits, the web and the rest, and the time several tools ran at once: the wire doesn't say which ones those were.
+  files: { heading: "Working", label: "Other and parallel tools" },
   overhead: { heading: "Working", label: "Retries and overhead" },
   // The change stays in review while its writer fixes what the review found, so that time can't be told apart here.
   review: { heading: "Checking", label: "Review", note: "includes fixing what it found" },
@@ -55,9 +56,10 @@ export const KIND_PART = {
   "change.ci": "ci",
   "ci.check": "ci",
   "ci.queue": "ci",
-  "change.rebase": "conflicts",
   "change.blocked": "conflicts",
   "change.queue": "merge",
+  // Every PR passes through this on its way in; one with a conflict goes on to `change.blocked`.
+  "change.rebase": "merge",
   "change.merge": "merge",
   "wait.permission": "you",
   "wait.request": "you",
