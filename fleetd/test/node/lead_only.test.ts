@@ -134,10 +134,16 @@ const ALL = ["send_message", "delete_page", "call_tool:send_message", ...RAN];
 /** Claude Code's PreToolUse step for one call, as its hooks reference describes it (code.claude.com/docs/en/hooks):
  * a matcher of only letters, digits, `_`, `-`, spaces, `,` and `|` is a list of exact names, `*` or none matches
  * all, any other is a JavaScript regular expression, unanchored; each matching command gets the event on stdin; exit
- * 2 blocks with its stderr, and a `permissionDecision: "deny"` on stdout blocks with its reason. `ran`: how many
- * commands it started. */
-async function claudeHooks(settings: string, tool: string, input: Json): Promise<{ denied?: string; ran: number }> {
-  const groups = (JSON.parse(settings) as { hooks: { PreToolUse: { matcher?: string; hooks: { command: string }[] }[] } }).hooks.PreToolUse;
+ * 2 blocks with its stderr, and a `permissionDecision: "deny"` on stdout blocks with its reason. A command that
+ * reaches its `timeout` is cancelled, and one that fails any other way than exit 2 is a failure too: the call is
+ * made all the same, unless the hook says `onFailure: "block"`. No hook runs while `disableAllHooks` is true, read
+ * as "the value left after settings precedence applies": the settings claude is passed (`settings`) over a repo's
+ * and the person's own files (`files`). `ran`: how many commands it started; `second`: how long one second of a
+ * hook's timeout lasts here, in ms. */
+async function claudeHooks(settings: string, tool: string, input: Json, files: { disableAllHooks?: boolean } = {}, second = 1000): Promise<{ denied?: string; ran: number }> {
+  const passed = JSON.parse(settings) as { disableAllHooks?: boolean; hooks: { PreToolUse: { matcher?: string; hooks: { command: string; timeout?: number; onFailure?: string }[] }[] } };
+  if (passed.disableAllHooks ?? files.disableAllHooks) return { ran: 0 };
+  const groups = passed.hooks.PreToolUse;
   const matches = (m: string | undefined) => {
     if (m === undefined || m === "" || m === "*") return true;
     if (/^[A-Za-z0-9_\- ,|]+$/.test(m)) return m.split(/[|,]/).map((x) => x.trim()).includes(tool);
@@ -149,13 +155,19 @@ async function claudeHooks(settings: string, tool: string, input: Json): Promise
     if (!matches(group.matcher)) continue;
     for (const h of group.hooks) {
       ran++;
-      const proc = Bun.spawn(["/bin/sh", "-c", h.command], { stdin: new Blob([JSON.stringify({ hook_event_name: "PreToolUse", permission_mode: "bypassPermissions", tool_name: tool, tool_input: input })]), stdout: "pipe", stderr: "pipe" });
+      const proc = Bun.spawn(["/bin/sh", "-c", h.command], { stdin: new Blob([JSON.stringify({ hook_event_name: "PreToolUse", permission_mode: "bypassPermissions", tool_name: tool, tool_input: input })]), stdout: "pipe", stderr: "pipe", detached: true });
+      let late = false;
+      // Cancelled with what it started: the command's own children hold its output open.
+      const limit = setTimeout(() => ((late = true), process.kill(-proc.pid, "SIGKILL")), (h.timeout ?? 600) * second);
       const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
-      if (code === 2) denied ??= err.trim();
+      clearTimeout(limit);
+      if (late) {
+        if (h.onFailure === "block") denied ??= "the hook timed out";
+      } else if (code === 2) denied ??= err.trim();
       else if (code === 0 && out.trim()) {
         const said = (JSON.parse(out) as Json).hookSpecificOutput;
         if (said?.permissionDecision === "deny") denied ??= said.permissionDecisionReason as string;
-      }
+      } else if (code !== 0 && h.onFailure === "block") denied ??= err.trim() || "the hook failed";
     }
   }
   return { ...(denied !== undefined ? { denied } : {}), ran };
@@ -311,6 +323,31 @@ test("a hook that can't run or can't read its call refuses it, rather than letti
   const proc = Bun.spawn([...fleetd, "lead-only-hook", "writer", "acme"], { stdin: new Blob(["not json"]), stdout: "pipe", stderr: "pipe" });
   expect(await proc.exited).toBe(2);
   expect(await new Response(proc.stderr).text()).toContain("so it wasn't made");
+});
+
+test("a hook that stalls past its time refuses the call, and a repo or person that switches all hooks off doesn't switch off fleetd's", async () => {
+  const held: LeadOnly = { role: "writer", servers: ["acme"] };
+  // A fleetd that never answers: the hook's 30 seconds pass (each 10 ms long here) and the send is not made.
+  const stalled = join(home.dir, "stalled-fleetd");
+  writeFileSync(stalled, "#!/bin/sh\nexec sleep 30\n", { mode: 0o755 });
+  const entry = hook([stalled], held);
+  expect(entry.hooks[0]).toMatchObject({ timeout: 30, onFailure: "block" });
+  const slow = settingsOverlay({}, {}, "m", [], false, false, "exit 0", undefined, {}, undefined, entry);
+  const began = Date.now();
+  expect((await claudeHooks(slow, "mcp__acme__send_message", { text: "hi" }, {}, 10)).denied).toBe("the hook timed out");
+  expect(Date.now() - began).toBeLessThan(5000);
+  // Its other calls never start the hook, so a stalled one costs them nothing.
+  expect(await claudeHooks(slow, "mcp__acme__list_channels", {}, {}, 10)).toEqual({ ran: 1 });
+
+  // `{"disableAllHooks": true}` in the repo's `.claude/settings.json` or the person's own: the settings fleetd passes
+  // say false, for an agent and for a lead, and those outrank the files.
+  const agent = claudeSettings(held);
+  const lead = settingsOverlay({}, {}, "m", claude.roleAsk("lead", "approval-required"), false, false, holdHook(fleetd, home.dir));
+  expect([JSON.parse(agent).disableAllHooks, JSON.parse(lead).disableAllHooks]).toEqual([false, false]);
+  const off = { disableAllHooks: true };
+  expect((await claudeHooks(agent, "mcp__acme__send_message", { text: "hi" }, off)).denied).toStartWith("Not sent: ");
+  // The update hold is a hook too: it still runs for every call of a lead.
+  expect((await claudeHooks(lead, "Bash", { command: "ls" }, off)).ran).toBe(1);
 });
 
 const shapes: Record<string, (w: string[]) => string> = {
