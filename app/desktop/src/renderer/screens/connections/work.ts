@@ -62,22 +62,27 @@ export function useChange(server: McpServer) {
   };
 }
 
-/** Tests a saved server, its outcome kept by name for its row. */
+/** Tests a saved server, its outcome kept by name for its row until the server is saved again, as the hub keeps it. */
 export function useTests() {
   const hubCall = useHubCall();
   const refetch = useRefetch();
-  const [tests, setTests] = useState<Readonly<Record<string, Tested | "testing">>>({});
+  const [tests, setTests] = useState<Readonly<Record<string, { readonly updatedAt: string; readonly tested: Tested | "testing" }>>>({});
+  const keep = (server: McpServer, tested: Tested | "testing") => setTests((t) => ({ ...t, [rowKey(server)]: { updatedAt: server.updatedAt, tested } }));
   const run = async (server: McpServer): Promise<Tested> => {
-    setTests((t) => ({ ...t, [rowKey(server)]: "testing" }));
+    keep(server, "testing");
     const tested = await hubCall("mcp_server_test", { scope: server.scope, name: server.name }).then(
       (out): Tested => ({ machineId: out.machineId, result: out.result }),
       (e: unknown): Tested => ({ error: errorText(e) }),
     );
-    setTests((t) => ({ ...t, [rowKey(server)]: tested }));
+    keep(server, tested);
     // The hub keeps a Test that failed, and drops it once one passes: the list reads the server as it is now.
     refetch(["mcp_servers_get"]);
     return tested;
   };
-  return { of: (s: McpServer) => tests[rowKey(s)], run };
+  const of = (s: McpServer): Tested | "testing" | undefined => {
+    const kept = tests[rowKey(s)];
+    return kept?.updatedAt === s.updatedAt ? kept.tested : undefined;
+  };
+  return { of, run };
 }
 export type Tests = ReturnType<typeof useTests>;

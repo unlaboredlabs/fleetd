@@ -10,7 +10,7 @@
 import { Dialog as D } from "radix-ui";
 import { ArrowLeft, LockKeyhole, Plus, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import type { McpServer } from "../../../shared/contracts";
+import type { HostApp, McpServer } from "../../../shared/contracts";
 import { useHub, useToolQueries, useToolQuery } from "../../src/data/react";
 import { Button } from "../../ui";
 import { useSettledAdministers } from "../admin/role";
@@ -19,7 +19,9 @@ import { errorText, useLive } from "../settings/hub";
 import { ListDetail } from "../settings/ListDetail";
 import { accountsOf, NAMED, namedOf, type Named } from "../settings/namedServers";
 import { SettingsSection } from "../settings/parts";
+import { revealNext } from "../settings/reveal";
 import { useTailnet } from "../settings/Tailscale";
+import { navigate } from "../shell/navigation";
 import { AddPage, MESSAGES, More, USES, useAddables } from "./Add";
 import { AgentStep, AppDialogs, appMark, AppPage, AppRow, AppsStep, connectorShown, useConnector, type AppDialog } from "./AgentConnector";
 import { CustomForm } from "./CustomForm";
@@ -278,6 +280,12 @@ export function ConnectionsSheet({ onClose, inline = false }: { onClose: () => v
   // What it showed is gone (disconnected here or elsewhere): back to the list.
   if (view.kind !== "list" && page === null) setView(LIST);
 
+  // What a git host needs is done on its card in Settings, over which the window closes.
+  const fixHost = (app: HostApp) => {
+    onClose();
+    revealNext(`admin.${app.host}`);
+    navigate({ id: "settings", tab: "hub.github" });
+  };
   const serverEntry = (server: McpServer): Entry => {
     const { name, account } = nameOfServer(server, team);
     return { group: USES, words: [name, account, server.name, server.provider === undefined ? undefined : GOOGLE_APPS], node: <ServerRow key={rowKey(server)} server={forRow(server)} at={at} /> };
@@ -294,7 +302,7 @@ export function ConnectionsSheet({ onClose, inline = false }: { onClose: () => v
             node: <TailscaleRow key="tailscale" state={state} tailnet={tailnet} admin={admin} onOpen={() => go({ kind: "tailscale" }, "tailscale", "open")} onDisconnect={() => setDialog({ kind: "tailscale-off" })} />,
           } as const,
         ]),
-    ...(inline ? [] : hostApps.map((app): Entry => ({ group: USES, words: [app.name, app.account], node: <HostAppRow key={app.host} app={app} /> }))),
+    ...(inline ? [] : hostApps.map((app): Entry => ({ group: USES, words: [app.name, app.account], node: <HostAppRow key={app.host} app={app} onFix={admin ? () => fixHost(app) : undefined} /> }))),
     ...custom.map(serverEntry),
     ...(connector.error !== null && connectorShown(hub)
       ? [
@@ -377,7 +385,7 @@ export function ConnectionsSheet({ onClose, inline = false }: { onClose: () => v
             </Section>
           );
         })}
-        {typed !== "" ? <More title="Add" items={toAdd} /> : entries.length > SHORT ? null : <More title="More to connect" items={addables.items.filter((i) => i.again !== true).slice(0, 6)} />}
+        {typed !== "" ? <More title="Add" items={toAdd} problem={addables.problem} /> : entries.length > SHORT ? null : <More title="More to connect" items={addables.items.filter((i) => i.again !== true).slice(0, 6)} problem={addables.problem} />}
         {returns}
       </div>
     );

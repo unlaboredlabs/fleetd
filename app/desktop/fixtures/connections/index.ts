@@ -1,6 +1,6 @@
 import { Fixture, PROTOCOL } from "../kit/fixture.ts";
 import { defineGroup } from "../kit/group.ts";
-import type { JsonObject } from "../kit/json.ts";
+import { isObject, type JsonObject } from "../kit/json.ts";
 import { answerHub, sam } from "../admin/index.ts";
 
 const TEAM = { kind: "global" };
@@ -152,6 +152,13 @@ const FORTY: JsonObject[] = [
 ];
 const LONG = "devbox-build-and-preview-server.internal.acme.example.com";
 
+/** The storefront bot with a name far longer than a row has room for. */
+const longBot = (f: Fixture): Fixture => {
+  const bots = f.snapshot?.["projects"];
+  if (f.snapshot !== undefined && Array.isArray(bots)) f.snapshot["projects"] = bots.map((p) => (isObject(p) && p["projectId"] === STOREFRONT.projectId ? { ...p, title: "North America Warehouse Management and International Storefront Operations Team" } : p));
+  return f;
+};
+
 const CAFE: JsonObject = { host: "gitcafe", name: "GitCafe", appId: "app_19cd", keyId: "fleetd-1", slug: "fleetd-acme", createdAt: AT };
 
 export default defineGroup({
@@ -191,6 +198,15 @@ export default defineGroup({
       }),
       onCloud(onHosts(connections(typical, "connections-hosts-cloud", "On a fleetd cloud workspace: Origin connected in one click, and GitCafe can be.", { team: [google({})], tailnet: TAILNET_ON, google: OFFERED }), { host: "gitcafe", name: "GitCafe", appId: "gitcafe", state: "setup", createdAt: AT })),
       onCloud(connections(typical, "connections-none", "A new cloud workspace with nothing connected.", { team: [], tailnet: { status: "off" }, google: OFFERED }), () => []),
+      longBot(connections(typical, "connections-long-bot", "Connections of one bot alone, whose name is long.", {
+        team: [
+          google({ status: "signed_out", problem: "Google ended this sign-in. Connect it again." }, { projects: [STOREFRONT] }),
+          server("notion", { type: "http", url: "https://mcp.notion.com/mcp" }, { oauth: signedIn("https://api.notion.com"), projects: [STOREFRONT] }),
+          server("docs", { type: "http", url: "https://docs.example.com/mcp" }, { projects: [STOREFRONT], testFailed: { at: AT, machineId: "devbox", error: "The server answered 502" } }),
+        ],
+        tailnet: { status: "off" },
+        google: OFFERED,
+      })),
       withGoogle("connections-one", "One connection: Google.", [google({})]).answer("mcp_servers_get", undefined, { global: [google({})], project: [], projects: [], google: OFFERED }).answer("tailnet_get", undefined, { status: "off" }),
       onCloud(connections(typical, "connections-failed", "A cloud workspace where one key's webhook is refused, beside connections that work.", {
         team: [google({}), server("cliproxyui", { type: "http", url: `http://${LONG}:8318/v1/mcp` })],

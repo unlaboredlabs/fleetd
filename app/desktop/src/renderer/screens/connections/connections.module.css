@@ -292,6 +292,13 @@ button.open:focus-visible::after {
 .face + .word {
   margin-left: 6px;
 }
+/* One bot's name is cut before it takes the connection's own room; the tooltip has it whole. */
+.faces .word {
+  display: block;
+  max-width: 128px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .menu {
   min-width: 200px;
 }
@@ -360,6 +367,9 @@ button.open:focus-visible::after {
   color: var(--text);
   font-size: var(--text-sm);
   line-height: var(--leading-sm);
+}
+.group > .addProblem {
+  padding: 6px 8px 0;
 }
 .tiles {
   display: grid;

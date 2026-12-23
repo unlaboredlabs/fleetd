@@ -246,8 +246,8 @@ export function TailscalePage({ state, tailnet, admin, onDisconnect }: { state: 
   );
 }
 
-/** GitCafe or Origin, once the workspace has an app there: for everyone to see. Admins change it on its page in Settings. */
-export function HostAppRow({ app }: { app: HostApp }) {
+/** GitCafe or Origin, once the workspace has an app there: for everyone to see. `onFix`: an admin's way to its card in Settings, where it changes. */
+export function HostAppRow({ app, onFix }: { app: HostApp; onFix: (() => void) | undefined }) {
   const card = cardOf(app.host, app);
   return (
     <Row
@@ -256,6 +256,7 @@ export function HostAppRow({ app }: { app: HostApp }) {
       name={app.name}
       account={app.account}
       trouble={card.needs === undefined ? null : { text: card.needs, tone: "warning" }}
+      fix={card.needs === undefined || onFix === undefined ? null : { label: "Fix", onClick: onFix }}
       data={{ "data-git-host": app.host }}
     />
   );

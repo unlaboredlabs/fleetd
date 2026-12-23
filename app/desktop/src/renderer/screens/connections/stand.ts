@@ -64,6 +64,7 @@ const googleStand = (server: McpServer, at: Around): Stand => {
     const error = "error" in at.tested ? at.tested.error : at.tested.result.error;
     if (error !== undefined) return { word: null, trouble: danger(sentence(`Test failed: ${error}`)), fix: { kind: "test", label: "Test again" }, on: true };
   }
+  if (at.tested === undefined && server.testFailed !== undefined) return { word: null, trouble: danger(sentence(`Last Test failed: ${server.testFailed.error}`)), fix: { kind: "test", label: "Test again" }, on: true };
   if (missing.length > 0) return { word: null, trouble: warning(`${listed(missing)} not allowed.`), fix: { kind: "signin", label: "Sign in again" }, on: true };
   return { word: at.tested === undefined ? null : "Works", trouble: null, fix: null, on: true };
 };
@@ -74,8 +75,23 @@ export const standOf = (server: McpServer, around: Around): Stand => {
   return around.problem === null ? stand : { ...stand, trouble: danger(around.problem) };
 };
 
+/** What a Test just found wrong, with another Test to fix it. */
+const testStand = (server: McpServer, result: Tested, at: Around, on: boolean): Stand | null => {
+  const said = testLine(result, "machineId" in result ? at.machine(result.machineId) : "", server);
+  return said.tone === "success" ? null : { word: null, trouble: { text: said.text, tone: said.tone }, fix: { kind: "test", label: "Test again" }, on };
+};
+
+/** One turned off says only what a Test asked of it finds. */
+const offStand = (server: McpServer, at: Around): Stand => {
+  if (at.tested === "testing") return { word: "Testing…", busy: true, trouble: null, fix: null, on: false };
+  const quiet = { word: null, trouble: null, fix: null, on: false };
+  if (at.tested === undefined) return quiet;
+  if (needsSignIn(server, at.tested)) return { ...quiet, trouble: warning("Not signed in yet."), fix: { kind: "signin", label: "Sign in" } };
+  return testStand(server, at.tested, at, false) ?? { ...quiet, word: passed(at.tested) };
+};
+
 const serverStand = (server: McpServer, at: Around): Stand => {
-  if (!server.enabled) return at.tested === "testing" ? { word: "Testing…", busy: true, trouble: null, fix: null, on: false } : { word: at.tested === undefined ? null : passed(at.tested), trouble: null, fix: null, on: false };
+  if (!server.enabled) return offStand(server, at);
   const result = at.tested === "testing" ? undefined : at.tested;
   const named = namedOf(server) !== undefined;
   if (server.oauth?.signingIn === true) return { word: "Signing in…", busy: true, trouble: null, fix: null, on: null };
@@ -85,9 +101,8 @@ const serverStand = (server: McpServer, at: Around): Stand => {
   }
   if (at.tested === "testing") return { word: "Testing…", busy: true, trouble: null, fix: null, on: true };
   if (result !== undefined) {
-    const said = testLine(result, "machineId" in result ? at.machine(result.machineId) : "", server);
-    if (said.tone === "danger") return { word: null, trouble: danger(said.text), fix: { kind: "test", label: "Test again" }, on: true };
-    if (said.tone === "warning") return { word: null, trouble: warning(said.text), fix: { kind: "test", label: "Test again" }, on: true };
+    const wrong = testStand(server, result, at, true);
+    if (wrong !== null) return wrong;
   }
   const gone = [...(server.headers ?? []), ...(server.env ?? [])].find((v) => v.kind === "vault" && v.problem !== undefined);
   if (gone !== undefined) return { word: null, trouble: warning(`Its ${gone.name} is missing.`), fix: { kind: "edit", label: "Fix" }, on: true };

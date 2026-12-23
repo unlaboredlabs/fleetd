@@ -41,6 +41,12 @@ export interface Addable extends Findable {
   readonly data?: Data;
 }
 
+/** What went wrong with the last try, and which service it was. */
+export interface AddProblem {
+  readonly id: string;
+  readonly text: string;
+}
+
 interface AddProps {
   readonly team: ReadonlyArray<McpServer>;
   /** Google's: not offered here, its first account, or another beside it. */
@@ -59,23 +65,23 @@ interface AddProps {
 }
 
 /** Everything that can be added here, and what went wrong with the last try. */
-export function useAddables(props: AddProps): { items: ReadonlyArray<Addable>; problem: string | null } {
+export function useAddables(props: AddProps): { items: ReadonlyArray<Addable>; problem: AddProblem | null } {
   const { team, tailnet, admin } = props;
   const save = useSave();
   const [busy, setBusy] = useState<string | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<AddProblem | null>(null);
   const connect = (entry: Named) => {
     if (busy !== null) return;
     setBusy(entry.id);
     setProblem(null);
     save(requestOf(namedInput(entry, { kind: "global" }, team.map((s) => s.name))))
-      .then((saved) => props.onSaved(saved, entry), (e: unknown) => setProblem(`${entry.label} didn't connect. ${errorText(e)}`))
+      .then((saved) => props.onSaved(saved, entry), (e: unknown) => setProblem({ id: entry.id, text: `${entry.label} didn't connect. ${errorText(e)}` }))
       .finally(() => setBusy(null));
   };
   const state = tailnet.state;
   const tailscale = () => {
     if (state === undefined) return;
-    setProblem(canConnect(state) ? null : (state.problem ?? null));
+    setProblem(canConnect(state) || state.problem === undefined ? null : { id: "tailscale", text: state.problem });
     if (!canConnect(state)) return;
     tailnet.connect();
     props.onTailscale();
@@ -110,11 +116,20 @@ export function useAddables(props: AddProps): { items: ReadonlyArray<Addable>; p
     items.push({ id: "apps", mark: <AppMark name="Claude" />, name: "Claude or ChatGPT", label: "Connect Claude or ChatGPT", what: "Message your bots from your AI app", group: MESSAGES, onAdd: props.onApps });
     if (props.connector.manage) items.push({ id: "agent", mark: <KeyRound />, name: "Your own agent", label: "Connect your own agent", what: "Let it message your bots", group: MESSAGES, onAdd: props.onAgent });
   }
-  return { items: items.map((i) => ({ ...i, words: [i.name, i.id === "google" ? i.what : undefined] })), problem: problem ?? (state?.status === "off" ? tailnet.problem : null) };
+  return { items: items.map((i) => ({ ...i, words: [i.name, i.id === "google" ? i.what : undefined] })), problem: problem ?? (state?.status === "off" && tailnet.problem !== null ? { id: "tailscale", text: tailnet.problem } : null) };
+}
+
+/** Under the tiles, so none moves. */
+function WentWrong({ problem }: { problem: AddProblem }) {
+  return (
+    <div className={c.addProblem} role="alert">
+      <Truncate size="sm" lines={2}>{problem.text}</Truncate>
+    </div>
+  );
 }
 
 /** Some of them under the list: a few while it is still short, so the window isn't bare, or what a search of it finds. */
-export function More({ title, items }: { title: string; items: ReadonlyArray<Addable> }) {
+export function More({ title, items, problem }: { title: string; items: ReadonlyArray<Addable>; problem: AddProblem | null }) {
   return items.length === 0 ? null : (
     <section className={c.group}>
       <h3 className={c.section}>{title}</h3>
@@ -123,12 +138,13 @@ export function More({ title, items }: { title: string; items: ReadonlyArray<Add
           <Tile key={i.id} {...i} onClick={i.onAdd} />
         ))}
       </ul>
+      {problem === null || !items.some((i) => i.id === problem.id) ? null : <WentWrong problem={problem} />}
     </section>
   );
 }
 
 /** The services as tiles in their groups. What went wrong is said under them, so none moves. */
-export function AddPage({ items, problem, query, alone }: { items: ReadonlyArray<Addable>; problem: string | null; query: string; alone: boolean }) {
+export function AddPage({ items, problem, query, alone }: { items: ReadonlyArray<Addable>; problem: AddProblem | null; query: string; alone: boolean }) {
   const hits = found(items, query);
   // Never a dead end: what isn't among them is added by its address.
   const shown = hits.length > 0 ? hits : items.filter((i) => i.id === "custom");
@@ -153,11 +169,7 @@ export function AddPage({ items, problem, query, alone }: { items: ReadonlyArray
           </section>
         ))}
       </div>
-      {problem === null ? null : (
-        <div className={c.addProblem} role="alert">
-          <Truncate size="sm" lines={2}>{problem}</Truncate>
-        </div>
-      )}
+      {problem === null ? null : <WentWrong problem={problem} />}
     </>
   );
 }

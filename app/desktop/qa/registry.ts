@@ -114,6 +114,7 @@ export const fixtures = [
   "connections-none",
   "connections-failed",
   "connections-fifteen",
+  "connections-long-bot",
   // On cloud: Origin connected in one click, GitCafe still to connect in Settings.
   "connections-hosts-cloud",
 ] as const;
@@ -390,6 +391,25 @@ export const screens: readonly Screen[] = [
     },
   },
   { id: "connections", route: "#/connections", fixtures: ["connections-google-two", "connections-none", "connections-failed", "connections-fifteen", "connections-hosts-cloud"] },
+  // One bot with a long name has them: each row still says what it is, with its button and menu inside the window.
+  {
+    id: "connections",
+    route: "#/connections",
+    fixtures: ["connections-long-bot"],
+    variant: "long-bot",
+    sizes: ["narrow", "small"],
+    check: async (page) => {
+      const rows = await page.locator("[data-screen='connections'] li[data-key]:has([data-act='menu'])").all();
+      expect(rows.length).toBe(3);
+      for (const row of rows) {
+        const of = await row.getAttribute("data-key");
+        const box = await row.boundingBox();
+        const menu = await row.locator("[data-act='menu']").boundingBox();
+        expect((await row.locator("[data-act='open']").boundingBox())?.width ?? 0, `${String(of)}: its name's width`).toBeGreaterThan(30);
+        expect((menu?.x ?? Infinity) + (menu?.width ?? 0), `${String(of)}: its menu's right edge`).toBeLessThanOrEqual((box?.x ?? 0) + (box?.width ?? 0));
+      }
+    },
+  },
   { id: "settings.hub.denied", route: "#/settings/hub/people", fixtures: ["admin-member", "cloud-people-member"] },
   // GitCafe and Origin: the guide to connect one, one connected, and one on its way out.
   { id: "settings.hub.gitcafe", route: "#/settings/hub/github", fixtures: ["connections-hosts"], open: async (page) => page.getByRole("button", { name: "Connect GitCafe" }).click() },
