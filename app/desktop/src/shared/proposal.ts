@@ -1,5 +1,6 @@
 // A lead's proposal for a new project (`project_propose`), read from what its approval card shows: all that approving
 // it makes. Pure, and shared with the phone: both cards say the same.
+import { repoText } from "./gitHost";
 import type { ChatItem, CloneProgressData, ToolPreview } from "./contracts";
 
 export type Proposal = {
@@ -74,7 +75,7 @@ export const clonePercent = (at: Pick<CloneProgressData, "phase" | "percent">, s
 export const botDetails = (made: Proposal, computer: string, stage: BotStage, why?: string): readonly { readonly label: string; readonly value: string; readonly code?: true }[] => [
   ...(why === undefined || why === "" ? [] : [{ label: "Problem", value: why }]),
   { label: "Name", value: made.title },
-  ...(made.repo === undefined ? [] : [{ label: "Repository", value: made.repo }]),
+  ...(made.repo === undefined ? [] : [{ label: "Repository", value: repoText(made.repo) }]),
   { label: "Folder", value: made.path, code: true as const },
   { label: stage === "waiting" ? "Starts on" : "Computer", value: computer },
   { label: "Open to", value: "Everyone in this workspace" },

@@ -1,6 +1,7 @@
 // The card a lead proposes a new bot on (`project_propose`): the bot itself, in the shape and color it will have, its
 // name and its repo, and one control row that says where it is (shared/proposal.ts botStage). It keeps its size in
 // every state, so nothing under it moves. Presentational: InlineChatItem.tsx's BotItem answers for it.
+import { hostOf, repoText } from "../../../shared/gitHost";
 import { ChevronDown, Plus } from "lucide-react";
 import type { CSSProperties, KeyboardEvent, MouseEvent, RefObject } from "react";
 import { BOT_PAINT, type BotState } from "../../../shared/bot";
@@ -133,10 +134,10 @@ export function BotCard({
             ) : (
               <>
                 <span className={s.lead}>New bot on</span>
-                <span className={s.repo} title={made.repo}>
-                  <GitHubMark />
+                <span className={s.repo} title={repoText(made.repo)}>
+                  {hostOf(made.repo).id === "github" ? <GitHubMark /> : null}
                   <span className={s.repoName}>
-                    <Exact text={made.repo} ltr />
+                    <Exact text={repoText(made.repo)} ltr />
                   </span>
                 </span>
               </>

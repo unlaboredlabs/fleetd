@@ -1,6 +1,8 @@
 // The hub's answers turned into what New bot lists and says. Pure, so its behaviour is pinned by tests.
 
+import { hostOf, pathOf, repoOfKey, repoText } from "../../../shared/gitHost";
 import type { CloneProgressData, ProjectDiscoverOutput, ProjectProblem } from "./contracts";
+import type { RepoDraft } from "./create";
 import { addSource, tilde } from "./source";
 
 export interface ProjectKey {
@@ -18,7 +20,7 @@ export interface Worker {
   readonly projectsRoot?: string;
 }
 
-export type FoundKind = { readonly kind: "checkout"; readonly machineId: string; readonly path: string } | { readonly kind: "github" };
+export type FoundKind = { readonly kind: "checkout"; readonly machineId: string; readonly path: string; readonly repo?: string } | { readonly kind: "github" };
 
 export interface Found {
   /** The folder's name for a checkout, "owner/repo" for GitHub. */
@@ -81,10 +83,11 @@ export const discovery = (
     // What the read said of a machine it saw offline is stale once it's back.
     if (m.problem && !(online && !m.online)) problems.push(problem(m.problem));
     for (const r of m.repos) {
+      const repo = r.repo ?? (r.remote && repoOfKey(r.remote));
       found.push({
         name: r.name,
-        source: { kind: "checkout", machineId: m.machineId, path: r.path },
-        detail: r.repo ?? r.remote ?? "no remote",
+        source: { kind: "checkout", machineId: m.machineId, path: r.path, ...(repo ? { repo } : {}) },
+        detail: repo ? repoText(repo) : r.remote ?? "no remote",
         private: false,
         ...(r.projectId ? { project: { machineId: m.machineId, projectId: r.projectId } } : {}),
       });
@@ -133,7 +136,12 @@ export const score = (query: string, text: string): number | null => {
 };
 
 /** A repo New bot can add: a GitHub repo to clone, or a folder already on a machine. */
-export type RepoPick = ({ readonly kind: "clone"; readonly repo: string } | { readonly kind: "folder"; readonly path: string; readonly machineId?: string }) & { readonly detail?: string };
+export type RepoPick = RepoDraft & { readonly detail?: string };
+
+export const pickLabel = (pick: RepoPick) => {
+  if (pick.kind === "folder") return pick.path.split("/").pop() ?? pick.path;
+  return pick.detail === `from ${hostOf(pick.repo).name}` ? pathOf(pick.repo) : repoText(pick.repo);
+};
 
 const pickKey = (r: RepoPick): string => (r.kind === "clone" ? `gh:${r.repo.toLowerCase()}` : `dir:${r.path.replace(/(.)\/+$/u, "$1")}`);
 
@@ -146,7 +154,7 @@ export const repoSuggestions = (text: string, d: Discovery | null, machineId: st
   const t = text.trim();
   const out: Array<RepoPick> = [];
   const src = addSource(t);
-  if (src?.kind === "github") out.push({ kind: "clone", repo: src.repo, detail: "from GitHub" });
+  if (src?.kind === "github") out.push({ kind: "clone", repo: src.repo, detail: `from ${hostOf(src.repo).name}` });
   else if (src?.kind === "path") out.push({ kind: "folder", path: src.path });
   if (src?.kind !== "path") {
     const found = (d?.found ?? []).filter(
@@ -159,7 +167,7 @@ export const repoSuggestions = (text: string, d: Discovery | null, machineId: st
     for (const [, f] of scored) {
       const r: RepoPick =
         f.source.kind === "checkout"
-          ? { kind: "folder", path: f.source.path, machineId: f.source.machineId, detail: tilde(f.source.path) }
+          ? { ...f.source, kind: "folder", detail: tilde(f.source.path) }
           : { kind: "clone", repo: f.name, ...(f.detail === "" ? {} : { detail: f.detail }) };
       if (!out.some((x) => pickKey(x) === pickKey(r))) out.push(r);
     }

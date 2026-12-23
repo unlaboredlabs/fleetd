@@ -6,18 +6,19 @@
 // hubs a line beside the title says which hub it adds to, and picks another: the dialog stays as it is, in place, and
 // what it lists is that hub's (NewBot, ProjectsHost.tsx, puts it in that hub's scope).
 
+import { hostOf, repoText } from "../../../shared/gitHost";
 import { Dialog as D } from "radix-ui";
 import { CloudDownload, Folder, Plus, X } from "lucide-react";
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { Button, Select, StateGlyph, Switch, Text, Truncate, cx, underModal, type GlyphState } from "../../ui";
-import { discovery as discoveryOf, orList, projectHome, repoSearch, target, type Discovery, type Worker } from "./discovery";
+import { discovery as discoveryOf, orList, projectHome, pickLabel, repoSearch, target, type Discovery, type Worker } from "./discovery";
 import { botAtFolder, botHolding, botName, busy, needsUpdate, ownRepo, repoKey, typedRepo, type Bot, type RepoDraft, type RepoJob } from "./create";
 import { CallError, callKey } from "../../src/data/queries";
 import { HubScope, useCloudTeam, useData, useDataLayer, useHub, useHubs, useToolQuery } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
 import { useHubRole } from "../admin/role";
 import { useBotLocked } from "../settings/botAdmin";
-import { NEW_BOT_MERGES, NEW_BOT_MERGES_SWITCH, NEW_BOT_MERGES_WHAT } from "../settings/whoMergesModel";
+import { newBotHost, newBotMerges, NEW_BOT_MERGES_SWITCH, newBotMergesWhat } from "../settings/whoMergesModel";
 import { navigate } from "../shell/navigation";
 import { onWeb } from "../../src/web";
 import { HubText } from "./HubText";
@@ -279,7 +280,7 @@ function Form({ ui, d, field }: { ui: AddUi; d: Discovery | null; field: RefObje
         ) : null}
       </div>
       <div className={s.foot}>
-        <WhoMergesLine merges={ui.merges ?? "people"} />
+        <WhoMergesLine host={newBotHost(ui.repos)} merges={ui.merges ?? "people"} />
         {nothing ? (
           <div role="alert" className={s.refused} data-nothing-runs="">
             <Text size="sm" tone="warning">
@@ -329,18 +330,18 @@ function Form({ ui, d, field }: { ui: AddUi; d: Discovery | null; field: RefObje
  * it saying what its state means (its Settings › Who merges later). A member sees the line alone: Who merges is an
  * owner's or admin's.
  */
-function WhoMergesLine({ merges }: { merges: "people" | "fleetd" }) {
+function WhoMergesLine({ merges, host }: { host: string; merges: "people" | "fleetd" }) {
   const locked = useBotLocked();
   return (
     <div className={s.mergesLine} data-merges={merges}>
       {locked ? (
         <Text size="sm" tone="quiet">
-          {NEW_BOT_MERGES[merges]}
+          {newBotMerges(host)[merges]}
         </Text>
       ) : (
         <Switch
           label={NEW_BOT_MERGES_SWITCH}
-          description={NEW_BOT_MERGES_WHAT}
+          description={newBotMergesWhat(host)}
           checked={merges === "fleetd"}
           onCheckedChange={(on) => setMerges(on ? "fleetd" : "people")}
         />
@@ -352,10 +353,10 @@ function WhoMergesLine({ merges }: { merges: "people" | "fleetd" }) {
 /** One repo listed: what it is, its name or path, and × to take it out. */
 function RepoRow({ repo, own, onRemove }: { repo: RepoDraft; own: boolean; onRemove: () => void }) {
   const Icon = repo.kind === "clone" ? CloudDownload : Folder;
-  const label = repo.kind === "clone" ? repo.repo : tilde(repo.path);
+  const label = repo.kind === "clone" ? repoText(repo.repo) : tilde(repo.path);
   return (
     <li className={s.repo} data-own={own || undefined}>
-      <Icon className={s.rowIcon} aria-label={repo.kind === "clone" ? "Cloned from GitHub" : "A folder on the machine"} />
+      <Icon className={s.rowIcon} aria-label={repo.kind === "clone" ? `Cloned from ${hostOf(repo.repo).name}` : "A folder on the machine"} />
       <Truncate expand="none" as="samp" className={cx(s.name)}>
         {label}
       </Truncate>
@@ -397,7 +398,7 @@ function AddRepo({
     addRepo(
       r.kind === "clone"
         ? { kind: "clone", repo: r.repo }
-        : { kind: "folder", path: r.path.replace(/(.)\/+$/u, "$1"), ...(r.machineId === undefined ? {} : { machineId: r.machineId }) },
+        : { ...r, path: r.path.replace(/(.)\/+$/u, "$1") },
     );
   };
   const onKey = (e: KeyboardEvent<HTMLInputElement>) => {
@@ -455,7 +456,7 @@ function AddRepo({
               >
                 <Icon className={s.rowIcon} aria-hidden />
                 <Truncate expand="none" as="samp" className={cx(s.name)}>
-                  {r.kind === "clone" ? r.repo : (r.path.split("/").pop() ?? r.path)}
+                  {pickLabel(r)}
                 </Truncate>
                 {r.detail ? (
                   <Truncate expand="none" size="sm" tone="quiet" className={cx(s.detail)}>
@@ -584,7 +585,7 @@ const GLYPH: Record<RepoJob["state"]["t"], GlyphState> = { waiting: "queued", ad
 const GLYPH_WORD: Record<RepoJob["state"]["t"], string> = { waiting: "Waiting", adding: "Adding", added: "Added", failed: "Failed" };
 
 function JobRow({ job, bot }: { job: RepoJob; bot: Bot | undefined }) {
-  const label = job.draft.kind === "clone" ? job.draft.repo : tilde(job.draft.path);
+  const label = job.draft.kind === "clone" ? repoText(job.draft.repo) : tilde(job.draft.path);
   const st = job.state;
   const projects = useData((d) => d.projects);
   // A copy already in a clone's way: used as it is, or copied next to it. An older hub archives a bot whose folder it

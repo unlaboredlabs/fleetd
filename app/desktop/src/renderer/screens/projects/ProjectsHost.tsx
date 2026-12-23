@@ -4,6 +4,7 @@
 // works too). Files dropped on a chat are its composer's (see dropOwner); any other file is ignored, never turned into
 // an Add project.
 
+import { hostOf, pathOf } from "../../../shared/gitHost";
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { Text } from "../../ui";
 import { useCommands, useSource, type Command, type Source } from "../palette";
@@ -56,12 +57,12 @@ const fromDrop = async (data: DataTransfer): Promise<{ text: string; note?: Note
       return { text: info.path, note: { text: note, problem: !info.git } };
     }
     if (info.repo !== undefined) {
-      return { text: info.repo, note: { text: `This computer isn't one of your machines, so fleetd clones ${info.repo} from GitHub instead.`, problem: false } };
+      return { text: info.repo, note: { text: `This computer isn't one of your machines, so fleetd clones ${pathOf(info.repo)} from ${hostOf(info.repo).name} instead.`, problem: false } };
     }
     return {
       text: "",
       note: {
-        text: `${tilde(info.path)} is on this computer, which isn't one of your machines, and it isn't on GitHub. Push it to GitHub and paste its URL, or add this computer with fleetd machine add --local.`,
+        text: `${tilde(info.path)} is on this computer, which isn't one of your machines, and fleetd couldn’t find a remote it can clone. Paste the repo’s URL, or add this computer with fleetd machine add --local.`,
         problem: true,
       },
     };
@@ -173,7 +174,7 @@ export function ProjectsHost() {
         // Overrides the palette's default with one that keeps a running add and returns where it came from.
         id: "go:projects.add",
         title: "New bot…",
-        detail: "Start a chat with its own lead: in a new folder, a GitHub repo copied onto a machine, or a folder already on one",
+        detail: "Start a chat with its own lead: in a new folder, a git repo copied onto a machine, or a folder already on one",
         group: "actions",
         keywords: ["add bot", "new", "clone", "repo", "github", "folder"],
         run: () => openAddProject(),
@@ -238,7 +239,7 @@ export function ProjectsHost() {
       {over ? (
         <div className={s.dropOverlay} aria-hidden>
           <Text size="lg" strong>
-            Drop a folder or a GitHub link to add it as a bot
+            Drop a folder or a repo link to add it as a bot
           </Text>
         </div>
       ) : null}

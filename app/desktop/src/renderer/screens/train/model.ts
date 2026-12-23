@@ -2,6 +2,7 @@
 // each repo's train, one PR or a batch, and the stage it is at, with its checks' lines. The line behind it and what
 // landed are the Shipping list's own rows (prs/listModel), from pr_list. Pure, so the shape is tested on its own. No
 // ETAs: only when each thing happened.
+import { hostOf } from "../../../shared/gitHost.ts";
 import type { Change, ChangesListInput, ChangesListOutput, ChangeState, ChecksSummary, PrCheck, PrRow, ProjectRef } from "../../../shared/contracts";
 
 /** On the train: in line, then merging. What merges now is among these. */
@@ -71,15 +72,15 @@ export const movingNow = (changes: readonly Change[], prs: readonly PrRow[] | un
     return { changeId: c.changeId, repo: c.repo, number: c.prNumber, title, at: c.updatedAt, ...(row?.checks === undefined ? {} : { checks: row.checks }) };
   };
   const byRepo = new Map<string, Change[]>();
-  // In flight together means one batch: a serial train has only its head in flight.
+  // Overlapping reads can show two stages in flight even where the host cannot batch.
   for (const c of changes.filter((c) => isStage(c.state))) {
-    const k = repoKey(c.repo);
+    const k = hostOf(c.repo).can.batches ? repoKey(c.repo) : prKey(c.repo, c.prNumber);
     byRepo.set(k, [...(byRepo.get(k) ?? []), c]);
   }
   return [...byRepo.values()]
     .map((of) => {
       const inFlight = of.toSorted(byPosition);
-      const waiting = inFlight.find((c) => c.state === "ci" && c.lastError?.startsWith(PASSED_WAITING))?.lastError;
+      const waiting = inFlight.find((c) => hostOf(c.repo).can.batches && c.state === "ci" && c.lastError?.startsWith(PASSED_WAITING))?.lastError;
       return {
         repo: inFlight[0]?.repo ?? "",
         moving: {

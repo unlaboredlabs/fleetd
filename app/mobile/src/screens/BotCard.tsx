@@ -8,7 +8,7 @@ import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import Svg, { Path } from "react-native-svg";
-import { BODY, botCardWords, botDetails, botLookOf, botStageWords, CROP, HIDDEN_WARNING, hasHidden, marked, paintOf, proposal, type BotStage, type Proposal } from "../desktop";
+import { hostOf, repoText, BODY, botCardWords, botDetails, botLookOf, botStageWords, CROP, HIDDEN_WARNING, hasHidden, marked, paintOf, proposal, type BotStage, type Proposal } from "../desktop";
 import { useHub, type RootParams } from "../hubContext";
 import { botCard, botItemNow } from "../lists";
 import { COLUMN, shape, space, TOUCH, type, useTheme } from "../theme";
@@ -106,7 +106,7 @@ export function BotCard({
     <View key={over ? "over" : "beside"} style={[styles.card, over && styles.cardOver, { backgroundColor: t.surface }]}>
       <Stage made={made} stage={now} size={(over ? STAGE_OVER : width) * BOT} style={over ? styles.stageOver : { width }} />
       <View style={[styles.side, over && styles.sideOver]}>
-        <View accessible accessibilityRole="header" accessibilityLabel={`${marked(made.title)}, ${made.repo === undefined ? "new bot" : `new bot on ${marked(made.repo)}`}`}>
+        <View accessible accessibilityRole="header" accessibilityLabel={`${marked(made.title)}, ${made.repo === undefined ? "new bot" : `new bot on ${marked(repoText(made.repo))}`}`}>
           <Text style={[type.title3, { color: t.label }]} numberOfLines={over ? undefined : 3}>
             <Exact text={made.title} />
           </Text>
@@ -164,11 +164,13 @@ const Repo = ({ repo }: { repo: string }) => {
   const fontScale = useFontScale();
   return (
     <View style={styles.repo}>
-      <View style={{ height: type.subhead.lineHeight * fontScale, justifyContent: "center" }}>
-        <GithubMark size={14 * fontScale} color={t.label} />
-      </View>
+      {hostOf(repo).id === "github" ? (
+        <View style={{ height: type.subhead.lineHeight * fontScale, justifyContent: "center" }}>
+          <GithubMark size={14 * fontScale} color={t.label} />
+        </View>
+      ) : null}
       <Text style={[type.subhead, styles.repoName, { color: t.label }]}>
-        <Exact text={repo} ltr />
+        <Exact text={repoText(repo)} ltr />
       </Text>
     </View>
   );

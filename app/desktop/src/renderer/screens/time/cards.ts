@@ -1,5 +1,6 @@
 // What the hover cards say: the exact command, duration, exit code and output size of a span, the shares of a
 // merged bar, a lane's totals and gaps, or a step of the critical path. Plain data; the timeline lays it out.
+import { webHostOf } from "../../../shared/gitHost";
 import {
   CAT_LABEL,
   KIND_WORD,
@@ -105,9 +106,10 @@ export const barCard = (m: Model, row: number, bar: Bar, names: Names, nowMs: nu
   // The hub's exact reason as well, where the agents list's words put it differently ("machine cap: 1 of 1 running…").
   if (waited !== undefined && x?.reason !== undefined && !waited.includes(x.reason.trim())) lines.push(x.reason);
   if (x?.runnerMs !== undefined) lines.push(`the agent's own figure: ${fmtDur(x.runnerMs)}`);
+  const host = x?.url === undefined ? undefined : webHostOf(x.url);
   const hint =
     x?.url !== undefined
-      ? "Click to open the check on GitHub."
+      ? `Click to open the check${host ? ` on ${host.name}` : ""}.`
       : span.itemId !== undefined && span.threadId !== undefined
         ? "Click to open the transcript."
         : "Click to zoom to it.";

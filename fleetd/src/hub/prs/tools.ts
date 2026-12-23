@@ -1,5 +1,5 @@
 // pr_list, pr_get, pr_files and pr_diff. All read-only.
-import { commitUrl, prUrl as buildPrUrl } from "../../shared/git_host.ts";
+import { commitUrl, hostOf, prUrl as buildPrUrl } from "../../shared/git_host.ts";
 import type { Change, PrPriorityOutput, PrReviewEntry, PrRow, ProjectRef } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { redact } from "../../shared/redact.ts";
@@ -8,6 +8,7 @@ import type { Hub } from "../api/hub.ts";
 import type { Caller, Registry } from "../api/registry.ts";
 import { intOr, optionalText, positive, projectRef, repo as repoInput, text } from "../train/input.ts";
 import { clip, isoMs, project as projectRow } from "../train/seams.ts";
+import { GhError, hostApi, UNSUPPORTED, type HostApi } from "../train/host_api.ts";
 import { trainArea } from "../train/index.ts";
 import { hubReviewChoose } from "../reviews/choose.ts";
 import { amendReview, ownerAssignment } from "../reviews/amend.ts";
@@ -32,6 +33,7 @@ import {
   verdicts,
 } from "./index.ts";
 import * as join from "./join.ts";
+import type { PrPages, Read } from "./shapes.ts";
 import { listPage, PR_FILES_PAGE } from "./page.ts";
 
 export { listPage, PR_FILES_PAGE, PR_LIST_MAX } from "./page.ts";
@@ -73,6 +75,20 @@ async function prPriority(hub: Hub, caller: Caller, input: Record<string, unknow
       ? `Marked ${repo}#${number} urgent in the merge train.`
       : `Returned ${repo}#${number} to normal priority in the merge train.`,
   };
+}
+
+/** GitHub keeps its own cached reader. A missing reader on another host must never fall back to GitHub. */
+async function readPages<T>(hub: Hub, repo: string, read: (pages: Partial<PrPages>) => Promise<Read<T>> | undefined): Promise<Read<T>> {
+  const host = hostOf(repo);
+  try {
+    const client: HostApi & Partial<PrPages> | PrPages = host.id === "github" ? prsGithub(hub) : hostApi(trainArea(hub).train, repo);
+    const answer = await read(client) ?? UNSUPPORTED;
+    if ("kind" in answer) throw new ToolError("failed", `${host.name} doesn’t support this PR view.`, undefined, answer.kind);
+    return answer;
+  } catch (error) {
+    if (error instanceof GhError) return { error: error.message };
+    throw error;
+  }
 }
 
 const errorText = (error: string | undefined) => (error === undefined ? {} : { githubError: clip(error, 300) });
@@ -145,7 +161,10 @@ async function prList(hub: Hub, caller: Caller, input: Record<string, unknown>) 
   const clockDependent = fillHolds(hub, ctx, changes);
   const localDb = dbStamp(hub.db.conn);
   const pagesRead: [string, boolean, string | undefined][] = [];
-  const page = await listPage(gh, repos, changes, closedSince, ctx, after, (pulls) => pageLandings(hub, pulls), pagesRead);
+  const page = await listPage(
+    { page: (repo, closed, cursor) => readPages(hub, repo, (p) => p.page?.(repo, closed, cursor)) },
+    repos, changes, closedSince, ctx, after, (pulls) => pageLandings(hub, pulls), pagesRead,
+  );
   const last = page.rows.at(-1);
   const nextCursor = last && page.more ? join.cursorOf(join.rowKey(last)) : undefined;
   const afterDb = dbStamp(hub.db.conn);
@@ -195,10 +214,10 @@ async function prGet(hub: Hub, caller: Caller, input: Record<string, unknown>) {
   const number = positive(input, "number");
   const project = owner(hub, caller, repo);
   const changes = prChanges(hub, repo, number);
-  const read = await prsGithub(hub).detail(repo, number);
+  const read = await readPages(hub, repo, (p) => p.detail?.(repo, number));
   const detail = read.value;
   if (!detail && changes.length === 0) {
-    throw new ToolError("not_found", `${repo}#${number}: ${read.error ?? "GitHub has no such PR."}`, "pr_list shows the bot's PRs.");
+    throw new ToolError("not_found", `${repo}#${number}: ${read.error ?? `${hostOf(repo).name} has no such PR.`}`, "pr_list shows the bot's PRs.");
   }
   const change = join.changeFor(detail?.pull, changes);
   const prUrl = change?.prUrl ?? buildPrUrl(repo, number);
@@ -244,9 +263,11 @@ async function prGet(hub: Hub, caller: Caller, input: Record<string, unknown>) {
   reviews.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
   const checks = detail ? detail.pull.statusCheckRollup.map(join.check).filter((c) => c !== undefined).slice(0, 60) : [];
   const mergeSha = change?.state === "merged" ? change.mergedSha ?? detail?.mergeCommit?.oid : detail?.mergeCommit?.oid;
+  // Only GitHub documents separate links for these tabs.
+  const github = hostOf(repo).id === "github";
   const links = {
-    files: `${pr.url}/files`,
-    checks: `${pr.url}/checks`,
+    files: github ? `${pr.url}/files` : pr.url,
+    checks: github ? `${pr.url}/checks` : pr.url,
     pr: pr.url,
     ...(mergeSha ? { mergeCommit: commitUrl(repo, mergeSha) } : {}),
   };
@@ -268,17 +289,17 @@ async function prGet(hub: Hub, caller: Caller, input: Record<string, unknown>) {
 
 /** The PR's head and changed-file count from its detail, or why GitHub couldn't say. */
 async function headOf(hub: Hub, repo: string, number: number): Promise<{ head: string; files: number }> {
-  const read = await prsGithub(hub).detail(repo, number);
+  const read = await readPages(hub, repo, (p) => p.detail?.(repo, number));
   const d = read.value;
   if (d && d.pull.headRefOid !== "") return { head: d.pull.headRefOid, files: Math.max(d.changedFiles, 0) };
   throw new ToolError(
     "failed",
-    read.error ?? `GitHub has no files for ${repo}#${number}.`,
+    read.error ?? `${hostOf(repo).name} has no files for ${repo}#${number}.`,
     "Try again in a minute; pr_get shows what fleetd records meanwhile.",
   );
 }
 
-const githubFailed = (error: string | undefined) => new ToolError("failed", error ?? "GitHub couldn't be read.", "Try again in a minute.");
+const readFailed = (repo: string, error: string | undefined) => new ToolError("failed", error ?? `${hostOf(repo).name} couldn't be read.`, "Try again in a minute.");
 const sha = (head: string) => (/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head) ? { headSha: head } : {});
 
 async function prFiles(hub: Hub, caller: Caller, input: Record<string, unknown>) {
@@ -288,8 +309,8 @@ async function prFiles(hub: Hub, caller: Caller, input: Record<string, unknown>)
   owner(hub, caller, repo);
   const { head, files: total } = await headOf(hub, repo, number);
   const page = Math.floor(offset / PR_FILES_PAGE);
-  const read = await prsGithub(hub).files(repo, number, head, page);
-  if (!read.value) throw githubFailed(read.error);
+  const read = await readPages(hub, repo, (p) => p.files?.(repo, number, head, page));
+  if (!read.value) throw readFailed(repo, read.error);
   const next = (page + 1) * PR_FILES_PAGE;
   return {
     files: read.value.map(join.file).filter((f) => f !== undefined),
@@ -310,8 +331,8 @@ async function prDiff(hub: Hub, caller: Caller, input: Record<string, unknown>) 
   const pages = Math.max(Math.ceil(totalFiles / PR_FILES_PAGE), 1);
   let found;
   for (let page = 0; page < pages; page++) {
-    const read = await prsGithub(hub).files(repo, number, head, page);
-    if (!read.value) throw githubFailed(read.error);
+    const read = await readPages(hub, repo, (p) => p.files?.(repo, number, head, page));
+    if (!read.value) throw readFailed(repo, read.error);
     found = read.value.find((f) => f.filename === path);
     if (found || read.value.length < PR_FILES_PAGE) break;
   }

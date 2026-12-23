@@ -17,7 +17,7 @@ import { findPinsShown } from "../../messagePins";
 import { DaySheet, FindView, useChatFind } from "./ChatFind";
 import { returnToChat } from "./returnToChat";
 import { listTime } from "../../chatView";
-import { BOT_ADMIN_ONLY, isArchived, mergesOf, type ProjectSummary, type TodoItem } from "../../desktop";
+import { BOT_ADMIN_ONLY, isArchived, mergesOf, repoText, type ProjectSummary, type TodoItem } from "../../desktop";
 import { heldForMe, heldValue } from "../../botMemory";
 import { approvals, mine } from "../../lists";
 import { keyOf } from "../../projectKey";
@@ -391,7 +391,7 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
             <ListRow
               key={`${change.repo}:${change.number}`}
               title={change.title}
-              detail={`${change.repo} #${change.number}`}
+              detail={repoText(change.repo, ` #${change.number}`)}
               onPress={() => navigation.navigate("Pr", { key, ...change })}
             />
           ))}

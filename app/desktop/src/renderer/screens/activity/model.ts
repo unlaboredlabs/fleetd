@@ -1,7 +1,7 @@
 // The Activity feed's model: which hub events it shows and in what words, the kinds its chips filter by, and the
 // rows it lays them out as (days, the "since you last looked" divider, and runs of one thing folded into one row).
 // Pure, so the grouping is tested without a screen.
-import { githubPrLink } from "../../../shared/gitHost.ts";
+import { prLink, repoText } from "../../../shared/gitHost.ts";
 import type { HubEvent, HubEventType } from "../../../shared/contracts";
 import { dayLabel } from "../chat/model";
 import { keyWords } from "../decisions/model";
@@ -156,7 +156,7 @@ const tail = (summary: string): string | undefined => {
 export const prOfUrl = (url: string | undefined): PrKey | undefined => {
   if (url === undefined) return undefined;
   const link = url.includes("://") ? url : `https://${url}`;
-  return githubPrLink(link.replace(/^(https:\/\/[^/]+\/[^/]+\/[^/]+)\/pulls\//u, "$1/pull/"));
+  return prLink(link.replace(/^(https:\/\/[^/]+\/(?:[^/]+\/){1,2}[^/]+)\/pulls\//u, "$1/pull/"));
 };
 
 const prOf = (data: Readonly<Record<string, unknown>>): PrKey | undefined => {
@@ -205,7 +205,7 @@ export function describe(e: HubEvent): Line | undefined {
       const blocking = num(data["blocking"]);
       const notes = num(data["nonBlocking"]);
       const detail = [str(data["model"]), blocking && plural(blocking, "new blocking finding"), notes && plural(notes, "new suggestion")].filter(Boolean).join(" · ");
-      const subject = pr === undefined ? workstream : `${pr.repo ?? ""}#${pr.number}`;
+      const subject = pr === undefined ? workstream : repoText(pr.repo ?? "", `#${pr.number}`);
       return {
         ...base,
         icon: "review",

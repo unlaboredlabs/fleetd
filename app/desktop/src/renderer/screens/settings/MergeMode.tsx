@@ -6,6 +6,7 @@
 // (`mergeShared`), and a pick here changes it for them too.
 // Reads the project's summary (`mergeMode`) and project_settings_get (`upToDate`, `mergeShared`); writes project_settings_set. Until
 // project_settings_get answers, the line this device last showed holds its place, its Turn off off.
+import { hostOf, type HostFacts } from "../../../shared/gitHost";
 import { useEffect, useState } from "react";
 import type { MergeMode, MergeShared, UpToDateRule } from "../../../shared/contracts";
 import { useAdministers } from "../admin/role";
@@ -13,7 +14,7 @@ import { Button, Segmented } from "../../ui";
 import { errorText, useHubCall, useLive, useRefetch } from "./hub";
 import { keep, keptOf } from "./HoldsPlace";
 import { HintLines, SettingsRow } from "./parts";
-import { MERGE_MODE_WORDS, MERGE_MODES, sharedText, upToDateText } from "./mergeModeModel";
+import { mergeLimits, MERGE_MODE_WORDS, MERGE_MODES, sharedText, upToDateText } from "./mergeModeModel";
 
 type Ref = { machineId: string; projectId: string };
 
@@ -30,7 +31,7 @@ function keptRule(id: string): UpToDateRule | undefined {
 }
 
 /** `upToDate` undefined: project_settings_get hasn't answered yet. */
-export function MergeModeSetting(props: { projectRef: Ref; mode: MergeMode; upToDate: readonly UpToDateRule[] | undefined; shared?: MergeShared | undefined; locked?: boolean }) {
+export function MergeModeSetting(props: { hosts: readonly HostFacts[]; projectRef: Ref; mode: MergeMode; upToDate: readonly UpToDateRule[] | undefined; shared?: MergeShared | undefined; locked?: boolean }) {
   const { projectRef, upToDate, shared } = props;
   // Shared: the repo's train's mode, the one its PRs go by.
   const mode = shared?.mode ?? props.mode;
@@ -62,7 +63,8 @@ export function MergeModeSetting(props: { projectRef: Ref; mode: MergeMode; upTo
   useEffect(() => {
     if (upToDate !== undefined) keep(id, upToDate[0] ?? null);
   }, [id, upToDate]);
-  const rule = shown === "verify_after" ? (reading ? keptRule(id) : upToDate[0]) : undefined;
+  const candidate = shown === "verify_after" ? (reading ? keptRule(id) : upToDate.find((r) => hostOf(r.repo).can.batches)) : undefined;
+  const rule = candidate && hostOf(candidate.repo).can.batches ? candidate : undefined;
   const turnOff = (repo: string) => {
     setTurningOff(true);
     setProblem(null);
@@ -77,12 +79,14 @@ export function MergeModeSetting(props: { projectRef: Ref; mode: MergeMode; upTo
       },
     );
   };
+  const limits = mergeLimits(props.hosts);
+  if (limits.serialOnly) return <SettingsRow reveal="projects.merge_mode" title="How it merges" line={limits.line} />;
   return (
     <SettingsRow
       reveal="projects.merge_mode"
       title="How it merges"
       hint={<HintLines lines={HINT} />}
-      line={problem ?? ([shared === undefined ? undefined : sharedText(shared), rule === undefined ? undefined : upToDateText(rule, admin)].filter(Boolean).join(" ") || undefined)}
+      line={problem ?? ([limits.line, shared === undefined ? undefined : sharedText(shared), rule === undefined ? undefined : upToDateText(rule, admin)].filter(Boolean).join(" ") || undefined)}
       lineTone={problem !== null ? "danger" : rule !== undefined ? "warning" : "quiet"}
       lineAction={
         problem === null && rule !== undefined && rule.canTurnOff && admin && props.locked !== true ? (

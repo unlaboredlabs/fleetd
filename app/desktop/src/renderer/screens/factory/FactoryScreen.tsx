@@ -1,4 +1,5 @@
 // Output uses one scoped metrics_get answer. Only a selected interval missing from the capped list needs another read.
+import { hostOf } from "../../../shared/gitHost";
 import { memo, useCallback, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { MetricsGetInput, MetricsGetOutput, MetricsMerge, ProjectRef } from "../../../shared/contracts";
 import { useData, useToolQuery } from "../../src/data/react";
@@ -272,7 +273,7 @@ const Output = memo(function Output(p: FiguresProps & { onHover: (h: Hover | und
       <details className={s.breakdown} onToggle={(e) => { setExpanded(e.currentTarget.open); onHover(undefined); }}>
         <summary>Period details · Merge routes, checks and your minutes</summary>
         {expanded ? <div className={s.sections}>
-          <Tiles tiles={data.tiles} versus="vs the previous period" onSeen={p.onSeen} />
+          <Tiles githubOnly={coverage.every((c) => hostOf(c.repo).id === "github")} tiles={data.tiles} versus="vs the previous period" onSeen={p.onSeen} />
           {!empty ? (
             <>
               <MergedChart columns={columns} previous={previous} merges={data.merges} weekly={weekly} picked={picked} onPick={onPick} onHover={onHover} />

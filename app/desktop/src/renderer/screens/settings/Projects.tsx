@@ -9,6 +9,7 @@
 // Reads project_settings_get; writes project_settings_set, project_env_set (through main, which
 // seals each secret to the project machine's key), project_archive and project_remove. A secret's value is write-only: typed here once,
 // sealed in main, and only its fingerprint ever comes back.
+import { hostNames, projectHosts } from "../../../shared/gitHost";
 import { useEffect, useState, type ReactNode } from "react";
 import { Button, copyText, Dialog, Field, Input, Radio, RadioGroup, Switch, Text, Textarea, Truncate } from "../../ui";
 import type { MemoryRefreshJob, ProjectEnvVar, ProjectSettings as Settings, ToolInput } from "../../../shared/contracts";
@@ -167,13 +168,14 @@ export function ProjectSettings({ route }: { route: SettingsRoute }) {
 function BotRules({ projectRef: ref, settings }: { projectRef: Ref; settings: Settings | undefined }) {
   const summary = useData((state) => state.projects[projectKey(ref)]);
   const locked = useBotLocked();
+  const hosts = projectHosts(summary?.repos);
   return (
     <>
       <SettingsSection title="Rules" intro={locked ? BOT_ADMIN_ONLY : undefined}>
-        <WhoMergesSetting projectRef={ref} merges={mergesOf(summary)} rules={settings?.mergeRules} locked={locked} />
+        <WhoMergesSetting host={hostNames(hosts)} projectRef={ref} merges={mergesOf(summary)} rules={settings?.mergeRules} locked={locked} />
         {/* How it merges is fleetd's choice to make only while fleetd merges. */}
         {mergesOf(summary) === "fleetd" ? (
-          <MergeModeSetting projectRef={ref} mode={mergeModeOf(summary)} upToDate={settings ? (settings.upToDate ?? []) : undefined} shared={settings?.mergeShared} locked={locked} />
+          <MergeModeSetting hosts={hosts} projectRef={ref} mode={mergeModeOf(summary)} upToDate={settings ? (settings.upToDate ?? []) : undefined} shared={settings?.mergeShared} locked={locked} />
         ) : null}
         {summary?.proofByUse !== undefined ? <ProofSetting projectRef={ref} on={summary.proofByUse} /> : null}
         <ApprovalsSetting projectRef={ref} locked={locked} />
@@ -212,6 +214,8 @@ function ProjectPage(props: {
   // A member sees its safety settings and Delete, off, with one line saying so.
   const locked = useBotLocked();
   // A folder rather than a git repo: the hub knows no repo of its own.
+  const hosts = projectHosts(summary?.repos);
+  const limitedIssues = hosts.some((host) => !host.can.issues);
   const plain = !(summary?.repos ?? []).some((r) => isOwn(r, ref));
   const [deleting, setDeleting] = useState<RemoveTarget | null>(null);
   const [looking, setLooking] = useState(false);
@@ -273,7 +277,11 @@ function ProjectPage(props: {
             control={<AddMenu label="Add variable" disabled items={[]} />}
           />
         )}
-        {summary?.issueOrders !== undefined ? <IssueOrdersSetting projectRef={ref} on={summary.issueOrders} /> : null}
+        {limitedIssues && !hosts.some((host) => host.can.issues) ? (
+          <SettingsRow title="Start orders from issues" line="GitHub only for now." />
+        ) : summary?.issueOrders !== undefined ? (
+          <IssueOrdersSetting projectRef={ref} on={summary.issueOrders} limited={limitedIssues} />
+        ) : null}
       </RepoSection>
       {/* Its Agents tab once: a link to it lands here (route.ts). */}
       <Part reveal="agents" screen="settings.agents">
@@ -394,7 +402,7 @@ function NameSetting({ project, look, children }: { project: Shell; look: ReactN
  * Issues are orders (`issueOrders`, on by default; shown once the bot has a repo on GitHub): a GitHub issue in its repos
  * that someone with write access labels `fleetd` opens an order.
  */
-function IssueOrdersSetting({ projectRef, on }: { projectRef: Ref; on: boolean }) {
+function IssueOrdersSetting({ projectRef, on, limited }: { limited: boolean; projectRef: Ref; on: boolean }) {
   const hubCall = useHubCall();
   const [picked, setPicked] = useState<{ on: boolean; over: boolean } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -413,8 +421,8 @@ function IssueOrdersSetting({ projectRef, on }: { projectRef: Ref; on: boolean }
       title="Start orders from GitHub issues"
       hint="When someone with write access adds the fleetd label to an issue in its repos, the bot starts an order for it. fleetd comments on the issue when it starts and when its PR lands."
       checked={shown}
-      line={problem !== null ? <span role="alert">{problem}</span> : null}
-      lineTone="danger"
+      line={problem !== null ? <span role="alert">{problem}</span> : limited ? "GitHub only for now." : null}
+      lineTone={problem === null ? "quiet" : "danger"}
       onCheckedChange={flip}
     />
   );

@@ -4,6 +4,7 @@
 // holds the repo, no bot using it, offers to use that copy or make a separate one. Remove takes one out
 // (project_repo_remove), ending its agents and leaving its files; on fleetd's computers the bot's own repo too, which
 // leaves it running with no repo. A plain folder holds none until one is added.
+import { HOSTS, hostOf, pathOf, repoOfKey, projectHosts } from "../../../shared/gitHost";
 import { GitBranch } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Button, Dialog, Input, Text, Truncate } from "../../ui";
@@ -60,7 +61,7 @@ export function RepoSection({ project, settings, children }: { project: Project;
             ))}
           </SettingsList>
         )}
-        {adding ? <AddRepo project={project} onCancel={() => setAdding(false)} onDone={setEcho} /> : null}
+        {adding ? <AddRepo hosts={projectHosts(repos).map((h) => h.name)} project={project} onCancel={() => setAdding(false)} onDone={setEcho} /> : null}
         {echo ? (
           <div role={echo.ok ? "status" : "alert"}>
             <Text size="sm" tone={echo.ok ? "quiet" : "danger"}>
@@ -91,7 +92,7 @@ export function RepoSection({ project, settings, children }: { project: Project;
 }
 
 /** A repo folder or a GitHub repo, and an optional name; a clone shows here once it lands. */
-function AddRepo({ project, onCancel, onDone }: { project: Project; onCancel: () => void; onDone: (echo: Echo) => void }) {
+function AddRepo({ hosts, project, onCancel, onDone }: { hosts: string[]; project: Project; onCancel: () => void; onDone: (echo: Echo) => void }) {
   const hubCall = useHubCall();
   const live = useLive();
   const [source, setSource] = useState("");
@@ -122,8 +123,10 @@ function AddRepo({ project, onCancel, onDone }: { project: Project; onCancel: ()
       },
     );
   };
+  const host = hosts[0] ?? HOSTS.github.name;
+  const url = hosts.length > 1 ? "a repo URL" : `${host === HOSTS.origin.name ? "an" : "a"} ${host} URL`;
   // Add repo says why it can't be used yet, under its fields.
-  const why = !live ? "Connect to the workspace to add a repo." : (problem ?? (input === null ? "Type the path of a repo folder, or a GitHub URL." : null));
+  const why = !live ? "Connect to the workspace to add a repo." : (problem ?? (input === null ? `Type the path of a repo folder, or ${url}.` : null));
   return (
     <div className={s.addRepo} role="group" aria-label="Add a repo">
       <div className={s.inline}>
@@ -131,7 +134,7 @@ function AddRepo({ project, onCancel, onDone }: { project: Project; onCancel: ()
           aria-label="Repo to add"
           className={s.grow}
           autoFocus
-          placeholder="A repo folder, or a GitHub URL"
+          placeholder={`A repo folder, or ${url}`}
           value={source}
           onChange={(e) => {
             setSource(e.target.value);
@@ -230,8 +233,9 @@ function RemoveRepoDialog(props: {
 /** What Remove does to the repo: a checkout stays on its machine; a bot's own repo on fleetd's computers leaves it with none. */
 function removeText(repo: ProjectRepo, project: Project, projects: ReadonlyArray<ProjectSummary>): string {
   if (!isOwn(repo, project)) return `Its agents stop. Its folder stays at ${checkoutPath(repo, projects)}, files and all.`;
-  const github = repo.repoKey ? ` What was pushed to ${repoName(repo.repoKey)} stays on GitHub.` : "";
-  return `Its agents stop, and the bot runs with no repo: its folder on fleetd's computers starts empty.${github} You can add another repo after.`;
+  const remote = repo.repoKey && repoOfKey(repo.repoKey);
+  const pushed = remote ? ` What was pushed to ${pathOf(remote)} stays on ${hostOf(remote).name}.` : "";
+  return `Its agents stop, and the bot runs with no repo: its folder on fleetd's computers starts empty.${pushed} You can add another repo after.`;
 }
 
 function RepoRow({ repo, projects, onRemove }: { repo: ProjectRepo; projects: ReadonlyArray<ProjectSummary>; onRemove: (() => void) | null }) {

@@ -1,5 +1,6 @@
 // Words and figures for the time inspector: durations read like the CLI's, and every figure that is a bound, a
 // split or an approximation says so (spec §2f) with the same mark everywhere.
+import { webHostOf } from "../../../shared/gitHost.ts";
 import { KIND_CATEGORY, SPAN_KINDS, type AgentRole, type Category, type Coverage, type Gap, type Span, type SpanKind } from "./types.ts";
 import { ROLE_WORD } from "../../ui/primitives/roles.ts";
 import { queuedWords } from "../live/waits.ts";
@@ -240,7 +241,10 @@ export const inexact = (span: Span, names: Names, parallel: boolean): Inexact | 
       break;
   }
   if (parallel) return { mark: "≤", why: WHY.parallel };
-  if (span.kind === "ci.check") return { mark: "±1 s", why: WHY.ciCheck };
+  if (span.kind === "ci.check") {
+    const host = span.extra?.url && webHostOf(span.extra.url);
+    return { mark: "±1 s", why: host ? `${host.name}'s own start and end, which are whole seconds.` : WHY.ciCheck };
+  }
   if (span.kind === "wait.request") return { mark: "", why: WHY.human };
   if (span.threadId !== undefined && names.leads.has(span.threadId)) return { mark: "split", why: WHY.lead };
   return undefined;
