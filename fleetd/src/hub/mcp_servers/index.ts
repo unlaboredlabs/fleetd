@@ -27,7 +27,9 @@ export {
   type McpSessionConfig,
   type McpSessionServer,
   type McpSessionValue,
+  calledIn,
   newSince,
+  sameSet,
   OAUTH_HEADER,
   onTailnet,
   oneSwitch,
@@ -232,6 +234,7 @@ export class McpServerStore {
   /** What a lead's session of the project gets: each lead server as a fingerprint of what the node writes for it. */
   leadSet(r: ProjectRef): LeadMcpSet {
     const servers: Record<string, string> = {};
+    const accounts: Record<string, string> = {};
     for (const s of this.serversFor(r).filter((s) => s.enabled && s.roles.lead && forBot(s, r))) {
       const session = forSession(s, r.machineId, this.suffix());
       if (!session) continue;
@@ -245,11 +248,12 @@ export class McpServerStore {
       // starts afresh once and is relayed from then on.
       const what = { secrets: session.secrets, transport: session.transport, env: session.env, headers: session.headers, keys, ...(session.oauth ? { oauth: true } : {}) };
       servers[s.name] = createHash("sha256").update(JSON.stringify(sortedValue(what))).digest("hex");
+      if (session.account !== undefined) accounts[s.name] = session.account;
     }
     // The bot's setting is read only when it has a connection: what such a lead's launch hangs on (D2044, D2066).
     const names = Object.keys(servers);
     const asking = names.length > 0 && asks(this.db.conn, r);
-    return { userServers: true, servers, ...(asking ? { asking: names, askRules: true as const } : {}) };
+    return { userServers: true, servers, ...(asking ? { asking: names, askRules: true as const } : {}), ...(Object.keys(accounts).length > 0 ? { accounts } : {}) };
   }
 }
 

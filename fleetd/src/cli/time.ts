@@ -1,5 +1,6 @@
 // `fleetd time`: where agents' time went, over the hub's MCP endpoint
 // (time_breakdown, time_insights), laid out as plain tables; `--json` prints it as the hub sent it.
+import { byHeading, partLabel, partTotals } from "../../../app/desktop/src/shared/timeParts.ts";
 import { ArgError, parse } from "./args.ts";
 import { eprintln, ioMessage, isMachineId, println, resolveHome } from "./common.ts";
 import { jsonText } from "./json.ts";
@@ -112,22 +113,12 @@ function pct(part: number, whole: number): string {
 /** Rust's `f64::round`: halves away from zero. */
 export const roundHalfAway = (x: number) => Math.sign(x) * Math.round(Math.abs(x));
 
-const CATEGORY: Record<string, string> = {
-  model: "model",
-  tools: "tools",
-  machine: "machine",
-  queue: "queue",
-  human: "you",
-  pipeline: "pipeline",
-  idle: "idle",
-};
-
-function pathGroup(kind: string, cat: string): string {
-  if (kind === "change_ci" || kind === "ci_check" || kind === "ci_queue") return "ci";
-  if (kind === "change_review") return "review";
-  if (cat === "pipeline") return "train";
-  return CATEGORY[cat] ?? cat;
-}
+/** Categories as the app's parts, under their headings, longest first: each a row with its time and its share. */
+const partRows = (cats: any[], whole: number): string[][] =>
+  byHeading(partTotals(cats).filter((p) => p.ms > 0)).flatMap((h) => [
+    [`  ${h.heading}`, dur(h.ms), pct(h.ms, whole)],
+    ...h.parts.map((p) => [`    ${partLabel(p.part)}`, dur(p.ms), pct(p.ms, whole)]),
+  ]);
 
 /** Columns padded to their widest cell: the first left-aligned, the numbers right-aligned. */
 export function table(rows: string[][]): string[] {
@@ -182,25 +173,12 @@ export function render(order: any, args: TimeArgs, b: any, insights: any, zone: 
   out.push(head);
   if (path) {
     const pathMs = path.endMs - path.startMs;
-    const groups: [string, number][] = [];
-    const add = (group: string, ms: number) => {
-      const g = groups.find(([n]) => n === group);
-      if (g) g[1] += ms;
-      else groups.push([group, ms]);
-    };
-    for (const t of path.totals ?? []) {
-      if (t.cat === "pipeline" && Array.isArray(t.kinds)) for (const k of t.kinds) add(pathGroup(k.kind, t.cat), k.ms);
-      else if (t.cat === "idle") add("nothing running", t.ms);
-      else add(CATEGORY[t.cat] ?? t.cat, t.ms);
-    }
-    const kept = groups.filter((g) => g[1] > 0).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
-    const rows = [["critical path", dur(pathMs)], ...kept.map(([g, t]) => [`  ${g}`, dur(t), pct(t, pathMs)])];
+    const idle = (path.totals ?? []).find((c: any) => c.cat === "idle")?.ms ?? 0;
+    const rows = [["critical path", dur(pathMs)], ...partRows(path.totals ?? [], pathMs)];
+    if (idle > 0) rows.push(["  Nothing running", dur(idle), pct(idle, pathMs)]);
     out.push("", ...table(rows));
   }
-  const cats = (b.byCategory ?? []).filter((c: any) => c.ms > 0);
-  // A stable sort by -ms, as sort_by_key.
-  cats.sort((x: any, y: any) => y.ms - x.ms);
-  out.push("", ...table([["agent time", dur(agent)], ...cats.map((c: any) => [`  ${CATEGORY[c.cat] ?? c.cat}`, dur(c.ms), pct(c.ms, agent)])]));
+  out.push("", ...table([["agent time", dur(agent)], ...partRows(b.byCategory ?? [], agent)]));
   const top = b.topCommands ?? [];
   if (top.length > 0) {
     const rows = [["slowest commands", "n", "total", "median", "failed"]];

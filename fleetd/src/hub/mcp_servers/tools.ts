@@ -83,7 +83,7 @@ export function register(tools: Registry): void {
     if (!before) throw notFound(scope, input.name);
     s.remove(scope, input.name);
     s.untested(scope, input.name);
-    if (before.provider !== undefined) disconnect(hub);
+    if (before.provider !== undefined) disconnect(hub, input.name);
     else if (before.oauth) await oauth.forget(hub, scope, input.name);
     oauth.removed(hub, scope, input.name);
     // Each node holding its secrets forgets them; one offline keeps them unused until the server is saved again.

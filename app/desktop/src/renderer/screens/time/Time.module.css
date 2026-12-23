@@ -244,42 +244,31 @@
   border-top: 1px solid var(--hairline);
   flex: none;
 }
+/* A heading and its parts, a line of its own. */
+.legendGroup {
+  display: flex;
+  flex: 0 0 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+}
+.legendHead {
+  min-width: 60px;
+  flex: none;
+}
 .legendItem {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
 }
 
-/* Swatches mirror the canvas paint (paint.ts): static hatches, no motion. */
+/* A part's swatch and bar take their colours from look.ts, as the canvas does. */
 .swatch {
   width: 14px;
   height: 8px;
   flex: none;
   border-radius: 1px;
   display: inline-block;
-}
-.sw_model {
-  background: var(--series-1);
-}
-.sw_tools {
-  background: var(--quiet);
-}
-.sw_machine {
-  border: 1px solid var(--warning);
-}
-.sw_queue {
-  border: 1px solid var(--warning);
-  background: repeating-linear-gradient(-45deg, var(--warning) 0 1.5px, transparent 1.5px 4.5px);
-}
-.sw_human {
-  background: var(--text);
-}
-.sw_pipeline {
-  border: 1px solid var(--quiet);
-  background: repeating-linear-gradient(-45deg, var(--quiet) 0 1px, transparent 1px 3.5px);
-}
-.sw_idle {
-  border: 1px dashed var(--faint);
 }
 .sw_failed {
   border: 1px solid var(--danger);
@@ -379,13 +368,14 @@
   background: var(--hover);
 }
 .cats {
-  grid-template-columns: minmax(96px, 160px) 64px 40px minmax(60px, 140px) minmax(0, 1fr);
+  grid-template-columns: minmax(120px, 200px) 64px 40px minmax(60px, 200px) minmax(0, 1fr);
 }
 .catsCompare {
-  grid-template-columns: minmax(96px, 160px) 64px 40px minmax(60px, 140px) minmax(0, 1fr) 72px 64px;
+  grid-template-columns: minmax(120px, 200px) 64px 40px minmax(60px, 200px) minmax(0, 1fr) 72px 64px;
 }
-.pathTable {
-  grid-template-columns: minmax(96px, 160px) 64px 40px minmax(0, 1fr);
+/* A heading over its parts: its own totals, nothing to open. */
+.partHead {
+  padding-top: var(--space-2);
 }
 .cmdTable {
   grid-template-columns: minmax(0, 1fr) repeat(5, 72px);
@@ -420,14 +410,13 @@
 }
 .meter {
   display: block;
-  height: 6px;
+  height: 10px;
   min-width: 0;
 }
 .meter > span {
   display: block;
   height: 100%;
   border-radius: 1px;
-  background: var(--quiet);
 }
 .notes {
   display: flex;

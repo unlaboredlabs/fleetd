@@ -4559,6 +4559,8 @@ export type GithubLoopback = string;
 export type GithubManifestCode = string;
 
 export type GoogleConnectInput = {
+  /** Another account is added, on a server of its own; one connected already is signed in again where it is. */
+  add?: boolean;
   /** Where this app reaches the hub: Google's sign-in sends the person's browser back there. Absent: the hub's own URL. */
   hubUrl?: string;
   /**
@@ -4566,10 +4568,19 @@ export type GoogleConnectInput = {
    * on to it, and the app finishes with `oauth_finish`. A self-hosted hub refuses a start without one.
    */
   returnTo?: string;
+  /**
+   * The Google account to sign in to again, by its server's name; only that one changes. With neither this nor `add`, as
+   * from an app that knows of one account: the first is connected, and with one there, only an address that is
+   * connected or was is signed in again; any other connects nothing.
+   */
+  server?: McpServerName;
 };
 
 export type GoogleConnectOutput = {
   next?: string;
+  /** The server this sign-in is on: its `oauth` says how it goes. One added for an account already connected is
+   * removed once that is known, and the account's own server moves on instead. */
+  server?: McpServerName;
   truncated?: boolean;
   /** Open this in the person's browser: the way to Google's sign-in page, good once and for a few minutes. */
   url: string;
@@ -4589,14 +4600,16 @@ export type GoogleKeySetOutput = {
 };
 
 /**
- * The Google connection (Gmail, Calendar, Drive, Docs, Sheets) as this workspace can offer it. The connection itself
- * is the team's server with a `provider`.
+ * Google (Gmail, Calendar, Drive, Docs, Sheets) as this workspace can offer it. Each account connected is a team server
+ * of its own with a `provider`, its address in `oauth.account`.
  */
 export type GoogleState = {
   /** It can be connected here. */
   available: boolean;
   /** A self-hosted workspace has no working Composio key yet: google_key_set first. */
   needsKey: boolean;
+  /** It takes several accounts, and google_connect a `server`. Absent on a hub from before that: one account alone. */
+  several?: boolean;
 };
 
 export type Grant = {
@@ -12359,6 +12372,9 @@ export type ToolPolicy = "read" | "ask" | "blocked";
  * the tool runs with once approved; nothing is a summary the agent wrote.
  */
 export type ToolPreview = {
+  /** The address the call is made as, for a connection that is one person's account (Google). Approved, it runs on that
+   * account alone. */
+  account?: string;
   action: ToolAction;
   /** Everything the tool gets, as JSON. */
   input: string;

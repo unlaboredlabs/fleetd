@@ -24,7 +24,7 @@ import * as attachments from "../intake/attachments.ts";
 import { link } from "../link/server.ts";
 import { rolesOn } from "../machine_roles/places.ts";
 import { Memory, youForLead } from "../memory/index.ts";
-import { connectedSplit, type LeadMcpSet, mcpServers, newSince } from "../mcp_servers/index.ts";
+import { calledIn, connectedSplit, type LeadMcpSet, mcpServers, newSince, sameSet } from "../mcp_servers/index.ts";
 import { leadPeople, writer as writerName } from "../people/store.ts";
 import { leadModels, leadProfileOf, picks } from "../projects/picks.ts";
 import { cachedServed, refreshServed } from "../projects/served.ts";
@@ -611,7 +611,7 @@ export class Leads {
       this.records.leadMcpPut(r, lead.threadId, now);
       return undefined;
     }
-    return JSON.stringify(before) !== JSON.stringify(now) && this.idle(r) ? { before, now } : undefined;
+    return !sameSet(before, now) && this.idle(r) ? { before, now } : undefined;
   }
 
   private leadSet(r: ProjectRef): LeadMcpSet {
@@ -895,7 +895,7 @@ export class Leads {
         const { working, broken } = connectedSplit(names, mcpServers(this.hub).failedFor(r));
         if (working.length > 0) {
           try {
-            const label = working.length === 1 ? `Connected ${working[0]}` : `Connected ${working.join(", ")}`;
+            const label = `Connected ${working.map((name) => calledIn(changed.now, name)).join(", ")}`;
             chat(this.hub).activity(r, { kind: "connection", label });
           } catch (error) {
             console.warn("the lead's new MCP servers were not recorded:", error);
@@ -906,10 +906,10 @@ export class Leads {
             chat(this.hub).activity(r, {
               kind: "connection",
               tone: "warning",
-              label: `${b.name} isn't working`,
+              label: `${calledIn(changed.now, b.name)} isn't working`,
               detail: b.why ? `Its last Test failed (${b.why}). Fix it in Connections and pass Test again.` : "Its last Test failed. Fix it in Connections and pass Test again.",
             });
-            this.wakes.trigger(r, { kind: "line", line: "event", text: brokenConnectionWake(b.name, b.why || "its last Test failed") });
+            this.wakes.trigger(r, { kind: "line", line: "event", text: brokenConnectionWake(calledIn(changed.now, b.name), b.why || "its last Test failed") });
           } catch (error) {
             console.warn("the lead's broken MCP server was not reported:", error);
           }
