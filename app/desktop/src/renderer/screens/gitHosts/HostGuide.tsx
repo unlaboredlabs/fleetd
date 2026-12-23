@@ -5,18 +5,18 @@
 import { Check, ExternalLink } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import type { HostApp, HostAppGuideInput, HostAppHost } from "../../../shared/contracts";
-import { installationIn, installPage, installReturn } from "../../../shared/hostInstall";
+import { installationIn, installPage, installReturn, wayBack } from "../../../shared/hostInstall";
 import { CallError } from "../../src/data/queries";
 import { useDataLayer, useHub, useToolQuery } from "../../src/data/react";
 import { Button, Field, Input, Text, Textarea } from "../../ui";
-import { useSignIns } from "../connections/SignInAddress";
+import { Failed, useSignIns } from "../connections/SignInAddress";
 import { appName } from "../github/AdminGithub";
 import { useHubState } from "../onboarding/hooks";
 import { Problem } from "../settings/claudeParts";
 import { errorText, useHubCall, useRefetch } from "../settings/hub";
 import { GroupNote, Notice } from "../settings/parts";
 import { Part, Values } from "../setup/Guide";
-import { hostName, idFields, inFormWords, pasteValues, withNext, type IdField } from "./model";
+import { hostName, idFields, inFormWords, needsReturn, pasteValues, withNext, type IdField } from "./model";
 import { TestLine } from "./TestLine";
 import { HOST_READS } from "./useHostApps";
 import g from "../github/github.module.css";
@@ -57,7 +57,9 @@ export function HostGuide({ host, app }: { host: HostAppHost; app: HostApp | und
   const guide = useToolQuery("host_app_guide", input, { enabled: signIns.state !== undefined, keepPrevious: true });
   if (guide.data === undefined) return guide.error === null ? <GroupNote>Loading…</GroupNote> : <Problem text={errorText(guide.error)} />;
   const { page, values, keyCommands } = guide.data;
-  const saved = app !== undefined && !again;
+  // Saved without a way back where the install link needs one: its ids and key again, with it.
+  const stuck = app?.state === "setup" && app.redirect === undefined && needsReturn(host);
+  const saved = app !== undefined && !again && !stuck;
   return (
     <div className={u.guide} data-host-guide={host}>
       {saved ? (
@@ -99,23 +101,24 @@ export function HostGuide({ host, app }: { host: HostAppHost; app: HostApp | und
               </Button>
             </div>
             <Values values={pasteValues(values)} />
-            {redirect === undefined ? <NoWayBack name={name} signIns={signIns} /> : null}
+            {redirect === undefined ? <NoWayBack name={name} signIns={signIns} address={address} /> : null}
           </Part>
           <Part n={3} title={STEP_SAVE}>
             <KeyForm
               key={guide.data.needs.join()}
               host={host}
               fields={idFields(guide.data)}
-              redirect={guide.data.needs.includes("redirect") ? redirect : undefined}
+              redirect={redirect}
+              blocked={redirect === undefined && needsReturn(host)}
               app={app}
               onSaved={() => setAgain(false)}
-              onCancel={app === undefined ? undefined : () => setAgain(false)}
+              onCancel={again && !stuck ? () => setAgain(false) : undefined}
             />
           </Part>
         </>
       )}
       <Part n={4} title={`Install it on ${name}`}>
-        <Install host={host} app={saved ? app : undefined} address={address} returns={redirect !== undefined} />
+        <Install host={host} app={saved ? app : undefined} back={redirect} />
       </Part>
       <Part n={5} title="Test">
         <Test host={host} app={saved ? app : undefined} />
@@ -154,7 +157,25 @@ function Saved({ app, onAgain }: { app: HostApp; onAgain: () => void }) {
 }
 
 /** The host returns only to an https address: without one, the way to get it, before the app is registered without it. */
-function NoWayBack({ name, signIns }: { name: string; signIns: ReturnType<typeof useSignIns> }) {
+function NoWayBack({ name, signIns, address }: { name: string; signIns: ReturnType<typeof useSignIns>; address: string }) {
+  if (signIns.state === undefined) return null;
+  if (wayBack(signIns.state, address) === "https") {
+    return (
+      <>
+        <Notice
+          tone="warning"
+          action={
+            <Button size="sm" disabled={signIns.busy !== null} onClick={() => void signIns.addHttps()}>
+              {signIns.busy === "https" ? "Giving it one…" : "Give the workspace an https address"}
+            </Button>
+          }
+        >
+          {`${name} can't send you back here with the installation's id: it needs an https address, and ${address} isn't one. Give the workspace one before you make the app.`}
+        </Notice>
+        <Failed text={signIns.problem} />
+      </>
+    );
+  }
   return (
     <>
       <Notice
@@ -173,7 +194,7 @@ function NoWayBack({ name, signIns }: { name: string; signIns: ReturnType<typeof
 }
 
 /** The app's ids, typed back from the host, and its private key: pasted as it is, shown as dots, sealed by main. */
-function KeyForm(props: { host: HostAppHost; fields: readonly IdField[]; redirect: string | undefined; app: HostApp | undefined; onSaved: () => void; onCancel: (() => void) | undefined }) {
+function KeyForm(props: { host: HostAppHost; fields: readonly IdField[]; redirect: string | undefined; blocked: boolean; app: HostApp | undefined; onSaved: () => void; onCancel: (() => void) | undefined }) {
   const { hub } = useDataLayer();
   const refetch = useRefetch();
   const [ids, setIds] = useState<Readonly<Partial<Record<IdField["id"], string>>>>(() =>
@@ -183,7 +204,7 @@ function KeyForm(props: { host: HostAppHost; fields: readonly IdField[]; redirec
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const typed = (id: IdField["id"]) => (ids[id] ?? "").trim();
-  const ready = key.trim() !== "" && props.fields.every((f) => typed(f.id) !== "");
+  const ready = !props.blocked && key.trim() !== "" && props.fields.every((f) => typed(f.id) !== "");
   const save = async () => {
     setBusy(true);
     setProblem(null);
@@ -237,13 +258,18 @@ function KeyForm(props: { host: HostAppHost; fields: readonly IdField[]; redirec
           </Button>
         )}
       </div>
+      {props.blocked ? (
+        <Text as="p" size="sm" tone="quiet">
+          {`You can save once ${hostName(props.host)} can send you back here: see step 2.`}
+        </Text>
+      ) : null}
       <Problem text={problem} />
     </>
   );
 }
 
 /** The host's install page, and the id it comes back with. While connected it moves fleetd to another installation. */
-function Install({ host, app, address, returns }: { host: HostAppHost; app: HostApp | undefined; address: string; returns: boolean }) {
+function Install({ host, app, back }: { host: HostAppHost; app: HostApp | undefined; back: string | undefined }) {
   const name = hostName(host);
   const hubCall = useHubCall();
   const refetch = useRefetch();
@@ -258,7 +284,7 @@ function Install({ host, app, address, returns }: { host: HostAppHost; app: Host
       </Text>
     );
   }
-  const url = app.installUrl;
+  const url = needsReturn(host) && app.redirect === undefined ? undefined : app.installUrl;
   const connect = () => {
     if (id === undefined) return;
     setBusy(true);
@@ -279,13 +305,13 @@ function Install({ host, app, address, returns }: { host: HostAppHost; app: Host
     <>
       {app.state === "connected" ? <Done>{`Installed on ${app.account ?? name}.`}</Done> : null}
       <Text as="p" size="sm" tone="quiet">
-        {returns
+        {back !== undefined
           ? `Pick the repos your bots work on. ${name} then sends you to a page with the installation's id: paste the id here, or that page's whole address.`
           : `Pick the repos your bots work on, then paste the installation's id from ${name} here.`}
       </Text>
       {url === undefined ? null : (
         <div className={u.links}>
-          <Button icon={<ExternalLink size={14} />} onClick={() => external(installPage(url, address))}>
+          <Button icon={<ExternalLink size={14} />} onClick={() => external(installPage(url, back))}>
             {`Install on ${name}`}
           </Button>
         </div>

@@ -201,12 +201,20 @@ const refusedOf = (text: string, d: Discovery | null, others: boolean): HostRepo
   return refused.find((r) => typed === r.repo.toLowerCase() || t === pathOf(r.repo).toLowerCase()) ?? (others ? undefined : refused.find((r) => r.repo.toLowerCase().includes(t)));
 };
 
+const refusal = (no: HostRepos["refused"][number]): string => `${repoText(no.repo)}: ${no.why}`;
+
+/** Why one of `repos` can't be added from its host (a mirror of a GitHub repo), asked before a bot is made for them. */
+export const refusedRepo = (repos: ReadonlyArray<RepoDraft>, d: Discovery | null): string | undefined => {
+  const no = d?.refused?.find((r) => repos.some((x) => x.kind === "clone" && x.repo.toLowerCase() === r.repo.toLowerCase()));
+  return no && refusal(no);
+};
+
 /** `refused`: why a repo that matches isn't offered, for the line under the list. */
 export const repoSearch = (text: string, discovery: Discovery | null, taken: readonly string[], max = 6) => {
   const all = repoSuggestions(text, discovery, undefined, taken, max);
   const no = refusedOf(text, discovery, all.length > 0);
-  const list = no === undefined ? all : all.filter((r) => r.kind !== "clone" || r.repo !== no.repo);
-  if (no !== undefined) return { list, empty: undefined, refused: `${repoText(no.repo)}: ${no.why}` };
+  const list = no === undefined ? all : all.filter((r) => r.kind !== "clone" || r.repo.toLowerCase() !== no.repo.toLowerCase());
+  if (no !== undefined) return { list, empty: undefined, refused: refusal(no) };
   const empty = list.length || discovery === null || discovery.problems.length ? undefined : text.trim() ? "No matching repos." : "No repos available.";
   return { list, empty, refused: undefined };
 };

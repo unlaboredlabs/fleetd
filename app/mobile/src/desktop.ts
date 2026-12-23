@@ -169,7 +169,7 @@ export * from "../../desktop/src/renderer/src/data/chat";
 export { deleteWords, isArchived, NAME_MAX, nameProblem, PROJECT_TOOLS } from "../../desktop/src/renderer/screens/projects/model";
 export { APP_HOSTS, cardOf, hostName } from "../../desktop/src/renderer/screens/gitHosts/model";
 export { addSource, baseName, otherHost, tilde } from "../../desktop/src/renderer/screens/projects/source";
-export { discovery, pickLabel, projectHome, repoSearch, repoSuggestions, target, type Discovery, type Found, type RepoPick } from "../../desktop/src/renderer/screens/projects/discovery";
+export { discovery, pickLabel, projectHome, refusedRepo, repoSearch, repoSuggestions, target, type Discovery, type Found, type RepoPick } from "../../desktop/src/renderer/screens/projects/discovery";
 export {
   botAtFolder,
   botHolding,

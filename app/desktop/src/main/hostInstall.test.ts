@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { RETURN_PAGE, returnPageFor, returnResponse } from "../../../../fleetd/src/shared/oauth_return.ts";
-import { installationIn, installPage, installReturn } from "../shared/hostInstall";
+import { installationIn, installPage, installReturn, wayBack } from "../shared/hostInstall";
 
 const page = { returnPage: true, returnPageUrl: RETURN_PAGE };
 
@@ -14,13 +14,24 @@ describe("the way back from a git host's install page", () => {
     expect(installReturn(page, "http://fleetd.example.com:4790")).toBeUndefined();
   });
 
-  it("goes through the return page to the workspace that started it", () => {
-    const url = new URL(installPage("https://host.example/apps/install?client_id=app_1", "devbox:4790"));
+  it("takes a socket's address as the browser's", () => {
+    expect(installReturn(page, "ws://devbox:4790/app")).toBe(returnPageFor("http://devbox:4790"));
+    expect(installReturn(page, "wss://fleetd.example.com/app")).toBe("https://fleetd.example.com/oauth/callback");
+  });
+
+  it("offers the return page's switch only where that page can forward", () => {
+    const off = { ...page, returnPage: false };
+    expect([wayBack(off, "devbox:4790"), wayBack(off, "http://fleetd.example.com:4790"), wayBack(page, "http://fleetd.example.com:4790")]).toEqual(["switch", "https", "https"]);
+  });
+
+  it("goes through the return page to the workspace the app is registered for, whichever address this app uses", () => {
+    const back = installReturn(page, "ws://devbox:4790/app") ?? "";
+    const url = new URL(installPage("https://host.example/apps/install?client_id=app_1", back));
     expect(url.searchParams.get("client_id")).toBe("app_1");
     const state = url.searchParams.get("state") ?? "";
     // GitCafe takes at most 256 of letters, digits, `.`, `_`, `~` and `-`.
     expect(state).toMatch(/^[A-Za-z0-9._~-]{16,256}$/u);
-    const sent = returnResponse(`${installReturn(page, "devbox:4790") ?? ""}?installation_id=inst_1&state=${state}`);
+    const sent = returnResponse(`${back}?installation_id=inst_1&state=${state}`);
     expect(sent.headers.get("location")).toBe(`http://devbox:4790/oauth/callback?installation_id=inst_1&state=${state}`);
   });
 

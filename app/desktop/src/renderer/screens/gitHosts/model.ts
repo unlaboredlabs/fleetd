@@ -6,6 +6,8 @@ import { isOpen } from "../prs/words";
 
 export const APP_HOSTS: readonly HostAppHost[] = ["gitcafe", "origin"];
 export const hostName = (host: HostAppHost): string => HOSTS[host].name;
+/** Origin's install link works only with the address it comes back to; GitCafe's page shows the id without one. */
+export const needsReturn = (host: HostAppHost): boolean => host === "origin";
 const isHost = (repo: string, host: HostAppHost): boolean => hostOf(repo).id === host;
 
 const count = (n: number, one: string): string => `${String(n)} ${one}${n === 1 ? "" : "s"}`;

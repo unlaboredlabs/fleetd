@@ -11,6 +11,8 @@ import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
 import { ConnectionsSheet } from "../connections/ConnectionsSheet";
+import { AddProjectScreen } from "../projects/AddProjectScreen";
+import { openAddProject, setAdding } from "../projects/store";
 import { GitHosts } from "./GitHosts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -45,6 +47,7 @@ beforeEach(() => {
   leftOut = undefined;
   (globalThis as { fleetd?: unknown }).fleetd = {
     platform: "linux",
+    system: { hostName: () => Promise.resolve("devbox") },
     openExternal: (url: string) => (opened.push(url), Promise.resolve({ ok: true })),
     secret: {
       hostAppKey: (_hub: string, request: { key: string }) => {
@@ -63,6 +66,7 @@ afterEach(() => {
 });
 
 const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
+let layer: ReturnType<typeof createDataLayer>;
 let listener: (frame: HubFrame) => void = () => undefined;
 const render = async (view = <GitHosts />, hubName = "devbox:4795") => {
   const reply = (tool: string): unknown => {
@@ -87,10 +91,11 @@ const render = async (view = <GitHosts />, hubName = "devbox:4795") => {
     focus: () => Promise.resolve(),
     chat: () => Promise.resolve(),
   };
+  layer = createDataLayer(hub);
   await act(async () => {
     root.render(
       <UiProvider>
-        <DataProvider layer={createDataLayer(hub)}>{view}</DataProvider>
+        <DataProvider layer={layer}>{view}</DataProvider>
       </UiProvider>,
     );
     await Promise.resolve();
@@ -230,4 +235,71 @@ it("shows everyone the state in the Connections sheet, with nothing to press", a
   expect(row("gitcafe")?.textContent).toContain("Needs attention");
   expect(row("origin")?.textContent).toContain("Connected");
   expect(row("gitcafe")?.querySelector("button")).toBeNull();
+});
+
+const originGuide = (redirect: unknown) => ({ host: "origin", page: "https://origin.example/apps", keyCommands: ["make-key"], values: [], needs: redirect === undefined ? ["appId", "key"] : ["appId", "redirect", "key"], scopes: [] });
+const askedFor = () => (calls.filter((c) => c.tool === "host_app_guide").at(-1)?.input as { redirect?: string } | undefined)?.redirect;
+
+it("holds Origin's setup until it can send the browser back, and offers what makes that work", async () => {
+  let https: string | undefined;
+  answers.sign_ins_get = () => ({ returnPage: true, returnPageUrl: "https://return.example/oauth/return", ...(https === undefined ? {} : { https }) });
+  answers.https_address_add = () => ((https = "https://devbox.tail1234.ts.net"), { returnPage: true, returnPageUrl: "https://return.example/oauth/return", https });
+  answers.host_app_guide = () => originGuide(askedFor());
+  await render(<GitHosts />, "http://fleetd.example.com:4790");
+  await click(button("Connect Origin"));
+  // The return page is on: it can't forward to a public name over plain http.
+  expect(text()).not.toContain("the sign-in return page is off");
+  await type("App ID", "app_2");
+  await type("Private key", PEM);
+  expect(button("Save").disabled).toBe(true);
+  await click(button("Give the workspace an https address"));
+  expect(askedFor()).toBe("https://devbox.tail1234.ts.net/oauth/callback");
+  await type("App ID", "app_2");
+  await type("Private key", PEM);
+  await click(button("Save"));
+  expect(sealed.at(-1)).toMatchObject({ host: "origin", redirect: "https://devbox.tail1234.ts.net/oauth/callback" });
+});
+
+it("comes back to the address the app was registered with, though this app reaches the workspace by another now", async () => {
+  await render();
+  await click(button("Connect GitCafe"));
+  await type("App ID", "app_1");
+  await type("Slug", "fleetd");
+  await type("Private key", PEM);
+  await click(button("Save"));
+  const { redirect } = sealed.at(-1) as { redirect?: string };
+  expect(redirect).toMatch(/^https:\/\/return\.example\/oauth\/return\/./u);
+  apps = [{ ...setup, ...(redirect === undefined ? {} : { redirect }) }];
+  await render(<GitHosts key="again" />, "100.64.0.5:4790");
+  await click(button("GitCafe", card("gitcafe") ?? document));
+  await click(button("Install on GitCafe"));
+  const state = new URL(opened.at(-1) ?? "").searchParams.get("state") ?? "";
+  expect(atob(state.split(".")[1] ?? "")).toBe("http://devbox:4795");
+});
+
+it("reads the connections again when New bot opens, and makes no bot for a mirror", async () => {
+  answers.project_discover = () => ({ machines: [{ machineId: "devbox", online: true, repos: [], projectsRoot: "/w" }], best: "devbox", github: { owners: [], repos: [] } });
+  const listed = () => text().includes("acme/shop");
+  openAddProject();
+  setAdding("");
+  await render(<AddProjectScreen key="1" />);
+  expect(listed()).toBe(false);
+  // Another admin connects GitCafe, then disconnects it: neither sends an event.
+  const show = (key: string) => act(async () => (root.render(<UiProvider><DataProvider layer={layer}>{key === "" ? null : <AddProjectScreen key={key} />}</DataProvider></UiProvider>), Promise.resolve()));
+  const reopen = async (key: string) => {
+    await show("");
+    await show(key);
+    for (let i = 0; i < 6; i += 1) await settle();
+  };
+  apps = [app()];
+  await reopen("2");
+  expect(listed()).toBe(true);
+  await act(async () => (setAdding("https://git.cafe/Acme/site"), Promise.resolve()));
+  await click(button("Create"));
+  expect(document.querySelector("[role='alert']")?.textContent).toContain("acme/site on GitCafe: This repo lives on GitHub.");
+  expect(calls.some((c) => c.tool === "project_add")).toBe(false);
+  await act(async () => (setAdding(""), Promise.resolve()));
+  apps = [];
+  await reopen("3");
+  expect(listed()).toBe(false);
 });

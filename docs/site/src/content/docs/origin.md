@@ -27,7 +27,8 @@ You can stop at any step. What you saved stays, and the guide opens again at the
 press **Open** next to **Setup guide**.
 
 Origin can send you back only to an https address. A workspace without one uses the
-[sign-in return page](/docs/connections#return-page). If that is off, the guide says so and turns it on.
+[sign-in return page](/docs/connections#return-page). If that is off, the guide says so and turns it on. That page can't
+reach a workspace on a public name over plain http: the guide then offers to give the workspace an https address.
 
 ### If a step fails {#problems}
 

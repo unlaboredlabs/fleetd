@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { HostApp, ProjectDiscoverOutput } from "../../../shared/contracts";
-import { discovery, repoSearch } from "../projects/discovery";
+import { discovery, refusedRepo, repoSearch } from "../projects/discovery";
 import { optionsFor, searchSettings } from "../settings/search";
 import { adviceOf, affectedBots, cardOf, idFields, inFormWords, pasteValues, stopsLine, waitingPrs, withNext, wordOfCard } from "./model";
 
@@ -98,6 +98,12 @@ describe("New bot's list", () => {
       expect(repoSearch(text, d, []), text).toEqual({ list: [], empty: undefined, refused: "acme/mirror on GitCafe: This repo lives on GitHub. Add it from there." });
     }
     expect(repoSearch("shop", d, []).refused).toBeUndefined();
+    expect(repoSearch("https://git.cafe/Acme/mirror", d, []).list).toEqual([]);
+  });
+  it("refuses that mirror before a bot is made for it, and not GitHub's repo of the same name", () => {
+    const clone = (repo: string) => [{ kind: "clone" as const, repo }];
+    expect(refusedRepo(clone("git.cafe/Acme/mirror"), d)).toBe("acme/mirror on GitCafe: This repo lives on GitHub. Add it from there.");
+    expect([refusedRepo(clone("acme/mirror"), d), refusedRepo(clone("git.cafe/acme/shop"), d), refusedRepo(clone("git.cafe/acme/mirror"), null)]).toEqual([undefined, undefined, undefined]);
   });
   it("says why a host's repos couldn't be listed", () => {
     expect(discovery(out, (m) => m, undefined, undefined, [{ repos: [], refused: [], problem: "Origin didn't answer (HTTP 503)" }]).problems).toEqual([{ message: "Origin didn't answer (HTTP 503)." }]);

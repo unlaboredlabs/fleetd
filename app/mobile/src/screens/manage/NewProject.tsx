@@ -8,7 +8,7 @@
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
-import { botAtFolder, botHolding, botName, createBusy, createStep, typedRepo, type ProjectRef, type ProjectSummary, initialCreate, NAME_MAX, newBotHost, pickLabel, repoText, newBotMerges, NEW_BOT_MERGES_SWITCH, newBotMergesWhat, nameProblem, needsUpdate, otherHost, projectHome, repoKey, repoSearch, target, tilde, type CopyChoice, type CreateMsg, type CreateState, type RepoDraft, type RepoJob, type RepoPick } from "../../desktop";
+import { botAtFolder, botHolding, botName, createBusy, createStep, typedRepo, type ProjectRef, type ProjectSummary, initialCreate, NAME_MAX, newBotHost, pickLabel, repoText, newBotMerges, NEW_BOT_MERGES_SWITCH, newBotMergesWhat, nameProblem, needsUpdate, otherHost, projectHome, refusedRepo, repoKey, repoSearch, target, tilde, type CopyChoice, type CreateMsg, type CreateState, type RepoDraft, type RepoJob, type RepoPick } from "../../desktop";
 import { shallowEqual, useHubMeta, useHubSelect, useSession, type RootParams } from "../../hubContext";
 import { keyOf } from "../../store";
 import { space, type, useTheme } from "../../theme";
@@ -96,8 +96,9 @@ export function NewProject({ navigation }: Props) {
     const typed = adding === null ? null : typedRepo(adding);
     const typedBot = typed !== null && "repo" in typed && typed.repo.kind === "folder" ? botAtFolder(projects ?? {}, to?.machineId, typed.repo.path) : undefined;
     const all = typed !== null && "repo" in typed && !repos.some((x) => repoKey(x) === repoKey(typed.repo)) ? [...repos, typed.repo] : repos;
-    const why = createRefusal({ live, typed, typedBot, block, named: botName(name, all) });
-    if (live && typed !== null && "repo" in typed && typedBot === undefined) {
+    const mirrored = refusedRepo(all, d);
+    const why = createRefusal({ live, typed, typedBot, mirrored, block, named: botName(name, all) });
+    if (live && typed !== null && "repo" in typed && typedBot === undefined && mirrored === undefined) {
       setRepos(all);
       setAdding(null);
     }
@@ -222,7 +223,10 @@ export function NewProject({ navigation }: Props) {
               title={r.kind === "clone" ? repoText(r.repo) : tilde(r.path)}
               chevron={false}
               accessory={
-                <Pressable accessibilityRole="button" accessibilityLabel={`Remove ${r.kind === "clone" ? repoText(r.repo) : tilde(r.path)}`} hitSlop={12} onPress={() => setRepos((now) => now.filter((x) => repoKey(x) !== repoKey(r)))}>
+                <Pressable accessibilityRole="button" accessibilityLabel={`Remove ${r.kind === "clone" ? repoText(r.repo) : tilde(r.path)}`} hitSlop={12} onPress={() => {
+                    setRefused(undefined);
+                    setRepos((now) => now.filter((x) => repoKey(x) !== repoKey(r)));
+                  }}>
                   <Icon name="close" size={16} color={t.secondary} />
                 </Pressable>
               }
@@ -279,7 +283,7 @@ export function NewProject({ navigation }: Props) {
           }}
         />
       )}
-      {other === null && mirror !== undefined ? <Problem text={mirror} /> : null}
+      {other === null && mirror !== undefined && mirror !== refused ? <Problem text={mirror} /> : null}
       <Problem text={refused ?? (live ? block : NOT_CONNECTED)} />
       {found.value?.ok === false && adding !== null ? <Problem text={`Nothing found to suggest: ${errorWords(found.value.error)}`} /> : null}
       {d !== null && d.problems.length > 0 && adding !== null && list.length === 0 ? <Note>{d.problems.map((p) => errorWords(p)).join(" ")}</Note> : null}

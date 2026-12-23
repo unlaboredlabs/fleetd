@@ -11,7 +11,7 @@ import { Dialog as D } from "radix-ui";
 import { CloudDownload, Folder, Plus, X } from "lucide-react";
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { Button, Select, StateGlyph, Switch, Text, Truncate, cx, underModal, type GlyphState } from "../../ui";
-import { discovery as discoveryOf, orList, projectHome, pickLabel, repoSearch, target, type Discovery, type Worker } from "./discovery";
+import { discovery as discoveryOf, orList, projectHome, pickLabel, refusedRepo, repoSearch, target, type Discovery, type Worker } from "./discovery";
 import { botAtFolder, botHolding, botName, busy, needsUpdate, ownRepo, repoKey, typedRepo, type Bot, type RepoDraft, type RepoJob } from "./create";
 import { CallError, callKey } from "../../src/data/queries";
 import { HubScope, useCloudTeam, useData, useDataLayer, useHub, useHubs, useToolQuery } from "../../src/data/react";
@@ -223,6 +223,8 @@ function Form({ ui, d, field }: { ui: AddUi; d: Discovery | null; field: RefObje
       setLooking(true);
       return;
     }
+    const mirror = refusedRepo(typed === null ? ui.repos : [...ui.repos, typed.repo], d);
+    if (mirror !== undefined) return refuseCreate(mirror);
     create(to?.machineId, block ?? undefined, typed?.repo, cloud);
   };
   const [looking, setLooking] = useState(false);
