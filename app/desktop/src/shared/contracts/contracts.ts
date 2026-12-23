@@ -3643,7 +3643,7 @@ export type CloneProgressData = {
   /** Of this phase. */
   percent?: number;
   phase: ClonePhase;
-  repo?: GitHubRepo;
+  repo?: GitRepo;
 };
 
 /** Where a clone would go on a machine, and what is there now. */
@@ -8304,7 +8304,7 @@ export type ProjectAddFailedData = {
   fix?: string;
   message: string;
   path: string;
-  repo?: GitHubRepo;
+  repo?: GitRepo;
 };
 
 export type ProjectAddInput = {

@@ -176,6 +176,14 @@ export function githubRepo(text: string): string | undefined {
   return path && isGitHubRepo(path) ? path : undefined;
 }
 
+/** A repo to add as a person types or pastes it: GitHub's forms, or a GitCafe or Origin address. */
+export function repoToAdd(text: string): string | undefined {
+  const github = githubRepo(text);
+  if (github !== undefined) return github;
+  const repo = parseRepo(withoutHttpUsername(text.trim()));
+  return repo !== undefined && hostOf(repo).id !== "github" ? repo : undefined;
+}
+
 /** A page may link to a tab or a comment in the apps. The train requires the exact URL. */
 export const prLink = (url: string) => parsePrUrl(url.replace(/(\/pull\/[1-9]\d*)[/?#].*$/, "$1"));
 

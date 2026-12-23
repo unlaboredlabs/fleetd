@@ -1,5 +1,5 @@
 // The apps use the same pure repo and link helpers as the hub and node.
-import { githubRepo, hostOf, HOSTS, nameOf, prLink, parseRepo, pathOf, repoOfKey, type HostFacts } from "../../../../fleetd/src/shared/git_host.ts";
+import { hostOf, HOSTS, nameOf, prLink, repoToAdd, pathOf, repoOfKey, type HostFacts } from "../../../../fleetd/src/shared/git_host.ts";
 export { hostOf, HOSTS, nameOf, pathOf, prLink, webHostOf, prUrl, repoKeyOf, repoOfKey, runUrl, shortRemote, type HostFacts } from "../../../../fleetd/src/shared/git_host.ts";
 
 /** Display only. Keep the whole repo in routes, tool inputs and keys. */
@@ -23,10 +23,7 @@ export const hostNames = (hosts: readonly HostFacts[]) =>
 
 /** Keep GitHub's existing paste forms, including links into a repo. */
 export function pastedRepo(text: string): string | undefined {
-  const github = githubRepo(text);
-  if (github) return github;
-  const repo = parseRepo(text) ?? prLink(text)?.repo;
-  return repo && hostOf(repo).id !== "github" ? repo : undefined;
+  return repoToAdd(text) ?? prLink(text)?.repo;
 }
 
 /** Dropped files and remotes have to name a host. A folder path alone isn't a link. */

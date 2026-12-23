@@ -484,7 +484,7 @@
           "$ref": "#/$defs/ClonePhase"
         },
         "repo": {
-          "$ref": "defs.json#/$defs/GitHubRepo"
+          "$ref": "defs.json#/$defs/GitRepo"
         }
       },
       "required": [
@@ -961,7 +961,7 @@
           "type": "string"
         },
         "repo": {
-          "$ref": "defs.json#/$defs/GitHubRepo"
+          "$ref": "defs.json#/$defs/GitRepo"
         }
       },
       "required": [

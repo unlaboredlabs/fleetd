@@ -1,7 +1,7 @@
 // Pure: GitHub's answers about a repository into a `ProjectInspect`, the line on what the lead will need, the best
 // worker for a clone, and a failed clone's message into a problem with its fix,
 // with the contracts' `github_repo`, `short_remote` and `RepoKey::of` (fleetd-contracts projects.rs, work.rs).
-import { cloneUrl } from "../../shared/git_host.ts";
+import { cloneUrl, hostOf } from "../../shared/git_host.ts";
 import { RUNNER_ID } from "../../shared/sandbox.ts";
 import type {
   CiInfo,
@@ -298,7 +298,7 @@ export function proposalFailure(code: string, message: string, repo: GitHubRepo 
   if (code === "machine_offline" || /link dropped/iu.test(message)) return "The computer went offline.";
   if (code === "dest_exists" || /\balready (?:exists|holds|has|is)\b/u.test(message)) return "Its folder is already taken.";
   if (repo === null) return "Its folder couldn't be made.";
-  return code === "gh_no_access" || code === "not_found" ? `GitHub didn't let fleetd open ${repo}.` : `${repo} couldn't be cloned.`;
+  return code === "gh_no_access" || code === "not_found" ? `${hostOf(repo).name} didn't let fleetd open ${repo}.` : `${repo} couldn't be cloned.`;
 }
 
 /** A clone's failure, from git's own last line. */
@@ -314,7 +314,9 @@ export function cloneProblem(message: string, repo: GitHubRepo, machine: Machine
     m.includes("permission denied")
   ) {
     code = "gh_no_access";
-    fix = `On ${machine}, run \`gh auth login\` with an account that can read ${repo}, then add it again`;
+    fix = hostOf(repo).id !== "github"
+      ? `Check in Settings › Connections that fleetd's app on ${hostOf(repo).name} reaches ${repo}, then add it again`
+      : `On ${machine}, run \`gh auth login\` with an account that can read ${repo}, then add it again`;
   } else if (m.includes("already exists")) {
     code = "dest_exists";
     fix = `Add the existing checkout at ${dest} on ${machine} instead, or clone into another folder`;
