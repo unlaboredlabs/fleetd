@@ -84,7 +84,7 @@ export function bindScope(hub: Hub, m: MachineId, projectId: ProjectId, facts: R
         `INSERT INTO work_projects (machine_id, project_id, repo_key, base, updated_ms) VALUES (?1, ?2, ?3, ?4, ?5)
          ON CONFLICT (machine_id, project_id) DO UPDATE SET repo_key = ?3, base = ?4, updated_ms = ?5`,
       ).run(m, projectId, repoKey, base, hub.clock.now());
-      repos.ensureOwn(c, project, undefined, facts.remote);
+      repos.ensureOwn(c, project, undefined, repos.addressIn(facts));
     });
   } catch (error) {
     console.warn("the project's repo and base were not recorded:", error);
@@ -143,7 +143,7 @@ async function registerAt(
   }
   bindScope(hub, m, projectId, facts);
   // A git checkout is the project's own repo, with a remote or without; a plain folder holds none.
-  if (facts.isGit) ensureOwn(hub, project, path, "the bot's own repo", facts.remote);
+  if (facts.isGit) ensureOwn(hub, project, path, "the bot's own repo", repos.addressIn(facts));
   if (created) startApprovals(hub.db.conn, project);
   // Its own lead profile, set before its lead starts so its first turn already runs on it (Get started's pick).
   if (created && start.leadProfile !== undefined) ownProfile(hub, project, start.leadProfile);

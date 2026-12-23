@@ -405,11 +405,11 @@ export async function attachCheckout(
     checkout = { machineId: m, projectId: id };
   }
   bindScope(hub, m, checkout.projectId, facts);
-  ensureOwn(hub, checkout, path, "the checkout's own repo", facts.remote);
+  ensureOwn(hub, checkout, path, "the checkout's own repo", repos.addressIn(facts));
   const repo = hub.db.transaction((c) => {
     // Named as asked, else from its remote or folder, made unique in the project.
     const named = name ?? repos.freeName(c, r, repos.nameFor(scopeOf(c, checkout)?.repoKey ?? path));
-    return repos.attach(c, r, named, checkout, facts.remote);
+    return repos.attach(c, r, named, checkout, repos.addressIn(facts));
   });
   repo.path ??= path;
   if (m !== r.machineId) {

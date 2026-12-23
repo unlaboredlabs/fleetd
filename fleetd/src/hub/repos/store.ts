@@ -1,7 +1,7 @@
 // Repo rows: `repos`, one per repo of a project, with the node checkout holding its files (`checkout_*`) and the repo
 // and base its work lands on.
 import type { Database } from "bun:sqlite";
-import { cloneUrl, githubRepoOfKey } from "../../shared/git_host.ts";
+import { cloneUrl, githubRepoOfKey, sameRemote } from "../../shared/git_host.ts";
 import type { ProjectRef, ProjectRepo, RepoId, RepoName } from "../../shared/contracts.ts";
 import { scopeOf } from "../work/store.ts";
 import { nameFor } from "./names.ts";
@@ -121,6 +121,20 @@ export function cloneUrlOf(repo: { remoteUrl?: string; repoKey?: string }): stri
   if (github) return `${cloneUrl(github)}.git`;
   return undefined;
 }
+
+/**
+ * The address to keep for a repo whose origin is configured as `origin`, which git on its machine rewrites to `used`
+ * (`insteadOf`; undefined when it didn't answer). A full address works from any machine, so it is kept as configured,
+ * or as rewritten when that is surely the same repo (ssh for https). A shorthand (`lab:acme/shop`) means something only
+ * on its own machine: kept as what git made of it, or not at all.
+ */
+export function cloneAddress(origin: string, used: string | undefined): string | undefined {
+  const full = /^(?:(?:https?|ssh|git|file|ftps?):\/\/|\/|[^/:]*[@.][^/:]*:)/i.test(origin);
+  return full && !(used && sameRemote(used, origin)) ? origin : used;
+}
+
+/** `cloneAddress` of a checkout its node looked at; one from before `origin` says only what git made of it. */
+export const addressIn = (facts: { origin?: string; remote?: string }) => (facts.origin ? cloneAddress(facts.origin, facts.remote) : facts.remote);
 
 /** Records the cloneable remote URL of the repo whose checkout is `checkout`; undefined: it has none. */
 export function setRemoteUrl(db: Database, checkout: ProjectRef, remoteUrl: string | undefined): void {

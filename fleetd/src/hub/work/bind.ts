@@ -4,7 +4,7 @@
 // connects (`run`); the landing scanner refreshes it every scan; callers that find a project unbound read it here. A
 // project whose origin goes away is unbound.
 import type { MachineId, ProjectRef } from "../../shared/contracts.ts";
-import { sameRemote, shortRemote } from "../../shared/git_host.ts";
+import { sameRemote } from "../../shared/git_host.ts";
 import type { Hub } from "../api/hub.ts";
 import { executors } from "../executor/index.ts";
 import { type CmdResult, link } from "../link/index.ts";
@@ -28,6 +28,9 @@ const GIT_TIMEOUT_SEC = 300;
 const BIND_TIMEOUT_MS = 20_000;
 /** How long a pass waits for a node that just connected to be reachable. */
 const LINK_WAIT_MS = 30_000;
+
+/** What git on a project's machine last made of exactly this origin, for when the machine drops off before it answers. */
+const rewritten = new WeakMap<Hub, Map<string, string>>();
 
 /** git over the node link (`cmd_check`). */
 export function nodeGit(hub: Hub): NodeGit {
@@ -67,10 +70,11 @@ export async function bindWith(hub: Hub, node: NodeGit, project: ProjectRef, roo
   const w = work(hub);
   const bound = w.scopeOf(project);
   const machine = project.machineId;
-  const remote = await node.git(machine, root, ["config", "--get", "remote.origin.url"]);
+  const remote = await node.git(machine, root, ["config", "--get-all", "remote.origin.url"]);
   if (!remote) return bound;
-  // `config --get` exits 1 when the key is unset: a checkout with no origin.
-  const repoKey = gitOk(remote) ? repoKeyOf(remote.out.trim()) : undefined;
+  // Exits 1 when the key is unset: a checkout with no origin. With several URLs the key is the last one's.
+  const urls = gitOk(remote) ? remote.out.trim().split("\n") : [];
+  const repoKey = repoKeyOf(urls.at(-1) ?? "");
   if (repoKey === undefined) {
     // Its origin went away: its work no longer lands anywhere fleetd can see.
     if (bound) w.unbindProject(project);
@@ -78,15 +82,18 @@ export async function bindWith(hub: Hub, node: NodeGit, project: ProjectRef, roo
     if (gitOk(remote) || remote.code === 1) repos.setRemoteUrl(hub.db.conn, project, undefined);
     return undefined;
   }
-  // On GitHub the repo's key gives the address to clone it from (`cloneUrlOf`); elsewhere it is kept here.
-  const origin = remote.out.trim();
-  const kept = repos.remotesOf(hub.db.conn, project).find((r) => r.isOwn)?.remoteUrl;
-  const github = repos.cloneUrlOf({ repoKey });
-  if (kept ? !sameRemote(kept, origin) : !github) {
+  // The address another machine clones it from follows its origin, the first URL, which is the one git fetches.
+  const origin = urls[0]!;
+  const own = repos.remotesOf(hub.db.conn, project).find((r) => r.isOwn);
+  const kept = own && repos.cloneUrlOf(own);
+  if (!kept || !sameRemote(kept, origin)) {
     const reply = await node.git(machine, root, ["remote", "get-url", "origin"]);
-    const used = reply && gitOk(reply) ? reply.out.trim() : undefined;
-    const url = cloneAddress(origin, used, kept, bound?.repoKey === repoKey);
-    if (url !== kept) repos.setRemoteUrl(hub.db.conn, project, github ?? url);
+    const answers = rewritten.get(hub) ?? new Map<string, string>();
+    rewritten.set(hub, answers);
+    const asked = `${machine}\0${project.projectId}\0${origin}`;
+    if (reply && gitOk(reply)) answers.set(asked, reply.out.trim());
+    const url = repos.cloneAddress(origin, answers.get(asked));
+    if (url !== kept) repos.setRemoteUrl(hub.db.conn, project, url);
   }
   const base = await readBase(node, machine, root, repoKey, bound);
   if (base === undefined) {
@@ -100,16 +107,6 @@ export async function bindWith(hub: Hub, node: NodeGit, project: ProjectRef, roo
   const scope = { repoKey, base };
   if (!bound || bound.repoKey !== repoKey || bound.base !== base) w.bindProject(project, scope);
   return scope;
-}
-
-/**
- * The address any other machine can clone `origin` from. That is `origin` as configured: what this machine's
- * `insteadOf` makes of it (`used`; undefined when git didn't answer) may be a mirror only it has. Two exceptions: another
- * form of the same place (ssh for https), and a shorthand (`lab:acme/shop`), which only this machine can read.
- */
-function cloneAddress(origin: string, used: string | undefined, kept: string | undefined, sameRepo: boolean): string | undefined {
-  if (/^[^.@/:]+:(?!\/\/)/.test(origin)) return used ?? (sameRepo ? kept : undefined);
-  return [used, kept].find((url) => url && shortRemote(url) === shortRemote(origin)) ?? origin;
 }
 
 /** Binds the projects not bound yet (on `machine`, when given), one at a time, each for at most BIND_TIMEOUT_MS. How many it bound. */

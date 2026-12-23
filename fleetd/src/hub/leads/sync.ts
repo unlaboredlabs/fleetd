@@ -381,10 +381,10 @@ export async function prepareBotOnMachine(
     if (checkedOut !== undefined) return { remotes, checkedOut };
     // A node from before those facts: the hub asks git there.
     const [configured, head] = await Promise.all(
-      [["config", "--get", "remote.origin.url"], ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]].map((args) => nodeGit(hub).git(targetMachine, folder, args)),
+      [["config", "--get-all", "remote.origin.url"], ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]].map((args) => nodeGit(hub).git(targetMachine, folder, args)),
     );
     if (!configured || !head || configured.code === null || head.code === null) throw new Error(`fleetd there couldn't check ${folder}`);
-    return { remotes: gitOk(configured) ? [configured.out.trim(), ...remotes] : remotes, checkedOut: gitOk(head) };
+    return { remotes: gitOk(configured) ? [configured.out.split("\n")[0]!.trim(), ...remotes] : remotes, checkedOut: gitOk(head) };
   };
   /** The folder there with `repo`'s code: `have`, when it still has it, else a fresh clone beside it. */
   const codeOf = async (repo: repos.RepoRemote, have: string | undefined, folder: string): Promise<string> => {

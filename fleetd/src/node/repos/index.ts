@@ -123,7 +123,7 @@ export async function inspect(path: string): Promise<RepoFacts> {
       remote = parseGitRemote(readFileSync(join(git, "config"), "utf8"));
     } catch {}
   }
-  const origin = (await runGit(path, ["config", "--get", "remote.origin.url"]).catch(() => "")).trim();
+  const origin = (await runGit(path, ["config", "--get-all", "remote.origin.url"]).catch(() => "")).split("\n")[0]!.trim();
   let workflowFiles: string[] = [];
   try {
     workflowFiles = readdirSync(join(path, ".github/workflows"))
