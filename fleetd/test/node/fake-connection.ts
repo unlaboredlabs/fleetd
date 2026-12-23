@@ -3,7 +3,10 @@
 // gateway's the tool it was asked to run), so a test reads what really went out.
 import { appendFileSync } from "node:fs";
 
-const tools = ["send_message", "delete_page", "list_channels", "message_history", "create_ticket", "call_tool"].map((name) => ({ name, description: name.replaceAll("_", " "), inputSchema: { type: "object" } }));
+// CONNECTION_TOOLS: other tools to offer in their place, as a JSON list of MCP tools.
+const tools = process.env.CONNECTION_TOOLS
+  ? JSON.parse(process.env.CONNECTION_TOOLS)
+  : ["send_message", "delete_page", "list_channels", "message_history", "create_ticket", "call_tool"].map((name) => ({ name, description: name.replaceAll("_", " "), inputSchema: { type: "object" } }));
 let buffer = "";
 type Message = { id?: number; method: string; params?: { protocolVersion?: string; name?: string; arguments?: { name?: string } } };
 const answer = (m: Message): Record<string, unknown> => {
