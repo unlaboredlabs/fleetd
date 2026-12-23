@@ -23,6 +23,7 @@ import { forLead, isRefusal } from "../claude_accounts/index.ts";
 import { executors } from "../executor/index.ts";
 import { launch, type LaunchInput, type LaunchOptions } from "../executor/sessions.ts";
 import { stop } from "../executor/stop.ts";
+import { appHosts } from "../host_apps/clients.ts";
 import { launchRules } from "../integrations/policy.ts";
 import { mcpServers } from "../mcp_servers/index.ts";
 import { ended, nodeAccounts } from "../memory/refresh.ts";
@@ -79,7 +80,7 @@ export type WatcherPorts = {
 };
 
 function hubPorts(hub: Hub): WatcherPorts {
-  const hosts = hostReaders(systemGh, fresh(hub), () => hub.clock.now(), Bun.sleep);
+  const { github } = hostReaders(systemGh, fresh(hub), () => hub.clock.now(), Bun.sleep);
   return {
     launch: async (m, input, options) => (await launch(hub, m, input, options)).threadId,
     stop: (thread) => stop(hub, thread),
@@ -90,7 +91,7 @@ function hubPorts(hub: Hub): WatcherPorts {
       if (costs.length === 0) return isConnectionModel(store(hub).threadGet(thread)?.thread.model) ? "none" : undefined;
       return costs.reduce((a, b) => a + b, 0);
     },
-    host: (repo) => hostApi(hosts, repo),
+    host: (repo) => hostApi({ github, ...appHosts(hub) }, repo),
   };
 }
 

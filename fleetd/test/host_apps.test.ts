@@ -17,6 +17,8 @@ import { registerAll } from "../src/hub/serve/areas.ts";
 import { HubDb } from "../src/hub/store/db.ts";
 import { trainArea } from "../src/hub/train/index.ts";
 import { isoMs } from "../src/hub/train/seams.ts";
+import { watchers } from "../src/hub/watchers/index.ts";
+import { hubLandingPorts } from "../src/hub/work/landings.ts";
 import type { Grant } from "../src/shared/contracts.ts";
 import { LOGINS } from "../src/shared/git_login.ts";
 import { CAP_GIT_HOSTS } from "../src/shared/node_link.ts";
@@ -740,6 +742,16 @@ for (const host of BOTH) {
     expect(await source(l)({ host, repos: [`${f.key}/rival/secret`], scopes: scopes(host) })).toBeUndefined();
     expect(fake.calls.length).toBe(calls);
     expect(await said(l.apps.tokenFor({ host, repos: [`${f.key}/acme/absent`], scopes: scopes(host) }))).toBe(`fleetd's app on ${name} doesn't reach ${f.key}/acme/absent: add the repo to its installation on ${name}`);
+  });
+
+  test(`${name}: what landed on the base and what a watcher sees are read as the workspace's app`, async () => {
+    const l = lab();
+    await connect(l, host);
+    const client = appHosts(l.hub)[host]!;
+    expect(watchers(l.hub).port.host(shop(host))).toBe(client);
+    client.mergedPulls = client.mergedPullsOf = async () => [];
+    const ports = hubLandingPorts(l.hub);
+    expect([await ports.mergedPulls(shop(host)), await ports.mergedPullsOf(shop(host), "a".repeat(40))]).toEqual([[], []]);
   });
 
   test(`${name}: the hub's own calls share one token, and get a new one when the host says it has ended`, async () => {

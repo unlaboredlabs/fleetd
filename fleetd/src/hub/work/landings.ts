@@ -19,6 +19,7 @@ import type { Change, Claim, LandingRoute, MachineId, ProjectRef } from "../../s
 import { jsPrefix } from "../../shared/text.ts";
 import { leadWakes, trainLine } from "../api/leads.ts";
 import type { Hub } from "../api/hub.ts";
+import { appHosts } from "../host_apps/clients.ts";
 import { link } from "../link/server.ts";
 import { store as hubStore } from "../store/hub_store.ts";
 import { isoMs, parseMs } from "../store/time.ts";
@@ -103,13 +104,14 @@ export type LandingPorts = NodeGit & {
 
 /** The hub's own: git over the node link, the repo's host as the train reads it. */
 export function hubLandingPorts(hub: Hub): LandingPorts {
-  const hosts = hostReaders(systemGh, fresh(hub), () => hub.clock.now(), Bun.sleep);
+  const { github } = hostReaders(systemGh, fresh(hub), () => hub.clock.now(), Bun.sleep);
+  const host = (repo: string) => hostApi({ github, ...appHosts(hub) }, repo);
   return {
     ...nodeGit(hub),
     sleep: (ms) => Bun.sleep(ms),
     async mergedPulls(repo) {
       try {
-        return await hostApi(hosts, repo).mergedPulls(repo, hub.clock.now() - MERGED_LOOKBACK_MS);
+        return await host(repo).mergedPulls(repo, hub.clock.now() - MERGED_LOOKBACK_MS);
       } catch (error) {
         console.warn(`landings: merged PRs not read repo=${repo}: ${(error as Error).message}`);
         return undefined;
@@ -117,7 +119,7 @@ export function hubLandingPorts(hub: Hub): LandingPorts {
     },
     async mergedPullsOf(repo, sha) {
       try {
-        return await hostApi(hosts, repo).mergedPullsOf(repo, sha);
+        return await host(repo).mergedPullsOf(repo, sha);
       } catch (error) {
         console.warn(`landings: a commit's PRs not read repo=${repo} sha=${sha}: ${(error as Error).message}`);
         return undefined;
