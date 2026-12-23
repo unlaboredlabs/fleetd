@@ -14,7 +14,8 @@ import * as back from "./back.ts";
 import * as batch from "./batch.ts";
 import { noCiMerged, prGaveUp, prLeft, prMerged, prNote, prRefused } from "./events.ts";
 import { type Flaky, flakyNote, type Mine, ownTests, ownText, rerunFailed } from "./flaky.ts";
-import { type BaseConfig, type BaseRules, type CheckRun, GhError, githubWhy, limitReset, type OpenPull, type Pull, QUALITY_CHECK, QUALITY_PATH, READ_TRIES, type ShaRun, TRAIN_CONTEXT, TrainGitHub, batchHeads, conflicts, held as isHeld, latest, NEXT_LABEL, labelled as hasLabel, workflowRun } from "./github.ts";
+import { type BaseConfig, type BaseRules, type CheckRun, GhError, githubWhy, limitReset, type OpenPull, type Pull, QUALITY_CHECK, QUALITY_PATH, READ_TRIES, type ShaRun, TRAIN_CONTEXT, type TrainGitHub, batchHeads, conflicts, held as isHeld, latest, NEXT_LABEL, labelled as hasLabel, workflowRun } from "./github.ts";
+import { hostApi, hostReaders, supported } from "./host_api.ts";
 import { limitNote, limitText } from "./budget.ts";
 import type { GhRunner } from "./gh.ts";
 import type { BenchTrain } from "./bench.ts";
@@ -369,7 +370,7 @@ export class Train {
     this.records = new ChangeRecords(db);
     // A regeneration running when the hub stopped stopped with it: it is tried again.
     this.records.endWaitsIn(WAIT_REGEN, REGEN_RUNNING);
-    this.github = new TrainGitHub(options.bench?.reader ?? gh, this.options.fresh, () => this.clock.now(), this.options.sleep);
+    this.github = hostReaders(options.bench?.reader ?? gh, this.options.fresh, () => this.clock.now(), this.options.sleep).github;
     options.bench?.attach(this);
   }
 
@@ -467,7 +468,7 @@ export class Train {
   async changeFiles(change: Change): Promise<MergeFile[] | undefined> {
     const kept = this.pullFiles.get(change.changeId);
     if (kept?.[0] === change.headSha) return kept[1];
-    const files = await this.github.pullFiles(change.repo, change.prNumber);
+    const files = await hostApi(this, change.repo).pullFiles(change.repo, change.prNumber);
     this.pullFiles.set(change.changeId, [change.headSha, files]);
     return files;
   }
@@ -645,10 +646,10 @@ export class Train {
   /** Reads a PR, reusing a fresh read made earlier in the same `stepInner` pass unless invalidated. */
   async readPull(repo: string, prNumber: number): Promise<Pull> {
     const cache = this.passPulls.get(repo.toLowerCase());
-    if (!cache) return this.github.pull(repo, prNumber);
+    if (!cache) return hostApi(this, repo).pull(repo, prNumber);
     const cached = cache.get(prNumber);
     if (cached !== undefined) return cached;
-    const pull = await this.github.pull(repo, prNumber);
+    const pull = await hostApi(this, repo).pull(repo, prNumber);
     cache.set(prNumber, pull);
     return pull;
   }
@@ -840,9 +841,9 @@ export class Train {
   private async undoesBase(change: Change): Promise<[string, string] | undefined> {
     if (this.options.bench?.privateGit && change.prNumber > 1) return undefined;
     try {
-      const pull = await this.github.pull(change.repo, change.prNumber);
+      const pull = await hostApi(this, change.repo).pull(change.repo, change.prNumber);
       if (reverts.deliberate(`${pull.title}\n${pull.body ?? ""}`)) return undefined;
-      const found = await reverts.restores(this.github, change.repo, pull.base.ref, change.headSha);
+      const found = await reverts.restores(hostApi(this, change.repo), change.repo, pull.base.ref, change.headSha);
       if (found.length === 0) return undefined;
       const commits = new Set(found.flatMap((r) => r.undone.map((v) => v.commit)));
       const base = pull.base.ref;
@@ -857,7 +858,7 @@ export class Train {
   /** The PR's head and its patch id, from GitHub. */
   private async seen(change: Change, pull: Pull): Promise<[string, string]> {
     const head = pull.head.sha.toLowerCase();
-    const patchId = await this.github.patchId(change.repo, pull.base.ref, head);
+    const patchId = await hostApi(this, change.repo).patchId(change.repo, pull.base.ref, head);
     this.patchBases.set(change.changeId, { base: pull.base.ref, headSha: head, patchId });
     return [head, patchId];
   }
@@ -916,10 +917,10 @@ export class Train {
    * and it keeps its place. Any other close takes it off the train. Throws a GhError when GitHub doesn't answer.
    */
   async closed(change: Change): Promise<void> {
-    const by = await this.github.closedBy(change.repo, change.prNumber);
+    const by = await hostApi(this, change.repo).closedBy(change.repo, change.prNumber);
     if (by === undefined) return this.abandon(change, CLOSED);
     try {
-      await this.github.reopen(
+      await hostApi(this, change.repo).reopen(
         change.repo,
         change.prNumber,
         `GitHub closed this PR because ${by} names it with a closing keyword. It isn't merged: the merge train reopened it, and it stays on the train.`,
@@ -940,7 +941,7 @@ export class Train {
     for (const n of new Set(texts.flatMap((text) => closingRefs(text, repo)))) {
       if (own.includes(n)) continue;
       try {
-        if ((await this.github.pull(repo, n)).state === "open") open.add(n);
+        if ((await hostApi(this, repo).pull(repo, n)).state === "open") open.add(n);
       } catch {
         // An issue, which its keyword is for; a PR not read is reopened if GitHub closes it (`closed`).
       }
@@ -1025,7 +1026,7 @@ export class Train {
         case "no_checks": {
           what = `no check reported within ${min(this.options.ciTimeoutMs)} min`;
           // Commit statuses alone aren't the CI of a repo with workflows, whose check runs may still come, until named.
-          const statuses = await this.github.statuses(change.repo, change.headSha).catch(() => []);
+          const statuses = await hostApi(this, change.repo).statuses(change.repo, change.headSha).catch(() => []);
           const others = [...new Set(statuses.map((x) => x.context).filter((c) => c !== TRAIN_CONTEXT))];
           if (others.length > 0) {
             const one = others.length === 1;
@@ -1165,7 +1166,7 @@ export class Train {
     let diff: Promise<string> | undefined;
     const mine: Mine = {
       of: async (names) => {
-        diff ??= this.github.diff(repo, base, sha);
+        diff ??= hostApi(this, repo).diff(repo, base, sha);
         try {
           return ownTests(await diff, names);
         } catch (error) {
@@ -1195,7 +1196,7 @@ export class Train {
       let removedRequired: string[] = [];
       let runsRead: CheckRun[] | undefined;
       try {
-        const read = await this.github.allCheckRuns(repo, sha);
+        const read = await hostApi(this, repo).allCheckRuns(repo, sha, base);
         all = await this.prOwn(repo, sha, read, events);
         // A check only such a run reports is no longer waited for, should an earlier read have counted it (seen).
         for (const r of read) if (!all.some((a) => a.name === r.name)) seen.delete(r.name);
@@ -1346,7 +1347,7 @@ export class Train {
         return { kind: "timeout", stall };
       }
       // A push while the train waits on CI: the PRs waiting in line take their new heads now.
-      if (now - refreshed >= this.github.spread(this.options.pollIntervalMs, repo)) {
+      if (now - refreshed >= hostApi(this, repo).spread(this.options.pollIntervalMs, repo)) {
         refreshed = now;
         const moved = alone ? await this.headMoved(change, repo, sha) : false;
         if (moved === "head" || moved === "closed") return moved === "closed" ? { kind: "moved", closed: true } : { kind: "moved" };
@@ -1384,7 +1385,7 @@ export class Train {
     const ids: string[] = [];
     for (const c of changes) {
       try {
-        const pull = await this.github.pull(c.repo, c.prNumber);
+        const pull = await hostApi(this, c.repo).pull(c.repo, c.prNumber);
         if (pull.state === "open" && !pull.merged && isHeld(pull)) ids.push(c.changeId);
       } catch (error) {
         this.warnHourly([`train: PR of ${c.changeId} not read`], ghMessage(error), `train: PR of ${c.changeId} not read: ${ghMessage(error)}`);
@@ -1428,7 +1429,7 @@ export class Train {
     const req = required ?? [];
     if (req.every((n) => n === TRAIN_CONTEXT || runs.some((r) => r.name === n))) return [{ kind: "green" }, []];
     try {
-      const statuses = await this.github.statuses(repo, sha);
+      const statuses = await hostApi(this, repo).statuses(repo, sha);
       const missing = req
         .filter((n) => n !== TRAIN_CONTEXT)
         .filter((n) => !runs.some((r) => r.name === n))
@@ -1461,7 +1462,7 @@ export class Train {
     if (!gates || (gates.runs.length === 0 && gates.quality !== "on")) return { checks, missing };
     let started: ShaRun[] = [];
     try {
-      started = await this.github.shaRuns(repo, sha);
+      started = await hostApi(this, repo).shaRuns(repo, sha);
     } catch (error) {
       this.warnHourly([`train: workflow runs of ${repo}@${short(sha)} not read`], ghMessage(error), `train: workflow runs of ${repo}@${short(sha)} not read: ${ghMessage(error)}`);
     }
@@ -1494,7 +1495,7 @@ export class Train {
    */
   private async headMoved(change: Change, repo: string, sha: string): Promise<false | "head" | "closed" | "held"> {
     try {
-      const pull = await this.github.pull(repo, change.prNumber);
+      const pull = await hostApi(this, repo).pull(repo, change.prNumber);
       if (pull.merged || pull.state !== "open") return "closed";
       return pull.head.sha.toLowerCase() !== sha ? "head" : isHeld(pull) ? "held" : false;
     } catch (error) {
@@ -1516,7 +1517,7 @@ export class Train {
     };
     if (runs.some((r) => isRed(r) && unknown(r))) {
       try {
-        for (const [id, event] of prRunEvents(await this.github.shaRuns(repo, sha))) events.set(id, event);
+        for (const [id, event] of prRunEvents(await hostApi(this, repo).shaRuns(repo, sha))) events.set(id, event);
         // A run GitHub didn't list among the head's is the PR's, as far as anyone knows: not asked about again.
         for (const r of runs) if (unknown(r)) events.set(workflowRun(r) ?? 0, "");
       } catch (error) {
@@ -1564,20 +1565,20 @@ export class Train {
     const repo = change.repo;
     const copies = await this.workflowCopies(repo, base, sha, ci);
     if (copies.head.length + copies.base.length === 0) return false;
-    const pull = await this.github.pull(repo, change.prNumber);
+    const pull = await hostApi(this, repo).pull(repo, change.prNumber);
     // A fork's pushes are its own repo's: not told here.
     const fork = pull.head.repo?.full_name?.toLowerCase() !== repo.toLowerCase();
-    const push = async () => (fork ? undefined : await this.github.headPush(repo, pull.head.ref, sha));
+    const push = async () => (fork ? undefined : await hostApi(this, repo).headPush(repo, pull.head.ref, sha));
     return prHasWorkflow(copies, { base, head: pull.head.ref }, {
       paths: () => this.changePaths([change]),
       pushed: async () => {
         const made = await push();
-        return made && this.github.pushedFiles(repo, base, sha, made.before);
+        return made && hostApi(this, repo).pushedFiles(repo, base, sha, made.before);
       },
       acts: async () => {
         const made = await push();
         const opened = Date.parse(String(pull.created_at));
-        const since = made && (await this.github.pullEvents(repo, change.prNumber, made.at - PUSH_SLACK_MS));
+        const since = made && (await hostApi(this, repo).pullEvents(repo, change.prNumber, made.at - PUSH_SLACK_MS));
         if (!made || !since || Number.isNaN(opened)) return undefined;
         return new Set([...since, ...(made.at <= opened + PUSH_SLACK_MS ? ["opened"] : []), ...(made.at >= opened - PUSH_SLACK_MS ? ["synchronize"] : [])]);
       },
@@ -1591,14 +1592,14 @@ export class Train {
   private async workflowCopies(repo: string, base: string, sha: string, ci: BaseConfig): Promise<Copies> {
     const at = async (commit: string) => {
       const key = `${repo}@${commit}`;
-      const files = this.workflowsAt.get(key) ?? (await this.github.workflowFiles(repo, commit));
+      const files = this.workflowsAt.get(key) ?? (await hostApi(this, repo).workflowFiles(repo, commit));
       // The oldest goes as a new one comes: a commit's files never change, and a pass asks about the same few.
       this.workflowsAt.set(key, files);
       if (this.workflowsAt.size > WORKFLOWS_KEPT) this.workflowsAt.delete(this.workflowsAt.keys().next().value!);
       return files.filter(([path]) => !ci.disabled?.includes(path));
     };
-    const tip = await this.github.branchSha(repo, base);
-    return { base: await at(tip), head: await at(sha), current: () => this.github.contains(repo, tip, sha) };
+    const tip = await hostApi(this, repo).branchSha(repo, base);
+    return { base: await at(tip), head: await at(sha), current: () => hostApi(this, repo).contains(repo, tip, sha) };
   }
 
   /**
@@ -1635,9 +1636,9 @@ export class Train {
     for (const head of heads) if (await this.reported(repo, head)) return true;
     const known = this.ciHistory.get(repo);
     if (known && this.nowMs() - known[0] < CI_CONFIG_TTL_MS) return known[1];
-    const main = await this.github.defaultBranch(repo);
+    const main = await hostApi(this, repo).defaultBranch(repo);
     let seen = false;
-    for (const sha of await this.github.recentCommits(repo, main, CI_HISTORY)) if ((seen = await this.reported(repo, sha))) break;
+    for (const sha of await hostApi(this, repo).recentCommits(repo, main, CI_HISTORY)) if ((seen = await this.reported(repo, sha))) break;
     this.ciHistory.set(repo, [this.nowMs(), seen]);
     return seen;
   }
@@ -1645,8 +1646,8 @@ export class Train {
   /** Whether CI of any provider but the train reported on `sha`: a check run or a commit status. */
   private async reported(repo: string, sha: string): Promise<boolean> {
     // An Actions run is a workflow's, which `hasCi` reads from the files, or GitHub's own (Pages, Dependabot): not CI here.
-    if ((await this.github.checkRuns(repo, sha)).some((r) => r.name !== TRAIN_CONTEXT && r.app?.slug !== "github-actions")) return true;
-    return (await this.github.statuses(repo, sha)).some((s) => s.context !== TRAIN_CONTEXT);
+    if ((await hostApi(this, repo).checkRuns(repo, sha)).some((r) => r.name !== TRAIN_CONTEXT && r.app?.slug !== "github-actions")) return true;
+    return (await hostApi(this, repo).statuses(repo, sha)).some((s) => s.context !== TRAIN_CONTEXT);
   }
 
   /**
@@ -1667,7 +1668,7 @@ export class Train {
       this.ciHistory.delete(repo);
       this.repoChecks.delete(`${repo}\u0000${base}`);
       if (await this.hasCi(change, base, heads)) return false;
-      return (await this.prOwn(repo, heads[0]!, await this.github.allCheckRuns(repo, heads[0]!), new Map())).every((r) => r.name === TRAIN_CONTEXT);
+      return (await this.prOwn(repo, heads[0]!, await hostApi(this, repo).allCheckRuns(repo, heads[0]!, base), new Map())).every((r) => r.name === TRAIN_CONTEXT);
     } catch {
       return false;
     }
@@ -1682,11 +1683,11 @@ export class Train {
    */
   async statusRuns(repo: string, sha: string, base: string, beside = false): Promise<CheckRun[]> {
     const ci = beside ? await this.ciConfigOk(repo, base) : await this.ciConfig(repo, base).catch(() => undefined);
-    if (ci && !ci.requiredComplete && (beside || ci.workflows.length === 0 || (await this.namedChecks(repo, base)).length > 0)) return statusRuns(await this.github.statuses(repo, sha), new Fast([], { fastChecks: [], afterMerge: [] }));
+    if (ci && !ci.requiredComplete && (beside || ci.workflows.length === 0 || (await this.namedChecks(repo, base)).length > 0)) return statusRuns(await hostApi(this, repo).statuses(repo, sha), new Fast([], { fastChecks: [], afterMerge: [] }));
     if (beside) return [];
     const fast = await this.fast(repo, base);
     if (!fast || !ci || (fast.set.length === 0 && ci.workflows.length > 0)) return [];
-    return statusRuns(await this.github.statuses(repo, sha), fast);
+    return statusRuns(await hostApi(this, repo).statuses(repo, sha), fast);
   }
 
   /**
@@ -1749,7 +1750,7 @@ export class Train {
       return cached[1];
     }
     try {
-      const read = await this.github.ciConfig(repo, base, (config) => this.records.keepBaseConfig(repo, base, { config }));
+      const read = await hostApi(this, repo).ciConfig(repo, base, (config) => this.records.keepBaseConfig(repo, base, { config }));
       // Saved answers can add names, but only this refresh can establish that we have every requirement.
       const ci = read.requiredComplete ? read : { ...read, ...this.requirements(repo, base) };
       let ttl = CI_CONFIG_TTL_MS;
@@ -1936,7 +1937,7 @@ export class Train {
   private async rebasedPull(change: Change): Promise<Pull> {
     const start = this.nowMs();
     for (;;) {
-      const pull = await this.github.pull(change.repo, change.prNumber);
+      const pull = await hostApi(this, change.repo).pull(change.repo, change.prNumber);
       if (pull.head.sha.toLowerCase() !== change.headSha) return pull;
       if (this.nowMs() - start >= this.options.ciTimeoutMs) {
         throw GhError.failed(`it still shows its old head ${short(change.headSha)} after the rebase`);
@@ -1986,7 +1987,7 @@ export class Train {
     // So it does where GitHub can't rebase the branch (merge commits in it).
     const rules = await this.rules(repo, base);
     const update = this.options.bench ? await this.options.bench.currentBase(change) :
-      tested ? "current" : await this.github.updateBranch(repo, change.prNumber, !(rules.approval && rules.dismissStale) && pull.rebaseable !== false);
+      tested ? "current" : supported(await hostApi(this, repo).updateBranch(repo, change.prNumber, !(rules.approval && rules.dismissStale) && pull.rebaseable !== false), "bring a PR's branch up to date");
     let rebased: Pull;
     if (update === "conflict") {
       const why = `conflicts with ${base}`;
@@ -2106,7 +2107,7 @@ export class Train {
       if (merging.patchId !== undefined) this.pullBackToReview(merging.changeId, merging.patchId);
       return;
     }
-    if (!this.options.bench) await this.github.postTrainStatus(repo, headSha, `${inCi.changeId}: rebased onto ${base}, ${noCi ? "reviewed; no CI runs on it" : "CI green"}`);
+    if (!this.options.bench) await hostApi(this, repo).postTrainStatus(repo, headSha, `${inCi.changeId}: rebased onto ${base}, ${noCi ? "reviewed; no CI runs on it" : "CI green"}`);
     const method = (await this.rules(repo, base)).method;
     // The squash message GitHub would write by the repo's settings, with the Change's trailer added. A merge commit
     // carries the PR's title and the trailer; a rebase lands the PR's own commits as they are.
@@ -2114,7 +2115,7 @@ export class Train {
     const fixes = this.fixesOf([merging]);
     let body = batch.withTrailers(rebased.title.trim(), [merging], fixes);
     if (method === "squash") {
-      const [squashTitle, body0] = await this.github.squashMessage(repo, rebased);
+      const [squashTitle, body0] = await hostApi(this, repo).squashMessage(repo, rebased);
       title = squashTitle;
       body = batch.withTrailers(body0, [merging], fixes);
     }
@@ -2124,7 +2125,7 @@ export class Train {
     [title, body, unlinkedText] = (await this.unlinkOpen(repo, [title, body, description], [inCi.prNumber])) as [string, string, string];
     if (unlinkedText !== description) {
       try {
-        await this.github.editPull(repo, inCi.prNumber, [["body", unlinkedText]]);
+        await hostApi(this, repo).editPull(repo, inCi.prNumber, [["body", unlinkedText]]);
       } catch (error) {
         console.warn(`train: ${inCi.changeId}'s description keeps its closing keywords: ${ghMessage(error)}`);
       }
@@ -2144,7 +2145,8 @@ export class Train {
         if (latest && latest.state === "merging" && latest.patchId !== undefined) this.pullBackToReview(latest.changeId, latest.patchId);
         return;
       }
-      const out = await this.github.merge(repo, inCi.prNumber, headSha, [title, body], method);
+      const checkedBase = checked === NOT_CHECKED ? undefined : { ref: base, sha: checked };
+      const out = await hostApi(this, repo).merge(repo, inCi.prNumber, headSha, [title, body], method, checkedBase);
       if (out.kind === "merged") {
         // A person's merge to the base after the check above lands it on that merge all the same: a tree no CI ran on.
         const untested = checked !== NOT_CHECKED && (await landedUntested(this, repo, out.sha, checked, headSha));
@@ -2162,7 +2164,7 @@ export class Train {
         const first = this.records.wait(merging.changeId, WAIT_EXPECTED)!;
         if (now - first.sinceMs >= this.options.checksStartWaitMs) {
           // A green manual job can hide a queued PR run that hasn't reported a job yet.
-          const runs = await this.github.shaRuns(repo, headSha).catch(() => undefined);
+          const runs = await hostApi(this, repo).shaRuns(repo, headSha).catch(() => undefined);
           if (runs && !runs.some(r => r.event === "pull_request" && r.status !== "completed")) {
             return this.missingChecks(merging, `GitHub still refuses the merge for a missing required check (${oneLine(message)})`);
           }
@@ -2176,7 +2178,7 @@ export class Train {
       if (!backInCi) return;
       // Its `hold` label still counts between two tries, however far apart they are.
       for (let left = retryWait; left > 0; ) {
-        const wait = Math.min(left, this.github.spread(this.options.pollIntervalMs, repo));
+        const wait = Math.min(left, hostApi(this, repo).spread(this.options.pollIntervalMs, repo));
         await this.options.sleep(wait);
         left -= wait;
         if ((await this.heldNow([backInCi])).length > 0) return this.stepAside(backInCi);
@@ -2234,7 +2236,7 @@ export class Train {
    * GitHub, or pushed to (leftCi). Thrown when GitHub doesn't answer: no merge unread.
    */
   private async leftBeforeMerge(change: Change, base: string): Promise<boolean> {
-    const pull = await this.github.pull(change.repo, change.prNumber);
+    const pull = await hostApi(this, change.repo).pull(change.repo, change.prNumber);
     if (pull.merged || pull.state !== "open") await this.leftCi(change, { closed: true });
     else if (pull.head.sha.toLowerCase() !== change.headSha) await this.leftCi(change, {});
     else if (pull.draft) {
@@ -2261,8 +2263,8 @@ export class Train {
    */
   private async baseSinceCi(change: Change, base: string): Promise<string> {
     if (repoVerifying(this, change.repo, change.projectRef)) return NOT_CHECKED;
-    const baseSha = await this.github.branchSha(change.repo, base);
-    if (await this.github.contains(change.repo, baseSha, change.headSha)) return baseSha;
+    const baseSha = await hostApi(this, change.repo).branchSha(change.repo, base);
+    if (await hostApi(this, change.repo).contains(change.repo, baseSha, change.headSha)) return baseSha;
     console.info(`train: ${base} of ${change.repo} moved to ${short(baseSha)} after ${change.changeId}'s CI passed; rebasing it again`);
     this.update(change.changeId, ["merging"], (c) => ({ ...c, state: "ready", lastError: errorText(`${BASE_MOVED}${base}`) }));
     return MOVED;
@@ -2400,7 +2402,7 @@ export class Train {
     if (!live || live.headSha !== headSha || !batch.reviewed(live)) return false;
     try {
       const [runs, statuses, workflows] = await Promise.all([
-        this.github.checkRuns(repo, headSha), this.github.statuses(repo, headSha), this.github.shaRuns(repo, headSha),
+        hostApi(this, repo).checkRuns(repo, headSha, base), hostApi(this, repo).statuses(repo, headSha), hostApi(this, repo).shaRuns(repo, headSha),
       ]);
       if (runs.length || statuses.some(s => s.context !== TRAIN_CONTEXT) || workflows.length) {
         this.records.setWait(changeId, WAIT_UNSTARTED, headSha, "read");
@@ -2460,10 +2462,10 @@ export class Train {
   private async readQueued(change: Change): Promise<Pull | undefined> {
     if (this.host.moved?.() !== undefined) return;
     try {
-      const pull = await this.github.pull(change.repo, change.prNumber);
+      const pull = await hostApi(this, change.repo).pull(change.repo, change.prNumber);
       if (pull.merged) return;
       if (pull.state === "open") return pull;
-      if (pull.state === "closed" && (await this.github.closedBy(change.repo, change.prNumber)) === undefined) {
+      if (pull.state === "closed" && (await hostApi(this, change.repo).closedBy(change.repo, change.prNumber)) === undefined) {
         await this.abandon(change, CLOSED);
       }
     } catch (error) {
@@ -2496,12 +2498,12 @@ export class Train {
     let runs: CheckRun[];
     let base: string;
     try {
-      base = (await this.github.pull(change.repo, change.prNumber)).base.ref;
+      base = (await hostApi(this, change.repo).pull(change.repo, change.prNumber)).base.ref;
     } catch (error) {
       return this.warnHourly([`train: PR of ${change.changeId} not read`], ghMessage(error), `train: PR of ${change.changeId} not read: ${ghMessage(error)}`);
     }
     try {
-      runs = await this.github.checkRuns(change.repo, change.headSha);
+      runs = await hostApi(this, change.repo).checkRuns(change.repo, change.headSha, base);
       runs = [...runs, ...(await this.statusRuns(change.repo, change.headSha, base, runs.length > 0))];
     } catch (error) {
       return this.warnHourly([`train: check runs of ${change.changeId} not read`], ghMessage(error), `train: check runs of ${change.changeId} not read: ${ghMessage(error)}`);
@@ -2569,7 +2571,7 @@ export class Train {
     this.lastReadyCheck.set(repo, now);
     let pulls;
     try {
-      pulls = await this.github.openPulls(repo);
+      pulls = await hostApi(this, repo).openPulls(repo);
     } catch (error) {
       return this.warnHourly([`train: open PRs of ${repo} not read`], ghMessage(error), `train: open PRs of ${repo} not read: ${ghMessage(error)}`);
     }
@@ -2623,8 +2625,8 @@ export class Train {
       // Its order was stopped by a person: final. The label comes off with one comment saying why, so neither a later
       // pass nor a restarted hub reads it again, and the lead hears of it this once.
       if (opened.stopped) {
-        await this.github.commentOnce(repo, pull.number, stoppedComment(opened.workstreamId));
-        await this.github.removeLabel(repo, pull.number, TRAIN_LABEL);
+        await hostApi(this, repo).commentOnce(repo, pull.number, stoppedComment(opened.workstreamId));
+        await hostApi(this, repo).removeLabel(repo, pull.number, TRAIN_LABEL);
         await this.wakeLead(projectRef, prRefused(prUrl, `its ${TRAIN_LABEL} label`, `Its order ${opened.workstreamId} was stopped, so it stays off the train; its label was taken off.`, "nothing: a new PR with the label goes on the train in an order of its own"));
         return;
       }
@@ -2682,7 +2684,7 @@ export class Train {
       if (resumed && inCi.some((c) => c.changeId === change.changeId)) continue;
       let pull: Pull | undefined;
       try {
-        pull = await this.github.pull(repo, change.prNumber);
+        pull = await hostApi(this, repo).pull(repo, change.prNumber);
         this.guardBase(repo, pull.base.ref);
       } catch {
         pull = undefined;
@@ -2704,7 +2706,7 @@ export class Train {
   private async resumeCi(change: Change): Promise<boolean> {
     let pull: Pull;
     try {
-      pull = await this.github.pull(change.repo, change.prNumber);
+      pull = await hostApi(this, change.repo).pull(change.repo, change.prNumber);
     } catch {
       return false;
     }
@@ -2714,7 +2716,7 @@ export class Train {
       const branch = await batch.scratchBranch(this, change, name);
       if (branch === undefined) continue;
       try {
-        const open = await this.github.pullsFor(change.repo, branch, "open");
+        const open = await hostApi(this, change.repo).pullsFor(change.repo, branch, "open");
         if (open.some((b) => batchHeads(b.body ?? "").some(([n]) => n === change.prNumber))) return false;
       } catch {}
     }
@@ -2749,14 +2751,14 @@ export class Train {
     const failed = (e: unknown) => this.warnHourly([`train: merged PRs of ${repo}`], ghMessage(e), `train: merged PRs of ${repo} not read: ${ghMessage(e)}`);
     let merged;
     try {
-      merged = await this.github.mergedPulls(repo, watchSinceMs);
+      merged = await hostApi(this, repo).mergedPulls(repo, watchSinceMs);
     } catch (e) {
       return failed(e);
     }
     let def = this.sync.base(repo);
     if (def === undefined) {
       try {
-        def = await this.github.defaultBranch(repo);
+        def = await hostApi(this, repo).defaultBranch(repo);
         this.sync.setBase(repo, def);
       } catch (e) {
         return failed(e);
@@ -2782,7 +2784,7 @@ export class Train {
       if (created !== undefined) data.prCreatedAt = isoMs(created);
       if (pr.authorBot !== undefined) data.authorKind = pr.authorBot ? "bot" : "human";
       try {
-        const by = (await this.github.pull(repo, pr.number)).merged_by;
+        const by = (await hostApi(this, repo).pull(repo, pr.number)).merged_by;
         if (by) {
           data.mergedByKind = by.type === "Bot" ? "bot" : "human";
           data.mergedBy = by.login;
@@ -2865,9 +2867,9 @@ export class Train {
           return;
         }
         // GitHub's rate limit used up: the next pass runs once it resets, holding nothing meanwhile.
-        const reset = this.github.limitedUntil(repo);
+        const reset = hostApi(this, repo).limitedUntil(repo);
         if (reset !== undefined) await this.options.sleep(reset - this.nowMs());
-        else if (!took) await Promise.race([this.options.sleep(this.github.spread(this.options.pollIntervalMs, repo)), kick.notified()]);
+        else if (!took) await Promise.race([this.options.sleep(hostApi(this, repo).spread(this.options.pollIntervalMs, repo)), kick.notified()]);
       }
     })();
   }
@@ -2885,7 +2887,7 @@ export class Train {
     let base = this.sync.base(repo);
     if (base === undefined) {
       try {
-        base = await this.github.defaultBranch(repo);
+        base = await hostApi(this, repo).defaultBranch(repo);
         this.sync.setBase(repo, base);
       } catch (error) {
         return this.warnHourly([`train: default branch of ${repo} not read`], ghMessage(error), `train: default branch of ${repo} not read: ${ghMessage(error)}`);
@@ -2893,7 +2895,7 @@ export class Train {
     }
     let runs: CheckRun[];
     try {
-      runs = await this.github.checkRuns(repo, base);
+      runs = await hostApi(this, repo).checkRuns(repo, base, base);
     } catch (error) {
       return this.warnHourly([`train: main CI of ${repo} not read`], ghMessage(error), `train: main CI of ${repo} not read: ${ghMessage(error)}`);
     }
@@ -2902,7 +2904,7 @@ export class Train {
     // A red check of a run a person or a schedule started there (a release build, a nightly) isn't the base's CI.
     if (sha !== "" && runs.some(isRed)) {
       try {
-        const workflows = await this.github.shaRuns(repo, sha);
+        const workflows = await hostApi(this, repo).shaRuns(repo, sha);
         runs = mergesOwn(runs, workflows.map((run) => [run.id, run.event]));
         pushes = new Set(workflows.filter((run) => run.event === "push" && (!run.head_branch || run.head_branch === base)).map((run) => run.id));
       } catch (error) {
@@ -3082,7 +3084,7 @@ export class Train {
         }
         let pull: Pull;
         try {
-          pull = await this.github.pull(repo, prNumber);
+          pull = await hostApi(this, repo).pull(repo, prNumber);
         } catch (error) {
           if (error instanceof GhError && error.kind === "unavailable") {
             const reset = limitReset(error);

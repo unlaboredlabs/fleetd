@@ -52,7 +52,9 @@ function openHub(): Team {
   const d = doctor(hub);
   d.health = async () => ({ ok: true });
   d.runCmd = async () => ({ ran: false, error: "ENOENT" });
-  Object.assign(addingGh(hub), { repoList: async () => ({ owners: [], repos: [], problem: "gh is not here" }) });
+  const adding = addingGh(hub);
+  const reader = adding.github;
+  adding.github = () => Object.assign(reader(), { repoList: async () => ({ owners: [], repos: [], problem: "gh is not here" }) });
   githubApps(hub).setEndpoints({ api: github.url.origin, web: github.url.origin });
   machineSetup(hub).setPorts({
     ...realPorts,

@@ -7,7 +7,8 @@ import { ToolError } from "../../shared/errors.ts";
 import { listDecisions } from "../ledger/repo.ts";
 import { tellWriter } from "../train/back.ts";
 import { prNote } from "../train/events.ts";
-import { held, type Pull, type TrainGitHub } from "../train/github.ts";
+import { held, type Pull } from "../train/github.ts";
+import { type HostApi, hostApi } from "../train/host_api.ts";
 import type { EventView, TrainHost } from "../train/host.ts";
 import { Mutex } from "../train/mutex.ts";
 import { short } from "../train/rules.ts";
@@ -247,8 +248,8 @@ export class Reviews implements ReviewGate {
       .query<{ patch_id: string }, [string, string]>("SELECT patch_id FROM review_patch_ids WHERE change_id = ?1 AND head_sha = ?2")
       .get(change.changeId, sha);
     if (known) return known.patch_id;
-    const pull = await this.train.github.pull(change.repo, change.prNumber);
-    const patchId = await this.train.github.patchId(change.repo, pull.base.ref, sha);
+    const pull = await hostApi(this.train, change.repo).pull(change.repo, change.prNumber);
+    const patchId = await hostApi(this.train, change.repo).patchId(change.repo, pull.base.ref, sha);
     this.putPatch(change.changeId, sha, patchId);
     return patchId;
   }
@@ -318,25 +319,25 @@ export class Reviews implements ReviewGate {
   private async classify(change: Change, patchId: string, run: Run): Promise<Rebased | undefined> {
     const fromTask = run.slots[0]!.taskId!;
     const fromHead = run.headSha;
-    const github = this.train.github;
     const repo = change.repo;
-    const pull = await github.pull(repo, change.prNumber);
-    const base = await github.branchSha(repo, pull.base.ref);
-    const own = await github.range(repo, base, change.headSha);
-    const rev = await github.range(repo, base, fromHead);
+    const host = hostApi(this.train, repo);
+    const pull = await host.pull(repo, change.prNumber);
+    const base = await host.branchSha(repo, pull.base.ref);
+    const own = await host.range(repo, base, change.headSha);
+    const rev = await host.range(repo, base, fromHead);
     if (!own || !rev || own.commits.length === 0) return undefined;
     const ownBase = own.base;
     const fromBase = rev.base;
     const rebased = (outcome: Rebase): Rebased => ({ fromTask, fromHead, fromBase, base: ownBase, outcome });
     const dropped = rev.commits.slice(0, Math.max(rev.commits.length - own.commits.length, 0));
-    if (dropped.length > 0 && !(await onBase(github, repo, base, fromBase, dropped))) return rebased({ kind: "changed" });
+    if (dropped.length > 0 && !(await onBase(host, repo, base, fromBase, dropped))) return rebased({ kind: "changed" });
     const below = dropped.at(-1) ?? fromBase;
-    const approvedDiff = await github.diff(repo, below, fromHead);
-    const now = await github.diff(repo, ownBase, change.headSha);
+    const approvedDiff = await host.diff(repo, below, fromHead);
+    const now = await host.diff(repo, ownBase, change.headSha);
     if (!approvedDiff.startsWith("diff --git ") || !now.startsWith("diff --git ")) return undefined;
-    const moved = fromBase === ownBase ? "" : await github.diff(repo, fromBase, ownBase);
+    const moved = fromBase === ownBase ? "" : await host.diff(repo, fromBase, ownBase);
     const outcome = await carryOutcome(compare(approvedDiff, now, moved), own.commits.length, rev.commits.length, dropped.length, async () =>
-      (await github.patchIdFrom(repo, below, fromHead)) === patchId,
+      (await host.patchIdFrom(repo, below, fromHead)) === patchId,
     );
     return rebased(outcome);
   }
@@ -501,7 +502,7 @@ export class Reviews implements ReviewGate {
       return;
     }
     if (!pull) {
-      try { pull = await this.train.github.pull(change.repo, change.prNumber); } catch { /* title and Unsure are optional */ }
+      try { pull = await hostApi(this.train, change.repo).pull(change.repo, change.prNumber); } catch { /* title and Unsure are optional */ }
     }
     if (run.candidate && (!pull || pull.head.sha !== run.headSha || pull.draft || pull.base.ref !== run.candidate.baseRef)) return;
     if (!this.current(change)) return;
@@ -561,7 +562,7 @@ export class Reviews implements ReviewGate {
       for (const id of retired) this.db.query("UPDATE review_tasks SET role = 'superseded' WHERE task_id = ?").run(id);
       this.save(change, run);
     })();
-    if (!this.train.options.bench) this.posting = this.posting.then(() => this.train.github.commentOnce(change.repo, change.prNumber, notices.join("\n")))
+    if (!this.train.options.bench) this.posting = this.posting.then(() => hostApi(this.train, change.repo).commentOnce(change.repo, change.prNumber, notices.join("\n")))
       .catch(error => console.warn(`reviews: substitution not posted: ${error}`));
     await this.retire(change, run);
     return true;
@@ -578,7 +579,7 @@ export class Reviews implements ReviewGate {
       const verdict: ReviewVerdict = JSON.parse(row.data);
       if (!Array.isArray(verdict.findings)) continue;
       const notes = await unchangedFindings(verdict.findings, run.previous, run.headSha,
-        (path, sha) => this.train.options.bench?.reviewFile(sha, path) ?? this.train.github.reviewFile(change.repo, path, sha));
+        (path, sha) => this.train.options.bench?.reviewFile(sha, path) ?? hostApi(this.train, change.repo).reviewFile(change.repo, path, sha));
       slot.scope = { reportId: row.n, notes };
       updated = true;
       if (!notes.length) continue;
@@ -734,7 +735,7 @@ export class Reviews implements ReviewGate {
     };
     await this.lock.run(async () => {
       const { change, run } = current();
-      const pull = await this.train.github.pull(change.repo, change.prNumber);
+      const pull = await hostApi(this.train, change.repo).pull(change.repo, change.prNumber);
       if (pull.number !== change.prNumber || pull.state !== "open" || pull.merged || pull.draft || pull.head.sha !== input.headSha) throw stale();
       if (!run.settled) await this.scopeReports(change, run);
       const replacement = this.db.transaction(() => {
@@ -923,7 +924,7 @@ export class Reviews implements ReviewGate {
 
   private async partialPull(change: Change, run: Pick<Run, "headSha"> = change) {
     let pull: Pull;
-    try { pull = await this.train.github.pull(change.repo, change.prNumber); } catch { return; }
+    try { pull = await hostApi(this.train, change.repo).pull(change.repo, change.prNumber); } catch { return; }
     if (pull.number !== change.prNumber || pull.state !== "open" || pull.merged || pull.draft || pull.head.sha !== run.headSha ||
         pull.head.ref !== change.branch) return;
     return pull;
@@ -1066,8 +1067,8 @@ export class Reviews implements ReviewGate {
   private async dispatchCandidate(change: Change, run: Run, pull: Pull) {
     const first = !run.candidate;
     if (!run.candidate) {
-      const github = this.train.github;
-      const snapshot = await Promise.all([github.commit(change.repo, run.headSha), github.branchSha(change.repo, pull.base.ref)])
+      const host = hostApi(this.train, change.repo);
+      const snapshot = await Promise.all([host.commit(change.repo, run.headSha), host.branchSha(change.repo, pull.base.ref)])
         .catch(error => console.warn(`reviews: candidate for ${change.changeId} not read: ${error}`));
       if (!snapshot || !this.current(change)) return;
       const [commit, base] = snapshot;
@@ -1398,7 +1399,7 @@ export class Reviews implements ReviewGate {
     if (this.train.options.bench) return;
     this.posting = this.posting.then(async () => {
       try {
-        await postVerdict(this.train.github, this.db, change, { sha, blocking, nonBlocking, summary });
+        await postVerdict(hostApi(this.train, change.repo), this.db, change, { sha, blocking, nonBlocking, summary });
       } catch (error) {
         console.warn(`reviews: the verdict at ${short(sha)} not posted on ${change.prUrl}: ${(error as Error).message}`);
       }
@@ -1411,21 +1412,21 @@ export class Reviews implements ReviewGate {
 
 }
 
-async function onBase(github: TrainGitHub, repo: string, base: string, from: string, dropped: string[]): Promise<boolean> {
+async function onBase(host: HostApi, repo: string, base: string, from: string, dropped: string[]): Promise<boolean> {
   const last = dropped.at(-1);
   if (last === undefined) return true;
-  const missing = await github.range(repo, base, last);
+  const missing = await host.range(repo, base, last);
   if (missing && missing.commits.length === 0) return true;
-  const landed = await github.range(repo, from, base);
+  const landed = await host.range(repo, from, base);
   if (!landed || landed.commits.length === 0 || landed.commits.length > LANDED_MAX) return false;
   const patches = new Set<string>();
   for (const sha of landed.commits) {
     try {
-      patches.add(await github.commitPatchId(repo, sha));
+      patches.add(await host.commitPatchId(repo, sha));
     } catch {}
   }
-  if (patches.has(await github.patchIdFrom(repo, from, last))) return true;
-  for (const sha of dropped) if (!patches.has(await github.commitPatchId(repo, sha))) return false;
+  if (patches.has(await host.patchIdFrom(repo, from, last))) return true;
+  for (const sha of dropped) if (!patches.has(await host.commitPatchId(repo, sha))) return false;
   return true;
 }
 

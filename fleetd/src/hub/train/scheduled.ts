@@ -4,6 +4,7 @@
 // workflow's last green scheduled run. One failure opens one order; only a run that finished in the last day counts.
 import type { ProjectRef } from "../../shared/contracts.ts";
 import type { WorkflowRun } from "./github.ts";
+import { hostApi, supported } from "./host_api.ts";
 import { short } from "./rules.ts";
 import { parseMs } from "./seams.ts";
 import type { Train } from "./service.ts";
@@ -70,7 +71,7 @@ export async function scheduledPass(t: Train, repo: string, projectRef: ProjectR
   if (base === undefined) return;
   let runs: WorkflowRun[];
   try {
-    runs = await t.github.scheduledRuns(repo, base);
+    runs = supported(await hostApi(t, repo).scheduledRuns(repo, base), "list the runs a schedule started");
   } catch {
     return;
   }
@@ -80,7 +81,7 @@ export async function scheduledPass(t: Train, repo: string, projectRef: ProjectR
     if (t.scheduledSeen.has(key)) continue;
     let jobs;
     try {
-      jobs = await t.github.runJobs(repo, run.id);
+      jobs = supported(await hostApi(t, repo).runJobs(repo, run.id), "list a workflow run's jobs");
     } catch (error) {
       t.warnHourly([`train: a scheduled run's jobs not read (${repo} run ${run.id})`], (error as Error).message, `train: a scheduled run's jobs not read (${repo} run ${run.id}): ${(error as Error).message}`);
       continue;
@@ -120,7 +121,7 @@ async function scheduledFixOrder(
   let commits;
   if (green && green.head_sha.toLowerCase() !== run.head_sha.toLowerCase()) {
     try {
-      commits = await t.github.commitsSince(repo, green.head_sha, run.head_sha);
+      commits = await hostApi(t, repo).commitsSince(repo, green.head_sha, run.head_sha);
     } catch {
       commits = undefined;
     }

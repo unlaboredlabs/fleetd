@@ -7,7 +7,6 @@
 // Every change posts one system line in the project's chat, in every approval mode, and keeps what was there before
 // (`project_setup_changes`): a person's Undo on the line, from their own device, puts it back. A clone runs on after
 // `repo_add` returns; its end, or its failure with the fix, wakes the lead.
-import { cloneUrl } from "../../shared/git_host.ts";
 import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type {
@@ -42,6 +41,7 @@ import { redact } from "../../shared/redact.ts";
 import * as repos from "../repos/store.ts";
 import { store } from "../store/hub_store.ts";
 import { GH_AUTH_FIX, GhError } from "../train/github.ts";
+import { supported } from "../train/host_api.ts";
 import { checkEnvName } from "../vault/fields.ts";
 import { vault } from "../vault/index.ts";
 import { setUsedBy } from "../vault/items.ts";
@@ -223,12 +223,10 @@ async function repoAdd(hub: Hub, caller: LeadCaller, call: LeadCall): Promise<Re
   };
 }
 
-/** What `repo_create` asks GitHub for. Its `gh` is the hub machine's own login: an App's token can't make a person's repo. */
-const ACCEPT = "Accept: application/vnd.github+json";
-
 /**
  * `repo_create`: a new repo on GitHub, made with the hub's own `gh` login, then added to the bot as `repo_add` adds
- * one by URL. Only on the person's word, which the prompt holds the lead to.
+ * one by URL. An App's token can't make a person's repo, so it isn't used here. Only on the person's word, which the
+ * prompt holds the lead to.
  */
 async function repoCreate(hub: Hub, caller: LeadCaller, call: LeadCall): Promise<Record<string, unknown>> {
   onlyLead(caller, "repo_create");
@@ -245,34 +243,22 @@ async function repoCreate(hub: Hub, caller: LeadCaller, call: LeadCall): Promise
       throw new ToolError(error.kind === "unavailable" ? "failed" : "forbidden", error.message, error.kind === "unavailable" ? "Try again shortly" : undefined);
     }
   };
-  const me = await asked(() => gh.get("user"));
-  const login = me.ok ? (me.value as { login?: unknown } | null)?.login : undefined;
-  if (typeof login !== "string") {
-    throw new ToolError("forbidden", `GitHub didn't say whose login the workspace's gh is${me.ok ? "" : `: ${me.message}`}.`, `${GH_AUTH_FIX}, then try again`);
+  const me = await asked(() => gh.login());
+  if (!("login" in me)) {
+    throw new ToolError("forbidden", `GitHub didn't say whose login the workspace's gh is${me.why === undefined ? "" : `: ${me.why}`}.`, `${GH_AUTH_FIX}, then try again`);
   }
-  const { path, body } = create.createRequest(want, login);
+  const { login } = me;
   const full = `${create.ownerOf(want, login)}/${want.name}`;
-  if ((await asked(() => gh.get(`repos/${full}`))).ok) throw create.alreadyThere(full);
-  const fields: [string, string][] = [["name", body.name], ...(body.description !== undefined ? [["description", body.description] as [string, string]] : [])];
-  const out = await asked(() => gh.exchange("POST", path, ACCEPT, fields, ["-F", `private=${body.private}`, "-F", "auto_init=true"]));
-  if (!out.ok) {
+  if (await asked(() => gh.repoExists(full))) throw create.alreadyThere(full);
+  const out = await asked(async () => supported(await gh.createRepo(want, login), "make a repo for the workspace"));
+  if (out.kind === "refused") {
     const grant =
-      path === "user/repos"
+      create.ownerOf(want, login).toLowerCase() === login.toLowerCase()
         ? `The workspace signs in to GitHub as ${login} with gh: ${GH_AUTH_FIX} with an account that may create repos`
         : `An owner of ${want.owner} lets ${login} create repos there (the organisation's Settings › Member privileges), or the person names an account ${login} may create in`;
-    let said = out.message.trim().replace(/\.$/u, "");
-    try {
-      said = create.githubSaid(JSON.parse(out.body ?? "")) || said;
-    } catch {}
-    throw create.createRefused(out.status, said, full, `The workspace's GitHub login ${login}`, grant);
+    throw create.createRefused(out.status, out.said, full, `The workspace's GitHub login ${login}`, grant);
   }
-  let made = full;
-  let url = cloneUrl(full);
-  try {
-    const got = JSON.parse(out.text) as { full_name?: unknown; html_url?: unknown };
-    if (typeof got.full_name === "string") made = got.full_name;
-    if (typeof got.html_url === "string") url = got.html_url;
-  } catch {}
+  const { repo: made, url } = out;
   let added: Record<string, unknown>;
   try {
     added = await repoAdd(hub, caller, { op: "repo_add", url: made } as unknown as LeadCall);

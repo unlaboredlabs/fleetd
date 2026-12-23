@@ -31,7 +31,7 @@ import { clip } from "../leads/text.ts";
 import { events } from "../store/events.ts";
 import { isoMs, parseMs } from "../store/time.ts";
 import { systemGh } from "../train/gh.ts";
-import { latest, TrainGitHub, type CheckRun } from "../train/github.ts";
+import { type HostApi, hostApi, hostReaders } from "../train/host_api.ts";
 import { fresh } from "../train/seams.ts";
 import { storedRun, why } from "../automations/model.ts";
 import { block } from "../chat/parts.ts";
@@ -40,7 +40,6 @@ import { checkInEvidence, checkInMessage, isCheckIn, OFFER_SOURCE, offerOf, offe
 import { checkInFacts } from "./checkin_facts.ts";
 import {
   DAY_MS,
-  type Deployment,
   deploys,
   type Evidence,
   firstDayLine,
@@ -64,9 +63,7 @@ const END_EVENTS = new Set(["thread.completed", "thread.failed", "thread.interru
 /** The runtime's read tools an "other" watcher always has. */
 const WEB_TOOLS = ["WebFetch", "WebSearch"];
 
-type GitHubGet = (path: string) => Promise<{ ok: true; value: unknown } | { ok: false; status: number; message: string }>;
-
-/** What a watcher reaches outside the hub's database: sessions, their answer and cost, and GitHub. Tests set their own. */
+/** What a watcher reaches outside the hub's database: sessions, their answer and cost, and the repo's host. Tests set their own. */
 export type WatcherPorts = {
   /** The session's thread id; throws with why it didn't start. */
   launch(machineId: string, input: LaunchInput, options: LaunchOptions): Promise<string>;
@@ -75,11 +72,12 @@ export type WatcherPorts = {
   text(thread: ThreadRef): Promise<string | undefined>;
   /** What the session's runs cost, in US dollars; undefined when its runner said nothing. */
   cost(thread: ThreadRef): Promise<number | undefined>;
-  github: GitHubGet;
+  /** The host `repo` is on. */
+  host(repo: string): Pick<HostApi, "baseState" | "hasDeployments" | "deployments">;
 };
 
 function hubPorts(hub: Hub): WatcherPorts {
-  const github = new TrainGitHub(systemGh, fresh(hub), () => hub.clock.now(), Bun.sleep);
+  const hosts = hostReaders(systemGh, fresh(hub), () => hub.clock.now(), Bun.sleep);
   return {
     launch: async (m, input, options) => (await launch(hub, m, input, options)).threadId,
     stop: (thread) => stop(hub, thread),
@@ -89,7 +87,7 @@ function hubPorts(hub: Hub): WatcherPorts {
       const costs = runs.map((r) => r.usage?.costUsd).filter((c): c is number => typeof c === "number");
       return costs.length === 0 ? undefined : costs.reduce((a, b) => a + b, 0);
     },
-    github: (path) => github.get(path),
+    host: (repo) => hostApi(hosts, repo),
   };
 }
 
@@ -149,8 +147,7 @@ export class Watchers {
     if (known && this.now() - known.at < DEPLOYS_FRESH_MS) return known.has;
     let has = known?.has ?? false;
     try {
-      const got = await this.port.github(`repos/${repo}/deployments?per_page=1`);
-      if (got.ok) has = Array.isArray(got.value) && got.value.length > 0;
+      has = await this.port.host(repo).hasDeployments(repo);
     } catch {}
     this.deployments.set(repo, { at: this.now(), has });
     return has;
@@ -162,66 +159,15 @@ export class Watchers {
   async evidence(a: Automation): Promise<Evidence | { error: string }> {
     const gh = this.repoOf(a.projectRef);
     if (!gh) return { error: "The bot has no GitHub repo to look at." };
-    const get = async (path: string): Promise<unknown> => {
-      const got = await this.port.github(path);
-      if (!got.ok) throw new Error(`GitHub answered ${got.status} for ${path.split("?")[0]}: ${got.message}`);
-      return got.value;
-    };
+    const host = this.port.host(gh.repo);
     const now = this.now();
     try {
       if (a.watch?.kind === "main_ci") {
-        const branch = gh.base ?? str(((await get(`repos/${gh.repo}`)) as { default_branch?: unknown }).default_branch) ?? "main";
-        const commit = (await get(`repos/${gh.repo}/commits/${encodeURIComponent(branch)}`)) as {
-          sha?: unknown;
-          commit?: { message?: unknown; committer?: { date?: unknown } };
-        };
-        const sha = str(commit.sha);
-        if (sha === undefined) return { error: `GitHub gave no head for ${gh.repo} ${branch}.` };
-        const [runs, status] = (await Promise.all([
-          get(`repos/${gh.repo}/commits/${sha}/check-runs?per_page=100`),
-          get(`repos/${gh.repo}/commits/${sha}/status`),
-        ])) as [
-          { check_runs?: CheckRun[] },
-          { statuses?: { context: string; state: string; target_url?: string | null }[] },
-        ];
-        const checks = latest(Array.isArray(runs.check_runs) ? runs.check_runs : []).map((c) => ({
-          name: c.name,
-          status: c.status,
-          conclusion: c.conclusion,
-          startedAt: c.started_at,
-          completedAt: c.completed_at,
-          url: c.html_url,
-        }));
-        const statuses = (Array.isArray(status.statuses) ? status.statuses : []).map((s) => ({ context: s.context, state: s.state, url: s.target_url }));
-        const at = str(commit.commit?.committer?.date);
-        const said = str(commit.commit?.message)?.split("\n")[0];
-        return mainCi(gh.repo, branch, { sha, ...(at ? { at } : {}), ...(said ? { message: said } : {}) }, checks, statuses, now);
+        const { branch, head, checks, statuses } = await host.baseState(gh.repo, gh.base);
+        if (head === undefined) return { error: `GitHub gave no head for ${gh.repo} ${branch}.` };
+        return mainCi(gh.repo, branch, head, checks, statuses, now);
       }
-      const list = (await get(`repos/${gh.repo}/deployments?per_page=50`)) as { id: number; environment: string; ref?: string; sha?: string; created_at?: string }[];
-      const newest = new Map<string, Deployment>();
-      for (const d of Array.isArray(list) ? list : []) {
-        if (newest.has(d.environment) || newest.size >= 8) continue;
-        newest.set(d.environment, { id: d.id, environment: d.environment, ...(d.ref ? { ref: d.ref } : {}), ...(d.sha ? { sha: d.sha } : {}), ...(d.created_at ? { createdAt: d.created_at } : {}) });
-      }
-      await Promise.all(
-        [...newest.values()].map(async (d) => {
-          const statuses = (await get(`repos/${gh.repo}/deployments/${d.id}/statuses?per_page=1`)) as {
-            state?: string;
-            created_at?: string;
-            description?: string;
-            log_url?: string;
-            environment_url?: string;
-          }[];
-          const s = Array.isArray(statuses) ? statuses[0] : undefined;
-          if (!s) return;
-          if (s.state) d.state = s.state;
-          if (s.created_at) d.stateAt = s.created_at;
-          if (s.description) d.description = s.description;
-          const url = s.log_url || s.environment_url;
-          if (url) d.url = url;
-        }),
-      );
-      return deploys(gh.repo, [...newest.values()], now);
+      return deploys(gh.repo, await host.deployments(gh.repo), now);
     } catch (error) {
       return { error: `GitHub couldn't be read: ${(error as Error).message}` };
     }
