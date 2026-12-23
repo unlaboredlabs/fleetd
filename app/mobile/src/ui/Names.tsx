@@ -1,10 +1,10 @@
 // fleetd's ids in words a person reads ("T5945 finished W890"), by name: the desktop's RefChip on the phone. An agent's
-// or an order's title as the workspace has it now, from the open orders or read once; a plain word for one that is gone
-// or a kind with no name. Drawn inside a Text, a weight above the words around it, in their own colour. The id stays in
+// or an order's title as the workspace has it now, from the open orders or read once; the id as written otherwise.
+// Drawn inside a Text, a weight above the words around it, in their own colour. The id stays in
 // what a bubble's Copy takes, the words as written.
 import { Fragment, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { StyleSheet, Text } from "react-native";
-import { refWord, splitRefs, type Ref } from "../../../desktop/src/shared/refs";
+import { splitRefs, type Ref } from "../../../desktop/src/shared/refs";
 import type { OrderCard } from "../desktop";
 import { HubStoreContext, SessionContext } from "../hubContext";
 import type { Session } from "../session";
@@ -13,7 +13,7 @@ import type { Session } from "../session";
 const read = new WeakMap<Session, Map<string, string | null>>();
 const reading = new WeakMap<Session, Map<string, Promise<void>>>();
 
-/** When a read that failed (offline, a timeout) may be tried again: until then the chip says its plain word. */
+/** When a read that failed (offline, a timeout) may be tried again: until then the id stays as written. */
 const missed = new WeakMap<Session, Map<string, number>>();
 const MISS_MS = 30_000;
 
@@ -106,7 +106,7 @@ const useTitles = (refs: readonly Ref[]): readonly (string | undefined)[] => {
     let live = true;
     const reads = wanted.split(" ").map((w) => {
       const [kind, id = ""] = w.split(":");
-      return readTitle(session, { id, kind: kind === "order" ? "order" : "agent", opens: false });
+      return readTitle(session, { id, kind: kind === "order" ? "order" : "agent" });
     });
     void Promise.all(reads).then(() => {
       if (live) setRead((n) => n + 1);
@@ -121,12 +121,9 @@ const useTitles = (refs: readonly Ref[]): readonly (string | undefined)[] => {
 
 const isRef = (r: string | Ref): r is Ref => typeof r !== "string";
 
-/**
- * The runs of `text` the phone names: a decision's or a file's id stays as written, as "D1" or "F12" is as often
- * something else and a bubble doesn't know its bot to look it up (the desktop's chip checks).
- */
+/** Only agents and orders have titles on the phone. Leave every other id in the surrounding text. */
 const namedRuns = (text: string): Array<string | Ref> =>
-  splitRefs(text).map((r) => (typeof r !== "string" && (r.kind === "decision" || r.kind === "file") ? r.id : r));
+  splitRefs(text).map((r) => (isRef(r) && r.kind !== "agent" && r.kind !== "order" ? r.id : r));
 
 /**
  * Words with fleetd's ids in them as a string with their names, for what a Text can't hold: an accessibility label,
@@ -138,16 +135,16 @@ export const useSpoken = (text: string): string => {
   const titles = useTitles(refs);
   if (refs.length === 0) return runs.join("");
   let i = 0;
-  return runs.map((r) => (typeof r === "string" ? r : (titles[i++] ?? refWord(r)))).join("");
+  return runs.map((r) => (typeof r === "string" ? r : (titles[i++] ?? r.id))).join("");
 };
 
 /** One id by its name (inside a Text); `plain`, in the words' own weight (a chats list's preview). */
 export function Name({ of, plain = false }: { of: Ref; plain?: boolean }) {
   // By its id and kind: a bubble draws a new `of` each time, which mustn't count as a new id.
-  const { id, kind, opens } = of;
-  const refs = useMemo(() => [{ id, kind, opens }], [id, kind, opens]);
+  const { id, kind } = of;
+  const refs = useMemo(() => [{ id, kind }], [id, kind]);
   const [title] = useTitles(refs);
-  return <Text style={title === undefined || plain ? undefined : styles.name}>{title ?? refWord(of)}</Text>;
+  return <Text style={title === undefined || plain ? undefined : styles.name}>{title ?? id}</Text>;
 }
 
 /** Words with fleetd's ids in them by name (inside a Text). */

@@ -74,10 +74,10 @@ const softBreaks = () => (tree: Node) => {
   walk(tree);
 };
 
-/** A ref link's address: `#ref=T12`, `#ref=T12&opens` where it opens a sentence. Never a route: `a` draws it. */
+/** A ref link's address: `#ref=T12`. Never a route: `a` draws it. */
 const REF_HREF = "#ref=";
 const MENTION_HREF = "#mention=";
-const refLink = (r: Ref): Node => ({ type: "link", url: `${REF_HREF}${r.id}${r.opens ? "&opens" : ""}`, children: [{ type: "text", value: r.id }] });
+const refLink = (r: Ref): Node => ({ type: "link", url: `${REF_HREF}${r.id}`, children: [{ type: "text", value: r.id }] });
 
 /**
  * Structured mentions carried by a chat message as `#mention=<index>` links, drawn as inline chips by `a`.
@@ -114,7 +114,7 @@ const refLinks = () => (tree: Node) => {
     node.children = node.children.flatMap((child): Node[] => {
       // A code span of one agent or order id; one of `F12` is a key as often as a file, so stays code.
       const kind = child.type === "inlineCode" && child.value !== undefined ? refOf(child.value) : undefined;
-      if (kind === "agent" || kind === "order") return [refLink({ id: (child.value ?? "").trim(), kind, opens: false })];
+      if (kind === "agent" || kind === "order") return [refLink({ id: (child.value ?? "").trim(), kind })];
       if (child.type !== "text" || child.value === undefined) {
         walk(child);
         return [child];
@@ -129,9 +129,9 @@ const refLinks = () => (tree: Node) => {
 
 /** A ref link's id back, from its address. */
 const refOfHref = (href: string): Ref | undefined => {
-  const [id = "", flag] = href.slice(REF_HREF.length).split("&");
+  const id = href.slice(REF_HREF.length);
   const kind = refOf(id);
-  return kind === undefined ? undefined : { id, kind, opens: flag === "opens" };
+  return kind === undefined ? undefined : { id, kind };
 };
 
 const REMARK = [remarkGfm, refLinks];

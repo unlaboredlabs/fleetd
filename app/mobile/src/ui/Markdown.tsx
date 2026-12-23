@@ -489,7 +489,7 @@ function Inlines({ nodes, t, ink, onAccent, small = false }: { nodes: readonly I
             return <MentionText key={i} text={n.text} t={t} ink={ink} onAccent={onAccent} plain small={small} />;
           case "code": {
             const kind = refOf(n.text);
-            if (kind === "agent" || kind === "order") return <Name key={i} of={{ id: n.text.trim(), kind, opens: false }} />;
+            if (kind === "agent" || kind === "order") return <Name key={i} of={{ id: n.text.trim(), kind }} />;
             return (
               <Text key={i} style={[styles.inlineCode, small && styles.cellCode, { backgroundColor: onAccent ? "rgba(255,255,255,0.18)" : t.fillQuiet }]}>
                 {small ? n.text.replace(/ /gu, "\u00A0") : n.text}

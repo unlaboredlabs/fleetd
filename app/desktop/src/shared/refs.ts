@@ -1,5 +1,5 @@
 // fleetd's numbered ids as agents and leads write them in text a person reads ("T5945 finished W890"): the apps show
-// each as a chip with the thing's name (the renderer's RefChip, the phone's RefName), never the id. Shared by both.
+// known names (the renderer's RefChip, the phone's Name) and leave other ids as written.
 
 /** What a numbered id names. */
 export type RefKind = "agent" | "order" | "decision" | "request" | "ask" | "message" | "steer" | "change" | "claim" | "file";
@@ -15,20 +15,6 @@ const KIND: Readonly<Record<string, RefKind>> = {
   X: "change",
   C: "claim",
   F: "file",
-};
-
-/** The plain word for one whose name isn't known, or that is gone. */
-export const REF_WORD: Readonly<Record<RefKind, string>> = {
-  agent: "an agent",
-  order: "an order",
-  decision: "a decision",
-  request: "a request",
-  ask: "a question",
-  message: "a message",
-  steer: "a steer",
-  change: "a change",
-  claim: "a claim",
-  file: "a file",
 };
 
 /** A chip's word for its kind, in its tooltip beside the id: "Agent T12". */
@@ -48,14 +34,15 @@ export const REF_NOUN: Readonly<Record<RefKind, string>> = {
 export interface Ref {
   readonly id: string;
   readonly kind: RefKind;
-  /** It opens a sentence: its plain word is capitalized ("An agent finished"). */
-  readonly opens: boolean;
 }
 
 // A whole token: not inside a branch (fleetd/T12-x), a path, a hash (#T1), a mention or a longer word. T, W, D and F
 // are ours from one digit (a young workspace's D5 or F2); the rest also name everyday things at one digit (an M1 Mac,
 // Q4, S3, R2), so they need two.
-const REF = /(?<![\w#@/.\\-])([TWDQNMSXCF])([1-9]\d{0,7})(?![\w-]|\.\w)/gu;
+const REF = /(?<![\w\p{L}#@/.\\-])([TWDQNMSXCF])([1-9]\d{0,7})(?![\w\p{L}-]|\.\w)/gu;
+// A short id followed by a capitalized word on the same line may be part of a name ("T3 Code").
+// Prefer leaving a real id visible to rewriting the name. A second id ("T3 W2") isn't a word here.
+const NAME_FOLLOWS = /^[^\S\r\n]+\p{Lu}\p{L}/u;
 // Two-digit tokens that are something else first: the X11 display server. (F12 is a file far more often than a key in
 // what agents write: the lead names attachments so.)
 const NOT_OURS = new Set(["X11"]);
@@ -113,14 +100,14 @@ export function splitRefs(text: string): Array<string | Ref> {
   };
   for (const m of text.matchAll(REF)) {
     if (named.some((n) => m.index >= n.start && m.index < n.end)) continue;
-    const kind = kindOf(m[1] ?? "", m[2] ?? "");
+    const digits = m[2] ?? "";
+    const kind = kindOf(m[1] ?? "", digits);
     if (kind === undefined) continue;
+    const end = m.index + m[0].length;
+    if (digits.length <= 2 && NAME_FOLLOWS.test(text.slice(end))) continue;
     wordsTo(m.index);
-    // What comes just before it: nothing, or the end of a sentence or line.
-    const near = text.slice(Math.max(0, m.index - 8), m.index);
-    const opens = (m.index <= 8 && near.trim() === "") || /(?:[.!?:]\s+|\n\s*)$/u.test(near);
-    out.push({ id: m[0], kind, opens });
-    last = m.index + m[0].length;
+    out.push({ id: m[0], kind });
+    last = end;
   }
   wordsTo(text.length);
   return out.length === 0 ? [text] : out;
@@ -131,9 +118,3 @@ export const shownWords = (text: string): string => splitRefs(text).map((r) => (
 
 /** Whether `text` holds an id the apps would show as a chip. */
 export const hasRefs = (text: string): boolean => splitRefs(text).some((r) => typeof r !== "string");
-
-/** The plain word for `ref`, capitalized where it opens a sentence. */
-export const refWord = (ref: Ref): string => {
-  const word = REF_WORD[ref.kind];
-  return ref.opens ? word.charAt(0).toUpperCase() + word.slice(1) : word;
-};
