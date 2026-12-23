@@ -217,6 +217,13 @@ test("a limit, a wrong key, a model that's gone and a dead address each end the 
   devbox.key(gone.url);
   await devbox.launch("dead", devbox.connection("chat", gone.url), "try", { role: "worker" });
   expect(await devbox.ended("dead", 1)).toMatchObject({ status: "failed", failure: { class: "network", message: expect.stringContaining(`Can't reach ${new URL(gone.url).host}`) } });
+  // A cloud team's linked machine: the launch's own word keeps the calls off this machine's network.
+  devbox.key(end.url);
+  await devbox.launch("private", { ...devbox.connection("chat", end.url), reach: "public" }, "try private", { role: "worker" });
+  const refused = await devbox.ended("private", 1);
+  expect(refused).toMatchObject({ status: "failed", failure: { class: "network", message: expect.stringContaining("leads to a private address") } });
+  expect(JSON.stringify(refused)).not.toContain(KEY);
+  expect(JSON.stringify(end.asked)).not.toContain("try private");
   expect(devbox.service.loginLimits()).toEqual([]);
   expect(filesWith(join(devbox.dir, "node"), KEY)).toEqual([join(devbox.dir, "node/connections", `${ID}.json`)]);
 });

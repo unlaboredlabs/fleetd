@@ -236,7 +236,7 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
         const mask = typeof masker === "function" ? masker() : masker;
         const body = JSON.stringify(mask && !mask.empty ? mask.jsonValue(parsed) : parsed);
         // `timeout`: Bun's own for a silent connection, five minutes unless said.
-        const post = () => connectionFetch(address)(address + KIND_PATH[kind], { method: "POST", headers, body, signal: request.signal, timeout: CALL_MS } as Parameters<Fetcher>[1]);
+        const post = () => connectionFetch(address, connection.reach)(address + KIND_PATH[kind], { method: "POST", headers, body, signal: request.signal, timeout: CALL_MS } as Parameters<Fetcher>[1]);
         // The service runs a request with the same id once, so one lost on the way there is sent again.
         answer = await post().catch((error: NodeJS.ErrnoException) => {
           if (!spec.hostedRelay || request.signal.aborted || (error.code !== "ECONNRESET" && error.code !== "EPIPE")) throw error;
@@ -244,7 +244,8 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
         });
       } catch (error) {
         if (request.signal.aborted) return new Response(null, { status: 499 });
-        if (error instanceof AddressRefused) fail("invalid_request", error.message);
+        // One that `reach` refuses is out of reach like a dead address: it pauses the endpoint's work alone.
+        if (error instanceof AddressRefused) fail(connection.reach ? "network" : "invalid_request", error.message);
         else fail("network", silence(address, error));
         return giveUp();
       }

@@ -1,4 +1,5 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
+import dns from "node:dns/promises";
 import { modelGone } from "../../src/hub/connections/rules.ts";
 import { Masker } from "../../src/node/mask.ts";
 import { opencodeRelay, SHORT_WAIT_MS } from "../../src/node/runner/host/opencode_relay.ts";
@@ -276,6 +277,20 @@ for (const [gone, all] of [[true, MISSING], [false, PARAMETER]] as const) for (c
     await post();
     expect(modelGone(relay.failure()!)).toBe(gone);
     expect(relay.failure()!.message).toBe(gone ? `Stand-in doesn't know the model ${ID}: ${message}` : `Stand-in refused the request (HTTP ${status}): ${message}`);
+  });
+}
+
+for (const kind of KINDS) {
+  test(`${kind}: kept to public addresses, a private one is never called, and one that turned private since its Test isn't either`, async () => {
+    const lookup = spyOn(dns, "lookup").mockResolvedValue([{ address: "10.0.0.7", family: 4 }] as never);
+    done.push(() => lookup.mockRestore());
+    for (const [host, endpoint] of [["127.0.0.1", undefined], ["models.example.com", "https://models.example.com/v1"]] as const) {
+      const { ep, relay, post } = setup(kind, () => ({ text: "hi" }), { connection: { reach: "public" }, ...(endpoint ? { key: () => ({ value: KEY, endpoint }) } : {}) });
+      expect((await post()).status).toBe(400);
+      expect(ep.asked).toHaveLength(0);
+      // As a dead address: it pauses the endpoint, and nothing else.
+      expect(relay.failure()).toEqual({ class: "network", retries: 0, message: `${host} leads to a private address on this machine, and fleetd cloud calls only public addresses and your own tailnet` });
+    }
   });
 }
 

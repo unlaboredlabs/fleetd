@@ -59,6 +59,10 @@ export type SessionConnection = {
   keyHeader: KeyHeader;
   /** False: the endpoint takes no key, and the node holds none. */
   hasKey: boolean;
+  /** Set by fleetd cloud for a linked machine: where the machine's calls may go, checked at each one. `public`: only the
+   * public internet; `tailnet`: only the team's tailnet, where the address is. Absent: wherever the address leads. Every
+   * node with CAP_OPENCODE obeys it. */
+  reach?: "public" | "tailnet";
   model: {
     /** The endpoint's own ID. */
     id: string;
