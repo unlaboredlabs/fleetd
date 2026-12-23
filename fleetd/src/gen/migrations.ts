@@ -282,6 +282,7 @@ import m278 from "../hub/store/migrations/202612221230_google_connection.sql" wi
 import m279 from "../hub/store/migrations/202612221319_train_base_configs.sql" with { type: "text" };
 import m280 from "../hub/store/migrations/202612221418_chat_bot_cards.sql" with { type: "text" };
 import m281 from "../hub/store/migrations/202612231000_host_order_tokens.sql" with { type: "text" };
+import m282 from "../hub/store/migrations/202612231200_host_apps.sql" with { type: "text" };
 
 export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "0001_initial", sql: m0 },
@@ -566,4 +567,5 @@ export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "202612221319_train_base_configs", sql: m279 },
   { name: "202612221418_chat_bot_cards", sql: m280 },
   { name: "202612231000_host_order_tokens", sql: m281 },
+  { name: "202612231200_host_apps", sql: m282 },
 ];

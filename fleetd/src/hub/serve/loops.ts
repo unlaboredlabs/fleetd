@@ -8,6 +8,7 @@ import { start as s2 } from "../chat/loops.ts";
 import { followOthers } from "../store/events.ts";
 import { start as sClaude } from "../claude_accounts/spread.ts";
 import { start as s4 } from "../github_app/loops.ts";
+import { start as sHostApps } from "../host_apps/loops.ts";
 import { start as sHostTokens } from "../host_tokens/index.ts";
 import { start as s6 } from "../intake/loops.ts";
 import { start as sIssues } from "../issues/loops.ts";
@@ -84,6 +85,7 @@ export function startAll(hub: Hub): void {
   s26(hub); // hub/tasks
   s27(hub); // hub/time
   s28(hub); // hub/train
+  sHostApps(hub); // hub/host_apps, after hub/host_tokens and hub/train: it gives each its way to GitCafe and Origin
   s29(hub); // hub/update
   s30(hub); // hub/usage
   s31(hub); // hub/watchdog

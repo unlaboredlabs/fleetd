@@ -4606,6 +4606,273 @@ export type Grant = {
 
 export type GrantMachines = Star | MachineId[];
 
+/** The workspace's own app on GitCafe or Origin, as the hub keeps it: no key and no token. */
+export type HostApp = {
+  /** The organization (GitCafe) or namespace (Origin) it is installed on; absent until an installation is connected. */
+  account?: string;
+  /** The app's id on the host (not a secret). */
+  appId: string;
+  createdAt: Timestamp;
+  /** While `state` is `disconnecting`: what is left of it. */
+  disconnect?: HostAppDisconnect;
+  host: HostAppHost;
+  /**
+   * The host's page that installs the app; add a `state` of the caller's own to its query. Absent while disconnecting,
+   * and on GitCafe without the app's slug.
+   */
+  installUrl?: string;
+  /** The installation the admin connected, which the app's own key could read. */
+  installationId?: string;
+  /** GitCafe: the Key ID the app's public key is registered under. */
+  keyId?: string;
+  lastTest?: HostAppTest;
+  /**
+   * What the app asks for and the installation was not given, in the host's own names; empty or absent when it has
+   * everything.
+   */
+  missing?: string[];
+  /** The host's name, for people: `GitCafe`, `Origin`. */
+  name: string;
+  /** Origin: the callback the app was registered with, which its install page returns to. */
+  redirect?: string;
+  /** GitCafe: the app's slug, which its install page is named by. */
+  slug?: string;
+  state: HostAppState;
+  /** Where an admin uninstalls it on the host, once it is installed. */
+  uninstallUrl?: string;
+};
+
+/** A disconnect still to finish. */
+export type HostAppDisconnect = {
+  /**
+   * Machines that are offline and still hold a token handed to an order: it ends by itself within 15 minutes, and is
+   * taken out when the machine returns.
+   */
+  machinesHolding: string[];
+  /** In a line a person can act on: `Uninstall fleetd on GitCafe to finish.` */
+  said: string;
+  startedAt: Timestamp;
+  /** The host's own read last showed the installation. The app and its key are forgotten once it doesn't. */
+  stillInstalled: boolean;
+};
+
+export type HostAppDisconnectInput = {
+  host: HostAppHost;
+};
+
+export type HostAppDisconnectOutput = {
+  /** The app while the host still shows its installation; absent once it is gone and forgotten. */
+  app?: HostApp;
+  /**
+   * The workspace has forgotten the app and its key: the host's own read no longer shows the installation, or the host
+   * no longer takes the app's key, so nothing could be read (`said` then says the app may still be installed, and
+   * `uninstallUrl` is where to look).
+   */
+  done: boolean;
+  /**
+   * Machines that are offline and still hold a token: it ends by itself within 15 minutes, and is taken out when the
+   * machine returns.
+   */
+  machinesHolding: string[];
+  next?: string;
+  /** What is left, in a line. */
+  said: string;
+  truncated?: boolean;
+  /** Where an admin uninstalls it on the host, while it is or may still be installed. */
+  uninstallUrl?: string;
+};
+
+export type HostAppGetInput = { [key: string]: unknown };
+
+export type HostAppGetOutput = {
+  /** One per host an admin has set up; none for a host never set up or disconnected. */
+  apps: HostApp[];
+  next?: string;
+  truncated?: boolean;
+};
+
+export type HostAppGuideInput = {
+  host: HostAppHost;
+  /** What the app is called on the host. Absent: fleetd. */
+  name?: string;
+  /** GitCafe: the organization the app is made in, for the link to its Apps page. */
+  organization?: string;
+  /**
+   * Where the host sends the admin after the install, with the installation id: a page of the caller's own (HTTPS, or a
+   * loopback address).
+   */
+  redirect?: string;
+};
+
+export type HostAppGuideOutput = {
+  host: HostAppHost;
+  /**
+   * Commands that make the app's key pair on the admin's own machine: the first writes the private key (what
+   * host_app_key_set takes, sealed), the second prints the public half to register on the host.
+   */
+  keyCommands: string[];
+  /** What host_app_key_set then takes from the admin, in order: `appId`, `keyId`, `slug`, `redirect`, `key`. */
+  needs: string[];
+  next?: string;
+  /** The host's page where the admin makes the app. */
+  page: string;
+  /** What the app asks for, in the host's own names. */
+  scopes: string[];
+  truncated?: boolean;
+  /** What to enter on that page, in its order, each under the host's own label (GitCafe: `Section: Field`). */
+  values: HostAppValue[];
+};
+
+/** A git host a workspace connects with an app of its own. */
+export type HostAppHost = "gitcafe" | "origin";
+
+export type HostAppInstallInput = {
+  host: HostAppHost;
+  /** From the host's return after the install (`installation_id`). */
+  installationId: string;
+};
+
+export type HostAppInstallOutput = {
+  app: HostApp;
+  next?: string;
+  truncated?: boolean;
+};
+
+export type HostAppKeySetInput = {
+  /** The app's id, from its page on the host. */
+  appId: string;
+  host: HostAppHost;
+  /** GitCafe: the Key ID the public key was registered under. */
+  keyId?: string;
+  /** Origin: the callback the app was registered with, exactly. */
+  redirect?: string;
+  /**
+   * `{"key":"<the app's private key, PEM>"}`, sealed (crypto_box_seal) to the hub's own box key (vault_status's
+   * hubBoxKey).
+   */
+  sealed: SealedSecret;
+  /** GitCafe: the app's slug, from its page's address. */
+  slug?: string;
+};
+
+export type HostAppKeySetOutput = {
+  app: HostApp;
+  next?: string;
+  truncated?: boolean;
+};
+
+/** A repo the installation reaches that can't be added, and why. */
+export type HostAppRefused = {
+  /** fleetd's name for it: `origin.cursor.com/acme/shop`. */
+  repo: string;
+  /** In a line: `This repo lives on GitHub. Add it from there.` */
+  why: string;
+};
+
+/** A repo the app's installation reaches. */
+export type HostAppRepo = {
+  description?: string;
+  private: boolean;
+  /** When it last changed, as the host gave it. */
+  pushedAt?: string;
+  /** fleetd's name for it: `git.cafe/acme/shop`. */
+  repo: string;
+  /** What to clone it from. */
+  url: string;
+};
+
+export type HostAppRepoCheckInput = {
+  /** fleetd's name for it (`git.cafe/acme/shop`). */
+  repo: string;
+};
+
+export type HostAppRepoCheckOutput = {
+  next?: string;
+  repo: HostAppRepo;
+  truncated?: boolean;
+};
+
+export type HostAppReposInput = {
+  host: HostAppHost;
+};
+
+export type HostAppReposOutput = {
+  next?: string;
+  /** Why the repos couldn't be listed, in a line; the lists are then empty. */
+  problem?: string;
+  /** Repos the installation reaches that can't be added. */
+  refused: HostAppRefused[];
+  /** Repos to add, by name. */
+  repos: HostAppRepo[];
+  truncated?: boolean;
+};
+
+/** A branch rule fleetd can't satisfy, which holds every pull request into the branch. */
+export type HostAppRule = {
+  /** The host's own name of the setting: `requireLastPushApproval`. */
+  rule: string;
+  /** The ruleset that has it. */
+  ruleset: string;
+  /** In a line a person can act on. */
+  said: string;
+};
+
+export type HostAppRulesInput = {
+  /** Absent: the repo's default branch. */
+  branch?: string;
+  /** fleetd's name for it (`origin.cursor.com/acme/shop`). */
+  repo: string;
+};
+
+export type HostAppRulesOutput = {
+  /** Rules on the branch that hold every pull request fleetd merges; none on a host without such rules. */
+  blocking: HostAppRule[];
+  branch: string;
+  next?: string;
+  repo: string;
+  /** What to change on the host, in a line; absent when nothing is. */
+  said?: string;
+  trainRule: HostAppTrainRule;
+  truncated?: boolean;
+};
+
+/**
+ * `setup`: its key is kept and no installation is connected. `connected`: tokens are made. `disconnecting`: access is
+ * cut and the host still shows the installation.
+ */
+export type HostAppState = "setup" | "connected" | "disconnecting";
+
+/** What the last Test said. */
+export type HostAppTest = {
+  at: Timestamp;
+  ok: boolean;
+  /** In a line a person can act on. */
+  said: string;
+};
+
+export type HostAppTestInput = {
+  host: HostAppHost;
+};
+
+export type HostAppTestOutput = {
+  app: HostApp;
+  next?: string;
+  truncated?: boolean;
+};
+
+/**
+ * Whether the branch requires the check `fleetd/train` from this app, so that only the merge train merges into it.
+ * `missing`: nothing stops a merge around the train.
+ */
+export type HostAppTrainRule = "required" | "missing";
+
+/** A value to enter on the host's page. */
+export type HostAppValue = {
+  /** The host's own label of the field. */
+  label: string;
+  value: string;
+};
+
 /**
  * Whether a machine can host one kind of session, and why, in plain words: "Chrome 131 at /usr/bin/google-chrome",
  * "Android SDK at ~/Android/Sdk, but no /dev/kvm".
@@ -13725,6 +13992,15 @@ export interface ToolMap {
   github_disconnect: { input: GithubDisconnectInput; output: GithubDisconnectOutput };
   google_connect: { input: GoogleConnectInput; output: GoogleConnectOutput };
   google_key_set: { input: GoogleKeySetInput; output: GoogleKeySetOutput };
+  host_app_disconnect: { input: HostAppDisconnectInput; output: HostAppDisconnectOutput };
+  host_app_get: { input: HostAppGetInput; output: HostAppGetOutput };
+  host_app_guide: { input: HostAppGuideInput; output: HostAppGuideOutput };
+  host_app_install: { input: HostAppInstallInput; output: HostAppInstallOutput };
+  host_app_key_set: { input: HostAppKeySetInput; output: HostAppKeySetOutput };
+  host_app_repo_check: { input: HostAppRepoCheckInput; output: HostAppRepoCheckOutput };
+  host_app_repos: { input: HostAppReposInput; output: HostAppReposOutput };
+  host_app_rules: { input: HostAppRulesInput; output: HostAppRulesOutput };
+  host_app_test: { input: HostAppTestInput; output: HostAppTestOutput };
   https_address_add: { input: HttpsAddressAddInput; output: SignIns };
   hub_info: { input: HubInfoInput; output: HubInfoOutput };
   hub_move_cancel: { input: HubMoveCancelInput; output: HubMoveOutput };

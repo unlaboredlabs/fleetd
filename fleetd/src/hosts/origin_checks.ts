@@ -39,6 +39,32 @@ function parameter(p: Row, key: string) {
   return key in p ? p[key] : p[key.replace(/[A-Z]/g, c => "_" + c.toLowerCase())];
 }
 
+/** The pull_request settings fleetd can't satisfy: `policy` refuses every pull request into a branch that has one. */
+const BLOCKING = ["dismissStaleReviewsOnPush", "requireLastPushApproval", "requiredReviewThreadResolution"] as const;
+
+/**
+ * For the screens, before any pull request meets them: the settings on `branch` that `policy` refuses for, each with
+ * its ruleset, and whether the branch requires fleetd/train from this app. Reads what `policy` reads and refuses nothing.
+ */
+export async function blocking(api: Api, repo: string, branch: string, appId?: string) {
+  const meta = await api.meta(repo);
+  const found: { rule: string; ruleset: string }[] = [];
+  let train = false;
+  for (const set of list((await api.get(repoPath(repo) + "/rulesets")).rulesets).map(row)) {
+    if (set.enforcement !== "active" || set.kind !== "merge_branch") continue;
+    if (!applies(set.includedRefNames, branch, meta.defaultBranch) || applies(set.excludedRefNames ?? [], branch, meta.defaultBranch)) continue;
+    for (const rule of list(set.rules).map(row)) {
+      const p = row(rule.parameters ?? {});
+      if (rule.ruleType === "pull_request") {
+        for (const key of BLOCKING) if (flag(parameter(p, key) ?? false)) found.push({ rule: key, ruleset: text(set.name) });
+      } else if (rule.ruleType === "require_status_checks") {
+        train ||= list(p.requiredChecks).map(row).some(c => c.actorKind === "app" && c.actorId === appId && c.groupKey === "fleetd" && c.runKey === "train");
+      }
+    }
+  }
+  return { blocking: found, train };
+}
+
 export async function policy(api: Api, repo: string, branch: string, appId?: string) {
   const meta = await api.meta(repo);
   const sets = list((await api.get(repoPath(repo) + "/rulesets")).rulesets).map(row);
@@ -66,7 +92,7 @@ export async function policy(api: Api, repo: string, branch: string, appId?: str
         else ensure(["deletion", "non_fast_forward", "block_direct_updates", "block_merges", "ref_name_pattern"].includes(text(rule.ruleType)));
       } else if (rule.ruleType === "require_branch_up_to_date") strict = true;
       else if (rule.ruleType === "pull_request") {
-        for (const key of ["dismissStaleReviewsOnPush", "requireLastPushApproval", "requiredReviewThreadResolution"]) {
+        for (const key of BLOCKING) {
           ensure(!flag(parameter(p, key) ?? false), `Origin rule ${key} blocks every matching pull request`);
         }
         reviews = Math.max(reviews, count(parameter(p, "requiredApprovingReviewCount") ?? 1));

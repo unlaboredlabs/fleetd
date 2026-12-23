@@ -8358,6 +8358,729 @@
         }
       ]
     },
+    "HostApp": {
+      "description": "The workspace's own app on GitCafe or Origin, as the hub keeps it: no key and no token.",
+      "properties": {
+        "account": {
+          "description": "The organization (GitCafe) or namespace (Origin) it is installed on; absent until an installation is connected.",
+          "maxLength": 200,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "appId": {
+          "description": "The app's id on the host (not a secret).",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$",
+          "type": "string"
+        },
+        "createdAt": {
+          "$ref": "defs.json#/$defs/Timestamp"
+        },
+        "disconnect": {
+          "$ref": "#/$defs/HostAppDisconnect",
+          "description": "While `state` is `disconnecting`: what is left of it."
+        },
+        "host": {
+          "$ref": "#/$defs/HostAppHost"
+        },
+        "installUrl": {
+          "description": "The host's page that installs the app; add a `state` of the caller's own to its query. Absent while disconnecting, and on GitCafe without the app's slug.",
+          "maxLength": 2000,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "installationId": {
+          "description": "The installation the admin connected, which the app's own key could read.",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$",
+          "type": "string"
+        },
+        "keyId": {
+          "description": "GitCafe: the Key ID the app's public key is registered under.",
+          "pattern": "^[A-Za-z0-9._-]{1,64}$",
+          "type": "string"
+        },
+        "lastTest": {
+          "$ref": "#/$defs/HostAppTest"
+        },
+        "missing": {
+          "description": "What the app asks for and the installation was not given, in the host's own names; empty or absent when it has everything.",
+          "items": {
+            "maxLength": 200,
+            "minLength": 1,
+            "pattern": "^[^\\r\\n]*$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "description": "The host's name, for people: `GitCafe`, `Origin`.",
+          "maxLength": 100,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "redirect": {
+          "description": "Origin: the callback the app was registered with, which its install page returns to.",
+          "maxLength": 2000,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "slug": {
+          "description": "GitCafe: the app's slug, which its install page is named by.",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/HostAppState"
+        },
+        "uninstallUrl": {
+          "description": "Where an admin uninstalls it on the host, once it is installed.",
+          "maxLength": 2000,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "appId",
+        "createdAt",
+        "host",
+        "name",
+        "state"
+      ],
+      "type": "object"
+    },
+    "HostAppDisconnect": {
+      "description": "A disconnect still to finish.",
+      "properties": {
+        "machinesHolding": {
+          "description": "Machines that are offline and still hold a token handed to an order: it ends by itself within 15 minutes, and is taken out when the machine returns.",
+          "items": {
+            "maxLength": 200,
+            "minLength": 1,
+            "pattern": "^[^\\r\\n]*$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "said": {
+          "description": "In a line a person can act on: `Uninstall fleetd on GitCafe to finish.`",
+          "maxLength": 1000,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "startedAt": {
+          "$ref": "defs.json#/$defs/Timestamp"
+        },
+        "stillInstalled": {
+          "description": "The host's own read last showed the installation. The app and its key are forgotten once it doesn't.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "machinesHolding",
+        "said",
+        "startedAt",
+        "stillInstalled"
+      ],
+      "type": "object"
+    },
+    "HostAppDisconnectInput": {
+      "properties": {
+        "host": {
+          "$ref": "#/$defs/HostAppHost"
+        }
+      },
+      "required": [
+        "host"
+      ],
+      "type": "object"
+    },
+    "HostAppDisconnectOutput": {
+      "properties": {
+        "app": {
+          "$ref": "#/$defs/HostApp",
+          "description": "The app while the host still shows its installation; absent once it is gone and forgotten."
+        },
+        "done": {
+          "description": "The workspace has forgotten the app and its key: the host's own read no longer shows the installation, or the host no longer takes the app's key, so nothing could be read (`said` then says the app may still be installed, and `uninstallUrl` is where to look).",
+          "type": "boolean"
+        },
+        "machinesHolding": {
+          "description": "Machines that are offline and still hold a token: it ends by itself within 15 minutes, and is taken out when the machine returns.",
+          "items": {
+            "maxLength": 200,
+            "minLength": 1,
+            "pattern": "^[^\\r\\n]*$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "next": {
+          "type": "string"
+        },
+        "said": {
+          "description": "What is left, in a line.",
+          "maxLength": 1000,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "uninstallUrl": {
+          "description": "Where an admin uninstalls it on the host, while it is or may still be installed.",
+          "maxLength": 2000,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "done",
+        "machinesHolding",
+        "said"
+      ],
+      "type": "object"
+    },
+    "HostAppGetInput": {
+      "type": "object"
+    },
+    "HostAppGetOutput": {
+      "properties": {
+        "apps": {
+          "description": "One per host an admin has set up; none for a host never set up or disconnected.",
+          "items": {
+            "$ref": "#/$defs/HostApp"
+          },
+          "type": "array"
+        },
+        "next": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "apps"
+      ],
+      "type": "object"
+    },
+    "HostAppGuideInput": {
+      "properties": {
+        "host": {
+          "$ref": "#/$defs/HostAppHost"
+        },
+        "name": {
+          "description": "What the app is called on the host. Absent: fleetd.",
+          "pattern": "^[^\\r\\n]{1,60}$",
+          "type": "string"
+        },
+        "organization": {
+          "description": "GitCafe: the organization the app is made in, for the link to its Apps page.",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$",
+          "type": "string"
+        },
+        "redirect": {
+          "description": "Where the host sends the admin after the install, with the installation id: a page of the caller's own (HTTPS, or a loopback address).",
+          "pattern": "^(https://[^\\s]{1,1900}|http://127\\.0\\.0\\.1:[1-9][0-9]{0,4}(/[A-Za-z0-9/._-]*)?)$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "host"
+      ],
+      "type": "object"
+    },
+    "HostAppGuideOutput": {
+      "properties": {
+        "host": {
+          "$ref": "#/$defs/HostAppHost"
+        },
+        "keyCommands": {
+          "description": "Commands that make the app's key pair on the admin's own machine: the first writes the private key (what host_app_key_set takes, sealed), the second prints the public half to register on the host.",
+          "items": {
+            "maxLength": 500,
+            "minLength": 1,
+            "pattern": "^[^\\r\\n]*$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "needs": {
+          "description": "What host_app_key_set then takes from the admin, in order: `appId`, `keyId`, `slug`, `redirect`, `key`.",
+          "items": {
+            "maxLength": 100,
+            "minLength": 1,
+            "pattern": "^[^\\r\\n]*$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "next": {
+          "type": "string"
+        },
+        "page": {
+          "description": "The host's page where the admin makes the app.",
+          "maxLength": 2000,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "scopes": {
+          "description": "What the app asks for, in the host's own names.",
+          "items": {
+            "maxLength": 200,
+            "minLength": 1,
+            "pattern": "^[^\\r\\n]*$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "values": {
+          "description": "What to enter on that page, in its order, each under the host's own label (GitCafe: `Section: Field`).",
+          "items": {
+            "$ref": "#/$defs/HostAppValue"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "host",
+        "keyCommands",
+        "needs",
+        "page",
+        "scopes",
+        "values"
+      ],
+      "type": "object"
+    },
+    "HostAppHost": {
+      "description": "A git host a workspace connects with an app of its own.",
+      "enum": [
+        "gitcafe",
+        "origin"
+      ],
+      "type": "string"
+    },
+    "HostAppInstallInput": {
+      "properties": {
+        "host": {
+          "$ref": "#/$defs/HostAppHost"
+        },
+        "installationId": {
+          "description": "From the host's return after the install (`installation_id`).",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "host",
+        "installationId"
+      ],
+      "type": "object"
+    },
+    "HostAppInstallOutput": {
+      "properties": {
+        "app": {
+          "$ref": "#/$defs/HostApp"
+        },
+        "next": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "app"
+      ],
+      "type": "object"
+    },
+    "HostAppKeySetInput": {
+      "properties": {
+        "appId": {
+          "description": "The app's id, from its page on the host.",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$",
+          "type": "string"
+        },
+        "host": {
+          "$ref": "#/$defs/HostAppHost"
+        },
+        "keyId": {
+          "description": "GitCafe: the Key ID the public key was registered under.",
+          "pattern": "^[A-Za-z0-9._-]{1,64}$",
+          "type": "string"
+        },
+        "redirect": {
+          "description": "Origin: the callback the app was registered with, exactly.",
+          "pattern": "^(https://[^\\s]{1,1900}|http://127\\.0\\.0\\.1:[1-9][0-9]{0,4}(/[A-Za-z0-9/._-]*)?)$",
+          "type": "string"
+        },
+        "sealed": {
+          "$ref": "#/$defs/SealedSecret",
+          "description": "`{\"key\":\"<the app's private key, PEM>\"}`, sealed (crypto_box_seal) to the hub's own box key (vault_status's hubBoxKey)."
+        },
+        "slug": {
+          "description": "GitCafe: the app's slug, from its page's address.",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "appId",
+        "host",
+        "sealed"
+      ],
+      "type": "object"
+    },
+    "HostAppKeySetOutput": {
+      "properties": {
+        "app": {
+          "$ref": "#/$defs/HostApp"
+        },
+        "next": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "app"
+      ],
+      "type": "object"
+    },
+    "HostAppRefused": {
+      "description": "A repo the installation reaches that can't be added, and why.",
+      "properties": {
+        "repo": {
+          "description": "fleetd's name for it: `origin.cursor.com/acme/shop`.",
+          "pattern": "^(git\\.cafe|origin\\.cursor\\.com)/[A-Za-z0-9][A-Za-z0-9._-]{0,99}/[A-Za-z0-9._-]{1,100}$",
+          "type": "string"
+        },
+        "why": {
+          "description": "In a line: `This repo lives on GitHub. Add it from there.`",
+          "maxLength": 1000,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "repo",
+        "why"
+      ],
+      "type": "object"
+    },
+    "HostAppRepo": {
+      "description": "A repo the app's installation reaches.",
+      "properties": {
+        "description": {
+          "maxLength": 2000,
+          "type": "string"
+        },
+        "private": {
+          "type": "boolean"
+        },
+        "pushedAt": {
+          "description": "When it last changed, as the host gave it.",
+          "maxLength": 100,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "repo": {
+          "description": "fleetd's name for it: `git.cafe/acme/shop`.",
+          "pattern": "^(git\\.cafe|origin\\.cursor\\.com)/[A-Za-z0-9][A-Za-z0-9._-]{0,99}/[A-Za-z0-9._-]{1,100}$",
+          "type": "string"
+        },
+        "url": {
+          "description": "What to clone it from.",
+          "maxLength": 2000,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "private",
+        "repo",
+        "url"
+      ],
+      "type": "object"
+    },
+    "HostAppRepoCheckInput": {
+      "properties": {
+        "repo": {
+          "description": "fleetd's name for it (`git.cafe/acme/shop`).",
+          "pattern": "^(git\\.cafe|origin\\.cursor\\.com)/[A-Za-z0-9][A-Za-z0-9._-]{0,99}/[A-Za-z0-9._-]{1,100}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "repo"
+      ],
+      "type": "object"
+    },
+    "HostAppRepoCheckOutput": {
+      "properties": {
+        "next": {
+          "type": "string"
+        },
+        "repo": {
+          "$ref": "#/$defs/HostAppRepo"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "repo"
+      ],
+      "type": "object"
+    },
+    "HostAppReposInput": {
+      "properties": {
+        "host": {
+          "$ref": "#/$defs/HostAppHost"
+        }
+      },
+      "required": [
+        "host"
+      ],
+      "type": "object"
+    },
+    "HostAppReposOutput": {
+      "properties": {
+        "next": {
+          "type": "string"
+        },
+        "problem": {
+          "description": "Why the repos couldn't be listed, in a line; the lists are then empty.",
+          "maxLength": 1000,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "refused": {
+          "description": "Repos the installation reaches that can't be added.",
+          "items": {
+            "$ref": "#/$defs/HostAppRefused"
+          },
+          "type": "array"
+        },
+        "repos": {
+          "description": "Repos to add, by name.",
+          "items": {
+            "$ref": "#/$defs/HostAppRepo"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "refused",
+        "repos"
+      ],
+      "type": "object"
+    },
+    "HostAppRule": {
+      "description": "A branch rule fleetd can't satisfy, which holds every pull request into the branch.",
+      "properties": {
+        "rule": {
+          "description": "The host's own name of the setting: `requireLastPushApproval`.",
+          "maxLength": 200,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "ruleset": {
+          "description": "The ruleset that has it.",
+          "maxLength": 500,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "said": {
+          "description": "In a line a person can act on.",
+          "maxLength": 1000,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "rule",
+        "ruleset",
+        "said"
+      ],
+      "type": "object"
+    },
+    "HostAppRulesInput": {
+      "properties": {
+        "branch": {
+          "description": "Absent: the repo's default branch.",
+          "pattern": "^[^\\s~^:?*\\[\\\\]{1,250}$",
+          "type": "string"
+        },
+        "repo": {
+          "description": "fleetd's name for it (`origin.cursor.com/acme/shop`).",
+          "pattern": "^(git\\.cafe|origin\\.cursor\\.com)/[A-Za-z0-9][A-Za-z0-9._-]{0,99}/[A-Za-z0-9._-]{1,100}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "repo"
+      ],
+      "type": "object"
+    },
+    "HostAppRulesOutput": {
+      "properties": {
+        "blocking": {
+          "description": "Rules on the branch that hold every pull request fleetd merges; none on a host without such rules.",
+          "items": {
+            "$ref": "#/$defs/HostAppRule"
+          },
+          "type": "array"
+        },
+        "branch": {
+          "maxLength": 250,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "next": {
+          "type": "string"
+        },
+        "repo": {
+          "pattern": "^(git\\.cafe|origin\\.cursor\\.com)/[A-Za-z0-9][A-Za-z0-9._-]{0,99}/[A-Za-z0-9._-]{1,100}$",
+          "type": "string"
+        },
+        "said": {
+          "description": "What to change on the host, in a line; absent when nothing is.",
+          "maxLength": 2000,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "trainRule": {
+          "$ref": "#/$defs/HostAppTrainRule"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "blocking",
+        "branch",
+        "repo",
+        "trainRule"
+      ],
+      "type": "object"
+    },
+    "HostAppState": {
+      "description": "`setup`: its key is kept and no installation is connected. `connected`: tokens are made. `disconnecting`: access is cut and the host still shows the installation.",
+      "enum": [
+        "setup",
+        "connected",
+        "disconnecting"
+      ],
+      "type": "string"
+    },
+    "HostAppTest": {
+      "description": "What the last Test said.",
+      "properties": {
+        "at": {
+          "$ref": "defs.json#/$defs/Timestamp"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "said": {
+          "description": "In a line a person can act on.",
+          "maxLength": 1000,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "at",
+        "ok",
+        "said"
+      ],
+      "type": "object"
+    },
+    "HostAppTestInput": {
+      "properties": {
+        "host": {
+          "$ref": "#/$defs/HostAppHost"
+        }
+      },
+      "required": [
+        "host"
+      ],
+      "type": "object"
+    },
+    "HostAppTestOutput": {
+      "properties": {
+        "app": {
+          "$ref": "#/$defs/HostApp"
+        },
+        "next": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "app"
+      ],
+      "type": "object"
+    },
+    "HostAppTrainRule": {
+      "description": "Whether the branch requires the check `fleetd/train` from this app, so that only the merge train merges into it. `missing`: nothing stops a merge around the train.",
+      "enum": [
+        "required",
+        "missing"
+      ],
+      "type": "string"
+    },
+    "HostAppValue": {
+      "description": "A value to enter on the host's page.",
+      "properties": {
+        "label": {
+          "description": "The host's own label of the field.",
+          "maxLength": 200,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "value": {
+          "maxLength": 4000,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "value"
+      ],
+      "type": "object"
+    },
     "HttpsAddressAddInput": {
       "type": "object"
     },
@@ -11662,6 +12385,60 @@
         "google_key_set.output": {
           "$ref": "#/$defs/GoogleKeySetOutput"
         },
+        "host_app_disconnect.input": {
+          "$ref": "#/$defs/HostAppDisconnectInput"
+        },
+        "host_app_disconnect.output": {
+          "$ref": "#/$defs/HostAppDisconnectOutput"
+        },
+        "host_app_get.input": {
+          "$ref": "#/$defs/HostAppGetInput"
+        },
+        "host_app_get.output": {
+          "$ref": "#/$defs/HostAppGetOutput"
+        },
+        "host_app_guide.input": {
+          "$ref": "#/$defs/HostAppGuideInput"
+        },
+        "host_app_guide.output": {
+          "$ref": "#/$defs/HostAppGuideOutput"
+        },
+        "host_app_install.input": {
+          "$ref": "#/$defs/HostAppInstallInput"
+        },
+        "host_app_install.output": {
+          "$ref": "#/$defs/HostAppInstallOutput"
+        },
+        "host_app_key_set.input": {
+          "$ref": "#/$defs/HostAppKeySetInput"
+        },
+        "host_app_key_set.output": {
+          "$ref": "#/$defs/HostAppKeySetOutput"
+        },
+        "host_app_repo_check.input": {
+          "$ref": "#/$defs/HostAppRepoCheckInput"
+        },
+        "host_app_repo_check.output": {
+          "$ref": "#/$defs/HostAppRepoCheckOutput"
+        },
+        "host_app_repos.input": {
+          "$ref": "#/$defs/HostAppReposInput"
+        },
+        "host_app_repos.output": {
+          "$ref": "#/$defs/HostAppReposOutput"
+        },
+        "host_app_rules.input": {
+          "$ref": "#/$defs/HostAppRulesInput"
+        },
+        "host_app_rules.output": {
+          "$ref": "#/$defs/HostAppRulesOutput"
+        },
+        "host_app_test.input": {
+          "$ref": "#/$defs/HostAppTestInput"
+        },
+        "host_app_test.output": {
+          "$ref": "#/$defs/HostAppTestOutput"
+        },
         "https_address_add.input": {
           "$ref": "#/$defs/HttpsAddressAddInput"
         },
@@ -12980,6 +13757,24 @@
         "google_connect.output",
         "google_key_set.input",
         "google_key_set.output",
+        "host_app_disconnect.input",
+        "host_app_disconnect.output",
+        "host_app_get.input",
+        "host_app_get.output",
+        "host_app_guide.input",
+        "host_app_guide.output",
+        "host_app_install.input",
+        "host_app_install.output",
+        "host_app_key_set.input",
+        "host_app_key_set.output",
+        "host_app_repo_check.input",
+        "host_app_repo_check.output",
+        "host_app_repos.input",
+        "host_app_repos.output",
+        "host_app_rules.input",
+        "host_app_rules.output",
+        "host_app_test.input",
+        "host_app_test.output",
         "https_address_add.input",
         "https_address_add.output",
         "hub_info.input",
