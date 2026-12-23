@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { askRules, launchRules, leadAsking, never, neverWhy, runsUnasked, toolPolicy, verdict } from "../src/hub/integrations/policy.ts";
-import { newSince, oneSwitch } from "../src/hub/mcp_servers/model.ts";
+import { calledIn, newSince, oneSwitch, sameSet } from "../src/hub/mcp_servers/model.ts";
 import { checkScope, mayChange, sameTransport } from "../src/hub/mcp_servers/rules.ts";
 import { refused as stepRefused } from "../src/hub/project_lead/confirm_rules.ts";
 import { floor } from "../src/hub/project_lead/review.ts";
@@ -19,6 +19,16 @@ test("an MCP server's role switch, a lead's new servers, its scope and who may c
   expect(() => mayChange(key("agent", "admin", "*"), { kind: "global" })).toThrow("Only a person");
   expect(sameTransport({ type: "stdio", command: "x" }, { type: "stdio", command: "x", args: [] })).toBe(true);
   expect(sameTransport({ type: "http", url: "https://a" }, { type: "sse", url: "https://a" })).toBe(false);
+});
+
+test("another account signed in to a lead's connection is a change; a lead from before accounts were kept isn't restarted for one", () => {
+  const set = (accounts?: Record<string, string>) => ({ userServers: true as const, servers: { google: "1" }, ...(accounts ? { accounts } : {}) });
+  const ann = set({ google: "ann@example.com" });
+  expect(sameSet(ann, set({ google: "ann@example.com" }))).toBe(true);
+  expect(sameSet(ann, set({ google: "work@example.com" }))).toBe(false);
+  expect(sameSet(set(), ann)).toBe(true);
+  expect(sameSet(set(), { ...ann, servers: { google: "2" } })).toBe(false);
+  expect([calledIn(ann, "google"), calledIn(ann, "notion")]).toEqual(["Google (ann@example.com)", "notion"]);
 });
 
 test("integration policy blocks escaped and unescaped credentials and distinguishes emails from links", () => {

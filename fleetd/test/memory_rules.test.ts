@@ -140,6 +140,47 @@ test("team rules reach each bot, not private files, even when resuming after one
   } finally { done(); }
 });
 
+test("the topic hint needs a topic and only suggests tools the agent can use", () => {
+  const { hub, done } = testHub();
+  try {
+    const memory = Memory.of(hub);
+    const you = { kind: "person", person: "owner" } as const;
+    memory.set(userTarget("owner"), "- Keep it short.\n");
+    expect(memory.injected(PROJECT, false, you).text).not.toContain("memory_read");
+    memory.set(userTarget("owner"), "- [design](design.md)\n");
+    const restricted = memory.injected(PROJECT, false, you, false);
+    expect(restricted.text).toContain("design — only your lead can open these topics with memory_read.");
+    expect(restricted.text).not.toContain("ask_lead");
+    expect(restricted.personal).toEqual({ personId: "owner", text: restricted.text, trailing: 0 });
+  } finally { done(); }
+});
+
+test("only agents get topic guidance, leaving the lead's prompt and both cores intact", () => {
+  const { hub, done } = testHub();
+  try {
+    const memory = Memory.of(hub);
+    const you = { kind: "person", person: "owner" } as const;
+    const user = "- Use memory_read for design.\n- [design](design.md)\n";
+    const project = "- [ci](ci.md)\n- Run tests.\n";
+    memory.set(userTarget("owner"), user);
+    memory.set(projectTarget(PROJECT), project);
+    const agent = memory.injected(PROJECT, false, you);
+    expect(agent.text).toContain("- Use memory_read for design.");
+    expect(agent.text).toContain("- Run tests.");
+    expect(agent.text).not.toContain("(design.md)");
+    expect(agent.text).not.toContain("(ci.md)");
+    expect(memory.read(userTarget("owner"))).toBe(user);
+    expect(memory.read(projectTarget(PROJECT))).toBe(project);
+
+    const human = "\n\n### How the human works (user.md)\n" + user.trimEnd();
+    const bot = "\n\n### This bot (MEMORY.md)\n" + project.trimEnd();
+    expect(memory.injected(PROJECT, true, you)).toEqual({
+      text: "## Memory\nWhat you remembered in earlier sessions, with `remember`. Open a topic with `memory_read` when its work comes up: scope user for one listed under how the human works." + human + bot,
+      personal: { personId: "owner", text: human, trailing: bot.length },
+    });
+  } finally { done(); }
+});
+
 for (const kind of ["write", "read", "review"] as const) {
   test(`${kind} launch gets both cores once, not topic bodies, and its pin protects personal memory`, async () => {
     const home = tempHome();
@@ -151,14 +192,23 @@ for (const kind of ["write", "read", "review"] as const) {
       memory.remember(P, "owner", { scope: "user", text: "Use short sentences." });
       memory.remember(P, "owner", { scope: "user", topic: "design", text: "Use blue links." });
       memory.remember(P, undefined, { scope: "project", text: "Keep tests offline." });
+      memory.remember(P, undefined, { scope: "project", topic: "ci", text: "Test on devbox." });
       const task = await spawn("Check stock", kind);
       const system = ports.launches[0]?.request.systemPrompt;
       expect(system?.split("Use short sentences.")).toHaveLength(2);
       expect(system).toContain("Keep tests offline.");
       expect(system).not.toContain("Use blue links.");
+      expect(system).not.toContain("Test on devbox.");
+      const guidance = "only your lead can open these topics with memory_read. Use ask_lead if you need one.";
+      expect(system).toContain(`design, ci — ${guidance}`);
       const pins = prompts(hub.db);
-      expect(pins.session(P.machineId, task.threadRef!.threadId, "owner")?.text).toContain("Use short sentences.");
-      expect(pins.session(P.machineId, task.threadRef!.threadId, "other")?.text).not.toContain("Use short sentences.");
+      const owner = pins.session(P.machineId, task.threadRef!.threadId, "owner")!.text;
+      const other = pins.session(P.machineId, task.threadRef!.threadId, "other")!.text;
+      expect(owner).toContain("Use short sentences.");
+      expect(owner).toContain(`design, ci — ${guidance}`);
+      expect(other).not.toContain("Use short sentences.");
+      expect(other).not.toContain("design, ");
+      expect(other).toContain(`ci — ${guidance}`);
     } finally { hub.db.close(); home.done(); }
   });
 }

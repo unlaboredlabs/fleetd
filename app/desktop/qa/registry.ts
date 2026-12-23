@@ -103,10 +103,10 @@ export const fixtures = [
   "showcase-simple",
   // ...and its lead texting billing's: the landing page's Agents message each other section.
   "showcase-relay",
-  // ...and its three PRs reviewed by three models, each at its own time: the landing page's What is a software factory?
-  "showcase-factory",
   // A PR reviewed as one verdict, for the PR page and the chat card (fixtures/reviews).
   "reviews-council",
+  // Connections with two Google accounts, a row each (fixtures/connections).
+  "connections-google-two",
 ] as const;
 export type FixtureName = (typeof fixtures)[number];
 
@@ -330,6 +330,7 @@ export const screens: readonly Screen[] = [
       await expect(page.getByRole("combobox", { name: "Workspace" })).toBeFocused();
     },
   },
+  { id: "connections", route: "#/connections", fixtures: ["connections-google-two"] },
   { id: "settings.hub.denied", route: "#/settings/hub/people", fixtures: ["admin-member", "cloud-people-member"] },
   // GitCafe and Origin: the guide to connect one, one connected, and one on its way out.
   { id: "settings.hub.gitcafe", route: "#/settings/hub/github", fixtures: ["connections-hosts"], open: async (page) => page.getByRole("button", { name: "Connect GitCafe" }).click() },

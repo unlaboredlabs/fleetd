@@ -4,7 +4,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type PointerEvent, type RefObject } from "react";
 import { Button, RoleTag, Text, Truncate, cx } from "../../ui";
 import { barCard, laneCard, pathCard, type Card } from "./cards";
-import { CAT_LABEL, SHOWN, clockMs, fmtDur, type Names } from "./format";
+import { TIME_HEADINGS, TIME_PARTS, TIME_PART_IDS, partLabel } from "../../../shared/timeParts";
+import { partStyle } from "./look";
+import { clockMs, fmtDur, type Names } from "./format";
 import { axisTicks, hit, padded, ranOn, rowRange, wholeView, type Bar, type Model, type Row } from "./model";
 import { useData } from "../../src/data/react";
 import { fmtTokens } from "../live/format";
@@ -393,12 +395,19 @@ export function Timeline({ model: m, names, nowMs, view, onView, lit, onSpan }: 
         </div>
       </div>
       <div className={cx(s.legend)}>
-        {SHOWN.map((c) => (
-          <span key={c} className={cx(s.legendItem)}>
-            <span className={cx(s.swatch, s[`sw_${c}`])} />
-            <Text size="xs" tone="quiet">
-              {CAT_LABEL[c]}
+        {TIME_HEADINGS.map((h) => (
+          <span key={h} className={cx(s.legendGroup)}>
+            <Text size="xs" className={cx(s.legendHead)}>
+              {h}
             </Text>
+            {TIME_PART_IDS.filter((p) => TIME_PARTS[p].heading === h).map((p) => (
+              <span key={p} className={cx(s.legendItem)}>
+                <span className={cx(s.swatch)} style={partStyle(p)} />
+                <Text size="xs" tone="quiet">
+                  {partLabel(p)}
+                </Text>
+              </span>
+            ))}
           </span>
         ))}
         <span className={cx(s.legendItem)}>

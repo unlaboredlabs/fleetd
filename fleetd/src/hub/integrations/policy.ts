@@ -8,7 +8,7 @@
 // reads and none of these rules: for a bot whose "Ask me before it acts" is Never all its tools run unasked, and for
 // one on Always or When unsure only a tool whose name says it sends, shares, deletes or spends asks (D2044), and
 // says it by its verb: a message, a payment or a share link the name only mentions is no reason to ask.
-import type { McpServer, ToolAction, ToolPolicy, ToolPreview } from "../../shared/contracts.ts";
+import type { McpOauth, McpServer, ToolAction, ToolPolicy, ToolPreview } from "../../shared/contracts.ts";
 import { redact } from "../../shared/redact.ts";
 import { type AskingServer, PENDING_INPUT_MAX } from "../../shared/sessions.ts";
 import { GOOGLE_TOOLS, googleAction, googleAsks, googlePolicy } from "../google/tools.ts";
@@ -465,13 +465,13 @@ export const CUSTOM_ASK_WORDS: readonly string[] = [
  * or When unsure, which only a custom connection's tool hangs on (`custom`): with it, a call whose name says it sends,
  * shares, deletes or spends asks as any connection's does; without it, and for every other name, the call runs (D2044).
  */
-export function verdict(toolName: string, input: unknown, servers: AskingServer[], asks = false): Verdict | undefined {
+export function verdict(toolName: string, input: unknown, servers: (AskingServer & { oauth?: Pick<McpOauth, "account"> })[], asks = false): Verdict | undefined {
   const parts = split(toolName, servers);
   if (!parts) return undefined;
   const [serverName, tool] = parts;
   if (serverName.toLowerCase() === FLEETD_SERVER) return undefined;
   const server = servers.find((s) => s.name === serverName);
-  if (server?.provider !== undefined) return providedVerdict(serverName, tool, input);
+  if (server?.provider !== undefined) return providedVerdict(serverName, tool, input, server.oauth?.account);
   if (isCustom(server)) {
     const act = asks ? customAsks(tool, input) : undefined;
     return act === undefined ? { allow: true } : asked(serverName, tool, act, input, pretty(input));
@@ -496,12 +496,15 @@ function asked(server: string, tool: string, action: ToolAction, input: unknown,
   return p ? { ask: p } : { block: "Blocked by fleetd: this tool's name can't be shown on an approval card." };
 }
 
-/** A call of a connection with fleetd's own fixed tools: each says itself what it does, so no name is guessed at. */
-function providedVerdict(server: string, tool: string, input: unknown): Verdict {
+/** A call of a connection with fleetd's own fixed tools: each says itself what it does, so no name is guessed at. Its
+ * card says which account it is made as. */
+function providedVerdict(server: string, tool: string, input: unknown, account?: string): Verdict {
   const action = googleAction(tool, input);
   if (action === undefined) return { block: "Blocked by fleetd: this connection has no such tool." };
   if (!googleAsks(action)) return { allow: true };
-  return asked(server, tool, action, input, pretty(input));
+  const said = asked(server, tool, action, input, pretty(input));
+  if (!("ask" in said) || !account) return said;
+  return { ask: { ...said.ask, account, title: clipUtf16(`Use ${tool} as ${account}`.replace(/\s+/g, " "), 200) } };
 }
 
 /** Characters that `JSON.stringify` escapes, so their raw string form differs from how they appear in JSON text. */

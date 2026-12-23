@@ -63,6 +63,25 @@ describe("approvals", () => {
   });
 });
 
+describe("a send through one of several Google accounts", () => {
+  it("names the address it goes out from", () => {
+    const view = approvalView(
+      {
+        ...asked("r1"),
+        permission: {
+          requestId: "p1",
+          threadId: "t1",
+          toolName: "mcp__google-2__gmail_send",
+          summary: "Sends a mail",
+          preview: { title: "Use gmail_send as work@example.com", input: "{}", server: "google-2", account: "work@example.com", tool: "gmail_send", action: "send" },
+        },
+      },
+      "storefront",
+    );
+    expect(view.title).toBe("storefront wants to use gmail_send as work@example.com");
+  });
+});
+
 describe("a lead's proposal for a new bot", () => {
   const card = (shown: Record<string, unknown>): HumanRequest => ({
     ...asked("r1"),

@@ -664,9 +664,9 @@ function ApprovalItem({ item, read, asker, face }: { item: CommandApprovalItem; 
                         <InlineCode>
                           <Exact text={preview.tool} ltr />
                         </InlineCode>
-                        {" on "}
+                        {preview.account === undefined ? " on " : " as "}
                         <InlineCode>
-                          <Exact text={preview.server} ltr />
+                          <Exact text={preview.account ?? preview.server} ltr />
                         </InlineCode>
                       </>
                     )
@@ -700,7 +700,7 @@ function ApprovalItem({ item, read, asker, face }: { item: CommandApprovalItem; 
           ...(ask?.fields ?? []).flatMap((f) => [...f.values, f.from]),
           ...(ask?.was?.guests ?? []),
           ask?.was?.place,
-          ask?.account?.address,
+          preview?.account,
         ]}
         lines={[...(gated?.argv ?? []), gated?.reason, permission?.summary, preview?.input, ask?.text?.value]}
       />

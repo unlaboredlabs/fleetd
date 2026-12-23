@@ -343,6 +343,8 @@ export type RelayHeaders = {
   signsIn: boolean;
   /** The hub reaches it: the relay answers from fleetd's fixed tools for it. */
   provider?: string;
+  /** With `provider`: the address the session was told it is signed in with. */
+  account?: string;
   /** Its requests go through the node (`mcp_fetch`) and the hub's Tailscale route. */
   viaHub?: true;
 };
@@ -357,11 +359,11 @@ export class RelayRefused extends Error {
   }
 }
 
-/** Whether `name` is a connection the hub reaches (`provider`) among the servers kept for the session whose directory
- * is `dir`: the ones it was started with, which for a session kept to a few tools are the ones its list names. */
-export function hubReached(dir: string, name: unknown): boolean {
+/** The connection `name` the hub reaches (`provider`) among the servers kept for the session whose directory is `dir`:
+ * the ones it was started with, which for a session kept to a few tools are the ones its list names. */
+export function hubReached(dir: string, name: unknown): McpSessionServer | undefined {
   const k = kept(dir);
-  return !!k && ofRole(k).some((s) => s.name === name && s.provider !== undefined);
+  return k && ofRole(k).find((s) => s.name === name && s.provider !== undefined);
 }
 
 /** The relayed server `name` of the session whose directory is `dir`, with its headers as the node holds them now. */
@@ -383,7 +385,7 @@ export function relayHeaders(home: string, dir: string, name: string): RelayHead
     headers,
     fingerprint: fingerprintOf(token),
     signsIn: server.oauth === true,
-    ...(server.provider !== undefined ? { provider: server.provider } : {}),
+    ...(server.provider !== undefined ? { provider: server.provider, ...(server.account !== undefined ? { account: server.account } : {}) } : {}),
     ...(server.tailnet === true && viaHub() ? { viaHub: true as const } : {}),
   };
 }

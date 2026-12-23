@@ -161,7 +161,7 @@ describe("what is too long for a card", () => {
 /** A line as it reads, old words in ~~. */
 const reads = (l: AskLine): string => {
   const people = (l.people ?? []).join(", ");
-  return [l.word === undefined ? "" : `${l.word} `, l.old === true ? `~~${people}~~` : people, ...(l.pieces ?? []).map((p) => (p.as === "old" ? `~~${p.text ?? ""}~~` : (p.text ?? p.own ?? "")))].join("");
+  return [l.word === undefined ? "" : `${l.word} `, l.old === true ? `~~${people}~~` : people, ...(l.pieces ?? []).map((p) => (p.as === "old" ? `~~${p.text ?? ""}~~` : (p.text ?? p.own)))].join("");
 };
 const card = (tool: string, input: unknown, more: Partial<ToolPreview> = {}) => {
   const sheet = askSheet(ask(tool, input, more) as GoogleAsk);
@@ -170,7 +170,7 @@ const card = (tool: string, input: unknown, more: Partial<ToolPreview> = {}) => 
 
 describe("what its card says", () => {
   const about = { title: "Lunch", start: "2026-02-03T12:30:00", end: "2026-02-03T13:30:00", timezone: "Europe/London", location: "Dishoom", guests: ["ana@example.com", "bo@example.com"] };
-  const change = (input: object, was: ToolPreview["about"] = about) => card("calendar_update_event", { event_id: "e1", ...input }, was === undefined ? {} : { about: was });
+  const change = (input: object, was = about) => card("calendar_update_event", { event_id: "e1", ...input }, { about: was });
 
   it("every fact of a call is on it", () => {
     for (const i of google.items) {
