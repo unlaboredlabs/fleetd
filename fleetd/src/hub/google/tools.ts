@@ -3,6 +3,7 @@
 // what its answer says. A tool that isn't here can't be run, whatever an agent asks for: nothing deletes mail for
 // good, and arguments go out only as the fields named here. Pure: the hub and fleetd's cloud both run it.
 import { createHash } from "node:crypto";
+import type { ToolAbout } from "../../shared/contracts.ts";
 
 export type GoogleApp = "Gmail" | "Calendar" | "Drive" | "Docs" | "Sheets";
 /** What a call does. `read` and `write` (the person's own files, drafts and calendar) run; the rest follow the bot's
@@ -75,6 +76,19 @@ const mail = (max: number) => (m: Args) =>
     text: typeof m.messageText === "string" ? cut(mailText(m.messageText), max) : undefined,
   });
 const at = (v: unknown) => str(obj(v).dateTime) ?? str(obj(v).date);
+/** One end of an event as a clock in `zone` says it, the way a call gives one; undefined when that can't be told. */
+const local = (v: unknown, zone: string | undefined): string | undefined => {
+  const [day, time] = [str(obj(v).date), str(obj(v).dateTime)];
+  if (day !== undefined) return DAY.test(day) ? day : undefined;
+  if (time === undefined || !INSTANT.test(time)) return undefined;
+  if (zone === undefined) return time.slice(0, 19);
+  try {
+    // Swedish writes a date and a time the way they are given here.
+    return new Date(time).toLocaleString("sv-SE", { timeZone: zone }).replace(" ", "T");
+  } catch {
+    return undefined;
+  }
+};
 const event = (e: Args) =>
   some({
     event_id: str(e.id),
@@ -533,9 +547,69 @@ export function googleResult(name: string, data: unknown, text?: string, args?: 
   return cut(JSON.stringify(tool(name)?.shape(obj(data), given(args)) ?? {}, null, 1), RESULT_MAX);
 }
 
-/** Every tool of the service's a call of this list runs. */
+/**
+ * What an approval card says of a thing its call names by an id alone: read beside the call for the person, never by an
+ * agent. `shape` gives undefined when the answer doesn't say.
+ */
+const ABOUT: Record<string, { slug: string; map: (args: Args) => Args; shape: (data: Args, args: Args) => ToolAbout | undefined }> = {
+  gmail_reply: {
+    slug: "GOOGLESUPER_FETCH_MESSAGE_BY_THREAD_ID",
+    map: (a) => ({ thread_id: a.thread_id }),
+    shape: (d) => {
+      const labels = (m: Args) => (Array.isArray(m.labelIds) ? m.labelIds : []);
+      const time = (m: Args) => Date.parse(String(m.messageTimestamp)) || 0;
+      const mails = list(d.messages).filter((m) => !labels(m).includes("DRAFT")).sort((a, b) => time(b) - time(a));
+      const newest = mails[0];
+      if (newest === undefined) return undefined;
+      // The newest one another person wrote. With more pages, that one may not be on this one.
+      const answered = str(d.nextPageToken) === undefined ? mails.find((m) => !labels(m).includes("SENT")) : undefined;
+      const from = str(answered?.sender);
+      return { title: said(str((answered ?? newest).subject) ?? ""), ...(from === undefined ? {} : { from: said(from) }) };
+    },
+  },
+  calendar_update_event: {
+    slug: "GOOGLESUPER_EVENTS_GET",
+    map: (a) => ({ calendar_id: a.calendar ?? "primary", event_id: a.event_id }),
+    shape: (d, a) => {
+      const e = Object.keys(obj(d.response_data)).length > 0 ? obj(d.response_data) : d;
+      const title = str(e.summary);
+      if (title === undefined && str(e.id) === undefined) return undefined;
+      // Google leaves the list out when there is no guest, and cuts it to one for who may not see the others.
+      const all = Array.isArray(e.attendees) ? e.attendees : [];
+      const guests = all.flatMap((g) => str(obj(g).email) ?? []).slice(0, GUESTS_MAX).map(said);
+      const more = guests.length < all.length || e.attendeesOmitted === true || (e.guestsCanSeeOtherGuests === false && obj(e.organizer).self !== true);
+      const zone = str(a.timezone) ?? str(obj(e.start).timeZone);
+      const [start, end] = [local(e.start, zone), local(e.end, zone)];
+      const place = str(e.location);
+      // Both ends or neither: half of its time would read as all of it.
+      const time = start === undefined || end === undefined ? {} : { start, end, ...(zone === undefined || DAY.test(start) ? {} : { timezone: zone }) };
+      return { title: said(title ?? ""), ...time, ...(place === undefined ? {} : { location: said(place) }), ...(more && guests.length === 0 ? {} : { guests }), ...(more ? { moreGuests: true } : {}) };
+    },
+  },
+  drive_share: {
+    slug: "GOOGLESUPER_GET_FILE_METADATA",
+    map: (a) => ({ fileId: idOf(a.file_id), fields: "id,name,mimeType", supportsAllDrives: true }),
+    shape: (d) => {
+      const f = str(d.name) === undefined ? obj(d.response_data) : d;
+      const name = str(f.name);
+      return name === undefined ? undefined : { title: said(name), ...(f.mimeType === "application/vnd.google-apps.folder" ? { folder: true } : {}) };
+    },
+  },
+};
+/** At most what the contract takes of an event's guests. */
+const GUESTS_MAX = 200;
+/** At most what the contract takes of a name, whole characters. */
+const said = (text: string) => (text.length <= 500 ? text : `${Array.from(text.slice(0, 499)).slice(0, -1).join("")}…`);
+
+/** The look-up beside a call, as the service takes it; undefined for a call that names all it does itself. */
+export function googleAbout(name: string, args: unknown): { slug: string; arguments: Args; shape: (data: unknown) => ToolAbout | undefined } | undefined {
+  const about = Object.hasOwn(ABOUT, name) ? ABOUT[name] : undefined;
+  return about === undefined || !googleCall(name, args).ok ? undefined : { slug: about.slug, arguments: about.map(given(args)), shape: (data) => about.shape(obj(data), given(args)) };
+}
+
+/** Every tool of the service's a call of this list, or the look-up beside one, runs. */
 export const GOOGLE_SLUGS: ReadonlyArray<string> = [
-  ...new Set(Object.values(TOOLS).flatMap((t) => (typeof t.slug === "string" ? [t.slug] : [t.slug({}), t.slug({ append: "" })]))),
+  ...new Set([...Object.values(TOOLS).flatMap((t) => (typeof t.slug === "string" ? [t.slug] : [t.slug({}), t.slug({ append: "" })])), ...Object.values(ABOUT).map((a) => a.slug)]),
 ].sort();
 
 const sorted = (v: unknown): unknown =>

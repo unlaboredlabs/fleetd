@@ -6408,6 +6408,62 @@
       ],
       "type": "object"
     },
+    "ToolAbout": {
+      "description": "A thing an asking tool's input names by its id alone, looked up beside it: a mail thread, an event or a file.",
+      "properties": {
+        "end": {
+          "description": "When an event ends as it stands: a local time in `timezone`, or a day.",
+          "maxLength": 40,
+          "type": "string"
+        },
+        "folder": {
+          "description": "A folder, not a file.",
+          "type": "boolean"
+        },
+        "from": {
+          "description": "Who wrote the mail a reply answers.",
+          "maxLength": 500,
+          "type": "string"
+        },
+        "guests": {
+          "description": "An event's guests as it stands, by address; empty when it lists none. Absent: the answer doesn't say who they are.",
+          "items": {
+            "maxLength": 500,
+            "type": "string"
+          },
+          "maxItems": 200,
+          "type": "array"
+        },
+        "location": {
+          "description": "Where an event is as it stands.",
+          "maxLength": 500,
+          "type": "string"
+        },
+        "moreGuests": {
+          "description": "The event has guests beside `guests`.",
+          "type": "boolean"
+        },
+        "start": {
+          "description": "When an event starts as it stands: a local time in `timezone`, or a day.",
+          "maxLength": 40,
+          "type": "string"
+        },
+        "timezone": {
+          "description": "The clock `start` and `end` are read on: the change's own, else the event's.",
+          "maxLength": 100,
+          "type": "string"
+        },
+        "title": {
+          "description": "The thread's subject or the event's title, empty when it has none, or the file's name.",
+          "maxLength": 500,
+          "type": "string"
+        }
+      },
+      "required": [
+        "title"
+      ],
+      "type": "object"
+    },
     "ToolAction": {
       "description": "What an asking tool would do, for the card's heading and its urgency.",
       "oneOf": [
@@ -6493,6 +6549,10 @@
     "ToolPreview": {
       "description": "What an approval card shows for an asking tool: what it does and everything it gets. The input is the exact one\nthe tool runs with once approved; nothing is a summary the agent wrote.",
       "properties": {
+        "about": {
+          "$ref": "#/$defs/ToolAbout",
+          "description": "What the input names by its id alone, as the connection has it. Absent: not looked up in time, or nothing found."
+        },
         "account": {
           "description": "The address the call is made as, for a connection that is one person's account (Google). Approved, it runs on that\naccount alone.",
           "maxLength": 320,
@@ -6506,6 +6566,10 @@
         "input": {
           "description": "Everything the tool gets, as JSON.",
           "maxLength": 100000,
+          "type": "string"
+        },
+        "provider": {
+          "description": "Who makes the call, for one of fleetd's own fixed tools on a connection this bot has: the server's `provider`. Absent\nfor any other connection, whatever its name.",
           "type": "string"
         },
         "server": {
