@@ -4,7 +4,7 @@
 // review_choose, then read again.
 import { useCallback, useState } from "react";
 import { Linking, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
-import { checksWord, choiceWords, councilOf, findingsWord, reviewerWords, reviewsWord, stateLine, verdictWord, type PrCouncilChoice } from "../../desktop";
+import { hostOf, repoText, checksWord, choiceWords, councilOf, findingsWord, reviewerWords, reviewsWord, stateLine, verdictWord, type PrCouncilChoice } from "../../desktop";
 import { useHubSelect, useSession, type ChatInfoProps } from "../../hubContext";
 import { space, type, useTheme } from "../../theme";
 import { haptics } from "../../ui/haptics";
@@ -38,7 +38,8 @@ export function Pr({ route }: ChatInfoProps<"Pr">) {
   const council = councilOf(pr);
   const revision = council?.ask?.revision;
   const title = titleOf(pr?.title, route.params.title, number);
-  const github = githubOf(pr, repo, number);
+  const host = hostOf(repo).name;
+  const url = githubOf(pr, repo, number);
 
   const send = async (choice: PrCouncilChoice) => {
     haptics.tap();
@@ -76,7 +77,7 @@ export function Pr({ route }: ChatInfoProps<"Pr">) {
         <Text style={[type.title2, { color: t.label }]} selectable>
           {title}
         </Text>
-        <Text style={[type.subhead, styles.tabular, { color: t.secondary }]}>{`${repo} #${String(number)}`}</Text>
+        <Text style={[type.subhead, styles.tabular, { color: t.secondary }]}>{repoText(repo, ` #${String(number)}`)}</Text>
       </View>
 
       {pr === undefined ? (
@@ -109,9 +110,9 @@ export function Pr({ route }: ChatInfoProps<"Pr">) {
             </View>
           )}
           {got && got.reviews.length > 0 ? (
-            <ListSection plain header={council === undefined ? "Reviews" : "GitHub reviews"}>
+            <ListSection plain header={council === undefined ? "Reviews" : `${host} reviews`}>
               {got.reviews.map((r, i) => (
-                <ListRow key={`${r.at}:${i}`} title={reviewerWords(r)} detail={[verdictWord(r).text, findingsWord(r), !r.current && "an earlier version"].filter(Boolean).join(", ")} />
+                <ListRow key={`${r.at}:${i}`} title={reviewerWords(r, repo)} detail={[verdictWord(r).text, findingsWord(r), !r.current && "an earlier version"].filter(Boolean).join(", ")} />
               ))}
             </ListSection>
           ) : null}
@@ -119,7 +120,7 @@ export function Pr({ route }: ChatInfoProps<"Pr">) {
       )}
       {/* Always there, read or not: a PR the workspace can't read (it isn't reachable, or no bot lands PRs on its repo) still opens on GitHub. */}
       <ListSection plain>
-        <ListRow title="Open on GitHub" icon="external" onPress={() => void Linking.openURL(github)} chevron={false} />
+        <ListRow title={`Open on ${host}`} icon="external" onPress={() => void Linking.openURL(url)} chevron={false} />
       </ListSection>
       {/* Read from the workspace's own record while GitHub doesn't answer: said once, quietly, at the foot. */}
       {got?.githubError === undefined ? null : <Text style={[type.footnote, styles.edge, { color: t.secondary }]}>{got.githubError.replace(/`/gu, "")}</Text>}

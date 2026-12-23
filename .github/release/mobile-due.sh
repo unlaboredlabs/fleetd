@@ -31,6 +31,7 @@ paths=(
   app/desktop/src/renderer/src/data
   app/desktop/src/renderer/screens/automations
   app/desktop/src/renderer/screens/connections
+  app/desktop/src/renderer/screens/gitHosts
   app/desktop/src/renderer/screens/projects
   app/desktop/src/renderer/screens/sessions
   app/desktop/src/renderer/screens/settings

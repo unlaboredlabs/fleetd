@@ -1,9 +1,10 @@
 // A PR's changes: the files on the left, the diff on the right. Both lists draw only the rows on screen. Files come a
 // page at a time as the list reaches them; each file's lines a page at a time as they scroll into view, then get
 // their syntax colours. One column or side by side; a file folds from its header.
+import { hostOf, HOSTS } from "../../../shared/gitHost";
 import type { Virtualizer } from "@tanstack/react-virtual";
 import { ChevronDown } from "lucide-react";
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useToolPages, useToolQueries } from "../../src/data/react";
 import type { DiffLine, PrDiffOutput, PrFile } from "../../../shared/contracts";
 import { Button, Text, Truncate, VirtualList, cx, renderTokens } from "../../ui";
@@ -81,7 +82,8 @@ export function DiffPane({ repo, number, additions, deletions, githubDown = fals
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadedKey, wanted]);
 
-  const rows = useMemo(() => diffRows({ files, total, pages, mode, folded }), [files, total, pages, mode, folded]);
+  const host = hostOf(repo).name;
+  const rows = useMemo(() => diffRows({ files, total, pages, mode, folded, host }), [files, total, pages, mode, folded, host]);
   const headers = useMemo(() => fileRowIndex(rows), [rows]);
 
   const want = useCallback((path: string, offset: number) => {
@@ -138,7 +140,7 @@ export function DiffPane({ repo, number, additions, deletions, githubDown = fals
   if (total === 0) {
     return (
       <div className={s.paneNote}>
-        <Text tone="quiet">{githubDown ? "The changed files aren’t known: GitHub wasn’t reached." : "No files changed."}</Text>
+        <Text tone="quiet">{githubDown ? `The changed files aren’t known: ${host} wasn’t reached.` : "No files changed."}</Text>
       </div>
     );
   }
@@ -170,16 +172,18 @@ export function DiffPane({ repo, number, additions, deletions, githubDown = fals
           />
         </nav>
         <div className={s.diff} data-text="code" aria-busy={results.some((r) => r.isPending && r.fetchStatus === "fetching") ? "true" : undefined}>
-          <VirtualList
-            items={rows}
-            getKey={(r) => r.key}
-            estimateSize={20}
-            overscan={40}
-            virtualizerRef={diff}
-            role="presentation"
-            renderItem={(r) => <Row row={r} mode={mode} want={want} retry={retry} failed={failed} toggle={toggle} more={more} />}
-            aria-label="Changes"
-          />
+          <DiffHost value={host}>
+            <VirtualList
+              items={rows}
+              getKey={(r) => r.key}
+              estimateSize={20}
+              overscan={40}
+              virtualizerRef={diff}
+              role="presentation"
+              renderItem={(r) => <Row row={r} mode={mode} want={want} retry={retry} failed={failed} toggle={toggle} more={more} />}
+              aria-label="Changes"
+            />
+          </DiffHost>
         </div>
       </div>
     </div>
@@ -286,6 +290,12 @@ export function HunkRow({ line }: { line: DiffLine }) {
 const mark = (l: DiffLine | null) => (l === null ? "" : l.kind === "add" ? "+" : l.kind === "del" ? "−" : "");
 const tone = (l: DiffLine | null) => (l === null ? s.empty : l.kind === "add" ? s.isAdd : l.kind === "del" ? s.isDel : undefined);
 
+const DiffHost = createContext<string>(HOSTS.github.name);
+
+function Cut() {
+  return <span className={s.cut}> … cut, open on {useContext(DiffHost)} for the whole line</span>;
+}
+
 function Code({
   page,
   line,
@@ -309,7 +319,7 @@ function Code({
   return (
     <>
       {toks === undefined ? line.text : renderTokens(toks)}
-      {line.cut === true ? <span className={s.cut}> … cut, open on GitHub for the whole line</span> : null}
+      {line.cut === true ? <Cut /> : null}
     </>
   );
 }
@@ -338,7 +348,7 @@ export function LineRow({
         <span className={cx(s.mark, tone(line))}>{mark(line)}</span>
         <span className={cx(s.code, tone(line))}>
           {toks === undefined ? line.text : renderTokens(toks)}
-          {line.cut === true ? <span className={s.cut}> … cut, open on GitHub for the whole line</span> : null}
+          {line.cut === true ? <Cut /> : null}
         </span>
       </div>
     );

@@ -5,7 +5,7 @@
 // folder that is another bot's is never taken (W845): its repo is cloned as a separate copy beside it. A project held
 // as another's repo before then stays archived read-only (`holder`): its lead refused every start, wake and spawn. Its
 // tasks end when the repo is removed (the leads area's removals); nothing on disk is deleted.
-import { githubRepoOfKey, repoKeyOf } from "../../shared/git_host.ts";
+import { repoKeyOf, repoOfKey } from "../../shared/git_host.ts";
 import { resumeIntro, trackRepoAdd } from "./intro.ts";
 import type {
   CloneTarget,
@@ -44,8 +44,8 @@ import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
 import { scopeOf } from "../work/store.ts";
 import { appendAdded, bindScope, type CloneInto, cloneAndRegister, clones, destTaken, ensureOwn, now } from "./add.ts";
-import { checkout, cloneTarget, inspectCheckout, problem, problemError, projectAt, readGithub, repoOf, requireRepoNode, targetMachine } from "./discover.ts";
-import { fitAdded, githubRepo } from "./inspect.ts";
+import { checkout, cloneTarget, inspectCheckout, problem, problemError, projectAt, readRepo, remoteRepo, repoOf, requireRepoNode, targetMachine } from "./discover.ts";
+import { fitAdded } from "./inspect.ts";
 import { adoptSharedMode, repoNamed } from "./settings.ts";
 import { archivedNote } from "./adding.ts";
 
@@ -124,7 +124,7 @@ export type AddHooks = {
   takeBack?: boolean;
   cloned?(repo: ProjectRepo): void;
   cloneFailed?(problem: ProjectProblem, repo: GitHubRepo): void;
-  /** The add of `repo` refused before its clone began, as gh on the workspace's machine doesn't show it. */
+  /** The add of `repo` refused before its clone began, as its host doesn't show it. */
   unreached?(error: ToolError, repo: GitHubRepo): void;
 };
 
@@ -149,12 +149,11 @@ export const KEPT_FOR_MS = 10 * 60_000;
 const failedAdds = (hub: Hub) => hub.area("repo_add_failed", () => new Map<string, number>());
 const failKey = (r: ProjectRef, repo: GitHubRepo) => `${r.machineId}/${r.projectId}/${repo.toLowerCase()}`;
 
-const githubOf = (repoKey: string | undefined): GitHubRepo | undefined =>
-  githubRepoOfKey(repoKey);
+const hostedRepo = (repoKey: string | undefined): GitHubRepo | undefined => (repoKey === undefined ? undefined : repoOfKey(repoKey));
 
 /** Clears any kept failure for `repoKey` in `r` (called when a lead's repo_add succeeds). */
 export function clearFailedRepo(hub: Hub, r: ProjectRef, repoKey: string | undefined): void {
-  const repo = githubOf(repoKey);
+  const repo = hostedRepo(repoKey);
   if (repo !== undefined) failedAdds(hub).delete(failKey(r, repo));
 }
 
@@ -163,7 +162,7 @@ export function clearFailedRepo(hub: Hub, r: ProjectRef, repoKey: string | undef
  * failure.
  */
 function settleKept(hub: Hub, r: ProjectRef, repoKey: string | undefined): void {
-  const repo = githubOf(repoKey);
+  const repo = hostedRepo(repoKey);
   if (repo === undefined) return;
   try {
     if (!failedAdds(hub).delete(failKey(r, repo))) return;
@@ -238,7 +237,7 @@ export async function addTo(hub: Hub, input: ProjectRepoAddInput, hooks: AddHook
       return added(m, await attachCheckout(hub, r, m, input.name, path, facts, inspect, undefined, hooks.takeBack === true));
     }
     // Another bot's folder: a separate copy of its repo, cloned beside it.
-    const repo = facts.remote !== undefined ? githubRepo(facts.remote) : undefined;
+    const repo = remoteRepo(facts);
     if (repo === undefined) {
       throw new ToolError(
         "invalid",
@@ -253,7 +252,7 @@ export async function addTo(hub: Hub, input: ProjectRepoAddInput, hooks: AddHook
   }
   const repo = repoOf(input.url as string);
   alreadyHas(hub, r, repo);
-  // Before cloning: does gh see it, and is the destination free?
+  // Before cloning: does its host show it, and is the destination free?
   await reachable(hub, repo, hooks);
   const t = await cloneTarget(hub, m, repo, input.dest);
   if (!t.exists) return startClone(hub, r, m, input.name, repo, t, undefined, hooks);
@@ -271,12 +270,12 @@ export async function addTo(hub: Hub, input: ProjectRepoAddInput, hooks: AddHook
 }
 
 /**
- * Before cloning `repo`: gh on the workspace's machine shows it. A refusal reaches `hooks.unreached` (a person's add
+ * Before cloning `repo`: its host shows it (GitHub through gh on the workspace's machine). A refusal reaches `hooks.unreached` (a person's add
  * keeps it in the chat), then the caller. A lead's own add has no `unreached`: it reads the refusal itself.
  */
 async function reachable(hub: Hub, repo: GitHubRepo, hooks: AddHooks): Promise<void> {
   try {
-    await readGithub(hub, repo, undefined);
+    await readRepo(hub, repo, undefined);
   } catch (error) {
     if (error instanceof ToolError) hooks.unreached?.(error, repo);
     throw error;

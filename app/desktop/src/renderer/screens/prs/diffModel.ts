@@ -2,6 +2,7 @@
 // screen whatever the PR's size. The hub sends files a page at a time and each file's diff a page of lines at a time;
 // a page not loaded yet stands as one empty row per line it will hold, so the list's length and scroll height are
 // right from the start and nothing below moves when a page lands. Pure, so the shape is tested without a DOM.
+import { HOSTS } from "../../../shared/gitHost";
 import type { DiffLine, PrFile } from "../../../shared/contracts";
 
 /** Lines per pr_diff page; the hub's default and well under its cap. */
@@ -69,6 +70,7 @@ const pairsOf = (page: Page) => {
 };
 
 export interface RowsInput {
+  readonly host?: string;
   readonly files: readonly PrFile[];
   /** Changed files in the PR; more than `files` while pages of files are still to load. */
   readonly total: number;
@@ -77,7 +79,7 @@ export interface RowsInput {
   readonly folded: ReadonlySet<string>;
 }
 
-export const diffRows = ({ files, total, pages, mode, folded }: RowsInput): DiffRow[] => {
+export const diffRows = ({ files, total, pages, mode, folded, host = HOSTS.github.name }: RowsInput): DiffRow[] => {
   const rows: DiffRow[] = [];
   files.forEach((f, i) => {
     const open = !folded.has(f.path);
@@ -85,7 +87,7 @@ export const diffRows = ({ files, total, pages, mode, folded }: RowsInput): Diff
     rows.push({ kind: "file", key: `${k}\u0000file`, file: i, f, open });
     if (!open) return;
     if (f.diffLines === undefined) {
-      rows.push({ kind: "note", key: `${k}\u0000note`, file: i, text: "No diff to show here: a binary file, or one too large. Open it on GitHub to see it." });
+      rows.push({ kind: "note", key: `${k}\u0000note`, file: i, text: `No diff to show here: a binary file, or one too large. Open it on ${host} to see it.` });
       return;
     }
     if (f.diffLines === 0) {

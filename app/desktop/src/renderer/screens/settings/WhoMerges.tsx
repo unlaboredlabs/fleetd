@@ -8,19 +8,19 @@ import type { Merger, RiskRules } from "../../../shared/contracts";
 import { Button, Segmented, Text, Textarea } from "../../ui";
 import { errorText, useHubCall, useLive, useRefetch } from "./hub";
 import { HintLines, SettingsRow } from "./parts";
-import { linesOf, RULES_WORDS, rulesText, WHO_MERGES, WHO_MERGES_WORDS } from "./whoMergesModel";
+import { linesOf, RULES_WORDS, rulesText, WHO_MERGES, whoMergesWords } from "./whoMergesModel";
 import s from "./settings.module.css";
 
 type Ref = { machineId: string; projectId: string };
 
-const HINT = [
+const hint = (host: string) => [
   "Who merges the bot's pull requests once they're reviewed and their tests pass.",
-  ["You", WHO_MERGES_WORDS.people],
-  ["fleetd", WHO_MERGES_WORDS.fleetd],
+  ["You", whoMergesWords(host).people],
+  ["fleetd", whoMergesWords(host).fleetd],
   ["Rules", RULES_WORDS],
 ] as const;
 
-export function WhoMergesSetting({ projectRef, merges, rules, locked = false }: { projectRef: Ref; merges: Merger; rules: RiskRules | undefined; locked?: boolean }) {
+export function WhoMergesSetting({ host, projectRef, merges, rules, locked = false }: { host: string; projectRef: Ref; merges: Merger; rules: RiskRules | undefined; locked?: boolean }) {
   const live = useLive();
   const hubCall = useHubCall();
   const refetch = useRefetch();
@@ -47,7 +47,7 @@ export function WhoMergesSetting({ projectRef, merges, rules, locked = false }: 
     <SettingsRow
       reveal="projects.merges"
       title="Who merges"
-      hint={<HintLines lines={HINT} />}
+      hint={<HintLines lines={hint(host)} />}
       line={problem}
       lineTone={problem === null ? undefined : "danger"}
       control={

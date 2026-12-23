@@ -1,6 +1,7 @@
 // The PR screens' words: a PR's state and where it is on its way to main, its checks and reviews, and who wrote it.
 // Plain and state first. fleetd's merge queue shows only as where the PR is ("3rd in line to merge"), never by name,
 // and never as the hub's raw states.
+import { hostOf, HOSTS } from "../../../shared/gitHost";
 import type { AgentRole, ChangeState } from "../../../shared/contracts";
 import type { ChecksSummary, PrAuthor, PrCheck, PrReviewEntry, PrRow } from "../../../shared/contracts";
 import { githubReview } from "../../../shared/contracts/githubReview";
@@ -94,7 +95,7 @@ const queueSentence = (q: NonNullable<PrRow["queue"]>): string => {
 };
 
 /** Where the PR is on its way to main: GitHub's state, then fleetd's queue for an open PR. */
-export const stateLine = (pr: Pick<PrRow, "state" | "queue"> & Partial<Pick<PrRow, "review" | "author" | "council" | "checks">>): StateLine => {
+export const stateLine = (pr: Pick<PrRow, "state" | "queue"> & Partial<Pick<PrRow, "repo" | "review" | "author" | "council" | "checks">>): StateLine => {
   if (isMerged(pr)) return { word: "merged", sentence: "Merged.", tone: "done" };
   if (pr.state === "closed") return { word: "closed", sentence: "Closed without merging.", tone: "idle" };
   if (pr.queue?.state === "merged") return { word: "open", sentence: "Open.", tone: "quiet" };
@@ -108,7 +109,7 @@ export const stateLine = (pr: Pick<PrRow, "state" | "queue"> & Partial<Pick<PrRo
   if (q.state === "ci" && pr.checks?.state === "none") return { word: "preparing to merge", sentence: "Preparing to merge.", tone: known.tone };
   // Left for a person, it is out of the line, and so says no place in it.
   const waits = waitsOn(q);
-  if (waits === "you") return { word: "yours to merge", sentence: "Waiting for you to merge on GitHub.", tone: "needs-you" };
+  if (waits === "you") return { word: "yours to merge", sentence: `Waiting for you to merge on ${hostOf(pr.repo ?? "").name}.`, tone: "needs-you" };
   if (waits === "held") return { word: "held", sentence: "Held until someone lets it merge.", tone: "needs-you" };
   const held = q.state === "reviewing" && pr.review !== undefined ? heldHint({ ...pr, review: pr.review }) : undefined;
   if (held !== undefined) return { word: "changes requested", sentence: `Changes requested: ${held.text}.`, tone: held.tone };
@@ -140,10 +141,10 @@ export const openCount = (rows: readonly Pick<PrRow, "state">[]): number => rows
  * What a list GitHub didn't answer is missing. Checks come only from GitHub, so a row with them means the hub kept
  * an earlier answer (a rate limit, a blip): the list is GitHub's, maybe out of date. Without any, it is fleetd's own.
  */
-export const githubLine = (rows: readonly Pick<PrRow, "checks">[]): string =>
+export const githubLine = (rows: readonly Pick<PrRow, "checks">[], host: string = HOSTS.github.name): string =>
   rows.some((r) => r.checks !== undefined)
-    ? "GitHub didn’t answer just now, so checks and reviews may be out of date."
-    : "GitHub couldn’t be reached, so these are only the PRs fleetd made, without checks.";
+    ? `${host} didn’t answer just now, so checks and reviews may be out of date.`
+    : `${host} couldn’t be reached, so these are only the PRs fleetd made, without checks.`;
 
 /** A history step, "Checks failed"; undefined for a state this build doesn't know. */
 export const movedWords = (to: string): string | undefined => QUEUE[to]?.moved;
@@ -195,14 +196,14 @@ export const checkTook = (c: PrCheck): string | undefined => {
   return Number.isNaN(start) || Number.isNaN(end) || end < start ? undefined : duration(end - start);
 };
 
-type ReviewOf = Pick<PrRow, "review"> & Partial<Pick<PrRow, "state" | "queue" | "council">>;
+type ReviewOf = Pick<PrRow, "review"> & Partial<Pick<PrRow, "repo" | "state" | "queue" | "council">>;
 
 /** A PR author is not evidence that someone received these findings. */
-const heldHint = ({ review, council }: ReviewOf): { readonly text: string; readonly tone: Tone } | undefined => {
+const heldHint = ({ review, council, repo }: ReviewOf): { readonly text: string; readonly tone: Tone } | undefined => {
   const open = council?.findings.filter((f) => f.bucket === "must" && f.state !== "fixed").length ?? 0;
   const n = Math.max(open, review.blocking ?? 0);
   const people = review.people ?? 0;
-  const parts = [n > 0 && `${n} open finding${n === 1 ? "" : "s"}`, people > 0 && `${people} GitHub review hold${people === 1 ? "" : "s"}`];
+  const parts = [n > 0 && `${n} open finding${n === 1 ? "" : "s"}`, people > 0 && `${people} ${hostOf(repo ?? "").name} review hold${people === 1 ? "" : "s"}`];
   const text = parts.filter(Boolean).join(" · ");
   return text ? { text, tone: "failed" } : undefined;
 };
@@ -210,8 +211,8 @@ const heldHint = ({ review, council }: ReviewOf): { readonly text: string; reado
 const githubWord = (pr: ReviewOf, entries?: readonly PrReviewEntry[]): { text: string; tone: Tone } | undefined => {
   const decision = pr.review.github ?? (!pr.queue && pr.review.state === "pending" ? "pending" : undefined);
   const github = decision ?? (entries && githubReview(entries.filter((entry) => !entry.agent && entry.blocking === undefined)));
-  if (github === "pending") return { text: "Review required on GitHub", tone: "working" };
-  if (github === "approved") return { text: "Approved on GitHub", tone: "done" };
+  if (github === "pending") return { text: `Review required on ${hostOf(pr.repo ?? "").name}`, tone: "working" };
+  if (github === "approved") return { text: `Approved on ${hostOf(pr.repo ?? "").name}`, tone: "done" };
   if (github === "changes_requested") return { text: "Changes requested", tone: "failed" };
   if (github === "dismissed") return { text: "Review dismissed", tone: "quiet" };
   return undefined;
@@ -233,9 +234,9 @@ export const reviewsWord = (pr: ReviewOf, entries?: readonly PrReviewEntry[]): {
   }
   if (held) return held;
   if (r.state === "changes_requested") return { text: "Changes requested", tone: "failed" };
-  if (c?.verdict === "approved" && r.state === "pending") return { text: "Review required on GitHub", tone: "working" };
+  if (c?.verdict === "approved" && r.state === "pending") return { text: `Review required on ${hostOf(pr.repo ?? "").name}`, tone: "working" };
   if (c) return { text: c.short, tone: councilTone(c) };
-  if (r.state === "approved" && !pr.queue && !r.needed && !r.done) return { text: "Approved on GitHub", tone: "done" };
+  if (r.state === "approved" && !pr.queue && !r.needed && !r.done) return { text: `Approved on ${hostOf(pr.repo ?? "").name}`, tone: "done" };
   const github = githubWord(pr, entries);
   if (github) return github;
   if (pr.queue && (isMerged(pr) || pr.state === "closed")) return { text: entries?.length ? "Review not confirmed" : "Not recorded", tone: "quiet" };
@@ -265,11 +266,11 @@ const agentWords = (a: PrAuthor): string | undefined => {
 };
 
 /** To start a line: "A writer (high)", or a login as GitHub spells it, "sam on GitHub"; undefined when the hub knows neither. */
-export const authorWords = (a: PrAuthor): string | undefined => agentWords(a) ?? (a.login === undefined ? undefined : `${a.login} on GitHub`);
+export const authorWords = (a: PrAuthor, repo = ""): string | undefined => agentWords(a) ?? (a.login === undefined ? undefined : `${a.login} on ${hostOf(repo).name}`);
 
 /** Raw reports can outlive the agent row. Their counts identify them, not a GitHub login. */
-export const reviewerWords = (r: PrReviewEntry): string =>
-  r.agent || r.blocking !== undefined ? "Reviewer" : r.login === undefined ? "Someone on GitHub" : `${r.login} on GitHub`;
+export const reviewerWords = (r: PrReviewEntry, repo = ""): string =>
+  r.agent || r.blocking !== undefined ? "Reviewer" : `${r.login ?? "Someone"} on ${hostOf(repo).name}`;
 
 export const VERDICT_WORD: Readonly<Record<string, { readonly text: string; readonly tone: Tone }>> = {
   approved: { text: "approved", tone: "done" },

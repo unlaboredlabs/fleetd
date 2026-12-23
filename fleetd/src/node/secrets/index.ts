@@ -274,6 +274,25 @@ export async function runGated(frame: GatedRun, ctx: SecretsContext): Promise<Ga
       env[entry.name] = value;
       values.push(value);
     } catch (error) {
+      // Suggest a new entry for approval, never substitute a value into this command.
+      if (frame.projectId) {
+        for (const envName of [entry.envName, entry.name]) {
+          if (!envName || projectVar(ctx.home, frame.projectId, envName, ctx.boxKey) === undefined) continue;
+          try {
+            if (readIndex(ctx.home)["vault.env"]) {
+              return notRun("A local sink takes precedence for vault.env regardless of envName. Do not use that key for this bot's Vault variable.");
+            }
+          } catch {
+            break; // Keep the original refusal if we can't verify the sink.
+          }
+          if (entry.secretKey === "vault.env" && entry.envName === envName) break;
+          const hint = { name: entry.name, secretKey: "vault.env", envName };
+          if (frame.orderId && orderVar(ctx.home, frame.projectId, frame.orderId, envName) !== undefined) {
+            return notRun(`The order's variable takes precedence. For this bot's Vault, omit workstreamId and use this secretEnv entry ${JSON.stringify(hint)}`);
+          }
+          return notRun(`Could not read ${entry.secretKey}. To use this bot's Vault variable, replace that secretEnv entry with ${JSON.stringify(hint)}`);
+        }
+      }
       return notRun((error as Error).message);
     }
   }

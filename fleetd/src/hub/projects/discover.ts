@@ -3,8 +3,8 @@
 // GitHub's view of a repository through the hub's gh, the machine a clone goes to, and project_discover. The node does
 // the filesystem and git work on its machine; gh runs on the hub machine, and `gh repo list` falls back to the target
 // worker when the hub has no gh login.
-import { cloneUrl, HOSTS, nameOf, parseRepo } from "../../shared/git_host.ts";
-import { tokenRemote } from "../../shared/git_login.ts";
+import { cloneUrl, hostOf, HOSTS, nameOf, parseRepo, repoToAdd } from "../../shared/git_host.ts";
+import { tokenHostOf, tokenRemote } from "../../shared/git_login.ts";
 import type {
   CloneTarget,
   GitHubCandidate,
@@ -28,8 +28,12 @@ import type { Caller } from "../api/registry.ts";
 import { allows } from "../auth/index.ts";
 import { githubApps } from "../github_app/index.ts";
 import { sealedTo } from "../github_app/sessions.ts";
+import { appHosts } from "../host_apps/clients.ts";
+import { HostAppError, hostApps } from "../host_apps/index.ts";
+import { ON_GITHUB } from "../host_apps/rules.ts";
 import { cloneToken as hostCloneToken, NodeTooOld } from "../host_tokens/index.ts";
 import { ExecutorError, executors, type NodeOperation } from "../executor/index.ts";
+import { scrubbed } from "../host_tokens/rules.ts";
 import { eligibleLeadMachines } from "../leads/placement.ts";
 import { link } from "../link/index.ts";
 import { rolesOn } from "../machine_roles/places.ts";
@@ -42,8 +46,8 @@ import {
   build,
   folder,
   type GitHubAnswers,
-  githubRepo,
   isGitHubRepo,
+  leadNeeds,
   noAnswers,
   repoGate,
   shortRemote,
@@ -266,7 +270,7 @@ export function targetMachine(hub: Hub, given: MachineId | undefined): MachineId
 }
 
 export function repoOf(text: string): GitHubRepo {
-  const repo = githubRepo(text);
+  const repo = repoToAdd(text);
   if (repo === undefined) {
     throw new ToolError(
       "invalid",
@@ -277,9 +281,9 @@ export function repoOf(text: string): GitHubRepo {
   return repo;
 }
 
-const remoteRepo = (facts: RepoFacts) => (facts.remote !== undefined ? githubRepo(facts.remote) : undefined);
+export const remoteRepo = (facts: RepoFacts) => (facts.remote !== undefined ? repoToAdd(facts.remote) : undefined);
 
-// ---- GitHub's view, and a checkout's.
+// ---- The host's view, and a checkout's.
 
 /** GitHub's view of `repo` through the hub's gh. Throws only when gh is logged in but cannot see the repository. */
 export async function readGithub(hub: Hub, repo: GitHubRepo, local: RepoFacts | undefined): Promise<ProjectInspect> {
@@ -294,11 +298,42 @@ export async function readGithub(hub: Hub, repo: GitHubRepo, local: RepoFacts | 
   );
 }
 
-/** A checkout's inspect: GitHub's view when its remote is on GitHub, else what the checkout itself shows; a plain folder's says so. */
+/**
+ * The host's view of `repo`: GitHub's as `readGithub`, GitCafe's and Origin's through the workspace's own app there.
+ * Throws why it can't be added: not connected, not reached by the app, or only a mirror of a GitHub repo.
+ */
+export async function readRepo(hub: Hub, repo: GitHubRepo, local: RepoFacts | undefined): Promise<ProjectInspect> {
+  if (tokenHostOf(repo) === undefined) return readGithub(hub, repo, local);
+  const name = hostOf(repo).name;
+  const fix = `Settings › Connections › ${name} tests the connection and lists the repos it reaches`;
+  try {
+    await hostApps(hub).repoCheck(repo);
+  } catch (error) {
+    const message = scrubbed((error as Error).message);
+    throw new ToolError(error instanceof HostAppError ? error.kind : "failed", message, message === ON_GITHUB ? undefined : fix);
+  }
+  // The app reaches it: what can't be read of its CI and rules is said, and doesn't keep the repo out, as on GitHub.
+  let seen;
+  try {
+    seen = await hostApi({ github: addingGh(hub).github(), ...appHosts(hub) }, repo).inspectRepo(repo, local);
+  } catch (error) {
+    const why = `${name} didn't give the CI and merge rules of ${repo}: ${scrubbed((error as Error).message)}`;
+    return { ...build(repo, noAnswers(), local, [jsPrefix(why, 300)], true), leadNeeds: `CI and merge rules unknown: ${name} didn't give them` };
+  }
+  if ("kind" in seen) throw new ToolError("not_found", `${name} doesn't show ${repo} to fleetd's app`, fix);
+  return { ...seen, leadNeeds: jsPrefix(leadNeeds(seen, true, []), 300) };
+}
+
+/** A checkout's inspect: its host's view when its remote is on one fleetd is connected to, else what the checkout itself shows; a plain folder's says so. */
 export async function inspectCheckout(hub: Hub, facts: RepoFacts): Promise<ProjectInspect> {
   if (!facts.isGit) return folder();
   const repo = remoteRepo(facts);
-  return repo !== undefined ? readGithub(hub, repo, facts) : build(undefined, noAnswers(), facts, [], true);
+  const host = repo === undefined ? undefined : tokenHostOf(repo);
+  if (repo !== undefined && (host === undefined || hostApps(hub).connected(host))) return readRepo(hub, repo, facts);
+  const own = build(undefined, noAnswers(), facts, [], true);
+  if (repo === undefined) return own;
+  const name = hostOf(repo).name;
+  return { ...own, repo, leadNeeds: `${name} isn't connected: the lead can work here, and opening and merging PRs needs ${name} in Settings › Connections` };
 }
 
 /** The directory at `path` on `m` (a git checkout, or a plain folder), or why it can't be a project. */
@@ -358,7 +393,7 @@ export async function discover(hub: Hub, caller: Caller, input: ProjectDiscoverI
           ...(scan.projectsRoot !== undefined ? { projectsRoot: scan.projectsRoot } : {}),
           repos: scan.repos.map((r) => {
             const projectId = addedAt(hub, m, r.path);
-            const repo = r.remote !== undefined ? githubRepo(r.remote) : undefined;
+            const repo = r.remote !== undefined ? repoToAdd(r.remote) : undefined;
             return {
               path: r.path,
               name: r.path.split("/").pop() ?? r.path,

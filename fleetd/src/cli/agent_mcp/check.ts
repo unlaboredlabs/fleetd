@@ -137,8 +137,9 @@ class Checker {
     const chars = [...value].length;
     const min = typeof schema.minLength === "number" ? schema.minLength : 0;
     if (chars < min) return min === 1 ? "expected a non-empty string" : `expected at least ${min} characters`;
-    if (typeof schema.maxLength === "number" && chars > schema.maxLength) {
-      return `expected at most ${schema.maxLength} characters`;
+    const maxUtf16 = this.probe(path).maxUtf16;
+    if (typeof schema.maxLength === "number" && (maxUtf16 ? value.length : chars) > schema.maxLength) {
+      return maxUtf16 ?? `expected at most ${schema.maxLength} characters`;
     }
     const template = this.probe(path).pattern;
     if (typeof schema.pattern !== "string") {

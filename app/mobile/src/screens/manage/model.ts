@@ -243,13 +243,15 @@ export const createRefusal = (o: {
   live: boolean;
   typed: { readonly why: string } | { readonly repo: unknown } | null;
   typedBot: { readonly title: string; readonly workspaceRoot: string } | undefined;
+  /** Why one of its repos can't be added from its host (refusedRepo). */
+  mirrored?: string | undefined;
   block: string | undefined;
   named: string;
 }): string | undefined => {
   if (!o.live) return NOT_CONNECTED;
   if (o.typed !== null && "why" in o.typed) return o.typed.why;
   if (o.typedBot !== undefined) return `${tilde(o.typedBot.workspaceRoot)} is already the bot ${o.typedBot.title}: open it from Chats.`;
-  return o.block ?? (o.named === "" ? "Name it, or add a repo." : undefined);
+  return o.mirrored ?? o.block ?? (o.named === "" ? "Name it, or add a repo." : undefined);
 };
 
 /**

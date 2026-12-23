@@ -2,6 +2,7 @@
 // same as the PR list: where it is on its way to main, its checks, its review, its size. Open shows it in the panel
 // beside the chat; merging is fleetd's, never a button here. A review that stopped for a person puts its first choice
 // beside Open ("Split off the extra"); the others are on the PR's page.
+import { hostOf, pathOf } from "../../../../shared/gitHost";
 import { GitPullRequest } from "lucide-react";
 import type { PrBlock, PrCouncilChoice } from "../../../../shared/contracts";
 import { useToolQuery } from "../../../src/data/react";
@@ -39,7 +40,7 @@ export function PrCard({ pr, changes = false }: { pr: PrBlock; changes?: boolean
             {title}
           </Truncate>
           <Text size="xs" tone="quiet" tabular>
-            {`${pr.repo} #${String(pr.number)}`}
+            {`${pathOf(pr.repo)} #${String(pr.number)}`}
           </Text>
         </span>
       </div>
@@ -79,8 +80,8 @@ export function PrCard({ pr, changes = false }: { pr: PrBlock; changes?: boolean
         ) : null}
         {row !== undefined && choice !== undefined ? <ChoiceButton repo={pr.repo} number={pr.number} choice={choice} /> : null}
         {row !== undefined ? (
-          <Button variant="quiet" onClick={() => openExternal(row.url)}>
-            GitHub
+          <Button variant="quiet" onClick={() => openExternal(row.url, pr.repo)}>
+            {hostOf(pr.repo).name}
           </Button>
         ) : null}
       </div>

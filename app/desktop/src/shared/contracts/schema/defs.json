@@ -757,7 +757,7 @@
         "after": {
           "description": "The PRs that merge before it (`change_enqueue`'s `after`): it waits in line until each has merged.",
           "items": {
-            "$ref": "#/$defs/GitHubPrUrl"
+            "$ref": "#/$defs/GitPrUrl"
           },
           "type": "array"
         },
@@ -811,13 +811,13 @@
           "type": "integer"
         },
         "prUrl": {
-          "$ref": "#/$defs/GitHubPrUrl"
+          "$ref": "#/$defs/GitPrUrl"
         },
         "projectRef": {
           "$ref": "#/$defs/ProjectRef"
         },
         "repo": {
-          "$ref": "#/$defs/GitHubRepo"
+          "$ref": "#/$defs/GitRepo"
         },
         "reviews": {
           "items": {
@@ -2566,6 +2566,16 @@
       "pattern": "^([A-Za-z0-9][A-Za-z0-9-]{0,38})/([A-Za-z0-9._-]{1,100})$",
       "type": "string"
     },
+    "GitPrUrl": {
+      "description": "A pull request on a supported git host",
+      "pattern": "^https://(?:github\\.com|git\\.cafe|cursor\\.com/codebase)/[A-Za-z0-9][A-Za-z0-9-]{0,38}/(?!\\.{1,2}/)[A-Za-z0-9._-]{1,100}/pull/[1-9][0-9]*$",
+      "type": "string"
+    },
+    "GitRepo": {
+      "description": "owner/name on GitHub, prefixed with the clone host elsewhere",
+      "pattern": "^(?:(?:git\\.cafe|origin\\.cursor\\.com)/)?[A-Za-z0-9][A-Za-z0-9-]{0,38}/(?!\\.{1,2}$)[A-Za-z0-9._-]{1,100}$",
+      "type": "string"
+    },
     "HostCheck": {
       "description": "Whether a machine can host one kind of session, and why, in plain words: \"Chrome 131 at /usr/bin/google-chrome\",\n\"Android SDK at ~/Android/Sdk, but no /dev/kvm\".",
       "properties": {
@@ -3928,7 +3938,7 @@
           "type": "integer"
         },
         "repo": {
-          "$ref": "#/$defs/GitHubRepo"
+          "$ref": "#/$defs/GitRepo"
         },
         "title": {
           "description": "Shown until the live title is known.",
@@ -4114,7 +4124,7 @@
           "type": "array"
         },
         "repo": {
-          "$ref": "#/$defs/GitHubRepo",
+          "$ref": "#/$defs/GitRepo",
           "description": "Absent for a checkout without a GitHub remote."
         }
       },
@@ -6349,7 +6359,7 @@
       "description": "What an item is about, any of: its PR, the agent on it (its task), its workstream.",
       "properties": {
         "pr": {
-          "$ref": "#/$defs/GitHubPrUrl"
+          "$ref": "#/$defs/GitPrUrl"
         },
         "taskId": {
           "$ref": "#/$defs/TaskId"
@@ -6575,7 +6585,7 @@
           "uniqueItems": true
         },
         "repo": {
-          "$ref": "#/$defs/GitHubRepo"
+          "$ref": "#/$defs/GitRepo"
         }
       },
       "required": [

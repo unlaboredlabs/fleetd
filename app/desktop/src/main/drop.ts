@@ -3,7 +3,7 @@
 // symlinks, only link files by extension and a folder's .git/config, each under a size cap, and it returns a GitHub
 // "owner/name" at most, never file contents.
 
-import { githubRepo, HOSTS } from "../shared/gitHost";
+import { linkedRepo } from "../shared/gitHost";
 import { constants } from "node:fs";
 import { lstat, open } from "node:fs/promises";
 import { extname, join } from "node:path";
@@ -15,9 +15,8 @@ export const LINK_FILE_MAX = 16 * 1024;
 export const GIT_CONFIG_MAX = 64 * 1024;
 export const LINK_EXTENSIONS: ReadonlySet<string> = new Set([".webloc", ".url", ".desktop"]);
 
-/** "owner/name" from a GitHub URL or remote, never from a bare folder path. */
-export const repoOf = (url: string): string | undefined =>
-  url.includes(HOSTS.github.key) ? githubRepo(url.split(/[?#]/u)[0] ?? "") : undefined;
+/** "owner/name" from a repo URL or remote, never from a bare folder path. */
+export const repoOf = linkedRepo;
 
 /** The `origin` URL in a `.git/config`. */
 export const originUrl = (gitConfig: string): string | undefined => {
@@ -33,10 +32,10 @@ export const originUrl = (gitConfig: string): string | undefined => {
   return undefined;
 };
 
-/** The first GitHub repository linked in a link file's text. */
+/** The first repository linked in a link file's text. */
 export const linkRepo = (content: string): string | undefined => {
   for (const word of content.split(/[\s<>"'=]+/u)) {
-    const repo = word.includes(HOSTS.github.key) ? repoOf(word) : undefined;
+    const repo = repoOf(word);
     if (repo !== undefined) return repo;
   }
   return undefined;

@@ -13,7 +13,7 @@ import { progress, type ProjectKey } from "./discovery";
 import { addSource, baseName, otherHost, tilde } from "./source";
 
 /** One repo in the list: a GitHub repo to clone, or a folder already on a machine. */
-export type RepoDraft = { readonly kind: "clone"; readonly repo: string } | { readonly kind: "folder"; readonly path: string; readonly machineId?: string };
+export type RepoDraft = { readonly kind: "clone"; readonly repo: string } | { readonly kind: "folder"; readonly path: string; readonly machineId?: string; readonly repo?: string };
 
 export interface Draft {
   readonly name: string;

@@ -2,7 +2,7 @@
 // stage, with the checks it waits on. The line behind it and what landed are the list's own rows; this is its one card.
 // Read through the data layer and refetched on the hub's change and PR events; nothing polls, and nothing here moves
 // the train.
-import { nameOf } from "../../../shared/gitHost";
+import { shortRef } from "../../../shared/gitHost";
 import { useMemo } from "react";
 import type { ChangesListInput, PrRow, ProjectRef } from "../../../shared/contracts";
 import { useToolQueries, useToolQuery } from "../../src/data/react";
@@ -80,7 +80,7 @@ export function MergingNow({ moving, repo, project, nowMs }: { moving: Moving; r
         ) : null}
         {repo === undefined ? null : (
           <Text size="xs" tone="quiet">
-            {nameOf(repo)}
+            {shortRef(repo)}
           </Text>
         )}
         <span className={s.since}>
@@ -91,7 +91,7 @@ export function MergingNow({ moving, repo, project, nowMs }: { moving: Moving; r
       </div>
       <div className={moving.prs.length > 1 ? s.batch : undefined}>
         {moving.prs.map((pr) => (
-          <Tooltip key={pr.changeId} content={`${nameOf(pr.repo)}#${pr.number}`} side="left">
+          <Tooltip key={pr.changeId} content={shortRef(pr.repo, `#${pr.number}`)} side="left">
             <a className={s.row} href={prHref(project, pr)} data-pr={pr.number}>
               <Truncate lines={2} expand="none">
                 {pr.title}

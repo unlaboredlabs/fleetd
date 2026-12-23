@@ -3,9 +3,10 @@
 // project flow, its watchers' words, its approvals', who merges' and payments' words, the prose
 // diff a skill's history shows, the Update button's run and its wording, the characters an approval card marks, the
 // state glyph's frames, the lead's turn line's words and how it holds steady, a chat row's second line, a finished agent's words and an order's whole time (finished.ts), the New screen picker's machines, the device a phone screen shows (deviceModel), custom MCPs and Tailscale's words and logo, a cloud bot waking and the working row (wake.ts), steps in plain words (steps.ts), an artifact link's target (artifactTarget.ts),
-// fleetd cloud's accounts call and the workspace pickers' words (workspaces.ts), and whether Google is connected. Pure modules that import no packages, so Metro and vitest read them as they are (metro.config.js); ci.yml
+// fleetd cloud's accounts call and the workspace pickers' words (workspaces.ts), whether Google is connected, and
+// GitCafe's and Origin's state in a line. Pure modules that import no packages, so Metro and vitest read them as they are (metro.config.js); ci.yml
 // runs this app's checks when they change.
-export { prUrl } from "../../desktop/src/shared/gitHost";
+export { hostNames, hostOf, projectHosts, prUrl, repoText } from "../../desktop/src/shared/gitHost";
 export { readWaiting, requestsForMe, showBlock, upcoming, waitingKey, PERSONAL_STARTERS, SIMPLE_DESCRIPTION } from "../../desktop/src/shared/simpleBot";
 export type {
   AgentKeyInfo,
@@ -36,6 +37,8 @@ export type {
   ChatFindHit,
   ChatFindInput,
   ChatHistoryOutput,
+  HostApp,
+  HostAppReposOutput,
   ChatMention,
   ChatMentionEventData,
   ChatMentionInput,
@@ -164,8 +167,9 @@ export { advanceRig, BODY, BOT_BODIES, REACH, BOT_COLORS, BOT_PAINT, BOT_SHAPES,
 export { baseScale, clampPan, clampZoom, cropOf, MAX_ZOOM, zoomAbout } from "../../desktop/src/shared/crop";
 export * from "../../desktop/src/renderer/src/data/chat";
 export { deleteWords, isArchived, NAME_MAX, nameProblem, PROJECT_TOOLS } from "../../desktop/src/renderer/screens/projects/model";
+export { APP_HOSTS, cardOf, hostName } from "../../desktop/src/renderer/screens/gitHosts/model";
 export { addSource, baseName, otherHost, tilde } from "../../desktop/src/renderer/screens/projects/source";
-export { discovery, projectHome, repoSuggestions, target, type Discovery, type Found, type RepoPick } from "../../desktop/src/renderer/screens/projects/discovery";
+export { discovery, pickLabel, projectHome, refusedRepo, repoSearch, repoSuggestions, target, type Discovery, type Found, type RepoPick } from "../../desktop/src/renderer/screens/projects/discovery";
 export {
   botAtFolder,
   botHolding,
@@ -210,8 +214,8 @@ export {
   watcherInput,
   watchLine,
 } from "../../desktop/src/renderer/screens/automations/watchModel";
-export { linesOf, mergesOf, NEW_BOT_MERGES, NEW_BOT_MERGES_SWITCH, NEW_BOT_MERGES_WHAT, RULES_WORDS, rulesText, WHO_MERGES, WHO_MERGES_WORDS } from "../../desktop/src/renderer/screens/settings/whoMergesModel";
-export { MERGE_MODE_WORDS, MERGE_MODES, mergeModeOf, sharedText, upToDateText } from "../../desktop/src/renderer/screens/settings/mergeModeModel";
+export { linesOf, mergesOf, newBotHost, newBotMerges, NEW_BOT_MERGES_SWITCH, newBotMergesWhat, RULES_WORDS, rulesText, WHO_MERGES, whoMergesWords } from "../../desktop/src/renderer/screens/settings/whoMergesModel";
+export { MERGE_MODE_WORDS, MERGE_MODES, mergeLimits, mergeModeOf, sharedText, upToDateText } from "../../desktop/src/renderer/screens/settings/mergeModeModel";
 export { cardLabel, cardOptions, NO_CARD, PAYMENTS_HELP, purchaseLine, purchaseState } from "../../desktop/src/renderer/screens/projects/payments";
 export { addPage as addApprovedPage, FIRST_PAGE as APPROVED_FIRST_PAGE, fold as foldApproved, hasMore as moreApproved, PAGE as APPROVED_PAGE, SHOWN as APPROVED_SHOWN, showAllWord, timesWord, type LogRow as ApprovedRow, type Pages as ApprovedPages } from "../../desktop/src/renderer/screens/settings/approvedLog";
 export { diffLines, type DiffLine, type Piece as DiffPiece } from "../../desktop/src/renderer/screens/settings/diff";
