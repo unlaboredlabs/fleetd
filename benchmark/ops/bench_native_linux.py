@@ -18,6 +18,7 @@ import time
 
 CGROUP = Path('/sys/fs/cgroup')
 EXPORT = Path('/run/fleetd-export')
+FAILED = OSError, subprocess.SubprocessError
 ENV = {'PATH': '/usr/sbin:/usr/bin:/bin', 'LANG': 'C.UTF-8'}
 HELPER = [sys.executable, '-I', str(Path(__file__).resolve())]
 LOADER = 'lib64/ld-linux-x86-64.so.2'
@@ -208,32 +209,68 @@ def session_store(store, uid, gid):
         mount('-t', 'tmpfs', '-o', f'mode={mode},nosuid,nodev', 'tmpfs', store / name)
 
 
-def drop_mount(folder):
-    subprocess.run(['umount', '--lazy', folder], env=ENV, stdin=subprocess.DEVNULL, check=True)
-    folder.rmdir()
-
-
 def drop_store(store):
-    for folder in (store / 'home', store / 'tmp'):
-        if folder.exists():
-            drop_mount(folder)
+    for name in ('home', 'tmp'):
+        subprocess.run(['umount', '--lazy', store / name], env=ENV, stdin=subprocess.DEVNULL, check=True)
+        (store / name).rmdir()
     store.rmdir()
 
 
-def export_store(name):
-    """Where a session's home and /tmp go in a job that exports its tool's files. In any other there is no such folder."""
-    live = EXPORT / 'live'
-    return live / name if live.is_dir() else None
+def clear_store(store):
+    """What there is of a store goes, as far as it can. Its empty folder tells the export that a session is missing."""
+    for name in ('home', 'tmp'):
+        with suppress(*FAILED):
+            subprocess.run(['umount', '--lazy', store / name], env=ENV, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            (store / name).rmdir()
+
+
+def export_store(name, uid, gid):
+    """A session's store where the export finds it, in a job that exports its tool's files. None in any other job, and
+    when it can't be made: the session has its own then, as ever."""
+    if not (EXPORT / 'live').is_dir():
+        return None
+    store = EXPORT / 'live' / name
+    try:
+        session_store(store, uid, gid)
+        return store
+    except FAILED:
+        clear_store(store)
+        if not store.is_dir():
+            export_nothing()
+        return None
+
+
+def own_store(store, uid, gid):
+    """A session's store the export doesn't get. Finished sessions still waiting for the export go when there's no room."""
+    try:
+        session_store(store, uid, gid)
+    except FAILED:
+        waiting = list((EXPORT / 'done').glob('*'))
+        if not waiting:
+            raise
+        for left in waiting:
+            clear_store(left)
+        clear_store(store)
+        with suppress(FileNotFoundError):
+            store.rmdir()
+        session_store(store, uid, gid)
 
 
 def leave_store(store):
-    """A finished session's home, left to the export with one rename: nothing here waits for a copy. Its /tmp is dropped."""
-    if store.parent == EXPORT / 'live':
-        with suppress(OSError, subprocess.SubprocessError):
-            drop_mount(store / 'tmp')
-            store.rename(EXPORT / 'done' / store.name)
-            return
-    drop_store(store)
+    """A finished session's store, left to the export with one rename. Nothing here waits for a copy, or fails for one."""
+    if store.parent != EXPORT / 'live':
+        drop_store(store)
+        return
+    try:
+        store.rename(EXPORT / 'done' / store.name)
+    except OSError:
+        clear_store(store)
+
+
+def export_nothing():
+    """Without its list of secrets the export refuses every file, and says so."""
+    with suppress(OSError):
+        (EXPORT / 'secrets').unlink()
 
 
 def note_secret(value):
@@ -243,8 +280,7 @@ def note_secret(value):
         with open(os.open(noted, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW), 'w') as out:
             out.write(value + '\n')
     except OSError:
-        with suppress(OSError):
-            noted.unlink()
+        export_nothing()
 
 
 def session_mounts(root, uid, gid, store=None):

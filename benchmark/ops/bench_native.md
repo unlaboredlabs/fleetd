@@ -216,13 +216,16 @@ that folder nothing here changes. With it, native and lifecycle alike:
 
 * Each session's home and `/tmp` are the tmpfs mounts `home` and `tmp` of
   `live/session-<n>.<name>`, `<n>` counting up from 1 and `<name>` the generation
-  here, the dispatch in a lifecycle. When the session has ended its `/tmp` is dropped
-  and the store, now only `home`, moves to `done/` with one rename. The supervisor
-  never waits for a copy.
+  here, the dispatch in a lifecycle. When the session has ended the store moves to
+  `done/` with one rename. The supervisor never waits for a copy.
 * From then on the store is the caller's: it copies what it wants, then unmounts
-  `home` (`umount --lazy`) and removes the folder. Until it does, those files stay
+  `home` and `tmp` (`umount --lazy`) and removes the folder. Until it does, those files stay
   charged to the trial's memory, so a caller that falls behind drops the store
   uncopied. What is still in `live/` at the end belongs to a session that never ended.
+* A store that can't be made or moved never fails the trial: the session gets one of
+  its own, and an empty folder in `live/` says its files are missing. When not even
+  the trial's own store has room, those waiting in `done/` are emptied for it. When
+  no folder can be made to say so, `secrets` is removed.
 * The per-dispatch relay token is appended to `secrets` before it is used, one per
   line. If it can't be, `secrets` is removed, and the caller must then export nothing.
 

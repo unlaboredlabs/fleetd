@@ -18,8 +18,8 @@ import time
 import uuid
 
 from bench_native_host import BranchGone, encoded, host, sha, writer_head
-from bench_native_linux import (Parent, boot_ms, digest, export_store, group, image_digest, leave_store, private_runtime,
-                                require, service, session_store, stop, trusted)
+from bench_native_linux import (Parent, boot_ms, digest, export_store, group, image_digest, leave_store, own_store,
+                                private_runtime, require, service, stop, trusted)
 
 
 PROFILE = 'offline-native-train-v1'
@@ -173,8 +173,10 @@ class Trial:
         """The home and /tmp of a dispatch: the failed one's, when it carries that one on, else empty."""
         if not kept:
             self.release(generation)
-            store = export_store(f'session-{next(self.made)}.{generation}') or self.runtime / f'session-{generation}'
-            session_store(store, uid, uid)
+            store = export_store(f'session-{next(self.made)}.{generation}', uid, uid)
+            if not store:
+                store = self.runtime / f'session-{generation}'
+                own_store(store, uid, uid)
             self.stores[generation] = store
         require(generation in self.stores, 'nothing kept of the failed turn')
         return self.stores[generation]

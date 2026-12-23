@@ -450,7 +450,7 @@ print(json.dumps(dict(id=json.loads(input())['id'], result={})))
                                     for line in result.stdout.splitlines()), result.stderr)
 
     @unittest.skipUnless(shutil.which('unshare'), 'needs Linux namespace tools')
-    def test_a_session_left_to_the_export_keeps_its_home_and_its_memory_goes_with_it(self):
+    def test_a_session_left_to_the_export_keeps_its_files_and_its_memory_goes_with_it(self):
         program = '''import os, subprocess, sys
 from pathlib import Path
 import bench_native_linux as linux
@@ -458,11 +458,10 @@ linux.EXPORT = root = Path(sys.argv[1])
 linux.mount('-t', 'tmpfs', 'tmpfs', root)
 for name in ('live', 'done'):
     (root / name).mkdir()
-store = linux.export_store('session')
-linux.session_store(store, os.getuid(), os.getgid())
+store = linux.export_store('session', os.getuid(), os.getgid())
 (store / 'home/log').write_text('kept')
 held = (store / 'home/held').open('w')
-(store / 'tmp/scratch').write_text('not kept')
+(store / 'tmp/log').write_text('kept too')
 # A later tool, whose own mounts still show this session's.
 later = subprocess.Popen(['unshare', '--mount', 'sh', '-c', 'echo; cat; ls "$0"', root / 'done/session/home'],
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE)
@@ -470,7 +469,7 @@ later.stdout.readline()
 linux.leave_store(store)
 left = root / 'done/session'
 assert not store.exists() and (left / 'home/log').read_text() == 'kept' and os.path.ismount(left / 'home')
-assert os.listdir(left) == ['home']
+assert (left / 'tmp/log').read_text() == 'kept too' and os.path.ismount(left / 'tmp')
 held.close()
 linux.drop_store(left)
 assert not left.exists()
@@ -480,6 +479,39 @@ assert b'held' not in seen, seen
         with tempfile.TemporaryDirectory() as folder:
             result = subprocess.run(['unshare', '--user', '--map-root-user', '--mount', sys.executable, '-B', '-c', program, folder],
                                     cwd=Path(__file__).parent, capture_output=True, text=True, timeout=10)
+        if result.stderr.startswith('unshare:') and 'Operation not permitted' in result.stderr:
+            self.skipTest('user namespaces disabled')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipUnless(shutil.which('unshare'), 'needs Linux namespace tools')
+    def test_a_full_export_folder_never_costs_the_trial_a_session(self):
+        program = '''import itertools, os, sys
+from pathlib import Path
+import bench_native as native, bench_native_linux as linux
+# From room for little more than one session, to room for all of them.
+for inodes in range(12, 21):
+    root = Path(sys.argv[1])
+    linux.mount('-t', 'tmpfs', '-o', f'nr_inodes={inodes}', 'tmpfs', root)
+    trial = native.Trial.__new__(native.Trial)
+    trial.runtime, trial.stores, trial.made = root / 'trial', {}, itertools.count(1)
+    trial.runtime.mkdir()
+    linux.EXPORT = export = root / 'export'
+    for name in ('live', 'done'):
+        (export / name).mkdir(parents=True)
+    (export / 'secrets').touch()
+    for _ in range(4):
+        store = trial.store('one', 0, False)
+        assert os.path.ismount(store / 'home') and os.path.ismount(store / 'tmp')
+        trial.release('one')
+    left = [store for name in ('live', 'done') for store in (export / name).iterdir()]
+    whole = len(left) == 4 and all(os.path.ismount(store / 'home') for store in left)
+    said = not (export / 'secrets').exists() or any(not (store / 'home').exists() for store in left)
+    assert whole or said, (inodes, left)
+    linux.subprocess.run(['umount', '--lazy', root], check=True)
+'''
+        with tempfile.TemporaryDirectory() as folder:
+            result = subprocess.run(['unshare', '--user', '--map-root-user', '--mount', sys.executable, '-B', '-c', program, folder],
+                                    cwd=Path(__file__).parent, capture_output=True, text=True, timeout=30)
         if result.stderr.startswith('unshare:') and 'Operation not permitted' in result.stderr:
             self.skipTest('user namespaces disabled')
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -570,7 +602,7 @@ class Closure(unittest.TestCase):
         self.addCleanup(os.close, self.parent.fd)
         self.parent.fenced = False
         self.enterContext(patch('bench_native_linux.trusted'))
-        self.made = self.enterContext(patch('bench_native.session_store'))
+        self.made = self.enterContext(patch('bench_native_linux.session_store'))
         self.dropped = self.enterContext(patch('bench_native_linux.drop_store'))
         self.enterContext(patch('bench_native.pwd.getpwnam', side_effect=lambda name: Mock(pw_uid=len(name))))
 
@@ -828,7 +860,6 @@ class Closure(unittest.TestCase):
         self.made.side_effect = lambda store, *_: store.mkdir()
         export = self.parent.path / 'export'
         self.enterContext(patch('bench_native_linux.EXPORT', export))
-        self.enterContext(patch('bench_native_linux.drop_mount'))
         for name in ('live', 'done'):
             (export / name).mkdir(parents=True)
         first = trial.store('one', 5001, kept=False)
@@ -839,10 +870,30 @@ class Closure(unittest.TestCase):
         self.assertEqual(sorted(path.name for path in (export / 'done').iterdir()), [first.name, second.name])
         self.assertEqual(list((export / 'live').iterdir()), [])
         self.dropped.assert_not_called()
-        third = trial.store('one', 5001, kept=False)
-        shutil.rmtree(export / 'done')
+
+    def test_a_broken_export_folder_leaves_each_session_a_store_of_its_own(self):
+        trial = self.trial()
+        trial.runtime = self.parent.path
+        export = self.parent.path / 'export'
+        self.enterContext(patch('bench_native_linux.EXPORT', export))
+        (export / 'live').mkdir(parents=True)
+        (export / 'secrets').touch()
+
+        def full(store, *_):
+            if store.parent == export / 'live':
+                raise subprocess.CalledProcessError(32, 'mount')
+            store.mkdir()
+        self.made.side_effect = full
+        own = trial.store('one', 5001, kept=False)
+        self.assertEqual(own, trial.runtime / 'session-one')
+        self.assertFalse((export / 'secrets').exists())
         trial.release('one')
-        self.dropped.assert_called_once_with(third)
+        self.dropped.assert_called_once_with(own)
+        # Made, but with nowhere to go once finished: its empty folder says so.
+        self.made.side_effect = lambda store, *_: [(store / name).mkdir(parents=True) for name in ('home', 'tmp')]
+        store = trial.store('one', 5001, kept=False)
+        trial.release('one')
+        self.assertEqual((list(store.iterdir()), trial.stores), ([], {}))
 
     def test_only_a_failed_turn_says_the_tries_are_spent_after_its_own_calls_are_over(self):
         for spent, status, said in [(True, 'failed', True), (False, 'failed', False), (True, 'completed', False), (True, 'interrupted', False)]:
