@@ -16,6 +16,10 @@ import { list, PER_MINUTE, sendMessage } from "../src/hub/steer/dm.ts";
 import { leadCall } from "../src/hub/tasks/calls.ts";
 import { launchIds } from "../src/hub/executor/launch_call.ts";
 import { ExecutorError } from "../src/hub/executor/error.ts";
+import { executors } from "../src/hub/executor/index.ts";
+import { launch as hubLaunch, sendWith as hubSend } from "../src/hub/executor/sessions.ts";
+import { mcpServers } from "../src/hub/mcp_servers/index.ts";
+import { setApprovals } from "../src/hub/project_lead/checker.ts";
 import { PortError, portError } from "../src/hub/tasks/ports.ts";
 import { Tasks } from "../src/hub/tasks/index.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
@@ -30,6 +34,7 @@ import { CodexDriver } from "../src/node/runner/host/codex.ts";
 import type { SteerReceipt } from "../src/shared/sessions.ts";
 import { caller } from "./hub-helpers.ts";
 import { P, tasksKit, until } from "./tasks-kit.ts";
+import { project } from "./work-kit.ts";
 
 const tools = new Registry();
 registerAll(tools);
@@ -856,3 +861,57 @@ test("one message reaches each recipient, refuses those outside the bot, and cap
   k.hub.shutdown.abort();
 });
 
+
+// The launch's reply is lost with the node's link, the hub launches again once it is back and hands on the message held
+// meanwhile before the task has its thread: that message carries the servers again, by the bot the launch was for.
+test.each([["ask", "yolo"], ["yolo", "unset"]] as const)(
+  "a message held over a lost launch reply reaches an agent in an added repo by its bot's Ask me before it acts (bot %s, added folder %s)",
+  async (botMode, folderMode) => {
+    const k = await setup();
+    const lib = { machineId: P.machineId, projectId: "lib" };
+    project(k.hub, lib);
+    k.hub.db.conn.run("INSERT INTO repos (machine_id, project_id, name, checkout_machine_id, checkout_project_id) VALUES (?, ?, 'lib', ?, 'lib')", [P.machineId, P.projectId, P.machineId]);
+    setApprovals(k.hub.db.conn, P, botMode);
+    if (folderMode !== "unset") setApprovals(k.hub.db.conn, lib, folderMode);
+    mcpServers(k.hub).put({ name: "crm", scope: { kind: "project", ...P }, enabled: true, roles: { lead: true, writers: true, reviewers: true }, transport: { type: "http", url: "https://crm.example/mcp" }, updatedAt: "2026-10-17T10:00:00.000Z" } as never);
+    const ex = executors(k.hub);
+    ex.rememberRunner(P.machineId, { runner: "claude", supported: ">=2", versionOk: true, login: "logged_in" });
+    const wire: { op: string; project?: string; asking?: string[] }[] = [];
+    let lost = true;
+    (ex as any).settled = async () => {};
+    (ex as any).callPatient = async (m: string, _op: string, call: any) => {
+      wire.push({ op: call.op, project: call.projectId, ...(call.mcp ? { asking: call.mcp.asking ?? [] } : {}) });
+      if (call.op === "launch") {
+        if (lost) {
+          lost = false;
+          k.ports.connected.delete(m);
+          throw ExecutorError.notConnected(m, true);
+        }
+        return { kind: "launched", summary: { sessionId: call.sessionId, projectId: call.projectId, title: "x", status: "running", runtimeMode: call.runtimeMode, model: call.model, effort: call.effort, createdAt: "", updatedAt: "" } };
+      }
+      return { kind: "sent", runId: call.runId, queued: false };
+    };
+    k.ports.launch = async (m, q) => {
+      try {
+        return await hubLaunch(k.hub, m, { projectId: q.projectId, prompt: q.prompt, profile: q.profile, runtimeMode: "full-access", title: q.title, clientRequestId: q.clientRequestId } as never, { usageProjectRef: q.projectRef, role: "worker", mcpRole: "writer" });
+      } catch (e) {
+        throw portError(e);
+      }
+    };
+    k.ports.send = async (t, text, id) => void (await hubSend(k.hub, t, text, id));
+    k.ports.sendSteer = k.ports.send as never;
+    k.ports.usagePaused = "paused";
+    const { taskId } = await k.spawn("Layout", "write", { repo: "lib" });
+    k.ports.usagePaused = undefined;
+    k.t.retrySoon();
+    await until(() => k.t.get(taskId)?.queuedReason?.includes("offline") === true);
+    await k.dm([taskId], "Check spacing");
+    k.ports.link(P.machineId);
+    await until(() => k.t.get(taskId)?.state === "running");
+    const want = botMode === "yolo" ? [] : ["crm"];
+    // Both launches carry the servers; the message that follows carries them only if they changed, and never by the folder.
+    expect(wire.map((w) => w.op)).toEqual(["launch", "launch", "send"]);
+    expect(wire.filter((w) => w.asking).map((w) => w.asking)).toEqual([want, want]);
+    k.hub.shutdown.abort();
+  },
+);

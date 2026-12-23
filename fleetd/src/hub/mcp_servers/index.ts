@@ -211,7 +211,7 @@ export class McpServerStore {
 
   /** What a session of the project gets: `serversFor`'s enabled ones with a role, whose secrets are on its machine, and
    * the MCP servers of its machine's own claude setup, as claude gives them anyway (W817: no switch for them). */
-  sessionConfig(r: ProjectRef): McpSessionConfig {
+  sessionConfig(r: ProjectRef, bot: () => ProjectRef = () => r): McpSessionConfig {
     const custom: string[] = [];
     const servers: McpSessionServer[] = [];
     for (const s of this.serversFor(r)) {
@@ -223,7 +223,9 @@ export class McpServerStore {
     }
     // As for a lead (`leadSet`): the bot's setting is read only when it has a custom connection. On Always and When
     // unsure its agents leave such a connection's sends to its lead (node/lead_only.ts); on Never nothing is added.
-    const asking = custom.length > 0 && asks(this.db.conn, r);
+    // The setting is the bot's (`bot`), which `r` isn't for an agent in a repo added to its bot: that folder is a
+    // project of its own, with no setting a person sees, or an archived bot's old one.
+    const asking = custom.length > 0 && asks(this.db.conn, bot());
     return { userServers: true, servers, ...(asking ? { asking: custom } : {}) };
   }
 

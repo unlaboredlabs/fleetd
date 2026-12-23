@@ -6,7 +6,8 @@ import { found, launch, send } from "../src/hub/executor/sessions.ts";
 import { link } from "../src/hub/link/index.ts";
 import { mcpServers } from "../src/hub/mcp_servers/index.ts";
 import { setApprovals } from "../src/hub/project_lead/checker.ts";
-import type { McpServer } from "../src/shared/contracts.ts";
+import { TaskRecords } from "../src/hub/tasks/records.ts";
+import type { McpServer, Task } from "../src/shared/contracts.ts";
 import { CAP_EXACT_REVIEW, CAP_USAGE_TAGS } from "../src/shared/node_link.ts";
 import { ProjectSettingsStore } from "../src/hub/projects/settings.ts";
 import { store } from "../src/hub/store/hub_store.ts";
@@ -174,4 +175,60 @@ test("a lead's launch allows a custom connection whole only while its bot's Ask 
   // An agent's launch carries none of a lead's connection rules, as before.
   mcpServers(hub).put(crm);
   expect(await allowed("worker")).toEqual([]);
+});
+
+test("an agent in a repo added to its bot is told to leave a custom connection's sends to the lead by its bot's Ask me before it acts, not the added folder's", async () => {
+  const { hub, reply, next } = await node();
+  const bot = { machineId: "devbox", projectId: "p1" };
+  // The folder of the added repo: a project of its own on the hub, one no person sets anything for.
+  const checkout = { machineId: "devbox", projectId: "lib" };
+  hub.db.conn.run("INSERT INTO repos (machine_id, project_id, name, checkout_machine_id, checkout_project_id) VALUES ('devbox', 'p1', 'lib', 'devbox', 'lib')");
+  const roles = { lead: true, writers: true, reviewers: true };
+  mcpServers(hub).put({ name: "crm", scope: { kind: "project", ...bot }, enabled: true, roles, transport: { type: "http", url: "https://crm.example/mcp" }, updatedAt: AT } as McpServer);
+  let n = 0;
+  /** What a writer of the bot's task starts with in the added repo, as the tasks' launch asks for it (tasks/ports.ts). */
+  const started = async () => {
+    const pending = launch(hub, "devbox", { ...input(`lib-${++n}`), projectId: checkout.projectId, runtimeMode: "full-access" }, { usageProjectRef: bot, role: "worker", mcpRole: "writer" });
+    const frame = await next();
+    const call = frame.call as SessionLaunch;
+    reply(frame, { kind: "launched", summary: summary(call.sessionId, { projectId: checkout.projectId }) });
+    await pending;
+    return call;
+  };
+  /** What the agent's next message carries, for its next start. */
+  const told = async (sessionId: string) => {
+    const pending = send(hub, { machineId: "devbox", threadId: sessionId }, "go on", `go-${++n}`);
+    const frame = await next();
+    reply(frame, { kind: "sent", runId: (frame.call as { runId: string }).runId, queued: false } as SessionOutput);
+    await pending;
+    return (frame.call as { mcp?: SessionLaunch["mcp"] }).mcp;
+  };
+  const task = (sessionId: string) =>
+    TaskRecords.create(hub.db.conn, { taskId: "T1", projectRef: bot, workstreamId: "W1", title: "t", prompt: "t", kind: "write", state: "running", attempt: 1, createdAt: AT, threadRef: { machineId: "devbox", threadId: sessionId } } as Task);
+
+  // The bot on Never, the added folder with no setting of its own (which alone would read as When unsure): the agent
+  // starts as it did before agents left anything to the lead.
+  setApprovals(hub.db.conn, bot, "yolo");
+  const never = await started();
+  expect(never.mcp?.servers?.map((s) => s.name)).toEqual(["crm"]);
+  expect(Object.keys(never.mcp ?? {})).toEqual(["userServers", "servers"]);
+  task(never.sessionId);
+  // The person moves the bot to Always: the agent's next message brings it, for its next start.
+  setApprovals(hub.db.conn, bot, "ask");
+  expect((await told(never.sessionId))?.asking).toEqual(["crm"]);
+  // And back to Never.
+  setApprovals(hub.db.conn, bot, "yolo");
+  expect(Object.keys((await told(never.sessionId)) ?? {})).toEqual(["userServers", "servers"]);
+
+  // The bot on Always and When unsure, the added folder an archived bot's that kept its own Never: the bot's holds.
+  setApprovals(hub.db.conn, checkout, "yolo");
+  for (const mode of ["ask", "checker"] as const) {
+    setApprovals(hub.db.conn, bot, mode);
+    expect([mode, (await started()).mcp?.asking]).toEqual([mode, ["crm"]]);
+  }
+  setApprovals(hub.db.conn, bot, "yolo");
+  const back = await started();
+  task(back.sessionId);
+  setApprovals(hub.db.conn, bot, "checker");
+  expect((await told(back.sessionId))?.asking).toEqual(["crm"]);
 });
