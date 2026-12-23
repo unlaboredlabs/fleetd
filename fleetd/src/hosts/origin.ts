@@ -1,10 +1,9 @@
 // Cursor Origin, shared by hub and cloud. All paths are relative to https://api.cursor.com.
 import { type GitHostSource, type HostAct, HostError, type MergedPr } from "../hub/metrics/source.ts";
-import type { PrsGitHub } from "../hub/prs/github.ts";
-import { type GhPull, type Read, PAGE_SIZE, PATCH_MAX_BYTES } from "../hub/prs/shapes.ts";
-import { GhError, held, type MergedPull, type MergeOutcome } from "../hub/train/github.ts";
-import { type HostApi, UNSUPPORTED } from "../hub/train/host_api.ts";
+import { type GhPull, type PrPages, type Read, PAGE_SIZE, PATCH_MAX_BYTES } from "../hub/prs/shapes.ts";
+import { GhError, held, type HostApi, type MergeOutcome, UNSUPPORTED } from "../hub/train/host_types.ts";
 import { checks, requiredChecks } from "../hub/train/rules.ts";
+import type { MergedPull } from "../hub/work/landing_rules.ts";
 import { HOSTS, repoOfKey } from "../shared/git_host.ts";
 import type { HostCall } from "./call.ts";
 import { date, ensure, list, missing, numberOf, originApi, repoPath, row, sha, text } from "./origin_api.ts";
@@ -14,7 +13,7 @@ import { type OriginPull, originPulls, pr, pulls, readPull } from "./origin_pull
 
 export { originGrant } from "./origin_api.ts";
 
-type Client = HostApi & GitHostSource & Pick<PrsGitHub, "page" | "detail" | "files"> & Pick<ReturnType<typeof originPulls>, "replyToReview">;
+type Client = HostApi & GitHostSource & PrPages & Pick<ReturnType<typeof originPulls>, "replyToReview">;
 
 const why = (e: unknown) => e instanceof GhError ? e.message : "Could not read Origin";
 

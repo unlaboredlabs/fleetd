@@ -4,7 +4,7 @@
 // base, each member's head merged into it in order, and one PR for it. Green, the train posts `fleetd/train` on that
 // head and squash-merges the batch PR pinned to it; each member is then closed with a link and the `merged` label. Red, timed out or refused,
 // every member goes alone. The next pass's sweep deletes the scratch branch, which closes a batch PR left open.
-import { prUrl } from "../../shared/git_host.ts";
+import { hostOf, prUrl } from "../../shared/git_host.ts";
 import type { Change, ChangeState } from "../../shared/contracts.ts";
 import { BATCH_MARKER, batchHeads, type CheckRun, type CommitStatus, GhError, githubWhy, held, labelled, MERGED_LABEL, NEXT_LABEL, type Pull } from "./github.ts";
 import { hostApi, supported } from "./host_api.ts";
@@ -21,7 +21,7 @@ import { landedUntested, watchFinished, watchMerge } from "./watch.ts";
 
 const BATCH_MAX = 8;
 
-import { BASE_MOVED, HELD, LEFT_OUT, PASSED_WAITING, PEOPLE, passedWaiting } from "./notes.ts";
+import { BASE_MOVED, approvalNote, HELD, LEFT_OUT, LINE_STOPPED, PASSED_WAITING, passedWaiting, peopleNote, RULES_HELD } from "./notes.ts";
 
 export { HELD, LEFT_OUT, PEOPLE } from "./notes.ts";
 
@@ -308,20 +308,21 @@ export async function candidates(t: Train, repo: string, ready: Change[]): Promi
     t.noteDecision(change, decided);
     let hold: string | undefined;
     if (pull.draft) hold = DRAFT;
-    else if (decided.by === "person") hold = PEOPLE;
+    else if (decided.by === "person") hold = peopleNote(repo);
     else if (held(pull)) hold = HELD;
     else if (waiting) hold = waiting.note;
-    else if (await person.awaitsApproval(t, change, pull.base.ref)) hold = person.APPROVAL;
+    else hold = await person.ruled(t, change, pull.base.ref);
     const shown = change.lastError;
-    const ours = [DRAFT, PEOPLE, HELD, person.APPROVAL];
-    const wasWaiting = (shown?.startsWith(next.WAITING_ON) || shown?.startsWith(NO_CI_HELD)) ?? false;
+    const ours = [DRAFT, peopleNote(repo), HELD, approvalNote(repo)];
+    const wasWaiting = (shown?.startsWith(next.WAITING_ON) || shown?.startsWith(NO_CI_HELD) || shown?.startsWith(RULES_HELD) || shown?.startsWith(LINE_STOPPED)) ?? false;
     if (hold !== shown && (hold !== undefined || wasWaiting || (shown !== undefined && ours.includes(shown)))) {
       t.update(change.changeId, ["ready"], (c) => {
         const { lastError: _, ...rest } = c;
         return hold === undefined ? rest : { ...rest, lastError: errorText(hold) };
       });
     }
-    if (hold === PEOPLE || hold === HELD || hold === person.APPROVAL) await person.waits(t, change, pull, hold);
+    if (hold === peopleNote(repo) || hold === HELD || hold === approvalNote(repo)) await person.waits(t, change, pull, hold);
+    else if (hold?.startsWith(RULES_HELD)) await person.ruleWaits(t, change, hold);
     if (hold !== undefined) continue;
     // Regenerated first, or still being regenerated: its new head comes through as a push.
     if (await earlyMigration(t, change, pull)) continue;
@@ -331,7 +332,7 @@ export async function candidates(t: Train, repo: string, ready: Change[]): Promi
 }
 
 function readyError(t: Train, change: Change, message: string): void {
-  const why = errorText(`GitHub: ${message}`);
+  const why = errorText(`${hostOf(change.repo).name}: ${message}`);
   t.update(change.changeId, ["ready"], (c) => ({ ...c, lastError: why }));
 }
 
@@ -347,7 +348,7 @@ export async function ownCiRed(t: Train, repo: string, change: Change, base: str
     runs = await hostApi(t, repo).checkRuns(repo, change.headSha, base);
     runs = [...runs, ...(await t.statusRuns(repo, change.headSha, base, runs.length > 0))];
   } catch (error) {
-    return { why: `its checks could not be read: GitHub: ${(error as Error).message}`, red: [] };
+    return { why: `its checks could not be read: ${hostOf(repo).name}: ${(error as Error).message}`, red: [] };
   }
   const fast = await t.fast(repo, base);
   const workflows = await next.workflows(t, repo, base);
@@ -374,7 +375,7 @@ export async function ownCiRed(t: Train, repo: string, change: Change, base: str
     try {
       statuses = await hostApi(t, repo).statuses(repo, change.headSha);
     } catch (error) {
-      return { why: `its statuses could not be read: GitHub: ${(error as Error).message}`, red: [] };
+      return { why: `its statuses could not be read: ${hostOf(repo).name}: ${(error as Error).message}`, red: [] };
     }
   }
   const verdict = ownVerdict(runs, statuses, fast, must);
@@ -779,7 +780,7 @@ async function mergeAloneStage(t: Train, stage: Stage, base: string): Promise<vo
     await t.mergeAlone(change, m.pull, base);
   } catch (error) {
     if (!(error instanceof GhError)) throw error;
-    t.putBack(change, githubWhy(error));
+    t.putBack(change, githubWhy(error, change.repo));
   }
 }
 

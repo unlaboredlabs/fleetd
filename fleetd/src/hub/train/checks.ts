@@ -4,6 +4,8 @@
 export type CheckRun = {
   id: number;
   name: string;
+  /** The workflow run behind it, by the id `runJobs` and `rerunRun` take, where its page doesn't say. */
+  run_id?: number;
   status: string;
   conclusion?: string | null;
   html_url?: string | null;
@@ -13,12 +15,15 @@ export type CheckRun = {
   started_at?: string | null;
   completed_at?: string | null;
   head_sha?: string | null;
+  /** Asked for again, its new result not in yet: waited for, whichever checks the train waits on (host_rules.ts). */
+  asked_again?: true;
   /** The GitHub App that made it: `github-actions` for a workflow's job, Pages' and Dependabot's too. */
   app?: { slug?: string | null } | null;
 };
 
-/** The workflow run that reported it, from its page (`.../actions/runs/<id>/job/<job>`). */
+/** The workflow run that reported it: the host's word, else from its page (`.../actions/runs/<id>/job/<job>`). */
 export function workflowRun(run: CheckRun): number | undefined {
+  if (run.run_id !== undefined) return run.run_id;
   const url = run.html_url ?? "";
   const at = url.indexOf("/actions/runs/");
   if (at < 0) return undefined;

@@ -3,16 +3,20 @@
 // as if there were nothing while it is absent: Tasks' spawn, message and cancel (`tasks`), the order intake (`intake`,
 // the leads area's), the project policy's branch prefix (`policy`), the work ledger's landings (`work`) and machine
 // roles (`machine_roles`).
-import { githubRepoOfKey, repoKeyOf } from "../../shared/git_host.ts";
+import { repoKeyOf, repoOfKey } from "../../shared/git_host.ts";
 import type { AiModel, Brief, Change, Merger, MergeMode, ProjectRef, RiskRules, Task, UserStep } from "../../shared/contracts.ts";
+import { CAP_COMMIT_DIFF } from "../../shared/node_link.ts";
 import type { Hub } from "../api/hub.ts";
 import { offlineBench } from "./bench.ts";
 import { leadWakes, trainLine } from "../api/leads.ts";
 import type { ReviewLimitNotice } from "../api/lead_lines.ts";
 import { chat } from "../chat/index.ts";
+import { executors } from "../executor/index.ts";
+import { sealedFor } from "../host_tokens/index.ts";
 import { leads } from "../leads/index.ts";
 import { reviewChips } from "../leads/chips.ts";
 import { busy } from "../leads/stalled.ts";
+import { link as nodeLink } from "../link/index.ts";
 import { orderRefusal, providerOf, taskKey } from "../model_accounts/index.ts";
 import { orderRefusal as claudeRefusal, taskAccountKey } from "../claude_accounts/index.ts";
 import { usage } from "../usage/wire.ts";
@@ -26,7 +30,7 @@ import { isoMs } from "../store/time.ts";
 import { roster, type Reviewer, type Slot } from "../reviews/plan.ts";
 import { frozenCandidate } from "../reviews/candidate.ts";
 import { time as timeArea } from "../time/index.ts";
-import type { EventView, NodeRun, ReviewSpawn, TaskView, TimeSink, TrainHost, WorkstreamView, WorkView, WriterSpawn } from "./host.ts";
+import type { EventView, GitLogin, NodeRun, ReviewSpawn, TaskView, TimeSink, TrainHost, WorkstreamView, WorkView, WriterSpawn } from "./host.ts";
 import { isLabelBrief } from "./label.ts";
 import { proofSteps, visibleSteps } from "../leads/steps.ts";
 import * as seams from "./seams.ts";
@@ -86,6 +90,9 @@ export function taskView(task: Task, model?: string): TaskView {
   }
   return view;
 }
+
+/** How long a checkout may take to give one commit's diff, a fetch of what it lacks included. */
+const COMMIT_DIFF_TIMEOUT_MS = 150_000;
 
 export class HubHost implements TrainHost {
   /** The projects whose policy the train couldn't read: each error warns once, then at most hourly. */
@@ -442,7 +449,7 @@ export class HubHost implements TrainHost {
       return seams
         .reposOf(this.hub.db.conn, r)
         .flatMap((x) => {
-          const repo = githubRepoOfKey(x.repoKey);
+          const repo = x.repoKey === undefined ? undefined : repoOfKey(x.repoKey);
           return repo ? [[repo, x.checkout]] : [];
         });
     } catch (error) {
@@ -476,15 +483,34 @@ export class HubHost implements TrainHost {
     return this.hub.peek<WorkPort>("work")?.watches({ repoKey: repoKeyOf(repo), base }) ?? false;
   }
 
-  async nodeRun(checkout: ProjectRef, cwd: string, argv: string[], timeoutSec: number): Promise<NodeRun> {
+  /** The machine of a repo's checkout, by name, ready to be asked; throws why it can't be. */
+  private checkoutMachine(checkout: ProjectRef): string {
     if (offlineBench(this.hub)) throw new Error("Offline Bench: the train cannot run node commands");
     const m = checkout.machineId;
     const name = seams.machine(this.hub.db.conn, m)?.name ?? m;
-    const link = seams.link(this.hub);
-    if (link.linkId(m) === undefined) throw new Error(`${name}, where the repo's checkout is, is offline`);
+    if (seams.link(this.hub).linkId(m) === undefined) throw new Error(`${name}, where the repo's checkout is, is offline`);
     const roles = this.hub.peek<MachineRolesPort>("machine_roles");
     if (roles && !roles.agents(m)) throw new Error(`${name}, where the repo's checkout is, takes no agent work`);
-    const out = (await link.commands.run(m, { cwd, argv, timeoutSec })) as { exitCode?: number | null; outputTail?: string };
+    return name;
+  }
+
+  async commitDiff(checkout: ProjectRef, login: GitLogin, sha: string, from?: string): Promise<string> {
+    const m = checkout.machineId;
+    const name = this.checkoutMachine(checkout);
+    if (!nodeLink(this.hub).can(m, CAP_COMMIT_DIFF)) throw new Error(`${name}, where the repo's checkout is, needs an update of fleetd to read it`);
+    const token = await sealedFor(this.hub, m, login.projectRef, login.repo);
+    const call = { op: "commit_diff" as const, projectId: checkout.projectId, sha, ...(from === undefined ? {} : { from }), ...(token === undefined ? {} : { token }) };
+    const out = await executors(this.hub).call(m, "read", call, COMMIT_DIFF_TIMEOUT_MS);
+    if (out.kind !== "commit_diff") throw new Error(`${name} sent no diff`);
+    return out.diff;
+  }
+
+  async nodeRun(checkout: ProjectRef, cwd: string, argv: string[], timeoutSec: number, login?: GitLogin): Promise<NodeRun> {
+    const m = checkout.machineId;
+    this.checkoutMachine(checkout);
+    const link = seams.link(this.hub);
+    const token = login && (await sealedFor(this.hub, m, login.projectRef, login.repo));
+    const out = (await link.commands.run(m, { cwd, argv, timeoutSec, ...(token === undefined ? {} : { token }) })) as { exitCode?: number | null; outputTail?: string };
     const run: NodeRun = { outputTail: out.outputTail ?? "" };
     if (typeof out.exitCode === "number") run.exitCode = out.exitCode;
     return run;

@@ -10,6 +10,7 @@ import { jobAttempts } from "./checks.ts";
 import { prNote } from "./events.ts";
 import { type CheckRun, jobOf, latest, workflowRun } from "./github.ts";
 import { hostApi, supported } from "./host_api.ts";
+import { rerunsJobs } from "./host_rules.ts";
 import { reran, type Reruns, rerunJobs } from "./next.ts";
 import { rerunKey } from "./next_rules.ts";
 import { short } from "./rules.ts";
@@ -171,7 +172,8 @@ export async function rerunFailed(t: Train, repo: string, sha: string, red: Chec
   }
   if (mine.own.length > 0) return undefined;
   // A job GitHub lists as failed on this head more than once, re-run or not, fails for real: its failure stands.
-  for (const r of failed) {
+  // Where the host runs no single job again it lists no attempts: `rerunJobs` counts by what the train asked for.
+  for (const r of rerunsJobs(repo) ? failed : []) {
     const w = workflowRun(r);
     if (w === undefined || (reruns.get(rerunKey(w, r.name))?.times ?? 0) > 0) continue;
     let n = mine.failures.get(r.id);
@@ -200,8 +202,9 @@ export async function rerunFailed(t: Train, repo: string, sha: string, red: Chec
   const all = [...failed, ...beside].sort((a, b) => a.id - b.id);
   const out = await rerunJobs(t, repo, all, runs, reruns, FAILED_RERUNS);
   if (out.unknown || out.spent || out.gaveUp) return undefined;
+  const again = rerunsJobs(repo) ? undefined : t.records.askedAgain(repo, sha);
   for (const r of all) {
-    if (cancelled(r) || !reran(reruns, r) || flaky.some((f) => f.check === r.name)) continue;
+    if (cancelled(r) || !(again?.has(r.name) ?? reran(reruns, r)) || flaky.some((f) => f.check === r.name)) continue;
     const test = (mine.tests.get(r.id) ?? (await jobTests(t, repo, r)))[0];
     flaky.push(test === undefined ? { check: r.name } : { check: r.name, test });
   }

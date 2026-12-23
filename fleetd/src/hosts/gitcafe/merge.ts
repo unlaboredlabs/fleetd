@@ -1,7 +1,6 @@
-import type { HostCode, HostMerge } from "../../hub/train/host_api.ts";
-import { UNSUPPORTED } from "../../hub/train/host_api.ts";
-import type { MergedPull, MergeOutcome } from "../../hub/train/github.ts";
+import { type HostCode, type HostMerge, type MergeOutcome, UNSUPPORTED } from "../../hub/train/host_types.ts";
 import { isRed } from "../../hub/train/rules.ts";
+import type { MergedPull } from "../../hub/work/landing_rules.ts";
 import { type Api, ensure, name, number, oid, one, part, pr, root, row } from "./api.ts";
 import { readChecks } from "./checks.ts";
 import { actor, detail, details } from "./pulls.ts";

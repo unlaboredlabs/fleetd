@@ -1,5 +1,5 @@
-import type { BaseConfig, CheckRun } from "../hub/train/github.ts";
-import { UNSUPPORTED } from "../hub/train/host_api.ts";
+import type { CheckRun } from "../hub/train/checks.ts";
+import { type BaseConfig, UNSUPPORTED } from "../hub/train/host_types.ts";
 import { isRed } from "../hub/train/rules.ts";
 import { TRAIN_CONTEXT } from "../hub/train/text.ts";
 import { branchSha } from "./origin_code.ts";
@@ -11,13 +11,26 @@ function identity(kind: string, id: string, suite: string, run?: string) {
   return [kind, id, suite, ...(run === undefined ? [] : [run])].map(segment).join("/");
 }
 
+// `*` and `?` within one name, `**` alone in its place any names (none too, but at the end), as Bun.Glob reads them.
+export function globbed(pattern: string, ref: string): boolean {
+  const names = ref.split("/");
+  const parts = pattern.split("/").map(p => p === "**" ? p : new RegExp("^" + p.replace(/[.+^$()|]/g, "\\$&").replace(/\*+/g, ".*").replace(/\?/g, ".") + "$", "su"));
+  const from = (p: number, n: number): boolean => {
+    const part = parts[p];
+    if (part === undefined) return n === names.length;
+    if (part === "**") return p + 1 === parts.length ? n < names.length : from(p + 1, n) || (n < names.length && from(p, n + 1));
+    return n < names.length && (part as RegExp).test(names[n]!) && from(p + 1, n + 1);
+  };
+  return from(0, 0);
+}
+
 function applies(patterns: unknown, branch: string, main: string) {
   return list(patterns).some(v => {
     const pattern = text(v);
     if (pattern === "~ALL") return true;
     if (pattern === "~DEFAULT_BRANCH") return branch === main;
     ensure(pattern.startsWith("refs/heads/") && !/[\\[\]{}!]/.test(pattern), "Unknown Origin branch pattern");
-    return new Bun.Glob(pattern).match("refs/heads/" + branch);
+    return globbed(pattern, "refs/heads/" + branch);
   });
 }
 

@@ -1,5 +1,4 @@
-import type { HostPulls, HostReviews } from "../hub/train/host_api.ts";
-import { GhError } from "../hub/train/github.ts";
+import { GhError, type HostPulls, type HostReviews } from "../hub/train/host_types.ts";
 import { type PersonFinding, said } from "../hub/reviews/people_rules.ts";
 import { TRAIN_MARK } from "../hub/train/text.ts";
 import { actor, type Api, count, date, ensure, flag, list, missing, numberOf, repoPath, type Row, row, segment, sha, string, text } from "./origin_api.ts";

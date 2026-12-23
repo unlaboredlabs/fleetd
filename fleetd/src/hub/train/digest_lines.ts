@@ -4,7 +4,7 @@
 import type { Change, TrainState } from "../../shared/contracts.ts";
 import { parseMs } from "../store/time.ts";
 import { WAITING_FOR_RUNNERS } from "./next_rules.ts";
-import { APPROVAL, NEEDS_YOU_PREFIX, ROUND_LIMIT_PREFIX, BACK_IDLE_MS, BLOCKED_PREFIX, HELD, LEFT_OUT, PASSED_WAITING, PEOPLE, timedOut } from "./notes.ts";
+import { approvalNote, NEEDS_YOU_PREFIX, ROUND_LIMIT_PREFIX, BACK_IDLE_MS, BLOCKED_PREFIX, HELD, LEFT_OUT, PASSED_WAITING, peopleNote, timedOut } from "./notes.ts";
 import { DRAFT, isDraft } from "./states.ts";
 
 export type TrainFacts = {
@@ -51,8 +51,8 @@ function stateOf(changes: Change[], train: TrainState): string {
     if (!c) return id;
     if (isDraft(c)) return `${id} ${DRAFT}`;
     // A ready PR that waits on a person says so.
-    if (c.state === "ready" && c.lastError === APPROVAL) return `${id} waiting for a person's approval`;
-    if (c.state === "ready" && c.lastError === PEOPLE) return `${id} reviewed, for a person to merge`;
+    if (c.state === "ready" && c.lastError === approvalNote(c.repo)) return `${id} waiting for a person's approval`;
+    if (c.state === "ready" && c.lastError === peopleNote(c.repo)) return `${id} reviewed, for a person to merge`;
     if (c.state === "ready" && c.lastError === HELD) return `${id} held by its \`hold\` label`;
     // A ready PR the batch left out says why.
     if (c.state === "ready" && c.lastError?.startsWith(LEFT_OUT)) return `${id} ready (${oneLine(c.lastError, 100)})`;

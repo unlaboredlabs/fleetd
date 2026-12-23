@@ -14,6 +14,7 @@ import { Kit } from "./train_kit.ts";
 const HUB = join(import.meta.dir, "../src/hub");
 const GITHUB = "train/github.ts";
 const SEAM = "train/host_api.ts";
+const INTERFACE = "train/host_types.ts";
 
 /** Each `pattern` match in the hub's files but `except`, as `file:line`. A comment is no call. */
 function found(pattern: RegExp, except: string[]): string[] {
@@ -55,7 +56,7 @@ test("the repos to add are listed through the host, the node's own call aside", 
 });
 
 /** The methods of `HostApi` whose type lets a host answer that it can't. */
-const MAY_NOT = readFileSync(join(HUB, SEAM), "utf8")
+const MAY_NOT = readFileSync(join(HUB, INTERFACE), "utf8")
   .split("\n")
   .flatMap((l) => /^ {2}(\w+)\(.*\bUnsupported>;$/.exec(l)?.[1] ?? []);
 
@@ -69,8 +70,8 @@ test("what a host may not be able to do is asked through `supported`, so its ans
   const bare = new RegExp(`^(?!.*supported\\(await [^;]*\\.(${calls})\\().*\\.(${calls})\\(`);
   expect(bare.test("  await hostApi(t, repo).rerunJob(repo, job);")).toBe(true);
   expect(bare.test('  supported(await hostApi(t, repo).rerunJob(repo, job), "run one check again");')).toBe(false);
-  expect(found(bare, [GITHUB, SEAM])).toEqual([]);
-  expect(found(/\.reviewDecision\(/, [GITHUB, SEAM]).map(line => line.split(":")[0]).sort())
+  expect(found(bare, [GITHUB, INTERFACE])).toEqual([]);
+  expect(found(/\.reviewDecision\(/, [GITHUB, INTERFACE]).map(line => line.split(":")[0]).sort())
     .toEqual(["tasks/pull_request.ts", "train/person.ts"]);
 });
 

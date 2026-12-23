@@ -6,6 +6,7 @@ import { realpathSync, statSync } from "node:fs";
 import { sep } from "node:path";
 import { constants } from "node:os";
 import { errnoName, gitCommandEnv, scrubbedEnv, tailUtf16, type Env } from "../util.ts";
+import { withGithubTokens } from "../repos/github.ts";
 import type { CmdCheck, CmdResult } from "../wire.ts";
 import { notRunResult, OUTPUT_TAIL_MAX, outsideRoots, REFUSED } from "./refusal.ts";
 import type { ConfinedRun, RunOutcome } from "./run.ts";
@@ -114,11 +115,13 @@ export function runConfined(run: ConfinedRun, roots: string[]): Promise<RunOutco
 }
 
 /** Runs one `cmd_check` and always answers it. On a node whose home is `home`, the command gets it as
- * `FLEETD_NODE_HOME`. */
-export async function runCmdCheck(frame: CmdCheck, roots: string[], home?: string, signal?: AbortSignal): Promise<CmdResult> {
+ * `FLEETD_NODE_HOME`. `token`, the frame's own opened, answers `git` at its host in place of the machine's login. */
+export async function runCmdCheck(frame: CmdCheck, roots: string[], home?: string, signal?: AbortSignal, token?: string): Promise<CmdResult> {
   const git = frame.argv[0] === "git";
+  if (token !== undefined && !git) return notRunResult(frame.id, `${REFUSED}only git takes a git host's token`);
   const env = home !== undefined ? { ...(git ? gitCommandEnv() : scrubbedEnv()), FLEETD_NODE_HOME: home } : git ? gitCommandEnv() : undefined;
-  const outcome = await runConfined({ cwd: frame.cwd, argv: frame.argv, timeoutSec: frame.timeoutSec, env, signal }, roots);
+  const own = token === undefined ? { env } : { env: withGithubTokens({ ...env }, token), scrub: [token] };
+  const outcome = await runConfined({ cwd: frame.cwd, argv: frame.argv, timeoutSec: frame.timeoutSec, ...own, signal }, roots);
   if (outcome.notRun !== undefined) return notRunResult(frame.id, outcome.notRun);
   return { id: frame.id, exitCode: outcome.exitCode, outputTail: outcome.outputTail, timedOut: outcome.timedOut };
 }

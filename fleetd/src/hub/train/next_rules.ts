@@ -1,12 +1,11 @@
 // What the train decides about the `fleetd:next` label, re-runs and merge order without GitHub or the database
 // (next.ts acts on it): which checks a repo's workflows gate on the label or skip on a batch, what proves a skip,
 // re-run budgets, the `after` PRs as keyed, and whether one waits back on a PR.
-import { prUrl } from "../../shared/git_host.ts";
+import { hostOf, parsePrUrl, prUrl } from "../../shared/git_host.ts";
 import type { Change } from "../../shared/contracts.ts";
 import { parseMs } from "../store/time.ts";
 import { type CheckRun, workflowRun } from "./checks.ts";
 import { BLOCKED_PREFIX, timedOut } from "./notes.ts";
-import { parsePrUrl } from "./states.ts";
 import { NEXT_LABEL } from "./text.ts";
 
 export const LABEL_COLOR = "1d76db";
@@ -57,7 +56,7 @@ export function upstreamOf(repo: string, n: number, latest: Change | undefined, 
       if (s === "refused") [why, failed] = ["the train refused it", true];
       else if (s !== undefined) [why, failed] = ["it left the train unmerged", true];
       else [why, failed] = ["it is not on the train yet", false];
-    } else [why, failed] = [`it could not be read: GitHub: ${read.message}`, false];
+    } else [why, failed] = [`it could not be read: ${hostOf(repo).name}: ${read.message}`, false];
   } else [why, failed] = ["it hasn't merged yet", false];
   return { note: `${WAITING_ON}${repo}#${n}: ${why}`, failed };
 }

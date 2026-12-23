@@ -1,6 +1,4 @@
-import { GhError, isSha } from "../hub/train/github.ts";
-import type { ChangedFile, HostChecks, HostCode } from "../hub/train/host_api.ts";
-import { DEPTH, type Version } from "../hub/train/reverts.ts";
+import { type ChangedFile, DEPTH, GhError, type HostChecks, type HostCode, isSha, type Version } from "../hub/train/host_types.ts";
 import { short } from "../hub/train/rules.ts";
 import { type Api, count, date, ensure, list, missing, repoPath, type Row, row, segment, sha, string, text } from "./origin_api.ts";
 

@@ -59,6 +59,12 @@ export const WAIT_PERSON = "person";
 export const WAIT_BACK = "back";
 export const WAIT_OWN_RED = "own_red";
 export const WAIT_CI = "ci";
+/** Rules of its base that hold it (person.ts `ruled`), at its head. */
+export const WAIT_RULES = "rules";
+/** Git has to bring its branch up to date and can't now, with no machine online with the repo (regen.ts), at its head. */
+export const WAIT_REBASE = "rebase";
+/** Its merge landed, but not as checked (`UNEXPECTED_LANDING`): its repo's line stops until its lead enqueues it again. */
+export const WAIT_LANDING = "landing";
 /** Its check on screens at a patch id (reviews/screens.ts). */
 export const WAIT_SCREENS = "screens";
 /** A wait's state before it came to anything. */

@@ -6,7 +6,7 @@
 // A variable is set on the project's node first, which keeps the value; only then does the hub record it. The hub's
 // row holds a plain variable's value and a secret's fingerprint: a secret reaches the hub sealed to the node's box
 // key, is relayed in the same call and is never stored, logged or returned.
-import { githubRepoOfKey, repoKeyOf } from "../../shared/git_host.ts";
+import { githubRepoOfKey, hostOf, repoKeyOf } from "../../shared/git_host.ts";
 import { signinsEpoch, signinsKept as savedSignins } from "../browser/signins.ts";
 import type { Database } from "bun:sqlite";
 import type {
@@ -525,6 +525,8 @@ function upToDateRules(hub: Hub, r: ProjectRef): UpToDateRule[] {
   const { train, host } = trainArea(hub);
   const out: UpToDateRule[] = [];
   for (const [repo] of host.githubRepos(r)) {
+    // Only GitHub says of that rule, and lets it be turned off.
+    if (!hostOf(repo).can.updateBranch) continue;
     const rule = knownRuleOf(train, repo, baseOf(hub, r, repo));
     if (rule) out.push(rule);
   }
@@ -540,7 +542,7 @@ async function upToDateOff(hub: Hub, caller: Caller, r: ProjectRef, repo: string
   requireRole(caller, "admin", r.machineId);
   const { train, host } = trainArea(hub);
   const name = repo.toLowerCase();
-  if (!host.githubRepos(r).some(([x]) => x.toLowerCase() === name)) throw new ToolError("invalid", `${repo} is not one of this bot's repos.`, "Give one of its repos on GitHub.");
+  if (!host.githubRepos(r).some(([x]) => x.toLowerCase() === name && hostOf(x).can.updateBranch)) throw new ToolError("invalid", `${repo} is not one of this bot's repos.`, "Give one of its repos on GitHub.");
   try {
     // The base its line names, so the rule turned off is the one the person saw.
     await turnOffOn(train, name, baseOf(hub, r, name));

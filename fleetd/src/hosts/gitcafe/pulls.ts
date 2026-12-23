@@ -1,6 +1,5 @@
 import { prUrl } from "../../shared/git_host.ts";
-import type { HostPulls, HostReviews } from "../../hub/train/host_api.ts";
-import type { Pull } from "../../hub/train/github.ts";
+import type { HostPulls, HostReviews, Pull } from "../../hub/train/host_types.ts";
 import { TRAIN_MARK } from "../../hub/train/text.ts";
 import { type PersonFinding, said } from "../../hub/reviews/people_rules.ts";
 import {

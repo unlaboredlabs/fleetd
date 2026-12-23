@@ -58,6 +58,8 @@ export const LINK_BULK_BYTES = 64 * 1024;
 export const CAP_REPOS = "repos";
 export const CAP_DETACHED = "detached_worktree";
 export const CAP_LANDED_LOG = "landed_log";
+/** The node reads a whole diff between two commits from a checkout's git (`commit_diff`). */
+export const CAP_COMMIT_DIFF = "commit_diff";
 export const CAP_PROJECT_SETTINGS = "project_settings";
 export const CAP_PROJECT_ENV_COPY = "project_env_copy";
 export const CAP_MCP_SERVERS = "mcp_servers";
@@ -376,8 +378,9 @@ export type PhoneReport = {
   line: PhoneParty[];
 };
 
-/** Hub -> node: run a `cmd` check. argv only, never through a shell. */
-export type CmdCheck = { id: string; cwd: string; argv: string[]; timeoutSec: number };
+/** Hub -> node: run a `cmd` check. argv only, never through a shell. `token`: the workspace's own token for the git
+ * host its `git` talks to, sealed to the node's `boxPubKey`; only `git` itself is ever given one. */
+export type CmdCheck = { id: string; cwd: string; argv: string[]; timeoutSec: number; token?: string };
 
 /** Node -> hub, one per `cmd_check`. `exitCode` is null when the process didn't exit on its own. */
 export type CmdResult = { id: string; exitCode: number | null; outputTail: string; timedOut: boolean };
