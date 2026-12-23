@@ -1065,9 +1065,11 @@ export class SessionService {
 
   /** The home of its own a session's commands run with on this machine (../agent_home.ts), made and linked here;
    * undefined for one in a hosted box, whose home is the box's, and where agents get none (Windows). */
-  #agentHome(row: SessionRow): string | undefined {
+  #agentHome(row: SessionRow, prepare = true): string | undefined {
     if (!agentHomesHere() || hostedOf(row.local.hosted) !== undefined) return undefined;
-    const dir = prepareAgentHome(agentHomeDir(this.home, scratchName(scratchOwner(row))), this.#userHome());
+    const dir = agentHomeDir(this.home, scratchName(scratchOwner(row)));
+    if (!prepare) return dir;
+    prepareAgentHome(dir, this.#userHome());
     this.storage.claim(dir, "home", storageOwner(row));
     return dir;
   }
@@ -1075,11 +1077,11 @@ export class SessionService {
   /** What a session's `env.sh` sets its commands' HOME with, ahead of the bot's and the order's variables. A lead
    * whose project kept a HOME of its own still runs its commands there, with what it installed there on the PATH
    * (D234, kept by D310); every other session on this machine runs them in a home of its own, never the person's. */
-  #ownHome(row: SessionRow): string | undefined {
+  #ownHome(row: SessionRow, prepare = true): string | undefined {
     const role = row.local.role ?? "plain";
     const kept = role === "lead" || role === "assistant" ? ownHomeEnv(this.home, row.summary.projectId, homeDir()) : undefined;
     if (kept !== undefined) return kept;
-    const home = this.#agentHome(row);
+    const home = this.#agentHome(row, prepare);
     return home === undefined ? undefined : agentHomeEnv(home);
   }
 
@@ -1089,7 +1091,9 @@ export class SessionService {
     if (!existsSync(envFile)) return;
     const orderScript = row.local.orderId ? orderEnvFile(this.home, row.summary.projectId, row.local.orderId) : undefined;
     try {
-      writeSessionEnv(envFile, env.project, orderScript, this.#ownHome(row), env.secretNames);
+      // Project updates also refresh stopped sessions. Claiming their homes again would recreate them
+      // and reset the owner's worktree retention clock. A new host prepares its home at launch.
+      writeSessionEnv(envFile, env.project, orderScript, this.#ownHome(row, this.#live.has(row.summary.sessionId)), env.secretNames);
     } catch {}
   }
 
