@@ -1,6 +1,7 @@
 // Text the hub writes for tasks: how a task's texts are cut and what a cut
 // must keep, the branch name, the task's first message, its line in the lead digest, and its event lines in the lead's
 // wake. Pure. Lengths count UTF-16 units.
+import type { GitTools } from "../../shared/git_agent.ts";
 import type { Brief, Decision, MachineId, Task, TaskKind, TaskRecovery, TaskResult } from "../../shared/contracts.ts";
 import type { WorktreeSource } from "../../shared/sessions.ts";
 import { writerRule } from "../../shared/lean_writer.ts";
@@ -105,6 +106,7 @@ export function tailOf(text: string, max: number): string {
 /** What `renderTaskPrompt` reads. */
 export type PromptInput = {
   task: Task;
+  git?: GitTools;
   projectTitle: string;
   /** Absent while the workstream is a draft. */
   brief?: Brief;
@@ -206,7 +208,7 @@ export function renderTaskPrompt(set: PromptSet, input: PromptInput): TaskPrompt
     baseBranch: input.baseBranch ?? "<default branch>",
     workspace: workspaceLine(task.kind, input.baseBranch),
   };
-  const text = set.render(`task.brief.${task.kind}`, vars);
+  const text = set.render(`task.brief.${task.kind}`, vars, input.git);
   // The template's own heading is the last: the lead's text and the workstream come before it, and may hold one too.
   const at = text.lastIndexOf(RULES);
   const first = at >= 0 ? text.slice(0, at).trimEnd() : text.trimEnd();

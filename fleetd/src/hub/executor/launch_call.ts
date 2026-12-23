@@ -50,6 +50,7 @@ export type LaunchOptions = {
   workspace?: SessionWorkspace;
   role?: SessionRole;
   mcpRole?: McpAgentRole;
+  gitTools?: SessionLaunch["gitTools"];
   orderId?: string;
   setup?: WorktreeSetup;
   /** These tools and no other, in place of the project's own allow rules. */
@@ -153,6 +154,7 @@ export function launchCall(m: MachineId, input: LaunchInput, options: LaunchOpti
     ...(options.onlyTools !== undefined ? { allowedOnly: true } : {}),
     ...(options.onlyTools === undefined && rules.asking?.length ? { asking: rules.asking } : {}),
     role: options.role ?? "plain",
+    ...(options.gitTools ? { gitTools: options.gitTools } : {}),
     ...(options.mcpRole !== undefined ? { mcpRole: options.mcpRole } : {}),
     ...(mcp !== undefined ? { mcp } : {}),
     ...(skills.length > 0 ? { skills } : {}),

@@ -64,13 +64,14 @@ test("what a host may not be able to do is asked through `supported`, so its ans
     "reviewDecision", "scheduledRuns", "workflowRun", "runJobs", "jobLog", "rerunJob", "rerunFailedJobs", "rerunRun", "turnOffStrict",
     "updateBranch", "createBranch", "mergeInto", "revertPull", "createRepo",
   ]);
-  // `reviewDecision`'s one caller, train/person.ts, holds the PR on it (below).
+  // train/person.ts holds the PR on an unknown decision. The agent's view reports it as unknown.
   const calls = MAY_NOT.filter((m) => m !== "reviewDecision").join("|");
   const bare = new RegExp(`^(?!.*supported\\(await [^;]*\\.(${calls})\\().*\\.(${calls})\\(`);
   expect(bare.test("  await hostApi(t, repo).rerunJob(repo, job);")).toBe(true);
   expect(bare.test('  supported(await hostApi(t, repo).rerunJob(repo, job), "run one check again");')).toBe(false);
   expect(found(bare, [GITHUB, SEAM])).toEqual([]);
-  expect(found(/\.reviewDecision\(/, [GITHUB, SEAM])).toHaveLength(1);
+  expect(found(/\.reviewDecision\(/, [GITHUB, SEAM]).map(line => line.split(":")[0]).sort())
+    .toEqual(["tasks/pull_request.ts", "train/person.ts"]);
 });
 
 test("`supported` gives an answer back as it is, and fails as a refused call does without one", () => {

@@ -1,0 +1,279 @@
+import { expect, test } from "bun:test";
+import { join } from "node:path";
+import { callOf } from "../src/cli/agent_mcp/index.ts";
+import { BUILT_IN, type Snapshot, toolList, useSnapshot } from "../src/cli/agent_mcp/tools.ts";
+import { decodeLeadCall } from "../src/hub/api/decode.ts";
+import { renderLeadStart } from "../src/hub/leads/prompt.ts";
+import { PromptSet } from "../src/hub/prompts/set.ts";
+import { findingsText, type PersonFinding } from "../src/hub/reviews/people_rules.ts";
+import { reviewPrompt } from "../src/hub/reviews/rules.ts";
+import { hubReads, readHead, SETTLE_MS } from "../src/hub/tasks/ci_wait.ts";
+import { leadCall } from "../src/hub/tasks/calls.ts";
+import { agentPullRequest } from "../src/hub/tasks/pull_request.ts";
+import { renderTaskPrompt } from "../src/hub/tasks/render.ts";
+import { GhError, type Pull } from "../src/hub/train/github.ts";
+import { type HostApi, UNSUPPORTED } from "../src/hub/train/host_api.ts";
+import { Locks } from "../src/hub/train/mutex.ts";
+import { agentTools, answerLine, type LeadSocketHooks, keptOut } from "../src/node/lead/channel.ts";
+import { overLimits } from "../src/node/runner/antigravity_spec.ts";
+import * as git from "../src/node/worktree/index.ts";
+import type { Change, ProjectRepo, Task } from "../src/shared/contracts.ts";
+import { gitTools } from "../src/shared/git_agent.ts";
+import { hostOf, prUrl, repoKeyOf } from "../src/shared/git_host.ts";
+import { tempHome } from "./helpers.ts";
+import { P, tasksKit } from "./tasks-kit.ts";
+
+const cafe = "git.cafe/acme/shop";
+const origin = "origin.cursor.com/acme/shop";
+const branch = "fleetd/T1-orders";
+const task = { projectRef: P, taskId: "T1", workstreamId: "W1", repoId: "R1", branch, kind: "write", title: "Orders", prompt: "Keep GitHub links" } as Task;
+const repoRow = (repo: string): ProjectRepo => ({ name: "shop", repoKey: repoKeyOf(repo), repoId: "R1", checkout: P });
+const open = { action: "open", branch, title: "Orders", body: "Tested\nUnsure: nothing" };
+const head = "b".repeat(40);
+const base = "a".repeat(40);
+
+function fixture(repo: string) {
+  const url = prUrl(repo, 7);
+  const link = `${url}/checks`;
+  const writes: unknown[] = [];
+  const queued: unknown[] = [];
+  const kicks: string[] = [];
+  const finding: PersonFinding = {
+    kind: "thread", by: "Pat", url, path: "a.ts", said: [{ by: "Pat", text: "Why?" }], keys: ["c"],
+    ...(repo === origin ? { threadId: "cth_123" } : { replyTo: "00017" }),
+  };
+  const pull: Pull = {
+    number: 7, state: "open", title: "Orders", head: { ref: branch, sha: head, repo: { full_name: repo } },
+    base: { ref: "main", sha: base }, labels: [], draft: false, merged: false,
+  };
+  let created = false;
+  const host = {
+    branchTip: async () => pull.head.sha,
+    defaultBranch: async () => "main",
+    openPullFor: async () => created ? 7 : undefined,
+    openPull: async (...args) => { created = true; writes.push(args); pull.body = args[4]; return 7; },
+    pull: async () => pull,
+    editPull: async (...args) => { writes.push(args); },
+    postReviewComment: async (...args) => { writes.push(args); return "c"; },
+    replyToReview: async (...args) => { writes.push(args); },
+    reviewDecision: async () => UNSUPPORTED,
+    people: async () => new Map([[7, [finding]]]),
+    statuses: async () => [],
+    checkRuns: async () => [
+      { id: 9, name: "External", status: "completed", conclusion: "failure" },
+      { id: 8, name: "Lint", status: "completed", conclusion: "success" },
+      { id: 9, name: "Test", status: "completed", conclusion: "failure", html_url: link, ...(repo === cafe ? { job_id: "job_9" } : {}) },
+    ],
+    jobLog: async (_, id) => {
+      if (repo === origin) return UNSUPPORTED;
+      expect(id).toBe("job_9");
+      return "before\n" + "line\n".repeat(80) + "\x1b[31mfailed\x1b[0m\n";
+    },
+  } satisfies Partial<HostApi>;
+  const ports: Parameters<typeof agentPullRequest>[4] = {
+    host: name => { expect(name).toBe(repo); return host; },
+    locks: new Locks(),
+    pushed: async () => ({ branch, head }),
+    enqueue: async call => {
+      queued.push(call);
+      return { state: "reviewing" } as Change;
+    },
+    kick: name => kicks.push(name),
+    authorize: () => {},
+  };
+  const call = (input: Parameters<typeof agentPullRequest>[3], agent = task) => agentPullRequest(agent, [repoRow(repo)], "Ada", input, ports);
+  return { url, link, writes, queued, kicks, finding, pull, host, ports, call };
+}
+
+test("a real worktree push opens one attributed PR, links it to this writer and wakes the train even on a retry", async () => {
+  const home = tempHome();
+  try {
+    const remote = join(home.dir, "remote");
+    const path = join(home.dir, "agent");
+    await git.initWithCommit(home.dir);
+    await git.git(home.dir, ["init", "--bare", remote]);
+    await git.git(home.dir, ["remote", "add", "origin", remote]);
+    await git.ensure(home.dir, path, branch, "HEAD");
+    await git.git(path, ["-c", "user.name=Test", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "Orders"]);
+    const f = fixture(cafe);
+    f.ports.pushed = () => git.pushedHead(home.dir, path, branch);
+    await expect(f.call(open)).rejects.toThrow("pushed worktree");
+    await git.git(path, ["push", "origin", branch]);
+    f.pull.head.sha = (await git.refSha(remote, `refs/heads/${branch}`))!;
+    const [a, b] = await Promise.all([f.call(open), f.call(open)]);
+    expect(a).toEqual({ url: f.url, number: 7, state: "reviewing" });
+    expect(b).toEqual(a);
+    expect(f.writes).toEqual([[cafe, branch, "main", open.title, `Opened by fleetd for Ada.\n\n${open.body}`, false]]);
+    expect(f.queued[0]).toMatchObject({ taskId: task.taskId, workstreamId: task.workstreamId, prUrl: f.url });
+    expect(f.kicks).toEqual([cafe, cafe]);
+    await f.call({ action: "edit", url: f.url, body: "Details", draft: false, base: "parent", title: "New" });
+    expect(f.writes[1]).toEqual([cafe, 7, [["title","New"], ["base","parent"], ["draft","false"], ["body","Opened by fleetd for Ada.\n\nDetails"]]]);
+  } finally { home.done(); }
+});
+
+test("no sibling branch, stale remote, removed repo or takeover of another order", async () => {
+  const f = fixture(origin);
+  await expect(f.call({ ...open, branch: "fleetd/T2-other" })).rejects.toThrow("pushed worktree");
+  f.pull.head.sha = base;
+  await expect(f.call(open)).rejects.toThrow("pushed worktree");
+  f.pull.head.sha = head;
+  f.ports.authorize = () => { throw new Error("gone"); };
+  await expect(f.call(open)).rejects.toThrow("Origin");
+  expect(f.writes).toEqual([]);
+  f.ports.authorize = () => {};
+  f.ports.enqueue = async input => {
+    input.authorizeExisting!({ taskId: task.taskId, workstreamId: "W2" } as Change);
+    throw new Error("took over");
+  };
+  await expect(f.call(open)).rejects.toThrow("another agent or order");
+  expect(f.kicks).toEqual([]);
+});
+
+for (const repo of [cafe, origin]) {
+  const name = hostOf(repo).name;
+  test(`${name} scoped tools, prompts and waits through task launch`, async () => {
+    const k = tasksKit();
+    k.hub.db.conn.query("INSERT INTO work_projects (machine_id, project_id, repo_key, base, updated_ms) VALUES ('lab-a', 'p1', ?, 'main', 0)").run(repo);
+    const writer = await k.spawn("Orders");
+    const request = k.ports.launches[0]!.request;
+    expect(request.systemPrompt).toContain(`Push your branch to ${name}`);
+    expect(request.systemPrompt).not.toMatch(/GitHub|\bgh\b|GH_TOKEN/);
+    const caller = { ...k.lead, agent: { kind: "task" as const, taskId: writer.taskId }, threadId: writer.threadRef!.threadId };
+    const url = prUrl(repo, 7);
+    for (const merged of [false, true]) {
+      const answer = await leadCall(k.hub, k.t, caller, { op: "wait_ci", url: url + "/files", merged });
+      expect(answer.url).toBe(url);
+    }
+    await expect(leadCall(k.hub, k.t, caller, { op: "wait_ci", url: prUrl("git.cafe/other/shop", 9) })).rejects.toThrow("bot's repos");
+    await expect(leadCall(k.hub, k.t, { ...caller, threadId: "wrong" }, { op: "pull_request", action: "view", url })).rejects.toThrow("own session");
+    await expect(leadCall(k.hub, k.t, caller, { op: "pull_request", action: "view", url })).rejects.toThrow("can't access");
+    const reader = await k.spawn("Inspect", "read");
+    expect(k.ports.launches.at(-1)?.request.systemPrompt).toContain(`checks and reviews on ${name}`);
+    const readCaller = { ...caller, agent: { ...caller.agent, taskId: reader.taskId }, threadId: reader.threadRef!.threadId };
+    await expect(leadCall(k.hub, k.t, readCaller, { op: "pull_request", ...open })).rejects.toThrow("Only a writer");
+    const git = request.gitTools!;
+    const listed = await answerLine('{"t":"agent_tools"}', { box: caller.threadId }, {
+      gitTools: session => session === caller.threadId ? git : undefined,
+    } as LeadSocketHooks);
+    expect(listed).toEqual(agentTools(undefined, undefined, git));
+    expect(agentTools(listed.hash, undefined, git)).not.toHaveProperty("snapshot");
+    expect(agentTools(listed.hash)).toHaveProperty("snapshot");
+    try {
+      useSnapshot(listed.snapshot as Snapshot);
+      expect(overLimits(toolList("worker").tools)).toEqual([]);
+      expect(toolList("worker").tools.find(t => t.name === "pull_request")?.description).toContain(name);
+      const c = callOf("worker", "pull_request", open);
+      expect(decodeLeadCall(c)).toEqual({ op: "pull_request", ...open });
+      for (const action of ["merge", "approve", "review", "check"]) expect(() => decodeLeadCall({ ...c, action })).toThrow();
+      expect(() => decodeLeadCall({ ...c, workstreamId: "W2" })).toThrow();
+      expect(() => callOf("lead", "pull_request", open)).toThrow();
+      useSnapshot(agentTools(undefined, undefined, { ...git, access: "read" }).snapshot as Snapshot);
+      expect(() => callOf("worker", "pull_request", open)).toThrow();
+      expect(callOf("worker", "pull_request", { action: "view", url })).toMatchObject({ action: "view" });
+      expect(keptOut([], "pull_request")?.code).toBe("forbidden");
+    } finally { useSnapshot(BUILT_IN); }
+    const lead = renderLeadStart(PromptSet.defaults(), P, "Example", "", "", "", "", undefined, false, gitTools([repoRow(repo)]));
+    expect(lead.system).toContain(`approval on ${name}`);
+    k.hub.shutdown.abort();
+  });
+
+  test(`${name} review instructions, thread replies, check logs and host failures`, async () => {
+    const f = fixture(repo);
+    const { url, link } = f;
+    const change = { prNumber: 7, repo, prUrl: url, headSha: head } as Change;
+    const prompt = reviewPrompt(PromptSet.defaults(), change, undefined, null, undefined, { baseSha: base });
+    expect(prompt).toContain(`git diff ${base}...${head}`);
+    expect(prompt).not.toContain("gh pr");
+    const replyTo = repo === origin ? "cth_123" : "00017";
+    const text = findingsText(change, [f.finding]);
+    expect(text).toContain(name);
+    expect(text).toContain(JSON.stringify(replyTo));
+    expect(text).not.toContain("gh api");
+    for (const kind of ["read", "review"] as const) {
+      const reader = { ...task, kind, pr: url };
+      for (const action of ["open", "edit", "comment"]) await expect(f.call({ ...open, action, url }, reader)).rejects.toThrow("Only a writer");
+      const view = await f.call({ action: "view", url }, reader);
+      expect(view.reviewDecision).toContain("can't confirm approval");
+      if (kind === "review") {
+        expect(view).not.toHaveProperty("reviews");
+        await expect(f.call({ action: "view", url: prUrl(repo, 9) }, reader)).rejects.toThrow("assigned PR");
+      } else expect(view.reviews).toMatchObject([{ replyTo }]);
+      const job = repo === cafe ? "job_9" : "9:Test";
+      expect(view.checks).toMatchObject([{ job: "9:External" }, { job: "8:Lint" }, { job }]);
+      expect((await f.call({ action: "log", url, job: "9:External" }, reader)).message).toContain(url);
+      const log = await f.call({ action: "log", url, job }, reader);
+      if (repo === origin) expect(log.message).toContain(link);
+      else {
+        expect(log.tail).not.toContain("before");
+        expect(log.tail).toEndWith("failed");
+      }
+      await expect(f.call({ action: "log", url, job: "8:Lint" }, reader)).rejects.toThrow("incomplete");
+    }
+    for (const action of ["view", "edit", "comment", "log"]) {
+      await expect(f.call({ action, url: prUrl("git.cafe/other/shop", 7), body: "No" })).rejects.toThrow("bot's repos");
+    }
+    await expect(f.call({ action: "comment", url, replyTo: "elsewhere", body: "No" })).rejects.toThrow("open thread");
+    await f.call({ action: "comment", url, replyTo, body: "Fixed" });
+    await f.call({ action: "comment", url, body: "Thank you" });
+    expect(f.writes).toEqual([[repo, 7, replyTo, "Fixed"], [repo, 7, "Thank you"]]);
+    for (const status of [403, 404]) {
+      f.host.pull = async () => { throw new GhError("failed", "internal", undefined, { status, message: "internal" }); };
+      await expect(f.call({ action: "view", url })).rejects.toThrow(status === 403 ? "can't access" : "couldn't find");
+    }
+  });
+}
+
+test("Origin refs without repo metadata and numbered branches open only at the pushed tip", async () => {
+  const f = fixture(origin);
+  const stack = branch + "-2";
+  f.pull.head = { ref: stack, sha: head };
+  f.ports.pushed = async () => ({ branch: stack, head });
+  await f.call({ ...open, branch: stack, base: branch });
+  expect(f.writes[0]).toMatchObject([origin, stack, branch, open.title, `Opened by fleetd for Ada.\n\n${open.body}`, false]);
+  f.pull.head.repo = { full_name: "origin.cursor.com/not/ours" };
+  await expect(f.call({ ...open, branch: stack })).rejects.toThrow("pushed worktree");
+});
+
+test("disconnection can't signal a merge and changed checks restart the settling interval", async () => {
+  const k = tasksKit();
+  const reads = hubReads(k.hub, { github: {} as HostApi }, { upstream: async () => undefined });
+  expect(await reads.merge(P, { kind: "pr", repo: cafe, number: 7 })).toMatchObject({ kind: "over" });
+  const target = { kind: "pr" as const, repo: cafe, number: 7 };
+  const failed = { id: 17, name: "test", status: "completed", conclusion: "failure" };
+  const read = () => readHead(k.hub, target, head, [], [failed]);
+  expect(read().kind).toBe("running");
+  k.clock.ms += SETTLE_MS;
+  expect(read()).toMatchObject({ kind: "finished", failing: ["test"] });
+  failed.id++;
+  expect(read().kind).toBe("running");
+  k.clock.ms += SETTLE_MS;
+  expect(readHead(k.hub, target, head, ["running"], [failed]).kind).toBe("running");
+  expect(read().kind).toBe("running");
+  k.clock.ms += SETTLE_MS;
+  expect(readHead(k.hub, target, base, [], [failed]).kind).toBe("running");
+  expect(readHead(k.hub, { ...target, repo: "acme/shop" }, head, [], [failed]).kind).toBe("running");
+  k.hub.shutdown.abort();
+});
+
+test("GitHub's original tools and prompt templates still render byte for byte", () => {
+  const repos = [repoRow("acme/shop")];
+  const set = PromptSet.defaults();
+  const git = gitTools(repos, task);
+  expect(git).toBeUndefined();
+  expect(agentTools(undefined, undefined, git).snapshot).toEqual(BUILT_IN);
+  expect(toolList("worker").tools.some(t => t.name === "pull_request")).toBeFalse();
+  const input = { task, projectTitle: "Shop", decisions: [], elsewhere: [], memory: "", branch, baseBranch: "main" };
+  // SHA-256 snapshots of the serialized tools and the rendered prompts before host selection.
+  const hash = (v: unknown) => new Bun.CryptoHasher("sha256").update(JSON.stringify(v)).digest("hex");
+  expect(hash(toolList("worker"))).toBe("501b17999a88d3a06cc9a212ec45d65bf095098af5ecb35611478212b579316b");
+  expect(hash(toolList("lead"))).toBe("a6ccc4de2c784dbaa798be3b3d5bf2fd9a5dd6400436ff0555126373d15eebee");
+  const briefs = (["write", "read", "review"] as const).map(kind => renderTaskPrompt(set, { ...input, task: { ...task, kind }, git }));
+  expect(hash(briefs)).toBe("80d089169bc6e3780494f1066dd1f3ec737c0cb9aff13c08b842ce47cbfbc5c4");
+  expect(hash(renderLeadStart(set, P, "Example", "", "", "", "", undefined, false, gitTools(repos))))
+    .toBe("0155b16808439626bf44345ff5e8036dcc429ca271b228e3d4cc79cb938f52c3");
+  const change = { prNumber: 7, repo: "acme/shop", prUrl: prUrl("acme/shop", 7), headSha: head } as Change;
+  expect(hash(reviewPrompt(set, change, undefined, null, undefined)))
+    .toBe("e6afccd13838524c17690a005893473609af4df4e87fe0d4cb94a42a63a559e1");
+  const other = renderTaskPrompt(set, { ...input, git: gitTools([repoRow(origin)], task) });
+  expect(other.first).toContain(task.prompt);
+});

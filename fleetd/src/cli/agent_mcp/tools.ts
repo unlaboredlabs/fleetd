@@ -3,6 +3,7 @@
 // each field is refused; it is kept by hand, in step with AGENT_MCP_TOOLS (agent_mcp.test.ts checks both). A running
 // agent-mcp serves the node's tools.json rather than its own once the node gives it (`useSnapshot`): the node may run a
 // newer build than the one the session started from.
+import { type GitTools, gitWords } from "../../shared/git_agent.ts";
 import { createHash } from "node:crypto";
 import snapshotJson from "./tools.json" with { type: "json" };
 
@@ -44,7 +45,35 @@ export interface Snapshot {
 }
 
 /** This build's tools.json. */
-export const BUILT_IN = snapshotJson as Snapshot;
+const all = snapshotJson as Snapshot;
+export const BUILT_IN: Snapshot = { ...all, tools: all.tools.filter(t => t.name !== "pull_request") };
+
+export function forGitHost(git: GitTools): Snapshot {
+  const words = gitWords(git.host);
+  const tools = all.tools.flatMap((t): ToolSpec[] => {
+    if (t.name === "pull_request") {
+      if (git.access === "lead") return [];
+      if (git.access === "write") return [{ ...t, description: t.description.replace("{{open}}", words.open) }];
+      const { url, job } = t.inputSchema.properties as Record<string, unknown>;
+      const properties = { action: { type: "string", enum: ["view", "log"] }, url, job };
+      return [{ ...t, description: words.view, inputSchema: { ...t.inputSchema, properties, required: ["action", "url"] } }];
+    }
+    if (t.name === "wait_ci") return [{
+      ...t, description: `Pass the PR URL on ${words.name} to wake when checks finish, or merged: true to wake on merge, train failure or closure. End your turn after calling. The train sends your own PR's failures back automatically.`,
+      inputSchema: { ...t.inputSchema, properties: { ...t.inputSchema.properties as object, url: { type: "string", description: "The PR URL." } } },
+    }];
+    if (["repo_add", "repo_create", "project_propose", "monitor", "close"].includes(t.name)) {
+      const describe = (s: string) => s.replaceAll("a GitHub", git.host === "origin" ? "an Origin" : "a GitCafe")
+        .replaceAll("GitHub", words.name).replace(" URL or owner/repo", " URL");
+      const properties = Object.fromEntries(Object.entries(t.inputSchema.properties as Record<string, { description?: string }>).map(
+        ([k, v]) => [k, v.description ? { ...v, description: describe(v.description) } : v],
+      ));
+      return [{ ...t, description: describe(t.description), inputSchema: { ...t.inputSchema, properties } }];
+    }
+    return [t];
+  });
+  return { ...all, tools };
+}
 
 /** The tools served now: this build's, or the node's since it gave them. */
 export let SNAPSHOT = BUILT_IN;

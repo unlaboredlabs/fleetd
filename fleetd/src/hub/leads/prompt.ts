@@ -2,6 +2,7 @@
 // compaction never summarizes: `lead.start` (a project with no repo's: `assistant.start`), its voice, `lead.models`
 // (what its agents run on: projects/picks.ts `modelsText`), then the memory. Its first message
 // holds the state it starts in: the digest, and, for a project with repos besides its own directory, those.
+import type { GitTools } from "../../shared/git_agent.ts";
 import type { ProjectRef, ProjectRepo } from "../../shared/contracts.ts";
 import type { PromptSet } from "../prompts/set.ts";
 import { DISPATCH } from "../work/split.ts";
@@ -33,6 +34,7 @@ export function renderLeadStart(
   people: string,
   folder: string | undefined,
   splitWork = false,
+  git?: GitTools,
 ): LeadStart {
   const start = set.render(startPrompt(folder !== undefined), {
     people,
@@ -41,7 +43,7 @@ export function renderLeadStart(
     project: title,
     projectRef: `${r.machineId}/${r.projectId}`,
     folder: folder ?? "",
-  });
+  }, git);
   const modelsBlock = folder === undefined && models.trim() !== "" ? `\n\n${set.render("lead.models", { models: models.trim() }).trimEnd()}` : "";
   const [voice, automations] =
     folder !== undefined ? [set.render("assistant.voice", {}), ""] : [set.render("lead.voice", {}), `\n\n${AUTOMATIONS}`];

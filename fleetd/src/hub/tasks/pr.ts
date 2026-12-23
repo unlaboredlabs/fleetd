@@ -2,10 +2,19 @@
 // is the answer; a URL in the report counts only when the host can't be read, and only one on the project's own
 // remote. A URL is never taken for being the last one in the text. Also the remote forms of fleetd-contracts'
 // projects.rs (`short_remote`, `github_repo`) that the lookup reads.
-import { prUrl, shortRemote } from "../../shared/git_host.ts";
+import { hostOf, parsePrUrl, parseRepo, prUrl, repoKeyOf, shortRemote } from "../../shared/git_host.ts";
 import type { ProjectRef, ProjectRepo, Task } from "../../shared/contracts.ts";
+import { GhError } from "../train/github.ts";
+import { hostApi, type Hosts } from "../train/host_api.ts";
 import { rateLimited } from "../train/budget.ts";
 import { prUrls } from "./render.ts";
+
+/** An unconnected host must never fall back to the GitHub app, even for a read. */
+export function taskHost(hosts: Hosts, repo: string) {
+  const host = hostApi(hosts, repo);
+  if (host === hosts.github && hostOf(repo).id !== "github") throw new GhError("missing", `fleetd isn't connected to ${hostOf(repo).name}`);
+  return host;
+}
 
 /** Why the host gave no answer for a branch's PR (ports.rs `BranchPrError`). */
 export type BranchPrError =
@@ -55,7 +64,8 @@ export function writersBranch(taskId: string, branch: string, headRef: string): 
  */
 export function writersOpenPr(repo: string, taskId: string, branch: string, open: readonly OpenHeadPull[]): string | undefined {
   const pull = open.find(
-    (p) => p.draft !== true && p.head.ref !== branch && writersBranch(taskId, branch, p.head.ref) && p.head.repo?.full_name.toLowerCase() === repo.toLowerCase(),
+    (p) => p.draft !== true && p.head.ref !== branch && writersBranch(taskId, branch, p.head.ref) &&
+      (p.head.repo ? p.head.repo.full_name.toLowerCase() === repo.toLowerCase() : hostOf(repo).id === "origin"),
   );
   return pull ? prUrl(repo, pull.number) : undefined;
 }
@@ -86,13 +96,15 @@ export function privateTaskPr(bench: PrivatePublication, task: Pick<Task, "kind"
 }
 
 /** A host's non-2xx answer to a branch's PR lookup: a 5xx, a rate limit or no status is worth asking again. */
-export function hostError(status: number, message: string): BranchPrError {
-  const why = `GitHub answered ${status}: ${message}`;
+export function hostError(status: number, message: string, host = "GitHub"): BranchPrError {
+  const why = `${host} answered ${status}: ${message}`;
   return status >= 400 && status < 500 && !rateLimited(status, message) ? { kind: "refused", why } : { kind: "unread", why };
 }
 
 /** Whether `url` is on `remote`: the same host and the same repo path. A port on either side is ignored. */
 export function onRemote(url: string, remote: string): boolean {
+  const pr = parsePrUrl(url);
+  if (pr && hostOf(pr.repo).id !== "github") return parseRepo(remote)?.toLowerCase() === pr.repo.toLowerCase();
   const u = hostAndPath(url);
   const r = hostAndPath(remote);
   if (!u || !r || u[0] !== r[0]) return false;
@@ -111,6 +123,8 @@ function hostAndPath(text: string): [string, string] | undefined {
 
 /** The PR is in the repo: its URL is on the repo's remote (`github.com/acme/api/pull/3` on `github.com/acme/api`). */
 export function holdsPr(repo: ProjectRepo, pr: string): boolean {
+  const parsed = parsePrUrl(pr);
+  if (parsed) return repo.repoKey?.toLowerCase() === repoKeyOf(parsed.repo).toLowerCase();
   const short = shortRemote(pr).toLowerCase();
   return repo.repoKey !== undefined && short.startsWith(`${repo.repoKey.toLowerCase()}/`);
 }

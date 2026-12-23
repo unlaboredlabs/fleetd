@@ -18,7 +18,8 @@ import type { ReviewItem } from "./findings.ts";
 import type { Lane } from "./panel_rules.ts";
 import { runOf } from "./run.ts";
 import { asFinding, openFindings, readRoster, scopedVerdict, type Run } from "./plan.ts";
-import { ChangeRecords, parsePrUrl } from "../train/records.ts";
+import { parsePrUrl, hostOf } from "../../shared/git_host.ts";
+import { ChangeRecords } from "../train/records.ts";
 import { type BenchTrain, offlineBench } from "../train/bench.ts";
 import { getCouncil } from "./council_store.ts";
 import { reviewPages, type PrReviews, type ReviewReadCall, type ReviewRound } from "./pages.ts";
@@ -139,7 +140,8 @@ export function openBlocking(db: HubDb, pr: string, bench?: BenchTrain): string 
     .filter((r) => r.blocking > 0 && !closed(r.taskId))
     .map((r) => `${r.taskId} at ${short(r.prHeadSha ?? "")} (${r.blocking} blocking, ${r.nonBlocking} non-blocking):\n${r.items ? `${findingsText(r.items)}\n\n` : ""}${r.findings}`);
   for (const f of openOf(db.conn, pr)) {
-    const what = f.kind === "changes" ? `@${f.by} requested changes on GitHub` : `@${f.by}'s unresolved thread on GitHub at ${at(f)}`;
+    const name = hostOf(parsed?.repo ?? "").name;
+    const what = f.kind === "changes" ? `@${f.by} requested changes on ${name}` : `@${f.by}'s unresolved thread on ${name} at ${at(f)}`;
     open.push(`${what} (blocking) ${f.url}${f.said.map((s) => `\n@${s.by}: ${s.text}`).join("")}`);
   }
   if (open.length === 0) return "";

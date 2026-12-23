@@ -968,6 +968,10 @@ export class SessionService {
     return peerSession(pid, roots);
   }
 
+  gitTools(sessionId: string) {
+    return this.store.session(sessionId)?.local.gitTools;
+  }
+
   /** The tools a session's launch keeps it to (a review's screen check's four), from its own record: undefined for a
    * session kept to nothing. What the node's socket offers and answers it by (lead/channel.ts `keptOut`). */
   only(sessionId: string): readonly string[] | undefined {
@@ -1493,6 +1497,11 @@ export class SessionService {
       }
       case "changes": {
         const row = this.#session(c.sessionId);
+        if (call.pushed) {
+          const { workspaceRoot, cwd, branch } = row.local;
+          const pushed = branch && !row.local.superseded ? await worktree.pushedHead(workspaceRoot, cwd, branch) : undefined;
+          return { kind: "changes", paths: [], ...(pushed ? { pushed } : {}) };
+        }
         const live = existsSync(row.local.cwd);
         const dir = live ? row.local.cwd : row.local.workspaceRoot;
         const head = live ? "HEAD" : row.local.pushedHead;
@@ -2056,6 +2065,7 @@ export class SessionService {
         started: false,
         allowedTools: launch.allowedTools ?? [],
         disallowedTools: launch.disallowedTools ?? [],
+        ...(launch.gitTools ? { gitTools: launch.gitTools } : {}),
         ...(launch.allowedOnly ? { allowedOnly: true } : {}),
         ...(launch.asking?.length ? { asking: launch.asking } : {}),
         role: launch.role ?? "plain",

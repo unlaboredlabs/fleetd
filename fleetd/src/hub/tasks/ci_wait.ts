@@ -13,16 +13,18 @@
 import type { Database } from "bun:sqlite";
 import type { ChangeState, ProjectRef, TaskId } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
+import { hostOf } from "../../shared/git_host.ts";
 import type { Hub } from "../api/hub.ts";
 import { parseMs } from "../store/time.ts";
 import { limitReset } from "../train/budget.ts";
-import { GhError, type WorkflowRun } from "../train/github.ts";
-import { hostApi, type Hosts, supported } from "../train/host_api.ts";
+import { GhError, type CheckRun, type WorkflowRun } from "../train/github.ts";
+import { type Hosts, supported } from "../train/host_api.ts";
 import type { Tasks } from "./index.ts";
 import { taskHooks } from "./ports.ts";
-import { holdsPr } from "./pr.ts";
+import { holdsPr, taskHost } from "./pr.ts";
 import {
   BY,
+  SETTLE_MS,
   HEAD_RED,
   type Merge,
   giveUpMs,
@@ -93,7 +95,7 @@ export function waitCi(tasks: Tasks, db: Database, now: number, taskId: TaskId, 
   if (!task) throw new ToolError("not_found", `No task ${taskId}.`);
   const target = targetFor(url, merged);
   const canonical = targetUrl(target);
-  if (!ownPr(task, target) && !tasks.reposOf(task.projectRef).some((repo) => holdsPr(repo, canonical))) throw notProjectRepo(target);
+  if ((hostOf(target.repo).id !== "github" || !ownPr(task, target)) && !tasks.reposOf(task.projectRef).some((repo) => holdsPr(repo, canonical))) throw notProjectRepo(target);
   const open = db.query<{ n: number }, [string, string]>("SELECT COUNT(*) AS n FROM ci_waits WHERE task_id = ? AND url <> ?").get(taskId, canonical)?.n ?? 0;
   if (open >= PER_TASK) throw tooManyWaits(taskId, open);
   // Asked again, a wait keeps its start and the failure it last woke for; the newest call says which kind it is.
@@ -464,15 +466,50 @@ export async function mergeOf(train: MergeReads | undefined, by: ProjectRef, tar
   return waitingMerge(await train.upstream(targetUrl(target)));
 }
 
+// Some hosts omit completion times. Start the same settling interval when we first see the whole
+// completed set. A changed head, result or run starts over. A hub restart only adds a wait.
+type Observation = { signature: string; since: number; seen: number };
+
+export function readHead(hub: Hub, target: Target, sha: string, statuses: string[], runs: CheckRun[]): Read {
+  const now = hub.clock.now();
+  let observed: number | undefined;
+  if (hostOf(target.repo).id !== "github") {
+    const seen = hub.area("ci_check_observations", () => new Map<string, Observation>());
+    const url = targetUrl(target);
+    const complete = statuses.every(s => s === "completed") && runs.every(c => c.status === "completed");
+    if (complete && runs.some(c => !c.completed_at)) {
+      const signature = JSON.stringify([sha, runs.map(c => JSON.stringify([c.id, c.job_id, c.name, c.conclusion])).sort()]);
+      const last = seen.get(url);
+      observed = last?.signature === signature && now - last.seen <= SETTLE_MS * 2 ? last.since : now;
+      seen.set(url, { signature, since: observed, seen: now });
+    } else seen.delete(url);
+  }
+  const checks = runs.map(c => ({
+    name: c.name, status: c.status, conclusion: c.conclusion ?? undefined,
+    completedMs: c.completed_at ? parseMs(c.completed_at) : observed,
+  }));
+  return headRead(sha, statuses, checks, now);
+}
+
 /** The hub's reads of a target's host, through the train's reader, and its merge reads, the train's. */
 export function hubReads(hub: Hub, hosts: Hosts, train?: MergeReads): CiReads {
   return {
-    merge: (by, target) => mergeOf(train, by, target),
+    async merge(by, target) {
+      // A disconnected host has no upstream answer. Only a connected train can say the PR merged.
+      if (hostOf(target.repo).id !== "github") {
+        try {
+          taskHost(hosts, target.repo);
+        } catch {
+          return { kind: "over", disconnected: true, why: `Check the connection to ${hostOf(target.repo).name} and call wait_ci again.` };
+        }
+      }
+      return mergeOf(train, by, target);
+    },
     writer: (target) => train?.writer?.(targetUrl(target)),
     state: (target) => train?.state?.(targetUrl(target)),
     mainFailing: (repo) => train?.mainFailing?.(repo) ?? [],
     async read(target) {
-      const host = hostApi(hosts, target.repo);
+      const host = taskHost(hosts, target.repo);
       if (target.kind === "run") {
         let r: WorkflowRun;
         try {
@@ -496,16 +533,8 @@ export function hubReads(hub: Hub, hosts: Hosts, train?: MergeReads): CiReads {
       if (pull.state !== "open") return { kind: "over", why: "was closed" };
       const sha = pull.head.sha;
       const statuses = (await host.shaRuns(target.repo, sha).catch(rethrow)).flatMap((r) => (typeof r.status === "string" ? [r.status] : []));
-      const checks = (await host.checkRuns(target.repo, sha, pull.base.ref)).map((c) => {
-        const completedMs = c.completed_at ? parseMs(c.completed_at) : undefined;
-        return {
-          name: c.name,
-          status: c.status,
-          ...(typeof c.conclusion === "string" ? { conclusion: c.conclusion } : {}),
-          ...(completedMs !== undefined ? { completedMs } : {}),
-        };
-      });
-      return headRead(sha, statuses, checks, hub.clock.now());
+      const runs = await host.checkRuns(target.repo, sha, pull.base.ref);
+      return readHead(hub, target, sha, statuses, runs);
     },
   };
 }
@@ -522,6 +551,8 @@ export async function run(hub: Hub, tasks: Tasks, sleep: (ms: number) => Promise
     if (!train) continue;
     // Spread out while GitHub's budget is low, until it resets.
     every = train.github.spread(POLL_EVERY_MS);
+    const seen = hub.area("ci_check_observations", () => new Map<string, Observation>());
+    for (const [url, last] of seen) if (hub.clock.now() - last.seen > SETTLE_MS * 2) seen.delete(url);
     const reviews = taskHooks(hub).reviews;
     const n = await pollCiWaits(tasks, hub.db.conn, hub.clock.now(), hubReads(hub, train, train.merges), (pr) => reviews?.openBlocking(pr) ?? "");
     if (n > 0) console.info(`${n} tasks woken by the CI they waited on`);

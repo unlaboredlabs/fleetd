@@ -3,6 +3,7 @@
 // stored as JSON next to the few columns queries need.
 import { Database } from "bun:sqlite";
 import type { ClaudeAccount } from "../../shared/contracts.ts";
+import type { GitTools } from "../../shared/git_agent.ts";
 import type { AskingServer } from "../../shared/sessions.ts";
 import type { Plan } from "../worktree/setup.ts";
 import type { BenchState } from "./bench.ts";
@@ -56,6 +57,7 @@ PRAGMA user_version = 2;
 /** What the node keeps about a session beyond its summary: everything a respawn needs to resume it in place. Fields
  * this port doesn't use (an MCP role, skills, a Claude account) are kept as the Rust node wrote them. */
 export type SessionLocal = {
+  gitTools?: GitTools;
   bench?: BenchState;
   cwd: string;
   addDirs: string[];

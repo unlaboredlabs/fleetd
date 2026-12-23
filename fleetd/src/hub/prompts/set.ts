@@ -1,5 +1,7 @@
 // The texts one message is rendered from (store.ts keeps the overrides and pins them): the shipped ones, or a
 // session's pinned ones, each with its ref and scope.
+import type { GitTools } from "../../shared/git_agent.ts";
+import { gitInstructions } from "./git.ts";
 import type { PromptScope, SessionPromptRef } from "../../shared/contracts.ts";
 import { type Audience, ENTRIES, type RegistryEntry } from "./entry.ts";
 import { refOf, render, type Vars } from "./render.ts";
@@ -42,8 +44,9 @@ export class PromptSet {
     return r;
   }
 
-  render(id: string, vars: Vars): string {
-    return render(this.get(id).text, vars);
+  render(id: string, vars: Vars, git?: GitTools): string {
+    const text = this.get(id).text;
+    return render(git ? gitInstructions(text, git) : text, vars);
   }
 
   /** What a session of `audience` pins: every entry it may receive. */

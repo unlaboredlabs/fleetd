@@ -4,6 +4,7 @@
 // variant's fields sit beside its tag, `Option` fields are optional, and `#[serde(default)]` fields may be absent.
 // Those Rust types aren't rendered to the TypeScript contracts, so this file is kept by hand: change it with
 // sessions.rs, never apart from it. The hub's executor, the link and the node all import from here.
+import type { GitTools } from "./git_agent.ts";
 import type {
   AiCompany,
   AttachmentMime,
@@ -188,6 +189,7 @@ export type SessionRole = "plain" | "lead" | "worker" | "assistant";
 
 /** Hub -> node: start a session and its first run. Idempotent on `sessionId`. */
 export type SessionLaunch = {
+  gitTools?: GitTools;
   task?: { taskId: string; attempt: number; parentTaskId?: string };
   benchAdvance?: { sessionId: string; published: string; head: string; commit?: string };
   leadGroup?: string;
@@ -392,7 +394,7 @@ export type SessionCall =
   | { op: "read_item"; sessionId: ThreadId; itemId: string }
   | { op: "read_file"; projectId: ProjectId; path: string }
   | { op: "default_branch"; projectId: ProjectId }
-  | { op: "changes"; sessionId: ThreadId; detail?: boolean }
+  | { op: "changes"; sessionId: ThreadId; detail?: boolean; pushed?: boolean }
   | { op: "runner_info" }
   | { op: "list_files"; projectId: ProjectId; query?: string; limit: number }
   | { op: "repo_scan" }
@@ -507,6 +509,7 @@ export type SendAccepted = {
 
 export type FileDelta = { path: string; added: number; removed: number; symbols?: string[] };
 export type SessionChanges = {
+  pushed?: { branch: string; head: string };
   branch?: string;
   worktreePath?: string;
   paths: string[];

@@ -31,6 +31,7 @@ import { cachedServed, refreshServed } from "../projects/served.ts";
 import { profiles, runsOnLabel, type Chosen } from "../projects/profiles.ts";
 import { prompts } from "../prompts/store.ts";
 import { runActive } from "../../shared/sessions.ts";
+import { gitTools } from "../../shared/git_agent.ts";
 import * as repos from "../repos/store.ts";
 import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
@@ -1363,6 +1364,7 @@ export class Leads {
       leadPeople(this.hub.db),
       ownWork ? workspaceRoot : undefined,
       splitWork(this.hub.db.conn, r),
+      gitTools(project.repos ?? []),
     );
     const launchedMs = nowMs(this.hub.clock);
     const proposed = `fleetd-lead:${r.machineId}/${r.projectId}:${sessionGeneration}:${launchedMs}` + (opts.switching ? `:${crypto.randomUUID()}` : "");
