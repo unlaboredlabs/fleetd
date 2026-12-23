@@ -320,6 +320,8 @@ export class Train {
   landings = 0;
   /** Enqueues GitHub was unavailable for, by PR URL, with whether each came from a task's result. */
   private readonly unread = new Map<string, [ProjectRef, EnqueueCall, boolean]>();
+  /** Finished writers' PRs being read for the train now (`onTaskPr`, `unreadPass`). */
+  private readonly enqueuing = new Set<string>();
   private readonly mergeRefusals = new Map<string, number>();
   /** Each verdict the gate records: a train waiting on a re-review reads it at once. */
   private readonly verdicts = new Notify();
@@ -2681,6 +2683,7 @@ export class Train {
   private async unreadPass(repo: string): Promise<void> {
     const mine = [...this.unread].filter(([url]) => this.parsePr(url)?.repo.toLowerCase() === repo.toLowerCase());
     for (const [prUrl, [projectRef, input, result]] of mine) {
+      this.enqueuing.add(prUrl);
       this.unread.delete(prUrl);
       try {
         const change = await this.enqueueFrom(projectRef, input, result);
@@ -2689,6 +2692,8 @@ export class Train {
         const e = error as TrainError;
         if (e.code === "unavailable" || e.code === MERGED) continue;
         await this.wakeLead(projectRef, prRefused(prUrl, input.taskId ?? "the lead", e.message, e.fix), input.workstreamId ?? (input.taskId ? this.host.task(input.taskId)?.workstreamId : undefined));
+      } finally {
+        this.enqueuing.delete(prUrl);
       }
     }
   }
@@ -3394,9 +3399,23 @@ export class Train {
   async onTaskPr(taskId: string): Promise<void> {
     const task = this.host.task(taskId);
     if (!task || task.kind !== "write") return;
+    if (task.prUrl === undefined) return this.writerOpenedPr(task.projectRef);
+    this.enqueuing.add(task.prUrl);
+    try {
+      await this.enqueueFinished(task, task.prUrl);
+    } finally {
+      this.enqueuing.delete(task.prUrl);
+    }
+  }
+
+  /** Whether the PR is still being read for the train: it has no Change here yet. */
+  entering(prUrl: string): boolean {
+    return this.enqueuing.has(prUrl) || this.unread.has(prUrl);
+  }
+
+  private async enqueueFinished(task: NonNullable<ReturnType<TrainHost["task"]>>, prUrl: string): Promise<void> {
     await this.writerOpenedPr(task.projectRef);
-    const prUrl = task.prUrl;
-    if (prUrl === undefined || !this.parsePr(prUrl)) return;
+    if (!this.parsePr(prUrl)) return;
     try {
       await this.enqueueTaskPr(task.projectRef, { taskId: task.taskId, prUrl });
     } catch (error) {

@@ -5,7 +5,7 @@ import { availableParallelism, loadavg } from "node:os";
 import { readFileSync, statfsSync } from "node:fs";
 import { join } from "node:path";
 import type { LoginLimit, NodeLoad } from "../../shared/contracts.ts";
-import type { NodeDisk } from "../../shared/node_link.ts";
+import { DISK_PER_AGENT, resumeBytes, type NodeDisk } from "../../shared/node_link.ts";
 import { mounted } from "../worktree/clone.ts";
 import { readConfig } from "../config.ts";
 import { memTotal } from "../build_slots.ts";
@@ -89,16 +89,17 @@ function limitingDisk(home: string, minFreeGb?: number): NodeDisk | undefined {
   return scratch;
 }
 
-/** Whether a disk the machine reports is under its free-space floor, where the hub starts no new agent. */
-export const underFloor = (d: NodeDisk | undefined): boolean => d !== undefined && [d, d.other].some((v) => v && v.freeBytes < v.minFreeBytes);
+/** Whether a disk the machine reports is too full for the hub to start one more agent, a machine it paused included. */
+export const noRoom = (d: NodeDisk | undefined): boolean =>
+  d !== undefined && [d, d.other].some((v) => v && v.freeBytes < Math.max(resumeBytes(v), v.minFreeBytes + DISK_PER_AGENT));
 
-/** `underFloor` for the disk that holds `path`. */
+/** `noRoom` for the disk that holds `path`. */
 export function diskLow(path: string, home: string): boolean {
   let minFreeGb;
   try {
     minFreeGb = readConfig(home)?.minFreeGb;
   } catch {}
-  return underFloor(disk(path, minFreeGb));
+  return noRoom(disk(path, minFreeGb));
 }
 
 /** Reads the machine now; undefined when its figures can't be read. */

@@ -861,6 +861,39 @@ test("a wake stops the clean-up of its worktree: before it deletes, nothing goes
   }
 });
 
+test("a wake that comes as git removes the whole worktree hears that its packages are gone too", async () => {
+  const kit = await nodeKit();
+  const freed = kit.service.storage.freed.bind(kit.service.storage);
+  let wake: Promise<unknown> | undefined;
+  const spy = spyOn(kit.service.storage, "freed").mockImplementation((entry, files) => {
+    freed(entry, files);
+    if (entry.kind === "worktree") wake = kit.call("interrupt", { sessionId: "writer" });
+  });
+  try {
+    writeFileSync(join(kit.repo, "package.json"), JSON.stringify({ dependencies: { lib: "file:lib" } }));
+    mkdirSync(join(kit.repo, "lib"));
+    writeFileSync(join(kit.repo, "lib/index.js"), "module.exports = 1");
+    git(kit.repo, "add", ".");
+    git(kit.repo, "commit", "-q", "-m", "a package of its own");
+    git(kit.repo, "push", "-q", "origin", "main");
+    await kit.launch("writer", "first");
+    await until("the writer", kit.done("writer", "first"));
+    const installed = join(kit.service.store.session("writer")!.local.cwd, "node_modules/lib/index.js");
+    mkdirSync(join(installed, ".."), { recursive: true });
+    writeFileSync(installed, "module.exports = 1");
+    expect((await kit.call("stop", { sessionId: "writer", removeWorktree: true })).result).toEqual({ ok: { kind: "done" } });
+    expect(await wake).toMatchObject({ result: { ok: { kind: "done" } } });
+    await kit.call("send", { sessionId: "writer", runId: "next", text: "CI passed" });
+    await until("the wake", kit.done("writer", "next"));
+    expect(existsSync(installed)).toBe(false);
+    expect(heard(kit, "writer", "next")).toMatch(/^ok: fleetd: your worktree was gone.* Installed packages and build output are gone too: install them again before running checks\.\n\nCI passed$/);
+  } finally {
+    spy.mockRestore();
+    await kit.service.stopAll();
+    kit.home.done();
+  }
+});
+
 test("under disk pressure waiting writers lose only proven output, oldest first, and each hears it once at its next turn", async () => {
   const kit = await nodeKit();
   try {
@@ -887,9 +920,11 @@ test("under disk pressure waiting writers lose only proven output, oldest first,
     }
     expect(heard(kit, "z-oldest", "next")).toStartWith(`ok: ${GONE}\n\n`);
     expect(heard(kit, "z-oldest", "after")).toBe("ok: CI passed");
+    // Its agent installs them again; nothing does so by itself on a disk that is still short.
+    expect(left()).toEqual([0, 200, 200]);
     // One at work, and one whose own background check may still wake it, are passed over.
     await freed("a-newer", () => true);
-    expect(left()).toEqual([200, 0, 200]);
+    expect(left()).toEqual([0, 0, 200]);
     for (const path of Object.values(paths)) expect(readFileSync(join(path, "draft"), "utf8")).toBe("only copy");
   } finally {
     await kit.service.stopAll();

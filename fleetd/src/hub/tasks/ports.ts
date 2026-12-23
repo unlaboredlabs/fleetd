@@ -125,7 +125,7 @@ export type TaskHooks = {
    * The train: a finished task's PR was set after its `task.completed`, its readers of the git hosts, and where
    * an upstream PR stands, for a `wait_ci` with `merged` (absent: such a wait waits).
    */
-  train?: Hosts & { onTaskPr(taskId: TaskId): void; merges?: MergeReads };
+  train?: Hosts & { onTaskPr(taskId: TaskId): void; entering?(prUrl: string): boolean; merges?: MergeReads };
   /** The reviews area: whether a task is one of the train's reviewers, and a PR's still-open blocking findings. */
   reviews?: { isReviewer(taskId: TaskId): boolean; openBlocking(prUrl: string): string };
   /** hub/steer: a steer held for the task's next run, putting one back, and the steers a cut run never ran. */
@@ -191,6 +191,8 @@ export interface TaskPorts {
   branchPr(remote: string, branch: string, taskId: TaskId, confirmed?: (pr: string | undefined) => void): Promise<string | undefined>;
   /** The train queues a finished task's PR found after its `task.completed`. */
   prFound(taskId: TaskId): void;
+  /** Whether the train is still reading the PR, so has no Change of it yet. */
+  prEntering?(prUrl: string): boolean;
   /** What the thread waits on a human for, if anything. */
   pendingQuestion(thread: ThreadRef): Promise<string | undefined>;
   /**
@@ -514,6 +516,7 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
       const train = hooks().train;
       if (train) queueMicrotask(() => train.onTaskPr(taskId));
     },
+    prEntering: (prUrl) => hooks().train?.entering?.(prUrl) ?? false,
     pendingQuestion: async (thread) => {
       const pending = ex().tracked(thread)?.pending;
       return pending ? pendingQuestionText(pending) : undefined;

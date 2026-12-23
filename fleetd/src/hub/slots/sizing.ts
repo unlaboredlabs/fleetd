@@ -12,7 +12,7 @@
 // Hosted sandboxes come on top of it, by count in the board (board.ts): the team's limit for each provider is counted
 // across all machines there, never folded into one machine's cap.
 import type { SlotSandbox } from "../../shared/contracts.ts";
-import type { NodeLoad } from "../../shared/node_link.ts";
+import { DISK_PER_AGENT, type NodeLoad } from "../../shared/node_link.ts";
 
 const GIB = 2 ** 30;
 /** The most agents a machine runs at once on its own measure; a person may set more. */
@@ -24,7 +24,6 @@ export const UNMEASURED = UNKNOWN_MEM_TERM;
 export const UNMEASURED_WHY = "not measured yet";
 /** Decimal GB, as node.json spoke them. */
 const MEM_PER_AGENT = 2_000_000_000;
-const DISK_PER_AGENT = 5_000_000_000;
 
 /** A machine's own cap and the term that sets it, e.g. "memory 18 GB, about 2 GB an agent" or "14 of 16 CPUs".
  * `sandbox` and `host` are fleetd cloud's to keep until its W760 pin move: the board reads neither. */

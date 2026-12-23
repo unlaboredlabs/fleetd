@@ -452,6 +452,8 @@ const toolsRole = (role: SessionRole) => (role === "lead" || role === "assistant
 const TOOLS_FILE = "tools.json";
 /** What an agent hears first in its next turn when its worktree's packages and build output went meanwhile. */
 const OUTPUTS_GONE = "fleetd: Installed packages and build output in your worktree were removed to free disk space: install them again before running checks.";
+/** The same of a worktree made again at its place, which has neither. */
+const RECREATED_BARE = "Installed packages and build output are gone too: install them again before running checks.";
 /** How long until a writer still idle is looked at again for output to free (`freeWaiting`). */
 const LOOK_AGAIN_MS = 60 * 60_000;
 
@@ -4050,6 +4052,7 @@ exec /bin/sh "$@"
       this.storage.forget(row.local.cwd);
       this.storage.claim(row.local.cwd, "worktree", storageOwner(row));
       if (!row.local.branch && await warm.take(this.home, row.local.workspaceRoot, row.local.cwd)) note = warm.WARM_NOTE;
+      if (row.local.branch && !row.local.setup && !row.local.unsent?.includes(OUTPUTS_GONE)) note = `${note} ${RECREATED_BARE}`;
       setup.record(row.local.cwd, undefined);
       if (row.local.setup) row.local.setupPending = true;
     }
@@ -4561,12 +4564,10 @@ exec /bin/sh "$@"
     return stop;
   }
 
-  /** Before a worktree that stays loses its packages and build output: setup is due again, and the agent hears it first
-   * thing in its next turn. */
+  /** Before a worktree that stays loses its packages and build output: the agent hears it first thing in its next turn. */
   #outputsGone(id: string, { local }: SessionRow): void {
     setup.invalidate(local.cwd);
     this.update(id, (c) => {
-      if (local.setup) c.row.local.setupPending = true;
       if (c.row.local.unsent?.includes(OUTPUTS_GONE)) return;
       if (!c.row.local.unsent?.length) c.row.local.unsentRunIds = [];
       c.row.local.unsent = [OUTPUTS_GONE, ...(c.row.local.unsent ?? [])];
@@ -4804,7 +4805,10 @@ exec /bin/sh "$@"
       const cleanup = {
         owner: storageOwner(row),
         nested: await protectStorage(cwd, true),
-        invalidate: () => this.#outputsGone(id, row),
+        invalidate: () => {
+          this.#outputsGone(id, row);
+          if (row.local.setup) this.update(id, (change) => { change.row.local.setupPending = true; });
+        },
         ...(woken ? { woken } : {}),
       };
       checkRemoval();

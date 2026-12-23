@@ -32,7 +32,7 @@ import { macTailscale } from "./agents_mac/tailscale.ts";
 import { TAILSCALE_APP } from "./mac_tool/host.ts";
 import { BOX_CLAUDE, boxWork, hasBox, HOSTED_NO_MAC, hostedBackend } from "./place/hosted.ts";
 import { runNode, type LinkContext } from "./link/index.ts";
-import { diskLow, read as readLoad, underFloor } from "./load/index.ts";
+import { diskLow, noRoom, read as readLoad } from "./load/index.ts";
 import { runPower, Wakes } from "./power/index.ts";
 import { keepIn } from "./runner/kept.ts";
 import { pinSelf } from "./self_exe.ts";
@@ -795,7 +795,7 @@ export async function startNode(
       const parts = { load: readLoad(sessions.loginLimits() as never, home), steps: [] as unknown[], busy: { threads: sessions.running(), screens: 0, uploads: uploads(home), hosted: 0 } };
       await hb.fill(parts);
       const storage = sessions.storageOwners();
-      if (underFloor(parts.load?.disk)) void sessions.freeWaiting((cwd) => diskLow(cwd, home)).catch(console.warn);
+      if (noRoom(parts.load?.disk)) void sessions.freeWaiting((cwd) => diskLow(cwd, home)).catch(console.warn);
       return { ...(storage.length ? { storage } : {}), ...(parts.load ? { load: parts.load } : {}), ...(parts.steps.length ? { steps: parts.steps } : {}), busy: parts.busy };
     },
     attach: (ctx) => {

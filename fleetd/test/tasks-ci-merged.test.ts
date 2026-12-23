@@ -5,7 +5,9 @@ import { type CiReads, type Merge, pollCiWaits, type Read, type Target, targetUr
 import { sendRunId } from "../src/hub/executor/sessions.ts";
 import { leadCall } from "../src/hub/tasks/calls.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
+import { sweepWorktrees } from "../src/hub/tasks/worktrees.ts";
 import type { ProjectRef } from "../src/shared/contracts.ts";
+import { PortError } from "../src/hub/tasks/ports.ts";
 import { P, tasksKit, until } from "./tasks-kit.ts";
 
 const PR = "https://github.com/acme/shop/pull/7";
@@ -202,6 +204,65 @@ test("a writer done with its PR still on its way in keeps its installed packages
     expect(await report()).toBe(1);
   } finally {
     k.hub.shutdown.abort();
+  }
+});
+
+test("a writer's PR that is still looked up, read for the train or days in CI keeps its worktree from every clean-up", async () => {
+  const k = tasksKit();
+  const host = Promise.withResolvers<string | undefined>();
+  const entering = new Set<string>();
+  k.ports.branchPr = () => host.promise;
+  k.ports.prEntering = (url) => entering.has(url);
+  void k.t.run();
+  try {
+    await k.spawn("build it");
+    k.threadRow("s1", "completed", "Opened a PR.");
+    k.thread("thread.completed", "s1", { runId: "r1" });
+    await until(() => k.t.get("T1")?.state === "done");
+    const removed = async () => {
+      await k.t.reconcileStorage(P.machineId, ["s1"]);
+      await sweepWorktrees(k.t);
+      return k.ports.removed.splice(0).length;
+    };
+    expect(TaskRecords.prLookupPending(k.hub.db.conn, "T1")).toBe(true);
+    expect(await removed()).toBe(0);
+    entering.add(PR);
+    host.resolve(PR);
+    await until(() => k.t.get("T1")?.result?.prUrl === PR);
+    expect(await removed()).toBe(0);
+    k.hub.db.conn
+      .query("INSERT INTO changes (repo, pr_number, state, machine_id, project_id, train_order, data) VALUES ('acme/shop', 7, 'ci', 'lab-a', 'p1', 1, ?)")
+      .run(JSON.stringify({ taskId: "T1", prUrl: PR }));
+    entering.clear();
+    k.clock.ms += 4 * 24 * 3600_000;
+    expect(await removed()).toBe(0);
+    k.hub.db.conn.run("UPDATE changes SET state = 'refused'");
+    expect(await removed()).toBeGreaterThan(0);
+  } finally {
+    host.resolve(undefined);
+    k.hub.shutdown.abort();
+  }
+});
+
+test("a finished reviewer or reader of an open PR gives its worktree up at the next report, like before", async () => {
+  for (const kind of ["review", "read"] as const) {
+    const k = tasksKit();
+    try {
+      k.hub.db.conn
+        .query("INSERT INTO changes (repo, pr_number, state, machine_id, project_id, train_order, data) VALUES ('acme/shop', 7, 'ci', 'lab-a', 'p1', 1, ?)")
+        .run(JSON.stringify({ prUrl: PR }));
+      const { taskId } = await k.spawn("look at it", kind, { pr: PR });
+      k.ports.removeErrors.set("s1", new PortError(true, "offline"));
+      k.threadRow("s1", "completed", "approved");
+      k.thread("thread.completed", "s1", { runId: "r1" });
+      await k.t.sweep();
+      expect(k.t.get(taskId)?.state).toBe("done");
+      k.ports.removeErrors.clear();
+      await k.t.reconcileStorage(P.machineId, ["s1"]);
+      expect(k.ports.removed.map((t) => t.threadId)).toEqual(["s1"]);
+    } finally {
+      k.hub.shutdown.abort();
+    }
   }
 });
 
