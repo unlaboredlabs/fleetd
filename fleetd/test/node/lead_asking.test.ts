@@ -72,6 +72,9 @@ test("a Claude lead of a bot that asks starts with an ask rule for every connect
   // that allows, a settings file's in the lead's folder included.
   expect(JSON.parse(asks).permissions.ask).toEqual([...own, "mcp__crm", "mcp__google", "mcp__wiki"]);
   expect(JSON.parse(never).permissions.ask).toEqual(own);
+  // fleetd's own tools a lead is always asked for are among them in every setting: an allow rule in such a file for
+  // `mcp__fleetd`, or for one of them, can't take it past its card either.
+  expect(own).toEqual(expect.arrayContaining(["mcp__fleetd__confirm_step", "mcp__fleetd__automation_confirm", "mcp__fleetd__project_propose"]));
   // Nothing else of the settings differs: the lead on Never is told byte for byte what it was told before.
   const without = JSON.parse(asks.replaceAll("devbox-asks", "devbox-never"));
   without.permissions.ask = own;

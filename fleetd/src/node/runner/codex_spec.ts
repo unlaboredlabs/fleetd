@@ -106,18 +106,24 @@ const vars = (pairs: Pair[] = []) => Object.fromEntries(pairs.map(({ name, value
 /** Use the same fleetd gateway as Antigravity for a bot's additional servers. Require a live connection,
  * never a cached catalog left over from an older session host. Ask before the call, not after a side effect.
  *
- * The gateway's `call` carries every call to a bot's connections, and Codex puts a tool's own `approval_mode` ahead of
- * its server's default. So the tool is named here: these settings go in thread/start and thread/resume, which outrank
- * a `config.toml` in the folder's `.codex` (Codex trusts the folder by itself when started with full access) and the
- * one in the session's own Codex home, so neither can set `call` to `approve` and take a send past the question. */
-function servers(config: string, leadOnly?: LeadOnly) {
-  return Object.fromEntries((mcpServers(config, leadOnly) as Server[]).map((s) => [s.name, {
-    ...(s.command ? { command: s.command, args: s.args ?? [], env: vars(s.env) } : { url: s.url, http_headers: vars(s.headers) }),
-    startup_readiness: "connection",
-    required: s.name === "fleetd",
-    default_tools_approval_mode: "prompt",
-    ...(s.name === GATEWAY ? { tools: { call: { approval_mode: "prompt" } } } : {}),
-  }]));
+ * fleetd decides a call only when Codex asks about it, and Codex puts a tool's own `approval_mode` ahead of its
+ * server's default. So the tools a person must be asked for are named here: the gateway's `call`, which carries every
+ * call to a bot's connections, and each tool of a server that `ask` names (a lead's `confirm_step` and the like, as
+ * `mcp__<server>__<tool>`). These settings go in thread/start and thread/resume, which outrank a `config.toml` in the
+ * folder's `.codex` (Codex trusts the folder by itself when started with full access) and the one in the session's own
+ * Codex home, so neither can set such a tool to `approve` and take it past the question. */
+function servers(config: string, ask: string[], leadOnly?: LeadOnly) {
+  return Object.fromEntries((mcpServers(config, leadOnly) as Server[]).map((s) => {
+    const own = `mcp__${s.name}__`;
+    const asked = [...(s.name === GATEWAY ? ["call"] : []), ...ask.filter((rule) => rule.startsWith(own) && rule.length > own.length).map((rule) => rule.slice(own.length))];
+    return [s.name, {
+      ...(s.command ? { command: s.command, args: s.args ?? [], env: vars(s.env) } : { url: s.url, http_headers: vars(s.headers) }),
+      startup_readiness: "connection",
+      required: s.name === "fleetd",
+      default_tools_approval_mode: "prompt",
+      ...(asked.length ? { tools: Object.fromEntries(asked.map((tool) => [tool, { approval_mode: "prompt" }])) } : {}),
+    }];
+  }));
 }
 
 export const thinking = (effort: Effort) => effort;
@@ -136,7 +142,7 @@ export function spec(o: Omit<CodexSpec, "config" | "effort" | "serviceTier"> & {
       project_doc_max_bytes: 0,
       shell_environment_policy: { inherit: "all", ignore_default_excludes: true, ...(shellEnv ? { set: shellEnv } : {}) },
       features: Object.fromEntries(disabled.map((name) => [name, false])),
-      mcp_servers: servers(mcpConfig, leadOnly),
+      mcp_servers: servers(mcpConfig, o.ask, leadOnly),
     },
   };
 }
