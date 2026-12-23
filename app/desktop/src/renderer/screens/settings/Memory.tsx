@@ -27,9 +27,10 @@ import {
   type MemoryLine,
 } from "./memoryModel";
 import { RefreshedBody, RefreshedChanges, RememberedUndo, tidied } from "../chat/Remembered";
+import { sameProject } from "../shell/routes";
 import { useBotLocked } from "./botAdmin";
 import { ListDetail } from "./ListDetail";
-import { DangerButton, GroupNote, scopeName, SettingsList, SettingsListRow, SettingsSection, useProjects } from "./parts";
+import { DangerButton, GroupNote, SettingsList, SettingsListRow, SettingsSection, useProjects } from "./parts";
 import m from "./Memory.module.css";
 import s from "./settings.module.css";
 
@@ -832,8 +833,9 @@ function RecentChanges({ changes, onUndone }: { changes: ReadonlyArray<MemoryCha
 
 /** Where an entry came from: when and which bot remembered it, opening its Activity tab. */
 function Source({ note }: { note: MemoryNote }) {
-  const projects = useProjects();
-  const words = `Remembered by the lead · ${when(note.at)} in ${scopeName({ kind: "project", ref: note.projectRef }, projects)}`;
+  const bot = useProjects()?.find((p) => sameProject(p, note.projectRef));
+  if (!bot) return null;
+  const words = `Remembered by the lead · ${when(note.at)} in ${bot.title}`;
   return (
     <Tooltip content={words}>
       <a className={m.source} href={noteHref(note)} aria-label={words}>
