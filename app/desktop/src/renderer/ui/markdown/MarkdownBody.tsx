@@ -10,7 +10,7 @@ import { BLOCK_FENCE } from "../../../shared/contracts";
 import { isReportBlockKind, type ReportBlockKind } from "../../../shared/reportBlocks/spec";
 import { preloadable } from "../lib/idle";
 import { splitMentionsInText } from "../../../shared/mentionRuns";
-import { refOf, splitRefs, type Ref } from "../../../shared/refs";
+import { refContexts, refOf, splitRefs, type Ref, type RefContext } from "../../../shared/refs";
 import { cx } from "../lib/cx";
 import { RefMark } from "../text/Refs";
 import { Code, InlineCode, Unshown } from "./Code";
@@ -74,10 +74,10 @@ const softBreaks = () => (tree: Node) => {
   walk(tree);
 };
 
-/** A ref link's address: `#ref=T12`, `#ref=T12&opens` where it opens a sentence. Never a route: `a` draws it. */
+/** A ref link's address: `#ref=T12`. Never a route: `a` draws it. */
 const REF_HREF = "#ref=";
 const MENTION_HREF = "#mention=";
-const refLink = (r: Ref): Node => ({ type: "link", url: `${REF_HREF}${r.id}${r.opens ? "&opens" : ""}`, children: [{ type: "text", value: r.id }] });
+const refLink = (r: Ref): Node => ({ type: "link", url: `${REF_HREF}${r.id}`, children: [{ type: "text", value: r.id }] });
 
 /**
  * Structured mentions carried by a chat message as `#mention=<index>` links, drawn as inline chips by `a`.
@@ -104,22 +104,26 @@ const mentionLinks = (mentions: readonly MarkdownMention[]) => () => (tree: Node
   walk(tree);
 };
 
+const emphasis = (n: Node) => n.type === "strong" || n.type === "emphasis" || n.type === "delete";
+const inlineWords = (n: Node): string => n.type === "text" ? n.value ?? "" : emphasis(n) ? (n.children ?? []).map(inlineWords).join("") : "\n";
+
 /**
  * fleetd's ids in the words (T12, W3: shared/refs) as ref links, which `a` draws as the app's chips; an inline code span
  * that is one id alone too. Links keep their words, and code blocks are never text nodes.
  */
 const refLinks = () => (tree: Node) => {
-  const walk = (node: Node): void => {
+  const walk = (node: Node, context?: RefContext): void => {
     if (node.children === undefined || node.type === "link" || node.type === "linkReference") return;
-    node.children = node.children.flatMap((child): Node[] => {
+    const contexts = context !== undefined || node.children.some(emphasis) ? refContexts(node.children.map(inlineWords), context) : undefined;
+    node.children = node.children.flatMap((child, i): Node[] => {
       // A code span of one agent or order id; one of `F12` is a key as often as a file, so stays code.
       const kind = child.type === "inlineCode" && child.value !== undefined ? refOf(child.value) : undefined;
-      if (kind === "agent" || kind === "order") return [refLink({ id: (child.value ?? "").trim(), kind, opens: false })];
+      if (kind === "agent" || kind === "order") return [refLink({ id: (child.value ?? "").trim(), kind })];
       if (child.type !== "text" || child.value === undefined) {
-        walk(child);
+        walk(child, emphasis(child) ? contexts?.[i] : undefined);
         return [child];
       }
-      const runs = splitRefs(child.value);
+      const runs = splitRefs(child.value, contexts?.[i]);
       if (runs.length === 1 && typeof runs[0] === "string") return [child];
       return runs.map((r): Node => (typeof r === "string" ? { type: "text", value: r } : refLink(r)));
     });
@@ -129,9 +133,9 @@ const refLinks = () => (tree: Node) => {
 
 /** A ref link's id back, from its address. */
 const refOfHref = (href: string): Ref | undefined => {
-  const [id = "", flag] = href.slice(REF_HREF.length).split("&");
+  const id = href.slice(REF_HREF.length);
   const kind = refOf(id);
-  return kind === undefined ? undefined : { id, kind, opens: flag === "opens" };
+  return kind === undefined ? undefined : { id, kind };
 };
 
 const REMARK = [remarkGfm, refLinks];
