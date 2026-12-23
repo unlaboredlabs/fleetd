@@ -5,6 +5,9 @@ import {
 } from "../src/shared/git_host.ts";
 import { targetOf, targetUrl } from "../src/hub/tasks/ci_rules.ts";
 import { parsePrUrl as trainPr } from "../src/hub/train/states.ts";
+import { repoOf } from "../src/hub/projects/discover.ts";
+import { repoKeyOf as remoteKey } from "../src/hub/work/repo_key.ts";
+import { onGithub } from "../src/node/runner/gh_first.ts";
 import { addSource } from "../src/cli/project.ts";
 
 for (const [id, key, web] of [
@@ -84,3 +87,32 @@ test("a node only looks up a kept token for an explicit GitHub remote", () => {
     expect(githubRemoteRepo(url)).toBeUndefined();
   }
 });
+
+test("GitHub discovery accepts an HTTPS username without relaxing token or PR parsing", () => {
+  const url = "https://alice@github.com/acme/shop.git";
+  expect(addSource(url)).toEqual({ github: "acme/shop" });
+  expect(repoOf(url)).toBe("acme/shop");
+  expect(onGithub(url)).toBe(true);
+  expect(githubRemoteRepo(url)).toBeUndefined();
+  expect(parsePrUrl("https://alice@github.com/acme/shop/pull/42")).toBeUndefined();
+  for (const host of ["alice@github.com.evil.test", "alice@github.com:443", "alice:pw@github.com", "evil.test/@github.com", "alice@@github.com"]) {
+    const remote = `https://${host}/acme/shop.git`;
+    expect(githubRepo(remote)).toBeUndefined();
+    expect(onGithub(remote)).toBe(false);
+  }
+});
+
+for (const [remote, key] of [
+  ["git.cafe:theo/t3code", "git.cafe/theo/t3code"],
+  ["https://origin.cursor.com/git/acme/rocket", "origin.cursor.com/acme/rocket"],
+  ["https://origin.cursor.com/git/rocket", "origin.cursor.com/git/rocket"],
+] as const) {
+  test(`${remote} and the canonical HTTPS clone share a readable repo key`, () => {
+    for (const url of [remote, `${remote}.git`, `https://${key}.git`]) {
+      expect(parseRepo(url)).toBe(key);
+      expect(remoteKey(url)).toBe(key);
+      expect(repoOfKey(remoteKey(url)!)).toBe(key);
+      expect(addSource(url)).toBeUndefined();
+    }
+  });
+}

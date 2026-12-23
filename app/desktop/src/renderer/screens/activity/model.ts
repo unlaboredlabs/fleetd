@@ -156,7 +156,7 @@ const tail = (summary: string): string | undefined => {
 export const prOfUrl = (url: string | undefined): PrKey | undefined => {
   if (url === undefined) return undefined;
   const link = url.includes("://") ? url : `https://${url}`;
-  return githubPrLink(link.replace("/pulls/", "/pull/"));
+  return githubPrLink(link.replace(/^(https:\/\/[^/]+\/[^/]+\/[^/]+)\/pulls\//u, "$1/pull/"));
 };
 
 const prOf = (data: Readonly<Record<string, unknown>>): PrKey | undefined => {

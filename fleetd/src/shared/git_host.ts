@@ -84,8 +84,19 @@ function webRepo(text: string): string | undefined {
   return undefined;
 }
 
+/** GitCafe's SSH shorthand and Origin's alternate HTTPS clone path, after removing .git. */
+function alternateCloneKey(url: string): string | undefined {
+  const cafe = HOSTS.gitcafe.key;
+  if (url.startsWith(`${cafe}:`)) return repoOfKey(`${cafe}/${url.slice(cafe.length + 1)}`);
+  const origin = `https://${HOSTS.origin.key}/git/`;
+  if (url.startsWith(origin)) return repoOfKey(`${HOSTS.origin.key}/${url.slice(origin.length)}`);
+  return undefined;
+}
+
 export function parseRepo(text: string): string | undefined {
   const value = text.trim().replace(/\/$/, "").replace(/\.git$/, "");
+  const alternate = alternateCloneKey(value);
+  if (alternate) return alternate;
   if (value.startsWith("https://")) return webRepo(value) ?? repoOfKey(value.slice("https://".length));
   if (value.startsWith("git@")) {
     const m = /^git@([^/:]+):(.+)$/.exec(value);
@@ -114,6 +125,8 @@ export function parsePrUrl(url: string): { repo: string; number: number } | unde
 export function shortRemote(remote: string): string {
   let url = remote.trim().replace(/\/+$/, "");
   if (url.endsWith(".git")) url = url.slice(0, -4);
+  const alternate = alternateCloneKey(url);
+  if (alternate) return alternate;
   if (url.startsWith("git@")) {
     const rest = url.slice(4);
     const colon = rest.indexOf(":");
@@ -129,9 +142,12 @@ export function shortRemote(remote: string): string {
   return url;
 }
 
+/** Only for checkout discovery and paste. Token and PR parsing require the original address. */
+export const withoutHttpUsername = (url: string) => url.replace(/^(https?:\/\/)[A-Za-z0-9._-]+@/, "$1");
+
 /** The old paste forms, also used in setup. Keep the path tail for callers that require an exact remote. */
 export function githubPath(text: string): string | undefined {
-  const t = text.trim();
+  const t = withoutHttpUsername(text.trim());
   if (t.replace(/^(?:ssh:\/\/)?git@/, "").includes("@")) return undefined;
   const short = shortRemote(t);
   for (const host of [`${HOSTS.github.key}/`, `www.${HOSTS.github.key}/`]) {
