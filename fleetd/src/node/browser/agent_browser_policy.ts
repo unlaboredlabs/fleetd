@@ -2,6 +2,9 @@
 // session gives it (sealed once a value was filled), and its claude's environment for it. The node writes them under
 // its home (./agent_browser.ts); a service with no node writes the policy where the box's agent-browser reads it.
 
+import { shq } from "../../sandbox/providers/shell.ts";
+import wait from "./agent_browser_wait.mjs" with { type: "text" };
+
 /** The pinned agent-browser. */
 export const VERSION = "0.45.1";
 
@@ -26,7 +29,12 @@ if [ ! -s "$AGENT_BROWSER_ACTION_POLICY" ]; then
   echo 'No browser is open. Call session_start to open one.' >&2
   exit 1
 fi
-exec "\${0%/*}/../agent-browser" "$@"
+cli="\${0%/*}/../agent-browser"
+if [ "$1" = wait ] || { [ "$1" = --json ] && [ "$2" = wait ]; }; then
+  runtime=$(command -v bun || command -v node)
+  if [ -n "$runtime" ]; then exec "$runtime" -e ${shq(wait)} -- "$cli" "$@"; fi
+fi
+exec "$cli" "$@"
 `,
 });
 
