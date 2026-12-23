@@ -8242,6 +8242,10 @@
     },
     "GoogleConnectInput": {
       "properties": {
+        "add": {
+          "description": "Another account is added, on a server of its own; one connected already is signed in again where it is.",
+          "type": "boolean"
+        },
         "hubUrl": {
           "description": "Where this app reaches the hub: Google's sign-in sends the person's browser back there. Absent: the hub's own URL.",
           "maxLength": 2048,
@@ -8255,6 +8259,10 @@
           "minLength": 1,
           "pattern": "^[^\\r\\n]*$",
           "type": "string"
+        },
+        "server": {
+          "$ref": "#/$defs/McpServerName",
+          "description": "The Google account to sign in to again, by its server's name; only that one changes. With neither this nor `add`, as\nfrom an app that knows of one account: the first is connected, and with one there, only an address that is\nconnected or was is signed in again; any other connects nothing."
         }
       },
       "type": "object"
@@ -8263,6 +8271,10 @@
       "properties": {
         "next": {
           "type": "string"
+        },
+        "server": {
+          "$ref": "#/$defs/McpServerName",
+          "description": "The server this sign-in is on: its `oauth` says how it goes. One added for an account already connected is\nremoved once that is known, and the account's own server moves on instead."
         },
         "truncated": {
           "type": "boolean"
@@ -8313,7 +8325,7 @@
       "type": "object"
     },
     "GoogleState": {
-      "description": "The Google connection (Gmail, Calendar, Drive, Docs, Sheets) as this workspace can offer it. The connection itself is the team's server with a `provider`.",
+      "description": "Google (Gmail, Calendar, Drive, Docs, Sheets) as this workspace can offer it. Each account connected is a team server of its own with a `provider`, its address in `oauth.account`.",
       "properties": {
         "available": {
           "description": "It can be connected here.",
@@ -8321,6 +8333,10 @@
         },
         "needsKey": {
           "description": "A self-hosted workspace has no working Composio key yet: google_key_set first.",
+          "type": "boolean"
+        },
+        "several": {
+          "description": "It takes several accounts, and google_connect a `server`. Absent on a hub from before that: one account alone.",
           "type": "boolean"
         }
       },

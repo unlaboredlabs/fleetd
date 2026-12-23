@@ -1,10 +1,11 @@
 ---
 title: Google
-description: Connect Gmail, Calendar, Drive, Docs and Sheets once, so your bots can use them.
+description: Connect one or more Google accounts, so your bots can use Gmail, Calendar, Drive, Docs and Sheets.
 ---
 
-Connect one Google account, and your bots can use its Gmail, Calendar, Drive, Docs and Sheets. The connection belongs
-to the workspace, like every other [connection](/docs/connections).
+Connect a Google account, and your bots can use its Gmail, Calendar, Drive, Docs and Sheets. You can connect several,
+for example a company and a personal one. Each belongs to the workspace, like every other
+[connection](/docs/connections).
 
 It works on workspaces you [run yourself](#self-hosted). It isn't on fleetd cloud yet.
 
@@ -16,6 +17,21 @@ It works on workspaces you [run yourself](#self-hosted). It isn't on fleetd clou
 4. Go back to fleetd. The row shows the account's address.
 
 If you leave a box unticked, the row names the app that's missing. Press **Sign in again** there to add it.
+
+## Add another account {#accounts}
+
+Open the menu on a Google row, press **Add another account** and sign in with the other address. The accounts already
+connected stay as they are. You manage accounts in the desktop and web apps; the phone app has no Connections screen.
+
+Each account is a row of its own, with its address:
+
+- **Bots** in its menu chooses which bots get that account. A bot can't reach an account it isn't given.
+- A bot with several accounts sees each one's address and picks one for every request. Say which address to use when it
+  matters.
+- When a bot asks before it acts, the card names the address, on the phone too, and your approval counts for that
+  account only.
+
+If you sign in with an address that's already connected, fleetd signs its row in again and adds no second one.
 
 ## What bots can do {#tools}
 
@@ -33,7 +49,7 @@ Sending mail, inviting people, changing or deleting an event and sharing a file 
 [approval mode](/docs/approvals-and-secrets#modes). Where that asks, only the bot's lead can ask you. Everything else
 in the table runs without asking.
 
-To choose which bots get Google, use **Bots** in the row's menu.
+To choose which bots get an account, use **Bots** in its row's menu.
 
 ## Who holds the access {#access}
 
@@ -49,12 +65,12 @@ States. Disconnecting stops access but doesn't erase what it has already kept.
 ## If the sign-in ends {#ended}
 
 Google can end a sign-in, for example after you change your password. The row then shows **Sign in needed**, and each
-bot's lead is told. Press **Reconnect** on the row.
+bot's lead is told. Press **Reconnect** on the row. Other accounts keep working.
 
 ## Disconnect {#disconnect}
 
-Press **Disconnect** in the row's menu. Bots lose Google at once. fleetd then ends the access at Google and removes
-the connection at Composio.
+Press **Disconnect** in the row's menu. Bots lose that account at once, and any other stays connected. fleetd then ends
+the access at Google and removes the connection at Composio.
 
 You can check it on Google's own page, [Third-party apps and services](https://myaccount.google.com/connections).
 

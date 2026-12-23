@@ -18,6 +18,7 @@ export type McpSessionServer = {
   oauth?: true;
   /** The hub reaches it, not the machine: the relay answers from its fixed tools and hands each call to the hub. */
   provider?: string;
+  account?: string;
   /** Its URL is on the team's tailnet: a node not on it relays it through the hub's Tailscale route. */
   tailnet?: true;
 };
@@ -151,7 +152,7 @@ export function forSession(s: McpServer, machineId: string, suffix?: string): Mc
     env: values(s.env),
     headers: values(s.headers),
     ...(s.oauth !== undefined ? { oauth: true as const } : {}),
-    ...(s.provider !== undefined ? { provider: s.provider } : {}),
+    ...(s.provider !== undefined ? { provider: s.provider, ...(s.oauth?.account ? { account: s.oauth.account } : {}) } : {}),
     // A team server only: the hub's Tailscale route lends the tailnet to those alone (`tailnetTargets`), so a bot's own
     // is reached directly, from a machine on the tailnet.
     ...(s.scope.kind === "global" && onTailnet(s, suffix) ? { tailnet: true as const } : {}),
@@ -208,7 +209,18 @@ export type LeadMcpSet = {
    * recorded its custom connections under `asking` with no such rule: a lead it started lacks this, so it differs and
    * starts afresh once, with the rules. */
   askRules?: true;
+  /** The address each of its connections with a `provider` was signed in with, by server name: what its tools say they
+   * are. Another account signed in there since is a change, and the lead starts afresh to be told. Absent with none,
+   * and from a lead of a release before it, which isn't restarted for it (`sameSet`). */
+  accounts?: Record<string, string>;
 };
+
+/** Whether a lead that started with `before` still has what `now` gives. */
+export const sameSet = (before: LeadMcpSet, now: LeadMcpSet) =>
+  JSON.stringify(before) === JSON.stringify(before.accounts === undefined ? { ...now, accounts: undefined } : now);
+
+/** A server as the chat names it to people: an account by its address, any other by its name. */
+export const calledIn = (set: LeadMcpSet, name: string) => (set.accounts?.[name] === undefined ? name : `Google (${set.accounts[name]})`);
 
 /** The servers in `now` that `before` didn't have, or had otherwise, by name. */
 export const newSince = (now: LeadMcpSet, before: LeadMcpSet) =>

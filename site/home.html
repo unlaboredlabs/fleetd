@@ -222,65 +222,199 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
 .shot.on:hover .play,.shot.ready .play,.play:focus-visible{opacity:1;visibility:visible}
 
 /* What a software factory is: the question set big, the answer in two sentences set large (the first a step quieter),
-   then the loop itself, read left to right, shown with the app's own pieces (qa/showcase.spec.ts's "showcase still
-   factory", cut out at 2x with nothing behind them): your message; the three agents the lead starts on it, each done
-   (its row in the order's own view) once it opens its pull request; each one's pull request, in review with its checks running, then approved by three models with its checks passed; and the
-   lead's word that they merged, back under your message, closing the loop. The agents and PRs sit on cards as the
-   app's rows sit in its panel, and the wires join the pieces' edges at their middles: the message fans out to the
-   agents, each agent leads straight across to its PR, and the PRs come together down the right and back along the
-   bottom into the lead's answer, all inside the page's column. */
+   then one request played whole, in the app's own pieces drawn at a reading size: what you ask, how the lead splits it,
+   the three agents' work open at once (a change to the code with the review's finding under it, the agent's browser, its
+   iPhone), where each change got to under it, and the lead's one answer. As written here it is the end of the story, so
+   it reads whole with motion off; the script plays how it got there. Every piece is HTML, so it is sharp at any size. */
 .fac{padding-top:0;padding-bottom:clamp(64px,7.5vw,120px)}
 .fac p{margin-top:clamp(22px,2.4vw,34px);max-width:700px;color:var(--soft);font-size:clamp(19px,1.8vw,26px);line-height:1.2;letter-spacing:-.022em;text-wrap:pretty}
-.loop{--card:#17181b;--card-ring:rgba(255,255,255,.075);--wire:#4a4b50;--row:64px;--rows:12px;position:relative;display:grid;grid-template-columns:236px minmax(32px,1fr) 396px minmax(32px,1fr) 404px 32px;grid-template-rows:auto auto auto;row-gap:12px;margin:clamp(40px,4.4vw,64px) 0 0}
-[data-theme="light"] .loop{--card:#fff;--card-ring:rgba(0,0,0,.085);--wire:#bebeb8}
-.loop img{display:block;width:100%;height:auto}
-.loading-phone .loop .card img,.loop[data-lazy] img{display:none}
-.loop .ask{grid-column:1;grid-row:2;align-self:center;aspect-ratio:236/84}
-.loop .agents{grid-column:3;grid-row:2}
-.loop .prs{grid-column:5;grid-row:2}
-.loop .done{grid-column:1/5;grid-row:3;justify-self:start;width:494px;margin-top:4px}
-.loop .done.wide{aspect-ratio:494/62}
-.loop .done.tall{display:none;aspect-ratio:404/84}
-/* What each column is, over it, in the page's words. */
-.loop .lab{grid-row:1;align-self:end;padding:0 0 0 2px;font-size:14px;line-height:1.3;color:var(--faint);letter-spacing:-.006em}
-.loop .lab.a{grid-column:3}
-.loop .lab.p{grid-column:5}
-.loop .rows{display:grid;grid-auto-rows:var(--row);row-gap:var(--rows)}
-/* A row of the app's on a card of its own, the row's picture in the middle of it; an agent's or a PR's two states on
-   one card, done over at work and approved over in review. */
-.loop .card{display:grid;align-items:center;border-radius:10px;background:var(--card);box-shadow:0 0 0 1px var(--card-ring)}
-.loop .card>picture{grid-area:1/1}
-.loop .card .rv{opacity:0}
-[data-theme="light"] .loop .card{box-shadow:0 0 0 1px var(--card-ring),0 1px 2px rgba(0,0,0,.04)}
-[data-theme="light"] .loop .done img{border-radius:18px;box-shadow:0 0 0 1px var(--card-ring)}
-.loop svg{position:absolute;left:0;top:0;width:100%;height:100%;overflow:visible;pointer-events:none}
-.loop path{fill:none;stroke:var(--wire);stroke-width:1;stroke-linecap:butt;stroke-linejoin:round}
-/* Shown once, 500 ms after the whole of it is in view: the message, then each wire drawn at one speed and each piece as
-   its wire reaches it, each agent done as its PR shows, each PR in review first and approved a moment later
-   (home.html's script sets the delays). With reduced motion, or without the script, all of it at once, done and
-   approved. */
-.loop[data-at="wait"] .pc{opacity:0;transform:translateY(6px)}
-.loop[data-at="wait"] .card .rv{opacity:1}
-.loop[data-at="wait"] .card .ok{opacity:0}
-.loop[data-at="wait"] path{stroke-dashoffset:var(--len)}
-.loop .pc{transition:opacity .45s var(--snap),transform .6s var(--snap);transition-delay:var(--d,0ms)}
-/* At work or in review out, then done or approved in, so the two never show through each other. */
-.loop .card .rv{transition:opacity .15s linear;transition-delay:var(--f,0ms)}
-.loop .card .ok{transition:opacity .25s var(--snap);transition-delay:calc(var(--f,0ms) + 150ms)}
-.loop path{stroke-dasharray:var(--len) var(--len);transition:var(--now,stroke-dashoffset var(--t,0ms) linear var(--d,0ms))}
-/* Narrower than the loop's columns: its pieces one under another, at most their own width, without wires, and the
-   lead's answer at the column's width. */
+/* The app's own colours, as its chat and its panels wear them (app/desktop's ui/tokens.css). */
+.loop{--bub:#1c1d21;--you:#e3e5e8;--on-you:#0b0d10;--tx:#ecedf0;--q:#9a9fa8;--no:#6b7079;--pn:#17181b;--bar:#202126;--edge:rgba(255,255,255,.09);--lnk:#74a6ff;--ok:#5fc487;--warn:#e2a945;--add:#132a1c;--del:#33191a;--gone:#f2847f;--kw:#d7a0d9;--fn:#c4b4f7;--pun:#ababa5;--under:0 20px 40px -24px rgba(0,0,0,.95);--rim:#46474c;
+  position:relative;display:grid;grid-template-columns:392px minmax(0,1fr) 254px;grid-template-rows:auto auto auto 1fr;column-gap:24px;margin:clamp(36px,3.6vw,52px) 0 0;color:var(--tx);font-size:15px;line-height:20px;letter-spacing:-.01em}
+[data-theme="light"] .loop{--bub:#e7e7e3;--you:#17181a;--on-you:#fff;--tx:#0b0d10;--q:#5c626b;--no:#8c9199;--pn:#fff;--bar:#ecece9;--edge:rgba(0,0,0,.11);--lnk:#1d5fd3;--ok:#1a6c3c;--warn:#9a6400;--add:#e8f5ec;--del:#fcecec;--gone:#b3372f;--kw:#8b3a8f;--fn:#6a4fc0;--pun:#63635d;--under:0 20px 40px -26px rgba(0,0,0,.4);--rim:#17181a}
+.loop svg{display:block;flex:none}
+.loop b{font-weight:600}
+/* What is said: yours at the right, the lead's at the left beside its bot, as in the app's chat. */
+.loop .msg{border-radius:26px;padding:14px 22px 15px;font-size:21px;line-height:29px;letter-spacing:-.018em;text-wrap:pretty}
+.loop .ask{grid-column:1/-1;justify-self:end;max-width:476px;background:var(--you);color:var(--on-you)}
+.loop .lead{grid-column:1/-1;display:flex;align-items:flex-end;gap:12px}
+.loop .lead .msg{background:var(--bub)}
+.loop .lead a{color:var(--lnk);text-decoration:none}
+.loop .eyes{transform-box:fill-box;transform-origin:center}
+.loop .kit{transform-origin:50% 100%;width:44px;height:44px;margin-bottom:4px;overflow:visible}
+.loop .reply{margin-top:-34px}
+.loop .reply .msg{max-width:572px}
+.loop .answer{grid-column:1/3;align-self:end;min-height:98px;margin-top:28px}
+.loop .answer .kit{width:56px;height:56px}
+.loop .slot{display:grid;align-items:end}
+.loop .slot>*{grid-area:1/1;justify-self:start}
+.loop .answer .msg{max-width:592px;text-wrap:balance;border-radius:30px;padding:16px 28px 18px;font-size:26px;line-height:32px;letter-spacing:-.026em}
+.loop .left{display:flex;align-items:center;gap:10px;height:56px;padding:0 22px;border-radius:28px;background:var(--bub);color:var(--q);font-size:21px;letter-spacing:-.018em;opacity:0}
+/* Three agents at once: each one's name, what it has open, and where its change has got to. */
+.loop .ag{display:flex;flex-direction:column;min-width:0;margin-top:34px}
+.loop .a3{grid-column:3;grid-row:3/5}
+.loop .t{display:flex;align-items:center;gap:9px;margin:0 0 13px 1px;font-size:16px;font-weight:600;white-space:nowrap}
+.loop .open{position:relative;height:376px}
+.loop .st{display:grid;margin:15px 0 0 1px;white-space:nowrap}
+.loop .st>*{grid-area:1/1;opacity:0}
+.loop .st>.end{opacity:1}
+.loop .st span{display:flex;align-items:center;gap:6px;color:var(--q)}
+.loop .st span:first-child{color:var(--tx);margin-bottom:2px}
+.loop .st a{color:var(--lnk);text-decoration:none}
+.loop .ready{opacity:0}
+.loop .st .stack{display:grid;margin:0}
+.loop .st span .stack{color:var(--tx)}
+.loop .st i{font-style:normal;margin-left:8px}
+.loop .st .ln{display:block}
+.loop .st code,.loop .find code{font:400 .93em/1 var(--mono);letter-spacing:-.01em}
+.loop .ic{width:16px;height:16px;fill:none;stroke:var(--ok);stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.loop .gl{display:grid;grid-template-columns:repeat(3,4px);gap:1px}
+.loop .gl>*{width:4px;height:4px;background:var(--ok);opacity:.3}
+.loop .gl>:nth-child(n+7){opacity:1}
+.loop .gl.live{position:absolute}
+.loop .t,.loop .left{position:relative}
+.loop .left .gl{opacity:0}.loop .left .live{opacity:1}
+.loop .count,.loop .stack{display:grid}
+.loop .count b,.loop .stack>*{grid-area:1/1;font-weight:400}
+.loop .left .gl>*{background:var(--tx)}
+/* A change to the code. */
+.loop .code{position:relative;height:100%;overflow:hidden;border-radius:10px;background:var(--pn);box-shadow:0 0 0 1px var(--edge),var(--under);font:400 13px/22px var(--mono);letter-spacing:0}
+.loop .file{display:flex;gap:9px;height:44px;padding:0 16px;align-items:center}
+.loop .file span{margin-left:auto;color:var(--ok)}
+.loop .file em{font-style:normal;color:var(--gone)}
+.loop .src{position:relative}
+.loop .src p{all:unset;display:flex;height:22px;overflow:hidden;white-space:pre}
+.loop .no{display:grid;flex:none;width:44px;padding-right:16px;text-align:right;color:var(--no)}
+.loop .src .add{background:var(--add)}
+.loop .src .del{position:relative;z-index:0}
+.loop .src .del i{position:absolute;inset:0;z-index:-1;background:var(--del);transform-origin:left}
+.loop .src .tx{display:inline-block}
+.loop .src u{text-decoration:none;grid-area:1/1}
+.loop .src .b4{opacity:0}
+.loop .src.start{position:absolute;inset:44px 0 0;background:var(--pn);opacity:0}
+.loop .start .add,.loop .start .del i,.loop .start .b4+u{display:none}
+.loop .start .b4{opacity:1}
+.loop .src .in{position:relative}
+.loop .car{position:absolute;top:3px;left:100%;width:7px;height:16px;margin-left:1px;background:var(--tx);opacity:0}
+.loop .k{color:var(--kw)}.loop .f{color:var(--fn)}.loop .p{color:var(--pun)}
+.loop .find{position:absolute;left:0;right:0;bottom:0;display:flex;gap:11px;padding:13px 16px 15px;border-radius:0 0 10px 10px;background:var(--bar);font:400 15px/20px var(--sans);letter-spacing:-.012em}
+.loop .find .mk{display:grid;width:16px;height:20px;place-items:center}
+.loop .find .mk>*{grid-area:1/1}
+.loop .dot{width:8px;height:8px;border-radius:50%;background:var(--warn);opacity:0}
+.loop .find>div{text-wrap:balance}
+.loop .find small{display:flex;align-items:baseline;gap:9px;margin-top:2px;font-size:14px;color:var(--q)}
+.loop .find small span{display:grid}
+.loop .find small span>*{grid-area:1/1}
+.loop .must{color:var(--warn);opacity:0}
+/* The shop the change is for, in the agent's browser and on its iPhone: a page of its own, light in both themes. */
+.loop .shop{position:absolute;inset:0;background:#fff;color:#17181a;font-family:var(--sans)}
+.loop .shop .hd{display:flex;align-items:center;gap:22px;background:#f5f3ed;color:#4b4d50}
+.loop .shop .hd>:first-child{margin-right:auto;color:#24443a;font-weight:600}
+.loop .shop .hd b{color:#17181a}
+.loop .shop .note{border-radius:6px;background:#e7efe9;color:#24443a;font-weight:500}
+.loop .shop .btn{display:grid;place-items:center;border-radius:6px;background:#24443a;color:#fff;font-weight:600}
+.loop .shop .item{display:flex}
+.loop .shop .item img{display:block;border-radius:5px}
+.loop .shop .item small{display:block;font-size:1em;color:#5b5d61}
+.loop .shop .fld{display:flex;align-items:center;border-radius:6px;box-shadow:inset 0 0 0 1px #d5d3cc}
+.loop .shop label{display:block;color:#5b5d61}
+.loop .was{opacity:0}
+.loop .browser{height:100%;margin-right:-52px;overflow:hidden;border-radius:10px;background:var(--bar);box-shadow:0 0 0 1px var(--edge),var(--under)}
+.loop .url{display:flex;align-items:center;height:38px;padding:0 16px;font:400 13px/1 var(--mono);letter-spacing:0;color:var(--q)}
+.loop .page{position:relative;height:calc(100% - 38px);overflow:hidden}
+.loop .page .hd{height:50px;padding:0 76px 0 24px}
+.loop .page .hd>:first-child{font-size:17px}
+.loop .page .bd{padding:20px 76px 0 24px}
+.loop .page h3,.loop .phone h3{margin:0;font-weight:600;letter-spacing:-.032em}
+.loop .page h3{font-size:26px;line-height:30px}
+.loop .page .note{margin-top:14px;padding:9px 13px}
+.loop .page .item{gap:16px;margin-top:18px}
+.loop .page .item img{width:84px;height:84px}
+.loop .page .item div{padding-top:8px}
+.loop .page .item b{font-size:17px;line-height:24px}
+.loop .page .item>span{margin-left:auto;padding-top:8px;font-size:17px;line-height:24px}
+.loop .page .btn{height:42px;margin-top:20px}
+.loop .page .sign{width:280px;margin:0 auto}
+.loop .page label{margin:15px 0 5px;font-size:14px}
+.loop .page .fld{height:38px;padding:0 12px}
+.loop .cur{position:absolute;left:0;top:0;width:20px;height:20px;opacity:0;filter:drop-shadow(0 1px 1px rgba(0,0,0,.35))}
+.loop .a3 .open{height:516px}
+.loop .phone{position:absolute;inset:-6px 0 0;padding:7px;border-radius:42px;background:#060607;box-shadow:0 0 0 1px var(--rim),-14px 18px 36px -18px rgba(0,0,0,.55)}
+.loop .glass{position:relative;height:100%;overflow:hidden;border-radius:35px;background:#fff}
+.loop .phone .hd{display:block;height:88px;padding:49px 16px 0}
+.loop .phone h3{font-size:22px;line-height:26px}
+.loop .phone .bd{padding:12px 12px 0;font-size:14px}
+.loop .phone .note{text-wrap:balance;padding:8px 11px}
+.loop .phone .item{gap:12px;margin-top:14px}
+.loop .phone .item img{width:68px;height:68px}
+.loop .phone .item div{padding-top:3px;line-height:21px}
+.loop .phone .item b{font-size:15px}
+.loop .phone .sum{display:flex;justify-content:space-between;margin-top:17px;font-weight:600}
+.loop .phone .btn{height:42px;margin-top:13px;font-size:15px}
+.loop .top,.loop .tabs,.loop .tap{z-index:3}
+.loop .again{z-index:2}
+.loop .top{position:absolute;inset:0 0 auto;height:44px;color:#17181a;font-size:14px;font-weight:600}
+.loop .top span{position:absolute;left:26px;top:15px}
+.loop .top::before{content:"";position:absolute;left:50%;top:10px;width:74px;height:22px;margin-left:-37px;border-radius:11px;background:#060607}
+.loop .top::after{content:"";position:absolute;right:22px;top:18px;width:22px;height:12px;border-radius:4px;border:1.5px solid #17181a;background:#17181a content-box;padding:1.5px;box-sizing:border-box}
+.loop .tabs{position:absolute;left:0;right:0;bottom:0;display:flex;justify-content:space-around;height:58px;padding:13px 8px 0;background:#f5f3ed;color:#6e7074;font-size:12px;line-height:16px;font-weight:500}
+.loop .tabs b{color:#24443a}
+.loop .tabs::after{content:"";position:absolute;left:50%;bottom:7px;width:84px;height:4px;margin-left:-42px;border-radius:2px;background:#17181a}
+.loop .empty{padding:44px 14px 0;text-align:center;line-height:20px;color:#5b5d61}
+.loop .empty b{display:block;margin-bottom:6px;font-size:17px;line-height:24px;color:#17181a}
+.loop .pin{display:flex;gap:6px;margin-top:18px}
+.loop .pin span{flex:1;height:40px;justify-content:center;font-size:17px;font-weight:600;color:#17181a}
+.loop .tap{position:absolute;left:0;top:0;width:36px;height:36px;margin:-18px 0 0 -18px;border-radius:50%;background:rgba(120,124,130,.5);box-shadow:0 0 0 1px rgba(255,255,255,.5);opacity:0}
+
+/* Between a tablet and a small laptop: the same picture, its pieces a step narrower. */
 @media (max-width:1249px){
-  .loop{display:flex;flex-direction:column;align-items:flex-start;gap:10px}
-  .loop>*{align-self:flex-start}
-  .loop .ask,.loop .lab{align-self:flex-start}
-  .loop .ask{width:236px;margin-bottom:12px}
-  .loop .rows{width:100%;max-width:404px}
-  .loop .lab{padding:14px 0 0 2px}
-  .loop .done{width:100%;max-width:404px;margin-top:12px}
-  .loop .done.tall{display:block}.loop .done.wide{display:none}
-  .loop .ask{order:1}.loop .lab.a{order:2}.loop .agents{order:3}.loop .lab.p{order:4}.loop .prs{order:5}.loop .done{order:6}
-  .loop svg{display:none}
+  .loop{grid-template-columns:340px minmax(0,1fr) 236px;column-gap:20px}
+  .loop .msg{font-size:19px;line-height:26px}
+  .loop .ask{max-width:392px}
+  .loop .reply{margin-top:-20px}.loop .reply .msg{max-width:458px}
+  .loop .answer{gap:10px}.loop .answer .kit{width:46px;height:46px}
+  .loop .answer .msg{max-width:482px;font-size:21px;line-height:28px;padding:16px 24px 17px}
+  .loop .code{font-size:12px}.loop .find{font-size:14px;letter-spacing:-.02em}
+  .loop .no{width:36px;padding-right:12px}
+  .loop .find{padding-left:12px}
+  .loop .t{font-size:15px;letter-spacing:-.02em}
+  .loop .st{font-size:14px;letter-spacing:-.015em}
+  .loop .a3 .open{height:474px}
+  .loop .page .hd{padding:0 66px 0 18px}.loop .page .bd{padding:18px 66px 0 18px}
+  .loop .page .sign{width:auto}
+  .loop .page .item b,.loop .page .item>span{font-size:15px}
+  .loop .page .item{gap:12px}.loop .page .item img{width:64px;height:64px}.loop .page .item div,.loop .page .item>span{padding-top:4px}
+  .loop .phone .bd{font-size:13px}
+  .loop .phone .item img{width:58px;height:58px}
+  .loop .phone h3{font-size:20px}
+}
+/* On a phone: the same chat at a phone's width, each agent's work full width in turn and cut to the part that changes. */
+@media (max-width:999px){
+  .loop{display:flex;flex-direction:column;max-width:600px}
+  .loop .ask{text-wrap:balance}
+  .loop .msg{border-radius:22px;padding:11px 17px 12px;font-size:17px;line-height:23px;letter-spacing:-.014em}
+  .loop .ask{align-self:flex-end;max-width:300px}
+  .loop .reply{margin-top:12px;padding-right:16px}
+  .loop .lead{gap:9px}
+  .loop .kit,.loop .answer .kit{width:34px;height:34px;margin-bottom:3px}
+  .loop .ag{margin-top:32px}
+  .loop .t{font-size:16px;margin-bottom:12px;white-space:normal}
+  .loop .st{font-size:15px;margin-top:13px}
+  .loop .a1 .open{height:289px}.loop .a2 .open{height:346px}.loop .a3 .open{height:310px}
+  .loop .browser{margin-right:0}
+  .loop .page .hd{height:44px;padding:0 18px}.loop .page .bd{padding:16px 18px 0}
+  .loop .page h3{font-size:22px;line-height:26px}
+  .loop .page .note{margin-top:12px;padding:8px 12px;font-size:14px;letter-spacing:-.02em}
+  .loop .page .item{margin-top:14px}.loop .page .item img{width:64px;height:64px}
+  .loop .page .btn{height:40px;margin-top:16px}
+  .loop .page .sign h3{display:none}
+  .loop .page label{margin:12px 0 5px}.loop .page .sign label:first-of-type{margin-top:2px}
+  .loop .a3 .open{overflow:hidden;border-radius:10px;background:var(--pn);box-shadow:0 0 0 1px var(--edge),var(--under)}
+  .loop .phone{inset:22px auto auto 50%;width:254px;height:516px;margin-left:-127px}
+  .loop .phone .bd{font-size:14px}
+  .loop .answer{margin-top:34px;min-height:100px}
+  .loop .answer .msg{border-radius:24px;padding:13px 18px 14px;font-size:20px;line-height:26px;letter-spacing:-.02em;text-wrap:pretty}
+  .loop .left{height:46px;padding:0 17px;border-radius:23px;font-size:17px}
 }
 /* the philosophy: one line set big, then the paragraph */
 .phil{padding-top:clamp(64px,7.5vw,120px);padding-bottom:clamp(64px,7.5vw,120px)}
@@ -425,21 +559,64 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
   </div>
 </section>
 
-<!-- What a software factory is, for a reader who hasn't met the term: what other tools leave to you, what a factory
-     does instead, then that loop shown with the app's own pieces (the showcase's request, its three writers, their PRs and
-     the lead's word that they merged; site/README.md). -->
+<!-- What a software factory is, for a reader who hasn't met the term: the answer in two sentences, then one request from
+     the asking to the answer, in the app's own pieces and the showcase's sample data (site/README.md). -->
 <section class="w fac" aria-labelledby="fac">
   <h2 class="say" id="fac">What is a software factory?</h2>
   <p>You tell a lead agent what you want, and it hands the work to agents that write the code in parallel. After review and tests, you merge the changes yourself or turn on “Let fleetd merge” to have it merge for you.</p>
-  <figure class="loop" id="loop" role="img" aria-label="In the fleetd app: you ask, “Let shoppers save their cart and pick it up on the web or the iPhone app.” Three agents start at once: Save carts per shopper, Bring the saved cart back on the web, and Bring the saved cart back in the iPhone app. Each opens a pull request and is done, its pull request in review with its checks running, then approved by three models with all 6 checks passed: Carts are saved per shopper at 8:48 AM, The web cart comes back at sign-in at 8:56 AM, and The iPhone app picks up the saved cart at 9:02 AM. Then the lead says: “#231, #232 and #233 merged as one batch. Saved carts now follow shoppers between the web and the iPhone app.”">
-    <script>if(!matchMedia("(prefers-reduced-motion: reduce)").matches){var l=document.getElementById("loop");l.dataset.at="wait";l.dataset.lazy=""}</script>
-    <picture class="pc ask"><source data-light srcset="/factory/ask-light.webp" media="not all"><img src="/factory/ask-dark.webp" width="236" height="84" alt="" decoding="async" loading="lazy"></picture>
-    <span class="lab a pc">Three agents, in parallel</span>
-    <span class="lab p pc">Their pull requests, tested and reviewed by three models</span>
-    <div class="rows agents"><div class="card pc"><picture class="rv"><source data-light srcset="/factory/agent-1-light.webp" media="not all"><img src="/factory/agent-1-dark.webp" width="396" height="45" alt="" decoding="async" loading="lazy"></picture><picture class="ok"><source data-light srcset="/factory/agent-1-done-light.webp" media="not all"><img src="/factory/agent-1-done-dark.webp" width="396" height="26" alt="" decoding="async" loading="lazy"></picture></div><div class="card pc"><picture class="rv"><source data-light srcset="/factory/agent-2-light.webp" media="not all"><img src="/factory/agent-2-dark.webp" width="396" height="45" alt="" decoding="async" loading="lazy"></picture><picture class="ok"><source data-light srcset="/factory/agent-2-done-light.webp" media="not all"><img src="/factory/agent-2-done-dark.webp" width="396" height="26" alt="" decoding="async" loading="lazy"></picture></div><div class="card pc"><picture class="rv"><source data-light srcset="/factory/agent-3-light.webp" media="not all"><img src="/factory/agent-3-dark.webp" width="396" height="45" alt="" decoding="async" loading="lazy"></picture><picture class="ok"><source data-light srcset="/factory/agent-3-done-light.webp" media="not all"><img src="/factory/agent-3-done-dark.webp" width="396" height="26" alt="" decoding="async" loading="lazy"></picture></div></div>
-    <div class="rows prs"><div class="card pc"><picture class="rv"><source data-light srcset="/factory/pr-1-review-light.webp" media="not all"><img src="/factory/pr-1-review-dark.webp" width="404" height="55" alt="" decoding="async" loading="lazy"></picture><picture class="ok"><source data-light srcset="/factory/pr-1-ready-light.webp" media="not all"><img src="/factory/pr-1-ready-dark.webp" width="404" height="55" alt="" decoding="async" loading="lazy"></picture></div><div class="card pc"><picture class="rv"><source data-light srcset="/factory/pr-2-review-light.webp" media="not all"><img src="/factory/pr-2-review-dark.webp" width="404" height="55" alt="" decoding="async" loading="lazy"></picture><picture class="ok"><source data-light srcset="/factory/pr-2-ready-light.webp" media="not all"><img src="/factory/pr-2-ready-dark.webp" width="404" height="55" alt="" decoding="async" loading="lazy"></picture></div><div class="card pc"><picture class="rv"><source data-light srcset="/factory/pr-3-review-light.webp" media="not all"><img src="/factory/pr-3-review-dark.webp" width="404" height="55" alt="" decoding="async" loading="lazy"></picture><picture class="ok"><source data-light srcset="/factory/pr-3-ready-light.webp" media="not all"><img src="/factory/pr-3-ready-dark.webp" width="404" height="55" alt="" decoding="async" loading="lazy"></picture></div></div>
-    <picture class="pc done wide"><source data-light srcset="/factory/done-wide-light.webp" media="not all"><img src="/factory/done-wide-dark.webp" width="494" height="62" alt="" decoding="async" loading="lazy"></picture>
-    <picture class="pc done tall"><source data-light srcset="/factory/done-light.webp" media="not all"><img src="/factory/done-dark.webp" width="404" height="84" alt="" decoding="async" loading="lazy"></picture>
+  <figure class="loop" id="loop" role="img" aria-label="In the fleetd app. You ask: “Let shoppers save their cart and pick it up on the web or the iPhone app.” The lead answers: “On it, in three parts, each with its own writer: carts saved per shopper, the web cart, and the iPhone app’s cart.” Three agents work at the same time. One changes src/cart/api.ts, where the review finds that a stale sign-in showed another shopper’s cart, and it is fixed. One brings the saved cart back on the web and checks it in a browser. One brings it back in the iPhone app and checks it on an iPhone. Each change passes its 6 checks, is approved by 3 reviewers and merges as #231, #232 and #233. Then the lead says: “Saved carts are live. They now follow shoppers between the web and the iPhone app.”">
+    <div class="ask msg">Let shoppers save their cart and pick it up on the web or the iPhone app.</div>
+    <div class="lead reply"><svg class="kit" viewBox="10 9 80 80"><path fill="#d8622a" d="M50 26C56 26 60 25.5 63.5 24.5C66.5 20 69 13.5 73 13C76.5 12.5 77.5 16 77.8 20C78.2 25 78.3 28 79.5 33C84 45 85.5 64 80 74C75 83 63 85 50 85C37 85 25 83 20 74C14.5 64 16 45 20.5 33C21.7 28 21.8 25 22.2 20C22.5 16 23.5 12.5 27 13C31 13.5 33.5 20 36.5 24.5C40 25.5 44 26 50 26Z"/><g class="eyes" fill="#fffaf6"><ellipse cx="37.2" cy="58.5" rx="5" ry="7.6" transform="rotate(6 37.2 58.5)"/><ellipse cx="62.8" cy="58.5" rx="5" ry="7.6" transform="rotate(-6 62.8 58.5)"/></g></svg><div class="msg">On it, in three parts, each with its own writer: carts saved per shopper, the web cart, and the iPhone app’s cart.</div></div>
+    <div class="ag a1">
+      <div class="t"><span class="gl"><s></s><s></s><s></s><s></s><s></s><s></s><s></s><s></s><s></s></span>Save carts per shopper</div>
+      <div class="open"><div class="code">
+        <div class="file">src/cart/api.ts<span>+388</span><em>−46</em></div>
+        <div class="src">
+          <p><span class="no">62</span><span class="in"><span class="tx"><span class="k">async</span> <span class="k">function</span> <span class="f">loadCart</span><span class="p">(</span>req<span class="p">)</span> <span class="p">{</span></span></span></p>
+          <p class="del"><i></i><span class="no">63</span><span class="in"><span class="tx">  <span class="k">const</span> id = req.cookies.cart<span class="p">;</span></span></span></p>
+          <p class="del"><i></i><span class="no">64</span><span class="in"><span class="tx">  <span class="k">return</span> carts.<span class="f">byId</span><span class="p">(</span>id<span class="p">);</span></span></span></p>
+          <p class="add l1"><span class="no">63</span><span class="in"><span class="tx">  <span class="k">const</span> who = <span class="k">await</span> <span class="f">signedIn</span><span class="p">(</span>req<span class="p">);</span></span></span></p>
+          <p class="add l3"><span class="no">64</span><span class="in"><span class="tx">  <span class="k">if</span> <span class="p">(</span>who.expired<span class="p">)</span> <span class="k">return</span> <span class="f">signIn</span><span class="p">();</span></span></span></p>
+          <p class="add l2"><span class="no"><u class="b4">64</u><u>65</u></span><span class="in"><span class="tx">  <span class="k">return</span> carts.<span class="f">of</span><span class="p">(</span>who.shopper<span class="p">);</span></span></span></p>
+          <p><span class="no"><u class="b4">65</u><u>66</u></span><span class="in"><span class="tx"><span class="p">}</span></span></span></p>
+          <p></p>
+          <p><span class="no"><u class="b4">67</u><u>68</u></span><span class="in"><span class="tx"><span class="k">async</span> <span class="k">function</span> <span class="f">saveCart</span><span class="p">(</span>req<span class="p">,</span> cart<span class="p">)</span> <span class="p">{</span></span></span></p>
+          <p><span class="no"><u class="b4">68</u><u>69</u></span><span class="in"><span class="tx">  <span class="k">const</span> who = <span class="k">await</span> <span class="f">signedIn</span><span class="p">(</span>req<span class="p">);</span></span></span></p>
+          <p><span class="no"><u class="b4">69</u><u>70</u></span><span class="in"><span class="tx">  <span class="k">await</span> carts.<span class="f">put</span><span class="p">(</span>who.shopper<span class="p">,</span> cart<span class="p">);</span></span></span></p>
+          <p><span class="no"><u class="b4">70</u><u>71</u></span><span class="in"><span class="tx"><span class="p">}</span></span></span></p>
+          <p></p>
+          <p><span class="no"><u class="b4">72</u><u>73</u></span><span class="in"><span class="tx"><span class="k">async</span> <span class="k">function</span> <span class="f">clearCart</span><span class="p">(</span>req<span class="p">)</span> <span class="p">{</span></span></span></p>
+          <p><span class="no"><u class="b4">73</u><u>74</u></span><span class="in"><span class="tx">  <span class="k">const</span> who = <span class="k">await</span> <span class="f">signedIn</span><span class="p">(</span>req<span class="p">);</span></span></span></p>
+        </div>
+        <div class="find"><span class="mk"><span class="dot"></span><svg class="ic" viewBox="0 0 16 16"><path d="m3 8.6 3.2 3.2L13 4.8"/></svg></span><div>A stale sign-in showed another shopper’s cart.<small><code>api.ts:64</code><span><span class="must">Must fix</span><span class="fixed">Fixed after review</span></span></small></div></div>
+      </div></div>
+      <div class="st"><div class="w1"><span class="ln">editing <code>api.ts</code></span></div><div class="w2"><span>running the tests</span></div><div class="rv"><span><a>#231</a> in review</span><span class="n stack"><b>1 of 6 checks</b><b>3 of 6 checks</b><b>5 of 6 checks</b></span></div><div class="end"><span><a>#231</a><span class="stack"><b class="ready">ready to merge</b><b class="merged">merged</b></span></span><span><svg class="ic" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2"/><path d="m5.6 8.2 1.7 1.7 3.2-3.5"/></svg>6 checks passed<i>Approved by 3</i></span></div></div>
+    </div>
+    <div class="ag a2">
+      <div class="t"><span class="gl"><s></s><s></s><s></s><s></s><s></s><s></s><s></s><s></s><s></s></span>Bring the saved cart back on the web</div>
+      <div class="open"><div class="browser">
+        <div class="url">localhost:3000/cart</div>
+        <div class="page">
+          <div class="shop"><div class="hd"><span>Linen &amp; Co.</span><span>Shop</span><b>Cart (1)</b></div><div class="bd"><h3>Your cart</h3><div class="note">Saved to your account, so it follows you to any device.</div><div class="item"><img src="/factory/linen.webp" width="84" height="84" alt=""><div><b>Linen shirt</b><small>Size M, Qty 1</small></div><span>$68.00</span></div><div class="btn">Check out</div></div></div>
+          <div class="shop was"><div class="hd"><span>Linen &amp; Co.</span><span>Shop</span><b>Cart</b></div><div class="bd"><div class="sign"><h3>Sign in</h3><label>Email</label><div class="fld">qa-shopper@example.com</div><label>Password</label><div class="fld"><span class="pw">••••••••••••</span></div><div class="btn go">Sign in</div></div></div></div>
+          <svg class="cur" viewBox="0 0 20 20"><path d="M3 2.2v14l3.7-3.4 2.4 5.3 2.6-1.2-2.4-5.2h5z" fill="#111" stroke="#fff" stroke-width="1.3" stroke-linejoin="round"/></svg>
+        </div>
+      </div></div>
+      <div class="st"><div class="w1"><span class="ln">editing <code>page.tsx</code></span></div><div class="w2"><span>checking the cart in a browser</span></div><div class="rv"><span><a>#232</a> in review</span><span class="n stack"><b>1 of 6 checks</b><b>3 of 6 checks</b><b>5 of 6 checks</b></span></div><div class="end"><span><a>#232</a><span class="stack"><b class="ready">ready to merge</b><b class="merged">merged</b></span></span><span><svg class="ic" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2"/><path d="m5.6 8.2 1.7 1.7 3.2-3.5"/></svg>6 checks passed<i>Approved by 3</i></span></div></div>
+    </div>
+    <div class="ag a3">
+      <div class="t"><span class="gl"><s></s><s></s><s></s><s></s><s></s><s></s><s></s><s></s><s></s></span>Bring it back in the iPhone app</div>
+      <div class="open"><div class="phone"><div class="glass">
+        <div class="shop s3"><div class="hd"><h3>Cart</h3></div><div class="bd"><div class="note">Saved from your visit on the web</div><div class="item"><img src="/factory/linen.webp" width="72" height="72" alt=""><div><b>Linen shirt</b><small>Size M, Qty 1</small>$68.00</div></div><div class="sum"><span>Subtotal</span><span>$68.00</span></div><div class="btn">Check out</div></div></div>
+        <div class="shop was s1"><div class="hd"><h3>Cart</h3></div><div class="bd"><div class="empty"><b>Your cart is empty here</b>Sign in to pick up the cart you saved on the web.</div><div class="btn go">Sign in</div></div></div>
+        <div class="shop was s2"><div class="hd"><h3>Check your phone</h3></div><div class="bd">Enter the 6-digit code we texted to sign in.<div class="pin"><span class="fld"><b>4</b></span><span class="fld"><b>1</b></span><span class="fld"><b>8</b></span><span class="fld"><b>0</b></span><span class="fld"><b>9</b></span><span class="fld"><b>3</b></span></div><div class="btn go">Verify</div></div></div>
+        <div class="tabs"><span>Shop</span><span>Search</span><b>Cart</b><span>Account</span></div>
+        <div class="top"><span>9:41</span></div>
+        <span class="tap"></span>
+      </div></div></div>
+      <div class="st"><div class="w1"><span class="ln">editing <code>CartStore.swift</code></span></div><div class="w2"><span>checking the cart on an iPhone</span></div><div class="rv"><span><a>#233</a> in review</span><span class="n stack"><b>1 of 6 checks</b><b>3 of 6 checks</b><b>5 of 6 checks</b></span></div><div class="end"><span><a>#233</a><span class="stack"><b class="ready">ready to merge</b><b class="merged">merged</b></span></span><span><svg class="ic" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2"/><path d="m5.6 8.2 1.7 1.7 3.2-3.5"/></svg>6 checks passed<i>Approved by 3</i></span></div></div>
+    </div>
+    <div class="lead answer"><svg class="kit" viewBox="10 9 80 80"><path fill="#d8622a" d="M50 26C56 26 60 25.5 63.5 24.5C66.5 20 69 13.5 73 13C76.5 12.5 77.5 16 77.8 20C78.2 25 78.3 28 79.5 33C84 45 85.5 64 80 74C75 83 63 85 50 85C37 85 25 83 20 74C14.5 64 16 45 20.5 33C21.7 28 21.8 25 22.2 20C22.5 16 23.5 12.5 27 13C31 13.5 33.5 20 36.5 24.5C40 25.5 44 26 50 26Z"/><g class="eyes" fill="#fffaf6"><ellipse cx="37.2" cy="58.5" rx="5" ry="7.6" transform="rotate(6 37.2 58.5)"/><ellipse cx="62.8" cy="58.5" rx="5" ry="7.6" transform="rotate(-6 62.8 58.5)"/></g></svg><div class="slot"><div class="left"><span class="gl"><s></s><s></s><s></s><s></s><s></s><s></s><s></s><s></s><s></s></span><span class="count"><b>3 working</b><b>2 working</b><b>1 working</b></span></div><div class="msg">Saved carts are live. They now follow shoppers between the web and the iPhone app.</div></div></div>
   </figure>
 </section>
 
@@ -979,129 +1156,224 @@ var fleetdMedia={};
     check();
   }
 
-  // ---- What is a software factory: the wires between the loop's pieces, drawn from where the pieces are (again on a
-  // resize), and the loop shown once, 500 ms after the whole of it is in view. Each wire is drawn at one speed, so the
-  // three that share the left trunk run down it together; each piece shows as its wire reaches it.
+  // ---- What is a software factory: the still picture is the end of the story, and this plays how it got there, over and
+  // over: the three agents write and try their parts at the same time, a review finds something and it is fixed, each
+  // change passes, and the lead's one answer comes. Every move is a keyframe on one 15 s clock, so the parts can't drift,
+  // and the last 600 ms fade the start back in over the end, so the loop has no cut. It plays from the moment the
+  // agents' work is in view and stops while the picture is out of it; with reduced motion, or no script, nothing moves.
   {
     const loop = document.getElementById("loop");
-    const SPEED = 0.4; // px per ms
-    const R = 10; // a wire's turn
-    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    svg.setAttribute("aria-hidden", "true");
-    loop.append(svg);
-    const pcs = (sel) => [...loop.querySelectorAll(sel)];
-    const draw = () => {
-      svg.replaceChildren();
-      // A new wire takes its length once it is in the page: without a transition, so it starts where it is to be.
-      svg.style.setProperty("--now", "none");
-      if (getComputedStyle(svg).display === "none") return;
-      const o = loop.getBoundingClientRect();
-      // Where a piece rests: before it rises (and while it does) it sits a few px lower, so its translate is taken out.
-      const shift = (el) => {
-        let x = 0, y = 0;
-        for (let e = el; e && e !== loop; e = e.parentElement) {
-          const t = getComputedStyle(e).transform;
-          if (t !== "none") { const m = new DOMMatrixReadOnly(t); x += m.m41; y += m.m42; }
-        }
-        return { x, y };
-      };
-      const box = (el) => { const r = el.getBoundingClientRect(), s = shift(el); return { l: r.left - s.x - o.left, r: r.right - s.x - o.left, y: (r.top + r.bottom) / 2 - s.y - o.top }; };
-      const ask = box(loop.querySelector(".ask img")), done = box(loop.querySelector(".done.wide img"));
-      const agentEls = pcs(".agents .card"), prEls = pcs(".prs .card");
-      const agents = agentEls.map(box), prs = prEls.map(box);
-      // Whole pixels and a half, so a 1 px wire lands on one row of device pixels at 1x and two at 2x.
-      const h = (v) => Math.round(v) + 0.5;
-      // A wire's ends on whole pixels, square, so it stops at the edge of what it joins.
-      const e = (v) => Math.round(v);
-      // The trunks halfway across the gaps they cross; the right one as far out from the PRs.
-      const xl = h((ask.r + agents[0].l) / 2), xr = h(prs[0].r + 16);
-      const y0 = h(ask.y);
-      const wire = (d, delay) => {
-        const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
-        p.setAttribute("d", d);
-        svg.append(p);
-        const len = Math.ceil(p.getTotalLength()) + 1;
-        p.style.setProperty("--len", String(len));
-        p.style.setProperty("--t", `${Math.round(len / SPEED)}ms`);
-        p.style.setProperty("--d", `${Math.round(delay)}ms`);
-        return len / SPEED;
-      };
-      const at = (el, ms) => el.style.setProperty("--d", `${Math.round(ms)}ms`);
-      // A turn from going along x to going along y and on: R, or less where the two are closer than that.
-      const turn = (x, y, toY) => { const r = Math.min(R, Math.abs(toY - y)); const s = Math.sign(toY - y); return r === 0 ? "" : `Q${x} ${y} ${x} ${y + s * r}`; };
-      at(loop.querySelector(".ask"), 0);
-      // Out of the message, down (and up) the trunk, and into each agent's card.
-      const fan = 420;
-      at(loop.querySelector(".lab.a"), fan);
-      let last = 0;
-      agents.forEach((a, i) => {
-        const y = h(a.y), s = Math.sign(y - y0), r = Math.min(R, Math.abs(y - y0) / 2);
-        const d = s === 0 ? `M${e(ask.r)} ${y0}H${e(a.l)}` : `M${e(ask.r)} ${y0}H${xl - r}Q${xl} ${y0} ${xl} ${y0 + s * r}V${y - s * r}Q${xl} ${y} ${xl + r} ${y}H${e(a.l)}`;
-        const took = wire(d, fan);
-        at(agentEls[i], fan + took - 140);
-        last = Math.max(last, fan + took);
-      });
-      // Across from each agent to its PR, one after another; each PR in review, then approved.
-      const across = last + 240;
-      at(loop.querySelector(".lab.p"), across - 100);
-      let approved = 0;
-      agents.forEach((a, i) => {
-        const y = h(a.y), start = across + i * 420;
-        const took = wire(`M${e(a.r)} ${y}H${e(prs[i].l)}`, start);
-        const shown = start + took - 140;
-        at(prEls[i], shown);
-        // Its agent done as its PR opens, as a writer is.
-        for (const pic of agentEls[i].querySelectorAll(".rv,.ok")) pic.style.setProperty("--f", `${Math.round(shown + 200)}ms`);
-        approved = Math.max(approved + 520, shown + 900);
-        for (const pic of prEls[i].querySelectorAll(".rv,.ok")) pic.style.setProperty("--f", `${Math.round(approved)}ms`);
-      });
-      // Out of each PR and down the right into the lead's answer, together, once all three are approved.
-      const join = approved + 420;
-      let end = 0;
-      const yd = h(done.y);
-      prs.forEach((p) => {
-        const y = h(p.y), r = Math.min(R, (yd - y) / 2);
-        end = Math.max(end, join + wire(`M${e(p.r)} ${y}H${xr - r}Q${xr} ${y} ${xr} ${y + r}V${yd - r}Q${xr} ${yd} ${xr - r} ${yd}H${e(done.r)}`, join));
-      });
-      at(loop.querySelector(".done.wide"), end - 140);
-      getComputedStyle(svg.lastChild).strokeDashoffset;
-      svg.style.removeProperty("--now");
+    const LOOP = 15000;
+    const BACK = 14300; // the start fades back in
+    const SAID = 7950; // the lead's answer
+    const OUT = "cubic-bezier(.2,0,0,1)";
+    const $ = (sel, from = loop) => from.querySelector(sel);
+    const $$ = (sel, from = loop) => [...from.querySelectorAll(sel)];
+    let playing = false;
+    let all = [];
+    let made = [];
+
+    // el holds `from`, then moves to each step's look at its time: [ms, how long, look, easing].
+    const go = (el, from, steps) => {
+      const frames = [{ offset: 0, ...from }];
+      let now = from;
+      for (const [at, ms, look, easing = OUT] of steps) {
+        frames.push({ offset: at / LOOP, ...now, easing });
+        now = { ...now, ...look };
+        frames.push({ offset: (at + ms) / LOOP, ...now });
+      }
+      frames.push({ offset: 1, ...now });
+      all.push(el.animate(frames, { duration: LOOP, iterations: Infinity, fill: "both" }));
     };
-    let loopReady = !("lazy" in loop.dataset);
-    const drawIfReady = () => { if (loopReady) draw(); };
-    if (loopReady) draw();
-    else {
-      const wakeLoop = () => {
-        if (loopReady) return;
-        loopReady = true;
-        delete loop.dataset.lazy;
-        draw();
+    // el is there for each [from, to] and not between: a short fade each way, or a plain cut.
+    const show = (el, ...spans) => fade(el, false, spans);
+    const swap = (el, ...spans) => fade(el, true, spans);
+    const fade = (el, cut, spans) => {
+      const steps = [];
+      for (const [a, b] of spans) {
+        if (a > 0) steps.push([a, cut ? 1 : 120, { opacity: 1 }, "linear"]);
+        if (b < LOOP) steps.push(cut ? [b, 1, { opacity: 0 }] : [b - 80, 80, { opacity: 0 }, "linear"]);
+      }
+      go(el, { opacity: spans[0][0] > 0 ? 0 : 1 }, steps);
+    };
+    // The start over the end: its ground first, then what's on it, so two texts never show through each other.
+    const again = (el, parts, till = 0) => {
+      go(el, { opacity: till ? 1 : 0 }, [...(till ? [[till, 1, { opacity: 0 }]] : []), [BACK, 140, { opacity: 1 }, "linear"]]);
+      for (const part of parts) go(part, { opacity: 1 }, [[12000, 1, { opacity: 0 }], [BACK + 140, 180, { opacity: 1 }, "linear"]]);
+    };
+    const add = (el, to, before = null) => {
+      to.insertBefore(el, before);
+      made.push(el);
+      return el;
+    };
+
+    // The app's state glyph at work: its first pattern (app/desktop's shared/glyph.ts), 24 beats of 120 ms.
+    const GRAIN = [".##....####..##......##.", "....####..########....##", "...##...................", "..##............##......", ".##......##..####....##.", "..##..........##..##....", "#..........######......#", "......##............##..", ".....########....####..."];
+    const working = (glyph, turn) => {
+      const live = add(glyph.cloneNode(true), glyph.parentNode, glyph);
+      live.classList.add("live");
+      GRAIN.forEach((beats, i) => {
+        const frames = [...beats].map((b, n) => ({ offset: n / 24, opacity: b === "#" ? 1 : 0.3, easing: "steps(1,end)" }));
+        all.push(live.children[i].animate([...frames, { offset: 1, opacity: beats[0] === "#" ? 1 : 0.3 }], { duration: 2880, delay: -turn * 720, iterations: Infinity }));
+      });
+      return live;
+    };
+    // A line typed: it opens, then its letters come one at a time behind the caret.
+    const typed = (line, at, each) => {
+      const n = $(".in", line).textContent.length;
+      const letters = $(".tx", line);
+      const caret = add(document.createElement("i"), $(".in", line));
+      caret.className = "car";
+      go(line, { height: "0px" }, [[at, 140, { height: "22px" }]]);
+      go(letters, { clipPath: "inset(0 100% 0 0)" }, [[at + 140, n * each, { clipPath: "inset(0 0% 0 0)" }, `steps(${n})`]]);
+      go(caret, { left: "0ch", opacity: 0 }, [[at + 100, 1, { opacity: 1 }], [at + 140, n * each, { left: `${n}ch` }, `steps(${n})`], [at + 420 + n * each, 1, { opacity: 0 }]]);
+      return at + 140 + n * each;
+    };
+    const press = (el, at) => go(el, { transform: "none", filter: "none" }, [[at, 90, { transform: "scale(.975)", filter: "brightness(.85)" }], [at + 110, 200, { transform: "none", filter: "none" }]]);
+    // Where the middle of `el` is in `box`.
+    const mid = (el, box, x = 0.5, y = 0.5) => {
+      const a = el.getBoundingClientRect();
+      const b = box.getBoundingClientRect();
+      return `translate(${Math.round(a.left - b.left + a.width * x)}px,${Math.round(a.top - b.top + a.height * y)}px)`;
+    };
+    const states = (ag, trying, review, ready) => {
+      show($(".w1", ag), [0, trying], [BACK + 200, LOOP]);
+      show($(".w2", ag), [trying, review]);
+      show($(".rv", ag), [review, ready]);
+      const third = (ready - review) / 3;
+      $$(".n b", ag).forEach((el, i) => show(el, [i ? review + i * third : 0, i < 2 ? review + (i + 1) * third : LOOP]));
+      show($(".end", ag), [ready, BACK + 200]);
+      show($(".ready", ag), [0, SAID]);
+      show($(".merged", ag), [SAID, LOOP]);
+      swap($(".gl:not(.live)", ag), [ready, BACK + 200]);
+      swap($(".gl.live", ag), [0, ready], [BACK + 200, LOOP]);
+    };
+
+    const build = () => {
+      const [a1, a2, a3] = $$(".ag");
+      const answer = $(".answer");
+      [a1, a2, a3].forEach((ag, i) => working($(".gl", ag), i));
+      working($(".left .gl"), 3);
+
+      // The code: two lines go, two come, the review finds what they missed, and a third line settles it.
+      const src = $(".src", a1);
+      const start = add(src.cloneNode(true), src.parentNode, $(".find", a1));
+      start.classList.add("start");
+      again(start, start.children);
+      $$(".del i", src).forEach((el, i) => go(el, { transform: "scaleX(0)" }, [[250 + i * 110, 260, { transform: "none" }]]));
+      const wrote = typed($(".l2", src), typed($(".l1", src), 700, 26) + 80, 26);
+      $$(".b4", src).forEach((el) => swap(el, [0, 4900]));
+      $$(".b4+u", src).forEach((el) => swap(el, [4900, LOOP]));
+      const fixed = typed($(".l3", src), 4800, 26);
+      const find = $(".find", a1);
+      go(find, { transform: "translateY(100%)" }, [[3500, 420, { transform: "none" }], [BACK, 420, { transform: "translateY(100%)" }]]);
+      show($(".dot", find), [0, fixed + 300]);
+      show($(".must", find), [0, fixed + 300]);
+      show($(".ic", find), [fixed + 300, LOOP]);
+      show($(".fixed", find), [fixed + 300, LOOP]);
+      states(a1, wrote + 200, 3300, 6350);
+
+      // The browser: it signs in as a shopper, and the cart is there.
+      const page = $(".page", a2);
+      const sign = $(".was", page);
+      const cur = $(".cur", page);
+      const pw = $(".pw", page);
+      const PRESS = 3050;
+      again(sign, [$(".bd", sign)], PRESS + 320);
+      go(pw, { clipPath: "inset(0 100% 0 0)" }, [[1150, 12 * 80, { clipPath: "inset(0 0% 0 0)" }, "steps(12)"], [12000, 1, { clipPath: "inset(0 100% 0 0)" }]]);
+      press($(".go", page), PRESS);
+      const rest = mid($(".go", page), page, 1.1, 0.2);
+      go(cur, { transform: rest, opacity: 1 }, [
+        [350, 620, { transform: mid(pw.parentNode, page, 0.62, 0.5) }, "cubic-bezier(.4,0,.1,1)"],
+        [2250, 700, { transform: mid($(".go", page), page, 0.56, 0.45) }, "cubic-bezier(.4,0,.1,1)"],
+        [3900, 800, { transform: mid($(".note", page), page, 0.86, 0.62) }, "cubic-bezier(.4,0,.1,1)"],
+        [SAID - 200, 200, { opacity: 0 }],
+        [12000, 1, { transform: rest }],
+        [BACK, 500, { opacity: 1 }],
+      ]);
+      go($(".note", page), { opacity: 0, transform: "translateY(-4px)" }, [[PRESS + 420, 380, { opacity: 1, transform: "none" }]]);
+      states(a2, 900, 4700, 6850);
+
+      // The iPhone: signed out it has no cart; a code later it has the one from the web.
+      const glass = $(".glass", a3);
+      const [s1, s2, s3] = [".s1", ".s2", ".s3"].map((sel) => $(sel, glass));
+      const empty = add(s1.cloneNode(true), glass, $(".tabs", glass));
+      empty.classList.add("again");
+      const tap = $(".tap", glass);
+      const PUSH = "cubic-bezier(.32,.72,0,1)";
+      again(empty, [$(".bd", empty)]);
+      // Where the taps land, measured before s2 starts its slide: a running animation wins over the inline transform.
+      const taps = [[$(".go", s1), 1520], [$(".go", s2), 3780]];
+      s2.style.transform = "none";
+      const spots = taps.map(([el]) => mid(el, glass));
+      s2.style.transform = "";
+      go(s1, { opacity: 1, transform: "none" }, [[1750, 460, { transform: "translateX(-28%)" }, PUSH], [5000, 1, { opacity: 0 }]]);
+      go(s2, { opacity: 1, transform: "translateX(100%)" }, [[1750, 460, { transform: "none" }, PUSH], [4000, 460, { transform: "translateX(-28%)" }, PUSH], [5000, 1, { opacity: 0 }]]);
+      go(s3, { zIndex: 1, transform: "translateX(100%)" }, [[4000, 460, { transform: "none" }, PUSH]]);
+      $$(".pin b", s2).forEach((el, i) => go(el, { opacity: 0, transform: "scale(.7)" }, [[2450 + i * 170, 140, { opacity: 1, transform: "none" }]]));
+      taps.forEach(([el, at]) => press(el, at));
+      go(tap, { transform: `${spots[0]} scale(1.5)`, opacity: 0 }, [
+        [1380, 160, { transform: `${spots[0]} scale(1)`, opacity: 1 }], [1640, 200, { opacity: 0 }],
+        [2400, 1, { transform: `${spots[1]} scale(1.5)` }],
+        [3640, 160, { transform: `${spots[1]} scale(1)`, opacity: 1 }], [3900, 200, { opacity: 0 }],
+      ]);
+      states(a3, 1300, 5200, 7350);
+
+      // The lead: it counts them down, then says so once.
+      const left = $(".left", answer);
+      const said = $(".msg", answer);
+      go(left, { opacity: 1 }, [[SAID - 300, 140, { opacity: 0 }, "linear"], [BACK + 250, 350, { opacity: 1 }, "linear"]]);
+      const counts = $$(".count b", left);
+      swap(counts[0], [0, 6350], [12000, LOOP]);
+      swap(counts[1], [6350, 6850]);
+      swap(counts[2], [6850, 12000]);
+      go(said, { opacity: 0, transform: "translateY(10px) scale(.97)" }, [[SAID - 120, 480, { opacity: 1, transform: "none" }], [BACK, 300, { opacity: 0 }, "linear"]]);
+      const blink = (at) => [[at, 70, { scale: "1 .1" }, "linear"], [at + 90, 90, { scale: "1 1" }, "linear"]];
+      const look = (at, x, y) => [at, 260, { translate: `${x}px ${y}px` }];
+      go($(".reply .eyes"), { scale: "1 1", translate: "0 0" }, [...blink(1900), ...blink(6100), ...blink(11300)]);
+      go($(".eyes", answer), { scale: "1 1", translate: "2px -7px" }, [look(1300, 9, -7), ...blink(2600), look(3500, -1, -8), look(5200, 5, -7), ...blink(5800), look(6500, 10, -6), look(SAID - 300, 0, 0), ...blink(SAID + 500), ...blink(12600), look(BACK + 200, 2, -7)]);
+      go($(".kit", answer), { transform: "none" }, [
+        [SAID - 260, 130, { transform: "scale(1.06,.92)" }], [SAID - 130, 190, { transform: "translateY(-9px) scale(.97,1.04)" }, "cubic-bezier(.2,.6,.4,1)"],
+        [SAID + 60, 170, { transform: "scale(1.05,.94)" }, "cubic-bezier(.6,0,.8,.4)"], [SAID + 230, 240, { transform: "none" }],
+      ]);
+    };
+
+    const clear = () => {
+      for (const a of all) a.cancel();
+      for (const el of made) el.remove();
+      all = [];
+      made = [];
+      loop.classList.remove("on");
+    };
+    const make = (at = 0) => {
+      clear();
+      loop.classList.add("on");
+      build();
+      for (const a of all) {
+        a.currentTime = at;
+        if (!playing) a.pause();
+      }
+    };
+    const run = (on) => {
+      if (on === playing) return;
+      playing = on;
+      for (const a of all) on ? a.play() : a.pause();
+    };
+    if (loop.animate) {
+      let wide = 0;
+      const fit = () => {
+        const w = loop.offsetWidth;
+        if (calm.matches || w === wide) return;
+        wide = w;
+        make(all.length ? Number(all.at(-1).currentTime) || 0 : 0);
       };
-      const nearLoop = new IntersectionObserver((es) => {
-        if (!es[es.length - 1].isIntersecting) return;
-        nearLoop.disconnect();
-        wakeLoop();
-      }, { rootMargin: "300px 0px" });
-      nearLoop.observe(loop);
-      calm.addEventListener("change", () => { if (calm.matches) { nearLoop.disconnect(); wakeLoop(); } });
-    }
-    let w = innerWidth;
-    addEventListener("resize", () => { if (innerWidth !== w) { w = innerWidth; drawIfReady(); } });
-    addEventListener("load", drawIfReady, { once: true });
-    if (document.fonts) document.fonts.ready.then(drawIfReady);
-    if (loop.dataset.at === "wait") {
-      const show = () => { delete loop.dataset.lazy; delete loop.dataset.at; };
-      const watch = new IntersectionObserver((es) => {
-        // The whole of it, or as much as the window holds where it is taller (one column on a phone).
-        if (es[es.length - 1].intersectionRatio < Math.min(0.99, innerHeight / loop.offsetHeight - 0.02)) return;
-        watch.disconnect();
-        if (!loopReady) { loopReady = true; delete loop.dataset.lazy; draw(); }
-        const start = performance.now();
-        const ready = document.readyState === "complete" ? Promise.resolve() : new Promise((d) => addEventListener("load", d, { once: true }));
-        ready.then(() => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(show)), Math.max(0, 500 - (performance.now() - start))));
-      }, { threshold: Array.from({ length: 51 }, (_, i) => i / 50).concat(0.99) });
-      watch.observe(loop);
-      calm.addEventListener("change", () => { if (calm.matches) { watch.disconnect(); show(); } });
+      const whole = new IntersectionObserver((es) => { if (!es.at(-1).isIntersecting) run(false); });
+      const work = new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting)) run(true); }, { threshold: 0.2 });
+      new ResizeObserver(fit).observe(loop);
+      document.fonts?.ready.then(() => { wide = 0; fit(); });
+      whole.observe(loop);
+      $$(".open").forEach((el) => work.observe(el));
+      calm.addEventListener("change", () => { wide = 0; if (calm.matches) clear(); else fit(); });
     }
   }
 

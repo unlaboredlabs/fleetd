@@ -209,7 +209,7 @@ test("edge caching makes hashed assets immutable while HTML, search entry and up
   for (const p of ["/fonts/geist-sans.woff2", "/docs/fonts/Geist-Variable.woff2"]) {
     assert.equal((await get(p)).headers.get("cache-control"), "public, max-age=86400, stale-while-revalidate=604800", p);
   }
-  for (const p of ["/hero/fold-phone-dark.mp4", "/hero/back.webp", "/factory/agent-1-dark.webp", "/docs/img/chat.png", "/favicon.ico"]) {
+  for (const p of ["/hero/fold-phone-dark.mp4", "/hero/back.webp", "/factory/linen.webp", "/docs/img/chat.png", "/favicon.ico"]) {
     assert.equal((await get(p)).headers.get("cache-control"), "public, max-age=3600, stale-while-revalidate=86400", p);
   }
   for (const p of ["/pebble.js", "/legal.css", "/legal.js", "/docs/pagefind/pagefind.js", "/docs/pagefind/wasm.en.pagefind"]) {

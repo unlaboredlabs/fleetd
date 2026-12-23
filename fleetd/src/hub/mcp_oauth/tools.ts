@@ -158,9 +158,9 @@ async function finished(hub: Hub, caller: Caller, returned: string): Promise<{ o
   if (!googleSigningIn(hub, state)) {
     return { ok: false, title: "Sign-in failed", text: "This sign-in link was already used, or replaced by a newer one. Start the sign-in again from fleetd." };
   }
-  const google = await finishGoogle(hub, state, caller.keyId, query);
+  const google = await finishGoogle(hub, state, caller, query);
   if ("notYours" in google) throw NOT_YOURS;
-  if ("account" in google) return { ok: true, title: "Google is connected", text: "Go back to fleetd. You can close this tab." };
+  if ("account" in google) return { ok: true, title: `${google.account} is connected`, text: "Go back to fleetd. You can close this tab." };
   return { ok: false, title: "Google isn't connected", text: google.failed };
 }
 
