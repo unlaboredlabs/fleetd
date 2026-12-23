@@ -56,6 +56,7 @@ export type Label = { name: string };
 
 export type Pull = {
   number: number;
+  node_id?: string;
   title: string;
   state: string;
   /** Absent from a PR list, which has `merged_at` only. */
@@ -638,8 +639,41 @@ export class TrainGitHub {
     throw GhError.failed(`gh api graphql failed: ${v.errors[0]?.message ?? "an error"}`);
   }
 
-  pull(repo: string, n: number): Promise<Pull> {
+  // wait_ci and the train share this reader. Neither should see the temporary close between the two mutations.
+  private readonly reopening = new Map<string, Pull>();
+
+  async pull(repo: string, n: number): Promise<Pull> {
+    const key = `${repo.toLowerCase()}#${n}`;
+    const before = this.reopening.get(key);
+    if (before) return before;
+    const pull = await this.readPull(repo, n);
+    return this.reopening.get(key) ?? pull;
+  }
+
+  private readPull(repo: string, n: number): Promise<Pull> {
     return this.json("GET", `repos/${repo}/pulls/${n}`, [], readPull);
+  }
+
+  /** One request, in order, so a workspace restart between writes can't leave the PR closed. */
+  async restartChecks(repo: string, pull: Pull): Promise<void> {
+    if (!pull.node_id) throw GhError.failed("GitHub omitted the PR's node ID");
+    const key = `${repo.toLowerCase()}#${pull.number}`;
+    this.reopening.set(key, pull);
+    try {
+      const query = `mutation($id: ID!) {
+        closePullRequest(input: {pullRequestId: $id}) { clientMutationId }
+        reopenPullRequest(input: {pullRequestId: $id}) { pullRequest { state } }
+      }`;
+      const data = await this.graphql(query, [["id", pull.node_id]]) as { reopenPullRequest?: { pullRequest?: { state?: string } } } | null;
+      if (data?.reopenPullRequest?.pullRequest?.state !== "OPEN") throw GhError.failed("GitHub didn't confirm the PR reopened");
+    } catch (error) {
+      // The close may have succeeded. Retry only the reopen, never the pair.
+      const current = await this.readPull(repo, pull.number);
+      if (current.state !== "closed" || current.merged) throw error;
+      await this.editPull(repo, pull.number, [["state", "open"]]);
+    } finally {
+      this.reopening.delete(key);
+    }
   }
 
   /** The latest run of each check on `sha`. */

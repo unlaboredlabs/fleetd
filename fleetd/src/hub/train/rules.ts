@@ -167,8 +167,8 @@ export const allCancelled = (red: CheckRun[]) => red.every((r) => r.conclusion =
 
 /** How CI on a head ran out of time. */
 export type Stall =
-  /** No check reported within `ciTimeout`. */
-  | { kind: "no_checks" }
+  /** No check reported within `ciTimeout`, or the attempt to start them failed. */
+  | { kind: "no_checks"; reason?: string }
   /** Its checks, this many, all waited `ciQueueCeiling` for runners and none started. */
   | { kind: "queued"; count: number }
   /** It ran for `ciTimeout` from its first check's start without finishing. */
