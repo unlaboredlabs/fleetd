@@ -1283,6 +1283,11 @@ export class Session {
       for (const [key, rows] of Object.entries(this.#state.sends)) {
         for (const row of toResend(rows)) void this.#send(key, { ...row, state: { t: "sending" } });
       }
+      // Not before: which chats muted or marked unread on this phone are this hub's, its list says.
+      if (!this.#registered) {
+        this.#registered = true;
+        void this.#register();
+      }
     }
     // What a missed event changed, the snapshot before it already read again (requests, pins, sections, reads, screens, projects).
     if (frame.t === "event" && frame.replayed === true) for (const listener of this.#eventListeners) listener(frame.event);
@@ -1320,9 +1325,6 @@ export class Session {
   #onState(state: HubState, wasLive: boolean): void {
     if (state.phase === "live") void this.#readInfo();
     if (state.phase === "live" && !wasLive) for (const listener of this.#liveListeners) listener();
-    if (state.phase !== "live" || this.#registered) return;
-    this.#registered = true;
-    void this.#register();
   }
 
   /** Registers for notifications again, once they were allowed after the hub went live (NotifyAsk, Settings). */

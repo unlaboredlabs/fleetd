@@ -393,6 +393,29 @@ test("the oldest bot marked unread by hand on the phone counts there, after its 
   expect(await number({ muted: [], unread: [oldest] })).toBe(1);
 });
 
+test("past the list's limit a bot with an open card stays in it and counts, archived or not, until it is answered", async () => {
+  const { hub, phone, bots, card, call, number } = setup();
+  const [old, plain] = bots("old", "plain") as [ProjectRef, ProjectRef];
+  hub.db.conn.run("INSERT INTO project_settings (machine_id, project_id, archived_ms) VALUES ('devbox', 'old', 5)");
+  const newer = Array.from({ length: 1000 }, (_, i) => ({ ...ref(`new-${i}`), title: `new-${i}`, workspaceRoot: `/srv/new-${i}`, lastActivityAt: "2026-11-09T10:00:00.000Z" }));
+  store(hub).projectsUpsertMany("devbox", [...store(hub).projectsShown("devbox"), ...newer] as never);
+  const older = async () => {
+    const { projects, chats } = await call<{ projects: ProjectRef[]; chats: { projectRef: ProjectRef }[] }>(phone, "fleetd_status");
+    expect(chats.map((c) => c.projectRef.projectId)).toEqual(projects.map((p) => p.projectId));
+    return projects.slice(1000).map((p) => p.projectId);
+  };
+  expect(await older()).toEqual([]);
+  const [first, second] = [card(old), card(plain)];
+  expect((await older()).sort()).toEqual(["old", "plain"]);
+  expect(await number()).toBe(2);
+  second.answer();
+  expect(await older()).toEqual(["old"]);
+  expect(await number()).toBe(1);
+  first.answer();
+  expect(await older()).toEqual([]);
+  expect(await number()).toBe(0);
+});
+
 test("a notification carries each phone's own number: what it muted, and an older app's as before", async () => {
   const { hub, call, phone, bots, says, read, register, opened } = setup();
   await call(phone, "push_relay_set", { url: RELAY });

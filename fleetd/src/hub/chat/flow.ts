@@ -1421,7 +1421,7 @@ export async function landMissed(hub: Hub, machine: MachineId | undefined): Prom
 export function states(hub: Hub, caller: Caller): ProjectChatState[] {
   let projects;
   try {
-    projects = listedFor(caller, store(hub).projectsShown()).items;
+    projects = listedFor(hub, caller, store(hub).projectsShown()).items;
   } catch {
     return [];
   }

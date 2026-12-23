@@ -239,10 +239,14 @@ const refreshBadge = async (): Promise<void> => {
   const hub = await link();
   if (hub === null) return;
   const r = await withHub(hub, async (client) => {
-    if (open?.hub === hub.hub) await open.session.sendReads((tool, input) => client.call(tool, input));
+    if (open?.hub === hub.hub) {
+      await open.session.sendReads((tool, input) => client.call(tool, input));
+      // Left before its list came: which chats muted here are its own isn't known yet.
+      if (open?.session.state.projects === undefined) return undefined;
+    }
     return client.call("push_badge", { chats: chatsOf(hub.hub) });
   });
-  if (r.ok && r.value.ok) await Notifications.setBadgeCountAsync(r.value.output.badge);
+  if (r.ok && r.value?.ok === true) await Notifications.setBadgeCountAsync(r.value.output.badge);
 };
 
 // Android: every FCM data message, in the foreground, in the background or with the app closed. Its only data is

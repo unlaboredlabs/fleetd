@@ -86,7 +86,7 @@ async function fleetdStatus(hub: Hub, caller: Caller): Promise<Record<string, un
   const machines = store(hub)
     .machinesList()
     .filter((m) => readable(caller, m.machineId));
-  const shown = listedFor(caller, store(hub).projectsShown());
+  const shown = listedFor(hub, caller, store(hub).projectsShown());
   const out: Record<string, unknown> = {
     machines,
     projects: shown.items,

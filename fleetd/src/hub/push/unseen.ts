@@ -32,7 +32,7 @@ export function iconNumbers(hub: Hub, phones: readonly IconFor[]): number[] {
     const { seen, hidden } = people.get(person)!;
     const muted = new Set(chats.muted.map(id));
     const unread = new Set(chats.unread.map(id));
-    return listedFor(key, every).items.filter((bot) => {
+    return listedFor(hub, key, every).items.filter((bot) => {
       const k = id(bot);
       const quiet = bot.archivedAt !== undefined || hidden.has(k) || muted.has(k);
       return countsOnIcon(unseen.get(k), { me: person, seen: seen.get(k), quiet, markedUnread: unread.has(k) });

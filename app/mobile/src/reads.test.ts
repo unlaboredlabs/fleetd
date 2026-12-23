@@ -245,9 +245,9 @@ it("starts the count after anyone's own message only while it isn't known who th
   expect(unreadCount(read, key("ada"), 3, [bob, message("ada", 3)], ME)).toBe(2);
 });
 
-it("the phone registers with its muted and unread chats of that hub, and no other hub's", async () => {
+it("the phone registers once the hub's list came, with its muted and unread chats of that hub and no other hub's", async () => {
   const hub = fakeHub();
-  const chats = chatsFor({ ...noPrefs, muted: [key("ada"), "elsewhere/secret"], unread: ["elsewhere/plan", key("shop")] }, (k) => k.startsWith("devbox/"));
+  const prefs = { ...noPrefs, muted: [key("ada"), "elsewhere/secret"], unread: ["elsewhere/plan", key("shop")] };
   const push: PushDeps = {
     platform: "ios",
     deviceName: "Ada's iPhone",
@@ -256,14 +256,23 @@ it("the phone registers with its muted and unread chats of that hub, and no othe
     onToken: () => () => undefined,
     saveDevice: async () => undefined,
     loadDevice: async () => null,
-    chats: () => chats,
+    chats: () => chatsFor(prefs, (k) => session.state.projects?.[k] !== undefined),
   };
+  // As after a switch of workspace: nothing kept of this one's list.
   const session = new Session({ hub: "http://devbox:4790", key: "key_abc", transport: hub.transport, push });
+  const said = () => hub.link.sent.flatMap((m) => (m.t === "call" && m.tool === "push_device_register" ? [m.input] : []));
+  const bots = [{ id: "ada", lastSeq: 1 }, { id: "shop", lastSeq: 1 }];
+  const snapshot = () => hub.link.frame({ t: "snapshot", cursor: 1, projects: bots.map(project), tasks: [], chats: bots.map(chat) });
   session.start();
   hub.ready();
   await flush();
-  const said = hub.link.sent.filter((m) => m.t === "call" && m.tool === "push_device_register");
-  expect(said[0]).toMatchObject({ input: { chats: { muted: [ref("ada")], unread: [ref("shop")] } } });
+  expect(said()).toEqual([]);
+  snapshot();
+  await flush();
+  expect(said()).toMatchObject([{ chats: { muted: [ref("ada")], unread: [ref("shop")] } }]);
+  snapshot();
+  await flush();
+  expect(said()).toHaveLength(1);
   session.stop();
 });
 
