@@ -24,8 +24,9 @@ async function show(children: ReactNode) {
   const { hub } = fakeHub(() => Promise.resolve({ ok: false, error: { code: "not_found", message: "Missing" } }));
   const layer = createDataLayer(hub);
   const agent = { ...lane("T3", "working"), title: "Check trademarks" };
+  const reviewer = { ...lane("T4", "working"), title: "Review" };
   const audit = { ...lane("T480", "working"), title: "Audit" };
-  layer.store.setState({ orders: { W2: card("W2", { title: "Launch", lanes: [agent, audit] }) } });
+  layer.store.setState({ orders: { W2: card("W2", { title: "Launch", lanes: [agent, reviewer, audit] }) } });
   await root.render(
     <DataProvider layer={layer}>
       <RefsContext.Provider value={renderRef}>{children}</RefsContext.Provider>
@@ -82,10 +83,16 @@ it.each(["Show the agent T3 Code’s trademark policy.", "Show the agent T3 Code
   expect(root.host.querySelector("[data-ref]")).toBeNull();
 });
 
-it("links known references after acronyms", async () => {
+it("links known references after two-letter acronyms", async () => {
   await show(<MarkdownBody source="I asked T3 to QA W2. Please CC T480 on the update." />);
   expect(root.host.textContent).toBe("I asked Check trademarks to QA Launch. Please CC Audit on the update.");
   expect(root.host.querySelectorAll("a[data-ref]")).toHaveLength(3);
+});
+
+it.each(["Back up to the Samsung Portable SSD T3.", "Run inference on an NVIDIA T4."])("keeps the model number in %s", async (source) => {
+  await show(<MarkdownBody source={source} />);
+  expect(root.host.textContent).toBe(source);
+  expect(root.host.querySelector("[data-ref]")).toBeNull();
 });
 
 it("keeps a model number after its brand even with a matching agent", async () => {

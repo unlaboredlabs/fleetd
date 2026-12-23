@@ -44,7 +44,8 @@ const REF = /(?<![\w\p{L}#@/.\\-])([TWDQNMSXCF])([1-9]\d{0,7})(?![\w\p{L}-]|\.\w
 // Prefer leaving a real id visible to rewriting the name. A second id ("T3 W2") isn't a word here.
 // "agent T3 Monday" names the agent, but in "show the agent T3 Code's policy" the name owns the policy.
 const NAME_FOLLOWS = /^[^\S\r\n]+\p{Lu}\p{L}+(['’]s\b)?/u;
-// Look for a lowercase-to-uppercase transition ("ThinkPad T480") to exclude acronyms ("CC T480").
+// Mixed-case names and longer all-caps terms can introduce models ("ThinkPad T480", "SSD T3").
+// Two-letter abbreviations often act as verbs before a real reference ("CC T480", "QA W2").
 const PREVIOUS_WORD = /(?:^|[^\p{L}\p{N}_])(\p{L}+)[^\S\r\n]+$/u;
 
 /** Where a formatted run sits in the visible text, so emphasis doesn't split a name. */
@@ -128,7 +129,7 @@ export function splitRefs(text: string, context?: RefContext): Array<string | Re
     const start = (context?.offset ?? 0) + m.index;
     const before = PREVIOUS_WORD.exec(words.slice(Math.max(0, start - 64), start))?.[1] ?? "";
     const explicit = before.toLowerCase() === REF_NOUN[kind].toLowerCase();
-    if (!explicit && /\p{Ll}\p{Lu}/u.test(before)) continue;
+    if (!explicit && /\p{Ll}\p{Lu}|^\p{Lu}{3,}$/u.test(before)) continue;
     const name = digits.length <= 2 ? NAME_FOLLOWS.exec(words.slice(start + m[0].length)) : null;
     if (name !== null && (!explicit || name[1] !== undefined)) continue;
     wordsTo(m.index);
