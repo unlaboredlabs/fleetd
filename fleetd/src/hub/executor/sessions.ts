@@ -56,7 +56,7 @@ export const found: {
 } = {};
 
 /** Per thread (`machine/thread`): its project and a digest of what it last got, so a send carries only changes. */
-type Sent = { mcp: Map<string, [string, string]>; mcpFixed: Set<string>; skills: Map<string, [string, string]> };
+type Sent = { mcp: Map<string, [project: string, digest: string, bot?: ProjectRef]>; mcpFixed: Set<string>; skills: Map<string, [string, string]> };
 const SENT_MAX = 512;
 const sent = (hub: Hub): Sent => hub.area("executor_sent", () => ({ mcp: new Map(), mcpFixed: new Set(), skills: new Map() }));
 function setBounded<V>(map: Map<string, V>, key: string, value: V): void {
@@ -154,9 +154,11 @@ export function runnerRefusal(hub: Hub, m: MachineId, operation: "launch" | "sen
   return problem === undefined ? undefined : ExecutorError.failed(m, operation, problem, runnerFix(info, m));
 }
 
-function mcpConfig(hub: Hub, r: ProjectRef): McpSessionConfig | undefined {
+/** The servers of a session in project `r` (a bot's own folder, or a repo added to one), `bot` the bot it works for
+ * when that isn't `r`: its "Ask me before it acts" decides what its agents leave to its lead. */
+function mcpConfig(hub: Hub, r: ProjectRef, bot?: () => ProjectRef): McpSessionConfig | undefined {
   try {
-    return mcpServers(hub).sessionConfig(r) as McpSessionConfig;
+    return mcpServers(hub).sessionConfig(r, bot) as McpSessionConfig;
   } catch (error) {
     console.warn(`MCP servers of ${r.projectId} not read: ${(error as Error).message}`);
     return undefined;
@@ -248,7 +250,9 @@ export async function launch(hub: Hub, m: MachineId, input: LaunchInput, options
     else prompt = `${system}\n\n${input.prompt}`;
   }
   if (prompt === "") throw ExecutorError.failed(m, "launch", "the prompt is empty");
-  const mcp = options.mcp ?? (options.mcpRole !== undefined ? mcpConfig(hub, r) : undefined);
+  // An agent's bot is its task's (`usageProjectRef`), whichever of the bot's repos it works in.
+  const bot = options.usageProjectRef ?? r;
+  const mcp = options.mcp ?? (options.mcpRole !== undefined ? mcpConfig(hub, r, () => bot) : undefined);
   const call = launchCall(m, input, options, { title, runner, chosen, rules, skills, mcp, prompt, systemPrompt });
   const sessionId = call.sessionId;
   // Recorded before the session runs, so its first limit already counts against its account.
@@ -298,7 +302,7 @@ export async function launch(hub: Hub, m: MachineId, input: LaunchInput, options
   }
   const key = `${m}/${sessionId}`;
   const s = sent(hub);
-  if (mcp !== undefined) setBounded(s.mcp, key, [input.projectId, digest(mcp)]);
+  if (mcp !== undefined) setBounded(s.mcp, key, [input.projectId, digest(mcp), bot]);
   if (options.mcp !== undefined) addBounded(s.mcpFixed, key);
   setBounded(s.skills, key, [input.projectId, digest(skills)]);
   try {
@@ -313,7 +317,7 @@ export async function launch(hub: Hub, m: MachineId, input: LaunchInput, options
 export { sendRunId };
 
 /** The thread's project, from what it last got or its summary. */
-function projectOfThread(hub: Hub, r: ThreadRef, last: [string, string] | undefined): string | undefined {
+function projectOfThread(hub: Hub, r: ThreadRef, last: [project: string, ...unknown[]] | undefined): string | undefined {
   if (last) return last[0];
   const tracked = executors(hub).tracked(r);
   if (tracked) return tracked.summary.projectId;
@@ -322,7 +326,7 @@ function projectOfThread(hub: Hub, r: ThreadRef, last: [string, string] | undefi
 }
 
 /** The thread's MCP servers when they differ from what it last got, and what to record once the send went. */
-function changedMcp(hub: Hub, r: ThreadRef): [McpSessionConfig | undefined, [string, string] | undefined] {
+function changedMcp(hub: Hub, r: ThreadRef): [McpSessionConfig | undefined, [string, string, ProjectRef?] | undefined] {
   const key = threadKey(r);
   const s = sent(hub);
   if (s.mcpFixed.has(key)) return [undefined, undefined];
@@ -330,10 +334,14 @@ function changedMcp(hub: Hub, r: ThreadRef): [McpSessionConfig | undefined, [str
   const project = projectOfThread(hub, r, last);
   if (project === undefined) return [undefined, undefined];
   const bot = store(hub).botForNodeProject(r.machineId, project) ?? { machineId: r.machineId, projectId: project };
-  const config = mcpConfig(hub, bot);
+  // An agent's bot is its task's, as at its launch: the one that launch kept, as a message can follow a launch before
+  // its task has the thread, then the task's. A lead's thread is in its bot's own project.
+  // Read only for a bot with a custom connection, as before.
+  let of = last?.[2];
+  const config = mcpConfig(hub, bot, () => (of ??= TaskRecords.byThread(hub.db.conn, r)?.task.projectRef ?? bot));
   if (!config) return [undefined, undefined];
   const d = digest(config);
-  return last?.[1] === d ? [undefined, undefined] : [config, [project, d]];
+  return last?.[1] === d ? [undefined, undefined] : [config, [project, d, of]];
 }
 
 /** The thread's hub skills when they differ from what it last got. */

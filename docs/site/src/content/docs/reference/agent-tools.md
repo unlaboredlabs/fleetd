@@ -229,6 +229,7 @@ In the environment of every claude fleetd starts, unless a line says otherwise. 
 Sessions start on top of your own Claude Code setup on that machine.
 
 - Your MCP servers, skills, plugins, hooks and `CLAUDE.md` load as in your own `claude`.
+- Your hooks run in a session even if your settings or a repo's switch all hooks off (`disableAllHooks`): fleetd's own checks are hooks, so it keeps hooks on.
 - Your allow and deny rules apply, but fleetd's blocks win.
 - Your own subagents (`~/.claude/agents`) are listed, but nothing can start them.
 
