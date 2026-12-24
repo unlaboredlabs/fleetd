@@ -88,7 +88,7 @@ pub struct Save {
     pub fields: Fields,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum To {
     /// A new one of the team's.
     Team(Kind),

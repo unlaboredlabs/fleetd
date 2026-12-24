@@ -106,6 +106,11 @@ impl PartialEq for Values {
 pub struct Copied(pub(super) Secret);
 
 impl Copied {
+    /// For a test; the app itself has one only from a sealed box.
+    pub fn made_up(words: &str) -> Self {
+        Self(Secret::new(words))
+    }
+
     pub fn words(&self) -> &str {
         self.0.words()
     }
