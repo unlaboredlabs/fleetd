@@ -2,7 +2,7 @@
 //! it starts the program, reads the X server's picture of the window whenever the server says it changed, and presses
 //! real keys and turns a real wheel. Nothing in the program helps it.
 //!
-//! `probe [start] [click:<x>,<y>] [open:<press>:<name>] [beside:<x>,<y>:<name>] [turn:<name>] [over:<y>:<name>]
+//! `probe [start] [click:<x>,<y>] [open:<press>:<name>] [beside:<x>,<y>:<name>] [turn:<name>] [over:<y>:<name>] [drag:<x>,<y>:<name>]
 //! [end] [rest] [keys] [search:<letter>:<words>] [scroll] [scroll:<x>,<y>:<for s>] [down] [wheel:<x>,<y>:<name>]
 //! [up:<x>,<y>:<name>]
 //! [watch:<from s>:<for s>:<name>] -- <program> <args…>`, one JSON line out:
@@ -25,6 +25,7 @@
 //! - wheel: the same as scroll, down, over that spot, after `rest`; `up` is the other way;
 //! - turn:<name>: the same down and up a page, half a second each way;
 //! - over:<y>:<name>: the same while the pointer moves over the page at that height, 7 pixels every 16 ms;
+//! - drag:<x>,<y>:<name>: the same while what is there (a panel's edge) is dragged 150 pixels to the left and back;
 //! - watch: the same without touching anything, for an answer that arrives.
 //!
 //! Linux with an X server only (Xvfb in CI). `BENCH_SHOT=<file>` keeps the last picture as a PPM; `BENCH_BOX` is
