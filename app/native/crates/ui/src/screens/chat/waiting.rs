@@ -107,7 +107,10 @@ fn asked(m: &Message) -> usize {
 }
 
 fn waiting(s: &State, now: i64, h24: bool) -> Option<Waiting> {
-    let open = |m: &&Message| m.card.as_deref().is_some_and(|item| s.cards.waits(item));
+    let open = |m: &&Message| m.card.as_deref().is_some_and(|item| {
+        // An import is no request of its bot's: it waits in its message alone.
+        !matches!(item.about, About::Import { .. }) && s.cards.waits(item)
+    });
     let cards: Vec<&Message> = s.messages.iter().filter(open).collect();
     if !cards.is_empty() {
         let items: Vec<&Item> = cards.iter().filter_map(|m| m.card.as_deref()).collect();

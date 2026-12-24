@@ -18,6 +18,7 @@ mod tests;
 pub(crate) mod waiting;
 
 pub(crate) use super::blocks::code;
+pub(in crate::screens) use picture::offers;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};

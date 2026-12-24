@@ -180,7 +180,6 @@ impl State {
             }
             Event::Failed(why) => self.toast = Some(crate::kit::Toast::new(why, "")),
             Event::Image { attachment, bytes } => {
-                self.cards.image(&attachment, &bytes);
                 self.screens.chat.pictures.came(attachment, bytes);
             }
             Event::Card(heard) => self.cards.apply(heard),

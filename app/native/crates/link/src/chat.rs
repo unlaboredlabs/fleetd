@@ -3,6 +3,7 @@
 use std::borrow::Cow;
 
 use crate::blocks::{self, Block};
+use crate::calls::approvals::Item;
 use crate::json::Json;
 use crate::model::{
     Author, BotId, File, Image, Mention, Message, Named, Origin, Part, Person, Quote, Relay,
@@ -180,7 +181,8 @@ pub fn message(
         card: m
             .item
             .as_ref()
-            .and_then(|i| crate::calls::approvals::Item::wire(i.json()))
+            .and_then(|i| Item::wire(i.json()))
+            .or_else(|| m.import.as_ref().and_then(Item::import))
             .map(Box::new),
         ..Message::default()
     };
