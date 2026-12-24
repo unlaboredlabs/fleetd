@@ -13,3 +13,8 @@ use rune::{Cx, El};
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     screens::view(s, cx)
 }
+
+/// The time now, in ms since 1970.
+fn now() -> i64 {
+    std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis() as i64)
+}
