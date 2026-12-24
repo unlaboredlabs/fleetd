@@ -1,5 +1,6 @@
 //! A conversation with one of everything a message can hold, none of which today's fixtures have.
 
+use link::json::Json;
 use link::model::*;
 use rune::{Cx, El, col};
 use ui::{State, theme};
@@ -175,6 +176,7 @@ fn cards(s: &State) -> Vec<Message> {
                 Block::Pr {
                     repo: "acme/storefront".into(),
                     number: 42,
+                    changes: false,
                     title: "Receipts use the store's own time zone".into(),
                     state: "open".into(),
                 },
@@ -289,6 +291,29 @@ fn charts(s: &State) -> Vec<Message> {
     ]
 }
 
+/// The blocks both apps are pictured with: as the hub sends them, a message of them to a line.
+fn blocks(s: &State) -> Vec<Message> {
+    let json = Json::parse_str(include_str!("blocks.json")).unwrap();
+    let read = |m: Json| {
+        m.items()
+            .unwrap()
+            .map(|b| link::blocks::read(b).unwrap())
+            .collect()
+    };
+    let code = says(
+        s,
+        1,
+        "How a cart is summed:\n\n```ts\nexport async function total(cart: Cart) {\n  // Tax is added at checkout\n  \
+const sum = cart.items.reduce((a, i) => a + i.price * i.count, 0);\n  return { sum, currency: \"EUR\" };\n}\n```\n\n| Check | Before | \
+After |\n|---|---:|---:|\n| Unit | 41 s | 12 s |\n| e2e (webkit) | 362 s | 108 s |",
+    );
+    json.items()
+        .unwrap()
+        .map(|m| sends(s, 3, read(m)))
+        .chain([code])
+        .collect()
+}
+
 /// A made-up photograph as a PNG, stored without compression.
 fn png(seed: u8) -> Vec<u8> {
     const W: usize = 300;
@@ -366,6 +391,7 @@ fn story() -> State {
                 vec![Block::Pr {
                     repo: "acme/storefront".into(),
                     number: 42,
+                    changes: false,
                     title: "Take the gift card off after tax".into(),
                     state: "merged".into(),
                 }],
@@ -502,6 +528,7 @@ pub const ALL: &[crate::Scene] = &[
     ("story", |s| *s = story()),
     ("words", |s| *s = chat(words)),
     ("cards", |s| *s = chat(cards)),
+    ("blocks", |s| *s = chat(blocks)),
     ("charts", |s| {
         *s = chat(charts);
         for i in 0..3 {

@@ -6,7 +6,8 @@ use rune::{Cursor, El, TextStyle, Tx, col, row, text};
 
 use super::pen::{Pen, long};
 use crate::State;
-use crate::theme::{self, Weight, radius};
+use crate::screens::chat::markdown;
+use crate::theme::{self, Theme, Weight, radius};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Cell {
@@ -186,6 +187,48 @@ pub fn draw(p: Pen, label: &str, columns: &[String], rows: &[Vec<Cell>], sortabl
     row().key(format!("{}/table", p.id)).w_full().scroll_x().child(table)
 }
 
+/// Columns of words that wrap, as a browser gives them their room: from each one's longest word to its longest cell.
+fn share(least: &[f32], most: &[f32], wide: f32) -> Vec<f32> {
+    let (low, high): (f32, f32) = (least.iter().sum(), most.iter().sum());
+    if high <= wide {
+        return most.iter().map(|w| w * wide / high.max(1.0)).collect();
+    }
+    let part = ((wide - low) / (high - low).max(1.0)).max(0.0);
+    least.iter().zip(most).map(|(l, m)| l + (m - l) * part).collect()
+}
+
+/// A bot's table in a chat: every cell wraps, and only one with no room for its words scrolls.
+pub fn plain(t: &Theme, id: &str, columns: &[String], rows: &[Vec<String>], wide: f32) -> El {
+    let head = theme::xs().strong();
+    let cells = |c: usize| rows.iter().filter_map(move |r| r.get(c)).map(String::as_str);
+    let numbers: Vec<bool> = (0..columns.len()).map(|c| markdown::numbers(cells(c))).collect();
+    let most = |c: usize, words: bool| {
+        let width = |said: &str, style: TextStyle| match words {
+            true => said.split_whitespace().map(|w| long(w, style)).fold(0.0, f32::max),
+            false => long(said, style),
+        };
+        let cells = cells(c).map(|x| if numbers[c] { long(x, style(true)) } else { width(x, style(false)) });
+        cells.fold(width(&columns[c], head), f32::max).ceil() + PAD
+    };
+    let all = |words| (0..columns.len()).map(|c| most(c, words)).collect::<Vec<_>>();
+    let widths = share(&all(true), &all(false), wide);
+    let line = |cells: &[String], style: &dyn Fn(bool) -> TextStyle, ink, last: bool| {
+        let cell = |c: usize| {
+            let said = cells.get(c).map_or("", String::as_str);
+            let words = text(said.to_string()).font(style(numbers[c])).color(ink).selectable(true);
+            let words = words.selection_color(t.focus.alpha(0.24));
+            let out = row().w(widths[c]).pt(4.0).pb(if last { 4.0 } else { 5.0 }).pr(PAD).items_start();
+            let out = if last { out } else { out.border_sides([0.0, 0.0, 1.0, 0.0], t.hairline) };
+            if numbers[c] { out.justify_end().child(words.nowrap()) } else { out.child(words.wrap().min_w(0.0).grow(1.0)) }
+        };
+        row().role("row").children((0..widths.len()).map(cell).collect::<Vec<_>>())
+    };
+    let end = rows.len().saturating_sub(1);
+    let lines = rows.iter().enumerate().map(|(i, r)| line(r, &style, t.text, i == end));
+    let table = col().role("table").child(line(columns, &|_| head, t.quiet, false)).children(lines);
+    row().key(format!("{id}/table")).w_full().scroll_x().child(table)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -210,6 +253,13 @@ mod tests {
         assert_eq!((order(&rows, 0, true), order(&rows, 0, false)), (vec![1, 0, 2], vec![2, 0, 1]));
         let words: Vec<Vec<Cell>> = ["v10", "V9", "a", ""].iter().map(|s| vec![Cell::read(s)]).collect();
         assert_eq!(order(&words, 0, false), [3, 2, 1, 0]);
+    }
+
+    #[test]
+    fn words_give_way_down_to_the_longest_one() {
+        assert_eq!(share(&[20.0, 40.0], &[50.0, 100.0], 300.0), [100.0, 200.0]);
+        assert_eq!(share(&[20.0, 40.0], &[60.0, 200.0], 160.0), [40.0, 120.0]);
+        assert_eq!(share(&[20.0, 40.0], &[60.0, 200.0], 30.0), [20.0, 40.0]);
     }
 
     #[test]

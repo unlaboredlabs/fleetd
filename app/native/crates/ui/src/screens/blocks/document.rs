@@ -49,7 +49,7 @@ pub fn document(s: &App, cx: &mut Cx<App>, key: &str, source: &Arc<str>, wide: f
         let flips = s.screens.chat.flips();
         let state = (block, t.dark, wide.to_bits(), flipped(flips, &id), s.screens.blocks.version(&id));
         let drawn = memo(id.clone(), state, || {
-            let ink = Ink { list: [24.0, 2.0], ..Ink::page(t, flips) };
+            let ink = Ink { list: [24.0, 2.0], report: true, ..Ink::page(t, flips) };
             let fence = match block {
                 Block::Code { lang, code } => super::fence(ink, &s.screens.blocks, &id, lang, code, wide, still),
                 _ => None,
