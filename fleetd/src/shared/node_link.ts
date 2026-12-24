@@ -79,6 +79,9 @@ export const CAP_GIT_HOSTS = "git_hosts";
 export const CAP_SKILLS = "skills";
 export const CAP_HAS_FILE = "has_file";
 export const CAP_ORDER_ENV = "order_env";
+/** The node keeps an order's read tokens apart from its writer's and takes `SessionLaunch.repoAccess`
+ * (./repo_access.ts). One without it holds one token an order, which every session of the order reads. */
+export const CAP_REPO_ACCESS = "repo_access";
 export const CAP_SECRET_SINK_CHECK = "secret_sink_check";
 export const CAP_WORKTREE_SETUP = "worktree_setup";
 /** The node builds its bots' computer images, and answers `project_image`. */
