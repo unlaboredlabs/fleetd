@@ -11,6 +11,8 @@ import { TRAIN_CONTEXT } from "./text.ts";
 export const CI_HISTORY = 10;
 /** The commits read at a time. */
 const AT_ONCE = 10;
+/** A commit with this many check runs, or statuses, may have more: hosts list them by the hundred. */
+const LISTED = 100;
 /** A PR's head read with no report this long after the last thing that happened on the PR needn't be read again. */
 const OLD_MS = 24 * 60 * 60_000;
 /** What happens to a PR that may start CI, or end what kept a provider off it, with no push. */
@@ -44,6 +46,8 @@ export type History = {
   main: () => Promise<string[]>;
   /** The repo's PRs, the one that changed last first; `more`: the list was full. */
   pulls: () => Promise<{ pulls: PullTimes[]; more: boolean }>;
+  /** The heads of the repo's open PRs, forks' too. */
+  open: () => Promise<string[]>;
   /** The repo's newest pushes, over all its branches, but not those of forks; none where the host doesn't tell them. */
   pushes: () => Promise<Pushes>;
   /** What the train has read of the repo (`remember`), whatever is listed of it now. */
@@ -110,10 +114,11 @@ function headsOf(pull: PullTimes, pushes: Push[]): Head[] {
 }
 
 /**
- * What `otherCi` found: the check the PR waits for, or else the ones whose provider is gone, each with its last report.
+ * What `otherCi` found: the checks whose provider is gone, each with its last report, once nothing is waited for. No
+ * `gone`: the PR waits, for `waits`, or as what was read can't be all there is.
  * `settles`, for a note: whether one more PR head that stays silent lets it go; undefined where none ever does.
  */
-export type OtherCi = { waits?: Seen; gone: Seen[]; settles?: boolean };
+export type OtherCi = { waits?: Seen; gone?: Seen[]; settles?: boolean };
 
 /**
  * The check still to be waited for on a PR's silent head, if any. Each one that reported on any commit the train has
@@ -127,20 +132,31 @@ export type OtherCi = { waits?: Seen; gone: Seen[]; settles?: boolean };
  * isn't: it may run on PRs alone, or there alone. A draft's heads aren't silence, as a provider may skip drafts, nor are a
  * fork's, whose pushes aren't told; a report on one counts. Where a list of the host's is cut off, a head counts only from
  * when CI on what is missing is over. A report the host gives no time for never makes a provider gone, nor does a host
- * that tells no pushes: there, only this PR's heads and the default branch say who reports.
+ * that tells no pushes: there, any report on a commit read makes the PR wait.
+ *
+ * A list that can't be whole is no proof of anything, not even that nobody reports: a full list of pushes with none told
+ * (a hundred removed branches), PRs without this one, a default branch with no commit, a commit whose own checks may not
+ * all be listed. The PR waits then (`gone` unset), and that commit isn't silent.
  */
 export async function otherCi(h: History, now: number, note = false): Promise<OtherCi> {
   const read = new Map<string, Seen[]>();
+  const partly = new Set<string>();
   const look = async (sha: string, at = now) => {
-    if (!read.has(sha)) read.set(sha, reports(await h.checks(sha, now - at > OLD_MS ? at : undefined)).map((r) => ({ ...r, sha })));
+    if (!read.has(sha)) {
+      const shown = await h.checks(sha, now - at > OLD_MS ? at : undefined);
+      if (Math.max(shown.runs.length, shown.statuses.length) >= LISTED) partly.add(sha);
+      read.set(sha, reports(shown).map((r) => ({ ...r, sha })));
+    }
     return read.get(sha)!;
   };
   const here = newest(await look(h.heads[0]!));
-  if (here) return { waits: here, gone: [] };
+  if (here) return { waits: here };
   const { pull, pushes: own } = await h.pr();
   const listed = await h.pushes();
-  const told = listed.pushes.length > 0;
-  const { pulls, more } = told ? await h.pulls() : { pulls: [], more: false };
+  const told = listed.pushes.length > 0 || listed.more;
+  const { pulls, more } = await h.pulls();
+  const main = await h.main();
+  const whole = main.length > 0 && (!told || (listed.pushes.length > 0 && (more || pulls.some((p) => p.number === pull.number))));
   const branches = Map.groupBy(listed.pushes, (p) => p.branch);
   const others = pulls.filter((p) => p.number !== pull.number && !p.head.ref.endsWith("train/batch"));
   const mine = headsOf(pull, own);
@@ -167,7 +183,7 @@ export async function otherCi(h: History, now: number, note = false): Promise<Ot
     const all = reported(check);
     if (all.some((s) => s.at === undefined)) return [];
     const since = Math.max(cut, onPr(check)?.at ?? Math.min(h.known()?.get(keyOf(check))?.first ?? now, ...all.map((s) => s.at!)));
-    return heads.filter((x) => !x.pull.draft && x.at > since && !read.get(x.sha)?.some((s) => same(s, check))).map((x) => {
+    return heads.filter((x) => !x.pull.draft && x.at > since && !partly.has(x.sha) && !read.get(x.sha)?.some((s) => same(s, check))).map((x) => {
       const [n, from, last] = [x.pull.number, Math.max(x.from, started.get(x.pull.number) ?? 0), Math.min(x.to, now) - CHECKS_START_WAIT_MS];
       return { sha: x.sha, n, from, last: started.has(n) ? Math.min(from, last) : last };
     }).filter((x) => x.last >= x.from);
@@ -188,22 +204,22 @@ export async function otherCi(h: History, now: number, note = false): Promise<Ot
   };
   /** Each check known, by its last report, the newest first. */
   const found = () => {
-    const seen = [...[...read.values()].flat(), ...(told ? [...(h.known()?.values() ?? [])].flatMap(({ on }) => [...on.values()].slice(0, 1)) : [])];
+    const seen = [...[...read.values()].flat(), ...[...(h.known()?.values() ?? [])].flatMap(({ on }) => [...on.values()].slice(0, 1))];
     return [...new Map(seen.map((s) => [keyOf(s), s])).values()].map((s) => newest(reported(s))!).sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
   };
-  const shas = [...new Set([...h.heads, ...mine.map((x) => x.sha), ...(await h.main()), ...heads.map((x) => x.sha), ...onPrs.keys()])];
+  const shas = [...new Set([...h.heads, ...mine.map((x) => x.sha), ...main, ...heads.map((x) => x.sha), ...onPrs.keys()])];
   for (let i = 0; i < shas.length; i += AT_ONCE) {
     await Promise.all(shas.slice(i, i + AT_ONCE).map((sha) => look(sha, onPrs.get(sha))));
     // What is still to be read can't end these waits: a report on a PR head only gets newer, and its silent heads fewer.
     const waits = note ? undefined : found().find((s) => !told || now - start < CHECKS_START_WAIT_MS || (onPr(s) && pair(silent(s)).length === 0));
-    if (waits) return { waits, gone: [] };
+    if (waits) return { waits };
   }
   const all = found();
   for (const s of all) {
     if (told && (await silentOn(s, pair)) && now - Math.max(start, await startOf(pull.number)) >= CHECKS_START_WAIT_MS) continue;
-    return { waits: s, gone: [], ...(note && told && { settles: await silentOn(s, (on) => on.slice(0, 1)) }) };
+    return { waits: s, ...(note && told && { settles: await silentOn(s, (on) => on.slice(0, 1)) }) };
   }
-  return { gone: all };
+  return whole && partly.size === 0 ? { gone: all } : {};
 }
 
 /** What a note says of a check, and `otherCi`'s `settles`. */
@@ -211,15 +227,20 @@ type Last = Seen & { settles?: boolean };
 
 /**
  * The check a note about a silent head names, where it reported last on the PR, the default branch or other PRs: one of
- * those asked for by name (`wanted`: required, or the repo's file's), else the one `otherCi` waits for, else any.
+ * those asked for by name (`wanted`: required, or the repo's file's), else the one `otherCi` waits for, else any. The
+ * open PRs' heads are read for it before it settles for any: a fork's, or one pushed long ago, is in no list of pushes.
  */
 export async function lastSeen(h: History, now: number, wanted: string[]): Promise<Last | undefined> {
-  const { waits, settles } = wanted.length > 0 ? {} as OtherCi : await otherCi(h, now, true);
+  const { waits, settles }: OtherCi = wanted.length > 0 ? {} : await otherCi(h, now, true);
   const asked = (s: Seen) => (waits ? same(s, waits) : wanted.length === 0 || wanted.some((w) => gatedName(w, s.check)));
   const seen: Seen[] = [];
   // All of them: checks don't finish in the order of their pushes.
-  for (const sha of new Set([...h.heads, ...(await h.pr()).pushes.map((p) => p.sha), ...(await h.main()), ...(await h.pushes()).pushes.map((p) => p.sha)])) seen.push(...reports(await h.checks(sha), true).map((r) => ({ ...r, sha })));
+  const look = async (shas: string[]) => {
+    for (const sha of new Set(shas)) seen.push(...reports(await h.checks(sha), true).map((r) => ({ ...r, sha })));
+  };
+  await look([...h.heads, ...(await h.pr()).pushes.map((p) => p.sha), ...(await h.main()), ...(await h.pushes()).pushes.map((p) => p.sha)]);
   for (const { on } of h.known()?.values() ?? []) seen.push(...on.values());
+  if (!seen.some(asked)) await look(await h.open());
   const last = newest(seen.filter(asked)) ?? newest(seen);
   return last && { ...last, settles };
 }
