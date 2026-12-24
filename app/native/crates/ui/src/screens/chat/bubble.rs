@@ -427,6 +427,7 @@ fn bubble(s: &State, m: &Message, part: &Part, p: &Place, most: f32, l: &Look) -
     let said = if l.simple { markdown::read } else { markdown::said };
     let mut read = if m.mine { said(&part.text) } else { said(&files::marked(&part.text)) };
     markdown::named(&mut read, &m.mentions, &s.me.id);
+    markdown::picked(&mut read, &m.text, &m.chips);
     ids::name(s, &mut read);
     let id = format!("{}.{}", p.key, p.part);
     let reports = if m.mine { None } else { files::cards(s, t, &part.text, &id) };

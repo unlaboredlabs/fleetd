@@ -2,6 +2,7 @@ use link::calls::Heard as Any;
 use link::calls::agents::{self, AgentsIn, Frame, Heard, Prompt, Told, WorkIn};
 use link::calls::automations;
 use link::calls::files;
+use link::calls::models;
 use link::calls::plan;
 use link::calls::pulls;
 use link::calls::screens;
@@ -270,6 +271,7 @@ fn simple(s: &mut State) {
 fn chat(s: &mut State) {
     let name = std::env::var("FLEETD_FIXTURE").unwrap_or("native-chat".into());
     *s = fixture::load(&name, "storefront");
+    s.features.push("ai_chips".into());
     let bot = s.open.clone().expect("a bot");
     let bytes = fixture::read(&name);
     let json = Json::parse(&bytes).expect("JSON");
@@ -293,6 +295,18 @@ fn chat(s: &mut State) {
                 let stopped = word("state").as_deref() == Some("blocked");
                 turn.blocked = word("blockedReason").filter(|_| stopped);
                 turn.paused = word("usagePausedOn");
+            }
+            Some("ai_chip_catalog") => {
+                let all = call
+                    .get("outcome")
+                    .and_then(|o| models::Catalog::wire(o.get("output")?));
+                let all = models::Heard::Catalog(Ok(all.expect("models")));
+                s.apply(Event::Heard(Any::Models(all)));
+            }
+            Some("ai_presets_get") => {
+                let all = Vec::<models::Preset>::wire(output("presets").expect("presets"));
+                let all = models::Heard::Presets(Ok(all.expect("presets")));
+                s.apply(Event::Heard(Any::Models(all)));
             }
             Some("attachment_get") => owned.extend(of.map(|id| {
                 let file = link::model::File {

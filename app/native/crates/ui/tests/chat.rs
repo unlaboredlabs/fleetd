@@ -256,27 +256,31 @@ fn the_palette_goes_to_the_card_that_waits_from_settings_and_from_another_screen
     use ui::screens::Screen;
     for settings in [true, false] {
         let (mut rt, _sent) = waits();
+        let frame = |rt: &mut Runtime<State>, at| {
+            rt.update_if(|s, tx| ui::poll(s, at, tx));
+            rt.frame(at);
+        };
         rt.update(|s, tx| match settings {
             true => {
                 run(s, Do::Settings, tx);
             }
             false => s.turn(Screen::Updates),
         });
-        rt.frame(1.5);
-        rt.frame(2.0);
+        frame(&mut rt, 1.5);
+        frame(&mut rt, 2.0);
         assert_eq!(rt.presented("settings").is_some(), settings);
         rt.update(|s, tx| {
             run(s, Do::Palette, tx);
         });
-        rt.frame(2.5);
+        frame(&mut rt, 2.5);
         let keys = "waiting on".chars().map(|c| Key::Text(c.to_string()));
         for (i, key) in keys.chain([Key::Enter]).enumerate() {
             let mods = Mods::default();
             rt.key(KeyEvent { key, mods });
-            rt.frame(3.0 + i as f64 * 0.05);
+            frame(&mut rt, 3.0 + i as f64 * 0.05);
         }
         for i in 0..20 {
-            rt.frame(4.0 + f64::from(i) * 0.1);
+            frame(&mut rt, 4.0 + f64::from(i) * 0.1);
         }
         assert!(rt.presented("settings").is_none());
         assert_eq!(rt.state.screen, Screen::Chat);
@@ -655,6 +659,83 @@ fn a_name_is_picked_from_the_list_and_sent() {
         (say.mentions, say.skills),
         (vec![ada], vec!["tone".to_string()])
     );
+}
+
+/// A `/` finds a model, its effort and its speed in one go; it goes with the words as one piece, and a path is none.
+#[test]
+fn a_model_is_picked_with_a_slash_and_goes_with_the_message() {
+    use link::calls::models::{Ask, Catalog, Heard, Read};
+    use link::json::Json;
+    use link::wire::Wire;
+    use rune::Key;
+    let (mut rt, sent) = window(Message::default());
+    rt.state.features = vec!["ai_chips".into()];
+    rt.state.apply(Event::Conn(Conn::Live {
+        hub: String::new(),
+        protocol: link::PROTOCOL,
+    }));
+    rt.update(|_, tx| tx.focus("composer", false));
+    rt.frame(1.1);
+    let at = std::cell::Cell::new(1.1);
+    let frame = |rt: &mut Runtime<State>| {
+        at.set(at.get() + 0.1);
+        rt.update_if(|s, tx| ui::poll(s, at.get(), tx));
+        rt.frame(at.get());
+    };
+    let write = |rt: &mut Runtime<State>, words: &str| {
+        for c in words.chars() {
+            rt.ime(rune::Ime::Commit(c.to_string()));
+            frame(rt);
+        }
+    };
+    let key = |rt: &mut Runtime<State>, key| {
+        rt.key(rune::KeyEvent {
+            key,
+            mods: Default::default(),
+        });
+        frame(rt);
+    };
+    write(&mut rt, "Have /");
+    frame(&mut rt);
+    let both = |c| matches!(c, Command::Ask(calls::Ask::Models(Ask::Show(r))) if r == [Read::Catalog, Read::Presets]);
+    assert!(sent.try_iter().any(both), "read once they are wanted");
+    let models = r#"{"models":[{"model":"claude-opus-5-6","name":"Opus 5.6","efforts":["low","high"],"speeds":["fast"]},
+        {"model":"gpt-6.3-astra","name":"GPT-6.3 Astra","efforts":["low","high"],"speeds":[]}]}"#;
+    let models = Catalog::wire(Json::parse_str(models).unwrap()).unwrap();
+    let hear = |rt: &mut Runtime<State>, heard| {
+        rt.update(|s, _| s.apply(Event::Heard(calls::Heard::Models(heard))))
+    };
+    hear(&mut rt, Heard::Catalog(Ok(models)));
+    hear(&mut rt, Heard::Presets(Ok(Vec::new())));
+    frame(&mut rt);
+    assert!(rt.presented("slash.1").is_some());
+    write(&mut rt, "opus high fast");
+    assert!(rt.presented("slash.1").is_none(), "one is left");
+    // The model, its effort and its speed, each one press.
+    for _ in 0..3 {
+        key(&mut rt, Key::Enter);
+    }
+    assert!(rt.presented("slash.0").is_none());
+    write(&mut rt, "fix /usr/bin and /");
+    key(&mut rt, Key::Escape);
+    key(&mut rt, Key::Backspace);
+    key(&mut rt, Key::Enter);
+    let say = sent.try_iter().find_map(|c| match c {
+        Command::Send { say, .. } => Some(say),
+        _ => None,
+    });
+    let say = say.unwrap();
+    assert_eq!(say.text, "Have Opus 5.6 high fast fix /usr/bin and");
+    let [chip] = &say.chips[..] else {
+        panic!("{:?}", say.chips)
+    };
+    assert_eq!(&say.text[chip.at.clone()], "Opus 5.6 high fast");
+    let chosen = (
+        chip.model.as_str(),
+        chip.level.as_deref(),
+        chip.speed.as_deref(),
+    );
+    assert_eq!(chosen, ("claude-opus-5-6", Some("high"), Some("fast")));
 }
 
 /// Return waits for the bot's next step, Ctrl or ⌘ with it doesn't; a bot at rest has nothing to stop.

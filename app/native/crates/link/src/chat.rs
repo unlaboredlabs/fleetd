@@ -5,10 +5,12 @@ use std::borrow::Cow;
 use crate::blocks::{self, Block};
 use crate::json::Json;
 use crate::model::{
-    Author, BotId, Came, File, Held, Image, Mention, Message, Named, Origin, Part, Person, Quote,
-    Relay,
+    Author, BotId, Came, Chip, File, Held, Image, Mention, Message, Named, Origin, Part, Person,
+    Quote, Relay,
 };
-use crate::shapes::{Answered, Attachment, MentionIn, MessageIn, PartIn, PersonRef, State, Who};
+use crate::shapes::{
+    Answered, Attachment, ChipIn, MentionIn, MessageIn, PartIn, PersonRef, State, Who,
+};
 use crate::wire::Wire;
 use crate::words::{flat, plain, reply_of, unfenced};
 
@@ -247,6 +249,12 @@ pub fn message(
     if quotes || m.text.contains("fleetd-block") {
         out.written = Some(m.text.as_str().into());
     }
+    let chips = if m.chips.is_empty() {
+        Vec::new()
+    } else {
+        chips(m.chips, &m.text)
+    };
+    let whole = m.text.len();
     match (&out.author, m.parts.is_empty(), m.answers) {
         // One bubble that answers an earlier message of the person.
         (Author::Lead, true, Some(answers)) => out.parts.push(Part {
@@ -289,7 +297,35 @@ pub fn message(
             }
         }
     }
+    // The words shown are the end of those sent: a quote before them isn't.
+    let before = whole.saturating_sub(out.text.len());
+    for mut chip in chips {
+        if chip.at.start >= before {
+            chip.at = chip.at.start - before..chip.at.end - before;
+            out.chips.push(chip);
+        }
+    }
     out.id = m.id;
+    out
+}
+
+/// The chips with a place in the words, in order; one that overlaps or lies outside has none.
+pub(crate) fn chips(all: Vec<ChipIn>, text: &str) -> Vec<Chip> {
+    let mut out: Vec<Chip> = Vec::new();
+    for c in all {
+        let place = |units: Option<u32>| crate::words::byte_at(text, units?);
+        let (Some(start), Some(end)) = (place(c.start), place(c.end)) else {
+            continue;
+        };
+        if start < end && out.last().is_none_or(|before| before.at.end <= start) {
+            out.push(Chip {
+                at: start..end,
+                model: c.model,
+                level: c.level,
+                speed: c.speed,
+            });
+        }
+    }
     out
 }
 
@@ -632,7 +668,10 @@ pub mod tests {
         };
         assert!(secret("open").visible() && !secret("fulfilled").visible());
         assert!(!read(r#""author":"system","text":"merged""#).visible());
-        assert!(read(r#""author":"system","text":"?","remembered":{"hold":"waiting"}"#).visible());
+        assert!(
+            read(r#""author":"system","text":"?","remembered":{"hold":"waiting","text":"x"}"#)
+                .visible()
+        );
     }
 
     #[test]

@@ -2,12 +2,12 @@
 // app's alike: today's "chat-streaming" fixture with its first bot at work, the ids it names, what it noted, and a
 // message it wants looked at.
 //
-//   bun app/native/qa/chat.ts app/desktop/fixtures/native-chat.json [steps | lines | nudge | blocked]
+//   bun app/native/qa/chat.ts app/desktop/fixtures/native-chat.json [steps | lines | nudge | blocked | models]
 //   FLEETD_FIXTURE=native-chat cargo run -p ui --example scenes -- --scene chat --snap chat.png
 import { readFileSync, writeFileSync } from "node:fs";
 
 const [out, kind = "steps"] = process.argv.slice(2);
-if (out === undefined) throw new Error("bun app/native/qa/chat.ts <file> [steps | lines | nudge | blocked]");
+if (out === undefined) throw new Error("bun app/native/qa/chat.ts <file> [steps | lines | nudge | blocked | models]");
 const fixture = JSON.parse(readFileSync(new URL("../../desktop/fixtures/chat-streaming.json", import.meta.url), "utf8"));
 type Call = { tool: string; input?: Record<string, any>; outcome: { ok: boolean; output?: any } };
 const calls = fixture.calls as Call[];
@@ -58,7 +58,13 @@ const lines = [
 const nudged = say("lead", 9 * MIN, "The new receipt page is up. Have a look at the totals in two currencies before I send it out.", {
   nudge: { at: iso(9 * MIN), reason: "the new receipt page" },
 });
-const tail = [human(2 * MIN, "Now move the emails to the new date format as well.")];
+const wish = "Have Opus 5.6 high fast fix the export, and GPT-6.3 Astra review it.";
+const chip = (name: string, model: string, more: object = {}) => ({ model, ...more, start: wish.indexOf(name), end: wish.indexOf(name) + name.length });
+const wished = [
+  human(9 * MIN, wish, { chips: [chip("Opus 5.6 high fast", "claude-opus-5-6", { effort: "high", speed: "fast" }), chip("GPT-6.3 Astra", "gpt-6.3-astra")] }),
+  say("lead", 8 * MIN, "Both are on it."),
+];
+const tail = kind === "models" ? wished : [human(2 * MIN, "Now move the emails to the new date format as well.")];
 const messages = [...start, ...(kind === "lines" ? lines : []), ...(kind === "nudge" ? [nudged] : kind === "blocked" ? [say("lead", 9 * MIN, "The receipts are out.")] : tail)];
 messages.forEach((m, i) => Object.assign(m, { seq: i + 1, messageId: `m${i + 1}` }));
 
@@ -108,6 +114,19 @@ fixture.calls = [
 // Nothing else comes in while it is looked at, but what the bot does.
 const live = frames.find((f) => f.t === "live");
 fixture.frames = [frames.find((f) => f.snapshot), live];
+if (kind === "models") {
+  const efforts = ["low", "medium", "high", "xhigh", "max"];
+  const model = (model: string, name: string, speeds: string[] = [], more: object = {}) => ({ model, name, efforts, speeds, ...more });
+  const connection = { id: "k3x9m2pq", name: "Acme", model: "acme/kimi-k3" };
+  fixture.state.features.push("ai_chips");
+  fixture.calls.push(
+    answer("ai_chip_catalog", {}, { models: [
+      model("claude-opus-5-6", "Opus 5.6", ["fast"]), model("claude-sonnet-5-6", "Sonnet 5.6"), model("gpt-6.3-astra", "GPT-6.3 Astra", ["fast"]),
+      model("@k3x9m2pq/acme/kimi-k3", "acme/kimi-k3", [], { connection }),
+    ] }),
+    answer("ai_presets_get", {}, { presets: [{ name: "Deep work", model: "claude-opus-5-6", effort: "max" }, { name: "Quick fix", model: "gpt-6.3-astra", effort: "low", speed: "fast" }] }),
+  );
+}
 const activity = { activity: { kind: "command", text: "pnpm test --filter emails" }, since: iso(19_000) };
 live.frame.lanes = [...live.frame.lanes.filter((l: any) => l.laneId !== laneId), ...(busy ? [{ laneId, status: "working", activity }] : [])];
 writeFileSync(out, JSON.stringify(fixture));

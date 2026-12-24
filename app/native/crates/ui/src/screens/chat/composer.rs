@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use link::model::{Author, Bot, Command, Message, Quote, Say, Upload};
 use rune::{ClipboardContent, Cx, El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input};
 
-use super::{Look, PAD, With, blocks, latest, names, waiting};
+use super::{Look, PAD, With, blocks, latest, names, slash, waiting};
 use crate::State;
 use crate::icons::{self, icon};
 use crate::kit::icon_button;
@@ -28,7 +28,10 @@ pub(super) fn typed(s: &mut State) {
     let Some(bot) = s.open.clone() else { return };
     let words = s.screens.chat.edit.text.to_string();
     let mentions = names::mentions(&s.screens.chat.edit);
+    let chips = slash::chips(&s.screens.chat.edit);
     names::moved(s);
+    let was = s.drafts.get(&bot).map_or(0, String::len);
+    slash::typed(s, was);
     if words.is_empty() {
         s.drafts.remove(&bot);
     } else {
@@ -37,6 +40,7 @@ pub(super) fn typed(s: &mut State) {
     if let Some(with) = with(s) {
         with.error = None;
         with.mentions = mentions;
+        with.chips = chips;
     }
 }
 
@@ -45,16 +49,20 @@ pub(super) fn send(s: &mut State, tx: &mut Tx) {
 }
 
 fn post(s: &mut State, now: bool, tx: &mut Tx) {
-    let words = s.screens.chat.edit.text.trim().to_string();
+    let written = &s.screens.chat.edit.text;
+    let (words, before) = (written.trim().to_string(), written.len() - written.trim_start().len());
     let Some(with) = with(s) else { return };
     if words.is_empty() && with.files.is_empty() {
         return;
     }
-    let With { reply, files, mentions, .. } = std::mem::take(with);
+    let With { reply, files, mentions, mut chips, .. } = std::mem::take(with);
+    for chip in &mut chips {
+        chip.at = chip.at.start - before..chip.at.end - before;
+    }
     let skills = names::skills(&s.screens.chat.names, &words);
     s.screens.chat.edit = TextEdit::new("");
     typed(s);
-    go(s, Say { text: words, reply_to: reply, files, mentions, skills, now }, tx);
+    go(s, Say { text: words, reply_to: reply, files, mentions, chips, skills, now }, tx);
 }
 
 /// Sends, and shows it at once in the conversation, as on its way.
@@ -76,6 +84,7 @@ pub(super) fn go(s: &mut State, say: Say, tx: &mut Tx) {
         at: now,
         reply_to: say.reply_to.clone(),
         mentions: say.mentions.clone(),
+        chips: say.chips.clone(),
         files: say
             .files
             .iter()
@@ -215,7 +224,7 @@ pub(super) fn dock(s: &State, cx: &mut Cx<State>, bot: &Bot, l: &Look) -> El {
             col()
                 .w(l.wide)
                 .child(band)
-                .children(names::list(s, cx, l, l.wide))
+                .children(slash::list(s, cx, l, l.wide).or_else(|| names::list(s, cx, l, l.wide)))
                 .child(field(s, cx, bot, l)),
         )
 }
@@ -250,9 +259,16 @@ fn field(s: &State, cx: &mut Cx<State>, bot: &Bot, l: &Look) -> El {
         .on_submit(send)
         .on_input_paste(paste)
         .pill_style(move |_| names::chip(t))
-        .on_input_selection(|s: &mut State, _: &mut Tx| names::moved(s))
+        .on_input_selection(|s: &mut State, _: &mut Tx| {
+            names::moved(s);
+            // The caret of typed words: `typed` is told of those.
+            let bot = s.open.as_ref().and_then(|bot| s.drafts.get(bot));
+            if bot.map_or("", String::as_str) == s.screens.chat.edit.text {
+                slash::moved(s);
+            }
+        })
         .on_input_key(|s: &mut State, e: &KeyEvent, tx: &mut Tx| {
-            if names::key(s, e, tx) {
+            if slash::key(s, e, tx) || names::key(s, e, tx) {
                 return true;
             }
             if e.key == Key::Enter && (e.mods.cmd || e.mods.ctrl) && !e.mods.shift && !e.mods.alt {
@@ -272,7 +288,7 @@ fn field(s: &State, cx: &mut Cx<State>, bot: &Bot, l: &Look) -> El {
             if e.key == Key::Up && plain && s.screens.chat.edit.text.is_empty() {
                 let mut mine = s.messages.iter().rev().filter(|m| m.mine);
                 if let Some(m) = mine.find(|m| !m.text.trim().is_empty()) {
-                    s.screens.chat.edit = names::edit(&m.text, &m.mentions);
+                    s.screens.chat.edit = names::edit(&m.text, &m.mentions, &m.chips);
                     typed(s);
                     return true;
                 }
@@ -286,7 +302,7 @@ fn field(s: &State, cx: &mut Cx<State>, bot: &Bot, l: &Look) -> El {
         .shrink()
         .max_h(240.0)
         .scroll(ScrollSpec::default())
-        .child(names::tell(s, line));
+        .child(slash::tell(s, names::tell(s, line)));
     let attach = icon_button(cx, "attach", &icons::PAPERCLIP, "Attach a file", 32.0, pick)
         .radius(radius::SM)
         .help("Attach a file")

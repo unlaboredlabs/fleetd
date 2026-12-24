@@ -11,6 +11,7 @@ mod names;
 pub mod picture;
 pub(crate) mod prose;
 pub(crate) mod rows;
+pub(crate) mod slash;
 mod steps;
 pub mod turn;
 pub mod viewer;
@@ -26,7 +27,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
 use link::calls::agents::Status;
-use link::model::{Bot, BotId, Command, Mention, Message, Quote, Say, Upload};
+use link::model::{Bot, BotId, Chip, Command, Mention, Message, Quote, Say, Upload};
 use rune::{Cx, El, GrowthSpec, ScrollSpec, Spring, TextEdit, Tx, col, el, memo, row, text};
 
 
@@ -99,6 +100,7 @@ pub struct State {
     pub(crate) arrived: bool,
     edit: TextEdit,
     names: names::Names,
+    slash: Option<slash::Slash>,
     /// The bot `edit` holds the draft of.
     of: Option<BotId>,
     /// What goes with a draft, by bot.
@@ -141,6 +143,8 @@ struct With {
     files: Vec<Upload>,
     /// Whom the draft names.
     mentions: Vec<Mention>,
+    /// The models it picks.
+    chips: Vec<Chip>,
     error: Option<String>,
 }
 
@@ -206,8 +210,9 @@ impl State {
         self.flips.clear();
         self.rows.clear();
         self.version += 1;
-        let whom = self.with.get(bot).map_or(&[][..], |w| &w.mentions);
-        self.edit = names::edit(draft.map_or("", String::as_str), whom);
+        let (whom, chips) = self.with.get(bot).map_or((&[][..], &[][..]), |w| (&w.mentions, &w.chips));
+        self.edit = names::edit(draft.map_or("", String::as_str), whom, chips);
+        self.slash = None;
         self.names = names::Names::default();
         self.of = Some(bot.clone());
     }
@@ -486,6 +491,7 @@ fn again(s: &mut App, key: &str, tx: &mut Tx) {
             reply_to: m.reply_to,
             files,
             mentions: m.mentions,
+            chips: m.chips,
             now: false,
         },
     });
@@ -513,7 +519,7 @@ fn take_back(s: &mut App, key: &str, tx: &mut Tx) {
     };
     // After a restart only the outbox has them, and what it gives up is gone.
     let lost = files.is_empty() && !(m.files.is_empty() && m.images.is_empty());
-    s.screens.chat.edit = names::edit(&m.text, &m.mentions);
+    s.screens.chat.edit = names::edit(&m.text, &m.mentions, &m.chips);
     composer::typed(s);
     if let Some(with) = composer::with(s) {
         with.reply = m.reply_to;

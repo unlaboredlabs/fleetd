@@ -111,6 +111,14 @@ wire! {
         person "personId": Option<String>,
         name "name": Option<String>,
     }
+    /// A model someone picked in their words; the places count UTF-16 units, as today's app does.
+    ChipIn = "ChatChip" {
+        model "model": String,
+        level "effort": Option<String>,
+        speed "speed": Option<String>,
+        start "start": Option<u32>,
+        end "end": Option<u32>,
+    }
     Letter = "LeadText" { to "to": Option<String> }
 
     MessageIn = "ChatMessage" {
@@ -136,6 +144,7 @@ wire! {
         failed "turnFailed": Option<String>,
         from "mentionFrom": Option<Origin>,
         mentions "mentions": Vec<MentionIn>,
+        chips "chips": Vec<ChipIn>,
         letter "lead": Option<Letter>,
         waiting "waitingOn": Option<String>,
         payer "payerWait": Option<String>,

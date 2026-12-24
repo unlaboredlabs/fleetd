@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 use link::calls::plan::refs;
-use link::model::{Mention, Named};
+use link::model::{Chip, Mention, Named};
 use rune_markdown::{Alignment, CodeBlockKind, Event, OffsetIter, Options, Parser, Tag, TagEnd};
 
 use super::names;
@@ -141,6 +141,27 @@ pub fn said(text: &str) -> Vec<Block> {
 pub fn named(blocks: &mut [Block], all: &[Mention], me: &str) {
     if !all.is_empty() {
         blocks.iter_mut().for_each(|b| b.each(&mut |w| w.named(all, me)));
+    }
+}
+
+/// The models the words pick: each is that name's place in the words, counted from their start.
+pub fn picked(blocks: &mut [Block], source: &str, chips: &[Chip]) {
+    for chip in chips {
+        let Some(name) = source.get(chip.at.clone()).filter(|n| !n.is_empty()) else {
+            continue;
+        };
+        // The same words may stand before it, unpicked.
+        let mut before = Some(source[..chip.at.start].matches(name).count());
+        blocks.iter_mut().for_each(|b| {
+            b.each(&mut |w| {
+                let Some(n) = before else { return };
+                let here = w.text.match_indices(name).nth(n).map(|(at, _)| at..at + name.len());
+                before = if here.is_some() { None } else { Some(n - w.text.matches(name).count()) };
+                if let Some(at) = here.filter(|at| w.bare(at)) {
+                    w.marks.push((at, Mark::Named));
+                }
+            });
+        });
     }
 }
 

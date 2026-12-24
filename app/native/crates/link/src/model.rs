@@ -244,6 +244,8 @@ pub struct Message {
     pub held: Option<Box<Held>>,
     /// The bots and people it names with `@`.
     pub mentions: Vec<Mention>,
+    /// The models picked in its words, in order.
+    pub chips: Vec<Chip>,
     /// The other bot's chat it was written in, for one that came here by naming this bot.
     pub from: Option<Box<Origin>>,
 }
@@ -268,6 +270,15 @@ pub struct Held {
     pub text: String,
     /// Why it is to be forgotten.
     pub why: Option<String>,
+}
+
+/// A model picked for the work a message asks for, and where its name stands in the words.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Chip {
+    pub at: std::ops::Range<usize>,
+    pub model: String,
+    pub level: Option<String>,
+    pub speed: Option<String>,
 }
 
 /// Who a message names with `@`, by the name they had then.
@@ -322,6 +333,7 @@ pub struct Say {
     pub reply_to: Option<Quote>,
     pub files: Vec<Upload>,
     pub mentions: Vec<Mention>,
+    pub chips: Vec<Chip>,
     /// The bot's skills its words name with `$`.
     pub skills: Vec<String>,
     /// Stops the step the bot is at, so that it reads this at once.

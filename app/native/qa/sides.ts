@@ -2,7 +2,7 @@
 //
 //   (app/desktop) pnpm build:test; QA_SCALE=2 node ../native/qa/sides.ts <folder> months '#/factory' week 1240x2600 light [press…]
 //
-// Each `press` is a button or a menu's row to press first, by its name.
+// Each `press` is a button or a menu's row to press first, by its name; `type:words` types them in the page's last field.
 import path from "node:path";
 import { launch, setView } from "../../desktop/qa/harness.ts";
 import { sizes } from "../../desktop/qa/registry.ts";
@@ -16,6 +16,12 @@ try {
   await run.page.evaluate((to) => { location.hash = to; }, route!);
   await run.settled();
   for (const press of presses) {
+    if (press.startsWith("type:")) {
+      await run.page.getByRole("textbox").last().click();
+      await run.page.keyboard.type(press.slice("type:".length));
+      await run.settled();
+      continue;
+    }
     const [role, words] = press.includes(":") ? press.split(":") : ["button", press];
     const at = role === "text" ? run.page.getByText(words!) : run.page.getByRole(role as "button", { name: words! });
     await at.first().click({ timeout: 5000 });
