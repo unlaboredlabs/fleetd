@@ -11,6 +11,7 @@ import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
 import { ingestNode } from "../src/hub/time/ingest.ts";
+import { projectSome } from "../src/hub/time/project.ts";
 import { PRUNE_BATCH as spanBatch, prune as pruneTime, write } from "../src/hub/time/store.ts";
 import { catchUp } from "../src/hub/workspace_usage/fold.ts";
 import { estimateReviewCostUsd, period, reviewUsage } from "../src/hub/workspace_usage/read.ts";
@@ -465,7 +466,7 @@ function working() {
     kit.hub.db.transaction((c) =>
       ingestNode(c, machine, 0, [{ key: `run/${id}`, kind: "run", sessionId: thread as never, runId: id, startMs, endMs: startMs + 60_000, status: "ok", extra }]),
     );
-  return { ...kit, db, at, task, run };
+  return { ...kit, db, bot, at, task, run };
 }
 const someTokens = { inputTokens: 1_000_000, cacheReadTokens: 0, cacheWriteTokens: 0, runOutputTokens: 100_000 };
 
@@ -503,6 +504,18 @@ test("Usage counts the tokens of leads, agents and reviews, for each their bot, 
   expect(of("p_maya")).toMatchObject({ runs: 1, valueUsd: 1 });
   expect(out.unattributed.tokens?.runs).toBe(0);
   expect(out.days.reduce((n, d) => n + (d.tokens?.runs ?? 0), 0)).toBe(5);
+});
+
+test.each(["devbox", "devbox-2"])("a lead's turn for an order counts for who started it, the bot on devbox and its lead on %s", async (machine) => {
+  const kit = working();
+  kit.db.query("UPDATE leads SET thread_machine = ? WHERE thread_id = 'lead'").run(machine);
+  const at = new Date(kit.at).toISOString();
+  events(kit.hub).append({ ...kit.bot, threadId: "lead", type: "lead.woken", summary: "", at, data: { triggers: ["order"], firstTriggerAt: at, workstreamIds: ["W901"] } });
+  while (projectSome(kit.hub, 1_000));
+  kit.run("lead", "l1", { model: "claude-opus-5-6", ...someTokens }, kit.at + 1_000, machine);
+  const out = await call(kit, 7);
+  expect(out.members.find((m) => m.person.personId === "p_tom")?.counts.tokens?.runs).toBe(1);
+  expect(out.unattributed.tokens?.runs).toBe(0);
 });
 
 test("a run sent again, after a restart or a fold, counts once; an open one when it ends", async () => {
