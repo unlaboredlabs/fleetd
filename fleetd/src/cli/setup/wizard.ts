@@ -7,6 +7,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { NotImplemented } from "../../shared/errors.ts";
 import { fleetdDir } from "../../shared/home.ts";
+import { COMPANY, type Company } from "../../../../app/desktop/src/shared/companies.ts";
 import { type GitIdentity, isMachineId, parseGitIdentity, type SetupState } from "../common.ts";
 import { localHostName, machineIdFromHost } from "../project.ts";
 import * as tty from "../tty.ts";
@@ -17,7 +18,7 @@ import * as antigravity from "../../node/runner/antigravity.ts";
 import { ensureCodex } from "../../node/runner/codex_install.ts";
 import { ensure as ensureGrok } from "../../node/runner/grok_install.ts";
 import { JOIN_USES_ALL, JOIN_USES_FILE, type JoinUses, joinUsesOf } from "../../shared/node_link.ts";
-import { type AsAdmin, asOwner, claudeKey, signIn } from "./connect_steps.ts";
+import { type AsAdmin, asOwner, companyKey, companySignIn, ownEndpoint, signIn } from "./connect_steps.ts";
 import { type Added, candidates, Stop, join as joinHubAs, localArgs, newJoinLine } from "./machine.ts";
 import { keepAnswer } from "./answers.ts";
 import { setupRows } from "../../node/agents_mac/rows.ts";
@@ -679,18 +680,29 @@ async function inviteStep(opts: InitOptions, ui: Ui, list: Checklist) {
 export async function walk(opts: InitOptions, ui: Ui, list: Checklist, client: import("../mcp_client.ts").McpClient, step: any, admin: AsAdmin = (use) => asOwner(opts.home, use)): Promise<string> {
   const steps = await import("./steps.ts");
   if (ui.interactive && step.id === "claude") {
-    const picked = await ui.select(list, "Connect a model", [
-      ["login", "Sign in", "with Claude"],
-      ["key", "Use a Claude API key", "Anthropic bills your account for workspace use"],
+    const picked = await ui.select<Company | "endpoint" | "later">(list, "Connect a model", [
+      ["claude", COMPANY.claude.name, ""],
+      ["openai", COMPANY.openai.name, ""],
+      ["google", COMPANY.google.name, ""],
+      ["xai", COMPANY.xai.name, ""],
+      ["endpoint", "Your own endpoint", "a gateway, or models on your own server"],
       ["later", "Later", ""],
-    ], "login");
+    ], "claude");
     if (picked === "later") {
       keepAnswer(opts.home, { claudeLogin: "skipped" });
       return step.status === "done" ? "done" : "later";
     }
-    const connected = picked === "key"
-      ? await claudeKey(ui, list, client, admin)
-      : await signIn(ui, list, candidates(opts.previous?.machines ?? {}, [], [])[0]!.machineId, admin);
+    const how = picked === "endpoint" ? "endpoint" : await ui.select(list, `Connect ${COMPANY[picked].name}`, [
+      ["login", COMPANY[picked].signIn, "your subscription"],
+      ["key", "Use an API key", "billed to your account there"],
+    ], "login");
+    const connected = picked === "endpoint"
+      ? await ownEndpoint(ui, list, client, admin)
+      : how === "key"
+        ? await companyKey(ui, list, client, admin, picked)
+        : picked === "claude"
+          ? await signIn(ui, list, candidates(opts.previous?.machines ?? {}, [], [])[0]!.machineId, admin)
+          : await companySignIn(ui, list, admin, picked);
     if (!connected) return "todo";
   } else if (ui.interactive && step.id === "github") {
     const { githubOneTrip } = await import("../github_app.ts");

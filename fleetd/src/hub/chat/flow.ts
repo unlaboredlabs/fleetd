@@ -806,7 +806,7 @@ export function machineAway(hub: Hub, m: MachineId): string | undefined {
   }
   if (!writeQueue(hub).isConnected(m)) {
     const name = machine.name.trim() === "" ? m : machine.name;
-    return `${name} isn't connected, so your message waits and goes in once it is. If ${name} is on, Repair it in ${settingsPath()} › Machines on desktop or web.`;
+    return `${name} isn't connected, so your message waits and goes in once it is. If ${name} is on, Repair it in ${settingsPath()} › Machines on a computer.`;
   }
   return undefined;
 }

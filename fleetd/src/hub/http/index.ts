@@ -13,6 +13,7 @@ import { relay } from "../machine_roles/relay.ts";
 import { previewDialRoute, previewNameOf, servePreview } from "../share_links/serve.ts";
 import { mcp } from "../mcp/http.ts";
 import { googleCallback } from "../google/callback.ts";
+import { page } from "../mcp_oauth/page.ts";
 import { oauthCallback } from "../mcp_oauth/callback.ts";
 import { dialRoute } from "../tailnet/route.ts";
 import { macPair, pair } from "../pair/http.ts";
@@ -27,8 +28,13 @@ export const SHUTDOWN_GRACE_MS = 800;
 
 const healthz: Route = () => json({ ok: true, version: VERSION, protocol: PROTOCOL_VERSION });
 
+/** The workspace's address in a browser: it runs, and it is used from the app. No name, version or anything else of its. */
+const front: Route = () =>
+  page(200, "This fleetd workspace is running", "It has no pages of its own: open it in the fleetd app on your computer or phone.", { href: "https://fleetd.sh/docs/install", text: "Get the app" });
+
 /** The Rust router's routes, in its order. `ANY` takes every method. */
 export const ROUTES: [method: "GET" | "POST" | "ANY", path: string, route: Route][] = [
+  ["GET", "/", front],
   ["GET", "/healthz", healthz],
   ["ANY", "/mcp", gzipped(mcp)],
   ["GET", "/app", app],

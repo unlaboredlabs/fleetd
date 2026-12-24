@@ -1,8 +1,10 @@
-// `fleetd init`'s own Claude step against a stand-in hub client: the hub's API key is sealed here to each machine (never
-// the agents' Mac), with Anthropic's own endpoint kept as none.
+// `fleetd init`'s "Connect a model" against a stand-in hub client: a company's key or an own endpoint's is sealed here to
+// each machine (never the agents' Mac) and tested before it is said to work, and a sign-in ends at its own page.
 import { expect, test } from "bun:test";
-import { boxesOf, endpointProblem, keyOf, sealTo } from "../../src/cli/setup/connect_steps.ts";
+import { type AsAdmin, boxesOf, companyKey, companySignIn, endpointProblem, ownEndpoint, sealTo } from "../../src/cli/setup/connect_steps.ts";
 import type { McpClient } from "../../src/cli/mcp_client.ts";
+import { Checklist } from "../../src/cli/setup/checklist.ts";
+import { Ui } from "../../src/cli/setup/wizard.ts";
 import { openSealed, publicKeyOf } from "../../src/shared/sealed_box.ts";
 import { Fleet } from "./fleet.ts";
 
@@ -22,9 +24,6 @@ test("the key is sealed to each machine's box key, the agents' Mac never; a past
   const sealed = sealTo(boxes, "sk-ant-api03-standin");
   expect(new TextDecoder().decode(openSealed(secretA, Buffer.from(sealed[0]!.sealed, "base64"))!)).toBe("sk-ant-api03-standin");
   expect(new TextDecoder().decode(openSealed(secretB, Buffer.from(sealed[1]!.sealed, "base64"))!)).toBe("sk-ant-api03-standin");
-  expect(keyOf(' "sk-ant-api03-x"\n')).toBe("sk-ant-api03-x");
-  expect(keyOf("two words")).toBeUndefined();
-  expect(keyOf("")).toBeUndefined();
   expect(endpointProblem("http://100.101.102.103:8317")).toBeUndefined();
   expect(endpointProblem("http://devbox.tail1234.ts.net:8317/v1")).toBeUndefined();
   expect(endpointProblem("100.101.102.103:8317")).toBe("the endpoint must start with https:// or http://");
@@ -56,3 +55,120 @@ test("the save speaks for the workspace's owner, as only a person who administer
     await fleet.stop();
   }
 }, 60_000);
+
+/** A person at the terminal who answers each prompt in turn: `answers` by the start of the prompt's words. */
+class Typed extends Ui {
+  readonly asked: string[] = [];
+  constructor(private readonly answers: Record<string, string>) {
+    super(true);
+  }
+  private take(prompt: string, check?: (s: string) => string | undefined): string {
+    this.asked.push(prompt);
+    const found = Object.entries(this.answers).find(([start]) => prompt.startsWith(start));
+    if (found === undefined) throw new Error(`nobody answers "${prompt}"`);
+    const problem = check?.(found[1]);
+    if (problem !== undefined) throw new Error(`${prompt}: ${problem}`);
+    return found[1];
+  }
+  override input(_: Checklist, prompt: string, fallback: string, __: string, check: (s: string) => string | undefined): Promise<string> {
+    const typed = Object.keys(this.answers).some((start) => prompt.startsWith(start));
+    return Promise.resolve(typed ? this.take(prompt, check) : fallback);
+  }
+  override secret(_: Checklist, prompt: string): Promise<string> {
+    return Promise.resolve(this.take(prompt));
+  }
+  override select<T>(_: Checklist, prompt: string, items: [T, string, string][]): Promise<T> {
+    const label = this.take(prompt);
+    return Promise.resolve(items.find(([, l]) => l === label)![0]);
+  }
+  override async lineUntil(_: Checklist, prompt: string, __: string, ended: () => Promise<boolean>): Promise<"ended"> {
+    this.asked.push(prompt);
+    while (!(await ended())) await Bun.sleep(1);
+    return "ended";
+  }
+}
+
+type Said = { tool: string; input: any };
+/** A hub that answers each tool as `answer` says, with the machines above. */
+function standIn(answer: Record<string, (input: any) => unknown>) {
+  const said: Said[] = [];
+  const client = {
+    callTool: (tool: string, input: any) => {
+      if (tool === "fleetd_status") return Promise.resolve({ isError: false, body: { machines } });
+      said.push({ tool, input });
+      return Promise.resolve({ isError: false, body: answer[tool]!(input) });
+    },
+  } as unknown as McpClient;
+  const admin: AsAdmin = (use) => use(client);
+  return { said, client, admin };
+}
+const opened = (secret: Uint8Array, sealed: string) => new TextDecoder().decode(openSealed(secret, Buffer.from(sealed, "base64"))!);
+const lines = (list: Checklist) => list.items.map((i) => `${i.state} ${i.title}: ${i.detail}`);
+
+test("OpenAI's, Google's and Grok Build's keys are saved from the terminal, sealed to each machine, and tested", async () => {
+  for (const [company, set, tested] of [
+    ["openai", "openai_key_set", "openai_key_test"],
+    ["google", "gemini_key_set", "gemini_key_test"],
+    ["xai", "xai_key_set", "xai_key_test"],
+  ] as const) {
+    const hub = standIn({ [set]: () => ({}), [tested]: () => ({ test: { ok: true } }) });
+    const list = new Checklist();
+    const ui = new Typed({ "": " made-up-key\n" });
+    expect(await companyKey(ui, list, hub.client, hub.admin, company)).toBe(true);
+    expect(hub.said.map((c) => c.tool)).toEqual([set, tested]);
+    const sealed = hub.said[0]!.input.sealed as { machineId: string; sealed: string }[];
+    expect(sealed.map((x) => x.machineId)).toEqual(["devbox", "hosted"]);
+    expect(opened(secretA, sealed[0]!.sealed)).toBe("made-up-key");
+    expect(JSON.stringify(hub.said)).not.toContain("made-up-key");
+    expect(lines(list).at(-1)).toContain("and it works");
+  }
+});
+
+test("a key its company refuses is said so, never as connected", async () => {
+  const hub = standIn({ openai_key_set: () => ({}), openai_key_test: () => ({ test: { ok: false, error: "OpenAI refused the key." } }) });
+  const list = new Checklist();
+  expect(await companyKey(new Typed({ "": "made-up-key" }), list, hub.client, hub.admin, "openai")).toBe(false);
+  expect(lines(list).at(-1)).toContain("doesn't work: OpenAI refused the key");
+});
+
+test("a sign-in with ChatGPT takes the address the browser ends on, and Grok Build's is waited for", async () => {
+  const chatgpt = standIn({ model_signin: (i) => (i.code === undefined ? { loginUrl: "https://auth.example/start" } : { signedIn: "Plus" }) });
+  const address = "http://localhost:1455/auth/callback?code=made-up&state=x";
+  expect(await companySignIn(new Typed({ "Address your browser ended on": address }), new Checklist(), chatgpt.admin, "openai")).toBe(true);
+  expect(chatgpt.said.map((c) => c.input)).toEqual([{ provider: "openai" }, { provider: "openai", code: address }]);
+
+  let asked = 0;
+  const grok = standIn({ model_signin: (i) => (i.code === "finish" && ++asked > 2 ? { signedIn: "Grok Build" } : { loginUrl: "https://auth.example/grok" }) });
+  expect(await companySignIn(new Typed({}), new Checklist(), grok.admin, "xai", 1)).toBe(true);
+  expect(new Set(grok.said.map((c) => c.input.attemptId)).size).toBe(1);
+  expect(grok.said.map((c) => c.input.code)).toEqual([undefined, "finish", "finish", "finish"]);
+});
+
+test("an own endpoint is tested, added and one of its models switched on; one that lists none takes a typed one", async () => {
+  const added = { connection: { id: "c_1", name: "gateway" } };
+  const lists = standIn({
+    ai_connection_add: () => added,
+    ai_connection_models_get: () => ({ models: [{ id: "chat-only", name: "chat-only", tools: false }, { id: "qwen", name: "Qwen" }] }),
+    ai_connection_model_set: () => ({}),
+  });
+  const ui = new Typed({ Address: "http://localhost:11434/v1/", "API key": "", "Model to use": "Qwen", "Context size": "128,000" });
+  expect(await ownEndpoint(ui, new Checklist(), lists.client, lists.admin)).toBe(true);
+  expect(lists.said).toEqual([
+    { tool: "ai_connection_add", input: { name: "localhost", address: "http://localhost:11434/v1" } },
+    { tool: "ai_connection_models_get", input: { connectionId: "c_1" } },
+    { tool: "ai_connection_model_set", input: { connectionId: "c_1", id: "qwen", enabled: true, context: 128_000 } },
+  ]);
+
+  const silent = standIn({ ai_connection_add: (i) => (i.model === undefined ? { needsModel: true } : added) });
+  expect(await ownEndpoint(new Typed({ Address: "api.acme.dev/v1", "API key": "made-up-key", "Model ID": "acme-1", "Context size": "64000" }), new Checklist(), silent.client, silent.admin)).toBe(true);
+  expect(silent.said.map((c) => [c.input.name, c.input.address, c.input.model])).toEqual([
+    ["acme.dev", "https://api.acme.dev/v1", undefined],
+    ["acme.dev", "https://api.acme.dev/v1", { id: "acme-1", context: 64_000 }],
+  ]);
+  expect(opened(secretA, silent.said[1]!.input.sealed[0].sealed)).toBe("made-up-key");
+
+  const wrong = standIn({ ai_connection_add: () => ({ failure: { at: "address", text: "Nothing answers there." } }) });
+  const list = new Checklist();
+  expect(await ownEndpoint(new Typed({ Address: "http://localhost:1/v1", "API key": "" }), list, wrong.client, wrong.admin)).toBe(false);
+  expect(lines(list).at(-1)).toContain("Nothing answers there");
+});

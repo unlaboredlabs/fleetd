@@ -9,6 +9,7 @@ import { Check, MoreHorizontal } from "lucide-react";
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import type { ClaudeAccountRow, ClaudeAccountsGetOutput, ClaudeRunsOn, ClaudeSealedOn, ClaudeTest, KnownModelProvider, OpenaiStatusOutput, PersonModel, PersonRef, ProjectRef, UsageStatus } from "../../../shared/contracts";
 import { endpointShown, endpointToSave } from "../../../shared/claudeEndpoint";
+import { COMPANY, type Company } from "../../../shared/companies";
 import { useData, useDataLayer, useHub, useToolQuery } from "../../src/data/react";
 import { Presets } from "./Presets";
 import { CallError } from "../../src/data/queries";
@@ -17,7 +18,7 @@ import { useNow } from "../live";
 import { HubText } from "../projects/HubText";
 import { PauseNotice } from "../admin/PauseNotice";
 import { useAdministers } from "../admin/role";
-import { accountPauses, accountWords, CONSOLE_KEYS, KEY_PLACEHOLDER, roomWords, sealedLine, testLine } from "./claudeModel";
+import { accountPauses, accountWords, roomWords, sealedLine, testLine } from "./claudeModel";
 import { CLOUD_NOT_READY, ConfirmRemove, Problem, TestResult, useMachines, useNoMachine, useSave, useTest, type Tried } from "./claudeParts";
 import { useGoogle, useMachineName } from "./GoogleSignIn";
 import { errorText, useHubCall, useLive, useRefetch, useShown } from "./hub";
@@ -35,20 +36,12 @@ import { TailnetHint, useTailnet } from "./Tailscale";
 import a from "./ai.module.css";
 import s from "./settings.module.css";
 
+export type { Company } from "../../../shared/companies";
+
 const noInput = {};
 
 /** openai_status: where the workspace's OpenAI key is held, and the bots with a key of their own. */
 const useOpenai = (): OpenaiStatusOutput | undefined => useToolQuery("openai_status", noInput, { enabled: useLive() }).data;
-
-export type Company = "claude" | KnownModelProvider;
-
-/** Each company as the page names it: its row, its sign-in, where its keys are made. */
-const COMPANY: Record<Company, { name: string; signIn: string; keysAt: string; keysUrl: string; keyHint: string }> = {
-  claude: { name: "Claude", signIn: "Sign in with Claude", keysAt: "the Claude Console", keysUrl: CONSOLE_KEYS, keyHint: KEY_PLACEHOLDER },
-  google: { name: "Google Antigravity", signIn: "Sign in with Google", keysAt: "Google AI Studio", keysUrl: "https://aistudio.google.com/apikey", keyHint: "AIza…" },
-  xai: { name: "Grok Build", signIn: "Sign in with your Grok subscription", keysAt: "the xAI Console", keysUrl: "https://console.x.ai/team/default/api-keys", keyHint: "xai-…" },
-  openai: { name: "OpenAI", signIn: "Sign in with ChatGPT", keysAt: "OpenAI's platform", keysUrl: "https://platform.openai.com/api-keys", keyHint: "sk-…" },
-};
 
 /** The workspace's key for a company, wherever it is kept. */
 type Key = { sealedOn: ClaudeSealedOn[]; endpoint?: string | undefined; lastTest?: ClaudeTest | undefined };
