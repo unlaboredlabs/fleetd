@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
+use rustix::buffer::spare_capacity;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustls::pki_types::ServerName;
 
@@ -230,27 +231,20 @@ impl Stream {
         let from = into.len();
         let Some(tls) = &mut self.tls else {
             loop {
-                let at = into.len();
-                into.resize(at + 16 * 1024, 0);
-                match self.socket.read(&mut into[at..]) {
+                into.reserve(16 * 1024);
+                let room = into.capacity() - into.len();
+                // Into the room itself: clearing 16 KB first costs more than all else a small frame needs.
+                match rustix::io::read(&self.socket, spare_capacity(into)) {
+                    Ok(0) => return Ok(false),
                     Ok(n) => {
-                        into.truncate(at + n);
                         self.received += n as u64;
-                        if n == 0 {
-                            return Ok(false);
-                        }
-                        if n < 16 * 1024 || into.len() - from >= READ_MOST {
+                        if n < room || into.len() - from >= READ_MOST {
                             return Ok(true);
                         }
                     }
-                    Err(e) => {
-                        into.truncate(at);
-                        match e.kind() {
-                            io::ErrorKind::WouldBlock => return Ok(true),
-                            io::ErrorKind::Interrupted => continue,
-                            _ => return Err(e.into()),
-                        }
-                    }
+                    Err(rustix::io::Errno::AGAIN) => return Ok(true),
+                    Err(rustix::io::Errno::INTR) => {}
+                    Err(e) => return Err(io::Error::from(e).into()),
                 }
             }
         };
