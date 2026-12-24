@@ -157,7 +157,7 @@ impl Button {
         if self.disabled {
             return el.disabled(true).border(
                 1.0,
-                if self.kind == Kind::Quiet {
+                if matches!(self.kind, Kind::Ghost | Kind::Quiet) {
                     t.hairline.alpha(0.0)
                 } else {
                     t.hairline
