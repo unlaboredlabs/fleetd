@@ -13,6 +13,7 @@ use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
 use super::model::*;
 use super::*;
+use crate::kit::cover;
 
 const KEY: &str = "sk-made-up-0123";
 
@@ -265,6 +266,20 @@ fn escape_goes_one_step_at_a_time() {
     w.at += 1.0;
     w.frames();
     assert!(!w.there("connections.sheet"));
+}
+
+/// The faces of the bots under it would each draw the whole window again, all the time it is open.
+#[test]
+fn what_is_under_the_sheet_stands_still() {
+    let mut w = window(&[paper()], true);
+    assert!(!cover::page());
+    show(&mut w.rt.state);
+    w.frames();
+    assert!(cover::page());
+    w.press(Key::Escape);
+    w.at += 1.0;
+    w.frames();
+    assert!(!w.there("connections.sheet") && !cover::page());
 }
 
 #[test]
