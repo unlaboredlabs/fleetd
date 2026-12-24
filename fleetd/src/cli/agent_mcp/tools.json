@@ -538,7 +538,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Run commands or use files on the asking person's own computer (real home, login shell). Available only during a turn answering that computer's owner. Actions: list, run (up to 16000 chars, 30s default / 60s max fg, 1800s background: true), read_file, write_file, fetch_file (copies into your temp folder for Read or chat_file), result (read background handle within 30m), stop. Omit computer if the owner has one.",
+   "description": "Run commands or use files on the asking person's own computer (real home, login shell). Available only while answering that owner directly (not orders, automations, background news, or relayed messages). Actions: list, run (16000 chars, 30s default / 60s max fg; use background: true for work that outlives a call — leftover child processes end when a command finishes), read_file, write_file, fetch_file (copies into your temp folder; secret masking is pattern-based on output only, not fetched files), result (read a validly started background handle within 30m), stop (ends what is running now; a command can still leave something behind on purpose). Omit computer if the owner has one.",
    "inputSchema": {
     "properties": {
      "action": { "type": "string", "enum": ["list", "run", "read_file", "write_file", "fetch_file", "result", "stop"] },

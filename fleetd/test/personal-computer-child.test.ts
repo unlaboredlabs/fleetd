@@ -15,7 +15,6 @@ import { LeadRecords } from "../src/hub/leads/records.ts";
 import { personalComputerLinkArea, wirePersonalComputers } from "../src/hub/personal_computers/index.ts";
 import { register as registerPersonalComputers } from "../src/hub/personal_computers/tools.ts";
 import { store } from "../src/hub/store/hub_store.ts";
-import { readActivityHistory } from "../src/personal_computer/history.ts";
 import { generatePersonalComputerKey, readPendingRevokes } from "../src/personal_computer/key.ts";
 import { PC_REFUSE } from "../src/shared/personal_computer.ts";
 import type { PcAppToChild } from "../src/shared/personal_computer_link.ts";
@@ -337,7 +336,7 @@ describe("personal computer child process lifecycle", () => {
     await waitFor(() => !isAlive(sleeperPid), 4000, "sleeper dead after offline off");
     expect(isAlive(sleeperPid)).toBe(false);
     expect(readPendingRevokes(comp.dataDir)).toContain(comp.computerId);
-    expect(readActivityHistory(comp.dataDir).some((e) => e.action === "run" && e.status === "stopped")).toBe(true);
+    expect(existsSync(join(comp.dataDir, "activity.jsonl"))).toBe(false);
 
     await runPromise;
   }, 15_000);

@@ -8,7 +8,6 @@ import type { Hub } from "../api/hub.ts";
 import type { Registry } from "../api/registry.ts";
 import { hook } from "../automations/webhook.ts";
 import { nodeLink } from "../link/socket.ts";
-import { PC_LINK_PATH } from "../../shared/personal_computer_link.ts";
 import { personalComputerLinkRoute } from "../personal_computers/link.ts";
 import { relay } from "../machine_roles/relay.ts";
 import { previewDialRoute, previewNameOf, servePreview } from "../share_links/serve.ts";
@@ -41,7 +40,7 @@ export const ROUTES: [method: "GET" | "POST" | "ANY", path: string, route: Route
   ["ANY", "/login/approve", loginApprove],
   ["POST", "/logout", logout],
   ["GET", "/node/link", nodeLink],
-  ["GET", PC_LINK_PATH, personalComputerLinkRoute],
+  ["GET", "/personal/link", personalComputerLinkRoute],
   ["GET", "/relay/{token}", relay],
   ["GET", "/preview/{token}", previewDialRoute],
   ["GET", "/node/tailnet/dial", dialRoute],

@@ -10,7 +10,7 @@ export const DESCRIPTIONS: [name: string, description: string][] = [
   ["personal_computer_list", "List the signed-in person's enabled personal computers, their online state and any active lead work."],
   ["personal_computer_enable", "Register the signed-in person's desktop computer with its Ed25519 public key so their leads can use it during turns answering them."],
   ["personal_computer_disable", "Turn off and forget one of the signed-in person's personal computers, revoking its key and stopping any running command."],
-  ["personal_computer_stop", "Stop any running lead command on one of the signed-in person's personal computers."],
+  ["personal_computer_stop", "Stop what is currently running on one of the signed-in person's personal computers (a command can still leave something behind on purpose)."],
   ["ai_chip_catalog", "The workspace's available chat models, reasoning efforts and optional speeds. A person's chat_send chips bind agents and reviewers to these choices."],
   ["ai_presets_get", "List your saved chat model presets."],
   ["ai_preset_add", "Save a named chat model, effort and speed in your settings. Returns your presets."],

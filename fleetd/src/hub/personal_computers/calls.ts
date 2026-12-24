@@ -2,8 +2,10 @@
 // Enforces dispatch-bound turn ownership at receipt, re-checks before execution starts, and re-checks before returning
 // any result so nothing runs or leaks after Stop, switch-off, owner removal, or turn change.
 import { Masker } from "../../node/mask.ts";
+import type { ProjectRef } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import {
+  canReadPersonalComputerResult,
   parsePersonalComputerCall,
   PC_REFUSE,
   PC_RESULT_KEEP_MS,
@@ -12,6 +14,7 @@ import {
   pcCommandOutput,
   pcCommandStatus,
   pcFileReadOutput,
+  resolvePersonalComputerTurnOwner,
   selectPersonalComputer,
 } from "../../shared/personal_computer.ts";
 import type { Hub } from "../api/hub.ts";
@@ -20,7 +23,7 @@ import type { LeadCall, LeadCaller } from "../lead_calls/types.ts";
 import { getOn } from "../people/store.ts";
 import { isProject } from "../project_lead/bridge.ts";
 import { store } from "../store/hub_store.ts";
-import { personalComputerTurnOwner } from "./auth.ts";
+import { buildPersonalComputerTurnContext, personalComputerTurnOwner } from "./auth.ts";
 import { PcLinkError, personalComputerLinkArea } from "./link.ts";
 import { getPersonalComputer, listAllEnabled, listEnabledForPerson, toWireComputer } from "./store.ts";
 
@@ -31,9 +34,11 @@ const EXTRA_RPC_GRACE_MS = 15_000;
 
 type BgJob = {
   ownerPersonId: string;
+  bot: ProjectRef;
   botKey: string;
   computerId: string;
   computerName: string;
+  summary: string;
   expires: number;
   running: boolean;
   output?: ReturnType<typeof pcCommandOutput>;
@@ -66,6 +71,27 @@ export function invalidatePersonalComputerJobs(
       job.output = undefined;
       job.error = undefined;
     }
+  }
+}
+
+/** Reconciles an offline Stop notice reported when a computer reconnects after dropping during a background run. */
+export function applyLatePersonalComputerRunResult(
+  hub: Hub,
+  computerId: string,
+  frame: { runId: string; stoppedByPerson?: boolean },
+): void {
+  if (frame.stoppedByPerson !== true) return;
+  const jobs = personalComputerJobs(hub);
+  const job = jobs.get(frame.runId);
+  if (!job || job.computerId !== computerId || job.switchOff) return;
+  const alreadyStopped = job.stoppedByPerson === true;
+  job.stoppedByPerson = true;
+  job.running = false;
+  job.output = undefined;
+  job.error = undefined;
+  job.expires = Math.max(job.expires === Infinity ? 0 : job.expires, hub.clock.now() + PC_RESULT_KEEP_MS);
+  if (!alreadyStopped) {
+    chat(hub).activity(job.bot, pcActivity(job.computerName, job.summary, "stopped by person"));
   }
 }
 
@@ -111,8 +137,10 @@ function recheckBeforeStart(
 
 function recheckBeforeDelivery(
   hub: Hub,
+  caller: LeadCaller,
   expectedOwnerPersonId: string,
   computerId: string,
+  checkTurn = true,
 ): void {
   const owner = getOn(hub.db.conn, expectedOwnerPersonId);
   if (!owner || owner.removedAt !== undefined) {
@@ -121,6 +149,16 @@ function recheckBeforeDelivery(
   const stored = getPersonalComputer(hub.db.conn, computerId);
   if (!stored || stored.revokedAt !== undefined) {
     throw new ToolError("forbidden", PC_REFUSE.switchOff);
+  }
+  if (checkTurn) {
+    // Recheck the turn before handing back a result: a teammate may have steered or joined while the call was in flight.
+    const turn = personalComputerTurnOwner(hub, caller);
+    if (!turn.ok) {
+      throw new ToolError("forbidden", turn.message);
+    }
+    if (turn.personId !== expectedOwnerPersonId) {
+      throw new ToolError("forbidden", PC_REFUSE.notOwner);
+    }
   }
 }
 
@@ -139,11 +177,10 @@ export async function personalComputerCall(
   caller: LeadCaller,
   call: LeadCall,
 ): Promise<Record<string, unknown>> {
-  // Check #1 (at receipt): only a lead answering its owner's turn.
-  const turn = personalComputerTurnOwner(hub, caller);
-  if (!turn.ok) throw new ToolError("forbidden", turn.message);
-  const ownerPersonId = turn.personId;
-
+  // Never allow non-lead callers (worker tasks, memory refresh, direct person calls) for any action.
+  if (caller.agent.kind !== "lead") {
+    throw new ToolError("forbidden", PC_REFUSE.notLead);
+  }
   const bot = caller.projectRef;
   if (!isProject(hub.db.conn, bot, false)) {
     throw new ToolError("forbidden", "Only an active bot can use a personal computer.");
@@ -156,26 +193,30 @@ export async function personalComputerCall(
   const botKey = JSON.stringify([bot.machineId, bot.projectId]);
   const botTitle = store(hub).projectGet(bot)?.title ?? bot.projectId;
 
-  if (parsed.action === "list") {
-    const owned = listEnabledForPerson(hub.db.conn, ownerPersonId);
-    return {
-      mineToUseNow: true,
-      ownerPersonId,
-      computers: owned.map((c) => toWireComputer(c, pcLink.liveState(c.computerId))),
-    };
-  }
+  const turnCtx = buildPersonalComputerTurnContext(hub, caller);
 
+  // Reading the outcome of a long command that was validly started in the owner's turn is allowed in a later
+  // turn of this same lead (e.g. an order/background follow-up), unless another person, another bot, or a relay
+  // is in the turn, the switch was turned off, or the owner left the workspace. Starting anything new or touching
+  // other files always requires the owner's own direct turn below.
   if (parsed.action === "result") {
     const job = jobs.get(parsed.handle);
-    if (!job || job.ownerPersonId !== ownerPersonId || job.botKey !== botKey) {
+    if (!job || job.botKey !== botKey) {
       throw new ToolError("not_found", PC_REFUSE.handleNotFound);
+    }
+    const allowed = canReadPersonalComputerResult(turnCtx, job.ownerPersonId);
+    if (!allowed.ok) {
+      throw new ToolError("forbidden", allowed.message);
     }
     if (job.switchOff) {
       jobs.delete(parsed.handle);
       throw new ToolError("forbidden", PC_REFUSE.switchOff);
     }
-    // Re-verify the computer is still turned on and owner still in workspace before returning buffered output.
-    recheckBeforeDelivery(hub, ownerPersonId, job.computerId);
+    // Re-verify the computer is still turned on, connected (app hasn't quit), and owner still in workspace before returning buffered output.
+    recheckBeforeDelivery(hub, caller, job.ownerPersonId, job.computerId, false);
+    if (!pcLink.isOnline(job.computerId)) {
+      throw new ToolError("machine_offline", PC_REFUSE.offline(job.computerName));
+    }
     if (job.stoppedByPerson) {
       return {
         handle: parsed.handle,
@@ -193,6 +234,20 @@ export async function personalComputerCall(
       return { handle: parsed.handle, computerId: job.computerId, computerName: job.computerName, running: true };
     }
     return { handle: parsed.handle, computerId: job.computerId, computerName: job.computerName, running: false, ...job.output };
+  }
+
+  // Check #1 (at receipt): every other action requires a lead turn directly answering the owner.
+  const turn = resolvePersonalComputerTurnOwner(turnCtx);
+  if (!turn.ok) throw new ToolError("forbidden", turn.message);
+  const ownerPersonId = turn.personId;
+
+  if (parsed.action === "list") {
+    const owned = listEnabledForPerson(hub.db.conn, ownerPersonId);
+    return {
+      mineToUseNow: true,
+      ownerPersonId,
+      computers: owned.map((c) => toWireComputer(c, pcLink.liveState(c.computerId))),
+    };
   }
 
   if (parsed.action === "stop") {
@@ -271,12 +326,12 @@ export async function personalComputerCall(
         if (reply.t !== "pc_run_result") {
           throw new PcLinkError("lost", PC_REFUSE.lost);
         }
-        // Check #3: drop late results if switched off or owner removed while running.
+        // Check #3: drop late results if switched off, owner removed, or (for foreground calls) another person joined the turn.
         if (job?.switchOff) {
           logActivity("stopped (switch off)");
           throw new ToolError("forbidden", PC_REFUSE.switchOff);
         }
-        recheckBeforeDelivery(hub, ownerPersonId, target.computerId);
+        recheckBeforeDelivery(hub, caller, ownerPersonId, target.computerId, !job);
         if (reply.stoppedByPerson || job?.stoppedByPerson) {
           logActivity("stopped by person");
           if (job) {
@@ -337,9 +392,11 @@ export async function personalComputerCall(
     }
     const job: BgJob = {
       ownerPersonId,
+      bot,
       botKey,
       computerId: target.computerId,
       computerName: target.name,
+      summary,
       expires: Infinity,
       running: true,
     };
@@ -359,6 +416,7 @@ export async function personalComputerCall(
 
   if (parsed.action === "read_file") {
     logActivity("started");
+    let loggedEnd = false;
     try {
       const reply = await pcLink.request(
         target.computerId,
@@ -373,14 +431,16 @@ export async function personalComputerCall(
         FILE_RPC_TIMEOUT_MS,
       );
       if (reply.t !== "pc_read_file_result") throw new PcLinkError("lost", PC_REFUSE.lost);
-      recheckBeforeDelivery(hub, ownerPersonId, target.computerId);
+      recheckBeforeDelivery(hub, caller, ownerPersonId, target.computerId, true);
       if (reply.error) {
         const errText = mask.text(reply.error);
         logActivity(`failed: ${errText}`);
+        loggedEnd = true;
         throw new ToolError("failed", errText);
       }
       if (reply.binary) {
         logActivity("binary file");
+        loggedEnd = true;
         return {
           computerId: target.computerId,
           computerName: target.name,
@@ -398,16 +458,18 @@ export async function personalComputerCall(
         ...(reply.nextOffset !== undefined ? { nextOffset: reply.nextOffset } : {}),
       });
       logActivity(reply.truncated ? `read ${reply.bytesRead ?? 0} of ${reply.totalBytes ?? 0} bytes` : `read ${reply.bytesRead ?? 0} bytes`);
+      loggedEnd = true;
       return { computerId: target.computerId, computerName: target.name, path: parsed.path, ...formatted };
     } catch (error) {
       const mapped = mapLinkError(error, target.name);
-      if (!(error instanceof ToolError)) logActivity("failed");
+      if (!loggedEnd) logActivity(mapped.code === "forbidden" ? "refused" : "failed");
       throw mapped;
     }
   }
 
   if (parsed.action === "write_file") {
     logActivity("started");
+    let loggedEnd = false;
     try {
       const reply = await pcLink.request(
         target.computerId,
@@ -422,13 +484,15 @@ export async function personalComputerCall(
         FILE_RPC_TIMEOUT_MS,
       );
       if (reply.t !== "pc_write_file_result") throw new PcLinkError("lost", PC_REFUSE.lost);
-      recheckBeforeDelivery(hub, ownerPersonId, target.computerId);
+      recheckBeforeDelivery(hub, caller, ownerPersonId, target.computerId, true);
       if (reply.error) {
         const errText = mask.text(reply.error);
         logActivity(`failed: ${errText}`);
+        loggedEnd = true;
         throw new ToolError("failed", errText);
       }
       logActivity(`wrote ${reply.bytesWritten ?? 0} bytes`);
+      loggedEnd = true;
       return {
         computerId: target.computerId,
         computerName: target.name,
@@ -437,13 +501,21 @@ export async function personalComputerCall(
       };
     } catch (error) {
       const mapped = mapLinkError(error, target.name);
-      if (!(error instanceof ToolError)) logActivity("failed");
+      if (!loggedEnd) logActivity(mapped.code === "forbidden" ? "refused" : "failed");
       throw mapped;
     }
   }
 
-  // fetch_file (chunked transfer into the lead's local folder via agent-mcp)
-  if (parsed.offset === 0) logActivity("started");
+  // fetch_file (chunked transfer into the lead's local folder via agent-mcp).
+  // Record every fetch call with its offset (appended after path clipping so long paths never hide the offset).
+  const fetchSummary = mask.text(
+    `${pcActionSummary("fetch_file", parsed.path)} (offset ${parsed.offset})`,
+  );
+  const logFetchActivity = (status: string) => {
+    chat(hub).activity(bot, pcActivity(target.name, fetchSummary, mask.text(status)));
+  };
+  logFetchActivity("started");
+  let loggedFetchEnd = false;
   try {
     const reply = await pcLink.request(
       target.computerId,
@@ -458,17 +530,17 @@ export async function personalComputerCall(
       FILE_RPC_TIMEOUT_MS,
     );
     if (reply.t !== "pc_fetch_file_result") throw new PcLinkError("lost", PC_REFUSE.lost);
-    recheckBeforeDelivery(hub, ownerPersonId, target.computerId);
+    recheckBeforeDelivery(hub, caller, ownerPersonId, target.computerId, true);
     if (reply.error) {
       const errText = mask.text(reply.error);
-      logActivity(`failed: ${errText}`);
+      logFetchActivity(`failed: ${errText}`);
+      loggedFetchEnd = true;
       throw new ToolError("failed", errText);
     }
     const bytes = reply.bytes ?? 0;
     const chunkLen = reply.dataB64 ? Buffer.from(reply.dataB64, "base64").length : 0;
-    if (parsed.offset + chunkLen >= bytes) {
-      logActivity(`fetched ${bytes} bytes`);
-    }
+    logFetchActivity(`fetched ${chunkLen} bytes at offset ${parsed.offset} (of ${bytes})`);
+    loggedFetchEnd = true;
     return {
       computerId: target.computerId,
       computerName: target.name,
@@ -480,7 +552,7 @@ export async function personalComputerCall(
     };
   } catch (error) {
     const mapped = mapLinkError(error, target.name);
-    if (!(error instanceof ToolError)) logActivity("failed");
+    if (!loggedFetchEnd) logFetchActivity(mapped.code === "forbidden" ? "refused" : "failed");
     throw mapped;
   }
 }

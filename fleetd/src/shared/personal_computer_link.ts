@@ -2,7 +2,7 @@
 // for a person's own computer. Kept completely separate from `/node/link` and machine tables so a personal computer
 // never touches machine placement, counts, updates, limits or health.
 import { verifyEd25519 } from "./upgrade_proof.ts";
-import type { PcActiveWork, PersonalComputerActivityEntry, PersonalComputerPlatform } from "./personal_computer.ts";
+import type { PcActiveWork, PersonalComputerPlatform } from "./personal_computer.ts";
 
 /** Dedicated WebSocket route for personal computers (separate from `/node/link`). */
 export const PC_LINK_PATH = "/personal/link";
@@ -122,7 +122,7 @@ export type PcHubFrame =
   | { t: "pc_read_file"; id: string; botTitle: string; path: string; offset?: number; limit?: number }
   | { t: "pc_write_file"; id: string; botTitle: string; path: string; content: string; append?: boolean }
   | { t: "pc_fetch_file"; id: string; botTitle: string; path: string; offset: number; length: number }
-  | { t: "pc_stop"; id: string; runId?: string };
+  | { t: "pc_stop"; id: string; runId?: string; byPerson?: boolean };
 
 /** Personal computer -> hub / cloud frames over `/personal/link`. */
 export type PcClientFrame =
@@ -191,7 +191,7 @@ export type PcChildConfig = {
   computerId: string;
   name: string;
   platform: PersonalComputerPlatform;
-  /** Dedicated small folder for this computer's local history & state, separate from `~/.fleetd/node` and `~/.fleetd/hub`. */
+  /** Dedicated small folder for this computer's local state (e.g. offline pending revokes), separate from `~/.fleetd/node` and `~/.fleetd/hub`. */
   dataDir: string;
   /** Raw 32-byte Ed25519 private seed, base64, unsealed in memory from the app's keychain/safeStorage. */
   privateKeyB64: string;
@@ -211,8 +211,7 @@ export type PcAppToChild =
 export type PcChildToApp =
   | { t: "ready" }
   | { t: "state"; connected: boolean; active: PcActiveWork | null; error?: string }
-  | { t: "revoked"; reason: string }
-  | { t: "activity"; entry: PersonalComputerActivityEntry };
+  | { t: "revoked"; reason: string };
 
 /** Builds the `/personal/link` WebSocket URL from a workspace's HTTP(S) or WS(S) base URL. */
 export function personalLinkUrl(hubUrl: string): string {

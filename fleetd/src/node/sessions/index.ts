@@ -29,7 +29,7 @@ import { keptTo, RETRY_MESSAGE, type MachineEvent, type McpSessionConfig, type M
 import type { NodeBoxKey } from "../identity.ts";
 import { type LeadRelay, leadSocketPath } from "../lead/index.ts";
 import { dispatchMonitor } from "../monitor_wake.ts";
-import { parentOf, peerSession, type PeerSession } from "../lead/peer.ts";
+import { isSessionToolServer, parentOf, peerSession, type PeerSession } from "../lead/peer.ts";
 import { Masker } from "../mask.ts";
 import { scrubSqliteDb, scrubTranscript, scrubTranscriptInPieces } from "./scrub.ts";
 import { COPIED_ROLES, copyOf, dropStaged, placeRestored, readTranscript, stagedPath, stagePiece, staged } from "./copy.ts";
@@ -1011,6 +1011,8 @@ export class SessionService {
       // A host's own Monitor asks on behalf of its session. Match the exact registered host and its
       // live child, not other descendants of that host or a pid supplied in the frame.
       if (live.link.registration.hostPid === pid && parentOf(live.pid) === pid) return { kind: "session", session: id, host: true };
+      // The session's own `fleetd agent-mcp` tool server is a direct child of the live harness process.
+      if (isSessionToolServer(pid, live.pid)) return { kind: "session", session: id, toolServer: true };
       roots.set(live.pid, id);
     }
     return peerSession(pid, roots);

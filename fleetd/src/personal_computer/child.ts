@@ -9,7 +9,6 @@ import { PersonalComputerClient, type PcWebSocketCtor } from "./client.ts";
 
 export { PersonalComputerClient, type PcWebSocketCtor, type PcWebSocketLike } from "./client.ts";
 export { generatePersonalComputerKey, signPersonalComputerMessage, readPendingRevokes, addPendingRevoke, clearPendingRevoke } from "./key.ts";
-export { readActivityHistory, appendActivityHistory, activityFilePath } from "./history.ts";
 export { resolveHomePath, killRunTree, findRunPids, PC_RUN_ENV_KEY } from "./exec.ts";
 
 type ElectronParentPort = {
@@ -113,7 +112,6 @@ export function runPersonalComputerChild(opts: RunPersonalComputerChildOptions =
             emit({ t: "revoked", reason });
             void stopAndExit(false);
           },
-          onActivity: (entry) => emit({ t: "activity", entry }),
         });
         client.start();
         return;
@@ -162,7 +160,8 @@ export function runPersonalComputerChild(opts: RunPersonalComputerChildOptions =
 }
 
 // Direct execution support (e.g. `bun run fleetd/src/personal_computer/child.ts` or `node ...`).
+// Guarded by `/child.(c|m)?(j|t)s` so Vite-bundled Electron entries (`personalComputerChild.js`) don't auto-start twice.
 const entryHref = process.argv[1] ? pathToFileURL(process.argv[1]).href : undefined;
-if (entryHref && import.meta.url === entryHref) {
+if (entryHref && import.meta.url === entryHref && /\/child\.[cm]?[jt]s$/u.test(entryHref)) {
   runPersonalComputerChild();
 }

@@ -316,7 +316,7 @@ export class LeadWakes {
       }
     }
     const red = includeRed ? redNotices(this.hub, r) : [];
-    const personalComputer = personalComputerDigestLine(this.hub);
+    const personalComputer = "person" in whose ? personalComputerDigestLine(this.hub, whose.person) : undefined;
     const text = renderLeadDigest({
       projectRef: r,
       title: project?.title ?? r.projectId,

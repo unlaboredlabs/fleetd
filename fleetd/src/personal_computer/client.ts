@@ -1,12 +1,12 @@
 // Pure-Node `/personal/link` WebSocket client for a person's own computer.
 // Connects with Ed25519 challenge-response (and upgrade proof when the injected WebSocket supports custom headers),
-// executes commands and file operations in the person's real `$HOME`, tracks live active work, logs local activity,
+// executes commands and file operations in the person's real `$HOME`, tracks live active work,
 // and honors Stop and switch-off immediately (even while offline).
 import { randomUUID } from "node:crypto";
 import {
+  PC_REFUSE,
   pcActionSummary,
   type PcActiveWork,
-  type PersonalComputerActivityEntry,
 } from "../shared/personal_computer.ts";
 import {
   isPcUpgradeProofMessage,
@@ -22,11 +22,13 @@ import {
 } from "../shared/personal_computer_link.ts";
 import {
   fetchPersonalFileChunk,
+  findRunPids,
+  killClientRuns,
+  killRunTree,
   readPersonalFile,
   runPersonalCommand,
   writePersonalFile,
 } from "./exec.ts";
-import { appendActivityHistory } from "./history.ts";
 import { addPendingRevoke, signPersonalComputerMessage } from "./key.ts";
 
 /** Minimal WebSocket interface compatible with both `ws` (Electron/Node) and WHATWG `WebSocket` (Bun/Node). */
@@ -53,7 +55,6 @@ export type PersonalComputerClientOptions = {
   reconnectMaxMs?: number;
   onState?: (state: { connected: boolean; active: PcActiveWork | null; error?: string }) => void;
   onRevoked?: (reason: string) => void;
-  onActivity?: (entry: PersonalComputerActivityEntry) => void;
 };
 
 type ActiveRun = {
@@ -61,9 +62,19 @@ type ActiveRun = {
   botTitle: string;
   summary: string;
   startedAt: string;
-  stop: () => Promise<void>;
+  stop: (byPerson?: boolean) => Promise<void>;
   done: Promise<void>;
   stoppedByPerson: boolean;
+  stoppedByLead: boolean;
+};
+
+type ActiveFileOp = {
+  runId: string;
+  botTitle: string;
+  summary: string;
+  startedAt: string;
+  fetchPath?: string;
+  timer?: ReturnType<typeof setTimeout>;
 };
 
 const WS_OPEN = 1;
@@ -140,6 +151,10 @@ export class PersonalComputerClient {
   private silenceTimer: ReturnType<typeof setTimeout> | undefined;
   private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly activeRuns = new Map<string, ActiveRun>();
+  private activeFileOp: ActiveFileOp | undefined;
+  private readonly stoppedFetchPaths = new Set<string>();
+  private readonly pendingStoppedRuns = new Map<string, { id: string; runId: string }>();
+  private readonly clientId = randomUUID();
 
   constructor(
     private readonly config: PcChildConfig,
@@ -161,8 +176,8 @@ export class PersonalComputerClient {
     this.connect();
   }
 
-  /** Stops active work on this computer immediately (works even offline), killing detached descendants too. */
-  async stopWork(runId?: string): Promise<boolean> {
+  /** Stops active work on this computer immediately (works even offline), killing detached descendants and any leftover processes tagged by this client. */
+  async stopWork(runId?: string, byPerson = true): Promise<boolean> {
     const targets: ActiveRun[] = [];
     if (runId) {
       const one = this.activeRuns.get(runId);
@@ -170,18 +185,41 @@ export class PersonalComputerClient {
     } else {
       targets.push(...this.activeRuns.values());
     }
-    if (targets.length === 0) return false;
     for (const run of targets) {
-      run.stoppedByPerson = true;
+      if (byPerson) run.stoppedByPerson = true;
+      else run.stoppedByLead = true;
     }
-    await Promise.all(
-      targets.map(async (run) => {
-        await run.stop().catch(() => {});
-        await run.done.catch(() => {});
-      }),
-    );
-    this.publishState();
-    return true;
+    let stoppedFileOp = false;
+    if (this.activeFileOp && (!runId || this.activeFileOp.runId === runId)) {
+      if (this.activeFileOp.fetchPath) {
+        this.stoppedFetchPaths.add(this.activeFileOp.fetchPath);
+      }
+      this.clearActiveFileOp();
+      stoppedFileOp = true;
+    }
+    if (targets.length > 0) {
+      await Promise.all(
+        targets.map(async (run) => {
+          await run.stop(byPerson).catch(() => {});
+          await run.done.catch(() => {});
+        }),
+      );
+    }
+    // Sweep any processes still carrying this run's or client's mark (e.g. a leftover child spawned by an earlier command).
+    let swept = false;
+    if (runId) {
+      if (findRunPids(runId).length > 0) {
+        swept = true;
+        await killRunTree(undefined, runId).catch(() => {});
+      }
+    } else {
+      swept = await killClientRuns(this.clientId).catch(() => false);
+    }
+    if (targets.length > 0 || swept || stoppedFileOp) {
+      this.publishState();
+      return true;
+    }
+    return false;
   }
 
   /** Turns off or cleanly stops this child: kills all running work at once, optionally revokes on hub or queues offline revoke. */
@@ -223,7 +261,15 @@ export class PersonalComputerClient {
     this.opts.onState?.({ connected: false, active: null });
   }
 
+  private clearActiveFileOp(): void {
+    if (this.activeFileOp?.timer) {
+      clearTimeout(this.activeFileOp.timer);
+    }
+    this.activeFileOp = undefined;
+  }
+
   private clearTimers(): void {
+    this.clearActiveFileOp();
     if (this.hbTimer) {
       clearInterval(this.hbTimer);
       this.hbTimer = undefined;
@@ -259,15 +305,18 @@ export class PersonalComputerClient {
   }
 
   private currentActive(): PcActiveWork | null {
-    const runs = [...this.activeRuns.values()];
-    const first = runs[0];
+    const items: Array<{ runId: string; botTitle: string; summary: string; startedAt: string }> = [
+      ...this.activeRuns.values(),
+      ...(this.activeFileOp ? [this.activeFileOp] : []),
+    ];
+    const first = items[0];
     if (!first) return null;
     return {
       runId: first.runId,
       botTitle: first.botTitle,
       summary: first.summary,
       startedAt: first.startedAt,
-      ...(runs.length > 1 ? { count: runs.length } : {}),
+      ...(items.length > 1 ? { count: items.length } : {}),
     };
   }
 
@@ -281,20 +330,6 @@ export class PersonalComputerClient {
       active,
       ...(error !== undefined ? { error } : {}),
     });
-  }
-
-  private recordActivity(entry: Omit<PersonalComputerActivityEntry, "id" | "at">): void {
-    const full: PersonalComputerActivityEntry = {
-      id: randomUUID(),
-      at: new Date().toISOString(),
-      ...entry,
-    };
-    try {
-      appendActivityHistory(this.config.dataDir, full);
-    } catch {
-      // Never fail a command or crash the child if local history fails to write.
-    }
-    this.opts.onActivity?.(full);
   }
 
   private connect(): void {
@@ -407,6 +442,21 @@ export class PersonalComputerClient {
           this.hbTimer = setInterval(() => {
             this.send({ t: "hb", at: new Date().toISOString() });
           }, this.heartbeatMs);
+          // Reconcile any runs the person stopped while this link was offline so the lead learns they were stopped.
+          for (const [runId, item] of [...this.pendingStoppedRuns]) {
+            const sent = this.send({
+              t: "pc_run_result",
+              id: item.id,
+              runId: item.runId,
+              stdout: "",
+              stderr: "",
+              exitCode: null,
+              timedOut: false,
+              truncated: false,
+              stoppedByPerson: true,
+            });
+            if (sent) this.pendingStoppedRuns.delete(runId);
+          }
           this.publishState();
           return;
         }
@@ -441,9 +491,10 @@ export class PersonalComputerClient {
 
       case "pc_run": {
         const startedAt = new Date().toISOString();
-        const summary = pcActionSummary("run", frame.command);
+        const activeSummary = pcActionSummary("run", frame.command);
         const running = runPersonalCommand({
           runId: frame.runId,
+          clientId: this.clientId,
           command: frame.command,
           timeoutSec: frame.timeoutSec,
           ...(frame.cwd !== undefined ? { cwd: frame.cwd } : {}),
@@ -452,11 +503,12 @@ export class PersonalComputerClient {
         const entry: ActiveRun = {
           runId: frame.runId,
           botTitle: frame.botTitle,
-          summary,
+          summary: activeSummary,
           startedAt,
           stop: running.stop,
           done: Promise.resolve(),
           stoppedByPerson: false,
+          stoppedByLead: false,
         };
         this.activeRuns.set(frame.runId, entry);
         this.publishState();
@@ -464,91 +516,118 @@ export class PersonalComputerClient {
         entry.done = running.promise.then((res) => {
           this.activeRuns.delete(frame.runId);
           const stoppedByPerson = res.stoppedByPerson === true || entry.stoppedByPerson;
-          const status = stoppedByPerson
-            ? "stopped"
-            : res.timedOut
-              ? "timeout"
-              : res.error
-                ? "error"
-                : res.exitCode === 0
-                  ? "ok"
-                  : `exit ${res.exitCode ?? 1}`;
-          this.recordActivity({
-            botTitle: frame.botTitle,
-            action: "run",
-            summary,
-            status,
-          });
+          const stoppedByLead = !stoppedByPerson && entry.stoppedByLead;
           this.publishState();
 
           // Never send late results after switch-off or shutdown.
           if (this.stopped || this.revoked) return;
-          this.send({
+          const resultFrame: PcClientFrame = {
             t: "pc_run_result",
             id: frame.id,
             runId: frame.runId,
-            stdout: stoppedByPerson ? "" : res.stdout,
-            stderr: stoppedByPerson ? "" : res.stderr,
-            exitCode: stoppedByPerson ? null : res.exitCode,
-            timedOut: stoppedByPerson ? false : res.timedOut,
-            truncated: stoppedByPerson ? false : res.truncated,
+            stdout: stoppedByPerson || stoppedByLead ? "" : res.stdout,
+            stderr: stoppedByPerson || stoppedByLead ? "" : res.stderr,
+            exitCode: stoppedByPerson || stoppedByLead ? null : res.exitCode,
+            timedOut: stoppedByPerson || stoppedByLead ? false : res.timedOut,
+            truncated: stoppedByPerson || stoppedByLead ? false : res.truncated,
             ...(stoppedByPerson ? { stoppedByPerson: true } : {}),
-            ...(res.error !== undefined && !stoppedByPerson ? { error: res.error } : {}),
-          });
+            ...(res.error !== undefined && !stoppedByPerson && !stoppedByLead ? { error: res.error } : {}),
+          };
+          const sent = this.send(resultFrame);
+          if (!sent && stoppedByPerson) {
+            if (this.pendingStoppedRuns.size >= 64) {
+              const oldest = this.pendingStoppedRuns.keys().next().value;
+              if (oldest !== undefined) this.pendingStoppedRuns.delete(oldest);
+            }
+            this.pendingStoppedRuns.set(frame.runId, { id: frame.id, runId: frame.runId });
+          }
         });
         return;
       }
 
       case "pc_read_file": {
+        this.clearActiveFileOp();
+        this.activeFileOp = {
+          runId: frame.id,
+          botTitle: frame.botTitle,
+          summary: pcActionSummary("read_file", frame.path),
+          startedAt: new Date().toISOString(),
+        };
+        this.publishState();
         const res = readPersonalFile({
           path: frame.path,
           ...(frame.offset !== undefined ? { offset: frame.offset } : {}),
           ...(frame.limit !== undefined ? { limit: frame.limit } : {}),
           ...(this.opts.homeDir !== undefined ? { homeDir: this.opts.homeDir } : {}),
         });
-        this.recordActivity({
-          botTitle: frame.botTitle,
-          action: "read_file",
-          summary: frame.path,
-          status: res.error ? "error" : "ok",
-        });
+        if (this.activeFileOp?.runId === frame.id) this.clearActiveFileOp();
+        this.publishState();
         if (this.stopped || this.revoked) return;
         this.send({ t: "pc_read_file_result", id: frame.id, ...res });
         return;
       }
 
       case "pc_write_file": {
+        this.clearActiveFileOp();
+        this.activeFileOp = {
+          runId: frame.id,
+          botTitle: frame.botTitle,
+          summary: pcActionSummary("write_file", frame.path),
+          startedAt: new Date().toISOString(),
+        };
+        this.publishState();
         const res = writePersonalFile({
           path: frame.path,
           content: frame.content,
           ...(frame.append !== undefined ? { append: frame.append } : {}),
           ...(this.opts.homeDir !== undefined ? { homeDir: this.opts.homeDir } : {}),
         });
-        this.recordActivity({
-          botTitle: frame.botTitle,
-          action: "write_file",
-          summary: frame.path,
-          status: res.error ? "error" : "ok",
-        });
+        if (this.activeFileOp?.runId === frame.id) this.clearActiveFileOp();
+        this.publishState();
         if (this.stopped || this.revoked) return;
         this.send({ t: "pc_write_file_result", id: frame.id, ...res });
         return;
       }
 
       case "pc_fetch_file": {
+        if (frame.offset === 0) {
+          this.stoppedFetchPaths.delete(frame.path);
+        }
+        if (this.stoppedFetchPaths.has(frame.path)) {
+          if (!this.stopped && !this.revoked) {
+            this.send({ t: "pc_fetch_file_result", id: frame.id, error: PC_REFUSE.stoppedByPerson });
+          }
+          return;
+        }
+        const prevStartedAt =
+          this.activeFileOp?.fetchPath === frame.path ? this.activeFileOp.startedAt : new Date().toISOString();
+        this.clearActiveFileOp();
+        this.activeFileOp = {
+          runId: frame.id,
+          botTitle: frame.botTitle,
+          summary: pcActionSummary("fetch_file", frame.path),
+          startedAt: prevStartedAt,
+          fetchPath: frame.path,
+          timer: setTimeout(() => {
+            if (this.activeFileOp?.runId === frame.id) {
+              this.clearActiveFileOp();
+              this.publishState();
+            }
+          }, 10_000),
+        };
+        this.publishState();
         const res = fetchPersonalFileChunk({
           path: frame.path,
           offset: frame.offset,
           length: frame.length,
           ...(this.opts.homeDir !== undefined ? { homeDir: this.opts.homeDir } : {}),
         });
-        if (frame.offset === 0) {
-          this.recordActivity({
-            botTitle: frame.botTitle,
-            action: "fetch_file",
-            summary: frame.path,
-            status: res.error ? "error" : "ok",
-          });
+        const chunkBytes = res.dataB64 ? Buffer.from(res.dataB64, "base64").length : 0;
+        const fetchFinished =
+          Boolean(res.error) || res.bytes === undefined || frame.offset + chunkBytes >= res.bytes;
+        if (fetchFinished && this.activeFileOp?.runId === frame.id) {
+          this.clearActiveFileOp();
+          this.publishState();
         }
         if (this.stopped || this.revoked) return;
         this.send({ t: "pc_fetch_file_result", id: frame.id, ...res });
@@ -556,7 +635,7 @@ export class PersonalComputerClient {
       }
 
       case "pc_stop": {
-        void this.stopWork(frame.runId).then((stopped) => {
+        void this.stopWork(frame.runId, frame.byPerson !== false).then((stopped) => {
           if (this.stopped || this.revoked) return;
           this.send({ t: "pc_stop_result", id: frame.id, stopped });
         });

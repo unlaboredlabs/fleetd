@@ -86,6 +86,9 @@ export class PersonalComputerLink {
   };
   private readonly live = new Map<string, { epoch: number; ws: Socket; state: SocketState }>();
   private readonly revokeListeners = new Set<RevokeListener>();
+  private readonly lateRunResultListeners = new Set<
+    (computerId: string, frame: Extract<PcClientFrame, { t: "pc_run_result" }>) => void
+  >();
   private nextEpoch = 0;
   readonly socket: SocketHandler;
 
@@ -106,6 +109,23 @@ export class PersonalComputerLink {
   onInvalidated(listener: RevokeListener): () => void {
     this.revokeListeners.add(listener);
     return () => this.revokeListeners.delete(listener);
+  }
+
+  onLateRunResult(
+    listener: (computerId: string, frame: Extract<PcClientFrame, { t: "pc_run_result" }>) => void,
+  ): () => void {
+    this.lateRunResultListeners.add(listener);
+    return () => this.lateRunResultListeners.delete(listener);
+  }
+
+  private notifyLateRunResult(computerId: string, frame: Extract<PcClientFrame, { t: "pc_run_result" }>): void {
+    for (const listener of this.lateRunResultListeners) {
+      try {
+        listener(computerId, frame);
+      } catch (error) {
+        console.warn("personal_computers: late run result listener failed:", error);
+      }
+    }
   }
 
   private notifyInvalidated(computerId: string, reason: "switch_off" | "stopped_by_person", runId?: string): void {
@@ -163,7 +183,7 @@ export class PersonalComputerLink {
     try {
       const reply = await this.request(
         computerId,
-        { t: "pc_stop", id: crypto.randomUUID(), ...(runId !== undefined ? { runId } : {}) },
+        { t: "pc_stop", id: crypto.randomUUID(), ...(runId !== undefined ? { runId } : {}), byPerson },
         STOP_TIMEOUT_MS,
       );
       return reply.t === "pc_stop_result" ? reply.stopped : false;
@@ -424,7 +444,16 @@ export class PersonalComputerLink {
       case "pc_fetch_file_result":
       case "pc_stop_result": {
         const pending = state.pending.get(frame.id);
-        if (!pending) return;
+        if (!pending) {
+          // Reconcile offline Stop notices flushed when a computer reconnects after a disconnect.
+          if (frame.t === "pc_run_result" && frame.stoppedByPerson === true && !state.revoked) {
+            const stored = getPersonalComputer(this.hub.db.conn, computerId);
+            if (stored && stored.revokedAt === undefined) {
+              this.notifyLateRunResult(computerId, frame);
+            }
+          }
+          return;
+        }
         state.pending.delete(frame.id);
         clearTimeout(pending.timer);
         // Never deliver a late result after the computer was revoked or the person pressed Stop.

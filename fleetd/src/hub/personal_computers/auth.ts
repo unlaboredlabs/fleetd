@@ -39,6 +39,9 @@ function mapChatMessages(hub: Hub, r: ProjectRef, ids: readonly string[]): PcTur
     if (!m || m.messageId !== id || !sameBot(m.projectRef, r) || m.history || m.turnStopped || c.isHeld(m)) {
       return { author: m?.author ?? "system", invalid: true };
     }
+    if (m.client === "share" || m.client === "shortcuts") {
+      return { author: m.author, relayed: true };
+    }
     if (m.author === "agent") {
       return { author: "agent", fromBot: true };
     }

@@ -39,7 +39,6 @@ export const PC_FOREGROUND_DEFAULT_SEC = 30;
 export const PC_FOREGROUND_MAX_SEC = 60;
 export const PC_MAX_SEC = 1800;
 export const PC_RESULT_KEEP_MS = 30 * 60 * 1000;
-export const PC_HISTORY_MAX = 100;
 export const PC_NAME_MAX_CHARS = 80;
 export const PC_PATH_MAX_CHARS = 1000;
 
@@ -50,8 +49,12 @@ export const PC_REFUSE = {
   otherBot: "Another bot's message cannot use a person's computer.",
   unnamed: "This turn wasn't asked for by a signed-in person, so no personal computer can be used.",
   mixedPeople: "This turn mixes messages from more than one person, so no personal computer can be used.",
-  unownedOrder: "This order has no single person who started it, so no personal computer can be used.",
-  mixedOrders: "This turn follows up orders started by different people, so no personal computer can be used.",
+  orderTurn:
+    "This turn continues an order; a personal computer is used only while the person is talking to you. Ask them to say go in the chat.",
+  wakeTurn:
+    "This turn is a timed wake; a personal computer is used only while the person is talking to you. Ask them to say go in the chat.",
+  relayed:
+    "Messages relayed through the share sheet or Shortcuts cannot use a personal computer. Ask the person to say go in the chat.",
   removedPerson: "The person this turn answers is no longer in the workspace.",
   noComputer: "The person this turn answers hasn't turned on a personal computer.",
   notOwner: "That computer doesn't belong to the person this turn answers.",
@@ -64,16 +67,6 @@ export const PC_REFUSE = {
   lost: "The connection to that computer dropped before the call finished.",
   handleNotFound: "No recent background command matches that handle.",
 } as const;
-
-/** A short activity record kept on the person's own computer (shown under the switch in the desktop app). */
-export type PersonalComputerActivityEntry = {
-  id: string;
-  at: string;
-  botTitle: string;
-  action: Exclude<PersonalComputerAction, "list" | "result">;
-  summary: string;
-  status: string;
-};
 
 /** What the person's computer is actively running right now, shown in the app's indicator and Stop control. */
 export type PcActiveWork = {
@@ -91,6 +84,8 @@ export type PcTurnMessage = {
   personId?: string | null;
   /** True when the message came from another bot (e.g. project_message or author === "agent"). */
   fromBot?: boolean;
+  /** True when the message was relayed via Share Sheet or Shortcuts (`client === "share" | "shortcuts"`). */
+  relayed?: boolean;
   /** True when the message is missing, belongs to another bot, is history, turnStopped, or held. */
   invalid?: boolean;
 };
@@ -131,12 +126,13 @@ export type PcTurnOwnerResult =
  * Never reads prompt text or model arguments.
  *
  * - Only a lead (never an agent/task, memory refresh, or non-lead caller).
- * - Only when every bound input in the turn attributes unambiguously to the same single active human member:
- *   - chat: every message is a valid human message with a `personId` (another bot's text, unnamed messages, or
- *     messages from multiple people are refused).
- *   - steer / wake: attributed to that person.
- *   - order / background continuations: follow-ups of orders count as their starter's (`startedBy`), which for
- *     automations is the person who created the automation. Missing starter or mixed starters are refused.
+ * - Only when every bound input in the turn attributes unambiguously to the same single active human member
+ *   talking directly to the lead:
+ *   - chat: every message is a valid non-relayed human message with a `personId` (another bot's text, unnamed
+ *     messages, Share Sheet / Shortcuts relays, or messages from multiple people are refused).
+ *   - steer: attributed to that person.
+ *   - wake / order / background: refused — timed wakes, order continuations, and background wakes never count as the
+ *     person's direct go-ahead.
  *   - unknown / recovery / empty / unsynchronized: refused.
  */
 export function resolvePersonalComputerTurnOwner(ctx: PcTurnContext): PcTurnOwnerResult {
@@ -148,18 +144,16 @@ export function resolvePersonalComputerTurnOwner(ctx: PcTurnContext): PcTurnOwne
   }
 
   const people = new Set<string>();
-  let sawOrder = false;
-  let sawDirect = false;
 
   for (const input of ctx.inputs) {
     switch (input.kind) {
       case "chat": {
-        sawDirect = true;
         if (input.messages.length === 0) {
           return { ok: false, code: "forbidden", message: PC_REFUSE.noPerson };
         }
         for (const m of input.messages) {
           if (m.invalid) return { ok: false, code: "forbidden", message: PC_REFUSE.noPerson };
+          if (m.relayed) return { ok: false, code: "forbidden", message: PC_REFUSE.relayed };
           if (m.fromBot || m.author === "agent") return { ok: false, code: "forbidden", message: PC_REFUSE.otherBot };
           if (m.author !== "human") return { ok: false, code: "forbidden", message: PC_REFUSE.noPerson };
           if (!m.personId) return { ok: false, code: "forbidden", message: PC_REFUSE.unnamed };
@@ -167,34 +161,16 @@ export function resolvePersonalComputerTurnOwner(ctx: PcTurnContext): PcTurnOwne
         }
         break;
       }
-      case "steer":
-      case "wake": {
-        sawDirect = true;
+      case "steer": {
         if (!input.personId) return { ok: false, code: "forbidden", message: PC_REFUSE.noPerson };
         people.add(input.personId);
         break;
       }
-      case "order": {
-        sawOrder = true;
-        if (!input.order.local || !input.order.startedByPersonId) {
-          return { ok: false, code: "forbidden", message: PC_REFUSE.unownedOrder };
-        }
-        people.add(input.order.startedByPersonId);
-        break;
-      }
-      case "background": {
-        sawOrder = true;
-        if (input.continuations.length === 0) {
-          return { ok: false, code: "forbidden", message: PC_REFUSE.noPerson };
-        }
-        for (const order of input.continuations) {
-          if (!order.local || !order.startedByPersonId) {
-            return { ok: false, code: "forbidden", message: PC_REFUSE.unownedOrder };
-          }
-          people.add(order.startedByPersonId);
-        }
-        break;
-      }
+      case "wake":
+        return { ok: false, code: "forbidden", message: PC_REFUSE.wakeTurn };
+      case "order":
+      case "background":
+        return { ok: false, code: "forbidden", message: PC_REFUSE.orderTurn };
       case "unknown":
         return { ok: false, code: "forbidden", message: PC_REFUSE.noPerson };
     }
@@ -204,11 +180,7 @@ export function resolvePersonalComputerTurnOwner(ctx: PcTurnContext): PcTurnOwne
     return { ok: false, code: "forbidden", message: PC_REFUSE.noPerson };
   }
   if (people.size > 1) {
-    return {
-      ok: false,
-      code: "forbidden",
-      message: sawOrder && !sawDirect ? PC_REFUSE.mixedOrders : PC_REFUSE.mixedPeople,
-    };
+    return { ok: false, code: "forbidden", message: PC_REFUSE.mixedPeople };
   }
 
   const [personId] = [...people] as [string];
@@ -216,6 +188,81 @@ export function resolvePersonalComputerTurnOwner(ctx: PcTurnContext): PcTurnOwne
     return { ok: false, code: "forbidden", message: PC_REFUSE.removedPerson };
   }
   return { ok: true, personId };
+}
+
+/**
+ * Decides whether the lead's current turn may read the outcome (`action: "result"`) of a background run that
+ * `ownerPersonId` already validly started in an earlier direct turn.
+ *
+ * Allows:
+ * - `ownerPersonId`'s own direct turn (`chat` / `steer` / `wake`),
+ * - a later `order` or `background` turn of this same lead (e.g. a follow-up wake checking on the long command),
+ *   provided no other person's message, other person's order, another bot's message, or relayed message is in the turn.
+ */
+export function canReadPersonalComputerResult(
+  ctx: PcTurnContext,
+  ownerPersonId: string,
+): { ok: true } | { ok: false; code: "forbidden"; message: string } {
+  if (ctx.callerKind !== "lead") {
+    return { ok: false, code: "forbidden", message: PC_REFUSE.notLead };
+  }
+  if (!ctx.synchronized || ctx.inputs.length === 0) {
+    return { ok: false, code: "forbidden", message: PC_REFUSE.noPerson };
+  }
+  if (!ctx.isActiveMember(ownerPersonId)) {
+    return { ok: false, code: "forbidden", message: PC_REFUSE.removedPerson };
+  }
+
+  let sawOwner = false;
+  let sawOther = false;
+
+  for (const input of ctx.inputs) {
+    switch (input.kind) {
+      case "chat": {
+        if (input.messages.length === 0) {
+          return { ok: false, code: "forbidden", message: PC_REFUSE.noPerson };
+        }
+        for (const m of input.messages) {
+          if (m.invalid) return { ok: false, code: "forbidden", message: PC_REFUSE.noPerson };
+          if (m.relayed) return { ok: false, code: "forbidden", message: PC_REFUSE.relayed };
+          if (m.fromBot || m.author === "agent") return { ok: false, code: "forbidden", message: PC_REFUSE.otherBot };
+          if (m.author !== "human") return { ok: false, code: "forbidden", message: PC_REFUSE.noPerson };
+          if (!m.personId) return { ok: false, code: "forbidden", message: PC_REFUSE.unnamed };
+          if (m.personId === ownerPersonId) sawOwner = true;
+          else sawOther = true;
+        }
+        break;
+      }
+      case "steer":
+      case "wake": {
+        if (!input.personId) return { ok: false, code: "forbidden", message: PC_REFUSE.noPerson };
+        if (input.personId === ownerPersonId) sawOwner = true;
+        else sawOther = true;
+        break;
+      }
+      case "order": {
+        if (input.order.startedByPersonId && input.order.startedByPersonId !== ownerPersonId) {
+          return { ok: false, code: "forbidden", message: PC_REFUSE.notOwner };
+        }
+        break;
+      }
+      case "background": {
+        for (const order of input.continuations) {
+          if (order.startedByPersonId && order.startedByPersonId !== ownerPersonId) {
+            return { ok: false, code: "forbidden", message: PC_REFUSE.notOwner };
+          }
+        }
+        break;
+      }
+      case "unknown":
+        return { ok: false, code: "forbidden", message: PC_REFUSE.noPerson };
+    }
+  }
+
+  if (sawOther) {
+    return { ok: false, code: "forbidden", message: sawOwner ? PC_REFUSE.mixedPeople : PC_REFUSE.notOwner };
+  }
+  return { ok: true };
 }
 
 export type PcCandidate = {
@@ -247,7 +294,19 @@ export function selectPersonalComputer<T extends PcCandidate>(
 
   if (query) {
     const lower = query.toLowerCase();
-    chosen = mine.find((c) => c.computerId === query || c.name.toLowerCase() === lower);
+    chosen = mine.find((c) => c.computerId === query);
+    if (!chosen) {
+      const byName = mine.filter((c) => c.name.toLowerCase() === lower);
+      if (byName.length === 1) {
+        chosen = byName[0]!;
+      } else if (byName.length > 1) {
+        return {
+          ok: false,
+          code: "invalid",
+          message: PC_REFUSE.ambiguousComputer(byName.map((c) => `${c.name} (${c.computerId})`)),
+        };
+      }
+    }
     if (!chosen) {
       const others = allWorkspaceComputers.some(
         (c) => c.personId !== ownerPersonId && (c.computerId === query || c.name.toLowerCase() === lower),
@@ -414,10 +473,10 @@ export type PcCommandResultLike = {
   error?: string;
 };
 
-/** Short single-line summary for Activity and local history. */
+/** Short single-line summary for Activity and on-screen indicator (explicitly notes when clipped and by how much). */
 export function pcActionSummary(action: Exclude<PersonalComputerAction, "list" | "result">, detail: string): string {
   const clean = detail.replace(/\s+/gu, " ").trim();
-  const clipped = clean.length > 200 ? `${clean.slice(0, 197)}...` : clean;
+  const clipped = clean.length > 200 ? `${clean.slice(0, 200)}… (+${clean.length - 200} chars)` : clean;
   switch (action) {
     case "run":
       return clipped;

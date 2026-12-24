@@ -12,17 +12,24 @@ import type { GitTools } from "../../shared/git_agent.ts";
 import { BUILT_IN, forGitHost, SERVER_NAME, snapshotHash, withPersonalComputer, type Snapshot } from "../../cli/agent_mcp/tools.ts";
 
 /** `host`: the call comes from the session's own registered host (its Monitors, its background commands' ends), not
- * from the agent or anything it started; on a box's channel, where the host is the box's own, the two aren't told apart. */
-export type PeerSession = { kind: "session"; session: string; host?: true } | { kind: "detached"; session: string } | { kind: "outside" };
+ * from the agent or anything it started; on a box's channel, where the host is the box's own, the two aren't told apart.
+ * `toolServer`: the call comes from the session's own `fleetd agent-mcp` tool server process, never a shell command or
+ * background process started by the session. */
+export type PeerSession =
+  | { kind: "session"; session: string; host?: true; toolServer?: true }
+  | { kind: "detached"; session: string }
+  | { kind: "outside" };
 
 /** Where a call to the node came in: a process on this machine, by the kernel's pid for it (undefined when the kernel
  * didn't say), or a box's channel (../sandbox/box.ts), which is its session's by the connection alone: nothing in a
  * box has a pid on this machine, and nothing it sends names another session. */
-export type Caller = number | undefined | { box: string };
+export type Caller = number | undefined | { box: string; toolServer?: true };
 
 /** The session `caller` runs in: a box's is its own; a process's is what `byPid` finds from its pid. */
 export function identify(caller: Caller, byPid: (pid: number) => PeerSession): PeerSession | undefined {
-  if (typeof caller === "object") return { kind: "session", session: caller.box, host: true };
+  if (typeof caller === "object") {
+    return { kind: "session", session: caller.box, host: true, ...(caller.toolServer ? { toolServer: true } : {}) };
+  }
   return caller === undefined ? undefined : byPid(caller);
 }
 
@@ -328,6 +335,17 @@ export async function answerLine(line: string, caller: Caller, hooks: LeadSocket
   const who = peer();
   const attributed = attribute(call, who);
   if (isResult(attributed)) return reply(attributed);
+  // Only the session's own `fleetd agent-mcp` tool server may call `personal_computer` — never a shell command
+  // or background script started by the session (which could wait for another person's turn to begin).
+  if (op === "personal_computer" && !(who?.kind === "session" && who.toolServer === true)) {
+    return reply(
+      errorFrame(call.id, {
+        code: "forbidden",
+        message: "personal_computer may only be called by the session's own tool server",
+        fix: "use the session's personal_computer tool instead of calling node.sock from a command or background process",
+      }),
+    );
+  }
   if (attributed.threadId === undefined) return reply(await hooks.relay.call(attributed));
   // A session's host wakes it when a command it left in the background ends, whatever the session is kept to: that is
   // the host's own call, not the `monitor` tool's. From the agent or a process it started, it is the tool's as before.
@@ -359,7 +377,7 @@ export async function answerLine(line: string, caller: Caller, hooks: LeadSocket
 
 /** One connection to a box's node.sock forward (../sandbox/box.ts), as one to the socket: a line in, one line out,
  * then the end. Its session is `box`'s, whatever the line claims. */
-export function leadChannel(box: string, hooks: LeadSocketHooks): Duplex {
+export function leadChannel(box: string, hooks: LeadSocketHooks, toolServer?: true): Duplex {
   let buf = "";
   let done = false;
   const decoder = new TextDecoder();
@@ -369,7 +387,7 @@ export function leadChannel(box: string, hooks: LeadSocketHooks): Duplex {
   };
   const respond = (line: string) => {
     done = true;
-    answerLine(line, { box }, hooks).then(answer, () => channel.push(null));
+    answerLine(line, { box, ...(toolServer ? { toolServer: true } : {}) }, hooks).then(answer, () => channel.push(null));
   };
   const channel = new Duplex({
     read() {},

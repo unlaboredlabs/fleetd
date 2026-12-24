@@ -28,15 +28,16 @@ import {
   PC_WRITE_FILE_BYTES,
 } from "../shared/personal_computer.ts";
 
-/** Environment variable stamped on every command run so Stop can find and kill even detached/setsid descendants. */
+/** Environment variable stamped on every command run so Stop and command cleanup can kill even detached descendants. */
 export const PC_RUN_ENV_KEY = "FLEETD_PC_RUN_ID";
+/** Environment variable stamped on every command started by a client instance so Stop/quit can sweep all of them. */
+export const PC_CLIENT_ENV_KEY = "FLEETD_PC_CLIENT_ID";
 
-/** Resolves `~`, `~/...`, relative paths (against `homeDir`), or absolute paths on this computer. */
+/** Resolves `~`, `~/...`, relative paths (against `homeDir`), or absolute paths on this computer without stripping whitespace from filenames. */
 export function resolveHomePath(rawPath: string, homeDir = homedir()): string {
-  const trimmed = rawPath.trim();
-  if (trimmed === "~") return homeDir;
-  if (trimmed.startsWith("~/")) return join(homeDir, trimmed.slice(2));
-  return isAbsolute(trimmed) ? resolve(trimmed) : resolve(homeDir, trimmed);
+  if (rawPath === "~") return homeDir;
+  if (rawPath.startsWith("~/")) return join(homeDir, rawPath.slice(2));
+  return isAbsolute(rawPath) ? resolve(rawPath) : resolve(homeDir, rawPath);
 }
 
 function isExecutable(file: string): boolean {
@@ -65,9 +66,9 @@ export function selectLoginShell(): { shell: string; argsFor: (command: string) 
   return { shell, argsFor };
 }
 
-/** Finds every live PID carrying `FLEETD_PC_RUN_ID=<runId>` (even processes that called `setsid()` or double-forked). */
-export function findRunPids(runId: string): number[] {
-  const needle = `${PC_RUN_ENV_KEY}=${runId}`;
+/** Finds every live PID carrying `<key>=<value>` in its environment (even processes that called `setsid()` or double-forked). */
+export function findTaggedPids(key: string, value: string): number[] {
+  const needle = `${key}=${value}`;
   const found = new Set<number>();
   const self = process.pid;
   const parent = process.ppid;
@@ -106,7 +107,7 @@ export function findRunPids(runId: string): number[] {
         if (!match) continue;
         const pid = Number(match[1]);
         if (pid === self || pid === parent || pid <= 1) continue;
-        // Verify token boundary around `FLEETD_PC_RUN_ID=<runId>`.
+        // Verify token boundary around `<key>=<value>`.
         const idx = line.indexOf(needle);
         const before = idx > 0 ? line[idx - 1] : " ";
         const after = idx + needle.length < line.length ? line[idx + needle.length] : " ";
@@ -121,6 +122,16 @@ export function findRunPids(runId: string): number[] {
   }
 
   return [];
+}
+
+/** Finds every live PID carrying `FLEETD_PC_RUN_ID=<runId>` (even processes that called `setsid()` or double-forked). */
+export function findRunPids(runId: string): number[] {
+  return findTaggedPids(PC_RUN_ENV_KEY, runId);
+}
+
+/** Finds every live PID carrying `FLEETD_PC_CLIENT_ID=<clientId>`. */
+export function findClientPids(clientId: string): number[] {
+  return findTaggedPids(PC_CLIENT_ENV_KEY, clientId);
 }
 
 function isPidAlive(pid: number): boolean {
@@ -178,6 +189,29 @@ export async function killRunTree(rootPid: number | undefined, runId: string): P
   }
 }
 
+/**
+ * Terminates any remaining live processes carrying `FLEETD_PC_CLIENT_ID=<clientId>`.
+ * Used by Stop, switch-off, and app quit to sweep anything left behind with this client's tag.
+ */
+export async function killClientRuns(clientId: string): Promise<boolean> {
+  const initial = findClientPids(clientId);
+  if (initial.length === 0) return false;
+  for (const pid of initial) sendSignalSafe(pid, "SIGTERM");
+  const deadline = Date.now() + 250;
+  while (Date.now() < deadline) {
+    if (findClientPids(clientId).length === 0) return true;
+    await delay(25);
+  }
+  const survivors = findClientPids(clientId);
+  for (const pid of survivors) sendSignalSafe(pid, "SIGKILL");
+  const killDeadline = Date.now() + 200;
+  while (Date.now() < killDeadline) {
+    if (findClientPids(clientId).length === 0) return true;
+    await delay(20);
+  }
+  return true;
+}
+
 export type RunPersonalCommandResult = {
   stdout: string;
   stderr: string;
@@ -190,12 +224,13 @@ export type RunPersonalCommandResult = {
 
 export type RunningPersonalCommand = {
   promise: Promise<RunPersonalCommandResult>;
-  stop: () => Promise<void>;
+  stop: (byPerson?: boolean) => Promise<void>;
 };
 
 /** Runs one command in the person's login shell and real `$HOME` with output caps, secret masking, and clean Stop. */
 export function runPersonalCommand(opts: {
   runId: string;
+  clientId?: string;
   command: string;
   cwd?: string;
   timeoutSec: number;
@@ -237,10 +272,12 @@ export function runPersonalCommand(opts: {
     ...process.env,
     HOME: homeDir,
     [PC_RUN_ENV_KEY]: opts.runId,
+    ...(opts.clientId !== undefined ? { [PC_CLIENT_ENV_KEY]: opts.clientId } : {}),
   };
 
   let child: ReturnType<typeof spawn> | undefined;
   let stoppedByPerson = false;
+  let stoppedByLead = false;
   let timedOut = false;
   let truncated = false;
   let finished = false;
@@ -266,8 +303,9 @@ export function runPersonalCommand(opts: {
     return current + chunk.length;
   };
 
-  const stop = (): Promise<void> => {
-    stoppedByPerson = true;
+  const stop = (byPerson = true): Promise<void> => {
+    if (byPerson) stoppedByPerson = true;
+    else stoppedByLead = true;
     if (!stopPromise) {
       stopPromise = killRunTree(child?.pid, opts.runId);
     }
@@ -314,7 +352,9 @@ export function runPersonalCommand(opts: {
       if (finished) return;
       finished = true;
       clearTimeout(timer);
-      const waitKill = stoppedByPerson ? (stopPromise ?? killRunTree(child?.pid, opts.runId)) : Promise.resolve();
+      // Always end anything left behind carrying this run's mark when the command finishes
+      // (a long command that should outlive its call uses the `background: true` option).
+      const waitKill = stopPromise ?? killRunTree(child?.pid, opts.runId);
       void waitKill.finally(() => {
         if (stoppedByPerson) {
           resolveResult({
@@ -331,12 +371,12 @@ export function runPersonalCommand(opts: {
         const rawOut = Buffer.concat(stdoutChunks).toString("utf8");
         const rawErr = Buffer.concat(stderrChunks).toString("utf8");
         resolveResult({
-          stdout: masker.text(rawOut),
-          stderr: masker.text(rawErr),
-          exitCode,
-          timedOut,
-          truncated,
-          ...(error !== undefined ? { error } : {}),
+          stdout: stoppedByLead ? "" : masker.text(rawOut),
+          stderr: stoppedByLead ? "" : masker.text(rawErr),
+          exitCode: stoppedByLead ? null : exitCode,
+          timedOut: stoppedByLead ? false : timedOut,
+          truncated: stoppedByLead ? false : truncated,
+          ...(error !== undefined && !stoppedByLead ? { error } : {}),
         });
       });
     };
@@ -352,12 +392,35 @@ export function runPersonalCommand(opts: {
   return { promise, stop };
 }
 
-function isLikelyBinary(buf: Buffer): boolean {
+/** Returns the largest prefix length of `buf` that ends on a complete UTF-8 character boundary. */
+function completeUtf8PrefixLength(buf: Buffer): number {
+  if (buf.length === 0) return 0;
+  let i = buf.length - 1;
+  while (i >= 0 && buf.length - i <= 4 && (buf[i]! & 0xc0) === 0x80) {
+    i--;
+  }
+  if (i < 0) return buf.length;
+  const lead = buf[i]!;
+  let expected = 1;
+  if ((lead & 0xe0) === 0xc0) expected = 2;
+  else if ((lead & 0xf0) === 0xe0) expected = 3;
+  else if ((lead & 0xf8) === 0xf0) expected = 4;
+  const have = buf.length - i;
+  return have < expected && i > 0 ? i : buf.length;
+}
+
+function isLikelyBinary(buf: Buffer, allowLeadingContinuation = false): boolean {
   if (buf.includes(0)) return true;
+  let start = 0;
+  if (allowLeadingContinuation) {
+    while (start < buf.length && start < 3 && (buf[start]! & 0xc0) === 0x80) {
+      start++;
+    }
+  }
   // Trim up to 3 trailing bytes in case a chunk cut mid-UTF-8 codepoint.
-  for (let trim = 0; trim <= Math.min(3, buf.length); trim++) {
+  for (let trim = 0; trim <= Math.min(3, buf.length - start); trim++) {
     try {
-      new TextDecoder("utf-8", { fatal: true }).decode(buf.subarray(0, buf.length - trim));
+      new TextDecoder("utf-8", { fatal: true }).decode(buf.subarray(start, buf.length - trim));
       return false;
     } catch {
       // Retry trimming trailing partial codepoint bytes.
@@ -420,13 +483,23 @@ export function readPersonalFile(opts: {
     }
   }
 
-  const slice = buf.subarray(0, bytesRead);
-  if (isLikelyBinary(slice)) {
+  let slice = buf.subarray(0, bytesRead);
+  if (isLikelyBinary(slice, offset > 0)) {
     return {
       binary: true,
       totalBytes,
       error: `File appears to be binary (${totalBytes} bytes). Use action "fetch_file" to bring it to the workspace instead.`,
     };
+  }
+
+  // Never split a multi-byte UTF-8 character across chunk boundaries: back up to the last complete character
+  // so this chunk decodes cleanly without U+FFFD and the next chunk starts on a valid lead byte.
+  if (offset + bytesRead < totalBytes) {
+    const completeLen = completeUtf8PrefixLength(slice);
+    if (completeLen > 0 && completeLen < slice.length) {
+      slice = slice.subarray(0, completeLen);
+      bytesRead = completeLen;
+    }
   }
 
   const truncated = offset + bytesRead < totalBytes;
