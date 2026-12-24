@@ -20,6 +20,7 @@ import { hubCall, onLocal } from "./browser/node.ts";
 import { mirrorNow } from "./place/hosted.ts";
 import { writeWrapper } from "./build_slots.ts";
 import type { Env } from "./util.ts";
+import { AUTOPUSH_TIMEOUT_MS } from "./worktree/autopush.ts";
 
 /** The wrappers' folder: their own, so putting it on a PATH brings no other wrapper. */
 export const binDir = (home: string) => join(home, "order-token");
@@ -41,7 +42,7 @@ const quoted = (v: string) => `'${v.replaceAll("'", "'\\''")}'`;
 /** What the agent reads when its order holds a placeholder GitHub refuses. */
 export const UNRENEWED_LINE =
   "fleetd: this order's GitHub token ended or never came, and the workspace couldn't renew it just now, so GitHub refuses " +
-  "GH_TOKEN (\"Invalid username or token\"). Your work is safe: keep it committed, go on with what doesn't need GitHub, " +
+  "GH_TOKEN (\"Invalid username or token\"). Keep your work committed locally, go on with what doesn't need GitHub, " +
   "and push again in a few minutes; if it still fails, tell your lead.";
 export const BLOCKED_LINE =
   "fleetd: the GitHub connection of the person who started this order was taken back, so GitHub refuses GH_TOKEN. " +
@@ -80,6 +81,43 @@ if [ -n "$address" ]; then
 fi
 `;
 }
+
+// Give GitHub time to list a new PR. A read or an interrupted call can only delay
+// backups until the mark expires. Only the host lookup can stop them for good.
+const openingPr = `may_open_pr() {
+  [ "\${FLEETD_WRITER:-}" = 1 ] || return 1
+  pr=
+  for arg do
+    case "$arg" in
+      api) return 0 ;;
+      pr) pr=1 ;;
+      create|new) [ -z "$pr" ] || return 0 ;;
+    esac
+  done
+  return 1
+}
+if may_open_pr "$@"; then
+  dir=$(git -C "\${FLEETD_WRITER_CWD:-.}" rev-parse --absolute-git-dir) || exit 1
+  touch "$dir/fleetd-pr" || exit 1
+  # Sandbox command 10s, reply 15s, lookup 10s, push 20s, plus 10s of margin.
+  tries=${Math.ceil(AUTOPUSH_TIMEOUT_MS / 1000) + 10}
+  while :; do
+    busy=$(find "$dir" -maxdepth 1 -name 'fleetd-pushing-*' -mmin -2 -print 2>/dev/null) || busy=unknown
+    [ -n "$busy" ] || break
+    if [ "$tries" -eq 0 ]; then
+      echo "fleetd: an automatic push is still running. Please try again." >&2
+      exit 1
+    fi
+    sleep 1
+    tries=$((tries - 1))
+  done
+  touch "$dir/fleetd-pr"
+  "$real" "$@"
+  status=$?
+  touch "$dir/fleetd-pr"
+  exit "$status"
+fi
+`;
 
 /** The wrapper for `name` on a node whose home is `home`: the first `name` on PATH outside its folder that isn't a
  * fleetd wrapper, run with the order's `GH_TOKEN` as it is now, renewed first through `fleetd` (`exe`, its argv) when
@@ -135,7 +173,7 @@ case "\${GH_TOKEN:-}" in
     fi
     ;;
 esac
-${name === "git" ? hostToken(addresses) : ""}exec "$real" "$@"
+${name === "git" ? hostToken(addresses) : openingPr}exec "$real" "$@"
 `;
 }
 

@@ -184,7 +184,7 @@ export type SessionWorkspace =
   /** The project's workspace root (leads). */
   | { type: "root" }
   /** A new git worktree on a new branch, one per writer. `fromSession`: a session of the same branch this one takes over. */
-  | { type: "worktree"; baseRef: string; branch: string; fromSession?: ThreadId }
+  | { type: "worktree"; baseRef: string; branch: string; fromSession?: ThreadId; stopAutoPush?: boolean }
   /** A detached worktree of its own, for a read or review task: at a fresh fetch of `baseRef`, or `pr`'s head. */
   | { type: "detached"; baseRef: string; pr?: string; head?: string };
 
@@ -403,7 +403,7 @@ export type SessionCall =
   | { op: "read_item"; sessionId: ThreadId; itemId: string }
   | { op: "read_file"; projectId: ProjectId; path: string }
   | { op: "default_branch"; projectId: ProjectId }
-  | { op: "changes"; sessionId: ThreadId; detail?: boolean; pushed?: boolean }
+  | { op: "changes"; sessionId: ThreadId; detail?: boolean; pushed?: boolean; resumeAutoPush?: string }
   | { op: "runner_info" }
   | { op: "list_files"; projectId: ProjectId; query?: string; limit: number }
   | { op: "repo_scan" }
