@@ -1,0 +1,139 @@
+# A pull request's private preview of fleetd.sh. The Cloudflare site workflow builds the pull request's site and keeps
+# it as the run's artifact; this workflow starts when that run ends, always from main's own file, and uploads the
+# artifact as a Worker version nothing serves, behind Cloudflare Access, under the alias pr-<number>
+# (site/cloudflare/preview.mjs). The deploy token is the `site-preview` environment's, which only main's jobs reach;
+# what a pull request brings is only the built site: the artifact's dist/ and its bundled worker.mjs are taken as
+# data, and the scripts and the Wrangler configuration that run here are main's.
+#
+# The pull request gets the link as its `site preview` status (Details), and the run's summary has it too. The job
+# itself never fails: the train reads a workflow_run's result on main as main's CI, and nothing here is about the
+# merges. A preview that couldn't be uploaded leaves a warning on the run and a failed `site preview` status on the
+# pull request. Forks build without a preview.
+name: Site preview
+
+on:
+  workflow_run:
+    workflows: [Cloudflare site]
+    types: [completed]
+
+permissions: {}
+
+env:
+  WRANGLER_VERSION: 4.173.1
+
+jobs:
+  preview:
+    name: site preview
+    if: >-
+      github.ref == 'refs/heads/main' && github.event.workflow_run.event == 'pull_request'
+      && github.event.workflow_run.conclusion == 'success'
+      && github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: site-preview
+      deployment: false
+    permissions:
+      contents: read
+      # The built site is the other run's artifact.
+      actions: read
+      # Which pull request the run's commit is the head of.
+      pull-requests: read
+      # The link, on the pull request's head.
+      statuses: write
+    steps:
+      - name: The pull request
+        id: pr
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          # Still open and still at the commit that was built: a newer push has a run, and a preview, of its own.
+          number="$(gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/pulls" --jq \
+            "[.[] | select(.state == \"open\" and .head.sha == \"$HEAD_SHA\" and .head.repo.full_name == \"$GITHUB_REPOSITORY\")][0].number // empty")"
+          [[ "$number" =~ ^[0-9]*$ ]]
+          if [ -z "$number" ]; then
+            echo "::notice::No open pull request of this repository has ${HEAD_SHA::9} as its head any more: no preview."
+          fi
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+      - id: checkout
+        if: steps.pr.outputs.number != ''
+        continue-on-error: true
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: site/cloudflare
+      - id: node
+        if: steps.pr.outputs.number != ''
+        continue-on-error: true
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - id: wrangler
+        if: steps.pr.outputs.number != ''
+        continue-on-error: true
+        run: npm install --global wrangler@"$WRANGLER_VERSION" --no-audit --no-fund
+      - name: The built site
+        id: artifact
+        if: steps.pr.outputs.number != ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name site --dir "$RUNNER_TEMP/artifact"
+      - name: Only the built site
+        id: place
+        if: steps.pr.outputs.number != ''
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          # The artifact is a pull request's: only its dist/ and its bundled worker.mjs go beside main's files, as plain
+          # files. Anything that isn't a file or a folder (a link out of the folder) refuses the whole artifact.
+          from="$RUNNER_TEMP/artifact"
+          if [ ! -d "$from/dist" ] || [ ! -f "$from/cloudflare/worker.mjs" ] || [ -L "$from/cloudflare" ]; then
+            echo "::error::The run's artifact has no dist/ and cloudflare/worker.mjs: nothing to preview."
+            exit 1
+          fi
+          if [ -n "$(find "$from/dist" "$from/cloudflare/worker.mjs" ! -type f ! -type d -print -quit)" ]; then
+            echo "::error::The run's artifact holds something that is neither a file nor a folder: not uploaded."
+            exit 1
+          fi
+          rm -rf site/dist
+          cp -R "$from/dist" site/dist
+          cp "$from/cloudflare/worker.mjs" site/cloudflare/worker.mjs
+      - name: Upload the preview
+        id: preview
+        if: steps.pr.outputs.number != ''
+        continue-on-error: true
+        working-directory: site/cloudflare
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+        run: node preview.mjs "$PR_NUMBER"
+      - name: Tell the pull request
+        if: always() && steps.pr.outputs.number != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+          PREVIEW_URL: ${{ steps.preview.outputs.url }}
+          OUTCOMES: ${{ join(steps.*.outcome, ' ') }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          state=success
+          description="This pull request's site, private"
+          target="$PREVIEW_URL"
+          case " $OUTCOMES " in *" failure "* | *" cancelled "*) state=failure ;; esac
+          if [ -z "$PREVIEW_URL" ]; then state=failure; fi
+          if [ "$state" = failure ]; then
+            description="The preview wasn't uploaded: see the run"
+            target="$RUN_URL"
+            echo "::warning::The site preview of #$PR_NUMBER wasn't uploaded: the failed step above says why."
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" -f state="$state" -f context='site preview' \
+            -f description="$description" -f target_url="$target" > /dev/null ||
+            echo "::warning::The pull request's site preview status wasn't set."

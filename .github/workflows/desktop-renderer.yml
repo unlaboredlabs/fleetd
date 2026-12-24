@@ -189,6 +189,9 @@ jobs:
     # do: a fork has no renderer hot updates, as it has no phone updates, and its apps take full updates only.
     needs: [plan, sequence, check, build]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    environment:
+      name: release
+      deployment: false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
