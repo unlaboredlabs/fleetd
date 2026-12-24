@@ -12,6 +12,7 @@ pub mod calls;
 pub mod chat;
 pub mod cloud;
 pub mod conn;
+pub mod files;
 pub mod http;
 pub mod json;
 #[cfg(not(target_os = "macos"))]
