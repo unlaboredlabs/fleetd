@@ -136,10 +136,15 @@ fn team_at(
     if (200..300).contains(&status) {
         return Ok(body);
     }
-    Err(pair::refusal(&body).unwrap_or_else(|| {
+    let mut why = pair::refusal(&body).unwrap_or_else(|| {
         let message = format!("{name} answered {status}.");
         trouble("", message, "Try again in a minute.")
-    }))
+    });
+    // The page tells some refusals apart, so one with no code of its own goes by its status.
+    if why.code.is_empty() {
+        why.code = status.to_string().into();
+    }
+    Err(why)
 }
 
 // ---- What the service answers ----
@@ -687,7 +692,10 @@ mod tests {
         let why = ask("/a").unwrap_err();
         assert_eq!((&*why.code, &*why.message), ("forbidden", "Owners only."));
         let why = ask("/b").unwrap_err();
-        assert_eq!(why.message, "Storefront answered 502.");
+        assert_eq!(
+            (&*why.code, &*why.message),
+            ("502", "Storefront answered 502.")
+        );
         let asked = asked.join().unwrap();
         assert!(asked[0].starts_with("GET /billing/v1 HTTP/1.1\r\n"));
         assert!(asked[0].contains("\r\nauthorization: Bearer made-up\r\n"));
