@@ -32,7 +32,7 @@ import { addProject, connect, hubHasTool, run as runDoctor, show as showChecks, 
 import { type Added, add as addMachine, candidates, Stop } from "./machine.ts";
 import { CLAUDE_INSTALL, CLAUDE_TESTED, claudeVerdict, gitIdentityEnv, machineLayout, machineLayoutAt, verdictFix, verdictProblem } from "./machine_plan.ts";
 import { readAnswers } from "./answers.ts";
-import { installNode, NODE_FLOOR, nodeMajorOf, ownNode } from "./node_install.ts";
+import { browserStep } from "./browser_step.ts";
 import { relocated } from "../../shared/home.ts";
 import { handStartedNodes, installHub, serviceHere } from "./index.ts";
 import { capture, localDirs, probeListen, release } from "./shared.ts";
@@ -295,17 +295,9 @@ async function hubClaude(ui: Ui, list: Checklist, account: string | undefined): 
   }
 }
 
-export { NODE_FLOOR };
-
 /** The programs fleetd runs besides claude and gh: git for every agent, and on Linux xz (the node unpacks its tools
- * with it) and ip (pairing reads the LAN address with it). A minimal server image has none of them. Node.js for agents'
- * browsers is installed into fleetd's own dir when it's missing or too old (no root, no package manager). */
-export async function toolsCheck(
-  list: Checklist,
-  has = (bin: string) => which(bin) !== undefined,
-  nodeVersion = nodeMajor,
-  install_ = (progress: (text: string) => void) => installNode(undefined, undefined, undefined, undefined, progress),
-): Promise<void> {
+ * with it) and ip (pairing reads the LAN address with it). A minimal server image has none of them. */
+export function toolsCheck(list: Checklist, has = (bin: string) => which(bin) !== undefined): void {
   const missing = ["git", ...(process.platform === "linux" ? ["xz", "ip"] : [])].filter((t) => !has(t));
   if (missing.includes("git")) list.failed("git", "is not installed; every agent works in a git checkout", install("git"));
   const rest = missing.filter((t) => t !== "git");
@@ -313,27 +305,6 @@ export async function toolsCheck(
     const why = rest.map((t) => (t === "xz" ? "xz (fleetd unpacks agents' tools with it)" : "ip (pairing reads this machine's address with it)"));
     list.warn("tools", `${why.join(" and ")} ${rest.length === 1 ? "isn't" : "aren't"} installed`, rest.map(install).join(" && "));
   }
-  const node = nodeVersion();
-  if (node !== undefined && node >= NODE_FLOOR) return;
-  // tar unpacks it; without tar there is nothing fleetd can do quietly, and the browser waits until an agent needs it.
-  if (!has("tar")) {
-    list.skipped("Node.js", "agents' browsers install it when they first need it");
-    return;
-  }
-  list.start("Installing Node.js for agents' browsers", true);
-  try {
-    await install_((text) => list.progress(text));
-    list.done("Node.js", "installed for agents' browsers");
-  } catch (error) {
-    list.warn("Node.js", `didn't install: ${(error as Error).message}; agents' browsers try again when they need it`);
-  }
-}
-
-/** The major version of the Node.js agents run: fleetd's own when it installed one, else the `node` on PATH. */
-function nodeMajor(): number | undefined {
-  const node = ownNode() ?? which("node");
-  if (node === undefined) return undefined;
-  return nodeMajorOf(hubEnvRun(node, ["--version"])?.stdout ?? "");
 }
 
 /** The neutral author until GitHub is connected: never the person's guess at their GitHub id. */
@@ -501,14 +472,19 @@ export function startInBackground(argv: string[], env: Record<string, string>, l
 const servicePath = (bin: string, claude: string | undefined) =>
   [...new Set([bin, ...(claude === undefined ? [] : [join(claude, "..")]), join(homeDir(), ".local/bin"), ...(process.env.PATH ?? "").split(":")])].filter((d) => d !== "").join(":");
 
+/** Where fleetd's own files are on this machine. */
+function localLayout() {
+  const fleetd = relocated();
+  return fleetd === undefined ? machineLayout(localDirs().home) : machineLayoutAt(localDirs().home, fleetd);
+}
+
 /** This machine's node, set up without a service, started in the background (a node of this home already running is
  * stopped first, as a service restart would, so it reads what setup just changed), then waited for until it's online.
  * Whether it came online; else its row says why. */
 async function startNodeInBackground(home: string, list: Checklist, added: Added, author: GitIdentity | undefined, derived: boolean): Promise<boolean> {
-  const fleetd = relocated();
-  const layout = fleetd === undefined ? machineLayout(localDirs().home) : machineLayoutAt(localDirs().home, fleetd);
+  const layout = localLayout();
   list.start(`Starting ${added.machineId}`);
-  const running = () => handStartedNodes(layout.nodeHome, fleetd === undefined);
+  const running = () => handStartedNodes(layout.nodeHome, relocated() === undefined);
   for (const pid of running()) {
     try {
       process.kill(pid, "SIGTERM");
@@ -816,7 +792,7 @@ export async function hubSteps(opts: InitOptions, ui: Ui, list: Checklist): Prom
   const account = opts.previous === undefined ? undefined : hubClaudeAccount(opts.home);
   const claudeHere = await hubClaude(ui, list, account);
   const ghOk = hubEnvRun("gh", ["auth", "status"])?.code === 0;
-  await toolsCheck(list);
+  toolsCheck(list);
   const [identity, derived] = await commitIdentity(opts, list, ghOk);
   list.sectionHeader("Workspace");
   list.start("Starting the workspace");
@@ -846,6 +822,8 @@ export async function hubSteps(opts: InitOptions, ui: Ui, list: Checklist): Prom
     summary.workers = [...ids, ...byHand];
     await awaitRunnerChecks(opts, list, ids);
     await setupSteps(opts, ui, list, byHand, summary);
+    // Last, as the node has been installing it meanwhile. One the person starts by hand isn't up to say.
+    if (local !== undefined && !byHand.includes(local)) await browserStep(list, localLayout().nodeHome, (prompt) => ui.offerToRun(list, prompt));
     list.sectionHeader("Your first bot");
     const project = await firstProject(opts, ui, list, local, summary.connected);
     pairDesktop(opts.home, list);

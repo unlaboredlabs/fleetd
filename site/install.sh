@@ -1052,6 +1052,18 @@ root_packages() {
   printf '%s' "${pkgs# }"
 }
 
+# chrome_packages: the libraries agents' Chrome needs and a bare server lacks, and fonts to draw with, when any of them
+# is missing here; empty without apt-get. Ubuntu 24.04 and Debian 13 on name some …t64. fleetd's own list is
+# fleetd/src/node/browser/health.ts.
+chrome_packages() {
+  command -v apt-get >/dev/null 2>&1 && command -v dpkg >/dev/null 2>&1 || return 0
+  t=""
+  ! ls /var/lib/dpkg/info 2>/dev/null | grep -Eq 't64(:[a-z0-9]+)?\.list$' || t=t64
+  libs="libnss3 libatk-bridge2.0-0$t libcups2$t libgbm1 libasound2$t libcairo2 libpango-1.0-0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libxkbcommon0 fonts-liberation fonts-noto-color-emoji"
+  # shellcheck disable=SC2086 # one package a word
+  dpkg -s $libs >/dev/null 2>&1 || printf '%s' "$libs"
+}
+
 # apt_add <package>...: the packages, gh from cli.github.com/packages (GitHub's own repository); its output goes to
 # $tmp/apt.log, and $why holds its end when it fails.
 apt_add() {
@@ -1095,8 +1107,11 @@ Nothing was changed."
   fi
   say "Claude Code won't run agents as root, so fleetd runs as a user of its own"
   pkgs="$(root_packages)"
+  libs="$(chrome_packages)"
   question="Make the user fleetd and install fleetd as it?"
-  [ -z "$pkgs" ] || question="Make the user fleetd, add $(printf '%s' "$pkgs" | sed 's/ /, /g') with apt, and install fleetd as it?"
+  adds="$(printf '%s' "$pkgs" | sed 's/ /, /g')"
+  [ -z "$libs" ] || adds="${adds:+$adds and }the libraries agents' browser needs"
+  [ -z "$adds" ] || question="Make the user fleetd, add $adds with apt, and install fleetd as it?"
   printf '%s  %s ' "$(paint 36 "?")" "$question [Y/n]" >&2
   answer=""
   IFS= read -r answer </dev/tty || true
@@ -1124,6 +1139,16 @@ To install it as a user of its own later, as root:
       warn "could not add $pkgs with apt (its log: $tmp/apt.log goes when this ends)
 $(tail -n 3 "$tmp/apt.log" 2>/dev/null)
 fleetd init says what each is for; as root, apt-get install them, gh from https://cli.github.com/packages"
+    fi
+  fi
+  if [ -n "$libs" ]; then
+    # shellcheck disable=SC2086 # one package a word
+    if spin Browser "adding the libraries agents' browser needs with apt" apt_add $libs; then
+      done_step Browser "added the libraries agents' browser needs"
+    else
+      warn "could not add the libraries agents' browser needs with apt
+$(tail -n 3 "$tmp/apt.log" 2>/dev/null)
+fleetd init gives the command to add them later"
     fi
   fi
   # Linger runs fleetd's services when nobody is logged in; the drop-in starts fleetd's service manager again when it

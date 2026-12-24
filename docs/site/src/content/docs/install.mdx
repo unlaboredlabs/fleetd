@@ -35,8 +35,9 @@ You don't need `sudo`, and fleetd doesn't run as root: Claude Code won't run age
 ### Logged in as root {#root}
 
 Most servers log you in as root. There, the installer offers to make a user named `fleetd`, adds what fleetd needs
-with apt (`gh` from GitHub's packages, `git`, `xz-utils`, `iproute2`, those missing), and installs and runs
-`fleetd init` as that user. Without a terminal it changes nothing and prints the commands to do the same.
+with apt (`gh` from GitHub's packages, `git`, `xz-utils`, `iproute2`, and the libraries agents' browser needs, those
+missing), and installs and runs `fleetd init` as that user. Without a terminal it changes nothing and prints the
+commands to do the same.
 
 fleetd then belongs to the user `fleetd`, so at root's prompt `fleetd` isn't a command. Switch to that user first:
 
