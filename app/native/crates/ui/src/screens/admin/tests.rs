@@ -445,6 +445,8 @@ fn account_says_the_persons_own_limit_once_one_is_set_for_them() {
     let mut w = window(Page::Account, "p3", true);
     let (words, stopped) = line(&mut w, "p3").expect("a limit");
     assert!(stopped && words.starts_with("You reached your spend limit: EUR 5 of EUR 5 this month. Your"), "{words}");
+    w.frames();
+    assert!(w.shown().contains("You reached your spend limit: EUR 5"), "on the workspace's row");
     assert_eq!(line(&mut w, "p1"), None);
     hear(&mut w.rt.state, What::Billing, &BILLING.replace("MAY", "false").replace("true}],", "false}],"));
     assert_eq!(line(&mut w, "p3"), Some(("Your spend limit: EUR 5 of EUR 5 this month.".into(), false)));
