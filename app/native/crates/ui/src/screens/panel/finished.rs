@@ -323,7 +323,7 @@ fn steps(s: &App, look: Look, page: &Page) -> El {
         feed::rows(s, look)
     } else if feed.failed {
         page::note(&look, "Its steps can’t be read now.")
-    } else if feed.read {
+    } else if feed.known() {
         page::note(&look, "No steps kept.")
     } else {
         el().h(20.0).busy(true).label("Loading its steps")

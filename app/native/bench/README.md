@@ -26,6 +26,10 @@ What is measured here, on one machine and with the same made-up data as today's 
 - `answers.ts`: writes that long chat from today's app's `stream-in-long` fixture, for both apps.
 - `report.ts`: writes a long report full of every block, for both apps (`probe click:… down`).
 - `fixture.ts`: writes `chat.txt` from today's app's `stream-in-long` fixture.
+- `agents.ts`: writes months of a bot's agents for the panel beside the chat, for both apps: 240 at work, an order of
+  1,200 and an agent of 5,000 steps. `bun bench/agents.ts <file>`, then the probe with `FLEETD_FIXTURE=<file>` and
+  `beside:1130,62:agent` or `up:1190,500:steps` before `-- target/release/examples/scenes --scene panel-live --size
+  1400x900`. Agents' marks never stand still, so a change counts once 1,500 pixels moved.
 - `vault.ts`: writes a fixture for today's app with the made-up vault of the scene `vault` (or `vault-many`).
 
 A key counts from the press sent to the X server until the letter is in the window's picture. Nothing here reaches a

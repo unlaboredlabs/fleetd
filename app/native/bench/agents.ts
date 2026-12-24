@@ -50,7 +50,7 @@ const doneLanes = Array.from({ length: 1200 }, (_, i) => ({
 const steps = Array.from({ length: 5000 }, (_, i) => {
   const at = iso((5000 - i) * 5_000);
   if (i % 5 === 4) return { kind: "message", id: `o${i}`, at, role: "assistant", text: `The zone comes from the store now. Next the helper that the emails and \`src/shared/dates${i}.ts\` share.` };
-  return { kind: "action", id: `o${i}`, at, action: { at, kind: i % 2 ? "command" : "file_read", summary: i % 2 ? `rg -n "formatDate${i}" src/checkout` : `src/checkout/receipt/part${i}.ts`, status: "completed", failed: false } };
+  return { kind: "action", id: `o${i}`, at, action: { at, kind: "command", summary: i % 2 ? `rg -n "formatDate${i}" src/checkout` : `sed -n 1,80p src/checkout/receipt/part${i}.ts`, status: "completed", failed: false } };
 });
 const listed: Any[] = fixture["calls"].find((c: Any) => c["tool"] === "agents_list").outcome.output.agents;
 const kept = listed.filter((a) => a["projectRef"]?.projectId !== projectRef.projectId || a["role"] === "lead");

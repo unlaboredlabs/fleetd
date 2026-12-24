@@ -352,7 +352,7 @@ fn body(p: &Paper, chart: &'static str, name: String) -> El {
     reads(
         body,
         t,
-        over,
+        p.s.aimed(chart),
         how,
         move |x, y| {
             ((LEFT..LEFT + long).contains(&x) && (TOP..foot).contains(&y))

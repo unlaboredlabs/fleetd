@@ -18,7 +18,9 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use link::calls::time::{Ask, At, Figures, Finding, Heard, Order, Show, Span, Step, Want, Whole};
+use link::calls::time::{
+    Ask, At, Figures, Finding, Heard, Order, Scope, Show, Span, Step, Want, Whole,
+};
 use link::conn::CallError;
 use rune::{Cx, El, ScrollSpec, Tx, col, el, row, text};
 
@@ -131,6 +133,30 @@ impl State {
         self.findings.get(&(show.want.clone(), show.before))
     }
 
+    /// Why the last reading of what the tab shows failed, and whether something older is there to look at.
+    fn status(&self) -> (Option<&CallError>, bool) {
+        match self.tab {
+            Tab::Timeline => (self.line.error.as_ref(), self.line.model.is_some()),
+            Tab::Breakdown => (self.error(), self.drawn().is_some()),
+            Tab::Findings => self.found().map_or((None, false), |held| {
+                (held.error.as_ref(), held.data.is_some())
+            }),
+        }
+    }
+
+    /// When what is drawn began. A piece of work is asked for a year back, so its own start counts, not the range's; while
+    /// that isn't known, nothing can be said to lie before the days that are kept.
+    fn begun(&self, d: &Drawn) -> i64 {
+        let Scope::Order(id) = &d.show.want.scope else {
+            return d.show.want.since;
+        };
+        let line = Some(&self.line).filter(|l| l.order.as_ref() == Some(id));
+        let model = line.and_then(|l| l.model.as_ref());
+        let start = model.filter(|m| !m.rows.is_empty()).map(|m| m.start);
+        let path = d.data.path.as_ref().map(|p| p.start);
+        start.or(path).unwrap_or(i64::MAX)
+    }
+
     fn error(&self) -> Option<&CallError> {
         self.figures.get(&self.show.as_ref()?.want)?.error.as_ref()
     }
@@ -140,13 +166,16 @@ impl State {
         self.arrange(None);
     }
 
-    /// Lays the work's steps out anew, with those that came if any did.
+    /// Lays the work's steps out anew, with those that came if any did. They are laid out also when the work was left
+    /// meanwhile: they aren't sent again.
     fn arrange(&mut self, steps: Option<Vec<Step>>) {
-        if self.line.order != self.order {
+        let own = self.line.order == self.order;
+        if !own && steps.is_none() {
             return;
         }
         if let Some(steps) = steps.or_else(|| self.line.steps()) {
-            let figures = self.show.as_ref().and_then(|s| self.at(s)).cloned();
+            let show = self.show.as_ref().filter(|_| own);
+            let figures = show.and_then(|s| self.at(s)).cloned();
             self.line.arrange(steps, figures.as_deref(), &self.names);
         }
     }
@@ -225,6 +254,9 @@ pub fn of_order(s: &mut App, order: Option<String>) {
             (None, Tab::Timeline) => Tab::Breakdown,
             (None, tab) => tab,
         };
+        // What was open or looked at closer was of the work before.
+        (page.list, page.around, page.dated) = (None, None, false);
+        page.line.rest();
         if page.order.is_some() && page.line.order != page.order {
             page.line = Line::of(page.order.clone());
         }
@@ -299,6 +331,13 @@ struct Steps {
     own: bool,
 }
 
+impl Steps {
+    /// Whether they are only some of what the workspace is asked for.
+    fn narrows(&self) -> bool {
+        self.label.is_some() || self.check.is_some() || !self.ids.is_empty()
+    }
+}
+
 /// What a step is of leads to: its page, or what the agent said and ran around it.
 fn follow(s: &mut App, step: &Step, tx: &mut Tx) {
     if let Some(url) = step.extra.as_ref().and_then(|e| e.url.as_deref()) {
@@ -345,6 +384,7 @@ impl Part for State {
     fn left(s: &mut App) {
         let page = &mut s.screens.time;
         (page.list, page.around, page.dated) = (None, None, false);
+        page.line.let_go();
         s.send(Ask::Show(None).into());
     }
 
@@ -534,11 +574,12 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .map_or(String::new(), |d| figures_line(d, page.order.is_some()));
     let missing = drawn
         .as_ref()
-        .map(|d| Missing::of(&d.data.coverage, d.show.want.since));
+        .map(|d| Missing::of(&d.data.coverage, page.begun(d)));
     // There is no room for it on a narrow page, where the first words of the tab under it say the same.
     let badge = missing.as_ref().filter(|_| wide >= 480.0);
     let badge = badge.and_then(Missing::short).map(|words| {
         row()
+            .key("time.missing")
             .items_center()
             .gap(4.0)
             .child(dot(t.warning, 6.0))
@@ -580,16 +621,11 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     };
     let card = if line { timeline::card(s, cx) } else { None };
     let own = &page.line;
-    let steps_in = line && own.model.is_some();
     let escapes = line && (own.is_lit() || own.is_zoomed());
     let whole = factory::whole()
         .child(head)
         .child(bar::filters(s, cx))
-        .child(bar::tabs(
-            s,
-            cx,
-            if line { steps_in } else { drawn.is_some() },
-        ))
+        .child(bar::tabs(s, cx))
         .child(el().w_full().h(1.0).fill(t.hairline))
         .child(scroll)
         .children(card);
