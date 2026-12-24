@@ -7,7 +7,10 @@ import { approvals } from "../src/hub/approvals/index.ts";
 import { Registry } from "../src/hub/api/registry.ts";
 import { mirror, send } from "../src/hub/chat/flow.ts";
 import { chat } from "../src/hub/chat/index.ts";
+import { ownLine } from "../src/hub/chat/resend.ts";
+import { sendRunId } from "../src/hub/executor/ids.ts";
 import { executors } from "../src/hub/executor/index.ts";
+import { bindInput, chatInput, runInput } from "../src/hub/leads/inputs.ts";
 import { leads } from "../src/hub/leads/index.ts";
 import { start } from "../src/hub/leads/loops.ts";
 import { link } from "../src/hub/link/server.ts";
@@ -253,6 +256,35 @@ test("saving a lead pick takes over an actual blocked session and its queued mes
     await done();
   }
 }, 30_000);
+
+for (const how of ["changes model", "is started again"]) {
+  test(`a lead that ${how} while a person's request waits for its own turn gets that request once, as theirs`, async () => {
+    const { hub, node, attach, pick, done, old, log } = await linkedLead("cmd echo first", "approval-required");
+    try {
+      const { machineId } = r;
+      const thread = { machineId, threadId: old };
+      await until("a permission prompt", () => node.store.session(old)?.summary.pendingPermission);
+      const area = await attach();
+      const { message } = chat(hub).add(r, { author: "human", text: "email the invoice", person: { personId: "p_ada", name: "Ada" } });
+      chat(hub).add(r, { author: "lead", text: "On it." });
+      const request = `chat:${message.messageId}:again:own`;
+      bindInput(hub, r, thread, sendRunId(thread, request), chatInput(message));
+      writeQueue(hub).firstTurn(thread, ownLine([message]), request);
+      await until("the request on the computer", () => node.store.runs(old).some((run) => run.id === sendRunId(thread, request)));
+      await (how === "changes model" ? pick() : area.switchSoon(r));
+      await until("the new session", () => area.get(r)!.threadId !== old);
+      const next = { machineId, threadId: area.get(r)!.threadId };
+      await until("its own turn's end", () => node.store.runs(next.threadId).find((run) => run.id === sendRunId(next, request))?.status === "completed");
+      expect(runInput(hub, r, next, sendRunId(next, request))).toEqual(chatInput(message));
+      expect(node.store.runs(old).map((run) => run.status)).toEqual(["interrupted", "interrupted"]);
+      expect(hub.db.all("SELECT * FROM queued_writes")).toEqual([]);
+      const prompts = readFileSync(log, "utf8").split("\n").filter((line) => line.includes('"method":"session/prompt"'));
+      expect(prompts.filter((line) => line.includes("This turn is Ada's own"))).toHaveLength(1);
+    } finally {
+      await done();
+    }
+  }, 30_000);
+}
 
 // A linked computer that first acknowledges the wrong model. Its next launch and runner Init are separate events.
 test("a refused inherited cross-provider pin stays exact and an incorrect launch cannot answer", async () => {

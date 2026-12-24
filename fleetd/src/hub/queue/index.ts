@@ -414,7 +414,9 @@ export class WriteQueue {
     if (replacements) this.retireHanded(r, previous);
     else db.conn.query("DELETE FROM queued_writes WHERE machine_id = ? AND thread_id = ? AND client_request_id LIKE 'chat:%' AND sent_ms IS NOT NULL")
       .run(previous.machineId, previous.threadId);
-    const pending = db.all<Row>("SELECT * FROM queued_writes WHERE machine_id = ? AND thread_id = ? AND sent_ms IS NULL ORDER BY write_id", [previous.machineId, previous.threadId]);
+    const unsent = db.all<Row>("SELECT * FROM queued_writes WHERE machine_id = ? AND thread_id = ? AND sent_ms IS NULL ORDER BY write_id", [previous.machineId, previous.threadId]);
+    // On the same computer a request that waits for its own turn follows after these, by itself (own_turn.ts `ownFollows`).
+    const pending = replacements ? unsent : unsent.filter((row) => !/^chat:m\d+:again:own$/.test(row.client_request_id));
     for (const row of pending) {
       const runId = sendRunId(target, row.client_request_id);
       const prior = sendRunId(previous, row.client_request_id);
@@ -584,11 +586,12 @@ export class WriteQueue {
     return !device || allows(device, "operate", order.projectRef.machineId);
   }
 
-  /** Each thread's oldest queued write on the machine, oldest first: a thread's writes go in order, one at a time. */
+  /** Each thread's oldest queued write on the machine, oldest first: a thread's writes go in order, one at a time. A
+   * request that waits for its own turn waits for the new session too when a person asked the lead to start again. */
   private heads = (machineId: string) =>
     this.hub.db.all<Row>(
       `SELECT * FROM queued_writes WHERE write_id IN (SELECT MIN(write_id) FROM queued_writes q WHERE machine_id = ?
-         AND NOT EXISTS (SELECT 1 FROM leads l WHERE l.switch_due >= 3 AND coalesce(l.thread_machine, l.machine_id) = q.machine_id AND l.thread_id = q.thread_id)
+         AND NOT EXISTS (SELECT 1 FROM leads l WHERE (l.switch_due >= 3 OR (l.switch_due = 2 AND q.client_request_id LIKE 'chat:%:again:own')) AND coalesce(l.thread_machine, l.machine_id) = q.machine_id AND l.thread_id = q.thread_id)
          GROUP BY thread_id) ORDER BY write_id`,
       [machineId],
     ).filter(row => !this.moving.has(`${row.machine_id}/${row.thread_id}`));

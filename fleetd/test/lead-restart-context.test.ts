@@ -4,10 +4,14 @@
 // system and approval lines and blocks by their caption; and the lead's state flags open orders idle past 30 minutes.
 import { afterEach, expect, test } from "bun:test";
 import { run } from "../src/hub/chat/flow.ts";
+import { sendRunId } from "../src/hub/executor/ids.ts";
 import { executors } from "../src/hub/executor/index.ts";
+import { bindInput, chatInput, runInput } from "../src/hub/leads/inputs.ts";
 import { leads } from "../src/hub/leads/index.ts";
 import { start } from "../src/hub/leads/loops.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
+import { chat } from "../src/hub/chat/index.ts";
+import { writeQueue } from "../src/hub/queue/index.ts";
 import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { isoMs } from "../src/hub/store/time.ts";
@@ -83,3 +87,17 @@ test("Restart lead mid-turn starts the new session once the stopped turn's end w
   expect(endedAtLaunch).toBe(true);
 });
 
+test("a request that waits for its own turn, not sent yet, goes to the fresh session, which is not asked for it twice", async () => {
+  const t = await rig();
+  const old = { machineId: PROJECT.machineId, threadId: threadIs(t, "idle") };
+  const { message } = chat(t.hub).add(PROJECT, { author: "human", text: "email the invoice", person: { personId: "p_ada", name: "Ada" } });
+  const request = `chat:${message.messageId}:again:own`;
+  bindInput(t.hub, PROJECT, old, sendRunId(old, request), chatInput(message));
+  writeQueue(t.hub).firstTurn(old, "Ada's own turn", request);
+  const { threadId } = await leads(t.hub).restart(PROJECT);
+  const next = { machineId: PROJECT.machineId, threadId };
+  expect(t.hub.db.all("SELECT thread_id AS thread, client_request_id AS id, message FROM queued_writes")).toEqual([{ thread: threadId, id: request, message: "Ada's own turn" }]);
+  expect(runInput(t.hub, PROJECT, next, sendRunId(next, request))).toEqual(chatInput(message));
+  expect(t.prompts.at(-1)).toContain("email the invoice");
+  expect(t.prompts.at(-1)).not.toContain("unanswered");
+});
