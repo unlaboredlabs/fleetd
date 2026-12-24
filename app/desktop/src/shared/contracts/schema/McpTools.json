@@ -25183,7 +25183,7 @@
         },
         "model": {
           "description": "`run`: the model id that ran the turn, when known.",
-          "maxLength": 120,
+          "maxLength": 220,
           "minLength": 1,
           "type": "string"
         },
@@ -25197,6 +25197,14 @@
           "maximum": 9007199254740991,
           "minimum": 0,
           "type": "integer"
+        },
+        "paid": {
+          "description": "`run`: what the runner's process ran on: an API key its provider bills (the workspace's, or an added endpoint's), or a sign-in, a person's or the machine's own. Absent: not known, as the machine didn't say.",
+          "enum": [
+            "key",
+            "plan"
+          ],
+          "type": "string"
         },
         "reason": {
           "description": "Free text from the source, e.g. a queue reason or a stop reason.",
@@ -29866,6 +29874,10 @@
     "WorkspaceUsageOutput": {
       "description": "Settings › Workspace › Usage: for the workspace's owners and admins only.",
       "properties": {
+        "billedSince": {
+          "$ref": "defs.json#/$defs/Timestamp",
+          "description": "From when machines say what a run ran on: the first run that did. Earlier ones are in no `billedUsd`. Absent: none yet."
+        },
         "bots": {
           "description": "Each bot with any count in the period, most agent time first.",
           "items": {
@@ -29988,7 +30000,7 @@
           "type": "number"
         },
         "earlierRuns": {
-          "description": "How many of `runs` are from before `tokensSince`, so `work` doesn't have them. Absent: none.",
+          "description": "How many of `runs` the token totals don't have, so `work` doesn't either. Absent: none.",
           "maximum": 9007199254740991,
           "minimum": 0,
           "type": "integer"

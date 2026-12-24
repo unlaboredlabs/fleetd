@@ -315,6 +315,11 @@ test("a run that reports it cost nothing has a price: only one with no cost at a
   expect(lane(0.25, undefined)).toMatchObject({ costUsd: 0.25, noPrice: true });
 });
 
+test("a review that says no model is of an unknown one, with no price", () => {
+  const review = reviewUsage([{ model: null, profile: "high", ms: 20, extra: JSON.stringify({ inputTokens: 100, runOutputTokens: 20 }) }])!;
+  expect(review.lanes).toMatchObject([{ modelName: "Unknown model", companyName: "Unknown", costUsd: 0, noPrice: true, inputTokens: 100, outputTokens: 20 }]);
+});
+
 test("a run whose cost its endpoint left unknown isn't priced from the tokens it did tell, also where the model has a price", () => {
   const lane = (...extras: object[]) =>
     reviewUsage(extras.map((e) => ({ ms: 20, extra: JSON.stringify({ model: "@aaaaaaaa/m", ...e }) }) as Parameters<typeof reviewUsage>[0][number]), () => ({ company: "@aaaaaaaa", companyName: "Acme", modelName: "m", price: { input: 1, output: 10 } }))!.lanes[0]!;
@@ -471,12 +476,11 @@ test("Usage counts the tokens of leads, agents and reviews, for each their bot, 
     kit.at + 100_000,
     JSON.stringify({ author: "human", person: { personId: "p_maya", name: "Maya" } }),
   );
-  kit.db.run("INSERT INTO thread_accounts VALUES ('devbox', 'lead', 'hub'), ('devbox', 'writer', 'p_tom'), ('devbox', 'reviewer', 'google:hub')");
-  kit.run("lead", "l1", { model: "claude-opus-5-6", ...someTokens, costUsd: 5 });
+  kit.run("lead", "l1", { model: "claude-opus-5-6", ...someTokens, costUsd: 5, paid: "key" });
   // A turn with no order: for who wrote to the lead.
-  kit.run("lead", "l2", { model: "claude-opus-5-6", ...someTokens, costUsd: 1 }, kit.at + 120_000);
-  kit.run("writer", "w1", { model: "claude-opus-5-6", ...someTokens });
-  kit.run("reviewer", "r1", { model: "gemini-4-neon", ...someTokens, costUsd: 0.5 });
+  kit.run("lead", "l2", { model: "claude-opus-5-6", ...someTokens, costUsd: 1, paid: "key" }, kit.at + 120_000);
+  kit.run("writer", "w1", { model: "claude-opus-5-6", ...someTokens, paid: "plan" });
+  kit.run("reviewer", "r1", { model: "gemini-4-neon", ...someTokens, costUsd: 0.5, paid: "key" });
   kit.run("far", "f1", { model: "some-new-model", ...someTokens }, kit.at, "devbox-2");
 
   const out = await call(kit, 7);
@@ -529,28 +533,41 @@ test("runs recorded before the sums existed are added up, more than a batch of t
   expect((await call(kit, 7)).total.tokens).toMatchObject({ runs: 4500, inputTokens: 45_000, outputTokens: 4500 });
 });
 
-test("a run is on who paid when it ran: a move to the workspace's key bills none of the runs before it", async () => {
-  for (const recorded of ["as they came", "before the sums existed"]) {
-    const kit = working();
-    const accounts = new ClaudeAccountStore(kit.hub.db);
-    const run = (id: string, costUsd: number) => {
-      kit.clock.advance(120_000);
-      kit.run("lead", id, { model: "claude-opus-5-6", inputTokens: 100, costUsd }, kit.clock.now() - 60_000);
-    };
-    accounts.setThreadAccountKey("devbox", "lead", "p_tom");
-    run("before", 4);
-    kit.clock.advance(60_000);
-    accounts.setThreadAccountKey("devbox", "lead", "hub");
-    events(kit.hub).append({
-      at: new Date(kit.clock.now()).toISOString(), type: "usage.key_fallback", machineId: "devbox", threadId: "lead",
-      summary: "Moved", data: { personId: "p_tom", provider: "claude", text: "Moved" },
-    });
-    run("after", 1);
-    if (recorded === "as they came") {
-      // A lead's next turn can be on another account again.
-      accounts.setThreadAccountKey("devbox", "lead", "p_maya");
-      run("later", 2);
-    } else kit.db.run("UPDATE usage_runs_new SET paid = NULL");
-    expect((await call(kit, 7)).total.tokens).toMatchObject({ valueUsd: recorded === "as they came" ? 7 : 5, billedUsd: 1 });
-  }
+test("a run is on what its machine says it ran on; one whose machine doesn't say is in every figure but the keys'", async () => {
+  const kit = working();
+  const usage = { model: "claude-opus-5-6", inputTokens: 100 };
+  // The thread is on the workspace's key by the time any of them is counted.
+  new ClaudeAccountStore(kit.hub.db).setThreadAccountKey("devbox", "lead", "hub");
+  kit.run("lead", "old", { ...usage, costUsd: 8 }, kit.at - 3 * 86_400_000);
+  expect(await call(kit, 7)).not.toHaveProperty("billedSince");
+  kit.run("lead", "limited", { ...usage, costUsd: 4, paid: "plan" });
+  kit.run("lead", "retried", { ...usage, costUsd: 1, paid: "key" }, kit.at + 1);
+  kit.run("lead", "older-machine", { ...usage, costUsd: 2 }, kit.at + 2);
+  const out = await call(kit, 7);
+  expect(out.total.tokens).toMatchObject({ runs: 4, valueUsd: 15, billedUsd: 1 });
+  expect(out.billedSince).toBe(new Date(Math.floor(kit.at / 900_000) * 900_000).toISOString());
+  expect(Date.parse(out.tokensSince!)).toBeLessThan(Date.parse(out.billedSince!));
+});
+
+test("a review is worth the same among the reviews alone as by kind of work", async () => {
+  const kit = working();
+  kit.task(901, "reviewer", "review");
+  kit.db.run("INSERT INTO profiles (name, model, effort, fast, set_at) VALUES ('quick', 'gpt-6.3-astra', 'high', 1, '')");
+  const all = { inputTokens: 300_000, cacheReadTokens: 0, cacheWriteTokens: 0, runOutputTokens: 0 };
+  kit.run("reviewer", "long", { model: "gpt-6.3-astra", ...all, longInputTokens: 300_000 });
+  kit.run("reviewer", "grok", { model: "grok-4.7", ...all });
+  const same = async () => {
+    kit.db.run("UPDATE time_spans SET role = 'reviewer' WHERE thread_id = 'reviewer'");
+    const out = await call(kit, 7);
+    const work = out.work!.find((w) => w.kind === "review")!.tokens;
+    expect(out.review!.costUsd).toBe(work.valueUsd);
+    expect(out.review!.lanes.find((l) => l.model === "grok-4.7")).toMatchObject({ costUsd: 0, noPrice: true });
+    return work.valueUsd;
+  };
+  const standard = await same();
+  expect(standard).toBeGreaterThan(estimateReviewCostUsd("gpt-6.3-astra", { ...all, outputTokens: 0 }).costUsd);
+  // At its profile's Fast price.
+  kit.run("reviewer", "fast", { model: "gpt-6.3-astra", ...all, longInputTokens: 300_000 }, kit.at + 1);
+  kit.db.run("UPDATE time_spans SET profile = 'quick' WHERE src_key = 'run/fast'");
+  expect(await same()).toBeCloseTo(standard * 3, 6);
 });

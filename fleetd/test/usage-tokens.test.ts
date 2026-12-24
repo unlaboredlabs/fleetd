@@ -2,7 +2,7 @@
 // tokens, and the splits of the Usage page's answer.
 import { expect, test } from "bun:test";
 import { assemble, type EndpointModelOf, period, reviewUsage } from "../src/hub/workspace_usage/read.ts";
-import { type FinishedRun, microOf, paidBy, runRows, type TokenRow, workKind } from "../src/hub/workspace_usage/tokens.ts";
+import { type FinishedRun, microOf, runRows, type TokenRow, workKind } from "../src/hub/workspace_usage/tokens.ts";
 import { SpanBuilder } from "../src/node/runner/host/spans.ts";
 import { FALLBACK } from "../src/shared/ai_models.ts";
 import type { Person, SpanExtra, WorkspaceUsageTokens } from "../src/shared/contracts.ts";
@@ -16,7 +16,6 @@ const run = (extra: SpanExtra, over: Partial<FinishedRun> = {}): FinishedRun => 
   p: "orvo",
   kind: "agent",
   who: ["maya"],
-  paid: "plan",
   extra,
   ...over,
 });
@@ -42,8 +41,11 @@ test("Google, through Antigravity, reports input without cached tokens", () => {
 test("OpenAI and xAI count cached tokens in the input", () => {
   expect(apart("openai", tokens)).toEqual({ input: 300_000, cacheRead: 600_000, cacheWrite: 100_000, output: 50_000 });
   expect(apart("xai", tokens)).toEqual({ input: 300_000, cacheRead: 600_000, cacheWrite: 100_000, output: 50_000 });
-  // 0.4M × $2 + 0.6M × $0.50 + 0.05M × $6
-  expect(usd({ model: "grok-4.7", inputTokens: 1_000_000, cacheReadTokens: 600_000, runOutputTokens: 50_000 })).toEqual([1.4]);
+  // 79,999 × $2 + 0.12M × $0.50 + 0.05M × $6
+  expect(usd({ model: "grok-4.7", inputTokens: 199_999, cacheReadTokens: 120_000, runOutputTokens: 50_000 })).toEqual([0.519998]);
+  // From 200,000 on, cached ones included, some of the turn's requests can have been long ones: no price.
+  expect(usd({ model: "grok-4.7", inputTokens: 200_000, cacheReadTokens: 120_000, runOutputTokens: 50_000 })).toEqual([NaN]);
+  expect(usd({ model: "grok-4.7", inputTokens: 1_000_000, cacheReadTokens: 600_000, runOutputTokens: 50_000 })).toEqual([NaN]);
   const [input, cacheRead, , output] = priceOf("gpt-6.3-astra", AT)!.rates;
   expect(usd({ model: "gpt-6.3-astra", inputTokens: 1_000_000, cacheReadTokens: 600_000, runOutputTokens: 50_000 })[0]).toBeCloseTo(
     0.4 * input + 0.6 * cacheRead + 0.05 * output,
@@ -98,10 +100,10 @@ test("what the runner reported wins; a runner that says 0 for tokens it can't pr
 
 test("a run on an added endpoint is worth what it reports, 0 included, and never a provider's price for a model of that name", () => {
   const model = "@k3f9x2ab/openai/gpt-6.2-sol";
-  const told = { model, inputTokens: 1_000_000, cacheReadTokens: 500_000, runOutputTokens: 1_000 };
+  const told = { model, inputTokens: 1_000_000, cacheReadTokens: 500_000, runOutputTokens: 1_000, paid: "key" as const };
   const rows = [run({ ...told, costUsd: 0.25 }), run({ ...told, costUsd: 0 }), run(told, { kind: "review" })].flatMap(runRows);
   expect(rows.map(microOf)).toEqual([250_000, 0, undefined]);
-  // Its input leaves out the cached tokens, whoever made the model; its key is the workspace's own.
+  // Its input leaves out the cached tokens, whoever made the model.
   expect(rows[0]).toMatchObject({ model, input: 1_000_000, cacheRead: 500_000, paid: "key" });
   const long = `@k3f9x2ab/${"x".repeat(200)}`;
   expect(runRows(run({ model: long }))[0]!.model).toBe(long);
@@ -138,8 +140,7 @@ test("a turn for several people is shared without losing or adding a token", () 
   expect([sum("input"), sum("output"), sum("runs"), sum("ms"), sum("microUsd")]).toEqual([1_001, 10, 1, 60_000, 2]);
 });
 
-test("who pays, and what kind of work it is", () => {
-  expect(["hub", "openai:hub", "p1", "openai:p1/2", undefined, null].map(paidBy)).toEqual(["key", "key", "plan", "plan", "", ""]);
+test("what kind of work a run is", () => {
   expect([workKind("lead", false), workKind("reviewer", true), workKind("qa", true), workKind("reader", true), workKind(null, true), workKind(null, false)]).toEqual([
     "lead",
     "review",
@@ -167,7 +168,7 @@ test("the total is the sum of its days, models, bots, people and kinds of work",
   const H = 3_600_000;
   const rows = [
     run({ model: "claude-opus-5-6", inputTokens: 12_345, cacheReadTokens: 999_999, runOutputTokens: 777 }, { kind: "lead", who: ["maya", "tom"] }),
-    run({ model: "gpt-6.3-astra", inputTokens: 500_001, cacheReadTokens: 400_000, runOutputTokens: 1_234 }, { startMs: AT - 30 * H, who: ["gone"], paid: "key" }),
+    run({ model: "gpt-6.3-astra", inputTokens: 500_001, cacheReadTokens: 400_000, runOutputTokens: 1_234, paid: "key" }, { startMs: AT - 30 * H, who: ["gone"] }),
     run({ model: "gemini-4-neon", inputTokens: 7, runOutputTokens: 3 }, { startMs: AT - 60 * H, kind: "review", who: [null], p: "erased" }),
     run({ model: "llama-5-400b", inputTokens: 4_000 }, { startMs: AT - 80 * H, kind: "other", m: null, p: null }),
     run({ model: "claude-opus-5-6", inputTokens: 1_000_000 }, { startMs: AT - 8 * 24 * H }),

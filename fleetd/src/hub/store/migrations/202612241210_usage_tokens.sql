@@ -1,6 +1,6 @@
 -- Settings › Workspace › Usage: what model runs took (workspace_usage/tokens.ts), summed by quarter of an hour (`slot`:
 -- epoch ms / 900000, by when a run started), bot, person, kind of work, model, speed, who pays and whether the runner
--- said what it is worth, so a page never adds up runs themselves. The four kinds of token never overlap; `long_*` is
+-- said what it is worth (2: it can't be known), so a page never adds up runs themselves. The four kinds of token never overlap; `long_*` is
 -- their part in requests at the model's long-context price. Sums outlive the runs' spans, for as long as roll-ups.
 CREATE TABLE usage_tokens (
   slot INTEGER NOT NULL,
@@ -27,7 +27,6 @@ CREATE TABLE usage_tokens (
 ) WITHOUT ROWID;
 
 -- Runs that ended and aren't in the sums yet: the hub adds one with its span, the fold takes it off as it adds it up,
--- each in one transaction, so none counts twice. `paid`: who paid for it, as its span came (workspace_usage/payer.ts).
--- At first, every run whose span is still kept, whose payer the fold works out.
-CREATE TABLE usage_runs_new (span_id INTEGER PRIMARY KEY, paid TEXT);
+-- each in one transaction, so none counts twice. At first, every run whose span is still kept.
+CREATE TABLE usage_runs_new (span_id INTEGER PRIMARY KEY);
 INSERT INTO usage_runs_new (span_id) SELECT id FROM time_spans WHERE kind = 1 AND end_ms IS NOT NULL;

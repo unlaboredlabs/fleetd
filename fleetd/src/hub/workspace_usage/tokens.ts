@@ -12,7 +12,7 @@ import type {
 } from "../../shared/contracts.ts";
 import { columnSpeed, shortName } from "../../shared/ai_models.ts";
 import { isConnectionModel } from "../../shared/connections.ts";
-import { apart, listedId, type TokenCounts, valueUsd } from "../../shared/model_prices.ts";
+import { apart, isLong, listedId, type TokenCounts, valueUsd } from "../../shared/model_prices.ts";
 import { COMPANY_DISPLAY, familyOf } from "../reviews/second.ts";
 
 export const SLOT_MS = 900_000;
@@ -20,8 +20,8 @@ export const SLOT_MS = 900_000;
 const MODEL_MAX = 220;
 
 export type WorkKind = WorkspaceUsageWork["kind"];
-/** Who pays: the workspace's own key, a person's plan or key, or not known (a machine's own sign-in). */
-export type PaidBy = "key" | "plan" | "";
+/** What a run ran on, as its machine said (`SpanExtra.paid`); empty when it didn't: from before machines did. */
+export type PaidBy = NonNullable<SpanExtra["paid"]> | "";
 
 /** Sums of the runs that share everything above `runs`. */
 export type TokenRow = {
@@ -37,8 +37,9 @@ export type TokenRow = {
   /** As a profile's column says it: 1 Fast, 2 Ultrafast. */
   speed: number;
   paid: PaidBy;
-  /** Whether the runner reported what the runs are worth (`microUsd`), rather than only their tokens. */
-  reported: 0 | 1;
+  /** 1: the runner reported what the runs are worth (`microUsd`); 0: only their tokens, worth the published price; 2:
+   * only their tokens, and which published price each has can't be known. */
+  reported: 0 | 1 | 2;
   runs: number;
   ms: number;
   input: number;
@@ -68,17 +69,12 @@ export type FinishedRun = {
   /** Its profile's model and speed, for what the span doesn't say itself. */
   profileModel?: string | null;
   speed?: number | null;
-  paid: PaidBy;
   extra: SpanExtra;
 };
 
 /** The kind of work a session does. `role`: its span's; `task`: whether it is an agent of an order. */
 export const workKind = (role: string | null | undefined, task: boolean): WorkKind =>
   role === "lead" ? "lead" : role === "reviewer" || role === "qa" ? "review" : role === "implementer" || role === "reader" || task ? "agent" : "other";
-
-/** Who pays for a session, from the account its thread runs on (`thread_accounts`): "hub" is the workspace's own key. */
-export const paidBy = (usageAccount: string | null | undefined): PaidBy =>
-  usageAccount === null || usageAccount === undefined || usageAccount === "" ? "" : /(?:^|:)hub$/u.test(usageAccount) ? "key" : "plan";
 
 const count = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.round(v) : 0);
 
@@ -109,9 +105,10 @@ export function runRows(run: FinishedRun): TokenRow[] {
   });
   // On an added endpoint the run's cost is the endpoint's own, or worked out call by call at the price it publishes, a
   // free one's 0 included; without one it isn't known. Elsewhere a runner that knows no price says 0, which is no value.
-  const added = isConnectionModel(model);
   const microUsd = count((x.costUsd ?? 0) * 1_000_000);
-  const reported = microUsd > 0 || (added && x.costUsd === 0);
+  // Grok tells a turn's tokens as one sum: once that is as long as a long request, no one can say which of its requests were.
+  const unsure = company === "xai" && isLong(model, all.input + all.cacheRead + all.cacheWrite, run.startMs);
+  const reported = microUsd > 0 || (isConnectionModel(model) && x.costUsd === 0) ? 1 : unsure ? 2 : 0;
   const sums: Pick<TokenRow, (typeof SUMS)[number]> = {
     runs: 1,
     ms: Math.max(0, Math.round(run.endMs - run.startMs)),
@@ -133,9 +130,8 @@ export function runRows(run: FinishedRun): TokenRow[] {
       kind: run.kind,
       model,
       speed: run.speed ?? 0,
-      // An endpoint is the workspace's own, by its address and key.
-      paid: added ? "key" : run.paid,
-      reported: reported ? 1 : 0,
+      paid: x.paid === "key" || x.paid === "plan" ? x.paid : "",
+      reported,
       ...sums,
     };
     // Whole parts, what is left over to the first.
@@ -224,9 +220,10 @@ const models = (sums: Sums<string> | undefined, endpointModel: EndpointModelOf):
     };
   });
 
-/** What a row is worth in millionths of a dollar: as its runner said, else at published prices; undefined with neither. */
+/** What a row is worth in millionths of a dollar: as its runner said, else at published prices; undefined when neither can say. */
 export function microOf(r: TokenRow): number | undefined {
   if (r.reported === 1) return r.microUsd;
+  if (r.reported === 2) return undefined;
   const all: TokenCounts = { input: r.input, cacheRead: r.cacheRead, cacheWrite: r.cacheWrite, output: r.output };
   const long: TokenCounts = { input: r.longInput, cacheRead: r.longRead, cacheWrite: r.longWrite, output: r.longOutput };
   const usd = valueUsd(r.model, all, { atMs: r.at, speed: columnSpeed(r.speed), long });

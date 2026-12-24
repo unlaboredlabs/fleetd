@@ -222,6 +222,7 @@ it("leads with Token value and tokens, and splits them by model, kind of work, b
   expect(lead?.textContent).toContain("9M↑ 100%");
   expect(lead?.textContent).toContain("1M without a known price");
   expect(lead?.textContent).toContain("On your API keys$20.00Billed by the providers");
+  expect(lead?.textContent).not.toContain("Billed by the providers since");
   expect(lead?.textContent).toContain("Counted since Oct 5");
 
   expect(rows("By model")).toEqual([
@@ -317,7 +318,15 @@ it("shows an older workspace, which has no token figures, everything it counts",
   expect(host.textContent).toContain("Orders started");
 });
 
-it("lists every review apart when some are from before the token count, and never adds them to it", async () => {
+it("says from which day the API keys' part counts, where the period starts before it", async () => {
+  await open((days) => {
+    const usage = withTokens(days);
+    return Promise.resolve({ ...usage, billedSince: new Date(Date.parse(usage.since) + 36 * 3_600_000).toISOString() });
+  });
+  expect(host.querySelector("section[aria-label='Token value']")?.textContent).toMatch(/On your API keys\$20\.00Billed by the providers since [A-Z][a-z]{2} \d/u);
+});
+
+it("lists every review apart when the token totals lack some, and never adds them to it", async () => {
   const lane = { company: "openai", companyName: "OpenAI", model: "gpt-6.3-astra", modelName: "GPT-6.3 Astra", runs: 9, agentMs: 3_600_000, inputTokens: 7_000_000, outputTokens: 0, costUsd: 70 } as const;
   const review = { runs: 9, agentMs: 3_600_000, costUsd: 70, lanes: [lane] };
   let earlierRuns: number | undefined = 7;

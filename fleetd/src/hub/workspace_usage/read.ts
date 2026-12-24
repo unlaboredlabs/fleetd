@@ -25,7 +25,7 @@ import { apart, priceOf, valueUsd } from "../../shared/model_prices.ts";
 import { COMPANY_DISPLAY, familyOf } from "../reviews/second.ts";
 import { isoMs } from "../store/time.ts";
 import { addDays, dateText, dayStart, localDate, type LocalDate } from "../metrics/zone.ts";
-import { modelOf, SLOT_MS, tallyTokens, type TokenRow } from "./tokens.ts";
+import { microOf, modelOf, runRows, SLOT_MS, tallyTokens, type TokenRow } from "./tokens.ts";
 const DAY_MS = 86_400_000;
 
 /** What a row of the counts table (fold.ts) counts. */
@@ -170,6 +170,8 @@ export type Rows = {
   tokens?: TokenRow[];
   /** When the first run kept started; null before there is one. */
   tokensSince?: number | null;
+  /** When the first run whose machine said what it ran on started (`TokenRow.paid`); null before there is one. */
+  billedSince?: number | null;
 };
 
 /** One review run span read from `time_spans` (joined to `profiles` for legacy rows without `extra.model`). */
@@ -178,6 +180,9 @@ export type ReviewSpanRow = {
   profile: string | null;
   ms: number;
   extra: string | null;
+  /** When it started, and its profile's speed (`TokenRow.speed`). Absent from an older reader: now, and Standard. */
+  startMs?: number;
+  speed?: number | null;
 };
 
 /** The most moves to the workspace's key Usage lists, and over how many days. */
@@ -410,7 +415,7 @@ export async function readWithFacts(
     now?: Rows["now"];
     review?: WorkspaceUsageReview;
     rollups?: Partial<Rollups>;
-    tokens?: { rows: TokenRow[]; since: number | null };
+    tokens?: { rows: TokenRow[]; since: number | null; billedSince: number | null };
   },
 ) {
   const frame = cached?.frame ?? period(i);
@@ -464,7 +469,7 @@ export async function readWithFacts(
     cached?.review
       ? []
       : q<ReviewSpanRow>(
-          `SELECT p.model, s.profile,
+          `SELECT p.model, p.fast AS speed, s.profile, s.start_ms AS startMs,
                   MAX(0, COALESCE(s.end_ms, s.start_ms) - s.start_ms) AS ms, s.extra
            FROM time_spans s LEFT JOIN profiles p ON p.name = s.profile
            WHERE s.start_ms >= ?1 AND s.start_ms < ?2 AND s.role = 'reviewer' AND s.kind = 1`,
@@ -472,8 +477,11 @@ export async function readWithFacts(
         ),
     cached?.tokens?.rows ?? tokenRows(q, frame),
     cached?.tokens
-      ? [{ slot: cached.tokens.since === null ? null : cached.tokens.since / SLOT_MS }]
-      : q<{ slot: number | null }>("SELECT MIN(slot) AS slot FROM usage_tokens", []),
+      ? []
+      : q<{ slot: number | null; billed: number | null }>(
+          "SELECT MIN(slot) AS slot, (SELECT slot FROM usage_tokens WHERE paid != '' ORDER BY slot LIMIT 1) AS billed FROM usage_tokens",
+          [],
+        ),
     cached?.recent ?? (cutoff < until ? countsCurRange(q, cutoff, until) : []),
   ]);
   const facts = history.concat(recent);
@@ -486,9 +494,11 @@ export async function readWithFacts(
     });
   const perDay = perDayRecent.length ? perDayHistory.concat(perDayRecent) : perDayHistory;
   const rollups = { fleetMs, botMs, personMs };
-  const tokensSince = first[0]?.slot == null ? null : first[0].slot * SLOT_MS;
+  const startOf = (slot: number | null | undefined) => (slot == null ? null : slot * SLOT_MS);
+  const tokensSince = cached?.tokens ? cached.tokens.since : startOf(first[0]?.slot);
+  const billedSince = cached?.tokens ? cached.tokens.billedSince : startOf(first[0]?.billed);
   return {
-    tokens: { rows: tokens, since: tokensSince },
+    tokens: { rows: tokens, since: tokensSince, billedSince },
     history,
     recent,
     rollups,
@@ -496,7 +506,7 @@ export async function readWithFacts(
     perDayRecent,
     merges,
     keyFallbacks,
-    out: assemble({ facts, perDay, merges, ...rollups, now, keyFallbacks, reviewSpans, tokens, tokensSince }, i, frame, cached?.review),
+    out: assemble({ facts, perDay, merges, ...rollups, now, keyFallbacks, reviewSpans, tokens, tokensSince, billedSince }, i, frame, cached?.review),
   };
 }
 
@@ -636,6 +646,7 @@ export function assemble(rows: Rows, i: Inputs, frame: Frame, review = reviewUsa
   // A period before that runs weren't recorded for in full would only look like growth.
   const compares = spent !== undefined && first !== undefined && first <= prevSince;
   return {
+    ...(spent && rows.billedSince != null ? { billedSince: isoMs(rows.billedSince) } : {}),
     bots: usage,
     days,
     ...(fallbacks.length > 0 ? { keyFallbacks: fallbacks } : {}),
@@ -710,41 +721,28 @@ export function reviewUsage(rows: readonly ReviewSpanRow[], endpointModel?: Endp
     const model =
       (modelOf(typeof extra.model === "string" ? extra.model : undefined, r.model) || undefined) ??
       (r.profile && /^(claude-|gemini-|gpt-|grok-|xai\/|antigravity\/|openai\/)/i.test(r.profile) ? r.profile : undefined) ??
-      "claude-opus-5-5";
+      "unknown";
     const added = isConnectionModel(model) ? (endpointModel?.(model) ?? unknownEndpointModel(model)) : undefined;
     const family = familyOf(model);
-    const { company, companyName, modelName } = added ?? { company: family, companyName: COMPANY_DISPLAY[family], modelName: shortName(model) };
+    const { company, companyName, modelName } = added ?? (model === "unknown" ? { company: family, companyName: "Unknown", modelName: "Unknown model" } : { company: family, companyName: COMPANY_DISPLAY[family], modelName: shortName(model) });
     const key = `${company}\u0000${model}`;
     let acc = byLane.get(key);
     if (!acc) {
       acc = { company, companyName, model, modelName, runs: 0, agentMs: 0, inputTokens: 0, outputTokens: 0, costUsd: 0, estimated: false, noPrice: false };
       byLane.set(key, acc);
     }
-    const tokens = {
-      inputTokens: num(extra.inputTokens),
-      cacheReadTokens: num(extra.cacheReadTokens),
-      cacheWriteTokens: num(extra.cacheWriteTokens),
-      outputTokens: num(extra.runOutputTokens ?? extra.outputTokens),
-    };
-    const est = added ? endpointCostUsd(added.price, tokens) : estimateReviewCostUsd(model, tokens, atMs);
-    const reported = typeof extra.costUsd === "number" && Number.isFinite(extra.costUsd) && extra.costUsd >= 0 ? extra.costUsd : undefined;
-    // A run on an added endpoint reports its cost, a free one's 0 included, already at the list's price where that is all
-    // there is. One that used the model and reports none has calls nobody told the tokens of: those told aren't priced here.
-    // Nor has a model that fleetd knows no published price of a cost to show.
-    const unpriced =
-      reported === undefined && (added !== undefined ? added.price === undefined || extra.inputTokens !== undefined : est.totalInputTokens + tokens.outputTokens > 0 && priceOf(model, atMs) === undefined);
+    // Counted and valued as in the token sums, so both say the same of it.
+    const startMs = r.startMs ?? atMs;
+    const [run] = runRows({ startMs, endMs: startMs + r.ms, m: null, p: null, kind: "review", who: [], profileModel: r.model, speed: r.speed ?? null, extra });
+    const input = run!.input + run!.cacheRead + run!.cacheWrite;
+    const micro = microOf(run!);
     acc.runs += 1;
-    acc.agentMs += Math.max(0, Math.round(r.ms));
-    acc.inputTokens += Math.round(est.totalInputTokens);
-    acc.outputTokens += Math.round(tokens.outputTokens);
-    if (unpriced) {
-      acc.noPrice = true;
-    } else if (reported !== undefined) {
-      acc.costUsd += reported;
-    } else {
-      acc.costUsd += est.costUsd;
-      if (est.costUsd > 0 || est.totalInputTokens + tokens.outputTokens > 0) acc.estimated = true;
-    }
+    acc.agentMs += run!.ms;
+    acc.inputTokens += input;
+    acc.outputTokens += run!.output;
+    acc.costUsd += (micro ?? 0) / 1e6;
+    if (micro === undefined && input + run!.output > 0) acc.noPrice = true;
+    if (run!.reported === 0 && micro) acc.estimated = true;
   }
   const lanes: WorkspaceUsageReviewLane[] = [...byLane.values()]
     .map((a) => ({

@@ -125,7 +125,8 @@ It has two figures in money, and they are never added together:
 | **Cloud spend** | Real money: what the workspace's credits paid for time on fleetd's computers. Only on fleetd cloud. |
 
 The part of the Token value that ran on the workspace's own API keys is shown beside it as **On your API keys**.
-The providers bill you for that part.
+The providers bill you for that part. Each run's machine records what it ran on. Runs from before machines did are not
+in that figure, and it says from which day it counts.
 
 #### Token value and tokens {#usage-tokens}
 
@@ -145,6 +146,8 @@ How runs are counted:
 
 - Where the runner reports what a run is worth, that figure is used. Otherwise it is worked out from the tokens and the
   published price, long-context and Fast prices included where fleetd knows a run used them.
+- Grok prices requests of 200,000 tokens or more higher, and tells only a turn's total. A turn of that size or more whose
+  cost Grok doesn't report shows **No price**.
 - A model without a published price shows its tokens and **No price**. Its tokens are not in the Token value.
 - A run on a [model endpoint](/docs/model-endpoints) you added counts at what the endpoint billed, or at the price it
   publishes. Where neither is known it shows **Cost unknown**.

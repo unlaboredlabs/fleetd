@@ -224,6 +224,7 @@ export function TokenHeadlines({ usage, days, measure, onMeasure }: { usage: Wor
   const p = usage.previous.tokens;
   const versus = `against ${before(days)}`;
   const unpriced = t.unpricedTokens ?? 0;
+  const billedLate = usage.billedSince !== undefined && Date.parse(usage.billedSince) > Date.parse(usage.since) ? new Date(usage.billedSince) : undefined;
   // All of it on the workspace's own keys: then it is what a provider bills.
   const allBilled = t.billedUsd !== undefined && t.billedUsd >= t.valueUsd * 0.995;
   return (
@@ -248,8 +249,8 @@ export function TokenHeadlines({ usage, days, measure, onMeasure }: { usage: Wor
         <Headline
           label="On your API keys"
           value={usd(t.billedUsd)}
-          under="Billed by the providers"
-          hint="The part of the token value that ran on the workspace's own API keys and endpoints. Their providers bill it; the rest ran on people's own plans."
+          under={billedLate === undefined ? "Billed by the providers" : `Billed by the providers since ${dayOf(billedLate)}`}
+          hint={`The part of the token value that ran on the workspace's own API keys and endpoints, which their providers bill.${billedLate === undefined ? " The rest ran on people's own plans." : " Runs before that day don't say what they ran on, so they aren't in it."}`}
         />
       )}
     </div>
@@ -268,12 +269,13 @@ export function TokensPending() {
   );
 }
 
+const dayOf = (at: Date): string => dayLabel([at.getFullYear(), at.getMonth() + 1, at.getDate()].join("-"));
 /** The first day can be a part of one, so its time is said too. */
 export function Since({ usage }: { usage: WorkspaceUsageOutput }) {
   if (usage.tokensSince === undefined || Date.parse(usage.tokensSince) <= Date.parse(usage.since)) return null;
   const at = new Date(usage.tokensSince);
   const whole = at.getHours() === 0 && at.getMinutes() === 0;
-  const day = dayLabel([at.getFullYear(), at.getMonth() + 1, at.getDate()].join("-"));
+  const day = dayOf(at);
   return (
     <Text size="xs" tone="quiet" title="Runs before this weren't recorded, so the first day may be only a part of one.">
       {`Counted since ${day}${whole ? "" : `, ${at.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`}`}

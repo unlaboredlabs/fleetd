@@ -102,37 +102,29 @@ test("Grok Build launches its official ACP command with isolated auth, no subage
   expect(ruleName({ rawInput: { variant: "MCPTool", tool_name: "fleetd__report", tool_input: {} } })[0]).toBe("mcp__fleetd__report");
 });
 
-test("a prompt Grok answered in long requests is worth their price; many short ones are not", () => {
-  const worth = (usage: object, tools = 0) => {
+test("a Grok turn that says no cost has a price while none of its requests can have been a long one", () => {
+  const worth = (usage: object) => {
     const driver = new AcpDriver(launch, undefined, classify);
     const now = { at: new Date(0).toISOString(), ms: 0 };
-    const line = (message: object) => driver.line(JSON.stringify({ jsonrpc: "2.0", ...message }), now)!;
-    const reply = (id: number, result: object) => line({ id, result });
+    const reply = (id: number, result: object) => driver.line(JSON.stringify({ jsonrpc: "2.0", id, result }), now)!;
     driver.start();
     reply(1, {});
     reply(2, {});
     reply(3, { sessionId: "session", configOptions: [{ id: "model", currentValue: "grok-4.7" }, { id: "reasoning_effort", category: "thought_level", currentValue: "high" }] });
     driver.send("first", "test", "plain", now);
-    for (let n = 0; n < tools; n++) {
-      const call = { toolCallId: `t${n}`, title: "Read", kind: "read" };
-      line({ method: "session/update", params: { sessionId: "session", update: { sessionUpdate: "tool_call", status: "pending", ...call } } });
-      line({ method: "session/update", params: { sessionId: "session", update: { sessionUpdate: "tool_call_update", status: "completed", ...call } } });
-    }
     const span = reply(4, { stopReason: "end_turn", _meta: { usage } }).events.flatMap((e) => ("Spans" in e ? e.Spans : [])).find((x) => x.kind === "run")!;
-    const [row] = runRows({ startMs: 0, endMs: 1, m: null, p: null, kind: "agent", who: [], paid: "key", extra: span.extra! });
-    return microOf(row!)! / 1e6;
+    const [row] = runRows({ startMs: 0, endMs: 1, m: null, p: null, kind: "agent", who: [], extra: span.extra! });
+    return microOf(row!);
   };
   const tokens = { inputTokens: 200_000, outputTokens: 1_000, cachedReadTokens: 0 };
-  expect(worth(tokens)).toBe(0.812);
-  expect(worth({ ...tokens, modelCalls: 1 }, 1)).toBe(0.812);
-  expect(worth({ ...tokens, inputTokens: 199_999, modelCalls: 1 })).toBeCloseTo(0.406, 5);
-  // The same tokens in several requests, by Grok's own count or the tools it called.
-  expect(worth({ ...tokens, modelCalls: 5 })).toBe(0.406);
-  expect(worth(tokens, 4)).toBe(0.406);
-  expect(worth({ ...tokens, inputTokens: 1_000_000, modelCalls: 4 })).toBe(4.012);
+  expect(worth({ ...tokens, inputTokens: 199_999 })).toBe(405_998);
+  // From there on they can: one of 190,000 and one of 210,000 aren't worth what two of 200,000 are.
+  expect(worth(tokens)).toBeUndefined();
+  expect(worth({ ...tokens, cachedReadTokens: 150_000 })).toBeUndefined();
+  expect(worth({ ...tokens, inputTokens: 400_000, modelCalls: 2 })).toBeUndefined();
   // What xAI says it cost wins, unless it knows only a part.
-  expect(worth({ ...tokens, modelCalls: 5, costUsdTicks: 5_000_000_000 })).toBe(0.5);
-  expect(worth({ ...tokens, modelCalls: 5, costUsdTicks: 5_000_000_000, costIsPartial: true })).toBe(0.406);
+  expect(worth({ ...tokens, costUsdTicks: 5_000_000_000 })).toBe(500_000);
+  expect(worth({ ...tokens, costUsdTicks: 5_000_000_000, costIsPartial: true })).toBeUndefined();
 });
 
 test("Grok pickers and launches offer only documented reasoning levels", () => {

@@ -11,8 +11,7 @@ import { parseMs } from "../store/time.ts";
 import { ROLLUP_DAYS } from "../time/store.ts";
 import type { SpanExtra } from "../../shared/contracts.ts";
 import type { Kind } from "./read.ts";
-import { payerOf } from "./payer.ts";
-import { type PaidBy, runRows, SLOT_MS, workKind } from "./tokens.ts";
+import { runRows, SLOT_MS, workKind } from "./tokens.ts";
 
 /** Rows read per source table per fold: a year of history folds in a few hundred milliseconds' steps. */
 export const BATCH = 2_000;
@@ -191,8 +190,6 @@ function approvals(c: Database, o: ReturnType<typeof owner>): boolean {
 
 type RunRow = {
   id: number;
-  /** Who paid, as noted when the span came; null for one from before that. */
-  paid: PaidBy | null;
   startMs: number;
   endMs: number;
   m: string | null;
@@ -269,8 +266,8 @@ function runs(c: Database): boolean {
   const rows = c
     .query<RunRow, [number]>(
       `SELECT q.span_id AS id, s.start_ms AS startMs, COALESCE(s.end_ms, s.start_ms) AS endMs, s.machine_id AS m, s.project_id AS p,
-         s.workstream_id AS "order", s.thread_id AS thread, s.run_id AS run, s.role, s.task_id AS task, s.extra, p.model, p.fast AS speed, q.paid
-       FROM (SELECT span_id, paid FROM usage_runs_new ORDER BY span_id LIMIT ?1) q
+         s.workstream_id AS "order", s.thread_id AS thread, s.run_id AS run, s.role, s.task_id AS task, s.extra, p.model, p.fast AS speed
+       FROM (SELECT span_id FROM usage_runs_new ORDER BY span_id LIMIT ?1) q
        JOIN time_spans s ON s.id = q.span_id LEFT JOIN profiles p ON p.name = s.profile
        ORDER BY q.span_id`,
     )
@@ -297,8 +294,7 @@ function runs(c: Database): boolean {
     } catch {
       extra = {};
     }
-    const paid = r.paid ?? payerOf(c, r.m, r.thread, r.startMs);
-    for (const t of runRows({ startMs: r.startMs, endMs: r.endMs, m: on.m, p: on.p, kind, who, profileModel: r.model, speed: r.speed, paid, extra }))
+    for (const t of runRows({ startMs: r.startMs, endMs: r.endMs, m: on.m, p: on.p, kind, who, profileModel: r.model, speed: r.speed, extra }))
       add.run(
         t.at / SLOT_MS, t.m, t.p, t.who ?? "", t.kind, t.model, t.speed, t.paid, t.reported,
         t.runs, t.ms, t.input, t.cacheRead, t.cacheWrite, t.output, t.longInput, t.longRead, t.longWrite, t.longOutput, t.microUsd,

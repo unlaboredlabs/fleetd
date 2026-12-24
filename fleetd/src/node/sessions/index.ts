@@ -51,6 +51,7 @@ import * as opencodeSpec from "../runner/opencode_spec.ts";
 import { current as currentScope } from "../runner/scope.ts";
 import { type HostLink, LaunchError, marker, readRegistration, shutdown, startOf, type SessionCommand } from "../runner/host.ts";
 import { memoryHook, noteFile } from "../runner/host/memory.ts";
+import type { SpanWire } from "../runner/host/spans.ts";
 import { isCompact, MAX_PASSES } from "../runner/host/lead_inputs.ts";
 import { CHECK_PID_FILE, readPrePush, recordedCheck, WRITER_ENV } from "../runner/host/unpushed.ts";
 import { keepsOpen } from "../runner/kept.ts";
@@ -528,6 +529,8 @@ type Live = {
   /** The account the process was started for (`planOf` its row then, before any fallback to the workspace's key): a run
    * for another never goes to it (`#onItsAccount`). */
   account?: ClaudeAccount;
+  /** What the process really runs on (`paidOf`), for its runs' spans; none for one a node from before this started. */
+  paid?: "key" | "plan" | undefined;
 };
 
 /** Whether an end should keep unstarted queued runs in `local.unsent`: crashes, node restarts, and watchdog interrupts — never a person's Stop or an explicit session stop. */
@@ -553,6 +556,16 @@ const planOf = (row: SessionRow): ClaudeAccount | undefined => {
   const provider = providerOfModel(row.summary.model);
   if (provider === "connection") return undefined;
   return provider === "claude" ? (row.local.claudeAccount as ClaudeAccount | undefined) : (row.local.modelAccount as ModelAccount | undefined)?.account;
+};
+
+/** Whether a process started for `row` with `env` runs on a key its provider bills (the workspace's, an added endpoint's),
+ * or on a sign-in, a person's or the machine's own. */
+const paidOf = (row: SessionRow, env: Env): "key" | "plan" => {
+  const provider = providerOfModel(row.summary.model);
+  const account = planOf(row);
+  if (account) return account.kind === "hub" ? "key" : "plan";
+  // With no account chosen, Codex and Grok run on the workspace's key alone, Antigravity on one where there is one.
+  return provider === "claude" || (provider === "google" && !env[antigravity.KEY_ENV]) ? "plan" : "key";
 };
 
 /** The session goes on on run `runId`'s account (`runAccounts`) from its next start, with that turn's leave to go on on
@@ -874,6 +887,7 @@ export class SessionService {
     const id = row.summary.sessionId;
     const live = this.#newLive(link, this.#secrets(row));
     live.account = planOf(row);
+    live.paid = row.local.paid;
     for (const [uuid, runId, attempt] of row.local.retryAliases ?? []) {
       live.aliases.set(uuid, runId);
       if (attempt) {
@@ -2757,7 +2771,7 @@ export class SessionService {
         link.send(shutdown(0));
         throw invalid("Offline Bench dispatch interrupted");
       }
-      return this.#attach(id, link, planOf(row), stages);
+      return this.#attach(id, link, planOf(row), paidOf(row, {}), stages);
     }
     // A person's own sign-in removed since its last start: the workspace's key from now on where that is theirs to use,
     // else a plain refusal (`#signedOut`).
@@ -2882,10 +2896,10 @@ export class SessionService {
       await place.stop(launch.dir);
       turn.abort.signal.throwIfAborted();
     }
-    return this.#attach(id, link, startedFor, stages, note, ahead, tools, fresh, row);
+    return this.#attach(id, link, startedFor, paidOf(row, launch.env), stages, note, ahead, tools, fresh, row);
   }
 
-  #attach(id: string, link: HostLink, startedFor: ReturnType<typeof planOf>, stages: Stages, note?: string, ahead = false,
+  #attach(id: string, link: HostLink, startedFor: ReturnType<typeof planOf>, paid: "key" | "plan", stages: Stages, note?: string, ahead = false,
     tools?: ReturnType<typeof toolsRole>, fresh = false, row = this.#session(id)): [Live, string | undefined] {
     // A send may have queued during startup. Commit only this spawn's fields onto the current row.
     const latest = this.#session(id);
@@ -2895,6 +2909,7 @@ export class SessionService {
       throw invalid(`session ${id} was superseded by a newer thread`);
     }
     latest.local.started = true;
+    latest.local.paid = paid;
     delete latest.local.stoppedRetryIds;
     latest.local.pid = link.pid;
     const start = startOf(link.pid);
@@ -2907,6 +2922,7 @@ export class SessionService {
     this.store.commit(latest, [], false);
     const live = this.#newLive(link, this.#secrets(latest));
     live.account = startedFor;
+    live.paid = paid;
     this.#live.set(id, live);
     void this.#pump(id, live, undefined);
     // Marks only for a claude known to start on the tools as they are now; else none, so its next turn resumes it once.
@@ -3572,7 +3588,11 @@ exec /bin/sh "$@"
             break;
           case "Spans":
             this.store.putSpans(
-              (body as { sessionId: string; endMs: number }[]).map((s) => ({ ...s, sessionId: s.sessionId ?? id })),
+              (body as SpanWire[]).map((s) => ({
+                ...s,
+                sessionId: s.sessionId ?? id,
+                ...(s.kind === "run" && live.paid ? { extra: { ...s.extra, paid: live.paid } } : {}),
+              })),
               Date.now(),
               SPANS_KEPT,
               this.#spans.sent,

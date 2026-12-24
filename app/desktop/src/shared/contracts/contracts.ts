@@ -11819,6 +11819,9 @@ export type SpanExtra = {
   /** The node's own start stamp, kept when the clock offset was above 100 ms. */
   nodeStartMs?: number;
   outputTokens?: number;
+  /** `run`: what the runner's process ran on: an API key its provider bills (the workspace's, or an added endpoint's), or a
+   * sign-in, a person's or the machine's own. Absent: not known, as the machine didn't say. */
+  paid?: "key" | "plan";
   /** Free text from the source, e.g. a queue reason or a stop reason. */
   reason?: string;
   /** `wait.permission`: the node's request id, joined to the hub's approval request. */
@@ -14140,7 +14143,7 @@ export type WorkspaceUsageReview = {
   agentMs: number;
   /** Total review cost in USD across all lanes. */
   costUsd: number;
-  /** How many of `runs` are from before `tokensSince`, so `work` doesn't have them. Absent: none. */
+  /** How many of `runs` the token totals don't have, so `work` doesn't either. Absent: none. */
   earlierRuns?: number;
   /** True when any lane's cost includes token-based estimates. */
   estimated?: boolean;
@@ -14152,6 +14155,8 @@ export type WorkspaceUsageReview = {
 
 /** Settings › Workspace › Usage: for the workspace's owners and admins only. */
 export type WorkspaceUsageOutput = {
+  /** From when machines say what a run ran on: the first run that did. Earlier ones are in no `billedUsd`. Absent: none yet. */
+  billedSince?: Timestamp;
   /** Each bot with any count in the period, most agent time first. */
   bots: WorkspaceUsageBot[];
   /** fleetd cloud: the currency of every `spendCents`. */

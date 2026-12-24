@@ -73,6 +73,8 @@ export type SessionLocal = {
   started: boolean;
   pid?: number;
   pidStart?: string;
+  /** What the process under way runs on (sessions `paidOf`), kept for a node that adopts it. */
+  paid?: "key" | "plan";
   allowedTools?: string[];
   disallowedTools?: string[];
   allowedOnly?: boolean;

@@ -21,7 +21,6 @@ import { evidence, type FailureEvidence } from "./failure.ts";
 import { systemNow, type Now } from "./mapper.ts";
 import { SpanBuilder } from "./spans.ts";
 import { companyOf, shortName } from "../../../shared/ai_models.ts";
-import { isLong } from "../../../shared/model_prices.ts";
 import { redact } from "../../../shared/redact.ts";
 import { type AcpSpec, agyModel, FLEETD, GATEWAY, gatewayCall } from "../antigravity_spec.ts";
 
@@ -856,16 +855,6 @@ export class AcpDriver {
     );
   }
 
-  /** Whether a prompt's requests to Grok were long ones, which xAI prices higher. Grok tells a prompt's tokens as one sum
-   * and how many requests they are of (`modelCalls`; without it, at most one more than its tool calls): long when they
-   * average a long one, so many short requests never look like it. */
-  #ranLong(usage: RunUsage, runId: string, result: Record<string, any> | undefined, now: Now): boolean {
-    if (this.spec.agent !== "grok") return false;
-    const told = Number(rec(result?._meta?.usage)?.modelCalls);
-    const calls = told >= 1 ? told : (this.#toolCalls.get(runId) ?? 0) + 1;
-    return isLong(this.#model ?? this.spec.model, usage.inputTokens / calls, now.ms);
-  }
-
   #queueSystemNote(): void {
     this.#pendingSystemNote = `## Updated system instructions (supersede earlier ones)\n${this.#renderedPrompt}`;
   }
@@ -959,7 +948,7 @@ export class AcpDriver {
         this.#queueSystemNote();
       }
     }
-    this.#end(runId, outcome, usage, now, out, own && this.#ranLong(own, runId, result, now) ? own : undefined);
+    this.#end(runId, outcome, usage, now, out);
     if (this.#ranSubagent && this.#active === undefined) {
       this.#closed = true;
       out.close = true;
@@ -999,8 +988,7 @@ export class AcpDriver {
     return Math.max(0, total - prev);
   }
 
-  /** `long`: the part of `usage` in requests at the model's long-context price. */
-  #end(runId: string, outcome: RunOutcome, usage: RunUsage | undefined, now: Now, out: AcpOut, long?: RunUsage): void {
+  #end(runId: string, outcome: RunOutcome, usage: RunUsage | undefined, now: Now, out: AcpOut): void {
     // A turn that ended with its reply, or that a steer took over at its end (not one fleetd cancelled).
     const completed = typeof outcome === "object" && ("Completed" in outcome || ("Superseded" in outcome && !(this.#active === runId && this.#cancelled)));
     for (const [id, tool] of [...this.#tools]) {
@@ -1023,7 +1011,7 @@ export class AcpDriver {
       out.events.push({ Item: { ...this.#item(`${runId}-error`, "failed", firstLine(outcome.Failed.message), now.at, now, { type: "error", failure: outcome.Failed }), runId } });
     }
     const spanStatus: SpanStatus = outcome === "Interrupted" || (typeof outcome === "object" && "Superseded" in outcome) ? "cancelled" : typeof outcome === "object" && "Completed" in outcome ? "ok" : "failed";
-    const spans = this.#spans.runEnded(runId, spanStatus, [undefined, undefined], now.ms, usage, this.#model, long);
+    const spans = this.#spans.runEnded(runId, spanStatus, [undefined, undefined], now.ms, usage, this.#model);
     if (spans.length) out.events.push({ Spans: spans });
     this.#open = this.#open.filter((r) => r !== runId);
     if (this.#active === runId) {

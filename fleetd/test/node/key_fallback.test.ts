@@ -6,6 +6,7 @@ import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadOrCreateBoxKey } from "../../src/node/identity.ts";
+import type { SpanWire } from "../../src/node/runner/host/spans.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
 import { tempHome } from "../helpers.ts";
 import { gitRepo, hubCalls, sealer, sessionConfig, until } from "./session-kit.ts";
@@ -24,6 +25,12 @@ const envOf = (id: string) => JSON.parse(readFileSync(join(nodeHome, "hosts", id
 const launch = (sessionId: string, projectId: string, more: Record<string, unknown>) =>
   ok("launch", { sessionId, projectId, runtimeMode: "full-access", workspace: { type: "root" }, prompt: "plan-limit: build it", runId: `r-${sessionId}`, claudeAccount: alice, ...more });
 const ended = (id: string) => until(`${id}'s run`, () => (summary(id)?.latestRun?.status !== "running" && summary(id)?.latestRun?.status !== "starting" ? summary(id)?.latestRun : undefined));
+/** What each of the session's runs ran on, as its span says it to the hub. */
+const paid = (id: string, runs: number) =>
+  until(`${id}'s spans`, () => {
+    const spans = service.store.spansAfter(0, 1_000).map(([, s]) => s as SpanWire).filter((s) => s.sessionId === id && s.kind === "run");
+    return spans.length >= runs ? spans.map((s) => s.extra?.paid) : undefined;
+  });
 
 beforeAll(async () => {
   gitRepo(repo);
@@ -48,6 +55,8 @@ test("a turn on a person's plan that hits its limit goes on on the workspace's k
   const env = envOf("s-falls");
   expect([env.ANTHROPIC_API_KEY, env.CLAUDE_CODE_OAUTH_TOKEN ?? ""]).toEqual(["sk-ant-api03-workspace", ""]);
   expect(service.store.session("s-falls")?.local.claudeAccount).toEqual({ kind: "hub" });
+  // Each try's span says what that try ran on, for Usage.
+  expect(await paid("s-falls", 2)).toEqual(["plan", "key"]);
 });
 
 test("without the hub's leave, the limit ends the turn on the plan", async () => {
