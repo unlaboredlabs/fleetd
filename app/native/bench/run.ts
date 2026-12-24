@@ -16,7 +16,7 @@ interface Scene {
   readonly program: string[];
   readonly env: Record<string, string>;
   /**
-   * The run of a long chat whose bot is at work, then answers: seconds from the start, 4 s each, while only its signs
+   * The run of a long chat whose bot is at work, then answers: seconds from the start, 3 s each, while only its signs
    * move (`working`), while a whole answer comes every second (`answers`), and while words grow in one, which only the
    * bench's own window draws (`stream`).
    */
@@ -64,8 +64,9 @@ if (values.electron === true) {
     name: "today's app",
     program: [path.join(dist, "electron"), desktop, `--user-data-dir=${scratch}/chromium`, "--no-sandbox"],
     env: { FLEETD_HOME: `${scratch}/fleetd`, FLEETD_FIXTURE: "chat-long", FLEETD_FIXTURE_DIR: path.join(desktop, "fixtures"), LANG: "en_US.UTF-8" },
-    // Its messages have all arrived by then, which moved the chat up the list; the second click goes to the newest.
-    live: { env: { FLEETD_FIXTURE: fixture }, clicks: ["click:130,160", "click:666,817"], watch: { working: 14, answers: 20.5 } },
+    // Its messages have all arrived by then, which moved the chat up the list; the second click goes to the newest, and
+    // `end` to what stands under it.
+    live: { env: { FLEETD_FIXTURE: fixture }, clicks: ["click:130,160", "click:666,817", "end"], watch: { working: 12, answers: 20.5 } },
     click: "click:130,210",
     files: [dist, path.join(desktop, "out")],
   });
@@ -114,7 +115,7 @@ const linux = async (scene: Scene): Promise<Numbers> => {
   const all = { ...warm, coldFirstMs: cold["firstMs"] ?? Number.NaN, coldChatMs: cold["chatMs"] ?? Number.NaN, ...rest };
   if (scene.live === undefined) return all;
   const { env, watch, clicks = [], program = scene.program } = scene.live;
-  const parts = Object.entries(watch).map(([what, from]) => `watch:${String(from)}:4:${what}`);
+  const parts = Object.entries(watch).map(([what, from]) => `watch:${String(from)}:3:${what}`);
   const hands = await times(3, () => probe(scene, [...click, "keys", "scroll"]));
   const live = await times(3, () => probe({ ...scene, program }, [...clicks, ...parts], env));
   return { ...all, ...hands, ...live };
