@@ -8,6 +8,7 @@ import { VERSION } from "../../shared/version.ts";
 import { versionLabel } from "../../update/version.ts";
 import { parse as consoleUsers } from "../desktop/mac/console.ts";
 import { clip, health, type MacCheck, type MacCheckId, type MacHealth, user } from "./common.ts";
+import { READ_SAVER, screenSaver } from "./screen_saver.ts";
 import { tcc } from "./tcc.ts";
 import type { ToolsState } from "./tools.ts";
 import { ACCEPT, APP_STORE, FIRST_LAUNCH, inApplications, type Located, locate, name as xcodeName, switchTo } from "./xcode.ts";
@@ -82,6 +83,7 @@ export function run(probe: Probe, screen: MacCheck): MacHealth {
     tools(probe.tools()),
     cocoapods(probe.pods()),
     keepAwake(probe.awake(), sleepMinutes(probe.run("pmset", ["-g"]))),
+    screenSaver(probe.run("/usr/bin/osascript", READ_SAVER).out),
     screen,
     ...tailscaleChecks(probe.tailscale()),
   ]);
@@ -351,14 +353,11 @@ const LOCK_REASONS = new Map([
  * when the log is unavailable. An unlock after the last lock makes that reason stale. */
 export function readScreenLock(exec = ran) {
   let reason: string | undefined;
-  return async (probe: Pick<Probe, "run" | "awake">): Promise<MacCheck> => {
+  return async (probe: Pick<Probe, "run">): Promise<MacCheck> => {
     const locked = consoleLocked(probe.run("ioreg", ["-n", "Root", "-d1", "-a"]));
     if (locked !== true) {
       reason = undefined;
-      const message = probe.awake() === undefined
-        ? "fleetd keeps the display lit to prevent idle locks. Choose “Stop being the agents’ Mac” to restore normal display sleep."
-        : "The display can sleep and lock while fleetd retries its keep-awake request.";
-      return check("screen_lock", "ok", locked === undefined ? `Couldn't read the screen lock. ${message}` : message);
+      return check("screen_lock", "ok", locked === undefined ? "Couldn’t read the screen lock." : "Screen unlocked. Manual locks and sleep still apply.");
     }
     if (!reason) {
       const predicate = 'process == "loginwindow" AND (eventMessage CONTAINS "startScreenLock:] | entered" OR eventMessage CONTAINS "startUnlock:] | entered")';
@@ -381,7 +380,7 @@ export function sleepMinutes(ran: Ran): number | undefined {
 }
 
 /**
- * The node's power assertion (`caffeinate -i -s -d`, held while the node runs) and the Mac's own sleep setting: an agents'
+ * The node's power assertion (`caffeinate -i -s`, held while the node runs) and the Mac's own sleep setting: an agents'
  * Mac that slept dropped off its hub (Nov 22), and the assertion goes with the node at each update or restart, so the
  * setting must be off too.
  */
@@ -477,7 +476,7 @@ export async function readMac(held: string | undefined, tools: ToolsState, tails
   const has = (name: string) => HOMEBREW_BINS.map((bin) => `${bin}/${name}`).find((p) => existsSync(p));
   const pod = has("pod");
   // The Mac's sleep and lock settings and whether it is locked now, read back by their checks from the recorded runs.
-  const settings = Promise.all([go("pmset", ["-g"]), go("ioreg", ["-n", "Root", "-d1", "-a"])]);
+  const settings = Promise.all([go("/usr/bin/osascript", READ_SAVER), go("pmset", ["-g"]), go("ioreg", ["-n", "Root", "-d1", "-a"])]);
   const [selected, , , console, podRan] = await Promise.all([
     go("xcode-select", ["-p"]),
     go("dseditgroup", ["-o", "checkmember", "-m", who, "_developer"]),

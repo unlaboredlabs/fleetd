@@ -1,5 +1,6 @@
 // Every command `fleetd machine add` runs on a worker, derived from what a read-only probe found there, and the
 // commands `machine remove` undoes it with.
+import { restoreSaverCommand } from "../../node/agents_mac/screen_saver.ts";
 import type { GitIdentity } from "../common.ts";
 import { sortKeys } from "../json.ts";
 import type { Platform } from "./shared.ts";
@@ -524,6 +525,9 @@ export function planMachineRemove(
         `if [ -d ${q(hosts)} ]; then ${q(l.bin)} session-host stop-all ${q(hosts)} || true; fi`,
       ),
     );
+  }
+  if (platform === "darwin" && (ownService || purge)) {
+    steps.push(step("restore the screen saver timer if fleetd changed it", restoreSaverCommand(l.nodeHome)));
   }
   if (purge) {
     steps.push(

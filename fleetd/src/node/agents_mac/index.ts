@@ -112,18 +112,13 @@ export const sessionCallAllowed = (call: { op?: unknown }) => call.op === "runne
 /** What a person runs in the node's account to restart it, which grants.ts runs itself for a new grant. */
 export const RESTART_NODE = "launchctl kickstart -k gui/$(id -u)/sh.fleetd.node";
 
-/** loginwindow checks PreventUserIdleDisplaySleep (-d) before starting the idle screen saver. The system
- * sleep assertions alone let it lock the Mac even when sysadminctl reports screenLock off. */
-export function caffeinate(until: "exit" | "restart"): string[] {
-  return ["-i", "-s", "-d", ...(until === "exit" ? ["-w", String(process.pid)] : ["-t", String(BRIDGE_SECS)])];
-}
-
-/** Hold the system and display awake on the agents' Mac, or take a logind idle:sleep block elsewhere.
- * The child ends with the node. If it exits early, the node takes the hold again. */
+/** The keep-awake hold: `caffeinate -i -s` on macOS (PreventUserIdleSystemSleep and PreventSystemSleep, the latter on
+ * power, which a Mac mini always is), a logind idle:sleep block elsewhere, both for as long as this process lives, a
+ * child the node owns. Released by `release`; `ended` resolves if it ends by itself; why not, when it can't be had. */
 export async function keepAwake(why: string): Promise<{ release: () => void; ended: Promise<unknown> } | string> {
   const argv =
     process.platform === "darwin"
-      ? ["caffeinate", ...caffeinate("exit")]
+      ? ["caffeinate", "-i", "-s", "-w", String(process.pid)]
       : ["systemd-inhibit", "--what=idle:sleep", "--who=fleetd", `--why=${why}`, "--mode=block", "sleep", "infinity"];
   let proc: Bun.Subprocess<"ignore", "ignore", "pipe">;
   try {
@@ -148,7 +143,7 @@ export const BRIDGE_SECS = 120;
 
 /** A keep-awake hold outside the node's process group, so its service's stop doesn't end it; it ends by itself. */
 function bridgeRestart(): void {
-  if (process.platform === "darwin") spawnOutside("caffeinate", caffeinate("restart"), "awake");
+  if (process.platform === "darwin") spawnOutside("caffeinate", ["-i", "-s", "-t", String(BRIDGE_SECS)], "awake");
 }
 
 /** The Mac's setup as last checked, for the heartbeat, and what the node holds for it while it runs. */
