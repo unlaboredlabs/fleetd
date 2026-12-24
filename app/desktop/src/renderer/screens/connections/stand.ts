@@ -117,12 +117,11 @@ const serverStand = (server: McpServer, at: Around): Stand => {
   return { word: result === undefined ? null : passed(result), trouble: null, fix: null, on: true };
 };
 
-/** An app or key that messages the bots: only its webhook can fail, said in what it means for it. */
+/** An app or key that messages the bots: only its webhook can fail, said calmly in what still works and what doesn't. */
 export const appStand = (conn: Connection): Pick<Stand, "trouble" | "fix"> => {
   const said = webhookTrouble(conn);
   if (said === null) return { trouble: null, fix: null };
-  const text = conn.webhook?.stopped !== undefined ? sentence(conn.webhook.stopped) : `It isn't getting your bots' replies. ${sentence(conn.webhook?.lastError ?? "")}`;
-  return { trouble: { text, tone: said.tone }, fix: { kind: "webhook", label: "Fix" } };
+  return { trouble: { text: said.text, tone: said.tone }, fix: { kind: "webhook", label: "Details" } };
 };
 
 /** Tailscale once it is more than a tile to add: connected, or waiting on the person, or not working. */
