@@ -241,9 +241,26 @@ fn stop_stands_only_on_a_turn_that_answers_me() {
         rt.pointer_up(at[0] + 10.0, at[1] + 10.0);
         rt.frame(0.1);
     }
-    let asked = asked.try_iter();
-    let stops = asked.filter(|c| matches!(c, Command::Stop(_)));
-    assert_eq!(stops.count(), 1);
+    let stops = |asked: &std::sync::mpsc::Receiver<Command>| {
+        let asked = asked.try_iter();
+        asked.filter(|c| matches!(c, Command::Stop(_))).count()
+    };
+    assert_eq!(stops(&asked), 1);
+
+    // The hub couldn't be asked: it can be pressed again.
+    assert!(shown(
+        &mut rt,
+        vec![Event::NotStopped(id.clone(), "Offline".into())]
+    ));
+    // Its word lies over the button: the first press takes that away.
+    assert!(rt.state.toast.is_some());
+    rt.pointer_down(at[0] + 10.0, at[1] + 10.0);
+    rt.pointer_up(at[0] + 10.0, at[1] + 10.0);
+    rt.frame(0.6);
+    rt.pointer_down(at[0] + 10.0, at[1] + 10.0);
+    rt.pointer_up(at[0] + 10.0, at[1] + 10.0);
+    rt.frame(0.1);
+    assert_eq!(stops(&asked), 1);
     assert!(!shown(&mut rt, vec![bots(false)]));
 }
 
@@ -257,40 +274,49 @@ fn an_answer_rises_from_where_the_bot_was_at_work() {
         text: "One line.\n\n".repeat(if mine { 1 } else { 5 }),
         ..Message::default()
     };
-    let mut s = State::default();
-    s.apply(Event::Bots(vec![Bot {
-        id: bot(),
-        working: true,
-        ..Bot::default()
-    }]));
-    s.apply(Event::Opened(bot()));
-    s.apply(Event::Page {
-        bot: bot(),
-        messages: (1..20).map(|seq| said(seq, seq % 2 == 1)).collect(),
-        more: false,
-    });
-    let mut rt = Runtime::new(s, ui::view, (1000.0, 700.0), Env::new(false, 1.0));
-    // As in the app's window: a change no press made stands at once, unless it asks to move.
-    rt.core_mut().enable_motion_needs_cause();
-    rt.frame(0.0);
-    rt.frame(1.0);
-    let top = |rt: &Runtime<State>| rt.presented("say.m19.0").expect("my question").0[1];
-    let mut tops = vec![top(&rt)];
-    rt.update(|s, tx| {
-        let message = Box::new(said(20, false));
-        s.hear(
-            Event::Message {
-                bot: bot(),
-                message,
-            },
-            tx,
-        );
-    });
-    for _ in 1..40 {
-        rt.frame(1.0 / 60.0);
-        tops.push(top(&rt));
-    }
+    let rise = |still: bool| {
+        let mut s = State::default();
+        s.apply(Event::Bots(vec![Bot {
+            id: bot(),
+            working: true,
+            ..Bot::default()
+        }]));
+        s.apply(Event::Opened(bot()));
+        s.apply(Event::Page {
+            bot: bot(),
+            messages: (1..20).map(|seq| said(seq, seq % 2 == 1)).collect(),
+            more: false,
+        });
+        let mut rt = Runtime::new(s, ui::view, (1000.0, 700.0), Env::new(false, 1.0));
+        // As in the app's window: a change no press made stands at once, unless it asks to move.
+        rt.core_mut().enable_motion_needs_cause();
+        rt.set_system_reduced_motion(still);
+        rt.frame(0.0);
+        rt.frame(1.0);
+        let top = |rt: &Runtime<State>| rt.presented("say.m19.0").expect("my question").0[1];
+        let mut tops = vec![top(&rt)];
+        rt.update(|s, tx| {
+            let message = Box::new(said(20, false));
+            s.hear(
+                Event::Message {
+                    bot: bot(),
+                    message,
+                },
+                tx,
+            );
+        });
+        for _ in 1..40 {
+            rt.frame(1.0 / 60.0);
+            tops.push(top(&rt));
+        }
+        tops
+    };
+    let tops = rise(false);
     assert!(tops[0] - tops[39] > 50.0, "it made room: {tops:?}");
     assert!(tops[0] - tops[1] < 30.0, "not in one step: {tops:?}");
     assert!(tops.is_sorted_by(|a, b| a >= b), "and never back: {tops:?}");
+
+    let tops = rise(true);
+    assert!(tops[0] - tops[39] > 50.0, "it made room: {tops:?}");
+    assert_eq!(tops[1], tops[39], "at once for who wants less motion");
 }
