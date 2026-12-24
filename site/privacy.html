@@ -109,7 +109,8 @@
       <li><b>In fleetd’s desktop and web apps, on fleetd cloud:</b> replays, masked the same way, and never of sign-in, payment, vault or secret screens. They’re off until you turn them on in Settings › General. There are no replays on the phone.</li>
     </ul>
     <h3>How to refuse</h3>
-    <p>For replays, say no or do nothing. If you said yes, you can take it back at any time. In the apps, the switch in Settings › General stops everything on that device. fleetd works the same either way. A browser that sends <b>Global Privacy Control</b> counts as a no on fleetd.sh, and we then leave out errors too. If you don’t want your visits counted either, block <code>fleetd.sh/visit.js</code> with your browser’s content blocker: the site works the same without it. You can also object to any of this at <a href="mailto:support@fleetd.dev">support@fleetd.dev</a>.</p>
+    <p>For replays, say no or do nothing. If you said yes, you can take it back at any time. In the apps, the switch in Settings › General stops everything on that device. fleetd works the same either way. A browser that sends <b>Global Privacy Control</b> counts as a no on fleetd.sh. After a no we leave out errors on fleetd.sh too. A yes there lasts a year, then we ask again. If you don’t want your visits counted either, block <code>fleetd.sh/visit.js</code> with your browser’s content blocker: the site works the same without it. You can also object to any of this at <a href="mailto:support@fleetd.dev">support@fleetd.dev</a>.</p>
+    <div data-replays hidden></div>
 
     <h2 id="why">Why we use it, and on what legal basis</h2>
     <table>
@@ -204,7 +205,7 @@
       <li><b>app.fleetd.dev</b> sets a cookie that keeps you signed in (<code>__Host-fleetd_web</code>, 7 days). While you sign in, it sets one more for up to 10 minutes (<code>__Host-fleetd_signin</code>), and another while you connect GitHub (<code>__Host-fleetd_github</code>, 10 minutes).</li>
       <li><b>A share link</b> sets its own cookie on its own address once you open it (<code>__Host-fleetd_preview</code>, an hour, renewed while you use it).</li>
       <li><b>The app in your browser</b> keeps your layout and choices, unsent drafts, and a copy of your bot list and recent chats in your browser’s local storage, so it opens quickly and works while offline. The copy is deleted when you sign out.</li>
-      <li><b>fleetd.sh</b> stores your light or dark theme choice and, if it asked you about replays, your answer, in your browser’s local storage. Only after a yes does it also store PostHog’s random ID there.</li>
+      <li><b>fleetd.sh</b> stores your light or dark theme choice and, if it asked you about replays, your answer, in your browser’s local storage. Only after a yes does it also store a random ID and the time of your last visit there. Both go when you change to no.</li>
       <li><b>Our status page</b>, <a href="https://status.fleetd.dev">status.fleetd.dev</a>, is hosted by openstatus and sets no cookies. When you visit, your browser also sends a request to Sentry, which openstatus uses to monitor errors on that page.</li>
       <li><b>Stripe’s</b> checkout and <b>WorkOS’s</b> sign-in pages set their own cookies, under their own policies. They use them for security and fraud prevention, and WorkOS’s page also sets a Datadog cookie that it uses to monitor how its page works.</li>
     </ul>
