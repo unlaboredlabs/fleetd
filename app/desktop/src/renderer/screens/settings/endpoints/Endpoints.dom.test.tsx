@@ -276,6 +276,7 @@ it("adds an endpoint by one test, named by its address, and opens it on its mode
   await render();
   await press("Add an endpoint");
   expect(screen()).toBe("settings.ai.add");
+  expect(document.body.textContent).toContain("The first message is about 20,000 tokens: use a GPU or a hosted model.");
   expect(one("button[type='submit']").hasAttribute("disabled")).toBe(true);
   await fill({ address: "api.acme.dev/v1/", key: "made-up-key" });
   act(() => void field("address").dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
