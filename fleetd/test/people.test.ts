@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { allowsEverywhere } from "../src/hub/people/tools.ts";
+import { INVITE_TTL_MS, pairCodes } from "../src/hub/pair/codes.ts";
 import { pair } from "../src/hub/pair/http.ts";
 import { People, people } from "../src/hub/people/store.ts";
 import { onPersonRemoved } from "../src/hub/people/events.ts";
@@ -133,7 +134,7 @@ test("the workspace keeps its owners; removing a person signs out their devices;
 test("a person leaves by themselves: their devices go; the only owner can't, and an agent's key can't", async () => {
   const { hub, call, device, agent } = testHub({ url: URL_ });
   const owner = ownerDevice(hub, device as never);
-  expect(await refusal(call(owner, "person_leave", {}))).toMatchObject({ message: "You're the workspace's only owner.", fix: "Make someone else an owner first, or delete the workspace." });
+  expect(await refusal(call(owner, "person_leave", {}))).toMatchObject({ message: "You're the workspace's only owner.", fix: "Make someone who has joined an owner first, or delete the workspace." });
   const erin = people(hub).create("Erin", "member");
   const erinDevice = device(undefined, erin.personId, "erin");
   const left = await call<{ revoked: number; person: { removedAt?: string } }>(erinDevice, "person_leave", {});
@@ -143,7 +144,7 @@ test("a person leaves by themselves: their devices go; the only owner can't, and
   // A second owner may leave; then the first is the only one again.
   const fay = people(hub).create("Fay", "owner");
   await call(device(undefined, fay.personId, "fay"), "person_leave", {});
-  expect(people(hub).owners()).toBe(1);
+  expect(people(hub).list(false).filter((p) => p.role === "owner").map((p) => p.personId)).toEqual([String(owner.person?.personId)]);
   expect((await refusal(call(agent(), "person_leave", {}))).code).toBe("forbidden");
 });
 
@@ -197,6 +198,45 @@ test("a removed person's open invites end with them, and someone only such an in
   expect(await redeem(hub, gus.code)).toBe(401);
   expect(names()).not.toContain("Gus");
   expect(eventsOf(hub, "people.changed").at(-1)?.summary).toBe("The invite for Gus ended: Fay left the workspace");
+});
+
+// The rule: another owner counts once they can get in, with a device that still works.
+test("the only owner who can get in can't leave, be removed or give up the role until another owner has joined", async () => {
+  const { hub, clock, call, device } = testHub({ url: URL_ });
+  const owner = ownerDevice(hub, device as never);
+  const me = String(owner.person?.personId);
+  type Made = { code: string; invite: { inviteId: string; person: { personId: string } } };
+  const invite = (input: Record<string, unknown>) => call<Made>(owner, "invite_create", input);
+  const stays = async () => {
+    expect(await refusal(call(owner, "person_leave", {}))).toMatchObject({ message: "You're the workspace's only owner.", fix: "Make someone who has joined an owner first, or delete the workspace." });
+    for (const tool of ["person_remove", "person_set"]) {
+      expect(await refusal(call(owner, tool, { personId: me, role: "admin" }))).toMatchObject({ message: `${owner.person?.name} is the workspace's only owner.`, fix: "Make someone who has joined an owner first." });
+    }
+    expect(people(hub).get(me)).toMatchObject({ role: "owner" });
+  };
+  // Invited, with the invite open.
+  const first = await invite({ name: "Hal", role: "owner" });
+  const hal = first.invite.person.personId;
+  await stays();
+  expect(pairCodes(hub).invites(false).map((i) => i.inviteId)).toEqual([first.invite.inviteId]);
+  // The invite revoked, or run out.
+  await call(owner, "invite_revoke", { inviteId: first.invite.inviteId });
+  expect(people(hub).get(hal)).toMatchObject({ role: "owner" });
+  await stays();
+  await invite({ personId: hal });
+  clock.advance(INVITE_TTL_MS + 1000);
+  await stays();
+  // Joined, then signed out, with a new invite waiting.
+  const joined = await redeem(hub, (await invite({ personId: hal })).code);
+  if (typeof joined === "number") throw new Error(`pairing answered ${joined}`);
+  await call(owner, "device_revoke", { keyId: joined.caller.keyId });
+  const again = await invite({ personId: hal });
+  await stays();
+  // Back on a device: the first owner may give up the role and leave.
+  expect(typeof (await redeem(hub, again.code))).toBe("object");
+  await call(owner, "person_set", { personId: me, role: "admin" });
+  await call(owner, "person_leave", {});
+  expect(people(hub).list(false).map((p) => [p.name, p.role])).toEqual([["Hal", "owner"]]);
 });
 
 test("an older workspace's human keys all bind to one owner made from the machine's user", () => {

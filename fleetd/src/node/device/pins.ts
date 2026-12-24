@@ -158,3 +158,24 @@ export function wrapperScript(entryPath: string, sdk: Pick<Sdk, "root" | "adb">)
   );
 }
 
+/**
+ * `adb` in a hosted agent's box, beside agent-device's wrapper: with a session open, plain `adb` is the pinned one on
+ * this session's emulator and its adb server (on ADB_SERVER_PORT, so another adb would start a server of its own that
+ * finds the emulator offline), and a person's control holds it back as it does agent-device. With none, it is the
+ * next adb on the agent's PATH.
+ */
+export function adbWrapperScript(sdk: Pick<Sdk, "adb">): string {
+  const quote = (p: string) => p.replaceAll("'", "'\\''");
+  return (
+    "#!/bin/sh\n# fleetd's: adb, pointed at this session's emulator.\n" +
+    `serial=$(sed -n 's/^{"platform":"android","serial":"\\(emulator-[0-9][0-9]*\\)"}$/\\1/p' "$AGENT_DEVICE_HOME/config.json" 2>/dev/null)\n` +
+    'if [ -z "$serial" ]; then\n' +
+    '  here=$(cd "$(dirname "$0")" && pwd)\n  IFS=:\n' +
+    '  for dir in $PATH; do\n    [ "$dir" != "$here" ] && [ -x "$dir/adb" ] && exec "$dir/adb" "$@"\n  done\n' +
+    '  echo "No Android emulator for this session. Run session_start kind android first." >&2\n  exit 69\nfi\n' +
+    'if [ -n "$FLEETD_DEVICE_CONTROL" ] && [ -e "$FLEETD_DEVICE_CONTROL" ]; then\n' +
+    `  echo '${quote(PAUSED)}' >&2\n  exit 75\nfi\n` +
+    `export ANDROID_ADB_SERVER_PORT=${ADB_SERVER_PORT} ANDROID_SERIAL="$serial"\n` +
+    `exec '${quote(sdk.adb)}' "$@"\n`
+  );
+}

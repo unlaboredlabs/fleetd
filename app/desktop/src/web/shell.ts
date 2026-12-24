@@ -343,7 +343,7 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
     },
     vault: {
       save: (hub, request) => vault().then((v) => v.saveVaultItem(request, call(hub))),
-      // A value is shown only behind Touch ID or Face ID, in the desktop and phone apps.
+      // A value is shown only after the device's own check, in the desktop and phone apps.
       reveal: () => Promise.resolve({ ok: false, error: desktopOnly }),
       copy: () => Promise.resolve({ ok: false, error: desktopOnly }),
       unlock: (hub, request) => vault().then((v) => v.unlockVault(request, call(hub))),
