@@ -347,8 +347,8 @@ export class Train {
   private readonly workflowsAt = new Map<string, [string, string][]>();
   /** Per repo, what the train read of its default branch's recent commits (`history`), and since when. */
   readonly ciHistory = new Map<string, [number, Map<string, unknown>]>();
-  /** The PR heads (`repo@sha`) that showed no report a day after the last thing on their PR: other_ci.ts doesn't read them again. */
-  readonly silentHeads = new Set<string>();
+  /** The PR heads (`repo@sha`) that showed no report a day after the last thing on their PR, and when that was: not read again until the next. */
+  readonly silentHeads = new Map<string, number>();
   /** The bases a merge was refused on for a missing approval: they require one, whatever their rules read. */
   readonly approvalBases = new Set<string>();
   /** Per ready Change, GitHub's answer on its reviews: when it was read, at which head, and the answer. */
@@ -1718,10 +1718,10 @@ export class Train {
       pulls: () => kept("pulls", () => api.recentPulls(repo)),
       pushes: () => kept("pushes", () => api.pushes(repo)),
       known: () => this.github.reported.get(repo),
-      checks: async (sha, old) => {
-        if (old && this.silentHeads.has(`${repo}@${sha}`)) return { runs: [], statuses: [] };
+      checks: async (sha, quiet) => {
+        if (quiet !== undefined && this.silentHeads.get(`${repo}@${sha}`) === quiet) return { runs: [], statuses: [] };
         const shown = sha === heads[0] ? await checksOf(sha) : await kept(`checks ${sha}`, () => checksOf(sha));
-        if (old && reports(shown).length === 0) this.silentHeads.add(`${repo}@${sha}`);
+        if (quiet !== undefined && reports(shown).length === 0) this.silentHeads.set(`${repo}@${sha}`, quiet);
         return shown;
       },
     };

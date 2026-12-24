@@ -50,8 +50,8 @@ export type History = {
   pushes: () => Promise<Pushes>;
   /** What the train has read of the repo (`remember`), whatever is listed of it now. */
   known: () => Known | undefined;
-  /** `old`: nothing happened on the commit's PR for a day, so nothing will come once it showed nothing. */
-  checks: (sha: string, old?: boolean) => Promise<Shown>;
+  /** `quiet`: when something last happened on the commit's PR, over a day ago: until it does again, no report comes after none. */
+  checks: (sha: string, quiet?: number) => Promise<Shown>;
 };
 
 const time = (...stamps: (string | null | undefined)[]): number | undefined => stamps.map((s) => Date.parse(s ?? "")).find((t) => !Number.isNaN(t));
@@ -134,7 +134,7 @@ export type OtherCi = { waits?: Seen; gone: Seen[]; settles?: boolean };
 export async function otherCi(h: History, now: number, note = false): Promise<OtherCi> {
   const read = new Map<string, Seen[]>();
   const look = async (sha: string, at = now) => {
-    if (!read.has(sha)) read.set(sha, reports(await h.checks(sha, now - at > OLD_MS)).map((r) => ({ ...r, sha })));
+    if (!read.has(sha)) read.set(sha, reports(await h.checks(sha, now - at > OLD_MS ? at : undefined)).map((r) => ({ ...r, sha })));
     return read.get(sha)!;
   };
   const here = newest(await look(h.heads[0]!));
@@ -146,7 +146,7 @@ export async function otherCi(h: History, now: number, note = false): Promise<Ot
   const branches = Map.groupBy(listed.pushes, (p) => p.branch);
   const others = pulls.filter((p) => p.number !== pull.number && !p.head.ref.endsWith("train/batch"));
   const mine = headsOf(pull, own);
-  const heads = [...mine, ...others.filter((p) => !isFork(p, h.repo)).flatMap((p) => headsOf(p, branches.get(p.head.ref) ?? []))].sort((a, b) => b.from - a.from);
+  const heads = [...mine, ...others.filter((p) => !isFork(p, h.repo)).flatMap((p) => headsOf(p, branches.get(p.head.ref) ?? []))];
   // Every commit listed as a PR's head, a fork's too, whatever else it is, and when something last happened on that PR.
   const listedHeads = [...heads, ...others.map((p) => ({ sha: p.head.sha, pull: p }))].map((x): [string, number] => [x.sha, time(x.pull.updated_at) ?? now]);
   const onPrs = new Map([...listedHeads.sort((a, b) => a[1] - b[1]), ...h.heads.map((sha): [string, number] => [sha, now])]);
@@ -161,27 +161,31 @@ export async function otherCi(h: History, now: number, note = false): Promise<Ot
     if (!started.has(n)) started.set(n, Math.max(0, ...((await h.acts(n))?.filter(([act]) => STARTS.has(act)).map(([, at]) => at || now) ?? [now])));
     return started.get(n)!;
   };
-  /** The heads `check` stayed silent on by what is read so far, a head not read yet taken for silent. */
+  /**
+   * The heads `check` may have stayed silent on, the last to start first, by what is read so far: a head not read yet is
+   * taken for silent, and one whose PR's events aren't for started when pushed. So these only get fewer.
+   */
   const silent = (check: Seen): Head[] => {
     const all = reported(check);
     if (all.some((s) => s.at === undefined)) return [];
     const since = Math.max(cut, onPr(check)?.at ?? Math.min(h.known()?.get(keyOf(check))?.first ?? now, ...all.map((s) => s.at!)));
-    const out: Head[] = [];
-    let until = now;
-    for (const x of heads) {
-      const from = Math.max(x.from, started.get(x.pull.number) ?? 0);
-      if (x.pull.draft || x.at <= since || out.some((o) => o.sha === x.sha) || Math.min(x.to, until) - from < CHECKS_START_WAIT_MS || read.get(x.sha)?.some((s) => same(s, check))) continue;
-      out.push(x);
-      until = from;
-    }
-    return out.slice(0, SILENT_HEADS);
+    return heads.map((x) => ({ ...x, from: Math.max(x.from, started.get(x.pull.number) ?? 0) }))
+      .filter((x) => !x.pull.draft && x.at > since && Math.min(x.to, now) - x.from >= CHECKS_START_WAIT_MS && !read.get(x.sha)?.some((s) => same(s, check)))
+      .sort((a, b) => b.from - a.from);
   };
-  /** How many those are, by the events of their PRs too, read only once there are `least`. */
+  /** How many it surely did, each apart from the others. Events of PRs are read until that's `SILENT_HEADS`, or can't be `least`. */
   const silences = async (check: Seen, least = SILENT_HEADS): Promise<number> => {
-    const on = silent(check);
-    const unread = on.find((x) => !started.has(x.pull.number));
-    if (on.length < least || !unread) return on.length;
-    await startOf(unread.pull.number);
+    const [sure, unsure] = [new Set<string>(), [] as Head[]];
+    let until = now;
+    for (const x of silent(check)) {
+      if (!started.has(x.pull.number)) unsure.push(x);
+      else if (!sure.has(x.sha) && Math.min(x.to, until) - x.from >= CHECKS_START_WAIT_MS) {
+        sure.add(x.sha);
+        until = x.from;
+      }
+    }
+    if (sure.size >= SILENT_HEADS || unsure.length === 0 || sure.size + unsure.length < least) return sure.size;
+    await startOf(unsure[0]!.pull.number);
     return silences(check, least);
   };
   /** Each check known, by its last report, the newest first. */

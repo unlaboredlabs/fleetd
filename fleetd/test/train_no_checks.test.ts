@@ -1160,6 +1160,12 @@ for (const [what, got, r] of [
   ["another PR was marked ready six minutes ago", "tip", { build: { tip: 1 }, prs: [{ on: { a: 10 } }], acts: acts({ 1: [["ready_for_review", 12.9]] }) }],
   ["another PR got this base six minutes ago", "tip", { build: { tip: 1 }, prs: [{ on: { a: 10 } }], acts: acts({ 1: [["base_ref_changed", 12.9]] }) }],
   ["this PR was marked ready six minutes ago", "tip", { build: { tip: 1 }, prs: [{ on: { a: 10 } }, { on: { b: 11 } }], acts: acts({ 0: [["ready_for_review", 12.9]] }) }],
+  // Ready at hour 12: that is when the other PR's own time ends, whenever each was pushed, and whatever is read first.
+  ["another PR was marked ready after a third one closed", "gone", { build: { tip: 1 }, mine: { on: { now: 12.9 }, draft: true, updated: 12 }, now: 13.2, prs: [{ on: { a: 10 } }, { on: { b: 11 }, closed: 11.5 }], acts: acts({ 1: [["ready_for_review", 12]] }) }],
+  ["this PR, the older one, was marked ready half an hour after the other's push", "gone", { build: { tip: 1 }, mine: { on: { now: 10 } }, prs: [{ on: { a: 12 } }], acts: acts({ 0: [["ready_for_review", 12.5]] }) }],
+  ["this PR was pushed minutes after the other, and marked ready half an hour later", "gone", { build: { tip: 1 }, prs: [{ on: { a: 11.9 } }], acts: acts({ 0: [["ready_for_review", 12.5]] }) }],
+  ["the other PR was pushed minutes after this one, and marked ready half an hour later", "gone", { build: { a: 1 }, mine: { on: { now: 11.9 } }, prs: [{ on: { a: 1, b: 12 } }], acts: acts({ 1: [["ready_for_review", 12.5]] }) }],
+  ["both were marked ready within minutes of each other", "tip", { build: { tip: 1 }, mine: { on: { now: 10 } }, prs: [{ on: { a: 11 } }], acts: acts({ 0: [["ready_for_review", 12.5]], 1: [["ready_for_review", 12.6]] }) }],
   // Closed at 10.05 and pushed to while closed: its earlier heads were an open PR's for three minutes.
   ["this PR was reopened after two of its three pushes", "tip", { build: { tip: 2 }, mine: { on: { a: 10, b: 11, now: 12 } }, acts: acts({ 0: [["closed", 10.05], ["reopened", 12.5]] }) }],
   ["another PR was reopened after two of its three pushes", "tip", { build: { tip: 2 }, mine: { on: { now: 12.7 } }, prs: [{ on: { a: 10, b: 11, c: 12.3 } }], acts: acts({ 1: [["closed", 10.05], ["reopened", 12.5]] }) }],
@@ -1239,7 +1245,9 @@ test("a PR's head that is still silent a day after the last thing on its PR isn'
   // Its check runs and its statuses.
   expect([await reads(old), await reads(newer), await reads(old)]).toEqual([2, 2, 0]);
   k.gh.pulls.get(5)!.updatedAt = new Date(k.clock.ms).toISOString();
-  expect(await reads(old)).toBe(2);
+  // The train's next look is only a day after that, and finds what came in between.
+  k.clock.ms += 27 * HOUR;
+  expect([await reads(old), await reads(old)]).toEqual([2, 0]);
 });
 
 test("a note promises that one more push settles it only where it does", async () => {
