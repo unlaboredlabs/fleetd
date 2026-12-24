@@ -406,11 +406,13 @@ test.each(["a clean browser", "a normal browser"])("%s stays one with its next h
   expect(started.clean).toBe(clean ? true : undefined);
   // The computer driving it goes: the snapshot, sealed as JSON meanwhile, is all the next has of it.
   const snapshot = JSON.parse(JSON.stringify(first.broker.snapshot(THREAD))) as BrowserSnapshot;
+  // A holder from before clean browsers takes a 1 alone: it refuses a clean one rather than save it as the bot's.
+  expect(snapshot.v).toBe(clean ? 2 : 1);
   first.broker.letGo();
   const second = cloudBroker(box, chrome.port, store, KEY, answers);
   expect(await second.broker.adopt(THREAD, snapshot)).toMatchObject({ adopted: true });
   // It is handed on once more, still what it was.
-  expect(second.broker.snapshot(THREAD)!.clean).toBe(snapshot.clean);
+  expect(second.broker.snapshot(THREAD)!.v).toBe(snapshot.v);
   await second.broker.housekeep(Date.now() + 6 * 60_000);
   const ended = await second.broker.call(THREAD, { id: "2", cwd: "/", call: { op: "session_end" } as never });
   const asked = [first, second].map((h) => h.calls.filter((c) => c.op.startsWith("browser_signins_")).length > 0);

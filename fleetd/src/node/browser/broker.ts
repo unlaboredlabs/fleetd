@@ -222,15 +222,15 @@ export type EndedSession = { sessionId: string; kind: "browser"; files: { file: 
 /** What carries a session to another holder (`BrowserBroker.snapshot`, `adopt`): plain JSON, its filled values in it,
  * so whoever keeps it seals it. */
 export type BrowserSnapshot = {
-  v: 1;
+  /** 2: it was started clean, so its next holder neither fetches the bot's sign-ins nor saves its own. A holder from
+   * before clean browsers refuses a 2, rather than save its sign-ins over the bot's. */
+  v: 1 | 2;
   session: SessionState;
   purpose: string;
   note?: string;
   handle: ChromeHandle;
   owned: { sessions: string[]; targets: string[] };
   gen: number;
-  /** It was started clean: its next holder neither fetches the bot's sign-ins nor saves its own. */
-  clean?: boolean;
   /** The values filled into the agent session's browsers (Credentials `filledSince`). */
   filled: [string, string][];
   /** The secure inputs a person was asked for that the session waits on: each request and where it types; a value
@@ -1415,14 +1415,13 @@ export class BrowserBroker {
     const open = this.sessions.get(thread);
     if (!open?.box || !open.browser.handle) return undefined;
     return {
-      v: 1,
+      v: open.clean ? 2 : 1,
       session: open.session.state(),
       purpose: open.purpose,
       ...(open.note ? { note: open.note } : {}),
       handle: open.browser.handle,
       owned: open.session.cdp.owned(),
       gen: open.gen,
-      ...(open.clean ? { clean: true } : {}),
       ...(open.egress ? { egress: open.egress.kept() } : {}),
       filled: this.credentials.filledSince(thread, 0) ?? [],
       waiting: [...this.waiting].filter(([key]) => key.startsWith(`${open.session.id}/`)).map(([, w]) => ({ ...w })),
@@ -1438,7 +1437,7 @@ export class BrowserBroker {
    * Chrome then waits on in its grace, for a try again).
    */
   async adopt(thread: string, snapshot: BrowserSnapshot, here?: ScreenBox): Promise<{ adopted: true; sessionId: string } | { adopted: false; note: string }> {
-    if (snapshot?.v !== 1 || snapshot.session?.threadId !== thread || !snapshot.handle) throw new Error("not a browser session's snapshot for this agent session");
+    if ((snapshot?.v !== 1 && snapshot?.v !== 2) || snapshot.session?.threadId !== thread || !snapshot.handle) throw new Error("not a browser session's snapshot for this agent session");
     if (this.sessions.has(thread)) return { adopted: true, sessionId: this.sessions.get(thread)!.session.id };
     if (this.starting.has(thread)) throw new Error("a browser of this agent session is starting or being taken over here already");
     // Held until the session is in the map (or ended): a session_start meanwhile can't open a second browser. Its
@@ -1509,12 +1508,12 @@ export class BrowserBroker {
       box,
       ...(here ? { here: true } : {}),
       ...(egress ? { egress } : {}),
-      ...(snapshot.clean ? { clean: true, signinsOff: CLEAN } : {}),
+      ...(snapshot.v === 2 ? { clean: true, signinsOff: CLEAN } : {}),
     };
     if (snapshot.note) entry.note = snapshot.note;
     // Its browser has the bot's sign-ins already: what it holds of them is what its saves are measured against. A
     // profile from before it ran on is imported by the next session that runs on it. A clean one has none, and stays so.
-    const { fetched } = snapshot.clean ? {} : await this.fetchSignins(thread);
+    const { fetched } = snapshot.v === 2 ? {} : await this.fetchSignins(thread);
     if (fetched) {
       const signins = await SessionSignins.adopt(browser.cdp, fetched).catch(() => undefined);
       if (signins) Object.assign(entry, { signins, savedAt: Date.now() });
