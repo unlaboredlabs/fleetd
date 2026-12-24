@@ -32,6 +32,11 @@ pub(super) fn files(s: &State, id: &str, files: &[DiffFile], l: &Look) -> El {
     el().w_full().child(all).child(edge)
 }
 
+/// One file's lines alone, for a page that says itself which file it is and where its edge goes.
+pub fn alone(t: &'static Theme, id: &str, path: &str, patch: &str, whole: bool, still: bool) -> El {
+    lines(t, id, path, &read(patch), whole, still)
+}
+
 /// Each run's "@@ -a,b +c,d @@ context", then its lines numbered on both sides.
 fn read(patch: &str) -> Page {
     let (mut page, mut old, mut new) = (Page::default(), 0, 0);
