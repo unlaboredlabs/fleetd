@@ -372,7 +372,7 @@ if [ -n "$run_desktop" ]; then
   settle
 fi
 
-# fixtures [<name>...]: builds those named, or all of them (over two minutes on 4 CPUs).
+# fixtures [<name>...]: builds those named, or all of them (47 s on 4 CPUs).
 fixtures() { pnpm -C app/desktop fixtures "$@"; }
 [ -n "$run_qa" ] && export FLEETD_CHECK_FIXTURES="$tmp/fixtures"
 # A push waits for this many screens' tests, one takes 8 s with 4 at once on 4 CPUs: enough to see a changed file's
