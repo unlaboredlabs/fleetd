@@ -190,3 +190,51 @@ fn a_name_is_found_before_a_word_about_it() {
     assert!(names("  ").is_empty());
     assert!(names("nothing called that").is_empty());
 }
+
+#[test]
+fn a_switch_turns_off_what_it_names_and_the_others_stay_as_they_are() {
+    use link::calls::alerts::Kind;
+    let mut w = window(Page::General, of(true));
+    w.click("notify.done.switch");
+    w.click("general.presence.switch");
+    let s = &w.rt.state;
+    assert!(!tells(s, Kind::Done) && !presence(s));
+    assert!(tells(s, Kind::Reply) && tells(s, Kind::Approval) && tells(s, Kind::Machine));
+    w.click("notify.done.switch");
+    assert!(tells(&w.rt.state, Kind::Done) && !presence(&w.rt.state));
+}
+
+#[test]
+fn the_look_is_picked_from_three() {
+    let mut w = window(Page::General, of(true));
+    w.click("look.Dark");
+    assert_eq!(w.rt.state.shell.look, rune::ColorScheme::Dark);
+}
+
+#[test]
+fn an_update_shows_only_while_it_has_something_to_say() {
+    use crate::screens::updates::Step;
+    let mut w = window(Page::General, of(true));
+    let step = |w: &mut Window, step| {
+        w.rt.state.screens.updates.step = step;
+        w.rt.invalidate();
+        w.frames();
+    };
+    step(&mut w, Step::Current);
+    show(&mut w.rt.state, Page::General);
+    w.rt.invalidate();
+    w.frames();
+    assert!(!w.there("update"));
+    step(&mut w, Step::Failed("No room on the disk.".into()));
+    assert!(w.there("update.act"));
+    w.click("update.act");
+    step(&mut w, Step::Current);
+    assert!(w.there("update") && !w.there("update.act"), "the answer to Try again stays");
+}
+
+#[test]
+fn a_test_notification_says_what_became_of_it() {
+    let mut w = window(Page::General, of(true));
+    w.click("notifications.test");
+    assert!(w.there("notifications.sent"));
+}

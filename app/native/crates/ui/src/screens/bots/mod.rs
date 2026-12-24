@@ -17,6 +17,11 @@ pub(crate) fn heard(_: &mut App, heard: Heard) {
     match heard {}
 }
 
+/// The name of a bot the sidebar doesn't list: an archived one's.
+pub fn title(_: &App, _: &link::model::BotId) -> Option<String> {
+    None
+}
+
 /// Every bot, and an open one when `settings::open_bot` was asked.
 pub fn page(_: &App, cx: &mut Cx<App>) -> Leaf {
     to_come(cx)

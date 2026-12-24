@@ -47,6 +47,18 @@ wire! {
 
     StatusLine = "ChatStatusLine" { line "line": String }
 
+    /// Why the wait for an answer ended without one.
+    WaitNotice = "ChatWaitNotice" { label "label": String, tone "tone": String, at "at": Time }
+
+    /// `chat.activity`: a short word under the bot's bubble.
+    Said = "ChatActivityEventData" {
+        bot "projectRef": BotId,
+        label "label": String,
+        detail "detail": Option<String>,
+        tone "tone": Option<String>,
+        ends "endsWait": bool,
+    }
+
     ChatState = "ProjectChatState" {
         bot "projectRef": BotId,
         last_seq "lastSeq": u64,
@@ -56,6 +68,11 @@ wire! {
         needs "needsYouFor": Option<Vec<String>>,
         status "status": Option<StatusLine>,
         open "openItems": Vec<Raw>,
+        asleep "leadAsleep": bool,
+        idle "leadIdleAt": Option<Time>,
+        over "waitEndedAt": Option<Time>,
+        notice "waitEndedNotice": Option<WaitNotice>,
+        order "orderWait": Option<String>,
     }
 
     ReplyTo = "ChatReplyTo" { message "messageId": String, part "part": u32 }
@@ -106,6 +123,8 @@ wire! {
         failed "turnFailed": Option<String>,
         from "mentionFrom": Option<Origin>,
         letter "lead": Option<Letter>,
+        waiting "waitingOn": Option<String>,
+        payer "payerWait": Option<String>,
     }
 
     Hist = "ChatHistoryOutput" { messages "messages": Vec<Raw>, more "moreBefore": bool, state "state": ChatState }
@@ -125,6 +144,7 @@ wire! {
         running "agentsRunning": u32,
         state "state": String,
         reason "blockedReason": Option<String>,
+        moved "leadMoved": bool,
     }
     Status = "StatusGetOutput" { rows "rows": Vec<StatusRow>, row "row": Option<StatusRow> }
 

@@ -8,6 +8,9 @@ pub const GLYPHS: WakeKey = WakeKey::new(2);
 pub const CHAT: WakeKey = WakeKey::new(3);
 /// The one toast: when it goes.
 pub const TOAST: WakeKey = WakeKey::new(4);
+/// The bot in its answer's place: when its words may change.
+pub const TURN: WakeKey = WakeKey::new(5);
+pub const LIGHT: WakeKey = WakeKey::new(6);
 
 // One for each part, for its `Part::tick`.
 #[allow(dead_code)]
