@@ -157,3 +157,10 @@ test("auth_unavailable with an upstream rate or usage limit classifies as that l
 });
 
 /** The hub's limit table (gateway texts, cooldown, the CLI's epoch suffix); a text with no reset names none. */
+
+test("a process killed by SIGKILL says it may have run out of memory, and any other signal doesn't", () => {
+  const e = evidence("sigkill-mid-tool");
+  expect(e.exit?.signal).toBe(9);
+  expect(classify(e)!.message).toContain("was killed by SIGKILL before the run finished, as the kernel does when its computer runs out of memory");
+  expect(classify({ ...e, exit: { code: null, signal: 15, stderr_tail: "" } })!.message).toMatch(/was killed by SIGTERM before the run finished(?!, as)/);
+});
