@@ -5,13 +5,15 @@
 import { hostOf } from "../../../shared/gitHost.ts";
 import type { Change, ChangesListInput, ChangesListOutput, ChangeState, ChecksSummary, PrCheck, PrRow, ProjectRef } from "../../../shared/contracts";
 
-/** On the train: in line, then merging. What merges now is among these. */
-export const LINE_STATES = ["queued", "reviewing", "ready", "rebasing", "ci", "merging"] as const satisfies readonly ChangeState[];
 /** The hub's most per read (changes_list's limit). */
 const READ_MAX = 100;
 
-/** The card's changes_list reads: the line, each state whole, so what merges now is never cut by how many wait. */
-export const lineReads = (project: ProjectRef): ChangesListInput[] => LINE_STATES.map((state) => ({ projectRef: project, state, limit: READ_MAX }));
+/** The stage of what merges now: brought up to date with the base, its CI run, the merge itself. */
+export type Stage = "rebasing" | "ci" | "merging";
+const STAGES = ["rebasing", "ci", "merging"] as const satisfies readonly (Stage & ChangeState)[];
+
+/** The card's changes_list reads: each stage whole, and nothing of the line behind it, which it doesn't show. */
+export const lineReads = (project: ProjectRef): ChangesListInput[] => STAGES.map((state) => ({ projectRef: project, state, limit: READ_MAX }));
 
 /** The reads' answers as one list, each change once (one that moved between two reads, the newer). */
 export const changesOf = (answers: readonly ChangesListOutput[]): Change[] => {
@@ -22,9 +24,6 @@ export const changesOf = (answers: readonly ChangesListOutput[]): Change[] => {
   }
   return [...byId.values()];
 };
-
-/** The stage of what merges now: brought up to date with the base, its CI run, the merge itself. */
-export type Stage = "rebasing" | "ci" | "merging";
 
 export interface TrainPr {
   readonly changeId: string;
@@ -50,7 +49,6 @@ export interface Moving {
 /** The start of the hub's note on a batch that passed CI and waits for the one behind it (its train's notes.ts). */
 const PASSED_WAITING = "passed, waiting up to ";
 
-const STAGES: readonly Stage[] = ["rebasing", "ci", "merging"];
 const isStage = (s: string): s is Stage => (STAGES as readonly string[]).includes(s);
 
 const repoKey = (repo: string): string => repo.toLowerCase();
