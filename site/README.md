@@ -119,12 +119,14 @@ device, and its `ALLOWED` list names every event and field: anything else is dro
 `/visit/count`, which the Worker passes on, so the page talks to no other address and the Content-Security-Policy names
 none. It isn't on `/phone`, whose address can hold a pairing grant, nor on the DPA's draft, and does nothing under
 `?app=1`, on a preview or for a robot. A link within the site, and to sign up or in, takes the visit's source along
-(`utm_*`, and the site they came from as `from`, by its registered
-name only, as a subdomain can hold a private id); the next page takes it off the address.
+(`utm_*`, and the site they came from as `from`); the next page takes it off the address.
+A referring site goes by its registered name only (`example.com`; of shared hosting, `github.io`), as a subdomain can
+hold a private id; ours are `fleetd`, and a name that looks like an id or has an unknown ending is `other`.
 
-Tag a post's link `https://fleetd.sh/?utm_source=<where>&utm_medium=post&utm_campaign=<which>`, in up to
-six words (letters, then two digits at most) or numbers of up to four digits, joined by dots, dashes or underscores: a
-tag that could be a token or an id is dropped. `utm_source=test` marks a visit as a test (`test: true`), which the dashboard leaves out.
+Tag a post's link `https://fleetd.sh/?utm_source=x&utm_medium=post&utm_campaign=launch-1`. Only the names on the lists at
+the top of `visit.js` count, as a free word could be an id, a repo or a branch: add a new place or kind of post there
+first. A source that isn't listed counts as `other`; another unlisted tag is dropped.
+`utm_source=test` marks a visit as a test (`test: true`), which the dashboard leaves out.
 `node .github/site-visit-check.mjs --print` (CI's `site` job) proves all of this in Chrome and prints a visit's fields.
 `/privacy#analytics` says what is counted in words: change `visit.js` and the page together.
 

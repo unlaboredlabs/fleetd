@@ -24,26 +24,55 @@
 
   // ---- What may be sent -----------------------------------------------------------------------------------------------
 
-  const UTM = ["utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term"];
-  // A tag is up to six words or short numbers ("launch-1", "2026.12"): what a person writes, and no token, hash or id.
-  const tag = (v) => typeof v === "string" && /^(?:[a-z]{1,16}\d{0,2}|\d{1,4})(?:[._-](?:[a-z]{1,16}\d{0,2}|\d{1,4})){0,5}$/.test(v);
-  // A site goes by the name it is registered under: what stands before that can be a private preview's id, or name a
-  // repo or a branch. An address in numbers or a name on someone's own network is none.
-  const site = (host) => {
-    if (!/^([a-z0-9-]{1,63}\.)+[a-z][a-z0-9-]{1,62}$/.test(host) || /\.(local|localhost|internal|lan|home|corp|test|arpa)$/.test(host)) return undefined;
-    return host.split(".").slice(/\.(ac|co|com|edu|gov|ne|net|or|org)\.[a-z]{2}$/.test(host) ? -3 : -2).join(".");
-  };
   const oneOf = (...words) => (v) => words.includes(v);
+  // What a link says of itself: only words on these lists, as a free one can be an id, or name a repo or a branch.
+  const isSource = oneOf(
+    "bluesky", "chatgpt", "chatgpt.com", "devto", "discord", "email", "facebook", "github", "google", "hackernews", "hn",
+    "indiehackers", "instagram", "launch", "linkedin", "lobsters", "mastodon", "medium", "newsletter", "perplexity", "producthunt",
+    "reddit", "showhn", "slack", "substack", "telegram", "test", "threads", "tiktok", "twitter", "x", "youtube", "other",
+  );
+  const isMedium = oneOf("ad", "article", "comment", "email", "newsletter", "post", "profile", "referral", "reply", "search", "social", "video");
+  /** Which one: a word, with its number when there are several ("launch-1"). */
+  const isWhich = (v) => typeof v === "string" && /^(bio|comment|image|launch|link|post|release|reply|update|video)(-[1-9]\d{0,2})?$/.test(v);
+  const TAGS = { utm_source: isSource, utm_medium: isMedium, utm_campaign: isWhich, utm_content: isWhich, utm_term: isWhich };
+  const UTM = Object.keys(TAGS);
+  // The endings of public addresses: every country's, and the usual others.
+  const ENDINGS = new Set((
+    "ac ad ae af ag ai al am ao aq ar as at au aw ax az ba bb bd be bf bg bh bi bj bm bn bo br bs bt bw by bz ca cc cd cf cg ch " +
+    "ci ck cl cm cn co cr cu cv cw cx cy cz de dj dk dm do dz ec ee eg er es et eu fi fj fk fm fo fr ga gd ge gf gg gh gi gl gm " +
+    "gn gp gq gr gs gt gu gw gy hk hm hn hr ht hu id ie il im in io iq ir is it je jm jo jp ke kg kh ki km kn kp kr kw ky kz la " +
+    "lb lc li lk lr ls lt lu lv ly ma mc md me mg mh mk ml mm mn mo mp mq mr ms mt mu mv mw mx my mz na nc ne nf ng ni nl no np " +
+    "nr nu nz om pa pe pf pg ph pk pl pm pn pr ps pt pw py qa re ro rs ru rw sa sb sc sd se sg sh si sk sl sm sn so sr ss st su " +
+    "sv sx sy sz tc td tf tg th tj tk tl tm tn to tr tt tv tw tz ua ug uk us uy uz va vc ve vg vi vn vu wf ws ye yt za zm zw " +
+    "academy agency app art biz blog business chat cloud club codes com community company computer design dev digital directory edu " +
+    "email engineering expert fun fyi games global gov group guide guru host info ink int jobs land life link live ltd media mil " +
+    "mobi money name net network news ninja one online org page partners photography plus press pro pub reviews rocks run school " +
+    "science services show site social software solutions space store studio systems team tech technology tips today tools top " +
+    "training university ventures video website wiki work works world wtf xyz zone"
+  ).split(" "));
+  /**
+   * The public site `host` is part of, by the name it is registered under ("example.com"); never what stands before that,
+   * which can be a private preview's id, a person, a repo or a branch: of github.io or substack.com only that is left.
+   * "fleetd" for our own sites and their previews, "other" for a name that looks like an id or has an ending not listed,
+   * undefined for no public address: a computer's own name, a number, a name on someone's own network.
+   */
+  function site(host) {
+    if (host === "fleetd" || host === "other") return host;
+    if (/(^|\.)fleetd\.(sh|dev)$|(^|-)fleetd-site\.[a-z0-9-]+\.workers\.dev$/.test(host)) return "fleetd";
+    if (!/^([a-z0-9-]{1,63}\.)+[a-z][a-z0-9-]*$/.test(host) || /\.(arpa|corp|home|internal|intranet|invalid|lan|local|localdomain|localhost|private|test)$/.test(host)) return undefined;
+    const parts = host.split(".");
+    const own = /(^|\.)(ac|co|com|edu|gov|ne|net|or|org)\.[a-z]{2}$/.test(host) ? 3 : 2;
+    if (parts.length < own) return undefined;
+    const [name] = parts.slice(-own);
+    const id = name.length > 40 || /^[0-9a-f-]{16,}$/.test(name) || (name.length >= 12 && name.replace(/\D/g, "").length > 3);
+    return id || !ENDINGS.has(parts.at(-1)) ? "other" : parts.slice(-own).join(".");
+  }
   const path = (v) => typeof v === "string" && /^\/[a-z0-9/._-]{0,120}$/.test(v);
   const EVERY = {
     surface: oneOf("site"),
     release: (v) => /^[A-Za-z0-9._-]{1,40}$/.test(v),
     test: oneOf(true),
-    utm_source: tag,
-    utm_medium: tag,
-    utm_campaign: tag,
-    utm_content: tag,
-    utm_term: tag,
+    ...TAGS,
     $referring_domain: (v) => v === "$direct" || (typeof v === "string" && site(v) === v),
     $host: oneOf(HOST),
     $pathname: path,
@@ -73,10 +102,7 @@
   // ---- Where the visit came from ---------------------------------------------------------------------------------------
 
   const params = new URLSearchParams(location.search);
-  const clean = (value) => {
-    const word = (value ?? "").trim().toLowerCase().replace(/\s+/g, "-");
-    return tag(word) ? word : undefined;
-  };
+  const written = (name) => (params.get(name) ?? "").trim().toLowerCase().replace(/\s+/g, "-");
   function referrer() {
     try {
       const host = new URL(document.referrer).hostname;
@@ -87,9 +113,10 @@
   }
   /** The tags as they travel on a link: utm_* and `from`, each only when there is one. */
   const source = {};
-  for (const name of UTM) source[name] = clean(params.get(name));
-  source.utm_source ??= clean(params.get("ref"));
-  source.from = referrer() ?? site(params.get("from") ?? "");
+  for (const name of UTM) if (TAGS[name](written(name))) source[name] = written(name);
+  const named = written("utm_source") || written("ref");
+  if (named) source.utm_source = isSource(named) ? named : "other";
+  source.from = referrer() ?? site(written("from"));
   for (const name of Object.keys(source)) if (source[name] === undefined) delete source[name];
 
   // Off the address, so a copied link doesn't pass this visit's source on to the next reader.

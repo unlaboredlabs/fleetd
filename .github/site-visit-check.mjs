@@ -233,27 +233,55 @@ const checks = {
     await v.close();
   },
   async "an id, a token, a repo or a branch in the source isn't sent, nor taken along"() {
-    for (const [query, referrer, sent] of [
-      ["?utm_source=launch", "https://a1b2c3d4e5f6.preview.example.com/", { utm_source: "launch", from: "example.com" }],
+    const table = [
+      // A link's own words: only listed ones.
+      ["?utm_source=X&utm_medium=post&utm_campaign=launch-10", undefined, { utm_source: "x", utm_medium: "post", utm_campaign: "launch-10" }],
+      ["?ref=producthunt", undefined, { utm_source: "producthunt" }],
+      ["?ref=0123456789abcdef0123456789abcdef&from=a1b2c3d4e5f6.preview.example.com", undefined, { utm_source: "other", from: "example.com" }],
+      [
+        "?ref=qmxvkzptbn47&utm_campaign=fix-login&utm_content=qmxvkzptbn47.preview.example.com&from=0123456789abcdef0123456789abcdef.com",
+        undefined,
+        { utm_source: "other", from: "other" },
+      ],
+      ["?utm_source=qmxvkzptbn47.x.com&utm_medium=acme-shop&utm_term=launch-4711&from=acme/shop", undefined, { utm_source: "other" }],
+      // The site before: by its registered name.
+      ["?utm_source=showhn", "https://a1b2c3d4e5f6.preview.example.com/", { utm_source: "showhn", from: "example.com" }],
+      ["", "https://notes.small-blog.co.uk/2027/fleetd?draft=a1b2c3", { from: "small-blog.co.uk" }],
+      ["", "https://old.reddit.com/r/programming/comments/abc123/", { from: "reddit.com" }],
+      // Of shared hosting, the shared part.
       ["", "https://shop-git-fix-login-acme.vercel.app/", { from: "vercel.app" }],
-      ["", "https://www.example.co.uk/", { from: "example.co.uk" }],
-      ["", "http://10.0.0.7:4310/", {}],
+      ["", "https://some-person.github.io/fleetd/", { from: "github.io" }],
+      ["", "https://some-person.substack.com/p/fleetd", { from: "substack.com" }],
+      // Our own, and previews.
+      ["", "https://app.fleetd.dev/", { from: "fleetd" }],
+      ["", "https://pr-12-fleetd-site.some-account.workers.dev/", { from: "fleetd" }],
+      // No public address, or an ending that isn't known.
+      ["", "http://localhost:3000/", {}],
+      ["", "http://192.168.1.20/", {}],
+      ["", "http://[fd00::1]/", {}],
+      ["", "http://some-laptop/", {}],
       ["", "http://some-laptop.local/", {}],
-      ["?ref=0123456789abcdef0123456789abcdef&from=a1b2c3d4e5f6.preview.example.com", undefined, { from: "example.com" }],
-      ["?utm_source=x&utm_campaign=3f2b8c1e-9d4a-4c6b-8e21-7a5d0f9b1c34&utm_content=tok_AbCdEf0123456789AbCdEf", undefined, { utm_source: "x" }],
-    ]) {
+      ["", "https://wiki.acme.internal/", {}],
+      ["?from=co.uk", undefined, {}],
+      ["", "https://wiki.acme.zz/", { from: "other" }],
+    ];
+    // Three at a time, on a light page.
+    await Promise.all([0, 1, 2].map(async (nth) => {
       const v = await visitor();
-      await v.open(`https://fleetd.sh/${query}`, referrer);
-      await v.run("document.querySelector('header a.up').click()");
-      const tags = new URLSearchParams(sent).toString();
-      assert.equal(await v.at((href) => href.includes("app.fleetd.dev")), `https://app.fleetd.dev/?sign-up${tags && `&${tags}`}`);
-      await v.counts(2);
-      const { from: site = "$direct", ...utm } = sent;
-      for (const { properties } of v.counted) {
-        assert.deepEqual(Object.fromEntries(Object.entries(properties).filter(([key]) => /^utm_|referring/u.test(key))), { ...utm, $referring_domain: site });
+      for (const [query, referrer, sent] of table.filter((_, i) => i % 3 === nth)) {
+        v.counted.length = 0;
+        await v.open(`https://fleetd.sh/pricing${query}`, referrer);
+        await v.run("document.querySelector('header a.up').click()");
+        const tags = new URLSearchParams(sent).toString();
+        assert.equal(await v.at((href) => href.includes("app.fleetd.dev")), `https://app.fleetd.dev/?sign-up${tags && `&${tags}`}`);
+        await v.counts(2);
+        const { from: site = "$direct", ...utm } = sent;
+        for (const { properties } of v.counted) {
+          assert.deepEqual(Object.fromEntries(Object.entries(properties).filter(([key]) => /^utm_|referring/u.test(key))), { ...utm, $referring_domain: site });
+        }
       }
       await v.close();
-    }
+    }));
   },
   async "copying the uninstall command isn't an install, by its button or by hand"() {
     const v = await visitor();
