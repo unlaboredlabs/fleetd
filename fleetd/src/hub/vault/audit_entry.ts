@@ -13,6 +13,10 @@ export type AuditAction =
   // A bot's variable shared with other bots (share.ts); before the team vault, a person's item shared with projects.
   | "share"
   | "unshare"
+  // A bot's secret variable kept for the orders that name it, given to every agent again, or named by an order.
+  | "kept_for_orders"
+  | "for_every_agent"
+  | "named_for_order"
   | "import"
   | "rotate"
   | "unlock"

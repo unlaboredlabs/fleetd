@@ -11,13 +11,13 @@ import type { Caller, Registry } from "../api/registry.ts";
 import { allows } from "../auth/index.ts";
 import { boxKey } from "../auth/box_key.ts";
 import { store as hubStore } from "../store/hub_store.ts";
-import { deliveries, projectSet, sharedVars } from "./deliver.ts";
+import { deliveries, reaching, sharedVars } from "./deliver.ts";
 import { FIELDS, hostOf, type VaultKind, type VaultScope } from "./fields.ts";
 import { importItems, search } from "./import.ts";
 import { type ItemRow, vault, type Viewer } from "./index.ts";
-import { deleteItem, moveItem, openToHub, restoreItem, saveItem, setUsedBy, summary } from "./items.ts";
-import { copyTeamVars, migrationStatus } from "./migrate.ts";
-import { shadowed, sharedLayer, type UsedBy } from "./share.ts";
+import { deleteItem, moveItem, openToHub, restoreItem, saveItem, setReach, setUsedBy, summary } from "./items.ts";
+import { copyTeamVars, dropCopies, migrationStatus } from "./migrate.ts";
+import { type Reach, shadowed, sharedLayer, type UsedBy } from "./share.ts";
 
 /** Reveals one person may make in an hour. */
 export const REVEALS_PER_HOUR = 30;
@@ -99,7 +99,7 @@ export function register(tools: Registry): void {
     // In a bot's list: each variable it doesn't get because another of that name wins there (share.ts's order).
     const lost =
       i.machineId !== undefined && i.projectId !== undefined && i.trash !== true
-        ? shadowed(rows, projectSet(hub, { machineId: i.machineId, projectId: i.projectId }))
+        ? shadowed(rows, reaching(hub, { machineId: i.machineId, projectId: i.projectId }))
         : new Map<string, string>();
     return {
       items: rows.map((row) => ({ ...summary(hub, v, row), ...(lost.has(row.itemId) ? { shadowedBy: lost.get(row.itemId) } : {}) })),
@@ -133,6 +133,14 @@ export function register(tools: Registry): void {
       if (!vt.canEdit(v, row)) throw new ToolError("forbidden", `You can't change who uses ${row.label}.`, "Ask someone who operates its bot.");
       return { item: summary(hub, v, setUsedBy(hub, row, i.usedBy as UsedBy, { viewer: v }).row) } as never;
     }
+    // Who gets a secret variable, alone: every agent, or only the orders that name it. Its metadata only, as above.
+    if (i.itemId !== undefined && i.reach !== undefined && only.length === 1) {
+      const vt = vault(hub);
+      vt.requireOpen();
+      const row = vt.visible(v, String(i.itemId));
+      if (!vt.canEdit(v, row)) throw new ToolError("forbidden", `You can't change which agents get ${row.label}.`, "Ask someone who operates its bot.");
+      return { item: summary(hub, v, setReach(hub, row, i.reach as Reach, { viewer: v })) } as never;
+    }
     const row = saveItem(hub, v, {
       ...(i.itemId !== undefined ? { itemId: String(i.itemId) } : {}),
       ...(i.kind !== undefined ? { kind: i.kind as VaultKind } : {}),
@@ -147,6 +155,7 @@ export function register(tools: Registry): void {
       ...(i.billingAddress !== undefined ? { billingAddress: String(i.billingAddress) } : {}),
       ...(i.sealed !== undefined ? { fields: openToHub(hub, i.sealed) } : {}),
       ...(i.usedBy !== undefined ? { usedBy: i.usedBy as UsedBy } : {}),
+      ...(i.reach !== undefined ? { reach: i.reach as Reach } : {}),
     });
     return { item: summary(hub, v, row) } as never;
   });
@@ -283,6 +292,11 @@ export function register(tools: Registry): void {
     if (!ok) throw new ToolError("forbidden", "That passphrase doesn't open the vault.", "Type it again.");
     vt.store.recordKeys(hub.clock.now());
     copyTeamVars(hub);
+    try {
+      dropCopies(hub);
+    } catch (e) {
+      console.warn(`vault: copies of other bots' variables not cleared yet: ${(e as Error).message}`);
+    }
     void deliveries(hub).reconcileAll();
     return status(hub) as never;
   });

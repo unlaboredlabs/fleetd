@@ -30,6 +30,8 @@ import {
   offWhy,
   presentFields,
   REVEAL_MS,
+  givenTo,
+  hasReach,
   rowLine,
   sealedFields,
   shareable,
@@ -243,6 +245,12 @@ export function VaultItem() {
         </ListSection>
       ) : shareable(item) ? (
         <UsedBySection item={item} live={live} notUsed={notUsed} onSaved={read.reload} onProblem={setProblem} />
+      ) : null}
+
+      {hasReach(item) ? (
+        <ListSection header="Given To" {...(item.canEdit && from === undefined ? { footer: "Change it with Edit." } : {})}>
+          <ListRow title={givenTo(item)} />
+        </ListSection>
       ) : null}
 
       {got === undefined ? null : (

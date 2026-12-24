@@ -112,6 +112,7 @@
     "./hosts/gitcafe": "./fleetd/src/hosts/gitcafe.ts",
     "./hosts/origin": "./fleetd/src/hosts/origin.ts",
     "./shared/git_host": "./fleetd/src/shared/git_host.ts",
+    "./shared/gated_secret": "./fleetd/src/shared/gated_secret.ts",
     "./shared/git_login": "./fleetd/src/shared/git_login.ts",
     "./shared/repo_access": "./fleetd/src/shared/repo_access.ts",
     "./shared/jobs": "./fleetd/src/shared/jobs.ts",
