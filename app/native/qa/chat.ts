@@ -2,12 +2,12 @@
 // app's alike: today's "chat-streaming" fixture with its first bot at work, the ids it names, what it noted, and a
 // message it wants looked at.
 //
-//   bun app/native/qa/chat.ts app/desktop/fixtures/native-chat.json [steps | lines | nudge | blocked | models]
+//   bun app/native/qa/chat.ts app/desktop/fixtures/native-chat.json [steps | lines | nudge | blocked | models | relays]
 //   FLEETD_FIXTURE=native-chat cargo run -p ui --example scenes -- --scene chat --snap chat.png
 import { readFileSync, writeFileSync } from "node:fs";
 
 const [out, kind = "steps"] = process.argv.slice(2);
-if (out === undefined) throw new Error("bun app/native/qa/chat.ts <file> [steps | lines | nudge | blocked | models]");
+if (out === undefined) throw new Error("bun app/native/qa/chat.ts <file> [steps | lines | nudge | blocked | models | relays]");
 const fixture = JSON.parse(readFileSync(new URL("../../desktop/fixtures/chat-streaming.json", import.meta.url), "utf8"));
 type Call = { tool: string; input?: Record<string, any>; outcome: { ok: boolean; output?: any } };
 const calls = fixture.calls as Call[];
@@ -64,7 +64,15 @@ const wished = [
   human(9 * MIN, wish, { chips: [chip("Opus 5.6 high fast", "claude-opus-5-6", { effort: "high", speed: "fast" }), chip("GPT-6.3 Astra", "gpt-6.3-astra")] }),
   say("lead", 8 * MIN, "Both are on it."),
 ];
-const tail = kind === "models" ? wished : [human(2 * MIN, "Now move the emails to the new date format as well.")];
+const garden = { by: "billing", lead: { handle: "lead:billing" } };
+const letters = [
+  say("agent", 9 * MIN, "Does the new receipt keep the tax line? The export reads it by its name.", garden),
+  say("agent", 8 * MIN, "It does. The name is `tax_total` now, and this fills one to try:\n\n```sh\npnpm seed --receipts 20 --currency eur\n```", { by: "storefront", lead: { handle: "lead:storefront", to: "billing" } }),
+  say("agent", 7 * MIN, "Thanks, the export takes both names until **Friday**.", garden),
+  say("lead", 6 * MIN, "The billing bot is ready for the new receipts."),
+  say("agent", 4 * MIN, "One thing more: the refund page still says *Total*.", garden),
+];
+const tail = kind === "models" ? wished : kind === "relays" ? letters : [human(2 * MIN, "Now move the emails to the new date format as well.")];
 const messages = [...start, ...(kind === "lines" ? lines : []), ...(kind === "nudge" ? [nudged] : kind === "blocked" ? [say("lead", 9 * MIN, "The receipts are out.")] : tail)];
 messages.forEach((m, i) => Object.assign(m, { seq: i + 1, messageId: `m${i + 1}` }));
 
@@ -126,6 +134,12 @@ if (kind === "models") {
     ] }),
     answer("ai_presets_get", {}, { presets: [{ name: "Deep work", model: "claude-opus-5-6", effort: "max" }, { name: "Quick fix", model: "gpt-6.3-astra", effort: "low", speed: "fast" }] }),
   );
+}
+if (kind === "relays") {
+  fixture.state.features.push("chat_find_pins");
+  const { messageId, seq, text, createdAt } = letters[1]!;
+  const pin = { messageId, seq, text, author: "agent", by: "billing", createdAt, pinnedAt: iso(MIN), pinnedBy: { personId: "p1", name: "Ada" } };
+  fixture.calls.push(answer("chat_message_pins", { projectRef }, { pins: [pin] }));
 }
 const activity = { activity: { kind: "command", text: "pnpm test --filter emails" }, since: iso(19_000) };
 live.frame.lanes = [...live.frame.lanes.filter((l: any) => l.laneId !== laneId), ...(busy ? [{ laneId, status: "working", activity }] : [])];

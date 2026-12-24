@@ -271,7 +271,8 @@ fn simple(s: &mut State) {
 fn chat(s: &mut State) {
     let name = std::env::var("FLEETD_FIXTURE").unwrap_or("native-chat".into());
     *s = fixture::load(&name, "storefront");
-    s.features.push("ai_chips".into());
+    s.features
+        .extend(["ai_chips", "chat_find_pins"].map(String::from));
     let bot = s.open.clone().expect("a bot");
     let bytes = fixture::read(&name);
     let json = Json::parse(&bytes).expect("JSON");
@@ -302,6 +303,12 @@ fn chat(s: &mut State) {
                     .and_then(|o| models::Catalog::wire(o.get("output")?));
                 let all = models::Heard::Catalog(Ok(all.expect("models")));
                 s.apply(Event::Heard(Any::Models(all)));
+            }
+            Some("chat_message_pins") => {
+                let bytes = call.get("outcome").and_then(|o| o.get("output"));
+                let pins = bytes.and_then(|o| Vec::<agents::Pin>::wire(o.get("pins")?));
+                let pins = Heard::Pins(bot.clone(), Ok(pins.expect("pins")));
+                s.apply(Event::Heard(Any::Agents(pins)));
             }
             Some("ai_presets_get") => {
                 let all = Vec::<models::Preset>::wire(output("presets").expect("presets"));

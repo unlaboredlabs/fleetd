@@ -64,9 +64,9 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     glyph::tick(now, tx);
     kit::light::tick(now, face::held(now), tx);
     let chat = s.screens.chat.tick(now) | screens::chat::tick(s, now, tx);
-    screens::chat::goto(s, tx);
+    let there = screens::chat::goto(s, tx);
     let parts = screens::tick(s, now, tx);
-    kit::toast::tick(s, now, tx) || chat || parts
+    kit::toast::tick(s, now, tx) || chat || there || parts
 }
 
 /// The time now, in ms since 1970.

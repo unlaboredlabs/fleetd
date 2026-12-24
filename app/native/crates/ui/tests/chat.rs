@@ -6,7 +6,7 @@ use link::calls;
 use link::calls::approvals::Item;
 use link::calls::files::{Ask, Heard, Listing, Summary, To, Version};
 use link::json::Json;
-use link::model::{Author, Bot, BotId, Command, Conn, Event, File, Look, Message, Turn};
+use link::model::{Author, Bot, BotId, Command, Conn, Event, File, Look, Message, Relay, Turn};
 use link::wire::{Time, Wire};
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use ui::State;
@@ -881,8 +881,102 @@ fn a_message_is_pinned_from_its_menu() {
     rt.frame(1.1);
     menu(&mut rt);
     press(&mut rt, PIN);
+    rt.frame(1.2);
+    assert_eq!(
+        focused(&rt).as_deref(),
+        Some("say.m1.0"),
+        "back where it was"
+    );
     let pins = |c: Command| matches!(c, Command::Ask(calls::Ask::Agents(calls::agents::Ask::Pin { message, pinned: true, .. })) if message == "m1");
     assert!(sent.try_iter().any(pins));
+    // From a right-click the person goes on writing.
+    rt.update(|_, tx| tx.focus("composer", false));
+    rt.frame(1.3);
+    let [x, y, ..] = rt.presented("say.m1.0").unwrap().0;
+    rt.secondary_down(x + 9.0, y + 9.0);
+    rt.secondary_up(x + 9.0, y + 9.0);
+    rt.frame(1.4);
+    press(&mut rt, "menu-0");
+    rt.frame(1.5);
+    assert_eq!(focused(&rt).as_deref(), Some("composer"));
+}
+
+/// The arrow keys go through what two bots wrote each other as through any message, and into the buttons of its code;
+/// its menu pins it, and a pin shows it opened.
+#[test]
+fn a_folded_group_is_walked_and_pinned_by_keyboard() {
+    let of = |id: &str, seq, relay, text: &str| Message {
+        id: id.into(),
+        seq,
+        text: text.into(),
+        author: Author::Lead,
+        by: Some("Garden").filter(|_| relay).map(Into::into),
+        relay: relay.then_some(Relay::From),
+        ..Message::default()
+    };
+    let code = "Run this:\n\n```sh\nbun run seed\n```";
+    let all = vec![
+        of("m1", 1, false, "First"),
+        of("m2", 2, true, "Is the seed new?"),
+        of("m3", 3, true, code),
+        of("m4", 4, false, "Last"),
+    ];
+    let (mut rt, sent) = chat(all);
+    rt.update(|s, tx| {
+        s.hear(Event::Features(vec!["chat_find_pins".into()]), tx);
+        let none = calls::agents::Heard::Pins(bot(), Ok(Vec::new()));
+        s.hear(Event::Heard(calls::Heard::Agents(none)), tx);
+    });
+    rt.update_if(|s, tx| ui::poll(s, 1.1, tx));
+    rt.frame(1.1);
+    rt.update(|_, tx| tx.focus("say.m4.0", true));
+    rt.frame(1.1);
+    let at = std::cell::Cell::new(1.1);
+    let go = |rt: &mut Runtime<State>, key| {
+        rt.key(rune::KeyEvent {
+            key,
+            mods: Default::default(),
+        });
+        for _ in 0..3 {
+            at.set(at.get() + 0.1);
+            rt.update_if(|s, tx| ui::poll(s, at.get(), tx));
+            rt.frame(at.get());
+        }
+        focused(rt).unwrap_or_default()
+    };
+    use rune::Key::{Down, Enter, Left, Right, Up};
+    assert_eq!(go(&mut rt, Up), "relay.m2");
+    assert_eq!(go(&mut rt, Up), "say.m1.0");
+    assert_eq!(go(&mut rt, Down), "relay.m2");
+    assert_eq!(go(&mut rt, Enter), "relay.m2", "open now");
+    assert_eq!(go(&mut rt, Down), "say.m2.0");
+    assert_eq!(go(&mut rt, Down), "say.m3.0");
+    assert_eq!(go(&mut rt, Right), "m3.0.1/nowrap");
+    assert_eq!(
+        go(&mut rt, Enter),
+        "m3.0.1/nowrap",
+        "pressed, and still there"
+    );
+    assert_eq!(go(&mut rt, Left), "say.m3.0");
+    go(&mut rt, Enter);
+    // The words twice, then the pin: there is no Reply.
+    assert_eq!(go(&mut rt, Up), "menu-3");
+    assert_eq!(go(&mut rt, Enter), "say.m3.0");
+    let pin = |c: Command| matches!(c, Command::Ask(calls::Ask::Agents(calls::agents::Ask::Pin { message, pinned: true, .. })) if message == "m3");
+    assert!(sent.try_iter().any(pin));
+    assert_eq!(go(&mut rt, Down), "say.m4.0");
+    // Folded again, the pin of its second text opens it there.
+    press(&mut rt, "relay.m2");
+    go(&mut rt, Up);
+    assert!(rt.presented("say.m3.0").is_none());
+    rt.state.screens.chat.goto = Some("m3".into());
+    go(&mut rt, Up);
+    assert!(rt.presented("say.m3.0").is_some());
+}
+
+fn focused(rt: &Runtime<State>) -> Option<String> {
+    let all = rt.elements();
+    all.into_iter().find(|e| e.focused).and_then(|e| e.key)
 }
 
 /// Rune draws a field's further lines over what is below it unless a box that scrolls holds them.

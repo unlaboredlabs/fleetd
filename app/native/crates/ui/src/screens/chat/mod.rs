@@ -419,11 +419,17 @@ fn show(s: &mut App, id: &str, tx: &mut Tx) {
     let key = rows::key(&s.messages[at]).to_string();
     // What waits is the card, a row of its own even under words.
     let card = s.screens.chat.rows.contains(&Row::Card(at));
-    let chat = &s.screens.chat;
-    let row = if card { chat.place(format!("card.{key}")) } else { chat.row_of(&key) };
     // One near by glides into view. Far off the way there says nothing, and would read all it passes.
-    let of = |r: &Row| matches!(*r, Row::Message { at: i, .. } | Row::Card(i) if i == at);
-    let to = chat.rows.iter().position(of);
+    let of = |r: &Row| if card { *r == Row::Card(at) } else { r.says(at) };
+    let to = s.screens.chat.rows.iter().position(of);
+    let mut row = to.map_or_else(|| s.screens.chat.row_of(&key), |i| row_key(s, i));
+    // What bots wrote each other opens to be read.
+    if let Some(Row::Relays { from, .. }) = to.map(|i| s.screens.chat.rows[i]) {
+        let first = rows::key(&s.messages[from]).to_string();
+        s.screens.chat.flips.insert(first);
+        row = format!("{row}/{}", keys::name(&key, 0));
+    }
+    let chat = &s.screens.chat;
     let near = to.is_none_or(|i| i + MARGIN >= chat.sight.start && i < chat.sight.end + MARGIN);
     match &s.open {
         Some(bot) if !near => tx.scroll_center_in_instant(format!("{LIST}.{bot}"), row),
@@ -532,18 +538,19 @@ fn take_back(s: &mut App, key: &str, tx: &mut Tx) {
 }
 
 /// The message a search, a notification or a link named, by its own id or its card's request, once it is here: the page
-/// around it is asked for.
-pub(crate) fn goto(s: &mut App, tx: &mut Tx) {
+/// around it is asked for. Answers whether that shows.
+pub(crate) fn goto(s: &mut App, tx: &mut Tx) -> bool {
     if !s.screens.chat.heard || s.screens.chat.goto.is_none() {
-        return;
+        return false;
     }
     let Some(id) = s.screens.chat.goto.take() else {
-        return;
+        return false;
     };
     let named = |m: &&Message| m.id == id || m.card.as_ref().is_some_and(|c| c.request == id);
     if let Some(id) = s.messages.iter().find(named).map(|m| m.id.clone()) {
         (s.screens.chat.sought, s.screens.chat.looked) = (None, 0);
-        return show(s, &id, tx);
+        show(s, &id, tx);
+        return true;
     }
     // The workspace finds a message by its own id alone. What waits on a request stands near the end, and one that is
     // over is in no page: a few are looked through.
@@ -558,12 +565,13 @@ pub(crate) fn goto(s: &mut App, tx: &mut Tx) {
             s.screens.chat.looked = 0;
             let why = "It is over, or too far back.";
             s.toast = Some(crate::kit::Toast::new("Couldn’t find that request in the chat", why));
+            return true;
         }
-        return;
+        return false;
     }
     s.screens.chat.goto = Some(id.clone());
     if s.screens.chat.sought.as_ref() == Some(&id) {
-        return;
+        return false;
     }
     s.screens.chat.sought = Some(id.clone());
     if let Some(bot) = s.open.clone() {
@@ -571,7 +579,9 @@ pub(crate) fn goto(s: &mut App, tx: &mut Tx) {
     }
     if matches!(s.conn, link::model::Conn::Offline { .. }) {
         s.toast = Some(crate::kit::Toast::new("That message opens once you’re connected", ""));
+        return true;
     }
+    false
 }
 
 pub(crate) fn not_found(s: &mut App, message: &str, why: link::model::Trouble) {
@@ -721,8 +731,10 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, head: f32, dock: f32) -> 
                 let all = &s.messages[from..to];
                 let key = rows::key(&all[0]);
                 let open = chat.flips.contains(key);
+                let of = |m| (flipped(&chat.flips, rows::key(m)), chat.marked.as_deref() == Some(rows::key(m)));
+                let folds: Vec<_> = all.iter().filter(|_| open).map(of).collect();
                 let names: Vec<_> = all.iter().map(|m| ids::said(s, rows::key(m))).collect();
-                let state = (all.iter().map(version).sum::<u32>(), to - from, first, open, names);
+                let state = (all.iter().map(version).sum::<u32>(), to - from, first, open, folds, names);
                 memo(format!("r.{key}"), (state, env), || {
                     bubble::relays(s, all, first, &look)
                 })
