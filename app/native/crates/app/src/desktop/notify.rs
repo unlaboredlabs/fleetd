@@ -154,7 +154,8 @@ fn waits(bot: &Bot) -> bool {
 
 /// Whether the window shows this bot's chat.
 pub fn looks_at(s: &State, bot: Option<&BotId>) -> bool {
-    bot.is_some() && s.screen == ui::screens::Screen::Chat && s.open.as_ref() == bot
+    // `shown`, as a workspace that can't be reached or used covers the chat that is open.
+    bot.is_some() && ui::screens::shown(s) == ui::screens::Screen::Chat && s.open.as_ref() == bot
 }
 
 fn id(alert: &Alert) -> String {
@@ -300,6 +301,10 @@ mod tests {
         assert_eq!(posted(&b), ["m2"]);
         // Back at the window: that chat's goes, the other stays.
         assert_eq!(n.read(&s, true), ["m1"]);
+        // Open, but signed out: the way in covers it.
+        s.conn = link::model::Conn::SignedOut { note: None };
+        let hidden = n.heard(&s, alert("a", Kind::Other, Some("m3")), true, NOW);
+        assert_eq!(posted(&hidden), ["m3"]);
     }
 
     #[test]
