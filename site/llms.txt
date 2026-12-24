@@ -13,6 +13,9 @@
 ## Run coding agents
 
 - [Run multiple Claude Code agents in parallel](https://fleetd.sh/run-multiple-claude-code-agents): Commands, worktrees and ways to coordinate the work.
+- [What is an AI software factory?](https://fleetd.sh/software-factory): The answer, and one real change followed from request to merge.
+- [Use Claude Code and Codex together](https://fleetd.sh/claude-code-and-codex-together): One writes and the other reviews, with the commands.
+- [Run Claude Code on a Mac mini 24/7](https://fleetd.sh/claude-code-mac-mini): Sleep, tmux, Remote Control and usage limits.
 - [Conductor alternatives](https://fleetd.sh/conductor-alternatives): Compare tools for Mac, Windows and Linux.
 
 - [Models and limits](https://fleetd.sh/docs/models): Choose models and set how many agents can work at once.
