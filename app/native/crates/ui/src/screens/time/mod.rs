@@ -297,8 +297,11 @@ impl Part for State {
         s.send(Ask::Show(None).into());
     }
 
-    fn on(_: &App, _: Command) -> On {
-        On::Yes
+    fn on(_: &App, command: Command) -> On {
+        match command {
+            Command::AgentTime => On::Yes,
+            _ => On::Hidden,
+        }
     }
 
     fn run(s: &mut App, _: Command, tx: &mut Tx) {

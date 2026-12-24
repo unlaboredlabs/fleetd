@@ -26,9 +26,7 @@ fn read<T: Wire>(text: &str) -> T {
 fn figures(minutes: i64) -> Figures {
     let ms = minutes * MINUTE;
     let kinds = |cat: &str, kind: &str| {
-        format!(
-            r#"{{"cat":"{cat}","ms":{ms},"kinds":[{{"kind":"{kind}","ms":{ms},"n":3}}]}}"#
-        )
+        format!(r#"{{"cat":"{cat}","ms":{ms},"kinds":[{{"kind":"{kind}","ms":{ms},"n":3}}]}}"#)
     };
     read(&format!(
         r#"{{"agentMs":{},"wallMs":{ms},"byCategory":[{},{}],"ciChecks":[],"byProfile":[],
@@ -182,4 +180,15 @@ fn choosing_a_piece_of_work_asks_for_it_alone() {
         w.asked().iter().any(|a| matches!(a, Ask::Show(None))),
         "a page left is read no more"
     );
+}
+
+#[test]
+fn the_page_opens_by_its_own_command_and_no_other() {
+    use ui::commands::{Command as Named, run};
+    let mut w = Window::new();
+    w.rt.update(|s, _| s.turn(Screen::Chat));
+    w.rt.update(|s, tx| run(s, Named::Find, tx));
+    assert!(w.rt.state.screen == Screen::Chat);
+    w.rt.update(|s, tx| run(s, Named::AgentTime, tx));
+    assert!(w.rt.state.screen == Screen::Time);
 }
