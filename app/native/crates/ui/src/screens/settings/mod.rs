@@ -113,6 +113,9 @@ pub fn open_bot(s: &mut App, bot: BotId, page: Page) {
 
 /// Shows a page, the sheet with it. One this person has no part in is General.
 pub fn show(s: &mut App, page: Page) {
+    if page != Page::Account {
+        leave(s);
+    }
     let may = (pages::entry(page).shows)(s);
     let mine = &mut s.screens.settings;
     mine.typed.clear();
@@ -146,7 +149,15 @@ fn open(s: &mut App, hit: Hit, tx: &mut Tx) {
     }
 }
 
+/// What a page began that nobody would see go on.
+fn leave(s: &mut App) {
+    if s.screens.settings.open && s.screens.settings.page == Page::Account {
+        super::signin::account::left(s);
+    }
+}
+
 pub fn close(s: &mut App) {
+    leave(s);
     s.screens.settings.open = false;
     s.screens.settings.typed.clear();
 }
