@@ -13,3 +13,5 @@ impl Part for State {}
 pub fn view(_: &App, cx: &mut Cx<App>) -> El {
     super::missing(cx, "Getting started")
 }
+
+pub(crate) fn heard(_: &mut App, _: link::calls::start::Heard) {}

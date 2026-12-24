@@ -493,8 +493,7 @@ fn title(s: &App, bot: &BotId) -> String {
     {
         return b.title.clone();
     }
-    let known = s.bots.iter().find(|b| b.id == *bot);
-    known.map_or_else(|| "the bot".into(), |b| b.title.clone())
+    manage::known(s, bot).unwrap_or_else(|| "the bot".into())
 }
 
 fn merges_not(s: &mut App, bot: &BotId, why: &Trouble) {
