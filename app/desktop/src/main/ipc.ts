@@ -23,6 +23,7 @@ import type { Notifier } from "./notify";
 import type { Opener } from "./opener";
 import { hostName, pickFolder, readDrop } from "./projects";
 import { copyImage, downloadFile, type FileIO, openFile, saveFile, showDownloaded } from "./files";
+import { saveReport } from "./report";
 import { appUrl } from "./hub/protocol";
 import { RELEASE_BUILD } from "./build";
 import { fixtureRequest } from "./hub/fixture";
@@ -360,6 +361,7 @@ export const registerIpc = (
   });
   handle(IPC.fileShow, (_event, path) => showDownloaded(path));
   handle(IPC.fileCopyImage, (_event, id, request) => copyImage({ call: call(id) }, request));
+  handle(IPC.reportSave, (event, request) => saveReport(request, event.sender));
   handle(IPC.appReady, () => frame.opener.ready());
   handle(IPC.appNotify, (_event, request) => frame.notifier.show(request));
   // macOS shows it on the Dock icon; Linux only where the launcher supports badges (Unity), and ignores it elsewhere.

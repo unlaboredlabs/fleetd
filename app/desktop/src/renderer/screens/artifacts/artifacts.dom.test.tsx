@@ -18,6 +18,8 @@ import { ArtifactsTabView } from "./ArtifactsPane";
 const FRAME = "fleetd-artifact://0123456789abcdef0123456789abcdef/";
 const framed: string[] = [];
 const opened: string[] = [];
+const removed: unknown[] = [];
+const saved: { title: string; html: string; kind: string }[] = [];
 vi.hoisted(() =>
   vi.stubGlobal("fleetd", {
     platform: "linux",
@@ -29,6 +31,7 @@ vi.hoisted(() =>
     files: {
       open: (_hub: unknown, r: { attachmentId: string }) => (opened.push(`open ${r.attachmentId}`), Promise.resolve({ ok: true })),
       save: (_hub: unknown, r: { attachmentId: string }) => (opened.push(`save ${r.attachmentId}`), Promise.resolve({ ok: true })),
+      saveReport: (r: { title: string; html: string; kind: string }) => (saved.push(r), Promise.resolve({ ok: true })),
     },
   }),
 );
@@ -82,6 +85,8 @@ beforeEach(() => {
   forgetViews();
   framed.length = 0;
   opened.length = 0;
+  removed.length = 0;
+  saved.length = 0;
   files = FILES;
   list = LIST;
   window.location.hash = "";
@@ -95,7 +100,28 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
+const SHEET = { name: "who owes.csv", mime: "text/csv", bytes: 24, at: AT } as const;
+const CORRECTED: ChatFile = {
+  ...SHEET,
+  attachmentId: "F12",
+  versions: [
+    { ...SHEET, attachmentId: "F12", version: 2 },
+    { ...SHEET, attachmentId: "F9", version: 1 },
+  ],
+};
+const WORDS: Record<string, string> = { F12: "child,owes\nAsha,£12\n", F9: "child,owes\nAsha,£21\n" };
+
 const answer = (tool: string, input: Record<string, unknown>): unknown => {
+  if (tool === "attachment_remove") {
+    removed.push(input["attachmentId"]);
+    files = files.filter((f) => f.attachmentId !== input["attachmentId"]);
+    return { ok: true, name: SHEET.name, removed: 2 };
+  }
+  if (tool === "attachment_get") {
+    const words = WORDS[String(input["attachmentId"])] ?? "";
+    const bytes = new TextEncoder().encode(words);
+    return { name: SHEET.name, mime: SHEET.mime, bytes: bytes.length, offset: 0, dataB64: btoa(String.fromCharCode(...bytes)) };
+  }
   if (tool === "artifacts_list") return { artifacts: list, files };
   if (tool === "artifact_get") {
     const name = String(input["name"]);
@@ -145,6 +171,30 @@ it("renders a Markdown report in the app's style, raw HTML dropped, with every v
   expect([...host.querySelectorAll("button")].some((b) => b.textContent === "Show the newest")).toBe(false);
 });
 
+const press = async (label: string) => {
+  const button = [...host.querySelectorAll("button")].find((b) => b.textContent === label);
+  if (button === undefined) throw new Error(`no ${label}`);
+  act(() => button.click());
+  for (let i = 0; i < 40 && saved.length === 0; i++) await act(() => new Promise((done) => setTimeout(done, 5)));
+};
+
+it("downloads the report as drawn, and the version in view", async () => {
+  await mount(view("dependency-sweep", 1));
+  await press("Download");
+  expect(saved.map((r) => [r.title, r.kind])).toEqual([["Dependency sweep", "document"]]);
+  const page = new DOMParser().parseFromString(saved[0]?.html ?? "", "text/html");
+  expect(page.querySelector("h1")?.textContent).toBe("Sweep");
+  expect(page.querySelector("li")?.textContent).toBe("12 crates behind");
+});
+
+it("downloads an HTML report as its own page, with no word of its format in the header", async () => {
+  await mount(view("build-times"));
+  expect(host.querySelector("header")?.textContent).toBe("Build timesDownload");
+  await press("Download");
+  expect(saved[0]?.kind).toBe("page");
+  expect(saved[0]?.html).toContain("<svg id=c></svg>");
+});
+
 it("frames an HTML report at main's sandboxed address: scripts only, never same-origin or srcdoc", async () => {
   await mount(view("build-times"));
   expect(host.querySelector("[data-screen='artifact.html']")).not.toBeNull();
@@ -155,4 +205,42 @@ it("frames an HTML report at main's sandboxed address: scripts only, never same-
   expect(frame?.hasAttribute("srcdoc")).toBe(false);
   // The page's own script never runs in the app's document.
   expect(host.querySelector("svg#c")).toBeNull();
+});
+
+const FEATURES = ["artifacts", "file_versions"];
+const file = (id: string) => <ArtifactsTabView project={SHOP} artifact={null} version={undefined} file={id} onWide={() => undefined} />;
+const button = (label: string) => [...document.querySelectorAll("button")].find((b) => b.textContent === label || b.getAttribute("aria-label") === label);
+const click = async (label: string) => {
+  const b = button(label);
+  if (b === undefined) throw new Error(`no ${label}`);
+  act(() => b.click());
+  await settle();
+};
+
+it("lists a corrected file once, and removes it with its earlier versions once asked", async () => {
+  files = [CORRECTED, ...FILES];
+  await mount(view(null), FEATURES);
+  expect(host.querySelectorAll("[data-file='who owes.csv']")).toHaveLength(1);
+  await click("Remove who owes.csv");
+  expect(removed).toEqual([]);
+  expect(document.querySelector("[role=dialog]")?.textContent).toContain("with its earlier versions");
+  await click("Remove");
+  expect(removed).toEqual(["F12"]);
+  expect(host.querySelector("[data-file='who owes.csv']")).toBeNull();
+  expect(host.querySelector("[data-file='itinerary.pdf']")).not.toBeNull();
+});
+
+it("opens an earlier version of a file as one, with the newest a press away", async () => {
+  files = [CORRECTED];
+  await mount(file("F9"), FEATURES);
+  expect(host.textContent).toContain("£21");
+  expect(host.querySelector("[aria-label=Version]")?.textContent).toContain("Version 1");
+  await click("Show the newest");
+  expect(window.location.hash).toContain("F12");
+});
+
+it("offers neither on a hub that keeps no versions", async () => {
+  await mount(view(null));
+  expect(button("Save itinerary.pdf")).toBeDefined();
+  expect(button("Remove itinerary.pdf")).toBeUndefined();
 });

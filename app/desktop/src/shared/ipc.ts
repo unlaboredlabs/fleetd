@@ -464,6 +464,14 @@ export const FileRequest = z.strictObject({
   transfer: z.string().regex(TRANSFER_ID).optional(),
 });
 export type FileRequest = z.infer<typeof FileRequest>;
+/** A report to save as a file: its title, and one page of HTML that needs nothing else. */
+export const ReportRequest = z.strictObject({
+  title: z.string().max(500),
+  html: z.string().min(1).max(64_000_000),
+  /** What the page is: a report drawn from its Markdown (`document`), or an HTML report as its bot wrote it (`page`). */
+  kind: z.enum(["document", "page"]),
+});
+export type ReportRequest = z.infer<typeof ReportRequest>;
 export const SessionWindowRequest = z.strictObject({ machineId: Segment, projectId: Segment, session: Segment, hub: z.string().regex(HUB_ID).optional() });
 export type SessionWindowRequest = z.infer<typeof SessionWindowRequest>;
 
@@ -611,6 +619,7 @@ export const REQUESTS = {
   // Which paths it shows is main's to say (main/files.ts: only what it saved); this only bounds the size.
   [IPC.fileShow]: z.tuple([z.string().min(1).max(4096)]),
   [IPC.fileCopyImage]: z.tuple([HubId, FileRequest]),
+  [IPC.reportSave]: z.tuple([ReportRequest]),
   [IPC.fileCancel]: z.tuple([z.string().regex(TRANSFER_ID)]),
 } as const satisfies Record<InvokeChannel, z.ZodType>;
 

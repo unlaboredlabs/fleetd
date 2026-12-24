@@ -1,0 +1,122 @@
+// @vitest-environment happy-dom
+// ⌘K finds what the bots made and said: reports, files and messages holding the words, each opening where it is; a
+// workspace that can't search them is never asked, and a failed search says so.
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { FleetStatus, WorkspaceFindOutput } from "../../../shared/contracts";
+import type { HubFrame } from "../../../shared/hub";
+import { AT, live } from "../../src/data/fixtures.test-util";
+import { createDataLayer, type HubApi } from "../../src/data/queries";
+import { DataProvider } from "../../src/data/react";
+import { UiProvider } from "../../ui";
+import { Palette } from "./Palette";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+vi.hoisted(() => vi.stubGlobal("fleetd", { platform: "linux", fixture: null }));
+
+const CLUB = { machineId: "devbox", projectId: "club" } as const;
+const snapshot: HubFrame = {
+  t: "snapshot",
+  snapshot: {
+    cursor: 1,
+    attention: [],
+    machines: [{ machineId: "devbox", name: "devbox", nodeVersion: "1", status: "online", lastSeenAt: AT, tags: [] }],
+    projects: [{ ...CLUB, title: "Swim club", workspaceRoot: "/home/dev/club", lastActivityAt: AT, threads: { running: 0, waiting: 0, idle: 1, failed: 0 } }],
+  } satisfies FleetStatus,
+};
+
+const FOUND: WorkspaceFindOutput = {
+  reports: [{ name: "hall-hire", projectRef: CLUB, title: "Hall hire", titleMarks: [], format: "md", version: 2, at: AT, line: { text: "what the landlord asks for", marks: [[9, 17]] } }],
+  files: [{ projectRef: CLUB, file: { attachmentId: "F4", name: "landlord-slides.pptx", mime: "application/vnd.openxmlformats-officedocument.presentationml.presentation", bytes: 900, at: AT }, nameMarks: [[0, 8]] }],
+  messages: [{ projectRef: CLUB, hit: { messageId: "m7", seq: 7, author: "lead", createdAt: AT, text: "The slides for the landlord are ready", marks: [[19, 27]] } }],
+};
+
+const calls: Record<string, unknown>[] = [];
+let answer: () => unknown = () => ({ ok: true, output: FOUND });
+let features: string[] = ["workspace_find"];
+let host: HTMLDivElement;
+let root: Root;
+let send: Parameters<HubApi["subscribe"]>[0] = () => undefined;
+const hub: HubApi = {
+  call: (tool, input) => {
+    if (tool !== "workspace_find") return Promise.resolve({ ok: true, output: {} } as never);
+    calls.push(input as Record<string, unknown>);
+    return Promise.resolve(answer() as never);
+  },
+  subscribe: (l) => ((send = l), () => undefined),
+  resync: () => Promise.resolve(),
+  focus: () => Promise.resolve(),
+  chat: () => Promise.resolve(),
+};
+
+beforeEach(() => {
+  calls.length = 0;
+  features = ["workspace_find"];
+  answer = () => ({ ok: true, output: FOUND });
+  window.location.hash = "";
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  document.body.innerHTML = "";
+});
+
+const open = async (query: string) => {
+  const layer = createDataLayer(hub);
+  act(() =>
+    root.render(
+      <UiProvider>
+        <DataProvider layer={layer}>
+          <Palette initialQuery={query} />
+        </DataProvider>
+      </UiProvider>,
+    ),
+  );
+  act(() => {
+    send(live(features));
+    send(snapshot);
+  });
+  await act(() => new Promise((done) => setTimeout(done, 200)));
+};
+const rows = () => [...document.querySelectorAll<HTMLElement>("[role=option]")];
+
+it("lists reports, files and messages holding the words, under their own names, with the words marked", async () => {
+  await open("landlord");
+  expect(calls).toEqual([{ words: "landlord", limit: 5 }]);
+  expect([...document.querySelectorAll("[role=presentation]")].map((g) => g.textContent)).toEqual(["Reports", "Files", "Messages"]);
+  expect(rows().map((r) => r.querySelector("mark")?.textContent)).toEqual(["landlord", "landlord", "landlord"]);
+  expect(rows()[0]?.textContent).toContain("Swim club");
+  expect(rows()[0]?.textContent).toContain("what the landlord asks for");
+});
+
+it.each([
+  ["Hall hire", "#/project/devbox/club/artifacts/hall-hire"],
+  ["landlord-slides.pptx", "#/project/devbox/club/artifacts/file/F4"],
+  ["The slides for the landlord", "#/project/devbox/club?message=m7"],
+])("opens %s where it is", async (title, hash) => {
+  await open("landlord");
+  act(() => rows().find((r) => r.textContent.includes(title))?.click());
+  expect(window.location.hash).toBe(hash);
+});
+
+it("asks nothing of a workspace that can't search them, nor for one letter", async () => {
+  features = [];
+  await open("landlord");
+  expect(calls).toEqual([]);
+  expect(document.body.textContent).toContain("Nothing matches.");
+  act(() => root.unmount());
+  root = createRoot(host);
+  features = ["workspace_find"];
+  await open("l");
+  expect(calls).toEqual([]);
+});
+
+it("says so when the search fails, rather than that nothing matches", async () => {
+  answer = () => ({ ok: false, error: { code: "INTERNAL", message: "down" } });
+  await open("landlord");
+  expect(document.body.textContent).toContain("Couldn’t search messages, files and reports.");
+  expect(document.body.textContent).not.toContain("Nothing matches.");
+});
